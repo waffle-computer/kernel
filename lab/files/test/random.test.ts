@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test"
+import { writeFileSync } from "node:fs"
 import { check } from "../src/shared/check.ts"
 import type { SharedDisk } from "../src/shared/disk.ts"
-import { layoutOf, Sizes } from "../src/shared/layout.ts"
+import { Head, layoutOf, Sizes } from "../src/shared/layout.ts"
 import { openVolume } from "../src/shared/volume.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
@@ -80,7 +81,14 @@ test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], 
   let room = 0
   // A write that finds no free page commits by itself, with the state from before that write. The picture comes after
   // the commit: taking it reads files, and before the commit there may be no room to bring their pages in.
+  /** Disk work inside one step. A call that asks again without end must fail here, not hang. */
+  let asked = 0
+  let step = "start"
+  const ask = (what: string): void => {
+    if (++asked > 20_000) throw new Error(`${step}: still asking for ${what}. Pages free: ${store.w[Head.PAGES_LEFT]}, commits for room: ${room}, changed: ${[Head.DIRTY_INODES, Head.DIRTY_DENTRIES, Head.DIRTY_PAGES].map((at) => store.w[at])}`)
+  }
   const commitForRoom = (): number => {
+    ask("room")
     room++
     const errno = disk!.commit()
     lastCommit = picture(store)
@@ -91,6 +99,7 @@ test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], 
     // As the disk Worker does it: a page can only come in once unsaved ones have been saved.
     store.loader = {
       load: (ino, first, count) => {
+        ask(`page ${first} (${count}) of file ${ino}`)
         const errno = disk.load(ino, first, count)
         if (errno !== -Errno.NOSPC) return errno
         commitForRoom()
@@ -122,7 +131,11 @@ test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], 
     const at = r(3) === 0 ? r(80_000) : r(9000)
     const bytes = new Uint8Array(1 + (r(8) === 0 ? r(60_000) : r(6000))).map((_, k) => (k * 7 + i) & 255)
     const h = open.length > 0 ? open[r(open.length)]! : undefined
-    switch (r(15)) {
+    const kind = r(15)
+    asked = 0
+    step = `step ${i}, kind ${kind}, ${bytes.length} bytes at ${at}`
+    if (process.env.TRACE) writeFileSync(process.env.TRACE, step)
+    switch (kind) {
       case 0: case 1: both(`mkdir ${p}`, (s) => s.mkdir(ROOT_INO, p, 0o755)); break
       case 2: case 3: case 4: {
         const flags = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ | (r(3) === 0 ? OpenFlag.TRUNC : 0) | (r(5) === 0 ? OpenFlag.EXCL : 0) | (r(5) === 0 ? OpenFlag.APPEND : 0)
