@@ -68,7 +68,7 @@ const CANNOT_START = 126
  * How far a kept memory may grow. libc takes its heap from the end of the memory, so each program that
  * uses `malloc` adds at least a page, and memory never shrinks. Then the Worker takes a new one.
  */
-const KEPT_GROWTH_PAGES = 48
+const KEPT_GROWTH_PAGES = 16
 const KEPT_MEMORIES = 4
 
 export class WorkerHost implements Host {
