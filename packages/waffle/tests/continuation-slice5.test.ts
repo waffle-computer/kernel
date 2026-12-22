@@ -7,23 +7,18 @@ import type { ContinuationHooks } from "../browser/process-broker/continuation/h
 import type { SpawnReceipts } from "../browser/process-broker/spawn-receipts.js"
 import { WorkerImage } from "../browser/process-broker/worker-image.js"
 import type { ReadyWorkerPool } from "../browser/process-broker/worker-pool.js"
-import { capture } from "../browser/worker/capture.js"
-import { CommandContinuation } from "../browser/worker/continuation.js"
-import { ForkError, type LiveBindings, type Runner } from "../browser/worker/continuation-types.js"
+import { ForkError } from "../browser/worker/continuation-types.js"
 import {
   CapturedMemoryKind,
   SPARSE_SNAPSHOT_PAGE_BYTES,
-  type CapturedImage,
   type CapturedMemory,
-  type RuntimeWorkerMessage,
+  type RestoreSource,
   type RuntimeWorkerRequest,
 } from "../browser/worker/contracts.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
-import { restoreCommand } from "../browser/worker/restore.js"
 import { processStartRecord } from "../browser/process-start.js"
 import { EAGAIN, ENOMEM } from "../core/control/errno.js"
-import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park-lane.js"
-import { resumeCommand } from "../core/wasi.js"
+import { PARK_LANE_BYTES, PermitState } from "../core/control/park-lane.js"
 import { CompanionModuleCache } from "../interrupt/companion-store.js"
 import { ContinuationAbi } from "../interrupt/continuation-abi.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
@@ -44,8 +39,13 @@ import {
   recordEmptyContinuationImage,
   reserve,
   result,
-  seedEmptyArenaBuffer,
 } from "./fixtures/continuation-owner.js"
+import {
+  assertAllZero,
+  capturePrivateSnapshot,
+  restoreSnapshot,
+  seedArena,
+} from "./fixtures/continuation-snapshot.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { eventually, TEST_CAP_MS } from "./fixtures/relay-lanes.js"
 import { makeS2a2OwnerEnv, readAdmission } from "./fixtures/s2a2-harness.js"
@@ -93,93 +93,6 @@ async function compileActiveDataModule(): Promise<WebAssembly.Module> {
         (call $after_resume)))`,
   )
   return new WebAssembly.Module(bytes)
-}
-
-function seedArena(memory: WebAssembly.Memory, generation = 1): void {
-  seedEmptyArenaBuffer(memory.buffer, generation)
-}
-
-function capturePrivateSnapshot(memory: WebAssembly.Memory, id = 1) {
-  let postedMessage: RuntimeWorkerMessage | undefined
-  let postedTransfer: Transferable[] | undefined
-  let finishErrno = -1
-  const live = {
-    checkActive: () => {},
-    wasi: { state: { rootedSnapshot: true } },
-    client: {
-      continuationFinish: (_id: number, errno: number) => {
-        finishErrno = errno
-        return 0
-      },
-    },
-  } as unknown as LiveBindings
-  capture(
-    { memory, arena: () => 0 } as unknown as Runner,
-    id,
-    live,
-    (message, transfer) => {
-      postedMessage = message
-      postedTransfer = transfer
-    },
-    false,
-  )
-  if (postedMessage?.type !== WorkerMessageType.CAPTURE) {
-    throw new Error("expected CAPTURE message")
-  }
-  return {
-    snapshot: postedMessage.snapshot,
-    transfer: postedTransfer ?? [],
-    finishErrno,
-  }
-}
-
-async function restoreSnapshot(module: WebAssembly.Module, snapshot: CapturedImage) {
-  const control = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
-  const parkLane = new SharedArrayBuffer(PARK_LANE_BYTES)
-  const fault = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
-  Atomics.store(new Int32Array(parkLane), ParkLaneWord.PERMIT, PermitState.GRANTED)
-  const posted: RuntimeWorkerMessage[] = []
-  let restoredMemory: WebAssembly.Memory | undefined
-  let resumed = false
-  const command = new CommandContinuation(
-    {
-      module,
-      parkLane,
-      processOwner: { fault },
-    } as unknown as RuntimeWorkerRequest,
-    (message) => posted.push(message),
-  )
-  const stubWasi = {
-    [resumeCommand]: () => {},
-    descriptors: { superviseKernelWaits: () => {} },
-    state: { opts: { fs: {} } },
-  } as never
-  const activate = (instance: WebAssembly.Instance) => {
-    restoredMemory = instance.exports.memory as WebAssembly.Memory
-    command.bind(instance, {
-      wasi: stubWasi,
-      client: {} as never,
-      dispatcher: {} as never,
-      imports: {
-        probe: {
-          after_resume: () => {
-            resumed = true
-          },
-        },
-      },
-      checkActive: () => {},
-    })
-  }
-  await restoreCommand(command, { control, snapshot }, activate)
-  return { memory: restoredMemory, posted, resumed }
-}
-
-function assertAllZero(bytes: Uint8Array, start: number, end: number): void {
-  for (let offset = start; offset < end; offset++) {
-    if (bytes[offset] !== 0) {
-      throw new Error(`expected zero at byte ${offset}, saw ${bytes[offset]}`)
-    }
-  }
 }
 
 describe("sparse and dense private continuation snapshots", () => {
@@ -406,6 +319,8 @@ describe("sparse and dense private continuation snapshots", () => {
       const sentControl: RestoreControlMessage[] = []
       const probed: { kind: string; bytes: number; transferredBytes: number }[] = []
       const postedTransfers: Transferable[][] = []
+      const restores: (RestoreSource | undefined)[] = []
+      const activeData = { start: CHUNK_1_OFFSET, end: CHUNK_15_OFFSET + SEGMENT_LENGTH }
       const postedToWorker = Promise.withResolvers<void>()
       const fakeChannel = new MessageChannel()
       cleanup.push(async () => {
@@ -415,7 +330,8 @@ describe("sparse and dense private continuation snapshots", () => {
       const fakeWorker = {
         onmessage: null,
         onerror: null,
-        postMessage(_message: unknown, transfer?: Transferable[]) {
+        postMessage(message: RuntimeWorkerRequest, transfer?: Transferable[]) {
+          restores.push(message.continuation?.restore)
           postedTransfers.push(transfer ?? [])
           postedToWorker.resolve()
         },
@@ -487,7 +403,7 @@ describe("sparse and dense private continuation snapshots", () => {
         contextKey: 2,
         attachment: false,
       }
-      recordEmptyContinuationImage(module, "slice5-synthetic")
+      recordEmptyContinuationImage(module, "slice5-synthetic", activeData)
       const reservations = new SharedMemoryLedger(defaultSharedMemoryPlatform).openRuntime(
         defaultSharedMemoryPlatform,
       )
@@ -536,6 +452,7 @@ describe("sparse and dense private continuation snapshots", () => {
           transferredBytes: expectedTransferredBytes,
         },
       ])
+      expect(restores.map((restore) => restore?.activeData)).toEqual([activeData])
       expect(postedTransfers).toHaveLength(1)
       expect(postedTransfers[0]).toContain(expectedData)
       if (expectedIndicesBuffer) {
