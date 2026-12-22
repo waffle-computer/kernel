@@ -47,6 +47,10 @@ export const Head = {
   FLUSH_MAX_US: 45,
   /** Pages on the dirty list that no file has any more. New contents take these first. */
   PAGE_AGAIN: 46,
+  /** What a `DiskHold` asks for, and the `FileState` that came of it. */
+  DISK_HOLD: 47, FILE_STATE: 48,
+  /** Counts how often the disk Worker was told to make sure that its file is still the site's. */
+  FILE_DOUBTS: 49,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED: 64,
   /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */
@@ -56,6 +60,18 @@ export const Head = {
 
 export const LoadField = { STATE: 0, INODE: 1, FIRST: 2, COUNT: 3, ERRNO: 4, WORDS: 8 } as const
 export const LoadState = { NONE: 0, ASKED: 1, DONE: 2 } as const
+
+export const DiskHold = { KEEP: 0, LET_GO: 1 } as const
+export const FileState = {
+  OPEN: 0,
+  /** Closed for another tab. Programs live on, and whoever needs the disk waits. */
+  CLOSED: 1,
+  /** Somebody else has written to the volume, or it is not there any more. Nothing more will be saved. */
+  CHANGED: 2,
+  /** The site's data was cleared. The page has to be loaded again. */
+  CLEARED: 3,
+} as const
+export type FileState = (typeof FileState)[keyof typeof FileState]
 
 export const DiskState = {
   /** At work, or already told that there is some. */
@@ -77,11 +93,23 @@ export const InodeField = {
   FLOCK: 20,
   /** The disk has a record of it. */
   SAVED: 21,
+  /** Pages, and map pages. A symbolic link has its first slot in `DIRECT` instead, and nothing else. */
   DIRECT: 22, INDIRECT: 29, DOUBLE: 30,
   /** Fewest pages the file had since the last commit: older pages past it must not come back. */
   CUT: 31, WORDS: 32,
 } as const
 export const DIRECT_PAGES = 7
+/** In place of a map page's number: it is not in memory, and the disk Worker can make it again. */
+export const COLD_MAP = -1
+/** What a map page has as its index: which one of its file it is. */
+export const MapPage = {
+  /** The one that `INDIRECT` names. */
+  FIRST: -1,
+  /** The one that `DOUBLE` names. It holds the numbers of others. */
+  MAPS: -2,
+  /** The first of those others. The next one is one less. */
+  OTHERS: -3,
+} as const
 
 export const DentryField = {
   PARENT: 0, CHILD: 1, HASH: 2,
@@ -95,8 +123,8 @@ export const NAME_LENGTH = 0xffff
 export const DentryFlag = { SAVED: 0x10000, GONE: 0x20000 } as const
 export const INLINE_NAME_WORDS = DentryField.WORDS - DentryField.NAME
 /**
- * A slot that holds more of a long name: no parent, its next slot, then 56 bytes. The parent word stays 0 so
- * that a stale directory position can never take one for a live entry.
+ * A slot that holds more of a long name, or of what a symbolic link says: no parent, its next slot, then 56 bytes. The
+ * parent word stays 0 so that a stale directory position can never take one for a live entry.
  */
 export const OverflowField = { NEXT: 1, NAME: 2 } as const
 export const OVERFLOW_WORDS = DentryField.WORDS - OverflowField.NAME

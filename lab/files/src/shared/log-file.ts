@@ -1,3 +1,4 @@
+import { checksum } from "./checksum.ts"
 import type { DiskFile } from "./disk-file.ts"
 
 /**
@@ -17,31 +18,6 @@ const CHUNK_WORDS = 8
 const CHUNK_HEADER = CHUNK_WORDS * 4
 export const CHUNK_BODY = 1 << 20
 const ChunkFlag = { LAST: 1 } as const
-const MIX = [0x9e3779b1, 0x85ebca77, 0xc2b2ae3d, 0x27d4eb2f] as const
-
-/** Four independent lanes over 32-bit words. Meant for torn and stale writes, not for attackers. */
-export function checksum(words: Int32Array, from: number, to: number, seed: number): number {
-  let a = seed + MIX[0] | 0
-  let b = seed ^ MIX[1]
-  let c = seed + MIX[2] | 0
-  let d = seed ^ MIX[3]
-  let i = from
-  for (; i + 4 <= to; i += 4) {
-    a = Math.imul(a ^ words[i]!, MIX[0])
-    a = (a << 13) | (a >>> 19)
-    b = Math.imul(b ^ words[i + 1]!, MIX[1])
-    b = (b << 13) | (b >>> 19)
-    c = Math.imul(c ^ words[i + 2]!, MIX[2])
-    c = (c << 13) | (c >>> 19)
-    d = Math.imul(d ^ words[i + 3]!, MIX[0])
-    d = (d << 13) | (d >>> 19)
-  }
-  for (; i < to; i++) a = Math.imul(a ^ words[i]!, MIX[1]) ^ (a >>> 15)
-  let h = (to - from) ^ a ^ Math.imul(b, 3) ^ Math.imul(c, 5) ^ Math.imul(d, 7)
-  h = Math.imul(h ^ (h >>> 15), MIX[1])
-  h = Math.imul(h ^ (h >>> 13), MIX[2])
-  return h ^ (h >>> 16)
-}
 
 /** Writes groups. `body` calls hand it bytes; `finish` ends the group and flushes once. */
 export class LogWriter {

@@ -1,78 +1,96 @@
-import { FileType, ROOT_INO } from "../store.ts"
-import { DentryField as D, DentryFlag, Head, InodeField as I, type Layout, NO_CUT, PAGE_WORDS } from "./layout.ts"
-import type { Places } from "./places.ts"
-import { PlacedRun, putEntry, putInode, putText, Record, Words } from "./records.ts"
-import type { SegmentLog } from "./segment-log.ts"
+import { checksum } from "./checksum.ts"
+import { PAGE, PAGE_WORDS } from "./layout.ts"
+import type { LogPlace, SegmentLog } from "./segment-log.ts"
+import type { Space } from "./space.ts"
+import { type MapPlace, mapBlocksFor, NextMap, writeMap } from "./space-map.ts"
+import type { TreeNode } from "./node.ts"
+import type { Tree } from "./tree.ts"
 
-/** Entries looked at with the lock held. This bounds how long a program can be kept from changing something. */
-const FILES_AT_ONCE = 256
-const NAMES_AT_ONCE = 512
+/** Nodes written at once. A program that syncs meanwhile waits for one such write at most. */
+const NODES_AT_ONCE = 64
 
 /**
- * Writes all names and metadata to a new log, a few at a time, while programs go on. Each step takes the state of that
- * moment, saved or not. Two things make the result right in the end: every commit meanwhile goes to both logs, and what
- * is copied here counts as saved, so that a later commit also says when it goes away.
+ * Writes the tree as it is now, a few nodes at a time, while commits go on. They change copies and stand in the log
+ * after `place`. Nothing on disk leads to what is written here before the root record says so.
+ *
+ * When the disk takes no more, the next step tries the same again.
  */
 export class Checkpoint {
-  private file = ROOT_INO
-  private name = 1
-  private readonly out = new Words()
+  readonly place: LogPlace
+  readonly root: TreeNode
+  readonly nodes: number
+  /** Blocks of nodes, then of the old map, that nothing needs once the root record names this tree in both places. */
+  readonly dead: number[]
+  readonly mapBlocks: number[] = []
+  nodesWritten = 0
+  private readonly map: NextMap
+  private readonly unwritten: Generator<TreeNode>
+  private areNodesWritten = false
+  private readonly staging = new Uint8Array(NODES_AT_ONCE * PAGE)
+  private readonly words = new Int32Array(this.staging.buffer)
+  /** Nodes in `staging` that already know their block, which the disk has not taken yet. */
+  private unsent = { block: 0, count: 0 }
+  /** Set once all is written. It still has to be flushed. */
+  mapPlace: MapPlace | undefined
+
   constructor(
-    private readonly w: Int32Array,
-    private readonly at: Layout,
-    private readonly places: Places,
-    readonly log: SegmentLog,
-    private readonly locked: (work: () => void) => void,
-  ) {}
-
-  /** True once everything has been copied. */
-  step(): boolean {
-    if (this.file < this.w[Head.INODE_HIGH]!) this.copyFiles()
-    else if (this.name < this.w[Head.DENTRY_HIGH]!) this.copyNames()
-    else return true
-    if (this.out.used > 0) this.log.append([this.out.taken()])
-    return false
+    private readonly space: Space,
+    private readonly tree: Tree,
+    log: SegmentLog,
+    oldMap: readonly number[],
+    /** Blocks that only a root record before the present one needs. They are about to be free. */
+    outdated: readonly number[],
+  ) {
+    this.place = log.place
+    this.dead = tree.takeDead().concat(oldMap)
+    this.map = new NextMap(space, this.dead.concat(outdated))
+    this.root = tree.snapshot().root
+    this.nodes = tree.nodes
+    this.unwritten = tree.unwritten(this.root)
   }
 
-  private copyFiles(): void {
-    const first = this.file
-    this.locked(() => {
-      const end = Math.min(this.w[Head.INODE_HIGH]!, first + FILES_AT_ONCE)
-      while (this.file < end) this.copyFile(this.file++)
-    })
-    // Where contents are is only known here, and only as of the last commit. The next one says what has changed since.
-    const placed = new PlacedRun(this.out, Record.PLACED)
-    for (let ino = first; ino < this.file; ino++) {
-      if (this.isNamed(ino)) this.places.each(ino, (index, block, sum) => placed.add(ino, index, block, sum))
+  /** One short piece of work, unless all is done. Throws `NotWritten`. */
+  step(): void {
+    this.send()
+    if (!this.areNodesWritten) this.writeNodes()
+    else if (!this.mapPlace) this.writeMap()
+  }
+
+  private send(): void {
+    const { block, count } = this.unsent
+    if (count > 0) this.space.write(this.staging.subarray(0, count * PAGE), block)
+    this.unsent = { block: 0, count: 0 }
+  }
+
+  private writeNodes(): void {
+    const { block, count } = this.space.take(Math.min(NODES_AT_ONCE, Math.max(1, this.tree.dirty)), 0)
+    let i = 0
+    for (; i < count; i++) {
+      const next = this.unwritten.next()
+      if (next.done) break
+      this.stage(next.value, block + i, i)
     }
+    this.areNodesWritten = i < count
+    for (let rest = i; rest < count; rest++) this.space.release(block + rest)
+    this.unsent = { block, count: i }
+    this.send()
   }
 
-  private isNamed(ino: number): boolean {
-    const r = this.at.inode + ino * I.WORDS
-    return this.w[r + I.MODE] !== 0 && this.w[r + I.SAVED] === 1
+  /** Children come first, and a parent takes their places when it is its turn. */
+  private stage(node: TreeNode, block: number, i: number): void {
+    this.words.set(node.words, i * PAGE_WORDS)
+    this.tree.settled(node, block, checksum(node.words, 0, PAGE_WORDS, block))
+    this.map.add(block)
+    this.nodesWritten++
   }
 
-  private copyFile(ino: number): void {
-    const w = this.w
-    const r = this.at.inode + ino * I.WORDS
-    if (w[r + I.MODE] === 0 || w[r + I.NLINK] === 0) return
-    putInode(this.out, w, this.at, ino, NO_CUT)
-    w[r + I.SAVED] = 1
-    if (w[r + I.MODE]! >>> 16 !== FileType.LINK) return
-    putText(this.out, w, this.at.page + w[r + I.DIRECT]! * PAGE_WORDS, ino, new Float64Array(w.buffer, (r + I.SIZE) * 4, 1)[0]!)
-  }
-
-  private copyNames(): void {
-    const w = this.w
-    this.locked(() => {
-      const end = Math.min(w[Head.DENTRY_HIGH]!, this.name + NAMES_AT_ONCE)
-      for (; this.name < end; this.name++) {
-        const r = this.at.dentry + this.name * D.WORDS
-        // Free slots, and those that hold more of a long name, have no parent.
-        if (w[r + D.PARENT] === 0 || (w[r + D.LENGTH]! & DentryFlag.GONE) !== 0) continue
-        putEntry(this.out, w, this.at, this.name)
-        w[r + D.LENGTH]! |= DentryFlag.SAVED
-      }
-    })
+  private writeMap(): void {
+    // Its own blocks may lie beyond what it covers so far.
+    while (this.mapBlocks.length < mapBlocksFor(this.map.segments)) {
+      const { block } = this.space.take(1, 0)
+      this.mapBlocks.push(block)
+      this.map.add(block)
+    }
+    this.mapPlace = writeMap(this.space.file, this.map.bits, this.mapBlocks)
   }
 }

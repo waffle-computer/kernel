@@ -10,7 +10,7 @@ import { cpus, loadavg } from "node:os"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import type { BrowserContext } from "playwright"
-import { callLab, closeClean, type Engine, launch, limitChromium, openLab, type Removal, serveUnused } from "./lab-browser.ts"
+import { callLab, closeClean, type Engine, forgetCache, launch, limitChromium, openLab, type Removal, serveUnused } from "./lab-browser.ts"
 
 const { values } = parseArgs({
   options: {
@@ -55,6 +55,7 @@ for (const engine of values.engines.split(",") as Engine[]) {
     const tab = await openLab(context, server.url.href, log)
     if (quotaMiB && engine === "chromium") await limitChromium(context, tab, server.url.origin, quotaMiB)
     if (values.ballast) await tab.exposeFunction("makeRoom", () => unlink(values.ballast!))
+    if (process.platform === "linux") await tab.exposeFunction("forgetCache", () => forgetCache(profile))
     console.log(engine, "started")
     const result = await Promise.race([
       callLab<unknown>(tab, JSON.parse(values.arg)),

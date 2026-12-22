@@ -1,0 +1,254 @@
+import { NO_CUT } from "./layout.ts"
+import { VALUE_WORDS } from "./node.ts"
+import { type Changes, eachRecord, Saved, SavedName } from "./records.ts"
+import type { Tree } from "./tree.ts"
+
+/** What the tree holds of a file, in the order it stands there. The argument follows the file's number and this. */
+export const Item = {
+  /** 0. Words of `Saved`. */
+  INODE: 0,
+  /** Which piece. What a symbolic link says. */
+  TEXT: 1,
+  /**
+   * Which 64 pages. A block and a checksum for each, a block of 0 for a page that has none. When all of them lie one
+   * after another, the first block negated, then only the checksums.
+   */
+  BLOCKS: 2,
+  /** A cookie. `SavedName` and the name. */
+  NAME: 3,
+  /** Under file 0: a file that is open but has no name. Nothing else. */
+  ORPHAN: 4,
+} as const
+const NO_FILE = 0
+const STRETCH_BITS = 6
+const STRETCH = 1 << STRETCH_BITS
+
+/** What a change of the tree does to blocks. */
+export interface BlockChanges {
+  placed(block: number, count: number): void
+  freed(block: number): void
+}
+
+/**
+ * Names, metadata and the places of contents, as the last commit left them. Only the disk Worker has this. So it alone
+ * decides when a block is free again, and nothing a program does, or fails to finish, can touch that.
+ */
+export class Index implements Changes {
+  private blocks: BlockChanges = { placed: () => {}, freed: () => {} }
+  constructor(readonly tree: Tree) {}
+
+  /** Make the records of a commit true, in this order. */
+  apply(words: Int32Array, blocks: BlockChanges): void {
+    this.blocks = blocks
+    eachRecord(words, this)
+  }
+
+  drop(file: number): void {
+    const { tree } = this
+    while (tree.seek(file, 0, 0) && tree.file === file) {
+      if (tree.kind === Item.BLOCKS) this.freeStretch(0)
+      tree.remove(file, tree.kind, tree.arg)
+    }
+    tree.remove(NO_FILE, Item.ORPHAN, file)
+  }
+
+  unname(directory: number, cookie: number): void {
+    this.tree.remove(directory, Item.NAME, cookie)
+  }
+
+  inode(file: number, cut: number, words: Int32Array, at: number, count: number): void {
+    this.put(file, Item.INODE, 0, words, at, count)
+    if (count <= Saved.NLINK || words[at + Saved.NLINK] === 0) this.tree.put(NO_FILE, Item.ORPHAN, file, 0)
+    if (cut !== NO_CUT) this.cut(file, cut)
+  }
+
+  name(directory: number, cookie: number, words: Int32Array, at: number, count: number): void {
+    this.put(directory, Item.NAME, cookie, words, at, count)
+  }
+
+  text(file: number, words: Int32Array, at: number, count: number): void {
+    for (let piece = 0; piece * VALUE_WORDS < count; piece++) {
+      const from = piece * VALUE_WORDS
+      this.put(file, Item.TEXT, piece, words, at + from, Math.min(VALUE_WORDS, count - from))
+    }
+  }
+
+  placed(file: number, index: number, block: number, words: Int32Array, at: number, count: number): void {
+    this.blocks.placed(block, count)
+    for (let done = 0; done < count; ) {
+      const first = index + done
+      const within = first % STRETCH
+      const n = Math.min(STRETCH - within, count - done)
+      this.readStretch(file, first >> STRETCH_BITS)
+      for (let i = 0; i < n; i++) {
+        const old = this.pairs[(within + i) * 2]!
+        // The same commit may be applied twice, when reading the tree was cut short the first time.
+        if (old !== 0 && old !== block + done + i) this.blocks.freed(old)
+        this.pairs[(within + i) * 2] = block + done + i
+        this.pairs[(within + i) * 2 + 1] = words[at + done + i]!
+      }
+      this.writeStretch(file, first >> STRETCH_BITS)
+      done += n
+    }
+  }
+
+  private put(file: number, kind: number, arg: number, words: Int32Array, at: number, count: number): void {
+    const { tree } = this
+    tree.put(file, kind, arg, count)
+    for (let i = 0; i < count; i++) tree.words[tree.at + i] = words[at + i]!
+  }
+
+  // ---- Where contents are ----
+
+  private readonly pairs = new Int32Array(STRETCH * 2)
+  private readStretch(file: number, stretch: number): boolean {
+    this.pairs.fill(0)
+    if (!this.tree.find(file, Item.BLOCKS, stretch)) return false
+    this.decode()
+    return true
+  }
+  /** Take the item that the tree stands at. */
+  private decode(): void {
+    const { words, at, length } = this.tree
+    const { pairs } = this
+    if (words[at]! >= 0) {
+      for (let i = 0; i < length; i++) pairs[i] = words[at + i]!
+      return
+    }
+    for (let i = 0; i < length - 1; i++) {
+      pairs[i * 2] = i - words[at]!
+      pairs[i * 2 + 1] = words[at + 1 + i]!
+    }
+  }
+
+  private writeStretch(file: number, stretch: number): void {
+    const { pairs, tree } = this
+    let count = STRETCH
+    while (count > 0 && pairs[count * 2 - 2] === 0) count--
+    if (count === 0) {
+      tree.remove(file, Item.BLOCKS, stretch)
+      return
+    }
+    let inRow = 1
+    while (inRow < count && pairs[0] !== 0 && pairs[inRow * 2] === pairs[0]! + inRow) inRow++
+    if (inRow < count || pairs[0] === 0) {
+      tree.put(file, Item.BLOCKS, stretch, count * 2)
+      for (let i = 0; i < count * 2; i++) tree.words[tree.at + i] = pairs[i]!
+      return
+    }
+    tree.put(file, Item.BLOCKS, stretch, count + 1)
+    tree.words[tree.at] = -pairs[0]!
+    for (let i = 0; i < count; i++) tree.words[tree.at + 1 + i] = pairs[i * 2 + 1]!
+  }
+
+  /** Free the blocks from page `from` on of the stretch that the tree stands at. It is in `pairs` afterwards, without them. */
+  private freeStretch(from: number): void {
+    this.pairs.fill(0)
+    this.decode()
+    for (let i = from * 2; i < STRETCH * 2; i += 2) if (this.pairs[i] !== 0) this.blocks.freed(this.pairs[i]!)
+    this.pairs.fill(0, from * 2)
+  }
+
+  private cut(file: number, keep: number): void {
+    const { tree } = this
+    let stretch = keep >> STRETCH_BITS
+    if (keep % STRETCH !== 0 && tree.find(file, Item.BLOCKS, stretch)) {
+      this.freeStretch(keep % STRETCH)
+      this.writeStretch(file, stretch)
+    }
+    if (keep % STRETCH !== 0) stretch++
+    while (tree.seek(file, Item.BLOCKS, stretch) && tree.file === file && tree.kind === Item.BLOCKS) {
+      this.freeStretch(0)
+      tree.remove(file, Item.BLOCKS, tree.arg)
+    }
+  }
+
+  /** The checksums of `count` pages of a file that are all on disk. */
+  sums(file: number, first: number, count: number, out: Int32Array): void {
+    for (let done = 0; done < count; ) {
+      const within = (first + done) % STRETCH
+      this.readStretch(file, (first + done) >> STRETCH_BITS)
+      const n = Math.min(STRETCH - within, count - done)
+      for (let i = 0; i < n; i++) out[done + i] = this.pairs[(within + i) * 2 + 1]!
+      done += n
+    }
+  }
+
+  /** Where the pages of a file from `first` on are, or 0 for one that has no block. */
+  places(file: number, first: number, out: Int32Array): void {
+    for (let done = 0; done < out.length; ) {
+      const within = (first + done) % STRETCH
+      this.readStretch(file, (first + done) >> STRETCH_BITS)
+      const n = Math.min(STRETCH - within, out.length - done)
+      for (let i = 0; i < n; i++) out[done + i] = -this.pairs[(within + i) * 2]!
+      done += n
+    }
+  }
+  /** Tell for each item with blocks of a file which pages it can have. */
+  stretches(file: number, use: (first: number, last: number) => void): void {
+    this.tree.scan(file, Item.BLOCKS, 0, (other, kind, arg) => {
+      if (other !== file || kind !== Item.BLOCKS) return false
+      use(firstPageOf(arg), firstPageOf(arg) + STRETCH - 1)
+      return true
+    })
+  }
+
+  /** Where a page of a file is, or 0. */
+  blockOf(file: number, index: number): number {
+    this.readStretch(file, index >> STRETCH_BITS)
+    return this.pairs[(index % STRETCH) * 2]!
+  }
+
+  /** Every page that has a block, by file and page. */
+  eachBlock(use: (file: number, index: number, block: number) => void): void {
+    this.tree.scan(0, 0, 0, (file, kind, arg, words, at, length) => {
+      if (kind === Item.BLOCKS) eachPlace(words, at, length, (i, block) => use(file, arg * STRETCH + i, block))
+      return true
+    })
+  }
+
+  /** For the checks: every rule between items that does not hold. */
+  problems(): string[] {
+    const bad: string[] = []
+    const inodes = new Map<number, Int32Array>()
+    const names = new Map<number, number>()
+    const wanted = new Map<number, string>()
+    this.tree.scan(NO_FILE, 0, 0, (file, kind, arg, words, at, length) => {
+      if (file === NO_FILE) return true
+      if (kind === Item.INODE) inodes.set(file, words.slice(at, at + length))
+      else if (!inodes.has(file)) bad.push(`item ${kind} ${arg} of ${file}, which has no inode`)
+      if (kind !== Item.NAME) return true
+      names.set(file, (names.get(file) ?? 0) + 1)
+      wanted.set(words[at + SavedName.CHILD]!, `name ${arg} in ${file}`)
+      return true
+    })
+    for (const [child, what] of wanted) if (!inodes.has(child)) bad.push(`${what} leads to ${child}, which has no inode`)
+    const orphans = new Set(this.orphans())
+    for (const [file, inode] of inodes) {
+      if (((inode[Saved.NLINK] ?? 0) === 0) !== orphans.has(file)) bad.push(`file ${file} is ${orphans.has(file) ? "" : "not "}listed as one without a name`)
+      if ((inode[Saved.COUNT] ?? 0) !== (names.get(file) ?? 0)) bad.push(`directory ${file} counts ${inode[Saved.COUNT]}, has ${names.get(file)}`)
+    }
+    return bad
+  }
+
+  /** Files that were open without a name when this was saved, and are garbage after a mount. */
+  orphans(): number[] {
+    const found: number[] = []
+    this.tree.scan(NO_FILE, Item.ORPHAN, 0, (file, kind, arg) => {
+      if (file !== NO_FILE || kind !== Item.ORPHAN) return false
+      found.push(arg)
+      return true
+    })
+    return found
+  }
+}
+
+/** The pages that an item of kind `BLOCKS` places, counted from the first it can have. */
+export function eachPlace(words: Int32Array, at: number, length: number, use: (index: number, block: number) => void): void {
+  if (words[at]! < 0) {
+    for (let i = 0; i < length - 1; i++) use(i, i - words[at]!)
+    return
+  }
+  for (let i = 0; i < length; i += 2) if (words[at + i] !== 0) use(i / 2, words[at + i]!)
+}
+export const firstPageOf = (stretch: number): number => stretch * STRETCH

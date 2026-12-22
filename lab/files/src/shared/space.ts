@@ -1,12 +1,13 @@
 import { Errno } from "../store.ts"
-import type { DiskFile } from "./disk-file.ts"
+import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { PAGE } from "./layout.ts"
 
 export const SEGMENT_BLOCKS = 256
 export const SEGMENT = SEGMENT_BLOCKS * PAGE
-/** Blocks 0 and 1 name the newest log, in turns. */
+/** Blocks 0 and 1 hold the root record, in turns. */
 export const ROOT_BLOCKS = 2
-const WORDS = SEGMENT_BLOCKS / 32
+/** Words with a bit for each block of a segment. */
+export const BIT_WORDS = SEGMENT_BLOCKS / 32
 /** A segment with this many free blocks is filled up before an empty one is started. */
 const WORTH_FILLING = 64
 /** Runs shorter than this are only taken when the file cannot grow, or when no more is wanted. */
@@ -26,13 +27,21 @@ export class NotWritten extends Error {
 /** The quota is used up, or the disk is full. For the second, Firefox throws an error of its own kind. */
 const FULL_NAMES = ["QuotaExceededError", "NS_ERROR_FILE_NO_DEVICE_SPACE"]
 const isFull = (error: unknown): boolean => FULL_NAMES.includes(String((error as { name?: string } | undefined)?.name))
+/** An open file that has ended is no answer of the disk. */
+const notWritten = (error: unknown): unknown => (error instanceof HandleLost ? error : new NotWritten(isFull(error) ? Errno.NOSPC : Errno.IO, error))
+
+function bitsIn(word: number): number {
+  let count = 0
+  for (let left = word; left !== 0; left &= left - 1) count++
+  return count
+}
 
 export interface Run { readonly block: number; readonly count: number }
 
 /**
- * Which blocks of the volume's one file are in use. Kept only in the disk Worker's own memory: a mount finds it
- * again from what the log names. The file grows by whole segments of 1 MiB, before anything is written to them, so
- * that a full disk shows itself here.
+ * Which blocks of the volume's one file are in use. Kept in the disk Worker's own memory. A mount has it from the map
+ * that the root record names, and from the log since. The file grows by whole segments of 1 MiB, before anything is
+ * written to them, so that a full disk shows itself here.
  */
 export class Space {
   private used = new Int32Array(0)
@@ -46,7 +55,7 @@ export class Space {
   logs = 0
   /** Where the last run ended. */
   private hand = ROOT_BLOCKS
-  /** For the report: blocks in use for contents. */
+  /** Blocks in use for anything but logs. */
   contents = 0
 
   constructor(readonly file: DiskFile) {
@@ -59,7 +68,7 @@ export class Space {
     if (segments > this.uses.length) {
       const room = Math.max(segments, this.uses.length * 2, 16)
       const [used, usedIn, uses] = [this.used, this.usedIn, this.uses]
-      this.used = new Int32Array(room * WORDS)
+      this.used = new Int32Array(room * BIT_WORDS)
       this.used.set(used)
       this.usedIn = new Uint16Array(room)
       this.usedIn.set(usedIn)
@@ -70,14 +79,30 @@ export class Space {
     this.segments = segments
   }
 
+  /** After a mount: the file may be shorter than what was in use when the map was written, or than the log says. */
+  fit(): void {
+    const segments = Math.floor(this.file.getSize() / SEGMENT)
+    let end = this.segments
+    while (end > segments && this.uses[end - 1] === SegmentUse.EMPTY) end--
+    this.resize(end)
+  }
+
+  /** Make the file as long as what it has to hold. */
+  coverFile(): void {
+    if (this.file.getSize() >= this.segments * SEGMENT) return
+    this.setSize(this.segments)
+  }
+
   private grow(): void {
-    const size = (this.segments + 1) * SEGMENT
-    try {
-      this.file.truncate(size)
-    } catch (error) {
-      throw new NotWritten(isFull(error) ? Errno.NOSPC : Errno.IO, error)
-    }
+    this.setSize(this.segments + 1)
     this.resize(this.segments + 1)
+  }
+  private setSize(segments: number): void {
+    try {
+      this.file.truncate(segments * SEGMENT)
+    } catch (error) {
+      throw notWritten(error)
+    }
   }
 
   /** Blocks that contents can still get without the file growing. */
@@ -99,6 +124,38 @@ export class Space {
 
   private isUsed(block: number): boolean {
     return (this.used[block >> 5]! & (1 << (block & 31))) !== 0
+  }
+
+  /** `count` blocks that a mount found in the log are in use, in whatever segments they are. */
+  markRun(block: number, count: number): void {
+    for (let done = 0; done < count; ) {
+      const n = Math.min(count - done, SEGMENT_BLOCKS - ((block + done) % SEGMENT_BLOCKS))
+      this.cover(Math.floor((block + done) / SEGMENT_BLOCKS))
+      this.mark(block + done, n)
+      done += n
+    }
+  }
+  /** From the map: all blocks of a segment at once. */
+  markSegment(segment: number, bits: Int32Array): void {
+    let count = 0
+    for (const word of bits) count += bitsIn(word)
+    if (count === 0) return
+    this.cover(segment)
+    this.used.set(bits, segment * BIT_WORDS)
+    if (segment === 0) count -= ROOT_BLOCKS
+    this.usedIn[segment]! += count
+    this.contents += count
+    if (this.uses[segment] !== SegmentUse.EMPTY) return
+    this.uses[segment] = SegmentUse.CONTENTS
+    this.empty--
+  }
+  private cover(segment: number): void {
+    if (segment >= this.segments) this.resize(segment + 1)
+  }
+
+  /** The bits of every segment that has no log, as they are now. */
+  picture(): Int32Array {
+    return this.used.slice(0, this.segments * BIT_WORDS)
   }
 
   /** `count` blocks of one segment are in use for contents. */
@@ -127,15 +184,15 @@ export class Space {
     this.empty++
   }
 
-  /** Up to `wanted` blocks next to each other. */
-  take(wanted: number): Run {
-    const run = this.find(Math.min(wanted, SEGMENT_BLOCKS))
+  /** Up to `wanted` blocks next to each other. `reserve` is how many empty segments to leave. */
+  take(wanted: number, reserve = this.reserve): Run {
+    const run = this.find(Math.min(wanted, SEGMENT_BLOCKS), reserve)
     this.mark(run.block, run.count)
     this.hand = run.block + run.count
     return run
   }
 
-  private find(wanted: number): Run {
+  private find(wanted: number, reserve: number): Run {
     const least = Math.min(wanted, SHORT_RUN)
     const here = this.hand < this.segments * SEGMENT_BLOCKS ? Math.floor(this.hand / SEGMENT_BLOCKS) : 0
     if (this.uses[here] === SegmentUse.CONTENTS) {
@@ -144,9 +201,9 @@ export class Space {
     }
     const found = this.search(here, wanted, least, SEGMENT_BLOCKS - WORTH_FILLING)
     if (found) return found
-    if (this.empty <= this.reserve) {
+    if (this.empty <= reserve) {
       try {
-        while (this.empty <= this.reserve) this.grow()
+        while (this.empty <= reserve) this.grow()
       } catch (error) {
         const last = this.search(here, wanted, 1, SEGMENT_BLOCKS - 1)
         if (last) return last
@@ -190,7 +247,8 @@ export class Space {
   }
 
   markLog(segment: number): void {
-    if (segment >= this.segments || this.uses[segment] !== SegmentUse.EMPTY) throw new Error(`segment ${segment} is not free for a log`)
+    this.cover(segment)
+    if (this.uses[segment] !== SegmentUse.EMPTY) throw new Error(`segment ${segment} is not free for a log`)
     this.uses[segment] = SegmentUse.LOG
     this.empty--
     this.logs++
@@ -201,6 +259,11 @@ export class Space {
     this.uses[segment] = SegmentUse.EMPTY
     this.empty++
     this.logs--
+  }
+
+  /** Whole blocks from `block` on. */
+  write(from: Uint8Array, block: number): void {
+    writeAll(this.file, from, block * PAGE)
   }
 
   /** When most of the file is empty, give empty segments at its end back, but keep `blocks` free. */
@@ -225,7 +288,7 @@ export function writeAll(file: DiskFile, from: Uint8Array, at: number): void {
   try {
     wrote = file.write(from, { at })
   } catch (error) {
-    throw new NotWritten(isFull(error) ? Errno.NOSPC : Errno.IO, error)
+    throw notWritten(error)
   }
   if (wrote !== from.length) throw new NotWritten(Errno.NOSPC, `${wrote} of ${from.length} bytes`)
 }

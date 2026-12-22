@@ -1,0 +1,161 @@
+import { checksum } from "./checksum.ts"
+import { Damaged, Trouble, VolumeError } from "./damage.ts"
+import type { DiskFile } from "./disk-file.ts"
+import { PAGE } from "./layout.ts"
+import { SEGMENT, writeAll } from "./space.ts"
+
+/** "WaffleFS" as it stands in the file. */
+const MAGIC = [0x6666_6157, 0x5346_656c] as const
+const VERSION = 1
+/** The same in every version. */
+const SUM_SEED = 1
+/** What a reader must know beyond this version. None yet. A volume with others is refused, not guessed at. */
+const KNOWN_FEATURES = 0
+/** Words of the record. It fits in one sector, so a disk writes all of it or nothing. */
+const ROOT_WORDS = 32
+
+/** Magic, version and the checksum in the last word keep their places in every version. */
+export const R = {
+  MAGIC: 0, VERSION: 2, FEATURES: 3,
+  /** A random number for the volume, four words, given once. */
+  VOLUME: 4,
+  /** The higher of two whole records counts. */
+  GENERATION: 8,
+  /** A random number, two words, that each new owner changes before its first commit. */
+  OWNER: 9,
+  /** Where a mount goes on in the log: the block of the next group, and number and checksum of the one before. */
+  LOG_BLOCK: 11, LOG_GROUP: 12, LOG_SUM: 13,
+  /** A group that was surely saved when this record was written. A log that ends before it is damaged. */
+  LOG_SAVED: 14,
+  /** The tree as it was at that place: block, checksum and level of its top node, or 0, and how many nodes it has. */
+  TREE: 15, TREE_SUM: 16, TREE_LEVEL: 17, TREE_NODES: 18,
+  /** The first block of the map of what was in use then, its checksum, and how many blocks it has. */
+  MAP: 19, MAP_SUM: 20, MAP_BLOCKS: 21,
+  SUM: 31,
+} as const
+
+const VOLUME_WORDS = 4
+const OWNER_WORDS = 2
+const random = (words: Int32Array, at: number, count: number): void => void crypto.getRandomValues(words.subarray(at, at + count))
+
+/** The record of a volume that holds nothing yet. */
+export function firstRoot(logBlock: number): Int32Array {
+  const root = new Int32Array(ROOT_WORDS)
+  root.set(MAGIC)
+  root[R.VERSION] = VERSION
+  root[R.LOG_BLOCK] = logBlock
+  random(root, R.VOLUME, VOLUME_WORDS)
+  random(root, R.OWNER, OWNER_WORDS)
+  return root
+}
+
+/** The two places take turns, so the record before stays whole while the next one is written. */
+const placeOf = (generation: number): number => (generation & 1) * PAGE
+
+const Slot = { WHOLE: "whole", BLANK: "blank", TORN: "torn", FOREIGN: "foreign", NEWER: "newer" } as const
+type Slot = (typeof Slot)[keyof typeof Slot]
+
+function judge(words: Int32Array): Slot {
+  if (words.every((word) => word === 0)) return Slot.BLANK
+  const isOurs = words[0] === MAGIC[0] && words[1] === MAGIC[1]
+  if (!isOurs) return Slot.FOREIGN
+  if (words[R.SUM] !== checksum(words, 0, R.SUM, SUM_SEED)) return Slot.TORN
+  return words[R.VERSION] === VERSION && (words[R.FEATURES]! & ~KNOWN_FEATURES) === 0 ? Slot.WHOLE : Slot.NEWER
+}
+
+/** The newest whole record, or undefined for a file that nothing was ever saved in. Anything else throws `VolumeError`. */
+export function readRoot(file: DiskFile): Int32Array | undefined {
+  const slots = [0, PAGE].map((at) => {
+    const words = new Int32Array(ROOT_WORDS)
+    file.read(new Uint8Array(words.buffer), { at })
+    return { words, state: judge(words) }
+  })
+  const has = (state: Slot): boolean => slots.some((slot) => slot.state === state)
+  if (has(Slot.NEWER)) throw new VolumeError(Trouble.UNKNOWN_VERSION, "this volume was written by a newer version")
+  const whole = slots.filter((slot) => slot.state === Slot.WHOLE).map((slot) => slot.words)
+  if (whole.length > 0) return whole.reduce((a, b) => (b[R.GENERATION]! > a[R.GENERATION]! ? b : a))
+  // The second record is written with the first commit. Without a trace of it, the first one never got as far as being saved.
+  const isNew = slots[0]!.state === Slot.BLANK && isBlank(file)
+  if (isNew) return undefined
+  if (has(Slot.TORN)) throw new Damaged("both root records")
+  throw new VolumeError(Trouble.FOREIGN, "this file is not a volume")
+}
+
+/** Nothing in the first segment, except perhaps part of the first record. Files of other kinds may begin with zeros too. */
+function isBlank(file: DiskFile): boolean {
+  const words = new Int32Array(SEGMENT / 4)
+  file.read(new Uint8Array(words.buffer), { at: 0 })
+  const record = words.subarray(PAGE / 4, PAGE / 4 + ROOT_WORDS)
+  if (record.some((word) => word !== 0) && record[0] !== MAGIC[0]) return false
+  record.fill(0)
+  return words.every((word) => word === 0)
+}
+
+/**
+ * The root record in use. A change is written to one place, and with the flush after that to the other. Only then does
+ * nothing on disk lead to what was there before the change, whichever of the two is damaged later.
+ */
+export class Root {
+  private left = 0
+  private isWritten = false
+  private settled: (() => void)[] = []
+  /** `words` belongs to this from now on. `isNew` when no place has it yet. */
+  constructor(
+    private readonly file: DiskFile,
+    readonly words: Int32Array,
+    isNew: boolean,
+  ) {
+    if (isNew) this.left = 2
+  }
+
+  /** Nothing has been written to this volume yet. */
+  get isBlank(): boolean {
+    return this.words[R.GENERATION] === 0
+  }
+
+  /** Change words of the record. `then` runs when both places have them. */
+  change(change: (words: Int32Array) => void, then?: () => void): void {
+    // Another write before the flush would go to the other place, and a crash could then hurt both.
+    if (this.isWritten) throw new Error("the root record is on its way to the disk")
+    change(this.words)
+    this.left = 2
+    if (then) this.settled.push(then)
+  }
+
+  /** Before a flush: write the record to the older place, if that still has to be done. */
+  write(savedGroup: number): void {
+    if (this.left === 0 || this.isWritten) return
+    const next = this.words.slice()
+    next[R.GENERATION]!++
+    next[R.LOG_SAVED] = savedGroup
+    next[R.SUM] = checksum(next, 0, R.SUM, SUM_SEED)
+    writeAll(this.file, new Uint8Array(next.buffer), placeOf(next[R.GENERATION]!))
+    this.words.set(next)
+    this.isWritten = true
+  }
+
+  /** Write the record that counts once more, in its place. */
+  repeat(): void {
+    writeAll(this.file, new Uint8Array(this.words.buffer), placeOf(this.words[R.GENERATION]!))
+  }
+
+  /** After a flush. */
+  flushed(): void {
+    if (!this.isWritten) return
+    this.isWritten = false
+    if (--this.left > 0) return
+    for (const then of this.settled.splice(0)) then()
+  }
+
+  /** From now on this Worker is the one that writes. Whoever had the volume before can see that. */
+  claim(): void {
+    this.change((words) => random(words, R.OWNER, OWNER_WORDS))
+  }
+
+  /** The same volume, and nobody else has written to it. */
+  isSame(other: Int32Array): boolean {
+    for (let i = R.VOLUME; i < R.VOLUME + VOLUME_WORDS; i++) if (other[i] !== this.words[i]) return false
+    for (let i = R.OWNER; i < R.OWNER + OWNER_WORDS; i++) if (other[i] !== this.words[i]) return false
+    return true
+  }
+}

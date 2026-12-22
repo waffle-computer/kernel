@@ -29,6 +29,10 @@ export class MemoryFile implements DiskFile {
     this.pending.clear()
     this.flushes++
   }
+  /** As if everything written so far were on the disk, although it is not. */
+  forget(): void {
+    this.pending.clear()
+  }
   getSize(): number {
     return this.data.length
   }

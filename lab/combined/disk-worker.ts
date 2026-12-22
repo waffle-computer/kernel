@@ -1,8 +1,8 @@
 /// <reference lib="webworker" />
 /** The one Worker that touches OPFS. It mounts the volume, then saves changes and brings pages in for everybody. */
-import { openDiskFile } from "../files/src/shared/disk-file.ts"
+import { VolumeFile } from "../files/src/shared/disk-file.ts"
 import { type DiskSleep, runDisk } from "../files/src/shared/disk-loop.ts"
-import { holdDisk } from "../files/src/shared/disk-watch.ts"
+import { holdLife, holdVolume } from "../files/src/shared/disk-watch.ts"
 import { Head, type Layout } from "../files/src/shared/layout.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
 import { Kernel } from "./kernel/kernel.ts"
@@ -17,6 +17,8 @@ export interface DiskSetup {
   readonly at: Layout
   /** The volume, which is one file. */
   readonly name: string
+  /** A random text. This Worker holds the Web Lock of that name as long as it lives, and the page waits for it. */
+  readonly life: string
   readonly checkpointAt?: number
   /** Longest sleep without a break, or 0 for sleeping until woken. */
   readonly napMs?: number
@@ -35,19 +37,30 @@ function sleeper(w: Int32Array, kernel: Kernel, napMs: number): DiskSleep {
 }
 
 addEventListener("message", async ({ data }: MessageEvent<DiskSetup>) => {
-  const { tables, memory, at, name, checkpointAt, napMs = 0 } = data
+  const { tables, memory, at, name, life, checkpointAt, napMs = 0 } = data
   const kernel = new Kernel(tables, DISK_OWNER)
   try {
-    // Before it opens the file: this keeps a second owner out, and tells the page when this one is gone.
-    await holdDisk(name)
-    const file = await openDiskFile(name)
+    await holdLife(life)
+    // The root from before the wait for the lock: a clear meanwhile has made it another one.
+    const root = await VolumeFile.root()
+    let giveBack = await holdVolume(name)
+    const file = await VolumeFile.open(name, root)
     const started = performance.now()
     const disk = openVolume(memory, at, STORE_OWNER, file)
     if (checkpointAt) disk.checkpointAt = checkpointAt
     disk.onAnswered = () => kernel.wakeDiskWaiters()
     postMessage({ ready: performance.now() - started })
     const w = new Int32Array(memory)
-    runDisk(w, at, STORE_OWNER, disk, sleeper(w, kernel, napMs))
+    await runDisk({
+      w,
+      at,
+      owner: STORE_OWNER,
+      disk,
+      file,
+      sleep: sleeper(w, kernel, napMs),
+      takeLock: async () => void (giveBack = await holdVolume(name)),
+      giveLockBack: () => giveBack(),
+    })
   } catch (error) {
     kernel.wakeDiskWaiters()
     postMessage({ error: String((error as Error).stack ?? error) })
