@@ -45,7 +45,6 @@ const sides: readonly Side[] = [
       "browser/process-broker/sleep/admission.ts",
       "browser/process-broker/sleep/admission-pressure.ts",
       "browser/process-broker/sleep/admission-reservation.ts",
-      "core/control/until-aborted.ts",
     ],
   },
   {
