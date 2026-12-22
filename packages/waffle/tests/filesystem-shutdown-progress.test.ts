@@ -358,7 +358,7 @@ test("a retry already running when disposal begins gets its last one within a sh
 })
 
 /** Two volumes opened at `/` and `/second`, and a way to hold every lookup on one of them. */
-async function twoWorkspaces(options: Pick<OpenOptions, "onAnswer"> = {}) {
+async function twoWorkspaces(options: Pick<OpenOptions, "onAnswer" | "limitMs"> = {}) {
   const { time, storage } = slowDisk()
   const api = createBrowserWorkspacesApi()
   const first = (await api.create({ name: "first" })).id
@@ -384,12 +384,13 @@ async function twoWorkspaces(options: Pick<OpenOptions, "onAnswer"> = {}) {
     return !held()
   }
   /** Step the clock until disposal fails for its stuck volume. */
-  const failsForStuck = async (disposal: Promise<unknown>) => {
+  const failsForStuck = async (disposal: Promise<unknown>, stepMs = READ_MS) => {
+    const { limitMs = LIMIT_MS } = options
     let settled = false
     void disposal.finally(() => (settled = true))
     await messagesArrive()
-    for (let passed = 0; !settled && passed < 3 * LIMIT_MS; passed += READ_MS) {
-      time.advance(READ_MS)
+    for (let passed = 0; !settled && passed < 3 * limitMs; passed += stepMs) {
+      time.advance(stepMs)
       await messagesArrive()
     }
     expect(settled).toBe(true)
@@ -503,6 +504,26 @@ test.each(["guest", "page"] as const)(
     expect(await reopenedText(FILE)).toBe("new")
   },
 )
+
+test("a limit shorter than the usual delay before a save still saves a healthy volume", async () => {
+  const { first, filesystem, hold, reached, failsForStuck, reopenedText } = await twoWorkspaces({
+    limitMs: 25,
+  })
+  await filesystem.writeFile(SECOND_FILE, "old")
+  // Not the first volume: it would open its files now, and make no lookup to hold later.
+  const root = await filesystem.root("/second")
+  await root.sync()
+  await root.close()
+  await filesystem.writeFile(FILE, "unsaved")
+  hold(first)
+  // The page joins this sync before it asks the kernel to dispose, so no release starts.
+  void filesystem.sync().catch(() => {})
+  await reached.promise
+  await filesystem.writeFile(SECOND_FILE, "new")
+
+  await failsForStuck(failureOf(filesystem), 1)
+  expect(await reopenedText(SECOND_FILE)).toBe("new")
+})
 
 test("a save that failed after disposal began is made by the final sync once there is room", async () => {
   const { storage, filesystem, open, run, answer } = await firstVolumeStuck()

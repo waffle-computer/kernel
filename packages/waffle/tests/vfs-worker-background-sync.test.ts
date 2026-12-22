@@ -1787,7 +1787,7 @@ test("shutdown makes a waiting retry at once, and no more after it fails", async
   const { clock, driver, saves, scheduler, fail } = failingDisk()
   scheduler.noteChange(driver, false)
   expect(saves).toHaveLength(0)
-  scheduler.beginLastRetries()
+  scheduler.beginShutdown()
   await clock.advanceBy(0)
   expect(saves).toHaveLength(1)
   await fail(0)
@@ -1795,10 +1795,47 @@ test("shutdown makes a waiting retry at once, and no more after it fails", async
   await clock.advanceBy(10 * MAX_COMMIT_RETRY_MS)
   expect(saves).toHaveLength(1)
   // Disposal says so again after the page did.
-  scheduler.beginLastRetries()
+  scheduler.beginShutdown()
   scheduler.noteChange(driver, false)
   await clock.advanceBy(10 * MAX_COMMIT_RETRY_MS)
   expect(saves).toHaveLength(1)
+  expect(clock.pendingCount).toBe(0)
+})
+
+test("from shutdown on, a disk with writes saves without the usual delay", async () => {
+  const clock = new ControlledSyncClock()
+  const dirtyDriver = (): BackgroundSyncDriver => ({
+    awaitsRetry: false,
+    hasPendingWrites: true,
+    isHolding: false,
+    isWorkingEpoch: () => false,
+  })
+  const before = dirtyDriver()
+  const after = dirtyDriver()
+  const saved: BackgroundSyncDriver[] = []
+  const scheduler = new BackgroundSyncScheduler(
+    {
+      canSync: () => true,
+      isParked: () => false,
+      isOwnedDriver: () => true,
+      ownedDrivers: () => [before, after],
+      syncDriver: async (driver) => {
+        saved.push(driver)
+        return { kind: "durable", volume: "disk", commit: 1n, throughMutation: 1n }
+      },
+      syncPressureEpoch: async () => undefined,
+    },
+    clock,
+  )
+  scheduler.noteChange(before)
+  await clock.advanceBy(0)
+  expect(saved).toEqual([])
+  scheduler.beginShutdown()
+  await clock.advanceBy(0)
+  expect(saved).toEqual([before])
+  scheduler.noteChange(after)
+  await clock.advanceBy(0)
+  expect(saved).toEqual([before, after])
   expect(clock.pendingCount).toBe(0)
 })
 
@@ -1809,7 +1846,7 @@ test("a retry running when shutdown begins gets its last one without the long ba
     await clock.advanceBy(MAX_COMMIT_RETRY_MS)
     if (saves.length < 7) await fail(saves.length - 1)
   }
-  scheduler.beginLastRetries()
+  scheduler.beginShutdown()
   await fail(6)
   await clock.advanceBy(FIRST_COMMIT_RETRY_MS)
   expect(saves).toHaveLength(8)

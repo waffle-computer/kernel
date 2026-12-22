@@ -641,7 +641,7 @@ export class VfsKernelWorkerHost {
    */
   private async endParkedWaits(): Promise<void> {
     this.parkedWaitsEnded = true
-    this.bgSync.beginLastRetries()
+    this.bgSync.beginShutdown()
     void this.viewHost.close()
     for (const disk of this.ownedDisks()) disk.abortHandoff?.()
     this.storagePark?.endWaits()
