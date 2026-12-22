@@ -18,9 +18,17 @@ interface Violation {
 /** All that the user did, which is what the program has to have answered. */
 export class Transcript {
   readonly typed: string[] = []
-  /** How many signals the user sent. */
-  sent = 0
+  private signals = 0
   private words = 0
+
+  /** How many signals the user sent. */
+  get sent(): number {
+    return this.signals
+  }
+
+  signalSent(): void {
+    this.signals += 1
+  }
 
   nextWord(): string {
     this.words += 1

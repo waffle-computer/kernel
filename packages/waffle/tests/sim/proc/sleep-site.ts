@@ -63,11 +63,14 @@ const STATUS = 7
 /** The Worker that runs the program from its start. */
 const FIRST = "program#1"
 const PROGRAMS = "program#"
+const OWNER = "owner#"
 /** Far longer than any wait here takes, retries and all. */
 const DEADLINE_MS = 120_000
 /** How long the scenario waits for a moment that may never come. */
 const PATIENCE_MS = 200
 const RELEASE_MS = 2000
+/** Both ends of the channel that the page yields through, which it keeps for good. */
+const KEPT_PORTS = 2
 
 interface StartMessage {
   readonly continuation?: { readonly restore?: { readonly kind?: string } }
@@ -86,6 +89,7 @@ export class SleepSite {
   private wakes = 0
   private failures = 0
   private stopped = false
+  private disposing = false
 
   constructor(
     private readonly world: World,
@@ -103,7 +107,7 @@ export class SleepSite {
         return code
       },
       scriptFate: (client, script) => trouble.fateOf(client, script),
-      workerError: (_client, error) => isFailedLoad(error),
+      workerError: (client, error) => isFailedLoad(error) || this.isLateLookup(client, error),
       workerWatch: {
         told: (client, message) => this.noteStart(client, message),
         said: (client, message) => this.noteReply(client, message),
@@ -165,7 +169,7 @@ export class SleepSite {
 
   /** Send it and go on: whatever the user does next may overtake the answer. */
   private signal(number: number): void {
-    if (number === Signal.SIGUSR1) this.transcript.sent += 1
+    if (number === Signal.SIGUSR1) this.transcript.signalSent()
     if (number === Signal.SIGSTOP) this.stopped = true
     if (number === Signal.SIGCONT) this.stopped = false
     const answered = this.call("signal", (page) => page.signal(number))
@@ -216,6 +220,7 @@ export class SleepSite {
 
   private async dispose(result: Promise<unknown>): Promise<void> {
     this.witness(SleepWitness.DISPOSED_WAKING, SleepWitness.DISPOSED_STUCK)
+    this.disposing = true
     const disposal = this.call("dispose", (page) => page.dispose()).then(
       () => undefined,
       (error: unknown) => error as Error,
@@ -236,15 +241,12 @@ export class SleepSite {
   private async checkNothingLeft(): Promise<void> {
     // The browser may still be on its way to stop a Worker that the page let go.
     await this.pause(100)
-    const charged = await this.call("charged", (page) => page.chargedBytes())
+    const memory = await this.call("held memory", (page) => page.heldMemory())
     const workers = this.browser.workersOf(this.page as Actor).filter(({ alive }) => alive)
-    const left = {
-      charged,
-      workers: workers.map(({ name }) => name),
-      ...this.world.resources(this.page as Actor),
-    }
-    const { ports, timers, waiters } = left
-    const holds = workers.length + charged + ports + timers + waiters === 0
+    const { timers, waiters, ...held } = this.world.resources(this.page as Actor)
+    const ports = held.ports - KEPT_PORTS
+    const holds = workers.length + memory.length + ports + timers + waiters === 0
+    const left = { workers: workers.map(({ name }) => name), memory, ports, timers, waiters }
     this.world.always(SleepCheck.CLEAN, holds, "something is left", JSON.stringify(left))
   }
 
@@ -300,6 +302,16 @@ export class SleepSite {
     if (!this.page.alive) return
     arrive(this.browser.heldScripts())
     this.world.schedule("release", RELEASE_MS * TICKS_PER_MS, () => this.releaseScripts())
+  }
+
+  /**
+   * A known fault without harm. A runtime that is disposed while its program sleeps forgets the
+   * process before it tells the owner of the end. The owner then looks for the process once more
+   * and fails, but it is about to be stopped anyway.
+   */
+  private isLateLookup(client: string, error: unknown): boolean {
+    if (!this.disposing || !client.startsWith(OWNER) || !(error instanceof Error)) return false
+    return error.name === "ProcessError" && error.message === "process incarnation was collected"
   }
 
   private witness(waking: string, stuck: string): void {

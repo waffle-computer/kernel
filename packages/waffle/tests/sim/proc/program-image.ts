@@ -61,6 +61,8 @@ interface IdleWait {
 }
 
 const RETRY = "retry"
+/** The simulated program uses none that it could measure. */
+const NO_CPU_TIME = 0
 
 type Post = RuntimeWorkerHost["postMessage"]
 
@@ -164,7 +166,7 @@ export class ProgramImage {
     const captured = { kind: CapturedMemoryKind.DENSE, totalBytes: byteLength, data: memory }
     const snapshot = { ...SNAPSHOT_CURSOR, id, rooted: true, memory: captured }
     this.post({ type: WorkerMessageType.SLEEP_CAPTURE, joinKey, snapshot })
-    const length = writeSleepFinish(this.lane.scratch, this.lane.scratchView, id, 0)
+    const length = writeSleepFinish(this.lane.scratch, this.lane.scratchView, id, 0, NO_CPU_TIME)
     const finished = await this.answer(this.lane.publishFinish(id, length), false)
     if (finished !== 0) return this.stayAwake(token)
     this.detach()
@@ -221,7 +223,7 @@ export class ProgramImage {
     return false
   }
 
-  private checkAlive(): void {
+  checkAlive(): void {
     if (isOwnerFaulted(this.request.processOwner!.fault)) throw new ImageEnded("The owner is gone")
     if (readOutcome(this.row.signals.outcome)) throw new ImageEnded("The process ended")
     if (isRevoked(this.request.filesystem)) throw new ImageEnded("The page revoked the image")

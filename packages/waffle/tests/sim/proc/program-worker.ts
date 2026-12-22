@@ -1,10 +1,17 @@
-import { EAGAIN } from "../../../core/control/errno.js"
+import { EAGAIN, EINTR } from "../../../core/control/errno.js"
 import { SleepWaitKind, type SleepWait } from "../../../core/control/sleep.js"
 import type { RuntimeWorkerRequest, SleepRestoreSource } from "../../../browser/worker/contracts.js"
 import { workerEntrypoints } from "../../../browser/worker/image-lifetime.js"
 import type { HiddenWake } from "../../../browser/worker/sleep/wake.js"
 import { ResourceKind } from "../../../proc/owner/resource-kind.js"
-import { setSignalDisposition, SignalDisposition, takeSignal } from "../../../proc/signals.js"
+import {
+  changeSignalMask,
+  setSignalDisposition,
+  signalBit,
+  SignalDisposition,
+  SignalMaskHow,
+  takeSignal,
+} from "../../../proc/signals.js"
 import {
   encodeOwnerTtyAbandonRead,
   encodeOwnerTtyRead,
@@ -13,7 +20,7 @@ import {
   type TtyWakeRead,
 } from "../../../proc/tty/endpoint.js"
 import { Signal } from "../../../proc/types.js"
-import { ImageEnded, Interrupted, ProgramImage, Withdrawn } from "./program-image.js"
+import { ImageEnded, Interrupted, ProgramImage, Withdrawn, type Reply } from "./program-image.js"
 import { memoryOf, stateIn, type ProgramState } from "./program-memory.js"
 import { EXIT, IDLE_MS, READY, RESTARTS, says, SIGNALED } from "./program-words.js"
 
@@ -110,26 +117,28 @@ class Reader {
 
   /** One call of `read()`, as `proc/abi/sleep.ts` makes it. No text when a signal ended it. */
   private async call(retry: Retry | undefined): Promise<string | undefined> {
+    let probe = retry !== undefined
+    for (;;) {
+      const reply = await this.attempt(retry, probe).catch(interruption)
+      if (reply && reply.result !== -EINTR) return this.textOf(reply)
+      probe = false
+      if (!this.restarts)
+        await this.image.ask(encodeOwnerTtyAbandonRead(), false).catch(interruption)
+      await this.handleSignals()
+      if (!this.restarts) return undefined
+    }
+  }
+
+  private async attempt(retry: Retry | undefined, probe: boolean): Promise<Reply> {
     const { control } = this.image
     const idle = control && !retry?.refused ? { control, idleMs: this.idleMs } : undefined
     const wakeRead = this.wakeRead(retry, idle !== undefined)
-    let probe = retry !== undefined
-    for (;;) {
-      try {
-        if (probe) {
-          await this.image.whileStopped()
-          probe = false
-          const reply = await this.image.ask(this.readFrame(TtyWait.WAKE_PROBE, wakeRead), false)
-          if (reply.result !== -EAGAIN) return textOf(reply)
-        }
-        return textOf(await this.image.ask(this.readFrame(TtyWait.BLOCK, wakeRead), true, idle))
-      } catch (error) {
-        if (!(error instanceof Interrupted)) throw error
-        if (!this.restarts && wakeRead) await this.image.ask(encodeOwnerTtyAbandonRead(), false)
-        await this.handleSignals()
-        if (!this.restarts) return undefined
-      }
+    if (probe) {
+      await this.image.whileStopped()
+      const reply = await this.image.ask(this.readFrame(TtyWait.WAKE_PROBE, wakeRead), false)
+      if (reply.result !== -EAGAIN) return reply
     }
+    return this.image.ask(this.readFrame(TtyWait.BLOCK, wakeRead), true, idle)
   }
 
   private wakeRead(retry: Retry | undefined, idle: boolean): TtyWakeRead | undefined {
@@ -143,9 +152,14 @@ class Reader {
 
   private async handleSignals(): Promise<void> {
     const { signalState, interrupt } = this.image.row.signals
-    while (takeSignal(signalState, interrupt) !== 0) {
+    for (;;) {
+      const signal = takeSignal(signalState, interrupt)
+      if (signal === 0) return
+      // As `sigaction` does it, no second one interrupts the handler.
+      changeSignalMask(signalState, SignalMaskHow.BLOCK, signalBit(signal))
       this.state.signals += 1
       await this.write(this.answer(SIGNALED, this.state.signals))
+      changeSignalMask(signalState, SignalMaskHow.UNBLOCK, signalBit(signal), interrupt)
     }
   }
 
@@ -157,10 +171,22 @@ class Reader {
     let rest = new TextEncoder().encode(text)
     while (rest.length > 0) {
       const frame = encodeOwnerTtyWrite(this.terminal.endpointId, rest, TtyWait.BLOCK)
-      const reply = await this.image.ask(frame, false)
-      if (reply.result < 0) throw new Error(`The terminal refused a write: ${reply.result}`)
-      rest = rest.subarray(reply.result)
+      const reply = await this.image.ask(frame, true).catch(interruption)
+      if (reply && reply.result !== -EINTR) rest = rest.subarray(this.countOf(reply))
+      else await this.handleSignals()
     }
+  }
+
+  private textOf(reply: Reply): string {
+    this.countOf(reply)
+    return new TextDecoder().decode(reply.payload)
+  }
+
+  private countOf({ result }: Reply): number {
+    if (result >= 0) return result
+    // The owner refuses all that a killed process still asked for.
+    this.image.checkAlive()
+    throw new Error(`The terminal refused a call: ${result}`)
   }
 }
 
@@ -169,9 +195,9 @@ function tokenOf(error: unknown): Withdrawn {
   throw error
 }
 
-function textOf({ result, payload }: { result: number; payload: Uint8Array }): string {
-  if (result < 0) throw new Error(`The terminal refused a read: ${result}`)
-  return new TextDecoder().decode(payload)
+/** A signal may also end the call before it has an answer. */
+function interruption(error: unknown): undefined {
+  if (!(error instanceof Interrupted)) throw error
 }
 
 async function startReader(image: ProgramImage): Promise<number | undefined> {
