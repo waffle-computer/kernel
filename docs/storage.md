@@ -144,8 +144,8 @@ failure (`EIO`) or denied storage (`STORAGE_UNAVAILABLE`) propagates and nothing
 newer build's volume fails `UNSUPPORTED_FORMAT` and is never deleted. A volume that opens fails
 `EINVAL`; like any boot, the open first finishes the volume's crash recovery. A catalog id fails
 `EINVAL`: catalog workspaces are removed with `remove`, which never deletes a corrupt volume. A
-name with no volume resolves without doing anything. If the site's data is cleared while it runs, it
-fails with `OWNER_LOST` unless it finds the volume already gone: reload the page.
+name with no volume resolves without doing anything. Before each attempt to delete, it checks the
+OPFS root: if the root has changed, the call fails with `OWNER_LOST`, and the page needs a reload.
 `createWorkspacesApi` without OPFS fails `ENOTSUP`.
 
 ## Dispose a runtime
