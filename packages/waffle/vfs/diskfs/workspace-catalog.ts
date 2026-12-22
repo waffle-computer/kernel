@@ -28,12 +28,12 @@ const CATALOG_OVERHEAD_BYTES = CATALOG_HEADER_BYTES + CATALOG_TRAILER_BYTES
 const catalogEncoder = new TextEncoder()
 const catalogDecoder = new TextDecoder("utf-8", { fatal: true })
 
-export const CatalogRowState = {
+export const CatalogRowState = Object.freeze({
   DRAFT: "draft",
   ACTIVE: "active",
   DELETING: "deleting",
   DELETED: "deleted",
-} as const
+} as const)
 export type CatalogRowState = (typeof CatalogRowState)[keyof typeof CatalogRowState]
 
 /**

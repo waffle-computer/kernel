@@ -4,7 +4,7 @@ import { VfsErrorCode } from "../shared/error-code.js"
 // Canonical big-endian fixed-width numeric + length-delimited byte key codecs (Spec Section 6).
 // Unsigned lexicographic comparison never collides across namespaces or variable-length names.
 
-export const KeyTag = {
+export const KeyTag = Object.freeze({
   INODE: 1,
   DIR_ENTRY: 2,
   FILE_BLOCK: 3,
@@ -16,7 +16,7 @@ export const KeyTag = {
   EXTENT: 9,
   FREE_INTERVAL: 10,
   RESERVED_INTERVAL: 11,
-} as const
+} as const)
 
 // Every key starts with its tag byte. The offsets below are from the start of the key.
 const TAG_BYTES = 1

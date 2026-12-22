@@ -23,11 +23,11 @@ const MAX_COMMIT_SEQUENCE = 0xffff_ffff_ffff_fffen
 /** One past the last version 1 PBN: 43 address bits. */
 const MAX_HIGH_WATER_MARK = 1n << 43n
 
-export const LifecycleState = {
+export const LifecycleState = Object.freeze({
   ACTIVE: 1,
   DELETING: 2,
   DELETED: 3,
-} as const
+} as const)
 
 type LifecycleCode = (typeof LifecycleState)[keyof typeof LifecycleState]
 

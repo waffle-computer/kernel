@@ -436,10 +436,10 @@ export function checkedWaitIdOptions(options: number): number {
   }
   return options
 }
-export const WaitFlag = {
+export const WaitFlag = Object.freeze({
   UNTRACED: 2,
   CONTINUED: 8,
-} as const
+} as const)
 const WAIT_FLAGS_MASK = WaitFlag.UNTRACED | WaitFlag.CONTINUED
 export function checkedWaitFlags(flags: number): number {
   if (
