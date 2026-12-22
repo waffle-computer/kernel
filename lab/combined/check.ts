@@ -26,7 +26,7 @@ import { VFORK_CASES } from "./vfork-cases.ts"
 const HANG_MS = 8000
 
 export async function boot(trace?: (line: string) => void, more: Partial<HostOptions> = {}, added: readonly string[] = []): Promise<SuspendHost> {
-  const guests = GUEST_NAMES.concat(ADDED_GUESTS, added)
+  const guests = Array.from(new Set(GUEST_NAMES.concat(ADDED_GUESTS, added)))
   const rows = (await releasedPrograms()).concat(guests.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
   return bootWith(rows, (id) => `${guests.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`, trace, more)
 }

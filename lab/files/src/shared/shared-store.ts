@@ -262,13 +262,16 @@ export class SharedStore implements Store {
   private tellAt(change: Change, ino: number, dir: number, path: string): void {
     if (this.hears(change)) this.tell(change, ino, this.entryFor(ino, dir, path))
   }
-  /** The name in `path` that led to `ino`, or 0 when it was a link or no name. */
-  private entryFor(ino: number, dir: number, path: string): number {
+  /** The name that `path` has just led to `ino` with, also through links, or 0 when it was no name. */
+  private entryFor(ino: number, dir: number, path: string, links = 0): number {
     const parent = this.parentOf(dir, path)
     if (parent < 0 || parent >= COMPUTED || this.leafIsDots(path)) return 0
     this.pack(path, this.leafFrom, this.leafTo)
     const d = this.find(parent)
-    return d > 0 && this.w[this.at.dentry + d * D.WORDS + D.CHILD] === ino ? d : 0
+    const child = d > 0 ? this.w[this.at.dentry + d * D.WORDS + D.CHILD]! : 0
+    if (child === ino) return d
+    const isLink = child !== 0 && links < LOOP_MAX && this.w[this.inode(child) + I.MODE]! >>> 16 === FileType.LINK
+    return isLink ? this.entryFor(ino, parent, this.linkText(child), links + 1) : 0
   }
   /** `handle` is new and comes from `path`. */
   protected tellOpened(handle: number, dir: number, path: string): void {
