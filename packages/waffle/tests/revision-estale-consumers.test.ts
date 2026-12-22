@@ -11,7 +11,7 @@ import {
   ExecutionKind,
 } from "../proc/registry.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
-import { loadWafflify } from "../interrupt/wafflify.js"
+import { loadWafflify } from "../interrupt/wafflify-prepare.js"
 import { compileLeasedWasm, snapshotPreparedReceipts } from "../runtime/program-definition.js"
 import { exportWorkspaceArchive } from "../vfs/archive/export.js"
 import { replaceWholeFileIfMatches } from "../vfs/worker/conditional-write.js"

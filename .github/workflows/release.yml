@@ -183,6 +183,7 @@ jobs:
         with:
           path: |
             packages/waffle/interrupt/wafflify.wasm
+            packages/waffle/interrupt/wafflify-prepare.wasm
             packages/waffle/interrupt/wafflify.sha256
             packages/waffle/interrupt/wafflify.input-hash
           key: ${{ steps.wafflify-key.outputs.key }}

@@ -14,7 +14,7 @@ import {
 import type { WasiTarget } from "../../../../tools/wasi-libc-install.ts"
 import { InterruptProfile } from "../../core/interrupt-profile.js"
 import { rewriteInterrupts } from "../../interrupt/rewriter.ts"
-import { loadWafflify } from "../../interrupt/wafflify.js"
+import { loadWafflify } from "../../interrupt/wafflify-prepare.js"
 import { THREAD_DEFAULT_MEMORY_PAGES } from "../../memory/shared-memory-limits.js"
 import { run } from "../../tooling/libc/packed-toolchain.ts"
 import { Program, exceptionFixtures } from "./programs.js"

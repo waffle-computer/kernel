@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { InterruptProfile } from "../packages/waffle/core/interrupt-profile.ts"
 import { compileInterruptibleOwned } from "../packages/waffle/interrupt/loader-internal.ts"
 import { threadModuleDeclaration } from "../packages/waffle/memory/declarations.ts"
-import { loadWafflify } from "../packages/waffle/interrupt/wafflify.ts"
+import { loadWafflify } from "../packages/waffle/interrupt/wafflify-prepare.ts"
 import { WasmForkImport, WasmImportModule, WasmOp } from "../packages/waffle/memory/wasm-format.ts"
 import {
   assembleWasmModule,

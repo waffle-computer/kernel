@@ -1,5 +1,22 @@
 # @waffle-os/runtime
 
+## 0.0.210
+
+### Patch Changes
+
+- f7fa500: Pass audio and media sessions to `runtime.spawn` and `startCommand` to let WebAssembly commands use Web Audio and WebCodecs. Descendants inherit the selection. Each program that imports a selected service gets its own grant, shared by its threads.
+- 5596900: Evict cached file blocks 64 at a time. Installing programs and writing many files no longer searches the block cache for its oldest entry on every block.
+- 5596900: Keep recently used filesystem tree nodes cached without reordering the cache on every lookup.
+- bc43354: Keep guest-only process and filesystem code out of the page, so it loads about 44 KB less compressed JavaScript at startup and 76 KB less by the time its first program starts.
+- 5596900: Write the version strings in every `stat` reply straight into the reply buffer instead of encoding each one into a temporary array first.
+- 3a2a6ca: Fork faster. A fork reads the parent's memory in unrolled 32-bit words to find the pages in use, and the child clears only the memory its data segments cover instead of everything below its initial size. A module whose data placement is not known in advance still has its whole initial memory cleared.
+- 795c406: Mount and collect garbage on a badly fragmented workspace much faster. Adding a run of free blocks now finds its place by halving, where it used to scan every free run from the start. A workspace whose saved list of free blocks is damaged now fails to mount as corrupt, instead of failing later or reusing the wrong blocks.
+- 5d59cbc: Make the lazily loaded GPU worker about 1.6 KB smaller after compression.
+- 04e0d02: Keep functions of more than 10,000 IR nodes out of their only caller when optimizing a program. Large programs without fork, such as Blender, no longer fail staging because merged bodies outgrow Safari's optimizing tier.
+- ff2aa51: Shrink the bundled timezone data by about half. Guests still read the exact original TZif files.
+- 7d44f72: Remove the internal disk compaction pass, which nothing called. Garbage collection is unchanged.
+- 3d79cfd: Stop creating `/usr/share/zoneinfo` on the root volume. Time zone data is now served at that path when the volume has nothing there, so an embedder keeps full control of `/usr`.
+
 ## 0.0.209
 
 ### Patch Changes

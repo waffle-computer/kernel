@@ -93,9 +93,9 @@ that names an executable target. A command that names `$<TARGET_FILE:tool>` must
 
 ## Prepare a program for distribution
 
-The published `@waffle-os/runtime/tooling` entry exposes the Wasm build of Wafflify alongside the
-staging and verification helpers. Load Wafflify once in a Bun or Node build script. Staging still
-needs the pinned Linux optimizer described above.
+The published `@waffle-os/runtime/tooling` entry exposes the Wasm build of Wafflify that prepares
+programs, alongside the staging and verification helpers. Load Wafflify once in a Bun or Node build
+script. Staging still needs the pinned Linux optimizer described above.
 
 ```ts
 import { loadWafflifyPreparation, stageProgram } from "@waffle-os/runtime/tooling"

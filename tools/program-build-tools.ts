@@ -830,8 +830,9 @@ export function createWafflifyPreparation(
 
 /** Load the packaged Wasm compiler only when requested. */
 export async function loadWafflifyPreparation() {
-  const { loadWafflify }: { loadWafflify(): Promise<ProcessProgram> } =
-    runtimeRequire()("./interrupt/wafflify.js")
+  const { loadWafflify }: { loadWafflify(): Promise<ProcessProgram> } = runtimeRequire()(
+    "./interrupt/wafflify-prepare.js",
+  )
   return preparationContract(preparingRuntime, await loadWafflify()).wafflifyPreparation
 }
 
