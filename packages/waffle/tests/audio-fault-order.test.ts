@@ -30,6 +30,19 @@ test("a write the mixer fails under never reports a closed stream", () => {
   expect(report.writes.map((outcome) => outcome.result)).not.toContain(AUDIO_ERRNO.PIPE)
 })
 
+test("a wait on a closed stream never returns the state of the next stream in its slot", () => {
+  expect(report.reusedWaits.length).toBeGreaterThan(0)
+  for (const outcome of report.reusedWaits) {
+    expect(outcome).toEqual({ result: AUDIO_ERRNO.PIPE, sleptOut: 0 })
+  }
+})
+
+test("a write to a closed stream never returns the next stream's mixer failure", () => {
+  const results = report.reusedWrites.map((outcome) => outcome.result)
+  expect(results).toContain(AUDIO_ERRNO.BADF)
+  expect(results).not.toContain(AUDIO_ERRNO.IO)
+})
+
 test("no step of a mixer failure looks like a closed stream", () => {
   expect(report.stores.map((seen) => seen.wait)).not.toContain(AUDIO_ERRNO.PIPE)
   expect(report.stores.map((seen) => seen.write)).not.toContain(AUDIO_ERRNO.PIPE)

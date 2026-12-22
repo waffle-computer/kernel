@@ -353,7 +353,11 @@ export class AudioPcmRing {
     atomicsStore(this.header, AudioHeaderWord.PREFILL_FRAMES, AudioAtomicValue.ZERO)
   }
 
-  /** Reset O(1) header counters during page-side slot reuse (caller holds `guestLock`). */
+  /**
+   * Reset O(1) header counters during page-side slot reuse (caller holds `guestLock`). The
+   * generation advances before the terminal words are cleared, so a guest reading without the lock
+   * can tell whose words it read.
+   */
   resetHeaderForReuse(nextGeneration: number, contextState: AudioContextStateCode): void {
     this.resetRingCounters()
     atomicsStore(this.header, AudioHeaderWord.GENERATION, nextGeneration)

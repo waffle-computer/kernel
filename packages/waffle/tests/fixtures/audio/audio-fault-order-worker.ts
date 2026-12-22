@@ -1,8 +1,11 @@
 /**
- * Fails the mixer at every point of a guest call, and calls the guest at every point of a mixer
- * failure. Page and guest run on this one thread, so each interleaving is exact. The runtime keeps
- * the `Atomics` functions it finds at load, so this replaces them before it loads the runtime.
+ * Fails the mixer at every point of a guest call, also after another stream took over the slot, and
+ * calls the guest at every point of a mixer failure. Page and guest run on this one thread, so each
+ * interleaving is exact. The runtime keeps the `Atomics` functions it finds at load, so this
+ * replaces them before it loads the runtime.
  */
+import type { AudioContextStateCode } from "../../../browser/audio/protocol.js"
+
 let afterLoad: (() => void) | undefined
 let afterStore: (() => void) | undefined
 let afterWait: ((result: "ok" | "not-equal" | "timed-out") => void) | undefined
@@ -32,8 +35,9 @@ Atomics.wait = ((view: Int32Array, index: number, expected: number, timeout?: nu
 const { createAudioGuest } = await import("../../../browser/audio/guest.js")
 const { AUDIO_HEADER_BYTES, AudioContextStateName, AudioDirection, AudioHeaderWord } =
   await import("../../../browser/audio/protocol.js")
-const { AudioOpenStatus, AudioWaitFlag, packAudioStreamId } =
+const { AudioLockState, AudioOpenStatus, AudioSlotState, AudioWaitFlag, packAudioStreamId } =
   await import("../../../browser/audio/protocol.js")
+const { AudioPcmRing } = await import("../../../browser/audio/ring.js")
 const { WasmImportModule } = await import("../../../memory/wasm-format.js")
 const { createFakeAudioHarness, openSlotThroughPort } =
   await import("../../helpers/audio-harness.js")
@@ -45,6 +49,7 @@ const FOREVER = -1n
 interface AudioCalls {
   wait(id: number, minFrames: number, timeoutNs: bigint, flags: number): number
   write(id: number, pcmPtr: number, frames: number): number
+  close(id: number): number
 }
 
 /** One open playback stream with a full ring and a suspended context, so a wait has to block. */
@@ -54,7 +59,8 @@ async function blockedStream() {
   const status = await openSlotThroughPort(grant, 0, AudioDirection.PLAYBACK)
   if (status !== AudioOpenStatus.READY) throw new Error(`open failed with ${status}`)
   harness.setContextState(AudioContextStateName.SUSPENDED)
-  const header = new Int32Array(grant.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
+  const { buffer } = grant.connection.slots[0]!
+  const header = new Int32Array(buffer, 0, AUDIO_HEADER_BYTES / 4)
   store(header, AudioHeaderWord.GUEST_INDEX, load(header, AudioHeaderWord.CAPACITY_FRAMES))
   const memory = new WebAssembly.Memory({ initial: 1 })
   const guest = createAudioGuest(
@@ -63,9 +69,34 @@ async function blockedStream() {
     () => {},
   )
   const calls = guest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioCalls
-  const id = packAudioStreamId(0, load(header, AudioHeaderWord.GENERATION))
+  const generation = load(header, AudioHeaderWord.GENERATION)
+  const id = packAudioStreamId(0, generation)
+  const fail = () => {
+    harness.triggerProcessorError()
+    return true
+  }
+  /**
+   * Another thread closes the stream, the page gives its slot to a new one with an empty ring, and
+   * then the mixer fails. False while the guest call holds the slot, when none of this can happen.
+   */
+  const reuseThenFail = () => {
+    if (load(header, AudioHeaderWord.GUEST_LOCK) !== AudioLockState.FREE) return false
+    if (load(header, AudioHeaderWord.IN_FLIGHT_GUEST_OPS) !== 0) return false
+    const geometry = [AudioHeaderWord.CAPACITY_FRAMES, AudioHeaderWord.QUANTUM_FRAMES].map(
+      (word) => ({ word, frames: load(header, word) }),
+    )
+    calls.close(id)
+    new AudioPcmRing(buffer).resetHeaderForReuse(
+      generation + 1,
+      load(header, AudioHeaderWord.CONTEXT_STATE) as AudioContextStateCode,
+    )
+    for (const { word, frames } of geometry) store(header, word, frames)
+    store(header, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPEN)
+    return fail()
+  }
   return {
-    fail: () => harness.triggerProcessorError(),
+    fail,
+    reuseThenFail,
     wait: (timeoutNs: bigint) =>
       calls.wait(id, MIN_FRAMES, timeoutNs, AudioWaitFlag.WAIT_FOR_RESUME),
     write: () => calls.write(id, 0, 1),
@@ -73,8 +104,10 @@ async function blockedStream() {
 }
 
 type BlockedStream = Awaited<ReturnType<typeof blockedStream>>
+type GuestCall = (stream: BlockedStream) => number
+type Interruption = (stream: BlockedStream) => boolean
 
-async function countLoads(call: (stream: BlockedStream) => number): Promise<number> {
+async function countLoads(call: GuestCall): Promise<number> {
   const stream = await blockedStream()
   let loads = 0
   afterLoad = () => loads++
@@ -83,32 +116,36 @@ async function countLoads(call: (stream: BlockedStream) => number): Promise<numb
   return loads
 }
 
-/** `call`'s result with the mixer failing right after its `at`th load, and the sleeps it slept out. */
-async function failAfterLoad(at: number, call: (stream: BlockedStream) => number) {
+/**
+ * `call`'s result with `interrupt` right after its `at`th load, or after the first later load where
+ * it can happen, and the sleeps the call slept out from then on.
+ */
+async function interruptAfterLoad(at: number, call: GuestCall, interrupt: Interruption) {
   const stream = await blockedStream()
   let loads = 0
   let sleptOut = 0
-  afterLoad = () => {
-    if (++loads !== at) return
+  const observe = () => {
+    if (++loads < at) return
     afterLoad = undefined
-    stream.fail()
+    if (!interrupt(stream)) {
+      afterLoad = observe
+      return
+    }
     afterWait = (result) => {
       if (result === "timed-out") sleptOut++
     }
   }
+  afterLoad = observe
   const result = call(stream)
   afterLoad = undefined
   afterWait = undefined
   return { result, sleptOut }
 }
 
-async function failAfterEachLoad(
-  probe: (stream: BlockedStream) => number,
-  call: (stream: BlockedStream) => number,
-) {
-  const outcomes: Awaited<ReturnType<typeof failAfterLoad>>[] = []
+async function interruptAfterEachLoad(probe: GuestCall, call: GuestCall, interrupt: Interruption) {
+  const outcomes: Awaited<ReturnType<typeof interruptAfterLoad>>[] = []
   const loads = await countLoads(probe)
-  for (let at = 1; at <= loads; at++) outcomes.push(await failAfterLoad(at, call))
+  for (let at = 1; at <= loads; at++) outcomes.push(await interruptAfterLoad(at, call, interrupt))
   return outcomes
 }
 
@@ -127,21 +164,27 @@ async function callAfterEachStore() {
   return results
 }
 
+type Outcomes = Awaited<ReturnType<typeof interruptAfterEachLoad>>
+
 export interface AudioFaultOrderReport {
-  readonly waits: Awaited<ReturnType<typeof failAfterEachLoad>>
-  readonly writes: Awaited<ReturnType<typeof failAfterEachLoad>>
+  readonly waits: Outcomes
+  readonly writes: Outcomes
+  readonly reusedWaits: Outcomes
+  readonly reusedWrites: Outcomes
   readonly stores: Awaited<ReturnType<typeof callAfterEachStore>>
 }
 
+const poll: GuestCall = (stream) => stream.wait(POLL)
+const block: GuestCall = (stream) => stream.wait(FOREVER)
+const write: GuestCall = (stream) => stream.write()
+const fail: Interruption = (stream) => stream.fail()
+const reuseThenFail: Interruption = (stream) => stream.reuseThenFail()
+
 const report: AudioFaultOrderReport = {
-  waits: await failAfterEachLoad(
-    (stream) => stream.wait(POLL),
-    (stream) => stream.wait(FOREVER),
-  ),
-  writes: await failAfterEachLoad(
-    (stream) => stream.write(),
-    (stream) => stream.write(),
-  ),
+  waits: await interruptAfterEachLoad(poll, block, fail),
+  writes: await interruptAfterEachLoad(write, write, fail),
+  reusedWaits: await interruptAfterEachLoad(poll, block, reuseThenFail),
+  reusedWrites: await interruptAfterEachLoad(write, write, reuseThenFail),
   stores: await callAfterEachStore(),
 }
 postMessage(report)
