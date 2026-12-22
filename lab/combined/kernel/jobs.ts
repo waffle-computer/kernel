@@ -90,20 +90,24 @@ export function leaveGroups(kernel: Kernel, slot: number): void {
   for (const group of orphans) if (hasStopped(kernel, group) && isOrphaned(kernel, group, session, slot)) hangUp(kernel, group, slot)
 }
 function hangUp(kernel: Kernel, group: number, without: number): void {
-  signalGroup(kernel, group, Signal.HUP, without)
-  signalGroup(kernel, group, Signal.CONT, without)
+  signalGroup(kernel, group, Signal.HUP, NONE, without)
+  signalGroup(kernel, group, Signal.CONT, NONE, without)
 }
-/** Answers whether the group has a member. */
-export function signalGroup(kernel: Kernel, group: number, signal: number, without = NONE): boolean {
+/** `from` is the process that asks, or `NONE` for the system. An error when the group has no member, or none that it may signal. */
+export function signalGroup(kernel: Kernel, group: number, signal: number, from = NONE, without = NONE): number {
   const { words } = kernel
-  let found = false
+  let errno: number = -Errno.SRCH
   for (let slot = 0; slot < MAX_PROCS; slot++) {
     const row = rowOf(slot)
     if (slot === without || !isProcess(kernel, slot) || words[row + P.Group] !== group) continue
-    found = true
+    if (!kernel.maySignal(from, row, signal)) {
+      if (errno !== 0) errno = -Errno.PERM
+      continue
+    }
+    errno = 0
     if (signal > 0) kernel.sendLocked(slot, signal)
   }
-  return found
+  return errno
 }
 export function isGroupIn(kernel: Kernel, group: number, session: number): boolean {
   for (let slot = 0; slot < MAX_PROCS; slot++) {

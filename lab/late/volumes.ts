@@ -169,7 +169,10 @@ export class Volumes {
   private empty(volume: number): void {
     while (this.dropNames(volume) > 0);
     this.dropRoot(volume)
-    const { inside } = this
+    const { inside, store } = this
+    // Files that somebody else had begun to free still count their pages for this volume.
+    store.mayReap = true
+    store.reap()
     inside.begin()
     if (!this.isEnding(volume)) return void inside.abort(0)
     inside.set(mountRow(volume) + M.LIMIT, 0)

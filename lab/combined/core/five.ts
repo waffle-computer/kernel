@@ -15,6 +15,7 @@ import { GONE, Stat } from "../../abi/calls.ts"
 import { resultOf } from "../../abi/imports.ts"
 import type { Seat } from "../../abi/placement.ts"
 import { Access, accessOf, byteString, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, type Guest, Open, writeTimes, writeU64 } from "../../abi/wire.ts"
+import { LONGEST_PATH } from "../../files/src/shared/layout.ts"
 import type { CombinedCalls } from "../calls.ts"
 import type { Task } from "../task.ts"
 
@@ -36,7 +37,6 @@ export interface FiveCalls {
 export const SIGNATURES = { open: "iiiiinxiii", dup: "iii", close: "i", stat: "iiiiii", mask: "iii" } as const satisfies Record<Exclude<keyof FiveCalls, "quickMask">, string>
 
 export const FOLLOW = 1
-export const LONGEST_PATH = 4095
 export const STAT_BYTES = 96
 export const MASK_BYTES = 8
 /** `signal_mask` was called by libc itself, which does not want handlers to run in it. */

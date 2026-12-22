@@ -3,8 +3,8 @@
  * It can go once every program is linked with a libc that hands over the record of `exec-request.ts`.
  */
 import { type ExecRequest, type FileAction, FileActionKind, type SpawnRequest, type StringBlock } from "./calls.ts"
-import { isRecord, readExec, readSpawn } from "./exec-request.ts"
-import { byteString, EFAULT, EINVAL, ENOENT, type Guest, writeByteString } from "./wire.ts"
+import { isRecord, MAX_STRINGS, readExec, readSpawn } from "./exec-request.ts"
+import { byteString, E2BIG, EFAULT, EINVAL, ENOENT, type Guest, writeByteString } from "./wire.ts"
 
 /** Above every descriptor a program can have when it starts another: file actions go through these numbers. */
 const SPARE_FD = 40
@@ -33,11 +33,49 @@ interface Wire {
   readonly signalDefault?: string
 }
 
-/** Strings come out with one character per byte, like all names in the kernel: the text is read that way. */
+/** What libc writes for a full request: each byte of a string may take six characters. */
+const MAX_JSON = MAX_STRINGS * 6
+type Check = (value: unknown) => boolean
+/** A byte per character, and no NUL. An escape could name others, `\u012f` for one, whose low byte is a slash. */
+const isText: Check = (value) => typeof value === "string" && !/[^\x01-\xff]/.test(value)
+const isInt: Check = (value) => Number.isInteger(value) && ((value as number) | 0) === value
+const isSet: Check = (value) => value === undefined || (typeof value === "string" && /^\d{1,20}$/.test(value))
+const isListOf = (check: Check, most = Infinity): Check => (value) => Array.isArray(value) && value.length <= most && value.every(check)
+const isRecordOf = (check: Check): Check => (value) => typeof value === "object" && value !== null && !Array.isArray(value) && Object.entries(value).every((entry) => entry.every(check))
+const has = (fields: Readonly<Record<string, Check>>): Check => (value) =>
+  typeof value === "object" && value !== null && Object.entries(fields).every(([name, check]) => check((value as Record<string, unknown>)[name]))
+const maybe = (check: Check): Check => (value) => value === undefined || check(value)
+const ACTIONS: ReadonlyMap<unknown, Check> = new Map([
+  ["open", has({ fd: isInt, path: isText, oflags: isInt, mode: isInt })],
+  ["close", has({ fd: isInt })],
+  ["dup2", has({ oldFd: isInt, newFd: isInt })],
+  ["chdir", has({ path: isText })],
+  ["fchdir", has({ fd: isInt })],
+  ["closefrom", has({ lowFd: isInt })],
+])
+const isAction: Check = (value) => ACTIONS.get((value as WireAction | null)?.kind)?.(value) ?? false
+const isWire = has({
+  executable: isText,
+  argv: isListOf(isText),
+  env: isRecordOf(isText),
+  cwd: maybe(isText),
+  fds: maybe(isListOf(has({ child: isInt, parent: isInt }), LAST_FD - SPARE_FD)),
+  searchPath: maybe(isText),
+  fileActions: maybe(isListOf(isAction)),
+  signalMask: isSet,
+  signalDefault: isSet,
+})
+
+/**
+ * Strings come out with one character per byte, like all names in the kernel: the text is read that way. The rest of the
+ * kernel relies on the types, so a program that writes something else gets EINVAL here.
+ */
 function parse(guest: Guest, at: number, size: number): Wire | number {
+  if (size > MAX_JSON) return -E2BIG
   if (!guest.holds(at, size)) return -EFAULT
   try {
-    return JSON.parse(byteString(guest.bytes, at, size)) as Wire
+    const wire: unknown = JSON.parse(byteString(guest.bytes, at, size))
+    return isWire(wire) ? (wire as Wire) : -EINVAL
   } catch {
     return -EINVAL
   }
@@ -72,8 +110,8 @@ function readSpawnJson(guest: Guest, at: number, size: number, isPreopen: (fd: n
     ...execOf(wire),
     search: searchPath,
     fileActions: bound.concat(fileActions.map(actionOf)),
-    signalMask: signalMask === undefined ? undefined : BigInt(signalMask),
-    signalDefault: BigInt(signalDefault),
+    signalMask: signalMask === undefined ? undefined : BigInt.asUintN(64, BigInt(signalMask)),
+    signalDefault: BigInt.asUintN(64, BigInt(signalDefault)),
   }
 }
 /** Exactly the descriptors of `fds`. All are copied out of the way first, because they may trade places. */

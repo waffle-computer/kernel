@@ -32,6 +32,8 @@ const EXEC_BITS = 0o111
 const PATH_FLAGS = Open.PATH | Open.DIRECTORY | Open.CLOEXEC
 const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
+/** Linux's limits have the numbers from 0 to 15. */
+const LAST_LIMIT = 15
 const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
 const SPACE_CHILD_STOP = 0x100
 const SPACE_CHILD_WAIT = 0x200
@@ -74,6 +76,8 @@ enum Ioctl {
   TIOCGWINSZ = 0x5413,
   FIONREAD = 0x541b,
 }
+/** Bytes behind the pointer, where it is not a `termios`. */
+const SHORT_ARGUMENT: Readonly<Record<number, number>> = { [Ioctl.TIOCSCTTY]: 0, [Ioctl.TIOCGPGRP]: 4, [Ioctl.TIOCSPGRP]: 4, [Ioctl.TIOCGWINSZ]: 8 }
 /** libc's `posix_spawn` flags: the Preview 1 ones above bit 12, the access mode above those. */
 enum LibcOpen {
   OFLAGS_SHIFT = 12,
@@ -255,7 +259,7 @@ export class CombinedCalls implements Calls<Task> {
     this.actFor(slot)
     // Working in a directory takes the right to search it, not to list it.
     return files.openFor(ino, path, OpenFlag.DIRECTORY | OpenFlag.PATH, 0, {
-      room: () => kernel.roomToWork(),
+      room: () => kernel.roomToWork(slot),
       attach: (found, handle) => (files.maySearch(found) ? kernel.attachCwd(slot, handle) : -EACCES),
       get row() { return kernel.openingRow },
     })
@@ -575,6 +579,7 @@ export class CombinedCalls implements Calls<Task> {
     if (kind !== FileKind.Terminal) return -ENOTTY
     const terminal = kernel.fileWord(file, F.Object)
     const termios = kernel.termios(terminal)
+    if (arg + (SHORT_ARGUMENT[request] ?? termios.length) > view.byteLength) return -EFAULT
     switch (request) {
       case Ioctl.TCGETS:
         new Uint8Array(view.buffer, arg, termios.length).set(termios)
@@ -736,12 +741,12 @@ export class CombinedCalls implements Calls<Task> {
   kill(p: Task, pid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
     if (pid === 1) return signal === 0 ? 0 : -EPERM
-    const result = this.kernel.kill(pid || p.pid, signal, p.pid)
+    const result = this.kernel.kill(pid || p.pid, signal, p.home)
     return this.gone(p) ? GONE : result
   }
   killGroup(p: Task, pgid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
-    const result = this.kernel.killGroup(pgid || this.kernel.proc(p.home, P.Group), signal)
+    const result = this.kernel.killGroup(pgid || this.kernel.proc(p.home, P.Group), signal, p.home)
     return this.gone(p) ? GONE : result
   }
   exit(p: Task, code: number): number {
@@ -787,6 +792,7 @@ export class CombinedCalls implements Calls<Task> {
         this.close(p, action.fd)
         return 0
       case FileActionKind.CLOSEFROM:
+        if (action.fd < 0) return -EBADF
         for (let fd = action.fd; fd < this.kernel.fdHigh(p.home); fd++) this.close(p, fd)
         return 0
       case FileActionKind.DUP2:
@@ -815,7 +821,7 @@ export class CombinedCalls implements Calls<Task> {
     return p.limits.get(which) ?? UNLIMITED
   }
   setLimit(p: Task, which: number, soft: number, hard: number): number {
-    if (soft > hard) return -EINVAL
+    if (soft > hard || which > LAST_LIMIT) return -EINVAL
     if (hard > this.getLimit(p, which)[1]) return -EPERM
     if (which !== RLIMIT_NOFILE) {
       p.limits.set(which, [soft, hard])

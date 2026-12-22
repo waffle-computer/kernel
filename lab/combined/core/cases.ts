@@ -4,7 +4,7 @@ import { Head } from "../../files/src/shared/layout.ts"
 import { Errno as StoreErrno, FileType, ROOT_INO } from "../../files/src/store.ts"
 import { type CombinedCalls, Device } from "../calls.ts"
 import { Disposition } from "../kernel/kernel.ts"
-import { Errno, F, FD_CLOEXEC, FileKind, MAX_FDS, MAX_FILES, P } from "../kernel/layout.ts"
+import { Errno, F, FD_CLOEXEC, FileKind, Kept, MAX_FDS, MAX_FILES, P } from "../kernel/layout.ts"
 import { DupFlag, FOLLOW, general, GONE, NO_DISPATCH, STAT_BYTES, StatHas, type Version } from "./five.ts"
 import { AT_CWD, broken, LONG, makeWorld, maskIn, newTask, newWorker, OTHER, TOOL, USERS, type World } from "./world.ts"
 
@@ -309,7 +309,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.world.calls.pipe(h.task, 0)
     h.world.calls.pipe(h.task, 0)
     fillFiles(h)
-    h.equal("rows", h.world.kernel.counts().files, MAX_FILES)
+    h.equal("rows", h.world.kernel.counts().files, MAX_FILES - Kept.Files)
   },
   "O_EXCL and making files"(h) {
     const make = { flags: Open.CREAT, write: true } as const

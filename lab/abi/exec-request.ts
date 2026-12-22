@@ -32,7 +32,8 @@ enum ActionField {
   PATH = 28,
 }
 const POINTER_BYTES = 4
-const PATH_MAX = 4096
+/** A path with its NUL. */
+export const PATH_MAX = 4096
 /** Linux's limits: one string with its NUL, and both lists with a pointer for each string. */
 export const MAX_STRING = 0x20000
 export const MAX_STRINGS = 0x200000

@@ -9,7 +9,7 @@ import { Change } from "../files/src/shared/witness.ts"
 import { COMPUTED, DentryField as D, DentryFlag, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, ModeFlag, MountField, PAGE } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { LockTaken } from "../files/src/shared/lock.ts"
-import { cutToFit, SharedStore, stepPages, UNKNOWN } from "../files/src/shared/shared-store.ts"
+import { cutToFit, MORE, SharedStore, SIZE_MOST, stepPages, UNKNOWN } from "../files/src/shared/shared-store.ts"
 import { Askings, Waiter } from "../late/askings.ts"
 import { OPEN_FILE } from "../late/open-file.ts"
 import { FIRST_PROCESS_ROW, Questions } from "../late/questions.ts"
@@ -48,8 +48,8 @@ interface Inside {
   repair(): number
   finish(): void
   openNames(): void
-  finishDying(): void
-  endAndFree(): number
+  pauseStep(): number
+  reapStep(): void
   tellIfChanged(): void
   opened(dir: number, path: string, flags: number, mode: number): number
   newHandle(ino: number, flags: number, owner: number): number
@@ -236,7 +236,10 @@ export class Files extends SharedStore implements Handles {
       for (let ms = PAUSE_MS; ; ms = Math.min(2 * ms, LONGEST_PAUSE_MS)) {
         const { asked } = this
         const result = this.once(work)
-        if (result !== BLOCK) return result
+        if (result !== BLOCK) {
+          if (this.mayReap) await this.reapLater()
+          return result
+        }
         // It got on. What it needed for that must not leave again before it looks.
         if (this.asked !== asked) ms = PAUSE_MS
         await new Promise((resolve) => setTimeout(resolve, ms))
@@ -343,6 +346,7 @@ export class Files extends SharedStore implements Handles {
     if (room < 0) return inside.abort(room)
     if (w[Head.HANDLE_FREE] === 0 && w[Head.HANDLE_HIGH] === this.at.handles) return inside.abort(-Errno.NFILE)
     const ino = inside.opened(dir, path, flags, mode)
+    if (ino === MORE) return inside.pauseStep()
     if (ino < 0) return inside.abort(ino)
     const handle = inside.newHandle(ino, flags, rows.row + 1)
     const result = rows.attach(ino, handle)
@@ -350,7 +354,7 @@ export class Files extends SharedStore implements Handles {
     this.isReleasing = false
     if (result < 0) return inside.abort(result)
     this.tellOpened(handle, dir, path)
-    inside.endAndFree()
+    inside.end()
     return result
   }
 
@@ -367,7 +371,7 @@ export class Files extends SharedStore implements Handles {
     if (!this.isReleasing) return
     this.isReleasing = false
     this.inside.finish()
-    this.inside.finishDying()
+    if (this.mayReap) this.inside.reapStep()
     this.inside.tellIfChanged()
   }
   /** What the holder of the lock left half done is undone or finished, and a file that was being freed is freed. */
@@ -392,12 +396,14 @@ export class Files extends SharedStore implements Handles {
   }
   /** Moves the position, and answers where it is now. `shared` as in `readNext`. */
   seek(handle: number, offset: number, whence: number, shared: boolean): number {
+    if (whence < Whence.SET || whence > Whence.END) return -Errno.INVAL
     if (offset === 0 && whence === Whence.CUR) return this.position(handle)
     if (shared) this.inside.enter()
     const to = this.seekBase(handle, whence) + offset
-    if (to >= 0) this.f64[this.positionAt(handle)] = to
+    const isPlace = to >= 0 && to <= SIZE_MOST
+    if (isPlace) this.f64[this.positionAt(handle)] = to
     if (shared) this.lock.drop()
-    return to < 0 ? -Errno.INVAL : to
+    return isPlace ? to : -Errno.INVAL
   }
   seekBase(handle: number, whence: number): number {
     if (whence === Whence.SET) return 0

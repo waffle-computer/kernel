@@ -1,5 +1,6 @@
 /** The imports behind `more-calls.ts`. They are made only for a program that asks for one of them. */
 import { GOES_ON, resultOf as code } from "../abi/imports.ts"
+import { PATH_MAX } from "../abi/exec-request.ts"
 import type { Seat, SeldomWaits } from "../abi/placement.ts"
 import { byteString, EBADF, EFAULT, EINVAL, ENOTSUP, ERANGE, type Guest, pickTime, SetTime, writeByteString, writeU64 } from "../abi/wire.ts"
 import type { CombinedCalls } from "./calls.ts"
@@ -50,7 +51,7 @@ export const MORE: ReadonlySet<string> = new Set([
 ])
 
 export function moreImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls): Readonly<Record<string, MoreImport>> {
-  const path = (ptr: number, len: number): string => byteString(guest.bytes, ptr >>> 0, len >>> 0)
+  const path = (ptr: number, len: number): string => byteString(guest.bytes, ptr >>> 0, Math.min(len >>> 0, PATH_MAX))
 
   function setTimes(dirfd: number, flags: number, ptr: number, len: number, atime: bigint, mtime: bigint, which: number): number {
     if (!guest.holds(ptr >>> 0, len >>> 0)) return EFAULT
