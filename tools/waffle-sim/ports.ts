@@ -147,6 +147,8 @@ export class SimMessagePort extends TransferablePort {
 
   postMessage(message: unknown, options?: readonly unknown[] | { transfer?: unknown[] }): void {
     const endpoint = this.endpoint
+    // An actor that was cut off runs to the end of its turn, and nobody hears it.
+    if (endpoint?.owner?.alive === false) return
     const transfer = Array.isArray(options)
       ? options
       : (options as StructuredSerializeOptions)?.transfer
