@@ -21,17 +21,21 @@ function world(): { memory: WebAssembly.Memory; kernel: Kernel; terminals: Termi
 }
 const newTerminal = ({ kernel, terminals }: ReturnType<typeof world>): number => kernel.update(() => terminals.create(Master.PAGE, ROWS, COLUMNS))
 
+function endAndCollect(kernel: Kernel, child: number, parent: number): void {
+  const pid = kernel.proc(child, P.Pid)
+  kernel.end(child, 0)
+  expect(kernel.wait(parent, WaitFor.Pid, pid, false, new Int32Array(2))).toBe(0)
+  expect(kernel.proc(child, P.State)).toBe(ProcState.Free)
+}
+
 /** The number of a new process when the numbers have begun again and `pid` is the next one. */
 function numberAfter(kernel: Kernel, parent: number, pid: number): number {
   kernel.words[G.PidsAgain] = 1
   kernel.words[G.NextPid] = pid
   const slot = kernel.fork(parent)
   const got = kernel.proc(slot, P.Pid)
-  kernel.end(slot, 0)
+  endAndCollect(kernel, slot, parent)
   return got
-}
-function endAll(kernel: Kernel, slots: readonly number[]): void {
-  for (const slot of slots) kernel.end(slot, 0)
 }
 
 test("a new process never gets the number of a living session or group whose first process has ended", () => {
@@ -44,7 +48,9 @@ test("a new process never gets the number of a living session or group whose fir
   expect(kernel.update(() => setpgid(kernel, member, member, 0))).toBe(0)
   const group = kernel.proc(member, P.Pid)
   const last = kernel.fork(member)
-  endAll(kernel, [leader, member])
+  // Both are collected too, so no row has their numbers but that of `last`.
+  endAndCollect(kernel, member, leader)
+  endAndCollect(kernel, leader, page)
   expect([kernel.proc(last, P.Session), kernel.proc(last, P.Group)]).toEqual([session, group])
   for (const taken of [session, group]) expect(numberAfter(kernel, page, taken)).not.toBe(taken)
   expect(numberAfter(kernel, page, group + 100)).toBe(group + 100)
@@ -63,9 +69,7 @@ test("nor the number of the group that a terminal has in its foreground, or had 
   const group = kernel.proc(job, P.Pid)
   kernel.update(() => setpgid(kernel, job, job, 0))
   kernel.setTerminalWord(terminal, T.Foreground, group)
-  kernel.end(job, 0)
-  kernel.wait(leader, WaitFor.Pid, group, false, new Int32Array(2))
-  expect(kernel.proc(job, P.State)).toBe(ProcState.Free)
+  endAndCollect(kernel, job, leader)
   expect(numberAfter(kernel, page, group)).not.toBe(group)
   kernel.update(() => terminals.hangUp(terminal))
   expect(kernel.proc(leader, P.Terminal)).toBe(-group)
