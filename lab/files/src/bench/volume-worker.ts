@@ -52,6 +52,12 @@ function fillVolume(store: SharedStore, { shape, round }: VolumeOrder): unknown 
 /** What this Worker has asked the disk Worker for. */
 const asked = { loads: 0, syncs: 0 }
 
+/** A wait for a commit may have fetched a page too, so that comes first. */
+function causeOf({ loads, syncs }: { loads: number; syncs: number }): "load" | "sync" | "neither" {
+  if (syncs > 0) return "sync"
+  return loads > 0 ? "load" : "neither"
+}
+
 /** A second program that changes something small five thousand times a second, and notes how long each change took. */
 function pulse(store: SharedStore, { stop, askedAt }: VolumeOrder): unknown {
   const ended = new Int32Array(stop)
@@ -62,7 +68,7 @@ function pulse(store: SharedStore, { stop, askedAt }: VolumeOrder): unknown {
   const startMs = [heardMs, performance.timeOrigin + performance.now() - askedAt]
   const bytes = new Uint8Array(100)
   const waits: number[] = []
-  const long: object[] = []
+  const long: { ms: number; kind: number; loads: number; syncs: number; parks: number }[] = []
   const kinds = [
     (i: number) => store.write(h, bytes, (i * 100) % 40_000),
     (i: number) => store.utimes(h, NaN, i),
@@ -80,7 +86,9 @@ function pulse(store: SharedStore, { stop, askedAt }: VolumeOrder): unknown {
   }
   store.close(h)
   const longest = waits.toSorted((a, b) => b - a).slice(0, 8)
-  return { changeMs: summary(waits), longest, overOneMs: long.length, startMs, long: long.slice(0, 200) }
+  const causes = { load: 0, sync: 0, neither: 0 }
+  for (const wait of long) causes[causeOf(wait)]++
+  return { changeMs: summary(waits), longest, overOneMs: long.length, causes, startMs, long: long.toSorted((a, b) => b.ms - a.ms).slice(0, 200) }
 }
 
 function syncs(store: SharedStore, { shape }: VolumeOrder): unknown {

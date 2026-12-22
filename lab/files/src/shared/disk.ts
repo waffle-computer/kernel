@@ -237,7 +237,9 @@ export class SharedDisk {
       console.error("flush failed", error)
       return false
     } finally {
-      this.flushMs += performance.now() - started
+      const took = performance.now() - started
+      this.flushMs += took
+      this.w[Head.FLUSH_MAX_US] = Math.max(this.w[Head.FLUSH_MAX_US]!, took * 1000)
     }
     // The record that names the current log is on disk now, whatever became of it before.
     for (const segment of this.retired) this.space.freeSegment(segment)

@@ -43,6 +43,8 @@ export const Head = {
   LOCK_MAX_US: 43,
   /** 1 once a flush has failed, or the disk Worker is gone: nothing will be saved any more. */
   FAILED: 44,
+  /** The longest flush, in microseconds. */
+  FLUSH_MAX_US: 45,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED: 64,
   /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */

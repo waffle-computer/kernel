@@ -49,7 +49,7 @@ const Programs = { MAIN: 2, PULSE: 4 } as const
 function counted(w: Int32Array): object {
   const h = Head as Record<string, number>
   const at = (name: string): number => (name in h ? w[h[name]!]! : 0)
-  return { commits: at("COMMITS"), newLogs: at("CHECKPOINTS"), newLogMs: at("CHECKPOINT_US") / 1000, newLogMiB: at("CHECKPOINT_BYTES") / MIB, lockHeldMs: at("LOCK_US") / 1000, lockHeldMostMs: at("LOCK_MAX_US") / 1000, writeMs: at("WRITE_US") / 1000, flushMs: at("FLUSH_US") / 1000, pagesIn: at("PAGES_IN"), pagesOut: at("PAGES_OUT") }
+  return { commits: at("COMMITS"), newLogs: at("CHECKPOINTS"), newLogMs: at("CHECKPOINT_US") / 1000, newLogMiB: at("CHECKPOINT_BYTES") / MIB, lockHeldMs: at("LOCK_US") / 1000, lockHeldMostMs: at("LOCK_MAX_US") / 1000, writeMs: at("WRITE_US") / 1000, flushMs: at("FLUSH_US") / 1000, longestFlushMs: at("FLUSH_MAX_US") / 1000, pagesIn: at("PAGES_IN"), pagesOut: at("PAGES_OUT") }
 }
 
 /** Fill, overwrite, sync small changes, then mount again and read everything back. */
