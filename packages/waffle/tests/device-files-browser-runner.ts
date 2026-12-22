@@ -293,7 +293,9 @@ async function failsOneFork(page: Page, server: DeviceFileServer): Promise<void>
     assert.deepEqual(server.taken(), ["audio", "audio", "audio"])
     const refused = await call(page, "refusedForks")
     assert.equal(refused.length, index + 1, refused.join("\n"))
-    assert.match(refused[index]!, /audio-guest/, "the parent must learn what its child failed on")
+    // WebKit does not name the file. At the restore deadline the reason would be the deadline.
+    assert.match(refused[index]!, /audio-guest|module script failed/)
+    assert.doesNotMatch(refused[index]!, /deadline/)
     await plainRuns(page, server)
   }
 }
