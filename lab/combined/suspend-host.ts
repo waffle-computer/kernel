@@ -59,7 +59,7 @@ export class SuspendHost extends Host {
     this.lentSliceMs = options.lentSliceMs ?? 1
     this.wakeSliceMs = options.wakeSliceMs ?? 0.5
     this.entrance = jspiEntrance()
-    this.placement = jspiPlacement<Task>(this.calls, (p) => this.wait(p), true, this.meteredCalls)
+    this.placement = jspiPlacement<Task>(this.calls, (p) => this.wait(p), true, this.meteredCalls, true)
     this.listener = new WakeListener(kernel, () => {
       this.turnStart = performance.now()
       this.look()
