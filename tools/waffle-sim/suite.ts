@@ -34,6 +34,8 @@ export interface Suite<Input = unknown> {
   readonly mutants: readonly SuiteMutant[]
   /** How long a message or a device may take. The first is the plainest. */
   readonly delays: readonly Tick[]
+  /** When a run counts as endless, for a suite whose runs are longer than most. */
+  readonly maxEvents?: number
   prepare(mutant?: Mutant): Promise<PreparedSuite<Input>>
 }
 
