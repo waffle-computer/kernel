@@ -53,6 +53,7 @@ enum Ioctl {
   TIOCGPGRP = 0x540f,
   TIOCSPGRP = 0x5410,
   TIOCGWINSZ = 0x5413,
+  FIONREAD = 0x541b,
 }
 /** libc's `posix_spawn` flags: the Preview 1 ones above bit 12, the access mode above those. */
 enum LibcOpen {
@@ -501,6 +502,13 @@ export class CombinedCalls implements Calls<Task> {
     const kind: FileKind = kernel.fileWord(file, F.Kind)
     const added = this.added[kind]
     if (added?.ioctl) return added.ioctl(p, file, request, arg, view)
+    if (request === (Ioctl.FIONREAD as number)) {
+      const unread = kind === FileKind.PipeRead || kind === FileKind.PipeWrite ? kernel.held(kernel.fileWord(file, F.Object)) : added?.unread?.(file)
+      if (unread === undefined) return -ENOTTY
+      if (arg + 4 > view.byteLength) return -EFAULT
+      view.setInt32(arg, unread, true)
+      return 0
+    }
     if (kind !== FileKind.Terminal) return -ENOTTY
     const terminal = kernel.fileWord(file, F.Object)
     const termios = kernel.termios(terminal)
