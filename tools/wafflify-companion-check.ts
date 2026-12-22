@@ -66,14 +66,15 @@ export class CompanionCheck {
     return got.outcome
   }
 
-  /** Each case changes one byte of the program as it was given. */
+  /** Each case gives one byte of the program, as it was given, another value. */
   compareChanged(name: string, program: Uint8Array, count: number, from = SEED): void {
     let seed = from
     const next = () => (seed = (Math.imul(seed ^ (seed >>> 15), 0x85ebca6b) + 0x6d2b79f5) >>> 0)
     for (let change = 0; change < count; change++) {
       const copy = new Uint8Array(program)
       const at = next() % copy.length
-      copy[at] = next()
+      // Bytes wrap at 256, so adding between 1 and 255 always gives another value.
+      copy[at]! += 1 + (next() % 255)
       this.compare(Kind.CHANGED, `${name} with byte ${at} set to ${copy[at]}`, copy)
     }
   }

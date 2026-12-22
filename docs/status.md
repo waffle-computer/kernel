@@ -1,19 +1,24 @@
 # Release status
 
-On 2026-12-14, the npm packages and the source tree had different host
-interfaces. Use the [version matrix](reference/compatibility.md) to match a program release and sysroot to a runtime.
+As of 2026-12-22 the runtime on npm and the source tree share host interface 10. The program
+packages on npm are older and don't match either. Take programs from a
+[program release](program-release.md) instead, and use the
+[version matrix](reference/compatibility.md) to match a release and sysroot to a runtime.
 
-| Component     | Published on npm                                                                           | This checkout                                                                  |
-| ------------- | ------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------ |
-| Runtime       | [0.0.179](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.179), host interface 6    | Host interface 10                                                              |
-| Base commands | [0.0.25](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands | Interface 10, 38 commands including threaded `dd`                              |
-| C library     | Waffle libc 0.4.10                                                                         | [0.4.34](wasi-libc.md) with WASI SDK 35.0                                      |
-| Storage       | Includes IndexedDB and automatic selection                                                 | Memory or OPFS only. [Export before upgrading](storage.md#before-you-upgrade). |
+| Component               | Published                                                                                                                                                | This checkout                                                                                |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| Runtime                 | [0.0.211](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.211) on npm, host interface 10                                                          | Host interface 10, with unreleased changes                                                   |
+| Programs                | [`programs-v0.0.43`](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/catalog.json), interface 10                                      | Built in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) |
+| Program packages on npm | [`@waffle-os/base` 0.0.25](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25) and its families, interface 4. They don't run on the current runtime. | Not published from this repository                                                           |
+| C library               | Waffle libc 0.4.34                                                                                                                                       | [0.4.34](wasi-libc.md) with WASI SDK 35.0                                                    |
+| Storage                 | Memory or OPFS. Older runtimes also had IndexedDB: [export before upgrading](storage.md#before-you-upgrade).                                             | Memory or OPFS                                                                               |
 
 The [Vite example](getting-started.md) printed `hello from waffle` and exited
-with code 0 in Chromium using the two npm versions above. This checks one command.
-Release qualification requires [matching interfaces](host-abi.md#compatibility).
-An older binary that imports `runtime_proc.cwd` cannot run against this checkout.
+with code 0 in Chromium, Firefox and WebKit using the runtime and program release above.
+This checks one command. Release qualification requires
+[matching interfaces](host-abi.md#compatibility). With `@waffle-os/base` 0.0.25 the same
+command fails with `ENOEXEC`, because its binaries import `runtime_proc.cwd`, which the current
+runtime no longer has.
 
 ## What the source tree supports
 

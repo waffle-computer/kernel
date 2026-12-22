@@ -115,7 +115,7 @@ mod tests {
     use alloc::vec::Vec;
     use wasm_encoder::reencode::Reencode;
     use wasm_encoder::{Encode, Instruction};
-    use wasmparser::{Operator, Parser, Payload};
+    use wasmparser::{FunctionBody, Operator, Parser, Payload};
 
     fn admitted(operator: &Operator<'_>) -> bool {
         macro_rules! proposals {
@@ -129,6 +129,28 @@ mod tests {
         wasmparser::for_each_operator!(proposals)
     }
 
+    fn encoded(instruction: Instruction<'_>) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        instruction.encode(&mut bytes);
+        bytes
+    }
+
+    /// Compares each operator of a body, and counts the unadmitted and the admitted ones.
+    fn compare(remap: &mut Remap, body: &FunctionBody<'_>, counts: &mut [usize; 2]) {
+        for operator in body.get_operators_reader().expect("operators") {
+            let operator = operator.expect("operator");
+            let admitted = admitted(&operator);
+            counts[usize::from(admitted)] += 1;
+            let ours = remap.operator(&operator).map(encoded);
+            let expects_encoding = admitted || cfg!(feature = "full-checks");
+            assert_eq!(ours.is_some(), expects_encoding, "{operator:?}");
+            let library = remap.instruction(operator.clone()).expect("an encoding");
+            if let Some(ours) = ours {
+                assert_eq!(ours, encoded(library), "{operator:?}");
+            }
+        }
+    }
+
     /// Builds that check every proposal leave the operators of the others to the library. The
     /// page's build has no encoding for them.
     #[test]
@@ -137,32 +159,15 @@ mod tests {
             suspend: 2,
             leaf: 900,
         };
-        let mut operators = [0usize; 2];
+        let mut counts = [0usize; 2];
         for module in &generated::modules(400).0 {
             for payload in Parser::new(0).parse_all(module) {
-                let Payload::CodeSectionEntry(body) = payload.expect("valid module") else {
-                    continue;
-                };
-                for operator in body.get_operators_reader().expect("operators") {
-                    let operator = operator.expect("operator");
-                    let admitted = admitted(&operator);
-                    operators[usize::from(admitted)] += 1;
-                    let encoded = |instruction: Instruction<'_>| {
-                        let mut bytes = Vec::new();
-                        instruction.encode(&mut bytes);
-                        bytes
-                    };
-                    let ours = remap.operator(&operator).map(encoded);
-                    let expects_encoding = admitted || cfg!(feature = "full-checks");
-                    assert_eq!(ours.is_some(), expects_encoding, "{operator:?}");
-                    let library = remap.instruction(operator.clone()).expect("an encoding");
-                    if let Some(ours) = ours {
-                        assert_eq!(ours, encoded(library), "{operator:?}");
-                    }
+                if let Payload::CodeSectionEntry(body) = payload.expect("valid module") {
+                    compare(&mut remap, &body, &mut counts);
                 }
             }
         }
-        assert!(operators[0] > 1_000, "{operators:?}");
-        assert!(operators[1] > 10_000, "{operators:?}");
+        assert!(counts[0] > 1_000, "{counts:?}");
+        assert!(counts[1] > 10_000, "{counts:?}");
     }
 }

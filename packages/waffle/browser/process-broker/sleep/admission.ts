@@ -44,8 +44,8 @@ function victimCount(error: unknown): number {
   return Math.max(1, Math.ceil((refusal.requested - refusal.available) / CONTROL_GRANT_BYTES))
 }
 
-/** Stops idle Workers that a refused image may need. Undefined when none can help. */
-export type IdleRoom = (error: unknown) => Promise<void> | undefined
+/** Stops idle Workers that a refused image may need. Undefined when none can help, or for a wake. */
+export type IdleRoom = (error: unknown, wake: boolean) => Promise<void> | undefined
 
 interface GateOptions {
   readonly idleRoom?: IdleRoom
@@ -175,7 +175,7 @@ export class MainImageAdmissionGate {
         return held
       } catch (error) {
         if (!noRoom(error) || this.clock.now() >= deadline) throw error
-        await this.makeRoom(error, deadline, request.signal)
+        await this.makeRoom(error, deadline, request)
       }
     }
   }
@@ -186,8 +186,12 @@ export class MainImageAdmissionGate {
     return false
   }
 
-  private async makeRoom(error: unknown, deadline: number, signal?: AbortSignal): Promise<void> {
-    const idle = this.idleRoom?.(error)
+  private async makeRoom(
+    error: unknown,
+    deadline: number,
+    { signal, wake = false }: MainImageRequest,
+  ): Promise<void> {
+    const idle = this.idleRoom?.(error, wake)
     // A stopped Worker may never leave, and the process can end meanwhile.
     if (idle) return signal ? untilAborted(idle, signal) : idle
     const wave = this.pressure.evict(victimCount(error), signal)

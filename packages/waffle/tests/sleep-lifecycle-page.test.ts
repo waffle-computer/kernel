@@ -200,6 +200,26 @@ test("death during teardown leaves the filesystem context until the old Worker i
     expect(h.errors).toEqual([])
   }))
 
+test("a sleeper whose old Worker refuses to stop still ends, and only its stop fails", () =>
+  withHarness(async (h) => {
+    await h.launch()
+    const refusal = new Error("Worker refused to stop")
+    h.guests[0]!.terminate = () => {
+      throw refusal
+    }
+    const { joinKey } = await h.sleep(0, SLEEP_ID)
+    await eventually(() => h.errors.length > 0, true)
+    h.exit.resolve()
+    await h.images.quiesceFinal(joinKey.pid)
+    expect(h.events.slice(-3)).toEqual(["abandon", "exit", "collect"])
+    h.errors.length = 0
+    const stop = h.images.stopFor(joinKey.pid)!
+    await expect(stop).rejects.toThrow()
+    // The page learns why, so that its disposal can say it.
+    expect(h.errors).toEqual([await stop.catch((error: unknown) => error)])
+    expect(h.events).not.toContain("finalized")
+  }))
+
 test("death after a wake reported ready ignores the late grant and joins the hidden Worker first", () =>
   withHarness(async (h) => {
     await h.launch()

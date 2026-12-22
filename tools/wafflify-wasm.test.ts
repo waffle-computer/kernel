@@ -8,11 +8,18 @@ import { InterruptProfile } from "../packages/waffle/core/interrupt-profile.ts"
 import { compileInterruptibleOwned } from "../packages/waffle/interrupt/loader-internal.ts"
 import { threadModuleDeclaration } from "../packages/waffle/memory/declarations.ts"
 import { loadWafflify } from "../packages/waffle/interrupt/wafflify-prepare.ts"
-import { WasmForkImport, WasmImportModule, WasmOp } from "../packages/waffle/memory/wasm-format.ts"
+import { loadWafflifyCompanion } from "../packages/waffle/interrupt/wafflify.ts"
+import {
+  WasmForkImport,
+  WasmImportModule,
+  WasmOp,
+  WasmSection,
+} from "../packages/waffle/memory/wasm-format.ts"
 import {
   assembleWasmModule,
   I32,
   i32Const,
+  uleb,
   wasmName,
 } from "../packages/waffle/tests/fixtures/n1-wasm-programs.ts"
 import { wasiCat } from "../packages/waffle/tests/fixtures/wasi-cat.ts"
@@ -107,3 +114,24 @@ test.each(cases)(
   },
   300_000,
 )
+
+/** The subsection of a name section that holds the names of functions. */
+const FUNCTION_NAMES = 1
+const NAMED_FUNCTIONS = 128
+/** Together they give over a million names. Kept in a list, those need more than the limit. */
+const NAME_SECTIONS = 8200
+
+test("a program that names the same functions many times gets its companion", async () => {
+  const prepare = await loadWafflify()
+  const synthesize = await loadWafflifyCompanion()
+  const program = Buffer.from(prepare(fork, InterruptProfile.Ordinary).bytes)
+  const unnamed = Array.from({ length: NAMED_FUNCTIONS }, (_, index) => uleb(index).concat(0))
+  const names = uleb(NAMED_FUNCTIONS).concat(...unnamed)
+  const payload = wasmName("name").concat(FUNCTION_NAMES, uleb(names.length), names)
+  const section = Buffer.from(uleb(WasmSection.Custom).concat(uleb(payload.length), payload))
+  const once = synthesize(Buffer.concat([program, section]))
+  const often = synthesize(
+    Buffer.concat([program, Buffer.alloc(NAME_SECTIONS * section.length, section)]),
+  )
+  expect(often.bytes).toEqual(once.bytes)
+})

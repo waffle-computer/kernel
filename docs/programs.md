@@ -28,15 +28,15 @@ and [how to compile a guest](guides/run-a-wasi-program.md).
 
 ## Choose a set of commands
 
-The [quickstart](getting-started.md) installs `@waffle-os/base` on demand.
-That writes executable markers and registers metadata. The first execution
+The [quickstart](getting-started.md) installs `grep` from a program release on demand.
+That writes an executable marker and registers metadata. The first execution
 loads the command. [Choose individual programs or preload](guides/configure-program-loading.md)
 when the page needs only part of a family.
 
 The base command set in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes)
 contains 38 commands: `coreutils` contributes 32 (including threaded `dd`), and the
 other base families provide `find`, `xargs`, `grep`, `rg`, `rg-threads` and `sed`. The
-[npm snapshot](status.md) has a different count.
+packages on npm are [older and don't run on the current runtime](status.md).
 
 | Optional family    | Execution and dependencies                                                   |
 | ------------------ | ---------------------------------------------------------------------------- |
