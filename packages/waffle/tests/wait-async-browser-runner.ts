@@ -32,8 +32,9 @@ async function pageReleaseCase(page: Page): Promise<{ readonly collections: numb
 }
 
 // Engine behavior the runtime relies on, in Chromium, Firefox and WebKit: timed Atomics.waitAsync
-// under racing notifies, the request that makes Chromium collect dropped memories, and the release
-// of a page that was left while it waited, except in WebKit.
+// under racing notifies, the request that makes Chromium collect dropped memories, that a
+// scripted `pagehide` ends no wait, and the release of a page that was left while it waited, except
+// in WebKit.
 await runIsolatedPages({
   label: "wait-async-browser",
   port: 0,
@@ -57,7 +58,12 @@ await runIsolatedPages({
       const fixture: typeof import("./collection-request-browser.js") = await import(path)
       return fixture.collectionRequestCase(name)
     }, engine)
-    if (engine === "webkit") return { waits, collection }
-    return { waits, collection, release: await pageReleaseCase(page) }
+    const scripted = await page.evaluate(async () => {
+      const path = "/page-release.js"
+      const fixture: typeof import("./page-release-browser.js") = await import(path)
+      return fixture.scriptedPageHides()
+    })
+    if (engine === "webkit") return { waits, collection, scripted }
+    return { waits, collection, scripted, release: await pageReleaseCase(page) }
   },
 })
