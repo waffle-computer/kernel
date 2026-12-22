@@ -84,7 +84,7 @@ async function runImage<R extends RuntimeWorkerRequest>(
   } finally {
     if (req.copyControl) observeWorkerWrites(undefined)
     launch?.restoreAllocator()
-    launch?.devices.closeUnbound()
+    launch?.devices.end()
   }
   if (req.threadEntry) await leaveWorkerIdle(req.threadEntry.launch, host, launch.hooks)
   else if (unwoundExecGeneration !== undefined) {

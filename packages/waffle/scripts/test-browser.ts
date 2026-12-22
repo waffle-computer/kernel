@@ -72,6 +72,7 @@ const runners = [
   "tests/guest-exit-browser-runner.ts",
   "tests/handler-errors-browser-runner.ts",
   "tests/boot-clock-browser-runner.ts",
+  "tests/device-files-browser-runner.ts",
   operationDiagnosticsRunner,
   gpuRunner,
 ]

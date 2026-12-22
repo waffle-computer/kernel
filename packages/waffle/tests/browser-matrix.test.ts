@@ -65,6 +65,7 @@ const runners = [
   "handler-errors",
   "stack-overflow",
   "boot-clock",
+  "device-files",
   "operation-diagnostics",
   "gpu",
 ]
@@ -812,6 +813,11 @@ test.concurrent("CI shards dispatch each command in the full browser matrix exac
   expect(full.commands.filter((command) => command.includes(bootClockRunner))).toEqual([
     JSON.stringify([bootClockRunner, "chromium", "firefox"]),
     JSON.stringify([bootClockRunner, "webkit"]),
+  ])
+  const deviceFilesRunner = "tests/device-files-browser-runner.ts"
+  expect(full.commands.filter((command) => command.includes(deviceFilesRunner))).toEqual([
+    JSON.stringify([deviceFilesRunner, "chromium", "firefox"]),
+    JSON.stringify([deviceFilesRunner, "webkit"]),
   ])
   const deleteRunner = "tests/workspace-delete-browser-runner.ts"
   expect(full.commands.filter((command) => command.includes(deleteRunner))).toEqual([

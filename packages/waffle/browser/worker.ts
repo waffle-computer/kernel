@@ -55,6 +55,7 @@ import {
   processBindingOptions,
   processPollWait,
   requestProcessObserver,
+  restoreRefusal,
   socketImporter,
   type WorkerDevices,
   workerSignalProbe,
@@ -962,10 +963,16 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     !forkController?.hasPendingLanding &&
     arbiter !== undefined &&
     readArbiter(arbiter).kind === ArbiterState.RUNNING
+  const refusal = restoreRefusal(restore, postToHost)
   try {
     if (!restore) initializeObservation()
     wake?.validate(req)
-    graphics = await prepareGraphics(req, () => boundMemory, checkActive)
+    graphics = await prepareGraphics(
+      req,
+      () => boundMemory,
+      checkActive,
+      (copy) => devices.share(copy),
+    )
     const modules = loadBootstrapModules(req, executor, loads, background)
     const runtime = modules.processModules ? await modules.processModules.client : null
     const setup = () => {
@@ -1416,6 +1423,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         modules.libcProfile,
       ])
       const command = continuation
+      refusal.begin()
       const completion = await restoreImage(command, restore, {
         wake,
         checkActive,
@@ -1544,7 +1552,9 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       await startCommand()
     }
   } catch (error) {
-    finishError(continuation?.failure(error) ?? error)
+    const failure = continuation?.failure(error) ?? error
+    refusal.refuse(failure)
+    finishError(failure)
   } finally {
     try {
       await pendingFinish

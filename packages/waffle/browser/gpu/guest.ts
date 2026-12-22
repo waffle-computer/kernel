@@ -49,7 +49,7 @@ import {
 import { PayloadDirectory, terminalErrno } from "./payload.js"
 import { RecordRing, RingResultKind, type RingReadResult } from "./ring.js"
 import { LogicalAppend } from "./transport.js"
-import { ProcessError } from "../../core/control/errors.js"
+import { isProcessError, ProcessError } from "../../core/control/errors.js"
 import { EBADF, EBUSY, EINVAL, EMFILE, ENOBUFS, ENODEV, EPIPE } from "../../core/control/errno.js"
 import { GPU_CONNECTION_LIMIT, GPU_ERRNO, GPU_TERMINAL, GpuResourceError } from "./protocol.js"
 
@@ -197,7 +197,7 @@ function createGpuImports(context: GpuImportContext): WebAssembly.ModuleImports 
       rethrowStackExhaustion(error)
       live()
       if (error instanceof GpuResourceError) return GPU_ERRNO.resource
-      return error instanceof ProcessError ? -error.errno : -EINVAL
+      return isProcessError(error) ? -error.errno : -EINVAL
     }
   }
 
