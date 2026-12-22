@@ -13,8 +13,6 @@ const MAIN = join(import.meta.dir, "main.ts")
 const SEEDS = Array.from({ length: 24 }, (_, seed) => BigInt(seed))
 /** A defect that has to be found shows in the first few seeds. */
 const MUTANT_SEEDS = SEEDS.slice(0, 8)
-/** The simulator's own tests shrink to the end. Here the name of the broken promise is enough. */
-const MAX_SHRINK_RUNS = 50
 /** Only for a run that hangs. A busy machine may take far longer than usual. */
 const HANG_MS = 180_000
 
@@ -29,18 +27,18 @@ async function campaign(suite: Suite, options: Partial<CampaignOptions> = {}) {
 }
 
 for (const suite of suites) {
-  // Every seed runs in three fresh processes, each time behind other seeds.
-  const promise = "holds, and gives the same bytes however its seeds are shared"
+  const promise = "holds, and gives the same bytes in any process behind any other seeds"
   test.concurrent(`${suite.name}: ${promise}`, { timeout: HANG_MS }, async () => {
-    const [alone, halves, thirds] = await Promise.all([
+    const last = SEEDS.at(-1)!
+    const [together, shared, alone] = await Promise.all([
       campaign(suite),
-      campaign(suite, { jobs: 2 }),
       campaign(suite, { jobs: 3 }),
+      campaign(suite, { seeds: [last], requireCoverage: false }),
     ])
-    expect(alone.problems).toEqual([])
-    expect(halves.runs).toEqual(alone.runs)
-    expect(thirds.runs).toEqual(alone.runs)
-    expect([halves.hash, thirds.hash]).toEqual([alone.hash, alone.hash])
+    expect(together.problems).toEqual([])
+    expect(shared.runs).toEqual(together.runs)
+    expect(shared.hash).toBe(together.hash)
+    expect(alone.runs).toEqual(together.runs.slice(-1))
   })
 
   for (const mutant of suite.mutants) {
@@ -51,7 +49,8 @@ for (const suite of suites) {
         const { problems, failures } = await campaign(suite, {
           mutant: mutant.name,
           seeds: MUTANT_SEEDS,
-          maxShrinkRuns: MAX_SHRINK_RUNS,
+          // The simulator's own tests shrink. Here the name of the broken promise is enough.
+          maxShrinkRuns: 0,
         })
         expect(problems).toEqual([])
         expect(failures.map(({ violation }) => violation.property)).toContain(mutant.caughtBy)
