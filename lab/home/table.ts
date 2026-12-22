@@ -33,7 +33,7 @@ const cell = (list: readonly number[] | undefined): string => (list?.length ? `$
 
 function table(head: readonly string[], rows: readonly (readonly string[])[]): void {
   console.log(`| ${head.join(" | ")} |\n| ${head.map((_, i) => (i ? "---:" : "---")).join(" | ")} |`)
-  for (const row of rows) console.log(`| ${row.join(" | ")} |`)
+  for (const row of rows) console.log(`| ${row.join(" | ").trim().replaceAll("\n", ", ")} |`)
   console.log("")
 }
 const loads = (rows: readonly Row[]): string => {
