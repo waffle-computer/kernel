@@ -115,8 +115,8 @@ type BTreeNode = LeafNode | InternalNode
 /** Which nodes of a tree `rewriteNodes` places anew. */
 export interface NodeRewrite {
   moves(pbn: bigint): boolean
-  /** Whether to look below a node. Left out, it walks the whole tree. */
-  enter?(pbn: bigint): boolean
+  /** Whether to look at a node and below it. */
+  enter(pbn: bigint): boolean
   /** A leaf's new entries, or undefined if they stay the same. */
   updateLeaf?(entries: readonly BTreeEntry[]): Promise<BTreeEntry[] | undefined>
 }
@@ -1204,47 +1204,39 @@ export class CowBTree {
    * Give every node that `moves` a new place, and rewrite the nodes above it. Subtrees in which
    * nothing changes stay as they are.
    */
-  async rewriteNodes(
-    root: PhysicalRef,
-    rewrite: NodeRewrite,
-  ): Promise<{ readonly root: PhysicalRef; readonly relocatedNodes: number }> {
-    if (root.pbn === NULL_PBN) return { root, relocatedNodes: 0 }
-    const res = await this.rewriteRecursive(root, rewrite, 0)
-    return { root: res.ref, relocatedNodes: res.relocated }
+  async rewriteNodes(root: PhysicalRef, rewrite: NodeRewrite): Promise<PhysicalRef> {
+    if (root.pbn === NULL_PBN) return root
+    return this.rewriteRecursive(root, rewrite, 0)
   }
 
   private async rewriteRecursive(
     ref: PhysicalRef,
     rewrite: NodeRewrite,
     depth: number,
-  ): Promise<{ readonly ref: PhysicalRef; readonly relocated: number }> {
+  ): Promise<PhysicalRef> {
     if (depth >= MAX_TREE_HEIGHT) {
       throw new CorruptDiskError(
         VfsErrorCode.CorruptDisk,
-        "B+tree height limit exceeded during compaction",
+        "B+tree height limit exceeded during rewrite",
       )
     }
-    if (rewrite.enter && !rewrite.enter(ref.pbn)) return { ref, relocated: 0 }
+    if (!rewrite.enter(ref.pbn)) return ref
     const node = this.getCachedNode(ref) ?? (await this.loadNodeFromStorage(ref))
     const reusePbn = rewrite.moves(ref.pbn) ? undefined : ref.pbn
     if (node.kind === "leaf") {
       const entries = await rewrite.updateLeaf?.(node.entries)
-      if (reusePbn !== undefined && !entries) return { ref, relocated: 0 }
-      const leaf = entries ? { ...node, entries } : node
-      return { ref: await this.writeNode(leaf, reusePbn), relocated: 1 }
+      if (reusePbn !== undefined && !entries) return ref
+      return this.writeNode(entries ? { ...node, entries } : node, reusePbn)
     }
     let changed = reusePbn === undefined
-    let relocated = 0
     const children: InternalChild[] = []
     for (const child of node.children) {
       const next = await this.rewriteRecursive(child.ref, rewrite, depth + 1)
-      relocated += next.relocated
-      if (next.ref !== child.ref) changed = true
-      children.push({ key: child.key, ref: next.ref })
+      if (next !== child.ref) changed = true
+      children.push({ key: child.key, ref: next })
     }
-    if (!changed) return { ref, relocated: 0 }
-    const internal: BTreeNode = { kind: "internal", level: node.level, children }
-    return { ref: await this.writeNode(internal, reusePbn), relocated: relocated + 1 }
+    if (!changed) return ref
+    return this.writeNode({ kind: "internal", level: node.level, children }, reusePbn)
   }
 
   private cacheNode(ref: PhysicalRef, node: BTreeNode): void {

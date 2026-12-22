@@ -36,12 +36,6 @@ import {
   type ReceiptRecord,
 } from "./codec.js"
 import {
-  compactSparseExtents,
-  type CompactionOptions,
-  type CompactionResult,
-  type DiskfsCompactionHost,
-} from "./compaction.js"
-import {
   openEpoch,
   publishDiskfsCommitRootBarrier,
   runDiskfsBackgroundSync,
@@ -454,15 +448,6 @@ export class DiskfsDriver implements FilesystemDriver {
         return !this.publicationFaulted && !this.relinquished
       },
       gcSchedule: () => this.gcSchedule,
-    })
-  }
-
-  /** Relocate live blocks out of sparse extents into locality-grouped extents and reclaim empty extents (§7.4). */
-  async compact(options: CompactionOptions = {}): Promise<CompactionResult> {
-    this.assertAdmissible()
-    return this.runSerializedCommit(async () => {
-      await this.commitBeforeCollection()
-      return compactSparseExtents(this.compactionHost(), options)
     })
   }
 
@@ -1161,8 +1146,8 @@ export class DiskfsDriver implements FilesystemDriver {
   }
 
   /**
-   * On the chain, before a turn that needs the durable root settled: GC and compaction trace
-   * from the superblock slots, and operation receipts name the commit that will contain them.
+   * On the chain, before a turn that needs the durable root settled: GC traces from the superblock
+   * slots, and operation receipts name the commit that will contain them.
    */
   private async settleBarrier(): Promise<void> {
     await this.whenBarrierSettled()
@@ -1212,18 +1197,6 @@ export class DiskfsDriver implements FilesystemDriver {
       },
       onExtentReclaimed: (extentId) => this.blocks.noteReclaimedExtent(extentId),
       syncDiskFault: () => this.syncDiskFault(),
-    }
-  }
-
-  private compactionHost(): DiskfsCompactionHost {
-    return {
-      ...this.gcHost(),
-      roots: this.roots,
-      withOpRollback: (fn) => this.withOpRollback(fn),
-      setExcludedAllocationExtents: (extents) => {
-        this.blocks.excludedExtents = extents
-      },
-      allocateDataBlock: (bytes) => this.blocks.addData(bytes),
     }
   }
 
@@ -1450,7 +1423,7 @@ export class DiskfsDriver implements FilesystemDriver {
 
   /**
    * Fully awaited commit for callers that must not let mutations interleave with publication (GC,
-   * compaction, slot rotation, recovery, durable publication APIs). Runs on the commit chain.
+   * slot rotation, recovery, durable publication APIs). Runs on the commit chain.
    */
   private async commitInternal(options?: CommitOptions): Promise<void> {
     await this.whenBarrierSettled()
