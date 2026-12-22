@@ -1,0 +1,97 @@
+import { check } from "../shared/check.ts"
+import { Head, layoutOf } from "../shared/layout.ts"
+import { SharedStore } from "../shared/shared-store.ts"
+import { OpenFlag, ROOT_INO } from "../store.ts"
+import { FILES } from "./crash-worker.ts"
+
+const AT = layoutOf({ inodes: 256, dentries: 512, handles: 32, pages: 2048 })
+/** Small, so that new log files are started all the time. */
+const CHECKPOINT = 3 << 20
+
+const started = (worker: Worker, message: unknown, key: string): Promise<number> =>
+  new Promise((resolve, reject) => {
+    worker.onerror = (e) => reject(new Error(e.message))
+    worker.onmessage = (e: MessageEvent<Record<string, unknown>>) => (e.data.error ? reject(new Error(String(e.data.error))) : key in e.data && resolve(Number(e.data[key])))
+    worker.postMessage(message)
+  })
+
+interface Mounted { memory: SharedArrayBuffer; disk: Worker; mountMs: number; count: number }
+async function mount(name: string): Promise<Mounted> {
+  const memory = new SharedArrayBuffer(AT.bytes)
+  const disk = new Worker("/lab-disk-worker.js", { type: "module" })
+  const mountMs = await started(disk, { memory, at: AT, name, checkpointAt: CHECKPOINT }, "ready")
+  return { memory, disk, mountMs, count: verify(memory) }
+}
+
+/** The change number the volume shows. A throw when it is not exactly what one moment looked like. */
+function verify(memory: SharedArrayBuffer): number {
+  const store = new SharedStore(memory, AT, 3)
+  const bad = check(store)
+  if (bad.length > 0) throw new Error(`mounted state is broken: ${bad.join("; ")}`)
+  const read = (path: string): Int32Array | undefined => {
+    const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+    if (h < 0) return undefined
+    const bytes = new Uint8Array(store.size(h))
+    store.read(h, bytes, 0)
+    store.close(h)
+    return new Int32Array(bytes.buffer, 0, bytes.length >> 2)
+  }
+  const count = read("/count")?.[0] ?? 0
+  for (let i = Math.max(1, count - FILES + 1); i <= count; i++) {
+    const words = read(`/cur-${i % FILES}`)
+    // The change after `count` may have replaced its file already: the count comes second.
+    const next = i + FILES === count + 1
+    const found = words?.[0]
+    if (found !== i && !(next && found === count + 1)) throw new Error(`count ${count}: file ${i % FILES} holds ${found}, not ${i}`)
+    if (words!.length !== 1 + ((found! * 977) % 6000) || words!.some((w) => w !== found)) throw new Error(`file of change ${found} is not whole`)
+  }
+  return count
+}
+
+;(globalThis as unknown as { lab: unknown }).lab = async (arg: { rounds?: number; name?: string; part?: string }) => {
+  const name = arg.name ?? "crash"
+  if (arg.part === "verify") return verifyAfterKill(name)
+  const rows: unknown[] = []
+  let lastSynced = 0
+  let lostMost = 0
+  for (let i = 0; i < (arg.rounds ?? 25); i++) {
+    const volume = await mount(name)
+    if (volume.count < lastSynced) throw new Error(`round ${i}: count ${volume.count} is older than synced ${lastSynced}`)
+    const synced = new Int32Array(new SharedArrayBuffer(8))
+    const syncEvery = i % 3 === 0 ? 0 : 1 + (i % 7) * 5
+    const writer = new Worker("/crash-worker.js", { type: "module" })
+    const failed = new Promise<never>((_, reject) => (writer.onerror = (e) => reject(new Error(`writer: ${e.message}`))))
+    await Promise.race([started(writer, { memory: volume.memory, at: AT, from: volume.count + 1, synced: synced.buffer, syncEvery }, "started"), failed])
+    await new Promise((r) => setTimeout(r, 30 + Math.random() * 250))
+    // Everything at once, in whatever state it is: the log is all that is left.
+    volume.disk.terminate()
+    const reached = Atomics.load(synced, 1)
+    writer.terminate()
+    lastSynced = Math.max(volume.count, Atomics.load(synced, 0))
+    const w = new Int32Array(volume.memory)
+    rows.push({ mountMs: volume.mountMs, from: volume.count, reached, synced: lastSynced, commits: w[Head.COMMITS] })
+    lostMost = Math.max(lostMost, reached - lastSynced)
+  }
+  const last = await mount(name)
+  last.disk.terminate()
+  if (last.count < lastSynced) throw new Error(`at the end: ${last.count} is older than synced ${lastSynced}`)
+  return { rounds: rows.length, lastCount: last.count, unsyncedAtMost: lostMost, rows }
+}
+
+async function verifyAfterKill(name: string): Promise<unknown> {
+  const volume = await mount(name)
+  volume.disk.terminate()
+  return { count: volume.count, mountMs: volume.mountMs }
+}
+
+/** For a kill of the whole browser: start writing and return. The caller reads `progress()` until it kills. */
+Object.assign(globalThis, {
+  async begin(name: string) {
+    const volume = await mount(name)
+    const synced = new Int32Array(new SharedArrayBuffer(8))
+    Object.assign(globalThis, { progress: () => [Atomics.load(synced, 0), Atomics.load(synced, 1)] })
+    const writer = new Worker("/crash-worker.js", { type: "module" })
+    await started(writer, { memory: volume.memory, at: AT, from: volume.count + 1, synced: synced.buffer, syncEvery: 7 }, "started")
+    return volume.count
+  },
+})
