@@ -1,4 +1,5 @@
 import { CONTENTION_PROBE_PREFIX } from "./opfs-layout.js"
+import { CountedHandle, settled } from "./storage-calls.js"
 import {
   domErrorName,
   requireOpfsRoot,
@@ -32,12 +33,12 @@ export type ContentionName = string | undefined
 export async function probeContentionName(): Promise<ContentionName> {
   const root = await requireOpfsRoot("OPFS storage is unavailable")
   const name = `${CONTENTION_PROBE_PREFIX}${crypto.randomUUID()}`
-  const file = await root.getFileHandle(name, { create: true })
+  const file = await settled(root.getFileHandle(name, { create: true }))
   try {
     requireSyncAccessHandleCapable(file)
-    const held = await file.createSyncAccessHandle()
+    const held = new CountedHandle(await settled(file.createSyncAccessHandle()))
     try {
-      return await file.createSyncAccessHandle().then(
+      return await settled(file.createSyncAccessHandle()).then(
         (second) => void second.close(),
         (error: unknown) => domErrorName(error),
       )
@@ -45,7 +46,7 @@ export async function probeContentionName(): Promise<ContentionName> {
       held.close()
     }
   } finally {
-    await root.removeEntry(name)
+    await settled(root.removeEntry(name))
   }
 }
 
@@ -66,7 +67,7 @@ export async function classifyOpenFailure(
   if (name === "NotReadableError") return OpenFailure.TRANSIENT
   if (name !== "InvalidStateError") return OpenFailure.FATAL
   if ((await contention()) !== name) return OpenFailure.FAILED
-  const readable = await file.getFile().then(
+  const readable = await settled(file.getFile()).then(
     () => true,
     () => false,
   )

@@ -1,4 +1,5 @@
 import { FilesystemStartupStopError } from "../../browser/shared-fs.js"
+import { registerSendOrThrowPost } from "../../core/worker-post.js"
 import { createRuntime } from "../../index.js"
 import { runtimeOpfsIoHost } from "../../vfs/diskfs/opfs-io-host.js"
 import { TestOpfsWorker } from "./opfs-worker.js"
@@ -24,6 +25,9 @@ export class FailedStartWorker extends TestOpfsWorker {
     super.terminate()
   }
 }
+
+// Its post throws before sending anything.
+registerSendOrThrowPost(FailedStartWorker.prototype.postMessage)
 
 async function successorBlocked(): Promise<boolean> {
   const Kernel = kernelWorkerClass()

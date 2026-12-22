@@ -55,6 +55,12 @@ import {
   storageErrorDetail,
   type ListedDirectory,
 } from "./storage-availability.js"
+import {
+  CountedHandle,
+  countStorageCalls,
+  settled,
+  type OpfsSyncAccessHandle,
+} from "./storage-calls.js"
 import { VfsError, type StorageErrorDetail } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
 
@@ -204,15 +210,6 @@ export type OpfsIoResponse =
       readonly reserveBefore?: number
     })
 
-interface OpfsSyncAccessHandle {
-  read(buffer: ArrayBufferView, options?: { at?: number }): number
-  write(buffer: ArrayBufferView, options?: { at?: number }): number
-  truncate(newSize: number): void
-  getSize(): number
-  flush(): void
-  close(): void
-}
-
 interface OpfsSyncFileHandle {
   createSyncAccessHandle(): Promise<OpfsSyncAccessHandle>
   getFile(): Promise<unknown>
@@ -285,7 +282,7 @@ async function attemptSyncHandle(
   file: OpfsSyncFileHandle,
 ): Promise<HandoffAttempt<OpfsSyncAccessHandle>> {
   try {
-    return { value: await file.createSyncAccessHandle() }
+    return { value: new CountedHandle(await settled(file.createSyncAccessHandle())) }
   } catch (error) {
     return { error }
   }
@@ -636,10 +633,10 @@ export class OpfsIoWorkerEngine {
     create: boolean,
   ): Promise<FileSystemFileHandle> {
     try {
-      return await dir.getFileHandle(DISKFS_OPFS_META, { create: false })
+      return await settled(dir.getFileHandle(DISKFS_OPFS_META, { create: false }))
     } catch (error) {
       if (!(error instanceof DOMException) || error.name !== "NotFoundError") throw error
-      if (await hasExtentFile(dir as unknown as ListedDirectory)) {
+      if (await settled(hasExtentFile(dir as unknown as ListedDirectory))) {
         throw new CorruptDiskError(
           VfsErrorCode.CorruptDisk,
           `OPFS diskfs volume "${dirName}" has extent files but no "${DISKFS_OPFS_META}" file`,
@@ -647,7 +644,7 @@ export class OpfsIoWorkerEngine {
       }
       if (!create) throw error
     }
-    return dir.getFileHandle(DISKFS_OPFS_META, { create: true })
+    return settled(dir.getFileHandle(DISKFS_OPFS_META, { create: true }))
   }
 
   private async openVolume(
@@ -673,7 +670,10 @@ export class OpfsIoWorkerEngine {
     const root = await storageRoot(create, "OPFS storage is unavailable")
     const volumePath = `${root.disks}/${dirName}`
     const disksDir = await resolveForOpen(root.disks, root.openDisks(create))
-    const dir = await resolveForOpen(volumePath, disksDir.getDirectoryHandle(dirName, { create }))
+    const dir = await resolveForOpen(
+      volumePath,
+      settled(disksDir.getDirectoryHandle(dirName, { create })),
+    )
     // Acquire meta sync handle FIRST (acts as exclusive physical ownership lease, §6.2).
     const metaFile = await resolveForOpen(
       `${volumePath}/${DISKFS_OPFS_META}`,
@@ -809,7 +809,7 @@ export class OpfsIoWorkerEngine {
     }
     this.pendingOpens++
     try {
-      const fh = await this.dirHandle.getFileHandle(fileName, { create })
+      const fh = await settled(this.dirHandle.getFileHandle(fileName, { create }))
       requireSyncAccessHandleCapable(fh)
       const path = `${this.volumePath}/${fileName}`
       const handle = await this.openSyncHandle(
@@ -894,7 +894,7 @@ export class OpfsIoWorkerEngine {
       }
     }
     // Verify directory name resolves to the provisioned file (§6.2).
-    await this.dirHandle!.getFileHandle(opfsExtentFileName(extent), { create: false })
+    await settled(this.dirHandle!.getFileHandle(opfsExtentFileName(extent), { create: false }))
   }
 
   /**
@@ -984,7 +984,9 @@ export class OpfsIoWorkerEngine {
   private async verifyCreatedExtent(slot: ExtentHandleSlot): Promise<void> {
     try {
       // Verify directory name resolves to the newly created extent file (§6.2).
-      await this.dirHandle!.getFileHandle(opfsExtentFileName(slot.extent), { create: false })
+      await settled(
+        this.dirHandle!.getFileHandle(opfsExtentFileName(slot.extent), { create: false }),
+      )
     } catch (err) {
       this.pendingExtentClose = slot
       await this.discardExtent(slot)
@@ -1131,7 +1133,7 @@ export class OpfsIoWorkerEngine {
     const dir = await resolveForOpen(root.catalog, root.openCatalog(create))
     const name = workspaceCatalogSlotName(slot)
     const path = `${root.catalog}/${name}`
-    const file = await resolveForOpen(path, dir.getFileHandle(name, { create }))
+    const file = await resolveForOpen(path, settled(dir.getFileHandle(name, { create })))
     requireSyncAccessHandleCapable(file)
     // The catalog is shared by every workspace, so its contention is never a workspace handoff.
     return this.openSyncHandle(file, path, handoffMs, OpfsIoErrorCode.EIO, () =>
@@ -1232,7 +1234,7 @@ export class OpfsIoWorkerEngine {
     // A stopped owner's handle on the file can outlive the proof that its Worker exited: wait for
     // the browser to let it go, as an open does, checking the storage again before each retry.
     const remove = () =>
-      this.dirHandle!.removeEntry(fileName).then(
+      settled(this.dirHandle!.removeEntry(fileName)).then(
         () => ({ value: undefined }),
         (error: unknown) =>
           domErrorName(error) === "NotFoundError" ? { value: undefined } : { error },
@@ -1364,7 +1366,12 @@ export function installOpfsIoWorker(scope: {
   scope.onmessage = (event: MessageEvent) => {
     const msg = event.data as
       | HoldWorkerLifetime
-      | { readonly type?: string; readonly port?: MessagePort; readonly trims?: MessagePort }
+      | {
+          readonly type?: string
+          readonly port?: MessagePort
+          readonly trims?: MessagePort
+          readonly storageCalls?: SharedArrayBuffer
+        }
       | null
     if (msg?.type === WorkerLifetimeType.HOLD && "arm" in msg) {
       // The reply is plain strings posted to this worker's own scope, which cannot throw.
@@ -1372,6 +1379,7 @@ export function installOpfsIoWorker(scope: {
       return
     }
     if (msg?.type === OpfsMessage.ATTACH && "port" in msg && msg.port) {
+      if (msg.storageCalls) countStorageCalls(new Int32Array(msg.storageCalls))
       attachOpfsIoWorkerPort(msg.port, msg.trims)
       warmOpfsStorageRoot()
     }

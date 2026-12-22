@@ -114,3 +114,21 @@ test("a client's handle from before a clear reaches nothing after it", async () 
   await openMeta(origin.opfs.handle(worker))
   expect(worker.holding).toBe(true)
 })
+
+test("a slow lookup and a slow open take effect only once the disk answers", async () => {
+  const [lookup, open] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  const opfs = new FakeOpfsDirectory({
+    onGetFile: () => lookup.promise,
+    onOpenSyncAccessHandle: () => open.promise,
+  })
+  const worker = new OpfsClient("worker")
+  const looking = opfs.handle(worker).getFileHandle("f", { create: true })
+  expect(await nameOf(opfs.removeEntry("f"))).toBe("NotFoundError")
+  lookup.resolve()
+  const opening = (await looking).createSyncAccessHandle()
+  expect(worker.holding).toBe(false)
+  open.resolve()
+  await opening
+  expect(worker.holding).toBe(true)
+  expect(await nameOf(opfs.removeEntry("f"))).toBe("NoModificationAllowedError")
+})
