@@ -1,7 +1,7 @@
 /** Build the joined prototype, serve it with cross-origin isolation, and open it in one engine. */
 import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import type { BrowserContext, Page } from "playwright"
-import { ENGINES, type Engine, type LaunchOptions, PLAYWRIGHT, WHOLE_CHROMIUM } from "../home/browsers.ts"
+import { ENGINES, type Engine, type LaunchOptions, PLAYWRIGHT, settingsOf, WHOLE_CHROMIUM } from "../home/browsers.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import { GUESTS, PROGRAMS, SCRATCH, WAFFLIFY } from "./places.ts"
 
@@ -52,7 +52,7 @@ export async function openLab(engine: Engine, whole = false): Promise<Lab> {
   const playwright = await import(PLAYWRIGHT)
   const options: LaunchOptions = whole && engine === "chromium" ? WHOLE_CHROMIUM : {}
   // OPFS needs a profile on disk in WebKit.
-  const launch = (): Promise<BrowserContext> => playwright[engine].launchPersistentContext(profile, { headless: true, executablePath: ENGINES[engine], ...options })
+  const launch = (): Promise<BrowserContext> => playwright[engine].launchPersistentContext(profile, { headless: true, executablePath: ENGINES[engine], ...settingsOf(engine), ...options })
   const open = async (): Promise<Page> => {
     const opened = await context.newPage()
     opened.on("pageerror", (error: Error) => console.error(engine, "page error", error.message))

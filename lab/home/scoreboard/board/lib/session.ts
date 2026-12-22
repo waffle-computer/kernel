@@ -2,6 +2,7 @@ import { existsSync, readdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { mkdtemp, rm } from "node:fs/promises"
 import { type BrowserContext, type BrowserType, chromium, firefox, type Page, webkit } from "playwright"
+import { settingsOf } from "../../../browsers.ts"
 import { type BoardSession, EMPTY_NETWORK, type NetworkCount, type PlaywrightEngine, type RemoteCall } from "./browser.ts"
 
 const TYPES: Readonly<Record<PlaywrightEngine, BrowserType>> = { chromium, firefox, webkit }
@@ -46,6 +47,7 @@ export class Session implements BoardSession {
       const context = await TYPES[engine].launchPersistentContext(profile, {
         headless: true,
         args: ARGS[engine],
+        ...settingsOf(engine),
         viewport: { width: 1280, height: 800 },
         timeout: 120_000,
       })

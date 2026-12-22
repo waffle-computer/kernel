@@ -23,6 +23,12 @@ const MAC = {
 } as const
 export const ENGINES = process.platform === "darwin" ? MAC : LINUX
 export type Engine = keyof typeof ENGINES
+/**
+ * Playwright's Firefox is built for testing and records where every promise and async call was made. Mozilla's release does
+ * not, and on main that alone more than doubled the time of file calls. So it is off here. `LAB_FIREFOX=playwright` keeps it.
+ */
+export const settingsOf = (engine: string): Pick<LaunchOptions, "firefoxUserPrefs"> =>
+  engine === "firefox" && process.env.LAB_FIREFOX !== "playwright" ? { firefoxUserPrefs: { "javascript.options.asyncstack": false } } : {}
 const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" }
 
 export interface Lab {
@@ -54,6 +60,7 @@ export async function buildInto(out: string): Promise<void> {
 export interface LaunchOptions {
   readonly args?: readonly string[]
   readonly executablePath?: string
+  readonly firefoxUserPrefs?: Readonly<Record<string, boolean>>
 }
 export async function openLab(engine: Engine, options: LaunchOptions = {}): Promise<Lab> {
   const dist = await build()
@@ -70,7 +77,7 @@ export async function openLab(engine: Engine, options: LaunchOptions = {}): Prom
     },
   })
   const playwright = await import(PLAYWRIGHT)
-  const browser = await playwright[engine].launch({ executablePath: ENGINES[engine], ...options })
+  const browser = await playwright[engine].launch({ executablePath: ENGINES[engine], ...settingsOf(engine), ...options })
   const page = await browser.newPage()
   page.on("pageerror", (error: Error) => console.error("page error", error.message))
   page.on("console", (message: { text(): string }) => console.error("console", message.text()))
