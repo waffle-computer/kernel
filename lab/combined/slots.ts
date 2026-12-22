@@ -12,9 +12,15 @@ export interface SlotLimits {
   readonly pages: number
   /** How many pages larger than a new memory a kept one may be. It cannot shrink. */
   readonly grown: number
+  /** After so long without a program that runs, a Worker keeps only so many pages, those used last. */
+  readonly restMs?: number
+  readonly rested?: number
 }
 /** The small programs of a script, and two or three shells. */
 const LIMITS: SlotLimits = { slots: 12, pages: 480, grown: 32 }
+/** A person reads what a command printed, and types the next one. `clear` and its like still find their instance. */
+const REST_MS = 10_000
+const RESTED = 64
 
 export interface SlotCounts {
   /** New instances, runs in a kept one, and instances that were given up. */
@@ -54,10 +60,27 @@ export class Slots {
     image.used = true
     this.idle.push(image)
     this.pages += sizeOf(image)
-    while (this.idle.length > this.most.slots || this.pages > this.most.pages) {
+    this.shrink(this.most.slots, this.most.pages)
+  }
+  /** Those unused for longest go first. */
+  private shrink(slots: number, pages: number): void {
+    while (this.idle.length > slots || this.pages > pages) {
       this.pages -= sizeOf(this.idle.shift()!)
       this.drop()
     }
+  }
+  get keptPages(): number {
+    return this.pages
+  }
+  get restMs(): number {
+    return this.most.restMs ?? REST_MS
+  }
+  /** The Worker has had nothing to do for `restMs`. */
+  rest(): void {
+    this.shrink(this.most.slots, this.most.rested ?? RESTED)
+    if (this.dead === 0) return
+    this.dead = 0
+    collect()
   }
   /** The Worker has nothing else to do. */
   tidy(): void {
@@ -89,6 +112,20 @@ export class Slots {
     this.counts.checked++
     const found = difference(image, this.fresh!(image.program))
     if (found && this.counts.wrong.length < 20) this.counts.wrong.push(`${image.program.name} ${when}: ${found}`)
+  }
+}
+
+/** More than a browser gives to one buffer, but not so much that V8, whose limit is 32 GiB, says no without trying. */
+const TOO_MUCH = 2 ** 34
+/**
+ * A V8 with nothing to do keeps its garbage. Asked for a buffer that it cannot make, it collects everything first. The
+ * others collect by themselves some seconds after a Worker has gone quiet.
+ */
+function collect(): void {
+  try {
+    new ArrayBuffer(TOO_MUCH)
+  } catch {
+    // As expected.
   }
 }
 

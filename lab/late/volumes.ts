@@ -32,10 +32,12 @@ interface Inside {
   openInode(record: number): void
   inode(ino: number): number
   walk(dir: number, path: string, from: number, end: number, follow: boolean, depth: number): number
-  newInode(type: number, mode: number, now: number, volume: number): number
+  takeTime(): void
+  newInode(type: number, mode: number, volume: number): number
   detach(dentry: number): void
-  unlinked(parent: number, ino: number, now: number): void
+  unlinked(parent: number, ino: number): void
   endAndDrop(ino: number): number
+  withRoom(ino: number, change: () => number): number
 }
 
 export class Volumes {
@@ -45,8 +47,11 @@ export class Volumes {
   }
 
   /** Mount a new, empty volume on a directory. Its number, or -errno. */
-  mount(path: string, { pages, mode = DIRECTORY_MODE, computed = false }: MountOptions = {}): number {
+  mount(path: string, options: MountOptions = {}): number {
     this.sweep()
+    return this.inside.withRoom(0, () => this.mountStep(path, options))
+  }
+  private mountStep(path: string, { pages, mode = DIRECTORY_MODE, computed = false }: MountOptions): number {
     const { inside, store } = this
     const { w, at } = store
     const limit = computed ? 0 : (pages ?? Math.floor(at.pages * DEFAULT_SHARE))
@@ -60,9 +65,11 @@ export class Volumes {
     if (computed && this.computedVolume() !== FIRST_VOLUME) return inside.abort(NOT_POSSIBLE)
     const above = w[inside.inode(covered) + I.PARENT]!
     const name = this.nameOf(above, covered)
-    const root = inside.newInode(FileType.DIR, mode | (computed ? ModeFlag.NAMES_COMPUTED : 0), Date.now(), volume)
+    inside.takeTime()
+    const root = inside.newInode(FileType.DIR, mode | (computed ? ModeFlag.NAMES_COMPUTED : 0), volume)
     if (root === 0) return inside.abort(-Errno.NOSPC)
     inside.set(inside.inode(root) + I.PARENT, above)
+    this.hold(root, 1)
     const row = mountRow(volume)
     inside.set(row + M.ROOT, root)
     inside.set(row + M.COVERED, covered)
@@ -77,6 +84,11 @@ export class Volumes {
   /** Take a volume away, with all that is in it. `EBUSY` while anybody uses it. */
   unmount(path: string): number {
     this.sweep()
+    const errno = this.inside.withRoom(0, () => this.unmountStep(path))
+    this.sweep()
+    return errno
+  }
+  private unmountStep(path: string): number {
     const { inside, store } = this
     inside.begin()
     const root = this.directory(path)
@@ -87,9 +99,13 @@ export class Volumes {
     const row = mountRow(volume)
     this.lead(store.w[row + M.NAME]!, store.w[row + M.COVERED]!)
     inside.set(row + M.STATE, MountState.ENDING)
-    inside.end()
-    this.sweep()
-    return 0
+    this.hold(root, -1)
+    return inside.end()
+  }
+  /** A mounted directory counts as open. So no name above it leaves memory: the disk knows nothing of what is mounted. */
+  private hold(root: number, change: number): void {
+    const opens = this.inside.inode(root) + I.OPENS
+    this.inside.set(opens, this.store.w[opens]! + change)
   }
 
   private directory(path: string): number {
@@ -161,7 +177,9 @@ export class Volumes {
     const { inside, store } = this
     inside.begin()
     const root = store.w[mountRow(volume) + M.ROOT]!
-    if (!this.isEnding(volume) || store.volumeOf(root) !== volume) return void inside.abort(0)
+    // Somebody else may have been faster. Then the row is free, or has a file of another volume.
+    const isThere = store.w[inside.inode(root) + I.MODE] !== 0 && store.volumeOf(root) === volume
+    if (!this.isEnding(volume) || !isThere) return void inside.abort(0)
     inside.openInode(inside.inode(root))
     inside.set(inside.inode(root) + I.NLINK, 0)
     inside.endAndDrop(root)
@@ -200,7 +218,8 @@ export class Volumes {
     inside.openNames()
     inside.openMoved()
     inside.detach(name)
-    inside.unlinked(parent, child, Date.now())
+    inside.takeTime()
+    inside.unlinked(parent, child)
     inside.endAndDrop(child)
   }
 }

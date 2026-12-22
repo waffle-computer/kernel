@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 import { askLoad } from "../shared/disk-loop.ts"
-import type { Layout } from "../shared/layout.ts"
+import { type Layout, LOAD_NAMES } from "../shared/layout.ts"
 import { SharedStore } from "../shared/shared-store.ts"
 import { OpenFlag, ROOT_INO } from "../store.ts"
 import { must } from "../tree-input.ts"
@@ -71,7 +71,7 @@ function pulse(store: SharedStore, { stop, askedAt }: VolumeOrder): unknown {
   const long: { ms: number; kind: number; loads: number; syncs: number; parks: number }[] = []
   const kinds = [
     (i: number) => store.write(h, bytes, (i * 100) % 40_000),
-    (i: number) => store.utimes(h, NaN, i),
+    (i: number) => store.utimes(h, undefined, BigInt(i)),
     () => store.close(must(store.open(ROOT_INO, "/pulse-new", NEW, 0o644), "open")),
     () => store.unlink(ROOT_INO, "/pulse-new"),
   ]
@@ -143,6 +143,7 @@ addEventListener("message", (event: MessageEvent<VolumeOrder>) => {
         asked.loads++
         return askLoad(store.w, store.owner, ino, first, count)
       },
+      names: (directory) => askLoad(store.w, store.owner, directory, LOAD_NAMES, 0),
     }
     postMessage({ ok: TASKS[task](store, event.data) })
   } catch (error) {

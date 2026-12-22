@@ -1,6 +1,6 @@
 /**
  * All file state in one stretch of fixed shared memory, addressed as 32-bit words from its start:
- * header | undo log | hash buckets | inodes | dentries | handles | page table | 4 KiB pages.
+ * header | undo log | hash buckets | inodes | dentries | handles | rows that stay | page table | 4 KiB pages.
  * Index 0 of every table is unused, so 0 means "none" in every link.
  *
  * Enums, because Bun puts their numbers into the code. The fields of an object would be loads at run time.
@@ -28,8 +28,6 @@ export enum Head {
   DURABLE = 19,
   /** `DISK_IDLE` is a `DiskState`. `SYNC_ERRNO` is how the last commit went. Unless `FAILED` is set, it is tried again. */
   DISK_IDLE = 20, DISK_WAKE = 21, SYNC_WANT = 22, SYNC_DONE = 23, SYNC_ERRNO = 24,
-  /** The number of the last question that a process asked the page, see `AskField`. */
-  QUESTIONS = 26,
   RECOVERIES = 27,
   /** 1 from the start of a commit until its flush has returned. */
   COMMITTING = 28, COMMITS = 29,
@@ -57,18 +55,34 @@ export enum Head {
   PAGE_AT = 47,
   /** How many pages there are. */
   PAGES = 25,
+  /** The number that the next new file gets. None is ever given twice in a volume, whichever row the file has. */
+  NEXT_FILE = 26,
   /**
    * Odd while a name goes away or moves, or who may search a directory changes. As long as it stays the same, a path
    * that led somewhere still leads there for the same user. New names leave it alone. In a cache line of its own.
    */
   MOVED = 48,
+  /** Of which kinds of change somebody wants to hear, as bits of `Change`, or 0. Whoever looks up a path has this line in its cache. */
+  WATCHED = 62,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED = 64,
   /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */
-  LOADS = 320,
+  LOADS = 320, LOADS_END = 2368,
+  /** Directories whose names have come from disk, and have left memory. */
+  NAMES_IN = 2371, NAMES_OUT = 2372,
+  /** What a `DiskHold` asks for, and the `FileState` that came of it. */
+  DISK_HOLD = 2368, FILE_STATE = 2369,
+  /** Counts how often the disk Worker was told to make sure that its file is still the site's. */
+  FILE_DOUBTS = 2370,
+  /** The time of the last change, two words. The next one is later, even when the clock was put back. Under the lock. */
+  LATEST = 2374,
+  /** The number of the last question that a process asked the page, see `AskField`. */
+  QUESTIONS = 2376,
+  /** As `NEXT_FILE`, for the files of all volumes in memory. */
+  NEXT_MEMORY_FILE = 2377,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
-  MOUNTS = 2368,
-  WORDS = 2496,
+  MOUNTS = 2384,
+  WORDS = 2512,
 }
 
 export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, WORDS = 8 }
@@ -104,6 +118,22 @@ export enum MountState {
   /** No name leads there any more, and what was in it is being freed. */
   ENDING = 2,
 }
+/** In place of the first page: what is needed are the names of this directory. */
+export const LOAD_NAMES = -1
+
+/** What a disk Worker is asked to do with the volume's file. */
+export enum DiskHold { KEEP = 0, LET_GO = 1 }
+export enum FileState {
+  OPEN = 0,
+  /** Closed for another tab. Programs live on, and whoever needs the disk waits. */
+  CLOSED = 1,
+  /** Somebody else has written to the volume, or it is not there any more. Nothing more will be saved. */
+  CHANGED = 2,
+  /** The site's data was cleared. The page has to be loaded again. */
+  CLEARED = 3,
+  /** The device fails. Nothing more will be saved, or read. */
+  BROKEN = 4,
+}
 
 export enum DiskState {
   /** At work, or already told that there is some. */
@@ -116,26 +146,53 @@ export enum DiskState {
 
 export enum InodeField {
   /** Type in the high half, permission bits in the low one. 0 is a free inode. */
-  MODE = 0, UID = 1, GID = 2, NLINK = 3, SIZE = 4, ATIME = 6, MTIME = 8, CTIME = 10,
+  MODE = 0, UID = 1, GID = 2, NLINK = 3, SIZE = 4,
+  /** Two words each, as in `time.ts`. No two changes of a volume have the same `CTIME`. */
+  ATIME = 6, MTIME = 8, CTIME = 10,
   /** Odd while this inode's fields or contents change. */
-  SEQ = 12, OPENS = 13, FIRST = 14, LAST = 15, COOKIE = 16, PARENT = 17, COUNT = 18,
+  SEQ = 12, OPENS = 13,
+  /** The number of the volume that it is in. It is never saved. */
+  VOLUME = 16,
+  /** Of a directory: its first and its last name, the directory it is in, and how many names it has. */
+  FIRST = 14, LAST = 15, PARENT = 17, COUNT = 18,
+  /** Of anything but a directory: when its contents changed last, two words. Programs can set `MTIME`, but not this. */
+  CONTENTS = 14,
   /**
-   * `PARENT` is only for directories. For anything else the word is a device number, or a system image's program plus
-   * one. Below 0 on a file its contents are still to come, and the page knows from where. Its size is right already.
+   * Of anything but a directory: a device number, or a system image's program plus one. Below 0 on a file its contents
+   * are still to come, and the page knows from where. Its size is right already.
    */
   AUX = 17,
+  /** Of anything but a directory: how many of its names are in memory. */
+  NAMED = 18,
   /** Next dirty inode, `END`, or 0 when clean. */
   DIRTY = 19,
   /** Shared holders, or -1 for one exclusive holder. */
   FLOCK = 20,
-  /** 1 when the disk has a record of it. The number of its volume is above that, see `VOLUME_SHIFT`. */
-  SAVED = 21,
+  /**
+   * Its number on disk, which is also the one that programs see, and `ON_DISK`. Which row a file has can change while
+   * nobody uses it, and a row has other files later. The number stays, and no other file ever gets it.
+   */
+  FILE = 21,
+  /** Pages, and map pages. A symbolic link has its first slot in `DIRECT` instead, and nothing else. */
   DIRECT = 22, INDIRECT = 29, DOUBLE = 30,
+  /** Of a directory: 1 when it has names and none of them is in memory. Then nobody can say that a name does not exist. */
+  ABSENT = 22,
+  /** Of a directory that was removed: the number of the one it was in. Its row keeps that until another file has it. */
+  ABOVE = 23,
+  /** Of a directory: the cookie of the next name. */
+  COOKIE = 24,
   /** Fewest pages the file had since the last commit: older pages past it must not come back. */
   CUT = 31, WORDS = 32,
 }
+/** In `InodeField.FILE`: the disk has a record of it. */
+export const ON_DISK = 1 << 31
+export const LAST_FILE = 0x7ffffffe
+/** A directory gives each of its names a cookie, and none twice. */
+export const LAST_COOKIE = 0x7ffffffe
+export const FIRST_COOKIE = 3
+/** The number of the file that has this row. */
+export const fileAt = (w: Int32Array, at: Layout, row: number): number => w[at.inode + row * InodeField.WORDS + InodeField.FILE]! & ~ON_DISK
 export const DIRECT_PAGES = 7
-export const VOLUME_SHIFT = 8
 /** The part of `InodeField.MODE` that `chmod` sets. The bits between it and the type are the kernel's own. */
 export const PERMISSIONS = 0xfff
 export enum ModeFlag {
@@ -146,6 +203,17 @@ export enum ModeFlag {
 }
 /** From this number on a file is computed and has no inode. */
 export const COMPUTED = 2 ** 30
+/** In place of a map page's number: it is not in memory, and the disk Worker can make it again. */
+export const COLD_MAP = -1
+/** What a map page has as its index: which one of its file it is. */
+export enum MapPage {
+  /** The one that `INDIRECT` names. */
+  FIRST = -1,
+  /** The one that `DOUBLE` names. It holds the numbers of others. */
+  MAPS = -2,
+  /** The first of those others. The next one is one less. */
+  OTHERS = -3,
+}
 
 export enum DentryField {
   PARENT = 0, CHILD = 1, HASH = 2,
@@ -160,8 +228,8 @@ export const NAME_LENGTH = 0xffff
 export enum DentryFlag { SAVED = 0x10000, GONE = 0x20000 }
 export const INLINE_NAME_WORDS = DentryField.WORDS - DentryField.NAME
 /**
- * A slot that holds more of a long name: no parent, its next slot, then 56 bytes. The parent word stays 0 so
- * that a stale directory position can never take one for a live entry.
+ * A slot that holds more of a long name, or of what a symbolic link says: no parent, its next slot, then 56 bytes. The
+ * parent word stays 0 so that a stale directory position can never take one for a live entry.
  */
 export enum OverflowField { NEXT = 1, NAME = 2 }
 export const OVERFLOW_WORDS = DentryField.WORDS - OverflowField.NAME
@@ -220,11 +288,21 @@ export interface Layout extends Sizes {
   readonly inode: number
   readonly dentry: number
   readonly handle: number
+  /**
+   * One bit for each inode's row. Such a row must not leave memory, though nobody has the file open: somebody outside of
+   * the store knows the file by its row, as those who watch it do.
+   */
+  readonly stays: number
   readonly pageTable: number
   /** Word index of page 0. Page 0 is never handed out. */
   readonly page: number
   readonly bytes: number
 }
+const BITS = 32
+/** The word with the bit of `row` in the table `stays`, and that bit. */
+export const stayWord = (at: Layout, row: number): number => at.stays + (row >>> 5)
+export const stayBit = (row: number): number => 1 << (row & (BITS - 1))
+export const isStaying = (w: Int32Array, at: Layout, row: number): boolean => (w[stayWord(at, row)]! & stayBit(row)) !== 0
 export function layoutOf(sizes: Sizes, base = 0): Layout {
   const buckets = 2 ** Math.ceil(Math.log2(sizes.dentries))
   const undo = Head.WORDS
@@ -232,10 +310,11 @@ export function layoutOf(sizes: Sizes, base = 0): Layout {
   const inode = hash + buckets
   const dentry = inode + sizes.inodes * InodeField.WORDS
   const handle = dentry + sizes.dentries * DentryField.WORDS
-  const pageTable = handle + sizes.handles * HandleField.WORDS
+  const stays = handle + sizes.handles * HandleField.WORDS
+  const pageTable = stays + Math.ceil(sizes.inodes / (BITS * PageField.WORDS)) * PageField.WORDS
   const end = pageTable + sizes.pages * PageField.WORDS
   const page = Math.ceil(end / PAGE_WORDS) * PAGE_WORDS
-  return { ...sizes, base, undo, buckets: hash, bucketMask: buckets - 1, inode, dentry, handle, pageTable, page, bytes: (page + sizes.pages * PAGE_WORDS) * 4 }
+  return { ...sizes, base, undo, buckets: hash, bucketMask: buckets - 1, inode, dentry, handle, stays, pageTable, page, bytes: (page + sizes.pages * PAGE_WORDS) * 4 }
 }
 /** Room for the board's tree and one copy, with a 16 MiB page cache. */
-export const LAB_SIZES: Sizes = { inodes: 4096, dentries: 8192, handles: 1024, pages: 4096 }
+export const LAB_SIZES: Sizes = { inodes: 4096, dentries: 8192, handles: 4096, pages: 4096 }

@@ -1,6 +1,11 @@
 import { Errno, ROOT_INO } from "../store.ts"
-import { Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_OWNER } from "./layout.ts"
+import { END, Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_OWNER } from "./layout.ts"
 import { settle } from "./undo.ts"
+
+/** Programs have changed something since the last commit. */
+export function isDirty(w: Int32Array): boolean {
+  return Atomics.load(w, Head.DIRTY_INODES) !== END || Atomics.load(w, Head.DIRTY_DENTRIES) !== END || Atomics.load(w, Head.DIRTY_PAGES) !== END
+}
 
 /** Nothing will be saved any more. As today, that is final: nobody can say what reached the disk. */
 export function failForGood(w: Int32Array): void {
@@ -26,14 +31,15 @@ export function loseDisk(w: Int32Array, at: Layout, disk: number): void {
   // The new value ends every wait that began before the mark above could be seen.
   Atomics.store(w, Head.SYNC_DONE, Atomics.load(w, Head.SYNC_WANT))
   Atomics.notify(w, Head.SYNC_DONE)
-  for (let load = Head.LOADS; load < Head.MOUNTS; load += LoadField.WORDS) failLoad(w, load)
+  for (let load = Head.LOADS; load < Head.LOADS_END; load += LoadField.WORDS) failLoad(w, load)
 }
 
 /**
- * It died holding the lock. For files it keeps no undo log, because it only ever makes one word of a file's map
- * visible at a time. So nothing needs to be put back, but readers must not wait for the end of that change.
+ * It died holding the lock. It keeps no undo log for files and names, because every step it makes there leaves something
+ * that can be read. So nothing needs to be put back, but readers must not wait for the end of that change.
  */
 function openToReaders(w: Int32Array, at: Layout): void {
+  for (const seq of [Head.NAMES, Head.MOVED]) if ((w[seq]! & 1) !== 0) Atomics.store(w, seq, w[seq]! + 1)
   for (let ino = ROOT_INO; ino < w[Head.INODE_HIGH]!; ino++) {
     const seq = at.inode + ino * I.WORDS + I.SEQ
     if ((w[seq]! & 1) !== 0) Atomics.store(w, seq, w[seq]! + 1)

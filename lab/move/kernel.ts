@@ -41,17 +41,6 @@ async function openOnHeap(memory: WebAssembly.Memory, at: HeapDiskSetup["at"]): 
   })
 }
 const host = await bootWith(rows, (id) => `${id === name ? BUILT : PROGRAMS}/${id}.wasm`, undefined, {}, process.env.LAB_HEAP_DISK ? openOnHeap : undefined)
-/** The user that libc says a program runs as. */
-const LIBC_USER = 1000
-// The prototype starts programs as root unless somebody says otherwise.
-const { kernel } = host
-const createHost = kernel.createHost.bind(kernel)
-kernel.createHost = (worker) => {
-  const slot = createHost(worker)
-  kernel.setProc(slot, P.Uid, LIBC_USER)
-  kernel.setProc(slot, P.Gid, LIBC_USER)
-  return slot
-}
 // Every test starts in `/` and writes there or in `/tmp`, also where programs run as an ordinary user.
 host.files.actFor(0, 0)
 for (const [folder, mode] of [["/", 0o777], ["/tmp", 0o1777]] as const) {

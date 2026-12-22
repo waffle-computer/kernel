@@ -1,10 +1,9 @@
 /** What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them. Main has the same formats in `vfs/procfs-files.ts`. */
 import { P, T } from "../combined/kernel/layout.ts"
-import { type Entry as Entries, Entry, type Proc } from "./proc.ts"
+import { type Entry as Entries, Entry, LAST_PID, type Proc } from "./proc.ts"
 
 const WASM_PAGE = 65536
 const RELEASE = "6.18.0-waffle"
-const PID_MAX = 2 ** 23
 const NO_TERMINAL = -1
 const TERMINAL_DEVICE = 0x8800
 const SIGCHLD = 17
@@ -12,7 +11,7 @@ const NICE_NORMAL = 20
 const NO_LIMIT = "18446744073709551615"
 const TICKS_PER_SECOND = 100
 const CPUS = 1
-const STATES = { R: "running", S: "sleeping", Z: "zombie" } as const
+const STATES = { R: "running", S: "sleeping", T: "stopped", Z: "zombie" } as const
 /** Columns of a CPU line after user, nice, system and idle. */
 const REST_OF_CPU = " 0 0 0 0 0 0"
 const SOFTIRQ_KINDS = 10
@@ -25,36 +24,41 @@ const ticks = (ms: number): number => Math.floor((ms / 1000) * TICKS_PER_SECOND)
 const seconds = (ms: number): string => (Math.floor(ms / 10) / 100).toFixed(2)
 const upTime = (proc: Proc): number => Math.max(0, performance.timeOrigin + performance.now() - proc.booted)
 
-/** One that looks at itself runs. Of others the tables only say that they have not ended. */
+/** One that looks at itself runs. Of others the tables only say that they have not ended, and whether they are stopped. */
 function stateOf(proc: Proc, slot: number): keyof typeof STATES {
   if (proc.isZombie(slot)) return "Z"
+  if (proc.kernel.proc(slot, P.Stopped) !== 0) return "T"
   return slot === proc.running ? "R" : "S"
 }
+const threadsOf = (proc: Proc, slot: number): number => proc.kernel.proc(slot, P.Threads) + 1
 function parentOf(proc: Proc, slot: number): number {
   const parent = proc.kernel.proc(slot, P.Parent)
   return parent < 0 ? 1 : proc.kernel.proc(parent, P.Pid)
 }
-function status(proc: Proc, slot: number): string {
+/** `row` is that of a thread. */
+function status(proc: Proc, row: number): string {
   const { kernel } = proc
+  const slot = kernel.proc(row, P.Home)
   const state = stateOf(proc, slot)
   const [pid, uid, gid, group] = [P.Pid, P.Uid, P.Gid, P.Group].map((field) => kernel.proc(slot, field)) as [number, number, number, number]
   const name = kernel.commands.of(slot).name.replaceAll("\\", "\\\\").replaceAll("\n", "\\n")
   const all = (id: number): string => Array(4).fill(id).join("\t")
-  return `Name:\t${name}\nState:\t${state} (${STATES[state]})\nTgid:\t${pid}\nPid:\t${pid}\nPPid:\t${parentOf(proc, slot)}\nUid:\t${all(uid)}\nGid:\t${all(gid)}\nNSpgid:\t${group}\nNSsid:\t${group}\nThreads:\t1\n`
+  return `Name:\t${name}\nState:\t${state} (${STATES[state]})\nTgid:\t${pid}\nPid:\t${kernel.proc(row, P.Pid)}\nPPid:\t${parentOf(proc, slot)}\nUid:\t${all(uid)}\nGid:\t${all(gid)}\nNSpgid:\t${group}\nNSsid:\t${kernel.proc(slot, P.Session)}\nThreads:\t${threadsOf(proc, slot)}\n`
 }
 /** 52 numbers. Where nothing is known Linux prints 0 too. */
-function stat(proc: Proc, slot: number): string {
+function stat(proc: Proc, row: number): string {
   const { kernel } = proc
+  const slot = kernel.proc(row, P.Home)
   const { name, started } = kernel.commands.of(slot)
   const state = stateOf(proc, slot)
   const group = kernel.proc(slot, P.Group)
   const terminal = kernel.proc(slot, P.Terminal) - 1
   const pages = proc.pagesOf(slot)
   const [device, foreground] = terminal < 0 ? [0, NO_TERMINAL] : [TERMINAL_DEVICE + terminal, kernel.terminalWord(terminal, T.Foreground)]
-  const who = `${parentOf(proc, slot)} ${group} ${group} ${device} ${foreground} ${zeros(5)}`
-  const when = `${zeros(4)} ${NICE_NORMAL} 0 1 0 ${ticks(Math.max(0, started - proc.booted))}`
+  const who = `${parentOf(proc, slot)} ${group} ${kernel.proc(slot, P.Session)} ${device} ${foreground} ${zeros(5)}`
+  const when = `${zeros(4)} ${NICE_NORMAL} 0 ${threadsOf(proc, slot)} 0 ${ticks(Math.max(0, started - proc.booted))}`
   const memory = `${pages * WASM_PAGE} ${pages} ${NO_LIMIT}`
-  return `${kernel.proc(slot, P.Pid)} (${name}) ${state} ${who} ${when} ${memory} ${zeros(AFTER_LIMIT)} ${state === "R" ? 0 : 1} 0 0 ${SIGCHLD} 0 ${zeros(AFTER_PROCESSOR)}\n`
+  return `${kernel.proc(row, P.Pid)} (${name}) ${state} ${who} ${when} ${memory} ${zeros(AFTER_LIMIT)} ${state === "R" ? 0 : 1} 0 0 ${SIGCHLD} 0 ${zeros(AFTER_PROCESSOR)}\n`
 }
 function machineStat(proc: Proc): string {
   const idle = ticks(upTime(proc))
@@ -69,8 +73,9 @@ function memory(proc: Proc): string {
   return ["MemTotal", "MemFree", "MemAvailable"].map((label) => line(label, total)).join("") + ["Buffers", "Cached", "SwapCached", "SwapTotal", "SwapFree"].map((label) => line(label, 0)).join("")
 }
 
-/** `slot` is the process it is about, if it is about one. */
-export function text(proc: Proc, entry: Entries, slot: number): string {
+/** `row` is the process or thread it is about, if it is about one. */
+export function text(proc: Proc, entry: Entries, row: number): string {
+  const slot = row < 0 ? row : proc.kernel.proc(row, P.Home)
   switch (entry) {
     case Entry.CMDLINE:
       return proc.kernel.commands.of(slot).args
@@ -79,12 +84,12 @@ export function text(proc: Proc, entry: Entries, slot: number): string {
       return `${proc.kernel.commands.of(slot).name}\n`
     case Entry.STAT:
     case Entry.TASK_STAT:
-      return stat(proc, slot)
+      return stat(proc, row)
     case Entry.STATM:
       return `${proc.pagesOf(slot)} ${proc.pagesOf(slot)} ${zeros(5)}\n`
     case Entry.STATUS:
     case Entry.TASK_STATUS:
-      return status(proc, slot)
+      return status(proc, row)
     case Entry.CPUINFO:
       return Array.from({ length: CPUS }, (_, cpu) => `processor\t: ${cpu}\n\n`).join("")
     case Entry.LOADAVG:
@@ -98,7 +103,7 @@ export function text(proc: Proc, entry: Entries, slot: number): string {
     case Entry.OSRELEASE:
       return `${RELEASE}\n`
     case Entry.PID_MAX:
-      return `${PID_MAX}\n`
+      return `${LAST_PID + 1}\n`
     default:
       return ""
   }

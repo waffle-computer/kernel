@@ -1,0 +1,113 @@
+/** What a program brings along to run JavaScript beside its Wasm module. Bun has such an adapter too, only larger. */
+import type { Guest } from "../../abi/wire.ts"
+import type { LaneCalls } from "./caller.ts"
+
+export interface Adapter {
+  /** They come before the lane's own. */
+  readonly imports: Readonly<Record<string, Readonly<Record<string, WebAssembly.ImportValue>>>>
+  /** Runs the program's handlers for one signal that waits, in place of a dispatcher in its module. */
+  readonly dispatch?: () => number
+  /** Before `_start`. */
+  start?(exports: WebAssembly.Exports): void
+  /** After `_start` has returned. Answers the exit status, when the program is really over. */
+  after?(instance: WebAssembly.Instance): Promise<number>
+}
+export type MakeAdapter = (guest: Guest, lane: LaneCalls) => Adapter
+/** What the C part of `jsguest` offers to scripts. Paths are texts with a NUL. */
+interface Offered {
+  readonly memory: WebAssembly.Memory
+  js_room(bytes: number): number
+  js_open(path: number, flags: number): number
+  js_read(fd: number, to: number, bytes: number): number
+  js_write(fd: number, from: number, bytes: number): number
+  js_close(fd: number): number
+  js_ready(fd: number): number
+  js_spawn(path: number, out: number): number
+  js_kill(pid: number, signal: number): number
+  js_wait(pid: number): number
+  js_now(): number
+}
+const O_RDONLY = 0x04000000
+
+/** A small stand-in for Bun: a script gets `os`, whose functions are the C library of its program. */
+function scriptAdapter(guest: Guest, lane: LaneCalls): Adapter {
+  let c: Offered
+  let script: unknown
+  const encoder = new TextEncoder()
+  const decoder = new TextDecoder()
+  const put = (bytes: Uint8Array): number => {
+    const at = c.js_room(bytes.length + 1)
+    guest.bytes.set(bytes, at)
+    guest.bytes[at + bytes.length] = 0
+    return at
+  }
+  const text = (from: number, length: number): string => decoder.decode(guest.bytes.slice(from, from + length))
+  const os = {
+    read(path: string): string {
+      const fd = c.js_open(put(encoder.encode(path)), O_RDONLY)
+      if (fd < 0) throw new Error(`cannot open ${path}`)
+      const bytes = 65536
+      const at = c.js_room(bytes)
+      let all = ""
+      for (let n = c.js_read(fd, at, bytes); n > 0; n = c.js_read(fd, at, bytes)) all += text(at, n)
+      c.js_close(fd)
+      return all
+    },
+    write(line: string): number {
+      const bytes = encoder.encode(line)
+      return c.js_write(1, put(bytes), bytes.length)
+    },
+    kill: (pid: number, signal: number): number => c.js_kill(pid, signal),
+    /** Milliseconds, as the program knows them. */
+    now: (): number => c.js_now(),
+    /** Starts a shell command whose output comes from `fd`. */
+    start(command: string): { pid: number; fd: number } {
+      const out = c.js_room(4)
+      const line = put(encoder.encode(command))
+      const pid = c.js_spawn(line, out)
+      if (pid < 0) throw new Error(`cannot run ${command}`)
+      return { pid, fd: guest.view.getInt32(out, true) }
+    },
+    isReady: (fd: number): boolean => c.js_ready(fd) > 0,
+    heard: (): number => Atomics.load(lane.news, 0),
+    /** Until there is news after `heard`, while timers and other promises go on. */
+    news: async (heard: number): Promise<unknown> => (Atomics as unknown as { waitAsync(at: Int32Array, i: number, value: number): { value: unknown } }).waitAsync(lane.news, 0, heard).value,
+    /** Runs a shell command, and answers its status and what it printed. */
+    run(command: string): { status: number; out: string } {
+      const { pid, fd } = os.start(command)
+      return os.finish(pid, fd)
+    },
+    finish(pid: number, fd: number): { status: number; out: string } {
+      const at = c.js_room(4096)
+      let all = ""
+      for (let n = c.js_read(fd, at, 4096); n > 0; n = c.js_read(fd, at, 4096)) all += text(at, n)
+      c.js_close(fd)
+      return { status: c.js_wait(pid), out: all }
+    },
+  }
+  return {
+    imports: {
+      js: {
+        run: (from: number, length: number): number => {
+          script = new Function("os", text(from >>> 0, length >>> 0))(os)
+          return 0
+        },
+      },
+    },
+    start: (exports) => void (c = exports as unknown as Offered),
+    after: async () => {
+      await script
+      return 0
+    },
+  }
+}
+const ADAPTERS: Readonly<Record<string, MakeAdapter>> = { jsguest: scriptAdapter }
+/** Adapters that are too large to load for others. Each module has one as its default export. */
+const FILES: Readonly<Record<string, string>> = { bun: "/bun-adapter.js" }
+
+export async function adapterOf(name: string): Promise<MakeAdapter | undefined> {
+  const file = FILES[name]
+  if (!file) return ADAPTERS[name]
+  const { default: make } = (await import(file)) as { default: MakeAdapter }
+  return make
+}

@@ -1,11 +1,11 @@
 import { BLOCK, type Calls, ChildEvent, DirEntry, type ExecRequest, FdStat, GONE, type PollEntry, SignalInfo, Stat, type StringBlock } from "./calls.ts"
 import { readAnyExec, readAnySpawn } from "./exec-json.ts"
-import { type BlockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SeldomWaits, type SystemCall } from "./placement.ts"
+import { type BlockingImport, blockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SeldomWaits, type SystemCall } from "./placement.ts"
 import { releasedImports } from "./released.ts"
 import { LEAVE } from "./trap.ts"
 import {
   Access, accessOfRights, byteString, EFAULT, EINTR, EINVAL, ENOSYS, ENOTSUP, ERANGE, FdFlag, type Guest, msOfNs, Open,
-  rightsOfAccess, SignalMode, Signal, WaitOption, writeByteString, writeNs, writeU64,
+  pickTime, rightsOfAccess, SetTime, SignalMode, Signal, WaitOption, WANT_END, writeByteString, writeNs, writeTimes, writeU64,
 } from "./wire.ts"
 
 const FOLLOW = 1
@@ -24,29 +24,25 @@ enum StatExt {
   FIFO = 8,
   RDEV = 16,
 }
-/** `fd_filestat_set_times` flags. */
-enum SetTime {
-  ATIME = 1,
-  ATIME_NOW = 2,
-  MTIME = 4,
-  MTIME_NOW = 8,
-}
 enum Clock {
   REALTIME = 0,
   MONOTONIC = 1,
 }
 const TIMER_ABSTIME = 1
+const nothing = (): void => undefined
 /** `poll_oneoff` tags, record sizes and the poll-state marks of docs/host-abi.md. */
 enum Sub {
   CLOCK = 0,
   FD_READ = 1,
   FD_WRITE = 2,
   FD_STATE = 3,
+  FD_RDHUP = 4,
   BYTES = 48,
   EVENT_BYTES = 32,
 }
 const REVENTS_MARK = 0x8000
 const REVENTS_SHIFT = 8
+const RDHUP_MARK = 0x4000
 const HANGUP = 1
 export enum PollBit {
   IN = 0x1,
@@ -54,7 +50,14 @@ export enum PollBit {
   ERR = 0x8,
   HUP = 0x10,
   NVAL = 0x20,
+  RDHUP = 0x2000,
 }
+/** The bits that a mark has at their place in `poll`, moved up. */
+const MOVED = PollBit.IN | PollBit.OUT | PollBit.ERR | PollBit.HUP | PollBit.NVAL
+/** What a subscription waits for, by its tag. `FD_STATE` waits for errors only. */
+const WANTED: readonly number[] = [0, Access.READ, Access.WRITE, 0, WANT_END]
+const marksOf = (revents: number): number =>
+  REVENTS_MARK | ((revents & MOVED) << REVENTS_SHIFT) | (revents & PollBit.HUP ? HANGUP : 0) | (revents & PollBit.RDHUP ? RDHUP_MARK : 0)
 const RANDOM_CHUNK = 65536
 
 export interface GuestImport {
@@ -70,9 +73,7 @@ function writeStat(guest: Guest, ptr: number, stat: Stat, extended: boolean): vo
   writeU64(view, ptr + 16, stat.type)
   writeU64(view, ptr + 24, stat.nlink)
   writeU64(view, ptr + 32, stat.size)
-  writeNs(view, ptr + 40, stat.atimeMs)
-  writeNs(view, ptr + 48, stat.mtimeMs)
-  writeNs(view, ptr + 56, stat.ctimeMs)
+  writeTimes(view, ptr + 40, stat.times)
   if (!extended) return
   const fifo = stat.fifo ? StatExt.FIFO : 0
   view.setUint32(ptr + 64, StatExt.MODE | StatExt.OWNER | StatExt.BLOCKS | fifo | (stat.rdev ? StatExt.RDEV : 0), true)
@@ -168,7 +169,7 @@ export function makeImports<P>(
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
       const at = (iovs >>> 0) + i * IOVEC_BYTES
-      if (!guest.holds(at, IOVEC_BYTES)) return EFAULT
+      if (!guest.holds(at, IOVEC_BYTES)) return seat.progress > 0 ? endWrite(out) : EFAULT
       let ptr = guest.view.getUint32(at, true)
       let len = guest.view.getUint32(at + 4, true)
       if (skip >= len) {
@@ -178,7 +179,7 @@ export function makeImports<P>(
       ptr += skip
       len -= skip
       skip = 0
-      if (!guest.holds(ptr, len)) return EFAULT
+      if (!guest.holds(ptr, len)) return seat.progress > 0 ? endWrite(out) : EFAULT
       do {
         const n = calls.write(seat.proc, fd, guest.bytes.subarray(ptr, ptr + len))
         if (n === BLOCK || n === GONE) return n
@@ -283,8 +284,7 @@ export function makeImports<P>(
       const at = ptr + i * Sub.BYTES
       const tag = view.getUint8(at + 8)
       if (tag !== Sub.CLOCK) {
-        const want = tag === Sub.FD_READ ? Access.READ : tag === Sub.FD_WRITE ? Access.WRITE : 0
-        entries.push({ fd: view.getUint32(at + 16, true), want, revents: 0, bytes: 0, errno: 0 })
+        entries.push({ fd: view.getUint32(at + 16, true), want: WANTED[tag] ?? 0, revents: 0, bytes: 0, errno: 0 })
         continue
       }
       const ms = msOfNs(view.getBigUint64(at + 24, true))
@@ -293,14 +293,15 @@ export function makeImports<P>(
     }
     return { entries, timeout }
   }
-  function poll(inPtr: number, outPtr: number, count: number, eventsPtr: number): number {
+  const poll = (inPtr: number, outPtr: number, count: number, eventsPtr: number): number => pollUnder(false, inPtr, outPtr, count, eventsPtr)
+  function pollUnder(isMasked: boolean, inPtr: number, outPtr: number, count: number, eventsPtr: number): number {
     inPtr >>>= 0
     outPtr >>>= 0
     if (count === 0) return EINVAL
     if (!guest.holds(inPtr, count * Sub.BYTES) || !guest.holds(outPtr, count * Sub.EVENT_BYTES)) return EFAULT
     const { entries, timeout } = pollEntries(inPtr, count)
     if (seat.deadline === NO_DEADLINE) seat.deadline = timeout
-    const ready = calls.poll(seat.proc, entries, seat.deadline)
+    const ready = calls.poll(seat.proc, entries, seat.deadline, isMasked)
     if (ready === BLOCK) return BLOCK
     seat.deadline = NO_DEADLINE
     const view = guest.view
@@ -316,12 +317,23 @@ export function makeImports<P>(
       view.setUint16(to + 8, watched?.errno ?? 0, true)
       view.setUint8(to + 10, tag)
       writeU64(view, to + 16, watched?.bytes ?? 0)
-      const marks = watched ? REVENTS_MARK | (watched.revents << REVENTS_SHIFT) | (watched.revents & PollBit.HUP ? HANGUP : 0) : 0
-      view.setUint16(to + 24, marks, true)
+      view.setUint16(to + 24, watched ? marksOf(watched.revents) : 0, true)
     }
     view.setUint32(eventsPtr >>> 0, events, true)
     return 0
   }
+
+  seat.asides.push(() => calls.putMaskAside?.(seat.proc) ?? nothing)
+  /** `poll` with another signal mask while it waits. Its errors are negative. */
+  function maskedPoll(inPtr: number, outPtr: number, count: number, eventsPtr: number, mask: number): number {
+    if (!mask) return negative(poll(inPtr, outPtr, count, eventsPtr))
+    if (!guest.holds(mask >>> 0, 8)) return -EFAULT
+    calls.maskDuring?.(seat.proc, guest.view.getBigUint64(mask >>> 0, true))
+    const result = negative(pollUnder(true, inPtr, outPtr, count, eventsPtr))
+    if (result !== BLOCK) calls.endSuspend(seat.proc)
+    return result
+  }
+  const negative = (result: number): number => (result === BLOCK || result === GONE ? result : -result)
 
   function waitid(idtype: number, id: number, options: number, out: number): number {
     out >>>= 0
@@ -387,7 +399,10 @@ export function makeImports<P>(
     return 0
   }
 
-  const positiveIntr = (): number => EINTR
+  const positiveIntr = (): number => {
+    calls.interrupted?.(seat.proc)
+    return EINTR
+  }
   const negativeIntr = (): number => -EINTR
   const waits = (arity: number, call: SystemCall, restart: Restart, interrupted: SystemCall = negativeIntr): BlockingImport => ({ arity, call, restart, interrupted })
   const pid = (): number => calls.pid(seat.proc)
@@ -400,6 +415,10 @@ export function makeImports<P>(
       seat.deadline = NO_DEADLINE
       return EINTR
     }),
+    "runtime_proc.ppoll": waits(5, maskedPoll, Restart.NOHAND, () => {
+      seat.deadline = NO_DEADLINE
+      return alive(calls.endSuspend(seat.proc))
+    }),
     "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
     "runtime_proc.__waffle_fatal": { ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR), fromHost: true },
     "runtime_proc.waitid": waits(4, waitid, Restart.SYS),
@@ -408,7 +427,10 @@ export function makeImports<P>(
     "runtime_proc.clock_nanosleep": waits(4, sleep, Restart.NOHAND, sleepInterrupted),
     "runtime_proc.kill": waits(2, (target, signal) => calls.kill(seat.proc, target, signal), Restart.NOINTR),
     "runtime_proc.kill_group": waits(2, (target, signal) => calls.killGroup(seat.proc, target, signal), Restart.NOINTR),
-    "runtime_proc.signal": waits(2, (signal, mode) => calls.signal(seat.proc, signal, mode), Restart.NOINTR),
+    "runtime_proc.signal": {
+      ...waits(2, (signal, mode) => calls.signal(seat.proc, signal, mode), Restart.NOINTR),
+      settled: (result, restarts, signal, mode) => (signal === 0 && mode === (SignalMode.CRITICAL_EXIT_DISPATCH as number) && !restarts ? 0 : result),
+    },
     "runtime_proc.signal_mask": waits(3, signalMask, Restart.NOINTR),
     "runtime_proc.sigsuspend": waits(2, (mask, len) =>
       calls.suspendSignals(seat.proc, len ? guest.view.getBigUint64(mask >>> 0, true) : undefined), Restart.NOHAND, () => alive(calls.endSuspend(seat.proc))),
@@ -441,7 +463,7 @@ export function makeImports<P>(
       const result = calls.fdstat(seat.proc, fd, fdstat)
       if (result < 0) return -result
       const view = guest.view
-      const rights = rightsOfAccess(fdstat.access)
+      const rights = rightsOfAccess(fdstat.access, fdstat.hasPosition)
       writeU64(view, out, fdstat.type | (fdstat.flags << 16))
       writeU64(view, out + 8, rights)
       writeU64(view, out + 16, rightsOfAccess(Access.READ | Access.WRITE))
@@ -452,10 +474,7 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.fd_filestat_get": (fd: number, out: number) => fdStat(fd, out, false),
     "wasi_snapshot_preview1.fd_filestat_set_size": (fd: number, size: bigint) => code(calls.truncate(seat.proc, fd, Number(size))),
     "wasi_snapshot_preview1.fd_filestat_set_times": (fd: number, atime: bigint, mtime: bigint, flags: number) => {
-      const now = performance.timeOrigin + performance.now()
-      const pick = (value: bigint, set: number, setNow: number): number | undefined =>
-        flags & setNow ? now : flags & set ? msOfNs(value) : undefined
-      return code(calls.setTimes(seat.proc, fd, pick(atime, SetTime.ATIME, SetTime.ATIME_NOW), pick(mtime, SetTime.MTIME, SetTime.MTIME_NOW)))
+      return code(calls.setTimes(seat.proc, fd, pickTime(flags, SetTime.ATIME, SetTime.ATIME_NOW, atime), pickTime(flags, SetTime.MTIME, SetTime.MTIME_NOW, mtime)))
     },
     "wasi_snapshot_preview1.fd_prestat_get": (fd: number, out: number) => {
       const name = calls.preopen(seat.proc, fd)
@@ -533,6 +552,8 @@ export function makeImports<P>(
     "runtime_proc.parent_process_id": () => calls.ppid(seat.proc),
     "runtime_proc.getpgid": (target: number) => calls.getpgid(seat.proc, target),
     "runtime_proc.setpgid": (target: number, group: number) => calls.setpgid(seat.proc, target, group),
+    "runtime_proc.setsid": () => calls.setsid?.(seat.proc) ?? -ENOSYS,
+    "runtime_proc.getsid": (target: number) => calls.getsid?.(seat.proc, target) ?? -ENOSYS,
     "runtime_proc.probe_process": (target: number) => calls.kill(seat.proc, target, 0),
     "runtime_proc.fork_reserve": () => calls.forkReserve(seat.proc),
     "runtime_proc.fork_resume": () => calls.forkResume(seat.proc),
@@ -573,7 +594,7 @@ export function makeImports<P>(
     if (!known) old ??= releasedImports(seat, guest, calls)
     const spec = blocking[key] ?? old?.blocking[key]
     const direct = plain[key] ?? old?.plain[key]
-    if (spec) space[name] = placement.blocking(seat, spec)
+    if (spec) space[name] = blockingImport(placement, seat, spec)
     else if (direct) space[name] = metered(name, direct as WebAssembly.ImportValue)
     else if (module === "runtime_proc") space[name] = () => -ENOSYS
     else space[name] = () => ENOSYS

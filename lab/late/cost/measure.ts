@@ -48,7 +48,7 @@ async function turns(sides: readonly Side[], step: (side: Side, round: number) =
 }
 async function open(argument: string, repeat?: string): Promise<Side> {
   const [name, directory] = argument.split("=") as [string, string]
-  const lab = await openLab(engine, { dist: `${directory}/dist`, programs: `${directory}/programs`, own: { page: "", guests: ["core.wasm"] } })
+  const lab = await openLab(engine, { dist: `${directory}/dist`, programs: `${directory}/programs`, guests: ["core"] })
   const side = { name, lab, commit: (await Bun.file(`${directory}/commit.txt`).text()).trim() }
   await lab.call("boot", { ...boot, host: { spread: "none", ...boot.host, repeat } })
   await lab.call("preload", ["dash", "cat", "wc", "cp", "rm", "ls", "core"])

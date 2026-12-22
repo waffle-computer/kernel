@@ -1,6 +1,5 @@
 /** Files that come late, in one engine: every case, and Workers ended at random moments. Usage: bun browser.ts ENGINE [SECONDS] [WAY...] */
 import { type Engine, type Lab, openLab } from "../combined/browsers.ts"
-import { LATE_GUESTS } from "./places.ts"
 
 const [engine = "chromium", seconds = "10", ...wanted] = process.argv.slice(2) as [Engine, string?, ...string[]]
 const HANG_MS = 60_000
@@ -13,7 +12,6 @@ const WAYS: Readonly<Record<string, object>> = {
 }
 interface Cases { readonly total: number; readonly bad: readonly unknown[] }
 interface Storm { readonly failures: readonly string[] }
-export const OWN = { page: `${import.meta.dir}/page.ts`, guests: [`${LATE_GUESTS}/late.wasm`] }
 
 /** What a mount hid is there after the page was loaded anew, and what was in the mounted one is not. */
 async function reopen(lab: Lab, options: object): Promise<number> {
@@ -32,7 +30,7 @@ async function reopen(lab: Lab, options: object): Promise<number> {
 let bad = 0
 for (const [way, options] of Object.entries(WAYS)) {
   if (wanted.length > 0 && !wanted.includes(way)) continue
-  const lab = await openLab(engine, { own: OWN })
+  const lab = await openLab(engine, { entries: import.meta.dir, guests: ["late"] })
   const hang = Bun.sleep(HANG_MS + Number(seconds) * 1000).then(() => { throw new Error("HANG") })
   try {
     await Promise.race([lab.call("boot", options), hang])

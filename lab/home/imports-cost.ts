@@ -60,7 +60,7 @@ export async function importCosts(): Promise<ImportCost[]> {
     })
     rows.push(await time("plain import", arity, plain))
     rows.push(await time("suspending import that does not wait", arity, suspending))
-    rows.push(await time("gate in front of a suspending import", arity, gate(arity, plain, suspending)))
+    rows.push(await time("gate in front of a suspending import", arity, gate("i".repeat(arity), plain, suspending)))
     rows.push(await time("plain import with a call counter", arity, meter("i".repeat(arity), plain, refill, budget)))
     rows.push(await time("suspending import that waits for a resolved promise", arity, new Jspi.Suspending((...args) => Promise.resolve(plain(...args)))))
   }

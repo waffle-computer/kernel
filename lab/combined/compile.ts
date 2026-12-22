@@ -16,6 +16,7 @@ export interface Packed {
   readonly id: string
   readonly first: Omit<FirstMemory, "bytes">
   readonly again: boolean
+  readonly shared: boolean
   readonly fork: ForkParts | undefined
 }
 const SECTION = "waffle.start"
@@ -24,23 +25,26 @@ export const isPacked = (source: Uint8Array): boolean => new TextDecoder().decod
 export const packedOf = (module: WebAssembly.Module): Packed => JSON.parse(new TextDecoder().decode(WebAssembly.Module.customSections(module, SECTION)[0])) as Packed
 /** The name and the content of that section. */
 export const sectionOf = (packed: Packed): readonly [string, string] => [SECTION, `${JSON.stringify(packed).slice(0, -1)},${LAST}`]
+/** A small second module is part of the packed program. A large one is a file of its own. */
+export const FORK_SECTION = "waffle.fork"
+export const forkInside = (module: WebAssembly.Module): ArrayBuffer | undefined => WebAssembly.Module.customSections(module, FORK_SECTION)[0]
 
 export async function compile(id: number, source: Uint8Array<ArrayBuffer>, checked = false): Promise<Compiled> {
   if (isPacked(source)) return unpack(id, await WebAssembly.compile(source))
-  const { bytes, first, again } = prepare(source, checked)
+  const { bytes, first, again, shared } = prepare(source, checked)
   const module = await WebAssembly.compile(bytes)
-  return { id, module, first, again, fork: forkPartsOf(module, source) }
+  return { id, module, first, again, shared, fork: forkPartsOf(module, source) }
 }
 /** The same without a turn of the event loop, for a Worker whose programs do not suspend. */
 export function compileNow(id: number, source: Uint8Array<ArrayBuffer>, checked = false): Compiled {
   if (isPacked(source)) return unpack(id, new WebAssembly.Module(source))
-  const { bytes, first, again } = prepare(source, checked)
+  const { bytes, first, again, shared } = prepare(source, checked)
   const module = new WebAssembly.Module(bytes)
-  return { id, module, first, again, fork: forkPartsOf(module, source) }
+  return { id, module, first, again, shared, fork: forkPartsOf(module, source) }
 }
 function unpack(id: number, module: WebAssembly.Module): Compiled {
-  const { first, again, fork } = packedOf(module)
-  return { id, module, first: { ...first, bytes: new Uint8Array(0) }, again, fork }
+  const { first, again, shared, fork } = packedOf(module)
+  return { id, module, first: { ...first, bytes: new Uint8Array(0) }, again, shared, fork }
 }
 export function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>): ForkParts | undefined {
   if (!wantedBy(module).some(({ name }) => name === ContinuationAbi.imports.fork_reserve)) return undefined

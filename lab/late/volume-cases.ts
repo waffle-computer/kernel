@@ -34,6 +34,8 @@ const FORBIDDEN = "Operation not permitted\n"
 const MISSING = "No such file or directory\n"
 const APART = "Cross-device link\n"
 const BUSY = "Resource busy\n"
+/** What programs hear in the directories of the system. */
+const REFUSED = "Permission denied\n"
 
 export const VOLUME_CASES: readonly VolumeCase[] = [
   ["what a mount hides comes back", async (t) => {
@@ -122,7 +124,7 @@ export const VOLUME_CASES: readonly VolumeCase[] = [
     await t.unmount()
   }],
   ["/dev is a volume", async (t) => {
-    await t.sh("echo gone >/dev/null; cat /dev/null; late same /dev/null /work -- mv /dev/null /work/null -- rmdir /dev -- target /dev/fd", `two systems other\n${APART}${BUSY}/proc/self/fd\n`)
+    await t.sh("echo gone >/dev/null; cat /dev/null; late same /dev/null /work -- mv /dev/null /work/null -- rmdir /dev -- target /dev/fd", `two systems other\n${APART}${REFUSED}/proc/self/fd\n`)
     await t.sh("echo one | cat /dev/stdin; echo two >/dev/stdout; echo three >/dev/stderr; echo four >a; cat /dev/fd/3 3<a; late same /dev/fd/3 a 3<a", "one\ntwo\nfour\none system same\n", "three\n")
   }],
   ["/proc/self", async (t) => {
@@ -136,7 +138,7 @@ export const VOLUME_CASES: readonly VolumeCase[] = [
   }],
   ["nothing can be made in /proc", async (t) => {
     await t.sh("late mkdir /proc/x -- mkdir /proc/self -- rm /proc/self/comm -- rmdir /proc/self/fd -- mv /proc/self/comm /work/x -- mv /proc/self/comm /proc/x -- link /proc/self/comm /work/x -- symlink a /proc/x -- link /work /proc/x -- chmod /proc/self/comm 777 -- rmdir /proc",
-      `${MISSING}File exists\n${FORBIDDEN}${FORBIDDEN}${APART}${MISSING}${APART}${MISSING}${MISSING}${FORBIDDEN}${BUSY}`)
+      `${MISSING}File exists\n${FORBIDDEN}${FORBIDDEN}${APART}${MISSING}${APART}${MISSING}${MISSING}${FORBIDDEN}${REFUSED}`)
     await t.sh("echo x >/proc/x", "", "/usr/bin/dash: 1: cannot create /proc/x: No such file or directory\n".replace("No such file or directory", "Directory nonexistent"))
     await t.sh("echo x >/proc/self/stat", "", "/usr/bin/dash: 1: cannot create /proc/self/stat: Permission denied\n")
   }],

@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { askLoad } from "../shared/disk-loop.ts"
+import { loaderFor } from "../shared/disk-loop.ts"
 import type { Layout } from "../shared/layout.ts"
 import { SharedStore } from "../shared/shared-store.ts"
 import { OpenFlag, ROOT_INO } from "../store.ts"
@@ -13,7 +13,7 @@ addEventListener("message", (event: MessageEvent<{ memory: SharedArrayBuffer; at
   const { memory, at, from, synced, syncEvery } = event.data
   const store = new SharedStore(memory, at, 2)
   store.onSync = () => store.waitSync(store.askSync())
-  store.loader = { load: (ino, first, count) => askLoad(store.w, store.owner, ino, first, count) }
+  store.loader = loaderFor(store.w, store.owner)
   const done = new Int32Array(synced)
   const open = (path: string, flags: number): number => {
     const h = store.open(ROOT_INO, path, OpenFlag.WRITE | OpenFlag.CREAT | flags, 0o644)

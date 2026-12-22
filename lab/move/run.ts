@@ -17,8 +17,6 @@ export enum Verdict {
   Fail = "fail",
   Hang = "hang",
   Crash = "crash",
-  /** It has shared memory, and the lab cannot start threads yet. */
-  Threads = "needs threads",
   NotBuilt = "not built",
 }
 export interface Row {
@@ -34,10 +32,15 @@ export interface Row {
   readonly outcome?: Outcome
 }
 
+/** Where the lab's kernel has its imports. Those of `terminals` are there with `lab/terminals/main-c.ts` loaded first. */
+const SOURCES = [
+  "abi/imports.ts", "combined/imports.ts", "combined/more-imports.ts", "threads/imports.ts",
+  "terminals/event-calls.ts", "terminals/fifo-calls.ts", "terminals/lock-calls.ts", "terminals/socket-calls.ts", "terminals/terminal-calls.ts",
+]
 /** Every import that the lab's kernel has. The sources name each one once, as a key. */
 const known = new Set(
-  ["abi/imports.ts", "combined/imports.ts", "combined/more-imports.ts"].flatMap((file) =>
-    Array.from(readFileSync(`${import.meta.dir}/../${file}`, "utf8").matchAll(/"((?:runtime_\w+|wasi_snapshot_preview1)\.\w+)"/g), (match) => match[1]!),
+  SOURCES.flatMap((file) =>
+    Array.from(readFileSync(`${import.meta.dir}/../${file}`, "utf8").matchAll(/"((?:runtime_\w+|wasi_snapshot_preview1|wasi)\.[\w-]+)"/g), (match) => match[1]!),
   ),
 )
 const missingOf = (module: WebAssembly.Module): string[] =>
@@ -56,14 +59,13 @@ function sharedLines(expected: readonly string[], got: readonly string[]): numbe
 const linesOf = (text: string): string[] => text.split("\n").filter((line) => line !== "")
 
 async function test(fixture: Fixture): Promise<Row> {
-  const { name, group, threads, expected, match } = fixture
+  const { name, group, expected, match } = fixture
   const base = { name, group, lines: 0, of: 0, missing: [] as string[], note: "" }
   const file = `${BUILT}/${name}.wasm`
   if (!existsSync(file)) return { ...base, verdict: Verdict.NotBuilt }
   const missing = missingOf(new WebAssembly.Module(readFileSync(file)))
   const want = expected ? readFileSync(expected, "utf8") : ""
   const of = linesOf(want).length
-  if (threads && !onMain) return { ...base, of, missing, verdict: Verdict.Threads }
   const child = Bun.spawn([process.execPath, `${import.meta.dir}/${onMain ? "main" : "kernel"}.ts`, name], { stdout: "pipe", stderr: "pipe" })
   let hung = false
   const timer = setTimeout(() => {
@@ -109,7 +111,7 @@ for (const { name, verdict, lines, of, missing, note } of rows) {
 for (const group of new Set(rows.map((row) => row.group))) {
   const mine = rows.filter((row) => row.group === group)
   const count = Object.values(Verdict).map((verdict) => [verdict, mine.filter((row) => row.verdict === verdict).length] as const).filter(([, n]) => n > 0)
-  const tested = mine.filter((row) => row.verdict !== Verdict.Threads && row.verdict !== Verdict.NotBuilt)
+  const tested = mine.filter((row) => row.verdict !== Verdict.NotBuilt)
   console.log(`${group}: ${count.map(([verdict, n]) => `${n} ${verdict}`).join(", ")}; lines ${tested.reduce((sum, row) => sum + row.lines, 0)} of ${tested.reduce((sum, row) => sum + row.of, 0)}`)
 }
 if (json) await Bun.write(json, JSON.stringify(rows, null, 1))

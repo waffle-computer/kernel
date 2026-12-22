@@ -5,12 +5,12 @@
  * and when it is stopped, it deletes what the page stored. A run that leaves something behind has failed.
  */
 import { mkdirSync } from "node:fs"
-import { mkdtemp, rm, unlink } from "node:fs/promises"
+import { mkdtemp, rm, unlink, writeFile } from "node:fs/promises"
 import { cpus, loadavg } from "node:os"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import type { BrowserContext } from "playwright"
-import { callLab, closeClean, type Engine, launch, limitChromium, openLab, type Removal, serveUnused } from "./lab-browser.ts"
+import { callLab, closeClean, type Engine, forgetCache, launch, limitChromium, openLab, type Removal, serveUnused } from "./lab-browser.ts"
 
 const { values } = parseArgs({
   options: {
@@ -29,6 +29,8 @@ const { values } = parseArgs({
   },
 })
 const page = values.page!
+/** Firefox flushes in a process that may not look at other files, and so would not see `SYNC_HOLD`. */
+const OPEN_FIREFOX = { MOZ_DISABLE_CONTENT_SANDBOX: "1" }
 const quotaMiB = values["quota-mib"] ? Number(values["quota-mib"]) : undefined
 const stop = Promise.withResolvers<never>()
 stop.promise.catch(() => undefined)
@@ -42,12 +44,13 @@ let failed = false
 for (const engine of values.engines.split(",") as Engine[]) {
   if (isStopped) break
   const profile = await mkdtemp(`${values.profiles}/rf-`)
+  const hold = `${profile}/hold`
   const before = loadavg()[0]!
   const started = Date.now()
   let record: Record<string, unknown>
   let context: BrowserContext | undefined
   let server: Bun.Server<undefined> | undefined
-  const start = (): Promise<BrowserContext> => launch(engine, profile, values.preload ? { LD_PRELOAD: values.preload, SYNC_LOG: `${profile}/sync.log` } : {}, quotaMiB)
+  const start = (): Promise<BrowserContext> => launch(engine, profile, values.preload ? { LD_PRELOAD: values.preload, SYNC_LOG: `${profile}/sync.log`, SYNC_HOLD: hold, ...OPEN_FIREFOX } : {}, quotaMiB)
   try {
     context = await start()
     server = await serveUnused(page, context)
@@ -55,6 +58,8 @@ for (const engine of values.engines.split(",") as Engine[]) {
     const tab = await openLab(context, server.url.href, log)
     if (quotaMiB && engine === "chromium") await limitChromium(context, tab, server.url.origin, quotaMiB)
     if (values.ballast) await tab.exposeFunction("makeRoom", () => unlink(values.ballast!))
+    if (values.preload) await tab.exposeFunction("holdFlushes", (isHeld: boolean) => (isHeld ? writeFile(hold, "") : unlink(hold)))
+    if (process.platform === "linux") await tab.exposeFunction("forgetCache", () => forgetCache(profile))
     console.log(engine, "started")
     const result = await Promise.race([
       callLab<unknown>(tab, JSON.parse(values.arg)),

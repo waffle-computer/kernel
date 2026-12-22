@@ -1,9 +1,9 @@
 /** Which volume an inode is in, and what a mounted one hides. */
-import { FIRST_VOLUME, Head, InodeField as I, type Layout, MAX_VOLUMES, MountField, MountState, VOLUME_SHIFT } from "./layout.ts"
+import { FIRST_VOLUME, Head, InodeField as I, type Layout, MAX_VOLUMES, MountField, MountState } from "./layout.ts"
 
 /** The first word of a volume's row. */
 export const mountRow = (volume: number): number => Head.MOUNTS + volume * MountField.WORDS
-export const volumeIn = (w: Int32Array, at: Layout, ino: number): number => w[at.inode + ino * I.WORDS + I.SAVED]! >>> VOLUME_SHIFT
+export const volumeIn = (w: Int32Array, at: Layout, ino: number): number => w[at.inode + ino * I.WORDS + I.VOLUME]!
 
 /** The volumes that somebody uses, beside the first. */
 export function volumesOf(w: Int32Array): number[] {

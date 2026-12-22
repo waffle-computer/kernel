@@ -1,20 +1,19 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
-import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
-import type { Layout } from "../files/src/shared/layout.ts"
-import { holdLock, isTaken } from "../files/src/shared/web-locks.ts"
 import { CASES } from "../home/cases.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { auditFiles } from "./audit.ts"
 import { versionOf } from "./core/version.ts"
 import { DASH, ENV, type ExitStatus, type Launch, type Result, run, sh } from "./driver.ts"
-import { Files } from "./files.ts"
+import type { KnownMemory } from "../threads/shared-images.ts"
+import type { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
-import { Condemned, Kernel } from "./kernel/kernel.ts"
+import { join, Refusal, type WorkerSetup } from "./join.ts"
+import { Condemned, type Kernel } from "./kernel/kernel.ts"
 import { HOME } from "./kernel/layout.ts"
-import { bufferOf } from "./kernel/memory.ts"
 import { DriverHost, ParkHost } from "./park-host.ts"
-import { companionOf, compile, isPacked, packedOf, type Synthesize } from "./compile.ts"
+import { companion, synthesized } from "./companion.ts"
+import { compile } from "./compile.ts"
 import type { Compiled } from "./program.ts"
 import { type Ahead, firstLine } from "./first-line.ts"
 import type { Question } from "../late/questions.ts"
@@ -22,24 +21,11 @@ import { type MountOptions, Volumes } from "../late/volumes.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
 import { SuspendHost } from "./suspend-host.ts"
-import { type ImageData, SystemImage } from "./system-image.ts"
+import { SystemImage } from "./system-image.ts"
+import { timeline } from "./timeline.ts"
 
-export interface WorkerSetup {
-  readonly memory: WebAssembly.Memory
-  readonly at: Layout
-  readonly image: ImageData
-  readonly number: number
-  readonly lockName: string
-  /** Which start of this number it is. The page takes it back when it ends the Worker. */
-  readonly birth: number
-  /** A Web Lock that the page has. */
-  readonly pageLock: string
-  readonly options: Partial<HostOptions>
-  readonly known: readonly Compiled[]
-  readonly wait: Wait
-}
 /** From the page. */
-export type ToWorker = { readonly setup: WorkerSetup } | { readonly compiled: Compiled } | { readonly id: number; readonly op: string; readonly args: readonly unknown[] }
+export type ToWorker = { readonly setup: WorkerSetup } | { readonly compiled: Compiled } | { readonly shared: KnownMemory } | { readonly id: number; readonly op: string; readonly args: readonly unknown[] }
 /** To the page. */
 export type FromWorker =
   | { readonly ready: true }
@@ -47,7 +33,8 @@ export type FromWorker =
   | { readonly otherLocks: true }
   | { readonly compiled: Compiled }
   /** A process waits for something that the page has to bring. */
-  | { readonly wanted: Question }
+  | { readonly asked: Question }
+  | { readonly shared: KnownMemory }
   | { readonly id: number; readonly value?: unknown; readonly error?: string; readonly text?: string }
 
 let host: SuspendHost | DriverHost
@@ -58,42 +45,26 @@ let diagnostics = ""
 let now = ""
 const post = (message: FromWorker): void => postMessage(message)
 
-let synthesizer: Promise<Synthesize> | undefined
-async function loadSynthesizer(): Promise<Synthesize> {
-  const synthesize = await loadWafflifyCompanion(new URL("/wafflify.wasm", location.origin))
-  return (source) => synthesize(source).bytes
-}
-const synthesized = (): Promise<Synthesize> => (synthesizer ??= loadSynthesizer().catch((error: unknown) => {
-  // The next fork asks for it again.
-  synthesizer = undefined
-  throw error
-}))
-/** The module for a program's forked processes comes with it, or is made here. */
-async function companion(source: Uint8Array<ArrayBuffer>, module: WebAssembly.Module): Promise<WebAssembly.Module> {
-  if (isPacked(source)) return WebAssembly.compileStreaming(fetch(`/programs/${packedOf(module).id}.fork.wasm`))
-  return WebAssembly.compile(companionOf(source, await synthesized()))
-}
-
 /** Programs that other Workers compiled while this one was starting. */
 const early: Compiled[] = []
+const earlyMemories: KnownMemory[] = []
 /** False when this Worker must not touch the tables. */
-async function start({ memory, at, image, number, lockName, birth, pageLock, options, known, wait }: WorkerSetup): Promise<boolean> {
-  // Held for as long as this Worker lives, so that whoever ends it can tell when it is gone.
-  const [seesPage] = await Promise.all([isTaken(navigator.locks, pageLock), holdLock(navigator.locks, lockName)])
-  if (!seesPage) {
-    post({ otherLocks: true })
-    return false
-  }
-  kernel = new Kernel(memory, at, number)
-  // It was ended while it started, and its number may belong to another one.
-  if (!kernel.isAllowed(birth)) return false
-  files = new Files(bufferOf(memory), at, number + 1)
+async function start(setup: WorkerSetup): Promise<boolean> {
+  const { image, number, options, known, memories, wait } = setup
+  const joined = await join(setup)
+  if (joined === Refusal.OtherLocks) post({ otherLocks: true })
+  if (typeof joined === "string") return false
+  ;({ kernel, files } = joined)
   const all: HostOptions = {
     ...options,
     compile, companion,
     share: (compiled) => post({ compiled }),
-    want: (wanted) => post({ wanted }),
-    diagnostic: (text) => void (diagnostics += text),
+    want: (asked) => post({ asked }),
+    shareMemory: (shared) => post({ shared }),
+    diagnostic: (text) => {
+      diagnostics += text
+      console.error(text)
+    },
   }
   const programs = new SystemImage(image)
   await versionOf(options.five).load?.()
@@ -101,6 +72,7 @@ async function start({ memory, at, image, number, lockName, birth, pageLock, opt
   const Parked = number === HOME ? DriverHost : ParkHost
   host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await synthesized()) : new SuspendHost(kernel, files, programs, all)) as typeof host
   for (const compiled of known.concat(early.splice(0))) host.learn(compiled)
+  for (const shared of memories.concat(earlyMemories.splice(0))) host.learnMemory(shared)
   return true
 }
 
@@ -121,7 +93,8 @@ export interface LoopTime {
   /** Milliseconds per command, one per batch, with the empty loop taken off. */
   readonly batches: readonly number[]
 }
-const ops = {
+export const running = (): { readonly host: SuspendHost | DriverHost; readonly kernel: Kernel; readonly files: Files } => ({ host, kernel, files })
+export const ops = {
   /** `more` can be another shell, directory or environment. */
   sh: (script: string, more?: Partial<Launch>) => sh(host, script, more),
   preload: (names: readonly string[]) => Promise.all(names.map((name) => host.preload(name))),
@@ -151,11 +124,12 @@ const ops = {
   idleShells: (count: number) => idleShells(host, count),
   prompts: (line: string, count: number, restMs: number) => prompts(host, line, count, restMs),
   firstLine: (line: string, ahead: Ahead) => firstLine(host, line, ahead),
+  timeline: (command: string) => timeline(host, command),
   abuse: () => abuse(host),
   interrupt: (argv: readonly string[], restMs: number) => interrupt(host, argv, restMs),
   neighbour: (guest: string, runs: number) => neighbour(host, guest, runs),
   grow: (mib: number) => grow(host, mib),
-  put: async (path: string, bytes: Uint8Array, mode?: number) => files.put(path, bytes, mode),
+  put: async (path: string, bytes: ArrayLike<number>, mode?: number) => files.put(path, Uint8Array.from(bytes), mode),
   /** A file whose contents the page brings when somebody wants them, and then these contents. */
   pend: async (path: string, id: number, size: number, mode?: number) => files.pend(path, id, size, mode),
   fillPending: async (ino: number, mark: number, bytes: Uint8Array) => files.fillPending(ino, mark, bytes),
@@ -196,8 +170,11 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
     post({ ready: true })
     // A host whose programs park gives the event loop a turn only when it is idle.
     void host.open()
-  } else if (!("compiled" in data)) await serve(data.id, data.op, data.args)
-  else if (host) host.learn(data.compiled)
+    return
+  }
+  if ("id" in data) return serve(data.id, data.op, data.args)
+  if ("shared" in data) return void (host ? host.learnMemory(data.shared) : earlyMemories.push(data.shared))
+  if (host) host.learn(data.compiled)
   else early.push(data.compiled)
 }
 addEventListener("error", (event) => {

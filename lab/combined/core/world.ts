@@ -1,7 +1,6 @@
 /** A small kernel without programs, on which a version of the five calls can be tried and compared with another. */
 import { SLOW } from "../../abi/gate.ts"
-import type { Seat } from "../../abi/placement.ts"
-import { NO_DEADLINE } from "../../abi/placement.ts"
+import { newSeat } from "../../abi/placement.ts"
 import { Guest } from "../../abi/wire.ts"
 import { check } from "../../files/src/shared/check.ts"
 import { DentryField as D, HandleField as H, Head, InodeField, type Layout, PAGE_WORDS, PageField } from "../../files/src/shared/layout.ts"
@@ -11,7 +10,7 @@ import { auditFiles } from "../audit.ts"
 import { CombinedCalls, Device, type Lifecycle } from "../calls.ts"
 import { Files } from "../files.ts"
 import { Kernel } from "../kernel/kernel.ts"
-import { COMMAND_BASE, COMMAND_WORDS, DATA_BASE, F, FILE_BASE, FileKind, G, MAX_FILES, MAX_PROCS, P, PIPE_BASE, PROC_BASE, WORD_BYTES } from "../kernel/layout.ts"
+import { COMMAND_BASE, COMMAND_WORDS, DATA_BASE, F, FILE_BASE, FileKind, G, MAX_FILES, MAX_PROCS, MODULE_BASE, P, PIPE_BASE, PROC_BASE, WORD_BYTES } from "../kernel/layout.ts"
 import { STARTED_FIELDS } from "../../late/commands.ts"
 import { bufferOf, newMemory, storeLayout } from "../kernel/memory.ts"
 import { SystemImage } from "../system-image.ts"
@@ -47,7 +46,7 @@ export function stopClock(): void {
   Date.now = () => clock.now
 }
 
-export const idle: Lifecycle = { exec: () => 0, spawn: () => 0, forkReserve: () => 0, tick: () => 0, meteredCalls: 0 }
+export const idle: Lifecycle = { exec: () => 0, spawn: () => 0, forkReserve: () => 0, willFork: () => {}, spawnThread: () => 0, cpuTime: () => 0, tick: () => 0, meteredCalls: 0 }
 function toolImage(): SystemImage {
   const bytes = new SharedArrayBuffer(TOOL.length)
   new Uint8Array(bytes).set(TOOL)
@@ -82,7 +81,7 @@ export function newWorker(version: Version, memory: WebAssembly.Memory, at: Layo
   const calls = new CombinedCalls(kernel, files, image, idle)
   const guest = new Guest()
   guest.bind(new WebAssembly.Memory({ initial: GUEST_PAGES }))
-  const seat: Seat<Task> = { proc: tasks[0]!, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
+  const seat = newSeat(tasks[0]!)
   return { seat, guest, calls, at, words: kernel.words, kernel, files, tasks, five: version.start(calls, step)({ seat, guest }) }
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
@@ -180,6 +179,8 @@ interface Table {
   /** Fields that hold a time of day. */
   readonly times?: readonly number[]
 }
+/** A change that is finished by another Worker takes a time of its own. */
+const TIMES = [InodeField.ATIME, InodeField.MTIME, InodeField.CTIME, InodeField.CONTENTS].flatMap((word) => [word, word + 1])
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
@@ -188,20 +189,21 @@ function isVersion(at: Layout, word: number): boolean {
 
 /**
  * Every word that differs, by table, row and place. `undone`: one of them is what an undo left. Then words that nobody
- * looks at may differ, because a change need not note those: fields of free rows, where to look for one, and how often
- * the disk was told.
+ * looks at may differ, because a change need not note those: fields and times of free rows, where to look for one, how
+ * often the disk was told, and which time was given out last.
  */
 export function differences(a: Tables, b: Tables, undone = false): string[] {
   const { at } = a
   const tables: readonly Table[] = [
-    { name: "globals", of: "kernel", from: 0, rows: 1, words: G.WORDS, idle: [G.FileHint], isFree: () => true },
+    { name: "globals", of: "kernel", from: 0, rows: 1, words: G.WORDS, idle: [G.FileHint, G.PipeHint], isFree: () => true },
     { name: "process", of: "kernel", from: PROC_BASE, rows: MAX_PROCS, words: P.WORDS },
     { name: "file", of: "kernel", from: FILE_BASE, rows: MAX_FILES, words: F.WORDS, idle: [F.Flags, F.Object, F.Aux], isFree: (table, row) => table[row + F.Kind] === FileKind.Free },
     { name: "rest of the kernel", of: "kernel", from: PIPE_BASE, rows: 1, words: COMMAND_BASE - PIPE_BASE },
     { name: "command", of: "kernel", from: COMMAND_BASE, rows: MAX_PROCS, words: COMMAND_WORDS, times: STARTED_FIELDS },
-    { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE], isFree: () => true },
+    { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: DATA_BASE / WORD_BYTES - MODULE_BASE },
+    { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE, Head.LATEST, Head.LATEST + 1], isFree: () => true },
     { name: "bucket", of: "store", from: at.buckets, rows: at.bucketMask + 1, words: 1 },
-    { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: InodeField.WORDS },
+    { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: InodeField.WORDS, idle: TIMES, isFree: (table, row) => table[row + InodeField.MODE] === 0 },
     { name: "dentry", of: "store", from: at.dentry, rows: at.dentries, words: D.WORDS },
     { name: "handle", of: "store", from: at.handle, rows: at.handles, words: H.WORDS, idle: [H.FLAGS, H.OWNER, H.FLOCK, H.DIR_AT, H.POSITION, H.POSITION + 1], isFree: (table, row) => table[row + H.INODE] === 0 },
     { name: "page entry", of: "store", from: at.pageTable, rows: at.pages, words: PageField.WORDS },

@@ -30,7 +30,7 @@ function fresh(): { dead: DoomedFiles; next: Files; ino: number } {
   expect(next.pend("/late", ID, LENGTH)).toBe(0)
   const found = newStat()
   next.stat(ROOT_INO, "/late", true, found)
-  return { dead: new DoomedFiles(memory, at, DEAD), next, ino: found.ino }
+  return { dead: new DoomedFiles(memory, at, DEAD), next, ino: found.row }
 }
 function contents(files: Files): Uint8Array {
   const handle = files.open(ROOT_INO, "/late", OpenFlag.READ, 0)

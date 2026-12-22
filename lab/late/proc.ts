@@ -11,7 +11,8 @@ import { Access, F, FILE_ACCESS, FileKind, isStored, MAX_FDS, MAX_PROCS, NONE, P
 import type { ComputedFiles } from "../files/src/shared/computed.ts"
 import { COMPUTED, InodeField as I, ModeFlag, MountField as M } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
-import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
+import { type DirSink, Errno, FileType, OpenFlag, ROOT_INO, type Stat, Time } from "../files/src/store.ts"
+import { nsAt } from "../files/src/time.ts"
 import { OPEN_FILE } from "./open-file.ts"
 import { text } from "./proc-text.ts"
 
@@ -27,8 +28,13 @@ export enum Entry {
   /** Descriptor 0. The others follow. */
   FD = 64,
 }
-const ENTRIES = 128
-const LAST_PID = 2 ** 23 - 1
+/** More than `Entry.FD` and all descriptors. */
+const ENTRIES = 2048
+/** All numbers up to here have room between `COMPUTED` and the end of a word. */
+export const LAST_PID = COMPUTED / ENTRIES - 1
+const NS_PER_MS = 1e6
+/** What the store answers below this is no errno, and whoever asked it knows what to do then. */
+const LOWEST_ERRNO = -4095
 
 const ESRCH = -71
 const EINVAL = -Errno.INVAL
@@ -73,6 +79,8 @@ const SHAPES: ReadonlyMap<Entry, Shape> = new Map<Entry, Shape>([
   [Entry.TASK_STAT, file(Entry.TASK, "stat")],
   [Entry.TASK_STATUS, file(Entry.TASK, "status")],
 ])
+/** Those about one thread. Their number is made of the thread's own, and the first thread has that of its process. */
+const OF_THREADS: ReadonlySet<Entry> = new Set([Entry.TASK, Entry.TASK_COMM, Entry.TASK_STAT, Entry.TASK_STATUS])
 /** What is left of a process that has ended, until its parent has asked. */
 const OF_ZOMBIES: ReadonlySet<Entry> = new Set([Entry.PROCESS, Entry.COMM, Entry.FDS, Entry.STAT, Entry.STATM, Entry.STATUS, Entry.TASKS, Entry.TASK, Entry.TASK_COMM, Entry.TASK_STAT, Entry.TASK_STATUS])
 
@@ -83,6 +91,8 @@ const numberIn = (name: string): number => (/^(?:0|[1-9]\d{0,8})$/.test(name) ? 
 export class Proc implements ComputedFiles {
   /** Pages of a process that lives in this Worker, or 0. */
   pagesOf: (slot: number) => number = () => 0
+  /** What an open file is called that is no file of the store, or nothing. */
+  nameOfOpen: (file: number) => string | undefined = () => undefined
   /** The row of the open file behind `OPEN_FILE`, and the process and descriptor that have it. */
   readonly opened = { file: NONE, slot: NONE, fd: NONE }
   /** The text that somebody reads in pieces. A file is computed when its first byte is read. */
@@ -106,9 +116,17 @@ export class Proc implements ComputedFiles {
   private entryOf(node: number): Entry {
     return node < COMPUTED ? Entry.TOP : (node - COMPUTED) % ENTRIES
   }
+  /** The row of the process or thread that a file is about, or `NONE` when it is gone. */
+  private rowOf(node: number): number {
+    const { kernel } = this
+    const number = this.pidOf(node)
+    if (!OF_THREADS.has(this.entryOf(node))) return kernel.find(number)
+    return this.rows().find((row) => kernel.proc(row, P.Pid) === number) ?? NONE
+  }
   /** The slot of the file's process, or `NONE` when it is gone. */
   private slotOf(node: number): number {
-    return this.kernel.find(this.pidOf(node))
+    const row = this.rowOf(node)
+    return row === NONE ? NONE : this.kernel.proc(row, P.Home)
   }
   isZombie(slot: number): boolean {
     return (this.kernel.proc(slot, P.State) as ProcState) === ProcState.Zombie
@@ -141,10 +159,12 @@ export class Proc implements ComputedFiles {
     }
     return { ino: ROOT_INO, volume: 0 }
   }
-  /** When the root was made. */
+  /** When the root was made, in milliseconds. */
   get booted(): number {
-    const { f64, at } = this.files
-    return f64[(at.inode + this.top().ino * I.WORDS + I.MTIME) >> 1]!
+    return Number(nsAt(this.files.w, this.bootedAt)) / NS_PER_MS
+  }
+  private get bootedAt(): number {
+    return this.files.at.inode + this.top().ino * I.WORDS + I.MTIME
   }
 
   // Names
@@ -164,13 +184,17 @@ export class Proc implements ComputedFiles {
   }
   private numbered(pid: number, within: Entry, number: number): number {
     if (within === Entry.TOP) return number > 0 && number <= LAST_PID ? nodeOf(number, Entry.PROCESS) : ENOENT
-    if (within === Entry.TASKS) return number === pid ? nodeOf(pid, Entry.TASK) : ENOENT
+    if (within === Entry.TASKS) return this.threads(pid).includes(number) ? nodeOf(number, Entry.TASK) : ENOENT
     const isOpen = within === Entry.FDS && number < MAX_FDS && this.kernel.file(this.kernel.find(pid), number) >= 0
     return isOpen ? nodeOf(pid, Entry.FD + number) : ENOENT
   }
   parentOf(node: number): number {
     const above = SHAPES.get(this.entryOf(node))!.in
+    if (above === Entry.TASKS) return this.tasksOf(this.slotOf(node))
     return above === Entry.TOP ? this.top().ino : nodeOf(this.pidOf(node), above)
+  }
+  private tasksOf(slot: number): number {
+    return slot === NONE ? ENOENT : nodeOf(this.kernel.proc(slot, P.Pid), Entry.TASKS)
   }
   /** For `getcwd`. */
   pathOf(node: number): string | number {
@@ -199,16 +223,26 @@ export class Proc implements ComputedFiles {
   }
   private numbers(pid: number, within: Entry): number[] {
     const { kernel } = this
-    if (within === Entry.TASKS) return [pid]
+    if (within === Entry.TASKS) return this.threads(pid)
     if (within === Entry.TOP) return this.slots().map((slot) => kernel.proc(slot, P.Pid)).sort((a, b) => a - b)
     if (within !== Entry.FDS) return []
     const slot = kernel.find(pid)
-    return Array.from({ length: MAX_FDS }, (_, fd) => fd).filter((fd) => slot !== NONE && kernel.file(slot, fd) >= 0)
+    return slot === NONE ? [] : Array.from({ length: kernel.fdHigh(slot) }, (_, fd) => fd).filter((fd) => kernel.file(slot, fd) >= 0)
   }
-  /** Everybody who has a row. */
-  slots(): number[] {
+  /** The numbers of a process's threads. */
+  private threads(pid: number): number[] {
     const { kernel } = this
-    return Array.from({ length: MAX_PROCS }, (_, slot) => slot).filter((slot) => (kernel.proc(slot, P.State) as ProcState) !== ProcState.Free)
+    const slot = kernel.find(pid)
+    return this.rows().filter((row) => slot !== NONE && kernel.proc(row, P.Home) === slot).map((row) => kernel.proc(row, P.Pid)).sort((a, b) => a - b)
+  }
+  /** Every process and thread. */
+  private rows(): number[] {
+    const { kernel } = this
+    return Array.from({ length: MAX_PROCS }, (_, row) => row).filter((row) => (kernel.proc(row, P.State) as ProcState) !== ProcState.Free)
+  }
+  /** Every process. */
+  slots(): number[] {
+    return this.rows().filter((row) => this.kernel.proc(row, P.Home) === row)
   }
 
   // Links
@@ -267,17 +301,18 @@ export class Proc implements ComputedFiles {
       return name === ENOENT ? NAMELESS : name
     }
     const { kernel, opened } = this
-    const object = kernel.fileWord(opened.file, F.Object)
-    return (kernel.fileWord(opened.file, F.Kind) as FileKind) === FileKind.Terminal ? "/dev/tty" : `pipe:[${object}]`
+    const isTerminal = (kernel.fileWord(opened.file, F.Kind) as FileKind) === FileKind.Terminal
+    return this.nameOfOpen(opened.file) ?? (isTerminal ? "/dev/tty" : `pipe:[${kernel.fileWord(opened.file, F.Object)}]`)
   }
   private nameOf(ino: number): string | number {
     return ino < 0 ? ino : this.files.pathNow(ino)
   }
   private exeOf(slot: number): string | number {
     const { path } = this.kernel.commands.of(slot)
-    const found = newStat()
     // The path may have gone through links.
-    return this.files.stat(ROOT_INO, path, true, found) === 0 ? this.nameOf(found.ino) : `${path} (deleted)`
+    const ino = this.files.leadsTo(path)
+    if (ino >= 0) return this.nameOf(ino)
+    return ino < LOWEST_ERRNO ? ino : `${path} (deleted)`
   }
 
   // Use
@@ -314,7 +349,7 @@ export class Proc implements ComputedFiles {
     // A handle can outlive the process. Then only what does not depend on it is left.
     if (slot === NONE && entry === Entry.FDS) return ENOENT
     const isDescriptor = entry >= Entry.FD
-    out.ino = node
+    out.ino = out.row = node
     out.type = this.typeOf(node)
     out.mode = this.modeOf(node, slot)
     out.uid = this.ownerOf(slot, P.Uid, out.type)
@@ -323,7 +358,10 @@ export class Proc implements ComputedFiles {
     out.nlink = out.type === FileType.DIR ? 2 : 1
     out.size = isDescriptor ? FD_LINK_SIZE : entry === Entry.FDS && !this.isZombie(slot) ? this.numbers(this.pidOf(node), entry).length : 0
     out.volume = this.top().volume
-    out.atime = out.mtime = out.ctime = this.booted
+    const { times } = out
+    const from = this.bootedAt
+    for (let i = 0; i < Time.CONTENTS; i++) times[i] = this.files.w[from + (i & 1)]!
+    times.fill(0, Time.CONTENTS)
     return 0
   }
 
@@ -337,15 +375,19 @@ export class Proc implements ComputedFiles {
     return this.typeOf(node) === FileType.LINK ? this.linkText(node) : EINVAL
   }
 
-  /** At the handle's position, which moves. */
+  /** At the handle's position, which moves. Somebody else may read there at the same time, and then each gets another part. */
   read(handle: number, into: Uint8Array): number {
     const { files } = this
-    const from = files.position(handle)
-    const n = this.readAt(handle, into, from)
-    if (n > 0) files.setPosition(handle, from + n)
-    return n
+    const all = this.whole(handle, files.position(handle))
+    if (typeof all === "number") return all
+    return copied(all, files.advance(handle, all.length, into.length, true), into)
   }
   readAt(handle: number, into: Uint8Array, from: number): number {
+    const all = this.whole(handle, from)
+    return typeof all === "number" ? all : copied(all, from, into)
+  }
+  /** All that a file says, for somebody who reads from `from` on. */
+  private whole(handle: number, from: number): Uint8Array | number {
     const node = this.files.inoOf(handle)
     const { kept } = this
     const isNew = from === 0 || kept.handle !== handle || kept.node !== node
@@ -353,15 +395,13 @@ export class Proc implements ComputedFiles {
     // Asked afterwards: while the text was made, the row may have become another process's.
     if (this.pidOf(node) !== 0 && this.slotOf(node) === NONE) return ESRCH
     if (isNew) Object.assign(kept, { handle, node, text: Uint8Array.from(contents, (char) => char.charCodeAt(0)) })
-    const bytes = kept.text.subarray(from, from + into.length)
-    into.set(bytes)
-    return bytes.length
+    return kept.text
   }
   private contents(node: number): string {
-    const slot = this.slotOf(node)
+    const row = this.rowOf(node)
     // It was opened before the process ended.
     if (this.present(node) !== 0) return ""
-    return text(this, this.entryOf(node), slot)
+    return text(this, this.entryOf(node), row)
   }
   /** Only the name of a process can be written, by itself. */
   write(slot: number, handle: number, from: Uint8Array): number {
@@ -372,4 +412,10 @@ export class Proc implements ComputedFiles {
     this.kernel.commands.rename(slot, String.fromCharCode(...from.subarray(0, 16)).split("\0")[0]!)
     return from.length
   }
+}
+/** Copies what comes after `from`, and answers how much that was. */
+function copied(all: Uint8Array, from: number, into: Uint8Array): number {
+  const bytes = all.subarray(from, from + into.length)
+  into.set(bytes)
+  return bytes.length
 }

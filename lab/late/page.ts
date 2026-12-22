@@ -55,7 +55,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     system = await System.boot({ guests: GUEST_NAMES.concat("late"), supplier: shelf, ...options })
     shelf.machine = machineOf(system)
     // A volume from before may have it already.
-    await system.call("sh", [`mkdir -p ${LATE} /work`])
+    for (const directory of [LATE, "/work"]) await system.call("giveDir", [directory])
     await system.call("awaitNames", [LATE])
   },
   async cases(word = "") {

@@ -26,36 +26,58 @@ function signed(value: number): number[] {
 }
 const section = (id: number, body: readonly number[]): number[] => [id, body.length].concat(body)
 
-function gateModule(arity: number): WebAssembly.Module {
-  const params = Array.from({ length: arity }, () => I32)
-  const args = params.flatMap((_, i) => [LOCAL_GET, i])
+const I64 = 0x7e
+const F64 = 0x7c
+const WRAP = 0xa7
+const TO_F64 = 0xb9
+/** An argument of a program's import: its type there, its type in JavaScript, and how to get from one to the other. */
+interface Argument {
+  readonly type: number
+  readonly inner: readonly number[]
+  readonly change: readonly number[]
+}
+/**
+ * One letter for each argument of a program's import. JavaScript gets an `I` as a BigInt, of an `n` only the low half, as
+ * a number, an `f` as the nearest number, and an `x` not at all.
+ */
+const ARGUMENTS: Readonly<Record<string, Argument>> = {
+  i: { type: I32, inner: [I32], change: [] },
+  I: { type: I64, inner: [I64], change: [] },
+  n: { type: I64, inner: [I32], change: [WRAP] },
+  f: { type: I64, inner: [F64], change: [TO_F64] },
+  x: { type: I64, inner: [], change: [] },
+}
+const isNarrowed = (signature: string): boolean => /[nfx]/.test(signature)
+const typesOf = (signature: string): number[] => Array.from(signature, (letter) => ARGUMENTS[letter]!.type)
+const innerOf = (signature: string): number[] => Array.from(signature).flatMap((letter) => ARGUMENTS[letter]!.inner)
+/** Push the arguments as the import behind wants them. */
+const argumentsOf = (signature: string): number[] =>
+  Array.from(signature).flatMap((letter, i) => (ARGUMENTS[letter]!.inner.length === 0 ? [] : [LOCAL_GET, i].concat(ARGUMENTS[letter]!.change)))
+
+function gateModule(signature: string): WebAssembly.Module {
+  const arity = signature.length
+  const params = typesOf(signature)
+  const inner = innerOf(signature)
+  const args = argumentsOf(signature)
   const code = [1, 1, I32].concat(
     args, [CALL, PLAIN, LOCAL_TEE, arity, 0x41], signed(SLOW), [0x47, 0x04, 0x40, LOCAL_GET, arity, 0x0f, 0x0b], args, [CALL, SUSPENDING, 0x0b],
   )
   return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
-    section(1, [1, 0x60, arity].concat(params, [1, I32])),
-    section(2, [2, 1, 0x67, 1, 0x70, 0, 0, 1, 0x67, 1, 0x73, 0, 0]),
+    section(1, [2, 0x60, arity].concat(params, [1, I32, 0x60, inner.length], inner, [1, I32])),
+    section(2, [2, 1, 0x67, 1, 0x70, 0, 1, 1, 0x67, 1, 0x73, 0, 1]),
     section(3, [1, 0]),
     section(7, [1, 1, 0x66, 0, 2]),
     section(10, [1, code.length].concat(code)),
   )))
 }
-const modules: (WebAssembly.Module | undefined)[] = []
+const modules = new Map<string, WebAssembly.Module>()
 
-export function gate(arity: number, plain: WebAssembly.ImportValue, suspending: WebAssembly.ImportValue): WebAssembly.ImportValue {
-  const module = (modules[arity] ??= gateModule(arity))
+export function gate(signature: string, plain: WebAssembly.ImportValue, suspending: WebAssembly.ImportValue): WebAssembly.ImportValue {
+  let module = modules.get(signature)
+  if (!module) modules.set(signature, (module = gateModule(signature)))
   return new WebAssembly.Instance(module, { g: { p: plain, s: suspending } }).exports.f as WebAssembly.ImportValue
 }
 
-const I64 = 0x7e
-const WRAP = 0xa7
-/** The types of a program's import, one letter each. JavaScript gets an `I` as a BigInt, of an `n` only the low half, as a number, and an `x` not at all. */
-const VALUE: Readonly<Record<string, number>> = { i: I32, I: I64, n: I64, x: I64 }
-const passed = (signature: string): string => signature.replaceAll("x", "").replaceAll("n", "i")
-const isNarrowed = (signature: string): boolean => /[nx]/.test(signature)
-const typesOf = (signature: string): number[] => Array.from(signature, (type) => VALUE[type]!)
-/** Push the arguments as the import behind wants them. */
-const argumentsOf = (signature: string): number[] => Array.from(signature).flatMap((type, i) => (type === "x" ? [] : type === "n" ? [LOCAL_GET, i, WRAP] : [LOCAL_GET, i]))
 const REST = 1
 const MOST_BYTES = 0x7f
 
@@ -68,7 +90,7 @@ const MOST_BYTES = 0x7f
  */
 function meterModule(signature: string): WebAssembly.Module {
   const params = typesOf(signature)
-  const inner = typesOf(passed(signature))
+  const inner = innerOf(signature)
   const result = params.length
   const isBlock = [0x41].concat(signed(BLOCK), 0x46)
   const code = [1, 1, I32, 0x03, 0x40].concat(
@@ -97,7 +119,7 @@ export function meter(signature: string, plain: WebAssembly.ImportValue, rest: W
 const narrowers = new Map<string, WebAssembly.Module>()
 function narrowModule(signature: string): WebAssembly.Module {
   const params = typesOf(signature)
-  const inner = typesOf(passed(signature))
+  const inner = innerOf(signature)
   const code = [0].concat(argumentsOf(signature), [CALL, PLAIN, 0x0b])
   return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
     section(1, [2, 0x60, params.length].concat(params, [1, I32, 0x60, inner.length], inner, [1, I32])),
@@ -115,27 +137,87 @@ export function narrow(signature: string, plain: WebAssembly.ImportValue): WebAs
   return new WebAssembly.Instance(module, { g: { p: plain } }).exports.f as WebAssembly.ImportValue
 }
 
+const wides = new Map<string, WebAssembly.Module>()
+function wideModule(signature: string, arity: number): WebAssembly.Module {
+  const params = typesOf(signature)
+  const inner = Array.from({ length: arity }, () => I32)
+  const code = [0].concat(argumentsOf(signature), [CALL, 0], inner.flatMap((_, i) => [LOCAL_GET, i]), [CALL, 1, 0x0b])
+  return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+    section(1, [3, 0x60, params.length].concat(params, [1, I32, 0x60, params.length], params, [0, 0x60, arity], inner, [1, I32])),
+    section(2, [2, 1, 0x67, 1, 0x6b, 0, 1, 1, 0x67, 1, 0x70, 0, 2]),
+    section(3, [1, 0]),
+    section(7, [1, 1, 0x66, 0, 2]),
+    section(10, [1, code.length].concat(code)),
+  )))
+}
+/**
+ * In front of a waiting import that has more arguments than those take, or a 64-bit one: `keep` gets all of them
+ * first, and `call` the first `arity`. A Wasm function, because no JavaScript may stand between a program and its wait.
+ */
+export function wide(signature: string, keep: (...args: never[]) => void, call: WebAssembly.ImportValue, arity: number): WebAssembly.ImportValue {
+  const key = `${signature}${arity}`
+  let module = wides.get(key)
+  if (!module) wides.set(key, (module = wideModule(signature, arity)))
+  return new WebAssembly.Instance(module, { g: { k: keep as WebAssembly.ImportValue, p: call } }).exports.f as WebAssembly.ImportValue
+}
+
+const followers = new Map<string, WebAssembly.Module>()
+function followModule(signature: string): WebAssembly.Module {
+  const params = typesOf(signature)
+  const result = params.length
+  const code = [1, 1, I32].concat(
+    params.flatMap((_, i) => [LOCAL_GET, i]), [CALL, PLAIN, LOCAL_TEE, result, 0x41], signed(SLOW), [0x47, 0x04, 0x40, LOCAL_GET, result, 0x0f, 0x0b, CALL, SUSPENDING, 0x0b],
+  )
+  return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+    section(1, [2, 0x60, params.length].concat(params, [1, I32, 0x60, 0, 1, I32])),
+    section(2, [2, 1, 0x67, 1, 0x70, 0, 0, 1, 0x67, 1, 0x73, 0, 1]),
+    section(3, [1, 0]),
+    section(7, [1, 1, 0x66, 0, 2]),
+    section(10, [1, code.length].concat(code)),
+  )))
+}
+/** In front of an import in two parts: `first` gets all the arguments, and when it answers `SLOW` the result is that of `second`, which has none and may wait. */
+export function follow(signature: string, first: WebAssembly.ImportValue, second: WebAssembly.ImportValue): WebAssembly.ImportValue {
+  let module = followers.get(signature)
+  if (!module) followers.set(signature, (module = followModule(signature)))
+  return new WebAssembly.Instance(module, { g: { p: first, s: second } }).exports.f as WebAssembly.ImportValue
+}
+
 const FUNCREF = 0x70
 const CALL_INDIRECT = 0x11
-/** What an entrance calls: a program's `_start`, and its signal dispatcher. */
+/** What an entrance calls: a program's `_start`, its signal dispatcher, and a thread that begins or goes on after a fork. */
 export interface EntranceExports {
   readonly slot: WebAssembly.Table
   start(): void
   dispatch(): number
+  thread(number: number, argument: number): void
+  again(arena: number, number: number, argument: number): void
 }
 /**
- * Two Wasm functions that call whatever is in a table's only slot. They are made `promising` once, because
+ * Wasm functions that call whatever is in a table's only slot. They are made `promising` once, because
  * Firefox takes about 0.2 ms to do that and would otherwise do it for every program.
  */
 export function entrance(): EntranceExports {
-  const through = (type: number): number[] => [7, 0, 0x41, 0, CALL_INDIRECT, type, 0, 0x0b]
+  const through = (type: number, args: readonly number[] = []): number[] => [7 + args.length, 0].concat(args, [0x41, 0, CALL_INDIRECT, type, 0, 0x0b])
   const module = new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
-    section(1, [2, 0x60, 0, 0, 0x60, 0, 1, I32]),
-    section(3, [2, 0, 1]),
+    section(1, [4, 0x60, 0, 0, 0x60, 0, 1, I32, 0x60, 2, I32, I32, 0, 0x60, 3, I32, I32, I32, 0]),
+    section(3, [4, 0, 1, 2, 3]),
     section(4, [1, FUNCREF, 0, 1]),
-    section(7, [3, 1, 0x74, 1, 0, 1, 0x73, 0, 0, 1, 0x64, 0, 1]),
-    section(10, [2].concat(through(0), through(1))),
+    section(7, [5, 1, 0x74, 1, 0, 1, 0x73, 0, 0, 1, 0x64, 0, 1, 1, 0x68, 0, 2, 1, 0x61, 0, 3]),
+    section(10, [4].concat(through(0), through(1), through(2, [LOCAL_GET, 0, LOCAL_GET, 1]), through(3, [LOCAL_GET, 0, LOCAL_GET, 1, LOCAL_GET, 2]))),
   )))
-  const { t, s, d } = new WebAssembly.Instance(module).exports as unknown as { t: WebAssembly.Table; s(): void; d(): number }
-  return { slot: t, start: s, dispatch: d }
+  const { t, s, d, h, a } = new WebAssembly.Instance(module).exports as unknown as { t: WebAssembly.Table; s: EntranceExports["start"]; d: EntranceExports["dispatch"]; h: EntranceExports["thread"]; a: EntranceExports["again"] }
+  return { slot: t, start: s, dispatch: d, thread: h, again: a }
+}
+
+/** A module that only passes functions on, so that they can be put into a table: with no, one and three i32 arguments. */
+const PASS = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+  section(1, [3, 0x60, 0, 1, I32, 0x60, 1, I32, 1, I32, 0x60, 3, I32, I32, I32, 1, I32]),
+  section(2, [3, 1, 0x67, 1, 0x61, 0, 0, 1, 0x67, 1, 0x62, 0, 1, 1, 0x67, 1, 0x63, 0, 2]),
+  section(7, [3, 1, 0x61, 0, 0, 1, 0x62, 0, 1, 1, 0x63, 0, 2]),
+))
+let pass: WebAssembly.Module | undefined
+export function forTable(none: () => number, one: (a: number) => number, three: (a: number, b: number, c: number) => number): readonly WebAssembly.ExportValue[] {
+  const { a, b, c } = new WebAssembly.Instance((pass ??= new WebAssembly.Module(PASS)), { g: { a: none, b: one, c: three } }).exports
+  return [a!, b!, c!]
 }

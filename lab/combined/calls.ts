@@ -6,15 +6,18 @@ import {
   BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
 } from "../abi/calls.ts"
 import {
-  Access, ChildCode, EACCES, EAGAIN, EBADF, EINTR, EINVAL, EISDIR, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
+  Access, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
-import { COMPUTED } from "../files/src/shared/layout.ts"
+import { COMPUTED, FIRST_VOLUME } from "../files/src/shared/layout.ts"
 import { OPEN_FILE, Proc } from "../late/proc.ts"
 import type { Files } from "./files.ts"
+import { codeOf, valueOf } from "./kernel/child-status.ts"
+import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
+import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
+import { ofShared } from "./kernel/clock.ts"
+import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
-import { Disposition, type Kernel, MaskChange, WaitFor } from "./kernel/kernel.ts"
-import { exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
 import { host } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
@@ -25,12 +28,15 @@ const AT_CWD = -2
 const BYTES_PER_CALL = 16384
 const RANDOM_CHUNK = 65536
 const EXEC_BITS = 0o111
+/** What `O_PATH` leaves of the other flags. */
+const PATH_FLAGS = Open.PATH | Open.DIRECTORY | Open.CLOEXEC
 const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
 const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
+const SPACE_CHILD_STOP = 0x100
 const SPACE_CHILD_WAIT = 0x200
-/** `/dev/tty` was opened, which stands for the terminal of the process. Never an errno. */
-const OWN_TERMINAL = -0x20000
+/** A device was opened that makes its own row, such as `/dev/tty`. Never an errno. */
+const OPENED_BY_KIND = -0x20000
 /** The file's contents have to come first. Never an errno. */
 const PENDING = -0x20001
 /** `SignalMode.CRITICAL_ENTER` of a program that is about to call `vfork`. */
@@ -45,6 +51,18 @@ export enum Device {
   TTY = 0x500,
 }
 const TERMINAL_RDEV = 0x8800
+/** What `st_dev` says. Numbers of files and of pipes have nothing to do with each other, and programs compare them. */
+enum FileSystem {
+  FILES = 1,
+  PIPES = 2,
+  TERMINALS = 3,
+  /** Sockets and whatever else has no file. */
+  OTHERS = 4,
+}
+function fileSystemOf(kind: FileKind): FileSystem {
+  if (kind === FileKind.Terminal) return FileSystem.TERMINALS
+  return kind === FileKind.PipeRead || kind === FileKind.PipeWrite ? FileSystem.PIPES : FileSystem.OTHERS
+}
 enum Ioctl {
   TCGETS = 0x5401,
   TCSETS = 0x5402,
@@ -54,6 +72,7 @@ enum Ioctl {
   TIOCGPGRP = 0x540f,
   TIOCSPGRP = 0x5410,
   TIOCGWINSZ = 0x5413,
+  FIONREAD = 0x541b,
 }
 /** libc's `posix_spawn` flags: the Preview 1 ones above bit 12, the access mode above those. */
 enum LibcOpen {
@@ -68,24 +87,64 @@ function kindOf(ino: number, type: number, aux: number): FileKind {
   if (type === FileType.CHAR) return FileKind.Device
   return aux > 0 ? FileKind.Image : FileKind.Regular
 }
+/** Preview 1 has no number for a FIFO. */
+const shownType = (type: number): number => (type === FileType.FIFO ? FileType.UNKNOWN : type)
+function eventsOf(options: number): number {
+  return (options & WaitOption.EXITED ? WaitEvent.Ended : 0) | (options & WaitOption.STOPPED ? WaitEvent.Stopped : 0) | (options & WaitOption.CONTINUED ? WaitEvent.Continued : 0)
+}
 function waitFor(idtype: number): WaitFor {
   if (idtype === WaitId.PID) return WaitFor.Pid
   return idtype === WaitId.PGID ? WaitFor.Group : WaitFor.Any
 }
+
+/** The calls on a kind of file that a module beside the kernel looks after. */
+export interface FileCalls {
+  /** The Preview 1 file type. */
+  readonly type: number
+  read(p: Task, file: number, into: Uint8Array, nonblocking: boolean): number
+  write(p: Task, file: number, from: Uint8Array, nonblocking: boolean): number
+  ioctl?(p: Task, file: number, request: number, arg: number, view: DataView): number
+  /** How many bytes wait to be read, for a kind that does not answer `ioctl` itself. */
+  unread?(file: number): number
+  /** A write of up to PIPE_BUF bytes arrives as one. */
+  readonly isWhole?: boolean
+  /** Device number, mode, group and the like, for `stat`. */
+  describe?(file: number, out: Stat): void
+  /** What its link in `/proc/self/fd` says. */
+  name?(file: number): string
+}
+/** Files of the store that are something else when they are open, such as a FIFO. */
+export interface NodeCalls {
+  /** Part of the change that opens the file. It fills the row that `roomToOpen` found, and answers a descriptor or an errno below zero. */
+  attach(slot: number, ino: number, handle: number, flags: number, fdFlags: number): number
+}
+/** Opens a device that a module looks after. */
+export type OpenDevice = (p: { readonly home: number }, flags: number, fdFlags: number) => number
 
 /** Starting and ending programs, which is the Worker's business. */
 export interface Lifecycle {
   exec(p: Task, request: ExecRequest): number
   spawn(p: Task, request: SpawnRequest): number
   forkReserve(p: Task): number
+  /** It controls a terminal, as a shell with a prompt does, so it will fork for the first command. */
+  willFork(p: Task): void
+  spawnThread(p: Task, argument: number): number
+  cpuTime(p: Task, all: boolean): number
   /** Whether the program has had its turn. */
   tick(p: Task): number
   readonly meteredCalls: number
 }
 
-/** The tables have signals 1 to 31, each at the bit of its number. A guest's mask starts at bit 0. */
-const toBits = (set: bigint): number => Number(set & 0x7fffffffn) << 1
-const fromBits = (bits: number): bigint => BigInt(bits >>> 1)
+/** `SI_TKILL`. */
+const FROM_THREAD = -6
+/** The number that libc gives the signal of `pthread_cancel`. */
+const LIBC_CANCEL = 34
+const CANCEL_BIT = 1n << BigInt(LIBC_CANCEL - 1)
+/** The tables have signals 1 to 31, each at the bit of its number, and that one at bit 0. A guest's mask starts at bit 0. */
+const toBits = (set: bigint): number => (Number(set & 0x7fffffffn) << 1) | (set & CANCEL_BIT ? 1 : 0)
+const fromBits = (bits: number): bigint => BigInt(bits >>> 1) | (bits & 1 ? CANCEL_BIT : 0n)
+const toTables = (signal: number): number => (signal === LIBC_CANCEL ? Sig.CANCEL : signal)
+const fromTables = (signal: number): number => (signal === (Sig.CANCEL as number) ? LIBC_CANCEL : signal)
 
 export class CombinedCalls implements Calls<Task> {
   private readonly out = new Int32Array(2)
@@ -96,6 +155,15 @@ export class CombinedCalls implements Calls<Task> {
   readonly proc: Proc
   /** Children of this Worker that have ended but not left yet. */
   leaving = 0
+  /** By file kind, from `FIRST_ADDED_KIND` on, and by device number. */
+  readonly added: (FileCalls | undefined)[] = []
+  readonly devices = new Map<number, OpenDevice>()
+  /** By device number: what is so for the device, whatever its name in the file store says. */
+  readonly deviceStats = new Map<number, (out: Stat) => void>()
+  /** By the type of the file in the store. */
+  readonly nodes: (NodeCalls | undefined)[] = []
+  /** The descriptor plus one, when the last `open` is only over after what `FINISH_OPEN` does, and 0 otherwise. */
+  halfOpen = 0
   /** Told about every write to a pipe or terminal here, as soon as it is done. For measuring: see `Launch.atOnce`. */
   onOutput: ((pipe: number) => void) | undefined
 
@@ -107,16 +175,20 @@ export class CombinedCalls implements Calls<Task> {
   ) {
     kernel.handles = files
     this.proc = new Proc(kernel, files)
+    this.proc.nameOfOpen = (file) => this.added[kernel.fileWord(file, F.Kind)]?.name?.(file)
     files.computed = this.proc
     files.onWait = (slot) => void kernel.waitForDisk(slot)
     files.questions.note = (slot) => void kernel.blockUntil(slot)
+    for (const add of modules.calls) add(this)
   }
 
   // Turns
 
   gone(p: Task): boolean {
+    // A program's start function runs before its instance has a process.
+    if (host.calling) return false
     if (p.alarm !== Infinity) this.ring(p)
-    return p.over !== undefined || this.kernel.proc(p.slot, P.Kill) !== 0
+    return p.over !== undefined || this.kernel.isEnding(p.slot)
   }
   /** Every wait and every loop check asks `gone` first, so an alarm needs no timer of its own. */
   private ring(p: Task): void {
@@ -133,7 +205,7 @@ export class CombinedCalls implements Calls<Task> {
     return !host.calling && this.kernel.deliverable(p.slot)
   }
   spent(p: Task): boolean {
-    if (this.credit > 0 || host.calling) return false
+    if (host.calling || (this.credit > 0 && !this.kernel.proc(p.home, P.Stopped))) return false
     // A call that is over asks once more before it waits, so the answer has to stay the same until then.
     if (this.lifecycle.tick(p) === BLOCK) return true
     this.credit = this.lifecycle.meteredCalls || Infinity
@@ -142,11 +214,16 @@ export class CombinedCalls implements Calls<Task> {
   tick(p: Task): number {
     return this.lifecycle.tick(p)
   }
+  /** Set by a module that keeps something about a call that waits. */
+  onInterrupted: ((p: Task) => void) | undefined
+  interrupted(p: Task): void {
+    this.onInterrupted?.(p)
+  }
 
   // Files of the store and their rows
 
   private cwd(p: Task): number {
-    return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.slot, P.Cwd) - 1, F.Object))
+    return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.home, P.Cwd) - 1, F.Object))
   }
   /** While a spawned child is prepared, its parent, whose call that is. */
   caller: Task | undefined
@@ -160,10 +237,10 @@ export class CombinedCalls implements Calls<Task> {
     return this.startOf(p, dirfd, path)
   }
   private startOf(p: Task, dirfd: number, path: string): number {
-    this.actFor(p.slot)
+    this.actFor(p.home)
     if (path.charCodeAt(0) === 47) return ROOT_INO
     if (dirfd === AT_CWD) return this.cwd(p)
-    const word = this.kernel.fdWord(p.slot, dirfd)
+    const word = this.kernel.fdWord(p.home, dirfd)
     if (!word) return -EBADF
     const file = (word & FD_FILE) - 1
     if (!isStored(this.kernel.fileWord(file, F.Kind))) return -ENOTDIR
@@ -185,7 +262,7 @@ export class CombinedCalls implements Calls<Task> {
   }
   chdir(p: Task, path: string): number {
     this.mayWait(p)
-    return this.files.waited(this.enter(p.slot, this.cwd(p), path))
+    return this.files.waited(this.enter(p.home, this.cwd(p), path))
   }
   getcwd(p: Task): string | number {
     return this.files.pathOf(this.cwd(p))
@@ -193,7 +270,9 @@ export class CombinedCalls implements Calls<Task> {
 
   open(p: Task, dirfd: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number): number {
     const dir = this.base(p, dirfd, path)
-    return this.files.waited(dir < 0 ? dir : this.openIn(p, dir, path, follow, oflags, access, fdflags, mode))
+    // `O_PATH` opens a name: it makes, empties and reads nothing, whatever else is asked, as on Linux.
+    const isPath = (oflags & Open.PATH) !== 0
+    return this.files.waited(dir < 0 ? dir : this.openIn(p, dir, path, follow, isPath ? oflags & PATH_FLAGS : oflags, isPath ? 0 : access, isPath ? 0 : fdflags, mode))
   }
   /** `/proc/self/fd/N` of a pipe or terminal is that open file itself, while a stored file is opened anew. */
   private reopen(slot: number, access: number, cloexec: boolean): number {
@@ -204,7 +283,7 @@ export class CombinedCalls implements Calls<Task> {
     return (allowed & access) === access ? kernel.dup(slot, opened.fd, 0, false, cloexec) : -EACCES
   }
   /** The descriptor, the row and the handle come to be in one change, together with a new file. */
-  openIn({ slot }: { readonly slot: number }, dir: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number, fdBits = 0): number {
+  openIn({ home }: { readonly home: number }, dir: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number, fdBits = 0): number {
     const { files, kernel } = this
     const flags = (oflags & (Open.CREAT | Open.DIRECTORY | Open.EXCL | Open.TRUNC | Open.PATH))
       | (access & Access.READ ? OpenFlag.READ : 0) | (access & Access.WRITE ? OpenFlag.WRITE : 0)
@@ -212,24 +291,33 @@ export class CombinedCalls implements Calls<Task> {
     const descriptor = fdBits | (oflags & Open.CLOEXEC ? FD_CLOEXEC : 0)
     const bits = (fdflags & FILE_FLAGS) | (access << FILE_ACCESS)
     let pending = 0
+    let device: OpenDevice | undefined
+    let node: NodeCalls | undefined
     const attach = (ino: number, handle: number): number => {
       const type = files.typeOf(ino)
+      node = oflags & Open.PATH ? undefined : this.nodes[type]
+      if (node) return node.attach(home, ino, handle, bits, descriptor)
       const aux = type === FileType.DIR ? 0 : files.auxOf(ino)
       if (aux < 0 && !(oflags & Open.PATH)) {
         pending = ino
         return PENDING
       }
-      if (type === FileType.CHAR && aux === Device.TTY && !(oflags & Open.PATH)) return OWN_TERMINAL
-      return kernel.attach(slot, kindOf(ino, type, aux), handle, aux, bits | (oflags & Open.PATH ? FILE_PATH_ONLY : 0), descriptor)
+      if (type === FileType.CHAR && !(oflags & Open.PATH)) {
+        device = this.devices.get(aux)
+        if (device || aux === Device.TTY) return OPENED_BY_KIND
+      }
+      return kernel.attach(home, kindOf(ino, type, aux), handle, aux, bits | (oflags & Open.PATH ? FILE_PATH_ONLY : 0), descriptor)
     }
-    const fd = files.openFor(dir, path, flags, mode & ~kernel.proc(slot, P.Umask), { room: () => kernel.roomToOpen(slot), attach, get row() { return kernel.openingRow } })
+    const fd = files.openFor(dir, path, flags, mode & ~kernel.proc(home, P.Umask), { room: () => kernel.roomToOpen(home), attach, get row() { return kernel.openingRow } })
     if (fd === PENDING) return this.askContents(pending)
-    if (fd === OPEN_FILE) return this.reopen(slot, access, (oflags & Open.CLOEXEC) !== 0)
-    if (fd === OWN_TERMINAL) {
-      const terminal = kernel.proc(slot, P.Terminal) - 1
-      return terminal < 0 ? -ENXIO : kernel.openTerminal(slot, terminal, descriptor, bits)
+    if (fd === OPEN_FILE) return this.reopen(home, access, (oflags & Open.CLOEXEC) !== 0)
+    if (fd === OPENED_BY_KIND) {
+      if (device) return device({ home }, bits, descriptor)
+      const terminal = kernel.proc(home, P.Terminal) - 1
+      return terminal < 0 ? -ENXIO : kernel.openTerminal(home, terminal, descriptor, bits)
     }
-    return fd >= 0 && access & Access.WRITE ? this.ownBytes(slot, fd) : fd
+    if (node) this.halfOpen = Math.max(0, fd + 1)
+    return fd >= 0 && access & Access.WRITE ? this.ownBytes(home, fd) : fd
   }
   /** `BLOCK` while the page brings the contents of a file, for the process that may wait. Otherwise why there are none. */
   askContents(ino: number): number {
@@ -249,23 +337,27 @@ export class CombinedCalls implements Calls<Task> {
     return errno || fd
   }
   close(p: Task, fd: number): number {
-    return this.kernel.close(p.slot, fd)
+    return this.kernel.close(p.home, fd)
   }
 
   /** The row behind a descriptor that can be used with `access`, or -EBADF. */
   private row(p: Task, fd: number, access: number): number {
-    const file = this.kernel.file(p.slot, fd)
+    const file = this.kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     const flags = this.kernel.fileWord(file, F.Flags)
     if (flags & FILE_PATH_ONLY || !((flags >> FILE_ACCESS) & access)) return -EBADF
     return file
   }
-  private isShared(file: number): boolean {
-    return this.kernel.fileWord(file, F.Refs) > 1
+  /** Whether somebody else may move the position of `file` at the same time: another process or another thread. */
+  private isShared(p: Task, file: number): boolean {
+    return this.kernel.fileWord(file, F.Refs) > 1 || this.kernel.hasThreads(p.slot)
   }
+  /** Whether a short write in several pieces has to arrive as one. */
   isPipe(p: Task, fd: number): boolean {
-    const file = this.kernel.file(p.slot, fd)
-    return file >= 0 && (this.kernel.fileWord(file, F.Kind) as FileKind) === FileKind.PipeWrite
+    const file = this.kernel.file(p.home, fd)
+    if (file < 0) return false
+    const kind: FileKind = this.kernel.fileWord(file, F.Kind)
+    return kind === FileKind.PipeWrite || this.added[kind]?.isWhole === true
   }
   read(p: Task, fd: number, into: Uint8Array): number {
     this.credit -= 1 + into.length / BYTES_PER_CALL
@@ -277,7 +369,7 @@ export class CombinedCalls implements Calls<Task> {
     switch (kernel.fileWord(file, F.Kind) as FileKind) {
       case FileKind.Regular: {
         files.waiter = p.slot
-        const n = files.readNext(object, into, this.isShared(file))
+        const n = files.readNext(object, into, this.isShared(p, file))
         files.waiter = -1
         return n
       }
@@ -288,19 +380,19 @@ export class CombinedCalls implements Calls<Task> {
       case FileKind.Directory:
         return -EISDIR
       case FileKind.Image: {
-        const at = files.position(object)
-        const bytes = this.image.bytesOf(kernel.fileWord(file, F.Aux) - 1).subarray(at, at + into.length)
+        const all = this.image.bytesOf(kernel.fileWord(file, F.Aux) - 1)
+        const at = files.advance(object, all.length, into.length, this.isShared(p, file))
+        const bytes = all.subarray(at, at + into.length)
         into.set(bytes)
-        files.setPosition(object, at + bytes.length)
         return bytes.length
       }
       case FileKind.Device:
         return readDevice(kernel.fileWord(file, F.Aux), into)
       case FileKind.Computed:
-        this.actFor(p.slot)
+        this.actFor(p.home)
         return this.proc.read(object, into)
     }
-    return -EBADF
+    return this.added[kernel.fileWord(file, F.Kind)]?.read(p, file, into, nonblocking) ?? -EBADF
   }
   write(p: Task, fd: number, from: Uint8Array): number {
     this.credit -= 1 + from.length / BYTES_PER_CALL
@@ -322,43 +414,39 @@ export class CombinedCalls implements Calls<Task> {
       case FileKind.Device:
         return kernel.fileWord(file, F.Aux) === Device.FULL ? -ENOSPC : from.length
       case FileKind.Computed:
-        return this.proc.write(p.slot, object, from)
+        return this.proc.write(p.home, object, from)
     }
-    return -EBADF
+    return this.added[kernel.fileWord(file, F.Kind)]?.write(p, file, from, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0) ?? -EBADF
   }
   private writePipe(p: Task, pipe: number, file: number, from: Uint8Array): number {
     const { kernel } = this
     const n = kernel.writePipe(p.slot, pipe, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0, from)
     this.onOutput?.(pipe)
-    if (n !== -EPIPE) return n
-    kernel.kill(p.pid, Signal.PIPE)
+    return n === -EPIPE ? this.brokenPipe(p) : n
+  }
+  /** Nobody can read what a program writes. */
+  brokenPipe(p: Task): number {
+    // As on Linux, it is for the thread that wrote.
+    this.kernel.tell(p.slot, this.kernel.proc(p.slot, P.Thread), Signal.PIPE)
     return this.gone(p) ? GONE : -EPIPE
   }
   seek(p: Task, fd: number, offset: number, whence: number): number {
     const { kernel, files } = this
-    const file = kernel.file(p.slot, fd)
+    const file = kernel.file(p.home, fd)
     if (file < 0) return -EBADF
-    const kind = kernel.fileWord(file, F.Kind)
+    const kind: FileKind = kernel.fileWord(file, F.Kind)
     if (!isStored(kind)) return -ESPIPE
-    // As on Linux, `/dev/null` and its like are always at their beginning.
+    // As on Linux, `/dev/null` and the like stay at 0.
     if (kind === FileKind.Device) return 0
-    const handle = kernel.fileWord(file, F.Object)
-    const base = this.seekBase(handle, whence)
-    if (base + offset < 0) return -EINVAL
-    if (offset !== 0 || whence !== Whence.CUR) files.setPosition(handle, base + offset)
-    return base + offset
-  }
-  private seekBase(handle: number, whence: number): number {
-    if (whence === Whence.SET) return 0
-    return whence === Whence.CUR ? this.files.position(handle) : this.files.size(handle)
+    return files.seek(kernel.fileWord(file, F.Object), offset, whence, this.isShared(p, file))
   }
   private fill(out: Stat): number {
     const { found } = this
     const device = found.type === FileType.CHAR
-    out.dev = found.volume + 1
+    out.dev = found.volume === FIRST_VOLUME ? FileSystem.FILES : FileSystem.OTHERS + found.volume
     out.ino = found.ino
-    out.type = found.type
-    out.fifo = false
+    out.fifo = found.type === FileType.FIFO
+    out.type = out.fifo ? FileType.UNKNOWN : found.type
     out.mode = found.mode
     out.nlink = found.nlink
     out.uid = found.uid
@@ -366,34 +454,36 @@ export class CombinedCalls implements Calls<Task> {
     out.size = found.size
     out.blocks = Math.ceil(found.size / 512)
     out.rdev = device ? found.aux : 0
-    out.atimeMs = found.atime
-    out.mtimeMs = found.mtime
-    out.ctimeMs = found.ctime
+    for (let i = 0; i < out.times.length; i++) out.times[i] = found.times[i]!
+    if (device) this.deviceStats.get(found.aux)?.(out)
     return 0
   }
   fstat(p: Task, fd: number, out: Stat): number {
-    const file = this.kernel.file(p.slot, fd)
+    const file = this.kernel.file(p.home, fd)
     if (file < 0) return -EBADF
-    if ((this.kernel.fileWord(file, F.Kind) as FileKind) === FileKind.Computed) this.actFor(p.slot)
+    if ((this.kernel.fileWord(file, F.Kind) as FileKind) === FileKind.Computed) this.actFor(p.home)
     return this.statRow(file, out)
   }
   private statRow(file: number, out: Stat): number {
     const { kernel, files } = this
     const kind: FileKind = kernel.fileWord(file, F.Kind)
     const object = kernel.fileWord(file, F.Object)
-    if (isStored(kind)) return files.fstat(object, this.found) || this.fill(out)
-    const pipe = kind !== FileKind.Terminal
-    out.dev = 1
+    const handle = kernel.handleOf(file)
+    if (handle !== 0) return files.fstat(handle, this.found) || this.fill(out)
+    const added = this.added[kind]
+    const pipe = kind !== FileKind.Terminal && !added
+    out.dev = fileSystemOf(kind)
     out.ino = 1 + file
-    out.type = pipe ? FT_UNKNOWN : FT_CHAR
+    out.type = added?.type ?? (pipe ? FT_UNKNOWN : FT_CHAR)
     out.fifo = pipe
     out.mode = 0o600
     out.nlink = 1
     out.uid = out.gid = 0
     out.size = pipe ? kernel.held(object) : 0
     out.blocks = 0
-    out.rdev = pipe ? 0 : TERMINAL_RDEV + object
-    out.atimeMs = out.mtimeMs = out.ctimeMs = 0
+    out.rdev = pipe || added ? 0 : TERMINAL_RDEV + object
+    out.times.fill(0)
+    added?.describe?.(file, out)
     return 0
   }
   fdstat(p: Task, fd: number, out: FdStat): number {
@@ -401,23 +491,25 @@ export class CombinedCalls implements Calls<Task> {
     if (fd === AT_CWD) {
       out.type = FT_DIR
       out.flags = 0
+      out.hasPosition = true
       out.access = Access.READ | Access.WRITE
       return 0
     }
     const { kernel, files } = this
-    const file = kernel.file(p.slot, fd)
+    const file = kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     const kind: FileKind = kernel.fileWord(file, F.Kind)
     const flags = kernel.fileWord(file, F.Flags)
-    out.type = kind === FileKind.Terminal ? FT_CHAR : FT_UNKNOWN
-    if (isStored(kind)) out.type = files.typeOf(files.inoOf(kernel.fileWord(file, F.Object)))
+    out.type = this.added[kind]?.type ?? (kind === FileKind.Terminal ? FT_CHAR : FT_UNKNOWN)
+    out.hasPosition = isStored(kind)
+    if (isStored(kind)) out.type = shownType(files.typeOf(files.inoOf(kernel.fileWord(file, F.Object))))
     out.flags = flags & FILE_FLAGS
     out.access = (flags >> FILE_ACCESS) & (Access.READ | Access.WRITE)
     return 0
   }
   setFlags(p: Task, fd: number, flags: number): number {
     const { kernel } = this
-    const file = kernel.file(p.slot, fd)
+    const file = kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     if (isStored(kernel.fileWord(file, F.Kind))) this.files.setAppend(kernel.fileWord(file, F.Object), (flags & FdFlag.APPEND) !== 0)
     kernel.setFileWord(file, F.Flags, (kernel.fileWord(file, F.Flags) & ~FILE_FLAGS) | flags)
@@ -429,17 +521,17 @@ export class CombinedCalls implements Calls<Task> {
     if (kind !== FileKind.Regular && kind !== FileKind.Computed) return -EINVAL
     return this.files.truncate(this.kernel.fileWord(file, F.Object), size)
   }
-  setTimes(p: Task, fd: number, atimeMs: number | undefined, mtimeMs: number | undefined): number {
-    const file = this.kernel.file(p.slot, fd)
+  setTimes(p: Task, fd: number, atime: bigint | undefined, mtime: bigint | undefined): number {
+    const file = this.kernel.file(p.home, fd)
     if (file < 0 || !isStored(this.kernel.fileWord(file, F.Kind))) return -EBADF
-    return this.files.utimes(this.kernel.fileWord(file, F.Object), atimeMs ?? NaN, mtimeMs ?? NaN)
+    return this.files.utimes(this.kernel.fileWord(file, F.Object), atime, mtime)
   }
   /** Directory entries after `cookie`, until `sink` is full. */
   list(p: Task, fd: number, cookie: number, sink: DirSink): number {
-    const file = this.kernel.file(p.slot, fd)
+    const file = this.kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     if ((this.kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Directory) return -ENOTDIR
-    return this.files.readdir(this.kernel.fileWord(file, F.Object), cookie, sink)
+    return this.files.readdir(this.kernel.fileWord(file, F.Object), cookie, (name, ino, type, next) => sink(name, ino, shownType(type), next))
   }
   readdir(p: Task, fd: number, cookie: number, out: DirEntry): number {
     let count = 0
@@ -454,26 +546,36 @@ export class CombinedCalls implements Calls<Task> {
     return result < 0 ? result : Math.min(count, 1)
   }
   preopen(p: Task, fd: number): string | undefined {
-    return this.kernel.fdWord(p.slot, fd) & FD_PREOPEN ? "/" : undefined
+    return this.kernel.fdWord(p.home, fd) & FD_PREOPEN ? "/" : undefined
   }
   dup(p: Task, fd: number, target: number, exact: boolean, cloexec: boolean): number {
-    return this.kernel.dup(p.slot, fd, target, exact, cloexec)
+    return this.kernel.dup(p.home, fd, target, exact, cloexec)
   }
   cloexec(p: Task, fd: number, mode: number): number {
-    const word = this.kernel.fdWord(p.slot, fd)
+    const word = this.kernel.fdWord(p.home, fd)
     if (!word) return -EBADF
     if (mode === 2) return word & FD_CLOEXEC ? 1 : 0
-    return this.kernel.setCloexec(p.slot, fd, mode === 1)
+    return this.kernel.setCloexec(p.home, fd, mode === 1)
   }
   pipe(p: Task, flags: number): number {
-    const pair = this.kernel.pipe(p.slot, (flags & 1) !== 0)
+    const pair = this.kernel.pipe(p.home, (flags & 1) !== 0)
     return typeof pair === "number" ? pair : pair[0] | (pair[1] << 16)
   }
   ioctl(p: Task, fd: number, request: number, arg: number, view: DataView): number {
     const { kernel } = this
-    const file = kernel.file(p.slot, fd)
+    const file = kernel.file(p.home, fd)
     if (file < 0) return -EBADF
-    if ((kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Terminal) return -ENOTTY
+    const kind: FileKind = kernel.fileWord(file, F.Kind)
+    const added = this.added[kind]
+    if (added?.ioctl) return added.ioctl(p, file, request, arg, view)
+    if (request === (Ioctl.FIONREAD as number)) {
+      const unread = kind === FileKind.PipeRead || kind === FileKind.PipeWrite ? kernel.held(kernel.fileWord(file, F.Object)) : added?.unread?.(file)
+      if (unread === undefined) return -ENOTTY
+      if (arg + 4 > view.byteLength) return -EFAULT
+      view.setInt32(arg, unread, true)
+      return 0
+    }
+    if (kind !== FileKind.Terminal) return -ENOTTY
     const terminal = kernel.fileWord(file, F.Object)
     const termios = kernel.termios(terminal)
     switch (request) {
@@ -486,13 +588,14 @@ export class CombinedCalls implements Calls<Task> {
         termios.set(new Uint8Array(view.buffer, arg, termios.length))
         return 0
       case Ioctl.TIOCSCTTY:
-        kernel.setProc(p.slot, P.Terminal, terminal + 1)
+        kernel.setProc(p.home, P.Terminal, terminal + 1)
         return 0
       case Ioctl.TIOCGPGRP:
         view.setInt32(arg, kernel.terminalWord(terminal, T.Foreground), true)
         return 0
       case Ioctl.TIOCSPGRP:
         kernel.setTerminalWord(terminal, T.Foreground, view.getInt32(arg, true))
+        this.lifecycle.willFork(p)
         return 0
       case Ioctl.TIOCGWINSZ:
         view.setUint16(arg, kernel.terminalWord(terminal, T.Rows), true)
@@ -502,10 +605,11 @@ export class CombinedCalls implements Calls<Task> {
     }
     return -EINVAL
   }
-  poll(p: Task, entries: readonly PollEntry[], deadlineMs: number): number {
-    const ready = this.kernel.poll(p.slot, entries, performance.now() >= deadlineMs)
-    if (ready === BLOCK) p.deadline = deadlineMs
-    return ready
+  poll(p: Task, entries: readonly PollEntry[], deadlineMs: number, isMasked: boolean): number {
+    const ready = this.kernel.poll(p.slot, entries, performance.now() >= deadlineMs, p.hears)
+    if (ready > 0 || (ready === 0 && !(isMasked && this.deliverable(p)))) return ready
+    p.deadline = Math.min(deadlineMs, ofShared(this.kernel.soonest))
+    return BLOCK
   }
 
   // Saving
@@ -524,7 +628,7 @@ export class CombinedCalls implements Calls<Task> {
     return result
   }
   fsync(p: Task, fd: number): number {
-    const file = this.kernel.file(p.slot, fd)
+    const file = this.kernel.file(p.home, fd)
     if (file < 0) return -EBADF
     return isStored(this.kernel.fileWord(file, F.Kind)) ? this.sync(p) : -EINVAL
   }
@@ -547,7 +651,7 @@ export class CombinedCalls implements Calls<Task> {
   }
   mkdir(p: Task, dirfd: number, path: string, mode: number): number {
     const dir = this.base(p, dirfd, path)
-    return this.files.waited(dir < 0 ? dir : this.files.mkdir(dir, path, mode & ~this.kernel.proc(p.slot, P.Umask)))
+    return this.files.waited(dir < 0 ? dir : this.files.mkdir(dir, path, mode & ~this.kernel.proc(p.home, P.Umask)))
   }
   rmdir(p: Task, dirfd: number, path: string): number {
     const dir = this.base(p, dirfd, path)
@@ -580,16 +684,21 @@ export class CombinedCalls implements Calls<Task> {
     return errno < 0 ? errno : target
   }
   private ownLink(ino: number): string | number {
-    this.files.waited(0)
-    return ino >= COMPUTED ? this.proc.readLink(ino) : -EINVAL
+    const { files, proc } = this
+    let text: string | number = -EINVAL
+    const errno = files.waited(files.withNames(() => {
+      text = ino >= COMPUTED ? proc.readLink(ino) : -EINVAL
+      return typeof text === "number" ? text : 0
+    }))
+    return errno < 0 ? errno : text
   }
   chmod(p: Task, dirfd: number, path: string, _follow: boolean, mode: number): number {
     const dir = this.base(p, dirfd, path)
     return this.files.waited(dir < 0 ? dir : this.files.chmod(dir, path, mode & 0o7777))
   }
   umask(p: Task, mask: number): number {
-    const old = this.kernel.proc(p.slot, P.Umask)
-    if (mask !== old) this.kernel.setProc(p.slot, P.Umask, mask)
+    const old = this.kernel.proc(p.home, P.Umask)
+    if (mask !== old) this.kernel.setProc(p.home, P.Umask, mask)
     return old
   }
 
@@ -605,32 +714,37 @@ export class CombinedCalls implements Calls<Task> {
     return p.pid
   }
   ppid(p: Task): number {
-    const parent = this.kernel.proc(p.slot, P.Parent)
+    const parent = this.kernel.proc(p.home, P.Parent)
     return parent < 0 ? 1 : this.kernel.proc(parent, P.Pid)
   }
   private slotOf(p: Task, pid: number): number {
-    return pid === 0 || pid === p.pid ? p.slot : this.kernel.find(pid)
+    return pid === 0 || pid === p.pid ? p.home : this.kernel.find(pid)
   }
   getpgid(p: Task, pid: number): number {
     const slot = this.slotOf(p, pid)
-    return slot < 0 ? -71 : this.kernel.proc(slot, P.Group)
+    return slot < 0 ? -ESRCH : this.kernel.proc(slot, P.Group)
   }
   setpgid(p: Task, pid: number, pgid: number): number {
     if (pgid < 0) return -EINVAL
     const slot = this.slotOf(p, pid)
-    if (slot < 0 || (slot !== p.slot && this.kernel.proc(slot, P.Parent) !== p.slot)) return -71
-    this.kernel.setProc(slot, P.Group, pgid || this.kernel.proc(slot, P.Pid))
-    return 0
+    return slot < 0 ? -ESRCH : this.kernel.setpgid(p.home, slot, pgid)
+  }
+  setsid(p: Task): number {
+    return this.kernel.setsid(p.home)
+  }
+  getsid(p: Task, pid: number): number {
+    const slot = this.slotOf(p, pid)
+    return slot < 0 ? -ESRCH : this.kernel.proc(slot, P.Session)
   }
   kill(p: Task, pid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
     if (pid === 1) return signal === 0 ? 0 : -EPERM
-    const result = this.kernel.kill(pid || p.pid, signal)
+    const result = this.kernel.kill(pid || p.pid, signal, p.pid)
     return this.gone(p) ? GONE : result
   }
   killGroup(p: Task, pgid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
-    const result = this.kernel.killGroup(pgid || this.kernel.proc(p.slot, P.Group), signal)
+    const result = this.kernel.killGroup(pgid || this.kernel.proc(p.home, P.Group), signal)
     return this.gone(p) ? GONE : result
   }
   exit(p: Task, code: number): number {
@@ -640,7 +754,8 @@ export class CombinedCalls implements Calls<Task> {
   waitid(p: Task, idtype: number, id: number, options: number, out: ChildEvent): number {
     if (!(options & (WaitOption.EXITED | WaitOption.STOPPED | WaitOption.CONTINUED))) return -EINVAL
     const which = waitFor(idtype)
-    const result = this.kernel.wait(p.slot, which, id, !(options & WaitOption.NOHANG), this.out, (options & WaitOption.NOWAIT) !== 0)
+    const result = this.kernel.wait(p.slot, which, id, !(options & WaitOption.NOHANG), this.out, (options & WaitOption.NOWAIT) !== 0, eventsOf(options))
+    p.forChild = result === BLOCK
     if (result < 0) return result
     const status = this.out[1]!
     out.pid = this.out[0]!
@@ -675,7 +790,7 @@ export class CombinedCalls implements Calls<Task> {
         this.close(p, action.fd)
         return 0
       case FileActionKind.CLOSEFROM:
-        for (let fd = action.fd; fd < MAX_FDS; fd++) this.close(p, fd)
+        for (let fd = action.fd; fd < this.kernel.fdHigh(p.home); fd++) this.close(p, fd)
         return 0
       case FileActionKind.DUP2:
         if (action.source === action.fd) return this.cloexec(p, action.fd, 0)
@@ -698,7 +813,7 @@ export class CombinedCalls implements Calls<Task> {
   }
   getLimit(p: Task, which: number): readonly [number, number] {
     const { kernel } = this
-    if (which === RLIMIT_NOFILE) return [kernel.proc(p.slot, P.FileLimit) || MAX_FDS, kernel.proc(p.slot, P.FileLimitHard) || MAX_FDS]
+    if (which === RLIMIT_NOFILE) return [kernel.proc(p.home, P.FileLimit) || MAX_FDS, kernel.proc(p.home, P.FileLimitHard) || MAX_FDS]
     if (which === RLIMIT_NPROC) return [MAX_PROCS, MAX_PROCS]
     return p.limits.get(which) ?? UNLIMITED
   }
@@ -709,9 +824,48 @@ export class CombinedCalls implements Calls<Task> {
       p.limits.set(which, [soft, hard])
       return 0
     }
-    this.kernel.setProc(p.slot, P.FileLimit, soft)
-    this.kernel.setProc(p.slot, P.FileLimitHard, hard)
+    this.kernel.setProc(p.home, P.FileLimit, soft)
+    this.kernel.setProc(p.home, P.FileLimitHard, hard)
     return 0
+  }
+
+  // Threads
+
+  /** Another thread, which begins with `argument`. Answers its number. */
+  spawnThread(p: Task, argument: number): number {
+    return this.lifecycle.spawnThread(p, argument)
+  }
+  /** The number by which other processes would know a thread of this one. */
+  threadId(p: Task, thread = 0): number {
+    const slot = thread === 0 ? p.slot : this.kernel.threadOf(p.slot, thread)
+    return slot < 0 ? -ProcErrno.SRCH : this.kernel.proc(slot, P.Pid)
+  }
+  tell(p: Task, thread: number, signal: number): number {
+    if (signal < 0 || (signal > MAX_SIGNAL && signal !== LIBC_CANCEL) || thread < 1) return -EINVAL
+    const result = this.kernel.tell(p.slot, thread, toTables(signal))
+    return this.gone(p) ? GONE : result
+  }
+  /** The thread runs only the end of libc's own code from now on. */
+  retire(p: Task): number {
+    if (p.slot === p.home || this.gone(p)) return -ProcErrno.SRCH
+    this.kernel.hideThread(p.slot)
+    return 0
+  }
+  /** Waits until another thread wakes `address`, unless `same` says that the value there has changed. */
+  waitAt(p: Task, address: number, same: () => boolean, deadlineMs: number): number {
+    const result = this.kernel.waitAt(p.slot, address, same, performance.now() >= deadlineMs)
+    if (result === BLOCK) p.deadline = deadlineMs
+    return result
+  }
+  endWaitAt(p: Task): void {
+    this.kernel.endWaitAt(p.slot)
+  }
+  wakeAt(p: Task, address: number, count: number): number {
+    return this.kernel.wakeAt(p.slot, address, count)
+  }
+  /** Milliseconds that this thread has computed, or with `all` its whole process. */
+  cpuTime(p: Task, all: boolean): number {
+    return this.lifecycle.cpuTime(p, all)
   }
 
   // Signals
@@ -721,18 +875,18 @@ export class CombinedCalls implements Calls<Task> {
     if (signal === 0) return this.signalZero(p, mode)
     if (signal < 0 || signal > Signal.MAX) return -EINVAL
     // The tables have no room for real-time signals, and nothing sends them.
-    const real = signal <= MAX_SIGNAL
+    const real = signal <= MAX_SIGNAL || signal === LIBC_CANCEL
     switch (mode & SignalMode.MASK) {
       case SignalMode.DEFAULT:
       case SignalMode.IGNORE:
       case SignalMode.HANDLE: {
-        const result = real ? kernel.dispose(p.slot, signal, mode & SignalMode.MASK as number, (mode & SPACE_CHILD_WAIT) !== 0) : 0
+        const result = real ? kernel.dispose(p.home, toTables(signal), mode & SignalMode.MASK as number, (mode & SPACE_CHILD_WAIT) !== 0, (mode & SPACE_CHILD_STOP) !== 0) : 0
         return this.gone(p) ? GONE : result
       }
       case SignalMode.RAISE:
-        return real ? this.kill(p, p.pid, signal) : -ENOSYS
+        return real ? this.tell(p, kernel.proc(p.slot, P.Thread), signal) : -ENOSYS
       case SignalMode.QUERY:
-        return real ? kernel.disposition(p.slot, signal) : Disposition.Default
+        return real ? kernel.disposition(p.home, toTables(signal)) : Disposition.Default
       case SignalMode.ABORT:
         p.over ??= signal
         return GONE
@@ -741,8 +895,8 @@ export class CombinedCalls implements Calls<Task> {
   }
   /**
    * The modes that are about no signal in particular, as `handleSignalZero` has them. After a dispatching exit the
-   * gate around this call runs the handlers that are due. It answers 0, because no call here is cut short by a signal
-   * that is deferred, so there is nothing to restart.
+   * gate around this call runs the handlers that are due. It answers 1 when a call was cut short meanwhile and may be
+   * made again, unless one of those handlers says no.
    */
   private signalZero(p: Task, mode: number): number {
     const { kernel } = this
@@ -752,15 +906,29 @@ export class CombinedCalls implements Calls<Task> {
         kernel.critical(p.slot, 1)
         return 0
       case SignalMode.CRITICAL_EXIT:
-      case SignalMode.CRITICAL_EXIT_DISPATCH:
         kernel.critical(p.slot, -1)
         return this.gone(p) ? GONE : 0
+      case SignalMode.CRITICAL_EXIT_DISPATCH:
+        return this.endCritical(p)
       case SignalMode.DEFAULT:
-        return kernel.claimSignal(p.slot)
+        return fromTables(kernel.claimSignal(p.slot))
       case SignalMode.CHECK_FATAL:
         return this.gone(p) ? GONE : 0
     }
     return -EINVAL
+  }
+  private endCritical(p: Task): number {
+    const { kernel } = this
+    kernel.critical(p.slot, -1)
+    if (this.gone(p)) return GONE
+    if (!p.restarts || kernel.proc(p.slot, P.Critical) > 0) return 0
+    p.restarts = false
+    return 1
+  }
+  cutShort(p: Task, restarts: boolean): boolean {
+    if (!this.kernel.isPutOff(p.slot)) return false
+    p.restarts = restarts
+    return true
   }
   signalMask(p: Task): bigint {
     return fromBits(this.kernel.proc(p.slot, P.Blocked))
@@ -774,26 +942,39 @@ export class CombinedCalls implements Calls<Task> {
     const result = this.kernel.suspend(p.slot, set === undefined ? undefined : toBits(set))
     return this.gone(p) ? GONE : result
   }
+  maskDuring(p: Task, set: bigint): void {
+    this.kernel.suspend(p.slot, toBits(set))
+  }
+  putMaskAside({ slot }: Task): (() => void) | undefined {
+    const { kernel } = this
+    if (!kernel.proc(slot, P.Suspended)) return undefined
+    const saved = kernel.proc(slot, P.SavedMask)
+    kernel.setSuspended(slot, 0, saved)
+    return () => kernel.setSuspended(slot, 1, saved)
+  }
   endSuspend(p: Task): number {
     this.kernel.endSuspend(p.slot)
     return this.gone(p) ? GONE : -EINTR
   }
   claim(p: Task, out: SignalInfo): number {
     const signal = this.kernel.claimSignal(p.slot)
+    this.describeSignal(p, signal, out)
+    return fromTables(signal)
+  }
+  /** Who sent a signal, as far as that is known. */
+  describeSignal(p: Task, signal: number, out: SignalInfo): void {
     out.code = out.pid = out.status = 0
-    if (signal !== (Sig.CHLD as number)) return signal
-    const status = this.kernel.proc(p.slot, P.ChildStatus)
-    out.pid = this.kernel.proc(p.slot, P.ChildPid)
+    if (signal !== 0 && this.kernel.isFromThread) {
+      out.code = FROM_THREAD
+      out.pid = p.pid
+    }
+    if (signal !== (Sig.CHLD as number)) return
+    const status = this.kernel.proc(p.home, P.ChildStatus)
+    out.pid = this.kernel.proc(p.home, P.ChildPid)
     out.code = codeOf(status)
     out.status = valueOf(status)
-    return signal
   }
 }
-
-/** The low 7 bits of a status word are the signal that ended the process. */
-const signalOf = (status: number): number => status & 0x7f
-const codeOf = (status: number): number => (signalOf(status) ? ChildCode.KILLED : ChildCode.EXITED)
-const valueOf = (status: number): number => signalOf(status) || (status >> 8) & 0xff
 
 function readDevice(rdev: number, into: Uint8Array): number {
   if (rdev === Device.NULL) return 0

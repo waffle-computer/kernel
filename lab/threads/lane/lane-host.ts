@@ -1,0 +1,456 @@
+/**
+ * The kernel's end of all lanes. It is a host like the others and has the tables, but its programs run in Workers that
+ * have only a lane. The imports are the same functions that other programs call: here the window is the memory they see.
+ */
+import { GONE, type StringBlock } from "../../abi/calls.ts"
+import { LEAVE } from "../../abi/trap.ts"
+import { type BlockingImport, type Placement, promisedWaits, type Seat } from "../../abi/placement.ts"
+import type { Files } from "../../combined/files.ts"
+import { Host, type HostOptions, unpack, unpackState } from "../../combined/host.ts"
+import type { Kernel } from "../../combined/kernel/kernel.ts"
+import { Doing, exited, NONE, P, signaled } from "../../combined/kernel/layout.ts"
+import { makePlace, type Program } from "../../combined/program.ts"
+import type { SystemImage } from "../../combined/system-image.ts"
+import type { Task } from "../../combined/task.ts"
+import { Turns } from "../../combined/turns.ts"
+import { Bell, L, type LaneBuffers, makeLane, Reply, Special, Turn } from "./layout.ts"
+import type { RunnerInit } from "./runner.ts"
+import { ALWAYS, Kind, type Part, SHAPES } from "./shapes.ts"
+
+/** Longest sleep without a break, and the one while a program is being compiled here. */
+const NAP_MS = 50
+const LOADING_NAP_MS = 1
+/** How often messages get a turn while there is always something to do. */
+const TURN_MS = 5
+const SPINS = 2000
+const NOT_FOUND = 127
+const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
+
+/** To the Worker of a program, once. */
+export interface RunnerStart {
+  readonly name: string
+  readonly module: WebAssembly.Module
+  readonly argv: StringBlock
+  readonly environ: StringBlock
+}
+export interface LaneOptions extends HostOptions {
+  /** The page is to start a Worker for a program that comes later. */
+  readonly onWanted: (runner: number, init: RunnerInit) => void
+  /** This runner is used up, and its Worker may be ended at once: it never had anything of others. */
+  readonly onSpent: (runner: number) => void
+  /** How many Workers wait for a program. */
+  readonly spare: number
+  /** How long to look for the next call before going to sleep, in tries. */
+  readonly spins?: number
+}
+type Answer = number | Promise<number>
+type LaneImport = (...args: readonly (number | bigint)[]) => Answer
+interface Served {
+  readonly name: string
+  readonly call: LaneImport
+  readonly parts: readonly Part[]
+}
+
+class Runner {
+  readonly words: Int32Array
+  readonly wide: BigInt64Array
+  /** A call is being answered, so it is not the program's turn whatever the lane says. */
+  busy = false
+  /** Its program has made a call, so the message that starts it has arrived. */
+  began = false
+  /** Its wait is over, and its call has neither been answered nor begun to wait again. */
+  moving = false
+  /** Who waits for the program's signal handlers, the innermost last. */
+  readonly handling: ((flags: number) => void)[] = []
+  task: Task | undefined
+  /** The wake word of its process, as the program last heard of it. */
+  heard = 0
+  served: readonly (Served | undefined)[] = []
+  constructor(readonly number: number, readonly lane: LaneBuffers, private readonly port: MessagePort) {
+    this.words = new Int32Array(lane.control)
+    this.wide = new BigInt64Array(lane.control)
+  }
+  /** Its message is on the way, for which this Worker has to take turns of its event loop. */
+  get isStarting(): boolean {
+    return this.task !== undefined && !this.began
+  }
+  start(start: RunnerStart): void {
+    this.port.postMessage(start)
+  }
+  get asks(): boolean {
+    return !this.busy && this.task !== undefined && Atomics.load(this.words, L.Turn) === Turn.Kernel
+  }
+}
+interface Waiter {
+  readonly p: Task
+  readonly go: () => void
+}
+
+export class LaneHost extends Host {
+  protected readonly placement: Placement<Task>
+  protected readonly entrance = undefined
+  private readonly bell: Int32Array
+  private readonly runners: Runner[] = []
+  private nextRunner = 0
+  /** Processes that wait for a runner or for their program. */
+  private readonly starting: Task[] = []
+  private readonly waiting = new Map<number, Waiter>()
+  private turned = (): void => {}
+  private readonly turns = new Turns(() => this.turned())
+  private turnAt = 0
+  private seenWake: number
+  /** This Worker itself gave one of its processes a signal or a program. Only others change its wake word. */
+  private isOwnWake = false
+  private readonly spins: number
+
+  constructor(kernel: Kernel, files: Files, image: SystemImage, private readonly own: LaneOptions) {
+    super(kernel, files, image, own)
+    this.bell = kernel.bell!.words
+    this.spins = own.spins ?? SPINS
+    this.seenWake = kernel.workerWake
+    const { whole } = promisedWaits<Task>(this.calls, (p) => this.wait(p))
+    this.placement = {
+      plain: (_seat, call, signature) => adapted(signature, call as LaneImport) as WebAssembly.ImportValue,
+      blocking: (seat: Seat<Task>, spec: BlockingImport) =>
+        adapted(spec.signature ?? "", ((a: number, b: number, c: number, d: number, e: number) => whole(seat, spec, a, b, c, d, e)) as LaneImport) as WebAssembly.ImportValue,
+    }
+    kernel.onWake = (slot) => {
+      if (this.waiting.has(slot)) this.woken(slot)
+      else this.isOwnWake = true
+    }
+  }
+  /**
+   * Has Workers ready for the next programs. The channel to each is made here, and this end never moves: Firefox loses
+   * messages of a port that came from elsewhere, when the object it had there is cleaned up.
+   */
+  private keepSpare(): void {
+    const { spins, spare, onWanted } = this.own
+    for (let missing = spare - this.runners.filter(({ task }) => !task).length; missing > 0; missing--) {
+      const { port1, port2 } = new MessageChannel()
+      const lane = makeLane(this.bell.buffer as SharedArrayBuffer)
+      const number = this.nextRunner++
+      this.runners.push(new Runner(number, lane, port1))
+      onWanted(number, { lane, port: port2, spins })
+    }
+  }
+
+  // The loop
+
+  async open(): Promise<never> {
+    this.keepSpare()
+    for (;;) {
+      const rings = Atomics.load(this.bell, Bell.Rings)
+      if (await this.work()) {
+        if (performance.now() - this.turnAt > TURN_MS) await this.turn()
+        continue
+      }
+      if (this.isRung(rings)) continue
+      await this.turn()
+      if (Atomics.load(this.bell, Bell.Rings) === rings) this.sleep(rings)
+    }
+  }
+  private async work(): Promise<boolean> {
+    let found = false
+    for (const runner of Array.from(this.runners)) {
+      if (!runner.asks) continue
+      found = true
+      this.answer(runner)
+    }
+    if (this.isOwnWake || this.kernel.workerWake !== this.seenWake) {
+      this.isOwnWake = false
+      this.seenWake = this.kernel.workerWake
+      found = this.look() || found
+    }
+    const now = performance.now()
+    for (const { p } of Array.from(this.waiting.values())) if (p.deadline <= now) this.woken(p.slot)
+    // The calls whose waits are over go on in microtasks.
+    while (this.runners.some(({ moving }) => moving)) {
+      found = true
+      await undefined
+    }
+    return this.place() || found
+  }
+  private isRung(rings: number): boolean {
+    for (let i = 0; i < this.spins; i++) {
+      if (Atomics.load(this.bell, Bell.Rings) !== rings) return true
+      pause()
+    }
+    return false
+  }
+  private sleep(rings: number): void {
+    const { bell, kernel } = this
+    const loading = this.waiting.size + this.starting.length > 0 && Array.from(this.programs.values()).some(({ loading, module, failed }) => loading && !module && !failed)
+    let limit = loading || this.runners.some(({ isStarting }) => isStarting) ? LOADING_NAP_MS : NAP_MS
+    for (const { p } of this.waiting.values()) limit = Math.min(limit, p.deadline - performance.now())
+    kernel.helpStarving()
+    const before = kernel.doing(Doing.Sleep)
+    Atomics.store(bell, Bell.Asleep, 1)
+    if (limit > 0) Atomics.wait(bell, Bell.Rings, rings, limit)
+    Atomics.store(bell, Bell.Asleep, 0)
+    kernel.breathe()
+    kernel.doing(before)
+  }
+  private turn(): Promise<void> {
+    return new Promise((resolve) => {
+      this.turned = () => {
+        this.turnAt = performance.now()
+        resolve()
+      }
+      this.turns.ask()
+    })
+  }
+  /** Something woke processes of this Worker, or gave it one. */
+  private look(): boolean {
+    let found = false
+    for (const { p } of Array.from(this.waiting.values())) {
+      if (this.kernel.proc(p.slot, P.Wake) === p.seen) continue
+      found = true
+      this.woken(p.slot)
+    }
+    for (const runner of Array.from(this.runners)) {
+      if (!runner.task) continue
+      this.attend(runner)
+      // Its program runs, and has nothing here that would have to be finished first.
+      if (!runner.busy && this.calls.gone(runner.task)) this.leave(runner, LEAVE)
+    }
+    return this.takeGiven() || found
+  }
+  private attend(runner: Runner): void {
+    const { words, task, heard } = runner
+    if (!task) return
+    Atomics.store(words, L.Attention, this.calls.gone(task) || this.calls.deliverable(task) ? 1 : 0)
+    runner.heard = this.kernel.proc(task.slot, P.Wake)
+    if (runner.heard === heard) return
+    Atomics.add(words, L.News, 1)
+    Atomics.notify(words, L.News)
+  }
+
+  // Calls
+
+  private answer(runner: Runner): void {
+    const { words, wide } = runner
+    const index = words[L.Import]!
+    runner.busy = true
+    runner.began = true
+    if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
+    if (index === Special.Ended) return this.ended(runner)
+    const served = runner.served[index]
+    if (!served) return this.leave(runner, new Error(`call ${index}`))
+    try {
+      const args = argumentsOf(served.parts, words, wide)
+      const result = served.call(...args)
+      if (this.options.traceLanes) this.trace(runner, served.name, args, result)
+      if (typeof result === "number") return this.reply(runner, Reply.Done, result)
+      result.then((value) => this.reply(runner, Reply.Done, value)).catch((error: unknown) => this.leave(runner, error))
+    } catch (error) {
+      this.leave(runner, error)
+    }
+  }
+  private trace({ lane, task }: Runner, name: string, args: readonly (number | bigint)[], result: Answer): void {
+    const texts = args.flatMap((at) => (typeof at === "number" && at >= 8 && at < 4096 ? [new TextDecoder().decode(new Uint8Array(lane.window).slice(at, at + 24)).replace(/[^ -~]+/g, ".")] : []))
+    console.log(`${task?.pid} ${name}(${args.join(", ")}) = ${typeof result === "number" ? result : "waits"} ${texts.join(" ")}`)
+  }
+  private reply(runner: Runner, reply: Reply, result: number): void {
+    const { words } = runner
+    this.attend(runner)
+    words[L.Reply] = reply
+    words[L.Result] = result
+    runner.busy = false
+    runner.moving = false
+    Atomics.store(words, L.Turn, Turn.Program)
+    if (Atomics.load(words, L.Asleep) !== 0) Atomics.notify(words, L.Turn)
+  }
+  private handled(runner: Runner, flags: number): void {
+    const done = runner.handling.pop()
+    if (!done) return this.leave(runner, new Error("no handler ran"))
+    runner.moving = true
+    done(flags)
+  }
+  private ended(runner: Runner): void {
+    const signal = runner.words[L.Args]!
+    if (this.options.traceLanes) console.log(`${runner.task?.pid} ends, signal ${signal}, status ${runner.words[L.Args + 2]!}`)
+    runner.task!.over ??= signal === 0 ? exited(runner.words[L.Args + 2]!) : signaled(signal)
+    this.leave(runner, LEAVE)
+  }
+  /** The process is over, or goes on with another program. */
+  private leave(runner: Runner, error: unknown): void {
+    const p = runner.task
+    if (!p) return
+    this.conclude(p, error)
+    runner.task = undefined
+    this.waiting.delete(p.slot)
+    this.reply(runner, Reply.Gone, 0)
+    this.runners.splice(this.runners.indexOf(runner), 1)
+    this.own.onSpent(runner.number)
+    if (p.over !== undefined) this.finish(p)
+    else this.goOn(p)
+  }
+  private goOn(p: Task): void {
+    const program = p.next
+    p.next = undefined
+    if (p.moved || (program && this.send(p, program, true))) return this.forgetTask(p)
+    p.over = exited(NOT_FOUND)
+    this.finish(p)
+  }
+
+  // Waiting
+
+  private runnerOf(p: Task): Runner | undefined {
+    return this.runners.find(({ task }) => task === p)
+  }
+  private wait(p: Task): Promise<void> {
+    p.seen = this.kernel.parkedAt
+    const runner = this.runnerOf(p)
+    return new Promise((resolve) => {
+      if (runner) runner.moving = false
+      const go = (): void => {
+        if (runner) runner.moving = true
+        p.deadline = Infinity
+        resolve()
+      }
+      this.waiting.set(p.slot, { p, go })
+      if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
+    })
+  }
+  private woken(slot: number): void {
+    const waiter = this.waiting.get(slot)
+    this.waiting.delete(slot)
+    waiter?.go()
+  }
+  tick(p: Task): number {
+    return this.calls.gone(p) ? GONE : 0
+  }
+  /** Signal handlers run in the program, while its call waits here. */
+  private async dispatch(runner: Runner, p: Task): Promise<number> {
+    this.kernel.critical(p.slot, 1)
+    try {
+      return await new Promise<number>((resolve) => {
+        runner.handling.push(resolve)
+        this.reply(runner, Reply.Handle, 0)
+      })
+    } finally {
+      this.kernel.endDispatch(p.slot)
+    }
+  }
+
+  // Programs
+
+  private takeGiven(): boolean {
+    const { kernel } = this
+    let found = false
+    for (let slot = kernel.nextJob(false); slot !== NONE; slot = kernel.nextJob(false)) {
+      const job = kernel.takeJob(slot)
+      const p = this.adoptTask(slot)
+      const [argv, environ] = unpack(unpackState(kernel.data(job.block, job.bytes), p))
+      kernel.finishJob(slot)
+      p.argv = argv
+      p.environ = environ
+      p.next = this.programOf(job.module)
+      this.starting.push(p)
+      found = true
+    }
+    return found
+  }
+  /** Give processes that wait for one a Worker. */
+  private place(): boolean {
+    let found = false
+    for (const p of this.starting.splice(0)) {
+      const runner = this.runners.find(({ task }) => task === undefined)
+      if (this.calls.gone(p)) {
+        p.next = undefined
+        this.conclude(p, LEAVE)
+        this.finish(p)
+      } else if (runner && p.next!.module) this.assign(runner, p, p.next!)
+      else {
+        this.starting.push(p)
+        continue
+      }
+      found = true
+    }
+    return found
+  }
+  private assign(runner: Runner, p: Task, program: Program): void {
+    const wanted = program.wanted.concat(ALWAYS)
+    const { seat, guest, imports } = makePlace({ wanted }, this.calls, this.five, this.placement)
+    p.next = undefined
+    guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
+    seat.proc = p
+    p.hears = true
+    seat.dispatch = () => this.dispatch(runner, p)
+    runner.task = p
+    runner.served = wanted.map(({ module, name }) => {
+      const parts = SHAPES.get(`${module}.${name}`)
+      return parts && { name, parts, call: (imports[module] as Record<string, unknown>)[name] as LaneImport }
+    })
+    this.attend(runner)
+    const start: RunnerStart = { name: program.name, module: program.module!, argv: p.argv, environ: p.environ }
+    runner.start(start)
+    this.keepSpare()
+  }
+  protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
+    program.waiting.push(p.slot)
+    this.load(program, bytes())
+    return this.kernel.blockUntil(p.slot)
+  }
+  protected awaitCompanion(p: Task, program: Program): number {
+    program.waiting.push(p.slot)
+    this.loadCompanion(program)
+    return this.kernel.blockUntil(p.slot)
+  }
+  /** No program runs in this Worker. */
+  protected goesAway(): boolean {
+    return true
+  }
+  protected started(child: Task): void {
+    this.goOn(child)
+  }
+  protected enter(): never {
+    throw new Error("no program runs here")
+  }
+  protected dispatcher(): never {
+    return this.enter()
+  }
+  protected askJobs(): void {}
+  protected alone(): boolean {
+    return true
+  }
+  protected isCrowded(): boolean {
+    return false
+  }
+  protected comesFirst(): boolean {
+    return false
+  }
+  protected missed(): void {
+    this.kernel.demandWorker()
+  }
+  protected get hasRunning(): boolean {
+    return false
+  }
+}
+
+/** The arguments of a call, copied out of the lane, which the program may go on writing. */
+function argumentsOf(parts: readonly Part[], words: Int32Array, wide: BigInt64Array): (number | bigint)[] {
+  const args: (number | bigint)[] = []
+  const next = (isWide: boolean): void => {
+    const at = L.Args + args.length * 2
+    args.push(isWide ? wide[at / 2]! : words[at]!)
+  }
+  for (const { kind } of parts) {
+    next(kind === Kind.I64)
+    if (kind === Kind.Input || kind === Kind.Output) next(false)
+  }
+  return args
+}
+/** What the letters of `lab/abi/gate.ts` do to an argument. There a Wasm function does it. */
+const CHANGES: Readonly<Record<string, (value: number | bigint) => readonly (number | bigint)[]>> = {
+  i: (value) => [value],
+  I: (value) => [value],
+  n: (value) => [Number(BigInt.asIntN(32, value as bigint))],
+  f: (value) => [Number(value)],
+  x: () => [],
+}
+function adapted(signature: string, call: LaneImport): LaneImport {
+  if (!/[nfx]/.test(signature)) return call
+  const changes = Array.from(signature, (letter) => CHANGES[letter]!)
+  return (...args) => call(...args.flatMap((value, i) => changes[i]!(value)))
+}

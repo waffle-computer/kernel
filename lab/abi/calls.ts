@@ -25,9 +25,8 @@ export class Stat {
   size = 0
   blocks = 0
   rdev = 0
-  atimeMs = 0
-  mtimeMs = 0
-  ctimeMs = 0
+  /** Read, contents changed, status changed: nanoseconds since 1970, two words each, the low half first. */
+  readonly times = new Int32Array(6)
 }
 /** Filled in by `readdir`. */
 export class DirEntry {
@@ -48,6 +47,8 @@ export class FdStat {
   type = 0
   flags = 0
   access = 0
+  /** A pipe, a socket or a terminal has no position. `isatty` looks for that. */
+  hasPosition = true
 }
 /** Filled in by `claim`. */
 export class SignalInfo {
@@ -57,7 +58,7 @@ export class SignalInfo {
 }
 export interface PollEntry {
   readonly fd: number
-  /** `Access.READ`, `Access.WRITE`, or 0 to watch for errors only. */
+  /** `Access.READ`, `Access.WRITE`, `WANT_END`, or 0 to watch for errors only. */
   readonly want: number
   /** Linux `poll` bits, set by the call. Zero means not ready. */
   revents: number
@@ -109,6 +110,10 @@ export interface Calls<P> {
   tick(p: P): number
   /** The calls it made have used up its turn, and it gives way after this one. */
   spent(p: P): boolean
+  /** The C library puts signals off for now, and one has come. A call that would wait ends for it. `restarts`: the library may make that call again. */
+  cutShort?(p: P, restarts: boolean): boolean
+  /** A signal handler ended the call that it waited in, so the same arguments mean a new call. */
+  interrupted?(p: P): void
 
   argv(p: P): StringBlock
   environ(p: P): StringBlock
@@ -123,8 +128,8 @@ export interface Calls<P> {
   fdstat(p: P, fd: number, out: FdStat): number
   setFlags(p: P, fd: number, flags: number): number
   truncate(p: P, fd: number, size: number): number
-  /** `undefined` leaves a time alone. */
-  setTimes(p: P, fd: number, atimeMs: number | undefined, mtimeMs: number | undefined): number
+  /** Nanoseconds since 1970, or `TIME_NOW`. `undefined` leaves a time alone. */
+  setTimes(p: P, fd: number, atime: bigint | undefined, mtime: bigint | undefined): number
   /** 1 when `out` holds an entry, 0 at the end. */
   readdir(p: P, fd: number, cookie: number, out: DirEntry): number
   /** The name of a preopened directory, or undefined. */
@@ -136,7 +141,8 @@ export interface Calls<P> {
   /** The reading end in the low 16 bits, the writing end above. */
   pipe(p: P, flags: number): number
   ioctl(p: P, fd: number, request: number, arg: number, view: DataView): number
-  poll(p: P, entries: readonly PollEntry[], deadlineMs: number): number
+  /** With `isMasked` a signal that is due goes before the clock. */
+  poll(p: P, entries: readonly PollEntry[], deadlineMs: number, isMasked: boolean): number
 
   open(p: P, dirfd: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number): number
   stat(p: P, dirfd: number, path: string, follow: boolean, out: Stat): number
@@ -157,6 +163,12 @@ export interface Calls<P> {
   ppid(p: P): number
   getpgid(p: P, pid: number): number
   setpgid(p: P, pid: number, pgid: number): number
+  setsid?(p: P): number
+  /** Another signal mask for as long as a call waits. `endSuspend` puts the old one back. */
+  maskDuring?(p: P, set: bigint): void
+  /** Before a handler runs, which may wait with a mask of its own. Call the answer after it. */
+  putMaskAside?(p: P): (() => void) | undefined
+  getsid?(p: P, pid: number): number
   kill(p: P, pid: number, signal: number): number
   killGroup(p: P, pgid: number, signal: number): number
   waitid(p: P, idtype: number, id: number, options: number, out: ChildEvent): number

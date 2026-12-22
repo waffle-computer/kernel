@@ -176,7 +176,7 @@ function saved(file = new MemoryFile()): { store: SharedStore; disk: SharedDisk;
   const disk = openVolume(memory, at, DISK, file)
   const store = new SharedStore(memory, at, 1)
   store.onSync = () => disk.commit()
-  store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
+  store.loader = disk.loader
   return { store, disk, file }
 }
 test.each(["the log", "a tree"])("the disk keeps what a mount hides, and nothing of the mount, in %s", (where) => {

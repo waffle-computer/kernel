@@ -1,0 +1,63 @@
+<!doctype html><link rel=icon href=data:,><script>
+const waiting = new Map()
+let next = 0
+const worker = new Worker("/facts-worker.js")
+worker.onmessage = ({ data }) => waiting.get(data.id)(data.value)
+const run = (op, args) => new Promise((r) => { waiting.set(++next, r); worker.postMessage({ id: next, op, args }) })
+const later = (ms) => new Promise((r) => setTimeout(r, ms))
+const settle = (work, ms = 2000) => Promise.race([Promise.resolve().then(work).then((v) => (v === undefined ? "ok" : `ok ${v}`), (e) => `${e.name}: ${e.message}`), later(ms).then(() => "never settles")])
+const events = []
+const openDb = (name) => new Promise((r, j) => { const q = indexedDB.open(name); q.onupgradeneeded = () => q.result.createObjectStore("s"); q.onsuccess = () => r(q.result); q.onerror = () => j(q.error) })
+async function watch(name) {
+  const from = performance.now()
+  const db = await openDb(name)
+  const openMs = performance.now() - from
+  db.onclose = () => events.push(["page close event", Date.now()])
+  await new Promise((r, j) => { const t = db.transaction("s", "readwrite"); t.objectStore("s").put("mine", "id"); t.oncomplete = r; t.onerror = () => j(t.error) })
+  globalThis.db = db
+  return openMs
+}
+/** What the database says now: `mine`, or nothing after a clear. */
+const look = (name) => settle(async () => {
+  const db = await openDb(name)
+  return new Promise((r, j) => { const q = db.transaction("s").objectStore("s").get("id"); q.onsuccess = () => r(String(q.result)); q.onerror = () => j(q.error) })
+})
+async function rootSame() {
+  return settle(async () => String(await kept.isSameEntry(await navigator.storage.getDirectory())))
+}
+/** The Worker falls asleep. `order` wakes it with something to do. */
+function fallAsleep(napMs) { globalThis.words = new Int32Array(new SharedArrayBuffer(8)); void run("sleep", { memory: words.buffer, napMs }) }
+async function order(what) {
+  Atomics.store(words, 1, 0)
+  Atomics.store(words, 0, what)
+  Atomics.notify(words, 0)
+  for (let i = 0; i < 200 && words[1] === 0; i++) await later(5)
+  return ["no answer", "ok", "InvalidStateError", "another error"][words[1]]
+}
+/** What the Worker can do while this page never comes back to its event loop, as in a `pagehide` handler that waits. */
+async function beside(what, ms) {
+  const w = new Int32Array(new SharedArrayBuffer(4))
+  const took = run("beside", { memory: w.buffer, what })
+  await later(100)
+  Atomics.store(w, 0, 1)
+  Atomics.notify(w, 0)
+  for (const end = performance.now() + ms; performance.now() < end; );
+  return took
+}
+async function hold(name) { globalThis.kept = await navigator.storage.getDirectory(); await run("hold", { name }) }
+/** The other tab answers whatever comes on this channel. */
+const channel = new BroadcastChannel("facts")
+let onAnswer
+channel.onmessage = ({ data }) => { if (data.ask !== undefined) { if (globalThis.echo) channel.postMessage({ answer: data.ask, bytes: data.bytes }) } else onAnswer?.(data) }
+async function roundTrips(count, bytes) {
+  const times = []
+  const body = new Uint8Array(bytes)
+  for (let i = 0; i < count; i++) {
+    const from = performance.now()
+    await new Promise((r) => { onAnswer = r; channel.postMessage({ ask: i, bytes: body }) })
+    times.push(performance.now() - from)
+  }
+  times.sort((a, b) => a - b)
+  return { medianMs: times[count >> 1], p95Ms: times[Math.floor(count * 0.95)] }
+}
+</script>

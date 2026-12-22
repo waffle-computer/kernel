@@ -38,7 +38,7 @@ const rows = (await releasedPrograms()).concat({ id: "late", path: "/usr/bin/lat
 const host = await bootWith(rows, (id) => `${id === "late" ? LATE_GUESTS : PROGRAMS}/${id}.wasm`, process.env.TRACE ? (line) => void lines.push(line) : undefined, options)
 pending = new Pending(host.kernel, host.files, shelf, async (ino, mark, bytes) => host.files.fillPending(ino, mark, bytes))
 const machine = (shelf.machine = machineOf(host, pending))
-host.files.makeDirs("/later")
+host.files.giveDir("/later")
 host.files.awaitNames("/later")
 
 const word = process.argv[2] ?? ""

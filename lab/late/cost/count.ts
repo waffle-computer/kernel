@@ -75,7 +75,7 @@ try {
   for (const argument of named) {
     const [name, directory] = argument.split("=") as [string, string]
     const before = new Set(descendants())
-    const lab = await openLab(engine, { dist: `${directory}/dist`, programs: `${directory}/programs`, own: { page: "", guests: ["core.wasm"] } })
+    const lab = await openLab(engine, { dist: `${directory}/dist`, programs: `${directory}/programs`, guests: ["core"] })
     await lab.call("boot", { ...boot, host: { spread: "none", ...boot.host } })
     const side = { name, lab, commit: (await Bun.file(`${directory}/commit.txt`).text()).trim(), pids: descendants().filter((pid) => !before.has(pid)) }
     await lab.call("sh", `mkdir /tmp/many /tmp/none; ${loop("echo hello >/tmp/many/$i", 200)}`)

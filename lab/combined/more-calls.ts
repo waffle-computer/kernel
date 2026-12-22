@@ -8,13 +8,13 @@ import type { Task } from "./task.ts"
 /** The row of an open file of the store that can be used with `access`, or a negative errno. */
 function stored(calls: CombinedCalls, p: Task, fd: number, access: number): number {
   const { kernel } = calls
-  const file = kernel.file(p.slot, fd)
+  const file = kernel.file(p.home, fd)
   if (file < 0) return -EBADF
   const flags = kernel.fileWord(file, F.Flags)
   if (flags & FILE_PATH_ONLY || ((flags >> FILE_ACCESS) & access) !== access) return -EBADF
   return isStored(kernel.fileWord(file, F.Kind)) ? file : -ESPIPE
 }
-/** Read at `position` and leave the descriptor where it is. The whole Worker waits when the disk has to help. */
+/** Read at `position` and leave the descriptor where it is. */
 export function pread(calls: CombinedCalls, p: Task, fd: number, into: Uint8Array, position: number): number {
   const { kernel, files, image } = calls
   const file = stored(calls, p, fd, Access.READ)
@@ -23,7 +23,7 @@ export function pread(calls: CombinedCalls, p: Task, fd: number, into: Uint8Arra
   if (kind === FileKind.Directory) return -EISDIR
   if (kind === FileKind.Device) return calls.read(p, fd, into)
   if (kind === FileKind.Computed) {
-    calls.actFor(p.slot)
+    calls.actFor(p.home)
     return calls.proc.readAt(kernel.fileWord(file, F.Object), into, position)
   }
   if (kind === FileKind.Image) {
@@ -31,7 +31,10 @@ export function pread(calls: CombinedCalls, p: Task, fd: number, into: Uint8Arra
     into.set(bytes)
     return bytes.length
   }
-  return files.read(kernel.fileWord(file, F.Object), into, position)
+  files.waiter = p.slot
+  const n = files.readAt(kernel.fileWord(file, F.Object), into, position)
+  files.waiter = -1
+  return n
 }
 export function pwrite(calls: CombinedCalls, p: Task, fd: number, from: Uint8Array, position: number): number {
   const { kernel, files } = calls
@@ -39,32 +42,33 @@ export function pwrite(calls: CombinedCalls, p: Task, fd: number, from: Uint8Arr
   if (file < 0) return file
   const kind: FileKind = kernel.fileWord(file, F.Kind)
   if (kind === FileKind.Device || kind === FileKind.Computed) return calls.write(p, fd, from)
-  return files.write(kernel.fileWord(file, F.Object), from, position)
+  files.waiter = p.slot
+  return files.waited(files.writeNext(kernel.fileWord(file, F.Object), from, position))
 }
 /** `dup2`, and the old number is closed. */
 export function renumber(calls: CombinedCalls, p: Task, from: number, to: number): number {
-  if (calls.kernel.file(p.slot, from) < 0 || calls.kernel.file(p.slot, to) < 0) return -EBADF
+  if (calls.kernel.file(p.home, from) < 0 || calls.kernel.file(p.home, to) < 0) return -EBADF
   if (from === to) return 0
   const moved = calls.dup(p, from, to, true, calls.cloexec(p, from, 2) === 1)
   return moved < 0 ? moved : calls.close(p, from)
 }
 export function fchdir(calls: CombinedCalls, p: Task, fd: number): number {
   const dir = calls.base(p, fd, ".")
-  return calls.files.waited(dir < 0 ? dir : calls.enter(p.slot, dir, "."))
+  return calls.files.waited(dir < 0 ? dir : calls.enter(p.home, dir, "."))
 }
 /** Do `work` with a handle of the file that a name means. When that has to wait, all of it is done again. */
 function through(calls: CombinedCalls, p: Task, dirfd: number, path: string, flags: number, work: (handle: number) => number): number {
   const { files } = calls
   const dir = calls.base(p, dirfd, path)
-  const handle = dir < 0 ? dir : files.open(dir, path, flags, 0)
+  const handle = dir < 0 ? dir : files.open(dir, path, flags | OpenFlag.QUIET, 0)
   if (handle < 0) return files.waited(handle)
   const result = work(handle)
   files.close(handle)
   return files.waited(result)
 }
-export function setPathTimes(calls: CombinedCalls, p: Task, dirfd: number, path: string, follow: boolean, atimeMs: number, mtimeMs: number): number {
+export function setPathTimes(calls: CombinedCalls, p: Task, dirfd: number, path: string, follow: boolean, atime: bigint | undefined, mtime: bigint | undefined): number {
   const flags = OpenFlag.PATH | (follow ? 0 : OpenFlag.NOFOLLOW)
-  return through(calls, p, dirfd, path, flags, (handle) => calls.files.utimes(handle, atimeMs, mtimeMs))
+  return through(calls, p, dirfd, path, flags, (handle) => calls.files.utimes(handle, atime, mtime))
 }
 export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path: string, size: number): number {
   const { files, image } = calls
@@ -77,13 +81,13 @@ export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path:
     return errno < 0 ? errno : files.truncate(handle, size)
   })
 }
-/** By the name that the file has now, so it cannot reach one that was deleted. */
+/** Also when the file has no name any more. */
 export function chmodOpen(calls: CombinedCalls, p: Task, fd: number, mode: number): number {
-  const { kernel, files } = calls
   const file = stored(calls, p, fd, 0)
-  if (file < 0) return file
-  const path = files.pathOf(files.inoOf(kernel.fileWord(file, F.Object)))
-  return typeof path === "number" ? path : calls.chmod(p, 0, path, true, mode)
+  return file < 0 ? file : calls.files.chmodOpen(calls.kernel.fileWord(file, F.Object), mode & 0o7777)
 }
-/** The signals that wait, in the guest's numbering of bits. */
-export const pendingSignals = (calls: CombinedCalls, p: Task): number => (calls.kernel.proc(p.slot, P.Pending) & calls.kernel.proc(p.slot, P.Blocked)) >>> 1
+/** The signals that wait for this thread or for any of its process, in the guest's numbering of bits. */
+export function pendingSignals({ kernel }: CombinedCalls, p: Task): number {
+  const waiting = kernel.proc(p.slot, P.Pending) | kernel.proc(p.home, P.Shared)
+  return (waiting & kernel.proc(p.slot, P.Blocked)) >>> 1
+}
