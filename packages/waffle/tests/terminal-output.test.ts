@@ -75,6 +75,18 @@ function granted(capacity: number, options: Partial<TerminalOutputWriterOptions>
 
 const accept = (_target: 1 | 2, data: Uint8Array) => data.length
 
+/** One chunk, and what another thread does after the writer took its credit and before it copies. */
+function copiedDuring(bytes: Uint8Array, other: () => void): readonly Uint8Array[] {
+  let reads = 0
+  return new Proxy([bytes], {
+    get(chunks, key) {
+      // The first read adds up the length, the second starts the copy.
+      if (key === "0" && ++reads === 2) other()
+      return key === "0" ? chunks[0] : chunks.length
+    },
+  })
+}
+
 describe("bounded terminal output buffer", () => {
   test("400000 bytes reach a 262144-byte destination exactly, with no drops", () => {
     let doorbells = 0
@@ -146,6 +158,39 @@ describe("bounded terminal output buffer", () => {
     expect(reader.wants()).toBe(false)
   })
 
+  test("a write that takes the whole credit rings after a page pass that ran while it was copied", () => {
+    // Blender on Node: the writer read credit 0, the page granted the whole budget, then the
+    // writer stored its request and took all the credit for one long record. A page pass that ran
+    // while the writer copied it read the old request as a new one, found no credit to give and
+    // left the doorbell disarmed. The record, and every later write, then waited for ever.
+    const total = 200000
+    let rung = false,
+      delivered = 0
+    const { budget, reader, writer } = single(65536, { doorbell: () => (rung = true) })
+    const state = new Int32Array(reader.connection.buffer, 0, 8)
+    /** The page's message handler. It runs only when the writer rang. */
+    const page = () => {
+      if (!rung) return
+      rung = false
+      budget.service((_target, data) => {
+        delivered += data.length
+        return data.length
+      })
+    }
+    expect(writer.tryWrite(1, [Uint8Array.of(1)])).toBe(-6)
+    page()
+    // The late half of a request whose check came before that grant: want, then the arm.
+    Atomics.store(state, 6, 1)
+    rung = Atomics.exchange(state, 3, 0) === 1
+    expect(writer.tryWrite(1, copiedDuring(new Uint8Array(total), page))).toBe(65536 - 8)
+    for (let turn = 0; turn < 10 && delivered < total; turn++) {
+      page()
+      const left = total - delivered
+      if (left) writer.tryWrite(1, [new Uint8Array(left)])
+    }
+    expect(delivered).toBe(total)
+  })
+
   test("short deliveries keep the rest buffered in order, across targets", () => {
     const { budget, reader, writer } = granted(64)
     expect(writer.tryWrite(1, [Uint8Array.of(1, 2, 3), Uint8Array.of(4)])).toBe(4)
@@ -168,8 +213,7 @@ describe("bounded terminal output buffer", () => {
       [1, [4]],
       [2, [5, 6]],
     ])
-    // The arm consumed by the next write rings exactly one doorbell.
-    expect(reader.park()).toBe(true)
+    // That pass left the doorbell armed; the next write takes the arm and rings exactly once.
     let doorbells = 0
     const armed = attachTerminalOutput(reader.connection, {
       ...activeWriter,
@@ -342,6 +386,50 @@ describe("root terminal output budget", () => {
     expect(second!.tryWrite(1, [new Uint8Array(100)])).toBe(56)
     expect(first!.tryWrite(1, [Uint8Array.of(1)])).toBe(-6)
     expect(budget.available()).toBe(0)
+  })
+
+  test("a writer whose credit goes to an idle one while it writes still gets a share", () => {
+    const budget = new TerminalOutputBudget()
+    const [idle, busy] = [budget.open(), budget.open()]
+    const idleWriter = attachTerminalOutput(idle.connection, activeWriter)
+    let rung = false,
+      delivered = 0
+    const writer = attachTerminalOutput(busy.connection, {
+      ...activeWriter,
+      doorbell: () => (rung = true),
+    })
+    const line = [new Uint8Array(50)]
+    /** The page's message handler. It runs only when the busy writer rang. */
+    const page = () => {
+      if (!rung) return
+      rung = false
+      budget.service((_target, data) => {
+        delivered += data.length
+        return data.length
+      })
+    }
+    expect(writer.tryWrite(1, line)).toBe(-6)
+    page()
+    expect(writer.tryWrite(1, line)).toBe(50)
+    // The idle image asks, for example from a poll, and never writes.
+    expect(idleWriter.writable()).toBe(false)
+    // The busy one writes its next line after the page's pass gave its credit away, before it ends.
+    const grant = idle.grant.bind(idle)
+    let second: number | undefined
+    idle.grant = (units) => {
+      grant(units)
+      second ??= writer.tryWrite(1, line)
+    }
+    page()
+    expect(second).toBe(-6)
+    page()
+    expect(writer.tryWrite(1, line)).toBe(50)
+    page()
+    expect(delivered).toBe(100)
+    // The pass split the credit, so neither writer has to take it back from the other.
+    expect(idleWriter.writable()).toBe(true)
+    expect(writer.writable()).toBe(true)
+    expect(budget.available()).toBeGreaterThanOrEqual(0)
   })
 
   test("a stopped writer's accepted bytes stay owned by the root, within one budget", () => {
