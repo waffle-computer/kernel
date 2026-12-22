@@ -1,5 +1,4 @@
 import { authorizeMutation } from "./mutation-authority.js"
-import type { NestedWalks } from "./shared/nested-walks.js"
 import {
   bytesToKey,
   concatBytes,
@@ -145,8 +144,8 @@ export interface ResolvePolicy {
   readonly disableVirtualLocaltime?: boolean
   /** Sees only what attached mounts hold, never the served `/usr/share/zoneinfo`. */
   readonly attachedOnly?: boolean
-  /** Shared by the steps of a lookup that walks one path in several calls. */
-  readonly nestedWalks?: NestedWalks<ExistingTarget>
+  /** Links the walk this one continues has followed, counted against the same limit. */
+  readonly symlinksFollowed?: number
   readonly followFinal: boolean
   readonly allowMissingLeaf: boolean
   readonly createMissingDirsMode?: number
@@ -160,6 +159,23 @@ export interface ResolvePolicy {
   readonly onMountVisit?: (driverKind: FilesystemDriver["kind"]) => void
   /** Optional observer receiving the final named leaf's parent mount, inode, and name. */
   readonly onFinalParent?: (mount: MountNode, ino: InodeId, leaf: Uint8Array) => void
+  /** Optional observer receiving the place where the walk ends because a name does not exist. */
+  readonly onMissing?: (stop: WalkStop) => void
+}
+
+/** Where a walk ended at a missing name: enough to judge the rest of the path, or to go on. */
+export interface WalkStop {
+  readonly mount: MountNode
+  readonly dir: InodeId
+  /** The name `dir` does not hold. */
+  readonly name: Uint8Array
+  /** What followed `name`, with every link on the way expanded. */
+  readonly rest: readonly Uint8Array[]
+  /** The path or its final link ends in `/`. */
+  readonly trailingSlash: boolean
+  readonly symlinksFollowed: number
+  /** One of those links was the virtual `/etc/localtime`. */
+  readonly viaVirtualLocaltime: boolean
 }
 
 /** Retained mount + directory inode handle backing process `cwd` across renames and unlinks. */

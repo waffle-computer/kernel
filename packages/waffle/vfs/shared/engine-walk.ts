@@ -21,6 +21,7 @@ import {
   type MountNode,
   type ResolvePolicy,
   type UnifiedResolveResult,
+  type WalkStop,
 } from "../engine-helpers.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import { ACCESS_EXEC, checkInodeAccess } from "../permissions.js"
@@ -254,7 +255,8 @@ async function walkComponents(
   let curRecord = startRecord
   let curEntryVersion = startEntryVersion
   let requireFinalDir = trailingSlash
-  let symlinksFollowed = 0
+  let symlinksFollowed = policy.symlinksFollowed ?? 0
+  let viaVirtualLocaltime = false
   let linkChainTag = ""
   let virtualDepth = 0
   let missing: Extract<UnifiedResolveResult, { kind: "missing" }> | undefined
@@ -306,12 +308,17 @@ async function walkComponents(
     if (!found) {
       const outcome = await handleMissingWalkComponent(
         host,
-        curMount,
+        {
+          mount: curMount,
+          dir: curInode,
+          name: comp,
+          rest: queue,
+          trailingSlash: requireFinalDir,
+          symlinksFollowed,
+          viaVirtualLocaltime,
+        },
         curRecord,
-        comp,
-        isFinalStep,
         linkChainTag,
-        requireFinalDir,
         policy,
       )
       if (outcome.kind === MissingOutcomeKind.RESULT) return outcome.result
@@ -334,6 +341,7 @@ async function walkComponents(
       if (symlinksFollowed > SYMLOOP_MAX) {
         throw new VfsErrnoError(Errno.ELOOP, "Too many levels of symbolic links")
       }
+      if (isVirtualLocaltimeRecord(found.inode)) viaVirtualLocaltime = true
       linkChainTag += `>${found.entryVersion}`
       const stepped = await followSymlinkStep(
         host,
@@ -387,12 +395,9 @@ async function walkComponents(
 
 async function handleMissingWalkComponent(
   host: EngineWalkHost,
-  curMount: MountNode,
+  stop: WalkStop,
   curRecord: InodeRecord,
-  comp: Uint8Array,
-  isFinalStep: boolean,
   linkChainTag: string,
-  requireFinalDir: boolean,
   policy: ResolvePolicy,
 ): Promise<
   | { readonly kind: typeof MissingOutcomeKind.RESULT; readonly result: UnifiedResolveResult }
@@ -406,6 +411,7 @@ async function handleMissingWalkComponent(
       readonly entryVersion: string
     }
 > {
+  const { mount: curMount, name: comp, trailingSlash } = stop
   if (policy.dryRunCreateDirs) {
     assertDirectoryCreatable(policy.caller, curRecord, comp, curMount.flags)
     return {
@@ -416,7 +422,7 @@ async function handleMissingWalkComponent(
         parent: curRecord,
         leaf: comp,
         linkChainTag,
-        trailingSlash: requireFinalDir,
+        trailingSlash,
       },
     }
   }
@@ -437,7 +443,8 @@ async function handleMissingWalkComponent(
       entryVersion: created.entryVersion,
     }
   }
-  if (isFinalStep && policy.allowMissingLeaf) {
+  policy.onMissing?.(stop)
+  if (stop.rest.length === 0 && policy.allowMissingLeaf) {
     validateEntryName(comp)
     return {
       kind: MissingOutcomeKind.RESULT,
@@ -447,7 +454,7 @@ async function handleMissingWalkComponent(
         parent: curRecord,
         leaf: comp,
         linkChainTag,
-        trailingSlash: requireFinalDir,
+        trailingSlash,
       },
     }
   }

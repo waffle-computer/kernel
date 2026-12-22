@@ -1436,7 +1436,7 @@ export class VfsEngine {
     parsed?: ParsedBytePath,
   ): Promise<UnifiedResolveResult> {
     const recheckAncestor = restartWalkOnce()
-    const nested = policy.nestedWalks ?? new NestedWalks<ExistingTarget>()
+    const nested = new NestedWalks()
     let startsOver = false
     return retryVanishedInode(() => {
       // The tree changed since: neither this attempt nor a later step may use the old results.
@@ -1446,10 +1446,7 @@ export class VfsEngine {
         {
           virtualLocaltimeBridge: this.virtualLocaltimeBridge(nested),
           zoneinfoBridge: this.zoneinfoBridge(nested, recheckAncestor),
-          emitMutationAndInvalidate: (ev) => {
-            nested.forget()
-            return this.emitMutationAndInvalidate(ev)
-          },
+          emitMutationAndInvalidate: (ev) => this.emitMutationAndInvalidate(ev),
         },
         rawPath,
         policy,
@@ -1475,9 +1472,7 @@ export class VfsEngine {
     )
   }
 
-  private virtualLocaltimeBridge(
-    nested = new NestedWalks<ExistingTarget>(),
-  ): VirtualLocaltimeEngineBridge {
+  private virtualLocaltimeBridge(nested = new NestedWalks()): VirtualLocaltimeEngineBridge {
     return {
       rootMount: this.rootMount,
       view: this.virtualLocaltime,
@@ -1486,10 +1481,7 @@ export class VfsEngine {
     }
   }
 
-  private zoneinfoBridge(
-    nested: NestedWalks<ExistingTarget>,
-    recheckAncestor: () => void,
-  ): ZoneinfoFallbackBridge {
+  private zoneinfoBridge(nested: NestedWalks, recheckAncestor: () => void): ZoneinfoFallbackBridge {
     return {
       rootMount: this.rootMount,
       servedZoneinfo: () => this.servedZoneinfo(),
@@ -1503,17 +1495,25 @@ export class VfsEngine {
    * so a nested one that could start the other lookup would never end: both are always off here.
    */
   private resolvePhysical(
-    nested: NestedWalks<ExistingTarget>,
+    nested: NestedWalks,
     rawPath: Uint8Array,
     caller = ROOT_CALLER,
   ): Promise<ExistingTarget> {
-    return nested.resolve(rawPath, caller, (path, walker) =>
-      this.resolveExisting(path, {
-        ...this.unconfinedPolicy(this.requireRootMount(), walker, true),
+    return nested.resolve(rawPath, caller, (stop, onMissing) => {
+      const policy: ResolvePolicy = {
+        ...this.unconfinedPolicy(this.requireRootMount(), caller, true),
         attachedOnly: true,
         disableVirtualLocaltime: true,
-      }),
-    )
+        onMissing,
+      }
+      if (!stop) return this.resolveExisting(rawPath, policy)
+      const { mount, dir, name, rest, trailingSlash, symlinksFollowed } = stop
+      return this.resolveExisting(
+        rawPath,
+        { ...policy, startMount: mount, startDir: dir, symlinksFollowed },
+        { absolute: false, trailingSlash, components: [name].concat(rest) },
+      )
+    })
   }
 
   /** Created by the first walk that needs it and released with every other zoneinfofs mount. */
