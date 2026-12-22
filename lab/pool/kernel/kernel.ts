@@ -66,6 +66,8 @@ export class Kernel {
   wakeWorker: ((worker: number) => void) | undefined
   /** Test hook, called after each journaled store and at the lock's edges. */
   chaos: (() => void) | undefined
+  /** False leaves the journal out, to measure what it costs. Nothing can be undone then. */
+  journaled = true
   private readonly owner: number
   private readonly journal: number
   private noted = 0
@@ -89,16 +91,35 @@ export class Kernel {
 
   lock(): void {
     this.take()
-    if (this.worker < MAX_WORKERS && this.words[WORKER_BASE + this.worker * W.WORDS + W.Condemned]) {
-      this.unlock()
+    if (this.condemned) {
+      this.releaseFor(this.worker)
       throw new Condemned("this Worker was told to stop")
     }
     this.chaos?.()
   }
 
-  private take(): void {
-    for (let i = 0; i < LOCK_SPINS; i++) if (this.tryLock()) return
+  private get condemned(): boolean {
+    return this.worker < MAX_WORKERS && this.words[WORKER_BASE + this.worker * W.WORDS + W.Condemned] !== 0
+  }
+
+  /**
+   * Frees the lock if a condemned Worker holds it. Such a Worker took it after it was marked, so it
+   * changed nothing and never will. It may die in that moment, so its killer calls this too, until
+   * the Worker is gone. Compare-and-swap, because either of them may be late.
+   */
+  releaseFor(worker: number): boolean {
     const { words } = this
+    const seen = Atomics.load(words, G.Lock)
+    if ((seen & LOCK_OWNER) !== worker + 1) return false
+    if (Atomics.compareExchange(words, G.Lock, seen, 0) !== seen) return false
+    Atomics.notify(words, G.Lock)
+    return true
+  }
+
+  private take(): void {
+    const { words } = this
+    if ((Atomics.load(words, G.Lock) & LOCK_OWNER) === this.owner) return this.resume()
+    for (let i = 0; i < LOCK_SPINS; i++) if (this.tryLock()) return
     for (;;) {
       const seen = Atomics.load(words, G.Lock)
       if (seen === 0) {
@@ -108,7 +129,15 @@ export class Kernel {
       const marked = seen | LOCK_WAITERS
       if (marked !== seen && Atomics.compareExchange(words, G.Lock, seen, marked) !== seen) continue
       Atomics.wait(words, G.Lock, marked)
+      if (this.condemned) throw new Condemned("this Worker was told to stop")
     }
+  }
+
+  /** An update of ours threw and even its undo ran out of stack. We still hold the lock. */
+  private resume(): void {
+    this.words[G.WordsUndone]! += this.undo(this.worker)
+    this.noted = 0
+    this.wakes.length = 0
   }
 
   /** For the page, which may not sleep. */
@@ -124,6 +153,10 @@ export class Kernel {
   /** Changes a word that others may already rely on. */
   private set(at: number, value: number): void {
     const { words, journal } = this
+    if (!this.journaled) {
+      words[at] = value
+      return
+    }
     const noted = this.noted
     const entry = journal + 1 + noted * 2
     if (entry + 2 > journal + JOURNAL_WORDS) throw new RangeError("kernel update too large")
@@ -133,6 +166,15 @@ export class Kernel {
     words[journal] = noted + 1
     words[at] = value
     if (this.chaos) this.chaos()
+  }
+
+  /**
+   * The tables are whole here, so what came before need not be undone. Long updates, like ending a
+   * process, use it after each step to keep the journal short. The lock stays held.
+   */
+  private savepoint(): void {
+    this.noted = 0
+    this.words[this.journal] = 0
   }
 
   /** The update is complete once the count is zero. Wakes follow the unlock. */
@@ -179,8 +221,8 @@ export class Kernel {
     } catch (error) {
       this.undo(this.worker)
       this.noted = 0
-      this.wakes.length = 0
       this.unlock()
+      this.flush()
       throw error
     }
   }
@@ -192,7 +234,7 @@ export class Kernel {
    * update is undone and the lock passes to the caller. Then its processes end and everybody
    * looks again, because the dead Worker may have committed a change and not told anyone.
    */
-  recover(worker: number): { heldLock: boolean; undone: number } {
+  async recover(worker: number): Promise<{ heldLock: boolean; undone: number }> {
     const { words } = this
     const heldLock = (Atomics.load(words, G.Lock) & LOCK_OWNER) === worker + 1
     let undone = 0
@@ -200,7 +242,7 @@ export class Kernel {
       undone = this.undo(worker)
       Atomics.store(words, G.Lock, this.owner | LOCK_WAITERS)
     } else {
-      this.take()
+      await this.lockAsync()
     }
     const row = WORKER_BASE + worker * W.WORDS
     this.set(row + W.State, WorkerState.Dead)
@@ -243,6 +285,7 @@ export class Kernel {
       const row = PROC_BASE + slot * P.WORDS
       if (words[row + P.State] !== ProcState.Running || words[row + P.Worker] !== worker) continue
       this.endLocked(slot, signaled(Signal.KILL))
+      this.savepoint()
     }
   }
 
@@ -487,7 +530,10 @@ export class Kernel {
     this.update(() => {
       const row = PROC_BASE + slot * P.WORDS
       for (let fd = 0; fd < ALL_FDS; fd++)
-        if (this.words[row + P.Fds + fd]! & FD_CLOEXEC) this.closeLocked(slot, fd)
+        if (this.words[row + P.Fds + fd]! & FD_CLOEXEC) {
+          this.closeLocked(slot, fd)
+          this.savepoint()
+        }
       this.set(row + P.Caught, 0)
     })
   }
@@ -499,12 +545,17 @@ export class Kernel {
   private endLocked(slot: number, status: number): void {
     const { words } = this
     const row = PROC_BASE + slot * P.WORDS
-    for (let fd = 0; fd < ALL_FDS; fd++) if (words[row + P.Fds + fd]) this.closeLocked(slot, fd)
+    for (let fd = 0; fd < ALL_FDS; fd++) {
+      if (!words[row + P.Fds + fd]) continue
+      this.closeLocked(slot, fd)
+      this.savepoint()
+    }
     if (words[row + P.Job] !== Job.None) {
       this.free(words[row + P.JobBlock]!, Math.ceil(words[row + P.JobBytes]! / BLOCK_BYTES))
       this.set(row + P.Job, Job.None)
     }
     this.freeStray(slot)
+    this.savepoint()
     this.set(row + P.Status, status)
     for (let other = 0; other < MAX_PROCS; other++) {
       const at = PROC_BASE + other * P.WORDS
@@ -821,8 +872,27 @@ export class Kernel {
 
   // Checks for the tests
 
-  /** Every count recomputed from what refers to it. Call it when nothing changes the tables. */
-  audit(): string[] {
+  /** Checks the tables while others keep working: under the lock no update is half done. */
+  async auditLive(): Promise<string[]> {
+    await this.lockAsync()
+    const wrong = this.audit(true)
+    this.unlock()
+    return wrong
+  }
+
+  /** Makes a dead Worker's number usable again. */
+  async revive(worker: number): Promise<void> {
+    await this.lockAsync()
+    const row = WORKER_BASE + worker * W.WORDS
+    this.set(row + W.State, WorkerState.Off)
+    this.set(row + W.Condemned, 0)
+    this.set(row + W.ModulesLow, 0)
+    this.set(row + W.ModulesHigh, 0)
+    this.commit()
+  }
+
+  /** Every count recomputed from what refers to it. Unlocked, call it only on a quiet kernel. */
+  audit(locked = false): string[] {
     const { words } = this
     const wrong: string[] = []
     const refs = new Int32Array(MAX_FILES)
@@ -861,7 +931,7 @@ export class Kernel {
     }
     for (let worker = 0; worker <= MAX_WORKERS; worker++)
       if (words[JOURNAL_BASE + worker * JOURNAL_WORDS]) wrong.push(`worker ${worker} left a journal`)
-    if (words[G.Lock]) wrong.push(`lock held: ${words[G.Lock]}`)
+    if (words[G.Lock] && !locked) wrong.push(`lock held: ${words[G.Lock]}`)
     return wrong
   }
 

@@ -4,6 +4,8 @@
 //   "home": the child starts in the shell's own Worker, on a second instance. When it calls exec,
 //           the new program goes to another Worker and the shell goes on here at once. If the child
 //           has to sleep or runs long first, the captured shell moves to another Worker instead.
+//   "stay": like "home", but the new program starts here too. A short one ends before the shell is
+//           needed, so nothing leaves this Worker. The shell moves out if it sleeps or runs long.
 //   "away": the child's memory goes to another Worker through shared memory.
 import { type Kernel } from "../kernel/kernel.ts"
 import { Errno, exited, Job, NONE, P, Signal, signaled } from "../kernel/layout.ts"
@@ -15,6 +17,7 @@ import { Image } from "./image.ts"
 export enum ForkPlacement {
   Home = "home",
   Away = "away",
+  Stay = "stay",
 }
 export interface Program {
   readonly name: string
@@ -209,9 +212,16 @@ export class WorkerHost implements Host {
     const next = this.next
     this.next = undefined
     const shell = this.captured.pop()
-    if (shell && this.options.reuse) this.spare = image
+    if (shell && this.options.reuse && image.linked) this.spare = image
     if (!next) return shell
     this.counts.execs++
+    if (shell && this.options.fork === ForkPlacement.Stay) {
+      this.captured.push(shell)
+      this.mark(Mark.Sent)
+      this.mark(Mark.Taken)
+      const { args, env } = unpackStrings(next.record)
+      return this.program(image.slot, next.module, args, env)
+    }
     if (shell) {
       this.send(image.slot, next.module, next.record)
       this.mark(Mark.Sent)

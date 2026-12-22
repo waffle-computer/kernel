@@ -24,6 +24,8 @@ const { values, positionals } = parseArgs({
     engine: { type: "string", default: "chromium,firefox,webkit" },
     out: { type: "string" },
     param: { type: "string", default: "{}" },
+    /** A JSON list of parameters. Each gets a fresh browser. */
+    cases: { type: "string" },
     timeout: { type: "string", default: "90" },
     parallel: { type: "boolean", default: false },
   },
@@ -45,7 +47,7 @@ async function bundle(entry: string): Promise<string> {
 
 const scripts: Record<string, string> = {}
 for (const file of readdirSync(dir))
-  if (/^(page|worker|supervisor)\.ts$/.test(file))
+  if (/^(page|worker)\.ts$/.test(file))
     scripts[`/${file.replace(".ts", ".js")}`] = await bundle(join(dir, file))
 
 const wat: Record<string, Uint8Array> = {}
@@ -127,7 +129,7 @@ const machine = () => ({
   load: loadavg().map((value) => Number(value.toFixed(1))),
 })
 
-async function runEngine(engine: Engine) {
+async function runEngine(engine: Engine, params: unknown) {
   const { type, path } = ENGINES[engine]
   const scratch = mkdtempSync(join(process.env.TMPDIR ?? "/work/tmp", "pl-"))
   const browser = await type.launch({ executablePath: path, env: { ...process.env, TMPDIR: scratch } })
@@ -144,7 +146,6 @@ async function runEngine(engine: Engine) {
     await page.exposeFunction("contentMemory", contentMemory)
     await page.goto(server.url.href)
     await page.waitForFunction(() => "runBench" in globalThis)
-    const params = JSON.parse(values.param!)
     const result = await Promise.race([
       page.evaluate((input) => (globalThis as any).runBench(input), params),
       Bun.sleep(Number(values.timeout) * 1000).then(() => {
@@ -168,15 +169,19 @@ async function runEngine(engine: Engine) {
 }
 
 const engines = values.engine!.split(",") as Engine[]
-const runs = []
-if (values.parallel) runs.push(...(await Promise.all(engines.map(runEngine))))
-else for (const engine of engines) runs.push(await runEngine(engine))
+const cases: unknown[] = values.cases ? JSON.parse(values.cases) : [JSON.parse(values.param!)]
+const runs: Awaited<ReturnType<typeof runEngine>>[] = []
+async function runCases(engine: Engine): Promise<void> {
+  for (const params of cases) runs.push(await runEngine(engine, params))
+}
+if (values.parallel) await Promise.all(engines.map(runCases))
+else for (const engine of engines) await runCases(engine)
 server.stop(true)
 const record = {
   page: positionals[0],
   date: new Date().toISOString(),
   machine: machine(),
-  param: JSON.parse(values.param!),
+  cases,
   runs,
 }
 if (values.out) {

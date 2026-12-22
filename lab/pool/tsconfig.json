@@ -1,5 +1,9 @@
 {
-  "extends": "../../tsconfig.json",
-  "compilerOptions": { "noEmit": true, "allowImportingTsExtensions": true, "lib": ["ESNext", "WebWorker", "DOM"], "types": ["bun"], "composite": false, "incremental": false, "rootDir": "../.." },
+  "extends": "../../packages/waffle/tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "ESNext", "DOM", "DOM.Iterable"],
+    "types": ["bun"],
+    "typeRoots": ["../../packages/waffle/node_modules/@types"]
+  },
   "include": ["**/*.ts"]
 }

@@ -1,10 +1,10 @@
-// Quick check of the guest path under Bun: bun lab/pool/shell/try.ts [home|away] [--trace] -- argv...
+// Quick check of the guest path under Bun: bun lab/pool/shell/try.ts [home|away|stay] [fresh] [N] [--script] [--trace] -- argv...
 import { ForkPlacement } from "../guest/worker-host.ts"
 import { buildCompanion, FORKING, NAMES, programBytes } from "../harness/companions.ts"
 import { EXPECTED, SCRIPT } from "./script.ts"
 import { KERNEL_BYTES } from "../kernel/layout.ts"
 
-const split = process.argv.indexOf("--")
+const split = process.argv.includes("--") ? process.argv.indexOf("--") : process.argv.length
 const flags = process.argv.slice(2, split)
 const argv = flags.includes("--script") ? ["dash", "-c", SCRIPT] : process.argv.slice(split + 1)
 const times = Number(flags.find((flag) => /^\d+$/.test(flag)) ?? 1)
@@ -17,7 +17,7 @@ const programs = await Promise.all(
 )
 const shared = new SharedArrayBuffer(KERNEL_BYTES)
 const options = {
-  fork: flags.includes("away") ? ForkPlacement.Away : ForkPlacement.Home,
+  fork: flags.includes("away") ? ForkPlacement.Away : flags.includes("stay") ? ForkPlacement.Stay : ForkPlacement.Home,
   reuse: !flags.includes("fresh"),
   spins: 2000,
   trace: flags.includes("--trace"),
