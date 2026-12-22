@@ -1,5 +1,5 @@
 /** Files that come late, in one engine: every case, and Workers ended at random moments. Usage: bun browser.ts ENGINE [SECONDS] [WAY...] */
-import { type Engine, openLab } from "../combined/browsers.ts"
+import { type Engine, type Lab, openLab } from "../combined/browsers.ts"
 import { LATE_GUESTS } from "./places.ts"
 
 const [engine = "chromium", seconds = "10", ...wanted] = process.argv.slice(2) as [Engine, string?, ...string[]]
@@ -15,6 +15,20 @@ interface Cases { readonly total: number; readonly bad: readonly unknown[] }
 interface Storm { readonly failures: readonly string[] }
 export const OWN = { page: `${import.meta.dir}/page.ts`, guests: [`${LATE_GUESTS}/late.wasm`] }
 
+/** What a mount hid is there after the page was loaded anew, and what was in the mounted one is not. */
+async function reopen(lab: Lab, options: object): Promise<number> {
+  const sh = async (script: string): Promise<string> => (await lab.call<{ out: string }>("sh", script)).out
+  await sh("mkdir -p /work/saved/m; echo old >/work/saved/m/a")
+  await lab.call("mount", "/work/saved/m")
+  await sh("echo new >/work/saved/m/b; echo two >/work/saved/c; late save /work/saved/c")
+  await lab.reload()
+  await lab.call("boot", options)
+  const got = await sh("cd /work/saved; ls m; cat m/a c; ls /dev/null; cat /proc/self/comm; rm -rf /work/saved")
+  const isRight = got === "a\nold\ntwo\n/dev/null\ncat\n"
+  console.log(engine, "saved with a mount in it", isRight ? "ok" : JSON.stringify(got))
+  return isRight ? 0 : 1
+}
+
 let bad = 0
 for (const [way, options] of Object.entries(WAYS)) {
   if (wanted.length > 0 && !wanted.includes(way)) continue
@@ -22,9 +36,12 @@ for (const [way, options] of Object.entries(WAYS)) {
   const hang = Bun.sleep(HANG_MS + Number(seconds) * 1000).then(() => { throw new Error("HANG") })
   try {
     await Promise.race([lab.call("boot", options), hang])
-    const cases = await Promise.race([lab.call<Cases>("cases"), hang])
-    bad += cases.bad.length
-    console.log(engine, lab.version, way, `${cases.total - cases.bad.length} of ${cases.total} right`, cases.bad.length > 0 ? JSON.stringify(cases.bad, null, 1).slice(0, 4000) : "")
+    for (const which of ["cases", "volumes"]) {
+      const cases = await Promise.race([lab.call<Cases>(which), hang])
+      bad += cases.bad.length
+      console.log(engine, lab.version, way, which, `${cases.total - cases.bad.length} of ${cases.total} right`, cases.bad.length > 0 ? JSON.stringify(cases.bad, null, 1).slice(0, 4000) : "")
+    }
+    if (way === "opfs") bad += await reopen(lab, options)
     if (Number(seconds) === 0) continue
     // Workers that rest are kept, so that there is something to end.
     await lab.reload()

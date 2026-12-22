@@ -4,8 +4,10 @@
  */
 import { BLOCK } from "../abi/calls.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
-import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, ModeFlag, PAGE } from "../files/src/shared/layout.ts"
+import { COMPUTED, DentryField as D, DentryFlag, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, ModeFlag, MountField, PAGE } from "../files/src/shared/layout.ts"
+import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { cutToFit, SharedStore, stepPages, UNKNOWN } from "../files/src/shared/shared-store.ts"
+import { OPEN_FILE } from "../late/open-file.ts"
 import { FIRST_PROCESS_ROW, Questions } from "../late/questions.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, MAX_PROCS } from "./kernel/layout.ts"
@@ -50,7 +52,7 @@ interface Inside {
   leafFrom: number
   leafTo: number
   clearPastEnd(ino: number, size: number, until: number): number
-  isDiskFull(): boolean
+  lacksRoom(ino: number): boolean
   plan(pages: number): void
   copyIn(ino: number, from: Uint8Array, start: number, size: number): number
   copyOut(ino: number, into: Uint8Array, position: number): number
@@ -95,10 +97,13 @@ export class Files extends SharedStore implements Handles {
     }
   }
 
+  /** The process that `/proc/self` stands for, or -1. */
+  self = -1
   /** For whom the next path is looked up. */
-  actFor(uid: number, gid: number): void {
+  actFor(uid: number, gid: number, self = -1): void {
     this.uid = uid
     this.gid = gid
+    this.self = self
   }
   private actForSystem(): void {
     this.actFor(0, 0)
@@ -183,7 +188,7 @@ export class Files extends SharedStore implements Handles {
   waited(result: number): number {
     const { waiter } = this
     if (waiter < 0) return result
-    const answer = result === UNKNOWN ? this.askName(waiter) : result
+    const answer = result === UNKNOWN ? this.askName(waiter) : result === OPEN_FILE ? -Errno.ACCES : result
     this.waiter = -1
     if (answer === BLOCK) return answer
     this.roomTries[waiter] = 0
@@ -274,7 +279,7 @@ export class Files extends SharedStore implements Handles {
   orphansOf(worker: number): number[] {
     return this.handles().flatMap(({ handle, row }) => (row === rowless(worker) ? [handle] : []))
   }
-  private get f64(): Float64Array {
+  get f64(): Float64Array {
     return this.inside.f
   }
   private positionAt(handle: number): number {
@@ -334,7 +339,7 @@ export class Files extends SharedStore implements Handles {
     if (ino === 0) return -Errno.BADF
     if (all.length === 0) return 0
     inside.begin()
-    if (inside.isDiskFull()) return inside.abort(-Errno.NOSPC)
+    if (inside.lacksRoom(ino)) return inside.abort(-Errno.NOSPC)
     inside.plan(Math.ceil(all.length / PAGE))
     const r = inside.inode(ino)
     const h = this.at.handle + handle * H.WORDS
@@ -368,10 +373,10 @@ export class Files extends SharedStore implements Handles {
   }
   /** Not for a directory. */
   auxOf(ino: number): number {
-    return this.w[this.inside.inode(ino) + I.AUX]!
+    return ino >= COMPUTED ? 0 : this.w[this.inside.inode(ino) + I.AUX]!
   }
   typeOf(ino: number): number {
-    return this.w[this.inside.inode(ino) + I.MODE]! >>> 16
+    return ino >= COMPUTED ? this.computed!.typeOf(ino) : this.w[this.inside.inode(ino) + I.MODE]! >>> 16
   }
   device(path: string, rdev: number): void {
     this.actForSystem()
@@ -441,7 +446,7 @@ export class Files extends SharedStore implements Handles {
     if (w[r + I.MODE] === 0 || w[r + I.AUX] !== mark) return inside.abort(0)
     const size = inside.f[(r + I.SIZE) >> 1]!
     if (at + from.length > size || (total >= 0 && total !== size)) return inside.abort(-Errno.IO)
-    if (inside.isDiskFull()) return inside.abort(-Errno.NOSPC)
+    if (inside.lacksRoom(ino)) return inside.abort(-Errno.NOSPC)
     inside.plan(Math.ceil(from.length / PAGE))
     inside.openInode(r)
     const errno = inside.copyIn(ino, from, at, size)
@@ -491,12 +496,13 @@ export class Files extends SharedStore implements Handles {
 
   /** The absolute name of a directory. */
   pathOf(ino: number): string | number {
+    if (ino >= COMPUTED) return this.computed!.pathOf(ino)
     let path = ""
     const result = this.inside.consistent(Head.NAMES, () => {
       path = ""
       for (let at = ino; at !== ROOT_INO; ) {
         const parent = this.w[this.inside.inode(at) + I.PARENT]!
-        const d = this.entryOf(parent, at)
+        const d = this.entryOf(parent, at) || this.mountedOver(at)
         if (d === 0) return -Errno.NOENT
         path = `/${this.nameOf(d)}${path}`
         at = parent
@@ -504,6 +510,33 @@ export class Files extends SharedStore implements Handles {
       return 0
     })
     return result < 0 ? result : path || "/"
+  }
+  /** The name of a directory that something is mounted on. Whoever worked in it before still does. */
+  private mountedOver(directory: number): number {
+    const row = volumesOf(this.w).map(mountRow).find((each) => this.w[each + MountField.COVERED] === directory)
+    return row === undefined ? 0 : this.w[row + MountField.NAME]!
+  }
+  /** The directory above one that has an inode. */
+  above(directory: number): number {
+    return this.w[this.inside.inode(directory) + I.PARENT]!
+  }
+  /** One name of a file or directory, for people. It looks through all names, so it is for `/proc` only. */
+  pathNow(ino: number): string | number {
+    if (ino >= COMPUTED || this.typeOf(ino) === FileType.DIR) return this.pathOf(ino)
+    const { w, at } = this
+    let path: string | number = -Errno.NOENT
+    const errno = this.inside.consistent(Head.NAMES, () => {
+      path = -Errno.NOENT
+      for (let d = 1; d < w[Head.DENTRY_HIGH]!; d++) {
+        const r = at.dentry + d * D.WORDS
+        if (w[r + D.PARENT] === 0 || w[r + D.CHILD] !== ino || (w[r + D.LENGTH]! & DentryFlag.GONE) !== 0) continue
+        const above = this.pathOf(w[r + D.PARENT]!)
+        path = typeof above === "number" ? above : `${above === "/" ? "" : above}/${this.nameOf(d)}`
+        return 0
+      }
+      return 0
+    })
+    return errno < 0 ? errno : path
   }
   private entryOf(parent: number, child: number): number {
     const { w, at } = this

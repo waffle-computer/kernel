@@ -22,6 +22,7 @@ export function pread(calls: CombinedCalls, p: Task, fd: number, into: Uint8Arra
   const kind: FileKind = kernel.fileWord(file, F.Kind)
   if (kind === FileKind.Directory) return -EISDIR
   if (kind === FileKind.Device) return calls.read(p, fd, into)
+  if (kind === FileKind.Computed) return calls.proc.readAt(kernel.fileWord(file, F.Object), into, position)
   if (kind === FileKind.Image) {
     const bytes = image.bytesOf(kernel.fileWord(file, F.Aux) - 1).subarray(position, position + into.length)
     into.set(bytes)
@@ -33,7 +34,8 @@ export function pwrite(calls: CombinedCalls, p: Task, fd: number, from: Uint8Arr
   const { kernel, files } = calls
   const file = stored(calls, p, fd, Access.WRITE)
   if (file < 0) return file
-  if ((kernel.fileWord(file, F.Kind) as FileKind) === FileKind.Device) return calls.write(p, fd, from)
+  const kind: FileKind = kernel.fileWord(file, F.Kind)
+  if (kind === FileKind.Device || kind === FileKind.Computed) return calls.write(p, fd, from)
   return files.write(kernel.fileWord(file, F.Object), from, position)
 }
 /** `dup2`, and the old number is closed. */

@@ -1,0 +1,17 @@
+/** Which volume an inode is in, and what a mounted one hides. */
+import { FIRST_VOLUME, Head, InodeField as I, type Layout, MAX_VOLUMES, MountField, MountState, VOLUME_SHIFT } from "./layout.ts"
+
+/** The first word of a volume's row. */
+export const mountRow = (volume: number): number => Head.MOUNTS + volume * MountField.WORDS
+export const volumeIn = (w: Int32Array, at: Layout, ino: number): number => w[at.inode + ino * I.WORDS + I.SAVED]! >>> VOLUME_SHIFT
+
+/** The volumes that somebody uses, beside the first. */
+export function volumesOf(w: Int32Array): number[] {
+  const all = Array.from({ length: MAX_VOLUMES }, (_, volume) => volume)
+  return all.filter((volume) => volume !== FIRST_VOLUME && w[mountRow(volume) + MountField.STATE] !== MountState.FREE)
+}
+/** What a name of the first volume leads to on the disk: a directory that something is mounted on, and not what is mounted. */
+export function savedChild(w: Int32Array, at: Layout, child: number): number {
+  const volume = volumeIn(w, at, child)
+  return volume === FIRST_VOLUME ? child : w[mountRow(volume) + MountField.COVERED]!
+}

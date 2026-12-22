@@ -4,6 +4,7 @@
 import { Head, type Layout, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
 import { SharedLock } from "../../files/src/shared/lock.ts"
 import { settle } from "../../files/src/shared/undo.ts"
+import { Commands } from "../../late/commands.ts"
 import {
   Access,
   BLOCK_BASE,
@@ -148,6 +149,8 @@ export class Kernel {
   /** Blocks a new pipe gets, a power of two. */
   pipeBlocks = PIPE_BYTES / BLOCK_BYTES
   readonly mutex: SharedLock
+  /** What each process runs, for `/proc`. */
+  readonly commands: Commands
   private readonly log: number
   private readonly count: number
   private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
@@ -166,6 +169,7 @@ export class Kernel {
     this.shared = shared
     this.words = new Int32Array(shared)
     this.bytes = new Uint8Array(shared)
+    this.commands = new Commands(this.words)
     this.mutex = new SharedLock(new Int32Array(shared, at.base * Int32Array.BYTES_PER_ELEMENT), worker + 1)
     this.mutex.onRetired = () => {
       throw new Condemned("this Worker was told to stop")
@@ -503,6 +507,7 @@ export class Kernel {
       const slot = this.freeSlot()
       this.claim(slot, NONE, 0, ProcState.Running)
       this.set(PROC_BASE + slot * P.WORDS + P.Worker, worker)
+      this.commands.born(NONE, slot)
       return slot
     })
   }
@@ -536,6 +541,7 @@ export class Kernel {
         words[row + P.Fds + fd] = word
         this.addRef((word & FD_FILE) - 1)
       }
+      this.commands.born(parent, slot)
       return slot
     })
   }

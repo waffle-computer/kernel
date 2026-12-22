@@ -66,7 +66,9 @@ export enum Head {
   RETIRED = 64,
   /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */
   LOADS = 320,
-  WORDS = 2368,
+  /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
+  MOUNTS = 2368,
+  WORDS = 2496,
 }
 
 export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, WORDS = 8 }
@@ -79,6 +81,28 @@ export enum AskField {
   WHAT = 6,
   /** The hash of the name, or 0. */
   NAME = 7,
+}
+
+export const MAX_VOLUMES = 16
+/** The part of all pages that volumes in memory may have together. The disk cannot take theirs, so nothing can ever make room. */
+export const MEMORY_SHARE = 0.5
+/** The volume that a disk can save. Every inode is in it that says nothing else. */
+export const FIRST_VOLUME = 0
+export enum MountField {
+  /** A `MountState`. */
+  STATE = 0,
+  /** The mounted directory, and the one that it hides. */
+  ROOT = 1, COVERED = 2,
+  /** The name that leads to `ROOT` instead of `COVERED`. */
+  NAME = 3,
+  /** Pages in use, and how many there may be. */
+  PAGES = 4, LIMIT = 5, WORDS = 8,
+}
+export enum MountState {
+  FREE = 0,
+  MOUNTED = 1,
+  /** No name leads there any more, and what was in it is being freed. */
+  ENDING = 2,
 }
 
 export enum DiskState {
@@ -104,19 +128,24 @@ export enum InodeField {
   DIRTY = 19,
   /** Shared holders, or -1 for one exclusive holder. */
   FLOCK = 20,
-  /** The disk has a record of it. */
+  /** 1 when the disk has a record of it. The number of its volume is above that, see `VOLUME_SHIFT`. */
   SAVED = 21,
   DIRECT = 22, INDIRECT = 29, DOUBLE = 30,
   /** Fewest pages the file had since the last commit: older pages past it must not come back. */
   CUT = 31, WORDS = 32,
 }
 export const DIRECT_PAGES = 7
+export const VOLUME_SHIFT = 8
 /** The part of `InodeField.MODE` that `chmod` sets. The bits between it and the type are the kernel's own. */
 export const PERMISSIONS = 0xfff
 export enum ModeFlag {
   /** On a directory: a name that is not here may still come. */
   NAMES_COME = 0x8000,
+  /** On a directory: what is not here may be computed. Only the root of such a volume is an inode. */
+  NAMES_COMPUTED = 0x4000,
 }
+/** From this number on a file is computed and has no inode. */
+export const COMPUTED = 2 ** 30
 
 export enum DentryField {
   PARENT = 0, CHILD = 1, HASH = 2,

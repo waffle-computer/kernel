@@ -1,4 +1,4 @@
-/** Files and names that come late, under Bun in one Worker: `bun lab/late/check.ts [WORD in a case's name]`. */
+/** Files and names that come late and several file systems, under Bun in one Worker: `bun lab/late/check.ts [WORD in a case's name]`. */
 import { auditFiles } from "../combined/audit.ts"
 import { bootWith, releasedPrograms } from "../combined/check.ts"
 import { sh } from "../combined/driver.ts"
@@ -9,11 +9,14 @@ import { check } from "../files/src/shared/check.ts"
 import { CASES, type Machine, runCase, Shelf } from "./cases.ts"
 import { Pending } from "./pending.ts"
 import { LATE_GUESTS } from "./places.ts"
+import { runVolumeCase, VOLUME_CASES } from "./volume-cases.ts"
+import { Volumes } from "./volumes.ts"
 
 const HANG_MS = 8000
 
 function machineOf(host: SuspendHost, pending: Pending): Machine {
   const { files, kernel, image } = host
+  const volumes = new Volumes(files)
   return {
     sh: (script) => sh(host, script),
     pend: async (path, id, size, mode) => files.pend(path, id, size, mode),
@@ -21,6 +24,8 @@ function machineOf(host: SuspendHost, pending: Pending): Machine {
     program: async (name) => image.bytesOf(image.entries.findIndex((entry) => entry.name === name)).slice(),
     look: () => pending.look(),
     running: () => pending.running,
+    mount: async (path, options) => volumes.mount(path, options),
+    unmount: async (path) => volumes.unmount(path),
     audit: async () => auditFiles(kernel, files).concat(kernel.audit(), check(files)),
   }
 }
@@ -37,19 +42,21 @@ host.files.makeDirs("/later")
 host.files.awaitNames("/later")
 
 const word = process.argv[2] ?? ""
-const cases = CASES.filter(([name]) => name.includes(word))
+type Named = readonly [name: string, run: () => Promise<string[]>]
+const all = CASES.map((each): Named => [each[0], () => runCase(machine, shelf, each)]).concat(VOLUME_CASES.map((each): Named => [each[0], () => runVolumeCase(machine, each)]))
+const cases = all.filter(([name]) => name.includes(word))
 let bad = 0
-for (const each of cases) {
+for (const [name, run] of cases) {
   const hang = setTimeout(() => {
-    console.log(lines.slice(-60).join(""), "HANG", each[0], host.describe())
+    console.log(lines.slice(-60).join(""), "HANG", name, host.describe())
     process.exit(1)
   }, HANG_MS)
   lines.length = 0
-  const wrong = await runCase(machine, shelf, each)
+  const wrong = await run()
   clearTimeout(hang)
   if (wrong.length === 0) continue
   bad++
-  console.log(`${lines.join("")}BAD ${each[0]}\n  ${wrong.join("\n  ")}`)
+  console.log(`${lines.join("")}BAD ${name}\n  ${wrong.join("\n  ")}`)
 }
 console.log(`${cases.length - bad} of ${cases.length} right`)
 process.exit(bad)

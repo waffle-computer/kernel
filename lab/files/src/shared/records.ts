@@ -1,4 +1,5 @@
 import { DentryField as D, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, NO_CUT, OVERFLOW_WORDS, OverflowField as O } from "./layout.ts"
+import { savedChild } from "./mounts.ts"
 import type { Places } from "./places.ts"
 
 /**
@@ -74,7 +75,7 @@ export function putEntry(out: Words, w: Int32Array, at: Layout, d: number): void
   m[to] = Record.ENTRY
   m[to + 1] = w[r + D.PARENT]!
   m[to + 2] = w[r + D.COOKIE]!
-  m[to + 3] = w[r + D.CHILD]!
+  m[to + 3] = savedChild(w, at, w[r + D.CHILD]!)
   m[to + 4] = length
   if (count <= INLINE_NAME_WORDS) {
     for (let i = 0; i < count; i++) m[to + 5 + i] = w[r + D.NAME + i]!

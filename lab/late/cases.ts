@@ -2,6 +2,7 @@
 import type { Result } from "../combined/driver.ts"
 import { Errno } from "../files/src/store.ts"
 import { CannotBring, type Supplier } from "./pending.ts"
+import type { MountOptions } from "./volumes.ts"
 
 const encoder = new TextEncoder()
 export const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
@@ -17,6 +18,8 @@ export interface Machine {
   /** Stop the downloads that nobody waits for. */
   look(): void
   running(): number
+  mount(path: string, options?: MountOptions): Promise<number>
+  unmount(path: string): Promise<number>
   audit(): Promise<string[]>
 }
 

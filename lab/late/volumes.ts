@@ -1,0 +1,185 @@
+/**
+ * Putting volumes into the tree and taking them out. All volumes share the store's tables. A mounted one is found through
+ * the name of the directory that it hides, so a lookup never asks whether something is mounted.
+ */
+import { COMPUTED, DentryField as D, FIRST_VOLUME, HandleField as H, Head, InodeField as I, MAX_VOLUMES, ModeFlag, MountField as M, MountState } from "../files/src/shared/layout.ts"
+import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
+import type { SharedStore } from "../files/src/shared/shared-store.ts"
+import { Errno, FileType, ROOT_INO } from "../files/src/store.ts"
+
+export interface MountOptions {
+  /** Pages of 4 KiB that it may fill. */
+  readonly pages?: number
+  readonly mode?: number
+  /** Names in it are computed: `/proc`. */
+  readonly computed?: boolean
+}
+const DEFAULT_SHARE = 0.25
+const DIRECTORY_MODE = 0o755
+/** Only one volume can be computed, and nothing can be mounted in it. */
+const NOT_POSSIBLE = -Errno.NOTSUP
+/** `EINVAL`: nothing is mounted there. */
+const NOT_MOUNTED = -Errno.INVAL
+
+/** Members of the store that are private to it. */
+interface Inside {
+  begin(): void
+  abort(errno: number): number
+  end(): number
+  set(address: number, value: number): void
+  openNames(): void
+  openMoved(): void
+  openInode(record: number): void
+  inode(ino: number): number
+  walk(dir: number, path: string, from: number, end: number, follow: boolean, depth: number): number
+  newInode(type: number, mode: number, now: number, volume: number): number
+  detach(dentry: number): void
+  unlinked(parent: number, ino: number, now: number): void
+  endAndDrop(ino: number): number
+}
+
+export class Volumes {
+  private readonly inside: Inside
+  constructor(private readonly store: SharedStore) {
+    this.inside = store as unknown as Inside
+  }
+
+  /** Mount a new, empty volume on a directory. Its number, or -errno. */
+  mount(path: string, { pages, mode = DIRECTORY_MODE, computed = false }: MountOptions = {}): number {
+    this.sweep()
+    const { inside, store } = this
+    const { w, at } = store
+    const limit = computed ? 0 : (pages ?? Math.floor(at.pages * DEFAULT_SHARE))
+    inside.begin()
+    const covered = this.directory(path)
+    if (covered < 0) return inside.abort(covered)
+    // On top of another mount, or of everything, nobody needs one.
+    if (covered === ROOT_INO || this.isMounted(covered)) return inside.abort(-Errno.BUSY)
+    const volume = this.freeRow()
+    if (volume === 0) return inside.abort(-Errno.NOSPC)
+    if (computed && this.computedVolume() !== FIRST_VOLUME) return inside.abort(NOT_POSSIBLE)
+    const above = w[inside.inode(covered) + I.PARENT]!
+    const name = this.nameOf(above, covered)
+    const root = inside.newInode(FileType.DIR, mode | (computed ? ModeFlag.NAMES_COMPUTED : 0), Date.now(), volume)
+    if (root === 0) return inside.abort(-Errno.NOSPC)
+    inside.set(inside.inode(root) + I.PARENT, above)
+    const row = mountRow(volume)
+    inside.set(row + M.ROOT, root)
+    inside.set(row + M.COVERED, covered)
+    inside.set(row + M.NAME, name)
+    inside.set(row + M.PAGES, 0)
+    inside.set(row + M.LIMIT, limit)
+    inside.set(row + M.STATE, MountState.MOUNTED)
+    this.lead(name, root)
+    return inside.end() || volume
+  }
+
+  /** Take a volume away, with all that is in it. `EBUSY` while anybody uses it. */
+  unmount(path: string): number {
+    this.sweep()
+    const { inside, store } = this
+    inside.begin()
+    const root = this.directory(path)
+    if (root < 0) return inside.abort(root)
+    if (!this.isMounted(root)) return inside.abort(NOT_MOUNTED)
+    const volume = store.volumeOf(root)
+    if (this.isBusy(volume)) return inside.abort(-Errno.BUSY)
+    const row = mountRow(volume)
+    this.lead(store.w[row + M.NAME]!, store.w[row + M.COVERED]!)
+    inside.set(row + M.STATE, MountState.ENDING)
+    inside.end()
+    this.sweep()
+    return 0
+  }
+
+  private directory(path: string): number {
+    const { inside, store } = this
+    const ino = inside.walk(ROOT_INO, path, 0, path.length, true, 0)
+    if (ino < 0) return ino
+    if (ino >= COMPUTED) return NOT_POSSIBLE
+    return store.w[inside.inode(ino) + I.MODE]! >>> 16 === FileType.DIR ? ino : -Errno.NOTDIR
+  }
+  private isMounted(root: number): boolean {
+    const volume = this.store.volumeOf(root)
+    return volume !== FIRST_VOLUME && this.store.w[mountRow(volume) + M.ROOT] === root
+  }
+  private freeRow(): number {
+    const { w } = this.store
+    for (let volume = FIRST_VOLUME + 1; volume < MAX_VOLUMES; volume++) if (w[mountRow(volume) + M.STATE] === MountState.FREE) return volume
+    return 0
+  }
+  /** The one whose files are computed, or the first one when there is none. */
+  private computedVolume(): number {
+    const { w } = this.store
+    const isComputed = (volume: number): boolean => (w[this.inside.inode(w[mountRow(volume) + M.ROOT]!) + I.MODE]! & ModeFlag.NAMES_COMPUTED) !== 0
+    return volumesOf(w).find(isComputed) ?? FIRST_VOLUME
+  }
+  /** The name that `child` has in `parent`. */
+  private nameOf(parent: number, child: number): number {
+    const { w, at } = this.store
+    let name = w[this.inside.inode(parent) + I.FIRST]!
+    while (w[at.dentry + name * D.WORDS + D.CHILD] !== child) name = w[at.dentry + name * D.WORDS + D.NEXT]!
+    return name
+  }
+  /** Let a name lead somewhere else. What anybody remembers about paths is wrong from here on. */
+  private lead(name: number, ino: number): void {
+    this.inside.openNames()
+    this.inside.openMoved()
+    this.inside.set(this.store.at.dentry + name * D.WORDS + D.CHILD, ino)
+  }
+  /** Something in it is open or somebody's directory, or another volume is mounted in it. */
+  private isBusy(volume: number): boolean {
+    const { store } = this
+    const { w, at } = store
+    const computed = this.computedVolume()
+    for (let handle = 1; handle < w[Head.HANDLE_HIGH]!; handle++) {
+      const ino = w[at.handle + handle * H.WORDS + H.INODE]!
+      if (ino !== 0 && (ino >= COMPUTED ? computed : store.volumeOf(ino)) === volume) return true
+    }
+    return volumesOf(w).some((other) => store.volumeOf(w[at.dentry + w[mountRow(other) + M.NAME]! * D.WORDS + D.PARENT]!) === volume)
+  }
+
+  /** Free what nobody can reach any more, one name per change. One that was cut short goes on with the next mount. */
+  private sweep(): void {
+    const { w } = this.store
+    for (const volume of volumesOf(w)) if (w[mountRow(volume) + M.STATE] === MountState.ENDING) this.empty(volume)
+  }
+  private empty(volume: number): void {
+    const { inside, store } = this
+    while (this.dropNames(volume) > 0);
+    const row = mountRow(volume)
+    const root = store.w[row + M.ROOT]!
+    if (store.volumeOf(root) === volume) {
+      inside.begin()
+      inside.openInode(inside.inode(root))
+      inside.set(inside.inode(root) + I.NLINK, 0)
+      inside.endAndDrop(root)
+    }
+    inside.begin()
+    inside.set(row + M.LIMIT, 0)
+    inside.set(row + M.STATE, MountState.FREE)
+    inside.end()
+  }
+  /** The names of files and of empty directories. Answers how many those were. */
+  private dropNames(volume: number): number {
+    const { inside, store } = this
+    const { w, at } = store
+    let dropped = 0
+    for (let name = 1; name < w[Head.DENTRY_HIGH]!; name++) {
+      const r = at.dentry + name * D.WORDS
+      const parent = w[r + D.PARENT]!
+      if (parent === 0 || store.volumeOf(parent) !== volume) continue
+      const child = w[r + D.CHILD]!
+      const isDirectory = w[inside.inode(child) + I.MODE]! >>> 16 === FileType.DIR
+      if (isDirectory && w[inside.inode(child) + I.COUNT]! > 0) continue
+      inside.begin()
+      inside.openNames()
+      inside.openMoved()
+      inside.detach(name)
+      inside.unlinked(parent, child, Date.now())
+      inside.endAndDrop(child)
+      dropped++
+    }
+    return dropped
+  }
+}

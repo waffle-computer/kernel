@@ -128,6 +128,7 @@ export abstract class Host implements Lifecycle {
     const calls = new CombinedCalls(kernel, files, image, this)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
     this.five = versionOf(options.five).start(this.calls)
+    this.calls.proc.pagesOf = (slot) => (this.tasks.get(slot)?.image?.exports.memory.buffer.byteLength ?? 0) / PAGE
   }
 
   abstract tick(p: Task): number
@@ -474,10 +475,15 @@ export abstract class Host implements Lifecycle {
     p.argv = request.argv
     p.environ = request.environ
     this.kernel.prepareExec(p.slot)
+    this.kernel.commands.runs(p.slot, this.absolute(p, request.executable), request.argv.bytes)
     const away = !program.module || (program.id !== NONE && this.goesAway(p))
     if (away && this.send(p, program, !program.module)) return GONE
     p.next = program
     return GONE
+  }
+  /** Its links are not followed. Whoever asks for the name does that. */
+  private absolute(p: Task, path: string): string {
+    return path.charCodeAt(0) === 47 ? path : `${this.calls.getcwd(p)}/${path}`
   }
   /** The file at `path`, in `this.stat`. `BLOCK` while its name may still come. */
   private lookUp(p: Task, path: string): number {

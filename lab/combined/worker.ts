@@ -18,6 +18,7 @@ import { companionOf, compile, isPacked, packedOf, type Synthesize } from "./com
 import type { Compiled } from "./program.ts"
 import { type Ahead, firstLine } from "./first-line.ts"
 import type { Question } from "../late/questions.ts"
+import { type MountOptions, Volumes } from "../late/volumes.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -159,6 +160,9 @@ const ops = {
   pend: async (path: string, id: number, size: number, mode?: number) => files.pend(path, id, size, mode),
   fillPending: async (ino: number, mark: number, bytes: Uint8Array) => files.fillPending(ino, mark, bytes),
   awaitNames: async (path: string) => files.awaitNames(path),
+  /** Put an empty volume in memory on a directory, and take it away with all that is in it. */
+  mount: async (path: string, options?: MountOptions) => new Volumes(files).mount(path, options),
+  unmount: async (path: string) => new Volumes(files).unmount(path),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),

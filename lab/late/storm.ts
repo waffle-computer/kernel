@@ -15,6 +15,8 @@ const REST_MS = 60
 /** Of ten files, so many cannot be brought. */
 const FAILING = 2
 const PAGE = 4096
+const KILLED = 137
+const VOLUME = "/work/v"
 const decoder = new TextDecoder()
 
 const pick = (below: number): number => Math.floor(Math.random() * below)
@@ -26,10 +28,10 @@ function textOf(id: number): Uint8Array {
 
 export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   const failures: string[] = []
-  const counts = { reads: 0, whole: 0, refused: 0, ended: 0, replaced: 0, kills: 0, asked: 0, aborted: 0 }
+  const counts = { reads: 0, whole: 0, refused: 0, ended: 0, replaced: 0, kills: 0, mounts: 0, asked: 0, aborted: 0 }
   const end = performance.now() + seconds * 1000
   const goesOn = (): boolean => performance.now() < end && failures.length === 0
-  await system.call("sh", ["rm -rf /work/*; mkdir -p /work/s; late nap 1; cat /dev/null"])
+  await system.call("sh", ["rm -rf /work/*; mkdir -p /work/s /work/v; late nap 1; cat /dev/null"])
   shelf.clear()
   shelf.delayMs = DELAY_MS
   const before = system.kernel.counts()
@@ -65,6 +67,28 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
       if (!system.remotes.has(number)) await system.start(number)
     }
   }
+  /** Another volume comes and goes, whoever mounts it. */
+  const mounting = async (): Promise<void> => {
+    for (let round = 0; goesOn(); round++) {
+      const numbers = Array.from(system.remotes).filter(([, { works }]) => works).map(([number]) => number)
+      const number = system.wait === Wait.PARK ? HOME : numbers[pick(numbers.length)]!
+      try {
+        await mountOnce(number, `round ${round}`)
+      } catch (error) {
+        if (String(error).includes("hang")) failures.push(String(error), system.whereabouts())
+        else counts.ended++
+      }
+    }
+  }
+  const mountOnce = async (number: number, text: string): Promise<void> => {
+    // The last one may still be there, because the Worker that had to take it away was ended.
+    await system.call("unmount", [VOLUME], undefined, number)
+    const errno = await system.call<number>("mount", [VOLUME, { pages: 64 }], undefined, number)
+    if (errno < 0) return void failures.push(`mount: ${errno}`)
+    const got = await shell(number, `mkdir -p ${VOLUME}/a/b; echo ${text} >${VOLUME}/a/b/c; cat ${VOLUME}/a/b/c; cp /usr/bin/clear ${VOLUME}/big; late mv ${VOLUME}/a /work/a; rm ${VOLUME}/big`)
+    if (got!.out !== `${text}\nCross-device link\n` && !got!.err.includes("Killed") && got!.status !== KILLED) failures.push(`in the volume: ${JSON.stringify(got)}`)
+    counts.mounts++
+  }
   const reading = async (): Promise<void> => {
     while (goesOn()) {
       const path = pathOf(pick(PATHS))
@@ -83,13 +107,13 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   function judge(path: string, { out, err, status }: Result): void {
     counts.reads++
     // The Worker of `cat` was ended, not that of the shell.
-    if (status === 137) return void counts.ended++
+    if (status === KILLED) return void counts.ended++
     if (out === "" && err.includes("I/O error")) return void counts.refused++
     const id = Number(/^file (\d+) /.exec(out)?.[1])
     if (status === 0 && out === decoder.decode(textOf(id))) return void counts.whole++
     failures.push(`${path}: status ${status}, ${out.length} bytes that begin with ${JSON.stringify(out.slice(0, 40))}, ${JSON.stringify(err)}`)
   }
-  await Promise.all(Array.from({ length: READERS }, reading).concat(replacing(), killing())).catch((error: unknown) => failures.push(String((error as Error).stack ?? error)))
+  await Promise.all(Array.from({ length: READERS }, reading).concat(replacing(), killing(), mounting())).catch((error: unknown) => failures.push(String((error as Error).stack ?? error)))
   counts.asked = shelf.asked.length
   counts.aborted = shelf.aborted.length
   for (let i = 0; i < 300 && (system.kernel.counts().processes > 0 || system.pending.running > 0); i++) await pause(10)
@@ -97,6 +121,8 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   // Whatever happened, a file that is still pending can be had.
   for (const [id, bytes] of shelf.bytes) if (typeof bytes === "number") shelf.bytes.set(id, textOf(id))
   for (let at = 0; at < PATHS && failures.length === 0; at++) judge(pathOf(at), (await shell(HOME, `cat ${pathOf(at)}`))!)
+  const errno = await system.call<number>("unmount", [VOLUME])
+  if (errno < 0 && errno !== -Errno.INVAL) failures.push(`unmount at the end: ${errno}`)
   await shell(HOME, "rm -rf /work/*")
   const after = system.kernel.counts()
   if (JSON.stringify(after) !== JSON.stringify(before)) failures.push(`left behind ${JSON.stringify(after)}, before ${JSON.stringify(before)}`)

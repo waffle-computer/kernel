@@ -123,6 +123,10 @@ static int one(int argc, char **argv) {
   if (!strcmp(what, "where")) return where(a);
   if (!strcmp(what, "target")) return target(a);
   if (!strcmp(what, "cd")) return result(chdir(a));
+  if (!strcmp(what, "save")) {
+    int fd = open(a, O_RDONLY);
+    return result(fd < 0 || fsync(fd) || close(fd));
+  }
   printf("%s?\n", what);
   return 2;
 }

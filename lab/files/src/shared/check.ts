@@ -1,7 +1,8 @@
 import { FileType, ROOT_INO } from "../store.ts"
-import { DentryField as D, DentryFlag, DIRECT_PAGES, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
+import { DentryField as D, DentryFlag, DIRECT_PAGES, END, HandleField as H, FIRST_VOLUME, Head, INLINE_NAME_WORDS, InodeField as I, MountField, MountState, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
 import type { SharedDisk } from "./disk.ts"
 import { slotOf } from "./disk.ts"
+import { mountRow, volumeIn, volumesOf } from "./mounts.ts"
 import type { SharedStore } from "./shared-store.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS } from "./space.ts"
 
@@ -53,8 +54,15 @@ function inspect(store: SharedStore): string[] {
     }
   }
   const slots = new Set<number>()
-  const reached = new Set<number>([ROOT_INO])
-  const queue = [ROOT_INO]
+  // No name leads to a directory while something is mounted on it, or to a volume that is being emptied.
+  const hidden = volumesOf(w).flatMap((volume) => {
+    const row = mountRow(volume)
+    const isEnding = w[row + MountField.STATE] === MountState.ENDING
+    const ino = w[row + (isEnding ? MountField.ROOT : MountField.COVERED)]!
+    return isEnding && volumeIn(w, at, ino) !== volume ? [] : [ino]
+  })
+  const reached = new Set<number>([ROOT_INO].concat(hidden))
+  const queue = [ROOT_INO].concat(hidden)
   while (queue.length > 0) {
     const dir = queue.pop()!
     const r = at.inode + dir * I.WORDS
@@ -145,6 +153,14 @@ function inspect(store: SharedStore): string[] {
     map(w[r + I.INDIRECT]!, (page) => own(page, ino))
     map(w[r + I.DOUBLE]!, (middle) => map(middle, (page) => own(page, ino)))
   }
+  const used = new Map<number, number>()
+  for (const ino of pagesSeen.values()) used.set(volumeIn(w, at, ino), (used.get(volumeIn(w, at, ino)) ?? 0) + 1)
+  used.set(FIRST_VOLUME, volumesOf(w).reduce((sum, volume) => sum + (used.get(volume) ?? 0), 0))
+  for (const volume of volumesOf(w).concat(FIRST_VOLUME)) {
+    const counted = w[mountRow(volume) + MountField.PAGES]!
+    if (counted !== (used.get(volume) ?? 0)) say(`volume ${volume} counts ${counted} pages, has ${used.get(volume) ?? 0}`)
+  }
+  for (const ino of dirtyInodes) if (volumeIn(w, at, ino) !== FIRST_VOLUME) say(`inode ${ino} of volume ${volumeIn(w, at, ino)} waits for the disk`)
   let waiting = 0
   for (let page = 1; page < w[Head.PAGE_HIGH]!; page++) {
     const dropped = (w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DROPPED) !== 0 && !freePages.has(page)

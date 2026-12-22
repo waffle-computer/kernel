@@ -290,11 +290,12 @@ export class TreeStore implements Store {
     const source = this.parentOf(fromDir, from)
     if (!source) return this.failed
     const fromName = this.leaf
-    const node = source.entries!.get(fromName)?.node
-    if (!node) return -Errno.NOENT
+    // In Linux's order: both directories, and only then the names.
     const target = this.parentOf(toDir, to)
     if (!target) return this.failed
     const toName = this.leaf
+    const node = source.entries!.get(fromName)?.node
+    if (!node) return -Errno.NOENT
     for (let up: Node = target; node.entries; up = up.parent!) {
       if (up === node) return -Errno.INVAL
       if (up === up.parent) break
@@ -321,10 +322,10 @@ export class TreeStore implements Store {
   link(fromDir: number, from: string, toDir: number, to: string): number {
     const node = this.find(fromDir, from, false)
     if (!node) return this.failed
-    if (node.entries) return -Errno.PERM
     const parent = this.parentOf(toDir, to)
     if (!parent) return this.failed
     if (parent.entries!.has(this.leaf)) return -Errno.EXIST
+    if (node.entries) return -Errno.PERM
     this.attach(parent, this.leaf, node)
     node.nlink++
     node.ctime = parent.mtime = parent.ctime = this.now()

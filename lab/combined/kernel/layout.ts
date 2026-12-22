@@ -122,6 +122,8 @@ export enum FileKind {
   Device = 7,
   /** A file whose bytes are in the system image. */
   Image = 8,
+  /** A file of `/proc`, see `late/proc.ts`. */
+  Computed = 9,
 }
 export const isStored = (kind: FileKind): boolean => kind >= FileKind.Regular
 
@@ -206,7 +208,10 @@ export const BLOCK_BASE = WORKER_BASE + MAX_WORKERS * W.WORDS
 export const TERMINAL_BASE = BLOCK_BASE + MAX_BLOCKS
 /** When each process was last sent to other Workers, in milliseconds. Workers agree on the time only roughly. */
 export const QUEUE_BASE = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
-const TABLE_WORDS = QUEUE_BASE + MAX_PROCS
+/** What each process runs, see `late/commands.ts`. */
+export const COMMAND_BASE = QUEUE_BASE + MAX_PROCS
+export const COMMAND_WORDS = 64
+const TABLE_WORDS = COMMAND_BASE + MAX_PROCS * COMMAND_WORDS
 export const DATA_BASE = Math.ceil((TABLE_WORDS * WORD_BYTES) / BLOCK_BYTES) * BLOCK_BYTES
 export const KERNEL_BYTES = DATA_BASE + MAX_BLOCKS * BLOCK_BYTES
 

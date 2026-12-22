@@ -1,5 +1,6 @@
 import { FileType, ROOT_INO } from "../store.ts"
-import { DentryField as D, DentryFlag, Head, InodeField as I, type Layout, NO_CUT, PAGE_WORDS } from "./layout.ts"
+import { DentryField as D, DentryFlag, FIRST_VOLUME, Head, InodeField as I, type Layout, NO_CUT, PAGE_WORDS } from "./layout.ts"
+import { volumeIn } from "./mounts.ts"
 import type { Places } from "./places.ts"
 import { PlacedRun, putEntry, putInode, putText, Record, Words } from "./records.ts"
 import type { SegmentLog } from "./segment-log.ts"
@@ -55,7 +56,7 @@ export class Checkpoint {
   private copyFile(ino: number): void {
     const w = this.w
     const r = this.at.inode + ino * I.WORDS
-    if (w[r + I.MODE] === 0 || w[r + I.NLINK] === 0) return
+    if (w[r + I.MODE] === 0 || w[r + I.NLINK] === 0 || volumeIn(w, this.at, ino) !== FIRST_VOLUME) return
     putInode(this.out, w, this.at, ino, NO_CUT)
     w[r + I.SAVED] = 1
     if (w[r + I.MODE]! >>> 16 !== FileType.LINK) return
@@ -70,6 +71,7 @@ export class Checkpoint {
         const r = this.at.dentry + this.name * D.WORDS
         // Free slots, and those that hold more of a long name, have no parent.
         if (w[r + D.PARENT] === 0 || (w[r + D.LENGTH]! & DentryFlag.GONE) !== 0) continue
+        if (volumeIn(w, this.at, w[r + D.PARENT]!) !== FIRST_VOLUME) continue
         putEntry(this.out, w, this.at, this.name)
         w[r + D.LENGTH]! |= DentryFlag.SAVED
       }

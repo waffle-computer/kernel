@@ -1,5 +1,6 @@
 /** The released programs: one read-only buffer that every Worker maps. The file store has only their names and sizes. */
-import { ROOT_INO } from "../files/src/store.ts"
+import { Errno, ROOT_INO } from "../files/src/store.ts"
+import { Volumes } from "../late/volumes.ts"
 import { Device } from "./calls.ts"
 import type { Files } from "./files.ts"
 
@@ -48,10 +49,25 @@ export async function loadImage(rows: readonly ProgramRow[], bytesOf: (id: strin
 
 const DEVICES = { null: Device.NULL, zero: Device.ZERO, full: Device.FULL, random: Device.RANDOM, urandom: Device.URANDOM, tty: Device.TTY }
 
+/** What the names of the usual descriptors lead to. A link takes a page. */
+const DEVICE_LINKS = { fd: "/proc/self/fd", stdin: "/proc/self/fd/0", stdout: "/proc/self/fd/1", stderr: "/proc/self/fd/2" }
+const DEVICE_PAGES = 64
+
+/** Volumes that no disk has, and that are made anew each time. */
+function mountSystem(files: Files): void {
+  const volumes = new Volumes(files)
+  for (const [path, options] of [["/dev", { pages: DEVICE_PAGES }], ["/proc", { computed: true }]] as const) {
+    const errno = volumes.mount(path, options)
+    if (errno < 0 && errno !== -Errno.BUSY) throw new Error(`mount ${path}: ${errno}`)
+  }
+  for (const [name, rdev] of Object.entries(DEVICES)) files.device(`/dev/${name}`, rdev)
+  for (const [name, target] of Object.entries(DEVICE_LINKS)) files.symlink(target, ROOT_INO, `/dev/${name}`)
+}
+
 /** Put the programs, the devices and the usual directories into the tree. What a saved volume has stays. */
 export function installImage(files: Files, image: SystemImage): void {
-  for (const dir of ["/bin", "/dev", "/usr/bin", "/tmp", "/home/user", "/work"]) files.makeDirs(dir)
-  for (const [name, rdev] of Object.entries(DEVICES)) files.device(`/dev/${name}`, rdev)
+  for (const dir of ["/bin", "/dev", "/proc", "/usr/bin", "/tmp", "/home/user", "/work"]) files.makeDirs(dir)
+  mountSystem(files)
   for (const [index, { paths, size }] of image.entries.entries()) {
     for (const path of paths) {
       files.makeDirs(path.slice(0, path.lastIndexOf("/")))

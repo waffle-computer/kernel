@@ -34,6 +34,18 @@ async function whereItHangs(running: System): Promise<string[]> {
   return [`hangs: ${told}`, running.whereabouts()]
 }
 
+/** The names of the cases that went wrong, and how. */
+async function each(cases: readonly (readonly [name: string, run: () => Promise<string[]>])[]): Promise<object> {
+  const bad: (readonly [string, readonly string[]])[] = []
+  for (const [name, run] of cases) {
+    const limit = new Promise<undefined>((resolve) => setTimeout(resolve, LIMIT_MS))
+    const wrong = (await Promise.race([run(), limit])) ?? (await whereItHangs(system!))
+    if (wrong.length > 0) bad.push([name, wrong])
+    if (wrong.some((line) => line.startsWith("hangs"))) break
+  }
+  return { total: cases.length, bad }
+}
+
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async boot(options: SystemOptions = {}) {
     await system?.stop()
@@ -43,18 +55,11 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     await system.call("sh", [`mkdir -p ${LATE} /work`])
     await system.call("awaitNames", [LATE])
   },
-  /** The names of the cases that went wrong, and how. */
   async cases(word = "") {
     const chosen = CASES.filter(([name]) => name.includes(word) && (system!.wait === Wait.SUSPEND || name !== FROM_FILE))
-    const bad: (readonly [string, readonly string[]])[] = []
-    for (const each of chosen) {
-      const limit = new Promise<undefined>((resolve) => setTimeout(resolve, LIMIT_MS))
-      const wrong = (await Promise.race([runCase(shelf.machine, shelf, each), limit])) ?? (await whereItHangs(system!))
-      if (wrong.length > 0) bad.push([each[0], wrong])
-      if (wrong.some((line) => line.startsWith("hangs"))) break
-    }
-    return { total: chosen.length, bad }
+    return each(chosen.map((one) => [one[0], () => runCase(shelf.machine, shelf, one)]))
   },
+  volumes: async (word = "") => each(VOLUME_CASES.filter(([name]) => name.includes(word)).map((one) => [one[0], () => runVolumeCase(shelf.machine, one)])),
   storm: async (seconds: number) => lateStorm(system!, shelf, seconds),
 }
 Object.assign(globalThis, {

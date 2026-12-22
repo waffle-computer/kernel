@@ -560,7 +560,7 @@ export class SharedDisk {
   serveLoads(mayCommit = true): boolean {
     const w = this.w
     let served = false
-    for (let at = Head.LOADS; at < Head.WORDS; at += LoadField.WORDS) {
+    for (let at = Head.LOADS; at < Head.MOUNTS; at += LoadField.WORDS) {
       if (Atomics.load(w, at + LoadField.STATE) !== LoadState.ASKED) continue
       const [ino, first, count] = [w[at + LoadField.INODE]!, w[at + LoadField.FIRST]!, w[at + LoadField.COUNT]!]
       const errno = mayCommit ? this.loadWithRoom(ino, first, count) : this.load(ino, first, count)
