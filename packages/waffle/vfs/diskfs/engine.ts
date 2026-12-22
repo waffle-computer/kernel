@@ -787,10 +787,6 @@ export class DiskfsDriver implements FilesystemDriver {
       markDirty: () => {
         this.dirty = true
       },
-      tryGetInodeRecord: async (ino) => {
-        const node = await this.inodeCache.loadWorking(this.btree, this.roots.inodes, ino)
-        return node && this.versions.record(node)
-      },
       onStageCreated: () => {
         this.persistedStageCount++
       },
