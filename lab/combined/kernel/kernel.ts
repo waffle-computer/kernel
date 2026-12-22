@@ -694,7 +694,7 @@ export class Kernel {
     return NONE
   }
 
-  /** As on Linux, the numbers begin again after the last one, and those that a process, a group or a session still has are left out. */
+  /** As on Linux, the numbers begin again after the last one, and those that a process, a group, a session or a terminal still has are left out. */
   private newPid(): number {
     const { words } = this
     let pid = words[G.NextPid]! || FIRST_PID
@@ -709,7 +709,15 @@ export class Kernel {
       const row = rowOf(slot)
       if (words[row + P.State] === ProcState.Free) continue
       if (words[row + P.Pid] === pid || words[row + P.Group] === pid || words[row + P.Session] === pid) return true
+      // The leader of a session that lost its terminal still ends the group that was in its foreground.
+      if (words[row + P.Terminal] === -pid) return true
     }
+    return this.isInForeground(pid)
+  }
+  /** A terminal keeps the group in its foreground also when all of that group have ended, until its session names another. */
+  private isInForeground(group: number): boolean {
+    const { words } = this
+    for (let row = TERMINAL_BASE; row < TERMINAL_BASE + MAX_TERMINALS * T.WORDS; row += T.WORDS) if (words[row + T.State] && words[row + T.Foreground] === group) return true
     return false
   }
 
