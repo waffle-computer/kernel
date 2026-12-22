@@ -731,6 +731,7 @@ export class VfsWasiFileSystem implements FileSystem {
 
   /** The entry a final link chain lands on, or the missing name it would create. */
   private resolveFinalLink(dirFd: number, path: string, rooted: boolean): ResolvedPath | number {
+    const epoch = this.lookups.sync()
     // The kernel's one walk decides errors and the 40-link budget for the whole path.
     const followed = this.statAtCached(dirFd, path, true, rooted)
     if (typeof followed === "number") return followed
@@ -744,6 +745,12 @@ export class VfsWasiFileSystem implements FileSystem {
     }
     if (reply.errno !== 0) return posixToWasiErrno(reply.errno)
     const landing = decodePathBytes(reply.payload)
+    // A device's entry version names it, and one reached through links names those too.
+    const isDevice =
+      followed.kind === CachedStatKind.STAT && followed.stat.kind === NodeKinds.DEVICE
+    if (!isDevice && this.lookups.current(epoch)) {
+      return this.resolvedAt(dirFd, landing, false, rooted, followed)
+    }
     const end = this.statAtCached(dirFd, landing, false, rooted)
     if (typeof end === "number") return end
     return this.resolvedAt(dirFd, landing, false, rooted, end)

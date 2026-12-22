@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { decodePathBytes, encodePathBytes } from "../core/path-bytes.js"
+import { allocateTtyTable } from "../proc/tty/table.js"
 import { landingAt } from "../vfs/engine-wasi-ops.js"
 import { VfsGuestClient } from "../vfs/transport/guest-client.js"
 import { ROOT_CALLER } from "../vfs/types.js"
@@ -201,8 +202,8 @@ test("a chain of links costs the same requests however long it is", () => {
     expect(guest.stat(`hop${links}`, true)).toBe(FILE)
     return requests
   }
-  expect(cost(1)).toBe(4)
-  expect(cost(40)).toBe(4)
+  expect(cost(1)).toBe(3)
+  expect(cost(40)).toBe(3)
 })
 
 test("a landing is spelled with the names the walk went through and no links", async () => {
@@ -235,4 +236,13 @@ test("a landing is spelled with the names the walk went through and no links", a
   expect(await landing("../../usr/share/zoneinfo/../none")).toBe("../../usr/share/none")
   await engine.releaseRetainedDirectory(cwd)
   await root.close()
+})
+
+test("a link to a terminal still names that terminal", () => {
+  const { fs, link } = setup({ ttyTable: allocateTtyTable() })
+  link("/tty", "dev/tty")
+  link("/link", "tty")
+  const direct = fs.stat(fs.resolveAbsolute("/dev/tty").node!).ttyDevice
+  expect(direct).toBeDefined()
+  expect(fs.stat(fs.resolveAbsolute("/link").node!).ttyDevice).toEqual(direct)
 })
