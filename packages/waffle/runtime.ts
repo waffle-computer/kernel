@@ -163,6 +163,7 @@ import type {
   VfsIdentity as FilesystemIdentity,
 } from "./vfs/runtime-bridge.js"
 export type { RuntimeStartupStage, RuntimeStartupObserver, VfsDescriptor, VfsErrorCode }
+export { RuntimeFileError, RuntimeFileFailure } from "./core/control/runtime-file-error.js"
 export { FileSizeLimitError, getVfsDescriptor, VfsError } from "./vfs/runtime-bridge.js"
 export type {
   SharedFilesystemOptions,
@@ -273,6 +274,12 @@ export interface RuntimeOptions extends FilesystemRuntimeOptions {
   /** Optional admission metadata; retain a bounded history in the consumer if needed.
    * Observers must not reenter process control. Throws and rejected async returns are ignored. */
   onProcessAdmission?: ProcessAdmissionObserver
+  /**
+   * Errors of the process service that no call returns, such as a `RuntimeFileError` when the first
+   * `fork` cannot download its driver. They are not fatal. Without it they go to `console.error`.
+   * See docs/runtime-startup.md.
+   */
+  readonly onError?: (error: unknown) => void
   /** Capture bounded post-entry operation observations for eligible Preview 1 commands. */
   readonly observeOperations?: boolean
   /** Optional filesystem startup milestones, never awaited. See docs/runtime-startup.md. */
@@ -819,6 +826,7 @@ function constructRuntime(
         identities,
         registry: activeRegistry,
         table,
+        onError: options.onError,
         onProcessAdmission: options.onProcessAdmission,
         observeOperations,
         notificationWorker: options.workers?.notification,

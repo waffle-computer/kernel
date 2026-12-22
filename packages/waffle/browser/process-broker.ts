@@ -291,7 +291,10 @@ export class BrowserProcessBroker {
       (error) => this.report(error),
       strategies?.retirementClock ?? hostPumpClock,
     )
-    this.companions = new CompanionModuleCache({ reservations: options.reservations })
+    this.companions = new CompanionModuleCache({
+      reservations: options.reservations,
+      report: (error) => this.report(error),
+    })
     registerCompanionCache(this, this.companions)
     // The host's collection is the method itself, called with the broker as its receiver.
     this.collectRuntimeProcess =

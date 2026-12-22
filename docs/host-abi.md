@@ -271,6 +271,13 @@ a process owner and run without a memory group or graphics grant. The build tran
   the parent resumes with a negative WASI errno: `ENOMEM` when the browser has no memory left for
   the child, otherwise `EAGAIN`.
 
+The first `fork` in a page downloads `wafflify.wasm`. If that fails, `fork_reserve` returns
+`-EIO` (`-29`), as [a spawn does](#process-admission) when a file it needs cannot be fetched, and
+the page gets [the reason](runtime-startup.md#files-that-fail-to-load-later). Linux has no direct
+equivalent, because its `fork` loads nothing. It keeps `EAGAIN` for a limit and `ENOMEM` for
+memory, and other failures keep their own errno, such as `EPERM` from a security module. `EAGAIN`
+would also make a shell such as Bash wait and fork again for a file that may not exist.
+
 A threaded caller enters signal deferral before reserve. The main thread or any granted
 pthread can call. The process owner admits one attempt per image generation. After capture
 it pauses peer writes while the filesystem clones the committed descriptor table and the

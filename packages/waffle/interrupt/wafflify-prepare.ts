@@ -10,11 +10,11 @@ import { WAFFLIFY_MAXIMUM_BYTES, wafflifyMemoryBytes } from "../memory/wafflify-
 import { withWafflifyMemory } from "../memory/wafflify.js"
 import { WasmImportKind, WasmSection, WasmValType } from "../memory/wasm-format.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
+import { compileDriver } from "./compile-driver.js"
 import { ContinuationAbi } from "./continuation-abi.js"
 import { parsePreparedReceipt, type PreparedReceipt } from "./prepared.js"
 import {
   checkInput,
-  compileDriver,
   driverMessage,
   driverOutput,
   mib,

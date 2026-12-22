@@ -1,4 +1,5 @@
 import { COMPANION_PREPARE_DEADLINE_MS } from "../core/control/companion-transfer.js"
+import { RuntimeFileError } from "../core/control/runtime-file-error.js"
 import { pages, type WasmPages } from "../memory/platform.js"
 import {
   WAFFLIFY_INITIAL_PAGES,
@@ -8,6 +9,7 @@ import {
 } from "../memory/wafflify-limits.js"
 import { withWafflifyMemory, type WafflifyReservations } from "../memory/wafflify.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
+import { compileDriver } from "./compile-driver.js"
 import { BoundedPendingSlot, type PendingWaitOptions } from "./pending-work.js"
 
 export interface Driver extends WebAssembly.Exports {
@@ -38,6 +40,8 @@ export interface WafflifyPage {
   readonly url?: URL
   readonly driverTimeoutMs?: number
   readonly loadCompanion?: CompanionDriverLoader
+  /** Hears once about each download that failed, however many forks waited for it. */
+  readonly report?: (error: RuntimeFileError) => void
 }
 
 const REFUSED = 0
@@ -153,15 +157,6 @@ function synthesizeCompanionModule(
   }
 }
 
-export async function compileDriver(url: URL, signal?: AbortSignal): Promise<WebAssembly.Module> {
-  if (url.protocol !== "file:") return WebAssembly.compileStreaming(fetch(url, { signal }))
-  const adapter = "node:fs/promises"
-  const files: {
-    readFile(url: URL, options?: { signal?: AbortSignal }): Promise<Uint8Array<ArrayBuffer>>
-  } = await import(adapter)
-  return WebAssembly.compile(await files.readFile(url, { signal }))
-}
-
 /** Load the companion build, the only one a page needs, for on-demand synthesis. */
 export async function loadWafflifyCompanion(
   url = new URL("./wafflify.wasm", import.meta.url),
@@ -183,10 +178,19 @@ export function pageCompanionSynthesizer({
   url,
   driverTimeoutMs,
   loadCompanion = loadWafflifyCompanion,
+  report,
 }: WafflifyPage): PageCompanionSynthesizer {
   const defaultLifetimeMs = driverTimeoutMs ?? COMPANION_PREPARE_DEADLINE_MS
   const driverSlot = new BoundedPendingSlot<Awaited<ReturnType<typeof loadWafflifyCompanion>>>()
   let resolved: Awaited<ReturnType<typeof loadWafflifyCompanion>> | undefined
+  const load = async (signal: AbortSignal) => {
+    try {
+      return await loadCompanion(url, signal)
+    } catch (error) {
+      if (error instanceof RuntimeFileError) report?.(error)
+      throw error
+    }
+  }
   return {
     async synthesize(
       source: Uint8Array,
@@ -195,7 +199,7 @@ export function pageCompanionSynthesizer({
       const synthesize =
         resolved ??
         (await driverSlot.run(
-          (signal) => loadCompanion(url, signal),
+          load,
           {
             signal: options?.signal,
             deadlineMs: options?.deadlineMs,
