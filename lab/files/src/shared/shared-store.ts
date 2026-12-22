@@ -787,8 +787,7 @@ export class SharedStore implements Store {
     const size = this.f[(r + I.SIZE) >> 1]!
     const start = position < 0 || (flags & OpenFlag.APPEND) !== 0 ? size : position
     this.openInode(r)
-    if (start > size) this.clearPastEnd(ino, size, start)
-    const errno = this.copyIn(ino, from, start, size)
+    const errno = (start > size ? this.clearPastEnd(ino, size, start) : 0) || this.copyIn(ino, from, start, size)
     if (errno !== 0) return this.abort(errno)
     if (start + from.length > size) this.setFloat(r + I.SIZE, start + from.length)
     this.touch(ino, Date.now())
@@ -842,15 +841,20 @@ export class SharedStore implements Store {
    * Bytes past the end of a file mean nothing: a write that was cut short may have left some there. So a
    * file that grows past `size` without writing right behind it clears the rest of its last page first.
    */
-  private clearPastEnd(ino: number, size: number, until: number): void {
+  private clearPastEnd(ino: number, size: number, until: number): number {
     const within = size % PAGE
-    if (within === 0) return
-    const slot = this.slotOf(ino, Math.floor(size / PAGE), false)
-    const page = slot === 0 ? 0 : this.w[slot]!
-    // A page that is only on disk was saved without anything past its end.
-    if (page <= 0) return
+    const index = Math.floor(size / PAGE)
+    const slot = within === 0 ? 0 : this.slotOf(ino, index, false)
+    const old = slot === 0 ? 0 : this.w[slot]!
+    if (old === 0) return 0
+    if (old < 0) return -Errno.IO
+    const page = this.pageFor(ino, index, slot, old, true, false)
+    if (page === 0) return -Errno.NOSPC
     const at = (this.at.page + page * PAGE_WORDS) * 4
     this.bytes.fill(0, at + within, at + Math.min(PAGE, within + until - size))
+    // The disk may still have the bytes the file had here before it was cut.
+    this.dirtyPage(page)
+    return 0
   }
 
   /** A page to write into: the old one when it may change in place, else a new one with what must be kept. */
@@ -923,7 +927,8 @@ export class SharedStore implements Store {
       if (page > 0) this.freePage(page)
     }
     this.dropMaps(r, keep)
-    if (size > old) this.clearPastEnd(ino, old, size)
+    const errno = size > old ? this.clearPastEnd(ino, old, size) : 0
+    if (errno !== 0) return errno
     this.setFloat(r + I.SIZE, size)
     this.touch(ino, Date.now())
     return 0
