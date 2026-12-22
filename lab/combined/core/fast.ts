@@ -245,8 +245,8 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
 
     w[inodeList] = inodeList === At.HEAD + Head.INODE_FREE ? w[r + I.DIRTY]! : ino + 1
     w[r + I.MODE] = (FileType.FILE << 16) | permissions
-    w[r + I.UID] = who[Who.UID]
-    w[r + I.GID] = who[Who.GID]
+    w[r + I.UID] = who[Who.UID]!
+    w[r + I.GID] = who[Who.GID]!
     w[r + I.NLINK] = 1
     f[(r + I.SIZE) >> 1] = 0
     f[(r + I.ATIME) >> 1] = now
