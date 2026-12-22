@@ -5,18 +5,16 @@ import type { RootedFilesystem } from "../index.js"
 import { decodePathBytes, encodePathBytes } from "../core/path-bytes.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { openAtDir, realpathAt, statAtWithCacheability } from "../vfs/engine-wasi-ops.js"
-import type { RetainedDirRef } from "../vfs/engine-helpers.js"
 import { Errno } from "../vfs/errno.js"
-import { OfdResourceKind, ProcessFdTable } from "../vfs/kernel/ofd.js"
-import { openInStagedNamespace } from "../vfs/kernel/staged-open.js"
 import { ZoneinfoDriver } from "../vfs/shared/zoneinfofs.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
-import { DEFAULT_GUEST_GID, DEFAULT_GUEST_UID, DriverKind, ROOT_CALLER } from "../vfs/types.js"
+import { DEFAULT_GUEST_GID, DEFAULT_GUEST_UID, DriverKind } from "../vfs/types.js"
 import { mkdirPath } from "../vfs/worker/host-file-io.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { catalogMountHarness, rejection } from "./fixtures/catalog-mount-harness.js"
 import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
+import { stagedKind } from "./fixtures/staged-kind.js"
 
 const { cleanup, withBrowserStorage } = catalogMountHarness(afterEach)
 
@@ -188,39 +186,6 @@ async function engineWithRoot(): Promise<VfsEngine> {
 const encode = encodePathBytes
 const errnoOf = async (action: Promise<unknown>) =>
   ((await rejection(action)) as { errno?: number }).errno
-
-/** Open `path` as a spawn's file action does. */
-async function stagedKind(engine: VfsEngine, path: string, cwd?: RetainedDirRef): Promise<string> {
-  const opened = await openInStagedNamespace(
-    {
-      engine,
-      caller: ROOT_CALLER,
-      cwd,
-      fds: new ProcessFdTable(undefined, { lockOwnerPid: 1 }),
-      guestFds: new Map(),
-      virtualOfds: new Map(),
-      hasMachineId: false,
-      pinRegistry: undefined,
-      onLastFdClosed: undefined,
-      onLastRef: undefined,
-    },
-    {
-      path,
-      options: { access: "read" },
-      nonBlock: false,
-      rights: 0xffff_ffffn,
-      wasiRightsBase: 0xffff_ffffn,
-      wasiRightsInheriting: 0xffff_ffffn,
-    },
-    false,
-  )
-  if ("fifo" in opened) throw new Error("unexpected fifo")
-  const { resource } = opened.ofd
-  if (resource.kind !== OfdResourceKind.VFS) throw new Error("unexpected device")
-  const { kind } = await resource.file.stat()
-  await resource.file.close()
-  return kind
-}
 
 describe("the served /usr/share/zoneinfo", () => {
   test("keeps its own path, and its parent is whatever /usr/share is", async () => {

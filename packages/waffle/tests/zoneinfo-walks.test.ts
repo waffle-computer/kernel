@@ -3,12 +3,11 @@ import { decodePathBytes } from "../core/path-bytes.js"
 import { readZoneTzif } from "../core/tz/index.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { Errno, isVfsErrnoError } from "../vfs/errno.js"
-import { OfdResourceKind, ProcessFdTable } from "../vfs/kernel/ofd.js"
-import { openInStagedNamespace } from "../vfs/kernel/staged-open.js"
 import { ZoneinfoDriver } from "../vfs/shared/zoneinfofs.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
-import { type CallerContext, type InodeId, type LookupResult, ROOT_CALLER } from "../vfs/types.js"
+import { type CallerContext, type InodeId, type LookupResult } from "../vfs/types.js"
 import { rejection } from "./fixtures/catalog-mount-harness.js"
+import { stagedKind } from "./fixtures/staged-kind.js"
 
 /** The longest walk below takes about 250. No timeout can stop a walk that never ends. */
 const LOOKUP_LIMIT = 1_000
@@ -120,40 +119,10 @@ const PATHS = [
   "/etc/share/zoneinfo",
 ]
 
-/** Open `path` as a spawn's file action does. */
-async function stagedOpen(engine: VfsEngine, path: string): Promise<void> {
-  const opened = await openInStagedNamespace(
-    {
-      engine,
-      caller: ROOT_CALLER,
-      cwd: undefined,
-      fds: new ProcessFdTable(undefined, { lockOwnerPid: 1 }),
-      guestFds: new Map(),
-      virtualOfds: new Map(),
-      hasMachineId: false,
-      pinRegistry: undefined,
-      onLastFdClosed: undefined,
-      onLastRef: undefined,
-    },
-    {
-      path,
-      options: { access: "read" },
-      nonBlock: false,
-      rights: 0xffff_ffffn,
-      wasiRightsBase: 0xffff_ffffn,
-      wasiRightsInheriting: 0xffff_ffffn,
-    },
-    false,
-  )
-  if ("fifo" in opened) throw new Error("unexpected fifo")
-  const { resource } = opened.ofd
-  if (resource.kind === OfdResourceKind.VFS) await resource.file.close()
-}
-
 const WALKS: readonly ((engine: VfsEngine, path: string) => Promise<unknown>)[] = [
   (engine, path) => engine.statPath(path),
   (engine, path) => engine.statPath(path, { follow: false }),
-  stagedOpen,
+  stagedKind,
 ]
 
 /** Undefined if every walk ends in a result or an errno, else what the first other one threw. */

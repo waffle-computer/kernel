@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { readZoneTzif } from "../core/tz/index.js"
-import type { WatchBatch } from "../index.js"
 import { Errno } from "../vfs/errno.js"
 import { ForkExitMode } from "../vfs/kernel/fork-exit-mode.js"
 import { slotTableByteLength } from "../vfs/kernel/index.js"
@@ -81,7 +80,7 @@ function watch(fs: SharedFilesystem, path: string): Watching {
   let wake = Promise.withResolvers<void>()
   const handle = fs.watch(path, {
     recursive: true,
-    onBatch: (batch: WatchBatch) => {
+    onBatch: (batch) => {
       names.push(...batch.events.map((event) => event.name))
       wake.resolve()
       wake = Promise.withResolvers()
