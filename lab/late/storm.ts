@@ -56,6 +56,8 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
       counts.replaced++
     }
   }
+  /** The last end of each Worker. */
+  const ending = new Map<number, Promise<unknown>>()
   const killing = async (): Promise<void> => {
     while (goesOn()) {
       await pause(pick(REST_MS))
@@ -63,7 +65,9 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
       const number = numbers[pick(numbers.length)]
       if (number === undefined) continue
       counts.kills++
-      await system.kill(number, pick(2) === 0)
+      const isGone = system.kill(number, pick(2) === 0)
+      ending.set(number, isGone)
+      await isGone
       for (const wrong of await system.kernel.auditLive()) failures.push(`after kill ${counts.kills}: ${wrong}`)
       if (!system.remotes.has(number)) await system.start(number)
     }
@@ -78,6 +82,8 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
       } catch (error) {
         if (String(error).includes("hang")) failures.push(String(error), system.whereabouts())
         else counts.ended++
+        // Until it is gone, it can still do what it was asked, such as take away the volume that the next round mounts.
+        await ending.get(number)
       }
     }
   }
