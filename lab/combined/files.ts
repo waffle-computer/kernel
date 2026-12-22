@@ -8,6 +8,7 @@ import { Errno, FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../file
 import { Change } from "../files/src/shared/witness.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
 import { cutToFit, MORE, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
+import { sleep } from "../files/src/shared/sleep.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, MAX_PROCS, USER } from "./kernel/layout.ts"
 
@@ -138,7 +139,7 @@ export class Files extends SharedStore implements Handles {
   /** The page's own thread may not sleep. */
   private awaitAnswer(state: number): void {
     const { w, lock } = this
-    while (Atomics.load(w, state) === LoadState.ASKED) if (lock.mayPark) Atomics.wait(w, state, LoadState.ASKED)
+    while (Atomics.load(w, state) === LoadState.ASKED) if (lock.mayPark) sleep(w, state, LoadState.ASKED)
   }
   /** `BLOCK` while the disk Worker has not answered the process that waits. */
   private answered(at: number): number {

@@ -13,6 +13,7 @@ import { makePlace, type Program } from "../../combined/program.ts"
 import type { SystemImage } from "../../combined/system-image.ts"
 import type { Task } from "../../combined/task.ts"
 import { Turns } from "../../combined/turns.ts"
+import { sleep } from "../../files/src/shared/sleep.ts"
 import { Bell, L, type LaneBuffers, makeLane, Reply, Special, Turn } from "./layout.ts"
 import type { RunnerInit } from "./runner.ts"
 import { ALWAYS, Kind, type Part, SHAPES } from "./shapes.ts"
@@ -183,14 +184,13 @@ export class LaneHost extends Host {
   private sleep(rings: number): void {
     const { bell, kernel } = this
     const loading = this.waiting.size + this.starting.length > 0 && Array.from(this.programs.values()).some(({ loading, module, failed }) => loading && !module && !failed)
-    let limit = loading || this.runners.some(({ isStarting }) => isStarting) ? LOADING_NAP_MS : NAP_MS
+    let limit = loading || this.runners.some(({ isStarting }) => isStarting) ? LOADING_NAP_MS : Infinity
     for (const { p } of this.waiting.values()) limit = Math.min(limit, p.deadline - performance.now())
     kernel.helpStarving()
     const before = kernel.doing(Doing.Sleep)
     Atomics.store(bell, Bell.Asleep, 1)
-    if (limit > 0) Atomics.wait(bell, Bell.Rings, rings, limit)
+    if (limit > 0) sleep(bell, Bell.Rings, rings, limit)
     Atomics.store(bell, Bell.Asleep, 0)
-    kernel.breathe()
     kernel.doing(before)
   }
   private turn(): Promise<void> {

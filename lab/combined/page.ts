@@ -35,8 +35,6 @@ export interface SystemOptions {
    * Without it, one is started that waits for the volume by itself.
    */
   readonly startDisk?: (setup: DiskSetup) => Promise<Worker>
-  /** Longest sleep of the disk Worker without a break, 0 for no breaks. */
-  readonly diskNapMs?: number
   /**
    * How many Workers may run programs, and how many start at once. Without the first it is `mostWorkers`. One is enough
    * to begin with: another is added when programs compute side by side, and ends when it has rested for `restMs`.
@@ -101,8 +99,6 @@ const REST_MS = 10_000
 /** More have not made anything faster: programs then share the caches and the memory of the computer. */
 const MOST_WORKERS = 8
 export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwareConcurrency || 1)
-/** Other sleeping Workers take their breaks as often. */
-const DISK_NAP_MS = 100
 const FIRST_PAGES = 33
 /** No start of a Worker, see `W.Birth`. */
 const NO_BIRTH = 0
@@ -445,12 +441,12 @@ export class System {
 
 /** Mounts the volume, or makes an empty file system in memory. Before that nobody may use the store. */
 async function openFiles(memory: WebAssembly.Memory, at: Layout, options: SystemOptions, pageLock: KeptLock, bell: BellOf | undefined): Promise<Worker | undefined> {
-  const { volume, checkpointAt, diskNapMs = DISK_NAP_MS } = options
+  const { volume, checkpointAt } = options
   if (!volume) {
     SharedStore.format(bufferOf(memory), at, false)
     return undefined
   }
-  const setup: DiskSetup = { memory, at, name: volume, life: pageLock.name, pageLock: pageLock.name, checkpointAt, napMs: diskNapMs, bell }
+  const setup: DiskSetup = { memory, at, name: volume, life: pageLock.name, pageLock: pageLock.name, checkpointAt, bell }
   if (options.startDisk) return options.startDisk(setup)
   let disk: Worker | undefined
   while (!disk) disk = await startDisk(setup, pageLock)

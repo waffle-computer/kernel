@@ -3,14 +3,14 @@
  * The disk Worker of one tab. It gets in line for the volume, and the tab leads once it has both the lock and the open file.
  * From then on it saves for one system after the other, gives the file up and takes it back when the page says so.
  */
+import { diskSleep } from "../combined/disk-sleep.ts"
 import type { DiskSetup } from "../combined/disk-worker.ts"
 import { Kernel } from "../combined/kernel/kernel.ts"
-import { DISK_OWNER, Doing } from "../combined/kernel/layout.ts"
+import { DISK_OWNER } from "../combined/kernel/layout.ts"
 import { bufferOf } from "../combined/kernel/memory.ts"
 import { SiteCleared, VolumeFile } from "../files/src/shared/disk-file.ts"
-import { type DiskSleep, MountOver, runDisk } from "../files/src/shared/disk-loop.ts"
+import { MountOver, runDisk } from "../files/src/shared/disk-loop.ts"
 import { holdLife, holdVolume } from "../files/src/shared/disk-watch.ts"
-import { Head } from "../files/src/shared/layout.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
 import { type GiveBack, isTaken } from "../files/src/shared/web-locks.ts"
 import { DiskNews, type FromDisk, type LineUp, type ToDisk } from "./news.ts"
@@ -104,22 +104,10 @@ async function mount(setup: DiskSetup): Promise<void> {
   disk.lock.onDropped = kernel.mutex.onDropped
   tell(DiskNews.MOUNTED, { mountMs: performance.now() - started })
   try {
-    await runDisk({ w, at: setup.at, owner: STORE_OWNER, disk, file, sleep: sleeper(w, kernel, setup.napMs || Infinity), takeLock: takeTurn, giveLockBack: () => giveBack() })
+    await runDisk({ w, at: setup.at, owner: STORE_OWNER, disk, file, sleep: diskSleep(w, kernel), takeLock: takeTurn, giveLockBack: () => giveBack() })
   } catch (error) {
     kernel.wakeDiskWaiters()
     if (!(error instanceof MountOver)) throw error
-  }
-}
-
-/** WebKit may wait for this Worker before it lets another one go on, and gets it only between two sleeps. */
-function sleeper(w: Int32Array, kernel: Kernel, step: number): DiskSleep {
-  return (wake, limitMs) => {
-    kernel.doing(Doing.Sleep)
-    for (let left = limitMs; left > 0; left -= step) {
-      if (Atomics.wait(w, Head.DISK_WAKE, wake, Math.min(step, left)) !== "timed-out") break
-      kernel.breathe()
-    }
-    kernel.doing(Doing.Commit)
   }
 }
 

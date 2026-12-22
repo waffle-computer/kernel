@@ -26,8 +26,7 @@ const WAYS: Readonly<Record<string, Way>> = {
   stages: { options: { workers: 5, warm: 5, host: { spread: "stages" } }, job: MIXED },
   park: { options: { workers: 24, warm: 8, wait: "park", host: { spread: "stages" } }, job: MIXED },
   "copies-memory": { options: { host: { spread: "none" } }, job: COPIES },
-  copies: { options: { volume: "soak", diskNapMs: 0, host: { spread: "none" } }, job: COPIES },
-  "copies-nap": { options: { volume: "soak", diskNapMs: 100, host: { spread: "none" } }, job: COPIES },
+  copies: { options: { volume: "soak", host: { spread: "none" } }, job: COPIES },
 }
 const HANG_MS = 15_000
 /** A round that takes longer is reported with what the disk did meanwhile. */

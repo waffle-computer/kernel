@@ -1,4 +1,5 @@
 import { Head, LOCK_OWNER, LOCK_WAITERS } from "./layout.ts"
+import { sleep } from "./sleep.ts"
 
 const SPINS = 200
 /** Longer than it takes to wake up, which is up to 50 microseconds. */
@@ -17,7 +18,7 @@ const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?
 export class SharedLock {
   spins = 0
   parks = 0
-  /** A page may not stop in `Atomics.wait`, so it keeps looking. */
+  /** A page may not sleep, so it keeps looking. */
   mayPark = true
   constructor(
     /** The store's words, so that `Head` counts from their start. */
@@ -30,7 +31,7 @@ export class SharedLock {
 
   /** What a Worker does that was told to stop. It holds nothing any more. */
   onRetired: () => never = () => {
-    for (;;) Atomics.wait(this.words, Head.RETIRED + this.owner, 1)
+    for (;;) sleep(this.words, Head.RETIRED + this.owner, 1)
   }
 
   /** True when this Worker still had it: an earlier call threw, as with a full stack, and left a change open. */
@@ -121,7 +122,7 @@ export class SharedLock {
     const marked = this.noteWaiter()
     if (marked === 0) return
     this.parks++
-    Atomics.wait(w, Head.LOCK, marked, PARK_MS)
+    sleep(w, Head.LOCK, marked, PARK_MS)
     if (w[Head.RETIRED + this.owner] !== 0) this.onRetired()
   }
 
