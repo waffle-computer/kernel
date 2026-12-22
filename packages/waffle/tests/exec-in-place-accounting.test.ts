@@ -53,7 +53,11 @@ import {
 import { HolderScope } from "../memory/charges.js"
 import { ALL_PIPE_BUFFER_KINDS } from "../memory/program-buffers.js"
 import { ChargeState } from "../memory/shared-guest.js"
-import { declareModuleMemory } from "../memory/declarations.js"
+import {
+  declareModuleMemory,
+  declareSharedMemoryModule,
+  inspectSharedMemorySource,
+} from "../memory/declarations.js"
 import {
   bytes,
   declareSharedMemoryPlatform,
@@ -98,6 +102,8 @@ import { manualClock } from "./fixtures/manual-clock.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
+import { guestModule, spawnImport } from "./threads-guest-module.js"
+import type { ThreadWorkerPool } from "../browser/process-broker/threads/worker-pool.js"
 import { createTestVfsIdentity } from "./vfs-test-fs.js"
 
 useGlobalWorkerRestore(afterEach)
@@ -366,6 +372,7 @@ interface InPlaceBrokerHarnessOptions {
   /** Native slots the page has. A stopped Worker keeps its slot until its exit. */
   readonly slots?: () => number
   readonly successorModule?: WebAssembly.Module
+  readonly allocateGuestMemory?: () => WebAssembly.Memory
 }
 
 function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
@@ -382,7 +389,12 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
         budgetBytes: bytes(opts.budgetBytes ?? BUDGET_BYTES),
         counts,
       })
-  const ledger = new SharedMemoryLedger(platform, undefined, finalizer.factory)
+  const ledger = new SharedMemoryLedger(
+    platform,
+    undefined,
+    finalizer.factory,
+    opts.allocateGuestMemory,
+  )
   const reservations = ledger.openRuntime(platform)
   const allocControl = (length: number) =>
     reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) })
@@ -743,12 +755,13 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
       } as never,
     )
 
-  async function launchGen1(
-    launchOpts: {
-      readonly resources?: unknown[]
-      readonly beforeLaunch?: (pid: number, transport: WorkerProcessTransport) => void
-    } = {},
-  ) {
+  interface FirstLaunchOptions {
+    readonly resources?: unknown[]
+    readonly beforeLaunch?: (pid: number, transport: WorkerProcessTransport) => void
+    readonly module?: WebAssembly.Module
+  }
+
+  function admitGen1(launchOpts: FirstLaunchOptions = {}) {
     const pid = identities.pid()
     const job = identities.job()
     withoutLedgerControl(() => table.createJob(0, false, job, undefined, undefined, pid))
@@ -787,7 +800,15 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
     }
     transports.set(pid, transport)
     launchOpts.beforeLaunch?.(pid, transport)
-    const { context } = makeContext(pid, transport.generation, outcome)
+    const { context } = makeContext(pid, transport.generation, outcome, {
+      module: launchOpts.module ?? MODULE,
+      interruptible: false,
+    })
+    return { pid, rootRecord, transport, fs1, context }
+  }
+
+  async function launchGen1(launchOpts: FirstLaunchOptions = {}) {
+    const { pid, rootRecord, transport, fs1, context } = admitGen1(launchOpts)
     const handle = images.launchWorker(context, {
       [preview1Launch]: true,
       worker: builtinPreview1(),
@@ -890,6 +911,7 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
     reports,
     vfsHooks,
     commands,
+    admitGen1,
     launchGen1,
     reserveGen2,
     installGen2,
@@ -2628,3 +2650,52 @@ test(
   },
   SUBPROCESS_TEST_MS,
 )
+
+const SHARED_BYTES = guestModule({ imports: [spawnImport], initial: [] })
+const SHARED_MODULE = new WebAssembly.Module(SHARED_BYTES)
+declareModuleMemory(SHARED_MODULE, SHARED_BYTES)
+declareSharedMemoryModule(SHARED_MODULE, inspectSharedMemorySource(SHARED_BYTES)!)
+
+for (const [engine, refusal] of [
+  ["a RangeError", () => new RangeError("could not allocate memory")],
+  ["Firefox's plain string", () => "out of memory"],
+] as const) {
+  test(
+    `a threaded launch refused memory with ${engine} starts once the idle thread Workers are gone`,
+    async () => {
+      let memoryHeld = false
+      let evictions = 0
+      const h = createInPlaceBrokerHarness({
+        unbounded: true,
+        allocateGuestMemory: () => {
+          if (memoryHeld) throw refusal()
+          return new WebAssembly.Memory({ initial: 2, maximum: 512, shared: true })
+        },
+      })
+      const threads = {
+        evictAll: () => {
+          if (!memoryHeld) return undefined
+          evictions++
+          return Bun.sleep(1).then(() => {
+            memoryHeld = false
+          })
+        },
+        evictAndSettleSpare: () => undefined,
+        dispose() {},
+        settled: async () => {},
+      }
+      try {
+        await h.launchGen1()
+        h.workers.threads = threads as unknown as ThreadWorkerPool
+        memoryHeld = true
+        onLaterMacrotask(() => completeTerminatedWorkers(h.createdWorkers))
+        const { context } = h.admitGen1({ module: SHARED_MODULE })
+        await Promise.resolve().then(() => h.retryingLaunch(context))
+        expect(evictions).toBe(1)
+      } finally {
+        await h.dispose()
+      }
+    },
+    SUBPROCESS_TEST_MS,
+  )
+}
