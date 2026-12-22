@@ -509,6 +509,11 @@ export function captureWorkerLaunch<R extends RuntimeWorkerRequest>(
   }
 }
 
+const deviceFiles = {
+  audio: () => import("../audio/audio-guest.js"),
+  media: () => import("../media/media-guest.js"),
+}
+
 /**
  * The launch owns each port until its adapter takes over. A secondary thread only drops its
  * own ports, even when startup fails with other threads already using the shared devices.
@@ -522,7 +527,10 @@ export class WorkerDevices {
   readonly hasAudio: boolean
   readonly hasMedia: boolean
 
-  constructor(req: RuntimeWorkerRequest) {
+  constructor(
+    req: Pick<RuntimeWorkerRequest, "audio" | "media">,
+    private readonly files: typeof deviceFiles = deviceFiles,
+  ) {
     this.pendingAudio = req.audio
     this.pendingMedia = req.media
     this.hasAudio = req.audio !== undefined
@@ -553,13 +561,13 @@ export class WorkerDevices {
       signalDispatcher: () => dispatcher?.dispatchPendingSignals(),
     }
     if (this.hasAudio || imports.audio) {
-      const { prepareAudio, realmState } = await import("../audio/audio-guest.js")
+      const { prepareAudio, realmState } = await this.files.audio()
       this.share(realmState)
       this.audio = prepareAudio(this.pendingAudio, memory, live, signals)
       this.pendingAudio = undefined
     }
     if (this.hasMedia || imports.media) {
-      const { prepareMedia, realmState } = await import("../media/media-guest.js")
+      const { prepareMedia, realmState } = await this.files.media()
       this.share(realmState)
       this.media = prepareMedia(this.pendingMedia, memory, live, signals)
       this.pendingMedia = undefined

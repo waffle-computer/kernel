@@ -4,8 +4,9 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { parseSync } from "oxc-parser"
-import { realmState, shareRealmState } from "../browser/worker/realm-state.js"
+import { realmState, shareRealmState, type RealmState } from "../browser/worker/realm-state.js"
 import { WorkerCopyFence } from "../browser/worker/copy-fence.js"
+import { WorkerDevices } from "../browser/worker/process-bindings.js"
 import {
   AUDIO_HEADER_BYTES,
   AUDIO_HEADER_WORDS,
@@ -304,6 +305,54 @@ for (const device of DEVICES) {
     expect(events).toEqual(["next image"])
   })
 }
+
+/** The shared state of a device file that only records what it is given. */
+function recordedState() {
+  const parks: unknown[] = []
+  let allocator: unknown
+  const state: RealmState = {
+    installSharedControlAllocator(installed) {
+      allocator = installed
+      return () => void (allocator = undefined)
+    },
+    observeWorkerParks: (observer) => void parks.push(observer),
+    observeWorkerWrites() {},
+  }
+  return { state, parks, allocator: () => allocator }
+}
+
+test("a program Worker shares its state with the audio and media files until its image ends", async () => {
+  const audio = recordedState()
+  const media = recordedState()
+  const workerDevices = new WorkerDevices(
+    {},
+    {
+      audio: async () => ({ ...devices.audio, realmState: audio.state }),
+      media: async () => ({ ...devices.media, realmState: media.state }),
+    },
+  )
+  const memory = new WebAssembly.Memory({ initial: 1 })
+  const imports = { audio: true, media: true, staticFork: false }
+  await workerDevices.prepare(
+    imports,
+    () => memory,
+    () => {},
+    undefined,
+  )
+  const observer = { park() {}, resume() {} }
+  observeWorkerParks(observer)
+  cleanup.push(() => observeWorkerParks(undefined))
+  for (const { parks, allocator } of [audio, media]) {
+    expect(parks.at(-1)).toBe(observer)
+    expect(allocator()).toBeFunction()
+  }
+  workerDevices.end()
+  observeWorkerParks(observer)
+  for (const { parks, allocator } of [audio, media]) {
+    expect(parks.at(-1)).toBeUndefined()
+    expect(allocator()).toBeUndefined()
+  }
+})
 
 test("a file takes the observers that were installed before it loaded", () => {
   const rig = boundedRig("audio")
