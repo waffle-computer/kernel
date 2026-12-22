@@ -1,10 +1,4 @@
-import {
-  ActorKilledError,
-  TICKS_PER_MS,
-  type Actor,
-  type Program,
-  type World,
-} from "../simulator.ts"
+import { ActorKilledError, type Actor, type Program, type World } from "../simulator.ts"
 import type { Content } from "./content.ts"
 import { ExpectedWorkspace, Presence } from "./expected-workspaces.ts"
 import type * as guestProgram from "./guest-program.ts"
@@ -13,7 +7,7 @@ import type * as kernelProgram from "./kernel-worker-program.ts"
 import { done, type Outcome } from "./outcome.ts"
 import type * as runtimePage from "./runtime-page.ts"
 import type { Charges, FilesystemWorkers } from "./runtime-page.ts"
-import { FailureCode, Pace, Site, type Crash, type SiteOptions } from "./site.ts"
+import { FailureCode, Site, type Crash, type SiteOptions } from "./site.ts"
 import { workspaceLockName } from "../../../vfs/diskfs/workspace-lock.ts"
 
 export const RuntimeCheck = {

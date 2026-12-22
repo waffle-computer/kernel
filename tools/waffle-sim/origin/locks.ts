@@ -131,7 +131,11 @@ export class FakeLocks {
       const { signal } = opts
       if (signal?.aborted) return reject(signal.reason)
       signal?.addEventListener("abort", () => this.withdraw(entry, signal.reason), { once: true })
-      this.call(client, () => this.admit(entry, opts))
+      this.call(client, () => {
+        if (opts.steal) return this.steal(entry)
+        if (opts.ifAvailable && !this.isFree(entry)) return this.turnAway(entry)
+        this.admit(entry)
+      })
     })
   }
 
@@ -278,10 +282,8 @@ export class FakeLocks {
     }
   }
 
-  private admit(entry: Entry, { steal, ifAvailable }: Options): void {
-    if (steal) return this.steal(entry)
-    if (!this.queue(entry.name).length && this.grantable(entry)) return this.grant(entry)
-    if (ifAvailable) return this.turnAway(entry)
+  private admit(entry: Entry): void {
+    if (this.isFree(entry)) return this.grant(entry)
     this.queue(entry.name).push(entry)
     notify(this.queueWatchers, entry.name)
   }
@@ -290,6 +292,11 @@ export class FakeLocks {
     const [other] = this.holders(entry.name).concat(this.queue(entry.name))
     this.onUnavailable?.(entry.name, entry.client, other!.client)
     this.post(entry, () => this.settle(entry, null))
+  }
+
+  /** Whether `entry` can have its lock at once: nobody is in its way, and nobody came before it. */
+  private isFree(entry: Entry): boolean {
+    return !this.queue(entry.name).length && this.grantable(entry)
   }
 
   /** Exclusive needs the lock free; shared needs no exclusive holder. */

@@ -110,7 +110,8 @@ export class StorageRules {
         (file) =>
           file.alive &&
           placeOf(file.path)?.lock === lock &&
-          this.browser.pageOf(file.client) === page,
+          this.browser.pageOf(file.client) === page &&
+          this.canBeProven(file.client),
       )
     const detail = `${client} gives ${lock} away, and ${held?.client} still holds ${held?.path}`
     this.world.always(StorageRule.WORKER_GONE_FIRST, !held, GIVEN_AWAY, detail)
@@ -120,7 +121,7 @@ export class StorageRules {
   workerGone(client: string, path: string): void {
     const place = placeOf(path)
     const page = this.browser.pageOf(client)
-    if (!place || !this.mustLock(page)) return
+    if (!place || !this.mustLock(page) || !this.canBeProven(client)) return
     const kept = this.holdsFor(client, place.lock)
     const detail = `${client} held ${path}, and ${page.name} no longer ${place.lock}`
     this.world.always(StorageRule.WORKER_GONE_FIRST, kept, GIVEN_AWAY, detail)
@@ -159,6 +160,14 @@ export class StorageRules {
     return page.alive && !this.bereft.has(page)
   }
 
+  /**
+   * Whether the page of `client` can tell when that Worker is gone. It asks for a lock the Worker
+   * holds, and gets it at once if the two have different lock managers.
+   */
+  private canBeProven(client: string): boolean {
+    return this.browser.sharesLocks(client)
+  }
+
   private checkWriter({ client, call, path }: StorageStep, { lock }: Place): void {
     if (!this.mustLock(this.browser.pageOf(client))) return
     const holder = this.browser.holderOf(lock, client) ?? "nobody"
@@ -187,6 +196,7 @@ export class StorageRules {
         held.client !== client &&
         held.alive &&
         this.mustLock(this.browser.pageOf(held.client)) &&
+        this.canBeProven(held.client) &&
         !this.holdsFor(held.client, lock),
     )
     const detail = `${client} opens ${directory}, where ${other?.client} still holds ${other?.path}`

@@ -202,6 +202,15 @@ export class Browser implements OriginTasks {
     )
   }
 
+  /**
+   * Whether `client` and its page got the same lock manager. In Chromium a Worker from after a clear
+   * and a page from before it did not.
+   */
+  sharesLocks(client: string): boolean {
+    const { owner, locks } = this.named(client)
+    return this.client(owner).locks === locks
+  }
+
   /** Who holds `lock` in the lock manager that `client` got. */
   holderOf(lock: string, client: string): string | undefined {
     return this.named(client).locks.holder(lock)
