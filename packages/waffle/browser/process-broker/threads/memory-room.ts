@@ -24,3 +24,9 @@ export function idleRoom(error: unknown, workers: ReadyWorkerPool): Promise<void
   if (isWorkerQuotaError(error)) return workers.reclaimWorkerSlot()
   return noRoom(error) ? workers.threads?.evictAll() : undefined
 }
+
+/** Asks idle Workers that a failed wake may need to leave. Nothing waits for them. */
+export function askIdleRoom(error: unknown, workers: ReadyWorkerPool): void {
+  if (isWorkerQuotaError(error)) workers.stopOneIdle()
+  else if (noRoom(error)) workers.threads?.stopIdle()
+}
