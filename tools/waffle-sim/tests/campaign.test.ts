@@ -57,16 +57,24 @@ test("every smaller case that is tried is reported, so a long search is no hang"
   expect(reported).toBe(runs)
 })
 
-test("a trace with a changed line does not replay in a fresh process", async () => {
+test("a trace of another run or another build does not replay in a fresh process", async () => {
   const report = await campaign({ mutant: SPLIT_ADD, seeds: [1n], requireCoverage: false })
   const { minimized } = report.failures[0]!
-  const changed = join(out, "changed.jsonl")
-  await Bun.write(changed, (await Bun.file(minimized).text()).replace('"at":0', '"at":1'))
-  const [same, other] = await Promise.all(
-    [minimized, changed].map((path) => runInWorker(MAIN, { kind: JobKind.REPLAY, path })),
-  )
-  expect(same!.problem).toBeUndefined()
-  expect(other!.problem).toStartWith("ReplayDivergence: Line 2 was")
+  const text = await Bun.file(minimized).text()
+  const traces = {
+    [minimized]: text,
+    [join(out, "changed-event.jsonl")]: text.replace('"at":0', '"at":1'),
+    [join(out, "changed-build.jsonl")]: text.replace(/"build":"[^"]*/, '"build":"another'),
+  }
+  const replays = Object.entries(traces).map(async ([path, lines]) => {
+    await Bun.write(path, lines)
+    return (await runInWorker(MAIN, { kind: JobKind.REPLAY, path })).problem
+  })
+  expect(await Promise.all(replays)).toEqual([
+    undefined,
+    expect.stringMatching(/^ReplayDivergence: Line 2 was/),
+    expect.stringMatching(/^ReplayDivergence: Line 1 was .*"build":"another"/),
+  ])
 })
 
 test("a campaign fails when nothing catches the mutant", async () => {

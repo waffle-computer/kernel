@@ -79,9 +79,9 @@ bun run test:sim                            # the simulator's own tests, as CI r
 ```
 
 A failure names the promise that broke. The command prints two traces: the run of the seed, and
-the smallest case that fails in the same way. `--trace` stops at the first line that differs, so a
-trace from older code can stop matching when the code changes. The seed and input at its top still
-show the case.
+the smallest case that fails in the same way. `--trace` stops at the first line that differs. The
+top line names the build, so a trace only replays on the code that made it. Its seed and input still
+show the case after the code changes.
 
 A campaign also fails when a declared check never ran or a declared rare state was never reached.
 When a program needs another browser global, add it to `allowlist.ts` together with its simulated
