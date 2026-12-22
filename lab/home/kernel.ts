@@ -65,6 +65,8 @@ export interface Options {
   readonly sparePages?: number
   /** Start every program through one function that was made `promising` once. */
   readonly oneEntrance?: boolean
+  /** Run programs on the Worker's own stack, for tests of programs that never wait. */
+  readonly ownStack?: boolean
   /** Treat a fork as `vfork`: the child works in the parent's memory and nothing is copied. */
   readonly shared?: boolean
   /** Look at the clock after this many system calls, or this much data. Zero looks only at loop checks. */
@@ -75,6 +77,10 @@ export interface Options {
   readonly diagnostic?: (text: string) => void
   /** Told about every call, for debugging. */
   readonly trace?: (line: string) => void
+}
+const plainEntrance: Entrance = {
+  start: (run) => async () => (run as () => number)(),
+  dispatch: (run) => async () => (run as () => number)(),
 }
 export interface Launch {
   readonly argv: readonly string[]
@@ -135,7 +141,7 @@ export class Kernel implements Calls<Proc> {
     this.lentSliceMs = options.lentSliceMs ?? 1
     this.borrow = options.borrow ?? true
     this.memories = new MemoryPool(options.sparePages)
-    this.entrance = jspiEntrance(options.oneEntrance)
+    this.entrance = options.ownStack ? plainEntrance : jspiEntrance(options.oneEntrance)
     this.init = new Proc(1, undefined, 1, this.tree.root)
     this.processes.set(1, this.init)
     this.calls = options.trace ? traced(this, options.trace) : this

@@ -6,6 +6,7 @@ import { Kernel, type Options } from "./kernel.ts"
 import { ENV, loadPrograms, type ProgramRow } from "./load.ts"
 import { importCosts } from "./imports-cost.ts"
 import { loop, sh, spawnLoop, storm } from "./shell.ts"
+import { stackFault } from "./stack-fault.ts"
 
 let kernel: Kernel
 let diagnostics = ""
@@ -45,8 +46,14 @@ const ops = {
   spawnLoop: (program: string, count: number, batches: number) => spawnLoop(kernel, program, count, batches),
   storm: (command: string, commands: number, limitMs: number) => storm(kernel, command, commands, limitMs),
   importCosts,
+  stackFault,
   diagnostics: async () => diagnostics,
   abuse: () => abuse(kernel),
+  /** Run one program without a shell. */
+  async direct(argv: readonly string[]) {
+    const { code, signal } = await kernel.run({ argv, env: ENV, cwd: "/work", stdout: () => {}, stderr: () => {} })
+    return `code ${code} signal ${signal}`
+  },
   interrupt: (argv: readonly string[]) => interrupt(kernel, argv),
   neighbour: (guest: string) => neighbour(kernel, guest),
   crowd: (asked: number) => crowd(kernel, asked),

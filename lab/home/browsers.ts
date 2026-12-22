@@ -12,6 +12,8 @@ const LINUX = {
   firefox: `${CACHE}/firefox-1572/firefox/firefox`,
   webkit: `${CACHE}/webkit-2388/pw_run.sh`,
 } as const
+/** The version that the Mac has. */
+export const OLDER_CHROMIUM = `${CACHE}/chromium_headless_shell-1255/chrome-headless-shell-linux64/chrome-headless-shell`
 const MAC = {
   chromium: `${MAC_CACHE}/chromium_headless_shell-1255/chrome-headless-shell-mac-arm64/chrome-headless-shell`,
   firefox: `${MAC_CACHE}/firefox-1572/firefox/Nightly.app/Contents/MacOS/firefox`,
@@ -47,7 +49,11 @@ export async function buildInto(out: string): Promise<void> {
   await Bun.write(`${out}/guest.wasm`, Bun.file(process.env.GUEST ?? "/work/tmp/wh/guests/guest.wasm"))
 }
 
-export async function openLab(engine: Engine): Promise<Lab> {
+export interface LaunchOptions {
+  readonly args?: readonly string[]
+  readonly executablePath?: string
+}
+export async function openLab(engine: Engine, options: LaunchOptions = {}): Promise<Lab> {
   const dist = await build()
   const files: Record<string, string> = { "/page.js": `${dist}/page.js`, "/worker.js": `${dist}/worker.js`, "/wafflify.wasm": `${dist}/wafflify.wasm`, "/guest.wasm": `${dist}/guest.wasm` }
   const server = Bun.serve({
@@ -62,7 +68,7 @@ export async function openLab(engine: Engine): Promise<Lab> {
     },
   })
   const playwright = await import(PLAYWRIGHT)
-  const browser = await playwright[engine].launch({ executablePath: ENGINES[engine] })
+  const browser = await playwright[engine].launch({ executablePath: ENGINES[engine], ...options })
   const page = await browser.newPage()
   page.on("pageerror", (error: Error) => console.error("page error", error.message))
   page.on("console", (message: { text(): string }) => console.error("console", message.text()))
