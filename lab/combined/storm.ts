@@ -44,7 +44,7 @@ const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout
 
 export async function storm(system: System, { seconds, mark, restMs, side, inside = 0 }: StormPlan) {
   const failures: string[] = []
-  const counts = { inside: 0, scripts: 0, right: 0, hit: 0, kills: 0, marked: 0, heldKernel: 0, heldStore: 0, undone: 0 }
+  const counts = { inside: 0, scripts: 0, right: 0, hit: 0, kills: 0, marked: 0, held: 0, undone: 0, finished: 0 }
   const overMs: number[] = []
   const goneMs: number[] = []
   const end = performance.now() + seconds * 1000
@@ -52,10 +52,10 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
   await system.call("sh", ["clear >/dev/null; seq 1 3 | sort | cat | head -n 1 | wc -l; find / -name x; rm -f x; mkdir -p x; rm -r x; cp /tree/d0/f0 y; rm y; files append y x 1; rm y"])
   const before = system.kernel.counts()
 
-  const note = ({ heldKernel, heldStore, undone, overMs: over, goneMs: gone }: Burial): void => {
-    counts.heldKernel += Number(heldKernel)
-    counts.heldStore += Number(heldStore)
+  const note = ({ held, undone, overMs: over, goneMs: gone }: Burial): void => {
+    counts.held += Number(held)
     counts.undone += Number(undone > 0)
+    counts.finished += Number(undone < 0)
     overMs.push(over)
     goneMs.push(gone)
   }
@@ -99,10 +99,10 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
   const after = system.kernel.counts()
   if (JSON.stringify(after) !== JSON.stringify(before)) failures.push(`left behind ${JSON.stringify(after)}, before ${JSON.stringify(before)}`)
   failures.push(...(await system.audit()))
-  if (await system.files.lockAsync(1000)) {
-    system.files.unlock()
+  if (await system.files.lock.takeAsync(1000)) {
+    system.files.lock.drop()
     failures.push(...check(system.files))
-  } else failures.push("the store's lock stays taken")
+  } else failures.push("the lock stays taken")
   const at = (list: number[], share: number): number => Number((list.toSorted((a, b) => a - b)[Math.floor(list.length * share)] ?? NaN).toFixed(2))
   return { ...counts, overMs: [at(overMs, 0.5), at(overMs, 0.95), at(overMs, 1 - 1e-9)], goneMs: [at(goneMs, 0.5), at(goneMs, 0.95), at(goneMs, 1 - 1e-9)], failures: failures.slice(0, 12) }
 }

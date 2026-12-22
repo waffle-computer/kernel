@@ -15,15 +15,15 @@ import { rustChecked } from "./version.ts"
 
 const PATH_AT = 1024
 const OUT_AT = 8192
-const READ = 0x2n
-const WRITE = 0x40n
+const READ = 0x2
+const WRITE = 0x40
 const encoder = new TextEncoder()
 type Call = (world: World) => number
 
 function open(path: string, oflags = 0, rights = READ, mode = 0o644, fdflags = 0): Call {
   return (world) => {
     world.guest.bytes.set(encoder.encode(path), PATH_AT)
-    const errno = world.five.open(AT_CWD, FOLLOW, PATH_AT, path.length, oflags, rights, 0n, fdflags, mode, OUT_AT)
+    const errno = world.five.open(AT_CWD, FOLLOW, PATH_AT, path.length, oflags, rights, fdflags, mode, OUT_AT)
     return errno === 0 ? world.guest.view.getInt32(OUT_AT, true) : -errno
   }
 }
@@ -34,7 +34,7 @@ const mask = (how: number, bits: bigint): Call => (world) => {
 interface Case { readonly name: string; readonly before: readonly Call[]; readonly call: Call; readonly result: number }
 const CASES: readonly Case[] = [
   { name: "open", before: [], call: open("/etc/passwd"), result: 0 },
-  { name: "open a directory for its name", before: [], call: open("/home/u/pub", Open.PATH | Open.CLOEXEC, 0n), result: 0 },
+  { name: "open a directory for its name", before: [], call: open("/home/u/pub", Open.PATH | Open.CLOEXEC, 0), result: 0 },
   { name: "open that fails", before: [], call: open("/not/there"), result: -44 },
   { name: "open makes a file", before: [], call: open("/open/made", Open.CREAT, WRITE), result: 0 },
   { name: "open makes a file with a long name", before: [], call: open(`/open/${LONG}-${LONG}-${LONG}`, Open.CREAT | Open.EXCL, WRITE), result: 0 },

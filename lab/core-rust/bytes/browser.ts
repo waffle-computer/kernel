@@ -2,13 +2,12 @@
 import { mkdtemp, rm } from "node:fs/promises"
 import { loadavg } from "node:os"
 import { ENGINES, type Engine, PLAYWRIGHT } from "../../home/browsers.ts"
+import { FIREFOX_PREFS } from "../../combined/browsers.ts"
 import { SCRATCH } from "../../combined/places.ts"
 import { MODULES } from "../core.ts"
 import { type Costs, FILES } from "./bytes.ts"
 import type { StartCosts } from "./starts.ts"
 
-/** The build of Playwright records a stack for every async step. The Firefox that people have does not. */
-const FIREFOX_PREFS = { "javascript.options.asyncstack": false }
 const HERE = import.meta.dir
 const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" }
 const engine = (process.argv[2] ?? "chromium") as Engine

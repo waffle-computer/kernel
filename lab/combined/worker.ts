@@ -6,10 +6,12 @@ import type { Layout } from "../files/src/shared/layout.ts"
 import { CASES } from "../home/cases.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { auditFiles } from "./audit.ts"
+import { versionOf } from "./core/version.ts"
 import { DASH, ENV, type ExitStatus, type Result, run, sh } from "./driver.ts"
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Condemned, Kernel } from "./kernel/kernel.ts"
+import { bufferOf } from "./kernel/memory.ts"
 import { DriverHost, ParkHost } from "./park-host.ts"
 import type { Compiled, Synthesize } from "./program.ts"
 import { idleShells, prompts } from "./prompt.ts"
@@ -18,8 +20,7 @@ import { SuspendHost } from "./suspend-host.ts"
 import { type ImageData, SystemImage } from "./system-image.ts"
 
 export interface WorkerSetup {
-  readonly tables: SharedArrayBuffer
-  readonly memory: SharedArrayBuffer
+  readonly memory: WebAssembly.Memory
   readonly at: Layout
   readonly image: ImageData
   readonly number: number
@@ -54,13 +55,13 @@ async function loadSynthesizer(): Promise<Synthesize> {
 
 /** Programs that other Workers compiled while this one was starting. */
 const early: Compiled[] = []
-async function start({ tables, memory, at, image, number, lockName, options, known, wait }: WorkerSetup): Promise<void> {
+async function start({ memory, at, image, number, lockName, options, known, wait }: WorkerSetup): Promise<void> {
   // Held for as long as this Worker lives, so that whoever ends it can tell when it is gone.
   await new Promise<void>((held) => {
     void navigator.locks.request(lockName, () => new Promise(() => held()))
   })
-  kernel = new Kernel(tables, number)
-  files = new Files(memory, at, number + 1)
+  kernel = new Kernel(memory, at, number)
+  files = new Files(bufferOf(memory), at, number + 1)
   const all: HostOptions = {
     ...options,
     synthesizer: () => (synthesizer ??= loadSynthesizer()),
@@ -68,6 +69,7 @@ async function start({ tables, memory, at, image, number, lockName, options, kno
     diagnostic: (text) => void (diagnostics += text),
   }
   const programs = new SystemImage(image)
+  await versionOf(options.five).load?.()
   const Parked = number === HOME ? DriverHost : ParkHost
   host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await all.synthesizer()) : new SuspendHost(kernel, files, programs, all)) as typeof host
   for (const compiled of known.concat(early.splice(0))) host.learn(compiled)

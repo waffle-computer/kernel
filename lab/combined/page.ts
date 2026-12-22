@@ -1,15 +1,17 @@
-/** The page: makes the shared memories, starts Workers when they are wanted, and ends them. */
+/** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
 import { buildOf, type Core, type CoreModules } from "../core-rust/core.ts"
 import { diskLock } from "../files/src/shared/disk-watch.ts"
-import { Head, LAB_SIZES, type Layout, layoutOf } from "../files/src/shared/layout.ts"
+import { Head, type Layout } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { auditFiles } from "./audit.ts"
 import { type Burial, takeForGood, Undertaker, whenReleased } from "./burial.ts"
+import type { PartAnswer, PartRequest } from "./core/contract-worker.ts"
 import type { DiskSetup } from "./disk-worker.ts"
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
-import { DISK_OWNER, G, PAGE_OWNER, tablesMemory } from "./kernel/layout.ts"
+import { DISK_OWNER, G, PAGE_OWNER } from "./kernel/layout.ts"
+import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import type { Compiled } from "./program.ts"
 import type { SlotCounts } from "./slots.ts"
@@ -86,16 +88,15 @@ export class System {
   private readonly run = `lab-${Math.random()}`
 
   private constructor(
-    readonly tables: SharedArrayBuffer,
-    readonly memory: SharedArrayBuffer,
+    readonly memory: WebAssembly.Memory,
     readonly at: Layout,
     readonly image: ImageData,
     readonly options: SystemOptions,
     readonly core: CoreModules | undefined,
   ) {
-    this.kernel = new Kernel(tables, PAGE_OWNER)
-    this.files = new Files(memory, at, PAGE_OWNER + 1)
-    this.files.lock.mayPark = false
+    this.kernel = new Kernel(memory, at, PAGE_OWNER)
+    this.files = new Files(bufferOf(memory), at, PAGE_OWNER + 1)
+    this.files.lock.mayPark = this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
     this.wait = options.wait ?? ("Suspending" in WebAssembly ? Wait.SUSPEND : Wait.PARK)
     // Programs that park need a Worker each, and one Worker only starts them.
@@ -106,15 +107,13 @@ export class System {
     const { programs } = (await (await fetch("/programs/manifest.json")).json()) as { programs: ProgramRow[] }
     const guests = (options.guests ?? []).map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
     const image = await loadImage(programs.concat(guests), (id) => bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`))
-    const at = layoutOf({ ...LAB_SIZES, pages: options.pages ?? LAB_SIZES.pages })
-    const shared = tablesMemory()
-    const tables = shared.buffer as unknown as SharedArrayBuffer
-    const core = options.core ? { ...(await loadCore(options.core)), tables: shared } : undefined
-    const memory = new SharedArrayBuffer(at.bytes)
+    const at = storeLayout(options.pages)
+    const memory = newMemory(at)
+    const core = options.core ? { ...(await loadCore(options.core)), tables: memory } : undefined
     let disk: Worker | undefined
-    if (options.volume) disk = await startDisk({ tables, memory, at, name: options.volume, checkpointAt: options.checkpointAt, napMs: options.diskNapMs ?? DISK_NAP_MS })
-    else SharedStore.format(memory, at, false)
-    const system = new System(tables, memory, at, image, options, core)
+    if (options.volume) disk = await startDisk({ memory, at, name: options.volume, checkpointAt: options.checkpointAt, napMs: options.diskNapMs ?? DISK_NAP_MS })
+    else SharedStore.format(bufferOf(memory), at, false)
+    const system = new System(memory, at, image, options, core)
     system.disk = disk
     if (options.volume) system.diskLost = system.watchDisk(diskLock(options.volume))
     installImage(system.files, new SystemImage(image))
@@ -150,7 +149,7 @@ export class System {
       else if ("compiled" in data) this.share(data.compiled, number)
       else this.receive(data)
     }
-    this.send(remote, { setup: { tables: this.tables, memory: this.memory, at: this.at, image: this.image, number, lockName, options: { ...this.options.host, core: this.core }, known: this.compiled, wait: this.wait } })
+    this.send(remote, { setup: { memory: this.memory, at: this.at, image: this.image, number, lockName, options: { ...this.options.host, core: this.core }, known: this.compiled, wait: this.wait } })
     await remote.ready
   }
   private send({ worker }: Remote, message: ToWorker): void {
@@ -239,7 +238,7 @@ export class System {
   }
   whereabouts(): string {
     const { w } = this.files
-    const heads = ["LOCK", "WAITERS", "DISK_WAKE", "DISK_IDLE", "SYNC_WANT", "SYNC_DONE", "COMMITS"] as const
+    const heads = ["LOCK", "DISK_WAKE", "DISK_IDLE", "SYNC_WANT", "SYNC_DONE", "COMMITS"] as const
     return this.kernel.describe().concat(heads.map((name) => `${name} ${w[Head[name]]}`)).join("\n")
   }
   /** Give everything up. */
@@ -319,6 +318,19 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   async printed() {
     return printed
+  },
+  /** One part of the contract test for a version of the calls in `core/`. */
+  async contract(version: string, part: string) {
+    const worker = new Worker("/contract-worker.js", { type: "module" })
+    const request: PartRequest = { version, part }
+    const answer = await new Promise<PartAnswer>((resolve, reject) => {
+      worker.onmessage = ({ data }: MessageEvent<PartAnswer>) => resolve(data)
+      worker.onerror = (event) => reject(new Error(event.message))
+      worker.postMessage(request)
+    })
+    worker.terminate()
+    if ("error" in answer) throw new Error(answer.error)
+    return answer
   },
   /** End the disk Worker in the middle of whatever it does. */
   async killDisk() {

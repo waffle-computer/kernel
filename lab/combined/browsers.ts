@@ -6,6 +6,8 @@ import { GUEST_NAMES } from "./guest-names.ts"
 import { GUESTS, PROGRAMS, SCRATCH, WAFFLIFY } from "./places.ts"
 
 const HERE = import.meta.dir
+/** The build of Playwright records a stack for every async step. The Firefox that people have does not. */
+export const FIREFOX_PREFS = { "javascript.options.asyncstack": false }
 /** What `lab/core-rust/build.ts` made. */
 const CORE_OUT = `${HERE}/../core-rust/out`
 const CORE = ["plain/kernel", "plain/bridge", "checked/kernel", "checked/bridge"].map((name) => `core/${name}.wasm`)
@@ -27,7 +29,7 @@ export interface Lab {
 /** A job that waits in a queue runs a build made beforehand, whose directory `LAB_DIST` names. */
 const FROZEN = process.env.LAB_DIST
 export async function buildInto(out: string): Promise<void> {
-  const built = await Bun.build({ entrypoints: ["page.ts", "worker.ts", "disk-worker.ts"].map((name) => `${HERE}/${name}`), outdir: out, target: "browser", format: "esm" })
+  const built = await Bun.build({ entrypoints: ["page.ts", "worker.ts", "disk-worker.ts", "core/contract-worker.ts"].map((name) => `${HERE}/${name}`), outdir: out, naming: "[name].[ext]", define: { "process.env.LAB_FIVE": JSON.stringify(process.env.LAB_FIVE ?? "") }, target: "browser", format: "esm" })
   if (!built.success) throw new Error(built.logs.join("\n"))
   await Bun.write(`${out}/wafflify.wasm`, Bun.file(WAFFLIFY))
   for (const name of CORE) await Bun.write(`${out}/${name}`, Bun.file(`${CORE_OUT}/${name.slice("core/".length)}`))
@@ -39,7 +41,7 @@ export async function openLab(engine: Engine, whole = false): Promise<Lab> {
   const scratch = await mkdtemp(`${SCRATCH}/wc-`)
   const dist = FROZEN ?? `${scratch}/dist`
   if (!FROZEN) await buildInto(dist)
-  const files = new Set(["page.js", "worker.js", "disk-worker.js", "wafflify.wasm"].concat(CORE, GUEST_NAMES.map((name) => `${name}.wasm`)))
+  const files = new Set(["page.js", "worker.js", "disk-worker.js", "contract-worker.js", "wafflify.wasm"].concat(CORE, GUEST_NAMES.map((name) => `${name}.wasm`)))
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -56,7 +58,7 @@ export async function openLab(engine: Engine, whole = false): Promise<Lab> {
   const playwright = await import(PLAYWRIGHT)
   const options: LaunchOptions = whole && engine === "chromium" ? WHOLE_CHROMIUM : {}
   // OPFS needs a profile on disk in WebKit.
-  const launch = (): Promise<BrowserContext> => playwright[engine].launchPersistentContext(profile, { headless: true, executablePath: ENGINES[engine], ...options })
+  const launch = (): Promise<BrowserContext> => playwright[engine].launchPersistentContext(profile, { headless: true, executablePath: ENGINES[engine], ...(engine === "firefox" && { firefoxUserPrefs: FIREFOX_PREFS }), ...options })
   const open = async (): Promise<Page> => {
     const opened = await context.newPage()
     opened.on("pageerror", (error: Error) => console.error(engine, "page error", error.message))

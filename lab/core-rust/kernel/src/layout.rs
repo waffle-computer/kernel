@@ -313,11 +313,13 @@ pub mod store_errno {
     pub const ACCES: i32 = 2;
     pub const AGAIN: i32 = 6;
     pub const BADF: i32 = 8;
+    pub const BUSY: i32 = 10;
     pub const EXIST: i32 = 20;
     pub const INVAL: i32 = 28;
     pub const IO: i32 = 29;
     pub const ISDIR: i32 = 31;
     pub const LOOP: i32 = 32;
+    pub const NAMETOOLONG: i32 = 37;
     pub const NFILE: i32 = 41;
     pub const NOENT: i32 = 44;
     pub const NOSPC: i32 = 51;
@@ -331,9 +333,11 @@ pub mod area {
     pub const START: u32 = 6422528;
     pub const COUNT: u32 = 64;
     pub const PATH_BYTES: u32 = 4096;
+    pub const LONGEST_PATH: u32 = 4095;
     pub const PATH_ROOM: u32 = 4160;
     pub const OUT: u32 = 0;
     pub const FENCE: u32 = 56;
+    pub const STUCK: u32 = 60;
     pub const NAME: u32 = 64;
     pub const PATHS: u32 = 384;
     pub const KEPT: u32 = 8704;
@@ -353,15 +357,15 @@ pub mod kept {
     pub const WORDS: u32 = 96;
 }
 pub mod store {
-    pub const START: u32 = 12845056;
+    pub const START: u32 = 10125312;
     pub const LOCK_OWNER: u32 = 1073741823;
     pub const LOCK_WAITERS: u32 = 1073741824;
-    pub const INODES: u32 = 6530304;
-    pub const DENTRIES: u32 = 7054592;
-    pub const HANDLES: u32 = 7578880;
-    pub const PAGE_TABLE: u32 = 7611648;
-    pub const BUCKETS: u32 = 6497536;
-    pub const UNDO: u32 = 6432000;
+    pub const INODES: u32 = 10233088;
+    pub const DENTRIES: u32 = 10757376;
+    pub const HANDLES: u32 = 11281664;
+    pub const PAGE_TABLE: u32 = 11314432;
+    pub const BUCKETS: u32 = 10200320;
+    pub const UNDO: u32 = 10134784;
     pub const BUCKET_MASK: u32 = 8191;
     pub const MAX_INODES: u32 = 4096;
     pub const MAX_DENTRIES: u32 = 8192;
@@ -369,4 +373,3 @@ pub mod store {
     pub const ROOT_INO: u32 = 1;
     pub const DIRECT_PAGES: u32 = 7;
 }
-

@@ -3,7 +3,6 @@ import { readFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
 import { buildOf, type Core, type CoreModules } from "../core-rust/core.ts"
-import { LAB_SIZES, layoutOf } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { CASES } from "../home/cases.ts"
 import { auditFiles } from "./audit.ts"
@@ -13,7 +12,7 @@ import { Files } from "./files.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import { type HostOptions, Spread } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
-import { tablesMemory } from "./kernel/layout.ts"
+import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
 import { GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./proc-cases.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -30,16 +29,16 @@ export async function boot(trace?: (line: string) => void, more: Partial<HostOpt
   const manifest = JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
   const rows = manifest.programs.concat(GUEST_NAMES.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
   const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(`${GUEST_NAMES.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`))))
-  const at = layoutOf(LAB_SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
+  const at = storeLayout()
+  const whole = newMemory(at)
+  const memory = bufferOf(whole)
   SharedStore.format(memory, at, false)
   const files = new Files(memory, at, 1)
   installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
-  const tables = tablesMemory()
   const core = process.env.LAB_CORE as Core | undefined
-  const host = new SuspendHost(new Kernel(tables.buffer as unknown as SharedArrayBuffer, 0), files, image, {
-    core: core ? await loadCore(core, tables) : undefined,
+  const host = new SuspendHost(new Kernel(whole, at, 0), files, image, {
+    core: core ? await loadCore(core, whole) : undefined,
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),

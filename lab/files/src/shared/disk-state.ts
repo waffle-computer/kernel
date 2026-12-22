@@ -1,5 +1,6 @@
 import { Errno, ROOT_INO } from "../store.ts"
-import { Head, InodeField as I, type Layout, LoadField, LoadState } from "./layout.ts"
+import { Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_OWNER } from "./layout.ts"
+import { settle } from "./undo.ts"
 
 /** Nothing will be saved any more. As today, that is final: nobody can say what reached the disk. */
 export function failForGood(w: Int32Array): void {
@@ -16,8 +17,9 @@ export function failForGood(w: Int32Array): void {
 export function loseDisk(w: Int32Array, at: Layout, disk: number): void {
   failForGood(w)
   Atomics.store(w, Head.DISK_GONE, 1)
-  if (Atomics.load(w, Head.LOCK) === disk) {
-    closeSequences(w, at)
+  if ((Atomics.load(w, Head.LOCK) & LOCK_OWNER) === disk) {
+    settle(new Int32Array(w.buffer), at)
+    openToReaders(w, at)
     Atomics.store(w, Head.LOCK, 0)
     Atomics.notify(w, Head.LOCK, 1)
   }
@@ -28,10 +30,10 @@ export function loseDisk(w: Int32Array, at: Layout, disk: number): void {
 }
 
 /**
- * It died holding the lock. It keeps no undo log, because it only ever makes one word of a file's map visible at a
- * time. So nothing needs to be put back, but readers must not wait for the end of that change.
+ * It died holding the lock. For files it keeps no undo log, because it only ever makes one word of a file's map
+ * visible at a time. So nothing needs to be put back, but readers must not wait for the end of that change.
  */
-function closeSequences(w: Int32Array, at: Layout): void {
+function openToReaders(w: Int32Array, at: Layout): void {
   for (let ino = ROOT_INO; ino < w[Head.INODE_HIGH]!; ino++) {
     const seq = at.inode + ino * I.WORDS + I.SEQ
     if ((w[seq]! & 1) !== 0) Atomics.store(w, seq, w[seq]! + 1)
