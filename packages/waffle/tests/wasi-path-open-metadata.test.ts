@@ -62,7 +62,8 @@ test("path_open uses one stat and leaves access to the filesystem's open", () =>
   wrapped.reset()
   const created = host.openRaw(3, "work/sub/created.txt", { oflags: O_CREAT | O_EXCL })
   expect(created.errno).toBe(0)
-  expect(wrapped.counts).toEqual({ stat: 1, preopen: 0, permissions: 0, resolve: 1, create: 1 })
+  // The open that created the file also reported its kind.
+  expect(wrapped.counts).toEqual({ stat: 0, preopen: 0, permissions: 0, resolve: 1, create: 1 })
   expect(host.close(created.fd)).toBe(0)
 
   const fileForReopen = host.openRaw(3, "work/sub/hello.txt")

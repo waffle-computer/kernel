@@ -88,7 +88,7 @@ describe("diskfs revision pins borrow decoded nodes from the live tree", () => {
     const frozenCopy = structuredClone(borrowed.node)
 
     await overwrite(root, "f.bin", page(0xb0))
-    // The guard: while a pin lends nodes, the live tree copies on write instead of reusing the page.
+    // The guard: the live tree copies a page that a pin reads instead of reusing it.
     expect(live.roots.fileBlocks.pbn).not.toBe(leafPbn)
     expect(cachedNode(pinnedTree, leafPbn)!.node).toBe(borrowed.node)
     expect(borrowed.node).toEqual(frozenCopy)
@@ -103,7 +103,7 @@ describe("diskfs revision pins borrow decoded nodes from the live tree", () => {
     expect((await root.readFile("f.bin")).bytes).toEqual(page(0xc0))
   })
 
-  test("in-place reuse stays barred until the last of several pins releases", async () => {
+  test("a page is not reused until the last of the pins that read it releases", async () => {
     const { driver, root } = await mount()
     const live = internals(driver)
     await overwrite(root, "f.bin", page(1))

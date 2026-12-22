@@ -25,7 +25,7 @@ export interface EpochBlocksHost {
   /** Whether the site may have no room for longer extents. */
   siteIsFull(): boolean
   nextIncarnation(): bigint
-  /** Whether no read and no revision can reach this page of the working epoch. */
+  /** Whether no read and no revision can reach this page, which waits in the working epoch. */
   isPrivatePage(pbn: bigint): boolean
   /** The operation allocated a tree page, or is about to rewrite one in place. */
   noteOpPage(pbn: bigint): void
@@ -170,11 +170,14 @@ export class EpochBlocks {
     pending.set(pbn, bytes)
   }
 
-  /** Only an op rewrites a page in place: one allocated this epoch that no read can reach. */
+  /**
+   * Only an op rewrites a page in place: one that waits in the working epoch, so no commit names it,
+   * and that no read and no revision can reach.
+   */
   canRewriteNode(pbn: bigint): boolean {
     const { pending } = this.host
-    if (this.undo === undefined || !this.host.isPrivatePage(pbn)) return false
-    return pending.has(pbn) && !pending.isFrozen(pbn)
+    if (this.undo === undefined || !pending.has(pbn) || pending.isFrozen(pbn)) return false
+    return this.host.isPrivatePage(pbn)
   }
 
   rewriteNode(pbn: bigint, bytes: Uint8Array, incarnation: bigint, crc: number): PhysicalRef {

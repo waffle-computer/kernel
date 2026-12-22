@@ -25,8 +25,9 @@ import {
   type ParkedWaiter,
   TtyReplies,
   TtyWaiterKind,
-  type DrainWaiter,
   type ReadWaiter,
+  type SetterWaiter,
+  setterMustWait,
   type TtyWaiter,
   type WriteWaiter,
 } from "./waiters.js"
@@ -243,14 +244,25 @@ export class TtyController {
   }
 
   private pruneCancelledOnPair(pair: TtyPair, imageKey?: number): void {
+    let removed = false
     for (let j = pair.waiters.length - 1; j >= 0; j--) {
       const waiter = pair.waiters[j]!
       if (!isParked(waiter)) continue
       if (imageKey !== undefined && waiter.imageKey !== imageKey) continue
       if (!waiter.settled && waiter.park.isCancelled?.() !== true) continue
       this.withdrawWaiter(pair, waiter)
+      removed = true
       if (!pair.wakingWaiters) pair.waiters.splice(j, 1)
     }
+    if (removed) this.wakeSetters(pair)
+  }
+
+  /** A blocked write that ends without writing lets the setters behind it go. */
+  private wakeSetters(pair: TtyPair): void {
+    if (pair.wakingWaiters || pair.closingMaster) return
+    if (!pair.waiters.some((waiter) => waiter.kind === TtyWaiterKind.SETTER)) return
+    this.wakeWaiters(pair)
+    this.publish(pair)
   }
 
   /** Allocate a new PTY master/slave slot and grant one master hold to `caller.holder`. */
@@ -1320,7 +1332,7 @@ export class TtyController {
       this.recordStoppedIfCancelled(waiter)
       return this.withdrawWaiter(pair, waiter)
     }
-    if (waiter.kind === TtyWaiterKind.DRAIN) return this.tryAdvanceDrain(pair, waiter)
+    if (waiter.kind === TtyWaiterKind.SETTER) return this.tryAdvanceSetter(pair, waiter)
     if (waiter.kind === TtyWaiterKind.WRITE) return this.tryAdvanceWrite(pair, waiter)
     return this.tryAdvanceRead(pair, waiter)
   }
@@ -1372,23 +1384,20 @@ export class TtyController {
     return undefined
   }
 
-  private tryAdvanceDrain(pair: TtyPair, waiter: DrainWaiter): "removed" | "waiting" {
+  private tryAdvanceSetter(pair: TtyPair, waiter: SetterWaiter): "removed" | "waiting" {
     const current = this.resolveWaiterCaller(waiter)
     if (!current) return this.dropOrFailWaiter(waiter)
     const guard = this.checkParkedWaiterStopOrInterrupt(pair, waiter, current)
     if (guard) return guard
-    const accessErr = this.checkWaiterAccess(() => {
-      this.checkSessionForMutate(current, pair)
-      if (waiter.role === TtyRole.SLAVE) this.checkBackgroundMutate(current, pair)
-    })
+    const accessErr = this.checkWaiterAccess(() =>
+      this.checkMutateAuthorization(current, { pair, role: waiter.role }),
+    )
     if (accessErr !== 0) return this.dropOrFailWaiter(waiter, accessErr)
-    if (pair.discipline.pendingOutputBytes > 0 && pair.discipline.masterOpen) return "waiting"
+    if (setterMustWait(pair.waiters, waiter)) return "waiting"
     if (!waiter.park.tryClaim()) return this.dropOrFailWaiter(waiter)
     waiter.settled = true
-    if (waiter.termios) {
-      const signals = this.applyTermiosDirect(pair, waiter.termios, waiter.flushInput)
-      this.deliverDisciplineSignals(pair, signals)
-    }
+    const signals = this.applyTermiosDirect(pair, waiter.termios, waiter.flushInput)
+    this.deliverDisciplineSignals(pair, signals)
     pair.replies.add(waiter.park, 0)
     return "removed"
   }
@@ -1513,13 +1522,16 @@ export class TtyController {
   }
 
   private cancelWaitersForImage(pair: TtyPair, imageKey: number): void {
+    let removed = false
     for (let i = pair.waiters.length - 1; i >= 0; i--) {
       const waiter = pair.waiters[i]!
       if (!isParked(waiter) || waiter.imageKey !== imageKey) continue
       this.clearWaiterTimer(waiter)
       waiter.settled = true
+      removed = true
       if (!pair.wakingWaiters) pair.waiters.splice(i, 1)
     }
+    if (removed) this.wakeSetters(pair)
   }
 
   private addHoldRecord(holder: number, endpointId: number): void {

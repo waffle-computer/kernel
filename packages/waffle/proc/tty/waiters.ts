@@ -4,13 +4,13 @@ import type { DirectoryHandle } from "../directory.js"
 import type { TtyCaller } from "./caller.js"
 import type { TtyDiscipline, TtyReadOutcome } from "./discipline.js"
 import type { TtyParkContext } from "./controller.js"
-import type { Termios, TtyRole } from "./table.js"
+import { TtyRole, type Termios } from "./table.js"
 
 /** Live requests own a parked lane. Logical waits are tied to the retained epoch. */
 export const TtyWaiterKind = objectFreeze({
   READ: "read",
   WRITE: "write",
-  DRAIN: "drain",
+  SETTER: "setter",
   DORMANT_READ: "dormant-read",
   DORMANT_POLL: "dormant-poll",
   RESUMING_READ: "resuming-read",
@@ -43,27 +43,44 @@ export interface WriteWaiter {
   settled: boolean
 }
 
-export interface DrainWaiter {
-  readonly kind: typeof TtyWaiterKind.DRAIN
+/** A `TCSETSW` or `TCSETSF` that waits its turn (`setterMustWait`). */
+export interface SetterWaiter {
+  readonly kind: typeof TtyWaiterKind.SETTER
   readonly imageKey: number
   readonly caller: TtyCaller
   readonly role: TtyRole
-  readonly termios?: Termios
+  readonly termios: Termios
   readonly flushInput: boolean
   readonly park: TtyParkContext
   interrupted: boolean
   settled: boolean
 }
 
-export type ParkedWaiter = ReadWaiter | WriteWaiter | DrainWaiter
+export type ParkedWaiter = ReadWaiter | WriteWaiter | SetterWaiter
 export type TtyWaiter = ParkedWaiter | DormantWaiter | ResumingRead
 
 export function isParked(waiter: TtyWaiter): waiter is ParkedWaiter {
   return (
     waiter.kind === TtyWaiterKind.READ ||
     waiter.kind === TtyWaiterKind.WRITE ||
-    waiter.kind === TtyWaiterKind.DRAIN
+    waiter.kind === TtyWaiterKind.SETTER
   )
+}
+
+/**
+ * Whether a blocked slave write or another setter is ahead of `setter`, or of a new one. The write's
+ * bytes take the settings it started with. The other setter keeps the order when that write is
+ * cancelled between their turns.
+ */
+export function setterMustWait(waiters: readonly TtyWaiter[], setter?: SetterWaiter): boolean {
+  for (const waiter of waiters) {
+    if (waiter === setter) return false
+    const ahead =
+      waiter.kind === TtyWaiterKind.SETTER ||
+      (waiter.kind === TtyWaiterKind.WRITE && waiter.role === TtyRole.SLAVE)
+    if (ahead && !waiter.settled && waiter.park.isCancelled?.() !== true) return true
+  }
+  return false
 }
 
 const VTIME_UNIT_NS = 100_000_000n

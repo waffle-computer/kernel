@@ -389,6 +389,19 @@ export class DiskRevisions {
     return this.blockBackedCount > 0
   }
 
+  /**
+   * Whether a revision may read `pbn`, a block that waits to be saved. A revision reads only blocks
+   * that existed when it was pinned, and its snapshot lists all of those that waited then. One that
+   * was saved by then never waits again, and its place goes to no other block while a revision
+   * names it. So a block in no snapshot is newer than every revision.
+   */
+  reachesWaiting(pbn: bigint): boolean {
+    for (const { pinnedPending } of this.revisions.values()) {
+      if (pinnedPending.has(pbn)) return true
+    }
+    return false
+  }
+
   /** Pin a file's current content; the token names it. */
   pin(input: PinDiskRevisionInput): bigint {
     const token = this.nextToken++

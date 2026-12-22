@@ -14,6 +14,7 @@ import {
   typedArrayLength,
   rethrowStackExhaustion,
 } from "./core.ts"
+import { pageWaits, type WaitAsyncResult } from "./page-waits.ts"
 export { MessageChannelConstructor } from "./channels.ts"
 export const objectGetOwnPropertyDescriptor = descriptor
 
@@ -71,14 +72,16 @@ export const mathFloor = Math.floor
 export const mathAbs = Math.abs
 export { min as mathMin, max as mathMax }
 export const atomicsOr = Atomics.or
-export type WaitAsyncResult =
-  | { async: false; value: string }
-  | { async: true; value: Promise<string> }
-export const atomicsWaitAsync = (
-  Atomics as unknown as {
-    waitAsync(array: Int32Array, index: number, value: number, timeout?: number): WaitAsyncResult
-  }
-).waitAsync
+export type { WaitAsyncResult }
+const nativeWaitAsync = pageWaits(
+  (Atomics as unknown as { waitAsync: Parameters<typeof pageWaits>[0] }).waitAsync,
+)
+export const atomicsWaitAsync: (
+  array: Int32Array,
+  index: number,
+  value: number,
+  timeout?: number,
+) => WaitAsyncResult = nativeWaitAsync
 export const hasAtomicsWaitAsync = typeof atomicsWaitAsync === "function"
 export function tryAtomicsWaitAsync(
   array: Int32Array,
@@ -569,11 +572,12 @@ export function observeRejectedPromise(promise: Promise<unknown>): void {
   void apply(promiseThenMethod, promise, [() => {}, () => {}])
 }
 
-export const atomicsWaitAsyncBigInt = (
-  Atomics as unknown as {
-    waitAsync(array: BigInt64Array, index: number, value: bigint, timeout?: number): WaitAsyncResult
-  }
-).waitAsync
+export const atomicsWaitAsyncBigInt: (
+  array: BigInt64Array,
+  index: number,
+  value: bigint,
+  timeout?: number,
+) => WaitAsyncResult = nativeWaitAsync
 
 const LONGEST_TIMER_MS = 0x7fffffff
 // The backstop fires just after the native deadline, so the native timeout normally wins.

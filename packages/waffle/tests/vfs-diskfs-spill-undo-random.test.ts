@@ -2,6 +2,7 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import type { DiskfsOpenOptions } from "../vfs/diskfs/engine.js"
 import { STAGE_FLUSH_THRESHOLD_BLOCKS } from "../vfs/shared/staged-publish.js"
 import { BLOCK_SIZE } from "../vfs/index.js"
+import { LiveReads } from "./fixtures/live-reads.ts"
 import {
   type CrashImage,
   expectInode,
@@ -28,8 +29,6 @@ const MAX_FILE_BLOCKS = 6
 const MAX_STAGES = 2
 const MAX_SPILLS = 5
 const MAX_STAGE_BLOCKS = 6 * STAGE_FLUSH_THRESHOLD_BLOCKS
-/** Some programs wait between two reads, for this many turns of the microtask queue at most. */
-const REST_TURNS = 20
 const HOUR_MS = 3_600_000
 
 /** Without and with room held back, and with a limit that the changes reach. */
@@ -43,18 +42,20 @@ const VOLUMES: readonly { readonly options: DiskfsOpenOptions; readonly reservin
 class RandomCopies {
   /** What must have happened at least once over all steps, or the test proves too little. */
   readonly seen = {
-    reads: 0,
     longCopies: 0,
     copiesFailedAfterSpill: 0,
     refusedSaves: 0,
     reclaimed: 0,
   }
+  readonly live: LiveReads
   private readonly stages: StageCopy[] = []
 
   constructor(
     private readonly volume: ModelVolume,
     private readonly random: (below: number) => number,
-  ) {}
+  ) {
+    this.live = new LiveReads(random)
+  }
 
   private pick<T>(items: readonly T[]): T | undefined {
     return items[this.random(Math.max(1, items.length))]
@@ -68,27 +69,18 @@ class RandomCopies {
     return freshBytes((1 + this.random(blocks)) * BLOCK_SIZE - this.random(2) * 7)
   }
 
-  /** Read files other than `changing` until the change beside it is over. */
-  private async readUntil(over: () => boolean, changing: string | undefined): Promise<void> {
-    const names = Array.from(this.volume.files.keys()).filter((name) => name !== changing)
-    const rest = 1 + this.random(2) * REST_TURNS
-    while (names.length > 0) {
-      for (let turn = this.random(rest); turn > 0; turn--) await undefined
-      if (over()) return
-      await expectInode(this.volume.driver, this.volume.file(this.pick(names)!))
-      this.seen.reads++
-    }
-  }
-
-  /** Whether `change` was accepted. Two programs read files other than `changing` beside it, or fewer. */
-  private async beside(change: () => Promise<void>, changing?: string): Promise<boolean> {
-    let over = false
-    const changed = accepted(change()).finally(() => {
-      over = true
-    })
-    const reads = Array.from({ length: this.random(3) }, () => this.readUntil(() => over, changing))
-    const [done] = await Promise.all([changed, ...reads])
-    return done
+  /** Whether `change` was accepted, while programs read files other than `changing`. */
+  private beside(change: () => Promise<void>, changing?: string): Promise<boolean> {
+    const { driver, files } = this.volume
+    const others = Array.from(files).filter(([name]) => name !== changing)
+    return this.live.beside(
+      change,
+      others.map(
+        ([, file]) =>
+          () =>
+            expectInode(driver, file),
+      ),
+    )
   }
 
   async create(): Promise<void> {
@@ -228,6 +220,7 @@ test.each(SEEDS)("copies that fail after a spill cost nothing else: seed %d", as
     await volume.expectSaved(crashes.take())
   }
   for (const count of Object.values(work.seen)) expect(count).toBeGreaterThan(0)
+  expect(work.live.count).toBeGreaterThan(0)
 
   await work.finish()
   await volume.expectFiles()

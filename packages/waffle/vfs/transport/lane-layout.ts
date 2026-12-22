@@ -158,6 +158,12 @@ export const GRANT_REQUIREMENT_SLOTS = 2
  * The guest clears this word on return and rings the doorbell only for retained references. */
 export const WORD_CALL_HOLD =
   WORD_GRANT_REQUIREMENTS + GRANT_REQUIREMENT_SLOTS * GrantRequirementWord.STRIDE
+/**
+ * The key of the mount at `/`, or `ROOT_MOUNT_NONE`. No two mounts of a kernel share a key, so what
+ * a guest learned about the root holds while this word stays the same.
+ */
+export const WORD_ROOT_MOUNT = WORD_CALL_HOLD + 1
+export const ROOT_MOUNT_NONE = 0
 export const CallHold = objectFreeze({ NONE: 0, BORROWED: 1, RETAINED: 2 } as const)
 /** The rights word of an unused requirement. */
 export const GRANT_RIGHT_NONE = 0n

@@ -1,8 +1,7 @@
-import { expect, setDefaultTimeout, test } from "bun:test"
+import { describe, expect, setDefaultTimeout, test } from "bun:test"
 import type { DiskfsOpenOptions } from "../vfs/diskfs/engine.js"
 import { STAGE_FLUSH_THRESHOLD_BLOCKS } from "../vfs/shared/staged-publish.js"
 import { BLOCK_SIZE, Errno, ROOT_CALLER } from "../vfs/index.js"
-import { Gate } from "./fixtures/diskfs-publication.ts"
 import {
   type CrashImage,
   freshBytes,
@@ -32,8 +31,14 @@ interface ChangedVolume {
   readonly stage: StageCopy
 }
 
+/** A program that runs keeps its own file pinned. */
+const PROGRAM = "f1"
+
 /** Saved files, unsaved changes to the newest one, and a stage that is still empty. */
-async function changedVolume(options?: DiskfsOpenOptions): Promise<ChangedVolume> {
+async function changedVolume(
+  running: boolean,
+  options?: DiskfsOpenOptions,
+): Promise<ChangedVolume> {
   const volume = await ModelVolume.open(options)
   for (let file = 0; file < FILES; file++) {
     await volume.create(`f${file}`)
@@ -41,6 +46,7 @@ async function changedVolume(options?: DiskfsOpenOptions): Promise<ChangedVolume
   }
   const stage = await volume.openStage()
   await volume.sync()
+  if (running) await volume.pin(PROGRAM)
   await volume.write(`f${FILES - 1}`, freshBytes(8 * BLOCK_SIZE))
   volume.disk.batches = 0
   return { volume, stage }
@@ -74,8 +80,12 @@ async function refuseSave(volume: ModelVolume): Promise<void> {
 }
 
 /** Fail a copy while a read begins `turns` into it. Then clean up, save and check everything. */
-async function failBeside(turns: number, cleanUp: (changed: ChangedVolume) => Promise<void>) {
-  const changed = await changedVolume()
+async function failBeside(
+  running: boolean,
+  turns: number,
+  cleanUp: (changed: ChangedVolume) => Promise<void>,
+) {
+  const changed = await changedVolume(running)
   const { volume, stage } = changed
   volume.disk.blocks = volume.disk.used + ONE_SPILL
   const append = volume.appendStage(stage, APPEND)
@@ -89,104 +99,108 @@ async function failBeside(turns: number, cleanUp: (changed: ChangedVolume) => Pr
   await volume.expectFiles()
   await volume.expectSaved()
   // New blocks go where the volume believes there is room.
-  await volume.write("f1", freshBytes(8 * BLOCK_SIZE))
+  await volume.write(PROGRAM, freshBytes(8 * BLOCK_SIZE))
   await volume.sync()
   await volume.expectFiles()
   await volume.expectSaved()
+  await volume.expectAllPinned()
   await volume.close()
   return progress
 }
 
-test.each(Object.entries(cleanups))(
-  "a copy that runs out of room beside a read costs nothing else, and its program %s",
-  async (_name, cleanUp) => {
-    // The read begins at every turn until the first spill, so also between two pages of one path.
-    let rewrites = 0
-    for (let turns = 0; ; turns++) {
-      const { spilled, rewrote } = await failBeside(turns, cleanUp)
-      if (spilled) break
-      if (rewrote) rewrites++
-    }
-    expect(rewrites).toBeGreaterThan(0)
-  },
-)
-
 /** Ways for an append to fail after its first spill. */
-const failures: Record<string, () => Promise<ChangedVolume>> = {
-  "the site has no room": async () => {
-    const changed = await changedVolume()
+const failures: Record<string, (running: boolean) => Promise<ChangedVolume>> = {
+  "the site has no room": async (running) => {
+    const changed = await changedVolume(running)
     changed.volume.disk.blocks = changed.volume.disk.used + ONE_SPILL
     return changed
   },
-  "the volume reaches its limit": () => changedVolume({ maxBlocks: 550n }),
+  "the volume reaches its limit": (running) => changedVolume(running, { maxBlocks: 550n }),
 }
 
-test.each(Object.entries(failures))(
-  "what waited before a copy waits again after it failed because %s",
-  async (_name, prepare) => {
-    const { volume, stage } = await prepare()
+describe.each([
+  ["no program runs", false],
+  ["a program runs", true],
+])("while %s", (_program, running) => {
+  test.each(Object.entries(cleanups))(
+    "a copy that runs out of room beside a read costs nothing else, and its program %s",
+    async (_name, cleanUp) => {
+      // The read begins at every turn until the first spill, so also between two pages of one path.
+      let rewrites = 0
+      for (let turns = 0; ; turns++) {
+        const { spilled, rewrote } = await failBeside(running, turns, cleanUp)
+        if (spilled) break
+        if (rewrote) rewrites++
+      }
+      expect(rewrites).toBeGreaterThan(0)
+    },
+  )
+
+  test.each(Object.entries(failures))(
+    "what waited before a copy waits again after it failed because %s",
+    async (_name, prepare) => {
+      const { volume, stage } = await prepare(running)
+      const before = volume.waiting()
+      await expect(volume.appendStage(stage, APPEND)).rejects.toMatchObject({
+        errno: Errno.ENOSPC,
+      })
+      expect(volume.disk.batches).toBeGreaterThan(0)
+      expect(volume.waiting()).toEqual(before)
+      await volume.close()
+    },
+  )
+
+  test("a commit that lands during a failed copy stays saved, and what waited behind it waits again", async () => {
+    const { volume, stage } = await changedVolume(running)
+    const gate = volume.holdRoot()
+    const saving = volume.sync()
+    await gate.entered.promise
+    await volume.write("f2", freshBytes(BLOCK_SIZE))
     const before = volume.waiting()
-    await expect(volume.appendStage(stage, APPEND)).rejects.toMatchObject({
-      errno: Errno.ENOSPC,
-    })
-    expect(volume.disk.batches).toBeGreaterThan(0)
-    expect(volume.waiting()).toEqual(before)
+    expect(before.size).toBeGreaterThan(0)
+    expect(volume.state.pendingBlocks.size).toBeGreaterThan(before.size)
+
+    const { disk } = volume
+    disk.blocks = disk.used + ONE_SPILL
+    disk.onWrite = () => gate.release.resolve()
+    await expect(volume.appendStage(stage, APPEND)).rejects.toThrow(FULL)
+    disk.onWrite = undefined
+    await saving
+    expect(new Map(volume.state.pendingBlocks)).toEqual(new Map(before))
+
+    await volume.expectSaved()
+    disk.blocks = Number.POSITIVE_INFINITY
+    await volume.sync()
+    await volume.expectFiles()
+    await volume.expectSaved()
     await volume.close()
-  },
-)
+  })
 
-test("a commit that lands during a failed copy stays saved, and what waited behind it waits again", async () => {
-  const { volume, stage } = await changedVolume()
-  const gate = new Gate()
-  volume.rootGate = gate
-  const saving = volume.sync()
-  await gate.entered.promise
-  volume.rootGate = undefined
-  await volume.write("f2", freshBytes(BLOCK_SIZE))
-  const before = volume.waiting()
-  expect(before.size).toBeGreaterThan(0)
-  expect(volume.state.pendingBlocks.size).toBeGreaterThan(before.size)
-
-  const { disk } = volume
-  disk.blocks = disk.used + ONE_SPILL
-  disk.onWrite = () => gate.release.resolve()
-  await expect(volume.appendStage(stage, APPEND)).rejects.toThrow(FULL)
-  disk.onWrite = undefined
-  await saving
-  expect(new Map(volume.state.pendingBlocks)).toEqual(new Map(before))
-
-  await volume.expectSaved()
-  disk.blocks = Number.POSITIVE_INFINITY
-  await volume.sync()
-  await volume.expectFiles()
-  await volume.expectSaved()
-  await volume.close()
-})
-
-test("a crash at any point of a failed copy and the saves after it leaves the last save", async () => {
-  const { volume, stage } = await changedVolume()
-  const { disk } = volume
-  const images: CrashImage[] = []
-  let writes = 0
-  disk.onWrite = () => {
-    if (writes++ % 8 === 0) images.push(...volume.crashImages())
-  }
-  disk.blocks = disk.used + ONE_SPILL
-  await expect(volume.appendStage(stage, APPEND)).rejects.toThrow(FULL)
-  images.push(...volume.crashImages())
-  disk.refusing = true
-  await expect(volume.sync()).rejects.toThrow(FULL)
-  images.push(...volume.crashImages())
-  disk.refusing = false
-  disk.blocks = Number.POSITIVE_INFINITY
-  await volume.sync()
-  images.push(...volume.crashImages())
-  await volume.appendStage(stage, APPEND)
-  await volume.publishStage(stage, "copy")
-  await volume.sync()
-  images.push(...volume.crashImages())
-  expect(images.length).toBeGreaterThan(100)
-  await volume.expectSaved(images)
-  await volume.expectFiles()
-  await volume.close()
+  test("a crash at any point of a failed copy and the saves after it leaves the last save", async () => {
+    const { volume, stage } = await changedVolume(running)
+    const { disk } = volume
+    const images: CrashImage[] = []
+    let writes = 0
+    disk.onWrite = () => {
+      if (writes++ % 8 === 0) images.push(...volume.crashImages())
+    }
+    disk.blocks = disk.used + ONE_SPILL
+    await expect(volume.appendStage(stage, APPEND)).rejects.toThrow(FULL)
+    images.push(...volume.crashImages())
+    disk.refusing = true
+    await expect(volume.sync()).rejects.toThrow(FULL)
+    images.push(...volume.crashImages())
+    disk.refusing = false
+    disk.blocks = Number.POSITIVE_INFINITY
+    await volume.sync()
+    images.push(...volume.crashImages())
+    await volume.appendStage(stage, APPEND)
+    await volume.publishStage(stage, "copy")
+    await volume.sync()
+    images.push(...volume.crashImages())
+    expect(images.length).toBeGreaterThan(100)
+    await volume.expectSaved(images)
+    await volume.expectFiles()
+    await volume.close()
+  })
 })
