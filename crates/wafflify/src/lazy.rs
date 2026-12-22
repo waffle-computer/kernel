@@ -37,9 +37,9 @@ use wasm_encoder::{
 use wasmparser::types::Types;
 use wasmparser::{
     BinaryReader, BlockType, Catch, CompositeInnerType, ExternalKind, FuncToValidate,
-    FuncValidatorAllocations, FunctionBody, GlobalType, KnownCustom, MemoryType, Name, Operator,
-    Parser, Payload, TableType, TypeRef, ValType, ValidPayload, Validator, ValidatorResources,
-    WasmFeatures,
+    FuncValidatorAllocations, FunctionBody, GlobalType, MemoryType, Name, NameSectionReader,
+    Operator, Parser, Payload, TableType, TypeRef, ValType, ValidPayload, Validator,
+    ValidatorResources, WasmFeatures,
 };
 
 /// Which lazy closure ordinals to synthesize into a companion module.
@@ -851,9 +851,10 @@ impl<'a> MainScanAcc<'a> {
     }
 
     fn read_names(&mut self, reader: wasmparser::CustomSectionReader<'a>) {
-        let KnownCustom::Name(section) = reader.as_known() else {
+        if reader.name() != abi::NAME_SECTION {
             return;
-        };
+        }
+        let section = NameSectionReader::new(reader.data_reader());
         for subsection in section.into_iter().flatten() {
             let Name::Function(names) = subsection else {
                 continue;

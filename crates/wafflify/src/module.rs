@@ -17,8 +17,8 @@ use core::ops::Range;
 use wasmparser::types::{CoreTypeId, Types};
 use wasmparser::{
     CompositeInnerType, ConstExpr, DataKind, ElementItems, ElementKind, ExternalKind,
-    FuncToValidate, FunctionBody, KnownCustom, Name, Operator, Parser, Payload, RefType, TableInit,
-    TypeRef, ValType, ValidPayload, Validator, ValidatorResources, WasmFeatures,
+    FuncToValidate, FunctionBody, Name, NameSectionReader, Operator, Parser, Payload, RefType,
+    TableInit, TypeRef, ValType, ValidPayload, Validator, ValidatorResources, WasmFeatures,
 };
 
 /// The largest input the tool reads: room for the largest programs the runtime admits, such as
@@ -349,8 +349,8 @@ impl<'a> Scanner<'a> {
                 if self.side == Side::Input && reader.name() == abi::REWIND_MAP_SECTION {
                     self.rewind_map_offset.get_or_insert(reader.range().start);
                 }
-                if let KnownCustom::Name(names) = reader.as_known() {
-                    self.name_section(names);
+                if reader.name() == abi::NAME_SECTION {
+                    self.name_section(NameSectionReader::new(reader.data_reader()));
                 }
                 Ok(())
             }

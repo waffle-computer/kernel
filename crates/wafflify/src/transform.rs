@@ -346,7 +346,7 @@ fn facts(bytes: &[u8]) -> Result<Facts<'_>, TransformError> {
             Payload::ImportSection(reader) => import_facts(reader, &mut facts)?,
             Payload::TypeSection(reader) => type_facts(reader, &mut facts)?,
             Payload::TableSection(reader) => facts.tables += reader.count(),
-            Payload::CustomSection(reader) if reader.name() == "name" => {
+            Payload::CustomSection(reader) if reader.name() == abi::NAME_SECTION => {
                 let names = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(
                     reader.data(),
                     reader.data_offset(),
@@ -1977,7 +1977,7 @@ impl Writer<'_, '_> {
         if offsets || name == BRANCH_HINT_SECTION {
             return;
         }
-        if name == "name" {
+        if name == abi::NAME_SECTION {
             let section = self.names();
             self.out.section(&section);
             return;
