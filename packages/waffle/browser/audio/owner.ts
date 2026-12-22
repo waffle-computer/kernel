@@ -503,15 +503,16 @@ function openFailureErrno(mixerFaulted: boolean, attached: boolean): number {
   return AUDIO_ERRNO.PIPE
 }
 
+/** The errno goes first: a guest that sees the closed context then finds it (`AudioPcmRing.terminalErrno`). */
 function markSlotMixerFaulted(header: Int32Array): void {
-  atomicsStore(header, AudioHeaderWord.WORKLET_STATE, AudioWorkletSlotState.FAULTED)
-  atomicsStore(header, AudioHeaderWord.CONTEXT_STATE, AudioContextStateCode.CLOSED)
   atomicsCompareExchange(
     header,
     AudioHeaderWord.TERMINAL_ERRNO,
     AudioAtomicValue.ZERO,
     AUDIO_ERRNO.IO,
   )
+  atomicsStore(header, AudioHeaderWord.WORKLET_STATE, AudioWorkletSlotState.FAULTED)
+  atomicsStore(header, AudioHeaderWord.CONTEXT_STATE, AudioContextStateCode.CLOSED)
   settleOpenStatus(header, AUDIO_ERRNO.IO)
   bumpSlotWake(header)
 }

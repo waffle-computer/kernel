@@ -122,6 +122,13 @@ describe("a walk past the cache", () => {
     expect(Math.max(...tree.reads)).toBe(MAX_NODES_PER_READ)
   })
 
+  test("takes no filter, which could refuse a node it has read ahead", () => {
+    const walkFiltered = (btree: CowBTree, root: PhysicalRef) =>
+      // @ts-expect-error a walk past the cache takes no `enter`
+      btree.visitAllNodes(root, () => {}, { bypassCache: true, enter: () => false })
+    expect(typeof walkFiltered).toBe("function")
+  })
+
   test("does not read nodes it visited, and lets go of one that is named twice", async () => {
     const tree = new ReadLog()
     const leaves = await tree.leaves(70)
@@ -302,6 +309,7 @@ test("a read finishes and a commit waits while a batch is read, and neither lose
   const collection = driver.collectGarbage()
   await started.promise
   // The commit replaces blocks of the tree the collection is reading.
+  const { publishCount } = disk
   let landed = false
   const commit = write(4, fill(0xbb))
     .then(() => root.sync())
@@ -309,7 +317,10 @@ test("a read finishes and a commit waits while a batch is read, and neither lose
   const block = new Uint8Array(BLOCK_SIZE)
   expect(await driver.readRange(ROOT_CALLER, other, 0n, block)).toBe(BLOCK_SIZE)
   expect(block).toEqual(fill(5))
+  // The disk answers without a timer, so after this turn a commit that did not wait has landed.
+  await Bun.sleep(0)
   expect(landed).toBe(false)
+  expect(disk.publishCount).toBe(publishCount)
   disk.beforeBatch = undefined
   release.resolve()
 
