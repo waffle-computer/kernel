@@ -224,7 +224,10 @@ has to close its files before a new page writes anything.
   root anyway. A kernel without a disk does not wait, since the first lookup can take Firefox a second,
   but it looks too, because a disk can be mounted later. Until the root is found, each mount asks again.
   Once found it is never replaced, and the Worker opens a workspace in no other root:
-  - Holding the workspace lock, the kernel reads the workspace catalog through the present root and
+  - Before it asks for the workspace lock, the kernel reads the workspace catalog, and compares the root
+    it reads through. If it is another one, the start ends with `storage-lost`. Otherwise it could take a
+    catalog that a new page is just making for a damaged one, since they may not share the catalog lock.
+  - Holding the workspace lock, the kernel reads the catalog again through the present root and
     compares that root first. If it is another one, the kernel opens nothing, lets the lock go and
     reports `storage-lost`, before its page leads. The next start in that queue does the same.
   - `OPEN` carries the noted root to the I/O Worker, which compares it with the root it is about to use.

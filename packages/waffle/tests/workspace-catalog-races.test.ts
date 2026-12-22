@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { CorruptDiskError } from "../vfs/diskfs/format.js"
+import { admitOnly } from "../vfs/diskfs/lock-root.js"
 import {
   DISKFS_OPFS_META,
   DISKFS_OPFS_ROOT,
@@ -12,6 +13,7 @@ import {
   OpfsWorkspaceCatalog,
   WORKSPACE_CATALOG_LOCK_NAME,
   encodeCatalogSlot,
+  readCatalogEntry,
   readCatalogRow,
   type CatalogRow,
   type OpfsCatalogWriter,
@@ -21,6 +23,7 @@ import {
   createOpfsWorkspacesApi,
 } from "../vfs/public/browser-workspaces.js"
 import type { WorkspaceInfo } from "../vfs/public/types.js"
+import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
@@ -67,7 +70,22 @@ const readers = [
     name: "a filesystem start",
     read: async () => [(await readCatalogRow(PUBLISHED.id))?.info],
   },
+  {
+    name: "a filesystem start that knows its storage root",
+    read: async () => {
+      const admit = admitOnly(await navigator.storage.getDirectory())
+      return [(await readCatalogEntry(PUBLISHED.id, admit))?.row.info]
+    },
+  },
 ]
+
+/** A catalog whose two slots are both torn. */
+function tearCatalog(): void {
+  storage.opfs.addDirectory(WORKSPACE_CATALOG_DIR)
+  const dir = storage.opfs.peekDirectory(WORKSPACE_CATALOG_DIR)!
+  dir.setFile(workspaceCatalogSlotName(0), TORN)
+  dir.setFile(workspaceCatalogSlotName(1), TORN)
+}
 
 for (const { name, read } of readers) {
   test(`${name} beside the first create of another page finds its workspace`, async () => {
@@ -81,10 +99,7 @@ for (const { name, read } of readers) {
   })
 
   test(`${name} reports damage once it holds the catalog lock`, async () => {
-    storage.opfs.addDirectory(WORKSPACE_CATALOG_DIR)
-    const dir = storage.opfs.peekDirectory(WORKSPACE_CATALOG_DIR)!
-    dir.setFile(workspaceCatalogSlotName(0), TORN)
-    dir.setFile(workspaceCatalogSlotName(1), TORN)
+    tearCatalog()
     const release = Promise.withResolvers<void>()
     const writer = storage.locks.request(WORKSPACE_CATALOG_LOCK_NAME, () => release.promise)
     let settled = false
@@ -107,6 +122,22 @@ for (const { name, read } of readers) {
     expect(storage.readFiles).toHaveLength(2)
   })
 }
+
+test("a start whose site was cleared while it confirmed damage loses its storage", async () => {
+  tearCatalog()
+  const admit = admitOnly(await navigator.storage.getDirectory())
+  const release = Promise.withResolvers<void>()
+  const writer = storage.locks.request(WORKSPACE_CATALOG_LOCK_NAME, () => release.promise)
+  const reading = readCatalogEntry(PUBLISHED.id, admit)
+  void reading.catch(() => {})
+  while (lockRequests() < 2) await Bun.sleep(0)
+  storage.opfs.clearBucket()
+  // A page opened since is making its first catalog, under a lock this start cannot see.
+  tearCatalog()
+  release.resolve()
+  await writer
+  await expect(reading).rejects.toBeInstanceOf(VfsOwnerLostError)
+})
 
 test("a transaction that lost the catalog lock does not write", async () => {
   await createOpfsWorkspacesApi().create({ name: "keep" })

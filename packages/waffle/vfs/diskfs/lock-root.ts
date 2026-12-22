@@ -39,6 +39,9 @@ export class LockRoot {
     })
     return lookup
   }
+
+  /** Refuses any root but the noted one, as `admitOnly` does. */
+  readonly admit: RootAdmission = async (root) => admitOnly(await this.noted())(root)
 }
 
 /** Refuses a root known not to be `noted` with `VfsOwnerLostError`, before a lookup in it. */
