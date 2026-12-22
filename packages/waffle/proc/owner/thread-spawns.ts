@@ -203,9 +203,6 @@ export class OwnerThreadSpawns {
       row.processIdentity.pid,
       binding.publicTid,
       poolIndex,
-      undefined,
-      undefined,
-      main.root.heldCharges,
     )
     const image: OwnerImage = {
       ...threadImageBase(main),
