@@ -37,11 +37,19 @@ export async function serve(page: string, port = 0): Promise<Bun.Server<undefine
     },
   })
 }
-export async function launch(engine: Engine, profile: string, env: Record<string, string> = {}): Promise<BrowserContext> {
+/** Firefox gives one site a fifth of what all may use. */
+const FIREFOX_SHARE = 5
+/** `quotaMiB` limits what the page may store, where the engine has a way to say so. */
+export async function launch(engine: Engine, profile: string, env: Record<string, string> = {}, quotaMiB?: number): Promise<BrowserContext> {
   const { type, path } = ENGINES[engine]
   // On the Mac the cached engines are the ones this Playwright asks for.
   const at = process.platform === "linux" ? { executablePath: path } : {}
-  return type.launchPersistentContext(profile, { headless: true, ...at, env: { ...process.env, ...env } as Record<string, string>, timeout: 60_000 })
+  const prefs = quotaMiB && engine === "firefox" ? { firefoxUserPrefs: { "dom.quotaManager.temporaryStorage.fixedLimit": quotaMiB * FIREFOX_SHARE * 1024 } } : {}
+  return type.launchPersistentContext(profile, { headless: true, ...at, ...prefs, env: { ...process.env, ...env } as Record<string, string>, timeout: 60_000 })
+}
+export async function limitChromium(context: BrowserContext, tab: Page, origin: string, quotaMiB: number): Promise<void> {
+  const session = await context.newCDPSession(tab)
+  await session.send("Storage.overrideQuotaForOrigin", { origin, quotaSize: quotaMiB * 2 ** 20 })
 }
 /** The page, ready to run `lab(arg)`. What it logs goes to `log`. */
 export async function openLab(context: BrowserContext, url: string, log: string[]): Promise<Page> {

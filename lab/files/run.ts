@@ -1,15 +1,15 @@
 /**
- * bun run.ts --page NAME [--engines chromium,firefox,webkit] [--out DIR] [--arg JSON] [--preload SO]
+ * bun run.ts --page NAME [--engines chromium,firefox,webkit] [--out DIR] [--arg JSON] [--preload SO] [--quota-mib N] [--ballast FILE]
  * Bundles src/bench/NAME-page.ts with its Workers, opens it in each engine with a profile on disk,
  * calls `lab(arg)` in the page and saves what it returns. Engines run one after another.
  */
 import { mkdirSync } from "node:fs"
-import { mkdtemp, rm } from "node:fs/promises"
+import { mkdtemp, rm, unlink } from "node:fs/promises"
 import { cpus, loadavg } from "node:os"
 import { join } from "node:path"
 import { parseArgs } from "node:util"
 import type { BrowserContext } from "playwright"
-import { callLab, type Engine, launch, openLab, serve } from "./lab-browser.ts"
+import { callLab, type Engine, launch, limitChromium, openLab, serve } from "./lab-browser.ts"
 
 const { values } = parseArgs({
   options: {
@@ -22,9 +22,13 @@ const { values } = parseArgs({
     /** Where the browser profile, and so OPFS, is. A RAM disk shows what the engine itself costs. */
     profiles: { type: "string", default: process.env.TMPDIR ?? "/work/tmp" },
     "timeout-s": { type: "string", default: "120" },
+    "quota-mib": { type: "string" },
+    /** A file that takes room on the profile's disk until the page calls `makeRoom`. */
+    ballast: { type: "string" },
   },
 })
 const page = values.page!
+const quotaMiB = values["quota-mib"] ? Number(values["quota-mib"]) : undefined
 const server = await serve(page)
 mkdirSync(values.out, { recursive: true })
 let failed = false
@@ -35,9 +39,11 @@ for (const engine of values.engines.split(",") as Engine[]) {
   let record: Record<string, unknown>
   let context: BrowserContext | undefined
   try {
-    context = await launch(engine, profile, values.preload ? { LD_PRELOAD: values.preload, SYNC_LOG: `${profile}/sync.log` } : {})
+    context = await launch(engine, profile, values.preload ? { LD_PRELOAD: values.preload, SYNC_LOG: `${profile}/sync.log` } : {}, quotaMiB)
     const log: string[] = []
     const tab = await openLab(context, server.url.href, log)
+    if (quotaMiB && engine === "chromium") await limitChromium(context, tab, server.url.origin, quotaMiB)
+    if (values.ballast) await tab.exposeFunction("makeRoom", () => unlink(values.ballast!))
     const result = await Promise.race([
       callLab<unknown>(tab, JSON.parse(values.arg)),
       Bun.sleep(Number(values["timeout-s"]) * 1000).then(() => Promise.reject(new Error(`timed out; log: ${log.join(" | ")}`))),
