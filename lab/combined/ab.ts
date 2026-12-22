@@ -1,0 +1,93 @@
+/**
+ * Several versions of the prototype in one engine, taking turns, so that they meet the same load. Every output is checked.
+ * Usage: bun ab.ts ENGINE OUT.jsonl SECONDS NAME=LAB_DIRECTORY... (AB_CASES names some of the cases, AB_BOOT gives boot options)
+ */
+import { appendFileSync } from "node:fs"
+import { loadavg } from "node:os"
+import type { Engine, Lab } from "./browsers.ts"
+
+const [engine, out, seconds, ...named] = process.argv.slice(2) as [Engine, string, string, ...string[]]
+interface Result { readonly out: string; readonly err: string; readonly ms: number }
+interface Side { readonly name: string; readonly lab: Lab; readonly commit: string; readonly samples: Map<string, number[]> }
+
+const WARM_ROUNDS = 3
+const REST_MS = 300
+const HANG_MS = 20_000
+const COPIED = 200
+/** Name, the body of a shell loop, what one turn prints and how many turns make a sample. The empty loop is taken off. */
+const LOOPS = [
+  ["clear", "clear >/dev/null", "", 150],
+  ["cat /dev/null", "cat /dev/null", "", 150],
+  ["( : )", "( : )", "", 100],
+  ["$(clear)", "x=$(clear)", "", 60],
+  ["four stages", "echo hello | cat | cat | wc -c", "6\n", 20],
+] as const
+const cases: Readonly<Record<string, (side: Side) => Promise<readonly number[]>>> = {
+  ...Object.fromEntries(LOOPS.map(([name, body, printed, turns]) => [name, async (side: Side) => {
+    const empty = await script(side, loop(":", turns), `${turns}\n`)
+    const full = await script(side, loop(body, turns), `${printed.repeat(turns)}${turns}\n`)
+    return [(full - empty) / turns]
+  }])),
+  "clear at a prompt": async ({ lab }) => (await lab.call<number[]>("prompts", "clear", 4, REST_MS)).slice(1),
+  "four stages at a prompt": async ({ lab }) => (await lab.call<number[]>("prompts", "echo hello | cat | cat | wc -c", 3, REST_MS)).slice(1),
+  "cp -r of 200 files": async (side) => {
+    const ms = await script(side, "cp -r /tmp/many /tmp/copy", "")
+    await script(side, "ls /tmp/copy | wc -l; cat /tmp/copy/* | wc -c; rm -r /tmp/copy", `${COPIED}\n${COPIED * 6}\n`)
+    return [ms]
+  },
+}
+const loop = (body: string, turns: number): string => `i=0; while [ $i -lt ${turns} ]; do ${body}; i=$((i+1)); done; echo $i`
+const quantile = (list: readonly number[], share: number): number => list.toSorted((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * share))]!
+
+async function script({ name, lab }: Side, text: string, printed: string): Promise<number> {
+  const got = await Promise.race([lab.call<Result>("sh", text), Bun.sleep(HANG_MS)])
+  if (!got) throw new Error(`HANG of ${name} in ${text}\n${await Promise.race([lab.call("whereabouts"), Bun.sleep(1000)])}`)
+  if (got.out !== printed || got.err) throw new Error(`${name}: ${text}: ${JSON.stringify(got).slice(0, 400)}`)
+  return got.ms
+}
+async function open(argument: string): Promise<Side> {
+  const [name, directory] = argument.split("=") as [string, string]
+  const { openLab } = (await import(`${directory}/combined/browsers.ts`)) as typeof import("./browsers.ts")
+  const lab = await openLab(engine)
+  await lab.call("boot", JSON.parse(process.env.AB_BOOT ?? `{"host":{"spread":"none"}}`))
+  await lab.call("preload", ["dash", "clear", "cat", "wc", "echo", "cp", "rm", "ls"])
+  const side = { name, lab, commit: (await Bun.file(`${directory}/../commit.txt`).text()).trim(), samples: new Map<string, number[]>() }
+  await script(side, `mkdir /tmp/many; i=0; while [ $i -lt ${COPIED} ]; do echo hello >/tmp/many/$i; i=$((i+1)); done; echo $i`, `${COPIED}\n`)
+  return side
+}
+
+const wanted = process.env.AB_CASES?.split(",") ?? Object.keys(cases)
+const sides: Side[] = []
+let bad = 0
+try {
+  for (const argument of named) sides.push(await open(argument))
+  const loads: number[] = []
+  const end = performance.now() + Number(seconds) * 1000
+  for (let round = 0; performance.now() < end; round++) {
+    loads.push(loadavg()[0]!)
+    for (const side of round % 2 ? sides : sides.toReversed()) {
+      for (const name of wanted) {
+        const ms = await cases[name]!(side)
+        if (round >= WARM_ROUNDS) side.samples.set(name, (side.samples.get(name) ?? []).concat(ms))
+      }
+    }
+  }
+  const [first] = sides
+  for (const { name, lab, commit, samples } of sides)
+    appendFileSync(out, `${JSON.stringify({ at: new Date().toISOString(), engine, version: lab.version, side: name, commit, boot: process.env.AB_BOOT, load: loads, counters: await lab.call("counters"), memories: await lab.call("memories").catch(String), cases: Object.fromEntries(samples) })}\n`)
+  console.log(engine, first!.lab.version, `load ${Math.min(...loads).toFixed(1)} to ${Math.max(...loads).toFixed(1)}`)
+  for (const name of wanted) {
+    const shown = sides.map((side) => {
+      const list = side.samples.get(name)!
+      const median = quantile(list, 0.5)
+      const share = side === first ? "" : ` (${((median / quantile(first!.samples.get(name)!, 0.5) - 1) * 100).toFixed(0)}%)`
+      return `${side.name} ${median.toFixed(3)}${share}, p95 ${quantile(list, 0.95).toFixed(3)}, fastest ${Math.min(...list).toFixed(3)}, n ${list.length}`
+    })
+    console.log(engine.padEnd(9), name.padEnd(24), shown.join(" | "))
+  }
+} catch (error) {
+  bad = 1
+  console.log(engine, "FAILED", String(error).slice(0, 3000))
+}
+await Promise.race([Promise.all(sides.map(({ lab }) => lab.close())), Bun.sleep(5000)])
+process.exit(bad)

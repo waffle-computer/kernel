@@ -1,16 +1,19 @@
 /**
- * What the prototype adds to a program before it is compiled. In production this belongs in Wafflify, which sees every
- * instruction anyway. No index of the program changes: everything new comes after what is there.
+ * What the prototype adds to a program before it is compiled, so that one instance can run it again and again. In
+ * production this belongs in Wafflify, which sees every instruction anyway. No index of the program changes: everything
+ * new comes after what is there.
  *
  * A run has a memory size of its own. Wasm memory cannot shrink, so a memory that was used before may be larger than the
  * program expects. `memory.size` and `memory.grow` therefore count in a global, and the real memory grows only when it
  * is too small. What lies between the two sizes is zero when a run begins.
+ *
+ * One new function gives every global its first value. Another clears memory, and finds by itself where something was
+ * written, so nothing depends on how a program uses its stack.
  */
-import { Cursor, fail, FUNCREF, HEADER_BYTES, I32, i32, Kind, name, Op, type Part, Section, sections, u32, VOID, walk } from "./wasm-code.ts"
+import {
+  Cursor, fail, FUNCREF, HEADER_BYTES, I32, i32, Kind, Misc, name, Op, type Part, Section, sections, Simd, skipType, u32, VOID, walk,
+} from "./wasm-code.ts"
 
-/** Where a prepared program finds its memory. */
-export const MEMORY_MODULE = "lab"
-export const MEMORY_NAME = "memory"
 /** The global that holds the size of this run, in pages. */
 export const PAGES = "__waffle_pages"
 /** `memory.size` and `memory.grow` as functions, for the copies that a fork continues in. */
@@ -23,6 +26,13 @@ export enum SizeCall {
   GROW = 1,
 }
 const SIZE_CALL_COUNT = 2
+/** Gives the globals their first values, and answers how many pages the program had. */
+export const RESET = "__waffle_reset"
+/** Clears memory from one address to another. Both are multiples of `CLEAR_BLOCK`. */
+export const CLEAR = "__waffle_clear"
+export const CLEAR_BLOCK = 128
+/** With a number after it, a function that answers one global. Only for checks. */
+export const GLOBAL_PREFIX = "__waffle_global_"
 
 const HAS_MAXIMUM = 1
 const SHARED = 2
@@ -33,13 +43,18 @@ const PAGE_LIMIT = 65536
 /** `memory.size` and `memory.grow` with the number of the memory. */
 const OLD_BYTES = 2
 
-export interface MemoryShape {
-  readonly initial: number
-  readonly maximum: number | undefined
+/** The memory of an instance that has not run. */
+export interface FirstMemory {
+  readonly pages: number
+  /** What is not zero in it: `bytes`, at the address `from`. */
+  readonly from: number
+  readonly bytes: Uint8Array
 }
 export interface Prepared {
   readonly bytes: Uint8Array<ArrayBuffer>
-  readonly shape: MemoryShape
+  readonly first: FirstMemory
+  /** False when a run changes something that the new functions do not put back, so an instance can run it only once. */
+  readonly again: boolean
 }
 
 const ORDER = [
@@ -115,10 +130,11 @@ function skipImport(cursor: Cursor, kind: Kind): void {
   else if (kind === Kind.MEMORY || kind === Kind.TABLE) limits(cursor)
   else cursor.skip()
 }
-function limits(cursor: Cursor): { readonly flags: number; readonly shape: MemoryShape } {
+function limits(cursor: Cursor): { readonly flags: number; readonly initial: number } {
   const flags = cursor.byte()
   const initial = cursor.u32()
-  return { flags, shape: { initial, maximum: flags & HAS_MAXIMUM ? cursor.u32() : undefined } }
+  if (flags & HAS_MAXIMUM) cursor.u32()
+  return { flags, initial }
 }
 function join(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
   const bytes = new Uint8Array(chunks.reduce((sum, chunk) => sum + chunk.length, 0))
@@ -132,13 +148,13 @@ function join(chunks: readonly Uint8Array[]): Uint8Array<ArrayBuffer> {
 
 const body = (code: readonly number[]): Uint8Array => new Uint8Array(u32(code.length).concat(code))
 const NO_LOCALS = 0
+const get = (local: number): number[] => [Op.LOCAL_GET, local]
 /** `memory.size`, counted in `pages`. */
 const sizeBody = (pages: number): Uint8Array => body([NO_LOCALS, Op.GLOBAL_GET].concat(u32(pages), Op.END))
 /** `memory.grow`, counted in `pages`. */
 function growBody(pages: number): Uint8Array {
   const DELTA = 0
   const WANTED = 1
-  const get = (local: number): number[] => [Op.LOCAL_GET, local]
   const refuse = [Op.IF, VOID, Op.I32_CONST].concat(i32(-1), Op.RETURN, Op.END)
   const current = [Op.GLOBAL_GET].concat(u32(pages))
   const missing = get(WANTED).concat(Op.MEMORY_SIZE, 0, Op.I32_SUB)
@@ -151,14 +167,66 @@ function growBody(pages: number): Uint8Array {
     current, get(WANTED), Op.GLOBAL_SET, u32(pages), Op.END,
   ))
 }
+/** Look for the first block that is not zero, and fill from there. A run has touched little, so most of it is only read. */
+function clearBody(): Uint8Array {
+  const FROM = 0
+  const TO = 1
+  const ALIGN = 4
+  const V128_BYTES = 16
+  const block = Array.from({ length: CLEAR_BLOCK / V128_BYTES }, (_, i) => get(FROM).concat(Op.SIMD, Simd.LOAD, ALIGN, u32(i * V128_BYTES), i > 0 ? [Op.SIMD, Simd.OR] : [])).flat()
+  return body([NO_LOCALS].concat(
+    Op.BLOCK, VOID, Op.LOOP, VOID,
+    get(FROM), get(TO), Op.I32_GE_U, Op.IF, VOID, Op.RETURN, Op.END,
+    block, Op.SIMD, Simd.ANY_TRUE, Op.BR_IF, 1,
+    get(FROM), Op.I32_CONST, i32(CLEAR_BLOCK), Op.I32_ADD, Op.LOCAL_SET, FROM, Op.BR, 0,
+    Op.END, Op.END,
+    get(FROM), Op.I32_CONST, i32(0), get(TO), get(FROM), Op.I32_SUB, Op.MISC, Misc.MEMORY_FILL, 0, Op.END,
+  ))
+}
 
+/** A global that a program can change. */
+interface Changeable {
+  readonly at: number
+  readonly type: readonly number[]
+  /** The instructions that make its first value. */
+  readonly first: readonly number[]
+}
+function changeable(module: Module): Changeable[] {
+  const part = module.part(Section.GLOBAL)
+  if (!part) return []
+  const { source } = module
+  const cursor = new Cursor(source, part.from)
+  const found: Changeable[] = []
+  const count = cursor.u32()
+  for (let i = 0, at = module.count(Section.GLOBAL, Kind.GLOBAL) - count; i < count; i++, at++) {
+    const typeAt = cursor.at
+    skipType(cursor)
+    const type = Array.from(source.subarray(typeAt, cursor.at))
+    const mutable = cursor.byte() === MUTABLE
+    const from = cursor.at
+    walk(cursor, () => {})
+    if (mutable) found.push({ at, type, first: Array.from(source.subarray(from, cursor.at - 1)) })
+  }
+  return found
+}
+const resetBody = (globals: readonly Changeable[], answer: readonly number[]): Uint8Array =>
+  body([NO_LOCALS].concat(answer, globals.flatMap(({ at, first }) => first.concat(Op.GLOBAL_SET, u32(at))), Op.END))
+
+/** What was found in the functions while they were changed. */
+interface Code {
+  readonly pieces: readonly Uint8Array[]
+  /** Whether a function changes a table, or drops a segment, which no reset puts back. */
+  readonly lasting: boolean
+}
+const LASTING: ReadonlySet<number> = new Set([Misc.DATA_DROP, Misc.ELEM_DROP, Misc.TABLE_INIT, Misc.TABLE_COPY, Misc.TABLE_GROW, Misc.TABLE_FILL])
 /** The functions with `size` and `grow` for the two instructions, and `more` functions after them. */
-function rewriteCode({ source }: Module, part: Part, size: readonly number[], grow: readonly number[], more: readonly Uint8Array[]): Uint8Array[] {
+function rewriteCode({ source }: Module, part: Part, size: readonly number[], grow: readonly number[], more: readonly Uint8Array[]): Code {
   const cursor = new Cursor(source, part.from)
   const count = cursor.u32()
   const chunks: Uint8Array[] = [new Uint8Array(u32(count + more.length))]
   const instead = new Map([[Op.MEMORY_SIZE, new Uint8Array(size)], [Op.MEMORY_GROW, new Uint8Array(grow)]])
   let copied = cursor.at
+  let lasting = false
   for (let left = count; left > 0; left--) {
     const start = cursor.at
     const length = cursor.u32()
@@ -166,11 +234,12 @@ function rewriteCode({ source }: Module, part: Part, size: readonly number[], gr
     const changes: { readonly at: number; readonly by: Uint8Array }[] = []
     for (let locals = cursor.u32(); locals > 0; locals--) {
       cursor.skip()
-      cursor.skip()
+      skipType(cursor)
     }
-    walk(cursor, (op, at) => {
+    walk(cursor, (op, at, sub) => {
       const by = instead.get(op)
       if (by) changes.push({ at, by })
+      lasting ||= op === Op.TABLE_SET || (op === Op.MISC && LASTING.has(sub))
     })
     if (cursor.at !== from + length) fail("a function whose end is elsewhere")
     if (changes.length === 0) continue
@@ -181,35 +250,82 @@ function rewriteCode({ source }: Module, part: Part, size: readonly number[], gr
       copied = at + OLD_BYTES
     }
   }
-  return chunks.concat(source.subarray(copied, part.end), more)
+  return { pieces: chunks.concat(source.subarray(copied, part.end), more), lasting }
 }
 
-const SIZE_TYPE = [FUNCTION_TYPE, 0, 1, I32]
-const GROW_TYPE = [FUNCTION_TYPE, 1, I32, 1, I32]
+const PASSIVE = 1
+const WITH_NUMBER = 2
+/** What the data segments put into the memory. Undefined when a segment's address is known only once the program is there. */
+function firstMemory(module: Module, pages: number): FirstMemory | undefined {
+  const part = module.part(Section.DATA)
+  const segments: { readonly at: number; readonly bytes: Uint8Array }[] = []
+  const cursor = new Cursor(module.source, part?.from)
+  for (let left = part ? cursor.u32() : 0; left > 0; left--) {
+    const flags = cursor.u32()
+    if (flags === WITH_NUMBER) cursor.skip()
+    if (flags !== PASSIVE && cursor.byte() !== Op.I32_CONST) return undefined
+    const at = flags === PASSIVE ? 0 : cursor.i32() >>> 0
+    if (flags !== PASSIVE && cursor.byte() !== Op.END) return undefined
+    const length = cursor.u32()
+    if (flags !== PASSIVE) segments.push({ at, bytes: module.source.subarray(cursor.at, cursor.at + length) })
+    cursor.at += length
+  }
+  if (segments.length === 0) return { pages, from: 0, bytes: new Uint8Array(0) }
+  const from = Math.floor(Math.min(...segments.map(({ at }) => at)) / CLEAR_BLOCK) * CLEAR_BLOCK
+  const end = Math.ceil(Math.max(...segments.map(({ at, bytes }) => at + bytes.length)) / CLEAR_BLOCK) * CLEAR_BLOCK
+  const all = new Uint8Array(end - from)
+  for (const { at, bytes } of segments) all.set(bytes, at - from)
+  return { pages, from, bytes: all }
+}
 
-/** Throws for a program whose memory is not its own, or that has an instruction this file does not know. */
-export function prepare(source: Uint8Array): Prepared {
+const functionType = (from: readonly number[], to: readonly number[]): number[] => [FUNCTION_TYPE].concat(u32(from.length), from, u32(to.length), to)
+const SIZE_TYPE = functionType([], [I32])
+const GROW_TYPE = functionType([I32], [I32])
+const CLEAR_TYPE = functionType([I32, I32], [])
+
+/** Functions that answer each global, so that a check can compare them. An exported global would make the program slower. */
+function gettersOf(globals: readonly Changeable[], type: number, func: number): { readonly types: number[][]; readonly functions: number[][]; readonly exports: number[][]; readonly bodies: Uint8Array[] } {
+  return {
+    types: globals.map((global) => functionType([], global.type)),
+    functions: globals.map((_, i) => u32(type + i)),
+    exports: globals.map((_, i) => name(`${GLOBAL_PREFIX}${i}`).concat(Kind.FUNCTION, u32(func + i))),
+    bodies: globals.map(({ at }) => body([NO_LOCALS, Op.GLOBAL_GET].concat(u32(at), Op.END))),
+  }
+}
+
+/**
+ * Throws for a program whose memory is not its own, or that has an instruction this file does not know. `checked` adds
+ * what a check needs to see every global.
+ */
+export function prepare(source: Uint8Array, checked = false): Prepared {
   const module = new Module(source)
   const memory = module.part(Section.MEMORY)
   const code = module.part(Section.CODE)
   if (!memory || !code || module.count(Section.MEMORY, Kind.MEMORY) !== 1) fail("it needs one memory of its own")
-  const cursor = new Cursor(source, memory.from)
-  cursor.u32()
-  const limitsAt = cursor.at
-  const { flags, shape } = limits(cursor)
+  const { flags, initial } = limits(new Cursor(source, memory.from + 1))
   if (flags & ~HAS_MAXIMUM) fail(flags & SHARED ? "a shared memory" : "a memory of another kind")
   const pages = module.count(Section.GLOBAL, Kind.GLOBAL)
+  const type = module.count(Section.TYPE)
   const size = module.count(Section.FUNCTION, Kind.FUNCTION)
-  const grow = size + 1
-  const sizeType = module.count(Section.TYPE)
-  module.append(Section.TYPE, SIZE_TYPE, GROW_TYPE)
-  module.append(Section.IMPORT, name(MEMORY_MODULE).concat(name(MEMORY_NAME), Kind.MEMORY, Array.from(source.subarray(limitsAt, memory.end))))
-  module.append(Section.FUNCTION, u32(sizeType), u32(sizeType + 1))
-  module.replace(Section.MEMORY, [])
-  module.append(Section.GLOBAL, [I32, MUTABLE, Op.I32_CONST].concat(i32(shape.initial), Op.END))
-  module.append(Section.EXPORT, name(PAGES).concat(Kind.GLOBAL, u32(pages)), name(SIZE).concat(Kind.FUNCTION, u32(size)), name(GROW).concat(Kind.FUNCTION, u32(grow)))
-  module.replace(Section.CODE, rewriteCode(module, code, [Op.GLOBAL_GET].concat(u32(pages)), [Op.CALL].concat(u32(grow)), [sizeBody(pages), growBody(pages)]))
-  return { bytes: module.bytes, shape }
+  const [grow, reset, clear, next] = [size + 1, size + 2, size + 3, size + 4]
+  const globals = changeable(module).concat({ at: pages, type: [I32], first: [Op.I32_CONST].concat(i32(initial)) })
+  const getters = gettersOf(checked ? globals : [], type + 3, next)
+  module.append(Section.TYPE, ...[SIZE_TYPE, GROW_TYPE, CLEAR_TYPE].concat(getters.types))
+  module.append(Section.FUNCTION, ...[u32(type), u32(type + 1), u32(type), u32(type + 2)].concat(getters.functions))
+  module.append(Section.GLOBAL, [I32, MUTABLE, Op.I32_CONST].concat(i32(initial), Op.END))
+  module.append(Section.EXPORT, ...[
+    name(PAGES).concat(Kind.GLOBAL, u32(pages)),
+    name(SIZE).concat(Kind.FUNCTION, u32(size)),
+    name(GROW).concat(Kind.FUNCTION, u32(grow)),
+    name(RESET).concat(Kind.FUNCTION, u32(reset)),
+    name(CLEAR).concat(Kind.FUNCTION, u32(clear)),
+  ].concat(getters.exports))
+  const count = [Op.GLOBAL_GET].concat(u32(pages))
+  const { pieces, lasting } = rewriteCode(module, code, count, [Op.CALL].concat(u32(grow)), [sizeBody(pages), growBody(pages), resetBody(globals, count), clearBody()].concat(getters.bodies))
+  module.replace(Section.CODE, pieces)
+  const first = firstMemory(module, initial)
+  const again = !lasting && !module.part(Section.START) && first !== undefined
+  return { bytes: module.bytes, first: first ?? { pages: initial, from: 0, bytes: new Uint8Array(0) }, again }
 }
 
 /**
@@ -221,11 +337,15 @@ export function prepareCompanion(source: Uint8Array): Uint8Array<ArrayBuffer> {
   const code = module.part(Section.CODE)
   if (!code) fail("a companion without code")
   const table = module.count(Section.TABLE, Kind.TABLE)
-  const sizeType = module.count(Section.TYPE)
-  const through = (call: SizeCall): number[] => [Op.I32_CONST, call, Op.CALL_INDIRECT].concat(u32(sizeType + call), u32(table))
+  const type = module.count(Section.TYPE)
+  const reset = module.count(Section.FUNCTION, Kind.FUNCTION)
+  const through = (call: SizeCall): number[] => [Op.I32_CONST, call, Op.CALL_INDIRECT].concat(u32(type + call), u32(table))
   module.append(Section.TYPE, SIZE_TYPE, GROW_TYPE)
+  module.append(Section.FUNCTION, u32(type))
   module.append(Section.TABLE, [FUNCREF, HAS_MAXIMUM, SIZE_CALL_COUNT, SIZE_CALL_COUNT])
-  module.append(Section.EXPORT, name(SIZE_CALLS).concat(Kind.TABLE, u32(table)))
-  module.replace(Section.CODE, rewriteCode(module, code, through(SizeCall.SIZE), through(SizeCall.GROW), []))
+  module.append(Section.EXPORT, name(SIZE_CALLS).concat(Kind.TABLE, u32(table)), name(RESET).concat(Kind.FUNCTION, u32(reset)))
+  const { pieces, lasting } = rewriteCode(module, code, through(SizeCall.SIZE), through(SizeCall.GROW), [resetBody(changeable(module), [Op.I32_CONST, 0])])
+  if (lasting) fail("a companion that changes a table")
+  module.replace(Section.CODE, pieces)
   return module.bytes
 }

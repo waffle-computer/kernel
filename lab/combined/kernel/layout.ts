@@ -267,3 +267,4 @@ export const MAX_SIGNAL = 31
 /** Exit status word: code in bits 8 to 15, or a signal number in the low 7 bits. */
 export const exited = (code: number) => (code & 255) << 8
 export const signaled = (signal: number) => signal
+export const wasSignaled = (status: number) => (status & 127) !== 0

@@ -3,11 +3,13 @@
  * Then the disk Worker is ended while programs ask for a sync.
  */
 import { type Engine, openLab } from "./browsers.ts"
+import type { SlotCounts } from "./slots.ts"
 
 const [engine = "chromium", seconds = "20", ...wanted] = process.argv.slice(2) as [Engine, string?, ...string[]]
 const WAYS: Readonly<Record<string, object>> = {
   busy: { workers: 5, warm: 5, volume: "kills1", host: { spread: "busy" } },
   stages: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages" } },
+  checked: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages", checked: true } },
   park: { workers: 24, warm: 8, wait: "park", volume: "kills3", host: { spread: "stages" } },
 }
 let bad = 0
@@ -23,6 +25,11 @@ for (const way of wanted.length > 0 ? wanted : ["stages"]) {
       const result = await Promise.race([lab.call<Storm>("storm", { seconds: Number(seconds) / 2, mark, restMs: 40, side: 2 }), limit])
       bad += result.failures.length
       console.log(engine, lab.version, way, `marked ${mark}`, JSON.stringify(result))
+    }
+    if (way === "checked") {
+      const left = await Promise.race([lab.call<SlotCounts>("leftovers"), limit])
+      bad += left.wrong.length + (left.checked === 0 ? 1 : 0)
+      console.log(engine, way, "leftovers:", JSON.stringify(left))
     }
     // Whoever waits for the disk when its Worker goes must be told, and so must whoever creates a file later. The shell goes on.
     await lab.call("begin", "i=0; while files record r$i 1 >/dev/null; do i=$((i+1)); done; echo refused; files record later 1; echo more | cat")

@@ -126,7 +126,7 @@ const ops = {
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),
   describe: async () => `${now}\n${host.describe()}${diagnostics}`,
   diagnostics: async () => diagnostics,
-  memories: async () => ({ made: host.memories.made, lent: host.memories.lent }),
+  memories: async () => host.slots.counts,
 }
 export type WorkerOps = typeof ops
 

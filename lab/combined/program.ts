@@ -6,8 +6,7 @@ import { extractRewindMap, lazyOrdinalsOf } from "../../packages/waffle/interrup
 import type { CombinedCalls } from "./calls.ts"
 import { makeGuestImports } from "./imports.ts"
 import { Doing } from "./kernel/layout.ts"
-import type { MemoryPool } from "./memories.ts"
-import { MEMORY_MODULE, MEMORY_NAME, type MemoryShape, prepare, prepareCompanion, SIZE_CALLS, SizeCall } from "./prepare.ts"
+import { type FirstMemory, prepare, prepareCompanion, RESET, SIZE_CALLS, SizeCall } from "./prepare.ts"
 import type { Task } from "./task.ts"
 
 const abi = ContinuationAbi.exports
@@ -22,6 +21,8 @@ export interface Exports {
   readonly __waffle_pages: WebAssembly.Global<"i32">
   readonly __waffle_size: () => number
   readonly __waffle_grow: (pages: number) => number
+  readonly __waffle_reset: () => number
+  readonly __waffle_clear: (from: number, to: number) => void
   readonly _start: () => void
   readonly __waffle_signal_dispatch?: () => number
   readonly __wafflify_state?: () => number
@@ -42,7 +43,7 @@ interface ForkParts {
   readonly setMode: number
 }
 
-/** One set of imports. It serves one image after the other, so it is made once per concurrent image. */
+/** The imports of one image. */
 export interface Place {
   readonly seat: Seat<Task>
   readonly guest: Guest
@@ -54,10 +55,11 @@ export class Program {
   module: WebAssembly.Module | undefined
   wanted: readonly GuestImport[] = []
   fork: ForkParts | undefined
-  shape: MemoryShape = { initial: 0, maximum: 0 }
+  first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0) }
+  /** Whether an instance can run it more than once. */
+  again = false
   failed = false
   loading = false
-  readonly spare: Place[] = []
   /** The stack pointer of an instance that has not run. */
   stackTop = 0
   /** Processes that wait until it is compiled. */
@@ -90,6 +92,10 @@ export interface Image {
   /** Processes that wait for the current one to give the instance back, the nearest last. */
   lenders: Snapshot[]
   forkable: boolean
+  /** Gives the copies that a fork continues in their first state. */
+  resetCopies: (() => void) | undefined
+  /** Its program was cut off or broke down, so nobody else gets it. */
+  spoiled: boolean
 }
 
 /** Notes which engine call this Worker is in, because WebKit does not always come back from them. */
@@ -101,32 +107,34 @@ export type Synthesize = (source: Uint8Array) => Uint8Array
 export interface Compiled {
   readonly id: number
   readonly module: WebAssembly.Module
-  readonly shape: MemoryShape
+  readonly first: FirstMemory
+  readonly again: boolean
   readonly fork: ForkParts | undefined
 }
 const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
-  WebAssembly.Module.imports(module).filter(({ module: space }) => space !== MEMORY_MODULE).map(({ module: space, name }) => ({ module: space, name }))
+  WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
-export function adopt(program: Program, { module, shape, fork }: Compiled): void {
+export function adopt(program: Program, { module, first, again, fork }: Compiled): void {
   program.wanted = wantedBy(module)
-  program.shape = shape
+  program.first = first
+  program.again = again
   program.fork = fork
   program.module = module
 }
 
-export async function compile(id: number, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize): Promise<Compiled> {
-  const prepared = prepare(source)
-  const module = await WebAssembly.compile(prepared.bytes)
+export async function compile(id: number, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize, checked = false): Promise<Compiled> {
+  const { bytes, first, again } = prepare(source, checked)
+  const module = await WebAssembly.compile(bytes)
   const parts = forkPartsOf(module, source, synthesize)
   const fork = parts && { ...parts.known, companion: await WebAssembly.compile(parts.companion) }
-  return { id, module, shape: prepared.shape, fork }
+  return { id, module, first, again, fork }
 }
 /** The same without a turn of the event loop, for a Worker whose programs do not suspend. */
-export function compileNow(id: number, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize): Compiled {
-  const prepared = prepare(source)
-  const module = new WebAssembly.Module(prepared.bytes)
+export function compileNow(id: number, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize, checked = false): Compiled {
+  const { bytes, first, again } = prepare(source, checked)
+  const module = new WebAssembly.Module(bytes)
   const parts = forkPartsOf(module, source, synthesize)
-  return { id, module, shape: prepared.shape, fork: parts && { ...parts.known, companion: new WebAssembly.Module(parts.companion) } }
+  return { id, module, first, again, fork: parts && { ...parts.known, companion: new WebAssembly.Module(parts.companion) } }
 }
 function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize): { companion: Uint8Array<ArrayBuffer>; known: Omit<ForkParts, "companion"> } | undefined {
   if (!wantedBy(module).some(({ name }) => name === ContinuationAbi.imports.fork_reserve)) return undefined
@@ -148,16 +156,15 @@ export function makePlace(program: Program, calls: CombinedCalls, placement: Pla
   return { seat, guest, imports: makeGuestImports(program.wanted, seat, guest, calls, placement) }
 }
 
-export function instantiate(program: Program, place: Place, pool: MemoryPool, entrance: Entrance | undefined): Image {
-  engine.doing(Doing.NewMemory)
-  place.imports[MEMORY_MODULE] = { [MEMORY_NAME]: pool.take(program.shape) }
+/** Throws a `RangeError` when the engine has no room for its memory. */
+export function instantiate(program: Program, place: Place, entrance: Entrance | undefined): Image {
   engine.doing(Doing.NewInstance)
   const instance = new WebAssembly.Instance(program.module!, place.imports)
   engine.doing(Doing.Other)
   const exports = instance.exports as unknown as Exports
   place.guest.bind(exports.memory)
   if (program.fork) program.stackTop ||= exports.__wafflify_get_i32!(program.fork.stackPointer) >>> 0
-  return { program, place, exports, start: entrance ? entrance.start(exports._start) : exports._start, lenders: [], forkable: false }
+  return { program, place, exports, start: entrance ? entrance.start(exports._start) : exports._start, lenders: [], forkable: false, resetCopies: undefined, spoiled: false }
 }
 
 /** Fork copies of a program's functions live in a second module, made only when it first forks. */
@@ -179,6 +186,7 @@ export function makeForkable(image: Image): void {
   calls.set(SizeCall.GROW, image.exports.__waffle_grow)
   const table = image.exports.__wafflify_copies!
   for (const ordinal of ordinals) table.set(ordinal, copies[`${COMPANION.copy_export_prefix}${ordinal}`])
+  image.resetCopies = copies[RESET] as () => void
   image.forkable = true
 }
 

@@ -108,7 +108,7 @@ export class ParkHost extends Host {
       home.lenders = this.stay(home)
       const last = home.lenders.pop()
       if (last) this.behind.push({ image: home, lender: last })
-      else this.recycle(home)
+      else this.slots.give(home)
     }
   }
   private stay({ program, lenders }: Image): Snapshot[] {

@@ -10,7 +10,7 @@ import { sh } from "./driver.ts"
 import { FILE_CASES } from "./file-cases.ts"
 import { Files } from "./files.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
-import { Spread } from "./host.ts"
+import { type HostOptions, Spread } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { KERNEL_BYTES } from "./kernel/layout.ts"
 import { GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
@@ -20,7 +20,7 @@ import { installImage, loadImage, type ProgramRow, SystemImage } from "./system-
 
 const HANG_MS = 8000
 
-export async function boot(trace?: (line: string) => void): Promise<SuspendHost> {
+export async function boot(trace?: (line: string) => void, more: Partial<HostOptions> = {}): Promise<SuspendHost> {
   const manifest = JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
   const rows = manifest.programs.concat(GUEST_NAMES.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
   const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(`${GUEST_NAMES.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`))))
@@ -36,6 +36,7 @@ export async function boot(trace?: (line: string) => void): Promise<SuspendHost>
     askTurn: (turn) => void setImmediate(turn),
     synthesizer: async () => (source) => synthesize(source).bytes,
     diagnostic: (text) => process.stderr.write(text),
+    ...more,
   })
   host.open()
   return host

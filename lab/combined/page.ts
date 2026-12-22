@@ -11,6 +11,7 @@ import { Kernel } from "./kernel/kernel.ts"
 import { DISK_OWNER, G, KERNEL_BYTES, PAGE_OWNER } from "./kernel/layout.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import type { Compiled } from "./program.ts"
+import type { SlotCounts } from "./slots.ts"
 import { type StormPlan, storm } from "./storm.ts"
 import { type ImageData, installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
 import type { FromWorker, ToWorker } from "./worker.ts"
@@ -279,6 +280,12 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   async start(number: number) {
     return system!.start(number)
+  },
+  /** What the Workers found in kept instances, with the option `checked`, and how many they kept. */
+  async leftovers() {
+    const all = await Promise.all(Array.from(system!.remotes.keys(), (number) => system!.call<SlotCounts>("memories", [], undefined, number)))
+    const sum = (what: "made" | "reused" | "dropped" | "checked"): number => all.reduce((total, counts) => total + counts[what], 0)
+    return { made: sum("made"), reused: sum("reused"), dropped: sum("dropped"), checked: sum("checked"), wrong: all.flatMap(({ wrong }) => wrong) }
   },
   /** Where every Worker is, for one that does not answer. */
   async whereabouts() {
