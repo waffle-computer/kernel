@@ -29,7 +29,7 @@ const HOLD_RELAYS = {
 }
 
 async function withSlots(
-  run: (shell: RestoreShell, slots: RuntimeQuotaHarness) => Promise<void>,
+  run: (shell: RestoreShell, slots: RuntimeQuotaHarness, errors: unknown[]) => Promise<void>,
   {
     preload,
     prepare,
@@ -40,7 +40,7 @@ async function withSlots(
   await withRestoreShell(
     async (shell) => {
       try {
-        await run(shell, slots)
+        await run(shell, slots, errors)
       } finally {
         slots.releaseAll()
       }
@@ -76,6 +76,46 @@ test(
       slots.releaseAll()
       expect(await shell.reply(Ask.FILE)).toBe(1)
     }, HOLD_RELAYS),
+  TEST_MS,
+)
+
+test(
+  "a wake whose relay finds no slot asks an idle Worker to leave",
+  () =>
+    withSlots(
+      async (shell, slots) => {
+        await shell.asleep()
+        const [spare] = slots.spares().filter(({ exited }) => !exited)
+        slots.slotCap = slots.liveCountedSlots
+        shell.send(Ask.FILE)
+        // The clock that ends an idle spare does not move here.
+        await eventually(() => spare!.exited, true)
+        slots.releaseAll()
+        expect(await shell.reply(Ask.FILE)).toBe(1)
+      },
+      { preload: true, ...HOLD_RELAYS },
+    ),
+  TEST_MS,
+)
+
+test(
+  "a program whose relay refuses to stop as it falls asleep still wakes",
+  () => {
+    const refusal = new Error("relay refused to stop")
+    return withSlots(
+      async (shell, slots, errors) => {
+        await shell.asleep()
+        expect(errors.splice(0)).toContain(refusal)
+        slots.terminateFailure = undefined
+        expect(await shell.ask(Ask.FILE)).toBe(1)
+      },
+      {
+        prepare: (slots) => {
+          slots.terminateFailure = (entry) => (isRelay(entry) ? refusal : undefined)
+        },
+      },
+    )
+  },
   TEST_MS,
 )
 
