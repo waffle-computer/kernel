@@ -578,6 +578,27 @@ test("a page that launched nothing ignores a loss it cannot place, and never lea
   }
 })
 
+for (const [how, clear] of Object.entries(CLEARS))
+  test(`a follower that launched nothing goes by its own leader after a clear ${how}`, async () => {
+    const origin = world()
+    const { old, page } = await lateIntact(origin, { visible: false })
+    old.page.emit(PageSignal.Hidden)
+    await until(() => old.role === PresenceRole.Parked, "the old leader parks")
+    const other = origin.open("other")
+    await leads(other)
+    await followsIntact(page, other)
+    clear(origin)
+    // It cannot place the check of the leader that parked, but it can place its own leader's.
+    loses(old)
+    await outdated(old)
+    await delivered()
+    expect(page.role).toBe(PresenceRole.Follower)
+    other.page.emit(PageSignal.Focused)
+    await outdated(other)
+    await outdated(page)
+    expect(starts(page)).toBe(0)
+  })
+
 test("an old page that hears its leader's whole life only after the clear still ends", async () => {
   const origin = world()
   const busy = origin.open("busy", { visible: false })
