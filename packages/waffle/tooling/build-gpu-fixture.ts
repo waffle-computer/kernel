@@ -253,6 +253,9 @@ export async function buildGpuFixture(directory: string, signal?: AbortSignal): 
   }
 }
 
+/** The installed package's source is rewritten, so its tests check freshness against Git's. */
+const verifiedSource = process.env.GPU_FIXTURE_SOURCE_ROOT ?? packageRoot
+
 /** Cache freshness check. Deliberately needs neither an SDK nor a compiler. */
 function verifiedFixture(
   directory: string,
@@ -273,27 +276,27 @@ function verifiedFixture(
 
 export function verifiedGpuFixture(
   directory: string,
-  sourceRoot = packageRoot,
+  sourceRoot = verifiedSource,
 ): Uint8Array<ArrayBuffer> {
   return verifiedFixture(directory, GPU_FIXTURE_WASM, sourceRoot)
 }
 export function verifiedGpuSceneFixture(
   directory: string,
-  sourceRoot = packageRoot,
+  sourceRoot = verifiedSource,
 ): Uint8Array<ArrayBuffer> {
   return verifiedFixture(directory, GPU_SCENE_FIXTURE_WASM, sourceRoot)
 }
 
 export function verifiedGpuAsyncFixture(
   directory: string,
-  sourceRoot = packageRoot,
+  sourceRoot = verifiedSource,
 ): Uint8Array<ArrayBuffer> {
   return verifiedFixture(directory, GPU_ASYNC_FIXTURE_WASM, sourceRoot)
 }
 
 export function verifiedGpuPresentFixture(
   directory: string,
-  sourceRoot = packageRoot,
+  sourceRoot = verifiedSource,
 ): Uint8Array<ArrayBuffer> {
   return verifiedFixture(directory, GPU_PRESENT_FIXTURE_WASM, sourceRoot)
 }
