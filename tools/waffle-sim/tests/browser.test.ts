@@ -319,6 +319,31 @@ test("a page hears of the user, of other pages and of what they stored", async (
   })
 })
 
+test("messages of one page arrive in order, and those of two pages in any order", async () => {
+  const overtakes: boolean[] = []
+  await inBrowser(async (world, browser) => {
+    const [first, second, listener] = ["first", "second", "listener"].map((id) =>
+      browser.openPage(id, program),
+    )
+    const posted: string[] = []
+    const say = (page: SiteActor, text: string) =>
+      world.call(page, "broadcast", (site) => {
+        posted.push(`news: ${text}`)
+        site.broadcast("news", text)
+      })
+    await world.call(listener!, "listen", (site) => site.listenTo("news"))
+    await Promise.all([say(first!, "1"), say(first!, "2"), say(second!, "other")])
+    // A message on its way arrives although its sender is gone.
+    browser.kill(second as Actor)
+    await settled(world)
+    const { seen } = listener!.program
+    expect(seen.toSorted()).toEqual(posted.toSorted())
+    expect(seen.filter((news) => news !== "news: other")).toEqual(["news: 1", "news: 2"])
+    overtakes.push(seen.join() !== posted.join())
+  })
+  expect(overtakes).toContain(true)
+})
+
 test("clearing a site's data leaves old pages their locks, and in Chromium splits them from new ones", async () => {
   for (const engine of Object.values(Engine)) {
     await inBrowser(

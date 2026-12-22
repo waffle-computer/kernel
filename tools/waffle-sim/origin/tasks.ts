@@ -4,6 +4,8 @@ export const OriginTaskKind = Object.freeze({
   Grant: "grant",
   /** Deliver one BroadcastChannel message to one subscriber. */
   Message: "message",
+  /** A message a client posted reaches the browser, which passes it on to whoever listens. */
+  Broadcast: "broadcast",
   /** Free one file that a stopped client held open. The client is already gone. */
   Unlock: "unlock",
   /** A client's request, withdrawal, release or query reaches the lock manager. */
