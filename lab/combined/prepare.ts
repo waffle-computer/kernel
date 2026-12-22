@@ -12,11 +12,13 @@
  *
  * What one instruction can move is limited, see `long-work.ts`.
  */
+import { BYTES_PER_INSTRUCTION, LongWays, MANY_LOCALS, MOST } from "./long-code.ts"
+import { COUNTED, ENTRY_SHIFT, INSTEAD, MOST_ENTRIES, MOST_UNCOUNTED, type Places, STEP, Work, workBodies } from "./long-work.ts"
 import {
   body, Cursor, fail, FUNCREF, get, HEADER_BYTES, I32, i32, Kind, Misc, name, NOT_CONSTANT, Op, type Part, Section, sections, Simd, skipType,
   u32, VOID, walk,
 } from "./wasm-code.ts"
-import { CLEAR, CLEAR_BLOCK, type FirstMemory, GLOBAL_PREFIX, GROW, PAGES, RESET, SIZE, SIZE_CALLS, SizeCall } from "./first-memory.ts"
+import { ASK, Ask, ASK_COUNT, CLEAR, CLEAR_BLOCK, type FirstMemory, ENTRY, GLOBAL_PREFIX, GROW, MAIN, PAGES, RESET, SIZE, SIZE_CALLS, SizeCall } from "./first-memory.ts"
 
 const SIZE_CALL_COUNT = 2
 const HAS_MAXIMUM = 1
@@ -220,6 +222,24 @@ function rewriteCode({ source }: Module, part: Part, { size, grow, work, strict 
   const count = cursor.u32()
   let copied = cursor.at
   let lasting = false
+  let long = false
+  let changes: { readonly at: number; readonly end: number; readonly by: Uint8Array }[] = []
+  /** Count what a bulk instruction does, unless it is a small constant. */
+  const measure = (at: number, sub: number, constant: number): void => {
+    const instead = INSTEAD.get(sub)
+    const counted = COUNTED.get(sub)
+    const by = calls[instead ?? counted ?? WORK_COUNT]
+    if (!by) return
+    const small = counted === Work.COUNT_ENTRIES ? MOST_UNCOUNTED >> ENTRY_SHIFT : MOST_UNCOUNTED
+    if (constant !== NOT_CONSTANT && new Cursor(source, constant + 1).i32() >>> 0 <= small) return
+    long = true
+    changes.push({ at, end: instead === undefined ? at : cursor.at, by })
+  }
+  /** Count `instructions` at a place where none are counted. */
+  const add = (at: number, instructions: number): void => {
+    long = true
+    changes.push({ at, end: at, by: new Uint8Array([Op.I32_CONST].concat(i32(instructions * BYTES_PER_INSTRUCTION), Array.from(calls[Work.COUNT]!), Op.DROP)) })
+  }
   for (let left = count; left > 0; left--) {
     const start = cursor.at
     const length = cursor.u32()
@@ -308,6 +328,36 @@ function gettersOf(globals: readonly Changeable[], type: number, func: number): 
   }
 }
 
+const MAIN_TYPE = functionType([], [])
+/**
+ * An engine runs a start function while it makes the instance. Nothing could stop it there, or let others go on. So it
+ * is called at the beginning of every run instead, by a function that calls `_start` next.
+ */
+function mainOf(module: Module, type: number, func: number): Added {
+  const start = module.part(Section.START)
+  const entry = start && entryOf(module)
+  if (entry === undefined) return { types: [], functions: [], exports: [], bodies: [] }
+  const first = new Cursor(module.source, start!.from).u32()
+  return {
+    types: [MAIN_TYPE],
+    functions: [u32(type)],
+    exports: [name(MAIN).concat(Kind.FUNCTION, u32(func))],
+    bodies: [body([NO_LOCALS, Op.CALL].concat(u32(first), Op.CALL, u32(entry), Op.END))],
+  }
+}
+/** The number of the function `_start`. */
+function entryOf(module: Module): number | undefined {
+  const part = module.part(Section.EXPORT)
+  const cursor = new Cursor(module.source, part?.from)
+  for (let left = part ? cursor.u32() : 0; left > 0; left--) {
+    const isEntry = cursor.name() === ENTRY
+    const kind: Kind = cursor.byte()
+    const index = cursor.u32()
+    if (isEntry && kind === Kind.FUNCTION) return index
+  }
+  return undefined
+}
+
 /**
  * Throws for a program whose memory is not its own, or that has an instruction this file does not know. `checked` adds
  * what a check needs to see every global. `strict` is for a program that nobody vouches for.
@@ -322,12 +372,20 @@ export function prepare(source: Uint8Array, checked = false, strict = false): Pr
   const pages = module.count(Section.GLOBAL, Kind.GLOBAL)
   const type = module.count(Section.TYPE)
   const size = module.count(Section.FUNCTION, Kind.FUNCTION)
-  const [grow, reset, clear, next] = [size + 1, size + 2, size + 3, size + 4]
-  const globals = changeable(module).concat({ at: pages, type: [I32], first: [Op.I32_CONST].concat(i32(initial)) })
-  const getters = gettersOf(checked ? globals : [], type + 3, next)
-  module.append(Section.TYPE, ...[SIZE_TYPE, GROW_TYPE, CLEAR_TYPE].concat(getters.types))
-  module.append(Section.FUNCTION, ...[u32(type), u32(type + 1), u32(type), u32(type + 2)].concat(getters.functions))
-  module.append(Section.GLOBAL, [I32, MUTABLE, Op.I32_CONST].concat(i32(initial), Op.END))
+  const [grow, reset, clear, work] = [size + 1, size + 2, size + 3, size + 4]
+  const table = module.count(Section.TABLE, Kind.TABLE)
+  const count = [Op.GLOBAL_GET].concat(u32(pages))
+  const functions = rewriteCode(module, code, { size: count, grow: [Op.CALL].concat(u32(grow)), work, strict })
+  const extra = functions.long ? longWork({ work, left: pages + 1, unary: type + 1, table }, type + 3) : undefined
+  const added = [{ at: pages, type: [I32], first: [Op.I32_CONST].concat(i32(initial)) }].concat(extra?.globals ?? [])
+  const globals = changeable(module).concat(added)
+  const getters = gettersOf(checked ? globals.filter(({ type: [kind] }) => NUMBERS.has(kind)) : [], type + 3 + (extra?.types.length ?? 0), work + (extra?.bodies.length ?? 0))
+  const main = mainOf(module, type + 3 + (extra?.types.length ?? 0) + getters.types.length, work + (extra?.bodies.length ?? 0) + getters.bodies.length)
+  module.append(Section.TYPE, ...[SIZE_TYPE, GROW_TYPE, CLEAR_TYPE].concat(extra?.types ?? [], getters.types, main.types))
+  module.append(Section.FUNCTION, ...[type, type + 1, type, type + 2].map((each) => u32(each)).concat(extra?.functions ?? [], getters.functions, main.functions))
+  module.append(Section.GLOBAL, ...added.map(({ first }) => [I32, MUTABLE].concat(first, Op.END)))
+  module.replace(Section.TABLE, smallTables(module).concat(new Uint8Array([FUNCREF, HAS_MAXIMUM, ASK_COUNT, ASK_COUNT])))
+  module.replace(Section.START, [])
   module.append(Section.EXPORT, ...[
     name(ASK).concat(Kind.TABLE, u32(table)),
     name(PAGES).concat(Kind.GLOBAL, u32(pages)),
@@ -335,13 +393,43 @@ export function prepare(source: Uint8Array, checked = false, strict = false): Pr
     name(GROW).concat(Kind.FUNCTION, u32(grow)),
     name(RESET).concat(Kind.FUNCTION, u32(reset)),
     name(CLEAR).concat(Kind.FUNCTION, u32(clear)),
-  ].concat(getters.exports))
-  const count = [Op.GLOBAL_GET].concat(u32(pages))
-  const { pieces, lasting } = rewriteCode(module, code, count, [Op.CALL].concat(u32(grow)), [sizeBody(pages), growBody(pages, initial), resetBody(globals, count), clearBody()].concat(getters.bodies))
-  module.replace(Section.CODE, pieces)
+  ].concat(getters.exports, main.exports))
+  replaceCode(module, functions, [sizeBody(pages), growBody(pages, type + 1, table), resetBody(globals, count), clearBody()].concat(extra?.bodies ?? [], getters.bodies, main.bodies))
   const first = firstMemory(module, initial)
-  const again = !lasting && !module.part(Section.START) && first !== undefined
-  return { bytes: module.bytes, first: first ?? { pages: initial, from: 0, bytes: new Uint8Array(0) }, again }
+  const again = !functions.lasting && first !== undefined
+  return { bytes: module.bytes, first: first ?? { pages: initial, from: 0, bytes: new Uint8Array(0) }, again, long: functions.long }
+}
+/** The module's tables, each with a maximum of `MOST_ENTRIES` or less, after the count of them and one more. */
+function smallTables(module: Module): Uint8Array[] {
+  const { source } = module
+  const part = module.part(Section.TABLE)
+  const cursor = new Cursor(source, part?.from)
+  const count = part ? cursor.u32() : 0
+  const all: Uint8Array[] = [new Uint8Array(u32(count + 1))]
+  for (let left = count; left > 0; left--) {
+    const from = cursor.at
+    const hasFirst = source[from] === WITH_FIRST_VALUE
+    cursor.at += hasFirst ? WITH_FIRST_VALUE_BYTES : 0
+    skipType(cursor)
+    const type = source.subarray(from, cursor.at)
+    const { flags, initial, most = MOST_ENTRIES } = limits(cursor)
+    if (flags & ~HAS_MAXIMUM) fail("a table of another kind")
+    if (initial > MOST_ENTRIES) fail("a table that is too large")
+    all.push(type, new Uint8Array([HAS_MAXIMUM].concat(u32(initial), u32(Math.min(most, MOST_ENTRIES)))))
+    const valueAt = cursor.at
+    if (hasFirst) walk(cursor, () => {})
+    all.push(source.subarray(valueAt, cursor.at))
+  }
+  return all
+}
+/** What a module gets that has long instructions. */
+function longWork(places: Places, type: number) {
+  return {
+    globals: [{ at: places.left, type: [I32], first: [Op.I32_CONST].concat(i32(STEP)) }],
+    types: [MOVE_TYPE],
+    functions: [places.unary, type, type, type, type, places.unary].map((each) => u32(each)),
+    bodies: workBodies(places),
+  }
 }
 
 /**

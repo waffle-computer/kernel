@@ -4,7 +4,10 @@
  */
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import { extractRewindMap, lazyOrdinalsOf } from "../../packages/waffle/interrupt/rewind-map.ts"
-import { prepare, prepareCompanion } from "./prepare.ts"
+import { type Admit, admitted } from "./admission.ts"
+import { MAIN } from "./first-memory.ts"
+import { NONE } from "./kernel/layout.ts"
+import { prepare, prepareCompanion, type Prepared } from "./prepare.ts"
 import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
 
 export type Synthesize = (source: Uint8Array) => Uint8Array
@@ -49,6 +52,10 @@ export function compileNow(id: number, source: Uint8Array<ArrayBuffer>, { synthe
 }
 function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>, { synthesize }: Tools): { companion: Uint8Array<ArrayBuffer>; known: Omit<ForkParts, "companion"> } | undefined {
   if (!wantedBy(module).some(({ name }) => name === ContinuationAbi.imports.fork_reserve)) return undefined
+  // The kernel calls functions of a program that forks, and believes what they answer.
+  if (!synthesize) throw new WebAssembly.CompileError("a program that is not from the system image cannot fork")
+  // To go on, a copy runs from the beginning and skips what is done. It would not skip this.
+  if (WebAssembly.Module.exports(module).some(({ name }) => name === MAIN)) throw new WebAssembly.CompileError("a program with a start function cannot fork")
   const map = extractRewindMap(source)
   const ordinals = lazyOrdinalsOf(map)
   const companion = prepareCompanion(synthesize(source))

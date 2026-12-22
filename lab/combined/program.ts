@@ -25,6 +25,8 @@ export interface Exports {
   readonly __waffle_reset: () => number
   readonly __waffle_clear: (from: number, to: number) => void
   readonly _start: () => void
+  /** Instead of `_start`, when the program has a start function. */
+  readonly __waffle_main?: () => void
   readonly __waffle_signal_dispatch?: () => number
   /** Where the program finds the functions of `Ask`. */
   readonly __waffle_ask: WebAssembly.Table
@@ -152,7 +154,11 @@ export function instantiate(program: Program, place: Place, entrance: Entrance |
   const exports = instance.exports as unknown as Exports
   place.guest.bind(exports.memory)
   if (program.fork) program.stackTop ||= exports.__wafflify_get_i32!(program.fork.stackPointer) >>> 0
-  return { program, place, exports, start: entrance ? entrance.start(exports._start) : exports._start, lenders: [], forkable: false, resetCopies: undefined, spoiled: false, used: false }
+  const main = exports.__waffle_main ?? exports._start
+  const image: Image = { program, place, exports, start: entrance ? entrance.start(main) : main, lenders: [], forkable: false, resetCopies: undefined, spoiled: false, used: false }
+  if (program.long) exports.__waffle_ask.set(Ask.PAUSE, place.pause())
+  exports.__waffle_ask.set(Ask.GROW, wrapped("i", ((missing: number) => Number(grow(image, missing))) as WebAssembly.ImportValue))
+  return image
 }
 
 /** Fork copies of a program's functions live in a second module, made only when it first forks. */

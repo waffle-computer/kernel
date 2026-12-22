@@ -15,6 +15,10 @@ export const RESET = "__waffle_reset"
 /** Clears memory from one address to another. Both are multiples of `CLEAR_BLOCK`. */
 export const CLEAR = "__waffle_clear"
 export const CLEAR_BLOCK = 128
+/** Where a program begins. */
+export const ENTRY = "_start"
+/** Of a program with a start function: calls that, and then `ENTRY`. */
+export const MAIN = "__waffle_main"
 /** With a number after it, a function that answers one global. Only for checks. */
 export const GLOBAL_PREFIX = "__waffle_global_"
 
