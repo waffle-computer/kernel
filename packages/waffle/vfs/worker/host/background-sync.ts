@@ -94,6 +94,8 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
   private readonly clock: BackgroundSyncClock
   private readonly drivers = new Map<D, DriverSyncState>()
   private disposed = false
+  /** Once shutdown began: the drivers that had their last retry. */
+  private lastRetries: Set<D> | undefined
   private cancelTimer: (() => void) | undefined
   private armedWakeAt: number | undefined
   private timerGen = 0
@@ -116,7 +118,7 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
     const state = this.stateFor(driver)
     if (this.tryHandleWritePressure(driver, state, writePressure)) return
     if (driver.awaitsRetry && !mayFreeRoom) {
-      this.keepMetadataUnderRetry(state)
+      this.keepMetadataUnderRetry(driver, state)
       return
     }
     const now = this.clock.now()
@@ -154,10 +156,24 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
       if (driver.awaitsRetry) {
         const state = this.stateFor(driver)
         state.retryDelayMs = FIRST_COMMIT_RETRY_MS
-        state.retryAt = now + FIRST_COMMIT_RETRY_MS
+        this.scheduleRetry(driver, state, now)
         continue
       }
       if (driver.hasPendingWrites) this.noteChange(driver, true)
+    }
+    this.reconcileTimer()
+  }
+
+  /**
+   * Shutdown began. A disk waiting to retry a failed save tries now, since its release may never
+   * come if another disk is stuck. Each disk retries once from here on. More could go on as long as
+   * saves fail, and the page would take their storage calls for progress. Release saves the rest.
+   */
+  beginLastRetries(): void {
+    this.lastRetries = new Set()
+    const now = this.clock.now()
+    for (const state of this.drivers.values()) {
+      if (state.retryAt !== undefined) state.retryAt = now
     }
     this.reconcileTimer()
   }
@@ -193,11 +209,20 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
     return true
   }
 
-  private keepMetadataUnderRetry(state: DriverSyncState): void {
+  private keepMetadataUnderRetry(driver: D, state: DriverSyncState): void {
     if (!state.inFlightAuto && state.retryAt === undefined && state.firstDirtyAt === undefined) {
-      state.retryAt = this.clock.now() + state.retryDelayMs
+      this.scheduleRetry(driver, state, this.clock.now())
     }
     this.reconcileTimer()
+  }
+
+  private scheduleRetry(driver: D, state: DriverSyncState, now: number): void {
+    if (!this.lastRetries) {
+      state.retryAt = now + state.retryDelayMs
+      return
+    }
+    // A longer wait could outlast the page's, also after a retry that ran when shutdown began.
+    if (!this.lastRetries.has(driver)) state.retryAt = now + FIRST_COMMIT_RETRY_MS
   }
 
   private stateFor(driver: D): DriverSyncState {
@@ -343,6 +368,7 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
   }
 
   private startRetrySync(driver: D, state: DriverSyncState): void {
+    this.lastRetries?.add(driver)
     this.runDriverSync(driver, state, AutoSyncKind.RETRY)
   }
 
@@ -412,9 +438,8 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
   ): void {
     state.pendingPressureEpoch = undefined
     if (driver.awaitsRetry) {
-      const nextDelay = this.nextRetryDelayMs(state, kind, skipped)
-      state.retryDelayMs = nextDelay
-      if (state.firstDirtyAt === undefined) state.retryAt = this.clock.now() + nextDelay
+      state.retryDelayMs = this.nextRetryDelayMs(state, kind, skipped)
+      if (state.firstDirtyAt === undefined) this.scheduleRetry(driver, state, this.clock.now())
     }
     this.dispatchDueOrReconcile(driver, state)
   }
