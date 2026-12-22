@@ -235,6 +235,7 @@ export class RecordedVolume {
       opId: options.opId,
       isConditional: isConditional(options),
       exclusive: options.exclusive,
+      links: options.linkChainTag,
     }
     return this.publish(operation, options, () =>
       this.driver.replaceSymlinkWithReceipt(parent, name, target, options),
@@ -607,6 +608,7 @@ function installFile(
     bytes,
     isConditional: isConditional(options),
     exclusive: options.exclusive,
+    links: options.linkChainTag,
     ...ownerOf(options),
   }
 }
@@ -623,6 +625,7 @@ function replaceContent(
     name,
     bytes,
     fill: options.fill !== undefined,
+    links: options.linkChainTag,
     opId: options.opId,
     isConditional: isConditional(options),
   }

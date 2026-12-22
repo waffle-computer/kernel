@@ -393,7 +393,7 @@ export class DiskHistory {
    * disk, so that a crash may still show it.
    */
   refuse(requested: RequestedOperation, error: unknown, mayHaveLanded = false): void {
-    const { operation, after, faultsBefore, wasBack, saved } = requested
+    const { operation, after, faultsBefore, wasBack } = requested
     if (!mayHaveLanded) this.unanswered.delete(requested)
     this.leave(requested)
     const name = `a ${nameOfOperation(operation)}`
@@ -403,10 +403,10 @@ export class DiskHistory {
     const problem = `${name} got "${String(error)}" for no reason`
     if (wasBack) return this.report(DiskProperty.REFUSALS, problem)
     if (UNMET_EXPECTATIONS.has(errno) && hasExpectation(operation)) return
-    const met = { saved, held: this.open.stillKept(requested.held) }
+    const held = this.open.stillKept(requested.held)
     const find = (last: bigint): string | undefined => {
       for (const state of this.statesSince(after, false, last)) {
-        if (mayRefuse(operation, errno, state, met)) return undefined
+        if (mayRefuse(operation, errno, state, held)) return undefined
       }
       return problem
     }

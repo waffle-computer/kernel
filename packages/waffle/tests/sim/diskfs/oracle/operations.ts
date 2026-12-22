@@ -42,6 +42,8 @@ interface NamedOperation {
   readonly expects?: bigint
   /** The name has to be free. */
   readonly exclusive?: boolean
+  /** The versions of the links that led to the name. */
+  readonly links?: string
 }
 
 /** The request as plain data. The model needs nothing from the volume to know its result. */

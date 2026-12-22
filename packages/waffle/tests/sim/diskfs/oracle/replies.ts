@@ -171,18 +171,22 @@ function lostPublication(
     return `${opId} was answered again with another version of its name`
   }
   const inode = reply.details?.inode
-  // The file may have changed since, and is then left out of the answer.
+  // The file may have changed since, so the answer need not say what it is now.
   if (!inode || targetIno === undefined) return undefined
   return wrongDetails(kind, { inode: state.facts(targetIno) }, { inode })
 }
+
+const NO_BYTES = new Uint8Array()
 
 /** Whether both ask for the same thing, so that one receipt can stand for both. */
 export function isSameRequest(a: PublicOperation, b: PublicOperation): boolean {
   if (a.parent !== b.parent || !bytesEqual(a.name, b.name)) return false
   if (Boolean(a.exclusive) !== Boolean(b.exclusive)) return false
   if (a.kind === OperationKind.INSTALL_FILE && b.kind === a.kind) {
-    const isSameFile = a.mode === b.mode && a.uid === b.uid && a.gid === b.gid
-    return isSameFile && bytesEqual(a.bytes, b.bytes)
+    const isSameOwner = a.mode === b.mode && a.uid === b.uid && a.gid === b.gid
+    if (!isSameOwner || a.sealed !== b.sealed) return false
+    const isSameMark = bytesEqual(a.fingerprint ?? NO_BYTES, b.fingerprint ?? NO_BYTES)
+    return isSameMark && bytesEqual(a.bytes, b.bytes)
   }
   if (a.kind === OperationKind.REPLACE_CONTENT && b.kind === a.kind) {
     return a.fill === b.fill && bytesEqual(a.bytes, b.bytes)
@@ -194,14 +198,6 @@ export function isSameRequest(a: PublicOperation, b: PublicOperation): boolean {
   return a.kind === b.kind
 }
 
-/** What else decides whether a volume may refuse an operation. */
-interface Met {
-  /** The last change that was on the disk when it was asked. */
-  readonly saved: bigint
-  /** The inodes that some program had open from then on. */
-  readonly held: ReadonlySet<bigint>
-}
-
 /**
  * Whether inode `ino` has no name left and nobody keeps it. The model still has such a file, since
  * a program may hold it open.
@@ -211,36 +207,47 @@ export function isGone(state: VolumeModel, ino: bigint, held: ReadonlySet<bigint
   return !held.has(ino) || state.facts(ino) === undefined
 }
 
-/** Whether a volume in `state` may refuse `operation` with `errno`. */
+/**
+ * Whether a volume in `state` may refuse `operation` with `errno`. The inodes in `held` were open
+ * in some program from the moment it was asked.
+ */
 export function mayRefuse(
   operation: DiskOperation,
   errno: number,
   state: VolumeModel,
-  { saved, held }: Met,
+  held: ReadonlySet<bigint>,
 ): boolean {
-  if (errno === Errno.EINVAL && isConflict(operation, state, saved)) return true
+  const first = firstRequest(operation, state)
+  if (first && isAnsweredAgain(operation, first)) return false
+  if (first && errno === Errno.EINVAL) return true
   if (errno === Errno.ESTALE && isOutdated(operation, state)) return true
   if (errno === Errno.ENOENT && isMissing(operation, state, held)) return true
   if (operation.kind === OperationKind.MUTATION && subjectOfNoOp(operation.tx, state)) return false
   return state.errnoOf(operation) === errno
 }
 
-/** Whether the ID of `operation` already stands for something that is not answered again. */
-function isConflict(operation: DiskOperation, state: VolumeModel, saved: bigint): boolean {
-  if (operation.kind === OperationKind.MUTATION || operation.opId === undefined) return false
-  const receipt = state.receiptOf(operation.opId)
-  if (!receipt) return false
-  if (!isSameRequest(receipt.request, operation)) return true
+/** The request that the ID of `operation` already stands for. */
+function firstRequest(operation: DiskOperation, state: VolumeModel): PublicOperation | undefined {
+  if (operation.kind === OperationKind.MUTATION || operation.opId === undefined) return undefined
+  return state.receiptOf(operation.opId)?.request
+}
+
+/**
+ * Whether `operation` has to get the answer of `first`, saved or not and whatever changed since.
+ * With a condition on either, it may be another request: what they ask for is not known here.
+ */
+function isAnsweredAgain(operation: DiskOperation, first: PublicOperation): boolean {
   switch (operation.kind) {
-    // The answer to a new file is only given again from the disk.
     case OperationKind.INSTALL_FILE:
-      return receipt.mutationSeq > saved
     case OperationKind.REPLACE_CONTENT:
     case OperationKind.INSTALL_SYMLINK:
-      return false
+      if (operation.isConditional || first.isConditional) return false
+      if ((operation.links ?? "") !== (first.links ?? "")) return false
+      return isSameRequest(first, operation)
+    case OperationKind.MUTATION:
     case OperationKind.PUBLISH_TREE:
     case OperationKind.UNPUBLISH_TREE:
-      return true
+      return false
   }
 }
 

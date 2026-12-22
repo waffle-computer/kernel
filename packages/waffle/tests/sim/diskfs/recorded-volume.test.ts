@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test"
+import type { DiskfsDriver } from "../../../vfs/diskfs/index.js"
 import { Errno, VfsErrnoError } from "../../../vfs/errno.js"
 import { Durability } from "../../../vfs/public/types.js"
 import type { PublicationTurn } from "../../../vfs/shared/publication.js"
@@ -8,11 +9,27 @@ import { checkLiveVolume } from "./oracle/checker.js"
 import { DiskFaultKind, DiskStepKind } from "./oracle/disk-steps.js"
 import { nameOf, TestVolume } from "./oracle/harness.js"
 import { DiskProperty } from "./oracle/properties.js"
+import type { RecordedVolume } from "./oracle/recorded-volume.js"
 import { PageLedger, PageProperty } from "./page-ledger.js"
 import { PageRequestKind } from "./page-requests.js"
 
 const ROOT = 1n
 const BYTES = new Uint8Array(300).fill(1)
+const ONCE = { opId: "one", durable: false }
+
+type AskOptions = NonNullable<Parameters<RecordedVolume["commitCompleteFile"]>[3]>
+
+/** Every request that is answered again when it is repeated. */
+const REPLACE = {
+  file: (volume: RecordedVolume, options?: AskOptions) =>
+    volume.commitCompleteFile(BYTES, ROOT, nameOf("a"), { ...ONCE, ...options }),
+  content: (volume: RecordedVolume, options?: AskOptions) =>
+    volume.replaceContentComplete(BYTES, ROOT, nameOf("a"), { ...ONCE, ...options }),
+  symlink: (volume: RecordedVolume, options?: AskOptions) =>
+    volume.replaceSymlinkWithReceipt(ROOT, nameOf("a"), nameOf("b"), { ...ONCE, ...options }),
+}
+type Replacement = keyof typeof REPLACE
+const REPLACEMENTS: readonly Replacement[] = ["file", "content", "symlink"]
 
 /** Publish one file as the kernel host does, inside a turn that waits for the disk afterwards. */
 async function publishInTurn() {
@@ -40,6 +57,26 @@ test("a publication whose turn never waits is not promised", async () => {
   const { volume, promised } = await publishInTurn()
   await volume.driver.sync(0n)
   expect(promised()).toBe(0n)
+})
+
+test("a replacement that is repeated gets its first answer, and another one with its ID none", async () => {
+  const others: Record<Replacement, readonly AskOptions[]> = {
+    file: [{ sealed: true }, { fingerprint: BYTES }, { ifSize: 300n }, { linkChainTag: "@1" }],
+    content: [{ linkChainTag: "@1" }],
+    symlink: [{ exclusive: true }, { linkChainTag: "@1" }],
+  }
+  for (const kind of REPLACEMENTS) {
+    const tested = await TestVolume.format()
+    const { volume, history } = tested
+    await tested.create("a")
+    const first = await REPLACE[kind](volume)
+    const again = await REPLACE[kind](volume)
+    expect(again).toMatchObject({ mutationSeq: first.mutationSeq, replayed: true })
+    for (const other of others[kind]) {
+      await expect(REPLACE[kind](volume, other)).rejects.toMatchObject({ errno: Errno.EINVAL })
+    }
+    expect([kind, ...history.violations]).toEqual([kind])
+  }
 })
 
 /** A volume whose disk loses every root from the moment `lose` is called. */
@@ -273,6 +310,28 @@ describe("a driver that breaks its word", () => {
       const volume = await TestVolume.format()
       await expect(call(volume)).rejects.toThrow("refused")
       expect([name, ...brokenBy(volume)]).toEqual([name, DiskProperty.REFUSALS])
+    }
+  })
+
+  test("it refuses a request that it has answered before", async () => {
+    const refuse = () => Promise.reject(new VfsErrnoError(Errno.EINVAL, "refused"))
+    const refusals: Record<Replacement, (driver: DiskfsDriver) => void> = {
+      file: (driver) => (driver.commitCompleteFile = refuse),
+      content: (driver) => (driver.replaceContentComplete = refuse),
+      symlink: (driver) => (driver.replaceSymlinkWithReceipt = refuse),
+    }
+    const refusalAfter = async (kind: Replacement, isSaved: boolean) => {
+      const volume = await TestVolume.format()
+      await volume.create("a")
+      await REPLACE[kind](volume.volume)
+      if (isSaved) await volume.volume.sync()
+      refusals[kind](volume.driver)
+      await expect(REPLACE[kind](volume.volume)).rejects.toThrow("refused")
+      return brokenBy(volume)
+    }
+    for (const kind of REPLACEMENTS) {
+      expect([kind, await refusalAfter(kind, false)]).toEqual([kind, [DiskProperty.REFUSALS]])
+      expect([kind, await refusalAfter(kind, true)]).toEqual([kind, [DiskProperty.REFUSALS]])
     }
   })
 
