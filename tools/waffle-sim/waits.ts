@@ -52,6 +52,14 @@ export class WaiterTable {
     return names
   }
 
+  /** How many waits of `actor` are registered. */
+  waitsOf(actor: ActorHost): number {
+    const waiters = Array.from(this.words.values()).flatMap((offsets) =>
+      Array.from(offsets.values()).flat(),
+    )
+    return waiters.filter((waiter) => waiter.actor === actor).length
+  }
+
   /** A dead actor wakes for nothing, and takes no notify from a live one. */
   drop(actor: ActorHost): void {
     for (const offsets of this.words.values()) {

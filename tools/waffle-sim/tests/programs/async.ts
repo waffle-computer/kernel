@@ -67,3 +67,14 @@ export function resumeFrom(hostTask: (resume: () => void) => void): void {
     setTimeout(() => undefined, 1)
   })
 }
+
+/** Goes on after `cut` ends the page, as code that catches every error does. */
+export function outlive(cut: () => void, effects: string[]): Promise<void> {
+  cut()
+  try {
+    setTimeout(() => effects.push("timer"), 1)
+  } catch (error) {
+    effects.push((error as Error).name)
+  }
+  return Promise.reject(new Error("nobody is left to hear this"))
+}

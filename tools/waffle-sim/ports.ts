@@ -62,6 +62,11 @@ class Endpoint {
     return !this.closed && (this.owner?.alive ?? true)
   }
 
+  /** Whether a message could still cross. */
+  get connected(): boolean {
+    return this.open && this.peer.open
+  }
+
   accept(message: ClonedMessage): void {
     if (this.enabled) this.schedule(message)
     else this.backlog.push(message)
@@ -186,6 +191,7 @@ export class SimMessagePort extends TransferablePort {
 /** Makes and names the channels of one world. */
 export class Channels {
   private count = 0
+  private readonly endpoints: Endpoint[] = []
 
   constructor(private readonly describe: DescribeMessage) {}
 
@@ -198,7 +204,13 @@ export class Channels {
     far.peer = near
     near.owner = owner
     far.owner = other
+    this.endpoints.push(near, far)
     return [new SimMessagePort(PORT_KEY, near), new SimMessagePort(PORT_KEY, far)]
+  }
+
+  /** How many ports `owner` holds that still reach another. */
+  connectedTo(owner: ActorHost): number {
+    return this.endpoints.filter((end) => end.owner === owner && end.connected).length
   }
 
   /** The `MessageChannel` constructor `actor` sees. */
