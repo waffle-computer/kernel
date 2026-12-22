@@ -1,6 +1,8 @@
 // What POSIX says about threads, one rule per argument. Each prints what a correct system prints.
+#define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
@@ -285,6 +287,33 @@ static int signal_in_wait(void) {
   return 0;
 }
 
+// The mask of `ppoll` holds only while it runs. A ready descriptor goes before a signal, and a signal before the clock.
+static const char *poll_under(int fd, const sigset_t *mask) {
+  struct pollfd entry = {.fd = fd, .events = POLLIN};
+  int found = ppoll(&entry, 1, &(struct timespec){.tv_nsec = 5000000}, mask);
+  return found < 0 ? strerror(errno) : found ? "ready" : "late";
+}
+static int masked_poll(void) {
+  sigset_t none, before;
+  sigemptyset(&none);
+  int ends[2];
+  pipe(ends);
+  handle(SIGUSR1, SA_RESTART);
+  block(SIGUSR1, SIG_BLOCK);
+  kill(getpid(), SIGUSR1);
+  write(ends[1], "x", 1);
+  printf("%s, ", poll_under(ends[0], &none));
+  printf("handled %d\n", atomic_load(&handled));
+  read(ends[0], &(char){0}, 1);
+  printf("%s, ", poll_under(ends[0], &none));
+  printf("handled %d\n", atomic_load(&handled));
+  kill(getpid(), SIGUSR1);
+  printf("%s, ", poll_under(ends[0], NULL));
+  sigprocmask(SIG_SETMASK, NULL, &before);
+  printf("handled %d, %s\n", atomic_load(&handled), sigismember(&before, SIGUSR1) ? "still blocked" : "open");
+  return 0;
+}
+
 static unsigned long table[1 << 14];
 static void *changes(void *argument) {
   atomic_fetch_add(&ready, 1);
@@ -424,7 +453,7 @@ static const struct {
 } cases[] = {
   {"join", join}, {"mutex", mutex}, {"late", late}, {"leave", leave}, {"leave-first", leave_first}, {"replace", replace},
   {"first-leaves", first_leaves}, {"wait-for-kill", wait_for_kill}, {"process-signal", process_signal}, {"pending-signal", pending_signal},
-  {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"cpu", cpu}, {"limit", limit}, {"grow", grow},
+  {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow},
 };
 int main(int argc, char **argv) {
   const char *name = argc > 1 ? argv[1] : "";

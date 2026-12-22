@@ -465,10 +465,11 @@ export class CombinedCalls implements Calls<Task> {
     }
     return -EINVAL
   }
-  poll(p: Task, entries: readonly PollEntry[], deadlineMs: number): number {
+  poll(p: Task, entries: readonly PollEntry[], deadlineMs: number, isMasked: boolean): number {
     const ready = this.kernel.poll(p.slot, entries, performance.now() >= deadlineMs, p.hears)
-    if (ready === BLOCK) p.deadline = deadlineMs
-    return ready
+    if (ready > 0 || (ready === 0 && !(isMasked && this.deliverable(p)))) return ready
+    p.deadline = deadlineMs
+    return BLOCK
   }
 
   // Saving

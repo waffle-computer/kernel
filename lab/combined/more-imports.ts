@@ -11,6 +11,17 @@ const FOLLOW = 1
 const RELEASE = "6.12.0-waffle"
 const RESOLUTION_NS = 1_000_000
 const MAX_ADVICE = 5
+/** Linux's `struct sysinfo` on a 32-bit system. What the kernel does not know stays 0. */
+enum SysInfo {
+  UPTIME = 0,
+  TOTAL_RAM = 16,
+  PROCS = 40,
+  MEM_UNIT = 52,
+  BYTES = 64,
+}
+/** What a page can have at most with memories of 32 bits, in pages of 4 KiB. */
+const RAM_PAGES = 1 << 20
+const RAM_PAGE = 4096
 /** `setitimer`'s clocks. */
 enum Timer {
   REAL = 0,
@@ -39,6 +50,7 @@ export const MORE: ReadonlySet<string> = new Set([
   "runtime_fs.fd_filestat_set_mode",
   "runtime_fs.path_truncate",
   "runtime_fs.uname_release",
+  "runtime_fs.sysinfo",
   "runtime_proc.itimer_get",
   "runtime_proc.itimer_set",
   "runtime_proc.signal_pending",
@@ -143,6 +155,18 @@ export function moreImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
       if (!guest.holds(out >>> 0, capacity >>> 0)) return EFAULT
       if (capacity >>> 0 <= RELEASE.length) return ERANGE
       writeByteString(`${RELEASE}\0`, guest.bytes, out >>> 0)
+      return 0
+    }],
+    "runtime_fs.sysinfo": ["ii", (out: number, bytes: number) => {
+      if (bytes >>> 0 !== SysInfo.BYTES) return EINVAL
+      if (!guest.holds(out >>> 0, bytes)) return EFAULT
+      const { view } = guest
+      out >>>= 0
+      guest.bytes.fill(0, out, out + bytes)
+      view.setUint32(out + SysInfo.UPTIME, Math.ceil(performance.now() / 1000), true)
+      view.setUint32(out + SysInfo.TOTAL_RAM, RAM_PAGES, true)
+      view.setUint16(out + SysInfo.PROCS, calls.kernel.counts().processes, true)
+      view.setUint32(out + SysInfo.MEM_UNIT, RAM_PAGE, true)
       return 0
     }],
     "runtime_proc.itimer_get": ["ii", getTimer],

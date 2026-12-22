@@ -26,6 +26,7 @@ export const THREAD_CASES: Cases = [
   own("fork-twice", "status 42, value 0\n"),
   own("fork-together", "0 wrong children\n"),
   own("fork-exec", "from a child\nstatus 0\n"),
+  own("masked-poll", "ready, handled 0\nInterrupted system call, handled 1\nlate, handled 1, still blocked\n"),
   own("cpu", "own small, process large\n"),
   own("limit", "32 threads, then Resource temporarily unavailable\n"),
 ]

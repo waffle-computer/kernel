@@ -136,7 +136,8 @@ export interface Calls<P> {
   /** The reading end in the low 16 bits, the writing end above. */
   pipe(p: P, flags: number): number
   ioctl(p: P, fd: number, request: number, arg: number, view: DataView): number
-  poll(p: P, entries: readonly PollEntry[], deadlineMs: number): number
+  /** With `isMasked` a signal that is due goes before the clock. */
+  poll(p: P, entries: readonly PollEntry[], deadlineMs: number, isMasked: boolean): number
 
   open(p: P, dirfd: number, path: string, follow: boolean, oflags: number, access: number, fdflags: number, mode: number): number
   stat(p: P, dirfd: number, path: string, follow: boolean, out: Stat): number

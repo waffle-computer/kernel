@@ -101,7 +101,7 @@ export class LaneHost extends Host {
     this.placement = {
       plain: (_seat, call, signature) => adapted(signature, call as LaneImport) as WebAssembly.ImportValue,
       blocking: (seat: Seat<Task>, spec: BlockingImport) =>
-        adapted(spec.signature ?? "", ((a: number, b: number, c: number, d: number) => whole(seat, spec, a, b, c, d)) as LaneImport) as WebAssembly.ImportValue,
+        adapted(spec.signature ?? "", ((a: number, b: number, c: number, d: number, e: number) => whole(seat, spec, a, b, c, d, e)) as LaneImport) as WebAssembly.ImportValue,
     }
     kernel.onWake = (slot) => {
       if (this.waiting.has(slot)) this.woken(slot)

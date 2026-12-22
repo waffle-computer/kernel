@@ -281,14 +281,15 @@ export function makeImports<P>(
     }
     return { entries, timeout }
   }
-  function poll(inPtr: number, outPtr: number, count: number, eventsPtr: number): number {
+  const poll = (inPtr: number, outPtr: number, count: number, eventsPtr: number): number => pollUnder(false, inPtr, outPtr, count, eventsPtr)
+  function pollUnder(isMasked: boolean, inPtr: number, outPtr: number, count: number, eventsPtr: number): number {
     inPtr >>>= 0
     outPtr >>>= 0
     if (count === 0) return EINVAL
     if (!guest.holds(inPtr, count * Sub.BYTES) || !guest.holds(outPtr, count * Sub.EVENT_BYTES)) return EFAULT
     const { entries, timeout } = pollEntries(inPtr, count)
     if (seat.deadline === NO_DEADLINE) seat.deadline = timeout
-    const ready = calls.poll(seat.proc, entries, seat.deadline)
+    const ready = calls.poll(seat.proc, entries, seat.deadline, isMasked)
     if (ready === BLOCK) return BLOCK
     seat.deadline = NO_DEADLINE
     const view = guest.view
@@ -310,6 +311,17 @@ export function makeImports<P>(
     view.setUint32(eventsPtr >>> 0, events, true)
     return 0
   }
+
+  /** `poll_oneoff` under another signal mask, with negative errors. */
+  function maskedPoll(inPtr: number, outPtr: number, count: number, eventsPtr: number, mask: number): number {
+    if (!mask) return negative(pollUnder(false, inPtr, outPtr, count, eventsPtr))
+    if (!guest.holds(mask >>> 0, 8)) return -EFAULT
+    calls.suspendSignals(seat.proc, guest.view.getBigUint64(mask >>> 0, true))
+    const result = negative(pollUnder(true, inPtr, outPtr, count, eventsPtr))
+    if (result !== BLOCK) calls.endSuspend(seat.proc)
+    return result
+  }
+  const negative = (result: number): number => (result === BLOCK || result === GONE ? result : -result)
 
   function waitid(idtype: number, id: number, options: number, out: number): number {
     out >>>= 0
@@ -387,6 +399,10 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.poll_oneoff": waits(4, poll, Restart.NOHAND, () => {
       seat.deadline = NO_DEADLINE
       return EINTR
+    }),
+    "runtime_proc.ppoll": waits(5, maskedPoll, Restart.NOHAND, () => {
+      seat.deadline = NO_DEADLINE
+      return calls.endSuspend(seat.proc)
     }),
     "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
     "runtime_proc.__waffle_fatal": { ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR), fromHost: true },

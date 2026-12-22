@@ -38,7 +38,7 @@ export function clearSeat<P>(seat: Seat<P>): void {
   seat.request = undefined
 }
 
-export type SystemCall = (a: number, b: number, c: number, d: number) => number
+export type SystemCall = (a: number, b: number, c: number, d: number, e: number) => number
 
 export interface BlockingImport {
   /** Never blocks. It answers `BLOCK`, and is made again with the same arguments after the wait. */
@@ -108,9 +108,9 @@ interface Waits<P> {
   /** Wait, and leave when the process has ended meanwhile. */
   rest(p: P): Promise<void>
   /** What is left of a call whose first try answered `first`: its waits, and the signal handlers that are due. */
-  finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number): Promise<number>
+  finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number, e: number): Promise<number>
   /** The call from its first try on. A number unless it has to wait or handlers are due. */
-  whole(seat: Seat<P>, spec: BlockingImport, a: number, b: number, c: number, d: number): number | Promise<number>
+  whole(seat: Seat<P>, spec: BlockingImport, a: number, b: number, c: number, d: number, e: number): number | Promise<number>
 }
 /** Calls that wait without stopping their Worker, whatever carries the promise to the program. */
 export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>): Waits<P> {
@@ -134,7 +134,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     return first
   }
   async function finish(
-    seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number,
+    seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number, e: number,
   ): Promise<number> {
     let result = first
     while (result === BLOCK) {
@@ -143,19 +143,19 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
       if (!calls.deliverable(seat.proc)) await wait(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, await handlers(seat)))
-        result = spec.interrupted(a, b, c, d)
-      else result = spec.call(a, b, c, d)
+        result = spec.interrupted(a, b, c, d, e)
+      else result = spec.call(a, b, c, d, e)
     }
     if (result === GONE) throw LEAVE
     await handlers(seat)
     if (calls.spent(seat.proc)) await rest(seat.proc)
     return result
   }
-  function whole(seat: Seat<P>, spec: BlockingImport, a: number, b: number, c: number, d: number): number | Promise<number> {
-    const result = spec.call(a, b, c, d)
+  function whole(seat: Seat<P>, spec: BlockingImport, a: number, b: number, c: number, d: number, e: number): number | Promise<number> {
+    const result = spec.call(a, b, c, d, e)
     if (result === GONE) throw LEAVE
     if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
-    return finish(seat, spec, result, a, b, c, d)
+    return finish(seat, spec, result, a, b, c, d, e)
   }
   return { rest, finish, whole }
 }
@@ -179,17 +179,17 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
     }),
     blocking(seat, spec) {
       const { call, quick } = spec
-      const suspending = (): WebAssembly.ImportValue => new Jspi.Suspending((a, b, c, d) => whole(seat, spec, a!, b!, c!, d!))
+      const suspending = (): WebAssembly.ImportValue => new Jspi.Suspending((a, b, c, d, e) => whole(seat, spec, a!, b!, c!, d!, e!))
       if (gated && quick) return gate(spec.signature ?? "i".repeat(spec.arity), quick, suspending())
       if (gated || spec.fromHost) {
-        const plain = (a: number, b: number, c: number, d: number): number => {
-          const result = call(a, b, c, d)
+        const plain = (a: number, b: number, c: number, d: number, e: number): number => {
+          const result = call(a, b, c, d, e)
           if (result === GONE) throw LEAVE
           if (result !== BLOCK && !calls.deliverable(seat.proc) && !calls.spent(seat.proc)) return result
           seat.first = result
           return SLOW
         }
-        return gate(spec.signature ?? "i".repeat(spec.arity), plain, new Jspi.Suspending((a, b, c, d) => finish(seat, spec, seat.first, a!, b!, c!, d!)))
+        return gate(spec.signature ?? "i".repeat(spec.arity), plain, new Jspi.Suspending((a, b, c, d, e) => finish(seat, spec, seat.first, a!, b!, c!, d!, e!)))
       }
       return suspending()
     },
@@ -215,7 +215,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     seat.request = request
     return first
   }
-  function finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number): number {
+  function finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number, e: number): number {
     let result = first
     while (result === BLOCK) {
       // As above.
@@ -223,8 +223,8 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       if (!calls.deliverable(seat.proc)) park(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, handlers(seat)))
-        result = spec.interrupted(a, b, c, d)
-      else result = spec.call(a, b, c, d)
+        result = spec.interrupted(a, b, c, d, e)
+      else result = spec.call(a, b, c, d, e)
     }
     if (result === GONE) throw LEAVE
     handlers(seat)
@@ -233,13 +233,13 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   return {
     blocking(seat, spec) {
       const { call, quick } = spec
-      return (a: number, b: number, c: number, d: number) => {
-        const first = quick ? quick(a, b, c, d) : SLOW
+      return (a: number, b: number, c: number, d: number, e: number) => {
+        const first = quick ? quick(a, b, c, d, e) : SLOW
         if (first !== SLOW) return first
-        const result = call(a, b, c, d)
+        const result = call(a, b, c, d, e)
         if (result === GONE) throw LEAVE
         if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
-        return finish(seat, spec, result, a, b, c, d)
+        return finish(seat, spec, result, a, b, c, d, e)
       }
     },
   }
