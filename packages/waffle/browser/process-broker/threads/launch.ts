@@ -308,7 +308,7 @@ async function buildThreadImage(
       publishThreadImage(host, main, record, posted, payload)
       if (!pool) return
       shared.releaseSpare ??= joinPool(main, shared, pool)
-      pool.fill(source, shared)
+      if (!host.workers.holdsFills) pool.fill(source, shared)
     },
     abort: () => abortThreadImage(host, main, record),
     started: record.started.promise,

@@ -133,7 +133,7 @@ import {
 } from "../../proc/worker-client.js"
 import type { WorkerPipeBroker } from "../../proc/worker-pipes.js"
 import type { RuntimeWorkerRequest, RuntimeWorkerMessage } from "../worker.js"
-import { launchRoom, preview1Launch } from "../../programs/preview1.js"
+import { launchRoom, type LaunchRoom, preview1Launch } from "../../programs/preview1.js"
 import { idleRoom } from "./threads/memory-room.js"
 import type { OperationOwner } from "../operations/owner.js"
 import type { OperationDiagnostics } from "../operations/types.js"
@@ -923,11 +923,42 @@ export class ProcessImages {
       !hasCommandImageHardware(context, table, commands)
     )
       return
+    this.requireRunning(context)
     const room = this.owners.workers.evictAndSettleMainSpareRoom()
-    if (!room) return
-    const error = new DOMException("Waiting for spare Worker slot", QUOTA_EXCEEDED_ERROR)
-    launchRoom.set(error, room)
-    throw error
+    if (room) throw this.refusedUntil(room)
+  }
+
+  private requireRunning(context: ProcessContext): void {
+    if (!readOutcome(context.outcome)) return
+    throw new ProcessError(ProcessErrno.SRCH, "process exited before worker admission")
+  }
+
+  /** Refuses a launch before it installed anything. Its launcher tries again once `slot` is free. */
+  private refusedUntil(slot: Promise<void>): DOMException {
+    const refusal = new DOMException("Waiting for spare Worker slot", QUOTA_EXCEEDED_ERROR)
+    launchRoom.set(refusal, this.keepFromSpares(slot))
+    return refusal
+  }
+
+  /** No new spare takes the room before the launch has tried again. */
+  private keepFromSpares(settled: Promise<void>): LaunchRoom {
+    return { settled, release: this.owners.workers.holdFills() }
+  }
+
+  /**
+   * Ends a refused launch's wait with its process too, by a kill or with its page, because a stopped
+   * Worker may never leave. A wait that fails also fails the launch, which started nothing.
+   */
+  private untilEnded({ settled, release }: LaunchRoom, context: ProcessContext): LaunchRoom {
+    const ended = Promise.withResolvers<void>()
+    const forget = context.registerRevocation(ended.resolve)
+    const room = settled.catch((failure: unknown) => {
+      if (typeof failure === "object" && failure !== null) {
+        this.host.neverConstructed(failure, context.pid)
+      }
+      throw failure
+    })
+    return { settled: Promise.race([room, ended.promise]).finally(forget), release }
   }
 
   launchWorker<T extends RuntimeWorkerRequest>(
@@ -970,8 +1001,7 @@ export class ProcessImages {
           options.request.module,
           "linkPlan" in options.request ? options.request.linkPlan : undefined,
         )
-      if (readOutcome(context.outcome))
-        throw new ProcessError(ProcessErrno.SRCH, "process exited before worker admission")
+      this.requireRunning(context)
       const sharedMemory = validateSharedMemoryLaunch(options)
       return this.launchOwnedWorker(
         context,
@@ -989,20 +1019,9 @@ export class ProcessImages {
         error !== null
       ) {
         // The first try gave up the grant of an image with graphics, so there is no second one.
-        const room =
-          launchRoom.get(error) ??
-          (options[preview1Launch] && !graphics && idleRoom(error, this.owners.workers))
-        if (room) {
-          launchRoom.set(
-            error,
-            room.catch((stopError: unknown) => {
-              if (typeof stopError === "object" && stopError !== null) {
-                this.host.neverConstructed(stopError, context.pid)
-              }
-              throw stopError
-            }),
-          )
-        }
+        const idle = options[preview1Launch] && !graphics && idleRoom(error, this.owners.workers)
+        const room = launchRoom.get(error) ?? (idle && this.keepFromSpares(idle))
+        if (room) launchRoom.set(error, this.untilEnded(room, context))
         this.host.neverConstructed(error, context.pid)
       }
       try {
@@ -1048,11 +1067,7 @@ export class ProcessImages {
       this.owners.workers.hasReclaimableMainSpare()
     ) {
       const room = this.owners.workers.evictAndSettleMainSpareRoom()
-      if (room) {
-        const error = new DOMException("Waiting for spare Worker slot", QUOTA_EXCEEDED_ERROR)
-        launchRoom.set(error, room)
-        throw error
-      }
+      if (room) throw this.refusedUntil(room)
     }
     return evictedInPlaceStop
   }
@@ -1126,7 +1141,9 @@ export class ProcessImages {
       const inPlaceRoom =
         evictedInPlaceStop ??
         (admission.inPlace?.evictedForExposure ? admission.inPlace.evictForExposure() : undefined)
-      if (inPlaceRoom && isWorkerQuotaError(error)) launchRoom.set(error, inPlaceRoom)
+      if (inPlaceRoom && isWorkerQuotaError(error)) {
+        launchRoom.set(error, this.keepFromSpares(inPlaceRoom))
+      }
       child.group?.abort()
       admission.attachHeadroom?.release()
       // Does nothing once a Worker can have the memory, as an exec's has before this launch.
