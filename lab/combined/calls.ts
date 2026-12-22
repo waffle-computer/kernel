@@ -590,6 +590,7 @@ export class CombinedCalls implements Calls<Task> {
     if (!(options & (WaitOption.EXITED | WaitOption.STOPPED | WaitOption.CONTINUED))) return -EINVAL
     const which = waitFor(idtype)
     const result = this.kernel.wait(p.slot, which, id, !(options & WaitOption.NOHANG), this.out, (options & WaitOption.NOWAIT) !== 0)
+    p.forChild = result === BLOCK
     if (result < 0) return result
     const status = this.out[1]!
     out.pid = this.out[0]!

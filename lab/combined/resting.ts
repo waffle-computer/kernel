@@ -10,6 +10,8 @@ const FOUR = `for j in 1 2 3 4; do (${loop(300_000)}; echo $i) & done; wait`
 const FOUR_LINES = "300000\n".repeat(4)
 /** `cat` waits for the second loop, in a Worker of its own, for longer than Workers may rest. */
 const WAITING = `(${loop(100_000)}) & (${loop(6_000_000)}; echo x) | (cat; echo got); wait`
+/** `bash` waits for input for longer than Workers may rest, and a loop keeps the first Worker from starting anything well. */
+const PROMPT = `bash -c '(${loop(6_000_000)}) & read -t 2 x < <(${loop(6_000_000)}); echo $x done; kill $!'`
 
 const lab = await openLab(engine)
 let bad = 0
@@ -47,6 +49,12 @@ for (const volume of [undefined, "resting"]) {
   const ms = performance.now() - started
   expect("a Worker with a program that waits does not end", got === "x\ngot\n", got)
   if (ms < 2 * REST_MS) console.log(engine, `the loop took only ${ms.toFixed(0)} ms, so that says little`)
+  await until(async () => (await workers()) === 1)
+  const before = (await lab.call<number[]>("added")).length
+  const answer = await sh(PROMPT)
+  const live = await workers()
+  const added = (await lab.call<number[]>("added")).length - before
+  expect("a spare Worker is there while a loop runs in the background, and stays", answer === "done\n" && live > 1 && added === live - 1, { answer, live, added })
 }
 
 await lab.reload()

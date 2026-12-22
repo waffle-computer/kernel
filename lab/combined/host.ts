@@ -496,8 +496,16 @@ export abstract class Host implements Lifecycle {
   }
   /** Whether a process that is about to start or was just forked should wait for another Worker instead of sharing this one. */
   private mayQueue(p: Task, program: Program, kind: Job): boolean {
-    return this.spread !== Spread.NONE && this.isCrowded(p) && this.kernel.isWorthLeaving(program.id, kind)
+    if (this.spread === Spread.NONE || !this.isCrowded(p)) return false
+    // Of a process that was just forked nobody knows yet whether it is in the background.
+    if (kind === Job.Exec && this.comesFirst(p)) return false
+    return this.kernel.isWorthLeaving(program.id, kind)
   }
+  /**
+   * Whether somebody waits for `p`, while all others here compute in the background. It starts at once then: most
+   * commands are over long before another Worker would be there.
+   */
+  protected abstract comesFirst(p: Task): boolean
   /** Its input or output is a pipe that its parent does not have there. */
   private isStage(p: Task): boolean {
     const parent = this.kernel.proc(p.slot, P.Parent)

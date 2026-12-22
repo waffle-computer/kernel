@@ -295,11 +295,11 @@ export class System {
       if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
     }
   }
-  /** One for each process in the queue. All start at the same time. */
+  /** One for each process in the queue, or a spare one. All start at the same time. */
   private startMissing(): void {
     if (this.isFull || this.stopped) return
     const free = this.limit - this.remotes.size - this.burying.size
-    const missing = Math.min(free, this.kernel.queued - this.starting)
+    const missing = Math.min(free, this.kernel.missingWorkers(this.starting))
     for (let i = 0; i < missing; i++) void this.startOne()
   }
   private async startOne(): Promise<void> {
@@ -324,11 +324,12 @@ export class System {
   private endResting(): void {
     if (this.wait === Wait.PARK) return
     const now = performance.now()
+    let spare = this.kernel.spareWorkers
     for (const remote of this.remotes.values()) {
       if (remote.number === HOME || !remote.works || this.isAsked(remote.number)) continue
       const stamp = this.kernel.restingSince(remote.number)
       if (stamp !== remote.rest.stamp) remote.rest = { stamp, since: now }
-      else if (stamp !== NONE && now - remote.rest.since >= (this.options.restMs ?? REST_MS)) void this.endIfResting(remote)
+      else if (stamp !== NONE && now - remote.rest.since >= (this.options.restMs ?? REST_MS) && spare-- > 0) void this.endIfResting(remote)
     }
   }
   /** The page waits for an answer from it. */
@@ -445,6 +446,10 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   async workers() {
     return system!.remotes.size
+  },
+  /** How long each Worker took that was started because one was missing. */
+  async added() {
+    return system!.added
   },
   async kill(number: number, mark: boolean) {
     return system!.kill(number, mark)

@@ -54,7 +54,7 @@ async function start({ limit, warm = 1, comes = true }: { limit: number; warm?: 
     const now = kernel.words[G.Demand]!
     if (now === asked) return
     asked = now
-    if (comes) for (let i = Math.min(limit - hosts.length, kernel.queued); i > 0; i--) add()
+    if (comes) for (let i = Math.min(limit - hosts.length, kernel.missingWorkers(0)); i > 0; i--) add()
   }, 1)
   // Programs that every Worker knows from the start.
   await sh(home, "clear >/dev/null; seq 1 2 | cat")
@@ -77,6 +77,27 @@ const taken = (hosts: readonly SuspendHost[]): string => hosts.map(({ counters }
   const { hosts, run, stop, asked } = await start({ limit: 4 })
   const right = await run("clear >/dev/null & seq 1 2 | cat; wait; for j in 1 2 3; do clear >/dev/null & done; wait", "1\n2\n")
   results["short commands in the background add no Worker"] = right && hosts.length === 1 && asked() === 0
+  stop()
+}
+{
+  // Without the Worker that it asks for, everything has to run in the first one.
+  const { home, run, stop, asked } = await start({ limit: 4, comes: false })
+  const right = await run(`(${LOOP}) & for j in 1 2 3 4 5; do seq 1 1; done; kill $!; wait`, "1\n".repeat(5))
+  results["a command beside a program in the background waits for no Worker"] = right && home.counters.taken === 0 && home.counters.starved === 0
+  results["but one is asked for, so that a longer one can have it"] = asked() === 1
+  stop()
+}
+{
+  const { hosts, run, stop, asked } = await start({ limit: 4 })
+  const right = await run(`(${LOOP}; echo $i) & wait`, "150000\n")
+  results["not when the shell only waits for that program"] = right && hosts.length === 1 && asked() === 0
+  stop()
+}
+{
+  const { hosts, run, stop } = await start({ limit: 4 })
+  const right = await run(`(${LOOP}) & (${LOOP}) & i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; seq 1 1; wait`, "1\n")
+  results["a program finds a Worker with nothing to do beside others in the background"] = right && taken(hosts) === "0,1,1"
+  console.log("beside two:", taken(hosts))
   stop()
 }
 {

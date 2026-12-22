@@ -34,6 +34,8 @@ export class Task {
   inherited: readonly number[] = []
   /** It gave way at a loop check, and goes on after a turn of the event loop. */
   yielding = false
+  /** It waits for one of its children, so it starts nothing before that ends. */
+  forChild = false
   /** Signal handlers that are running on stacks of their own. */
   handlers = 0
   /** The process of the code around the kernel, which runs no program. */

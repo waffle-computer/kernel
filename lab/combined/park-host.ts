@@ -72,6 +72,9 @@ export class ParkHost extends Host {
   protected isCrowded(): boolean {
     return false
   }
+  protected comesFirst(): boolean {
+    return false
+  }
   protected missed(): void {
     this.kernel.demandWorker()
   }

@@ -179,6 +179,8 @@ export enum W {
   ForksHigh = 12,
   /** How many of its processes run or could run. */
   Active = 13,
+  /** 1 while a program computes there in the background beside one that may start others. */
+  Spare = 14,
   WORDS = 16,
 }
 /** Where a Worker is, for a report about one that never comes back. Only the engine calls that can take long. */

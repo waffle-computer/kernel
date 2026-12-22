@@ -367,6 +367,7 @@ export class Kernel {
     this.set(row + W.Memories, 0)
     this.set(row + W.Load, 0)
     this.set(row + W.Active, 0)
+    this.set(row + W.Spare, 0)
     this.set(row + W.Pages, 0)
     this.set(row + W.Dropped, 0)
     words[G.Deaths]!++
@@ -583,7 +584,7 @@ export class Kernel {
     return this.idleWorker(module, kind) !== NONE
   }
 
-  /** The page keeps an eye on this word, and starts a Worker for each process in the queue up to its limit. */
+  /** The page keeps an eye on this word, and then starts `missingWorkers` up to its limit. */
   demandWorker(): void {
     Atomics.add(this.words, G.Demand, 1)
     Atomics.notify(this.words, G.Demand)
@@ -610,6 +611,28 @@ export class Kernel {
   /** How many processes are in the queue. Without the lock, so only a hint. */
   get queued(): number {
     return Atomics.load(this.words, G.Queued)
+  }
+  /** This Worker says that there should be one with nothing to do, for whatever starts next. */
+  get needsSpare(): boolean {
+    return this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] === 1
+  }
+  set needsSpare(needs: boolean) {
+    this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] = Number(needs)
+  }
+  /** How many Workers have nothing to do, beside the one that somebody may need. Negative when that one is missing. */
+  get spareWorkers(): number {
+    let idle = 0
+    let needed = 0
+    for (let row = WORKER_BASE; row < WORKER_BASE + MAX_WORKERS * W.WORDS; row += W.WORDS) {
+      if (this.words[row + W.State] === WorkerState.Idle) idle++
+      needed = Math.max(needed, this.words[row + W.Spare]!)
+    }
+    return idle - needed
+  }
+  /** How many Workers the page should start now, while `starting` others are on their way. */
+  missingWorkers(starting: number): number {
+    // An idle Worker may lack what a queued process needs, so it does not count for the queue.
+    return Math.max(0, this.queued + Number(this.spareWorkers < 0) - starting)
   }
   /** How many more Workers may come. The page changes it. */
   get room(): number {
@@ -666,14 +689,15 @@ export class Kernel {
       const given = this.givenJob()
       if (given !== NONE) return given
       const queued = mayQueue ? this.queuedJob() : NONE
-      const state = WORKER_BASE + this.worker * W.WORDS + W.State
-      // The page ends a Worker that has had nothing to do for long, and has marked it first.
-      if (queued === NONE || this.words[state] === WorkerState.Dead) return NONE
+      const at = WORKER_BASE + this.worker * W.WORDS + W.State
+      const state = this.words[at]
+      // One that has not begun would count as idle from then on. And the page marks a Worker before it ends it.
+      if (queued === NONE || state === WorkerState.Off || state === WorkerState.Dead) return NONE
       const row = PROC_BASE + queued * P.WORDS
       this.set(row + P.State, ProcState.Running)
       this.set(row + P.Worker, this.worker)
       this.set(G.Queued, this.words[G.Queued]! - 1)
-      if (this.words[state] === WorkerState.Idle) this.set(state, WorkerState.Busy)
+      if (state === WorkerState.Idle) this.set(at, WorkerState.Busy)
       return queued
     })
   }

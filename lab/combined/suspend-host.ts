@@ -5,7 +5,7 @@
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import type { Files } from "./files.ts"
-import { Host, type HostOptions } from "./host.ts"
+import { Host, type HostOptions, Spread } from "./host.ts"
 import type { Kernel } from "./kernel/kernel.ts"
 import { HOME, Job, P, Signal, signaled } from "./kernel/layout.ts"
 import { type Compiled, host, type Image, type Program, type Snapshot, whole } from "./program.ts"
@@ -37,6 +37,8 @@ export class SuspendHost extends Host {
   private readonly nextTurn: (() => void)[] = []
   /** Programs that have used up a slice, and have neither waited nor left their instance since. */
   private readonly computing = new Set<Task>()
+  /** Since when a program computes in the background beside one that may start others. */
+  private needSince = Infinity
   /** Programs that are running or could run. */
   private active = 0
   /** It will look whether there is time to put instances back. */
@@ -84,6 +86,7 @@ export class SuspendHost extends Host {
     this.turnStart = performance.now()
     this.look()
     if (this.kernel.queued > 0) this.lookAtQueue()
+    if (this.computing.size > 0) this.sayNeed()
     const due = this.nextTurn.splice(0)
     for (const resume of due) resume()
   }
@@ -101,6 +104,29 @@ export class SuspendHost extends Host {
   }
   protected isCrowded(p: Task): boolean {
     return this.computing.size > Number(this.computing.has(p))
+  }
+  protected comesFirst(p: Task): boolean {
+    const { kernel } = this
+    return !kernel.isBackground(p.slot) && Array.from(this.computing).every((other) => other === p || kernel.isBackground(other.slot))
+  }
+  private stopsComputing(p: Task): void {
+    if (this.computing.delete(p) && this.computing.size === 0) this.sayNeed()
+  }
+  /** While a program computes here in the background, what is started next should find a Worker with nothing to do. */
+  private sayNeed(): void {
+    const { kernel } = this
+    const isBusy = this.spread !== Spread.NONE && Array.from(this.computing).some(({ slot }) => kernel.isBackground(slot))
+    const needs = isBusy && Array.from(this.tasks.values()).some((task) => this.mayStartOthers(task))
+    this.needSince = needs ? Math.min(this.needSince, performance.now()) : Infinity
+    // A shell that is about to wait for its job needs nothing, and one that was just forked is not in the background yet.
+    const isNeeded = performance.now() - this.needSince >= this.sliceMs
+    if (isNeeded === kernel.needsSpare) return
+    kernel.needsSpare = isNeeded
+    if (isNeeded && kernel.room > 0 && kernel.spareWorkers < 0) kernel.demandWorker()
+  }
+  /** Not when it waits for a child or, as the `wait` of `dash` does, for a signal. */
+  private mayStartOthers({ outside, forChild, slot }: Task): boolean {
+    return !outside && !forChild && this.kernel.proc(slot, P.Suspended) === 0 && !this.kernel.isBackground(slot)
   }
   /** A turn is on its way when somebody computes here, and it looks after the queue. */
   protected missed(): void {}
@@ -134,7 +160,7 @@ export class SuspendHost extends Host {
     if (image && image.lenders.length > 0) this.split(image, yielding)
     return new Promise((resolve) => {
       if (yielding) return this.giveWay(p, resolve)
-      this.computing.delete(p)
+      this.stopsComputing(p)
       p.resume = resolve
       p.seen = seen
       if (!p.outside) this.suspended()
@@ -174,6 +200,7 @@ export class SuspendHost extends Host {
     const { resume } = p
     if (!resume) return
     p.resume = undefined
+    p.forChild = false
     this.waiting.delete(p.slot)
     clearTimeout(p.timer)
     p.timer = undefined
@@ -281,7 +308,7 @@ export class SuspendHost extends Host {
     if (image) this.enter(image)
   }
   private left(image: Image, error: unknown): Image | undefined {
-    this.computing.delete(image.place.seat.proc)
+    this.stopsComputing(image.place.seat.proc)
     if (error === undefined && this.captured(image)) {
       this.lend(image)
       return image
