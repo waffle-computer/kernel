@@ -77,6 +77,7 @@ export const hostSuite: Suite<HostInput> = {
     await notify?.(receipt)`,
       replace: "void turn.complete().then((receipt) => notify?.(receipt)).catch(() => {})",
       caughtBy: DiskProperty.SYNC_LOST,
+      shownBy: [11n, 18n],
     },
     {
       name: "refused-page-sync",
@@ -91,6 +92,7 @@ export const hostSuite: Suite<HostInput> = {
       find: "return driver.commitCompleteFile(bytes, ctx.parent.ino, ctx.leaf, {",
       replace: "return driver.commitCompleteFile(bytes.subarray(1), ctx.parent.ino, ctx.leaf, {",
       caughtBy: PageProperty.CHANGES,
+      shownBy: [3n, 10n, 11n],
     },
   ],
   async prepare(mutant) {
