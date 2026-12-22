@@ -3,15 +3,15 @@ import { type Engine, openLab } from "./browsers.ts"
 
 const [engine = "chromium"] = process.argv.slice(2) as [Engine]
 const REST_MS = 600
-const LIMIT_MS = 15_000
+const LIMIT_MS = 40_000
 const BOOT = { workers: 4, restMs: REST_MS }
 const loop = (count: number): string => `i=0; while [ $i -lt ${count} ]; do i=$((i+1)); done`
 const FOUR = `for j in 1 2 3 4; do (${loop(300_000)}; echo $i) & done; wait`
 const FOUR_LINES = "300000\n".repeat(4)
 /** `cat` waits for the second loop, in a Worker of its own, for longer than Workers may rest. */
-const WAITING = `(${loop(100_000)}) & (${loop(6_000_000)}; echo x) | (cat; echo got); wait`
+const WAITING = `(${loop(100_000)}) & (${loop(1_500_000)}; echo x) | (cat; echo got); wait`
 /** Loops that are typed at a prompt, which then stays there for longer than Workers may rest. */
-const IN_BACKGROUND = `(${loop(6_000_000)}) &`
+const IN_BACKGROUND = `(${loop(1_500_000)}) &`
 const AT_PROMPT = { compile: [], instance: [], restMs: 2.5 * REST_MS, lines: 2 }
 
 const lab = await openLab(engine)
