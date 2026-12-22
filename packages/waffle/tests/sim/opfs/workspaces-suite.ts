@@ -116,6 +116,7 @@ export const workspacesSuite: Suite<Input> = {
       find: 'if (domErrorName(error) !== "NoModificationAllowedError") throw error',
       replace: "throw error",
       caughtBy: EXPLAINED_FAILURES,
+      shownBy: [10n],
     },
     {
       name: "torn-catalog-slot-is-fatal",
@@ -170,6 +171,7 @@ export const workspacesSuite: Suite<Input> = {
       find: "row?.state === CatalogRowState.ACTIVE",
       replace: "row?.state === CatalogRowState.ACTIVE || row?.state === CatalogRowState.DELETED",
       caughtBy: WorkspaceCheck.ACCOUNTED,
+      shownBy: [1n],
     },
     {
       name: "early-save",
@@ -185,6 +187,7 @@ export const workspacesSuite: Suite<Input> = {
       find: "await ops.removeVolumeDirectory(id)\n  await ops.deleteDraftRow(id)",
       replace: "await ops.deleteDraftRow(id)",
       caughtBy: WorkspaceCheck.SWEPT,
+      shownBy: [1n, 11n],
     },
     {
       name: "short-read-is-no-corruption",
@@ -194,6 +197,7 @@ export const workspacesSuite: Suite<Input> = {
       replace: `VfsErrorCode.OwnerLost,
     \`Short block read`,
       caughtBy: WorkspaceCheck.LOSS,
+      shownBy: [11n],
     },
   ],
   async prepare(mutant) {

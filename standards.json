@@ -286,11 +286,11 @@
         "entry": [
           "**/*.test.ts",
           // The simulator's suites, and the programs they build by path.
-          "tests/sim/{main,suites.sim}.ts",
+          "tests/sim/main.ts",
+          "tests/sim/**/*.sim.ts",
           "tests/sim/diskfs/{volume,kernel,page}-program.ts",
           "tests/sim/opfs/{io,kernel-worker,guest}-program.ts",
           "tests/sim/opfs/{runtime,workspaces}-page.ts",
-          "tests/sim/opfs/{boot,create}-crashes.sim.ts",
           // vite.ts builds it by path when an app inlines the program Worker.
           "browser/worker/inline-preview1-worker.ts",
           // Browser scenario pages and their runners, Workers and pages bundled or started by path.

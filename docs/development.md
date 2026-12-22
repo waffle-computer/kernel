@@ -86,12 +86,13 @@ bun run test:sim                            # the short sample of everything, as
 bun run test:sim:full                       # every crash step, more seeds, and a search for each defect
 ```
 
-`test:sim` also runs the simulator's own tests. It plants every known defect, but tries only a few seeds
-for each: those in `shownBy` next to the defect, or else the first three. It crashes at one step of
-each kind. When a change to the kernel moves what a seed does, the sample searches further by itself, so it
-gets slower and still passes. `test:sim:full` crashes at every step, runs 400 seeds of each suite, searches
-for each defect from seed 0, and fails for a seed in `shownBy` that no longer shows its defect. Run it after
-a change to the simulator, its suites or the storage code.
+A suite is listed in `suites.ts`, and `<name>.sim.ts` tests it. `test:sim` also runs the simulator's own
+tests. It runs 16 seeds of each suite, crashes at one step of each kind, and plants every known defect until
+one seed shows it. It starts with the seeds in `shownBy` next to the defect, so list some for a defect that the
+first seeds do not show. When a change to the kernel moves what a seed does, the sample searches further by
+itself, so it gets slower and still passes. `test:sim:full` crashes at every step, runs 400 seeds of each suite,
+searches for each defect from seed 0 in processes of its own, and fails for a seed in `shownBy` that no longer
+shows its defect. Run it after a change to the simulator, its suites or the storage code.
 
 A failure names the promise that broke. The command prints two traces: the run of the seed, and
 the smallest case that fails in the same way. `--trace` stops at the first line that differs. The
