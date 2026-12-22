@@ -1,6 +1,7 @@
 /**
  * Two tabs of one workspace. The leading one ends in some way while its programs write and sync, and the other one must take
  * over with every record that a program was told is saved. Usage: bun handover.ts ENGINE ROUNDS [WAY...]
+ * With TABS_MAIN, a checkout of the kernel, the same happens to today's runtime.
  */
 import { type Engine, PAGE_PROCESS } from "./browser.ts"
 import { type LabTab, openTabsLab } from "./lab.ts"
@@ -12,7 +13,8 @@ const HANG_MS = 30_000
 const VOLUME = "work"
 /** Three programs write numbered records of 4 KiB and sync after each, and another one changes names all the time. */
 const WRITE = "cd /work; for p in a b c; do files record rec$p 100000 >said$p & done; while :; do cp -r /tree t; rm -r t; done"
-const lab = await openTabsLab(engine)
+const MAIN = process.env.TABS_MAIN
+const lab = await openTabsLab(engine, MAIN)
 
 interface Shell { readonly out: string; readonly status: number }
 const inTime = async <T>(what: string, work: Promise<T>): Promise<T> => {
@@ -60,11 +62,15 @@ const WAYS: Readonly<Record<string, (tab: LabTab) => boolean>> = {
   },
 }
 
+/** What does not need the prototype's own operations. */
+const PLAIN = ["close", "kill", "reload"]
+
 let bad = 0
 async function round(way: string, leader: LabTab, follower: LabTab): Promise<string> {
   await leader.call("begin", WRITE)
   await Bun.sleep(300 + Math.random() * 500)
-  const promised = await counts(follower, "said said")
+  // Through the other tab's view, as a person there would see it. Today's view has terminals only, so there the leader is asked.
+  const promised = await counts(MAIN ? leader : follower, "said said")
   const at = Date.now()
   if (!WAYS[way]!(leader)) return "skipped: the tab has no process of its own"
   await inTime("the other tab leads", follower.call("until", "leading"))
@@ -74,7 +80,7 @@ async function round(way: string, leader: LabTab, follower: LabTab): Promise<str
   const kept = await counts(follower, "verify rec")
   const isKept = kept.length === PROGRAMS && kept.every((count, i) => count >= promised[i]!) && prompt.out === "hello\n"
   if (!isKept) bad++
-  const step = (when: number | undefined): number => when! - at
+  const step = (when: number | undefined): number | undefined => (when === undefined ? undefined : when - at)
   return `${isKept ? "kept" : "WRONG"} ${JSON.stringify({ promised, kept, lock: step(times.lock), open: step(times.open), mounted: step(times.mounted), booted: step(times.booted), works })}`
 }
 
@@ -82,9 +88,9 @@ try {
   let leader = await openTab()
   await sh(leader, "mkdir -p /tree /work; i=0; while [ $i -lt 20 ]; do echo $i >/tree/$i; i=$((i+1)); done; sync")
   let follower = await openTab()
-  for (const way of only.length > 0 ? only : Object.keys(WAYS)) {
+  for (const way of only.length > 0 ? only : Object.keys(WAYS).filter((name) => !MAIN || PLAIN.includes(name))) {
     for (let i = 0; i < Number(rounds); i++) {
-      console.log(engine, way, await round(way, leader, follower))
+      console.log(engine, MAIN ? "main" : "lab", way, await round(way, leader, follower))
       await leader.page.close().catch(() => undefined)
       await sh(follower, "rm -rf /work/*; sync")
       leader = follower

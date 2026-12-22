@@ -1,13 +1,12 @@
 /** What the test script can do in a tab. */
 import { GUEST_NAMES } from "../combined/guest-names.ts"
-import type { SystemOptions } from "../combined/page.ts"
-import { Tab, TabState } from "./tab.ts"
+import { Tab, type TabOptions, TabState } from "./tab.ts"
 
 let tab: Tab | undefined
 const openedAt = Date.now()
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** Returns once this tab leads and has started, or sees another one that does. */
-  async open(volume: string, options: SystemOptions = {}) {
+  async open(volume: string, options: TabOptions = {}) {
     const opened = await Tab.open(volume, { guests: GUEST_NAMES, ...options })
     tab = opened
     await Promise.race([opened.until(TabState.LEADING), opened.view.seen()])

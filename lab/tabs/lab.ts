@@ -1,8 +1,9 @@
 /** Build the prototype and open tabs of it. */
-import { mkdtemp, rm } from "node:fs/promises"
+import { cp, mkdtemp, rm } from "node:fs/promises"
 import type { Page } from "playwright"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { GUESTS, PROGRAMS, SCRATCH, WAFFLIFY } from "../combined/places.ts"
+import { buildBrowserBundle, resolveWafflePackageRoot } from "../home/scoreboard/lib/waffle-bundle.ts"
 import { type Engine, ISOLATED, openTabs, type Tabs } from "./browser.ts"
 
 const HERE = import.meta.dir
@@ -23,15 +24,35 @@ export async function buildTabs(out: string): Promise<void> {
   if (!built.success) throw new Error(built.logs.join("\n"))
 }
 
-export async function openTabsLab(engine: Engine): Promise<TabsLab> {
+/** Today's runtime from a checkout, with the same test programs. */
+const MAIN_WORKERS = ["fs-worker", "opfs-io-worker", "preview1-worker", "notification-worker", "process-owner-worker"]
+async function buildMain(out: string, checkout: string): Promise<void> {
+  const root = resolveWafflePackageRoot(checkout)
+  await Bun.write(`${out}/page.js`, await buildBrowserBundle(`${HERE}/main-page.ts`, root))
+  for (const name of MAIN_WORKERS) {
+    const body = await buildBrowserBundle(`${root}/browser/${name}.ts`, root)
+    for (const path of [`${name}.js`, `${name}.ts`, `browser/${name}.ts`]) await Bun.write(`${out}/${path}`, body)
+  }
+  await cp(`${root}/interrupt/wafflify.wasm`, `${out}/wafflify.wasm`)
+  const { programs } = (await Bun.file(`${PROGRAMS}/manifest.json`).json()) as { programs: { id: string; path: string; aliases: string[]; prepared?: unknown }[] }
+  const released = programs.filter(({ id }) => MAIN_PROGRAMS.includes(id)).map((row) => ({ ...row, url: `/programs/${row.id}.wasm` }))
+  const files = { id: "files", path: "/usr/bin/files", aliases: [], url: "/files.wasm" }
+  await Bun.write(`${out}/programs.json`, JSON.stringify([...released, files]))
+}
+const MAIN_PROGRAMS = ["dash", "cp", "rm", "mkdir", "cat", "echo"]
+
+/** With `main`, a checkout of the kernel, its runtime runs instead of the prototype. */
+export async function openTabsLab(engine: Engine, main?: string): Promise<TabsLab> {
   const dist = await mkdtemp(`${SCRATCH}/wd-`)
-  await buildTabs(dist)
+  if (main) await buildMain(dist, main)
+  else await buildTabs(dist)
   const guests = new Set(GUEST_NAMES.map((name) => `${name}.wasm`))
   const place = (path: string): string | undefined => {
     const program = /^\/programs\/([\w.-]+)$/.exec(path)?.[1]
     if (program) return `${PROGRAMS}/${program}`
     const name = path.slice(1)
     if (guests.has(name)) return `${GUESTS}/${name}`
+    if (main) return `${dist}/${name.replace(/^main\//, "")}`
     if (name === "wafflify.wasm") return WAFFLIFY
     return /^(page|worker|disk-worker)\.js$/.test(name) ? `${dist}/${name}` : undefined
   }

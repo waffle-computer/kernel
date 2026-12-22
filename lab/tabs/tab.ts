@@ -34,6 +34,12 @@ export interface Times {
   booted?: number
 }
 
+export interface TabOptions extends SystemOptions {
+  /** On a computer a hidden tab goes on running and keeps the volume. A phone may stop it at any moment, so there it gives it up. */
+  readonly keepsWhenHidden?: boolean
+}
+const MOST_FAILURES = 3
+
 export class Tab {
   readonly id = crypto.randomUUID()
   state: TabState = TabState.FOLLOWING
@@ -45,14 +51,18 @@ export class Tab {
   private disk: Worker | undefined
   private orders = new Int32Array(new SharedArrayBuffer(4))
   private isHidden = false
+  /** The storage process was started again while this tab could not open its file anew yet. */
+  private isShaken = false
+  /** Disk Workers that failed one after the other. */
+  private failures = 0
   private listeners: ((news: FromDisk) => void)[] = []
   private readonly changed = new Set<() => void>()
   private mounts = 0
 
-  private constructor(readonly volume: string, private records: Records, private record: VolumeRecord, private readonly options: SystemOptions) {
+  private constructor(readonly volume: string, private records: Records, private record: VolumeRecord, private readonly options: TabOptions) {
     this.view = new View(volume, this.id)
   }
-  static async open(volume: string, options: SystemOptions): Promise<Tab> {
+  static async open(volume: string, options: TabOptions): Promise<Tab> {
     const lost: { tell(): void } = { tell: () => undefined }
     const records = await Records.open(() => lost.tell())
     const tab = new Tab(volume, records, await records.findOrMake(volume), options)
@@ -110,7 +120,7 @@ export class Tab {
     else if (news.news === DiskNews.SUPERSEDED) void this.startOver(news)
     else if (news.news === DiskNews.BACK) this.resume()
     else if (news.news === DiskNews.AWAY) this.isAway()
-    else if (news.news === DiskNews.FAILED) this.story.push(`the disk Worker failed: ${news.error}`)
+    else if (news.news === DiskNews.FAILED) void this.startAgain(`the disk Worker failed: ${news.error}`)
   }
 
   // Leading
@@ -118,12 +128,21 @@ export class Tab {
   private async lead({ lockAt, openAt }: FromDisk): Promise<void> {
     this.become(TabState.STARTING)
     this.times = { lock: lockAt, open: openAt }
-    const system = await System.boot({ ...this.options, volume: `${this.volume}/${this.id}-${++this.mounts}`, startDisk: (setup) => this.mount(setup) })
-    this.times.booted = Date.now()
-    this.system = system
-    void system.diskLost!.then(() => this.lostDisk(system))
-    await this.records.markMade(this.volume, this.record)
+    const { disk } = this
+    try {
+      const system = await System.boot({ ...this.options, volume: `${this.volume}/${this.id}-${++this.mounts}`, startDisk: (setup) => this.mount(setup) })
+      this.times.booted = Date.now()
+      // The site may have been cleared meanwhile.
+      if (this.disk !== disk) return await system.stop()
+      this.system = system
+      void system.diskLost!.then(() => this.lostDisk(system))
+      await this.records.markMade(this.volume, this.record)
+    } catch (error) {
+      if (this.disk === disk) await this.startAgain(`the start failed: ${String(error)}`)
+      return
+    }
     this.record = { ...this.record, made: true }
+    this.failures = 0
     this.resume()
   }
   private async mount(setup: DiskSetup): Promise<Worker> {
@@ -137,7 +156,8 @@ export class Tab {
   private resume(): void {
     this.view.lead((script) => this.system!.call("sh", [script]))
     this.become(TabState.LEADING)
-    // The page may have been hidden while it started or came back.
+    // The page may have been hidden, or the storage process started again, while this tab started or came back.
+    if (this.isShaken) this.reopen()
     this.adjust()
   }
 
@@ -147,12 +167,18 @@ export class Tab {
     await this.endSystem()
     await this.lead(news)
   }
-  /** The disk Worker ended by itself. Its tab follows whoever leads next, which may be itself. */
+  /** The disk Worker ended by itself. */
   private async lostDisk(system: System): Promise<void> {
-    if (this.system !== system) return
-    this.story.push("this tab can't save any more, so its programs have ended")
-    await this.endSystem()
+    if (this.system === system) await this.startAgain("this tab can't save any more, so its programs have ended")
+  }
+  /** Give up what this tab has, and get in line. It follows whoever leads next, which may be itself. */
+  private async startAgain(why: string): Promise<void> {
+    this.story.push(why)
     this.disk?.terminate()
+    this.disk = undefined
+    await this.endSystem()
+    if (this.state === TabState.CLEARED || this.state === TabState.CLOSED) return
+    if (++this.failures > MOST_FAILURES) return this.become(TabState.CLOSED)
     this.getInLine()
   }
   private async endSystem(): Promise<void> {
@@ -175,6 +201,7 @@ export class Tab {
   /** One step towards what the page's visibility asks for. The disk Worker's answer to it calls this again. */
   private adjust(): void {
     if (this.isHidden && this.state === TabState.LEADING) {
+      if (this.options.keepsWhenHidden) return
       this.view.lead(undefined)
       this.order(Order.AWAY)
     } else if (this.isHidden && this.state === TabState.FOLLOWING) {
@@ -199,7 +226,12 @@ export class Tab {
     this.records = await Records.open(() => void this.lookAgain())
     const found = await this.records.find(this.volume)
     if (found?.file !== this.record.file) return this.cleared()
-    if (this.state === TabState.LEADING) this.order(Order.REOPEN)
+    this.isShaken = true
+    if (this.state === TabState.LEADING) this.reopen()
+  }
+  private reopen(): void {
+    this.isShaken = false
+    this.order(Order.REOPEN)
   }
   /** Let go of the old file before a new tab writes. Nothing is saved: the file does not belong to the site any more. */
   private async cleared(): Promise<void> {
