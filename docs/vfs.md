@@ -154,7 +154,8 @@ handler returns without filling the file, the guest gets `EIO`. A handler can th
 
 For a directory whose entries you don't yet know, use
 `runtime.filesystem.registerLazyPaths({ prefixes: ["/lib"] }, materialize)`. A guest
-lookup of a missing name under that prefix waits for `materialize(path, signal)`.
+lookup of a missing name under that prefix waits for `materialize(path, signal)`. A link to such a
+name counts too: `path` is then the name the link leads to.
 When all its entries exist, call `registration.markMaterialized({ prefixes: ["/lib"] })`
 on the returned registration. Use pending files for names you already know.
 
@@ -167,16 +168,16 @@ tree and reconcile changes with a fresh listing after overflow.
 ```ts
 const watch = runtime.filesystem.watch("/workspace", {
   onBatch(batch) {
-    if (batch.kind === "overflow") console.warn("Refresh the directory");
-    if (batch.kind === "events") console.log(batch.events);
+    if (batch.kind === "overflow") console.warn("Refresh the directory")
+    if (batch.kind === "events") console.log(batch.events)
   },
   onError: console.error,
-});
+})
 try {
-  await showWorkspace();
+  await showWorkspace()
 } finally {
-  watch.close();
-  await watch.closed;
+  watch.close()
+  await watch.closed
 }
 ```
 
@@ -533,14 +534,14 @@ test process, joined by a `MessageChannel`, so Bun and Node unit tests get the s
 filesystems, handles, watches and errno codes as a runtime, with no browser or Worker.
 
 ```ts
-import { Errno } from "@waffle-os/runtime";
-import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem";
+import { Errno } from "@waffle-os/runtime"
+import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem"
 
-const fs = await createTestFilesystem({ storage: "disk" });
-const project = await fs.root("/");
-await project.mkdir("src");
-await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST); // true
-await fs.dispose();
+const fs = await createTestFilesystem({ storage: "disk" })
+const project = await fs.root("/")
+await project.mkdir("src")
+await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST) // true
+await fs.dispose()
 ```
 
 `root`, `sync` and `reconcile` match `runtime.filesystem`. `storage: "memory"`, the default, mounts

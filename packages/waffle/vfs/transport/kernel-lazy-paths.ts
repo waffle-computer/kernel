@@ -1,8 +1,9 @@
 import { decodePathBytes } from "../../core/path-bytes.js"
+import { joinPathComponents } from "../bytes.js"
 import type { VfsEngine } from "../engine.js"
-import type { RetainedDirRef } from "../engine-helpers.js"
+import type { RetainedDirRef, WalkStop } from "../engine-helpers.js"
 import type { ErrnoCode } from "../errno.js"
-import type { CallerContext, PendingFile } from "../types.js"
+import { SYMLOOP_MAX, type CallerContext, type PendingFile } from "../types.js"
 
 const SLASH = 0x2f
 
@@ -116,4 +117,84 @@ export async function tryMaterializeOrShouldRetry(
     }
   }
   return lazyPaths.epoch !== epochBefore
+}
+
+/** What one run of a followed lookup found, and where its walk stopped at a missing name. */
+export interface LazyAttempt<T> {
+  readonly result: T
+  readonly missing: boolean
+  readonly stop: WalkStop | undefined
+}
+
+export interface LazyLookup<T> {
+  readonly engine: VfsEngine
+  readonly lazyPaths: LazyPathLookup
+  readonly caller: CallerContext
+  readonly attempt: () => Promise<LazyAttempt<T>>
+  /** The path as the guest asked for it, for lazy matching. */
+  readonly asked: () => Promise<string | undefined>
+  /** Runs the loader. False ends the lookup with what it has. */
+  readonly load: (matched: LazyPathMatch) => Promise<boolean>
+  /** False once the request may no longer finish. */
+  readonly canAdmit: () => boolean
+}
+
+export interface LazyOutcome<T> {
+  readonly result: T
+  readonly retried: boolean
+  /** A loader may still provide the missing name, so the miss must not be cached. */
+  readonly loadable: boolean
+}
+
+/**
+ * What may load a missing name, or `undefined` if its path cannot be told. After links it is the name
+ * they lead to, spelled without them. The path as asked still counts, for a prefix that is itself
+ * below a link.
+ */
+async function matchMissing<T>(
+  { engine, lazyPaths, caller, asked }: LazyLookup<T>,
+  stop: WalkStop | undefined,
+): Promise<{ readonly matched?: LazyPathMatch | undefined } | undefined> {
+  if (lazyPaths.isEmpty) return {}
+  let unknown = false
+  if (stop && stop.symlinksFollowed > 0) {
+    const names = [stop.name].concat(stop.rest.toReversed())
+    const dir = { mountId: stop.mount.id, dirIno: stop.dir }
+    const rest = joinPathComponents(names, false)
+    const landing = await resolveLogicalPathForDir(engine, rest, dir, caller)
+    const matched = landing === undefined ? undefined : lazyPaths.match(landing)
+    if (matched) return { matched }
+    unknown = landing === undefined
+  }
+  const path = await asked()
+  const matched = path === undefined ? undefined : lazyPaths.match(path)
+  if (matched) return { matched }
+  return unknown || path === undefined ? undefined : {}
+}
+
+/**
+ * Runs a followed lookup, and again after each load that a missing name on its way calls for. The
+ * guest never looks the target of a link up by its own name, so that is done here. A link that is
+ * loaded can lead to another missing name, so this goes on for as many links as one path may
+ * follow. `undefined` when the request may no longer finish.
+ */
+export async function lookUpLoading<T>(lookup: LazyLookup<T>): Promise<LazyOutcome<T> | undefined> {
+  const { lazyPaths } = lookup
+  const loaded = new Set<string>()
+  let retried = false
+  for (;;) {
+    const epochBefore = lazyPaths.epoch
+    const { result, missing, stop } = await lookup.attempt()
+    if (!missing) return { result, retried, loadable: false }
+    const miss = await matchMissing(lookup, stop)
+    const matched = miss?.matched
+    if (matched && !loaded.has(matched.path) && loaded.size <= SYMLOOP_MAX) {
+      loaded.add(matched.path)
+      if (!(await lookup.load(matched))) return { result, retried: true, loadable: true }
+    } else if (retried || lazyPaths.epoch === epochBefore) {
+      return { result, retried, loadable: miss === undefined || matched !== undefined }
+    }
+    if (!lookup.canAdmit()) return undefined
+    retried = true
+  }
 }

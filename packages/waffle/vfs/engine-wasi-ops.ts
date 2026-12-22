@@ -313,14 +313,15 @@ export const MAX_PROBE_PATHS = 64
 
 /**
  * Most names the walks of one probe may take, links expanded: what the paths themselves can hold.
- * So only links can lead past it, and one request costs little more than one path can.
+ * So one pass over paths without links stays below it, and one request costs little more than one
+ * path can. Links lead past it, and so do paths looked up again after a lazy path was fetched.
  */
 const MAX_PROBE_NAMES = (MAX_PROBE_PATHS * PATH_MAX) / 2
 
 /**
  * Batched path probe evaluating up to 64 candidate paths in one owner turn. Fails with `ELOOP`
- * once the links on them expand to too many names, counted in `expanded` across the calls that
- * answer one request. The path that goes over the limit is still finished, so one always is.
+ * once the paths expand to too many names, counted in `expanded` across the calls that answer one
+ * request. That is checked before the next path: the one that goes over is finished and can match.
  */
 export async function probeAt(
   engine: VfsEngine,
@@ -334,6 +335,8 @@ export async function probeAt(
     /** The root has a machine ID, so it serves `/etc/machine-id` (core/synthetic-files.ts). */
     readonly hasMachineId?: boolean
     readonly expanded?: ExpandedNames
+    /** Receives the place where the walk of a missing path ends. */
+    readonly onMissing?: (stop: WalkStop) => void
   } = {},
 ): Promise<ProbeAtResult> {
   const expanded = options.expanded ?? { count: 0 }
@@ -342,7 +345,7 @@ export async function probeAt(
   let matched = -1
   for (let i = 0; i < paths.length; i++) {
     if (expanded.count > MAX_PROBE_NAMES) {
-      throw new VfsErrnoError(Errno.ELOOP, "The links on the probed paths expand too far")
+      throw new VfsErrnoError(Errno.ELOOP, "The probed paths expand too far")
     }
     const path = paths[i]!
     const scope =
@@ -370,6 +373,7 @@ async function probeSinglePath(
     readonly allowAbsolute?: boolean
     readonly rooted?: boolean
     readonly hasMachineId?: boolean
+    readonly onMissing?: (stop: WalkStop) => void
   },
   expanded: ExpandedNames,
 ): Promise<{ readonly status: number; readonly cacheable: boolean }> {
@@ -382,6 +386,7 @@ async function probeSinglePath(
   let missing: WalkStop | undefined
   const onMissing = (stop: WalkStop): void => {
     missing = stop
+    options.onMissing?.(stop)
   }
   try {
     const res = await statAtWithCacheability(engine, path, {

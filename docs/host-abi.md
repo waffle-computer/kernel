@@ -1087,6 +1087,10 @@ if the guest later closes or renumbers the `/` preopen.
 - A lookup that follows more than 40 links returns `ELOOP` (32); 40 is allowed.
 - `ENAMETOOLONG` (37) is for one pathname or link target of more than 4,096 bytes, or one name of
   more than 255. Links may be longer than that together, and may lead deeper than one pathname can.
+- A file that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is looked up by
+  its own name too. When links lead to a missing name, `path_open`, `path_filestat_get` and
+  `runtime_fs.path_probe` ask the loader for the name the links lead to, not only for the pathname
+  the guest passed, and only then report it missing or create it.
 - `path_readlink` returns the target exactly as written.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and
   `path_open` without the follow flag (`path_open` then returns `ENOTDIR`, 54, with
@@ -3969,8 +3973,11 @@ Any other batch containing an absolute name returns `EPERM` before lookup. A sym
 One request keeps the filesystem from serving anyone else, so its work has a limit. The pathnames
 and the targets of all links followed on them may hold 131,072 names, which is what 64 pathnames of
 4,096 bytes can hold without links. A name looked up again, after a lazy path was fetched, counts
-again. A list that needs more returns `ELOOP`, errno 32, and says nothing about a match. One
-`path_filestat_get` per pathname, which has no such limit, still gives the answer.
+again, so a list without links can reach the limit too. The limit is checked before each pathname
+but the first: the one that goes over it is still finished, and can match. If another one follows,
+the call returns `ELOOP`, errno 32, and says nothing about a match. Probing the pathnames one at a
+time, in order, still gives the answer. Those are separate requests, so the tree can change between
+them.
 
 A list that is empty, does not end in a NUL, or holds more than 64
 pathnames returns `EINVAL`, errno 28, as does any other `kind`, before any lookup or write. The

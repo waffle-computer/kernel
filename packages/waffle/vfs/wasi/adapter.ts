@@ -740,7 +740,8 @@ export class VfsWasiFileSystem implements FileSystem {
   /** The entry a final link chain lands on, or the missing name it would create. */
   private resolveFinalLink(dirFd: number, path: string, rooted: boolean): ResolvedPath | number {
     const epoch = this.lookups.sync()
-    // The kernel's one walk decides errors and the 40-link budget for the whole path.
+    // The kernel's one walk decides errors and the 40-link budget for the whole path, and has a file
+    // that is still to be loaded fetched by the name the links lead to. So its miss is final here.
     const followed = this.statAtCached(dirFd, path, true, rooted)
     if (typeof followed === "number") return followed
     if (followed.kind === CachedStatKind.ENOENT && !followed.parentExists) return ENOENT
