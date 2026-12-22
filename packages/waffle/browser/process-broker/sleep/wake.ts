@@ -209,7 +209,7 @@ export class HiddenWake {
   private async launch(dormant: DormantFilesystemIdentity, request: WakeRequest) {
     const { signal } = this.cancel
     signal.throwIfAborted()
-    const { transport, options, context } = this.source
+    const { transport, context } = this.source
     this.startEpoch = this.deps.admissions.gate.externalCapacityEpoch
     const restore = await this.prepareSource(request)
     signal.throwIfAborted()
