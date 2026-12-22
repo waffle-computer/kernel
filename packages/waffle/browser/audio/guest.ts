@@ -1,5 +1,5 @@
 import { WasmImportModule } from "../../memory/wasm-format.js"
-import { ProcessError } from "../../core/control/errors.js"
+import { isProcessError, ProcessError } from "../../core/control/errors.js"
 import { EBADF } from "../../core/control/errno.js"
 import {
   atomicsAdd,
@@ -771,7 +771,7 @@ function createAudioImports(
     } catch (error) {
       rethrowStackExhaustion(error)
       live()
-      return error instanceof ProcessError ? -error.errno : AUDIO_ERRNO.INVAL
+      return isProcessError(error) ? -error.errno : AUDIO_ERRNO.INVAL
     }
   }
 
