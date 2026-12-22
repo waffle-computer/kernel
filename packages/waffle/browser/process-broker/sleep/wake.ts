@@ -18,16 +18,21 @@ import { WorkerMessageType } from "../../worker/message-types.js"
 import type { WorkerLaunchOptions } from "../contracts.js"
 import type { RuntimeChild } from "../image-records.js"
 import { handleControlAllocation } from "../threads/child-messages.js"
-import type { MainImage, MainImageLauncher } from "../threads/main-launch.js"
+import type { PostedAttachments } from "../threads/attachments.js"
+import {
+  isMainSpareEligible,
+  type MainImage,
+  type MainImageLauncher,
+} from "../threads/main-launch.js"
 import type { MainStopHost } from "../threads/main-stop.js"
 import type { ThreadParkHold, ThreadParkManager } from "../threads/park.js"
-import { constructWakeImage } from "../threads/restore-image.js"
 import type { WorkerImage } from "../worker-image.js"
 import type { WorkerAdmission, WorkerAdmissions } from "../worker-plan.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
 import type { MainLaunchPlan } from "./plan.js"
 import { stopSleepImage } from "./stop.js"
 
+type WakeLane = Awaited<ReturnType<typeof attachWakeLane>>
 type Events = Parameters<WorkerImage["publish"]>[3]
 export type WakeRequest = Extract<SleepPageMessage, { type: typeof OwnerPageType.WAKE_REQUEST }>
 
@@ -218,34 +223,42 @@ export class HiddenWake {
     )
     try {
       signal.throwIfAborted()
-      const { main, admission, posted } = await this.prepare(dormant, hold)
-      signal.throwIfAborted()
-      constructWakeImage(this.deps, main, options)
-      this.deps.main.publish(main, options, admission, posted, this.events, undefined, restore)
+      await this.start(dormant, hold, restore)
     } finally {
       hold.release()
     }
   }
 
-  private async prepare(
+  private async start(
     dormant: DormantFilesystemIdentity,
     hold: Awaited<ReturnType<MainLaunchPlan["reserve"]>>,
-  ) {
+    restore: SleepRestoreSource,
+  ): Promise<void> {
     const { deps, source, events } = this
-    const { transport, options, context } = source
     let park: ThreadParkHold | undefined
-    let admission: WorkerAdmission | undefined
     try {
       const lane = await hold.attach(() => {
-        park = deps.parks.allocate(transport.pid)
+        park = deps.parks.allocate(source.transport.pid)
         return attachWakeLane(dormant, events.wake.wakeEpoch, park.vfsHold())
       })
       this.rollback = lane.rollback
       this.cancel.signal.throwIfAborted()
-      const { laneId } = lane.identity
-      const start = processStartRecord(context)
-      deps.parks.stageForLane(laneId, park!)
-      admission = this.claim(laneId)
+      // Nothing waits between taking a Worker and posting to it, so a kill never finds one unposted.
+      const { main, admission, posted } = this.prepare(lane.identity, park!)
+      deps.main.publish(main, source.options, admission, posted, events, undefined, restore)
+    } finally {
+      if (!this.main) park?.abortUnposted()
+    }
+  }
+
+  private prepare(identity: WakeLane["identity"], park: ThreadParkHold) {
+    const { deps, source, events } = this
+    const { transport, options, context } = source
+    const { laneId } = identity
+    const start = processStartRecord(context)
+    deps.parks.stageForLane(laneId, park)
+    const admission = this.claim(laneId)
+    try {
       const main = (this.main = deps.main.prepare(
         transport,
         source.identity,
@@ -253,17 +266,36 @@ export class HiddenWake {
         options,
         admission,
         undefined,
-        lane.identity,
+        identity,
       ))
       main.sleepWake = events.wake
       main.sleepDetach = true
-      const posted = deps.main.attach(main, options, admission)
-      if (!main.ownerImage) throw new Error("Wake registration refused")
-      return { main, posted, admission }
+      return { main, admission, posted: this.attach(main, admission) }
     } finally {
-      admission?.attachHeadroom?.release()
-      if (!this.main) park?.abortUnposted()
+      admission.attachHeadroom?.release()
     }
+  }
+
+  /**
+   * Takes the Worker first: an attachment to a shared relay stays charged until that relay exits, so
+   * a wake without a slot must not add one at each try. If an attachment is refused, the pool stops
+   * the Worker, and the wake does not wait for it, because it may never leave.
+   */
+  private attach(main: MainImage, admission: WorkerAdmission): PostedAttachments {
+    const { workers, main: launcher } = this.deps
+    const { options } = this.source
+    const warm = isMainSpareEligible(options, main.sharedGuest, undefined, workers.speculatesMain)
+    const worker = workers.takeNow(options.worker, warm)
+    let posted: PostedAttachments
+    try {
+      posted = launcher.attach(main, options, admission)
+      if (!main.ownerImage) throw new Error("Wake registration refused")
+    } catch (error) {
+      workers.stopUnassigned(worker)
+      throw error
+    }
+    launcher.construct(main, options, undefined, worker)
+    return posted
   }
 
   private claim(laneId: number) {

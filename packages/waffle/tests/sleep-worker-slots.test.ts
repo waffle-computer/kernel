@@ -19,6 +19,9 @@ const PREVIEW1 = "waffle-preview1"
 /** Longer than `IDLE_THREAD_WORKER_MS`, after which a spare Worker stops. */
 const SPARE_EXPIRED_MS = 60_000
 
+/** Enough that memory kept by each try shows. */
+const REFUSED_TRIES = 3
+
 const isRelay = ({ name }: TrackedRealWorker) => name === NOTIFY
 
 /** Stopped relays keep their slot. */
@@ -80,21 +83,56 @@ test(
 )
 
 test(
-  "a wake whose relay finds no slot asks an idle Worker to leave",
+  "a wake whose relay finds no slot gives its Worker back and does not wait for it to leave",
   () =>
     withSlots(
       async (shell, slots) => {
         await shell.asleep()
         const [spare] = slots.spares().filter(({ exited }) => !exited)
+        // The wake takes the spare, which has the last slot, so its relay finds none.
         slots.slotCap = slots.liveCountedSlots
         shell.send(Ask.FILE)
-        // The clock that ends an idle spare does not move here.
-        await eventually(() => spare!.exited, true)
-        slots.releaseAll()
+        await eventually(() => spare!.terminated, true)
+        expect(slots.quotaErrors).toContain(NOTIFY)
+        slots.slotCap += 2
         expect(await shell.reply(Ask.FILE)).toBe(1)
+        expect(spare!.exited).toBe(false)
       },
-      { preload: true, ...HOLD_RELAYS },
+      {
+        preload: true,
+        prepare: (slots) => {
+          slots.holdTerminated = (entry) => isRelay(entry) || entry.isMainSpare()
+        },
+      },
     ),
+  TEST_MS,
+)
+
+test(
+  "a wake that is refused a Worker again and again keeps no memory of its tries",
+  () => {
+    let other: NotificationGuest
+    return withSlots(
+      async (shell, slots) => {
+        const reserved = () => shell.ledger.snapshot().reservedBytes
+        await shell.asleep()
+        const asleep = reserved()
+        slots.slotCap = slots.liveCountedSlots
+        shell.send(Ask.FILE)
+        await eventually(() => shell.wire.count(OwnerPageType.WAKE_REJECTED) >= REFUSED_TRIES, true)
+        await eventually(reserved, asleep)
+        slots.slotCap = Number.POSITIVE_INFINITY
+        expect(await shell.reply(Ask.FILE)).toBe(1)
+        await other.bridge.dispose()
+      },
+      {
+        prepare: async () => {
+          // Another user keeps the relay running, and the relay keeps what a program shared with it.
+          other = await notificationGuest()
+        },
+      },
+    )
+  },
   TEST_MS,
 )
 
@@ -136,8 +174,7 @@ async function wakeWithoutSlot(
   shell.advance(SPARE_EXPIRED_MS)
   const spare = slots.spares().at(-1)!
   expect(spare).toMatchObject({ terminated: true, exited: false })
-  // One slot is left, and the program's relay takes it.
-  slots.slotCap = slots.liveCountedSlots + 1
+  slots.slotCap = slots.liveCountedSlots
   shell.send(Ask.FILE)
   await eventually(() => slots.quotaErrors.includes(PREVIEW1), true)
   return spare
@@ -149,7 +186,8 @@ test(
     withSlots(
       async (shell, slots) => {
         const spare = await wakeWithoutSlot(shell, slots)
-        slots.slotCap++
+        // One for the Worker and one for its relay.
+        slots.slotCap += 2
         expect(await shell.reply(Ask.FILE)).toBe(1)
         expect(spare.exited).toBe(false)
       },

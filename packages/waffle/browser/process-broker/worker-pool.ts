@@ -149,8 +149,8 @@ export class ReadyWorkerPool {
   }
 
   /** Stops an abandoned unassigned Worker (e.g., pre-post preload failure or cancelled claim). */
-  stopUnassigned(prepared: PreparedWorker): void {
-    this.mainSpare.stopUnassigned(prepared)
+  stopUnassigned(acquired: PreparedWorker | Worker): void {
+    this.mainSpare.stopUnassigned(asPrepared(acquired))
   }
 
   /**
@@ -195,11 +195,14 @@ export class ReadyWorkerPool {
     }
   }
 
-  /** Acquires a Worker now, or throws the browser's refusal for a caller that tries again later. */
-  acquireNow<T>(source: WorkerSource, options: AcquireWorkerOptions<T>): void {
-    if (!options.isAlive() || this.disposed) return
-    const prepared = options.tryMainSpare ? this.takePrepared(source) : undefined
-    this.claimSynchronously(prepared ?? createModuleWorker(source), options)
+  /**
+   * A Worker without waiting, or the browser's refusal for a caller that tries again later. A caller
+   * that cannot use the Worker returns it to `stopUnassigned`.
+   */
+  takeNow(source: WorkerSource, tryMainSpare: boolean): PreparedWorker | Worker {
+    if (this.disposed) throw new Error("Worker pool is disposed")
+    const prepared = tryMainSpare ? this.takePrepared(source) : undefined
+    return prepared ?? createModuleWorker(source)
   }
 
   /**
@@ -274,7 +277,7 @@ export class ReadyWorkerPool {
     options: AcquireWorkerOptions<T>,
   ): { readonly value: T } | undefined {
     if (!options.isAlive() || this.disposed) {
-      this.stopUnassigned(asPrepared(acquired))
+      this.stopUnassigned(acquired)
       return undefined
     }
     return { value: options.claim(acquired) }
