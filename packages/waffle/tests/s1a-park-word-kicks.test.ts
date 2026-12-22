@@ -954,7 +954,8 @@ describe("S1a: Wasi.poll_oneoff unified wake registration & 10 ms clamp restrict
       write: () => 0,
       readiness: () => ({ readable: ++readinessChecks >= 4, writable: false, hangup: false }),
     }
-    const result = runPollOneoff(stream, 60_000_000n)
+    // Far beyond the four checks, so a busy machine cannot let the clock fire as well.
+    const result = runPollOneoff(stream, 10_000_000_000n)
     expect(result.errno).toBe(0)
     expect(result.nevents).toBe(1)
     expect(result.firstUserdata).toBe(101n)
