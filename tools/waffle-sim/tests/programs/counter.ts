@@ -26,3 +26,17 @@ export function entropy(): readonly unknown[] {
 export function readGlobal(name: string): unknown {
   return (globalThis as unknown as Record<string, unknown>)[name]
 }
+
+const mark = Symbol.for("simulator.test.mark")
+
+/** Whether this program left its mark on `globalThis` before. It has one from now on. */
+export function markGlobal(): boolean {
+  const marked = globalThis as { [mark]?: true }
+  const before = marked[mark] === true
+  marked[mark] = true
+  return before
+}
+
+export function unmarkGlobal(): void {
+  delete (globalThis as { [mark]?: true })[mark]
+}
