@@ -20,8 +20,6 @@ export interface CoreModules {
 }
 interface BridgeExports {
   readonly current: WebAssembly.Global<"i32">
-  /** How many calls needed no JavaScript. Only the build for tests counts them. */
-  readonly taken?: WebAssembly.Global<"i32">
 }
 type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
 
@@ -60,7 +58,11 @@ export class RustCore {
   /** Runs before every store to a shared word, in the build for tests. With any answer but 0 the module traps. */
   onStep: (() => number | void) | undefined
   readonly kernel: WebAssembly.Exports
-  private readonly counters: WebAssembly.Global<"i32">[] = []
+  /**
+   * Calls that were answered without JavaScript, in the build for tests. Made here and not by the module beside a
+   * program: in V8 a global that a module exports keeps its instance, and so the program's whole memory.
+   */
+  readonly taken = new WebAssembly.Global({ value: "i32", mutable: true }, 0)
   constructor(private readonly modules: CoreModules, private readonly worker: number) {
     // An earlier Worker with this number may have been ended while it wrote down a path.
     new Uint8Array(modules.tables.buffer, AREAS_START + worker * AREA.BYTES, AREA.BYTES).fill(0)
@@ -77,11 +79,10 @@ export class RustCore {
     const slow: Record<string, WebAssembly.ImportValue> = {}
     for (const { from, name } of wanted) slow[name] = from?.[name] ?? missing
     const { exports } = new WebAssembly.Instance(this.modules.bridge, {
-      program: { memory }, kernel: this.kernel, slow, turns: { budget: turns.budget, give_way: turns.giveWay },
+      program: { memory }, kernel: this.kernel, slow, turns: { budget: turns.budget, give_way: turns.giveWay }, test: { taken: this.taken },
     })
     for (const { from, name } of wanted) if (from?.[name]) from[name] = exports[name]!
-    const { current, taken } = exports as unknown as BridgeExports
-    if (taken) this.counters.push(taken)
+    const { current } = exports as unknown as BridgeExports
     return new Beside(current, this.worker)
   }
   /** Let this Worker meet a mishap at a later step of a call. */
@@ -99,9 +100,5 @@ export class RustCore {
   }
   disarm(): void {
     this.onStep = undefined
-  }
-  /** Calls that were answered without JavaScript, in the build for tests. */
-  get taken(): number {
-    return this.counters.reduce((sum, counter) => sum + counter.value, 0)
   }
 }

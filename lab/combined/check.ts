@@ -71,7 +71,7 @@ if (import.meta.main) {
     bad++
     console.log(lines.join(""), "BAD", JSON.stringify(script), JSON.stringify(got), "expected", JSON.stringify(out), wrong)
   }
-  console.log(`${cases.length - bad} of ${cases.length} right`, JSON.stringify(host.counters), JSON.stringify(host.kernel.counts()), "answered in Rust", host.calls.core?.taken)
+  console.log(`${cases.length - bad} of ${cases.length} right`, JSON.stringify(host.counters), JSON.stringify(host.kernel.counts()), "answered in Rust", host.calls.core?.taken.value)
   if (process.env.LOOP) await time(host, process.env.LOOP)
   process.exit(bad)
 }

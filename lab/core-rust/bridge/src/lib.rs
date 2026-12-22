@@ -93,7 +93,7 @@ fn answer(result: i32) -> i32 {
 }
 /// Count an answer that needed no JavaScript. Only in the build for tests.
 #[cfg(feature = "checked")]
-global_asm!(".globaltype taken, i32", ".globl taken", "taken:");
+global_asm!(".globaltype taken, i32", ".import_module taken, test", ".import_name taken, taken");
 #[inline(always)]
 fn count() {
     #[cfg(feature = "checked")]

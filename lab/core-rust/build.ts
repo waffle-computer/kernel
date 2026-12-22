@@ -1,5 +1,7 @@
 /** Build both modules with the pinned toolchain, and again with what only tests need. Usage: bun build.ts [OUT] */
 import { mkdir } from "node:fs/promises"
+import { brotliCompressSync, gzipSync } from "node:zlib"
+import { FILES } from "./bytes/bytes.ts"
 import { MODULES } from "./core.ts"
 import { layoutSource } from "./layout.ts"
 
@@ -9,6 +11,11 @@ export const OUT = `${HERE}/out`
 /** The names of the two builds, as directories below `OUT`. */
 export const BUILDS = { plain: "plain", checked: "checked" } as const
 
+function tools(args: readonly string[], stdin: Uint8Array | null = null): Buffer {
+  const done = Bun.spawnSync(["mise", "x", "wasm-tools@1.264.0", "--", "wasm-tools"].concat(args), { stdin })
+  if (done.exitCode !== 0) throw new Error(done.stderr.toString())
+  return done.stdout
+}
 /** A small number that every Wasm module here needs: a varint of up to 32 bits. */
 function varint(bytes: Uint8Array, at: number): { readonly value: number; readonly next: number } {
   let value = 0
@@ -34,7 +41,7 @@ function hasData(bytes: Uint8Array): boolean {
  */
 function check(name: string, bytes: Uint8Array): void {
   if (hasData(bytes)) throw new Error(`${name} has data of its own`)
-  const text = Bun.spawnSync(["mise", "x", "wasm-tools@1.264.0", "--", "wasm-tools", "print", "-"], { stdin: bytes }).stdout.toString()
+  const text = tools(["print", "-"], bytes).toString()
   if (!text.includes("(module")) throw new Error(`${name} could not be printed`)
   if (/global\.[gs]et \$?__stack_pointer/.test(text)) throw new Error(`${name} uses a stack in memory`)
 }
@@ -49,15 +56,22 @@ async function buildOne(out: string, build: keyof typeof BUILDS): Promise<void> 
   for (const name of MODULES) {
     const bytes = await Bun.file(`${target}/wasm32-unknown-unknown/release/waffle_lab_${name}.wasm`).bytes()
     check(`${build} ${name}`, bytes)
-    await Bun.write(`${out}/${build}/${name}.wasm`, bytes)
+    // Names of functions help a test that failed. What a page loads has none.
+    await Bun.write(`${out}/${build}/${name}.wasm`, build === "plain" ? tools(["strip", "--all", "-"], bytes) : bytes)
   }
+}
+
+async function sizes(path: string): Promise<string> {
+  const bytes = await Bun.file(path).bytes()
+  return `${bytes.length} bytes, gzip ${gzipSync(bytes, { level: 9 }).length}, brotli ${brotliCompressSync(bytes).length}`
 }
 
 if (import.meta.main) {
   const out = process.argv[2] ?? OUT
   await Bun.write(`${HERE}/kernel/src/layout.rs`, layoutSource())
+  for (const name of FILES) await Bun.write(`${out}/bytes/${name}.wasm`, tools(["parse", `${HERE}/bytes/${name}.wat`]))
   for (const build of ["plain", "checked"] as const) {
     await buildOne(out, build)
-    for (const name of MODULES) console.log(build, name, Bun.file(`${out}/${build}/${name}.wasm`).size, "bytes")
+    for (const name of MODULES) console.log(build, name, await sizes(`${out}/${build}/${name}.wasm`))
   }
 }
