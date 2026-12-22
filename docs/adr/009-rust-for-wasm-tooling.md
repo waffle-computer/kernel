@@ -50,9 +50,10 @@ them regardless.
     check on its input and output, and refuses an operator of any other proposal. Its message for such
     an operator can differ from the preparation build's, which keeps `wasmparser`'s wording. The core's
     `every-proposal` feature picks between the two.
-  - Both use the default release profile. Settings that take another 25 KB or more off the companion
-    build's gzip size, such as fat LTO or optimizing for size, made the first fork of git in Chromium
-    60 to 95 ms slower.
+  - The preparation build uses the default release profile. The companion build uses one codegen unit,
+    which makes it smaller and was no slower in Chromium, Firefox or WebKit. Settings that take
+    another 18 KB or more off it, such as fat LTO or optimizing for size, made the first fork of git
+    in Chromium 60 to 95 ms slower.
 - **Memory.** Each Wasm build needs a
   `WebAssembly.Memory` large enough for an input binary and its output. That memory is not shared,
   has a fixed declared maximum, and the page ledger records it at that maximum
