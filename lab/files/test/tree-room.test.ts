@@ -7,7 +7,7 @@ import { openVolume } from "../src/shared/volume.ts"
 import { Errno, OpenFlag, ROOT_INO } from "../src/store.ts"
 import { MemoryFile } from "./memory-file.ts"
 
-const SIZES: Sizes = { inodes: 4096, dentries: 8192, handles: 32, pages: 512 }
+const SIZES: Sizes = { inodes: 4096, dentries: 8192, handles: 32, pages: 96 }
 const FILES = 2600
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
 const at: Layout = layoutOf(SIZES)
@@ -68,7 +68,7 @@ test.each([1, 2, 3])("on a volume that is nearly full, trees are finished while 
     }
     expect(disk.commit()).toBeOneOf([0, -Errno.NOSPC])
     disk.step()
-    if (round % 5 !== 0) continue
+    if (round % 2 !== 0) continue
     const after = mounted(file.crashed(() => r(2) === 0))
     expect(checkDisk(after.store, after.disk)).toEqual([])
     expect(check(after.store)).toEqual([])
@@ -85,4 +85,42 @@ test.each([1, 2, 3])("on a volume that is nearly full, trees are finished while 
     after.close(h)
     if (value >= 0) expect([i, n, into[0], into[PAGE - 1]]).toEqual([i, PAGE, value, value])
   }
+}, 60_000)
+
+const NAMES = ["/a", "/b"]
+/** One file in a volume that cannot get any larger. */
+function fullVolume(): { file: MemoryFile } & ReturnType<typeof mounted> {
+  const file = new MemoryFile()
+  const { store, disk } = mounted(file)
+  const h = store.open(ROOT_INO, "/a", NEW, 0o644)
+  expect(store.write(h, new Uint8Array(PAGE).fill(7), 0)).toBe(PAGE)
+  expect(disk.commit()).toBe(0)
+  file.limit = file.data.length
+  return { file, store, disk }
+}
+function renameAndSave({ store, disk }: ReturnType<typeof mounted>, turn: number): void {
+  expect(store.rename(ROOT_INO, NAMES[turn & 1]!, ROOT_INO, NAMES[(turn + 1) & 1]!)).toBe(0)
+  expect([turn, disk.commit()]).toEqual([turn, 0])
+}
+/** After an even number of renames, whatever a crash loses of what was not flushed. */
+function expectWhole(file: MemoryFile): void {
+  expect(file.data.length).toBe(file.limit)
+  const after = mounted(file.crashed(() => false))
+  expect(checkDisk(after.store, after.disk)).toEqual([])
+  const again = after.store.open(ROOT_INO, "/a", OpenFlag.READ, 0)
+  const into = new Uint8Array(PAGE)
+  expect(after.store.read(again, into, 0)).toBe(PAGE)
+  expect(into[0]).toBe(7)
+}
+
+test("a full volume takes changes without end, also when nothing runs between its commits", () => {
+  const { file, ...volume } = fullVolume()
+  for (let turn = 0; turn < 3000; turn++) renameAndSave(volume, turn)
+  expectWhole(file)
+})
+
+test("a full volume takes changes without end, also when every opening lives for one commit only", () => {
+  const { file } = fullVolume()
+  for (let turn = 0; turn < 3000; turn++) renameAndSave(mounted(file), turn)
+  expectWhole(file)
 }, 60_000)
