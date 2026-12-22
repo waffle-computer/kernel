@@ -10,7 +10,8 @@ const isEmpty = (bytes: Uint8Array): boolean => new Float64Array(bytes.buffer, b
 
 async function copy(url: string, name: string): Promise<number> {
   const root = await navigator.storage.getDirectory()
-  const entry = await root.getFileHandle(name, { create: true })
+  // As the disk Worker looks for it: any file whose name begins like this.
+  const entry = await root.getFileHandle(`${name}.copy`, { create: true })
   const handle = (await (entry as unknown as { createSyncAccessHandle(): Promise<Handle> }).createSyncAccessHandle())
   const response = await fetch(url)
   const reader = response.body!.getReader()
