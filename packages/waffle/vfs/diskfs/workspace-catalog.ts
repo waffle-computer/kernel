@@ -474,9 +474,10 @@ export async function withOriginCatalogLock<T>(
  * a healthy catalog look damaged, most easily while it makes the first one. So damage counts only
  * once a second read, which holds the lock, finds it too. `signal` ends the wait for that lock.
  *
- * Two kinds of write can still overlap the second read. One was already sent when its page lost the
- * lock. The other comes after a clear of the site's data in Chromium: a page from before the clear has
- * other Web Locks than the new page that writes. A start that compares its storage root notices that.
+ * Two kinds of write can still overlap the second read. One was sent before its page knew that it had
+ * lost the lock. The other comes after a clear of the site's data in Chromium: a page from before the
+ * clear has other Web Locks than the new page that writes. A start that compares its storage root
+ * notices that.
  */
 async function readCatalogSnapshot(
   storage: Pick<OpfsCatalogStorage, "readSlots" | "withCatalogLock">,

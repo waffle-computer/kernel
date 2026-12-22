@@ -387,12 +387,12 @@ const TORN = new Uint8Array([1, 2, 3])
 const TORN_SLOT: OpfsCatalogSlotRead = { kind: "present", bytes: TORN }
 
 /** The workspaces API of a page whose catalog reads look damaged from the `nth` on. */
-function apiTornFrom(nth: number, { host }: Env): WorkspacesApi {
-  const base = createBrowserCatalogStorage(host, { opfsIo: testOpfsWorker })
+function apiTornFrom(nth: number, { host }: Env, opfsIo = testOpfsWorker): WorkspacesApi {
+  const base = createBrowserCatalogStorage(host, { opfsIo })
   let reads = 0
   return createOpfsWorkspacesApi({
     opfsHost: host,
-    opfsSource: { opfsIo: testOpfsWorker },
+    opfsSource: { opfsIo },
     catalogStorage: {
       ...base,
       async readSlots() {
@@ -445,6 +445,42 @@ for (const { name, start, failure } of ABORTABLE_READERS) {
     expect(env.storage.locks.held(WORKSPACE_CATALOG_LOCK_NAME)).toBe(true)
   })
 }
+
+test("an export that found damage reports it when the abort comes while its volume closes", async () => {
+  const env = setup()
+  const { id } = await env.api.create({ name: "kept" })
+  const worker = new TestOpfsWorker()
+  worker.delayExit = true
+  releases.push(() => worker.exit())
+  const api = apiTornFrom(3, env, () => worker.asWorker())
+  const reading = rejection(api.export(id, { signal: env.abort.signal }).getReader().read())
+  await worker.stopping.promise
+  expect(env.storage.locks.held(workspaceLockName(id))).toBe(true)
+  env.abort.abort()
+  worker.exit()
+  expect(await reading).toMatchObject({ code: "CORRUPT_DISK" })
+  await env.storage.locks.whenFree(workspaceLockName(id))
+})
+
+test("an export whose first catalog read failed before the abort reports that failure", async () => {
+  const env = setup()
+  const started = Promise.withResolvers<void>()
+  const slots = Promise.withResolvers<never>()
+  const api = createOpfsWorkspacesApi({
+    catalogStorage: {
+      ...createBrowserCatalogStorage(),
+      readSlots() {
+        started.resolve()
+        return slots.promise
+      },
+    },
+  })
+  const reading = rejection(api.export("any", { signal: env.abort.signal }).getReader().read())
+  await started.promise
+  slots.reject(new DOMException("read failed", "NotReadableError"))
+  env.abort.abort()
+  expect(await reading).toMatchObject({ errno: Errno.EIO })
+})
 
 test("a kernel start aborted while it confirms damage leaves the catalog's lock queue", async () => {
   const env = setup()

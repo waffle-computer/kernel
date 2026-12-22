@@ -631,7 +631,7 @@ async function canExport(
   try {
     return await catalog.canOpenRecord(id, signal)
   } catch (error) {
-    if (!signal?.aborted) throw error
+    if (!abortedBy(error, signal)) throw error
     throw exportAborted(await import("../archive/index.js"))
   }
 }
@@ -722,8 +722,10 @@ function exportWorkspaceStream(
           )
           state.reader = stream.getReader()
         } catch (err) {
+          // Decided before the release: an abort during it does not hide a failure that came first.
+          const failure = abortedBy(err, signal) ? exportAborted(loaded) : err
           await releaseExportLease(state)
-          throw signal?.aborted ? exportAborted(loaded) : err
+          throw failure
         }
         if (!signal) return
         const onAbort = (): void => void abandonExport(state, controller, exportAborted(loaded))
