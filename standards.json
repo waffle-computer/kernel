@@ -276,9 +276,9 @@
       "tools/waffle-sim": {
         "entry": [
           "tests/*.test.ts",
-          // Started by path: the workers' program, and two programs the build has to refuse.
+          // Started by path: the workers' program, and three programs the build has to refuse.
           "tests/suites/main.ts",
-          "tests/programs/{host-import,unlisted-global}.ts"
+          "tests/programs/{dynamic-import,host-import,unlisted-global}.ts"
         ],
         "project": ["**/*.ts"]
       },

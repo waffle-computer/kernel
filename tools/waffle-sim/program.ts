@@ -1,6 +1,6 @@
 import { isBuiltin } from "node:module"
 import type { BunPlugin } from "bun"
-import { parse } from "acorn"
+import { parse, type Node } from "acorn"
 import { analyze } from "eslint-scope"
 import { isListed, UnlistedGlobalError } from "./allowlist.ts"
 import { sha256 } from "./canonical.ts"
@@ -100,10 +100,25 @@ function programText(body: string): string {
   return `const module = { exports: {} }; let exports = module.exports\n${body}\nreturn module.exports`
 }
 
-/** Refuse host imports, then list the names the program leaves free. */
-function freeNames(body: string): readonly string[] {
+function parseProgram(body: string): Node {
   const text = `function program() {\n${programText(body)}\n}`
-  const tree = parse(text, { ecmaVersion: "latest", sourceType: "module", ranges: true })
+  return parse(text, { ecmaVersion: "latest", sourceType: "module", ranges: true })
+}
+
+/** Whether the program would load a module as it runs. Its own functions may be named `import`. */
+function importsAtRunTime(tree: Node): boolean {
+  const rest: unknown[] = [tree]
+  while (rest.length > 0) {
+    const value = rest.pop()
+    if (typeof value !== "object" || value === null) continue
+    if ((value as Partial<Node>).type === "ImportExpression") return true
+    for (const child of Object.values(value)) rest.push(child)
+  }
+  return false
+}
+
+/** The names the program leaves free. */
+function freeNames(tree: Node): readonly string[] {
   // Two packages describe the same syntax tree with separate types.
   const scopes = analyze(tree as unknown as Parameters<typeof analyze>[0], {
     ecmaVersion: 2024,
@@ -113,8 +128,8 @@ function freeNames(body: string): readonly string[] {
   return Array.from(names).toSorted()
 }
 
-function assertClosed(body: string, names: readonly string[]): void {
-  if (/\bimport\s*\(/.test(body)) throw new Error("The program keeps an import() of the host")
+function assertClosed(tree: Node, names: readonly string[]): void {
+  if (importsAtRunTime(tree)) throw new Error("The program keeps an import() of the host")
   const unlisted = names.filter((name) => !isListed(name))
   if (unlisted.length > 0) throw new UnlistedGlobalError(unlisted)
 }
@@ -125,8 +140,9 @@ export async function buildProgram<Exports>(
   mutant?: Mutant,
 ): Promise<Program<Exports>> {
   const body = await bundle(entry, mutant)
-  const globals = freeNames(body)
-  assertClosed(body, globals)
+  const tree = parseProgram(body)
+  const globals = freeNames(tree)
+  assertClosed(tree, globals)
   const bound = globals.filter((name) => name !== "undefined")
   // Already plain JavaScript: the marker keeps Bun from transpiling it again.
   const text = `// @bun\nexport function boot({ ${bound.join(", ")} }) {\n${programText(body)}\n}\n`
