@@ -29,7 +29,7 @@ export async function buildTabs(out: string): Promise<void> {
  * Programs for main, and `programs.json` with their paths and receipts: the released ones, and `files` as `guests/build.ts`
  * makes it. Main runs a prepared program only with the receipt for exactly these bytes.
  */
-const MAIN_GUESTS = `${process.env.TABS_PACK ?? "/work/tmp/redesign-tabs-pack"}/guests-main`
+const MAIN_GUESTS = `${process.env.TABS_PACK ?? "/work/cache/waffle-redesign/tabs-pack"}/guests-main`
 interface MainProgram { readonly id: string; readonly prepared: { readonly output: { readonly sha256: string } } }
 async function mainPrograms(): Promise<unknown[]> {
   const rows = (await Bun.file(`${MAIN_GUESTS}/programs.json`).json()) as MainProgram[]
