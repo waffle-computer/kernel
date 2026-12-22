@@ -12,6 +12,7 @@ import {
   wasiLibcBuildInputs,
   waylandSdkBuildInputs,
 } from "./package-inputs.js"
+import { verifyWafflify, WAFFLIFY_ASSETS } from "./program-tools-package.ts"
 import { assertSamePackagePayload } from "../../../scripts/npm-release-archive.ts"
 import {
   assertNoNameTable,
@@ -28,6 +29,19 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function record(value: unknown): Record<string, unknown> {
   if (!isRecord(value)) throw new Error("expected package mapping")
   return value
+}
+
+/** Both Wafflify builds and their checksums ship as built, for the source and the Node output. */
+async function assertWafflifyAssets(packedRoot: string): Promise<void> {
+  const { companion, prepare, checksums } = WAFFLIFY_ASSETS
+  for (const asset of [companion, prepare, checksums]) {
+    const source = await readFile(join(packageRoot, "interrupt", asset))
+    for (const directory of ["interrupt", "dist/interrupt"]) {
+      const packed = await readFile(join(packedRoot, directory, asset))
+      if (!source.equals(packed)) throw new Error(`archive changed ${directory}/${asset} bytes`)
+    }
+  }
+  verifyWafflify(packedRoot)
 }
 
 function verifyExportTargets(root: string, entry: Record<string, unknown>): void {
@@ -258,6 +272,7 @@ async function prepareArchive(
     const packedInput = await readFile(join(packedRoot, input))
     if (!sourceInput.equals(packedInput)) throw new Error(`archive changed ${input} bytes`)
   }
+  await assertWafflifyAssets(packedRoot)
   const metadata = record(JSON.parse(await readFile(join(packedRoot, "package.json"), "utf8")))
   const peers = record(metadata.peerDependencies)
   const peerMeta = record(record(metadata.peerDependenciesMeta).playwright)

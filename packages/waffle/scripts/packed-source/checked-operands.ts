@@ -135,8 +135,8 @@ export const CHECKED_OPERANDS: CheckedOperands = {
   },
   "vfs/worker/kernel-worker.ts": { operations: ["postMessage"], reason: COPIED },
   "vfs/worker/remote-client.ts": {
-    operations: ["Object.keys", "computed access", "in", "new Proxy"],
-    reason: "options are object literals, and the proxied object is a literal filled in here",
+    operations: ["Object.keys", "computed access", "in", "new Proxy", "object spread"],
+    reason: "options are plain records, and the proxied object is a literal filled in here",
   },
   "vfs/worker/remote-objects.ts": {
     operations: ["computed access"],
