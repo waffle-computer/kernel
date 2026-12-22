@@ -7,7 +7,7 @@ const ENGINES = ["chromium", "firefox", "webkit"]
 type Json = { [key: string]: Json } & number
 const get = (from: Json | undefined, path: string): number | undefined => path.split("/").reduce<Json | undefined>((at, key) => at?.[key], from)
 const show = (value: number | undefined): string => {
-  if (value === undefined) return "-"
+  if (value === undefined || value === null) return "-"
   return value >= 100 ? value.toFixed(0) : value.toFixed(value >= 10 ? 1 : 2)
 }
 const ROWS: readonly (readonly [string, string, string])[] = [

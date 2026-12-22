@@ -9,7 +9,18 @@ import { summary } from "./stats.ts"
 /** The files of a volume: `count` of them, `words` long, `perDirectory` in each directory. */
 export interface Shape { count: number; words: number; perDirectory: number }
 export const Task = { FILL: "fill", PULSE: "pulse", SYNCS: "syncs", VERIFY: "verify" } as const
-export interface VolumeOrder { task: (typeof Task)[keyof typeof Task]; memory: SharedArrayBuffer; at: Layout; owner: number; shape: Shape; /** The round that wrote what is there. */ round: number; stop: SharedArrayBuffer }
+export interface VolumeOrder {
+  task: (typeof Task)[keyof typeof Task]
+  memory: SharedArrayBuffer
+  at: Layout
+  owner: number
+  shape: Shape
+  /** The round that wrote what is there. */
+  round: number
+  stop: SharedArrayBuffer
+  /** When the page asked, on the clock that all Workers share. */
+  askedAt: number
+}
 
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
 const pathOf = (shape: Shape, file: number): string => `/d${Math.floor(file / shape.perDirectory)}/f${file}`
@@ -38,13 +49,20 @@ function fillVolume(store: SharedStore, { shape, round }: VolumeOrder): unknown 
   return { fillMs: performance.now() - started, lastSyncMs: performance.now() - t, writeOneFileMs: summary(waits) }
 }
 
+/** What this Worker has asked the disk Worker for. */
+const asked = { loads: 0, syncs: 0 }
+
 /** A second program that changes something small five thousand times a second, and notes how long each change took. */
-function pulse(store: SharedStore, { stop }: VolumeOrder): unknown {
+function pulse(store: SharedStore, { stop, askedAt }: VolumeOrder): unknown {
   const ended = new Int32Array(stop)
   const nap = new Int32Array(new SharedArrayBuffer(4))
+  const heardMs = performance.timeOrigin + performance.now() - askedAt
   const h = must(store.open(ROOT_INO, "/pulse", NEW, 0o644), "open")
+  // How long the order took to get here, and from the order to the first change.
+  const startMs = [heardMs, performance.timeOrigin + performance.now() - askedAt]
   const bytes = new Uint8Array(100)
   const waits: number[] = []
+  const long: object[] = []
   const kinds = [
     (i: number) => store.write(h, bytes, (i * 100) % 40_000),
     (i: number) => store.utimes(h, NaN, i),
@@ -52,14 +70,17 @@ function pulse(store: SharedStore, { stop }: VolumeOrder): unknown {
     () => store.unlink(ROOT_INO, "/pulse-new"),
   ]
   for (let i = 0; Atomics.load(ended, 0) === 0; i++) {
+    const before = { loads: asked.loads, syncs: asked.syncs, parks: store.lock.parks }
     const t = performance.now()
     must(kinds[i % kinds.length]!(i), "a small change")
-    waits.push(performance.now() - t)
+    const ms = performance.now() - t
+    waits.push(ms)
+    if (ms > 1) long.push({ ms, kind: i % kinds.length, loads: asked.loads - before.loads, syncs: asked.syncs - before.syncs, parks: store.lock.parks - before.parks })
     Atomics.wait(nap, 0, 0, 0.2)
   }
   store.close(h)
   const longest = waits.toSorted((a, b) => b - a).slice(0, 8)
-  return { changeMs: summary(waits), longest, overOneMs: waits.filter((ms) => ms > 1).length }
+  return { changeMs: summary(waits), longest, overOneMs: long.length, startMs, long: long.slice(0, 200) }
 }
 
 function syncs(store: SharedStore, { shape }: VolumeOrder): unknown {
@@ -105,8 +126,16 @@ addEventListener("message", (event: MessageEvent<VolumeOrder>) => {
   const { memory, at, owner, task } = event.data
   try {
     const store = new SharedStore(memory, at, owner)
-    store.onSync = () => store.waitSync(store.askSync())
-    store.loader = { load: (ino, first, count) => askLoad(store.w, store.owner, ino, first, count) }
+    store.onSync = () => {
+      asked.syncs++
+      return store.waitSync(store.askSync())
+    }
+    store.loader = {
+      load: (ino, first, count) => {
+        asked.loads++
+        return askLoad(store.w, store.owner, ino, first, count)
+      },
+    }
     postMessage({ ok: TASKS[task](store, event.data) })
   } catch (error) {
     postMessage({ error: String((error as Error).stack ?? error) })

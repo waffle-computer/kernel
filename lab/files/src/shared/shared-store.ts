@@ -939,11 +939,12 @@ export class SharedStore implements Store {
       const offset = index === first ? start % PAGE : 0
       const at = index * PAGE + offset - start
       const n = Math.min(PAGE - offset, from.length - at)
-      if (old < 0 && (offset > 0 || n < PAGE)) {
+      const whole = offset === 0 && (n === PAGE || index * PAGE + n >= size)
+      // What is replaced entirely need not be fetched first.
+      if (old < 0 && !whole) {
         this.cold = index
         return COLD
       }
-      const whole = offset === 0 && (n === PAGE || index * PAGE + n >= size)
       const page = this.pageFor(ino, index, slot, old, first === last, whole)
       if (page === 0) return -Errno.NOSPC
       const to = (this.at.page + page * PAGE_WORDS) * 4 + offset

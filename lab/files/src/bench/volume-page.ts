@@ -32,7 +32,7 @@ async function open(name: string, shape: Shape, sizes: Sizes, checkpointAt?: num
     run(task, owner, round) {
       const worker = programs.get(owner) ?? new Worker("/volume-worker.js", { type: "module" })
       programs.set(owner, worker)
-      return ask<object>(worker, { task, memory, at, owner, shape, round, stop: flag.buffer as SharedArrayBuffer } satisfies VolumeOrder, "ok")
+      return ask<object>(worker, { task, memory, at, owner, shape, round, stop: flag.buffer as SharedArrayBuffer, askedAt: performance.timeOrigin + performance.now() } satisfies VolumeOrder, "ok")
     },
     stop() {
       for (const worker of programs.values()) worker.terminate()
