@@ -51,7 +51,8 @@ them regardless.
     build's, which keeps `wasmparser`'s wording. The core's `full-checks` feature picks between the two.
   - The companion build checks the program it reads, but not the companion it writes. The browser has
     to validate every module it compiles, so checking the companion first did the same work twice.
-    That made the file larger and each first fork slower. Two things take the place of that check:
+    That made the file larger and the first fork of a large program slower. Two things take the place
+    of that check:
     - A page reports a companion the browser refuses as an error of its own, with the browser's
       message. The program's `fork` fails with `EIO`, and nothing of the companion is kept.
     - Browsers accept proposals that Wafflify does not admit, so a browser that compiles a companion
