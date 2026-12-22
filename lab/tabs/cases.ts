@@ -1,0 +1,177 @@
+/**
+ * What happens to running programs when their tab is hidden, when the site's data is cleared, and when WebKit's network
+ * process is started again. Usage: bun cases.ts ENGINE [CASE...]
+ */
+import { type Engine, NETWORK_PROCESS } from "./browser.ts"
+import { type LabTab, openTabsLab } from "./lab.ts"
+
+const [engine = "chromium", ...only] = process.argv.slice(2) as [Engine?, ...string[]]
+const HANG_MS = 20_000
+const lab = await openTabsLab(engine)
+let bad = 0
+let volumes = 0
+
+interface Shell { readonly out: string; readonly err: string; readonly status: number }
+interface State { readonly state: string; readonly story: string[]; readonly leader?: string; readonly id: string }
+async function inTime<T>(what: string, work: Promise<T>): Promise<T> {
+  const done = await Promise.race([work.then((value) => ({ value })), Bun.sleep(HANG_MS)])
+  if (!done) throw new Error(`HANG: ${what}`)
+  return done.value
+}
+const sh = (tab: LabTab, script: string): Promise<Shell> => inTime(script, tab.call<Shell>("sh", script))
+const until = (tab: LabTab, ...states: string[]): Promise<string> => inTime(`until ${states}`, tab.call<string>("until", ...states))
+const state = (tab: LabTab): Promise<State> => tab.call<State>("state")
+const said = async (tab: LabTab): Promise<number> => Number((await sh(tab, "files said said")).out)
+const verify = async (tab: LabTab): Promise<number> => Number((await sh(tab, "files verify rec")).out)
+async function open(volume: string): Promise<LabTab> {
+  const tab = await lab.open()
+  await inTime("open", tab.call("open", volume))
+  return tab
+}
+/** A program that writes and syncs one record after the other, in the background of the tab it began in. */
+const record = async (tab: LabTab): Promise<void> => {
+  await tab.call("begin", "files record rec 100000 >said")
+  await Bun.sleep(300)
+}
+function check(what: string, isRight: boolean, more: unknown): void {
+  if (!isRight) bad++
+  console.log(engine, isRight ? "ok   " : "WRONG", what, JSON.stringify(more))
+}
+
+const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
+  /** Hidden and visible again, and nobody else came. */
+  async "hidden and back"(volume) {
+    const tab = await open(volume)
+    await record(tab)
+    const before = await said(tab)
+    const from = Date.now()
+    await tab.call("hidden", true)
+    await until(tab, "away")
+    const awayMs = Date.now() - from
+    await Bun.sleep(500)
+    const again = Date.now()
+    await tab.call("hidden", false)
+    await until(tab, "leading")
+    const backMs = Date.now() - again
+    await Bun.sleep(300)
+    const after = await said(tab)
+    check("programs go on after a hidden time", after > before && (await verify(tab)) >= after, { before, after, awayMs, backMs })
+    await tab.page.close()
+  },
+  /** Hidden and visible again before it has let go. */
+  async "a short look away"(volume) {
+    const tab = await open(volume)
+    await record(tab)
+    for (let i = 0; i < 20; i++) {
+      await tab.call("hidden", true)
+      if (i % 2 === 0) await Bun.sleep(i)
+      await tab.call("hidden", false)
+      if (i % 3 === 0) await Bun.sleep(i)
+    }
+    await until(tab, "leading")
+    const before = await said(tab)
+    await Bun.sleep(300)
+    const after = await said(tab)
+    check("twenty short looks away", after > before, { before, after })
+    await tab.page.close()
+  },
+  /** Another tab leads meanwhile and only looks. */
+  async "another tab only looked"(volume) {
+    const [first, saw] = [await open(volume), await open(volume)]
+    await record(first)
+    const before = await said(first)
+    await first.call("hidden", true)
+    await until(saw, "leading")
+    const there = await verify(saw)
+    await saw.page.close()
+    await first.call("hidden", false)
+    await until(first, "leading")
+    await Bun.sleep(300)
+    const after = await said(first)
+    const { story } = await state(first)
+    check("programs live on when another tab only looked", there >= before && after > before && story.length === 0, { before, there, after, story })
+    await first.page.close()
+  },
+  /** Another tab leads meanwhile and writes. */
+  async "another tab wrote"(volume) {
+    const [first, other] = [await open(volume), await open(volume)]
+    await record(first)
+    const before = await said(first)
+    await first.call("hidden", true)
+    await until(other, "leading")
+    await sh(other, "echo from the other tab >other; sync")
+    // Both visible now, as in a split view: the first one shows what the other has, and waits.
+    await first.call("hidden", false)
+    const through = await sh(first, "cat other")
+    const between = await state(first)
+    await other.page.close()
+    await until(first, "leading")
+    const { story } = await state(first)
+    const kept = await verify(first)
+    const own = await sh(first, "cat other")
+    const right = through.out === own.out && own.out.startsWith("from") && between.state === "returning" && story.length === 1 && kept >= before
+    check("the first tab follows, and starts over on what the other wrote", right, { before, kept, between: between.state, story })
+    await first.page.close()
+  },
+  /** Cleared under a leading and a following tab. A new one opens at once. */
+  async "site data cleared"(volume) {
+    const [first, second] = [await open(volume), await open(volume)]
+    await record(first)
+    const page = await lab.context.newPage()
+    const from = Date.now()
+    await page.goto(`${lab.origin}clear`)
+    const clearMs = Date.now() - from
+    await until(first, "cleared")
+    await until(second, "cleared")
+    const { story } = await state(first)
+    const fresh = await open(volume)
+    const empty = await sh(fresh, "ls /work")
+    await sh(fresh, "echo new >/work/new; sync")
+    const freshMs = Date.now() - from
+    await first.page.close()
+    await second.page.close()
+    await Bun.sleep(300)
+    await fresh.page.reload()
+    await fresh.page.waitForFunction("globalThis.tabs")
+    await inTime("open again", fresh.call("open", volume))
+    const kept = await sh(fresh, "cat /work/new")
+    check("a clear ends both tabs, and the new one keeps its files", empty.out === "" && kept.out === "new\n" && story.length === 1, { clearMs, freshMs, kept: kept.out, err: kept.err, story })
+    await fresh.page.close()
+    await page.close()
+  },
+  /** WebKit's network process ends while a program writes. */
+  async "network process restarted"(volume) {
+    if (engine !== "webkit") return
+    const [first, second] = [await open(volume), await open(volume)]
+    await record(first)
+    for (let i = 0; i < 3; i++) {
+      const before = await said(first)
+      const pids = await lab.processes(NETWORK_PROCESS)
+      if (pids.length !== 1) throw new Error(`one network process expected, not ${pids}`)
+      process.kill(pids[0]!, "SIGKILL")
+      await Bun.sleep(600)
+      const after = await said(first)
+      const { story } = await state(first)
+      const follower = await state(second)
+      check("programs live on after a restart of the network process", after > before && story.length === 0 && follower.state === "following", { before, after, kept: await verify(first), story, follower: follower.state })
+    }
+    await first.page.close()
+    await until(second, "leading")
+    check("and the other tab still takes over", (await verify(second)) > 0, await second.call("times"))
+    await second.page.close()
+  },
+}
+
+for (const [name, work] of Object.entries(CASES)) {
+  if (only.length > 0 && !only.some((part) => name.includes(part))) continue
+  try {
+    await work(`v${volumes++}`)
+  } catch (error) {
+    bad++
+    console.log(engine, "FAILED", name, String((error as Error).stack ?? error).slice(0, 900))
+  }
+  for (const page of lab.context.pages()) await page.close().catch(() => undefined)
+}
+console.log(engine, lab.version, bad ? `${bad} WRONG` : "ok")
+await lab.close()
+process.exit(bad ? 1 : 0)

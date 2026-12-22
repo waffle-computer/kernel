@@ -158,7 +158,7 @@ const all: Record<string, () => Promise<void>> = {
       const opened = await js(other, `(async () => { for (;;) { const said = await run("peek", { name: "${name}" }); if (said.includes("opened")) return { said, at: Date.now() } ; await later(1) } })()`) as { said: string; at: number }
       const wrote = await js(page, "order(1)")
       say("network process killed under a sleeping Worker", {
-        otherTabOpensAfterMs: opened.at - at, sleeperWrites: wrote, otherTabThenReads: await js(other, `run("read")`),
+        otherTabOpensAfterMs: opened.at - at, sleeperWrites: wrote, sleeperGrowsFile: await js(page, "order(3)"), otherTabThenReads: await js(other, `run("read")`),
         otherTabWrites: await js(other, `run("write")`),
         event: (await js<[string, number][]>(page, "events")).map(([what, when]) => `${what} after ${when - at} ms`),
         lock: await js(other, `navigator.locks.request("file:${name}", { ifAvailable: true }, (l) => (l ? "free" : "still with the first tab"))`),

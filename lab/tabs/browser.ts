@@ -24,9 +24,10 @@ export async function openTabs(engine: Engine, answer: Answer): Promise<Tabs> {
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 60, fetch: (request) => answer(request, new URL(request.url).pathname) })
   const playwright = await import(PLAYWRIGHT)
   // OPFS needs a profile on disk in WebKit, and Chromium behaves differently without one after a clear.
-  // Playwright's Firefox records a stack for every async step unless it is told not to.
-  const firefoxUserPrefs = engine === "firefox" ? { "javascript.options.asyncstack": false } : undefined
-  const context: BrowserContext = await playwright[engine].launchPersistentContext(`${scratch}/profile`, { headless: true, executablePath: ENGINES[engine], firefoxUserPrefs })
+  // Playwright's Firefox records a stack for every async step unless it is told not to. And with a process kept ready for the
+  // next tab, nobody can tell which process a tab got.
+  const firefoxUserPrefs = engine === "firefox" ? { "javascript.options.asyncstack": false, "dom.ipc.processPrelaunch.enabled": false } : undefined
+  const context: BrowserContext = await playwright[engine].launchPersistentContext(`${scratch}/profile`, { headless: true, executablePath: process.env.TABS_BROWSER ?? ENGINES[engine], firefoxUserPrefs })
   const origin = server.url.href
   return {
     engine,

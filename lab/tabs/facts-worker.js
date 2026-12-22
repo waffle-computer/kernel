@@ -63,9 +63,10 @@ const ops = {
       Atomics.wait(w, 0, 0, napMs || Infinity)
       const order = Atomics.exchange(w, 0, 0)
       if (order === 2) return "back"
-      if (order !== 1) continue
+      if (order !== 1 && order !== 3) continue
       let said = 1
-      try { handle.write(new Uint8Array([7]), { at: 1 }); handle.flush() } catch (e) { said = e.name === "InvalidStateError" ? 2 : 3 }
+      // 3 is the same far behind the end, for which a browser may have to ask for more room.
+      try { if (order === 3) handle.truncate(64 << 20); handle.write(new Uint8Array([7]), { at: order === 3 ? 63 << 20 : 1 }); handle.flush() } catch (e) { said = e.name === "InvalidStateError" ? 2 : 3 }
       Atomics.store(w, 1, said)
     }
   },
