@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { Head } from "../src/shared/layout.ts"
-import { SharedLock } from "../src/shared/lock.ts"
+import { LockTaken, SharedLock } from "../src/shared/lock.ts"
 
 // Whoever makes a long change in steps lets others have the lock in between, but only when it knows that somebody waits.
 test("a page that waits for the lock tells the holder", async () => {
@@ -14,7 +14,8 @@ test("a page that waits for the lock tells the holder", async () => {
     const isNoted = said()
     const page = new SharedLock(words, 1)
     page.mayPark = false
-    page.take()
+    expect(() => page.take()).toThrow(LockTaken)
+    await page.takeAsync()
     page.drop()
     expect(await isNoted).toBe(true)
   } finally {

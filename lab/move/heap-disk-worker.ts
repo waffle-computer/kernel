@@ -3,9 +3,9 @@
  * The disk Worker of a file system that is only in memory, like today's `/tmp` or a runtime without a persistent root.
  * The volume's "file" is ordinary memory of this Worker, so it can grow, and nothing shared has to.
  */
-import type { DiskFile } from "../files/src/shared/disk-file.ts"
 import { runDisk } from "../files/src/shared/disk-loop.ts"
 import { type Layout, PAGE } from "../files/src/shared/layout.ts"
+import type { DiskFile } from "../files/src/shared/space.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
 import { Kernel } from "../combined/kernel/kernel.ts"
 import { DISK_OWNER } from "../combined/kernel/layout.ts"
@@ -41,7 +41,6 @@ export class HeapFile implements DiskFile {
     return from.length
   }
   flush(): void {}
-  close(): void {}
   getSize(): number {
     return this.size
   }

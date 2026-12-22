@@ -5,6 +5,7 @@ import { Head, type Layout, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
 import { SharedLock } from "../../files/src/shared/lock.ts"
 import { sleep } from "../../files/src/shared/sleep.ts"
 import { settle } from "../../files/src/shared/undo.ts"
+import { Commands } from "../../late/commands.ts"
 import { modules } from "../modules.ts"
 import { CONTINUED, SENT, stoppedBy } from "./child-status.ts"
 import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, stop } from "./jobs.ts"
@@ -241,6 +242,8 @@ export class Kernel {
   protected breath: ArrayBuffer | undefined
   /** Blocks a new pipe gets, a power of two. */
   readonly mutex: SharedLock
+  /** What each process runs, for `/proc`. */
+  readonly commands: Commands
   private readonly log: number
   private readonly count: number
   private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
@@ -262,6 +265,7 @@ export class Kernel {
     this.shared = shared
     this.words = new Int32Array(shared)
     this.bytes = new Uint8Array(shared)
+    this.commands = new Commands(this.words)
     this.mutex = new SharedLock(new Int32Array(shared, at.base * Int32Array.BYTES_PER_ELEMENT), worker + 1)
     this.mutex.onRetired = () => {
       throw new Condemned("this Worker was told to stop")
@@ -332,8 +336,7 @@ export class Kernel {
     this.mutex.drop()
     this.chaos?.()
     this.flush()
-    // A page may not wait for the lock. It does this in `recover`.
-    if (this.handles?.mayReap && this.mutex.mayPark) this.handles.reap()
+    if (this.handles?.mayReap) this.handles.reap()
   }
 
   /**
@@ -358,7 +361,8 @@ export class Kernel {
     // The page has no row among the Workers. It waits for the word itself.
     if (worker >= MAX_WORKERS) return void Atomics.notify(words, at)
     if (worker === this.worker) return this.onWake?.(slot)
-    if (worker === NONE) return
+    // Nobody needs a process that the page has ended. Until its row is used again, that has the page's number.
+    if (worker === NONE || worker >= MAX_WORKERS) return
     Atomics.or(words, WORKER_BASE + worker * W.WORDS + W.Woken + (slot >>> 5), 1 << (slot % LOW_BITS))
     this.wakeWorker(worker)
   }
@@ -720,6 +724,7 @@ export class Kernel {
     if (slot === NONE) return -Errno.AGAIN
     this.claim(slot, NONE, 0, ProcState.Running)
     this.set(PROC_BASE + slot * P.WORDS + P.Worker, worker)
+    this.commands.born(NONE, slot)
     this.words[rowOf(slot) + P.IsPage] = 1
     return slot
   }
@@ -764,6 +769,7 @@ export class Kernel {
       words[row + P.Fds + fd] = word
       this.addRef((word & FD_FILE) - 1)
     }
+    this.commands.born(parent, slot)
     return slot
   }
 
@@ -2143,14 +2149,6 @@ export class Kernel {
     return 0
   }
   /** An image file that was opened for writing has bytes of its own now. */
-  becomeRegular(file: number): void {
-    this.change(this, this.becomeRegularLocked, file)
-  }
-  private becomeRegularLocked(file: number): void {
-    this.set(FILE_BASE + file * F.WORDS + F.Kind, FileKind.Regular)
-    this.set(FILE_BASE + file * F.WORDS + F.Aux, 0)
-  }
-
   dup(slot: number, fd: number, target: number, exact: boolean, cloexec: boolean): number {
     return this.change(this, this.dupLocked, slot, fd, target, exact, cloexec)
   }

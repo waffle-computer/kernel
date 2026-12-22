@@ -1,9 +1,26 @@
 /** What a Worker keeps about a process that lives in it. Everything others may need is in the shared tables. */
-import type { StringBlock } from "../abi/calls.ts"
+import type { SpawnRequest, StringBlock } from "../abi/calls.ts"
 import { MAIN_THREAD } from "./kernel/layout.ts"
 import type { Image, Program } from "./program.ts"
 
 export const NO_STRINGS: StringBlock = { bytes: new Uint8Array(0), count: 0 }
+
+/** A child that `posix_spawn` has made, while its program is not running yet. */
+export interface Preparing {
+  readonly request: SpawnRequest
+  readonly child: Task
+  /** How many of the file actions are done. */
+  done: number
+}
+
+/** A program's file that is being read, a part at a time. */
+export interface Reading {
+  /** Which file, and which contents of it. */
+  readonly key: string
+  readonly bytes: Uint8Array
+  /** How much of it is there. */
+  at: number
+}
 
 export interface ThreadEntry {
   readonly number: number
@@ -48,6 +65,10 @@ export class Task {
   handlers = 0
   /** The process of the code around the kernel, which runs no program. */
   outside = false
+  /** The child of the `posix_spawn` that it waits in. */
+  preparing: Preparing | undefined
+  /** What its `exec` or `posix_spawn` has read of a program while it waits for the rest. */
+  reading: Reading | undefined
   /** It has an event loop, so it also hears of the descriptors that it only looked at. */
   hears = false
   /** The `sync` it waits for, or 0. */

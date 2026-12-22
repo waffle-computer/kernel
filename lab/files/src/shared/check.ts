@@ -1,6 +1,7 @@
 import { FileType, ROOT_INO } from "../store.ts"
-import { DentryField as D, DentryFlag, DIRECT_PAGES, END, fileAt, isStaying, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, OVERFLOW_WORDS, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
+import { DentryField as D, DentryFlag, DIRECT_PAGES, END, fileAt, FIRST_VOLUME, isStaying, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, MountField, MountState, OVERFLOW_WORDS, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
 import type { SharedDisk } from "./disk.ts"
+import { mountRow, volumeIn, volumesOf } from "./mounts.ts"
 import { slotOf } from "./page-cache.ts"
 import type { SharedStore } from "./shared-store.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS } from "./space.ts"
@@ -56,8 +57,17 @@ function inspect(store: SharedStore): string[] {
   const slots = new Set<number>()
   /** Directories whose names are only on disk. */
   let absent = 0
-  const reached = new Set<number>([ROOT_INO])
-  const queue = [ROOT_INO]
+  // No name leads to a directory while something is mounted on it, or to a volume that is being emptied.
+  const hidden = volumesOf(w).flatMap((volume) => {
+    const row = mountRow(volume)
+    const isEnding = w[row + MountField.STATE] === MountState.ENDING
+    const ino = w[row + (isEnding ? MountField.ROOT : MountField.COVERED)]!
+    // Of one that is being emptied the root is freed last. Its row can have another file by then.
+    const isThere = w[at.inode + ino * I.WORDS + I.MODE] !== 0 && volumeIn(w, at, ino) === volume
+    return isEnding && !isThere ? [] : [ino]
+  })
+  const reached = new Set<number>([ROOT_INO].concat(hidden))
+  const queue = [ROOT_INO].concat(hidden)
   while (queue.length > 0) {
     const dir = queue.pop()!
     const r = at.inode + dir * I.WORDS
@@ -125,6 +135,8 @@ function inspect(store: SharedStore): string[] {
     if ((ino === 0) !== freeHandles.has(h)) say(`handle ${h} ${ino === 0 ? "lost" : "used and free"}`)
     if (ino !== 0) opens.set(ino, (opens.get(ino) ?? 0) + 1)
   }
+  // What is mounted counts as open.
+  for (const volume of volumesOf(w)) if (w[mountRow(volume) + MountField.STATE] === MountState.MOUNTED) opens.set(w[mountRow(volume) + MountField.ROOT]!, (opens.get(w[mountRow(volume) + MountField.ROOT]!) ?? 0) + 1)
   const pagesSeen = new Map<number, number>()
   const own = (page: number, ino: number): void => {
     if (page <= 0) return
@@ -133,7 +145,8 @@ function inspect(store: SharedStore): string[] {
     if (freePages.has(page)) say(`page ${page} of ${ino} is free`)
     if ((w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DROPPED) !== 0) say(`page ${page} of ${ino} is dropped`)
   }
-  const files = new Set<number>()
+  /** Volumes in memory number their files together, and apart from the saved one. */
+  const numbers = { saved: { next: w[Head.NEXT_FILE]!, files: new Set<number>() }, memory: { next: w[Head.NEXT_MEMORY_FILE]! + 1, files: new Set<number>() } }
   for (let ino = 1; ino < w[Head.INODE_HIGH]!; ino++) {
     const r = at.inode + ino * I.WORDS
     if ((w[r + I.SEQ]! & 1) !== 0) say(`inode ${ino} is open`)
@@ -143,7 +156,8 @@ function inspect(store: SharedStore): string[] {
     }
     if (freeInodes.has(ino)) say(`inode ${ino} used and free`)
     const file = fileAt(w, at, ino)
-    if (file === 0 || file >= w[Head.NEXT_FILE]! || files.has(file)) say(`inode ${ino} is file ${file}, the next one is ${w[Head.NEXT_FILE]}`)
+    const { next, files } = volumeIn(w, at, ino) === FIRST_VOLUME ? numbers.saved : numbers.memory
+    if (file === 0 || file >= next || files.has(file)) say(`inode ${ino} is file ${file}, the next one is ${next}`)
     files.add(file)
     if ((opens.get(ino) ?? 0) !== w[r + I.OPENS]) say(`inode ${ino} has ${opens.get(ino) ?? 0} handles, counts ${w[r + I.OPENS]}`)
     const isDirectory = w[r + I.MODE]! >>> 16 === FileType.DIR
@@ -168,6 +182,14 @@ function inspect(store: SharedStore): string[] {
     map(w[r + I.INDIRECT]!, (page) => own(page, ino))
     map(w[r + I.DOUBLE]!, (middle) => map(middle, (page) => own(page, ino)))
   }
+  const used = new Map<number, number>()
+  for (const ino of pagesSeen.values()) used.set(volumeIn(w, at, ino), (used.get(volumeIn(w, at, ino)) ?? 0) + 1)
+  used.set(FIRST_VOLUME, volumesOf(w).reduce((sum, volume) => sum + (used.get(volume) ?? 0), 0))
+  for (const volume of volumesOf(w).concat(FIRST_VOLUME)) {
+    const counted = w[mountRow(volume) + MountField.PAGES]!
+    if (counted !== (used.get(volume) ?? 0)) say(`volume ${volume} counts ${counted} pages, has ${used.get(volume) ?? 0}`)
+  }
+  for (const ino of dirtyInodes) if (volumeIn(w, at, ino) !== FIRST_VOLUME) say(`inode ${ino} of volume ${volumeIn(w, at, ino)} waits for the disk`)
   let waiting = 0
   for (let page = 1; page < w[Head.PAGE_HIGH]!; page++) {
     const dropped = (w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DROPPED) !== 0 && !freePages.has(page)
@@ -200,7 +222,7 @@ export function checkDisk(store: SharedStore, disk: SharedDisk, others = 0): str
     owners.set(block, what)
   }
   const rows = new Map<number, number>()
-  for (let row = 1; row < w[Head.INODE_HIGH]!; row++) if (w[at.inode + row * I.WORDS + I.MODE] !== 0) rows.set(fileAt(w, at, row), row)
+  for (let row = 1; row < w[Head.INODE_HIGH]!; row++) if (w[at.inode + row * I.WORDS + I.MODE] !== 0 && volumeIn(w, at, row) === FIRST_VOLUME) rows.set(fileAt(w, at, row), row)
   disk.index.eachBlock((file, index, block) => {
     own(block, `page ${index} of ${file}`)
     const ino = rows.get(file)

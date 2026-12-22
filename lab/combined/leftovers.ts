@@ -53,7 +53,7 @@ async function usual(): Promise<void> {
 const PYTHON_LIB = "/usr/local/lib/python3.15"
 async function installPython(host: SuspendHost): Promise<void> {
   const files = await new Bun.Archive(await Bun.file(PYTHON_MODULES).bytes()).files()
-  for (const [path, file] of files) host.files.put(path.replace("Lib", PYTHON_LIB), await file.bytes())
+  for (const [path, file] of files) await host.files.put(path.replace("Lib", PYTHON_LIB), await file.bytes())
   host.files.makeDirs(`${PYTHON_LIB}/lib-dynload`)
 }
 /** Programs that are too large to be kept otherwise. */

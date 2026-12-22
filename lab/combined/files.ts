@@ -6,32 +6,48 @@ import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
 import { Change } from "../files/src/shared/witness.ts"
-import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
-import { cutToFit, MORE, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
-import { sleep } from "../files/src/shared/sleep.ts"
+import { COMPUTED, DentryField as D, DentryFlag, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, ModeFlag, MountField, PAGE } from "../files/src/shared/layout.ts"
+import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
+import { LockTaken } from "../files/src/shared/lock.ts"
+import { cutToFit, MORE, SharedStore, SIZE_MOST, stepPages, UNKNOWN } from "../files/src/shared/shared-store.ts"
+import { Askings, Waiter } from "../late/askings.ts"
+import { OPEN_FILE } from "../late/open-file.ts"
+import { FIRST_PROCESS_ROW, Questions } from "../late/questions.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, MAX_PROCS, USER } from "./kernel/layout.ts"
 
 /** Write at the handle's position, and move it. */
 const AT_POSITION = -2
-/** Load requests of processes follow those of Workers. */
-const FIRST_PROCESS_LOAD = 128
-/** One write asks the disk for room this often. */
+/** One call asks the disk for room this often. */
 const ROOM_TRIES = 6
-/** So often a read that waits for the disk is made again for all of its bytes. */
+/** One call asks for the names of this many directories. More means that they don't fit in memory together. */
+const NAME_TRIES = 4096
+/** One read waits this often before it answers with the part that is there. */
 const READ_TRIES = 32
+/** What the store answers below this is no errno. */
+const LOWEST_ERRNO = -4095
+/** A table that is not the store's has no room. */
+const TABLE_FULL = -100_004
+/** The first and the longest pause between two looks for an answer, in milliseconds. */
+const PAUSE_MS = 1
+const LONGEST_PAUSE_MS = 16
+
 /** One read shows one state of the file. With more than this, its pages might not fit in the cache together. */
 const LONGEST_READ = 1 << 20
 
 /** Members of the store that are private to it. The joined kernel works below its interface in these places. */
 interface Inside {
   cold: number
+  readonly nameHash: number
+  readonly nameLength: number
+  readonly nameBytes: Uint8Array
   begin(): void
   enter(): void
   end(): number
   abort(errno: number): number
   repair(): number
   finish(): void
+  openNames(): void
   pauseStep(): number
   reapStep(): void
   tellIfChanged(): void
@@ -47,14 +63,15 @@ interface Inside {
   takeTime(): void
   touch(ino: number): void
   parentOf(dir: number, path: string): number
+  walk(dir: number, path: string, from: number, end: number, follow: boolean, depth: number): number
   pack(path: string, from: number, to: number): void
-  find(parent: number): number
+  leaf(parent: number, path: string, there: number): number
   add(parent: number, type: number, mode: number): number
   leafFrom: number
   leafTo: number
   leafIsDots(path: string): boolean
   clearPastEnd(ino: number, size: number, until: number): number
-  isDiskFull(): boolean
+  lacksRoom(ino: number): boolean
   plan(pages: number): void
   copyIn(ino: number, from: Uint8Array, start: number, size: number): number
   copyOut(ino: number, into: Uint8Array, position: number): number
@@ -80,15 +97,19 @@ export interface Opening {
 }
 
 export class Files extends SharedStore implements Handles {
-  /** The process whose call may wait for the disk. Without one, the whole Worker waits. */
-  waiter = -1
+  /** The process whose call may wait for the disk, or a `Waiter`. */
+  waiter: number = Waiter.NOBODY
+  private readonly askings = new Askings()
   /** Notes that this process waits for the disk Worker. */
   onWait: (slot: number) => void = () => {}
+  /** What processes want from the page. */
+  readonly questions: Questions
   private readonly inside: Inside
 
   constructor(memory: SharedArrayBuffer, at: Layout, lockAs: number) {
     super(memory, at, rowless(lockAs - 1) + 1, lockAs)
     this.inside = this as unknown as Inside
+    this.questions = new Questions(this.w)
     this.loader = {
       load: (ino, first, count) => this.askPages(ino, first, count),
       names: (directory) => this.askPages(directory, LOAD_NAMES, 0),
@@ -101,10 +122,13 @@ export class Files extends SharedStore implements Handles {
   }
 
   private readonly found = newStat()
+  /** The process that `/proc/self` stands for, or -1. */
+  self = -1
   /** For whom the next path is looked up. */
-  actFor(uid: number, gid: number): void {
+  actFor(uid: number, gid: number, self = -1): void {
     this.uid = uid
     this.gid = gid
+    this.self = self
   }
   private actForSystem(): void {
     this.actFor(0, 0)
@@ -113,40 +137,50 @@ export class Files extends SharedStore implements Handles {
   // ---- Waiting for the disk ----
 
   private askPages(ino: number, first: number, count: number): number {
-    const { w, waiter } = this
+    const { w } = this
     if (this.isLost) return -Errno.IO
-    const at = Head.LOADS + (waiter < 0 ? this.lock.owner : FIRST_PROCESS_LOAD + waiter) * LoadField.WORDS
+    const at = this.loadRow(this.mustWait())
     const state = at + LoadField.STATE
-    if (Atomics.load(w, state) === LoadState.ASKED) {
-      if (waiter >= 0) return this.answered(at)
-      this.awaitAnswer(state)
-    }
-    if (Atomics.load(w, state) === LoadState.DONE && waiter >= 0) {
+    if (Atomics.load(w, state) === LoadState.ASKED) return this.answered(at)
+    if (Atomics.load(w, state) === LoadState.DONE) {
       Atomics.store(w, state, LoadState.NONE)
-      // A process that is gone may have left the answer to a question of its own.
+      // A call that was cut short may have left the answer to a question of its own.
       const ours = w[at + LoadField.INODE] === ino && w[at + LoadField.FIRST] === first
       if (ours && w[at + LoadField.ERRNO] !== 0) return w[at + LoadField.ERRNO]!
     }
+    if (first === LOAD_NAMES && ++this.asking.names[this.who]! > NAME_TRIES) return -Errno.NOMEM
     w[at + LoadField.INODE] = ino
     w[at + LoadField.FIRST] = first
     w[at + LoadField.COUNT] = count
     Atomics.store(w, state, LoadState.ASKED)
+    this.asked++
     // Either `loseDisk` sees the question, or this sees that nobody will answer it.
     if (this.isLost) return -Errno.IO
     this.wakeDisk()
-    if (waiter >= 0) return this.answered(at)
-    this.awaitAnswer(state)
-    return w[at + LoadField.ERRNO]!
+    return this.answered(at)
   }
-  /** The page's own thread may not sleep. */
-  private awaitAnswer(state: number): void {
-    const { w, lock } = this
-    while (Atomics.load(w, state) === LoadState.ASKED) if (lock.mayPark) sleep(w, state, LoadState.ASKED)
+  /** No Worker sleeps for the disk, and the page does not look for its answer in a loop. Somebody has to be there who waits. */
+  private mustWait(): number {
+    if (this.waiter === Waiter.NOBODY) throw new Error("a call needs the disk, and nobody has said who waits")
+    return this.waiter
+  }
+  /** Each process has a row for what it needs from the disk, and each Worker one for itself. */
+  private loadRow(waiter: number): number {
+    return Head.LOADS + (waiter < 0 ? this.lock.owner : FIRST_PROCESS_ROW + waiter) * LoadField.WORDS
+  }
+  private get who(): number {
+    return this.waiter < 0 ? MAX_PROCS : this.waiter
+  }
+  /** Where to note what this call has asked for. */
+  private get asking(): Askings {
+    this.askings.any[this.who] = 1
+    return this.askings
   }
   /** `BLOCK` while the disk Worker has not answered the process that waits. */
   private answered(at: number): number {
     const { w } = this
-    this.onWait(this.waiter)
+    this.askings.any[this.who] = 1
+    this.noteWait()
     // It may have answered before it could see who waits, and then it wakes nobody.
     if (Atomics.load(w, at + LoadField.STATE) === LoadState.ASKED) return BLOCK
     Atomics.store(w, at + LoadField.STATE, LoadState.NONE)
@@ -156,36 +190,125 @@ export class Files extends SharedStore implements Handles {
     Atomics.add(this.w, Head.DISK_WAKE, 1)
     Atomics.notify(this.w, Head.DISK_WAKE)
   }
-  private readonly roomTries = new Uint8Array(MAX_PROCS)
+  private noteWait(): void {
+    if (this.waiter >= 0) this.onWait(this.waiter)
+  }
   /** Changes that wait for the disk hold all pages. After a commit there is room again, or a reason why not. */
   private askRoom(): number {
-    const { waiter } = this
     if (!this.isDurable) return -Errno.NOSPC
-    if (waiter < 0) return this.waitSync(this.askSync())
-    if (++this.roomTries[waiter]! > ROOM_TRIES) return this.settledRoom(-Errno.NOSPC)
-    const ticket = this.askSync()
-    this.onWait(waiter)
-    return this.reached(ticket) ? this.syncResult() : BLOCK
+    this.mustWait()
+    const { asking, who } = this
+    const before = asking.ticket[who]!
+    // Something else may have woken it. Only a commit can make room.
+    if (before === 0 || this.reached(before)) {
+      const errno = before === 0 ? 0 : this.syncResult()
+      if (errno < 0) return errno
+      if (++asking.room[who]! > ROOM_TRIES) return -Errno.NOSPC
+      asking.ticket[who] = this.askSync()
+    }
+    this.noteWait()
+    return this.reached(asking.ticket[who]!) ? this.syncResult() : BLOCK
   }
   /** Another process has this slot now. */
   greet(slot: number): void {
-    this.roomTries[slot] = this.readTries[slot] = 0
+    this.askings.forget(slot)
+    this.dropAnswer(slot)
+    this.questions.withdraw(slot)
   }
-  private readonly readTries = new Uint8Array(MAX_PROCS)
   /** Programs seldom expect fewer bytes of a file than there are. So a read waits for all, unless they push each other out of memory. */
   protected override cutShort(done: number, errno: number): number {
-    if (errno === BLOCK && ++this.readTries[this.waiter]! < READ_TRIES) return BLOCK
+    if (errno === BLOCK && ++this.asking.reads[this.who]! < READ_TRIES) return BLOCK
     return done > 0 ? done : errno
   }
-  /** The read that asked for pages is over. */
-  private settledRead(result: number): number {
-    if (this.waiter >= 0 && result !== BLOCK) this.readTries[this.waiter] = 0
-    return result
+
+  /**
+   * Work of the Worker itself, or of the page. `work` is done again until it need not wait, neither for the disk nor, on
+   * the page, for the lock. In between others run, so it says for whom it acts each time, and what it finds out is only
+   * right within one go. It looks by the clock: WebKit loses some wake-ups.
+   */
+  async patient(work: () => number): Promise<number> {
+    // One at a time: all of them have the same row.
+    const before = this.lastPatient
+    let done = (): void => {}
+    this.lastPatient = new Promise((resolve) => (done = resolve))
+    await before
+    try {
+      for (let ms = PAUSE_MS; ; ms = Math.min(2 * ms, LONGEST_PAUSE_MS)) {
+        const { asked } = this
+        const result = this.once(work)
+        if (result !== BLOCK) {
+          if (this.mayReap) await this.reapLater()
+          return result
+        }
+        // It got on. What it needed for that must not leave again before it looks.
+        if (this.asked !== asked) ms = PAUSE_MS
+        await new Promise((resolve) => setTimeout(resolve, ms))
+      }
+    } finally {
+      done()
+    }
   }
-  /** The write that asked for room is over. */
-  private settledRoom(result: number): number {
-    if (this.waiter >= 0 && result !== BLOCK) this.roomTries[this.waiter] = 0
-    return result
+  private once(work: () => number): number {
+    this.waiter = Waiter.OWN
+    try {
+      return this.waited(work())
+    } catch (error) {
+      if (error instanceof LockTaken) return BLOCK
+      throw error
+    } finally {
+      this.waiter = Waiter.NOBODY
+    }
+  }
+  private lastPatient: Promise<void> = Promise.resolve()
+  /** How often anybody here has asked for pages or names. */
+  private asked = 0
+
+  // ---- Waiting for the page ----
+
+  /** The directory of the name that the last lookup did not know. */
+  private unknownIn = 0
+  /** The page may know more about the packed name, unless it has said already that there is no such name. */
+  protected override unknown(parent: number): number {
+    const { waiter } = this
+    // The host itself never waits for the page.
+    if (waiter < 0) return -Errno.NOENT
+    this.unknownIn = parent
+    const answer = this.questions.answerFor(waiter, this.identityOf(parent), this.inside.nameHash)
+    if (answer === 0) return UNKNOWN
+    this.asking.told[waiter] = 1
+    return answer
+  }
+  /** A call that sets `waiter` first is over, or it has to wait and answers `BLOCK`. */
+  waited(result: number): number {
+    const { waiter, who } = this
+    if (waiter === Waiter.NOBODY) return result
+    const answer = result < LOWEST_ERRNO ? this.meant(waiter, result) : result
+    this.waiter = Waiter.NOBODY
+    if (answer !== BLOCK && this.askings.any[who] === 1) this.settleAsking(waiter)
+    return answer
+  }
+  private meant(waiter: number, result: number): number {
+    if (result === UNKNOWN) return this.askName(waiter)
+    return result === OPEN_FILE ? -Errno.ACCES : result
+  }
+  private settleAsking(waiter: number): void {
+    const who = waiter < 0 ? MAX_PROCS : waiter
+    if (this.askings.told[who] === 1) this.questions.withdraw(waiter)
+    this.askings.forget(who)
+    this.dropAnswer(waiter)
+  }
+  /** What the disk has answered was for a call that is over. */
+  private dropAnswer(waiter: number): void {
+    Atomics.compareExchange(this.w, this.loadRow(waiter) + LoadField.STATE, LoadState.DONE, LoadState.NONE)
+  }
+  private askName(slot: number): number {
+    const { inside, unknownIn } = this
+    const name = String.fromCharCode(...inside.nameBytes.subarray(0, inside.nameLength))
+    return this.questions.ask(slot, unknownIn, this.identityOf(unknownIn), inside.nameHash, name) || -Errno.NOENT
+  }
+  /** `BLOCK` until the page has brought the contents of a file whose `AUX` is `mark`, or why it could not. */
+  askContents(slot: number, ino: number, mark: number): number {
+    return this.questions.ask(slot, ino, mark) || -Errno.IO
   }
   /** The disk Worker is gone, so nothing can be saved any more. */
   get isLost(): boolean {
@@ -262,7 +385,7 @@ export class Files extends SharedStore implements Handles {
   orphansOf(worker: number): number[] {
     return this.handles().flatMap(({ handle, row }) => (row === rowless(worker) ? [handle] : []))
   }
-  private get f64(): Float64Array {
+  get f64(): Float64Array {
     return this.inside.f
   }
   private positionAt(handle: number): number {
@@ -312,7 +435,7 @@ export class Files extends SharedStore implements Handles {
     if (shared) return this.readShared(handle, target)
     const at = this.positionAt(handle)
     const from = this.f64[at]!
-    const n = this.settledRead(this.read(handle, target, from))
+    const n = this.read(handle, target, from)
     if (n > 0) this.f64[at] = from + n
     return n
   }
@@ -339,14 +462,14 @@ export class Files extends SharedStore implements Handles {
 
   /** Read at `from` and leave the position alone. */
   readAt(handle: number, into: Uint8Array, from: number): number {
-    return this.settledRead(this.read(handle, into.length > LONGEST_READ ? into.subarray(0, LONGEST_READ) : into, from))
+    return this.read(handle, into.length > LONGEST_READ ? into.subarray(0, LONGEST_READ) : into, from)
   }
 
   /** Write at the position, or at the end with `O_APPEND`, and move the position in the same change. With `to` it stays, and the bytes go there. */
   writeNext(handle: number, from: Uint8Array, to = AT_POSITION): number {
     const most = stepPages(this.at) * PAGE
     const part = from.length > most ? from.subarray(0, most) : from
-    return this.settledRoom(this.writeWithRoom(handle, () => this.writeOne(handle, part, to)))
+    return this.writeWithRoom(handle, () => this.writeOne(handle, part, to))
   }
   /** The store's `writeStep`, with a position that is read and moved under the lock. */
   private writeOne(handle: number, all: Uint8Array, position: number): number {
@@ -355,7 +478,7 @@ export class Files extends SharedStore implements Handles {
     if (ino === 0) return -Errno.BADF
     if (all.length === 0) return 0
     inside.begin()
-    if (inside.isDiskFull()) return inside.abort(-Errno.NOSPC)
+    if (inside.lacksRoom(ino)) return inside.abort(-Errno.NOSPC)
     inside.plan(Math.ceil(all.length / PAGE))
     const r = inside.inode(ino)
     const h = this.at.handle + handle * H.WORDS
@@ -379,44 +502,31 @@ export class Files extends SharedStore implements Handles {
 
   // ---- Names and nodes ----
 
-  /** A device number, or a program of the system image plus one. */
-  private setAux(ino: number, aux: number): void {
-    const { inside } = this
-    inside.begin()
-    const r = inside.inode(ino)
-    inside.openInode(r)
-    inside.set(r + I.AUX, aux)
-    inside.dirtyInode(ino)
-    inside.end()
+  /**
+   * A number that stands for a file for as long as it exists, whatever row it has. Volumes in memory count for themselves,
+   * so theirs are below zero.
+   */
+  identityOf(ino: number): number {
+    const file = fileAt(this.w, this.at, ino)
+    return this.volumeOf(ino) === FIRST_VOLUME ? file : -file
   }
   /** Not for a directory. */
   auxOf(ino: number): number {
-    return this.w[this.inside.inode(ino) + I.AUX]!
+    return ino >= COMPUTED ? 0 : this.w[this.inside.inode(ino) + I.AUX]!
   }
   typeOf(ino: number): number {
-    return this.w[this.inside.inode(ino) + I.MODE]! >>> 16
+    return ino >= COMPUTED ? this.computed!.typeOf(ino) : this.w[this.inside.inode(ino) + I.MODE]! >>> 16
   }
-  device(path: string, rdev: number): void {
-    this.actForSystem()
-    const out = newStat()
-    if (this.stat(ROOT_INO, path, false, out) === 0) return
-    const { inside } = this
-    inside.begin()
-    const parent = inside.parentOf(ROOT_INO, path)
-    if (parent < 0) return void inside.abort(parent)
-    inside.pack(path, inside.leafFrom, inside.leafTo)
-    const ino = inside.add(parent, FileType.CHAR, 0o666)
-    if (ino < 0) throw new Error(`${path}: ${inside.abort(ino)}`)
-    inside.end()
-    this.setAux(ino, rdev)
-  }
-  /** A change of other tables that looks up a path. It is made again when names of the way had to come from the disk. */
+  /**
+   * A change of other tables that looks up a path. It is made again when names of the way had to come from the disk. When
+   * those tables are full, the disk can't help, whatever errno says so.
+   */
   withNames(change: () => number): number {
-    return this.inside.withRoom(0, change)
-  }
-  /** Whether such a change found that names have to come first. */
-  wantsNames(result: number): boolean {
-    return this.inside.lacks(result)
+    const result = this.inside.withRoom(0, () => {
+      const errno = change()
+      return errno === -Errno.NOSPC ? TABLE_FULL : errno
+    })
+    return result === TABLE_FULL ? -Errno.NOSPC : result
   }
   /** A file that names a row of the kernel's tables, such as a socket. `attach` runs in the same change and answers the row, or what went wrong. */
   node(dir: number, path: string, type: number, mode: number, attach: (ino: number) => number): number {
@@ -426,8 +536,8 @@ export class Files extends SharedStore implements Handles {
       const parent = inside.parentOf(dir, path)
       if (parent < 0) return inside.abort(parent)
       if (inside.leafIsDots(path)) return inside.abort(-Errno.EXIST)
-      inside.pack(path, inside.leafFrom, inside.leafTo)
-      if (inside.find(parent) !== 0) return inside.abort(-Errno.EXIST)
+      const there = inside.leaf(parent, path, Errno.EXIST)
+      if (there !== 0) return inside.abort(there < 0 ? there : -Errno.EXIST)
       // A slash at the end asks for a directory.
       if (inside.leafTo < path.length) return inside.abort(-Errno.NOENT)
       const ino = inside.add(parent, type, mode)
@@ -437,70 +547,209 @@ export class Files extends SharedStore implements Handles {
       return inside.end()
     })
   }
-  /** A file whose bytes are program `image` of the system image. Only its size and mode are in the store. */
-  imageFile(path: string, image: number, size: number): void {
-    this.actForSystem()
-    this.unlink(ROOT_INO, path)
-    const handle = this.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o755)
-    if (handle < 0) throw new Error(`${path}: ${handle}`)
-    this.truncate(handle, size)
-    this.setAux(this.inoOf(handle), image + 1)
-    this.close(handle)
+  /** A device. When something has that name already, it stays. */
+  device(path: string, rdev: number): number {
+    const errno = this.marked(path, FileType.CHAR, rdev, 0, 0o666)
+    return errno === -Errno.EXIST ? 0 : errno
   }
-  /** Somebody opened an image file for writing: it gets bytes of its own. */
-  materialize(handle: number, bytes: Uint8Array): number {
-    if (this.size(handle) > 0) {
-      const errno = this.writeAll(handle, bytes)
+  /**
+   * The file of a program of the system image, whose `mark` says which. Only its size and mode are in the store. One of
+   * another version changes in the row that it has, in one step. What somebody else has put there stays.
+   */
+  imageFile(path: string, mark: number, size: number): number {
+    return this.inside.withRoom(0, () => this.imageFileStep(path, mark, size))
+  }
+  private imageFileStep(path: string, mark: number, size: number): number {
+    const { inside, w } = this
+    this.actForSystem()
+    inside.begin()
+    const ino = inside.walk(ROOT_INO, path, 0, path.length, true, 0)
+    if (ino === -Errno.NOENT) return this.newMarked(path, FileType.FILE, mark, size, 0o755)
+    if (ino < 0) return inside.abort(ino)
+    const r = inside.inode(ino)
+    const isOurs = ino < COMPUTED && w[r + I.MODE]! >>> 16 === FileType.FILE && w[r + I.AUX]! > 0
+    if (!isOurs) return inside.abort(0)
+    inside.openInode(r)
+    inside.set(r + I.AUX, mark)
+    inside.setFloat(r + I.SIZE, size)
+    inside.takeTime()
+    inside.touch(ino)
+    return inside.end()
+  }
+  /** `work` needs no pages, so a full disk is no reason to refuse it. */
+  withoutRoom(work: () => number): number {
+    this.needsNoRoom = true
+    try {
+      return work()
+    } finally {
+      this.needsNoRoom = false
+    }
+  }
+  /** A file whose contents the page brings when they are first wanted. All else about it is right from the start. */
+  pend(path: string, id: number, size: number, mode = 0o644): number {
+    return this.marked(path, FileType.FILE, size > 0 ? -id : 0, size, mode)
+  }
+  /** A new file that is there at once with its size and its mark: a device number, a program of the system image, or minus the number of a pending file. */
+  private marked(path: string, type: number, mark: number, size: number, mode: number): number {
+    return this.inside.withRoom(0, () => {
+      this.actForSystem()
+      this.inside.begin()
+      return this.newMarked(path, type, mark, size, mode)
+    })
+  }
+  /** Inside a change, which it ends. */
+  private newMarked(path: string, type: number, mark: number, size: number, mode: number): number {
+    const { inside } = this
+    const parent = inside.parentOf(ROOT_INO, path)
+    if (parent < 0) return inside.abort(parent)
+    const there = inside.leaf(parent, path, Errno.EXIST)
+    if (there !== 0) return inside.abort(there < 0 ? there : -Errno.EXIST)
+    // As with `makeDirs`, it belongs to whoever has the directory.
+    this.actForOwner(parent)
+    const ino = inside.add(parent, type, mode)
+    if (ino < 0) return inside.abort(ino)
+    const r = inside.inode(ino)
+    inside.setFloat(r + I.SIZE, size)
+    inside.set(r + I.AUX, mark)
+    return inside.end()
+  }
+  private actForOwner(ino: number): void {
+    const r = this.inside.inode(ino)
+    this.actFor(this.w[r + I.UID]!, this.w[r + I.GID]!)
+  }
+  /**
+   * Give a file the contents that it has a `mark` for. Only the last step takes the mark away, so nobody sees a part of
+   * them. `BLOCK` when the disk has to make room. The same call then goes on where it was.
+   */
+  fillMarked(ino: number, mark: number, bytes: Uint8Array): number {
+    const { inside, who, asking } = this
+    const file = this.identityOf(ino)
+    if (asking.file[who] !== file) asking.filled[who] = 0
+    asking.file[who] = file
+    const step = stepPages(this.at) * PAGE
+    for (;;) {
+      const from = asking.filled[who]!
+      const isLast = from + step >= bytes.length
+      const errno = inside.withRoom(ino, () => this.fillStep(ino, mark, bytes.subarray(from, from + step), from, isLast ? bytes.length : -1))
+      if (errno === BLOCK) return BLOCK
+      asking.filled[who] = isLast || errno !== 0 ? 0 : from + step
+      if (errno !== 0 || isLast) return errno
+    }
+  }
+  /** `total` is how many bytes there were when these are the last ones. */
+  private fillStep(ino: number, mark: number, from: Uint8Array, at: number, total: number): number {
+    const { inside, w } = this
+    inside.begin()
+    const r = inside.inode(ino)
+    // It was removed or emptied meanwhile, or has them already. Whoever waits looks again.
+    if (w[r + I.MODE]! >>> 16 !== FileType.FILE || w[r + I.AUX] !== mark) return inside.abort(0)
+    const size = inside.f[(r + I.SIZE) >> 1]!
+    // A program can have another size by now than when its file got the mark.
+    const isPending = mark < 0
+    if (isPending && (at + from.length > size || (total >= 0 && total !== size))) return inside.abort(-Errno.IO)
+    if (inside.lacksRoom(ino)) return inside.abort(-Errno.NOSPC)
+    inside.plan(Math.ceil(from.length / PAGE))
+    inside.openInode(r)
+    const errno = inside.copyIn(ino, from, at, size)
+    if (errno !== 0) return inside.abort(errno)
+    inside.freeReplaced()
+    if (total >= 0) {
+      inside.set(r + I.AUX, 0)
+      inside.setFloat(r + I.SIZE, total)
+    }
+    inside.dirtyInode(ino)
+    return inside.end()
+  }
+  /**
+   * Keep a pending file in memory while its contents are on the way, or `fillMarked` would no longer find it. A handle, or
+   * 0 when the row has something else by now or the file has its contents.
+   */
+  hold(ino: number, mark: number): number {
+    const { inside, w } = this
+    inside.begin()
+    const r = inside.inode(ino)
+    if (w[r + I.MODE]! >>> 16 !== FileType.FILE || w[r + I.AUX] !== mark) return inside.abort(0)
+    const handle = inside.newHandle(ino, OpenFlag.PATH, this.owner)
+    if (handle === 0) return inside.abort(-Errno.NFILE)
+    inside.end()
+    return handle
+  }
+  /** From now on a name that is missing in this directory may still come from the page. */
+  awaitNames(path: string): number {
+    return this.inside.withRoom(0, () => this.awaitNamesStep(path))
+  }
+  private awaitNamesStep(path: string): number {
+    const { inside } = this
+    this.actForSystem()
+    inside.begin()
+    const ino = inside.walk(ROOT_INO, path, 0, path.length, true, 0)
+    if (ino < 0) return inside.abort(ino)
+    if (ino >= COMPUTED || this.typeOf(ino) !== FileType.DIR) return inside.abort(-Errno.NOTDIR)
+    const r = inside.inode(ino)
+    inside.openNames()
+    inside.set(r + I.MODE, this.w[r + I.MODE]! | ModeFlag.NAMES_COME)
+    inside.dirtyInode(ino)
+    return inside.end()
+  }
+  /** 0, or why it could not be made. A new directory belongs to the owner of the one that it is in, for whom the caller acts from then on. */
+  makeDirs(path: string): number {
+    this.actForSystem()
+    for (let end = path.indexOf("/", 1); end >= 0; end = path.indexOf("/", end + 1)) {
+      const errno = this.makeDir(path.slice(0, end))
       if (errno < 0) return errno
     }
-    this.setAux(this.inoOf(handle), 0)
-    return 0
+    return this.makeDir(path)
   }
-  /** A new directory belongs to the owner of the one that it is in, for whom the caller acts from then on. */
-  makeDirs(path: string): void {
-    this.actForSystem()
-    for (let end = path.indexOf("/", 1); end >= 0; end = path.indexOf("/", end + 1)) this.makeDir(path.slice(0, end))
-    this.makeDir(path)
-  }
-  private makeDir(path: string): void {
+  private makeDir(path: string): number {
     const { found } = this
-    this.mkdir(ROOT_INO, path, 0o755)
-    if (this.stat(ROOT_INO, path, true, found) === 0) this.actFor(found.uid, found.gid)
+    const made = this.mkdir(ROOT_INO, path, 0o755)
+    if (made < 0 && made !== -Errno.EXIST) return made
+    const errno = this.stat(ROOT_INO, path, true, found)
+    if (errno === 0) this.actFor(found.uid, found.gid)
+    return errno
   }
   /** A directory in which programs can write. */
-  giveDir(path: string): void {
-    this.makeDirs(path)
-    if (this.uid === USER) return
+  giveDir(path: string): number {
+    const errno = this.makeDirs(path)
+    if (errno < 0 || this.uid === USER) return errno
     this.actForSystem()
-    this.chown(ROOT_INO, path, USER, USER)
+    return this.chown(ROOT_INO, path, USER, USER)
   }
-  /** Create or replace a whole file. */
-  put(path: string, bytes: Uint8Array, mode = 0o644): void {
-    this.makeDirs(path.slice(0, path.lastIndexOf("/")) || "/")
-    const handle = this.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.TRUNC, mode)
+  /** Create or replace a whole file. An error names what went wrong. */
+  async put(path: string, bytes: Uint8Array, mode = 0o644): Promise<void> {
+    const handle = await this.patient(() => this.openToPut(path, mode))
     if (handle < 0) throw new Error(`${path}: ${handle}`)
-    const errno = this.writeAll(handle, bytes)
-    this.close(handle)
-    if (errno < 0) throw new Error(`${path}: ${errno}`)
+    let n = 0
+    for (let at = 0; at < bytes.length && n >= 0; at += n) n = await this.patient(() => this.write(handle, bytes.subarray(at), at))
+    await this.patient(() => this.close(handle))
+    if (n < 0) throw new Error(`${path}: ${n}`)
   }
-  /** 0, or why not everything could be written. */
-  private writeAll(handle: number, bytes: Uint8Array): number {
-    for (let at = 0; at < bytes.length; ) {
-      const n = this.write(handle, bytes.subarray(at), at)
-      if (n < 0) return n
-      at += n
-    }
-    return 0
+  private openToPut(path: string, mode: number): number {
+    return this.makeDirs(path.slice(0, path.lastIndexOf("/")) || "/") || this.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.TRUNC, mode)
+  }
+  /** The same at once, for a store without a disk. */
+  putNow(path: string, bytes: Uint8Array, mode = 0o644): void {
+    const handle = this.openToPut(path, mode)
+    if (handle < 0) throw new Error(`${path}: ${handle}`)
+    let n = 0
+    for (let at = 0; at < bytes.length && n >= 0; at += n) n = this.write(handle, bytes.subarray(at), at)
+    this.close(handle)
+    if (n < 0) throw new Error(`${path}: ${n}`)
   }
 
+  /** What a path from the top leads to, while another path is looked up. As there, the answer can be one that is no errno. */
+  leadsTo(path: string): number {
+    return this.inside.walk(ROOT_INO, path, 0, path.length, true, 1)
+  }
   /** The absolute name of a directory. */
   pathOf(ino: number): string | number {
+    if (ino >= COMPUTED) return this.computed!.pathOf(ino)
     let path = ""
     const result = this.inside.consistent(Head.NAMES, () => {
       path = ""
       for (let at = ino; at !== ROOT_INO; ) {
         const parent = this.w[this.inside.inode(at) + I.PARENT]!
-        const d = this.entryOf(parent, at)
+        const d = this.entryOf(parent, at) || this.mountedOver(at)
         if (d === 0) return -Errno.NOENT
         path = `/${this.nameOf(d)}${path}`
         at = parent
@@ -508,6 +757,29 @@ export class Files extends SharedStore implements Handles {
       return 0
     })
     return result < 0 ? result : path || "/"
+  }
+  /** The name of a directory that something is mounted on. Whoever worked in it before still does. */
+  private mountedOver(directory: number): number {
+    const row = volumesOf(this.w).map(mountRow).find((each) => this.w[each + MountField.COVERED] === directory)
+    return row === undefined ? 0 : this.w[row + MountField.NAME]!
+  }
+  /** One name of a file or directory, for people. It looks through all names, so it is for `/proc` only. */
+  pathNow(ino: number): string | number {
+    if (ino >= COMPUTED || this.typeOf(ino) === FileType.DIR) return this.pathOf(ino)
+    const { w, at } = this
+    let path: string | number = -Errno.NOENT
+    const errno = this.inside.consistent(Head.NAMES, () => {
+      path = -Errno.NOENT
+      for (let d = 1; d < w[Head.DENTRY_HIGH]!; d++) {
+        const r = at.dentry + d * D.WORDS
+        if (w[r + D.PARENT] === 0 || w[r + D.CHILD] !== ino || (w[r + D.LENGTH]! & DentryFlag.GONE) !== 0) continue
+        const above = this.pathOf(w[r + D.PARENT]!)
+        path = typeof above === "number" ? above : `${above === "/" ? "" : above}/${this.nameOf(d)}`
+        return 0
+      }
+      return 0
+    })
+    return errno < 0 ? errno : path
   }
   private entryOf(parent: number, child: number): number {
     const { w, at } = this

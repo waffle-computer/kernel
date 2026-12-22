@@ -10,9 +10,10 @@ import { auditFiles } from "../audit.ts"
 import { CombinedCalls, Device, type Lifecycle } from "../calls.ts"
 import { Files } from "../files.ts"
 import { Kernel } from "../kernel/kernel.ts"
-import { DATA_BASE, F, FILE_BASE, FileKind, G, I, MAX_FILES, MAX_PIPES, MAX_PROCS, MAX_TERMINALS, P, PIPE_BASE, PROC_BASE, ProcState, RING_BASE, T, TERMINAL_BASE, WORD_BYTES, WORKER_BASE } from "../kernel/layout.ts"
+import { COMMAND_BASE, COMMAND_WORDS, DATA_BASE, F, FILE_BASE, FileKind, G, I, MAX_FILES, MAX_PIPES, MAX_PROCS, MAX_TERMINALS, MODULE_BASE, P, PIPE_BASE, PROC_BASE, ProcState, RING_BASE, T, TERMINAL_BASE, WORD_BYTES, WORKER_BASE } from "../kernel/layout.ts"
+import { STARTED_FIELDS } from "../../late/commands.ts"
 import { bufferOf, newMemory, storeLayout } from "../kernel/memory.ts"
-import { SystemImage } from "../system-image.ts"
+import { markOf, SystemImage } from "../system-image.ts"
 import { Task } from "../task.ts"
 import type { Caller, FiveCalls, Version } from "./five.ts"
 
@@ -25,6 +26,7 @@ export interface User { readonly uid: number; readonly gid: number }
 export const USERS: readonly User[] = [{ uid: 0, gid: 0 }, { uid: 1000, gid: 100 }, { uid: 1001, gid: 100 }, { uid: 1002, gid: 200 }]
 export const LONG = "a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----"
 export const TOOL = new Uint8Array(5000).fill(7)
+const TOOL_ENTRY = { name: "tool", version: "1", paths: ["/bin/tool"], at: 0, size: TOOL.length }
 const CHAIN = 45
 const GUEST_PAGES = 1
 const CACHE_PAGES = 256
@@ -49,7 +51,7 @@ export const idle: Lifecycle = { exec: () => 0, spawn: () => 0, forkReserve: () 
 function toolImage(): SystemImage {
   const bytes = new SharedArrayBuffer(TOOL.length)
   new Uint8Array(bytes).set(TOOL)
-  return new SystemImage({ entries: [{ name: "tool", paths: ["/bin/tool"], at: 0, size: TOOL.length }], bytes })
+  return new SystemImage({ entries: [TOOL_ENTRY], bytes })
 }
 
 const image = toolImage()
@@ -120,8 +122,8 @@ function furnish(files: Files): void {
   for (const path of ["/bin", "/dev", "/etc", "/home/u/pub/deep/er", "/home/v", "/open/d", "/open/e", "/search", "/list"]) files.makeDirs(path)
   files.device("/dev/null", Device.NULL)
   files.device("/dev/tty", Device.TTY)
-  files.imageFile("/bin/tool", 0, TOOL.length)
-  const put = (path: string, mode: number, size: number): void => files.put(path, new Uint8Array(size).fill(size), mode)
+  files.imageFile("/bin/tool", markOf(TOOL_ENTRY), TOOL.length)
+  const put = (path: string, mode: number, size: number): void => files.putNow(path, new Uint8Array(size).fill(size), mode)
   put("/etc/passwd", 0o644, 100)
   put("/etc/shadow", 0o600, 10)
   put("/home/u/file", 0o644, 9000)
@@ -179,6 +181,8 @@ interface Table {
   /** Fields that mean nothing in a row which is free, as `isFree` says. */
   readonly idle?: readonly number[]
   readonly isFree?: (table: Int32Array, row: number) => boolean
+  /** Fields that hold a time of day. */
+  readonly times?: readonly number[]
 }
 /** A change that is finished by another Worker takes a time of its own. */
 const TIMES = [InodeField.ATIME, InodeField.MTIME, InodeField.CTIME, InodeField.CONTENTS].flatMap((word) => [word, word + 1])
@@ -203,7 +207,9 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
     { name: "pipe", of: "kernel", from: PIPE_BASE, rows: MAX_PIPES, words: I.WORDS, idle: upTo(I.WORDS), isFree: (table, row) => table[row + I.State] === 0 },
     { name: "workers and blocks", of: "kernel", from: WORKER_BASE, rows: 1, words: TERMINAL_BASE - WORKER_BASE },
     { name: "terminal", of: "kernel", from: TERMINAL_BASE, rows: MAX_TERMINALS, words: T.WORDS, idle: upTo(T.WORDS), isFree: (table, row) => table[row + T.State] === 0 },
-    { name: "rest of the kernel", of: "kernel", from: AFTER_TERMINALS, rows: 1, words: RING_BASE / WORD_BYTES - AFTER_TERMINALS },
+    { name: "rest of the kernel", of: "kernel", from: AFTER_TERMINALS, rows: 1, words: COMMAND_BASE - AFTER_TERMINALS },
+    { name: "command", of: "kernel", from: COMMAND_BASE, rows: MAX_PROCS, words: COMMAND_WORDS, times: STARTED_FIELDS },
+    { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: RING_BASE / WORD_BYTES - MODULE_BASE },
     { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE, Head.LATEST, Head.LATEST + 1], isFree: () => true },
     { name: "bucket", of: "store", from: at.buckets, rows: at.bucketMask + 1, words: 1 },
     { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: InodeField.WORDS, idle: TIMES, isFree: (table, row) => table[row + InodeField.MODE] === 0 },
@@ -213,13 +219,14 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
     { name: "page", of: "store", from: at.page, rows: Math.max(a.store[Head.PAGE_HIGH]!, b.store[Head.PAGE_HIGH]!), words: PAGE_WORDS },
   ]
   const bad: string[] = []
-  for (const { name, of, from, rows, words, idle: free, isFree } of tables) {
+  for (const { name, of, from, rows, words, idle: free, isFree, times } of tables) {
     const [one, two] = [a[of], b[of]]
     for (let word = from; word < from + rows * words && bad.length < MOST; word++) {
       if (one[word] === two[word]) continue
       if (of === "store" && isVersion(at, word) && ((one[word]! | two[word]!) & 1) === 0) continue
       const field = (word - from) % words
       const row = word - field
+      if (times?.includes(field)) continue
       if (undone && free?.includes(field) && isFree!(one, row) && isFree!(two, row)) continue
       bad.push(`${name} ${(row - from) / words}, word ${field}: ${one[word]} and ${two[word]}`)
     }

@@ -2,9 +2,9 @@
  * The kernel's end of all lanes. It is a host like the others and has the tables, but its programs run in Workers that
  * have only a lane. The imports are the same functions that other programs call: here the window is the memory they see.
  */
-import { GONE, type StringBlock } from "../../abi/calls.ts"
+import { BLOCK, GONE, type StringBlock } from "../../abi/calls.ts"
 import { LEAVE } from "../../abi/trap.ts"
-import { type BlockingImport, type Placement, promisedWaits, type Seat } from "../../abi/placement.ts"
+import { type BlockingImport, type Placement, promisedWaits, type Seat, type SeldomWaits } from "../../abi/placement.ts"
 import type { Files } from "../../combined/files.ts"
 import { Host, type HostOptions, unpack, unpackState } from "../../combined/host.ts"
 import type { Kernel } from "../../combined/kernel/kernel.ts"
@@ -109,9 +109,21 @@ export class LaneHost extends Host {
     this.bell = kernel.bell!.words
     this.spins = own.spins ?? SPINS
     this.seenWake = kernel.workerWake
-    const { whole } = promisedWaits<Task>(this.calls, (p) => this.wait(p))
+    const { whole, again } = promisedWaits<Task>(this.calls, (p) => this.wait(p))
+    /** The rest of a call that has answered `BLOCK`. */
+    async function repeated(seat: Seat<Task>, call: () => number, seldom: SeldomWaits): Promise<number> {
+      for (;;) {
+        const over = await again(seat, seldom)
+        const result = over === BLOCK ? call() : over
+        if (result !== BLOCK) return result
+      }
+    }
+    const patient = (seat: Seat<Task>, call: LaneImport, seldom: SeldomWaits): LaneImport => (...args) => {
+      const first = call(...args)
+      return first === BLOCK ? repeated(seat, () => call(...args) as number, seldom) : first
+    }
     this.placement = {
-      plain: (_seat, call, signature) => adapted(signature, call as LaneImport) as WebAssembly.ImportValue,
+      plain: (seat, call, signature, seldom) => adapted(signature, seldom ? patient(seat, call as LaneImport, seldom) : (call as LaneImport)) as WebAssembly.ImportValue,
       blocking: (seat: Seat<Task>, spec: BlockingImport) =>
         adapted(spec.signature ?? "", ((a: number, b: number, c: number, d: number, e: number) => whole(seat, spec, a, b, c, d, e)) as LaneImport) as WebAssembly.ImportValue,
       // Its program has a Worker of its own, so nobody else waits for it.

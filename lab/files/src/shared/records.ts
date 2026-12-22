@@ -1,5 +1,6 @@
 import { FileType } from "../store.ts"
 import { DentryField as D, fileAt, INLINE_NAME_WORDS, InodeField as I, type Layout, NAME_LENGTH, NO_CUT, ON_DISK, OVERFLOW_WORDS, OverflowField as O } from "./layout.ts"
+import { savedChild } from "./mounts.ts"
 
 /**
  * What the log says. Every record is a final state, not a step. Words follow the kind. The names of files are numbers,
@@ -143,7 +144,7 @@ export function putEntry(out: Words, w: Int32Array, at: Layout, d: number): void
   const r = at.dentry + d * D.WORDS
   const length = w[r + D.LENGTH]! & NAME_LENGTH
   const count = (length + 3) >> 2
-  const child = w[r + D.CHILD]!
+  const child = savedChild(w, at, w[r + D.CHILD]!)
   const type = w[at.inode + child * I.WORDS + I.MODE]! >>> 16
   const to = out.room(ENTRY_HEAD + SavedName.NAME + count)
   const m = out.words

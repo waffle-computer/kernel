@@ -24,6 +24,10 @@ function readAt(calls: CombinedCalls, p: Task, fd: number, file: number, into: U
   const kind: FileKind = kernel.fileWord(file, F.Kind)
   if (kind === FileKind.Directory) return -EISDIR
   if (kind === FileKind.Device) return calls.read(p, fd, into)
+  if (kind === FileKind.Computed) {
+    calls.actFor(p.home)
+    return calls.proc.readAt(kernel.fileWord(file, F.Object), into, position)
+  }
   calls.moves(into.length)
   if (kind === FileKind.Image) {
     const bytes = image.bytesOf(kernel.fileWord(file, F.Aux) - 1).subarray(position, position + into.length)
@@ -31,9 +35,7 @@ function readAt(calls: CombinedCalls, p: Task, fd: number, file: number, into: U
     return bytes.length
   }
   files.waiter = p.slot
-  const n = files.readAt(kernel.fileWord(file, F.Object), into, position)
-  files.waiter = -1
-  return n
+  return files.waited(files.readAt(kernel.fileWord(file, F.Object), into, position))
 }
 export function pwrite(calls: CombinedCalls, p: Task, fd: number, from: Uint8Array, position: number): number {
   const file = stored(calls, p, fd, Access.WRITE)
@@ -41,12 +43,11 @@ export function pwrite(calls: CombinedCalls, p: Task, fd: number, from: Uint8Arr
 }
 function writeAt(calls: CombinedCalls, p: Task, fd: number, file: number, from: Uint8Array, position: number): number {
   const { kernel, files } = calls
-  if ((kernel.fileWord(file, F.Kind) as FileKind) === FileKind.Device) return calls.write(p, fd, from)
+  const kind: FileKind = kernel.fileWord(file, F.Kind)
+  if (kind === FileKind.Device || kind === FileKind.Computed) return calls.write(p, fd, from)
   calls.moves(from.length)
   files.waiter = p.slot
-  const n = files.writeNext(kernel.fileWord(file, F.Object), from, position)
-  files.waiter = -1
-  return n
+  return files.waited(files.writeNext(kernel.fileWord(file, F.Object), from, position))
 }
 /** `dup2`, and the old number is closed. */
 export function renumber(calls: CombinedCalls, p: Task, from: number, to: number): number {
@@ -57,30 +58,28 @@ export function renumber(calls: CombinedCalls, p: Task, from: number, to: number
 }
 export function fchdir(calls: CombinedCalls, p: Task, fd: number): number {
   const dir = calls.base(p, fd, ".")
-  return dir < 0 ? dir : calls.enter(p.home, dir, ".")
+  return calls.files.waited(dir < 0 ? dir : calls.enter(p.home, dir, "."))
 }
-/** Do `work` with a handle of the file that a name means. */
+/** Do `work` with a handle of the file that a name means. When that has to wait, all of it is done again. */
 function through(calls: CombinedCalls, p: Task, dirfd: number, path: string, flags: number, work: (handle: number) => number): number {
   const { files } = calls
   const dir = calls.base(p, dirfd, path)
-  if (dir < 0) return dir
-  const handle = files.open(dir, path, flags | OpenFlag.QUIET, 0)
-  if (handle < 0) return handle
+  const handle = dir < 0 ? dir : files.open(dir, path, flags | OpenFlag.QUIET, 0)
+  if (handle < 0) return files.waited(handle)
   const result = work(handle)
   files.close(handle)
-  return result
+  return files.waited(result)
 }
 export function setPathTimes(calls: CombinedCalls, p: Task, dirfd: number, path: string, follow: boolean, atime: bigint | undefined, mtime: bigint | undefined): number {
   const flags = OpenFlag.PATH | (follow ? 0 : OpenFlag.NOFOLLOW)
   return through(calls, p, dirfd, path, flags, (handle) => calls.files.utimes(handle, atime, mtime))
 }
 export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path: string, size: number): number {
-  const { files, image } = calls
+  const { files } = calls
   return through(calls, p, dirfd, path, OpenFlag.WRITE, (handle) => {
     const ino = files.inoOf(handle)
     if (files.typeOf(ino) !== FileType.FILE) return -EINVAL
-    const program = files.auxOf(ino)
-    const errno = program > 0 ? files.materialize(handle, image.bytesOf(program - 1)) : 0
+    const errno = files.auxOf(ino) !== 0 && size > 0 ? calls.bringContents(ino) : 0
     return errno < 0 ? errno : files.truncate(handle, size)
   })
 }

@@ -51,8 +51,10 @@ const COMPARED = [
 /** They used the first kind of fork, which the new kernel does not have. Here they get the one that it has. */
 const FORKED = [
   "libc-fork-proc", "libc-fork-self", "libc-fork-limits", "libc-fork-start-command", "s2b-sigpipe", "libc-pty-parity",
-  "procfs-comm", "procfs-fd-stat", "procfs-held-stat", "procfs-links",
+  "procfs-comm", "procfs-fd-stat", "procfs-held-stat",
 ]
+/** The lab's C library has no `getdents64` yet. */
+const LISTING = ["-include", `${import.meta.dir}/../late/programs/getdents.h`]
 const THREADED = [
   "libc-proc-threads", "thread-signal-mask", "thread-kill-signals", "close-visibility", "pipe-reads", "pipe-short-reads", "pipe-unread-bytes",
   "libc-ppoll-threads", "tty-edge-events",
@@ -101,6 +103,7 @@ export function fixtures(): Fixture[] {
     named(["libc-fork-s2q"], { flags: FORKING.concat(JUMPS, "-lsetjmp", "-lwasi-emulated-signal"), objects: plain.objects.concat(FORK) }),
     named(["libc-popen"], {}),
     named(FORKED, { flags: FORKING.concat("-lwasi-emulated-signal"), objects: plain.objects.concat(FORK) }),
+    named(["procfs-links"], { flags: FORKING.concat(LISTING, "-lwasi-emulated-signal"), objects: plain.objects.concat(FORK) }),
     named(THREADED, { group: Group.LinuxThreads, threads: true }),
     named(["libc-mmap-shared"], { group: Group.LinuxThreads, threads: true, flags: ["-lwasi-emulated-mman"] }),
     { ...plain, name: "long-wait", group: Group.Own, source: `${import.meta.dir}/guests/long-wait.c` },

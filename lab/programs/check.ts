@@ -23,7 +23,7 @@ interface Got { readonly out: string; readonly err: string; readonly status: num
 /** Each script gets a kernel of its own, so one that breaks something says nothing about the next. */
 async function start(id: string, notes: string[], lines: string[]): Promise<SuspendHost> {
   const host = await boot(TRACE ? (line) => void lines.push(line) : undefined, { diagnostic: (note) => void notes.push(note) })
-  if (id === "python") for (const [path, bytes] of modules) host.files.put(path, bytes)
+  if (id === "python") for (const [path, bytes] of modules) await host.files.put(path, bytes)
   return host
 }
 async function attempt(host: SuspendHost, shell: string, script: string): Promise<Got | undefined> {

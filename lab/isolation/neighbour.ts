@@ -27,9 +27,9 @@ export class Neighbourhood {
   static async open(more: Partial<HostOptions> = {}): Promise<Neighbourhood> {
     const host = await boot(undefined, { diagnostic: () => {}, ...more })
     const patterns = Array.from({ length: FILES }, (_, i) => new Uint8Array(FILE_BYTES + i).fill(i + 1))
-    for (const [i, bytes] of patterns.entries()) host.files.put(`/neighbour/f${i}`, bytes)
-    host.files.put("/neighbour/gate", new Uint8Array(1))
-    host.files.put(GO, new Uint8Array(1))
+    for (const [i, bytes] of patterns.entries()) await host.files.put(`/neighbour/f${i}`, bytes)
+    await host.files.put("/neighbour/gate", new Uint8Array(1))
+    await host.files.put(GO, new Uint8Array(1))
     for (const path of ["/work", "/tmp", "/home/user"]) {
       host.files.makeDirs(path)
       host.files.chown(1, path, STRANGER, STRANGER)
@@ -55,7 +55,7 @@ export class Neighbourhood {
       for (let ms = 0; ms < limitMs && this.strangers().length > 0; ms += QUIET_MS) await pause(QUIET_MS)
       if (this.strangers().length > 0) wrong.push("a program that was killed goes on")
     }
-    host.files.put(GO, new Uint8Array(1))
+    await host.files.put(GO, new Uint8Array(1))
     const told = await within(neighbour, limitMs * 2)
     close(host)
     if (told === NOT_DONE) wrong.push("the neighbour does not end")

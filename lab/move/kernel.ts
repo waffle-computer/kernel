@@ -5,6 +5,7 @@
 import { auditFiles } from "../combined/audit.ts"
 import { bootWith, releasedPrograms } from "../combined/check.ts"
 import { ENV, run } from "../combined/driver.ts"
+import { P } from "../combined/kernel/layout.ts"
 import { PROGRAMS } from "../combined/places.ts"
 import { ROOT_INO } from "../files/src/store.ts"
 import { fixtures } from "./fixtures.ts"

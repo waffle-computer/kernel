@@ -15,6 +15,8 @@ import { commands, frames, hold, type KeyPlan, keys, release } from "./measures.
 import { PROMPT, Talk } from "./talk.ts"
 
 const screensOf = new WeakMap<System, Screens>()
+/** Settled when the names of the terminals are there. */
+const named = new WeakMap<Screens, Promise<void>>()
 let pageWatches: PageWatches | undefined
 export function screens(): Screens {
   const system = current()
@@ -22,14 +24,15 @@ export function screens(): Screens {
   if (known) return known
   system.files.lock.onDropped = system.kernel.mutex.onDropped
   pageWatches = new PageWatches(system.kernel, system.files, watchesFor(system.kernel, system.files))
-  addDevices(system.files)
   known = new Screens(terminalsOf(system.kernel))
+  named.set(known, addDevices(system.files))
   screensOf.set(system, known)
   return known
 }
 export const place: Place = {
   async open(argv, env = ENV, gateway = 0) {
     const all = screens()
+    await named.get(all)
     const plan: SessionPlan = { argv, env, rows: 24, columns: 80, gateway }
     const { terminal, pid } = await current().call<{ terminal: number; pid: number }>("openSession", [plan])
     const talk = new Talk()

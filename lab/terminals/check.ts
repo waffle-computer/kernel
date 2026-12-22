@@ -18,7 +18,7 @@ import { Talk } from "./talk.ts"
 const HANG_MS = Number(process.env.HANG_MS ?? 60_000)
 const lines: string[] = []
 const host = await boot(process.env.TRACE ? (line) => void lines.push(line) : undefined)
-addDevices(host.files)
+await addDevices(host.files)
 const page = new Kernel(host.kernel.memory, host.kernel.at, PAGE_OWNER)
 const terminals = terminalsOf(page)
 const screens = new Screens(terminals)

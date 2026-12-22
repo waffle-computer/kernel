@@ -76,11 +76,48 @@ export enum Head {
   FILE_DOUBTS = 2370,
   /** The time of the last change, two words. The next one is later, even when the clock was put back. Under the lock. */
   LATEST = 2374,
-  WORDS = 2384,
+  /** The number of the last question that a process asked the page, see `AskField`. */
+  QUESTIONS = 2376,
+  /** As `NEXT_FILE`, for the files of all volumes in memory. */
+  NEXT_MEMORY_FILE = 2377,
+  /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
+  MOUNTS = 2384,
+  WORDS = 2512,
 }
 
 export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, WORDS = 8 }
 export enum LoadState { NONE = 0, ASKED = 1, DONE = 2 }
+/** The rest of a row of `LOADS`: what a process wants from the page, a file's contents or a name. */
+export enum AskField {
+  /** The number of the question while there is no answer. Then 0, or the errno below 0 until the process has seen it. */
+  STATE = 5,
+  /** A pending file's `AUX`, or the directory in which the name is missing. */
+  WHAT = 6,
+  /** The hash of the name, or 0. */
+  NAME = 7,
+}
+
+export const MAX_VOLUMES = 16
+/** The part of all pages that volumes in memory may have together. The disk cannot take theirs, so nothing can ever make room. */
+export const MEMORY_SHARE = 0.5
+/** The volume that a disk can save. Every inode is in it that says nothing else. */
+export const FIRST_VOLUME = 0
+export enum MountField {
+  /** A `MountState`. */
+  STATE = 0,
+  /** The mounted directory, and the one that it hides. */
+  ROOT = 1, COVERED = 2,
+  /** The name that leads to `ROOT` instead of `COVERED`. */
+  NAME = 3,
+  /** Pages in use, and how many there may be. */
+  PAGES = 4, LIMIT = 5, WORDS = 8,
+}
+export enum MountState {
+  FREE = 0,
+  MOUNTED = 1,
+  /** No name leads there any more, and what was in it is being freed. */
+  ENDING = 2,
+}
 /** In place of the first page: what is needed are the names of this directory. */
 export const LOAD_NAMES = -1
 
@@ -114,11 +151,16 @@ export enum InodeField {
   ATIME = 6, MTIME = 8, CTIME = 10,
   /** Odd while this inode's fields or contents change. */
   SEQ = 12, OPENS = 13,
-  /** Of a directory: its first and its last name, the cookie of the next one, the directory it is in, and how many names it has. */
-  FIRST = 14, LAST = 15, COOKIE = 16, PARENT = 17, COUNT = 18,
+  /** The number of the volume that it is in. It is never saved. */
+  VOLUME = 16,
+  /** Of a directory: its first and its last name, the directory it is in, and how many names it has. */
+  FIRST = 14, LAST = 15, PARENT = 17, COUNT = 18,
   /** Of anything but a directory: when its contents changed last, two words. Programs can set `MTIME`, but not this. */
   CONTENTS = 14,
-  /** Of anything but a directory: a device number, or a system image's program plus one. */
+  /**
+   * Of anything but a directory: a device number, or a system image's program plus one. Below 0 on a file its contents
+   * are still to come, and the page knows from where. Its size is right already.
+   */
   AUX = 17,
   /** Of anything but a directory: how many of its names are in memory. */
   NAMED = 18,
@@ -139,6 +181,8 @@ export enum InodeField {
   ABSENT = 22,
   /** Of a directory that was removed: the number of the one it was in. Its row keeps that until another file has it. */
   ABOVE = 23,
+  /** Of a directory: the cookie of the next name. */
+  COOKIE = 24,
   /** Fewest pages the file had since the last commit: older pages past it must not come back. */
   CUT = 31, WORDS = 32,
 }
@@ -151,6 +195,16 @@ export const FIRST_COOKIE = 3
 /** The number of the file that has this row. */
 export const fileAt = (w: Int32Array, at: Layout, row: number): number => w[at.inode + row * InodeField.WORDS + InodeField.FILE]! & ~ON_DISK
 export const DIRECT_PAGES = 7
+/** The part of `InodeField.MODE` that `chmod` sets. The bits between it and the type are the kernel's own. */
+export const PERMISSIONS = 0xfff
+export enum ModeFlag {
+  /** On a directory: a name that is not here may still come. */
+  NAMES_COME = 0x8000,
+  /** On a directory: what is not here may be computed. Only the root of such a volume is an inode. */
+  NAMES_COMPUTED = 0x4000,
+}
+/** From this number on a file is computed and has no inode. */
+export const COMPUTED = 2 ** 30
 /** In place of a map page's number: it is not in memory, and the disk Worker can make it again. */
 export const COLD_MAP = -1
 /** What a map page has as its index: which one of its file it is. */

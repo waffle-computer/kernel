@@ -33,7 +33,7 @@ const growOnce = (pages: number): Shape => ({
 async function withPrograms(shapes: Readonly<Record<string, Shape>>): Promise<SuspendHost> {
   const host = await boot(undefined, { memory: LIMITS, diagnostic: () => {} })
   host.files.makeDirs("/work")
-  for (const [name, shape] of Object.entries(shapes)) host.files.put(`/work/${name}`, build(shape), 0o755)
+  for (const [name, shape] of Object.entries(shapes)) await host.files.put(`/work/${name}`, build(shape), 0o755)
   return host
 }
 /** Once nothing runs, only the instances that are kept count. */

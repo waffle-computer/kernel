@@ -176,7 +176,7 @@ const { calls, kernel } = host
     files.close(handle)
     return errno === 0 ? text : `errno ${errno}`
   }
-  files.put("/tmp/of-group-3", new TextEncoder().encode("own bytes"))
+  files.putNow("/tmp/of-group-3", new TextEncoder().encode("own bytes"))
   files.chown(ROOT_INO, "/tmp/of-group-3", 0, 3)
   results["a file that is cut by its name keeps its own bytes"] = cut("/tmp/of-group-3", 3) === "own"
   results["and a program of the system image keeps the program's"] = cut("/usr/bin/clear", 4) === "\0asm"
@@ -207,8 +207,8 @@ const { calls, kernel } = host
     return [mode, calls.setTimes(task, fd, 5n, 5n), calls.setTimes(task, fd, TIME_NOW, TIME_NOW)]
   }
   files.actFor(0, 0)
-  files.put("/tmp/of-user-0", new Uint8Array(1))
-  files.put("/tmp/of-user-7", new Uint8Array(1))
+  await files.put("/tmp/of-user-0", new Uint8Array(1))
+  await files.put("/tmp/of-user-7", new Uint8Array(1))
   files.actFor(0, 0)
   files.chown(ROOT_INO, "/tmp/of-user-0", 0, 0)
   files.chown(ROOT_INO, "/tmp/of-user-7", 7, 7)

@@ -82,7 +82,7 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
   kernel.setProc(slot, P.Uid, user)
   kernel.setProc(slot, P.Gid, user)
   try {
-    const failed = calls.enter(slot, ROOT_INO, cwd)
+    const failed = await files.patient(() => calls.enter(slot, ROOT_INO, cwd))
     if (failed < 0) throw new Error(`${cwd}: ${failed}`)
     /** A pipe whose end for the program is `target`. Answers its number; our own end stays open until we exec or end. */
     const pipe = (target: number, ours: 0 | 1): { pipe: number; end: number } => {

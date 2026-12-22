@@ -5,8 +5,12 @@ import type { CombinedCalls } from "./calls.ts"
 import type { Kernel } from "./kernel/kernel.ts"
 import type { Task } from "./task.ts"
 
+/** An import with a path. It answers `BLOCK` when a name or room has to come from the disk first, and has changed nothing then. */
+export interface SeldomImport {
+  readonly seldom: (...args: never[]) => number
+}
 /** An import that may wait, or a plain function. */
-export type AddedImport = BlockingImport | ((...args: never[]) => unknown)
+export type AddedImport = BlockingImport | SeldomImport | ((...args: never[]) => unknown)
 /** The name of the import that a program never asks for: the second half of an `open` that may wait. It finds the descriptor plus one in `seat.progress`. */
 export const FINISH_OPEN = "finish open"
 export interface Modules {

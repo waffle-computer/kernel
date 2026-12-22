@@ -323,6 +323,7 @@ export class DriverHost extends ParkHost {
     p.environ = environ
     p.next = program
     this.kernel.prepareExec(slot)
+    this.kernel.commands.runs(slot, path, argv.bytes)
     this.started(p)
   }
 }

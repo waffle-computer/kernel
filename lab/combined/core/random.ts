@@ -147,7 +147,7 @@ function healStep(dice: Dice): Step {
         files.chmod(ROOT_INO, "/", 0o755)
         files.makeDirs(dir)
         files.chmod(ROOT_INO, dir, mode)
-        files.put(file, new Uint8Array(50), fileMode)
+        files.putNow(file, new Uint8Array(50), fileMode)
         return files.chmod(ROOT_INO, file, fileMode)
       } catch (error) {
         return String(error)

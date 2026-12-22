@@ -4,6 +4,7 @@ import { Head, layoutOf, LOAD_NAMES } from "../shared/layout.ts"
 import { SharedStore } from "../shared/shared-store.ts"
 import { OpenFlag, ROOT_INO } from "../store.ts"
 import { FILES } from "./crash-worker.ts"
+import { patiently } from "./patiently.ts"
 
 const AT = layoutOf({ inodes: 256, dentries: 512, handles: 32, pages: 2048 })
 /** About two commits. So a new log is being made most of the time, and many kills hit one. */
@@ -33,11 +34,11 @@ async function mount(name: string): Promise<Mounted> {
   const mountMs = await started(disk, { memory, at: AT, name, checkpointAt: CHECKPOINT }, "ready")
   // Mostly the wait until the last disk Worker, which was told to stop, has let go of its files.
   const openMs = performance.now() - asked - mountMs
-  return { memory, disk, mountMs, openMs, count: verify(memory) }
+  return { memory, disk, mountMs, openMs, count: await verify(memory) }
 }
 
 /** The change number the volume shows. A throw when it is not exactly what one moment looked like. */
-function verify(memory: SharedArrayBuffer): number {
+async function verify(memory: SharedArrayBuffer): Promise<number> {
   // The disk Worker answers this page's loads. A page may not stop in Atomics.wait, so it asks and looks.
   const store = new SharedStore(memory, AT, 3)
   store.lock.mayPark = false
@@ -45,6 +46,9 @@ function verify(memory: SharedArrayBuffer): number {
     load: (ino, first, count) => askLoadSpinning(store.w, store.owner, ino, first, count),
     names: (directory) => askLoadSpinning(store.w, store.owner, directory, LOAD_NAMES, 0),
   }
+  return patiently(store, () => countIn(store))
+}
+function countIn(store: SharedStore): number {
   const bad = check(store)
   if (bad.length > 0) throw new Error(`mounted state is broken: ${bad.join("; ")}`)
   const read = (path: string): Int32Array | undefined => {

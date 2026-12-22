@@ -5,8 +5,8 @@
  */
 import { BLOCK, GONE } from "../abi/calls.ts"
 import { follow, narrow, SLOW } from "../abi/gate.ts"
-import { type GuestImport, makeImports, MOST_AT_ONCE } from "../abi/imports.ts"
-import { type BlockingImport, blockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
+import { GOES_ON, type GuestImport, makeImports, MOST_AT_ONCE } from "../abi/imports.ts"
+import { type BlockingImport, blockingImport, type Placement, Restart, type Seat, type SeldomWaits } from "../abi/placement.ts"
 import { EFAULT, EINTR, EINVAL, type Guest, MOST_PIECES, Whence, writeByteString, writeU64 } from "../abi/wire.ts"
 import { threadImports } from "../threads/imports.ts"
 import { movesAtPlace } from "./at-place.ts"
@@ -20,15 +20,16 @@ import type { Task } from "./task.ts"
 /** What the modules beside the kernel add may hold an open file with `calls.fileOf`. Here the call lets it go. */
 function bound(seat: Seat<Task>, call: AddedImport, calls: CombinedCalls, placement: Placement<Task>): WebAssembly.ImportValue {
   const over = (work: BlockingImport["call"]): BlockingImport["call"] => (a, b, c, d, e) => calls.letGo(seat.proc, work(a, b, c, d, e))
-  if (typeof call !== "function") {
+  if (typeof call !== "function" && !("seldom" in call)) {
     // A socket answers something else for `restart` while a time limit runs, so it is asked every time.
     const spec: BlockingImport = { ...call, call: over(call.call), interrupted: over(call.interrupted), get restart() { return call.restart } }
     return blockingImport(placement, seat, spec)
   }
-  const work = call as (...args: number[]) => unknown
+  const [once, waits] = typeof call === "function" ? [call, undefined] : [call.seldom, GOES_ON]
+  const work = once as (...args: number[]) => unknown
   const plain = ((a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) =>
     calls.letGo(seat.proc, work(a, b, c, d, e, f, g, h))) as WebAssembly.ImportValue
-  return placement.plain ? placement.plain(seat, plain, "i".repeat(call.length)) : plain
+  return placement.plain(seat, plain, "i".repeat(once.length), waits)
 }
 
 const IOVEC_BYTES = 8
@@ -145,7 +146,7 @@ export function makeGuestImports(
       return at < len
     })
     placement.charge(at / LISTED_PER_CALL)
-    if (found < 0) return -found
+    if (found < 0) return code(found)
     view.setUint32(used >>> 0, Math.min(at, len), true)
     return 0
   }
@@ -159,13 +160,21 @@ export function makeGuestImports(
 
   const waits = (arity: number, call: BlockingImport["call"], restart: Restart, interrupted: BlockingImport["call"]): BlockingImport => ({ arity, call, restart, interrupted })
   const never = (): number => EINTR
-  /** A call that never waits, with the place where a long run of them gives way. */
-  const plain = (signature: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => (placement.plain ? placement.plain(seat, call, signature) : narrow(signature, call))
+  /** A call that never waits, or seldom, with the place where a long run of them gives way. */
+  const plain = (signature: string, call: WebAssembly.ImportValue, seldom?: SeldomWaits): WebAssembly.ImportValue => placement.plain(seat, call, signature, seldom)
+  /** `open` may wait long for a file's contents, so a handler without `SA_RESTART` ends it. */
+  const toOpen: SeldomWaits = {
+    restart: Restart.SYS,
+    interrupted() {
+      calls.files.questions.withdraw(seat.proc.slot)
+      return EINTR
+    },
+  }
   const added = Object.assign({}, ...modules.imports.map((make) => make(seat, guest, calls))) as Readonly<Record<string, AddedImport>>
-  /** An `open` that may wait does so in a second import, so all others cost a plain call. */
+  /** An `open` that waits for another program does so in a second import, so all others cost a plain call. */
   function opening(signature: string, open: (...args: number[]) => number): WebAssembly.ImportValue {
     const second = added[FINISH_OPEN]
-    if (!second) return plain(signature, open)
+    if (!second) return plain(signature, open, toOpen)
     const first = (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number): number => {
       const errno = open(a, b, c, d, e, f, g, h, i)
       if (errno !== 0 || calls.halfOpen === 0) return errno
@@ -173,7 +182,7 @@ export function makeGuestImports(
       calls.halfOpen = 0
       return SLOW
     }
-    return follow(signature, plain(signature, first), bound(seat, second, calls, placement))
+    return follow(signature, plain(signature, first, toOpen), bound(seat, second, calls, placement))
   }
   const FILE_MODE = 0o600
   const own: Readonly<Record<string, () => WebAssembly.ImportValue>> = {
@@ -185,12 +194,12 @@ export function makeGuestImports(
     "wasi_snapshot_preview1.fd_pread": () => placement.blocking(seat, movesAtPlace(seat, guest, calls).read),
     "wasi_snapshot_preview1.fd_pwrite": () => placement.blocking(seat, movesAtPlace(seat, guest, calls).write),
     "wasi_snapshot_preview1.fd_tell": () => tell as WebAssembly.ImportValue,
-    "wasi_snapshot_preview1.fd_readdir": () => plain("iiiIi", readdir as WebAssembly.ImportValue),
+    "wasi_snapshot_preview1.fd_readdir": () => plain("iiiIi", readdir as WebAssembly.ImportValue, GOES_ON),
     "runtime_fs.path_open_mode": () => opening(SIGNATURES.open, five.open),
     "wasi_snapshot_preview1.path_open": () =>
       opening("iiiiinxii", (fd, dirflags, path, length, oflags, rights, fdflags, out) => five.open(fd!, dirflags!, path!, length!, oflags!, rights!, fdflags!, FILE_MODE, out!)),
     "wasi_snapshot_preview1.fd_close": () => plain(SIGNATURES.close, five.close as WebAssembly.ImportValue),
-    "runtime_fs.path_filestat_ext": () => plain(SIGNATURES.stat, five.stat as WebAssembly.ImportValue),
+    "runtime_fs.path_filestat_ext": () => plain(SIGNATURES.stat, five.stat as WebAssembly.ImportValue, GOES_ON),
     "runtime_proc.fd_dup": () => plain(SIGNATURES.dup, five.dup as WebAssembly.ImportValue),
     "runtime_proc.dup": () => ((fd: number) => five.dup(fd, 0, 0)) as WebAssembly.ImportValue,
     // The first fork of a program waits until the module for its children is made.
@@ -206,8 +215,8 @@ export function makeGuestImports(
     else if (make) imports[module]![name] = make()
     if (another || make || !MORE.has(key)) continue
     more ??= moreImports(seat, guest, calls)
-    const [signature, call] = more[key]!
-    imports[module]![name] = placement.plain ? placement.plain(seat, call as WebAssembly.ImportValue, signature) : call as WebAssembly.ImportValue
+    const [signature, call, seldom] = more[key]!
+    imports[module]![name] = plain(signature, call as WebAssembly.ImportValue, seldom)
   }
   return imports
 }

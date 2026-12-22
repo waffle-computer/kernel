@@ -1,3 +1,5 @@
+import { BLOCK } from "./calls.ts"
+
 /**
  * A Wasm function in front of a waiting import. It calls a plain import first, and the suspending one
  * only when that answered `SLOW`. So a call that need not wait costs a plain call, and a loop check
@@ -76,24 +78,34 @@ export function gate(signature: string, plain: WebAssembly.ImportValue, suspendi
   return new WebAssembly.Instance(module, { g: { p: plain, s: suspending } }).exports.f as WebAssembly.ImportValue
 }
 
-const GIVE_WAY = 1
+const REST = 1
 const IS_OVER = 2
+const MOST_BYTES = 0x7f
 
 /**
- * A Wasm function around an import that never waits. It counts calls down in a shared global. When they are used up it
- * asks `isOver`, and only if that is not 0 it calls `giveWay`, which may suspend. Without that, a loop of cheap calls
- * runs until the next loop check, 4096 turns later. A call that costs as much as many takes more from the global itself.
+ * A Wasm function around an import that is usually done at once. It counts calls down in a shared global. When they are
+ * used up it asks `isOver`. If that is not 0, or the import answered `BLOCK`, it hands the answer to `rest`, the only
+ * import here that may suspend. What `rest` returns is the result, or `BLOCK` to make the call again: only this function
+ * still has all the arguments.
+ *
+ * Without the count, a loop of cheap calls would run until the next loop check, 4096 turns later. A call that costs as
+ * much as many takes more from the global itself.
  */
 function meterModule(signature: string): WebAssembly.Module {
   const params = typesOf(signature)
   const inner = innerOf(signature)
   const result = params.length
-  const code = [1, 1, I32].concat(
+  const isBlock = [0x41].concat(signed(BLOCK), 0x46)
+  const code = [1, 1, I32, 0x03, 0x40].concat(
     argumentsOf(signature), [CALL, PLAIN, 0x21, result],
-    [0x23, 0, 0x41, 1, 0x6b, 0x24, 0, 0x23, 0, 0x41, 0, 0x4c, 0x04, 0x40, CALL, IS_OVER, 0x04, 0x40, CALL, GIVE_WAY, 0x0b, 0x0b, LOCAL_GET, result, 0x0b],
+    [0x23, 0, 0x41, 1, 0x6b, 0x24, 0],
+    [LOCAL_GET, result], isBlock, [0x04, I32, 0x41, 1, 0x05],
+    [0x23, 0, 0x41, 0, 0x4c, 0x04, I32, CALL, IS_OVER, 0x05, 0x41, 0, 0x0b, 0x0b, 0x04, 0x40],
+    [LOCAL_GET, result, CALL, REST, LOCAL_TEE, result], isBlock, [0x0d, 1, 0x0b, 0x0b, LOCAL_GET, result, 0x0b],
   )
+  if (code.length > MOST_BYTES) throw new Error(`too many arguments for a length of one byte: ${signature}`)
   return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
-    section(1, [4, 0x60, params.length].concat(params, [1, I32, 0x60, 0, 0, 0x60, inner.length], inner, [1, I32, 0x60, 0, 1, I32])),
+    section(1, [4, 0x60, params.length].concat(params, [1, I32, 0x60, 1, I32, 1, I32, 0x60, inner.length], inner, [1, I32, 0x60, 0, 1, I32])),
     section(2, [4, 1, 0x67, 1, 0x70, 0, 2, 1, 0x67, 1, 0x73, 0, 1, 1, 0x67, 1, 0x6f, 0, 3, 1, 0x67, 1, 0x62, 3, I32, 1]),
     section(3, [1, 0]),
     section(7, [1, 1, 0x66, 0, 3]),
@@ -103,11 +115,11 @@ function meterModule(signature: string): WebAssembly.Module {
 const meters = new Map<string, WebAssembly.Module>()
 
 export function meter(
-  signature: string, plain: WebAssembly.ImportValue, isOver: () => number, giveWay: WebAssembly.ImportValue, budget: WebAssembly.Global,
+  signature: string, plain: WebAssembly.ImportValue, isOver: () => number, rest: WebAssembly.ImportValue, budget: WebAssembly.Global,
 ): WebAssembly.ImportValue {
   let module = meters.get(signature)
   if (!module) meters.set(signature, (module = meterModule(signature)))
-  return new WebAssembly.Instance(module, { g: { p: plain, o: isOver, s: giveWay, b: budget } }).exports.f as WebAssembly.ImportValue
+  return new WebAssembly.Instance(module, { g: { p: plain, o: isOver, s: rest, b: budget } }).exports.f as WebAssembly.ImportValue
 }
 
 const narrowers = new Map<string, WebAssembly.Module>()

@@ -24,7 +24,7 @@ export interface Session {
 
 export async function openSession(runner: Runner, terminals: Terminals, { argv, env, cwd = "/work", rows, columns, gateway = 0 }: SessionPlan): Promise<Session> {
   const { calls } = runner
-  const { kernel } = calls
+  const { kernel, files } = calls
   const terminal = kernel.update(() => terminals.create(Master.PAGE, rows, columns))
   if (terminal < 0) throw new Error(`no terminal: ${terminal}`)
   // It only waits for the first program, as `init` does for a login shell.
@@ -32,7 +32,7 @@ export async function openSession(runner: Runner, terminals: Terminals, { argv, 
   const me = new Task(slot, kernel.proc(slot, P.Pid))
   me.outside = true
   kernel.setProc(slot, P.Gateway, gateway)
-  const failed = calls.enter(slot, ROOT_INO, cwd)
+  const failed = await files.patient(() => calls.enter(slot, ROOT_INO, cwd))
   const child = failed < 0 ? failed : kernel.fork(slot)
   if (child < 0) throw new Error(`no process: ${child}`)
   kernel.setsid(child)

@@ -240,6 +240,8 @@ export enum FileKind {
   Device = 7,
   /** A file whose bytes are in the system image. */
   Image = 8,
+  /** A file of `/proc`, see `late/proc.ts`. */
+  Computed = 9,
 }
 /** Kinds from here on belong to modules beside the kernel, see `FileType`. */
 export const FIRST_ADDED_KIND = 16
@@ -356,8 +358,11 @@ export const TERMINAL_BASE = BLOCK_BASE + MAX_BLOCKS
 export const MEMORY_BASE = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
 /** When each process was last sent to other Workers, in milliseconds. Workers agree on the time only roughly. */
 export const QUEUE_BASE = MEMORY_BASE + MAX_MEMORIES * M.WORDS
+/** What each process runs, see `late/commands.ts`. */
+export const COMMAND_BASE = QUEUE_BASE + MAX_PROCS
+export const COMMAND_WORDS = 64
 /** Tables of modules beside the kernel. */
-export const MODULE_BASE = QUEUE_BASE + MAX_PROCS
+export const MODULE_BASE = COMMAND_BASE + MAX_PROCS * COMMAND_WORDS
 export const MODULE_WORDS = 1 << 17
 const TABLE_WORDS = MODULE_BASE + MODULE_WORDS
 /** The small rings of all pipes, in bytes. The system gives memory to those that were ever used. */

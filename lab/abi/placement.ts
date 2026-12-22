@@ -34,6 +34,8 @@ export interface Seat<P> {
 }
 export const NO_DEADLINE = -1
 export const newSeat = <P>(proc: P): Seat<P> => ({ proc, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0, asides: [] })
+/** So many calls before a placement that does not count them has to count anew. */
+const ENDLESS = 0x7fffffff
 
 /** Forget a call that was cut off. Do this whenever a program has left the seat. */
 export function clearSeat<P>(seat: Seat<P>): void {
@@ -67,11 +69,20 @@ export function blockingImport<P>(placement: Placement<P>, seat: Seat<P>, spec: 
   const call = placement.blocking(seat, spec)
   return spec.wide ? wide(spec.wide.signature, spec.wide.keep, call, spec.arity) : call
 }
+/** What becomes of a call that seldom waits when a handler has run meanwhile. */
+export interface SeldomWaits {
+  readonly restart: Restart
+  /** The result when it is not made again. */
+  readonly interrupted: () => number
+}
 /** How a program waits. */
 export interface Placement<P> {
   blocking(seat: Seat<P>, spec: BlockingImport): WebAssembly.ImportValue
-  /** Wrap an import that never waits. `signature` has one letter per argument, see `gate.ts`. */
-  plain?(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string): WebAssembly.ImportValue
+  /**
+   * Wrap an import that is done at once, or nearly always. `signature` has one letter per argument, see `gate.ts`. With
+   * `waits` it may answer `BLOCK`, when it has changed nothing, and is made again with the same arguments after the wait.
+   */
+  plain(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string, waits?: SeldomWaits): WebAssembly.ImportValue
   /** Count what an import has just done as so many calls. */
   charge(units: number): void
   /** A Wasm function for a program that is in the middle of a long instruction. It gets the bytes that were moved since the last time. */
@@ -118,7 +129,7 @@ function repeats(restart: Restart, ran: number): boolean {
   return restart === Restart.SYS && (ran & (SA_RESTART | NO_RESTART)) === SA_RESTART
 }
 /** Whether the call ends for a signal that the C library has put off. It tells the library so, which lets the signal in and makes the call again. */
-function isCut<P>(calls: Calls<P>, { proc }: Seat<P>, { restart }: BlockingImport): boolean {
+function isCut<P>(calls: Calls<P>, { proc }: Seat<P>, { restart }: SeldomWaits | BlockingImport): boolean {
   return restart !== Restart.NOINTR && calls.cutShort?.(proc, restart === Restart.SYS) === true
 }
 function join(first: number, flags: number): number {
@@ -133,6 +144,8 @@ interface Waits<P> {
   finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number, e: number): Promise<number>
   /** The call from its first try on. A number unless it has to wait or handlers are due. */
   whole(seat: Seat<P>, spec: BlockingImport, a: number, b: number, c: number, d: number, e: number): number | Promise<number>
+  /** Wait for a call that seldom does. `BLOCK` to make it again, or its result. */
+  again(seat: Seat<P>, waits: SeldomWaits): Promise<number>
 }
 /** Calls that wait without stopping their Worker, whatever carries the promise to the program. */
 export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>): Waits<P> {
@@ -198,7 +211,15 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
     return finish(seat, spec, result, a, b, c, d, e)
   }
-  return { rest, finish, whole }
+  async function again(seat: Seat<P>, waits: SeldomWaits): Promise<number> {
+    const { proc } = seat
+    if (calls.gone(proc)) throw LEAVE
+    if (isCut(calls, seat, waits)) return waits.interrupted()
+    if (!calls.deliverable(proc)) await wait(proc)
+    if (calls.gone(proc)) throw LEAVE
+    return calls.deliverable(proc) && !repeats(waits.restart, await handlers(seat)) ? waits.interrupted() : BLOCK
+  }
+  return { rest, finish, whole, again }
 }
 
 /**
@@ -206,23 +227,36 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
  * promise. `gated` puts a plain import in front of the suspending one.
  */
 export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>, gated = true, meteredCalls = 0): Placement<P> {
-  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, meteredCalls)
-  const { rest, finish, whole } = promisedWaits(calls, wait)
-  const charge = (units: number): void => void (budget.value -= units)
-  function plain(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string): WebAssembly.ImportValue {
+  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, meteredCalls || ENDLESS)
+  const { rest, finish, whole, again } = promisedWaits(calls, wait)
+  /** One for all calls of a seat that have the same `waits`, since Firefox takes its time to make one. */
+  const rests = new WeakMap<Seat<P>, Map<SeldomWaits | undefined, WebAssembly.ImportValue>>()
+  function restOf(seat: Seat<P>, waits: SeldomWaits | undefined): WebAssembly.ImportValue {
+    let known = rests.get(seat)
+    if (!known) rests.set(seat, (known = new Map()))
+    let made = known.get(waits)
+    if (!made) known.set(waits, (made = new Jspi.Suspending((result) => leave(seat, waits, result!))))
+    return made
+  }
+  function leave(seat: Seat<P>, waits: SeldomWaits | undefined, result: number): Promise<number> {
+    if (waits && result === BLOCK) return again(seat, waits)
+    return rest(seat.proc).then(() => result)
+  }
+  function metered(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string, waits?: SeldomWaits): WebAssembly.ImportValue {
     const isOver = (): number => {
-      budget.value = meteredCalls
+      budget.value = meteredCalls || ENDLESS
       const turn = calls.tick(seat.proc)
       if (turn === GONE) throw LEAVE
       return turn
     }
-    return meter(signature, call, isOver, new Jspi.Suspending((() => rest(seat.proc)) as () => never), budget)
+    return meter(signature, call, isOver, restOf(seat, waits), budget)
   }
+  const charge = (units: number): void => void (budget.value -= units)
   const isMetered = meteredCalls > 0
   return {
-    ...(isMetered && { plain }),
+    plain: (seat, call, signature, waits) => (isMetered || waits ? metered(seat, call, signature, waits) : narrow(signature, call)),
     charge: isMetered ? charge : () => {},
-    pause: (seat) => plain(seat, ((bytes: number) => {
+    pause: (seat) => metered(seat, ((bytes: number) => {
       charge((bytes >>> 0) / BYTES_PER_CALL)
       return 0
     }) as WebAssembly.ImportValue, "i"),
@@ -295,7 +329,27 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     const ran = handlers(seat)
     return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
   }
+  /** As with JSPI: `BLOCK` to make the call again, or its result. */
+  function again(seat: Seat<P>, { restart, interrupted }: SeldomWaits): number {
+    const { proc } = seat
+    if (calls.gone(proc)) throw LEAVE
+    if (isCut(calls, seat, { restart, interrupted })) return interrupted()
+    if (!calls.deliverable(proc)) park(proc)
+    if (calls.gone(proc)) throw LEAVE
+    const isOver = calls.deliverable(proc) && !repeats(restart, handlers(seat))
+    return isOver ? interrupted() : BLOCK
+  }
+  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
   return {
+    plain(seat, call, signature, waits) {
+      if (!waits) return narrow(signature, call)
+      const rest = (result: number): number => {
+        if (result === BLOCK) return again(seat, waits)
+        budget.value = ENDLESS
+        return result
+      }
+      return meter(signature, call, () => 0, rest, budget)
+    },
     charge() {},
     pause: (seat) => wrapped("i", (() => {
       const turn = calls.tick(seat.proc)

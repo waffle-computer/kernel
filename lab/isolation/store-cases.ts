@@ -35,7 +35,7 @@ export function bench(): Bench {
   SharedStore.format(memory, at, false)
   const files = new Files(memory, at, ATTACKER)
   const neighbour = new Files(memory, at, NEIGHBOUR)
-  for (let file = 0; file < NEIGHBOUR_FILES; file++) neighbour.put(pathOf(file), contentsOf(file))
+  for (let file = 0; file < NEIGHBOUR_FILES; file++) neighbour.putNow(pathOf(file), contentsOf(file))
   files.makeDirs("/work")
   return { files, neighbour, open: (path, flags = RW) => files.open(ROOT_INO, path, flags, 0o644) }
 }
@@ -57,7 +57,7 @@ export function damage({ neighbour }: Bench): string[] {
     if (n !== want.length || differs >= 0) say(`neighbour: ${pathOf(file)} has ${n} bytes, the first wrong one at ${differs}`)
     neighbour.close(handle)
   }
-  neighbour.put("/neighbour/new", contentsOf(40))
+  neighbour.putNow("/neighbour/new", contentsOf(40))
   if (neighbour.rename(ROOT_INO, "/neighbour/new", ROOT_INO, "/neighbour/newer") !== 0) say("neighbour: cannot rename")
   if (neighbour.unlink(ROOT_INO, "/neighbour/newer") !== 0) say("neighbour: cannot unlink")
   for (const line of check(neighbour)) say(`after the neighbour's own work: ${line}`)
@@ -172,14 +172,14 @@ function tooLong({ lock }: Files, work: () => void): string | undefined {
   return longest > LONGEST_LOCK_MS ? `had the lock for ${longest.toFixed(1)} ms at one time, of ${ms.toFixed(1)}` : undefined
 }
 function emptied({ files, open }: Bench): string | undefined {
-  files.put("/work/big", new Uint8Array(BIG))
+  files.putNow("/work/big", new Uint8Array(BIG))
   const wrong = tooLong(files, () => open("/work/big", RW | OpenFlag.TRUNC))
   const out = newStat()
   files.stat(ROOT_INO, "/work/big", true, out)
   return out.size === 0 ? wrong : `it still has ${out.size} bytes`
 }
 function bigEnd({ files, open }: Bench): string | undefined {
-  files.put("/work/big", new Uint8Array(BIG))
+  files.putNow("/work/big", new Uint8Array(BIG))
   const handle = open("/work/big")
   files.unlink(ROOT_INO, "/work/big")
   return tooLong(files, () => files.close(handle))
@@ -228,7 +228,7 @@ function ghost({ files, open }: Bench): string | undefined {
 }
 function dots(files: Files, ...ways: ((name: string) => number)[]): string | undefined {
   files.mkdir(ROOT_INO, "/work/d", 0o755)
-  files.put("/work/a", some)
+  files.putNow("/work/a", some)
   for (const way of ways) for (const name of ["..", ".", "../", "./"]) if (way(name) === 0) return `made an entry named ${JSON.stringify(name)}`
   return undefined
 }

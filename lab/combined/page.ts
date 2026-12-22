@@ -17,6 +17,7 @@ import { pageKey } from "../isolation/page-key.ts"
 import { type BellOf, Kernel } from "./kernel/kernel.ts"
 import { DISK_OWNER, G, HOME, NONE, PAGE_OWNER } from "./kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
+import { Pending, type Supplier } from "../late/pending.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import type { Compiled } from "./program.ts"
 import type { SlotCounts } from "./slots.ts"
@@ -54,6 +55,8 @@ export interface SystemOptions {
   readonly guests?: readonly string[]
   /** How a waiting program waits. With JSPI it suspends, unless this says otherwise. */
   readonly wait?: Wait
+  /** Brings files and names that programs want and that are not there yet. */
+  readonly supplier?: Supplier
   /** The page's Web Locks. A test takes them away as a browser may. */
   readonly locks?: Locks
   /** No Worker can be started any more, see `NeedsReload`. Programs go on in those that there are. */
@@ -116,6 +119,7 @@ export class System {
   /** Settled when the disk Worker is gone and everybody has been told. */
   diskLost: Promise<void> | undefined
   readonly undertaker: Undertaker
+  readonly pending: Pending
   readonly wait: Wait
   readonly locks: Locks
   /** How long each Worker took to start that the queue asked for. */
@@ -149,12 +153,11 @@ export class System {
     this.files = new Files(bufferOf(memory), at, PAGE_OWNER + 1)
     this.files.lock.mayPark = this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
+    this.pending = new Pending(this.kernel, this.files, options.supplier ?? {}, (ino, mark, bytes) => this.call("fillPending", [ino, mark, bytes]))
     this.wait = options.wait ?? ("Suspending" in WebAssembly ? Wait.SUSPEND : Wait.PARK)
     this.locks = options.locks ?? navigator.locks
     // Programs that park need a Worker each, and one Worker only starts them.
     if (this.wait === Wait.PARK) this.kernel.words[G.ProcessLimit] = this.limit - 1
-    const most = options.host?.mostPages ?? MOST_PAGES
-    for (let count = options.memories ?? 1; count > 0; count--) this.memories.push({ number: this.kernel.addMemory(NONE, most), memory: makeMemory(FIRST_PAGES, most) })
   }
 
   static async boot(options: SystemOptions): Promise<System> {
@@ -185,7 +188,12 @@ export class System {
       this.diskLost = this.watchDisk(lifeLock(this.pageLock.name))
       if (!this.options.startDisk) void watchSite(this.files.w, this.ended.signal).catch((error: unknown) => console.error("no sign when the site is cleared:", error))
     }
-    installImage(this.files, new SystemImage(this.image))
+    const most = this.options.host?.mostPages ?? MOST_PAGES
+    for (let count = this.options.memories ?? 1; count > 0; count--) {
+      await this.kernel.lockAsync()
+      this.memories.push({ number: this.kernel.addMemory(NONE, most), memory: makeMemory(FIRST_PAGES, most) })
+    }
+    await installImage(this.files, new SystemImage(this.image))
     await this.start(HOME)
     if (this.runners) await this.start(LANES)
     for (let number = 1; number < warm; number++) await this.start(number)
@@ -243,6 +251,7 @@ export class System {
       else if ("spent" in data) this.runners!.end(data.spent)
       else if ("otherLocks" in data) settle(false)
       else if ("compiled" in data) this.share(data.compiled, number)
+      else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
       else this.receive(data)
     }
@@ -328,6 +337,7 @@ export class System {
       // Also when nobody has asked: there may have been no room when somebody did.
       this.startMissing()
       this.endResting()
+      this.pending.look()
       const waiting = Atomics.waitAsync(words, G.Demand, now, LOOK_MS)
       // WebKit loses some wake-ups.
       if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
@@ -426,6 +436,7 @@ export class System {
   /** Give everything up. */
   async stop(): Promise<void> {
     this.stopped = true
+    this.pending.stop()
     this.ended.abort()
     this.kernel.dismissAll()
     for (const { worker } of this.remotes.values()) worker.terminate()

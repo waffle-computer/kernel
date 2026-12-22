@@ -18,6 +18,8 @@ import { companion, synthesized } from "./companion.ts"
 import { compile } from "./compile.ts"
 import type { Compiled } from "./program.ts"
 import { type Ahead, firstLine } from "./first-line.ts"
+import type { Question } from "../late/questions.ts"
+import { type MountOptions, Volumes } from "../late/volumes.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -32,6 +34,8 @@ export type FromWorker =
   /** It has other Web Locks than the page, so the page could not see that it lives. It does nothing. */
   | { readonly otherLocks: true }
   | { readonly compiled: Compiled }
+  /** A process waits for something that the page has to bring. */
+  | { readonly asked: Question }
   | { readonly shared: KnownMemory }
   | { readonly id: number; readonly value?: unknown; readonly error?: string; readonly text?: string }
 
@@ -59,6 +63,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
     companion,
     ...(wait === Wait.PARK && { admit: await admission.admitter() }),
     share: (compiled) => post({ compiled }),
+    want: (asked) => post({ asked }),
     shareMemory: (shared) => post({ shared }),
     diagnostic: (text) => {
       diagnostics += text
@@ -129,6 +134,13 @@ export const ops = {
   neighbour: (guest: string, runs: number) => neighbour(host, guest, runs),
   grow: (mib: number) => grow(host, mib),
   put: async (path: string, bytes: ArrayLike<number>, mode?: number) => files.put(path, Uint8Array.from(bytes), mode),
+  /** A file whose contents the page brings when somebody wants them, and then these contents. */
+  pend: (path: string, id: number, size: number, mode?: number) => files.patient(() => files.pend(path, id, size, mode)),
+  fillPending: (ino: number, mark: number, bytes: Uint8Array) => files.patient(() => files.fillMarked(ino, mark, bytes)),
+  awaitNames: (path: string) => files.patient(() => files.awaitNames(path)),
+  /** Put an empty volume in memory on a directory, and take it away with all that is in it. */
+  mount: (path: string, options?: MountOptions) => files.patient(() => new Volumes(files).mount(path, options)),
+  unmount: (path: string) => files.patient(() => new Volumes(files).unmount(path)),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),

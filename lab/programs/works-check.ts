@@ -15,9 +15,9 @@ const env = { ...ENV, PYTHONPATH: PYTHON_PATH }
 
 async function attempt({ id, before, script, shell, python }: Work): Promise<string> {
   const host = await boot()
-  for (const name of await readdir(STAND_INS)) host.files.put(`/usr/bin/${name}`, await Bun.file(`${STAND_INS}/${name}`).bytes(), 0o755)
-  for (const name of await readdir(DATA_FROM)) host.files.put(`/data/${name}`, await Bun.file(`${DATA_FROM}/${name}`).bytes())
-  if (python) for (const [path, bytes] of await pythonModules(await Bun.file(PYTHON_MODULES).bytes())) host.files.put(path, bytes)
+  for (const name of await readdir(STAND_INS)) await host.files.put(`/usr/bin/${name}`, await Bun.file(`${STAND_INS}/${name}`).bytes(), 0o755)
+  for (const name of await readdir(DATA_FROM)) await host.files.put(`/data/${name}`, await Bun.file(`${DATA_FROM}/${name}`).bytes())
+  if (python) for (const [path, bytes] of await pythonModules(await Bun.file(PYTHON_MODULES).bytes())) await host.files.put(path, bytes)
   if (before) await sh(host, before, { env })
   const got = await Promise.race([sh(host, script, { env, argv: [`/usr/bin/${shell}`, "-c", script] }), Bun.sleep(LIMIT_MS)])
   if (!got) return `HANG ${host.describe()}`
