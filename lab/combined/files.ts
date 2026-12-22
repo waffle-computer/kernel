@@ -18,6 +18,8 @@ const AT_POSITION = -2
 const FIRST_PROCESS_LOAD = 128
 /** One write asks the disk for room this often. */
 const ROOM_TRIES = 6
+/** So often a read that waits for the disk is made again for all of its bytes. */
+const READ_TRIES = 32
 /** One read shows one state of the file. With more than this, its pages might not fit in the cache together. */
 const LONGEST_READ = 1 << 20
 
@@ -167,7 +169,18 @@ export class Files extends SharedStore implements Handles {
   }
   /** Another process has this slot now. */
   greet(slot: number): void {
-    this.roomTries[slot] = 0
+    this.roomTries[slot] = this.readTries[slot] = 0
+  }
+  private readonly readTries = new Uint8Array(MAX_PROCS)
+  /** Programs seldom expect fewer bytes of a file than there are. So a read waits for all, unless they push each other out of memory. */
+  protected override cutShort(done: number, errno: number): number {
+    if (errno === BLOCK && ++this.readTries[this.waiter]! < READ_TRIES) return BLOCK
+    return done > 0 ? done : errno
+  }
+  /** The read that asked for pages is over. */
+  private settledRead(result: number): number {
+    if (this.waiter >= 0 && result !== BLOCK) this.readTries[this.waiter] = 0
+    return result
   }
   /** The write that asked for room is over. */
   private settledRoom(result: number): number {
@@ -299,7 +312,7 @@ export class Files extends SharedStore implements Handles {
     if (shared) return this.readShared(handle, target)
     const at = this.positionAt(handle)
     const from = this.f64[at]!
-    const n = this.read(handle, target, from)
+    const n = this.settledRead(this.read(handle, target, from))
     if (n > 0) this.f64[at] = from + n
     return n
   }
@@ -326,7 +339,7 @@ export class Files extends SharedStore implements Handles {
 
   /** Read at `from` and leave the position alone. */
   readAt(handle: number, into: Uint8Array, from: number): number {
-    return this.read(handle, into.length > LONGEST_READ ? into.subarray(0, LONGEST_READ) : into, from)
+    return this.settledRead(this.read(handle, into.length > LONGEST_READ ? into.subarray(0, LONGEST_READ) : into, from))
   }
 
   /** Write at the position, or at the end with `O_APPEND`, and move the position in the same change. With `to` it stays, and the bytes go there. */

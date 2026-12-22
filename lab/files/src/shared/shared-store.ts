@@ -1199,9 +1199,12 @@ export class SharedStore implements Store {
       if (this.cold <= furthest) kept = all
       furthest = Math.max(furthest, this.cold)
       const errno = this.fetch(ino, Math.ceil((position + into.length) / PAGE) - this.cold)
-      // What comes before the page that cannot be read is right. The next read gets the error.
-      if (errno < 0) return all > 0 ? all : errno
+      if (errno < 0) return this.cutShort(all, errno)
     }
+  }
+  /** What comes before the page that cannot be read is right. The next read gets the error. */
+  protected cutShort(done: number, errno: number): number {
+    return done > 0 ? done : errno
   }
   /** First page a read or a change found on disk only, or -1. */
   private cold = -1
