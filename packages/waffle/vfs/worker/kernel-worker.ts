@@ -116,8 +116,6 @@ import {
   STARTUP_STAGE_EVENT,
   SignalfdEventType,
   SocketEpollEventType,
-  kernelRequestGuard,
-  type KernelRequestOf,
   type KernelWorkerInitConfig,
   type KernelWorkerInitResult,
   type KernelEventSink,
@@ -132,22 +130,17 @@ import { createKernelSharedMappingHost, KernelSharedOps } from "./kernel-shared-
 import { RemoteObjectTable } from "./remote-objects.js"
 import type { PipeRingRelay } from "./pipe-ring-relay.js"
 import type { SocketEpollWatchResult } from "./socket-epoll-bridge.js"
-import {
-  SocketTransfers,
-  isSocketTransferRequest,
-  type SocketTransferRequest,
-} from "./socket-transfers.js"
+import { SocketTransfers, isSocketTransferRequest } from "./socket-transfers.js"
 import { SocketDropSequence } from "./socket-drop-sequence.js"
+import { SocketReservationTracker, isSocketReservationRequest } from "./socket-reservations.js"
+import { SocketScopeRegistry, isSocketScopeRequest } from "./socket-scopes.js"
 import {
-  SocketReservationTracker,
-  isSocketReservationRequest,
-  type SocketReservationRequest,
-} from "./socket-reservations.js"
-import {
-  SocketScopeRegistry,
-  isSocketScopeRequest,
-  type SocketScopeRequest,
-} from "./socket-scopes.js"
+  UNJOINED_REQUESTS,
+  flushesHostWatchesBeforeReply,
+  isSpecRequest,
+  type HostRequest,
+  type SpecRequest,
+} from "./host/request-kinds.js"
 import { BackgroundSyncScheduler, type BackgroundSyncClock } from "./host/background-sync.js"
 import {
   checkDisks,
@@ -166,67 +159,10 @@ interface WorkerMessageScope {
 /** How long one attempt of a storage park may hold requests at closed gates. */
 const DEFAULT_PARK_BUDGET_MS = 1_500
 
-/** Remote root method name that acts as a synchronous watch flush barrier. */
-const ROOT_SYNC_METHOD = "sync"
-
-const WATCH_FLUSH_BARRIER_REQUESTS: ReadonlySet<KernelWorkerRequest["type"]> = new Set([
-  KernelRequestType.SYNC,
-  KernelRequestType.DRAIN,
-  KernelRequestType.PARK_STORAGE,
-])
-
-function flushesHostWatchesBeforeReply(req: KernelWorkerRequest): boolean {
-  if (WATCH_FLUSH_BARRIER_REQUESTS.has(req.type)) return true
-  return req.type === KernelRequestType.OBJECT_CALL && req.method === ROOT_SYNC_METHOD
-}
-
 /** Reports a startup stage the kernel reached while mounting a workspace during `init`. */
 type StartupStageReport = (event: StartupStageEvent) => void
 type StartupStageEvent = DistributiveOmit<HostStartupStageNotification, "type">
 type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
-
-/** Requests a drain never joins: barriers, parked pipe I/O and the end of parked waits. */
-const UNJOINED_REQUESTS: ReadonlySet<KernelWorkerRequest["type"]> = new Set([
-  KernelRequestType.TRANSFER_PIPE,
-  KernelRequestType.DRAIN,
-  KernelRequestType.DISPOSE,
-  KernelRequestType.END_PARKED_WAITS,
-  KernelRequestType.CANCEL_EXECUTABLE_REQUEST,
-])
-
-/** The requests `dispatchSpecRequest` answers. */
-const SPEC_REQUESTS = [
-  KernelRequestType.ROOT_OPEN,
-  KernelRequestType.OBJECT_CALL,
-  KernelRequestType.OBJECT_RELEASE,
-  KernelRequestType.RECONCILE,
-  KernelRequestType.MOUNT_ADD,
-  KernelRequestType.MOUNT_BIND,
-  KernelRequestType.MOUNT_REMOVE,
-  KernelRequestType.VIEW_PORT,
-] as const
-type SpecRequest = KernelRequestOf<(typeof SPEC_REQUESTS)[number]>
-const isSpecRequest = kernelRequestGuard(SPEC_REQUESTS)
-
-/** Requests `dispatchRequest` answers itself before it routes to an owner. */
-type PreflightRequest = KernelRequestOf<
-  | typeof KernelRequestType.INIT
-  | typeof KernelRequestType.DISPOSE
-  | typeof KernelRequestType.END_PARKED_WAITS
-  | typeof KernelRequestType.ANSWER_PAGE_REQUEST
-  | typeof KernelRequestType.MOUNT_LIST
-  | typeof KernelRequestType.DRAIN
->
-
-/** Lanes, processes, files, executables, watches and socket paths: the host's own requests. */
-type HostRequest = Exclude<
-  KernelWorkerRequest,
-  | PreflightRequest
-  | SpecRequest
-  | SocketReservationRequest
-  | SocketScopeRequest
-  | SocketTransferRequest
->
 
 function bytePathText(path: BytePath): string {
   return typeof path === "string" ? path : decodePathBytes(path)
