@@ -76,12 +76,12 @@ import {
 const ITIMERSPEC_BYTES = 32
 const SIGSET_BYTES = 8
 
-const EventStreamKind = {
+const EventStreamKind = Object.freeze({
   EVENTFD: "eventfd",
   TIMERFD: "timerfd",
   SIGNALFD: "signalfd",
   EPOLL: "epoll",
-} as const
+} as const)
 type EventStreamKind = (typeof EventStreamKind)[keyof typeof EventStreamKind]
 
 const EVENT_STREAM_TAG = Symbol("waffle.eventStreamKind")

@@ -56,11 +56,19 @@ export function resetTerminalOutputBuffer(buffer: SharedArrayBuffer): void {
 // Signals publish on the process interrupt word, not this buffer's sequence.
 const SIGNAL_RESCAN_MS = 10
 /** Values of the `armed`, `want` and `closed` header words. */
-const Flag = { Clear: 0, Set: 1 } as const
+const Flag = Object.freeze({ Clear: 0, Set: 1 } as const)
 /** Header value of a writer with no credit left. */
 const NO_CREDIT = 0
 const WAKE_STEP = 1
-const H = { write: 0, read: 1, wake: 2, armed: 3, closed: 4, credit: 5, want: 6 } as const
+const H = Object.freeze({
+  write: 0,
+  read: 1,
+  wake: 2,
+  armed: 3,
+  closed: 4,
+  credit: 5,
+  want: 6,
+} as const)
 /** Buffer bytes, headers included, one root's writers may hold accepted and undelivered. */
 const TERMINAL_OUTPUT_BUDGET = 65536
 
@@ -166,7 +174,7 @@ function before(a: number, b: number): boolean {
  * delivered in order; taken after it, so held for a later pass; or farther after it than any
  * honest record can be, so delivered at once in buffer order and never held.
  */
-const HeadPlace = { ORDERED: 0, HELD: 1, STRAY: 2 } as const
+const HeadPlace = Object.freeze({ ORDERED: 0, HELD: 1, STRAY: 2 } as const)
 type HeadPlace = (typeof HeadPlace)[keyof typeof HeadPlace]
 
 /** A buffer with a record to deliver in this pass, and its head record's sequence number. */

@@ -178,12 +178,12 @@ export interface MemoryGroupSnapshot {
 }
 
 /** `Retained` members failed to stop and keep their pages; `Released` ones are fully torn down. */
-const MemberPhase = {
+const MemberPhase = Object.freeze({
   Reserved: "reserved",
   Launched: "launched",
   Released: "released",
   Retained: "retained",
-} as const
+} as const)
 type Phase = (typeof MemberPhase)[keyof typeof MemberPhase]
 interface Chunk {
   readonly page: number

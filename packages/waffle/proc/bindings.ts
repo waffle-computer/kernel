@@ -37,12 +37,12 @@ export class ExecutableBindingConflictError extends Error {
   }
 }
 
-const DirectBindState = {
+const DirectBindState = Object.freeze({
   ResolvingExisting: "resolving-existing",
   AwaitingWrite: "awaiting-write",
   Bound: "bound",
   Disposed: "disposed",
-} as const
+} as const)
 
 type DirectBindStateValue = (typeof DirectBindState)[keyof typeof DirectBindState]
 

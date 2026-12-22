@@ -181,11 +181,11 @@ export interface OwnerForkReservation {
   limits?: ChangedLimits
 }
 
-export const ContinuationKind = {
+export const ContinuationKind = Object.freeze({
   PRIVATE: "private",
   THREADED: "threaded",
   PRE_EXEC: "pre-exec",
-} as const
+} as const)
 
 export interface DiagnosticEpoch {
   readonly slots: Int32Array
@@ -719,7 +719,11 @@ function failure(error: unknown): number {
   return -spawnError(error).errno
 }
 
-export const ContextRelease = { EXIT: "exit", FENCE: "fence", STAGE: "stage" } as const
+export const ContextRelease = Object.freeze({
+  EXIT: "exit",
+  FENCE: "fence",
+  STAGE: "stage",
+} as const)
 type ContextRelease = (typeof ContextRelease)[keyof typeof ContextRelease]
 
 /** Report every cleanup failure. Only a complete release permits a fork to return its credit. */

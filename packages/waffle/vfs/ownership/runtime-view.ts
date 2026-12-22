@@ -22,14 +22,14 @@ export interface RuntimeViewScope {
   readonly absoluteSymlinks?: "in-root" | "reject"
 }
 
-const ViewRequestKind = {
+const ViewRequestKind = Object.freeze({
   STAT: "stat",
   READ_FILE: "readFile",
   READDIR: "readdir",
   MKDIR: "mkdir",
   UNLINK: "unlink",
   WRITE_FILE: "writeFile",
-} as const
+} as const)
 
 type ViewRequest =
   | {

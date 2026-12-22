@@ -24,7 +24,7 @@ const MEMARG_MEMORY_INDEX_FLAG = 0x40
 const FLAG_PRESENT = 1
 const GROW_SENTINEL = -1
 
-const ExtraWasmOp = {
+const ExtraWasmOp = Object.freeze({
   LegacyCatch: 0x07,
   LegacyRethrow: 0x09,
   CallRef: 0x14,
@@ -35,9 +35,9 @@ const ExtraWasmOp = {
   RefAsNonNull: 0xd4,
   BrOnNull: 0xd5,
   BrOnNonNull: 0xd6,
-} as const
+} as const)
 
-const CodeError = {
+const CodeError = Object.freeze({
   Truncated: "truncated code section",
   UnexpectedInstruction: "unexpected instruction",
   UnexpectedIndex: "unexpected index",
@@ -47,9 +47,9 @@ const CodeError = {
   UnsupervisedWait: "unsupervised wait",
   MutableTable: "mutable table",
   ReenteredInitializer: "re-entered initializer",
-} as const
+} as const)
 
-const OpKind = {
+const OpKind = Object.freeze({
   Invalid: 0,
   None: 1,
   Leb1: 2,
@@ -67,7 +67,7 @@ const OpKind = {
   Misc: 14,
   Simd: 15,
   Atomic: 16,
-} as const
+} as const)
 
 function buildOpcodeTable(): Uint8Array {
   const table = new Uint8Array(BYTE_TABLE_LENGTH)
