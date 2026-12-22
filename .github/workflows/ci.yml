@@ -156,6 +156,7 @@ jobs:
       need_browser_wasi_sdk: ${{ steps.select.outputs.need_browser_wasi_sdk }}
       program_sdk: ${{ steps.select.outputs.program_sdk }}
       site: ${{ steps.select.outputs.site }}
+      simulator: ${{ steps.select.outputs.simulator }}
       runtime_archive: ${{ steps.pack.outputs.archive }}
     steps:
       - uses: actions/checkout@v4
@@ -170,6 +171,14 @@ jobs:
           base: ${{ needs.classify.outputs.push_base || github.sha }}
           ref: ${{ github.sha }}
           filters: |
+            simulator:
+              - "tools/waffle-sim/**"
+              - "packages/waffle/tests/sim/**"
+              - "packages/waffle/{core,memory,proc,testing,vfs}/**"
+              - "package.json"
+              - "bun.lock"
+              - ".github/workflows/ci.yml"
+              - ".github/workflows/ci-main.yml"
             relay:
               - "tools/wayland-sdk/**"
               - "tools/rust-sdk/**"
@@ -662,6 +671,7 @@ jobs:
           P_NODE_HOST: ${{ steps.paths.outputs.node_host }}
           P_PROGRAM_SDK: ${{ steps.paths.outputs.program_sdk }}
           P_SITE: ${{ steps.paths.outputs.site }}
+          P_SIMULATOR: ${{ steps.paths.outputs.simulator }}
         run: |
           set -euo pipefail
           fallback=false
@@ -681,6 +691,7 @@ jobs:
           need_browser_wasi_sdk=$libc_or_browser
           program_sdk=$(pick "$P_PROGRAM_SDK")
           site=$(pick "$P_SITE")
+          simulator=$(pick "$P_SIMULATOR")
           {
             echo "selection_valid=true"
             echo "relay=$relay"
@@ -693,6 +704,7 @@ jobs:
             echo "need_browser_wasi_sdk=$need_browser_wasi_sdk"
             echo "program_sdk=$program_sdk"
             echo "site=$site"
+            echo "simulator=$simulator"
           } | tee -a "$GITHUB_OUTPUT"
       - name: Identify Wafflify Wasm inputs
         id: wafflify-key
@@ -1006,6 +1018,9 @@ jobs:
             )
           fi
           bun packages/waffle/tooling/test-stall/reporter.ts "${args[@]}" && bun run test:ci
+      - name: Simulate storage crashes from fixed seeds
+        if: needs.artifacts.outputs.simulator == 'true'
+        run: bun run test:sim
       - name: Type-check and test kernel tools and release scripts
         run: |
           bun run check:tools
@@ -1954,6 +1969,7 @@ jobs:
           NEED_BROWSER_WASI_SDK: ${{ needs.artifacts.outputs.need_browser_wasi_sdk }}
           PROGRAM_SDK: ${{ needs.artifacts.outputs.program_sdk }}
           SITE_SELECTED: ${{ needs.artifacts.outputs.site }}
+          SIMULATOR: ${{ needs.artifacts.outputs.simulator }}
           RUNTIME_ARCHIVE: ${{ needs.artifacts.outputs.runtime_archive }}
           CORE: ${{ needs.core.result }}
           PROGRAM_SMOKE: ${{ needs.program-smoke.result }}
@@ -2008,7 +2024,7 @@ jobs:
           }
           for flag in \
             RELAY RELAY_SERVER_SELECTED WAFFLIFY_SELECTED BROWSER_SELECTED LIBC NODE_HOST \
-            LIBC_OR_BROWSER NEED_BROWSER_WASI_SDK PROGRAM_SDK SITE_SELECTED; do
+            LIBC_OR_BROWSER NEED_BROWSER_WASI_SDK PROGRAM_SDK SITE_SELECTED SIMULATOR; do
             require_bool "$flag"
           done
           any() { for v in "$@"; do [[ "$v" == true ]] && { echo true; return; }; done; echo false; }
