@@ -8,8 +8,10 @@ export type HandleRecord =
   | {
       kind: "open"
       fd: number
-      /** Whether it is the filesystem root, once known. An open directory stays the same one. */
-      isRoot?: boolean
+      /** Opened the literal root, even when the runtime caches another handle for it. */
+      openedRoot?: true
+      /** Whether it was the root while the mount with key `mount` was at `/`. */
+      rootAnswer?: { readonly mount: number; readonly isRoot: boolean }
       slotIncarnation?: number
       /** The slot's description as the open that created it reported. */
       description?: SlotDescription

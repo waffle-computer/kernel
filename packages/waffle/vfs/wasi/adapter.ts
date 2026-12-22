@@ -73,6 +73,7 @@ import {
   LANE_PAYLOAD_BYTES,
   NAMESPACE_EPOCH_DISABLED,
   OpenFlagBit,
+  ROOT_MOUNT_NONE,
   StatFlagBit,
   VfsOpcode,
 } from "../transport/lane-layout.js"
@@ -373,33 +374,35 @@ export class VfsWasiFileSystem implements FileSystem {
     // A distinct runtime preopen can already occupy the cache. The kernel opened this
     // description at the root too. Renumber preserves it and eviction drops the record.
     const record = this.handles.get(handle)
-    if (key === "/" && record?.kind === "open") record.isRoot = true
+    if (key === "/" && record?.kind === "open") record.openedRoot = true
     return handle
   }
 
   /**
    * True iff `handle` names the filesystem root (`/`), checked via cached preopen or stateless
-   * `STAT("/")` so worker bootstrap never opens a second root kernel descriptor. A program
-   * that inherited its root asks this for every path, so the record keeps the answer.
+   * `STAT("/")` so worker bootstrap never opens a second root kernel descriptor. A program that
+   * inherited its root asks this for every path, so the record keeps the answer for as long as the
+   * same mount is at `/`.
    */
   isRootDirectory(handle: FileHandle): boolean {
     if (handle === ROOT_HANDLE) return true
     const record = this.handles.get(handle)
     const open = record?.kind === "open" ? record : undefined
-    if (open?.isRoot !== undefined) return open.isRoot
+    if (open?.openedRoot) return true
     const cachedRoot = this.preopens.get("/")
     if (cachedRoot !== undefined && this.handles.has(cachedRoot) && handle === cachedRoot) {
       return true
     }
+    // Read before the stats, so an answer is never kept for a later root than the one they saw.
+    const mount = this.client.currentRootMount
+    const answer = open?.rootAnswer
+    if (answer && mount !== ROOT_MOUNT_NONE && answer.mount === mount) return answer.isRoot
     try {
       const st = this.stat(handle)
       if (st.kind !== NodeKinds.DIRECTORY) return false
-      const rootSt =
-        cachedRoot !== undefined && this.handles.has(cachedRoot)
-          ? this.stat(cachedRoot)
-          : pathStatToFileStat(this.client.statSync(encodePathBytes("/")))
+      const rootSt = pathStatToFileStat(this.client.statSync(encodePathBytes("/")))
       const isRoot = st.ino === rootSt.ino && st.dev === rootSt.dev
-      if (open && !this.isParentRecord(handle)) open.isRoot = isRoot
+      if (open && !this.isParentRecord(handle)) open.rootAnswer = { mount, isRoot }
       return isRoot
     } catch (error) {
       if (error instanceof FilesystemError || error instanceof VfsErrnoError) return false
