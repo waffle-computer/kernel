@@ -1593,6 +1593,7 @@ export class Kernel {
     const row = rowOf(slot)
     const home = words[row + P.Home]!
     const process = rowOf(home)
+    this.releaseLocked(row)
     if (slot === home && words[row + P.Threads] === 0) return this.finishLocked(home, words[row + P.Exit] ? words[row + P.Exit]! - 1 : status)
     if (status !== THREAD_OVER) this.dismiss(home, status, LEAVING)
     this.stopWaiting(slot)
@@ -2187,6 +2188,30 @@ export class Kernel {
     return 0
   }
 
+  /** Keeps the open file behind `fd` for a call of the thread `slot`, whoever closes the descriptor meanwhile. Answers its row, or `NONE`. */
+  useFile(slot: number, fd: number): number {
+    return this.change(this, this.useFileLocked, slot, fd)
+  }
+  private useFileLocked(slot: number, fd: number): number {
+    const row = rowOf(slot)
+    const file = this.file(this.words[row + P.Home]!, fd)
+    if (file === NONE) return NONE
+    this.releaseLocked(row)
+    this.addRef(file)
+    this.set(row + P.Uses, file + 1)
+    return file
+  }
+  /** The call is over. If nobody has the file any more, it closes now. */
+  releaseFile(slot: number): void {
+    this.change(this, this.releaseLocked, rowOf(slot))
+  }
+  private releaseLocked(row: number): void {
+    const file = this.words[row + P.Uses]! - 1
+    if (file === NONE) return
+    this.set(row + P.Uses, 0)
+    this.dropFile(file)
+  }
+
   close(slot: number, fd: number): number {
     return this.change(this, this.closeOpen, slot, fd)
   }
@@ -2579,6 +2604,7 @@ export class Kernel {
         if (fd >= words[PROC_BASE + slot * P.WORDS + P.FdHigh]! && this.fdWord(slot, fd) !== 0) wrong.push(`process ${slot} has descriptor ${fd} above all`)
       }
       if (words[PROC_BASE + slot * P.WORDS + P.Cwd]) refs[words[PROC_BASE + slot * P.WORDS + P.Cwd]! - 1]!++
+      if (words[rowOf(slot) + P.Uses]) refs[words[rowOf(slot) + P.Uses]! - 1]!++
     }
     this.auditThreads(wrong)
     const readers = new Int32Array(MAX_PIPES)

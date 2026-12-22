@@ -24,7 +24,7 @@ const WAYS: Readonly<Record<string, object>> = {
 }
 interface Checked { total: number; bad: unknown[]; diagnostics: string }
 
-const lab = await openLab(engine, { guests: ["threads"] })
+const lab = await openLab(engine, { guests: ["threads"], entries: `${import.meta.dir}/../terminals` })
 let bad = 0
 for (const [way, options] of Object.entries(WAYS)) {
   if (wanted.length > 0 && !wanted.includes(way)) continue

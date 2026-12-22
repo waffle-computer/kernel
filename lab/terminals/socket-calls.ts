@@ -175,7 +175,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
   const found = newStat()
   const code = (result: number): number => (result < 0 && result !== BLOCK && result !== GONE ? -result : result)
   const fileOf = (fd: number): number => {
-    const file = kernel.file(seat.proc.home, fd)
+    const file = calls.fileOf(seat.proc, fd)
     if (file < 0) return -EBADF
     return kernel.fileWord(file, F.Kind) === (Kind.SOCKET as number) ? file : -ENOTSOCK
   }

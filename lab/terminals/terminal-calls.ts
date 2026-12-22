@@ -101,10 +101,9 @@ export function terminalImports(seat: Seat<Task>, guest: Guest, calls: CombinedC
     },
     "runtime_proc.tty_openpt": (flags: number, out: number) => store(out, terminals.openMaster(seat.proc.home, ...openFlags(flags))),
     "runtime_proc.tty_open_peer": (master: number, flags: number, out: number) => {
-      const { slot } = seat.proc
-      const file = kernel.file(slot, master)
+      const file = calls.fileOf(seat.proc, master)
       if (file < 0 || kernel.fileWord(file, F.Kind) !== (Kind.MASTER as number)) return file < 0 ? -8 : -ENOTTY
-      return store(out, kernel.update(() => terminals.openPeer(slot, kernel.fileWord(file, F.Object), flags)))
+      return store(out, kernel.update(() => terminals.openPeer(seat.proc.home, kernel.fileWord(file, F.Object), flags)))
     },
   }
 }

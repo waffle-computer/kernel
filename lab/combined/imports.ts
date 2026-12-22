@@ -17,9 +17,14 @@ import { PIPE_BUF } from "./kernel/layout.ts"
 import { type AddedImport, FINISH_OPEN, modules } from "./modules.ts"
 import type { Task } from "./task.ts"
 
-function bound(seat: Seat<Task>, call: AddedImport, placement: Placement<Task>): WebAssembly.ImportValue {
-  if (typeof call !== "function") return blockingImport(placement, seat, call)
-  return placement.plain ? placement.plain(seat, call as WebAssembly.ImportValue, "i".repeat(call.length)) : (call as WebAssembly.ImportValue)
+/** What the modules beside the kernel add may hold an open file with `calls.fileOf`. Here the call lets it go. */
+function bound(seat: Seat<Task>, call: AddedImport, calls: CombinedCalls, placement: Placement<Task>): WebAssembly.ImportValue {
+  const over = (work: BlockingImport["call"]): BlockingImport["call"] => (a, b, c, d, e) => calls.letGo(seat.proc, work(a, b, c, d, e))
+  if (typeof call !== "function") return blockingImport(placement, seat, { ...call, call: over(call.call), interrupted: over(call.interrupted) })
+  const work = call as (...args: number[]) => unknown
+  const plain = ((a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) =>
+    calls.letGo(seat.proc, work(a, b, c, d, e, f, g, h))) as WebAssembly.ImportValue
+  return placement.plain ? placement.plain(seat, plain, "i".repeat(call.length)) : plain
 }
 
 const IOVEC_BYTES = 8
@@ -164,7 +169,7 @@ export function makeGuestImports(
       calls.halfOpen = 0
       return SLOW
     }
-    return follow(signature, plain(signature, first), bound(seat, second, placement))
+    return follow(signature, plain(signature, first), bound(seat, second, calls, placement))
   }
   const FILE_MODE = 0o600
   const own: Readonly<Record<string, () => WebAssembly.ImportValue>> = {
@@ -193,7 +198,7 @@ export function makeGuestImports(
     const key = `${module}.${name}`
     const make = own[key]
     const another = added[key]
-    if (another) imports[module]![name] = bound(seat, another, placement)
+    if (another) imports[module]![name] = bound(seat, another, calls, placement)
     else if (make) imports[module]![name] = make()
     if (another || make || !MORE.has(key)) continue
     more ??= moreImports(seat, guest, calls)

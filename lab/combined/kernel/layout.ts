@@ -161,6 +161,8 @@ export enum P {
   /** How long its program has run, in units of 0.01 ms, and for a process the same of its threads that have left. */
   Cpu = 49,
   CpuPast = 50,
+  /** The open file that a call of this thread uses, as a row number plus one. Another thread may close it meanwhile. */
+  Uses = 51,
   Session = 52,
   /** The signal that stopped it, or 0. */
   Stopped = 53,

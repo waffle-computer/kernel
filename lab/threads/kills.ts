@@ -29,7 +29,7 @@ interface Storm { readonly failures: readonly string[]; readonly right: number }
 let bad = 0
 for (const [way, options] of Object.entries(WAYS)) {
   if (wanted.length > 0 && !wanted.includes(way)) continue
-  const lab = await openLab(engine, { guests: ["threads"] })
+  const lab = await openLab(engine, { guests: ["threads"], entries: `${import.meta.dir}/../terminals` })
   const limit = Bun.sleep(Number(seconds) * 1000 + 40_000).then(async () => {
     throw new Error(`HANG ${await Promise.race([lab.call("whereabouts"), Bun.sleep(1000)]).catch(String)} ${await Promise.race([lab.call("describe"), Bun.sleep(1000)]).catch(String)}`)
   })
