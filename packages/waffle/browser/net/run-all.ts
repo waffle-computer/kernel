@@ -15,13 +15,6 @@ export function runAll(message: string, steps: Iterable<() => void>): void {
   if (failures.length > 1) throw new AggregateError(failures, message)
 }
 
-/** Report `error` as a throwing event listener's is: to the page, not to whoever caused the event. */
-export function reportLater(error: unknown): void {
-  queueMicrotask(() => {
-    throw error
-  })
-}
-
 /** Undo what `error` interrupted, then throw it, together with whatever the undoing raised. */
 export function undoAfter(error: unknown, message: string, steps: readonly (() => void)[]): never {
   const report = (): void => {

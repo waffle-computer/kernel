@@ -10,7 +10,6 @@ const STREAM_WINDOW = 1 << 20
 const CHUNK_BYTES = 1 << 16
 
 export interface SocketSink {
-  readonly unixEndpoint?: import("./endpoints.js").KernelSocketEndpoint
   /** The sink owns `bytes`; nothing else writes them. */
   data(bytes: Uint8Array): void
   end(): void
@@ -22,43 +21,6 @@ export interface SocketSink {
    * as with Linux's RST, the reset takes the FIN's place.
    */
   peerClosed?(reset: boolean): void
-}
-
-/**
- * The sink of a socket whose listener is still taking its end. It keeps what arrives until the
- * connect succeeds, so an attempt that fails leaves nothing on the socket that made it.
- */
-export class EarlySink implements SocketSink {
-  private readonly events: ((sink: SocketSink) => void)[] = []
-
-  constructor(readonly unixEndpoint: SocketSink["unixEndpoint"]) {}
-
-  data(bytes: Uint8Array): void {
-    this.events.push((sink) => sink.data(bytes))
-  }
-
-  end(): void {
-    this.events.push((sink) => sink.end())
-  }
-
-  writable(): void {
-    this.events.push((sink) => sink.writable?.())
-  }
-
-  peerClosed(reset: boolean): void {
-    this.events.push((sink) => sink.peerClosed?.(reset))
-  }
-
-  /** Give `sink` what came early, in order, and then `socket` itself. */
-  handTo(sink: SocketSink, socket: LoopbackSocket): void {
-    runAll("Delivering what a listener sent early failed", this.deliveries(sink, socket))
-  }
-
-  /** Also takes what arrives while the events before it are delivered. */
-  private *deliveries(sink: SocketSink, socket: LoopbackSocket): Generator<() => void> {
-    for (const event of this.events) yield () => event(sink)
-    yield () => socket.receive(sink)
-  }
 }
 
 /**
@@ -140,6 +102,8 @@ export class LoopbackSocket {
   private closed = false
   private writeEnded = false
   private ended = false
+  /** The sink knows that the peer closed. */
+  private closeTold = false
   /** The peer closed with a reset, which takes the place of this end's `end()`. */
   private resetByPeer = false
   private readonly pending: PendingBytes
@@ -166,9 +130,19 @@ export class LoopbackSocket {
     return [client, server]
   }
 
+  /** Attach the reader, which first gets whatever arrived before it, the peer's close included. */
   receive(sink: SocketSink): void {
     this.sink = sink
-    this.drain()
+    if (this.pending.length === 0 && !this.peer.writeEnded) return
+    runAll("Delivering what arrived before the reader failed", this.arrivals())
+  }
+
+  /** Goes on after a callback throws: the reader still gets the rest. */
+  private *arrivals(): Generator<() => void> {
+    while (this.pending.length > 0) yield () => this.drain()
+    // The end, which a throw above has kept back.
+    yield () => this.drain()
+    if (this.peer.closed && !this.closeTold) yield () => this.closedByPeer(this.resetByPeer)
   }
 
   private drain(): void {
@@ -272,15 +246,16 @@ export class LoopbackSocket {
 
   /**
    * Closes this end. `reset` resets the peer in place of ending it, as when the owner holds
-   * received bytes it never read.
+   * received bytes it never read. Bytes that no reader was given yet are such bytes too.
    */
   close(reset = false): void {
     if (this.closed) return
+    const resets = reset || this.pending.length > 0
     this.closed = true
     this.writeEnded = true
     this.pending.clear()
     this.release(this)
-    if (reset) this.peer.resetByPeer = true
+    if (resets) this.peer.resetByPeer = true
     runAll("Closing a loopback socket failed", [
       () => this.peer.drain(),
       () => {
@@ -288,11 +263,13 @@ export class LoopbackSocket {
         this.wakeWriters()
         this.peer.wakeWriters()
       },
-      () => this.peer.closedByPeer(reset),
+      () => this.peer.closedByPeer(resets),
     ])
   }
 
   private closedByPeer(reset: boolean): void {
-    if (!this.closed) this.sink?.peerClosed?.(reset)
+    if (this.closed || !this.sink) return
+    this.closeTold = true
+    this.sink.peerClosed?.(reset)
   }
 }

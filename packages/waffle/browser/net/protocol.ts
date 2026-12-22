@@ -188,7 +188,10 @@ export type NetRequest =
  */
 export const CONN_BASE = 0x4000_0000
 
-/** Most body bytes the helper sends ahead of what the guest has read, per fetch. */
+/**
+ * Unread body bytes at which a fetch waits for the guest. Records are not cut to fit, so the last
+ * one can take a body up to a byte less than `MAX_RECORD` past it.
+ */
 export const FETCH_WINDOW = 512 * 1024
 
 /** Largest payload of one ring record; bigger chunks are split. */

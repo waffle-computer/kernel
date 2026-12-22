@@ -1200,10 +1200,11 @@ export class NetHelper {
       const piece = value.subarray(at, at + MAX_RECORD)
       await this.waitForWindow(id, job)
       if (!this.fetches.has(id)) return
-      await this.ring.write(id, Kind.Data, piece)
-      // Counted once the guest can read it, so it cannot acknowledge a piece that waits for room.
-      // Its honest acknowledgement is a later task, and this runs before any task does.
-      job.inFlight += piece.length
+      // Counted as the guest gets it: it can acknowledge this piece from then on, and not before.
+      const publishing = () => {
+        job.inFlight += piece.length
+      }
+      await this.ring.write(id, Kind.Data, piece, { publishing })
     }
   }
 
@@ -1273,7 +1274,7 @@ export class NetHelper {
     return result.promise
   }
 
-  /** Backpressure: don't send more than FETCH_WINDOW bytes ahead of what the guest has read. */
+  /** Backpressure: start no record while the guest has FETCH_WINDOW bytes or more to read. */
   private async waitForWindow(id: number, job: FetchJob): Promise<void> {
     while (job.inFlight >= FETCH_WINDOW && this.fetches.has(id)) {
       await new Promise<void>((resolve) => (job.wake = resolve))
@@ -1371,7 +1372,7 @@ export class NetHelper {
     for (let at = 0; at < bytes.length; at += MAX_RECORD) {
       if (dropped?.()) return
       // A chunk still waiting for ring space is dropped too when the stream stops.
-      await this.ring.write(handle, Kind.Data, bytes.subarray(at, at + MAX_RECORD), dropped)
+      await this.ring.write(handle, Kind.Data, bytes.subarray(at, at + MAX_RECORD), { dropped })
     }
   }
 }

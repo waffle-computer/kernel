@@ -2,7 +2,8 @@
 // throws or disposes in the middle of a connect, an accept or a close.
 import { expect, test } from "bun:test"
 import { runInNewContext } from "node:vm"
-import { EADDRINUSE, EALREADY, EBADF } from "../core/control/errno.js"
+import { EADDRINUSE, EALREADY, EBADF, EINVAL } from "../core/control/errno.js"
+import { socketPollState } from "../core/wasi/poll-state.js"
 import { DatagramDelivery } from "../browser/net/datagram-port.js"
 import {
   KernelSocketTable,
@@ -23,6 +24,7 @@ import {
 } from "../browser/net/net-constants.js"
 import { FETCH, FETCH_WINDOW, Kind, MAX_RECORD, OK } from "../browser/net/protocol.js"
 import { CAPACITY, createRing, RingReader, RingWriter } from "../browser/net/ring.js"
+import { readSocketEpollSlot } from "../vfs/kernel/socket-epoll-slab.js"
 import { PathCleanup, type HelperPaths, type SocketScope } from "../browser/net/unix-paths.js"
 
 const LOCAL = { address: "127.0.0.1", family: IpFamily.V4 } as const
@@ -245,33 +247,46 @@ test("a guest cannot acknowledge a fetch record that still waits for room in its
     expect(received).toBe(FETCH_WINDOW)
   }))
 
-const waits = [
-  ["Atomics.waitAsync", undefined],
-  ["a timer", null],
-] as const
-
-test.each(waits)(
-  "a record that waited for room through %s is written before a task sees it",
-  (_name, wait) =>
-    scope(async () => {
-      const ring = createRing()
-      const writer = new RingWriter(ring, wait)
-      const reader = new RingReader(ring)
-      const full = CAPACITY / MAX_RECORD - 1
-      for (let record = 0; record < full; record++)
-        await writer.write(1, Kind.Data, new Uint8Array(MAX_RECORD))
-      let written = false
-      void writer.write(2, Kind.Data, new Uint8Array(MAX_RECORD)).then(() => (written = true))
-      await Bun.sleep(5)
-      expect(written).toBe(false)
-      let seen = false
-      while (!seen) {
-        seen = Array.from(reader.drain()).some(({ handle }) => handle === 2)
-        expect(written).toBe(seen)
-        await new Promise((resolve) => setImmediate(resolve))
+test("a reader on the helper's own thread may acknowledge a fetch record as soon as it sees it", () =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    let left = FETCH_WINDOW / MAX_RECORD + 1
+    const total = left * MAX_RECORD
+    const body = new ReadableStream<Uint8Array>({
+      pull: (controller) => {
+        controller.enqueue(new Uint8Array(MAX_RECORD))
+        if (--left === 0) controller.close()
+      },
+    })
+    const { helper, reader } = helperIn(namespace, { fetch: async () => new Response(body) })
+    own(() => helper.dispose())
+    const request = { method: "GET", url: "https://example.test/", headers: [], body: null }
+    helper.handle({ type: FETCH, id: 1, redirect: "follow", ...request })
+    let ended = false
+    const read = () => {
+      let bytes = 0
+      for (const { kind, payload } of reader.drain()) {
+        if (kind === Kind.Data) bytes += payload.length
+        ended ||= kind === Kind.End
       }
-    }),
-)
+      return bytes
+    }
+    // Reads between two microtasks, so the last record is seen before its write has resolved.
+    let received = 0
+    for (let turn = 0; turn < 100_000 && received < FETCH_WINDOW; turn++) {
+      await Promise.resolve()
+      received += read()
+    }
+    expect(received).toBe(FETCH_WINDOW)
+    helper.handle({ type: "ack", id: 1, bytes: received })
+    for (let turn = 0; turn < 200 && !ended; turn++) {
+      await Bun.sleep(1)
+      received += read()
+    }
+    expect(received).toBe(total)
+    expect(ended).toBe(true)
+  }))
 
 test("a guest's write that is not bytes never reaches the page's connection", () =>
   scope(async (own) => {
@@ -419,6 +434,9 @@ test.each(namedTransports)(
       })
       const first = connected()
       stop()
+      // From a microtask, so that nothing the reporter does can reach the connect.
+      expect(reported).toEqual([])
+      await Promise.resolve()
       expect(reported).toEqual([error])
       expect(listener.pendingCount()).toBe(1)
       expectByte(first, listener.claimNextAccept(1)!)
@@ -431,6 +449,7 @@ test.each(namedTransports)(
       })
       const second = connected()
       stopClaiming()
+      await Promise.resolve()
       expect(reported).toEqual([error, error])
       expect(listener.releaseClaimedAccept(2)).toBe(true)
       expectByte(second, listener.claimNextAccept(3)!)
@@ -524,6 +543,7 @@ test.each(openings)(
         // The caller of connect gets the error, and the later observer was still told.
         expect(thrownErrors(thrown)).toEqual(opening.early ? [error, error] : [error])
         expect(told).toBe(opening.early ? 2 : 1)
+        await Promise.resolve()
         expect(reported).toEqual([])
         expect(outcomes).toEqual(opening.waits ? [BacklogOutcome.Space] : [])
 
@@ -579,13 +599,146 @@ test.each(namedTransports)(
       const stop = listener.onStateChange(() => {
         stop()
         inner.push(connect(table, client))
+        // Only an outbound attempt can be given up. This socket has none.
+        client.abortPendingConnect()
+        inner.push(connect(table, client))
       })
       expect(connect(table, client)).toEqual({ kind: SocketState.Connected })
-      expect(inner).toEqual([{ kind: SocketCallResult.Error, errno: EALREADY }])
+      const already = { kind: SocketCallResult.Error, errno: EALREADY }
+      expect(inner).toEqual([already, already])
       expect(listener.pendingCount()).toBe(1)
       expectByte(client, listener.claimNextAccept(1)!)
       table.dispose()
       expect(room(namespace)).toEqual(before)
+    }),
+)
+
+test.each(namedTransports)(
+  "%s socket cannot be bound or listen inside its own connect",
+  (_name, transport) =>
+    scope(async (own) => {
+      const namespace = await NetNamespace.create()
+      own(() => namespace.dispose())
+      const before = room(namespace)
+      const table = new KernelSocketTable(namespace)
+      const [, domain, , connect] = transport
+      const listener = listening(table, transport, 1)
+      const client = socket(table, domain)
+      const free = { ...TCP_ADDRESS, port: 0 }
+      const refused: number[] = []
+      const stop = listener.onStateChange(() => {
+        stop()
+        if (domain === NetDomain.UNIX) {
+          refused.push(table.bindUnixAbstract(client, "\0client"))
+          expect(namespace.reservePathListener()).toBe(true)
+          refused.push(table.bindUnixPath(client, { ...KEY, ino: 2 }, "/client"))
+        } else refused.push(table.bindTcp(client, free))
+        refused.push(table.listen(client, 1))
+      })
+      expect(connect(table, client)).toEqual({ kind: SocketState.Connected })
+      expect(refused).toEqual(refused.map(() => EINVAL))
+      expect(refused.length).toBeGreaterThan(1)
+      expectByte(client, listener.claimNextAccept(1)!)
+      // It still has no listener of its own: closing the table gives everything back.
+      table.dispose()
+      expect(namespace.getAbstractListener("\0client")).toBeUndefined()
+      expect(room(namespace)).toEqual(before)
+    }),
+)
+
+test("a connect that a listener's accept fails leaves the socket's epoll slot right", () =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    const table = new KernelSocketTable(namespace)
+    own(() => table.dispose())
+    let onAccept = () => {}
+    listenRaw(namespace, () => onAccept())
+    for (const [, domain, , connect] of transports) {
+      const client = socket(table, domain)
+      const words = new Int32Array(new SharedArrayBuffer(4096))
+      onAccept = () => {
+        client.attachEpollSlot(1, words, () => {})
+        throw new Error("accept")
+      }
+      expect(() => connect(table, client)).toThrow("accept")
+      const mask = socketPollState(client.readiness())
+      expect(mask).not.toBe(0)
+      expect(readSocketEpollSlot(words, 1).mask).toBe(mask)
+    }
+  }))
+
+test("a client that closes with bytes its listener sent early unread resets the listener's end", () =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    const table = new KernelSocketTable(namespace)
+    own(() => table.dispose())
+    let events: string[] = []
+    listenRaw(namespace, (server) => {
+      server.receive({
+        data() {},
+        end: () => events.push("end"),
+        peerClosed: (reset) => events.push(reset ? "reset" : "closed"),
+      })
+      expect(server.write(new Uint8Array([1]))).toBe(1)
+      expect(server.write(new Uint8Array([2]))).toBe(1)
+    })
+    for (const [, domain, , connect] of transports) {
+      events = []
+      const client = socket(table, domain)
+      const read: number[] = []
+      const stop = client.onStateChange(() => {
+        stop()
+        read.push(...client.consumeBytes(1))
+        table.onLastFdClosed(client.id)
+      })
+      expect(connect(table, client)).toEqual({ kind: SocketState.Connected })
+      expect(read).toEqual([1])
+      expect(events).toEqual(["reset"])
+    }
+  }))
+
+const farewells = [
+  ["closed", (server: LoopbackSocket) => server.close(), ["1", "2", "end", "closed"]],
+  ["reset", (server: LoopbackSocket) => server.close(true), ["1", "2", "reset"]],
+  ["half-closed", (server: LoopbackSocket) => server.shutdown(), ["1", "2", "end"]],
+] as const
+
+test.each(farewells)(
+  "a reader attached after its peer %s gets it all, whatever throws",
+  (_name, leave, expected) =>
+    scope(async (own) => {
+      const namespace = await NetNamespace.create()
+      own(() => namespace.dispose())
+      listenRaw(namespace, (server) => {
+        server.write(new Uint8Array([1]))
+        server.write(new Uint8Array([2]))
+        leave(server)
+      })
+      for (const throws of [false, true]) {
+        const connected = namespace.connect(PORT, undefined)
+        if (typeof connected === "number") throw new Error(`connect: ${connected}`)
+        const events: string[] = []
+        const got = (event: string) => {
+          events.push(event)
+          if (throws) throw new Error(event)
+        }
+        const sink: SocketSink = {
+          data: (bytes) => got(bytes.join()),
+          end: () => got("end"),
+          peerClosed: (reset) => got(reset ? "reset" : "closed"),
+        }
+        let thrown: readonly unknown[] = []
+        try {
+          connected.socket.receive(sink)
+        } catch (error) {
+          thrown = thrownErrors(error)
+        }
+        expect(events).toEqual(Array.from(expected))
+        expect(thrown.map((error) => (error as Error).message)).toEqual(throws ? events : [])
+        connected.socket.close()
+      }
     }),
 )
 
