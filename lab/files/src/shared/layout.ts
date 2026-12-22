@@ -55,7 +55,7 @@ export enum Head {
   PAGE_AT = 47,
   /** How many pages there are. */
   PAGES = 25,
-  /** The number that the next new file gets, unless it takes the row of one that was deleted, with its number. */
+  /** The number that the next new file gets. None is ever given twice in a volume, whichever row the file has. */
   NEXT_FILE = 26,
   /**
    * Odd while a name goes away or moves, or who may search a directory changes. As long as it stays the same, a path
@@ -72,6 +72,8 @@ export enum Head {
   DISK_HOLD = 2368, FILE_STATE = 2369,
   /** Counts how often the disk Worker was told to make sure that its file is still the site's. */
   FILE_DOUBTS = 2370,
+  /** The time of the last change, two words. The next one is later, even when the clock was put back. Under the lock. */
+  LATEST = 2374,
   WORDS = 2384,
 }
 
@@ -105,12 +107,18 @@ export enum DiskState {
 
 export enum InodeField {
   /** Type in the high half, permission bits in the low one. 0 is a free inode. */
-  MODE = 0, UID = 1, GID = 2, NLINK = 3, SIZE = 4, ATIME = 6, MTIME = 8, CTIME = 10,
+  MODE = 0, UID = 1, GID = 2, NLINK = 3, SIZE = 4,
+  /** Two words each, as in `time.ts`. No two changes of a volume have the same `CTIME`. */
+  ATIME = 6, MTIME = 8, CTIME = 10,
   /** Odd while this inode's fields or contents change. */
-  SEQ = 12, OPENS = 13, FIRST = 14, LAST = 15, COOKIE = 16, PARENT = 17, COUNT = 18,
-  /** `PARENT` is only for directories. For anything else the word is a device number, or a system image's program plus one. */
+  SEQ = 12, OPENS = 13,
+  /** Of a directory: its first and its last name, the cookie of the next one, the directory it is in, and how many names it has. */
+  FIRST = 14, LAST = 15, COOKIE = 16, PARENT = 17, COUNT = 18,
+  /** Of anything but a directory: when its contents changed last, two words. Programs can set `MTIME`, but not this. */
+  CONTENTS = 14,
+  /** Of anything but a directory: a device number, or a system image's program plus one. */
   AUX = 17,
-  /** Of a directory, how many names it has. Of anything else, how many of its names are in memory. */
+  /** Of anything but a directory: how many of its names are in memory. */
   NAMED = 18,
   /** Next dirty inode, `END`, or 0 when clean. */
   DIRTY = 19,
@@ -118,14 +126,14 @@ export enum InodeField {
   FLOCK = 20,
   /**
    * Its number on disk, which is also the one that programs see, and `ON_DISK`. Which row a file has can change while
-   * nobody uses it. A free row keeps the number of a file that was deleted, for the next one.
+   * nobody uses it, and a row has other files later. The number stays, and no other file ever gets it.
    */
   FILE = 21,
   /** Pages, and map pages. A symbolic link has its first slot in `DIRECT` instead, and nothing else. */
   DIRECT = 22, INDIRECT = 29, DOUBLE = 30,
   /** Of a directory: 1 when it has names and none of them is in memory. Then nobody can say that a name does not exist. */
   ABSENT = 22,
-  /** Of a directory that was removed: the number of the one it was in. Its row keeps that until it has a new file. */
+  /** Of a directory that was removed: the number of the one it was in. Its row keeps that until another file has it. */
   ABOVE = 23,
   /** Fewest pages the file had since the last commit: older pages past it must not come back. */
   CUT = 31, WORDS = 32,
@@ -133,6 +141,9 @@ export enum InodeField {
 /** In `InodeField.FILE`: the disk has a record of it. */
 export const ON_DISK = 1 << 31
 export const LAST_FILE = 0x7ffffffe
+/** A directory gives each of its names a cookie, and none twice. */
+export const LAST_COOKIE = 0x7ffffffe
+export const FIRST_COOKIE = 3
 /** The number of the file that has this row. */
 export const fileAt = (w: Int32Array, at: Layout, row: number): number => w[at.inode + row * InodeField.WORDS + InodeField.FILE]! & ~ON_DISK
 export const DIRECT_PAGES = 7

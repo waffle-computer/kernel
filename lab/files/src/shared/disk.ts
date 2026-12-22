@@ -522,7 +522,7 @@ export class SharedDisk {
     const limit = this.isRefusing ? Math.min(this.checkpointAt, CHECKPOINT_BYTES_WHEN_FULL) : this.checkpointAt
     // The tree must be as some commit left it, and nothing goes to the file before our mark.
     if (!this.isOurs || this.unlogged.length > 0 || this.log.length - this.base <= limit) return false
-    this.next = new Checkpoint(this.space, this.index.tree, this.log, this.mapBlocks, this.outdated?.blocks ?? [])
+    this.next = new Checkpoint(this.space, this.index, this.log, this.mapBlocks, this.outdated?.blocks ?? [])
     this.baseBefore = this.base
     this.base = this.log.length
     return true
@@ -530,7 +530,7 @@ export class SharedDisk {
 
   /** The new tree is on disk. From now on the root record leads to it, and a mount reads the log from where it began. */
   private nameTree(tree: Checkpoint): void {
-    const { place, root, nodes, mapPlace, mapBlocks, dead, written } = tree
+    const { place, root, nodes, mapPlace, mapBlocks, dead, written, nextFile, latest } = tree
     tree.landed()
     this.next = undefined
     this.baseBefore = this.base
@@ -539,6 +539,8 @@ export class SharedDisk {
     this.root.change((words) => {
       words.set([place.segment * SEGMENT_BLOCKS + place.at / PAGE, place.group, place.sum], R.LOG_BLOCK)
       words.set([root.block, root.sum, root.level, nodes, mapPlace!.block, mapPlace!.sum, mapBlocks.length], R.TREE)
+      words[R.NEXT_FILE] = nextFile
+      words.set(latest, R.LATEST)
     }, () => this.forgetOutdated())
     this.checkpoints++
     this.w[Head.CHECKPOINTS] = this.checkpoints

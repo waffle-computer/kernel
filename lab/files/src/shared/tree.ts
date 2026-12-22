@@ -121,13 +121,6 @@ export class Tree {
     return true
   }
 
-  /** The highest file number there is, or 0. */
-  lastFile(): number {
-    let node = this.root
-    while (node.level > 0) node = this.kid(node, node.count - 1)
-    return node.count === 0 ? 0 : node.fileAt(node.count - 1)
-  }
-
   // ---- Changing ----
 
   private added(level: number): TreeNode {

@@ -169,7 +169,7 @@ test("a volume of a version that is not known is refused, and not called damaged
   expect(store.sync()).toBe(0)
   const newer = file.crashed(() => true)
   const words = new Int32Array(newer.data.buffer, 0, 32)
-  words[2] = 2
+  words[R.VERSION]!++
   words[31] = checksum(words, 0, 31, 1)
   let trouble: string | undefined
   try {

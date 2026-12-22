@@ -110,7 +110,7 @@ export class OwnerStore implements Store {
   chmod(dir: number, path: string, mode: number): number { return this.call(Op.CHMOD, dir, mode, 0, 0, path) }
   flock(handle: number, kind: number): number { return this.call(Op.FLOCK, handle, kind, 0, 0) }
   /** Whole milliseconds, which is all the lab's programs set. */
-  utimes(handle: number, atime: number, mtime: number): number { return this.call(Op.UTIMES, handle, 0, 0, 0, `${atime}`, `${mtime}`) }
+  utimes(handle: number, atime: bigint | undefined, mtime: bigint | undefined): number { return this.call(Op.UTIMES, handle, 0, 0, 0, `${atime ?? ""}`, `${mtime ?? ""}`) }
 
   read(handle: number, into: Uint8Array, position: number): number { this.settle(); return this.state.read(handle, into, position) }
   size(handle: number): number { this.settle(); return this.state.size(handle) }
@@ -178,7 +178,7 @@ function apply(store: SharedStore, op: number, w: Int32Array, bytes: Uint8Array,
     case Op.RENAME: return store.rename(a, first, b, second)
     case Op.LINK: return store.link(a, first, b, second)
     case Op.SYMLINK: return store.symlink(first, a, second)
-    case Op.UTIMES: return store.utimes(a, Number(first), Number(second))
+    case Op.UTIMES: return store.utimes(a, first ? BigInt(first) : undefined, second ? BigInt(second) : undefined)
     case Op.CHMOD: return store.chmod(a, first, b)
     case Op.FLOCK: return store.flock(a, b)
     default: return -Errno.INVAL

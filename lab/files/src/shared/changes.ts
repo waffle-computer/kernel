@@ -58,7 +58,6 @@ export class Changes {
       this.takeInodes()
       return this.takePages()
     })
-    // What went away comes first: its number may be in use again.
     const records = [this.removed, this.made, this.named].filter((words) => words.used > 0).map((words) => words.taken())
     return { records, copies }
   }
@@ -88,7 +87,6 @@ export class Changes {
     const w = this.w
     const file = fileAt(w, this.at, ino)
     if ((w[r + I.FILE]! & ON_DISK) !== 0) this.removed.push(Record.DROP, file)
-    w[r + I.FILE] = file
     this.witness.dropped(file)
     w[r + I.DIRTY] = w[Head.INODE_FREE]!
     w[Head.INODE_FREE] = ino

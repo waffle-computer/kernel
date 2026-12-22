@@ -14,7 +14,7 @@ import { type LogPlace, SegmentLog } from "./segment-log.ts"
 import { SharedStore } from "./shared-store.ts"
 import { Space } from "./space.ts"
 import { Tree } from "./tree.ts"
-import { idOf, logPlace } from "./volume.ts"
+import { idOf, logPlace, startIndex } from "./volume.ts"
 
 /** What a rescued volume does not have any more. */
 export interface Missing {
@@ -55,11 +55,12 @@ export function rescueVolume(memory: SharedArrayBuffer, at: Layout, owner: numbe
   // Into a new tree in memory, which can take changes wherever the one on disk has holes.
   const index = new Index(Tree.inMemory())
   const holes: Hole[] = []
+  if (words[R.TREE] !== 0) startIndex(index, words)
   if (words[R.TREE] !== 0) copyNode(fixed, index.tree, [words[R.TREE]!, words[R.TREE_SUM]!], { from: START, to: END }, holes)
   missing.nodes = holes.length
   for (const hole of holes) markLost(index.tree, hole)
   readLog(fixed, words, index, missing)
-  mend(index.tree, missing)
+  mend(index, missing)
   NameCache.mount(index, memory, at)
   const space = new Space(fixed)
   const place: LogPlace = { segment: 1, at: 0, group: 0, sum: 0 }
@@ -127,7 +128,8 @@ function readLog(file: DiskFile, root: Int32Array, index: Index, missing: Missin
 }
 
 /** Make names and files fit together again: every name leads to a file, and every file has a name or was already deleted. */
-function mend(tree: Tree, missing: Missing): void {
+function mend(index: Index, missing: Missing): void {
+  const { tree } = index
   const inodes = new Map<number, Int32Array>()
   const names: { directory: number; cookie: number; child: number; isDirectory: boolean }[] = []
   tree.scan(ROOT_INO, Item.INODE, 0, (file, kind, arg, words, at, length) => {
@@ -144,7 +146,7 @@ function mend(tree: Tree, missing: Missing): void {
   const count = (file: number, word: number): void => void inodes.get(file)![word]!++
   const isDirectory = (file: number): boolean => inodes.get(file)![Saved.MODE]! >>> TYPE_SHIFT === FileType.DIR
   for (const [file, inode] of inodes) {
-    inode[Saved.COUNT] = 0
+    if (isDirectory(file)) inode[Saved.COUNT] = 0
     // Files that were deleted while they were open stay as they are, without a name.
     if (inode[Saved.NLINK] !== 0) inode[Saved.NLINK] = isDirectory(file) ? 2 : 0
     else named.set(file, 0)
@@ -167,7 +169,7 @@ function mend(tree: Tree, missing: Missing): void {
   const homeless = Array.from(inodes.keys()).filter((file) => file !== ROOT_INO && !named.has(file))
   missing.filesWithoutName = homeless.length
   if (homeless.length > 0) {
-    const shelter = Math.max(...inodes.keys()) + 1
+    const shelter = index.nextFile++
     inodes.set(shelter, emptyDirectory())
     const add = (directory: number, child: number, name: string): void => {
       const cookie = Math.max(inodes.get(directory)![Saved.COOKIE]!, 2) + 1

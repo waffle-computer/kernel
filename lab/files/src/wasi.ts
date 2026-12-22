@@ -1,4 +1,5 @@
-import { Errno, FileType, newStat, OpenFlag, ROOT_INO, Stat, Store } from "./store.ts"
+import { Errno, FileType, newStat, OpenFlag, ROOT_INO, Stat, Store, Time } from "./store.ts"
+import { TIME_NOW } from "./time.ts"
 
 /** Ends the program: thrown by `proc_exit`, caught by `runProgram`. */
 export class Exit {
@@ -197,9 +198,7 @@ export class Host {
     v.setUint8(at + 16, stat.type)
     putU64(v, at + 24, stat.nlink)
     putU64(v, at + 32, stat.size)
-    putTime(v, at + 40, stat.atime)
-    putTime(v, at + 48, stat.mtime)
-    putTime(v, at + 56, stat.ctime)
+    for (let i = 0; i < Time.CONTENTS; i++) v.setInt32(at + 40 + i * 4, stat.times[i]!, true)
   }
 
   private putStatExt(at: number, stat: Stat): void {
@@ -376,7 +375,7 @@ export class Host {
         const atime = pickTime(flags, FSTFLAG.ATIM, FSTFLAG.ATIM_NOW, atim)
         const mtime = pickTime(flags, FSTFLAG.MTIM, FSTFLAG.MTIM_NOW, mtim)
         const result = store.utimes(file.handle, atime, mtime)
-        this.note(CallKind.UTIMES, [file.handle, atime, mtime], result)
+        this.note(CallKind.UTIMES, [file.handle, msFrom(atime), msFrom(mtime)], result)
         return -result
       },
       fd_prestat_get: (fd: number, at: number) => {
@@ -492,22 +491,14 @@ function putU64(view: DataView, at: number, value: number): void {
   view.setUint32(at, value >>> 0, true)
   view.setUint32(at + 4, Math.floor(value / HIGH_WORD), true)
 }
-/** `ms` as nanoseconds. Splitting it avoids a BigInt per time. */
-function putTime(view: DataView, at: number, ms: number): void {
-  const whole = Math.floor(ms)
-  const high = Math.floor(whole / 1000)
-  // ns = high * 1e9 + rest, in two 32-bit halves.
-  const rest = (whole - high * 1000) * 1e6 + Math.round((ms - whole) * 1e6)
-  const low = (high % HIGH_WORD) * 1e9
-  const lowWord = low % HIGH_WORD
-  const sum = lowWord + rest
-  view.setUint32(at, sum >>> 0, true)
-  view.setUint32(at + 4, Math.floor(low / HIGH_WORD) + Math.floor(sum / HIGH_WORD), true)
+function pickTime(flags: number, set: number, now: number, value: bigint): bigint | undefined {
+  if ((flags & now) !== 0) return TIME_NOW
+  return (flags & set) !== 0 ? value : undefined
 }
-
-function pickTime(flags: number, set: number, now: number, value: bigint): number {
-  if ((flags & now) !== 0) return Date.now()
-  return (flags & set) !== 0 ? Number(value / 1000n) / 1000 : Number.NaN
+/** In a trace, which only knows numbers. NaN is a time that was left as it is. */
+function msFrom(ns: bigint | undefined): number {
+  if (ns === undefined) return Number.NaN
+  return ns === TIME_NOW ? Date.now() : Number(ns) / 1e6
 }
 
 export function runProgram(options: ProgramOptions): ProgramResult {

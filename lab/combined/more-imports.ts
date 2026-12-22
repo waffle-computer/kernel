@@ -1,6 +1,6 @@
 /** The imports behind `more-calls.ts`. They are made only for a program that asks for one of them. */
 import type { Seat } from "../abi/placement.ts"
-import { byteString, EBADF, EFAULT, EINVAL, ENOTSUP, ERANGE, type Guest, msOfNs, writeByteString, writeU64 } from "../abi/wire.ts"
+import { byteString, EBADF, EFAULT, EINVAL, ENOTSUP, ERANGE, type Guest, pickTime, SetTime, writeByteString, writeU64 } from "../abi/wire.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { chmodOpen, fchdir, pendingSignals, pread, pwrite, renumber, setPathTimes, truncatePath } from "./more-calls.ts"
 import type { Task } from "./task.ts"
@@ -16,12 +16,6 @@ enum Timer {
   REAL = 0,
   VIRTUAL = 1,
   PROF = 2,
-}
-enum SetTime {
-  ATIME = 1,
-  ATIME_NOW = 2,
-  MTIME = 4,
-  MTIME_NOW = 8,
 }
 type AnyCall = (...args: never[]) => number
 /** An import that never waits, and the letters of its arguments: `i`, or `I` for i64. */
@@ -72,13 +66,9 @@ export function moreImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
   }
   function setTimes(dirfd: number, flags: number, ptr: number, len: number, atime: bigint, mtime: bigint, which: number): number {
     if (!guest.holds(ptr >>> 0, len >>> 0)) return EFAULT
-    const now = performance.timeOrigin + performance.now()
-    const pick = (value: bigint, set: number, setNow: number): number => {
-      if (which & setNow) return now
-      return which & set ? msOfNs(value) : NaN
-    }
-    const [accessed, changed] = [pick(atime, SetTime.ATIME, SetTime.ATIME_NOW), pick(mtime, SetTime.MTIME, SetTime.MTIME_NOW)]
-    return code(setPathTimes(calls, seat.proc, dirfd, path(ptr, len), (flags & FOLLOW) !== 0, accessed, changed))
+    const accessed = pickTime(which, SetTime.ATIME, SetTime.ATIME_NOW, atime)
+    const modified = pickTime(which, SetTime.MTIME, SetTime.MTIME_NOW, mtime)
+    return code(setPathTimes(calls, seat.proc, dirfd, path(ptr, len), (flags & FOLLOW) !== 0, accessed, modified))
   }
 
   // The alarm clock

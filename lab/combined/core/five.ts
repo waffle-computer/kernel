@@ -13,7 +13,7 @@
  */
 import { GONE, Stat } from "../../abi/calls.ts"
 import type { Seat } from "../../abi/placement.ts"
-import { Access, accessOf, byteString, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, type Guest, Open, writeNs, writeU64 } from "../../abi/wire.ts"
+import { Access, accessOf, byteString, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, type Guest, Open, writeTimes, writeU64 } from "../../abi/wire.ts"
 import type { CombinedCalls } from "../calls.ts"
 import type { Task } from "../task.ts"
 
@@ -133,9 +133,7 @@ function writeStat(view: DataView, at: number, stat: Stat): void {
   writeU64(view, at + 16, stat.type)
   writeU64(view, at + 24, stat.nlink)
   writeU64(view, at + 32, stat.size)
-  writeNs(view, at + 40, stat.atimeMs)
-  writeNs(view, at + 48, stat.mtimeMs)
-  writeNs(view, at + 56, stat.ctimeMs)
+  writeTimes(view, at + 40, stat.times)
   view.setUint32(at + 64, StatHas.MODE | StatHas.OWNER | StatHas.BLOCKS | (stat.fifo ? StatHas.FIFO : 0) | (stat.rdev ? StatHas.RDEV : 0), true)
   view.setUint32(at + 68, stat.mode, true)
   view.setUint32(at + 72, stat.uid, true)

@@ -1,4 +1,5 @@
-import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store } from "./store.ts"
+import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store, Time } from "./store.ts"
+import { nsOf, putNs, TIME_NOW } from "./time.ts"
 
 /** Told of each change, after it is made. A log turns these into records. */
 export interface Changes {
@@ -353,12 +354,14 @@ export class TreeStore implements Store {
     return node.type === FileType.LINK ? node.target : -Errno.INVAL
   }
 
-  utimes(handle: number, atime: number, mtime: number): number {
+  utimes(handle: number, atime: bigint | undefined, mtime: bigint | undefined): number {
     const node = this.handles[handle]?.node
     if (!node) return -Errno.BADF
-    if (atime === atime) node.atime = atime
-    if (mtime === mtime) node.mtime = mtime
-    node.ctime = this.now()
+    const now = this.now()
+    const msOf = (ns: bigint): number => (ns === TIME_NOW ? now : Number(ns) / 1e6)
+    if (atime !== undefined) node.atime = msOf(atime)
+    if (mtime !== undefined) node.mtime = msOf(mtime)
+    node.ctime = now
     this.changes?.node(node)
     return 0
   }
@@ -455,9 +458,9 @@ function fill(node: Node, out: Stat): number {
   out.gid = node.gid
   out.nlink = node.nlink
   out.size = node.size
-  out.atime = node.atime
-  out.mtime = node.mtime
-  out.ctime = node.ctime
+  putNs(out.times, Time.ACCESSED, nsOf(node.atime))
+  putNs(out.times, Time.MODIFIED, nsOf(node.mtime))
+  putNs(out.times, Time.CHANGED, nsOf(node.ctime))
   return 0
 }
 

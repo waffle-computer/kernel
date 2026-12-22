@@ -6,7 +6,7 @@ import { SEGMENT, writeAll } from "./space.ts"
 
 /** "WaffleFS" as it stands in the file. */
 const MAGIC = [0x6666_6157, 0x5346_656c] as const
-const VERSION = 1
+const VERSION = 2
 /** The same in every version. */
 const SUM_SEED = 1
 /** What a reader must know beyond this version. None yet. A volume with others is refused, not guessed at. */
@@ -31,6 +31,8 @@ export const R = {
   TREE: 15, TREE_SUM: 16, TREE_LEVEL: 17, TREE_NODES: 18,
   /** The first block of the map of what was in use then, its checksum, and how many blocks it has. */
   MAP: 19, MAP_SUM: 20, MAP_BLOCKS: 21,
+  /** At that place too: the number that no file has had yet, and the time of the latest change, two words. */
+  NEXT_FILE: 22, LATEST: 23,
   SUM: 31,
 } as const
 

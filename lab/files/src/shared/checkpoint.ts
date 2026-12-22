@@ -3,6 +3,7 @@ import { PAGE, PAGE_WORDS } from "./layout.ts"
 import type { LogPlace, SegmentLog } from "./segment-log.ts"
 import type { Space } from "./space.ts"
 import { type MapPlace, mapBlocksFor, NextMap, writeMap } from "./space-map.ts"
+import type { Index } from "./index.ts"
 import type { TreeNode } from "./node.ts"
 import type { Tree } from "./tree.ts"
 
@@ -20,12 +21,16 @@ export class Checkpoint {
   readonly place: LogPlace
   readonly root: TreeNode
   readonly nodes: number
+  /** What the index knew at `place`. A mount hears of later files and changes from the log. */
+  readonly nextFile: number
+  readonly latest: Int32Array
   /** Blocks of nodes, then of the old map, that nothing needs once the root record names this tree in both places. */
   readonly dead: number[]
   readonly mapBlocks: number[] = []
   readonly written: TreeNode[] = []
   private readonly map: NextMap
   private readonly unwritten: Generator<TreeNode>
+  private readonly tree: Tree
   private areNodesWritten = false
   private readonly staging = new Uint8Array(NODES_AT_ONCE * PAGE)
   private readonly words = new Int32Array(this.staging.buffer)
@@ -34,12 +39,16 @@ export class Checkpoint {
 
   constructor(
     private readonly space: Space,
-    private readonly tree: Tree,
+    index: Index,
     log: SegmentLog,
     private readonly oldMap: readonly number[],
     /** Blocks that are still in use, but that nothing after this names: they are about to be free. */
     unnamed: readonly number[],
   ) {
+    const { tree } = index
+    this.tree = tree
+    this.nextFile = index.nextFile
+    this.latest = index.latest.slice()
     this.place = log.place
     this.dead = tree.takeDead().concat(oldMap)
     this.map = new NextMap(space, this.dead.concat(unnamed))

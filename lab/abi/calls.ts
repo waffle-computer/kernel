@@ -25,9 +25,8 @@ export class Stat {
   size = 0
   blocks = 0
   rdev = 0
-  atimeMs = 0
-  mtimeMs = 0
-  ctimeMs = 0
+  /** Read, contents changed, status changed: nanoseconds since 1970, two words each, the low half first. */
+  readonly times = new Int32Array(6)
 }
 /** Filled in by `readdir`. */
 export class DirEntry {
@@ -123,8 +122,8 @@ export interface Calls<P> {
   fdstat(p: P, fd: number, out: FdStat): number
   setFlags(p: P, fd: number, flags: number): number
   truncate(p: P, fd: number, size: number): number
-  /** `undefined` leaves a time alone. */
-  setTimes(p: P, fd: number, atimeMs: number | undefined, mtimeMs: number | undefined): number
+  /** Nanoseconds since 1970, or `TIME_NOW`. `undefined` leaves a time alone. */
+  setTimes(p: P, fd: number, atime: bigint | undefined, mtime: bigint | undefined): number
   /** 1 when `out` holds an entry, 0 at the end. */
   readdir(p: P, fd: number, cookie: number, out: DirEntry): number
   /** The name of a preopened directory, or undefined. */

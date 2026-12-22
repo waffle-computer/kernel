@@ -3,7 +3,7 @@
  * devices, directories to work in, and waits that stop one program instead of a whole Worker.
  */
 import { BLOCK } from "../abi/calls.ts"
-import { Errno, FileType, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
+import { Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
 import { SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
@@ -39,7 +39,8 @@ interface Inside {
   handleInode(handle: number): number
   openInode(record: number): void
   dirtyInode(ino: number): void
-  touch(ino: number, now: number): void
+  takeTime(): void
+  touch(ino: number): void
   parentOf(dir: number, path: string): number
   pack(path: string, from: number, to: number): void
   find(parent: number): number
@@ -310,7 +311,8 @@ export class Files extends SharedStore implements Handles {
     inside.freeReplaced()
     if (start + from.length > size) inside.setFloat(r + I.SIZE, start + from.length)
     if (position === AT_POSITION) inside.setFloat(h + H.POSITION, start + from.length)
-    inside.touch(ino, Date.now())
+    inside.takeTime()
+    inside.touch(ino)
     inside.end()
     return from.length
   }
@@ -336,7 +338,7 @@ export class Files extends SharedStore implements Handles {
   }
   device(path: string, rdev: number): void {
     this.actForSystem()
-    const out = { ino: 0 } as Stat
+    const out = newStat()
     if (this.stat(ROOT_INO, path, false, out) === 0) return
     const { inside } = this
     inside.begin()

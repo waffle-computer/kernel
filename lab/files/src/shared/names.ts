@@ -95,7 +95,8 @@ export class NameCache {
     const r = at.inode + ROOT_INO * I.WORDS
     takeInode(tree.words, tree.at, tree.length, w, f, r, ROOT_INO)
     w[r + I.PARENT] = ROOT_INO
-    w[Head.NEXT_FILE] = tree.lastFile() + 1
+    w[Head.NEXT_FILE] = index.nextFile
+    w.set(index.latest, Head.LATEST)
   }
 
   /** Bring the names of the directory in `row` into memory, with the inodes they lead to. 0, or -errno. */

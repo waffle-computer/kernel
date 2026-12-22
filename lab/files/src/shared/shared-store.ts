@@ -1,7 +1,8 @@
-import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store } from "../store.ts"
+import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store, Time } from "../store.ts"
+import { highOf, lowOf, putNs, TIME_NOW } from "../time.ts"
 import {
   COLD_MAP, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout, LONGEST_NAME,
-  fileAt, LAST_FILE, MapPage, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
+  fileAt, FIRST_COOKIE, LAST_COOKIE, LAST_FILE, MapPage, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { closeSequences, settle, undoAll } from "./undo.ts"
@@ -22,6 +23,8 @@ const ROOM_TRIES = 6
 /** A change needs at most three cold pages. When they do not come together, unsaved pages leave them no room. */
 const COLD_TRIES = 8
 const LOOP_MAX = 40
+/** A new directory's first and last name, where others keep a time. */
+const NO_NAMES = new Int32Array(2)
 /** Permission bits of one of owner, group and others. */
 const May = { READ: 4, WRITE: 2, SEARCH: 1 } as const
 const SEARCH_BITS = 0o111
@@ -135,10 +138,10 @@ export class SharedStore implements Store {
     w[root + I.MODE] = (FileType.DIR << 16) | 0o755
     w[root + I.NLINK] = 2
     w[root + I.PARENT] = ROOT_INO
-    w[root + I.COOKIE] = 3
+    w[root + I.COOKIE] = FIRST_COOKIE
     w[root + I.FILE] = ROOT_INO
-    const f = new Float64Array(memory, at.base * 4)
-    for (const field of [I.ATIME, I.MTIME, I.CTIME]) f[(root + field) >> 1] = Date.now()
+    const now = Date.now()
+    for (const time of [root + I.ATIME, root + I.MTIME, root + I.CTIME, Head.LATEST]) w.set([lowOf(now), highOf(now)], time)
   }
 
   // ---- The operation frame ----
@@ -332,9 +335,11 @@ export class SharedStore implements Store {
     out.aux = out.type === FileType.DIR ? 0 : w[r + I.AUX]!
     out.nlink = w[r + I.NLINK]!
     out.size = this.readFloat(r + I.SIZE)
-    out.atime = this.readFloat(r + I.ATIME)
-    out.mtime = this.readFloat(r + I.MTIME)
-    out.ctime = this.readFloat(r + I.CTIME)
+    const { times } = out
+    for (let i = 0; i < Time.CONTENTS; i++) times[i] = w[r + I.ATIME + i]!
+    const hasContents = out.type !== FileType.DIR
+    times[Time.CONTENTS] = hasContents ? w[r + I.CONTENTS]! : 0
+    times[Time.CONTENTS + 1] = hasContents ? w[r + I.CONTENTS + 1]! : 0
     return 0
   }
 
@@ -548,7 +553,10 @@ export class SharedStore implements Store {
     return next
   }
 
-  private newInode(type: number, mode: number, now: number): number {
+  /** The time must have been taken. */
+  private newInode(type: number, mode: number): number {
+    const file = this.nextFile()
+    if (file === 0) return 0
     const ino = this.take(Head.INODE_FREE, Head.INODE_HIGH, this.at.inode, I.WORDS, this.at.inodes, I.DIRTY)
     if (ino === 0) return 0
     const r = this.inode(ino)
@@ -558,23 +566,21 @@ export class SharedStore implements Store {
     this.set(r + I.GID, this.gid)
     this.set(r + I.NLINK, type === FileType.DIR ? 2 : 1)
     this.setFloat(r + I.SIZE, 0)
-    this.setFloat(r + I.ATIME, now)
-    this.setFloat(r + I.MTIME, now)
-    this.setFloat(r + I.CTIME, now)
+    this.setTime(r + I.ATIME, this.now)
+    this.setTime(r + I.MTIME, this.now)
+    this.setTime(r + I.CTIME, this.latest)
+    this.setTime(r + I.CONTENTS, type === FileType.DIR ? NO_NAMES : this.latest)
     this.set(r + I.DIRTY, 0)
-    this.set(r + I.COOKIE, 3)
+    this.set(r + I.COOKIE, FIRST_COOKIE)
     this.set(r + I.AUX, 0)
-    // Others may remember the number of a directory, so that one is not used again.
-    const wasDirectory = this.w[r + I.ABOVE] !== 0
-    const file = (!wasDirectory && this.w[r + I.FILE]) || this.nextFile()
-    if (file === 0) return 0
     this.set(r + I.FILE, file)
-    this.set(r + I.ABOVE, 0)
+    // Left there by a directory that had this row.
+    if (this.w[r + I.ABOVE] !== 0) this.set(r + I.ABOVE, 0)
     this.dirtyInode(ino)
     return ino
   }
 
-  /** A number that no file on the disk has, or 0 when all have been used up. */
+  /** A number that no file of this volume ever had, or 0 when all have been used up. */
   private nextFile(): number {
     const file = this.w[Head.NEXT_FILE]!
     if (file > LAST_FILE) return 0
@@ -780,36 +786,71 @@ export class SharedStore implements Store {
     const refused = this.refuseNew(parent)
     if (refused !== 0) return refused
     if (this.isDiskFull()) return -Errno.NOSPC
-    const now = Date.now()
+    this.takeTime()
     this.openNames()
-    const ino = this.newInode(type, mode, now)
+    const ino = this.newInode(type, mode)
     if (ino === 0 || this.attach(parent, ino) === 0) return -Errno.NOSPC
     const p = this.inode(parent)
     if (type === FileType.DIR) {
       this.set(this.inode(ino) + I.PARENT, parent)
       this.set(p + I.NLINK, this.w[p + I.NLINK]! + 1)
     }
-    this.touch(parent, now)
+    this.touch(parent)
     return ino
   }
 
-  /** A directory's or file's contents changed now. */
-  private touch(ino: number, now: number): void {
+  // ---- Times ----
+
+  /** The time that programs are told, and the one that no other change has. The same, unless the clock was put back. */
+  private readonly now = new Int32Array(2)
+  private readonly latest = new Int32Array(2)
+
+  /**
+   * Take the time for a change, with the lock held. Each one is later than all before it in this volume, if only by a
+   * nanosecond. So "status changed" and `CONTENTS` say which version of a file somebody has seen. It is not undone:
+   * nobody minds a time that was not used.
+   */
+  private takeTime(): void {
+    const { w, now, latest } = this
+    const ms = Date.now()
+    const low = lowOf(ms)
+    const high = highOf(ms)
+    const [lastLow, lastHigh] = [w[Head.LATEST]!, w[Head.LATEST + 1]!]
+    const isLater = high > lastHigh || (high === lastHigh && low >>> 0 > lastLow >>> 0)
+    latest[0] = isLater ? low : lastLow + 1
+    latest[1] = isLater ? high : lastHigh + (lastLow === -1 ? 1 : 0)
+    // Many changes in one millisecond keep their order in what programs see. A clock that was put back shows.
+    const isPutBack = lastHigh - high > 1
+    now[0] = isPutBack ? low : latest[0]!
+    now[1] = isPutBack ? high : latest[1]!
+    w[Head.LATEST] = latest[0]!
+    w[Head.LATEST + 1] = latest[1]!
+  }
+  /** The high half is nearly always what it was. */
+  private setTime(address: number, time: Int32Array): void {
+    this.set(address, time[0]!)
+    if (this.w[address + 1] !== time[1]) this.set(address + 1, time[1]!)
+  }
+
+  /** A directory's or file's contents changed at the time that was taken. */
+  private touch(ino: number): void {
     const r = this.inode(ino)
     this.openInode(r)
-    this.setFloat(r + I.MTIME, now)
-    this.setFloat(r + I.CTIME, now)
+    this.setTime(r + I.MTIME, this.now)
+    this.setTime(r + I.CTIME, this.latest)
+    if (this.w[r + I.MODE]! >>> 16 !== FileType.DIR) this.setTime(r + I.CONTENTS, this.latest)
     this.dirtyInode(ino)
   }
 
   /** Give the packed name in `parent` to `ino`. The names are open. 0 when there is no room. */
   private attach(parent: number, ino: number): number {
     const w = this.w
+    const p = this.inode(parent)
+    if (w[p + I.COOKIE]! > LAST_COOKIE) return 0
     const d = this.take(Head.DENTRY_FREE, Head.DENTRY_HIGH, this.at.dentry, D.WORDS, this.at.dentries, D.NEXT)
     if (d === 0) return 0
     const r = this.at.dentry + d * D.WORDS
     if (!this.putName(r)) return 0
-    const p = this.inode(parent)
     const bucket = this.bucketOf(parent)
     const last = w[p + I.LAST]!
     this.openInode(p)
@@ -1152,7 +1193,8 @@ export class SharedStore implements Store {
     if (errno !== 0) return this.abort(errno)
     this.freeReplaced()
     if (start + taken.length > size) this.setFloat(r + I.SIZE, start + taken.length)
-    this.touch(ino, Date.now())
+    this.takeTime()
+    this.touch(ino)
     this.end()
     return taken.length
   }
@@ -1308,7 +1350,8 @@ export class SharedStore implements Store {
     if (errno !== 0) return errno
     this.freeReplaced()
     this.setFloat(r + I.SIZE, size)
-    this.touch(ino, Date.now())
+    this.takeTime()
+    this.touch(ino)
     return 0
   }
 
@@ -1466,14 +1509,14 @@ export class SharedStore implements Store {
     this.openNames()
     this.openMoved()
     this.detach(d)
-    const now = Date.now()
-    this.unlinked(parent, ino, now)
-    this.touch(parent, now)
+    this.takeTime()
+    this.unlinked(parent, ino)
+    this.touch(parent)
     return this.endAndDrop(ino)
   }
 
   /** `parent` lost a name of `ino`. */
-  private unlinked(parent: number, ino: number, now: number): void {
+  private unlinked(parent: number, ino: number): void {
     const w = this.w
     const r = this.inode(ino)
     this.openInode(r)
@@ -1485,7 +1528,7 @@ export class SharedStore implements Store {
     } else {
       this.set(r + I.NLINK, w[r + I.NLINK]! - 1)
     }
-    this.setFloat(r + I.CTIME, now)
+    this.setTime(r + I.CTIME, this.latest)
     this.dirtyInode(ino)
   }
 
@@ -1529,20 +1572,20 @@ export class SharedStore implements Store {
     if (over !== 0) this.detach(over)
     this.pack(to, this.leafFrom, this.leafTo)
     if (this.attach(target, ino) === 0) return this.abort(-Errno.NOSPC)
-    const now = Date.now()
+    this.takeTime()
     const r = this.inode(ino)
     this.openInode(r)
-    this.setFloat(r + I.CTIME, now)
+    this.setTime(r + I.CTIME, this.latest)
     this.dirtyInode(ino)
     if (isDirectory && source !== target) {
       this.set(r + I.PARENT, target)
       this.set(this.inode(source) + I.NLINK, w[this.inode(source) + I.NLINK]! - 1)
       this.set(this.inode(target) + I.NLINK, w[this.inode(target) + I.NLINK]! + 1)
     }
-    this.touch(source, now)
-    if (target !== source) this.touch(target, now)
+    this.touch(source)
+    if (target !== source) this.touch(target)
     if (old === 0) return this.end()
-    this.unlinked(target, old, now)
+    this.unlinked(target, old)
     return this.endAndDrop(old)
   }
 
@@ -1567,12 +1610,12 @@ export class SharedStore implements Store {
     if (this.isDiskFull()) return this.abort(-Errno.NOSPC)
     this.openNames()
     if (this.attach(parent, ino) === 0) return this.abort(-Errno.NOSPC)
-    const now = Date.now()
+    this.takeTime()
     this.openInode(r)
     this.set(r + I.NLINK, this.w[r + I.NLINK]! + 1)
-    this.setFloat(r + I.CTIME, now)
+    this.setTime(r + I.CTIME, this.latest)
     this.dirtyInode(ino)
-    this.touch(parent, now)
+    this.touch(parent)
     return this.end()
   }
 
@@ -1612,17 +1655,24 @@ export class SharedStore implements Store {
     return result < 0 ? result : text
   }
 
-  utimes(handle: number, atime: number, mtime: number): number {
+  utimes(handle: number, atime: bigint | undefined, mtime: bigint | undefined): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
     this.begin()
     const r = this.inode(ino)
     this.openInode(r)
-    if (atime === atime) this.setFloat(r + I.ATIME, atime)
-    if (mtime === mtime) this.setFloat(r + I.MTIME, mtime)
-    this.setFloat(r + I.CTIME, Date.now())
+    this.takeTime()
+    this.setTime(r + I.CTIME, this.latest)
+    this.giveTime(r + I.ATIME, atime)
+    this.giveTime(r + I.MTIME, mtime)
     this.dirtyInode(ino)
     return this.end()
+  }
+
+  private giveTime(address: number, ns: bigint | undefined): void {
+    if (ns === undefined) return
+    if (ns !== TIME_NOW) putNs(this.pair, 0, ns)
+    this.setTime(address, ns === TIME_NOW ? this.now : this.pair)
   }
 
   chmod(dir: number, path: string, mode: number): number {
@@ -1638,7 +1688,8 @@ export class SharedStore implements Store {
     this.openInode(r)
     if (old >>> 16 === FileType.DIR && ((old ^ mode) & SEARCH_BITS) !== 0) this.openMoved()
     this.set(r + I.MODE, (old & ~0xffff) | mode)
-    this.setFloat(r + I.CTIME, Date.now())
+    this.takeTime()
+    this.setTime(r + I.CTIME, this.latest)
     this.dirtyInode(ino)
     return this.end()
   }
@@ -1655,7 +1706,8 @@ export class SharedStore implements Store {
     if (this.w[r + I.MODE]! >>> 16 === FileType.DIR) this.openMoved()
     this.set(r + I.UID, uid)
     this.set(r + I.GID, gid)
-    this.setFloat(r + I.CTIME, Date.now())
+    this.takeTime()
+    this.setTime(r + I.CTIME, this.latest)
     this.dirtyInode(ino)
     return this.end()
   }

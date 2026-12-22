@@ -7,7 +7,8 @@ import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-req
 import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ELOOP, ENOEXEC, FT_FILE, SignalMode } from "../abi/wire.ts"
-import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
+import { FileType, newStat, ROOT_INO, Time } from "../files/src/store.ts"
+import { nsAt } from "../files/src/time.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
 import { versionOf } from "./core/version.ts"
@@ -131,13 +132,12 @@ export abstract class Host implements Lifecycle {
 
   /** Another Worker compiled a program. */
   learn(compiled: Compiled): void {
-    const program = this.programOf(compiled.id, 0)
+    const program = this.programOf(compiled.id)
     if (!program.module) this.ready(program, compiled)
   }
-  private programOf(id: number, version: number, name = ""): Program {
-    const key = version ? `${name}:${version}` : String(id)
+  private programOf(id: number, key = String(id)): Program {
     let program = this.programs.get(key)
-    if (!program) this.programs.set(key, (program = new Program(name || key, id)))
+    if (!program) this.programs.set(key, (program = new Program(key, id)))
     return program
   }
   private ready(program: Program, compiled: Compiled): void {
@@ -148,10 +148,13 @@ export abstract class Host implements Lifecycle {
   private wakeWaiting(program: Program): void {
     for (const slot of program.waiting.splice(0)) this.kernel.wakeProcess(slot)
   }
-  /** The program in the file that `this.stat` describes. */
+  /**
+   * The program in the file that `this.stat` describes. Its contents may have been replaced under the same number, and
+   * with the same date: `cp -p` and `tar` set that.
+   */
   private find(): Program {
-    const { ino, aux, mtime } = this.stat
-    return aux > 0 ? this.programOf(aux - 1, 0) : this.programOf(NONE, mtime, String(ino))
+    const { ino, aux, times } = this.stat
+    return aux > 0 ? this.programOf(aux - 1) : this.programOf(NONE, `${ino}:${nsAt(times, Time.CONTENTS)}`)
   }
   /** A program of the system image, compiled. */
   protected async programAt(path: string): Promise<Program> {
@@ -165,7 +168,7 @@ export abstract class Host implements Lifecycle {
   /** The same by its name in the image. */
   async programFor(name: string): Promise<Program> {
     await this.preload(name)
-    return this.programOf(this.image.entries.findIndex((entry) => entry.name === name), 0)
+    return this.programOf(this.image.entries.findIndex((entry) => entry.name === name))
   }
   /** Compile without waiting for it. The program's `waiting` processes are woken when it is done. */
   protected load(program: Program, bytes: Uint8Array): void {
@@ -194,7 +197,7 @@ export abstract class Host implements Lifecycle {
   /** Compile a program of the system image before anybody asks for it. */
   preload(name: string): Promise<void> {
     const id = this.image.entries.findIndex((entry) => entry.name === name)
-    const program = this.programOf(id, 0)
+    const program = this.programOf(id)
     if (program.module) return Promise.resolve()
     this.load(program, this.image.bytesOf(id))
     return new Promise((resolve) => {

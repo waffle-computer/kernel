@@ -7,7 +7,7 @@ import { contentsLeft, Index, Item, type Run } from "./index.ts"
 import { Head, type Layout, NO_CUT, PAGE, PAGE_WORDS } from "./layout.ts"
 import { NameCache } from "./names.ts"
 import { NODE_WORDS, TreeNode } from "./node.ts"
-import { putInode, Record, Words } from "./records.ts"
+import { putInode, Record, TIME_WORDS, Words } from "./records.ts"
 import { firstRoot, R, readRoot, Root } from "./root.ts"
 import { type LogId, type LogPlace, SegmentLog } from "./segment-log.ts"
 import { SharedStore } from "./shared-store.ts"
@@ -40,6 +40,8 @@ export const logPlace = (root: Int32Array): LogPlace => ({
   segment: Math.floor(root[R.LOG_BLOCK]! / SEGMENT_BLOCKS), at: (root[R.LOG_BLOCK]! % SEGMENT_BLOCKS) * PAGE,
   group: root[R.LOG_GROUP]!, sum: root[R.LOG_SUM]!,
 })
+/** The tree that a root record names does not say itself which numbers files had that are gone. */
+export const startIndex = (index: Index, root: Int32Array): void => index.startFrom(root[R.NEXT_FILE]!, root.subarray(R.LATEST, R.LATEST + TIME_WORDS))
 export const idOf = (root: Int32Array): LogId => [root[R.VOLUME]!, root[R.VOLUME + 1]!]
 
 function create(file: DiskFile): Found {
@@ -59,6 +61,7 @@ function mount(file: DiskFile, words: Int32Array): Found {
   const read = readNode(file)
   const top = words[R.TREE] === 0 ? TreeNode.empty(0) : Tree.root(read, words[R.TREE]!, words[R.TREE_SUM]!, words[R.TREE_LEVEL]!)
   const index = new Index(new Tree(read, top, Math.max(1, words[R.TREE_NODES]!)))
+  if (words[R.TREE] !== 0) startIndex(index, words)
   const place = logPlace(words)
   const blocks = { placed: (block: number, count: number) => space.markRun(block, count), freed: (block: number) => space.release(block) }
   const found = SegmentLog.read(file, idOf(words), place, (group) => index.apply(group, blocks), (group) => contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined))

@@ -324,9 +324,7 @@ export class CombinedCalls implements Calls<Task> {
     out.size = found.size
     out.blocks = Math.ceil(found.size / 512)
     out.rdev = device ? found.aux : 0
-    out.atimeMs = found.atime
-    out.mtimeMs = found.mtime
-    out.ctimeMs = found.ctime
+    for (let i = 0; i < out.times.length; i++) out.times[i] = found.times[i]!
     return 0
   }
   fstat(p: Task, fd: number, out: Stat): number {
@@ -347,7 +345,7 @@ export class CombinedCalls implements Calls<Task> {
     out.size = pipe ? kernel.held(object) : 0
     out.blocks = 0
     out.rdev = pipe ? 0 : TERMINAL_RDEV + object
-    out.atimeMs = out.mtimeMs = out.ctimeMs = 0
+    out.times.fill(0)
     return 0
   }
   fdstat(p: Task, fd: number, out: FdStat): number {
@@ -382,10 +380,10 @@ export class CombinedCalls implements Calls<Task> {
     if (file < 0 || (this.kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Regular) return -EINVAL
     return this.files.truncate(this.kernel.fileWord(file, F.Object), size)
   }
-  setTimes(p: Task, fd: number, atimeMs: number | undefined, mtimeMs: number | undefined): number {
+  setTimes(p: Task, fd: number, atime: bigint | undefined, mtime: bigint | undefined): number {
     const file = this.kernel.file(p.slot, fd)
     if (file < 0 || !isStored(this.kernel.fileWord(file, F.Kind))) return -EBADF
-    return this.files.utimes(this.kernel.fileWord(file, F.Object), atimeMs ?? NaN, mtimeMs ?? NaN)
+    return this.files.utimes(this.kernel.fileWord(file, F.Object), atime, mtime)
   }
   /** Directory entries after `cookie`, until `sink` is full. */
   list(p: Task, fd: number, cookie: number, sink: DirSink): number {

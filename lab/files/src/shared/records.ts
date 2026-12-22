@@ -20,18 +20,20 @@ export const Record = {
   PLACED: 6,
 } as const
 
-/** An inode on disk. Zeros at the end are left out. Times are whole seconds, then nanoseconds with two more bits of seconds. */
+/** An inode on disk. Zeros at the end are left out. A time is two words, as in memory. */
 export const Saved = {
   /** Type in the high half, permission bits in the low one. */
   MODE: 0,
   /** 0 for a file that is open but has no name any more. The next mount drops it. */
   NLINK: 1,
-  SIZE: 2, MTIME: 3, CTIME: 5, ATIME: 7, UID: 9, GID: 10, SIZE_HIGH: 11,
-  /** Of anything but a directory: a device number, or a program of the system image plus one, whose contents are there. */
-  DEVICE: 12,
+  SIZE: 2, ATIME: 3, MTIME: 5, CTIME: 7, UID: 9, GID: 10,
   /** Of a directory: where it is, the cookie of the next name, and how many names it has. */
-  PARENT: 13, COOKIE: 14, COUNT: 15,
-  WORDS: 16,
+  PARENT: 11, COOKIE: 12, COUNT: 13,
+  /** Of anything else: when the contents changed last, or 0 when that is `MTIME`. */
+  CONTENTS: 11, SIZE_HIGH: 13,
+  /** And a device number, or a program of the system image plus one, whose contents are there. */
+  DEVICE: 14,
+  WORDS: 15,
 } as const
 /** A name on disk: the file, its type above the length in bytes, then the bytes. */
 export const SavedName = { CHILD: 0, LENGTH: 1, NAME: 2 } as const
@@ -70,53 +72,43 @@ export class Words {
 }
 
 const HIGH = 2 ** 32
-const NANOS = 1e9
-const NANO_BITS = 30
-const EARLIEST = -(2 ** 31)
-const LATEST = 2 ** 34 - 2 ** 31 - 1
-
-function putTime(m: Int32Array, at: number, ms: number): void {
-  let seconds = Math.min(Math.max(Math.floor(ms / 1000), EARLIEST), LATEST)
-  let nanos = Math.round((ms - seconds * 1000) * 1e6)
-  if (nanos >= NANOS) {
-    seconds++
-    nanos = 0
-  }
-  m[at] = seconds
-  m[at + 1] = Math.max(0, nanos) | (((seconds - (seconds | 0)) / HIGH) << NANO_BITS)
-}
-/** Milliseconds, with a fraction. */
-export function timeAt(m: Int32Array, at: number): number {
-  const extra = m[at + 1]!
-  return (m[at]! + (extra >>> NANO_BITS) * HIGH) * 1000 + (extra & ((1 << NANO_BITS) - 1)) / 1e6
-}
+export const TIME_WORDS = 2
+/** All three, which stand in the same order in memory. */
+const TIMES_WORDS = 3 * TIME_WORDS
 
 const inode = new Int32Array(Saved.WORDS)
+const isDirectoryMode = (mode: number): boolean => mode >>> TYPE_SHIFT === FileType.DIR
+
 /** Take an inode from its table. `f` is the same memory as doubles. */
 export function putInode(out: Words, w: Int32Array, f: Float64Array, at: Layout, ino: number, cut: number): void {
   const r = at.inode + ino * I.WORDS
   const size = f[(r + I.SIZE) >> 1]!
+  inode.fill(0)
   inode[Saved.MODE] = w[r + I.MODE]!
   inode[Saved.NLINK] = w[r + I.NLINK]!
   inode[Saved.SIZE] = size | 0
-  inode[Saved.SIZE_HIGH] = Math.floor(size / HIGH)
-  putTime(inode, Saved.MTIME, f[(r + I.MTIME) >> 1]!)
-  putTime(inode, Saved.CTIME, f[(r + I.CTIME) >> 1]!)
-  putTime(inode, Saved.ATIME, f[(r + I.ATIME) >> 1]!)
+  for (let i = 0; i < TIMES_WORDS; i++) inode[Saved.ATIME + i] = w[r + I.ATIME + i]!
   inode[Saved.UID] = w[r + I.UID]!
   inode[Saved.GID] = w[r + I.GID]!
-  // The same word in memory.
-  const isDirectory = w[r + I.MODE]! >>> TYPE_SHIFT === FileType.DIR
-  inode[Saved.DEVICE] = isDirectory ? 0 : w[r + I.AUX]!
-  // One that was removed has none any more.
-  inode[Saved.PARENT] = isDirectory && w[r + I.NLINK] !== 0 ? fileAt(w, at, w[r + I.PARENT]!) : 0
-  inode[Saved.COOKIE] = w[r + I.COOKIE]!
-  inode[Saved.COUNT] = isDirectory ? w[r + I.COUNT]! : 0
+  if (isDirectoryMode(w[r + I.MODE]!)) putDirectory(w, at, r)
+  else putFile(w, r, size)
   let count: number = Saved.WORDS
   while (inode[count - 1] === 0) count--
   const to = out.room(INODE_HEAD + count)
   out.words.set([Record.INODE, fileAt(w, at, ino), cut, count], to)
   out.words.set(inode.subarray(0, count), to + INODE_HEAD)
+}
+function putDirectory(w: Int32Array, at: Layout, r: number): void {
+  // One that was removed is in none any more.
+  inode[Saved.PARENT] = w[r + I.NLINK] === 0 ? 0 : fileAt(w, at, w[r + I.PARENT]!)
+  inode[Saved.COOKIE] = w[r + I.COOKIE]!
+  inode[Saved.COUNT] = w[r + I.COUNT]!
+}
+function putFile(w: Int32Array, r: number, size: number): void {
+  inode[Saved.SIZE_HIGH] = Math.floor(size / HIGH)
+  inode[Saved.DEVICE] = w[r + I.AUX]!
+  const isSame = w[r + I.CONTENTS] === w[r + I.MTIME] && w[r + I.CONTENTS + 1] === w[r + I.MTIME + 1]
+  if (!isSame) for (let i = 0; i < TIME_WORDS; i++) inode[Saved.CONTENTS + i] = w[r + I.CONTENTS + i]!
 }
 
 /**
@@ -126,22 +118,26 @@ export function putInode(out: Words, w: Int32Array, f: Float64Array, at: Layout,
 export function takeInode(words: Int32Array, from: number, length: number, m: Int32Array, f: Float64Array, r: number, file: number): void {
   inode.fill(0)
   for (let i = 0; i < length; i++) inode[i] = words[from + i]!
-  const isDirectory = inode[Saved.MODE]! >>> TYPE_SHIFT === FileType.DIR
   m[r + I.MODE] = inode[Saved.MODE]!
   m[r + I.UID] = inode[Saved.UID]!
   m[r + I.GID] = inode[Saved.GID]!
   m[r + I.NLINK] = inode[Saved.NLINK]!
-  f[(r + I.SIZE) >> 1] = inode[Saved.SIZE_HIGH]! * HIGH + (inode[Saved.SIZE]! >>> 0)
-  f[(r + I.ATIME) >> 1] = timeAt(inode, Saved.ATIME)
-  f[(r + I.MTIME) >> 1] = timeAt(inode, Saved.MTIME)
-  f[(r + I.CTIME) >> 1] = timeAt(inode, Saved.CTIME)
-  m[r + I.COOKIE] = inode[Saved.COOKIE]!
-  m[r + I.AUX] = inode[Saved.DEVICE]!
-  m[r + I.COUNT] = inode[Saved.COUNT]!
-  m[r + I.ABSENT] = isDirectory && inode[Saved.COUNT]! > 0 ? 1 : 0
+  for (let i = 0; i < TIMES_WORDS; i++) m[r + I.ATIME + i] = inode[Saved.ATIME + i]!
   m[r + I.FILE] = file | ON_DISK
   m[r + I.CUT] = NO_CUT
+  const isDirectory = isDirectoryMode(inode[Saved.MODE]!)
+  f[(r + I.SIZE) >> 1] = (isDirectory ? 0 : inode[Saved.SIZE_HIGH]!) * HIGH + (inode[Saved.SIZE]! >>> 0)
+  if (isDirectory) {
+    m[r + I.COOKIE] = inode[Saved.COOKIE]!
+    m[r + I.COUNT] = inode[Saved.COUNT]!
+    m[r + I.ABSENT] = inode[Saved.COUNT]! > 0 ? 1 : 0
+    return
+  }
+  m[r + I.AUX] = inode[Saved.DEVICE]!
+  const source = isContentsLeftOut() ? Saved.MTIME : Saved.CONTENTS
+  for (let i = 0; i < TIME_WORDS; i++) m[r + I.CONTENTS + i] = inode[source + i]!
 }
+const isContentsLeftOut = (): boolean => inode[Saved.CONTENTS] === 0 && inode[Saved.CONTENTS + 1] === 0
 
 export function putEntry(out: Words, w: Int32Array, at: Layout, d: number): void {
   const r = at.dentry + d * D.WORDS

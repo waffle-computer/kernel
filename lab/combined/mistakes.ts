@@ -138,6 +138,22 @@ const { calls, kernel } = host
   results["and a program of the system image keeps the program's"] = cut("/usr/bin/clear", 4) === "\0asm"
 }
 {
+  // `cp -p` and `tar` give a new program the date of the old one.
+  const { files } = calls
+  const dated = (): void => {
+    const handle = files.open(ROOT_INO, "/tmp/program", OpenFlag.WRITE, 0)
+    files.utimes(handle, 1n, 1n)
+    files.close(handle)
+  }
+  await sh(host, "cp /usr/bin/clear /tmp/program")
+  dated()
+  await sh(host, "/tmp/program")
+  await sh(host, "cat /usr/bin/execs >/tmp/program")
+  dated()
+  const { out } = await sh(host, "/tmp/program show new")
+  results["a program that was replaced is not run again, although it has the same date"] = out.startsWith("3 [/tmp/program] [show] [new]")
+}
+{
   // The signal that ends a process comes after its call has decided to wait, and before that notes the wake count.
   const ended = (): { seat: Seat<Task>; spec: BlockingImport; sleeps: (p: Task) => boolean } => {
     const task = new Task(kernel.createHost(0), 0)

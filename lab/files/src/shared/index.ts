@@ -1,6 +1,7 @@
+import { FileType, ROOT_INO } from "../store.ts"
 import { NO_CUT } from "./layout.ts"
 import { VALUE_WORDS } from "./node.ts"
-import { type Changes, eachRecord, Saved, SavedName } from "./records.ts"
+import { type Changes, eachRecord, Saved, SavedName, TIME_WORDS, TYPE_SHIFT } from "./records.ts"
 import { Tree } from "./tree.ts"
 
 /** What the tree holds of a file, in the order it stands there. The argument follows the file's number and this. */
@@ -35,7 +36,17 @@ export interface BlockChanges {
  */
 export class Index implements Changes {
   private blocks: BlockChanges = { placed: () => {}, freed: () => {} }
+  /** Above the number of every file that a commit had, also of those that are gone. */
+  nextFile = ROOT_INO + 1
+  /** The latest time at which a file or a directory changed, as in memory. Every change also changes one that is left. */
+  readonly latest = new Int32Array(TIME_WORDS)
   constructor(readonly tree: Tree) {}
+
+  /** The two of them, from an older commit than what will be applied. */
+  startFrom(nextFile: number, latest: Int32Array): void {
+    this.nextFile = nextFile
+    this.latest.set(latest)
+  }
 
   /** Make the records of a commit true, in this order. */
   apply(words: Int32Array, blocks: BlockChanges): void {
@@ -60,6 +71,13 @@ export class Index implements Changes {
     this.put(file, Item.INODE, 0, words, at, count)
     if (count <= Saved.NLINK || words[at + Saved.NLINK] === 0) this.tree.put(NO_FILE, Item.ORPHAN, file, 0)
     if (cut !== NO_CUT) this.cut(file, cut)
+    this.nextFile = Math.max(this.nextFile, file + 1)
+    this.changedAt(words[at + Saved.CTIME]!, words[at + Saved.CTIME + 1]!)
+  }
+  private changedAt(low: number, high: number): void {
+    const { latest } = this
+    const isLater = high > latest[1]! || (high === latest[1] && low >>> 0 > latest[0]! >>> 0)
+    if (isLater) latest.set([low, high])
   }
 
   name(directory: number, cookie: number, words: Int32Array, at: number, count: number): void {
@@ -226,7 +244,9 @@ export class Index implements Changes {
     const orphans = new Set(this.orphans())
     for (const [file, inode] of inodes) {
       if (((inode[Saved.NLINK] ?? 0) === 0) !== orphans.has(file)) bad.push(`file ${file} is ${orphans.has(file) ? "" : "not "}listed as one without a name`)
-      if ((inode[Saved.COUNT] ?? 0) !== (names.get(file) ?? 0)) bad.push(`directory ${file} counts ${inode[Saved.COUNT]}, has ${names.get(file)}`)
+      const count = inode[Saved.MODE]! >>> TYPE_SHIFT === FileType.DIR ? inode[Saved.COUNT] : 0
+      if ((count ?? 0) !== (names.get(file) ?? 0)) bad.push(`directory ${file} counts ${count}, has ${names.get(file)}`)
+      if (file >= this.nextFile) bad.push(`file ${file}, the next one is ${this.nextFile}`)
     }
     return bad
   }

@@ -1,4 +1,5 @@
 /** Preview 1 and `runtime_*` numbers, and the few encoders every kernel shares. See docs/host-abi.md. */
+import { TIME_NOW } from "../files/src/time.ts"
 export * from "../../packages/waffle/core/control/errno.ts"
 export {
   FT_CHAR,
@@ -151,6 +152,22 @@ export function writeNs(view: DataView, ptr: number, ms: number): void {
   const sum = (scaledHigh % 0x1000) * 0x100000 + low
   view.setUint32(ptr, sum % 0x100000000, true)
   view.setUint32(ptr + 4, Math.floor(scaledHigh / 0x1000) + Math.floor(sum / 0x100000000), true)
+}
+/** `fd_filestat_set_times` flags. */
+export enum SetTime {
+  ATIME = 1,
+  ATIME_NOW = 2,
+  MTIME = 4,
+  MTIME_NOW = 8,
+}
+/** What a program wants for one of a file's times, for `Calls.setTimes`. */
+export function pickTime(flags: number, set: SetTime, setNow: SetTime, ns: bigint): bigint | undefined {
+  if ((flags & setNow) !== 0) return TIME_NOW
+  return (flags & set) !== 0 ? ns : undefined
+}
+/** The three times of a `Stat`, as they are. */
+export function writeTimes(view: DataView, ptr: number, times: Int32Array): void {
+  for (let i = 0; i < times.length; i++) view.setInt32(ptr + i * 4, times[i]!, true)
 }
 export function msOfNs(ns: bigint): number {
   return Number(ns / 1000n) / 1000

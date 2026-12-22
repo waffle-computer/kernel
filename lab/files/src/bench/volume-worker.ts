@@ -71,7 +71,7 @@ function pulse(store: SharedStore, { stop, askedAt }: VolumeOrder): unknown {
   const long: { ms: number; kind: number; loads: number; syncs: number; parks: number }[] = []
   const kinds = [
     (i: number) => store.write(h, bytes, (i * 100) % 40_000),
-    (i: number) => store.utimes(h, NaN, i),
+    (i: number) => store.utimes(h, undefined, BigInt(i)),
     () => store.close(must(store.open(ROOT_INO, "/pulse-new", NEW, 0o644), "open")),
     () => store.unlink(ROOT_INO, "/pulse-new"),
   ]
