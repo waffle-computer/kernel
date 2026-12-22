@@ -4,7 +4,7 @@ import type { SharedDisk } from "../src/shared/disk.ts"
 import { Head, layoutOf, PAGE } from "../src/shared/layout.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
 import { openVolume } from "../src/shared/volume.ts"
-import { OpenFlag, ROOT_INO } from "../src/store.ts"
+import { newStat, OpenFlag, ROOT_INO } from "../src/store.ts"
 import { MemoryFile } from "./memory-file.ts"
 
 test("creating and replacing files goes on when freed inodes and names wait for a commit", () => {
@@ -40,16 +40,16 @@ const PAGES = 64
 /** Pages that a program with many unsaved ones leaves free: four so that one on disk can always come in, and four for others. */
 const LEFT_BY_BUSY = 8
 /** A volume with so few pages that files push each other out. A call that fetches without end fails. */
-function crowded(pages = PAGES): { store: SharedStore; disk: SharedDisk; commits: () => number; loads: () => number; write: (path: string, pages: number, value: number) => number } {
+function crowded(pages = PAGES): { store: SharedStore; disk: SharedDisk; commits: () => number; loads: (ino?: number) => number; write: (path: string, pages: number, value: number) => number } {
   const at = layoutOf({ inodes: 64, dentries: 64, handles: 16, pages })
   const memory = new SharedArrayBuffer(at.bytes)
   const disk = openVolume(memory, at, 9, new MemoryFile())
   const store = new SharedStore(memory, at, 1)
   store.onSync = () => disk.commit()
-  let loads = 0
+  const loads: number[] = []
   store.loader = {
     load: (ino, first, count) => {
-      if (++loads > 1000) throw new Error(`still fetching page ${first}`)
+      if (loads.push(ino) > 1000) throw new Error(`still fetching page ${first}`)
       return disk.load(ino, first, count)
     },
   }
@@ -58,7 +58,7 @@ function crowded(pages = PAGES): { store: SharedStore; disk: SharedDisk; commits
     expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
     return h
   }
-  return { store, disk, commits: () => disk.commits, loads: () => loads, write }
+  return { store, disk, commits: () => disk.commits, loads: (ino) => loads.filter((one) => ino === undefined || one === ino).length, write }
 }
 
 test("a read ends when unsaved pages leave too little room for all of it", () => {
@@ -106,7 +106,11 @@ test("pages in use stay in memory while a program streams far more than fits", (
     if (round % 3 === 0) expect(store.sync()).toBe(0)
   }
   expect(disk.evicted).toBeGreaterThan(5000)
-  expect(loads()).toBe(0)
+  const stat = newStat()
+  expect(store.stat(ROOT_INO, "/used", true, stat)).toBe(0)
+  expect(loads(stat.ino)).toBe(0)
+  // The other files are written over. For that it is enough to look up once where their pages are.
+  expect(loads()).toBeLessThanOrEqual(60)
 })
 
 const STREAMED = 4000

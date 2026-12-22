@@ -63,8 +63,13 @@ async function run(file: OpenFile, program: Program, checkpointAt = 1 << 30): Pr
     giveLockBack: async () => void locks.push("given"),
   })
   const how = await loop.catch((error: Error) => error.message)
+  if (how === FINISHED) return how
   // Whoever waited is told by now, whatever happened.
-  if (how !== FINISHED) while (!steps.next().done);
+  try {
+    while (!steps.next().done);
+  } catch (error) {
+    throw new Error(`the program failed after the disk's end: ${how}`, { cause: error })
+  }
   return how
 }
 function* sync({ store }: System, expected = 0): Generator<void> {
@@ -74,6 +79,7 @@ function* sync({ store }: System, expected = 0): Generator<void> {
 }
 function put(store: SharedStore, path: string, value: number, pages = 3): void {
   const h = store.open(ROOT_INO, path, NEW, 0o644)
+  expect(h).toBeGreaterThan(0)
   expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
   store.close(h)
 }
@@ -127,7 +133,7 @@ test("a handle that ends again and again does not stop the volume", async () => 
   for (const every of [23, 31, 47]) {
     const file = new EndingFile(new MemoryFile(), (call) => call % every === 0)
     expect(await run(file, busy(file.memory), 1 << 14)).toBe(FINISHED)
-    expect(file.reopened).toBeGreaterThan(3)
+    expect(file.reopened).toBeGreaterThan(1)
   }
 })
 

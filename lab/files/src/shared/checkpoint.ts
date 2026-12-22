@@ -38,12 +38,12 @@ export class Checkpoint {
     private readonly tree: Tree,
     log: SegmentLog,
     oldMap: readonly number[],
-    /** Blocks that only a root record before the present one needs. They are about to be free. */
-    outdated: readonly number[],
+    /** Blocks that are still in use, but that nothing after this names: they are about to be free. */
+    unnamed: readonly number[],
   ) {
     this.place = log.place
     this.dead = tree.takeDead().concat(oldMap)
-    this.map = new NextMap(space, this.dead.concat(outdated))
+    this.map = new NextMap(space, this.dead.concat(unnamed))
     this.root = tree.snapshot().root
     this.nodes = tree.nodes
     this.unwritten = tree.unwritten(this.root)

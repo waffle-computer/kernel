@@ -1,6 +1,7 @@
 import type { DiskFile } from "../src/shared/disk-file.ts"
 
-const SECTOR = 512
+/** What a disk writes whole or not at all. */
+export const SECTOR = 512
 /** A file that can crash: any of the sectors written since the last flush may be lost. */
 export class MemoryFile implements DiskFile {
   data = new Uint8Array(0)

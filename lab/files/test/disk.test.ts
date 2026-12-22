@@ -4,10 +4,10 @@ import type { SharedDisk } from "../src/shared/disk.ts"
 import { loseDisk } from "../src/shared/disk-state.ts"
 import { Head, type Layout, layoutOf, LoadField, LoadState, PAGE, type Sizes } from "../src/shared/layout.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
-import { ROOT_BLOCKS } from "../src/shared/space.ts"
+import { ROOT_BLOCKS, SEGMENT } from "../src/shared/space.ts"
 import { openVolume } from "../src/shared/volume.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO } from "../src/store.ts"
-import { MemoryFile } from "./memory-file.ts"
+import { MemoryFile, SECTOR } from "./memory-file.ts"
 
 const DISK = 9
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
@@ -122,6 +122,55 @@ test("names can be saved and files deleted on a disk that is full to the last by
   expect(contents(disk)).toBe(0)
   expect(put(store, "/again", 32, 5)).toBe(32 * PAGE)
   expect(store.sync()).toBe(0)
+})
+
+/** Take every free block of a volume that may not grow, except as many as stay in `left`. */
+function takeAll({ space }: SharedDisk): number[] {
+  const taken: number[] = []
+  try {
+    for (;;) {
+      const run = space.take(256)
+      for (let i = 0; i < run.count; i++) taken.push(run.block + i)
+    }
+  } catch {
+    return taken
+  }
+}
+
+test("a commit that reached the log only at the second try stays when the next one is cut short", () => {
+  const { store, disk, file } = volume()
+  put(store, "/a", 3, 1)
+  expect(store.sync()).toBe(0)
+  const log = disk.log.place.segment * SEGMENT
+  file.write = (from, options) => {
+    if (options.at >= log && options.at < log + SEGMENT) throw new DOMException("no more room", "QuotaExceededError")
+    return MemoryFile.prototype.write.call(file, from, options)
+  }
+  expect(put(store, "/a", 3, 2)).toBe(3 * PAGE)
+  expect(store.sync()).toBe(-Errno.NOSPC)
+  // The contents did reach the disk. The records of that go into the next group, together with the end of the file.
+  const stat = newStat()
+  expect(store.stat(ROOT_INO, "/a", true, stat)).toBe(0)
+  const first = [0, 1, 2].map((page) => disk.index.blockOf(stat.ino, page))
+  expect(store.unlink(ROOT_INO, "/a")).toBe(0)
+  file.write = MemoryFile.prototype.write
+  expect(store.sync()).toBe(0)
+  // Leave the next commit only the blocks of the file that is gone, if they are free.
+  file.limit = file.data.length
+  const taken = takeAll(disk)
+  const free = first.filter((block) => taken.includes(block))
+  for (const block of free.length > 0 ? free : taken.slice(-3)) disk.space.release(block)
+  const chunk = (disk.log.place.segment * SEGMENT + disk.log.place.at) / SECTOR
+  let cut: MemoryFile | undefined
+  file.flush = () => {
+    cut ??= file.crashed((sector) => sector < chunk || sector >= chunk + PAGE / SECTOR)
+    MemoryFile.prototype.flush.call(file)
+  }
+  expect(put(store, "/b", 3, 3)).toBe(3 * PAGE)
+  expect(store.sync()).toBe(0)
+  const { store: found } = volume(cut)
+  expect(found.stat(ROOT_INO, "/a", true, newStat())).toBe(-Errno.NOENT)
+  expect(found.stat(ROOT_INO, "/b", true, newStat())).toBe(-Errno.NOENT)
 })
 
 test("an open file without a name keeps its contents on disk until it is closed", () => {

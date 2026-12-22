@@ -3,6 +3,7 @@ import { writeFileSync } from "node:fs"
 import { check, checkDisk } from "../src/shared/check.ts"
 import type { SharedDisk } from "../src/shared/disk.ts"
 import { Head, layoutOf, Sizes } from "../src/shared/layout.ts"
+import { Space } from "../src/shared/space.ts"
 import { openVolume } from "../src/shared/volume.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
@@ -134,6 +135,12 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
   }
   /** Let the volume's file grow no more and take nearly all blocks it has free, or end that. */
   const hogged: number[] = []
+  // No file has these, so they must not get into the map on disk either.
+  if (opened) opened.disk.space.picture = () => {
+    const bits = Space.prototype.picture.call(opened.disk.space)
+    for (const block of hogged) bits[block >> 5]! &= ~(1 << (block & 31))
+    return bits
+  }
   const toggleRoom = ({ disk: { space }, file }: Volume): void => {
     if (file.limit !== Infinity) {
       file.limit = Infinity
