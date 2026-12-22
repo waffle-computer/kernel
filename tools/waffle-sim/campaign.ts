@@ -1,4 +1,4 @@
-import { sha256 } from "./canonical.ts"
+import { canonical, sha256 } from "./canonical.ts"
 import type { Counts } from "./properties.ts"
 import { formatSeed, type Seed } from "./random.ts"
 import { JobKind, type FailureSummary, type RunSummary, type Usage } from "./shard.ts"
@@ -148,4 +148,16 @@ export async function runCampaign(options: CampaignOptions): Promise<CampaignRep
       await checkMinimized(options, failures),
     ),
   }
+}
+
+/**
+ * Why `repeated`, which ran the last seeds of `all` in other processes, does not confirm them. A
+ * share that failed after its last trace has the right bytes and still proves nothing.
+ */
+export function repeatProblems(all: CampaignReport, repeated: CampaignReport): readonly string[] {
+  const seeds = new Map(all.runs.map((run) => [run.seed, canonical(run)]))
+  const changed = repeated.runs.filter((run) => seeds.get(run.seed) !== canonical(run))
+  return all.problems
+    .concat(repeated.problems)
+    .concat(changed.map(({ seed }) => `seed ${seed} gave another trace the second time`))
 }

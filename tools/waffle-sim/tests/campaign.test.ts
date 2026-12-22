@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { runCampaign, type CampaignOptions } from "../campaign.ts"
+import { repeatProblems, runCampaign, type CampaignOptions } from "../campaign.ts"
 import { prepareSubject, runSeed } from "../run.ts"
 import { JobKind } from "../shard.ts"
 import { shrinkFailure } from "../shrink.ts"
@@ -112,4 +112,22 @@ test("a campaign fails when a process ends badly after its last report", async (
   const report = await campaign({ main, seeds: [1n, 2n], requireCoverage: false })
   expect(report.runs).toHaveLength(2)
   expect(report.problems).toEqual(["share 1 of 1: the process ended with 3 after its last report"])
+})
+
+test("a repeat confirms nothing when its traces differ or its process ends badly", async () => {
+  const seeds = [1n, 2n]
+  const main = join(import.meta.dir, "suites", "bad-exit.ts")
+  const [all, repeated] = await Promise.all([
+    campaign({ seeds, requireCoverage: false }),
+    campaign({ main, seeds: seeds.slice(1), requireCoverage: false }),
+  ])
+  const badExit = "share 1 of 1: the process ended with 3 after its last report"
+  expect(repeated.runs).toEqual(all.runs.slice(1))
+  expect(repeatProblems(all, all)).toEqual([])
+  expect(repeatProblems(all, repeated)).toEqual([badExit])
+  const [first, last] = all.runs
+  const changed = { ...all, runs: [first!, { ...last!, hash: "another" }] }
+  expect(repeatProblems(all, changed)).toEqual([
+    "seed 0x0000000000000002 gave another trace the second time",
+  ])
 })

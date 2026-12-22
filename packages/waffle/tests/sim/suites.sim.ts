@@ -2,7 +2,11 @@ import { expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { runCampaign, type CampaignOptions } from "../../../../tools/waffle-sim/campaign.ts"
+import {
+  repeatProblems,
+  runCampaign,
+  type CampaignOptions,
+} from "../../../../tools/waffle-sim/campaign.ts"
 import type { Suite } from "./simulator.ts"
 import { suites } from "./suites.ts"
 
@@ -40,8 +44,7 @@ for (const suite of suites) {
       campaign(suite, { jobs: 2 }),
       campaign(suite, { jobs: 3, seeds: REPEATED_SEEDS, requireCoverage: false }),
     ])
-    expect(all.problems).toEqual([])
-    expect(repeated.runs).toEqual(all.runs.slice(-REPEATED_SEEDS.length))
+    expect(repeatProblems(all, repeated)).toEqual([])
   })
 
   for (const mutant of suite.mutants) {
