@@ -1,6 +1,6 @@
 /**
  * What a sync access handle does when the device fails, for one file and one kind of call at a time, and beside it what a
- * closed handle does and one whose WebKit network process has ended. Usage: bun faults.ts ENGINE
+ * closed handle does and one whose WebKit network process has ended. Usage: bun faults.ts ENGINE [restart]
  */
 import { mkdtemp, rm } from "node:fs/promises"
 import { closeSync, openSync, readSync, writeSync } from "node:fs"
@@ -9,6 +9,9 @@ import { type Engine, ISOLATED, NETWORK_PROCESS, openTabs } from "./browser.ts"
 
 const HERE = import.meta.dir
 const HANG_MS = 8000
+const ASLEEP_MS = 2000
+/** `restart` leaves out everything but the restarts of WebKit's network process. */
+const isRestartOnly = process.argv[3] === "restart"
 const engine = (process.argv[2] ?? "chromium") as Engine
 /** As in `fault.c`. */
 const Op = { write: 0, read: 1, truncate: 2, flush: 3 } as const
@@ -126,6 +129,20 @@ async function networkEnds(order: readonly string[]): Promise<void> {
   say(`the network process ended, first ${order[0]}`, { at, later, reopened })
   await close()
 }
+/** The same for a Worker that sleeps meanwhile, as the disk Worker does. It hears of nothing until it goes back to its event loop. */
+async function networkEndsAsleep(order: readonly string[]): Promise<void> {
+  const { name, ask, close } = await subject()
+  const answer = ask("asleep", { ms: ASLEEP_MS, calls: order.concat(order) })
+  await Bun.sleep(ASLEEP_MS / 4)
+  const [pid] = await tabs.processes(NETWORK_PROCESS)
+  process.kill(pid!, "SIGKILL")
+  const awake: unknown = JSON.parse(await answer)
+  const later: Record<string, string> = {}
+  for (const op of order) later[op] = await ask(op)
+  const reopened = { close: await ask("close"), again: await ask("again", { look: name }), size: await ask("size"), read: await ask("read") }
+  say(`the network process ended while the Worker slept, first ${order[0]}`, { awake, later, reopened })
+  await close()
+}
 
 let isBad = false
 const attempt = async (what: string, work: () => Promise<void>): Promise<void> => {
@@ -136,14 +153,18 @@ const attempt = async (what: string, work: () => Promise<void>): Promise<void> =
     say(`${what} FAILED`, String((error as Error).stack ?? error).slice(0, 600))
   }
 }
-await attempt("closed", closedHandle)
-for (const [call, op] of CALLS) await attempt(call, () => deviceFails(call, op, "EIO"))
-await attempt("flush once", flushFailsOnce)
-await attempt("stays broken", staysBroken)
-for (const [call, op] of [["write", "write"], ["grow", "truncate"], ["flush", "flush"]] as const) await attempt(call, () => deviceFails(call, op, "ENOSPC"))
+async function devices(): Promise<void> {
+  await attempt("closed", closedHandle)
+  for (const [call, op] of CALLS) await attempt(call, () => deviceFails(call, op, "EIO"))
+  await attempt("flush once", flushFailsOnce)
+  await attempt("stays broken", staysBroken)
+  for (const [call, op] of [["write", "write"], ["grow", "truncate"], ["flush", "flush"]] as const) await attempt(call, () => deviceFails(call, op, "ENOSPC"))
+}
+if (!isRestartOnly) await devices()
 if (engine === "webkit") {
   await attempt("network", () => networkEnds(["grow", "size", "write", "read", "flush"]))
   await attempt("network", () => networkEnds(["write", "flush", "read", "size", "shrink"]))
+  for (const first of ["growFar", "writeFar", "write", "flush"]) await attempt("asleep", () => networkEndsAsleep([first, "size", "write", "flush", "read"]))
 }
 await tabs.close()
 closeSync(fd)

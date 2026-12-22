@@ -20,6 +20,9 @@ const ops = {
     return `${handle.read(into, { at: PAGE })} bytes of ${into[0]}`
   },
   grow: () => handle.truncate(16 * PAGE),
+  /** Far beyond the room that WebKit's network process has granted so far. */
+  growFar: () => handle.truncate(16_384 * PAGE),
+  writeFar: () => handle.write(page(3), { at: 32_768 * PAGE }),
   shrink: () => handle.truncate(PAGE),
   flush: () => handle.flush(),
   size: () => handle.getSize(),
@@ -30,6 +33,19 @@ const ops = {
     handle = await entry.createSyncAccessHandle()
     return "opened"
   },
+  /** Sleep as the disk Worker does, then make these calls without going back to the event loop in between. */
+  asleep({ ms, calls }) {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+    return JSON.stringify(calls.map((op) => `${op}: ${attempt(ops[op])}`))
+  },
+}
+function attempt(work) {
+  try {
+    const value = work()
+    return value === undefined ? "ok" : String(value)
+  } catch (error) {
+    return `${error.name}: ${error.message}`
+  }
 }
 onmessage = async ({ data: { op, args } }) => {
   try {
