@@ -71,6 +71,8 @@ export interface HostOptions {
   readonly five?: string
   readonly trace?: (line: string) => void
   readonly diagnostic?: (text: string) => void
+  /** Programs that run JavaScript in their Worker, see `lab/threads/lane`. */
+  readonly lanes?: readonly string[]
   /** Tell the other Workers about a program that this one compiled. */
   readonly share?: (compiled: Compiled) => void
   /** Tell them about a shared memory that this one made, and how many pages such a memory may have. */
@@ -109,7 +111,7 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
 export abstract class Host implements Lifecycle {
   readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, starved: 0, threads: 0 }
   readonly calls: CombinedCalls
-  private readonly five: (caller: Caller) => FiveCalls
+  protected readonly five: (caller: Caller) => FiveCalls
   readonly slots: Slots
   readonly shared: SharedImages
   readonly meteredCalls: number
@@ -156,7 +158,7 @@ export abstract class Host implements Lifecycle {
     this.shared.learn(known)
     this.askJobs()
   }
-  private programOf(id: number, version: number, name = ""): Program {
+  protected programOf(id: number, version: number, name = ""): Program {
     const key = version ? `${name}:${version}` : String(id)
     let program = this.programs.get(key)
     if (!program) this.programs.set(key, (program = new Program(name || key, id)))
@@ -286,7 +288,7 @@ export abstract class Host implements Lifecycle {
     const image = this.threadImage(program, memory)
     const size = Math.max(pages, program.first.pages)
     grow(memory.memory, size)
-    image.exports.__waffle_clear(0, memory.size.value)
+    image.exports.__waffle_clear(0, memory.size.value * PAGE)
     memory.size.value = size
     if (pages === 0) fillMemory(image)
     return image
@@ -357,7 +359,7 @@ export abstract class Host implements Lifecycle {
   /** Let the process start another program once all of its threads have left this one. */
   private replace(p: Task, program: Program): number {
     const { kernel } = this
-    if (program.id === NONE) return -EAGAIN
+    if (program.id === NONE || this.hasLane(program)) return -EAGAIN
     const record = pack(p.argv, p.environ)
     const at = kernel.reserve(p.home, record.length)
     if (at === NONE) return -EAGAIN
@@ -379,6 +381,9 @@ export abstract class Host implements Lifecycle {
   protected outcome(image: Image, error: unknown): void {
     const p = image.place.seat.proc
     if (error !== undefined && error !== LEAVE) image.spoiled = true
+    this.conclude(p, error)
+  }
+  protected conclude(p: Task, error: unknown): void {
     if (p.over !== undefined || p.next || p.moved) return
     const signal = this.kernel.proc(p.slot, P.Kill)
     if (signal !== 0) p.over = signal === LEAVING ? this.kernel.exitOf(p.slot) : signaled(signal)
@@ -551,10 +556,14 @@ export abstract class Host implements Lifecycle {
     p.entry = undefined
     p.threaded = false
     if (p.image) this.returnMemory(p.image, p)
-    const away = !program.module || (program.id !== NONE && this.goesAway(p))
+    const away = this.hasLane(program) || !program.module || (program.id !== NONE && this.goesAway(p))
     if (away && this.send(p, program, !program.module)) return GONE
     p.next = program
     return GONE
+  }
+  /** Whether a program runs in a Worker without the tables and asks over a lane, because it runs JavaScript there. */
+  private hasLane({ id }: Program): boolean {
+    return this.kernel.bell !== undefined && id !== NONE && (this.options.lanes ?? []).includes(this.image.entries[id]!.name)
   }
   private dirOf(p: Task, path: string): number {
     this.calls.actFor(p.home)
@@ -576,7 +585,7 @@ export abstract class Host implements Lifecycle {
     return this.exec(p, { executable: names[0]!, argv: interpreterArguments(names.concat(executable), argv), environ }, scripts + 1)
   }
   /** Whether a program that is about to start should do so in another Worker. */
-  private goesAway(p: Task): boolean {
+  protected goesAway(p: Task): boolean {
     if (this.spread === Spread.NONE) return false
     return this.crowded || (this.spread !== Spread.CROWDED && this.kernel.isBackground(p.slot)) || (this.spread === Spread.STAGES && this.isStage(p))
   }
@@ -595,7 +604,8 @@ export abstract class Host implements Lifecycle {
   /** Let an idle Worker start the program of `p`. False when there is none. */
   protected send(p: Task, program: Program, queue = false): boolean {
     const { kernel } = this
-    if (!queue && !kernel.hasIdleWorker(program.id)) {
+    const lane = this.hasLane(program)
+    if (!lane && !queue && !kernel.hasIdleWorker(program.id)) {
       kernel.demandWorker()
       return false
     }
@@ -603,7 +613,9 @@ export abstract class Host implements Lifecycle {
     const at = kernel.reserve(p.slot, record.length)
     if (at === NONE) return false
     kernel.data(at, record.length).set(record)
-    p.moved = kernel.dispatchJob(p.slot, { kind: Job.Exec, module: program.id, block: at, value: 0, bytes: record.length, arena: 0, from: 0 }, queue)
+    const job: JobRequest = { kind: Job.Exec, module: program.id, block: at, value: 0, bytes: record.length, arena: 0, from: 0 }
+    p.moved = lane || kernel.dispatchJob(p.slot, job, queue)
+    if (lane) kernel.giveJob(p.slot, kernel.bell!.worker, job)
     if (p.moved) this.counters.sent++
     else kernel.releaseBlocks(at, record.length)
     return p.moved
@@ -755,7 +767,7 @@ function pack(argv: StringBlock, environ: StringBlock): Uint8Array {
   record.set(environ.bytes, head.byteLength + argv.bytes.length)
   return record
 }
-function unpack(data: Uint8Array): [StringBlock, StringBlock] {
+export function unpack(data: Uint8Array): [StringBlock, StringBlock] {
   const bytes = data.slice()
   const [argc, argBytes, envc, envBytes] = new Int32Array(bytes.buffer, 0, 4) as unknown as [number, number, number, number]
   const from = 4 * Int32Array.BYTES_PER_ELEMENT

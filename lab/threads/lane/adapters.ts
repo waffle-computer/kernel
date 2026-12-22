@@ -1,0 +1,74 @@
+/** What a program brings along to run JavaScript beside its Wasm module. Bun has such an adapter too, only larger. */
+import type { Guest } from "../../abi/wire.ts"
+
+export interface Adapter {
+  readonly imports: Readonly<Record<string, Readonly<Record<string, WebAssembly.ImportValue>>>>
+  start(exports: WebAssembly.Exports): void
+}
+/** What the C part of `jsguest` offers to scripts. Paths are texts with a NUL. */
+interface Offered {
+  readonly memory: WebAssembly.Memory
+  js_room(bytes: number): number
+  js_open(path: number, flags: number): number
+  js_read(fd: number, to: number, bytes: number): number
+  js_write(fd: number, from: number, bytes: number): number
+  js_close(fd: number): number
+  js_spawn(path: number, out: number): number
+  js_wait(pid: number): number
+}
+const O_RDONLY = 0x04000000
+
+/** A small stand-in for Bun: a script gets `os`, whose functions are the C library of its program. */
+function scriptAdapter(guest: Guest): Adapter {
+  let c: Offered
+  const encoder = new TextEncoder()
+  const decoder = new TextDecoder()
+  const put = (bytes: Uint8Array): number => {
+    const at = c.js_room(bytes.length + 1)
+    guest.bytes.set(bytes, at)
+    guest.bytes[at + bytes.length] = 0
+    return at
+  }
+  const text = (from: number, length: number): string => decoder.decode(guest.bytes.slice(from, from + length))
+  const os = {
+    read(path: string): string {
+      const fd = c.js_open(put(encoder.encode(path)), O_RDONLY)
+      if (fd < 0) throw new Error(`cannot open ${path}`)
+      const bytes = 65536
+      const at = c.js_room(bytes)
+      let all = ""
+      for (let n = c.js_read(fd, at, bytes); n > 0; n = c.js_read(fd, at, bytes)) all += text(at, n)
+      c.js_close(fd)
+      return all
+    },
+    write(line: string): number {
+      const bytes = encoder.encode(line)
+      return c.js_write(1, put(bytes), bytes.length)
+    },
+    /** Runs a shell command, and answers its status and what it printed. */
+    run(command: string): { status: number; out: string } {
+      const out = c.js_room(4)
+      const line = put(encoder.encode(command))
+      const pid = c.js_spawn(line, out)
+      if (pid < 0) throw new Error(`cannot run ${command}`)
+      const fd = guest.view.getInt32(out, true)
+      const at = c.js_room(4096)
+      let all = ""
+      for (let n = c.js_read(fd, at, 4096); n > 0; n = c.js_read(fd, at, 4096)) all += text(at, n)
+      c.js_close(fd)
+      return { status: c.js_wait(pid), out: all }
+    },
+  }
+  return {
+    imports: {
+      js: {
+        run: (from: number, length: number): number => {
+          new Function("os", text(from >>> 0, length >>> 0))(os)
+          return 0
+        },
+      },
+    },
+    start: (exports) => void (c = exports as unknown as Offered),
+  }
+}
+export const ADAPTERS: Readonly<Record<string, (guest: Guest) => Adapter>> = { jsguest: scriptAdapter }

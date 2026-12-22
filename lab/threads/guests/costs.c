@@ -1,0 +1,112 @@
+// Times system calls from the inside. Usage: costs CALL COUNT BATCHES [FILE]. Prints the milliseconds of one call, a line per batch.
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+extern char **environ;
+static char buffer[1 << 20];
+static const char *file = "/usr/bin/cat";
+static int ends[2], back[2];
+
+static double now(void) {
+  struct timespec time;
+  clock_gettime(CLOCK_MONOTONIC, &time);
+  return time.tv_sec * 1e3 + time.tv_nsec / 1e6;
+}
+static void need(int right, const char *what) {
+  if (right) return;
+  fprintf(stderr, "%s: %s\n", what, strerror(errno));
+  exit(1);
+}
+static void one_stat(void) {
+  struct stat info;
+  need(stat(file, &info) == 0 && info.st_size > 0, "stat");
+}
+static void one_open(void) {
+  int fd = open(file, O_RDONLY);
+  need(fd >= 0 && close(fd) == 0, "open");
+}
+static int input;
+static void read_bytes(size_t bytes) { need(pread(input, buffer, bytes, 0) == (ssize_t)bytes, "read"); }
+static void read_small(void) { read_bytes(4096); }
+static void read_large(void) { read_bytes(65536); }
+static void read_huge(void) { read_bytes(1 << 20); }
+// A byte into a pipe of its own and out again. Nobody has to be woken.
+static void one_pipe(void) {
+  char byte = 'x';
+  need(write(ends[1], &byte, 1) == 1 && read(ends[0], &byte, 1) == 1, "pipe");
+}
+// A byte to a child that sends it back, so both have to be woken.
+static void round_trip(void) {
+  char byte = 'x';
+  need(write(ends[1], &byte, 1) == 1 && read(back[0], &byte, 1) == 1, "round trip");
+}
+static void one_child(void) {
+  char *arguments[] = {"clear", NULL};
+  int status;
+  pid_t pid;
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_addopen(&actions, 1, "/dev/null", O_WRONLY, 0);
+  int error = posix_spawnp(&pid, "clear", &actions, NULL, arguments, environ);
+  posix_spawn_file_actions_destroy(&actions);
+  if (error) errno = error;
+  need(!error && waitpid(pid, &status, 0) == pid && status == 0, "child");
+}
+static void one_pid(void) { need(getppid() >= 0, "getppid"); }
+
+static pid_t start_echo(const char *self) {
+  posix_spawn_file_actions_t actions;
+  posix_spawn_file_actions_init(&actions);
+  posix_spawn_file_actions_adddup2(&actions, ends[0], 0);
+  posix_spawn_file_actions_adddup2(&actions, back[1], 1);
+  for (int i = 0; i < 2; i++) {
+    posix_spawn_file_actions_addclose(&actions, ends[i]);
+    posix_spawn_file_actions_addclose(&actions, back[i]);
+  }
+  char *arguments[] = {(char *)self, "echo", "0", "0", NULL};
+  pid_t pid;
+  int error = posix_spawnp(&pid, self, &actions, NULL, arguments, environ);
+  if (error) errno = error;
+  need(!error, "echo");
+  return pid;
+}
+static int echo(void) {
+  char byte;
+  while (read(0, &byte, 1) == 1) need(write(1, &byte, 1) == 1, "write");
+  return 0;
+}
+
+static const struct { const char *name; void (*call)(void); } CALLS[] = {
+  {"pid", one_pid}, {"stat", one_stat}, {"open", one_open}, {"read4k", read_small}, {"read64k", read_large}, {"read1m", read_huge},
+  {"pipe", one_pipe}, {"round", round_trip}, {"child", one_child},
+};
+int main(int count, char **arguments) {
+  if (count < 4) return 2;
+  if (strcmp(arguments[1], "echo") == 0) return echo();
+  int times = atoi(arguments[2]), batches = atoi(arguments[3]);
+  if (count > 4) file = arguments[4];
+  for (size_t i = 0; i < sizeof CALLS / sizeof *CALLS; i++) {
+    if (strcmp(CALLS[i].name, arguments[1])) continue;
+    void (*call)(void) = CALLS[i].call;
+    need(pipe(ends) == 0 && pipe(back) == 0, "pipe");
+    if (strncmp(arguments[1], "read", 4) == 0) need((input = open(file, O_RDONLY)) >= 0, file);
+    pid_t child = call == round_trip ? start_echo(arguments[0]) : 0;
+    for (int batch = 0; batch < batches; batch++) {
+      double from = now();
+      for (int n = 0; n < times; n++) call();
+      printf("%.6f\n", (now() - from) / times);
+    }
+    if (child) kill(child, SIGKILL);
+    return 0;
+  }
+  return 2;
+}

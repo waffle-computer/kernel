@@ -1,0 +1,45 @@
+/** Programs whose JavaScript runs in their Worker's realm. `attack` tries to do harm with all that such a realm can reach. */
+import type { Cases } from "../../combined/check.ts"
+
+const js = (script: string): string => `jsguest -e '${script}'`
+/**
+ * It gets hold of the lane by watching what the program's own code hands to `Atomics`, and then writes anything at all
+ * into the buffers, asks for calls that do not exist, and goes on using the lane.
+ */
+const ATTACK = `
+const { load, store, notify } = Atomics
+const seen = new Set()
+Atomics.load = (words, at) => { seen.add(words); return load(words, at) }
+os.read("/work/f")
+let x = Number(os.read("/work/seed")) | 0
+const random = () => (x = (Math.imul(x, 1103515245) + 12345) & 0x7fffffff) >>> 8
+for (let round = 0; round < 300; round++) {
+  for (const words of seen) {
+    const all = new Int32Array(words.buffer)
+    for (let i = 0; i < 6; i++) store(all, random() % all.length, random() % 3 ? random() % 90 - 4 : random() << 9)
+    notify(all, 0)
+  }
+  if (round % 50 === 49) os.read("/work/f")
+}`
+
+export const LANE_CASES: Cases = [
+  [js(`os.write("hello\\n")`), "hello\n"],
+  [`cd /work; echo data > f; ${js(`os.write(os.read("f"))`)}`, "data\n"],
+  [`echo 'os.write("from a file\\n")' > /work/s.js; jsguest /work/s.js`, "from a file\n"],
+  [js(`const { status, out } = os.run("echo a; exit 3"); os.write(out + status + "\\n")`), "a\n3\n"],
+  [js(`for (let i = 0; i < 5; i++) os.write(os.run("echo child " + i).out)`), "child 0\nchild 1\nchild 2\nchild 3\nchild 4\n"],
+  [`${js(`os.write("x".repeat(60000).repeat(5))`)} | wc -c`, "300000\n"],
+  [`seq 1 20000 > /work/n; ${js(`os.write(String(os.read("/work/n").length) + "\\n")`)}; wc -c < /work/n`, "108894\n108894\n"],
+  [`${js(`throw new Error("broken")`)}; echo $?`, "1\n"],
+  [`${js(`const f = () => f() + 1; f()`)}; echo $?`, "139\n"],
+  [`${js(`for (;;);`)} & kill -9 $!; wait $!; echo $?`, "137\n"],
+  [`${js(`os.write("up\\n"); for (;;);`)} > /work/up & while ! [ -s /work/up ]; do :; done; kill $!; wait $!; echo $?`, "143\n"],
+  // It waits for its child when the signal comes. The child is not told.
+  [`${js(`os.run("echo $$ > /work/pid; while :; do :; done")`)} & while ! [ -s /work/pid ]; do :; done; kill $!; wait $!; echo $?; kill -9 $(cat /work/pid)`, "143\n"],
+  [`for i in 1 2 3 4; do ${js(`os.write(os.run("echo same").out)`)} & done; wait`, "same\nsame\nsame\nsame\n"],
+  [`${js(`os.write(os.run("jsguest -e \\"os.write(String(6*7))\\"").out + "\\n")`)}`, "42\n"],
+]
+/** Each with another seed. What it answers does not matter, only what is left of the kernel. */
+export const attacks = (count: number): readonly string[] =>
+  Array.from({ length: count }, (_, i) => `echo f > /work/f; echo ${i * 7919 + 1} > /work/seed; jsguest /work/attack.js > /dev/null 2>&1; :`)
+export const ATTACK_SCRIPT = ATTACK

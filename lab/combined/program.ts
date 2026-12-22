@@ -187,7 +187,8 @@ function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>
 export function makePlace(program: Program, calls: CombinedCalls, five: (caller: Caller) => FiveCalls, placement: Placement<Task>): Place {
   const seat: Seat<Task> = { proc: undefined as unknown as Task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
   const guest = new Guest()
-  const wake = (address: number, count: number, offset: number): number => calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0)
+  // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
+  const wake = (address: number, count: number, offset: number): number => (host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0))
   return { seat, guest, wake, imports: makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement) }
 }
 

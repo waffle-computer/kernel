@@ -11,7 +11,7 @@ import {
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import type { Files } from "./files.ts"
 import { Disposition, type Kernel, MaskChange, WaitFor } from "./kernel/kernel.ts"
-import { exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
+import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
 import { host } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
@@ -681,7 +681,7 @@ export class CombinedCalls implements Calls<Task> {
   /** The number by which other processes would know a thread of this one. */
   threadId(p: Task, thread = 0): number {
     const slot = thread === 0 ? p.slot : this.kernel.threadOf(p.slot, thread)
-    return slot < 0 ? -Errno.SRCH : this.kernel.proc(slot, P.Pid)
+    return slot < 0 ? -ProcErrno.SRCH : this.kernel.proc(slot, P.Pid)
   }
   tell(p: Task, thread: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL || thread < 1) return -EINVAL
@@ -690,7 +690,7 @@ export class CombinedCalls implements Calls<Task> {
   }
   /** The thread runs only the end of libc's own code from now on. */
   retire(p: Task): number {
-    if (p.slot === p.home || this.gone(p)) return -Errno.SRCH
+    if (p.slot === p.home || this.gone(p)) return -ProcErrno.SRCH
     this.kernel.retire(p.slot)
     return 0
   }

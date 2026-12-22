@@ -10,6 +10,7 @@
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+#include <wasi/api.h>
 
 #define COUNT 8
 #define SPIN_MS 60
@@ -25,6 +26,12 @@ static double now(clockid_t clock) {
   struct timespec time;
   clock_gettime(clock, &time);
   return time.tv_sec * 1e3 + time.tv_nsec / 1e6;
+}
+// libc has no names for the CPU clocks, but the kernel has the clocks.
+static double cpu_time(__wasi_clockid_t clock) {
+  __wasi_timestamp_t time = 0;
+  if (__wasi_clock_time_get(clock, 0, &time)) return -1;
+  return time / 1e6;
 }
 static void rest(int ms) {
   struct timespec time = {ms / 1000, (ms % 1000) * 1000000L};
@@ -333,13 +340,13 @@ static int fork_exec(void) {
 }
 
 static void *spins(void *argument) {
-  double from = now(CLOCK_THREAD_CPUTIME_ID);
-  while (now(CLOCK_THREAD_CPUTIME_ID) - from < SPIN_MS) {}
+  double from = cpu_time(__WASI_CLOCKID_THREAD_CPUTIME_ID);
+  while (cpu_time(__WASI_CLOCKID_THREAD_CPUTIME_ID) - from < SPIN_MS) {}
   return NULL;
 }
 static int cpu(void) {
   pthread_join(begin(spins, NULL), NULL);
-  double own = now(CLOCK_THREAD_CPUTIME_ID), all = now(CLOCK_PROCESS_CPUTIME_ID);
+  double own = cpu_time(__WASI_CLOCKID_THREAD_CPUTIME_ID), all = cpu_time(__WASI_CLOCKID_PROCESS_CPUTIME_ID);
   printf("own %s, process %s\n", own < SPIN_MS / 2 ? "small" : "large", all >= SPIN_MS ? "large" : "small");
   return 0;
 }

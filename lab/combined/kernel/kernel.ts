@@ -61,6 +61,7 @@ import {
   WOULD_BLOCK,
 } from "./layout.ts"
 import { bufferOf } from "./memory.ts"
+import { ring } from "../../threads/lane/layout.ts"
 
 const LOW_BITS = 32
 const FIRST_PID = 2
@@ -139,6 +140,12 @@ export interface JobRequest {
   readonly from: number
 }
 
+/** A bell and the Worker that sleeps on it. */
+export interface BellOf {
+  readonly worker: number
+  readonly words: Int32Array
+}
+
 export class Kernel {
   readonly shared: SharedArrayBuffer
   readonly words: Int32Array
@@ -172,6 +179,8 @@ export class Kernel {
     /** Of the store, which has the lock and the undo log. */
     readonly at: Layout,
     readonly worker: number,
+    /** What one Worker sleeps on instead of its wake word, because programs without the tables wake it too. */
+    readonly bell?: BellOf,
   ) {
     const shared = bufferOf(memory)
     this.shared = shared
@@ -268,6 +277,7 @@ export class Kernel {
   wakeWorker(worker: number): void {
     const at = WORKER_BASE + worker * W.WORDS + W.Wake
     Atomics.add(this.words, at, 1)
+    if (worker === this.bell?.worker) return ring(this.bell.words)
     Atomics.notify(this.words, at)
   }
 
@@ -637,16 +647,27 @@ export class Kernel {
     return moved
   }
 
+  /** Moves a process to one certain Worker, which takes it when it can. */
+  giveJob(slot: number, worker: number, job: JobRequest): void {
+    this.update(() => {
+      const row = PROC_BASE + slot * P.WORDS
+      this.setJob(slot, job)
+      this.set(row + P.Worker, worker)
+      this.set(row + P.State, ProcState.Running)
+      this.wakes.push(row + P.Wake)
+    })
+  }
+
   /**
    * A process that was given to this Worker and has not started here, or else a queued one. It makes the Worker busy
    * in the same step. Otherwise it could be given another one that it finds only after the first has ended.
    */
-  nextJob(): number {
+  nextJob(givenOnly = false): number {
     // Without the lock first, because this is asked often and seldom true.
-    if (this.givenJob() === NONE && this.queuedJob() === NONE) return NONE
+    if (this.givenJob() === NONE && (givenOnly || this.queuedJob() === NONE)) return NONE
     return this.update(() => {
       const given = this.givenJob()
-      if (given !== NONE) return given
+      if (given !== NONE || givenOnly) return given
       const queued = this.queuedJob()
       if (queued === NONE) return NONE
       const row = PROC_BASE + queued * P.WORDS

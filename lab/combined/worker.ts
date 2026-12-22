@@ -1,40 +1,23 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
-import type { Layout } from "../files/src/shared/layout.ts"
-import { holdLock, isTaken } from "../files/src/shared/web-locks.ts"
 import { CASES } from "../home/cases.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { auditFiles } from "./audit.ts"
 import { versionOf } from "./core/version.ts"
 import { DASH, ENV, type ExitStatus, type Result, run, sh } from "./driver.ts"
 import type { KnownMemory } from "../threads/shared-images.ts"
-import { Files } from "./files.ts"
+import type { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
-import { Condemned, Kernel } from "./kernel/kernel.ts"
-import { bufferOf } from "./kernel/memory.ts"
+import { join, Refusal, type WorkerSetup } from "./join.ts"
+import { Condemned, type Kernel } from "./kernel/kernel.ts"
 import { DriverHost, ParkHost } from "./park-host.ts"
 import type { Compiled, Synthesize } from "./program.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
 import { SuspendHost } from "./suspend-host.ts"
-import { type ImageData, SystemImage } from "./system-image.ts"
+import { SystemImage } from "./system-image.ts"
 
-export interface WorkerSetup {
-  readonly memory: WebAssembly.Memory
-  readonly at: Layout
-  readonly image: ImageData
-  readonly number: number
-  readonly lockName: string
-  /** Which start of this number it is. The page takes it back when it ends the Worker. */
-  readonly birth: number
-  /** A Web Lock that the page has. */
-  readonly pageLock: string
-  readonly options: Partial<HostOptions>
-  readonly known: readonly Compiled[]
-  readonly memories: readonly KnownMemory[]
-  readonly wait: Wait
-}
 /** From the page. */
 export type ToWorker = { readonly setup: WorkerSetup } | { readonly compiled: Compiled } | { readonly shared: KnownMemory } | { readonly id: number; readonly op: string; readonly args: readonly unknown[] }
 /** To the page. */
@@ -66,17 +49,12 @@ async function loadSynthesizer(): Promise<Synthesize> {
 const early: Compiled[] = []
 const earlyMemories: KnownMemory[] = []
 /** False when this Worker must not touch the tables. */
-async function start({ memory, at, image, number, lockName, birth, pageLock, options, known, memories, wait }: WorkerSetup): Promise<boolean> {
-  // Held for as long as this Worker lives, so that whoever ends it can tell when it is gone.
-  const [seesPage] = await Promise.all([isTaken(navigator.locks, pageLock), holdLock(navigator.locks, lockName)])
-  if (!seesPage) {
-    post({ otherLocks: true })
-    return false
-  }
-  kernel = new Kernel(memory, at, number)
-  // It was ended while it started, and its number may belong to another one.
-  if (!kernel.isAllowed(birth)) return false
-  files = new Files(bufferOf(memory), at, number + 1)
+async function start(setup: WorkerSetup): Promise<boolean> {
+  const { image, number, options, known, memories, wait } = setup
+  const joined = await join(setup)
+  if (joined === Refusal.OtherLocks) post({ otherLocks: true })
+  if (typeof joined === "string") return false
+  ;({ kernel, files } = joined)
   const all: HostOptions = {
     ...options,
     synthesizer: () => (synthesizer ??= loadSynthesizer()),
@@ -142,7 +120,7 @@ const ops = {
   interrupt: (argv: readonly string[], restMs: number) => interrupt(host, argv, restMs),
   neighbour: (guest: string, runs: number) => neighbour(host, guest, runs),
   grow: (mib: number) => grow(host, mib),
-  put: async (path: string, bytes: Uint8Array) => files.put(path, bytes),
+  put: async (path: string, bytes: ArrayLike<number>) => files.put(path, Uint8Array.from(bytes)),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),

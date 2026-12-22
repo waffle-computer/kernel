@@ -1,0 +1,28 @@
+/** Main's runtime with the program that times system calls, for `run.ts`. */
+import { createRuntime, type Runtime } from "@waffle-os/runtime"
+
+const ENV = { PATH: "/usr/bin:/bin", HOME: "/tmp", TMPDIR: "/tmp", LC_ALL: "C" }
+const PROGRAMS = ["costs", "clear"]
+const DEADLINE_MS = 120_000
+const decoder = new TextDecoder()
+
+async function boot(big: number): Promise<Runtime> {
+  const rt = createRuntime({ filesystem: { storage: "memory" } })
+  for (const dir of ["/usr/bin", "/work", "/tmp"]) await rt.filesystem.mkdirp(dir)
+  for (const name of PROGRAMS) {
+    const response = await fetch(`/main-programs/${name}.wasm`)
+    await rt.filesystem.writeFile(`/usr/bin/${name}`, new Uint8Array(await response.arrayBuffer()), { mode: 0o755 })
+  }
+  await rt.filesystem.writeFile("/work/big", new Uint8Array(big).fill(1), { mode: 0o644 })
+  return rt
+}
+let runtime: Promise<Runtime> | undefined
+
+/** The times that `costs` prints, in milliseconds. */
+async function costs(big: number, args: string[]): Promise<number[]> {
+  const rt = await (runtime ??= boot(big))
+  const { exit, stdout, stderr } = await rt.run("/usr/bin/costs", args, { env: ENV, cwd: "/work", deadlineMs: DEADLINE_MS })
+  if (exit?.kind !== "exited" || exit.code !== 0) throw new Error(`costs ${args.join(" ")}: ${JSON.stringify(exit)} ${decoder.decode(stderr.bytes)}`)
+  return decoder.decode(stdout.bytes).trim().split("\n").map(Number)
+}
+Object.assign(globalThis, { costs })

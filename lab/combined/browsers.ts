@@ -27,20 +27,27 @@ export interface OpenOptions {
   /** A build made beforehand, also of another version, and the programs for it. */
   readonly dist?: string | undefined
   readonly programs?: string
+  /** Test programs beside the usual ones. */
+  readonly guests?: readonly string[]
 }
-export async function buildInto(out: string): Promise<void> {
-  const built = await Bun.build({ entrypoints: ["page.ts", "worker.ts", "disk-worker.ts", "core/contract-worker.ts"].map((name) => `${HERE}/${name}`), outdir: out, naming: "[name].[ext]", define: { "process.env.LAB_FIVE": JSON.stringify(process.env.LAB_FIVE ?? "") }, target: "browser", format: "esm" })
-  if (!built.success) throw new Error(built.logs.join("\n"))
+const ENTRIES = { page: "page.ts", worker: "worker.ts", "disk-worker": "disk-worker.ts", "contract-worker": "core/contract-worker.ts", "lane-worker": "../threads/lane/worker.ts", runner: "../threads/lane/runner.ts" }
+export async function buildInto(out: string, guests: readonly string[] = GUEST_NAMES): Promise<void> {
+  for (const [name, path] of Object.entries(ENTRIES)) await buildOne(`${HERE}/${path}`, out, name)
   await Bun.write(`${out}/wafflify.wasm`, Bun.file(WAFFLIFY))
-  for (const name of GUEST_NAMES) await Bun.write(`${out}/${name}.wasm`, Bun.file(`${GUESTS}/${name}.wasm`))
+  for (const name of guests) await Bun.write(`${out}/${name}.wasm`, Bun.file(`${GUESTS}/${name}.wasm`))
+}
+async function buildOne(path: string, out: string, name: string): Promise<void> {
+  const built = await Bun.build({ entrypoints: [path], outdir: out, naming: `${name}.[ext]`, define: { "process.env.LAB_FIVE": JSON.stringify(process.env.LAB_FIVE ?? "") }, target: "browser", format: "esm" })
+  if (!built.success) throw new Error(built.logs.join("\n"))
 }
 
-export async function openLab(engine: Engine, { whole = false, dist: made = process.env.LAB_DIST, programs = PROGRAMS }: OpenOptions = {}): Promise<Lab> {
+export async function openLab(engine: Engine, { whole = false, dist: made = process.env.LAB_DIST, programs = PROGRAMS, guests: added = [] }: OpenOptions = {}): Promise<Lab> {
   await mkdir(SCRATCH, { recursive: true })
   const scratch = await mkdtemp(`${SCRATCH}/wc-`)
   const dist = made ?? `${scratch}/dist`
-  if (!made) await buildInto(dist)
-  const files = new Set(["page.js", "worker.js", "disk-worker.js", "contract-worker.js", "wafflify.wasm"].concat(GUEST_NAMES.map((name) => `${name}.wasm`)))
+  const guests = GUEST_NAMES.concat(added)
+  if (!made) await buildInto(dist, guests)
+  const files = new Set(Object.keys(ENTRIES).map((name) => `${name}.js`).concat("wafflify.wasm", guests.map((name) => `${name}.wasm`)))
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
