@@ -732,7 +732,7 @@ fn refuses_a_companion_with_an_operator_of_an_unadmitted_proposal() {
         "companion instrumentation failed: Cannot instrument WebAssembly: \
          original module is not valid WebAssembly: "
     } else {
-        "companion synthesis failed: failed to re-encode stripped operator"
+        "failed to re-encode stripped operator"
     };
     assert!(error.message.starts_with(refusal), "{}", error.message);
 }
