@@ -200,6 +200,11 @@ export const TERMINAL_BASE = JOURNAL_BASE + OWNERS * JOURNAL_WORDS
 const TABLE_WORDS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
 export const DATA_BASE = Math.ceil((TABLE_WORDS * WORD_BYTES) / BLOCK_BYTES) * BLOCK_BYTES
 export const KERNEL_BYTES = DATA_BASE + MAX_BLOCKS * BLOCK_BYTES
+/** The tables as a Wasm memory of a fixed size, so that a module can use them too. */
+export function tablesMemory(): WebAssembly.Memory {
+  const pages = KERNEL_BYTES / BLOCK_BYTES
+  return new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
+}
 
 /** A descriptor word: the file number plus one, and flags above it. */
 export const FD_FILE = 0xffff

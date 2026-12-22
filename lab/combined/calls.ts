@@ -9,6 +9,7 @@ import {
   Access, ChildCode, EACCES, EAGAIN, EBADF, EINTR, EINVAL, EISDIR, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
+import type { RustCore } from "../core-rust/core.ts"
 import type { Files } from "./files.ts"
 import { Disposition, type Kernel, MaskChange, WaitFor } from "./kernel/kernel.ts"
 import { exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
@@ -85,6 +86,8 @@ export class CombinedCalls implements Calls<Task> {
   private readonly rows: number[] = []
   /** Calls and data that may still pass before the next look at the clock. */
   private credit = 0
+  /** Answers some calls before they reach this class. */
+  core: RustCore | undefined
   /** Children of this Worker that have ended but not left yet. */
   leaving = 0
 

@@ -2,6 +2,7 @@
 import { readFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
+import { buildOf, type Core, type CoreModules } from "../core-rust/core.ts"
 import { LAB_SIZES, layoutOf } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { CASES } from "../home/cases.ts"
@@ -12,13 +13,18 @@ import { Files } from "./files.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import { type HostOptions, Spread } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
-import { KERNEL_BYTES } from "./kernel/layout.ts"
+import { tablesMemory } from "./kernel/layout.ts"
 import { GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./proc-cases.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
 
 const HANG_MS = 8000
+const CORE = `${import.meta.dir}/../core-rust/out`
+async function loadCore(core: Core, tables: WebAssembly.Memory): Promise<CoreModules> {
+  const [kernel, bridge] = await Promise.all(["kernel", "bridge"].map(async (name) => WebAssembly.compile(await Bun.file(`${CORE}/${buildOf(core)}/${name}.wasm`).arrayBuffer()))) as [WebAssembly.Module, WebAssembly.Module]
+  return { kernel, bridge, tables }
+}
 
 export async function boot(trace?: (line: string) => void, more: Partial<HostOptions> = {}): Promise<SuspendHost> {
   const manifest = JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
@@ -30,7 +36,10 @@ export async function boot(trace?: (line: string) => void, more: Partial<HostOpt
   const files = new Files(memory, at, 1)
   installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
-  const host = new SuspendHost(new Kernel(new SharedArrayBuffer(KERNEL_BYTES), 0), files, image, {
+  const tables = tablesMemory()
+  const core = process.env.LAB_CORE as Core | undefined
+  const host = new SuspendHost(new Kernel(tables.buffer as unknown as SharedArrayBuffer, 0), files, image, {
+    core: core ? await loadCore(core, tables) : undefined,
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),
@@ -62,7 +71,7 @@ if (import.meta.main) {
     bad++
     console.log(lines.join(""), "BAD", JSON.stringify(script), JSON.stringify(got), "expected", JSON.stringify(out), wrong)
   }
-  console.log(`${cases.length - bad} of ${cases.length} right`, JSON.stringify(host.counters), JSON.stringify(host.kernel.counts()))
+  console.log(`${cases.length - bad} of ${cases.length} right`, JSON.stringify(host.counters), JSON.stringify(host.kernel.counts()), "answered in Rust", host.calls.core?.taken)
   if (process.env.LOOP) await time(host, process.env.LOOP)
   process.exit(bad)
 }

@@ -1,4 +1,5 @@
 /** The page: makes the shared memories, starts Workers when they are wanted, and ends them. */
+import { buildOf, type Core, type CoreModules } from "../core-rust/core.ts"
 import { diskLock } from "../files/src/shared/disk-watch.ts"
 import { Head, LAB_SIZES, type Layout, layoutOf } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
@@ -8,7 +9,7 @@ import type { DiskSetup } from "./disk-worker.ts"
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
-import { DISK_OWNER, G, KERNEL_BYTES, PAGE_OWNER } from "./kernel/layout.ts"
+import { DISK_OWNER, G, PAGE_OWNER, tablesMemory } from "./kernel/layout.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import type { Compiled } from "./program.ts"
 import type { SlotCounts } from "./slots.ts"
@@ -29,6 +30,8 @@ export interface SystemOptions {
   readonly host?: Partial<HostOptions>
   /** Test programs to add to the released ones. */
   readonly guests?: readonly string[]
+  /** Who answers the five calls. TypeScript, unless this says otherwise. */
+  readonly core?: Core
   /** How a waiting program waits. With JSPI it suspends, unless this says otherwise. */
   readonly wait?: Wait
 }
@@ -58,6 +61,12 @@ async function bytesOf(url: string): Promise<Uint8Array> {
   return new Uint8Array(await response.arrayBuffer())
 }
 
+const compiled = (name: string): Promise<WebAssembly.Module> => WebAssembly.compileStreaming(fetch(`/${name}.wasm`))
+async function loadCore(core: Core): Promise<Omit<CoreModules, "tables">> {
+  const [kernel, bridge] = await Promise.all([compiled(`core/${buildOf(core)}/kernel`), compiled(`core/${buildOf(core)}/bridge`)])
+  return { kernel, bridge }
+}
+
 export class System {
   readonly kernel: Kernel
   readonly files: Files
@@ -82,6 +91,7 @@ export class System {
     readonly at: Layout,
     readonly image: ImageData,
     readonly options: SystemOptions,
+    readonly core: CoreModules | undefined,
   ) {
     this.kernel = new Kernel(tables, PAGE_OWNER)
     this.files = new Files(memory, at, PAGE_OWNER + 1)
@@ -97,12 +107,14 @@ export class System {
     const guests = (options.guests ?? []).map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
     const image = await loadImage(programs.concat(guests), (id) => bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`))
     const at = layoutOf({ ...LAB_SIZES, pages: options.pages ?? LAB_SIZES.pages })
-    const tables = new SharedArrayBuffer(KERNEL_BYTES)
+    const shared = tablesMemory()
+    const tables = shared.buffer as unknown as SharedArrayBuffer
+    const core = options.core ? { ...(await loadCore(options.core)), tables: shared } : undefined
     const memory = new SharedArrayBuffer(at.bytes)
     let disk: Worker | undefined
     if (options.volume) disk = await startDisk({ tables, memory, at, name: options.volume, checkpointAt: options.checkpointAt, napMs: options.diskNapMs ?? DISK_NAP_MS })
     else SharedStore.format(memory, at, false)
-    const system = new System(tables, memory, at, image, options)
+    const system = new System(tables, memory, at, image, options, core)
     system.disk = disk
     if (options.volume) system.diskLost = system.watchDisk(diskLock(options.volume))
     installImage(system.files, new SystemImage(image))
@@ -138,7 +150,7 @@ export class System {
       else if ("compiled" in data) this.share(data.compiled, number)
       else this.receive(data)
     }
-    this.send(remote, { setup: { tables: this.tables, memory: this.memory, at: this.at, image: this.image, number, lockName, options: this.options.host ?? {}, known: this.compiled, wait: this.wait } })
+    this.send(remote, { setup: { tables: this.tables, memory: this.memory, at: this.at, image: this.image, number, lockName, options: { ...this.options.host, core: this.core }, known: this.compiled, wait: this.wait } })
     await remote.ready
   }
   private send({ worker }: Remote, message: ToWorker): void {
