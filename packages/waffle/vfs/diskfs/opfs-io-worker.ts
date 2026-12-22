@@ -33,11 +33,13 @@ import {
   DISKFS_OPFS_RESERVE,
   ensureStorageRoot,
   findStorageRoot,
+  type RootAdmission,
   type StorageRoot,
   OpfsIoKind,
   opfsExtentFileName,
   workspaceCatalogSlotName,
 } from "./opfs-layout.js"
+import { admitOnly } from "./lock-root.js"
 import { closedByBrowser, fileGone, MetaImage } from "./opfs-identity.js"
 import { hasExtentFile } from "./opfs-probe.js"
 import { OpfsIoErrorCode, type OpfsIoFailure } from "./opfs-io-errors.js"
@@ -67,6 +69,7 @@ import {
 } from "./storage-calls.js"
 import { VfsError, type StorageErrorDetail } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
+import { VfsOwnerLostError } from "../shared/owner-lost.js"
 
 /**
  * Protocol messages between OpfsExtentDisk (Kernel Worker) and the sibling OPFS I/O Worker.
@@ -78,6 +81,8 @@ export type OpfsIoRequest =
       readonly incarnation: number
       readonly kind: typeof OpfsIoKind.OPEN
       readonly dirName: string
+      /** The root the volume must open in, noted before the kernel's first Web Lock. */
+      readonly lockRoot?: FileSystemDirectoryHandle
       readonly create: boolean
       readonly readOnly: boolean
       readonly maxHandles: number
@@ -264,9 +269,13 @@ class OpfsStorageLostError extends Error {
 }
 
 /** The site's storage root. Without `create`, a site that has none fails `NotFoundError`. */
-async function storageRoot(create: boolean, context: string): Promise<StorageRoot> {
-  if (create) return ensureStorageRoot(context)
-  const root = await findStorageRoot(context)
+async function storageRoot(
+  create: boolean,
+  context: string,
+  admit?: RootAdmission,
+): Promise<StorageRoot> {
+  if (create) return ensureStorageRoot(context, admit)
+  const root = await findStorageRoot(context, admit)
   if (!root) throw new DOMException("The site has no Waffle storage", "NotFoundError")
   return root
 }
@@ -279,6 +288,13 @@ async function requireFilePresent(
 ): Promise<void> {
   if ((await isCurrentOpfsRoot(root.opfs)) && !(await fileGone(file, path))) return
   throw new OpfsStorageLostError(path, "the file vanished before it could be opened")
+}
+
+/** What an open of `path` that failed reports: its storage's loss, once the site has a root other than `root`. */
+async function rootLostInstead(root: StorageRoot, path: string, error: unknown): Promise<unknown> {
+  if (error instanceof OpfsStorageLostError || error instanceof OpfsRootCheckError) return error
+  if (await isCurrentOpfsRoot(root.opfs).catch(() => true)) return error
+  return new OpfsStorageLostError(path, "the site's data was cleared while it opened")
 }
 
 /** One `createSyncAccessHandle()` attempt: the handle, or the browser's error. */
@@ -312,7 +328,8 @@ function workerFailure(
   kind: OpfsIoRequest["kind"],
   error: unknown,
 ): Pick<OpfsIoFailure, "code" | "detail"> {
-  if (error instanceof OpfsStorageLostError) return { code: OpfsIoErrorCode.STORAGE_LOST }
+  if (error instanceof OpfsStorageLostError || error instanceof VfsOwnerLostError)
+    return { code: OpfsIoErrorCode.STORAGE_LOST }
   if (isStorageUnavailableError(error)) return { code: OpfsIoErrorCode.STORAGE_UNAVAILABLE }
   if (error instanceof OpfsHandleOpenError) return { code: error.code, detail: error.detail }
   if (error instanceof VfsError) {
@@ -657,7 +674,7 @@ export class OpfsIoWorkerEngine {
   private async openVolume(
     req: Extract<OpfsIoRequest, { readonly kind: typeof OpfsIoKind.OPEN }>,
   ): Promise<readonly [ArrayBuffer, ArrayBuffer]> {
-    const { dirName, create, readOnly, maxHandles, handoffMs } = req
+    const { lockRoot, create, readOnly, maxHandles } = req
     const minHandles = readOnly ? META_ONLY_OPFS_HANDLES : MIN_RUNTIME_OPFS_HANDLES
     if (
       !Number.isInteger(maxHandles) ||
@@ -666,7 +683,7 @@ export class OpfsIoWorkerEngine {
     ) {
       throw new Error("OPFS maxHandles out of bounds")
     }
-    checkHandoffBudget(handoffMs)
+    checkHandoffBudget(req.handoffMs)
     if (req.openToken.byteLength !== OPEN_INTENT_BYTES) {
       throw new Error("OPFS open-intent token out of bounds")
     }
@@ -674,8 +691,26 @@ export class OpfsIoWorkerEngine {
       throw new Error("Cannot open read-only OPFS volume with create: true")
     }
     this.closeAll()
-    const root = await storageRoot(create, "OPFS storage is unavailable")
-    const volumePath = `${root.disks}/${dirName}`
+    // Every handle below, and each file the volume opens later, comes from this one root.
+    const root = await storageRoot(
+      create,
+      "OPFS storage is unavailable",
+      lockRoot && admitOnly(lockRoot),
+    )
+    const volumePath = `${root.disks}/${req.dirName}`
+    try {
+      return await this.openVolumeIn(root, volumePath, req)
+    } catch (error) {
+      throw await rootLostInstead(root, volumePath, error)
+    }
+  }
+
+  private async openVolumeIn(
+    root: StorageRoot,
+    volumePath: string,
+    req: Extract<OpfsIoRequest, { readonly kind: typeof OpfsIoKind.OPEN }>,
+  ): Promise<readonly [ArrayBuffer, ArrayBuffer]> {
+    const { dirName, create, readOnly, maxHandles, handoffMs } = req
     const disksDir = await resolveForOpen(root.disks, root.openDisks(create))
     const dir = await resolveForOpen(
       volumePath,
