@@ -8,3 +8,4 @@ const prepare = await loadWafflify(new URL(`file://${packageRoot}/interrupt/waff
 const { bytes, receipt } = await prepare(new Uint8Array(await Bun.file(file).arrayBuffer()), InterruptProfile.Ordinary)
 await Bun.write(file, bytes)
 await Bun.write(file.replace(/wasm$/, "json"), JSON.stringify(receipt))
+export {}
