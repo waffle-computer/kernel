@@ -12,7 +12,7 @@ export const Act = {
   SHOW: "show",
   /** The user goes from this tab to a new one, and the browser may suspend the old one. */
   SWITCH: "switch",
-  /** The user closes the tab that leads, and goes back to this one. */
+  /** The user closes the tab that leads, and goes back to one that is parked, or to this one. */
   RETURN: "return",
   /** The browser suspends the tab, after hiding it. */
   SUSPEND: "suspend",
@@ -27,11 +27,18 @@ export const Act = {
   REFUSE: "refuse",
   CRASH_KERNEL: "crash-kernel",
   CLEAR: "clear",
+  /** The page that leads is suspended or busy. The user clears the site's data and opens a new tab. */
+  CLEAR_UNHEARD: "clear-unheard",
+  /** The user goes from the page that leads to another tab, works there, closes it and comes back. */
+  DETOUR: "detour",
 } as const
 export type Act = (typeof Act)[keyof typeof Act]
 
-export interface Step {
-  readonly act: Act
+/** What is done at once. A detour takes the user some time. */
+export type QuickAct = Exclude<Act, typeof Act.DETOUR>
+
+export interface Step<A extends Act = QuickAct> {
+  readonly act: A
   /** Which of the tabs, counted round. */
   readonly tab: number
   readonly detail: number
@@ -44,13 +51,20 @@ export interface TabInput {
   readonly isNewer: boolean
 }
 
-const MOST_TABS = 4
+export const MOST_TABS = 4
 const STALLS_MS = [300, 1200, 7000]
+const LONGEST_STALL_MS = STALLS_MS.at(-1)!
 /** Enough for a retry to help, one short of giving up, and enough to give up. */
 const REFUSALS = [1, 3, 6, 7]
 
+/** What happens to one tab alone. */
+type TabAct = Exclude<
+  QuickAct,
+  typeof Act.CLEAR | typeof Act.CLEAR_UNHEARD | typeof Act.OPEN | typeof Act.SWITCH
+>
+
 /** What makes a step, with one of `acts`. */
-export function stepFields(acts: fc.Arbitrary<Act>) {
+export function stepFields<A extends Act>(acts: fc.Arbitrary<A>) {
   return {
     act: acts,
     tab: fc.nat(MOST_TABS - 1),
@@ -83,6 +97,7 @@ export function perform(
   { act, tab, detail }: Step,
 ): void {
   if (act === Act.CLEAR) return site.clearSiteData()
+  if (act === Act.CLEAR_UNHEARD) return clearUnheard(site, kinds, tab, detail)
   if (act === Act.OPEN) return openAgain(site, kinds, tab, detail)
   const { live } = site
   const target = live[tab % Math.max(1, live.length)]
@@ -93,17 +108,20 @@ export function perform(
   openAgain(site, kinds, detail, 1)
 }
 
+function clearUnheard(site: TabsSite, kinds: readonly TabKind[], at: number, detail: number): void {
+  const leader = site.live.find((tab) => tab.leads)
+  if (leader && detail % 2 === 0) site.stall(leader, LONGEST_STALL_MS)
+  else if (leader && !leader.frozen) site.suspend(leader)
+  site.clearSiteData()
+  openAgain(site, kinds, at, 1)
+}
+
 function openAgain(site: TabsSite, kinds: readonly TabKind[], at: number, detail: number): void {
   if (site.live.length >= MOST_TABS) return
   site.open(kinds[at % kinds.length]!, detail % 4 !== 0)
 }
 
-function actOn(
-  site: TabsSite,
-  tab: Tab,
-  act: Exclude<Act, typeof Act.CLEAR | typeof Act.OPEN | typeof Act.SWITCH>,
-  detail: number,
-): void {
+function actOn(site: TabsSite, tab: Tab, act: TabAct, detail: number): void {
   switch (act) {
     case Act.CLOSE:
       return site.close(tab)
@@ -133,9 +151,10 @@ function actOn(
 }
 
 function goBack(site: TabsSite, tab: Tab): void {
-  const leader = site.live.find((other) => other.leads && other !== tab)
+  const back = site.live.find(({ isParked }) => isParked) ?? tab
+  const leader = site.live.find((other) => other.leads && other !== back)
   if (leader) site.close(leader)
-  site.show(tab)
+  site.showSoon(back)
 }
 
 /** Nothing goes wrong any more. The user is back, and looks at a tab that was not there before. */

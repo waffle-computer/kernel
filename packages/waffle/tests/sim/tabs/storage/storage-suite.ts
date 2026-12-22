@@ -9,12 +9,14 @@ import {
   Act,
   calmDown,
   kindsOf,
+  MOST_TABS,
   perform,
   stepFields,
   tabInputs,
   type Step,
   type TabInput,
 } from "../tab-acts.ts"
+import type { TabKind } from "../tab.ts"
 import type * as storageProgram from "./storage-page-program.ts"
 import {
   SharedStorageRule,
@@ -27,7 +29,10 @@ const PAGE = join(import.meta.dir, "storage-page-program.ts")
 const WORKERS = join(import.meta.dir, "..", "..", "opfs")
 const PARK = join(import.meta.dir, "../../../../vfs/ownership/storage-park.ts")
 
-interface StorageStep extends Step {
+/** How long the user looks at a tab at least, or watches it save at most. */
+const LOOK_MS = 2_000
+
+interface StorageStep extends Step<Act> {
   /** How many entries the page that leads saves first, without waiting for them. */
   readonly saves: number
 }
@@ -44,19 +49,37 @@ const steps = fc.oneof(
   { weight: 2, arbitrary: fc.constantFrom(Act.OPEN, Act.CLOSE) },
   { weight: 5, arbitrary: fc.constantFrom(Act.HIDE, Act.SUSPEND, Act.STASH) },
   { weight: 4, arbitrary: fc.constant(Act.SWITCH) },
-  { weight: 4, arbitrary: fc.constant(Act.RETURN) },
+  { weight: 2, arbitrary: fc.constantFrom(Act.RETURN, Act.DETOUR) },
   { weight: 7, arbitrary: fc.constant(Act.SHOW) },
   { weight: 2, arbitrary: fc.constantFrom(Act.STALL, Act.FOCUS, Act.LEAVE, Act.JOIN) },
-  { weight: 1, arbitrary: fc.constant(Act.CLEAR) },
+  { weight: 1, arbitrary: fc.constantFrom(Act.CLEAR, Act.CLEAR_UNHEARD) },
 )
 const step: fc.Arbitrary<StorageStep> = fc.record({
   ...stepFields(steps),
+  // A real filesystem takes most of a second to open.
+  waitMs: fc.constantFrom(0, 3, 200, 1100, 1100, 6000),
   saves: fc.constantFrom(0, 1, 1, 3),
 })
 
-function save(site: StorageSite, times: number): void {
+async function save(site: StorageSite, times: number): Promise<void> {
   const owner = site.live.find((tab) => tab.leads) ?? site.live.find((tab) => tab.isParked)
-  for (let left = times; owner && left > 0; left -= 1) void site.save(owner)
+  if (owner) await Promise.all(Array.from({ length: times }, () => site.save(owner)))
+}
+
+/** The user goes from the page that leads to another tab, works there, closes it and comes back. */
+async function takeDetour(site: StorageSite, kinds: readonly TabKind[], at: number): Promise<void> {
+  const home = site.live.find((tab) => tab.leads)
+  if (!home || site.live.length >= MOST_TABS) return
+  site.hide(home)
+  await site.pause(LOOK_MS)
+  const other = site.open(kinds[at % kinds.length]!, true)
+  await site.pause(LOOK_MS)
+  await Promise.race([site.save(other), site.pause(LOOK_MS)])
+  site.close(other)
+  await site.pause(LOOK_MS)
+  if (!home.alive) return
+  site.show(home)
+  await site.pause(LOOK_MS)
 }
 
 /** Pages that share a workspace through the whole shipped filesystem. */
@@ -104,8 +127,10 @@ export const tabsStorageSuite: Suite<StorageInput> = {
         for (const [index, kind] of kinds.entries()) site.open(kind, input.tabs[index]!.visible)
         for (const each of input.steps) {
           await site.pause(each.waitMs)
-          save(site, each.saves)
-          perform(site, kinds, each)
+          void save(site, each.saves)
+          const { act } = each
+          if (act === Act.DETOUR) await takeDetour(site, kinds, each.tab)
+          else perform(site, kinds, { ...each, act })
         }
         calmDown(world, site, kinds)
         await settle(world, site)

@@ -1,6 +1,6 @@
 import { PresenceRole } from "../../../vfs/ownership/presence.ts"
 import type { World } from "../simulator.ts"
-import { leadsByOldLock } from "./known-defects.ts"
+import { endedInAnotherVersion, leadsAcrossClear } from "./known-defects.ts"
 import { LEADER_LOCK, WORKSPACE_LOCK } from "./presence-rules.ts"
 import { Told, type Tab } from "./tab.ts"
 import type { TabsSite } from "./tabs-site.ts"
@@ -34,21 +34,23 @@ function unsettled(site: TabsSite, tab: Tab): string | undefined {
   }
   if (tab.state.role !== PresenceRole.Follower) return `a visible page is still ${tab.state.role}`
   const leader = site.tabOf(tab.state.leaderId)
-  if (leader && isMixedUp(site, leader)) return undefined
+  if (leader && isMixedUp(site, tab, leader)) return undefined
   if (!leader?.alive || !leader.leads || leader.id !== tab.state.leaderId)
     return "a page follows one that does not lead"
   if (tab.kind.revision !== leader.kind.revision) return undefined
-  if (tab.views && tab.page.program.seen()?.leader !== leader.id)
-    return "a follower sees nothing of its leader"
-  return undefined
+  // The leader has nothing to show while an old page keeps the new files from it.
+  if (!tab.views || site.live.some(leadsAcrossClear)) return undefined
+  if (tab.page.program.seen()?.leader === leader.id) return undefined
+  return "a follower sees nothing of its leader"
 }
 
 /**
- * The leader lock shows that some page leads, and not which. A follower that heard a leader from
- * before a clear last cannot tell that by now another one leads.
+ * The leader lock shows that some page leads, and not which. After a clear that split the site's locks,
+ * a follower cannot tell that the leader it heard last is gone, or never had the lock it looks at.
  */
-function isMixedUp(site: TabsSite, leader: Tab): boolean {
-  return leader.outdated && site.live.some((tab) => tab.leads && tab !== leader)
+function isMixedUp(site: TabsSite, follower: Tab, leader: Tab): boolean {
+  if (!site.live.some((tab) => tab.leads && tab !== leader)) return false
+  return leader.outdated || follower.outdated || endedInAnotherVersion(leader, follower)
 }
 
 function firstProblem(site: TabsSite): string | undefined {
@@ -83,7 +85,7 @@ async function untilSettled(site: TabsSite): Promise<string | undefined> {
 }
 
 function checkOneLeader(world: World, site: TabsSite): void {
-  const leaders = site.live.filter((tab) => tab.leads && !leadsByOldLock(tab))
+  const leaders = site.live.filter((tab) => tab.leads && !leadsAcrossClear(tab))
   const detail = leaders.map((tab) => tab.describe()).join("; ")
   world.always(
     SettleRule.ONE_LEADER,

@@ -48,10 +48,12 @@ const STOP_MS = [0, 5, 300]
 const UNLOCK_MS = [0, 5, 90]
 /** How long after a page was hidden the browser suspends it. */
 const SUSPEND_MS = [0, 2, 1500]
+/** How long the user takes to go from one tab to another. */
+const SHOW_MS = [0, 20, 1000]
 /** A page that answers nothing for this long may be taken for gone after a clear. */
 const UNHEARD_MS = 500
 /** The key under which a page remembers that it led. */
-const LED_MARK = `waffle-presence-led:${WORKSPACE}`
+export const LED_MARK = `waffle-presence-led:${WORKSPACE}`
 
 const CHANGE_TOLD: Readonly<Record<StorageChange, Told | undefined>> = {
   [StorageChange.Parked]: Told.PARKED,
@@ -171,6 +173,12 @@ export class TabsSite {
     if (tab.stashed) this.browser.tellPage(tab.page as Actor, (page) => page.restore())
     tab.show()
     this.browser.tellPage(tab.page as Actor, (page) => page.setVisibility("visible"))
+  }
+
+  showSoon(tab: Tab): void {
+    this.world.schedule("show", this.one("show", SHOW_MS) * TICKS_PER_MS, () => {
+      if (tab.alive) this.show(tab)
+    })
   }
 
   /** The browser suspends a hidden tab, sooner or later. */
@@ -318,7 +326,7 @@ export class TabsSite {
         tab.launches()
         this.rules.starts(tab, isShown)
       },
-      owns: () => tab.owns(),
+      owns: () => tab.tell(Told.OWNS),
       leaderLock: (held) => tab.tellLeaderLock(held),
       storage: (change) => {
         tab.tell(CHANGE_TOLD[change] ?? tab.told)

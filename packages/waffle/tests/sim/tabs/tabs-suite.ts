@@ -14,16 +14,21 @@ import {
   type Step,
   type TabInput,
 } from "./tab-acts.ts"
-import { TabsSite, type TabPrograms } from "./tabs-site.ts"
+import { LED_MARK, TabsSite, type TabPrograms } from "./tabs-site.ts"
 
 const PAGE = join(import.meta.dir, "page-program.ts")
 const KERNEL = join(import.meta.dir, "light-kernel-program.ts")
-const PRESENCE = join(import.meta.dir, "..", "..", "..", "vfs", "ownership", "presence.ts")
+const OWNERSHIP = join(import.meta.dir, "..", "..", "..", "vfs", "ownership")
+const PRESENCE = join(OWNERSHIP, "presence.ts")
+const LIFECYCLE = join(OWNERSHIP, "page-lifecycle.ts")
 
 const TabsWitness = {
   /** A page on the screen waits for the workspace while the page that has it is suspended. */
   BEHIND_SUSPENDED: "tabs.visible-page-waits-behind-a-suspended-leader",
 } as const
+
+/** Longer than the longest stall. */
+const UNHEARD_FOR_MS = 8_000
 
 const acts = fc.oneof(
   { weight: 3, arbitrary: fc.constantFrom(Act.OPEN, Act.CLOSE) },
@@ -32,7 +37,7 @@ const acts = fc.oneof(
   { weight: 6, arbitrary: fc.constant(Act.SHOW) },
   { weight: 3, arbitrary: fc.constantFrom(Act.STALL, Act.FOCUS, Act.REFUSE) },
   { weight: 2, arbitrary: fc.constantFrom(Act.LEAVE, Act.JOIN, Act.CRASH_KERNEL) },
-  { weight: 1, arbitrary: fc.constant(Act.CLEAR) },
+  { weight: 3, arbitrary: fc.constantFrom(Act.CLEAR, Act.CLEAR_UNHEARD) },
 )
 const step: fc.Arbitrary<Step> = fc.record(stepFields(acts))
 
@@ -110,11 +115,12 @@ export const tabsSuite: Suite<TabsInput> = {
       caughtBy: PresenceRule.OLD_GIVES_UP,
     },
     {
+      // The mark that a page led may come from one that opened after a clear.
       name: "trusts-the-mark-of-another-page",
-      file: PRESENCE,
-      find: "    const intact = await this.host.lifecycle.checkStorage()",
-      replace: `    if (this.host.ledBefore(this.workspace)) return
-    const intact = await this.host.lifecycle.checkStorage()`,
+      file: LIFECYCLE,
+      find: "    const open = Array.from(this.participants.keys()).filter((each) => !each.starting())",
+      replace: `    if (localStorage.getItem("${LED_MARK}") !== null) return true
+    const open = Array.from(this.participants.keys()).filter((each) => !each.starting())`,
       caughtBy: SettleRule.ONE_LEADER,
     },
   ],
@@ -131,6 +137,8 @@ export const tabsSuite: Suite<TabsInput> = {
         for (const each of input.steps) {
           await site.pause(each.waitMs)
           perform(site, kinds, each)
+          // The new page has the workspace by the time that the old one is back.
+          if (each.act === Act.CLEAR_UNHEARD) await site.pause(UNHEARD_FOR_MS)
           if (waitsBehindSuspended(site)) world.sometimes(TabsWitness.BEHIND_SUSPENDED)
         }
         calmDown(world, site, kinds)

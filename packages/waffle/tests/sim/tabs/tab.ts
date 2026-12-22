@@ -50,7 +50,9 @@ export class Tab {
   private crashed = false
   private hasLaunched = false
   readonly news: LeaderNews
-  private lateOwner = false
+  /** Its present start is under way. */
+  private isStarting = false
+  private straddles = false
   /** The leader whose view the user closed. */
   private unviewed: string | undefined
 
@@ -143,18 +145,19 @@ export class Tab {
 
   launches(): void {
     this.hasLaunched = true
+    this.isStarting = true
+    this.straddles = false
     this.storage = Told.NOTHING
   }
 
-  /** The page's runtime got the workspace. */
-  owns(): void {
-    this.storage = Told.OWNS
-    this.lateOwner = this.old
+  /** The page said that its runtime is ready. */
+  ready(): void {
+    this.isStarting = false
   }
 
-  /** Its present runtime got the workspace only after the site's data was cleared. */
-  get ownsSinceOutdated(): boolean {
-    return this.lateOwner
+  /** The site's data was cleared while the present runtime started. */
+  get startedAcrossClear(): boolean {
+    return this.straddles
   }
 
   joined(id: string): void {
@@ -224,6 +227,7 @@ export class Tab {
 
   outdate(): void {
     this.old = true
+    this.straddles ||= this.isStarting
   }
 
   refuse(times: number): void {

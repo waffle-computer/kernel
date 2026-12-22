@@ -7,6 +7,7 @@ import {
 } from "../../../vfs/ownership/presence-protocol.ts"
 import type { PresenceState } from "../../../vfs/ownership/presence.ts"
 import type { Browser, World } from "../simulator.ts"
+import { opensAcrossClear } from "./known-defects.ts"
 import { WORKSPACE } from "./light-protocol.ts"
 import { Told, type Tab } from "./tab.ts"
 
@@ -63,6 +64,7 @@ export class PresenceRules {
 
   posted(tab: Tab, message: PresenceMessage): void {
     if (message.kind !== PresenceMessageKind.Here || message.phase === LeaderPhase.Ending) return
+    if (message.phase === LeaderPhase.Ready) tab.ready()
     const { world } = this
     const owner = this.browser.holderOf(WORKSPACE_LOCK, tab.page.name)
     const isOwner = owner !== undefined && owner === tab.kernel?.actor.name
@@ -115,7 +117,7 @@ export class PresenceRules {
     if (wiped.length > 0) this.isWiped = true
     this.world.always(
       PresenceRule.NEW_FILES_LAST,
-      wiped.length === 0 || this.wipeExplained,
+      wiped.length === 0 || this.wipeExplained || tabs.some(opensAcrossClear),
       "an old page closed its files after a new page had made others",
       wiped.map((tab) => tab.describe()).join("; "),
     )

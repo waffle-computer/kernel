@@ -1,4 +1,5 @@
 import { StorageChange } from "../../../../vfs/ownership/page-lifecycle.ts"
+import { PresenceWait } from "../../../../vfs/ownership/presence.ts"
 import { VfsErrorCode } from "../../../../vfs/shared/error-code.ts"
 import { StorageRules } from "../../opfs/storage-rules.ts"
 import type * as ioProgram from "../../opfs/io-program.ts"
@@ -16,6 +17,7 @@ import {
 import type { PageSetup } from "../page-program.ts"
 import type { Tab } from "../tab.ts"
 import { TabsSite, type SiteOptions, type TabPrograms } from "../tabs-site.ts"
+import { leadsAcrossClear } from "../known-defects.ts"
 import { WORKSPACE_LOCK } from "../presence-rules.ts"
 import { Journal } from "./journal.ts"
 import type * as storageProgram from "./storage-page-program.ts"
@@ -52,7 +54,7 @@ type StoragePage = typeof storageProgram
 const UNLOCK_MS = [0, 5, 900]
 const SAVE_MS = 30_000
 /** What a page says that cannot tell any more whether a Worker of it is gone. */
-const UNPROVEN = "exit is unproven"
+const LOST_TRACK = ["exit is unproven", "OPFS I/O worker failed"]
 /** How long the user looks at a tab that lost its workspace before closing it. */
 const GIVE_UP_MS = 3_000
 /** How often the user looks. No more tabs than this are ever open. */
@@ -77,6 +79,8 @@ export class StorageSite extends TabsSite {
   private readonly journal = new Journal()
   /** Pages whose files another page has changed since they opened them. */
   private readonly superseded = new Set<Tab>()
+  /** Which of the site's files each page opened last: a clear gives the site new ones. */
+  private readonly filesOf = new Map<Actor, number>()
   /** The kernel each page had when it let go of its files. */
   private readonly parked = new Map<Tab, Actor | undefined>()
   /** How often each page has let go of its files. */
@@ -113,10 +117,14 @@ export class StorageSite extends TabsSite {
 
   asked(step: StorageStep): void {
     this.storageRules.asked(step)
+    const client = this.browser.pageOf(step.client)
+    if (step.call === StorageCall.OPEN) this.filesOf.set(client, this.browser.origin.filesVersion)
     if (step.call !== StorageCall.WRITE) return
-    const writer = this.browser.pageOf(step.client)
-    for (const tab of this.live)
-      if ((tab.page as Actor) !== writer && tab.kernel) this.superseded.add(tab)
+    const files = this.filesOf.get(client)
+    for (const tab of this.live) {
+      const page = tab.page as Actor
+      if (page !== client && this.filesOf.get(page) === files) this.superseded.add(tab)
+    }
   }
 
   protected override froze(tab: Tab): void {
@@ -144,10 +152,13 @@ export class StorageSite extends TabsSite {
 
   protected override endsWith(tab: Tab, error: Error | undefined): boolean {
     if (!error) return false
-    if (this.lostTrackOf(tab).length > 0 && error.message.includes(UNPROVEN)) return true
+    const isLostTrack = LOST_TRACK.some((text) => error.message.includes(text))
+    if (isLostTrack && this.lostTrackOf(tab).length > 0) return true
+    const { code } = error as { code?: unknown }
+    // The browser keeps a new page from the files that the other one has open.
+    if (code === VfsErrorCode.StorageHandoffTimeout) return this.live.some(leadsAcrossClear)
     // A clear between two steps of one open: in Chromium nobody can use the site's files after it.
-    const isBroken = this.browser.origin.opfs.originBroken
-    return isBroken && (error as { code?: unknown }).code === VfsErrorCode.StorageRestartRequired
+    return code === VfsErrorCode.StorageRestartRequired && this.browser.origin.opfs.originBroken
   }
 
   /**
@@ -162,11 +173,19 @@ export class StorageSite extends TabsSite {
 
   private closeStranded(): void {
     for (const tab of this.live) {
-      const keeper = this.browser.holderOf(WORKSPACE_LOCK, tab.page.name)
-      if (tab.leads || !this.lostTrackOf(tab).some(({ name }) => name === keeper)) continue
+      if (tab.leads || !this.keepsOthersOut(tab)) continue
       this.recovers = true
       this.close(tab)
     }
+  }
+
+  /** By the lock its lost Worker holds, or since a new page waits for that Worker to end. */
+  private keepsOthersOut(tab: Tab): boolean {
+    const lost = this.lostTrackOf(tab)
+    if (lost.length === 0) return false
+    const keeper = this.browser.holderOf(WORKSPACE_LOCK, tab.page.name)
+    const isAwaited = this.live.some(({ state }) => state.wait === PresenceWait.OldPage)
+    return isAwaited || lost.some(({ name }) => name === keeper)
   }
 
   override clearSiteData(): void {
@@ -208,8 +227,11 @@ export class StorageSite extends TabsSite {
       this.parked.set(tab, tab.kernel?.actor)
       this.parks.set(tab, (this.parks.get(tab) ?? 0) + 1)
     }
-    if (change === StorageChange.Ended && this.superseded.has(tab) && this.parked.has(tab))
-      this.world.sometimes(SharedStorageWitness.SUPERSEDED)
+    if (change === StorageChange.Ended) {
+      const wasParked = this.parked.delete(tab)
+      if (wasParked && this.superseded.has(tab))
+        this.world.sometimes(SharedStorageWitness.SUPERSEDED)
+    }
     if (change !== StorageChange.Resumed) return
     const isUnchanged = !this.superseded.has(tab)
     const cause = "a page went on with files that another page had changed"
@@ -255,6 +277,7 @@ export class StorageSite extends TabsSite {
         if (!tab.outdated) this.journal.promised(entry)
       }),
     )
+    this.journal.over(entry)
     const waited = wasParked || this.parks.get(tab) !== before
     if (isPromised && waited) this.world.sometimes(SharedStorageWitness.HELD_SAVE)
     return isPromised
@@ -262,11 +285,12 @@ export class StorageSite extends TabsSite {
 
   /** The page of `tab` reads the last entry. Whether it could. */
   async load(tab: Tab): Promise<boolean> {
+    const since = this.journal.now()
     const found = await this.tryIn(tab, "load", (program) => program.load())
     if (found === undefined) return false
     // A page whose files are gone may still answer with what it remembers.
     if (tab.outdated || this.superseded.has(tab)) return true
-    const mismatch = this.journal.mismatch(found)
+    const mismatch = this.journal.mismatch(found, since)
     const cause = "a page reads something else than was saved"
     this.world.always(SharedStorageRule.CONTENT, !mismatch, cause, mismatch)
     return true
@@ -275,7 +299,8 @@ export class StorageSite extends TabsSite {
   /** Whoever leads now has to be able to use the workspace. */
   async checkWorks(): Promise<void> {
     const leader = this.live.find((tab) => tab.leads && tab.visible)
-    if (!leader) return
+    // An old page that has the new files open keeps them from this one.
+    if (!leader || this.live.some(leadsAcrossClear)) return
     const work = async () => (await this.save(leader)) && this.load(leader)
     const isDone = await this.world.within("use the workspace", SAVE_MS, work())
     const cause = "the page that leads cannot use its workspace"
