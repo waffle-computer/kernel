@@ -33,6 +33,7 @@ export const POLL_RECORD_BYTES = 8
 export const POLL_EVENTS_OFFSET = 4
 /** An append reply's payload: the u64 offset after the write. */
 const APPEND_END_BYTES = 8
+const ASCII_MAX = 0x7f
 
 const utf8Encoder = new TextEncoder()
 const utf8Decoder = new TextDecoder()
@@ -57,14 +58,34 @@ export function decodeNodeKind(code: number): NodeKind {
   return NODE_KINDS[code] ?? NodeKinds.FILE
 }
 
-function writeString(dst: Uint8Array, view: DataView, offset: number, str: string): number {
+function writeUtf8String(dst: Uint8Array, view: DataView, offset: number, str: string): number {
   const bytes = utf8Encoder.encode(str)
-  if (offset + 2 + bytes.byteLength > dst.byteLength) {
-    throw new VfsErrnoError(Errno.ERANGE, "Transport payload overflow encoding string")
-  }
+  if (offset + 2 + bytes.byteLength > dst.byteLength) throw stringOverflow()
   view.setUint16(offset, bytes.byteLength, true)
   dst.set(bytes, offset + 2)
   return offset + 2 + bytes.byteLength
+}
+
+function stringOverflow(): VfsErrnoError {
+  return new VfsErrnoError(Errno.ERANGE, "Transport payload overflow encoding string")
+}
+
+/**
+ * Write `str` as a u16 byte count and its UTF-8 bytes. Version tokens are ASCII, so their code
+ * units go straight into `dst`, which may be shared memory; other text takes the encoder.
+ */
+function writeString(dst: Uint8Array, view: DataView, offset: number, str: string): number {
+  const start = offset + 2
+  const units = str.length
+  // UTF-8 has at least one byte for each code unit, so the encoded string would not fit either.
+  if (start + units > dst.byteLength) throw stringOverflow()
+  for (let i = 0; i < units; i++) {
+    const unit = str.charCodeAt(i)
+    if (unit > ASCII_MAX) return writeUtf8String(dst, view, offset, str)
+    dst[start + i] = unit
+  }
+  view.setUint16(offset, units, true)
+  return start + units
 }
 
 function readString(
