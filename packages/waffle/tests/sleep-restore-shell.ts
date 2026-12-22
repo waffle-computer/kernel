@@ -150,6 +150,8 @@ export interface ShellOptions extends GuestOptions {
   /** Counts the page's Workers and decides when each may start and leave. */
   readonly quota?: RuntimeQuotaHarness
   readonly onError?: (error: unknown) => void
+  /** Runs before the guest starts, whose first sleep then finds everything in place. */
+  readonly prepare?: () => void | Promise<void>
 }
 
 async function openShell(
@@ -261,6 +263,7 @@ export function withRestoreShell(
     const restore = swapGlobalWorker(watchedWorker(wire))
     const { runtime, start } = await openShell(wire, ledger, options, quota)
     try {
+      await options.prepare?.()
       await run(await start(), fireAllReceipts)
     } finally {
       restore()

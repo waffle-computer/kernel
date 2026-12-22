@@ -973,12 +973,20 @@ export class ProcessImages {
     const handoff = this.admissions.inPlaceFor(transport)
     if (!handoff || handoff.canReuse()) return
     this.requireRunning(context)
-    const worker = handoff.evictForExposure()?.catch((stopError: unknown) => {
-      // A launch reports what it failed with only while its process lives.
-      if (readOutcome(context.outcome)) this.host.report(stopError)
-      throw stopError
+    const leaving = handoff.evictForExposure()
+    if (!leaving) return
+    // Another process may have the outcome cell by the time the host refuses the stop.
+    let ended = false
+    const forget = context.registerRevocation(() => {
+      ended = true
     })
-    if (!worker) return
+    const worker = leaving
+      .catch((stopError: unknown) => {
+        // A launch reports what it failed with only while its process lives.
+        if (ended) this.host.report(stopError)
+        throw stopError
+      })
+      .finally(forget)
     const spare = this.evictUnusableSpare(transport, options, undefined)
     throw this.refusedUntil(Promise.all([worker, spare]).then(() => {}))
   }

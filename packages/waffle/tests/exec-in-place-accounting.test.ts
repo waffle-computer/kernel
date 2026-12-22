@@ -104,6 +104,7 @@ import {
   onLaterMacrotask,
   quotaExceededError,
 } from "./fixtures/main-spare-harness.js"
+import { eventually } from "./fixtures/relay-lanes.js"
 import { manualClock } from "./fixtures/manual-clock.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "./helpers/test-worker.js"
@@ -1338,8 +1339,9 @@ for (const phase of ["endLane", "retirePredecessor"] as const) {
         gate.resolve()
 
         h.transports.delete(pid)
-        onLaterMacrotask(() => worker1.completePhysicalExit())
         await stopping
+        expect(worker1.exited).toBe(false)
+        worker1.completePhysicalExit()
         h.terminalOutputs.retire(pid)
         await flushMicrotasks()
 
@@ -2653,6 +2655,50 @@ test(
   SUBPROCESS_TEST_MS,
 )
 
+test(
+  "an exec cancelled after it stops its old Worker does not wait for that Worker to leave",
+  async () => {
+    let privateRuntime = true
+    const h = createInPlaceBrokerHarness({ processesPrivate: () => privateRuntime })
+    try {
+      const { pid, transport1, worker1 } = await h.launchGen1()
+      const { reservation } = h.reserveGen2(pid, transport1)
+      const retiring = Promise.withResolvers<void>()
+      h.vfsHooks.retireGate = retiring.promise
+      const controller = new AbortController()
+      const stopping = h.images.stopReplacing(pid, transport1.generation, controller.signal)
+      await flushMicrotasks()
+      worker1.deliverMessage({
+        type: WorkerMessageType.EXEC_UNWOUND,
+        generation: transport1.generation,
+      })
+      await flushMicrotasks()
+      privateRuntime = false
+      h.images.exposeAllThreadParks()
+      retiring.resolve()
+      await eventually(() => worker1.terminateCalls, 1)
+      controller.abort()
+      await stopping
+      expect(worker1.exited).toBe(false)
+
+      const charged = h.ledger.snapshot().reservedBytes
+      await reservation.release()
+      const { reservedBytes } = h.ledger.snapshot()
+      worker1.completePhysicalExit()
+      await flushMicrotasks()
+      expect(reservedBytes).toBeLessThanOrEqual(charged)
+      expect(h.ledger.snapshot().reservedBytes).toBeLessThan(reservedBytes)
+      expect(h.ledger.snapshot().debtBytes).toBe(0)
+    } finally {
+      await h.dispose()
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+/** What a collected process's outcome cell holds: a value of its next owner, so a read throws. */
+const RECYCLED_OUTCOME = new BigInt64Array([1n << 40n])
+
 for (const killed of [false, true]) {
   test(
     `an exec whose old Worker cannot be stopped starts nothing and tells the page once${killed ? ", also when killed first" : ""}`,
@@ -2670,10 +2716,14 @@ for (const killed of [false, true]) {
         const context = h.installGen2(pid, transport2)
         const launching = Promise.resolve(h.retryingLaunch(context))
         await flushMicrotasks()
-        if (killed) h.kill(context)
+        if (killed) {
+          h.kill(context)
+          await expect(launching).rejects.toMatchObject({ errno: ProcessErrno.SRCH })
+          // The process is collected before the browser refuses, so its cell says nothing now.
+          ;(context as { outcome: OutcomeWord }).outcome = RECYCLED_OUTCOME
+        }
         stop.reject(refusal)
-        if (killed) await expect(launching).rejects.toMatchObject({ errno: ProcessErrno.SRCH })
-        else await expect(launching).rejects.toBe(refusal)
+        if (!killed) await expect(launching).rejects.toBe(refusal)
         await expect(Promise.resolve(reservation.release())).rejects.toBe(refusal)
         // The supervisor reports the failed launch of a process that still lives.
         expect(h.reports).toEqual(killed ? [refusal] : [])

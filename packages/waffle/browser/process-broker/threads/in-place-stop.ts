@@ -11,6 +11,7 @@ import {
   workerProcessDirectoryId,
   type WorkerProcessTransport,
 } from "../../../proc/worker-client.js"
+import { untilAborted } from "../../../core/control/until-aborted.js"
 import type { VfsIdentity as FilesystemIdentity } from "../../../vfs/runtime-bridge.js"
 import { isBuiltinPreview1Source, type WorkerSource } from "../../worker/source.js"
 import type { ProcessFilesystem } from "../contracts.js"
@@ -399,6 +400,19 @@ async function endFilesystemContext(
   }
 }
 
+/**
+ * Waits for the old Worker to leave its slot. A cancelled exec launches nothing, so it waits only
+ * until the host took the stop: a stopped Worker may never leave.
+ */
+async function oldWorkerLeft(stop: EndedWorkerStop, signal: AbortSignal): Promise<void> {
+  try {
+    await untilAborted(stop.exited, signal)
+  } catch (error) {
+    if (!signal.aborted) throw error
+    await stop.stopped
+  }
+}
+
 async function stopRetiredForExposure(
   deps: InPlaceStopHost,
   child: RuntimeChild,
@@ -406,13 +420,14 @@ async function stopRetiredForExposure(
   workerRecord: MainWorkerRecord,
   stopIdle: () => EndedWorkerStop,
   adapter: RuntimeChild["adapter"],
+  signal: AbortSignal,
 ): Promise<void> {
   const pid = child.context.pid
   if (!deps.processesPrivate()) exposeMainWorkerCharges(workerRecord)
   child.workerRecord = undefined
   void handoff.evictForExposure()
   try {
-    await stopIdle().exited
+    await oldWorkerLeft(stopIdle(), signal)
   } finally {
     await settleStop(() => adapter?.terminate(), [])
     if (deps.children.get(pid) === child) deps.children.delete(pid)
@@ -481,7 +496,7 @@ export async function runInPlaceStopReplacing(
     )
     if (fsError === undefined && canContinue() && !handoff.canReuse()) {
       idleWatch.stop()
-      await stopRetiredForExposure(deps, child, handoff, workerRecord, stopIdle, adapter)
+      await stopRetiredForExposure(deps, child, handoff, workerRecord, stopIdle, adapter, signal)
       return
     }
     // One synchronous transfer-or-stop step: either transfer into the live EMPTY slot before
@@ -508,7 +523,7 @@ export async function runInPlaceStopReplacing(
     }
     idleWatch.stop()
     try {
-      await stopIdle().exited
+      await oldWorkerLeft(stopIdle(), signal)
     } finally {
       await settleStop(() => adapter?.terminate(), [])
       if (deps.children.get(pid) === child) deps.children.delete(pid)

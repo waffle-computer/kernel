@@ -1,5 +1,6 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { ProcessImages } from "../browser/process-broker/process-images.js"
+import { SharedFilesystem } from "../browser/shared-fs.js"
 import { ProcessExitKind } from "../proc/types.js"
 import { bytes, declareSharedMemoryPlatform } from "../memory/reservations.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
@@ -8,6 +9,7 @@ import { execCaller, NOOP_EXIT } from "./fixtures/exec-noop-guests.js"
 import { withIsolatedLedger } from "./fixtures/fake-finalizer.js"
 import { RuntimeQuotaHarness, type TrackedRealWorker } from "./fixtures/main-spare-harness.js"
 import { manualClock } from "./fixtures/manual-clock.js"
+import { eventually } from "./fixtures/relay-lanes.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 
@@ -38,6 +40,8 @@ interface BetweenPrograms {
 interface Interruption {
   /** Runs when the old program is gone and the new one has not launched. */
   readonly between: (runtime: TestRuntime, command: Command) => void
+  /** Run it earlier, while the old program's files are handed over. */
+  readonly retiring?: true
   readonly refuseStop?: Error
 }
 
@@ -58,7 +62,7 @@ function interruptExec(
 }
 
 async function runInterruptedExec(
-  { between, refuseStop }: Interruption,
+  { between, retiring, refuseStop }: Interruption,
   body: (fixture: BetweenPrograms) => Promise<void>,
 ): Promise<void> {
   const harness = new RuntimeQuotaHarness()
@@ -77,14 +81,24 @@ async function runInterruptedExec(
   const interrupted = Promise.withResolvers<void>()
   const waiting = Promise.withResolvers<void>()
   let command: Command | undefined
+  const { retirePredecessor } = SharedFilesystem.prototype
+  const interrupt = () => {
+    between(runtime, command!)
+    interrupted.resolve()
+  }
   const stop = spyOn(ProcessImages.prototype, "stopReplacing").mockImplementation(async function (
     this: ProcessImages,
     ...args
   ) {
     await stopReplacing.apply(this, args)
-    between(runtime, command!)
-    interrupted.resolve()
+    if (!retiring) interrupt()
   })
+  const retire = spyOn(SharedFilesystem.prototype, "retirePredecessor").mockImplementation(
+    async function (this: SharedFilesystem, ...args) {
+      if (retiring) interrupt()
+      await retirePredecessor.apply(this, args)
+    },
+  )
   const launch = spyOn(ProcessImages.prototype, "launchWorker").mockImplementation(function (
     this: ProcessImages,
     ...args
@@ -117,6 +131,7 @@ async function runInterruptedExec(
     await body({ harness, runtime, command, oldWorker, waiting: waiting.promise, errors })
   } finally {
     stop.mockRestore()
+    retire.mockRestore()
     launch.mockRestore()
     harness.releaseAll()
     await runtime.dispose().catch(() => {})
@@ -150,6 +165,19 @@ test(
       expect(harness.tracked).toHaveLength(made)
       harness.releaseAll()
       expect((await runtime.run("/bin/noop")).exit?.code).toBe(0)
+    }),
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "a kill ends an exec whose old Worker is stopped while its files are handed over, and never leaves",
+  () =>
+    interruptExec({ ...EXPOSED, retiring: true }, async ({ harness, command, oldWorker }) => {
+      await eventually(() => oldWorker.terminated, true)
+      const made = harness.tracked.length
+      expect((await command.kill()).exit?.kind).toBe(ProcessExitKind.SIGNALED)
+      expect(oldWorker.exited).toBe(false)
+      expect(harness.tracked).toHaveLength(made)
     }),
   SUBPROCESS_TEST_MS,
 )
