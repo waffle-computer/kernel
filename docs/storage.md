@@ -450,8 +450,14 @@ close or reload every old tab of the site.
 
 A page that a desktop browser froze, or that WebKit suspended, keeps the workspace lock its Worker
 holds without answering anyone. A page that starts meanwhile reports `wait: "suspended-leader"`
-and keeps waiting. If the frozen page comes back, it announces itself and the waiting page follows
-it. If it closes, the waiting page leads.
+and keeps waiting. If a page that a desktop browser froze comes back, it announces itself and the
+waiting page follows it. If it closes, the waiting page leads.
+
+A page that WebKit suspended with its runtime running, for example in the back/forward cache, does not
+go on when it comes back. WebKit took the locks by which the page knows whether its Workers have
+stopped, so presence ends with an error such as `Kernel Worker exit is unproven`, and the programs are
+lost. A Worker of that page may still hold the workspace. Ask the user to close the tab and use another
+one or a new one: it opens the workspace with everything that was saved.
 
 A start that fails ends presence with its error, even if the page was hidden for a while during it.
 Only a start that a parking page gives up because it hid joins again, and starts once shown. If

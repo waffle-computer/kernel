@@ -141,11 +141,17 @@ separate election lock. Pages talk on the `BroadcastChannel` `waffle-presence:<i
 - A start that waits 5 seconds on held storage without hearing `here` reports
   `wait: "suspended-leader"`, since a frozen page keeps the lock its Worker holds. The page keeps
   waiting and leads once the storage frees.
-- WebKit drops a suspended page's own Web Locks but keeps its Workers' locks. A leader whose
-  liveness lock is dropped while its runtime still holds storage takes the lock back and
-  announces again, so pages that started meanwhile yield. Its lease does not end. A desktop
+- A leader that loses only its liveness lock while its runtime still holds storage takes the lock
+  back and announces again, so pages that started meanwhile yield. Its lease does not end. A desktop
   browser freezes a hidden page with its locks intact, and the page may miss probes while frozen,
   so a leader says `here` again whenever it is shown.
+- WebKit drops all of a suspended page's own Web Locks but keeps its Workers' locks. With the
+  liveness lock go the locks by which the page proves that its Workers have exited, and nothing
+  restores that proof. So a page suspended with its runtime running does not lead again: once it is
+  back, the filesystem fails with `Kernel Worker exit is unproven` or the same for the I/O Worker,
+  the programs are lost and presence ends. A Worker that may still run keeps its workspace lock, since
+  a second writer could damage the volume, and other pages wait with `wait: "suspended-leader"`. Once
+  the user closes that tab its Workers end, and a visible page leads from what was saved.
 - The leader holds the liveness lock and says `here` only while its runtime holds storage. A page
   whose runtime ended says `here` with phase `ending` until its Workers are proven stopped, which
   no page follows. A
@@ -367,6 +373,8 @@ leader first serves, publishes or hears `ready`, or when a follower first attach
   workspace from disk when the first closes. The first tab's running processes do not move.
 - A desktop leader that the browser freezes keeps the workspace until it thaws or closes, and
   other tabs report `suspended-leader` meanwhile.
+- A leader that WebKit suspends, as in the back/forward cache, can lose its runtime and still keep
+  the workspace until its tab is closed.
 - Followers see and type into the leader's terminals. A slow follower loses the output it could
   not keep up with and sees the recent scrollback instead, and the leader's screen never waits
   for it.
