@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { NOTIFICATION_STATE_BYTES } from "../browser/notification-relay.js"
 import { bindSleepLanes } from "../browser/shared-fs-sleep.js"
 import { WorkerMessageType } from "../browser/worker/message-types.js"
@@ -10,7 +10,10 @@ import { ProcessErrno } from "../proc/types.js"
 import { workerProcessState } from "../proc/worker-client.js"
 import type { VfsIdentity } from "../vfs/runtime-bridge.js"
 import { eventually } from "./fixtures/relay-lanes.js"
+import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { sleepHarness } from "./sleep-broker-fixture.js"
+
+useGlobalWorkerRestore(afterEach)
 
 type Harness = ReturnType<typeof sleepHarness>
 
