@@ -4,9 +4,8 @@
  * Five calls come from `core/`, where there is more than one version of them.
  */
 import { BLOCK, GONE } from "../abi/calls.ts"
-import { narrow } from "../abi/gate.ts"
-import { type GuestImport, makeImports } from "../abi/imports.ts"
-import { type BlockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
+import { GOES_ON, type GuestImport, makeImports } from "../abi/imports.ts"
+import { type BlockingImport, type Placement, Restart, type Seat, type SeldomWaits } from "../abi/placement.ts"
 import { EFAULT, EINTR, type Guest, Whence, writeByteString, writeU64 } from "../abi/wire.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { type FiveCalls, SIGNATURES } from "./core/five.ts"
@@ -130,8 +129,16 @@ export function makeGuestImports(
 
   const waits = (arity: number, call: BlockingImport["call"], restart: Restart, interrupted: BlockingImport["call"]): BlockingImport => ({ arity, call, restart, interrupted })
   const never = (): number => EINTR
-  /** A call that never waits, with the place where a long run of them gives way. */
-  const plain = (signature: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => (placement.plain ? placement.plain(seat, call, signature) : narrow(signature, call))
+  /** A call that never waits, or seldom, with the place where a long run of them gives way. */
+  const plain = (signature: string, call: WebAssembly.ImportValue, seldom?: SeldomWaits): WebAssembly.ImportValue => placement.plain(seat, call, signature, seldom)
+  /** `open` may wait long for a file's contents, so a handler without `SA_RESTART` ends it. */
+  const opening: SeldomWaits = {
+    restart: Restart.SYS,
+    interrupted() {
+      calls.files.questions.withdraw(seat.proc.slot)
+      return EINTR
+    },
+  }
   const FILE_MODE = 0o600
   const own: Readonly<Record<string, () => WebAssembly.ImportValue>> = {
     "wasi_snapshot_preview1.fd_write": () => placement.blocking(seat, waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) => (seat.progress > 0 ? endWrite(out) : EINTR))),
@@ -140,12 +147,12 @@ export function makeGuestImports(
     "runtime_fs.sync": () => placement.blocking(seat, waits(0, () => calls.sync(seat.proc), Restart.NOINTR, never)),
     "wasi_snapshot_preview1.fd_tell": () => tell as WebAssembly.ImportValue,
     "wasi_snapshot_preview1.fd_readdir": () => plain("iiiIi", readdir as WebAssembly.ImportValue),
-    "runtime_fs.path_open_mode": () => plain(SIGNATURES.open, five.open as WebAssembly.ImportValue),
+    "runtime_fs.path_open_mode": () => plain(SIGNATURES.open, five.open as WebAssembly.ImportValue, opening),
     "wasi_snapshot_preview1.path_open": () =>
       plain("iiiiinxii", ((fd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, out: number) =>
-        five.open(fd, dirflags, path, length, oflags, rights, fdflags, FILE_MODE, out)) as WebAssembly.ImportValue),
+        five.open(fd, dirflags, path, length, oflags, rights, fdflags, FILE_MODE, out)) as WebAssembly.ImportValue, opening),
     "wasi_snapshot_preview1.fd_close": () => plain(SIGNATURES.close, five.close as WebAssembly.ImportValue),
-    "runtime_fs.path_filestat_ext": () => plain(SIGNATURES.stat, five.stat as WebAssembly.ImportValue),
+    "runtime_fs.path_filestat_ext": () => plain(SIGNATURES.stat, five.stat as WebAssembly.ImportValue, GOES_ON),
     "runtime_proc.fd_dup": () => plain(SIGNATURES.dup, five.dup as WebAssembly.ImportValue),
     "runtime_proc.dup": () => ((fd: number) => five.dup(fd, 0, 0)) as WebAssembly.ImportValue,
     // The first fork of a program waits until the module for its children is made.
@@ -159,8 +166,8 @@ export function makeGuestImports(
     if (make) imports[module]![name] = make()
     if (make || !MORE.has(key)) continue
     more ??= moreImports(seat, guest, calls)
-    const [signature, call] = more[key]!
-    imports[module]![name] = placement.plain ? placement.plain(seat, call as WebAssembly.ImportValue, signature) : call as WebAssembly.ImportValue
+    const [signature, call, seldom] = more[key]!
+    imports[module]![name] = plain(signature, call as WebAssembly.ImportValue, seldom)
   }
   return imports
 }

@@ -1,7 +1,7 @@
 import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store } from "../store.ts"
 import {
-  DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout, LONGEST_NAME,
-  OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
+  DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout, LONGEST_NAME, ModeFlag,
+  OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, STEP_PAGES,
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { closeSequences, settle, undoAll } from "./undo.ts"
@@ -10,6 +10,8 @@ import { closeSequences, settle, undoAll } from "./undo.ts"
 const TORN = -100_000
 /** A change needs the page in `cold`, which is only on disk. Never an errno. */
 const COLD = -100_001
+/** Nobody has this name, in a directory where that is not the last word: see `ModeFlag`. */
+export const UNKNOWN = -100_002
 /** How often a write that finds no free page asks the disk for some. */
 const ROOM_TRIES = 6
 /** A change needs at most three cold pages. When they do not come together, unsaved pages leave them no room. */
@@ -317,7 +319,7 @@ export class SharedStore implements Store {
     if (mode === 0) return TORN
     out.ino = ino
     out.type = mode >>> 16
-    out.mode = mode & 0xffff
+    out.mode = mode & PERMISSIONS
     out.uid = w[r + I.UID]!
     out.gid = w[r + I.GID]!
     out.aux = out.type === FileType.DIR ? 0 : w[r + I.AUX]!
@@ -450,7 +452,7 @@ export class SharedStore implements Store {
         this.pack(path, at, next)
         const d = this.find(ino)
         if (d === TORN) return TORN
-        if (d === 0) return -Errno.NOENT
+        if (d === 0) return this.missing(ino)
         const child = w[this.at.dentry + d * D.WORDS + D.CHILD]!
         if (w[this.inode(child) + I.MODE]! >>> 16 === FileType.LINK && (follow || next < end)) {
           // All links on the way count, not only nested ones: links that name each other branch without end.
@@ -463,6 +465,15 @@ export class SharedStore implements Store {
       at = next
     }
     return ino
+  }
+
+  /** Why a name that is not in `parent` cannot be found. */
+  private missing(parent: number): number {
+    return (this.w[this.inode(parent) + I.MODE]! & ModeFlag.NAMES_COME) === 0 ? -Errno.NOENT : this.unknown(parent)
+  }
+  /** `ENOENT`, or `UNKNOWN` when whoever calls can find out more about the packed name. */
+  protected unknown(_parent: number): number {
+    return -Errno.NOENT
   }
 
   private linkText(ino: number): string {
@@ -715,6 +726,8 @@ export class SharedStore implements Store {
     this.pack(path, this.leafFrom, this.leafTo)
     const d = this.find(parent)
     if (d === 0) {
+      const missing = this.missing(parent)
+      if (missing !== -Errno.NOENT) return missing
       this.created = true
       return this.add(parent, FileType.FILE, mode & 0o777)
     }
@@ -1213,6 +1226,8 @@ export class SharedStore implements Store {
     if (errno !== 0) return errno
     this.freeReplaced()
     this.setFloat(r + I.SIZE, size)
+    // Nobody needs contents any more that are still to come.
+    if (size === 0 && this.w[r + I.AUX]! < 0) this.set(r + I.AUX, 0)
     this.touch(ino, Date.now())
     return 0
   }
@@ -1528,7 +1543,7 @@ export class SharedStore implements Store {
     const old = this.w[r + I.MODE]!
     this.openInode(r)
     if (old >>> 16 === FileType.DIR && ((old ^ mode) & SEARCH_BITS) !== 0) this.openMoved()
-    this.set(r + I.MODE, (old & ~0xffff) | mode)
+    this.set(r + I.MODE, (old & ~PERMISSIONS) | (mode & PERMISSIONS))
     this.setFloat(r + I.CTIME, Date.now())
     this.dirtyInode(ino)
     return this.end()

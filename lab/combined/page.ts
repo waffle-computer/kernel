@@ -12,6 +12,7 @@ import { type HostOptions, Wait } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { DISK_OWNER, G, HOME, NONE, PAGE_OWNER } from "./kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
+import { Pending, type Supplier } from "../late/pending.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import type { Compiled } from "./program.ts"
 import type { SlotCounts } from "./slots.ts"
@@ -44,6 +45,8 @@ export interface SystemOptions {
   readonly guests?: readonly string[]
   /** How a waiting program waits. With JSPI it suspends, unless this says otherwise. */
   readonly wait?: Wait
+  /** Brings files and names that programs want and that are not there yet. */
+  readonly supplier?: Supplier
   /** The page's Web Locks. A test takes them away as a browser may. */
   readonly locks?: Locks
   /** No Worker can be started any more, see `NeedsReload`. Programs go on in those that there are. */
@@ -107,6 +110,7 @@ export class System {
   /** Settled when the disk Worker is gone and everybody has been told. */
   diskLost: Promise<void> | undefined
   readonly undertaker: Undertaker
+  readonly pending: Pending
   readonly wait: Wait
   readonly locks: Locks
   /** How long each Worker took to start that the queue asked for. */
@@ -135,6 +139,7 @@ export class System {
     this.files = new Files(bufferOf(memory), at, PAGE_OWNER + 1)
     this.files.lock.mayPark = this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
+    this.pending = new Pending(this.kernel, this.files, options.supplier ?? {}, (ino, mark, bytes) => this.call("fillPending", [ino, mark, bytes]))
     this.wait = options.wait ?? ("Suspending" in WebAssembly ? Wait.SUSPEND : Wait.PARK)
     this.locks = options.locks ?? navigator.locks
     // Programs that park need a Worker each, and one Worker only starts them.
@@ -216,6 +221,7 @@ export class System {
       if ("ready" in data) settle(true)
       else if ("otherLocks" in data) settle(false)
       else if ("compiled" in data) this.share(data.compiled, number)
+      else if ("wanted" in data) this.pending.ask(data.wanted)
       else this.receive(data)
     }
     this.kernel.allow(number, birth)
@@ -290,6 +296,7 @@ export class System {
       // Also when nobody has asked: there may have been no room when somebody did.
       this.startMissing()
       this.endResting()
+      this.pending.look()
       const waiting = Atomics.waitAsync(words, G.Demand, now, LOOK_MS)
       // WebKit loses some wake-ups.
       if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
@@ -380,6 +387,7 @@ export class System {
   /** Give everything up. */
   async stop(): Promise<void> {
     this.stopped = true
+    this.pending.stop()
     this.kernel.dismissAll()
     for (const { worker } of this.remotes.values()) worker.terminate()
     this.disk?.terminate()

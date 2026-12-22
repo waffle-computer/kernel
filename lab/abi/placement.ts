@@ -1,5 +1,5 @@
 import { BLOCK, type Calls, type ExecRequest, GONE } from "./calls.ts"
-import { entrance, gate, meter, SLOW } from "./gate.ts"
+import { entrance, gate, meter, narrow, SLOW } from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
 /** What to do with a call that a handled signal interrupted, as docs/host-abi.md names them. */
@@ -30,6 +30,8 @@ export interface Seat<P> {
   first: number
 }
 export const NO_DEADLINE = -1
+/** So many calls before a placement that does not count them has to count anew. */
+const ENDLESS = 0x7fffffff
 
 /** Forget a call that was cut off. Do this whenever a program has left the seat. */
 export function clearSeat<P>(seat: Seat<P>): void {
@@ -53,11 +55,20 @@ export interface BlockingImport {
   /** The kernel reaches it too, through exports that it calls itself. Nothing can be suspended there. */
   readonly fromHost?: boolean
 }
+/** What becomes of a call that seldom waits when a handler has run meanwhile. */
+export interface SeldomWaits {
+  readonly restart: Restart
+  /** The result when it is not made again. */
+  readonly interrupted: () => number
+}
 /** How a program waits. */
 export interface Placement<P> {
   blocking(seat: Seat<P>, spec: BlockingImport): WebAssembly.ImportValue
-  /** Wrap an import that never waits. `signature` has one letter per argument, see `gate.ts`. */
-  plain?(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string): WebAssembly.ImportValue
+  /**
+   * Wrap an import that is done at once, or nearly always. `signature` has one letter per argument, see `gate.ts`. With
+   * `waits` it may answer `BLOCK`, when it has changed nothing, and is made again with the same arguments after the wait.
+   */
+  plain(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string, waits?: SeldomWaits): WebAssembly.ImportValue
 }
 
 interface JspiNamespace {
@@ -96,7 +107,7 @@ function join(first: number, flags: number): number {
  * promise. `gated` puts a plain import in front of the suspending one.
  */
 export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>, gated = true, meteredCalls = 0): Placement<P> {
-  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, meteredCalls)
+  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, meteredCalls || ENDLESS)
   async function rest(p: P): Promise<void> {
     await wait(p)
     if (calls.gone(p)) throw LEAVE
@@ -134,16 +145,34 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
     if (calls.spent(seat.proc)) await rest(seat.proc)
     return result
   }
+  /** Wait for a call that seldom does. `BLOCK` to make it again, or its result. */
+  async function again(seat: Seat<P>, { restart, interrupted }: SeldomWaits): Promise<number> {
+    const { proc } = seat
+    if (calls.gone(proc)) throw LEAVE
+    if (!calls.deliverable(proc)) await wait(proc)
+    if (calls.gone(proc)) throw LEAVE
+    const isCut = calls.deliverable(proc) && !repeats(restart, await handlers(seat))
+    return isCut ? interrupted() : BLOCK
+  }
+  /** One for all calls of a seat that have the same `waits`, since Firefox takes its time to make one. */
+  const rests = new WeakMap<Seat<P>, Map<SeldomWaits | undefined, WebAssembly.ImportValue>>()
+  function restOf(seat: Seat<P>, waits: SeldomWaits | undefined): WebAssembly.ImportValue {
+    let known = rests.get(seat)
+    if (!known) rests.set(seat, (known = new Map()))
+    let made = known.get(waits)
+    if (!made) known.set(waits, (made = new Jspi.Suspending((result) => leave(seat, waits, result!))))
+    return made
+  }
+  function leave(seat: Seat<P>, waits: SeldomWaits | undefined, result: number): number | Promise<number> {
+    if (waits && result === BLOCK) return again(seat, waits)
+    budget.value = meteredCalls || ENDLESS
+    return calls.tick(seat.proc) === BLOCK ? rest(seat.proc).then(() => result) : result
+  }
   return {
-    ...(meteredCalls > 0 && {
-      plain(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string) {
-        const giveWay = new Jspi.Suspending((() => {
-          budget.value = meteredCalls
-          if (calls.tick(seat.proc) === BLOCK) return rest(seat.proc)
-        }) as () => never)
-        return meter(signature, call, giveWay, budget)
-      },
-    }),
+    plain(seat, call, signature, waits) {
+      if (meteredCalls === 0 && !waits) return narrow(signature, call)
+      return meter(signature, call, restOf(seat, waits), budget)
+    },
     blocking(seat, spec) {
       const { call, quick } = spec
       const whole = (a: number, b: number, c: number, d: number): number | Promise<number> => {
@@ -202,7 +231,26 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     handlers(seat)
     return result
   }
+  /** As with JSPI: `BLOCK` to make the call again, or its result. */
+  function again(seat: Seat<P>, { restart, interrupted }: SeldomWaits): number {
+    const { proc } = seat
+    if (calls.gone(proc)) throw LEAVE
+    if (!calls.deliverable(proc)) park(proc)
+    if (calls.gone(proc)) throw LEAVE
+    const isCut = calls.deliverable(proc) && !repeats(restart, handlers(seat))
+    return isCut ? interrupted() : BLOCK
+  }
+  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
   return {
+    plain(seat, call, signature, waits) {
+      if (!waits) return narrow(signature, call)
+      const rest = (result: number): number => {
+        if (result === BLOCK) return again(seat, waits)
+        budget.value = ENDLESS
+        return result
+      }
+      return meter(signature, call, rest, budget)
+    },
     blocking(seat, spec) {
       const { call, quick } = spec
       return (a: number, b: number, c: number, d: number) => {

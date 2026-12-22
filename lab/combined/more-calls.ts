@@ -45,18 +45,17 @@ export function renumber(calls: CombinedCalls, p: Task, from: number, to: number
 }
 export function fchdir(calls: CombinedCalls, p: Task, fd: number): number {
   const dir = calls.base(p, fd, ".")
-  return dir < 0 ? dir : calls.enter(p.slot, dir, ".")
+  return calls.files.waited(dir < 0 ? dir : calls.enter(p.slot, dir, "."))
 }
-/** Do `work` with a handle of the file that a name means. */
+/** Do `work` with a handle of the file that a name means. When that has to wait, all of it is done again. */
 function through(calls: CombinedCalls, p: Task, dirfd: number, path: string, flags: number, work: (handle: number) => number): number {
   const { files } = calls
   const dir = calls.base(p, dirfd, path)
-  if (dir < 0) return dir
-  const handle = files.open(dir, path, flags, 0)
-  if (handle < 0) return handle
+  const handle = dir < 0 ? dir : files.open(dir, path, flags, 0)
+  if (handle < 0) return files.waited(handle)
   const result = work(handle)
   files.close(handle)
-  return result
+  return files.waited(result)
 }
 export function setPathTimes(calls: CombinedCalls, p: Task, dirfd: number, path: string, follow: boolean, atimeMs: number, mtimeMs: number): number {
   const flags = OpenFlag.PATH | (follow ? 0 : OpenFlag.NOFOLLOW)
@@ -68,6 +67,7 @@ export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path:
     const ino = files.inoOf(handle)
     if (files.typeOf(ino) !== FileType.FILE) return -EINVAL
     const program = files.auxOf(ino)
+    if (program < 0 && size > 0) return calls.askContents(ino)
     const errno = program > 0 ? files.materialize(handle, image.bytesOf(program - 1)) : 0
     return errno < 0 ? errno : files.truncate(handle, size)
   })

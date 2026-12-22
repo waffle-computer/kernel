@@ -17,6 +17,7 @@ import { DriverHost, ParkHost } from "./park-host.ts"
 import { companionOf, compile, isPacked, packedOf, type Synthesize } from "./compile.ts"
 import type { Compiled } from "./program.ts"
 import { type Ahead, firstLine } from "./first-line.ts"
+import type { Question } from "../late/questions.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -44,6 +45,8 @@ export type FromWorker =
   /** It has other Web Locks than the page, so the page could not see that it lives. It does nothing. */
   | { readonly otherLocks: true }
   | { readonly compiled: Compiled }
+  /** A process waits for something that the page has to bring. */
+  | { readonly wanted: Question }
   | { readonly id: number; readonly value?: unknown; readonly error?: string; readonly text?: string }
 
 let host: SuspendHost | DriverHost
@@ -88,6 +91,7 @@ async function start({ memory, at, image, number, lockName, birth, pageLock, opt
     ...options,
     compile, companion,
     share: (compiled) => post({ compiled }),
+    want: (wanted) => post({ wanted }),
     diagnostic: (text) => void (diagnostics += text),
   }
   const programs = new SystemImage(image)
@@ -151,6 +155,10 @@ const ops = {
   neighbour: (guest: string, runs: number) => neighbour(host, guest, runs),
   grow: (mib: number) => grow(host, mib),
   put: async (path: string, bytes: Uint8Array, mode?: number) => files.put(path, bytes, mode),
+  /** A file whose contents the page brings when somebody wants them, and then these contents. */
+  pend: async (path: string, id: number, size: number, mode?: number) => files.pend(path, id, size, mode),
+  fillPending: async (ino: number, mark: number, bytes: Uint8Array) => files.fillPending(ino, mark, bytes),
+  awaitNames: async (path: string) => files.awaitNames(path),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),

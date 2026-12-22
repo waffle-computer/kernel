@@ -12,13 +12,14 @@
  * 6. `open`: a link, not a directory, a directory opened for writing, no permission.
  */
 import { GONE, Stat } from "../../abi/calls.ts"
+import { resultOf } from "../../abi/imports.ts"
 import type { Seat } from "../../abi/placement.ts"
 import { Access, accessOf, byteString, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, type Guest, Open, writeNs, writeU64 } from "../../abi/wire.ts"
 import type { CombinedCalls } from "../calls.ts"
 import type { Task } from "../task.ts"
 
 export interface FiveCalls {
-  /** `runtime_fs.path_open_mode`. The descriptor goes to `out`. */
+  /** `runtime_fs.path_open_mode`. The descriptor goes to `out`. `open` and `stat` answer `BLOCK` when they have to be made again after a wait. */
   open(dirfd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number
   /** `runtime_proc.fd_dup`. */
   dup(fd: number, target: number, flags: number): number
@@ -95,7 +96,7 @@ function generalCalls(calls: CombinedCalls, { seat, guest }: Caller): FiveCalls 
       if (refused) return refused
       const access = accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
       const fd = calls.open(seat.proc, dirfd, path(at, length), (dirflags & FOLLOW) !== 0, oflags, access, fdflags, mode)
-      if (fd < 0) return -fd
+      if (fd < 0) return resultOf(fd)
       guest.view.setUint32(out, fd, true)
       return 0
     },
@@ -109,7 +110,7 @@ function generalCalls(calls: CombinedCalls, { seat, guest }: Caller): FiveCalls 
       const refused = guest.holds(out, STAT_BYTES) ? refuse(at, length) : EFAULT
       if (refused) return refused
       const result = calls.stat(seat.proc, dirfd, path(at, length), (flags & FOLLOW) !== 0, stat)
-      if (result < 0) return -result
+      if (result < 0) return resultOf(result)
       writeStat(guest.view, out, stat)
       return 0
     },

@@ -1,5 +1,6 @@
 /** The imports behind `more-calls.ts`. They are made only for a program that asks for one of them. */
-import type { Seat } from "../abi/placement.ts"
+import { GOES_ON, resultOf as code } from "../abi/imports.ts"
+import type { Seat, SeldomWaits } from "../abi/placement.ts"
 import { byteString, EBADF, EFAULT, EINVAL, ENOTSUP, ERANGE, type Guest, msOfNs, writeByteString, writeU64 } from "../abi/wire.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { chmodOpen, fchdir, pendingSignals, pread, pwrite, renumber, setPathTimes, truncatePath } from "./more-calls.ts"
@@ -24,8 +25,8 @@ enum SetTime {
   MTIME_NOW = 8,
 }
 type AnyCall = (...args: never[]) => number
-/** An import that never waits, and the letters of its arguments: `i`, or `I` for i64. */
-export type MoreImport = readonly [signature: string, call: AnyCall]
+/** The letters of its arguments, `i`, or `I` for i64, and what becomes of it when it had to wait, if it ever does. */
+export type MoreImport = readonly [signature: string, call: AnyCall, waits?: SeldomWaits]
 
 /** All of them, so that a program that wants none does not have them made. */
 export const MORE: ReadonlySet<string> = new Set([
@@ -46,7 +47,6 @@ export const MORE: ReadonlySet<string> = new Set([
 ])
 
 export function moreImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls): Readonly<Record<string, MoreImport>> {
-  const code = (result: number): number => (result < 0 ? -result : 0)
   const path = (ptr: number, len: number): string => byteString(guest.bytes, ptr >>> 0, len >>> 0)
 
   /** Move the pieces of `iovs` one after the other, to or from `position` on. */
@@ -128,18 +128,18 @@ export function moreImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
       if (calls.kernel.file(seat.proc.slot, fd) < 0) return EBADF
       return advice > MAX_ADVICE ? EINVAL : 0
     }],
-    "wasi_snapshot_preview1.path_filestat_set_times": ["iiiiIIi", setTimes],
+    "wasi_snapshot_preview1.path_filestat_set_times": ["iiiiIIi", setTimes, GOES_ON],
     "wasi_snapshot_preview1.clock_res_get": ["ii", (_clock: number, out: number) => {
       if (!guest.holds(out >>> 0, 8)) return EFAULT
       writeU64(guest.view, out >>> 0, RESOLUTION_NS)
       return 0
     }],
-    "runtime_fs.fchdir": ["i", (fd: number) => code(fchdir(calls, seat.proc, fd))],
-    "runtime_fs.fd_filestat_set_mode": ["ii", (fd: number, mode: number) => code(chmodOpen(calls, seat.proc, fd, mode))],
+    "runtime_fs.fchdir": ["i", (fd: number) => code(fchdir(calls, seat.proc, fd)), GOES_ON],
+    "runtime_fs.fd_filestat_set_mode": ["ii", (fd: number, mode: number) => code(chmodOpen(calls, seat.proc, fd, mode)), GOES_ON],
     "runtime_fs.path_truncate": ["iiiI", (dirfd: number, ptr: number, len: number, size: bigint) => {
       if (!guest.holds(ptr >>> 0, len >>> 0)) return EFAULT
       return size < 0n ? EINVAL : code(truncatePath(calls, seat.proc, dirfd, path(ptr, len), Number(size)))
-    }],
+    }, GOES_ON],
     "runtime_fs.uname_release": ["ii", (out: number, capacity: number) => {
       if (!guest.holds(out >>> 0, capacity >>> 0)) return EFAULT
       if (capacity >>> 0 <= RELEASE.length) return ERANGE

@@ -1,5 +1,6 @@
 /** Build the joined prototype, serve it with cross-origin isolation, and open it in one engine. */
 import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
+import { basename } from "node:path"
 import type { BrowserContext, Page } from "playwright"
 import { ENGINES, type Engine, type LaunchOptions, PLAYWRIGHT, settingsOf, WHOLE_CHROMIUM } from "../home/browsers.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
@@ -29,20 +30,27 @@ export interface OpenOptions {
   /** A build made beforehand, also of another version, and the programs for it. */
   readonly dist?: string | undefined
   readonly programs?: string
+  readonly own?: OwnParts
 }
-export async function buildInto(out: string): Promise<void> {
-  const built = await Bun.build({ entrypoints: ["page.ts", "worker.ts", "disk-worker.ts", "core/contract-worker.ts"].map((name) => `${HERE}/${name}`), outdir: out, naming: "[name].[ext]", define: { "process.env.LAB_FIVE": JSON.stringify(process.env.LAB_FIVE ?? "") }, target: "browser", format: "esm" })
+/** What a part of the lab adds: a page of its own, a file `page.ts`, and test programs. */
+export interface OwnParts {
+  readonly page: string
+  readonly guests: readonly string[]
+}
+export async function buildInto(out: string, own?: OwnParts): Promise<void> {
+  const scripts = [own?.page ?? `${HERE}/page.ts`].concat(["worker.ts", "disk-worker.ts", "core/contract-worker.ts"].map((name) => `${HERE}/${name}`))
+  const built = await Bun.build({ entrypoints: scripts, outdir: out, naming: "[name].[ext]", define: { "process.env.LAB_FIVE": JSON.stringify(process.env.LAB_FIVE ?? "") }, target: "browser", format: "esm" })
   if (!built.success) throw new Error(built.logs.join("\n"))
   await Bun.write(`${out}/wafflify.wasm`, Bun.file(WAFFLIFY))
-  for (const name of GUEST_NAMES) await Bun.write(`${out}/${name}.wasm`, Bun.file(`${GUESTS}/${name}.wasm`))
+  for (const path of GUEST_NAMES.map((name) => `${GUESTS}/${name}.wasm`).concat(own?.guests ?? [])) await Bun.write(`${out}/${basename(path)}`, Bun.file(path))
 }
 
-export async function openLab(engine: Engine, { whole = false, dist: made = process.env.LAB_DIST, programs = PROGRAMS }: OpenOptions = {}): Promise<Lab> {
+export async function openLab(engine: Engine, { whole = false, dist: made = process.env.LAB_DIST, programs = PROGRAMS, own }: OpenOptions = {}): Promise<Lab> {
   await mkdir(SCRATCH, { recursive: true })
   const scratch = await mkdtemp(`${SCRATCH}/wc-`)
   const dist = made ?? `${scratch}/dist`
-  if (!made) await buildInto(dist)
-  const files = new Set(["page.js", "worker.js", "disk-worker.js", "contract-worker.js", "wafflify.wasm"].concat(GUEST_NAMES.map((name) => `${name}.wasm`)))
+  if (!made) await buildInto(dist, own)
+  const files = new Set(["page.js", "worker.js", "disk-worker.js", "contract-worker.js", "wafflify.wasm"].concat(GUEST_NAMES.map((name) => `${name}.wasm`), (own?.guests ?? []).map((path) => basename(path))))
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",

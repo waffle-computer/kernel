@@ -28,6 +28,8 @@ export enum Head {
   DURABLE = 19,
   /** `DISK_IDLE` is a `DiskState`. `SYNC_ERRNO` is how the last commit went. Unless `FAILED` is set, it is tried again. */
   DISK_IDLE = 20, DISK_WAKE = 21, SYNC_WANT = 22, SYNC_DONE = 23, SYNC_ERRNO = 24,
+  /** The number of the last question that a process asked the page, see `AskField`. */
+  QUESTIONS = 26,
   RECOVERIES = 27,
   /** 1 from the start of a commit until its flush has returned. */
   COMMITTING = 28, COMMITS = 29,
@@ -69,6 +71,15 @@ export enum Head {
 
 export enum LoadField { STATE = 0, INODE = 1, FIRST = 2, COUNT = 3, ERRNO = 4, WORDS = 8 }
 export enum LoadState { NONE = 0, ASKED = 1, DONE = 2 }
+/** The rest of a row of `LOADS`: what a process wants from the page, a file's contents or a name. */
+export enum AskField {
+  /** The number of the question while there is no answer. Then 0, or the errno below 0 until the process has seen it. */
+  STATE = 5,
+  /** A pending file's `AUX`, or the directory in which the name is missing. */
+  WHAT = 6,
+  /** The hash of the name, or 0. */
+  NAME = 7,
+}
 
 export enum DiskState {
   /** At work, or already told that there is some. */
@@ -84,7 +95,10 @@ export enum InodeField {
   MODE = 0, UID = 1, GID = 2, NLINK = 3, SIZE = 4, ATIME = 6, MTIME = 8, CTIME = 10,
   /** Odd while this inode's fields or contents change. */
   SEQ = 12, OPENS = 13, FIRST = 14, LAST = 15, COOKIE = 16, PARENT = 17, COUNT = 18,
-  /** `PARENT` is only for directories. For anything else the word is a device number, or a system image's program plus one. */
+  /**
+   * `PARENT` is only for directories. For anything else the word is a device number, or a system image's program plus
+   * one. Below 0 on a file its contents are still to come, and the page knows from where. Its size is right already.
+   */
   AUX = 17,
   /** Next dirty inode, `END`, or 0 when clean. */
   DIRTY = 19,
@@ -97,6 +111,12 @@ export enum InodeField {
   CUT = 31, WORDS = 32,
 }
 export const DIRECT_PAGES = 7
+/** The part of `InodeField.MODE` that `chmod` sets. The bits between it and the type are the kernel's own. */
+export const PERMISSIONS = 0xfff
+export enum ModeFlag {
+  /** On a directory: a name that is not here may still come. */
+  NAMES_COME = 0x8000,
+}
 
 export enum DentryField {
   PARENT = 0, CHILD = 1, HASH = 2,

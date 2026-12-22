@@ -54,7 +54,10 @@ export async function importCosts(): Promise<ImportCost[]> {
     const arity = plain.length
     const suspending = new Jspi.Suspending(plain)
     const budget = new WebAssembly.Global({ value: "i32", mutable: true }, 256)
-    const refill = new Jspi.Suspending((() => void (budget.value = 256)) as () => never)
+    const refill = new Jspi.Suspending((result) => {
+      budget.value = 256
+      return result!
+    })
     rows.push(await time("plain import", arity, plain))
     rows.push(await time("suspending import that does not wait", arity, suspending))
     rows.push(await time("gate in front of a suspending import", arity, gate(arity, plain, suspending)))

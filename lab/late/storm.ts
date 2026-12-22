@@ -1,0 +1,105 @@
+/** Programs in many Workers read files that come late, while files are replaced, downloads fail and Workers are ended. */
+import type { Result } from "../combined/driver.ts"
+import { HOME } from "../combined/kernel/layout.ts"
+import type { System } from "../combined/page.ts"
+import { check } from "../files/src/shared/check.ts"
+import { Errno } from "../files/src/store.ts"
+import { pause, type Shelf } from "./cases.ts"
+
+const PATHS = 6
+const READERS = 6
+const HANG_MS = 15_000
+const DELAY_MS = 25
+const REST_MS = 60
+/** Of ten files, so many cannot be brought. */
+const FAILING = 2
+const PAGE = 4096
+const decoder = new TextDecoder()
+
+const pick = (below: number): number => Math.floor(Math.random() * below)
+/** Every line names the file, so a mixture of two shows. */
+function textOf(id: number): Uint8Array {
+  const line = `file ${id} `.padEnd(31, ".") + "\n"
+  return new TextEncoder().encode(line.repeat(1 + ((id * 37) % 11) * (PAGE / 32) * (id % 5 === 0 ? 60 : 1)))
+}
+
+export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
+  const failures: string[] = []
+  const counts = { reads: 0, whole: 0, refused: 0, ended: 0, replaced: 0, kills: 0, asked: 0, aborted: 0 }
+  const end = performance.now() + seconds * 1000
+  const goesOn = (): boolean => performance.now() < end && failures.length === 0
+  await system.call("sh", ["rm -rf /work/*; mkdir -p /work/s; late nap 1; cat /dev/null"])
+  shelf.clear()
+  shelf.delayMs = DELAY_MS
+  const before = system.kernel.counts()
+  const pathOf = (at: number): string => `/work/s/${at}`
+  const place = async (at: number): Promise<void> => {
+    const fresh = `/work/s/new${at}`
+    // The shelf numbers its files, and the text goes by the number.
+    const id = await shelf.file(fresh, textOf(shelf.nextId))
+    if (pick(10) < FAILING) shelf.bytes.set(id, Errno.IO)
+    await shell(HOME, `late mv ${fresh} ${pathOf(at)}`)
+  }
+  const shell = (number: number, script: string): Promise<Result | undefined> =>
+    Promise.race([system.call<Result>("sh", [script], undefined, number), pause(HANG_MS).then(() => { throw new Error(`hang in ${script}`) })])
+  for (let at = 0; at < PATHS; at++) await place(at)
+
+  const replacing = async (): Promise<void> => {
+    while (goesOn()) {
+      await pause(pick(REST_MS))
+      await place(pick(PATHS))
+      counts.replaced++
+    }
+  }
+  const killing = async (): Promise<void> => {
+    while (goesOn()) {
+      await pause(pick(REST_MS))
+      const numbers = Array.from(system.remotes.keys()).filter((number) => number !== HOME)
+      const number = numbers[pick(numbers.length)]
+      if (number === undefined) continue
+      counts.kills++
+      await system.kill(number, pick(2) === 0)
+      for (const wrong of await system.kernel.auditLive()) failures.push(`after kill ${counts.kills}: ${wrong}`)
+      if (!system.remotes.has(number)) await system.start(number)
+    }
+  }
+  const reading = async (): Promise<void> => {
+    while (goesOn()) {
+      const path = pathOf(pick(PATHS))
+      const numbers = Array.from(system.remotes).filter(([, { works }]) => works).map(([number]) => number)
+      try {
+        const got = await shell(numbers[pick(numbers.length)]!, `cat ${path}`)
+        judge(path, got!)
+      } catch (error) {
+        if (String(error).includes("hang")) failures.push(String(error), system.whereabouts())
+        else counts.ended++
+      }
+    }
+  }
+  function judge(path: string, { out, err, status }: Result): void {
+    counts.reads++
+    // The Worker of `cat` was ended, not that of the shell.
+    if (status === 137) return void counts.ended++
+    if (out === "" && err.includes("I/O error")) return void counts.refused++
+    const id = Number(/^file (\d+) /.exec(out)?.[1])
+    if (status === 0 && out === decoder.decode(textOf(id))) return void counts.whole++
+    failures.push(`${path}: status ${status}, ${out.length} bytes that begin with ${JSON.stringify(out.slice(0, 40))}, ${JSON.stringify(err)}`)
+  }
+  await Promise.all(Array.from({ length: READERS }, reading).concat(replacing(), killing())).catch((error: unknown) => failures.push(String((error as Error).stack ?? error)))
+  counts.asked = shelf.asked.length
+  counts.aborted = shelf.aborted.length
+  for (let i = 0; i < 300 && (system.kernel.counts().processes > 0 || system.pending.running > 0); i++) await pause(10)
+  if (system.pending.running > 0) failures.push(`${system.pending.running} downloads that nobody waits for`)
+  // Whatever happened, a file that is still pending can be had.
+  for (const [id, bytes] of shelf.bytes) if (typeof bytes === "number") shelf.bytes.set(id, textOf(id))
+  for (let at = 0; at < PATHS && failures.length === 0; at++) judge(pathOf(at), (await shell(HOME, `cat ${pathOf(at)}`))!)
+  await shell(HOME, "rm -rf /work/*")
+  const after = system.kernel.counts()
+  if (JSON.stringify(after) !== JSON.stringify(before)) failures.push(`left behind ${JSON.stringify(after)}, before ${JSON.stringify(before)}`)
+  failures.push(...(await system.audit()))
+  if (await system.files.lock.takeAsync(1000)) {
+    system.files.lock.drop()
+    failures.push(...check(system.files))
+  } else failures.push("the lock stays taken")
+  return { ...counts, failures: failures.slice(0, 12) }
+}

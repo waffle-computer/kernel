@@ -1,8 +1,16 @@
 /** What a Worker keeps about a process that lives in it. Everything others may need is in the shared tables. */
-import type { StringBlock } from "../abi/calls.ts"
+import type { SpawnRequest, StringBlock } from "../abi/calls.ts"
 import type { Image, Program } from "./program.ts"
 
 export const NO_STRINGS: StringBlock = { bytes: new Uint8Array(0), count: 0 }
+
+/** A child that `posix_spawn` has made, while its program is not running yet. */
+export interface Preparing {
+  readonly request: SpawnRequest
+  readonly child: Task
+  /** How many of the file actions are done. */
+  done: number
+}
 
 export class Task {
   argv = NO_STRINGS
@@ -38,6 +46,8 @@ export class Task {
   handlers = 0
   /** The process of the code around the kernel, which runs no program. */
   outside = false
+  /** The child of the `posix_spawn` that it waits in. */
+  preparing: Preparing | undefined
   /** The `sync` it waits for, or 0. */
   ticket = 0
   readonly limits = new Map<number, readonly [number, number]>()

@@ -1,6 +1,6 @@
 import { BLOCK, type Calls, ChildEvent, DirEntry, type ExecRequest, FdStat, GONE, type PollEntry, SignalInfo, Stat, type StringBlock } from "./calls.ts"
 import { readAnyExec, readAnySpawn } from "./exec-json.ts"
-import { type BlockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SystemCall } from "./placement.ts"
+import { type BlockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SeldomWaits, type SystemCall } from "./placement.ts"
 import { releasedImports } from "./released.ts"
 import { LEAVE } from "./trap.ts"
 import {
@@ -101,10 +101,23 @@ const WIDE: Readonly<Record<string, string>> = {
   clock_time_get: "iIi", fd_filestat_set_size: "iI", fd_filestat_set_times: "iIIi", fd_readdir: "iiiIi", fd_seek: "iIii",
   path_open: "iiiiiIIii", path_open_mode: "iiiiiIIiii",
 }
+/** Imports with a path, which wait when a name or the disk's room has to come first. */
+const WITH_PATHS = new Set([
+  "path_create_directory", "path_create_directory_mode", "path_filestat_get", "path_filestat_ext", "path_filestat_set_mode", "path_link", "path_open", "path_open_mode",
+  "path_readlink", "path_remove_directory", "path_rename", "path_symlink", "path_unlink_file", "path_access", "chdir",
+])
+/** Handlers run at once, and the call goes on after them. */
+export const GOES_ON: SeldomWaits = { restart: Restart.NOINTR, interrupted: () => EINTR }
 /** Imports that have no result or that are stubs with fewer arguments than the guest passes. */
 const UNMETERED = new Set(["proc_exit", "fd_get_seals", "fd_add_seals", "start_status", "release_start_status"])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
 export type AnyImport = (...args: never[]) => unknown
+
+/** A Preview 1 result: zero or a positive errno. `BLOCK` stays what it is. */
+export function resultOf(result: number): number {
+  if (result >= 0) return 0
+  return result === BLOCK ? BLOCK : -result
+}
 
 /**
  * The imports a program asks for, bound to `seat` and `guest`. Nothing here keeps state of its own,
@@ -118,8 +131,7 @@ export function makeImports<P>(
   const child = new ChildEvent()
   const fdstat = new FdStat()
   const info = new SignalInfo()
-  /** A Preview 1 result: zero or a positive errno. */
-  const code = (result: number): number => (result < 0 ? -result : 0)
+  const code = resultOf
   const path = (ptr: number, len: number): string => byteString(guest.bytes, ptr >>> 0, len >>> 0)
   const store = (ptr: number, result: number): number => {
     if (result < 0) return -result
@@ -475,7 +487,7 @@ export function makeImports<P>(
     ) => open(fd, dirflags, ptr, len, oflags, rights, fdflags, 0o600, out),
     "wasi_snapshot_preview1.path_readlink": (fd: number, ptr: number, len: number, buf: number, size: number, used: number) => {
       const target = calls.readlink(seat.proc, fd, path(ptr, len))
-      if (typeof target === "number") return -target
+      if (typeof target === "number") return code(target)
       const n = Math.min(size >>> 0, target.length)
       writeByteString(target, guest.bytes, buf >>> 0, n)
       return store(used, n)
@@ -547,8 +559,9 @@ export function makeImports<P>(
   }
 
   const metered = (name: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => {
-    if (!placement.plain || UNMETERED.has(name)) return call
-    return placement.plain(seat, call, WIDE[name] ?? "i".repeat((call as (...args: never[]) => unknown).length))
+    if (UNMETERED.has(name)) return call
+    const signature = WIDE[name] ?? "i".repeat((call as (...args: never[]) => unknown).length)
+    return placement.plain(seat, call, signature, WITH_PATHS.has(name) ? GOES_ON : undefined)
   }
   /** Made only for a program that still has them. */
   let old: ReturnType<typeof releasedImports> | undefined

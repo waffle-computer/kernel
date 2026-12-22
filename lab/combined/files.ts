@@ -3,16 +3,15 @@
  * devices, directories to work in, and waits that stop one program instead of a whole Worker.
  */
 import { BLOCK } from "../abi/calls.ts"
-import { Errno, FileType, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
-import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
-import { cutToFit, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
+import { Errno, FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
+import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, ModeFlag, PAGE } from "../files/src/shared/layout.ts"
+import { cutToFit, SharedStore, stepPages, UNKNOWN } from "../files/src/shared/shared-store.ts"
+import { FIRST_PROCESS_ROW, Questions } from "../late/questions.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, MAX_PROCS } from "./kernel/layout.ts"
 
 /** Write at the handle's position, and move it. */
 const AT_POSITION = -2
-/** Load requests of processes follow those of Workers. */
-const FIRST_PROCESS_LOAD = 128
 /** One write asks the disk for room this often. */
 const ROOM_TRIES = 6
 /** One read shows one state of the file. With more than this, its pages might not fit in the cache together. */
@@ -21,12 +20,16 @@ const LONGEST_READ = 1 << 20
 /** Members of the store that are private to it. The joined kernel works below its interface in these places. */
 interface Inside {
   cold: number
+  readonly nameHash: number
+  readonly nameLength: number
+  readonly nameBytes: Uint8Array
   begin(): void
   enter(): void
   end(): number
   abort(errno: number): number
   repair(): number
   finish(): void
+  openNames(): void
   finishDying(): void
   endAndFree(): number
   tellIfChanged(): void
@@ -76,11 +79,14 @@ export class Files extends SharedStore implements Handles {
   waiter = -1
   /** Notes that this process waits for the disk Worker. */
   onWait: (slot: number) => void = () => {}
+  /** What processes want from the page. */
+  readonly questions: Questions
   private readonly inside: Inside
 
   constructor(memory: SharedArrayBuffer, at: Layout, lockAs: number) {
     super(memory, at, rowless(lockAs - 1) + 1, lockAs)
     this.inside = this as unknown as Inside
+    this.questions = new Questions(this.w)
     this.loader = { load: (ino, first, count) => this.askPages(ino, first, count) }
     this.onSync = () => this.askRoom()
     // The store would put a Worker that is being stopped to sleep, where Chromium needs two seconds to end it.
@@ -103,7 +109,7 @@ export class Files extends SharedStore implements Handles {
   private askPages(ino: number, first: number, count: number): number {
     const { w, waiter } = this
     if (this.isLost) return -Errno.IO
-    const at = Head.LOADS + (waiter < 0 ? this.lock.owner : FIRST_PROCESS_LOAD + waiter) * LoadField.WORDS
+    const at = Head.LOADS + (waiter < 0 ? this.lock.owner : FIRST_PROCESS_ROW + waiter) * LoadField.WORDS
     const state = at + LoadField.STATE
     if (Atomics.load(w, state) === LoadState.ASKED) {
       if (waiter >= 0) return this.answered(at)
@@ -153,6 +159,46 @@ export class Files extends SharedStore implements Handles {
   /** Another process has this slot now. */
   greet(slot: number): void {
     this.roomTries[slot] = 0
+    this.questions.withdraw(slot)
+  }
+
+  // ---- Waiting for the page ----
+
+  /** The directory of the name that the last lookup did not know. */
+  private unknownIn = 0
+  /** The answer that the last lookup used up. */
+  private usedAnswer = false
+  /** The page may know more about the packed name, unless it has said already that there is no such name. */
+  protected override unknown(parent: number): number {
+    const { waiter } = this
+    // The host itself never waits for the page.
+    if (waiter < 0) return -Errno.NOENT
+    this.unknownIn = parent
+    const answer = this.questions.answerFor(waiter, parent, this.inside.nameHash)
+    if (answer === 0) return UNKNOWN
+    this.usedAnswer = true
+    return answer
+  }
+  /** A call that sets `waiter` first is over, or it has to wait and answers `BLOCK`. */
+  waited(result: number): number {
+    const { waiter } = this
+    if (waiter < 0) return result
+    const answer = result === UNKNOWN ? this.askName(waiter) : result
+    this.waiter = -1
+    if (answer === BLOCK) return answer
+    this.roomTries[waiter] = 0
+    if (this.usedAnswer) this.questions.withdraw(waiter)
+    this.usedAnswer = false
+    return answer
+  }
+  private askName(slot: number): number {
+    const { inside, unknownIn } = this
+    const name = String.fromCharCode(...inside.nameBytes.subarray(0, inside.nameLength))
+    return this.questions.ask(slot, unknownIn, unknownIn, inside.nameHash, name) || -Errno.NOENT
+  }
+  /** `BLOCK` until the page has brought the contents of a file whose `AUX` is `mark`, or why it could not. */
+  askContents(slot: number, ino: number, mark: number): number {
+    return this.questions.ask(slot, ino, mark) || -Errno.IO
   }
   /** The write that asked for room is over. */
   private settledRoom(result: number): number {
@@ -359,6 +405,65 @@ export class Files extends SharedStore implements Handles {
     }
     this.setAux(this.inoOf(handle), 0)
     return 0
+  }
+  /** A file whose contents the page brings when they are first wanted. All else about it is right from the start. */
+  pend(path: string, id: number, size: number, mode = 0o644): number {
+    this.actForSystem()
+    const { inside } = this
+    inside.begin()
+    const parent = inside.parentOf(ROOT_INO, path)
+    if (parent < 0) return inside.abort(parent)
+    inside.pack(path, inside.leafFrom, inside.leafTo)
+    if (inside.find(parent) !== 0) return inside.abort(-Errno.EXIST)
+    const ino = inside.add(parent, FileType.FILE, mode)
+    if (ino < 0) return inside.abort(ino)
+    const r = inside.inode(ino)
+    inside.setFloat(r + I.SIZE, size)
+    if (size > 0) inside.set(r + I.AUX, -id)
+    return inside.end()
+  }
+  /** The contents of a pending file have come. Only the last step takes the mark away, so nobody sees a part of them. */
+  fillPending(ino: number, mark: number, bytes: Uint8Array): number {
+    const { inside } = this
+    const step = stepPages(this.at) * PAGE
+    for (let from = 0; ; from += step) {
+      const isLast = from + step >= bytes.length
+      const errno = inside.withRoom(ino, () => this.fillStep(ino, mark, bytes.subarray(from, from + step), from, isLast ? bytes.length : -1))
+      if (errno !== 0 || isLast) return errno
+    }
+  }
+  /** `total` is how many bytes there were when these are the last ones. */
+  private fillStep(ino: number, mark: number, from: Uint8Array, at: number, total: number): number {
+    const { inside, w } = this
+    inside.begin()
+    const r = inside.inode(ino)
+    // It was removed or emptied meanwhile, or has them already. Whoever waits looks again.
+    if (w[r + I.MODE] === 0 || w[r + I.AUX] !== mark) return inside.abort(0)
+    const size = inside.f[(r + I.SIZE) >> 1]!
+    if (at + from.length > size || (total >= 0 && total !== size)) return inside.abort(-Errno.IO)
+    if (inside.isDiskFull()) return inside.abort(-Errno.NOSPC)
+    inside.plan(Math.ceil(from.length / PAGE))
+    inside.openInode(r)
+    const errno = inside.copyIn(ino, from, at, size)
+    if (errno !== 0) return inside.abort(errno)
+    inside.freeReplaced()
+    if (total >= 0) inside.set(r + I.AUX, 0)
+    inside.dirtyInode(ino)
+    return inside.end()
+  }
+  /** From now on a name that is missing in this directory may still come from the page. */
+  awaitNames(path: string): number {
+    this.actForSystem()
+    const { inside } = this
+    const found = newStat()
+    const errno = this.stat(ROOT_INO, path, true, found)
+    if (errno < 0) return errno
+    inside.begin()
+    const r = inside.inode(found.ino)
+    inside.openNames()
+    inside.set(r + I.MODE, this.w[r + I.MODE]! | ModeFlag.NAMES_COME)
+    inside.dirtyInode(found.ino)
+    return inside.end()
   }
   makeDirs(path: string): void {
     this.actForSystem()
