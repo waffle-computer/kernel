@@ -87,7 +87,7 @@ use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Range;
-use wasm_encoder::reencode::{Reencode, RoundtripReencoder};
+use wasm_encoder::reencode::Reencode;
 use wasm_encoder::{BlockType, BranchHint, Function, Instruction};
 use wasmparser::{Operator, ValType};
 
@@ -108,6 +108,12 @@ pub struct Remap {
 }
 
 impl Remap {
+    /// Keeps every index. One re-encoder serves both uses, so its code exists once.
+    pub const IDENTITY: Remap = Remap {
+        suspend: u32::MAX,
+        leaf: u32::MAX,
+    };
+
     pub fn function(&self, function: u32) -> u32 {
         match function.cmp(&self.suspend) {
             core::cmp::Ordering::Less => function,
@@ -2139,7 +2145,7 @@ impl Emitter<'_, '_> {
             | Operator::CallRef { .. }
             | Operator::ReturnCallRef { .. } => Err(RuntimeError::UnencodableOperator(op)),
             other => {
-                let instruction = RoundtripReencoder
+                let instruction = Remap::IDENTITY
                     .instruction(other.clone())
                     .map_err(|_| RuntimeError::UnencodableOperator(op))?;
                 self.put(&instruction);
@@ -2510,7 +2516,7 @@ impl Emitter<'_, '_> {
         } else if is_companion {
             self.block_type(&params, &results)?
         } else {
-            RoundtripReencoder
+            Remap::IDENTITY
                 .block_type(blockty)
                 .unwrap_or(BlockType::Empty)
         };

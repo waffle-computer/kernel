@@ -26,7 +26,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use wasm_encoder::reencode::{Reencode, RoundtripReencoder};
+use wasm_encoder::reencode::Reencode;
 use wasm_encoder::{
     Catch as EncCatch, CodeSection, EntityType, ExportKind, ExportSection, Function,
     FunctionSection, ImportSection, Instruction, MemoryType as EncMemType, Module as EncModule,
@@ -1330,7 +1330,7 @@ fn rewrite_unwrapped_op<'a>(
             reencode_op(op)
         }
         Operator::TryTable { try_table } => {
-            let ty = RoundtripReencoder
+            let ty = emit::Remap::IDENTITY
                 .block_type(try_table.ty)
                 .map_err(|_| LazyError::new("unencodable try_table block type"))?;
             let catches = try_table
@@ -1709,7 +1709,7 @@ fn is_call_instruction(ins: &Instruction<'_>) -> bool {
 }
 
 fn reencode_op<'a>(op: &Operator<'a>) -> Result<Instruction<'a>, LazyError> {
-    RoundtripReencoder
+    emit::Remap::IDENTITY
         .instruction(op.clone())
         .map_err(|_| LazyError::new("failed to re-encode stripped operator"))
 }

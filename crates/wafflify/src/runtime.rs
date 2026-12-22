@@ -19,11 +19,12 @@
 //! every push and pop.
 
 use crate::abi::{self, Mode, chunk, header, record};
+use crate::emit::Remap;
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::Cell;
-use wasm_encoder::reencode::{Reencode, RoundtripReencoder};
+use wasm_encoder::reencode::Reencode;
 use wasm_encoder::{BlockType, Encode, Function, Instruction, MemArg, MemArgTarget};
 use wasmparser::ValType;
 
@@ -67,7 +68,7 @@ pub enum RuntimeError {
 }
 
 pub fn encode_type(ty: ValType) -> Result<wasm_encoder::ValType, RuntimeError> {
-    RoundtripReencoder
+    Remap::IDENTITY
         .val_type(ty)
         .map_err(|_| RuntimeError::Unencodable(ty))
 }
@@ -81,7 +82,7 @@ pub fn zero(ty: ValType) -> Result<Instruction<'static>, RuntimeError> {
         ValType::F64 => Instruction::F64Const(0.0f64.into()),
         ValType::V128 => Instruction::V128Const(0),
         ValType::Ref(reference) => {
-            let heap = RoundtripReencoder
+            let heap = Remap::IDENTITY
                 .heap_type(reference.heap_type())
                 .map_err(|_| RuntimeError::Unencodable(ty))?;
             Instruction::RefNull(heap)
