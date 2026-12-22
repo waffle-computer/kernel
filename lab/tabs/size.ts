@@ -29,6 +29,8 @@ const ownership = (await readdir(`${kernel}/vfs/ownership`)).filter((name) => na
 const isView = (name: string): boolean => /view|terminal/.test(name)
 
 await count("lab: who leads, and giving the file up", own(["tab", "news", "record", "disk-worker"]))
+/** The store's part of it. A single tab needs most of this as well: opening the file, its end, and a clear. */
+await count("lab: the volume's file, giving it up, and what the browser says of it", ["disk-file", "disk-hold", "disk-watch"].map((name) => `${HERE}/../files/src/shared/${name}.ts`))
 await count("lab: the view, commands only", own(["view"]))
 await count("main: who leads, and giving the files up", inKernel(ownership.filter((name) => !isView(name))))
 await count("main: views and shared terminals", inKernel(ownership.filter(isView)))
