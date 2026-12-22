@@ -54,6 +54,14 @@ export class Records {
     transaction.objectStore(STORE).put({ ...record, made: true } satisfies VolumeRecord, volume)
     await finished(transaction)
   }
+  /** The volume's file is gone. The next tab makes one with another name, because the old name can stay blocked. */
+  async forget(volume: string, record: VolumeRecord): Promise<void> {
+    const transaction = this.db.transaction(STORE, "readwrite")
+    const store = transaction.objectStore(STORE)
+    const known = (await done(store.get(volume))) as VolumeRecord | undefined
+    if (known?.file === record.file) store.delete(volume)
+    await finished(transaction)
+  }
   close(): void {
     this.db.close()
   }

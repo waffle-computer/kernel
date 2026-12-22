@@ -41,6 +41,8 @@ export interface TabOptions extends SystemOptions {
   readonly keepsWhenHidden?: boolean
 }
 const MOST_FAILURES = 3
+const MOST_PAUSE_MS = 500
+const CHECK_MS = 5000
 
 export class Tab {
   readonly id = crypto.randomUUID()
@@ -57,6 +59,9 @@ export class Tab {
   /** Somebody may be looking. A tab that nobody sees does not take over. */
   private isSeen = true
   private isCleared = false
+  /** The number of commits when the file was last looked up. */
+  private checkedAt: number | undefined
+  private readonly checks = setInterval(() => void this.checkFile(), CHECK_MS)
   /** The storage process was started again while this tab could not open its file anew yet. */
   private isShaken = false
   /** Disk Workers that failed one after the other. */
@@ -65,13 +70,13 @@ export class Tab {
   private readonly changed = new Set<() => void>()
   private mounts = 0
 
-  private constructor(readonly volume: string, private records: Records, private readonly record: VolumeRecord, private readonly options: TabOptions) {
+  private constructor(readonly volume: string, private records: Records, private readonly record: VolumeRecord, private readonly root: FileSystemDirectoryHandle, private readonly options: TabOptions) {
     this.view = new View(volume, this.id)
   }
   static async open(volume: string, options: TabOptions): Promise<Tab> {
     const lost: { tell(): void } = { tell: () => undefined }
     const records = await Records.open(() => lost.tell())
-    const tab = new Tab(volume, records, await records.findOrMake(volume), options)
+    const tab = new Tab(volume, records, await records.findOrMake(volume), await navigator.storage.getDirectory(), options)
     lost.tell = () => void tab.lookAgain()
     tab.getInLine()
     return tab
@@ -238,11 +243,39 @@ export class Tab {
 
   /** The browser has closed the records. Either everything is gone, or its storage process was started again. */
   private async lookAgain(): Promise<void> {
-    this.records = await Records.open(() => void this.lookAgain())
-    const found = await this.records.find(this.volume)
+    const found = await this.findAgain()
     if (found?.file !== this.record.file) return this.cleared()
     this.isShaken = true
     if (this.state === TabState.LEADING) this.reopen()
+  }
+  /** While a clear or a restart is still going on, a new connection can fail as well. */
+  private async findAgain(): Promise<VolumeRecord | undefined> {
+    for (let pause = 5; ; pause = Math.min(pause * 2, MOST_PAUSE_MS)) {
+      try {
+        this.records = await Records.open(() => void this.lookAgain())
+        return await this.records.find(this.volume)
+      } catch {
+        await new Promise((r) => setTimeout(r, pause))
+      }
+    }
+  }
+  /**
+   * Chromium's developer tools can delete the files alone. Then no event comes, and the open file goes on taking writes. So
+   * look the file up by its name now and then while something is saved. Only in the same storage as before: after a clear
+   * of everything, some versions of Chromium delete a new tab's files at such a look.
+   */
+  private async checkFile(): Promise<void> {
+    const commits = this.system?.files.w[Head.COMMITS]
+    if (this.state !== TabState.LEADING || commits === this.checkedAt) return
+    this.checkedAt = commits
+    try {
+      const root = await navigator.storage.getDirectory()
+      if (await this.root.isSameEntry(root)) await root.getFileHandle(this.record.file)
+    } catch (error) {
+      if ((error as Error).name !== "NotFoundError" || this.state !== TabState.LEADING) return
+      await this.records.forget(this.volume, this.record)
+      await this.cleared()
+    }
   }
   private reopen(): void {
     this.isShaken = false
@@ -252,6 +285,7 @@ export class Tab {
   private async cleared(): Promise<void> {
     if (this.isCleared) return
     this.isCleared = true
+    clearInterval(this.checks)
     this.order(Order.CLEARED)
     this.disk?.terminate()
     this.disk = undefined
@@ -262,6 +296,7 @@ export class Tab {
 
   /** Save and let go. */
   async close(): Promise<void> {
+    clearInterval(this.checks)
     if (this.system) {
       const ended = this.next(DiskNews.ENDED, DiskNews.FAILED)
       this.order(Order.END)

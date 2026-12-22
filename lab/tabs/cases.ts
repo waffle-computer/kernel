@@ -169,6 +169,24 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
     await fresh.page.close()
     await page.close()
   },
+  /** Chromium's developer tools can delete the files and leave the rest. */
+  async "only the files deleted"(volume) {
+    if (engine !== "chromium") return
+    const first = await open(volume)
+    await record(first)
+    const cdp = await lab.context.newCDPSession(first.page)
+    const from = Date.now()
+    await cdp.send("Storage.clearDataForOrigin", { origin: lab.origin.slice(0, -1), storageTypes: "file_systems" })
+    await until(first, "cleared")
+    const noticedMs = Date.now() - from
+    await first.page.reload()
+    await first.page.waitForFunction("globalThis.tabs")
+    await inTime("open again", first.call("open", volume))
+    await sh(first, "echo new >/work/new; sync")
+    const { out } = await sh(first, "cat /work/new; ls /work")
+    check("a tab notices that only its files were deleted, and a reload starts anew", out === "new\nnew\n", { noticedMs, out })
+    await first.page.close()
+  },
   /** WebKit's network process ends while a program writes. */
   async "network process restarted"(volume) {
     if (engine !== "webkit") return
