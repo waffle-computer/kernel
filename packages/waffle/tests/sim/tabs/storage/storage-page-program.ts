@@ -11,7 +11,7 @@ import { Errno, isVfsErrnoError } from "../../../../vfs/errno.js"
 import type { LeaderRuntime, PresenceStartup } from "../../../../vfs/ownership/presence.js"
 import { RuntimeStartupStage } from "../../../../vfs/shared/startup-stage.js"
 import { WORKSPACE } from "../light-protocol.js"
-import * as page from "../page-program.js"
+import { join as joinPresence, PLAIN_APP, type PageSetup } from "../page-program.js"
 
 export { leave, seen } from "../page-program.js"
 
@@ -44,7 +44,7 @@ class StorageRuntime implements LeaderRuntime {
   private readonly reservations = openReservations()
   readonly filesystem: SharedFilesystem
 
-  constructor({ storage, park, watch }: page.PageSetup, startup: PresenceStartup) {
+  constructor({ storage, park, watch }: PageSetup, startup: PresenceStartup) {
     const { signal } = startup
     this.filesystem = new SharedFilesystem(
       {
@@ -78,7 +78,7 @@ class StorageRuntime implements LeaderRuntime {
 let running: StorageRuntime | undefined
 let boots = 0
 
-async function start(setup: page.PageSetup, startup: PresenceStartup): Promise<LeaderRuntime> {
+async function start(setup: PageSetup, startup: PresenceStartup): Promise<LeaderRuntime> {
   setup.watch.starts(document.visibilityState === "visible")
   const runtime = new StorageRuntime(setup, startup)
   try {
@@ -95,8 +95,8 @@ async function start(setup: page.PageSetup, startup: PresenceStartup): Promise<L
 }
 
 /** Take part in the workspace's presence, with a filesystem on the site's storage. */
-export function join(setup: page.PageSetup): void {
-  page.join(setup, { ...page.PLAIN_APP, start: (startup) => start(setup, startup) })
+export function join(setup: PageSetup): void {
+  joinPresence(setup, { ...PLAIN_APP, start: (startup) => start(setup, startup) })
 }
 
 /** Save `entry` in the workspace, and call `saved` once the filesystem promised to keep it. */

@@ -1,7 +1,7 @@
 import { shareTerminal } from "../../../../vfs/ownership/terminal-share.js"
 import type { ViewGrants } from "../../../../vfs/ownership/view-registry.js"
 import type { RemoteTerminal, RuntimeView, SharedTerminal } from "../../../../vfs/public/types.js"
-import * as page from "../page-program.js"
+import { join as joinPresence, lease, type PageSetup } from "../page-program.js"
 import { GrantMode, type DeskWatch, type ReaderWatch } from "./desk-protocol.js"
 import { DeskTerminal } from "./desk-terminal.js"
 
@@ -31,10 +31,10 @@ function grants(): ViewGrants {
 }
 
 /** Take part in the workspace's presence, and share the page's terminals while it leads. */
-export function join(setup: page.PageSetup): void {
+export function join(setup: PageSetup): void {
   if (!setup.desk) throw new Error("A page with terminals needs someone to watch them")
   desk = setup.desk
-  page.join(setup, { grants, follow })
+  joinPresence(setup, { grants, follow })
 }
 
 /** Read the leading page's own copy of the terminal, as its screen would. */
@@ -69,7 +69,7 @@ export function grant(title: string, mode: GrantMode): void {
   if (!entry) return
   entry.mode = mode
   desk.granted(title, mode)
-  page.lease()?.serve(grants)
+  lease()?.serve(grants)
 }
 
 export function typeLocally(title: string, text: string): void {

@@ -73,7 +73,7 @@ async function start(setup: PageSetup, startup: PresenceStartup): Promise<LightR
 }
 
 /** What a leading page shows its followers: who leads, and in which of its tenures. */
-export interface SharedState {
+interface SharedState {
   readonly leader: string
   readonly tenure: number
 }

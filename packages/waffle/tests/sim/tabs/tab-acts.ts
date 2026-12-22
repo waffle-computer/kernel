@@ -35,7 +35,7 @@ export const Act = {
 export type Act = (typeof Act)[keyof typeof Act]
 
 /** What is done at once. A detour takes the user some time. */
-export type QuickAct = Exclude<Act, typeof Act.DETOUR>
+type QuickAct = Exclude<Act, typeof Act.DETOUR>
 
 export interface Step<A extends Act = QuickAct> {
   readonly act: A
