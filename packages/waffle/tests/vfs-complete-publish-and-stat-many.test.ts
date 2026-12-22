@@ -692,6 +692,17 @@ describe("RootedFilesystem complete-file Uint8Array overloads and statMany", () 
           Errno.EAGAIN,
         )
 
+        // The largest size a receipt can hold is a condition like any other. A larger one is invalid.
+        const sizeOnly = enc.encode("size-only")
+        for (const [ifSize, errno] of [
+          [(1n << 64n) - 1n, Errno.EAGAIN],
+          [1n << 64n, Errno.EINVAL],
+        ] as const) {
+          const options = { operation: "op-size-limit", ifSize, durability: Durability.VISIBLE }
+          await expectErrno(h.root.replaceFile("target.txt", sizeOnly, options), errno)
+          await expectErrno(h.root.replaceContent("target.txt", sizeOnly, options), errno)
+        }
+
         // Adding a hardlink bumped metadataVersion; stat the current version before CAS replace.
         const linkedVersion = (await h.root.stat("target.txt")).version
         // replaceContent preserves inode identity and updates hardlink sibling in place.

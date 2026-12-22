@@ -165,6 +165,9 @@ function encodeOptionalBool(value: boolean | undefined): number {
   return value ? OptionalBoolTag.TRUE : OptionalBoolTag.FALSE
 }
 
+/** Ends the binding of a sealed file. An unsealed file's binding has nothing in its place. */
+const SEALED_MARK = Uint8Array.of(1)
+
 function computeFileBindingDigest(
   meta: FileBindingMeta,
   parentIno: InodeId,
@@ -199,13 +202,15 @@ function computeFileBindingDigest(
   }
   hashU64(h, meta.size)
   h.update(meta.contentDigest)
+  if (options.sealed) h.update(SEALED_MARK)
   return h.digest()
 }
 
 /**
  * Compute an unambiguous 32-byte SHA-256 binding digest over length-prefixed canonical fields:
  * destination (parentIno, name), creation metadata (mode, uid, gid), preconditions (exclusive,
- * expectEntry, ifSize, ifSingleLink), staged byte length, and streaming SHA-256 content digest.
+ * expectEntry, ifSize, ifSingleLink), staged byte length, streaming SHA-256 content digest, and
+ * whether the file is sealed.
  */
 export function computeStageBindingDigest(
   stage: FileStageHandle,
@@ -377,6 +382,8 @@ export async function writeCompleteFileBlocks(
   return BigInt(pages.length * (BLOCK_SIZE / 512))
 }
 
+const NO_FINGERPRINT = new Uint8Array(0)
+
 interface ReplayedOperation {
   readonly mutationSeq: bigint
   readonly targetIno: InodeId
@@ -396,7 +403,7 @@ export async function replayOperation(
   host: DiskfsStageHost,
   opId: string | undefined,
   binding: Uint8Array | undefined,
-  fingerprint: Uint8Array = new Uint8Array(0),
+  fingerprint: Uint8Array = NO_FINGERPRINT,
 ): Promise<ReplayedOperation | undefined> {
   if (opId === undefined || binding === undefined) return undefined
   const key = encodeOpIdKey(opId)

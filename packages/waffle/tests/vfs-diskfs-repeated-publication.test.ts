@@ -36,6 +36,28 @@ async function finishedStage(root: RootedFilesystem, body: Uint8Array): Promise<
   return stage
 }
 
+async function sealedStage(root: RootedFilesystem, body: Uint8Array): Promise<FileStage> {
+  const stage = await finishedStage(root, body)
+  await stage.seal()
+  return stage
+}
+
+const STAGE = { finished: finishedStage, sealed: sealedStage }
+
+/** Whether the file takes new content. A sealed one refuses it. */
+async function isWritable(root: RootedFilesystem, path: string): Promise<boolean> {
+  try {
+    await root.replaceContent(path, enc.encode("written"), {
+      operation: `write-${path}`,
+      durability: Durability.VISIBLE,
+    })
+    return true
+  } catch (error) {
+    expect(error).toMatchObject({ errno: Errno.EPERM })
+    return false
+  }
+}
+
 /** Publish from a fresh stage. A refused one is still the caller's to discard. */
 async function fromStage(
   root: RootedFilesystem,
@@ -225,6 +247,52 @@ for (const isSaved of [true, false]) {
     await expectRefused(root.stat("other"), Errno.ENOENT)
     expect((await root.replaceFile("a", BODY, same)).version).toEqual(first.version)
     expect(await stageRecords(driver)).toBe(0)
+    await close()
+  })
+
+  test.each([
+    ["finished", "sealed"],
+    ["sealed", "finished"],
+  ] as const)(
+    `an ${when} operation from a %s stage refuses a %s one, which stays usable`,
+    async (first, second) => {
+      const { driver, root, close } = await openWithFile()
+      const same = { operation, durability: Durability.VISIBLE } as const
+      const published = await root.replaceFile("a", await STAGE[first](root, BODY), same)
+      if (isSaved) await root.sync()
+
+      const other = await STAGE[second](root, BODY)
+      for (const durability of [Durability.VISIBLE, Durability.DURABLE]) {
+        await expectRefused(root.replaceFile("a", other, { operation, durability }), Errno.EINVAL)
+      }
+      expect((await root.stat("a")).version).toEqual(published.version)
+      const repeated = await root.replaceFile("a", await STAGE[first](root, BODY), same)
+      expect(repeated).toEqual(published)
+
+      await root.replaceFile("other", other, { ...same, operation: "op-other" })
+      expect(await isWritable(root, "a")).toBe(first === "finished")
+      expect(await isWritable(root, "other")).toBe(second === "finished")
+      expect(await stageRecords(driver)).toBe(0)
+      await close()
+    },
+  )
+
+  test(`an ${when} operation refuses a size that matches only in its low 64 bits`, async () => {
+    const { root, close } = await openWithFile()
+    const size = BigInt(BODY.byteLength)
+    const visible = { durability: Durability.VISIBLE } as const
+    const asks = [
+      (ifSize: bigint) =>
+        root.replaceFile("b", BODY, { ...visible, operation: "once-file", ifSize }),
+      (ifSize: bigint) =>
+        root.replaceContent("b", BODY, { ...visible, operation: "once-content", ifSize }),
+    ]
+    for (const ask of asks) {
+      const first = await ask(size)
+      if (isSaved) await root.sync()
+      await expectRefused(ask(size + (1n << 64n)), Errno.EINVAL)
+      expect(await ask(size)).toEqual(first)
+    }
     await close()
   })
 
