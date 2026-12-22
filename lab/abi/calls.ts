@@ -112,8 +112,6 @@ export interface Calls<P> {
   spent(p: P): boolean
   /** The C library puts signals off for now, and one has come. A call that would wait ends for it. `restarts`: the library may make that call again. */
   cutShort?(p: P, restarts: boolean): boolean
-  /** A signal handler ended the call that it waited in, so the same arguments mean a new call. */
-  interrupted?(p: P): void
 
   argv(p: P): StringBlock
   environ(p: P): StringBlock

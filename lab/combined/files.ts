@@ -118,12 +118,12 @@ export class Files extends SharedStore implements Handles {
     const at = Head.LOADS + (waiter < 0 ? this.lock.owner : FIRST_PROCESS_LOAD + waiter) * LoadField.WORDS
     const state = at + LoadField.STATE
     if (Atomics.load(w, state) === LoadState.ASKED) {
-      if (waiter >= 0) return this.answered(at)
-      this.awaitAnswer(state)
+      if (waiter < 0) this.awaitAnswer(state)
+      else if (this.isAsked(state)) return BLOCK
     }
     if (Atomics.load(w, state) === LoadState.DONE && waiter >= 0) {
       Atomics.store(w, state, LoadState.NONE)
-      // A process that is gone may have left the answer to a question of its own.
+      // A process that is gone, or a call that was cut short, may have left the answer to a question of its own.
       const ours = w[at + LoadField.INODE] === ino && w[at + LoadField.FIRST] === first
       if (ours && w[at + LoadField.ERRNO] !== 0) return w[at + LoadField.ERRNO]!
     }
@@ -134,8 +134,9 @@ export class Files extends SharedStore implements Handles {
     // Either `loseDisk` sees the question, or this sees that nobody will answer it.
     if (this.isLost) return -Errno.IO
     this.wakeDisk()
-    if (waiter >= 0) return this.answered(at)
-    this.awaitAnswer(state)
+    if (waiter < 0) this.awaitAnswer(state)
+    else if (this.isAsked(state)) return BLOCK
+    else Atomics.store(w, state, LoadState.NONE)
     return w[at + LoadField.ERRNO]!
   }
   /** The page's own thread may not sleep. */
@@ -143,14 +144,10 @@ export class Files extends SharedStore implements Handles {
     const { w, lock } = this
     while (Atomics.load(w, state) === LoadState.ASKED) if (lock.mayPark) sleep(w, state, LoadState.ASKED)
   }
-  /** `BLOCK` while the disk Worker has not answered the process that waits. */
-  private answered(at: number): number {
-    const { w } = this
+  /** Notes who waits, and says whether the disk Worker has not answered yet. It may have before it could see who waits, and then it wakes nobody. */
+  private isAsked(state: number): boolean {
     this.onWait(this.waiter)
-    // It may have answered before it could see who waits, and then it wakes nobody.
-    if (Atomics.load(w, at + LoadField.STATE) === LoadState.ASKED) return BLOCK
-    Atomics.store(w, at + LoadField.STATE, LoadState.NONE)
-    return w[at + LoadField.ERRNO]!
+    return Atomics.load(this.w, state) === LoadState.ASKED
   }
   private wakeDisk(): void {
     Atomics.add(this.w, Head.DISK_WAKE, 1)
@@ -167,8 +164,8 @@ export class Files extends SharedStore implements Handles {
     this.onWait(waiter)
     return this.reached(ticket) ? this.syncResult() : BLOCK
   }
-  /** Another process has this slot now. */
-  greet(slot: number): void {
+  /** What a call of this process has asked for is over, or another process has the slot. */
+  callOver(slot: number): void {
     this.roomTries[slot] = this.readTries[slot] = 0
   }
   private readonly readTries = new Uint8Array(MAX_PROCS)

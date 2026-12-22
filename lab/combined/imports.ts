@@ -13,23 +13,19 @@ import { movesAtPlace } from "./at-place.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { type FiveCalls, SIGNATURES } from "./core/five.ts"
 import { MORE, moreImports } from "./more-imports.ts"
+import { holding } from "./holding.ts"
 import { PIPE_BUF } from "./kernel/layout.ts"
 import { type AddedImport, FINISH_OPEN, modules } from "./modules.ts"
 import type { Task } from "./task.ts"
 
-/** What the modules beside the kernel add may hold an open file with `calls.fileOf`. Here the call lets it go. */
-function bound(seat: Seat<Task>, call: AddedImport, calls: CombinedCalls, placement: Placement<Task>): WebAssembly.ImportValue {
-  const over = (work: BlockingImport["call"]): BlockingImport["call"] => (a, b, c, d, e) => calls.letGo(seat.proc, work(a, b, c, d, e))
-  if (typeof call !== "function") {
-    // A socket answers something else for `restart` while a time limit runs, so it is asked every time.
-    const spec: BlockingImport = { ...call, call: over(call.call), interrupted: over(call.interrupted), get restart() { return call.restart } }
-    return blockingImport(placement, seat, spec)
-  }
-  const work = call as (...args: number[]) => unknown
-  const plain = ((a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) =>
-    calls.letGo(seat.proc, work(a, b, c, d, e, f, g, h))) as WebAssembly.ImportValue
+/** What the modules beside the kernel add. */
+function bound(seat: Seat<Task>, call: AddedImport, placement: Placement<Task>): WebAssembly.ImportValue {
+  if (typeof call !== "function") return blockingImport(placement, seat, call)
+  const plain = call as WebAssembly.ImportValue
   return placement.plain ? placement.plain(seat, plain, "i".repeat(call.length)) : plain
 }
+/** Only a program that asks for it can have more than one thread. */
+const SPAWNS = "thread-spawn"
 
 const IOVEC_BYTES = 8
 const DIRENT_BYTES = 24
@@ -39,8 +35,10 @@ const LISTED_PER_CALL = 128
 const joined = new Uint8Array(PIPE_BUF)
 
 export function makeGuestImports(
-  wanted: readonly GuestImport[], seat: Seat<Task>, guest: Guest, calls: CombinedCalls, five: FiveCalls, placement: Placement<Task>,
+  wanted: readonly GuestImport[], seat: Seat<Task>, guest: Guest, calls: CombinedCalls, five: FiveCalls, given: Placement<Task>,
 ): WebAssembly.Imports {
+  seat.notes.push(calls.noteOf(seat))
+  const placement = wanted.some(({ name }) => name === SPAWNS) ? holding(given, seat, calls) : given
   const imports = makeImports(wanted, seat, guest, calls, placement) as Record<string, Record<string, WebAssembly.ImportValue>>
   const code = (result: number): number => (result < 0 && result !== BLOCK && result !== GONE ? -result : result)
 
@@ -173,18 +171,19 @@ export function makeGuestImports(
       calls.halfOpen = 0
       return SLOW
     }
-    return follow(signature, plain(signature, first), bound(seat, second, calls, placement))
+    return follow(signature, plain(signature, first), bound(seat, second, placement))
   }
   const FILE_MODE = 0o600
   const own: Readonly<Record<string, () => WebAssembly.ImportValue>> = {
-    ...threadImports(seat, guest, calls, placement),
+    // These use no files.
+    ...threadImports(seat, guest, calls, given),
     "wasi_snapshot_preview1.fd_write": () => placement.blocking(seat, waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) => endWrite(out, EINTR))),
     "wasi_snapshot_preview1.fd_sync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),
     "wasi_snapshot_preview1.fd_datasync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),
     "runtime_fs.sync": () => placement.blocking(seat, waits(0, () => calls.sync(seat.proc), Restart.NOINTR, never)),
     "wasi_snapshot_preview1.fd_pread": () => placement.blocking(seat, movesAtPlace(seat, guest, calls).read),
     "wasi_snapshot_preview1.fd_pwrite": () => placement.blocking(seat, movesAtPlace(seat, guest, calls).write),
-    "wasi_snapshot_preview1.fd_tell": () => tell as WebAssembly.ImportValue,
+    "wasi_snapshot_preview1.fd_tell": () => plain("ii", tell),
     "wasi_snapshot_preview1.fd_readdir": () => plain("iiiIi", readdir as WebAssembly.ImportValue),
     "runtime_fs.path_open_mode": () => opening(SIGNATURES.open, five.open),
     "wasi_snapshot_preview1.path_open": () =>
@@ -202,7 +201,7 @@ export function makeGuestImports(
     const key = `${module}.${name}`
     const make = own[key]
     const another = added[key]
-    if (another) imports[module]![name] = bound(seat, another, calls, placement)
+    if (another) imports[module]![name] = bound(seat, another, placement)
     else if (make) imports[module]![name] = make()
     if (another || make || !MORE.has(key)) continue
     more ??= moreImports(seat, guest, calls)

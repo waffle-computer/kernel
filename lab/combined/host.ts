@@ -651,7 +651,7 @@ export abstract class Host implements Lifecycle {
     task.ran = kernel.proc(slot, P.Cpu) / TIME_UNITS
     this.startClock(task)
     this.tasks.set(slot, task)
-    this.files.greet(slot)
+    this.files.callOver(slot)
     this.kernel.setLoad(this.tasks.size)
     return task
   }

@@ -30,13 +30,18 @@ export function lockImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
   const { kernel, files } = calls
   const code = (result: number): number => (result < 0 && result !== BLOCK ? -result : result)
   const held: HeldLock = { mode: LockMode.NONE, pid: 0, start: 0, end: 0 }
-  // The rest of the `fd_lock` that waits. A handler that makes another one ends this one.
+  /** What an `fd_lock` needs beyond four arguments. */
   const more = { start: 0n, length: 0n, out: 0 }
-
-  function interrupted(): number {
-    locks.giveUp(seat.proc.slot)
-    return EINTR
-  }
+  const giveUp = (): void => locks.giveUp(seat.proc.slot)
+  seat.notes.push({
+    putAside() {
+      const kept = { ...more }
+      giveUp()
+      return () => void Object.assign(more, kept)
+    },
+    forget: giveUp,
+  })
+  const interrupted = (): number => EINTR
   function flock(fd: number, operation: number): number {
     const file = calls.fileOf(seat.proc, fd)
     if (file < 0) return EBADF

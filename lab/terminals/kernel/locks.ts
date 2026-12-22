@@ -66,9 +66,9 @@ export class Locks implements DescriptorLocks {
       return this.kernel.waitOn(slot, listOf(request.inode))
     })
   }
-  /** A handler ended the wait. */
+  /** Its call is over, or a handler runs. Others only take this note away. */
   giveUp(slot: number): void {
-    this.kernel.update(() => this.stopWaiting(slot))
+    if (this.kernel.words[waitOf(slot) + Q.Pid] !== 0) this.kernel.update(() => this.stopWaiting(slot))
   }
   /** The first lock that is in the way, if there is one. */
   test(slot: number, file: number, request: LockRequest, out: HeldLock): boolean {
