@@ -2156,6 +2156,7 @@ jobs:
           NEED_BROWSER_WASI_SDK: ${{ needs.artifacts.outputs.need_browser_wasi_sdk }}
           PROGRAM_SDK: ${{ needs.artifacts.outputs.program_sdk }}
           SITE_SELECTED: ${{ needs.artifacts.outputs.site }}
+          RUNTIME_ARCHIVE: ${{ needs.artifacts.outputs.runtime_archive }}
           CORE: ${{ needs.core.result }}
           PROGRAM_SMOKE: ${{ needs.program-smoke.result }}
           BROWSER_PARALLEL: ${{ needs.browser-parallel.result }}
@@ -2190,6 +2191,10 @@ jobs:
           fi
           if [[ "$SELECTION_VALID" != true ]]; then
             echo "::error::Complete CI requires valid check selection ($SELECTION_VALID)."
+            exit 1
+          fi
+          if [[ "$RUNTIME_ARCHIVE" != *.tgz ]]; then
+            echo "::error::Complete CI requires the packed runtime archive ($RUNTIME_ARCHIVE)."
             exit 1
           fi
           if [[ "$CORE" != success ]]; then

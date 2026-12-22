@@ -222,6 +222,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
         ARTIFACTS: "success",
         PATHS_OUTCOME: "success",
         SELECTION_VALID: "true",
+        RUNTIME_ARCHIVE: "waffle-os-runtime-0.0.0.tgz",
         CORE: "success",
         PROGRAM_SMOKE: "success",
         BROWSER_PARALLEL: "success",
@@ -296,6 +297,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
       expect(runGate({ [field]: bad }), `${field}=${bad}`).toBe(1)
   for (const bad of ["false", "", "maybe"])
     expect(runGate({ SELECTION_VALID: bad }), `SELECTION_VALID=${bad}`).toBe(1)
+  expect(runGate({ RUNTIME_ARCHIVE: "" })).toBe(1)
   // Missing or malformed leaf outputs fail closed.
   for (const leaf of ["LIBC", "NETWORK", "RELAY", "PROGRAM_SDK", "SITE_SELECTED"])
     for (const bad of ["", "maybe"]) expect(runGate({ [leaf]: bad }), `${leaf}=${bad}`).toBe(1)
@@ -385,7 +387,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
   )
   expect(
     Array.from(declaredOutputs).filter(
-      (name) => name !== "paths_outcome" && name !== "network_built" && !emittedOutputs.has(name),
+      (name) => !Object.hasOwn(explicitOutputs, name) && !emittedOutputs.has(name),
     ),
   ).toEqual([])
   for (const value of Object.values(record(select?.env))) {
@@ -2559,10 +2561,10 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
           "network-artifact",
           "wafflify-key",
           "wafflify-artifact",
-          "Verify Wafflify Wasm before upload",
-          "Upload Wafflify Wasm",
           "./.github/actions/release-downloads",
           "./.github/actions/setup-tools",
+          "Verify Wafflify Wasm before upload",
+          "Upload Wafflify Wasm",
           "Upload the shared network artifact",
           "Restore Bun package downloads",
           "Install the packing dependencies",
