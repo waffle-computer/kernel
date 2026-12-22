@@ -4,7 +4,7 @@ import { wafflifyCompanionMemoryBytes } from "../memory/wafflify-limits.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import { runtimeHostEntries } from "./runtime-host-entries.js"
 
-export interface RefusedForkReport {
+interface RefusedForkReport {
   /** The program's exit code, which is the errno its `fork` got. */
   readonly code: number | null
   readonly errors: readonly string[]
