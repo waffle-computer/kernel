@@ -3,7 +3,7 @@ import { mkdirSync, rmSync } from "node:fs"
 import { dirname, join, resolve } from "node:path"
 import { buildPage, buildShared } from "./build.ts"
 
-const PAGES = ["floor", "shell", "crash", "kernelbench", "memory", "soak", "pipes", "dead", "kill"]
+const PAGES = ["floor", "shell", "crash", "kernelbench", "memory", "soak", "pipes", "dead", "kill", "stall"]
 const out = resolve(process.argv[2]!)
 rmSync(out, { recursive: true, force: true })
 const write = async (path: string, body: Uint8Array | string) => {

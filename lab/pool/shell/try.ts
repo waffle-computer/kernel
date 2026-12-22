@@ -19,6 +19,7 @@ const options = {
   reuse: !flags.includes("fresh"),
   spins: 2000,
   trace: flags.includes("--trace"),
+  napMs: Number(flags.find((flag) => flag.startsWith("--nap="))?.slice(6) ?? 0),
 }
 const idle = (flags.find((flag) => flag.startsWith("--idle="))?.slice(7) ?? Idle.Block) as Idle
 const start = (role: Setup["role"], worker: number) => startLocal({ role, shared, worker, programs, files: {}, options, idle })

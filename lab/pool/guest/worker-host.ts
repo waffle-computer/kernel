@@ -57,6 +57,8 @@ export interface HostOptions {
   readonly reuse: boolean
   readonly spins: number
   readonly trace: boolean
+  /** Longest sleep of a Worker without a break. Off by default. */
+  readonly napMs?: number
   /** Blocks of 64 KiB per pipe. */
   readonly pipeBlocks?: number
   /** Pairs of (mark, time), with the next free pair counted in the first value. */

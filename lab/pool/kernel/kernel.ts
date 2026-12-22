@@ -49,6 +49,7 @@ const LOCK_SPINS = 200
 const LOW_BITS = 32
 const FIRST_PID = 2
 const ALL_FDS = MAX_FDS
+const NAP_BYTES = 1024
 /** Block tags: 0 is free, then one per process, one per pipe, one per Worker that may still write. */
 const PIPE_TAG = MAX_PROCS + 1
 const QUARANTINE_TAG = PIPE_TAG + MAX_PIPES
@@ -112,6 +113,9 @@ export class Kernel {
   chaos: (() => void) | undefined
   /** False leaves the journal out, to measure what it costs. Nothing can be undone then. */
   journaled = true
+  /** Longest sleep without a break, or 0 for sleeping until woken. */
+  napMs = 0
+  protected afterNap: ArrayBuffer | undefined
   /** Blocks a new pipe gets, a power of two. */
   pipeBlocks = PIPE_BYTES / BLOCK_BYTES
   private readonly owner: number
@@ -846,7 +850,21 @@ export class Kernel {
     const { words, parkedAt } = this
     const at = PROC_BASE + slot * P.WORDS + P.Wake
     for (let i = 0; i < spins; i++) if (Atomics.load(words, at) !== parkedAt) return
-    Atomics.wait(words, at, parkedAt, limitMs)
+    this.sleep(at, limitMs)
+  }
+
+  /**
+   * With `napMs` a long sleep is cut into naps with a small allocation after each, which gives the
+   * engine a moment to stop this Worker for a collection that others wait for.
+   */
+  private sleep(at: number, limitMs: number): void {
+    const { words, parkedAt, napMs } = this
+    if (napMs === 0) return void Atomics.wait(words, at, parkedAt, limitMs)
+    const end = performance.now() + limitMs
+    for (let left = limitMs; left > 0; left = end - performance.now()) {
+      if (Atomics.wait(words, at, parkedAt, Math.min(napMs, left)) !== "timed-out") return
+      this.afterNap = new ArrayBuffer(NAP_BYTES)
+    }
   }
 
   private get workerWake(): number {
@@ -856,7 +874,7 @@ export class Kernel {
   parkWorker(spins: number, limitMs = Infinity): void {
     const { words, parkedAt, workerWake } = this
     for (let i = 0; i < spins; i++) if (Atomics.load(words, workerWake) !== parkedAt) return
-    Atomics.wait(words, workerWake, parkedAt, limitMs)
+    this.sleep(workerWake, limitMs)
   }
 
   /** The same wait, but the Worker's event loop stays free. */
