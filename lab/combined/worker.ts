@@ -106,7 +106,8 @@ export interface LoopTime {
   /** Milliseconds per command, one per batch, with the empty loop taken off. */
   readonly batches: readonly number[]
 }
-const ops = {
+export const running = (): { readonly host: SuspendHost | DriverHost; readonly kernel: Kernel; readonly files: Files } => ({ host, kernel, files })
+export const ops = {
   /** `more` can be another shell, directory or environment. */
   sh: (script: string, more?: Partial<Launch>) => sh(host, script, more),
   preload: (names: readonly string[]) => Promise.all(names.map((name) => host.preload(name))),
