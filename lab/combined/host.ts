@@ -14,7 +14,7 @@ import type { Caller, FiveCalls } from "./core/five.ts"
 import { versionOf } from "./core/version.ts"
 import type { Files } from "./files.ts"
 import { type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
-import { exited, F, FileKind, Job, LEAVING, MAX_SIGNAL, NONE, P, Signal, signaled, THREAD_OVER, wasSignaled } from "./kernel/layout.ts"
+import { exited, F, FD_PREOPEN, FileKind, Job, LEAVING, MAX_FDS, MAX_SIGNAL, NONE, P, Signal, signaled, THREAD_OVER, wasSignaled } from "./kernel/layout.ts"
 import {
   adopt, arenaOf, type Compiled, compile, compileNow, copyMemory, engine, fillMemory, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, makeRoom, PAGE, pagesOf, Program, restore, rewind, save,
   type SharedMemory, type Snapshot, type Synthesize,
@@ -310,7 +310,12 @@ export abstract class Host implements Lifecycle {
     }
     image.start = image.main
     this.occupy(image, p)
+    if (program.asksInherited) p.inherited = this.openIn(p.home)
     return image
+  }
+  private openIn(slot: number): number[] {
+    const words = Array.from({ length: MAX_FDS }, (_, fd) => this.kernel.fdWord(slot, fd))
+    return words.flatMap((word, fd) => (word && !(word & FD_PREOPEN) ? [fd] : []))
   }
 
   // Threads

@@ -33,6 +33,11 @@ export class Task {
   timer: ReturnType<typeof setTimeout> | undefined
   /** When its wait ends by itself, on the `performance.now()` clock. */
   deadline = Infinity
+  /** When its alarm rings, on the same clock, and how long after that it rings again, or 0. */
+  alarm = Infinity
+  alarmEvery = 0
+  /** The descriptors its program began with, for one that asks. */
+  inherited: readonly number[] = []
   /** It gave way at a loop check, and goes on after a turn of the event loop. */
   yielding = false
   /** Signal handlers that are running on stacks of their own. */
@@ -50,6 +55,10 @@ export class Task {
   since = 0
   readonly limits = new Map<number, readonly [number, number]>()
 
+  /** When it has to look again, for either. */
+  get until(): number {
+    return Math.min(this.deadline, this.alarm)
+  }
   /**
    * `slot` is the row of this thread and `home` the one of its process. They are the same for a process's first thread,
    * which has the number `thread` = 1.

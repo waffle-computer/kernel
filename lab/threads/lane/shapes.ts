@@ -38,6 +38,8 @@ const WASI: Readonly<Record<string, string>> = {
   path_unlink_file: "i s",
   proc_exit: "i",
   sched_yield: "",
+  fd_advise: "i I I i",
+  clock_res_get: "i *8",
 }
 const FS: Readonly<Record<string, string>> = {
   chdir: "s",
@@ -54,6 +56,9 @@ const FS: Readonly<Record<string, string>> = {
   sync: "",
   umask: "i *4",
   uname_release: "b",
+  fchdir: "i",
+  fd_filestat_set_mode: "i i",
+  path_truncate: "i s I",
 }
 const PROC: Readonly<Record<string, string>> = {
   __waffle_fatal: "",
@@ -87,6 +92,18 @@ const PROC: Readonly<Record<string, string>> = {
   // The commands of docs/host-abi.md take at most a `termios` of 60 bytes.
   tty_ioctl: "i i *60",
   waitid: "i i i *32",
+  exec_access: "s s",
+  inherited_fd: "i",
+  interrupted: "",
+  itimer_get: "i *32",
+  itimer_set: "i *32 *32",
+  job_of: "i",
+  kill_job: "i i",
+  pipe: "*8",
+  // The released programs wait for one thing at a time.
+  poll: "*16 i i *16",
+  signal_pending: "*8",
+  wait_job: "i i *8",
 }
 
 /** Calls that every lane has, also when the program does not import them, for the code that it brings along. */

@@ -1,26 +1,18 @@
 /** The imports that a program with threads needs beside those of `lab/abi`, and a few that `git` calls. */
 import { BLOCK, GONE } from "../abi/calls.ts"
 import { type BlockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SystemCall } from "../abi/placement.ts"
-import { byteString, EFAULT, EINVAL, ERANGE, type Guest, msOfNs, writeByteString, writeNs, writeU64 } from "../abi/wire.ts"
+import { byteString, EFAULT, EINVAL, type Guest, writeNs, writeU64 } from "../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
 import { WaitResult } from "../combined/kernel/kernel.ts"
 import type { Task } from "../combined/task.ts"
 
 /** The program stops with a trap, as the engine's own instruction would. */
 const TRAP = -1
-const RELEASE = "7.0.0-waffle"
 const STATFS_BYTES = 88
-const IOVEC_BYTES = 8
 const FOLLOW = 1
 enum Clock {
   PROCESS_CPU = 2,
   THREAD_CPU = 3,
-}
-enum SetTime {
-  ATIME = 1,
-  ATIME_NOW = 2,
-  MTIME = 4,
-  MTIME_NOW = 8,
 }
 /** `struct statfs`, and what a file system in memory says there. */
 enum Statfs {
@@ -74,32 +66,6 @@ export function threadImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     writeNs(guest.view, out >>> 0, cpu ? calls.cpuTime(seat.proc, which === Clock.PROCESS_CPU) : performance.timeOrigin + performance.now())
     return 0
   }
-  /** `fd_pread` and `fd_pwrite`: `move` moves some or all bytes of one buffer. */
-  const positioned = (move: (fd: number, bytes: Uint8Array, at: number) => number) =>
-    (fd: number, iovs: number, count: number, offset: bigint, out: number): number => {
-      let total = 0
-      for (let i = 0; i < count; i++) {
-        const at = (iovs >>> 0) + i * IOVEC_BYTES
-        if (!guest.holds(at, IOVEC_BYTES)) return EFAULT
-        const from = guest.view.getUint32(at, true)
-        const length = guest.view.getUint32(at + 4, true)
-        if (!guest.holds(from, length)) return EFAULT
-        const n = move(fd, guest.bytes.subarray(from, from + length), Number(offset) + total)
-        if (n < 0 && total === 0) return -n
-        total += Math.max(n, 0)
-        if (n < length) break
-      }
-      guest.view.setUint32(out >>> 0, total, true)
-      return 0
-    }
-  function setTimes(dir: number, flags: number, ptr: number, len: number, atime: bigint, mtime: bigint, which: number): number {
-    const now = performance.timeOrigin + performance.now()
-    const pick = (value: bigint, set: number, setNow: number): number | undefined => {
-      if (which & setNow) return now
-      return which & set ? msOfNs(value) : undefined
-    }
-    return code(calls.setTimesAt(seat.proc, dir, path(ptr, len), (flags & FOLLOW) !== 0, pick(atime, SetTime.ATIME, SetTime.ATIME_NOW), pick(mtime, SetTime.MTIME, SetTime.MTIME_NOW)))
-  }
   function statfs(dir: number, flags: number, ptr: number, len: number, out: number, bytes: number): number {
     if (bytes !== STATFS_BYTES) return EINVAL
     out >>>= 0
@@ -116,18 +82,6 @@ export function threadImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     view.setUint32(out + Statfs.FLAGS, Statfs.VALID, true)
     return 0
   }
-  function release(out: number, capacity: number): number {
-    if (capacity >>> 0 <= RELEASE.length) return ERANGE
-    if (!guest.holds(out >>> 0, RELEASE.length + 1)) return EFAULT
-    writeByteString(RELEASE, guest.bytes, out >>> 0)
-    guest.bytes[(out >>> 0) + RELEASE.length] = 0
-    return 0
-  }
-  function renumber(from: number, to: number): number {
-    if (from === to) return code(calls.cloexec(seat.proc, from, 2))
-    const errno = code(calls.dup(seat.proc, from, to, true, false))
-    return errno || code(calls.close(seat.proc, from))
-  }
   const signalling: BlockingImport = {
     arity: 2, restart: Restart.NOINTR, interrupted: () => 0,
     call: (thread, signal) => calls.tell(seat.proc, thread, signal),
@@ -143,11 +97,6 @@ export function threadImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     "runtime_proc.thread_kill": () => placement.blocking(seat, signalling),
     "runtime_proc.setsid": plain(() => calls.setsid(seat.proc)),
     "wasi_snapshot_preview1.clock_time_get": plain(clock, "iIi"),
-    "wasi_snapshot_preview1.fd_pread": plain(positioned((fd, bytes, at) => calls.readAt(seat.proc, fd, bytes, at)), "iiiIi"),
-    "wasi_snapshot_preview1.fd_pwrite": plain(positioned((fd, bytes, at) => calls.writeAt(seat.proc, fd, bytes, at)), "iiiIi"),
-    "wasi_snapshot_preview1.path_filestat_set_times": plain(setTimes, "iiiiIIi"),
-    "wasi_snapshot_preview1.fd_renumber": plain(renumber),
     "runtime_fs.path_statfs": plain(statfs),
-    "runtime_fs.uname_release": plain(release),
   }
 }

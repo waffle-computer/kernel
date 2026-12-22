@@ -5,7 +5,7 @@ import { CASES } from "../home/cases.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { auditFiles } from "./audit.ts"
 import { versionOf } from "./core/version.ts"
-import { DASH, ENV, type ExitStatus, type Result, run, sh } from "./driver.ts"
+import { DASH, ENV, type ExitStatus, type Launch, type Result, run, sh } from "./driver.ts"
 import type { KnownMemory } from "../threads/shared-images.ts"
 import type { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
@@ -72,11 +72,11 @@ async function start(setup: WorkerSetup): Promise<boolean> {
 }
 
 /** Run `dash` with these arguments, and show what it prints as it comes. */
-async function stream(id: number, args: readonly string[], cwd: string): Promise<{ status: number; err: string }> {
+async function stream(id: number, args: readonly string[], cwd: string, env: Readonly<Record<string, string>> = {}): Promise<{ status: number; err: string }> {
   const text = new TextDecoder()
   let err = ""
   const exit = await run(host, {
-    argv: [DASH].concat(args), env: ENV, cwd,
+    argv: [DASH].concat(args), env: { ...ENV, ...env }, cwd, atOnce: true,
     stdout: (bytes) => post({ id, text: text.decode(bytes, { stream: true }) }),
     stderr: (bytes) => void (err += new TextDecoder().decode(bytes)),
   })
@@ -89,7 +89,8 @@ export interface LoopTime {
   readonly batches: readonly number[]
 }
 const ops = {
-  sh: (script: string) => sh(host, script),
+  /** `more` can be another shell, directory or environment. */
+  sh: (script: string, more?: Partial<Launch>) => sh(host, script, more),
   preload: (names: readonly string[]) => Promise.all(names.map((name) => host.preload(name))),
   /** Run scripts and compare what they print. Without any, the usual ones. */
   async check(scripts: typeof CASES = CASES) {
@@ -120,7 +121,7 @@ const ops = {
   interrupt: (argv: readonly string[], restMs: number) => interrupt(host, argv, restMs),
   neighbour: (guest: string, runs: number) => neighbour(host, guest, runs),
   grow: (mib: number) => grow(host, mib),
-  put: async (path: string, bytes: ArrayLike<number>) => files.put(path, Uint8Array.from(bytes)),
+  put: async (path: string, bytes: ArrayLike<number>, mode?: number) => files.put(path, Uint8Array.from(bytes), mode),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),
@@ -142,7 +143,7 @@ export type WorkerOps = typeof ops
 
 async function serve(id: number, op: string, args: readonly unknown[]): Promise<void> {
   try {
-    const value = op === "stream" ? await stream(id, args[0] as string[], args[1] as string) : await (ops[op as keyof WorkerOps] as (...args: unknown[]) => Promise<unknown>)(...args)
+    const value = op === "stream" ? await stream(id, ...(args as [string[], string, Record<string, string>?])) : await (ops[op as keyof WorkerOps] as (...args: unknown[]) => Promise<unknown>)(...args)
     post({ id, value })
   } catch (error) {
     post({ id, error: `${String(error)}\n${(error as Error).stack ?? ""}\n${diagnostics}` })

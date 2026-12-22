@@ -129,6 +129,8 @@ export interface Calls<P> {
   readdir(p: P, fd: number, cookie: number, out: DirEntry): number
   /** The name of a preopened directory, or undefined. */
   preopen(p: P, fd: number): string | undefined
+  /** The descriptors its program started with, without preopened directories. Only released programs ask. */
+  inherited?(p: P): readonly number[]
   dup(p: P, fd: number, target: number, exact: boolean, cloexec: boolean): number
   cloexec(p: P, fd: number, mode: number): number
   /** The reading end in the low 16 bits, the writing end above. */

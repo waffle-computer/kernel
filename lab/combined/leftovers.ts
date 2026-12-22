@@ -9,6 +9,7 @@ import { EXEC_CASES } from "./exec-cases.ts"
 import { FILE_CASES, type Script } from "./file-cases.ts"
 import { PYTHON_MODULES } from "./places.ts"
 import { PROC_CASES } from "./proc-cases.ts"
+import { STARTER_CASES } from "./starter-cases.ts"
 import type { SuspendHost } from "./suspend-host.ts"
 import { VFORK_CASES } from "./vfork-cases.ts"
 
@@ -40,7 +41,7 @@ const ENDS: readonly Script[] = [
 ]
 async function usual(): Promise<void> {
   const host = await boot(undefined, { checked: true, diagnostic: () => {} })
-  const cases = CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES, ENDS)
+  const cases = CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES, STARTER_CASES, ENDS)
   for (const [script, out, status = 0] of cases) {
     const got = await run(host, script)
     if (got.out !== out || got.status !== status) expect(script, false, got)

@@ -3,8 +3,8 @@
  * pointers. The kernel's end reads it as it reads the memory of any other program.
  */
 import { FileActionKind } from "../../abi/calls.ts"
+import { isRecord } from "../../abi/exec-request.ts"
 import { E2BIG, EFAULT, type Guest } from "../../abi/wire.ts"
-import { isOld } from "../old-exec.ts"
 
 const POINTER_BYTES = 4
 const RECORD_BYTES = 28
@@ -72,7 +72,7 @@ export function moveRequest(guest: Guest, view: DataView, window: Window, ptr: n
   }
   try {
     const at = place(ptr, length)
-    if (isOld(length)) return at
+    if (!isRecord(length)) return at
     const pointer = (field: Field): number => from.getUint32(ptr + field, true)
     view.setUint32(at + Field.PATH, text(pointer(Field.PATH)), true)
     view.setUint32(at + Field.ARGV, list(pointer(Field.ARGV)), true)

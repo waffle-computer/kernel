@@ -1,10 +1,10 @@
 import { BLOCK, type Calls, ChildEvent, DirEntry, type ExecRequest, FdStat, GONE, type PollEntry, SignalInfo, Stat, type StringBlock } from "./calls.ts"
-import { isOld, readOld } from "../threads/old-exec.ts"
-import { readExec, readSpawn } from "./exec-request.ts"
+import { readAnyExec, readAnySpawn } from "./exec-json.ts"
 import { type BlockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SystemCall } from "./placement.ts"
+import { releasedImports } from "./released.ts"
 import { LEAVE } from "./trap.ts"
 import {
-  Access, accessOfRights, byteString, EFAULT, EINTR, EINVAL, ENOSYS, ENOTSUP, FdFlag, type Guest, msOfNs, Open,
+  Access, accessOfRights, byteString, EFAULT, EINTR, EINVAL, ENOSYS, ENOTSUP, ERANGE, FdFlag, type Guest, msOfNs, Open,
   rightsOfAccess, SignalMode, Signal, WaitOption, writeByteString, writeNs, writeU64,
 } from "./wire.ts"
 
@@ -104,7 +104,7 @@ const WIDE: Readonly<Record<string, string>> = {
 /** Imports that have no result or that are stubs with fewer arguments than the guest passes. */
 const UNMETERED = new Set(["proc_exit", "fd_get_seals", "fd_add_seals", "start_status", "release_start_status"])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
-type AnyImport = (...args: never[]) => unknown
+export type AnyImport = (...args: never[]) => unknown
 
 /**
  * The imports a program asks for, bound to `seat` and `guest`. Nothing here keeps state of its own,
@@ -337,6 +337,7 @@ export function makeImports<P>(
       return result
     }
   }
+  const isPreopen = (fd: number): boolean => calls.preopen(seat.proc, fd) !== undefined
   function signalMask(how: number, set: number, old: number): number {
     const { proc } = seat
     if (old) guest.view.setBigUint64(old >>> 0, calls.signalMask(proc), true)
@@ -391,8 +392,8 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
     "runtime_proc.__waffle_fatal": { ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR), fromHost: true },
     "runtime_proc.waitid": waits(4, waitid, Restart.SYS),
-    "runtime_proc.exec": waits(2, starting(readExec, (proc, request) => calls.exec(proc, request)), Restart.NOINTR),
-    "runtime_proc.spawn": waits(2, starting(readSpawn, (proc, request) => calls.spawn(proc, request)), Restart.NOINTR),
+    "runtime_proc.exec": waits(2, starting(readAnyExec, (proc, request) => calls.exec(proc, request)), Restart.NOINTR),
+    "runtime_proc.spawn": waits(2, starting((from, ptr, len) => readAnySpawn(from, ptr, len, isPreopen), (proc, request) => calls.spawn(proc, request)), Restart.NOINTR),
     "runtime_proc.clock_nanosleep": waits(4, sleep, Restart.NOHAND, sleepInterrupted),
     "runtime_proc.kill": waits(2, (target, signal) => calls.kill(seat.proc, target, signal), Restart.NOINTR),
     "runtime_proc.kill_group": waits(2, (target, signal) => calls.killGroup(seat.proc, target, signal), Restart.NOINTR),
@@ -492,10 +493,12 @@ export function makeImports<P>(
     "runtime_fs.getcwd": (buf: number, capacity: number, used: number) => {
       const cwd = calls.getcwd(seat.proc)
       if (typeof cwd === "number") return -cwd
-      if (capacity >>> 0 < cwd.length + 1) return 68
+      if (!guest.holds(buf >>> 0, capacity >>> 0) || !guest.holds(used >>> 0, 4)) return EFAULT
+      // The length without a NUL, also when there is no room: that tells libc how much to allocate.
+      guest.view.setUint32(used >>> 0, cwd.length, true)
+      if (capacity >>> 0 < cwd.length) return ERANGE
       writeByteString(cwd, guest.bytes, buf >>> 0)
-      guest.bytes[(buf >>> 0) + cwd.length] = 0
-      return store(used, cwd.length + 1)
+      return 0
     },
     "runtime_fs.umask": (mask: number, out: number) => store(out, calls.umask(seat.proc, mask & 0o777)),
     "runtime_fs.nprocessors": (out: number) => store(out, Math.min(16, navigator.hardwareConcurrency || 1)),
@@ -548,13 +551,18 @@ export function makeImports<P>(
     if (!placement.plain || UNMETERED.has(name)) return call
     return placement.plain(seat, call, WIDE[name] ?? "i".repeat((call as (...args: never[]) => unknown).length))
   }
+  /** Made only for a program that still has them. */
+  let old: ReturnType<typeof releasedImports> | undefined
   const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
   for (const { module, name } of wanted) {
     const key = `${module}.${name}`
     const space = (imports[module] ??= {})
-    const spec = blocking[key]
+    const known = blocking[key] ?? plain[key]
+    if (!known) old ??= releasedImports(seat, guest, calls)
+    const spec = blocking[key] ?? old?.blocking[key]
+    const direct = plain[key] ?? old?.plain[key]
     if (spec) space[name] = placement.blocking(seat, spec)
-    else if (plain[key]) space[name] = metered(name, plain[key] as WebAssembly.ImportValue)
+    else if (direct) space[name] = metered(name, direct as WebAssembly.ImportValue)
     else if (module === "runtime_proc") space[name] = () => -ENOSYS
     else space[name] = () => ENOSYS
   }

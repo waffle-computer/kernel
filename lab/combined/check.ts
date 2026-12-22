@@ -2,6 +2,7 @@
 import { readFile } from "node:fs/promises"
 import { pathToFileURL } from "node:url"
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
+import type { Layout } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { CASES } from "../home/cases.ts"
 import { auditFiles } from "./audit.ts"
@@ -15,6 +16,7 @@ import { Kernel } from "./kernel/kernel.ts"
 import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
 import { GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./proc-cases.ts"
+import { STARTER_CASES } from "./starter-cases.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
 import { VFORK_CASES } from "./vfork-cases.ts"
@@ -23,13 +25,23 @@ const HANG_MS = 8000
 
 export async function boot(trace?: (line: string) => void, more: Partial<HostOptions> = {}, added: readonly string[] = []): Promise<SuspendHost> {
   const guests = GUEST_NAMES.concat(added)
-  const manifest = JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
-  const rows = manifest.programs.concat(guests.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
-  const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(`${guests.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`))))
-  const at = storeLayout()
+  const rows = (await releasedPrograms()).concat(guests.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
+  return bootWith(rows, (id) => `${guests.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`, trace, more)
+}
+export async function releasedPrograms(): Promise<ProgramRow[]> {
+  return (JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }).programs
+}
+/** A file system without a disk: it holds what fits into the shared memory. */
+async function openInMemory(whole: WebAssembly.Memory, at: Layout): Promise<void> {
+  SharedStore.format(bufferOf(whole), at, false)
+}
+/** The same with these programs only. `fileOf` names the file of each. */
+export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string) => string, trace?: (line: string) => void, more: Partial<HostOptions> = {}, openStore = openInMemory): Promise<SuspendHost> {
+  const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))))
+  const at = storeLayout(process.env.LAB_PAGES ? Number(process.env.LAB_PAGES) : undefined)
   const whole = newMemory(at)
   const memory = bufferOf(whole)
-  SharedStore.format(memory, at, false)
+  await openStore(whole, at)
   const files = new Files(memory, at, 1)
   installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
@@ -71,7 +83,7 @@ if (import.meta.main) {
   const lines: string[] = []
   const host = await boot(process.env.TRACE ? (line) => void lines.push(line) : undefined)
   const scripts = process.argv.slice(2)
-  const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES)
+  const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES, STARTER_CASES)
   const bad = await runCases(host, cases, lines)
   if (process.env.LOOP) await time(host, process.env.LOOP)
   process.exit(bad)

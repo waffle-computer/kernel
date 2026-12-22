@@ -98,7 +98,7 @@ export class ParkHost extends Host {
     for (;;) {
       const wake = kernel.workerWake
       if (this.hasOthers(p.image!)) this.moveOut(p.image!)
-      const left = p.deadline - performance.now()
+      const left = p.until - performance.now()
       if (left <= 0 || kernel.proc(p.slot, P.Wake) !== seen) break
       kernel.sleep(wake, Math.min(left, NAP_MS))
       kernel.breathe()
