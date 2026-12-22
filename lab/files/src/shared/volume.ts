@@ -9,7 +9,7 @@ import { NODE_WORDS, TreeNode } from "./node.ts"
 import { everyPlaced, putInode, Record, Words } from "./records.ts"
 import { restore } from "./restore.ts"
 import { firstRoot, R, readRoot, Root } from "./root.ts"
-import { type LogId, SegmentLog } from "./segment-log.ts"
+import { type LogId, type LogPlace, SegmentLog } from "./segment-log.ts"
 import { SharedStore } from "./shared-store.ts"
 import { SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { readMap } from "./space-map.ts"
@@ -34,7 +34,12 @@ export function openVolume(memory: SharedArrayBuffer, at: Layout, owner: number,
 }
 
 type Found = Omit<Volume, "leftovers">
-const idOf = (root: Int32Array): LogId => [root[R.VOLUME]!, root[R.VOLUME + 1]!]
+/** Where a mount begins to read the log. */
+export const logPlace = (root: Int32Array): LogPlace => ({
+  segment: Math.floor(root[R.LOG_BLOCK]! / SEGMENT_BLOCKS), at: (root[R.LOG_BLOCK]! % SEGMENT_BLOCKS) * PAGE,
+  group: root[R.LOG_GROUP]!, sum: root[R.LOG_SUM]!,
+})
+export const idOf = (root: Int32Array): LogId => [root[R.VOLUME]!, root[R.VOLUME + 1]!]
 
 function create(file: DiskFile): Found {
   const space = new Space(file)
@@ -53,10 +58,7 @@ function mount(file: DiskFile, words: Int32Array): Found {
   const read = readNode(file)
   const top = words[R.TREE] === 0 ? TreeNode.empty(0) : Tree.root(read, words[R.TREE]!, words[R.TREE_SUM]!, words[R.TREE_LEVEL]!)
   const index = new Index(new Tree(read, top, Math.max(1, words[R.TREE_NODES]!)))
-  const place = {
-    segment: Math.floor(words[R.LOG_BLOCK]! / SEGMENT_BLOCKS), at: (words[R.LOG_BLOCK]! % SEGMENT_BLOCKS) * PAGE,
-    group: words[R.LOG_GROUP]!, sum: words[R.LOG_SUM]!,
-  }
+  const place = logPlace(words)
   const blocks = { placed: (block: number, count: number) => space.markRun(block, count), freed: (block: number) => space.release(block) }
   const found = SegmentLog.read(file, idOf(words), place, (group) => index.apply(group, blocks), (group) => everyPlaced(group, (block, count, sums) => contentsAt(file, block, count, sums) !== undefined))
   if (found.here.group < words[R.LOG_SAVED]!) throw new Damaged(`the log ends at commit ${found.here.group}, and ${words[R.LOG_SAVED]} was saved`)

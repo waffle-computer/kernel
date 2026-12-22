@@ -1,7 +1,10 @@
 import { expect, test } from "bun:test"
+import { check } from "../src/shared/check.ts"
 import { DIRECT_PAGES, layoutOf, PAGE, PAGE_WORDS } from "../src/shared/layout.ts"
 import type { TreeNode } from "../src/shared/node.ts"
+import { rescueVolume } from "../src/shared/rescue.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
+import { SEGMENT } from "../src/shared/space.ts"
 import { openVolume } from "../src/shared/volume.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO } from "../src/store.ts"
 import { MemoryFile } from "./memory-file.ts"
@@ -92,6 +95,62 @@ test("a volume with a damaged node of its tree is not mounted, and left as it is
     expect(() => volume(damaged)).toThrow("damaged")
     expect(damaged.data.subarray(0, before.length)).toEqual(before)
   }
+})
+
+test("what a damaged volume still has can be read, and nothing wrong is", () => {
+  const { file, nodes } = withTree()
+  const { store: whole } = volume(file.crashed(() => true))
+  const size = newStat()
+  const large = DIRECT_PAGES + 3 * PAGE_WORDS
+  for (const { block, level } of nodes) {
+    const damaged = file.crashed(() => true)
+    damaged.data[block * PAGE + 2000]! ^= 1
+    const before = damaged.data.slice()
+    const at = layoutOf({ inodes: 1024, dentries: 2048, handles: 32, pages: PAGES })
+    const memory = new SharedArrayBuffer(at.bytes)
+    const { disk, missing } = rescueVolume(memory, at, 9, damaged)
+    const store = new SharedStore(memory, at, 1)
+    store.onSync = () => disk.commit()
+    store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
+    expect(missing.nodes).toBe(1)
+    expect(check(store)).toEqual([])
+    let found = 0
+    for (let i = 0; i < 500; i++) {
+      const seen = look(store, `/file-${i}`)
+      if (seen !== -Errno.NOENT && seen !== -Errno.IO) expect(seen).toBe(i & 0xff)
+      if (seen === (i & 0xff)) found++
+    }
+    // Names are in the root directory's nodes, all others in one place or another.
+    if (level === 0) expect(found).toBeGreaterThan(200)
+    if (store.stat(ROOT_INO, "/large", true, size) === 0) {
+      for (let i = 0; i < 4; i++) expect([i, -Errno.IO]).toContain(look(store, "/large", DIRECT_PAGES + i * PAGE_WORDS))
+      expect([0, -Errno.IO]).toContain(look(store, "/large", large - 1))
+    }
+    expect(put(store, "/new", 1)).toBe(-Errno.IO)
+    expect(store.sync()).toBe(-Errno.IO)
+    expect(damaged.data).toEqual(before)
+  }
+  expect(look(whole, "/large", large)).toBe(3)
+})
+
+test("a log that is damaged in the middle can be read up to there", () => {
+  const file = new MemoryFile()
+  const { store, disk } = volume(file)
+  const starts: number[] = []
+  for (let i = 1; i <= 5; i++) {
+    starts.push(disk.log.place.segment * SEGMENT + disk.log.place.at)
+    put(store, `/f${i}`, i)
+    expect(store.sync()).toBe(0)
+  }
+  file.data[starts[3]! + 40]! ^= 1
+  expect(() => volume(file)).toThrow("damaged")
+  const at = layoutOf({ inodes: 1024, dentries: 2048, handles: 32, pages: PAGES })
+  const memory = new SharedArrayBuffer(at.bytes)
+  const rescued = rescueVolume(memory, at, 9, file)
+  const reader = new SharedStore(memory, at, 1)
+  reader.loader = { load: (ino, first, count) => rescued.disk.load(ino, first, count) }
+  expect(rescued.missing.isLogCut).toBe(true)
+  expect([1, 2, 3, 4, 5].map((i) => look(reader, `/f${i}`))).toEqual([1, 2, 3, -Errno.NOENT, -Errno.NOENT])
 })
 
 test("a node of the tree that is damaged while programs run hurts only what needs it, until a commit does", () => {
