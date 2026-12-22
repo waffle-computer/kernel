@@ -243,7 +243,6 @@
         "exports",
         "types"
       ],
-      "packages/waffle/browser/net/module.ts": ["exports", "types"],
       "packages/waffle/browser/display/worker-entry.ts": ["exports", "types"],
       "packages/waffle/browser/media/worker-entry.ts": ["exports", "types"],
       "packages/waffle/browser/audio/worklet.ts": ["exports", "types"],
@@ -256,8 +255,6 @@
         "exports",
         "types"
       ],
-      // Generated factory declaration pairs with ignored JS; both tsc modes check its consumers.
-      "packages/waffle/browser/net/network.buffer.d.ts": ["exports", "types"],
       // tooling/runtime-size.ts measures this aggregation as the core size entry.
       "packages/waffle/core/index.ts": ["exports", "types"],
       // Fixtures whose exports are reached by module name or served path: the routed GPU native
@@ -296,7 +293,7 @@
           "tests/fixtures/{diagnostic,start-failure}-public.ts",
           "tests/fixtures/{interrupt-dom,public-vfs}-consumer.ts",
           "tests/storage-root-election-worker.ts",
-          "tests/network-{failure,growth,resource,signal}-control.ts",
+          "tests/network-signal-control.ts",
           "tests/network-{page,relay-page,control-page,browser-service-worker}.ts",
           // Scripts other tools run by path: the stall reporter CI preloads, its fixtures, the
           // quality probes run in an isolated subprocess, and the VFS benchmark's page and guest.
@@ -304,7 +301,7 @@
           "tooling/test-stall/{reporter,supervisor,progress-preload}.ts",
           "tooling/vfs-bench/{run,page,guest}.ts",
           "tooling/quality-probes/run.ts",
-          "tooling/{artifact-sizes,check-network-rust,network-source-smoke}.ts",
+          "tooling/artifact-sizes.ts",
           "tooling/libc/program-sdk-smoke.ts",
           "scripts/browser-supervisor.ts",
           "testing/page-runner/{framework-bootstrap-main,storage-page}.ts",

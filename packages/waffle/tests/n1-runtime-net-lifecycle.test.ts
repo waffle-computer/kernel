@@ -5,7 +5,6 @@ import { KernelSocketTable, NetProtocol, NetType } from "../browser/net/endpoint
 import { SocketState } from "../browser/net/net-constants.js"
 import { NetNamespace } from "../browser/net/namespace.js"
 import {
-  encodeWireSockAddr,
   NET_DOMAIN_INET4,
   NET_DOMAIN_UNIX,
   NET_DOMAIN_UNSPEC,
@@ -39,6 +38,7 @@ import {
   NET_WORD_STATE,
   NetOp,
 } from "../browser/net/socket-lane-layout.js"
+import { encodeWireSockAddr } from "../browser/net/wire-sock-addr.js"
 import {
   KernelSocketRouter,
   PAGE_PIN_TABLE_BYTES,

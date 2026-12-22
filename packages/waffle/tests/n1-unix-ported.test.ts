@@ -5,7 +5,6 @@ import { makeHostScratch } from "./support/host-tree.js"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 import type { KernelSocketEndpoint } from "../browser/net/endpoints.js"
 import {
-  encodeWireSockAddr,
   NET_DOMAIN_UNIX,
   NET_MSG_DONTWAIT,
   NET_MSG_NOSIGNAL,
@@ -17,6 +16,7 @@ import {
   NET_WORD_POLL_NOTIFY,
   NET_WORD_SEQ,
 } from "../browser/net/socket-lane-layout.js"
+import { encodeWireSockAddr } from "../browser/net/wire-sock-addr.js"
 import {
   EACCES,
   EADDRINUSE,

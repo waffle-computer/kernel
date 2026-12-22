@@ -206,9 +206,9 @@ export async function bufferNetworkActivation(): Promise<string> {
       if (
         performance
           .getEntriesByType("resource")
-          .some((entry) => /network\.wasm(?:$|[?#])/.test(entry.name))
+          .some((entry) => /\.wasm(?:$|[?#])/.test(entry.name))
       )
-        throw Error("Network requested network.wasm")
+        throw Error("Network requested a Wasm module")
     } finally {
       await runtime.dispose()
     }
@@ -226,7 +226,7 @@ export async function bufferNetworkActivation(): Promise<string> {
     } finally {
       await bounded.dispose()
     }
-    return "runtime activation and loopback traffic construct zero WebAssembly.Memory/Instance and request no network.wasm"
+    return "runtime activation and loopback traffic construct zero WebAssembly.Memory/Instance and request no Wasm"
   } finally {
     NetNamespace.create = originalCreateNamespace
     observed.restore()

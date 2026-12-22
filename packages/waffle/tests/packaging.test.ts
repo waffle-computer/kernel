@@ -5,14 +5,13 @@ import { existsSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { execFileSync } from "node:child_process"
-import { buildNetwork, verifyNetwork, NETWORK_ASSETS } from "../tooling/build-network"
 import { buildFrameworkBootstrap, buildNodeModules, rewriteNodeImports } from "../build"
 import {
   assertGpuSdkBuildInputs,
   assertWasiLibcBuildInputs,
   assertWaylandSdkBuildInputs,
 } from "../tooling/package-inputs"
-import { SUBPROCESS_TEST_MS, testCap } from "./subprocess-caps.ts"
+import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
@@ -126,7 +125,6 @@ test("framework browser controls prepare only their bootstrap in a clean output"
     expect(script).toContain("__waffleFrameworkConfiguration")
     expect(new Bun.Transpiler({ loader: "js" }).scanImports(script)).toEqual([])
     expect(existsSync(join(root, "index.js"))).toBe(false)
-    expect(existsSync(join(root, "browser/net/network.wasm"))).toBe(false)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
@@ -215,206 +213,49 @@ test("GPU and Wayland SDK package-input checks validate pinned files and digests
   }
 })
 
-test("prepare emits the same network asset beside source and Node loaders", async () => {
-  const source = await Bun.file(
-    new URL("../browser/net/network.wasm", import.meta.url),
-  ).arrayBuffer()
-  const prepared = await Bun.file(
-    new URL("../dist/browser/net/network.wasm", import.meta.url),
-  ).arrayBuffer()
-  expect(new Uint8Array(prepared)).toEqual(new Uint8Array(source))
-})
+async function packageFixture(): Promise<string> {
+  const root = await mkdtemp(join(tmpdir(), "waffle-package-"))
+  await mkdir(join(root, "browser"))
+  await mkdir(join(root, "dist"))
+  return root
+}
 
-async function networkFixture(): Promise<string> {
-  const root = await mkdtemp(join(tmpdir(), "waffle-network-package-"))
-  const source = fileURLToPath(new URL("../", import.meta.url))
+test("a package build replaces stale output", async () => {
+  const root = await packageFixture()
   try {
-    await mkdir(join(root, "tooling"))
-    await mkdir(join(root, "browser/net"), { recursive: true })
-    for (const path of [
-      "Cargo.toml",
-      "Cargo.lock",
-      "rust-toolchain.toml",
-      "network",
-      "tooling/build-network.ts",
-      "tooling/network-growth.ts",
-      "tooling/network-translator.ts",
-      "tooling/network-translator",
-      "browser/net/module.ts",
-      "browser/net/owner.ts",
-      "browser/net/buffer-module.ts",
-      "browser/net/network.buffer.d.ts",
-    ])
-      await cp(join(source, path), join(root, path), { recursive: true })
-    return root
-  } catch (error) {
-    await rm(root, { recursive: true, force: true })
-    throw error
-  }
-}
-
-async function seedNetwork(root: string): Promise<Uint8Array<ArrayBuffer>> {
-  const source = fileURLToPath(new URL("../browser/net/", import.meta.url))
-  for (const asset of NETWORK_ASSETS)
-    await cp(join(source, asset), join(root, "browser/net", asset))
-  const bytes = new Uint8Array(await Bun.file(join(source, "network.wasm")).arrayBuffer())
-  return bytes
-}
-
-async function forbidNetworkBuild(): Promise<never> {
-  throw new Error("Cargo forbidden")
-}
-
-test("cached network artifact survives dist cleanup without calling Cargo", async () => {
-  const root = await networkFixture()
-  try {
-    const bytes = await seedNetwork(root)
-    await mkdir(join(root, "dist"))
     await writeFile(join(root, "dist/stale"), "must disappear")
-    await buildNodeModules(
-      root,
-      (path) => buildNetwork(path, forbidNetworkBuild),
-      () => {},
-    )
+    await writeFile(join(root, "browser/entry.ts"), "export const ready: boolean = true\n")
+    await buildNodeModules(root, () => {})
     expect(existsSync(join(root, "dist/stale"))).toBe(false)
-    expect(existsSync(join(root, "dist/browser/net/module.js"))).toBe(true)
-    expect(
-      new Uint8Array(await Bun.file(join(root, "dist/browser/net/network.wasm")).arrayBuffer()),
-    ).toEqual(bytes)
-    await verifyNetwork(root)
+    expect(existsSync(join(root, "dist/browser/entry.js"))).toBe(true)
   } finally {
     await rm(root, { recursive: true, force: true })
   }
 })
 
-test("network build runs once when absent and rejects missing compiler output", async () => {
-  const root = await networkFixture()
-  let builds = 0
-  const missing = join(root, "missing.wasm")
+test("a failed preparation keeps the previous output", async () => {
+  const root = await packageFixture()
   try {
-    await expect(
-      buildNetwork(root, async () => {
-        builds++
-        return missing
-      }),
-    ).rejects.toThrow(missing)
-    expect(builds).toBe(1)
-    expect(existsSync(join(root, "browser/net/network.input-hash"))).toBe(false)
+    await writeFile(join(root, "dist/sentinel"), "preserve")
+    const failure = new Error("missing prepared input")
+    await expect(buildNodeModules(root, () => Promise.reject(failure))).rejects.toBe(failure)
+    expect(await Bun.file(join(root, "dist/sentinel")).text()).toBe("preserve")
   } finally {
     await rm(root, { recursive: true, force: true })
   }
 })
 
-test("artifact verification rejects changed bytes and stale input without compiling", async () => {
-  const root = await networkFixture()
-  try {
-    const bytes = await seedNetwork(root)
-    await verifyNetwork(root)
-    await writeFile(join(root, "browser/net/network.wasm"), bytes.slice(1))
-    await expect(verifyNetwork(root)).rejects.toThrow("checksum")
-    await seedNetwork(root)
-    await writeFile(join(root, "network/src/queue.rs"), "changed input")
-    await expect(verifyNetwork(root)).rejects.toThrow("input")
-  } finally {
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
-test(
-  "generated network artifacts stay ignored and untracked",
-  () => {
-    const root = fileURLToPath(new URL("../", import.meta.url))
-    const paths = [
-      "browser/net/network.wasm",
-      "browser/net/network.input-hash",
-      "browser/net/network.sha256",
-      "browser/net/network.buffer.js",
-      "browser/net/network.buffer.sha256",
-      "browser/net/network.growth.json",
-    ]
-    expect(
-      execFileSync("git", ["check-ignore"].concat(paths), { cwd: root, encoding: "utf8" })
-        .trim()
-        .split("\n"),
-    ).toEqual(paths)
-    expect(execFileSync("git", ["ls-files", "*.wasm"], { cwd: root, encoding: "utf8" })).toBe("")
-  },
-  testCap(2),
-)
-
-test("CI preparation fails rather than launching Cargo for a missing artifact", async () => {
-  const root = await networkFixture()
-  try {
-    const module = new URL("../tooling/build-network.ts", import.meta.url).href
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        "--eval",
-        `import { buildNetwork } from ${JSON.stringify(module)}; await buildNetwork(${JSON.stringify(root)});`,
-      ],
-      {
-        env: { ...process.env, WAFFLE_NETWORK_PREBUILT: "1" },
-        stdout: "pipe",
-        stderr: "pipe",
-      },
-    )
-    const error = await new Response(child.stderr).text()
-    expect(await child.exited).not.toBe(0)
-    expect(error).toContain("Cargo and translation are forbidden in this job")
-    expect(existsSync(join(root, "browser/net/network.wasm"))).toBe(false)
-  } finally {
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
-for (const damage of ["missing", "corrupt", "pin", "growth"]) {
-  test(`prepare rejects ${damage} translated artifacts before deleting dist`, async () => {
-    const root = await networkFixture()
-    try {
-      await seedNetwork(root)
-      await mkdir(join(root, "dist"))
-      await writeFile(join(root, "dist/sentinel"), "preserve")
-      if (damage === "missing") await rm(join(root, "browser/net/network.buffer.js"))
-      if (damage === "corrupt")
-        await writeFile(join(root, "browser/net/network.buffer.js"), "corrupt")
-      if (damage === "pin")
-        await writeFile(join(root, "tooling/network-translator/package.json"), "changed pin")
-      if (damage === "growth") await writeFile(join(root, "browser/net/network.growth.json"), "{}")
-      await expect(
-        buildNodeModules(
-          root,
-          (path) => buildNetwork(path, forbidNetworkBuild),
-          () => {},
-        ),
-      ).rejects.toThrow()
-      expect(await Bun.file(join(root, "dist/sentinel")).text()).toBe("preserve")
-    } finally {
-      await rm(root, { recursive: true, force: true })
-    }
-  })
-}
-
-test("generated network source retains Binaryen helper copyright and license attribution", async () => {
-  const source = await Bun.file(new URL("../browser/net/network.buffer.js", import.meta.url)).text()
-  expect(source).toContain("Copyright 2015 WebAssembly Community Group participants")
-  expect(source).toContain("Binaryen 132.0.0")
-  expect(source).toContain("Apache-2.0; see LICENSES/Apache-2.0.txt")
+test("no Wasm binary is tracked", () => {
+  const root = fileURLToPath(new URL("../", import.meta.url))
+  expect(execFileSync("git", ["ls-files", "*.wasm"], { cwd: root, encoding: "utf8" })).toBe("")
 })
 
 test("buildNodeModules drains started worker bundle before rejecting on module emission error", async () => {
-  const root = await networkFixture()
+  const root = await packageFixture()
   try {
-    await seedNetwork(root)
-    await mkdir(join(root, "browser"), { recursive: true })
     await writeFile(join(root, "browser/preview1-worker.ts"), "export const ready = true\n")
     await writeFile(join(root, "index.ts"), 'export * from "./missing-target"\n')
-    await expect(
-      buildNodeModules(
-        root,
-        async () => {},
-        () => {},
-      ),
-    ).rejects.toThrow("missing-target")
+    await expect(buildNodeModules(root, () => {})).rejects.toThrow("missing-target")
     await rm(join(root, "dist"), { recursive: true, force: true })
     await Bun.sleep(50)
     expect(existsSync(join(root, "dist"))).toBe(false)
@@ -424,11 +265,9 @@ test("buildNodeModules drains started worker bundle before rejecting on module e
 })
 
 test("buildNodeModules drains module batches with no unhandled rejection when worker bundle fails", async () => {
-  const root = await networkFixture()
+  const root = await packageFixture()
   try {
-    await seedNetwork(root)
     const buildModule = new URL("../build.ts", import.meta.url).href
-    await mkdir(join(root, "browser"), { recursive: true })
     await mkdir(join(root, "core"), { recursive: true })
     await writeFile(
       join(root, "browser/preview1-worker.ts"),
@@ -442,7 +281,7 @@ test("buildNodeModules drains module batches with no unhandled rejection when wo
         "--eval",
         `import { buildNodeModules } from ${JSON.stringify(buildModule)};
 let caught = false;
-try { await buildNodeModules(${JSON.stringify(root)}, () => {}, () => {}); } catch { caught = true; }
+try { await buildNodeModules(${JSON.stringify(root)}, () => {}); } catch { caught = true; }
 if (!caught) process.exit(2);`,
       ],
       { stdout: "pipe", stderr: "pipe" },

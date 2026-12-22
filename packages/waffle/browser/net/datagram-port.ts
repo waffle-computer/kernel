@@ -1,14 +1,12 @@
-// One bound UDP port of the virtual namespace. Rust owns the port table and the whole-record
-// receive queue; this edge only forwards calls and the first-record and failure events.
-import type { NetworkModule } from "./owner.js"
-import { IPV6_BYTES, IpFamily } from "./net-constants.js"
+// One bound UDP port of the virtual namespace: its receive buffer of whole records.
+import type { IpFamily } from "./net-constants.js"
+import { tryAllocate, type AllocateBytes } from "./loopback-socket.js"
 import type { NetworkEgress } from "./outbound.js"
 import type { PeerAddr } from "./protocol.js"
-import { formatIpv6Bytes, parseIpv4Bytes, parseIpv6Bytes } from "./socket-lane-layout.js"
 
-/** `net_udp_send` results. */
+/** What became of one queued datagram. */
 export const DatagramDelivery = {
-  /** The receiver had no room: the whole record is gone, as UDP drops it. */
+  /** The receiver had no room, or the page no memory: the whole record is gone, as UDP drops it. */
   Dropped: 0,
   Queued: 1,
   /** Queued into an empty queue: the receiver turned readable. */
@@ -16,53 +14,18 @@ export const DatagramDelivery = {
 } as const
 export type DatagramDelivery = (typeof DatagramDelivery)[keyof typeof DatagramDelivery]
 
-/** Source family values of `net_udp_send` and of the module's encoded addresses. */
-const SourceFamily = { V4: 4, V6: 6 } as const
-/** An encoded address: family (u32 LE), port (u32 LE), then the 4- or 16-byte address. */
-const ADDRESS_PORT_OFFSET = 4
-const ADDRESS_IP_OFFSET = 8
-/** `net_udp_send` takes the source address as four big-endian 32-bit words. */
-const WORD_BYTES = Uint32Array.BYTES_PER_ELEMENT
+/** Records one receive queue holds, whatever their sizes. */
+const RECORDS = 256
+/** Bytes a record is charged besides its payload, and the least it is charged. */
+const RECORD_HEADER = 24
+const RECORD_CHARGE = 64
+/** Default receive buffer in bytes (Linux `net.core.rmem_default`), and the most one may be. */
+const DEFAULT_RECEIVE = 212_992
+const RECEIVE_MAX = 1 << 20
+/** Largest payload of one record: an IPv6 UDP datagram without jumbograms. */
+const PAYLOAD_MAX = 65_527
 
-/** A source address as `net_udp_send` takes it: its family, then four big-endian words. */
-type SourceWords = readonly [number, number, number, number, number]
-
-function encodeSource(source: Omit<PeerAddr, "port">): SourceWords | undefined {
-  const v4 = source.family === IpFamily.V4
-  const bytes = v4 ? parseIpv4Bytes(source.address) : parseIpv6Bytes(source.address)
-  if (!bytes) return undefined
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const word = (index: number) => {
-    const offset = index * WORD_BYTES
-    return offset < bytes.byteLength ? view.getUint32(offset) : 0
-  }
-  return [v4 ? SourceFamily.V4 : SourceFamily.V6, word(0), word(1), word(2), word(3)]
-}
-
-/** Every loopback delivery names one of these sources, so they are encoded once. */
-const LOOPBACK_SOURCES = new Map(
-  Array.from(
-    [
-      { address: "127.0.0.1", family: IpFamily.V4 },
-      { address: "::1", family: IpFamily.V6 },
-      { address: "::ffff:127.0.0.1", family: IpFamily.V6 },
-    ],
-    (source) => [source.address, encodeSource(source)!] as const,
-  ),
-)
-
-/** Decode the source of a queued record from the module's encoded address. */
-function recordSource(bytes: Uint8Array): PeerAddr {
-  const data = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
-  const port = data.getUint32(ADDRESS_PORT_OFFSET, true)
-  if (data.getUint32(0, true) === SourceFamily.V4) {
-    const at = ADDRESS_IP_OFFSET
-    const address = `${bytes[at]}.${bytes[at + 1]}.${bytes[at + 2]}.${bytes[at + 3]}`
-    return { address, family: IpFamily.V4, port }
-  }
-  const ip = bytes.subarray(ADDRESS_IP_OFFSET, ADDRESS_IP_OFFSET + IPV6_BYTES)
-  return { address: formatIpv6Bytes(ip), family: IpFamily.V6, port }
-}
+const charge = (length: number) => Math.max(RECORD_HEADER + length, RECORD_CHARGE)
 
 /** The bound socket's side of its port. */
 export interface DatagramReceiver {
@@ -88,30 +51,33 @@ export interface DatagramHead {
   readonly source: PeerAddr
 }
 
-type Guard = <T>(operation: () => T, failed: T) => T
+interface DatagramRecord {
+  readonly source: PeerAddr
+  readonly bytes: Uint8Array
+}
 
 export class DatagramPort {
   private closed = false
-  private failed = false
   private readonly closeWatchers = new Set<() => void>()
+  private readonly records: DatagramRecord[] = []
+  private charged = 0
+  private receiveBuffer = DEFAULT_RECEIVE
+
   constructor(
-    private readonly module: NetworkModule,
-    private readonly id: number,
     /** The bound address, wildcard included, with its port. */
     readonly local: PeerAddr,
     private readonly receiver: DatagramReceiver,
-    private readonly guard: Guard,
     private readonly release: () => void,
+    private readonly allocate: AllocateBytes,
   ) {}
 
   get live(): boolean {
-    return !this.closed && !this.failed
+    return !this.closed
   }
 
   /** Receive buffer in bytes; records already queued stay. */
   limit(bytes: number): void {
-    if (!this.live) return
-    this.guard(() => this.module.call("net_udp_limit", this.id, bytes), 0)
+    this.receiveBuffer = Math.min(bytes, RECEIVE_MAX)
   }
 
   /**
@@ -127,7 +93,7 @@ export class DatagramPort {
     from?: DatagramPort,
     egress?: NetworkEgress,
   ): DatagramDelivery | undefined {
-    if (!this.live) return undefined
+    if (this.closed) return undefined
     const source = this.receiver.sourceFor(family, port)
     if (!source) return undefined
     if (!this.receiver.serve) return this.queue(source, bytes)
@@ -136,9 +102,9 @@ export class DatagramPort {
     return DatagramDelivery.Queued
   }
 
-  /** Call `watcher` once when this port closes or fails. Returns the unsubscribe. */
+  /** Call `watcher` once when this port closes. Returns the unsubscribe. */
   watchClose(watcher: () => void): () => void {
-    if (!this.live) {
+    if (this.closed) {
       watcher()
       return () => {}
     }
@@ -146,56 +112,45 @@ export class DatagramPort {
     return () => this.closeWatchers.delete(watcher)
   }
 
-  private ended(): void {
-    const watchers = Array.from(this.closeWatchers)
-    this.closeWatchers.clear()
-    for (const watcher of watchers) watcher()
-  }
-
   /** Queue one datagram from `source` as the receiver sees it, or drop it whole. */
   queue(source: PeerAddr, bytes: Uint8Array): DatagramDelivery {
-    if (!this.live) return DatagramDelivery.Dropped
-    const words = LOOPBACK_SOURCES.get(source.address) ?? encodeSource(source)
-    if (!words) return DatagramDelivery.Dropped
-    const [family, a, b, c, d] = words
-    const result = this.guard(
-      () => this.module.send("net_udp_send", bytes, this.id, family, source.port, a, b, c, d),
-      DatagramDelivery.Dropped,
-    )
-    if (result === DatagramDelivery.First) this.receiver.readable()
-    if (result === DatagramDelivery.First || result === DatagramDelivery.Queued) return result
-    return DatagramDelivery.Dropped
+    const length = bytes.byteLength
+    const full =
+      this.records.length === RECORDS || this.charged + charge(length) > this.receiveBuffer
+    if (this.closed || full || length > PAYLOAD_MAX) return DatagramDelivery.Dropped
+    const copy = tryAllocate(this.allocate, length)
+    if (!copy) return DatagramDelivery.Dropped
+    copy.set(bytes)
+    this.charged += charge(length)
+    if (this.records.push({ source, bytes: copy }) > 1) return DatagramDelivery.Queued
+    this.receiver.readable()
+    return DatagramDelivery.First
   }
 
   /** The oldest record, or undefined when none is queued. */
   head(): DatagramHead | undefined {
-    if (!this.live) return undefined
-    const head = this.guard(() => this.module.addressOf("net_udp_head", this.id), undefined)
-    if (!head || head.status < 0) return undefined
-    return { length: head.status, source: recordSource(head.bytes) }
+    const record = this.records[0]
+    return record && { length: record.bytes.byteLength, source: record.source }
   }
 
   /** Copy at most `length` payload bytes of the oldest record, taking the record if `consume`. */
   take(length: number, consume: boolean): Uint8Array {
-    if (!this.live) return new Uint8Array(0)
-    const bytes = this.guard(
-      () => this.module.read("net_udp_take", this.id, length, consume ? 1 : 0),
-      0,
-    )
-    return typeof bytes === "number" ? new Uint8Array(0) : bytes
-  }
-
-  /** Terminal module failure: queued records are lost and the module is never called again. */
-  fail(): void {
-    this.failed = true
-    this.ended()
+    const record = this.records[0]
+    if (!record) return new Uint8Array(0)
+    if (!consume) return record.bytes.slice(0, length)
+    this.records.shift()
+    this.charged -= charge(record.bytes.byteLength)
+    // The record is gone from the queue, so its reader owns the bytes.
+    return record.bytes.subarray(0, length)
   }
 
   close(): void {
     if (this.closed) return
     this.closed = true
+    this.records.length = 0
     this.release()
-    if (!this.failed) this.guard(() => this.module.call("net_udp_close", this.id), 0)
-    this.ended()
+    const watchers = Array.from(this.closeWatchers)
+    this.closeWatchers.clear()
+    for (const watcher of watchers) watcher()
   }
 }

@@ -55,6 +55,7 @@ import {
   BacklogWaitQueue,
   TCP_INVALID,
   TCP_IN_USE,
+  TCP_NO_BUFFERS,
   TCP_PIPE,
   TCP_REFUSED,
   TCP_RESET,
@@ -110,7 +111,7 @@ export const NetShutdownHow = {
   RDWR: 3,
 } as const
 
-/** Shared receive window (matches `VirtualNet` and `OutboundSocket` 1 MiB credit bound). */
+/** Shared receive window (matches `LoopbackSocket` and `OutboundSocket` 1 MiB credit bound). */
 export const SOCKET_RECEIVE_WINDOW = 1 << 20
 const MIN_SOCKBUF = 4096
 const MAX_TCP_BACKLOG = 128
@@ -195,10 +196,10 @@ class ReceiveQueue {
     return this.consumedTotal + this.queued
   }
 
+  /** Takes ownership of `bytes`. */
   push(bytes: Uint8Array): void {
     if (bytes.byteLength === 0) return
-    // Copy incoming transport bytes so shared or Wasm views are never aliased across turns.
-    this.chunks.push(bytes.slice())
+    this.chunks.push(bytes)
     this.queued += bytes.byteLength
   }
 
@@ -881,11 +882,6 @@ export class KernelSocketEndpoint {
       writable: () => {
         this.notifyChange(SocketEpollBump.OUT)
       },
-      reset: () => {
-        this.peerReset = true
-        this.setSoError(ECONNRESET)
-        this.notifyChange(SocketEpollBump.ALL)
-      },
       peerClosed: (reset) => {
         if (this.domain === NetDomain.UNIX) this.unixPeerClosed = true
         if (reset) this.resetByPeer()
@@ -951,7 +947,8 @@ export class KernelSocketEndpoint {
           this.transport?.socket.consumed(bytes.byteLength)
           return
         }
-        this.recvQueue.push(bytes)
+        // The policy's stream may reuse its buffer.
+        this.recvQueue.push(bytes.slice())
         this.notifyChange(SocketEpollBump.IN)
       },
       end: () => {
@@ -1193,6 +1190,7 @@ export class KernelSocketEndpoint {
       this.refreshEpollSlot()
       return { kind: SocketCallResult.Again }
     }
+    if (written === TCP_NO_BUFFERS) return { kind: SocketCallResult.Error, errno: ENOBUFS }
     if (written === TCP_PIPE) return { kind: SocketCallResult.Error, errno: EPIPE }
     if (written === TCP_RESET) {
       this.peerReset = true

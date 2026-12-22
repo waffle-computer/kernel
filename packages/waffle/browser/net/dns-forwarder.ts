@@ -347,10 +347,6 @@ class TcpSession implements Requester, SocketSink {
     this.pump()
   }
 
-  reset(): void {
-    this.close()
-  }
-
   peerClosed(): void {
     this.close()
   }

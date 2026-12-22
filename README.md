@@ -27,7 +27,7 @@ Most "OS in the browser" runtimes take one of a few paths. Whole-machine emulato
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/waffle-overview.dark.svg">
-  <img alt="The page owns one runtime with a VFS kernel worker (OPFS or memory), a process table worker, a lazy Rust loopback network with optional relay egress, and a lazy WebGL2 and WebGPU display worker. Guest workers run WASI Preview 1 over a 68 KiB SharedArrayBuffer filesystem lane and communicate through pipes, AF_UNIX sockets, and PTYs." src="docs/assets/waffle-overview.light.svg">
+  <img alt="The page owns one runtime with a VFS kernel worker (OPFS or memory), a process table worker, a lazy loopback network with optional relay egress, and a lazy WebGL2 and WebGPU display worker. Guest workers run WASI Preview 1 over a 68 KiB SharedArrayBuffer filesystem lane and communicate through pipes, AF_UNIX sockets, and PTYs." src="docs/assets/waffle-overview.light.svg">
 </picture>
 
 ## Why native WebAssembly
@@ -44,7 +44,7 @@ Waffle skips hardware emulation completely. Guest code executes directly on V8, 
 
 ## Performance and footprint
 
-`createRuntime()` starts the filesystem worker immediately. Optional services (the process supervisor, the translated network module, and the display owner and service worker) load on first use, so a page that only opens the filesystem never downloads or parses them.
+`createRuntime()` starts the filesystem worker immediately. Optional services (the process supervisor, the loopback network, and the display owner and service worker) load on first use, so a page that only opens the filesystem never downloads or parses them.
 
 Standalone minified bundles measured on 2026-12-14 (Bun 1.4.4 at [`1b6e7970d`](https://github.com/waffle-computer/kernel/commit/1b6e7970dca136f00bb14b9014547d52762d479a), `bun run size`, `bun run size:gpu`, and `bun run size:network`). Split paths count reachable chunks and overlap, so rows are not additive, and figures exclude guest programs.
 
@@ -137,7 +137,7 @@ Read [Processes and IPC](docs/processes.md), [Threads and fork](docs/guides/thre
 
 ### Networking, previews, and display
 
-- **Virtual loopback TCP, UDP, and DNS:** `await runtime.network()` lazily loads a JavaScript translation of the Rust `wasm32-unknown-unknown` network module (a separate standalone Wasm loader build is also available). Guests bind and connect over virtual IPv4 and IPv6 TCP and UDP inside the tab with runtime-owned listener snapshots; external UDP and DNS forwarding require explicit host grants.
+- **Virtual loopback TCP, UDP, and DNS:** `await runtime.network()` loads the network on first use. Guests bind and connect over virtual IPv4 and IPv6 TCP and UDP inside the tab with runtime-owned listener snapshots; external UDP and DNS forwarding require explicit host grants.
 - **Browser preview router:** `@waffle-os/runtime/preview` routes HTTP requests and raw TCP upgrades from separate preview origins to a dev server listening inside a guest process.
 - **Authenticated outbound relay:** `@waffle-os/relay` provides a host-injected connector for the native relay server (TCP over WebSocket and optionally WebTransport; UDP over WebSocket) while keeping credentials on the page.
 - **Display, WebGPU, and Wayland clients:** `await runtime.display()` loads the display owner and starts its service worker on first surface presentation (`presentShm()`), supporting WebGL2 shared-pixel surfaces and WebGPU command replay. The static Wayland C SDK builds Wayland clients (such as `weston-simple-shm`); a desktop compositor lives in the OS layer.

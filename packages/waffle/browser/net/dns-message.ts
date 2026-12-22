@@ -4,7 +4,7 @@
 // compression pointer may only point backwards.
 import type { AddressAnswer } from "./name-hints.js"
 import { IPV4_BYTES, IPV6_BYTES } from "./net-constants.js"
-import { formatIpv6Bytes } from "./socket-lane-layout.js"
+import { inetNtop } from "./lookup/inet-text.js"
 
 /** Header RCODE values (RFC 1035 §4.1.1). */
 export const DnsRcode = {
@@ -411,9 +411,9 @@ function hostName(canonical: readonly number[]): string | undefined {
 }
 
 function addressText(bytes: Uint8Array, type: number): string | undefined {
-  if (type === DnsType.A && bytes.byteLength === IPV4_BYTES) return bytes.join(".")
-  if (type === DnsType.AAAA && bytes.byteLength === IPV6_BYTES) return formatIpv6Bytes(bytes)
-  return undefined
+  const expected = type === DnsType.A ? IPV4_BYTES : IPV6_BYTES
+  const known = type === DnsType.A || type === DnsType.AAAA
+  return known && bytes.byteLength === expected ? inetNtop(bytes) : undefined
 }
 
 /** One record at `at` and where the next starts; undefined if it does not parse. */

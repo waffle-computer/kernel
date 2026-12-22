@@ -48,7 +48,7 @@ import {
 } from "./unix-paths.js"
 import { EBADF, ECANCELED, ECONNREFUSED, EINVAL, ENOBUFS, ENOTCAPABLE } from "./unix-status.js"
 import { RingWriter } from "./ring.js"
-import { TCP_INVALID, TCP_REFUSED } from "./tcp-status.js"
+import { TCP_INVALID, TCP_NO_BUFFERS, TCP_REFUSED } from "./tcp-status.js"
 import type { NetConnect } from "./outbound.js"
 import { OutboundSocket, ringOutboundSink } from "./outbound-socket.js"
 import {
@@ -72,7 +72,7 @@ export { NetNamespace } from "./namespace.js"
 
 const encoder = new TextEncoder()
 const json = (value: unknown) => encoder.encode(JSON.stringify(value))
-/** What a guest reads from a loopback socket whose network module failed. */
+/** What a guest reads from a loopback socket its peer reset. */
 const SOCKET_RESET: NetError = {
   name: "Error",
   message: "socket ECONNRESET",
@@ -147,12 +147,6 @@ interface DeliverySink {
 
 /** External network policy. Honor manual redirects and return already-decoded Fetch bodies. */
 export type NetFetch = (url: string, options: RequestInit) => Promise<Response>
-export type {
-  NetConnect,
-  NetConnectErrorCode,
-  NetOutboundStream,
-  NetOutboundTarget,
-} from "./outbound.js"
 
 /**
  * The helper invokes the runtime's name lookup on its responsive I/O thread. `signal` aborts when
@@ -609,7 +603,6 @@ export class NetHelper {
             )
         },
         end,
-        reset: () => fail("the network stopped"),
         // A server that resets sends no end: the request fails in its place.
         peerClosed: (reset) => {
           if (reset) fail("the server reset the connection")
@@ -668,7 +661,7 @@ export class NetHelper {
         continue
       }
       if (count < 0) {
-        fail("the server stopped")
+        fail(count === TCP_NO_BUFFERS ? "the page is out of memory" : "the server stopped")
         return
       }
       at += count
@@ -720,10 +713,6 @@ export class NetHelper {
       },
       writable: () => {
         void this.ring.write(id, Kind.Writable)
-      },
-      // After any bytes already handed over, as an outbound stream failure is reported.
-      reset: () => {
-        sending = sending.then(() => this.ring.write(id, Kind.Error, json(SOCKET_RESET)))
       },
       // A peer that reset its end sent no end: the guest reads the reset in its place.
       peerClosed: (reset: boolean) => {
