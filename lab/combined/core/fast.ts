@@ -65,6 +65,12 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
   function mark(count: number): void {
     w[At.HEAD + Head.UNDO] = count
   }
+  /** A store that others see before this Worker looks at anything else. */
+  function publish(address: number, value: number): void {
+    step?.()
+    Atomics.store(words, address, value)
+    step?.()
+  }
   /** A store that others see after all before it and before all after it, on ARM too. */
   function fence(address: number, value: number): void {
     step?.()
@@ -541,11 +547,11 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     }
     if ((w[row + P.Pending]! & ~next) !== 0) return SLOW
     if (next !== blocked) {
-      Atomics.store(words, row + P.Blocked, next)
+      publish(row + P.Blocked, next)
       const letsIn = (blocked & ~next) !== 0
       const holdsBack = (next & ~blocked) !== 0
       if ((letsIn && (Atomics.load(words, row + P.Pending) & ~next) !== 0) || (holdsBack && isSending(row))) {
-        Atomics.store(words, row + P.Blocked, blocked)
+        publish(row + P.Blocked, blocked)
         return SLOW
       }
     }
