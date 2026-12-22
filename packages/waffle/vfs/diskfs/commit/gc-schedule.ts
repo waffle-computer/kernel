@@ -1,7 +1,7 @@
 import { EXTENT_STATE_ACTIVE, type DiskInode, type ExtentStateRecord } from "../codec.js"
-import { isNoSpace } from "../commit/failed-commit.js"
-import { GcMode, GcPacer, type GcPacerOptions } from "./gc-pacer.js"
-import type { SpaceReserve } from "../commit/space-reserve.js"
+import { isNoSpace } from "./failed-commit.js"
+import { GcMode, GcPacer, type GcPacerOptions } from "../gc/gc-pacer.js"
+import type { SpaceReserve } from "./space-reserve.js"
 
 /** How long after a commit landed the volume takes what its reserve still lacks. */
 const RESERVE_DELAY_MS = 1_000
