@@ -1,14 +1,16 @@
 /**
  * Does the kernel's memory take one of the few memories that WebKit gives 4 GiB of address space each, so that programs
- * need no bounds checks? Usage: bun fast-memories.ts. It creates memories in a page and looks at how its process grows.
+ * need no bounds checks? Usage: bun fast-memories.ts. It creates memories in a page and looks at the address space of
+ * its process. WebKit takes them from a range it has reserved before, so the process does not grow. But it forbids
+ * access to what follows the memory's own pages, and such a forbidden piece of 4 GiB can be counted.
  */
 import { readdir, readFile } from "node:fs/promises"
 import { ENGINES, PLAYWRIGHT } from "../../home/browsers.ts"
 import { newMemory, plainMemory, storeLayout } from "../kernel/memory.ts"
 
-const MIB = 2 ** 20
-/** What a fast one takes at least. */
-const FAST = 4096
+const GIB = 2 ** 30
+/** The forbidden piece behind a fast memory: 4 GiB, some more at its end, and without the pages in use. */
+const FORBIDDEN = { least: 3.9 * GIB, most: 4.2 * GIB }
 const PROGRAMS = 12
 const headers = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "content-type": "text/html" }
 const layout = storeLayout()
@@ -23,8 +25,10 @@ async function processes(): Promise<number[]> {
   }
   return found
 }
-async function addressSpace(pid: number): Promise<number> {
-  return Number(/VmSize:\s+(\d+)/.exec(await readFile(`/proc/${pid}/status`, "utf8"))![1]) * 1024
+/** How many forbidden pieces of about 4 GiB a process has. */
+async function fastMemories(pid: number): Promise<number> {
+  const pieces = (await readFile(`/proc/${pid}/maps`, "utf8")).matchAll(/^([0-9a-f]+)-([0-9a-f]+) ---/gm)
+  return Array.from(pieces, ([, from, to]) => parseInt(to!, 16) - parseInt(from!, 16)).filter((size) => size >= FORBIDDEN.least && size <= FORBIDDEN.most).length
 }
 
 const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("<!doctype html><script>kept = []</script>", { headers }) })
@@ -37,18 +41,18 @@ for (const kernel of ["none", "Wasm memory", "SharedArrayBuffer"]) {
   const page = await (await browser.newContext()).newPage()
   await page.goto(server.url.href)
   const own = (await processes()).filter((pid) => !others.has(pid))
-  const sizes = async (): Promise<number> => (await Promise.all(own.map(addressSpace))).reduce((sum, size) => sum + size, 0)
-  const grown = async (script: string): Promise<number> => {
-    const before = await sizes()
+  const count = async (): Promise<number> => (await Promise.all(own.map(fastMemories))).reduce((sum, found) => sum + found, 0)
+  const added = async (script: string): Promise<number> => {
+    const before = await count()
     await page.evaluate(script)
-    return (await sizes() - before) / MIB
+    return await count() - before
   }
   const pages = bytes / 65536
   const make = { none: "0", "Wasm memory": `kept.push(new WebAssembly.Memory({ initial: ${pages}, maximum: ${pages}, shared: true })), 0`, SharedArrayBuffer: `kept.push(new SharedArrayBuffer(${bytes})), 0` }[kernel]!
-  const forKernel = await grown(make)
+  const forKernel = await added(make)
   const forPrograms: number[] = []
-  for (let i = 0; i < PROGRAMS; i++) forPrograms.push(await grown("kept.push(new WebAssembly.Memory({ initial: 17, maximum: 1024 })), 0"))
-  console.log(`${browser.version()}, kernel in ${kernel}: ${forKernel.toFixed(0)} MiB; of ${PROGRAMS} programs after it ${forPrograms.filter((taken) => taken > FAST).length} are fast (${forPrograms.map((taken) => taken.toFixed(0)).join(" ")})`)
+  for (let i = 0; i < PROGRAMS; i++) forPrograms.push(await added("kept.push(new WebAssembly.Memory({ initial: 17, maximum: 1024 })), 0"))
+  console.log(`${browser.version()}, kernel in ${kernel}: takes ${forKernel}; of ${PROGRAMS} programs after it ${forPrograms.filter((taken) => taken > 0).length} are fast (${forPrograms.join(" ")})`)
   await browser.close()
 }
 server.stop(true)
