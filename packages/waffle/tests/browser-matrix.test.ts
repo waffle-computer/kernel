@@ -56,6 +56,7 @@ const runners = [
   "tty",
   "pid1-boot",
   "memfd-parity",
+  "timezone",
   "s2-event-fds",
   "s3-epoll",
   "masked-poll",
