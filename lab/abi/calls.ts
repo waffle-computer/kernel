@@ -148,5 +148,7 @@ export interface Calls<P> {
   setSignalMask(p: P, how: number, set: bigint): number
   /** Replace the mask until a handler has run, and wait for one. */
   suspendSignals(p: P, set: bigint | undefined): number
+  /** A handler has run: put the mask back. Returns -EINTR. */
+  endSuspend(p: P): number
   claim(p: P, out: SignalInfo): number
 }

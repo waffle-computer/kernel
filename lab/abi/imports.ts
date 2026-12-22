@@ -370,28 +370,28 @@ export function makeImports<P>(
 
   const positiveIntr = (): number => EINTR
   const negativeIntr = (): number => -EINTR
-  const waits = (call: SystemCall, restart: Restart, interrupted: SystemCall = negativeIntr): BlockingImport => ({ call, restart, interrupted })
+  const waits = (arity: number, call: SystemCall, restart: Restart, interrupted: SystemCall = negativeIntr): BlockingImport => ({ arity, call, restart, interrupted })
   const pid = (): number => calls.pid(seat.proc)
 
   const blocking: Record<string, BlockingImport> = {
-    "wasi_snapshot_preview1.fd_read": waits(read, Restart.SYS, positiveIntr),
-    "wasi_snapshot_preview1.fd_write": waits(write, Restart.SYS, (_fd, _iovs, _count, out) =>
+    "wasi_snapshot_preview1.fd_read": waits(4, read, Restart.SYS, positiveIntr),
+    "wasi_snapshot_preview1.fd_write": waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) =>
       seat.progress > 0 ? endWrite(out) : EINTR),
-    "wasi_snapshot_preview1.poll_oneoff": waits(poll, Restart.NOHAND, () => {
+    "wasi_snapshot_preview1.poll_oneoff": waits(4, poll, Restart.NOHAND, () => {
       seat.deadline = NO_DEADLINE
       return EINTR
     }),
-    "wasi_snapshot_preview1.sched_yield": waits(() => calls.tick(seat.proc), Restart.NOINTR),
-    "runtime_proc.__waffle_fatal": waits(() => calls.tick(seat.proc), Restart.NOINTR),
-    "runtime_proc.waitid": waits(waitid, Restart.SYS),
-    "runtime_proc.exec": waits(exec, Restart.NOINTR),
-    "runtime_proc.clock_nanosleep": waits(sleep, Restart.NOHAND, sleepInterrupted),
-    "runtime_proc.kill": waits((target, signal) => calls.kill(seat.proc, target, signal), Restart.NOINTR),
-    "runtime_proc.kill_group": waits((target, signal) => calls.killGroup(seat.proc, target, signal), Restart.NOINTR),
-    "runtime_proc.signal": waits((signal, mode) => calls.signal(seat.proc, signal, mode), Restart.NOINTR),
-    "runtime_proc.signal_mask": waits(signalMask, Restart.NOINTR),
-    "runtime_proc.sigsuspend": waits((mask, len) =>
-      calls.suspendSignals(seat.proc, len ? guest.view.getBigUint64(mask >>> 0, true) : undefined), Restart.NOHAND),
+    "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
+    "runtime_proc.__waffle_fatal": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
+    "runtime_proc.waitid": waits(4, waitid, Restart.SYS),
+    "runtime_proc.exec": waits(2, exec, Restart.NOINTR),
+    "runtime_proc.clock_nanosleep": waits(4, sleep, Restart.NOHAND, sleepInterrupted),
+    "runtime_proc.kill": waits(2, (target, signal) => calls.kill(seat.proc, target, signal), Restart.NOINTR),
+    "runtime_proc.kill_group": waits(2, (target, signal) => calls.killGroup(seat.proc, target, signal), Restart.NOINTR),
+    "runtime_proc.signal": waits(2, (signal, mode) => calls.signal(seat.proc, signal, mode), Restart.NOINTR),
+    "runtime_proc.signal_mask": waits(3, signalMask, Restart.NOINTR),
+    "runtime_proc.sigsuspend": waits(2, (mask, len) =>
+      calls.suspendSignals(seat.proc, len ? guest.view.getBigUint64(mask >>> 0, true) : undefined), Restart.NOHAND, () => alive(calls.endSuspend(seat.proc))),
   }
 
   const plain: Record<string, AnyImport> = {

@@ -1,4 +1,5 @@
 import { BLOCK, type Calls, GONE } from "./calls.ts"
+import { gate, SLOW } from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
 /** What to do with a call that a handled signal interrupted, as docs/host-abi.md names them. */
@@ -23,8 +24,16 @@ export interface Seat<P> {
   /** What the call that is waiting has done so far. A new call finds the initial values. */
   progress: number
   deadline: number
+  /** What the plain half of a gated call answered, for the half that waits. */
+  first: number
 }
 export const NO_DEADLINE = -1
+
+/** Forget a call that was cut off. Do this whenever a program has left the seat. */
+export function clearSeat<P>(seat: Seat<P>): void {
+  seat.progress = 0
+  seat.deadline = NO_DEADLINE
+}
 
 export type SystemCall = (a: number, b: number, c: number, d: number) => number
 
@@ -34,6 +43,8 @@ export interface BlockingImport {
   /** The result when a handler ended the wait. */
   readonly interrupted: SystemCall
   readonly restart: Restart
+  /** How many i32 arguments the import has. */
+  readonly arity: number
 }
 /** How a program waits. */
 export interface Placement<P> {
@@ -58,9 +69,9 @@ function join(first: number, flags: number): number {
 
 /**
  * Suspend the guest's stack with JSPI. A call that is done at once returns a number and creates no
- * promise.
+ * promise. `gated` puts a plain import in front of the suspending one.
  */
-export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>): Placement<P> {
+export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>, gated = true): Placement<P> {
   /** A handler makes calls of its own on this seat, so the waiting call's progress is put aside. */
   async function handlers(seat: Seat<P>): Promise<number> {
     const { progress, deadline } = seat
@@ -81,7 +92,7 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   ): Promise<number> {
     let result = first
     while (result === BLOCK) {
-      await wait(seat.proc)
+      if (!calls.deliverable(seat.proc)) await wait(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, await handlers(seat)))
         result = spec.interrupted(a, b, c, d)
@@ -94,9 +105,20 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   return {
     blocking(seat, spec) {
       const { call } = spec
+      if (gated) {
+        const plain = (a: number, b: number, c: number, d: number): number => {
+          const result = call(a, b, c, d)
+          if (result === GONE) throw LEAVE
+          if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
+          seat.first = result
+          return SLOW
+        }
+        return gate(spec.arity, plain, new Jspi.Suspending((a, b, c, d) => finish(seat, spec, seat.first, a!, b!, c!, d!)))
+      }
       return new Jspi.Suspending((a, b, c, d) => {
         const result = call(a!, b!, c!, d!)
-        if (result !== BLOCK && result !== GONE && !calls.deliverable(seat.proc)) return result
+        if (result === GONE) throw LEAVE
+        if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
         return finish(seat, spec, result, a!, b!, c!, d!)
       })
     },
@@ -125,7 +147,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   function finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number): number {
     let result = first
     while (result === BLOCK) {
-      park(seat.proc)
+      if (!calls.deliverable(seat.proc)) park(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, handlers(seat)))
         result = spec.interrupted(a, b, c, d)
@@ -140,7 +162,8 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       const { call } = spec
       return (a: number, b: number, c: number, d: number) => {
         const result = call(a, b, c, d)
-        if (result !== BLOCK && result !== GONE && !calls.deliverable(seat.proc)) return result
+        if (result === GONE) throw LEAVE
+        if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
         return finish(seat, spec, result, a, b, c, d)
       }
     },
