@@ -48,6 +48,8 @@ export class LockRoot {
 export function admitOnly(noted: FileSystemDirectoryHandle): RootAdmission {
   return async (root) => {
     if (!(await isAnotherOpfsRoot(noted, root))) return
-    throw new VfsOwnerLostError("The site's data was cleared before the workspace could open")
+    throw new VfsOwnerLostError(
+      "The site's data was cleared since this page first used its storage",
+    )
   }
 }

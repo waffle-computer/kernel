@@ -144,8 +144,9 @@ failure (`EIO`) or denied storage (`STORAGE_UNAVAILABLE`) propagates and nothing
 newer build's volume fails `UNSUPPORTED_FORMAT` and is never deleted. A volume that opens fails
 `EINVAL`; like any boot, the open first finishes the volume's crash recovery. A catalog id fails
 `EINVAL`: catalog workspaces are removed with `remove`, which never deletes a corrupt volume. A
-name with no volume resolves without doing anything. `createWorkspacesApi` without OPFS fails
-`ENOTSUP`.
+name with no volume resolves without doing anything. If the site's data is cleared while it runs, it
+fails with `OWNER_LOST` unless it finds the volume already gone: reload the page.
+`createWorkspacesApi` without OPFS fails `ENOTSUP`.
 
 ## Dispose a runtime
 
@@ -173,8 +174,11 @@ delay a timer honors; anything else, `null` included, fails `EINVAL`.
 
 Storage calls that disposal does not wait for must not hide a stuck volume for ever. So once disposal
 begins, the filesystem of every runtime view is revoked, and a volume whose background save failed
-retries it once more. That retry does not wait for other volumes. Each volume's final sync still saves
-what is left, or `dispose()` reports it.
+retries it once more. A volume with unsaved writes starts saving at once, without the usual short
+delay. Neither waits for other volumes. Then every volume's final sync runs at once and saves what is
+left, or `dispose()` reports it. That includes a volume unmounted with `{ detach: true }` that
+something still holds open. So a stuck disk does not keep a file that was just written to another
+volume from being saved.
 
 After a volume's final commit, its OPFS handles go with its I/O Worker. The page stops that Worker
 and releases the workspace lock only once the Worker's exit is proven. Firefox can finish freeing
@@ -582,7 +586,11 @@ handle can leave OPFS unusable across tabs. Later calls can fail with `InvalidSt
 after a reload. A volume checks its storage before these calls and before each retry while waiting
 for another handle. The open stops if `meta` disappears. Before retrying a removal, `workspaces.remove`
 and `eraseCorrupt` look up the directory from a fresh OPFS root. A missing volume counts as removed.
-If a catalog slot disappears while a writer waits for it, the write fails with `OWNER_LOST`.
+Pages from before and after such a clear do not see each other's Web Locks, so a new page can make a
+volume while an old one erases a damaged volume of the same name. `eraseCorrupt` therefore notes the
+OPFS root before it opens the volume and compares it before every attempt to delete. If the site has
+another root by then, it deletes nothing and fails with `OWNER_LOST`. If a catalog slot disappears
+while a writer waits for it, the write fails with `OWNER_LOST`.
 
 In Chromium 159 with a profile on disk, even a listing through a pre-clear root or closing an old
 sync handle can delete files saved **after** the clear. A clear can overtake an operation already

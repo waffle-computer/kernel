@@ -3,7 +3,7 @@ import { SharedFilesystem } from "../browser/shared-fs.js"
 import { memoryDisks } from "../testing/memory-disks.js"
 import { FaultingMemoryDisk } from "../vfs/diskfs/disk.js"
 import type { OpfsIoRequest } from "../vfs/diskfs/opfs-io-worker.js"
-import { DISKFS_OPFS_META, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
+import { DISKFS_OPFS_META, isDiskfsOpfsExtentName, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { Errno } from "../vfs/errno.js"
 import type { RootedFilesystem } from "../vfs/public/types.js"
@@ -176,6 +176,32 @@ test("disposal reports a detached volume that closed while it still synced anoth
   // Disposal closes `file`, the last reference, and has no caller for what that close reports.
   expect(await told(filesystem.dispose())).toBe(`Workspace ${id}: ${DISK_ERROR}`)
   expect(waited).toBe(true)
+})
+
+test("each volume frees its lock as it closes, and disposal names those that failed in mount order", async () => {
+  const { storage, id: first } = await createVolume()
+  const { id: second } = await createBrowserWorkspacesApi().create({ name: "second" })
+  const runtime = memoryRuntime()
+  await runtime.filesystem.ready()
+  await runtime.mounts.mount(diskMount(first, "/first"))
+  await runtime.mounts.mount(diskMount(second, "/second"))
+  storage.hooks.write = (name) => {
+    if (!isDiskfsOpfsExtentName(name)) return
+    throw new DOMException("Quota exceeded", "QuotaExceededError")
+  }
+  // The first volume's release waits for the second's to end.
+  const waiting = Promise.withResolvers<void>()
+  cleanup.push(async () => waiting.resolve())
+  storage.hooks.onGetFile = (path) => (path.includes(first) ? waiting.promise : undefined)
+  await runtime.filesystem.writeFile("/first/lost.txt", bytes)
+  await runtime.filesystem.writeFile("/second/lost.txt", bytes)
+  const disposal = rejection(runtime.dispose())
+  expect(await lockFreed(storage, second)).toBe(true)
+  expect(storage.locks.held(workspaceLockName(first))).toBe(true)
+  waiting.resolve()
+  const { message } = (await disposal) as Error
+  expect(message.match(/Workspace [^:]+/g)).toEqual([`Workspace ${first}`, `Workspace ${second}`])
+  expect(await lockFreed(storage, first)).toBe(true)
 })
 
 test("disposal reports the final commit a guest's last close could not", async () => {

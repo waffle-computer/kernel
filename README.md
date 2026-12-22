@@ -156,15 +156,15 @@ Compile upstream or custom guests targeting Waffle's sysroot and host ABI:
 
 Upstream Unix tools are built to `wasm32-wasip1` in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) and published as versioned `waffle-program-release/5` catalogs under `packages.waffleos.dev/v1/program-releases/` alongside runtime releases on npm ([Program releases](docs/program-release.md)). `@waffle-os/base` accepts permissive licenses (MIT, BSD, Apache, Unicode, Zlib, X11); copyleft and heavyweight runtimes stay opt-in.
 
-The table below reflects the **published program catalog** (36 base commands including threaded `dd`; see [Release status](docs/status.md) for the legacy npm snapshot):
+The table below reflects the **published program catalog** (38 base commands including threaded `dd`; see [Release status](docs/status.md) for the legacy npm snapshot):
 
 | Package | Commands / role | Upstream source | License |
 | --- | --- | --- | --- |
-| `@waffle-os/base` | 36 everyday commands (`coreutils`, `findutils`, `grep`, `ripgrep`, `sed`) | Permissive utility bundle | MIT (permissive dependencies) |
-| `@waffle-os/coreutils` | 31 utilities (`cat`, `cp`, `cut`, `date`, `dd`, `echo`, `env`, `head`, `ls`, `mkdir`, `mv`, `nl`, `rm`, `seq`, `sort`, `tail`, `touch`, `tr`, `uniq`, `wc`, `which`, `clear`, 9 checksum tools) | uutils coreutils, ncurses `clear`, Waffle `which` | `MIT AND X11-distribute-modifications-variant` |
+| `@waffle-os/base` | 38 everyday commands (`coreutils`, `findutils`, `grep`, `ripgrep`, `sed`) | Permissive utility bundle | MIT (permissive dependencies) |
+| `@waffle-os/coreutils` | 32 utilities (`cat`, `cp`, `cut`, `date`, `dd`, `echo`, `env`, `head`, `ls`, `mkdir`, `mv`, `nl`, `rm`, `seq`, `sleep`, `sort`, `tail`, `touch`, `tr`, `uniq`, `wc`, `which`, `clear`, 9 checksum tools) | uutils coreutils, ncurses `clear`, Waffle `which` | `MIT AND X11-distribute-modifications-variant` |
 | `@waffle-os/findutils` | `find`, `xargs` | uutils findutils | `MIT` |
 | `@waffle-os/grep` | `grep` | FreeBSD `grep` | `MIT AND BSD-2-Clause` |
-| `@waffle-os/ripgrep` | `rg` | ripgrep | `MIT` (plus upstream notices) |
+| `@waffle-os/ripgrep` | `rg`, `rg-threads` | ripgrep | `MIT` (plus upstream notices) |
 | `@waffle-os/sed` | `sed` | uutils sed | `MIT` |
 | `@waffle-os/git-wasi` | `git` (native WASI with fork-to-exec) | Upstream Git 2.56.0 (`NO_PTHREADS`) | `GPL-2.0-only` |
 | `@waffle-os/python` | `python` (single archive with stdlib and `os.fork()`) | CPython 3.15.2 | `MIT AND PSF-2.0` |

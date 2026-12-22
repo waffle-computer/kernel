@@ -365,7 +365,7 @@ export class FakeRuntime implements LeaderRuntime {
    */
   private assertLockCurrent(): void {
     if (this.locks === this.page.world.locks) return
-    const message = "The site's data was cleared before the workspace could open"
+    const message = "The site's data was cleared since this page first used its storage"
     this.lose({ reason: OwnerLossReason.StorageLost, message })
     throw new VfsOwnerLostError(message)
   }

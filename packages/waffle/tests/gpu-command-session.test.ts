@@ -1,4 +1,5 @@
-import { graphicsSessionOwner } from "../browser/display/eligibility.js"
+import { installCommandGraphics } from "../browser/process-broker/graphics-launch.js"
+import type { WorkerProcessTransport } from "../proc/worker-client.js"
 import { createDisplayOwner } from "../browser/display/owner.js"
 import { enrollGraphics } from "./fixtures/gpu/service-access.js"
 import { graphicsOpen } from "./fixtures/gpu/core-fixture.js"
@@ -305,12 +306,12 @@ test("the private port serializes two open envelopes even while the GPU backend 
   cleanups.push(() => owner.dispose())
   const opened: DisplayGpuClient[] = []
   const session = owner.display.createGraphicsSession((client) => opened.push(client))
-  const policy = graphicsSessionOwner(session, owner.display)
-  const launch = policy.launch({
+  const command = installCommandGraphics({} as WorkerProcessTransport, session, owner.display)
+  const launch = command.session.launch({
     pid: 7,
     generation: 1,
-    signal: policy.signal,
-    active: () => !policy.signal.aborted,
+    signal: command.signal,
+    active: () => !command.signal.aborted,
   })
   cleanups.push(() => launch.connection.port.close())
   cleanups.push(() => session.revoke())
