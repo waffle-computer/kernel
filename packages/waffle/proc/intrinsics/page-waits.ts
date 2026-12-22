@@ -17,7 +17,7 @@ interface PendingWait {
   readonly byteOffset: number
 }
 /** Calls its argument once, when the page goes away and cannot come back. */
-export type PageEnd = (ended: () => void) => void
+type PageEnd = (ended: () => void) => void
 
 const PAGEHIDE_EVENT = "pagehide"
 const PromiseConstructor = Promise
@@ -68,7 +68,7 @@ export function pageWaits(native: NativeWaitAsync, end = ownPageEnd()): NativeWa
     }
     const settled = () => void pending.delete(wait)
     pending.add(wait)
-    reflectApply(promiseThen, waiting.value, [settled, settled])
+    void reflectApply(promiseThen, waiting.value, [settled, settled])
     return waiting
   }
 }

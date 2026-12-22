@@ -1,15 +1,18 @@
 import { atomicsWaitAsync } from "../proc/intrinsics.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
-import { guestModule } from "./threads-guest-module.js"
+import { guestModule, spawnImport } from "./threads-guest-module.js"
 import { createThreadRuntime } from "./threads-runtime-host.js"
 
 const PROGRAM = "/bin/done"
 
-/** Leaves the page as a user would: a program has run, and the page waits for more to do. */
+/**
+ * @browserEntry Leaves the page as a user would: a program has run, and the page waits for more to
+ * do. Imported by the script that `startIn` adds to a frame.
+ */
 export async function startIdlePage(): Promise<readonly string[]> {
   const errors: string[] = []
   const runtime = createThreadRuntime(false, errors)
-  const programs = [{ path: PROGRAM, source: () => Promise.resolve(guestModule({})) }]
+  const programs = [{ path: PROGRAM, source: () => Promise.resolve(guestModule({ imports: [spawnImport] })) }]
   await installPrograms(runtime, [defineProgramPackage({ name: "done", programs })])
   await runtime.spawn(PROGRAM, []).result
   const word = new Int32Array(new SharedArrayBuffer(4))
@@ -40,7 +43,7 @@ function startIn(frame: HTMLIFrameElement): Promise<readonly string[]> {
   return started.promise
 }
 
-/** Opens and leaves a few pages that ran a program. Resolves to what went wrong in them. */
+/** @browserEntry Opens and leaves a few pages that ran a program. Resolves to what went wrong. */
 export async function leaveIdlePages(): Promise<readonly string[]> {
   const errors: string[] = []
   for (let index = 0; index < PAGES; index++) {
@@ -57,4 +60,5 @@ export async function leaveIdlePages(): Promise<readonly string[]> {
   return errors
 }
 
+/** @browserEntry How many of those pages are still in memory. */
 export const pagesAlive = (): number => gone.filter((page) => page.deref() !== undefined).length
