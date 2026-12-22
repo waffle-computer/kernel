@@ -105,8 +105,10 @@ export class RandomPublications {
     const number = draws.choose(REPEATED)
     const first = this.ask(number, draws.durable(), draws.choose(3) === 1)
     if (draws.choose(3) !== 1) return first
-    // Whoever lost patience asks again while the first request is still under way.
-    const outcomes = await Promise.allSettled([first, this.ask(number, true, false)])
+    // Whoever lost patience asks again while the first request, or a save of it, is under way.
+    const saved = draws.choose(2) === 1 ? this.volume.sync() : undefined
+    const again = this.ask(number, draws.durable(), false)
+    const outcomes = await Promise.allSettled([first, saved, again])
     for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason
   }
 

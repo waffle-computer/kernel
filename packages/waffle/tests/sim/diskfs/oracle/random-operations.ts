@@ -9,6 +9,7 @@ import {
   type PreparedMutation,
 } from "../../../../vfs/types.js"
 import { nameOf, type TestVolume } from "./harness.js"
+import { reasonOf } from "./image-walk.js"
 import { LiveReads } from "./live-reads.js"
 import type { LogicalTree } from "./logical-tree.js"
 import { DiskProperty } from "./properties.js"
@@ -20,6 +21,9 @@ import { mixed, pickWeighted, type Weighted } from "./weighted.js"
 
 /** How many earlier writes to remember. */
 const MOST_UNSAVED = 4
+
+/** How many files a reader keeps while the volume is emptied. */
+const MOST_PINNED = 2
 
 const DIRECTORY_NAMES = ["p", "q", "r"]
 
@@ -55,6 +59,8 @@ export class RandomOperations {
   private readonly reads: LiveReads
   private readonly actions: readonly Action[]
   private readonly open: InodeId[] = []
+  /** Why the volume refused the last operation it refused. */
+  lastRefusal = ""
   /** The commits that some earlier writes went into. */
   private readonly unsaved: Promise<CommitReceipt>[] = []
 
@@ -86,9 +92,10 @@ export class RandomOperations {
   /**
    * Fill the volume, delete everything and collect, so that the disk can take whole extents back.
    * A collection keeps what either of the last two roots names, so both have to be past the
-   * deletes. False when the volume refused a part of it.
+   * deletes. With `keepsPins`, somebody goes on reading files as they were before. False when the
+   * volume refused a part of it.
    */
-  empty(): Promise<boolean> {
+  empty(keepsPins: boolean): Promise<boolean> {
     return this.attempt(async () => {
       const { driver, volume } = this.target
       const large = new Uint8Array(LARGE_BYTES).fill(3)
@@ -96,7 +103,7 @@ export class RandomOperations {
       await this.attempt(() => volume.commitCompleteFile(large, ROOT_INODE, nameOf("a")))
       for (const inode of this.open.splice(0)) driver.releaseOpen(inode)
       await this.reads.readAllPinned()
-      this.reads.unpinAll()
+      if (!keepsPins) this.reads.unpinAll()
       await this.publications.abortStages()
       await this.trees.unpublishAll()
       await this.unlinkAll()
@@ -111,6 +118,16 @@ export class RandomOperations {
   /** Fill the volume with a few files of `byteLength`. False when it had no room for one. */
   fill(byteLength: number): Promise<boolean> {
     return this.attempt(() => this.publications.fill(byteLength))
+  }
+
+  /** Whoever else made a file wants it to be used like the others. */
+  noteFile(inode: InodeId): void {
+    this.draws.files.push(inode)
+  }
+
+  /** Pin the last few files, as a program does that goes on reading what is deleted. */
+  async pinRecent(): Promise<void> {
+    for (const inode of this.draws.files.slice(-MOST_PINNED)) await this.reads.pin(inode)
   }
 
   /** Whatever happened to the files since, the pinned content of each is still there. */
@@ -167,6 +184,7 @@ export class RandomOperations {
         const detail = `an operation found damage: ${error.message}`
         this.target.volume.history.report(DiskProperty.LIVE_READS, detail)
       }
+      this.lastRefusal = reasonOf(error)
       return false
     }
   }

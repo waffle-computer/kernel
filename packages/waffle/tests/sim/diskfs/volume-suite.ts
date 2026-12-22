@@ -46,7 +46,7 @@ interface VolumeInput {
 export const volumeSuite: Suite<VolumeInput> = {
   name: "diskfs",
   input: fc.record({
-    maxBlocks: fc.constantFrom(0, 0, 130, 200, 1_100),
+    maxBlocks: fc.constantFrom(0, 0, 130, 200, 1_100, 1_100),
     siteBlocks: fc.constantFrom(0, 0, 4_200, 4_600, 9_000),
     isForgetful: fc.boolean(),
     lives,
@@ -158,13 +158,19 @@ async function finish(
 /** Deleting always works, however full the volume or its site is. */
 async function emptyVolume(world: World, volume: Volume, isLimited: boolean): Promise<void> {
   await world.call(volume, "fill", (program) => program.fill(isLimited))
-  if (world.pick("save first", 2) === 1) {
-    await world.call(volume, "sync", (program) => program.sync())
-  }
+  const save = () => world.call(volume, "sync", (program) => program.sync())
+  // The deletes find changes that nobody saved, that are on their way, or none.
+  if (world.pick("save first", 2) === 1) await save()
   // The volume takes its reserve a while after a commit.
   await rest(world, RESERVE_MS)
   const isSiteFull = await world.call(volume, "fill site", (program) => program.fillSite())
-  const emptied = await world.call(volume, "empty", (program) => program.empty())
-  if (!isLimited && !isSiteFull) return
-  world.always(DiskProperty.ALLOCATION, emptied, "a full volume or site refused to delete")
+  const isRead = world.pick("read meanwhile", 2) === 1
+  const saving = world.pick("save meanwhile", 2) === 1 ? save() : undefined
+  const emptied = await world.call(volume, "empty", (program) => program.empty(isRead))
+  await saving
+  // On a full site, nothing is promised while somebody reads what is deleted.
+  if (isSiteFull ? isRead : !isLimited) return
+  const reason = await world.call(volume, "refusal", async (program) => program.lastRefusal())
+  const full = isSiteFull ? "site" : "volume"
+  world.always(DiskProperty.ALLOCATION, emptied, `a full ${full} refused to delete`, reason)
 }

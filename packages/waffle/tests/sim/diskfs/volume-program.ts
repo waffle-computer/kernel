@@ -71,7 +71,7 @@ export async function mount(setup: DiskSetup, { isForgetful, mix }: MountUse): P
 export async function change(numbers: readonly number[]): Promise<boolean> {
   tape = numbers.values()
   const special = draw(SPECIAL_ODDS)
-  if (special === Special.EMPTY) return operations.empty()
+  if (special === Special.EMPTY) return operations.empty(draw(2) === 1)
   if (special === Special.FILL && maxBlocks > 0) {
     return operations.fill((maxBlocks * BLOCK_SIZE) / FILES_THAT_FILL)
   }
@@ -80,9 +80,15 @@ export async function change(numbers: readonly number[]): Promise<boolean> {
   return true
 }
 
-/** Leave nothing in the volume, and give its extents back to the disk. */
-export function empty(): Promise<boolean> {
-  return operations.empty()
+/** Leave nothing in the volume, and give its extents back to the disk, unless `isRead` meanwhile. */
+export async function empty(isRead: boolean): Promise<boolean> {
+  if (isRead) await operations.pinRecent()
+  return operations.empty(isRead)
+}
+
+/** Why the volume refused the last operation it refused. */
+export function lastRefusal(): string {
+  return operations.lastRefusal
 }
 
 /** Write a few files, or `toTheLimit` until the volume takes no more. */
@@ -94,7 +100,9 @@ export async function fill(toTheLimit: boolean): Promise<void> {
 async function writeFiller(name: string): Promise<boolean> {
   const bytes = new Uint8Array(FILLER_BYTES).fill(5)
   try {
-    await volume.commitCompleteFile(bytes, ROOT_INODE, nameOf(name), { durable: false })
+    const options = { durable: false }
+    const { targetIno } = await volume.commitCompleteFile(bytes, ROOT_INODE, nameOf(name), options)
+    operations.noteFile(targetIno)
     return true
   } catch (error) {
     return refused(error)
@@ -122,9 +130,12 @@ function refused(error: unknown): false {
 
 /** Compare the volume, which nobody is changing, with everything it answered. */
 export async function look(): Promise<readonly Violation[]> {
+  const wasBroken = volume.driver.isFaulted
   const violations = await checkQuietVolume(volume, attached.disk)
   await operations.readAllPinned()
-  return violations
+  // It broke under these reads, and has to show its last saved state from now on.
+  if (volume.driver.isFaulted === wasBroken) return violations
+  return violations.concat(await checkQuietVolume(volume, attached.disk))
 }
 
 /** Save everything. False when the disk could not. */

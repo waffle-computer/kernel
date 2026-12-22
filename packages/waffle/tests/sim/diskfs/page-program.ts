@@ -214,8 +214,8 @@ export async function detach(): Promise<boolean> {
     if (!mount || !isDetachable) return false
     await client.mounts.unmount(mount.id, { detach: true })
     await file.write(new Uint8Array(300))
-    // Closing it is what this sync has to wait for.
-    file.close().catch(refused)
+    // Nothing else holds the volume. Closing it for the last time is what this sync waits for.
+    for (const handle of [root, file]) handle.close().catch(refused)
     return await sync()
   } catch (error) {
     return refused(error)
