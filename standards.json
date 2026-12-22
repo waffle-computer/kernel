@@ -290,6 +290,7 @@
           "tests/sim/diskfs/{volume,kernel,page}-program.ts",
           "tests/sim/tabs/{light-kernel,page}-program.ts",
           "tests/sim/tabs/mirrors/mirror-page-program.ts",
+          "tests/sim/tabs/storage/storage-page-program.ts",
           "tests/sim/opfs/{io,kernel-worker,guest}-program.ts",
           "tests/sim/opfs/{runtime,workspaces}-page.ts",
           "tests/sim/opfs/{boot,create}-crashes.sim.ts",
