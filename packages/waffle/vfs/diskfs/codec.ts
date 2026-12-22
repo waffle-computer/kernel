@@ -460,11 +460,11 @@ export function encodeFreeIntervalCount(blockCount: bigint): Uint8Array {
   return out
 }
 
-export function decodeFreeIntervalCount(bytes: Uint8Array): bigint {
+export function decodeFreeIntervalCount(bytes: ReadonlyBytes): bigint {
   if (bytes.byteLength !== 8) {
     throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Invalid free interval record length")
   }
-  const count = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getBigUint64(0, true)
+  const count = readU64LE(bytes, 0)
   if (count === 0n) {
     throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Zero-length free interval record")
   }

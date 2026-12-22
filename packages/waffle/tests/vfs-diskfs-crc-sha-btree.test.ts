@@ -537,6 +537,23 @@ describe("diskfs B+tree page encode/decode", () => {
       "Truncated internal child",
     )
 
+    // An internal page without children, for a lookup and for a walk over the whole tree
+    const childless = makeRawPage({
+      kind: KIND_INTERNAL,
+      level: 1,
+      count: 0,
+      incarnation: 1n,
+      usedEnd: NODE_HEADER_BYTES,
+    })
+    pages.set(16n, childless.page)
+    const childlessRef = { pbn: 16n, incarnation: 1n, crc: childless.crc }
+    await expectCorruptDisk(btree.get(childlessRef, new Uint8Array([1, 2])), "has no children")
+    btree.clearCache()
+    await expectCorruptDisk(
+      btree.visitAllNodes(childlessRef, () => {}),
+      "has no children",
+    )
+
     // Invalid internal child PBNs (NULL_PBN and upper 21 bits nonzero)
     for (const badPbn of [NULL_PBN, 1n << 43n]) {
       const badPbnPage = makeRawPage({
