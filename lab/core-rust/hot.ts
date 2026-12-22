@@ -4,8 +4,8 @@
  * the quick one that programs try first. Usage: bun build --target=node --outfile=hot.mjs hot.ts, then node hot.mjs OUT_DIR [VERSION]
  */
 import { readFileSync } from "node:fs"
-import { narrow } from "../abi/gate.ts"
-import { FOLLOW, SIGNATURES, SLOW } from "../combined/core/five.ts"
+import { narrow, SLOW } from "../abi/gate.ts"
+import { FOLLOW, SIGNATURES } from "../combined/core/five.ts"
 import { versionOf } from "../combined/core/version.ts"
 import { makeWorld, stopClock, type World } from "../combined/core/world.ts"
 import { RustCore } from "./core.ts"
