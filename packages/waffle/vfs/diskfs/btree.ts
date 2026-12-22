@@ -12,6 +12,7 @@ import {
   type ReadonlyBytes,
 } from "./format.js"
 import { hasKeyPrefix } from "./keys.js"
+import { NodeReadAhead, type QueuedNode } from "./node-read-ahead.js"
 import { VfsErrorCode } from "../shared/error-code.js"
 
 const NODE_MAGIC = 0x54504257 // "WBPT" little-endian
@@ -123,7 +124,8 @@ export interface NodeRewrite {
 
 export interface BTreeStorage {
   readNode(ref: PhysicalRef): Promise<Uint8Array>
-  readNodeDirect?(ref: PhysicalRef): Promise<Uint8Array>
+  /** The nodes' pages from the disk itself, past every cache, in the order of `refs`. */
+  readNodesDirect?(refs: readonly PhysicalRef[]): Promise<readonly Uint8Array[]>
   allocateAndWriteNode(
     bytes: Uint8Array,
     incarnation: bigint,
@@ -1095,11 +1097,11 @@ export class CowBTree {
     return decoded
   }
 
-  private async loadNodeDirect(ref: PhysicalRef): Promise<BTreeNode> {
-    const page = this.storage.readNodeDirect
-      ? await this.storage.readNodeDirect(ref)
-      : await this.storage.readNode(ref)
-    return decodeBTreePage(page, ref, this.validateKey)
+  private readNodesDirect(refs: readonly PhysicalRef[]): Promise<readonly Uint8Array[]> {
+    return (
+      this.storage.readNodesDirect?.(refs) ??
+      Promise.all(refs.map((ref) => this.storage.readNode(ref)))
+    )
   }
 
   private writeNode(node: BTreeNode, reusePbn?: bigint): PhysicalRef | Promise<PhysicalRef> {
@@ -1160,7 +1162,8 @@ export class CowBTree {
   /**
    * Bounded iterative traversal visiting every live metadata node (and leaf entries) in a B+tree
    * for §7.4 tracing GC. Validates every node's CRC-32 and incarnation. When `bypassCache: true`,
-   * reads every node directly from disk so fallback corruption cannot be hidden by RAM caches.
+   * reads every node directly from disk so fallback corruption cannot be hidden by RAM caches,
+   * and reads siblings together (`NodeReadAhead`).
    */
   async visitAllNodes(
     root: PhysicalRef,
@@ -1174,21 +1177,26 @@ export class CowBTree {
   ): Promise<number> {
     if (root.pbn === NULL_PBN) return 0
     const enter = options?.enter
-    const bypassCache = Boolean(options?.bypassCache)
     const visitedNodes = options?.visitedNodes
+    const direct = options?.bypassCache
+      ? new NodeReadAhead((refs) => this.readNodesDirect(refs), visitedNodes)
+      : undefined
     let visited = 0
-    const stack: { readonly ref: PhysicalRef; readonly depth: number }[] = [{ ref: root, depth: 0 }]
+    const stack: QueuedNode[] = [{ ref: root, depth: 0 }]
     while (stack.length > 0) {
       const top = stack.pop()!
-      if (visitedNodes?.has(top.ref.pbn) || enter?.(top.ref) === false) continue
+      if (visitedNodes?.has(top.ref.pbn) || enter?.(top.ref) === false) {
+        direct?.forget(top.ref.pbn)
+        continue
+      }
       if (top.depth >= MAX_TREE_HEIGHT) {
         throw new CorruptDiskError(
           VfsErrorCode.CorruptDisk,
           "B+tree height limit exceeded during trace",
         )
       }
-      const node = bypassCache
-        ? await this.loadNodeDirect(top.ref)
+      const node = direct
+        ? decodeBTreePage(await direct.take(top, stack), top.ref, this.validateKey)
         : (this.getCachedNode(top.ref) ?? (await this.loadNodeFromStorage(top.ref)))
       visitedNodes?.add(top.ref.pbn)
       visited++

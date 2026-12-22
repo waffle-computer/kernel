@@ -91,7 +91,7 @@ import {
   readDiskFileRange,
   readDiskParentLinks,
   readDiskRawBlock,
-  readDiskRawBlockDirect,
+  readDiskRawBlocksDirect,
   readDiskSymlink,
   warmDiskMetadataTrees,
   type CachedDataBlock,
@@ -297,7 +297,7 @@ export class DiskfsDriver implements FilesystemDriver {
     this.blocks = new EpochBlocks(this.epochBlocksHost())
     const storage: BTreeStorage = {
       readNode: (ref) => this.readRawBlock(ref.pbn),
-      readNodeDirect: (ref) => this.readRawBlockDirectFromDisk(ref.pbn),
+      readNodesDirect: (refs) => this.readRawBlocksDirectFromDisk(refs.map((ref) => ref.pbn)),
       allocateAndWriteNode: (bytes, incarnation, precomputedCrc) =>
         this.blocks.addNode(bytes, incarnation, precomputedCrc),
       canUpdateNodeInPlace: (pbn) => this.blocks.canRewriteNode(pbn),
@@ -1182,7 +1182,7 @@ export class DiskfsDriver implements FilesystemDriver {
       pinnedRevisions: { [Symbol.iterator]: () => this.revisions.pinned.values() },
       drainReads: () => this.reads.drain(),
       readRawBlock: (pbn) => this.readRawBlock(pbn),
-      readRawBlockDirect: (pbn) => this.readRawBlockDirectFromDisk(pbn),
+      readRawBlockDirect: async (pbn) => (await this.readRawBlocksDirectFromDisk([pbn]))[0]!,
       markDirty: () => {
         this.dirty = true
       },
@@ -1631,8 +1631,8 @@ export class DiskfsDriver implements FilesystemDriver {
     return this.readHost
   }
 
-  private readRawBlockDirectFromDisk(pbn: bigint): Promise<Uint8Array> {
-    return readDiskRawBlockDirect(this.disk, pbn, () => this.syncDiskFault())
+  private readRawBlocksDirectFromDisk(pbns: readonly bigint[]): Promise<readonly Uint8Array[]> {
+    return readDiskRawBlocksDirect(this.disk, pbns, () => this.syncDiskFault())
   }
 
   private cacheDataBlock(pbn: bigint, bytes: Uint8Array): void {
