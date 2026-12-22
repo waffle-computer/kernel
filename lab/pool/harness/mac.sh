@@ -15,7 +15,10 @@ if [[ $1 == push ]]; then
   tar -cf "$stage/push.tar" -C "$stage" lab playwright-core
   mesh ssh mac -- zsh -lc "mkdir -p $far"
   mesh cp "$stage/push.tar" "mac:$far/push.tar" >/dev/null
-  mesh ssh mac -- zsh -lc "cd $far && rm -rf lab playwright-core && tar xf push.tar && rm push.tar && cat lab/commit.txt"
+  # Waiting jobs of this lab pick up the new copy; a running one must not lose its files.
+  mesh ssh mac -- zsh -lc "cd $far && if ~/.bun/bin/bun ~/.agents/skills/machine-fleet/scripts/mac-queue.ts status | grep -q '\"holder\":{[^}]*redesign-pool'; then echo 'one of our jobs is running' >&2; exit 1; fi; \
+    rm -rf next old && mkdir next old && tar xf push.tar -C next && rm push.tar && \
+    { [ ! -e lab ] || mv lab playwright-core old/; } && mv next/lab next/playwright-core . && rm -rf next old && cat lab/commit.txt"
   exit
 fi
 expected=$1 name=$2 page=$3
