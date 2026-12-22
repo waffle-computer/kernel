@@ -77,7 +77,7 @@ const rowOf = (slot: number) => PROC_BASE + slot * P.WORDS
 const bitOf = (signal: number) => 1 << signal
 const UNCATCHABLE = bitOf(Signal.KILL) | bitOf(Signal.STOP)
 /** Signals without effect unless handled. Stopping a process is not part of the lab. */
-const DISCARDED = [Signal.CHLD, Signal.CONT, Signal.STOP, Signal.TSTP, Signal.TTIN, Signal.TTOU, Signal.URG, Signal.WINCH]
+const DISCARDED = [Signal.CHLD, Signal.CONT, Signal.STOP, Signal.TSTP, Signal.TTIN, Signal.TTOU, Signal.URG, Signal.WINCH, Signal.CANCEL]
   .reduce((mask, signal) => mask | bitOf(signal), 0)
 export enum MaskChange {
   Block = 0,
@@ -965,7 +965,7 @@ export class Kernel {
   /** What a process does with a signal, for all of its threads. */
   dispose(slot: number, signal: number, how: Disposition, noChildWait: boolean): number {
     const bit = bitOf(signal)
-    if (signal < 1 || signal > MAX_SIGNAL || bit & UNCATCHABLE) return -Errno.INVAL
+    if (signal < 1 || (signal > MAX_SIGNAL && signal !== Signal.CANCEL) || bit & UNCATCHABLE) return -Errno.INVAL
     const row = PROC_BASE + slot * P.WORDS
     this.update(() => {
       const { words } = this
@@ -1044,6 +1044,8 @@ export class Kernel {
     return pending !== 0 && (pending & words[home + P.Caught]! & ~words[row + P.Blocked]!) !== 0 && words[row + P.Critical] === 0
   }
 
+  /** The last signal that was taken came from a thread of the same process. */
+  isFromThread = false
   /** Takes the next signal whose handler is due, or answers 0. */
   claimSignal(slot: number): number {
     const row = PROC_BASE + slot * P.WORDS
@@ -1054,8 +1056,9 @@ export class Kernel {
       const own = words[row + P.Pending]! & open
       const due = own || words[home + P.Shared]! & open
       if (due === 0) return 0
-      const signal = lowest(due)
+      const signal = lowest(due) || Signal.CANCEL
       const from = own ? row + P.Pending : home + P.Shared
+      this.isFromThread = own !== 0 && words[home + P.Threads] !== 0
       this.set(from, words[from]! & ~bitOf(signal))
       return signal
     })

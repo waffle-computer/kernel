@@ -327,8 +327,10 @@ export enum Signal {
   TTOU = 22,
   URG = 23,
   WINCH = 28,
+  /** What `pthread_cancel` sends. It has the one bit that is left, because `1 << 32` is 1. */
+  CANCEL = 32,
 }
-/** The tables hold signals 1 to 31, each as the bit of its number. */
+/** The tables hold signals 1 to 31, each as the bit of its number, and `Signal.CANCEL`. */
 export const MAX_SIGNAL = 31
 /** Exit status word: code in bits 8 to 15, or a signal number in the low 7 bits. */
 export const exited = (code: number) => (code & 255) << 8

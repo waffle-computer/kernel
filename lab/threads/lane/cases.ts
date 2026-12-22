@@ -37,6 +37,8 @@ export const LANE_CASES: Cases = [
   // It waits for its child when the signal comes. The child is not told.
   [`${js(`os.run("echo $$ > /work/pid; while :; do :; done")`)} & while ! [ -s /work/pid ]; do :; done; kill $!; wait $!; echo $?; kill -9 $(cat /work/pid)`, "143\n"],
   [`for i in 1 2 3 4; do ${js(`os.write(os.run("echo same").out)`)} & done; wait`, "same\nsame\nsame\nsame\n"],
+  // What the kernel relies on in this origin is not there for scripts.
+  [js(`os.write([typeof navigator.locks, typeof navigator.storage, typeof indexedDB, typeof caches, typeof Worker, typeof BroadcastChannel].join() + "\\n")`), "undefined,undefined,undefined,undefined,undefined,undefined\n"],
   [`${js(`os.write(os.run("jsguest -e \\"os.write(String(6*7))\\"").out + "\\n")`)}`, "42\n"],
 ]
 const timed = (call: string): [string, string] => [`head -c 1048576 /dev/zero > /work/big; costs-lane ${call} 3 2 /work/big | wc -l`, "2\n"]

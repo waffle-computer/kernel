@@ -79,9 +79,16 @@ export interface Lifecycle {
   readonly meteredCalls: number
 }
 
-/** The tables have signals 1 to 31, each at the bit of its number. A guest's mask starts at bit 0. */
-const toBits = (set: bigint): number => Number(set & 0x7fffffffn) << 1
-const fromBits = (bits: number): bigint => BigInt(bits >>> 1)
+/** `SI_TKILL`. */
+const FROM_THREAD = -6
+/** The number that libc gives the signal of `pthread_cancel`. */
+const LIBC_CANCEL = 34
+const CANCEL_BIT = 1n << BigInt(LIBC_CANCEL - 1)
+/** The tables have signals 1 to 31, each at the bit of its number, and that one at bit 0. A guest's mask starts at bit 0. */
+const toBits = (set: bigint): number => (Number(set & 0x7fffffffn) << 1) | (set & CANCEL_BIT ? 1 : 0)
+const fromBits = (bits: number): bigint => BigInt(bits >>> 1) | (bits & 1 ? CANCEL_BIT : 0n)
+const toTables = (signal: number): number => (signal === LIBC_CANCEL ? Sig.CANCEL : signal)
+const fromTables = (signal: number): number => (signal === (Sig.CANCEL as number) ? LIBC_CANCEL : signal)
 
 export class CombinedCalls implements Calls<Task> {
   private readonly out = new Int32Array(2)
@@ -685,8 +692,8 @@ export class CombinedCalls implements Calls<Task> {
     return slot < 0 ? -ProcErrno.SRCH : this.kernel.proc(slot, P.Pid)
   }
   tell(p: Task, thread: number, signal: number): number {
-    if (signal < 0 || signal > MAX_SIGNAL || thread < 1) return -EINVAL
-    const result = this.kernel.tell(p.slot, thread, signal)
+    if (signal < 0 || (signal > MAX_SIGNAL && signal !== LIBC_CANCEL) || thread < 1) return -EINVAL
+    const result = this.kernel.tell(p.slot, thread, toTables(signal))
     return this.gone(p) ? GONE : result
   }
   /** The thread runs only the end of libc's own code from now on. */
@@ -719,18 +726,18 @@ export class CombinedCalls implements Calls<Task> {
     if (signal === 0) return this.signalZero(p, mode)
     if (signal < 0 || signal > Signal.MAX) return -EINVAL
     // The tables have no room for real-time signals, and nothing sends them.
-    const real = signal <= MAX_SIGNAL
+    const real = signal <= MAX_SIGNAL || signal === LIBC_CANCEL
     switch (mode & SignalMode.MASK) {
       case SignalMode.DEFAULT:
       case SignalMode.IGNORE:
       case SignalMode.HANDLE: {
-        const result = real ? kernel.dispose(p.home, signal, mode & SignalMode.MASK as number, (mode & SPACE_CHILD_WAIT) !== 0) : 0
+        const result = real ? kernel.dispose(p.home, toTables(signal), mode & SignalMode.MASK as number, (mode & SPACE_CHILD_WAIT) !== 0) : 0
         return this.gone(p) ? GONE : result
       }
       case SignalMode.RAISE:
         return real ? this.tell(p, kernel.proc(p.slot, P.Thread), signal) : -ENOSYS
       case SignalMode.QUERY:
-        return real ? kernel.disposition(p.home, signal) : Disposition.Default
+        return real ? kernel.disposition(p.home, toTables(signal)) : Disposition.Default
       case SignalMode.ABORT:
         p.over ??= signal
         return GONE
@@ -754,7 +761,7 @@ export class CombinedCalls implements Calls<Task> {
         kernel.critical(p.slot, -1)
         return this.gone(p) ? GONE : 0
       case SignalMode.DEFAULT:
-        return kernel.claimSignal(p.slot)
+        return fromTables(kernel.claimSignal(p.slot))
       case SignalMode.CHECK_FATAL:
         return this.gone(p) ? GONE : 0
     }
@@ -779,7 +786,11 @@ export class CombinedCalls implements Calls<Task> {
   claim(p: Task, out: SignalInfo): number {
     const signal = this.kernel.claimSignal(p.slot)
     out.code = out.pid = out.status = 0
-    if (signal !== (Sig.CHLD as number)) return signal
+    if (signal !== 0 && this.kernel.isFromThread) {
+      out.code = FROM_THREAD
+      out.pid = p.pid
+    }
+    if (signal !== (Sig.CHLD as number)) return fromTables(signal)
     const status = this.kernel.proc(p.home, P.ChildStatus)
     out.pid = this.kernel.proc(p.home, P.ChildPid)
     out.code = codeOf(status)

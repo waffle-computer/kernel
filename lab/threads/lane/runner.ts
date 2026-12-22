@@ -22,10 +22,25 @@ interface Exports {
   readonly __waffle_signal_dispatch?: () => number
 }
 
+/**
+ * What a script could do harm with, although it cannot reach the kernel's memory. The locks of the browser tell the kernel
+ * which Workers live, its files are in the origin's storage, and a Worker of its own would have all of this again.
+ */
+const KEPT_BACK: readonly (readonly [holder: object | undefined, names: readonly string[]])[] = [
+  [navigator, ["locks", "storage", "storageBuckets", "serviceWorker"]],
+  [globalThis, ["Worker", "SharedWorker", "indexedDB", "caches", "webkitIndexedDB", "BroadcastChannel", "LockManager", "StorageManager", "FileSystemDirectoryHandle", "FileSystemFileHandle"]],
+]
+function closeRealm(): void {
+  for (const [holder, names] of KEPT_BACK)
+    for (let owner = holder; owner && owner !== Object.prototype; owner = Object.getPrototypeOf(owner) as object | undefined)
+      for (const name of names) if (Object.hasOwn(owner, name) && !Reflect.deleteProperty(owner, name)) throw new Error(`${name} stays`)
+}
+
 async function run(caller: Caller, guest: Guest, { name, module, argv, environ }: RunnerStart): Promise<void> {
   try {
     const adapter = (await adapterOf(name))?.(guest, caller)
     const imports = joined(caller.imports((WebAssembly.Module.imports(module) as readonly GuestImport[]).concat(ALWAYS), argv, environ), adapter?.imports)
+    closeRealm()
     const instance = new WebAssembly.Instance(module, imports)
     const { memory, _start, __waffle_signal_dispatch } = instance.exports as unknown as Exports
     guest.bind(memory)
