@@ -9,6 +9,8 @@ const DIRECTORIES = ["", "", "p/", "p/q/"]
 const NAMES = ["a", "b", "c", "d"]
 /** Around the inline limit, a block edge, and a few blocks. */
 const SIZES = [0, 1, 256, 257, 4096, 4097, 9000, 20_000]
+/** Where a workspace is mounted that is not the root itself. */
+const WORKSPACE = "/w"
 const TMPFS_BYTES = 1024 * 1024
 /** With the slowest message, still shorter than the pause after which the kernel saves by itself. */
 const STEADY_GAP_MS = 8
@@ -20,6 +22,8 @@ let client: VfsWorkerHostClient
 let told: Told
 let root: RootedFilesystem
 let operations = 0
+/** The root of the filesystem stays mounted for as long as anything is mounted below it. */
+let isDetachable = false
 
 /** Draws from one command's numbers. Past their end every draw is 0. */
 class Draw {
@@ -111,18 +115,32 @@ async function publishStage(draw: Draw): Promise<void> {
   await published(root.replaceFile(draw.path(), stage, publication))
 }
 
-/** Start the kernel at the other end of `port`, as a page that opens its workspace. */
-export async function open(port: MessagePort, onReceipt: Told): Promise<boolean> {
+/**
+ * Start the kernel at the other end of `port`, as a page that opens its workspace: as the root of
+ * its filesystem, or `isNested` in a directory of it, where it can be unmounted.
+ */
+export async function open(
+  port: MessagePort,
+  isNested: boolean,
+  onReceipt: Told,
+): Promise<boolean> {
   told = onReceipt
+  isDetachable = isNested
+  const workspace = { type: "diskfs", backend: "memory", workspace: "simulated" } as const
   try {
     client = await VfsWorkerHostClient.open(
       {
-        mounts: [{ at: "/", type: "diskfs", backend: "memory", workspace: "simulated" }],
+        mounts: isNested
+          ? [
+              { at: "/", type: "tmpfs" },
+              { ...workspace, at: WORKSPACE },
+            ]
+          : [{ ...workspace, at: "/" }],
         tmpfsBytes: TMPFS_BYTES,
       },
       { worker: port as unknown as Worker },
     )
-    root = await client.root("/")
+    root = await client.root(isNested ? WORKSPACE : "/")
     return true
   } catch (error) {
     return refused(error)
@@ -157,18 +175,18 @@ export async function sync(): Promise<boolean> {
   }
 }
 
-/** Keep writing one file for `ms`, never pausing long, and leave it to the kernel when to save. */
-export async function writeSteadily(ms: number): Promise<boolean> {
+/** Keep changing one file for `ms`, never pausing long, and leave it to the kernel when to save. */
+export async function changeSteadily(ms: number): Promise<boolean> {
   try {
     const file = await root.open("steady", { access: "readwrite", create: true })
+    await file.close()
     const end = performance.now() + ms
-    const writes: Promise<unknown>[] = []
+    const changes: Promise<unknown>[] = []
     while (performance.now() < end) {
-      writes.push(file.write(new Uint8Array(1), { offset: 0n }).catch(refused))
+      changes.push(root.chmod("steady", 0o600 + (changes.length % 64)).catch(refused))
       await new Promise((resolve) => setTimeout(resolve, STEADY_GAP_MS))
     }
-    await Promise.all(writes)
-    await file.close()
+    await Promise.all(changes)
     return true
   } catch (error) {
     return refused(error)
@@ -183,8 +201,9 @@ export async function detach(): Promise<boolean> {
   try {
     const file = await root.open("last", { access: "readwrite", create: true })
     await file.write(new Uint8Array(300))
-    const [mount] = client.mounts.list()
-    await client.mounts.unmount(mount!.id, { detach: true })
+    const mount = client.mounts.list().find(({ type }) => type === "diskfs")
+    if (!mount || !isDetachable) return false
+    await client.mounts.unmount(mount.id, { detach: true })
     // Closing it is what this sync has to wait for.
     file.close().catch(refused)
     return await sync()

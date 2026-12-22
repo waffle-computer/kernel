@@ -33,6 +33,8 @@ const SAVED_WHILE_BUSY_MS = 6_500
 const BUSY_MS = 7_500
 
 interface HostInput {
+  /** Whether the workspace is mounted below the root of the page's filesystem. */
+  readonly isNested: boolean
   readonly lives: readonly Life[]
 }
 
@@ -46,6 +48,7 @@ async function openTab(
   { page, kernel }: Tab,
   disk: DiskLife<typeof kernelProgram>,
   left: CrashedDisk | undefined,
+  isNested: boolean,
 ): Promise<boolean> {
   const [near, far] = world.channels.connect(page, kernel)
   const setup = disk.setup(left)
@@ -53,7 +56,9 @@ async function openTab(
     program.serve(far as unknown as MessagePort, setup),
   )
   const isOpen = await world.call(page, "open", (program) =>
-    program.open(near as unknown as MessagePort, (receipt) => kernel.program.told(receipt)),
+    program.open(near as unknown as MessagePort, isNested, (receipt) =>
+      kernel.program.told(receipt),
+    ),
   )
   await world.call(kernel, "opened", async (program) => program.opened())
   return isOpen
@@ -91,7 +96,7 @@ async function work(
 
 /** How a life goes on until its crash, once its commands are done. */
 const Ending = { CRASH: 0, REST: 1, DETACH: 2, BUSY: 3 } as const
-/** How often each is chosen. Steady writes take the most events. */
+/** How often each is chosen. Steady changes take the most events. */
 const ENDINGS = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3] as const
 
 /** The kernel saves by itself what nobody syncs, and notices what an unmounted volume lost. */
@@ -109,23 +114,23 @@ async function end(
   }
   disk.heal()
   const answered = await world.call(kernel, "answered", async (program) => program.answered())
-  const writing =
+  const changing =
     ending === Ending.BUSY &&
-    world.call(page, "write steadily", (program) => program.writeSteadily(BUSY_MS))
+    world.call(page, "change steadily", (program) => program.changeSteadily(BUSY_MS))
   // A crash may end them before anyone waits for them.
-  if (writing) writing.catch(() => undefined)
-  // The writes go on until after the check, since the first pause would save everything.
-  await rest(world, writing ? SAVED_WHILE_BUSY_MS : SAVED_WITHIN_MS)
+  if (changing) changing.catch(() => undefined)
+  // The changes go on until after the check, since the first pause would save everything.
+  await rest(world, changing ? SAVED_WHILE_BUSY_MS : SAVED_WITHIN_MS)
   const saved = await world.call(kernel, "saved", async (program) => program.saved(answered))
   const detail = `change ${answered} was answered long ago`
   world.always(BACKGROUND_SAVE, saved, "a change nobody synced was never saved", detail)
-  await writing
+  await changing
 }
 
 /** The shipped kernel host and page client: requests, replies, stages and handles over a port. */
 export const hostSuite: Suite<HostInput> = {
   name: "diskfs-host",
-  input: fc.record({ lives }),
+  input: fc.record({ isNested: fc.boolean(), lives }),
   always: [PAGE_SYNC, BACKGROUND_SAVE].concat(Object.values(DiskCheck)),
   sometimes: DISK_WITNESSES,
   delays: DELAYS,
@@ -163,13 +168,17 @@ export const hostSuite: Suite<HostInput> = {
             crashAt: life.crashAt,
             others: [tab.page as Actor],
           })
-          const opened = openTab(world, tab, disk, left)
+          const opened = openTab(world, tab, disk, left, input.isNested)
           const lived = opened.then((isOpen) => (isOpen ? work(world, tab, disk, life) : undefined))
           left = await disk.liveUntilCrash(lived)
         }
         const tab = spawnTab(world)
         const disk = new DiskLife(world, tab.kernel, { crashAt: undefined })
-        await world.within("the reopened tab", SETTLE_MS, finish(world, tab, disk, left))
+        await world.within(
+          "the reopened tab",
+          SETTLE_MS,
+          finish(world, tab, disk, left, input.isNested),
+        )
       },
     }
   },
@@ -181,8 +190,9 @@ async function finish(
   tab: Tab,
   disk: DiskLife<typeof kernelProgram>,
   left: CrashedDisk | undefined,
+  isNested: boolean,
 ): Promise<void> {
-  const opened = await openTab(world, tab, disk, left)
+  const opened = await openTab(world, tab, disk, left, isNested)
   world.always(DiskProperty.MOUNT, opened, "a disk without faults refused the mount")
   await look(world, tab)
   world.always(DiskCheck.LIVE_VOLUME, true, "")
