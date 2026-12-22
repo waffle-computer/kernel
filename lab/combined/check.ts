@@ -32,7 +32,7 @@ export async function releasedPrograms(): Promise<ProgramRow[]> {
 /** The same with these programs only. `fileOf` names the file of each. */
 export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string) => string, trace?: (line: string) => void, more: Partial<HostOptions> = {}): Promise<SuspendHost> {
   const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))))
-  const at = storeLayout()
+  const at = storeLayout(process.env.LAB_PAGES ? Number(process.env.LAB_PAGES) : undefined)
   const whole = newMemory(at)
   const memory = bufferOf(whole)
   SharedStore.format(memory, at, false)

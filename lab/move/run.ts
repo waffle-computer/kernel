@@ -36,7 +36,7 @@ export interface Row {
 
 /** Every import that the lab's kernel has. The sources name each one once, as a key. */
 const known = new Set(
-  ["abi/imports.ts", "combined/imports.ts"].flatMap((file) =>
+  ["abi/imports.ts", "combined/imports.ts", "combined/more-imports.ts"].flatMap((file) =>
     Array.from(readFileSync(`${import.meta.dir}/../${file}`, "utf8").matchAll(/"((?:runtime_\w+|wasi_snapshot_preview1)\.\w+)"/g), (match) => match[1]!),
   ),
 )

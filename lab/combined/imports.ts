@@ -10,6 +10,7 @@ import { type BlockingImport, type Placement, Restart, type Seat } from "../abi/
 import { EFAULT, EINTR, type Guest, Whence, writeByteString, writeU64 } from "../abi/wire.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { type FiveCalls, SIGNATURES } from "./core/five.ts"
+import { MORE, moreImports } from "./more-imports.ts"
 import { PIPE_BUF } from "./kernel/layout.ts"
 import type { Task } from "./task.ts"
 
@@ -149,9 +150,15 @@ export function makeGuestImports(
     "runtime_proc.dup": () => ((fd: number) => five.dup(fd, 0, 0)) as WebAssembly.ImportValue,
     "runtime_proc.signal_mask": () => placement.blocking(seat, { ...waits(3, five.mask, Restart.NOINTR, never), ...(five.quickMask && { quick: five.quickMask }) }),
   }
+  let more: ReturnType<typeof moreImports> | undefined
   for (const { module, name } of wanted) {
-    const make = own[`${module}.${name}`]
+    const key = `${module}.${name}`
+    const make = own[key]
     if (make) imports[module]![name] = make()
+    if (make || !MORE.has(key)) continue
+    more ??= moreImports(seat, guest, calls)
+    const [signature, call] = more[key]!
+    imports[module]![name] = placement.plain ? placement.plain(seat, call as WebAssembly.ImportValue, signature) : call as WebAssembly.ImportValue
   }
   return imports
 }
