@@ -14,7 +14,7 @@ import {
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
 import { breakOrigin } from "./fixtures/cleared-origin.js"
-import { FakeOpfsDirectory } from "./fixtures/fake-opfs.js"
+import { FakeOpfsDirectory } from "../../../tools/waffle-sim/origin/opfs.ts"
 
 const CONTEXT = "test storage"
 const SUFFIXED = /^waffle-disks-[0-9a-f-]{36}$/

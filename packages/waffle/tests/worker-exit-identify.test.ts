@@ -2,7 +2,7 @@ import { expect, jest, test } from "bun:test"
 import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
 import { outcomeWord } from "../proc/outcome.js"
 import { WorkerExitObserver, WorkerImage } from "../browser/process-broker/worker-image.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 
 // Before it ends a Worker it just posted, `WorkerImage.terminate` waits, within a bound, for the
 // Worker to report its lifetime: a Worker ended before it reports can never prove its exit.

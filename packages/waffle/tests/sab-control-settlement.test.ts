@@ -34,7 +34,7 @@ import { ProcessTable } from "../proc/table.js"
 import { ProcessExitKind } from "../proc/types.js"
 import { createRuntime } from "../runtime.js"
 import { FakeFinalizer, withIsolatedLedger } from "./fixtures/fake-finalizer.js"
-import { FakeLocks, PAGE_CLIENT } from "./fixtures/fake-locks.js"
+import { FakeLocks, PAGE_CLIENT } from "../../../tools/waffle-sim/origin/locks.ts"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 
 const BOUNDED_COUNTS: CountedKinds = {

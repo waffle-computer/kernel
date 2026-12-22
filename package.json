@@ -37,6 +37,7 @@
     "check:docs": "bun run --cwd packages/waffle check:docs",
     "check:tooling": "bun run --cwd packages/waffle check:tooling",
     "lint": "bun run --cwd packages/waffle lint && bun run --cwd packages/waffle-relay lint",
+    "check:sim": "standards oxlint tools/waffle-sim && standards structure tools/waffle-sim && standards oxfmt --check tools/waffle-sim && standards knip --workspace .",
     "lint:structure": "bun run --cwd packages/waffle lint:structure",
     "format:check": "bun run --cwd packages/waffle format:check",
     "unused": "bun run --cwd packages/waffle unused",

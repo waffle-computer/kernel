@@ -8,7 +8,7 @@ import {
 } from "../../browser/worker/preload.js"
 import { WorkerMessageType } from "../../browser/worker/message-types.js"
 import { QUOTA_EXCEEDED_ERROR } from "../../browser/process-broker/workers/spare-worker.js"
-import { FakeLocks } from "./fake-locks.js"
+import { FakeLocks } from "../../../../tools/waffle-sim/origin/locks.ts"
 
 import { swapGlobalWorker } from "../helpers/global-worker.js"
 

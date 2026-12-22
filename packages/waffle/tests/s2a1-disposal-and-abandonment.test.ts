@@ -28,7 +28,7 @@ import type { SpawnFinalizer } from "../proc/supervisor/spawn-finalizer.js"
 import { ProcessTable } from "../proc/table.js"
 import { createWorkerProcessTransport, type WorkerProcessTransport } from "../proc/worker-client.js"
 import { revokeVfsIdentity } from "../vfs/runtime-bridge.js"
-import { FakeLocks } from "./fixtures/fake-locks.js"
+import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 import { groupLinkProgram } from "./fixtures/group-link-program.js"
 import {
   InProcessOwnerWorker,

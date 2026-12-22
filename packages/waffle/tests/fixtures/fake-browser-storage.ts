@@ -4,10 +4,11 @@
  * `waffle-opfs-io` Worker interceptor. Records native BroadcastChannel subscriptions and closes
  * any left at teardown.
  */
-import { FakeLocks } from "./fake-locks.js"
-import { FakeOpfsDirectory, type FakeOpfsHooks } from "./fake-opfs.js"
+import { FakeLocks } from "../../../../tools/waffle-sim/origin/locks.ts"
+import type { FakeOpfsHooks } from "../../../../tools/waffle-sim/origin/opfs-handles.ts"
+import type { FakeOpfsDirectory } from "../../../../tools/waffle-sim/origin/opfs.ts"
 import { replaceNativeProperty } from "./native-property.ts"
-import { TestOpfsWorker } from "./opfs-worker.js"
+import { sharedOpfsRoot, TestOpfsWorker } from "./opfs-worker.js"
 import { DISKFS_OPFS_ROOT } from "../../vfs/diskfs/opfs-layout.js"
 import { CHILD_LIMIT_MS } from "../subprocess-caps.ts"
 
@@ -97,7 +98,7 @@ export function installFakeBrowserStorage({ empty = false } = {}): FakeBrowserSt
   const readFiles: string[] = []
   const opfsWorkers: TestOpfsWorker[] = []
   const hooks: FakeOpfsHooks = {}
-  const opfs = new FakeOpfsDirectory({
+  const opfs = sharedOpfsRoot({
     read: (name) => hooks.read?.(name),
     write: (name) => hooks.write?.(name),
     writesNothing: (name) => hooks.writesNothing?.(name) ?? false,
@@ -115,6 +116,7 @@ export function installFakeBrowserStorage({ empty = false } = {}): FakeBrowserSt
       hooks.onOpenSyncAccessHandle?.(path)
     },
     onSyncHandleOpened: (path) => hooks.onSyncHandleOpened?.(path),
+    onHeld: (path) => hooks.onHeld?.(path),
     contentionError: (name) => hooks.contentionError?.(name),
     onRemoveEntry: (path) => hooks.onRemoveEntry?.(path),
     onList: (path) => hooks.onList?.(path),
