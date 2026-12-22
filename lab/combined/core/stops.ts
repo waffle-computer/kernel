@@ -81,6 +81,7 @@ const stops: Readonly<Record<string, Stop>> = {
   "stat": { call: (h) => h.as(GROUP).stat("/homel/file"), quiet: true },
   "stat in vain": { call: (h) => h.as(STRANGER).stat("/homel/file"), quiet: true },
   "block a signal": { call: (h) => h.mask(0, 2n) },
+  "let one signal in and block another": { prepare: (h) => void h.mask(0, 2n), call: (h) => h.mask(2, 4n) },
   "uncover one that is handled": {
     prepare: (h) => { h.mask(0, 2n); h.world.kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false); h.world.kernel.kill(h.task.pid, Signal.INT) },
     call: (h) => h.mask(1, 2n),

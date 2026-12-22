@@ -85,6 +85,12 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
   function mark(count: number): void {
     w[HEAD + Head.UNDO] = count
   }
+  /** A store that others see before this Worker looks at anything else. */
+  function publish(address: number, value: number): void {
+    step?.()
+    Atomics.store(words, address, value)
+    step?.()
+  }
   /** The lock, if nobody has it. */
   function take(): boolean {
     if (Atomics.compareExchange(words, HEAD + Head.LOCK, 0, owner) !== 0) return false
@@ -445,8 +451,16 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     return true
   }
   /**
-   * Only this Worker changes the mask of this process, so it needs no lock. Whoever sends a signal notes it first and
-   * looks at the mask after that, and this does it the other way round, so that one of them sees the other.
+   * Whether somebody may have looked at the mask before it changed, and end the process for it. The lock comes first: who
+   * has given it back has written `Kill` before.
+   */
+  function isSending(row: number): boolean {
+    return Atomics.load(words, HEAD + Head.LOCK) !== 0 || Atomics.load(words, row + P.Kill) !== 0
+  }
+  /**
+   * Only this Worker changes the mask of this process, so it needs no lock. Whoever sends a signal has the lock from its
+   * look at the mask until it has written down what follows, in `Pending` or in `Kill`. This stores the mask first and
+   * looks then, so that one of them sees the other.
    */
   function quickMask(slot: number, view: DataView, limit: number, how: number, set: number, old: number): number {
     const row = PROCS + slot * P.WORDS
@@ -467,13 +481,15 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
       next &= ~NEVER_BLOCKED
     }
     if ((w[row + P.Pending]! & ~next) !== 0) return SLOW
-    if ((blocked & ~next) !== 0) {
-      Atomics.store(words, row + P.Blocked, next)
-      if ((Atomics.load(words, row + P.Pending) & ~next) !== 0) {
-        Atomics.store(words, row + P.Blocked, blocked)
+    if (next !== blocked) {
+      publish(row + P.Blocked, next)
+      const letsIn = (blocked & ~next) !== 0
+      const holdsBack = (next & ~blocked) !== 0
+      if ((letsIn && (Atomics.load(words, row + P.Pending) & ~next) !== 0) || (holdsBack && isSending(row))) {
+        publish(row + P.Blocked, blocked)
         return SLOW
       }
-    } else if (next !== blocked) w[row + P.Blocked] = next
+    }
     if (old !== 0) {
       view.setInt32(old, blocked >>> 1, true)
       view.setInt32(old + 4, 0, true)
