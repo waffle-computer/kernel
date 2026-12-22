@@ -1,4 +1,5 @@
 import { claimBootstrap } from "../../core/control/bootstrap-claim.js"
+import { startWorkerLifetime } from "../../core/worker-exit-lock.js"
 import type { SharedControlAllocator } from "../../memory/control.js"
 import { observeWorkerWrites, rethrowStackExhaustion } from "../../proc/intrinsics.js"
 import type { GuestOperationBinding, ObservedPreview1Bootstrap } from "../operations/protocol.js"
@@ -30,9 +31,14 @@ type ImageBootstrap = <R extends RuntimeWorkerRequest>(
 ) => Promise<number | undefined>
 
 /**
- * Without this code the Worker fails as a whole, which the page answers with another wake. The
- * entry has started its lifetime handshake by then, so the page can prove that this one ended.
+ * A waking Worker names itself before it claims its image. So the page, which can cancel a wake at
+ * any moment, always finds one that can never run or one whose end it can prove.
  */
+async function requireName(named: Promise<boolean> | undefined): Promise<void> {
+  if (named && !(await named)) throw new Error("A waking Worker could not name itself")
+}
+
+/** Without this code the Worker fails as a whole, which the page answers with another wake. */
 async function hiddenWake(source: SleepRestoreSource): Promise<HiddenWake> {
   const { HiddenWake } = await import("./sleep/worker-sleep.js")
   return new HiddenWake(source)
@@ -48,10 +54,13 @@ async function runImage<R extends RuntimeWorkerRequest>(
   operations?: GuestOperationBinding,
   loads: WorkerBootstrapLoads = {},
 ): Promise<void> {
+  const named = loads.named ?? startWorkerLifetime(req.lifetime, captureWorkerHost(host).postToHost)
+  const source = req.continuation?.restore
+  const waking = source?.kind === RestoreKind.SLEEP
+  if (waking) await requireName(named)
   // A Worker the broker already retired is being terminated: it must not report or enter.
   if (!claimBootstrap(req.runtimeProcess)) return
-  const source = req.continuation?.restore
-  const wake = source?.kind === RestoreKind.SLEEP ? await hiddenWake(source) : undefined
+  const wake = waking ? await hiddenWake(source) : undefined
   let launch: ReturnType<typeof captureWorkerLaunch<R>> | undefined
   let unwoundExecGeneration: number | undefined
   try {
@@ -63,7 +72,7 @@ async function runImage<R extends RuntimeWorkerRequest>(
       launch.hooks,
       launch.allocateShared,
       operations,
-      loads,
+      { ...loads, named },
       launch.devices,
       wake,
     )
@@ -94,18 +103,25 @@ export function workerEntrypoints(bootstrapAllocated: ImageBootstrap) {
     return runImage(bootstrapAllocated, req, executor, host, undefined, loads)
   }
 
-  async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<void> {
-    return bootstrap(request, await preview1BootstrapExecutor(request))
+  async function bootstrapPreview1(
+    request: RuntimeWorkerRequest,
+    named?: Promise<boolean>,
+  ): Promise<void> {
+    return bootstrap(request, await preview1BootstrapExecutor(request), undefined, { named })
   }
 
   /** Internal entry point for the broker envelope. Executor requests never contain the binding. */
-  async function bootstrapObservedPreview1(envelope: ObservedPreview1Bootstrap): Promise<void> {
+  async function bootstrapObservedPreview1(
+    envelope: ObservedPreview1Bootstrap,
+    named?: Promise<boolean>,
+  ): Promise<void> {
     return runImage(
       bootstrapAllocated,
       envelope[0],
       await preview1BootstrapExecutor(envelope[0]),
       globalThis as unknown as RuntimeWorkerHost,
       envelope[1],
+      { named },
     )
   }
 

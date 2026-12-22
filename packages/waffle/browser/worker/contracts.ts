@@ -443,4 +443,6 @@ export interface WorkerBootstrapLoads {
   readonly loadRelay?: RelayedEndpointsLoader
   /** The synthetic-file relay's chunk, which a process Worker never loads by default. */
   readonly loadSyntheticRelay?: RelayedSyntheticFilesLoader
+  /** Whether this Worker could name itself to the page, where its entry already began that. */
+  readonly named?: Promise<boolean>
 }

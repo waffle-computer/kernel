@@ -177,7 +177,7 @@ test(
 )
 
 /** The Worker's entry and the files it imports. Each test puts its own `worker.ts` beside them. */
-const ENTRY_FILES = ["preview1-worker.ts", "worker/preload.ts", "worker/codeless-lifetime.ts"]
+const ENTRY_FILES = ["preview1-worker.ts", "worker/preload.ts", "worker/lifetime.ts"]
 
 async function copyEntry(directory: string): Promise<void> {
   await mkdir(join(directory, "worker"))

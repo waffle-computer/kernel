@@ -39,7 +39,7 @@ async function observeFailure(stage: Stage): Promise<unknown> {
     const entry = await transpile("preview1-worker.ts")
     // Keep what the entry imports next to it. Only the dynamic bootstrap is a fixture.
     await mkdir(join(directory, "worker"))
-    for (const module of ["preload", "codeless-lifetime"]) {
+    for (const module of ["preload", "lifetime"]) {
       const source = await transpile(`worker/${module}.ts`)
       await writeFile(join(directory, `worker/${module}.js`), source)
     }

@@ -76,6 +76,15 @@ export class SleepObserver {
     return this.reach(this.trace, OwnerPageType.IMAGE_SETTLED, count, exit)
   }
 
+  /** Wait for the total number of wakes the owner withdrew. */
+  rejected(count: number, exit: Promise<unknown>): Promise<void> {
+    return this.reach(this.trace, OwnerPageType.WAKE_REJECTED, count, exit)
+  }
+
+  committed(count: number, exit: Promise<unknown>): Promise<void> {
+    return this.reach(this.trace, OwnerPageType.WAKE_COMMITTED, count, exit)
+  }
+
   refused(count: number, exit: Promise<unknown>): Promise<void> {
     return this.reach(this.hints, WorkerMessageType.SLEEP_REFUSED, count, exit)
   }

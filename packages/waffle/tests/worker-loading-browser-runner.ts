@@ -1,14 +1,22 @@
 import assert from "node:assert/strict"
-import { posix, resolve } from "node:path"
 import { isDeepStrictEqual } from "node:util"
-import type { BrowserContext, Page } from "playwright"
+import type { Page } from "playwright"
 import { OwnerPageType } from "../proc/owner/message-types.js"
 import { ProcessExitKind } from "../proc/types.js"
-import { navigateTestPage } from "../testing/browser-navigation.js"
 import { runIsolatedPages } from "./isolated-page-runner.js"
+import { inTabs } from "./isolated-tabs.js"
 import { SLEPT, WOKE } from "./sleep-observer.js"
 import { DISPOSED, type LoadingReport } from "./worker-loading-browser.js"
-import { prepareSleepLeaf } from "./sleep-worker-fixture.js"
+import {
+  closure,
+  PROGRAM,
+  sleeper,
+  SLEEP_SOURCE,
+  WORKER,
+  WORKER_CODE,
+  WORKER_SOURCE,
+  workerScripts,
+} from "./worker-loading-scripts.js"
 
 // A program Worker fetches its code before it runs anything. Here each script that a waking Worker
 // asks for fails to arrive once, in a tab of its own, and so does the code of a Worker that starts a
@@ -16,90 +24,16 @@ import { prepareSleepLeaf } from "./sleep-worker-fixture.js"
 // the runtime afterwards. Bun trusts its own Worker close event as that proof, so only a browser
 // shows a Worker the page could not identify.
 
-const ROOT = resolve(import.meta.dir, "..")
-const PROGRAM = "sleep-read.wasm"
 const PAGE = "page/worker-loading-browser.js"
-const WORKER = "preview1-worker.js"
-/** Where the program Worker's lazily loaded scripts are served. */
-const WORKER_CODE = "program/"
-const WORKER_SOURCE = "browser/worker.ts"
-const SLEEP_SOURCE = "browser/worker/sleep/worker-sleep.ts"
 /** The first character of each line the page types, which the program exits with. */
 const READS = ["Q", "Z"].map((line) => line.charCodeAt(0))
-const STATIC_IMPORT = "import-statement"
-/** Tabs open at once. Each spends most of its time waiting for its program to fall asleep. */
-const TABS = 6
 
-interface Scripts {
-  readonly files: ReadonlyMap<string, Blob>
-  /** The script a source module became, for modules loaded on their own. */
-  readonly paths: ReadonlyMap<string, string>
-  /** The scripts a script needs before it runs. */
-  readonly needs: ReadonlyMap<string, readonly string[]>
-}
-
-/** Builds `entries` and what they load into `directory`. With `atRoot` the entries stay outside it. */
-async function bundle(
-  entries: readonly string[],
-  directory: string,
-  atRoot = false,
-): Promise<Scripts> {
-  const { success, logs, outputs, metafile } = await Bun.build({
-    entrypoints: entries.map((entry) => resolve(ROOT, entry)),
-    root: ROOT,
-    target: "browser",
-    splitting: true,
-    metafile: true,
-    naming: {
-      entry: `${atRoot ? "" : directory}[name].js`,
-      chunk: `${directory}[name]-[hash].js`,
-    },
-  })
-  if (!success || !metafile) throw new AggregateError(logs, `Failed to build ${entries.join(", ")}`)
-  const paths = new Map<string, string>()
-  const needs = new Map<string, readonly string[]>()
-  for (const [output, { entryPoint, imports }] of Object.entries(metafile.outputs)) {
-    const script = posix.normalize(output)
-    if (entryPoint) paths.set(entryPoint, script)
-    const required = imports.filter(({ kind }) => kind === STATIC_IMPORT)
-    needs.set(
-      script,
-      required.map(({ path }) => posix.normalize(path)),
-    )
-  }
-  const files = new Map(outputs.map((output) => [posix.normalize(output.path), output]))
-  return { files, paths, needs }
-}
-
-/** `script` and every script it needs, directly or not. */
-function closure(scripts: Scripts, script: string, found = new Set<string>()): Set<string> {
-  if (found.has(script)) return found
-  found.add(script)
-  for (const needed of scripts.needs.get(script) ?? []) closure(scripts, needed, found)
-  return found
-}
-
-const [program, services, page, sleeper] = await Promise.all([
-  bundle(["browser/preview1-worker.ts"], WORKER_CODE, true),
-  bundle(
-    [
-      "browser/fs-worker.ts",
-      "browser/process-owner-worker.ts",
-      "browser/notification-worker.ts",
-      "browser/display/service-worker.ts",
-    ],
-    "services/",
-    true,
-  ),
-  bundle(["tests/worker-loading-browser.ts"], "page/"),
-  prepareSleepLeaf(),
-])
-const files = new Map([program, services, page].flatMap((scripts) => Array.from(scripts.files)))
-const workerCode = program.paths.get(WORKER_SOURCE)
-const sleepCode = program.paths.get(SLEEP_SOURCE)
+const { files, paths, needs } = workerScripts
+const workerCode = paths.get(WORKER_SOURCE)
+const sleepCode = paths.get(SLEEP_SOURCE)
 assert.ok(workerCode && sleepCode, "the Worker's code and its sleep code load on their own")
-/** Without these a Worker cannot identify itself, so nothing can prove that it ended. */
-const identifying = closure(program, WORKER)
+/** The entry names its Worker and has to arrive. `wake-stages` covers one that does not. */
+const entry = closure(needs, WORKER)
 
 /** What one tab's program Workers ask for. */
 interface Loads {
@@ -186,26 +120,6 @@ function launchFaults({ exits: [failed, second], disposal }: Outcome): string[] 
   return found
 }
 
-/** Runs `checks` in tabs of their own, a few at a time, and returns every fault they find. */
-async function inTabs(
-  context: BrowserContext,
-  url: string,
-  checks: readonly ((tab: Page) => Promise<string[]>)[],
-): Promise<string[]> {
-  const faults: string[] = []
-  const left = checks.values()
-  async function runTab() {
-    for (const check of left) {
-      const tab = await context.newPage()
-      await navigateTestPage(tab, url)
-      faults.push(...(await check(tab)))
-      await tab.close()
-    }
-  }
-  await Promise.all(Array.from({ length: TABS }, runTab))
-  return faults
-}
-
 function record(kind: string, { missing, exits, trace }: Outcome, faults: string[]): string[] {
   console.log(JSON.stringify({ kind, missing, exits, trace, faults }))
   return faults.map((fault) => `${kind} without ${missing}: ${fault}`)
@@ -221,7 +135,7 @@ await runIsolatedPages({
     const control = await wake(tab, "control")
     assert.deepEqual(wakeFaults(control), [])
     assert.ok(control.requested.includes(sleepCode), "the waking Worker loads the sleep code")
-    const lazy = Array.from(new Set(control.requested)).filter((script) => !identifying.has(script))
+    const lazy = Array.from(new Set(control.requested)).filter((script) => !entry.has(script))
     const wakes = lazy.map((missing, index) => async (tab: Page) => {
       const outcome = await wake(tab, `wake-${index}`, missing)
       return record("wake", outcome, wakeFaults(outcome))

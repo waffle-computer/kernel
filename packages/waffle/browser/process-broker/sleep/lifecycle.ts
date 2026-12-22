@@ -56,7 +56,8 @@ export class PageSleep {
       child.ownerImage !== key.sourceImageKey ||
       child.generation !== key.generation ||
       !this.deps.current(child) ||
-      !child.workerImage?.posted
+      !child.workerImage?.posted ||
+      !child.workerImage.exitProvable
     )
       return
     if (

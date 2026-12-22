@@ -27,7 +27,7 @@ export async function stopSleepImage(deps: MainStopHost, child: MainImage): Prom
   child.continuationPin?.release()
   deps.pipeReturns.imageStopping(child.identity.rootPid, child.directoryToken)
   const worker = child.workerImage!
-  worker.retireUnstarted()
+  worker.retireWake()
   if (!worker.acquired) child.ticket!.abort()
   const settled = await Promise.allSettled([
     revokeMainAttachments(child),

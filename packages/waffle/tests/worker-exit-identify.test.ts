@@ -1,9 +1,10 @@
 import { expect, jest, test } from "bun:test"
-import { WorkerLifetimeType, type WorkerLifetimeReply } from "../core/worker-exit-lock.js"
+import { RECHECK_MS, useLifetimeRecheckClock } from "../core/lifetime.js"
+import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
 import { outcomeWord } from "../proc/outcome.js"
 import { WorkerExitObserver, WorkerImage } from "../browser/process-broker/worker-image.js"
-import { identifyWithoutCode } from "../browser/worker/codeless-lifetime.js"
 import { FakeLocks } from "./fixtures/fake-locks.js"
+import { manualClock } from "./fixtures/manual-clock.js"
 
 // Before it ends a Worker it just posted, `WorkerImage.terminate` waits, within a bound, for the
 // Worker to report its lifetime: a Worker ended before it reports can never prove its exit.
@@ -128,45 +129,59 @@ test("an expired bootstrap cannot restart its wait or prove an unidentified exit
   }
 })
 
-const WORKER = "worker-without-code"
+const WORKER = "cancelled-worker"
 
-/** The page watches a Worker whose code never arrived, and which reports from its entry alone. */
-function codeless() {
+/** The page took the claim of a Worker that may have begun to name itself, and stops it. */
+function closed(client?: string) {
   const locks = new FakeLocks()
   const observer = new WorkerExitObserver()
-  const arm = observer.armLifetime(locks.manager("page") as LockManager)
-  const reports: WorkerLifetimeReply[] = []
-  const identify = () =>
-    identifyWithoutCode(arm, locks.manager(WORKER) as LockManager, (reply) => {
-      reports.push(reply)
-      observer.identify(reply)
-    })
-  return { locks, observer, arm, reports, identify }
+  const { anchors } = observer.armLifetime(locks as unknown as LockManager)
+  if (client) for (const anchor of anchors) void locks.manager(client).request(anchor, () => {})
+  const exit = Promise.withResolvers<boolean>()
+  observer.whenExited(exit.resolve)
+  return { locks, observer, exit: exit.promise }
 }
 
-test("a Worker whose code never arrived still proves its exit, and only once it ended", async () => {
-  const { locks, observer, arm, reports, identify } = codeless()
+const settledSoon = (exit: Promise<boolean>) =>
+  Promise.race([exit, Bun.sleep(1).then(() => PENDING)])
+
+test("a closed Worker that queued nothing has ended", async () => {
+  const { observer, exit } = closed()
   try {
-    await identify()
-    expect(reports).toEqual([{ type: WorkerLifetimeType.REPORT, name: arm.exit, client: WORKER }])
-    expect(observer.provable).toBe(true)
-    const exit = Promise.withResolvers<boolean>()
-    observer.whenExited(exit.resolve)
-    observer.expectExit(true, false)
-    expect(await Promise.race([exit.promise, Bun.sleep(1).then(() => PENDING)])).toBe(PENDING)
-    locks.exit(WORKER)
-    expect(await exit.promise).toBe(true)
+    observer.expectClosedExit(undefined)
+    expect(await settledWithin(exit)).toBe(REPORTED)
+    expect(await exit).toBe(true)
   } finally {
     observer.cancel()
   }
 })
 
-test("a Worker without code reports nothing when the manager refuses an anchor", async () => {
-  const { locks, observer, arm, reports, identify } = codeless()
+test("a closed Worker that began to name itself is waited out", async () => {
+  const { locks, observer, exit } = closed(WORKER)
+  const { clock, advance } = manualClock()
+  const restore = useLifetimeRecheckClock(locks as unknown as LockManager, {
+    schedule: (run, ms) => clock.after(ms, () => void run()),
+  })
   try {
-    locks.refuse = (name) => name === arm.anchors[0]
-    await identify()
-    expect(reports).toEqual([])
+    observer.expectClosedExit(undefined)
+    expect(await settledSoon(exit)).toBe(PENDING)
+    locks.exit(WORKER)
+    advance(RECHECK_MS)
+    expect(await exit).toBe(true)
+  } finally {
+    restore()
+    observer.cancel()
+  }
+})
+
+test("a closed Worker that was refused a name has ended", async () => {
+  const { observer, report } = armed()
+  try {
+    report()
+    const exit = Promise.withResolvers<boolean>()
+    observer.whenExited(exit.resolve)
+    observer.expectClosedExit(undefined)
+    expect(await exit.promise).toBe(true)
   } finally {
     observer.cancel()
   }

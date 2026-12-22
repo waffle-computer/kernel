@@ -139,7 +139,6 @@ import {
   loadBootstrapModules,
   installSupervisedWaits,
 } from "./worker/dependencies.js"
-import { takeLifetimeReady } from "./worker/lifetime.js"
 
 import {
   atomicsStore,
@@ -208,7 +207,6 @@ function closeOptionalPort(port: MessagePort | undefined): void {
   if (port) closePort(port)
 }
 
-export { armLifetime } from "./worker/lifetime.js"
 export { preloadImage, preloadThread } from "./worker/dependencies.js"
 
 export const { bootstrap, bootstrapPreview1, bootstrapObservedPreview1 } =
@@ -236,7 +234,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const workerStarted = () =>
     postToHost({ type: WorkerMessageType.PHASE, name: "worker-start", duration: 0 })
   if (!restore) workerStarted()
-  const lifetimeReady = takeLifetimeReady(req.lifetime, postToHost)
+  const lifetimeReady = loads.named
   let sleepCommitted = false
   let started = false
   let granted = false
