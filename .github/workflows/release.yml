@@ -142,7 +142,6 @@ jobs:
       runtime-artifact-id: ${{ steps.upload-runtime.outputs.artifact-id }}
     env:
       BUN_VERSION: "1.4.4"
-      CARGO_TARGET_DIR: ${{ github.workspace }}/packages/waffle/target
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -156,23 +155,6 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
           node-version: "26.14.0"
-
-      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
-        with:
-          toolchain: 1.98.1
-          targets: wasm32-unknown-unknown
-
-      - name: Restore exact runtime network artifact
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            packages/waffle/browser/net/network.wasm
-            packages/waffle/browser/net/network.input-hash
-            packages/waffle/browser/net/network.sha256
-            packages/waffle/browser/net/network.buffer.js
-            packages/waffle/browser/net/network.buffer.sha256
-            packages/waffle/browser/net/network.growth.json
-          key: network-wasm-v2-${{ hashFiles('packages/waffle/Cargo.toml', 'packages/waffle/Cargo.lock', 'packages/waffle/rust-toolchain.toml', 'packages/waffle/network/Cargo.toml', 'packages/waffle/network/src/**', 'packages/waffle/tooling/build-network.ts', 'packages/waffle/tooling/network-translator.ts', 'packages/waffle/tooling/network-translator/**', 'packages/waffle/tooling/network-growth.ts') }}
 
       - name: Identify Wafflify Wasm inputs
         id: wafflify-key
@@ -197,12 +179,8 @@ jobs:
       - name: Cache release package dependencies
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
-          path: |
-            ~/.bun/install/cache
-            ~/.cargo/registry
-            ~/.cargo/git
-            packages/waffle/target
-          key: ${{ runner.os }}-${{ runner.arch }}-waffle-release-pack-${{ hashFiles('bun.lock', 'packages/waffle/Cargo.lock', 'packages/waffle/rust-toolchain.toml', 'packages/waffle/network/**/*.rs') }}
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-waffle-release-pack-${{ hashFiles('bun.lock') }}
 
       - run: bun install --frozen-lockfile --ignore-scripts
 

@@ -21,7 +21,7 @@
     <path transform="translate(745 133)" d="M0 0 V48 m-6 -7 l6 7 6 -7" stroke="#93a5bb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
     <rect x="612" y="188" width="266" height="149" rx="14" stroke="#72ddc4" stroke-width="2" fill="#103830"/>
     <text x="745" y="233" font-size="25" font-weight="600" fill="#edf3fb">Network</text>
-    <text x="745" y="276" font-size="19" font-weight="400" fill="#b7c7da">Lazy Rust loopback</text>
+    <text x="745" y="276" font-size="19" font-weight="400" fill="#b7c7da">Lazy loopback</text>
     <text x="745" y="308" font-size="19" font-weight="400" fill="#b7c7da">Optional relay egress</text>
     <path transform="translate(745 345)" d="M0 0 V55 m-6 -7 l6 7 6 -7 M-6 7 L0 0 L6 7" stroke="#93a5bb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
     <path transform="translate(1035 133)" d="M0 0 V48 m-6 -7 l6 7 6 -7" stroke="#93a5bb" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" fill="none"/>

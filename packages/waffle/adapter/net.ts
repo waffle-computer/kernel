@@ -7,11 +7,7 @@ export {
   type PreviewConnection,
   type PreviewRequestOptions,
   type PreviewSink,
-  type NetConnect,
   type NetLookup,
-  type NetOutboundStream,
-  type NetOutboundTarget,
-  type NetConnectErrorCode,
 } from "../browser/net/helper.js"
 export {
   AGAIN,
@@ -43,4 +39,15 @@ export {
   RingReader,
   type RingRecord,
 } from "../browser/net/ring.js"
-export { NetConnectError, type NetworkEgress } from "../browser/net/outbound.js"
+export {
+  type NetConnect,
+  NetConnectError,
+  type NetConnectErrorCode,
+  type NetDatagramAssociation,
+  type NetDatagramEgress,
+  type NetDatagramTarget,
+  type NetOutboundStream,
+  type NetOutboundTarget,
+  type NetResolve,
+  type NetworkEgress,
+} from "../browser/net/outbound.js"

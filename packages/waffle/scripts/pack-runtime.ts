@@ -10,8 +10,8 @@ const packageRoot = resolve(import.meta.dirname, "..")
 const buildDirectory = join(packageRoot, ".build")
 const compiler = join(packageRoot, "node_modules/typescript/bin/tsc")
 const CHECK_CONFIG = "tsconfig.json"
-/** Prepared archives carry both wasm files, so preparing one never compiles anything. */
-const PREBUILT = { WAFFLE_NETWORK_PREBUILT: "1", WAFFLE_WAFFLIFY_PREBUILT: "1" }
+/** Prepared archives carry the wasm files, so preparing one never compiles anything. */
+const PREBUILT = { WAFFLE_WAFFLIFY_PREBUILT: "1" }
 
 function run(command: string, args: readonly string[], cwd: string, env = process.env): void {
   execFileSync(command, args, { cwd, env, stdio: ["ignore", "ignore", "inherit"] })

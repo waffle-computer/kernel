@@ -6,11 +6,8 @@ import { createRuntime, type Runtime } from "../runtime.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import type { LocalSocketRequest } from "../browser/net/local-listener.js"
 import type { SocketKernelBridge } from "../browser/net/socket-router.js"
-import {
-  NET_DOMAIN_UNIX,
-  NET_TYPE_STREAM,
-  encodeWireSockAddr,
-} from "../browser/net/socket-lane-layout.js"
+import { NET_DOMAIN_UNIX, NET_TYPE_STREAM } from "../browser/net/socket-lane-layout.js"
+import { encodeWireSockAddr } from "../browser/net/wire-sock-addr.js"
 import { VfsEngine } from "../vfs/engine.js"
 import { Errno, VfsErrnoError } from "../vfs/errno.js"
 import { FsContextTable } from "../vfs/kernel/process-table.js"
