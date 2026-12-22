@@ -27,12 +27,14 @@ interface VolumeInput {
   /** 0 is the shipped limit. The others leave little room beside the volume's own records. */
   readonly maxBlocks: number
   readonly lives: readonly Life[]
+  /** Whether the last mount deletes everything before it closes. */
+  readonly empties: boolean
 }
 
 /** The shipped disk driver under overlapping changes, a slow and failing disk, and crashes. */
 export const volumeSuite: Suite<VolumeInput> = {
   name: "diskfs",
-  input: fc.record({ maxBlocks: fc.constantFrom(0, 130, 200), lives }),
+  input: fc.record({ maxBlocks: fc.constantFrom(0, 130, 200), lives, empties: fc.boolean() }),
   always: Object.values(DiskCheck),
   sometimes: DISK_WITNESSES.concat(DiskWitness.EXTENT_RECLAIMED),
   delays: DELAYS,
@@ -59,7 +61,11 @@ export const volumeSuite: Suite<VolumeInput> = {
         }
         const volume = world.spawn("kernel", program)
         const disk = new DiskLife(world, volume, { maxBlocks, crashAt: undefined })
-        await world.within("the recovered volume", SETTLE_MS, finish(world, volume, disk, left))
+        await world.within(
+          "the recovered volume",
+          SETTLE_MS,
+          finish(world, volume, disk, left, input.empties),
+        )
       },
     }
   },
@@ -86,12 +92,14 @@ async function finish(
   volume: Volume,
   disk: DiskLife<typeof volumeProgram>,
   left: CrashedDisk | undefined,
+  empties: boolean,
 ): Promise<void> {
   const setup = disk.setup(left)
   const mounted = await world.call(volume, "mount", (program) => program.mount(setup))
   world.always(DiskProperty.MOUNT, mounted, "a disk without faults refused the mount")
   reportViolations(world, await world.call(volume, "check", (program) => program.checkLive()))
   world.always(DiskCheck.LIVE_VOLUME, true, "")
+  if (empties) await world.call(volume, "empty", (program) => program.empty())
   await world.call(volume, "sync", (program) => program.sync())
   await world.call(volume, "release", (program) => program.release())
 }
