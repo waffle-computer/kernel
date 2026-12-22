@@ -25,7 +25,7 @@ for (let round = 0; round < 300; round++) {
 export const LANE_CASES: Cases = [
   [js(`os.write("hello\\n")`), "hello\n"],
   [`cd /work; echo data > f; ${js(`os.write(os.read("f"))`)}`, "data\n"],
-  [`echo 'os.write("from a file\\n")' > /work/s.js; jsguest /work/s.js`, "from a file\n"],
+  [`echo 'os.write("from a file")' > /work/s.js; jsguest /work/s.js`, "from a file"],
   [js(`const { status, out } = os.run("echo a; exit 3"); os.write(out + status + "\\n")`), "a\n3\n"],
   [js(`for (let i = 0; i < 5; i++) os.write(os.run("echo child " + i).out)`), "child 0\nchild 1\nchild 2\nchild 3\nchild 4\n"],
   [`${js(`os.write("x".repeat(60000).repeat(5))`)} | wc -c`, "300000\n"],
@@ -39,7 +39,7 @@ export const LANE_CASES: Cases = [
   [`for i in 1 2 3 4; do ${js(`os.write(os.run("echo same").out)`)} & done; wait`, "same\nsame\nsame\nsame\n"],
   // While it waits for a child, its timers go on.
   [
-    js(`let ticks = 0; setInterval(() => ticks++, 1); const { pid, fd } = os.start("sleep 0.1; echo late"); return (async () => {
+    js(`let ticks = 0; setInterval(() => ticks++, 1); const { pid, fd } = os.start("i=0; while [ $i -lt 100000 ]; do i=$((i+1)); done; echo late"); return (async () => {
       for (let heard = os.heard(); !os.isReady(fd); heard = os.heard()) await os.news(heard)
       os.write(os.finish(pid, fd).out + (ticks > 3 ? "ticked\\n" : "stood still\\n")) })()`),
     "late\nticked\n",

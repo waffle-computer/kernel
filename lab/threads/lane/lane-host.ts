@@ -334,6 +334,7 @@ export class LaneHost extends Host {
     for (const p of this.starting.splice(0)) {
       const runner = this.runners.find(({ task }) => task === undefined)
       if (this.calls.gone(p)) {
+        p.next = undefined
         this.conclude(p, LEAVE)
         this.finish(p)
       } else if (runner && p.next!.module) this.assign(runner, p, p.next!)
