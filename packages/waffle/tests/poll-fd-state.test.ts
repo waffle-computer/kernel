@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test"
 import {
-  encodeWireSockAddr,
   NET_DOMAIN_INET4,
   NET_DOMAIN_UNIX,
   NET_PROTO_DEFAULT,
@@ -9,6 +8,7 @@ import {
   NET_SOCK_NONBLOCK,
   NET_TYPE_STREAM,
 } from "../browser/net/socket-lane-layout.js"
+import { encodeWireSockAddr } from "../browser/net/wire-sock-addr.js"
 import {
   EBADF,
   ECONNREFUSED,

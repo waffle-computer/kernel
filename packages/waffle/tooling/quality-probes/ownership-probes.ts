@@ -13,7 +13,7 @@ async function retiredImportProbes(workspace: ProbeWorkspace, baseMap: string): 
     "Retired imports": [
       "| `vfs/kernel/process-table.ts` | `CreateProcessOptions` | `fd-reopen-from-kernel` |",
       "| `vfs/kernel/index.ts` | `SLOT_WORDS` | `fd-reopen-from-kernel` |",
-      "| `adapter/net.ts` | | `single-network-module` |",
+      "| `adapter/net.ts` | | `fd-reopen-from-kernel` |",
     ].join("\n"),
   }
   const retiredFull = await seededMap(workspace, retiredRows)
