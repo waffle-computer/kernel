@@ -82,6 +82,7 @@ import {
   type ExactStagePlan,
   type ExactStageResource,
 } from "./exact-stage.js"
+import type { HeldCharges } from "./procfs.js"
 import type { OwnerPipeDirectory } from "./pipes/directory.js"
 import type { OwnerRequestBody, OwnerWireBinding } from "./request-codec.js"
 import type { TtyController } from "../tty/controller.js"
@@ -136,6 +137,8 @@ export interface OwnerRoot {
   readonly spawnStartReceipts: SpawnStartReceiptStore
   /** Owner-serialized `ITIMER_REAL` and POSIX `timer_create` state for this root. */
   readonly timers?: OwnerTimerStore
+  /** CPU time that waits for the owner's clock; shared by every root of the owner. */
+  readonly heldCharges?: HeldCharges
   /** Every pending signal of the root whose siginfo the owner holds. */
   readonly pendingSignals?: PendingSignals
   /** Every process's resource limits but `RLIMIT_NOFILE` (`limits/store.ts`). */

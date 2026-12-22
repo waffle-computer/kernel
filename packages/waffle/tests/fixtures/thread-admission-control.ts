@@ -1,11 +1,9 @@
+import { connectServedIdentity } from "./served-test-identity.js"
 import { expect } from "bun:test"
 import { BrowserProcessBroker } from "../../browser/process-broker.js"
 import type { RuntimeWorkerRequest } from "../../browser/worker.js"
 import { DescriptorTable } from "../../core/descriptors.js"
-import {
-  connectTestIdentity as connectFilesystemIdentity,
-  createTestIdentity as createFilesystemIdentity,
-} from "./vfs-test-identity.js"
+import { createTestIdentity as createFilesystemIdentity } from "./vfs-test-identity.js"
 import {
   reapVfsIdentity as reapFilesystem,
   revokeVfsIdentity as revokeFilesystem,
@@ -24,7 +22,7 @@ import {
 } from "../../proc/worker-client.js"
 import { observationModule, awaitObservationBarrier } from "./process-observation-controls.js"
 import { testReservations } from "./shared-memory-platform.js"
-import type { StagedSuccessor } from "../../browser/process-broker/contracts.js"
+import type { ParkKernelHold, StagedSuccessor } from "../../browser/process-broker/contracts.js"
 import { attachOwner, guestChannel, inProcessOwner } from "../owner-page-helpers.js"
 import { onAbandonedTest, realGlobalWorker, swapGlobalWorker } from "../helpers/global-worker.js"
 import { noRootRecord } from "./unused-process-filesystem.js"
@@ -52,6 +50,8 @@ function actor(pid: number, options: Options) {
     pid,
     gate: new Int32Array(new SharedArrayBuffer(12)),
     filesystem: createFilesystemIdentity(),
+    /** The word the actor's Worker sleeps on, for its kernel to wake. */
+    park: undefined as ParkKernelHold | undefined,
     adapter,
     native,
     handle,
@@ -158,8 +158,9 @@ export async function admissionControl(capacity = 16) {
       serveKernelEndpoints: () => Promise.resolve(),
       initProcessCwd: noRootRecord,
       // Page receipt mints each spawned child's identity; its sections name the child's actor.
-      async attachSpawned(): Promise<StagedSuccessor> {
+      async attachSpawned(_template, _child, park): Promise<StagedSuccessor> {
         const entry = actor(0, supplied)
+        entry.park = park
         sections.set(entry.filesystem.sections, entry)
         return {
           identity: entry.filesystem,
@@ -168,10 +169,8 @@ export async function admissionControl(capacity = 16) {
         }
       },
       async exitSpawned() {},
-      connect(identity) {
-        const pair = connectFilesystemIdentity(identity)
-        ports.push(pair.client.port, pair.server.port)
-        return pair.client
+      connect(identity, park) {
+        return connectServedIdentity(identity, park ?? sections.get(identity.sections)?.park, ports)
       },
       revoke: revokeFilesystem,
       reap: reapFilesystem,

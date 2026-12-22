@@ -457,6 +457,8 @@ export const VfsOpcode = {
   SEM_VALUE: 109,
   /** Drop the interrupted download identified by arg0 when a handler ends the wait. */
   DROP_DOWNLOAD: 110,
+  /** Read the kernel's nanoseconds since boot into `res`: the clock every Worker aligns to. */
+  BOOT_CLOCK: 111,
 } as const
 
 // Frozen in place: the owner-operations check reads the opcode table as a plain object literal.
@@ -517,6 +519,8 @@ export const AuthorityOpcode = {
   COLLECT_STAGED: 0x107,
   /** Next frozen fork part. arg0 names the child, arg1 the next slot ordinal. */
   COLLECT_FORK: 0x108,
+  /** `VfsOpcode.BOOT_CLOCK` for the process owner. */
+  READ_BOOT_CLOCK: 0x109,
 } as const
 // Frozen in place for the same reason as VfsOpcode.
 objectFreeze(AuthorityOpcode)
