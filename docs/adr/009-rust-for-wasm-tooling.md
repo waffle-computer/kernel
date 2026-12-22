@@ -50,8 +50,9 @@ them regardless.
     check on its input and output, and refuses an operator of any other proposal. Its message for such
     an operator can differ from the preparation build's, which keeps `wasmparser`'s wording. The core's
     `every-proposal` feature picks between the two.
-  - Both use the default release profile. Fat LTO takes another 33 KB off the companion build's gzip
-    size, but the first cold fork of dash in Chromium then took about 20 ms longer.
+  - Both use the default release profile. Settings that take another 25 KB or more off the companion
+    build's gzip size, such as fat LTO or optimizing for size, made the first fork of git in Chromium
+    60 to 95 ms slower.
 - **Memory.** Unlike the network module (ADR 005), each Wasm build needs a real
   `WebAssembly.Memory` large enough for an input binary and its output. That memory is not shared,
   has a fixed declared maximum, and the page ledger records it at that maximum
