@@ -68,6 +68,31 @@ export const ACCEPTED: readonly Accepted[] = [
     why: "The inode changes again, or is lost, before anything is saved or read. The runs that save after every change find the same.",
   },
   {
+    call: /^driver getattr$/,
+    wrong:
+      /^changed: (blocks|[acm]timeNs|dirRevision|contentVersion|metadataVersion|fileIdentity) /,
+    history: /^a page/,
+    why: "The kernel reads a directory on its way to a change, and that change sets these fields again.",
+  },
+  {
+    call: /^driver apply /,
+    wrong: /^refused: (ESTALE|EAGAIN)$/,
+    history: /^a page/,
+    why: "The request names the version of its directory, and the kernel asks again with the new one.",
+  },
+  {
+    call: /^driver (commit|replace|publish)/,
+    wrong: /^changed: receipt\./,
+    history: /^a page.*(fails once|lost root)$/,
+    why: "The commit failed, so the page is told of the error and never of the receipt.",
+  },
+  {
+    call: /^driver sync$/,
+    wrong: /^changed: commit one lower$/,
+    history: /^stages$/,
+    why: "Only a stage was thrown away since the commit before, so that one had every change too.",
+  },
+  {
     call: / sync$/,
     wrong: /^(not done, with the last answer|the last answer before it was done)$/,
     why: "The last receipt already covered every change, so there was nothing to wait for.",
@@ -79,7 +104,7 @@ export const ACCEPTED: readonly Accepted[] = [
     why: "The file kept its name until it was closed, so nothing needed the handle.",
   },
   {
-    call: /^page append$/,
+    call: /^(page append|driver appendFileStage)$/,
     wrong: /^not done/,
     history: /^a page's stages$/,
     why: "One of the stages is thrown away, so nothing shows what was written to it.",
@@ -103,8 +128,8 @@ export const ACCEPTED: readonly Accepted[] = [
     why: "How much fits is not known, once the volume has little room or the disk was full.",
   },
   {
-    call: /^page chmod$/,
-    wrong: /^changed: entry /,
+    call: /^(page chmod$|driver lookup)/,
+    wrong: /^(changed: entry |repeated: entryVersion$)/,
     history: /^a page's names$/,
     why: "A rename does not tell the versions of its two names, so nothing says what the next one is.",
   },
