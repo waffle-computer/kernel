@@ -88,6 +88,9 @@ export class RecordedDecisions implements Decisions {
         `Decision ${this.next} was ${recordedStream} of ${recordedOptions}, but the replay asked for ${asked}`,
       )
     }
+    if (!Number.isInteger(choice) || choice < 0 || choice >= options) {
+      throw new ReplayDivergence(`Decision ${this.next} (${asked}) cannot be ${choice}`)
+    }
     this.next += 1
     return choice
   }

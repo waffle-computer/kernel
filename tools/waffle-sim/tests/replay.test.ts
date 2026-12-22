@@ -86,3 +86,11 @@ test("a replay refuses a decision taken out of the trace", async () => {
   const failure = await failureOf(replay(race, picks))
   expect(String(failure)).toMatch(/^ReplayDivergence: Decision \d+ \(.*\) is not in the trace$/)
 })
+
+test.each([-1, 0.5, DELAYS.length])("a replay refuses the choice %p of 3", async (choice) => {
+  const picks = picksOf(recorded.lines).map(
+    ([stream, options]): RecordedPick => [stream, options, choice],
+  )
+  const failure = await failureOf(replay(race, picks))
+  expect(String(failure)).toMatch(/^ReplayDivergence: Decision 0 \(.*\) cannot be /)
+})
