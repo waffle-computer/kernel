@@ -172,7 +172,6 @@ function ledgerBackings(
  */
 export class FilesystemBuffers {
   private readonly charges: BufferCharge[] = []
-  private storageCalls?: SharedArrayBuffer
   // The kernel alone maps this view. A guest's failed exit cannot strand it as debt.
   private publication?: {
     readonly view: BigUint64Array<SharedArrayBuffer>
@@ -229,16 +228,6 @@ export class FilesystemBuffers {
       if (charge) this.charges.push(charge)
       return sab
     }
-  }
-
-  /** Where the filesystem's OPFS I/O Workers count their settled storage calls, once it has one. */
-  storageCallCount(): SharedArrayBuffer {
-    return (this.storageCalls ??= this.allocator("control")(Int32Array.BYTES_PER_ELEMENT))
-  }
-
-  /** How many storage calls have settled. */
-  settledStorageCalls(): number {
-    return this.storageCalls ? Atomics.load(new Int32Array(this.storageCalls), 0) : 0
   }
 
   /** Startup failed before any Worker received them. */

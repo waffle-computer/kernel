@@ -7,6 +7,7 @@ import { OpfsIoKind } from "./opfs-layout.js"
 import { abortError } from "./opfs-probe.js"
 import { OpfsIoErrorCode, opfsIoError, type OpfsIoFailure } from "./opfs-io-errors.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
+import type { StorageCallCount, StorageCallCounts } from "./storage-call-counts.js"
 import {
   DEFAULT_HANDOFF_TIMEOUT_MS,
   DEFAULT_RUNTIME_OPFS_HANDLES,
@@ -79,7 +80,7 @@ class PageOpfsWorker implements PageOpfsIo {
   private readonly control: MessageChannel
   private readonly retireFailedSignal = Promise.withResolvers<void>()
   private readonly target: Worker
-  private readonly storageCalls: SharedArrayBuffer | undefined
+  private readonly storageCalls: StorageCallCount | undefined
   private worker: Worker | undefined
   private portAttached = false
   private lifetimeLost = false
@@ -97,8 +98,13 @@ class PageOpfsWorker implements PageOpfsIo {
     /** A stop was requested, or its exit can no longer be proven. */
     private readonly onStopping?: () => void,
   ) {
-    this.storageCalls = source.storageCalls?.()
-    this.target = launch(source)
+    this.storageCalls = source.storageCalls?.add()
+    try {
+      this.target = launch(source)
+    } catch (error) {
+      this.storageCalls?.exited()
+      throw error
+    }
     this.worker = this.target
     this.trims = new MessageChannelConstructor()
     this.io = new MessageChannelConstructor()
@@ -230,9 +236,10 @@ class PageOpfsWorker implements PageOpfsIo {
     if (this.portAttached || this.worker !== worker) return
     const { port2: port } = this.io
     const { port2: trims } = this.trims
-    const { storageCalls } = this
+    const storageCalls = this.storageCalls?.buffer
     worker.postMessage({ type: OpfsMessage.ATTACH, port, trims, storageCalls }, [port, trims])
     this.portAttached = true
+    this.storageCalls?.posted()
   }
 
   private readonly onControlMessage = (event: MessageEvent<string>): void => {
@@ -324,6 +331,7 @@ class PageOpfsWorker implements PageOpfsIo {
     // A failed attachment can still have a stop retry pending when exit arrives.
     if (this.stopRequested && !this.portAttached) this.worker = undefined
     this.trims.port1.close()
+    this.storageCalls?.exited()
     this.onExit?.()
     this.releaseWatch()
     if (this.stopRequested) this.confirmRetired()
@@ -334,6 +342,7 @@ class PageOpfsWorker implements PageOpfsIo {
     if (this.exitOutcome === ExitOutcome.EXITED) return
     if (this.exitOutcome === ExitOutcome.PENDING) {
       this.exitOutcome = ExitOutcome.UNPROVABLE
+      this.storageCalls?.unproven()
       this.releaseWatch()
       this.exitWait?.reject(new Error("OPFS I/O Worker exit is unproven"))
       this.onStopping?.()
@@ -369,8 +378,8 @@ export interface OpfsSource {
   readonly opfsIo?: () => Worker
   readonly limit?: number
   readonly locks?: LockManager
-  /** Where each Worker counts its settled storage calls. */
-  readonly storageCalls?: () => SharedArrayBuffer
+  /** Counts the settled storage calls of each Worker this source starts. */
+  readonly storageCalls?: StorageCallCounts
   /** Reclaims a speculative Worker slot on `QuotaExceededError`; resolves true if a slot freed. */
   readonly reclaimWorkerSlot?: () => Promise<boolean>
 }

@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { createSharedFilesystemWith, type SharedFilesystem } from "../browser/shared-fs.js"
 import { isDiskfsOpfsExtentName } from "../vfs/diskfs/opfs-layout.js"
+import type { OpfsIoResponse } from "../vfs/diskfs/opfs-io-worker.js"
 import { connectRuntimeView } from "../vfs/public/view.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
@@ -41,11 +42,30 @@ interface OpenOptions {
   readonly limitMs?: number
   /** Workspaces mounted at `/` and `/second`, instead of one named volume. */
   readonly workspaces?: readonly [string, string]
+  /** Runs before an I/O Worker sends each answer; a returned promise holds that answer. */
+  readonly onAnswer?: (answer: OpfsIoResponse) => Promise<void> | undefined
+}
+
+/** A test I/O Worker whose answers `onAnswer` can hold. */
+function answeringWorker(onAnswer: NonNullable<OpenOptions["onAnswer"]>): Worker {
+  const worker = new TestOpfsWorker()
+  const post = worker.postMessage.bind(worker)
+  worker.postMessage = (message) => {
+    post(message)
+    const engine = worker.engine!
+    const handle = engine.handle
+    engine.handle = async (request) => {
+      const answer = await handle(request)
+      await onAnswer(answer.response)
+      return answer
+    }
+  }
+  return worker.asWorker()
 }
 
 function openFilesystem(
   { clock }: ReturnType<typeof manualClock>,
-  { limitMs = LIMIT_MS, workspaces }: OpenOptions = {},
+  { limitMs = LIMIT_MS, workspaces, onAnswer = () => undefined }: OpenOptions = {},
 ) {
   let stops = 0
   const Kernel = kernelWorkerClass({
@@ -58,7 +78,7 @@ function openFilesystem(
       ...(workspaces ? { mounts: twoVolumes(workspaces) } : { name: "slow" }),
       shutdownTimeoutMs: limitMs,
       worker: () => new Kernel() as unknown as Worker,
-      opfsIo: () => new TestOpfsWorker().asWorker(),
+      opfsIo: () => answeringWorker(onAnswer),
     },
     { shutdownClock: clock },
   )
@@ -147,13 +167,21 @@ const STEP_MS = 1_000
  * Two volumes, each with an unsaved file. A page sync of the first waits on a lookup its disk does
  * not answer until `answer()`.
  */
-async function firstVolumeStuck() {
+async function firstVolumeStuck({
+  limitMs = PATIENT_LIMIT_MS,
+  stepMs = STEP_MS,
+  onAnswer,
+}: Pick<OpenOptions, "limitMs" | "onAnswer"> & { readonly stepMs?: number } = {}) {
   const { time, storage } = slowDisk()
   const api = createBrowserWorkspacesApi()
   const first = (await api.create({ name: "first" })).id
   const second = (await api.create({ name: "second" })).id
   const open = () =>
-    openFilesystem(time, { limitMs: PATIENT_LIMIT_MS, workspaces: [first, second] })
+    openFilesystem(time, {
+      limitMs,
+      workspaces: [first, second],
+      ...(onAnswer ? { onAnswer } : {}),
+    })
   const { filesystem, stops } = open()
   await filesystem.ready()
   await filesystem.writeFile(FILE, "first")
@@ -173,7 +201,7 @@ async function firstVolumeStuck() {
     const started = time.clock.now()
     while (!done() && time.clock.now() - started < ms) {
       each?.()
-      time.advance(STEP_MS)
+      time.advance(stepMs)
       await messagesArrive()
     }
     return time.clock.now() - started
@@ -281,6 +309,40 @@ test("a save that fails once during disposal is tried again beside a stuck volum
   await messagesArrive()
   await run(10 * STEP_MS, () => refused() > 0)
   expect(refused()).toBeGreaterThan(0)
+  storage.hooks.write = undefined
+  await run(6 * PATIENT_LIMIT_MS, () => settled)
+  expect(await failure).toMatchObject({ code: "OWNER_LOST" })
+  await answer()
+  expect(await savedInSecond(open)).toBe("second")
+})
+
+test("a retry already running when disposal begins gets its last one within a short limit", async () => {
+  const held = Promise.withResolvers<void>()
+  const failed = Promise.withResolvers<void>()
+  let holding = false
+  const { storage, filesystem, open, run, answer } = await firstVolumeStuck({
+    limitMs: 1_500,
+    stepMs: 50,
+    onAnswer: (response) => {
+      if (!holding || response.ok) return
+      held.resolve()
+      return failed.promise
+    },
+  })
+  const refused = refuseWrites(storage.hooks)
+  await run(10 * STEP_MS, () => refused() > 0)
+  await messagesArrive()
+  const before = refused()
+  holding = true
+  await run(10 * STEP_MS, () => refused() > before)
+  await held.promise
+
+  let settled = false
+  const failure = failureOf(filesystem).finally(() => (settled = true))
+  await messagesArrive()
+  holding = false
+  failed.resolve()
+  await messagesArrive()
   storage.hooks.write = undefined
   await run(6 * PATIENT_LIMIT_MS, () => settled)
   expect(await failure).toMatchObject({ code: "OWNER_LOST" })

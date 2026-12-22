@@ -173,8 +173,6 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
     this.lastRetries = new Set()
     const now = this.clock.now()
     for (const state of this.drivers.values()) {
-      // One already running that fails must not wait out a long backoff before the last one.
-      state.retryDelayMs = FIRST_COMMIT_RETRY_MS
       if (state.retryAt !== undefined) state.retryAt = now
     }
     this.reconcileTimer()
@@ -219,7 +217,12 @@ export class BackgroundSyncScheduler<D extends BackgroundSyncDriver> {
   }
 
   private scheduleRetry(driver: D, state: DriverSyncState, now: number): void {
-    if (!this.lastRetries?.has(driver)) state.retryAt = now + state.retryDelayMs
+    if (!this.lastRetries) {
+      state.retryAt = now + state.retryDelayMs
+      return
+    }
+    // A longer wait could outlast the page's, also after a retry that ran when shutdown began.
+    if (!this.lastRetries.has(driver)) state.retryAt = now + FIRST_COMMIT_RETRY_MS
   }
 
   private stateFor(driver: D): DriverSyncState {

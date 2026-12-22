@@ -1685,7 +1685,7 @@ test("a retry running when shutdown begins gets its last one without the long ba
   }
   scheduler.beginLastRetries()
   await fail(6)
-  await clock.advanceBy(2 * FIRST_COMMIT_RETRY_MS)
+  await clock.advanceBy(FIRST_COMMIT_RETRY_MS)
   expect(saves).toHaveLength(8)
   await fail(7)
   await clock.advanceBy(10 * MAX_COMMIT_RETRY_MS)

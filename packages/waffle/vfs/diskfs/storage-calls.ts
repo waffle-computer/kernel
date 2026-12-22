@@ -8,7 +8,10 @@ export interface OpfsSyncAccessHandle {
   close(): void
 }
 
-/** The page's count for this OPFS I/O Worker's realm. Other realms call storage uncounted. */
+/**
+ * The page's count for this OPFS I/O Worker, which nothing else writes. Other realms call storage
+ * uncounted.
+ */
 let count: Int32Array | undefined
 
 /**
@@ -20,8 +23,9 @@ export function countStorageCalls(into: Int32Array): void {
 }
 
 /**
- * A plain increment, because an atomic one slows every block read by about 2%. Two Workers can
- * lose a call to each other here, but the count still moves, and the page looks for nothing else.
+ * A plain increment is exact with one writer, and an atomic one slows block reads by about 2%. The
+ * page still sees it in time: a storage call could run any code as far as the compiler knows, so
+ * the write is done before the next call starts or this Worker waits for an answer.
  */
 function callSettled(): void {
   if (count) count[0]!++

@@ -93,6 +93,7 @@ import {
 import type { ImageRecord } from "../vfs/kernel/image-record.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
 import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
+import { StorageCallCounts } from "../vfs/diskfs/storage-call-counts.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import type { PageLifecycle, StorageParkParticipant } from "../vfs/ownership/page-lifecycle.js"
@@ -377,14 +378,19 @@ export class SharedFilesystem {
       ownership?.handoffTimeoutMs,
       DEFAULT_HANDOFF_TIMEOUT_MS,
     )
-    this.shutdownTracker = new ShutdownDeadlineTracker(
-      timeoutOption("shutdownTimeoutMs", options.shutdownTimeoutMs, DEFAULT_SHUTDOWN_TIMEOUT_MS),
-      () => this.filesystemBuffers.settledStorageCalls(),
-      strategies?.shutdownClock,
-    )
     // Read once, before any Worker exists: a getter that throws then owns nothing to stop.
     const ownershipSignal = ownership?.signal
     const workerSource = options.worker
+    const opfsSource = options.opfsIo
+    const storageCalls = new StorageCallCounts(
+      reservations,
+      isEmbedderKernel(opfsSource ?? workerSource),
+    )
+    this.shutdownTracker = new ShutdownDeadlineTracker(
+      timeoutOption("shutdownTimeoutMs", options.shutdownTimeoutMs, DEFAULT_SHUTDOWN_TIMEOUT_MS),
+      () => storageCalls.total(),
+      strategies?.shutdownClock,
+    )
     this.reservations = reservations
     this.allocateLane = reservations
       ? () =>
@@ -423,8 +429,8 @@ export class SharedFilesystem {
     // and return what was charged: nothing received it.
     const opfsIo = runtimeOpfsIoHost.owner({
       worker: workerSource,
-      opfsIo: options.opfsIo,
-      storageCalls: () => this.filesystemBuffers.storageCallCount(),
+      opfsIo: opfsSource,
+      storageCalls,
       ...(reclaimWorkerSlot ? { reclaimWorkerSlot } : {}),
     })
     let mounts: ReturnType<typeof kernelMounts>

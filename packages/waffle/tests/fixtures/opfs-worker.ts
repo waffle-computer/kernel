@@ -1,7 +1,21 @@
+import { AsyncLocalStorage } from "node:async_hooks"
 import { attachOpfsIoWorkerPort, type OpfsIoWorkerEngine } from "../../vfs/diskfs/opfs-io-worker.js"
 import { OpfsMessage } from "../../vfs/diskfs/opfs-messages.js"
 import { countStorageCalls } from "../../vfs/diskfs/storage-calls.js"
 import { SyncHandleOwner, syncHandleOwners } from "./fake-opfs.js"
+
+const running = new AsyncLocalStorage<TestOpfsWorker>()
+
+/** Every test Worker runs in this realm, so a call goes to the count of the Worker that made it. */
+const countOfRunning = {
+  get 0(): number {
+    return running.getStore()?.count?.[0] ?? 0
+  },
+  set 0(value: number) {
+    const count = running.getStore()?.count
+    if (count) count[0] = value
+  },
+}
 
 export class TestOpfsWorker extends EventTarget {
   private readonly exits = new Set<EventListener>()
@@ -10,6 +24,8 @@ export class TestOpfsWorker extends EventTarget {
   port?: MessagePort
   trims?: MessagePort
   engine?: OpfsIoWorkerEngine
+  /** The page's count of this Worker's settled storage calls. */
+  count?: Int32Array
   readonly stopping = Promise.withResolvers<void>()
   terminated = false
   delayExit = false
@@ -33,12 +49,14 @@ export class TestOpfsWorker extends EventTarget {
     storageCalls?: SharedArrayBuffer
   }): void {
     if (message.type !== OpfsMessage.ATTACH) return
-    if (message.storageCalls) countStorageCalls(new Int32Array(message.storageCalls))
+    if (message.storageCalls) this.count = new Int32Array(message.storageCalls)
+    countStorageCalls(countOfRunning as unknown as Int32Array)
     this.port = message.port
     this.trims = message.trims
     const engine = attachOpfsIoWorkerPort(message.port, message.trims)
     const handle = engine.handle.bind(engine)
-    engine.handle = (request) => syncHandleOwners.run(this.handles, () => handle(request))
+    engine.handle = (request) =>
+      running.run(this, () => syncHandleOwners.run(this.handles, () => handle(request)))
     this.engine = engine
   }
 
