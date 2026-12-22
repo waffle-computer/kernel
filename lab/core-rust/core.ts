@@ -1,9 +1,11 @@
 /** The Rust module in one Worker, and the small module beside each program that calls it. */
 import type { Turns } from "../abi/placement.ts"
+import { raise } from "../abi/trap.ts"
 import { AREAS_START } from "../combined/kernel/memory.ts"
 import { AREA } from "./area.ts"
+import { type Sim, transparent } from "./sim.ts"
 
-/** Who answers the five calls. `CHECKED` is the Rust module with what only tests need. */
+/** Who answers the five calls. `CHECKED` is the same module with a call to JavaScript before every store and atomic access. */
 export const Core = { RUST: "rust", CHECKED: "rust-checked" } as const
 export type Core = (typeof Core)[keyof typeof Core]
 /** The directory of a build below `out/`. */
@@ -55,21 +57,21 @@ export type Mishap = (typeof Mishap)[keyof typeof Mishap]
 export const stuckAt = (worker: number): number => (AREAS_START + worker * AREA.BYTES + AREA.STUCK) >> 2
 
 export class RustCore {
-  /** Runs before every store to a shared word, in the build for tests. With any answer but 0 the module traps. */
-  onStep: (() => number | void) | undefined
+  /** Runs before every store and every atomic access, in the build for tests. It may throw, and nothing in the module can catch that. */
+  onStep: (() => void) | undefined
   readonly kernel: WebAssembly.Exports
   /**
    * Calls that were answered without JavaScript, in the build for tests. Made here and not by the module beside a
    * program: in V8 a global that a module exports keeps its instance, and so the program's whole memory.
    */
   readonly taken = new WebAssembly.Global({ value: "i32", mutable: true }, 0)
-  constructor(private readonly modules: CoreModules, private readonly worker: number) {
+  constructor(private readonly modules: CoreModules, private readonly worker: number, sim?: Sim) {
     // An earlier Worker with this number may have been ended while it wrote down a path.
     new Uint8Array(modules.tables.buffer, AREAS_START + worker * AREA.BYTES, AREA.BYTES).fill(0)
     this.kernel = new WebAssembly.Instance(modules.kernel, {
       kernel: { memory: modules.tables },
       host: { now: () => Date.now() },
-      test: { step: () => this.onStep?.() ?? 0 },
+      sim: (sim ?? transparent(modules.tables, () => this.onStep?.())) as unknown as WebAssembly.ModuleImports,
     }).exports
   }
   /** Put the fast calls into a program's imports. The ones that were there take over when a call cannot be fast. */
@@ -89,9 +91,9 @@ export class RustCore {
   arm(steps: number, mishap: Mishap): void {
     let left = steps
     this.onStep = () => {
-      if (left-- > 0) return 0
+      if (left-- > 0) return
       this.onStep = undefined
-      if (mishap === Mishap.TRAP) return 1
+      if (mishap === Mishap.TRAP) throw raise()
       const words = new Int32Array(this.modules.tables.buffer)
       const at = stuckAt(this.worker)
       Atomics.store(words, at, 1)

@@ -12,22 +12,6 @@ pub const fn head(field: u32) -> At {
     store::START + field
 }
 
-/// Called before every store to a shared word in the build for tests. The Worker may stop there for good, and any answer but
-/// 0 makes this module trap, as a bug in it would.
-#[inline(always)]
-fn step() {
-    #[cfg(feature = "checked")]
-    {
-        #[link(wasm_import_module = "test")]
-        unsafe extern "C" {
-            fn step() -> i32;
-        }
-        if unsafe { step() } != 0 {
-            core::arch::wasm32::unreachable();
-        }
-    }
-}
-
 pub struct Change {
     count: u32,
     /// Whether readers have to be let in again at the end.
@@ -41,11 +25,9 @@ impl Change {
     #[inline(always)]
     pub fn begin(worker: u32) -> Option<Change> {
         let owner = worker as i32 + 1;
-        step();
         if exchange(head(head::LOCK), 0, owner) != 0 && !Change::spin(owner) {
             return None;
         }
-        step();
         if get(head(head::RETIRED) + owner as u32 * 4) != 0 {
             unlock();
             return None;
@@ -72,11 +54,8 @@ impl Change {
         put(entry, (at >> 2) as i32);
         put(entry + 4, get(at));
         self.count += 1;
-        step();
         put(head(head::UNDO), self.count as i32);
-        step();
         put(at, value);
-        step();
     }
     #[inline(always)]
     pub fn set_float(&mut self, at: At, value: f64) {
@@ -109,7 +88,6 @@ impl Change {
             Change::close_sequences(self.count);
         }
         put(head(head::UNDO), 0);
-        step();
         if self.is_for_disk {
             tell_disk();
         }
@@ -119,12 +97,10 @@ impl Change {
     fn close_sequences(count: u32) {
         // The mark comes before the first reader can see the change: whoever finds it from here on finishes it.
         crate::table::store(head(head::UNDO), -(count as i32));
-        step();
         for index in 0..count {
             let at = (get(store::UNDO + index * ENTRY_BYTES) as u32) << 2;
             if is_sequence(at) && get(at) & 1 != 0 {
                 crate::table::store(at, get(at) + 1);
-                step();
             }
         }
     }
@@ -143,7 +119,6 @@ impl Change {
             let at = (get(entry) as u32) << 2;
             let old = get(entry + 4);
             crate::table::store(at, if is_sequence(at) { old + 2 } else { old });
-            step();
         }
         crate::table::store(head(head::UNDO), 0);
     }
@@ -151,11 +126,9 @@ impl Change {
 
 #[inline(always)]
 fn unlock() {
-    step();
     if swap(head(head::LOCK), 0) & WAITERS != 0 {
         notify(head(head::LOCK), 1);
     }
-    step();
 }
 fn is_sequence(at: At) -> bool {
     if at == head(head::NAMES) || at == head(head::MOVED) {

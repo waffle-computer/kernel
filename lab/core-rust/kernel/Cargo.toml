@@ -7,8 +7,5 @@ publish = false
 [lib]
 crate-type = ["cdylib"]
 
-[features]
-checked = []
-
 [lints]
 workspace = true

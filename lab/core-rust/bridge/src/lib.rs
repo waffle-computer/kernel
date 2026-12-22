@@ -16,11 +16,15 @@ fn panic(_: &core::panic::PanicInfo) -> ! {
 // `current` says who is calling: the process's slot, and its Worker's number above that. The host sets it when a process
 // enters the instance. A program gets functions from this module and never the global.
 //
+// `known` is how large the program's memory was when that last mattered. It only ever grows.
+//
 // `budget` is how many more calls the programs of this Worker may make before the next look at the clock.
 global_asm!(
     ".globaltype current, i32",
     ".globl current",
     "current:",
+    ".globaltype known, i64",
+    "known:",
     ".globaltype budget, i32",
     ".import_module budget, turns",
     ".import_name budget, budget",
@@ -76,7 +80,17 @@ fn caller() -> u32 {
 }
 #[inline(always)]
 fn holds(at: u32, bytes: u32) -> bool {
-    at as u64 + bytes as u64 <= (memory_size(0) as u64) << 16
+    let end = at as u64 + bytes as u64;
+    let known: u64;
+    unsafe { asm!("global.get known", "local.set {}", out(local) known, options(pure, readonly, nostack)) };
+    end <= known || has_grown(end)
+}
+/// Asking for the size leaves Wasm in Firefox, so it is not done for every call.
+#[inline(never)]
+fn has_grown(end: u64) -> bool {
+    let size = (memory_size(0) as u64) << 16;
+    unsafe { asm!("local.get {}", "global.set known", in(local) size, options(nostack)) };
+    end <= size
 }
 /// End a call that needed no JavaScript.
 #[inline(always)]
