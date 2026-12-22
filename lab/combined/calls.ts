@@ -617,7 +617,9 @@ export class CombinedCalls implements Calls<Task> {
       case FileActionKind.OPEN:
         return this.openAt(p, action)
       case FileActionKind.CLOSE:
-        return this.close(p, action.fd)
+        // As on Linux, one that is not open is no error.
+        this.close(p, action.fd)
+        return 0
       case FileActionKind.CLOSEFROM:
         for (let fd = action.fd; fd < MAX_FDS; fd++) this.close(p, fd)
         return 0
