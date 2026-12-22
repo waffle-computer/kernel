@@ -228,7 +228,7 @@ test("a full disk does not stop a volume in memory, and a full volume does not s
   expect(store.sync()).toBe(0)
   expect(check(store).concat(checkDisk(store, disk))).toEqual([])
   // The disk Worker is gone, and what is only in memory goes on.
-  loseDisk(store.w, DISK)
+  loseDisk(store.w, store.at, DISK)
   expect(put(store, "/m/c", 2 * PAGE)).toBe(2 * PAGE)
   expect(listed(store, "/m")).toEqual(["a", "b", "c", "d"])
   expect(volumes.unmount("/m")).toBe(0)

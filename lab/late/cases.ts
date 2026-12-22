@@ -25,8 +25,8 @@ export interface Machine {
 
 /** A page's source of files. The tests say how long it takes and what fails. */
 export class Shelf implements Supplier {
-  readonly bytes = new Map<number, Uint8Array | Errno>()
-  readonly names = new Map<string, string | Errno>()
+  readonly bytes = new Map<number, Uint8Array | number>()
+  readonly names = new Map<string, string | number>()
   asked: string[] = []
   aborted: string[] = []
   delayMs = 10
@@ -51,7 +51,7 @@ export class Shelf implements Supplier {
   async name(path: string, signal: AbortSignal): Promise<void> {
     await this.deliver(path, signal)
     const found = this.names.get(path)
-    if (typeof found === "number") throw new CannotBring(found as Errno)
+    if (typeof found === "number") throw new CannotBring(found)
     if (found !== undefined) await this.machine.put(path, encoder.encode(found))
   }
   private async deliver(what: string, signal: AbortSignal): Promise<void> {
@@ -60,7 +60,7 @@ export class Shelf implements Supplier {
     await pause(this.delayMs)
   }
   /** A file of `text` that comes when it is wanted, or fails with an errno. */
-  async file(path: string, text: string | Uint8Array, mode = 0o644, fails?: Errno): Promise<number> {
+  async file(path: string, text: string | Uint8Array, mode = 0o644, fails?: number): Promise<number> {
     const bytes = typeof text === "string" ? encoder.encode(text) : text
     const id = this.nextId++
     const errno = await this.machine.pend(path, id, bytes.length, mode)

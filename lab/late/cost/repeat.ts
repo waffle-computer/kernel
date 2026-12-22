@@ -1,5 +1,5 @@
 /** Makes a program's five calls several times over, for a measurement. `repeat.wat` says how. */
-import type { Guest } from "../abi/wire.ts"
+import type { Guest } from "../../abi/wire.ts"
 
 export const AGAIN = ["open", "dup", "stat", "mask"] as const
 export type Again = Partial<Record<(typeof AGAIN)[number], number>>

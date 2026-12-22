@@ -6,6 +6,7 @@ import { Wait } from "../combined/host.ts"
 import { System, type SystemOptions } from "../combined/page.ts"
 import { CASES, FROM_FILE, type Machine, runCase, Shelf } from "./cases.ts"
 import { lateStorm } from "./storm.ts"
+import { runVolumeCase, VOLUME_CASES } from "./volume-cases.ts"
 
 const LIMIT_MS = 15_000
 const LATE = "/later"
@@ -20,6 +21,8 @@ function machineOf(running: System): Machine {
     program: async (name) => new Uint8Array(await (await fetch(`/programs/${name}.wasm`)).arrayBuffer()),
     look: () => running.pending.look(),
     running: () => running.pending.running,
+    mount: (path, options) => running.call("mount", [path, options]),
+    unmount: (path) => running.call("unmount", [path]),
     audit: async () => (await running.audit()).concat(await tree(running)),
   }
 }
