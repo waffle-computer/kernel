@@ -17,7 +17,6 @@ import {
   BLOCKS_PER_EXTENT,
   CorruptDiskError,
   MAX_EXTENT_ID,
-  NULL_PHYSICAL_REF,
   packPbn,
   unpackPbn,
 } from "../vfs/diskfs/format.js"
