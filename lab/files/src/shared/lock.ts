@@ -23,6 +23,9 @@ export class SharedLock {
     readonly owner: number,
   ) {}
 
+  /** Runs each time the lock was given back, to do what others left to whoever has it next. It must cost nothing when there is nothing. */
+  onDropped: (() => void) | undefined
+
   /** What a Worker does that was told to stop. It holds nothing any more. */
   onRetired: () => never = () => {
     for (;;) Atomics.wait(this.words, Head.RETIRED + this.owner, 1)
@@ -36,6 +39,14 @@ export class SharedLock {
       this.win()
     }
     if (this.words[Head.RETIRED + this.owner] !== 0) this.leave()
+    return false
+  }
+
+  /** Takes the lock if it is free this moment. Never waits, so a page may use it at any time. */
+  tryTake(): boolean {
+    if (Atomics.compareExchange(this.words, Head.LOCK, 0, this.owner) !== 0) return false
+    if (this.words[Head.RETIRED + this.owner] === 0) return true
+    this.releaseFor(this.owner)
     return false
   }
 
@@ -120,6 +131,7 @@ export class SharedLock {
 
   drop(): void {
     if ((Atomics.exchange(this.words, Head.LOCK, 0) & LOCK_WAITERS) !== 0) Atomics.notify(this.words, Head.LOCK, 1)
+    this.onDropped?.()
   }
   wakeAll(): void {
     Atomics.notify(this.words, Head.LOCK)

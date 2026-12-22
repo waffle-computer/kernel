@@ -57,6 +57,7 @@ addEventListener("message", async ({ data }: MessageEvent<DiskSetup>) => {
     const disk = openVolume(shared, at, STORE_OWNER, file)
     if (checkpointAt) disk.checkpointAt = checkpointAt
     disk.onAnswered = () => tables.wakeDiskWaiters()
+    disk.lock.onDropped = tables.mutex.onDropped
     post({ ready: performance.now() - started })
     const w = new Int32Array(shared, at.base * Int32Array.BYTES_PER_ELEMENT)
     runDisk(w, at, STORE_OWNER, disk, sleeper(w, tables, napMs))

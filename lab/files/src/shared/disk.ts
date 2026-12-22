@@ -43,7 +43,7 @@ const NOTHING: Written = { blocks: new Int32Array(0), sums: new Int32Array(0) }
 export class SharedDisk {
   private readonly w: Int32Array
   private readonly bytes: Uint8Array
-  private readonly lock: SharedLock
+  readonly lock: SharedLock
   /** For the report: time the lock was held, and time spent in the disk's own calls. */
   lockMs = 0
   private lockMostMs = 0

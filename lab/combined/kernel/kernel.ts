@@ -186,6 +186,12 @@ export class Kernel {
   async lockAsync(): Promise<void> {
     await this.mutex.takeAsync()
   }
+  /** Runs an update if the lock is free this moment. Never waits, so the page may use it. */
+  tryUpdate(change: () => void): boolean {
+    if (!this.mutex.tryTake()) return false
+    this.finish(change)
+    return true
+  }
 
   /** Changes a word that others may already rely on. */
   private set(at: number, value: number): void {
@@ -258,6 +264,9 @@ export class Kernel {
   /** Runs one update. A throw inside, such as a guest's exhausted stack, changes nothing. */
   private update<T>(change: () => T): T {
     this.lock()
+    return this.finish(change)
+  }
+  private finish<T>(change: () => T): T {
     try {
       const result = change()
       this.commit()
