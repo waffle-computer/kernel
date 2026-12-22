@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { check } from "../src/shared/check.ts"
+import type { SharedDisk } from "../src/shared/disk.ts"
 import { Head, layoutOf, PAGE } from "../src/shared/layout.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
 import { openVolume } from "../src/shared/volume.ts"
@@ -39,8 +40,8 @@ const PAGES = 64
 /** Pages that changes leave free, so that one on disk can always come in. */
 const KEPT = 4
 /** A volume with so few pages that files push each other out. A call that fetches without end fails. */
-function crowded(): { store: SharedStore; commits: () => number; loads: () => number; write: (path: string, pages: number, value: number) => number } {
-  const at = layoutOf({ inodes: 32, dentries: 64, handles: 16, pages: PAGES })
+function crowded(pages = PAGES): { store: SharedStore; disk: SharedDisk; commits: () => number; loads: () => number; write: (path: string, pages: number, value: number) => number } {
+  const at = layoutOf({ inodes: 64, dentries: 64, handles: 16, pages })
   const memory = new SharedArrayBuffer(at.bytes)
   const disk = openVolume(memory, at, 9, new MemoryFile())
   const store = new SharedStore(memory, at, 1)
@@ -57,7 +58,7 @@ function crowded(): { store: SharedStore; commits: () => number; loads: () => nu
     expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
     return h
   }
-  return { store, commits: () => disk.commits, loads: () => loads, write }
+  return { store, disk, commits: () => disk.commits, loads: () => loads, write }
 }
 
 test("a read ends when unsaved pages leave too little room for all of it", () => {
@@ -92,5 +93,36 @@ test("a write across two pages on disk ends when unsaved pages take all the room
   const into = new Uint8Array(2 * PAGE)
   expect(store.read(two, into, 0)).toBe(2 * PAGE)
   expect(into.every((b, i) => b === (i >= PAGE - 100 && i < PAGE + 100 ? 4 : 1))).toBe(true)
+  expect(check(store)).toEqual([])
+})
+
+test("pages in use stay in memory while a program streams far more than fits", () => {
+  const { store, disk, loads, write } = crowded(1024)
+  const used = write("/used", 4, 1)
+  for (let round = 0; round < 60; round++) {
+    for (let i = 0; i < 8; i++) expect(store.write(used, new Uint8Array(100).fill(round), (i % 4) * PAGE + i)).toBe(100)
+    store.close(write(`/stream-${round % 20}`, 200, round))
+    if (round % 3 === 0) expect(store.sync()).toBe(0)
+  }
+  expect(disk.evicted).toBeGreaterThan(5000)
+  expect(loads()).toBe(0)
+})
+
+test("a program that streams leaves room for the small changes of others", () => {
+  const { store, disk, write } = crowded(1024)
+  const other = new SharedStore(store.w.buffer as SharedArrayBuffer, store.at, 2)
+  other.onSync = () => {
+    throw new Error("a small change had to wait")
+  }
+  const small = write("/small", 1, 1)
+  let waits = 0
+  store.onSync = () => {
+    waits++
+    // The long write found no room. Now others change a page each.
+    for (let i = 0; i < 40; i++) expect(other.write(small, new Uint8Array(100), i * PAGE)).toBe(100)
+    return disk.commit()
+  }
+  for (let i = 0; i < 20; i++) store.close(write(`/stream-${i}`, 200, i))
+  expect(waits).toBeGreaterThan(3)
   expect(check(store)).toEqual([])
 })

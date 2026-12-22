@@ -436,12 +436,12 @@ export class SharedDisk {
   // ---- Pages that are only on disk ----
 
   private hand = 1
-  /** With less than a quarter of the pages free, let saved ones go until half are. */
+  /** With less than a quarter of the pages free, let saved ones go until half are. One in use gets a second chance. */
   makeRoom(): void {
     const w = this.w
     if (Atomics.load(w, Head.PAGES_LEFT) >= this.at.pages >> 2) return
     this.locked(() => {
-      for (let seen = 0; seen < this.at.pages && w[Head.PAGES_LEFT]! < this.at.pages >> 1; seen++) {
+      for (let seen = 0; seen < 2 * this.at.pages && w[Head.PAGES_LEFT]! < this.at.pages >> 1; seen++) {
         this.hand = this.hand + 1 >= w[Head.PAGE_HIGH]! ? 1 : this.hand + 1
         this.evict(this.hand)
       }
@@ -453,6 +453,10 @@ export class SharedDisk {
     const r = this.at.pageTable + page * P.WORDS
     const place = w[r + P.PLACE]!
     if (place === 0 || w[r + P.STATE] !== 0) return
+    if (w[r + P.USED]! > 0) {
+      w[r + P.USED] = 0
+      return
+    }
     const inode = this.at.inode + w[r + P.INODE]! * I.WORDS
     const slot = slotOf(w, this.at, inode, w[r + P.INDEX]!)
     if (slot === 0 || w[slot] !== page) throw new Error(`page ${page} is not where its file has it`)
@@ -528,6 +532,8 @@ export class SharedDisk {
     w[r + P.INODE] = ino
     w[r + P.INDEX] = index
     w[r + P.PLACE] = block
+    // The read that asked for it does not count as another use.
+    w[r + P.USED] = -1
     this.bytes.set(this.incoming.subarray(i * PAGE, (i + 1) * PAGE), (this.at.page + page * PAGE_WORDS) * 4)
     this.repoint(inode, slot, page)
     this.loaded++

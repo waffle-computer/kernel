@@ -24,6 +24,12 @@ const store = Atomics.store
  */
 const keptForLoads = (at: Layout): number => Math.max(4, at.pages >> 6)
 
+/** One write step may take this many pages. It is half of what can be made free at any time. */
+const stepPages = (at: Layout): number => Math.min(STEP_PAGES, at.pages >> 4)
+/** A longer write leaves a sixteenth of all pages to shorter ones. Or a program that streams would make every other one wait for the disk. */
+const SHORT_WRITE = 4 * PAGE
+const sparedByLong = (at: Layout): number => at.pages >> 4
+
 export const ReadMode = { SEQUENCE: "sequence", LOCK: "lock" } as const
 export type ReadMode = (typeof ReadMode)[keyof typeof ReadMode]
 
@@ -121,6 +127,7 @@ export class SharedStore implements Store {
     this.undoCount = 0
     this.namesOpen = false
     this.released = 0
+    this.spared = 0
     // Left over when the last change was undone.
     this.replaced.length = 0
   }
@@ -448,8 +455,10 @@ export class SharedStore implements Store {
     this.set(Head.DIRTY_INODES, ino)
   }
 
+  /** Pages this change must leave to others. */
+  private spared = 0
   private newPage(ino: number, index: number): number {
-    if (this.durable && this.w[Head.PAGES_LEFT]! <= keptForLoads(this.at)) return 0
+    if (this.durable && this.w[Head.PAGES_LEFT]! <= keptForLoads(this.at) + this.spared) return 0
     const page = this.take(Head.PAGE_FREE, Head.PAGE_HIGH, this.at.pageTable, P.WORDS, this.at.pages, P.NEXT)
     if (page === 0) return 0
     this.set(Head.PAGES_LEFT, this.w[Head.PAGES_LEFT]! - 1)
@@ -458,6 +467,7 @@ export class SharedStore implements Store {
     this.set(r + P.INODE, ino)
     this.set(r + P.INDEX, index)
     this.set(r + P.PLACE, 0)
+    this.w[r + P.USED] = 0
     return page
   }
 
@@ -471,6 +481,12 @@ export class SharedStore implements Store {
     this.set(r + P.NEXT, this.w[Head.DIRTY_PAGES]!)
     this.set(Head.DIRTY_PAGES, page)
     this.set(Head.DIRTY_PAGE_COUNT, this.w[Head.DIRTY_PAGE_COUNT]! + 1)
+  }
+
+  /** Note that these pages are in use. One that was just loaded for this very read has to be read once more. */
+  private use(first: number, count: number): void {
+    const w = this.w
+    for (let at = this.at.pageTable + first * P.WORDS + P.USED; count > 0; count--, at += P.WORDS) if (w[at]! <= 0) w[at]!++
   }
 
   private freePage(page: number): void {
@@ -797,6 +813,7 @@ export class SharedStore implements Store {
       else {
         const from = (this.at.page + page * PAGE_WORDS) * 4 + (at % PAGE)
         into.set(this.bytes.subarray(from, from + n), done)
+        if (this.durable) this.use(page, Math.ceil(((at % PAGE) + n) / PAGE))
       }
       done += n
     }
@@ -810,8 +827,7 @@ export class SharedStore implements Store {
   }
 
   write(handle: number, from: Uint8Array, position: number): number {
-    // A quarter of the pages can be made free at any time, so one change must do with half of that.
-    const most = Math.min(STEP_PAGES, this.at.pages >> 3) * PAGE
+    const most = stepPages(this.at) * PAGE
     if (from.length <= most) return this.writeWithRoom(handle, from, position)
     // As today, a very long write is several changes. A kill can leave a prefix of it.
     let done = 0
@@ -876,6 +892,7 @@ export class SharedStore implements Store {
     if (from.length === 0) return 0
     this.begin()
     if (this.isDiskFull()) return this.abort(-Errno.NOSPC)
+    this.spared = from.length > SHORT_WRITE ? sparedByLong(this.at) : 0
     const r = this.inode(ino)
     const flags = this.w[this.at.handle + handle * H.WORDS + H.FLAGS]!
     const size = this.f[(r + I.SIZE) >> 1]!
@@ -956,7 +973,10 @@ export class SharedStore implements Store {
 
   /** A page to write into: the old one when it may change in place, else a new one with what must be kept. */
   private pageFor(ino: number, index: number, slot: number, old: number, single: boolean, whole: boolean): number {
-    if (old > 0 && single && (this.w[this.at.pageTable + old * P.WORDS + P.STATE]! & PageState.FROZEN) === 0) return old
+    if (old > 0 && single && (this.w[this.at.pageTable + old * P.WORDS + P.STATE]! & PageState.FROZEN) === 0) {
+      this.use(old, 1)
+      return old
+    }
     const page = this.newPage(ino, index)
     if (page === 0) return 0
     if (!whole) {
@@ -965,6 +985,7 @@ export class SharedStore implements Store {
       else this.w.fill(0, to, to + PAGE_WORDS)
     }
     this.set(slot, page)
+    if (old > 0 && single) this.use(page, 1)
     if (old > 0) this.replaced.push(old)
     return page
   }

@@ -106,7 +106,9 @@ export const PageField = {
    * The block of the volume's file that has these bytes, or 0. Such a page can leave memory: its block, negated,
    * then stands in the file's page map.
    */
-  PLACE: 4, WORDS: 8,
+  PLACE: 4,
+  /** Above 0 when it was used again after it came: then it stays once when others leave memory. Only a hint, set without the lock. */
+  USED: 5, WORDS: 8,
 } as const
 export const PageState = {
   /** On the dirty list. */
