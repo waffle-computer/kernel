@@ -185,7 +185,7 @@ async function startClearedAt(step: number, clear: (storage: FakeBrowserStorage)
 }
 
 /** The storage calls at which a start still goes on after a clear, besides its first. */
-const GOES_ON: readonly [string, (storage: FakeBrowserStorage) => void, readonly string[]][] = [
+const GOES_ON: readonly [string, (storage: FakeBrowserStorage) => void, string[]][] = [
   ["Chromium", ({ opfs }) => opfs.clearBucket(), []],
   // The I/O Worker's first two, before it compares its root with the clone `OPEN` carries.
   ["WebKit", ({ opfs }) => opfs.clearAndSever(), ["root", "list "]],
