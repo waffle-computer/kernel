@@ -830,6 +830,11 @@ export class VfsEngine {
     )
   }
 
+  /** The key of the mount at `/`, which no later mount gets again; undefined without one. */
+  get rootMountKey(): number | undefined {
+    return this.rootMount?.mountKey
+  }
+
   /** Identity of the mounted filesystem root (`/`), or throws `ENOENT` if unmounted. */
   rootMountIdentity(): { readonly mountId: MountId; readonly rootIno: InodeId } {
     const root = this.requireRootMount()

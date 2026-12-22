@@ -81,6 +81,7 @@ import {
   NAMESPACE_EPOCH_DISABLED,
   OWNER_EPOCH_NONE,
   ReplyFlagBit,
+  ROOT_MOUNT_NONE,
   VfsOpcode,
   WORD_ATTACH_GENERATION,
   WORD_CANCEL,
@@ -245,6 +246,7 @@ export class VfsKernelDispatcher {
       Math.max(LANE_PAYLOAD_BYTES, options.maxFramedWriteBytes ?? MAX_FRAMED_WRITE_BYTES),
     )
     this.unsubNamespace = this.engine.onNamespaceChange(() => {
+      this.supervisor.publishRootMount(this.engine.rootMountKey ?? ROOT_MOUNT_NONE)
       this.supervisor.bumpNamespaceEpoch()
     })
     this.unsubTerminate = this.supervisor.onTerminate(() => {
