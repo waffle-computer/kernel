@@ -25,7 +25,9 @@ export const Head = {
   RECOVERIES: 27,
   /** 1 from the start of a commit until its flush has returned. */
   COMMITTING: 28, COMMITS: 29,
-  WORDS: 64,
+  /** One word per Worker number: 1 once that Worker may change nothing more. */
+  RETIRED: 64,
+  WORDS: 320,
 } as const
 
 export const InodeField = {
@@ -74,6 +76,7 @@ export const PageState = {
   DROPPED: 4,
 } as const
 
+export const MAX_WORKERS = Head.WORDS - Head.RETIRED
 export const END = -1
 export const NO_CUT = 0x7fffffff
 /** Pairs of address and old value. An operation changes fewer words than this. */

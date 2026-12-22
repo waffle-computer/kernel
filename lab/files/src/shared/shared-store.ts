@@ -1247,8 +1247,20 @@ export class SharedStore implements Store {
   }
 
   /**
-   * Worker `gone` is proven stopped. Undo what it left half done, then close what it had open.
-   * Returns how many words were put back.
+   * Stop Worker `gone` from changing anything ever again, and close what it had open. Needs no proof that it
+   * has stopped running: it cannot be inside a change while we hold the lock, and it cannot win the lock
+   * afterwards. Call `terminate()` any time later. Its number is free again only when the Worker is gone.
+   */
+  retire(gone: number): void {
+    this.lock.take()
+    store(this.w, Head.RETIRED + gone, 1)
+    this.finishDying()
+    this.closeAllOf(gone)
+  }
+
+  /**
+   * Worker `gone` stopped by itself, perhaps inside a change, and is proven stopped. Undo what it left half
+   * done, then close what it had open. Returns how many words were put back.
    */
   recover(gone: number): number {
     const w = this.w
@@ -1259,21 +1271,33 @@ export class SharedStore implements Store {
       store(w, Head.UNDO, 0)
       // Take the dead Worker's lock over instead of opening it: its file may still be half freed.
       store(w, Head.LOCK, this.owner)
-      this.finishDying()
       Atomics.add(w, Head.RECOVERIES, 1)
-      Atomics.notify(w, Head.LOCK)
-    } else if (load(w, Head.DYING) !== 0) {
-      this.lock.take()
-      this.finishDying()
-    }
-    for (let handle = 1; handle < load(w, Head.HANDLE_HIGH); handle++) {
-      const h = this.at.handle + handle * H.WORDS
-      if (load(w, h + H.INODE) === 0 || load(w, h + H.OWNER) !== gone) continue
-      this.close(handle)
-    }
+    } else this.lock.take()
+    this.finishDying()
+    this.closeAllOf(gone)
     return undone
   }
 
+  /** A call of this Worker threw, as with a full stack: undo what it had begun. */
+  rollback(): number {
+    return this.lock.held() ? this.recover0() : 0
+  }
+
+  private recover0(): number {
+    const undone = load(this.w, Head.UNDO)
+    undoAll(this.w, this.at, undone)
+    store(this.w, Head.UNDO, 0)
+    this.finishDying()
+    return undone
+  }
+
+  private closeAllOf(gone: number): void {
+    const w = this.w
+    for (let handle = 1; handle < load(w, Head.HANDLE_HIGH); handle++) {
+      const h = this.at.handle + handle * H.WORDS
+      if (load(w, h + H.INODE) !== 0 && load(w, h + H.OWNER) === gone) this.close(handle)
+    }
+  }
 }
 
 export function isSequenceWord(at: Layout, address: number): boolean {

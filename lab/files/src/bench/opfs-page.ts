@@ -1,10 +1,18 @@
-;(globalThis as unknown as { lab: unknown }).lab = () =>
-  new Promise((resolve, reject) => {
+;(globalThis as unknown as { lab: unknown }).lab = (arg: { share: string; budget?: number }) =>
+  new Promise((resolve) => {
+    let partial: object = {}
     const w = new Worker("/opfs-worker.js", { type: "module" })
-    w.onerror = (e) => reject(new Error(e.message))
-    w.onmessage = (e: MessageEvent<{ ok?: unknown; error?: string }>) => {
+    const end = (more: object): void => {
+      clearTimeout(late)
       w.terminate()
-      if (e.data.error) reject(new Error(e.data.error))
-      else resolve({ isolated: crossOriginIsolated, ...(e.data.ok as object) })
+      resolve({ isolated: crossOriginIsolated, ...partial, ...more })
     }
+    const late = setTimeout(() => end({ cutShort: true }), 75_000)
+    w.onerror = (e) => end({ error: e.message })
+    w.onmessage = (e: MessageEvent<{ ok?: object; partial?: object; error?: string }>) => {
+      if (e.data.partial) partial = e.data.partial
+      if (e.data.error) end({ error: e.data.error })
+      if (e.data.ok) end(e.data.ok)
+    }
+    w.postMessage({ share: arg.share, budget: arg.budget ?? 25_000 })
   })

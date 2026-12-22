@@ -17,13 +17,15 @@ const { values } = parseArgs({
     arg: { type: "string", default: "{}" },
     label: { type: "string", default: "" },
     preload: { type: "string" },
+    /** Where the browser profile, and so OPFS, is. A RAM disk shows what the engine itself costs. */
+    profiles: { type: "string", default: process.env.TMPDIR ?? "/work/tmp" },
     "timeout-s": { type: "string", default: "120" },
   },
 })
 const page = values.page!
-const BROWSERS = "/work/cache/ms-playwright"
+const BROWSERS = process.env.PLAYWRIGHT_BROWSERS_PATH ?? "/work/cache/ms-playwright"
 const PROGRAMS = "/work/reports/waffle-speed/harness-scoreboard/.cache/programs/programs-v0.0.43"
-const pw = (await import("/work/projects/platform/node_modules/.bun/playwright-core@1.63.0/node_modules/playwright-core/index.mjs")) as typeof import("playwright-core")
+const pw = await import("playwright")
 const ENGINES = {
   chromium: { type: pw.chromium, path: `${BROWSERS}/chromium_headless_shell-1260/chrome-headless-shell-linux64/chrome-headless-shell` },
   firefox: { type: pw.firefox, path: `${BROWSERS}/firefox-1572/firefox/firefox` },
@@ -50,7 +52,7 @@ const server = Bun.serve({
 mkdirSync(values.out, { recursive: true })
 let failed = false
 for (const engine of values.engines.split(",") as (keyof typeof ENGINES)[]) {
-  const profile = await mkdtemp("/work/tmp/rf-")
+  const profile = await mkdtemp(`${values.profiles}/rf-`)
   const before = loadavg()[0]!
   const started = Date.now()
   let record: Record<string, unknown>
@@ -78,7 +80,7 @@ for (const engine of values.engines.split(",") as (keyof typeof ENGINES)[]) {
   }
   if (values.preload) record.syncLog = await Bun.file(`${profile}/sync.log`).text().catch(() => "")
   await rm(profile, { recursive: true, force: true, maxRetries: 3 })
-  const row = { page, engine, label: values.label, arg: JSON.parse(values.arg) as unknown, at: new Date().toISOString(), seconds: (Date.now() - started) / 1000, load1: { before, after: loadavg()[0] }, cores: cpus().length, ...record }
+  const row = { page, engine, label: values.label, profiles: values.profiles, arg: JSON.parse(values.arg) as unknown, at: new Date().toISOString(), seconds: (Date.now() - started) / 1000, load1: { before, after: loadavg()[0] }, cores: cpus().length, ...record }
   const file = join(values.out, `${page}${values.label ? `-${values.label}` : ""}-${engine}.json`)
   await Bun.write(file, `${JSON.stringify(row, null, 1)}\n`)
   console.log(engine, record.failed ? `FAILED ${record.failed as string}` : "ok", row.seconds, "s", file)

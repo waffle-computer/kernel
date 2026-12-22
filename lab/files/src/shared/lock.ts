@@ -17,6 +17,21 @@ export class SharedLock {
   ) {}
 
   take(): void {
+    this.win()
+    if (this.words[Head.RETIRED + this.owner] !== 0) this.leave()
+  }
+
+  /** This Worker is being stopped. Whoever stops it holds the lock while saying so, so nothing is half done. */
+  private leave(): never {
+    this.drop()
+    for (;;) Atomics.wait(this.words, Head.RETIRED + this.owner, 1)
+  }
+
+  held(): boolean {
+    return Atomics.load(this.words, Head.LOCK) === this.owner
+  }
+
+  private win(): void {
     const w = this.words
     if (Atomics.compareExchange(w, Head.LOCK, 0, this.owner) === 0) return
     for (;;) {

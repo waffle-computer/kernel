@@ -2,16 +2,20 @@ import { FileType, ROOT_INO } from "../store.ts"
 import { DentryField as D, DentryFlag, DIRECT_PAGES, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
 import type { SharedStore } from "./shared-store.ts"
 
-/** Every broken rule in the shared state. Call it while nobody changes anything. */
+/** Every broken rule in the shared state. Holds the lock, so other Workers may go on running. */
 export function check(store: SharedStore): string[] {
+  store.lock.take()
+  const bad = inspect(store)
+  store.lock.drop()
+  return bad
+}
+function inspect(store: SharedStore): string[] {
   const { w, at } = store
   const f = new Float64Array(store.memory)
   const bad: string[] = []
   const say = (text: string): void => void (bad.length < 20 && bad.push(text))
-  if (w[Head.LOCK] !== 0) say(`lock held by ${w[Head.LOCK]}`)
   if (w[Head.UNDO] !== 0) say(`undo log has ${w[Head.UNDO]} entries`)
   if ((w[Head.NAMES]! & 1) !== 0) say("names are open")
-  if (w[Head.DYING] !== 0) say(`inode ${w[Head.DYING]} is half freed`)
 
   const chain = (what: string, head: number, table: number, words: number, link: number, limit: number): Set<number> => {
     const seen = new Set<number>()
@@ -124,7 +128,7 @@ export function check(store: SharedStore): string[] {
     const named = links.get(ino) ?? 0
     const wanted = !isDirectory ? named : reached.has(ino) ? 2 + (children.get(ino) ?? 0) : 0
     if (w[r + I.NLINK] !== wanted) say(`inode ${ino} nlink ${w[r + I.NLINK]}, want ${wanted}`)
-    if (!reached.has(ino) && w[r + I.OPENS] === 0) say(`inode ${ino} has no name and no handle`)
+    if (!reached.has(ino) && w[r + I.OPENS] === 0 && w[Head.DYING] !== ino) say(`inode ${ino} has no name and no handle`)
     if (isDirectory) continue
     const pages = Math.ceil(f[(r + I.SIZE) >> 1]! / PAGE)
     for (let i = 0; i < DIRECT_PAGES; i++) {
