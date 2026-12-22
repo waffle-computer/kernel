@@ -424,7 +424,9 @@ export class SharedDisk {
     }
     // Pages must not change while they are copied: this is the simple version, which holds the lock.
     try {
+      const { writeMs, flushMs, written } = this.log
       this.log = LogWriter.create(this.spare!, ++this.generation)
+      Object.assign(this.log, { writeMs, flushMs, written })
       this.writeGroup(copies, old)
       this.log.flush()
       this.clearDirty()

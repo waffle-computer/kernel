@@ -13,7 +13,7 @@ const talk = <T>(worker: Worker, message: unknown, key: string): Promise<T> =>
     worker.postMessage(message)
   })
 
-/** Mean per commit. The log's own sums start again with each new log file. */
+/** Mean per commit, new log files included. */
 function perCommit(w: Int32Array): Record<string, number> | undefined {
   const n = w[Head.COMMITS]!
   if (n === 0) return undefined
