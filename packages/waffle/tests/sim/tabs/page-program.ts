@@ -6,10 +6,12 @@ import {
   type PresenceStartup,
   type PresenceState,
 } from "../../../vfs/ownership/presence.js"
-import type { JsonValue } from "../../../vfs/public/types.js"
+import type { JsonValue, RuntimeView } from "../../../vfs/public/types.js"
+import type { ViewGrants } from "../../../vfs/ownership/view-registry.js"
 import { RuntimeStartupStage } from "../../../vfs/shared/startup-stage.js"
 import { WORKSPACE, type KernelThread } from "./light-protocol.js"
 import { LightRuntime } from "./light-runtime.js"
+import type { DeskWatch } from "./mirrors/desk-protocol.js"
 import { observedHost, type HostWatch } from "./observed-host.js"
 
 /** What the simulation hears of a page, each at the moment the page itself does. */
@@ -29,7 +31,19 @@ export interface PageSetup {
   readonly park: StorageParkPolicy
   readonly startKernel: () => KernelThread
   readonly watch: PageWatch
+  /** For a page that shares terminals. */
+  readonly desk?: DeskWatch
 }
+
+/** What the page's app does with the workspace besides opening it. */
+export interface PageApp {
+  /** What a leading page lets each follower use. */
+  grants(): ViewGrants
+  /** The page follows, and this is what it sees. Undefined once it does not. */
+  follow(view: RuntimeView | undefined): void
+}
+
+const PLAIN_APP: PageApp = { grants: () => ({}), follow: () => {} }
 
 let presence: PagePresence | undefined
 let lastId = 0
@@ -61,16 +75,16 @@ export interface SharedState {
 let tenure = 0
 let served: LeaderLease | undefined
 
-function serve(leader: string, lease: LeaderLease | undefined): void {
+function serve(leader: string, lease: LeaderLease | undefined, app: PageApp): void {
   if (!lease || lease === served) return
   served = lease
   tenure += 1
-  lease.serve(() => ({}))
+  lease.serve(() => app.grants())
   lease.publish({ leader, tenure } satisfies SharedState as unknown as JsonValue)
 }
 
 /** Take part in the workspace's presence, as an app does when it opens. */
-export function join(setup: PageSetup): void {
+export function join(setup: PageSetup, app: PageApp = PLAIN_APP): void {
   if (presence && presence.state.role !== PresenceRole.Ended) return
   const { name, watch } = setup
   const newId = () => {
@@ -83,7 +97,8 @@ export function join(setup: PageSetup): void {
   const joined = new PagePresence(WORKSPACE, { start: (startup) => start(setup, startup) }, host)
   presence = joined
   joined.onChange = (state) => {
-    if (state.role === PresenceRole.Leader) serve(id, joined.lease)
+    if (state.role === PresenceRole.Leader) serve(id, joined.lease, app)
+    app.follow(joined.view)
     watch.changed(state)
   }
   // It may have ended before anyone could listen.
@@ -92,6 +107,11 @@ export function join(setup: PageSetup): void {
 
 export async function leave(): Promise<void> {
   await presence?.leave()
+}
+
+/** The page's lease on the workspace while it leads. */
+export function lease(): LeaderLease | undefined {
+  return presence?.lease
 }
 
 /** What this page sees of the leader it follows. */

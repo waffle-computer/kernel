@@ -37,7 +37,8 @@ function unsettled(site: TabsSite, tab: Tab): string | undefined {
   if (!leader?.alive || !leader.leads || leader.id !== tab.state.leaderId)
     return "a page follows one that does not lead"
   if (tab.kind.revision !== leader.kind.revision) return undefined
-  if (tab.page.program.seen()?.leader !== leader.id) return "a follower sees nothing of its leader"
+  if (tab.views && tab.page.program.seen()?.leader !== leader.id)
+    return "a follower sees nothing of its leader"
   return undefined
 }
 

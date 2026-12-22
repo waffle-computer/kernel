@@ -4,6 +4,9 @@ import type { Actor, Tick } from "../simulator.ts"
 import type * as pageProgram from "./page-program.ts"
 import type { ReachedFiles } from "./workspace-files.ts"
 
+/** What every page program here can do. */
+export type PageProgram = Pick<typeof pageProgram, "join" | "leave" | "seen">
+
 /** What a page was told about the storage of its runtime. */
 export const Told = {
   /** Its present runtime has not said yet that it has the workspace. */
@@ -44,9 +47,11 @@ export class Tab {
   private runtime: TabKernel | undefined
   private crashed = false
   private intactAt: Tick = -Infinity
+  /** The leader whose view the user closed. */
+  private unviewed: string | undefined
 
   constructor(
-    readonly page: Actor<typeof pageProgram>,
+    readonly page: Actor<PageProgram>,
     readonly kind: TabKind,
   ) {}
 
@@ -151,6 +156,16 @@ export class Tab {
   tellLeaderLock(held: boolean): void {
     this.leaderLock = held
     if (held) this.refusedInARow = 0
+  }
+
+  /** The user closed what the page shows of the leader that it follows now. */
+  stopsViewing(): void {
+    this.unviewed = this.presence.leaderId
+  }
+
+  /** The page should see what its leader shares. */
+  get views(): boolean {
+    return this.unviewed === undefined || this.unviewed !== this.presence.leaderId
   }
 
   leaves(): void {

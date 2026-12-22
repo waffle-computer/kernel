@@ -10,6 +10,8 @@ export interface HostWatch {
   /** The page's runtime parked, resumed or ended its storage. */
   storage(change: StorageChange, loss: OwnerLoss | undefined): void
   posted(channel: string, message: unknown): void
+  heard(channel: string, message: unknown): void
+  closed(channel: string): void
   /** The page remembers in `localStorage` that it led. */
   remembered(): void
   /** Whether the browser turns this request for the leader lock down. */
@@ -85,13 +87,19 @@ export function observedHost(
       watch.remembered()
     },
     channel: (name, receive) => {
-      const channel = host.channel(name, receive)
+      const channel = host.channel(name, (message) => {
+        watch.heard(name, message)
+        receive(message)
+      })
       return {
         post: (message) => {
           watch.posted(name, message)
           channel.post(message as never)
         },
-        close: () => channel.close(),
+        close: () => {
+          channel.close()
+          watch.closed(name)
+        },
       }
     },
   }

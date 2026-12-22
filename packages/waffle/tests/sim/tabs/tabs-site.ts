@@ -15,14 +15,13 @@ import {
 } from "../simulator.ts"
 import type * as kernelProgram from "./light-kernel-program.ts"
 import { KernelStep, WORKSPACE, type KernelThread } from "./light-protocol.ts"
-import type * as pageProgram from "./page-program.ts"
 import type { PageSetup, PageWatch } from "./page-program.ts"
 import { PresenceRules } from "./presence-rules.ts"
-import { Tab, Told, type TabKind } from "./tab.ts"
+import { Tab, Told, type PageProgram, type TabKind } from "./tab.ts"
 import { WorkspaceFiles, type ReachedFiles } from "./workspace-files.ts"
 
 export interface TabPrograms {
-  readonly page: Program<typeof pageProgram>
+  readonly page: Program<PageProgram>
   readonly kernel: Program<typeof kernelProgram>
 }
 
@@ -66,7 +65,7 @@ export class TabsSite {
   private readonly exits = new Map<string, () => void>()
 
   constructor(
-    private readonly world: World,
+    protected readonly world: World,
     private readonly programs: TabPrograms,
     private readonly engine: Engine,
     ledBeforeNow: boolean,
@@ -120,7 +119,7 @@ export class TabsSite {
   async ask<T>(
     tab: Tab,
     label: string,
-    task: (program: typeof pageProgram) => T,
+    task: (program: PageProgram) => T,
   ): Promise<Awaited<T> | undefined> {
     try {
       return await this.world.call(tab.page, label, task)
@@ -131,14 +130,18 @@ export class TabsSite {
   }
 
   join(tab: Tab): void {
-    const setup: PageSetup = {
+    const setup = this.setup(tab)
+    void this.ask(tab, "join", (program) => program.join(setup))
+  }
+
+  protected setup(tab: Tab): PageSetup {
+    return {
       name: tab.page.name,
       revision: tab.kind.revision,
       park: tab.kind.park,
       startKernel: () => this.startKernel(tab),
       watch: this.watch(tab),
     }
-    void this.ask(tab, "join", (program) => program.join(setup))
   }
 
   leave(tab: Tab): Promise<unknown> {
@@ -309,14 +312,24 @@ export class TabsSite {
       leaderLock: (held) => tab.tellLeaderLock(held),
       storage: (change) => tab.tell(CHANGE_TOLD[change] ?? tab.told),
       posted: (channel, message) => {
-        if (channel !== presenceChannelName(WORKSPACE)) return
+        if (channel !== presenceChannelName(WORKSPACE)) return this.viewSends(tab, channel, message)
         this.world.note({ says: message })
         this.rules.posted(tab, message as PresenceMessage)
       },
+      heard: (channel, message) => this.viewHears(tab, channel, message),
+      closed: (channel) => this.viewCloses(tab, channel),
       remembered: () => this.rules.remembered(tab),
       refusesLeaderLock: () => tab.isRefused(),
     }
   }
+
+  /** `tab` sends `message` to the page at the other end of a view. */
+  protected viewSends(_tab: Tab, _channel: string, _message: unknown): void {}
+
+  /** `tab` hears `message`, from any page. */
+  protected viewHears(_tab: Tab, _channel: string, _message: unknown): void {}
+
+  protected viewCloses(_tab: Tab, _channel: string): void {}
 
   private changed(tab: Tab, state: PresenceState): void {
     tab.changed(state)
@@ -324,7 +337,7 @@ export class TabsSite {
     if (state.role === PresenceRole.Ended) this.rules.ended(tab, state, this.tabs)
   }
 
-  private one(stream: string, values: readonly number[]): number {
+  protected one(stream: string, values: readonly number[]): number {
     return values[this.world.pick(stream, values.length)]!
   }
 }
