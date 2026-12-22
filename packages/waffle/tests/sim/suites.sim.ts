@@ -11,6 +11,8 @@ import { suites } from "./suites.ts"
 const MAIN = join(import.meta.dir, "main.ts")
 /** Enough for every suite to reach its rare states. */
 const SEEDS = Array.from({ length: 24 }, (_, seed) => BigInt(seed))
+/** Only for a run that hangs. A busy machine may take far longer than usual. */
+const HANG_MS = 180_000
 const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
 afterAll(() => rm(out, { recursive: true, force: true }))
 
@@ -20,7 +22,8 @@ function campaign(suite: Suite, options: Partial<CampaignOptions> = {}) {
 }
 
 for (const suite of suites) {
-  test(`${suite.name}: holds, and gives the same bytes in three processes and three shares`, async () => {
+  const promise = "holds, and gives the same bytes in three processes and three shares"
+  test(`${suite.name}: ${promise}`, { timeout: HANG_MS }, async () => {
     const [once, again, shared] = await Promise.all([
       campaign(suite),
       campaign(suite),
@@ -41,10 +44,14 @@ for (const suite of suites) {
   })
 
   for (const mutant of suite.mutants) {
-    test(`${suite.name}: ${mutant.caughtBy} catches ${mutant.name}`, async () => {
-      const { problems, failures } = await campaign(suite, { mutant: mutant.name })
-      expect(problems).toEqual([])
-      expect(failures.map(({ violation }) => violation.property)).toContain(mutant.caughtBy)
-    })
+    test(
+      `${suite.name}: ${mutant.caughtBy} catches ${mutant.name}`,
+      { timeout: HANG_MS },
+      async () => {
+        const { problems, failures } = await campaign(suite, { mutant: mutant.name })
+        expect(problems).toEqual([])
+        expect(failures.map(({ violation }) => violation.property)).toContain(mutant.caughtBy)
+      },
+    )
   }
 }

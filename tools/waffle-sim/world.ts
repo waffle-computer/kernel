@@ -112,6 +112,10 @@ export class World implements ActorWorld {
   ): Promise<Awaited<Result>> {
     const { promise, resolve, reject } = Promise.withResolvers<Awaited<Result>>()
     const pending: PendingCall = { actor: actor as Actor, label, reject }
+    if (!actor.alive) {
+      this.refuse(pending)
+      return promise
+    }
     const answer = (settle: () => void): void => {
       this.calls.delete(pending)
       this.reply(label, settle)
@@ -141,8 +145,13 @@ export class World implements ActorWorld {
     this.waiters.drop(actor)
     for (const call of Array.from(this.calls).filter((pending) => pending.actor === actor)) {
       this.calls.delete(call)
-      this.reply(call.label, () => call.reject(new ActorKilledError(`${actor.name} was killed`)))
+      this.refuse(call)
     }
+  }
+
+  /** Tell the caller, in a later event, that nobody is left to answer. */
+  private refuse({ actor, label, reject }: PendingCall): void {
+    this.reply(label, () => reject(new ActorKilledError(`${actor.name} was killed`)))
   }
 
   freeze(actor: Actor): void {

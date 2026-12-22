@@ -147,3 +147,16 @@ test("a killed actor answers nothing, and whoever called it hears why", async ()
   expect(verdict).toBe(Verdict.PASSED)
   expect(String(failure)).toBe("ActorKilledError: page#1 was killed")
 })
+
+test("a call to an actor that is already dead fails instead of waiting forever", async () => {
+  let failure: unknown
+  const { verdict } = await simulate(async (world) => {
+    const page = world.spawn("page", program)
+    await world.call(page, "started", () => undefined)
+    world.kill(page)
+    const late = world.call(page, "sleep", (exports) => exports.sleep(10))
+    await late.catch((error: unknown) => (failure = error))
+  })
+  expect(verdict).toBe(Verdict.PASSED)
+  expect(String(failure)).toBe("ActorKilledError: page#1 was killed")
+})
