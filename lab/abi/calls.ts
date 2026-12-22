@@ -109,6 +109,8 @@ export interface Calls<P> {
   tick(p: P): number
   /** The calls it made have used up its turn, and it gives way after this one. */
   spent(p: P): boolean
+  /** A signal handler ended the call that it waited in, so the same arguments mean a new call. */
+  interrupted?(p: P): void
 
   argv(p: P): StringBlock
   environ(p: P): StringBlock
@@ -157,8 +159,10 @@ export interface Calls<P> {
   ppid(p: P): number
   getpgid(p: P, pid: number): number
   setpgid(p: P, pid: number, pgid: number): number
+  setsid?(p: P): number
   /** Another signal mask for as long as a call waits. `endSuspend` puts the old one back. */
   maskDuring?(p: P, set: bigint): void
+  getsid?(p: P, pid: number): number
   kill(p: P, pid: number, signal: number): number
   killGroup(p: P, pgid: number, signal: number): number
   waitid(p: P, idtype: number, id: number, options: number, out: ChildEvent): number

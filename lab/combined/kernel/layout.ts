@@ -35,6 +35,8 @@ export enum G {
   ProcessLimit = 56,
   /** What the disk Worker is doing, see `Doing`. */
   DiskDoing = 57,
+  /** How many processes are stopped. */
+  Stopped = 58,
   WORDS = 64,
 }
 
@@ -79,7 +81,22 @@ export enum P {
   Uid = 30,
   Gid = 31,
   Fds = 32,
-  WORDS = 32 + MAX_FDS,
+  Session = 32 + MAX_FDS,
+  /** The signal that stopped it, or 0. */
+  Stopped = 33 + MAX_FDS,
+  /** What `waitid` has not told its parent yet, and the signal that did it. */
+  News = 34 + MAX_FDS,
+  NewsSignal = 35 + MAX_FDS,
+  /** It does not want SIGCHLD when a child stops. */
+  NoChildStop = 36 + MAX_FDS,
+  /** It has called `exec`, so its parent can't move it to another group any more. */
+  Executed = 37 + MAX_FDS,
+  WORDS = 40 + MAX_FDS,
+}
+export enum ChildNews {
+  NONE = 0,
+  STOPPED = 1,
+  CONTINUED = 2,
 }
 export enum ProcState {
   Free = 0,
@@ -238,13 +255,19 @@ export enum Errno {
   NOSYS = 52,
   NOTDIR = 54,
   NOTTY = 59,
+  PERM = 63,
   PIPE = 64,
   ROFS = 69,
   SPIPE = 70,
   SRCH = 71,
 }
 export enum Signal {
+  HUP = 1,
   INT = 2,
+  ILL = 4,
+  TRAP = 5,
+  BUS = 7,
+  FPE = 8,
   KILL = 9,
   SEGV = 11,
   PIPE = 13,
@@ -256,6 +279,7 @@ export enum Signal {
   TTOU = 22,
   URG = 23,
   WINCH = 28,
+  SYS = 31,
 }
 /** The tables hold signals 1 to 31, each as the bit of its number. */
 export const MAX_SIGNAL = 31

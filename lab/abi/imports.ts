@@ -545,6 +545,8 @@ export function makeImports<P>(
     "runtime_proc.parent_process_id": () => calls.ppid(seat.proc),
     "runtime_proc.getpgid": (target: number) => calls.getpgid(seat.proc, target),
     "runtime_proc.setpgid": (target: number, group: number) => calls.setpgid(seat.proc, target, group),
+    "runtime_proc.setsid": () => calls.setsid?.(seat.proc) ?? -ENOSYS,
+    "runtime_proc.getsid": (target: number) => calls.getsid?.(seat.proc, target) ?? -ENOSYS,
     "runtime_proc.probe_process": (target: number) => calls.kill(seat.proc, target, 0),
     "runtime_proc.fork_reserve": () => calls.forkReserve(seat.proc),
     "runtime_proc.fork_resume": () => calls.forkResume(seat.proc),

@@ -81,6 +81,10 @@ export class ParkHost extends Host {
   }
   tick(p: Task): number {
     if (host.calling) return 0
+    while (this.kernel.isStopped(p.slot)) {
+      this.kernel.blockWhileStopped(p.slot)
+      this.park(p)
+    }
     if (this.calls.gone(p)) return GONE
     if (++this.checkpoints % BREATH_CHECKPOINTS === 0) this.kernel.breathe()
     if (this.hasOthers(p.image!) && performance.now() >= this.sliceEnd) this.moveOut(p.image!)
@@ -94,8 +98,8 @@ export class ParkHost extends Host {
       const wake = kernel.workerWake
       if (this.hasOthers(p.image!)) this.moveOut(p.image!)
       const left = p.until - performance.now()
-      if (left <= 0 || kernel.proc(p.slot, P.Wake) !== seen) break
-      kernel.sleep(wake, Math.min(left, NAP_MS))
+      if (!kernel.isStopped(p.slot) && (left <= 0 || kernel.proc(p.slot, P.Wake) !== seen)) break
+      kernel.sleep(wake, left > 0 ? Math.min(left, NAP_MS) : NAP_MS)
       kernel.breathe()
     }
     p.deadline = Infinity

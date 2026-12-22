@@ -136,8 +136,9 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
       else result = spec.call(a, b, c, d)
     }
     if (result === GONE) throw LEAVE
-    await handlers(seat)
+    // One that is stopped runs its handlers when it goes on.
     if (calls.spent(seat.proc)) await rest(seat.proc)
+    await handlers(seat)
     return result
   }
   return {
@@ -179,6 +180,11 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
  * returns when the wait may be over. Handlers run on the guest's own stack.
  */
 export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placement<P> {
+  /** A program that is stopped, by this call or by another program, sleeps in `spent` until it goes on. */
+  function rest(p: P): void {
+    calls.spent(p)
+    if (calls.gone(p)) throw LEAVE
+  }
   function handlers(seat: Seat<P>): number {
     const { progress, deadline, request } = seat
     let first = 0
@@ -205,6 +211,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       else result = spec.call(a, b, c, d)
     }
     if (result === GONE) throw LEAVE
+    rest(seat.proc)
     handlers(seat)
     return result
   }
@@ -216,6 +223,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
         if (first !== SLOW) return first
         const result = call(a, b, c, d)
         if (result === GONE) throw LEAVE
+        if (result !== BLOCK) rest(seat.proc)
         if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
         return finish(seat, spec, result, a, b, c, d)
       }

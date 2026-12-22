@@ -6,11 +6,12 @@ import {
   BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
 } from "../abi/calls.ts"
 import {
-  Access, ChildCode, EACCES, EAGAIN, EBADF, EINTR, EINVAL, EISDIR, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
+  Access, EACCES, EAGAIN, EBADF, EFAULT, EINTR, EINVAL, EISDIR, ENOENT, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, ENXIO, EPERM, EPIPE, ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
 } from "../abi/wire.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import type { Files } from "./files.ts"
-import { Disposition, type Kernel, MaskChange, WaitFor } from "./kernel/kernel.ts"
+import { codeOf, valueOf } from "./kernel/child-status.ts"
+import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
 import { exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
 import { host } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
@@ -25,6 +26,7 @@ const EXEC_BITS = 0o111
 const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
 const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
+const SPACE_CHILD_STOP = 0x100
 const SPACE_CHILD_WAIT = 0x200
 /** `/dev/tty` was opened, which stands for the terminal of the process. Never an errno. */
 const OWN_TERMINAL = -0x20000
@@ -61,6 +63,9 @@ function kindOf(type: number, aux: number): FileKind {
   if (type === FileType.DIR) return FileKind.Directory
   if (type === FileType.CHAR) return FileKind.Device
   return aux > 0 ? FileKind.Image : FileKind.Regular
+}
+function eventsOf(options: number): number {
+  return (options & WaitOption.EXITED ? WaitEvent.Ended : 0) | (options & WaitOption.STOPPED ? WaitEvent.Stopped : 0) | (options & WaitOption.CONTINUED ? WaitEvent.Continued : 0)
 }
 function waitFor(idtype: number): WaitFor {
   if (idtype === WaitId.PID) return WaitFor.Pid
@@ -105,7 +110,7 @@ export class CombinedCalls implements Calls<Task> {
 
   gone(p: Task): boolean {
     if (p.alarm !== Infinity) this.ring(p)
-    return p.over !== undefined || this.kernel.proc(p.slot, P.Kill) !== 0
+    return p.over !== undefined || this.kernel.isEnding(p.slot)
   }
   /** Every wait and every loop check asks `gone` first, so an alarm needs no timer of its own. */
   private ring(p: Task): void {
@@ -122,7 +127,7 @@ export class CombinedCalls implements Calls<Task> {
     return !host.calling && this.kernel.deliverable(p.slot)
   }
   spent(p: Task): boolean {
-    if (this.credit > 0 || host.calling) return false
+    if (host.calling || (this.credit > 0 && !this.kernel.proc(p.slot, P.Stopped))) return false
     // A call that is over asks once more before it waits, so the answer has to stay the same until then.
     if (this.lifecycle.tick(p) === BLOCK) return true
     this.credit = this.lifecycle.meteredCalls || Infinity
@@ -562,19 +567,24 @@ export class CombinedCalls implements Calls<Task> {
   }
   getpgid(p: Task, pid: number): number {
     const slot = this.slotOf(p, pid)
-    return slot < 0 ? -71 : this.kernel.proc(slot, P.Group)
+    return slot < 0 ? -ESRCH : this.kernel.proc(slot, P.Group)
   }
   setpgid(p: Task, pid: number, pgid: number): number {
     if (pgid < 0) return -EINVAL
     const slot = this.slotOf(p, pid)
-    if (slot < 0 || (slot !== p.slot && this.kernel.proc(slot, P.Parent) !== p.slot)) return -71
-    this.kernel.setProc(slot, P.Group, pgid || this.kernel.proc(slot, P.Pid))
-    return 0
+    return slot < 0 ? -ESRCH : this.kernel.setpgid(p.slot, slot, pgid)
+  }
+  setsid(p: Task): number {
+    return this.kernel.setsid(p.slot)
+  }
+  getsid(p: Task, pid: number): number {
+    const slot = this.slotOf(p, pid)
+    return slot < 0 ? -ESRCH : this.kernel.proc(slot, P.Session)
   }
   kill(p: Task, pid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
     if (pid === 1) return signal === 0 ? 0 : -EPERM
-    const result = this.kernel.kill(pid || p.pid, signal)
+    const result = this.kernel.kill(pid || p.pid, signal, p.pid)
     return this.gone(p) ? GONE : result
   }
   killGroup(p: Task, pgid: number, signal: number): number {
@@ -589,7 +599,7 @@ export class CombinedCalls implements Calls<Task> {
   waitid(p: Task, idtype: number, id: number, options: number, out: ChildEvent): number {
     if (!(options & (WaitOption.EXITED | WaitOption.STOPPED | WaitOption.CONTINUED))) return -EINVAL
     const which = waitFor(idtype)
-    const result = this.kernel.wait(p.slot, which, id, !(options & WaitOption.NOHANG), this.out, (options & WaitOption.NOWAIT) !== 0)
+    const result = this.kernel.wait(p.slot, which, id, !(options & WaitOption.NOHANG), this.out, (options & WaitOption.NOWAIT) !== 0, eventsOf(options))
     if (result < 0) return result
     const status = this.out[1]!
     out.pid = this.out[0]!
@@ -675,7 +685,7 @@ export class CombinedCalls implements Calls<Task> {
       case SignalMode.DEFAULT:
       case SignalMode.IGNORE:
       case SignalMode.HANDLE: {
-        const result = real ? kernel.dispose(p.slot, signal, mode & SignalMode.MASK as number, (mode & SPACE_CHILD_WAIT) !== 0) : 0
+        const result = real ? kernel.dispose(p.slot, signal, mode & SignalMode.MASK as number, (mode & SPACE_CHILD_WAIT) !== 0, (mode & SPACE_CHILD_STOP) !== 0) : 0
         return this.gone(p) ? GONE : result
       }
       case SignalMode.RAISE:
@@ -755,11 +765,6 @@ function openName(path: string): number {
   if (number !== undefined) return Number(number)
   return name === undefined ? NO_NAME : STDIO[name]!
 }
-
-/** The low 7 bits of a status word are the signal that ended the process. */
-const signalOf = (status: number): number => status & 0x7f
-const codeOf = (status: number): number => (signalOf(status) ? ChildCode.KILLED : ChildCode.EXITED)
-const valueOf = (status: number): number => signalOf(status) || (status >> 8) & 0xff
 
 function readDevice(rdev: number, into: Uint8Array): number {
   if (rdev === Device.NULL) return 0

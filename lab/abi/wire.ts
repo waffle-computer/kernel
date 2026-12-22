@@ -91,8 +91,12 @@ export enum WaitId {
   PGID = 2,
 }
 export enum ChildCode {
+  /** Not from a child, but from a process that called `kill`. */
+  SENT = 0,
   EXITED = 1,
   KILLED = 2,
+  STOPPED = 5,
+  CONTINUED = 6,
 }
 
 /** Guest linear memory. Growing detaches the buffer, which shows as a zero-length view. */

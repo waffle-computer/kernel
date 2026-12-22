@@ -100,6 +100,7 @@ export class SuspendHost extends Host {
   }
   tick(p: Task): number {
     if (host.calling) return 0
+    if (this.kernel.isStopped(p.slot)) return this.kernel.blockWhileStopped(p.slot)
     if (this.calls.gone(p)) return GONE
     if (++this.checkpoints % BREATH_CHECKPOINTS === 0) this.kernel.breathe()
     const time = performance.now()
@@ -164,6 +165,9 @@ export class SuspendHost extends Host {
   private wake(p: Task): void {
     const { resume } = p
     if (!resume) return
+    p.seen = this.kernel.proc(p.slot, P.Wake)
+    // What it waited for can wait until it goes on. That is another wake-up.
+    if (this.kernel.isStopped(p.slot)) return
     p.resume = undefined
     this.waiting.delete(p.slot)
     clearTimeout(p.timer)
