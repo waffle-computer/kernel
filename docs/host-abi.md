@@ -1116,6 +1116,24 @@ if the guest later closes or renumbers the `/` preopen.
   for a directory that has since been removed still climbs to the parent it had, as on Linux;
   names inside the removed directory return `ENOENT` (44).
 - A lookup that follows more than 40 links returns `ELOOP` (32); 40 is allowed.
+- `ENAMETOOLONG` (37) is for one pathname or link target of more than 4,096 bytes, or one name of
+  more than 255. Links may be longer than that together, and may lead deeper than one pathname can.
+- A file that is loaded when it is first looked up (`filesystem.registerLazyPaths`) is looked up by
+  every name its pathname goes by. When `path_open`, `path_filestat_get` or `runtime_fs.path_probe`
+  finds a name missing, it asks the loader for these, in this order, until the lookup finds
+  something. Only then does it report the file missing or create it.
+  1. The pathname the guest passed. With `/lib -> usr/lib` and `/lib/libz.so -> libz.so.1`, say
+     that is `/lib/libz.so`.
+  2. The name the last final link gives, with links to directories left as they are written:
+     `/lib/libz.so.1`.
+  3. The place without any link: `/usr/lib/libz.so.1`.
+  4. The pathname after each link followed, in that order: the link's target in place of the link,
+     then the names that were left. Here that adds `/usr/lib/libz.so`.
+
+  The loader is asked only for names below a registered prefix, and for each once per lookup. If it
+  fails for one, the others are still tried, and the error is reported if none brings the file. A
+  loaded link adds the names it leads to. `.` and `..` are taken out of a name as text. A guest
+  confined to a directory never makes the loader run for a name outside it.
 - `path_readlink` returns the target exactly as written.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and
   `path_open` without the follow flag (`path_open` then returns `ENOTDIR`, 54, with
@@ -3998,8 +4016,11 @@ Any other batch containing an absolute name returns `EPERM` before lookup. A sym
 One request keeps the filesystem from serving anyone else, so its work has a limit. The pathnames
 and the targets of all links followed on them may hold 131,072 names, which is what 64 pathnames of
 4,096 bytes can hold without links. A name looked up again, after a lazy path was fetched, counts
-again. A list that needs more returns `ELOOP`, errno 32, and says nothing about a match. One
-`path_filestat_get` per pathname, which has no such limit, still gives the answer.
+again, so a list without links can reach the limit too. The limit is checked before each pathname
+but the first: the one that goes over it is still finished, and can match. If another one follows,
+the call returns `ELOOP`, errno 32, and says nothing about a match. Probing the pathnames one at a
+time, in order, still gives the answer. Those are separate requests, so the tree can change between
+them.
 
 A list that is empty, does not end in a NUL, or holds more than 64
 pathnames returns `EINVAL`, errno 28, as does any other `kind`, before any lookup or write. The
