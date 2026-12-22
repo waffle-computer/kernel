@@ -41,7 +41,6 @@ const MASKS_A_TURN = 256
 
 /** What `stat` answers for one inode, as the program wants it, and for which version of the inode. */
 enum Record {
-  WORDS_FOR_PROGRAM = 24,
   INO = 24,
   SEQ = 25,
   WORDS = 32,
@@ -444,7 +443,31 @@ function makeCore({ kernel }: CombinedCalls, step?: () => void) {
     // An inode that was freed and used again has another version too.
     const isKnown = records[record + Record.INO] === ino && records[record + Record.SEQ] === w[At.INODES + ino * I.WORDS + I.SEQ]
     if (!isKnown && !read(ino, record)) return NOT_HERE
-    for (let i = 0; i < Record.WORDS_FOR_PROGRAM; i++) view.setInt32(out + i * 4, records[record + i]!, true)
+    // Without a loop this takes a third of the time in Firefox and WebKit, and the same in Chromium.
+    view.setInt32(out, records[record]!, true)
+    view.setInt32(out + 4, records[record + 1]!, true)
+    view.setInt32(out + 8, records[record + 2]!, true)
+    view.setInt32(out + 12, records[record + 3]!, true)
+    view.setInt32(out + 16, records[record + 4]!, true)
+    view.setInt32(out + 20, records[record + 5]!, true)
+    view.setInt32(out + 24, records[record + 6]!, true)
+    view.setInt32(out + 28, records[record + 7]!, true)
+    view.setInt32(out + 32, records[record + 8]!, true)
+    view.setInt32(out + 36, records[record + 9]!, true)
+    view.setInt32(out + 40, records[record + 10]!, true)
+    view.setInt32(out + 44, records[record + 11]!, true)
+    view.setInt32(out + 48, records[record + 12]!, true)
+    view.setInt32(out + 52, records[record + 13]!, true)
+    view.setInt32(out + 56, records[record + 14]!, true)
+    view.setInt32(out + 60, records[record + 15]!, true)
+    view.setInt32(out + 64, records[record + 16]!, true)
+    view.setInt32(out + 68, records[record + 17]!, true)
+    view.setInt32(out + 72, records[record + 18]!, true)
+    view.setInt32(out + 76, records[record + 19]!, true)
+    view.setInt32(out + 80, records[record + 20]!, true)
+    view.setInt32(out + 84, records[record + 21]!, true)
+    view.setInt32(out + 88, records[record + 22]!, true)
+    view.setInt32(out + 92, records[record + 23]!, true)
     return 0
   }
   /** Fill a record from the tables. False when the inode or its name changed meanwhile. */

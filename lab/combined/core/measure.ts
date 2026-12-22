@@ -32,6 +32,9 @@ const REST_MS = 150
 const loop = (body: string, turns: number): string => `i=0; while [ $i -lt ${turns} ]; do ${body}; i=$((i+1)); done; echo $i`
 const COPY = "cp -r /tmp/many /tmp/copy"
 
+/** With several of WebKit's browsers open, NVIDIA's driver crashed in the thread that draws. These pages draw nothing, so Mesa may. */
+if (engine === "webkit") Object.assign(process.env, { __EGL_VENDOR_LIBRARY_FILENAMES: "/usr/share/glvnd/egl_vendor.d/50_mesa.json", LIBGL_ALWAYS_SOFTWARE: "1" })
+
 const note = (sample: object): void => appendFileSync(out, `${JSON.stringify({ engine, part, load: loadavg()[0], ...sample })}\n`)
 async function sh({ name, lab }: Side, text: string, printed: string): Promise<number> {
   const got = await Promise.race([lab.call<Result>("sh", text), Bun.sleep(HANG_MS)])

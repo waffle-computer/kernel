@@ -6,7 +6,9 @@ import { readdir, readFile } from "node:fs/promises"
 import { ENGINES, PLAYWRIGHT } from "../../home/browsers.ts"
 import { newMemory, plainMemory, storeLayout } from "../kernel/memory.ts"
 
-const FAST = 2 ** 32
+const MIB = 2 ** 20
+/** What a fast one takes at least. */
+const FAST = 4096
 const PROGRAMS = 12
 const headers = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp", "content-type": "text/html" }
 const layout = storeLayout()
@@ -27,6 +29,8 @@ async function addressSpace(pid: number): Promise<number> {
 
 const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: () => new Response("<!doctype html><script>kept = []</script>", { headers }) })
 const { webkit } = (await import(PLAYWRIGHT)) as typeof import("playwright")
+const { FAST_MEMORIES } = process.env
+if (FAST_MEMORIES) process.env.JSC_useWasmFastMemory = FAST_MEMORIES
 for (const kernel of ["none", "Wasm memory", "SharedArrayBuffer"]) {
   const others = new Set(await processes())
   const browser = await webkit.launch({ executablePath: ENGINES.webkit })
@@ -37,14 +41,14 @@ for (const kernel of ["none", "Wasm memory", "SharedArrayBuffer"]) {
   const grown = async (script: string): Promise<number> => {
     const before = await sizes()
     await page.evaluate(script)
-    return Math.floor((await sizes() - before) / FAST)
+    return (await sizes() - before) / MIB
   }
   const pages = bytes / 65536
   const make = { none: "0", "Wasm memory": `kept.push(new WebAssembly.Memory({ initial: ${pages}, maximum: ${pages}, shared: true })), 0`, SharedArrayBuffer: `kept.push(new SharedArrayBuffer(${bytes})), 0` }[kernel]!
   const forKernel = await grown(make)
   const forPrograms: number[] = []
   for (let i = 0; i < PROGRAMS; i++) forPrograms.push(await grown("kept.push(new WebAssembly.Memory({ initial: 17, maximum: 1024 })), 0"))
-  console.log(`${browser.version()}, kernel in ${kernel}: takes ${forKernel}; of ${PROGRAMS} programs after it ${forPrograms.filter((taken) => taken > 0).length} are fast (${forPrograms.join(" ")})`)
+  console.log(`${browser.version()}, kernel in ${kernel}: ${forKernel.toFixed(0)} MiB; of ${PROGRAMS} programs after it ${forPrograms.filter((taken) => taken > FAST).length} are fast (${forPrograms.map((taken) => taken.toFixed(0)).join(" ")})`)
   await browser.close()
 }
 server.stop(true)
