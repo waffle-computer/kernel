@@ -66,6 +66,7 @@ import {
 import { netErrorErrno, type NetworkEgress } from "./outbound.js"
 import { OutboundSocket, type OutboundSink } from "./outbound-socket.js"
 import { AGAIN, type NetError, type PeerAddr } from "./protocol.js"
+import { Teardown } from "./teardown.js"
 import { abstractNameError } from "./unix-paths.js"
 import {
   BacklogOutcome,
@@ -1247,17 +1248,24 @@ export class KernelSocketEndpoint {
     this.activeConnectAttempt = undefined
     this.cancelWaitingOnListener(true)
     this.unregisterListener(namespace)
-    this.backlogQueue.close()
-    this.closeUnclaimedAccepts()
+    // A peer's code can throw as its connection closes; the rest still closes and wakes.
+    const closing = new Teardown()
+    closing.attempt(() => this.backlogQueue.close())
+    this.closeUnclaimedAccepts(closing)
     const transport = this.transport
     this.transport = undefined
-    if (transport?.kind === "loopback") transport.socket.close(this.closeResets())
-    else transport?.socket.close()
-    this.datagram?.close()
+    if (transport) closing.attempt(() => this.closeTransport(transport))
+    closing.attempt(() => this.datagram?.close())
     this.discardInput()
     if (this.unixPeer) this.unixPeer.unixPeer = undefined
     this.unixPeer = undefined
     this.notifyChange()
+    closing.finish("Socket close failed")
+  }
+
+  private closeTransport(transport: ActiveTransport): void {
+    if (transport.kind === "loopback") transport.socket.close(this.closeResets())
+    else transport.socket.close()
   }
 
   /**
@@ -1325,7 +1333,7 @@ export class KernelSocketEndpoint {
     this.table.onLastRef(endpointId)
   }
 
-  private closeUnclaimedAccepts(): void {
+  private closeUnclaimedAccepts(closing: Teardown): void {
     const kept: PendingAcceptEntry[] = []
     for (let i = 0; i < this.pendingAccepts.length; i++) {
       const entry = this.pendingAccepts[i]!
@@ -1333,7 +1341,7 @@ export class KernelSocketEndpoint {
         kept.push(entry)
         continue
       }
-      this.abandonAccept(entry.endpointId)
+      closing.attempt(() => this.abandonAccept(entry.endpointId))
     }
     this.pendingAccepts.length = 0
     for (let i = 0; i < kept.length; i++) this.pendingAccepts.push(kept[i]!)
@@ -1710,9 +1718,9 @@ export class KernelSocketTable {
   dispose(): void {
     if (this.disposed) return
     this.disposed = true
-    for (const id of Array.from(this.endpoints.keys())) {
-      this.onLastRef(id)
-    }
+    const closing = new Teardown()
+    for (const id of Array.from(this.endpoints.keys())) closing.attempt(() => this.onLastRef(id))
+    closing.finish("Socket table disposal failed")
   }
 
   private createPathListener(

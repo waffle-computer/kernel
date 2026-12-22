@@ -3,6 +3,7 @@ import type { IpFamily } from "./net-constants.js"
 import { tryAllocate, type AllocateBytes } from "./loopback-socket.js"
 import type { NetworkEgress } from "./outbound.js"
 import type { PeerAddr } from "./protocol.js"
+import { Teardown } from "./teardown.js"
 
 /** What became of one queued datagram. */
 export const DatagramDelivery = {
@@ -151,6 +152,8 @@ export class DatagramPort {
     this.release()
     const watchers = Array.from(this.closeWatchers)
     this.closeWatchers.clear()
-    for (const watcher of watchers) watcher()
+    const closing = new Teardown()
+    for (const watcher of watchers) closing.attempt(watcher)
+    closing.finish("Datagram port close failed")
   }
 }

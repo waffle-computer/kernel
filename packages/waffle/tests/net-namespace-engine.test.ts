@@ -4,14 +4,16 @@ import { ENETDOWN, ENOBUFS } from "../core/control/errno.js"
 import { DatagramDelivery, type DatagramReceiver } from "../browser/net/datagram-port.js"
 import type { LoopbackSocket, SocketSink } from "../browser/net/loopback-socket.js"
 import {
+  BacklogWaitQueue,
   NetNamespace,
   TCP_NO_BUFFERS,
   TCP_PIPE,
   TCP_REFUSED,
   type PathListener,
 } from "../browser/net/namespace.js"
-import { IpFamily } from "../browser/net/net-constants.js"
+import { BacklogOutcome, IpFamily } from "../browser/net/net-constants.js"
 import { AGAIN, ERROR } from "../browser/net/protocol.js"
+import { ECONNREFUSED } from "../browser/net/unix-status.js"
 import { scarceMemory } from "./fixtures/scarce-memory.js"
 
 const WINDOW = 1 << 20
@@ -150,7 +152,7 @@ test("ephemeral ports wrap past held ones, and closing twice cannot free a newer
   }
 })
 
-test("credit returns only for bytes the reader has, however many it claims", async () => {
+test("credit returns only for a count of bytes the reader has", async () => {
   const ns = await NetNamespace.create()
   try {
     const [writer, peer] = pathPair(ns)
@@ -161,7 +163,8 @@ test("credit returns only for bytes the reader has, however many it claims", asy
     const client = dial(ns, 8080, events.sink).socket
     const server = waiting[0]!
     expect(fill(client)).toEqual({ sent: WINDOW, stopped: AGAIN })
-    server.consumed(0xffff_ffff)
+    // Nothing was delivered yet, so there is nothing to return.
+    server.consumed(1)
     expect(client.writableNow()).toBe(false)
     expect(events.events).toEqual([])
 
@@ -169,7 +172,21 @@ test("credit returns only for bytes the reader has, however many it claims", asy
     server.receive(incoming.sink)
     expect(incoming.bytes().byteLength).toBe(WINDOW)
     expect(client.writableNow()).toBe(false)
-    server.consumed(0xffff_ffff)
+    for (const count of [
+      WINDOW + 1,
+      0xffff_ffff,
+      -1,
+      -WINDOW,
+      0.5,
+      Number.NaN,
+      Infinity,
+      -Infinity,
+    ])
+      server.consumed(count)
+    expect(client.writableNow()).toBe(false)
+    expect(client.write(new Uint8Array(1))).toBe(AGAIN)
+    expect(events.events).toEqual([])
+    server.consumed(WINDOW)
     expect(events.events).toEqual(["writable"])
     expect(fill(client).sent).toBe(WINDOW)
     // The other pair kept its own credit throughout.
@@ -396,4 +413,178 @@ test("a socket's close callback cannot open new work while the namespace is disp
   pathPair(ns, silent, { data() {}, end: retry })
   ns.dispose()
   expect(results).toEqual([ENETDOWN, TCP_REFUSED, ERROR])
+})
+
+test("disposal closes every socket and port and wakes every writer when callbacks throw", async () => {
+  const ns = await NetNamespace.create()
+  const failing = (name: string): SocketSink => ({
+    data() {},
+    end() {
+      throw new Error(name)
+    },
+  })
+  const incoming = reader()
+  const [first, firstPeer] = pathPair(ns, silent, failing("first"))
+  const [second] = pathPair(ns, silent, failing("second"))
+  const [writer, writerPeer] = pathPair(ns, silent, incoming.sink)
+  fill(writer)
+  const woken = writer.writable()
+  let watched = 0
+  const ports = [7, 8].map((number) => ns.bindDatagram(LOCAL, number, deaf))
+  for (const port of ports) {
+    if (typeof port === "number") throw new Error(`bind: ${port}`)
+    port.watchClose(() => {
+      watched++
+      throw new Error(`port ${port.local.port}`)
+    })
+    port.watchClose(() => watched++)
+  }
+
+  const failures: string[] = []
+  try {
+    ns.dispose()
+  } catch (error) {
+    if (!(error instanceof AggregateError)) throw error
+    failures.push(...error.errors.map((each: Error) => each.message))
+  }
+  expect(failures).toEqual(["first", "second", "port 7", "port 8"])
+  expect(watched).toBe(4)
+  await woken
+  const before = incoming.chunks.length
+  for (const socket of [first, firstPeer, second, writer, writerPeer])
+    expect(socket.write(new Uint8Array(3))).toBe(TCP_PIPE)
+  expect(incoming.chunks).toHaveLength(before)
+  expect(incoming.events).toContain("end")
+  expect(ports.every((port) => typeof port === "object" && !port.live)).toBe(true)
+  ns.dispose()
+})
+
+test("closing a backlog wakes every waiter when one throws, and a disposal's one failure is itself", async () => {
+  const queue = new BacklogWaitQueue()
+  const outcomes: string[] = []
+  queue.wait(() => {
+    throw new Error("waiter")
+  })
+  queue.wait((outcome) => void outcomes.push(outcome))
+  expect(() => queue.close()).toThrow("waiter")
+  expect(outcomes).toEqual([BacklogOutcome.Closed])
+  expect(queue.size).toBe(0)
+
+  const ns = await NetNamespace.create()
+  pathPair(ns, silent, {
+    data() {},
+    end() {
+      throw new Error("only")
+    },
+  })
+  expect(() => ns.dispose()).toThrow("only")
+})
+
+type Change = (ns: NetNamespace, owner: object) => void
+const changes: readonly (readonly [string, Change])[] = [
+  ["disposes the namespace", (ns) => ns.dispose()],
+  ["closes the listener", (ns, owner) => ns.release(owner)],
+]
+
+test.each(changes)("a TCP backlog callback that %s admits no connection", async (_name, change) => {
+  const ns = await NetNamespace.create()
+  try {
+    const owner = {}
+    let accepted = 0
+    const bound = ns.listen(8080, {
+      owner,
+      handle: 1,
+      local: { ...LOCAL, port: 8080 },
+      backlogLimit: 1,
+      pending() {
+        change(ns, owner)
+        return 0
+      },
+      accept: () => accepted++,
+    })
+    ns.commitListener(ns.address(bound)!)
+    const events = reader()
+    expect(ns.connect(8080, events.sink)).toBe(TCP_REFUSED)
+    expect(accepted).toBe(0)
+    expect(events.events).toEqual([])
+  } finally {
+    ns.dispose()
+  }
+})
+
+const unixChanges = changes.concat([
+  [
+    "replaces the listener",
+    (ns, owner) => {
+      ns.release(owner)
+      ns.listenAbstract("\0name", pathListener(ns))
+      ns.reservePathListener()
+      ns.listenPath(KEY, pathListener(ns))
+    },
+  ],
+])
+
+test.each(unixChanges)(
+  "a Unix backlog callback that %s admits no connection",
+  async (_name, change) => {
+    for (const abstract of [true, false]) {
+      const ns = await NetNamespace.create()
+      try {
+        const owner = {}
+        let accepted = 0
+        const listener: PathListener = {
+          owner,
+          handle: 1,
+          pending() {
+            change(ns, owner)
+            return 0
+          },
+          accept: () => accepted++,
+        }
+        if (!abstract) ns.reservePathListener()
+        expect(
+          abstract ? ns.listenAbstract("\0name", listener) : ns.listenPath(KEY, listener),
+        ).toBe(0)
+        const connected = abstract
+          ? ns.connectAbstract("\0name", silent)
+          : ns.connectPath(KEY, silent)
+        expect(connected).toBe(ECONNREFUSED)
+        expect(accepted).toBe(0)
+      } finally {
+        ns.dispose()
+      }
+    }
+  },
+)
+
+test("an accept that disposes the namespace refuses, and one that throws leaves nothing open", async () => {
+  const gone = await NetNamespace.create()
+  listen(gone, 8080, () => gone.dispose())
+  expect(gone.connect(8080, silent)).toBe(TCP_REFUSED)
+
+  const ns = await NetNamespace.create()
+  try {
+    let servers = 0
+    listen(ns, 8080, () => {
+      servers++
+      throw new Error("accept")
+    })
+    expect(
+      ns.listenAbstract("\0name", {
+        ...pathListener(ns),
+        accept: () => {
+          throw new Error("accept")
+        },
+      }),
+    ).toBe(0)
+    // More failures than there are socket records or Unix pairs.
+    for (let i = 0; i < 300; i++) {
+      expect(() => ns.connect(8080, silent)).toThrow("accept")
+      expect(() => ns.connectAbstract("\0name", silent)).toThrow("accept")
+    }
+    expect(servers).toBe(300)
+    pathPair(ns)
+  } finally {
+    ns.dispose()
+  }
 })

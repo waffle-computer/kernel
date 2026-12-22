@@ -50,6 +50,7 @@ import { EBADF, ECANCELED, ECONNREFUSED, EINVAL, ENOBUFS, ENOTCAPABLE } from "./
 import { RingWriter } from "./ring.js"
 import { TCP_INVALID, TCP_NO_BUFFERS, TCP_REFUSED } from "./tcp-status.js"
 import type { NetConnect } from "./outbound.js"
+import { Teardown } from "./teardown.js"
 import { OutboundSocket, ringOutboundSink } from "./outbound-socket.js"
 import {
   acceptedAddress,
@@ -932,9 +933,7 @@ export class NetHelper {
         ? this.namespace.connectAbstract(target, sink)
         : this.namespace.connectPath(target, sink)
     if (typeof socket === "number") return socket === BACKLOG_FULL ? ECONNREFUSED : socket
-    this.sockets.set(req.id, socket)
-    this.reads.set(req.id, account)
-    return 0
+    return this.adopt(req.id, socket, account) ? 0 : ECANCELED
   }
 
   /** The name is free for a new bind as soon as this returns. */
@@ -952,10 +951,25 @@ export class NetHelper {
     const backlog = this.pending.get(listener)
     if (!backlog) return
     this.pending.delete(listener)
-    for (const conn of backlog) this.close(conn, backlog)
+    const closing = new Teardown()
+    for (const conn of backlog) closing.attempt(() => this.close(conn, backlog))
+    closing.finish("Closing unaccepted connections failed")
+  }
+
+  /** Own a connected socket, unless the listener's code disposed this helper as it accepted. */
+  private adopt(id: number, socket: LoopbackSocket, account: ReadAccount): boolean {
+    if (this.disposed) {
+      socket.close(true)
+      return false
+    }
+    this.sockets.set(id, socket)
+    this.reads.set(id, account)
+    return true
   }
 
   private writeStream(id: number, data: Uint8Array): number {
+    // Credit counts bytes, so an array of wider numbers from the guest's Worker is refused.
+    if (!(data instanceof Uint8Array)) return TCP_INVALID
     const socket = this.sockets.get(id)
     // A Unix write fails immediately with EPIPE even after a clean close.
     if (socket)
@@ -1002,9 +1016,7 @@ export class NetHelper {
       const connected = this.namespace.connect(req.port, this.socketSink(req.id, account), req.host)
       if (typeof connected === "number")
         return [connected === BACKLOG_FULL ? TCP_REFUSED : connected, 0]
-      this.sockets.set(req.id, connected.socket)
-      this.reads.set(req.id, account)
-      return [0, connected.port]
+      return this.adopt(req.id, connected.socket, account) ? [0, connected.port] : [ERROR, 0]
     }
     if (!this.connectRequest) return [UNSUPPORTED, 0]
     if (!Number.isInteger(req.port) || req.port < 1 || req.port > 65535) return [TCP_INVALID, 0]

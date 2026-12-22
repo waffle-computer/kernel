@@ -169,14 +169,23 @@ export class LoopbackSocket {
     return credit
   }
 
-  /** The reader is done with `bytes`. Only this returns credit to the peer. */
+  /**
+   * The reader is done with `bytes`. Only this returns credit to the peer. The count can come from
+   * another Worker, so one that the reader cannot have returns nothing.
+   */
   consumed(bytes: number): void {
-    if (this.closed) return
+    if (this.closed || !this.delivered(bytes)) return
     const full = this.inFlight === STREAM_WINDOW
-    this.inFlight = Math.max(this.inFlight - bytes, this.pending.length)
+    this.inFlight -= bytes
     if (!full || this.inFlight === STREAM_WINDOW) return
     this.peer.wakeWriters()
     this.peer.sink?.writable?.()
+  }
+
+  /** Whether `bytes` counts bytes the reader was given and has not consumed. */
+  private delivered(bytes: number): boolean {
+    const unread = this.inFlight - this.pending.length
+    return Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= unread
   }
 
   writableNow(): boolean {
@@ -221,8 +230,8 @@ export class LoopbackSocket {
       this.sink = null
       this.wakeWriters()
       this.peer.wakeWriters()
+      this.peer.closedByPeer(reset)
     }
-    this.peer.closedByPeer(reset)
   }
 
   private closedByPeer(reset: boolean): void {
