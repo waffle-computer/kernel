@@ -171,7 +171,7 @@ export class ParkHost extends Host {
   protected awaitCompanion(_p: Task, program: Program): number {
     const source = this.sourceOf(program)
     try {
-      this.madeCompanion(program, new WebAssembly.Module(forkInside(program.module!) ?? this.companionOf(source)))
+      this.madeCompanion(program, new WebAssembly.Module(forkInside(program.module!) ?? this.companionOf(source)), 0)
     } catch (error) {
       this.noCompanion(program, error)
     }

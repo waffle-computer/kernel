@@ -41,6 +41,8 @@ export interface OpenOptions {
   readonly entries?: string
   /** Other files to serve, by the name that the page asks for. */
   readonly files?: Readonly<Record<string, string>>
+  /** Answers for some paths instead of the files, for tests of what comes late, wrong or not at all. */
+  readonly respond?: (path: string) => Response | Promise<Response> | undefined
 }
 /** A part of the prototype may bring its own of these. */
 const ENTRIES = { page: "page.ts", worker: "worker.ts", "disk-worker": "disk-worker.ts" }
@@ -67,7 +69,7 @@ async function buildOne(path: string, out: string, name: string): Promise<void> 
   if (!built.success) throw new Error(built.logs.join("\n"))
 }
 
-export async function openLab(engine: Engine, { whole = false, dist: made = process.env.LAB_DIST, programs = PROGRAMS, args = [], guests: added = [], entries = HERE, files: others = {} }: OpenOptions = {}): Promise<Lab> {
+export async function openLab(engine: Engine, { whole = false, dist: made = process.env.LAB_DIST, programs = PROGRAMS, args = [], guests: added = [], entries = HERE, files: others = {}, respond }: OpenOptions = {}): Promise<Lab> {
   await mkdir(SCRATCH, { recursive: true })
   const scratch = await mkdtemp(`${SCRATCH}/wc-`)
   const dist = made ?? `${scratch}/dist`
@@ -76,9 +78,13 @@ export async function openLab(engine: Engine, { whole = false, dist: made = proc
   const files = new Set(Object.keys(ENTRIES).concat(Object.keys(SHARED_ENTRIES)).map((name) => `${name}.js`).concat("wafflify.wasm", `${BUN_ADAPTER}.js`, guests.map((name) => `${name}.wasm`)))
   const server = Bun.serve({
     port: 0,
+    // An answer may be held back for longer than Bun's ten seconds.
+    idleTimeout: 120,
     hostname: "127.0.0.1",
-    fetch(request) {
+    async fetch(request) {
       const { pathname } = new URL(request.url)
+      const instead = await respond?.(pathname)
+      if (instead) return new Response(instead.body, { status: instead.status, headers: { ...ISOLATED, "content-type": "application/wasm" } })
       if (pathname === "/") return new Response("<!doctype html><link rel=icon href=data:,><script type=module src=/page.js></script>", { headers: { ...ISOLATED, "content-type": "text/html" } })
       if (pathname === "/clear") return new Response("", { headers: { ...ISOLATED, "Clear-Site-Data": '"storage"' } })
       const program = /^\/programs\/([\w.-]+)$/.exec(pathname)?.[1]

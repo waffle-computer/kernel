@@ -6,10 +6,11 @@ import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { EAGAIN } from "../abi/wire.ts"
 import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import type { Files } from "./files.ts"
-import { Host, type HostOptions, Spread } from "./host.ts"
+import { Host, type HostOptions, resumeJob, Spread } from "./host.ts"
 import { Condemned, type Kernel } from "./kernel/kernel.ts"
 import { HOME, Job, NONE, P, Signal, signaled } from "./kernel/layout.ts"
-import { arenaOf, type Compiled, host, type Image, type Program, rewind, type Snapshot } from "./program.ts"
+import { arenaOf, type Compiled, host, type Image, makeForkable, type Program, rewind, type Snapshot } from "./program.ts"
+import { LEAVE } from "../abi/trap.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
 import { Turns } from "./turns.ts"
@@ -27,6 +28,11 @@ const AT_ONCE_BYTES = 256 * 1024
 const FRAMES_AHEAD = 256
 /** Throws at once when the stack is nearly full, and not in the middle of what follows. */
 const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames - 1) + 1)
+
+/** How often a program that has unwound already asks for the copies that it needs. It can do nothing but end after that. */
+const COPY_TRIES = 5
+/** Its first pause between two tries. Each one after that is twice as long. */
+const COPY_RETRY_MS = 250
 
 export class SuspendHost extends Host {
   protected readonly placement: Placement<Task>
@@ -411,6 +417,10 @@ export class SuspendHost extends Host {
     if (proc.isAway) this.comeBack(proc)
     this.stopsComputing(proc)
     if (error === undefined && this.captured(image)) {
+      if (this.lacksCopies(image)) {
+        void this.waitForCopies(image)
+        return undefined
+      }
       if (this.kernel.hasThreads(proc.slot)) {
         void this.forkApart(image)
         return undefined
@@ -430,7 +440,7 @@ export class SuspendHost extends Host {
   /** The child of `lender` has left `image`. A shell that had to leave the first Worker returns there when that is idle. */
   private goOn(image: Image, lender: Snapshot): Image | undefined {
     const { program, lenders, number } = image
-    const isAway = this.kernel.worker !== HOME && number === NONE && lenders.length === 0 && this.kernel.isIdle(HOME, program.id, Job.Resume)
+    const isAway = this.kernel.worker !== HOME && number === NONE && lenders.length === 0 && this.kernel.isIdle(HOME, program.id, resumeJob(program))
     if (!isAway) return this.back(image, lender)
     const moving = lender.shared ? this.detached(image, lender) : lender
     if (!this.sendCaptured(program, moving, false)) return this.back(image, moving)
@@ -442,6 +452,31 @@ export class SuspendHost extends Host {
     const next = this.giveBack(image, lender)
     if (!next) this.suspended()
     return next
+  }
+  /**
+   * The stack that `image` has saved needs copies that are not here, and the look before the fork did not see it. Nothing
+   * is forked yet, but the program itself needs them to go on as well, so it waits here.
+   */
+  private async waitForCopies(image: Image): Promise<void> {
+    const p = image.place.seat.proc
+    const { program } = image
+    this.counters.unforeseen++
+    for (let failures = 0; !program.isWhole && !this.calls.gone(p) && failures < COPY_TRIES; ) {
+      this.awaitCompanion(p, program)
+      await this.wait(p)
+      if (!program.companionFailed) continue
+      program.companionFailed = false
+      this.kernel.blockUntil(p.slot)
+      p.deadline = performance.now() + COPY_RETRY_MS * 2 ** failures++
+      await this.wait(p)
+    }
+    if (program.isWhole) {
+      makeForkable(image)
+      return this.go(this.left(image, undefined))
+    }
+    if (!this.calls.gone(p)) p.over = signaled(Signal.KILL)
+    image.spoiled = true
+    this.go(this.left(image, LEAVE))
   }
   /** One of several threads forks. The others stand still while their memory is copied. */
   private async forkApart(image: Image): Promise<void> {

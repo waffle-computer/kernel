@@ -108,6 +108,7 @@ const FIRST_PAGES = 33
 /** No start of a Worker, see `W.Birth`. */
 const NO_BIRTH = 0
 
+const copiesOf = ({ companions = [] }: Compiled): number => companions.length
 async function bytesOf(url: string): Promise<Uint8Array> {
   const response = await fetch(url)
   if (!response.ok) throw new Error(`GET ${url}: ${response.status}`)
@@ -285,8 +286,8 @@ export class System {
   }
   private share(compiled: Compiled, from: number): void {
     const at = this.compiled.findIndex(({ id }) => id === compiled.id)
-    // It comes a second time when it has forked, with what others need to go on with a child.
-    if (at >= 0 && (this.compiled[at]!.companion || !compiled.companion)) return
+    // It comes again when it has forked, with what others need to go on with a child.
+    if (at >= 0 && copiesOf(this.compiled[at]!) >= copiesOf(compiled)) return
     this.compiled.splice(at < 0 ? this.compiled.length : at, 1, compiled)
     for (const remote of this.remotes.values()) {
       if (remote.number === from) continue

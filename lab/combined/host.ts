@@ -12,13 +12,14 @@ import { nsAt } from "../files/src/time.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "../threads/shared-images.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
 import type { Admit } from "./admission.ts"
-import { compileNow, forkInside } from "./compile.ts"
+import { compileNow, forkInside, isMadeFor } from "./compile.ts"
+import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
 import { stepped } from "./core/checked.ts"
 import type { Files } from "./files.ts"
 import { Condemned, type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
 import { exited, F, FD_PREOPEN, FileKind, Job, LEAVING, MAX_SIGNAL, NONE, P, Signal, signaled, THREAD_OVER, wasSignaled } from "./kernel/layout.ts"
 import {
-  adopt, arenaOf, type Compiled, copyMemory, engine, fillMemory, forget, type Image, instantiate, heldBy, isCaptured, makeForkable, makePlace, PAGE, pagesOf, Program, restore, rewind, save,
+  adopt, arenaOf, type Compiled, copyMemory, engine, fillMemory, forget, type Image, instantiate, heldBy, isCaptured, makeForkable, makePlace, PAGE, pagesOf, Program, restore, rewind, rootsOf, save,
   type SharedMemory, type Snapshot, whole,
 } from "./program.ts"
 import { MemoryBudget, type MemoryLimits } from "./memory-budget.ts"
@@ -98,8 +99,10 @@ export interface HostOptions {
   readonly compile: (id: number, source: Uint8Array<ArrayBuffer>, checked: boolean | undefined) => Promise<Compiled>
   /** Makes programs from files ready in a Worker that cannot wait for it. */
   readonly admit?: Admit
-  /** Make the module that its forked processes go on in. Asked for when it first forks. */
-  readonly companion: (source: Uint8Array<ArrayBuffer>, module: WebAssembly.Module) => Promise<WebAssembly.Module>
+  /** Get the module that its forked processes go on in. Asked for when it first forks, and again for the second `file`. */
+  readonly companion: (source: Uint8Array<ArrayBuffer>, module: WebAssembly.Module, file: number) => Promise<WebAssembly.Module>
+  /** False: don't look at the stack before a fork, so that a missing copy is found after it. For tests. */
+  readonly foresees?: boolean
 }
 export interface Counters {
   forks: number
@@ -118,7 +121,14 @@ export interface Counters {
   starved: number
   /** Threads that began here. */
   threads: number
+  /** Forks that needed the second file of copies, though the look at the stack before them had not shown it. */
+  unforeseen: number
 }
+
+const MANY_LOOKS = 100
+/** What another Worker must have to go on with a process of `program` that this one has captured. */
+export const resumeJob = ({ companions }: Program): Job => (companions.length > 1 ? Job.ResumeWhole : Job.Resume)
+const mapOf = (program: Program): ForkMap => (program.forkMap ??= new ForkMap(program.module!))
 
 export function block(strings: readonly string[]): StringBlock {
   let text = ""
@@ -130,7 +140,7 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
 }
 
 export abstract class Host implements Lifecycle {
-  readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, takenMs: 0, takenMostMs: 0, starved: 0, threads: 0 }
+  readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, takenMs: 0, takenMostMs: 0, starved: 0, threads: 0, unforeseen: 0 }
   readonly calls: CombinedCalls
   readonly slots: Slots
   readonly shared: SharedImages
@@ -180,14 +190,14 @@ export abstract class Host implements Lifecycle {
     if (!program.module) {
       this.ready(program, compiled)
       this.askJobs()
-    } else if (compiled.companion) this.canFork(program, compiled.companion)
+    } else if (compiled.companions) this.canFork(program, compiled.companions)
   }
   /** Another Worker, or the page, made a shared memory. */
   learnMemory(known: KnownMemory): void {
     this.shared.learn(known)
     this.askJobs()
   }
-  protected programOf(id: number): Program {
+  programOf(id: number): Program {
     let program = this.programs.get(id)
     if (!program) this.programs.set(id, (program = new Program(this.image.entries[id]!.name, id)))
     return program
@@ -211,7 +221,7 @@ export abstract class Host implements Lifecycle {
   private ready(program: Program, compiled: Compiled): void {
     adopt(program, compiled)
     if (program.id !== NONE) this.kernel.addModule(program.id, Job.Exec)
-    if (compiled.companion) this.canFork(program, compiled.companion)
+    if (compiled.companions) this.canFork(program, compiled.companions)
     this.wakeWaiting(program)
   }
   private wakeWaiting(program: Program): void {
@@ -560,9 +570,13 @@ export abstract class Host implements Lifecycle {
     if (this.kernel.isFull) return -EAGAIN
     const image = p.image!
     const { program } = image
-    const waits = program.companion || program.companionFailed ? 0 : this.awaitCompanion(p, program)
+    // Its stack is not under this call any more when the call is made again after a wait.
+    if (!program.isWhole) p.callers ??= this.lookAtStack(image)
+    const waits = this.coversCallers(program, p) || program.companionFailed ? 0 : this.awaitCompanion(p, program)
     if (waits !== 0) return waits
-    if (!program.companion) {
+    const isCovered = this.coversCallers(program, p)
+    p.callers = undefined
+    if (!isCovered) {
       // The next fork tries again.
       program.companionFailed = false
       return -EAGAIN
@@ -571,19 +585,37 @@ export abstract class Host implements Lifecycle {
     makeForkable(image)
     return 0
   }
+  /** That takes about as long as a fork itself. So a program that forks often gets all copies, and nobody waits for them. */
+  private lookAtStack(image: Image): { readonly functions: Callers } {
+    const { program } = image
+    if (++program.looks % MANY_LOOKS === 0) this.loadCompanion(program)
+    return { functions: callersNow(rootsOf(image)) }
+  }
+  /** Whether a process of `program` can go on after the fork that `p` asks for. */
+  private coversCallers(program: Program, { callers }: Task): boolean {
+    if (program.companions.length === 0) return false
+    if (program.isWhole || this.options.foresees === false) return true
+    return mapOf(program).covers(callers?.functions, program.copies)
+  }
+  /** The same for the stack that `image` has saved. It gets the copies that have come since it asked to fork. */
+  protected lacksCopies(image: Image): boolean {
+    const { program, place } = image
+    makeForkable(image)
+    return !program.isWhole && !mapOf(program).coversSaved(place.guest.bytes, arenaOf(image), program.copies)
+  }
   willFork({ image }: Task): void {
     const { program } = image!
-    if (program.fork && !program.companion && !program.companionFailed) this.loadCompanion(program)
+    if (program.fork && program.companions.length === 0 && !program.companionFailed) this.loadCompanion(program)
   }
   /** `BLOCK` while the program's companion is made, for a host whose programs can suspend. */
   protected abstract awaitCompanion(p: Task, program: Program): number
   protected loadCompanion(program: Program): void {
     if (program.makingCompanion) return
     program.makingCompanion = true
-    this.options.companion(this.sourceOf(program), program.module!).then(
-      (companion) => this.madeCompanion(program, companion),
-      (error: unknown) => this.noCompanion(program, error),
-    ).finally(() => {
+    const file = program.companions.length
+    this.options.companion(this.sourceOf(program), program.module!, file).then(
+      (companion) => this.madeCompanion(program, companion, file),
+    ).catch((error: unknown) => this.noCompanion(program, error)).finally(() => {
       program.makingCompanion = false
       this.wakeWaiting(program)
     })
@@ -592,19 +624,25 @@ export abstract class Host implements Lifecycle {
   protected sourceOf({ id }: Program): Uint8Array<ArrayBuffer> {
     return this.image.bytesOf(id).slice()
   }
-  protected madeCompanion(program: Program, companion: WebAssembly.Module): void {
-    if (program.companion) return
-    this.canFork(program, companion)
-    const { id, module, first, again, shared, long, fork } = program
-    if (id !== NONE) this.options.share?.({ id, module: module!, first, again, shared, long, fork, companion })
+  protected madeCompanion(program: Program, companion: WebAssembly.Module, file: number): void {
+    if (!isMadeFor(program.module!, companion)) throw new Error("the copies of its functions are from another build")
+    // Another Worker may have been faster.
+    if (program.companions.length > file) return
+    this.canFork(program, program.companions.concat(companion))
+    const { id, module, first, again, shared, long, fork, companions } = program
+    if (id !== NONE) this.options.share?.({ id, module: module!, first, again, shared, long, fork, companions })
   }
   protected noCompanion(program: Program, error: unknown): void {
     this.options.diagnostic?.(`${program.name} cannot fork: ${String(error)}\n`)
-    program.companionFailed = !program.companion
+    program.companionFailed = !program.isWhole && program.waiting.length > 0
   }
-  private canFork(program: Program, companion: WebAssembly.Module): void {
-    program.companion = companion
-    if (program.id !== NONE) this.kernel.addModule(program.id, Job.Resume)
+  private canFork(program: Program, companions: readonly WebAssembly.Module[]): void {
+    if (companions.length <= program.companions.length) return
+    program.companions = companions
+    if (!program.isWhole) program.copies = new Set(companions.flatMap(copiesIn))
+    if (program.id === NONE) return
+    this.kernel.addModule(program.id, Job.Resume)
+    if (program.isWhole) this.kernel.addModule(program.id, Job.ResumeWhole)
   }
   /**
    * The program unwound for `fork`. The child goes on in this instance, and the parent waits for it. In a crowded Worker
@@ -626,7 +664,7 @@ export abstract class Host implements Lifecycle {
     const { program } = image
     const child = this.child(parent, slot)
     parent.forkResult = child.pid
-    if (!saved.shared && this.mayQueue(parent, program, Job.Resume) && this.sendCaptured(program, { ...saved, proc: child }, true)) return rewind(image, saved.arena, parent.entry, this.entrance)
+    if (!saved.shared && this.mayQueue(parent, program, resumeJob(program)) && this.sendCaptured(program, { ...saved, proc: child }, true)) return rewind(image, saved.arena, parent.entry, this.entrance)
     if (image.number !== NONE) this.kernel.passMemory(parent.home, slot)
     parent.image = undefined
     image.lenders.push(saved)
@@ -870,7 +908,7 @@ export abstract class Host implements Lifecycle {
   protected sendCaptured(program: Program, snapshot: Snapshot, queue: boolean): boolean {
     const { proc: p, bytes, ranges, arena } = snapshot
     const { from, end } = ranges[0]!
-    if (!this.handOver(p, program, queue, { kind: Job.Resume, value: p.forkResult, arena, from }, bytes.subarray(0, end - from))) return false
+    if (!this.handOver(p, program, queue, { kind: resumeJob(program), value: p.forkResult, arena, from }, bytes.subarray(0, end - from))) return false
     this.counters.moved++
     this.forgetTask(p)
     this.release(snapshot)

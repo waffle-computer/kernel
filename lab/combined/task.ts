@@ -1,6 +1,7 @@
 /** What a Worker keeps about a process that lives in it. Everything others may need is in the shared tables. */
 import type { SpawnRequest, StringBlock } from "../abi/calls.ts"
 import { MAIN_THREAD } from "./kernel/layout.ts"
+import type { Callers } from "./fork-stack.ts"
 import type { Image, Program } from "./program.ts"
 
 export const NO_STRINGS: StringBlock = { bytes: new Uint8Array(0), count: 0 }
@@ -42,6 +43,8 @@ export class Task {
   borrowed = false
   /** A call of its was cut short by a signal that the C library had put off, and may be made again. */
   restarts = false
+  /** The functions on its stack when it asked to fork, until that is answered. `undefined` when nobody has looked, see `Callers`. */
+  callers: { readonly functions: Callers } | undefined
   /** What `fork` returns in this process. */
   forkResult = 0
 

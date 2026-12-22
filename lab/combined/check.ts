@@ -7,7 +7,7 @@ import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { CASES } from "../home/cases.ts"
 import type { Admit } from "./admission.ts"
 import { auditFiles } from "./audit.ts"
-import { type Admission, companionOf, compile, forkInside, isPacked, packedOf } from "./compile.ts"
+import { type Admission, companionOf, compile, forkFile, forkInside, isPacked, packedOf } from "./compile.ts"
 import { sh } from "./driver.ts"
 import { nearDisk, openNear } from "../late/near-disk.ts"
 import { EXEC_CASES } from "./exec-cases.ts"
@@ -58,7 +58,7 @@ export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string)
     trace,
     askTurn: (turn) => void setImmediate(turn),
     compile: (id, source, checked) => compile(id, source, { admitter, away }, checked),
-    companion: async (source, module) => WebAssembly.compile(forkInside(module) ?? (isPacked(source) ? await readFile(`${PROGRAMS}/${packedOf(module).id}.fork.wasm`) : companionOf(source, (from) => synthesize(from).bytes))),
+    companion: async (source, module, file) => WebAssembly.compile(forkInside(module) ?? (isPacked(source) ? await readFile(`${PROGRAMS}/${forkFile(packedOf(module).id, file)}`) : companionOf(source, (from) => synthesize(from).bytes))),
     diagnostic: (text) => process.stderr.write(text),
     ...more,
   })

@@ -78,7 +78,7 @@ export class SharedImages {
     if (at < 0) return undefined
     const [image] = this.idle.splice(at, 1) as [Image]
     image.exports.__waffle_reset()
-    image.resetCopies?.()
+    for (const reset of image.resetCopies) reset()
     this.counts.reused++
     return image
   }
