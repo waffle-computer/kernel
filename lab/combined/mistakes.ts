@@ -152,6 +152,13 @@ function execWithPathAt(path: number): string | number {
 }
 results["a program starts wherever its path lies in memory"] = Array.from({ length: 256 }, (_, i) => execWithPathAt(0x200 + i)).every((path) => path === "/bin/x")
 
+// `bash` waits until it is compiled. Meanwhile a shell that is ready looks up other programs.
+const together = await boot()
+await sh(together, ":")
+const both = await Promise.all([sh(together, "echo $BASH", { argv: ["/usr/bin/bash", "-c", "echo $BASH"] }), sh(together, "clear; which clear")])
+results["programs that start while theirs is compiled each get their own"] = both[0].out === "/usr/bin/bash\n"
+if (both[0].status !== 0) console.log(JSON.stringify(both))
+
 // A signal that comes while libc puts itself together after a fork is handled when it is done, and once.
 const lines: string[] = []
 const host = await boot((line) => void lines.push(line))
