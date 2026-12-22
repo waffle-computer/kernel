@@ -33,13 +33,11 @@ Rows overlap. Adding them would count shared code more than once.
 | GPU     | Split display service before replay                |     12,467 |
 | GPU     | Guest bridge                                       |      6,784 |
 | GPU     | Single-file service including replay               |     50,294 |
-| Network | Translated browser chunk                           |     39,314 |
-| Network | ArrayBuffer loader                                 |        864 |
-| Network | Standalone Wasm                                    |     27,634 |
-| Network | Wasm loader                                        |        795 |
+| Network | First `runtime.network()`                          |     51,138 |
+| Network | With DNS and name lookup                           |     62,641 |
 
-The standalone network module and the translated browser chunk are alternative
-builds of the Rust code. None of these figures measures a full application,
+The network rows were measured on 2026-12-22, after the network moved to TypeScript. They count
+code that the runtime entry has already loaded. None of these figures measures a full application,
 a program download, startup latency or memory use.
 
 ### Full Vite build
@@ -53,7 +51,8 @@ in-memory filesystem and runs no guest programs.
 Vite emitted 70 files. Compressing all of `dist/` gives 1,416,866 bytes, but
 the browser requested only 20 files. These are the largest deferred services
 and their individual files in the same build. Its `wafflify-*.wasm` still carried the code that
-prepares programs, which pages no longer download.
+prepares programs, which pages no longer download, and it still had a separate
+network file, now gone.
 
 | File                        | When needed                                | Gzip bytes |
 | --------------------------- | ------------------------------------------ | ---------: |
@@ -61,7 +60,6 @@ prepares programs, which pages no longer download.
 | `preview1-worker-*.js`      | Run a WASI guest                           |    188,348 |
 | `process-owner-worker-*.js` | Start the process service                  |     97,710 |
 | `service-worker-*.js`       | Start the display service                  |     49,345 |
-| `network.buffer-*.js`       | Load the translated network stack          |     41,988 |
 | `opfs-io-worker-*.js`       | Use OPFS storage                           |      7,537 |
 
 To reproduce the transfer, build the filesystem case at the revision above
@@ -165,11 +163,11 @@ A Wasm `catch_all` around the overflow caught it in none of the four engines, wh
 was to Wasm or to a JavaScript import. It caught an ordinary JavaScript error in all four. Firefox
 also let it catch an overflow that a JavaScript `catch` or `finally` had handled and passed on:
 
-| Engine        | Error                                            |
-| ------------- | ------------------------------------------------ |
-| Bun, WebKit   | `RangeError`: Maximum call stack size exceeded.  |
-| Chromium      | `RangeError`: Maximum call stack size exceeded   |
-| Firefox       | `InternalError`: too much recursion              |
+| Engine      | Error                                           |
+| ----------- | ----------------------------------------------- |
+| Bun, WebKit | `RangeError`: Maximum call stack size exceeded. |
+| Chromium    | `RangeError`: Maximum call stack size exceeded  |
+| Firefox     | `InternalError`: too much recursion             |
 
 ## Large modules
 

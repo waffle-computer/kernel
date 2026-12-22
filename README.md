@@ -58,7 +58,7 @@ Standalone minified bundles measured on 2026-12-14 (Bun 1.4.4 at [`1b6e7970d`](h
 | Filesystem kernel (single file) | 209,465 B | One worker owns every volume |
 | Process implementation alone | 157,580 B | Loaded when the process service starts |
 | Runtime entry through first spawn | 261,948 B | Split entry plus first process path |
-| Network module (translated browser chunk) | 39,314 B | Loaded on `runtime.network()` (27,634 B standalone Wasm) |
+| Loopback network | 51,138 B | Loaded on `runtime.network()`; includes code the runtime entry already loaded (measured 2026-12-22) |
 | Display owner | 9,086 B | Loaded on `runtime.display()` |
 | Display service worker (split before replay / single-file with replay) | 12,467 B / 50,294 B | Alternative service builds, started when presenting a surface (such as `presentShm()`); guest bridge is 6,784 B |
 
