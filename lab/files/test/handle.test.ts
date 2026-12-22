@@ -447,21 +447,34 @@ test("a file that ends again and again while it is saved is no error for whoever
   expect(how).toBe(FINISHED)
 })
 
+/** Fill memory with pages that are not saved. No other page is left then, not even those kept for loads. */
+function takeAllPages({ store, disk, w }: System): void {
+  const h = store.open(ROOT_INO, "/hog", NEW, 0o644)
+  const page = new Uint8Array(PAGE).fill(4)
+  let count = 0
+  const fill = (): number => {
+    const before = count
+    while (store.write(h, page, count * PAGE) === PAGE) count++
+    return count - before
+  }
+  const stat = newStat()
+  do {
+    expect(store.stat(ROOT_INO, "/hog", true, stat)).toBe(0)
+    // Lets every page go that is saved, because few are free.
+    if (count > 0) expect(disk.load(stat.row, 0, 1)).toBe(0)
+  } while (fill() > 0)
+  w[Head.PAGE_FREE] = 0
+  w[Head.PAGE_HIGH] = SIZES.pages
+  w[Head.PAGES_LEFT] = 0
+}
+
 test("a file that ends in the commit that makes room for a page says nothing about that page", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = await run(file, function* (system) {
-    const { store, disk, w } = system
+    const { disk } = system
     const { ino, row } = yield* bad(system)
-    const page = new Uint8Array(PAGE).fill(6)
-    for (let i = 0, isRoom = true; isRoom; i++) {
-      const h = store.open(ROOT_INO, `/unsaved${i}`, NEW, 0o644)
-      isRoom = store.write(h, page, 0) === PAGE
-      store.close(h)
-    }
-    // Somebody else has the few that a program must leave.
-    w[Head.PAGE_FREE] = 0
-    w[Head.PAGE_HIGH] = SIZES.pages
-    w[Head.PAGES_LEFT] = 0
+    takeAllPages(system)
+    expect(disk.load(row, 0, 1)).toBe(-Errno.NOSPC)
     // The commit's first write, before the page can come in the middle of it.
     file.write = (from, options) => {
       file.write = EndingFile.prototype.write
