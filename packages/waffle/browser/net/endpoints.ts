@@ -66,7 +66,8 @@ import {
 import { netErrorErrno, type NetworkEgress } from "./outbound.js"
 import { OutboundSocket, type OutboundSink } from "./outbound-socket.js"
 import { AGAIN, type NetError, type PeerAddr } from "./protocol.js"
-import { runAll, undoAfter } from "./run-all.js"
+import { reportLater, runAll } from "./run-all.js"
+import { EarlySink } from "./loopback-socket.js"
 import { abstractNameError } from "./unix-paths.js"
 import {
   BacklogOutcome,
@@ -1019,6 +1020,18 @@ export class KernelSocketEndpoint {
     this.notifyChange()
   }
 
+  /** Take the connection a listener accepted, with what came early, and tell whoever waits. */
+  openLoopback(socket: LoopbackSocket, early: EarlySink, peer: KernelSocketAddr): void {
+    this.transport = { kind: "loopback", socket }
+    this.peerAddr = peer
+    this.state = SocketState.Connected
+    runAll("Opening a connection failed", [
+      () => early.handTo(this.createLoopbackSink(), socket),
+      () => this.wakeWaitingOnListeners(),
+      () => this.notifyChange(SocketEpollBump.IN | SocketEpollBump.OUT),
+    ])
+  }
+
   setTransport(transport: ActiveTransport | undefined): void {
     this.transport = transport
   }
@@ -1043,25 +1056,13 @@ export class KernelSocketEndpoint {
       this.table.onLastRef(peerEndpointId)
       return
     }
-    const entry: PendingAcceptEntry = { endpointId: peerEndpointId }
-    this.pendingAccepts.push(entry)
+    this.pendingAccepts.push({ endpointId: peerEndpointId })
     try {
       this.notifyChange(SocketEpollBump.IN)
     } catch (error) {
-      undoAfter(error, "Queueing a connection failed", this.withdrawAccept(entry))
+      // The connection is established, so this listener's observers cannot fail its client.
+      this.table.reportError(error)
     }
-  }
-
-  /** Steps that take back a connection whose arrival failed, unless an accept has claimed it. */
-  private withdrawAccept(entry: PendingAcceptEntry): readonly (() => void)[] {
-    const idx = this.pendingAccepts.indexOf(entry)
-    if (idx < 0 || entry.claimedBy !== undefined) return []
-    this.pendingAccepts.splice(idx, 1)
-    return [
-      () => this.abandonAccept(entry.endpointId),
-      () => this.refreshEpollSlot(),
-      () => this.wakeBacklogWaiters(this.backlogLimit - this.pendingCount()),
-    ]
   }
 
   /**
@@ -1378,7 +1379,11 @@ export class KernelSocketTable {
   private nextEndpointId = 1
   private disposed = false
 
-  constructor(readonly namespace: NetNamespace) {}
+  constructor(
+    readonly namespace: NetNamespace,
+    /** Takes what an observer throws when nobody who called the table is to blame. */
+    readonly reportError: (error: unknown) => void = reportLater,
+  ) {}
 
   get(endpointId: number): KernelSocketEndpoint | undefined {
     return this.endpoints.get(endpointId)
@@ -1645,12 +1650,9 @@ export class KernelSocketTable {
     ) {
       return { kind: SocketCallResult.Error, errno: EADDRNOTAVAIL }
     }
-    const connected = this.namespace.connect(
-      port,
-      endpoint.createLoopbackSink(),
-      host,
-      sourceLocal,
-      egress,
+    const early = new EarlySink(endpoint)
+    const connected = this.whileConnecting(endpoint, () =>
+      this.namespace.connect(port, early, host, sourceLocal, egress),
     )
     if (endpoint.fdsClosed)
       return this.closedInConnect(typeof connected === "number" ? connected : connected.socket)
@@ -1660,12 +1662,25 @@ export class KernelSocketTable {
     if (typeof connected === "number") {
       return { kind: SocketCallResult.Error, errno: mapTcpConnectStatus(connected) }
     }
-    endpoint.setTransport({ kind: "loopback", socket: connected.socket })
     endpoint.localAddr = peerAddrToKernel(endpoint.domain, connected.local)
-    endpoint.peerAddr = peerAddrToKernel(endpoint.domain, connected.peer)
-    endpoint.state = SocketState.Connected
-    endpoint.notifyChange(SocketEpollBump.IN | SocketEpollBump.OUT)
+    endpoint.openLoopback(
+      connected.socket,
+      early,
+      peerAddrToKernel(endpoint.domain, connected.peer),
+    )
     return { kind: SocketState.Connected }
+  }
+
+  /** Hand a connection to a listener, whose code may connect `endpoint` again: that is refused. */
+  private whileConnecting<T>(endpoint: KernelSocketEndpoint, connect: () => T): T {
+    const before = endpoint.state
+    endpoint.state = SocketState.Connecting
+    try {
+      return connect()
+    } finally {
+      // Unless that code closed the endpoint.
+      if (endpoint.state === SocketState.Connecting) endpoint.state = before
+    }
   }
 
   /** The listener's code closed the connecting socket, so nobody owns the end it got. */
@@ -1683,7 +1698,7 @@ export class KernelSocketTable {
   ): ConnectResult {
     return this.connectUnixTarget(
       endpoint,
-      () => this.namespace.connectPath(key, endpoint.createLoopbackSink()),
+      (sink) => this.namespace.connectPath(key, sink),
       () => this.namespace.getPathListener(key),
       pathBytes ? { domain: 3, path: displayPath, pathBytes } : { domain: 3, path: displayPath },
     )
@@ -1699,7 +1714,7 @@ export class KernelSocketTable {
     if (invalid !== 0) return { kind: SocketCallResult.Error, errno: invalid }
     return this.connectUnixTarget(
       endpoint,
-      () => this.namespace.connectAbstract(name, endpoint.createLoopbackSink()),
+      (sink) => this.namespace.connectAbstract(name, sink),
       () => this.namespace.getAbstractListener(name),
       pathBytes ? { domain: 3, path: name, pathBytes } : { domain: 3, path: name },
     )
@@ -1707,7 +1722,7 @@ export class KernelSocketTable {
 
   private connectUnixTarget(
     endpoint: KernelSocketEndpoint,
-    tryConnect: () => LoopbackSocket | number,
+    tryConnect: (sink: SocketSink) => LoopbackSocket | number,
     lookupListener: () => PathListener | undefined,
     peerAddr: KernelSocketAddr,
   ): ConnectResult {
@@ -1719,14 +1734,11 @@ export class KernelSocketTable {
       return { kind: SocketCallResult.Error, errno: EALREADY }
     if (endpoint.state === SocketState.Listening)
       return { kind: SocketCallResult.Error, errno: EINVAL }
-    const result = tryConnect()
+    const early = new EarlySink(endpoint)
+    const result = this.whileConnecting(endpoint, () => tryConnect(early))
     if (endpoint.fdsClosed) return this.closedInConnect(result)
     if (typeof result !== "number") {
-      endpoint.setTransport({ kind: "loopback", socket: result })
-      endpoint.peerAddr = peerAddr
-      endpoint.state = SocketState.Connected
-      endpoint.wakeWaitingOnListeners()
-      endpoint.notifyChange(SocketEpollBump.IN | SocketEpollBump.OUT)
+      endpoint.openLoopback(result, early, peerAddr)
       return { kind: SocketState.Connected }
     }
     if (result === BACKLOG_FULL) {

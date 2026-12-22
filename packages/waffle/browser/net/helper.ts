@@ -47,6 +47,7 @@ import {
   type SocketScope,
 } from "./unix-paths.js"
 import { EBADF, ECANCELED, ECONNREFUSED, EINVAL, ENOBUFS, ENOTCAPABLE } from "./unix-status.js"
+import { isUint8Array } from "../../proc/intrinsics/host.js"
 import { RingWriter } from "./ring.js"
 import { TCP_INVALID, TCP_NO_BUFFERS, TCP_REFUSED } from "./tcp-status.js"
 import type { NetConnect } from "./outbound.js"
@@ -258,8 +259,7 @@ export class NetHelper {
         else this.close(req.id)
         return
       case NetRequestType.WRITE:
-        // As in writeStream: anything but bytes from the guest's Worker is refused.
-        if (req.data instanceof Uint8Array) this.connections.get(req.id)?.data(req.data)
+        if (isUint8Array(req.data)) this.connections.get(req.id)?.data(req.data)
         return
     }
   }
@@ -886,19 +886,24 @@ export class NetHelper {
   private closePath(id: number): Promise<number> | undefined {
     const binding = this.pathListeners.get(id)
     if (!binding || !this.paths) return undefined
+    const { cleanup } = this.paths
     this.pathListeners.delete(id)
     this.namespace.unlistenPath(this, id)
-    const { cleanup } = this.paths
+    const endBacklog = this.takeUnixBacklog(id)
     const unbound = cleanup.unbind(binding.scope, binding.lease, binding.unlink)
-    this.endUnixBacklog(id)
+    endBacklog()
     return unbound
   }
 
-  /** End the connects waiting for room and the connections waiting for an accept. */
-  private endUnixBacklog(id: number): void {
+  /**
+   * Take the connects waiting for room and the connections waiting for an accept off listener
+   * `id`, which its owner's code may then use again. Returns what ends exactly those.
+   */
+  private takeUnixBacklog(id: number): () => void {
     const waiting = this.pathBacklog.get(id)
     this.pathBacklog.delete(id)
-    runAll("Closing a Unix listener failed", [() => waiting?.close(), () => this.endPending(id)])
+    const steps = [() => waiting?.close(), this.takePending(id)]
+    return () => runAll("Closing a Unix listener failed", steps)
   }
 
   /** Abstract names never reach the path scope or the filesystem: one synchronous namespace step.
@@ -942,17 +947,22 @@ export class NetHelper {
   private closeAbstract(id: number): boolean {
     if (!this.abstractListeners.delete(id)) return false
     this.namespace.unlistenAbstract(this, id)
-    this.endUnixBacklog(id)
+    this.takeUnixBacklog(id)()
     return true
   }
 
-  /** Peers the listener announced but the guest never accepted are reset, as in Linux. */
-  private endPending(listener: number): void {
+  /**
+   * Take the connections the guest never accepted off `listener`. Returns what resets exactly
+   * those, as Linux does.
+   */
+  private takePending(listener: number): () => void {
     const backlog = this.pending.get(listener)
-    if (!backlog) return
+    if (!backlog) return () => {}
     this.pending.delete(listener)
-    const closes = Array.from(backlog, (conn) => () => this.close(conn, backlog))
-    runAll("Closing unaccepted connections failed", closes)
+    return () => {
+      const closes = Array.from(backlog, (conn) => () => this.close(conn, backlog))
+      runAll("Closing unaccepted connections failed", closes)
+    }
   }
 
   /** Own a connected socket, unless the listener's code disposed this helper as it accepted. */
@@ -968,7 +978,7 @@ export class NetHelper {
 
   private writeStream(id: number, data: Uint8Array): number {
     // Credit counts bytes, so an array of wider numbers from the guest's Worker is refused.
-    if (!(data instanceof Uint8Array)) return TCP_INVALID
+    if (!isUint8Array(data)) return TCP_INVALID
     const socket = this.sockets.get(id)
     // A Unix write fails immediately with EPIPE even after a clean close.
     if (socket)
@@ -1190,8 +1200,10 @@ export class NetHelper {
       const piece = value.subarray(at, at + MAX_RECORD)
       await this.waitForWindow(id, job)
       if (!this.fetches.has(id)) return
-      job.inFlight += piece.length
       await this.ring.write(id, Kind.Data, piece)
+      // Counted once the guest can read it, so it cannot acknowledge a piece that waits for room.
+      // Its honest acknowledgement is a later task, and this runs before any task does.
+      job.inFlight += piece.length
     }
   }
 
@@ -1337,7 +1349,7 @@ export class NetHelper {
       this.sharedListeners.delete(id)
       this.namespace.unlisten(this, id)
       runAll("Closing a listener failed", [
-        () => this.endPending(id),
+        this.takePending(id),
         () => this.hooks.stopped?.(local.port),
       ])
       return

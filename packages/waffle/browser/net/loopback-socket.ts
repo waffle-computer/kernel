@@ -25,6 +25,43 @@ export interface SocketSink {
 }
 
 /**
+ * The sink of a socket whose listener is still taking its end. It keeps what arrives until the
+ * connect succeeds, so an attempt that fails leaves nothing on the socket that made it.
+ */
+export class EarlySink implements SocketSink {
+  private readonly events: ((sink: SocketSink) => void)[] = []
+
+  constructor(readonly unixEndpoint: SocketSink["unixEndpoint"]) {}
+
+  data(bytes: Uint8Array): void {
+    this.events.push((sink) => sink.data(bytes))
+  }
+
+  end(): void {
+    this.events.push((sink) => sink.end())
+  }
+
+  writable(): void {
+    this.events.push((sink) => sink.writable?.())
+  }
+
+  peerClosed(reset: boolean): void {
+    this.events.push((sink) => sink.peerClosed?.(reset))
+  }
+
+  /** Give `sink` what came early, in order, and then `socket` itself. */
+  handTo(sink: SocketSink, socket: LoopbackSocket): void {
+    runAll("Delivering what a listener sent early failed", this.deliveries(sink, socket))
+  }
+
+  /** Also takes what arrives while the events before it are delivered. */
+  private *deliveries(sink: SocketSink, socket: LoopbackSocket): Generator<() => void> {
+    for (const event of this.events) yield () => event(sink)
+    yield () => socket.receive(sink)
+  }
+}
+
+/**
  * Makes the buffers queued bytes are held in; throws when the page has no memory for one. Part of the
  * engine, not a callback: it must not call back into the network.
  */

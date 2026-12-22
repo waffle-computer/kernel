@@ -1,21 +1,28 @@
 // What network endpoints and helpers owe their peers when a guest sends nonsense, or when page code
 // throws or disposes in the middle of a connect, an accept or a close.
 import { expect, test } from "bun:test"
-import { EADDRINUSE, EBADF } from "../core/control/errno.js"
+import { runInNewContext } from "node:vm"
+import { EADDRINUSE, EALREADY, EBADF } from "../core/control/errno.js"
 import { DatagramDelivery } from "../browser/net/datagram-port.js"
 import {
   KernelSocketTable,
   NetDomain,
   NetProtocol,
   NetType,
+  type ConnectResult,
   type KernelSocketEndpoint,
 } from "../browser/net/endpoints.js"
 import { NetHelper, type NetHelperHooks } from "../browser/net/helper.js"
 import type { LoopbackSocket, SocketSink } from "../browser/net/loopback-socket.js"
-import { NetNamespace, TCP_PIPE } from "../browser/net/namespace.js"
-import { BacklogOutcome, IpFamily, SocketCallResult } from "../browser/net/net-constants.js"
+import { NetNamespace, TCP_INVALID, TCP_PIPE } from "../browser/net/namespace.js"
+import {
+  BacklogOutcome,
+  IpFamily,
+  SocketCallResult,
+  SocketState,
+} from "../browser/net/net-constants.js"
 import { FETCH, FETCH_WINDOW, Kind, MAX_RECORD, OK } from "../browser/net/protocol.js"
-import { createRing, RingReader } from "../browser/net/ring.js"
+import { CAPACITY, createRing, RingReader, RingWriter } from "../browser/net/ring.js"
 import { PathCleanup, type HelperPaths, type SocketScope } from "../browser/net/unix-paths.js"
 
 const LOCAL = { address: "127.0.0.1", family: IpFamily.V4 } as const
@@ -43,6 +50,94 @@ function socket(table: KernelSocketTable, domain: number): KernelSocketEndpoint 
   const created = table.createSocket(domain as never, NetType.STREAM, NetProtocol.DEFAULT)
   if ("error" in created) throw new Error(`socket: ${created.error}`)
   return created
+}
+
+type Transport = readonly [
+  name: string,
+  domain: number,
+  bind: (table: KernelSocketTable, end: KernelSocketEndpoint) => number,
+  connect: (table: KernelSocketTable, end: KernelSocketEndpoint) => ConnectResult,
+]
+
+const transports: readonly Transport[] = [
+  [
+    "a TCP",
+    NetDomain.INET4,
+    (table, end) => table.bindTcp(end, TCP_ADDRESS),
+    (table, end) => table.connectTcp(end, TCP_ADDRESS),
+  ],
+  [
+    "an abstract",
+    NetDomain.UNIX,
+    (table, end) => table.bindUnixAbstract(end, NAME),
+    (table, end) => table.connectUnixAbstract(end, NAME),
+  ],
+  [
+    "a pathname",
+    NetDomain.UNIX,
+    (table, end) => {
+      expect(table.namespace.reservePathListener()).toBe(true)
+      return table.bindUnixPath(end, KEY, "/socket")
+    },
+    (table, end) => table.connectUnixPath(end, KEY, "/socket"),
+  ],
+]
+
+/** Listen for every transport with `accept` as the page's own code. */
+function listenRaw(namespace: NetNamespace, accept: (server: LoopbackSocket) => void): void {
+  const listener = { owner: KEY, handle: 1 }
+  namespace.listen(PORT, {
+    ...listener,
+    local: { ...LOCAL, port: PORT },
+    accept: (_peer, _local, server) => accept(server),
+  })
+  namespace.commitListener(namespace.address(PORT)!)
+  expect(namespace.listenAbstract(NAME, { ...listener, pending: () => 0, accept })).toBe(0)
+  expect(namespace.reservePathListener()).toBe(true)
+  expect(namespace.listenPath(KEY, { ...listener, pending: () => 0, accept })).toBe(0)
+}
+
+function listening(table: KernelSocketTable, transport: Transport, backlog: number) {
+  const [, domain, bind] = transport
+  const listener = socket(table, domain)
+  expect(bind(table, listener)).toBe(0)
+  expect(table.listen(listener, backlog)).toBe(0)
+  return listener
+}
+
+/** `from` is connected without an error, and a byte it sends is all that `to` has to read. */
+function expectByte(from: KernelSocketEndpoint, to: KernelSocketEndpoint): void {
+  expect(from.takeSoError()).toBe(0)
+  expect(from.writeBytes(new Uint8Array([7]))).toEqual({ kind: SocketCallResult.Sent, count: 1 })
+  expect(Array.from(to.consumeBytes(8))).toEqual([7])
+}
+
+/** How many more connected pairs `namespace` has room for: TCP's, and Unix sockets' own cap. */
+function room(namespace: NetNamespace) {
+  const opened: LoopbackSocket[] = []
+  const fill = (open: () => readonly LoopbackSocket[] | number) => {
+    let count = 0
+    for (let pair = open(); typeof pair !== "number"; pair = open()) {
+      opened.push(...pair)
+      count++
+    }
+    for (const end of opened.splice(0)) end.close()
+    return count
+  }
+  const port = PORT + 1
+  let server: LoopbackSocket
+  const accept = (_peer: unknown, _local: unknown, end: LoopbackSocket) => {
+    server = end
+  }
+  const local = { ...LOCAL, port }
+  namespace.listen(port, { owner: LOCAL, handle: 2, local, accept })
+  namespace.commitListener(namespace.address(port)!)
+  const tcp = fill(() => {
+    const connected = namespace.connect(port, silent)
+    return typeof connected === "number" ? connected : [connected.socket, server]
+  })
+  namespace.unlisten(LOCAL, 2)
+  return { tcp, unix: fill(() => namespace.createPair(silent, silent)) }
 }
 
 interface HelperOptions {
@@ -100,6 +195,77 @@ test("a guest's fetch acknowledgements free only the bytes it was sent", () =>
     expect(received).toBe(total)
   }))
 
+test("a guest cannot acknowledge a fetch record that still waits for room in its ring", () =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    let left = (FETCH_WINDOW * 2) / MAX_RECORD
+    const body = new ReadableStream<Uint8Array>({
+      pull: (controller) => {
+        controller.enqueue(new Uint8Array(MAX_RECORD))
+        if (--left === 0) controller.close()
+      },
+    })
+    const ring = createRing()
+    const fetch = async () => new Response(body)
+    const helper = new NetHelper(ring, fetch, undefined, namespace)
+    own(() => helper.dispose())
+    // Leaves room for the response's head and not for a whole record of its body.
+    const filler = new RingWriter(ring)
+    const records = CAPACITY / MAX_RECORD - 1
+    for (let record = 0; record < records; record++)
+      await filler.write(9, Kind.Data, new Uint8Array(MAX_RECORD))
+    const request = { method: "GET", url: "https://example.test/", headers: [], body: null }
+    helper.handle({ type: FETCH, id: 1, redirect: "follow", ...request })
+    // Early acknowledgements, over long enough for the record to be waiting.
+    for (let turn = 0; turn < 50; turn++) {
+      helper.handle({ type: "ack", id: 1, bytes: MAX_RECORD })
+      await Bun.sleep(1)
+    }
+    const reader = new RingReader(ring)
+    const kinds = new Set<number>()
+    let received = 0
+    // Time in which a pump that believed them would send more than the window.
+    for (let turn = 0; turn < 100; turn++) {
+      for (const { handle, kind, payload } of reader.drain()) {
+        if (handle !== 1) continue
+        kinds.add(kind)
+        if (kind === Kind.Data) received += payload.length
+      }
+      await Bun.sleep(1)
+    }
+    expect(kinds.has(Kind.Error)).toBe(false)
+    expect(received).toBe(FETCH_WINDOW)
+  }))
+
+const waits = [
+  ["Atomics.waitAsync", undefined],
+  ["a timer", null],
+] as const
+
+test.each(waits)(
+  "a record that waited for room through %s is written before a task sees it",
+  (_name, wait) =>
+    scope(async () => {
+      const ring = createRing()
+      const writer = new RingWriter(ring, wait)
+      const reader = new RingReader(ring)
+      const full = CAPACITY / MAX_RECORD - 1
+      for (let record = 0; record < full; record++)
+        await writer.write(1, Kind.Data, new Uint8Array(MAX_RECORD))
+      let written = false
+      void writer.write(2, Kind.Data, new Uint8Array(MAX_RECORD)).then(() => (written = true))
+      await Bun.sleep(5)
+      expect(written).toBe(false)
+      let seen = false
+      while (!seen) {
+        seen = Array.from(reader.drain()).some(({ handle }) => handle === 2)
+        expect(written).toBe(seen)
+        await new Promise((resolve) => setImmediate(resolve))
+      }
+    }),
+)
+
 test("a guest's write that is not bytes never reaches the page's connection", () =>
   scope(async (own) => {
     const namespace = await NetNamespace.create()
@@ -122,11 +288,50 @@ test("a guest's write that is not bytes never reaches the page's connection", ()
       if (announced) id = JSON.parse(new TextDecoder().decode(announced.payload)).conn as number
       await Bun.sleep(0)
     }
-    for (const data of ["text", undefined, { length: 4 }, new Uint32Array(1), new ArrayBuffer(4)])
+    const cells = new Int32Array(new SharedArrayBuffer(12))
+    const reply = cells.buffer as SharedArrayBuffer
+    const tcpWrite = (data: unknown) => {
+      helper.handle({ type: "tcp-write", id: 2, data: data as never, reply })
+      return cells[1]
+    }
+    const sent: number[] = []
+    const local = { ...LOCAL, port: PORT + 1 }
+    namespace.listen(PORT + 1, {
+      owner: LOCAL,
+      handle: 1,
+      local,
+      accept: (_peer, _local, server) =>
+        server.receive({ ...silent, data: (bytes) => sent.push(...bytes) }),
+    })
+    namespace.commitListener(namespace.address(PORT + 1)!)
+    helper.handle({ type: "tcp-connect", id: 2, host: LOCAL.address, port: PORT + 1, reply })
+    expect(cells[1]).toBe(OK)
+
+    const fakes = [
+      "text",
+      undefined,
+      { length: 4 },
+      new Uint32Array(1),
+      new ArrayBuffer(4),
+      Object.create(Uint8Array.prototype),
+      new Proxy(new Uint8Array(1), {}),
+      { [Symbol.toStringTag]: "Uint8Array", buffer: new ArrayBuffer(1), byteLength: 1 },
+    ]
+    for (const data of fakes) {
       helper.handle({ type: "write", id, data: data as never })
-    const bytes = new Uint8Array([1, 2])
-    helper.handle({ type: "write", id, data: bytes })
-    expect(received).toEqual([bytes])
+      expect(tcpWrite(data)).toBe(TCP_INVALID)
+    }
+    expect(received).toEqual([])
+    // Bytes made in another realm, such as a frame's, are bytes.
+    const foreign = runInNewContext("new Uint8Array([3, 4])") as Uint8Array
+    expect(foreign instanceof Uint8Array).toBe(false)
+    const written = [new Uint8Array([1, 2]), foreign]
+    for (const data of written) {
+      helper.handle({ type: "write", id, data })
+      expect(tcpWrite(data)).toBe(2)
+    }
+    expect(received).toEqual(written)
+    expect(sent).toEqual([1, 2, 3, 4])
   }))
 
 const closers = [
@@ -141,12 +346,6 @@ test.each(closers)("a connect fails with EBADF when %s in the listener's accept"
   scope(async (own) => {
     const namespace = await NetNamespace.create()
     own(() => namespace.dispose())
-    const connects = [
-      (table: KernelSocketTable, end: KernelSocketEndpoint) => table.connectTcp(end, TCP_ADDRESS),
-      (table: KernelSocketTable, end: KernelSocketEndpoint) => table.connectUnixAbstract(end, NAME),
-      (table: KernelSocketTable, end: KernelSocketEndpoint) =>
-        table.connectUnixPath(end, KEY, "/socket"),
-    ]
     let accepted: LoopbackSocket | undefined
     let resets: boolean[] = []
     let onAccept = () => {}
@@ -155,21 +354,12 @@ test.each(closers)("a connect fails with EBADF when %s in the listener's accept"
       server.receive({ ...silent, peerClosed: (reset) => resets.push(reset) })
       onAccept()
     }
-    const listener = { owner: KEY, handle: 1 }
-    namespace.listen(PORT, {
-      ...listener,
-      local: { ...LOCAL, port: PORT },
-      accept: (_peer, _local, server) => accept(server),
-    })
-    namespace.commitListener(namespace.address(PORT)!)
-    expect(namespace.listenAbstract(NAME, { ...listener, pending: () => 0, accept })).toBe(0)
-    expect(namespace.reservePathListener()).toBe(true)
-    expect(namespace.listenPath(KEY, { ...listener, pending: () => 0, accept })).toBe(0)
+    listenRaw(namespace, accept)
 
-    for (const [index, connect] of connects.entries()) {
+    for (const [, domain, , connect] of transports) {
       const table = new KernelSocketTable(namespace)
       own(() => table.dispose())
-      const end = socket(table, index === 0 ? NetDomain.INET4 : NetDomain.UNIX)
+      const end = socket(table, domain)
       resets = []
       onAccept = () => close(table, end.id)
       expect(connect(table, end)).toEqual({ kind: SocketCallResult.Error, errno: EBADF })
@@ -200,41 +390,158 @@ test("a closing socket tells every wait on a listener, also after one throws", (
     expect(listener.backlogWaiterCount()).toBe(0)
   }))
 
-test("a connection whose arrival an observer failed on leaves the backlog", () =>
+test.each(transports)(
+  "%s listener's observer that throws is reported, and its client stays connected",
+  (...transport) =>
+    scope(async (own) => {
+      const namespace = await NetNamespace.create()
+      own(() => namespace.dispose())
+      const reported: unknown[] = []
+      const table = new KernelSocketTable(namespace, (error) => reported.push(error))
+      own(() => table.dispose())
+      const [, domain, , connect] = transport
+      const listener = listening(table, transport, 1)
+      const connected = () => {
+        const client = socket(table, domain)
+        expect(connect(table, client)).toEqual({ kind: SocketState.Connected })
+        return client
+      }
+      const error = new Error("observer")
+      const stop = listener.onStateChange(() => {
+        throw error
+      })
+      const first = connected()
+      stop()
+      expect(reported).toEqual([error])
+      expect(listener.pendingCount()).toBe(1)
+      expectByte(first, listener.claimNextAccept(1)!)
+      expect(listener.commitClaimedAccept(1)).toBe(true)
+
+      // An accept that took the connection before the throw may still give it back.
+      const stopClaiming = listener.onStateChange(() => {
+        listener.claimNextAccept(2)
+        throw error
+      })
+      const second = connected()
+      stopClaiming()
+      expect(reported).toEqual([error, error])
+      expect(listener.releaseClaimedAccept(2)).toBe(true)
+      expectByte(second, listener.claimNextAccept(3)!)
+      expect(listener.commitClaimedAccept(3)).toBe(true)
+      expect(listener.pendingCount()).toBe(0)
+    }),
+)
+
+const lastWords = [
+  ["throws", () => {}],
+  ["writes, closes its end and throws", (server: LoopbackSocket) => server.close()],
+  ["writes, resets its end and throws", (server: LoopbackSocket) => server.close(true)],
+] as const
+
+test.each(lastWords)("a socket can connect again after a listener's accept %s", (_name, close) =>
   scope(async (own) => {
     const namespace = await NetNamespace.create()
     own(() => namespace.dispose())
     const table = new KernelSocketTable(namespace)
     own(() => table.dispose())
-    const tcp = socket(table, NetDomain.INET4)
-    const unix = socket(table, NetDomain.UNIX)
-    expect(table.bindTcp(tcp, TCP_ADDRESS)).toBe(0)
-    expect(table.bindUnixAbstract(unix, NAME)).toBe(0)
-    const connects = [
-      [tcp, (sink: SocketSink) => namespace.connect(PORT, sink)],
-      [unix, (sink: SocketSink) => namespace.connectAbstract(NAME, sink)],
-    ] as const
-    for (const [listener, connect] of connects) {
-      expect(table.listen(listener, 1)).toBe(0)
-      const size = table.size
-      const resets: boolean[] = []
-      const outcomes: BacklogOutcome[] = []
-      const room = (outcome: BacklogOutcome) => outcomes.push(outcome)
+    let onAccept = (_server: LoopbackSocket) => {}
+    listenRaw(namespace, (server) => onAccept(server))
+    for (const [, domain, , connect] of transports) {
+      const client = socket(table, domain)
+      onAccept = (server) => {
+        server.write(new Uint8Array([1]))
+        close(server)
+        throw new Error("accept")
+      }
+      expect(() => connect(table, client)).toThrow("accept")
+      const received: number[] = []
+      onAccept = (server) => {
+        server.receive({ ...silent, data: (bytes) => received.push(...bytes) })
+        server.write(new Uint8Array([2]))
+      }
+      expect(connect(table, client)).toEqual({ kind: SocketState.Connected })
+      expect(client.takeSoError()).toBe(0)
+      expect(client.writeBytes(new Uint8Array([3]))).toMatchObject({ count: 1 })
+      expect(received).toEqual([3])
+      expect(Array.from(client.consumeBytes(8))).toEqual([2])
+    }
+  }),
+)
+
+test("a client reads what a listener sent and ended inside its accept", () =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    const table = new KernelSocketTable(namespace)
+    own(() => table.dispose())
+    listenRaw(namespace, (server) => {
+      server.write(new Uint8Array([1]))
+      server.write(new Uint8Array([2]))
+      server.close()
+    })
+    for (const [, domain, , connect] of transports) {
+      const client = socket(table, domain)
+      expect(connect(table, client)).toEqual({ kind: SocketState.Connected })
+      expect(client.takeSoError()).toBe(0)
+      expect(Array.from(client.consumeBytes(8))).toEqual([1, 2])
+      expect(client.readiness()).toMatchObject({ readable: true, rdhup: true, error: false })
+    }
+  }))
+
+test.each(transports)(
+  "%s socket that connects again inside its own connect gets EALREADY",
+  (...transport) =>
+    scope(async (own) => {
+      const namespace = await NetNamespace.create()
+      own(() => namespace.dispose())
+      const before = room(namespace)
+      const table = new KernelSocketTable(namespace)
+      const [, domain, , connect] = transport
+      const listener = listening(table, transport, 1)
+      let client = socket(table, domain)
+      let result = connect(table, client)
+      for (; result.kind === SocketState.Connected; result = connect(table, client))
+        client = socket(table, domain)
+      // A full backlog refuses the socket, and leaves it free to try again.
+      expect(connect(table, client)).toEqual(result)
+      for (let claim = 1; listener.claimNextAccept(claim); claim++)
+        listener.commitClaimedAccept(claim)
+      const inner: ConnectResult[] = []
       const stop = listener.onStateChange(() => {
-        // A connect that finds the backlog full waits for the room the failure gives back.
-        listener.waitForBacklogSpace(room)
-        throw new Error("observer")
+        stop()
+        inner.push(connect(table, client))
       })
-      const sink = { ...silent, peerClosed: (reset: boolean) => resets.push(reset) }
-      expect(() => connect(sink)).toThrow("observer")
-      stop()
-      expect(resets).toEqual([true])
-      expect(outcomes).toEqual([BacklogOutcome.Space])
-      expect(listener.pendingCount()).toBe(0)
-      expect(listener.readiness().readable).toBe(false)
-      expect(table.size).toBe(size)
-      expect(typeof connect(silent)).toBe("object")
+      expect(connect(table, client)).toEqual({ kind: SocketState.Connected })
+      expect(inner).toEqual([{ kind: SocketCallResult.Error, errno: EALREADY }])
       expect(listener.pendingCount()).toBe(1)
+      expectByte(client, listener.claimNextAccept(1)!)
+      table.dispose()
+      expect(room(namespace)).toEqual(before)
+    }),
+)
+
+test("a socket its own observer closes as it connects gives its connection back", () =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    const before = room(namespace)
+    const table = new KernelSocketTable(namespace)
+    own(() => table.dispose())
+    for (const transport of transports) {
+      const [, domain, , connect] = transport
+      const listener = listening(table, transport, 1)
+      const client = socket(table, domain)
+      client.onStateChange(() => table.onLastRef(client.id))
+      expect(connect(table, client)).toEqual({ kind: SocketState.Connected })
+      expect(client.fdsClosed).toBe(true)
+      // The connection was made, so the listener still accepts it and sees that its peer left.
+      const accepted = listener.claimNextAccept(1)!
+      expect(accepted.readiness()).toMatchObject({ readable: true, rdhup: true })
+      expect(listener.commitClaimedAccept(1)).toBe(true)
+      table.onLastRef(accepted.id)
+      table.onLastRef(listener.id)
+      expect(table.size).toBe(0)
+      expect(room(namespace)).toEqual(before)
     }
   }))
 
@@ -308,6 +615,80 @@ test("an abstract listener resets its unaccepted clients when a waiter throws", 
     namespace.getAbstractListener(NAME)!.waitForBacklogSpace!(fail("waiter"))
     helper.handle({ type: "unix-close", id: 1, reply })
     expect(resets).toEqual([true])
+  }))
+
+test("closing a path listener leaves a listener that takes its id in unbind alone", () =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    const reply = new SharedArrayBuffer(12)
+    const cells = new Int32Array(reply)
+    const events: string[] = []
+    const client = (name: string): SocketSink => ({
+      ...silent,
+      peerClosed: () => events.push(`${name} closed`),
+    })
+    // Gives id 1 to an abstract listener, with a client and a waiter of its own.
+    const reuse = () => {
+      helper.handle({
+        type: "unix-listen",
+        id: 1,
+        path: NAME,
+        unlinkOnClose: true,
+        reply: new SharedArrayBuffer(12),
+      })
+      expect(typeof namespace.connectAbstract(NAME, client("new client"))).toBe("object")
+      namespace.getAbstractListener(NAME)!.waitForBacklogSpace!(() => events.push("new waiter"))
+    }
+    const files: SocketScope = {
+      bind: async (path) => ({ key: KEY, path }) as never,
+      target: async () => KEY,
+      unbind: async () => {
+        reuse()
+        return 0
+      },
+      close: async () => {},
+    }
+    const paths: HelperPaths = {
+      cleanup: new PathCleanup(),
+      scope: async () => files,
+      retire() {},
+    }
+    const { helper } = helperIn(namespace, { paths })
+    own(() => helper.dispose())
+    helper.handle({ type: "unix-listen", id: 1, path: "/socket", unlinkOnClose: true, reply })
+    while (Atomics.load(cells, 0) === 0) await Bun.sleep(0)
+    expect(typeof namespace.connectPath(KEY, client("old client"))).toBe("object")
+    namespace.getPathListener(KEY)!.waitForBacklogSpace!(() => events.push("old waiter"))
+    helper.handle({ type: "unix-close", id: 1, reply: new SharedArrayBuffer(12) })
+    expect(events).toEqual(["old waiter", "old client closed"])
+    expect(namespace.getAbstractListener(NAME)!.pending()).toBe(1)
+  }))
+
+test("closing an abstract listener leaves a listener that takes its id in a wake alone", () =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    const { helper } = helperIn(namespace)
+    own(() => helper.dispose())
+    const reply = new SharedArrayBuffer(12)
+    const events: string[] = []
+    const listen = (path: string) =>
+      helper.handle({ type: "unix-listen", id: 1, path, unlinkOnClose: true, reply })
+    const connect = (path: string, name: string) => {
+      const peerClosed = () => events.push(`${name} closed`)
+      expect(typeof namespace.connectAbstract(path, { ...silent, peerClosed })).toBe("object")
+    }
+    const next = `${NAME} again`
+    listen(NAME)
+    connect(NAME, "old client")
+    namespace.getAbstractListener(NAME)!.waitForBacklogSpace!(() => {
+      listen(next)
+      connect(next, "new client")
+    })
+    helper.handle({ type: "unix-close", id: 1, reply })
+    expect(events).toEqual(["old client closed"])
+    expect(namespace.getAbstractListener(next)!.pending()).toBe(1)
   }))
 
 test("a datagram whose buffer was transferred away is refused, and an empty one is not", () =>
