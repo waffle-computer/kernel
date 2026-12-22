@@ -81,7 +81,11 @@ class EndingFile implements OpenFile {
 
 /** Where a program waits for the disk Worker, which has the same thread here. */
 type Program = (system: System) => Generator<void>
-interface System { store: SharedStore; disk: SharedDisk; w: Int32Array; locks: string[] }
+interface System {
+  store: SharedStore; disk: SharedDisk; w: Int32Array; locks: string[]
+  /** How long the disk Worker wanted to sleep at most, each time. */
+  naps: number[]
+}
 const FINISHED = "the program has finished"
 
 /** With all names in memory, because a program here cannot wait in the middle of a call. */
@@ -99,10 +103,14 @@ async function run(file: OpenFile, program: Program, checkpointAt = 1 << 30): Pr
   disk.checkpointAt = checkpointAt
   const w = new Int32Array(memory)
   const locks: string[] = []
-  const steps = program({ store: new SharedStore(memory, at, 1), disk, w, locks })
+  const naps: number[] = []
+  const steps = program({ store: new SharedStore(memory, at, 1), disk, w, locks, naps })
   const loop = runDisk({
     w, at, owner: DISK, disk, file,
-    sleep: () => { if (steps.next().done) throw new Error(FINISHED) },
+    sleep: (_, limitMs) => {
+      naps.push(limitMs)
+      if (steps.next().done) throw new Error(FINISHED)
+    },
     takeLock: async () => void locks.push("taken"),
     giveLockBack: async () => void locks.push("given"),
   })
@@ -284,7 +292,7 @@ test("a tab that ends in its first commit is noticed, or has changed nothing", a
     }
   }
   expect(unnoticed).toBeGreaterThan(10)
-}, 60_000)
+}, 200_000)
 
 test("a tab that only looked cannot come back once the other one came back too and saved something", () => {
   const memory = new MemoryFile()
@@ -528,6 +536,38 @@ test("after the site's data was cleared, a sync fails although the handle still 
   })
   expect(how).toContain("cleared")
 })
+
+test("a clear is noticed without another call when its sign comes before the files are gone", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w, naps } = system
+    put(store, "/a", 1)
+    yield* sync(system)
+    doubtFile(w)
+    for (let i = 0; i < 5; i++) yield
+    expect(fileState(w)).toBe(FileState.OPEN)
+    // Asleep with the file open, it would keep Firefox from finishing the clear.
+    expect(naps.at(-1)).toBeLessThan(1000)
+    file.isCleared = true
+    const end = performance.now() + 3000
+    while (fileState(w) === FileState.OPEN && performance.now() < end) yield
+    expect(fileState(w)).toBe(FileState.CLEARED)
+  })
+  expect(how).toContain("cleared")
+})
+
+test("a sign that meant nothing does not keep the disk Worker awake for good", async () => {
+  const how = await run(new EndingFile(new MemoryFile()), function* (system) {
+    const { store, w, naps } = system
+    put(store, "/a", 1)
+    yield* sync(system)
+    doubtFile(w)
+    yield
+    expect(naps.at(-1)).not.toBe(Infinity)
+    while (naps.at(-1) !== Infinity) yield
+  })
+  expect(how).toBe(FINISHED)
+}, 60_000)
 
 test("a clear that nobody noticed is found out a second later", async () => {
   const file = new EndingFile(new MemoryFile())

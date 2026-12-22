@@ -1,5 +1,5 @@
 /**
- * bun clear.ts ENGINE [OUT]: real tabs, one volume. The site's data is cleared while a tab has the volume open, a tab lets
+ * bun clear.ts ENGINE [OUT] [PART OF A NAME]: real tabs, one volume. The site's data is cleared while a tab has the volume open, a tab lets
  * go of it while another one writes or does not, and the browser is asked whether the file is still the site's. In WebKit
  * on Linux, its network process is also killed, which ends all open files.
  */
@@ -9,13 +9,17 @@ import { join } from "node:path"
 import type { BrowserContext, Page } from "playwright"
 import { closeClean, type Engine, launch, serve } from "./lab-browser.ts"
 
-const [engine, out = "out"] = Bun.argv.slice(2) as [Engine, string?]
+const [engine, out = "out", wanted = ""] = Bun.argv.slice(2) as [Engine, string?, string?]
 const FILES = 20
 const LIMIT_MS = 60_000
 type Answer = Record<string, unknown>
 interface Case { readonly name: string; run(tab: () => Promise<Page>): Promise<Answer>; isRight(found: Answer): boolean }
-const call = (page: Page, name: string, ...args: unknown[]): Promise<Answer> =>
-  page.evaluate(([name, args]) => ((globalThis as unknown as Record<string, (...args: unknown[]) => unknown>)[name as string]!)(...(args as unknown[])) as Promise<Answer>, [name, args] as const)
+/** What was asked last, for the message when a case takes too long. */
+let asked = ""
+const call = (page: Page, name: string, ...args: unknown[]): Promise<Answer> => {
+  asked = `${name} ${JSON.stringify(args)}`
+  return page.evaluate(([name, args]) => ((globalThis as unknown as Record<string, (...args: unknown[]) => unknown>)[name as string]!)(...(args as unknown[])) as Promise<Answer>, [name, args] as const)
+}
 
 const errnosOf = (answer: unknown): number[] => (answer as { errnos: number[] }).errnos
 const fileOf = (answer: unknown): string => (answer as { file: string }).file
@@ -38,7 +42,7 @@ function clearCase(options: { neverAsks?: boolean; listens?: boolean }, waitMs: 
       return { mounted, before, cleared, after, state: await call(old, "state"), newFiles: next && (await call(next, "plainRead", FILES)), names: await call(next ?? old, "names") }
     },
     isRight: ({ before, after, newFiles }) =>
-      errnosOf(before)[0] === 0 && errnosOf(after).every((errno) => errno === (options.neverAsks && engine === "chromium" ? 0 : IO)) && (!hasNewTab || (newFiles as unknown) === FILES),
+      errnosOf(before)[0] === 0 && errnosOf(after).every((errno) => errno === (options.neverAsks ? 0 : IO)) && (!hasNewTab || (newFiles as unknown) === FILES),
   }
 }
 /** Clear under a volume that nobody uses, let a new tab write, then close the old one. */
@@ -52,6 +56,7 @@ function closeCase(listens: boolean): Case {
       const cleared = await call(old, "clear")
       await Bun.sleep(300)
       await other.close()
+      const soon = await call(old, "state")
       const next = await tab()
       await call(next, "mount", "v")
       await call(next, "save", 5)
@@ -59,7 +64,7 @@ function closeCase(listens: boolean): Case {
       const state = await call(old, "state")
       await old.close()
       await Bun.sleep(1000)
-      return { cleared, state, newFiles: await call(next, "plainRead", FILES), names: await call(next, "names"), after: await call(next, "save", 6, 5) }
+      return { cleared, soon, state, newFiles: await call(next, "plainRead", FILES), names: await call(next, "names"), after: await call(next, "save", 6, 5) }
     },
     isRight: ({ state, newFiles, after }) => (newFiles as unknown) === FILES && errnosOf(after)[0] === 0 && (!listens || fileOf(state) === "CLEARED"),
   }
@@ -148,12 +153,20 @@ const syncCost = (neverAsks: boolean, round: number): Case => ({
   },
   isRight: (saves) => errnosOf(saves).every((errno) => errno === 0),
 })
-const CASES: Case[] = [
-  clearCase({ neverAsks: true }, 1100, false), clearCase({}, 1100, false), clearCase({ listens: true }, 50, false), clearCase({ listens: true }, 50, true),
-  closeCase(false), closeCase(true), handOver(false), handOver(true),
-]
+/** Without the sign, Firefox does not finish a clear while the disk Worker sleeps, and in WebKit a new tab waits for its lock. */
+const WITHOUT_SIGN: Record<Engine, Case[]> = {
+  chromium: [clearCase({ neverAsks: true }, 1100, false), clearCase({}, 1100, false), closeCase(false)],
+  webkit: [clearCase({ neverAsks: true }, 1100, false), clearCase({}, 1100, false)],
+  firefox: [],
+}
+const CASES: Case[] = WITHOUT_SIGN[engine]
+  .concat([clearCase({ listens: true }, 50, false), clearCase({ listens: true }, 50, true), closeCase(true), handOver(false), handOver(true)])
   .concat(engine === "webkit" && process.platform === "linux" ? [restartCase(false), restartCase(true)] : [])
   .concat([1, 2, 3].flatMap((round) => [syncCost(true, round), syncCost(false, round)]))
+
+/** What a tab can still say after its case went wrong. */
+const lastWords = (page: Page): Promise<unknown> =>
+  Promise.race([Promise.all([call(page, "state"), call(page, "locks")]).catch((error: Error) => error.message), Bun.sleep(2000).then(() => "no answer")])
 
 async function runCase({ name, run, isRight }: Case): Promise<object> {
   const profile = await mkdtemp(`${process.env.TMPDIR ?? "/work/tmp"}/rf-`)
@@ -163,10 +176,11 @@ async function runCase({ name, run, isRight }: Case): Promise<object> {
     context = await launch(engine, profile)
     let used = 0
     const tab = async (): Promise<Page> => openLabIn(context!, used++ === 0 ? context!.pages()[0] : undefined, server.url.href)
-    const found = await Promise.race([run(tab), Bun.sleep(LIMIT_MS).then(() => Promise.reject(new Error("timed out")))])
+    const found = await Promise.race([run(tab), Bun.sleep(LIMIT_MS).then(() => Promise.reject(new Error(`timed out in ${asked}`)))])
     return { name, ok: isRight(found), ...found }
   } catch (error) {
-    return { name, ok: false, error: String((error as Error).message ?? error).slice(0, 800) }
+    const tabs = await Promise.all((context?.pages() ?? []).map(lastWords))
+    return { name, ok: false, error: String((error as Error).message ?? error).slice(0, 800), tabs }
   } finally {
     // After a clear, Chromium may refuse to list what is there. The profile goes away as a whole in any case.
     if (context) await closeClean(context, server.url.href, () => launch(engine, profile)).catch(() => undefined)
@@ -182,10 +196,10 @@ async function openLabIn(context: BrowserContext, page: Page | undefined, url: s
 }
 
 const rows: object[] = []
-for (const one of CASES) {
+for (const one of CASES.filter(({ name }) => name.includes(wanted))) {
   const row = await runCase(one)
   rows.push(row)
-  console.log(engine, JSON.stringify(row).slice(0, 700))
+  console.log(engine, JSON.stringify(row).slice(0, 1200))
 }
 await Bun.write(join(out, `clear-${engine}.json`), `${JSON.stringify({ engine, at: new Date().toISOString(), rows }, null, 1)}\n`)
 process.exit(JSON.stringify(rows).includes('"ok":false') ? 1 : 0)

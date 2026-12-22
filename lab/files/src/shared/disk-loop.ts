@@ -13,6 +13,12 @@ const QUIET_MS = 40
 const LATEST_MS = 5000
 /** Ask the browser this often, while something is saved, whether the file is still the site's. An answer takes about half a millisecond. */
 const ASK_EVERY_MS = 1000
+/**
+ * The sign of a clear can come before the files are gone, and Firefox does not go on with the clear while this Worker sleeps
+ * with the file open. So after a sign, ask again after this long, then after twice as long, until the pause would be over the most.
+ */
+const ASK_AGAIN_MS = 5
+const ASK_AGAIN_MOST_MS = 3000
 /** Work that ends the open file this many times in a row is not the browser's restart but a device that fails. */
 const LOSSES_MOST = 3
 /** A page must not hang when the disk Worker is gone. */
@@ -63,9 +69,12 @@ export async function runDisk(job: DiskJob): Promise<never> {
 class DiskLoop {
   private readonly calm: Calm
   private readonly sleep: DiskSleep
-  /** When the browser was last asked about the file, and how many doubts there had been. */
+  /** When the browser was last asked about the file. */
   private askedAt = performance.now()
+  /** How many doubts there had been at the last look, when the next question for the last of them is due, and the pause after it. */
   private doubts = 0
+  private askAgainAt = Infinity
+  private pause = ASK_AGAIN_MS
   private losses = 0
   constructor(private readonly job: DiskJob) {
     const { w, disk, sleep } = job
@@ -82,7 +91,7 @@ class DiskLoop {
         await this.openAgain()
         await this.commit()
       }
-      if (Atomics.load(w, Head.FILE_DOUBTS) !== this.doubts) await this.ask()
+      await this.settleDoubt()
       if (Atomics.load(w, Head.DISK_HOLD) === DiskHold.LET_GO) await this.letGo()
       else await this.work(wake)
     } catch (error) {
@@ -103,7 +112,7 @@ class DiskLoop {
     disk.serveLoads()
     const left = timeLeft(w, unsaved, this.calm)
     if (left > 0) {
-      if (!disk.step()) this.sleep(wake, left)
+      if (!disk.step()) this.sleep(wake, Math.min(left, Math.max(0, this.askAgainAt - performance.now())))
       return
     }
     await this.commit()
@@ -111,10 +120,19 @@ class DiskLoop {
     disk.step()
   }
 
+  private async settleDoubt(): Promise<void> {
+    const doubts = Atomics.load(this.job.w, Head.FILE_DOUBTS)
+    if (doubts !== this.doubts) this.pause = ASK_AGAIN_MS
+    else if (performance.now() < this.askAgainAt) return
+    this.doubts = doubts
+    await this.ask()
+    this.askAgainAt = this.pause > ASK_AGAIN_MOST_MS ? Infinity : performance.now() + this.pause
+    this.pause *= 2
+  }
+
   /** Is the file still the site's? If not, the mount is over, unless only the handle has ended. */
   private async ask(): Promise<void> {
-    const { w, file } = this.job
-    this.doubts = Atomics.load(w, Head.FILE_DOUBTS)
+    const { file } = this.job
     this.askedAt = performance.now()
     if (!(await file.isCurrent()) && !file.isLost) throw new MountOver(FileState.CLEARED, "the site's data was cleared")
   }
