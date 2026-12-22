@@ -13,6 +13,9 @@ import { tally } from "./suites/tally.ts"
 
 const MAIN = join(import.meta.dir, "suites", "main.ts")
 const SPLIT_ADD = "split-add"
+/** What these two seeds do with the `stuck-add` mutant. */
+const STUCK_SEED = 1n
+const CAUGHT_SEED = 2n
 const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
 afterAll(() => rm(out, { recursive: true, force: true }))
 
@@ -90,6 +93,12 @@ test("a campaign fails for a check that never ran and a state it never reached",
     "tally.unchecked was never checked",
     "tally.unreached was never reached",
   ])
+})
+
+test("a seed without a verdict fails a campaign whose other seeds catch the mutant", async () => {
+  const report = await campaign({ mutant: "stuck-add", seeds: [CAUGHT_SEED, STUCK_SEED] })
+  expect(report.failures.map(({ violation }) => violation.property)).toEqual(["tally.sum"])
+  expect(report.problems).toEqual(["seed 0x0000000000000001 was still going after 50000 events"])
 })
 
 test("a campaign fails when a share does not finish, and names the seed", async () => {

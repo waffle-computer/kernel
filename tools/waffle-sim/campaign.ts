@@ -52,25 +52,31 @@ function workerProblems(results: readonly WorkerResult[]): readonly string[] {
   )
 }
 
-/** A campaign only counts when every seed ran and every declared check and state was reached. */
-function gaps(options: CampaignOptions, runs: readonly RunSummary[]): readonly string[] {
-  const { suite, seeds, requireCoverage } = options
+/** A seed without a verdict proves nothing, with or without a defect in the code. */
+function unfinishedSeeds(
+  { seeds }: CampaignOptions,
+  runs: readonly RunSummary[],
+): readonly string[] {
   const missing = seeds.length - runs.length
   const incomplete = runs.filter(({ verdict }) => verdict === Verdict.INCOMPLETE)
+  return (missing > 0 ? [`${missing} of ${seeds.length} seeds did not run`] : []).concat(
+    incomplete.map(({ seed, events }) => `seed ${seed} was still going after ${events} events`),
+  )
+}
+
+/** The declared checks and states no seed reached. A defect may end every run before them. */
+function coverageGaps(
+  { suite, mutant, requireCoverage }: CampaignOptions,
+  runs: readonly RunSummary[],
+): readonly string[] {
+  if (!requireCoverage || mutant !== undefined) return []
   const unchecked = suite.always.filter(
     (name) => !runs.some(({ coverage }) => hits(coverage.always, name) > 0),
   )
   const unseen = suite.sometimes.filter((name) => firstWitness(runs, name) === undefined)
-  const unfinished = (
-    missing > 0 ? [`${missing} of ${seeds.length} seeds did not run`] : []
-  ).concat(
-    incomplete.map(({ seed, events }) => `seed ${seed} was still going after ${events} events`),
-  )
-  if (!requireCoverage) return unfinished
-  return unfinished.concat(
-    unchecked.map((name) => `${name} was never checked`),
-    unseen.map((name) => `${name} was never reached`),
-  )
+  return unchecked
+    .map((name) => `${name} was never checked`)
+    .concat(unseen.map((name) => `${name} was never reached`))
 }
 
 /** A defect has to be found by the check meant for it. Another failure hides it. */
@@ -128,7 +134,6 @@ export async function runCampaign(options: CampaignOptions): Promise<CampaignRep
     caughtBy === undefined
       ? failures.map(({ seed, violation }) => `seed ${seed} failed ${violation.property}`)
       : mutantProblems(caughtBy, failures)
-  const coverageProblems = mutant === undefined ? gaps(options, runs) : []
   const witnesses = suite.sometimes.map((name) => [name, firstWitness(runs, name) ?? ""] as const)
   return {
     runs,
@@ -137,8 +142,9 @@ export async function runCampaign(options: CampaignOptions): Promise<CampaignRep
     hash: sha256(runs.map(({ seed, hash }) => `${seed} ${hash}\n`).join("")),
     usages: results.flatMap(({ usage }) => usage ?? []),
     problems: workerProblems(results).concat(
+      unfinishedSeeds(options, runs),
       verdictProblems,
-      coverageProblems,
+      coverageGaps(options, runs),
       await checkMinimized(options, failures),
     ),
   }
