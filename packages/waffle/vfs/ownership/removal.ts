@@ -149,10 +149,7 @@ export async function removeWorkspace(
  * Answers whether the catalog has a row for `id` at all. A missing one says nothing about the files:
  * a sweep leaves them alone.
  */
-export async function cleanupDraftLocked(
-  id: WorkspaceId,
-  ops: WorkspaceRemovalOps,
-): Promise<boolean> {
+async function cleanupDraftLocked(id: WorkspaceId, ops: WorkspaceRemovalOps): Promise<boolean> {
   const entry = await ops.readDurableEntry(id)
   if (!entry) return false
   if (entry.row.state === CatalogRowState.ACTIVE || entry.row.state === CatalogRowState.DELETED) {
