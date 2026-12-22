@@ -8,6 +8,7 @@ import {
   pageCompanionSynthesizer,
   type CompanionDriverLoader,
   type PageCompanionSynthesizer,
+  type StartTimer,
 } from "./wafflify.js"
 
 /** Validated continuation metadata retained with an admitted `WebAssembly.Module`. */
@@ -121,6 +122,7 @@ export interface CompanionCacheOptions {
   readonly pendingLifetimeMs?: number
   readonly driverUrl?: URL
   readonly loadCompanion?: CompanionDriverLoader
+  readonly startDownloadLimit?: StartTimer
   /** Hears once about each failed download and refused companion, however many forks waited. */
   readonly report?: (error: Error) => void
   readonly synthesizeHook?: (
@@ -165,6 +167,7 @@ export class CompanionModuleCache {
       url: options.driverUrl,
       driverTimeoutMs: this.pendingLifetimeMs,
       loadCompanion: options.loadCompanion,
+      startDownloadLimit: options.startDownloadLimit,
       report: options.report,
     })
   }

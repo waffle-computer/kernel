@@ -271,12 +271,13 @@ a process owner and run without a memory group or graphics grant. The build tran
   the parent resumes with a negative WASI errno: `ENOMEM` when the browser has no memory left for
   the child, otherwise `EAGAIN`.
 
-The first `fork` in a page downloads `wafflify.wasm`. If that fails, `fork_reserve` returns
-`-EIO` (`-29`), as [a spawn does](#process-admission) when a file it needs cannot be fetched, and
-the page gets [the reason](runtime-startup.md#files-that-fail-to-load-later). Linux has no direct
-equivalent, because its `fork` loads nothing. It keeps `EAGAIN` for a limit and `ENOMEM` for
-memory, and other failures keep their own errno, such as `EPERM` from a security module. `EAGAIN`
-would also make a shell such as Bash wait and fork again for a file that may not exist.
+The first `fork` in a page downloads `wafflify.wasm`. If that fails or takes longer than 45
+seconds, `fork_reserve` returns `-EIO` (`-29`), as [a spawn does](#process-admission) when a file
+it needs cannot be fetched, and the page gets [the
+reason](runtime-startup.md#files-that-fail-to-load-later). Linux has no direct equivalent,
+because its `fork` loads nothing. It keeps `EAGAIN` for a limit and `ENOMEM` for memory, and
+other failures keep their own errno, such as `EPERM` from a security module. `EAGAIN` would also
+make a shell such as Bash wait and fork again for a file that may not exist.
 `fork_reserve` also returns `-EIO` when the browser refuses the rewind code that `wafflify.wasm`
 built for the program. That is a bug in Wafflify, and every `fork` of the program fails the same way.
 
