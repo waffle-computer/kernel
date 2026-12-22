@@ -4,6 +4,12 @@ import type { ActorHost } from "./host.ts"
 /** Wall time when a world begins. */
 const EPOCH_MS = Date.UTC(2026, 0, 1)
 
+/**
+ * Some time passes before even a timer of 0 ms fires. Code that sets one timer after the other until
+ * the clock reaches a fraction of a millisecond would otherwise never get there.
+ */
+const SHORTEST_WAIT: Tick = 100
+
 /** All timers of an actor share a queue: those due together fire in the order they were set. */
 export function timerQueue(actor: ActorHost): string {
   return `timers:${actor.name}`
@@ -110,7 +116,7 @@ export class Timers {
       kind,
       queue: timerQueue(this.actor),
       detail: ms,
-      delay: ms * TICKS_PER_MS,
+      delay: Math.max(ms * TICKS_PER_MS, SHORTEST_WAIT),
       byDueTime: true,
       run,
     })
