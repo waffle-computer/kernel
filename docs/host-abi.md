@@ -1140,8 +1140,9 @@ if the guest later closes or renumbers the `/` preopen.
 
   The loader is asked only for names below a registered prefix, and for each once per lookup. If it
   fails for one, the lookup ends there with that error. `ENOENT` is not a failure: the loader has
-  nothing for that name, and the next one is tried. A loaded link adds the names it leads to. `.` and `..` are taken out of a name as text. A guest
-  confined to a directory never makes the loader run for a name outside it.
+  nothing for that name, and the next one is tried. A loaded link adds the names it leads to. `.`
+  and `..` are taken out of a name as text. A guest confined to a directory never makes the loader
+  run for a name outside it.
 - `path_readlink` returns the target exactly as written.
 - Calls that do not follow the last component leave a final link alone: `path_filestat_get` and
   `path_open` without the follow flag (`path_open` then returns `ENOTDIR`, 54, with
