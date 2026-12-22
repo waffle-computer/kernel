@@ -27,6 +27,9 @@ const FAULT_ODDS = 15
 /** The same for a root after the first. There are far fewer of them than of blocks. */
 const ROOT_FAULT_ODDS = 3
 
+/** One in this many commands is followed by a sync. */
+const SYNC_ODDS = 4
+
 const MAX_COMMANDS = 24
 const MAX_NUMBERS = 8
 
@@ -160,11 +163,25 @@ export class DiskLife<Program extends DiskHolder> {
   }
 }
 
-/** Start `commands` in order, letting them overlap unless one waits for those before it. */
+interface Work {
+  change(numbers: readonly number[]): Promise<unknown>
+  /** Save everything changed so far. */
+  sync(): Promise<unknown>
+}
+
+/**
+ * Start `commands` in order, letting them overlap unless one waits for those before it. Some are
+ * followed by a sync, which overlaps with the commands after it.
+ */
 export async function runCommands(
+  world: World,
   commands: readonly Command[],
-  run: (numbers: readonly number[]) => Promise<unknown>,
+  { change, sync }: Work,
 ): Promise<void> {
+  const run = async (numbers: readonly number[]): Promise<void> => {
+    await change(numbers)
+    if (world.pick("sync after change", SYNC_ODDS) === 1) await sync()
+  }
   let underWay: Promise<unknown>[] = []
   for (const { numbers, waits } of commands) {
     if (waits) {

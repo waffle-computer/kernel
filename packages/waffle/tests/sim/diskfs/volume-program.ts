@@ -58,8 +58,14 @@ export function checkLive(): Promise<readonly Violation[]> {
   return checkLiveVolume(volume.driver, volume.history)
 }
 
-export async function sync(): Promise<void> {
-  await volume.sync()
+/** Save everything. False when the disk could not. */
+export async function sync(): Promise<boolean> {
+  try {
+    await volume.sync()
+    return true
+  } catch (error) {
+    return refused(error)
+  }
 }
 
 export function release(): Promise<void> {

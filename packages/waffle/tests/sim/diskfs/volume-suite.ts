@@ -81,9 +81,10 @@ async function live(
   const setup = disk.setup(left)
   // An injected fault may refuse the mount. What it left is still checked.
   if (!(await world.call(volume, "mount", (program) => program.mount(setup)))) return
-  await runCommands(commands, (numbers) =>
-    world.call(volume, "change", (program) => program.change(numbers)),
-  )
+  await runCommands(world, commands, {
+    change: (numbers) => world.call(volume, "change", (program) => program.change(numbers)),
+    sync: () => world.call(volume, "sync", (program) => program.sync()),
+  })
 }
 
 /** Without faults the volume has to mount, hold what it promised, save and close. */
@@ -100,6 +101,7 @@ async function finish(
   reportViolations(world, await world.call(volume, "check", (program) => program.checkLive()))
   world.always(DiskCheck.LIVE_VOLUME, true, "")
   if (empties) await world.call(volume, "empty", (program) => program.empty())
-  await world.call(volume, "sync", (program) => program.sync())
+  const saved = await world.call(volume, "sync", (program) => program.sync())
+  world.always(DiskProperty.ALLOCATION, saved, "a disk without faults refused a sync")
   await world.call(volume, "release", (program) => program.release())
 }
