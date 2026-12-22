@@ -192,6 +192,8 @@ export class SharedDisk {
         for (let i = 0; i < run.count; i++) blocks[done + i] = run.block + i
         this.writeRun(copies, done, run.count, run.block, sums)
         done += run.count
+        // Whoever needs a page from disk should not have to wait for all of a large commit.
+        this.serveLoads(false)
       }
     } catch (error) {
       for (const block of blocks) if (block !== 0) this.space.release(block)
@@ -548,13 +550,16 @@ export class SharedDisk {
     return this.load(ino, first, count)
   }
 
-  /** Answer the programs that wait for pages. */
-  serveLoads(): boolean {
+  /** Answer the programs that wait for pages. In the middle of a commit, those for whom there is no room have to wait. */
+  serveLoads(mayCommit = true): boolean {
     const w = this.w
     let served = false
     for (let at = Head.LOADS; at < Head.WORDS; at += LoadField.WORDS) {
       if (Atomics.load(w, at + LoadField.STATE) !== LoadState.ASKED) continue
-      w[at + LoadField.ERRNO] = this.loadWithRoom(w[at + LoadField.INODE]!, w[at + LoadField.FIRST]!, w[at + LoadField.COUNT]!)
+      const [ino, first, count] = [w[at + LoadField.INODE]!, w[at + LoadField.FIRST]!, w[at + LoadField.COUNT]!]
+      const errno = mayCommit ? this.loadWithRoom(ino, first, count) : this.load(ino, first, count)
+      if (errno === -Errno.NOSPC && !mayCommit) continue
+      w[at + LoadField.ERRNO] = errno
       Atomics.store(w, at + LoadField.STATE, LoadState.DONE)
       Atomics.notify(w, at + LoadField.STATE)
       served = true

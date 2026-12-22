@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { check, checkDisk } from "../src/shared/check.ts"
 import type { SharedDisk } from "../src/shared/disk.ts"
 import { loseDisk } from "../src/shared/disk-state.ts"
-import { Head, type Layout, layoutOf, PAGE, type Sizes } from "../src/shared/layout.ts"
+import { Head, type Layout, layoutOf, LoadField, LoadState, PAGE, type Sizes } from "../src/shared/layout.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
 import { openVolume } from "../src/shared/volume.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO } from "../src/store.ts"
@@ -139,6 +139,42 @@ test("an open file without a name keeps its contents on disk until it is closed"
   store.close(h)
   store.sync()
   expect(disk.space.contents).toBe(2 + 4 * 60)
+})
+
+test("a page that is needed during a large commit comes before the commit is done", () => {
+  const { store, disk, file } = volume(new MemoryFile(), { ...SIZES, pages: 2048 })
+  put(store, "/cold", 2, 9)
+  store.sync()
+  for (let i = 0; disk.evicted < 1100; i++) {
+    put(store, `/filler-${i % 3}`, 400, 1)
+    store.sync()
+  }
+  put(store, "/large", 700, 3)
+  const w = store.w
+  const ask = Head.LOADS + 3 * LoadField.WORDS
+  const cold = newStat()
+  expect(store.stat(ROOT_INO, "/cold", true, cold)).toBe(0)
+  // Another Worker asks while the first part of the commit is being written.
+  const { write, flush } = MemoryFile.prototype
+  file.write = (from, options) => {
+    file.write = write
+    w.set([cold.ino, 0, 2], ask + LoadField.INODE)
+    Atomics.store(w, ask + LoadField.STATE, LoadState.ASKED)
+    return write.call(file, from, options)
+  }
+  const statesAtFlush: number[] = []
+  file.flush = () => {
+    statesAtFlush.push(w[ask + LoadField.STATE]!)
+    flush.call(file)
+  }
+  expect(store.sync()).toBe(0)
+  expect(statesAtFlush[0]).toBe(LoadState.DONE)
+  expect(w[ask + LoadField.ERRNO]).toBe(0)
+  store.loader = undefined
+  expect(holds(store, "/cold", 2, 9)).toBe(true)
+  expect(check(store)).toEqual([])
+  expect(checkDisk(store, disk)).toEqual([])
+  expect(holds(volume(file.crashed(() => false), { ...SIZES, pages: 2048 }).store, "/large", 700, 3)).toBe(true)
 })
 
 test("damaged contents are an error, not wrong bytes", () => {
