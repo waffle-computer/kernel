@@ -107,6 +107,7 @@ export class ParkHost extends Host {
     const { kernel } = this
     const seen = kernel.parkedAt
     this.counters.suspends++
+    this.stopClock(p)
     for (;;) {
       const wake = kernel.workerWake
       if (this.hasOthers(p.image!)) this.moveOut(p.image!)
@@ -115,6 +116,7 @@ export class ParkHost extends Host {
       kernel.sleep(wake, Math.min(left, NAP_MS))
       kernel.breathe()
     }
+    this.startClock(p)
     p.deadline = Infinity
   }
   /** Those behind the running program go on elsewhere. One for which there is no room now is asked again. */

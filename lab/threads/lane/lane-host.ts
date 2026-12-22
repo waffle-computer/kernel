@@ -245,6 +245,7 @@ export class LaneHost extends Host {
   }
   private ended(runner: Runner): void {
     const signal = runner.words[L.Args]!
+    if (this.options.traceLanes) console.log(`${runner.task?.pid} ends, signal ${signal}, status ${runner.words[L.Args + 2]!}`)
     runner.task!.over ??= signal === 0 ? exited(runner.words[L.Args + 2]!) : signaled(signal)
     this.leave(runner, LEAVE)
   }

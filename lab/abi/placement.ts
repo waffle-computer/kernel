@@ -1,5 +1,5 @@
 import { BLOCK, type Calls, type ExecRequest, GONE } from "./calls.ts"
-import { entrance, gate, meter, SLOW } from "./gate.ts"
+import { entrance, gate, meter, narrow, SLOW } from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
 /** What to do with a call that a handled signal interrupted, as docs/host-abi.md names them. */
@@ -233,14 +233,14 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   return {
     blocking(seat, spec) {
       const { call, quick } = spec
-      return (a: number, b: number, c: number, d: number, e: number) => {
+      return narrow(spec.signature ?? "", (a: number, b: number, c: number, d: number, e: number) => {
         const first = quick ? quick(a, b, c, d, e) : SLOW
         if (first !== SLOW) return first
         const result = call(a, b, c, d, e)
         if (result === GONE) throw LEAVE
         if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
         return finish(seat, spec, result, a, b, c, d, e)
-      }
+      })
     },
   }
 }

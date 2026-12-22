@@ -60,7 +60,10 @@ async function start(setup: WorkerSetup): Promise<boolean> {
     synthesizer: () => (synthesizer ??= loadSynthesizer()),
     share: (compiled) => post({ compiled }),
     shareMemory: (shared) => post({ shared }),
-    diagnostic: (text) => void (diagnostics += text),
+    diagnostic: (text) => {
+      diagnostics += text
+      console.error(text)
+    },
   }
   const programs = new SystemImage(image)
   await versionOf(options.five).load?.()
