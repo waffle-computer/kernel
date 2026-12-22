@@ -16,6 +16,8 @@ interface Arg {
   cold?: boolean
   /** Rows for files in memory. Without this, all have one. */
   rows?: number
+  /** Only open it this many times and walk through it twice, instead of everything else. */
+  opens?: number
 }
 const forget = (): Promise<void> => (globalThis as unknown as { forgetCache?: () => Promise<void> }).forgetCache?.() ?? Promise.resolve()
 
@@ -91,6 +93,9 @@ async function open(name: string, sizes: Sizes, arg: Arg, tree?: TreeList): Prom
       await visit("write", [LargeTask.WRITE_BIG], true)
       await visit("again", [LargeTask.READ_BIG, LargeTask.CUT_BIG], false)
       await visit("deleted", [LargeTask.SYNC], false)
+    } else if (arg.opens) {
+      await visit("fill", [LargeTask.FILL], true)
+      for (let i = 0; i < arg.opens; i++) await visit(`open ${i}`, [LargeTask.WALK, LargeTask.WALK], false)
     } else {
       await visit("fill", [LargeTask.FILL, LargeTask.WALK, LargeTask.STAT], true)
       await visit("again", [LargeTask.WALK, LargeTask.WALK, LargeTask.STAT, LargeTask.READ, LargeTask.SYNC], false)
