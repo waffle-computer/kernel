@@ -1,6 +1,7 @@
 // The kernel's tables and the operations on them. Every Worker runs this code on the same shared
 // words. One lock guards all of it. Every change to a live word is first noted in the caller's
 // journal, so a Worker that dies or throws halfway leaves enough behind to undo its update.
+import { AsyncWait } from "./async-wait.ts"
 import {
   Access,
   BLOCK_BASE,
@@ -123,6 +124,7 @@ export class Kernel {
   private readonly owner: number
   private readonly journal: number
   private noted = 0
+  private asyncWait: AsyncWait | undefined
   private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   private readonly wakes: number[] = []
 
@@ -393,6 +395,16 @@ export class Kernel {
     this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Dead)
     this.endWorkerProcesses(worker, QUARANTINE_TAG + worker)
     this.commit()
+    this.wakeEveryone()
+  }
+
+  /**
+   * For a page that gives up the whole system. Every Worker is marked and woken, so that none sleeps
+   * when terminate() comes: Chromium would keep a sleeping one for two seconds. No lock is needed,
+   * because an update that is under way is finished first and nobody uses the tables afterwards.
+   */
+  dismissAll(): void {
+    for (let worker = 0; worker < MAX_WORKERS; worker++) Atomics.store(this.words, WORKER_BASE + worker * W.WORDS + W.Condemned, 1)
     this.wakeEveryone()
   }
 
@@ -925,8 +937,8 @@ export class Kernel {
   /** The same wait, but the Worker's event loop stays free. */
   async parkWorkerAsync(): Promise<void> {
     if (Atomics.load(this.words, G.Starving) > 0) this.onStarving?.()
-    const waiting = Atomics.waitAsync(this.words, this.workerWake, this.parkedAt)
-    if (waiting.async) await waiting.value
+    this.asyncWait ??= new AsyncWait(this.words, this.workerWake)
+    await this.asyncWait.changed(this.parkedAt)
   }
 
   /** The row of a process, or NONE. */

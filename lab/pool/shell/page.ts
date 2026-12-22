@@ -143,6 +143,7 @@ export class System {
   /** Answers how many Workers there were in the end. */
   stop(): number {
     const size = this.stopGrowing?.() ?? this.workers.size - 1
+    new Kernel(this.shared, PAGE_OWNER).dismissAll()
     for (const worker of this.workers) worker.terminate()
     return size
   }

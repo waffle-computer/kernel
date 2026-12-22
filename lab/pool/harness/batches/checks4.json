@@ -1,0 +1,5 @@
+[
+  {"page": "wake", "out": "wake", "limit": 90, "args": ["--engine", "webkit,chromium", "--timeout", "30"], "cases": [{"seconds": 10}, {"seconds": 10}, {"seconds": 10}]},
+  {"page": "shell", "out": "stop", "limit": 120, "args": ["--parallel", "--timeout", "60"], "cases": [{"mode": "check", "variants": ["home, given memory", "auto, given memory, naps", "home, idle async", "home, idle message"]}]},
+  {"page": "soak", "out": "long-async", "limit": 120, "args": ["--engine", "webkit", "--timeout", "50"], "cases": [{"variant": "home, idle async", "seconds": 20}, {"variant": "away, idle async", "seconds": 20}]}
+]

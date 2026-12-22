@@ -1,4 +1,7 @@
 [
   {"page": "pipes", "out": "mac-pipes", "limit": 320, "args": ["--timeout", "100"]},
-  {"page": "soak", "out": "mac-long", "limit": 200, "args": ["--timeout", "60"], "cases": [{"variant": "auto, given memory, naps", "seconds": 25}]}
+  {"page": "soak", "out": "mac-long", "limit": 200, "args": ["--timeout", "60"], "cases": [{"variant": "auto, given memory, naps", "seconds": 25}]},
+  {"page": "wake", "out": "mac-wake", "limit": 90, "args": ["--engine", "webkit", "--timeout", "30"], "cases": [{"seconds": 10}, {"seconds": 10}, {"seconds": 10}]},
+  {"page": "shell", "out": "mac-stop", "limit": 120, "args": ["--timeout", "60"], "cases": [{"mode": "check", "variants": ["home, given memory", "auto, given memory, naps", "home, idle async", "home, idle message"]}]},
+  {"page": "soak", "out": "mac-long-async", "limit": 120, "args": ["--engine", "webkit", "--timeout", "50"], "cases": [{"variant": "home, idle async", "seconds": 20}, {"variant": "away, idle async", "seconds": 20}]}
 ]
