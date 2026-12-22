@@ -233,7 +233,9 @@ static void signals(void) {
   pthread_t thread = start(wait_once, NULL);
   usleep(SETTLE_US);
   REQUIRE(pthread_kill(thread, SIGUSR2) == 0);
-  say("handler posts: %d, left %d\n", (int)(intptr_t)join(thread), value_of(waited));
+  // Join first: C may evaluate the arguments of one call in any order.
+  int error = (int)(intptr_t)join(thread);
+  say("handler posts: %d, left %d\n", error, value_of(waited));
   discard(waited, ping);
 }
 
