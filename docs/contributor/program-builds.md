@@ -130,7 +130,7 @@ from it, never from the fetched sidecar.
 ## Verify the SDK and live release smoke
 
 From the kernel checkout, run the provisioned SDK tests and the pinned live smoke against published
-`waffle-program-release/4` artifacts:
+`waffle-program-release/5` artifacts:
 
 ```sh
 bun run check:tools
@@ -139,5 +139,5 @@ bun run test:program-sdk
 bun run smoke:programs
 ```
 
-See [Program releases](../program-release.md) for the `waffle-program-release/4` catalog format and
+See [Program releases](../program-release.md) for the `waffle-program-release/5` catalog format and
 publication pipeline in `waffle-computer/build-recipes`.
