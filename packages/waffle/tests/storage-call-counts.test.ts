@@ -124,6 +124,31 @@ test.each([
   expect(page.stopped).toBe(true)
 })
 
+test("a limit that passes while the page reads the count never asks for a negative delay", () => {
+  const { clock, advance, page, interrupt } = interruptedTracker()
+  const delays: number[] = []
+  const recorded: typeof clock = {
+    now: clock.now,
+    after(ms, fire) {
+      delays.push(ms)
+      return clock.after(ms, fire)
+    },
+  }
+  const read = () => {
+    interrupt()
+    return page.calls
+  }
+  let losses = 0
+  const tracker = new ShutdownDeadlineTracker(100, read, recorded)
+  tracker.arm(true, () => losses++)
+  page.duringRead = () => advance(0.5)
+  advance(99.75)
+  expect(clock.now()).toBe(100.25)
+  for (let turn = 0; turn < 5; turn++) advance(0)
+  expect(delays).toEqual([10, 0, 0])
+  expect(losses).toBe(1)
+})
+
 test("an answer queued while the page paused past the limit still counts", () => {
   const run = interruptedTracker()
   const { clock, advance, page } = run
@@ -207,11 +232,13 @@ test("a failed kernel start keeps an attached I/O Worker's count charged until i
 })
 
 test.each([
-  ["the runtime's own", false],
-  ["an embedder's", true],
+  ["the runtime's own", "throws", false],
+  ["an embedder's", "throws", true],
+  ["the runtime's own", "reports an error and throws", false],
+  ["an embedder's", "reports an error and throws", true],
 ])(
-  "%s post that sends the count and then throws keeps it charged until the exit",
-  (_who, embedder) => {
+  "%s post that sends the count and then %s keeps it charged until the exit",
+  (_who, then, embedder) => {
     teardown.push(installFakeBrowserStorage().restore)
     const worker = new TestOpfsWorker()
     worker.delayExit = true
@@ -219,6 +246,8 @@ test.each([
     const thrown = new Error("threw after sending")
     worker.postMessage = (message) => {
       send(message)
+      // The page stops the Worker inside this event, before the post returns.
+      if (then !== "throws") worker.dispatchEvent(new Event("error"))
       throw thrown
     }
     const reservations = boundedReservations()

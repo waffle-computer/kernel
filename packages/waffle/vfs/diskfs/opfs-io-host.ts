@@ -241,16 +241,13 @@ class PageOpfsWorker implements PageOpfsIo {
     const { port2: trims } = this.trims
     const storageCalls = this.storageCalls?.buffer
     const message = { type: OpfsMessage.ATTACH, port, trims, storageCalls }
-    let send: Worker["postMessage"] | undefined
-    try {
-      send = worker.postMessage
-      Reflect.apply(send, worker, [message, [port, trims]])
-    } catch (error) {
-      // An embedder's post can throw after it sent. Only the exit then shows the Worker let go.
-      if (send && !postSendsOrThrows(send)) this.markAttached()
-      throw error
-    }
-    this.markAttached()
+    const send = worker.postMessage
+    const sendsOrThrows = postSendsOrThrows(send)
+    // An embedder's post can send, then throw or have an error event stop this Worker before it
+    // returns. Only the exit then shows the Worker let go.
+    if (!sendsOrThrows) this.markAttached()
+    Reflect.apply(send, worker, [message, [port, trims]])
+    if (sendsOrThrows) this.markAttached()
   }
 
   /** The Worker has, or may have, the ports and the count. */

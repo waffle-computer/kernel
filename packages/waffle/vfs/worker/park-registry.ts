@@ -433,8 +433,7 @@ const READS_PER_LIMIT = 10
 
 /**
  * Bounds how long the page may see no kernel answer and no settled storage call while disposal
- * waits on the kernel. A settled call is seen at the next read, so a stuck kernel may last a tenth
- * over the limit.
+ * waits on the kernel. A settled call is seen at the next read, so it can restart the limit late.
  *
  * The page can pause between reading the clock and the count. So the limit starts at a time taken
  * after a read, and passes at a time taken before one: what settles between them is never missed.
@@ -466,7 +465,8 @@ export class ShutdownDeadlineTracker {
   /** Nothing was heard since `since`, when `seen` storage calls had settled. */
   private wait(since: number, seen: number, onTimeout: (loss: VfsOwnerLostError) => void): void {
     const left = since + this.timeoutMs - this.clock.now()
-    const next = Math.min(left, this.timeoutMs / READS_PER_LIMIT)
+    // The limit can pass between the read that led here and this one.
+    const next = Math.max(0, Math.min(left, this.timeoutMs / READS_PER_LIMIT))
     this.cancel = this.clock.after(next, () => {
       this.cancel = undefined
       const now = this.clock.now()
