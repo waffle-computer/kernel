@@ -69,6 +69,8 @@ export class Program {
   loading = false
   /** The stack pointer of an instance that has not run. */
   stackTop = 0
+  /** The program of the system image that this file is a copy of. */
+  same: Program | undefined
   /** Processes that wait until it is compiled. */
   readonly waiting: number[] = []
   /** It asks which descriptors it began with. */

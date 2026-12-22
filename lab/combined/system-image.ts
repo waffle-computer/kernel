@@ -30,6 +30,15 @@ export class SystemImage {
     const { at, size } = this.entries[index]!
     return this.bytes.subarray(at, at + size)
   }
+  /** The program that has exactly these bytes, or -1. */
+  indexOf(bytes: Uint8Array): number {
+    return this.entries.findIndex(({ size }, index) => size === bytes.length && same(this.bytesOf(index), bytes))
+  }
+}
+
+function same(one: Uint8Array, other: Uint8Array): boolean {
+  for (let i = 0; i < one.length; i++) if (one[i] !== other[i]) return false
+  return true
 }
 
 export async function loadImage(rows: readonly ProgramRow[], bytesOf: (id: string) => Promise<Uint8Array>): Promise<ImageData> {

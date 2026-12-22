@@ -12,7 +12,7 @@ import { CombinedCalls, type Lifecycle } from "./calls.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
 import { versionOf } from "./core/version.ts"
 import type { Files } from "./files.ts"
-import { type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
+import { Condemned, type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
 import { exited, F, FD_PREOPEN, FileKind, Job, MAX_FDS, MAX_SIGNAL, NONE, P, Signal, signaled, wasSignaled } from "./kernel/layout.ts"
 import {
   adopt, type Compiled, engine, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, makeRoom, PAGE, Program, restore, rewind, save, type Snapshot,
@@ -30,6 +30,8 @@ const MAX_SCRIPTS = 5
 /** How often and how long to wait for other Workers to give up memories when the engine has no room. */
 const ROOM_TRIES = 8
 const ROOM_WAIT_MS = 25
+/** Programs in files that users made, which a Worker keeps compiled. */
+const MOST_OTHERS = 32
 const encoder = new TextEncoder()
 
 /** How a program waits. */
@@ -61,6 +63,7 @@ export interface HostOptions {
   readonly spread?: Spread
   /** Which instances of ended programs a Worker keeps. */
   readonly kept?: SlotLimits
+  readonly memory?: MemoryLimits
   /** Compare every kept instance with one that never ran. For tests. */
   readonly checked?: boolean
   /** Which version of the calls in `core/`. */
@@ -104,7 +107,10 @@ export abstract class Host implements Lifecycle {
   readonly slots: Slots
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
-  protected readonly programs = new Map<string, Program>()
+  /** Those of the system image, by number. */
+  protected readonly programs = new Map<number, Program>()
+  /** Those in files that users made, by the file and its version. The newest is last. */
+  private readonly others = new Map<string, Program>()
   protected readonly spread: Spread
   private readonly stat = newStat()
   protected abstract readonly placement: Placement<Task>
@@ -131,14 +137,31 @@ export abstract class Host implements Lifecycle {
 
   /** Another Worker compiled a program. */
   learn(compiled: Compiled): void {
-    const program = this.programOf(compiled.id, 0)
+    const program = this.programOf(compiled.id)
     if (!program.module) this.ready(program, compiled)
   }
-  private programOf(id: number, version: number, name = ""): Program {
-    const key = version ? `${name}:${version}` : String(id)
-    let program = this.programs.get(key)
-    if (!program) this.programs.set(key, (program = new Program(name || key, id)))
+  private programOf(id: number): Program {
+    let program = this.programs.get(id)
+    if (!program) this.programs.set(id, (program = new Program(this.image.entries[id]!.name, id)))
     return program
+  }
+  /** Not by its time: a program can set that, and the number of a file is used again. */
+  private programIn(ino: number): Program {
+    const key = `${ino}:${this.files.versionOf(ino)}`
+    const known = this.others.get(key)
+    if (known) return known.same ?? known
+    const program = new Program(key, NONE)
+    this.others.set(key, program)
+    const [oldest] = this.others
+    if (oldest && this.others.size > MOST_OTHERS && isSettled(oldest[1])) this.others.delete(oldest[0])
+    return program
+  }
+  /** What to compile for a file with these bytes. A copy of a program of the image is that program, which needs no check. */
+  private known(program: Program, bytes: Uint8Array): Program {
+    const index = program.id === NONE ? this.image.indexOf(bytes) : NONE
+    if (index === NONE) return program
+    program.same = this.programOf(index)
+    return program.same
   }
   private ready(program: Program, compiled: Compiled): void {
     adopt(program, compiled)
@@ -150,8 +173,8 @@ export abstract class Host implements Lifecycle {
   }
   /** The program in the file that `this.stat` describes. */
   private find(): Program {
-    const { ino, aux, mtime } = this.stat
-    return aux > 0 ? this.programOf(aux - 1, 0) : this.programOf(NONE, mtime, String(ino))
+    const { ino, aux } = this.stat
+    return aux > 0 ? this.programOf(aux - 1) : this.programIn(ino)
   }
   /** A program of the system image, compiled. */
   protected async programAt(path: string): Promise<Program> {
@@ -165,7 +188,7 @@ export abstract class Host implements Lifecycle {
   /** The same by its name in the image. */
   async programFor(name: string): Promise<Program> {
     await this.preload(name)
-    return this.programOf(this.image.entries.findIndex((entry) => entry.name === name), 0)
+    return this.programOf(this.image.entries.findIndex((entry) => entry.name === name))
   }
   /** Compile without waiting for it. The program's `waiting` processes are woken when it is done. */
   protected load(program: Program, bytes: Uint8Array): void {
@@ -186,7 +209,7 @@ export abstract class Host implements Lifecycle {
   /** Compile a program of the system image before anybody asks for it. */
   preload(name: string): Promise<void> {
     const id = this.image.entries.findIndex((entry) => entry.name === name)
-    const program = this.programOf(id, 0)
+    const program = this.programOf(id)
     if (program.module) return Promise.resolve()
     this.load(program, this.image.bytesOf(id))
     return new Promise((resolve) => {
@@ -339,7 +362,6 @@ export abstract class Host implements Lifecycle {
   protected lend(image: Image): void {
     this.counters.forks++
     const parent = image.place.seat.proc
-    const slot = this.kernel.fork(parent.slot)
     const saved = save(image, parent, parent.borrowed)
     parent.borrowed = false
     if (slot < 0) {
@@ -394,12 +416,13 @@ export abstract class Host implements Lifecycle {
     const head = image ?? this.contents(p, request.executable, SCRIPT_LINE)
     if (typeof head === "number") return head
     if (!isWasm(head)) return this.script(p, head, request, scripts)
-    const program = this.find()
+    let program = this.find()
     if (!program.module && !this.startsElsewhere(program)) {
       if (program.failed) return -ENOEXEC
       const whole = image ?? this.contents(p, request.executable, stat.size)
       if (typeof whole === "number") return whole
-      const waits = this.await(p, program, () => whole)
+      program = this.known(program, whole)
+      const waits = program.module ? 0 : this.await(p, program, () => whole)
       if (waits !== 0) return waits
     }
     this.counters.execs++
@@ -503,7 +526,7 @@ export abstract class Host implements Lifecycle {
     if (job.kind === Job.None) throw new Error(`process ${slot} has no job, so another Worker acts under number ${kernel.worker}`)
     this.counters.taken++
     const task = this.adoptTask(slot)
-    const program = this.programs.get(String(job.module))!
+    const program = this.programs.get(job.module)!
     const data = kernel.data(job.block, job.bytes)
     if (job.kind === Job.Exec) {
       const [argv, environ] = unpack(data)
@@ -582,12 +605,15 @@ export abstract class Host implements Lifecycle {
     const program = this.find()
     if (program.module || program.failed) return 0
     const whole = aux > 0 ? head : this.contents(p, path, size)
-    return typeof whole === "number" ? 0 : this.await(p, program, () => whole)
+    if (typeof whole === "number") return 0
+    const known = this.known(program, whole)
+    return known.module ? 0 : this.await(p, known, () => whole)
   }
 
   /** Whether an image stands captured in a fork. */
   protected captured(image: Image): boolean {
-    return image.place.seat.proc.over === undefined && isCaptured(image)
+    // Only a program that can fork is asked, and none that a user made can.
+    return image.program.fork !== undefined && image.place.seat.proc.over === undefined && isCaptured(image)
   }
 
   /** One line per process and per Worker, for a hang report. */
@@ -596,6 +622,9 @@ export abstract class Host implements Lifecycle {
     return [`Worker ${this.kernel.worker}`].concat(this.kernel.describe(), local).join("\n")
   }
 }
+
+/** Nobody waits for it to be compiled. */
+const isSettled = ({ module, failed, same }: Program): boolean => module !== undefined || failed || same !== undefined
 
 /** Argument and environment strings for another Worker: two counts, two lengths, then the bytes. */
 function pack(argv: StringBlock, environ: StringBlock): Uint8Array {

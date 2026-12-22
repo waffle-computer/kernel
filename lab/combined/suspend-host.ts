@@ -6,7 +6,7 @@ import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import type { Files } from "./files.ts"
 import { Host, type HostOptions } from "./host.ts"
-import type { Kernel } from "./kernel/kernel.ts"
+import { Condemned, type Kernel } from "./kernel/kernel.ts"
 import { P, Signal, signaled } from "./kernel/layout.ts"
 import { host, type Image, type Program, type Snapshot } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
@@ -237,6 +237,18 @@ export class SuspendHost extends Host {
   }
   /** Run one instance until it leaves or suspends. Answers what to run next here. */
   private run(image: Image): Image | undefined {
+    return this.only(image, () => this.begin(image))
+  }
+  /** What goes wrong in the program's own functions, whenever they are called, ends only this program. */
+  private only(image: Image, step: () => Image | undefined): Image | undefined {
+    try {
+      return step()
+    } catch (error) {
+      if (error instanceof Condemned) throw error
+      return this.left(image, error)
+    }
+  }
+  private begin(image: Image): Image | undefined {
     const done = image.start() as Promise<unknown>
     const p = image.place.seat.proc
     // It ended, called `exec` or forked without ever waiting, so its stack is gone already.
@@ -245,7 +257,7 @@ export class SuspendHost extends Host {
       return this.left(image, undefined)
     }
     done.then(
-      () => this.go(this.left(image, undefined)),
+      () => this.go(this.only(image, () => this.left(image, undefined))),
       (error: unknown) => this.go(this.left(image, error)),
     )
     return undefined

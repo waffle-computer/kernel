@@ -7,10 +7,10 @@ import { GONE, type StringBlock } from "../abi/calls.ts"
 import { parkPlacement, type Placement } from "../abi/placement.ts"
 import type { Files } from "./files.ts"
 import { Host, type HostOptions } from "./host.ts"
-import type { Kernel } from "./kernel/kernel.ts"
+import { Condemned, type Kernel } from "./kernel/kernel.ts"
 import { exited, P } from "./kernel/layout.ts"
-import { compileNow, type Synthesize } from "./compile.ts"
-import { host, type Image, type Program, type Snapshot, whole } from "./program.ts"
+import { compileNow, type ToolsHere } from "./compile.ts"
+import { heldBy, host, type Image, type Program, type Snapshot, whole } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
 import { WakeListener } from "./wake-listener.ts"
@@ -36,7 +36,7 @@ export class ParkHost extends Host {
   private checkpoints = 0
   private readonly turns = new MessageChannel()
 
-  constructor(kernel: Kernel, files: Files, image: SystemImage, options: HostOptions, private readonly synthesize: Synthesize) {
+  constructor(kernel: Kernel, files: Files, image: SystemImage, options: HostOptions, private readonly tools: ToolsHere) {
     super(kernel, files, image, options)
     this.sliceMs = options.sliceMs ?? 4
     this.placement = parkPlacement<Task>(this.calls, (p) => this.park(p))
@@ -131,7 +131,7 @@ export class ParkHost extends Host {
   }
   private loadNow(program: Program, bytes: Uint8Array): void {
     try {
-      this.compiled(program, compileNow(program.id, bytes.slice(), this.synthesize, this.options.checked))
+      this.compiled(program, compileNow(program.id, bytes.slice(), this.tools, this.options.checked))
     } catch (error) {
       this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
       program.failed = true
@@ -157,7 +157,8 @@ export class ParkHost extends Host {
     let image: Image | undefined = first
     while (image) {
       this.sliceEnd = performance.now() + this.sliceMs
-      image = this.left(image, this.runOne(image))
+      const error = this.runOne(image)
+      image = error === undefined ? this.leave(image) : this.left(image, error)
     }
   }
   private runOne(image: Image): unknown {
@@ -166,6 +167,15 @@ export class ParkHost extends Host {
       return undefined
     } catch (error) {
       return error
+    }
+  }
+  /** It returned. What goes wrong in its own functions, which are asked now, ends only this program. */
+  private leave(image: Image): Image | undefined {
+    try {
+      return this.left(image, undefined)
+    } catch (error) {
+      if (error instanceof Condemned) throw error
+      return this.left(image, error)
     }
   }
   private left(image: Image, error: unknown): Image | undefined {
@@ -197,8 +207,8 @@ export class ParkHost extends Host {
 export class DriverHost extends ParkHost {
   private readonly waiting = new Map<number, { readonly p: Task; readonly go: () => void }>()
   private readonly listener: WakeListener
-  constructor(kernel: Kernel, files: Files, image: SystemImage, options: HostOptions, synthesize: Synthesize) {
-    super(kernel, files, image, options, synthesize)
+  constructor(kernel: Kernel, files: Files, image: SystemImage, options: HostOptions, tools: ToolsHere) {
+    super(kernel, files, image, options, tools)
     this.listener = new WakeListener(kernel, () => this.look())
     kernel.onWake = (slot) => this.woken(slot)
   }

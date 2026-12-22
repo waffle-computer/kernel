@@ -5,6 +5,8 @@ import type { Layout } from "../files/src/shared/layout.ts"
 import { holdLock, isTaken } from "../files/src/shared/web-locks.ts"
 import { CASES } from "../home/cases.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
+import type { Admit } from "./admission.ts"
+import { AdmissionOffice } from "./admission-office.ts"
 import { auditFiles } from "./audit.ts"
 import { versionOf } from "./core/version.ts"
 import { DASH, ENV, type ExitStatus, type Launch, type Result, run, sh } from "./driver.ts"
@@ -13,7 +15,7 @@ import { type HostOptions, Wait } from "./host.ts"
 import { Condemned, Kernel } from "./kernel/kernel.ts"
 import { bufferOf } from "./kernel/memory.ts"
 import { DriverHost, ParkHost } from "./park-host.ts"
-import { compile, type Synthesize } from "./compile.ts"
+import { compile, type Synthesize, type Toolbox, toolsFor } from "./compile.ts"
 import type { Compiled } from "./program.ts"
 import { idleShells, prompts } from "./prompt.ts"
 import { resetCost } from "./reset-cost.ts"
@@ -59,7 +61,15 @@ async function loadSynthesizer(): Promise<Synthesize> {
   const synthesize = await loadWafflifyCompanion(new URL("/wafflify.wasm", location.origin))
   return (source) => synthesize(source).bytes
 }
-const synthesized = (): Promise<Synthesize> => (synthesizer ??= loadSynthesizer())
+
+const loadAdmitter = async (): Promise<Admit> => (await import("../../packages/waffle/interrupt/rewriter-internal.ts")).rewriteInterruptsOwned
+
+const office = new AdmissionOffice()
+const tools: Toolbox = {
+  synthesizer: () => (synthesizer ??= loadSynthesizer()),
+  admitter: loadAdmitter,
+  away: (source, checked) => office.prepare(source, checked),
+}
 
 /** Programs that other Workers compiled while this one was starting. */
 const early: Compiled[] = []
@@ -77,14 +87,14 @@ async function start({ memory, at, image, number, lockName, birth, pageLock, opt
   files = new Files(bufferOf(memory), at, number + 1)
   const all: HostOptions = {
     ...options,
-    compile: async (id, source, checked) => compile(id, source, await synthesized(), checked),
+    compile: async (id, source, checked) => compile(id, source, await toolsFor(id, source.length, tools), checked),
     share: (compiled) => post({ compiled }),
     diagnostic: (text) => void (diagnostics += text),
   }
   const programs = new SystemImage(image)
   await versionOf(options.five).load?.()
   const Parked = number === HOME ? DriverHost : ParkHost
-  host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await synthesized()) : new SuspendHost(kernel, files, programs, all)) as typeof host
+  host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, { synthesize: await tools.synthesizer(), admit: await tools.admitter() }) : new SuspendHost(kernel, files, programs, all)) as typeof host
   for (const compiled of known.concat(early.splice(0))) host.learn(compiled)
   return true
 }

@@ -29,7 +29,7 @@ export interface OpenOptions {
   readonly programs?: string
 }
 export async function buildInto(out: string): Promise<void> {
-  const built = await Bun.build({ entrypoints: ["page.ts", "worker.ts", "disk-worker.ts", "core/contract-worker.ts"].map((name) => `${HERE}/${name}`), outdir: out, naming: "[name].[ext]", define: { "process.env.LAB_FIVE": JSON.stringify(process.env.LAB_FIVE ?? "") }, target: "browser", format: "esm" })
+  const built = await Bun.build({ entrypoints: ["page.ts", "worker.ts", "disk-worker.ts", "admission-worker.ts", "core/contract-worker.ts"].map((name) => `${HERE}/${name}`), outdir: out, naming: "[name].[ext]", define: { "process.env.LAB_FIVE": JSON.stringify(process.env.LAB_FIVE ?? "") }, target: "browser", format: "esm" })
   if (!built.success) throw new Error(built.logs.join("\n"))
   await Bun.write(`${out}/wafflify.wasm`, Bun.file(WAFFLIFY))
   for (const name of GUEST_NAMES) await Bun.write(`${out}/${name}.wasm`, Bun.file(`${GUESTS}/${name}.wasm`))
@@ -40,7 +40,7 @@ export async function openLab(engine: Engine, { whole = false, dist: made = proc
   const scratch = await mkdtemp(`${SCRATCH}/wc-`)
   const dist = made ?? `${scratch}/dist`
   if (!made) await buildInto(dist)
-  const files = new Set(["page.js", "worker.js", "disk-worker.js", "contract-worker.js", "wafflify.wasm"].concat(GUEST_NAMES.map((name) => `${name}.wasm`)))
+  const files = new Set(["page.js", "worker.js", "disk-worker.js", "admission-worker.js", "contract-worker.js", "wafflify.wasm"].concat(GUEST_NAMES.map((name) => `${name}.wasm`)))
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",

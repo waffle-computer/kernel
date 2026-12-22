@@ -9,21 +9,45 @@ import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
 
 export type Synthesize = (source: Uint8Array) => Uint8Array
 
-export async function compile(id: number, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize, checked = false): Promise<Compiled> {
-  const { bytes, first, again } = prepare(source, checked)
+/** `synthesize` for the programs of the system image. One of the others for a program that nobody vouches for. */
+export interface Tools {
+  readonly synthesize?: Synthesize
+  readonly admit?: Admit
+  /** The same in another Worker, which gets the bytes. */
+  readonly away?: ((source: Uint8Array<ArrayBuffer>, checked: boolean) => Promise<Prepared>) | undefined
+}
+/** What a Worker needs whose programs do not suspend. */
+export type ToolsHere = Required<Pick<Tools, "synthesize" | "admit">>
+/** Each is loaded with the first program that needs it. */
+export interface Toolbox extends Pick<Tools, "away"> {
+  readonly synthesizer: () => Promise<Synthesize>
+  readonly admitter: () => Promise<Admit>
+}
+/** Preparing so many bytes of code takes an engine about as long as a program's turn. */
+const MOST_ADMITTED_HERE = 1 << 17
+export async function toolsFor(id: number, bytes: number, { away, admitter, synthesizer }: Toolbox): Promise<Tools> {
+  if (id !== NONE) return { synthesize: await synthesizer() }
+  return away && bytes > MOST_ADMITTED_HERE ? { away } : { admit: await admitter() }
+}
+const preparedHere = (source: Uint8Array<ArrayBuffer>, { admit }: Tools, checked: boolean): Prepared =>
+  admit ? admitted(source, admit, checked) : prepare(source, checked)
+
+export async function compile(id: number, source: Uint8Array<ArrayBuffer>, tools: Tools, checked = false): Promise<Compiled> {
+  const { bytes, first, again, long } = tools.away ? await tools.away(source, checked) : preparedHere(source, tools, checked)
   const module = await WebAssembly.compile(bytes)
-  const parts = forkPartsOf(module, source, synthesize)
+  const parts = forkPartsOf(module, source, tools)
   const fork = parts && { ...parts.known, companion: await WebAssembly.compile(parts.companion) }
-  return { id, module, first, again, fork }
+  return { id, module, first, again, long, fork }
 }
 /** The same without a turn of the event loop, for a Worker whose programs do not suspend. */
-export function compileNow(id: number, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize, checked = false): Compiled {
-  const { bytes, first, again } = prepare(source, checked)
+export function compileNow(id: number, source: Uint8Array<ArrayBuffer>, { synthesize, admit }: ToolsHere, checked = false): Compiled {
+  const tools: Tools = id === NONE ? { admit } : { synthesize }
+  const { bytes, first, again, long } = preparedHere(source, tools, checked)
   const module = new WebAssembly.Module(bytes)
-  const parts = forkPartsOf(module, source, synthesize)
-  return { id, module, first, again, fork: parts && { ...parts.known, companion: new WebAssembly.Module(parts.companion) } }
+  const parts = forkPartsOf(module, source, tools)
+  return { id, module, first, again, long, fork: parts && { ...parts.known, companion: new WebAssembly.Module(parts.companion) } }
 }
-export function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize): { companion: Uint8Array<ArrayBuffer>; known: Omit<ForkParts, "companion"> } | undefined {
+function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>, { synthesize }: Tools): { companion: Uint8Array<ArrayBuffer>; known: Omit<ForkParts, "companion"> } | undefined {
   if (!wantedBy(module).some(({ name }) => name === ContinuationAbi.imports.fork_reserve)) return undefined
   const map = extractRewindMap(source)
   const ordinals = lazyOrdinalsOf(map)

@@ -98,6 +98,11 @@ export class Files extends SharedStore implements Handles {
     this.actFor(0, 0)
   }
 
+  /** Another number after every change of a file or its fields, and for another file under the same number. */
+  versionOf(ino: number): number {
+    return Atomics.load(this.w, this.inside.inode(ino) + I.SEQ)
+  }
+
   // ---- Waiting for the disk ----
 
   private askPages(ino: number, first: number, count: number): number {
