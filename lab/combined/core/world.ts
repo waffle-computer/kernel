@@ -11,7 +11,8 @@ import { auditFiles } from "../audit.ts"
 import { CombinedCalls, Device, type Lifecycle } from "../calls.ts"
 import { Files } from "../files.ts"
 import { Kernel } from "../kernel/kernel.ts"
-import { DATA_BASE, F, FILE_BASE, FileKind, G, MAX_FILES, MAX_PROCS, P, PIPE_BASE, PROC_BASE, WORD_BYTES } from "../kernel/layout.ts"
+import { COMMAND_BASE, COMMAND_WORDS, DATA_BASE, F, FILE_BASE, FileKind, G, MAX_FILES, MAX_PROCS, P, PIPE_BASE, PROC_BASE, WORD_BYTES } from "../kernel/layout.ts"
+import { STARTED_FIELDS } from "../../late/commands.ts"
 import { bufferOf, newMemory, storeLayout } from "../kernel/memory.ts"
 import { SystemImage } from "../system-image.ts"
 import { Task } from "../task.ts"
@@ -176,6 +177,8 @@ interface Table {
   /** Fields that mean nothing in a row which is free, as `isFree` says. */
   readonly idle?: readonly number[]
   readonly isFree?: (table: Int32Array, row: number) => boolean
+  /** Fields that hold a time of day. */
+  readonly times?: readonly number[]
 }
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
@@ -194,7 +197,8 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
     { name: "globals", of: "kernel", from: 0, rows: 1, words: G.WORDS, idle: [G.FileHint], isFree: () => true },
     { name: "process", of: "kernel", from: PROC_BASE, rows: MAX_PROCS, words: P.WORDS },
     { name: "file", of: "kernel", from: FILE_BASE, rows: MAX_FILES, words: F.WORDS, idle: [F.Flags, F.Object, F.Aux], isFree: (table, row) => table[row + F.Kind] === FileKind.Free },
-    { name: "rest of the kernel", of: "kernel", from: PIPE_BASE, rows: 1, words: DATA_BASE / WORD_BYTES - PIPE_BASE },
+    { name: "rest of the kernel", of: "kernel", from: PIPE_BASE, rows: 1, words: COMMAND_BASE - PIPE_BASE },
+    { name: "command", of: "kernel", from: COMMAND_BASE, rows: MAX_PROCS, words: COMMAND_WORDS, times: STARTED_FIELDS },
     { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE], isFree: () => true },
     { name: "bucket", of: "store", from: at.buckets, rows: at.bucketMask + 1, words: 1 },
     { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: InodeField.WORDS },
@@ -204,13 +208,14 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
     { name: "page", of: "store", from: at.page, rows: Math.max(a.store[Head.PAGE_HIGH]!, b.store[Head.PAGE_HIGH]!), words: PAGE_WORDS },
   ]
   const bad: string[] = []
-  for (const { name, of, from, rows, words, idle: free, isFree } of tables) {
+  for (const { name, of, from, rows, words, idle: free, isFree, times } of tables) {
     const [one, two] = [a[of], b[of]]
     for (let word = from; word < from + rows * words && bad.length < MOST; word++) {
       if (one[word] === two[word]) continue
       if (of === "store" && isVersion(at, word) && ((one[word]! | two[word]!) & 1) === 0) continue
       const field = (word - from) % words
       const row = word - field
+      if (times?.includes(field)) continue
       if (undone && free?.includes(field) && isFree!(one, row) && isFree!(two, row)) continue
       bad.push(`${name} ${(row - from) / words}, word ${field}: ${one[word]} and ${two[word]}`)
     }

@@ -18,6 +18,8 @@ enum C {
   /** The path, then the arguments with a zero after each. What does not fit is cut off. */
   Text = 10,
 }
+/** The words that say when a process began: the only ones that differ when the same calls are made again. */
+export const STARTED_FIELDS: readonly number[] = [C.Started, C.Started + 1]
 export const NAME_BYTES = 15
 const TEXT_BYTES = (COMMAND_WORDS - C.Text) * 4
 const TRIES = 100
