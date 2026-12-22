@@ -31,6 +31,7 @@ import {
   type ZoneEntry,
   type ZonePathLookup,
 } from "../core/tz/index.js"
+import { TZ_BLOB_LENGTHS } from "../core/tz/index-data.js"
 import { splitGraph } from "../tooling/runtime-size.ts"
 import {
   DEFAULT_TZDATA_ZI_PATH,
@@ -39,6 +40,7 @@ import {
   assertPinnedZicVersion,
   compileTzdbFromZi,
   deterministicGzip,
+  packTzif,
   parseZoneTabIds,
   sha256Hex,
   type TzdataVersionMetadata,
@@ -224,8 +226,10 @@ describe("core/tz startup index and lazy split", () => {
     const lazyOnlyInputs = lazyOnlyChunks.flatMap((chunk) => graph.inputs(chunk))
 
     expect(eagerInputs).not.toContain("core/tz/blobs.ts")
+    expect(eagerInputs).not.toContain("core/tz/codec.ts")
     expect(lazyChunks.size).toBeGreaterThan(eagerChunks.size)
     expect(lazyOnlyInputs).toContain("core/tz/blobs.ts")
+    expect(lazyOnlyInputs).toContain("core/tz/codec.ts")
   })
 })
 
@@ -557,8 +561,8 @@ describe("core/tz lazy blob loading semantics", () => {
 
     // Corrupt length metadata rejects and leaves store unloaded for retry.
     const corruptStore = createTzBlobStore(async () => ({
+      ...realBlobs,
       TZ_BLOBS_RAW_BYTES: TZ_ARCHIVE_RAW_BYTES - 1,
-      TZ_BLOBS_GZIP_BASE64: realBlobs.TZ_BLOBS_GZIP_BASE64,
     }))
     await expect(corruptStore.readArchiveCopy()).rejects.toThrow("length mismatch")
     expect(corruptStore.isLoaded()).toBe(false)
@@ -736,9 +740,12 @@ describe("core/tz reproducibility metadata and generator pin enforcement", () =>
     const rawArchive = await store.readArchiveCopy()
     expect(rawArchive.byteLength).toBe(metadata.blobArchiveRawBytes)
     expect(sha256Hex(rawArchive)).toBe(metadata.blobArchiveSha256)
-    const recompressed = deterministicGzip(rawArchive)
+    const recompressed = deterministicGzip(
+      packTzif(rawArchive, TZ_BLOB_LENGTHS.split(",").map(Number)),
+    )
     expect(recompressed.byteLength).toBe(metadata.compressedArchiveBytes)
     expect(sha256Hex(recompressed)).toBe(metadata.compressedArchiveSha256)
+    expect(recompressed).toEqual(storedCompressed)
 
     // When this host carries the pinned zic, tzdata.zi, and zone.tab, verify live rebuild parity.
     if (!hostMatchesPinnedToolchain()) return

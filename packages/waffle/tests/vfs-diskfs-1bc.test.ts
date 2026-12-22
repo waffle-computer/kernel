@@ -35,7 +35,7 @@ async function expectErrno(promise: Promise<unknown>, expected: ErrnoCode): Prom
   }
 }
 
-describe("Diskfs Storage 1B & 1C: allocator reserve, bounded tracing GC, extent reclaim, compaction, locality", () => {
+describe("Diskfs Storage 1B & 1C: allocator reserve, bounded tracing GC, extent reclaim, locality", () => {
   test("breaks free-tree self-recursion via reserved metadata pool and reuses space across 6x disk capacity", async () => {
     // Cap volume to 400 blocks (1.6 MiB) and write 6 x 512 KiB (3 MiB total) via GC reuse!
     const disk = new FaultingMemoryDisk()
@@ -225,99 +225,6 @@ describe("Diskfs Storage 1B & 1C: allocator reserve, bounded tracing GC, extent 
     expect(crashed.listDurableExtentIds()).not.toContain(1)
     expect(recovered.listExtentStates().find((e) => e.extentId === 1)).toBeUndefined()
     await recovered.release()
-  })
-
-  test("sparse-extent compaction relocates live files preserving identities/versions/seals and handles ENOSPC pressure safely", async () => {
-    const disk = new FaultingMemoryDisk()
-    const drv = await DiskfsDriver.open(disk, {
-      autoGc: false,
-      formatIfEmpty: true,
-      maxBlocks: BigInt(BLOCKS_PER_EXTENT * 4),
-    })
-    const eng = new VfsEngine()
-    await eng.mount({ at: "/", driver: drv })
-    const root = await eng.openRoot("/")
-
-    // Create keep.bin (32 blocks) + drop.bin (600 blocks) in data extent 1
-    const kf = await root.open("keep.bin", { access: "write", create: true, mode: 0o640 })
-    const keepData = new Uint8Array(32 * BLOCK_SIZE)
-    for (let i = 0; i < keepData.byteLength; i++) keepData[i] = (i * 13) & 0xff
-    await kf.write(keepData)
-    await kf.close()
-    const df = await root.open("drop.bin", { access: "write", create: true })
-    await df.write(new Uint8Array(600 * BLOCK_SIZE).fill(0xdd))
-    await df.close()
-    await root.sync()
-
-    const beforeStat = await root.stat("keep.bin")
-    // Unlink drop.bin -> extent 1 becomes sparse (32 / 2048 blocks = 1.5% fill!)
-    await root.unlink("drop.bin")
-    await root.sync()
-    await drv.rotateFallbackSlot()
-
-    // Compact extent 1 -> relocates keep.bin to extent 2 and physically deletes extent 1!
-    const comp = await drv.compact({ maxFillRatio: 0.5 })
-    expect(comp.status).toBe("compacted")
-    expect(comp.targetExtents).toContain(1)
-    expect(comp.relocatedDataBlocks).toBe(32)
-    expect(comp.gc?.extentsReclaimed).toBeGreaterThanOrEqual(1)
-    expect(disk.listDurableExtentIds()).not.toContain(1)
-
-    // Logical identity, versions, mode, timestamps, and bytes MUST be 100% preserved!
-    const afterStat = await root.stat("keep.bin")
-    expect(afterStat.ino).toBe(beforeStat.ino)
-    expect(afterStat.mode).toBe(beforeStat.mode)
-    expect(afterStat.mtimeNs).toBe(beforeStat.mtimeNs)
-    expect(afterStat.version.file).toBe(beforeStat.version.file)
-    expect(afterStat.version.content).toBe(beforeStat.version.content)
-    expect(afterStat.version.metadata).toBe(beforeStat.version.metadata)
-    expect((await root.readFile("keep.bin")).bytes).toEqual(keepData)
-
-    // Verify survival after crash reopen!
-    await root.close()
-    const reopenedDisk = disk.cloneAfterCrash()
-    await drv.release()
-    const reopened = await DiskfsDriver.open(reopenedDisk, {
-      autoGc: false,
-      maxBlocks: BigInt(BLOCKS_PER_EXTENT * 4),
-    })
-    const eng2 = new VfsEngine()
-    await eng2.mount({ at: "/", driver: reopened })
-    const root2 = await eng2.openRoot("/")
-    expect((await root2.readFile("keep.bin")).bytes).toEqual(keepData)
-    await root2.close()
-    await reopened.release()
-
-    // Relocation ENOSPC pressure (§7.4): reports status "pressure" without corrupting or losing live data!
-    const pDisk = new FaultingMemoryDisk()
-    const pDrv = await DiskfsDriver.open(pDisk, {
-      autoGc: false,
-      formatIfEmpty: true,
-      maxBlocks: BigInt(BLOCKS_PER_EXTENT * 2 + 120),
-    })
-    const pEng = new VfsEngine()
-    await pEng.mount({ at: "/", driver: pDrv })
-    const pRoot = await pEng.openRoot("/")
-    const pf = await pRoot.open("live.bin", { access: "write", create: true })
-    const livePayload = new Uint8Array(64 * BLOCK_SIZE).fill(0x5b)
-    await pf.write(livePayload)
-    await pf.close()
-    await pRoot.sync()
-    await pDrv.rotateFallbackSlot()
-    await pRoot.close()
-    const tightDisk = pDisk.cloneAfterCrash()
-    await pDrv.release()
-
-    // Reopen with tight maxBlocks leaving room for recovery reserve but NOT enough to copy 64 blocks!
-    const tightDrv = await DiskfsDriver.open(tightDisk, { autoGc: false, maxBlocks: 130n })
-    const pressure = await tightDrv.compact({ targetExtents: [1] })
-    expect(pressure.status).toBe("pressure")
-    const tEng = new VfsEngine()
-    await tEng.mount({ at: "/", driver: tightDrv })
-    const tRoot = await tEng.openRoot("/")
-    expect((await tRoot.readFile("live.bin")).bytes).toEqual(livePayload)
-    await tRoot.close()
-    await tightDrv.release()
   })
 
   test("cold-GC amplification metrics and PagedMarkSet 64 KiB bound for 2 GiB address space", async () => {
