@@ -1,6 +1,11 @@
 import { runtimeOpfsIoHost, type OpfsIoHost, type OpfsSource } from "../diskfs/opfs-io-host.js"
+import { admitOnly } from "../diskfs/lock-root.js"
 import { raceAbort } from "../diskfs/opfs-probe.js"
-import { classifyWebLockError, requireWebLocks } from "../diskfs/storage-availability.js"
+import {
+  classifyWebLockError,
+  requireOpfsRoot,
+  requireWebLocks,
+} from "../diskfs/storage-availability.js"
 import {
   CatalogRowState,
   OpfsWorkspaceCatalog,
@@ -8,6 +13,7 @@ import {
   isRowDeletedInBothSlots,
   isRowPendingRemoval,
   isVisibleRow,
+  readCatalogEntry,
   readOpfsCatalogSlots,
   rowInfo,
   withOriginCatalogLock,
@@ -492,18 +498,23 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
     remover: createWorkspaceRemover(removalOps),
     heldElsewhere,
   })
-  /** Erase a named root, which only the kernel's mount knows: catalog workspaces are refused. */
+  /**
+   * Erase a named root, which only the kernel's mount knows: catalog workspaces are refused. The OPFS
+   * root is noted before the lock, since the catalog read can wait. Noted after a clear during that
+   * wait, it would be the new one, with volumes this page's lock does not guard.
+   */
   const eraseCorrupt = async (name: string): Promise<void> => {
+    const admit = admitOnly(await requireOpfsRoot())
     const releaseLock = await lockWorkspace(name, { wait: false })
     try {
-      if ((await opfsCatalog.readSnapshot()).rows.has(name)) {
+      if (await readCatalogEntry(name, admit)) {
         throw new VfsErrnoError(
           Errno.EINVAL,
           `Workspace ${name} is in the workspace catalog; use remove() instead`,
         )
       }
       const { eraseCorruptVolume } = await import("./browser-workspace-disk.js")
-      await eraseCorruptVolume(name, { host, source })
+      await eraseCorruptVolume(name, admit, { host, source })
     } finally {
       await releaseLock()
     }

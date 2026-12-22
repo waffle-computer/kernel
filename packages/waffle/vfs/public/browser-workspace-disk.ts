@@ -9,13 +9,8 @@ import {
   type OpfsSource,
 } from "../diskfs/opfs-io-host.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
-import { admitOnly } from "../diskfs/lock-root.js"
 import { findStorageRoot, type RootAdmission } from "../diskfs/opfs-layout.js"
-import {
-  domErrorName,
-  requireOpfsRoot,
-  storageErrorDetail,
-} from "../diskfs/storage-availability.js"
+import { domErrorName, storageErrorDetail } from "../diskfs/storage-availability.js"
 import { settled } from "../diskfs/storage-calls.js"
 import {
   acquireWorkspaceLock,
@@ -317,14 +312,15 @@ function isCorrupt(error: unknown): boolean {
  * exist is already erased.
  *
  * In Chromium, pages from after a clear of the site's data do not see this page's lock and may have
- * made a healthy volume `id`, even at the same path. So the root is noted before the open, and once
- * the site has another one the deletion fails with `VfsOwnerLostError`: the page needs a reload.
+ * made a volume `id`, even at the same path. So `admit` refuses every OPFS root but the one from
+ * before this page took its lock, and the deletion then fails with `VfsOwnerLostError`: the page needs
+ * a reload.
  */
 export async function eraseCorruptVolume(
   id: WorkspaceId,
+  admit: RootAdmission,
   options: { readonly host?: OpfsIoHost; readonly source?: OpfsSource },
 ): Promise<void> {
-  const noted = await requireOpfsRoot(STORAGE_UNAVAILABLE)
   let opened: OpenedWorkspaceDisk
   try {
     opened = await openWorkspaceDisk(id, {
@@ -338,7 +334,7 @@ export async function eraseCorruptVolume(
     if (isMissing(error)) return
     if (!isCorrupt(error)) throw publicFormatError(error)
     const { handoffMs } = options.host ?? runtimeOpfsIoHost
-    await removeOpfsVolumeDirectory(id, handoffMs, admitOnly(noted))
+    await removeOpfsVolumeDirectory(id, handoffMs, admit)
     return
   }
   await opened.close()

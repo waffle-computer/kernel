@@ -588,9 +588,10 @@ for another handle. The open stops if `meta` disappears. Before retrying a remov
 and `eraseCorrupt` look up the directory from a fresh OPFS root. A missing volume counts as removed.
 Pages from before and after such a clear do not see each other's Web Locks, so a new page can make a
 volume while an old one erases a damaged volume of the same name. `eraseCorrupt` therefore notes the
-OPFS root before it opens the volume and compares it before every attempt to delete. If the site has
-another root by then, it deletes nothing and fails with `OWNER_LOST`. If a catalog slot disappears
-while a writer waits for it, the write fails with `OWNER_LOST`.
+OPFS root before it takes the workspace lock, and compares it at every catalog read and before every
+attempt to delete. If the site has another root by then, it deletes nothing and fails with
+`OWNER_LOST`. If a catalog slot disappears while a writer waits for it, the write fails with
+`OWNER_LOST`.
 
 In Chromium 159 with a profile on disk, even a listing through a pre-clear root or closing an old
 sync handle can delete files saved **after** the clear. A clear can overtake an operation already
