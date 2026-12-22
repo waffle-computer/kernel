@@ -21,6 +21,9 @@ case $1 in
   full-*)
     # Everything a comparison needs, in one engine and one session: mine, today's engine, then today's main and unkernel.
     engine=${1#full-}
+    # The scoreboard's Chromium, so that both sides of the comparison run in the same version.
+    export LAB_CHROMIUM=chromium_headless_shell-1255
+    rm -rf "/work/reports/waffle-kernel/process-redesign/files/raw/board-$engine"
     bun run.ts --page calls --engines "$engine" --label full --arg '{"budget":4000}'
     bun run.ts --page engine --engines "$engine" --label full --arg '{"budget":5000}'
     cd /work/reports/waffle-speed/harness-scoreboard/board
