@@ -97,8 +97,8 @@ class PageOpfsWorker implements PageOpfsIo {
     /** A stop was requested, or its exit can no longer be proven. */
     private readonly onStopping?: () => void,
   ) {
-    this.target = launch(source)
     this.storageCalls = source.storageCalls?.()
+    this.target = launch(source)
     this.worker = this.target
     this.trims = new MessageChannelConstructor()
     this.io = new MessageChannelConstructor()

@@ -172,6 +172,7 @@ function ledgerBackings(
  */
 export class FilesystemBuffers {
   private readonly charges: BufferCharge[] = []
+  private storageCalls?: SharedArrayBuffer
   // The kernel alone maps this view. A guest's failed exit cannot strand it as debt.
   private publication?: {
     readonly view: BigUint64Array<SharedArrayBuffer>
@@ -230,6 +231,16 @@ export class FilesystemBuffers {
     }
   }
 
+  /** Where the filesystem's OPFS I/O Workers count their settled storage calls, once it has one. */
+  storageCallCount(): SharedArrayBuffer {
+    return (this.storageCalls ??= this.allocator("control")(Int32Array.BYTES_PER_ELEMENT))
+  }
+
+  /** How many storage calls have settled. */
+  settledStorageCalls(): number {
+    return this.storageCalls ? Atomics.load(new Int32Array(this.storageCalls), 0) : 0
+  }
+
   /** Startup failed before any Worker received them. */
   releaseUnpublished(): void {
     this.releaseKernelMemory(false)
@@ -241,7 +252,7 @@ export class FilesystemBuffers {
     for (const charge of this.charges) charge.unproven()
   }
 
-  /** Allocate the per-filesystem shared control backings under this buffer set's charges. */
+  /** Allocate the four per-filesystem shared control backings under this buffer set's charges. */
   createCoreBackings(): SharedFilesystemCoreBackings {
     const control = this.allocator("control")
     return {
@@ -249,7 +260,6 @@ export class FilesystemBuffers {
       ownerStates: createOwnerStatesBuffer(this.allocator("owner-states")),
       rootRevocation: control(VFS_CELL_BYTES),
       eventNotify: control(EVENT_NOTIFY_BYTES),
-      storageCalls: control(Int32Array.BYTES_PER_ELEMENT),
     }
   }
 }
@@ -259,8 +269,6 @@ export interface SharedFilesystemCoreBackings {
   readonly ownerStates: SharedArrayBuffer
   readonly rootRevocation: SharedArrayBuffer
   readonly eventNotify: SharedArrayBuffer
-  /** The filesystem's OPFS I/O Workers count their settled storage calls here. */
-  readonly storageCalls: SharedArrayBuffer
 }
 
 /**

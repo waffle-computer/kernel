@@ -56,7 +56,7 @@ import {
   type ListedDirectory,
 } from "./storage-availability.js"
 import {
-  countedHandle,
+  CountedHandle,
   countStorageCalls,
   settled,
   type OpfsSyncAccessHandle,
@@ -282,7 +282,7 @@ async function attemptSyncHandle(
   file: OpfsSyncFileHandle,
 ): Promise<HandoffAttempt<OpfsSyncAccessHandle>> {
   try {
-    return { value: countedHandle(await settled(file.createSyncAccessHandle())) }
+    return { value: new CountedHandle(await settled(file.createSyncAccessHandle())) }
   } catch (error) {
     return { error }
   }

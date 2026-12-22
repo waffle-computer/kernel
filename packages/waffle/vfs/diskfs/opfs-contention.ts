@@ -1,5 +1,5 @@
 import { CONTENTION_PROBE_PREFIX } from "./opfs-layout.js"
-import { countedHandle, settled } from "./storage-calls.js"
+import { CountedHandle, settled } from "./storage-calls.js"
 import {
   domErrorName,
   requireOpfsRoot,
@@ -36,7 +36,7 @@ export async function probeContentionName(): Promise<ContentionName> {
   const file = await settled(root.getFileHandle(name, { create: true }))
   try {
     requireSyncAccessHandleCapable(file)
-    const held = countedHandle(await settled(file.createSyncAccessHandle()))
+    const held = new CountedHandle(await settled(file.createSyncAccessHandle()))
     try {
       return await settled(file.createSyncAccessHandle()).then(
         (second) => void second.close(),
