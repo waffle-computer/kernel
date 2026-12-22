@@ -2,6 +2,7 @@ import { continuationImageOf } from "../../../interrupt/companion-store.js"
 import { RollbackError } from "../../rollback-error.js"
 import { ProcessErrno } from "../../../proc/types.js"
 import type { WakeIdentity } from "../../../core/control/sleep.js"
+import { untilAborted } from "../../../core/until-aborted.js"
 import { OwnerControlType, type OwnerPageType } from "../../../proc/owner/message-types.js"
 import type { SleepControlMessage, SleepPageMessage } from "../../../proc/owner/service-messages.js"
 import { noRoom } from "../threads/memory-room.js"
@@ -27,7 +28,6 @@ import type { WorkerAdmission, WorkerAdmissions } from "../worker-plan.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
 import type { MainLaunchPlan } from "./plan.js"
 import { stopSleepImage } from "./stop.js"
-import { untilAborted } from "./until-aborted.js"
 
 type Events = Parameters<WorkerImage["publish"]>[3]
 export type WakeRequest = Extract<SleepPageMessage, { type: typeof OwnerPageType.WAKE_REQUEST }>

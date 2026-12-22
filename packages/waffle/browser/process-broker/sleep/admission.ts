@@ -1,4 +1,5 @@
 import type { SleepControl } from "../../../core/control/sleep.js"
+import { untilAborted } from "../../../core/until-aborted.js"
 import { CONTROL_GRANT_BYTES, CONTROL_GRANT_STATE_BYTES } from "../../../memory/control.js"
 import type { ProcessPlan, RuntimeReservations } from "../../../memory/reservations.js"
 import { runtimeBudgetBytes, watchReleasedCapacity } from "../../../memory/runtime-budget.js"
@@ -17,7 +18,6 @@ import {
   type AdmittedLaunchReservation,
   type MainImageRequest,
 } from "./admission-reservation.js"
-import { untilAborted } from "./until-aborted.js"
 
 export type { AdmittedLaunchReservation, MainImageRequest }
 

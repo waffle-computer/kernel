@@ -1,6 +1,6 @@
 import type { SleepControl } from "../../../core/control/sleep.js"
+import { untilAborted } from "../../../core/until-aborted.js"
 import type { ThreadImageClock } from "../threads/clock.js"
-import { untilAborted } from "./until-aborted.js"
 
 interface Candidate {
   readonly control: SleepControl
