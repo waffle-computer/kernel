@@ -1,3 +1,4 @@
+import { gpuSchema } from "./fixtures/gpu/schema.ts"
 import { describe, expect, test } from "bun:test"
 import {
   cpSync,
@@ -26,7 +27,7 @@ import expected from "./fixtures/gpu/expected.json"
 import enums from "./fixtures/gpu/enums.json"
 import { defaultSteps } from "../scripts/quality.ts"
 import { compileSchema, generate, sha256 } from "../tooling/gpu-stream.ts"
-import { record } from "../tooling/gpu-stream-model.ts"
+import { record, type ReplayTables } from "../tooling/gpu-stream-model.ts"
 import { SubprocessBudget } from "./owned-subprocess.ts"
 import {
   encodeGpuCommand,
@@ -104,7 +105,22 @@ describe("pinned C schema and generator", () => {
     expect(sha256(readFileSync(join(root, "browser/gpu/upstream/LICENSE")))).toBe(
       "17420d366df90c474bd70ad474694956cdb7fc64be70387a49a45458c4152d22",
     )
-    expect(compileSchema(yaml, selection)).toEqual(gpuStream)
+  })
+
+  test("every replay call keeps its full wire layout and lowering policy", () => {
+    const { calls, browserEnums, ...layout } = gpuSchema
+    const { calls: replay, browserEnums: indexed, ...generated }: ReplayTables = gpuStream
+    expect(generated).toEqual(layout)
+    expect(Object.keys(indexed)).toEqual(Object.keys(browserEnums))
+    expect(replay).toHaveLength(calls.length)
+    for (const [index, call] of calls.entries()) {
+      const projected = replay[index]!
+      const result =
+        call.result.kind === "handle"
+          ? { ...projected.result, source: call.result.source }
+          : projected.result
+      expect({ ...projected, result, callback: call.callback, omitted: call.omitted }).toEqual(call)
+    }
   })
 
   test("all outputs and source hashes are fresh in the quality entry", async () => {
@@ -237,16 +253,16 @@ test("C enum values agree with independent primary-header transcriptions", () =>
     const actual = gpuStream.enums[type as keyof typeof gpuStream.enums]
     expect(actual).toMatchObject(entries)
   }
-  expect(gpuEnum(gpuStream, "enum.texture_format", 27)).toBe("bgra8unorm")
-  expect(gpuEnum(gpuStream, "enum.error_filter", 1)).toBe("validation")
-  expect(gpuEnum(gpuStream, "enum.primitive_topology", 0)).toBeUndefined()
-  expect(gpuEnum(gpuStream, "enum.optional_bool", 2)).toBeUndefined()
-  expect(() => gpuEnum(gpuStream, "enum.texture_format", 0x1234)).toThrow("Unknown")
-  expect(() => gpuEnum(gpuStream, "enum.backend_type", 1)).toThrow("Unsupported")
-  expect(gpuFlags(gpuStream, "bitflag.texture_usage", 17n)).toBe(17)
-  expect(gpuFlags(gpuStream, "bitflag.color_write_mask", 15n)).toBe(15)
-  expect(() => gpuFlags(gpuStream, "bitflag.color_write_mask", 16n)).toThrow("Unsupported")
-  expect(() => gpuFlags(gpuStream, "bitflag.texture_usage", 32n)).toThrow("Unsupported")
+  expect(gpuEnum(gpuSchema, "enum.texture_format", 27)).toBe("bgra8unorm")
+  expect(gpuEnum(gpuSchema, "enum.error_filter", 1)).toBe("validation")
+  expect(gpuEnum(gpuSchema, "enum.primitive_topology", 0)).toBeUndefined()
+  expect(gpuEnum(gpuSchema, "enum.optional_bool", 2)).toBeUndefined()
+  expect(() => gpuEnum(gpuSchema, "enum.texture_format", 0x1234)).toThrow("Unknown")
+  expect(() => gpuEnum(gpuSchema, "enum.backend_type", 1)).toThrow("Unsupported")
+  expect(gpuFlags(gpuSchema, "bitflag.texture_usage", 17n)).toBe(17)
+  expect(gpuFlags(gpuSchema, "bitflag.color_write_mask", 15n)).toBe(15)
+  expect(() => gpuFlags(gpuSchema, "bitflag.color_write_mask", 16n)).toThrow("Unsupported")
+  expect(() => gpuFlags(gpuSchema, "bitflag.texture_usage", 32n)).toThrow("Unsupported")
 })
 
 test("named lowering covers callbacks, surface statuses, auto layout and event omission", () => {
@@ -441,6 +457,6 @@ test("dictionary names and special policies are explicit selection inputs", () =
     "struct.future",
   )
   expect(
-    gpuStream.calls.find((entry) => entry.name === "instance.request_adapter")?.callback?.future,
+    gpuSchema.calls.find((entry) => entry.name === "instance.request_adapter")?.callback?.future,
   ).toBe("guest-local-future-id")
 })

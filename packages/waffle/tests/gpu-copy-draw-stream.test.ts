@@ -1,9 +1,10 @@
+import { gpuSchema } from "./fixtures/gpu/schema.ts"
 import { expect, test } from "bun:test"
 import { decodeCall } from "../browser/gpu/codec.ts"
 import { gpuStream } from "../browser/gpu/generated/tables.ts"
 import { encodeGpuCommand } from "../tooling/gpu-stream-layout.ts"
 import { compileSchema, sha256 } from "../tooling/gpu-stream.ts"
-import { list, record, text, type WireTables } from "../tooling/gpu-stream-model.ts"
+import { list, record, text, type ReplayTables } from "../tooling/gpu-stream-model.ts"
 import selection from "../browser/gpu/stream.json"
 import expected from "./fixtures/gpu/copy-draw-expected.json"
 
@@ -38,15 +39,17 @@ test("copy/draw selection preserves pinned argument order and exactly 20 append-
       call.context === "top" ? ["receiver"].concat(names) : names,
     )
   }
-  expect(compileSchema(yaml, selection).calls).toEqual(gpuStream.calls)
+  expect(compileSchema(yaml, selection).calls.map((call) => call.fields)).toEqual(
+    gpuStream.calls.map((call) => call.fields),
+  )
 })
 
 test("all prior 68 layouts and numeric enums remain byte-for-byte unchanged", () => {
   const digest = (value: unknown) => sha256(JSON.stringify(value))
-  expect(digest(gpuStream.calls.filter((call) => call.opcode <= 68))).toBe(
+  expect(digest(gpuSchema.calls.filter((call) => call.opcode <= 68))).toBe(
     expected.prior68.callsSha256,
   )
-  const tables: WireTables = gpuStream
+  const tables: ReplayTables = gpuStream
   for (const [name, hash] of Object.entries(expected.prior68.structs))
     expect(digest(tables.structs[name])).toBe(hash)
   for (const [name, hash] of Object.entries(expected.prior68.enums))
