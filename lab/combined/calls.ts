@@ -723,19 +723,26 @@ export class CombinedCalls implements Calls<Task> {
     const result = this.kernel.suspend(p.slot, set === undefined ? undefined : toBits(set))
     return this.gone(p) ? GONE : result
   }
+  maskDuring(p: Task, set: bigint): void {
+    this.kernel.suspend(p.slot, toBits(set))
+  }
   endSuspend(p: Task): number {
     this.kernel.endSuspend(p.slot)
     return this.gone(p) ? GONE : -EINTR
   }
   claim(p: Task, out: SignalInfo): number {
     const signal = this.kernel.claimSignal(p.slot)
+    this.describeSignal(p, signal, out)
+    return signal
+  }
+  /** Who sent a signal, as far as that is known. */
+  describeSignal(p: Task, signal: number, out: SignalInfo): void {
     out.code = out.pid = out.status = 0
-    if (signal !== (Sig.CHLD as number)) return signal
+    if (signal !== (Sig.CHLD as number)) return
     const status = this.kernel.proc(p.slot, P.ChildStatus)
     out.pid = this.kernel.proc(p.slot, P.ChildPid)
     out.code = codeOf(status)
     out.status = valueOf(status)
-    return signal
   }
 }
 

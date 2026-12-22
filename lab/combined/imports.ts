@@ -6,7 +6,7 @@
 import { BLOCK, GONE } from "../abi/calls.ts"
 import { narrow } from "../abi/gate.ts"
 import { type GuestImport, makeImports } from "../abi/imports.ts"
-import { type BlockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
+import { type BlockingImport, blockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
 import { EFAULT, EINTR, type Guest, Whence, writeByteString, writeU64 } from "../abi/wire.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { type FiveCalls, SIGNATURES } from "./core/five.ts"

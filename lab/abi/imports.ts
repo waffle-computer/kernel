@@ -1,6 +1,6 @@
 import { BLOCK, type Calls, ChildEvent, DirEntry, type ExecRequest, FdStat, GONE, type PollEntry, SignalInfo, Stat, type StringBlock } from "./calls.ts"
 import { readAnyExec, readAnySpawn } from "./exec-json.ts"
-import { type BlockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SystemCall } from "./placement.ts"
+import { type BlockingImport, blockingImport, NO_DEADLINE, type Placement, Restart, type Seat, type SystemCall } from "./placement.ts"
 import { releasedImports } from "./released.ts"
 import { LEAVE } from "./trap.ts"
 import {
@@ -290,6 +290,7 @@ export function makeImports<P>(
     if (seat.deadline === NO_DEADLINE) seat.deadline = timeout
     const ready = calls.poll(seat.proc, entries, seat.deadline)
     if (ready === BLOCK) return BLOCK
+    polled = ready
     seat.deadline = NO_DEADLINE
     const view = guest.view
     let events = 0
@@ -309,6 +310,22 @@ export function makeImports<P>(
     }
     view.setUint32(eventsPtr >>> 0, events, true)
     return 0
+  }
+
+  /** How many descriptors the last `poll` found ready. */
+  let polled = 0
+  /** Where the mask of a `ppoll` is, or 0. */
+  let pollMask = 0
+  /** `poll` with another signal mask while it waits. Its errors are negative. */
+  function maskedPoll(inPtr: number, outPtr: number, count: number, eventsPtr: number): number {
+    if (pollMask && !guest.holds(pollMask, 8)) return -EFAULT
+    if (pollMask) calls.maskDuring?.(seat.proc, guest.view.getBigUint64(pollMask, true))
+    const errno = poll(inPtr, outPtr, count, eventsPtr)
+    if (errno === BLOCK) return BLOCK
+    // A signal that only this mask lets through is seen before the end of the time, also when there is none.
+    if (pollMask && errno === 0 && polled === 0 && calls.deliverable(seat.proc)) return BLOCK
+    if (pollMask) calls.endSuspend(seat.proc)
+    return errno > 0 ? -errno : errno
   }
 
   function waitid(idtype: number, id: number, options: number, out: number): number {
@@ -388,6 +405,13 @@ export function makeImports<P>(
       seat.deadline = NO_DEADLINE
       return EINTR
     }),
+    "runtime_proc.ppoll": {
+      ...waits(4, maskedPoll, Restart.NOHAND, () => {
+        seat.deadline = NO_DEADLINE
+        return alive(calls.endSuspend(seat.proc))
+      }),
+      wide: { signature: "iiiii", keep: (_in: number, _out: number, _count: number, _events: number, mask: number) => void (pollMask = mask >>> 0) },
+    },
     "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
     "runtime_proc.__waffle_fatal": { ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR), fromHost: true },
     "runtime_proc.waitid": waits(4, waitid, Restart.SYS),
@@ -560,7 +584,7 @@ export function makeImports<P>(
     if (!known) old ??= releasedImports(seat, guest, calls)
     const spec = blocking[key] ?? old?.blocking[key]
     const direct = plain[key] ?? old?.plain[key]
-    if (spec) space[name] = placement.blocking(seat, spec)
+    if (spec) space[name] = blockingImport(placement, seat, spec)
     else if (direct) space[name] = metered(name, direct as WebAssembly.ImportValue)
     else if (module === "runtime_proc") space[name] = () => -ENOSYS
     else space[name] = () => ENOSYS

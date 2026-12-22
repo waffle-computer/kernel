@@ -157,6 +157,8 @@ export interface Calls<P> {
   ppid(p: P): number
   getpgid(p: P, pid: number): number
   setpgid(p: P, pid: number, pgid: number): number
+  /** Another signal mask for as long as a call waits. `endSuspend` puts the old one back. */
+  maskDuring?(p: P, set: bigint): void
   kill(p: P, pid: number, signal: number): number
   killGroup(p: P, pgid: number, signal: number): number
   waitid(p: P, idtype: number, id: number, options: number, out: ChildEvent): number

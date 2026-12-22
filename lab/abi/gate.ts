@@ -106,6 +106,30 @@ export function narrow(signature: string, plain: WebAssembly.ImportValue): WebAs
   return new WebAssembly.Instance(module, { g: { p: plain } }).exports.f as WebAssembly.ImportValue
 }
 
+const wides = new Map<string, WebAssembly.Module>()
+function wideModule(signature: string, arity: number): WebAssembly.Module {
+  const params = typesOf(signature)
+  const inner = Array.from({ length: arity }, () => I32)
+  const code = [0].concat(argumentsOf(signature), [CALL, 0], inner.flatMap((_, i) => [LOCAL_GET, i]), [CALL, 1, 0x0b])
+  return new WebAssembly.Module(new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+    section(1, [3, 0x60, params.length].concat(params, [1, I32, 0x60, params.length], params, [0, 0x60, arity], inner, [1, I32])),
+    section(2, [2, 1, 0x67, 1, 0x6b, 0, 1, 1, 0x67, 1, 0x70, 0, 2]),
+    section(3, [1, 0]),
+    section(7, [1, 1, 0x66, 0, 2]),
+    section(10, [1, code.length].concat(code)),
+  )))
+}
+/**
+ * In front of a waiting import that has more arguments than those take, or a 64-bit one: `keep` gets all of them
+ * first, and `call` the first `arity`. A Wasm function, because no JavaScript may stand between a program and its wait.
+ */
+export function wide(signature: string, keep: (...args: never[]) => void, call: WebAssembly.ImportValue, arity: number): WebAssembly.ImportValue {
+  const key = `${signature}${arity}`
+  let module = wides.get(key)
+  if (!module) wides.set(key, (module = wideModule(signature, arity)))
+  return new WebAssembly.Instance(module, { g: { k: keep as WebAssembly.ImportValue, p: call } }).exports.f as WebAssembly.ImportValue
+}
+
 const FUNCREF = 0x70
 const CALL_INDIRECT = 0x11
 /** What an entrance calls: a program's `_start`, and its signal dispatcher. */

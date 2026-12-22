@@ -1,5 +1,5 @@
 import { BLOCK, type Calls, type ExecRequest, GONE } from "./calls.ts"
-import { entrance, gate, meter, SLOW } from "./gate.ts"
+import { entrance, gate, meter, SLOW, wide } from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
 /** What to do with a call that a handled signal interrupted, as docs/host-abi.md names them. */
@@ -52,6 +52,12 @@ export interface BlockingImport {
   readonly arity: number
   /** The kernel reaches it too, through exports that it calls itself. Nothing can be suspended there. */
   readonly fromHost?: boolean
+  /** All its arguments, one letter each as in `gate.ts`, and who gets them before the call is made, when `call` takes too few. */
+  readonly wide?: { readonly signature: string; keep(...args: never[]): void }
+}
+export function blockingImport<P>(placement: Placement<P>, seat: Seat<P>, spec: BlockingImport): WebAssembly.ImportValue {
+  const call = placement.blocking(seat, spec)
+  return spec.wide ? wide(spec.wide.signature, spec.wide.keep, call, spec.arity) : call
 }
 /** How a program waits. */
 export interface Placement<P> {
