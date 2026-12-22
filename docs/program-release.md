@@ -10,12 +10,12 @@ This repository (`waffle-computer/kernel`) publishes:
 - `@waffle-os/relay` and the native `waffle-relay` server binary
 - the static Linux musl `wafflify` CLI release asset
 
-## Release format (`waffle-program-release/4`)
+## Release format (`waffle-program-release/5`)
 
-Program releases publish a static, content-addressed `waffle-program-release/4` release tree under
+Program releases publish a static, content-addressed `waffle-program-release/5` release tree under
 `https://packages.waffleos.dev/v1/program-releases/<tag>/`:
 
-- `catalog.json`: immutable manifest declaring `schema: "waffle-program-release/4"`, `tag`,
+- `catalog.json`: immutable manifest declaring `schema: "waffle-program-release/5"`, `tag`,
   `assetBase`, `runtime.waffleHostInterface`, `wafflify.revision`, every family's programs
   (`id`, `path`, `aliases`, `wasm`, `prepared` receipt, optional symbol sidecar), `artifacts[]`
   (matching `program.wasm` and auxiliary payloads such as `python-stdlib.tgz` to `filename`,
@@ -25,6 +25,10 @@ Program releases publish a static, content-addressed `waffle-program-release/4` 
   tarball.
 - Write-once immutable payload and corresponding-source files verified by signed origin readback and
   anonymous edge readback before publication completes.
+
+Each family lists its payload archives in `payloads[]` and its dependencies on other families'
+payloads in `requires[]`. The smoke test finds Python's `stdlib` payload by name, checks its root
+mount and matches its descriptor against the artifact before extracting the files.
 
 Consumers pin the release tag and exact `catalog.json` SHA-256, verify the catalog digest before
 parsing JSON, check `runtime.waffleHostInterface` against their `@waffle-os/runtime` version, match
@@ -44,7 +48,7 @@ cut and qualified in `waffle-computer/build-recipes` against the new runtime ver
 Full family build, oracle, browser, and publication qualification runs in
 `waffle-computer/build-recipes`. Kernel CI runs a focused live smoke test (`bun run smoke:programs`,
 `tools/program-release-smoke.ts`) in the **Program SDK and live release smoke** job
-(`program-smoke`). It fetches the pinned `waffle-program-release/4` `catalog.json` from
+(`program-smoke`). It fetches the pinned `waffle-program-release/5` `catalog.json` from
 `packages.waffleos.dev`, verifies the catalog SHA-256 and `runtime.waffleHostInterface`, fetches and
 verifies the five selected published binaries (`git`, `python`, `rg`, `tar`, and `jq`) plus Python's
 `python-stdlib.tgz` against their `family.artifacts[]` `bytes` and `sha256` entries (and receipt
