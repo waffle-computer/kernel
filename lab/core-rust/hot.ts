@@ -5,7 +5,7 @@
  */
 import { readFileSync } from "node:fs"
 import { narrow } from "../abi/gate.ts"
-import { FOLLOW, SIGNATURES } from "../combined/core/five.ts"
+import { FOLLOW, SIGNATURES, SLOW } from "../combined/core/five.ts"
 import { versionOf } from "../combined/core/version.ts"
 import { makeWorld, stopClock, type World } from "../combined/core/world.ts"
 import { RustCore } from "./core.ts"
@@ -18,10 +18,15 @@ const version = versionOf(name === "rust" ? undefined : name)
 await version.load?.()
 const world: World = makeWorld(version)
 const { five, guest, kernel, tasks } = world
+/** As programs get it: the quick way first, which now and then asks for the other one. */
+function mask(how: number, set: number, old: number): number {
+  const first = five.quickMask ? five.quickMask(how, set, old) : SLOW
+  return first === SLOW ? five.mask(how, set, old) : first
+}
 const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {
   program: { memory: guest.memory },
   runtime_fs: { path_open_mode: narrow(SIGNATURES.open, five.open as never), path_filestat_ext: five.stat as never },
-  runtime_proc: { fd_dup: five.dup as never, signal_mask: (five.quickMask ?? five.mask) as never },
+  runtime_proc: { fd_dup: five.dup as never, signal_mask: mask as never },
   wasi_snapshot_preview1: { fd_close: five.close as never },
 }
 if (name === "rust") new RustCore({ kernel: load("kernel.wasm"), bridge: load("bridge.wasm"), tables: kernel.memory }, kernel.worker).beside(guest.memory, imports).enter(tasks[0]!.slot)
