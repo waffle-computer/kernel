@@ -999,6 +999,7 @@ export class OpfsIoWorkerEngine {
     return out.buffer
   }
 
+  /** Read `startBlock`, and as many of the `maxBlocks` that begin with it as come along. */
   private async readAhead(
     extent: number,
     startBlock: number,
@@ -1011,8 +1012,13 @@ export class OpfsIoWorkerEngine {
     if (avail <= 0) throw shortBlockRead(0, extent, startBlock)
     const count = Math.min(Math.max(1, maxBlocks), BLOCKS_PER_EXTENT - startBlock, avail)
     const out = new Uint8Array(count * BLOCK_SIZE)
-    readBlocks(slot, startBlock, out)
-    return out.buffer
+    const read = slot.handle.read(out, { at: startBlock * BLOCK_SIZE })
+    if (read === out.byteLength) return out.buffer
+    // Only the first block was asked for. Another one that can't be read must not keep it back, and
+    // nothing says which bytes of this answer are right.
+    const asked = new Uint8Array(BLOCK_SIZE)
+    readBlocks(slot, startBlock, asked)
+    return asked.buffer
   }
 
   private async writeRuns(

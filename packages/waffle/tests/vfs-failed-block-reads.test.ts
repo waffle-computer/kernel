@@ -153,12 +153,32 @@ test.each(reads)(
   async (_, _blocks, path, fail) => {
     const storage = await healthyVolume()
     const { filesystem } = await booted()
-    const ended = failRead(storage, fail, 0)
+    storage.hooks.failsRead = fail
     expect(await rejection(filesystem.readFile(path))).toMatchObject(EIO)
-    expect(ended()).toBe(true)
+    storage.hooks.failsRead = undefined
     for (const file of ALL_FILES) expect(await filesystem.readFile(file)).toEqual(contentOf(file))
   },
 )
+
+test.each([
+  ["copies the first block and answers its length", BLOCK_SIZE],
+  ["answers a wrong count, as in Firefox,", true],
+])("a read that %s because of a block after it still gives the file", async (_, answer) => {
+  const storage = await healthyVolume()
+  const { filesystem } = await booted()
+  let failed = 0
+  storage.hooks.failsRead = (_name, length) => {
+    if (length === BLOCK_SIZE) return false
+    failed++
+    return answer
+  }
+  const [first, ...others] = SMALL_FILES
+  expect(await filesystem.readFile(first!)).toEqual(contentOf(first!))
+  expect(await filesystem.readFile(first!)).toEqual(contentOf(first!))
+  expect(failed).toBe(1)
+  for (const file of others) expect(await filesystem.readFile(file)).toEqual(contentOf(file))
+  expect(failed).toBeGreaterThan(1)
+})
 
 test.each([
   ["before a block", 0],
