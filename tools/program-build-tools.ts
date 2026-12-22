@@ -160,7 +160,10 @@ export interface WasiBuildOptions {
   readonly forkProfile?: boolean | typeof ForkProfileMode.Continuation
   /** Link Waffle's opt-in POSIX sockets object (`waffle-sockets.o`) over `runtime_net`. */
   readonly sockets?: boolean
-  /** Link `waffle-idle-sleep.o`, which lets an idle terminal program give up its Worker. */
+  /**
+   * Link `waffle-idle-sleep.o`, which lets a shell give up its Worker while it waits for terminal
+   * input. The program must also call `fork`: verification expects the continuation fork imports.
+   */
   readonly idleSleep?: boolean
   readonly locks?: boolean
   /** C++ exceptions default to enabled for C++ recipes. */
