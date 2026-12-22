@@ -317,7 +317,9 @@ Packing fails when:
 
 - the rewritten source does not type-check;
 - `sideEffects` has a pattern, such as `./core/*.ts`, that could cover a shipped file. List each file;
-- a shipped module uses `require()`, which packing does not follow. A method of that name is fine;
+- a shipped module names `require` or spells it as a string or template literal, because packing does
+  not follow what it loads. A method of that name is fine. A name put together at run time is not
+  found: the packer reads only this repository's reviewed source;
 - a shipped module does more with the global `Object` than read or call `Object.name`, writes a
   member called `freeze`, or spells `Object` or `freeze` in a string. A frozen table is constant
   only while `Object.freeze` is the built-in one.

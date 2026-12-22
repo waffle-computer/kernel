@@ -4,8 +4,11 @@
  * A module is safe to skip only if everything that loads with it comes from static imports of
  * shipped files or of modules built into Node and Bun, none of it is listed in `sideEffects`, and
  * none of it awaits while it loads, has an `import()` or uses `node:module`. Any other import stays
- * as it is in Git. A module that changes state while it loads and is not listed breaks what the
- * manifest promises, so any bundler may drop it.
+ * as it is in Git.
+ *
+ * `require` is refused, by name and as a string or template literal. A name put together at run
+ * time is out of scope, because the source is reviewed. A module that changes state while it loads
+ * and is not listed breaks what the manifest promises, so any bundler may drop it.
  */
 import ts from "typescript-api"
 import type { PackageProgram } from "./program.ts"
@@ -50,16 +53,13 @@ const awaitsWhileLoading = (node: ts.Node): boolean =>
 const REQUIRE = "require"
 const REQUIRE_OWNERS: ReadonlySet<string> = new Set(["globalThis", "import.meta", "module"])
 
-const ownsRequire = (object: ts.Expression): boolean => REQUIRE_OWNERS.has(unwrap(object).getText())
-
-/** Whether this names the loader `require`, and not a member of something else with that name. */
+/** Whether this spells `require` as a string, or names it other than as a member of its own. */
 function isRequire(node: ts.Node): boolean {
-  if (ts.isElementAccessExpression(node) && ts.isStringLiteralLike(node.argumentExpression))
-    return node.argumentExpression.text === REQUIRE && ownsRequire(node.expression)
+  if (ts.isStringLiteralLike(node)) return node.text === REQUIRE
   if (!ts.isIdentifier(node) || node.text !== REQUIRE) return false
   const { parent } = node
   if (ts.isPropertyAccessExpression(parent) && parent.name === node)
-    return ownsRequire(parent.expression)
+    return REQUIRE_OWNERS.has(unwrap(parent.expression).getText())
   if (ts.isShorthandPropertyAssignment(parent)) return true
   const isMember =
     ts.isClassElement(parent) || ts.isTypeElement(parent) || ts.isObjectLiteralElement(parent)
