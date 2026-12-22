@@ -232,9 +232,13 @@ export class CommandScopes {
     const scope = this.#roots.get(root.pid)
     if (!scope || scope.stopped) return
     scope.stopped = true
-    revokeRootSessions(root)
-    this.stopCommandMembers(root, revoke)
-    wakeWorkerProcess(root)
+    try {
+      this.stopCommandMembers(root, revoke)
+    } finally {
+      // After the kill: a program that notices the end of a session must not exit by itself first.
+      revokeRootSessions(root)
+      wakeWorkerProcess(root)
+    }
   }
 
   stopJob(

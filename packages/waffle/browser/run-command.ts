@@ -26,6 +26,7 @@ import {
   checkedSignal,
   ProcessErrno,
   ProcessError,
+  Signal,
   type ProcessExit,
   type ProcessSignal,
 } from "../proc/types.js"
@@ -156,34 +157,38 @@ class Command {
     this.disposeSignal = commandDisposalSignal(runtime)
   }
 
-  private stopTerminalJob(): void {
-    this.jobStopped = true
-    if (!this.root || !this.activeLeader) return
-    try {
-      this.owner?.stopCommandJob(this.root, this.activeLeader.job)
-      void this.owner?.killJob(this.activeLeader.job, 9).catch(() => {})
-    } catch (error) {
-      this.ioFailure ??= { error }
-      wakeWorkerProcess(this.root)
-    }
-  }
-
+  /**
+   * Kills first, then takes away what the program uses. The end of a session or of its input lets a
+   * waiting program run again on another core, and its own exit would win over a later kill.
+   */
   private readonly stop = () => {
+    this.abortSetup.resolve(undefined)
+    if (!this.killProcesses()) return
     this.graphics?.revoke()
     this.hardware?.revoke()
-    this.abortSetup.resolve(undefined)
-    if (!this.root || this.runtime.disposed) return
     this.stopInput()
-    if (this.terminalLease) {
-      this.stopTerminalJob()
-      return
-    }
+  }
+
+  /** False while a terminal's program may run but is not known yet: the command stops again then. */
+  private killProcesses(): boolean {
+    // Disposal has already ended every process.
+    if (!this.root || this.runtime.disposed) return true
     try {
+      if (this.terminalLease) return this.killTerminalJob(this.root)
       this.owner?.stopCommandRoot(this.root)
     } catch (error) {
       this.ioFailure ??= { error }
       wakeWorkerProcess(this.root)
     }
+    return true
+  }
+
+  private killTerminalJob(root: WorkerProcessTransport): boolean {
+    this.jobStopped = true
+    if (!this.activeLeader) return false
+    this.owner?.stopCommandJob(root, this.activeLeader.job)
+    void this.owner?.killJob(this.activeLeader.job, Signal.SIGKILL).catch(() => {})
+    return true
   }
 
   private readonly dispose = () => {
