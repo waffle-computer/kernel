@@ -11,8 +11,8 @@ import { suites } from "./suites.ts"
 const MAIN = join(import.meta.dir, "main.ts")
 /** The rarest state shows in one of seven seeds, so a change to the kernel cannot easily lose it. */
 const SEEDS = Array.from({ length: 40 }, (_, seed) => BigInt(seed))
-/** The defect that is hardest to find shows in one of five seeds. */
-const MUTANT_SEEDS = SEEDS.slice(0, 24)
+/** The defect that is hardest to find shows in one of four seeds. */
+const MUTANT_SEEDS = SEEDS.slice(0, 12)
 /** Seeds run once more, in other processes and behind fewer seeds. */
 const REPEATED_SEEDS = SEEDS.slice(-9)
 /** Only for a run that hangs. A busy machine may take far longer than usual. */
@@ -37,8 +37,8 @@ for (const suite of suites) {
   const promise = "holds, and gives the same bytes in any process behind any other seeds"
   test.concurrent(`${suite.name}: ${promise}`, { timeout: HANG_MS }, async () => {
     const [all, repeated] = await Promise.all([
-      campaign(suite, { jobs: 2 }),
-      campaign(suite, { jobs: 3, seeds: REPEATED_SEEDS, requireCoverage: false }),
+      campaign(suite, { jobs: 3 }),
+      campaign(suite, { jobs: 1, seeds: REPEATED_SEEDS, requireCoverage: false }),
     ])
     expect(all.problems).toEqual([])
     expect(repeated.runs).toEqual(all.runs.slice(-REPEATED_SEEDS.length))

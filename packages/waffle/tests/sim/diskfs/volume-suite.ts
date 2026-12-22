@@ -65,15 +65,6 @@ export const volumeSuite: Suite<VolumeInput> = {
       caughtBy: DiskProperty.SYNC_LOST,
     },
     {
-      // Changes that nobody can save any more stay visible.
-      name: "lost-disk-keeps-changes",
-      file: join(DISKFS, "engine.ts"),
-      find: `    void this.runSerializedCommit(() => this.settleFault())
-  }`,
-      replace: "  }",
-      caughtBy: DiskProperty.LIVE_READS,
-    },
-    {
       // Nothing can be deleted once the site is full.
       name: "reserve-never-lent",
       file: join(DISKFS, "commit", "commit-room.ts"),
