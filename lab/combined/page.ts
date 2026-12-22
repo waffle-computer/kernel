@@ -86,7 +86,6 @@ export class System {
   readonly kernel: Kernel
   readonly files: Files
   readonly remotes = new Map<number, Remote>()
-  disk: Worker | undefined
   /** Settled when the disk Worker is gone and everybody has been told. */
   diskLost: Promise<void> | undefined
   readonly undertaker: Undertaker
@@ -106,6 +105,7 @@ export class System {
     readonly image: ImageData,
     readonly options: SystemOptions,
     private readonly pageLock: KeptLock,
+    readonly disk: Worker | undefined,
   ) {
     this.kernel = new Kernel(memory, at, PAGE_OWNER)
     this.files = new Files(bufferOf(memory), at, PAGE_OWNER + 1)
@@ -124,27 +124,26 @@ export class System {
     const at = storeLayout(options.pages)
     const memory = newMemory(at)
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `lab-${Math.random()}`)
-    await pageLock.held
-    const system = new System(memory, at, image, options, pageLock)
+    let system: System | undefined
     try {
+      await pageLock.held
+      const disk = await openFiles(memory, at, options, pageLock)
+      system = new System(memory, at, image, options, pageLock, disk)
       await system.open()
     } catch (error) {
-      await system.stop()
+      await system?.stop()
+      pageLock.release()
       throw error
     }
     void system.watch()
     return system
   }
   private async open(): Promise<void> {
-    const { options, memory, at, pageLock } = this
-    const { volume, checkpointAt, diskNapMs = DISK_NAP_MS } = options
-    if (volume) {
-      while (!this.disk) this.disk = await startDisk({ memory, at, name: volume, pageLock: pageLock.name, checkpointAt, napMs: diskNapMs }, pageLock)
-      this.diskLost = this.watchDisk(diskLock(volume))
-    } else SharedStore.format(bufferOf(memory), at, false)
+    const { volume, warm = 1 } = this.options
+    if (volume) this.diskLost = this.watchDisk(diskLock(volume))
     installImage(this.files, new SystemImage(this.image))
     await this.start(HOME)
-    for (let number = 1; number < (options.warm ?? 1); number++) await this.start(number)
+    for (let number = 1; number < warm; number++) await this.start(number)
   }
 
   // Workers
@@ -301,6 +300,17 @@ export class System {
   }
 }
 
+/** Mounts the volume, or makes an empty file system in memory. Before that nobody may use the store. */
+async function openFiles(memory: WebAssembly.Memory, at: Layout, options: SystemOptions, pageLock: KeptLock): Promise<Worker | undefined> {
+  const { volume, checkpointAt, diskNapMs = DISK_NAP_MS } = options
+  if (!volume) {
+    SharedStore.format(bufferOf(memory), at, false)
+    return undefined
+  }
+  let disk: Worker | undefined
+  while (!disk) disk = await startDisk({ memory, at, name: volume, pageLock: pageLock.name, checkpointAt, napMs: diskNapMs }, pageLock)
+  return disk
+}
 /** Undefined when it has to be tried again, because this page had just lost its lock. */
 async function startDisk(setup: DiskSetup, pageLock: KeptLock): Promise<Worker | undefined> {
   const { losses } = pageLock
