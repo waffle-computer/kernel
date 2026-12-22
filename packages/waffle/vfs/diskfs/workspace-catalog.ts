@@ -358,9 +358,10 @@ const STORAGE_ERRNO: ReadonlyMap<string, ErrnoCode> = new Map([
 /**
  * Map a catalog storage failure to an errno while preserving typed failures intact: capability,
  * format, corruption and cancellation, a browser that must restart (`VfsError`), and storage that
- * is gone (`OWNER_LOST`).
+ * is gone (`OWNER_LOST`). The reason `signal` aborted with stays as it is too.
  */
-function catalogFailure(error: unknown): Error {
+function catalogFailure(error: unknown, signal?: AbortSignal): Error {
+  if (signal?.aborted && error === signal.reason) return error as Error
   if (error instanceof UnretiredCatalogWorkerError) {
     return catalogFailure(error.cause)
   }
@@ -471,11 +472,15 @@ export async function withOriginCatalogLock<T>(
 /**
  * Read the catalog without its lock. Another page can write between the reads of this one and make
  * a healthy catalog look damaged, most easily while it makes the first one. So damage counts only
- * once a second read, which holds the lock, finds it too. Only a write that was already sent when
- * its page lost the lock can still overlap that read.
+ * once a second read, which holds the lock, finds it too. `signal` ends the wait for that lock.
+ *
+ * Two kinds of write can still overlap the second read. One was already sent when its page lost the
+ * lock. The other comes after a clear of the site's data in Chromium: a page from before the clear has
+ * other Web Locks than the new page that writes. A start that compares its storage root notices that.
  */
 async function readCatalogSnapshot(
   storage: Pick<OpfsCatalogStorage, "readSlots" | "withCatalogLock">,
+  signal: AbortSignal | undefined,
 ): Promise<CatalogSnapshot> {
   const read = async () => selectCatalogSlots(await storage.readSlots())
   try {
@@ -483,7 +488,7 @@ async function readCatalogSnapshot(
   } catch (error) {
     if (!(error instanceof CorruptDiskError)) throw error
   }
-  return storage.withCatalogLock(read)
+  return storage.withCatalogLock(read, signal)
 }
 
 /**
@@ -515,11 +520,11 @@ export class OpfsWorkspaceCatalog {
    * Read the current catalog snapshot (never creates or writes files). Takes the catalog lock only
    * to confirm apparent damage.
    */
-  async readSnapshot(): Promise<CatalogSnapshot> {
+  async readSnapshot(signal?: AbortSignal): Promise<CatalogSnapshot> {
     try {
-      return await readCatalogSnapshot(this.storage)
+      return await readCatalogSnapshot(this.storage, signal)
     } catch (error) {
-      throw catalogFailure(error)
+      throw catalogFailure(error, signal)
     }
   }
 
@@ -548,8 +553,7 @@ export class OpfsWorkspaceCatalog {
       await raceAbort(Promise.resolve(this.storage.retirePending?.()), signal)
       return await this.storage.withCatalogLock(body, signal)
     } catch (error) {
-      if (signal?.aborted && error === signal.reason) throw error
-      throw catalogFailure(error)
+      throw catalogFailure(error, signal)
     }
   }
 
@@ -660,21 +664,23 @@ export interface CatalogRowEntry {
  * `id`'s catalog row and dual-slot publication state from OPFS, or undefined where absent.
  * Never creates or writes files. Storage capability, corruption, and newer-format errors propagate.
  * `admit` sees the root of every read, so damage in storage made since a clear is never reported.
+ * `signal` ends a wait for the catalog lock.
  */
 export async function readCatalogEntry(
   id: WorkspaceId,
   admit?: RootAdmission,
+  signal?: AbortSignal,
 ): Promise<CatalogRowEntry | undefined> {
   try {
-    const snapshot = await readCatalogSnapshot({
-      readSlots: () => readOpfsCatalogSlots(admit),
-      withCatalogLock: withOriginCatalogLock,
-    })
+    const snapshot = await readCatalogSnapshot(
+      { readSlots: () => readOpfsCatalogSlots(admit), withCatalogLock: withOriginCatalogLock },
+      signal,
+    )
     const row = snapshot.rows.get(id)
     if (!row) return undefined
     return { row, incompletePublication: isIncompletePublication(id, snapshot) }
   } catch (error) {
-    throw catalogFailure(error)
+    throw catalogFailure(error, signal)
   }
 }
 

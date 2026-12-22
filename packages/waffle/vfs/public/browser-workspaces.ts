@@ -402,13 +402,13 @@ function createCatalogStore(
       return rowInfo(row)
     },
 
-    async canOpenRecord(id) {
-      const snapshot = await catalog.readSnapshot()
+    async canOpenRecord(id, signal) {
+      const snapshot = await catalog.readSnapshot(signal)
       return isVisibleRow(snapshot.rows.get(id))
     },
 
-    async getPublishedRecordLocked(id) {
-      const snapshot = await catalog.readSnapshot()
+    async getPublishedRecordLocked(id, signal) {
+      const snapshot = await catalog.readSnapshot(signal)
       const row = snapshot.rows.get(id)
       if (!isVisibleRow(row) || isIncompletePublication(id, snapshot)) return undefined
       return rowInfo(row)
@@ -457,7 +457,7 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
         wait: !tryOnly,
         ...(signal ? { signal } : {}),
         beforeOpen: async () => {
-          const snapshot = await opfsCatalog.readSnapshot()
+          const snapshot = await opfsCatalog.readSnapshot(signal)
           const row = snapshot.rows.get(id)
           if (!isVisibleRow(row)) return
           if (!readOnly || isIncompletePublication(id, snapshot)) {

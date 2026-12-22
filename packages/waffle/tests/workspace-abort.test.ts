@@ -1,14 +1,22 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
 import { ArchiveError } from "../vfs/archive/index.js"
 import { OpfsIoHost } from "../vfs/diskfs/opfs-io-host.js"
+import { WORKSPACE_CATALOG_DIR, workspaceCatalogSlotName } from "../vfs/diskfs/opfs-layout.js"
 import { OPFS_QUEUE_WAIT_MS } from "../vfs/diskfs/opfs-messages.js"
-import { WORKSPACE_CATALOG_LOCK_NAME, readCatalogRow } from "../vfs/diskfs/workspace-catalog.js"
+import {
+  WORKSPACE_CATALOG_LOCK_NAME,
+  readCatalogRow,
+  type OpfsCatalogSlotRead,
+} from "../vfs/diskfs/workspace-catalog.js"
 import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { Errno } from "../vfs/errno.js"
 import {
+  createBrowserCatalogStorage,
   createOpfsWorkspacesApi,
   type OpfsWorkspacesTestOptions,
 } from "../vfs/public/browser-workspaces.js"
+import type { WorkspacesApi } from "../vfs/public/types.js"
+import { lockEligibleDisk } from "../vfs/worker/disk-open.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { rejection } from "./fixtures/catalog-mount-harness.js"
 import { TestOpfsWorker, testOpfsWorker } from "./fixtures/opfs-worker.js"
@@ -373,4 +381,83 @@ test("an export aborted while it waits for handles ends its stream", async () =>
   env.abort.abort()
   expect(await reading).toMatchObject({ code: "ABORTED" })
   expect(env.host.reservedHandles).toBe(HANDLES)
+})
+
+const TORN = new Uint8Array([1, 2, 3])
+const TORN_SLOT: OpfsCatalogSlotRead = { kind: "present", bytes: TORN }
+
+/** The workspaces API of a page whose catalog reads look damaged from the `nth` on. */
+function apiTornFrom(nth: number, { host }: Env): WorkspacesApi {
+  const base = createBrowserCatalogStorage(host, { opfsIo: testOpfsWorker })
+  let reads = 0
+  return createOpfsWorkspacesApi({
+    opfsHost: host,
+    opfsSource: { opfsIo: testOpfsWorker },
+    catalogStorage: {
+      ...base,
+      async readSlots() {
+        reads++
+        return reads < nth ? base.readSlots() : [TORN_SLOT, TORN_SLOT]
+      },
+    },
+  })
+}
+
+/** Abort `call` once it waits for the catalog's lock, which another page keeps throughout. */
+async function abortAtCatalogLock({ storage, abort }: Env, call: Promise<unknown>) {
+  const failure = rejection(call)
+  await Promise.race([storage.locks.whenQueued(WORKSPACE_CATALOG_LOCK_NAME), failure])
+  expect(storage.locks.queued(WORKSPACE_CATALOG_LOCK_NAME)).toHaveLength(1)
+  abort.abort()
+  expect(storage.locks.queued(WORKSPACE_CATALOG_LOCK_NAME)).toHaveLength(0)
+  return failure
+}
+
+const CATALOG_READS = [
+  { nth: 1, when: "before it asks for the workspace" },
+  { nth: 2, when: "before it opens the volume" },
+  { nth: 3, when: "after it opened the volume" },
+] as const
+
+const ABORTABLE_READERS = [
+  {
+    name: "an export",
+    start: (api: WorkspacesApi, id: string, signal: AbortSignal): Promise<unknown> =>
+      api.export(id, { signal }).getReader().read(),
+    failure: { code: "ABORTED" },
+  },
+  {
+    name: "an open",
+    start: (api: WorkspacesApi, id: string, signal: AbortSignal): Promise<unknown> =>
+      api.open(id, { signal, writable: false }),
+    failure: { errno: Errno.EINTR },
+  },
+] as const
+
+for (const { name, start, failure } of ABORTABLE_READERS) {
+  test.each(CATALOG_READS)(`${name} aborted while it confirms damage $when`, async ({ nth }) => {
+    const env = setup()
+    const { id } = await env.api.create({ name: "kept" })
+    await holdCatalog(env)
+    const call = start(apiTornFrom(nth, env), id, env.abort.signal)
+    expect(await abortAtCatalogLock(env, call)).toMatchObject(failure)
+    await env.storage.locks.whenFree(workspaceLockName(id))
+    expect(env.storage.locks.held(WORKSPACE_CATALOG_LOCK_NAME)).toBe(true)
+  })
+}
+
+test("a kernel start aborted while it confirms damage leaves the catalog's lock queue", async () => {
+  const env = setup()
+  env.storage.opfs.addDirectory(WORKSPACE_CATALOG_DIR)
+  const dir = env.storage.opfs.peekDirectory(WORKSPACE_CATALOG_DIR)!
+  for (const slot of [0, 1] as const) dir.setFile(workspaceCatalogSlotName(slot), TORN)
+  await holdCatalog(env)
+  const call = lockEligibleDisk(
+    "root",
+    { at: "/", type: "diskfs" },
+    { mounts: [] },
+    env.abort.signal,
+  )
+  expect(await abortAtCatalogLock(env, call)).toBe(env.abort.signal.reason)
+  expect(env.storage.locks.held(workspaceLockName("root"))).toBe(false)
 })

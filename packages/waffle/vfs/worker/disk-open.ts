@@ -59,9 +59,10 @@ interface CheckedDiskTarget extends DiskTarget {
 async function diskTarget(
   workspace: string,
   spec: KernelWorkerMountConfig,
-  admit?: RootAdmission,
+  admit: RootAdmission | undefined,
+  cancelled: AbortSignal,
 ): Promise<CheckedDiskTarget> {
-  const entry = await readCatalogEntry(workspace, admit)
+  const entry = await readCatalogEntry(workspace, admit, cancelled)
   const row = entry?.row
   if (row?.state === CatalogRowState.DELETING || row?.state === CatalogRowState.DELETED) {
     throw new VfsErrnoError(Errno.ENOENT, `Workspace ${workspace} was removed`)
@@ -114,11 +115,11 @@ export async function lockEligibleDisk(
   lockRoot?: LockRoot,
 ): Promise<{ readonly target: DiskTarget; readonly unlockDisk: (() => void) | undefined }> {
   const admit = lockRoot?.admit
-  await raceAbort(diskTarget(workspace, spec, admit), cancelled, "Diskfs open cancelled")
+  await raceAbort(diskTarget(workspace, spec, admit, cancelled), cancelled, "Diskfs open cancelled")
   const unlockDisk = await lockWorkspaceDisk(workspace, config, cancelled, onLockWait)
   try {
     let target = await raceAbort(
-      diskTarget(workspace, spec, admit),
+      diskTarget(workspace, spec, admit, cancelled),
       cancelled,
       "Diskfs open cancelled",
     )
@@ -132,7 +133,7 @@ export async function lockEligibleDisk(
       }
       await raceAbort(completePublication(workspace), cancelled, "Diskfs open cancelled")
       target = await raceAbort(
-        diskTarget(workspace, spec, admit),
+        diskTarget(workspace, spec, admit, cancelled),
         cancelled,
         "Diskfs open cancelled",
       )

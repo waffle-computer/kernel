@@ -77,10 +77,19 @@ export interface WorkspaceCatalogStore {
   /** The published records, plus unfinished removals and abandoned drafts found in the same read. */
   listRecords(): Promise<WorkspaceCatalogListing>
   getRecord(id: WorkspaceId): Promise<WorkspaceInfo | undefined>
-  /** Pre-lock check allowing an `(active, draft)` row to proceed to locked publication recovery. */
-  canOpenRecord?(id: WorkspaceId): Promise<boolean>
-  /** Post-lock recheck while the caller ALREADY holds `id`'s exclusive workspace lock. */
-  getPublishedRecordLocked?(id: WorkspaceId): Promise<WorkspaceInfo | undefined>
+  /**
+   * Pre-lock check allowing an `(active, draft)` row to proceed to locked publication recovery.
+   * `signal` ends a wait for the catalog's lock.
+   */
+  canOpenRecord?(id: WorkspaceId, signal?: AbortSignal): Promise<boolean>
+  /**
+   * Post-lock recheck while the caller ALREADY holds `id`'s exclusive workspace lock. `signal` ends a
+   * wait for the catalog's lock.
+   */
+  getPublishedRecordLocked?(
+    id: WorkspaceId,
+    signal?: AbortSignal,
+  ): Promise<WorkspaceInfo | undefined>
 }
 
 /** One read of the catalog. */
@@ -312,7 +321,7 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
     const signal = options?.signal
     if (signal?.aborted) throw new VfsErrnoError(Errno.EINTR, OPEN_ABORTED)
     const canOpen = deps.catalog.canOpenRecord
-      ? await untilAborted(deps.catalog.canOpenRecord(id), signal, OPEN_ABORTED)
+      ? await untilAborted(deps.catalog.canOpenRecord(id, signal), signal, OPEN_ABORTED)
       : Boolean(await untilAborted(deps.catalog.getRecord(id), signal, OPEN_ABORTED))
     if (!canOpen) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
     const { openWorkspaceSession } = await untilAborted(
@@ -333,8 +342,9 @@ export function createWorkspacesApi(deps: WorkspacesBackendDeps): WorkspacesApi 
     // Recheck catalog row visibility under the held exclusive workspace lease.
     let info: WorkspaceInfo | undefined
     try {
-      const readLocked = deps.catalog.getPublishedRecordLocked ?? deps.catalog.getRecord
-      info = await untilAborted(readLocked.call(deps.catalog, id), signal, OPEN_ABORTED)
+      const reading =
+        deps.catalog.getPublishedRecordLocked?.(id, signal) ?? deps.catalog.getRecord(id)
+      info = await untilAborted(reading, signal, OPEN_ABORTED)
       if (!info) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
     } catch (error) {
       await lease.releaseLease().catch(() => {})
@@ -611,6 +621,21 @@ function exportAborted(archive: ArchiveModule): Error {
   return new archive.ArchiveError("ABORTED", "Archive export aborted")
 }
 
+/** Whether the catalog lists `id`. An abort ends the read's wait for the catalog's lock. */
+async function canExport(
+  { catalog }: WorkspacesBackendDeps,
+  id: WorkspaceId,
+  signal: AbortSignal | undefined,
+): Promise<boolean> {
+  if (!catalog.canOpenRecord) return Boolean(await catalog.getRecord(id))
+  try {
+    return await catalog.canOpenRecord(id, signal)
+  } catch (error) {
+    if (!signal?.aborted) throw error
+    throw exportAborted(await import("../archive/index.js"))
+  }
+}
+
 function acquireForExport(
   { leaseProvider }: WorkspacesBackendDeps,
   id: WorkspaceId,
@@ -675,9 +700,7 @@ function exportWorkspaceStream(
   return new ReadableStream<Uint8Array>(
     {
       async start(controller) {
-        const canOpen = deps.catalog.canOpenRecord
-          ? await deps.catalog.canOpenRecord(id)
-          : Boolean(await deps.catalog.getRecord(id))
+        const canOpen = await canExport(deps, id, signal)
         if (!canOpen) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
         const loaded = await import("../archive/index.js")
         archive = loaded
@@ -689,8 +712,8 @@ function exportWorkspaceStream(
         state.release = () => lease.releaseLease()
         try {
           if (signal?.aborted) throw exportAborted(loaded)
-          const readLocked = deps.catalog.getPublishedRecordLocked ?? deps.catalog.getRecord
-          const fresh = await readLocked.call(deps.catalog, id)
+          const fresh = await (deps.catalog.getPublishedRecordLocked?.(id, signal) ??
+            deps.catalog.getRecord(id))
           if (!fresh) throw new VfsErrnoError(Errno.ENOENT, `Workspace ${id} not found`)
           const commit = lease.syncBeforeRelease ? await lease.syncBeforeRelease() : 0n
           const stream = loaded.exportWorkspaceArchive(
@@ -700,7 +723,7 @@ function exportWorkspaceStream(
           state.reader = stream.getReader()
         } catch (err) {
           await releaseExportLease(state)
-          throw err
+          throw signal?.aborted ? exportAborted(loaded) : err
         }
         if (!signal) return
         const onAbort = (): void => void abandonExport(state, controller, exportAborted(loaded))

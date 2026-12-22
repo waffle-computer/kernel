@@ -97,7 +97,9 @@ that name appears, the next attempt deletes it only after the same check of its 
 handle that a closed page's worker still holds fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after
 the 20-second handoff budget, again before anything changes. Once authorized across both catalog
 slots, `remove` closes `meta`, deletes the volume's OPFS directory recursively, and records the
-terminal `deleted` tombstone in both slots.
+terminal `deleted` tombstone in both slots. Once the first of them is written, the directory is never
+deleted again: if one of that name comes back, it stays and takes up space, and no later call or sweep
+removes it.
 
 ## A first start that stops
 
