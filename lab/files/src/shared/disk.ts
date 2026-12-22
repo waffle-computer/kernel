@@ -422,6 +422,7 @@ export class SharedDisk {
   checkpoint(): void {
     const w = this.w
     const old = this.log.file
+    const started = performance.now()
     this.lock.take()
     this.metaUsed = 0
     const copies: Copy[] = []
@@ -441,6 +442,9 @@ export class SharedDisk {
       this.moveTo(copies)
       this.spare = old
       this.checkpoints++
+      w[Head.CHECKPOINTS] = this.checkpoints
+      w[Head.CHECKPOINT_US]! += Math.round((performance.now() - started) * 1000)
+      w[Head.CHECKPOINT_BYTES]! += this.log.written - written
     } catch (error) {
       Atomics.store(w, Head.SYNC_ERRNO, 1)
       console.error("checkpoint failed", error)

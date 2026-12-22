@@ -31,6 +31,8 @@ export const Head = {
   CHANGES: 30,
   /** Sums over all commits, for the report: microseconds the disk Worker held the lock, wrote and flushed, and bytes. */
   LOCK_US: 31, WRITE_US: 32, FLUSH_US: 33, LOG_BYTES: 34, PAGES_OUT: 35, PAGES_IN: 36,
+  /** Checkpoints, and microseconds and bytes of all of them together. Each holds the lock from start to end. */
+  CHECKPOINTS: 37, CHECKPOINT_US: 38, CHECKPOINT_BYTES: 39,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED: 64,
   /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */

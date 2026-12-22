@@ -20,6 +20,12 @@ function perCommit(w: Int32Array): Record<string, number> | undefined {
   const each = (sum: number): number => Math.round(sum / n) / 1000
   return { lockHeld: each(w[Head.LOCK_US]!), write: each(w[Head.WRITE_US]!), flush: each(w[Head.FLUSH_US]!), kib: Math.round(w[Head.LOG_BYTES]! / n / 1024) }
 }
+/** Mean per checkpoint. Nobody can change a file while one runs. */
+function perCheckpoint(w: Int32Array): Record<string, number> | undefined {
+  const n = w[Head.CHECKPOINTS]!
+  if (n === 0) return undefined
+  return { count: n, ms: Math.round(w[Head.CHECKPOINT_US]! / n) / 1000, kib: Math.round(w[Head.CHECKPOINT_BYTES]! / n / 1024) }
+}
 async function shared(durable: boolean, readMode: ReadMode, budget: number): Promise<unknown> {
   const at = layoutOf(LAB_SIZES)
   const memory = new SharedArrayBuffer(at.bytes)
@@ -32,7 +38,7 @@ async function shared(durable: boolean, readMode: ReadMode, budget: number): Pro
     } else SharedStore.format(memory, at, false)
     const result = await talk<object>(program, { kind: "shared", readMode, durable, memory, at, owner: 2, budget } satisfies CallsOrder, "ok")
     const w = new Int32Array(memory)
-    return { ...result, commits: w[Head.COMMITS], perCommitMs: perCommit(w), pagesLeft: w[Head.PAGES_LEFT], sharedBytes: at.bytes, diskState: Object.keys(DiskState)[w[Head.DISK_IDLE]!] }
+    return { ...result, commits: w[Head.COMMITS], perCommitMs: perCommit(w), checkpoint: perCheckpoint(w), pagesLeft: w[Head.PAGES_LEFT], sharedBytes: at.bytes, diskState: Object.keys(DiskState)[w[Head.DISK_IDLE]!] }
   } finally {
     program.terminate()
     disk?.terminate()
