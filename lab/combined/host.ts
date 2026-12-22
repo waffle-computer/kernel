@@ -163,9 +163,9 @@ export abstract class Host implements Lifecycle {
     this.askJobs()
   }
   protected programOf(id: number, version: number, name = ""): Program {
-    const key = version ? `${name}:${version}` : String(id)
+    const key = id === NONE ? `${name}:${version}` : String(id)
     let program = this.programs.get(key)
-    if (!program) this.programs.set(key, (program = new Program(name || key, id)))
+    if (!program) this.programs.set(key, (program = new Program(name || this.image.entries[id]!.name, id)))
     return program
   }
   private ready(program: Program, compiled: Compiled): void {
