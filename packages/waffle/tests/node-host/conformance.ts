@@ -43,7 +43,7 @@ async function run(command: readonly string[], cwd: string, timeoutMs = COMMAND_
 async function pack(scratch: string): Promise<string> {
   const directory = join(scratch, "archive")
   await mkdir(directory)
-  await run(["bun", "pm", "pack", "--destination", directory], packageRoot)
+  await run(["bun", "scripts/pack-runtime.ts", "--destination", directory], packageRoot)
   const archives = (await readdir(directory)).filter((entry) => entry.endsWith(".tgz"))
   if (archives.length !== 1)
     throw new Error(`expected one package archive, found ${archives.length}`)

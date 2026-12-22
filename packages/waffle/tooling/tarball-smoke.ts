@@ -12,6 +12,11 @@ import {
   wasiLibcBuildInputs,
   waylandSdkBuildInputs,
 } from "./package-inputs.js"
+import { assertSamePackagePayload } from "../../../scripts/npm-release-archive.ts"
+import {
+  assertNoNameTable,
+  stackNamesConsumer,
+} from "../scripts/packed-source/stack-names-consumer.ts"
 import { CommandCleanupError, confirmsRetirement, startOwned } from "../scripts/owned-command.ts"
 
 const packageRoot = resolve(import.meta.dir, "..")
@@ -161,7 +166,7 @@ export async function runTarballPhases(
 
 async function packRuntime(archiveDirectory: string, signal: AbortSignal): Promise<string> {
   await mkdir(archiveDirectory)
-  await runCommand("bun", ["pm", "pack", "--destination", archiveDirectory], {
+  await runCommand("bun", ["scripts/pack-runtime.ts", "--destination", archiveDirectory], {
     cwd: packageRoot,
     signal,
   })
@@ -357,10 +362,15 @@ async function packedConsumerSuite(
       'try { await runtime.filesystem.writeFile("/hello", "world"); } finally { await runtime.dispose(); }',
     ].join("\n"),
   )
-  await runCommand("bun", ["run", "vite", "build", "--outDir", join(scratch, "vite-dist")], {
+  const viteOutput = join(scratch, "vite-dist")
+  await runCommand("bun", ["run", "vite", "build", "--outDir", viteOutput], {
     cwd: consumerDirectory,
     signal,
   })
+  assertNoNameTable(viteOutput)
+  await stackNamesConsumer(consumerDirectory, packageRoot, (command, args) =>
+    runCommand(command, args, { cwd: consumerDirectory, signal }),
+  )
 }
 
 function consumerCommand(
@@ -868,6 +878,8 @@ async function networkInstallParity(
     },
   })
   if (existsSync(noTools)) throw Error("prepared archive provisioned compiler tools")
+  // Installing from a prepared archive runs prepare again, which must not change what was packed.
+  assertSamePackagePayload(packedRoot, prepared, "Preparing the archive again")
   console.log("network install: prepared archive verified offline without compiler tools")
 }
 

@@ -233,6 +233,9 @@ jobs:
               - "tools/program-symbols.ts"
               - "packages/waffle/scripts/build-memory-group-fixture.ts"
               - "packages/waffle/tooling/build-gpu-fixture.ts"
+              - "packages/waffle/scripts/pack-runtime.ts"
+              - "packages/waffle/scripts/packed-source/**"
+              - "packages/waffle/scripts/test-installed.ts"
               - "packages/waffle/scripts/test-browser.ts"
               - "packages/waffle/scripts/browser-command.ts"
               - "packages/waffle/scripts/browser-supervisor.ts"
@@ -464,6 +467,9 @@ jobs:
               - "tools/program-symbols.ts"
               - "packages/waffle/scripts/build-memory-group-fixture.ts"
               - "packages/waffle/tooling/build-gpu-fixture.ts"
+              - "packages/waffle/scripts/pack-runtime.ts"
+              - "packages/waffle/scripts/packed-source/**"
+              - "packages/waffle/scripts/test-installed.ts"
               - "packages/waffle/scripts/test-browser.ts"
               - "packages/waffle/scripts/browser-command.ts"
               - "packages/waffle/scripts/browser-supervisor.ts"
@@ -1152,9 +1158,20 @@ jobs:
           path: ${{ steps.pack.outputs.archive }}
           if-no-files-found: error
           retention-days: 7
-      - run: bun run pack:check
+      - name: Smoke test the packed archive
         env:
           TMPDIR: ${{ runner.temp }}
+          RUNTIME_ARCHIVE: ${{ steps.pack.outputs.archive }}
+        run: bun run pack:check "$RUNTIME_ARCHIVE"
+      - name: Check guest authority on the installed package
+        env:
+          TMPDIR: ${{ runner.temp }}
+          RUNTIME_ARCHIVE: ${{ steps.pack.outputs.archive }}
+        run: |
+          bun packages/waffle/scripts/test-installed.ts --archive "$RUNTIME_ARCHIVE" \
+            bun test --timeout 30000 tests/root-authority.test.ts tests/view-authority.test.ts \
+            tests/network-control-authority.test.ts tests/media-authority.test.ts \
+            tests/preview1-start-failure-intrinsics.test.ts
       - name: Node host conformance against the packed archive
         if: needs.artifacts.outputs.node_host == 'true'
         env:
@@ -1490,6 +1507,21 @@ jobs:
           THREAD_FIXTURE_DIR: ${{ runner.temp }}/rust-sysroot-fixtures
           STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
           PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
+      # The matrix above runs the repository's source. Packing rewrites it, so the suites that
+      # reach the filesystem, sockets, GPU and audio run again on the package apps install.
+      - name: Check the installed package in Chromium
+        if: needs.artifacts.outputs.browser == 'true'
+        env:
+          TMPDIR: ${{ runner.temp }}
+          GPU_FIXTURE_DIR: ${{ runner.temp }}/gpu-fixture
+          STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
+          PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
+          STORAGE_TEST_FILTER: reopen
+        run: |
+          bun packages/waffle/scripts/test-installed.ts \
+            bun scripts/test-browser.ts --engine chromium \
+            --filter storage-browser --filter network-browser --filter gpu-browser \
+            --filter audio-browser --filter vite-audio-media
       - name: Retain browser parallel failure protocol
         if: failure() && needs.artifacts.outputs.browser == 'true'
         uses: actions/upload-artifact@v4

@@ -1271,6 +1271,27 @@ test("both browser shards run the thread runner on one Rust sysroot bundle, cach
   }
 })
 
+test("the installed package runs the storage, socket, GPU and audio browser suites", () => {
+  const installed = browserParallelSteps.find((step) =>
+    stringField(step.run).includes("packages/waffle/scripts/test-installed.ts"),
+  )
+  const run = stringField(installed?.run)
+  expect(run).toContain("bun scripts/test-browser.ts --engine chromium")
+  const filters = Array.from(run.matchAll(/--filter (\S+)/g), ([, filter]) => filter)
+  const runners = readFileSync(new URL("../scripts/test-browser.ts", import.meta.url), "utf8")
+  expect(filters).toEqual([
+    "storage-browser",
+    "network-browser",
+    "gpu-browser",
+    "audio-browser",
+    "vite-audio-media",
+  ])
+  for (const filter of filters) expect(runners).toContain(`/${filter}`)
+  expect(record(installed?.env).GPU_FIXTURE_DIR).toBe("${{ runner.temp }}/gpu-fixture")
+  expect(installed?.if).toBe("needs.artifacts.outputs.browser == 'true'")
+  expect(installed?.["continue-on-error"]).toBeUndefined()
+})
+
 const parallelProtocolPath = "${{ runner.temp }}/waffle-browser-parallel-protocol.log"
 const webkitProtocolPath = "${{ runner.temp }}/waffle-browser-webkit-protocol.log"
 
@@ -1525,7 +1546,7 @@ test("Bun cache, network verification, workspace install and package checks run 
     (step) => step.run === "bun packages/waffle/tooling/prepare-allocation-reference.ts",
   )
   const tests = coreSteps.findIndex((step) => step.name === packageTestsStepName)
-  const smoke = coreSteps.find((step) => step.run === "bun run pack:check")
+  const smoke = coreSteps.find((step) => step.run === packCheckCommand)
 
   expect(networkCache).toBeGreaterThan(coreSteps.indexOf(bunCaches[0]!))
   expect(verify).toBeGreaterThan(networkCache)
@@ -1943,6 +1964,8 @@ test("wafflify checks both targets and compares the shared module with the nativ
   ] as const)
     for (const step of steps) expect(stringField(step.run), label).not.toContain("-p wafflify")
 })
+
+const packCheckCommand = 'bun run pack:check "$RUNTIME_ARCHIVE"'
 
 /** Package scripts that start BrowserRunnerLifecycle runners, keyed by package directory. */
 const lifecycleSuites: Readonly<Record<string, readonly string[]>> = {
@@ -2979,7 +3002,12 @@ test("the Core job runs the Node host conformance cases against its packed archi
   )
   expect(record(coreSteps[upload]?.with).path).toBe(archive)
   const node = coreSteps.findIndex((step) => step.uses === "./.github/actions/setup-tools")
-  const packCheck = coreSteps.findIndex((step) => step.run === "bun run pack:check")
+  const packCheck = coreSteps.findIndex((step) => step.run === packCheckCommand)
+  const authority = coreSteps.findIndex((step) =>
+    stringField(step.run).includes(
+      'packages/waffle/scripts/test-installed.ts --archive "$RUNTIME_ARCHIVE"',
+    ),
+  )
   const conformance = coreSteps.findIndex((step) =>
     stringField(step.run).includes(
       'bun run --cwd packages/waffle test:node-host --archive "$RUNTIME_ARCHIVE"',
@@ -2990,8 +3018,11 @@ test("the Core job runs the Node host conformance cases against its packed archi
   expect(record(workflow.env).NODE_VERSION).toBe("26.14.0")
   expect(upload).toBeGreaterThan(pack)
   expect(packCheck).toBeGreaterThan(pack)
+  expect(authority).toBeGreaterThan(pack)
   expect(conformance).toBeGreaterThan(packCheck)
-  expect(record(coreSteps[conformance]?.env).RUNTIME_ARCHIVE).toBe(archive)
+  // Core packs once: every check of the installed package reads that archive.
+  for (const step of [packCheck, authority, conformance])
+    expect(record(coreSteps[step]?.env).RUNTIME_ARCHIVE).toBe(archive)
   expect(coreSteps[conformance]?.if).toBe("needs.artifacts.outputs.node_host == 'true'")
   for (const path of [
     "packages/waffle/adapter/node-workers.ts",

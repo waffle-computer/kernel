@@ -279,6 +279,37 @@ The check reads tracked files, not build output. The relay's `scripts/build.ts` 
 published `dist/` but is not published itself, so a change to that build script alone is not
 caught; add the changeset by hand.
 
+## Pack the runtime
+
+`bun run pack` writes the npm archive to `packages/waffle/.build/pack`. The release does the same
+work and adds the commit it was built from.
+
+The package's TypeScript differs from the repository's. `scripts/packed-source/` rewrites a copy of
+it so an app's bundler can drop more:
+
+- A constant such as `Op.RETIRE` is replaced by its value when its table is proven unable to change:
+  it is frozen, or no code the package ships writes to it, passes it on or exports it to apps.
+  `as const` proves nothing on its own.
+- An `Object.freeze` call is marked removable when running it can have no effect and cannot throw.
+- A TypeScript `private` name is shortened when every use is `this.name` and its class extends
+  nothing.
+
+Anything not proven stays as written, and packing prints how many were left and why. To make a new
+table eligible, freeze it or keep it out of values other code can hold. The rewrite never adds or
+removes a line. The result must type-check with no errors, and any problem fails the pack.
+`prepare.ts` then builds the Node output from the rewritten files. The original private names go to
+`stack-names.json`, which [the stack trace command](troubleshooting.md#a-stack-trace-shows-names-such-as-a-or-a-bare-number)
+reads.
+
+Unit tests run on the repository's source. To run any test command against the packed package,
+outside the repository:
+
+```sh
+cd packages/waffle
+bun scripts/test-installed.ts bun scripts/test-browser.ts --engine chromium --filter network-browser
+bun scripts/test-installed.ts --archive .build/pack/waffle-os-runtime-<version>.tgz bun test tests/root-authority.test.ts
+```
+
 ## Release the runtime
 
 Cut a patch release from a clean checkout with `bun run release:version` (`standards release prepare`). It audits the Changesets release plan, versions `@waffle-os/runtime` and `@waffle-os/relay` together, updates the changelogs and `bun.lock`, and verifies the resulting tree against `HEAD`. Commit the result on a branch and open a pull request targeting `main`.
@@ -294,7 +325,7 @@ and Release waits up to 90 minutes for its exact push run.
 On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
 1. `qualify` verifies the release plan and CI evidence (skipping CI polling when the merge parent already proved full CI, or waiting for exact-SHA push CI otherwise).
-2. `pack` restores the verified `wafflify.wasm` and `network.wasm` artifacts, builds and checks both archives once, runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
+2. `pack` restores the verified `wafflify.wasm` and `network.wasm` artifacts, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
 3. `publish` downloads the artifact by ID in an isolated job (`id-token: write`), validates every tarball without executing repository code, and submits missing versions to npm with provenance.
 4. `tag` verifies npm registry metadata, archive digests, and SLSA v1 provenance before creating the Git tags and GitHub releases (keeping `@waffle-os/relay@<version>` as a draft until binaries attach).
 5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.
