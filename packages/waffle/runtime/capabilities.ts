@@ -154,6 +154,8 @@ const CapabilityKind = {
   async: "async",
   readonly: "readonly",
   callback: "callback",
+  /** A method whose override refuses a closed page itself. */
+  selfRefusing: "self-refusing",
 } as const
 type CapabilityKind = (typeof CapabilityKind)[keyof typeof CapabilityKind]
 // Positive, exhaustive projections: a new public owner member requires an explicit capability
@@ -212,7 +214,7 @@ const processCapabilities = {
   runtimeMessage: CapabilityKind.async,
   rejectRuntimeMessage: CapabilityKind.method,
   transportFor: CapabilityKind.method,
-  launchWorker: CapabilityKind.method,
+  launchWorker: CapabilityKind.selfRefusing,
   networkPathScope: CapabilityKind.method,
   outputDrained: CapabilityKind.method,
   workerMemory: CapabilityKind.method,
@@ -323,7 +325,7 @@ function borrow<T extends object>(
       continue
     }
     const invoke = (args: unknown[]) => {
-      assertLive()
+      if (kind !== CapabilityKind.selfRefusing) assertLive()
       const method: unknown = overrides.has(key)
         ? overrides.get(key)
         : Reflect.get(owner, key, owner)
@@ -375,11 +377,25 @@ export function borrowProcessService(
     }
     return borrowed
   }
+  // A launch that waited for a Worker slot may find the page closed. As when the broker refuses
+  // it, nothing was constructed, so the page does not wait for a Worker of this launch.
+  const launchWorker: ProcessService["launchWorker"] = (context, options) => {
+    try {
+      assertLive()
+    } catch (error) {
+      owner.markNeverConstructed(error, context.pid)
+      throw error
+    }
+    return owner.launchWorker(context, options)
+  }
   return borrow<ProcessService>(
     owner,
     processCapabilities,
     assertLive,
-    new Map<PropertyKey, unknown>([["ready", ready]]),
+    new Map<PropertyKey, unknown>([
+      ["ready", ready],
+      ["launchWorker", launchWorker],
+    ]),
   )
 }
 
