@@ -162,6 +162,8 @@ export class LaneHost extends Host {
       }
       if (this.isRung(rings)) continue
       await this.turn()
+      // What that turn brought, such as a program from the page, has rung no bell.
+      if (await this.work()) continue
       if (Atomics.load(this.bell, Bell.Rings) === rings) this.sleep(rings)
     }
   }
