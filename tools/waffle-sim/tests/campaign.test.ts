@@ -84,8 +84,8 @@ test("a campaign fails for a check that never ran and a state it never reached",
   ])
 })
 
-test("a campaign fails when a share does not finish", async () => {
+test("a campaign fails when a share does not finish, and names the seed", async () => {
   const report = await campaign({ mutant: "endless-add", seeds: [1n], stallMs: 1_500 })
-  expect(report.problems[0]).toContain("so the process was stopped")
+  expect(report.problems[0]).toContain("during seed 0x0000000000000001, so the process was stopped")
   expect(report.failures).toEqual([])
 })

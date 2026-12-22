@@ -29,6 +29,8 @@ export type Job =
 type SeedsJob = Extract<Job, { readonly kind: typeof JobKind.SEEDS }>
 
 export const MessageKind = {
+  /** What the process does next. A run that loops for ever is known only by this. */
+  BEGIN: "begin",
   RUN: "run",
   /** One smaller case of a failure was tried. It only shows that the process is alive. */
   TRIED: "tried",
@@ -63,6 +65,7 @@ export interface Usage {
 }
 
 export type WorkerMessage =
+  | { readonly kind: typeof MessageKind.BEGIN; readonly what: string }
   | { readonly kind: typeof MessageKind.RUN; readonly run: RunSummary }
   | { readonly kind: typeof MessageKind.TRIED }
   | { readonly kind: typeof MessageKind.FAILURE; readonly failure: FailureSummary }
@@ -90,6 +93,7 @@ async function keepFailure(
   send: Send,
 ): Promise<FailureSummary> {
   const tried = () => send({ kind: MessageKind.TRIED })
+  send({ kind: MessageKind.BEGIN, what: `a smaller case of seed ${formatSeed(seed)}` })
   const smallest = (await shrinkFailure(subject, seed, report, tried, maxShrinkRuns)).report
   const name = [subject.suite.name, subject.mutant, formatSeed(seed)].filter(Boolean).join("-")
   const trace = join(out, `${name}.jsonl`)
@@ -112,6 +116,7 @@ async function runSeeds(subject: Subject, job: SeedsJob, send: Send): Promise<vo
   const known = new Set<string>()
   for (const text of job.seeds) {
     const seed = parseSeed(text)
+    send({ kind: MessageKind.BEGIN, what: `seed ${text}` })
     const report = await runSeed(subject, seed)
     send({ kind: MessageKind.RUN, run: summaryOf(text, report) })
     if (!report.violation) continue
