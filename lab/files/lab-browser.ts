@@ -77,37 +77,47 @@ export async function serveUnused(page: string, context: BrowserContext): Promis
   throw new Error(`${ORIGINS_TRIED} origins in a row had files of somebody else`)
 }
 
+const LOOK_AGAIN_MS = 250
+/** The names that are gone now. A file that some Worker still holds open cannot go yet. */
+const removeNames = (tab: Page, names: readonly string[]): Promise<string[]> =>
+  tab.evaluate(async (stored) => {
+    const root = await navigator.storage.getDirectory()
+    const gone: string[] = []
+    for (const name of stored) await root.removeEntry(name, { recursive: true }).then(() => gone.push(name), () => undefined)
+    return gone
+  }, names)
+
 export interface Removal { readonly removed: readonly string[]; readonly left: readonly string[] }
-/** Delete what this run stored at `url`, one name after another, and look what is left. */
+const REMOVAL_MS = 8000
+/** Delete what this run stored at `url`, one name after another. What cannot go is named in `left`. */
 async function removeStored(context: BrowserContext, url: string): Promise<Removal> {
   const tab = await context.newPage()
   // Workers of the lab page may still hold files open.
   for (const other of context.pages()) if (other !== tab) await other.close()
   await tab.goto(url + EMPTY)
-  const names = await storedNames(tab)
-  await tab.evaluate(async (stored) => {
-    const root = await navigator.storage.getDirectory()
-    const end = performance.now() + 8000
-    const isGone = (name: string): Promise<boolean> => root.removeEntry(name, { recursive: true }).then(() => true, () => false)
-    // A Worker that was just stopped may hold its file a moment longer.
-    for (const name of stored) while (!(await isGone(name)) && performance.now() < end) await new Promise((r) => setTimeout(r, 50))
-  }, names)
-  const left = await storedNames(tab)
-  return { removed: names.filter((name) => !left.includes(name)), left }
-}
-const REMOVAL_LIMIT_MS = 15_000
-const limited = <T>(work: Promise<T>): Promise<T> => Promise.race([work, Bun.sleep(REMOVAL_LIMIT_MS).then(() => Promise.reject(new Error("took too long")))])
-/** End the browser and leave nothing stored, however the run went. One that no longer answers is started once more. */
-export async function closeClean(context: BrowserContext, url: string, again: () => Promise<BrowserContext>): Promise<Removal> {
-  try {
-    return await limited(removeStored(context, url))
-  } catch {
-    await Promise.race([context.close().catch(() => undefined), Bun.sleep(REMOVAL_LIMIT_MS)])
-    context = await again()
-    return await limited(removeStored(context, url))
-  } finally {
-    await Promise.race([context.close().catch(() => undefined), Bun.sleep(REMOVAL_LIMIT_MS)])
+  const removed = new Set<string>()
+  const end = performance.now() + REMOVAL_MS
+  let left: string[] = []
+  // Until nothing is there twice in a row: a Worker that is still ending may make its file after the first look.
+  for (let clean = 0; clean < 2 && performance.now() < end; await Bun.sleep(LOOK_AGAIN_MS)) {
+    left = await storedNames(tab)
+    clean = left.length === 0 ? clean + 1 : 0
+    for (const name of await removeNames(tab, left)) removed.add(name)
   }
+  return { removed: Array.from(removed), left }
+}
+const END_LIMIT_MS = 15_000
+const limited = <T>(work: Promise<T>): Promise<T> => Promise.race([work, Bun.sleep(END_LIMIT_MS).then(() => Promise.reject(new Error("took too long")))])
+const end = (context: BrowserContext): Promise<void> => limited(context.close()).catch(() => undefined)
+/** End the browser and leave nothing stored, however the run went. When that fails, a new browser tries once more. */
+export async function closeClean(context: BrowserContext, url: string, again: () => Promise<BrowserContext>): Promise<Removal> {
+  const first = await limited(removeStored(context, url)).catch((): Removal => ({ removed: [], left: ["unknown"] }))
+  await end(context)
+  if (first.left.length === 0) return first
+  const fresh = await again()
+  const second = await limited(removeStored(fresh, url)).catch((error: Error): Removal => ({ removed: [], left: [`unknown: ${error.message}`] }))
+  await end(fresh)
+  return { removed: first.removed.concat(second.removed), left: second.left }
 }
 
 export async function limitChromium(context: BrowserContext, tab: Page, origin: string, quotaMiB: number): Promise<void> {

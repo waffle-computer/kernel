@@ -10,8 +10,8 @@ run() { # name, seconds until a SIGTERM, seconds of its own, volume, engine
 }
 for engine in chromium firefox webkit; do
   run cleanup-ends 100 60 "64 MiB" "$engine" &
-  run cleanup-late 60 2 "50,000" "$engine" &
-  run cleanup-stopped 4 60 "50,000" "$engine" &
+  run cleanup-late 60 6 "50,000" "$engine" &
+  run cleanup-stopped 12 60 "50,000" "$engine" &
 done
 wait
 bun -e '
