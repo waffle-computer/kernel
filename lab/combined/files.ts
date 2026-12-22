@@ -7,7 +7,7 @@ import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
 import { Change } from "../files/src/shared/witness.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
-import { cutToFit, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
+import { cutToFit, MORE, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, MAX_PROCS, USER } from "./kernel/layout.ts"
 
@@ -29,8 +29,8 @@ interface Inside {
   abort(errno: number): number
   repair(): number
   finish(): void
-  finishDying(): void
-  endAndFree(): number
+  pauseStep(): number
+  reapStep(): void
   tellIfChanged(): void
   opened(dir: number, path: string, flags: number, mode: number): number
   newHandle(ino: number, flags: number, owner: number): number
@@ -209,6 +209,7 @@ export class Files extends SharedStore implements Handles {
     if (room < 0) return inside.abort(room)
     if (w[Head.HANDLE_FREE] === 0 && w[Head.HANDLE_HIGH] === this.at.handles) return inside.abort(-Errno.NFILE)
     const ino = inside.opened(dir, path, flags, mode)
+    if (ino === MORE) return inside.pauseStep()
     if (ino < 0) return inside.abort(ino)
     const handle = inside.newHandle(ino, flags, rows.row + 1)
     const result = rows.attach(ino, handle)
@@ -216,7 +217,7 @@ export class Files extends SharedStore implements Handles {
     this.isReleasing = false
     if (result < 0) return inside.abort(result)
     this.tellOpened(handle, dir, path)
-    inside.endAndFree()
+    inside.end()
     return result
   }
 
@@ -233,7 +234,7 @@ export class Files extends SharedStore implements Handles {
     if (!this.isReleasing) return
     this.isReleasing = false
     this.inside.finish()
-    this.inside.finishDying()
+    if (this.mayReap) this.inside.reapStep()
     this.inside.tellIfChanged()
   }
   /** What the holder of the lock left half done is undone or finished, and a file that was being freed is freed. */
@@ -258,12 +259,14 @@ export class Files extends SharedStore implements Handles {
   }
   /** Moves the position, and answers where it is now. `shared` as in `readNext`. */
   seek(handle: number, offset: number, whence: number, shared: boolean): number {
+    if (whence < Whence.SET || whence > Whence.END) return -Errno.INVAL
     if (offset === 0 && whence === Whence.CUR) return this.position(handle)
     if (shared) this.inside.enter()
     const to = this.seekBase(handle, whence) + offset
-    if (to >= 0) this.f64[this.positionAt(handle)] = to
+    const isPlace = to >= 0 && to <= SIZE_MOST
+    if (isPlace) this.f64[this.positionAt(handle)] = to
     if (shared) this.lock.drop()
-    return to < 0 ? -Errno.INVAL : to
+    return isPlace ? to : -Errno.INVAL
   }
   seekBase(handle: number, whence: number): number {
     if (whence === Whence.SET) return 0
