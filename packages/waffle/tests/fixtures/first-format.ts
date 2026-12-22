@@ -1,5 +1,6 @@
 import { DISKFS_OPFS_META } from "../../vfs/diskfs/opfs-layout.js"
 import type { FakeOpfsDirectory } from "../../../../tools/waffle-sim/origin/opfs.ts"
+import type { FakeSyncAccessHandle } from "../../../../tools/waffle-sim/origin/opfs-handles.ts"
 
 /** The writes to `meta` of a first format, in order: each is flushed before the next one. */
 export const FormatWrite = { MARKER: 0, SUPERBLOCK: 1, TOKEN: 2 } as const
@@ -13,6 +14,21 @@ export interface MetaWrite {
 /** How much of the write number `index` to `meta` the browser keeps; all of it if undefined. */
 type Keep = (index: number) => number | undefined
 
+/** Record the writes of `handle`, and shorten those that `keep` picks. */
+function watchWrites(
+  handle: FakeSyncAccessHandle,
+  writes: MetaWrite[],
+  keep: Keep,
+): FakeSyncAccessHandle {
+  const write = handle.write.bind(handle)
+  handle.write = (bytes, at) => {
+    const kept = keep(writes.length) ?? bytes.byteLength
+    writes.push({ at: at?.at ?? 0, bytes: bytes.slice() })
+    return write(bytes.subarray(0, kept), at)
+  }
+  return handle
+}
+
 /** Watch the writes to `meta`, and shorten those that `keep` picks. */
 export function watchMeta(volume: FakeOpfsDirectory, keep: Keep = () => undefined): MetaWrite[] {
   const writes: MetaWrite[] = []
@@ -21,16 +37,7 @@ export function watchMeta(volume: FakeOpfsDirectory, keep: Keep = () => undefine
     const file = await find(name, options)
     if (name !== DISKFS_OPFS_META) return file
     const open = file.createSyncAccessHandle.bind(file)
-    file.createSyncAccessHandle = async () => {
-      const handle = await open()
-      const write = handle.write.bind(handle)
-      handle.write = (bytes, at) => {
-        const kept = keep(writes.length) ?? bytes.byteLength
-        writes.push({ at: at?.at ?? 0, bytes: bytes.slice() })
-        return write(bytes.subarray(0, kept), at)
-      }
-      return handle
-    }
+    file.createSyncAccessHandle = async () => watchWrites(await open(), writes, keep)
     return file
   }
   return writes

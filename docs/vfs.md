@@ -348,6 +348,10 @@ the volume can format it again. See
 two volumes apart, also when only a part of the token lands. A parked reader and the storage check
 below rely on that.
 
+Tokens that earlier builds wrote were random in every bit. One of them begins like the marker with a
+chance of 1 in 2^64, and then only damage to both superblocks could make a start take its volume for
+an unfinished one. That chance is accepted.
+
 A mounted owner also checks its storage. Before each checkpoint, and before it opens, creates or
 removes a file in the volume directory, including each retry of a contended open, the I/O worker reads `meta` through the handle it opened it
 with and compares every byte with what it read at open and has written since, the token included. A
