@@ -33,7 +33,7 @@ Rows overlap. Adding them would count shared code more than once.
 | GPU     | Split display service before replay                |     12,467 |
 | GPU     | Guest bridge                                       |      6,784 |
 | GPU     | Single-file service including replay               |     50,294 |
-| Network | First `runtime.network()`                          |     51,138 |
+| Network | First `runtime.network()`                          |     51,520 |
 | Network | With DNS and name lookup                           |     62,641 |
 
 The network rows were measured on 2026-12-22, after the network moved to TypeScript. They count
