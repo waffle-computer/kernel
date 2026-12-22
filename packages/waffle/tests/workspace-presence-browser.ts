@@ -203,9 +203,13 @@ class LateIoWorker extends Worker {
     super("/browser/opfs-io-worker.ts", { type: "module", name: "waffle-opfs-io" })
   }
 
-  override postMessage(message: { readonly type?: string }, transfer: Transferable[] = []): void {
-    if (message.type !== OpfsMessage.ATTACH) return super.postMessage(message, transfer)
-    void this.held.then(() => super.postMessage(message, transfer))
+  override postMessage(
+    message: { readonly type?: string },
+    transfer?: Transferable[] | StructuredSerializeOptions,
+  ): void {
+    const options = Array.isArray(transfer) ? { transfer } : transfer
+    if (message.type !== OpfsMessage.ATTACH) return super.postMessage(message, options)
+    void this.held.then(() => super.postMessage(message, options))
   }
 }
 
