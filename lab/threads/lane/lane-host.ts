@@ -61,6 +61,8 @@ class Runner {
   /** Who waits for the program's signal handlers, the innermost last. */
   readonly handling: ((flags: number) => void)[] = []
   task: Task | undefined
+  /** The wake word of its process, as the program last heard of it. */
+  heard = 0
   served: readonly (Served | undefined)[] = []
   constructor(readonly setup: RunnerSetup) {
     this.words = new Int32Array(setup.lane.control)
@@ -191,8 +193,14 @@ export class LaneHost extends Host {
     }
     return this.takeGiven() || found
   }
-  private attend({ words, task }: Runner): void {
-    if (task) Atomics.store(words, L.Attention, this.calls.gone(task) || this.calls.deliverable(task) ? 1 : 0)
+  private attend(runner: Runner): void {
+    const { words, task, heard } = runner
+    if (!task) return
+    Atomics.store(words, L.Attention, this.calls.gone(task) || this.calls.deliverable(task) ? 1 : 0)
+    runner.heard = this.kernel.proc(task.slot, P.Wake)
+    if (runner.heard === heard) return
+    Atomics.add(words, L.News, 1)
+    Atomics.notify(words, L.News)
   }
 
   // Calls
@@ -343,6 +351,7 @@ export class LaneHost extends Host {
     p.next = undefined
     guest.bind({ buffer: lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
+    p.hears = true
     seat.dispatch = () => this.dispatch(runner, p)
     runner.task = p
     runner.served = wanted.map(({ module, name }) => {

@@ -27,7 +27,7 @@ const make: MakeAdapter = (guest, lane) => {
       const { bunwasm_ready: isReady } = instance.exports as BunExports
       if (isReady?.() !== 1) return Promise.resolve(0)
       return new Promise((resolve, reject) => {
-        startEngineHost({ instance, moduleUrls: "blob", fetch: globalThis.fetch.bind(globalThis), isExecutionUnwind: (error) => error === LEAVE, onExit: resolve }).catch(reject)
+        startEngineHost({ instance, processWake: lane.news, moduleUrls: "blob", fetch: globalThis.fetch.bind(globalThis), isExecutionUnwind: (error) => error === LEAVE, onExit: resolve }).catch(reject)
       })
     },
   }

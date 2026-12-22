@@ -2,6 +2,7 @@
 declare module "bun-wasm/engine-host" {
   export function startEngineHost(options: {
     readonly instance: WebAssembly.Instance
+    readonly processWake?: Int32Array
     readonly moduleUrls: "blob" | "data"
     readonly fetch?: typeof fetch
     readonly isExecutionUnwind?: (error: unknown) => boolean

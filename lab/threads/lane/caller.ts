@@ -11,6 +11,8 @@ import { Kind, type Part, SHAPES } from "./shapes.ts"
 export interface LaneCalls {
   readonly window: Uint8Array
   readonly view: DataView
+  /** Its first word changes when something happened that the program may want to look at. `Atomics.waitAsync` waits for that. */
+  readonly news: Int32Array
   /** Free bytes of the window. */
   readonly left: number
   /** Forget what is in the window. */
@@ -55,6 +57,7 @@ export class Caller implements LaneCalls {
   private readonly bell: Int32Array
   readonly window: Uint8Array
   readonly view: DataView
+  readonly news: Int32Array
   /** The place of each import in the module's list. */
   private readonly places = new Map<string, number>()
   /** The next free byte of the window. */
@@ -68,6 +71,7 @@ export class Caller implements LaneCalls {
     this.words = new Int32Array(control)
     this.wide = new BigInt64Array(control)
     this.bell = new Int32Array(bell)
+    this.news = new Int32Array(control, L.News * Int32Array.BYTES_PER_ELEMENT, 1)
     this.window = new Uint8Array(window)
     this.view = new DataView(window)
     this.spins = options.spins ?? SPINS

@@ -37,6 +37,13 @@ export const LANE_CASES: Cases = [
   // It waits for its child when the signal comes. The child is not told.
   [`${js(`os.run("echo $$ > /work/pid; while :; do :; done")`)} & while ! [ -s /work/pid ]; do :; done; kill $!; wait $!; echo $?; kill -9 $(cat /work/pid)`, "143\n"],
   [`for i in 1 2 3 4; do ${js(`os.write(os.run("echo same").out)`)} & done; wait`, "same\nsame\nsame\nsame\n"],
+  // While it waits for a child, its timers go on.
+  [
+    js(`let ticks = 0; setInterval(() => ticks++, 1); const { pid, fd } = os.start("sleep 0.1; echo late"); return (async () => {
+      for (let heard = os.heard(); !os.isReady(fd); heard = os.heard()) await os.news(heard)
+      os.write(os.finish(pid, fd).out + (ticks > 3 ? "ticked\\n" : "stood still\\n")) })()`),
+    "late\nticked\n",
+  ],
   // What the kernel relies on in this origin is not there for scripts.
   [js(`os.write([typeof navigator.locks, typeof navigator.storage, typeof indexedDB, typeof caches, typeof Worker, typeof BroadcastChannel].join() + "\\n")`), "undefined,undefined,undefined,undefined,undefined,undefined\n"],
   [`${js(`os.write(os.run("jsguest -e \\"os.write(String(6*7))\\"").out + "\\n")`)}`, "42\n"],

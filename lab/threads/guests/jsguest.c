@@ -2,6 +2,7 @@
 // script gets at files, pipes and children through the functions that are exported here.
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -28,6 +29,10 @@ OFFER(js_open) int js_open(const char *path, int flags) { return open(path, flag
 OFFER(js_read) int js_read(int fd, void *to, size_t bytes) { return read(fd, to, bytes); }
 OFFER(js_write) int js_write(int fd, const void *from, size_t bytes) { return write(fd, from, bytes); }
 OFFER(js_close) int js_close(int fd) { return close(fd); }
+OFFER(js_ready) int js_ready(int fd) {
+  struct pollfd entry = {.fd = fd, .events = POLLIN};
+  return poll(&entry, 1, 0);
+}
 // Runs a shell command with its output in a pipe, whose other end goes to `out`.
 OFFER(js_spawn) int js_spawn(char *command, int *out) {
   int ends[2];

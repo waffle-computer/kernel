@@ -1776,8 +1776,11 @@ export class Kernel {
     return this.block(slot)
   }
 
-  /** Sets `revents` of each entry and counts the ready ones, or answers WOULD_BLOCK if there are none. */
-  poll(slot: number, entries: readonly PollRequest[], now: boolean): number {
+  /**
+   * Sets `revents` of each entry and counts the ready ones, or answers WOULD_BLOCK if there are none. With `now` it
+   * answers 0 then, and `hears` says that the process wants its wake word to move all the same when one gets ready.
+   */
+  poll(slot: number, entries: readonly PollRequest[], now: boolean, hears = false): number {
     return this.update(() => {
       const home = this.words[rowOf(slot) + P.Home]!
       let ready = 0
@@ -1785,9 +1788,9 @@ export class Kernel {
         entry.revents = this.readiness(this.file(home, entry.fd), entry.want)
         if (entry.revents !== 0) ready++
       }
-      if (ready > 0 || now) return ready
+      if (ready > 0 || (now && !hears)) return ready
       for (const { fd } of entries) this.watch(slot, this.file(home, fd))
-      return this.block(slot)
+      return now ? 0 : this.block(slot)
     })
   }
 

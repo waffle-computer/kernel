@@ -44,6 +44,8 @@ export class Task {
   handlers = 0
   /** The process of the code around the kernel, which runs no program. */
   outside = false
+  /** It has an event loop, so it also hears of the descriptors that it only looked at. */
+  hears = false
   /** The `sync` it waits for, or 0. */
   ticket = 0
   /** Its process has or had more than one thread. */
