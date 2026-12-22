@@ -89,10 +89,15 @@ type Step = readonly [what: string, work: () => number]
 
 /** Put the programs, the devices and the usual directories into the tree. What a saved volume has stays. It never waits for room on the disk, and is never refused for want of it. */
 export async function installImage(files: Files, image: SystemImage): Promise<void> {
-  for (const [what, work] of directories(files).concat(volumes(files), devices(files), programs(files, image))) {
-    const errno = await files.patient(() => files.withoutRoom(work))
-    if (errno < 0) throw new Error(`${what}: ${errno}`)
-  }
+  for (const [what, work] of stepsOf(files, image)) judge(what, await files.patient(() => files.withoutRoom(work)))
+}
+/** The same at once, for a store whose disk is in the same thread. */
+export function installNow(files: Files, image: SystemImage): void {
+  for (const [what, work] of stepsOf(files, image)) judge(what, files.withoutRoom(work))
+}
+const stepsOf = (files: Files, image: SystemImage): Step[] => directories(files).concat(volumes(files), devices(files), programs(files, image))
+function judge(what: string, errno: number): void {
+  if (errno < 0) throw new Error(`${what}: ${errno}`)
 }
 /** What is there already is as good. */
 const orThere = (errno: number, there: number): number => (errno === there ? 0 : errno)
