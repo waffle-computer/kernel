@@ -6,9 +6,9 @@ import type { DiskFile } from "./disk-file.ts"
 import { failForGood } from "./disk-state.ts"
 import { firstPageOf, Index, Item } from "./index.ts"
 import { Head, type Layout, PAGE } from "./layout.ts"
+import { NameCache } from "./names.ts"
 import { N, NODE_WORDS, TreeNode } from "./node.ts"
 import { Saved, SavedName, TYPE_SHIFT } from "./records.ts"
-import { restore } from "./restore.ts"
 import { R, readRoot, Root } from "./root.ts"
 import { type LogPlace, SegmentLog } from "./segment-log.ts"
 import { SharedStore } from "./shared-store.ts"
@@ -60,7 +60,7 @@ export function rescueVolume(memory: SharedArrayBuffer, at: Layout, owner: numbe
   for (const hole of holes) markLost(index.tree, hole)
   readLog(fixed, words, index, missing)
   mend(index.tree, missing)
-  restore(index, memory, at, owner)
+  NameCache.mount(index, memory, at)
   const space = new Space(fixed)
   const place: LogPlace = { segment: 1, at: 0, group: 0, sum: 0 }
   const disk = new SharedDisk(memory, at, owner, {

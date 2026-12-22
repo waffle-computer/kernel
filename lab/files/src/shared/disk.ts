@@ -6,12 +6,14 @@ import { Damaged } from "./damage.ts"
 import { HandleLost } from "./disk-file.ts"
 import { failForGood } from "./disk-state.ts"
 import type { Index } from "./index.ts"
-import { Head, type Layout, LoadField, LoadState, PAGE, PAGE_WORDS } from "./layout.ts"
+import { Head, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE, PAGE_WORDS } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
+import { NameCache } from "./names.ts"
 import { PageCache } from "./page-cache.ts"
 import { everyPlaced, PlacedRun, Words } from "./records.ts"
 import { R, type Root } from "./root.ts"
 import type { LogPlace, SegmentLog } from "./segment-log.ts"
+import type { PageLoader } from "./shared-store.ts"
 import { NotWritten, SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
 
 /** Bring the tree on disk up to date once the log has grown by this much. A mount reads at most about this much of it. */
@@ -66,6 +68,7 @@ export class SharedDisk {
   private readonly bytes: Uint8Array
   private readonly lock: SharedLock
   private readonly cache: PageCache
+  readonly names: NameCache
   private readonly changes: Changes
   readonly space: Space
   readonly index: Index
@@ -92,7 +95,8 @@ export class SharedDisk {
     this.mapBlocks = volume.mapBlocks
     this.isOurs = volume.isNew
     this.leftovers = volume.leftovers
-    this.changes = new Changes(this.w, at, this.locked)
+    this.names = new NameCache(this.w, at, this.locked, this.index, () => this.applied === this.unlogged.length)
+    this.changes = new Changes(this.w, at, this.locked, this.names)
     this.cache = new PageCache(this.w, at, this.locked, this.space.file, this.index)
     this.refuse(this.makeSure())
     this.tellClean()
@@ -100,7 +104,7 @@ export class SharedDisk {
 
   // ---- A commit ----
 
-  /** Called after waiting programs got their pages, also in the middle of a commit, and after syncs got their answer. */
+  /** Called after waiting programs got their pages or names, also in the middle of a commit, and after syncs got their answer. */
   onAnswered: () => void = () => {}
   retryAt = 0
   private retryMs = RETRY_MS
@@ -140,6 +144,7 @@ export class SharedDisk {
     this.planRetry()
     this.tellClean()
     this.cache.makeRoom()
+    this.names.tidy()
     this.note()
   }
 
@@ -290,10 +295,10 @@ export class SharedDisk {
 
   private writeRun(copies: readonly Copy[], first: number, count: number, block: number, list: PlacedRun): void {
     for (let i = 0; i < count; i++) {
-      const { page, ino, index } = copies[first + i]!
+      const { page, file, index } = copies[first + i]!
       const from = (this.at.page + page * PAGE_WORDS) * 4
       this.staging.set(this.bytes.subarray(from, from + PAGE), i * PAGE)
-      list.add(ino, index, block + i, checksum(this.stagingWords, i * PAGE_WORDS, (i + 1) * PAGE_WORDS, block + i))
+      list.add(file, index, block + i, checksum(this.stagingWords, i * PAGE_WORDS, (i + 1) * PAGE_WORDS, block + i))
     }
     this.space.write(this.staging.subarray(0, count * PAGE), block)
     this.written += count * PAGE
@@ -390,7 +395,7 @@ export class SharedDisk {
     return result
   }
 
-  // ---- Pages that are only on disk ----
+  // ---- Pages and names that are only on disk ----
 
   get evicted(): number {
     return this.cache.evicted
@@ -402,19 +407,32 @@ export class SharedDisk {
     return this.cache.load(ino, first, count)
   }
 
-  /** A page that is not saved yet cannot leave memory. When all are like that, save them first: a read must not fail for lack of room. */
-  private loadWithRoom(ino: number, first: number, count: number): number {
-    const errno = this.load(ino, first, count)
-    if (errno !== -Errno.NOSPC) return errno
-    this.save()
-    return this.load(ino, first, count)
+  /** The same for a store in this Worker, as the tests have it. */
+  readonly loader: PageLoader = {
+    load: (ino, first, count) => this.load(ino, first, count),
+    names: (directory) => this.bringWithRoom(directory, LOAD_NAMES, 0),
+  }
+  private bring(ino: number, first: number, count: number): number {
+    const errno = first === LOAD_NAMES ? this.names.bring(ino) : this.load(ino, first, count)
+    // Looking around in a large volume leads through most of the tree.
+    this.index.tree.trim(NODES_KEPT)
+    return errno
   }
 
-  /** Answer the programs that wait for pages. In the middle of a commit, those for whom there is no room have to wait. */
+  /** What is not saved yet cannot leave memory. When all is like that, save it first: a read must not fail for lack of room. */
+  private bringWithRoom(ino: number, first: number, count: number): number {
+    const errno = this.bring(ino, first, count)
+    if (errno !== -Errno.NOSPC) return errno
+    this.save()
+    const again = this.bring(ino, first, count)
+    return again === -Errno.NOSPC && first === LOAD_NAMES ? -Errno.NOMEM : again
+  }
+
+  /** Answer the programs that wait for pages or names. In the middle of a commit, those for whom there is no room have to wait. */
   serveLoads(mayCommit = true): boolean {
     const { answered } = this
     try {
-      for (let at = Head.LOADS; at < Head.WORDS; at += LoadField.WORDS) {
+      for (let at = Head.LOADS; at < Head.LOADS_END; at += LoadField.WORDS) {
         if (Atomics.load(this.w, at + LoadField.STATE) !== LoadState.ASKED) continue
         const errno = this.loadFor(at, mayCommit)
         if (errno !== -Errno.NOSPC || mayCommit) this.answerLoad(at, errno)
@@ -439,7 +457,7 @@ export class SharedDisk {
     const w = this.w
     const [ino, first, count] = [w[at + LoadField.INODE]!, w[at + LoadField.FIRST]!, w[at + LoadField.COUNT]!]
     try {
-      return mayCommit ? this.loadWithRoom(ino, first, count) : this.load(ino, first, count)
+      return mayCommit ? this.bringWithRoom(ino, first, count) : this.bring(ino, first, count)
     } catch (error) {
       if (!(error instanceof HandleLost)) throw error
       // When the same one ends it twice, the disk cannot read this place, and everybody else has to go on.

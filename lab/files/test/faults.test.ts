@@ -17,7 +17,7 @@ function volume(file: MemoryFile): { store: SharedStore; disk: ReturnType<typeof
   const disk = openVolume(memory, at, 9, file)
   const store = new SharedStore(memory, at, 1)
   store.onSync = () => disk.commit()
-  store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
+  store.loader = disk.loader
   return { store, disk }
 }
 function put(store: SharedStore, path: string, value: number, pages = 3): void {

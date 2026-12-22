@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 import { askLoad } from "../shared/disk-loop.ts"
-import { Head, type Layout, PAGE } from "../shared/layout.ts"
+import { Head, type Layout, LOAD_NAMES, PAGE } from "../shared/layout.ts"
 import { SharedStore } from "../shared/shared-store.ts"
 import { FileType, newStat, OpenFlag, ROOT_INO } from "../store.ts"
 import { must } from "../tree-input.ts"
@@ -80,9 +80,14 @@ const scattered = (i: number, count: number): number => Math.imul(i + 1, 0x9e377
 const pathAt = (i: number): string => paths[scattered(i, paths.length) % paths.length]!
 function stats(store: SharedStore): object {
   const stat = newStat()
-  const picked = Array.from({ length: 1000 }, (_, i) => pathAt(i))
-  const samples = Array.from({ length: 100 }, () => perCall(1000, (i) => void store.stat(ROOT_INO, picked[i]!, true, stat)) * 1e6)
-  return { statNs: summary(samples), pathLength: picked.reduce((sum, path) => sum + path.length, 0) / picked.length }
+  const timed = (picked: readonly string[]): object => {
+    const once = (): number => perCall(1000, (i) => void must(store.stat(ROOT_INO, picked[i]!, true, stat), picked[i]!)) * 1e6
+    const firstNs = once()
+    return { firstNs, statNs: summary(Array.from({ length: 100 }, once)), pathLength: picked.reduce((sum, path) => sum + path.length, 0) / picked.length }
+  }
+  // Files that lie together, as in one project, and files from everywhere.
+  const middle = paths.length >> 1
+  return { together: timed(Array.from({ length: 1000 }, (_, i) => paths[(middle + i) % paths.length]!)), scattered: timed(Array.from({ length: 1000 }, (_, i) => pathAt(i))) }
 }
 
 /** Open and read scattered files that are only on disk. */
@@ -179,15 +184,14 @@ addEventListener("message", ({ data }: MessageEvent<LargeOrder>) => {
     if (!store) {
       const made = new SharedStore(data.memory, data.at, data.owner)
       made.onSync = () => made.waitSync(made.askSync())
-      made.loader = {
-        load: (ino, first, count) => {
-          const t = performance.now()
-          const errno = askLoad(made.w, made.owner, ino, first, count)
-          asked.loads++
-          asked.loadMs += performance.now() - t
-          return errno
-        },
+      const timed = (ino: number, first: number, count: number): number => {
+        const t = performance.now()
+        const errno = askLoad(made.w, made.owner, ino, first, count)
+        asked.loads++
+        asked.loadMs += performance.now() - t
+        return errno
       }
+      made.loader = { load: timed, names: (directory) => timed(directory, LOAD_NAMES, 0) }
       store = made
     }
     Object.assign(asked, { loads: 0, loadMs: 0 })

@@ -4,7 +4,7 @@ import type { SharedDisk } from "../src/shared/disk.ts"
 import { HandleLost } from "../src/shared/disk-file.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../src/shared/disk-hold.ts"
 import { type OpenFile, runDisk } from "../src/shared/disk-loop.ts"
-import { FileState, Head, InodeField, LoadField, LoadState, layoutOf, PAGE, type Sizes } from "../src/shared/layout.ts"
+import { DiskHold, FileState, Head, InodeField, LoadField, LoadState, layoutOf, PAGE, type Sizes } from "../src/shared/layout.ts"
 import { readRoot } from "../src/shared/root.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
 import { openVolume } from "../src/shared/volume.ts"
@@ -116,7 +116,7 @@ function afterCrash(memory: MemoryFile): SharedStore {
   const disk = openVolume(shared, at, DISK, memory.crashed(() => false))
   const store = new SharedStore(shared, at, 1)
   expect(checkDisk(store, disk)).toEqual([])
-  store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
+  store.loader = disk.loader
   return store
 }
 
@@ -301,7 +301,7 @@ test("one place that cannot be read is an error for whoever reads it, and for no
     expect(store.stat(ROOT_INO, "/bad", true, stat)).toBe(0)
     const block = disk.index.blockOf(stat.ino, 0)
     // Others push its page out of memory, and are what is written again when the file is opened.
-    const isInMemory = (): boolean => w[layoutOf(SIZES).inode + stat.ino * InodeField.WORDS + InodeField.DIRECT]! > 0
+    const isInMemory = (): boolean => w[layoutOf(SIZES).inode + stat.row * InodeField.WORDS + InodeField.DIRECT]! > 0
     for (let i = 0; isInMemory() && i < 100; i++) {
       put(store, `/good${i % 15}`, 2, 20)
       yield* sync(system)
@@ -309,7 +309,7 @@ test("one place that cannot be read is an error for whoever reads it, and for no
     expect(isInMemory()).toBe(false)
     file.unreadable = block * PAGE
     const load = Head.LOADS + 1 * LoadField.WORDS
-    w.set([stat.ino, 0, 1], load + LoadField.INODE)
+    w.set([stat.row, 0, 1], load + LoadField.INODE)
     Atomics.store(w, load + LoadField.STATE, LoadState.ASKED)
     while (w[load + LoadField.STATE] === LoadState.ASKED) yield
     expect(w[load + LoadField.ERRNO]).toBe(-Errno.IO)
@@ -336,11 +336,13 @@ test("a volume that was let go is taken back, with what programs did meanwhile",
     const before = newStat()
     expect(store.stat(ROOT_INO, "/before", true, before)).toBe(0)
     const load = Head.LOADS + 1 * LoadField.WORDS
-    w.set([before.ino, 0, 1], load + LoadField.INODE)
+    w.set([before.row, 0, 1], load + LoadField.INODE)
     Atomics.store(w, load + LoadField.STATE, LoadState.ASKED)
     for (let i = 0; i < 5; i++) yield
     expect(w[Head.SYNC_DONE]! - ticket).toBeLessThan(0)
     expect(w[load + LoadField.STATE]).toBe(LoadState.ASKED)
+    // These words come right after the requests, and are none.
+    expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.LET_GO)
     takeBack(w)
     while (w[Head.SYNC_DONE]! - ticket < 0) yield
     expect(w[load + LoadField.STATE]).toBe(LoadState.DONE)

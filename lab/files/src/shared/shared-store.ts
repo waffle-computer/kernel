@@ -564,9 +564,12 @@ export class SharedStore implements Store {
     this.set(r + I.DIRTY, 0)
     this.set(r + I.COOKIE, 3)
     this.set(r + I.AUX, 0)
-    const file = this.w[r + I.FILE] || this.nextFile()
+    // Others may remember the number of a directory, so that one is not used again.
+    const wasDirectory = this.w[r + I.ABOVE] !== 0
+    const file = (!wasDirectory && this.w[r + I.FILE]) || this.nextFile()
     if (file === 0) return 0
     this.set(r + I.FILE, file)
+    this.set(r + I.ABOVE, 0)
     this.dirtyInode(ino)
     return ino
   }

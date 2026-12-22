@@ -65,7 +65,9 @@ export enum Head {
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED = 64,
   /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */
-  LOADS = 320,
+  LOADS = 320, LOADS_END = 2368,
+  /** Directories whose names have come from disk, and have left memory. */
+  NAMES_IN = 2371, NAMES_OUT = 2372,
   /** What a `DiskHold` asks for, and the `FileState` that came of it. */
   DISK_HOLD = 2368, FILE_STATE = 2369,
   /** Counts how often the disk Worker was told to make sure that its file is still the site's. */
@@ -123,7 +125,7 @@ export enum InodeField {
   DIRECT = 22, INDIRECT = 29, DOUBLE = 30,
   /** Of a directory: 1 when it has names and none of them is in memory. Then nobody can say that a name does not exist. */
   ABSENT = 22,
-  /** Of a directory that was removed: the number of the one it was in. */
+  /** Of a directory that was removed: the number of the one it was in. Its row keeps that until it has a new file. */
   ABOVE = 23,
   /** Fewest pages the file had since the last commit: older pages past it must not come back. */
   CUT = 31, WORDS = 32,

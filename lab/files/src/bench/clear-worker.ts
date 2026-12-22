@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { askLoad } from "../shared/disk-loop.ts"
+import { loaderFor } from "../shared/disk-loop.ts"
 import { type Layout, PAGE } from "../shared/layout.ts"
 import { SharedStore } from "../shared/shared-store.ts"
 import { OpenFlag, ROOT_INO } from "../store.ts"
@@ -39,7 +39,7 @@ addEventListener("message", (event: MessageEvent<ClearOrder | SaveOrder | { read
   if ("memory" in data) {
     store = new SharedStore(data.memory, data.at, data.owner)
     store.onSync = () => store.waitSync(store.askSync())
-    store.loader = { load: (ino, first, count) => askLoad(store.w, store.owner, ino, first, count) }
+    store.loader = loaderFor(store.w, store.owner)
     postMessage({ done: {} })
     return
   }

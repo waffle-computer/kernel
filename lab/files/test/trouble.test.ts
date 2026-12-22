@@ -19,7 +19,7 @@ function volume(file: MemoryFile): { store: SharedStore; disk: ReturnType<typeof
   const disk = openVolume(memory, at, 9, file)
   const store = new SharedStore(memory, at, 1)
   store.onSync = () => disk.commit()
-  store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
+  store.loader = disk.loader
   return { store, disk }
 }
 function put(store: SharedStore, path: string, value: number, from = 0): number {
@@ -111,7 +111,7 @@ test("what a damaged volume still has can be read, and nothing wrong is", () => 
     const { disk, missing } = rescueVolume(memory, at, 9, damaged)
     const store = new SharedStore(memory, at, 1)
     store.onSync = () => disk.commit()
-    store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
+    store.loader = disk.loader
     expect(missing.nodes).toBe(1)
     expect(check(store)).toEqual([])
     let found = 0
@@ -148,7 +148,7 @@ test("a log that is damaged in the middle can be read up to there", () => {
   const memory = new SharedArrayBuffer(at.bytes)
   const rescued = rescueVolume(memory, at, 9, file)
   const reader = new SharedStore(memory, at, 1)
-  reader.loader = { load: (ino, first, count) => rescued.disk.load(ino, first, count) }
+  reader.loader = rescued.disk.loader
   expect(rescued.missing.isLogCut).toBe(true)
   expect([1, 2, 3, 4, 5].map((i) => look(reader, `/f${i}`))).toEqual([1, 2, 3, -Errno.NOENT, -Errno.NOENT])
 })

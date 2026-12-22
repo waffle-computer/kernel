@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 import { askLoad } from "../shared/disk-loop.ts"
-import type { Layout } from "../shared/layout.ts"
+import { type Layout, LOAD_NAMES } from "../shared/layout.ts"
 import { SharedStore } from "../shared/shared-store.ts"
 import { OpenFlag, ROOT_INO } from "../store.ts"
 import { must } from "../tree-input.ts"
@@ -143,6 +143,7 @@ addEventListener("message", (event: MessageEvent<VolumeOrder>) => {
         asked.loads++
         return askLoad(store.w, store.owner, ino, first, count)
       },
+      names: (directory) => askLoad(store.w, store.owner, directory, LOAD_NAMES, 0),
     }
     postMessage({ ok: TASKS[task](store, event.data) })
   } catch (error) {

@@ -3,8 +3,9 @@ import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { setFileState } from "./disk-hold.ts"
 import { loseDisk } from "./disk-state.ts"
-import { DiskHold, DiskState, END, FileState, Head, type Layout, LoadField, LoadState } from "./layout.ts"
+import { DiskHold, DiskState, END, FileState, Head, type Layout, LOAD_NAMES, LoadField, LoadState } from "./layout.ts"
 import { readRoot } from "./root.ts"
+import type { PageLoader } from "./shared-store.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
@@ -198,6 +199,12 @@ class Calm {
   }
 }
 
+/** What a store in a Worker of its own needs as its `loader`. */
+export const loaderFor = (w: Int32Array, owner: number): PageLoader => ({
+  load: (ino, first, count) => askLoad(w, owner, ino, first, count),
+  names: (directory) => askLoad(w, owner, directory, LOAD_NAMES, 0),
+})
+
 /** Worker `owner`'s side of `serveLoads`: note what is needed and stop this Worker until it is there. */
 export function askLoad(w: Int32Array, owner: number, ino: number, first: number, count: number): number {
   return ask(w, owner, ino, first, count, (at) => void Atomics.wait(w, at, LoadState.ASKED))
@@ -206,7 +213,7 @@ export function askLoad(w: Int32Array, owner: number, ino: number, first: number
 export function askLoadSpinning(w: Int32Array, owner: number, ino: number, first: number, count: number): number {
   const limit = performance.now() + PAGE_LIMIT_MS
   return ask(w, owner, ino, first, count, () => {
-    if (performance.now() > limit) throw new Error(`the disk Worker did not bring page ${first} of file ${ino}`)
+    if (performance.now() > limit) throw new Error(`the disk Worker did not bring page ${first} of row ${ino}`)
   })
 }
 function ask(w: Int32Array, owner: number, ino: number, first: number, count: number, wait: (state: number) => void): number {

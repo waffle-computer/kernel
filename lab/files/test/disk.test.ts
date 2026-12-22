@@ -18,7 +18,7 @@ function volume(file = new MemoryFile(), sizes = SIZES): Volume {
   const disk = openVolume(memory, at, DISK, file)
   const store = new SharedStore(memory, at, 1)
   store.onSync = () => disk.commit()
-  store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
+  store.loader = disk.loader
   return { store, disk, file, at }
 }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
@@ -212,7 +212,7 @@ test("a page that is needed during a large commit comes before the commit is don
   const { write, flush } = MemoryFile.prototype
   file.write = (from, options) => {
     file.write = write
-    w.set([cold.ino, 0, 2], ask + LoadField.INODE)
+    w.set([cold.row, 0, 2], ask + LoadField.INODE)
     Atomics.store(w, ask + LoadField.STATE, LoadState.ASKED)
     return write.call(file, from, options)
   }
@@ -277,7 +277,7 @@ test("when the disk Worker is gone, waiting ends with an error and memory can st
   }
   expect(disk.evicted).toBeGreaterThan(50)
   store.onSync = () => store.waitSync(store.askSync())
-  store.loader = { load: () => -Errno.IO }
+  store.loader = { load: () => -Errno.IO, names: () => -Errno.IO }
   // It died with the lock, while a file was open for a change.
   const w = store.w
   Atomics.store(w, Head.LOCK, DISK)

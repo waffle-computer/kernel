@@ -41,7 +41,6 @@ export class NameCache {
   /** Directories that came from disk, and that left memory. */
   brought = 0
   evicted = 0
-  private readonly f: Float64Array
   /** Directories with names in memory: their rows by number. Those that came first are first, and leave first. */
   private readonly here = new Map<number, number>()
   /** Rows of files with several names, by number: the names can be in directories that are not in memory. */
@@ -55,9 +54,7 @@ export class NameCache {
     private readonly index: Index,
     /** The tree has everything that was taken from memory. What it does not have must stay. */
     private readonly isTreeCurrent: () => boolean,
-  ) {
-    this.f = new Float64Array(w.buffer, w.byteOffset)
-  }
+  ) {}
 
   private inode(row: number): number {
     return this.at.inode + row * I.WORDS
@@ -181,7 +178,7 @@ export class NameCache {
     Atomics.add(w, p + I.SEQ, 2)
     Atomics.store(w, p + I.ABSENT, 0)
     this.here.set(file, row)
-    this.brought++
+    w[Head.NAMES_IN] = ++this.brought
     return true
   }
 
@@ -321,7 +318,7 @@ export class NameCache {
     Atomics.add(w, Head.MOVED, 1)
     Atomics.add(w, Head.NAMES, 1)
     this.here.delete(file)
-    this.evicted++
+    w[Head.NAMES_OUT] = ++this.evicted
   }
 
   private mayGo(d: number, keep: number): boolean {
@@ -331,7 +328,9 @@ export class NameCache {
     const r = this.inode(child)
     if (w[e + D.DIRTY] !== 0 || child === keep) return false
     if (this.typeAt(r) === FileType.DIR) return this.isIdle(r) && (w[r + I.COUNT] === 0 || w[r + I.ABSENT] !== 0)
-    return w[r + I.NAMED]! > 1 || (this.isIdle(r) && this.isSaved(r))
+    // The row stays, and must be found again when this name comes back.
+    if (w[r + I.NAMED]! > 1) return this.shared.has(fileAt(w, this.at, child))
+    return this.isIdle(r) && this.isSaved(r)
   }
   private isIdle(r: number): boolean {
     return this.w[r + I.DIRTY] === 0 && this.w[r + I.OPENS] === 0

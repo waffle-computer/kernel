@@ -26,7 +26,7 @@ export function loseDisk(w: Int32Array, at: Layout, disk: number): void {
   // The new value ends every wait that began before the mark above could be seen.
   Atomics.store(w, Head.SYNC_DONE, Atomics.load(w, Head.SYNC_WANT))
   Atomics.notify(w, Head.SYNC_DONE)
-  for (let load = Head.LOADS; load < Head.WORDS; load += LoadField.WORDS) failLoad(w, load)
+  for (let load = Head.LOADS; load < Head.LOADS_END; load += LoadField.WORDS) failLoad(w, load)
 }
 
 /**

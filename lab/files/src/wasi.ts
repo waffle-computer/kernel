@@ -78,6 +78,7 @@ export class Host {
   private readonly fds: (Fd | undefined)[] = []
   private readonly stat = newStat()
   private readonly cwd: string
+  private readonly cwdHandle: number
   private readonly cwdIno: number
   private readonly cwdFd: Fd
   private readonly args: readonly Uint8Array[]
@@ -87,9 +88,10 @@ export class Host {
   constructor(private readonly options: ProgramOptions) {
     this.store = options.store
     this.cwd = toBinary(options.cwd)
-    const errno = this.store.stat(ROOT_INO, this.cwd, true, this.stat)
-    if (errno !== 0) throw new Error(`cwd ${options.cwd}: errno ${errno}`)
-    this.cwdIno = this.stat.row
+    // As long as it is open, it keeps its row.
+    this.cwdHandle = this.store.open(ROOT_INO, this.cwd, OpenFlag.READ | OpenFlag.DIRECTORY, 0)
+    if (this.cwdHandle < 0) throw new Error(`cwd ${options.cwd}: errno ${-this.cwdHandle}`)
+    this.cwdIno = this.store.inoOf(this.cwdHandle)
     this.cwdFd = { kind: "dir", handle: -1, ino: this.cwdIno, position: 0, append: false, out: undefined }
     this.args = options.args.map((a) => encoder.encode(`${a}\0`))
     this.env = (options.env ?? ["PATH=/usr/bin:/bin", "HOME=/home/user", "LC_ALL=C"]).map((a) => encoder.encode(`${a}\0`))
@@ -107,6 +109,7 @@ export class Host {
 
   closeAll(): void {
     for (const fd of this.fds) if (fd && fd.handle >= 0) this.store.close(fd.handle)
+    this.store.close(this.cwdHandle)
     this.fds.length = 0
   }
 

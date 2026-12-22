@@ -17,7 +17,7 @@ function volume(file = new MemoryFile(), sizes = SIZES): Volume {
   const disk = openVolume(memory, at, 9, file)
   const store = new SharedStore(memory, at, 1)
   store.onSync = () => disk.commit()
-  store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
+  store.loader = disk.loader
   return { store, disk, file }
 }
 const again = ({ file }: Volume, sizes = SIZES): Volume => volume(file.crashed(() => false), sizes)
@@ -134,7 +134,7 @@ test("a map that is needed in the middle of a commit does not bring back what wa
   const asked = newStat()
   expect(store.fstat(h, asked)).toBe(0)
   const request = Head.LOADS + 3 * LoadField.WORDS
-  store.w.set([asked.ino, 500, 1], request + LoadField.INODE)
+  store.w.set([asked.row, 500, 1], request + LoadField.INODE)
   Atomics.store(store.w, request + LoadField.STATE, LoadState.ASKED)
   expect(store.sync()).toBe(0)
   expect(store.w[request + LoadField.STATE]).toBe(LoadState.DONE)

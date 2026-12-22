@@ -5,9 +5,9 @@ import { SharedDisk, type Volume } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { Index, Item } from "./index.ts"
 import { Head, type Layout, NO_CUT, PAGE, PAGE_WORDS } from "./layout.ts"
+import { NameCache } from "./names.ts"
 import { NODE_WORDS, TreeNode } from "./node.ts"
 import { everyPlaced, putInode, Record, Words } from "./records.ts"
-import { restore } from "./restore.ts"
 import { firstRoot, R, readRoot, Root } from "./root.ts"
 import { type LogId, type LogPlace, SegmentLog } from "./segment-log.ts"
 import { SharedStore } from "./shared-store.ts"
@@ -16,8 +16,9 @@ import { readMap } from "./space-map.ts"
 import { type NodeReader, Tree } from "./tree.ts"
 
 /**
- * The disk Worker's part of opening a volume, which is one file: fill `memory` from it, or make it new. Reads names and
- * metadata, and of the contents only those that came with the last commit. May make the file longer, but writes nothing. Throws a `VolumeError` for a
+ * The disk Worker's part of opening a volume, which is one file: get `memory` ready for it, or make it new. Reads the log
+ * and what that changes in the tree, and of the contents only those that came with the last commit. Names come when a
+ * program needs them. May make the file longer, but writes nothing. Throws a `VolumeError` for a
  * file that is something else, or damaged, or of a version it does not know.
  */
 export function openVolume(memory: SharedArrayBuffer, at: Layout, owner: number, file: DiskFile): SharedDisk {
@@ -26,7 +27,7 @@ export function openVolume(memory: SharedArrayBuffer, at: Layout, owner: number,
   const words = readRoot(file)
   const found = words ? mount(file, words) : create(file)
   const leftovers = new Words()
-  if (found.index.tree.find(ROOT_INO, Item.INODE, 0)) restore(found.index, memory, at, owner)
+  if (found.index.tree.find(ROOT_INO, Item.INODE, 0)) NameCache.mount(found.index, memory, at)
   else putInode(leftovers, w, new Float64Array(memory, at.base * 4), at, ROOT_INO, NO_CUT)
   for (const file of found.index.orphans()) leftovers.push(Record.DROP, file)
   w[Head.DURABLE] = 1

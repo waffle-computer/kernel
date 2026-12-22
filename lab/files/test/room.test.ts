@@ -52,6 +52,7 @@ function crowded(pages = PAGES): { store: SharedStore; disk: SharedDisk; commits
       if (loads.push(ino) > 1000) throw new Error(`still fetching page ${first}`)
       return disk.load(ino, first, count)
     },
+    names: disk.loader.names,
   }
   const write = (path: string, pages: number, value: number): number => {
     const h = store.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
@@ -108,7 +109,7 @@ test("pages in use stay in memory while a program streams far more than fits", (
   expect(disk.evicted).toBeGreaterThan(5000)
   const stat = newStat()
   expect(store.stat(ROOT_INO, "/used", true, stat)).toBe(0)
-  expect(loads(stat.ino)).toBe(0)
+  expect(loads(stat.row)).toBe(0)
   // The other files are written over. For that it is enough to look up once where their pages are.
   expect(loads()).toBeLessThanOrEqual(60)
 })
