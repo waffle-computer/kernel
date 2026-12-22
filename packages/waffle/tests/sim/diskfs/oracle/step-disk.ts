@@ -8,6 +8,7 @@ import {
 } from "../../../../vfs/diskfs/format.js"
 import { decodeRootRecord } from "../../../../vfs/diskfs/root-record.js"
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.js"
+import type { ReserveSize } from "../../../../vfs/diskfs/reserve-file.js"
 import { BLOCK_SIZE } from "../../../../vfs/types.js"
 import {
   DiskFaultKind,
@@ -16,6 +17,7 @@ import {
   type DiskStep,
   type DiskSteps,
 } from "./disk-steps.js"
+import type { SiteRoom } from "./site-room.js"
 
 /** A root as the volume handed it to the disk, before the disk did anything with it. */
 export interface PublishedRoot {
@@ -38,6 +40,8 @@ export type SurvivingWrites = (write: UnflushedWrite) => boolean
 export interface StepDiskOptions {
   /** Told of every root before it takes effect, in the order the volume publishes them. */
   readonly onPublish?: (root: PublishedRoot) => void
+  /** The site whose quota the volume shares. Without one there is always room. */
+  readonly site?: SiteRoom
 }
 
 type FaultOutcome = DiskFaultKind | undefined
@@ -47,6 +51,13 @@ type FaultOutcome = DiskFaultKind | undefined
  * randomness and no timing of its own.
  */
 export class StepDisk extends FaultingMemoryDisk {
+  /** Why every request fails from now on. */
+  loss: Error | undefined
+  /** How many requests have failed on purpose. */
+  injected = 0
+  /** Set where the volume can hold room back. */
+  readonly holdReserve?: (size?: ReserveSize) => Promise<number>
+  readonly extentLengths?: (extents: readonly number[]) => Promise<readonly number[]>
   private readonly unflushed = new Map<bigint, UnflushedWrite>()
 
   constructor(
@@ -54,6 +65,21 @@ export class StepDisk extends FaultingMemoryDisk {
     private readonly options: StepDiskOptions = {},
   ) {
     super()
+    const { site } = options
+    if (!site) return
+    this.holdReserve = async (size) => {
+      let held = 0
+      await this.run({ kind: DiskStepKind.RESERVE }, async () => {
+        held = site.holdReserve(size)
+      })
+      return held
+    }
+    this.extentLengths = async (extents) => site.lengthsOf(extents)
+  }
+
+  /** Whether the disk is gone, as the shipped one tells the volume. */
+  get faulted(): boolean {
+    return this.loss !== undefined
   }
 
   /** A disk under new steps that holds exactly what `image` holds. */
@@ -69,6 +95,8 @@ export class StepDisk extends FaultingMemoryDisk {
 
   /** Changes whenever a crash without surviving writes would leave a different image. */
   durableVersion = 0
+  /** Changes with every write, flushed or not. */
+  version = 0
 
   get unflushedCount(): number {
     return this.unflushed.size
@@ -76,6 +104,7 @@ export class StepDisk extends FaultingMemoryDisk {
 
   override async provisionExtent(extent: number): Promise<void> {
     await this.run({ kind: DiskStepKind.PROVISION, extent }, async () => {
+      this.options.site?.reach(extent, 1)
       this.durableVersion++
       await super.provisionExtent(extent)
     })
@@ -127,6 +156,7 @@ export class StepDisk extends FaultingMemoryDisk {
       this.durableVersion++
       this.forget(extent, blockCount)
       await super.truncateExtent(extent, blockCount)
+      this.options.site?.truncate(extent, blockCount)
     })
   }
 
@@ -135,6 +165,7 @@ export class StepDisk extends FaultingMemoryDisk {
       this.durableVersion++
       this.forget(extent, 0)
       await super.reclaimExtent(extent)
+      this.options.site?.remove(extent)
     })
   }
 
@@ -157,7 +188,14 @@ export class StepDisk extends FaultingMemoryDisk {
 
   /** Ask before the effect, apply it, and ask again before the caller hears of it. */
   private async run(step: DiskStep, effect: (fault: FaultOutcome) => Promise<void>): Promise<void> {
+    if (this.loss) throw this.loss
     const fault = await this.steps.before(step)
+    if (this.loss) throw this.loss
+    if (fault !== undefined) this.injected++
+    if (fault === DiskFaultKind.LOST) {
+      this.loss = injected("loss of the disk")
+      throw this.loss
+    }
     if (fault !== undefined && !FAULTS_OF_STEP[step.kind].includes(fault)) {
       throw new Error(`A ${step.kind} request cannot fail with ${fault}`)
     }
@@ -174,6 +212,8 @@ export class StepDisk extends FaultingMemoryDisk {
   }
 
   private async store(address: BlockAddress, bytes: Uint8Array): Promise<void> {
+    this.options.site?.reach(address.extent, address.block + 1)
+    this.version++
     await super.write(address, bytes)
     this.unflushed.set(packPbn(address), { address, bytes: new Uint8Array(bytes) })
   }

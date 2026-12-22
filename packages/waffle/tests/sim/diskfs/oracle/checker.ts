@@ -5,7 +5,7 @@ import { inspectImage, type ImageReport } from "./image.js"
 import { compareTrees } from "./logical-tree.js"
 import type { VolumeModel } from "./model.js"
 import { CheckPhase, DiskProperty, type Violation } from "./properties.js"
-import { compareReceipts } from "./receipts.js"
+import { checkReceiptCommits, compareReceipts } from "./receipts.js"
 import { checkRecovery, type MountVolume } from "./recovery.js"
 import { readVolume } from "./volume-reader.js"
 
@@ -62,6 +62,7 @@ export async function checkCrashImage(
   }
   const { state, differences } = bestMatch(candidates, report, phase)
   violations.push(...differences)
+  violations.push(...checkReceiptCommits(report, (commit) => history.publishedRoot(commit)))
   const next = history.recovered(state, report.root)
   // Mounting a damaged image would only find the same damage again under another ID.
   if (violations.length > 0 || options.depth === CheckDepth.INSPECT) return { violations, next }

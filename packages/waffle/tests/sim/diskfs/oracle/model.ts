@@ -100,14 +100,7 @@ export class VolumeModel {
 
   /** Forget files without a name. No program holds one open across a crash. */
   dropUnlinked(): void {
-    const named = new Set<ModelNode>()
-    const stack = [this.root]
-    while (stack.length > 0) {
-      const node = stack.pop()!
-      if (named.has(node)) continue
-      named.add(node)
-      stack.push(...node.entries.values())
-    }
+    const named = this.allNamed()
     for (const [ino, node] of this.byIno) if (!named.has(node)) this.byIno.delete(ino)
     this.unnumbered = this.unnumbered.filter((node) => named.has(node))
   }
@@ -151,6 +144,20 @@ export class VolumeModel {
     return tree
   }
 
+  /** The bytes of a file that still has a name. Undefined for anything else, such as a pending file. */
+  contentOf(ino: bigint): SparseBytes | undefined {
+    const node = this.named(ino)
+    if (node?.kind !== NodeKinds.FILE || node.pending !== undefined) return undefined
+    return node.content
+  }
+
+  /** What a directory lists, each name with its inode number unless nobody was told. */
+  entriesOf(ino: bigint): ReadonlyMap<string, bigint | undefined> | undefined {
+    const node = this.named(ino)
+    if (node?.kind !== NodeKinds.DIRECTORY) return undefined
+    return new Map(Array.from(node.entries, ([name, child]) => [name, child.ino]))
+  }
+
   expectedReceipts(): ReadonlyMap<string, ExpectedReceipt> {
     return new Map(
       Array.from(this.receipts, ([opId, { target, ...rest }]) => [
@@ -158,6 +165,18 @@ export class VolumeModel {
         { ...rest, targetIno: target.ino },
       ]),
     )
+  }
+
+  private allNamed(): ReadonlySet<ModelNode> {
+    const named = new Set([this.root])
+    // A set also visits what is added on the way.
+    for (const node of named) for (const child of node.entries.values()) named.add(child)
+    return named
+  }
+
+  private named(ino: bigint): ModelNode | undefined {
+    const node = this.byIno.get(ino)
+    return node && this.allNamed().has(node) ? node : undefined
   }
 
   private countLinks(): ReadonlyMap<ModelNode, number> {

@@ -18,6 +18,7 @@ import {
 import type { DiskHistory } from "./history.js"
 import { joinPath } from "./logical-tree.js"
 import { OperationKind, type DiskOperation, type SealedNode } from "./operations.js"
+import { DiskProperty } from "./properties.js"
 
 const PAGE_ENTRIES = 128
 
@@ -40,6 +41,8 @@ interface PublicationResult {
 /** The calls of `DiskfsDriver` that change or save the volume, each written into a history. */
 export class RecordedVolume {
   private readonly stagedBytes = new Map<FileStageHandle, Uint8Array[]>()
+  /** The last answered write of each commit to come, by the promise that names the commit. */
+  private readonly lastWrites = new WeakMap<Promise<CommitReceipt>, bigint>()
 
   constructor(
     readonly driver: DiskfsDriver,
@@ -58,6 +61,8 @@ export class RecordedVolume {
         ino: applied.inode?.ino,
         unchanged: applied.noMutation,
       })
+      const { writeWatermark, noMutation, mutationSeq } = applied
+      if (writeWatermark && !noMutation) this.lastWrites.set(writeWatermark, mutationSeq)
       return applied
     } catch (error) {
       this.history.refuse(requested, false)
@@ -65,9 +70,12 @@ export class RecordedVolume {
     }
   }
 
-  async sync(): Promise<CommitReceipt> {
-    const answeredBefore = this.history.highestAnswered
-    const receipt = await this.driver.sync(0n)
+  /** Save everything, or for a synchronous write what the commit of `writeWatermark` holds. */
+  async sync(writeWatermark?: Promise<CommitReceipt>): Promise<CommitReceipt> {
+    const answeredBefore = writeWatermark
+      ? (this.lastWrites.get(writeWatermark) ?? 0n)
+      : this.history.highestAnswered
+    const receipt = await this.driver.sync(0n, writeWatermark)
     this.history.acknowledge(receipt, answeredBefore)
     return receipt
   }
@@ -227,11 +235,25 @@ export class RecordedVolume {
       throw error
     }
     const { mutationSeq, targetIno: ino, replayed: unchanged } = result
+    if (unchanged) this.checkReplay(operation, result)
     const isTree = operation.kind === OperationKind.PUBLISH_TREE
     const treeInos = isTree ? await this.readInos(ino) : undefined
     this.history.answer(requested, { mutationSeq, ino, unchanged, treeInos })
     if (durable !== false || result.replayedDurable) this.acknowledge(result.receipt, turn)
     return result
+  }
+
+  /** An operation asked again changes nothing, and answers what it answered the first time. */
+  private checkReplay(operation: DiskOperation, result: PublicationResult): void {
+    if (operation.kind === OperationKind.MUTATION || operation.opId === undefined) return
+    const first = this.history.answeredAs(operation.opId)
+    // The first request may still be under way, or its answer was lost with the page.
+    if (!first) return
+    const { mutationSeq, targetIno } = result
+    if (first.mutationSeq === mutationSeq && (first.ino ?? targetIno) === targetIno) return
+    const again = `change ${mutationSeq} of inode ${targetIno}`
+    const detail = `${operation.opId} was change ${first.mutationSeq} of inode ${first.ino}, then ${again}`
+    this.history.report(DiskProperty.REPLIES, detail)
   }
 
   /** Inside a namespace turn the volume answers before its root lands, and the turn waits for it. */

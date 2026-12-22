@@ -10,6 +10,8 @@ const NAMES = ["a", "b", "c", "d"]
 /** Around the inline limit, a block edge, and a few blocks. */
 const SIZES = [0, 1, 256, 257, 4096, 4097, 9000, 20_000]
 const TMPFS_BYTES = 1024 * 1024
+/** With the slowest message, still shorter than the pause after which the kernel saves by itself. */
+const STEADY_GAP_MS = 8
 
 /** Hears of every receipt the page gets, at the moment the page has it. */
 type Told = (receipt: Acknowledgement) => void
@@ -87,9 +89,11 @@ async function replaceContent(draw: Draw): Promise<void> {
   await published(root.replaceContent(draw.path(), draw.bytes(), publication))
 }
 
-/** Write part of a file through a handle, and sometimes wait for that file alone. */
+/** Write part of a file through a handle, which may make each write wait for the disk. */
 async function writeInPlace(draw: Draw): Promise<void> {
-  const file = await root.open(draw.path(), { access: "readwrite", create: true })
+  const path = draw.path()
+  const isSynchronous = draw.below(4) === 1
+  const file = await root.open(path, { access: "readwrite", create: true, sync: isSynchronous })
   try {
     await file.write(draw.bytes(), { offset: BigInt(draw.one(SIZES)) })
     if (draw.below(4) === 1) await file.truncate(BigInt(draw.one(SIZES)))
@@ -147,6 +151,42 @@ export async function sync(): Promise<boolean> {
   try {
     saved(await client.sync())
     return true
+  } catch (error) {
+    return refused(error)
+  }
+}
+
+/** Keep writing one file for `ms`, never pausing long, and leave it to the kernel when to save. */
+export async function writeSteadily(ms: number): Promise<boolean> {
+  try {
+    const file = await root.open("steady", { access: "readwrite", create: true })
+    const end = performance.now() + ms
+    const writes: Promise<unknown>[] = []
+    while (performance.now() < end) {
+      writes.push(file.write(new Uint8Array(1), { offset: 0n }).catch(refused))
+      await new Promise((resolve) => setTimeout(resolve, STEADY_GAP_MS))
+    }
+    await Promise.all(writes)
+    await file.close()
+    return true
+  } catch (error) {
+    return refused(error)
+  }
+}
+
+/**
+ * Unmount the workspace while a file of it is open, so that closing the file saves it for the last
+ * time, and sync meanwhile. True when that sync said that everything is safe.
+ */
+export async function detach(): Promise<boolean> {
+  try {
+    const file = await root.open("last", { access: "readwrite", create: true })
+    await file.write(new Uint8Array(300))
+    const [mount] = client.mounts.list()
+    await client.mounts.unmount(mount!.id, { detach: true })
+    // Closing it is what this sync has to wait for.
+    file.close().catch(refused)
+    return await sync()
   } catch (error) {
     return refused(error)
   }

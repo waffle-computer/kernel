@@ -10,6 +10,9 @@ import type { StepDisk, SurvivingWrites } from "./oracle/step-disk.js"
 
 const READS: ReadonlySet<DiskStep["kind"]> = new Set([DiskStepKind.READ, DiskStepKind.READ_META])
 
+/** The more writes no flush covered, the less one more of them changes: of n, look at 8 / n. */
+const FULLY_CHECKED_WRITES = 8
+
 /** Rare states of the disk that a campaign has to see. */
 export const DiskWitness = {
   /** A program changed the volume before it heard that the root before the change had landed. */
@@ -25,6 +28,8 @@ export type DiskWitness = (typeof DiskWitness)[keyof typeof DiskWitness]
 export interface CrashReport {
   /** Which of the writes no flush covered are on the disk after a crash. */
   readonly survives: SurvivingWrites
+  /** Whether to look at this one of many images that hardly differ. */
+  sampled(oneIn: number): boolean
   checked(at: string, depth: CheckDepth, check: CrashCheck): void
   reached(state: DiskWitness): void
 }
@@ -34,6 +39,7 @@ export class CheckedSteps implements DiskSteps {
   private disk: StepDisk | undefined
   private history: DiskHistory | undefined
   private lastRecovered = ""
+  private lastInspected = ""
 
   constructor(
     private readonly steps: DiskSteps,
@@ -75,7 +81,10 @@ export class CheckedSteps implements DiskSteps {
       this.lastRecovered = state
       await this.check(at, () => false, CheckDepth.RECOVER)
     }
-    if (disk.unflushedCount > 0) await this.check(at, this.report.survives, CheckDepth.INSPECT)
+    if (disk.unflushedCount === 0 || `${state}/${disk.version}` === this.lastInspected) return
+    this.lastInspected = `${state}/${disk.version}`
+    if (!this.report.sampled(Math.ceil(disk.unflushedCount / FULLY_CHECKED_WRITES))) return
+    await this.check(at, this.report.survives, CheckDepth.INSPECT)
   }
 
   private async check(at: string, survives: SurvivingWrites, depth: CheckDepth): Promise<void> {

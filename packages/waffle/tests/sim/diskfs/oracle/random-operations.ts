@@ -1,27 +1,24 @@
 import { NodeKinds } from "../../../../core/node-kinds.js"
-import type { FileStageHandle } from "../../../../vfs/diskfs/engine.js"
 import { Errno, isVfsErrnoError } from "../../../../vfs/errno.js"
-import { TmpfsDriver } from "../../../../vfs/tmpfs.js"
 import {
   MutationKind,
   ROOT_CALLER,
-  type EntryVersion,
+  type CommitReceipt,
   type InodeId,
   type PreparedMutation,
 } from "../../../../vfs/types.js"
 import { nameOf, type TestVolume } from "./harness.js"
+import { LiveReads } from "./live-reads.js"
 import type { LogicalTree } from "./logical-tree.js"
+import { RandomDraws, ROOT_INODE, SIZES, type Choose } from "./random-draws.js"
+import { RandomPublications } from "./random-publications.js"
+import { RandomTrees } from "./random-trees.js"
 import { readEntries } from "./recorded-volume.js"
 
-/** Answers a number below its argument. */
-export type Choose = (below: number) => number
+/** How many earlier writes to remember. */
+const MOST_UNSAVED = 4
 
-const ROOT_INODE: InodeId = 1n
-const FILE_NAMES = ["a", "b", "c", "d", "e"]
 const DIRECTORY_NAMES = ["p", "q", "r"]
-const TREE_NAMES = ["t", "u"]
-/** Around the inline limit, a block edge, and a few blocks. */
-const SIZES = [0, 1, 200, 256, 257, 4095, 4096, 4097, 9000, 20_000]
 
 /** Enough to need an extent for data. */
 const LARGE_BYTES = 100_000
@@ -44,23 +41,29 @@ const EXPECTED: ReadonlySet<number> = new Set([
 
 /** Random work on one volume, drawn from `choose` alone. It uses every way to change a volume. */
 export class RandomOperations {
-  private readonly directories: InodeId[] = [ROOT_INODE]
-  private readonly files: InodeId[] = []
+  private readonly draws: RandomDraws
+  private readonly publications: RandomPublications
+  private readonly trees: RandomTrees
+  private readonly reads: LiveReads
   private readonly open: InodeId[] = []
-  private readonly stages: FileStageHandle[] = []
-  private readonly trees = new Map<string, EntryVersion>()
-  private opCount = 0
+  /** The commits that some earlier writes went into. */
+  private readonly unsaved: Promise<CommitReceipt>[] = []
 
   constructor(
-    private readonly target: Pick<TestVolume, "driver" | "volume">,
+    private readonly target: Pick<TestVolume, "driver" | "volume" | "disk">,
     private readonly choose: Choose,
     /** What the volume already holds. */
     existing: LogicalTree = new Map(),
   ) {
+    const { volume, disk } = target
+    this.draws = new RandomDraws(choose)
+    this.publications = new RandomPublications(volume, this.draws)
+    this.trees = new RandomTrees(volume, this.draws)
+    this.reads = new LiveReads(volume, disk)
     for (const { kind, ino } of new Set(existing.values())) {
       if (ino === undefined || ino === ROOT_INODE) continue
-      if (kind === NodeKinds.DIRECTORY) this.directories.push(ino)
-      if (kind === NodeKinds.FILE) this.files.push(ino)
+      if (kind === NodeKinds.DIRECTORY) this.draws.directories.push(ino)
+      if (kind === NodeKinds.FILE) this.draws.files.push(ino)
     }
   }
 
@@ -70,17 +73,24 @@ export class RandomOperations {
       this.pick([
         [6, () => this.create()],
         [8, () => this.write()],
+        [3, () => this.writeThrough()],
+        [2, () => this.saveEarlierWrite()],
         [3, () => this.truncate()],
         [3, () => this.remove()],
         [3, () => this.rename()],
         [2, () => this.link()],
         [2, () => this.changeAttributes()],
-        [3, () => this.useStage()],
-        [3, () => this.installFile()],
-        [2, () => this.replaceContent()],
-        [1, () => this.replaceSymlink()],
-        [1, () => this.useTree()],
+        [3, () => this.publications.useStage()],
+        [3, () => this.publications.installFile()],
+        [2, () => this.publications.replaceContent()],
+        [1, () => this.publications.replaceSymlink()],
+        [3, () => this.publications.repeat()],
+        [2, () => this.publications.usePending()],
+        [1, () => this.trees.use()],
+        [1, () => this.trees.sealFile()],
         [2, () => this.holdOpen()],
+        [4, () => this.read()],
+        [3, () => this.usePinned()],
         [1, () => this.target.driver.collectGarbage({ minTailTruncateBlocks: 1 })],
         [5, () => this.target.volume.sync()],
       ]),
@@ -99,12 +109,9 @@ export class RandomOperations {
       // A small volume may have no room for it, but can still be emptied.
       await this.attempt(() => volume.commitCompleteFile(large, ROOT_INODE, nameOf("a")))
       for (const inode of this.open.splice(0)) driver.releaseOpen(inode)
-      for (const stage of this.stages.splice(0)) await volume.abortFileStage(stage)
-      for (const [name, expectEntry] of this.trees) {
-        const opId = `tree-${this.opCount++}`
-        await volume.unpublishSealedTree(ROOT_INODE, nameOf(name), { expectEntry, opId })
-      }
-      this.trees.clear()
+      this.reads.unpinAll()
+      await this.publications.abortStages()
+      await this.trees.unpublishAll()
       await this.unlinkAll()
       for (const mode of [0o700, 0o755]) {
         await this.apply({ kind: MutationKind.CHMOD, inode: ROOT_INODE, mode })
@@ -146,26 +153,7 @@ export class RandomOperations {
   }
 
   private one<T>(values: readonly T[]): T {
-    return values[this.choose(values.length)]!
-  }
-
-  private bytes(): Uint8Array {
-    return new Uint8Array(this.one(SIZES)).fill(1 + this.choose(250))
-  }
-
-  private name(): Uint8Array {
-    return nameOf(this.one(FILE_NAMES))
-  }
-
-  /** An operation number, sometimes one that was used before. */
-  private opId(): { readonly opId?: string } {
-    if (this.choose(2) === 0) return {}
-    if (this.choose(4) > 0) this.opCount++
-    return { opId: `op-${this.opCount}` }
-  }
-
-  private durable(): boolean {
-    return this.choose(2) === 0
+    return this.draws.one(values)
   }
 
   private apply(tx: PreparedMutation) {
@@ -173,11 +161,11 @@ export class RandomOperations {
   }
 
   private async create(): Promise<void> {
-    const parent = this.one(this.directories)
+    const parent = this.one(this.draws.directories)
     const owner = { uid: this.choose(3), gid: this.choose(3) }
     if (this.choose(6) === 0) {
       const target = nameOf("target/".repeat(1 + this.choose(60)))
-      await this.apply({ kind: MutationKind.SYMLINK, parent, name: this.name(), target, ...owner })
+      await this.apply({ kind: MutationKind.SYMLINK, parent, name: this.draws.name(), target, ...owner })
       return
     }
     const isDirectory = this.choose(3) === 0
@@ -186,32 +174,37 @@ export class RandomOperations {
       parent,
       ...owner,
       exclusive: this.choose(2) === 0,
-      name: isDirectory ? nameOf(this.one(DIRECTORY_NAMES)) : this.name(),
+      name: isDirectory ? nameOf(this.one(DIRECTORY_NAMES)) : this.draws.name(),
       nodeKind: isDirectory ? NodeKinds.DIRECTORY : NodeKinds.FILE,
       mode: 0o600 + this.choose(64),
     })
-    if (inode?.kind === NodeKinds.DIRECTORY) this.directories.push(inode.ino)
-    if (inode?.kind === NodeKinds.FILE) this.files.push(inode.ino)
+    if (inode?.kind === NodeKinds.DIRECTORY) this.draws.directories.push(inode.ino)
+    if (inode?.kind === NodeKinds.FILE) this.draws.files.push(inode.ino)
   }
 
-  private async write(): Promise<void> {
-    if (this.files.length === 0) return
+  /** Change some bytes of a file. The commit that will hold them can be waited for later. */
+  async write(): Promise<void> {
+    if (this.draws.files.length === 0) return
     const offset = BigInt(this.one(SIZES))
     const append = this.choose(4) === 0
-    const inode = this.one(this.files)
-    await this.apply({ kind: MutationKind.WRITE, inode, offset, bytes: this.bytes(), append })
+    const inode = this.one(this.draws.files)
+    const bytes = this.draws.bytes()
+    const written = await this.apply({ kind: MutationKind.WRITE, inode, offset, bytes, append })
+    if (!written.writeWatermark) return
+    this.unsaved.push(written.writeWatermark)
+    if (this.unsaved.length > MOST_UNSAVED) this.unsaved.shift()
   }
 
   private async truncate(): Promise<void> {
-    if (this.files.length === 0) return
+    if (this.draws.files.length === 0) return
     const size = BigInt(this.one(SIZES))
-    await this.apply({ kind: MutationKind.TRUNCATE, inode: this.one(this.files), size })
+    await this.apply({ kind: MutationKind.TRUNCATE, inode: this.one(this.draws.files), size })
   }
 
   private async remove(): Promise<void> {
-    const parent = this.one(this.directories)
+    const parent = this.one(this.draws.directories)
     if (this.choose(4) > 0) {
-      await this.apply({ kind: MutationKind.UNLINK, parent, name: this.name() })
+      await this.apply({ kind: MutationKind.UNLINK, parent, name: this.draws.name() })
       return
     }
     const name = nameOf(this.one(DIRECTORY_NAMES))
@@ -219,12 +212,12 @@ export class RandomOperations {
   }
 
   private async rename(): Promise<void> {
-    const names = this.choose(3) === 0 ? DIRECTORY_NAMES : FILE_NAMES
+    const names = this.choose(3) === 0 ? DIRECTORY_NAMES : this.draws.names()
     await this.apply({
       kind: MutationKind.RENAME,
-      fromParent: this.one(this.directories),
+      fromParent: this.one(this.draws.directories),
       fromName: nameOf(this.one(names)),
-      toParent: this.one(this.directories),
+      toParent: this.one(this.draws.directories),
       toName: nameOf(this.one(names)),
       noReplace: this.choose(5) === 0,
       exchange: this.choose(5) === 0,
@@ -232,14 +225,14 @@ export class RandomOperations {
   }
 
   private async link(): Promise<void> {
-    if (this.files.length === 0) return
-    const targetIno = this.one(this.files)
-    const parent = this.one(this.directories)
-    await this.apply({ kind: MutationKind.LINK, parent, name: this.name(), targetIno })
+    if (this.draws.files.length === 0) return
+    const targetIno = this.one(this.draws.files)
+    const parent = this.one(this.draws.directories)
+    await this.apply({ kind: MutationKind.LINK, parent, name: this.draws.name(), targetIno })
   }
 
   private async changeAttributes(): Promise<void> {
-    const inode = this.one(this.files.concat(this.directories))
+    const inode = this.one(this.draws.files.concat(this.draws.directories))
     if (this.choose(2) === 0) {
       await this.apply({ kind: MutationKind.CHMOD, inode, mode: this.choose(0o7777) })
       return
@@ -248,86 +241,49 @@ export class RandomOperations {
     await this.apply({ kind: MutationKind.SET_TIMES, inode, atimeNs: 5n, mtimeNs })
   }
 
-  private async useStage(): Promise<void> {
+  /** A synchronous write in one or two parts. The second may only follow the first. */
+  private async writeThrough(): Promise<void> {
+    const { files } = this.draws
+    if (files.length === 0) return
     const { volume } = this.target
-    if (this.stages.length === 0 || this.choose(3) === 0) {
-      this.stages.push(await volume.openFileStage({ mode: 0o640, uid: 1, gid: 2 }))
-      return
+    const inode = this.one(files)
+    const offset = BigInt(this.one(SIZES))
+    const bytes = this.draws.bytes()
+    const write = { kind: MutationKind.WRITE, inode, bytes, append: false } as const
+    let { writeWatermark } = await this.apply({ ...write, offset })
+    if (this.choose(2) === 1) {
+      const next = { ...write, offset: offset + BigInt(bytes.byteLength) }
+      const second = await this.apply({ ...next, afterWrite: writeWatermark })
+      writeWatermark = second.writeWatermark ?? writeWatermark
     }
-    const stage = this.one(this.stages)
-    const action = this.choose(4)
-    if (action < 2) return volume.appendFileStage(stage, this.bytes())
-    this.stages.splice(this.stages.indexOf(stage), 1)
-    if (action === 2) return volume.abortFileStage(stage)
-    const parent = this.one(this.directories)
-    const options = { durable: this.durable(), ...this.opId() }
-    const name = this.name()
-    if (this.choose(3) === 0) await volume.replaceContentFromStage(stage, parent, name, options)
-    else await volume.commitFileStage(stage, parent, name, options)
+    if (writeWatermark) await volume.sync(writeWatermark)
   }
 
-  private async installFile(): Promise<void> {
-    const options = { durable: this.durable(), mode: 0o755, uid: 4, ...this.opId() }
-    const parent = this.one(this.directories)
-    await this.target.volume.commitCompleteFile(this.bytes(), parent, this.name(), options)
+  /** Wait for a write of some time ago, which may be on the disk by now, on its way or still waiting. */
+  private async saveEarlierWrite(): Promise<void> {
+    if (this.unsaved.length > 0) await this.target.volume.sync(this.one(this.unsaved))
   }
 
-  private async replaceContent(): Promise<void> {
-    const options = { durable: this.durable(), ...this.opId() }
-    const parent = this.one(this.directories)
-    await this.target.volume.replaceContentComplete(this.bytes(), parent, this.name(), options)
-  }
-
-  private async replaceSymlink(): Promise<void> {
-    const options = { durable: this.durable(), ...this.opId() }
-    const parent = this.one(this.directories)
-    const target = nameOf("elsewhere")
-    await this.target.volume.replaceSymlinkWithReceipt(parent, this.name(), target, options)
-  }
-
-  private async useTree(): Promise<void> {
-    const { volume } = this.target
-    const name = this.one(TREE_NAMES)
-    const opId = `tree-${this.opCount++}`
-    const published = this.trees.get(name)
-    if (published) {
-      await volume.unpublishSealedTree(1n, nameOf(name), { expectEntry: published, opId })
-      this.trees.delete(name)
-      return
+  private async read(): Promise<void> {
+    const { files, directories } = this.draws
+    if (files.length === 0 || this.choose(4) === 1) {
+      return this.reads.listDirectory(this.one(directories))
     }
-    const source = await this.treeSource()
-    const options = { exclusive: true, durable: this.durable(), opId }
-    const { entryVersion } = await volume.publishSealedTree(1n, nameOf(name), source, options)
-    this.trees.set(name, entryVersion)
+    await this.reads.readFile(this.one(files))
   }
 
-  private async treeSource(): Promise<TmpfsDriver> {
-    const source = new TmpfsDriver()
-    const owner = { uid: 0, gid: 0, exclusive: true }
-    const make = async (parent: InodeId, name: string, nodeKind: "file" | "directory") => {
-      const { inode } = await source.apply(ROOT_CALLER, {
-        kind: MutationKind.CREATE,
-        parent,
-        name: nameOf(name),
-        nodeKind,
-        mode: 0o755,
-        ...owner,
-      })
-      return inode!.ino
+  /** Pin the content of a file, or read or let go of one that was pinned before. */
+  private async usePinned(): Promise<void> {
+    const { files } = this.draws
+    const { pinned } = this.reads
+    const action = this.choose(5)
+    if (pinned > 0 && action > 1) {
+      const index = this.choose(pinned)
+      const read = this.reads.readPinned(index)
+      if (action === 4) this.reads.unpin(index)
+      return read
     }
-    const lib = await make(source.rootInode, "lib", NodeKinds.DIRECTORY)
-    const file = await make(lib, "index", NodeKinds.FILE)
-    const bytes = this.bytes()
-    await source.apply(ROOT_CALLER, {
-      kind: MutationKind.WRITE,
-      inode: file,
-      offset: 0n,
-      bytes,
-      append: false,
-    })
-    const link = { parent: source.rootInode, name: nameOf("alias"), targetIno: file }
-    await source.apply(ROOT_CALLER, { kind: MutationKind.LINK, ...link })
-    return source
+    if (files.length > 0) await this.reads.pin(this.one(files))
   }
 
   /** An open file outlives its last name, as an orphan the volume keeps on a list. */
@@ -336,8 +292,8 @@ export class RandomOperations {
       this.target.driver.releaseOpen(this.open.pop()!)
       return
     }
-    if (this.files.length === 0) return
-    const inode = this.one(this.files)
+    if (this.draws.files.length === 0) return
+    const inode = this.one(this.draws.files)
     const exists = await this.target.driver.getattr(ROOT_CALLER, inode).then(
       () => true,
       () => false,

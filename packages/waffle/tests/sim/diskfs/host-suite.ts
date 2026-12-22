@@ -7,6 +7,7 @@ import {
   DiskLife,
   lives,
   reportViolations,
+  rest,
   runCommands,
   type Life,
 } from "./disk-life.ts"
@@ -23,6 +24,13 @@ const VFS = join(import.meta.dir, "..", "..", "..", "vfs")
 const PAGE_SYNC = "page.sync-coverage"
 /** A tab whose disk has no faults opens, saves and closes well within this. */
 const SETTLE_MS = 60_000
+/** Whether the kernel saved what no page asked it to save. */
+const BACKGROUND_SAVE = "page.background-save"
+/** The longest wait between two attempts to save, and a while for the last one. */
+const SAVED_WITHIN_MS = 35_000
+/** Changes that never pause are saved every 5 seconds, and the disk takes a moment too. */
+const SAVED_WHILE_BUSY_MS = 6_500
+const BUSY_MS = 7_500
 
 interface HostInput {
   readonly lives: readonly Life[]
@@ -44,9 +52,11 @@ async function openTab(
   await world.call(kernel, "serve", (program) =>
     program.serve(far as unknown as MessagePort, setup),
   )
-  return world.call(page, "open", (program) =>
+  const isOpen = await world.call(page, "open", (program) =>
     program.open(near as unknown as MessagePort, (receipt) => kernel.program.told(receipt)),
   )
+  await world.call(kernel, "opened", async (program) => program.opened())
+  return isOpen
 }
 
 async function syncPage(world: World, { page, kernel }: Tab): Promise<void> {
@@ -61,18 +71,60 @@ async function syncPage(world: World, { page, kernel }: Tab): Promise<void> {
   world.always(PAGE_SYNC, promised >= answered, "a page's sync left a change out", detail)
 }
 
-function work(world: World, tab: Tab, commands: Life["commands"]): Promise<void> {
-  return runCommands(world, commands, {
+async function look(world: World, { kernel }: Tab): Promise<void> {
+  reportViolations(world, await world.call(kernel, "look", (program) => program.look()))
+}
+
+async function work(
+  world: World,
+  tab: Tab,
+  disk: DiskLife<typeof kernelProgram>,
+  commands: Life["commands"],
+): Promise<void> {
+  await runCommands(world, commands, {
     change: (numbers) => world.call(tab.page, "change", (program) => program.change(numbers)),
     sync: () => syncPage(world, tab),
+    look: () => look(world, tab),
   })
+  await end(world, tab, disk)
+}
+
+/** How a life goes on until its crash, once its commands are done. */
+const Ending = { CRASH: 0, REST: 1, DETACH: 2, BUSY: 3 } as const
+/** How often each is chosen. Steady writes take the most events. */
+const ENDINGS = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3] as const
+
+/** The kernel saves by itself what nobody syncs, and notices what an unmounted volume lost. */
+async function end(
+  world: World,
+  { page, kernel }: Tab,
+  disk: DiskLife<typeof kernelProgram>,
+): Promise<void> {
+  const ending = ENDINGS[world.pick("ending", ENDINGS.length)]
+  if (ending === Ending.CRASH) return
+  if (ending === Ending.DETACH) {
+    if (!(await world.call(page, "detach", (program) => program.detach()))) return
+    await world.call(kernel, "saved", async (program) => program.toldAll())
+    return
+  }
+  disk.heal()
+  const answered = await world.call(kernel, "answered", async (program) => program.answered())
+  const writing =
+    ending === Ending.BUSY &&
+    world.call(page, "write steadily", (program) => program.writeSteadily(BUSY_MS))
+  // The writes go on until after the check, since the first pause would save everything.
+  await rest(world, writing ? SAVED_WHILE_BUSY_MS : SAVED_WITHIN_MS)
+  const saved = await world.call(kernel, "saved", async (program) => program.saved(answered))
+  const detail = `change ${answered} was answered long ago`
+  world.always(BACKGROUND_SAVE, saved, "a change nobody synced was never saved", detail)
+  await writing
 }
 
 /** The shipped kernel host and page client: requests, replies, stages and handles over a port. */
 export const hostSuite: Suite<HostInput> = {
   name: "diskfs-host",
   input: fc.record({ lives }),
-  always: [PAGE_SYNC].concat(Object.values(DiskCheck)),
+  always: [PAGE_SYNC, BACKGROUND_SAVE].concat(Object.values(DiskCheck)),
   sometimes: DISK_WITNESSES,
   delays: DELAYS,
   mutants: [
@@ -107,7 +159,7 @@ export const hostSuite: Suite<HostInput> = {
           const tab = spawnTab(world)
           const disk = new DiskLife(world, tab.kernel, { crashAt, others: [tab.page as Actor] })
           const opened = openTab(world, tab, disk, left)
-          const lived = opened.then((isOpen) => (isOpen ? work(world, tab, commands) : undefined))
+          const lived = opened.then((isOpen) => (isOpen ? work(world, tab, disk, commands) : undefined))
           left = await disk.liveUntilCrash(lived)
         }
         const tab = spawnTab(world)
@@ -127,8 +179,7 @@ async function finish(
 ): Promise<void> {
   const opened = await openTab(world, tab, disk, left)
   world.always(DiskProperty.MOUNT, opened, "a disk without faults refused the mount")
-  const violations = await world.call(tab.kernel, "check", (program) => program.checkLive())
-  reportViolations(world, violations)
+  await look(world, tab)
   world.always(DiskCheck.LIVE_VOLUME, true, "")
   await syncPage(world, tab)
   await world.call(tab.page, "dispose", (program) => program.dispose())

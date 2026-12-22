@@ -1,0 +1,145 @@
+import { digestToHex } from "../../../../vfs/diskfs/codec.js"
+import { Sha256Hasher } from "../../../../vfs/diskfs/crc32.js"
+import type { FileStageHandle } from "../../../../vfs/diskfs/engine.js"
+import { NodeKinds } from "../../../../core/node-kinds.js"
+import { MutationKind, ROOT_CALLER } from "../../../../vfs/types.js"
+import { nameOf } from "./harness.js"
+import { ROOT_INODE, SIZES, type RandomDraws } from "./random-draws.js"
+import type { RecordedVolume } from "./recorded-volume.js"
+
+/** More than a stage keeps in memory, so that it writes blocks before anything names them. */
+const SPILLING_BYTES = 270_000
+const SPILL_ODDS = 24
+
+/** Operations that are asked again and again, each always with the same arguments. */
+const REPEATED = 5
+
+/** Bytes that a pending file can wait for, by their digest. */
+const LATER_CONTENTS: ReadonlyMap<string, Uint8Array> = new Map(
+  SIZES.map((size) => {
+    const bytes = new Uint8Array(size).fill(9)
+    const hasher = new Sha256Hasher()
+    hasher.update(bytes)
+    return [digestToHex(hasher.digest()), bytes]
+  }),
+)
+
+/** Random publications: whole files, stages, links, and the bytes of files that wait for them. */
+export class RandomPublications {
+  private readonly stages: FileStageHandle[] = []
+
+  constructor(
+    private readonly volume: RecordedVolume,
+    private readonly draws: RandomDraws,
+  ) {}
+
+  async useStage(): Promise<void> {
+    const { volume, draws } = this
+    if (this.stages.length === 0 || draws.choose(3) === 0) {
+      this.stages.push(await volume.openFileStage({ mode: 0o640, uid: 1, gid: 2 }))
+      return
+    }
+    const stage = draws.one(this.stages)
+    const action = draws.choose(4)
+    if (action < 2) return volume.appendFileStage(stage, this.chunk())
+    this.stages.splice(this.stages.indexOf(stage), 1)
+    if (action === 2) return volume.abortFileStage(stage)
+    const parent = draws.parent()
+    const options = { durable: draws.durable(), ...draws.opId() }
+    const name = draws.name()
+    if (draws.choose(3) === 0) await volume.replaceContentFromStage(stage, parent, name, options)
+    else await volume.commitFileStage(stage, parent, name, options)
+  }
+
+  async abortStages(): Promise<void> {
+    for (const stage of this.stages.splice(0)) await this.volume.abortFileStage(stage)
+  }
+
+  async installFile(): Promise<void> {
+    const { draws } = this
+    const options = { durable: draws.durable(), mode: 0o755, uid: 4, ...draws.opId() }
+    await this.volume.commitCompleteFile(draws.bytes(), draws.parent(), draws.name(), options)
+  }
+
+  async replaceContent(): Promise<void> {
+    const { draws } = this
+    const options = { durable: draws.durable(), ...draws.opId() }
+    await this.volume.replaceContentComplete(draws.bytes(), draws.parent(), draws.name(), options)
+  }
+
+  async replaceSymlink(): Promise<void> {
+    const { draws } = this
+    const options = { durable: draws.durable(), ...draws.opId() }
+    const target = nameOf("elsewhere")
+    await this.volume.replaceSymlinkWithReceipt(draws.parent(), draws.name(), target, options)
+  }
+
+  /**
+   * One of a few operations whose arguments follow from its number alone. Whoever asks for it after
+   * the first time, also after a crash, repeats an operation whose answer it may have missed.
+   */
+  async repeat(): Promise<void> {
+    const { draws } = this
+    const number = draws.choose(REPEATED)
+    const first = this.ask(number, draws.durable(), draws.choose(3) === 1)
+    if (draws.choose(3) !== 1) return first
+    // Whoever lost patience asks again while the first request is still under way.
+    const outcomes = await Promise.allSettled([first, this.ask(number, true, false)])
+    for (const outcome of outcomes) if (outcome.status === "rejected") throw outcome.reason
+  }
+
+  private async ask(number: number, durable: boolean, staged: boolean): Promise<void> {
+    const { volume, draws } = this
+    const options = { durable, opId: `again-${number}` }
+    const name = nameOf(draws.names()[number]!)
+    const bytes = new Uint8Array(SIZES[2 * number]!).fill(100 + number)
+    if (!staged && number === 0) {
+      await volume.replaceContentComplete(bytes, ROOT_INODE, name, options)
+      return
+    }
+    if (!staged) {
+      await volume.commitCompleteFile(bytes, ROOT_INODE, name, options)
+      return
+    }
+    const stage = await volume.openFileStage({ mode: 0o644 })
+    await volume.appendFileStage(stage, bytes)
+    if (number === 0) await volume.replaceContentFromStage(stage, ROOT_INODE, name, options)
+    else await volume.commitFileStage(stage, ROOT_INODE, name, options)
+  }
+
+  /** Create a file whose size and digest are known before its bytes, or bring such a file its bytes. */
+  async usePending(): Promise<void> {
+    const { volume, draws } = this
+    const parent = draws.parent()
+    const name = draws.name()
+    const durable = draws.durable()
+    const found = await volume.driver.lookup(ROOT_CALLER, parent, name)
+    if (found?.inode.pendingDigest === undefined) return this.createPending(parent, name)
+    const { ino, fileIdentity, contentVersion, pendingDigest } = found.inode
+    const fill = { ino, version: { file: fileIdentity, content: contentVersion } }
+    const bytes = LATER_CONTENTS.get(pendingDigest)!
+    await volume.replaceContentComplete(bytes, parent, name, { fill, durable })
+  }
+
+  private async createPending(parent: bigint, name: Uint8Array): Promise<void> {
+    const mode = 0o644
+    const [sha256, bytes] = this.draws.one(Array.from(LATER_CONTENTS))
+    const { inode } = await this.volume.apply({
+      kind: MutationKind.CREATE,
+      parent,
+      name,
+      nodeKind: NodeKinds.FILE,
+      mode,
+      uid: 0,
+      gid: 0,
+      exclusive: true,
+      pending: { mode, size: BigInt(bytes.byteLength), sha256 },
+    })
+    if (inode) this.draws.files.push(inode.ino)
+  }
+
+  private chunk(): Uint8Array {
+    if (this.draws.choose(SPILL_ODDS) === 1) return new Uint8Array(SPILLING_BYTES).fill(4)
+    return this.draws.bytes()
+  }
+}

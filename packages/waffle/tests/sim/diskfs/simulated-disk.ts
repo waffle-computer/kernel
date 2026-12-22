@@ -6,12 +6,14 @@ import { CheckDepth, checkCrashImage } from "./oracle/checker.js"
 import type { DiskSteps } from "./oracle/disk-steps.js"
 import { DiskHistory } from "./oracle/history.js"
 import { VolumeModel } from "./oracle/model.js"
+import { SiteRoom } from "./oracle/site-room.js"
 import { StepDisk, type SurvivingWrites } from "./oracle/step-disk.js"
 
 /** What a crash leaves for the next mount: the bytes, and what had been promised about them. */
 export interface CrashedDisk {
   readonly image: FaultingMemoryDisk
   readonly history: DiskHistory
+  readonly site: SiteRoom | undefined
 }
 
 export interface DiskSetup {
@@ -19,6 +21,8 @@ export interface DiskSetup {
   readonly crashes: CrashReport
   /** The volume's limit in blocks. Undefined for the shipped one. */
   readonly maxBlocks: bigint | undefined
+  /** The quota of the site in blocks. Undefined for a site that always has room. */
+  readonly siteBlocks: number | undefined
   /** Undefined for a new disk. */
   readonly left: CrashedDisk | undefined
 }
@@ -32,6 +36,8 @@ export interface RootOwner {
 export interface AttachedDisk {
   readonly disk: StepDisk
   readonly history: DiskHistory
+  /** What the volume shares its quota with. */
+  readonly site: SiteRoom | undefined
 }
 
 let attached: AttachedDisk | undefined
@@ -45,8 +51,15 @@ async function historyAfter(
   if (!left) return unformatted
   const inspect = { maxBlocks, depth: CheckDepth.INSPECT }
   const check = await checkCrashImage(left.history, left.image, inspect)
-  crashes.checked("the crash", CheckDepth.INSPECT, check)
+  const violations = left.history.violations.concat(check.violations)
+  crashes.checked("the crash", CheckDepth.INSPECT, { ...check, violations })
   return check.next ?? unformatted
+}
+
+/** Errors have to come from this incarnation, so it never uses the room of an earlier one. */
+function siteOf({ left, siteBlocks }: DiskSetup): SiteRoom | undefined {
+  if (left?.site) return SiteRoom.copyOf(left.site)
+  return siteBlocks === undefined ? undefined : new SiteRoom(siteBlocks)
 }
 
 /** The disk of this incarnation, checked on both sides of every request that writes. */
@@ -54,12 +67,13 @@ export async function attachDisk(setup: DiskSetup, owner?: RootOwner): Promise<A
   const { steps, crashes, maxBlocks, left } = setup
   const history = await historyAfter(setup, owner)
   const checked = new CheckedSteps(steps, crashes, maxBlocks)
-  const options = { onPublish: history.publish }
+  const site = siteOf(setup)
+  const options = { onPublish: history.publish, site }
   const disk = left
     ? await StepDisk.fromImage(left.image, checked, options)
     : new StepDisk(checked, options)
   checked.watch(disk, history)
-  attached = { disk, history }
+  attached = { disk, history, site }
   return attached
 }
 
@@ -85,7 +99,7 @@ async function isTornFormat({ image, history }: CrashedDisk): Promise<boolean> {
  */
 export async function crashDisk(survives: SurvivingWrites): Promise<CrashedDisk | undefined> {
   if (!attached) return undefined
-  const { disk, history } = attached
-  const crashed = { image: await disk.crashImage(survives), history }
+  const { disk, history, site } = attached
+  const crashed = { image: await disk.crashImage(survives), history, site }
   return (await isTornFormat(crashed)) ? undefined : crashed
 }

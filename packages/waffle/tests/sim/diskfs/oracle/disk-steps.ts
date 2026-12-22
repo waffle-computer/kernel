@@ -9,6 +9,8 @@ export const DiskStepKind = {
   PUBLISH: "publish",
   TRUNCATE: "truncate",
   RECLAIM: "reclaim",
+  /** Measure or resize the file that holds room back. */
+  RESERVE: "reserve",
   CLOSE: "close",
 } as const
 
@@ -29,6 +31,7 @@ export type DiskStep =
       readonly blockCount: number
     }
   | { readonly kind: typeof DiskStepKind.RECLAIM; readonly extent: number }
+  | { readonly kind: typeof DiskStepKind.RESERVE }
   | { readonly kind: typeof DiskStepKind.CLOSE }
 
 /**
@@ -52,13 +55,18 @@ export const DiskFaultKind = {
   META_FLUSH: "meta-flush",
   /** The request takes full effect, but its caller is told EIO: the storage Worker stopped. */
   REPLY_LOST: "reply-lost",
+  /** The disk is gone for good. This request and every later one fail. Any request. */
+  LOST: "lost",
 } as const
 export type DiskFaultKind = (typeof DiskFaultKind)[keyof typeof DiskFaultKind]
 
 const ANY_REQUEST: readonly DiskFaultKind[] = [DiskFaultKind.REFUSED, DiskFaultKind.REPLY_LOST]
 const GROWING_REQUEST = ANY_REQUEST.concat(DiskFaultKind.QUOTA)
 
-/** The faults each request can have. Injecting another one is a mistake of the driver. */
+/**
+ * The faults each request can have. Injecting another one is a mistake of the driver. Any request
+ * can also find the disk `LOST`, which is left out here because nothing more happens after it.
+ */
 export const FAULTS_OF_STEP: Readonly<Record<DiskStep["kind"], readonly DiskFaultKind[]>> = {
   [DiskStepKind.PROVISION]: GROWING_REQUEST,
   [DiskStepKind.READ]: ANY_REQUEST,
@@ -72,6 +80,7 @@ export const FAULTS_OF_STEP: Readonly<Record<DiskStep["kind"], readonly DiskFaul
   ),
   [DiskStepKind.TRUNCATE]: ANY_REQUEST,
   [DiskStepKind.RECLAIM]: ANY_REQUEST,
+  [DiskStepKind.RESERVE]: ANY_REQUEST,
   [DiskStepKind.CLOSE]: ANY_REQUEST,
 }
 

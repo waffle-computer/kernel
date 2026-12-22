@@ -1,5 +1,5 @@
 import { ImpossibleOperation, VolumeModel } from "./model.js"
-import type { DiskOperation, OperationReply } from "./operations.js"
+import { OperationKind, type DiskOperation, type OperationReply } from "./operations.js"
 import { CheckPhase, DiskProperty, type Violation } from "./properties.js"
 import type { PublishedRoot } from "./step-disk.js"
 
@@ -31,8 +31,13 @@ export interface ExpectedPrefix {
   readonly problem?: string
 }
 
+/** Which request a change came from cannot be told: too many explanations are left. */
+class TooManyExplanations extends Error {}
+
 /** Unanswered requests that could fill the same gap multiply; a run with more is not checkable. */
 const MAX_CANDIDATES = 256
+/** A read that overlapped more changes than this is not worth a state for each. */
+const MOST_OVERLAPPED = 12n
 /** Changes to keep before folding the promised ones into the base state. */
 const FOLD_AFTER = 128n
 
@@ -61,6 +66,20 @@ export class DiskHistory {
   /** The highest change number a caller was told. */
   get highestAnswered(): bigint {
     return this.highest
+  }
+
+  /** The last change that commit `commitSequence`, which this mount made or found, covers. */
+  savedThrough(commitSequence: bigint): bigint {
+    return this.published.get(commitSequence)?.mutationSeq ?? this.floor
+  }
+
+  /** The change that operation `opId` made, once it was answered. */
+  answeredAs(opId: string): Pick<OperationReply, "mutationSeq" | "ino"> | undefined {
+    for (const { operation, reply } of this.answered.values()) {
+      if (operation.kind !== OperationKind.MUTATION && operation.opId === opId) return reply
+    }
+    const receipt = this.base.expectedReceipts().get(opId)
+    return receipt && { mutationSeq: receipt.mutationSeq, ino: receipt.targetIno }
   }
 
   /** What went wrong while the volume ran, apart from any crash. */
@@ -150,6 +169,19 @@ export class DiskHistory {
     return candidates.length > 0 ? { candidates } : { candidates, problem }
   }
 
+  /** Every state from change `from` through change `through`. Empty when there is too much to tell. */
+  statesBetween(from: bigint, through: bigint): readonly VolumeModel[] {
+    if (through - from > MOST_OVERLAPPED) return []
+    const states: VolumeModel[] = []
+    try {
+      for (let seq = from; seq <= through; seq++) states.push(...this.expectedAt(seq).candidates)
+    } catch (error) {
+      if (error instanceof TooManyExplanations) return []
+      throw error
+    }
+    return states
+  }
+
   /**
    * The history of the next mount, which starts from the root a crash left. Changes after it are
    * gone, so their numbers may be used again.
@@ -200,7 +232,8 @@ export class DiskHistory {
     }
   }
 
-  private report(property: DiskProperty, detail: string): void {
+  /** A promise the running volume broke. */
+  report(property: DiskProperty, detail: string): void {
     this.found.push({ property, phase: CheckPhase.LIVE, detail })
   }
 }
@@ -218,7 +251,7 @@ function arrangements(
       return free.map((request) => new Map(filled).set(gap, request))
     })
     if (partial.length > MAX_CANDIDATES) {
-      throw new Error(`Too many unanswered requests to tell what change ${gap} was`)
+      throw new TooManyExplanations(`Too many unanswered requests to tell what change ${gap} was`)
     }
   }
   return partial

@@ -1,7 +1,13 @@
 import { ActorKilledError, fc, TICKS_PER_MS, type Actor, type World } from "../simulator.ts"
 import { DiskWitness, type CrashReport } from "./checked-steps.ts"
 import { CheckDepth } from "./oracle/checker.ts"
-import { DiskStepKind, FAULTS_OF_STEP, type DiskStep, type DiskSteps } from "./oracle/disk-steps.ts"
+import {
+  DiskFaultKind,
+  DiskStepKind,
+  FAULTS_OF_STEP,
+  type DiskStep,
+  type DiskSteps,
+} from "./oracle/disk-steps.ts"
 import type { Violation } from "./oracle/properties.ts"
 import type { SurvivingWrites } from "./oracle/step-disk.ts"
 import type { CrashedDisk, DiskSetup } from "./simulated-disk.ts"
@@ -27,11 +33,20 @@ const FAULT_ODDS = 15
 /** The same for a root after the first. There are far fewer of them than of blocks. */
 const ROOT_FAULT_ODDS = 3
 
+/** One in this many requests loses a disk for good, where a seed lets that happen. */
+const LOSS_ODDS = 300
+
 /** One in this many commands is followed by a sync. */
 const SYNC_ODDS = 4
+/** Once nothing is under way, one in this many commands comes after a look at the volume. */
+const LOOK_ODDS = 4
+/** One in this many commands comes after a pause. */
+const PAUSE_ODDS = 10
+/** Long enough for what a volume puts off until nobody uses it. */
+const PAUSE_MS = 2_000
 
 const MAX_COMMANDS = 24
-const MAX_NUMBERS = 8
+const MAX_NUMBERS = 10
 
 export interface Command {
   /** Decide what is asked. Each command has its own, so leaving one out never changes another. */
@@ -72,6 +87,7 @@ interface DiskHolder {
 
 interface DiskLifeOptions {
   readonly maxBlocks?: bigint
+  readonly siteBlocks?: number
   /** Undefined for a disk that neither fails nor crashes. */
   readonly crashAt: number | undefined
   /** Whoever else dies in the same crash, such as the page of a tab. */
@@ -82,6 +98,7 @@ function chooseFault(world: World, step: DiskStep) {
   const { kind } = step
   const isLaterRoot = step.kind === DiskStepKind.PUBLISH && step.commitSequence > 1n
   const odds = isLaterRoot ? ROOT_FAULT_ODDS : FAULT_ODDS
+  if (world.buggify("disk lost", LOSS_ODDS)) return DiskFaultKind.LOST
   if (!world.buggify(`disk ${kind}`, odds)) return undefined
   const kinds = FAULTS_OF_STEP[kind]
   return kinds[world.pick(`fault ${kind}`, kinds.length)]
@@ -92,6 +109,7 @@ export class DiskLife<Program extends DiskHolder> {
   private readonly crashed = Promise.withResolvers<CrashedDisk | undefined>()
   private readonly survives: SurvivingWrites
   private requests = 0
+  private isFaulty: boolean
 
   constructor(
     private readonly world: World,
@@ -99,11 +117,17 @@ export class DiskLife<Program extends DiskHolder> {
     private readonly options: DiskLifeOptions,
   ) {
     this.survives = () => world.pick("survivor", 2) === 1
+    this.isFaulty = options.crashAt !== undefined
+  }
+
+  /** From now on nothing goes wrong, until the crash. */
+  heal(): void {
+    this.isFaulty = false
   }
 
   setup(left: CrashedDisk | undefined): DiskSetup {
-    const { maxBlocks } = this.options
-    return { steps: this.steps(), crashes: this.crashReport(), maxBlocks, left }
+    const { maxBlocks, siteBlocks } = this.options
+    return { steps: this.steps(), crashes: this.crashReport(), maxBlocks, siteBlocks, left }
   }
 
   /** Run `work`, then crash. A crash in the middle of it ends the work without an answer. */
@@ -118,12 +142,11 @@ export class DiskLife<Program extends DiskHolder> {
   /** The disk answers in order, but every request and every reply takes its own time. */
   private steps(): DiskSteps {
     const { world, options } = this
-    const isFaulty = options.crashAt !== undefined
     return {
       before: (step) => {
         this.requests += 1
         if (this.requests === options.crashAt) this.scheduleCrash()
-        return this.later("disk", step, isFaulty ? chooseFault(world, step) : undefined)
+        return this.later("disk", step, this.isFaulty ? chooseFault(world, step) : undefined)
       },
       reply: (step) => this.later("disk reply", step, undefined),
     }
@@ -151,6 +174,7 @@ export class DiskLife<Program extends DiskHolder> {
     const { world, survives } = this
     return {
       survives,
+      sampled: (oneIn) => world.pick("sample", oneIn) === 0,
       checked: (at, depth, { violations, next }) => {
         const claim = next?.durabilityClaim()
         world.note({ crash: at, depth, commit: claim?.commit, change: claim?.throughMutation })
@@ -167,6 +191,13 @@ interface Work {
   change(numbers: readonly number[]): Promise<unknown>
   /** Save everything changed so far. */
   sync(): Promise<unknown>
+  /** Compare the volume with what it answered. Nothing else is under way. */
+  look(): Promise<unknown>
+}
+
+/** Let virtual time pass without asking anything. */
+export function rest(world: World, ms: number): Promise<void> {
+  return new Promise((resolve) => world.schedule("rest", ms * TICKS_PER_MS, resolve))
 }
 
 /**
@@ -176,7 +207,7 @@ interface Work {
 export async function runCommands(
   world: World,
   commands: readonly Command[],
-  { change, sync }: Work,
+  { change, sync, look }: Work,
 ): Promise<void> {
   const run = async (numbers: readonly number[]): Promise<void> => {
     await change(numbers)
@@ -187,8 +218,14 @@ export async function runCommands(
     if (waits) {
       await Promise.all(underWay)
       underWay = []
+      if (world.pick("look", LOOK_ODDS) === 1) await look()
     }
-    underWay.push(run(numbers))
+    if (world.pick("pause", PAUSE_ODDS) === 1) await rest(world, PAUSE_MS)
+    const running = run(numbers)
+    // A crash during a pause ends it before anyone waits for it. Who waits later still hears.
+    running.catch(() => undefined)
+    underWay.push(running)
   }
   await Promise.all(underWay)
+  await look()
 }
