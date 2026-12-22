@@ -55,6 +55,7 @@ for (const engine of values.engines.split(",") as Engine[]) {
     const tab = await openLab(context, server.url.href, log)
     if (quotaMiB && engine === "chromium") await limitChromium(context, tab, server.url.origin, quotaMiB)
     if (values.ballast) await tab.exposeFunction("makeRoom", () => unlink(values.ballast!))
+    console.log(engine, "started")
     const result = await Promise.race([
       callLab<unknown>(tab, JSON.parse(values.arg)),
       stop.promise,
