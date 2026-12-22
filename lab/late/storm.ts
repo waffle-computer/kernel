@@ -18,6 +18,9 @@ const FAILING = 2
 const PAGE = 4096
 const KILLED = 137
 const VOLUME = "/work/v"
+/** What the volume may have, and the size of a file in it: more than the smallest cache that this runs with. */
+const VOLUME_PAGES = 2048
+const LARGE_MIB = 5
 const decoder = new TextDecoder()
 
 const pick = (below: number): number => Math.floor(Math.random() * below)
@@ -97,9 +100,9 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   }
   const mountOnce = async (number: number, text: string): Promise<void> => {
     await unmount(number)
-    const errno = await system.call<number>("mount", [VOLUME, { pages: 64 }], undefined, number)
+    const errno = await system.call<number>("mount", [VOLUME, { pages: VOLUME_PAGES }], undefined, number)
     if (errno < 0) return void failures.push(`mount: ${errno}`)
-    const got = await shell(number, `mkdir -p ${VOLUME}/a/b; echo ${text} >${VOLUME}/a/b/c; cat ${VOLUME}/a/b/c; cp /usr/bin/clear ${VOLUME}/big; late mv ${VOLUME}/a /work/a; rm ${VOLUME}/big`)
+    const got = await shell(number, `mkdir -p ${VOLUME}/a/b; echo ${text} >${VOLUME}/a/b/c; cat ${VOLUME}/a/b/c; cp /usr/bin/clear ${VOLUME}/big; late mv ${VOLUME}/a /work/a; rm ${VOLUME}/big; late big ${VOLUME}/large ${LARGE_MIB} 1 >/dev/null || echo wrong`)
     if (got!.out !== `${text}\nCross-device link\n` && !got!.err.includes("Killed") && got!.status !== KILLED) failures.push(`in the volume: ${JSON.stringify(got)}`)
     counts.mounts++
   }
