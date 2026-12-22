@@ -1,7 +1,9 @@
 import { expect, jest, test } from "bun:test"
+import { RECHECK_MS, useLifetimeRecheckClock } from "../core/lifetime.js"
 import { WorkerLifetimeType } from "../core/worker-exit-lock.js"
 import { outcomeWord } from "../proc/outcome.js"
 import { WorkerExitObserver, WorkerImage } from "../browser/process-broker/worker-image.js"
+import { manualClock } from "./fixtures/manual-clock.js"
 import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 
 // Before it ends a Worker it just posted, `WorkerImage.terminate` waits, within a bound, for the
@@ -124,5 +126,63 @@ test("an expired bootstrap cannot restart its wait or prove an unidentified exit
   } finally {
     observer.cancel()
     jest.useRealTimers()
+  }
+})
+
+const WORKER = "cancelled-worker"
+
+/** The page took the claim of a Worker that may have begun to name itself, and stops it. */
+function closed(client?: string) {
+  const locks = new FakeLocks()
+  const observer = new WorkerExitObserver()
+  const { anchors } = observer.armLifetime(locks as unknown as LockManager)
+  if (client) for (const anchor of anchors) void locks.manager(client).request(anchor, () => {})
+  const exit = Promise.withResolvers<boolean>()
+  observer.whenExited(exit.resolve)
+  return { locks, observer, exit: exit.promise }
+}
+
+const settledSoon = (exit: Promise<boolean>) =>
+  Promise.race([exit, Bun.sleep(1).then(() => PENDING)])
+
+test("a closed Worker that queued nothing has ended", async () => {
+  const { observer, exit } = closed()
+  try {
+    observer.expectClosedExit(undefined)
+    expect(await settledWithin(exit)).toBe(REPORTED)
+    expect(await exit).toBe(true)
+  } finally {
+    observer.cancel()
+  }
+})
+
+test("a closed Worker that began to name itself is waited out", async () => {
+  const { locks, observer, exit } = closed(WORKER)
+  const { clock, advance } = manualClock()
+  const restore = useLifetimeRecheckClock(locks as unknown as LockManager, {
+    schedule: (run, ms) => clock.after(ms, () => void run()),
+  })
+  try {
+    observer.expectClosedExit(undefined)
+    expect(await settledSoon(exit)).toBe(PENDING)
+    locks.exit(WORKER)
+    advance(RECHECK_MS)
+    expect(await exit).toBe(true)
+  } finally {
+    restore()
+    observer.cancel()
+  }
+})
+
+test("a closed Worker that was refused a name has ended", async () => {
+  const { observer, report } = armed()
+  try {
+    report()
+    const exit = Promise.withResolvers<boolean>()
+    observer.whenExited(exit.resolve)
+    observer.expectClosedExit(undefined)
+    expect(await exit.promise).toBe(true)
+  } finally {
+    observer.cancel()
   }
 })

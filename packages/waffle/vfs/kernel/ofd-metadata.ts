@@ -9,7 +9,8 @@ import { FDFLAG_APPEND, FDFLAG_NONBLOCK } from "../../core/fd-flags.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { OpenAccess, type OpenAccessValue } from "../../core/open-access.js"
-import { endpointInode, SlotKind } from "../../core/slot-kind.js"
+import { DeviceEndpoint, endpointInode, SlotKind } from "../../core/slot-kind.js"
+import type { EndpointHolds } from "./endpoint-holds.js"
 import type { VfsOpenFile } from "../ofd.js"
 import type { CallerContext, PathStat } from "../types.js"
 import type { CanonicalOfd, CanonicalOfdResource } from "./ofd.js"
@@ -154,5 +155,36 @@ export function endpointStat(ofd: CanonicalOfd, caller: CallerContext): PathStat
       content: "0",
       metadata: "0",
     },
+  }
+}
+
+/** A socket interest requires an epoll description. Neither it nor the endpoint can sleep. */
+export function canRebindForWake(
+  ofd: CanonicalOfd,
+  holds: EndpointHolds<CanonicalOfd> | undefined,
+): boolean {
+  const resource = ofd.resource
+  switch (resource.kind) {
+    case OfdResourceKind.VFS:
+      return (
+        resource.file.nodeKind === NodeKinds.FILE || resource.file.nodeKind === NodeKinds.DIRECTORY
+      )
+    case OfdResourceKind.PATH:
+      return true
+    case OfdResourceKind.DEVICE:
+      return (
+        resource.deviceKind === DeviceEndpoint.NULL ||
+        resource.deviceKind === DeviceEndpoint.SYNTHETIC_FILE
+      )
+    case OfdResourceKind.TTY:
+      // Only holdEndpoint can bind a TTY description, and only to a TERMINAL hold.
+      return holds?.holds(ofd) === true
+    case OfdResourceKind.SOCKET_END:
+    case OfdResourceKind.PIPE_END:
+    case OfdResourceKind.SIGNALFD:
+    case OfdResourceKind.EVENTFD:
+    case OfdResourceKind.TIMERFD:
+    case OfdResourceKind.EPOLL:
+      return false
   }
 }

@@ -5,18 +5,22 @@ import type { PreloadedProgram } from "../../../proc/supervisor/kept-images.js"
 import { ProcessErrno, ProcessError } from "../../../proc/types.js"
 import type { WorkerProcessBroker } from "../../../proc/worker-broker.js"
 import type { WorkerProcessTransport } from "../../../proc/worker-client.js"
+import { refuseUntil } from "../../../programs/preview1.js"
 import type { BrowserProcessBrokerOptions } from "../contracts.js"
 import { filesystemIdentity } from "../descriptor-transport.js"
 import type { InPlaceExecCandidate, WorkerAdmissions } from "../worker-plan.js"
 import type { ReadyWorkerPool } from "../worker-pool.js"
 import { PreloadedImage } from "./preloaded-image.js"
 
-export interface InPlaceExecPlanner {
+/** What the image owner decides about an exec before its program is charged. */
+export interface ExecPlanner {
   plan(
     pid: number,
     resolved: ResolvedExecutable,
     transport: WorkerProcessTransport,
   ): InPlaceExecCandidate | undefined
+  /** The page code that an image of `module` needs, while it has not loaded. */
+  loading(module: WebAssembly.Module): Promise<void> | undefined
 }
 
 /** What an `exec` holds for its new program while the old one can still carry on. */
@@ -29,7 +33,7 @@ export class ExecReservations {
       readonly workers: ReadyWorkerPool
     },
     private readonly host: { suspended(): boolean; report(error: unknown): void },
-    private readonly inPlace?: InPlaceExecPlanner,
+    private readonly planner?: ExecPlanner,
   ) {}
 
   /**
@@ -48,10 +52,12 @@ export class ExecReservations {
     const transport = this.owners.transport.execSuccessor(pid)
     if (!transport) throw new ProcessError(ProcessErrno.SRCH, "exec successor is gone")
     const { module } = resolved
+    const loading = this.planner?.loading(module)
+    if (loading) throw refuseUntil(loading, "Waiting for the program's page code")
     const laneId = filesystemIdentity(transport).laneId
     const keptImage = kept instanceof PreloadedImage ? kept : undefined
     if (!keptImage) {
-      const candidate = this.inPlace?.plan(pid, resolved, transport)
+      const candidate = this.planner?.plan(pid, resolved, transport)
       if (candidate)
         return this.admissions.reserveInPlace(transport, executable, laneId, module, candidate)
     }

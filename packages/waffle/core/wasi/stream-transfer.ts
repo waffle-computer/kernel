@@ -18,6 +18,13 @@ interface StreamCaller {
   readonly raiseSigpipe?: (() => void) | undefined
 }
 
+/** A participating read can take one terminal turn under the same descriptor and restart loop. */
+export type TerminalRead = (
+  stream: Stream,
+  chunks: readonly Uint8Array[],
+  nonblocking: boolean,
+) => number | undefined
+
 /** Read into `chunks` from `entry`'s pipe, terminal or device, as one call. */
 export function readStream(
   caller: StreamCaller,
@@ -25,9 +32,14 @@ export function readStream(
   entry: Descriptor,
   resource: Stream,
   chunks: readonly Uint8Array[],
+  terminalRead?: TerminalRead,
 ): number {
   const blocking = !(liveStreamFlags(resource, caller.fs) & FDFLAG_NONBLOCK)
   const replaceable = mayBeReplaced(caller, table, resource)
+  if (terminalRead && resource.kind === NodeKinds.TERMINAL && !replaceable) {
+    const result = terminalRead(resource, chunks, !blocking)
+    if (result !== undefined) return blocking ? orReplaced(entry, result) : result
+  }
   if (blocking && !replaceable) return orReplaced(entry, resource.read(chunks))
   if (blocking) caller.parkIfJobStopped?.()
   const ready = (blocking ? readNow(resource, chunks) : resource.tryRead?.(chunks)) ?? -ENOTSUP
