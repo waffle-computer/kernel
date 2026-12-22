@@ -12,7 +12,7 @@ import {
   type ParentLink,
   type ReadlinkResult,
 } from "../types.js"
-import type { CowBTree } from "./btree.js"
+import { evictOldest, type CowBTree } from "./btree.js"
 import {
   decodeDirEntry,
   decodeFileBlock,
@@ -90,8 +90,7 @@ export function cacheDiskDataBlock(
   }
   if (host.dataCache.has(pbn)) host.dataCache.delete(pbn)
   else if (host.dataCache.size >= host.dataCacheLimit) {
-    const oldest = host.dataCache.keys().next().value
-    if (oldest !== undefined) host.dataCache.delete(oldest)
+    evictOldest(host.dataCache, host.dataCacheLimit)
   }
   host.dataCache.set(pbn, entry)
   return entry
