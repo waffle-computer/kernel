@@ -1,0 +1,358 @@
+{
+ "printf 'a 1\\nb 2\\na 3\\n' | awk '{s[$1]+=$2} END {print s[\"a\"], s[\"b\"], NR}'": {
+  "out": "4 2 3\n",
+  "status": 0
+ },
+ "seq 1 1000 | awk 'BEGIN{OFS=\"-\"} $1%250==0 {print $1,sqrt($1*4); n++} END{printf \"%05.1f %s\\n\", n, toupper(\"done\")}'": {
+  "out": "250-31.6228\n500-44.7214\n750-54.7723\n1000-63.2456\n004.0 DONE\n",
+  "status": 0
+ },
+ "awk 'BEGIN { while ((\"echo x; echo y\" | getline line) > 0) print \"got\", line; close(\"echo x; echo y\"); print \"b\\na\" | \"sort\"; close(\"sort\"); system(\"echo from system; exit 3\"); print \"end\" }'": {
+  "out": "got x\ngot y\na\nb\nfrom system\nend\n",
+  "status": 0
+ },
+ "printf 'one,two\\nthree,four\\n' >f; awk -F, -v n=2 '{print $n > \"out\"} END{close(\"out\"); while((getline l < \"out\")>0) print \"r\", l}' f; cat out": {
+  "out": "r two\nr four\ntwo\nfour\n",
+  "status": 0
+ },
+ "echo \"foo bar foo\" | awk '{gsub(/foo/,\"[&]\"); print; print match($0,/bar/), length($0), substr($0,3,4); exit 7}'; echo $?": {
+  "out": "[foo] bar [foo]\n7 15 oo] \n7\n",
+  "status": 0
+ },
+ "printf abc >f; b2sum f; b2sum f >s; b2sum -c s; seq 1 100000 | b2sum": {
+  "out": "ba80a53f981c4d0d6a2797b69f12f6e94c212f14685ac4b74b12bb6fdbffa2d17d87c5392aab792dc252d5de4533cc9518d38aa8dbf1925ab92386edd4009923  f\nf: OK\n7952fbd25f30b90c3ef3ce1904074581650af19c1cf605143fb0b2eb3fd60fadc75d563ac7218bb4cafa5bec4effc4f474bc4c3ddc17df42ff3b2dc4e4d492a2  -\n",
+  "status": 0
+ },
+ "printf 'a\\n\\nb\\n' >f; cat f f - <f; cat -n f; cat nosuch 2>/dev/null; echo $?": {
+  "out": "a\n\nb\na\n\nb\na\n\nb\n     1\ta\n     2\t\n     3\tb\n1\n",
+  "status": 0
+ },
+ "seq 1 30000 >f; cat f f f | wc": {
+  "out": "  90000   90000  506682\n",
+  "status": 0
+ },
+ "cat -A <<X\na\tb\nX": {
+  "out": "a^Ib$\n",
+  "status": 0
+ },
+ "printf abc >f; cksum f; seq 1 100000 | cksum": {
+  "out": "1219131554 3 f\n2052179976 588895\n",
+  "status": 0
+ },
+ "clear": {
+  "out": "\u001b[H\u001b[2J\u001b[3J",
+  "status": 0
+ },
+ "echo abc >a; echo abd >b; cmp a b; echo $?; cmp a a; echo $?; cmp -s a b; echo $?; cmp -l a b; cmp a nosuch 2>/dev/null; echo $?": {
+  "out": "a b differ: char 3, line 1\n1\n0\n1\n3 143 144\n2\n",
+  "status": 0
+ },
+ "mkdir -p t/a/b t/c; seq 1 50 >t/a/one; seq 40 90 >t/a/b/two; echo 'hello world' >t/c/three; (cd t/c; cp -s ../a/one link); cp -r t u; diff -r t u && echo same; cp t/a/one x; cp x y; cmp x y && echo eq; cp nosuch z 2>/dev/null; echo $?; cp t z 2>/dev/null; echo $?": {
+  "out": "same\neq\n1\n1\n",
+  "status": 0
+ },
+ "umask 026; echo a >a; touch -d '2020-01-02 03:04:05 UTC' a; cp -p a b; ls -l b | cut -c1-10; date -u -r b +%s": {
+  "out": "-rw-r-----\n1577934245\n",
+  "status": 0
+ },
+ "mkdir -p t/a/b t/c; seq 1 50 >t/a/one; seq 40 90 >t/a/b/two; echo 'hello world' >t/c/three; (cd t/c; cp -s ../a/one link); cp -a t u; ls -l u/c | grep -c '^l'; cat u/c/link | wc -l; cp t/a/one t/c/three u; ls u": {
+  "out": "1\n50\na\nc\none\nthree\n",
+  "status": 0
+ },
+ "seq 1 200000 >big; cp big big2; cmp big big2 && wc -c <big2; echo old >f; cp -f big f; wc -l <f": {
+  "out": "1288895\n200000\n",
+  "status": 0
+ },
+ "printf 'a:b:c\\nd:e:f\\n' | cut -d: -f2-; echo abcdef | cut -c2-4,6; printf 'x\\ty\\n' | cut -f2": {
+  "out": "b:c\ne:f\nbcdf\ny\n",
+  "status": 0
+ },
+ "dash -c 'set -- a \"b c\"; for x; do echo \"<$x>\"; done; echo $#'; dash -c 'exit 3'; echo $?; echo 'echo in $0 $1' >s; dash s one; echo 'read x; echo got $x' >r; echo line | dash r": {
+  "out": "127\n",
+  "status": 127
+ },
+ "x=$(cat <<X\none $((1+2)) $(echo sub)\nX\n); echo \"$x\"; cat <<'X' | wc -l\n$no\n`no`\nX\n": {
+  "out": "one 3 sub\n2\n",
+  "status": 0
+ },
+ "umask 027; echo >f; ls -l f | cut -c1-10; umask; ulimit -n 20; ulimit -n; sh -c 'ulimit -n'": {
+  "out": "-rw-r-----\n0027\n20\n20\n",
+  "status": 0
+ },
+ "f() { local a=$1; [ $a -le 1 ] && { echo 1; return; }; echo $((a * $(f $((a-1))))); }; f 10; getopts ab: o -b val; echo $o $OPTARG; case abc in a*c) echo glob;; esac; echo ${x:-def} ${PATH%%:*}": {
+  "out": "3628800\nb val\nglob\ndef /usr/bin\n",
+  "status": 0
+ },
+ "seq 1 5 | while read a; do echo $a; done | tail -n 2; { echo out; echo err >&2; } 2>&1 | sort; (cd /tmp; pwd); pwd; exec 5>f; echo five >&5; exec 5>&-; cat f; test -s f && echo big": {
+  "out": "4\n5\nerr\nout\n/tmp\n/work\nfive\nbig\n",
+  "status": 0
+ },
+ "sleep 5 & p=$!; kill $p; wait $p; echo $?; (exit 4) & wait $!; echo $?; trap 'echo usr1' USR1; kill -USR1 $$; echo after; trap - USR1; (kill -9 $(sh -c 'echo $PPID')); echo $?": {
+  "out": "143\n4\nusr1\nafter\n137\n",
+  "status": 0
+ },
+ "date -u -d @1700000000 +%Y-%m-%dT%H:%M:%S; date -u -d '2024-02-29 12:00:00 UTC' +%s; touch -d @86400 f; date -u -r f +%F; [ $(date +%s) -gt 1700000000 ] && echo now": {
+  "out": "2023-11-14T22:13:20\n1709208000\n1970-01-02\nnow\n",
+  "status": 0
+ },
+ "seq 1 1000 | dd bs=100 count=2 2>/dev/null | wc -c; dd if=/dev/zero of=z bs=1024 count=100 2>/dev/null; wc -c <z; printf XY | dd of=z bs=1 seek=10 conv=notrunc 2>/dev/null; wc -c <z; head -c 12 z | tail -c 2": {
+  "out": "200\n102400\n102400\nXY",
+  "status": 0
+ },
+ "printf 'a\\nb\\nc\\n' >a; printf 'a\\nx\\nc\\nd\\n' >b; diff a b; echo $?; diff -u a b | tail -n +3; diff a a; echo $?": {
+  "out": "2c2\n< b\n---\n> x\n3a4\n> d\n1\n@@ -1,3 +1,4 @@\n a\n-b\n+x\n c\n+d\n0\n",
+  "status": 0
+ },
+ "mkdir -p t/a/b t/c; seq 1 50 >t/a/one; seq 40 90 >t/a/b/two; echo 'hello world' >t/c/three; (cd t/c; cp -s ../a/one link); cp -r t u; echo more >>u/a/one; rm u/c/three; diff -rq t u; echo $?": {
+  "out": "Files t/a/one and u/a/one differ\nFiles t/c/link and u/c/link differ\nOnly in t/c: three\n1\n",
+  "status": 0
+ },
+ "seq 1 5000 >a; seq 1 5000 | sed 's/77$/x/' >b; diff a b | wc; diff -y -W 20 a b | wc -l": {
+  "out": "    200     300    1306\n5000\n",
+  "status": 0
+ },
+ "/usr/bin/echo -n a; /usr/bin/echo b c; /usr/bin/echo": {
+  "out": "ab c\n\n",
+  "status": 0
+ },
+ "env -i A=1 B='2 3' env; env X=y sh -c 'echo $X'; env -u HOME sh -c 'echo ${HOME-none}'; env nosuch 2>/dev/null; echo $?; env false 2>/dev/null; env sh -c 'exit 5'; echo $?": {
+  "out": "A=1\nB=2 3\ny\nnone\n127\n5\n",
+  "status": 0
+ },
+ "mkdir -p t/a/b t/c; seq 1 50 >t/a/one; seq 40 90 >t/a/b/two; echo 'hello world' >t/c/three; (cd t/c; cp -s ../a/one link); find t | sort; find t -name 't*' -type f | sort; find t -type l; find t -size +0 -type f | wc -l; find t -maxdepth 1 | sort": {
+  "out": "t\nt/a\nt/a/b\nt/a/b/two\nt/a/one\nt/c\nt/c/link\nt/c/three\nt/a/b/two\nt/c/three\nt/c/link\n3\nt\nt/a\nt/c\n",
+  "status": 0
+ },
+ "mkdir -p t/a/b t/c; seq 1 50 >t/a/one; seq 40 90 >t/a/b/two; echo 'hello world' >t/c/three; (cd t/c; cp -s ../a/one link); find t -type f -exec wc -l {} \\; | sort; find t -type f -exec cat {} + | wc -l; find t -name one -delete; find t -type f -print0 | xargs -0 ls | sort; find nosuch 2>/dev/null; echo $?": {
+  "out": "1 t/c/three\n50 t/a/one\n51 t/a/b/two\n102\nt/a/b/two\nt/c/three\n1\n",
+  "status": 0
+ },
+ "mkdir d; touch -d '2001-01-01' d/old; touch d/new; find d -type f -mtime +100; find d -newer d/old -type f; find d -empty | sort": {
+  "out": "d/old\nd/new\nd/new\nd/old\n",
+  "status": 0
+ },
+ "git init -q . && git config user.name a && git config user.email a@b.c && echo x >f && git add f && git commit -q -m one && git log --format=%s && git status --short && git ls-files": {
+  "out": "one\nf\n",
+  "status": 0
+ },
+ "git --version | cut -d' ' -f1-2": {
+  "out": "git version\n",
+  "status": 0
+ },
+ "printf 'one\\ntwo\\nthree\\n' >f; grep -n t f; grep -c o f; grep -v o f; grep -E '^(one|three)$' f; grep zzz f; echo $?; grep -q one f; echo $?; grep x nosuch 2>/dev/null; echo $?": {
+  "out": "2:two\n3:three\n2\nthree\none\nthree\n1\n0\n2\n",
+  "status": 0
+ },
+ "mkdir -p t/a/b t/c; seq 1 50 >t/a/one; seq 40 90 >t/a/b/two; echo 'hello world' >t/c/three; (cd t/c; cp -s ../a/one link); grep -r 45 t | sort; grep -rl hello t; grep -Eo '[0-9]+5' t/a/one | tail -n 1; grep -i HELLO t/c/three; seq 1 100 | grep -A1 -B1 '^50$'": {
+  "out": "t/a/b/two:45\nt/a/one:45\nt/c/three\n45\nhello world\n49\n50\n51\n",
+  "status": 0
+ },
+ "seq 1 100 | head -n 3; seq 1 100 >f; head -c 5 f; head -n -98 f; head -n1 f f": {
+  "out": "1\n2\n3\n1\n2\n31\n2\n==> f <==\n1\n\n==> f <==\n1\n",
+  "status": 0
+ },
+ "echo '{\"a\":[1,2,{\"b\":\"x\"}],\"c\":null}' | jq -c '.a[2].b, (.a|length), .c'; echo '[3,1,2]' | jq -c 'sort, add, map(.*2)'; jq -n '{a:1}'; echo '{' | jq . 2>/dev/null; echo $?": {
+  "out": "\"x\"\n3\nnull\n[1,2,3]\n6\n[6,2,4]\n{\n  \"a\": 1\n}\n5\n",
+  "status": 0
+ },
+ "seq 1 2000 | jq -s 'map(select(. % 7 == 0)) | add'; echo '{\"k\":\"v\"}' | jq -r 'to_entries[] | \"\\(.key)=\\(.value)\"'": {
+  "out": "285285\nk=v\n",
+  "status": 0
+ },
+ "mkdir -p t/a/b t/c; seq 1 50 >t/a/one; seq 40 90 >t/a/b/two; echo 'hello world' >t/c/three; (cd t/c; cp -s ../a/one link); ls t; ls -a t; ls -1 t/a; ls -R t; ls -l t/a/one | cut -c1-10; ls nosuch 2>/dev/null; echo $?; ls -d t/*/": {
+  "out": "a\nc\n.\n..\na\nc\nb\none\nt:\na\nc\n\nt/a:\nb\none\n\nt/a/b:\ntwo\n\nt/c:\nlink\nthree\n-rw-r--r--\n2\nt/a/\nt/c/\n",
+  "status": 0
+ },
+ "touch b a c; mkdir d; ls -F; ls -r; touch -d 2001-01-01 b; ls -t | tail -n 1; ls | cat": {
+  "out": "a\nb\nc\nd/\nd\nc\nb\na\nb\na\nb\nc\nd\n",
+  "status": 0
+ },
+ "printf abc >f; md5sum f; md5sum f >s; md5sum -c s; seq 1 200000 | md5sum": {
+  "out": "900150983cd24fb0d6963f7d28e17f72  f\nf: OK\n0e10426a1d5bddffcef02f1345787128  -\n",
+  "status": 0
+ },
+ "mkdir a; mkdir a 2>/dev/null; echo $?; mkdir -p a/b/c; mkdir -m 700 p; ls -ld p | cut -c1-10; mkdir x/y 2>/dev/null; echo $?; find . | sort": {
+  "out": "1\ndrwx------\n1\n.\n./a\n./a/b\n./a/b/c\n./p\n",
+  "status": 0
+ },
+ "echo 1 >a; mv a b; cat b; mkdir d; mv b d; cat d/b; mv d e; ls e; echo 2 >x; echo 3 >y; mv x y; cat y; mv nosuch z 2>/dev/null; echo $?; mkdir k; mv e k; find k | sort": {
+  "out": "1\n1\nb\n2\n1\nk\nk/e\nk/e/b\n",
+  "status": 0
+ },
+ "seq 1 40000 >/tmp/mvf; mv /tmp/mvf here; wc -l <here; ls /tmp/mvf 2>/dev/null; echo $?": {
+  "out": "40000\n2\n",
+  "status": 0
+ },
+ "printf 'a\\n\\nb\\n' | nl; printf 'a\\nb\\n' | nl -ba -w2 -s:": {
+  "out": "     1\ta\n       \n     2\tb\n 1:a\n 2:b\n",
+  "status": 0
+ },
+ "mkdir -p t/a/b t/c; seq 1 50 >t/a/one; seq 40 90 >t/a/b/two; echo 'hello world' >t/c/three; (cd t/c; cp -s ../a/one link); rm t/c/link; rm t 2>/dev/null; echo $?; rm -r t/a; ls t; rm -rf t nosuch; echo $?; ls | wc -l; rm nosuch 2>/dev/null; echo $?": {
+  "out": "1\nc\n0\n0\n1\n",
+  "status": 0
+ },
+ "mkdir d; i=0; while [ $i -lt 300 ]; do : >d/f$i; i=$((i+1)); done; ls d | wc -l; rm d/f1*; ls d | wc -l; rm -rf d; [ -e d ] || echo gone": {
+  "out": "300\n189\ngone\n",
+  "status": 0
+ },
+ "mkdir -p t/a/b t/c; seq 1 50 >t/a/one; seq 40 90 >t/a/b/two; echo 'hello world' >t/c/three; (cd t/c; cp -s ../a/one link); rg hello t; rg -c 5 t | sort; rg -n '^4[0-2]$' t/a/one; rg zzz t; echo $?; rg --files t | sort; rg -l 45 t | sort; echo 'foo bar' | rg -o 'b.r'": {
+  "out": "t/c/three:hello world\nt/a/b/two:14\nt/a/one:6\n40:40\n41:41\n42:42\n1\nt/a/b/two\nt/a/one\nt/c/three\nt/a/b/two\nt/a/one\nbar\n",
+  "status": 0
+ },
+ "mkdir -p t/a/b t/c; seq 1 50 >t/a/one; seq 40 90 >t/a/b/two; echo 'hello world' >t/c/three; (cd t/c; cp -s ../a/one link); rg-threads -c 5 t | sort": {
+  "out": "",
+  "status": 0
+ },
+ "printf 'one\\ntwo\\nthree\\n' >f; sed 's/o/0/g' f; sed -n '2p' f; sed '1d;$s/t/T/' f; sed -E 's/(t)(.)/\\2\\1/' f; sed -i 's/one/1/' f; cat f": {
+  "out": "0ne\ntw0\nthree\ntwo\ntwo\nThree\none\nwto\nhtree\n1\ntwo\nthree\n",
+  "status": 0
+ },
+ "seq 1 20 | sed -n '/5/,/8/p'; seq 1 3 | sed 'a\\\nx'; seq 1 4 | sed 'N;s/\\n/+/'; seq 1 3 | sed '1!G;h;$!d'; echo a/b | sed 's|/|-|;y/ab/AB/'; seq 1 9 | sed -e '3q'": {
+  "out": "5\n6\n7\n8\n15\n16\n17\n18\n1\nx\n2\nx\n3\nx\n1+2\n3+4\n3\n2\n1\nA-B\n1\n2\n3\n",
+  "status": 0
+ },
+ "seq 3; seq 2 2 6; seq 5 -2 1; seq -s, 1 5; seq -w 8 10; seq 0 0.5 1": {
+  "out": "1\n2\n3\n2\n4\n6\n5\n3\n1\n1,2,3,4,5\n08\n09\n10\n0.0\n0.5\n1.0\n",
+  "status": 0
+ },
+ "printf abc >f; sha1sum f; sha1sum f >s; sha1sum -c s; seq 1 100000 | sha1sum": {
+  "out": "a9993e364706816aba3e25717850c26c9cd0d89d  f\nf: OK\n9dc4a47b7b3c9a36667a2ce402baf429afb9c17f  -\n",
+  "status": 0
+ },
+ "printf abc >f; sha224sum f; sha224sum f >s; sha224sum -c s; seq 1 100000 | sha224sum": {
+  "out": "23097d223405d8228642a477bda255b32aadbce4bda0b3f7e36c9da7  f\nf: OK\n80926f0795e2215fd62f126d73847d886b90633753671d07a279aede  -\n",
+  "status": 0
+ },
+ "printf abc >f; sha256sum f; sha256sum f >s; sha256sum -c s; seq 1 100000 | sha256sum": {
+  "out": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad  f\nf: OK\nb2bc7d3f8b652d2ec96865b68ad8f80e22cca174abe1aed7889e242a747d590f  -\n",
+  "status": 0
+ },
+ "printf abc >f; sha384sum f; sha384sum f >s; sha384sum -c s; seq 1 100000 | sha384sum": {
+  "out": "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7  f\nf: OK\n037d012357359aa827978fb8b60b70ca7749cfb6669e1d1b76e5142976157c81f3b128405e34e73417e30932cb6da1d7  -\n",
+  "status": 0
+ },
+ "printf abc >f; sha512sum f; sha512sum f >s; sha512sum -c s; seq 1 100000 | sha512sum": {
+  "out": "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f  f\nf: OK\nda6347991e8683a5f043d408b0a494dd189750a501f0cf293ae82cea13a1244ce49a232e1686fdb9fd40c001c5214fca656e776c8041153e787927addd47035a  -\n",
+  "status": 0
+ },
+ "sleep 0; echo $?; sleep 0.05 && echo slept; sleep x 2>/dev/null; echo $?": {
+  "out": "0\nslept\n1\n",
+  "status": 0
+ },
+ "printf 'b 2\\na 10\\nc 1\\n' >f; sort f; sort -k2n f; sort -r f; sort -t' ' -k2 f; printf '3\\n1\\n3\\n' | sort -u; printf '10\\n9\\n' | sort -n -c 2>/dev/null; echo $?; sort -o f f; cat f": {
+  "out": "a 10\nb 2\nc 1\nc 1\nb 2\na 10\nc 1\nb 2\na 10\nc 1\na 10\nb 2\n1\n3\n1\na 10\nb 2\nc 1\n",
+  "status": 0
+ },
+ "seq 1 60000 | sort -R | sort -n | cksum; seq 1 60000 | sort | cksum; seq 1 300000 | sort -rn | head -n 1; printf '1K\\n2M\\n3\\n' | sort -h; printf 'v1.10\\nv1.9\\n' | sort -V": {
+  "out": "1151633447 348894\n899507396 348894\n300000\n3\n1K\n2M\nv1.9\nv1.10\n",
+  "status": 0
+ },
+ "seq 1 200000 >f; sort -S 100K f | cksum; ls /tmp | wc -l": {
+  "out": "1858300415 1288895\n0\n",
+  "status": 0
+ },
+ "printf abc | sum; printf abc | sum -s": {
+  "out": "16556     1\n294 1\n",
+  "status": 0
+ },
+ "seq 1 100 | tail -n 3; seq 1 100 >f; tail -c 5 f; tail -n +98 f; tail -n1 f f; seq 1 200000 | tail -n 1": {
+  "out": "98\n99\n100\n\n100\n98\n99\n100\n==> f <==\n100\n\n==> f <==\n100\n200000\n",
+  "status": 0
+ },
+ "mkdir -p t/a/b t/c; seq 1 50 >t/a/one; seq 40 90 >t/a/b/two; echo 'hello world' >t/c/three; (cd t/c; cp -s ../a/one link); tar cf t.tar t; tar tf t.tar | sort; mkdir x; cd x; tar xf ../t.tar; cd ..; diff -r t x/t && echo same; ls -l x/t/c/link | cut -c1": {
+  "out": "t/\nt/a/\nt/a/b/\nt/a/b/two\nt/a/one\nt/c/\nt/c/link\nt/c/three\nsame\nl\n",
+  "status": 0
+ },
+ "umask 026; mkdir -p t/a/b t/c; seq 1 50 >t/a/one; seq 40 90 >t/a/b/two; echo 'hello world' >t/c/three; (cd t/c; cp -s ../a/one link); touch -d '2010-10-10 10:10:10 UTC' t/a/one t/a; tar cf - t | (mkdir y; cd y; tar xf -); ls -l y/t/a/one | cut -c1-10; date -u -r y/t/a/one +%s; date -u -r y/t/a +%s": {
+  "out": "-rw-r-----\n1286705410\n1286705410\n",
+  "status": 0
+ },
+ "mkdir -p t/a/b t/c; seq 1 50 >t/a/one; seq 40 90 >t/a/b/two; echo 'hello world' >t/c/three; (cd t/c; cp -s ../a/one link); tar czf t.tgz t; tar tzf t.tgz | wc -l; mkdir z; tar xzf t.tgz -C z; cat z/t/a/one | wc -l; tar cf u.tar -C t a; tar tf u.tar | head -n 1; tar xf u.tar -O a/one 2>/dev/null | tail -n 1": {
+  "out": "8\n50\na/\n50\n",
+  "status": 0
+ },
+ "touch a; ls; touch -c b; ls; touch -d '2020-05-05 00:00:00 UTC' a; date -u -r a +%s; touch -r a c; date -u -r c +%s; touch x/y 2>/dev/null; echo $?; touch -a a; date -u -r a +%s; touch -m a; [ $(date -r a +%s) -gt 1700000000 ] && echo new": {
+  "out": "a\na\n1588636800\n1588636800\n1\n1588636800\nnew\n",
+  "status": 0
+ },
+ "echo hello | tr a-y b-z; echo hello | tr -d l; echo aabbcc | tr -s a-c; echo 'a b' | tr ' ' '\\n'; seq 1 50000 | tr '\\n' ' ' | wc -c; echo abc | tr -c 'ab\\n' x": {
+  "out": "ifmmp\nheo\nabc\na\nb\n288894\nabx\n",
+  "status": 0
+ },
+ "printf 'a\\na\\nb\\na\\n' >f; uniq f; uniq -c f; uniq -d f; uniq -u f; sort f | uniq -c | sort -rn | head -n 1": {
+  "out": "a\nb\na\n      2 a\n      1 b\n      1 a\na\nb\na\n      3 a\n",
+  "status": 0
+ },
+ "printf 'a b\\nc\\n' >f; wc f; wc -l f f; wc -c <f; wc -w <f; seq 1 300000 | wc; printf 'h\\303\\251\\n' | wc -c": {
+  "out": "2 3 6 f\n 2 f\n 2 f\n 4 total\n6\n3\n 300000  300000 1988895\n4\n",
+  "status": 0
+ },
+ "which cat; which sh cat | wc -l; which nosuch 2>/dev/null; echo $?": {
+  "out": "/usr/bin/cat\n2\n1\n",
+  "status": 0
+ },
+ "seq 1 10 | xargs; seq 1 10 | xargs -n 4; echo 'a b' | xargs -n1 echo x; seq 1 3 | xargs -I{} echo '<{}>'; echo nosuch | xargs ls 2>/dev/null; echo $?": {
+  "out": "1 2 3 4 5 6 7 8 9 10\n1 2 3 4\n5 6 7 8\n9 10\nx a\nx b\n<1>\n<2>\n<3>\n123\n",
+  "status": 0
+ },
+ "seq 1 2000 | xargs echo | wc; seq 1 20 | xargs -P 4 -n 1 sh -c 'echo $0' | sort -n | tail -n 2; printf 'a\\0b c\\0' | xargs -0 -n1 echo; : | xargs echo none; seq 1 3 | xargs sh -c 'exit 1'; echo $?": {
+  "out": "      1    2000    8893\n19\n20\na\nb c\nnone\n123\n",
+  "status": 0
+ },
+ "python3 -c 'import sys; print(sum(range(10**5)), sys.version_info >= (3, 13), sys.argv)' a b; python3 -c 'raise SystemExit(4)'; echo $?; echo 'print(input()[::-1])' >r.py; echo abc | python3 r.py": {
+  "out": "4999950000 True ['-c', 'a', 'b']\n4\ncba\n",
+  "status": 0
+ },
+ "cat >p.py <<'X'\nimport os, json, re, hashlib, tempfile, shutil, pathlib, collections, datetime, struct, zlib, random, csv, io, glob\np = pathlib.Path(\"d/e\"); p.mkdir(parents=True); (p / \"f.txt\").write_text(\"h\\u00E9llo\\nworld\\n\")\nprint((p / \"f.txt\").read_text().split(), sorted(os.listdir(\"d\")), os.path.getsize(\"d/e/f.txt\"))\nos.rename(\"d/e/f.txt\", \"d/g\"); print(glob.glob(\"d/*\"), os.stat(\"d/g\").st_mode & 0o777 == 0o644 or oct(os.stat(\"d/g\").st_mode))\nshutil.copytree(\"d\", \"k\"); print(sorted(str(x) for x in pathlib.Path(\"k\").rglob(\"*\")))\nprint(json.dumps({\"a\": [1, 2.5, None]}), re.findall(r\"\\w+\", \"a bc\"), hashlib.sha256(b\"abc\").hexdigest()[:16])\nwith tempfile.TemporaryDirectory() as t: open(t + \"/x\", \"wb\").write(zlib.compress(b\"z\" * 1000)); print(len(zlib.decompress(open(t + \"/x\", \"rb\").read())), os.path.exists(t))\nprint(os.path.exists(t), collections.Counter(\"abca\").most_common(1), datetime.datetime(2024, 1, 31).isoformat(), struct.pack(\"<I\", 7))\nrandom.seed(5); print(random.randint(1, 100)); w = io.StringIO(); csv.writer(w).writerow([1, \"a,b\"]); print(w.getvalue().strip())\nwith open(\"s\", \"w+b\") as f: f.write(b\"0123456789\"); f.seek(3); print(f.read(2)); f.truncate(4); print(os.fstat(f.fileno()).st_size, os.pread(f.fileno(), 2, 1), os.pwrite(f.fileno(), b\"X\", 0))\nprint(open(\"s\").read()); shutil.rmtree(\"d\"); print(os.path.exists(\"d\")); os.utime(\"s\", (5, 6)); print(os.stat(\"s\").st_mtime); os.truncate(\"s\", 1); print(open(\"s\").read())\nX\npython3 p.py": {
+  "out": "['héllo', 'world'] ['e'] 13\n['d/e', 'd/g'] True\n['k/e', 'k/g']\n{\"a\": [1, 2.5, null]} ['a', 'bc'] ba7816bf8f01cfea\n1000 True\nFalse [('a', 2)] 2024-01-31T00:00:00 b'\\x07\\x00\\x00\\x00'\n80\n1,\"a,b\"\nb'34'\n4 b'12' 1\nX123\nFalse\n6.0\nX\n",
+  "status": 0
+ },
+ "cat >s.py <<'X'\nimport os, signal, time, select, sys\nr, w = os.pipe2(0); os.write(w, b\"ab\"); print(select.select([r], [], [], 1)[0] == [r], os.read(r, 5))\nt = time.monotonic(); time.sleep(0.03); print(time.monotonic() - t >= 0.03)\nsignal.signal(signal.SIGUSR1, lambda s, f: print(\"handler\", s)); os.kill(os.getpid(), signal.SIGUSR1)\nprint(select.select([r], [], [], 0.02)[0]); print(os.getcwd(), os.getpid() > 0, os.cpu_count() > 0)\nX\npython3 s.py": {
+  "out": "True b'ab'\nTrue\nhandler 10\n[]\n/work True True\n",
+  "status": 0
+ },
+ "cat >q.py <<'X'\nimport signal, time\nsignal.signal(signal.SIGALRM, lambda s, f: print(\"alarm\", s)); signal.setitimer(signal.ITIMER_REAL, 0.05); time.sleep(0.2)\nsignal.setitimer(signal.ITIMER_REAL, 0.02, 0.02); signal.pause(); signal.pause(); print(signal.setitimer(signal.ITIMER_REAL, 0)[1]); print(\"end\")\nX\npython3 q.py; python3 -c 'import signal, time; signal.setitimer(signal.ITIMER_REAL, 0.02); time.sleep(5)'; echo $?": {
+  "out": "alarm 14\nalarm 14\nalarm 14\n0.02\nend\n142\n",
+  "status": 0
+ },
+ "cat >r.py <<'X'\nimport os\ndef run(*argv, **more): return os.waitstatus_to_exitcode(os.waitpid(os.posix_spawnp(argv[0], argv, {**os.environ, \"V\": \"1\"}, **more), 0)[1])\nprint(run(\"echo\", \"hi\"), run(\"sh\", \"-c\", \"echo $V; exit 3\"), flush=True)\nprint(run(\"cat\", \"nosuch\", file_actions=[(os.POSIX_SPAWN_OPEN, 2, \"err\", os.O_WRONLY | os.O_CREAT, 0o644)]), os.path.getsize(\"err\") > 0, flush=True)\nr, w = os.pipe2(0); print(run(\"seq\", \"3\", file_actions=[(os.POSIX_SPAWN_DUP2, w, 1), (os.POSIX_SPAWN_CLOSE, r)])); os.close(w); print(os.read(r, 99))\ntry: run(\"nosuch\")\nexcept FileNotFoundError as e: print(\"missing\")\nprint(sum(run(\"true\" if i % 2 else \"sh\", \"-c\", \"exit 1\") if i % 2 == 0 else 0 for i in range(40)))\nX\npython3 r.py": {
+  "out": "hi\n1\n0 3\n1 True\n0\nb'1\\n2\\n3\\n'\nmissing\n20\n",
+  "status": 0
+ },
+ "/sbin/init --help >/dev/null 2>&1; [ $? -ne 126 ] && echo ran; sync; echo $?": {
+  "out": "ran\n0\n",
+  "status": 0
+ },
+ "status >/dev/null 2>&1; [ $? -ne 126 ] && echo ran": {
+  "out": "ran\n",
+  "status": 0
+ },
+ "btop --version 2>/dev/null | wc -l": {
+  "out": "3\n",
+  "status": 0
+ },
+ "a=(1 2 3); a+=(4); echo ${#a[@]} ${a[@]:1:2} ${!a[@]}; declare -A m=([x]=1 [y]=2); m[z]=3; for k in $(printf '%s\\n' \"${!m[@]}\" | sort); do echo $k=${m[$k]}; done": {
+  "out": "4 2 3 0 1 2 3\nx=1\ny=2\nz=3\n",
+  "status": 0
+ },
+ "cat <<<\"here string\"; while read -r a b; do echo \"$b-$a\"; done < <(printf '1 2\\n3 4\\n'); diff <(seq 1 3) <(seq 1 4); echo $?; echo ${PIPESTATUS[*]}; false | true; echo ${PIPESTATUS[*]}": {
+  "out": "here string\n2-1\n4-3\n3a4\n> 4\n1\n0\n1 0\n",
+  "status": 0
+ },
+ "x=Hello; echo ${x,,} ${x^^} ${x/l/L} ${x//l/L} ${x:1:3} ${#x}; [[ $x =~ ^H(.*)o$ ]] && echo ${BASH_REMATCH[1]}; printf -v y '%03d' 7; echo $y; echo {a..e} {1..10..3} x{1,2}y": {
+  "out": "hello HELLO HeLlo HeLLo ell 5\nell\n007\na b c d e 1 4 7 10 x1y x2y\n",
+  "status": 0
+ },
+ "set -o pipefail; false | cat; echo $?; mapfile -t l < <(seq 1 5); echo ${l[4]} ${#l[@]}; read -r -t 5 v <<<\"q\"; echo $v; read -t 0.05 z < <(sleep 0.3); echo $?; echo $((2**20)) $((RANDOM >= 0)); time -p true 2>/dev/null; select i in a b; do echo $i; break; done <<<1 2>/dev/null": {
+  "out": "1\n5 5\nq\n142\n1048576 1\na\n",
+  "status": 0
+ },
+ "coproc cat 2>/dev/null; echo hi >&${COPROC[1]}; read -r l <&${COPROC[0]}; echo $l; exec {COPROC[1]}>&-; wait; f() { return 7; }; f; echo $?; trap 'echo exit' EXIT; shopt -s nullglob; echo *.none; touch a1 b2; echo ?[12]; set -- $(ls); echo $#; let z=3+4; echo $z; (( z > 5 )) && echo yes": {
+  "out": "hi\n7\n\na1 b2\n2\n7\nyes\nexit\n",
+  "status": 0
+ },
+ "for i in {1..50}; do echo $i & done | sort -n | tail -n 1; wait; sleep 0.05 & sleep 0.01 & wait -n; echo $?; jobs | wc -l; kill %1 2>/dev/null; wait; seq 1 3 | (while read x; do s=$((s+x)); done; echo $s); exec 3< <(echo fd); cat <&3; type cat | head -c 6; hash -r; compgen -c ca | grep -cx cat": {
+  "out": "50\n0\n1\n6\nfd\ncat is2\n",
+  "status": 0
+ }
+}

@@ -26,7 +26,7 @@ export async function boot(trace?: (line: string) => void, more: Partial<HostOpt
   const manifest = JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
   const rows = manifest.programs.concat(GUEST_NAMES.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
   const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(`${GUEST_NAMES.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`))))
-  const at = layoutOf(LAB_SIZES)
+  const at = layoutOf({ ...LAB_SIZES, pages: Number(process.env.LAB_PAGES ?? LAB_SIZES.pages) })
   const memory = new SharedArrayBuffer(at.bytes)
   SharedStore.format(memory, at, false)
   const files = new Files(memory, at, 1)
