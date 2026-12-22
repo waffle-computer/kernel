@@ -112,7 +112,7 @@ export function installFakeBrowserStorage({ empty = false } = {}): FakeBrowserSt
     },
     onOpenSyncAccessHandle: (path) => {
       openedSyncHandles.push(path)
-      hooks.onOpenSyncAccessHandle?.(path)
+      return hooks.onOpenSyncAccessHandle?.(path)
     },
     onSyncHandleOpened: (path) => hooks.onSyncHandleOpened?.(path),
     contentionError: (name) => hooks.contentionError?.(name),

@@ -65,9 +65,11 @@ export interface FakeOpfsHooks {
   flush?(name: string): void
   close?(name: string): void
   onGetDirectory?(path: string, create: boolean): void
-  onGetFile?(path: string, create: boolean): void
+  /** The lookup waits for a returned promise, as on a slow disk. */
+  onGetFile?(path: string, create: boolean): void | Promise<void>
   onReadFile?(path: string): void
-  onOpenSyncAccessHandle?(path: string): void
+  /** The open waits for a returned promise, as on a slow disk. */
+  onOpenSyncAccessHandle?(path: string): void | Promise<void>
   /** A sync handle opened on `path`; `close` reports each one closed. */
   onSyncHandleOpened?(path: string): void
   /** The error a second handle on a held file meets, as an engine other than Chromium raises it. */
@@ -387,7 +389,8 @@ export class FakeOpfsDirectory {
 
   async getFileHandle(name: string, options?: CreateOption) {
     const path = this.childPath(name)
-    this.hooks.onGetFile?.(path, Boolean(options?.create))
+    const lookup = this.hooks.onGetFile?.(path, Boolean(options?.create))
+    if (lookup) await lookup
     this.reach(name, Boolean(options?.create))
     this.requireAttached()
     if (this.root.stalled && options?.create) return new Promise<never>(() => {})
@@ -412,7 +415,8 @@ export class FakeOpfsDirectory {
         return new Blob([this.fileAt(path).bytes.slice()])
       },
       createSyncAccessHandle: async () => {
-        this.hooks.onOpenSyncAccessHandle?.(path)
+        const opening = this.hooks.onOpenSyncAccessHandle?.(path)
+        if (opening) await opening
         this.reach(name, true)
         if (held(opened)) throw this.hooks.contentionError?.(name) ?? lockedError(name)
         opened.locked = true

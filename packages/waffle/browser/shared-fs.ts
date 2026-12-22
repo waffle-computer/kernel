@@ -26,6 +26,7 @@ import {
   isCleanAttachRefusal,
   SharedFsParkRegistry,
   ShutdownDeadlineTracker,
+  type ShutdownClock,
   SiblingLaneMap,
 } from "../vfs/worker/park-registry.js"
 import { ECANCELED } from "../core/control/errno.js"
@@ -193,6 +194,7 @@ const unprovenKernelStops = new Set<SharedFilesystem>()
 /** Test-only strategies for one `SharedFilesystem` construction; resolved once and cleared. */
 export interface SharedFilesystemStrategies {
   readonly poolClock?: SlabPoolClock
+  readonly shutdownClock?: ShutdownClock
 }
 
 const filesystemStrategies = new WeakMap<SharedFilesystemOptions, SharedFilesystemStrategies>()
@@ -377,6 +379,7 @@ export class SharedFilesystem {
     )
     this.shutdownTracker = new ShutdownDeadlineTracker(
       timeoutOption("shutdownTimeoutMs", options.shutdownTimeoutMs, DEFAULT_SHUTDOWN_TIMEOUT_MS),
+      strategies?.shutdownClock,
     )
     // Read once, before any Worker exists: a getter that throws then owns nothing to stop.
     const ownershipSignal = ownership?.signal

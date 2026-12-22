@@ -414,28 +414,43 @@ export class SiblingLaneMap {
   }
 }
 
-/** Bounds how long the kernel may go silent while disposal waits on it. */
+export interface ShutdownClock {
+  /** Run `fire` once after `delayMs`; the returned function cancels it. */
+  after(delayMs: number, fire: () => void): () => void
+}
+
+const HOST_SHUTDOWN_CLOCK: ShutdownClock = {
+  after(delayMs, fire) {
+    const timer = setTimeout(fire, delayMs)
+    return () => clearTimeout(timer)
+  },
+}
+
+/** Bounds how long the kernel may go without progress while disposal waits on it. */
 export class ShutdownDeadlineTracker {
-  private timer: ReturnType<typeof setTimeout> | undefined
+  private cancel: (() => void) | undefined
   loss: VfsOwnerLostError | undefined
 
-  constructor(private readonly timeoutMs: number) {}
+  constructor(
+    private readonly timeoutMs: number,
+    private readonly clock: ShutdownClock = HOST_SHUTDOWN_CLOCK,
+  ) {}
 
   arm(canArm: boolean, onTimeout: (loss: VfsOwnerLostError) => void): void {
-    if (this.timer !== undefined || !canArm) return
-    this.timer = setTimeout(() => {
-      this.timer = undefined
+    if (this.cancel || !canArm) return
+    this.cancel = this.clock.after(this.timeoutMs, () => {
+      this.cancel = undefined
       this.loss = new VfsOwnerLostError(
-        `VFS kernel answered nothing for ${this.timeoutMs} ms while disposal waited on it, ` +
-          "so the page stops it; writes it had not synced may be lost",
+        `VFS kernel answered nothing and finished no storage call for ${this.timeoutMs} ms while ` +
+          "disposal waited on it, so the page stops it; writes it had not synced may be lost",
       )
       onTimeout(this.loss)
-    }, this.timeoutMs)
+    })
   }
 
   clear(): void {
-    clearTimeout(this.timer)
-    this.timer = undefined
+    this.cancel?.()
+    this.cancel = undefined
   }
 
   unstoppedAfterLoss(stop: unknown): unknown {

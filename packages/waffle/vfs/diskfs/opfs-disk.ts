@@ -63,6 +63,8 @@ export interface OpfsExtentDiskOptions {
    * later request fails with `error`. Reported once.
    */
   readonly onStorageLost?: (error: Error) => void
+  /** The I/O Worker answered a request or finished a storage call inside one. */
+  readonly onProgress?: () => void
   /** Cancels the handshake. The page tracks the grant until worker exit. */
   readonly signal?: AbortSignal
 }
@@ -98,6 +100,7 @@ export class OpfsExtentDisk implements ExtentDisk {
   private onHandoffWait: ((detail: StorageErrorDetail) => void) | undefined
   private starting = true
   private onStorageLost: ((error: Error) => void) | undefined
+  private readonly onProgress: (() => void) | undefined
   private _storageLoss: VfsOwnerLostError | undefined
 
   private constructor(options: OpfsExtentDiskOptions, readOnly: boolean) {
@@ -108,6 +111,7 @@ export class OpfsExtentDisk implements ExtentDisk {
     this.readOnly = readOnly
     this.onHandoffWait = options.onHandoffWait
     this.onStorageLost = options.onStorageLost
+    this.onProgress = options.onProgress
     this.port.onmessage = (event: MessageEvent<OpfsIoResponse | OpfsNotice>) => {
       const msg = event.data
       if ("type" in msg) {
@@ -118,6 +122,7 @@ export class OpfsExtentDisk implements ExtentDisk {
       if (!entry) return
       this.pending.delete(msg.id)
       entry.resolve(msg)
+      this.onProgress?.()
     }
     this.port.onmessageerror = () => {
       this.fail(new VfsErrnoError(Errno.EIO, "OPFS I/O worker sent an unreadable message"))
@@ -414,6 +419,10 @@ export class OpfsExtentDisk implements ExtentDisk {
       this._faulted = true
       // Let the page finish the failed grant only after the driver can see the fault.
       this.signal({ type: OpfsMessage.FAULT_OBSERVED })
+      return
+    }
+    if (msg.type === OpfsMessage.PROGRESS) {
+      this.onProgress?.()
       return
     }
     this.onHandoffWait?.(msg.detail)

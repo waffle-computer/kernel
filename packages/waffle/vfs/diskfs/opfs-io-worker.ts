@@ -8,6 +8,7 @@ import {
   MAX_RUNTIME_OPFS_HANDLES,
   META_ONLY_OPFS_HANDLES,
   MIN_RUNTIME_OPFS_HANDLES,
+  OPFS_PROGRESS_MS,
   OpfsMessage,
   type OpfsDiskSignal,
   type OpfsTrim,
@@ -423,8 +424,24 @@ export class OpfsIoWorkerEngine {
   /** The open incarnation's open-intent token, and whether `meta` holds it yet. */
   private openToken = new Uint8Array(OPEN_INTENT_BYTES)
   private openTokenWritten = false
+  /** When the disk last sent a request or heard of progress. */
+  private heardAt = 0
 
-  constructor(private readonly notify?: (notice: OpfsNotice) => void) {}
+  constructor(
+    private readonly notify?: (notice: OpfsNotice) => void,
+    private readonly now: () => number = () => performance.now(),
+  ) {}
+
+  /**
+   * One storage call finished. A request can make many, each slow on a slow disk, so tell the disk
+   * before the request ends. Only finished calls count: a stuck one leaves this Worker silent.
+   */
+  private progressed(): void {
+    const now = this.now()
+    if (now - this.heardAt < OPFS_PROGRESS_MS) return
+    this.heardAt = now
+    this.notify?.({ type: OpfsMessage.PROGRESS })
+  }
 
   /**
    * Fail every handoff wait, now and later, with `ECANCELED`: the disk no longer waits for this
@@ -462,6 +479,7 @@ export class OpfsIoWorkerEngine {
   async handle(
     req: OpfsIoRequest,
   ): Promise<{ readonly response: OpfsIoResponse; readonly transfer: Transferable[] }> {
+    this.heardAt = this.now()
     if (
       req.kind !== OpfsIoKind.OPEN &&
       req.kind !== OpfsIoKind.CATALOG_WRITE &&
@@ -546,6 +564,7 @@ export class OpfsIoWorkerEngine {
    */
   private async verifyStorage(): Promise<void> {
     if (await this.storageMoved()) throw this.loseStorage()
+    this.progressed()
   }
 
   /** Even reading meta through a stale bucket can delete a new bucket's files in Chromium. */
@@ -810,6 +829,7 @@ export class OpfsIoWorkerEngine {
     this.pendingOpens++
     try {
       const fh = await this.dirHandle.getFileHandle(fileName, { create })
+      this.progressed()
       requireSyncAccessHandleCapable(fh)
       const path = `${this.volumePath}/${fileName}`
       const handle = await this.openSyncHandle(
@@ -819,6 +839,7 @@ export class OpfsIoWorkerEngine {
         OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT,
         () => this.verifyVolumeOpen(),
       )
+      this.progressed()
       return use(handle)
     } finally {
       this.pendingOpens--
@@ -834,7 +855,10 @@ export class OpfsIoWorkerEngine {
     if (this.uncertainClose) throw new Error("Uncertain OPFS handle close")
     const held = await this.withVolumeFile(DISKFS_OPFS_RESERVE, true, (handle) => {
       try {
-        return sizeReserve(handle.getSize(), bytes, (size) => resizeReserve(handle, size))
+        return sizeReserve(handle.getSize(), bytes, (size) => {
+          resizeReserve(handle, size)
+          this.progressed()
+        })
       } finally {
         this.tryClose(handle)
       }
@@ -852,12 +876,7 @@ export class OpfsIoWorkerEngine {
     // Keep handle tracked in extentHandles & touchedExtents through flush; a flush error
     // faults the volume while ensuring closeAll() still closes the handle cleanly.
     if (oldest.dirty) {
-      try {
-        oldest.handle.flush()
-      } catch (err) {
-        this.faulted = true
-        throw err
-      }
+      this.flush(oldest.handle)
       oldest.dirty = false
       this.touchedExtents.delete(oldest.extent)
     }
@@ -886,12 +905,7 @@ export class OpfsIoWorkerEngine {
       const written = slot.handle.write(prefix, { at: 0 })
       if (written !== BLOCK_SIZE) throw shortWrite(written, BLOCK_SIZE)
       if (slot.handle.getSize() < BLOCK_SIZE) throw new Error("Short extent size after init")
-      try {
-        slot.handle.flush()
-      } catch (err) {
-        this.faulted = true
-        throw err
-      }
+      this.flush(slot.handle)
     }
     // Verify directory name resolves to the provisioned file (§6.2).
     await this.dirHandle!.getFileHandle(opfsExtentFileName(extent), { create: false })
@@ -933,6 +947,7 @@ export class OpfsIoWorkerEngine {
       const slice = out.subarray(i * BLOCK_SIZE, (i + 1) * BLOCK_SIZE)
       const n = slot.handle.read(slice, { at: addr.block * BLOCK_SIZE })
       if (n !== BLOCK_SIZE) throw shortBlockRead(n, addr.extent, addr.block)
+      this.progressed()
     }
     return out.buffer
   }
@@ -974,6 +989,7 @@ export class OpfsIoWorkerEngine {
       if (n !== view.byteLength) throw shortWrite(n, view.byteLength)
       slot.dirty = true
       this.touchedExtents.add(run.extent)
+      this.progressed()
       if (creating && !verifiedCreated!.has(run.extent)) {
         await this.verifyCreatedExtent(slot)
         verifiedCreated!.add(run.extent)
@@ -1047,6 +1063,7 @@ export class OpfsIoWorkerEngine {
       throw err
     }
     this.openTokenWritten = true
+    this.progressed()
   }
 
   /**
@@ -1067,18 +1084,24 @@ export class OpfsIoWorkerEngine {
     return token
   }
 
+  /** A failed flush faults the volume. */
+  private flush(handle: OpfsSyncAccessHandle): void {
+    try {
+      handle.flush()
+    } catch (err) {
+      this.faulted = true
+      throw err
+    }
+    this.progressed()
+  }
+
   private flushTouchedExtents(): void {
     const touched = Array.from(this.touchedExtents)
     touched.sort((a, b) => a - b)
     for (const extId of touched) {
       const existing = this.extentHandles.get(extId)
       if (!existing || !existing.dirty) continue
-      try {
-        existing.handle.flush()
-      } catch (err) {
-        this.faulted = true
-        throw err
-      }
+      this.flush(existing.handle)
       existing.dirty = false
     }
     this.touchedExtents.clear()
@@ -1203,12 +1226,7 @@ export class OpfsIoWorkerEngine {
     this.assertWritableVolume()
     const slot = await this.reserveAndAcquireExtent(extent, false)
     slot.handle.truncate(blockCount * BLOCK_SIZE)
-    try {
-      slot.handle.flush()
-    } catch (err) {
-      this.faulted = true
-      throw err
-    }
+    this.flush(slot.handle)
     slot.dirty = false
   }
 
@@ -1257,12 +1275,13 @@ export class OpfsIoWorkerEngine {
   private tryClose(handle: OpfsSyncAccessHandle): boolean {
     try {
       handle.close()
-      return true
     } catch {
       this.uncertainClose = true
       this.faulted = true
       return false
     }
+    this.progressed()
+    return true
   }
 
   private closeAll(): void {
@@ -1298,8 +1317,12 @@ function withOpenToken(
  * clears a site's data, a file open under way may never return, and the clear waits for this Worker
  * to stop.
  */
-export function attachOpfsIoWorkerPort(port: MessagePort, trims?: MessagePort): OpfsIoWorkerEngine {
-  const engine = new OpfsIoWorkerEngine((notice) => port.postMessage(notice))
+export function attachOpfsIoWorkerPort(
+  port: MessagePort,
+  trims?: MessagePort,
+  now?: () => number,
+): OpfsIoWorkerEngine {
+  const engine = new OpfsIoWorkerEngine((notice) => port.postMessage(notice), now)
   let queue: Promise<void> = Promise.resolve()
   let closed = false
   // The page serializes trims. Disconnect may interrupt either the FIFO wait or the fault receipt.

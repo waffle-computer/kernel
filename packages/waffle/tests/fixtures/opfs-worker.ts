@@ -15,6 +15,10 @@ export class TestOpfsWorker extends EventTarget {
   /** Lock checks each handle still fails after the exit, as Firefox frees them late. */
   releaseLag = 0
 
+  constructor(private readonly now?: () => number) {
+    super()
+  }
+
   override addEventListener(type: string, listener: EventListener): void {
     if (type === "close") this.exits.add(listener)
     else super.addEventListener(type, listener)
@@ -29,7 +33,7 @@ export class TestOpfsWorker extends EventTarget {
     if (message.type !== OpfsMessage.ATTACH) return
     this.port = message.port
     this.trims = message.trims
-    const engine = attachOpfsIoWorkerPort(message.port, message.trims)
+    const engine = attachOpfsIoWorkerPort(message.port, message.trims, this.now)
     const handle = engine.handle.bind(engine)
     engine.handle = (request) => syncHandleOwners.run(this.handles, () => handle(request))
     this.engine = engine

@@ -111,6 +111,7 @@ import {
   OpfsLeaseEvent,
   ProducerMemoryEventType,
   STARTUP_STAGE_EVENT,
+  STORAGE_PROGRESS_EVENT,
   SignalfdEventType,
   SocketEpollEventType,
   kernelRequestGuard,
@@ -1456,6 +1457,7 @@ export class VfsKernelWorkerHost {
       ownerRuntimeId: this.config.ownerRuntimeId,
       handoffMs: this.config.handoffTimeoutMs ?? DEFAULT_HANDOFF_TIMEOUT_MS,
       accept: (leaseId) => this.emitEvent?.({ type: OpfsLeaseEvent.ACCEPT, leaseId }),
+      progressed: () => this.storageProgressed(),
       retiring: (closeDisk) =>
         Array.from(this.retiringDisks.keys()).some((item) => item.closeDisk === closeDisk),
       lost: (error, reason) => {
@@ -1468,6 +1470,11 @@ export class VfsKernelWorkerHost {
         this.lifetime.abort(error)
       },
     }
+  }
+
+  /** From the start of disposal, the page times how long this kernel goes without progress. */
+  private storageProgressed(): void {
+    if (this.parkedWaitsEnded) this.emitEvent?.({ type: STORAGE_PROGRESS_EVENT })
   }
 
   /** Tell the page its runtime lost authority; it fences calls, lanes and watches. */

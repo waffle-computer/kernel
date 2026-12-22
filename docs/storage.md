@@ -134,13 +134,16 @@ retires a runtime's guest lanes, so those guests see `OWNER_LOST`. Watch reads e
 an ended watch included, and a watch opened later ends at once. Once the page's own work is done,
 the kernel also interrupts any guest still waiting on a pipe, terminal or socket, so a filesystem
 used without a runtime ends those waits too. From then on the kernel may go
-`filesystem.shutdownTimeoutMs` (default 10,000 ms) without answering while any request waits on it,
-final flush included; each answer restarts that time. Waits on guest code, such as an open
-filesystem section, never count. A kernel still silent then, or one that cannot be sent that first
-request, is stopped, which releases its workspace locks, and `dispose()` rejects saying writes it
-had not synced may be lost. Raise it for a workspace whose final flush takes longer. It takes a
-number of milliseconds from 0 to 2,147,483,647, the longest delay a timer honors; anything else,
-`null` included, fails `EINVAL`.
+`filesystem.shutdownTimeoutMs` (default 10,000 ms) without progress while any request waits on it.
+Each answer restarts that time, and so does each storage call the volume's I/O Worker finishes,
+such as opening, writing, flushing or closing a file, so a slow disk can take longer in all. Waits
+on guest code, such as an open filesystem section, never count. A kernel that makes no progress for
+that long, or one that cannot be sent that first request, is stopped, which releases its workspace
+locks, and `dispose()` rejects saying writes it had not synced may be lost. That includes a single
+storage call that takes longer than the limit: the page cannot tell a slow call from a stuck one.
+Raise the limit for a disk where one call can take that long. It takes a number of milliseconds
+from 0 to 2,147,483,647, the longest delay a timer honors; anything else, `null` included, fails
+`EINVAL`.
 
 After a volume's final commit, its OPFS handles go with its I/O Worker. The page stops that Worker
 and releases the workspace lock only once the Worker's exit is proven. Firefox can finish freeing

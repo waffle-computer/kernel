@@ -103,6 +103,12 @@ export type HostStartupStageNotification =
       readonly detail: StorageErrorDetail
     }
 
+/** While the page disposes the kernel: an OPFS volume's I/O Worker got some storage work done. */
+export const STORAGE_PROGRESS_EVENT = "storage-progress"
+interface HostStorageProgressNotification {
+  readonly type: typeof STORAGE_PROGRESS_EVENT
+}
+
 export const OpfsLeaseEvent = {
   REQUEST: "request-opfs-lease",
   GRANT: "grant-opfs-lease",
@@ -1467,6 +1473,7 @@ export type KernelWorkerNotification =
     }
   | WorkerLifetimeReply
   | HostStartupStageNotification
+  | HostStorageProgressNotification
   | HostWatchNotification
   | HostOwnerLostNotification
   | HostExitLockNotification
@@ -1500,6 +1507,18 @@ export type KernelWorkerNotification =
 
 /** A notification about the pipe rings the kernel holds. */
 export type PipeRingEvent = Extract<KernelWorkerNotification, { readonly type: PipeRingEventType }>
+
+/** A notification about the OPFS volumes the page grants the kernel. */
+export type OpfsLeaseNotification = Extract<
+  KernelWorkerNotification,
+  { readonly type: (typeof OpfsLeaseEvent)[keyof typeof OpfsLeaseEvent] }
+>
+
+const OPFS_LEASE_EVENT_TYPES: ReadonlySet<string> = new Set(Object.values(OpfsLeaseEvent))
+
+export function isOpfsLeaseEvent(data: KernelWorkerNotification): data is OpfsLeaseNotification {
+  return OPFS_LEASE_EVENT_TYPES.has(data.type)
+}
 
 const PIPE_RING_EVENT_TYPES: ReadonlySet<string> = new Set(Object.values(PipeRingEventType))
 

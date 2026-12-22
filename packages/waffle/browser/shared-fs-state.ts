@@ -82,9 +82,10 @@ export interface SharedFilesystemOptions {
   readonly filesystemBudget?: FilesystemRuntimeOptions["filesystemBudget"]
   /**
    * Once disposal has ended the kernel's parked waits (workspace and file locks, watch reads),
-   * how long the kernel may go without answering while a request waits on it, final sync included,
-   * before its Worker is stopped (default 10,000 ms, at most 2,147,483,647). Each answer restarts
-   * it; waits on guest code never count. Writes the kernel had not synced may be lost.
+   * how long the kernel may go without progress while a request waits on it, final sync included,
+   * before its Worker is stopped (default 10,000 ms, at most 2,147,483,647). Each answer and each
+   * finished storage call restarts it; waits on guest code never count. Writes the kernel had not
+   * synced may be lost.
    */
   readonly shutdownTimeoutMs?: number
 }
