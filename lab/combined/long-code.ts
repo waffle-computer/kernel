@@ -12,6 +12,12 @@ export const MOST = 256
 export const BYTES_PER_INSTRUCTION = 16
 /** Every call sets all locals to zero. From this many on they are counted. */
 export const MANY_LOCALS = 256
+/**
+ * More are refused. WebKit holds the Worker while it gets a function ready, for a time that grows with the square of its
+ * locals: 10 to 40 ms for 10,000 of them, 500 ms for 49,000. Three bytes are enough to ask for that. An engine takes 50,000.
+ * The largest function of the system image has 630.
+ */
+export const MOST_LOCALS = 10_000
 
 const NOBODY = -1
 interface Block {
