@@ -1,8 +1,8 @@
 import { BUILD_RECIPES_URL, GITHUB, PROJECTS } from "../home"
 import relay from "../../../packages/waffle-relay/package.json"
 
-// 31 coreutils + 2 findutils + grep + ripgrep + sed, built in waffle-computer/build-recipes.
-export const baseCount = 36
+// 32 coreutils + 2 findutils + grep + 2 ripgrep + sed, built in waffle-computer/build-recipes.
+export const baseCount = 38
 
 const Group = {
   Base: "base",

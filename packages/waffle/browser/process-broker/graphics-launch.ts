@@ -1,6 +1,7 @@
 import {
   graphicsSessionOwner,
   primaryGrantLive,
+  sessionEnded,
   type GraphicsSession,
 } from "../display/eligibility.js"
 import type { RuntimeDisplay } from "../display/owner.js"
@@ -91,12 +92,12 @@ export function installCommandGraphics(
   roots.set(root, commands)
   const controller = new AbortController()
   const revoke = () => {
-    owner.signal.removeEventListener("abort", revoke)
+    for (const end of owner.ends) end.removeEventListener("abort", revoke)
     commands.delete(id)
     controller.abort()
   }
   const command = { id, session: owner, signal: controller.signal, revoke }
-  owner.signal.addEventListener("abort", revoke, { once: true })
+  for (const end of owner.ends) end.addEventListener("abort", revoke, { once: true })
   commands.set(id, command)
   return command
 }
@@ -113,7 +114,7 @@ export function graphicsPolicy(commands: Pick<CommandScopes, "rootFor">, pid: nu
   const command = root && roots.get(root)?.get(id)
   if (!command || !root) return
   const active = () =>
-    !command.signal.aborted && !command.session.signal.aborted && commands.rootFor(pid) === root
+    !command.signal.aborted && !sessionEnded(command.session) && commands.rootFor(pid) === root
   if (active()) return { id, active }
 }
 
