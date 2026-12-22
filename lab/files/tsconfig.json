@@ -1,4 +1,4 @@
 {
   "compilerOptions": { "target": "ESNext", "module": "Preserve", "moduleResolution": "bundler", "lib": ["ESNext", "DOM", "DOM.Iterable"], "typeRoots": ["../../packages/waffle/node_modules/@types"], "types": ["bun"], "strict": true, "noUncheckedIndexedAccess": true, "allowImportingTsExtensions": true, "noEmit": true, "skipLibCheck": true },
-  "include": ["src", "test", "run.ts"]
+  "include": ["src", "test", "*.ts"]
 }

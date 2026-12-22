@@ -15,6 +15,7 @@ case $1 in
     bun run.ts --page opfs --label commits-ramdisk --profiles "$ram" --arg '{"share":"commits","budget":10000}' ;;
   copies) bun run.ts --page sab --label copies ;;
   calls) bun run.ts --page calls --label "${2:-main}" --arg '{"budget":5000}' ;;
+  many) bun run.ts --page many --label "${2:-main}" ;;
   engine) bun run.ts --page engine --label main ;;
   flushes) bun run.ts --page opfs --label syncs --preload /work/tmp/rf-synccount.so --arg '{"share":"commits","budget":3000}' ;;
   full-*)
