@@ -329,8 +329,7 @@ export function makeImports<P>(
   /** Read the request when the call is first made. Later calls find it on the seat. */
   function starting<R extends ExecRequest>(read: (guest: Guest, ptr: number, len: number) => R | number, call: (proc: P, request: R) => number): SystemCall {
     return (ptr, len) => {
-      const from = isOld(len >>> 0) ? (readOld as unknown as typeof read) : read
-      const request = (seat.request as R | undefined) ?? from(guest, ptr >>> 0, len >>> 0)
+      const request = (seat.request as R | undefined) ?? read(guest, ptr >>> 0, len >>> 0)
       if (typeof request === "number") return request
       const result = call(seat.proc, request)
       seat.request = result === BLOCK ? request : undefined
