@@ -6,7 +6,7 @@
 | `placement.ts` | How a program waits: `jspiPlacement` suspends the stack, `parkPlacement` stops the Worker. Write another one for another way to wait |
 | `imports.ts` | `makeImports(wanted, seat, guest, calls, placement)`: the WASI preview 1, `runtime_proc` and `runtime_fs` imports of a program |
 | `wire.ts` | Numbers of the guest ABI, guest memory views, pathnames as byte strings |
-| `gate.ts` | A Wasm function that calls a plain import first and the suspending one only when needed |
+| `gate.ts` | Small Wasm functions around imports and exports: `gate` calls a plain import first and the suspending one only when needed, `meter` counts calls that never wait, `entrance` is one pair of `promising` functions for all programs |
 | `trap.ts` | `LEAVE`, the error an import throws to end a guest |
 
 Use it like this:
@@ -26,7 +26,9 @@ Rules:
 - `seat.proc` is read on every call. A kernel may point it at another process between two calls, which is how a forked child borrows its parent's instance.
 - After `BLOCK`, `seat.progress` holds the bytes a write has moved, and `seat.deadline` the end of a timed wait.
 - Call `clearSeat(seat)` when a program has left. A program killed in the middle of a write leaves its progress behind.
-- A guest export that the host calls directly (`__wafflify_rewind`, the signal thunk) can reach a loop check. Engines refuse to suspend there, so `tick` must answer 0 while the host makes such a call. `jspiPlacement` puts a plain import in front of the suspending one, because JavaScriptCore refuses even the call.
+- A guest export that the host calls directly (`__wafflify_rewind`, the signal thunk) can reach the loop check. Engines refuse to suspend there, and refuse even the call of a suspending import. So the loop check is marked `fromHost` and always gets the gate, and `tick` must answer 0 while the host makes such a call.
+- With `meteredCalls` set, the program gives way after that many calls that never wait. Without it, a loop of such calls runs until its next loop check, 4,096 turns later.
+- Start programs through `jspiEntrance()`. Making a function `promising` costs about 0.2 ms in Firefox, and this does it once for all programs.
 - Exit, a kill and a successful `exec` all leave the guest by throwing `LEAVE`. The kernel has already done the work by then.
 
 Seals, `prlimit` on another process, and `waitid` usage counters are stubs.

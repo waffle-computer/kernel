@@ -4,7 +4,7 @@ import { homedir, loadavg } from "node:os"
 
 const HERE = import.meta.dir
 const PROGRAMS = process.env.LAB_PROGRAMS ?? "/work/reports/waffle-speed/harness-scoreboard/.cache/programs/programs-v0.0.43"
-const PLAYWRIGHT = process.env.LAB_PLAYWRIGHT ?? "/work/projects/platform/node_modules/.bun/playwright-core@1.63.0/node_modules/playwright-core/index.mjs"
+export const PLAYWRIGHT = process.env.LAB_PLAYWRIGHT ?? "/work/projects/platform/node_modules/.bun/playwright-core@1.63.0/node_modules/playwright-core/index.mjs"
 const CACHE = "/work/cache/ms-playwright"
 const MAC_CACHE = `${homedir()}/Library/Caches/ms-playwright`
 const LINUX = {
