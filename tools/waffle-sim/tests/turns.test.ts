@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test"
+import { ActorKilledError } from "../actor.ts"
 import { WorldProperty } from "../properties.ts"
 import { Verdict } from "../trace.ts"
 import type { World } from "../world.ts"
@@ -159,4 +160,34 @@ test("a call to an actor that is already dead fails instead of waiting forever",
   })
   expect(verdict).toBe(Verdict.PASSED)
   expect(String(failure)).toBe("ActorKilledError: page#1 was killed")
+})
+
+test("an actor cut off in its own event does nothing more, and its caller hears it died", async () => {
+  const effects: string[] = []
+  let heard: unknown
+  const { verdict } = await simulate(async (world) => {
+    const page = world.spawn("page", program)
+    await world
+      .call(page, "outlive", (exports) => exports.outlive(() => world.cut(page), effects))
+      .catch((error: unknown) => (heard = error))
+    // Long enough for the timer, had it been set.
+    await world.call(world.spawn("other", program), "sleep", (exports) => exports.sleep(5))
+  })
+  expect(verdict).toBe(Verdict.PASSED)
+  expect(effects).toEqual(["ActorKilledError"])
+  expect(heard).toEqual(new ActorKilledError("page#1 was killed"))
+})
+
+test("an actor's timers count until they fire or are cleared", async () => {
+  const timers: number[] = []
+  await simulate(async (world) => {
+    const page = world.spawn("page", program)
+    const sleeping = world.call(page, "sleep", (exports) => exports.sleep(5))
+    await world.call(page, "count", () => timers.push(world.resources(page).timers))
+    await sleeping
+    timers.push(world.resources(page).timers)
+    await world.call(page, "intervals", (exports) => exports.intervals(1, 3))
+    timers.push(world.resources(page).timers)
+  })
+  expect(timers).toEqual([1, 0, 0])
 })

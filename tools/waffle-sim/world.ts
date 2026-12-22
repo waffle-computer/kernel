@@ -10,6 +10,7 @@ import { Channels, SimMessagePort } from "./ports.ts"
 import type { Program } from "./program.ts"
 import { PropertyLedger, WorldProperty } from "./properties.ts"
 import { RandomStream, type Seed } from "./random.ts"
+import { timerQueue } from "./time.ts"
 import { Verdict, type TraceWriter } from "./trace.ts"
 import { WaiterTable } from "./waits.ts"
 
@@ -24,6 +25,16 @@ export interface WorldOptions {
   readonly delays?: readonly Tick[]
   /** Give up on a run that has not ended by then. */
   readonly maxEvents?: number
+}
+
+/** What an actor still holds of the world. All of it is back to its start once the actor let go. */
+export interface ActorResources {
+  /** Message ports that still reach another. */
+  readonly ports: number
+  /** Timers and timeouts yet to fire. */
+  readonly timers: number
+  /** Shared-memory waits. */
+  readonly waiters: number
 }
 
 /** The event under way, and what the trace says about it. */
@@ -92,6 +103,11 @@ export class World implements ActorWorld {
     return this.queue.now
   }
 
+  /** Whose event is under way: `undefined` between events and during the world's own. */
+  get running(): Actor | undefined {
+    return this.turn?.event.target
+  }
+
   /** How many events have run. */
   get eventCount(): number {
     return this.events
@@ -124,6 +140,8 @@ export class World implements ActorWorld {
       return promise
     }
     const answer = (settle: () => void): void => {
+      // Cut off in the middle: the kill that follows tells the caller.
+      if (!actor.alive) return
       this.calls.delete(pending)
       this.reply(label, settle)
     }
@@ -147,6 +165,7 @@ export class World implements ActorWorld {
   /** End `actor` as a crash does: no turn, reply or cleanup of its own follows. */
   kill(actor: Actor): void {
     this.assertRunning("kill")
+    if (!this.actors.has(actor)) return
     actor.end()
     this.actors.delete(actor)
     this.waiters.drop(actor)
@@ -154,6 +173,17 @@ export class World implements ActorWorld {
       this.calls.delete(call)
       this.refuse(call)
     }
+  }
+
+  /**
+   * End `actor` within its own event, such as in the middle of a write. Whatever its code still does
+   * has no effect: every simulated global throws, and its errors count for nothing. The rest of
+   * `kill` follows in an event of its own, once the engine has left the actor's code.
+   */
+  cut(actor: Actor): void {
+    this.note({ cut: actor.name })
+    actor.cut()
+    this.schedule("kill", 0, () => this.kill(actor))
   }
 
   /** Tell the caller, in a later event, that nobody is left to answer. */
@@ -173,7 +203,20 @@ export class World implements ActorWorld {
 
   /** Do the world's own work in an event of its own, such as a crash. */
   schedule(kind: string, delay: Tick, run: () => void): void {
-    this.add(undefined, { kind, queue: `world:${kind}`, delay, run })
+    this.perform({ kind, queue: `world:${kind}`, delay, run })
+  }
+
+  /** Do work that belongs to no actor, so that it outlives whoever asked for it. */
+  perform(work: ActorWork): SimEvent {
+    return this.add(undefined, work)
+  }
+
+  resources(actor: Actor): ActorResources {
+    return {
+      ports: this.channels.connectedTo(actor),
+      timers: this.queue.pending(timerQueue(actor)),
+      waiters: this.waiters.waitsOf(actor),
+    }
   }
 
   /** Fail the run if `promise` is still pending `ms` of virtual time from now. */
@@ -236,9 +279,8 @@ export class World implements ActorWorld {
   }
 
   enter(actor: Actor, api: string): void {
-    const running = this.turn?.event.target
-    if (running === actor) return
-    this.escaped(`${actor.id} used ${api} outside its own event`)
+    if (this.running !== actor) this.escaped(`${actor.id} used ${api} outside its own event`)
+    if (!actor.alive) throw new ActorKilledError(`${actor.name} was killed`)
   }
 
   post(target: Actor, work: ActorWork): SimEvent {
@@ -247,7 +289,7 @@ export class World implements ActorWorld {
   }
 
   failed(actor: Actor, error: unknown): void {
-    if (error instanceof HostEscapeError) return
+    if (error instanceof HostEscapeError || !actor.alive) return
     this.properties.always(
       WorldProperty.NO_UNHANDLED_ERROR,
       false,

@@ -146,3 +146,31 @@ test("seeds reach different interleavings of two senders", async () => {
   }
   expect(Array.from(orders).toSorted()).toEqual(["a,b", "b,a"])
 })
+
+test("a port counts for its holder until either side closes or dies", async () => {
+  const counts: number[][] = []
+  await simulate(async (world) => {
+    const { sender, receiver, port } = await connect(world)
+    const count = () => counts.push([sender, receiver].map((each) => world.resources(each).ports))
+    count()
+    await world.call(sender, "send", (exports) => exports.sendTwoPorts(port))
+    await settle(world, receiver)
+    count()
+    await world.call(sender, "close", () => port.close())
+    count()
+    await new Promise<void>((resolve) => {
+      world.schedule("kill", 0, () => {
+        world.kill(receiver)
+        resolve()
+      })
+    })
+    count()
+  })
+  // The two channels made for the message stay connected, one end on each side.
+  expect(counts).toEqual([
+    [1, 1],
+    [3, 3],
+    [2, 2],
+    [0, 0],
+  ])
+})

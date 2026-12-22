@@ -72,6 +72,12 @@ export class EventQueue<Target extends Recipient> {
     if (queued.length === 0) this.ready.delete(event.queue)
   }
 
+  /** How many events of `queue` may still run. */
+  pending(queue: string): number {
+    const waiting = this.later.data.concat(this.ready.get(queue) ?? [])
+    return waiting.filter((event) => event.queue === queue && isLive(event)).length
+  }
+
   private admitDue(): void {
     while ((this.nextLive()?.due ?? Infinity) <= this.now) {
       const event = this.later.pop()!

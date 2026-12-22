@@ -97,6 +97,14 @@ export class Actor<Exports = unknown> implements ActorHost {
     return this.world.transit()
   }
 
+  /**
+   * Stop counting what the actor does, though the engine may still be in its code. `end` follows
+   * between events.
+   */
+  cut(): void {
+    this.alive = false
+  }
+
   /** Only between events: the engine still runs microtasks this actor has queued. */
   end(): void {
     this.alive = false
