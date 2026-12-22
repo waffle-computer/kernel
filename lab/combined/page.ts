@@ -26,6 +26,7 @@ import { type StormPlan, storm } from "./storm.ts"
 import { SuspendableLocks } from "./suspendable-locks.ts"
 import { type ImageData, installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
 import type { ToWorker } from "./worker.ts"
+import { waitOnPage } from "./page-waits.ts"
 
 export interface SystemOptions extends Sizes {
   /** The name of an OPFS volume. Without one, files are only in memory. */
@@ -341,7 +342,7 @@ export class System {
       this.startMissing()
       this.endResting()
       this.pending.look()
-      const waiting = Atomics.waitAsync(words, G.Demand, now, LOOK_MS)
+      const waiting = waitOnPage(words, G.Demand, now, LOOK_MS)
       // WebKit loses some wake-ups.
       if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
     }
@@ -503,6 +504,10 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     locks = new SuspendableLocks()
     system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...options })
     return performance.now() - started
+  },
+  async stop() {
+    await system?.stop()
+    system = undefined
   },
   async disk() {
     return system!.diskNumbers()

@@ -10,6 +10,7 @@ import { FileState, Head } from "../files/src/shared/layout.ts"
 import { DiskNews, type FromDisk, type ToDisk } from "./news.ts"
 import { Records, type VolumeRecord } from "./record.ts"
 import { View } from "./view.ts"
+import { waitOnPage } from "../combined/page-waits.ts"
 
 export const TabState = {
   /** Another tab leads, or is just ending. */
@@ -134,7 +135,7 @@ export class Tab {
   private async watchFile(system: System): Promise<void> {
     const { w } = system.files
     for (let seen: FileState = FileState.OPEN; this.system === system; ) {
-      const waiting = Atomics.waitAsync(w, Head.FILE_STATE, seen)
+      const waiting = waitOnPage(w, Head.FILE_STATE, seen)
       if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
       const now = fileState(w)
       if (now === seen || this.system !== system) continue
