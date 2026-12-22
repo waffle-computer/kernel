@@ -90,12 +90,9 @@ const LATE_MS = 1500n
  * that.
  */
 const CROSS_WORKER_SLACK_NS = 200_000n
-/**
- * A launch does not wait long for a kernel that is too busy to answer quickly, so on a loaded
- * machine one guest's clock can be further off. A clock that is wrong for any other reason is
- * wrong in every launch, so readings taken in two Workers must agree once in this many.
- */
-const CASE_ATTEMPTS = 5
+/** A generous cap on how long a Worker's report of its clock error can take to arrive. */
+const REPORT_CAP_MS = 2_000
+const REPORT_POLL_MS = 10
 
 /** `BOOT_CLOCK_START`'s bytes, and the Worker this host runs guests in. */
 export interface StartGuest {
@@ -111,8 +108,40 @@ export interface BootClockReport {
   readonly threads: Record<string, string>
   readonly start: Record<string, string>
   readonly violations: string[]
-  /** What failed in an attempt that a later one passed. */
-  readonly retried: string[]
+}
+
+/**
+ * The most any Worker's clock can be off the filesystem kernel's, as the Workers themselves
+ * reported it so far. A launch does not wait long for a kernel too busy to answer quickly, and then
+ * knows its clock only to within wide bounds.
+ */
+export type WorstClockError = () => bigint
+
+/** What the cases found so far. */
+class Findings {
+  readonly violations: string[] = []
+  readonly #disorders: { readonly byNs: bigint; readonly outcome: string }[] = []
+
+  check(ok: boolean, outcome: string): void {
+    if (!ok) this.violations.push(outcome)
+  }
+
+  /** Two Workers' readings: `later` was taken after `earlier`, so it must not be below it. */
+  inOrder(earlier: bigint, later: bigint, outcome: string): void {
+    const byNs = earlier - later
+    if (byNs > CROSS_WORKER_SLACK_NS) this.#disorders.push({ byNs, outcome })
+  }
+
+  /** Two clocks can disagree by both their errors. Only reported errors excuse a disorder. */
+  async judge(worstError?: WorstClockError): Promise<string[]> {
+    const excused = ({ byNs }: { byNs: bigint }) =>
+      worstError !== undefined && byNs <= 2n * worstError()
+    const cap = performance.now() + (worstError ? REPORT_CAP_MS : 0)
+    while (!this.#disorders.every(excused) && performance.now() < cap)
+      await new Promise((resolve) => setTimeout(resolve, REPORT_POLL_MS))
+    const disorders = this.#disorders.filter((disorder) => !excused(disorder))
+    return this.violations.concat(disorders.map(({ byNs, outcome }) => `${outcome} (${byNs} ns)`))
+  }
 }
 
 function words(bytes: Uint8Array): DataView {
@@ -121,10 +150,6 @@ function words(bytes: Uint8Array): DataView {
 
 function exitCode(result: Awaited<ReturnType<Runtime["run"]>>): number {
   return result.exit?.kind === "exited" ? result.exit.code : -1
-}
-
-function check(violations: string[], ok: boolean, outcome: string): void {
-  if (!ok) violations.push(outcome)
 }
 
 function decodeProbe(stdout: Uint8Array) {
@@ -201,16 +226,11 @@ function asStrings(values: Record<string, bigint>, prefix = ""): Record<string, 
   )
 }
 
-/** A reading another Worker took between two guest readings, within the cross-Worker slack. */
-function between(reading: bigint, before: bigint, after: bigint): boolean {
-  return reading + CROSS_WORKER_SLACK_NS >= before && reading <= after + CROSS_WORKER_SLACK_NS
-}
-
 /** A guest's stdout once it exited 0; otherwise the exit is a violation. */
 async function guestOutput(
   runtime: Runtime,
   path: string,
-  violations: string[],
+  findings: Findings,
   programs?: "guest",
 ): Promise<Uint8Array | undefined> {
   const result = await runtime.run(path, [], {
@@ -218,29 +238,27 @@ async function guestOutput(
     ...(programs ? { programs } : {}),
   })
   const code = exitCode(result)
-  check(violations, code === 0, `${path} exited ${code}`)
+  findings.check(code === 0, `${path} exited ${code}`)
   return code === 0 ? result.stdout.bytes : undefined
 }
 
 async function probeLate(
   runtime: Runtime,
   bootedAt: number,
-  violations: string[],
+  findings: Findings,
 ): Promise<Record<string, string>> {
   const remaining = bootedAt + Number(LATE_MS) - performance.now()
   if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining))
-  const stdout = await guestOutput(runtime, BOOT_CLOCK_PROBE, violations)
+  const stdout = await guestOutput(runtime, BOOT_CLOCK_PROBE, findings)
   if (!stdout) return {}
   const probe = decodeProbe(stdout)
-  check(
-    violations,
+  findings.check(
     probe.first >= LATE_MS * NS_PER_MS,
     "a guest launched late reads at least its launch delay",
   )
-  check(violations, probe.last >= probe.first, "readings never decrease within a process")
-  check(violations, probe.started <= probe.first, "the process started before it read the clock")
-  check(
-    violations,
+  findings.check(probe.last >= probe.first, "readings never decrease within a process")
+  findings.check(probe.started <= probe.first, "the process started before it read the clock")
+  findings.check(
     probe.uptime + UPTIME_AGREEMENT_NS >= probe.first &&
       probe.uptime <= probe.last + UPTIME_AGREEMENT_NS,
     "/proc/uptime agrees with CLOCK_MONOTONIC",
@@ -248,29 +266,28 @@ async function probeLate(
   return asStrings(probe)
 }
 
-async function relay(runtime: Runtime, violations: string[]): Promise<Record<string, string>> {
-  const stdout = await guestOutput(runtime, BOOT_CLOCK_PARENT, violations)
+async function relay(runtime: Runtime, findings: Findings): Promise<Record<string, string>> {
+  const stdout = await guestOutput(runtime, BOOT_CLOCK_PARENT, findings)
   if (!stdout) return {}
   const relayed = decodeRelay(stdout)
-  check(
-    violations,
-    relayed.parentAfterChild >= relayed.childFirst,
+  findings.inOrder(
+    relayed.childFirst,
+    relayed.parentAfterChild,
     "a reading after the child's pipe write is not below the child's",
   )
-  check(
-    violations,
+  findings.check(
     relayed.parentAtDeadline >= relayed.childDeadline,
     "the parent wakes at or after the child's absolute deadline",
   )
-  check(violations, relayed.childEcho === relayed.parentAtDeadline, "the child echoes the parent")
-  check(
-    violations,
-    relayed.childAfterParent >= relayed.parentAtDeadline,
+  findings.check(relayed.childEcho === relayed.parentAtDeadline, "the child echoes the parent")
+  findings.inOrder(
+    relayed.parentAtDeadline,
+    relayed.childAfterParent,
     "a reading after the parent's pipe write is not below the parent's",
   )
-  check(
-    violations,
-    relayed.childAfterParent >= relayed.childDeadline,
+  findings.inOrder(
+    relayed.childDeadline,
+    relayed.childAfterParent,
     "the child's absolute deadline did not fire early for the parent",
   )
   return asStrings(relayed)
@@ -280,83 +297,77 @@ async function relay(runtime: Runtime, violations: string[]): Promise<Record<str
  * An absolute timer armed by a late guest: its owner Worker reports at most the armed offset
  * left, from a reading between the guest's own, and it does not expire before its deadline.
  */
-function checkTimer(violations: string[], timer: string, owner: string, reading: TimerReading) {
-  check(
-    violations,
-    reading.remaining > 0n && reading.remaining <= TIMER_OFFSET_NS + CROSS_WORKER_SLACK_NS,
+function checkTimer(findings: Findings, timer: string, owner: string, reading: TimerReading) {
+  findings.inOrder(
+    reading.remaining,
+    TIMER_OFFSET_NS,
     `a late guest's absolute ${timer} has at most its armed offset left`,
   )
-  check(
-    violations,
-    between(reading.deadline - reading.remaining, reading.before, reading.after),
-    `${owner} reads the same clock as the guest`,
-  )
-  check(
-    violations,
-    reading.expired + CROSS_WORKER_SLACK_NS >= reading.deadline,
+  const read = reading.deadline - reading.remaining
+  findings.inOrder(reading.before, read, `${owner}'s clock is not behind the guest's`)
+  findings.inOrder(read, reading.after, `${owner}'s clock is not ahead of the guest's`)
+  findings.inOrder(
+    reading.deadline,
+    reading.expired,
     `an absolute ${timer} does not expire before its deadline`,
   )
 }
 
-async function timers(runtime: Runtime, violations: string[]): Promise<Record<string, string>> {
-  const stdout = await guestOutput(runtime, BOOT_CLOCK_TIMERS, violations)
+async function timers(runtime: Runtime, findings: Findings): Promise<Record<string, string>> {
+  const stdout = await guestOutput(runtime, BOOT_CLOCK_TIMERS, findings)
   if (!stdout) return {}
   const { posix, timerfd, expirations } = decodeTimers(stdout)
-  checkTimer(violations, "POSIX timer", "the process owner", posix)
-  checkTimer(violations, "timerfd", "the filesystem kernel", timerfd)
-  check(violations, expirations >= 1n, "the timerfd read returns its expiration")
+  checkTimer(findings, "POSIX timer", "the process owner", posix)
+  checkTimer(findings, "timerfd", "the filesystem kernel", timerfd)
+  findings.check(expirations >= 1n, "the timerfd read returns its expiration")
   return Object.assign(asStrings({ ...posix }, "posix."), asStrings({ ...timerfd }, "timerfd."), {
     expirations: String(expirations),
   })
 }
 
-async function threads(runtime: Runtime, violations: string[]): Promise<Record<string, string>> {
-  const stdout = await guestOutput(runtime, BOOT_CLOCK_THREADS, violations)
+async function threads(runtime: Runtime, findings: Findings): Promise<Record<string, string>> {
+  const stdout = await guestOutput(runtime, BOOT_CLOCK_THREADS, findings)
   if (!stdout) return {}
   const read = decodeThreads(stdout)
-  check(
-    violations,
+  findings.check(
     read.threadFirst >= LATE_MS * NS_PER_MS,
     "a pthread started late reads at least the process's launch delay",
   )
-  check(
-    violations,
-    read.threadFirst + CROSS_WORKER_SLACK_NS >= read.mainBeforeSpawn,
+  findings.inOrder(
+    read.mainBeforeSpawn,
+    read.threadFirst,
     "a pthread reads at least what its creator read before starting it",
   )
-  check(
-    violations,
-    read.mainAfterThread + CROSS_WORKER_SLACK_NS >= read.threadFirst,
+  findings.inOrder(
+    read.threadFirst,
+    read.mainAfterThread,
     "a reading after the pthread's futex wake is not below the pthread's",
   )
-  check(
-    violations,
-    read.threadAfterMain + CROSS_WORKER_SLACK_NS >= read.mainAfterThread,
+  findings.inOrder(
+    read.mainAfterThread,
+    read.threadAfterMain,
     "the pthread's reading after main's futex wake is not below main's",
   )
   return asStrings(read)
 }
 
 /** A module's start section runs while it is instantiated, before the process has started. */
-async function startSection(
-  runtime: Runtime,
-  violations: string[],
-): Promise<Record<string, string>> {
+async function startSection(runtime: Runtime, findings: Findings): Promise<Record<string, string>> {
   const forms = [
     { form: "source", path: BOOT_CLOCK_START, programs: undefined },
     { form: "compiled", path: BOOT_CLOCK_START_COMPILED, programs: "guest" },
   ] as const
   const readings: Record<string, string> = {}
   for (const { form, path, programs } of forms) {
-    const stdout = await guestOutput(runtime, path, violations, programs)
+    const stdout = await guestOutput(runtime, path, findings, programs)
     if (!stdout) continue
     const view = words(stdout)
     const first = view.getBigUint64(StartLayout.START_SECTION, true)
     const entry = view.getBigUint64(StartLayout.ENTRY, true)
     readings[`${form}.start`] = String(first)
     readings[`${form}.entry`] = String(entry)
-    check(violations, first >= LATE_MS * NS_PER_MS, `a ${form} module's start section reads late`)
-    check(violations, entry >= first, `a ${form} module's _start does not read below its start`)
+    findings.check(first >= LATE_MS * NS_PER_MS, `a ${form} module's start section reads late`)
+    findings.check(entry >= first, `a ${form} module's _start does not read below its start`)
   }
   return readings
 }
@@ -383,43 +394,28 @@ async function registerCompiledStart(runtime: Runtime, { preview1, bytes }: Star
   await runtime.filesystem.writeFile(BOOT_CLOCK_START_COMPILED, bytes, { mode: 0o755 })
 }
 
-type BootClockCase = (runtime: Runtime, violations: string[]) => Promise<Record<string, string>>
-
 /**
  * Run the late probe, the two-process relay, the absolute timers, the pthread handoff and the start
  * section in a runtime that has the boot-clock guests installed. `bootedAt` is `performance.now()` read after
  * `createRuntime()` returned. Each violation names an outcome that did not hold; an empty list is
- * a pass.
+ * a pass. Readings of two Workers may disagree by more than 200 us only as far as `worstError`
+ * shows; without it nothing excuses them.
  */
 export async function runBootClockCases(
   runtime: Runtime,
   bootedAt: number,
   start: StartGuest,
+  worstError?: WorstClockError,
 ): Promise<BootClockReport> {
-  const violations: string[] = []
-  const retried: string[] = []
-  const attempt = async (run: BootClockCase) => {
-    for (let left = CASE_ATTEMPTS - 1; ; left--) {
-      const failed: string[] = []
-      const report = await run(runtime, failed)
-      // Without readings the guest itself failed, which no other launch excuses.
-      if (failed.length > 0 && left > 0 && Object.keys(report).length > 0) {
-        retried.push(...failed)
-        continue
-      }
-      violations.push(...failed)
-      return report
-    }
-  }
-  const probe = await probeLate(runtime, bootedAt, violations)
+  const findings = new Findings()
+  const probe = await probeLate(runtime, bootedAt, findings)
   await registerCompiledStart(runtime, start)
-  return {
+  const readings = {
     probe,
-    relay: await attempt(relay),
-    timers: await attempt(timers),
-    threads: await attempt(threads),
-    start: await startSection(runtime, violations),
-    violations,
-    retried,
+    relay: await relay(runtime, findings),
+    timers: await timers(runtime, findings),
+    threads: await threads(runtime, findings),
+    start: await startSection(runtime, findings),
   }
+  return { ...readings, violations: await findings.judge(worstError) }
 }

@@ -359,11 +359,11 @@ after boot reads at least four seconds, as `/proc/uptime` does. A Worker stops a
 within 100 microseconds of the kernel, coarse browser timers included, so a reading taken after
 another process's pipe write is below the writer's by 200 microseconds at most. A kernel too busy to
 answer quickly does not hold up a launch for long: 5 ms after its first answer, the Worker waits
-for the answer under way and keeps the best bounds it has. A corrected clock is then off by at most
-half the width of those bounds plus 40 microseconds. A clock the bounds allow to agree is left
-alone, and is off by at most the quickest answer's round trip plus 80 microseconds. The
-Worker keeps the result for every program it runs later, because `exec` continues the same process.
-The process owner goes on for 100 ms. wasi-libc maps `CLOCK_BOOTTIME` to MONOTONIC. An
+for the answer under way and keeps the best bounds it has. It then moves its clock only as far as
+those bounds prove it is off, so the comparison never takes a clock further from the kernel's. What
+remains is at most the width of the bounds plus 80 microseconds. The Worker keeps the result for
+every program it runs later, because `exec` continues the same process. The process owner goes on
+for 100 ms. wasi-libc maps `CLOCK_BOOTTIME` to MONOTONIC. An
 absolute MONOTONIC deadline in `poll_oneoff`, `clock_nanosleep`, `timer_settime` or
 `timerfd_settime` names the same instant in every process. Without a runtime, a realm counts from
 its own time origin.

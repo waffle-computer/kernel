@@ -72,6 +72,30 @@ test("once the budget is spent the best bounds so far count, and the first answe
   expect(distance(off.correction, ahead)).toBeLessThanOrEqual(off.error)
 })
 
+test("a comparison cut short never leaves a clock further off than it was", () => {
+  const slow = Array.from({ length: 2 }, (): Trip => [10n * US, 10_000n * US])
+  // 60 us ahead: the middle of these bounds would put the clock 4.995 ms behind.
+  const slightly = exchange(-60n * US, slow)
+  expect(slightly).toMatchObject({ open: false, rounds: 2, correction: -10n * US })
+  const trips = [slow, slow.map(([out, back]): Trip => [back, out])]
+  for (const ahead of SKEWS.concat([60n * US, -60n * US, 6_000n * US, -6_000n * US]))
+    for (const each of trips) {
+      const { correction, error } = exchange(ahead, each)
+      const left = distance(correction, ahead)
+      expect(left).toBeLessThanOrEqual(distance(0n, ahead))
+      expect(left).toBeLessThanOrEqual(error)
+    }
+})
+
+test("coarse readings do not push a comparison cut short past the true offset", () => {
+  const offset = new ClockOffset(1n)
+  // This clock is 10 us behind, but readings rounded down by up to 20 us claim 25 us at least.
+  offset.add(0n, 10_000n * US, 9_975n * US)
+  offset.add(20_000n * US, 30_000n * US, 29_975n * US)
+  expect(offset.open).toBe(false)
+  expect(offset.correction).toBe(0n)
+})
+
 test("an offset near the coarsening still closes", () => {
   const trips = Array.from({ length: 4 }, (): Trip => [50n * US, 50n * US])
   for (const ahead of [30n * US, 40n * US, 60n * US, -45n * US])

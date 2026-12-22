@@ -9,10 +9,7 @@ await runIsolatedPages({
   port: 0,
   sources: {
     "/tests.js": "boot-clock-browser.ts",
-    "/preview1-worker.js": "../browser/preview1-worker.ts",
-    "/fs-worker.js": "../browser/fs-worker.ts",
     "/notification-worker.js": "../browser/notification-worker.ts",
-    "/process-owner-worker.js": "../browser/process-owner-worker.ts",
     "/skewed-fs-worker.js": "fixtures/skewed-fs-worker.ts",
     "/skewed-preview1-worker.js": "fixtures/skewed-preview1-worker.ts",
     "/skewed-process-owner-worker.js": "fixtures/skewed-process-owner-worker.ts",

@@ -44,14 +44,18 @@ export class ClockOffset {
   }
 
   /**
-   * What to add to this realm's clock: nothing when it is close as it is, or when the bounds are
-   * wide and allow the clocks to agree, as most do. Else the middle of the bounds.
+   * What to add to this realm's clock: nothing when it is close as it is, else the middle of the
+   * bounds when that is close. Wide bounds only prove that the clock is off by their nearer end, so
+   * it moves that far and no further: any more could leave it worse than it was.
    */
   get correction(): bigint {
+    if (this.#errorAt(0n) <= CLOSE_NS) return 0n
     const middle = (this.#low + this.#high) / 2n
-    const agree = this.#low <= COARSENING_NS && this.#high >= -COARSENING_NS
-    if (agree && (this.#errorAt(0n) <= CLOSE_NS || this.#errorAt(middle) > CLOSE_NS)) return 0n
-    return middle
+    if (this.#errorAt(middle) <= CLOSE_NS) return middle
+    const least = this.#low - COARSENING_NS
+    const most = this.#high + COARSENING_NS
+    if (least > 0n) return least
+    return most < 0n ? most : 0n
   }
 
   /** The most this realm can be off once corrected. */

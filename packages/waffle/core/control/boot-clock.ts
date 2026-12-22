@@ -67,6 +67,8 @@ let unixOriginNs = originNs
 let lastNs = 0n
 /** An installed epoch counts from this realm's own origin until it is compared with the kernel. */
 let compared = true
+/** The most this realm can be off the kernel's clock, by its own comparison. */
+let errorNs: bigint | undefined
 
 /**
  * Now in nanoseconds since the Unix epoch: `CLOCK_REALTIME`, and the page's boot epoch when it
@@ -98,6 +100,7 @@ export function installBootEpoch(epoch: bigint): void {
   if (epoch === epochNs) return
   epochNs = epoch
   compared = false
+  errorNs = undefined
   const sinceOrigin = sinceOriginNs(perfNow())
   const offset = originNs - epoch
   // Boot is in the past even when the wall clock was set back since: count on from zero.
@@ -135,9 +138,15 @@ export async function alignBootClockAsync(ask: () => Promise<bigint>): Promise<b
 
 function finishAlignment(offset: ClockOffset): bigint {
   compared = true
+  errorNs = offset.error
   const { correction } = offset
   if (correction !== 0n) setOffset(offsetNs + correction)
   return correction
+}
+
+/** How far off the kernel's clock this realm can be, or undefined until it has compared them. */
+export function bootClockError(): bigint | undefined {
+  return errorNs
 }
 
 /** Boot, in nanoseconds since the Unix epoch. */

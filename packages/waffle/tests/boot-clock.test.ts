@@ -6,9 +6,18 @@ import {
   unixNowNs,
 } from "../core/control/boot-clock.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
-import { createRuntime, type RuntimeOptions } from "../runtime.js"
-import { BOOT_CLOCK_START, runBootClockCases } from "./fixtures/boot-clock-e2e.js"
+import { createRuntime, type Runtime, type RuntimeOptions } from "../runtime.js"
+import {
+  BOOT_CLOCK_PARENT,
+  BOOT_CLOCK_START,
+  BOOT_CLOCK_TIMERS,
+  RelayLayout,
+  runBootClockCases,
+  TimerLayout,
+  type WorstClockError,
+} from "./fixtures/boot-clock-e2e.js"
 import { compileBootClockGuests } from "./fixtures/boot-clock-guests.js"
+import { collectClockErrors } from "./fixtures/clock-errors.js"
 import type { ScriptedClockErrors, ScriptedClockStart } from "./fixtures/scripted-clock-worker.js"
 import { SKEW_PARAMETER } from "./fixtures/skewed-origin.js"
 
@@ -16,7 +25,30 @@ const HANG_CAP_MS = 120_000
 const HOUR_NS = 3_600_000_000_000n
 const NS_PER_MS = 1_000_000n
 
-async function bootCases(workers: RuntimeOptions["workers"]) {
+interface BootOptions {
+  readonly workers?: RuntimeOptions["workers"]
+  readonly worstError?: WorstClockError
+  /** Change what a guest printed before the cases check it. */
+  readonly tamper?: (path: string, stdout: DataView) => void
+}
+
+/** `runtime`, except that `tamper` sees each guest's stdout first. */
+function tampered(runtime: Runtime, tamper: NonNullable<BootOptions["tamper"]>): Runtime {
+  const run: Runtime["run"] = async (path, args, options) => {
+    const result = await runtime.run(path, args, options)
+    const { buffer, byteOffset, byteLength } = result.stdout.bytes
+    tamper(path, new DataView(buffer, byteOffset, byteLength))
+    return result
+  }
+  return {
+    run,
+    filesystem: runtime.filesystem,
+    registerAdapter: runtime.registerAdapter.bind(runtime),
+    registerProgram: runtime.registerProgram.bind(runtime),
+  } as Partial<Runtime> as Runtime
+}
+
+async function bootCases({ workers, worstError, tamper }: BootOptions = {}) {
   const guests = await compileBootClockGuests()
   const runtime = createRuntime({
     filesystem: { storage: "memory" },
@@ -30,10 +62,12 @@ async function bootCases(workers: RuntimeOptions["workers"]) {
       programs: Array.from(guests, ([path, bytes]) => ({ path, source: async () => bytes })),
     }),
   ])
-  return runBootClockCases(runtime, bootedAt, {
+  const start = {
     bytes: guests.get(BOOT_CLOCK_START)!,
     preview1: workers?.preview1 ?? new URL("../browser/preview1-worker.ts", import.meta.url),
-  })
+  }
+  const seen = tamper ? tampered(runtime, tamper) : runtime
+  return runBootClockCases(seen, bootedAt, start, worstError)
 }
 
 function skewedWorker(name: string, ms: number): () => Worker {
@@ -48,7 +82,7 @@ function skewedWorker(name: string, ms: number): () => Worker {
 test(
   "every process counts CLOCK_MONOTONIC from runtime boot, as /proc does, in causal order across pipes",
   async () => {
-    expect(await bootCases(undefined)).toMatchObject({ violations: [] })
+    expect(await bootCases()).toMatchObject({ violations: [] })
   },
   HANG_CAP_MS,
 )
@@ -56,11 +90,43 @@ test(
 test.each([-5_000, 5_000])(
   "guests and the process owner %d ms off read the kernel's clock from their first instruction",
   async (skewMs) => {
+    const clockErrors = collectClockErrors()
+    onTestFinished(() => clockErrors.close())
     const report = await bootCases({
-      preview1: skewedWorker("preview1", skewMs),
-      processOwner: skewedWorker("process-owner", skewMs),
+      workers: {
+        preview1: skewedWorker("preview1", skewMs),
+        processOwner: skewedWorker("process-owner", skewMs),
+      },
+      worstError: clockErrors.worst,
     })
     expect(report).toMatchObject({ violations: [] })
+    // Two launches at least reported how well they know their clocks.
+    expect(clockErrors.worst()).toBeGreaterThan(0n)
+  },
+  HANG_CAP_MS,
+)
+
+/** Put the child's first reading this far ahead of the parent's, and lose the timerfd's expiration. */
+const DISORDER_NS = 60_000n * NS_PER_MS
+function breakReadings(path: string, stdout: DataView): void {
+  if (path === BOOT_CLOCK_TIMERS) stdout.setBigUint64(TimerLayout.TIMERFD_EXPIRATIONS, 0n, true)
+  if (path !== BOOT_CLOCK_PARENT) return
+  const first = stdout.getBigUint64(RelayLayout.CHILD_FIRST, true)
+  stdout.setBigUint64(RelayLayout.CHILD_FIRST, first + DISORDER_NS, true)
+}
+const LOST_EXPIRATION = "the timerfd read returns its expiration"
+const DISORDER = expect.stringContaining("a reading after the child's pipe write is not below")
+
+test.each([
+  ["no reported clock error", undefined, [LOST_EXPIRATION, DISORDER]],
+  ["a reported clock error that is too small", DISORDER_NS / 4n, [LOST_EXPIRATION, DISORDER]],
+  ["a reported clock error as large", DISORDER_NS, [LOST_EXPIRATION]],
+] as const)(
+  "with %s, only a disagreement between two Workers can be excused",
+  async (_, errorNs, violations) => {
+    const worstError = errorNs === undefined ? undefined : () => errorNs
+    const report = await bootCases({ tamper: breakReadings, worstError })
+    expect(report.violations).toEqual([...violations])
   },
   HANG_CAP_MS,
 )
@@ -98,9 +164,10 @@ test.each([-3_600_000, -5_000, 5_000, 3_600_000])(
   },
 )
 
-test("a launch asks a slow kernel for 5 ms past its first answer and keeps the best bounds", async () => {
+test("a launch asks a slow kernel for 5 ms past its first answer, then moves only as far as it knows", async () => {
+  // 90 ms ahead; the bounds say 89.6 to 90.6 ms, less or more 40 us of coarsening.
   const errors = await alignedErrors({ skewMs: 90, outUs: 400, backUs: 600 })
-  expect(errors).toEqual({ sinceBoot: -100_000n, unix: -100_000n, rounds: 6 })
+  expect(errors).toEqual({ sinceBoot: 440_000n, unix: 440_000n, rounds: 6 })
 })
 
 test("a realm whose wall clock was set back since boot counts on from zero", async () => {
