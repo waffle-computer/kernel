@@ -5,7 +5,8 @@ const PROMPT = "@> "
 const LONGEST_MS = 10_000
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-export async function prompts(runner: Runner, line: string, count: number, restMs: number): Promise<number[]> {
+/** `atPrompt` runs when the shell has printed its first prompt, and the first line is typed after it. */
+export async function prompts(runner: Runner, line: string, count: number, restMs: number, atPrompt?: () => Promise<void>): Promise<number[]> {
   const text = new TextEncoder()
   const read = new TextDecoder()
   let out = ""
@@ -24,6 +25,7 @@ export async function prompts(runner: Runner, line: string, count: number, restM
   const times: number[] = []
   const talk = async (terminal: Terminal): Promise<void> => {
     await prompt(0)
+    await atPrompt?.()
     for (let i = 0; i < count; i++) {
       await sleep(restMs)
       const from = out.length

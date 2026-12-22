@@ -9,6 +9,7 @@ import { type Engine, openLab } from "./browsers.ts"
 const [engine = "chromium"] = process.argv.slice(2) as [Engine]
 const LIMIT_MS = 15_000
 const RELOAD = "needs a reload"
+const TOGETHER = 12
 const lab = await openLab(engine)
 let bad = 0
 
@@ -50,6 +51,10 @@ expect("programs go on after a clear", await echo("cleared"), "no answer")
 const kill = await said(lab.call("kill", 1, true))
 expect("a Worker from before the clear can be ended", kill.includes("goneMs"), kill)
 expect("the tables are right", (await audit()) === "[]", await audit())
+if (!isStarted) {
+  const answers = await Promise.all(Array.from({ length: TOGETHER }, (_, i) => said(lab.call("start", 5 + i))))
+  expect("nor any of several that start together", answers.every((answer) => answer.includes(RELOAD)), answers)
+}
 const again = await said(lab.call("boot", { workers: 2, volume: "gone" }))
 expect("a new system on this page starts or asks for a reload", isStarted ? Number(again) > 0 : again.includes(RELOAD), again)
 await lab.reload()

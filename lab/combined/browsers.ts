@@ -19,6 +19,8 @@ export interface Lab {
   close(): Promise<void>
   /** Kill every process of this browser at once, and start it again on the same profile. */
   crash(): Promise<number>
+  /** What this browser's processes have in memory, shared pages divided among those that share them, in MiB. */
+  memory(): Promise<number>
 }
 
 export interface OpenOptions {
@@ -91,11 +93,16 @@ export async function openLab(engine: Engine, { whole = false, dist: made = proc
       await reload()
       return killed
     },
+    memory: async () => (await Promise.all(Array.from(await processesOf(profile), shareOf))).reduce((sum, kib) => sum + kib, 0) / 1024,
   }
 }
 
-/** Kill this run's browser and only that: the processes started with its own profile directory, and their children. */
-async function killProfile(profile: string): Promise<number> {
+async function shareOf(pid: number): Promise<number> {
+  const rollup = await readFile(`/proc/${pid}/smaps_rollup`, "utf8").catch(() => "")
+  return Number(/^Pss:\s+(\d+) kB/m.exec(rollup)?.[1] ?? 0)
+}
+/** The processes started with this run's own profile directory, and their children. */
+async function processesOf(profile: string): Promise<ReadonlySet<number>> {
   const parents = new Map<number, number>()
   const mine = new Set<number>()
   for (const name of await readdir("/proc")) {
@@ -111,6 +118,11 @@ async function killProfile(profile: string): Promise<number> {
     for (const [pid] of children) mine.add(pid)
     grew = children.length > 0
   }
+  return mine
+}
+/** Kill this run's browser and only that. */
+async function killProfile(profile: string): Promise<number> {
+  const mine = await processesOf(profile)
   if (mine.size === 0) throw new Error("found no browser process to kill")
   for (const pid of mine) end(pid)
   return mine.size

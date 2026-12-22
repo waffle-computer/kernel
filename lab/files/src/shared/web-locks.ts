@@ -37,9 +37,12 @@ export function holdLock(locks: Locks, name: string): Promise<void> {
 export function whenReleased(locks: Locks, name: string, signal?: AbortSignal): Promise<void> {
   return insist(() => locks.request(name, { signal }, () => undefined), signal)
 }
-/** Whether somebody else has the lock now. */
+/**
+ * Whether somebody else has the lock now. The one who looks has it for a moment if it is free, so it is a shared one: two
+ * who look at the same time would otherwise take each other for its holder.
+ */
 export function isTaken(locks: Locks, name: string): Promise<boolean> {
-  return insist(() => locks.request(name, { ifAvailable: true }, (lock) => lock === null))
+  return insist(() => locks.request(name, { ifAvailable: true, mode: "shared" }, (lock) => lock === null))
 }
 
 /**

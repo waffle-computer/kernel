@@ -270,6 +270,7 @@ export class System {
     const burial = await (mark ? this.undertaker.condemn(target) : this.undertaker.find(target))
     // Not when something failed: then nobody knows what the Worker still does, and its number stays out of use.
     this.burying.delete(number)
+    this.startMissing()
     return burial
   }
   private freeNumber(): number {
@@ -280,13 +281,13 @@ export class System {
   /** Start Workers when processes wait for one, and end those that have had nothing to do for long. */
   private async watch(): Promise<void> {
     const { words } = this.kernel
-    let seen = 0
     while (!this.stopped) {
       const now = Atomics.load(words, G.Demand)
-      if (now !== seen) this.startMissing()
-      seen = now
+      // Also when nobody has asked: there may have been no room when somebody did.
+      this.startMissing()
       this.endResting()
-      const waiting = Atomics.waitAsync(words, G.Demand, now)
+      const waiting = Atomics.waitAsync(words, G.Demand, now, LOOK_MS)
+      // WebKit loses some wake-ups.
       if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
     }
   }
