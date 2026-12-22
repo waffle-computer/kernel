@@ -160,7 +160,10 @@ async function openShell(
   options: ShellOptions,
   quota?: RuntimeQuotaHarness,
 ) {
-  const [guest, peer] = await Promise.all([restoreGuest({ ...options, exec: EXEC_TARGET }), lockPeer()])
+  const [guest, peer] = await Promise.all([
+    restoreGuest({ ...options, exec: EXEC_TARGET }),
+    lockPeer(),
+  ])
   const { clock, advance } = manualClock()
   const runtime = createRuntimeWith(
     { ...options.runtime, sharedMemory: platform, filesystem: { storage: "memory" } },

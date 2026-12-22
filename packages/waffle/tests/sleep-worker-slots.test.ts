@@ -77,7 +77,8 @@ test(
       // One slot is left, and the program's relay takes it.
       slots.slotCap = slots.liveCountedSlots + 1
       shell.send(Ask.FILE)
-      await eventually(() => slots.quotaErrors, [PREVIEW1])
+      await eventually(() => slots.quotaErrors.length, 1)
+      expect(slots.quotaErrors).toEqual([PREVIEW1])
       shell.command.kill()
       expect((await shell.command.result).exit).toMatchObject({
         kind: ProcessExitKind.SIGNALED,
