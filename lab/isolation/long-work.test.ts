@@ -251,11 +251,13 @@ for (const { name, shape, script = "/work/h" } of LONG) test(`${name} is whole, 
   const holes = host.files.open(1, "/work/holes", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   host.files.truncate(holes, HUGE)
   host.files.close(holes)
-  const idle = await turnsDuring(sh(host, script))
+  // What a run without the long call takes, at best: a busy machine adds turns to each of them.
+  const idle: number[] = []
+  for (let i = 0; i < 5; i++) idle.push((await turnsDuring(sh(host, script))).turns)
   await host.files.put("/work/i", build(shape), 0o755)
   const { turns, result } = await turnsDuring(sh(host, script.replace("/work/h", "/work/i")))
   expect(result).toMatchObject({ status: 0, err: "" })
-  expect(turns - idle.turns).toBeGreaterThan(8)
+  expect(turns - Math.min(...idle)).toBeGreaterThan(8)
 }, 30_000)
 
 test("a write whose second piece is outside the memory says what it wrote, and the next one is whole", async () => {

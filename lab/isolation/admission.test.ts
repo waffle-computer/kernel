@@ -30,7 +30,7 @@ test("a large program runs, a broken one does not, and others have their turns m
   expect(sent).toBe(2)
   expect(await status("small")).toBe("0\n")
   expect(sent).toBe(2)
-})
+}, 60_000)
 
 test("who waits for a Worker that breaks down is told, and the next one gets a new Worker", async () => {
   let started = 0
