@@ -102,6 +102,59 @@ static int target(const char *path) {
   return 0;
 }
 
+static double now_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return now.tv_sec * 1e3 + now.tv_nsec / 1e6;
+}
+// What an editor or a build does with small files of its own, for `ms`, or until `stop` exists: how often, how long the
+// slowest call of each kind took, and what was wrong.
+static int busy(const char *dir, int ms, const char *stop) {
+  enum { CREATE, WRITE, CLOSE, STAT, RENAME, OPEN, READ, LIST, REMOVE, KINDS };
+  static const char *const kinds[] = {"create", "write", "close", "stat", "rename", "open", "read", "list", "remove"};
+  double most[KINDS] = {0}, end = now_ms() + ms;
+  long turns = 0, wrong = 0, over[3] = {0};
+  char a[600], b[600], text[2000], back[2000];
+  if (mkdir(dir, 0755) && errno != EEXIST) return result(1);
+#define TIMED(kind, call) do { \
+    double before = now_ms(); \
+    if (!(call)) wrong++; \
+    double took = now_ms() - before; \
+    if (took > most[kind]) most[kind] = took; \
+    over[0] += took > 10; over[1] += took > 50; over[2] += took > 200; \
+  } while (0)
+  struct stat st;
+  while (now_ms() < end && (!*stop || access(stop, F_OK))) {
+    int fd, n = turns++ % 40, seen = 0;
+    snprintf(a, sizeof a, "%s/new-%d", dir, n);
+    snprintf(b, sizeof b, "%s/a longer name for file number %d", dir, n);
+    memset(text, 'a' + turns % 26, sizeof text);
+    TIMED(CREATE, (fd = open(a, O_CREAT | O_WRONLY | O_TRUNC, 0644)) >= 0);
+    TIMED(WRITE, write(fd, text, sizeof text) == sizeof text);
+    TIMED(CLOSE, !close(fd));
+    TIMED(STAT, !stat(a, &st) && st.st_size == sizeof text);
+    TIMED(RENAME, !rename(a, b));
+    TIMED(OPEN, (fd = open(b, O_RDONLY)) >= 0);
+    TIMED(READ, read(fd, back, sizeof back) == sizeof back && !memcmp(text, back, sizeof back));
+    close(fd);
+    if (turns % 40) continue;
+    DIR *names = 0;
+    TIMED(LIST, (names = opendir(dir)) != 0);
+    while (names && readdir(names)) seen++;
+    if (names) closedir(names);
+    if (seen != 42) wrong++;
+    for (int i = 0; i < 40; i++) {
+      snprintf(b, sizeof b, "%s/a longer name for file number %d", dir, i);
+      TIMED(REMOVE, !unlink(b));
+    }
+  }
+#undef TIMED
+  printf("{\"turns\":%ld,\"wrong\":%ld,\"over10\":%ld,\"over50\":%ld,\"over200\":%ld", turns, wrong, over[0], over[1], over[2]);
+  for (int kind = 0; kind < KINDS; kind++) printf(",\"%s\":%.1f", kinds[kind], most[kind]);
+  puts("}");
+  return wrong != 0;
+}
+
 static int one(int argc, char **argv) {
   const char *what = argv[0], *a = argc > 1 ? argv[1] : "", *b = argc > 2 ? argv[2] : "";
   if (!strcmp(what, "nap")) return nap(atoi(a)), 0;
@@ -123,6 +176,7 @@ static int one(int argc, char **argv) {
   if (!strcmp(what, "where")) return where(a);
   if (!strcmp(what, "target")) return target(a);
   if (!strcmp(what, "cd")) return result(chdir(a));
+  if (!strcmp(what, "busy")) return busy(a, atoi(b), argc > 3 ? argv[3] : "");
   if (!strcmp(what, "save")) {
     int fd = open(a, O_RDONLY);
     return result(fd < 0 || fsync(fd) || close(fd));

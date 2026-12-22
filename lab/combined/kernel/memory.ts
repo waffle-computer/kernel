@@ -9,9 +9,12 @@ const WASM_PAGE = 65536
 /** Where the store's words begin. A constant, so that code for both tables can use fixed addresses. */
 export const STORE_BASE = KERNEL_BYTES / WORD_BYTES
 
-/** Only the number of cached pages may differ, and it moves nothing but `page`. */
-export function storeLayout(pages = LAB_SIZES.pages): Layout {
-  return layoutOf({ ...LAB_SIZES, pages }, STORE_BASE)
+/**
+ * How many pages are cached, and how many rows for files are in memory, may differ, also between two visits. A program
+ * that has the places of the tables as constants knows only the usual ones.
+ */
+export function storeLayout(pages = LAB_SIZES.pages, rows = LAB_SIZES.inodes): Layout {
+  return layoutOf({ ...LAB_SIZES, pages, inodes: rows, dentries: rows * 2 }, STORE_BASE)
 }
 export function newMemory(at: Layout): WebAssembly.Memory {
   const pages = Math.ceil((KERNEL_BYTES + at.bytes) / WASM_PAGE)

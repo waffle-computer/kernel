@@ -46,6 +46,8 @@ export interface SystemOptions {
   readonly warm?: number
   readonly restMs?: number
   readonly pages?: number
+  /** Files in memory at the same time. Others leave it and come back. */
+  readonly rows?: number
   readonly host?: Partial<HostOptions>
   /** Shared memories for programs with threads that are made before one asks. */
   readonly memories?: number
@@ -168,7 +170,7 @@ export class System {
     const { programs } = (await (await fetch("/programs/manifest.json")).json()) as { programs: ProgramRow[] }
     const guests = (options.guests ?? []).map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
     const image = await loadImage(programs.concat(guests), (id) => bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`))
-    const at = storeLayout(options.pages)
+    const at = storeLayout(options.pages, options.rows)
     const memory = newMemory(at)
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `lab-${Math.random()}`)
     let system: System | undefined

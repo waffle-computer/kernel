@@ -2,6 +2,7 @@
  * A disk in the same thread as the programs, for tests under Bun. Nobody can sleep until it answers, because it only gets
  * its turn when the event loop does. It forgets as much as it can again and again, so programs always have to wait.
  */
+import { execFileSync } from "node:child_process"
 import { closeSync, fsyncSync, ftruncateSync, mkdtempSync, openSync, readSync, rmSync, fstatSync, writeSync } from "node:fs"
 import { Kernel } from "../combined/kernel/kernel.ts"
 import { DISK_OWNER } from "../combined/kernel/layout.ts"
@@ -16,12 +17,18 @@ import { openVolume } from "../files/src/shared/volume.ts"
 const FORGETS_AFTER = [12, 60] as const
 /** And after this many milliseconds without a question. */
 const QUIET_MS = 4
+/** `LAB_DISK` for one that forgets only what it must. */
+const CALM = "calm"
 const SCRATCH = process.env.TMPDIR ?? "/work/tmp"
 
 class RealFile implements DiskFile {
   private readonly directory = mkdtempSync(`${SCRATCH}/redesign-late-disk-`)
-  private readonly fd = openSync(`${this.directory}/volume`, "w+")
-  constructor() {
+  private readonly fd: number
+  /** Empty, or a copy of the volume at `from`. */
+  constructor(from?: string) {
+    const path = `${this.directory}/volume`
+    if (from) execFileSync("cp", ["--reflink=auto", "--sparse=always", from, path])
+    this.fd = openSync(path, from ? "r+" : "w+")
     process.on("exit", () => this.close())
   }
   close(): void {
@@ -61,7 +68,7 @@ export class NearDisk {
   constructor(whole: WebAssembly.Memory, private readonly at: Layout, private readonly forgets = true) {
     const shared = bufferOf(whole)
     this.w = new Int32Array(shared, at.base * Int32Array.BYTES_PER_ELEMENT)
-    this.disk = openVolume(shared, at, DISK_OWNER + 1, new RealFile())
+    this.disk = openVolume(shared, at, DISK_OWNER + 1, new RealFile(process.env.LAB_VOLUME))
     const kernel = new Kernel(whole, at, DISK_OWNER)
     this.disk.onAnswered = () => kernel.wakeDiskWaiters()
     this.disk.lock.onDropped = kernel.mutex.onDropped
@@ -105,5 +112,5 @@ export class NearDisk {
 /** The one that programs run on when `LAB_DISK` is set. */
 export let nearDisk: NearDisk | undefined
 export async function openNear(whole: WebAssembly.Memory, at: Layout): Promise<void> {
-  nearDisk = new NearDisk(whole, at)
+  nearDisk = new NearDisk(whole, at, process.env.LAB_DISK !== CALM)
 }

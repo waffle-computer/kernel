@@ -37,6 +37,7 @@ export async function releasedPrograms(): Promise<ProgramRow[]> {
   return (JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }).programs
 }
 /** A file system without a disk: it holds what fits into the shared memory. */
+const numberIn = (name: string): number | undefined => (process.env[name] ? Number(process.env[name]) : undefined)
 async function openInMemory(whole: WebAssembly.Memory, at: Layout): Promise<void> {
   SharedStore.format(bufferOf(whole), at, false)
 }
@@ -44,7 +45,7 @@ async function openInMemory(whole: WebAssembly.Memory, at: Layout): Promise<void
 export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string) => string, trace?: (line: string) => void, { away, ...more }: Options = {}): Promise<SuspendHost> {
   const openStore = process.env.LAB_DISK ? openNear : openInMemory
   const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))))
-  const at = storeLayout(process.env.LAB_PAGES ? Number(process.env.LAB_PAGES) : undefined)
+  const at = storeLayout(numberIn("LAB_PAGES"), numberIn("LAB_ROWS"))
   const whole = newMemory(at)
   const memory = bufferOf(whole)
   await openStore(whole, at)
