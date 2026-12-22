@@ -95,6 +95,8 @@ export enum ChildCode {
   KILLED = 2,
 }
 
+/** Linux's limit for `readv` and `writev`. A longer list is an error, and so is one of things to poll: the kernel goes through both in one go. */
+export const MOST_PIECES = 1024
 /** Guest linear memory. Growing detaches the buffer, which shows as a zero-length view. */
 export class Guest {
   memory!: WebAssembly.Memory

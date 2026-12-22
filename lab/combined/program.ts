@@ -178,6 +178,8 @@ function room(length: number): Uint8Array {
 export function forget(snapshot: Snapshot): void {
   if (spareBytes.length < 4) spareBytes.push(snapshot.bytes)
 }
+/** What a saved program takes, in pages. */
+export const heldBy = ({ ranges }: Snapshot): number => Math.ceil(ranges.reduce((sum, { from, end }) => sum + end - from, 0) / PAGE)
 
 /** The kernel calls these exports outside the program's own stack, where a loop check cannot wait. */
 export const host = { calling: false }
@@ -209,6 +211,8 @@ function copyOut(image: Image, proc: Task, stackOnly: boolean): Snapshot {
   const ranges = stackOnly
     ? [{ from, end: program.stackTop }, { from: arena, end: place.guest.view.getUint32(arena + ContinuationAbi.header.top, true) }]
     : [{ from, end: pages * PAGE }]
+  // The program keeps these numbers in its own memory. With wrong ones, the copy would have holes with what others left in the buffer.
+  if (ranges.some((range) => range.from > range.end || range.end > memory.length)) throw new RangeError("a saved stack outside the memory")
   const bytes = room(ranges.reduce((sum, range) => sum + range.end - range.from, 0))
   let at = 0
   for (const range of ranges) {
