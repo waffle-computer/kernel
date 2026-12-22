@@ -2,6 +2,7 @@ import { sha256 } from "./canonical.ts"
 import type { Counts } from "./properties.ts"
 import { formatSeed, type Seed } from "./random.ts"
 import { JobKind, type FailureSummary, type RunSummary, type Usage } from "./shard.ts"
+import { MAX_SHRINK_RUNS } from "./shrink.ts"
 import type { Suite } from "./suite.ts"
 import { Verdict } from "./trace.ts"
 import { runInWorker, type WorkerResult } from "./worker-process.ts"
@@ -18,6 +19,7 @@ export interface CampaignOptions {
   /** One seed alone cannot reach every rare state, so only a campaign has to. */
   readonly requireCoverage: boolean
   readonly stallMs?: number
+  readonly maxShrinkRuns?: number
 }
 
 export interface CampaignReport {
@@ -110,13 +112,13 @@ function bySeed(a: { readonly seed: string }, b: { readonly seed: string }): num
 }
 
 export async function runCampaign(options: CampaignOptions): Promise<CampaignReport> {
-  const { main, suite, mutant, seeds, out, stallMs } = options
+  const { main, suite, mutant, seeds, out, stallMs, maxShrinkRuns = MAX_SHRINK_RUNS } = options
   const jobs = Math.min(options.jobs, seeds.length)
   const results = await Promise.all(
     Array.from({ length: jobs }, (_, shard) => {
       const share = shareOf(seeds, shard, jobs)
-      const job = { kind: JobKind.SEEDS, suite: suite.name, mutant, seeds: share, out }
-      return runInWorker(main, job, stallMs)
+      const work = { suite: suite.name, mutant, seeds: share, out, maxShrinkRuns }
+      return runInWorker(main, { kind: JobKind.SEEDS, ...work }, stallMs)
     }),
   )
   const runs = results.flatMap((result) => result.runs).toSorted(bySeed)
