@@ -1,8 +1,8 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
 import { STAGE_FLUSH_THRESHOLD_BLOCKS } from "../vfs/shared/staged-publish.js"
 import { BLOCK_SIZE, Errno, VfsErrnoError } from "../vfs/index.js"
-import { BAD_READ, expectInode, freshBytes, PinnedVolume } from "./fixtures/pinned-volume.ts"
-import { accepted } from "./fixtures/site-disk.ts"
+import { BAD_READ, expectInode, freshBytes, ModelVolume } from "./fixtures/model-volume.ts"
+import { accepted, FULL } from "./fixtures/site-disk.ts"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 /**
@@ -20,28 +20,39 @@ const COPIED_BYTES = 2 * BLOCK_SIZE
 
 const page = () => freshBytes(BLOCK_SIZE)
 
-async function volumeWith(name: string, bytes: Uint8Array): Promise<PinnedVolume> {
-  const volume = await PinnedVolume.open()
+/** A volume without caches, so that every read of a saved block reaches the disk. */
+async function volumeWith(name: string, bytes: Uint8Array): Promise<ModelVolume> {
+  const volume = await ModelVolume.open({ nodeCacheLimit: 0, dataCacheLimit: 0 })
   await volume.create(name)
   await volume.write(name, bytes)
   return volume
 }
 
 /** Whether changing the file leaves the page at the top of the block map where it is. */
-async function changesInPlace(volume: PinnedVolume): Promise<boolean> {
+async function changesInPlace(
+  volume: ModelVolume,
+  change = () => volume.write(F, page()),
+): Promise<boolean> {
   const before = volume.mapRoot
-  await volume.write(F, page())
+  await change()
   volume.expectReachablePagesUntouched()
   volume.expectWaitingCounted()
   return volume.mapRoot === before
 }
 
 /** Everything a volume must still answer right, whatever happened to it. */
-async function expectSound(volume: PinnedVolume): Promise<void> {
+async function expectSound(volume: ModelVolume): Promise<void> {
   volume.expectReachablePagesUntouched()
   volume.expectWaitingCounted()
   await volume.expectAllPinned()
   await volume.expectFiles()
+}
+
+/** A save finds no room halfway, and its blocks wait again. */
+async function refuseSave(volume: ModelVolume): Promise<void> {
+  volume.disk.refusing = true
+  expect(await accepted(volume.sync())).toBe(false)
+  volume.disk.refusing = false
 }
 
 function orders<T>(items: readonly T[]): T[][] {
@@ -85,36 +96,98 @@ test("a revision of saved pages costs one copy of each page a batch changes", as
   await volume.close()
 })
 
-test("a revision of a file too small for blocks holds no page, and hides no older revision", async () => {
-  const volume = await volumeWith(F, page())
-  await volume.create("tiny")
-  await volume.write("tiny", freshBytes(16))
-  await volume.pin("tiny")
-  expect(await changesInPlace(volume)).toBe(true)
+const SMALL = "small"
 
-  await volume.pin(F)
-  await volume.pin("tiny")
-  expect(await changesInPlace(volume)).toBe(false)
-  expect(await changesInPlace(volume)).toBe(true)
-  await expectSound(volume)
-  await volume.close()
-})
+/** Files that hold no blocks. A revision of one lists no page, whatever waits. */
+const withoutBlocks: Record<string, (volume: ModelVolume) => Promise<void>> = {
+  "an empty file": (volume) => volume.create(SMALL),
+  "a file too small for blocks": async (volume) => {
+    await volume.create(SMALL)
+    await volume.write(SMALL, freshBytes(16))
+  },
+}
+
+/** An older revision that reads waiting pages, and as the newest one a revision that reads none. */
+async function pinAround(volume: ModelVolume, makeSmall = withoutBlocks["an empty file"]!) {
+  await makeSmall(volume)
+  const older = await volume.pin(F)
+  return { older, newest: await volume.pin(SMALL) }
+}
+
+test.each(Object.entries(withoutBlocks))(
+  "a revision of %s holds no page, and hides no older revision",
+  async (_name, makeSmall) => {
+    const volume = await volumeWith(F, page())
+    const { older, newest } = await pinAround(volume, makeSmall)
+    expect(await changesInPlace(volume)).toBe(false)
+    expect(await changesInPlace(volume)).toBe(true)
+    await expectSound(volume)
+
+    volume.release(newest)
+    volume.release(older)
+    await volume.pin(SMALL)
+    expect(await changesInPlace(volume)).toBe(true)
+    await volume.pin(F)
+    await volume.pin(SMALL)
+    expect(await changesInPlace(volume)).toBe(false)
+    await expectSound(volume)
+    await volume.close()
+  },
+)
+
+/** Ways for waiting pages to be written, or handed to a commit, and then to wait again. */
+const returns: Record<string, (volume: ModelVolume) => Promise<void>> = {
+  "a commit was refused": refuseSave,
+  "a long copy failed": async (volume) => {
+    const stage = await volume.openStage()
+    const { disk } = volume
+    disk.blocks = disk.used + Math.floor(1.5 * STAGE_FLUSH_THRESHOLD_BLOCKS)
+    const copy = freshBytes(5 * STAGE_FLUSH_THRESHOLD_BLOCKS * BLOCK_SIZE)
+    const { batches } = disk
+    await expect(volume.appendStage(stage, copy)).rejects.toThrow(FULL)
+    expect(disk.batches - batches).toBeGreaterThan(1)
+    disk.blocks = Number.POSITIVE_INFINITY
+  },
+}
+
+test.each(Object.entries(returns))(
+  "pages that wait again after %s stay as an older revision reads them",
+  async (_name, comeBack) => {
+    const volume = await volumeWith(F, page())
+    await pinAround(volume)
+    const { mapRoot } = volume
+    await comeBack(volume)
+    expect(volume.mapRoot).toBe(mapRoot)
+    await expectSound(volume)
+
+    // After a refused commit a volume accepts only changes that need no new blocks.
+    expect(await changesInPlace(volume, () => volume.truncate(F, BLOCK_SIZE / 2))).toBe(false)
+    expect(await changesInPlace(volume, () => volume.truncate(F, BLOCK_SIZE / 4))).toBe(true)
+    await expectSound(volume)
+    await volume.sync()
+    await volume.expectSaved()
+    await expectSound(volume)
+    await volume.close()
+  },
+)
 
 /** Whether a pinned revision still reads the page at the top of the block map. */
-function topPageIsPinned(volume: PinnedVolume): boolean {
+function topPageIsPinned(volume: ModelVolume): boolean {
   const pinned = Array.from(volume.state.revisions.pinned.values())
   return pinned.some(({ fileBlocksRoot }) => fileBlocksRoot.pbn === volume.mapRoot)
 }
 
-test.each(orders([0, 1, 2]))(
-  "revisions of three ages read the same, released in order %d %d %d",
+test.each(orders([0, 1, 2, 3]))(
+  "revisions of four ages, the newest without blocks, read the same released in order %d %d %d %d",
   async (...order) => {
     const volume = await volumeWith(F, page())
+    await volume.create(SMALL)
     const pins = [await volume.pin(F)]
     await changesInPlace(volume)
     pins.push(await volume.pin(F))
     await changesInPlace(volume)
     pins.push(await volume.pin(F))
+    pins.push(await volume.pin(SMALL))
     await expectSound(volume)
 
     for (const index of order) {
@@ -132,7 +205,7 @@ test.each(orders([0, 1, 2]))(
 
 test("pages a commit is writing stay as they are, and pages made since change in place", async () => {
   const volume = await volumeWith(F, page())
-  const root = volume.disk.holdRoot()
+  const root = volume.holdRoot()
   const saving = volume.sync()
   await root.entered.promise
 
@@ -161,7 +234,7 @@ test("pages a commit is writing stay as they are, and pages made since change in
 
 test("a revision pinned during a commit reads the pages that commit is writing", async () => {
   const volume = await volumeWith(F, page())
-  const root = volume.disk.holdRoot()
+  const root = volume.holdRoot()
   const saving = volume.sync()
   await root.entered.promise
   await volume.pin(F)
@@ -183,7 +256,7 @@ test("a commit whose root never lands leaves every revision readable", async () 
   await volume.sync()
   await volume.write(F, page())
   await volume.pin(F)
-  const root = volume.disk.holdRoot()
+  const root = volume.holdRoot()
   const saving = accepted(volume.sync())
   await root.entered.promise
   expect(await changesInPlace(volume)).toBe(false)
@@ -207,9 +280,7 @@ test("a commit refused for lack of room keeps its pages, and the next one saves 
   await volume.pin(F)
   await volume.write(F, page())
 
-  volume.disk.full = true
-  expect(await accepted(volume.sync())).toBe(false)
-  expect(volume.disk.refusals).toBeGreaterThan(0)
+  await refuseSave(volume)
   await expectSound(volume)
   await volume.expectSaved()
 
@@ -222,7 +293,6 @@ test("a commit refused for lack of room keeps its pages, and the next one saves 
   expect(volume.mapRoot).not.toBe(mapRoot)
   await expectSound(volume)
 
-  volume.disk.full = false
   await volume.sync()
   await volume.expectSaved()
   await expectSound(volume)
@@ -230,9 +300,7 @@ test("a commit refused for lack of room keeps its pages, and the next one saves 
 })
 
 test("a change that fails puts back every page it changed in place", async () => {
-  const volume = await PinnedVolume.open()
-  await volume.create(F)
-  await volume.write(F, freshBytes(3 * BLOCK_SIZE))
+  const volume = await volumeWith(F, freshBytes(3 * BLOCK_SIZE))
   await volume.sync()
   await volume.pin(F)
   // Waiting pages, some of which the second revision reads and some of which are newer.
@@ -310,29 +378,38 @@ test("an unlinked file reads the same while it is open, and its revision after t
   await volume.close()
 })
 
-test("a collection keeps saved blocks that only a revision's waiting page names", async () => {
-  const volume = await volumeWith(F, freshBytes(8 * BLOCK_SIZE))
-  await volume.sync()
-  // The revision reads a page that waits. That page names blocks which are saved.
-  await volume.write(F, page())
-  await volume.pin(F)
-  await volume.write(F, freshBytes(8 * BLOCK_SIZE))
-  await volume.sync()
-  // Neither saved root names the first blocks after this.
-  await volume.driver.rotateFallbackSlot()
-  const { blocksReclaimed } = await volume.driver.collectGarbage()
-  expect(blocksReclaimed).toBeGreaterThan(0n)
+/** What the newest revision reads, beside one that reads waiting pages. */
+const newestReads = { "that revision": F, "a revision without blocks": SMALL }
 
-  // Whatever the collection freed holds other bytes now.
-  await volume.create("g")
-  await volume.write("g", freshBytes(64 * BLOCK_SIZE))
-  await volume.sync()
-  await expectSound(volume)
-  await volume.close()
-})
+test.each(Object.entries(newestReads))(
+  "a collection keeps saved blocks that only a revision's waiting page names, when the newest is %s",
+  async (_name, last) => {
+    const volume = await volumeWith(F, freshBytes(8 * BLOCK_SIZE))
+    await volume.create(SMALL)
+    await volume.sync()
+    // The revision reads a page that waits. That page names blocks which are saved.
+    await volume.write(F, page())
+    await volume.pin(F)
+    if (last !== F) await volume.pin(last)
+    await volume.write(F, freshBytes(8 * BLOCK_SIZE))
+    await volume.sync()
+    // Neither saved root names the first blocks after this.
+    await volume.driver.rotateFallbackSlot()
+    const { blocksReclaimed } = await volume.driver.collectGarbage()
+    expect(blocksReclaimed).toBeGreaterThan(0n)
+
+    // Whatever the collection freed holds other bytes now.
+    await volume.create("g")
+    await volume.write("g", freshBytes(64 * BLOCK_SIZE))
+    await volume.sync()
+    await volume.expectAllPinned()
+    await expectSound(volume)
+    await volume.close()
+  },
+)
 
 /** How many blocks each of `changes` changes of a file's mode adds to those that wait. */
-async function newPagesPerChange(volume: PinnedVolume, changes: number): Promise<number[]> {
+async function newPagesPerChange(volume: ModelVolume, changes: number): Promise<number[]> {
   const added: number[] = []
   for (let change = 0; change < changes; change++) {
     const before = volume.driver.currentAllocatedBlocks

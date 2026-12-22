@@ -1,42 +1,62 @@
 import { expect } from "bun:test"
 import { NodeKinds } from "../../core/node-kinds.js"
+import type { EpochBlocks } from "../../vfs/diskfs/commit/epoch-blocks.js"
 import type { ExtentWriteBatchItem } from "../../vfs/diskfs/disk.js"
 import type { DiskfsOpenOptions } from "../../vfs/diskfs/engine.js"
 import { DiskfsDriver } from "../../vfs/diskfs/index.js"
-import type { PendingBlockStore } from "../../vfs/diskfs/revision-pins.js"
+import type { DiskRevisions, PendingBlockStore } from "../../vfs/diskfs/revision-pins.js"
+import type { DiskfsRoots } from "../../vfs/diskfs/root-record.js"
 import type { FileStageHandle } from "../../vfs/diskfs/stages.js"
+import { Errno, VfsErrnoError } from "../../vfs/index.js"
 import {
+  BLOCK_SIZE,
   MutationKind,
   ROOT_CALLER,
   type AppliedMutation,
+  type ContentRoot,
   type InodeId,
   type PreparedMutation,
 } from "../../vfs/types.js"
-import { enc, type Gate } from "./diskfs-publication.js"
+import { enc, Gate } from "./diskfs-publication.js"
 import { noRoom, SiteDisk } from "./site-disk.ts"
 
 /** The driver state these tests look at; none of it is public API. */
 interface VolumeState {
+  readonly blocks: EpochBlocks
   readonly pendingBlocks: PendingBlockStore
+  readonly revisions: DiskRevisions
+  readonly roots: DiskfsRoots
 }
+
+export const BAD_READ = "one bad read"
 
 /**
  * A site that writes a batch block by block, so one that does not fit is written in part. After a
  * crash it can also hold every write that was not flushed yet.
  */
 export class TornDisk extends SiteDisk {
-  /** Refuses every write, as a site does when others took the room. */
+  /** Refuses every batch after half of it, as a site does when others take the room. */
   refusing = false
   batches = 0
+  /** The read that fails, counted from now; none at 0. */
+  failReadIn = 0
   private unflushed: ExtentWriteBatchItem[] = []
 
   override async writeBatch(items: readonly ExtentWriteBatchItem[]): Promise<void> {
     this.batches++
-    if (this.refusing) throw noRoom()
-    for (const item of items) {
+    const accepted = this.refusing ? items.slice(0, items.length >> 1) : items
+    for (const item of accepted) {
       await super.writeBatch([item])
       this.unflushed.push(item)
     }
+    if (this.refusing) throw noRoom()
+  }
+
+  override async read(...args: Parameters<SiteDisk["read"]>): Promise<void> {
+    if (this.failReadIn > 0 && --this.failReadIn === 0) {
+      throw new VfsErrnoError(Errno.EIO, BAD_READ)
+    }
+    return super.read(...args)
   }
 
   override async publishRoot(...args: Parameters<SiteDisk["publishRoot"]>): Promise<void> {
@@ -70,6 +90,12 @@ export interface StageCopy {
   bytes: Uint8Array
 }
 
+/** A pinned revision, and a copy of what the file held then. */
+export interface Pin {
+  readonly revision: ContentRoot
+  readonly bytes: Uint8Array
+}
+
 type Files = ReadonlyMap<string, FileCopy>
 
 /** What a crash left, and the files that have to be on it. */
@@ -87,12 +113,15 @@ export function freshBytes(length: number): Uint8Array<ArrayBuffer> {
   return new Uint8Array(words.buffer, 0, length).slice()
 }
 
-/** A volume together with a plain copy of its files, now and as the last commit to land saved them. */
+/**
+ * A volume together with a plain copy of what it should hold: its files, its pinned revisions, and
+ * the files as the last commit to land saved them.
+ */
 export class ModelVolume {
   readonly state: VolumeState
   readonly files = new Map<string, FileCopy>()
-  /** The next root is not published before this opens. */
-  rootGate: Gate | undefined
+  readonly pins: Pin[] = []
+  private rootGate: Gate | undefined
   private saved: Files = new Map()
 
   private constructor(
@@ -103,7 +132,9 @@ export class ModelVolume {
     let publishing: Files = this.saved
     disk.beforePublish = async () => {
       publishing = new Map(this.files)
-      await this.rootGate?.wait()
+      const gate = this.rootGate
+      this.rootGate = undefined
+      await gate?.wait()
     }
     disk.onPublished = () => {
       this.saved = publishing
@@ -116,6 +147,13 @@ export class ModelVolume {
     return new ModelVolume(driver, disk)
   }
 
+  /** The next root is not published before this gate opens. */
+  holdRoot(): Gate {
+    const gate = new Gate()
+    this.rootGate = gate
+    return gate
+  }
+
   private apply(tx: PreparedMutation): Promise<AppliedMutation> {
     return this.driver.apply(ROOT_CALLER, tx)
   }
@@ -124,6 +162,11 @@ export class ModelVolume {
     const found = this.files.get(name)
     if (!found) throw new Error(`No file ${name}`)
     return found
+  }
+
+  /** The page at the top of the tree that maps files to their blocks. */
+  get mapRoot(): bigint {
+    return this.state.roots.fileBlocks.pbn
   }
 
   async create(name: string): Promise<void> {
@@ -155,6 +198,30 @@ export class ModelVolume {
     this.files.set(name, { ino, bytes: after })
   }
 
+  async truncate(name: string, size: number): Promise<void> {
+    const { ino, bytes } = this.file(name)
+    await this.apply({ kind: MutationKind.TRUNCATE, inode: ino, size: BigInt(size) })
+    this.files.set(name, { ino, bytes: bytes.slice(0, size) })
+  }
+
+  async chmod(name: string, mode: number): Promise<void> {
+    await this.apply({ kind: MutationKind.CHMOD, inode: this.file(name).ino, mode })
+  }
+
+  async rename(from: string, to: string): Promise<void> {
+    await this.apply({
+      kind: MutationKind.RENAME,
+      fromParent: this.driver.rootInode,
+      fromName: enc.encode(from),
+      toParent: this.driver.rootInode,
+      toName: enc.encode(to),
+      noReplace: false,
+      exchange: false,
+    })
+    this.files.set(to, this.file(from))
+    this.files.delete(from)
+  }
+
   async unlink(name: string): Promise<void> {
     await this.apply({
       kind: MutationKind.UNLINK,
@@ -162,6 +229,14 @@ export class ModelVolume {
       name: enc.encode(name),
     })
     this.files.delete(name)
+  }
+
+  /** Unlink a file that a program has open. It stays readable until `close` is called. */
+  async unlinkOpen(name: string): Promise<{ readonly file: FileCopy; close(): void }> {
+    const file = this.file(name)
+    this.driver.retainOpen(file.ino)
+    await this.unlink(name)
+    return { file, close: () => this.driver.releaseOpen(file.ino) }
   }
 
   async openStage(): Promise<StageCopy> {
@@ -186,6 +261,46 @@ export class ModelVolume {
 
   async sync(): Promise<void> {
     await this.driver.sync(0n)
+  }
+
+  async pin(name: string): Promise<Pin> {
+    const { ino, bytes } = this.file(name)
+    const pin = { revision: await this.driver.captureRevision(ROOT_CALLER, ino), bytes }
+    this.pins.push(pin)
+    return pin
+  }
+
+  release(pin: Pin): void {
+    this.pins.splice(this.pins.indexOf(pin), 1)
+    this.driver.releaseRevision(pin.revision)
+  }
+
+  async expectPinned(pin: Pin): Promise<void> {
+    const size = pin.bytes.byteLength
+    const pages = await this.driver.readPages(pin.revision, 0n, Math.ceil(size / BLOCK_SIZE))
+    expect(new Uint8Array(Buffer.concat(pages)).slice(0, size)).toEqual(pin.bytes.slice())
+  }
+
+  async expectAllPinned(): Promise<void> {
+    for (const pin of this.pins) await this.expectPinned(pin)
+  }
+
+  /** The rule for pins: a waiting page that a pinned revision can reach is as it was. */
+  expectReachablePagesUntouched(): void {
+    const { pendingBlocks, revisions } = this.state
+    for (const { pinnedPending } of revisions.pinned.values())
+      for (const [pbn, bytes] of pinnedPending) {
+        const now = pendingBlocks.get(pbn)
+        if (now !== undefined && now !== bytes) throw new Error(`Block ${pbn} changed in place`)
+      }
+  }
+
+  /** The volume counts each block that waits once, and only blocks that no commit holds. */
+  expectWaitingCounted(): void {
+    const { pendingBlocks, blocks } = this.state
+    const waiting = pendingBlocks.unfrozenPbns()
+    expect(pendingBlocks.unfrozenCount).toBe(waiting.length)
+    expect(waiting.filter((pbn) => !blocks.isNew(pbn))).toEqual([])
   }
 
   /** The blocks that wait for the next commit. */
@@ -213,6 +328,7 @@ export class ModelVolume {
   }
 
   async close(): Promise<void> {
+    for (const pin of this.pins.slice()) this.release(pin)
     await this.driver.release()
   }
 }
