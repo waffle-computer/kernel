@@ -101,3 +101,35 @@ export async function grow(kernel: Kernel, mib: number): Promise<Growth> {
   const { out, err, status, ms } = await sh(kernel, `guest grow ${mib}`)
   return { mib, out: out + err, status, ms }
 }
+
+export interface Crowd {
+  /** How many programs were alive when the next one could not start, or `asked`. */
+  readonly alive: number
+  readonly asked: number
+  readonly startMs: number
+  /** What a shell still does beside them, and after they are gone. */
+  readonly beside: string
+  readonly after: string
+  readonly left: number
+}
+/** Start programs that wait for input until one cannot start, then end them all. */
+export async function crowd(kernel: Kernel, asked: number): Promise<Crowd> {
+  const tty = new Tty(() => {})
+  const pids: number[] = []
+  const started = performance.now()
+  while (pids.length < asked) {
+    const p = await kernel.begin({ argv: ["/usr/bin/cat"], env: ENV, cwd: "/work", stdin: tty, stdout: tty, stderr: tty })
+    await sleep(0)
+    if (p.life !== Life.RUNNING) break
+    pids.push(p.pid)
+  }
+  const startMs = performance.now() - started
+  const probe = async (): Promise<string> => {
+    const { out, err, status } = await sh(kernel, "echo hello | cat | wc -c")
+    return `${out}${err}`.trim() || `status ${status}`
+  }
+  const beside = await probe()
+  for (const pid of pids) kernel.killFromHost(pid, Signal.KILL)
+  await sleep(50)
+  return { alive: pids.length, asked, startMs, beside, after: await probe(), left: kernel.processCount }
+}

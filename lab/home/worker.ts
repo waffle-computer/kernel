@@ -1,6 +1,6 @@
 /** The Worker that holds the kernel and every program. */
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
-import { abuse, grow } from "./abuse.ts"
+import { abuse, crowd, grow } from "./abuse.ts"
 import { CASES } from "./cases.ts"
 import { Kernel, type Options } from "./kernel.ts"
 import { ENV, loadPrograms, type ProgramRow } from "./load.ts"
@@ -47,6 +47,7 @@ const ops = {
   importCosts,
   diagnostics: async () => diagnostics,
   abuse: () => abuse(kernel),
+  crowd: (asked: number) => crowd(kernel, asked),
   grow: (mib: number) => grow(kernel, mib),
   counters: async () => ({ ...kernel.counters }),
   describe: async () => kernel.describe() + diagnostics,

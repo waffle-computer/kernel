@@ -89,6 +89,11 @@ function abuse(list: readonly Raw[]): void {
   console.log("Growing a program's memory:\n")
   table(["Engine", "MiB", "Printed", "Status", "ms"], list.flatMap((f) => f.rows.filter((r) => r.mib).map((r) => [f.engine, String(r.mib), String(r.out).trim(), String(r.status), ms(r.ms)])))
 }
+function live(list: readonly Raw[]): void {
+  if (!list.length) return
+  console.log("## How many programs can be alive in one page\n")
+  table(["Engine", "Alive", "Asked for", "A pipeline beside them", "After they ended", "Processes left"], list.flatMap((f) => f.rows.filter((r) => r.asked).map((r) => [f.engine, String(r.alive), String(r.asked), r.beside.slice(0, 80), r.after, String(r.left)])))
+}
 interface Session {
   readonly target: string
   readonly version?: string
@@ -120,4 +125,5 @@ for (const raw of part("commands")) commands(raw)
 imports(part("imports"))
 storm(part("storm"))
 abuse(part("abuse"))
+live(part("live"))
 for (const engine of ENGINES) scoreboard(engine)

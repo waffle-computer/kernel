@@ -1,6 +1,6 @@
 /**
  * Timings in one engine. Usage: bun measure.ts ENGINE PART OUT.json
- * PART is commands, imports, storm or abuse.
+ * PART is commands, imports, storm, abuse or live.
  */
 import { type Engine, type Lab, load, median, openLab, percentile } from "./browsers.ts"
 import type { ImportCost } from "./imports-cost.ts"
@@ -75,7 +75,16 @@ async function abuse(lab: Lab): Promise<void> {
     console.log(engine, JSON.stringify(row))
   }
 }
-const PARTS: Readonly<Record<string, (lab: Lab) => Promise<void>>> = { commands, imports, storm, abuse }
+/** How many programs can be alive in one page. */
+async function live(lab: Lab): Promise<void> {
+  await lab.reload()
+  await lab.call("boot", BEST)
+  const before = load()
+  const row = await lab.call<Record<string, unknown>>("crowd", 1000)
+  rows.push({ load: before, ...row, diagnostics: String(await lab.call("diagnostics")).slice(0, 2000) })
+  console.log(engine, JSON.stringify(row))
+}
+const PARTS: Readonly<Record<string, (lab: Lab) => Promise<void>>> = { commands, imports, storm, abuse, live }
 
 const lab = await openLab(engine)
 const LIMIT_MS = 150_000
