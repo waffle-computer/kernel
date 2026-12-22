@@ -5,6 +5,7 @@ import type { CpuClock } from "../../core/control/cpu-clock.js"
 import { SUCCESS } from "../../core/control/errno.ts"
 import type { ProcessABI } from "../../proc/abi.js"
 import type { VfsRuntimeClient as FilesystemClient } from "../../vfs/runtime-bridge.js"
+import { VfsOwnerLostError } from "../../vfs/shared/owner-lost.js"
 import {
   arrayAppend,
   closePort,
@@ -33,7 +34,7 @@ import {
   type SharedControlAllocator,
   type SharedControlGrant,
 } from "../../memory/control.js"
-import { installBootEpoch } from "../../core/control/boot-clock.js"
+import { alignBootClock, installBootEpoch } from "../../core/control/boot-clock.js"
 import { endIdleWatch } from "./thread-end.js"
 import { captureWorkerHost } from "./host-hooks.js"
 import { isSignalImportName } from "../../proc/abi/signal-handlers.js"
@@ -465,6 +466,16 @@ export function captureNetworkPort(
     if (closed) return
     closed = true
     closePort(port)
+  }
+}
+
+/** Before guest code reads it, bring this Worker's boot clock onto the filesystem kernel's. */
+export function alignGuestClock({ client }: FilesystemClient, checkFatal: () => void): void {
+  try {
+    alignBootClock(() => client.bootClockSync({ checkFatal }))
+  } catch (error) {
+    // Losing the kernel ends the process; the next filesystem call reports it.
+    if (!(error instanceof VfsOwnerLostError)) throw error
   }
 }
 

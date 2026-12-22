@@ -14,6 +14,7 @@ import {
   type OpenTruncation,
   type ResolvePolicy,
   type RetainedDirRef,
+  type WalkStop,
   type WasiEngineHost,
 } from "./engine-helpers.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "./errno.js"
@@ -175,6 +176,7 @@ export async function statAtWithCacheability(
     readonly caller?: CallerContext
     readonly cwd?: RetainedDirRef
     readonly rooted?: boolean
+    readonly onMissing?: (stop: WalkStop) => void
   } = {},
 ): Promise<StatAtResult> {
   const host = engine.wasiOpsHost()
@@ -187,6 +189,7 @@ export async function statAtWithCacheability(
     ...host.policyFor(caller, options.follow ?? true, options.cwd, options.rooted ?? true),
     allowMissingLeaf: true,
     onMountVisit,
+    onMissing: options.onMissing,
   }
   try {
     const target = await host.resolve(rawPath, policy)
@@ -321,10 +324,7 @@ export async function probeAt(
     const path = paths[i]!
     const scope =
       options.allowAbsolute && path[0] === SLASH ? { ...options, cwd: undefined } : options
-    let res = await probeSinglePath(engine, path, scope)
-    // A missing path naming a served synthetic `/etc` file is a file whatever kind is wanted:
-    // the client caches each status by path for both kinds of query.
-    if (res.status === ProbeStatus.ENOENT) res = await probeSynthetic(engine, path, res, scope)
+    const res = await probeSinglePath(engine, path, scope)
     if (!res.cacheable) allCacheable = false
     statuses[i] = res.status
     const isHit =
@@ -338,27 +338,6 @@ export async function probeAt(
   return { index: matched, statuses, cacheable: allCacheable }
 }
 
-async function probeSynthetic(
-  engine: VfsEngine,
-  path: Uint8Array,
-  missing: { readonly status: number; readonly cacheable: boolean },
-  options: {
-    readonly caller?: CallerContext
-    readonly cwd?: RetainedDirRef
-    readonly rooted?: boolean
-    readonly hasMachineId?: boolean
-  },
-): Promise<{ readonly status: number; readonly cacheable: boolean }> {
-  const scope = {
-    caller: options.caller ?? ROOT_CALLER,
-    rooted: options.rooted ?? true,
-    ...(options.cwd ? { cwd: options.cwd } : {}),
-  }
-  if (!(await namesSyntheticFile(engine, path, scope, options.hasMachineId === true)))
-    return missing
-  return { status: ProbeStatus.FILE, cacheable: missing.cacheable }
-}
-
 async function probeSinglePath(
   engine: VfsEngine,
   path: Uint8Array,
@@ -367,6 +346,7 @@ async function probeSinglePath(
     readonly cwd?: RetainedDirRef
     readonly allowAbsolute?: boolean
     readonly rooted?: boolean
+    readonly hasMachineId?: boolean
   },
 ): Promise<{ readonly status: number; readonly cacheable: boolean }> {
   if (
@@ -375,10 +355,15 @@ async function probeSinglePath(
   ) {
     return { status: ProbeStatus.ERROR, cacheable: true }
   }
+  let missing: WalkStop | undefined
+  const onMissing = (stop: WalkStop): void => {
+    missing = stop
+  }
   try {
-    const res = await statAtWithCacheability(engine, path, { ...options, follow: true })
+    const res = await statAtWithCacheability(engine, path, { ...options, follow: true, onMissing })
     if (res.kind === StatAtResultKind.ENOENT) {
-      return { status: ProbeStatus.ENOENT, cacheable: res.cacheable }
+      const status = await missingPathStatus(engine, missing, options)
+      return { status, cacheable: res.cacheable }
     }
     if (res.stat.kind === NodeKinds.FILE)
       return { status: ProbeStatus.FILE, cacheable: res.cacheable }
@@ -389,6 +374,22 @@ async function probeSinglePath(
   } catch {
     return { status: ProbeStatus.ERROR, cacheable: false }
   }
+}
+
+/**
+ * A missing path naming a served synthetic `/etc` file is a file whatever kind is wanted: the
+ * client caches each status by path for both kinds of query.
+ */
+async function missingPathStatus(
+  engine: VfsEngine,
+  stop: WalkStop | undefined,
+  options: { readonly caller?: CallerContext; readonly hasMachineId?: boolean },
+): Promise<number> {
+  if (!stop) return ProbeStatus.ENOENT
+  const caller = options.caller ?? ROOT_CALLER
+  const hasMachineId = options.hasMachineId === true
+  const served = await namesSyntheticFile(engine.wasiOpsHost(), stop, caller, hasMachineId)
+  return served ? ProbeStatus.FILE : ProbeStatus.ENOENT
 }
 
 /** Open a file or directory relative to an optional directory ref with rooted/confined semantics. */
