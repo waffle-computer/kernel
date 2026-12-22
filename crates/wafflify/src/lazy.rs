@@ -9,12 +9,15 @@
 mod tracking;
 
 use crate::abi;
+use crate::check;
 use crate::emit::{
     self, CompanionEnv, Outlined, Patched, Prologue, Rewind, Thresholds, layout_key, type_rank,
     types_of,
 };
 use crate::interrupt::{self, Growth, InterruptOptions};
 use crate::ir;
+use crate::order::sort_by_key;
+use crate::reencode::Remap;
 use crate::rewind_map::{
     ClosureEntry, ClosureKind, MapPolicy, MapProfile, ModuleBindings, NumericType, RewindMap,
 };
@@ -26,7 +29,7 @@ use alloc::format;
 use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
-use wasm_encoder::reencode::{Reencode, RoundtripReencoder};
+use wasm_encoder::reencode::Reencode;
 use wasm_encoder::{
     Catch as EncCatch, CodeSection, EntityType, ExportKind, ExportSection, Function,
     FunctionSection, ImportSection, Instruction, MemoryType as EncMemType, Module as EncModule,
@@ -36,9 +39,9 @@ use wasm_encoder::{
 use wasmparser::types::Types;
 use wasmparser::{
     BinaryReader, BlockType, Catch, CompositeInnerType, ExternalKind, FuncToValidate,
-    FuncValidatorAllocations, FunctionBody, GlobalType, KnownCustom, MemoryType, Name, Operator,
-    Parser, Payload, TableType, TypeRef, ValType, ValidPayload, Validator, ValidatorResources,
-    WasmFeatures,
+    FuncValidatorAllocations, FunctionBody, GlobalType, MemoryType, Name, NameSectionReader,
+    Operator, Parser, Payload, TableType, TypeRef, ValType, ValidPayload, Validator,
+    ValidatorResources, WasmFeatures,
 };
 
 /// Which lazy closure ordinals to synthesize into a companion module.
@@ -380,12 +383,11 @@ pub fn synthesize_companion(
     for (ord, entry) in map.closures.iter().enumerate() {
         closure_by_fidx.insert(entry.final_func_idx, ord as u32);
     }
-    let mut layout_helpers = BTreeMap::new();
+    let mut layout_index = BTreeMap::new();
+    let mut layouts = Vec::with_capacity(map.layouts.len());
     for layout in &map.layouts {
-        layout_helpers.insert(
-            layout_key(&layout.types),
-            (layout.save_fidx, layout.restore_fidx),
-        );
+        layout_index.insert(layout_key(&layout.types), layouts.len() as u32);
+        layouts.push((layout.save_fidx, layout.restore_fidx));
     }
 
     let env = CompanionEnv {
@@ -398,7 +400,8 @@ pub fn synthesize_companion(
         local_copies,
         global_get,
         global_set,
-        layout_helpers,
+        layout_index,
+        layouts,
     };
 
     let interrupt_opts = map
@@ -584,11 +587,9 @@ pub fn synthesize_companion(
     module.section(&code_section);
 
     let uninstrumented = module.finish();
-    Validator::new_with_features(WasmFeatures::all())
-        .validate_all(&uninstrumented)
-        .map_err(|error| LazyError::new(format!("uninstrumented companion invalid: {error}")))?;
-
     let mut final_bytes = match interrupt_opts {
+        // Instrumentation starts by checking these same bytes, and admits fewer proposals than
+        // the check below, so it refuses everything that check would.
         Some(opts) => {
             interrupt::instrument_transformed(&uninstrumented, &opts, &[], None)
                 .map_err(|error| {
@@ -596,9 +597,14 @@ pub fn synthesize_companion(
                 })?
                 .bytes
         }
-        None => uninstrumented,
+        None => {
+            check::module(&uninstrumented, WasmFeatures::all()).map_err(|error| {
+                LazyError::new(format!("uninstrumented companion invalid: {error}"))
+            })?;
+            uninstrumented
+        }
     };
-    if !scanned.func_names.is_empty() {
+    if !scanned.func_names.0.is_empty() {
         let added_imports = match map.profile {
             MapProfile::Uninstrumented => 0,
             MapProfile::Ordinary => 1,
@@ -679,14 +685,31 @@ struct ScannedMain<'a> {
     type_sigs: Vec<(Vec<ValType>, Vec<ValType>)>,
     func_sigs: Vec<(Vec<ValType>, Vec<ValType>)>,
     tag_sigs: Vec<(Vec<ValType>, Vec<ValType>)>,
-    func_names: BTreeMap<u32, &'a str>,
+    func_names: FunctionNames<'a>,
     target_bodies: Vec<Option<(FuncToValidate<ValidatorResources>, FunctionBody<'a>)>>,
+}
+
+/// Function names, in index order once [`FunctionNames::sort`] ran.
+#[derive(Default)]
+struct FunctionNames<'a>(Vec<(u32, &'a str)>);
+
+impl<'a> FunctionNames<'a> {
+    fn sort(&mut self) {
+        sort_by_key(&mut self.0, |(index, _)| u64::from(*index));
+    }
+
+    /// The last name given to `function`.
+    fn get(&self, function: u32) -> Option<&'a str> {
+        let end = self.0.partition_point(|&(index, _)| index <= function);
+        let &(index, name) = self.0[..end].last()?;
+        (index == function).then_some(name)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn append_companion_names(
     wasm: &mut Vec<u8>,
-    main_names: &BTreeMap<u32, &str>,
+    main_names: &FunctionNames<'_>,
     map: &RewindMap,
     ordinals: &[u32],
     added_imports: u32,
@@ -702,7 +725,7 @@ fn append_companion_names(
     }
     for (pos, &ordinal) in ordinals.iter().enumerate() {
         let source = map.closures[ordinal as usize].final_func_idx;
-        if let Some(name) = main_names.get(&source) {
+        if let Some(name) = main_names.get(source) {
             entries.push((
                 copies_base + pos as u32 + added_imports,
                 format!("{name}{}", runtime::REWIND_COPY_SUFFIX),
@@ -710,7 +733,7 @@ fn append_companion_names(
         }
     }
     for (pos, &source) in resume_sources.iter().enumerate() {
-        if let Some(name) = main_names.get(&source) {
+        if let Some(name) = main_names.get(source) {
             entries.push((
                 resume_base + pos as u32 + added_imports,
                 format!("{name}{}", runtime::RESUME_BODY_SUFFIX),
@@ -718,7 +741,7 @@ fn append_companion_names(
         }
     }
     for &(first, source, count) in outlined_sources {
-        let Some(name) = main_names.get(&source) else {
+        let Some(name) = main_names.get(source) else {
             continue;
         };
         for region in 0..count {
@@ -731,7 +754,7 @@ fn append_companion_names(
     if entries.is_empty() {
         return;
     }
-    entries.sort_by_key(|(index, _)| *index);
+    sort_by_key(&mut entries, |(index, _)| u64::from(*index));
     let mut names = NameMap::new();
     for (index, name) in &entries {
         names.append(*index, name);
@@ -749,7 +772,7 @@ struct MainScanAcc<'a> {
     globals: Vec<GlobalType>,
     tables: Vec<TableType>,
     exports: BTreeMap<&'a str, (ExternalKind, u32)>,
-    func_names: BTreeMap<u32, &'a str>,
+    func_names: FunctionNames<'a>,
     memory: Option<MemoryType>,
     imported_funcs: u32,
     sleep_reserve: bool,
@@ -850,15 +873,16 @@ impl<'a> MainScanAcc<'a> {
     }
 
     fn read_names(&mut self, reader: wasmparser::CustomSectionReader<'a>) {
-        let KnownCustom::Name(section) = reader.as_known() else {
+        if reader.name() != abi::NAME_SECTION {
             return;
-        };
+        }
+        let section = NameSectionReader::new(reader.data_reader());
         for subsection in section.into_iter().flatten() {
             let Name::Function(names) = subsection else {
                 continue;
             };
             for naming in names.into_iter().flatten() {
-                self.func_names.insert(naming.index, naming.name);
+                self.func_names.0.push((naming.index, naming.name));
             }
         }
     }
@@ -887,7 +911,7 @@ fn scan_main<'a>(
 ) -> Result<ScannedMain<'a>, LazyError> {
     let mut fidx_to_pos = BTreeMap::new();
     for (pos, &ordinal) in ordinals.iter().enumerate() {
-        fidx_to_pos.insert(map.closures[ordinal as usize].final_func_idx, pos);
+        fidx_to_pos.insert(map.closures[ordinal as usize].final_func_idx, pos as u32);
     }
     let mut target_bodies: Vec<Option<(FuncToValidate<ValidatorResources>, FunctionBody<'a>)>> =
         (0..ordinals.len()).map(|_| None).collect();
@@ -906,7 +930,7 @@ fn scan_main<'a>(
                 let fidx = acc.imported_funcs + defined_index;
                 defined_index += 1;
                 if let Some(&pos) = fidx_to_pos.get(&fidx) {
-                    target_bodies[pos] = Some((validate, body));
+                    target_bodies[pos as usize] = Some((validate, body));
                 }
             }
             ValidPayload::End(resolved) => types = Some(resolved),
@@ -947,7 +971,8 @@ fn scan_main<'a>(
         exports: &acc.exports,
     })?;
     let type_sigs = acc.type_sigs;
-    let func_names = acc.func_names;
+    let mut func_names = acc.func_names;
+    func_names.sort();
 
     Ok(ScannedMain {
         types,
@@ -992,7 +1017,7 @@ fn strip_normal_body(
     reader.finish()?;
 
     // Pass 1: interrupt checkpoint stripping.
-    let no_interrupt = strip_interrupt_checkpoints(&raw_ops, map)?;
+    let no_interrupt = strip_interrupt_checkpoints(raw_ops, map)?;
 
     // Pass 2: capture stripping + authoritative site / saved-local decoding.
     let (after_capture, decoded_saved) = if entry.compact {
@@ -1007,7 +1032,7 @@ fn strip_normal_body(
     };
 
     // Pass 3: spill-temp palindrome stripping + zero synthetic local verification.
-    let clean_ops = strip_spill_palindromes(&after_capture, entry.orig_local_count)?;
+    let clean_ops = strip_spill_palindromes(after_capture, entry.orig_local_count)?;
 
     let mut site_op_indices = Vec::with_capacity(entry.site_count as usize);
     let mut func = Function::new(truncated_locals);
@@ -1062,11 +1087,11 @@ fn truncate_declared_locals(
 
 /// Pass 1: strips entry and loop interrupt checkpoints using exact structural operator matching.
 fn strip_interrupt_checkpoints<'a>(
-    ops: &[Operator<'a>],
+    mut ops: Vec<Operator<'a>>,
     map: &RewindMap,
 ) -> Result<Vec<Operator<'a>>, LazyError> {
     if map.profile == MapProfile::Uninstrumented {
-        return Ok(ops.to_vec());
+        return Ok(ops);
     }
     let countdown = map
         .countdown_global
@@ -1077,13 +1102,14 @@ fn strip_interrupt_checkpoints<'a>(
     let interval = map.interval as i32;
 
     let mut pos = match map.policy {
-        MapPolicy::Entry => consume_host_check(ops, 0, fatal)?,
-        MapPolicy::Countdown => consume_countdown_checkpoint(ops, 0, countdown, fatal, interval)?,
+        MapPolicy::Entry => consume_host_check(&ops, 0, fatal)?,
+        MapPolicy::Countdown => consume_countdown_checkpoint(&ops, 0, countdown, fatal, interval)?,
     };
 
     let mut out = Vec::with_capacity(ops.len());
     while pos < ops.len() {
-        let op = ops[pos].clone();
+        // Every later read is past `pos`.
+        let op = core::mem::replace(&mut ops[pos], Operator::Nop);
         pos += 1;
         let is_loop = matches!(op, Operator::Loop { .. });
         if is_forbidden_interrupt_op(&op, countdown, fatal) {
@@ -1093,7 +1119,7 @@ fn strip_interrupt_checkpoints<'a>(
         }
         out.push(op);
         if is_loop {
-            pos = consume_countdown_checkpoint(ops, pos, countdown, fatal, interval)?;
+            pos = consume_countdown_checkpoint(&ops, pos, countdown, fatal, interval)?;
         }
     }
     Ok(out)
@@ -1330,7 +1356,7 @@ fn rewrite_unwrapped_op<'a>(
             reencode_op(op)
         }
         Operator::TryTable { try_table } => {
-            let ty = RoundtripReencoder
+            let ty = Remap::identity()
                 .block_type(try_table.ty)
                 .map_err(|_| LazyError::new("unencodable try_table block type"))?;
             let catches = try_table
@@ -1500,7 +1526,7 @@ fn unwrap_catch(catch: Catch, inner_depth: u32) -> Result<EncCatch, LazyError> {
 /// `LocalSet(t_1)..LocalSet(t_m), LocalTee(t_0), LocalGet(t_m)..LocalGet(t_1)` where every
 /// `t_i >= orig_local_count`, and verifies no synthetic local references remain.
 fn strip_spill_palindromes<'a>(
-    ops: &[(Instruction<'a>, bool)],
+    ops: Vec<(Instruction<'a>, bool)>,
     orig_local_count: u32,
 ) -> Result<Vec<(Instruction<'a>, bool)>, LazyError> {
     let mut remove = vec![false; ops.len()];
@@ -1556,8 +1582,8 @@ fn strip_spill_palindromes<'a>(
     }
 
     let mut clean = Vec::with_capacity(ops.len());
-    for (index, item) in ops.iter().enumerate() {
-        if remove[index] {
+    for (item, removed) in ops.into_iter().zip(remove) {
+        if removed {
             continue;
         }
         if let Instruction::LocalGet(l) | Instruction::LocalSet(l) | Instruction::LocalTee(l) =
@@ -1568,7 +1594,7 @@ fn strip_spill_palindromes<'a>(
                 "synthetic local {l} (>= {orig_local_count}) survived stripping"
             )));
         }
-        clean.push(item.clone());
+        clean.push(item);
     }
     Ok(clean)
 }
@@ -1709,9 +1735,9 @@ fn is_call_instruction(ins: &Instruction<'_>) -> bool {
 }
 
 fn reencode_op<'a>(op: &Operator<'a>) -> Result<Instruction<'a>, LazyError> {
-    RoundtripReencoder
-        .instruction(op.clone())
-        .map_err(|_| LazyError::new("failed to re-encode stripped operator"))
+    Remap::identity()
+        .operator(op)
+        .ok_or_else(|| LazyError::new("failed to re-encode stripped operator"))
 }
 
 fn is_typed_zero(op: &Operator<'_>, ty: ValType) -> bool {

@@ -61,8 +61,15 @@ has two builds:
   or a diagnostic. Build tools and tests load it. Add `--features prepare` to
   build it.
 
+The companion build leaves out `wafflify`'s `every-proposal` feature. Every
+operator still goes through `wasmparser`'s own rules, but
+[`check.rs`](../../crates/wafflify/src/check.rs) links them for the admitted
+proposals only. To admit another proposal, add it to `interrupt::FEATURES` and
+to `if_admitted!`; a unit test compares the two.
+
 `node packages/waffle/scripts/build-wafflify.ts` builds both into
-`packages/waffle/interrupt`. To compile one, use
+`packages/waffle/interrupt`, with one codegen unit for `wafflify.wasm`. To
+compile one, use
 `cargo build --manifest-path crates/Cargo.toml -p wafflify-wasm --target wasm32-unknown-unknown`.
 The native CLI stays out of the runtime package. See [ADR 009](../adr/009-rust-for-wasm-tooling.md).
 

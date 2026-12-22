@@ -3,7 +3,7 @@
 Call `runtime.run` to run an installed program and collect its output.
 Use `runtime.spawn` when you need a handle for sending signals while the command runs.
 
-The example uses `cat` from `@waffle-os/coreutils`. Add Waffle's plugin to your Vite config.
+The example uses `cat` from `@waffle-os/coreutils`. The version on npm [doesn't run on the current runtime](../status.md), so take `cat` from a program release as the [quickstart](../getting-started.md) does. Add Waffle's plugin to your Vite config.
 It configures the worker build and sends the isolation headers in dev and preview.
 
 ```ts

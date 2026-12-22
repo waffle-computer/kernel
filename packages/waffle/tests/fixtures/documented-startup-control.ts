@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { existsSync } from "node:fs"
+import { join } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const mode = process.argv[3] ?? "filesystem"
@@ -23,6 +24,9 @@ Object.assign(globalThis, {
   },
 })
 
+// The test's own files stand in for the published program release, so the page needs no network.
+const releasePath = /^https:\/\/packages\.waffleos\.dev\/v1\/program-releases\/[^/]+\/([\w.-]+)$/
+
 function requestUrl(input: RequestInfo | URL): string {
   if (typeof input === "string") return input
   if (input instanceof URL) return input.href
@@ -39,6 +43,9 @@ if (mode === "quickstart") {
       const bytes = await Bun.file(fileURLToPath(target)).arrayBuffer()
       return new Response(bytes, { status: 200 })
     }
+    const release = releasePath.exec(target)
+    if (release)
+      return new Response(await Bun.file(join(process.argv[4]!, release[1]!)).arrayBuffer())
     return nativeFetch(input, init)
   }) as typeof fetch
 }
