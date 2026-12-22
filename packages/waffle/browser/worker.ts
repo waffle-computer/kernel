@@ -37,6 +37,7 @@ import type { GraphicsGuest } from "./gpu/guest.js"
 import type { SharedControlAllocator } from "../memory/control.js"
 import {
   adoptStdio,
+  alignGuestClock,
   attachWorkerSockets,
   bindingTargets,
   captureNetworkPort,
@@ -1433,6 +1434,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           started = true
         },
         bind: (instance, state) => {
+          alignGuestClock(fs, checkFatal)
           const binding = bind(state)
           if (!binding) return command.activationFailed()
           if (wasi!.needsFilesystemExtension(req.module))
@@ -1482,6 +1484,10 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         // Exit sealed entry after bootstrap. Report this image's cleanup without replacing the winner.
         if (!permit.await(runtimeState, checkActive, binding.secondaryTask))
           return finish(req.threadEntry ? { threadReturned: true } : { code: 0 })
+        // From its grant a thread image's failure is its process's outcome, as any image's is.
+        started = req.threadEntry !== undefined
+        // Instantiation can run guest code: a module's start section.
+        alignGuestClock(fs, checkFatal)
         if (executor.kind === "host") {
           // No realm error listeners: finish() reaps the identity, which only run() may allow
           // after it has stopped its helpers. Errors outside run() stay worker failures.
@@ -1490,8 +1496,6 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           })
           return
         }
-        // From its grant a thread image's failure is its process's outcome, as any image's is.
-        started = req.threadEntry !== undefined
         const instantiating = perfNow()
         const instanceImports = prepareGuestImports(executor, bindingsContext, bindMemory)
         if (instanceImports === undefined) return

@@ -1,6 +1,6 @@
 import { OwnerSleep } from "./continuation/sleep.js"
 import { mainImage } from "./continuation/main-image.js"
-import { installBootEpoch } from "../../core/control/boot-clock.js"
+import { alignBootClockAsync, installBootEpoch } from "../../core/control/boot-clock.js"
 import type { ContextKey } from "../../vfs/types.js"
 import { ENOSYS } from "../../core/control/errno.js"
 import type { ContinuationPage, OwnerContinuations } from "./continuation/attempt.js"
@@ -10,7 +10,7 @@ import {
   type HoldWorkerLifetime,
   type WorkerLifetimeReply,
 } from "../../core/worker-exit-lock.js"
-import { bindRootContext, chargeProcessUsage, imageCharge } from "./procfs.js"
+import { bindRootContext, chargeProcessUsage, HeldCharges, imageCharge } from "./procfs.js"
 import { controlLoad } from "../control.js"
 import {
   directoryReaperPid,
@@ -19,6 +19,7 @@ import {
   isSyntheticRootRow,
   wakeDirectory,
 } from "../directory.js"
+import { moveCpuRegistrations } from "../directory/cpu-time.js"
 import { epochAdmits } from "../directory/arbiter.js"
 import { ProcessIdentityAllocator } from "../identity.js"
 import { admitsMainImage, execHoldsMember, execSeal, execCommit } from "./exec.js"
@@ -48,7 +49,7 @@ import {
   transitionBootOnReboot,
   type BootTransitionResult,
 } from "../directory/boot-state.js"
-import { LaneKernel, type KernelLaneStep } from "./kernel-lane.js"
+import { KernelLaneLost, LaneKernel, type KernelLaneStep } from "./kernel-lane.js"
 import { OwnerDoorbell } from "./doorbell.js"
 import { OwnerControlType, OwnerPageType } from "./message-types.js"
 import type {
@@ -78,6 +79,7 @@ import {
   signalNoticeMessage,
   buildPageSignalReply,
   OwnerEpollWatches,
+  SignalAcks,
   SignalfdMaskStore,
   type GuestSignalOutcome,
 } from "./signals.js"
@@ -155,7 +157,6 @@ export function selectContinuationKill(word: OutcomeWord): boolean {
 
 /** Backstop for a lost WebKit wake on the owner's doorbell and kernel reply waits. */
 const OWNER_RECHECK_MS = 250
-const WASI_EIO = 29
 const EMPTY_TTY_REPLY = new Uint8Array(0)
 
 /** The owner channel also carries lifetime and fork-fence messages. */
@@ -191,17 +192,16 @@ export class ProcessOwnerService {
   /** Pipe notices the page dispatched, per registered image; deleted with its retirement. */
   private readonly received = new Map<number, number>()
   /** Pending page host-revocation acknowledgements for fatal guest signal notices. */
-  private readonly signalAcks = new Map<
-    number,
-    { readonly root: number; resolve(result: number): void }
-  >()
+  private readonly signalAcks = new SignalAcks()
   private readonly forkFence: ForkContextFence
   private readonly hostTty: OwnerHostTtyBridge
   private readonly signalfdMasks = new SignalfdMaskStore()
-  private nextSignalAck = 1
   private nextTtyTransferId = 1
   private readonly fence: NamedPipeFence
   private kernel?: LaneKernel
+  /** The owner's clock is final once this settles. Timer requests wait for it. */
+  private clockComparison?: Promise<void>
+  private readonly heldCharges = new HeldCharges()
   private doorbell?: OwnerDoorbell
   /** One backstop tick for the owner's doorbell and kernel reply waits (`null` disables it for tests). */
   private readonly tick: WakeTick | null
@@ -269,7 +269,8 @@ export class ProcessOwnerService {
     this.doorbell?.stop()
     this.doorbell = undefined
     this.tick?.stop()
-    this.releaseAllSignalAcks()
+    this.signalAcks.releaseAll()
+    this.epollWatches.releaseAll()
     this.forkFence.releaseAll()
     for (const root of this.roots.values()) {
       root.timers?.dispose()
@@ -314,6 +315,7 @@ export class ProcessOwnerService {
           message.port,
         )
         if (this.kernelStopped) this.releaseKernel(this.kernel)
+        else this.clockComparison = this.alignClock(this.kernel)
         return
       case OwnerControlType.VFS_OWNER_LOST:
         this.kernel?.notifyOwnerLost()
@@ -369,6 +371,7 @@ export class ProcessOwnerService {
           imageParks: new Map(),
           spawnStartReceipts: createSpawnStartReceiptStore(),
           pendingSignals,
+          heldCharges: this.heldCharges,
           timers: createOwnerTimerStore(() => this.roots.get(message.key), pendingSignals, {
             onFatal: (ownerRoot, fatalPids, signal) =>
               this.handleOwnerFatal(ownerRoot, fatalPids, signal),
@@ -444,7 +447,7 @@ export class ProcessOwnerService {
         )
         return
       case OwnerControlType.SIGNAL_ACK:
-        this.acknowledgeSignal(message.id, message.ok, message.errno)
+        this.signalAcks.acknowledge(message.id, message.ok, message.errno)
         return
       case OwnerControlType.RESTORE:
         this.restoreTransport?.receive(message.event)
@@ -570,6 +573,11 @@ export class ProcessOwnerService {
     }
     const retire: unknown = message.retire
     chargeProcessUsage(root, message.pid, this.images.values())
+    // Confirmation publishes the usage a waiter reads. An owner that faults meanwhile drops it.
+    if (this.heldCharges.pending) {
+      void this.clockComparison?.then(() => this.handle(message))
+      return
+    }
     const confirmed = serveChildConfirmed(root, message.slot, message.pid, retire === true)
     this.postPageMessage({
       type: OwnerPageType.PROCESS_CONFIRMED,
@@ -732,7 +740,7 @@ export class ProcessOwnerService {
     // A launched CPU image (it has a park lane; page-held command and embedder channels do not)
     // has its permit decided in this turn, after the member joined any job stop in progress.
     if (message.parkLane) {
-      if (row) lane.chargeUsage = imageCharge(image.handle)
+      if (row) lane.chargeUsage = imageCharge(image.handle, undefined, undefined, this.heldCharges)
       root.threads?.registerMain({
         key: message.key,
         handle: image.handle,
@@ -890,7 +898,8 @@ export class ProcessOwnerService {
     root?.pendingSignals?.dispose()
     this.roots.delete(key)
     this.releasedRoots.add(key)
-    this.releaseRootSignalAcks(key)
+    this.signalAcks.releaseRoot(key)
+    this.epollWatches.releaseRoot(key)
     this.forkFence.releaseRoot(key)
     this.hostTty.cancelRoot(key)
     this.rootUnreferenced(key)
@@ -901,28 +910,6 @@ export class ProcessOwnerService {
     if (this.faulted || !this.live(root)) return
     this.reconcileRootLifecycles(root)
     this.postPageMessage(signalNoticeMessage(root.key, { pids: fatalPids, fatalPids, signal }))
-  }
-
-  private acknowledgeSignal(id: number, ok: boolean, errno?: number): void {
-    const pending = this.signalAcks.get(id)
-    if (!pending) return
-    this.signalAcks.delete(id)
-    pending.resolve(ok ? 0 : -(errno ?? WASI_EIO))
-  }
-
-  private releaseRootSignalAcks(root: number): void {
-    for (const [id, pending] of Array.from(this.signalAcks)) {
-      if (pending.root !== root) continue
-      this.signalAcks.delete(id)
-      pending.resolve(-ProcessErrno.SRCH)
-    }
-    this.epollWatches.releaseRoot(root)
-  }
-
-  private releaseAllSignalAcks(): void {
-    for (const pending of Array.from(this.signalAcks.values())) pending.resolve(-WASI_EIO)
-    this.signalAcks.clear()
-    this.epollWatches.releaseAll()
   }
 
   private handlePageSignal(
@@ -1027,6 +1014,11 @@ export class ProcessOwnerService {
     })
   }
 
+  private checkServes(image: OwnerImage): void {
+    if (this.faulted || !this.live(image.root))
+      throw new ProcessError(ProcessErrno.SRCH, "process owner no longer serves this image")
+  }
+
   private async imageRequest(image: OwnerImage, copy: OwnerRequestCopy): Promise<void> {
     const lane = image.lane
     const id = copy.id
@@ -1035,8 +1027,7 @@ export class ProcessOwnerService {
     let isTtyOp = false
     let emitRefused = true
     try {
-      if (this.faulted || !this.live(image.root))
-        throw new ProcessError(ProcessErrno.SRCH, "process owner no longer serves this image")
+      this.checkServes(image)
       if ("errno" in copy) throw new ProcessError(copy.errno, "request body is invalid")
       const frame = decodeOwnerRequestFrame(copy.body, copy.length)
       if (
@@ -1115,6 +1106,9 @@ export class ProcessOwnerService {
         case OwnerRequestKind.TIMER_DELETE:
         case OwnerRequestKind.CLAIM_QUEUED_SIGNAL:
           emitRefused = false
+          // A timer armed before the owner's clock is final would keep the wrong deadline.
+          await this.clockComparison
+          this.checkServes(image)
           checkSignalCaller(image)
           ;({ result, replyPayload } = serveTimerOwnerRequest(image, frame))
           break
@@ -1352,16 +1346,11 @@ export class ProcessOwnerService {
       await this.epollWatches.flush(batch)
       return 0
     }
-    const ack = this.nextSignalAck++
-    const acknowledged = Promise.withResolvers<number>()
-    this.signalAcks.set(ack, { root: image.root.key, resolve: acknowledged.resolve })
-    try {
-      this.postSignalNotice(image.root.key, outcome, ack)
-    } catch (error) {
-      this.signalAcks.delete(ack)
-      throw error
-    }
-    const [res] = await Promise.all([acknowledged.promise, this.epollWatches.flush(batch)])
+    const { key } = image.root
+    const acknowledged = this.signalAcks.request(key, (ack) =>
+      this.postSignalNotice(key, outcome, ack),
+    )
+    const [res] = await Promise.all([acknowledged, this.epollWatches.flush(batch)])
     return res
   }
 
@@ -1575,6 +1564,29 @@ export class ProcessOwnerService {
     }
   }
 
+  /** Settles once the comparison is over, also when the kernel is lost: its processes end with it. */
+  private async alignClock(kernel: LaneKernel): Promise<void> {
+    this.heldCharges.begin()
+    try {
+      const correction = await this.clockCorrection(kernel)
+      // The first images register before the comparison can finish.
+      if (correction !== 0n)
+        for (const { directory } of this.roots.values()) moveCpuRegistrations(directory, correction)
+      this.heldCharges.settle(correction)
+    } catch (error) {
+      this.faultOwner(error)
+    }
+  }
+
+  private async clockCorrection(kernel: LaneKernel): Promise<bigint> {
+    try {
+      return await alignBootClockAsync(() => kernel.bootClock())
+    } catch (error) {
+      if (error instanceof KernelLaneLost) return 0n
+      throw error
+    }
+  }
+
   private faultOwner(error: unknown): void {
     if (this.faulted) return
     this.faulted = true
@@ -1583,7 +1595,8 @@ export class ProcessOwnerService {
     this.doorbell?.stop()
     this.tick?.stop()
     this.fence.changed()
-    this.releaseAllSignalAcks()
+    this.signalAcks.releaseAll()
+    this.epollWatches.releaseAll()
     this.forkFence.releaseAll()
     for (const image of this.images.values()) clearImagePark(image, true)
     this.hostTty.clear()

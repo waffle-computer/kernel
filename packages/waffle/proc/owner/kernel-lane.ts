@@ -483,6 +483,22 @@ export class LaneKernel {
     if (this.isLost()) throw new KernelLaneLost(true)
   }
 
+  /** The kernel's nanoseconds since boot. */
+  async bootClock(): Promise<bigint> {
+    const reply = await this.turn(() =>
+      this.call(AuthorityOpcode.READ_BOOT_CLOCK, {
+        flags: 0,
+        arg0: 0n,
+        arg1: 0n,
+        arg2: 0n,
+        readReply: ReplyRead.NONE,
+      }),
+    )
+    if (reply.kind === ReplyKind.lost) throw new KernelLaneLost(reply.published)
+    if (reply.errno !== 0) throw kernelError(reply.errno, "READ_BOOT_CLOCK failed")
+    return reply.res
+  }
+
   /** Prevent a late attachment even if no record exists yet. */
   fenceContext(contextKey: ContextKey): Promise<void> {
     return this.retire(encodeContextKey(contextKey), 0n)

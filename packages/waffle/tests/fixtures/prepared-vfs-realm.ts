@@ -1,8 +1,9 @@
 import assert from "node:assert/strict"
 import { InterruptProfile } from "../../core/interrupt-profile.js"
 import { realmAdmittedStore } from "../../interrupt/loader-internal.js"
-import { loadWafflify } from "../../interrupt/wafflify.js"
-import { createRuntime, createWafflifyTestRuntime } from "../../runtime.js"
+import { loadWafflify } from "../../interrupt/wafflify-prepare.js"
+import { createRuntime } from "../../runtime.js"
+import { createWafflifyTestRuntime } from "../helpers/wafflify-runtime.js"
 import { MemoryAdmittedStore } from "../interrupt-admitted-fixture.js"
 import { guestBudget, smallGuest } from "../wafflify-launch-fixture.js"
 

@@ -32,5 +32,6 @@ packages/waffle/tooling/program/
 /.oxlintrc.json
 /.oxfmtrc.json
 /packages/waffle/interrupt/wafflify.wasm
+/packages/waffle/interrupt/wafflify-prepare.wasm
 /packages/waffle/interrupt/wafflify.sha256
 /packages/waffle/interrupt/wafflify.input-hash

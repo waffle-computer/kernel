@@ -9,7 +9,7 @@ import { BrowserProcessBroker } from "../../packages/waffle/browser/process-brok
 import { ErrnoName } from "../../packages/waffle/core/control/errno-name.ts"
 import { InterruptProfile } from "../../packages/waffle/core/interrupt-profile.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
-import { loadWafflify } from "../../packages/waffle/interrupt/wafflify.ts"
+import { loadWafflify } from "../../packages/waffle/interrupt/wafflify-prepare.ts"
 import { WasmForkImport } from "../../packages/waffle/memory/wasm-format.ts"
 import { Signal } from "../../packages/waffle/proc/types.ts"
 import { runCommandCwdIntegration } from "../../packages/waffle/tests/fixtures/command-cwd-integration.ts"

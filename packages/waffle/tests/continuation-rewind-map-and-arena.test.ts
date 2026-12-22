@@ -19,7 +19,7 @@ import {
   MapProfile,
   type RewindMap,
 } from "../interrupt/rewind-map.js"
-import { loadWafflify } from "../interrupt/wafflify.js"
+import { loadWafflify } from "../interrupt/wafflify-prepare.js"
 import {
   PREPARE_SLEEP_EXPORT,
   WasmImportKind,

@@ -610,18 +610,25 @@ async function revisionHolds(
   }
 }
 
+export interface StatPathOptions {
+  readonly follow?: boolean
+  readonly caller?: CallerContext
+  /** Sees only what attached mounts hold, never the served `/usr/share/zoneinfo`. */
+  readonly attachedOnly?: boolean
+}
+
 /** Resolve and stat across mounts (ordinary guest VFS traversal, crosses mounts). */
 export async function statPathOp(
   bridge: EngineHostOpsBridge,
   path: BytePath,
-  options: { readonly follow?: boolean; readonly caller?: CallerContext } = {},
+  options: StatPathOptions = {},
 ): Promise<PathStat> {
   const root = bridge.requireRootMount()
   const caller = options.caller ?? ROOT_CALLER
-  const target = await bridge.resolveExisting(
-    encodeBytePath(path),
-    bridge.unconfinedPolicy(root, caller, options.follow ?? true),
-  )
+  const target = await bridge.resolveExisting(encodeBytePath(path), {
+    ...bridge.unconfinedPolicy(root, caller, options.follow ?? true),
+    attachedOnly: options.attachedOnly ?? false,
+  })
   return toPathStat(target.inode, target.entryVersion)
 }
 

@@ -1,4 +1,4 @@
-import type { WafflifyResult } from "../interrupt/wafflify.js"
+import type { WafflifyResult } from "../interrupt/wafflify-prepare.js"
 import { ProcessExitKind } from "../proc/types.js"
 import {
   defineProgramPackage,

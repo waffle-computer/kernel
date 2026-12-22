@@ -1,6 +1,6 @@
 import { InterruptProfile } from "../../core/interrupt-profile.js"
 import { ContinuationAbi } from "../../interrupt/continuation-abi.js"
-import { loadWafflify } from "../../interrupt/wafflify.js"
+import { loadWafflify } from "../../interrupt/wafflify-prepare.js"
 import { compileWat } from "./preview1-runtime.js"
 
 export const TARGET_EXIT = 42
