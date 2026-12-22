@@ -71,6 +71,10 @@ export class ParkHost extends Host {
   protected get crowded(): boolean {
     return false
   }
+  /** It takes a job only when it has nothing else. */
+  protected get hasRunning(): boolean {
+    return false
+  }
   private hasOthers({ lenders }: Image): boolean {
     return this.behind.length + lenders.length > 0
   }

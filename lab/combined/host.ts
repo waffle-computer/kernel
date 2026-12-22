@@ -473,9 +473,13 @@ export abstract class Host implements Lifecycle {
     for (let slot = this.kernel.nextJob(); slot !== NONE; slot = this.kernel.nextJob()) {
       const image = this.start(slot, this.kernel.takeJob(slot))
       if (image) return image
+      // It could not start. The job had made this Worker busy.
+      if (!this.hasRunning) this.kernel.setIdle(true)
     }
     return undefined
   }
+  /** Whether a program runs here right now. */
+  protected abstract get hasRunning(): boolean
   private start(slot: number, job: JobRequest): Image | undefined {
     const { kernel } = this
     if (job.kind === Job.None) throw new Error(`process ${slot} has no job, so another Worker acts under number ${kernel.worker}`)

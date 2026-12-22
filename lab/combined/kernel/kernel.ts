@@ -680,31 +680,38 @@ export class Kernel {
     return moved
   }
 
-  /** A process that was given to this Worker and has not started here, or a queued one. */
+  /**
+   * A process that was given to this Worker and has not started here, or else a queued one. It makes the Worker busy
+   * in the same step. Otherwise it could be given another one that it finds only after the first has ended.
+   */
   nextJob(): number {
-    const { words } = this
-    const wanted = (slot: number): boolean => {
-      const row = PROC_BASE + slot * P.WORDS
-      if (words[row + P.Job] === Job.None) return false
-      const state = words[row + P.State]!
-      if (state === ProcState.Running) return words[row + P.Worker] === this.worker
-      return state === ProcState.Ready && this.knows(words[row + P.JobModule]!)
-    }
-    for (let slot = 0; slot < MAX_PROCS; slot++) if (wanted(slot)) return this.claimJob(slot, wanted)
-    return NONE
-  }
-
-  private claimJob(first: number, wanted: (slot: number) => boolean): number {
+    // Without the lock first, because this is asked often and seldom true.
+    if (this.givenJob() === NONE && this.queuedJob() === NONE) return NONE
     return this.update(() => {
-      for (let slot = first; slot < MAX_PROCS; slot++) {
-        if (!wanted(slot)) continue
-        const row = PROC_BASE + slot * P.WORDS
-        this.set(row + P.State, ProcState.Running)
-        this.set(row + P.Worker, this.worker)
-        return slot
-      }
-      return NONE
+      const given = this.givenJob()
+      if (given !== NONE) return given
+      const queued = this.queuedJob()
+      if (queued === NONE) return NONE
+      const row = PROC_BASE + queued * P.WORDS
+      this.set(row + P.State, ProcState.Running)
+      this.set(row + P.Worker, this.worker)
+      const state = WORKER_BASE + this.worker * W.WORDS + W.State
+      if (this.words[state] === WorkerState.Idle) this.set(state, WorkerState.Busy)
+      return queued
     })
+  }
+  private givenJob(): number {
+    return this.findJob((row) => this.words[row + P.State] === ProcState.Running && this.words[row + P.Worker] === this.worker)
+  }
+  private queuedJob(): number {
+    return this.findJob((row) => this.words[row + P.State] === ProcState.Ready && this.knows(this.words[row + P.JobModule]!))
+  }
+  private findJob(wanted: (row: number) => boolean): number {
+    for (let slot = 0; slot < MAX_PROCS; slot++) {
+      const row = PROC_BASE + slot * P.WORDS
+      if (this.words[row + P.Job] !== Job.None && wanted(row)) return slot
+    }
+    return NONE
   }
 
   /** Says whether other Workers may give this one something to do. Only a hint, so it takes no lock. */

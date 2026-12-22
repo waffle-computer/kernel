@@ -91,6 +91,9 @@ export class SuspendHost extends Host {
   protected get crowded(): boolean {
     return this.yielded > 0
   }
+  protected get hasRunning(): boolean {
+    return this.active > 0
+  }
   tick(p: Task): number {
     if (host.calling) return 0
     if (this.calls.gone(p)) return GONE
