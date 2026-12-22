@@ -1,3 +1,4 @@
+import { untilAborted } from "../../core/control/until-aborted.js"
 import { bindDiagnostics, type Facts, type Purpose } from "./stall-diagnostics.js"
 import type { AssetOwner } from "./asset-owner.js"
 import { bounded, type Driver, type DriverPressControl, type DriverObservation } from "./driver.js"
@@ -53,17 +54,6 @@ function compact(value: unknown): unknown {
     throw new ExpressionFailure("Host callback must return compact serializable evidence")
   return JSON.parse(encoded)
 }
-async function abortable<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
-  signal.throwIfAborted()
-  const abort = Promise.withResolvers<never>()
-  const listener = () => abort.reject(signal.reason)
-  signal.addEventListener("abort", listener, { once: true })
-  try {
-    return await Promise.race([promise, abort.promise])
-  } finally {
-    signal.removeEventListener("abort", listener)
-  }
-}
 export class HostDrive {
   private tail = Promise.resolve()
   private queueEntry: number | undefined
@@ -118,7 +108,7 @@ export class HostDrive {
       this.revoke()
     })
     const queue = <T>(callback: () => Promise<T>, signal: AbortSignal) =>
-      abortable(this.enqueue(callback), signal)
+      untilAborted(this.enqueue(callback), signal)
     const isUncertain = () => this.uncertain || driver.uncertain
     this.transport = {
       createWindow: (signal) => queue(() => driver.createWindow(signal), signal),
@@ -314,7 +304,7 @@ try {
       purpose,
       state,
     )
-    return abortable(queued, operationSignal)
+    return untilAborted(queued, operationSignal)
   }
   private async boundCommand(
     source: string,
@@ -381,7 +371,7 @@ try {
     const until = this.operationDeadline()
     const timer = AbortSignal.timeout(Math.max(1, Math.ceil(until - performance.now())))
     const signal = AbortSignal.any([this.signal, this.body.signal, timer])
-    return abortable(
+    return untilAborted(
       this.enqueue(() => this.pressEntry(key, until, signal, timer)),
       signal,
     ).catch((error) => {
@@ -572,7 +562,7 @@ try {
     const until = this.operationDeadline()
     this.checkBody()
     const operation = crypto.randomUUID()
-    await abortable(
+    await untilAborted(
       this.execute(
         command(operation),
         "body",
@@ -602,7 +592,7 @@ try {
       const delay = Math.max(0, Math.min(wakeAt, this.deadline) - performance.now())
       const timer = setTimeout(waiting.resolve, Math.min(delay, 2_147_483_647))
       try {
-        await abortable(waiting.promise, this.body.signal)
+        await untilAborted(waiting.promise, this.body.signal)
       } finally {
         clearTimeout(timer)
       }
@@ -796,7 +786,7 @@ try {
         setTimeout: (timeoutMs) => this.setTimeout(timeoutMs),
         script: (source) => {
           this.checkBody()
-          return abortable(this.execute(source, "body"), this.body.signal)
+          return untilAborted(this.execute(source, "body"), this.body.signal)
         },
         press: (key, ...extra: unknown[]) => {
           if (extra.length) throw new TypeError("Host press accepts only a key")
@@ -823,7 +813,7 @@ try {
       }
       void returned.then(settled, settled)
       this.checkBody()
-      const result = await abortable(returned, this.body.signal)
+      const result = await untilAborted(returned, this.body.signal)
       this.checkBody()
       const evidence = compact(result)
       this.checkBody()
@@ -888,7 +878,7 @@ try {
     return observation
   }
   private waitForWorkerClose(state: DocumentState, worker: HostWorker): Promise<void> {
-    return abortable(this.workerObservation(state).waitForWorkerClose(worker), this.body.signal)
+    return untilAborted(this.workerObservation(state).waitForWorkerClose(worker), this.body.signal)
   }
   private peerCapability(state: DocumentState): HostPeer {
     const controller = new AbortController()
@@ -912,7 +902,7 @@ try {
       waitForWorkerClose: (worker: HostWorker) => this.waitForWorkerClose(state, worker),
       script: (source: string, purpose: Purpose = "other-command") => {
         valid()
-        return abortable(
+        return untilAborted(
           this.execute(
             source,
             "body",
@@ -1005,7 +995,7 @@ try {
       "liveness-probe",
       state,
     )
-    return abortable(operation, signal).catch(() => this.probeStopped())
+    return untilAborted(operation, signal).catch(() => this.probeStopped())
   }
   private checkTransition(transition: PeerTransition, signal: AbortSignal, cleanup = false): void {
     signal.throwIfAborted()
@@ -1044,7 +1034,7 @@ return t && t.id === ${JSON.stringify(transition.id)} && t.acknowledgedThrough !
         true,
       )
       if (typeof observed === "number") return observed
-      await abortable(Bun.sleep(10), signal)
+      await untilAborted(Bun.sleep(10), signal)
     }
   }
   private async transitionCommand<T>(
@@ -1058,7 +1048,7 @@ return t && t.id === ${JSON.stringify(transition.id)} && t.acknowledgedThrough !
       cleanup ? new AbortController().signal : this.signal,
       AbortSignal.timeout(Math.max(1, Math.ceil(until - performance.now()))),
     ])
-    return abortable(
+    return untilAborted(
       this.enqueue(
         async () => {
           this.infrastructure(cleanup)
@@ -1270,13 +1260,13 @@ return t && t.id === ${JSON.stringify(transition.id)} && t.acknowledgedThrough =
       AbortSignal.timeout(Math.max(1, Math.ceil(transition.deadline - performance.now()))),
     ])
     try {
-      await abortable(
+      await untilAborted(
         Promise.all(workers.map((worker) => previous.waitForWorkerClose(worker))).then(() =>
           previous.stop(),
         ),
         signal,
       )
-      await abortable(
+      await untilAborted(
         this.enqueue(() => this.resumeObservedReload(transition, successor, signal)),
         signal,
       )
@@ -1415,14 +1405,14 @@ return t && t.id === ${JSON.stringify(transition.id)} && t.acknowledgedThrough =
         throw new ObservationFailure(
           `Teardown reporting failed: ${typeof observed.failure === "string" ? observed.failure : JSON.stringify(observed.failure)}`,
         )
-      await abortable(Bun.sleep(10), signal)
+      await untilAborted(Bun.sleep(10), signal)
     }
   }
   private async deliver(verdict: HostVerdict): Promise<void> {
     if (this.delivered) throw new Error("Host verdict already delivered")
     if (this.pending) {
       this.infrastructure(true)
-      await abortable(this.tail, this.teardownSignal())
+      await untilAborted(this.tail, this.teardownSignal())
     }
     await this.execute(
       `h.verdict(${JSON.stringify(verdict)}, ${performance.timeOrigin + this.teardownDeadline()});`,

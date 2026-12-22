@@ -20,7 +20,7 @@ export function noRoom(error: unknown): boolean {
  */
 export function idleRoom(error: unknown, workers: ReadyWorkerPool): Promise<void> | undefined {
   const named = launchRoom.get(error as object)
-  if (named) return named
+  if (named) return named.settled
   if (isWorkerQuotaError(error)) return workers.reclaimWorkerSlot()
   return noRoom(error) ? workers.threads?.evictAll() : undefined
 }

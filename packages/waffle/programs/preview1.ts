@@ -4,21 +4,30 @@ import type { GuestLauncher, Runtime } from "../runtime.js"
 /** Identifies the broker's built-in Preview 1 request protocol. */
 export const preview1Launch = Symbol("Preview 1 package launch")
 
-/** What makes room for a launch refused for memory, by its error. Settles when a retry may fit. */
-export const launchRoom = new WeakMap<object, Promise<void>>()
+/** What a refused launch waits for. */
+export interface LaunchRoom {
+  /** Settles when a retry may fit, or when the process ended and the retry will be refused. */
+  readonly settled: Promise<void>
+  /** Lets spare Workers start again. Call it once the launch has retried or given up. */
+  release(): void
+}
 
-/** Refuses a launch that is worth another try once `room` settles. */
-export function refuseUntil(room: Promise<void>, reason: string): Error {
+/** The room a refused launch waits for, by its error. */
+export const launchRoom = new WeakMap<object, LaunchRoom>()
+
+/** Refuses a launch that is worth another try once `settled` does. No spare can take this room. */
+export function refuseUntil(settled: Promise<void>, reason: string): Error {
   const refusal = new Error(reason)
-  launchRoom.set(refusal, room)
+  launchRoom.set(refusal, { settled, release() {} })
   return refusal
 }
 
 export const preview1Workers = new WeakMap<Runtime, WorkerSource>()
 
 /**
- * At most three retries: one for a sleep-capable image's reservation, one for main-spare pre-clear,
- * one for idle-thread memory/slot reclaim.
+ * At most three retries. A first launch may wait for a sleep-capable image's reservation, then for a
+ * spare it cannot take. An exec may wait for the slot of a Worker it gave up. Either may then need
+ * the slot or the memory of an idle Worker.
  */
 const MAX_PREVIEW1_LAUNCH_RETRIES = 3
 
@@ -41,9 +50,13 @@ export function programLauncher(runtime: Runtime): GuestLauncher {
       try {
         return launch()
       } catch (error) {
-        const room = retriesLeft > 0 ? launchRoom.get(error as object) : undefined
+        const room = launchRoom.get(error as object)
         if (!room) throw error
-        return room.then(() => attempt(retriesLeft - 1))
+        if (!retriesLeft) {
+          room.release()
+          throw error
+        }
+        return room.settled.then(() => attempt(retriesLeft - 1)).finally(room.release)
       }
     }
     return attempt(MAX_PREVIEW1_LAUNCH_RETRIES)

@@ -354,6 +354,22 @@ test("idle Workers go before any sleeper is asked, and one round of them is enou
   gate.dispose()
 })
 
+test("an admission whose process ends stops waiting for an idle Worker that never leaves", async () => {
+  const reservations = new SharedMemoryLedger(platform).openRuntime(platform)
+  const idle = reservations.reserveBuffers([
+    { kind: "fixed-buffer", length: bytes(reservations.snapshot().availableBytes!) },
+  ])
+  const gate = new MainImageAdmissionGate(reservations, { idleRoom: () => new Promise(() => {}) })
+  const ended = new AbortController()
+  const { signal } = ended
+  const admission = gate.admitBeforeAttach(transport(), plan, { ...request, signal })
+  ended.abort(new Error("process exited"))
+  await expect(admission).rejects.toThrow("process exited")
+  expect(gate.active).toBe(false)
+  idle.release()
+  gate.dispose()
+})
+
 test("disposal clears pressure tokens and rejects a waiter blocked on a teardown fence", async () => {
   const { gate, admit, pending, fill } = fixture()
   fill()

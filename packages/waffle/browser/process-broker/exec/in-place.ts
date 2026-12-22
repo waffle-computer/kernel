@@ -58,11 +58,19 @@ export interface ImageControlHold {
   settle(proven: boolean): void
 }
 
+/** The stop of an ended main Worker. Its charges settle with `exited`, however late that is. */
+export interface EndedWorkerStop {
+  /** Settles once the host took the stop, or rejects if it refused. The Worker may still run. */
+  readonly stopped: Promise<void>
+  /** Settles once the Worker is proven gone and its slot is free, which may never happen. */
+  readonly exited: Promise<void>
+}
+
 /** An ended main Worker transferred into an in-place reservation slot between images. */
 interface HeldIdleWorker {
   readonly prepared: PreparedWorker
   readonly workerRecord: MainWorkerRecord
-  readonly stopIdle: () => Promise<void>
+  readonly stopIdle: () => EndedWorkerStop
   readonly stopIdleWatch: () => void
 }
 
@@ -72,7 +80,6 @@ export interface InPlaceHandoff {
   readonly sourcePid: number
   readonly sourceGeneration: number
   readonly rootPid: number
-  readonly evictedForExposure: boolean
   canReuse(): boolean
   holdTerminalBudget(): void
   releaseTerminalBudget(): void
@@ -81,8 +88,13 @@ export interface InPlaceHandoff {
     | { readonly prepared: PreparedWorker; readonly workerRecord: MainWorkerRecord }
     | undefined
   expose(): void
-  evictForExposure(): Promise<void>
+  /**
+   * Gives the Worker up, so the launch gets another one. The memory promised to that launch stays
+   * with it. Returns what `EndedWorkerStop.exited` does, or undefined once no Worker is leaving.
+   */
+  evictForExposure(): Promise<void> | undefined
   failIdle(error: unknown): void
+  /** Ends the reservation. Settles as `EndedWorkerStop.stopped` does, without waiting for an exit. */
   close(): Promise<void>
 }
 
@@ -316,42 +328,52 @@ export function exposeMainWorkerCharges(record: MainWorkerRecord | undefined): v
 /**
  * Single idempotent physical stop helper for an ended main Worker, shared by outgoing
  * cancellation/failure and held-slot teardown. Reuses `combineDrains` (`drain()` before
- * `worker.terminate()`, `terminated()` after), awaits physical exit proof, and settles every
- * accumulated charge on `record.charges[]` once.
+ * `worker.terminate()`, `terminated()` after), and settles every accumulated charge on
+ * `record.charges[]` once, with the physical exit proof.
  */
 export function createEndedWorkerStop(
   worker: Worker,
   exit: WorkerExitObserver,
   record: MainWorkerRecord,
   onPhysicalExit?: (proven: boolean) => void,
-): () => Promise<void> {
-  let stopping: Promise<void> | undefined
-  return () =>
-    (stopping ??= (async () => {
-      const drain = combineDrains(record.late)
-      record.late = []
-      let proven = false
-      try {
-        const draining = drain.drain()
-        if (draining) await draining
-        worker.onmessage = null
-        worker.onerror = null
-        const stopped: unknown = worker.terminate()
-        if (stopped !== undefined) await stopped
-        drain.terminated()
-        const proof = Promise.withResolvers<boolean>()
-        exit.whenExited(proof.resolve)
-        exit.expectExit(true, false, stopped)
-        proven = await proof.promise
-        if (!proven) throw new Error("reused Worker exit is unproven")
-      } catch (error) {
-        if (!proven) exit.cancel()
-        throw error
-      } finally {
-        settleMainWorkerCharges(record, proven)
-        onPhysicalExit?.(proven)
-      }
-    })())
+): () => EndedWorkerStop {
+  let stop: EndedWorkerStop | undefined
+  const terminate = async () => {
+    const drain = combineDrains(record.late)
+    record.late = []
+    const draining = drain.drain()
+    if (draining) await draining
+    worker.onmessage = null
+    worker.onerror = null
+    const returned: unknown = worker.terminate()
+    if (returned !== undefined) await returned
+    drain.terminated()
+    const proof = Promise.withResolvers<boolean>()
+    exit.whenExited(proof.resolve)
+    exit.expectExit(true, false, returned)
+    return { proof: proof.promise }
+  }
+  const settleExit = async (terminated: ReturnType<typeof terminate>) => {
+    let proven = false
+    try {
+      proven = await (await terminated).proof
+      if (!proven) throw new Error("reused Worker exit is unproven")
+    } finally {
+      if (!proven) exit.cancel()
+      settleMainWorkerCharges(record, proven)
+      onPhysicalExit?.(proven)
+    }
+  }
+  return () => {
+    if (stop) return stop
+    const terminated = terminate()
+    const stopped = terminated.then(() => {})
+    const exited = settleExit(terminated)
+    // Each caller joins one of the two. The other must not become an unhandled rejection.
+    stopped.catch(() => {})
+    exited.catch(() => {})
+    return (stop = { stopped, exited })
+  }
 }
 
 function isLifetimeReport(data: RuntimeWorkerMessage | undefined): data is WorkerLifetimeReply {
@@ -428,7 +450,8 @@ export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPl
   let held: HeldIdleWorker | undefined
   let idleFailure: unknown
   let exposedOut = false
-  let stopping: Promise<void> | undefined
+  let stopped: Promise<void> | undefined
+  let leaving: Promise<void> | undefined
   let releaseBudget: (() => void) | undefined
 
   const releaseTerminalBudget = (): void => {
@@ -437,24 +460,27 @@ export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPl
     release?.()
   }
 
-  const startHeldStop = (idle: HeldIdleWorker): Promise<void> => {
-    idle.stopIdleWatch()
-    const stop = idle.stopIdle().finally(() => options.onReleased(handoff))
-    // Keep failure observable to `close()` / `stopAll()` without unhandled rejections if `failIdle` started early.
-    stop.catch(() => {})
-    return stop
+  /** Returns the memory promised to the launch. */
+  const releaseHolds = (): void => {
+    releaseTerminalBudget()
+    options.attachHeadroom.release()
   }
 
-  const closeHeld = (expose: boolean): Promise<void> => {
-    const idle = held!
+  const stopHeld = (idle: HeldIdleWorker, expose: boolean): void => {
     held = undefined
     state = InPlaceHandoffState.CLOSED
     options.onUnregisterPending(handoff)
-    releaseTerminalBudget()
-    options.attachHeadroom.release()
     if (expose) exposeMainWorkerCharges(idle.workerRecord)
-    stopping = startHeldStop(idle)
-    return stopping
+    idle.stopIdleWatch()
+    const stop = idle.stopIdle()
+    stopped = stop.stopped
+    leaving = stop.exited
+      .then(() => {
+        leaving = undefined
+      })
+      .finally(() => options.onReleased(handoff))
+    // A failed stop stays here for the launch to find.
+    leaving.catch(() => {})
   }
 
   const handoff: InPlaceHandoff = {
@@ -464,9 +490,6 @@ export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPl
     sourcePid: options.sourcePid,
     sourceGeneration: options.sourceGeneration,
     rootPid: options.rootPid,
-    get evictedForExposure() {
-      return exposedOut
-    },
     canReuse(): boolean {
       return !exposedOut && options.canReuse()
     },
@@ -485,7 +508,8 @@ export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPl
     failIdle(error: unknown): void {
       if (state !== InPlaceHandoffState.HELD || !held) return
       idleFailure = error
-      void closeHeld(false)
+      releaseHolds()
+      stopHeld(held, false)
     },
     claimIdle():
       | { readonly prepared: PreparedWorker; readonly workerRecord: MainWorkerRecord }
@@ -520,28 +544,17 @@ export function createInPlaceHandoff(options: CreateInPlaceHandoffOptions): InPl
     expose(): void {
       if (held) exposeMainWorkerCharges(held.workerRecord)
     },
-    evictForExposure(): Promise<void> {
+    evictForExposure(): Promise<void> | undefined {
       exposedOut = true
-      if (state === InPlaceHandoffState.HELD && held) {
-        return closeHeld(Boolean(options.exposeOnEvict?.()))
-      }
-      return stopping ?? Promise.resolve()
+      if (held) stopHeld(held, Boolean(options.exposeOnEvict?.()))
+      return leaving
     },
     close(): Promise<void> {
       options.onUnregisterPending(handoff)
-      releaseTerminalBudget()
-      options.attachHeadroom.release()
-      if (state === InPlaceHandoffState.EMPTY) {
-        state = InPlaceHandoffState.CLOSED
-        return Promise.resolve()
-      }
-      if (state === InPlaceHandoffState.HELD && held) {
-        return closeHeld(false)
-      }
-      if (state === InPlaceHandoffState.CLOSED) {
-        return stopping ?? Promise.resolve()
-      }
-      return Promise.resolve()
+      releaseHolds()
+      if (held) stopHeld(held, false)
+      if (state === InPlaceHandoffState.EMPTY) state = InPlaceHandoffState.CLOSED
+      return stopped ?? Promise.resolve()
     },
   }
   return handoff

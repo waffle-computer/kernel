@@ -20,6 +20,7 @@ import {
   type ProgramBufferRegistry,
 } from "./program-buffers.js"
 import { objectFreeze } from "../proc/intrinsics/core.js"
+import { isFailedAllocation } from "../proc/intrinsics/host.js"
 import { AliasAdmission, AliasPhase } from "./shared-guest-phases.js"
 import { SharedMemoryAdmissionError, SharedMemoryRefusalKind } from "./shared-memory-refusal.js"
 export { SharedMemoryAdmissionError, type SharedMemoryRefusal } from "./shared-memory-refusal.js"
@@ -318,6 +319,11 @@ function nativeSharedGuestMemory(plan: SharedGuestMemoryPlan): WebAssembly.Memor
     maximum: plan.actualMaximumPages,
     shared: true,
   })
+}
+/** Firefox throws a plain string for some failed allocations, which no caller could retry by. */
+function allocationError(error: unknown): unknown {
+  if (typeof error !== "string" || !isFailedAllocation(error)) return error
+  return new RangeError(error)
 }
 function declaredGuestBytes(guest: Extract<ProcessGuestPlan, { kind: "declared" }>): number {
   let total = 0
@@ -893,12 +899,13 @@ export class SharedMemoryLedger {
       if (!(buffer instanceof SharedArrayBuffer)) throw new TypeError("shared backing required")
       this.bindBacking(provisional, buffer, value instanceof WebAssembly.Memory ? value : undefined)
       return value
-    } catch (error) {
+    } catch (thrown) {
       if (constructed) {
         if (this.holders.has(provisional.id)) provisional.state = ChargeState.Debt
-        throw error
+        throw thrown
       }
       this.holders.delete(provisional)
+      const error = allocationError(thrown)
       if (!(error instanceof RangeError)) throw error
       if (charged === 0)
         throw new SharedMemoryAdmissionError({
