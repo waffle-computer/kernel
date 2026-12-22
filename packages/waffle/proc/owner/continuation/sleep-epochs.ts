@@ -2,7 +2,7 @@ import type { SleepJoinKey, SleepWait, WakeIdentity } from "../../../core/contro
 import { directoryState, type DirectoryHandle } from "../../directory.js"
 import { epochAdmits } from "../../directory/arbiter.js"
 import { isBootAdmissionOpen } from "../../directory/boot-state.js"
-import { readOutcome } from "../../outcome.js"
+import { claimOutcome, readOutcome } from "../../outcome.js"
 import { signalPending } from "../../signals.js"
 import { ProcessExitKind, type ProcessExit } from "../../types.js"
 import { OwnerControlType as Control, OwnerPageType as Page } from "../message-types.js"
@@ -17,7 +17,7 @@ import { refuseStartPermit } from "../threads.js"
 import { mainImage } from "./main-image.js"
 
 /** How an awake program ends when its filesystem kernel is lost. */
-const KERNEL_LOST_EXIT: ProcessExit = { kind: ProcessExitKind.EXITED, code: 1, status: 1 }
+const KERNEL_LOST_EXIT = { kind: ProcessExitKind.EXITED, code: 1 } as const
 
 export interface WakeHost {
   post(message: SleepPageMessage): boolean
@@ -219,8 +219,8 @@ export class SleepEpochs {
   /** No wake can attach to a lost kernel, and a sleeper has no lane that would tell it. */
   kernelLost() {
     for (const record of this.records.values()) {
-      const outcome = readOutcome(directoryState(record.handle).signals.outcome)
-      this.terminate(record, outcome ?? KERNEL_LOST_EXIT)
+      const { signals } = directoryState(record.handle)
+      this.terminate(record, claimOutcome(signals.outcome, KERNEL_LOST_EXIT))
     }
   }
 

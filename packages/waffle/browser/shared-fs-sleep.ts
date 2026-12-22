@@ -202,8 +202,9 @@ export class SharedFsSleepLanes {
   }
 
   /**
-   * A lost kernel answers nothing more. Its exit proof then returns what an unmapped image held,
-   * as for a program that ends awake, and the result is undefined.
+   * Without an answer, what an unmapped image held returns once the kernel lets go of its context
+   * or is proven stopped, as for a program that ends awake. A lost kernel answers nothing more, so
+   * the image still leaves, and the result is undefined.
    */
   private async settle<T>(
     contextKey: number,
@@ -211,30 +212,20 @@ export class SharedFsSleepLanes {
     unmapped: boolean,
     kernel: Promise<T>,
   ): Promise<T | undefined> {
+    const { charges, parks } = this.fs
+    const release = () => {
+      parks.releaseForLane(laneId)
+      charges.settleSleepDetach(contextKey, laneId, unmapped, this.recycle)
+    }
+    if (!unmapped) this.fs.unproven()
     try {
       const result = await kernel
-      this.release(contextKey, laneId, unmapped)
+      release()
       return result
     } catch (error) {
-      if (this.fs.isKernelStopped()) this.release(contextKey, laneId, unmapped)
-      else if (unmapped && this.fs.isOwnershipLost())
-        this.fs.releaseChargeOnKernel(this.fs.charges.get(contextKey), () =>
-          this.release(contextKey, laneId, true),
-        )
-      else this.abandon(contextKey, laneId)
+      this.fs.releaseChargeOnKernel(charges.get(contextKey), release)
       if (!unmapped || !this.fs.isOwnershipLost()) throw error
       return undefined
     }
-  }
-
-  private release(contextKey: number, laneId: number, unmapped: boolean): void {
-    this.fs.parks.releaseForLane(laneId)
-    if (!unmapped) return this.abandon(contextKey, laneId)
-    this.fs.charges.settleSleepDetach(contextKey, laneId, true, this.recycle)
-  }
-
-  private abandon(contextKey: number, laneId: number): void {
-    this.fs.unproven()
-    this.fs.charges.settleSleepDetach(contextKey, laneId, false)
   }
 }

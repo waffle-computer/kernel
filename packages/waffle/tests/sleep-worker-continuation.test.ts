@@ -25,7 +25,7 @@ import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { seedEmptyArenaBuffer } from "./fixtures/continuation-owner.js"
 import { restoreSource, sleepModule, wait, wake } from "./sleep-worker-fixture.js"
 
-const THREAD_CPU_MICROS = 1250.5
+const THREAD_CPU_MICROS = 1250
 
 const key = { sourceImageKey: 9, attemptId: 12, pid: 5, generation: 2 }
 const token = 17

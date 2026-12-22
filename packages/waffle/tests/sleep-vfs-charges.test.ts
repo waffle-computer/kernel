@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { retainOwnerSlots } from "../core/control/owner-slots.js"
 import { SharedFilesystem, runtimeKernelWorker } from "../browser/shared-fs.js"
 import { attachWakeLane, detachSleepContext } from "../browser/shared-fs-sleep.js"
@@ -8,6 +8,7 @@ import { ChargeState } from "../memory/shared-guest.js"
 import { VFS_CELL_BYTES, VFS_LANE_BYTES, VFS_SLOT_TABLE_BYTES } from "../vfs/runtime-bridge.js"
 import { eventNotifyCapacity } from "../vfs/transport/lane-layout.js"
 import { KernelRequestType } from "../vfs/worker/protocol.js"
+import { VfsWorkerHostClient } from "../vfs/worker/host-client.js"
 import { VfsGuestClient } from "../vfs/transport/guest-client.js"
 import { hookKernelRequests, kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
 
@@ -249,4 +250,22 @@ test("a provisional guest stop after kernel disposal releases the detached image
   await wake.rollback(false)
   expect(ledger.snapshot().reservedBytes).toBe(after.reservedBytes)
   expect(ledger.snapshot().debtBytes).toBe(after.debtBytes)
+})
+
+test("a refused detach rejects, and its memory returns once the kernel has stopped", async () => {
+  const { fs, initial, ledger } = await fixture()
+  const { debtBytes } = ledger.snapshot()
+  const lane = ledger.charge("filesystem-root", initial.sab)!
+  const refusal = spyOn(VfsWorkerHostClient.prototype, "detachSleepContext")
+  refusal.mockRejectedValueOnce(new Error("injected refusal"))
+  try {
+    await expect(detachSleepContext(initial, true)).rejects.toThrow("injected refusal")
+  } finally {
+    refusal.mockRestore()
+  }
+  expect(lane.charged).toBe(true)
+  expect(ledger.snapshot().debtBytes).toBe(debtBytes)
+  await fs.dispose()
+  expect(lane.charged).toBe(false)
+  expect(ledger.snapshot().debtBytes).toBe(debtBytes)
 })

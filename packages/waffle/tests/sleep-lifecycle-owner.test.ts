@@ -7,7 +7,8 @@ import {
   findDirectoryProcess,
   releaseDirectoryStampUnit,
 } from "../proc/directory.ts"
-import { RunState } from "../proc/directory/admission.ts"
+import { directoryRow, RunState } from "../proc/directory/admission.ts"
+import { cpuAccount, inheritedThreadCpuTime } from "../proc/directory/cpu-time.ts"
 import { claimWaitEvent, hasWaitContEvent, hasWaitStopEvent, readOutcome } from "../proc/outcome.ts"
 import { encodeSleepReserve } from "../proc/owner/continuation/sleep-codec.ts"
 import { LaneKernel } from "../proc/owner/kernel-lane.ts"
@@ -38,6 +39,7 @@ afterEach(async () => {
 })
 
 const killed: ProcessExit = { kind: ProcessExitKind.SIGNALED, code: Signal.SIGKILL, status: 137 }
+const exited: ProcessExit = { kind: ProcessExitKind.EXITED, code: 1, status: 1 }
 const ROOT = 1
 
 const endings: Record<string, (f: Owner) => void> = {
@@ -158,8 +160,41 @@ test("losing the filesystem kernel ends a sleeper and refuses the image that was
   expect(f.messages(Page.WAKE_COMMITTED)).toHaveLength(0)
   expect(f.messages(Page.WAKE_REQUEST)).toHaveLength(1)
   expect(f.messages(Page.SLEEP_TERMINATED)).toHaveLength(1)
-  const exited = { kind: ProcessExitKind.EXITED, code: 1, status: 1 }
   expect(f.last(Page.SLEEP_TERMINATED).outcome).toEqual(exited)
+})
+
+test.each([Control.VFS_OWNER_LOST, Control.KERNEL_STOPPED])(
+  "a sleeper's exit after %s is final, and an earlier signal wins over it",
+  async (type) => {
+    const f = await sleepOwner(cleanup)
+    await f.sleep()
+    f.send({ type })
+    expect(readOutcome(f.row.signals.outcome)).toEqual(exited)
+    f.signal(Signal.SIGTERM)
+    expect(readOutcome(f.row.signals.outcome)).toEqual(exited)
+    const g = await sleepOwner(cleanup)
+    await g.sleep()
+    g.signal(Signal.SIGKILL)
+    g.send({ type })
+    expect(readOutcome(g.row.signals.outcome)).toEqual(killed)
+    for (const owner of [f, g]) expect(owner.messages(Page.SLEEP_TERMINATED)).toHaveLength(1)
+    expect(g.last(Page.SLEEP_TERMINATED).outcome).toEqual(killed)
+  },
+)
+
+test("a committed sleep leaves exactly its thread's CPU time, and an aborted one leaves none", async () => {
+  const f = await sleepOwner(cleanup)
+  const { directory, slot, pid } = f.child
+  const inherited = () => inheritedThreadCpuTime(cpuAccount(directoryRow(directory, slot), pid))
+  const aborted = await f.reserve()
+  aborted.finish(EAGAIN, 5020)
+  await eventually(() => f.messages(Page.SLEEP_ABORTED).length, 1)
+  expect(inherited()).toBe(0)
+  const attempt = await f.reserve()
+  attempt.stored()
+  attempt.finish(0, 6666)
+  await eventually(() => f.messages(Page.SLEEP_COMMITTED).length, 1)
+  expect(inherited()).toBe(6666)
 })
 
 test("a sleeper stops at once, and wait reports the stop and the continue exactly once", async () => {

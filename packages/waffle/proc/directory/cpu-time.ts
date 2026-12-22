@@ -750,7 +750,7 @@ export function handOverThreadCpuTime(account: CpuAccount, micros: number): void
   update(account, PROCESS_EXEC_THREAD_CPU, () => next)
 }
 
-/** The time the previous program's calling thread had used. Zero for a process that never execed. */
+/** The time the last exec or sleep handed over. Zero for a process that did neither. */
 export function inheritedThreadCpuTime(account: CpuAccount): number {
   return read(account, PROCESS_EXEC_THREAD_CPU) ?? 0
 }
