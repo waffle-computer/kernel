@@ -28,7 +28,7 @@ const inKernel = (names: readonly string[]): string[] => names.map((name) => `${
 const ownership = (await readdir(`${kernel}/vfs/ownership`)).filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts")).map((name) => `vfs/ownership/${name}`)
 const isView = (name: string): boolean => /view|terminal/.test(name)
 
-await count("lab: who leads, and giving the file up", own(["tab", "record", "orders", "owned-file", "disk-worker"]))
+await count("lab: who leads, and giving the file up", own(["tab", "news", "record", "disk-worker"]))
 await count("lab: the view, commands only", own(["view"]))
 await count("main: who leads, and giving the files up", inKernel(ownership.filter((name) => !isView(name))))
 await count("main: views and shared terminals", inKernel(ownership.filter(isView)))

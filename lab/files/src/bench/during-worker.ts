@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import type { DiskFile } from "../shared/space.ts"
+import type { DiskFile } from "../shared/disk-file.ts"
 import { summary } from "./stats.ts"
 
 /**
@@ -20,7 +20,7 @@ const wordOf = (block: number, i: number): number => Math.imul(block + 1, 0x9e37
 const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms))
 
 async function write(file: FileSystemFileHandle, shared: Int32Array): Promise<unknown> {
-  const handle = await (file as unknown as { createSyncAccessHandle(): Promise<DiskFile & { close(): void }> }).createSyncAccessHandle()
+  const handle = await (file as unknown as { createSyncAccessHandle(): Promise<DiskFile> }).createSyncAccessHandle()
   const run = new Int32Array(RUN_BLOCKS * BLOCK_WORDS)
   const bytes = new Uint8Array(run.buffer)
   for (let first = 0; first < STABLE_BLOCKS; first += RUN_BLOCKS) {

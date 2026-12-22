@@ -1,5 +1,5 @@
 /** The page: makes the shared memories, starts Workers when they are wanted, and ends them. */
-import { diskLock } from "../files/src/shared/disk-watch.ts"
+import { lifeLock, watchSite } from "../files/src/shared/disk-watch.ts"
 import { Head, LAB_SIZES, type Layout, layoutOf } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { auditFiles } from "./audit.ts"
@@ -20,7 +20,7 @@ export interface SystemOptions {
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
-  /** Gives a disk Worker that has mounted the volume. Without it, one is started that waits for the volume by itself. */
+  /** Gives a disk Worker that has mounted the volume, and watches the site itself. Without it, one is started that waits for the volume. */
   readonly startDisk?: (setup: DiskSetup) => Promise<Worker>
   /** Longest sleep of the disk Worker without a break, 0 for no breaks. */
   readonly diskNapMs?: number
@@ -76,6 +76,7 @@ export class System {
   private nextId = 0
   private generation = 0
   private stopped = false
+  private readonly ended = new AbortController()
   private readonly run = `lab-${Math.random()}`
 
   private constructor(
@@ -102,11 +103,15 @@ export class System {
     const tables = new SharedArrayBuffer(KERNEL_BYTES)
     const memory = new SharedArrayBuffer(at.bytes)
     let disk: Worker | undefined
-    if (options.volume) disk = await (options.startDisk ?? startDisk)({ tables, memory, at, name: options.volume, checkpointAt: options.checkpointAt, napMs: options.diskNapMs ?? DISK_NAP_MS })
+    const life = crypto.randomUUID()
+    if (options.volume) disk = await (options.startDisk ?? startDisk)({ tables, memory, at, name: options.volume, life, checkpointAt: options.checkpointAt, napMs: options.diskNapMs ?? DISK_NAP_MS })
     else SharedStore.format(memory, at, false)
     const system = new System(tables, memory, at, image, options)
     system.disk = disk
-    if (options.volume) system.diskLost = system.watchDisk(diskLock(options.volume))
+    if (options.volume) {
+      system.diskLost = system.watchDisk(lifeLock(life))
+      if (!options.startDisk) void watchSite(system.files.w, system.ended.signal).catch((error: unknown) => console.error("no sign when the site is cleared:", error))
+    }
     installImage(system.files, new SystemImage(image))
     await system.start(HOME)
     for (let number = 1; number < (options.warm ?? 1); number++) await system.start(number)
@@ -235,6 +240,7 @@ export class System {
   /** Give everything up. */
   async stop(): Promise<void> {
     this.stopped = true
+    this.ended.abort()
     this.kernel.dismissAll()
     for (const { worker } of this.remotes.values()) worker.terminate()
     this.disk?.terminate()

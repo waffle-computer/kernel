@@ -1,7 +1,7 @@
 import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store } from "../store.ts"
 import {
-  DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
-  OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
+  COLD_MAP, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
+  MapPage, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 
@@ -14,6 +14,10 @@ const ROOM_TRIES = 6
 /** A change needs at most three cold pages. When they do not come together, unsaved pages leave them no room. */
 const COLD_TRIES = 8
 const LOOP_MAX = 40
+/** Bytes of a name, as on Linux. */
+const NAME_MOST = 255
+/** Bytes of a file. Its page map has no place for more. */
+export const SIZE_MOST = (DIRECT_PAGES + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) * PAGE
 const TRIES_BEFORE_LOCK = 64
 const load = Atomics.load
 const store = Atomics.store
@@ -32,6 +36,8 @@ export const stepPages = (at: Layout): number => Math.min(STEP_PAGES, at.pages >
  */
 const setAside = (at: Layout): number => at.pages >> 4
 const modest = (at: Layout): number => Math.max(4, at.pages >> 6)
+
+export const TOO_MANY_NAMES = "the volume has more names than the table"
 
 export const ReadMode = { SEQUENCE: "sequence", LOCK: "lock" } as const
 export type ReadMode = (typeof ReadMode)[keyof typeof ReadMode]
@@ -370,6 +376,7 @@ export class SharedStore implements Store {
       const dots = path.charCodeAt(at) === 46 ? next - at : 0
       if (dots === 2 && path.charCodeAt(at + 1) === 46) ino = w[this.inode(ino) + I.PARENT]!
       else if (dots !== 1) {
+        if (next - at > NAME_MOST) return -Errno.NAMETOOLONG
         this.pack(path, at, next)
         const d = this.find(ino)
         if (d === TORN) return TORN
@@ -390,12 +397,15 @@ export class SharedStore implements Store {
 
   private linkText(ino: number): string {
     const r = this.inode(ino)
-    const size = this.readFloat(r + I.SIZE)
-    const page = this.w[r + I.DIRECT]!
+    const size = Math.min(this.readFloat(r + I.SIZE), PAGE)
+    let slot = this.w[r + I.DIRECT]!
     let text = ""
-    if (page <= 0 || size > PAGE) return text
-    const at = (this.at.page + page * PAGE_WORDS) * 4
-    for (let i = 0; i < size; i++) text += String.fromCharCode(this.bytes[at + i]!)
+    // A chain that ends early is one that changes while we read it. Whoever asked finds that out.
+    while (text.length < size && slot > 0 && slot < this.at.dentries) {
+      const from = (this.at.dentry + slot * D.WORDS + O.NAME) * 4
+      text += String.fromCharCode(...this.bytes.subarray(from, from + Math.min(OVERFLOW_WORDS * 4, size - text.length)))
+      slot = this.w[this.at.dentry + slot * D.WORDS + O.NEXT]!
+    }
     return text
   }
 
@@ -408,7 +418,8 @@ export class SharedStore implements Store {
     this.leafTo = end
     const parent = slash < 0 ? (path.length === 0 ? -Errno.NOENT : dir) : this.walk(dir, path, 0, slash + 1, true, 0)
     if (parent < 0) return parent
-    return this.w[this.inode(parent) + I.MODE]! >>> 16 === FileType.DIR ? parent : -Errno.NOTDIR
+    if (this.w[this.inode(parent) + I.MODE]! >>> 16 !== FileType.DIR) return -Errno.NOTDIR
+    return this.leafTo - this.leafFrom > NAME_MOST ? -Errno.NAMETOOLONG : parent
   }
 
   private leafIsDots(path: string): boolean {
@@ -470,7 +481,7 @@ export class SharedStore implements Store {
     this.takenSince = commits
     this.spared = this.taken + count > modest(this.at) ? setAside(this.at) : 0
   }
-  /** A page for contents, or for a map when `index` is -1. */
+  /** A page for contents, or for a map when `index` is one of `MapPage`. */
   private newPage(ino: number, index: number): number {
     const page = (index < 0 ? 0 : this.pageAgain()) || this.freshPage()
     if (page === 0) return 0
@@ -539,22 +550,28 @@ export class SharedStore implements Store {
 
   // ---- A file's page map ----
 
-  /** Word that holds the page number of page `index`, or 0 when its map page is missing. `make` adds those. */
+  /** Word that holds the page number of page `index`, 0 when its map page is missing, or `COLD_MAP`. `make` adds missing ones. */
   private slotOf(ino: number, index: number, make: boolean): number {
     const r = this.inode(ino)
     if (index < DIRECT_PAGES) return r + I.DIRECT + index
     let rest = index - DIRECT_PAGES
-    if (rest < PAGE_WORDS) return this.within(ino, r + I.INDIRECT, rest, make)
+    if (rest < PAGE_WORDS) return this.within(ino, r + I.INDIRECT, MapPage.FIRST, rest, make)
     rest -= PAGE_WORDS
-    const middle = this.within(ino, r + I.DOUBLE, Math.floor(rest / PAGE_WORDS), make)
-    return middle === 0 ? 0 : this.within(ino, middle, rest % PAGE_WORDS, make)
+    const which = Math.floor(rest / PAGE_WORDS)
+    const middle = this.within(ino, r + I.DOUBLE, MapPage.MAPS, which, make)
+    return middle <= 0 ? middle : this.within(ino, middle, MapPage.OTHERS - which, rest % PAGE_WORDS, make)
+  }
+  /** What a word found by `slotOf` says: a page, 0 for none, or less for one that is only on disk. */
+  private pageAt(slot: number): number {
+    return slot > 0 ? this.w[slot]! : slot
   }
 
-  private within(ino: number, pointer: number, index: number, make: boolean): number {
+  private within(ino: number, pointer: number, map: number, index: number, make: boolean): number {
     let page = this.w[pointer]!
+    if (page < 0) return COLD_MAP
     if (page === 0) {
       if (!make) return 0
-      page = this.newPage(ino, -1)
+      page = this.newPage(ino, map)
       if (page === 0) return 0
       this.w.fill(0, this.at.page + page * PAGE_WORDS, this.at.page + (page + 1) * PAGE_WORDS)
       this.set(pointer, page)
@@ -671,7 +688,10 @@ export class SharedStore implements Store {
       for (let i = 0; i < count; i++) this.set(r + D.NAME + i, this.name[i]!)
       return true
     }
-    let link = r + D.NAME
+    return this.putSlots(r + D.NAME, this.name, count)
+  }
+  /** Put words into slots of their own, one after another, and the number of the first one at `link`. */
+  private putSlots(link: number, words: Int32Array, count: number): boolean {
     for (let i = 0; i < count; i += OVERFLOW_WORDS) {
       const slot = this.take(Head.DENTRY_FREE, Head.DENTRY_HIGH, this.at.dentry, D.WORDS, this.at.dentries, D.NEXT)
       if (slot === 0) return false
@@ -679,7 +699,7 @@ export class SharedStore implements Store {
       const at = this.at.dentry + slot * D.WORDS
       link = at + O.NEXT
       this.set(link, 0)
-      for (let j = 0; j < OVERFLOW_WORDS && i + j < count; j++) this.set(at + O.NAME + j, this.name[i + j]!)
+      for (let j = 0; j < OVERFLOW_WORDS && i + j < count; j++) this.set(at + O.NAME + j, words[i + j]!)
     }
     return true
   }
@@ -723,14 +743,15 @@ export class SharedStore implements Store {
     const w = this.w
     const r = this.at.dentry + d * D.WORDS
     const length = w[r + D.LENGTH]! & 0xffff
-    if (length > INLINE_NAME_WORDS * 4) {
-      for (let slot = w[r + D.NAME]!; slot !== 0; ) {
-        const next = w[this.at.dentry + slot * D.WORDS + O.NEXT]!
-        this.releaseSlot(slot)
-        slot = next
-      }
-    }
+    if (length > INLINE_NAME_WORDS * 4) this.releaseSlots(w[r + D.NAME]!)
     this.releaseSlot(d)
+  }
+  private releaseSlots(first: number): void {
+    for (let slot = first; slot !== 0; ) {
+      const next = this.w[this.at.dentry + slot * D.WORDS + O.NEXT]!
+      this.releaseSlot(slot)
+      slot = next
+    }
   }
 
   private releaseSlot(d: number): void {
@@ -774,12 +795,21 @@ export class SharedStore implements Store {
     const w = this.w
     this.fresh()
     for (let ino = w[Head.DYING]!; ino !== 0; ino = w[Head.DYING]!) {
-      const r = this.inode(ino)
-      const pages = Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE)
-      this.cut(ino, Math.max(0, pages - STEP_PAGES) * PAGE)
-      if (pages <= STEP_PAGES) this.forget(ino)
+      this.drop(ino)
       this.finish()
     }
+  }
+
+  private drop(ino: number): void {
+    const r = this.inode(ino)
+    if (this.w[r + I.MODE]! >>> 16 === FileType.LINK) {
+      this.releaseSlots(this.w[r + I.DIRECT]!)
+      this.set(r + I.DIRECT, 0)
+      return this.forget(ino)
+    }
+    const pages = Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE)
+    this.cut(ino, Math.max(0, pages - STEP_PAGES) * PAGE)
+    if (pages <= STEP_PAGES) this.forget(ino)
   }
 
   /** Nothing names or holds `ino` any more, and it has no pages. */
@@ -807,7 +837,8 @@ export class SharedStore implements Store {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
     const r = this.inode(ino)
-    if (this.w[r + I.MODE]! >>> 16 === FileType.DIR) return -Errno.ISDIR
+    const type = this.w[r + I.MODE]! >>> 16
+    if (type !== FileType.FILE) return type === FileType.DIR ? -Errno.ISDIR : -Errno.BADF
     // The whole range is read again after each fetch, so that it shows one state of the file. That needs all its pages
     // in memory at once. When they push each other out, the read goes on from where it was, page by page.
     let kept = 0
@@ -815,10 +846,12 @@ export class SharedStore implements Store {
     for (;;) {
       const n = this.consistent(r + I.SEQ, () => this.copyOut(ino, kept === 0 ? into : into.subarray(kept), position + kept))
       if (this.cold < 0) return kept + n
-      if (this.cold <= furthest) kept += n
+      const all = kept + n
+      if (this.cold <= furthest) kept = all
       furthest = Math.max(furthest, this.cold)
       const errno = this.fetch(ino, Math.ceil((position + into.length) / PAGE) - this.cold)
-      if (errno < 0) return errno
+      // What comes before the page that cannot be read is right. The next read gets the error.
+      if (errno < 0) return all > 0 ? all : errno
     }
   }
   /** First page a read or a change found on disk only, or -1. */
@@ -833,8 +866,7 @@ export class SharedStore implements Store {
     while (done < length) {
       const at = position + done
       const index = Math.floor(at / PAGE)
-      const slot = this.slotOf(ino, index, false)
-      const page = slot === 0 ? 0 : this.w[slot]!
+      const page = this.pageAt(this.slotOf(ino, index, false))
       if (page < 0) {
         this.cold = index
         return done
@@ -856,8 +888,7 @@ export class SharedStore implements Store {
 
   private follows(ino: number, index: number, page: number, offset: number): boolean {
     const step = offset / PAGE
-    const slot = this.slotOf(ino, index + step, false)
-    return slot !== 0 && this.w[slot]! === page + step
+    return this.pageAt(this.slotOf(ino, index + step, false)) === page + step
   }
 
   write(handle: number, from: Uint8Array, position: number): number {
@@ -928,17 +959,20 @@ export class SharedStore implements Store {
     if (this.isDiskFull()) return this.abort(-Errno.NOSPC)
     this.plan(Math.ceil(from.length / PAGE))
     const r = this.inode(ino)
+    if (this.w[r + I.MODE]! >>> 16 !== FileType.FILE) return this.abort(-Errno.BADF)
     const flags = this.w[this.at.handle + handle * H.WORDS + H.FLAGS]!
     const size = this.f[(r + I.SIZE) >> 1]!
     const start = position < 0 || (flags & OpenFlag.APPEND) !== 0 ? size : position
+    if (start >= SIZE_MOST) return this.abort(-Errno.FBIG)
+    const taken = start + from.length > SIZE_MOST ? from.subarray(0, SIZE_MOST - start) : from
     this.openInode(r)
-    const errno = (start > size ? this.clearPastEnd(ino, size, start) : 0) || this.copyIn(ino, from, start, size)
+    const errno = (start > size ? this.clearPastEnd(ino, size, start) : 0) || this.copyIn(ino, taken, start, size)
     if (errno !== 0) return this.abort(errno)
     this.freeReplaced()
-    if (start + from.length > size) this.setFloat(r + I.SIZE, start + from.length)
+    if (start + taken.length > size) this.setFloat(r + I.SIZE, start + taken.length)
     this.touch(ino, Date.now())
     this.end()
-    return from.length
+    return taken.length
   }
 
   /**
@@ -955,13 +989,13 @@ export class SharedStore implements Store {
     for (let index = first; index <= last; index++) {
       const slot = this.slotOf(ino, index, true)
       if (slot === 0) return -Errno.NOSPC
-      const old = this.w[slot]!
+      const old = this.pageAt(slot)
       const offset = index === first ? start % PAGE : 0
       const at = index * PAGE + offset - start
       const n = Math.min(PAGE - offset, from.length - at)
       const whole = offset === 0 && (n === PAGE || index * PAGE + n >= size)
-      // What is replaced entirely need not be fetched first.
-      if (old < 0 && !whole) {
+      // What is replaced entirely need not be fetched first, but its place in the map must be there.
+      if (slot < 0 || (old < 0 && !whole)) {
         this.cold = index
         return COLD
       }
@@ -991,7 +1025,7 @@ export class SharedStore implements Store {
     const within = size % PAGE
     const index = Math.floor(size / PAGE)
     const slot = within === 0 ? 0 : this.slotOf(ino, index, false)
-    const old = slot === 0 ? 0 : this.w[slot]!
+    const old = this.pageAt(slot)
     if (old === 0) return 0
     if (old < 0) {
       this.cold = index
@@ -1049,7 +1083,8 @@ export class SharedStore implements Store {
 
   truncate(handle: number, size: number): number {
     const ino = this.handleInode(handle)
-    if (ino === 0) return -Errno.BADF
+    if (ino === 0 || this.w[this.inode(ino) + I.MODE]! >>> 16 !== FileType.FILE) return -Errno.BADF
+    if (size > SIZE_MOST) return -Errno.FBIG
     return this.withRoom(ino, () => this.truncateStep(ino, size))
   }
 
@@ -1077,7 +1112,12 @@ export class SharedStore implements Store {
     if (this.durable && keep < this.w[r + I.CUT]!) this.set(r + I.CUT, keep)
     for (let index = Math.ceil(old / PAGE) - 1; index >= keep; index--) {
       const slot = this.slotOf(ino, index, false)
-      const page = slot === 0 ? 0 : this.w[slot]!
+      if (slot <= 0) {
+        // The whole map page is missing. One on disk is made later without the pages past `CUT`.
+        index -= (index - DIRECT_PAGES) % PAGE_WORDS
+        continue
+      }
+      const page = this.w[slot]!
       if (page !== 0) this.set(slot, 0)
       if (page > 0) this.freePage(page)
     }
@@ -1098,20 +1138,16 @@ export class SharedStore implements Store {
       const from = Math.max(0, Math.ceil((keep - DIRECT_PAGES - PAGE_WORDS) / PAGE_WORDS))
       for (let i = from; i < PAGE_WORDS; i++) {
         const slot = this.at.page + double * PAGE_WORDS + i
-        const page = w[slot]!
-        if (page === 0) continue
-        this.set(slot, 0)
-        this.freePage(page)
-      }
-      if (keep <= DIRECT_PAGES + PAGE_WORDS) {
-        this.set(r + I.DOUBLE, 0)
-        this.freePage(double)
+        if (w[slot] !== 0) this.dropMap(slot)
       }
     }
-    if (keep <= DIRECT_PAGES && w[r + I.INDIRECT]! > 0) {
-      this.freePage(w[r + I.INDIRECT]!)
-      this.set(r + I.INDIRECT, 0)
-    }
+    if (keep <= DIRECT_PAGES + PAGE_WORDS && double !== 0) this.dropMap(r + I.DOUBLE)
+    if (keep <= DIRECT_PAGES && w[r + I.INDIRECT] !== 0) this.dropMap(r + I.INDIRECT)
+  }
+  private dropMap(pointer: number): void {
+    const page = this.w[pointer]!
+    this.set(pointer, 0)
+    if (page > 0) this.freePage(page)
   }
 
   stat(dir: number, path: string, follow: boolean, out: Stat): number {
@@ -1344,14 +1380,11 @@ export class SharedStore implements Store {
     if (this.find(parent) !== 0) return this.abort(-Errno.EXIST)
     const ino = this.add(parent, FileType.LINK, 0o777)
     if (ino < 0) return this.abort(ino)
-    const page = this.newPage(ino, 0)
-    if (page === 0) return this.abort(-Errno.NOSPC)
-    const at = (this.at.page + page * PAGE_WORDS) * 4
-    for (let i = 0; i < target.length; i++) this.bytes[at + i] = target.charCodeAt(i)
+    const text = new Uint8Array(Math.ceil(target.length / 4) * 4)
+    for (let i = 0; i < target.length; i++) text[i] = target.charCodeAt(i)
     const r = this.inode(ino)
-    this.set(r + I.DIRECT, page)
+    if (!this.putSlots(r + I.DIRECT, new Int32Array(text.buffer), text.length / 4)) return this.abort(-Errno.NOSPC)
     this.setFloat(r + I.SIZE, target.length)
-    this.dirtyPage(page)
     return this.end()
   }
 
@@ -1464,7 +1497,7 @@ export class SharedStore implements Store {
     this.pack(text, 0, text.length)
     this.set(this.inode(parent) + I.COOKIE, cookie)
     const d = this.attach(parent, child)
-    if (d === 0) throw new Error("the volume has more names than the table")
+    if (d === 0) throw new Error(TOO_MANY_NAMES)
     this.set(this.at.dentry + d * D.WORDS + D.LENGTH, name.length | DentryFlag.SAVED)
     this.end()
   }

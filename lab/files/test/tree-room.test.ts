@@ -1,0 +1,88 @@
+import { expect, test } from "bun:test"
+import { check, checkDisk } from "../src/shared/check.ts"
+import { layoutOf, type Layout, PAGE, type Sizes } from "../src/shared/layout.ts"
+import { SEGMENT } from "../src/shared/space.ts"
+import { SharedStore } from "../src/shared/shared-store.ts"
+import { openVolume } from "../src/shared/volume.ts"
+import { Errno, OpenFlag, ROOT_INO } from "../src/store.ts"
+import { MemoryFile } from "./memory-file.ts"
+
+const SIZES: Sizes = { inodes: 4096, dentries: 8192, handles: 32, pages: 512 }
+const FILES = 2600
+const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
+const at: Layout = layoutOf(SIZES)
+
+function mounted(file: MemoryFile): { store: SharedStore; disk: ReturnType<typeof openVolume> } {
+  const memory = new SharedArrayBuffer(at.bytes)
+  const disk = openVolume(memory, at, 9, file)
+  const store = new SharedStore(memory, at, 1)
+  store.onSync = () => disk.commit()
+  store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
+  return { store, disk }
+}
+function random(seed: number): (below: number) => number {
+  let x = seed
+  return (below) => {
+    x = Math.imul(x ^ (x >>> 15), 0x2c1b3c6d) + 0x9e3779b9 | 0
+    return (((x ^ (x >>> 13)) >>> 0) / 2 ** 32 * below) | 0
+  }
+}
+
+/**
+ * A tree that is being written may not take a block that a commit has freed or used meanwhile. A mount that begins with
+ * this tree reads those commits after it, and would give the block to somebody else.
+ */
+test.each([1, 2, 3])("on a volume that is nearly full, trees are finished while programs delete and write, seed %p", (seed) => {
+  const r = random(seed)
+  const file = new MemoryFile()
+  const { store, disk } = mounted(file)
+  disk.checkpointAt = 1 << 14
+  const wanted = new Map<number, number>()
+  const path = (i: number): string => `/${i % 20}/${i}`
+  const write = (i: number, value: number): number => {
+    const h = store.open(ROOT_INO, path(i), NEW, 0o644)
+    if (h < 0) return h
+    const n = store.write(h, new Uint8Array(PAGE).fill(value), 0)
+    store.close(h)
+    // A new file without contents is there all the same.
+    wanted.set(i, n < 0 ? (wanted.get(i) ?? -1) : value)
+    return n
+  }
+  for (let i = 0; i < 20; i++) expect(store.mkdir(ROOT_INO, `/${i}`, 0o755)).toBe(0)
+  for (let i = 0; i < FILES; i++) expect(write(i, i & 127)).toBe(PAGE)
+  expect(disk.commit()).toBe(0)
+  while (disk.step());
+  // From here on the file may not grow by more than this.
+  file.limit = file.data.length + SEGMENT
+  const trees = disk.checkpoints
+  let refused = 0
+  let growing = FILES
+  for (let round = 0; round < 250; round++) {
+    // Fill it up, and then replace what is there.
+    for (let i = 0; i < 12; i++) if (write(growing, growing & 127) === -Errno.NOSPC) refused++
+      else growing++
+    for (let i = 0; i < 25; i++) {
+      const old = r(growing)
+      if (r(2) === 0) write(old, r(127))
+      else if (store.unlink(ROOT_INO, path(old)) === 0) wanted.delete(old)
+    }
+    expect(disk.commit()).toBeOneOf([0, -Errno.NOSPC])
+    disk.step()
+    if (round % 5 !== 0) continue
+    const after = mounted(file.crashed(() => r(2) === 0))
+    expect(checkDisk(after.store, after.disk)).toEqual([])
+    expect(check(after.store)).toEqual([])
+  }
+  expect(disk.checkpoints - trees).toBeGreaterThan(10)
+  expect(refused).toBeGreaterThan(50)
+  expect(disk.commit()).toBe(0)
+  const { store: after } = mounted(file.crashed(() => false))
+  const into = new Uint8Array(PAGE)
+  for (const [i, value] of wanted) {
+    const h = after.open(ROOT_INO, path(i), OpenFlag.READ, 0)
+    expect(h).toBeGreaterThan(0)
+    const n = after.read(h, into, 0)
+    after.close(h)
+    if (value >= 0) expect([i, n, into[0], into[PAGE - 1]]).toEqual([i, PAGE, value, value])
+  }
+}, 60_000)

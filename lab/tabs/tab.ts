@@ -5,9 +5,9 @@
  */
 import type { DiskSetup } from "../combined/disk-worker.ts"
 import { System, type SystemOptions } from "../combined/page.ts"
-import { Head } from "../files/src/shared/layout.ts"
-import type { ToDisk } from "./disk-worker.ts"
-import { DiskNews, type FromDisk, Order, OrderWord } from "./orders.ts"
+import { doubtFile, fileState, letGo, takeBack } from "../files/src/shared/disk-hold.ts"
+import { FileState, Head } from "../files/src/shared/layout.ts"
+import { DiskNews, type FromDisk, type ToDisk } from "./news.ts"
 import { Records, type VolumeRecord } from "./record.ts"
 import { View } from "./view.ts"
 
@@ -45,7 +45,14 @@ const MOST_PAUSE_MS = 500
 const CHECK_MS = 5000
 /** A page that is left waits this long at most for its last commit, which usually takes one flush. */
 const LAST_COMMIT_MS = 200
-const newOrders = (): Int32Array<SharedArrayBuffer> => new Int32Array(new SharedArrayBuffer(OrderWord.WORDS * 4))
+/** WebKit loses some wake-ups of `Atomics.waitAsync`, so look this often without one. */
+const LOOK_MS = 100
+
+/** Is there a file of this name, whatever its store has put behind it? */
+async function hasFile(root: FileSystemDirectoryHandle, file: string): Promise<boolean> {
+  for await (const name of root.keys()) if (name.startsWith(file)) return true
+  return false
+}
 
 export class Tab {
   readonly id = crypto.randomUUID()
@@ -53,12 +60,9 @@ export class Tab {
   times: Times = {}
   /** What happened to this tab's programs, for the person who comes back to it. */
   readonly story: string[] = []
-  /** For the tests: everything the disk Worker said. */
-  readonly heard: DiskNews[] = []
   system: System | undefined
   readonly view: View
   private disk: Worker | undefined
-  private orders = newOrders()
   /** The page may be stopped at any moment, so it must not have the volume. */
   private isHidden = false
   /** Somebody may be looking. A tab that nobody sees does not take over. */
@@ -66,11 +70,8 @@ export class Tab {
   private isCleared = false
   /** The number of commits when the file was last looked up. */
   private checkedAt: number | undefined
-  private readonly checks = setInterval(() => void this.checkFile(), CHECK_MS)
-  /** The storage process was started again while this tab could not open its file anew yet. */
-  private isShaken = false
-  /** The disk Worker waits for the message `reopen`. */
-  private isPaused = false
+  /** A look that fails says nothing. */
+  private readonly checks = setInterval(() => void this.checkFile().catch(() => undefined), CHECK_MS)
   /** Disk Workers that failed one after the other. */
   private failures = 0
   private listeners: ((news: FromDisk) => void)[] = []
@@ -105,24 +106,13 @@ export class Tab {
 
   private getInLine(): void {
     this.become(TabState.FOLLOWING)
-    this.orders = newOrders()
-    this.isPaused = false
     this.disk = new Worker("/disk-worker.js", { type: "module" })
     this.disk.onmessage = ({ data }: MessageEvent<FromDisk>) => this.hear(data)
     this.disk.onerror = (event) => console.error("disk Worker:", event.message)
-    this.tell({ lineUp: { volume: this.volume, file: this.record.file, orders: this.orders.buffer } })
+    this.tell({ lineUp: { volume: this.volume, file: this.record.file } })
   }
   private tell(message: ToDisk): void {
     this.disk!.postMessage(message)
-  }
-  /** It sleeps on a word of the store, and looks at its orders whenever it is awake. */
-  private order(order: Order): void {
-    Atomics.store(this.orders, OrderWord.SAVED, 0)
-    Atomics.store(this.orders, OrderWord.ORDER, order)
-    const w = this.system?.files.w
-    if (!w) return
-    Atomics.add(w, Head.DISK_WAKE, 1)
-    Atomics.notify(w, Head.DISK_WAKE)
   }
   private next(...wanted: readonly DiskNews[]): Promise<FromDisk> {
     return new Promise((resolve) => {
@@ -135,14 +125,26 @@ export class Tab {
     })
   }
   private hear(news: FromDisk): void {
-    this.heard.push(news.news)
     for (const listener of this.listeners.slice()) listener(news)
     if (news.news === DiskNews.MINE) void this.lead(news)
-    else if (news.news === DiskNews.SUPERSEDED) void this.startOver(news)
-    else if (news.news === DiskNews.BACK) this.resume()
-    else if (news.news === DiskNews.AWAY) this.isAway()
     else if (news.news === DiskNews.CLEARED) void this.cleared()
     else if (news.news === DiskNews.FAILED) void this.startAgain(`the disk Worker failed: ${news.error}`)
+  }
+  /** What becomes of the file while a system runs, the disk Worker says through one word of the store. */
+  private async watchFile(system: System): Promise<void> {
+    const { w } = system.files
+    for (let seen: FileState = FileState.OPEN; this.system === system; ) {
+      const waiting = Atomics.waitAsync(w, Head.FILE_STATE, seen)
+      if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
+      const now = fileState(w)
+      if (now === seen || this.system !== system) continue
+      seen = now
+      if (now === FileState.CLOSED) this.isAway()
+      else if (now === FileState.OPEN) this.resume()
+      else if (now === FileState.CHANGED) void this.startOver()
+      else if (now === FileState.CLEARED) void this.cleared()
+      else void this.startAgain("the device fails, so this tab can't save any more and its programs have ended")
+    }
   }
 
   // Leading
@@ -157,6 +159,7 @@ export class Tab {
       // The site may have been cleared meanwhile.
       if (this.disk !== disk) return await system.stop()
       this.system = system
+      void this.watchFile(system)
       void system.diskLost!.then(() => this.lostDisk(system))
     } catch (error) {
       if (this.disk === disk) await this.startAgain(`the start failed: ${String(error)}`)
@@ -177,16 +180,15 @@ export class Tab {
   private resume(): void {
     this.view.lead((script) => this.system!.call("sh", [script]))
     this.become(TabState.LEADING)
-    // The page may have been hidden, or the storage process started again, while this tab started or came back.
-    if (this.isShaken) this.reopen()
+    // The page may have been hidden while this tab started or came back.
     this.adjust()
   }
 
   /** Another tab has written while this one was away. What this one had in memory is older, so its programs end. */
-  private async startOver(news: FromDisk): Promise<void> {
+  private async startOver(): Promise<void> {
     this.story.push("another tab went on with these files, so the programs of this tab have ended")
     await this.endSystem()
-    await this.lead(news)
+    await this.lead({ news: DiskNews.MINE, lockAt: Date.now(), openAt: Date.now() })
   }
   /** The disk Worker ended by itself. */
   private async lostDisk(system: System): Promise<void> {
@@ -226,25 +228,28 @@ export class Tab {
    * yet. WebKit ends the Worker together with the page, so the page stays until that is done. It must not sleep, so it looks.
    */
   leave(): void {
-    const isLeading = this.state === TabState.LEADING
+    const w = this.state === TabState.LEADING ? this.system?.files.w : undefined
+    const want = w ? Atomics.add(w, Head.SYNC_WANT, 1) + 1 : 0
     this.isHidden = true
     this.isSeen = false
     this.adjust()
     const end = performance.now() + LAST_COMMIT_MS
-    while (isLeading && Atomics.load(this.orders, OrderWord.SAVED) === 0 && performance.now() < end);
+    while (w && Atomics.load(w, Head.SYNC_DONE) - want < 0 && performance.now() < end);
   }
   /** One step towards what the page's visibility asks for. The disk Worker's answer to it calls this again. */
   private adjust(): void {
     if (this.isHidden && this.state === TabState.LEADING) {
       this.view.lead(undefined)
-      this.order(Order.AWAY)
+      letGo(this.system!.files.w)
     } else if (!this.isSeen && this.state === TabState.FOLLOWING) {
       // It has nothing yet. A tab that nobody sees should not take over.
       this.disk?.terminate()
       this.disk = undefined
       this.become(TabState.AWAY)
-    } else if (!this.isSeen && this.state === TabState.RETURNING) this.tell({ withdraw: true })
-    else if (this.isSeen && this.state === TabState.AWAY) this.comeBack()
+    } else if (!this.isSeen && this.state === TabState.RETURNING) {
+      this.tell({ withdraw: true })
+      this.become(TabState.AWAY)
+    } else if (this.isSeen && this.state === TabState.AWAY) this.comeBack()
   }
   private isAway(): void {
     this.become(TabState.AWAY)
@@ -253,16 +258,19 @@ export class Tab {
   private comeBack(): void {
     if (!this.disk) return this.getInLine()
     this.become(TabState.RETURNING)
+    // One of them reaches it: it sleeps, or it has left the line and reads messages.
+    takeBack(this.system!.files.w)
     this.tell({ back: true })
   }
 
-  /** The browser has closed the records. Either everything is gone, or its storage process was started again. */
+  /**
+   * The browser has closed the records. Either everything is gone, or its storage process was started again. The disk Worker is
+   * told at once: Firefox does not finish a clear before it has come back from its sleep and heard that its file is closed.
+   */
   private async lookAgain(): Promise<void> {
-    this.isShaken = true
-    if (this.state === TabState.LEADING) this.pause()
+    if (this.system) doubtFile(this.system.files.w)
     const found = await this.findAgain()
-    if (found?.file !== this.record.file) return this.cleared()
-    if (this.state === TabState.LEADING) this.reopen()
+    if (found?.file !== this.record.file) await this.cleared()
   }
   /** While a clear or a restart is still going on, a new connection can fail as well. */
   private async findAgain(): Promise<VolumeRecord | undefined> {
@@ -284,33 +292,16 @@ export class Tab {
     const commits = this.system?.files.w[Head.COMMITS]
     if (this.state !== TabState.LEADING || commits === this.checkedAt) return
     this.checkedAt = commits
-    try {
-      const root = await navigator.storage.getDirectory()
-      if (await this.root.isSameEntry(root)) await root.getFileHandle(this.record.file)
-    } catch (error) {
-      if ((error as Error).name !== "NotFoundError" || this.state !== TabState.LEADING) return
-      await this.records.forget(this.volume, this.record)
-      await this.cleared()
-    }
-  }
-  /** One order for each message, or the disk Worker would stop again and hear nothing. */
-  private pause(): void {
-    if (this.isPaused) return
-    this.isPaused = true
-    this.order(Order.PAUSE)
-  }
-  private reopen(): void {
-    this.isShaken = false
-    this.pause()
-    this.isPaused = false
-    this.tell({ reopen: true })
+    const root = await navigator.storage.getDirectory()
+    if (!(await this.root.isSameEntry(root)) || (await hasFile(root, this.record.file)) || this.state !== TabState.LEADING) return
+    await this.records.forget(this.volume, this.record)
+    await this.cleared()
   }
   /** Let go of the old file before a new tab writes. Nothing is saved: the file does not belong to the site any more. */
   private async cleared(): Promise<void> {
     if (this.isCleared) return
     this.isCleared = true
     clearInterval(this.checks)
-    this.order(Order.CLEARED)
     this.disk?.terminate()
     this.disk = undefined
     this.story.push("the site's data was cleared. Reload to start anew")
@@ -321,12 +312,12 @@ export class Tab {
   /** Save and let go. */
   async close(): Promise<void> {
     clearInterval(this.checks)
-    if (this.system) {
-      const ended = this.next(DiskNews.ENDED, DiskNews.FAILED)
-      this.order(Order.END)
-      await ended
-      await this.endSystem()
+    if (this.state === TabState.LEADING) {
+      this.setHidden(true)
+      if (this.options.keepsWhenHidden) letGo(this.system!.files.w)
+      await this.until(TabState.AWAY, TabState.CLOSED, TabState.CLEARED)
     }
+    await this.endSystem()
     this.disk?.terminate()
     this.view.close()
     this.records.close()

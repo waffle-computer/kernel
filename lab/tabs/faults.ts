@@ -103,9 +103,9 @@ async function flushFailsOnce(): Promise<void> {
 async function staysBroken(): Promise<void> {
   const { inode, name, ask, close } = await subject()
   setFaults(inode, OPS)
-  const write = await ask("write")
+  const first = await ask("write")
   const reopened = { close: await ask("close"), again: await ask("again", { look: name }), size: await ask("size"), flush: await ask("flush"), read: await ask("read"), write: await ask("write") }
-  say("everything fails with EIO, opened again meanwhile", { write, ...reopened, calls: calls() })
+  say("everything fails with EIO, opened again meanwhile", { first, ...reopened, calls: calls() })
   setFaults(0n)
   await close()
 }

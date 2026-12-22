@@ -1,9 +1,12 @@
 /** What every browser run of this folder needs: the engines, the bundled page with its Workers, and a profile on disk. */
-import { readdir } from "node:fs/promises"
+import { dlopen, FFIType } from "bun:ffi"
+import { open, readdir } from "node:fs/promises"
 import { basename, join } from "node:path"
 import type { BrowserContext, Page } from "playwright"
 
 const BROWSERS = process.env.PLAYWRIGHT_BROWSERS_PATH ?? "/work/cache/ms-playwright"
+/** A list made by `tree-list.ts`. */
+const TREE = process.env.LAB_TREE
 const PROGRAMS = process.env.LAB_PROGRAMS ?? "/work/reports/waffle-speed/harness-scoreboard/.cache/programs/programs-v0.0.43"
 const pw = await import("playwright")
 const ENGINES = {
@@ -33,12 +36,29 @@ export async function serve(page: string, port = 0): Promise<Bun.Server<undefine
       const path = new URL(request.url).pathname
       if (path === "/") return new Response(`<!doctype html><title>lab</title><script type="module" src="/${page}-page.js"></script>`, { headers: { ...HEADERS, "content-type": "text/html" } })
       if (path === `/${EMPTY}`) return new Response("<!doctype html><title>empty</title>", { headers: { ...HEADERS, "content-type": "text/html" } })
+      if (path === "/clear") return new Response("", { headers: { ...HEADERS, "Clear-Site-Data": '"storage"' } })
+      if (path === "/tree.json" && TREE) return new Response(Bun.file(TREE), { headers: { ...HEADERS, "content-type": "application/json" } })
       const script = scripts.get(path)
       if (script) return new Response(script as Uint8Array<ArrayBuffer>, { headers: { ...HEADERS, "content-type": "text/javascript" } })
       if (/^\/[a-z0-9]+\.wasm$/.test(path)) return new Response(Bun.file(PROGRAMS + path), { headers: { ...HEADERS, "content-type": "application/wasm" } })
       return new Response("", { status: 404, headers: HEADERS })
     },
   })
+}
+/** Else Playwright's Firefox notes a stack for every promise, which nobody's own Firefox does. */
+const FIREFOX_PREFS = { "javascript.options.asyncstack": false }
+const DONT_NEED = 4
+/** Linux: take what files under `profile` have on the disk out of memory, so that the next read goes to the disk. */
+export async function forgetCache(profile: string): Promise<void> {
+  const libc = dlopen("libc.so.6", { posix_fadvise: { args: [FFIType.i32, FFIType.i64, FFIType.i64, FFIType.i32], returns: FFIType.i32 } })
+  for (const entry of await readdir(profile, { recursive: true, withFileTypes: true })) {
+    if (!entry.isFile()) continue
+    const file = await open(join(entry.parentPath, entry.name)).catch(() => undefined)
+    if (!file) continue
+    libc.symbols.posix_fadvise(file.fd, 0n, 0n, DONT_NEED)
+    await file.close()
+  }
+  libc.close()
 }
 /** Firefox gives one site a fifth of what all may use. */
 const FIREFOX_SHARE = 5
@@ -51,7 +71,7 @@ export async function launch(engine: Engine, profile: string, env: Record<string
   if (quotaMiB && engine === "firefox") await Bun.write(join(profile, "user.js"), `user_pref("dom.quotaManager.temporaryStorage.fixedLimit", ${quotaMiB * FIREFOX_SHARE * 1024});\n`)
   // Whoever stops this script stops the browser too, but only after the stored files are gone.
   const signals = { handleSIGINT: false, handleSIGTERM: false, handleSIGHUP: false }
-  return type.launchPersistentContext(profile, { headless: true, ...signals, ...at, env: { ...process.env, ...env } as Record<string, string>, timeout: 60_000 })
+  return type.launchPersistentContext(profile, { headless: true, ...signals, ...at, firefoxUserPrefs: FIREFOX_PREFS, env: { ...process.env, ...env } as Record<string, string>, timeout: 60_000 })
 }
 
 type Root = FileSystemDirectoryHandle & { keys(): AsyncIterable<string> }
