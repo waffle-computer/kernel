@@ -138,13 +138,13 @@ pub(crate) struct NodeTemps {
 pub(crate) struct Temps {
     pub(crate) base: u32,
     pub(crate) types: Vec<ValType>,
-    free: BTreeMap<u8, Vec<u32>>,
+    /// Free temporaries by [`temp_key`].
+    free: [Vec<u32>; TEMP_KEYS],
 }
 
 impl Temps {
     fn alloc(&mut self, ty: ValType) -> u32 {
-        let key = temp_key(ty);
-        let reused = self.free.get_mut(&key).and_then(Vec::pop);
+        let reused = self.free[temp_key(ty)].pop();
         reused.unwrap_or_else(|| {
             self.types.push(ty);
             self.base + self.types.len() as u32 - 1
@@ -158,26 +158,32 @@ impl Temps {
     fn release(&mut self, locals: &[u32]) {
         for &local in locals.iter().rev() {
             let ty = self.types[(local - self.base) as usize];
-            self.free.entry(temp_key(ty)).or_default().push(local);
+            self.free[temp_key(ty)].push(local);
         }
     }
 }
 
+/// Pool keys of the reference types, after the numeric types' ranks.
+const FUNC_KEY: usize = 5;
+const EXTERN_KEY: usize = 6;
+const OTHER_REFERENCE_KEY: usize = 7;
+const TEMP_KEYS: usize = 8;
+
 /// Pool key: numeric types by rank; reference types by their heap type.
-fn temp_key(ty: ValType) -> u8 {
+fn temp_key(ty: ValType) -> usize {
     match ty {
         ValType::Ref(reference) => match reference.heap_type() {
             wasmparser::HeapType::Abstract {
                 ty: wasmparser::AbstractHeapType::Func,
                 ..
-            } => 10,
+            } => FUNC_KEY,
             wasmparser::HeapType::Abstract {
                 ty: wasmparser::AbstractHeapType::Extern,
                 ..
-            } => 11,
-            _ => 12,
+            } => EXTERN_KEY,
+            _ => OTHER_REFERENCE_KEY,
         },
-        other => type_rank(other),
+        other => usize::from(type_rank(other)),
     }
 }
 
@@ -275,8 +281,19 @@ pub(crate) struct CompanionEnv {
     pub global_get: BTreeMap<u32, (u32, u32)>,
     /// `main` global index -> `(slot, companion_setter_fidx)`.
     pub global_set: BTreeMap<u32, (u32, u32)>,
-    /// `layout_key(&types)` -> `(save_main_fidx, restore_main_fidx)`.
-    pub layout_helpers: BTreeMap<Vec<u8>, (u32, u32)>,
+    /// `layout_key(&types)` -> index in `layouts`.
+    pub layout_index: BTreeMap<Vec<u8>, u32>,
+    /// `(save_main_fidx, restore_main_fidx)` of each layout.
+    pub layouts: Vec<(u32, u32)>,
+}
+
+impl CompanionEnv {
+    fn layout_helpers(&self, layout: &[ValType]) -> Result<(u32, u32), RuntimeError> {
+        self.layout_index
+            .get(&layout_key(layout))
+            .map(|&index| self.layouts[index as usize])
+            .ok_or(RuntimeError::UnencodableOperator(0))
+    }
 }
 
 /// Target environment shared by `main` and companion emission.
@@ -493,7 +510,8 @@ struct Emitter<'e, 'a> {
     rewind_label: Vec<u32>,
     route_label: Vec<u32>,
     join_label: Vec<u32>,
-    trampoline_label: BTreeMap<(u32, u32), u32>,
+    /// Per node: the trampoline label of each arm of a routed `if`.
+    trampoline_label: Vec<[u32; 2]>,
     checks: u32,
     hints: Vec<BranchHint>,
     /// The resume body's regions; empty for every other body.
@@ -630,7 +648,7 @@ pub(crate) fn plan_structural(ir: &FunctionIr<'_>, capture: Option<Pair>) -> (Pl
     let mut temps = Temps {
         base: locals + 1 + u32::from(has_indirect),
         types: Vec::new(),
-        free: BTreeMap::new(),
+        free: Default::default(),
     };
     let mut site_temps: Vec<SiteTemps> = ir.sites.iter().map(|_| SiteTemps::default()).collect();
     let mut node_temps: Vec<NodeTemps> = ir.nodes.iter().map(|_| NodeTemps::default()).collect();
@@ -1147,7 +1165,7 @@ fn emit_body(
         rewind_label: vec![NONE; ir.sites.len()],
         route_label: vec![NONE; ir.nodes.len()],
         join_label: vec![NONE; ir.nodes.len()],
-        trampoline_label: BTreeMap::new(),
+        trampoline_label: vec![[NONE; 2]; ir.nodes.len()],
         checks: 0,
         hints: Vec::new(),
         outline,
@@ -1437,10 +1455,7 @@ impl Emitter<'_, '_> {
                 Ok(())
             }
             EmitEnv::Companion(env) => {
-                let &(save_main, _) = env
-                    .layout_helpers
-                    .get(&layout_key(layout))
-                    .ok_or(RuntimeError::UnencodableOperator(0))?;
+                let (save_main, _) = env.layout_helpers(layout)?;
                 let ty = self
                     .shared
                     .types
@@ -1465,10 +1480,7 @@ impl Emitter<'_, '_> {
                 Ok(())
             }
             EmitEnv::Companion(env) => {
-                let &(_, restore_main) = env
-                    .layout_helpers
-                    .get(&layout_key(layout))
-                    .ok_or(RuntimeError::UnencodableOperator(0))?;
+                let (_, restore_main) = env.layout_helpers(layout)?;
                 let ty = self
                     .shared
                     .types
@@ -1767,7 +1779,7 @@ impl Emitter<'_, '_> {
         let arms: Vec<u32> = self.routed_arms(child).map(|(arm, _, _)| arm).collect();
         for arm in arms.into_iter().rev() {
             let label = self.open(BlockType::Empty, Label::Trampoline);
-            self.trampoline_label.insert((child, arm), label);
+            self.trampoline_label[child as usize][arm as usize] = label;
         }
     }
 
@@ -1843,8 +1855,8 @@ impl Emitter<'_, '_> {
                     return;
                 }
                 for (arm, first_site, sites) in self.routed_arms(child) {
-                    let label = self.trampoline_label.get(&(child, arm));
-                    assign(first_site, sites, label.copied().unwrap_or(NONE));
+                    let label = self.trampoline_label[child as usize][arm as usize];
+                    assign(first_site, sites, label);
                 }
             }
             Item::Op(_) | Item::Node(_) => {}

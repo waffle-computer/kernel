@@ -4,7 +4,7 @@ use super::{Emitter, Label, Temps};
 use crate::capture::Pair;
 use crate::ir::{FunctionIr, catch_label};
 use crate::runtime::RuntimeError;
-use alloc::collections::BTreeMap;
+use alloc::vec;
 use alloc::vec::Vec;
 use wasm_encoder::{BlockType, Instruction};
 use wasmparser::{Catch, Operator, ValType};
@@ -12,7 +12,8 @@ use wasmparser::{Catch, Operator, ValType};
 pub(super) struct Tracking {
     pub(super) globals: Pair,
     pub(super) previous: Pair,
-    tries: BTreeMap<u32, Pair>,
+    /// Per node: the locals that hold a tracked `try_table`'s snapshot.
+    tries: Vec<Option<Pair>>,
 }
 
 impl Tracking {
@@ -20,7 +21,7 @@ impl Tracking {
     /// coexist across nested tries, but disjoint site ranges reuse a pair.
     pub(super) fn plan(ir: &FunctionIr<'_>, globals: Pair, temps: &mut Temps) -> Self {
         let previous = Pair::at(temps.base);
-        let mut tries = BTreeMap::new();
+        let mut tries = vec![None; ir.nodes.len()];
         let mut ends = Vec::new();
         let mut pairs = 1;
         for (index, node) in ir.nodes.iter().enumerate() {
@@ -37,7 +38,7 @@ impl Tracking {
                 ends.pop();
             }
             ends.push(node.first_site + node.sites);
-            tries.insert(index as u32, previous.nested(ends.len()));
+            tries[index] = Some(previous.nested(ends.len()));
             pairs = pairs.max(ends.len() + 1);
         }
         temps.types.resize(pairs * 2, ValType::I32);
@@ -54,8 +55,10 @@ impl Tracking {
         for saved in outer.iter_mut() {
             saved.extend(self.previous.indices());
         }
-        for (&node, pair) in &self.tries {
-            let node = &ir.nodes[node as usize];
+        for (node, pair) in ir.nodes.iter().zip(&self.tries) {
+            let Some(pair) = pair else {
+                continue;
+            };
             let range = node.first_site..node.first_site + node.sites;
             for site in range {
                 outer[site as usize].extend(pair.indices());
@@ -81,7 +84,7 @@ impl<'e> Emitter<'e, '_> {
 
     pub(super) fn tracked_try(&self, node: u32) -> Option<(Pair, Pair, &'e [Catch])> {
         let tracking = self.plan.tracking.as_ref()?;
-        let locals = *tracking.tries.get(&node)?;
+        let locals = tracking.tries[node as usize]?;
         let open = self.ir.nodes[node as usize].open?;
         let Operator::TryTable { try_table } = &self.ir.ops[open as usize] else {
             return None;

@@ -383,12 +383,11 @@ pub fn synthesize_companion(
     for (ord, entry) in map.closures.iter().enumerate() {
         closure_by_fidx.insert(entry.final_func_idx, ord as u32);
     }
-    let mut layout_helpers = BTreeMap::new();
+    let mut layout_index = BTreeMap::new();
+    let mut layouts = Vec::with_capacity(map.layouts.len());
     for layout in &map.layouts {
-        layout_helpers.insert(
-            layout_key(&layout.types),
-            (layout.save_fidx, layout.restore_fidx),
-        );
+        layout_index.insert(layout_key(&layout.types), layouts.len() as u32);
+        layouts.push((layout.save_fidx, layout.restore_fidx));
     }
 
     let env = CompanionEnv {
@@ -401,7 +400,8 @@ pub fn synthesize_companion(
         local_copies,
         global_get,
         global_set,
-        layout_helpers,
+        layout_index,
+        layouts,
     };
 
     let interrupt_opts = map
@@ -600,7 +600,7 @@ pub fn synthesize_companion(
         }
         None => uninstrumented,
     };
-    if !scanned.func_names.is_empty() {
+    if !scanned.func_names.0.is_empty() {
         let added_imports = match map.profile {
             MapProfile::Uninstrumented => 0,
             MapProfile::Ordinary => 1,
@@ -681,14 +681,31 @@ struct ScannedMain<'a> {
     type_sigs: Vec<(Vec<ValType>, Vec<ValType>)>,
     func_sigs: Vec<(Vec<ValType>, Vec<ValType>)>,
     tag_sigs: Vec<(Vec<ValType>, Vec<ValType>)>,
-    func_names: BTreeMap<u32, &'a str>,
+    func_names: FunctionNames<'a>,
     target_bodies: Vec<Option<(FuncToValidate<ValidatorResources>, FunctionBody<'a>)>>,
+}
+
+/// Function names, in index order once [`FunctionNames::sort`] ran.
+#[derive(Default)]
+struct FunctionNames<'a>(Vec<(u32, &'a str)>);
+
+impl<'a> FunctionNames<'a> {
+    fn sort(&mut self) {
+        sort_by_key(&mut self.0, |(index, _)| u64::from(*index));
+    }
+
+    /// The last name given to `function`.
+    fn get(&self, function: u32) -> Option<&'a str> {
+        let end = self.0.partition_point(|&(index, _)| index <= function);
+        let &(index, name) = self.0[..end].last()?;
+        (index == function).then_some(name)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn append_companion_names(
     wasm: &mut Vec<u8>,
-    main_names: &BTreeMap<u32, &str>,
+    main_names: &FunctionNames<'_>,
     map: &RewindMap,
     ordinals: &[u32],
     added_imports: u32,
@@ -704,7 +721,7 @@ fn append_companion_names(
     }
     for (pos, &ordinal) in ordinals.iter().enumerate() {
         let source = map.closures[ordinal as usize].final_func_idx;
-        if let Some(name) = main_names.get(&source) {
+        if let Some(name) = main_names.get(source) {
             entries.push((
                 copies_base + pos as u32 + added_imports,
                 format!("{name}{}", runtime::REWIND_COPY_SUFFIX),
@@ -712,7 +729,7 @@ fn append_companion_names(
         }
     }
     for (pos, &source) in resume_sources.iter().enumerate() {
-        if let Some(name) = main_names.get(&source) {
+        if let Some(name) = main_names.get(source) {
             entries.push((
                 resume_base + pos as u32 + added_imports,
                 format!("{name}{}", runtime::RESUME_BODY_SUFFIX),
@@ -720,7 +737,7 @@ fn append_companion_names(
         }
     }
     for &(first, source, count) in outlined_sources {
-        let Some(name) = main_names.get(&source) else {
+        let Some(name) = main_names.get(source) else {
             continue;
         };
         for region in 0..count {
@@ -751,7 +768,7 @@ struct MainScanAcc<'a> {
     globals: Vec<GlobalType>,
     tables: Vec<TableType>,
     exports: BTreeMap<&'a str, (ExternalKind, u32)>,
-    func_names: BTreeMap<u32, &'a str>,
+    func_names: FunctionNames<'a>,
     memory: Option<MemoryType>,
     imported_funcs: u32,
     sleep_reserve: bool,
@@ -861,7 +878,7 @@ impl<'a> MainScanAcc<'a> {
                 continue;
             };
             for naming in names.into_iter().flatten() {
-                self.func_names.insert(naming.index, naming.name);
+                self.func_names.0.push((naming.index, naming.name));
             }
         }
     }
@@ -890,7 +907,7 @@ fn scan_main<'a>(
 ) -> Result<ScannedMain<'a>, LazyError> {
     let mut fidx_to_pos = BTreeMap::new();
     for (pos, &ordinal) in ordinals.iter().enumerate() {
-        fidx_to_pos.insert(map.closures[ordinal as usize].final_func_idx, pos);
+        fidx_to_pos.insert(map.closures[ordinal as usize].final_func_idx, pos as u32);
     }
     let mut target_bodies: Vec<Option<(FuncToValidate<ValidatorResources>, FunctionBody<'a>)>> =
         (0..ordinals.len()).map(|_| None).collect();
@@ -909,7 +926,7 @@ fn scan_main<'a>(
                 let fidx = acc.imported_funcs + defined_index;
                 defined_index += 1;
                 if let Some(&pos) = fidx_to_pos.get(&fidx) {
-                    target_bodies[pos] = Some((validate, body));
+                    target_bodies[pos as usize] = Some((validate, body));
                 }
             }
             ValidPayload::End(resolved) => types = Some(resolved),
@@ -950,7 +967,8 @@ fn scan_main<'a>(
         exports: &acc.exports,
     })?;
     let type_sigs = acc.type_sigs;
-    let func_names = acc.func_names;
+    let mut func_names = acc.func_names;
+    func_names.sort();
 
     Ok(ScannedMain {
         types,

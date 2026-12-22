@@ -26,7 +26,6 @@
 //! at one item outermost first.
 
 use crate::ir::{Cut, FunctionIr, Item, Kind};
-use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use wasmparser::{Operator, ValType};
@@ -110,6 +109,10 @@ pub struct Region {
 }
 
 impl Region {
+    fn place(&self) -> (u32, u32, u32) {
+        (self.node, self.arm, self.start)
+    }
+
     /// The region function's results: the function's results when it can return, every value
     /// of the frame, then the exit code when it has exits.
     pub fn results(&self, values: &[ValType], returns: &[ValType]) -> Vec<ValType> {
@@ -129,15 +132,23 @@ impl Region {
 #[derive(Default)]
 pub struct Outline {
     pub regions: Vec<Region>,
-    /// The regions by (node, arm, start), outermost first: each holds the next one's stub.
-    at: BTreeMap<(u32, u32, u32), Vec<u32>>,
+    /// The regions in order of their [`Region::place`]. Of those that start at one item the
+    /// outermost comes first: each holds the next one's stub.
+    order: Vec<u32>,
 }
 
 impl Outline {
     /// The region that starts at this item and is called from `inside` (the body when `None`):
     /// the outermost one, or the one after `inside` when `inside` starts here too.
     pub fn at(&self, node: u32, arm: u32, item: usize, inside: Option<u32>) -> Option<u32> {
-        let chain = self.at.get(&(node, arm, item as u32))?;
+        let place = (node, arm, item as u32);
+        let first = self.before(place);
+        let chain = &self.order[first..];
+        let same = chain
+            .iter()
+            .take_while(|&&held| self.regions[held as usize].place() == place)
+            .count();
+        let chain = &chain[..same];
         let next = inside
             .and_then(|region| chain.iter().position(|&held| held == region))
             .map_or(0, |position| position + 1);
@@ -146,10 +157,15 @@ impl Outline {
 
     /// Adds a region. A group is added after the regions it holds, so it goes first.
     fn push(&mut self, region: Region) {
-        let key = (region.node, region.arm, region.start);
-        let chain = self.at.entry(key).or_default();
-        chain.insert(0, self.regions.len() as u32);
+        let first = self.before(region.place());
+        self.order.insert(first, self.regions.len() as u32);
         self.regions.push(region);
+    }
+
+    /// How many regions start before `place`.
+    fn before(&self, place: (u32, u32, u32)) -> usize {
+        self.order
+            .partition_point(|&region| self.regions[region as usize].place() < place)
     }
 }
 
