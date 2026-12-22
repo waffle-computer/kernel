@@ -1,0 +1,156 @@
+import { expect, test } from "bun:test"
+import { type Directory, type DiskFile, HandleLost, type SiteStorage, SiteCleared, VolumeFile } from "../src/shared/disk-file.ts"
+import { MemoryFile } from "./memory-file.ts"
+
+/** A site's storage of which every call is noted. The browser's process behind it can restart, and the site can be cleared. */
+class FakeStorage implements SiteStorage {
+  files = new Map<string, MemoryFile>()
+  readonly calls: string[] = []
+  /** Handles of an earlier run have ended. */
+  run = 0
+  site = 0
+  /** Lookups that fail before one works again. */
+  failing = 0
+  /** Comparisons that say `false` although nothing was cleared. */
+  wrong = 0
+
+  async getDirectory(): Promise<Directory> {
+    if (this.failing > 0) {
+      this.failing--
+      throw new DOMException("the process is gone", "UnknownError")
+    }
+    return new FakeDirectory(this, this.site)
+  }
+  handle(name: string): DiskFile {
+    const { run } = this
+    const file = this.files.get(name)!
+    const alive = (): MemoryFile => {
+      if (this.run !== run) throw new DOMException("the handle has ended", "InvalidStateError")
+      return file
+    }
+    return {
+      read: (into, options) => alive().read(into, options),
+      write: (from, options) => alive().write(from, options),
+      flush: () => alive().flush(),
+      getSize: () => alive().getSize(),
+      truncate: (size) => alive().truncate(size),
+      close: () => {},
+    }
+  }
+}
+class FakeDirectory implements Directory {
+  constructor(private readonly storage: FakeStorage, readonly site: number) {}
+  async isSameEntry(other: Directory): Promise<boolean> {
+    if (this.storage.wrong > 0) {
+      this.storage.wrong--
+      return false
+    }
+    return (other as FakeDirectory).site === this.site
+  }
+  async *keys(): AsyncIterable<string> {
+    this.storage.calls.push("keys")
+    yield* this.storage.files.keys()
+  }
+  async getFileHandle(name: string, { create = false } = {}): Promise<unknown> {
+    this.storage.calls.push(create ? "create" : "look")
+    if (!create && !this.storage.files.has(name)) throw new DOMException("no such file", "NotFoundError")
+    if (!this.storage.files.has(name)) this.storage.files.set(name, new MemoryFile())
+    return { createSyncAccessHandle: async () => this.storage.handle(name) }
+  }
+}
+const open = async (storage: FakeStorage): Promise<VolumeFile> => VolumeFile.open("main", await VolumeFile.root(storage), storage)
+
+test("a volume is found again under the name it was given", async () => {
+  const storage = new FakeStorage()
+  storage.files.set("mainly", new MemoryFile())
+  const file = await open(storage)
+  file.write(new Uint8Array([1, 2, 3]), { at: 0 })
+  expect((await open(storage)).getSize()).toBe(3)
+  expect(storage.files.size).toBe(2)
+})
+
+test("a clear that the handle does not notice is noticed, without a step that could hurt the next tab's files", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  expect(await file.isCurrent()).toBe(true)
+  storage.site++
+  storage.files = new Map([["next", new MemoryFile()]])
+  storage.calls.length = 0
+  expect(await file.isCurrent()).toBe(false)
+  expect(file.isLost).toBe(false)
+  expect(storage.calls).toEqual([])
+})
+
+test("a device that fails is not taken for a handle that has ended, though browsers name both errors alike", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  for (const kept of storage.files.values()) kept.flush = () => { throw new DOMException("flush failed", "InvalidStateError") }
+  expect(() => file.flush()).toThrow("flush failed")
+  expect(file.isLost).toBe(false)
+})
+
+test("a read that fails without an error, as in Firefox, is not taken for a file that ends there", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  file.write(new Uint8Array(5000).fill(1), { at: 0 })
+  expect(file.read(new Uint8Array(4096), { at: 4096 })).toBe(904)
+  expect(file.read(new Uint8Array(4096), { at: 8192 })).toBe(0)
+  for (const kept of storage.files.values()) kept.read = () => 32631
+  expect(() => file.read(new Uint8Array(4096), { at: 0 })).toThrow("the device cannot read")
+  expect(file.isLost).toBe(false)
+})
+
+test("a restart of the browser's storage is no clear", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  file.write(new Uint8Array([1, 2, 3]), { at: 0 })
+  storage.run++
+  storage.site++
+  expect(() => file.flush()).toThrow(HandleLost)
+  expect(file.isLost).toBe(true)
+  storage.calls.length = 0
+  expect(await file.reopen()).toBe(true)
+  expect(storage.calls).toEqual(["look"])
+  expect(file.isLost).toBe(false)
+  expect(file.getSize()).toBe(3)
+  expect(await file.isCurrent()).toBe(true)
+})
+
+test("a restart that only the comparison shows is found by asking the handle", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  storage.run++
+  storage.site++
+  expect(await file.isCurrent()).toBe(false)
+  expect(file.isLost).toBe(true)
+})
+
+test("a file that is gone after the handle has ended is not made again", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  storage.run++
+  storage.site++
+  storage.files.clear()
+  expect(await file.isCurrent()).toBe(false)
+  expect(await file.reopen()).toBe(false)
+  expect(storage.files.size).toBe(0)
+})
+
+test("one wrong comparison and lookups that fail for a while are no clear", async () => {
+  const storage = new FakeStorage()
+  const file = await open(storage)
+  storage.wrong = 1
+  storage.failing = 3
+  expect(await file.isCurrent()).toBe(true)
+  storage.failing = 3
+  storage.run++
+  expect(await file.reopen()).toBe(true)
+})
+
+test("whoever waited for the volume through a clear does not open it", async () => {
+  const storage = new FakeStorage()
+  const root = await VolumeFile.root(storage)
+  storage.site++
+  await expect(VolumeFile.open("main", root, storage)).rejects.toThrow(SiteCleared)
+  expect(storage.calls).toEqual([])
+})

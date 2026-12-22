@@ -14,6 +14,7 @@
 import { GONE } from "../../abi/calls.ts"
 import type { Seat } from "../../abi/placement.ts"
 import { ENOSPC, type Guest } from "../../abi/wire.ts"
+import { NAMELESS } from "../../files/src/shared/lookup.ts"
 import type { CombinedCalls } from "../calls.ts"
 import type { Task } from "../task.ts"
 
@@ -58,22 +59,22 @@ export enum StatHas {
 export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest): FiveCalls {
   const { fast } = calls
   const open = (dirfd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number =>
-    fast.open(seat.proc.slot, guest.view, guest.bytes.length, dirfd, dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0)
-  // Apart from `open`, so that only an open without room makes a function.
-  const openWithRoom: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) =>
+    fast.open(seat.proc.home, guest.view, guest.bytes.length, dirfd, dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0)
+  // Apart from `open`, so that only one that needs the disk makes a function.
+  const openWithDisk: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) =>
     0 - calls.withRoom(() => 0 - open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out))
   return {
     open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) {
       const errno = open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out)
-      return errno === ENOSPC ? openWithRoom(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) : errno
+      return errno === ENOSPC || errno === -NAMELESS ? openWithDisk(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) : errno
     },
-    dup: (fd, target, flags) => fast.dup(seat.proc.slot, fd, target, flags),
-    close: (fd) => fast.close(seat.proc.slot, fd),
-    stat: (dirfd, flags, path, length, out, size) => fast.stat(seat.proc.slot, guest.view, guest.bytes.length, dirfd, flags, path >>> 0, length >>> 0, out >>> 0, size),
+    dup: (fd, target, flags) => fast.dup(seat.proc.home, fd, target, flags),
+    close: (fd) => fast.close(seat.proc.home, fd),
+    stat: (dirfd, flags, path, length, out, size) => fast.stat(seat.proc.home, guest.view, guest.bytes.length, dirfd, flags, path >>> 0, length >>> 0, out >>> 0, size),
     mask(how, set, old) {
       const result = fast.mask(seat.proc.slot, guest.view, guest.bytes.length, how, set >>> 0, old >>> 0)
       return result === 0 && set !== 0 && calls.gone(seat.proc) ? GONE : result
     },
-    quickMask: (how, set, old) => fast.quickMask(seat.proc.slot, guest.view, guest.bytes.length, how, set >>> 0, old >>> 0),
+    quickMask: (how, set, old) => fast.quickMask(seat.proc.slot, seat.proc.home, guest.view, guest.bytes.length, how, set >>> 0, old >>> 0),
   }
 }

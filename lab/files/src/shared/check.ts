@@ -1,7 +1,7 @@
 import { FileType, ROOT_INO } from "../store.ts"
-import { DentryField as D, DentryFlag, DIRECT_PAGES, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
+import { DentryField as D, DentryFlag, DIRECT_PAGES, END, fileAt, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, OVERFLOW_WORDS, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
 import type { SharedDisk } from "./disk.ts"
-import { slotOf } from "./disk.ts"
+import { slotOf } from "./page-cache.ts"
 import type { SharedStore } from "./shared-store.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS } from "./space.ts"
 
@@ -53,6 +53,8 @@ function inspect(store: SharedStore): string[] {
     }
   }
   const slots = new Set<number>()
+  /** Directories whose names are only on disk. */
+  let absent = 0
   const reached = new Set<number>([ROOT_INO])
   const queue = [ROOT_INO]
   while (queue.length > 0) {
@@ -91,6 +93,11 @@ function inspect(store: SharedStore): string[] {
       reached.add(child)
       queue.push(child)
     }
+    if (w[r + I.ABSENT] !== 0) {
+      absent++
+      if (count > 0 || w[r + I.COUNT] === 0) say(`directory ${dir} is absent, counts ${w[r + I.COUNT]}, has ${count}`)
+      continue
+    }
     if (count !== w[r + I.COUNT]) say(`directory ${dir} counts ${w[r + I.COUNT]}, has ${count}`)
     if (previous !== w[r + I.LAST]) say(`directory ${dir} last`)
   }
@@ -102,6 +109,13 @@ function inspect(store: SharedStore): string[] {
       slots.add(d)
       if (length > INLINE_NAME_WORDS * 4) for (let s = w[at.dentry + d * D.WORDS + D.NAME]!; s !== 0; s = w[at.dentry + s * D.WORDS + OverflowField.NEXT]!) slots.add(s)
     }
+  }
+  for (let ino = 1; ino < w[Head.INODE_HIGH]!; ino++) {
+    const r = at.inode + ino * I.WORDS
+    if (w[r + I.MODE]! >>> 16 !== FileType.LINK) continue
+    let room = 0
+    for (let s = w[r + I.DIRECT]!; s !== 0; s = w[at.dentry + s * D.WORDS + OverflowField.NEXT]!, room += OVERFLOW_WORDS * 4) slots.add(s)
+    if (Math.ceil(f[(r + I.SIZE) >> 1]! / (OVERFLOW_WORDS * 4)) * OVERFLOW_WORDS * 4 !== room) say(`link ${ino} has room for ${room} bytes`)
   }
   for (let d = 1; d < w[Head.DENTRY_HIGH]!; d++) if (slots.has(d) === freeDentries.has(d)) say(`dentry slot ${d} ${freeDentries.has(d) ? "used and free" : "lost"}`)
 
@@ -118,6 +132,7 @@ function inspect(store: SharedStore): string[] {
     if (freePages.has(page)) say(`page ${page} of ${ino} is free`)
     if ((w[at.pageTable + page * P.WORDS + P.STATE]! & PageState.DROPPED) !== 0) say(`page ${page} of ${ino} is dropped`)
   }
+  const files = new Set<number>()
   for (let ino = 1; ino < w[Head.INODE_HIGH]!; ino++) {
     const r = at.inode + ino * I.WORDS
     if ((w[r + I.SEQ]! & 1) !== 0) say(`inode ${ino} is open`)
@@ -126,13 +141,20 @@ function inspect(store: SharedStore): string[] {
       continue
     }
     if (freeInodes.has(ino)) say(`inode ${ino} used and free`)
+    const file = fileAt(w, at, ino)
+    if (file === 0 || file >= w[Head.NEXT_FILE]! || files.has(file)) say(`inode ${ino} is file ${file}, the next one is ${w[Head.NEXT_FILE]}`)
+    files.add(file)
     if ((opens.get(ino) ?? 0) !== w[r + I.OPENS]) say(`inode ${ino} has ${opens.get(ino) ?? 0} handles, counts ${w[r + I.OPENS]}`)
     const isDirectory = w[r + I.MODE]! >>> 16 === FileType.DIR
     const named = links.get(ino) ?? 0
+    if (!isDirectory && w[r + I.NAMED] !== named) say(`inode ${ino} counts ${w[r + I.NAMED]} names in memory, has ${named}`)
+    const isPartly = isDirectory ? w[r + I.ABSENT] !== 0 : absent > 0
     const wanted = !isDirectory ? named : reached.has(ino) ? 2 + (children.get(ino) ?? 0) : 0
-    if (w[r + I.NLINK] !== wanted) say(`inode ${ino} nlink ${w[r + I.NLINK]}, want ${wanted}`)
-    if (!reached.has(ino) && w[r + I.OPENS] === 0 && w[Head.DYING] !== ino) say(`inode ${ino} has no name and no handle`)
-    if (isDirectory) continue
+    if (isPartly ? w[r + I.NLINK]! < wanted : w[r + I.NLINK] !== wanted) say(`inode ${ino} nlink ${w[r + I.NLINK]}, want ${wanted}`)
+    // Its names are in directories that are only on disk. The next commit sees it, and then it goes.
+    const isLoose = isPartly && !isDirectory && w[r + I.NLINK]! > 0 && w[r + I.DIRTY] !== 0
+    if (!isLoose && !reached.has(ino) && w[r + I.OPENS] === 0 && w[Head.DYING] !== ino) say(`inode ${ino} has no name and no handle`)
+    if (isDirectory || w[r + I.MODE]! >>> 16 === FileType.LINK) continue
     const pages = Math.ceil(f[(r + I.SIZE) >> 1]! / PAGE)
     for (let i = 0; i < DIRECT_PAGES; i++) {
       if (i >= pages && w[r + I.DIRECT + i] !== 0) say(`inode ${ino} has page ${i} past its end`)
@@ -172,19 +194,25 @@ export function checkDisk(store: SharedStore, disk: SharedDisk, others = 0): str
   const bad: string[] = []
   const say = (text: string): void => void (bad.length < 20 && bad.push(text))
   const owners = new Map<number, string>()
-  for (let ino = 1; ino < at.inodes; ino++) {
-    const r = at.inode + ino * I.WORDS
-    disk.places.each(ino, (index, block) => {
-      if (owners.has(block)) say(`block ${block} is page ${index} of ${ino} and ${owners.get(block)}`)
-      owners.set(block, `page ${index} of ${ino}`)
-      if (w[r + I.MODE] === 0) return
-      const slot = slotOf(w, at, r, index)
-      if (slot !== 0 && w[slot]! < 0 && w[slot] !== -block) say(`page ${index} of ${ino} is at ${-w[slot]!}, saved at ${block}`)
-    })
+  const own = (block: number, what: string): void => {
+    if (owners.has(block)) say(`block ${block} is ${what} and ${owners.get(block)}`)
+    owners.set(block, what)
   }
-  if (disk.space.contents !== owners.size + ROOT_BLOCKS + others) say(`${disk.space.contents} blocks in use, files have ${owners.size}`)
-  const logs = disk.logSegments()
+  const rows = new Map<number, number>()
+  for (let row = 1; row < w[Head.INODE_HIGH]!; row++) if (w[at.inode + row * I.WORDS + I.MODE] !== 0) rows.set(fileAt(w, at, row), row)
+  disk.index.eachBlock((file, index, block) => {
+    own(block, `page ${index} of ${file}`)
+    const ino = rows.get(file)
+    if (ino === undefined) return
+    const r = at.inode + ino * I.WORDS
+    const slot = slotOf(w, at, r, index)
+    if (slot > 0 && w[slot]! < 0 && w[slot] !== -block) say(`page ${index} of ${ino} is at ${-w[slot]!}, saved at ${block}`)
+  })
+  for (const block of disk.ownBlocks()) own(block, "names or metadata")
+  if (disk.space.contents !== owners.size + ROOT_BLOCKS + others) say(`${disk.space.contents} blocks in use, want ${owners.size + ROOT_BLOCKS + others}`)
+  const logs = new Set(disk.log.segments)
   for (const block of owners.keys()) if (logs.has(Math.floor(block / SEGMENT_BLOCKS))) say(`block ${block} lies in a log`)
   if (disk.space.logs !== logs.size) say(`${disk.space.logs} segments with logs, want ${logs.size}`)
+  for (const problem of disk.index.problems()) say(problem)
   return bad
 }

@@ -1,5 +1,5 @@
 import { type GuestImport, makeImports } from "../abi/imports.ts"
-import { type Entrance, NO_DEADLINE, type Placement, type Seat } from "../abi/placement.ts"
+import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placement.ts"
 import { type Calls } from "../abi/calls.ts"
 import { Guest } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
@@ -108,7 +108,7 @@ async function compileForkParts(program: Program, source: Uint8Array<ArrayBuffer
 }
 
 export function makePlace(program: Program, calls: Calls<Proc>, placement: Placement<Proc>): Place {
-  const seat: Seat<Proc> = { proc: undefined as unknown as Proc, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
+  const seat = newSeat(undefined as unknown as Proc)
   const guest = new Guest()
   return { seat, guest, imports: makeImports(program.wanted, seat, guest, calls, placement) }
 }

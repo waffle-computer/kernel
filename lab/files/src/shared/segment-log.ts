@@ -1,181 +1,223 @@
+import { checksum } from "./checksum.ts"
+import { Damaged } from "./damage.ts"
 import type { DiskFile } from "./disk-file.ts"
 import { PAGE } from "./layout.ts"
-import { checksum } from "./log-file.ts"
-import { SEGMENT, type Space, writeAll } from "./space.ts"
+import { SEGMENT, SEGMENT_BLOCKS, type Space, writeAll } from "./space.ts"
 
 /**
- * A log is a chain of 1 MiB segments anywhere in the volume's file. It holds groups of chunks. One group is one
- * commit, and counts only when all its chunks up to the one marked last are whole.
+ * The log is a chain of 1 MiB segments anywhere in the volume's file. It holds groups of chunks. One group is one
+ * commit, and counts only when all its chunks are whole. A group begins at a full block, so that writing it can never
+ * hurt one that was saved before. A chunk ends with its group or with its segment.
  *
- * chunk: magic, mark, mark, sequence, body bytes, flags, next segment, checksum | body
+ * chunk: checksum of the rest, magic, volume, group, piece, bytes of the body, flags, next segment, checksum of the chunk before | body
  *
- * Each checksum starts from the one before it. So a chunk that an earlier, cut-off attempt left behind is never taken
- * for the next one, even when it stands in the right place with the right number.
+ * The last word makes sure that a chunk which an earlier, cut-off attempt left behind is never taken for the next one.
+ * Each chunk can be checked by itself, so a mount can tell damage in the middle from the end.
  */
-const CHUNK_MAGIC = 0x4b48_4357
-const CHUNK_WORDS = 8
-const CHUNK_HEADER = CHUNK_WORDS * 4
-const Chunk = { MAGIC: 0, MARK: 1, SEQUENCE: 3, BYTES: 4, FLAGS: 5, NEXT: 6, SUM: 7 } as const
+const CHUNK_MAGIC = 0x4b4e_4843
+const Chunk = { SUM: 0, MAGIC: 1, VOLUME: 2, GROUP: 3, PIECE: 4, BYTES: 5, FLAGS: 6, NEXT: 7, PREVIOUS: 8, WORDS: 9 } as const
+const CHUNK_HEADER = Chunk.WORDS * 4
 const ChunkFlag = { LAST: 1 } as const
-/** A segment with less room than this for a body is left for the next one. */
-const LEAST_ROOM = 256
 
-export type Mark = readonly [number, number]
-export const newMark = (): Mark => {
-  const mark = crypto.getRandomValues(new Int32Array(2))
-  return [mark[0]!, mark[1]!]
-}
-
-/** Everything a failed group must put back. */
-interface Position {
+/** Where the next group goes. */
+export interface LogPlace {
   readonly segment: number
+  /** Byte offset in the segment, always at a full block. */
+  readonly at: number
+  /** Number and checksum of the group before. */
+  readonly group: number
+  readonly sum: number
+}
+/** Everything a failed group must put back. */
+interface Position extends LogPlace {
   /** The segment that follows, or 0 when none is chosen yet. */
   readonly next: number
-  /** Byte offset in the segment. */
-  readonly at: number
-  readonly sequence: number
-  readonly chain: number
   readonly written: number
-  readonly segments: number
+}
+/** What a chunk must be checked against, two words of the volume's random number. */
+export type LogId = readonly [number, number]
+
+/** The position behind a chunk of so many bytes: the next full block, in the next segment when this one is full. */
+function after({ segment, next, at, written }: Position, bytes: number, group: number, sum: number): Position {
+  const end = Math.ceil((at + bytes) / PAGE) * PAGE
+  const total = written + end - at
+  if (end === SEGMENT) return { segment: next, next: 0, at: 0, group, sum, written: total }
+  return { segment, next, at: end, group, sum, written: total }
 }
 
 export class SegmentLog {
   private readonly chunk = new Uint8Array(SEGMENT)
   private readonly words = new Int32Array(this.chunk.buffer)
-  private used = 0
   private here: Position
+  /** Segments that hold what a mount reads, and the one that comes next. */
+  readonly segments: number[]
+  /** Where the last group began. */
+  private before: LogPlace
+
   constructor(
     private readonly space: Space,
-    readonly mark: Mark,
-    readonly segments: number[],
-    here?: Position,
+    private readonly id: LogId,
+    place: LogPlace,
+    found?: Reader,
   ) {
-    this.here = here ?? { segment: segments[0]!, next: 0, at: 0, sequence: 1, chain: mark[0], written: 0, segments: 1 }
+    this.here = found?.here ?? { ...place, next: 0, written: 0 }
+    this.segments = found?.segments ?? [place.segment]
+    this.before = found?.before ?? place
+    for (const segment of this.segments) space.markLog(segment)
   }
 
-  static create(space: Space): SegmentLog {
-    return new SegmentLog(space, newMark(), [space.takeSegment()])
-  }
-
-  get start(): number {
-    return this.segments[0]!
-  }
-  /** Bytes in this log so far. */
+  /** Bytes in this log so far, since it was opened. */
   get length(): number {
     return this.here.written
+  }
+  /** The number of the last group. */
+  get group(): number {
+    return this.here.group
+  }
+
+  /** Where the next group goes. A mount that has the state as of now can go on here. */
+  get place(): LogPlace {
+    const { segment, at, group, sum } = this.here
+    return { segment, at, group, sum }
+  }
+
+  /** No mount reads what is before this place any more. */
+  dropBefore({ segment }: LogPlace): void {
+    for (const old of this.segments.splice(0, this.segments.indexOf(segment))) this.space.freeSegment(old)
   }
 
   /** Write one group. Either all of it is there afterwards, or the log is as before and this throws. */
   append(parts: readonly Int32Array[]): void {
-    const before = this.here
+    const { here } = this
+    const segments = this.segments.length
+    const place = this.place
     try {
-      for (const words of parts) this.put(words)
-      this.writeChunk(ChunkFlag.LAST)
+      this.write(parts, here.group + 1)
+      this.before = place
     } catch (error) {
-      for (const segment of this.segments.splice(before.segments)) this.space.freeSegment(segment)
-      this.here = before
-      this.used = 0
+      for (const segment of this.segments.splice(segments)) this.space.freeSegment(segment)
+      this.here = here
       throw error
     }
   }
 
-  private put(words: Int32Array): void {
-    for (let i = 0; i < words.length; ) {
-      let room = (SEGMENT - this.here.at - CHUNK_HEADER) >> 2
-      if (room < LEAST_ROOM >> 2 && this.used === 0) {
-        this.moveOn()
-        room = (SEGMENT - CHUNK_HEADER) >> 2
+  private write(parts: readonly Int32Array[], group: number): void {
+    const { words } = this
+    let piece = 0
+    let used = Chunk.WORDS as number
+    for (const part of parts) {
+      for (let i = 0; i < part.length; ) {
+        let room = (SEGMENT - this.here.at) / 4 - used
+        if (room === 0) {
+          this.writeChunk(used, group, piece++, 0)
+          used = Chunk.WORDS
+          room = SEGMENT / 4 - used
+        }
+        const n = Math.min(part.length - i, room)
+        words.set(part.subarray(i, i + n), used)
+        used += n
+        i += n
       }
-      const n = Math.min(words.length - i, room - this.used)
-      if (n <= 0) {
-        this.writeChunk(0)
-        continue
-      }
-      this.words.set(words.subarray(i, i + n), CHUNK_WORDS + this.used)
-      this.used += n
-      i += n
     }
+    this.writeChunk(used, group, piece, ChunkFlag.LAST)
   }
 
-  private moveOn(): void {
-    this.here = { ...this.here, segment: this.here.next, next: 0, at: 0 }
-  }
-
-  private writeChunk(flags: number): void {
+  private writeChunk(used: number, group: number, piece: number, flags: number): void {
     if (this.here.next === 0) {
       const next = this.space.takeSegment()
       this.segments.push(next)
-      this.here = { ...this.here, next, segments: this.segments.length }
+      this.here = { ...this.here, next }
     }
-    const { segment, next, at, sequence, chain, written } = this.here
+    const { segment, next, at, sum } = this.here
     const w = this.words
-    w[Chunk.MAGIC] = CHUNK_MAGIC
-    w[Chunk.MARK] = this.mark[0]
-    w[Chunk.MARK + 1] = this.mark[1]
-    w[Chunk.SEQUENCE] = sequence
-    w[Chunk.BYTES] = this.used * 4
-    w[Chunk.FLAGS] = flags
-    w[Chunk.NEXT] = next
-    w[Chunk.SUM] = 0
-    const sum = checksum(w, 0, CHUNK_WORDS + this.used, chain)
-    w[Chunk.SUM] = sum
-    const length = CHUNK_HEADER + this.used * 4
-    writeAll(this.space.file, this.chunk.subarray(0, length), segment * SEGMENT + at)
-    this.here = { ...this.here, at: at + length, sequence: sequence + 1, chain: sum, written: written + length }
-    this.used = 0
+    w.set([0, CHUNK_MAGIC, this.id[0], group, piece, (used - Chunk.WORDS) * 4, flags, next, sum])
+    w[Chunk.SUM] = checksum(w, Chunk.MAGIC, used, this.id[1])
+    writeAll(this.space.file, this.chunk.subarray(0, used * 4), segment * SEGMENT + at)
+    this.here = after(this.here, used * 4, group, w[Chunk.SUM]!)
+  }
+
+  /** Write the last group once more, as it is in the file, and hand out its records. */
+  repeat(): Int32Array | undefined {
+    if (this.before.group === this.here.group) return undefined
+    const reader = new Reader(this.space.file, this.id, this.before)
+    const words = reader.group()
+    if (!words) throw new Damaged("the last commit")
+    for (const { at, bytes } of reader.chunks) writeAll(this.space.file, bytes, at)
+    return words
   }
 
   /**
-   * Read a log from its first segment and hand every whole group to `apply`, as one run of words. A group that has
-   * another after it was flushed before that one was begun. Nobody can say that of the last, so `isWhole` decides
-   * whether the contents it names have arrived; if not, the log ends before it.
+   * Leave nothing where the next group goes. The owner before may have written one there whose contents did not all
+   * arrive, so that the mount left it out. The next one gets the same number and follows the same group. Should a crash
+   * then keep its contents and lose its chunk, the old chunk would fit them and count again. No other place can hold
+   * such a group, because only one is ever on its way to the disk.
    */
-  static open(file: DiskFile, space: Space, start: number, mark: Mark, apply: (words: Int32Array) => void, isWhole: (words: Int32Array) => boolean): SegmentLog | undefined {
-    const reader = new Reader(file, mark, start)
-    let last: { words: Int32Array; before: Position } | undefined
-    for (;;) {
-      const before = reader.here
-      const words = reader.group()
-      if (!words) {
-        reader.here = before
-        break
-      }
-      if (last) apply(last.words)
-      last = { words, before }
+  clearNext(): void {
+    const { segment, at } = this.here
+    writeAll(this.space.file, new Uint8Array(PAGE), segment * SEGMENT + at)
+  }
+
+  /**
+   * Read the log from a place on and hand every whole group to `apply`, as one run of words. A group that has another
+   * after it was flushed before that one was begun. Nobody can say that of the last, so `isWhole` decides whether the
+   * contents it names have arrived; if not, the log ends before it.
+   */
+  static read(file: DiskFile, id: LogId, place: LogPlace, apply: (words: Int32Array) => void, isWhole: (words: Int32Array) => boolean): Reader {
+    const reader = new Reader(file, id, place)
+    let last = reader.group()
+    while (last) {
+      const next = reader.group()
+      if (!next) break
+      apply(last)
+      last = next
     }
-    if (!last) return undefined
-    if (isWhole(last.words)) apply(last.words)
-    else reader.here = last.before
-    const segments = reader.segments.slice(0, reader.here.segments)
-    for (const segment of segments) space.markLog(segment)
-    return new SegmentLog(space, mark, segments, reader.here)
+    if (last && isWhole(last)) apply(last)
+    else if (last) reader.stepBack()
+    reader.checkEnd()
+    return reader
   }
 }
 
-class Reader {
+interface Piece { readonly body: Int32Array; readonly isLast: boolean }
+
+export class Reader {
   here: Position
+  /** Where the last whole group began. */
+  before: LogPlace
   readonly segments: number[]
-  /** The segment in `bytes`. */
+  /** The chunks of the last group. */
+  chunks: { at: number; bytes: Uint8Array }[] = []
+  private back: Position
   private held = -1
-  private bytes = new Uint8Array(0)
+  private words = new Int32Array(0)
   constructor(
     private readonly file: DiskFile,
-    private readonly mark: Mark,
-    start: number,
+    private readonly id: LogId,
+    place: LogPlace,
   ) {
-    this.segments = [start]
-    this.here = { segment: start, next: 0, at: 0, sequence: 1, chain: mark[0], written: 0, segments: 1 }
+    this.segments = [place.segment]
+    this.here = this.back = { ...place, next: 0, written: 0 }
+    this.before = place
   }
 
-  /** The words of the next whole group. */
+  /** The words of the next group, if all of it is there. */
   group(): Int32Array | undefined {
+    const { here, chunks } = this
+    this.chunks = []
     const parts: Int32Array[] = []
     for (;;) {
-      const chunk = this.chunk() ?? this.chunkInNext()
-      if (!chunk) return undefined
-      parts.push(chunk.body)
-      if (chunk.last) break
+      const piece = this.piece(here.group + 1, parts.length)
+      if (!piece) {
+        this.here = here
+        this.chunks = chunks
+        return undefined
+      }
+      parts.push(piece.body)
+      if (piece.isLast) break
     }
+    this.back = here
+    this.before = here
+    this.here = { ...this.here, group: here.group + 1 }
     if (parts.length === 1) return parts[0]!
     const all = new Int32Array(parts.reduce((sum, part) => sum + part.length, 0))
     let at = 0
@@ -186,74 +228,61 @@ class Reader {
     return all
   }
 
-  private chunkInNext(): { body: Int32Array; last: boolean } | undefined {
-    const { next } = this.here
-    if (next === 0) return undefined
-    const before = this.here
-    this.here = { ...before, segment: next, next: 0, at: 0 }
-    const chunk = this.chunk()
-    if (!chunk) this.here = before
-    return chunk
+  /** The last group does not count. */
+  stepBack(): void {
+    this.here = this.back
+    this.before = this.here
+    const known = this.here.next === 0 ? this.here.segment : this.here.next
+    this.segments.length = this.segments.indexOf(known) + 1
   }
 
-  private chunk(): { body: Int32Array; last: boolean } | undefined {
-    const { segment, at, sequence, chain, written } = this.here
-    if (at + CHUNK_HEADER > SEGMENT) return undefined
-    // A whole segment at once: a log of many small commits has thousands of chunks, and each call costs 42 µs in Firefox.
+  private piece(group: number, piece: number): Piece | undefined {
+    const { segment, at, sum } = this.here
+    const words = this.chunkAt(segment, at)
+    if (!words || words[Chunk.GROUP] !== group || words[Chunk.PIECE] !== piece || words[Chunk.PREVIOUS] !== sum) return undefined
+    const next = words[Chunk.NEXT]!
+    if (this.segments.at(-1) !== next) this.segments.push(next)
+    this.chunks.push({ at: segment * SEGMENT + at, bytes: new Uint8Array(words.buffer, words.byteOffset, words.byteLength) })
+    this.here = after({ ...this.here, next }, words.byteLength, this.here.group, words[Chunk.SUM]!)
+    return { body: words.subarray(Chunk.WORDS), isLast: (words[Chunk.FLAGS]! & ChunkFlag.LAST) !== 0 }
+  }
+
+  /** The chunk at this place, if there is one of this volume and all of it is right. */
+  private chunkAt(segment: number, at: number): Int32Array | undefined {
+    // A whole segment at once: a log of many small commits has hundreds of chunks, and each call costs 42 µs in Firefox.
     if (this.held !== segment) {
-      this.bytes = new Uint8Array(SEGMENT)
-      this.file.read(this.bytes, { at: segment * SEGMENT })
+      this.words = new Int32Array(SEGMENT / 4)
+      this.file.read(new Uint8Array(this.words.buffer), { at: segment * SEGMENT })
       this.held = segment
     }
-    const head = new Int32Array(this.bytes.buffer, at, CHUNK_WORDS)
-    const bytes = head[Chunk.BYTES]!
-    const known = head[Chunk.MAGIC] === CHUNK_MAGIC && head[Chunk.MARK] === this.mark[0] && head[Chunk.MARK + 1] === this.mark[1] && head[Chunk.SEQUENCE] === sequence
-    if (!known || bytes < 0 || at + CHUNK_HEADER + bytes > SEGMENT) return undefined
-    const words = new Int32Array(this.bytes.buffer, at, CHUNK_WORDS + (bytes >> 2))
-    const wanted = words[Chunk.SUM]!
-    words[Chunk.SUM] = 0
-    const found = checksum(words, 0, words.length, chain)
-    words[Chunk.SUM] = wanted
-    if (found !== wanted) return undefined
-    const next = head[Chunk.NEXT]!
-    if (this.here.next === 0) this.segments.splice(this.here.segments, Infinity, next)
-    this.here = { segment, next, at: at + CHUNK_HEADER + bytes, sequence: sequence + 1, chain: wanted, written: written + CHUNK_HEADER + bytes, segments: this.segments.length }
-    return { body: words.subarray(CHUNK_WORDS), last: (head[Chunk.FLAGS]! & ChunkFlag.LAST) !== 0 }
+    const from = at / 4
+    const w = this.words
+    const bytes = w[from + Chunk.BYTES]!
+    const isOne = w[from + Chunk.MAGIC] === CHUNK_MAGIC && w[from + Chunk.VOLUME] === this.id[0]
+    if (!isOne || bytes < 0 || at + CHUNK_HEADER + bytes > SEGMENT) return undefined
+    const to = from + Chunk.WORDS + bytes / 4
+    if (w[from] !== checksum(w, from + Chunk.MAGIC, to, this.id[1])) return undefined
+    return w.subarray(from, to)
   }
-}
 
-// ---- Which log counts ----
-
-const ROOT_MAGIC = 0x544f_4f52
-const Root = { MAGIC: 0, GENERATION: 1, START: 2, MARK: 3, BASE: 5, SUM: 6, WORDS: 7 } as const
-export interface RootRecord {
-  readonly generation: number
-  /** The log's first segment. */
-  readonly start: number
-  readonly mark: Mark
-  /** Bytes the log had when it took over: about what all names and metadata need. */
-  readonly base: number
-}
-
-/** The first two blocks take turns, so the one before is whole while the other is written. A record fits in one sector. */
-export function writeRoot(file: DiskFile, root: RootRecord): void {
-  const words = new Int32Array(Root.WORDS)
-  words.set([ROOT_MAGIC, root.generation, root.start, root.mark[0], root.mark[1], root.base])
-  words[Root.SUM] = checksum(words, 0, Root.SUM, ROOT_MAGIC)
-  writeAll(file, new Uint8Array(words.buffer), (root.generation & 1) * PAGE)
-}
-
-/** Newest first. Empty for a file that never had a commit. */
-export function readRoots(file: DiskFile): RootRecord[] {
-  const roots: RootRecord[] = []
-  let untouched = true
-  for (const at of [0, PAGE]) {
-    const words = new Int32Array(Root.WORDS)
-    file.read(new Uint8Array(words.buffer), { at })
-    untouched &&= words.every((word) => word === 0)
-    const whole = words[Root.MAGIC] === ROOT_MAGIC && words[Root.SUM] === checksum(words, 0, Root.SUM, ROOT_MAGIC)
-    if (whole) roots.push({ generation: words[Root.GENERATION]!, start: words[Root.START]!, mark: [words[Root.MARK]!, words[Root.MARK + 1]!], base: words[Root.BASE]! })
+  /**
+   * Only one group can be on its way to the disk at a time. So when there is a whole chunk of one after that, what
+   * looks like the end of the log is a damaged group in its middle.
+   */
+  checkEnd(): void {
+    const { group } = this.here
+    const seen = new Set<number>()
+    const waiting = this.segments.slice(-2)
+    for (let segment = waiting.pop(); segment !== undefined; segment = waiting.pop()) {
+      if (seen.has(segment)) continue
+      seen.add(segment)
+      for (let block = 0; block < SEGMENT_BLOCKS; block++) {
+        const words = this.chunkAt(segment, block * PAGE)
+        if (!words) continue
+        const ahead = (words[Chunk.GROUP]! - group) | 0
+        if (ahead > 1) throw new Damaged(`commit ${group + 1} cannot be read, and there is one after it`)
+        if (ahead > 0) waiting.push(words[Chunk.NEXT]!)
+      }
+    }
   }
-  if (roots.length === 0 && !untouched) throw new Error("this volume's first blocks are damaged")
-  return roots.sort((a, b) => b.generation - a.generation)
 }

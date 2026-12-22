@@ -1,5 +1,5 @@
 /**
- * A Worker that ends in the middle of one of the five calls, tried at every single step. Another Worker then takes the
+ * A Worker that ends in the middle of a call, tried at every single step. Another Worker then takes the
  * lock over and undoes or finishes the change. The tables must be as before the call or as after it, and whole.
  */
 import { Open, Signal } from "../../abi/wire.ts"
@@ -64,6 +64,20 @@ const stops: Readonly<Record<string, Stop>> = {
   "make a file with a long name": { call: (h) => h.as(OWNER).open(`${LONG}2`, create) },
   "empty a file": { call: (h) => h.open("/home/u/file", { flags: Open.TRUNC, write: true }) },
   "make a program of the image writable": { call: (h) => h.open("/bin/tool", { write: true }), several: true },
+  "make a directory": { call: (h) => h.world.calls.mkdir(h.task, AT_CWD, "/open/more", 0o755) },
+  "remove a directory": {
+    prepare: (h) => h.root("mkdir", (calls) => calls.mkdir(h.task, AT_CWD, "/open/more", 0o755)),
+    call: (h) => h.world.calls.rmdir(h.task, AT_CWD, "/open/more"),
+    several: true,
+  },
+  "make a link": { call: (h) => h.world.calls.symlink(h.task, LONG, AT_CWD, "/open/link") },
+  "remove a link": { call: (h) => h.world.calls.unlink(h.task, AT_CWD, "/l1"), several: true },
+  "give a file another name": { call: (h) => h.world.calls.link(h.task, AT_CWD, "/home/u/file", false, AT_CWD, `/open/${LONG}2`) },
+  "remove a file": { call: (h) => h.world.calls.unlink(h.task, AT_CWD, "/home/u/file"), several: true },
+  "rename a directory": { call: (h) => h.world.calls.rename(h.task, AT_CWD, "/open/d", AT_CWD, "/home/u/d") },
+  "rename a file onto another": { call: (h) => h.world.calls.rename(h.task, AT_CWD, "/open/a", AT_CWD, "/open/b"), several: true },
+  "shut a directory": { call: (h) => h.world.calls.chmod(h.task, AT_CWD, "/home/u", true, 0o700) },
+  "set the times of a file": { prepare: (h) => void h.open("/open/a", { write: true }), call: (h) => h.world.calls.setTimes(h.task, 0, 5n, undefined) },
   "dup": { prepare: (h) => void h.open("/etc"), call: (h) => h.world.five.dup(0, 5, DupFlag.CLOEXEC) },
   "dup onto one that is open elsewhere": {
     prepare: (h) => { h.open("/etc"); h.open("/open/a"); h.world.five.dup(1, 2, 0) },

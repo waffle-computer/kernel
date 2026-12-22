@@ -16,6 +16,8 @@ export interface StormPlan {
   readonly side: number
   /** Stores of the calls in `core/` within which a Worker stands still before it is ended. 0: end it wherever it is. */
   readonly inside?: number
+  /** What the shells do instead of the usual commands. */
+  readonly work?: readonly Script[]
 }
 const ARRIVE_MS = 400
 /** Whether Worker `number` came to a stop inside a call. An idle one does not. */
@@ -40,7 +42,7 @@ const WORK: readonly Script[] = [
 ]
 const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
 
-export async function storm(system: System, { seconds, mark, restMs, side, inside = 0 }: StormPlan) {
+export async function storm(system: System, { seconds, mark, restMs, side, inside = 0, work = WORK }: StormPlan) {
   const failures: string[] = []
   const counts = { inside: 0, scripts: 0, right: 0, hit: 0, kills: 0, marked: 0, held: 0, undone: 0, finished: 0 }
   const overMs: number[] = []
@@ -80,7 +82,7 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
   })()
   const shell = async (first: number): Promise<void> => {
     for (let i = first; performance.now() < end && failures.length === 0; i++) {
-      const [script, out] = WORK[i % WORK.length]!
+      const [script, out] = work[i % work.length]!
       const got = await Promise.race([system.call<Result>("sh", [script]), sleep(HANG_MS)])
       if (!got) return void failures.push(`hang in ${script}`, String(await Promise.race([system.call("describe", []), sleep(1000)])))
       counts.scripts++

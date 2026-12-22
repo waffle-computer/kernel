@@ -2,6 +2,7 @@
 import { GONE } from "../../abi/calls.ts"
 import { EFAULT, EINVAL, Open } from "../../abi/wire.ts"
 import { FileType, ROOT_INO } from "../../files/src/store.ts"
+import { FileSystem } from "../devices.ts"
 import { P } from "../kernel/layout.ts"
 import { Match } from "./compare.ts"
 import { FOLLOW, MASK_BYTES, STAT_BYTES, StatHas } from "./five.ts"
@@ -112,20 +113,23 @@ function statStep(dice: Dice): Step {
       if (isOutside(at, path.length) || isOutside(out, STAT_BYTES)) return EFAULT
       const node = model.stat(process, dir, path, follow, size)
       if (typeof node === "number") return -node
-      record(memory, out, node, match.numberOf(node, said.getUint32(out + 8, true)))
+      const time = (at: number, wanted: bigint): bigint => match.timeOf(wanted, said.getBigInt64(out + at, true))
+      const times = { atime: time(40, node.atime), mtime: time(48, node.mtime), ctime: time(56, node.ctime) }
+      record(memory, out, { ...node, ...times }, match.numberOf(node, said.getUint32(out + 8, true)))
       return 0
     },
   }
 }
 const BLOCK = 512
-const NS_PER_MS = 1_000_000n
+/** What a program sees as the device of a file: the volume that it is on. The first one is on disk, if there is a disk. */
+const FIRST_VOLUME = FileSystem.FILES
 /** The record that `stat` leaves, field by field as the C library declares it. */
 function record(memory: DataView, out: number, node: Node, ino: number): void {
   const long = (at: number, value: number | bigint): void => memory.setBigUint64(out + at, BigInt(value), true)
   const word = (at: number, value: number): void => memory.setUint32(out + at, value, true)
   const rdev = node.type === FileType.CHAR ? node.rdev : 0
-  for (const [at, value] of [[0, 1], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, Math.ceil(node.size / BLOCK)]] as const) long(at, value)
-  for (const [at, value] of [[40, node.atime], [48, node.mtime], [56, node.ctime]] as const) long(at, BigInt(value) * NS_PER_MS)
+  for (const [at, value] of [[0, FIRST_VOLUME], [8, ino], [16, node.type], [24, node.nlink], [32, node.size], [80, Math.ceil(node.size / BLOCK)]] as const) long(at, value)
+  for (const [at, value] of [[40, node.atime], [48, node.mtime], [56, node.ctime]] as const) long(at, value)
   for (const [at, value] of [[64, StatHas.MODE | StatHas.OWNER | StatHas.BLOCKS | (rdev === 0 ? 0 : StatHas.RDEV)], [68, node.mode], [72, node.uid], [76, node.gid], [88, rdev], [92, 0]] as const) word(at, value)
 }
 function maskStep(dice: Dice): Step {
@@ -168,7 +172,7 @@ function otherStep(dice: Dice): Step {
     case 5: return make(`link ${path} ${to}`, ({ calls, seat }) => calls.link(seat.proc, dir, path, false, AT_CWD, to), ({ model, process }) => model.link(process, dir, path, to))
     case 6: return make(`symlink ${path} ${to}`, ({ calls, seat }) => (path === "" ? 0 : calls.symlink(seat.proc, path, AT_CWD, to)), ({ model, process }) => (path === "" ? 0 : model.symlinkAt(process, path, to)))
     case 7: return make(`chmod ${path} ${mode}`, ({ calls, seat }) => calls.chmod(seat.proc, dir, path, true, mode), ({ model, process }) => model.chmodAt(process, dir, path, mode))
-    case 8: return make(`chown ${path} ${user.uid}`, ({ files }) => (files.actFor(0, 0), files.chown(ROOT_INO, path, user.uid, user.gid)), ({ model }) => model.chown(ROOT_INO, path, user.uid, user.gid))
+    case 8: return make(`chown ${path} ${user.uid}`, ({ files }) => (files.actFor(0, 0), files.chown(ROOT_INO, path, user.uid, user.gid)), ({ model }) => (model.actFor(0, 0), model.chown(ROOT_INO, path, user.uid, user.gid)))
     case 9: return make(`chdir ${path}`, ({ calls, seat }) => calls.chdir(seat.proc, path), ({ model, process }) => model.chdir(process, path))
     case 10: return make(`kill ${signal}`, ({ kernel, seat }) => kernel.kill(seat.proc.pid, signal), ({ model, process }) => model.raise(process, signal))
     case 11: return make(`dispose ${signal} ${how}`, ({ kernel, seat }) => kernel.dispose(seat.proc.slot, signal, how, false), ({ model, process }) => model.dispose(process, signal, how))
@@ -183,6 +187,7 @@ function healStep(dice: Dice): Step {
   const [file, fileMode] = dice.of(FILES)
   const heal = (files: Furnished): unknown => {
     try {
+      files.actFor(0, 0)
       files.chmod(ROOT_INO, "/", 0o755)
       files.makeDirs(dir)
       files.chmod(ROOT_INO, dir, mode)
@@ -192,7 +197,7 @@ function healStep(dice: Dice): Step {
       return String(error)
     }
   }
-  return { text: `heal ${dir} ${file}`, run: ({ files }) => (files.actFor(0, 0), heal(files)), want: ({ model }) => heal(model) }
+  return { text: `heal ${dir} ${file}`, run: ({ files }) => heal(files), want: ({ model }) => heal(model) }
 }
 function stepOf(dice: Dice): Step {
   if (dice.rarely(12)) return healStep(dice)

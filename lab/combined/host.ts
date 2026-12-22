@@ -7,18 +7,22 @@ import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-req
 import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { EACCES, EAGAIN, ELOOP, ENOEXEC, FT_FILE, SignalMode } from "../abi/wire.ts"
-import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
+import { FileType, newStat, ROOT_INO, Time } from "../files/src/store.ts"
+import { nsAt } from "../files/src/time.ts"
+import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "../threads/shared-images.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
+import { compileNow, forkInside } from "./compile.ts"
 import { stepped } from "./core/checked.ts"
 import type { Files } from "./files.ts"
 import { type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
-import { exited, F, FD_PREOPEN, FileKind, Job, MAX_FDS, MAX_SIGNAL, NONE, P, Signal, signaled, wasSignaled } from "./kernel/layout.ts"
+import { exited, F, FD_PREOPEN, FileKind, Job, LEAVING, MAX_FDS, MAX_SIGNAL, NONE, P, Signal, signaled, THREAD_OVER, wasSignaled } from "./kernel/layout.ts"
 import {
-  adopt, type Compiled, engine, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, makeRoom, PAGE, Program, restore, rewind, save, type Snapshot,
+  adopt, arenaOf, type Compiled, copyMemory, engine, fillMemory, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, makeRoom, PAGE, pagesOf, Program, restore, rewind, save,
+  type SharedMemory, type Snapshot,
 } from "./program.ts"
 import { type SlotLimits, Slots } from "./slots.ts"
 import type { SystemImage } from "./system-image.ts"
-import { Task } from "./task.ts"
+import { Task, type ThreadEntry } from "./task.ts"
 
 const EXEC_BITS = 0o111
 const FAULT_STATUS = 1
@@ -29,7 +33,10 @@ const MAX_SCRIPTS = 5
 /** How often and how long to wait for other Workers to give up memories when the engine has no room. */
 const ROOM_TRIES = 8
 const ROOM_WAIT_MS = 25
+/** The tables count a program's time in units of 0.01 ms. */
+const TIME_UNITS = 100
 const encoder = new TextEncoder()
+type JobKind = Pick<JobRequest, "kind" | "value" | "arena" | "from">
 
 /** How a program waits. */
 export enum Wait {
@@ -66,8 +73,15 @@ export interface HostOptions {
   readonly stepped?: boolean
   readonly trace?: (line: string) => void
   readonly diagnostic?: (text: string) => void
+  /** Programs that run JavaScript in their Worker, see `lab/threads/lane`. */
+  readonly lanes?: readonly string[]
+  /** Print every call that comes over a lane. */
+  readonly traceLanes?: boolean
   /** Tell the other Workers about a program that this one compiled. */
   readonly share?: (compiled: Compiled) => void
+  /** Tell them about a shared memory that this one made, and how many pages such a memory may have. */
+  readonly shareMemory?: (known: KnownMemory) => void
+  readonly mostPages?: number
   /** Ask for a call after a turn of the event loop. Bun handles many port messages in one turn, so it needs another way. */
   readonly askTurn?: (turn: () => void) => void
   /** Make a program ready to run. `checked` adds what the comparison of kept instances needs. */
@@ -90,6 +104,8 @@ export interface Counters {
   takenMostMs: number
   /** How often the engine had no room for a memory. */
   starved: number
+  /** Threads that began here. */
+  threads: number
 }
 
 export function block(strings: readonly string[]): StringBlock {
@@ -102,9 +118,10 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
 }
 
 export abstract class Host implements Lifecycle {
-  readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, takenMs: 0, takenMostMs: 0, starved: 0 }
+  readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, takenMs: 0, takenMostMs: 0, starved: 0, threads: 0 }
   readonly calls: CombinedCalls
   readonly slots: Slots
+  readonly shared: SharedImages
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
   protected readonly programs = new Map<string, Program>()
@@ -117,6 +134,7 @@ export abstract class Host implements Lifecycle {
     this.meteredCalls = options.meteredCalls ?? 256
     this.spread = options.spread ?? Spread.BUSY
     this.slots = new Slots(options.kept, options.checked ? (program) => this.untouched(program) : undefined)
+    this.shared = new SharedImages(kernel, options.mostPages ?? MOST_PAGES, (known) => options.shareMemory?.(known))
     kernel.onStarving = () => this.slots.makeRoom()
     engine.doing = (what) => kernel.doing(what)
     const calls = new CombinedCalls(kernel, files, image, this, options.stepped ? stepped : undefined)
@@ -130,19 +148,29 @@ export abstract class Host implements Lifecycle {
   protected abstract isCrowded(p: Task): boolean
   /** No Worker was free for a process that was to go to another one. */
   protected abstract missed(): void
+  /** Something came that a process or thread in the queue may have waited for. Take it, if this Worker has time. */
+  protected abstract askJobs(): void
+  /** Let those that wait for `image` go on elsewhere. False when one cannot, because its child borrowed its memory. */
+  protected abstract alone(image: Image): boolean
 
   // Programs
 
   /** Another Worker compiled a program. */
   learn(compiled: Compiled): void {
-    const program = this.programOf(compiled.id, 0)
-    if (!program.module) this.ready(program, compiled)
-    else if (compiled.companion) this.canFork(program, compiled.companion)
+    const program = this.programOf(compiled.id)
+    if (!program.module) {
+      this.ready(program, compiled)
+      this.askJobs()
+    } else if (compiled.companion) this.canFork(program, compiled.companion)
   }
-  private programOf(id: number, version: number, name = ""): Program {
-    const key = version ? `${name}:${version}` : String(id)
+  /** Another Worker, or the page, made a shared memory. */
+  learnMemory(known: KnownMemory): void {
+    this.shared.learn(known)
+    this.askJobs()
+  }
+  protected programOf(id: number, key = String(id)): Program {
     let program = this.programs.get(key)
-    if (!program) this.programs.set(key, (program = new Program(name || key, id)))
+    if (!program) this.programs.set(key, (program = new Program(id === NONE ? key : this.image.entries[id]!.name, id)))
     return program
   }
   private ready(program: Program, compiled: Compiled): void {
@@ -154,24 +182,26 @@ export abstract class Host implements Lifecycle {
   private wakeWaiting(program: Program): void {
     for (const slot of program.waiting.splice(0)) this.kernel.wakeProcess(slot)
   }
-  /** The program in the file that `this.stat` describes. */
+  /**
+   * The program in the file that `this.stat` describes. Its contents may have been replaced under the same number, and
+   * with the same date: `cp -p` and `tar` set that.
+   */
   private find(): Program {
-    const { ino, aux, mtime } = this.stat
-    return aux > 0 ? this.programOf(aux - 1, 0) : this.programOf(NONE, mtime, String(ino))
+    const { ino, aux, times } = this.stat
+    return aux > 0 ? this.programOf(aux - 1) : this.programOf(NONE, `${ino}:${nsAt(times, Time.CONTENTS)}`)
   }
   /** A program of the system image, compiled. */
   protected async programAt(path: string): Promise<Program> {
     this.files.actFor(0, 0)
     const errno = this.files.stat(ROOT_INO, path, true, this.stat)
     if (errno < 0 || this.stat.aux === 0) throw new Error(`no program ${path}: ${errno}`)
-    const { name } = this.image.entries[this.stat.aux - 1]!
-    await this.preload(name)
-    return this.find()
+    // `stat` belongs to whoever looks a program up next, and that can happen while this one is compiled.
+    return this.programFor(this.image.entries[this.stat.aux - 1]!.name)
   }
   /** The same by its name in the image. */
   async programFor(name: string): Promise<Program> {
     await this.preload(name)
-    return this.programOf(this.image.entries.findIndex((entry) => entry.name === name), 0)
+    return this.programOf(this.image.entries.findIndex((entry) => entry.name === name))
   }
   /** Compile without waiting for it. The program's `waiting` processes are woken when it is done. */
   protected load(program: Program, bytes: Uint8Array): void {
@@ -189,11 +219,22 @@ export abstract class Host implements Lifecycle {
     this.ready(program, compiled)
     if (program.id !== NONE) this.options.share?.(compiled)
     else if (compiled.fork) program.source = source
+    if (forkInside(compiled.module)) this.loadCompanion(program)
+  }
+  /** Compile while this Worker waits for it. */
+  protected loadNow(program: Program, bytes: Uint8Array): void {
+    const source = bytes.slice()
+    try {
+      this.compiled(program, compileNow(program.id, source, this.options.checked), source)
+    } catch (error) {
+      this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
+      program.failed = true
+    }
   }
   /** Compile a program of the system image before anybody asks for it. */
   preload(name: string): Promise<void> {
     const id = this.image.entries.findIndex((entry) => entry.name === name)
-    const program = this.programOf(id, 0)
+    const program = this.programOf(id)
     if (program.module) return Promise.resolve()
     this.load(program, this.image.bytesOf(id))
     return new Promise((resolve) => {
@@ -241,10 +282,11 @@ export abstract class Host implements Lifecycle {
     if (first.bytes.length < first.length) program.first = { ...first, bytes: image.place.guest.bytes.slice(first.from, first.from + first.length) }
     return image
   }
-  /** An instance for `program` with room for `pages`, or undefined when the engine has none. */
-  protected instance(program: Program, pages = 0): Image | undefined {
+  /** An instance for `program` in process `p` with room for `pages`, or undefined when the engine has none. */
+  protected instance(program: Program, p: Task, pages = 0): Image | undefined {
     for (let tries = 0; ; tries++) {
       try {
+        if (program.shared) return this.sharedInstance(program, p, pages)
         const image = this.slots.take(program) ?? this.made(program)
         makeRoom(image, pages)
         return image
@@ -260,22 +302,132 @@ export abstract class Host implements Lifecycle {
       }
     }
   }
+  /** The first instance of a process on a shared memory. With `pages` the caller puts a program into it. */
+  private sharedInstance(program: Program, p: Task, pages: number): Image {
+    const memory = this.shared.memoryFor(program, p.home)
+    const image = this.threadImage(program, memory)
+    const size = Math.max(pages, program.first.pages)
+    grow(memory.memory, size)
+    image.exports.__waffle_clear(0, memory.size.value * PAGE)
+    memory.size.value = size
+    if (pages === 0) fillMemory(image)
+    return image
+  }
+  private threadImage(program: Program, memory: SharedMemory): Image {
+    const kept = this.shared.take(program, memory.number)
+    if (kept) return kept
+    this.shared.counts.made++
+    return instantiate(program, makePlace(program, this.calls, this.placement), this.entrance, memory)
+  }
   protected launch(p: Task): Image | undefined {
     const program = p.next!
     p.next = undefined
-    const image = this.instance(program)
+    const image = this.instance(program, p)
     if (!image) {
       p.over = signaled(Signal.KILL)
       this.finish(p)
       return undefined
     }
+    image.start = image.main
     this.occupy(image, p)
-    if (program.asksInherited) p.inherited = this.openIn(p.slot)
+    if (program.asksInherited) p.inherited = this.openIn(p.home)
     return image
   }
   private openIn(slot: number): number[] {
     const words = Array.from({ length: MAX_FDS }, (_, fd) => this.kernel.fdWord(slot, fd))
     return words.flatMap((word, fd) => (word && !(word & FD_PREOPEN) ? [fd] : []))
+  }
+
+  // Threads
+
+  spawnThread(p: Task, argument: number): number {
+    const { image } = p
+    // Other Workers know a program by its number in the system image.
+    if (!image || image.number === NONE || image.program.id === NONE || !this.alone(image)) return -EAGAIN
+    p.threaded = true
+    this.kernel.setRunning(p.slot, true)
+    const thread = this.kernel.spawnThread(p.slot, image.program.id, argument)
+    if (this.kernel.queued > 0) this.missed()
+    return thread
+  }
+  /** Says that a thread waits, so that another one may copy their memory. */
+  protected standStill(p: Task): void {
+    const { kernel } = this
+    const seen = kernel.parkedAt
+    kernel.setRunning(p.slot, false)
+    if (kernel.mustHold(p.home)) kernel.tellHolder(p.home)
+    kernel.parkedAt = seen
+  }
+  /**
+   * Says that the thread runs, and then looks whether it may. Who holds the threads does it the other way around, so
+   * one of the two always sees the other.
+   */
+  protected mayRun(p: Task): boolean {
+    const { kernel } = this
+    kernel.setRunning(p.slot, true)
+    kernel.blockUntil(p.slot)
+    if (!kernel.mustHold(p.home) || this.calls.gone(p)) return true
+    this.standStill(p)
+    return false
+  }
+  /** Makes all other threads of `p` stand still. Yields whenever `p` has to wait for a wake. It ends early when `p` is gone. */
+  protected *holdOthers(p: Task): Generator<undefined, void> {
+    const { kernel } = this
+    // Another one holds them, this one too.
+    while (!kernel.holdThreads(p.slot)) {
+      while (!this.mayRun(p)) yield
+      if (this.calls.gone(p)) return
+    }
+    while (!kernel.areHeld(p.slot) && !this.calls.gone(p)) yield
+  }
+  cpuTime(p: Task, all: boolean): number {
+    this.stopClock(p)
+    this.startClock(p)
+    return this.kernel.timeOf(p.slot, all) / TIME_UNITS
+  }
+  protected startClock(p: Task): void {
+    p.since = performance.now()
+  }
+  protected stopClock(p: Task): void {
+    p.ran += performance.now() - p.since
+    this.kernel.setTime(p.slot, Math.floor(p.ran * TIME_UNITS))
+  }
+  private startThread(p: Task, program: Program, { from, arena, value }: JobRequest): Image | undefined {
+    this.kernel.finishJob(p.slot)
+    this.counters.threads++
+    p.threaded = true
+    p.entry = { number: arena, argument: value }
+    try {
+      if (!this.calls.gone(p)) return this.beginThread(p, this.threadImage(program, this.shared.get(from)), p.entry)
+      p.over = this.kernel.exitOf(p.slot)
+    } catch (error) {
+      this.options.diagnostic?.(`no thread of ${program.name}: ${String(error)}\n`)
+      p.over = signaled(Signal.KILL)
+    }
+    this.finish(p)
+    return undefined
+  }
+  private beginThread(p: Task, image: Image, { number, argument }: ThreadEntry): Image {
+    const run = image.exports.wasi_thread_start!
+    image.start = this.entrance ? this.entrance.thread(run, number, argument) : () => run(number, argument)
+    this.occupy(image, p)
+    return image
+  }
+  /** Let the process start another program once all of its threads have left this one. */
+  private replace(p: Task, program: Program): number {
+    const { kernel } = this
+    if (program.id === NONE || this.hasLane(program)) return -EAGAIN
+    const request = this.request(p, p.home, program, { kind: Job.Exec, value: 0, arena: 0, from: 0 }, pack(p.argv, p.environ))
+    if (!request) return -EAGAIN
+    kernel.replace(p.slot, request)
+    return GONE
+  }
+  /** Its program runs no more in the memory that `p` has. The process that lent it gets it back. */
+  private returnMemory(image: Image, p: Task): void {
+    if (image.number === NONE) return
+    const lender = image.lenders.at(-1)
+    if (lender) this.kernel.passMemory(p.home, lender.proc.home)
+    else this.kernel.releaseMemory(p.slot)
   }
 
   // What a program did when it left its instance
@@ -284,10 +436,13 @@ export abstract class Host implements Lifecycle {
   protected outcome(image: Image, error: unknown): void {
     const p = image.place.seat.proc
     if (error !== undefined && error !== LEAVE) image.spoiled = true
+    this.conclude(p, error)
+  }
+  protected conclude(p: Task, error: unknown): void {
     if (p.over !== undefined || p.next || p.moved) return
     const signal = this.kernel.proc(p.slot, P.Kill)
-    if (signal !== 0) p.over = signaled(signal)
-    else if (error === undefined) p.over = exited(0)
+    if (signal !== 0) p.over = signal === LEAVING ? this.kernel.exitOf(p.slot) : signaled(signal)
+    else if (error === undefined) p.over = p.slot === p.home ? exited(0) : THREAD_OVER
     else p.over = this.fault(p, error)
   }
   private fault(p: Task, error: unknown): number {
@@ -310,10 +465,12 @@ export abstract class Host implements Lifecycle {
     const { seat } = image.place
     const p = seat.proc
     clearSeat(seat)
+    this.stopClock(p)
     p.image = undefined
+    if (p.over !== undefined && image.lenders.length > 0) this.returnMemory(image, p)
     const lender = this.nextLender(image.lenders)
-    if (p.over !== undefined && wasSignaled(p.over)) image.spoiled = true
-    if (!lender) this.slots.give(image)
+    if (p.over !== undefined && p.over !== THREAD_OVER && wasSignaled(p.over)) image.spoiled = true
+    if (!lender) (image.number === NONE ? this.slots : this.shared).give(image)
     if (p.over !== undefined) this.finish(p)
     else if (p.moved) this.forgetTask(p)
     return { p, lender }
@@ -326,6 +483,8 @@ export abstract class Host implements Lifecycle {
     for (;;) {
       const lender = lenders.pop()
       if (!lender || !this.calls.gone(lender.proc)) return lender
+      const next = lenders.at(-1)
+      if (next) this.kernel.passMemory(lender.proc.home, next.proc.home)
       this.bury(lender)
     }
   }
@@ -355,6 +514,10 @@ export abstract class Host implements Lifecycle {
     makeForkable(image)
     return 0
   }
+  willFork({ image }: Task): void {
+    const { program } = image!
+    if (program.fork && !program.companion && !program.companionFailed) this.loadCompanion(program)
+  }
   /** `BLOCK` while the program's companion is made, for a host whose programs can suspend. */
   protected abstract awaitCompanion(p: Task, program: Program): number
   protected loadCompanion(program: Program): void {
@@ -374,8 +537,8 @@ export abstract class Host implements Lifecycle {
   protected madeCompanion(program: Program, companion: WebAssembly.Module): void {
     if (program.companion) return
     this.canFork(program, companion)
-    const { id, module, first, again, fork } = program
-    if (id !== NONE) this.options.share?.({ id, module: module!, first, again, fork, companion })
+    const { id, module, first, again, shared, fork } = program
+    if (id !== NONE) this.options.share?.({ id, module: module!, first, again, shared, fork, companion })
   }
   protected noCompanion(program: Program, error: unknown): void {
     this.options.diagnostic?.(`${program.name} cannot fork: ${String(error)}\n`)
@@ -398,43 +561,85 @@ export abstract class Host implements Lifecycle {
     parent.borrowed = false
     if (slot < 0) {
       parent.forkResult = slot
-      rewind(image, saved.arena)
+      rewind(image, saved.arena, parent.entry, this.entrance)
       forget(saved)
       return
     }
     const { program } = image
     const child = this.child(parent, slot)
     parent.forkResult = child.pid
-    if (!saved.shared && this.mayQueue(parent, program, Job.Resume) && this.sendCaptured(program, { ...saved, proc: child }, true)) return rewind(image, saved.arena)
+    if (!saved.shared && this.mayQueue(parent, program, Job.Resume) && this.sendCaptured(program, { ...saved, proc: child }, true)) return rewind(image, saved.arena, parent.entry, this.entrance)
+    if (image.number !== NONE) this.kernel.passMemory(parent.home, slot)
     parent.image = undefined
     image.lenders.push(saved)
     this.occupy(image, child)
-    rewind(image, saved.arena)
+    rewind(image, saved.arena, child.entry, this.entrance)
   }
-  private child(parent: Task, slot: number): Task {
+  /**
+   * The same for a program whose other threads go on, and are held until this is done. The child gets a memory of its
+   * own at once. Answers its instance, or undefined when there is no room.
+   */
+  protected copyApart(image: Image, parent: Task): Image | undefined {
+    this.counters.forks++
+    const slot = this.kernel.fork(parent.slot)
+    parent.forkResult = -EAGAIN
+    if (slot < 0) return undefined
+    const child = this.child(parent, slot)
+    const pages = pagesOf(image)
+    const copy = this.second(image.program, child, pages)
+    if (!copy) {
+      child.over = signaled(Signal.KILL)
+      this.kernel.forgetChild(slot)
+      this.finish(child)
+      return undefined
+    }
+    copyMemory(image, copy, pages)
+    this.occupy(copy, child)
+    rewind(copy, arenaOf(image), child.entry, this.entrance)
+    parent.forkResult = child.pid
+    return copy
+  }
+  protected child(parent: Task, slot: number): Task {
     const child = this.adoptTask(slot)
     child.argv = parent.argv
     child.environ = parent.environ
+    child.entry = parent.entry
     for (const [which, limit] of parent.limits) child.limits.set(which, limit)
     return child
   }
   protected adoptTask(slot: number): Task {
-    const task = new Task(slot, this.kernel.proc(slot, P.Pid))
+    const { kernel } = this
+    const home = kernel.proc(slot, P.Home)
+    const task = new Task(slot, kernel.proc(home, P.Pid), home, kernel.proc(slot, P.Thread))
+    task.ran = kernel.proc(slot, P.Cpu) / TIME_UNITS
+    this.startClock(task)
     this.tasks.set(slot, task)
     this.files.greet(slot)
     this.kernel.setLoad(this.tasks.size)
     return task
   }
   /** An instance for a program that forked, which had `pages`. */
-  protected second(program: Program, pages: number): Image | undefined {
-    const image = this.instance(program, pages)
+  protected second(program: Program, p: Task, pages: number): Image | undefined {
+    const image = this.instance(program, p, pages)
     if (image) makeForkable(image)
     return image
+  }
+  /** An instance on a memory that already has what the process needs. */
+  private onMemory(program: Program, memory: number): Image | undefined {
+    try {
+      const image = this.threadImage(program, this.shared.get(memory))
+      makeForkable(image)
+      return image
+    } catch (error) {
+      this.options.diagnostic?.(`no instance of ${program.name}: ${String(error)}\n`)
+      return undefined
+    }
   }
   /** Put a saved process back into an instance. */
   protected resume(image: Image, snapshot: Snapshot): Image {
     this.occupy(image, snapshot.proc)
     restore(image, snapshot)
+    rewind(image, snapshot.arena, snapshot.proc.entry, this.entrance)
     forget(snapshot)
     return image
   }
@@ -457,20 +662,29 @@ export abstract class Host implements Lifecycle {
       if (typeof whole === "number") return whole
       const waits = this.await(p, program, () => whole)
       if (waits !== 0) return waits
+      if (program.failed) return -ENOEXEC
     }
     this.counters.execs++
     p.argv = request.argv
     p.environ = request.environ
+    if (this.kernel.hasThreads(p.slot)) return this.replace(p, program)
     this.kernel.prepareExec(p.slot)
-    const away = !program.module || (program.id !== NONE && this.goesAway(p))
+    p.entry = undefined
+    p.threaded = false
+    if (p.image) this.returnMemory(p.image, p)
+    const away = this.hasLane(program) || !program.module || (program.id !== NONE && this.goesAway(p))
     if (away && this.send(p, program, !program.module)) return GONE
     p.next = program
     return GONE
   }
+  /** Whether a program runs in a Worker without the tables and asks over a lane, because it runs JavaScript there. */
+  private hasLane({ id }: Program): boolean {
+    return this.kernel.bell !== undefined && id !== NONE && (this.options.lanes ?? []).includes(this.image.entries[id]!.name)
+  }
   private dirOf(p: Task, path: string): number {
-    this.calls.actFor(p.slot)
+    this.calls.actFor(p.home)
     if (path.charCodeAt(0) === 47) return ROOT_INO
-    return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.slot, P.Cwd) - 1, F.Object))
+    return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.home, P.Cwd) - 1, F.Object))
   }
   private contents(p: Task, path: string, length: number): Uint8Array | number {
     const handle = this.files.open(this.dirOf(p, path), path, 1024, 0)
@@ -487,14 +701,22 @@ export abstract class Host implements Lifecycle {
     return this.exec(p, { executable: names[0]!, argv: interpreterArguments(names.concat(executable), argv), environ }, scripts + 1)
   }
   /** Whether a program that is about to start should do so in another Worker. */
-  private goesAway(p: Task): boolean {
+  protected goesAway(p: Task): boolean {
     if (this.spread === Spread.NONE) return false
     return this.isCrowded(p) || (this.spread !== Spread.CROWDED && this.kernel.isBackground(p.slot)) || (this.spread === Spread.STAGES && this.isStage(p))
   }
   /** Whether a process that is about to start or was just forked should wait for another Worker instead of sharing this one. */
   private mayQueue(p: Task, program: Program, kind: Job): boolean {
-    return this.spread !== Spread.NONE && this.isCrowded(p) && this.kernel.isWorthLeaving(program.id, kind)
+    if (this.spread === Spread.NONE || !this.isCrowded(p)) return false
+    // Of a process that was just forked nobody knows yet whether it is in the background.
+    if (kind === Job.Exec && this.comesFirst(p)) return false
+    return this.kernel.isWorthLeaving(program.id, kind)
   }
+  /**
+   * Whether somebody waits for `p`, while all others here compute in the background. It starts at once then: most
+   * commands are over long before another Worker would be there.
+   */
+  protected abstract comesFirst(p: Task): boolean
   /** Its input or output is a pipe that its parent does not have there. */
   private isStage(p: Task): boolean {
     const parent = this.kernel.proc(p.slot, P.Parent)
@@ -509,7 +731,9 @@ export abstract class Host implements Lifecycle {
   }
   /** Let another Worker start the program of `p`. False when it stays here, which it may not if it `must` go. */
   protected send(p: Task, program: Program, must = false): boolean {
-    p.moved = this.handOver(p, program, must || this.mayQueue(p, program, Job.Exec), { kind: Job.Exec, value: 0, arena: 0, from: 0 }, pack(p.argv, p.environ))
+    const job = { kind: Job.Exec, value: 0, arena: 0, from: 0 }
+    const payload = pack(p.argv, p.environ)
+    p.moved = this.hasLane(program) ? this.giveToLane(p, program, job, payload) : this.handOver(p, program, must || this.mayQueue(p, program, Job.Exec), job, payload)
     if (p.moved) this.counters.sent++
     return p.moved
   }
@@ -523,25 +747,44 @@ export abstract class Host implements Lifecycle {
     forget(snapshot)
     return true
   }
-  private handOver(p: Task, { id: module }: Program, queue: boolean, job: Pick<JobRequest, "kind" | "value" | "arena" | "from">, payload: Uint8Array): boolean {
+  /**
+   * Let another Worker go on with the child of a program with threads, which has `memory` already. The data area is too
+   * small for all that such a program has.
+   */
+  protected sendWithMemory(program: Program, child: Task, arena: number): boolean {
+    return this.sendCaptured(program, { proc: child, bytes: new Uint8Array(0), ranges: [{ from: 0, end: 0 }], pages: 0, arena, shared: false }, true)
+  }
+  private handOver(p: Task, program: Program, queue: boolean, job: JobKind, payload: Uint8Array): boolean {
     const { kernel } = this
     // Only this Worker has a program from a file.
-    if (module === NONE) return false
-    if (!queue && !kernel.hasIdleWorker(module, job.kind)) {
+    if (program.id === NONE) return false
+    if (!queue && !kernel.hasIdleWorker(program.id, job.kind)) {
       this.missed()
       return false
     }
+    const request = this.request(p, p.slot, program, job, payload)
+    if (!request) return false
+    const moved = kernel.dispatchJob(p.slot, request, queue)
+    if (!moved) kernel.releaseBlocks(request.block, request.bytes)
+    if (!moved || kernel.queued > 0) this.missed()
+    return moved
+  }
+  private giveToLane(p: Task, program: Program, job: JobKind, payload: Uint8Array): boolean {
+    const request = this.request(p, p.slot, program, job, payload)
+    if (request) this.kernel.giveJob(p.slot, this.kernel.bell!.worker, request)
+    return request !== undefined
+  }
+  /** Puts what another Worker needs to go on with `p` into the data area, where it belongs to `owner`. */
+  private request(p: Task, owner: number, { id: module }: Program, job: JobKind, payload: Uint8Array): JobRequest | undefined {
+    const { kernel } = this
     const state = packState(p)
     const bytes = state.length + payload.length
-    const block = kernel.reserve(p.slot, bytes)
-    if (block === NONE) return false
+    const block = kernel.reserve(owner, bytes)
+    if (block === NONE) return undefined
     const data = kernel.data(block, bytes)
     data.set(state)
     data.set(payload, state.length)
-    const moved = kernel.dispatchJob(p.slot, { ...job, module, block, bytes }, queue)
-    if (!moved) kernel.releaseBlocks(block, bytes)
-    if (!moved || kernel.queued > 0) this.missed()
-    return moved
+    return { ...job, module, block, bytes }
   }
   /** Take the next process that was sent here, or one from the queue. Answers its instance, ready to run. */
   protected takeJob(mayQueue = true): Image | undefined {
@@ -565,6 +808,7 @@ export abstract class Host implements Lifecycle {
     counters.takenMostMs = Math.max(counters.takenMostMs, waited)
     const task = this.adoptTask(slot)
     const program = this.programs.get(String(job.module))!
+    if (job.kind === Job.Thread) return this.startThread(task, program, job)
     const data = unpackState(kernel.data(job.block, job.bytes), task)
     if (job.kind === Job.Exec) {
       const [argv, environ] = unpack(data)
@@ -572,11 +816,14 @@ export abstract class Host implements Lifecycle {
       task.argv = argv
       task.environ = environ
       task.next = program
+      // It may have been one of several threads before.
+      task.entry = undefined
       return this.launch(task)
     }
     const end = job.from + data.length
-    const pages = end / PAGE
-    const image = this.second(program, pages)
+    const memory = kernel.memoryOf(slot)
+    const pages = memory === NONE ? end / PAGE : kernel.memoryPages(memory)
+    const image = memory === NONE ? this.second(program, task, pages) : this.onMemory(program, memory)
     if (!image) {
       task.over = exited(CANNOT_START)
       this.finish(task)
@@ -585,6 +832,7 @@ export abstract class Host implements Lifecycle {
     task.forkResult = job.value
     this.occupy(image, task)
     restore(image, { proc: task, bytes: data, ranges: [{ from: job.from, end }], pages, arena: job.arena, shared: false })
+    rewind(image, job.arena, task.entry, this.entrance)
     kernel.finishJob(slot)
     return image
   }
@@ -658,19 +906,20 @@ export abstract class Host implements Lifecycle {
   }
 }
 
-/** What a process has in its Worker beside its memory: its alarm, its limits, and before them how many bytes that is. */
-function packState({ alarm, alarmEvery, limits }: Task): Uint8Array {
+/** What a process has in its Worker beside its memory: its alarm, how its thread began, its limits, and before them how many bytes that is. */
+export function packState({ alarm, alarmEvery, entry, limits }: Task): Uint8Array {
   const rows = Array.from(limits, ([which, [soft, hard]]) => [which, soft, hard]).flat()
-  const numbers = new Float64Array([0, alarm + performance.timeOrigin, alarmEvery].concat(rows))
+  const numbers = new Float64Array([0, alarm + performance.timeOrigin, alarmEvery, entry?.number ?? 0, entry?.argument ?? 0].concat(rows))
   numbers[0] = numbers.byteLength
   return new Uint8Array(numbers.buffer)
 }
 /** Gives it to the process here, and answers the bytes after it. */
-function unpackState(data: Uint8Array, p: Task): Uint8Array {
+export function unpackState(data: Uint8Array, p: Task): Uint8Array {
   const length = new Float64Array(data.slice(0, Float64Array.BYTES_PER_ELEMENT).buffer)[0]!
-  const [, alarm, every, ...rows] = new Float64Array(data.slice(0, length).buffer) as unknown as [number, number, number, ...number[]]
+  const [, alarm, every, number, argument, ...rows] = new Float64Array(data.slice(0, length).buffer) as unknown as [number, number, number, number, number, ...number[]]
   p.alarm = alarm - performance.timeOrigin
   p.alarmEvery = every
+  if (number > 0) p.entry = { number, argument }
   for (let at = 0; at < rows.length; at += 3) p.limits.set(rows[at]!, [rows[at + 1]!, rows[at + 2]!])
   return data.subarray(length)
 }
@@ -683,7 +932,7 @@ function pack(argv: StringBlock, environ: StringBlock): Uint8Array {
   record.set(environ.bytes, head.byteLength + argv.bytes.length)
   return record
 }
-function unpack(data: Uint8Array): [StringBlock, StringBlock] {
+export function unpack(data: Uint8Array): [StringBlock, StringBlock] {
   const bytes = data.slice()
   const [argc, argBytes, envc, envBytes] = new Int32Array(bytes.buffer, 0, 4) as unknown as [number, number, number, number]
   const from = 4 * Int32Array.BYTES_PER_ELEMENT

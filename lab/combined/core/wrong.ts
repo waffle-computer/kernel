@@ -15,13 +15,14 @@ const LAB = `${import.meta.dir}/../..`
 const ENDS = PARTS.filter((part) => part.startsWith("stops"))
 const store = await Bun.file(`${LAB}/${PLACES["shared-store"]}`).text()
 /** Every word that these methods of the store note, stored without a note. The whole method is what is replaced. */
-const NOTING = ["take", "newInode", "dirtyInode", "add", "attach", "putName", "dirtyDentry", "touch", "releaseHandle"]
-/** They matter only when a directory is made or a name goes, which the calls here never do. The store's own tests end Workers there. */
-const ELSEWHERE = new Set(["this.inode(ino) + I.PARENT", "p + I.NLINK", "r + D.DIRTY"])
+const NOTING = [
+  "take", "newInode", "dirtyInode", "add", "attach", "countName", "putName", "putSlots", "dirtyDentry", "touch", "setTime", "releaseHandle", "detach", "unlinked", "symlinkStep", "renameStep",
+  "linkStep", "chmodStep",
+]
 const unnoted: readonly Mistake[] = NOTING.flatMap((name) => {
   const [method] = new RegExp(`^  (?:private |protected )?${name}\\(.*?^  }\\n`, "ms").exec(store) ?? []
   if (!method) throw new Error(`no method ${name}`)
-  const noted = Array.from(method.matchAll(/this\.set\((.+), (.+)\)(?=\n| )/g)).filter(([, address]) => !ELSEWHERE.has(address!))
+  const noted = Array.from(method.matchAll(/this\.set\((.+), (.+)\)(?=\n| )/g))
   return noted.map(([line, address, value], i): Mistake => {
     const at = method.split(line)[0]!.length
     return [`not noted in ${name}, ${i + 1}: ${address}`, "shared-store", method, `${method.slice(0, at)}this.w[${address}] = ${value}${method.slice(at + line.length)}`, ENDS]
@@ -47,12 +48,15 @@ const mistakes: readonly Mistake[] = unnoted.concat([
   ["a file that is opened without permission", "lookup", "(isChange ? May.WRITE : 0)", "0"],
   ["a directory that is searched without permission", "lookup", "if (!may(ino, mode, May.SEARCH)) return -Errno.ACCES\n    const own", "const own"],
   ["a file that stays open after its last close", "fast", "    w[r + I.OPENS] = opens - 1\n", ""],
-  ["a mask that misses a signal which is due", "fast", "if ((w[row + P.Pending]! & ~next) !== 0) return SLOW", ""],
+  ["a mask that misses a signal which is due", "fast", "if (((w[row + P.Pending]! | w[process + P.Shared]!) & ~next) !== 0) return SLOW", ""],
   ["a mask that blocks KILL", "fast", "      next &= ~NEVER_BLOCKED\n", ""],
   ["dup2 that forgets who was there", "fast", "    w[oldRefs] = w[oldRefs]! - 1\n", ""],
   ["the last name of a path cut short", "lookup", "word &= low(length & 3)", "word &= low((length & 3) - 1)"],
-  ["a new file that the disk does not hear of", "shared-store", "    w[r + I.AUX] = 0\n    this.dirtyInode(ino)\n", "    w[r + I.AUX] = 0\n"],
+  ["a new file that the disk does not hear of", "shared-store", "    this.dirtyInode(ino)\n    return ino\n", "    return ino\n"],
   ["a new name that the disk does not hear of", "shared-store", "    this.dirtyDentry(d)\n    return d\n", "    return d\n"],
+  ["a file's number that another file had", "shared-store", "this.set(Head.NEXT_FILE, file + 1)", "this.set(Head.NEXT_FILE, file)"],
+  ["two changes at the same time", "shared-store", "isLater ? low : lastLow + 1", "isLater ? low : lastLow"],
+  ["a name that is not counted", "shared-store", "    this.countName(ino, 1)\n    this.dirtyDentry(d)", "    this.dirtyDentry(d)"],
   ["the umask left out", "fast", "mode & ~w[row + P.Umask]!", "mode"],
   ["O_TRUNC left out", "shared-store", "if ((flags & OpenFlag.TRUNC) !== 0 && this.f", "if (flags < 0 && this.f"],
   ["O_EXCL left out", "shared-store", "if ((flags & OpenFlag.EXCL) !== 0) return -Errno.EXIST\n", ""],

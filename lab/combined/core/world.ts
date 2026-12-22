@@ -1,7 +1,6 @@
 /** A small kernel without programs, on which the five calls can be tried. */
 import { SLOW } from "../../abi/gate.ts"
-import type { Seat } from "../../abi/placement.ts"
-import { NO_DEADLINE } from "../../abi/placement.ts"
+import { newSeat, type Seat } from "../../abi/placement.ts"
 import { Guest } from "../../abi/wire.ts"
 import { check } from "../../files/src/shared/check.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, PAGE_WORDS, PageField } from "../../files/src/shared/layout.ts"
@@ -49,7 +48,7 @@ export function stopClock(): void {
   Date.now = () => clock.now
 }
 
-export const idle: Lifecycle = { exec: () => 0, spawn: () => 0, forkReserve: () => 0, tick: () => 0, meteredCalls: 0 }
+export const idle: Lifecycle = { exec: () => 0, spawn: () => 0, forkReserve: () => 0, willFork: () => {}, spawnThread: () => 0, cpuTime: () => 0, tick: () => 0, meteredCalls: 0 }
 function toolImage(): SystemImage {
   const bytes = new SharedArrayBuffer(TOOL.length)
   new Uint8Array(bytes).set(TOOL)
@@ -95,7 +94,7 @@ export function newWorker(memory: SharedArrayBuffer, at: Layout, worker: number,
   const calls = new CombinedCalls(kernel, files, image, idle, step)
   const guest = new Guest()
   guest.bind(new WebAssembly.Memory({ initial: GUEST_PAGES }))
-  const seat: Seat<Task> = { proc: tasks[0]!, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
+  const seat = newSeat(tasks[0]!)
   return { seat, guest, calls, at, words: kernel.words, kernel, files, tasks, five: fiveCalls(calls, seat, guest) }
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
@@ -130,7 +129,7 @@ export function maskIn({ five, calls, seat, kernel }: World, how: number, set: n
 }
 
 /** What furnishes a store, and also the model of one. */
-export type Furnished = Pick<Files, "makeDirs" | "device" | "imageFile" | "put" | "symlink" | "chown" | "chmod">
+export type Furnished = Pick<Files, "actFor" | "makeDirs" | "device" | "imageFile" | "put" | "symlink" | "chown" | "chmod">
 export function furnish(files: Furnished): void {
   for (const path of ["/bin", "/dev", "/etc", "/home/u/pub/deep/er", "/home/v", "/open/d", "/open/e", "/search", "/list"]) files.makeDirs(path)
   files.device("/dev/null", Device.NULL)
@@ -196,7 +195,10 @@ interface Table {
   readonly isFree?: (table: Int32Array, row: number) => boolean
 }
 /** What a new file fills in. The other fields are as they have to be in a free inode already. */
-const IDLE_INODE = [I.UID, I.GID, I.NLINK, I.SIZE, I.SIZE + 1, I.ATIME, I.ATIME + 1, I.MTIME, I.MTIME + 1, I.CTIME, I.CTIME + 1, I.COOKIE, I.AUX]
+const IDLE_INODE = [
+  I.UID, I.GID, I.NLINK, I.SIZE, I.SIZE + 1, I.ATIME, I.ATIME + 1, I.MTIME, I.MTIME + 1, I.CTIME, I.CTIME + 1, I.CONTENTS, I.CONTENTS + 1, I.VOLUME, I.AUX, I.NAMED,
+  I.FILE, I.ABOVE, I.COOKIE,
+]
 const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter((field) => field !== D.PARENT && field !== D.NEXT)
 /** Slots for names that nobody has. Those that hold the rest of a long name have no parent either, so only the list tells. */
 function freeNames({ at, store }: Tables): Set<number> {
@@ -213,8 +215,8 @@ function isVersion(at: Layout, word: number): boolean {
 
 /**
  * Every word that differs, by table, row and place. `undone`: one of them is what an undo left. Then words that nobody
- * looks at may differ, because a change need not note those: fields of free rows, where to look for one, and how often
- * the disk was told.
+ * looks at may differ, because a change need not note those: fields of free rows, where to look for one, how often
+ * the disk was told, and a time that was taken and not used.
  */
 export function differences(a: Tables, b: Tables, undone = false): string[] {
   const { at } = a
@@ -224,7 +226,7 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
     { name: "process", of: "kernel", from: PROC_BASE, rows: MAX_PROCS, words: P.WORDS },
     { name: "file", of: "kernel", from: FILE_BASE, rows: MAX_FILES, words: F.WORDS, idle: [F.Refs, F.Flags, F.Object, F.Aux], isFree: (table, row) => table[row + F.Kind] === FileKind.Free },
     { name: "rest of the kernel", of: "kernel", from: PIPE_BASE, rows: 1, words: DATA_BASE / WORD_BYTES - PIPE_BASE },
-    { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE], isFree: () => true },
+    { name: "store head", of: "store", from: 0, rows: 1, words: Head.WORDS, idle: [Head.CHANGES, Head.DISK_WAKE, Head.LATEST, Head.LATEST + 1], isFree: () => true },
     { name: "bucket", of: "store", from: at.buckets, rows: at.bucketMask + 1, words: 1 },
     { name: "inode", of: "store", from: at.inode, rows: at.inodes, words: I.WORDS, idle: IDLE_INODE, isFree: (table, row) => table[row + I.MODE] === 0 },
     { name: "dentry", of: "store", from: at.dentry, rows: at.dentries, words: D.WORDS, idle: IDLE_NAME, isFree: (table, row) => (table === a.store ? freeA : freeB).has(row) },

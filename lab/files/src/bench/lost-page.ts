@@ -25,9 +25,10 @@ async function round(turn: number): Promise<object> {
   const memory = new SharedArrayBuffer(AT.bytes)
   const w = new Int32Array(memory)
   const name = `lost-${turn}`
+  const life = crypto.randomUUID()
   const disk = new Worker("/lab-disk-worker.js", { type: "module" })
-  await hear(disk, "ready", { memory, at: AT, name, checkpointAt: 1 << 16 })
-  watchDisk(name, w, AT, DISK_OWNER, new AbortController().signal)
+  await hear(disk, "ready", { memory, at: AT, name, life, checkpointAt: 1 << 16 })
+  watchDisk(life, w, AT, DISK_OWNER, new AbortController().signal)
   const programs = PROGRAMS.map(() => new Worker("/lost-worker.js", { type: "module" }))
   try {
     const ended = programs.map((program) => hear<Ended>(program, "ended"))
@@ -50,7 +51,5 @@ async function round(turn: number): Promise<object> {
   const rows: Record<string, unknown>[] = []
   for (let i = 0; i < (arg.rounds ?? 20); i++) rows.push({ ...(await round(i).catch((error: Error) => ({ ok: false, error: error.message }))) })
   const heard = rows.flatMap((row) => (row.heardMs as number[] | undefined) ?? [])
-  const root = await navigator.storage.getDirectory()
-  for (let i = 0; i < rows.length; i++) await root.removeEntry(`lost-${i}`).catch(() => undefined)
   return { rounds: rows.length, passed: rows.filter((row) => row.ok).length, diedWithTheLock: rows.filter((row) => row.lockedBy === DISK_OWNER).length, heardMs: heard.length > 0 ? summary(heard) : undefined, rows }
 }

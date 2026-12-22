@@ -1,16 +1,22 @@
-import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store } from "../store.ts"
+import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store, Time } from "../store.ts"
+import { highOf, lowOf, putNs, TIME_NOW } from "../time.ts"
 import {
-  DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
-  OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
+  COLD_MAP, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout, fileAt,
+  FIRST_COOKIE, LAST_COOKIE, LAST_FILE, MapPage, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, STEP_PAGES,
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
-import { Last, type Lookup, makeLookup, May, TEXT_LIMIT, Who } from "./lookup.ts"
+import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
 import { settle, undoAll } from "./undo.ts"
 
 /** A reader met a half-made change: read again. Never an errno. */
 const TORN = -100_000
 /** A change needs the page in `cold`, which is only on disk. Never an errno. */
 const COLD = -100_001
+/**
+ * One call asks for this many directories. More means that the names it needs do not fit in memory together, and that
+ * each one it gets pushes out another.
+ */
+const NAME_TRIES = 4096
 /** How often a write that finds no free page asks the disk for some. */
 const ROOM_TRIES = 6
 /** A change needs at most three cold pages. When they do not come together, unsaved pages leave them no room. */
@@ -41,8 +47,6 @@ export const stepPages = (at: Layout): number => Math.min(STEP_PAGES, at.pages >
  */
 const setAside = (at: Layout): number => at.pages >> 4
 const modest = (at: Layout): number => Math.max(4, at.pages >> 6)
-/** The first two places in a directory are `.` and `..`. */
-const FIRST_COOKIE = 3
 /** More version words than one change opens. */
 const OPENED_MOST = 16
 
@@ -57,6 +61,8 @@ interface Listed { readonly name: string; readonly ino: number; readonly type: n
 export interface PageLoader {
   /** Bring pages of an inode into memory. 0, or -errno. */
   load(ino: number, firstPage: number, count: number): number
+  /** Bring the names of a directory into memory, with the inodes they lead to. 0, or -errno. */
+  names(directory: number): number
 }
 
 /**
@@ -112,7 +118,7 @@ export class SharedStore implements Store {
     this.paths.who[Who.UID] = uid
     this.paths.who[Who.GID] = gid
   }
-  private get uid(): number {
+  protected get uid(): number {
     return this.paths.who[Who.UID]!
   }
 
@@ -122,6 +128,7 @@ export class SharedStore implements Store {
     w[Head.PAGE_AT] = at.page
     w[Head.PAGES] = at.pages
     w[Head.INODE_HIGH] = ROOT_INO + 1
+    w[Head.NEXT_FILE] = ROOT_INO + 1
     w[Head.DENTRY_HIGH] = 1
     w[Head.PAGE_HIGH] = 1
     w[Head.HANDLE_HIGH] = 1
@@ -134,8 +141,9 @@ export class SharedStore implements Store {
     w[root + I.NLINK] = 2
     w[root + I.PARENT] = ROOT_INO
     w[root + I.COOKIE] = FIRST_COOKIE
-    const f = new Float64Array(memory, at.base * 4)
-    for (const field of [I.ATIME, I.MTIME, I.CTIME]) f[(root + field) >> 1] = Date.now()
+    w[root + I.FILE] = ROOT_INO
+    const now = Date.now()
+    for (const time of [root + I.ATIME, root + I.MTIME, root + I.CTIME, Head.LATEST]) w.set([lowOf(now), highOf(now)], time)
   }
 
   // ---- The operation frame ----
@@ -327,17 +335,21 @@ export class SharedStore implements Store {
     const r = this.inode(ino)
     const mode = w[r + I.MODE]!
     if (mode === 0) return TORN
-    out.ino = ino
+    out.ino = fileAt(w, this.at, ino)
+    out.row = ino
+    out.volume = w[r + I.VOLUME]!
     out.type = mode >>> 16
-    out.mode = mode & 0xffff
+    out.mode = mode & PERMISSIONS
     out.uid = w[r + I.UID]!
     out.gid = w[r + I.GID]!
     out.aux = out.type === FileType.DIR ? 0 : w[r + I.AUX]!
     out.nlink = w[r + I.NLINK]!
     out.size = this.readFloat(r + I.SIZE)
-    out.atime = this.readFloat(r + I.ATIME)
-    out.mtime = this.readFloat(r + I.MTIME)
-    out.ctime = this.readFloat(r + I.CTIME)
+    const { times } = out
+    for (let i = 0; i < Time.CONTENTS; i++) times[i] = w[r + I.ATIME + i]!
+    const hasContents = out.type !== FileType.DIR
+    times[Time.CONTENTS] = hasContents ? w[r + I.CONTENTS]! : 0
+    times[Time.CONTENTS + 1] = hasContents ? w[r + I.CONTENTS + 1]! : 0
     return 0
   }
 
@@ -397,7 +409,10 @@ export class SharedStore implements Store {
   placeFor(dir: number, path: string): number {
     const parent = this.parentOf(dir, path)
     if (parent < 0) return parent
-    return this.last !== Last.NAME || this.paths.entry(parent) !== 0 ? -Errno.EXIST : parent
+    if (this.last !== Last.NAME) return -Errno.EXIST
+    const d = this.paths.entry(parent)
+    if (d === 0) return parent
+    return d < 0 ? d : -Errno.EXIST
   }
   private get last(): Last {
     return this.paths.who[Who.LAST]!
@@ -435,26 +450,47 @@ export class SharedStore implements Store {
     return next
   }
 
-  private newInode(type: number, mode: number, now: number): number {
+  /** For a name in `parent`. The time must have been taken. */
+  private newInode(parent: number, type: number, mode: number): number {
+    const file = this.nextFile()
+    if (file === 0) return 0
     const ino = this.take(Head.INODE_FREE, Head.INODE_HIGH, this.at.inode, I.WORDS, this.at.inodes, I.DIRTY)
     if (ino === 0) return 0
-    const { f, w } = this
     const r = this.inode(ino)
     this.openInode(r)
     this.set(r + I.MODE, (type << 16) | mode)
     this.set(r + I.DIRTY, 0)
     // The other words of a free inode mean nothing, so an undo need not know them.
+    const { w, now, latest } = this
+    const isDirectory = type === FileType.DIR
     w[r + I.UID] = this.paths.who[Who.UID]!
     w[r + I.GID] = this.paths.who[Who.GID]!
-    w[r + I.NLINK] = type === FileType.DIR ? 2 : 1
-    f[(r + I.SIZE) >> 1] = 0
-    f[(r + I.ATIME) >> 1] = now
-    f[(r + I.MTIME) >> 1] = now
-    f[(r + I.CTIME) >> 1] = now
-    w[r + I.COOKIE] = FIRST_COOKIE
+    w[r + I.NLINK] = isDirectory ? 2 : 1
+    this.f[(r + I.SIZE) >> 1] = 0
+    w[r + I.ATIME] = w[r + I.MTIME] = now[0]!
+    w[r + I.ATIME + 1] = w[r + I.MTIME + 1] = now[1]!
+    w[r + I.CTIME] = latest[0]!
+    w[r + I.CTIME + 1] = latest[1]!
+    // Of a directory these are its first and its last name.
+    w[r + I.CONTENTS] = isDirectory ? 0 : latest[0]!
+    w[r + I.CONTENTS + 1] = isDirectory ? 0 : latest[1]!
+    w[r + I.VOLUME] = w[this.inode(parent) + I.VOLUME]!
     w[r + I.AUX] = 0
+    w[r + I.NAMED] = 0
+    w[r + I.FILE] = file
+    // Of a file these are pages that it does not have yet, and a directory may have left something there.
+    w[r + I.ABOVE] = 0
+    w[r + I.COOKIE] = isDirectory ? FIRST_COOKIE : 0
     this.dirtyInode(ino)
     return ino
+  }
+
+  /** A number that no file of this volume ever had, or 0 when all have been used up. */
+  private nextFile(): number {
+    const file = this.w[Head.NEXT_FILE]!
+    if (file > LAST_FILE) return 0
+    this.set(Head.NEXT_FILE, file + 1)
+    return file
   }
 
   protected dirtyInode(ino: number): void {
@@ -478,7 +514,7 @@ export class SharedStore implements Store {
     this.takenSince = commits
     this.spared = this.taken + count > modest(this.at) ? setAside(this.at) : 0
   }
-  /** A page for contents, or for a map when `index` is -1. */
+  /** A page for contents, or for a map when `index` is one of `MapPage`. */
   private newPage(ino: number, index: number): number {
     const page = (index < 0 ? 0 : this.pageAgain()) || this.freshPage()
     if (page === 0) return 0
@@ -548,22 +584,28 @@ export class SharedStore implements Store {
 
   // ---- A file's page map ----
 
-  /** Word that holds the page number of page `index`, or 0 when its map page is missing. `make` adds those. */
+  /** Word that holds the page number of page `index`, 0 when its map page is missing, or `COLD_MAP`. `make` adds missing ones. */
   private slotOf(ino: number, index: number, make: boolean): number {
     const r = this.inode(ino)
     if (index < DIRECT_PAGES) return r + I.DIRECT + index
     let rest = index - DIRECT_PAGES
-    if (rest < PAGE_WORDS) return this.within(ino, r + I.INDIRECT, rest, make)
+    if (rest < PAGE_WORDS) return this.within(ino, r + I.INDIRECT, MapPage.FIRST, rest, make)
     rest -= PAGE_WORDS
-    const middle = this.within(ino, r + I.DOUBLE, Math.floor(rest / PAGE_WORDS), make)
-    return middle === 0 ? 0 : this.within(ino, middle, rest % PAGE_WORDS, make)
+    const which = Math.floor(rest / PAGE_WORDS)
+    const middle = this.within(ino, r + I.DOUBLE, MapPage.MAPS, which, make)
+    return middle <= 0 ? middle : this.within(ino, middle, MapPage.OTHERS - which, rest % PAGE_WORDS, make)
+  }
+  /** What a word found by `slotOf` says: a page, 0 for none, or less for one that is only on disk. */
+  private pageAt(slot: number): number {
+    return slot > 0 ? this.w[slot]! : slot
   }
 
-  private within(ino: number, pointer: number, index: number, make: boolean): number {
+  private within(ino: number, pointer: number, map: number, index: number, make: boolean): number {
     let page = this.w[pointer]!
+    if (page < 0) return COLD_MAP
     if (page === 0) {
       if (!make) return 0
-      page = this.newPage(ino, -1)
+      page = this.newPage(ino, map)
       if (page === 0) return 0
       this.w.fill(0, this.at.page + page * PAGE_WORDS, this.at.page + (page + 1) * PAGE_WORDS)
       this.set(pointer, page)
@@ -638,6 +680,7 @@ export class SharedStore implements Store {
       // A slash at the end asks for a directory, and this makes files.
       if (this.last !== Last.NAME || paths.who[Who.SLASH_BEHIND] !== 0) return -Errno.ISDIR
       const d = paths.entry(parent)
+      if (d < 0) return d
       if (d === 0) {
         this.created = true
         return this.add(parent, FileType.FILE, mode & 0o777)
@@ -662,31 +705,68 @@ export class SharedStore implements Store {
     const refused = this.refuseNew(parent)
     if (refused !== 0) return refused
     if (this.isDiskFull()) return -Errno.NOSPC
-    const now = Date.now()
+    this.takeTime()
     this.openNames()
-    const ino = this.newInode(type, mode, now)
+    const ino = this.newInode(parent, type, mode)
     if (ino === 0 || this.attach(parent, ino) === 0) return -Errno.NOSPC
     const p = this.inode(parent)
     if (type === FileType.DIR) {
       this.set(this.inode(ino) + I.PARENT, parent)
       this.set(p + I.NLINK, this.w[p + I.NLINK]! + 1)
     }
-    this.touch(parent, now)
+    this.touch(parent)
     return ino
   }
 
-  /** A directory's or file's contents changed now. */
-  protected touch(ino: number, now: number): void {
+  // ---- Times ----
+
+  /** The time that programs are told, and the one that no other change has. The same, unless the clock was put back. */
+  private readonly now = new Int32Array(2)
+  private readonly latest = new Int32Array(2)
+
+  /**
+   * Take the time for a change, with the lock held. Each one is later than all before it in this volume, if only by a
+   * nanosecond. So "status changed" and `CONTENTS` say which version of a file somebody has seen. It is not undone:
+   * nobody minds a time that was not used.
+   */
+  protected takeTime(): void {
+    const { w, now, latest } = this
+    const ms = Date.now()
+    const low = lowOf(ms)
+    const high = highOf(ms)
+    const lastLow = w[Head.LATEST]!
+    const lastHigh = w[Head.LATEST + 1]!
+    const isLater = high > lastHigh || (high === lastHigh && low >>> 0 > lastLow >>> 0)
+    latest[0] = isLater ? low : lastLow + 1
+    latest[1] = isLater ? high : lastHigh + (lastLow === -1 ? 1 : 0)
+    // Many changes in one millisecond keep their order in what programs see. A clock that was put back shows.
+    const isPutBack = lastHigh - high > 1
+    now[0] = isPutBack ? low : latest[0]!
+    now[1] = isPutBack ? high : latest[1]!
+    w[Head.LATEST] = latest[0]!
+    w[Head.LATEST + 1] = latest[1]!
+  }
+  /** The high half is nearly always what it was. */
+  private setTime(address: number, time: Int32Array): void {
+    this.set(address, time[0]!)
+    if (this.w[address + 1] !== time[1]) this.set(address + 1, time[1]!)
+  }
+
+  /** A directory's or file's contents changed at the time that was taken. */
+  protected touch(ino: number): void {
     const r = this.inode(ino)
     this.openInode(r)
-    this.setFloat(r + I.MTIME, now)
-    this.setFloat(r + I.CTIME, now)
+    this.setTime(r + I.MTIME, this.now)
+    this.setTime(r + I.CTIME, this.latest)
+    if (this.w[r + I.MODE]! >>> 16 !== FileType.DIR) this.setTime(r + I.CONTENTS, this.latest)
     this.dirtyInode(ino)
   }
 
   /** Give the name that was looked up last to `ino`, in `parent`. The names are open. 0 when there is no room. */
   private attach(parent: number, ino: number): number {
     const w = this.w
+    const p = this.inode(parent)
+    if (w[p + I.COOKIE]! > LAST_COOKIE) return 0
     const d = this.take(Head.DENTRY_FREE, Head.DENTRY_HIGH, this.at.dentry, D.WORDS, this.at.dentries, D.NEXT)
     if (d === 0) return 0
     const r = this.at.dentry + d * D.WORDS
@@ -695,7 +775,6 @@ export class SharedStore implements Store {
     this.set(r + D.NEXT, 0)
     if (!this.putName(r)) return 0
     const { who } = this.paths
-    const p = this.inode(parent)
     const bucket = this.paths.bucketOf(parent, who[Who.NAME_HASH]!)
     const last = w[p + I.LAST]!
     this.openInode(p)
@@ -711,8 +790,15 @@ export class SharedStore implements Store {
     this.set(p + I.LAST, d)
     this.set(p + I.COOKIE, w[p + I.COOKIE]! + 1)
     this.set(p + I.COUNT, w[p + I.COUNT]! + 1)
+    this.countName(ino, 1)
     this.dirtyDentry(d)
     return d
+  }
+
+  /** Anything but a directory got a name in memory, or lost one. */
+  private countName(ino: number, change: number): void {
+    const r = this.inode(ino)
+    if (this.w[r + I.MODE]! >>> 16 !== FileType.DIR) this.set(r + I.NAMED, this.w[r + I.NAMED]! + change)
   }
 
   private putName(r: number): boolean {
@@ -723,7 +809,11 @@ export class SharedStore implements Store {
       for (let i = 0; i < count; i++) w[r + D.NAME + i] = name[i]!
       return true
     }
-    let link = r + D.NAME
+    return this.putSlots(r + D.NAME, name, count)
+  }
+  /** Put words into slots of their own, one after another, and the number of the first one at `link`. */
+  private putSlots(link: number, words: Int32Array, count: number): boolean {
+    const { w } = this
     for (let i = 0; i < count; i += OVERFLOW_WORDS) {
       const slot = this.take(Head.DENTRY_FREE, Head.DENTRY_HIGH, this.at.dentry, D.WORDS, this.at.dentries, D.NEXT)
       if (slot === 0) return false
@@ -733,7 +823,7 @@ export class SharedStore implements Store {
       w[link] = slot
       link = at + O.NEXT
       w[link] = 0
-      for (let j = 0; j < OVERFLOW_WORDS && i + j < count; j++) w[at + O.NAME + j] = name[i + j]!
+      for (let j = 0; j < OVERFLOW_WORDS && i + j < count; j++) w[at + O.NAME + j] = words[i + j]!
     }
     return true
   }
@@ -763,6 +853,7 @@ export class SharedStore implements Store {
     this.set(previous === 0 ? p + I.FIRST : at + previous * D.WORDS + D.NEXT, next)
     this.set(next === 0 ? p + I.LAST : at + next * D.WORDS + D.PREVIOUS, previous)
     this.set(p + I.COUNT, w[p + I.COUNT]! - 1)
+    this.countName(w[r + D.CHILD]!, -1)
     if (!this.durable) return this.freeDentry(d)
     // The disk may know this name: keep the slot until a commit has written that it is gone.
     this.set(r + D.LENGTH, w[r + D.LENGTH]! | DentryFlag.GONE)
@@ -773,14 +864,15 @@ export class SharedStore implements Store {
     const w = this.w
     const r = this.at.dentry + d * D.WORDS
     const length = w[r + D.LENGTH]! & 0xffff
-    if (length > INLINE_NAME_WORDS * 4) {
-      for (let slot = w[r + D.NAME]!; slot !== 0; ) {
-        const next = w[this.at.dentry + slot * D.WORDS + O.NEXT]!
-        this.releaseSlot(slot)
-        slot = next
-      }
-    }
+    if (length > INLINE_NAME_WORDS * 4) this.releaseSlots(w[r + D.NAME]!)
     this.releaseSlot(d)
+  }
+  private releaseSlots(first: number): void {
+    for (let slot = first; slot !== 0; ) {
+      const next = this.w[this.at.dentry + slot * D.WORDS + O.NEXT]!
+      this.releaseSlot(slot)
+      slot = next
+    }
   }
 
   private releaseSlot(d: number): void {
@@ -809,7 +901,10 @@ export class SharedStore implements Store {
     this.set(Head.HANDLE_FREE, handle)
     const r = this.inode(ino)
     this.set(r + I.OPENS, w[r + I.OPENS]! - 1)
-    if (w[r + I.OPENS] === 0 && w[r + I.NLINK] === 0) this.set(Head.DYING, ino)
+    if (w[r + I.OPENS] !== 0) return
+    if (w[r + I.NLINK] === 0) this.set(Head.DYING, ino)
+    // Its names are all on disk. The disk Worker may take the row back once it has seen it.
+    else if (this.durable && w[r + I.NAMED] === 0 && w[r + I.MODE]! >>> 16 !== FileType.DIR) this.dirtyInode(ino)
   }
   /** End a change that may have left a file which nothing names or holds. */
   protected endAndFree(): number {
@@ -831,12 +926,21 @@ export class SharedStore implements Store {
     const w = this.w
     this.fresh()
     for (let ino = w[Head.DYING]!; ino !== 0; ino = w[Head.DYING]!) {
-      const r = this.inode(ino)
-      const pages = Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE)
-      this.cut(ino, Math.max(0, pages - STEP_PAGES) * PAGE)
-      if (pages <= STEP_PAGES) this.forget(ino)
+      this.drop(ino)
       this.finish()
     }
+  }
+
+  private drop(ino: number): void {
+    const r = this.inode(ino)
+    if (this.w[r + I.MODE]! >>> 16 === FileType.LINK) {
+      this.releaseSlots(this.w[r + I.DIRECT]!)
+      this.set(r + I.DIRECT, 0)
+      return this.forget(ino)
+    }
+    const pages = Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE)
+    this.cut(ino, Math.max(0, pages - STEP_PAGES) * PAGE)
+    if (pages <= STEP_PAGES) this.forget(ino)
   }
 
   /** Nothing names or holds `ino` any more, and it has no pages. */
@@ -864,7 +968,8 @@ export class SharedStore implements Store {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
     const r = this.inode(ino)
-    if (this.w[r + I.MODE]! >>> 16 === FileType.DIR) return -Errno.ISDIR
+    const type = this.w[r + I.MODE]! >>> 16
+    if (type !== FileType.FILE) return type === FileType.DIR ? -Errno.ISDIR : -Errno.BADF
     // The whole range is read again after each fetch, so that it shows one state of the file. That needs all its pages
     // in memory at once. When they push each other out, the read goes on from where it was, page by page.
     let kept = 0
@@ -872,10 +977,12 @@ export class SharedStore implements Store {
     for (;;) {
       const n = this.consistent(r + I.SEQ, this.copyOut, ino, kept === 0 ? into : into.subarray(kept), position + kept)
       if (this.cold < 0) return kept + n
-      if (this.cold <= furthest) kept += n
+      const all = kept + n
+      if (this.cold <= furthest) kept = all
       furthest = Math.max(furthest, this.cold)
       const errno = this.fetch(ino, Math.ceil((position + into.length) / PAGE) - this.cold)
-      if (errno < 0) return errno
+      // What comes before the page that cannot be read is right. The next read gets the error.
+      if (errno < 0) return all > 0 ? all : errno
     }
   }
   /** First page a read or a change found on disk only, or -1. */
@@ -890,8 +997,7 @@ export class SharedStore implements Store {
     while (done < length) {
       const at = position + done
       const index = Math.floor(at / PAGE)
-      const slot = this.slotOf(ino, index, false)
-      const page = slot === 0 ? 0 : this.w[slot]!
+      const page = this.pageAt(this.slotOf(ino, index, false))
       if (page < 0) {
         this.cold = index
         return done
@@ -913,8 +1019,7 @@ export class SharedStore implements Store {
 
   private follows(ino: number, index: number, page: number, offset: number): boolean {
     const step = offset / PAGE
-    const slot = this.slotOf(ino, index + step, false)
-    return slot !== 0 && this.w[slot]! === page + step
+    return this.pageAt(this.slotOf(ino, index + step, false)) === page + step
   }
 
   write(handle: number, from: Uint8Array, position: number): number {
@@ -943,8 +1048,14 @@ export class SharedStore implements Store {
   withRoom<A, B, C, Z>(ino: number, change: (a: A, b: B, c: C, d: Z) => number, a: A, b?: B, c?: C, d?: Z): number {
     let tries = 0
     let fetched = 0
+    let named = 0
     for (;;) {
       const result = change.call(this, a, b as B, c as C, d as Z)
+      if (result === NAMELESS) {
+        const errno = ++named > NAME_TRIES ? -Errno.NOMEM : this.bringNames(this.paths.who[Who.ABSENT]!)
+        if (errno < 0) return errno
+        continue
+      }
       if (result === COLD && fetched < COLD_TRIES) {
         fetched++
         const errno = this.fetch(ino, 1)
@@ -978,6 +1089,10 @@ export class SharedStore implements Store {
     return this.loader ? this.loader.load(ino, this.cold, count) : -Errno.IO
   }
 
+  private bringNames(directory: number): number {
+    return this.loader ? this.loader.names(directory) : -Errno.IO
+  }
+
   private writeStep(handle: number, all: Uint8Array, position: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
@@ -986,6 +1101,7 @@ export class SharedStore implements Store {
     if (this.isDiskFull()) return this.abort(-Errno.NOSPC)
     this.plan(Math.ceil(all.length / PAGE))
     const r = this.inode(ino)
+    if (this.w[r + I.MODE]! >>> 16 !== FileType.FILE) return this.abort(-Errno.BADF)
     const flags = this.w[this.at.handle + handle * H.WORDS + H.FLAGS]!
     const size = this.f[(r + I.SIZE) >> 1]!
     const start = position < 0 || (flags & OpenFlag.APPEND) !== 0 ? size : position
@@ -996,7 +1112,8 @@ export class SharedStore implements Store {
     if (errno !== 0) return this.abort(errno)
     this.freeReplaced()
     if (start + from.length > size) this.setFloat(r + I.SIZE, start + from.length)
-    this.touch(ino, Date.now())
+    this.takeTime()
+    this.touch(ino)
     this.end()
     return from.length
   }
@@ -1015,13 +1132,13 @@ export class SharedStore implements Store {
     for (let index = first; index <= last; index++) {
       const slot = this.slotOf(ino, index, true)
       if (slot === 0) return -Errno.NOSPC
-      const old = this.w[slot]!
+      const old = this.pageAt(slot)
       const offset = index === first ? start % PAGE : 0
       const at = index * PAGE + offset - start
       const n = Math.min(PAGE - offset, from.length - at)
       const whole = offset === 0 && (n === PAGE || index * PAGE + n >= size)
-      // What is replaced entirely need not be fetched first.
-      if (old < 0 && !whole) {
+      // What is replaced entirely need not be fetched first, but its place in the map must be there.
+      if (slot < 0 || (old < 0 && !whole)) {
         this.cold = index
         return COLD
       }
@@ -1051,7 +1168,7 @@ export class SharedStore implements Store {
     const within = size % PAGE
     const index = Math.floor(size / PAGE)
     const slot = within === 0 ? 0 : this.slotOf(ino, index, false)
-    const old = slot === 0 ? 0 : this.w[slot]!
+    const old = this.pageAt(slot)
     if (old === 0) return 0
     if (old < 0) {
       this.cold = index
@@ -1104,7 +1221,7 @@ export class SharedStore implements Store {
 
   truncate(handle: number, size: number): number {
     const ino = this.handleInode(handle)
-    if (ino === 0) return -Errno.BADF
+    if (ino === 0 || this.w[this.inode(ino) + I.MODE]! >>> 16 !== FileType.FILE) return -Errno.BADF
     if (size > SIZE_MOST) return -Errno.FBIG
     return this.withRoom(ino, this.truncateStep, ino, size)
   }
@@ -1133,7 +1250,12 @@ export class SharedStore implements Store {
     if (this.durable && keep < this.w[r + I.CUT]!) this.set(r + I.CUT, keep)
     for (let index = Math.ceil(old / PAGE) - 1; index >= keep; index--) {
       const slot = this.slotOf(ino, index, false)
-      const page = slot === 0 ? 0 : this.w[slot]!
+      if (slot <= 0) {
+        // The whole map page is missing. One on disk is made later without the pages past `CUT`.
+        index -= (index - DIRECT_PAGES) % PAGE_WORDS
+        continue
+      }
+      const page = this.w[slot]!
       if (page !== 0) this.set(slot, 0)
       if (page > 0) this.freePage(page)
     }
@@ -1142,7 +1264,8 @@ export class SharedStore implements Store {
     if (errno !== 0) return errno
     this.freeReplaced()
     this.setFloat(r + I.SIZE, size)
-    this.touch(ino, Date.now())
+    this.takeTime()
+    this.touch(ino)
     return 0
   }
 
@@ -1154,23 +1277,22 @@ export class SharedStore implements Store {
       const from = Math.max(0, Math.ceil((keep - DIRECT_PAGES - PAGE_WORDS) / PAGE_WORDS))
       for (let i = from; i < PAGE_WORDS; i++) {
         const slot = this.at.page + double * PAGE_WORDS + i
-        const page = w[slot]!
-        if (page === 0) continue
-        this.set(slot, 0)
-        this.freePage(page)
-      }
-      if (keep <= DIRECT_PAGES + PAGE_WORDS) {
-        this.set(r + I.DOUBLE, 0)
-        this.freePage(double)
+        if (w[slot] !== 0) this.dropMap(slot)
       }
     }
-    if (keep <= DIRECT_PAGES && w[r + I.INDIRECT]! > 0) {
-      this.freePage(w[r + I.INDIRECT]!)
-      this.set(r + I.INDIRECT, 0)
-    }
+    if (keep <= DIRECT_PAGES + PAGE_WORDS && double !== 0) this.dropMap(r + I.DOUBLE)
+    if (keep <= DIRECT_PAGES && w[r + I.INDIRECT] !== 0) this.dropMap(r + I.INDIRECT)
+  }
+  private dropMap(pointer: number): void {
+    const page = this.w[pointer]!
+    this.set(pointer, 0)
+    if (page > 0) this.freePage(page)
   }
 
   stat(dir: number, path: string, follow: boolean, out: Stat): number {
+    return this.withRoom(0, this.statStep, dir, path, follow, out)
+  }
+  private statStep(dir: number, path: string, follow: boolean, out: Stat): number {
     for (;;) {
       const ino = this.find(dir, path, follow)
       if (ino < 0) return ino
@@ -1197,14 +1319,19 @@ export class SharedStore implements Store {
     if (ino === 0) return -Errno.BADF
     const r = this.inode(ino)
     if (w[r + I.MODE]! >>> 16 !== FileType.DIR) return -Errno.NOTDIR
-    if (cookie < 1 && !sink(".", ino, FileType.DIR, 1)) return 0
-    if (cookie < 2 && !sink("..", w[r + I.PARENT]!, FileType.DIR, 2)) return 0
+    if (cookie < 1 && !sink(".", fileAt(w, this.at, ino), FileType.DIR, 1)) return 0
+    if (cookie < 2 && !sink("..", fileAt(w, this.at, this.paths.above(ino)), FileType.DIR, 2)) return 0
     // Copy a batch in one consistent read, then hand it out: the sink may write guest memory.
     let after = Math.max(cookie, 2)
     const hint = this.at.handle + handle * H.WORDS + H.DIR_AT
     for (;;) {
       const batch: Listed[] = []
-      this.consistent(r + I.SEQ, this.list, handle, after, batch)
+      const found = this.consistent(r + I.SEQ, this.list, handle, after, batch)
+      if (found === NAMELESS) {
+        const errno = this.bringNames(ino)
+        if (errno < 0) return errno
+        continue
+      }
       if (batch.length === 0) return 0
       for (const e of batch) {
         if (!sink(e.name, e.ino, e.type, e.cookie)) return 0
@@ -1219,11 +1346,12 @@ export class SharedStore implements Store {
     const { w, at } = this
     const ino = this.handleInode(handle)
     batch.length = 0
+    if (w[this.inode(ino) + I.ABSENT] !== 0) return NAMELESS
     let d = this.entryAfter(this.inode(ino), ino, after, w[at.handle + handle * H.WORDS + H.DIR_AT]!)
     while (d > 0 && batch.length < LISTED_AT_ONCE) {
       const e = at.dentry + d * D.WORDS
       const child = w[e + D.CHILD]!
-      batch.push({ name: this.nameOf(d), ino: child, type: w[this.inode(child) + I.MODE]! >>> 16, cookie: w[e + D.COOKIE]!, d })
+      batch.push({ name: this.nameOf(d), ino: fileAt(w, at, child), type: w[this.inode(child) + I.MODE]! >>> 16, cookie: w[e + D.COOKIE]!, d })
       d = w[e + D.NEXT]!
     }
     return d === TORN ? TORN : 0
@@ -1247,8 +1375,6 @@ export class SharedStore implements Store {
   }
 
   mkdir(dir: number, path: string, mode: number): number {
-    const result = this.mkdirStep(dir, path, mode)
-    if (result !== -Errno.NOSPC || !this.durable) return result
     return this.withRoom(0, this.mkdirStep, dir, path, mode)
   }
   private mkdirStep(dir: number, path: string, mode: number): number {
@@ -1268,13 +1394,16 @@ export class SharedStore implements Store {
   }
 
   private removeName(dir: number, path: string, directory: boolean): number {
+    return this.withRoom(0, this.removeStep, dir, path, directory)
+  }
+  private removeStep(dir: number, path: string, directory: boolean): number {
     const w = this.w
     this.begin()
     const parent = this.parentOf(dir, path)
     if (parent < 0) return this.abort(parent)
     if (this.last !== Last.NAME) return this.abort(this.keepsDots(directory))
     const d = this.paths.entry(parent)
-    if (d === 0) return this.abort(-Errno.NOENT)
+    if (d <= 0) return this.abort(d < 0 ? d : -Errno.NOENT)
     if (!this.mayChange(parent)) return this.abort(-Errno.ACCES)
     const ino = this.childOf(d)
     const isDirectory = this.typeAt(ino) === FileType.DIR
@@ -1284,31 +1413,30 @@ export class SharedStore implements Store {
     this.openNames()
     this.openMoved()
     this.detach(d)
-    const now = Date.now()
-    this.unlinked(parent, ino, now)
-    this.touch(parent, now)
+    this.takeTime()
+    this.unlinked(parent, ino)
+    this.touch(parent)
     return this.endAndDrop(ino)
   }
 
   /** `parent` lost a name of `ino`. */
-  private unlinked(parent: number, ino: number, now: number): void {
+  private unlinked(parent: number, ino: number): void {
     const w = this.w
     const r = this.inode(ino)
     this.openInode(r)
     if (w[r + I.MODE]! >>> 16 === FileType.DIR) {
       this.set(r + I.NLINK, 0)
+      this.set(r + I.ABOVE, fileAt(w, this.at, parent))
       const p = this.inode(parent)
       this.set(p + I.NLINK, w[p + I.NLINK]! - 1)
     } else {
       this.set(r + I.NLINK, w[r + I.NLINK]! - 1)
     }
-    this.setFloat(r + I.CTIME, now)
+    this.setTime(r + I.CTIME, this.latest)
     this.dirtyInode(ino)
   }
 
   rename(fromDir: number, from: string, toDir: number, to: string): number {
-    const result = this.renameStep(fromDir, from, toDir, to)
-    if (result !== -Errno.NOSPC || !this.durable) return result
     return this.withRoom(0, this.renameStep, fromDir, from, toDir, to)
   }
   private renameStep(fromDir: number, from: string, toDir: number, to: string): number {
@@ -1318,15 +1446,17 @@ export class SharedStore implements Store {
     if (source < 0) return this.abort(source)
     if (this.last !== Last.NAME) return this.abort(-Errno.BUSY)
     const d = this.paths.entry(source)
-    if (d === 0) return this.abort(-Errno.NOENT)
+    if (d <= 0) return this.abort(d < 0 ? d : -Errno.NOENT)
     const ino = this.childOf(d)
     const isDirectory = this.typeAt(ino) === FileType.DIR
     // From here on the name that was looked up last is the new one.
     const target = this.parentOf(toDir, to)
     if (target < 0) return this.abort(target)
     if (this.last !== Last.NAME) return this.abort(-Errno.BUSY)
+    if (w[this.inode(target) + I.NLINK] === 0) return this.abort(-Errno.NOENT)
     for (let up = target; isDirectory && up !== ROOT_INO; up = w[this.inode(up) + I.PARENT]!) if (up === ino) return this.abort(-Errno.INVAL)
     const over = this.paths.entry(target)
+    if (over < 0) return this.abort(over)
     const old = over === 0 ? 0 : this.childOf(over)
     if (old === ino) return this.abort(0)
     if (old !== 0) {
@@ -1343,26 +1473,24 @@ export class SharedStore implements Store {
     if (this.attach(target, ino) === 0) return this.abort(-Errno.NOSPC)
     this.detach(d)
     if (over !== 0) this.detach(over)
-    const now = Date.now()
+    this.takeTime()
     const r = this.inode(ino)
     this.openInode(r)
-    this.setFloat(r + I.CTIME, now)
+    this.setTime(r + I.CTIME, this.latest)
     this.dirtyInode(ino)
     if (isDirectory && source !== target) {
       this.set(r + I.PARENT, target)
       this.set(this.inode(source) + I.NLINK, w[this.inode(source) + I.NLINK]! - 1)
       this.set(this.inode(target) + I.NLINK, w[this.inode(target) + I.NLINK]! + 1)
     }
-    this.touch(source, now)
-    if (target !== source) this.touch(target, now)
+    this.touch(source)
+    if (target !== source) this.touch(target)
     if (old === 0) return this.end()
-    this.unlinked(target, old, now)
+    this.unlinked(target, old)
     return this.endAndDrop(old)
   }
 
   link(fromDir: number, from: string, toDir: number, to: string): number {
-    const result = this.linkStep(fromDir, from, toDir, to)
-    if (result !== -Errno.NOSPC || !this.durable) return result
     return this.withRoom(0, this.linkStep, fromDir, from, toDir, to)
   }
   private linkStep(fromDir: number, from: string, toDir: number, to: string): number {
@@ -1378,12 +1506,12 @@ export class SharedStore implements Store {
     if (this.isDiskFull()) return this.abort(-Errno.NOSPC)
     this.openNames()
     if (this.attach(parent, ino) === 0) return this.abort(-Errno.NOSPC)
-    const now = Date.now()
+    this.takeTime()
     this.openInode(r)
     this.set(r + I.NLINK, this.w[r + I.NLINK]! + 1)
-    this.setFloat(r + I.CTIME, now)
+    this.setTime(r + I.CTIME, this.latest)
     this.dirtyInode(ino)
-    this.touch(parent, now)
+    this.touch(parent)
     return this.end()
   }
 
@@ -1398,20 +1526,22 @@ export class SharedStore implements Store {
     if (parent < 0) return this.abort(parent)
     const ino = this.add(parent, FileType.LINK, 0o777)
     if (ino < 0) return this.abort(ino)
-    const page = this.newPage(ino, 0)
-    if (page === 0) return this.abort(-Errno.NOSPC)
-    const at = (this.at.page + page * PAGE_WORDS) * 4
-    for (let i = 0; i < target.length; i++) this.bytes[at + i] = target.charCodeAt(i)
+    const text = new Uint8Array(Math.ceil(target.length / 4) * 4)
+    for (let i = 0; i < target.length; i++) text[i] = target.charCodeAt(i)
     const r = this.inode(ino)
-    this.set(r + I.DIRECT, page)
+    // The number of the first slot goes over it. In an inode that is free again it would be a page of the next file.
+    this.set(r + I.DIRECT, 0)
+    if (!this.putSlots(r + I.DIRECT, new Int32Array(text.buffer), text.length / 4)) return this.abort(-Errno.NOSPC)
     this.setFloat(r + I.SIZE, target.length)
-    this.dirtyPage(page)
     return this.end()
   }
 
   readlink(dir: number, path: string): string | number {
-    const result = this.consistent(Head.NAMES, this.linkText, dir, path)
+    const result = this.withRoom(0, this.readlinkStep, dir, path)
     return result < 0 ? result : this.said
+  }
+  private readlinkStep(dir: number, path: string): number {
+    return this.consistent(Head.NAMES, this.linkText, dir, path)
   }
   /** What the last look that answers a text found. */
   protected said = ""
@@ -1426,34 +1556,58 @@ export class SharedStore implements Store {
     return 0
   }
 
-  utimes(handle: number, atime: number, mtime: number): number {
+  /** As `utimensat` on Linux: only the owner may set any time, and whoever may write a file may set both to now. */
+  utimes(handle: number, atime: bigint | undefined, mtime: bigint | undefined): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
+    if (atime === undefined && mtime === undefined) return 0
     this.begin()
     const r = this.inode(ino)
+    if (!this.owns(r)) {
+      if (atime !== TIME_NOW || mtime !== TIME_NOW) return this.abort(-Errno.PERM)
+      if (!this.may(ino, May.WRITE)) return this.abort(-Errno.ACCES)
+    }
     this.openInode(r)
-    if (atime === atime) this.setFloat(r + I.ATIME, atime)
-    if (mtime === mtime) this.setFloat(r + I.MTIME, mtime)
-    this.setFloat(r + I.CTIME, Date.now())
+    this.takeTime()
+    this.setTime(r + I.CTIME, this.latest)
+    this.giveTime(r + I.ATIME, atime)
+    this.giveTime(r + I.MTIME, mtime)
     this.dirtyInode(ino)
     return this.end()
   }
 
+  /** Whether the user is root, or the one whose inode this is. */
+  private owns(record: number): boolean {
+    return this.uid === 0 || this.uid === this.w[record + I.UID]
+  }
+  private giveTime(address: number, ns: bigint | undefined): void {
+    if (ns === undefined) return
+    if (ns !== TIME_NOW) putNs(this.pair, 0, ns)
+    this.setTime(address, ns === TIME_NOW ? this.now : this.pair)
+  }
+
   chmod(dir: number, path: string, mode: number): number {
+    return this.withRoom(0, this.chmodStep, dir, path, mode)
+  }
+  private chmodStep(dir: number, path: string, mode: number): number {
     this.begin()
     const ino = this.find(dir, path, true)
     if (ino < 0) return this.abort(ino)
     const r = this.inode(ino)
-    if (this.uid !== 0 && this.uid !== this.w[r + I.UID]) return this.abort(-Errno.PERM)
+    if (!this.owns(r)) return this.abort(-Errno.PERM)
     const old = this.w[r + I.MODE]!
     this.openInode(r)
     if (old >>> 16 === FileType.DIR && ((old ^ mode) & SEARCH_BITS) !== 0) this.openMoved()
-    this.set(r + I.MODE, (old & ~0xffff) | mode)
-    this.setFloat(r + I.CTIME, Date.now())
+    this.set(r + I.MODE, (old & ~PERMISSIONS) | (mode & PERMISSIONS))
+    this.takeTime()
+    this.setTime(r + I.CTIME, this.latest)
     this.dirtyInode(ino)
     return this.end()
   }
   chown(dir: number, path: string, uid: number, gid: number): number {
+    return this.withRoom(0, this.chownStep, dir, path, uid, gid)
+  }
+  private chownStep(dir: number, path: string, uid: number, gid: number): number {
     this.begin()
     const ino = this.find(dir, path, true)
     if (ino < 0) return this.abort(ino)
@@ -1463,7 +1617,8 @@ export class SharedStore implements Store {
     if (this.w[r + I.MODE]! >>> 16 === FileType.DIR) this.openMoved()
     this.set(r + I.UID, uid)
     this.set(r + I.GID, gid)
-    this.setFloat(r + I.CTIME, Date.now())
+    this.takeTime()
+    this.setTime(r + I.CTIME, this.latest)
     this.dirtyInode(ino)
     return this.end()
   }
@@ -1532,17 +1687,6 @@ export class SharedStore implements Store {
   }
 
   // ---- After a kill ----
-
-  /** Mounting: give `child` a name in `parent` that the disk already has, with the cookie it had. */
-  restoreEntry(parent: number, child: number, name: Uint8Array, cookie: number): void {
-    this.begin()
-    this.paths.nameIt(name)
-    this.set(this.inode(parent) + I.COOKIE, cookie)
-    const d = this.attach(parent, child)
-    if (d === 0) throw new Error("the volume has more names than the table")
-    this.set(this.at.dentry + d * D.WORDS + D.LENGTH, name.length | DentryFlag.SAVED)
-    this.end()
-  }
 
   /**
    * Stop Worker `gone` from changing anything ever again, and close what it had open. Needs no proof that it

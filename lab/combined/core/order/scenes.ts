@@ -5,10 +5,11 @@
  * number before and after an answer knows what the answer has to be.
  */
 import { Access, ENOENT, Open, Whence } from "../../../abi/wire.ts"
+import { nsOf } from "../../../files/src/time.ts"
 import { AT_CWD, clock, type World } from "../world.ts"
 import { FOLLOW, STAT_BYTES } from "../five.ts"
 
-/** The clock of the changing Worker starts here and says the number of the state. */
+/** The clock of the changing Worker starts here and goes on by a millisecond with each change, because "status changed" never goes back. */
 export const EPOCH = 1_700_000_000_000
 export const STATES = 64
 export const state = (change: number): number => change % STATES
@@ -43,7 +44,7 @@ export class Hand {
   /** The state that all times say, or undefined when they say different ones. */
   timed(): number | undefined {
     const first = this.time(Out.ACCESSED)
-    return first === this.time(Out.MODIFIED) && first === this.time(Out.CHANGED) ? first : undefined
+    return first === this.time(Out.MODIFIED) && first === this.time(Out.CHANGED) ? state(first) : undefined
   }
   /** The state that a new file is from, or undefined when it is not a whole one. */
   made(): number | undefined {
@@ -70,7 +71,7 @@ function must(what: string, result: number): number {
   return result
 }
 function make(hand: Hand, path: string, number: number): void {
-  clock.now = EPOCH + state(number)
+  clock.now = EPOCH + number
   const fd = must("make a file", hand.open(path, Open.CREAT | Open.EXCL, PRIVATE | state(number)))
   must("close it", -hand.world.five.close(fd))
 }
@@ -107,8 +108,8 @@ export const SCENES: Readonly<Record<string, Scene>> = {
   times: {
     prepare: (hand) => make(hand, IT, 0),
     change({ world: { calls, tasks } }, number) {
-      clock.now = EPOCH + state(number)
-      must("set the times", calls.setTimes(tasks[0]!, 0, clock.now, clock.now))
+      clock.now = EPOCH + number
+      must("set the times", calls.setTimes(tasks[0]!, 0, nsOf(clock.now), nsOf(clock.now)))
     },
     look: (hand) => seen(hand, IT, () => hand.timed()),
     after: state,

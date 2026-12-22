@@ -1,5 +1,5 @@
 import { BLOCK, type Calls, type ExecRequest, GONE } from "./calls.ts"
-import { entrance, gate, meter, SLOW } from "./gate.ts"
+import { entrance, gate, meter, narrow, SLOW, wide } from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
 /** What to do with a call that a handled signal interrupted, as docs/host-abi.md names them. */
@@ -28,8 +28,11 @@ export interface Seat<P> {
   request: ExecRequest | undefined
   /** What the plain half of a gated call answered, for the half that waits. */
   first: number
+  /** What else calls keep while they wait. Each puts its own aside before handlers run, and answers what brings it back. */
+  readonly asides: (() => () => void)[]
 }
 export const NO_DEADLINE = -1
+export const newSeat = <P>(proc: P): Seat<P> => ({ proc, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0, asides: [] })
 
 /** Forget a call that was cut off. Do this whenever a program has left the seat. */
 export function clearSeat<P>(seat: Seat<P>): void {
@@ -38,7 +41,7 @@ export function clearSeat<P>(seat: Seat<P>): void {
   seat.request = undefined
 }
 
-export type SystemCall = (a: number, b: number, c: number, d: number) => number
+export type SystemCall = (a: number, b: number, c: number, d: number, e: number) => number
 
 export interface BlockingImport {
   /** Never blocks. It answers `BLOCK`, and is made again with the same arguments after the wait. */
@@ -48,10 +51,20 @@ export interface BlockingImport {
   /** The result when a handler ended the wait. */
   readonly interrupted: SystemCall
   readonly restart: Restart
+  /** The result once the handlers that were due after the call have run. `restarts`: they let an interrupted call be made again. */
+  readonly settled?: (result: number, restarts: boolean, a: number, b: number) => number
   /** How many i32 arguments the import has. */
   readonly arity: number
+  /** Its arguments when they are not all i32, see `gate`. */
+  readonly signature?: string
   /** The kernel reaches it too, through exports that it calls itself. Nothing can be suspended there. */
   readonly fromHost?: boolean
+  /** All its arguments, one letter each as in `gate.ts`, and who gets them before the call is made, when `call` takes too few. */
+  readonly wide?: { readonly signature: string; keep(...args: never[]): void }
+}
+export function blockingImport<P>(placement: Placement<P>, seat: Seat<P>, spec: BlockingImport): WebAssembly.ImportValue {
+  const call = placement.blocking(seat, spec)
+  return spec.wide ? wide(spec.wide.signature, spec.wide.keep, call, spec.arity) : call
 }
 /** How a program waits. */
 export interface Placement<P> {
@@ -70,15 +83,26 @@ export const Jspi = WebAssembly as unknown as JspiNamespace
 export interface Entrance {
   start(run: unknown): () => Promise<number>
   dispatch(run: unknown): () => Promise<number>
+  /** `args` are the thread's number and its argument, and in front of them where its stack is saved if it goes on after a fork. */
+  thread(run: unknown, ...args: readonly number[]): () => Promise<number>
 }
 export function jspiEntrance(once = true): Entrance {
-  if (!once) return { start: (run) => Jspi.promising(run), dispatch: (run) => Jspi.promising(run) }
-  const { slot, start, dispatch } = entrance()
+  if (!once) return { start: (run) => Jspi.promising(run), dispatch: (run) => Jspi.promising(run), thread: (run, ...args) => () => Jspi.promising(run)(...args) }
+  const { slot, start, dispatch, thread, again } = entrance()
   const through = (enter: () => Promise<number>) => (run: unknown) => () => {
     slot.set(0, run)
     return enter()
   }
-  return { start: through(Jspi.promising(start)), dispatch: through(Jspi.promising(dispatch)) }
+  const begin = Jspi.promising(thread)
+  const goOn = Jspi.promising(again)
+  return {
+    start: through(Jspi.promising(start)),
+    dispatch: through(Jspi.promising(dispatch)),
+    thread: (run, ...args) => () => {
+      slot.set(0, run)
+      return args.length === 2 ? begin(...args) : goOn(...args)
+    },
+  }
 }
 
 /** Whether the interrupted call is repeated, from the first handler's flags. Zero: none ran. */
@@ -86,17 +110,25 @@ function repeats(restart: Restart, ran: number): boolean {
   if (ran === 0 || restart === Restart.NOINTR) return true
   return restart === Restart.SYS && (ran & (SA_RESTART | NO_RESTART)) === SA_RESTART
 }
+/** Whether the call ends for a signal that the C library has put off. It tells the library so, which lets the signal in and makes the call again. */
+function isCut<P>(calls: Calls<P>, { proc }: Seat<P>, { restart }: BlockingImport): boolean {
+  return restart !== Restart.NOINTR && calls.cutShort?.(proc, restart === Restart.SYS) === true
+}
 function join(first: number, flags: number): number {
   if (flags & NO_RESTART) return RAN | NO_RESTART
   return first === 0 ? flags : first
 }
 
-/**
- * Suspend the guest's stack with JSPI. A call that is done at once returns a number and creates no
- * promise. `gated` puts a plain import in front of the suspending one.
- */
-export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>, gated = true, meteredCalls = 0): Placement<P> {
-  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, meteredCalls)
+interface Waits<P> {
+  /** Wait, and leave when the process has ended meanwhile. */
+  rest(p: P): Promise<void>
+  /** What is left of a call whose first try answered `first`: its waits, and the signal handlers that are due. */
+  finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number, e: number): Promise<number>
+  /** The call from its first try on. A number unless it has to wait or handlers are due. */
+  whole(seat: Seat<P>, spec: BlockingImport, a: number, b: number, c: number, d: number, e: number): number | Promise<number>
+}
+/** Calls that wait without stopping their Worker, whatever carries the promise to the program. */
+export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>): Waits<P> {
   async function rest(p: P): Promise<void> {
     await wait(p)
     if (calls.gone(p)) throw LEAVE
@@ -104,6 +136,7 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
   /** A handler makes calls of its own on this seat, so the waiting call's progress is put aside. */
   async function handlers(seat: Seat<P>): Promise<number> {
     const { progress, deadline, request } = seat
+    const restores = seat.asides.map((aside) => aside())
     let first = 0
     while (seat.dispatch && calls.deliverable(seat.proc)) {
       clearSeat(seat)
@@ -114,26 +147,48 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
     seat.progress = progress
     seat.deadline = deadline
     seat.request = request
+    for (const restore of restores) restore()
     return first
   }
   async function finish(
-    seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number,
+    seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number, e: number,
   ): Promise<number> {
     let result = first
     while (result === BLOCK) {
       // The signal that ended it may have come before the call could note that it waits.
       if (calls.gone(seat.proc)) throw LEAVE
+      if (isCut(calls, seat, spec)) {
+        result = spec.interrupted(a, b, c, d, e)
+        break
+      }
       if (!calls.deliverable(seat.proc)) await wait(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, await handlers(seat)))
-        result = spec.interrupted(a, b, c, d)
-      else result = spec.call(a, b, c, d)
+        result = spec.interrupted(a, b, c, d, e)
+      else result = spec.call(a, b, c, d, e)
     }
     if (result === GONE) throw LEAVE
-    await handlers(seat)
+    // One that is stopped runs its handlers when it goes on.
     if (calls.spent(seat.proc)) await rest(seat.proc)
-    return result
+    const ran = await handlers(seat)
+    return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
   }
+  function whole(seat: Seat<P>, spec: BlockingImport, a: number, b: number, c: number, d: number, e: number): number | Promise<number> {
+    const result = spec.call(a, b, c, d, e)
+    if (result === GONE) throw LEAVE
+    if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
+    return finish(seat, spec, result, a, b, c, d, e)
+  }
+  return { rest, finish, whole }
+}
+
+/**
+ * Suspend the guest's stack with JSPI. A call that is done at once returns a number and creates no
+ * promise. `gated` puts a plain import in front of the suspending one.
+ */
+export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>, gated = true, meteredCalls = 0): Placement<P> {
+  const budget = new WebAssembly.Global({ value: "i32", mutable: true }, meteredCalls)
+  const { rest, finish, whole } = promisedWaits(calls, wait)
   return {
     ...(meteredCalls > 0 && {
       plain(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string) {
@@ -146,24 +201,19 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
     }),
     blocking(seat, spec) {
       const { call, quick } = spec
-      const whole = (a: number, b: number, c: number, d: number): number | Promise<number> => {
-        const result = call(a, b, c, d)
-        if (result === GONE) throw LEAVE
-        if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
-        return finish(seat, spec, result, a, b, c, d)
-      }
-      if (gated && quick) return gate(spec.arity, quick, new Jspi.Suspending((a, b, c, d) => whole(a!, b!, c!, d!)))
+      const suspending = (): WebAssembly.ImportValue => new Jspi.Suspending((a, b, c, d, e) => whole(seat, spec, a!, b!, c!, d!, e!))
+      if (gated && quick) return gate(spec.signature ?? "i".repeat(spec.arity), quick, suspending())
       if (gated || spec.fromHost) {
-        const plain = (a: number, b: number, c: number, d: number): number => {
-          const result = call(a, b, c, d)
+        const plain = (a: number, b: number, c: number, d: number, e: number): number => {
+          const result = call(a, b, c, d, e)
           if (result === GONE) throw LEAVE
           if (result !== BLOCK && !calls.deliverable(seat.proc) && !calls.spent(seat.proc)) return result
           seat.first = result
           return SLOW
         }
-        return gate(spec.arity, plain, new Jspi.Suspending((a, b, c, d) => finish(seat, spec, seat.first, a!, b!, c!, d!)))
+        return gate(spec.signature ?? "i".repeat(spec.arity), plain, new Jspi.Suspending((a, b, c, d, e) => finish(seat, spec, seat.first, a!, b!, c!, d!, e!)))
       }
-      return new Jspi.Suspending((a, b, c, d) => whole(a!, b!, c!, d!))
+      return suspending()
     },
   }
 }
@@ -173,8 +223,14 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
  * returns when the wait may be over. Handlers run on the guest's own stack.
  */
 export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placement<P> {
+  /** A program that is stopped, by this call or by another program, sleeps in `spent` until it goes on. */
+  function rest(p: P): void {
+    calls.spent(p)
+    if (calls.gone(p)) throw LEAVE
+  }
   function handlers(seat: Seat<P>): number {
     const { progress, deadline, request } = seat
+    const restores = seat.asides.map((aside) => aside())
     let first = 0
     while (seat.dispatch && calls.deliverable(seat.proc)) {
       clearSeat(seat)
@@ -185,34 +241,41 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     seat.progress = progress
     seat.deadline = deadline
     seat.request = request
+    for (const restore of restores) restore()
     return first
   }
-  function finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number): number {
+  function finish(seat: Seat<P>, spec: BlockingImport, first: number, a: number, b: number, c: number, d: number, e: number): number {
     let result = first
     while (result === BLOCK) {
-      // The signal that ended it may have come before the call could note that it waits.
+      // As above.
       if (calls.gone(seat.proc)) throw LEAVE
+      if (isCut(calls, seat, spec)) {
+        result = spec.interrupted(a, b, c, d, e)
+        break
+      }
       if (!calls.deliverable(seat.proc)) park(seat.proc)
       if (calls.gone(seat.proc)) throw LEAVE
       if (calls.deliverable(seat.proc) && !repeats(spec.restart, handlers(seat)))
-        result = spec.interrupted(a, b, c, d)
-      else result = spec.call(a, b, c, d)
+        result = spec.interrupted(a, b, c, d, e)
+      else result = spec.call(a, b, c, d, e)
     }
     if (result === GONE) throw LEAVE
-    handlers(seat)
-    return result
+    rest(seat.proc)
+    const ran = handlers(seat)
+    return spec.settled ? spec.settled(result, repeats(Restart.SYS, ran), a, b) : result
   }
   return {
     blocking(seat, spec) {
       const { call, quick } = spec
-      return (a: number, b: number, c: number, d: number) => {
-        const first = quick ? quick(a, b, c, d) : SLOW
+      return narrow(spec.signature ?? "", (a: number, b: number, c: number, d: number, e: number) => {
+        const first = quick ? quick(a, b, c, d, e) : SLOW
         if (first !== SLOW) return first
-        const result = call(a, b, c, d)
+        const result = call(a, b, c, d, e)
         if (result === GONE) throw LEAVE
+        if (result !== BLOCK) rest(seat.proc)
         if (result !== BLOCK && !calls.deliverable(seat.proc)) return result
-        return finish(seat, spec, result, a, b, c, d)
-      }
+        return finish(seat, spec, result, a, b, c, d, e)
+      })
     },
   }
 }

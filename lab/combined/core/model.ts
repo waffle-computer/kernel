@@ -18,6 +18,9 @@ const { MFILE } = Errno
 const AT_CWD = -2
 const LONGEST_NAME = 255
 const LINKS_MOST = 40
+export const NS_PER_MS = 1_000_000n
+/** A program's mask has signal 34 here. The C library sends it for `pthread_cancel`. */
+const CANCEL_BIT = 33n
 const May = { READ: 4, WRITE: 2, SEARCH: 1 } as const
 const DISCARDED = [Signal.CHLD, Signal.CONT, Signal.STOP, Signal.TSTP, Signal.TTIN, Signal.TTOU, Signal.URG, Signal.WINCH]
 
@@ -28,9 +31,10 @@ export interface Node {
   gid: number
   nlink: number
   size: number
-  atime: number
-  mtime: number
-  ctime: number
+  /** In nanoseconds since 1970. */
+  atime: bigint
+  mtime: bigint
+  ctime: bigint
   /** Of a directory. */
   readonly names: Map<string, Node>
   parent: Node | undefined
@@ -61,9 +65,17 @@ const failed = (result: unknown): result is Failed => typeof result === "number"
 
 export class Model {
   readonly root: Node
+  /** Of the last change. No two have the same, even within one millisecond of `now`. */
+  private time: bigint
   constructor(private readonly now: () => number) {
+    this.time = BigInt(now()) * NS_PER_MS
     this.root = this.node(FileType.DIR, 0o755, SYSTEM)
     this.root.parent = this.root
+  }
+  /** Something changes now. One call is one change, however many files it is about. */
+  private change(): void {
+    const now = BigInt(this.now()) * NS_PER_MS
+    this.time = now > this.time ? now : this.time + 1n
   }
   newProcess({ uid, gid }: Person): Process {
     const open = this.walk(this.root, "/open", true, { person: SYSTEM, links: 0 })
@@ -71,11 +83,16 @@ export class Model {
     return { uid, gid, cwd, umask: 0o22, limit: 0, fds: [], caught: new Set(), ignored: new Set(), blocked: new Set(), pending: new Set(), end: 0 }
   }
   private node(type: number, mode: number, { uid, gid }: Person, more: Partial<Node> = {}): Node {
-    const now = this.now()
-    return { type, mode, uid, gid, nlink: type === FileType.DIR ? 2 : 1, size: 0, atime: now, mtime: now, ctime: now, names: new Map(), parent: undefined, text: "", rdev: 0, isImage: false, ...more }
+    const { time } = this
+    return { type, mode, uid, gid, nlink: type === FileType.DIR ? 2 : 1, size: 0, atime: time, mtime: time, ctime: time, names: new Map(), parent: undefined, text: "", rdev: 0, isImage: false, ...more }
   }
   private touch(node: Node): void {
-    node.mtime = node.ctime = this.now()
+    node.mtime = node.ctime = this.time
+  }
+
+  private rewritten(file: Node): void {
+    this.change()
+    this.touch(file)
   }
 
   // ---- Paths ----
@@ -128,9 +145,11 @@ export class Model {
     const name = bare.slice(cut)
     return name.length > LONGEST_NAME ? -ENAMETOOLONG : { directory, name, hasSlash: bare.length < path.length }
   }
-  private add(person: Person, { directory, name }: Leaf, node: Node): Node | Failed {
+  private add(person: Person, { directory, name }: Leaf, make: () => Node): Node | Failed {
     if (directory.nlink === 0) return -ENOENT
     if (!this.may(person, directory, May.WRITE | May.SEARCH)) return -EACCES
+    this.change()
+    const node = make()
     directory.names.set(name, node)
     if (node.type === FileType.DIR) {
       node.parent = directory
@@ -157,6 +176,7 @@ export class Model {
     const want = ((access & Access.READ) !== 0 ? May.READ : 0) | (changes ? May.WRITE : 0)
     if (!isNew && !isPathOnly && !this.may(person, found, want)) return -EACCES
     if ((flags & Open.TRUNC) !== 0 && found.size > 0) {
+      this.change()
       found.size = 0
       this.touch(found)
     }
@@ -169,7 +189,7 @@ export class Model {
     if (failed(leaf)) return [leaf, false]
     if (["", ".", ".."].includes(leaf.name) || leaf.hasSlash) return [-EISDIR, false]
     const there = leaf.directory.names.get(leaf.name)
-    if (!there) return [this.add(way.person, leaf, this.node(FileType.FILE, mode & 0o777, way.person)), true]
+    if (!there) return [this.add(way.person, leaf, () => this.node(FileType.FILE, mode & 0o777, way.person)), true]
     if ((flags & Open.EXCL) !== 0) return [-EXIST, false]
     if (there.type === FileType.DIR) return [-EISDIR, false]
     if (there.type !== FileType.LINK || !follow) return [there, false]
@@ -203,7 +223,7 @@ export class Model {
     if (node.type === FileType.CHAR && node.rdev === Device.TTY && !isPathOnly) return -ENXIO
     if (node.isImage && (access & Access.WRITE) !== 0 && !isPathOnly) {
       node.isImage = false
-      if (node.size > 0) this.touch(node)
+      if (node.size > 0) this.rewritten(node)
     }
     p.fds[fd] = { cloexec, file: { node, access, isPathOnly, appends: (fdflags & FdFlag.APPEND) !== 0, position: 0 } }
     return fd
@@ -258,7 +278,7 @@ export class Model {
     return p.end === 0 ? 0 : GONE
   }
   maskOf(p: Process): bigint {
-    return Array.from(p.blocked).reduce((bits, signal) => bits | (1n << BigInt(signal - 1)), 0n)
+    return Array.from(p.blocked).reduce((bits, signal) => bits | (1n << (signal === Signal.CANCEL ? CANCEL_BIT : BigInt(signal - 1))), 0n)
   }
 
   write(p: Process, fd: number, size: number): number {
@@ -269,7 +289,7 @@ export class Model {
     if (size === 0) return 0
     file.position = (file.appends ? node.size : file.position) + size
     node.size = Math.max(node.size, file.position)
-    this.touch(node)
+    this.rewritten(node)
     return size
   }
   mkdir(p: Process, dirfd: number, path: string, mode: number): number {
@@ -286,7 +306,7 @@ export class Model {
     const leaf = this.leaf(from, path, { person, links: 0 })
     if (failed(leaf)) return leaf
     if (["", ".", ".."].includes(leaf.name) || leaf.directory.names.has(leaf.name)) return -EXIST
-    const made = this.add(person, leaf, make())
+    const made = this.add(person, leaf, make)
     return failed(made) ? made : 0
   }
   link(p: Process, dirfd: number, path: string, to: string): number {
@@ -298,7 +318,7 @@ export class Model {
     const done = this.adding(p, AT_CWD, to, () => node)
     if (done !== 0) return done
     node.nlink++
-    node.ctime = this.now()
+    node.ctime = this.time
     return 0
   }
   remove(p: Process, dirfd: number, path: string, directory: boolean): number {
@@ -314,6 +334,7 @@ export class Model {
     const isDirectory = node.type === FileType.DIR
     if (isDirectory !== directory) return isDirectory ? -EISDIR : -ENOTDIR
     if (node.names.size > 0) return -NOTEMPTY
+    this.change()
     leaf.directory.names.delete(leaf.name)
     this.lost(leaf.directory, node)
     this.touch(leaf.directory)
@@ -325,7 +346,7 @@ export class Model {
       node.nlink = 0
       directory.nlink--
     } else node.nlink--
-    node.ctime = this.now()
+    node.ctime = this.time
   }
   rename(p: Process, dirfd: number, path: string, to: string): number {
     const [from, target] = [this.base(p, dirfd, path), this.base(p, AT_CWD, to)]
@@ -349,10 +370,11 @@ export class Model {
     if (!this.may(p, old.directory, May.WRITE | May.SEARCH)) return -EACCES
     if (next.directory.nlink === 0) return -ENOENT
     if (!this.may(p, next.directory, May.WRITE | May.SEARCH)) return -EACCES
+    this.change()
     old.directory.names.delete(old.name)
     next.directory.names.delete(next.name)
     next.directory.names.set(next.name, node)
-    node.ctime = this.now()
+    node.ctime = this.time
     if (isDirectory && old.directory !== next.directory) {
       node.parent = next.directory
       old.directory.nlink--
@@ -375,8 +397,9 @@ export class Model {
     const node = this.walk(from, path, true, { person, links: 0 })
     if (failed(node)) return node
     if (person.uid !== 0 && person.uid !== node.uid) return -EPERM
+    this.change()
     node.mode = mode
-    node.ctime = this.now()
+    node.ctime = this.time
     return 0
   }
   umask(p: Process, mask: number): number {
@@ -427,44 +450,60 @@ export class Model {
 
   // ---- What the system does as root. Named as in `Files`, so that both can be furnished by the same code. ----
 
-  private system(path: string, act: (node: Node) => void): number {
-    const node = this.walk(this.root, path, true, { person: SYSTEM, links: 0 })
-    if (failed(node)) return node
-    act(node)
-    node.ctime = this.now()
-    return 0
+  /** For whom the next of these calls is made. */
+  private acting = SYSTEM
+  actFor(uid: number, gid: number): void {
+    this.acting = { uid, gid }
   }
   chmod(_root: number, path: string, mode: number): number {
-    return this.system(path, (node) => void (node.mode = mode))
+    return this.setMode(this.acting, this.root, path, mode)
   }
   chown(_root: number, path: string, uid: number, gid: number): number {
-    return this.system(path, (node) => void Object.assign(node, { uid, gid }))
+    const node = this.walk(this.root, path, true, { person: this.acting, links: 0 })
+    if (failed(node)) return node
+    if (this.acting.uid !== 0) return -EPERM
+    this.change()
+    Object.assign(node, { uid, gid, ctime: this.time })
+    return 0
   }
   symlink(text: string, _root: number, path: string): number {
-    return this.addAt(SYSTEM, this.root, path, () => this.node(FileType.LINK, 0o777, SYSTEM, { text, size: text.length }))
+    return this.addAt(this.acting, this.root, path, () => this.node(FileType.LINK, 0o777, this.acting, { text, size: text.length }))
   }
   device(path: string, rdev: number): void {
     this.addAt(SYSTEM, this.root, path, () => this.node(FileType.CHAR, 0o666, SYSTEM, { rdev }))
   }
   imageFile(path: string, _image: number, size: number): void {
-    this.addAt(SYSTEM, this.root, path, () => this.node(FileType.FILE, 0o755, SYSTEM, { size, isImage: true }))
+    const file = this.opened(SYSTEM, this.root, path, Open.CREAT, Access.WRITE, true, 0o755)
+    if (failed(file)) throw new Error(`${path}: ${file}`)
+    file.isImage = true
+    file.size = size
+    this.rewritten(file)
   }
+  /** Each directory is made for the owner of the one above, and what follows is done for the owner of the last one. */
   makeDirs(path: string): void {
+    this.acting = SYSTEM
     const parts = path.split("/").slice(1)
-    for (const [i] of parts.entries()) this.addAt(SYSTEM, this.root, `/${parts.slice(0, i + 1).join("/")}`, () => this.node(FileType.DIR, 0o755, SYSTEM))
+    for (const [i] of parts.entries()) {
+      const { acting } = this
+      const part = `/${parts.slice(0, i + 1).join("/")}`
+      this.addAt(acting, this.root, part, () => this.node(FileType.DIR, 0o755, acting))
+      const node = this.walk(this.root, part, true, { person: acting, links: 0 })
+      if (!failed(node)) this.actFor(node.uid, node.gid)
+    }
   }
   put(path: string, bytes: Uint8Array, mode = 0o644): void {
     this.makeDirs(path.slice(0, path.lastIndexOf("/")) || "/")
-    const node = this.opened(SYSTEM, this.root, path, Open.CREAT | Open.TRUNC, Access.WRITE, true, mode)
+    const node = this.opened(this.acting, this.root, path, Open.CREAT | Open.TRUNC, Access.WRITE, true, mode)
     if (failed(node)) throw new Error(`${path}: ${node}`)
     if (bytes.length === 0) return
     node.size = bytes.length
-    this.touch(node)
+    this.rewritten(node)
   }
 }
 
 function signalsIn(set: bigint): Set<number> {
-  return new Set(Array.from({ length: MAX_SIGNAL }, (_, i) => i + 1).filter((signal) => ((set >> BigInt(signal - 1)) & 1n) !== 0n))
+  const signals = new Set(Array.from({ length: MAX_SIGNAL }, (_, i) => i + 1).filter((signal) => ((set >> BigInt(signal - 1)) & 1n) !== 0n))
+  return ((set >> CANCEL_BIT) & 1n) !== 0n ? signals.add(Signal.CANCEL) : signals
 }
 /** `/dev/fd/3`, `/proc/self/fd/3`, `/dev/stdin` and the like stand for a descriptor. */
 function descriptorOf(path: string): number | undefined {

@@ -1,8 +1,8 @@
 /// <reference lib="webworker" />
-import { askLoad } from "../shared/disk-loop.ts"
+import { loaderFor } from "../shared/disk-loop.ts"
 import { type Layout, PAGE } from "../shared/layout.ts"
 import { SharedStore } from "../shared/shared-store.ts"
-import { OpenFlag, ROOT_INO } from "../store.ts"
+import { Errno, OpenFlag, ROOT_INO } from "../store.ts"
 
 export const FullTask = { FILL: "fill", AFTER: "after", VERIFY: "verify" } as const
 export interface FullOrder {
@@ -23,13 +23,14 @@ addEventListener("message", (event: MessageEvent<FullOrder>) => {
   const { task, memory, at, owner, made = 0, removed = 0 } = event.data
   const store = new SharedStore(memory, at, owner)
   store.onSync = () => store.waitSync(store.askSync())
-  store.loader = { load: (ino, first, count) => askLoad(store.w, store.owner, ino, first, count) }
+  store.loader = loaderFor(store.w, store.owner)
   const put = (path: string, value: number): number => {
     const handle = store.open(ROOT_INO, path, NEW, 0o644)
     if (handle < 0) return handle
     const n = store.write(handle, new Uint8Array(FILE_PAGES * PAGE).fill(value), 0)
     store.close(handle)
-    return Math.min(n, 0)
+    // A write that finds room for a part of it says how much that was. The next one would say why.
+    return n === FILE_PAGES * PAGE ? 0 : Math.min(n, -Errno.NOSPC)
   }
   /** Files whose contents are not what was written. */
   const wrong = (first: number, count: number): number[] => {

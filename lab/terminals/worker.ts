@@ -1,0 +1,24 @@
+/// <reference lib="webworker" />
+/** A Worker of the prototype whose programs have terminals. */
+import { auditAdded, terminalsOf } from "./install.ts"
+import { ops, running } from "../combined/worker.ts"
+import type { SuspendHost } from "../combined/suspend-host.ts"
+import type { ExitStatus } from "../combined/driver.ts"
+import { openSession, type Session, type SessionPlan } from "./session.ts"
+
+const sessions = new Map<number, Session>()
+Object.assign(ops, {
+  async openSession(plan: SessionPlan): Promise<{ terminal: number; pid: number }> {
+    const { host, kernel } = running()
+    const session = await openSession(host as SuspendHost, terminalsOf(kernel), plan)
+    sessions.set(session.pid, session)
+    return { terminal: session.terminal, pid: session.pid }
+  },
+  async endOf(pid: number): Promise<ExitStatus> {
+    return sessions.get(pid)!.ended
+  },
+  async terminalAudit(): Promise<string[]> {
+    const { kernel } = running()
+    return kernel.update(() => auditAdded(kernel))
+  },
+})

@@ -1,5 +1,5 @@
 /// <reference lib="webworker" />
-import { askLoad } from "../shared/disk-loop.ts"
+import { loaderFor } from "../shared/disk-loop.ts"
 import { type Layout, PAGE } from "../shared/layout.ts"
 import { SharedStore } from "../shared/shared-store.ts"
 import { Errno, OpenFlag, ROOT_INO } from "../store.ts"
@@ -13,7 +13,7 @@ addEventListener("message", (event: MessageEvent<LostOrder>) => {
   const { memory, at, owner } = event.data
   const store = new SharedStore(memory, at, owner)
   store.onSync = () => store.waitSync(store.askSync())
-  store.loader = { load: (ino, first, count) => askLoad(store.w, store.owner, ino, first, count) }
+  store.loader = loaderFor(store.w, store.owner)
   const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
   try {
     const cold = must(store.open(ROOT_INO, `/cold-${owner}`, NEW, 0o644), "open")

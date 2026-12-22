@@ -2,27 +2,46 @@
  * Do the shared tables say what the model says? This reads the words themselves and none of the calls, so that a mistake
  * in one of them cannot hide behind the same mistake in another.
  */
-import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, PAGE_WORDS, PageField, PageState } from "../../files/src/shared/layout.ts"
+import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PageField, PageState } from "../../files/src/shared/layout.ts"
 import { FileType, ROOT_INO } from "../../files/src/store.ts"
 import { F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, isStored, MAX_FDS, P } from "../kernel/layout.ts"
 import { FdFlag } from "../../abi/wire.ts"
-import type { Description, Model, Node, Process } from "./model.ts"
+import { type Description, type Model, type Node, NS_PER_MS, type Process } from "./model.ts"
 import type { World } from "./world.ts"
 
 const MOST = 12
 const NO_FD = 0
+const NO_NUMBER = -1
 const bitsOf = (signals: ReadonlySet<number>): number => Array.from(signals).reduce((bits, signal) => bits | (1 << signal), 0)
 
 export class Match {
-  /** Which inode is which file of the model. */
-  private numbers: Map<Node, number>
+  /** The number of each file that ever was. */
+  private readonly numbers = new Map<Node, number>()
+  private readonly given = new Set<number>()
+  /** The nanoseconds of each time of the model. A change that nobody sees takes one too, so only the order is known before. */
+  private readonly times = new Map<bigint, bigint>()
+  /** Which inode each file has. */
+  private rows: Map<Node, number>
   constructor(private readonly model: Model) {
-    this.numbers = new Map([[model.root, ROOT_INO]])
+    this.rows = new Map([[model.root, ROOT_INO]])
+    this.numberOf(model.root, ROOT_INO)
   }
-  /** The number of this file. For one that is new here it is what the kernel said. */
+  /** The number of this file. For one that is new here it is what the kernel said, unless another file had that. */
   numberOf(node: Node, said: number): number {
-    if (!this.numbers.has(node)) this.numbers.set(node, said)
-    return this.numbers.get(node)!
+    const known = this.numbers.get(node)
+    if (known !== undefined) return known
+    if (this.given.has(said)) return NO_NUMBER
+    this.given.add(said)
+    this.numbers.set(node, said)
+    return said
+  }
+  /** What the kernel says for this time. The first time that is what it said, if at least the millisecond is right. */
+  timeOf(time: bigint, said: bigint): bigint {
+    const known = this.times.get(time)
+    if (known !== undefined) return known
+    if (time / NS_PER_MS !== said / NS_PER_MS) return time
+    this.times.set(time, said)
+    return said
   }
 
   /** What differs. `slots` are the processes' rows in the kernel. */
@@ -37,7 +56,9 @@ export class Match {
     const refs = new Map<Description, number>()
 
     const meet = (what: string, node: Node, ino: number): boolean => {
-      equal(`${what}: number`, ino, this.numberOf(node, ino))
+      equal(`${what}: row`, ino, this.rows.get(node) ?? ino)
+      const said = w[at.inode + ino * I.WORDS + I.FILE]! & ~ON_DISK
+      equal(`${what}: number`, said, this.numberOf(node, said))
       const isNew = !found.has(node)
       found.set(node, ino)
       return isNew
@@ -98,9 +119,16 @@ export class Match {
     }
     equal("rows in use", kernel.counts().files, rows.size + processes.length)
     equal("handles in use", files.handles().length, rows.size + processes.length)
-    equal("files that share a number", found.size, new Set(found.values()).size)
+    equal("files that share a row", found.size, new Set(found.values()).size)
 
     const f = new Float64Array(files.memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    const times = new BigInt64Array(files.memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    const met = new Set<bigint>()
+    const timeAt = (what: string, address: number, time: bigint): void => {
+      const said = times[address >> 1]!
+      met.add(time)
+      equal(what, said, this.timeOf(time, said))
+    }
     for (const [node, ino] of found) {
       const r = at.inode + ino * I.WORDS
       const file = (field: string): string => `file ${ino}: ${field}`
@@ -110,14 +138,18 @@ export class Match {
       equal(file("links"), w[r + I.NLINK], node.nlink)
       equal(file("handles"), w[r + I.OPENS], opens.get(node) ?? 0)
       equal(file("size"), f[(r + I.SIZE) >> 1], node.size)
-      equal(file("read"), f[(r + I.ATIME) >> 1], node.atime)
-      equal(file("written"), f[(r + I.MTIME) >> 1], node.mtime)
-      equal(file("changed"), f[(r + I.CTIME) >> 1], node.ctime)
+      timeAt(file("read"), r + I.ATIME, node.atime)
+      timeAt(file("written"), r + I.MTIME, node.mtime)
+      timeAt(file("changed"), r + I.CTIME, node.ctime)
+      equal(file("volume"), w[r + I.VOLUME], 0)
+      if (node.type !== FileType.DIR) equal(file("names in memory"), w[r + I.NAMED], node.nlink)
       if (node.type === FileType.CHAR) equal(file("device"), w[r + I.AUX], node.rdev)
       if (node.type === FileType.FILE) equal(file("is a program of the image"), w[r + I.AUX] !== 0, node.isImage)
-      if (node.type === FileType.LINK) equal(file("says"), textAt(files.bytes, (at.page + w[r + I.DIRECT]! * PAGE_WORDS) * Int32Array.BYTES_PER_ELEMENT, node.size), node.text)
+      if (node.type === FileType.LINK) equal(file("says"), textAt(w, at, w[r + I.DIRECT]!, node.size), node.text)
     }
-    this.numbers = found
+    const inOrder = Array.from(met).sort((a, b) => Number(a - b)).map((time) => this.times.get(time) ?? time)
+    equal("changes with a time that is not after the one before", inOrder.filter((time, i) => i > 0 && time <= inOrder[i - 1]!).length, 0)
+    this.rows = found
     return bad.concat(w[Head.DURABLE] === 1 ? unnoted(w, at) : [])
   }
 }
@@ -130,6 +162,13 @@ function unnoted(w: Int32Array, at: Layout): string[] {
     missing("page", at.pageTable, PageField.WORDS, Head.PAGE_HIGH, (r) => w[r + PageField.INODE] !== 0 && w[r + PageField.INDEX]! >= 0 && (w[r + PageField.STATE]! & (PageState.DIRTY | PageState.DROPPED)) === 0),
   )
 }
-function textAt(bytes: Uint8Array, at: number, length: number): string {
-  return Array.from(bytes.subarray(at, at + length), (byte) => String.fromCharCode(byte)).join("")
+/** What a link says: each slot has a part of it, and the number of the next one. */
+function textAt(w: Int32Array, at: Layout, first: number, length: number): string {
+  let text = ""
+  for (let slot = first; slot !== 0; ) {
+    const row = at.dentry + slot * D.WORDS
+    text += String.fromCharCode(...new Uint8Array(w.buffer, w.byteOffset + (row + O.NAME) * Int32Array.BYTES_PER_ELEMENT, OVERFLOW_WORDS * Int32Array.BYTES_PER_ELEMENT))
+    slot = w[row + O.NEXT]!
+  }
+  return text.slice(0, length)
 }

@@ -7,6 +7,19 @@ export enum Device {
   URANDOM = 0x109,
   TTY = 0x500,
 }
+const DEVICE_NAMES: Readonly<Record<number, string>> = { [Device.NULL]: "/dev/null", [Device.ZERO]: "/dev/zero", [Device.RANDOM]: "/dev/random", [Device.URANDOM]: "/dev/urandom", [Device.TTY]: "/dev/tty" }
+export const deviceName = (rdev: number): string | undefined => DEVICE_NAMES[rdev]
+
+/** What `st_dev` says. Numbers of files and of pipes have nothing to do with each other, and programs compare them. */
+export enum FileSystem {
+  PIPES = 1,
+  TERMINALS = 2,
+  /** Sockets and whatever else has no file. */
+  OTHERS = 3,
+  /** The first volume of the store. The other volumes follow it. */
+  FILES = 4,
+}
+
 const RANDOM_CHUNK = 65536
 
 export function readDevice(rdev: number, into: Uint8Array): number {

@@ -4,6 +4,7 @@ export type Script = readonly [script: string, out: string, status?: number]
 const APPENDS = 200
 const LINE = 32
 export const FILE_CASES: readonly Script[] = [
+  ["files placed p 3; wc -c <p; rm p", "right\n3145728\n"],
   // One description after `fork`: nothing is overwritten, and the position is after everything.
   ["files shared s 200; cat s | wc -l; grep -c ^p s; grep -c ^c s; rm s", "6400 6400\n400\n200\n200\n"],
   ["seq 1 20000 >n; files readers n; wc -c <n; rm n", "4836914 108894\n108894\n"],

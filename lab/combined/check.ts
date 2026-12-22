@@ -6,7 +6,7 @@ import type { Layout } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { CASES } from "../home/cases.ts"
 import { auditFiles } from "./audit.ts"
-import { companionOf, compile, isPacked, packedOf } from "./compile.ts"
+import { companionOf, compile, forkInside, isPacked, packedOf } from "./compile.ts"
 import { sh } from "./driver.ts"
 import { EXEC_CASES } from "./exec-cases.ts"
 import { FILE_CASES } from "./file-cases.ts"
@@ -15,7 +15,7 @@ import { GUEST_NAMES } from "./guest-names.ts"
 import { type HostOptions, Spread } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { newMemory, storeLayout } from "./kernel/memory.ts"
-import { GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
+import { ADDED_GUESTS, GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./proc-cases.ts"
 import { STARTER_CASES } from "./starter-cases.ts"
 import { SuspendHost } from "./suspend-host.ts"
@@ -24,9 +24,10 @@ import { VFORK_CASES } from "./vfork-cases.ts"
 
 const HANG_MS = 8000
 
-export async function boot(trace?: (line: string) => void, more: Partial<HostOptions> = {}): Promise<SuspendHost> {
-  const rows = (await releasedPrograms()).concat(GUEST_NAMES.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
-  return bootWith(rows, (id) => `${GUEST_NAMES.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`, trace, more)
+export async function boot(trace?: (line: string) => void, more: Partial<HostOptions> = {}, added: readonly string[] = []): Promise<SuspendHost> {
+  const guests = GUEST_NAMES.concat(ADDED_GUESTS, added)
+  const rows = (await releasedPrograms()).concat(guests.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
+  return bootWith(rows, (id) => `${guests.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`, trace, more)
 }
 export async function releasedPrograms(): Promise<ProgramRow[]> {
   return (JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }).programs
@@ -49,7 +50,7 @@ export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string)
     trace,
     askTurn: (turn) => void setImmediate(turn),
     compile,
-    companion: async (source, module) => WebAssembly.compile(isPacked(source) ? await readFile(`${PROGRAMS}/${packedOf(module).id}.fork.wasm`) : companionOf(source, (from) => synthesize(from).bytes)),
+    companion: async (source, module) => WebAssembly.compile(forkInside(module) ?? (isPacked(source) ? await readFile(`${PROGRAMS}/${packedOf(module).id}.fork.wasm`) : companionOf(source, (from) => synthesize(from).bytes))),
     diagnostic: (text) => process.stderr.write(text),
     ...more,
   })
@@ -57,17 +58,15 @@ export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string)
   return host
 }
 
-if (import.meta.main) {
-  const lines: string[] = []
-  const host = await boot(process.env.TRACE ? (line) => void lines.push(line) : undefined)
-  const scripts = process.argv.slice(2)
-  const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES, STARTER_CASES)
+export type Cases = readonly (readonly [script: string, out: string | undefined, status?: number])[]
+/** Run them one after the other in one kernel. Answers how many were wrong. */
+export async function runCases(host: SuspendHost, cases: Cases, lines: string[] = [], hangMs = HANG_MS): Promise<number> {
   let bad = 0
   for (const [script, out, status = 0] of cases) {
     const hang = setTimeout(() => {
       console.log(lines.slice(-60).join(""), "HANG", script, host.describe())
       process.exit(1)
-    }, HANG_MS)
+    }, hangMs)
     lines.length = 0
     const got = await sh(host, script)
     clearTimeout(hang)
@@ -75,9 +74,18 @@ if (import.meta.main) {
     if (out === undefined) console.log(JSON.stringify(got))
     if (wrong.length === 0 && (out === undefined || (got.out === out && got.status === status))) continue
     bad++
-    console.log(lines.join(""), "BAD", JSON.stringify(script), JSON.stringify(got), "expected", JSON.stringify(out), wrong)
+    console.log(lines.slice(-120).join(""), "BAD", JSON.stringify(script), JSON.stringify(got), "expected", JSON.stringify(out), wrong)
   }
   console.log(`${cases.length - bad} of ${cases.length} right`, JSON.stringify(host.counters), JSON.stringify(host.kernel.counts()))
+  return bad
+}
+
+if (import.meta.main) {
+  const lines: string[] = []
+  const host = await boot(process.env.TRACE ? (line) => void lines.push(line) : undefined)
+  const scripts = process.argv.slice(2)
+  const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES, STARTER_CASES)
+  const bad = await runCases(host, cases, lines)
   if (process.env.LOOP) await time(host, process.env.LOOP)
   process.exit(bad)
 }

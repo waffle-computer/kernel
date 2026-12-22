@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -127,6 +128,31 @@ static int said(const char *path) {
   return 0;
 }
 
+// Write a file from its end to its beginning and read it back, all of it with calls that name the place. A system with
+// less memory than that needs its disk for both.
+enum { PLACED_STEP = 70000, PLACED_PIECE = 1 << 20 };
+static unsigned char expected(size_t at) { return (unsigned char)(at * 31 + (at >> 12)); }
+static int placed(const char *path, size_t bytes) {
+  unsigned char *block = malloc(PLACED_PIECE);
+  int fd = open(path, O_CREAT | O_TRUNC | O_RDWR, 0644);
+  if (fd < 0 || !block) return fail("open");
+  for (size_t step = (bytes + PLACED_STEP - 1) / PLACED_STEP; step-- > 0;) {
+    size_t at = step * PLACED_STEP, length = bytes - at < PLACED_STEP ? bytes - at : PLACED_STEP;
+    for (size_t i = 0; i < length; i++) block[i] = expected(at + i);
+    if (pwrite(fd, block, length, at) != (ssize_t)length) return fail("pwrite");
+  }
+  for (size_t at = 0; at < bytes; at += PLACED_PIECE) {
+    size_t length = bytes - at < PLACED_PIECE ? bytes - at : PLACED_PIECE;
+    struct iovec parts[] = {{block, length / 3}, {block + length / 3, length - length / 3}};
+    if (preadv(fd, parts, 2, at) != (ssize_t)length) return fail("preadv");
+    for (size_t i = 0; i < length; i++)
+      if (block[i] != expected(at + i)) return printf("byte %zu is %d\n", at + i, block[i]), 1;
+  }
+  if (pread(fd, block, 1, bytes) != 0 || lseek(fd, 0, SEEK_CUR) != 0) return puts("the end or the position is wrong"), 1;
+  puts("right");
+  return 0;
+}
+
 int main(int argc, char **argv) {
   const char *what = argc > 1 ? argv[1] : "";
   const char *path = argc > 2 ? argv[2] : "file";
@@ -138,6 +164,7 @@ int main(int argc, char **argv) {
   if (!strcmp(what, "record")) return record(path, count);
   if (!strcmp(what, "verify")) return verify(path);
   if (!strcmp(what, "said")) return said(path);
-  puts("files shared|readers|append|unlinked|record|verify|said PATH [ARGS]");
+  if (!strcmp(what, "placed")) return placed(path, (size_t)count << 20);
+  puts("files placed|shared|readers|append|unlinked|record|verify|said PATH [ARGS]");
   return 2;
 }

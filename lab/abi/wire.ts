@@ -1,4 +1,5 @@
 /** Preview 1 and `runtime_*` numbers, and the few encoders every kernel shares. See docs/host-abi.md. */
+import { TIME_NOW } from "../files/src/time.ts"
 export * from "../../packages/waffle/core/control/errno.ts"
 export {
   FT_CHAR,
@@ -26,6 +27,8 @@ export enum Access {
   READ = 1,
   WRITE = 2,
 }
+/** What a `PollEntry` may want beside the two of `Access`: that the other side sends no more. */
+export const WANT_END = 4
 export enum Whence {
   SET = 0,
   CUR = 1,
@@ -35,6 +38,8 @@ export enum Whence {
 const RIGHT_READ = 0x2
 const RIGHT_WRITE = 0x40
 const RIGHT_READDIR = 0x4000
+/** `fd_seek` and `fd_tell`. */
+const RIGHTS_OF_POSITION = 0x24
 const RIGHTS_REST = 0x3fffffff & ~(RIGHT_READ | RIGHT_WRITE | RIGHT_READDIR)
 
 export const accessOfRights = (rights: bigint): number => accessOf(Number(rights & 0xffffffffn))
@@ -42,9 +47,10 @@ export const accessOfRights = (rights: bigint): number => accessOf(Number(rights
 export function accessOf(low: number): number {
   return (low & RIGHT_READ ? Access.READ : 0) | (low & RIGHT_WRITE ? Access.WRITE : 0)
 }
-export function rightsOfAccess(access: number): number {
+export function rightsOfAccess(access: number, hasPosition = true): number {
   const read = access & Access.READ ? RIGHT_READ | RIGHT_READDIR : 0
-  return RIGHTS_REST | read | (access & Access.WRITE ? RIGHT_WRITE : 0)
+  const rest = hasPosition ? RIGHTS_REST : RIGHTS_REST & ~RIGHTS_OF_POSITION
+  return rest | read | (access & Access.WRITE ? RIGHT_WRITE : 0)
 }
 
 export enum Signal {
@@ -91,31 +97,58 @@ export enum WaitId {
   PGID = 2,
 }
 export enum ChildCode {
+  /** Not from a child, but from a process that called `kill`. */
+  SENT = 0,
   EXITED = 1,
   KILLED = 2,
+  STOPPED = 5,
+  CONTINUED = 6,
 }
 
 /** Guest linear memory. Growing detaches the buffer, which shows as a zero-length view. */
+/** Where the size of a shared memory is written, in pages. It changes after the memory itself has grown. */
+export interface SharedSize {
+  readonly words: Int32Array
+  readonly at: number
+}
+const PAGE = 65536
+
 export class Guest {
   memory!: WebAssembly.Memory
   private u8 = new Uint8Array(0)
   private dv = new DataView(new ArrayBuffer(0))
+  private i32 = new Int32Array(0)
+  private size: SharedSize | undefined
+  private seen = 0
 
-  bind(memory: WebAssembly.Memory): void {
+  /** Growing detaches the buffer of a private memory. The one of a shared memory stays as it is, so `size` tells. */
+  bind(memory: WebAssembly.Memory, size?: SharedSize): void {
     this.memory = memory
+    this.size = size
     this.refresh()
   }
   private refresh(): void {
+    if (this.size) this.seen = Atomics.load(this.size.words, this.size.at)
+    // An engine may not have told this Worker yet that another one has made the memory larger.
+    if (this.memory.buffer.byteLength < this.seen * PAGE) this.memory.grow(0)
     this.u8 = new Uint8Array(this.memory.buffer)
     this.dv = new DataView(this.memory.buffer)
+    this.i32 = new Int32Array(this.memory.buffer)
+  }
+  private get stale(): boolean {
+    return this.u8.length === 0 || (this.size !== undefined && this.size.words[this.size.at] !== this.seen)
   }
   get bytes(): Uint8Array<ArrayBufferLike> {
-    if (this.u8.length === 0) this.refresh()
+    if (this.stale) this.refresh()
     return this.u8
   }
   get view(): DataView {
-    if (this.u8.length === 0) this.refresh()
+    if (this.stale) this.refresh()
     return this.dv
+  }
+  get words(): Int32Array<ArrayBufferLike> {
+    if (this.stale) this.refresh()
+    return this.i32
   }
   /** Whether `length` bytes at `ptr` are inside the memory. Both are unsigned already. */
   holds(ptr: number, length: number): boolean {
@@ -151,6 +184,22 @@ export function writeNs(view: DataView, ptr: number, ms: number): void {
   const sum = (scaledHigh % 0x1000) * 0x100000 + low
   view.setUint32(ptr, sum % 0x100000000, true)
   view.setUint32(ptr + 4, Math.floor(scaledHigh / 0x1000) + Math.floor(sum / 0x100000000), true)
+}
+/** `fd_filestat_set_times` flags. */
+export enum SetTime {
+  ATIME = 1,
+  ATIME_NOW = 2,
+  MTIME = 4,
+  MTIME_NOW = 8,
+}
+/** What a program wants for one of a file's times, for `Calls.setTimes`. */
+export function pickTime(flags: number, set: SetTime, setNow: SetTime, ns: bigint): bigint | undefined {
+  if ((flags & setNow) !== 0) return TIME_NOW
+  return (flags & set) !== 0 ? ns : undefined
+}
+/** The three times of a `Stat`, as they are. */
+export function writeTimes(view: DataView, ptr: number, times: Int32Array): void {
+  for (let i = 0; i < times.length; i++) view.setInt32(ptr + i * 4, times[i]!, true)
 }
 export function msOfNs(ns: bigint): number {
   return Number(ns / 1000n) / 1000

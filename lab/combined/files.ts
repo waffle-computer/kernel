@@ -4,11 +4,12 @@
  */
 import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
-import { Errno, FileType, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
-import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
+import { Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
+import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
+import { Who } from "../files/src/shared/lookup.ts"
 import { cutToFit, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
-import { MAX_FILES, MAX_PROCS } from "./kernel/layout.ts"
+import { MAX_FILES, MAX_PROCS, USER } from "./kernel/layout.ts"
 
 /** Write at the handle's position, and move it. */
 const AT_POSITION = -2
@@ -30,7 +31,10 @@ export class Files extends SharedStore implements Handles {
 
   constructor(memory: SharedArrayBuffer, at: Layout, lockAs: number) {
     super(memory, at, rowless(lockAs - 1) + 1, lockAs)
-    this.loader = { load: (ino, first, count) => this.askPages(ino, first, count) }
+    this.loader = {
+      load: (ino, first, count) => this.askPages(ino, first, count),
+      names: (directory) => this.askPages(directory, LOAD_NAMES, 0),
+    }
     this.onSync = () => this.askRoom()
     // The store would put a Worker that is being stopped to sleep, where Chromium needs two seconds to end it.
     this.lock.onRetired = () => {
@@ -38,6 +42,7 @@ export class Files extends SharedStore implements Handles {
     }
   }
 
+  private readonly found = newStat()
   private actForSystem(): void {
     this.actFor(0, 0)
   }
@@ -51,7 +56,7 @@ export class Files extends SharedStore implements Handles {
     const state = at + LoadField.STATE
     if (Atomics.load(w, state) === LoadState.ASKED) {
       if (waiter >= 0) return this.answered(at)
-      while (Atomics.load(w, state) === LoadState.ASKED) Atomics.wait(w, state, LoadState.ASKED)
+      this.awaitAnswer(state)
     }
     if (Atomics.load(w, state) === LoadState.DONE && waiter >= 0) {
       Atomics.store(w, state, LoadState.NONE)
@@ -67,8 +72,13 @@ export class Files extends SharedStore implements Handles {
     if (this.isLost) return -Errno.IO
     this.wakeDisk()
     if (waiter >= 0) return this.answered(at)
-    while (Atomics.load(w, state) === LoadState.ASKED) Atomics.wait(w, state, LoadState.ASKED)
+    this.awaitAnswer(state)
     return w[at + LoadField.ERRNO]!
+  }
+  /** The page's own thread may not sleep. */
+  private awaitAnswer(state: number): void {
+    const { w, lock } = this
+    while (Atomics.load(w, state) === LoadState.ASKED) if (lock.mayPark) Atomics.wait(w, state, LoadState.ASKED)
   }
   /** `BLOCK` while the disk Worker has not answered the process that waits. */
   private answered(at: number): number {
@@ -131,6 +141,9 @@ export class Files extends SharedStore implements Handles {
     this.isReleasing = true
     this.releaseHandle(handle)
   }
+  inodeOf(handle: number): number {
+    return this.handleInode(handle)
+  }
   settle(): void {
     if (!this.isReleasing) return
     this.isReleasing = false
@@ -169,7 +182,8 @@ export class Files extends SharedStore implements Handles {
     if (shared) this.lock.drop()
     return to < 0 ? -Errno.INVAL : to
   }
-  private seekBase(handle: number, whence: number): number {
+  /** Where an offset from `whence` counts from. */
+  seekBase(handle: number, whence: number): number {
     if (whence === Whence.SET) return 0
     return whence === Whence.CUR ? this.position(handle) : this.size(handle)
   }
@@ -191,8 +205,8 @@ export class Files extends SharedStore implements Handles {
   }
 
   /**
-   * Read at the position and move it. `shared`: another process may do so at the same time. A position that others move
-   * under the lock is moved under the lock by everybody, or a seek could be lost.
+   * Read at the position and move it. `shared`: another process or thread may do so at the same time. A position that others
+   * move under the lock is moved under the lock by everybody, or a seek could be lost.
    */
   readNext(handle: number, into: Uint8Array, shared: boolean): number {
     const target = into.length > LONGEST_READ ? into.subarray(0, LONGEST_READ) : into
@@ -220,11 +234,16 @@ export class Files extends SharedStore implements Handles {
     }
   }
 
-  /** Write at the position, or at the end with `O_APPEND`, and move the position in the same change. */
-  writeNext(handle: number, from: Uint8Array): number {
+  /** Read at `from` and leave the position alone. */
+  readAt(handle: number, into: Uint8Array, from: number): number {
+    return this.read(handle, into.length > LONGEST_READ ? into.subarray(0, LONGEST_READ) : into, from)
+  }
+
+  /** Write at the position, or at the end with `O_APPEND`, and move the position in the same change. With `to` it stays, and the bytes go there. */
+  writeNext(handle: number, from: Uint8Array, to = AT_POSITION): number {
     const most = stepPages(this.at) * PAGE
     const part = from.length > most ? from.subarray(0, most) : from
-    return this.settledRoom(this.withRoom(this.handleInode(handle), this.writeOne, handle, part, AT_POSITION))
+    return this.settledRoom(this.withRoom(this.handleInode(handle), this.writeOne, handle, part, to))
   }
   /** The store's `writeStep`, with a position that is read and moved under the lock. */
   private writeOne(handle: number, all: Uint8Array, position: number): number {
@@ -247,7 +266,8 @@ export class Files extends SharedStore implements Handles {
     this.freeReplaced()
     if (start + from.length > size) this.setFloat(r + I.SIZE, start + from.length)
     if (position === AT_POSITION) this.setFloat(h + H.POSITION, start + from.length)
-    this.touch(ino, Date.now())
+    this.takeTime()
+    this.touch(ino)
     this.end()
     return from.length
   }
@@ -272,7 +292,7 @@ export class Files extends SharedStore implements Handles {
   }
   device(path: string, rdev: number): void {
     this.actForSystem()
-    const out = { ino: 0 } as Stat
+    const out = newStat()
     if (this.stat(ROOT_INO, path, false, out) === 0) return
     this.begin()
     const parent = this.placeFor(ROOT_INO, path)
@@ -281,6 +301,22 @@ export class Files extends SharedStore implements Handles {
     if (ino < 0) throw new Error(`${path}: ${this.abort(ino)}`)
     this.end()
     this.setAux(ino, rdev)
+  }
+  /** A file that names a row of the kernel's tables, such as a socket. `attach` runs in the same change and answers the row, or what went wrong. */
+  node(dir: number, path: string, type: number, mode: number, attach: (ino: number) => number): number {
+    return this.withRoom(0, () => this.nodeStep(dir, path, type, mode, attach), undefined)
+  }
+  private nodeStep(dir: number, path: string, type: number, mode: number, attach: (ino: number) => number): number {
+    this.begin()
+    const parent = this.placeFor(dir, path)
+    if (parent < 0) return this.abort(parent)
+    // A slash at the end asks for a directory.
+    if (this.paths.who[Who.SLASH_BEHIND] !== 0) return this.abort(-Errno.NOENT)
+    const ino = this.add(parent, type, mode)
+    const row = ino < 0 ? ino : attach(ino)
+    if (row < 0) return this.abort(row)
+    this.set(this.inode(ino) + I.AUX, row)
+    return this.end()
   }
   /** A file whose bytes are program `image` of the system image. Only its size and mode are in the store. */
   imageFile(path: string, image: number, size: number): void {
@@ -305,10 +341,23 @@ export class Files extends SharedStore implements Handles {
     this.setAux(this.inoOf(handle), 0)
     return 0
   }
+  /** A new directory belongs to the owner of the one that it is in, for whom the caller acts from then on. */
   makeDirs(path: string): void {
     this.actForSystem()
-    for (let end = path.indexOf("/", 1); end >= 0; end = path.indexOf("/", end + 1)) this.mkdir(ROOT_INO, path.slice(0, end), 0o755)
+    for (let end = path.indexOf("/", 1); end >= 0; end = path.indexOf("/", end + 1)) this.makeDir(path.slice(0, end))
+    this.makeDir(path)
+  }
+  private makeDir(path: string): void {
+    const { found } = this
     this.mkdir(ROOT_INO, path, 0o755)
+    if (this.stat(ROOT_INO, path, true, found) === 0) this.actFor(found.uid, found.gid)
+  }
+  /** A directory in which programs can write. */
+  giveDir(path: string): void {
+    this.makeDirs(path)
+    if (this.uid === USER) return
+    this.actForSystem()
+    this.chown(ROOT_INO, path, USER, USER)
   }
   /** Create or replace a whole file. */
   put(path: string, bytes: Uint8Array, mode = 0o644): void {

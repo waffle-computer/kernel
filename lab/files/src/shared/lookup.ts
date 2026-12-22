@@ -4,7 +4,11 @@
  * It takes no lock, and it can run inside a change as long as that has not begun with the names.
  */
 import { Errno, FileType, OpenFlag, ROOT_INO } from "../store.ts"
-import { DentryField as D, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, LONGEST_NAME, NAME_LENGTH, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS } from "./layout.ts"
+import { DentryField as D, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, LONGEST_NAME, NAME_LENGTH, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PAGE } from "./layout.ts"
+import { hashOf, Mix } from "./name-hash.ts"
+
+/** Instead of an answer: only the disk knows the names of the directory in `Who.ABSENT`. Never an errno. */
+export const NAMELESS = -100_002
 
 const SLASH = 47
 const SLASHES = 0x2f2f2f2f
@@ -12,8 +16,6 @@ const LOWEST_BITS = 0x01010101
 const HIGHEST_BITS = 0x80808080
 const DOT = 0x2e
 const DOT_DOT = 0x2e2e
-const PRIME = 0x9e3779b1
-const PRIME_2 = 0x85ebca77
 /** Bytes of a path that is not in a program's memory, or of what a link says. */
 const LONGEST = 4096
 /** So many links in one path are followed, whether one leads to the next or they lie side by side. */
@@ -79,7 +81,9 @@ export enum Who {
   LAST = 8,
   /** 1 when a slash follows the last name, which asks for a directory. */
   SLASH_BEHIND = 9,
-  WORDS = 10,
+  /** The directory that made the answer `NAMELESS`. */
+  ABSENT = 10,
+  WORDS = 11,
 }
 
 /** Where a path is: `length` bytes from `path` on in `view`, whose memory ends at `limit`. It is not empty. */
@@ -91,16 +95,16 @@ export interface Lookup {
   readonly text: DataView
   /** Its length, or -errno. */
   put(path: string): number
-  /** The inode, or -errno. `follow` is 1 or 0. */
+  /** The inode, -errno or `NAMELESS`. `follow` is 1 or 0. */
   find(view: DataView, limit: number, dir: number, path: number, length: number, follow: number): number
-  /** The directory of the last name, or -errno. The name goes to `name` and what it is to `who`. */
+  /** The directory of the last name, -errno or `NAMELESS`. The name goes to `name` and what it is to `who`. */
   parent(view: DataView, limit: number, dir: number, path: number, length: number): number
-  /** Take these bytes for the last name. */
-  nameIt(bytes: Uint8Array): void
-  /** The slot of `name` in this directory, or 0. */
+  /** The slot of `name` in this directory, 0 when there is none, or `NAMELESS`. */
   entry(directory: number): number
   /** From the start of the store on. */
   bucketOf(directory: number, hash: number): number
+  /** What `..` means in a directory. */
+  above(directory: number): number
   /** What a link says goes to `text`. Its length, or 0. */
   readLink(ino: number): number
   /** `want` are bits of `May`. */
@@ -118,7 +122,6 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
   const BUCKETS = layout.buckets
   const INODES = HEAD + layout.inode
   const DENTRIES = HEAD + layout.dentry
-  const PAGES = HEAD + layout.page
   const BUCKET_MASK = layout.bucketMask
   const DENTRIES_END = layout.dentries
   const who = new Int32Array(Who.WORDS)
@@ -130,7 +133,7 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
   const fence = new Int32Array(new SharedArrayBuffer(4))
   const pair = new Int32Array(2)
   const pairFloat = new Float64Array(pair.buffer)
-  return { who, name, text, put, find, parent, nameIt, entry, bucketOf, readLink: (ino) => readLink(ino, text), may, refusal }
+  return { who, name, text, put, find, parent, entry, bucketOf, above, readLink: (ino) => readLink(ino, text), may, refusal }
 
   function put(path: string): number {
     const { length } = path
@@ -148,11 +151,11 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
     let other = dir
     let next = path
     for (const pairs = last - 4; next < pairs; next += 8) {
-      hash = Math.imul(hash ^ view.getInt32(next, true), PRIME) ^ (hash >>> 15)
-      other = Math.imul(other ^ view.getInt32(next + 4, true), PRIME_2) ^ (other >>> 13)
+      hash = Math.imul(hash ^ view.getInt32(next, true), Mix.WORD) ^ (hash >>> 15)
+      other = Math.imul(other ^ view.getInt32(next + 4, true), Mix.BUCKET) ^ (other >>> 13)
     }
-    if (next < last) hash = Math.imul(hash ^ view.getInt32(next, true), PRIME) ^ (hash >>> 15)
-    hash = Math.imul(hash ^ other ^ (other >>> 15), PRIME_2)
+    if (next < last) hash = Math.imul(hash ^ view.getInt32(next, true), Mix.WORD) ^ (hash >>> 15)
+    hash = Math.imul(hash ^ other ^ (other >>> 15), Mix.BUCKET)
     const slot = (hash >>> (32 - ENTRY_BITS)) * Entry.WORDS
     const shape = length | (HOLDS << follow)
     if (kept[slot + Entry.HASH] === hash && (kept[slot + Entry.SHAPE]! & shape) === shape && kept[slot + Entry.FROM] === dir && kept[slot + Entry.UID] === who[Who.UID] && kept[slot + Entry.GID] === who[Who.GID] && (kept[slot + Entry.SHAPE]! & (HOLDS - 1)) === length) {
@@ -179,7 +182,7 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
     // Read before the walk: a change after this makes the entry worthless, never wrong.
     const names = Atomics.load(w, HEAD + Head.NAMES)
     const ino = lookup(view, limit, dir, path, length, follow)
-    if (((names | who[Who.MOVED]!) & 1) !== 0) return ino
+    if (((names | who[Who.MOVED]!) & 1) !== 0 || ino === NAMELESS) return ino
     kept[slot + Entry.HASH] = hash
     kept[slot + Entry.FROM] = dir
     kept[slot + Entry.UID] = who[Who.UID]!
@@ -250,7 +253,7 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
         const other = word ^ SLASHES
         stop = (other - LOWEST_BITS) & ~other & HIGHEST_BITS
         if (stop !== 0) break
-        const mixed = Math.imul(hash ^ word, PRIME)
+        const mixed = Math.imul(hash ^ word, Mix.WORD)
         hash = mixed ^ (mixed >>> 15)
         if (count < LONGEST_NAME) name[count++] = word
         at += 4
@@ -258,7 +261,7 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
       const rest = (31 - Math.clz32(stop & -stop)) >> 3
       if (rest !== 0) {
         word &= low(rest)
-        const mixed = Math.imul(hash ^ word, PRIME)
+        const mixed = Math.imul(hash ^ word, Mix.WORD)
         hash = mixed ^ (mixed >>> 15)
         if (count < LONGEST_NAME) name[count++] = word
         at += rest
@@ -266,7 +269,7 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
       const length = at - from
       if (length <= 2 && (word === DOT || word === DOT_DOT)) {
         if (word === DOT) continue
-        ino = w[INODES + ino * I.WORDS + I.PARENT]!
+        ino = above(ino)
         mode = w[INODES + ino * I.WORDS + I.MODE]!
         continue
       }
@@ -275,7 +278,7 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
       who[Who.NAME_LENGTH] = length
       who[Who.NAME_WORDS] = count
       const d = entry(ino)
-      if (d === 0) return -Errno.NOENT
+      if (d <= 0) return d === 0 ? -Errno.NOENT : d
       const child = w[DENTRIES + d * D.WORDS + D.CHILD]!
       const childMode = w[INODES + child * I.WORDS + I.MODE]!
       if (childMode >>> 16 !== FileType.LINK) {
@@ -314,30 +317,23 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
     readName(view, from, own)
     return ino
   }
-  function nameIt(bytes: Uint8Array): void {
-    for (const [i, byte] of bytes.entries()) text.setUint8(i, byte)
-    readName(text, 0, bytes.length)
-  }
   function readName(view: DataView, from: number, length: number): void {
     const count = (length + 3) >> 2
-    let hash = 0
     let word = 0
     for (let i = 0; i < count; i++) {
       word = view.getInt32(from + i * 4, true)
       if (i === count - 1 && (length & 3) !== 0) word &= low(length & 3)
       name[i] = word
-      const mixed = Math.imul(hash ^ word, PRIME)
-      hash = mixed ^ (mixed >>> 15)
     }
     who[Who.NAME_WORDS] = count
     who[Who.NAME_LENGTH] = length
-    who[Who.NAME_HASH] = hash ^ length
+    who[Who.NAME_HASH] = hashOf(name, length)
     who[Who.LAST] = Last.NAME
     if (length <= 2 && (length === 0 || word === DOT || word === DOT_DOT)) who[Who.LAST] = length
   }
   /** Where the chain begins that a name belongs to, from the start of the store on. */
   function bucketOf(directory: number, hash: number): number {
-    const spread = Math.imul(hash ^ Math.imul(directory, PRIME), PRIME_2)
+    const spread = Math.imul(hash ^ Math.imul(directory, Mix.WORD), Mix.BUCKET)
     return BUCKETS + ((spread ^ (spread >>> 15)) & BUCKET_MASK)
   }
 
@@ -352,7 +348,19 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
       if (w[r + D.HASH] === hash && w[r + D.PARENT] === directory && (w[r + D.LENGTH]! & NAME_LENGTH) === length && isName(r, count)) return d
       d = w[r + D.BUCKET_NEXT]!
     }
-    return 0
+    // Only now, so that a name that is there costs nothing more.
+    if (w[INODES + directory * I.WORDS + I.ABSENT] === 0) return 0
+    who[Who.ABSENT] = directory
+    return NAMELESS
+  }
+  /** The one above a removed directory may be gone too, or in another row by now. */
+  function above(directory: number): number {
+    const r = INODES + directory * I.WORDS
+    const over = w[r + I.PARENT]!
+    if (w[r + I.NLINK] !== 0) return over
+    const p = INODES + over * I.WORDS
+    const isStillThere = w[p + I.MODE]! >>> 16 === FileType.DIR && w[p + I.NLINK] !== 0 && (w[p + I.FILE]! & ~ON_DISK) === w[r + I.ABOVE]
+    return isStillThere ? over : directory
   }
   function isName(r: number, count: number): boolean {
     if (count > INLINE_NAME_WORDS) return isLongName(r, count)
@@ -397,13 +405,17 @@ export function makeLookup(w: Int32Array, layout: Layout, lock: () => void, unlo
   }
   function readLink(link: number, to: DataView): number {
     const r = INODES + link * I.WORDS
-    const page = w[r + I.DIRECT]!
     const size = sizeOf(r)
-    // It may be on the disk only. Then nobody may remember that it led nowhere.
-    if (page < 0) who[Who.MOVED]! |= 1
-    if (page <= 0 || !(size > 0 && size <= PAGE)) return 0
-    const from = PAGES + page * PAGE_WORDS
-    for (let i = 0; i < size; i += 4) to.setInt32(i, w[from + (i >> 2)]!, true)
+    if (!(size > 0 && size <= PAGE)) return 0
+    const count = (size + 3) >> 2
+    let slot = w[r + I.DIRECT]!
+    for (let i = 0; i < count; i++) {
+      const within = i % OVERFLOW_WORDS
+      if (i > 0 && within === 0) slot = w[DENTRIES + slot * D.WORDS + O.NEXT]!
+      // A list that ends early is one that changes at this moment. Whoever asked finds that out.
+      if (!(slot > 0 && slot < DENTRIES_END)) return 0
+      to.setInt32(i * 4, w[DENTRIES + slot * D.WORDS + O.NAME + within]!, true)
+    }
     return size
   }
   function sizeOf(r: number): number {
