@@ -9,6 +9,9 @@ import { buildBrowserBundle } from "../home/scoreboard/lib/waffle-bundle.ts"
 const HERE = import.meta.dir
 const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" }
 const MAIN_WORKERS = ["fs-worker", "opfs-io-worker", "preview1-worker", "notification-worker", "process-owner-worker"]
+const STAND_INS = `${HERE}/stand-ins`
+/** What the works read, made by `works-data.ts`. */
+export const DATA_FROM = process.env.LAB_WORK_DATA ?? "/work/cache/waffle-redesign/programs-work"
 export enum System {
   NEW = "new",
   MAIN = "main",
@@ -48,7 +51,9 @@ export async function openSite(engine: Engine, system: System, dist = process.en
       const { pathname } = new URL(request.url)
       if (pathname === "/") return new Response("<!doctype html><link rel=icon href=data:,><script type=module src=/page.js></script>", { headers: { ...ISOLATED, "content-type": "text/html" } })
       const program = /^\/programs\/([\w.-]+)$/.exec(pathname)?.[1]
-      const own = pathname === "/python-stdlib.tgz" ? PYTHON_MODULES : `${root}/${system}${pathname}`
+      const [, directory = "", name = ""] = /^\/(data|stand-ins)\/([\w.-]+)$/.exec(pathname) ?? []
+      const beside: Readonly<Record<string, string>> = { data: `${DATA_FROM}/${name}`, "stand-ins": `${STAND_INS}/${name}` }
+      const own = pathname === "/python-stdlib.tgz" ? PYTHON_MODULES : (beside[directory] ?? `${root}/${system}${pathname}`)
       const file = Bun.file(program ? `${PROGRAMS}/${program}` : own)
       if (!(await file.exists())) return new Response("", { status: 404, headers: ISOLATED })
       return new Response(file, { headers: { ...ISOLATED, "content-type": TYPES[pathname.slice(pathname.lastIndexOf(".") + 1)] ?? "" } })

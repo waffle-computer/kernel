@@ -26,7 +26,7 @@ const machine: Machine = {
     await lab("boot", booted)
     return { out: "", err: `HANG ${where}`, status: -1, ms: limitMs }
   },
-  put: (path, bytes) => lab("put", path, bytes),
+  put: (path, bytes, mode) => lab("put", path, bytes, mode),
   async state() {
     const [audit, counts, left, workers, disk] = await Promise.all([lab<string[]>("pageAudit"), lab<Record<string, number>>("counts"), lab<{ wrong: string[] } & Record<string, number>>("leftovers").catch(() => undefined), lab<number>("workers"), lab<Record<string, number>>("disk")])
     const { wrong = [], ...kept } = left ?? {}

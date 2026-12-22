@@ -32,7 +32,7 @@ export interface Machine {
   readonly name: string
   boot(options: BootOptions): Promise<void>
   run(options: RunOptions): Promise<Ran>
-  put(path: string, bytes: Uint8Array): Promise<void>
+  put(path: string, bytes: Uint8Array, mode?: number): Promise<void>
   /** What is wrong or left over after the programs ended, and numbers worth knowing. */
   state(): Promise<{ readonly wrong: readonly string[]; readonly numbers: Readonly<Record<string, number>> }>
   dispose(): Promise<void>
@@ -41,6 +41,9 @@ export interface Machine {
 const ENV = { PATH: "/usr/bin:/bin", HOME: "/home/user", TERM: "xterm-256color", TMPDIR: "/tmp", LC_ALL: "C", PYTHONPATH: PYTHON_PATH }
 const DIR = "/work"
 const LIMIT_MS = 20_000
+const STAND_INS = ["ar", "cc", "chmod", "expr", "make", "ranlib", "uname"]
+const DATA = ["long.sh", "readline.tar", "starts.py", "tree.tar"]
+const EXECUTABLE = 0o755
 const CLEAN = `cd /; rm -rf ${DIR} /tmp; mkdir ${DIR} /tmp`
 
 export interface Script {
@@ -70,6 +73,11 @@ export function expose(machine: Machine): void {
     async python() {
       for (const [path, bytes] of await pythonModules((await bytesOf("/python-stdlib.tgz")) as Uint8Array<ArrayBuffer>)) await machine.put(path, bytes)
     },
+    /** What the works need: tools that the release lacks, and files to read. */
+    async works() {
+      for (const name of STAND_INS) await machine.put(`/usr/bin/${name}`, await bytesOf(`/stand-ins/${name}`), EXECUTABLE)
+      for (const name of DATA) await machine.put(`/data/${name}`, await bytesOf(`/data/${name}`))
+    },
     put: (path: string, text: string) => machine.put(path, new TextEncoder().encode(text)),
     /** Each script in an empty directory. */
     async scripts(all: readonly Script[]): Promise<Ran[]> {
@@ -81,11 +89,11 @@ export function expose(machine: Machine): void {
       return results
     },
     /** The time of a script, as often as wanted. `before` is not in the time. */
-    async times(script: string, shell: string, count: number, before = ""): Promise<Ran[]> {
+    async times(script: string, shell: string, count: number, before = "", limitMs = LIMIT_MS): Promise<Ran[]> {
       const results: Ran[] = []
       for (let i = 0; i < count; i++) {
-        if (before) await run(before)
-        results.push(await run(script, shell, 600_000))
+        if (before) await run(before, "dash", limitMs)
+        results.push(await run(script, shell, limitMs))
       }
       return results
     },

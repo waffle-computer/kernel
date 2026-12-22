@@ -5,7 +5,7 @@
 import { appendFile } from "node:fs/promises"
 import type { Engine } from "../home/browsers.ts"
 import { CASES, type Case } from "./cases.ts"
-import type { Answer } from "./expected.ts"
+import type { Answer } from "./linux.ts"
 import { type BootOptions, type Ran, type Script, Storage } from "./machine.ts"
 import { openSite, type System } from "./site.ts"
 

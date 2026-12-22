@@ -8,7 +8,7 @@ import type { SuspendHost } from "../combined/suspend-host.ts"
 import { auditFiles } from "../combined/audit.ts"
 import { PYTHON_MODULES } from "../combined/places.ts"
 import { CASES, type Case } from "./cases.ts"
-import type { Answer } from "./expected.ts"
+import type { Answer } from "./linux.ts"
 import { PYTHON_PATH, pythonModules } from "./python.ts"
 
 const LIMIT_MS = 8_000

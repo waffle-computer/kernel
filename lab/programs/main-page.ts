@@ -49,9 +49,9 @@ const machine: Machine = {
       return { out, err: `${err}${String(error)}`, status: -1, ms: performance.now() - started }
     }
   },
-  async put(path, bytes) {
+  async put(path, bytes, mode = 0o644) {
     await rt.filesystem.mkdirp(path.slice(0, path.lastIndexOf("/")))
-    await rt.filesystem.writeFile(path, bytes.slice(), { mode: 0o644 })
+    await rt.filesystem.writeFile(path, bytes.slice(), { mode })
   },
   state: async () => ({ wrong: [], numbers: {} }),
   dispose: () => rt.dispose(),
