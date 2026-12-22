@@ -82,6 +82,25 @@ while the underlying behavior persists.
   grant sealing or service reader shutdown. Alternatively, request a recheck without
   reading the ring.
 
+## An unfinished async wait keeps its page in memory
+
+- **Site.** `pageWaits` in [page-waits.ts](../packages/waffle/proc/intrinsics/page-waits.ts), which
+  every `Atomics.waitAsync` of a page goes through. When the page goes away for good it notifies the
+  words its unfinished waits watch, and a wait begun later never settles. Workers get the native
+  function.
+- **Evidence.** Reproduced on Linux with Firefox 162.0.2 and
+  [reported](https://bugzilla.mozilla.org/show_bug.cgi?id=2077868). Firefox keeps an unfinished
+  wait's promise alive until the wait ends or its memory is collected. Once what runs after the wait
+  can reach that memory, neither happens, and the whole page stays: its scripts, heaps and shared
+  memory. A wait with a timeout keeps the page even without that. An idle runtime has one such wait,
+  for the end of its pipes. A console reloaded 60 times grew from 1.1 to 4.8 GB, and 60 pages were
+  still alive after Firefox was asked to free memory. Chromium freed the same pages.
+- **Limit.** A page that enters the back/forward cache keeps its waits, so a page dropped from that
+  cache is not covered. Firefox did not put a page with a runtime there in any recorded run.
+- **Cost.** A weak reference and a set entry for each unfinished wait of a page.
+- **Removal check.** Return the native function and run the page release case of the
+  [wait runner](../packages/waffle/tests/wait-async-browser-runner.ts) on every supported Firefox.
+
 ## A sleeping Worker holds up garbage collection
 
 - **Site.** `sleep` in [core.ts](../packages/waffle/proc/intrinsics/core.ts), which every blocking
