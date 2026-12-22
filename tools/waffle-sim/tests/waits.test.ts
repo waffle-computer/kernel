@@ -131,12 +131,13 @@ test("a blocking wait is refused", async () => {
 test("a wait counts for its actor until it is over", async () => {
   await simulate(async (world) => {
     const { waker, waiter, whole } = await shareWords(world)
+    const waitersOf = (actor: Actor) => world.resources(actor).waiters
     const waiting = world.call(waiter, "wait", (exports) => exports.wait(0, 0))
     await world.call(waker, "count", () => {
-      expect([waiter, waker].map((each) => world.resources(each).waiters)).toEqual([1, 0])
+      expect([waitersOf(waiter), waitersOf(waker)]).toEqual([1, 0])
     })
     await world.call(waker, "wake", (exports) => exports.storeAndNotify(whole, 2, 1))
     await waiting
-    expect(world.resources(waiter).waiters).toBe(0)
+    expect(waitersOf(waiter)).toBe(0)
   })
 })
