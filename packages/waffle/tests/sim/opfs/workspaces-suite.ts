@@ -110,6 +110,13 @@ export const workspacesSuite: Suite<Input> = {
       caughtBy: EXPLAINED_FAILURES,
     },
     {
+      name: "remove-directory-once",
+      file: SESSION_DISK,
+      find: 'if (domErrorName(error) !== "NoModificationAllowedError") throw error',
+      replace: "throw error",
+      caughtBy: EXPLAINED_FAILURES,
+    },
+    {
       name: "torn-catalog-slot-is-fatal",
       file: CATALOG,
       find: "if (v0 && !v1) return readySnapshot(0, v0, undefined)",
