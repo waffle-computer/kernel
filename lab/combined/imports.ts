@@ -20,7 +20,11 @@ import type { Task } from "./task.ts"
 /** What the modules beside the kernel add may hold an open file with `calls.fileOf`. Here the call lets it go. */
 function bound(seat: Seat<Task>, call: AddedImport, calls: CombinedCalls, placement: Placement<Task>): WebAssembly.ImportValue {
   const over = (work: BlockingImport["call"]): BlockingImport["call"] => (a, b, c, d, e) => calls.letGo(seat.proc, work(a, b, c, d, e))
-  if (typeof call !== "function") return blockingImport(placement, seat, { ...call, call: over(call.call), interrupted: over(call.interrupted) })
+  if (typeof call !== "function") {
+    // A socket answers something else for `restart` while a time limit runs, so it is asked every time.
+    const spec: BlockingImport = { ...call, call: over(call.call), interrupted: over(call.interrupted), get restart() { return call.restart } }
+    return blockingImport(placement, seat, spec)
+  }
   const work = call as (...args: number[]) => unknown
   const plain = ((a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number) =>
     calls.letGo(seat.proc, work(a, b, c, d, e, f, g, h))) as WebAssembly.ImportValue
