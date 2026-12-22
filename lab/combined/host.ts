@@ -464,7 +464,8 @@ export abstract class Host implements Lifecycle {
   private replace(p: Task, program: Program): number {
     const { kernel } = this
     if (program.id === NONE || this.hasLane(program)) return -EAGAIN
-    const request = this.request(p, p.home, program, { kind: Job.Exec, value: 0, arena: 0, from: 0 }, pack(p.argv, p.environ))
+    // Until `replace` has them, they belong to the thread that writes them, and end with its Worker.
+    const request = this.request(p, p.slot, program, { kind: Job.Exec, value: 0, arena: 0, from: 0 }, pack(p.argv, p.environ))
     if (!request) return -EAGAIN
     kernel.replace(p.slot, request)
     return GONE

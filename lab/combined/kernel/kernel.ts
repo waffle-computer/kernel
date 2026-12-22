@@ -82,6 +82,9 @@ const PIPE_TAG = MOST_PROCS + 1
 const QUARANTINE_TAG = PIPE_TAG + MOST_PIPES
 /** For blocks of modules beside the kernel, which check them themselves. */
 export const MODULE_TAG = QUARANTINE_TAG + MAX_WORKERS
+/** Blocks from `first` up to `end`. */
+interface Run { readonly first: number; readonly end: number }
+const NOTHING: Run = { first: 0, end: 0 }
 const NONBLOCK = 4
 /** The word of a Worker that says whether it has what a job of `kind` needs from the module. */
 function modulesFor(kind: Job, module: number): W {
@@ -566,7 +569,7 @@ export class Kernel {
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = PROC_BASE + slot * P.WORDS
       if (words[row + P.State] !== ProcState.Running || words[row + P.Worker] !== worker) continue
-      this.retag(slot + 1, blockTag)
+      this.retag(slot + 1, blockTag, this.nextJobBlocks(row))
       const memory = words[rowOf(words[row + P.Home]!) + P.Memory]! - 1
       if (memory >= 0 && blockTag !== 0) this.mark(MEMORY_BASE + memory * M.WORDS + M.Lost, worker, true)
       this.savepoint()
@@ -643,7 +646,8 @@ export class Kernel {
   }
   private reserveLocked(slot: number, bytes: number): number {
     // Of what is kept for the page, the first program that it starts may have some.
-    const isForPage = this.isPage(slot) || this.isPage(this.words[rowOf(slot) + P.Parent]!)
+    const home = this.words[rowOf(slot) + P.Home]!
+    const isForPage = this.isPage(home) || this.isPage(this.words[rowOf(home) + P.Parent]!)
     return this.allocate(Math.ceil(bytes / BLOCK_BYTES), slot + 1, isForPage)
   }
 
@@ -1198,11 +1202,18 @@ export class Kernel {
     this.wakeThreads(parent)
   }
 
-  private retag(from: number, to: number): void {
+  /** The arguments of the program that another thread of this process has asked for: it needs them also when the first thread is gone. */
+  private nextJobBlocks(row: number): Run {
+    const { words } = this
+    if (words[row + P.After] === Job.None) return NOTHING
+    const first = words[row + P.JobBlock]!
+    return { first, end: first + Math.ceil(words[row + P.JobBytes]! / BLOCK_BYTES) }
+  }
+  private retag(from: number, to: number, kept = NOTHING): void {
     const { words } = this
     let count = 0
     for (let block = 0; block < this.at.blocks; block++) {
-      if (words[BLOCK_BASE + block] !== from) continue
+      if (words[BLOCK_BASE + block] !== from || (block >= kept.first && block < kept.end)) continue
       this.set(BLOCK_BASE + block, to)
       count++
     }
@@ -1313,7 +1324,10 @@ export class Kernel {
   private killLocked(home: number, signal: number): void {
     const { words } = this
     const row = rowOf(home)
-    if (words[row + P.Threads] !== 0) return this.dismiss(home, signaled(signal), signal)
+    if (words[row + P.Threads] !== 0) {
+      this.dismiss(home, signaled(signal), signal)
+      return this.finishWhenLeft(home)
+    }
     const first = words[row + P.Kill]!
     if (first === 0 || this.comesFirst(row, first, signal)) this.set(row + P.Kill, signal)
   }
@@ -1600,6 +1614,8 @@ export class Kernel {
     this.set(rowOf(home) + P.Threads, words[rowOf(home) + P.Threads]! - 1)
     this.unqueue(row)
     this.set(row + P.Job, Job.None)
+    // Arguments that it reserved for a program, when the process ended first.
+    this.retag(slot + 1, 0)
     this.vacate(slot)
   }
 
@@ -1621,7 +1637,13 @@ export class Kernel {
     else this.dropThread(slot)
     // A `fork` may be waiting until this one runs no more.
     if (words[process + P.Still] !== 0) this.wakeThreads(home)
-    if (words[process + P.Threads] === 0 && words[process + P.FirstLeft] !== 0) this.finishLocked(home, words[process + P.Exit] ? words[process + P.Exit]! - 1 : 0)
+    this.finishWhenLeft(home)
+  }
+  /** Whoever takes the last thread away ends the process, or lets it go on with its next program. */
+  private finishWhenLeft(home: number): void {
+    const { words } = this
+    const row = rowOf(home)
+    if (words[row + P.Threads] === 0 && words[row + P.FirstLeft] !== 0) this.finishLocked(home, words[row + P.Exit] ? words[row + P.Exit]! - 1 : 0)
   }
   /** The row stays, because it is also the one of the process. */
   private leaveFirst(row: number, status: number): void {
