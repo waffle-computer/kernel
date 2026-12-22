@@ -62,6 +62,11 @@ const NAP_BYTES = 1024
 const PIPE_TAG = MAX_PROCS + 1
 const QUARANTINE_TAG = PIPE_TAG + MAX_PIPES
 const NONBLOCK = 4
+/** The word of a Worker that says whether it has what a job of `kind` needs from the module. */
+function modulesFor(kind: Job, module: number): W {
+  if (kind === Job.Resume) return module < LOW_BITS ? W.ForksLow : W.ForksHigh
+  return module < LOW_BITS ? W.ModulesLow : W.ModulesHigh
+}
 /** A process in the queue goes to a busy Worker after this time. It is longer than the start of a Worker takes. */
 const PATIENCE_MS = 100
 const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
@@ -549,10 +554,10 @@ export class Kernel {
     this.set(row + P.JobFrom, job.from)
   }
 
-  /** Gives `slot` to an idle Worker that has the module. */
+  /** Gives `slot` to an idle Worker that has what its job needs. */
   private dispatch(slot: number): boolean {
     const row = PROC_BASE + slot * P.WORDS
-    const worker = this.idleWorker(this.words[row + P.JobModule]!)
+    const worker = this.idleWorker(this.words[row + P.JobModule]!, this.words[row + P.Job]!)
     if (worker === NONE) return false
     this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Busy)
     this.set(row + P.Worker, worker)
@@ -562,20 +567,20 @@ export class Kernel {
   }
 
   /** The one with the lowest number, so that those added last have the least to do and can go again. */
-  private idleWorker(module: number): number {
+  private idleWorker(module: number, kind: Job): number {
     for (let worker = 0; worker < MAX_WORKERS; worker++) {
-      if (worker !== this.worker && this.isIdle(worker, module)) return worker
+      if (worker !== this.worker && this.isIdle(worker, module, kind)) return worker
     }
     return NONE
   }
 
-  /** Whether `worker` is idle and has the module. Without the lock, so only a hint, like the next one. */
-  isIdle(worker: number, module: number): boolean {
-    return this.words[WORKER_BASE + worker * W.WORDS + W.State] === WorkerState.Idle && this.knows(module, worker)
+  /** Whether `worker` is idle and has what such a job needs. Without the lock, so only a hint, like the next one. */
+  isIdle(worker: number, module: number, kind: Job): boolean {
+    return this.words[WORKER_BASE + worker * W.WORDS + W.State] === WorkerState.Idle && this.knows(module, kind, worker)
   }
   /** The same for any other Worker. */
-  hasIdleWorker(module: number): boolean {
-    return this.idleWorker(module) !== NONE
+  hasIdleWorker(module: number, kind: Job): boolean {
+    return this.idleWorker(module, kind) !== NONE
   }
 
   /** The page keeps an eye on this word, and starts a Worker for each process in the queue up to its limit. */
@@ -590,7 +595,7 @@ export class Kernel {
    */
   dispatchJob(slot: number, job: JobRequest, queue: boolean): boolean {
     return this.update(() => {
-      if (!queue && this.idleWorker(job.module) === NONE) return false
+      if (!queue && this.idleWorker(job.module, job.kind) === NONE) return false
       this.setJob(slot, job)
       this.set(QUEUE_BASE + slot, clock())
       if (this.dispatch(slot)) return true
@@ -625,19 +630,19 @@ export class Kernel {
   }
   /** Whether a busy Worker should take a process from the queue: no other Worker will come soon, and this one has the least to do. */
   get mayShare(): boolean {
-    return (this.room === 0 || this.longestQueueTime > PATIENCE_MS) && this.leastActive(NONE) >= this.active(this.worker)
+    return (this.room === 0 || this.longestQueueTime > PATIENCE_MS) && this.leastActive() >= this.active(this.worker)
   }
   /** Whether a process that leaves this busy Worker could have a better place. Without the lock, so only a hint. */
-  isWorthLeaving(module: number): boolean {
+  isWorthLeaving(module: number, kind: Job): boolean {
     // Its own place in this Worker goes with it.
-    return this.room > 0 || this.hasIdleWorker(module) || this.leastActive(module) < this.active(this.worker) - 1
+    return this.room > 0 || this.hasIdleWorker(module, kind) || this.leastActive(module, kind) < this.active(this.worker) - 1
   }
   /** What the least busy of the other Workers has to do. One that has nothing to do yet has just been given something. */
-  private leastActive(module: number): number {
+  private leastActive(module = NONE, kind = Job.None): number {
     let least = Infinity
     for (let worker = 0; worker < MAX_WORKERS; worker++) {
       if (worker === this.worker || this.words[WORKER_BASE + worker * W.WORDS + W.State] !== WorkerState.Busy) continue
-      if (module !== NONE && !this.knows(module, worker)) continue
+      if (module !== NONE && !this.knows(module, kind, worker)) continue
       least = Math.min(least, Math.max(1, this.active(worker)))
     }
     return least
@@ -683,7 +688,7 @@ export class Kernel {
     let longest = -1
     for (let slot = 0; slot < MAX_PROCS; slot++) {
       const row = PROC_BASE + slot * P.WORDS
-      if (words[row + P.State] !== ProcState.Ready || !this.knows(words[row + P.JobModule]!) || this.queueTime(slot) <= longest) continue
+      if (words[row + P.State] !== ProcState.Ready || !this.knows(words[row + P.JobModule]!, words[row + P.Job]!) || this.queueTime(slot) <= longest) continue
       best = slot
       longest = this.queueTime(slot)
     }
@@ -738,16 +743,17 @@ export class Kernel {
     this.words[WORKER_BASE + this.worker * W.WORDS + W.Load] = processes
   }
 
-  private knows(module: number, worker = this.worker): boolean {
+  private knows(module: number, kind: Job, worker = this.worker): boolean {
     // A program from a file belongs to one Worker.
     if (module === NONE || module >= 2 * LOW_BITS) return false
-    const mask = module < LOW_BITS ? W.ModulesLow : W.ModulesHigh
+    const mask = modulesFor(kind, module)
     return (this.words[WORKER_BASE + worker * W.WORDS + mask]! & (1 << (module % LOW_BITS))) !== 0
   }
 
-  addModule(module: number): void {
+  /** This Worker can take jobs of that kind for the module. */
+  addModule(module: number, kind: Job): void {
     if (module >= 2 * LOW_BITS) return
-    const at = WORKER_BASE + this.worker * W.WORDS + (module < LOW_BITS ? W.ModulesLow : W.ModulesHigh)
+    const at = WORKER_BASE + this.worker * W.WORDS + modulesFor(kind, module)
     this.update(() => this.set(at, this.words[at]! | (1 << (module % LOW_BITS))))
   }
 
@@ -1525,6 +1531,8 @@ export class Kernel {
     this.set(row + W.State, WorkerState.Off)
     this.set(row + W.ModulesLow, 0)
     this.set(row + W.ModulesHigh, 0)
+    this.set(row + W.ForksLow, 0)
+    this.set(row + W.ForksHigh, 0)
     this.mutex.admit(worker + 1)
     this.commit()
   }

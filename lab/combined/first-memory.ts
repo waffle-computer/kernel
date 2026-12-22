@@ -24,4 +24,6 @@ export interface FirstMemory {
   /** What is not zero in it: `bytes`, at the address `from`. */
   readonly from: number
   readonly bytes: Uint8Array
+  /** How many those are. For a program that was prepared ahead they come from its first instance. */
+  readonly length: number
 }

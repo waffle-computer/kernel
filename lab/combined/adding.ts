@@ -6,7 +6,7 @@ import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.
 import { pathToFileURL } from "node:url"
 import { auditFiles } from "./audit.ts"
 import { boot } from "./check.ts"
-import { compile } from "./compile.ts"
+import { companionOf, compile } from "./compile.ts"
 import { sh } from "./driver.ts"
 import { Files } from "./files.ts"
 import { Spread } from "./host.ts"
@@ -40,7 +40,7 @@ async function start({ limit, warm = 1, comes = true }: { limit: number; warm?: 
     const other = new Kernel(memory, at, hosts.length)
     const host = new SuspendHost(other, new Files(bufferOf(memory), at, hosts.length + 1), home.image, {
       spread, share, askTurn: (turn) => void setImmediate(turn), diagnostic: (text) => process.stderr.write(text),
-      compile: (id, source, checked) => compile(id, source, (from) => synthesize(from).bytes, checked),
+      compile, companion: async (source) => WebAssembly.compile(companionOf(source, (from) => synthesize(from).bytes)),
     })
     for (const compiled of known) host.learn(compiled)
     hosts.push(host)

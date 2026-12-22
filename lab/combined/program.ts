@@ -33,9 +33,8 @@ export interface Exports {
   readonly __wafflify_copies?: WebAssembly.Table
 }
 
-/** What a fork needs beside the program itself. */
+/** Where a program keeps what a fork needs to know. The copies of its functions come later, as `Program.companion`. */
 export interface ForkParts {
-  readonly companion: WebAssembly.Module
   readonly ordinals: readonly number[]
   /** Slots of the `__wafflify_get_i32` and `__wafflify_set_i32` accessors. */
   readonly stackPointer: number
@@ -55,7 +54,14 @@ export class Program {
   module: WebAssembly.Module | undefined
   wanted: readonly GuestImport[] = []
   fork: ForkParts | undefined
-  first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0) }
+  /** The copies of its functions that a forked process goes on in. Made when it first forks. */
+  companion: WebAssembly.Module | undefined
+  /** The file it was compiled from, when no system image has it and it can fork. */
+  source: Uint8Array<ArrayBuffer> | undefined
+  makingCompanion = false
+  /** The last try to make the companion failed, and nobody was told yet. */
+  companionFailed = false
+  first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }
   /** Whether an instance can run it more than once. */
   again = false
   failed = false
@@ -114,6 +120,8 @@ export interface Compiled {
   readonly first: FirstMemory
   readonly again: boolean
   readonly fork: ForkParts | undefined
+  /** Only once a process of it has forked. */
+  readonly companion?: WebAssembly.Module
 }
 export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
@@ -147,12 +155,12 @@ export function instantiate(program: Program, place: Place, entrance: Entrance |
 /** Fork copies of a program's functions live in a second module, made only when it first forks. */
 export function makeForkable(image: Image): void {
   if (image.forkable) return
-  const { companion, ordinals } = image.program.fork!
+  const { companion, fork } = image.program
   const main = image.exports as unknown as Record<string, WebAssembly.ImportValue>
   const own: Record<string, WebAssembly.ImportValue> = {}
   for (const name in main) if (name.startsWith(COMPANION.reserved_export_prefix)) own[name] = main[name]!
   engine.doing(Doing.NewCompanion)
-  const copies = new WebAssembly.Instance(companion, {
+  const copies = new WebAssembly.Instance(companion!, {
     env: { memory: image.exports.memory },
     runtime_proc: { __waffle_fatal: (image.place.imports.runtime_proc as Record<string, WebAssembly.ImportValue>).__waffle_fatal! },
     [COMPANION.main_module]: own,
@@ -162,7 +170,7 @@ export function makeForkable(image: Image): void {
   calls.set(SizeCall.SIZE, image.exports.__waffle_size)
   calls.set(SizeCall.GROW, image.exports.__waffle_grow)
   const table = image.exports.__wafflify_copies!
-  for (const ordinal of ordinals) table.set(ordinal, copies[`${COMPANION.copy_export_prefix}${ordinal}`])
+  for (const ordinal of fork!.ordinals) table.set(ordinal, copies[`${COMPANION.copy_export_prefix}${ordinal}`])
   image.resetCopies = copies[RESET] as () => void
   image.forkable = true
 }

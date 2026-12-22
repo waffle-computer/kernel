@@ -241,8 +241,10 @@ export class System {
     worker.postMessage(message)
   }
   private share(compiled: Compiled, from: number): void {
-    if (this.compiled.some(({ id }) => id === compiled.id)) return
-    this.compiled.push(compiled)
+    const at = this.compiled.findIndex(({ id }) => id === compiled.id)
+    // It comes a second time when it has forked, with what others need to go on with a child.
+    if (at >= 0 && (this.compiled[at]!.companion || !compiled.companion)) return
+    this.compiled.splice(at < 0 ? this.compiled.length : at, 1, compiled)
     for (const remote of this.remotes.values()) {
       if (remote.number === from) continue
       this.send(remote, { compiled })

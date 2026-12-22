@@ -252,12 +252,12 @@ function firstMemory(module: Module, pages: number): FirstMemory | undefined {
     if (flags !== PASSIVE) segments.push({ at, bytes: module.source.subarray(cursor.at, cursor.at + length) })
     cursor.at += length
   }
-  if (segments.length === 0) return { pages, from: 0, bytes: new Uint8Array(0) }
+  if (segments.length === 0) return { pages, from: 0, bytes: new Uint8Array(0), length: 0 }
   const from = Math.floor(Math.min(...segments.map(({ at }) => at)) / CLEAR_BLOCK) * CLEAR_BLOCK
   const end = Math.ceil(Math.max(...segments.map(({ at, bytes }) => at + bytes.length)) / CLEAR_BLOCK) * CLEAR_BLOCK
   const all = new Uint8Array(end - from)
   for (const { at, bytes } of segments) all.set(bytes, at - from)
-  return { pages, from, bytes: all }
+  return { pages, from, bytes: all, length: all.length }
 }
 
 const functionType = (from: readonly number[], to: readonly number[]): number[] => [FUNCTION_TYPE].concat(u32(from.length), from, u32(to.length), to)
@@ -307,7 +307,7 @@ export function prepare(source: Uint8Array, checked = false): Prepared {
   module.replace(Section.CODE, pieces)
   const first = firstMemory(module, initial)
   const again = !lasting && !module.part(Section.START) && first !== undefined
-  return { bytes: module.bytes, first: first ?? { pages: initial, from: 0, bytes: new Uint8Array(0) }, again }
+  return { bytes: module.bytes, first: first ?? { pages: initial, from: 0, bytes: new Uint8Array(0), length: 0 }, again }
 }
 
 /**

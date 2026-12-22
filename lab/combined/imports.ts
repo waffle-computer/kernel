@@ -148,6 +148,8 @@ export function makeGuestImports(
     "runtime_fs.path_filestat_ext": () => plain(SIGNATURES.stat, five.stat as WebAssembly.ImportValue),
     "runtime_proc.fd_dup": () => plain(SIGNATURES.dup, five.dup as WebAssembly.ImportValue),
     "runtime_proc.dup": () => ((fd: number) => five.dup(fd, 0, 0)) as WebAssembly.ImportValue,
+    // The first fork of a program waits until the module for its children is made.
+    "runtime_proc.fork_reserve": () => placement.blocking(seat, waits(0, () => calls.forkReserve(seat.proc), Restart.NOINTR, never)),
     "runtime_proc.signal_mask": () => placement.blocking(seat, { ...waits(3, five.mask, Restart.NOINTR, never), ...(five.quickMask && { quick: five.quickMask }) }),
   }
   let more: ReturnType<typeof moreImports> | undefined

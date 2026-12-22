@@ -14,7 +14,7 @@ import { Condemned, Kernel } from "./kernel/kernel.ts"
 import { HOME } from "./kernel/layout.ts"
 import { bufferOf } from "./kernel/memory.ts"
 import { DriverHost, ParkHost } from "./park-host.ts"
-import { compile, type Synthesize } from "./compile.ts"
+import { companionOf, compile, isPacked, packedOf, type Synthesize } from "./compile.ts"
 import type { Compiled } from "./program.ts"
 import { type Ahead, firstLine } from "./first-line.ts"
 import { idleShells, prompts } from "./prompt.ts"
@@ -59,7 +59,16 @@ async function loadSynthesizer(): Promise<Synthesize> {
   const synthesize = await loadWafflifyCompanion(new URL("/wafflify.wasm", location.origin))
   return (source) => synthesize(source).bytes
 }
-const synthesized = (): Promise<Synthesize> => (synthesizer ??= loadSynthesizer())
+const synthesized = (): Promise<Synthesize> => (synthesizer ??= loadSynthesizer().catch((error: unknown) => {
+  // The next fork asks for it again.
+  synthesizer = undefined
+  throw error
+}))
+/** The module for a program's forked processes comes with it, or is made here. */
+async function companion(source: Uint8Array<ArrayBuffer>, module: WebAssembly.Module): Promise<WebAssembly.Module> {
+  if (isPacked(source)) return WebAssembly.compileStreaming(fetch(`/programs/${packedOf(module).id}.fork.wasm`))
+  return WebAssembly.compile(companionOf(source, await synthesized()))
+}
 
 /** Programs that other Workers compiled while this one was starting. */
 const early: Compiled[] = []
@@ -77,7 +86,7 @@ async function start({ memory, at, image, number, lockName, birth, pageLock, opt
   files = new Files(bufferOf(memory), at, number + 1)
   const all: HostOptions = {
     ...options,
-    compile: async (id, source, checked) => compile(id, source, await synthesized(), checked),
+    compile, companion,
     share: (compiled) => post({ compiled }),
     diagnostic: (text) => void (diagnostics += text),
   }

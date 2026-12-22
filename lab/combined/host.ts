@@ -73,6 +73,8 @@ export interface HostOptions {
   readonly askTurn?: (turn: () => void) => void
   /** Make a program ready to run. `checked` adds what the comparison of kept instances needs. */
   readonly compile: (id: number, source: Uint8Array<ArrayBuffer>, checked: boolean | undefined) => Promise<Compiled>
+  /** Make the module that its forked processes go on in. Asked for when it first forks. */
+  readonly companion: (source: Uint8Array<ArrayBuffer>, module: WebAssembly.Module) => Promise<WebAssembly.Module>
 }
 export interface Counters {
   forks: number
@@ -138,6 +140,7 @@ export abstract class Host implements Lifecycle {
   learn(compiled: Compiled): void {
     const program = this.programOf(compiled.id, 0)
     if (!program.module) this.ready(program, compiled)
+    else if (compiled.companion) this.canFork(program, compiled.companion)
   }
   private programOf(id: number, version: number, name = ""): Program {
     const key = version ? `${name}:${version}` : String(id)
@@ -147,7 +150,8 @@ export abstract class Host implements Lifecycle {
   }
   private ready(program: Program, compiled: Compiled): void {
     adopt(program, compiled)
-    if (program.id !== NONE) this.kernel.addModule(program.id)
+    if (program.id !== NONE) this.kernel.addModule(program.id, Job.Exec)
+    if (compiled.companion) this.canFork(program, compiled.companion)
     this.wakeWaiting(program)
   }
   private wakeWaiting(program: Program): void {
@@ -177,16 +181,17 @@ export abstract class Host implements Lifecycle {
     if (program.loading) return
     program.loading = true
     const source = bytes.slice()
-    this.options.compile(program.id, source, this.options.checked).then((compiled) => this.compiled(program, compiled)).catch((error: unknown) => {
+    this.options.compile(program.id, source, this.options.checked).then((compiled) => this.compiled(program, compiled, source)).catch((error: unknown) => {
       this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
       program.failed = true
       this.wakeWaiting(program)
     })
   }
-  protected compiled(program: Program, compiled: Compiled): void {
+  protected compiled(program: Program, compiled: Compiled, source: Uint8Array<ArrayBuffer>): void {
     if (program.module) return
     this.ready(program, compiled)
     if (program.id !== NONE) this.options.share?.(compiled)
+    else if (compiled.fork) program.source = source
   }
   /** Compile a program of the system image before anybody asks for it. */
   preload(name: string): Promise<void> {
@@ -233,7 +238,11 @@ export abstract class Host implements Lifecycle {
 
   private made(program: Program): Image {
     this.slots.counts.made++
-    return this.make(program)
+    const image = this.make(program)
+    const { first } = program
+    // It has not run yet, so its memory is what every later run must find.
+    if (first.bytes.length < first.length) program.first = { ...first, bytes: image.place.guest.bytes.slice(first.from, first.from + first.length) }
+    return image
   }
   /** An instance for `program` with room for `pages`, or undefined when the engine has none. */
   protected instance(program: Program, pages = 0): Image | undefined {
@@ -337,8 +346,48 @@ export abstract class Host implements Lifecycle {
 
   forkReserve(p: Task): number {
     if (this.kernel.isFull) return -EAGAIN
-    makeForkable(p.image!)
+    const image = p.image!
+    const { program } = image
+    const waits = program.companion || program.companionFailed ? 0 : this.awaitCompanion(p, program)
+    if (waits !== 0) return waits
+    if (!program.companion) {
+      // The next fork tries again.
+      program.companionFailed = false
+      return -EAGAIN
+    }
+    makeForkable(image)
     return 0
+  }
+  /** `BLOCK` while the program's companion is made, for a host whose programs can suspend. */
+  protected abstract awaitCompanion(p: Task, program: Program): number
+  protected loadCompanion(program: Program): void {
+    if (program.makingCompanion) return
+    program.makingCompanion = true
+    this.options.companion(this.sourceOf(program), program.module!).then(
+      (companion) => this.madeCompanion(program, companion),
+      (error: unknown) => this.noCompanion(program, error),
+    ).finally(() => {
+      program.makingCompanion = false
+      this.wakeWaiting(program)
+    })
+  }
+  protected sourceOf({ id, source }: Program): Uint8Array<ArrayBuffer> {
+    return source ?? this.image.bytesOf(id).slice()
+  }
+  protected madeCompanion(program: Program, companion: WebAssembly.Module): void {
+    if (program.companion) return
+    this.canFork(program, companion)
+    const { id, module, first, again, fork } = program
+    if (id !== NONE) this.options.share?.({ id, module: module!, first, again, fork, companion })
+  }
+  protected noCompanion(program: Program, error: unknown): void {
+    this.options.diagnostic?.(`${program.name} cannot fork: ${String(error)}\n`)
+    program.companionFailed = !program.companion
+  }
+  private canFork(program: Program, companion: WebAssembly.Module): void {
+    program.companion = companion
+    program.source = undefined
+    if (program.id !== NONE) this.kernel.addModule(program.id, Job.Resume)
   }
   /**
    * The program unwound for `fork`. The child goes on in this instance, and the parent waits for it. In a crowded Worker
@@ -359,7 +408,7 @@ export abstract class Host implements Lifecycle {
     const { program } = image
     const child = this.child(parent, slot)
     parent.forkResult = child.pid
-    if (!saved.shared && this.mayQueue(parent, program) && this.sendCaptured(program, { ...saved, proc: child }, true)) return rewind(image, saved.arena)
+    if (!saved.shared && this.mayQueue(parent, program, Job.Resume) && this.sendCaptured(program, { ...saved, proc: child }, true)) return rewind(image, saved.arena)
     parent.image = undefined
     image.lenders.push(saved)
     this.occupy(image, child)
@@ -446,8 +495,8 @@ export abstract class Host implements Lifecycle {
     return this.isCrowded(p) || (this.spread !== Spread.CROWDED && this.kernel.isBackground(p.slot)) || (this.spread === Spread.STAGES && this.isStage(p))
   }
   /** Whether a process that is about to start or was just forked should wait for another Worker instead of sharing this one. */
-  private mayQueue(p: Task, program: Program): boolean {
-    return this.spread !== Spread.NONE && this.isCrowded(p) && this.kernel.isWorthLeaving(program.id)
+  private mayQueue(p: Task, program: Program, kind: Job): boolean {
+    return this.spread !== Spread.NONE && this.isCrowded(p) && this.kernel.isWorthLeaving(program.id, kind)
   }
   /** Its input or output is a pipe that its parent does not have there. */
   private isStage(p: Task): boolean {
@@ -463,7 +512,7 @@ export abstract class Host implements Lifecycle {
   }
   /** Let another Worker start the program of `p`. False when it stays here, which it may not if it `must` go. */
   protected send(p: Task, program: Program, must = false): boolean {
-    p.moved = this.handOver(p, program, must || this.mayQueue(p, program), { kind: Job.Exec, value: 0, arena: 0, from: 0 }, pack(p.argv, p.environ))
+    p.moved = this.handOver(p, program, must || this.mayQueue(p, program, Job.Exec), { kind: Job.Exec, value: 0, arena: 0, from: 0 }, pack(p.argv, p.environ))
     if (p.moved) this.counters.sent++
     return p.moved
   }
@@ -481,7 +530,7 @@ export abstract class Host implements Lifecycle {
     const { kernel } = this
     // Only this Worker has a program from a file.
     if (module === NONE) return false
-    if (!queue && !kernel.hasIdleWorker(module)) {
+    if (!queue && !kernel.hasIdleWorker(module, job.kind)) {
       this.missed()
       return false
     }

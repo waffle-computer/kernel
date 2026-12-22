@@ -7,7 +7,7 @@ import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../a
 import type { Files } from "./files.ts"
 import { Host, type HostOptions } from "./host.ts"
 import type { Kernel } from "./kernel/kernel.ts"
-import { HOME, P, Signal, signaled } from "./kernel/layout.ts"
+import { HOME, Job, P, Signal, signaled } from "./kernel/layout.ts"
 import { type Compiled, host, type Image, type Program, type Snapshot, whole } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
@@ -219,6 +219,11 @@ export class SuspendHost extends Host {
     this.load(program, bytes())
     return this.kernel.blockUntil(p.slot)
   }
+  protected awaitCompanion(p: Task, program: Program): number {
+    program.waiting.push(p.slot)
+    this.loadCompanion(program)
+    return this.kernel.blockUntil(p.slot)
+  }
 
   // Programs
 
@@ -293,7 +298,7 @@ export class SuspendHost extends Host {
   /** The child of `lender` has left `image`. A shell that had to leave the first Worker returns there when that is idle. */
   private goOn(image: Image, lender: Snapshot): Image | undefined {
     const { program, lenders } = image
-    const isAway = this.kernel.worker !== HOME && lenders.length === 0 && this.kernel.isIdle(HOME, program.id)
+    const isAway = this.kernel.worker !== HOME && lenders.length === 0 && this.kernel.isIdle(HOME, program.id, Job.Resume)
     if (!isAway) return this.resume(image, lender)
     const moving = lender.shared ? whole(image, lender) : lender
     if (!this.sendCaptured(program, moving, false)) return this.resume(image, moving)

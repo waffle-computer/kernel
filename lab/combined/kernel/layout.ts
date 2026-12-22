@@ -174,8 +174,11 @@ export enum W {
   Load = 9,
   /** What it is doing, see `Doing`. */
   Doing = 10,
+  /** The modules whose forked processes it can go on with. */
+  ForksLow = 11,
+  ForksHigh = 12,
   /** How many of its processes run or could run. */
-  Active = 11,
+  Active = 13,
   WORDS = 16,
 }
 /** Where a Worker is, for a report about one that never comes back. Only the engine calls that can take long. */
