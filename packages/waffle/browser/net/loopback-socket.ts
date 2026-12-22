@@ -106,9 +106,6 @@ const END: Ending = (sink) => sink.end()
 const PEER_CLOSED: Ending = (sink) => sink.peerClosed?.(false)
 const PEER_RESET: Ending = (sink) => sink.peerClosed?.(true)
 
-/** Shared, so that a write whose reader does not throw allocates no list. */
-const NO_FAILURES: readonly unknown[] = []
-
 /** One end of a connected pair. */
 export class LoopbackSocket {
   private peer!: LoopbackSocket
@@ -163,30 +160,27 @@ export class LoopbackSocket {
   private drain(): void {
     if (this.delivering) return
     this.delivering = true
-    let failures = NO_FAILURES
+    const failures: unknown[] = []
     try {
-      failures = this.deliver()
+      this.deliver(failures)
     } finally {
       this.delivering = false
     }
     throwAll("Delivering to a loopback socket's reader failed", failures)
   }
 
-  /** Returns what the reader's callbacks threw. */
-  private deliver(): readonly unknown[] {
-    let failures = NO_FAILURES
+  private deliver(failures: unknown[]): void {
     while (this.sink) {
       const { sink } = this
       const news = this.next()
-      if (!news) return failures
+      if (!news) return
       try {
         if (typeof news === "function") news(sink)
         else sink.data(news)
       } catch (error) {
-        failures = failures.concat([error])
+        failures.push(error)
       }
     }
-    return failures
   }
 
   /** Take what the reader hears next: bytes in order, then their end, then the peer's close. */
