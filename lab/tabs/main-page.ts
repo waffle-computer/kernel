@@ -18,6 +18,10 @@ const times: Times = {}
 let presence: WorkspacePresence | undefined
 let runtime: Runtime | undefined
 const waiting = new Set<() => void>()
+function tellWaiting(): void {
+  for (const tell of waiting) tell()
+  waiting.clear()
+}
 
 async function bytesOf(url: string): Promise<Uint8Array> {
   const response = await fetch(url)
@@ -50,6 +54,8 @@ async function start(name: string, { signal, onStartupStage }: PresenceStartup):
   times.mounted = Date.now()
   await install(rt, programs)
   runtime = rt
+  // Presence has said "leader" already, when the runtime got the storage.
+  tellWaiting()
   return rt
 }
 const roleOf = (): string => {
@@ -58,17 +64,17 @@ const roleOf = (): string => {
   return role === PresenceRole.Follower ? TabState.FOLLOWING : role
 }
 async function until(...states: readonly string[]): Promise<string> {
-  while (!states.includes(roleOf())) await new Promise<void>((resolve) => waiting.add(resolve))
+  while (!states.includes(roleOf())) {
+    if (presence!.state.role === PresenceRole.Ended) throw presence!.state.error ?? new Error("presence ended")
+    await new Promise<void>((resolve) => waiting.add(resolve))
+  }
   return roleOf()
 }
 
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async open(name: string) {
     presence = joinWorkspace(name, { start: (startup) => start(name, startup) })
-    presence.onChange = () => {
-      for (const tell of waiting) tell()
-      waiting.clear()
-    }
+    presence.onChange = tellWaiting
     return { state: await until(TabState.LEADING, TabState.FOLLOWING) }
   },
   until: async (...states: string[]) => until(...states),

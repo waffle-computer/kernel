@@ -12,7 +12,7 @@ const kernel = `${main}/packages/waffle`
 async function minified(path: string): Promise<string> {
   const built = await Bun.build({
     entrypoints: [path], target: "browser", format: "esm", minify: true,
-    plugins: [{ name: "alone", setup: (build) => void build.onResolve({ filter: /.*/ }, ({ path: wanted, importer }) => (importer ? { path: wanted, external: true } : undefined)) }],
+    plugins: [{ name: "alone", setup(build) { build.onResolve({ filter: /.*/ }, ({ path: wanted, importer }) => (importer ? { path: wanted, external: true } : undefined)) } }],
   })
   if (!built.success) throw new AggregateError(built.logs, path)
   return built.outputs[0]!.text()
@@ -32,4 +32,6 @@ await count("lab: who leads, and giving the file up", own(["tab", "record", "ord
 await count("lab: the view, commands only", own(["view"]))
 await count("main: who leads, and giving the files up", inKernel(ownership.filter((name) => !isView(name))))
 await count("main: views and shared terminals", inKernel(ownership.filter(isView)))
-await count("main: the storage root's layout, the lock and what is left of a cleared site", inKernel(process.env.TABS_MORE?.split(",") ?? []))
+/** What main needs beside that folder for the same promises, as far as I could tell by reading. */
+const MORE = ["diskfs/opfs-layout", "diskfs/storage-availability", "diskfs/workspace-lock", "diskfs/workspace-catalog", "worker/exit-lock", "worker/disk-open"].map((name) => `vfs/${name}.ts`)
+await count("main: the storage root's layout, the lock and what is left of a cleared site", inKernel(MORE.concat("core/worker-exit-lock.ts")))
