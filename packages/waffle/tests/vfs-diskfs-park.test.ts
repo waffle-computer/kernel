@@ -14,7 +14,12 @@ import { OPEN_INTENT_BYTES, OPEN_INTENT_OFFSET } from "../vfs/diskfs/format.js"
 import { ReattachVerdict } from "../vfs/diskfs/opfs-disk.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../vfs/diskfs/opfs-io-host.js"
 import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-worker.js"
-import { DISKFS_OPFS_META, DISKFS_OPFS_ROOT, OpfsIoKind } from "../vfs/diskfs/opfs-layout.js"
+import {
+  DISKFS_OPFS_META,
+  DISKFS_OPFS_ROOT,
+  OpfsIoKind,
+  opfsExtentFileName,
+} from "../vfs/diskfs/opfs-layout.js"
 import {
   DEFAULT_HANDOFF_TIMEOUT_MS,
   MIN_RUNTIME_OPFS_HANDLES,
@@ -23,6 +28,7 @@ import {
   installFakeBrowserStorage,
   type FakeBrowserStorage,
 } from "./fixtures/fake-browser-storage.js"
+import { FORMAT_WRITES, FormatWrite, metaAfter, watchMeta } from "./fixtures/first-format.js"
 import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 
 const enc = new TextEncoder()
@@ -407,4 +413,51 @@ describe("a parked volume resumes only when nobody wrote it", () => {
     await commitFile(volume.driver, 4)
     await volume.driver.release()
   })
+})
+
+describe("a volume whose first format stopped after its superblock", () => {
+  /** An empty directory in the volume's place. */
+  async function emptyVolume() {
+    const disks = await storage.opfs.getDirectoryHandle(DISKFS_OPFS_ROOT, { create: true })
+    if (disks.peekDirectory(dirName)) disks.evict(dirName)
+    return disks.getDirectoryHandle(dirName, { create: true })
+  }
+
+  /** What a format writes to a volume of its own. */
+  async function format() {
+    const volume = await emptyVolume()
+    const writes = watchMeta(volume)
+    await formatWithFiles(0)
+    expect(writes.length).toBeGreaterThanOrEqual(FORMAT_WRITES)
+    return { writes, extent: volume.peekFile(opfsExtentFileName(0))!.slice() }
+  }
+
+  type Format = Awaited<ReturnType<typeof format>>
+
+  /** Put a volume in place whose format ended after the first `kept` bytes of `token`. */
+  async function stopped({ writes, extent }: Format, token: Uint8Array, kept: number) {
+    const meta = metaAfter(writes, FormatWrite.TOKEN, 0)
+    meta.set(token.subarray(0, kept), OPEN_INTENT_OFFSET)
+    const volume = await emptyVolume()
+    volume.setFile(DISKFS_OPFS_META, meta)
+    volume.setFile(opfsExtentFileName(0), extent.slice())
+  }
+
+  // Two random tokens can begin alike, so both volumes keep the same bytes of one.
+  test.each([0, 1, 4, 8])(
+    "resumes a reader there, but not on another such volume, with %d bytes of its token",
+    async (kept) => {
+      const first = await format()
+      const second = await format()
+      const token = first.writes[FormatWrite.TOKEN]!.bytes
+      await stopped(first, token, kept)
+      const reader = await mount({ readOnly: true })
+      await park(reader)
+      expect(await reattach(reader)).toBe(ReattachVerdict.RESUMED)
+
+      await park(reader)
+      await stopped(second, token, kept)
+      expect(await reattach(reader)).toBe(ReattachVerdict.SUPERSEDED)
+    },
+  )
 })

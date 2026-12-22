@@ -154,7 +154,11 @@ handler returns without filling the file, the guest gets `EIO`. A handler can th
 
 For a directory whose entries you don't yet know, use
 `runtime.filesystem.registerLazyPaths({ prefixes: ["/lib"] }, materialize)`. A guest
-lookup of a missing name under that prefix waits for `materialize(path, signal)`.
+lookup of a missing name under that prefix waits for `materialize(path, signal)`. A lookup
+through links counts too, by any of the names it goes by, such as the one a link leads to. The
+[symbolic link rules](host-abi.md#symbolic-links) list them in the order `materialize` is asked. If
+it has nothing for a name, let it return: the next name is tried, and in the end the guest gets
+`ENOENT`. After an error the next name is tried too, but the guest gets that error if none helps.
 When all its entries exist, call `registration.markMaterialized({ prefixes: ["/lib"] })`
 on the returned registration. Use pending files for names you already know.
 
@@ -167,16 +171,16 @@ tree and reconcile changes with a fresh listing after overflow.
 ```ts
 const watch = runtime.filesystem.watch("/workspace", {
   onBatch(batch) {
-    if (batch.kind === "overflow") console.warn("Refresh the directory");
-    if (batch.kind === "events") console.log(batch.events);
+    if (batch.kind === "overflow") console.warn("Refresh the directory")
+    if (batch.kind === "events") console.log(batch.events)
   },
   onError: console.error,
-});
+})
 try {
-  await showWorkspace();
+  await showWorkspace()
 } finally {
-  watch.close();
-  await watch.closed;
+  watch.close()
+  await watch.closed
 }
 ```
 
@@ -338,6 +342,19 @@ left is still there, so any later writer supersedes it and a reader that changed
 A read-only or forced read-only volume never writes the token, so its `meta` stays byte-identical.
 Older volumes whose `meta` ends after the superblocks have no token yet and gain one on their first
 change; a parked owner never matches a missing token.
+
+The first format of a volume writes and flushes a record in the token's place before anything else: the
+8-byte marker `WAFFMKFS`, then the second half of its token. It then writes the extent, the first
+superblock and last its whole token, and flushes each before the next. No token begins like the
+marker, so `meta` holds it only while the volume has never held a change, and a mount that may create
+the volume can format it again. See
+[A first start that stops](storage.md#a-first-start-that-stops). The random half keeps the records of
+two volumes apart, also when only a part of the token lands. A parked reader and the storage check
+below rely on that.
+
+Tokens that earlier builds wrote were random in every bit. One of them begins like the marker with a
+chance of 1 in 2^64, and then only damage to both superblocks could make a start take its volume for
+an unfinished one. That chance is accepted.
 
 A mounted owner also checks its storage. Before each checkpoint, and before it opens, creates or
 removes a file in the volume directory, including each retry of a contended open, the I/O worker reads `meta` through the handle it opened it
@@ -536,14 +553,14 @@ test process, joined by a `MessageChannel`, so Bun and Node unit tests get the s
 filesystems, handles, watches and errno codes as a runtime, with no browser or Worker.
 
 ```ts
-import { Errno } from "@waffle-os/runtime";
-import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem";
+import { Errno } from "@waffle-os/runtime"
+import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem"
 
-const fs = await createTestFilesystem({ storage: "disk" });
-const project = await fs.root("/");
-await project.mkdir("src");
-await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST); // true
-await fs.dispose();
+const fs = await createTestFilesystem({ storage: "disk" })
+const project = await fs.root("/")
+await project.mkdir("src")
+await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST) // true
+await fs.dispose()
 ```
 
 `root`, `sync` and `reconcile` match `runtime.filesystem`. `storage: "memory"`, the default, mounts

@@ -418,28 +418,11 @@ describe("trailing-slash metadata mutations are atomic", () => {
       await root.rename("swap", "victim")
     }
     const ops = engine.wasiOpsHost()
-    const wrap = (parentRoot: object) =>
-      new Proxy(parentRoot, {
-        get(target, key, receiver) {
-          const value = Reflect.get(target, key, receiver) as unknown
-          if (typeof value !== "function") return value
-          if (key === "stat")
-            return async (...args: unknown[]) => {
-              const result = await Reflect.apply(value, target, args)
-              await swap()
-              return result
-            }
-          if (key !== "chmod" && key !== "setTimes") return value.bind(target)
-          return async (...args: unknown[]) => {
-            await swap()
-            return Reflect.apply(value, target, args)
-          }
-        },
-      })
     const wrappedOps = Object.create(ops) as typeof ops
-    wrappedOps.openParentRoot = async (...args) => {
-      const parent = await ops.openParentRoot(...args)
-      return { ...parent, parentRoot: wrap(parent.parentRoot) as typeof parent.parentRoot }
+    // Whatever the operation learned before it holds the mutation lock is out of date once it does.
+    wrappedOps.runMutation = async (work) => {
+      await swap()
+      return ops.runMutation(work)
     }
     const host = {
       engine: { wasiOpsHost: () => wrappedOps },
