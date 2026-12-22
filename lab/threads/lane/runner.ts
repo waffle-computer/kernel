@@ -7,6 +7,7 @@ import { type Adapter, adapterOf } from "./adapters.ts"
 import { Caller, type CallerOptions } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
 import type { LaneBuffers } from "./layout.ts"
+import { report } from "./realm.ts"
 import { ALWAYS } from "./shapes.ts"
 
 const SIGSEGV = 11
@@ -50,7 +51,7 @@ async function run(caller: Caller, guest: Guest, { name, module, argv, environ }
     caller.end(0, (await adapter?.after?.(instance)) ?? 0)
   } catch (error) {
     if (error === LEAVE) return
-    console.error(`${name}: ${String(error)}`)
+    report(`${name}: ${String(error)}`)
     const overflow = error instanceof RangeError || (error as Error)?.name === "InternalError"
     leave(() => caller.end(overflow ? SIGSEGV : 0, FAULT))
   }

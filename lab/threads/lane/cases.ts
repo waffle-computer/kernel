@@ -44,6 +44,8 @@ export const LANE_CASES: Cases = [
       os.write(os.finish(pid, fd).out + (ticks > 3 ? "ticked\\n" : "stood still\\n")) })()`),
     "late\nticked\n",
   ],
+  // Bun gives scripts clocks of its own, which ask the program for the time.
+  [js(`performance.now = () => os.now(); console.error = () => os.now(); os.write(performance.now() > 0 ? "a time\\n" : "none\\n")`), "a time\n"],
   // What the kernel relies on in this origin is not there for scripts.
   [js(`os.write([typeof navigator.locks, typeof navigator.storage, typeof indexedDB, typeof caches, typeof Worker, typeof BroadcastChannel].join() + "\\n")`), "undefined,undefined,undefined,undefined,undefined,undefined\n"],
   [`${js(`os.write(os.run("jsguest -e \\"os.write(String(6*7))\\"").out + "\\n")`)}`, "42\n"],

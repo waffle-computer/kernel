@@ -4,6 +4,7 @@
  */
 import { EACCES, EAGAIN, EBADF, ECHILD, EINVAL, ENOSYS, FT_CHAR, FT_DIR, FT_FILE, type Guest, SignalMode, WaitId, WaitOption } from "../../../abi/wire.ts"
 import type { LaneCalls } from "../caller.ts"
+import { now } from "../realm.ts"
 
 type Call = (...args: number[]) => number
 type Calls = Readonly<Record<string, Call>>
@@ -219,12 +220,12 @@ export class OldCalls {
   private poll(ptr: number, count: number, timeout: number, out: number): number {
     const { view } = this.guest
     const watched = Array.from({ length: count }, (_, i): Watched => ({ kind: view.getUint32(ptr + i * WATCH_BYTES, true), id: view.getInt32(ptr + i * WATCH_BYTES + 4, true) }))
-    const deadline = timeout < 0 ? Infinity : performance.now() + timeout
+    const deadline = timeout < 0 ? Infinity : now() + timeout
     for (;;) {
       const news = this.childNews
       const ready = watched.filter((each) => this.isOver(each))
-      const last = ready.length > 0 || performance.now() >= deadline
-      const all = ready.concat(this.childNews === news ? this.wakeOn(watched.filter(isFd), last ? 0 : deadline - performance.now()) : [])
+      const last = ready.length > 0 || now() >= deadline
+      const all = ready.concat(this.childNews === news ? this.wakeOn(watched.filter(isFd), last ? 0 : deadline - now()) : [])
       if (all.length > 0 || last || this.signals.length > 0) return this.answer(ptr, watched, all, out)
     }
   }
@@ -282,6 +283,8 @@ export class OldCalls {
   private signal(signal: number, mode: number): number {
     if (signal !== 0) return this.lane.call(`${PROC}.signal`, signal, mode)
     if (mode !== 0) return this.lane.call(`${PROC}.__waffle_fatal`)
+    // One may have come while the program made no calls, because its event loop was asleep.
+    while (this.signals.length === 0 && this.dispatch() === RAN);
     return this.signals.shift() ?? 0
   }
 
