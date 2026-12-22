@@ -151,9 +151,8 @@ export abstract class Host implements Lifecycle {
   protected async programAt(path: string): Promise<Program> {
     const errno = this.files.stat(ROOT_INO, path, true, this.stat)
     if (errno < 0 || this.stat.gid === 0) throw new Error(`no program ${path}: ${errno}`)
-    const { name } = this.image.entries[this.stat.gid - 1]!
-    await this.preload(name)
-    return this.find()
+    // `stat` belongs to whoever looks a program up next, and that can happen while this one is compiled.
+    return this.programFor(this.image.entries[this.stat.gid - 1]!.name)
   }
   /** The same by its name in the image. */
   async programFor(name: string): Promise<Program> {

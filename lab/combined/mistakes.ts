@@ -1,7 +1,7 @@
 /**
  * Mistakes that the scripts did not show, each with what must hold instead. Usage: bun mistakes.ts
- * A program defers its signals while it forks, a writer that waits for one byte of room goes on when there is one, and
- * a Worker that is being ended always gives the lock back.
+ * A program defers its signals while it forks, a writer that waits for one byte of room goes on when there is one,
+ * a Worker that is being ended always gives the lock back, and programs that start at once each get their own.
  */
 import { SignalMode } from "../abi/wire.ts"
 import { boot } from "./check.ts"
@@ -75,6 +75,12 @@ function endedWithLock(): number {
   return Atomics.load(new Int32Array(shared), G.Lock)
 }
 results["a Worker that is being ended gives the lock back, whoever begins to wait for it"] = endedWithLock() === 0
+
+// Both shells wait until the shell is compiled. The first one then looks up another program before the second one starts.
+const together = await boot()
+const both = await Promise.all([sh(together, "exec seq 1"), sh(together, "echo second")])
+results["programs that start while theirs is compiled each get their own"] = both[0].status === 0 && both[1].out === "second\n"
+if (both[1].out !== "second\n") console.log(JSON.stringify(both))
 
 // A signal that comes while libc puts itself together after a fork is handled when it is done, and once.
 const lines: string[] = []
