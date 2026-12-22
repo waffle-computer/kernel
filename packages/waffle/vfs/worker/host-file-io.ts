@@ -274,7 +274,7 @@ async function ensureDirStep(
 
 async function dirExistsAt(engine: VfsEngine, path: string): Promise<boolean> {
   try {
-    const st = await engine.statPath(encodeBytePath(path), { follow: true })
+    const st = await engine.statPath(encodeBytePath(path), { follow: true, attachedOnly: true })
     if (st.kind !== NodeKinds.DIRECTORY)
       throw new VfsErrnoError(Errno.ENOTDIR, `Not a directory: ${path}`)
     return true

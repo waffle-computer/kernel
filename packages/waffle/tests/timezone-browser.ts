@@ -1,5 +1,6 @@
 import { SharedFilesystem } from "../browser/shared-fs.js"
 import { EEXIST, EROFS } from "../core/control/errno.js"
+import type { RootedFilesystem } from "../index.js"
 import { createRuntime } from "../runtime.js"
 import { fsErrno } from "../vfs/runtime-bridge.js"
 
@@ -7,6 +8,7 @@ const BASE_WORKERS = {
   preview1: "/preview1-worker.js",
   notification: "/notification-worker.js",
   processOwner: "/process-owner-worker.js",
+  opfsIo: () => new Worker("/opfs-io-worker.js", { type: "module" }),
 } as const
 
 const TZIF_MAGIC = [0x54, 0x5a, 0x69, 0x66] as const
@@ -200,6 +202,78 @@ async function checkMetadataWalks(
   }
 }
 
+/** What the workspace itself holds at `path`: a rooted handle crosses into no other mount. */
+async function volumeNames(volume: RootedFilesystem, path: string): Promise<string> {
+  const names: string[] = []
+  for await (const page of volume.readdir(path)) {
+    for (const entry of page) names.push(new TextDecoder().decode(entry.name))
+  }
+  return names.toSorted().join()
+}
+
+type VolumeCheck = (volume: RootedFilesystem, label: string) => Promise<void>
+
+/** One start and stop of a runtime on the persistent workspace `name`. */
+async function withPersistentRuntime(
+  workers: ReturnType<typeof workersForEngine>,
+  name: string,
+  violations: string[],
+  check: VolumeCheck,
+  label: string,
+): Promise<void> {
+  const runtime = createRuntime({
+    workers,
+    filesystem: { storage: "opfs", name },
+    timezone: "Asia/Tokyo",
+  })
+  try {
+    await runtime.filesystem.ready()
+    const volume = await runtime.filesystem.root("/")
+    await check(volume, `${label} at start`)
+    for (const path of ["/etc/localtime", "/usr/share/zoneinfo/Asia/Tokyo"]) {
+      const zone = await runtime.filesystem.readFile(path)
+      if (!zone || !hasTzifMagic(zone)) violations.push(`${label}: no zone data at ${path}`)
+    }
+    await check(volume, `${label} after reading zones`)
+    await volume.close()
+    await runtime.filesystem.sync()
+  } finally {
+    await runtime.dispose()
+  }
+}
+
+/** Starting, stopping and reopening a runtime must leave `/usr` to whoever owns the workspace. */
+async function checkPersistentVolume(
+  workers: ReturnType<typeof workersForEngine>,
+  violations: string[],
+): Promise<void> {
+  const name = "timezone-root-writes"
+  const expectNames = async (volume: RootedFilesystem, path: string, want: string, at: string) => {
+    const names = await volumeNames(volume, path)
+    if (names !== want) violations.push(`${at}: ${path} holds ${names}, expected ${want}`)
+  }
+  const untouched: VolumeCheck = (volume, at) => expectNames(volume, ".", "dev,proc,run,tmp", at)
+  await withPersistentRuntime(workers, name, violations, untouched, "new workspace")
+  await withPersistentRuntime(workers, name, violations, untouched, "reopened workspace")
+  if (violations.length > 0) return
+
+  const install: VolumeCheck = async (volume) => {
+    if ((await volumeNames(volume, ".")).includes("images")) return
+    await volume.mkdir("images/one/usr/bin", { recursive: true })
+    await volume.symlink("images/one/usr", "usr")
+  }
+  await withPersistentRuntime(workers, name, violations, install, "image install")
+  const linked: VolumeCheck = (volume, at) => expectNames(volume, "images/one/usr", "bin", at)
+  await withPersistentRuntime(workers, name, violations, linked, "linked /usr")
+  const remove: VolumeCheck = async (volume, at) => {
+    if (!(await volumeNames(volume, ".")).includes("usr")) return
+    await volume.unlink("usr")
+    await volume.unlink("images", { recursive: true })
+    await untouched(volume, at)
+  }
+  await withPersistentRuntime(workers, name, violations, remove, "image removal")
+}
+
 async function checkSequentialAndCustomMounts(
   workers: ReturnType<typeof workersForEngine>,
   violations: string[],
@@ -227,7 +301,7 @@ async function checkSequentialAndCustomMounts(
     await second.dispose()
   }
 
-  // Explicit mounts omitting /usr/share/zoneinfo must be respected across restart.
+  // Zone data is served, not mounted, so an explicit mount list keeps it.
   const custom = createRuntime({
     workers,
     mounts: [{ at: "/", type: "tmpfs" }],
@@ -243,6 +317,8 @@ async function checkSequentialAndCustomMounts(
     if (localtimeLink?.kind !== "symlink" || localtimeLink.target !== "/usr/share/zoneinfo/UTC") {
       violations.push(`custom mounts localtime target mismatch: ${JSON.stringify(localtimeLink)}`)
     }
+    const utc = await custom.filesystem.readFile("/etc/localtime")
+    if (!utc || !hasTzifMagic(utc)) violations.push("custom mounts /etc/localtime missing TZif")
   } finally {
     await custom.dispose()
   }
@@ -322,10 +398,10 @@ async function checkRuntimeLifecycle(
       )
     }
 
-    const writeErr = await captureErrno(() =>
-      runtime.filesystem.writeFile("/usr/share/zoneinfo/UTC", new Uint8Array([1])),
-    )
-    if (writeErr !== EROFS) violations.push(`write to zoneinfofs returned errno=${writeErr}`)
+    const zones = await runtime.filesystem.root("/usr/share/zoneinfo")
+    const removeErr = await captureErrno(() => zones.unlink("UTC"))
+    if (removeErr !== EROFS) violations.push(`unlink in zoneinfofs returned errno=${removeErr}`)
+    await zones.close()
 
     // Physical /etc override via atomic rename and restore via unlink.
     await checkPhysicalEtcOverride(runtime, viaZoneinfo, violations)
@@ -334,12 +410,14 @@ async function checkRuntimeLifecycle(
   }
 
   await checkSequentialAndCustomMounts(workers, violations)
+  await checkPersistentVolume(workers, violations)
   return { blobsChunkName, blobsBeforeRead, blobsAfterRead }
 }
 
 /**
  * @browserEntry Runs split-worker lazy chunk proof, timezone isolation, lazy zoneinfo reads,
- * and virtual `/etc/localtime` override/restore checks across real browser Workers.
+ * virtual `/etc/localtime` override/restore and untouched persistent volumes across real browser
+ * Workers.
  */
 export async function runTimezoneBrowser(
   engine: string,

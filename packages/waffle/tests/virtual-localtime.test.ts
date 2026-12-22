@@ -36,7 +36,6 @@ import { renamePath, symlinkPath, unlinkPath, writeWholeFile } from "../vfs/work
 import { VfsKernelWorkerHost } from "../vfs/worker/kernel-worker.js"
 import { readlinkPath, resolvePath } from "../vfs/worker/path-metadata.js"
 import { KernelRequestType } from "../vfs/worker/protocol.js"
-import { ZoneinfoDriver } from "../vfs/shared/zoneinfofs.js"
 
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
@@ -66,7 +65,6 @@ async function expectErrno(
 
 async function createEngine(
   timezone = "Asia/Tokyo",
-  options: { readonly mountZoneinfo?: boolean } = {},
 ): Promise<{ readonly engine: VfsEngine; readonly rootDriver: TmpfsDriver }> {
   const engine = new VfsEngine({ timezone })
   const rootDriver = new TmpfsDriver({
@@ -75,14 +73,6 @@ async function createEngine(
     gid: DEFAULT_GUEST_GID,
   })
   await engine.mount({ at: "/", driver: rootDriver })
-  if (options.mountZoneinfo !== false) {
-    await engine.mount({
-      at: "/usr/share/zoneinfo",
-      driver: new ZoneinfoDriver(),
-      type: DriverKind.ZONEINFOFS,
-      createMountPoint: true,
-    })
-  }
   return { engine, rootDriver }
 }
 
@@ -194,12 +184,6 @@ async function createDiskEngine(timezone = "Asia/Tokyo"): Promise<{
   const engine = new VfsEngine({ timezone })
   const diskDriver = await DiskfsDriver.open(new FaultingMemoryDisk(), { formatIfEmpty: true })
   const mounted = await engine.mount({ at: "/", driver: diskDriver })
-  await engine.mount({
-    at: "/usr/share/zoneinfo",
-    driver: new ZoneinfoDriver(),
-    type: DriverKind.ZONEINFOFS,
-    createMountPoint: true,
-  })
   return {
     engine,
     diskDriver,
@@ -371,8 +355,8 @@ async function assertDiskStageReceiptConflicts(
 
 describe("Virtual /etc/localtime unified VFS view", () => {
   test("preserves bare empty root while resolving /etc/localtime and rejects invalid paths", async () => {
-    // Bare engine without even /usr/share/zoneinfo mounted keeps readdir("/") completely empty [].
-    const { engine: bare } = await createEngine("Asia/Tokyo", { mountZoneinfo: false })
+    // Neither virtual entry shows in readdir("/"), which stays completely empty [].
+    const { engine: bare } = await createEngine("Asia/Tokyo")
     expect(await listDirNames(bare, "/")).toEqual([])
     await expectErrno(bare.statPath("/etc"), Errno.ENOENT)
     await expectErrno(bare.statPath("/etc", { follow: false }), Errno.ENOENT)
@@ -409,9 +393,9 @@ describe("Virtual /etc/localtime unified VFS view", () => {
       await bare.releaseRetainedDirectory(rootRef)
     }
 
-    // With zoneinfo mounted: follow, read, realpath, O_PATH|O_NOFOLLOW, and bare mutations.
+    // Follow, read, realpath, O_PATH|O_NOFOLLOW, and bare mutations.
     const { engine } = await createEngine("Asia/Tokyo")
-    expect(await listDirNames(engine, "/")).toEqual(["usr"])
+    expect(await listDirNames(engine, "/")).toEqual([])
     await expectErrno(engine.statPath("/etc"), Errno.ENOENT)
 
     const opened = await engine.openPath("/etc/localtime", { access: "read" })
@@ -656,11 +640,11 @@ describe("Virtual /etc/localtime unified VFS view", () => {
     await expectErrno(subRoot.stat("/etc/localtime", { follow: false }), Errno.ENOENT)
     await subRoot.close()
 
-    // 2. Confined RootedFilesystem on `/` sees virtual symlink on lstat/readlink, but cannot cross into zoneinfofs.
+    // 2. Confined RootedFilesystem on `/` sees virtual symlink on lstat/readlink, but no served zone data.
     expect(decoder.decode(await root.readlink("etc/localtime"))).toBe(
       "/usr/share/zoneinfo/Asia/Tokyo",
     )
-    await expectErrno(root.stat("etc/localtime", { follow: true }), Errno.EXDEV)
+    await expectErrno(root.stat("etc/localtime", { follow: true }), Errno.ENOENT)
 
     // 3. Confined RootedFilesystem on `/etc` with absoluteSymlinks: "reject" refuses follow with EACCES.
     await root.mkdir("etc")
@@ -779,10 +763,7 @@ describe("Virtual /etc/localtime unified VFS view", () => {
     const hostA = new VfsKernelWorkerHost()
     const hostB = new VfsKernelWorkerHost()
     try {
-      const mounts = [
-        { at: "/", type: DriverKind.TMPFS },
-        { at: "/usr/share/zoneinfo", type: DriverKind.ZONEINFOFS, createMountPoint: true },
-      ] as const
+      const mounts = [{ at: "/", type: DriverKind.TMPFS }] as const
       const initA = (
         await hostA.handleRequest({
           id: 1,

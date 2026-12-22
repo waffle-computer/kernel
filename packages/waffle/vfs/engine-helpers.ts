@@ -61,6 +61,7 @@ import { TtyDeviceKind } from "../core/filesystem.js"
 export interface WalkableMountNode {
   readonly driver: FilesystemDriver
   readonly rootInode: InodeId
+  readonly mountPath: Uint8Array
   readonly parentMount: WalkableMountNode | undefined
   readonly coveredInode: InodeId | undefined
   readonly detached?: boolean
@@ -141,6 +142,8 @@ export interface ResolvePolicy {
   readonly rootVirtualEtcParent?: boolean
   /** Disables virtual `/etc/localtime` fallback matching (used for physical `/etc` checks). */
   readonly disableVirtualLocaltime?: boolean
+  /** Sees only what attached mounts hold, never the served `/usr/share/zoneinfo`. */
+  readonly attachedOnly?: boolean
   readonly followFinal: boolean
   readonly allowMissingLeaf: boolean
   readonly createMissingDirsMode?: number
@@ -208,6 +211,11 @@ export interface WasiEngineHost {
   }>
 }
 
+/** True iff `mount` is the unattached fallback, not a zoneinfofs an embedder mounted itself. */
+export function isServedZoneinfoMount(mount: MountNode): boolean {
+  return mount.driver.kind === DriverKind.ZONEINFOFS && mount.parentMount === undefined
+}
+
 /**
  * Reconstruct the canonical absolute byte path for `(mount, dirIno)` across mount boundaries.
  * Throws `ENOENT` if the directory or an ancestor is unlinked/detached, or `ENAMETOOLONG` if
@@ -227,8 +235,9 @@ export async function reconstructCanonicalDirPath(
     }
     if (curIno === curMount.rootInode) {
       if (!curMount.parentMount || curMount.coveredInode === undefined) {
-        reversed.reverse()
-        return joinPathComponents(reversed, true)
+        // The root's own path adds nothing; the served zoneinfo directory's path is its name.
+        const base = parseBytePath(curMount.mountPath).components
+        return joinPathComponents(base.concat(reversed.toReversed()), true)
       }
       curIno = curMount.coveredInode
       curMount = curMount.parentMount

@@ -7,6 +7,7 @@ import {
   type ParsedBytePath,
 } from "./bytes.js"
 import {
+  isServedZoneinfoMount,
   addTmpfsFileSeals,
   buildMemfdOfdState,
   buildSharedOfdState,
@@ -75,6 +76,7 @@ import {
   type FileIdentityRevision,
   type FileRevisionMatchFilter,
   type MatchedFileContent,
+  type StatPathOptions,
 } from "./engine-host-ops.js"
 export type {
   AcquireExecutableOptions,
@@ -132,6 +134,10 @@ import {
   resolveUnifiedOnceOp,
   type VirtualLocaltimeEngineBridge,
 } from "./shared/engine-walk.js"
+import {
+  createServedZoneinfoMount,
+  type ZoneinfoFallbackBridge,
+} from "./shared/zoneinfo-fallback.js"
 import { ZONEINFOFS_MOUNT_FLAGS } from "./shared/zoneinfofs.js"
 import { VfsWatchManager } from "./watch.js"
 import { retainWalkedInode, retryVanishedInode, useWalkedInode } from "./walk-retry.js"
@@ -193,6 +199,7 @@ export class VfsEngine {
   private readonly inodeWrites = new InodeWriteSerializer()
   private rootMount: MountNode | undefined
   private memfdMount: MountNode | undefined
+  private zoneinfoMount: MountNode | undefined
   private nextMountSeq = 1
   private nextFsSeq = 1
   private nextOfdId = 1n
@@ -317,6 +324,7 @@ export class VfsEngine {
           ...this.unconfinedPolicy(root, ROOT_CALLER, true),
           allowMissingLeaf: false,
           dryRunCreateDirs: createMountPoint,
+          attachedOnly: true,
           checkDirectoryComponents: createMountPoint,
         },
         parsed,
@@ -337,6 +345,7 @@ export class VfsEngine {
       rawPath,
       {
         ...this.unconfinedPolicy(root, caller, true),
+        attachedOnly: true,
         ...(createMountPoint ? { createMissingDirsMode: 0o755 } : {}),
       },
       parsed,
@@ -384,6 +393,7 @@ export class VfsEngine {
       const root = this.requireRootMount()
       const target = await this.resolveExisting(rawPath, {
         ...this.unconfinedPolicy(root, caller, true),
+        attachedOnly: true,
         ...(options.createMountPoint ? { createMissingDirsMode: 0o755 } : {}),
       })
       if (target.inode.kind !== NodeKinds.DIRECTORY) {
@@ -474,8 +484,10 @@ export class VfsEngine {
     )
   }
 
+  /** The mount table. The served zoneinfo directory is attached nowhere, so it is not in it. */
   listMounts(): readonly MountInfo[] {
-    return Array.from(this.mounts.values(), (node) => this.toMountInfo(node))
+    const attached = Array.from(this.mounts.values()).filter((node) => !isServedZoneinfoMount(node))
+    return attached.map((node) => this.toMountInfo(node))
   }
 
   /** Internal lookup of the backing driver for an active, detached, or anonymous memfd mount ID. */
@@ -613,10 +625,7 @@ export class VfsEngine {
   }
 
   /** Resolve and stat across mounts (ordinary guest VFS traversal, crosses mounts). */
-  statPath(
-    path: BytePath,
-    options: { readonly follow?: boolean; readonly caller?: CallerContext } = {},
-  ): Promise<PathStat> {
+  statPath(path: BytePath, options: StatPathOptions = {}): Promise<PathStat> {
     return statPathOp(this.hostOpsBridge(), path, options)
   }
 
@@ -1412,6 +1421,7 @@ export class VfsEngine {
       resolveUnifiedOnceOp(
         {
           virtualLocaltimeBridge: this.virtualLocaltimeBridge(),
+          zoneinfoBridge: this.zoneinfoBridge(),
           emitMutationAndInvalidate: (ev) => this.emitMutationAndInvalidate(ev),
         },
         rawPath,
@@ -1446,6 +1456,27 @@ export class VfsEngine {
       unconfinedRootPolicy: (root, followFinal) =>
         this.unconfinedPolicy(root, ROOT_CALLER, followFinal),
     }
+  }
+
+  private zoneinfoBridge(): ZoneinfoFallbackBridge {
+    return {
+      rootMount: this.rootMount,
+      servedZoneinfo: () => this.servedZoneinfo(),
+      resolveExisting: (rawPath, policy) => this.resolveExisting(rawPath, policy),
+      unconfinedRootPolicy: (root, followFinal) =>
+        this.unconfinedPolicy(root, ROOT_CALLER, followFinal),
+    }
+  }
+
+  /** Created by the first walk that needs it and released with every other zoneinfofs mount. */
+  private servedZoneinfo(): MountNode {
+    if (this.zoneinfoMount) return this.zoneinfoMount
+    const node = createServedZoneinfoMount(this.nextMountSeq++, (driver) =>
+      this.retainDriverAttachment(driver),
+    )
+    this.zoneinfoMount = node
+    this.mounts.set(node.id, node)
+    return node
   }
 
   private async isVirtualLocaltimeSlot(
