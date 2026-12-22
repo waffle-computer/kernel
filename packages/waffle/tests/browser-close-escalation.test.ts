@@ -131,6 +131,10 @@ async function confirmGone(signalled: Signalled, what: string): Promise<void> {
   }
 }
 
+/** Waits for the held thread to die, then lets its process finish exiting. */
+const threadCollected = (hold: ThreadHold): Promise<void> =>
+  eventually(() => hold.release(), "the held thread did not die")
+
 const idle = "setInterval(() => {}, 1000)"
 
 const caught = (error: unknown): unknown => error
@@ -394,7 +398,7 @@ describe("browser close escalation", () => {
         const held = hold
         if (!held || held.release()) return
         process.kill(held.pid, "SIGKILL")
-        await eventually(() => held.release(), "the held thread did not die")
+        await threadCollected(held)
       }
       await guarded(async () => {
         const helper = await fake.ready()
@@ -411,7 +415,7 @@ describe("browser close escalation", () => {
         // The process runs nothing more, but one dead thread keeps it from having exited.
         expect(stat(helper)?.state).toBe("Z")
         expect([owner.stopped, fake.helperRunning()]).toEqual([false, true])
-        await eventually(() => held.release(), "the held thread did not die")
+        await threadCollected(held)
         await stopping
         expect([owner.stopped, fake.helperRunning()]).toEqual([true, false])
         expect(await fake.tree.members()).toEqual([])
