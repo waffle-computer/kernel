@@ -395,7 +395,7 @@ export class CowBTree {
 
   /**
    * `borrowFrom` names a live tree whose cached decoded nodes this read-only tree may share when
-   * pbn, incarnation and CRC all match. The owner must not reuse pages in place while it lends.
+   * pbn, incarnation and CRC all match. The owner must not rewrite in place a page this tree names.
    */
   constructor(
     private readonly storage: BTreeStorage,
