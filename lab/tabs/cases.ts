@@ -143,6 +143,59 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
     check("the first tab follows, and starts over on what the other wrote", right, { before, kept, between: between.state, story })
     await first.page.close()
   },
+  /** Hidden again while it still waits for its turn: the tab that somebody looks at goes first. */
+  async "hidden again while waiting"(volume) {
+    const [first, other] = [await open(volume), await open(volume)]
+    await record(first)
+    const before = await said(first)
+    await first.call("hidden", true)
+    await until(other, "leading")
+    await first.call("hidden", false)
+    await until(first, "returning")
+    const third = await open(volume)
+    await first.call("hidden", true)
+    await until(first, "away")
+    await other.page.close()
+    await until(third, "leading")
+    const between = await state(first)
+    await third.page.close()
+    await Bun.sleep(200)
+    const alone = await state(first)
+    await first.call("hidden", false)
+    await until(first, "leading")
+    await Bun.sleep(300)
+    const after = await said(first)
+    const { story } = await state(first)
+    const right = between.state === "away" && alone.state === "away" && after > before && story.length === 0
+    check("a hidden tab gives up its place, and its programs live on", right, { between: between.state, alone: alone.state, before, after, story })
+    await first.page.close()
+  },
+  /** Frozen by the browser when the site is cleared, so it hears of it only much later, when a new tab has files already. */
+  async "cleared while frozen"(volume) {
+    if (engine !== "chromium") return
+    const first = await open(volume)
+    await record(first)
+    await first.call("hidden", true)
+    await until(first, "away")
+    const cdp = await lab.context.newCDPSession(first.page)
+    await cdp.send("Page.setWebLifecycleState", { state: "frozen" })
+    const page = await lab.context.newPage()
+    await page.goto(`${lab.origin}clear`)
+    const fresh = await open(volume)
+    await sh(fresh, "echo new >/work/new; sync")
+    await cdp.send("Page.setWebLifecycleState", { state: "active" })
+    await first.call("hidden", false)
+    await until(first, "cleared")
+    await sh(fresh, "echo more >/work/more; sync")
+    await fresh.page.reload()
+    await fresh.page.waitForFunction("globalThis.tabs")
+    await inTime("open again", fresh.call("open", volume))
+    const { out } = await sh(fresh, "cat /work/new /work/more")
+    check("a tab that was frozen during a clear does no harm later", out === "new\nmore\n", { out, story: (await state(first)).story })
+    await first.page.close()
+    await fresh.page.close()
+    await page.close()
+  },
   /** Cleared under a leading and a following tab. A new one opens at once. */
   async "site data cleared"(volume) {
     const [first, second] = [await open(volume), await open(volume)]

@@ -229,7 +229,8 @@ export class Tab {
       this.disk?.terminate()
       this.disk = undefined
       this.become(TabState.AWAY)
-    } else if (this.isSeen && this.state === TabState.AWAY) this.comeBack()
+    } else if (!this.isSeen && this.state === TabState.RETURNING) this.tell({ withdraw: true })
+    else if (this.isSeen && this.state === TabState.AWAY) this.comeBack()
   }
   private isAway(): void {
     this.become(TabState.AWAY)

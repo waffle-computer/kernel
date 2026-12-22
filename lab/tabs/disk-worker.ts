@@ -23,7 +23,7 @@ const OPEN_POLL_MS = 2
 /** Another handle has the file. WebKit has a name of its own for it. */
 const TAKEN = ["NoModificationAllowedError", "InvalidStateError"]
 
-export type ToDisk = { readonly lineUp: LineUp } | { readonly mount: DiskSetup } | { readonly back: true }
+export type ToDisk = { readonly lineUp: LineUp } | { readonly mount: DiskSetup } | { readonly back: true } | { readonly withdraw: true }
 interface Openable { createSyncAccessHandle(): Promise<Handle> }
 interface Mounted {
   readonly setup: DiskSetup
@@ -35,6 +35,7 @@ let line: LineUp
 /** The volume's record as it was when this Worker got the lock. */
 let record: VolumeRecord
 let letGo = (): void => {}
+let waiting = new AbortController()
 let handle: Handle
 let file: OwnedFile
 let mounted: Mounted | undefined
@@ -43,8 +44,9 @@ const tell = (news: DiskNews, more: Omit<FromDisk, "news"> = {}): void => postMe
 
 /** Wait in line behind the leading tab. The browser takes the lock back however this Worker ends. */
 function takeLock(volume: string): Promise<void> {
+  waiting = new AbortController()
   return new Promise((taken, failed) => {
-    navigator.locks.request(diskLock(volume), () => {
+    navigator.locks.request(diskLock(volume), { signal: waiting.signal }, () => {
       taken()
       return new Promise<void>((resolve) => (letGo = resolve))
     }).catch(failed)
@@ -156,12 +158,29 @@ async function reopen(): Promise<boolean> {
 }
 
 async function back(): Promise<void> {
-  await takeLock(line.volume)
+  try {
+    await takeLock(line.volume)
+  } catch (error) {
+    if ((error as Error).name !== "AbortError") throw error
+    // Hidden again before its turn came.
+    return tell(DiskNews.AWAY)
+  }
   if (await goOn()) await work(mounted!)
 }
 
-/** Open the file again and go on, unless another tab has written: then what this one has in memory is worth nothing. */
+/**
+ * Open the file again and go on, unless another tab has written: then what this one has in memory is worth nothing. The record
+ * comes first. After a clear, a look for the old file would make some versions of Chromium delete a new tab's files.
+ */
 async function goOn(): Promise<boolean> {
+  const records = await Records.open(() => undefined)
+  const found = await records.find(line.volume)
+  records.close()
+  if (found?.file !== line.file) {
+    letGo()
+    tell(DiskNews.CLEARED)
+    return false
+  }
   handle = await openFile(false)
   if (file.goOnWith(handle)) {
     tell(DiskNews.BACK)
@@ -193,5 +212,6 @@ addEventListener("message", ({ data }: MessageEvent<ToDisk>) => {
     line = data.lineUp
     lineUp().catch(fail)
   } else if ("mount" in data) mount(data.mount).catch(fail)
+  else if ("withdraw" in data) waiting.abort()
   else back().catch(fail)
 })
