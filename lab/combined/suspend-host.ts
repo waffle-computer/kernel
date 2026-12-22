@@ -182,7 +182,10 @@ export class SuspendHost extends Host {
   private look(): void {
     if (!this.listener.changed()) return
     this.kernel.helpStarving()
-    for (const p of Array.from(this.waiting.values())) if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.wake(p)
+    this.kernel.takeWoken((slot) => {
+      const p = this.waiting.get(slot)
+      if (p && this.kernel.proc(slot, P.Wake) !== p.seen) this.wake(p)
+    })
     this.takeJobs()
   }
   private takeJobs(): void {

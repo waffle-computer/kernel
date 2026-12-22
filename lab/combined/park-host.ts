@@ -221,7 +221,10 @@ export class DriverHost extends ParkHost {
   }
   private look(): void {
     if (!this.listener.changed()) return
-    for (const { p } of Array.from(this.waiting.values())) if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.woken(p.slot)
+    this.kernel.takeWoken((slot) => {
+      const waiter = this.waiting.get(slot)
+      if (waiter && this.kernel.proc(slot, P.Wake) !== waiter.p.seen) this.woken(slot)
+    })
   }
   async startFirst(slot: number, path: string, argv: StringBlock, environ: StringBlock): Promise<void> {
     const program = await this.programAt(path)

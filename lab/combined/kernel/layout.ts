@@ -168,7 +168,9 @@ export enum W {
   Load = 9,
   /** What it is doing, see `Doing`. */
   Doing = 10,
-  WORDS = 16,
+  /** Processes there that other Workers have woken since it last looked, a bit each. */
+  Woken = 11,
+  WORDS = Woken + MASK_WORDS + 1,
 }
 /** Where a Worker is, for a report about one that never comes back. Only the engine calls that can take long. */
 export enum Doing {

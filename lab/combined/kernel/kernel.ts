@@ -242,7 +242,22 @@ export class Kernel {
     const slot = Math.floor((at - PROC_BASE) / P.WORDS)
     const worker = Atomics.load(words, PROC_BASE + slot * P.WORDS + P.Worker)
     if (worker === this.worker) return this.onWake?.(slot)
-    if (worker !== NONE) this.wakeWorker(worker)
+    if (worker === NONE) return
+    Atomics.or(words, WORKER_BASE + worker * W.WORDS + W.Woken + (slot >>> 5), 1 << (slot % LOW_BITS))
+    this.wakeWorker(worker)
+  }
+  /** Calls `on` for each process here that another Worker has woken since the last time, however many wait. */
+  takeWoken(on: (slot: number) => void): void {
+    const row = WORKER_BASE + this.worker * W.WORDS + W.Woken
+    for (let part = 0; part < MASK_WORDS; part++) {
+      if (Atomics.load(this.words, row + part) === 0) continue
+      let mask = Atomics.exchange(this.words, row + part, 0)
+      while (mask !== 0) {
+        const bit = 31 - Math.clz32(mask)
+        mask &= ~(1 << bit)
+        on(part * LOW_BITS + bit)
+      }
+    }
   }
 
   wakeWorker(worker: number): void {
@@ -432,7 +447,11 @@ export class Kernel {
       Atomics.add(words, PROC_BASE + slot * P.WORDS + P.Wake, 1)
       if (words[PROC_BASE + slot * P.WORDS + P.Worker] === this.worker) this.onWake?.(slot)
     }
-    for (let worker = 0; worker < MAX_WORKERS; worker++) this.wakeWorker(worker)
+    for (let worker = 0; worker < MAX_WORKERS; worker++) {
+      const row = WORKER_BASE + worker * W.WORDS + W.Woken
+      for (let part = 0; part < MASK_WORDS; part++) Atomics.store(words, row + part, -1)
+      this.wakeWorker(worker)
+    }
   }
 
   // Blocks of shared data: pipe buffers, arguments and fork memory
