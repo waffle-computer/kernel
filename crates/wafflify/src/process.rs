@@ -9,6 +9,7 @@
 use crate::abi;
 use crate::functions::FunctionMap;
 use crate::interrupt::{self, InterruptError, InterruptOptions, InterruptStats};
+use crate::rewind_map::FinalizeParams;
 use crate::transform::{
     self, TransformError, TransformOptions, TransformStats, Transformed, over_cutoff,
 };
@@ -79,11 +80,18 @@ pub fn process(bytes: &[u8], options: &ProcessOptions) -> Result<Processed, Proc
         ));
     }
     let transformed = fork_transform(bytes, options)?;
+    let finalize = transformed.rewind_map.as_ref().map(|draft| {
+        move |params: FinalizeParams, shift: &dyn Fn(u32) -> u32| {
+            interrupt::finalize_map(draft, params, shift)
+        }
+    });
     let instrumented = interrupt::instrument_transformed(
         &transformed.bytes,
         &options.interrupt,
         &transformed.hints,
-        transformed.rewind_map.as_ref(),
+        finalize
+            .as_ref()
+            .map(|finalize| finalize as &interrupt::FinalizeMap<'_>),
     )
     .map_err(ProcessError::Interrupt)?;
     let over_target = over_target(&transformed, &instrumented.bytes);

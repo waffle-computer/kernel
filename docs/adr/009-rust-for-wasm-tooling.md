@@ -46,8 +46,14 @@ them regardless.
     runtime's module graph never names it, so no page downloads it.
   - The crate's `prepare` feature adds the second set of entry points. The companion entry point is
     always built, so no feature selection leaves a driver that does nothing.
-  - Both use the default release profile. Fat LTO takes another 33 KB off the companion build's gzip
-    size, but the first cold fork of dash in Chromium then took about 20 ms longer.
+  - The companion build links the operator rules of the admitted proposals only. It still runs every
+    check on its input and output, and refuses an operator of any other proposal. Its message for such
+    an operator can differ from the preparation build's, which keeps `wasmparser`'s wording. The core's
+    `every-proposal` feature picks between the two.
+  - The preparation build uses the default release profile. The companion build uses one codegen unit,
+    which makes it smaller and was no slower in Chromium, Firefox or WebKit. Settings that take
+    another 18 KB or more off it, such as fat LTO or optimizing for size, made the first fork of git
+    in Chromium 60 to 95 ms slower.
 - **Memory.** Each Wasm build needs a
   `WebAssembly.Memory` large enough for an input binary and its output. That memory is not shared,
   has a fixed declared maximum, and the page ledger records it at that maximum
