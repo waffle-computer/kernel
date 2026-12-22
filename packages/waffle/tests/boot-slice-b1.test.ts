@@ -245,10 +245,31 @@ function installBootWorkerHarness(harness: BootWorkerHarness): () => void {
   )
 }
 
+/**
+ * Keeps every root's filesystem buffers reachable until the returned call, so the garbage collector
+ * never returns their charges. Only the runtime's own release can.
+ */
+function holdRootIdentities(): () => void {
+  const create = SharedFilesystem.prototype.createPrivateIdentity
+  const held: ReturnType<typeof create>[] = []
+  const spy = spyOn(SharedFilesystem.prototype, "createPrivateIdentity")
+  spy.mockImplementation(function (this: SharedFilesystem) {
+    const identity = create.call(this)
+    held.push(identity)
+    return identity
+  })
+  return () => spy.mockRestore()
+}
+
 function createBootHarnessRuntime(options?: { readonly useOwnerLocks?: boolean }) {
   const harness = new BootWorkerHarness()
   const { clock, advance } = manualClock()
-  const restore = harness.install()
+  const restoreWorker = harness.install()
+  const releaseIdentities = holdRootIdentities()
+  const restore = () => {
+    releaseIdentities()
+    restoreWorker()
+  }
   const runtime = createRuntimeWith(
     { filesystem: { storage: "memory" } },
     {
