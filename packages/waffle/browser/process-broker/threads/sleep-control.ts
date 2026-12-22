@@ -2,7 +2,7 @@ import { SLEEP_CONTROL_BYTES, SleepControl } from "../../../core/control/sleep.j
 import { preparedContinuations } from "../../../core/wasi/preview1-abi-summary.js"
 import { bytes, type RuntimeReservations } from "../../../memory/reservations.js"
 import { runtimeBudgetBytes } from "../../../memory/runtime-budget.js"
-import { hasSleepHooks, defaultIdleTimeoutMs } from "../../sleep-profile.js"
+import { hasSleepHooks, defaultIdleTimeoutMs } from "../../worker/sleep-profile.js"
 import { isBuiltinPreview1Source } from "../../worker/source.js"
 import type { WorkerLaunchOptions } from "../contracts.js"
 import type { MainImage } from "./main-launch.js"

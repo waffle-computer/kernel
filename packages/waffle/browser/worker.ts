@@ -167,9 +167,6 @@ import {
 } from "./worker/completion.js"
 import {
   faultedResult,
-  ForkPausePoint,
-  RestoreKind,
-  type RestoreSource,
   RuntimeWorkerSignal,
   type HostProgramExecutor,
   type RuntimeWorkerHost,
@@ -1411,74 +1408,56 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       const { CommandContinuation } = await modules.continuation
       continuation = new CommandContinuation(req, postToHost, sleep?.WorkerSleep)
     }
-    const resume = async (restore: RestoreSource) => {
+    if (restore) {
       if (!continuation) throw new ExecutableFormatError("restore requires a prepared command")
-      const [{ restoreCommand, restoreSleep }, libcProfile] = await Promise.all([
+      const [{ restoreImage }, libcProfile] = await Promise.all([
         modules.restore!,
         modules.libcProfile,
       ])
       const command = continuation
-      const prepareBindings = (instance: WebAssembly.Instance, state: ReturnType<typeof setup>) => {
-        const binding = bind(state)
-        if (!binding) return command.activationFailed()
-        if (wasi!.needsFilesystemExtension(req.module))
-          libcProfile?.installLibcProfile(wasi!, restore.snapshot.rooted)
-        binding.snapshotInherited()
-        const imports = prepareGuestImports(
-          preview1Executor,
-          binding.bindingsContext,
-          binding.bindMemory,
-        )
-        if (!imports) return command.activationFailed()
-        bindGuestInstance(instance, state.context, binding.bindMemory, perfNow())
-        const live: LiveBindings = {
-          wasi: wasi!,
-          client: runtimeProcess!,
-          dispatcher: signalDispatcher!,
-          imports,
-          checkActive,
-          canSleep,
-          startWakeClock: binding.startClock,
-        }
-        return { live, enter: binding.enter }
-      }
-      if (restore.kind === RestoreKind.SLEEP) {
-        const stage = (instance: WebAssembly.Instance) => {
+      const completion = await restoreImage(command, restore, {
+        wake,
+        checkActive,
+        setup: () => {
           initializeObservation()
           workerStarted()
-          return prepareBindings(instance, setup()).live
-        }
-        const adopt = () => {
+          return setup()
+        },
+        awaitPermit: ({ runtimeState }) => permit.await(runtimeState, checkFatal),
+        granted: () => {
+          granted = true
+        },
+        adopted: () => {
           permit.adoptWake()
           granted = true
           started = true
-        }
-        finishCommand(restoreSleep(command, wake!, stage, adopt))
-        return
-      }
-      const completion = await restoreCommand(command, restore, (instance, checkControl) => {
-        const checkActivation = () => {
-          checkControl()
-          checkActive()
-        }
-        granted = true
-        initializeObservation()
-        workerStarted()
-        const state = setup()
-        command.pause(ForkPausePoint.AFTER_GRANT, restore.snapshot.id, checkActivation)
-        checkControl()
-        if (!permit.await(state.runtimeState, checkFatal)) return command.activationFailed()
-        checkActivation()
-        const { live, enter } = prepareBindings(instance, state)
-        signalDispatcher!.enterCritical()
-        checkActivation()
-        enter()
-        command.bind(instance, live)
+        },
+        bind: (instance, state) => {
+          const binding = bind(state)
+          if (!binding) return command.activationFailed()
+          if (wasi!.needsFilesystemExtension(req.module))
+            libcProfile?.installLibcProfile(wasi!, restore.snapshot.rooted)
+          binding.snapshotInherited()
+          const imports = prepareGuestImports(
+            preview1Executor,
+            binding.bindingsContext,
+            binding.bindMemory,
+          )
+          if (!imports) return command.activationFailed()
+          bindGuestInstance(instance, state.context, binding.bindMemory, perfNow())
+          const live: LiveBindings = {
+            wasi: wasi!,
+            client: runtimeProcess!,
+            dispatcher: signalDispatcher!,
+            imports,
+            checkActive,
+            canSleep,
+            startWakeClock: binding.startClock,
+          }
+          return { live, enter: binding.enter }
+        },
       })
       if (completion) finishCommand(completion)
-    }
-    if (restore) {
-      await resume(restore)
     } else {
       const startCommand = async () => {
         const { context, runtimeState } = initial!

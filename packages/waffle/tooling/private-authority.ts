@@ -273,7 +273,7 @@ export const enforcedModules = [
   "browser/worker/kept-descriptions.ts",
   "browser/worker/lifetime.ts",
   "browser/worker/sleep.ts",
-  "browser/sleep-profile.ts",
+  "browser/worker/sleep-profile.ts",
   "browser/worker/wake.ts",
   "browser/display/prepare-graphics.ts",
   "browser/worker/cpu-clock.ts",

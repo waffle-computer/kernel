@@ -38,6 +38,8 @@ import {
 import { ContinuationFailure } from "./completion.js"
 import {
   CapturedMemoryKind,
+  ForkPausePoint,
+  RestoreKind,
   SPARSE_SNAPSHOT_PAGE_BYTES,
   type CapturedMemory,
   type RestoreSource,
@@ -298,4 +300,49 @@ export async function restoreCommand(
     if (granted) throw new ContinuationFailure(ForkError.Activation, { cause: error })
     poison(command.failure(error))
   }
+}
+
+/** The steps that a restored image leaves to its Worker's bootstrap. */
+interface RestoringImage<State> {
+  /** Set for an image that slept. */
+  readonly wake: HiddenWake | undefined
+  checkActive(): void
+  /** Observe the process, report the Worker as started and bind it to its process state. */
+  setup(): State
+  /** Give the instance its live imports and memory. `enter` starts running the guest. */
+  bind(instance: WebAssembly.Instance, state: State): { live: LiveBindings; enter(): void }
+  awaitPermit(state: State): boolean
+  /** The page granted a fork child, which still waits for its start permit. */
+  granted(): void
+  /** The owner made a woken image the process's main one, so it runs again. */
+  adopted(): void
+}
+
+/** A sleeper binds before the owner's grant, so a failure can still go back. A child binds after. */
+export async function restoreImage<State>(
+  command: CommandContinuation,
+  source: RestoreSource,
+  image: RestoringImage<State>,
+): Promise<ContinuationCompletion | undefined> {
+  if (source.kind === RestoreKind.SLEEP) {
+    const bind = (instance: WebAssembly.Instance) => image.bind(instance, image.setup()).live
+    return restoreSleep(command, image.wake!, bind, () => image.adopted())
+  }
+  return restoreCommand(command, source, (instance, checkControl) => {
+    const checkActivation = () => {
+      checkControl()
+      image.checkActive()
+    }
+    image.granted()
+    const state = image.setup()
+    command.pause(ForkPausePoint.AFTER_GRANT, source.snapshot.id, checkActivation)
+    checkControl()
+    if (!image.awaitPermit(state)) return command.activationFailed()
+    checkActivation()
+    const { live, enter } = image.bind(instance, state)
+    live.dispatcher.enterCritical()
+    checkActivation()
+    enter()
+    command.bind(instance, live)
+  })
 }

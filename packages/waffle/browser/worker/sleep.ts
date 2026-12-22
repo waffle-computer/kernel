@@ -9,7 +9,7 @@ import {
   type SleepWait,
 } from "../../core/control/sleep.js"
 import { ContinuationAbi } from "../../interrupt/continuation-abi.js"
-import { hasSleepHooks, defaultIdleTimeoutMs } from "../sleep-profile.js"
+import { hasSleepHooks, defaultIdleTimeoutMs } from "./sleep-profile.js"
 import { WasmSleepImport } from "../../memory/wasm-format.js"
 import { commandExecTransfer } from "../../proc/command-transfer.js"
 import { controlLoad } from "../../proc/control.js"
