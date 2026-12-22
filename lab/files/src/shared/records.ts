@@ -30,6 +30,7 @@ const PLACED_WORDS = 5
 export class Words {
   words = new Int32Array(1 << 10)
   used = 0
+  /** Where `count` more words go. `words` may be another array afterwards, so ask first and write second. */
   room(count: number): number {
     const at = this.used
     if (at + count > this.words.length) {
@@ -41,7 +42,8 @@ export class Words {
     return at
   }
   push(...values: number[]): void {
-    this.words.set(values, this.room(values.length))
+    const at = this.room(values.length)
+    this.words.set(values, at)
   }
   /** What was put in, and start again. */
   taken(): Int32Array {
@@ -110,7 +112,8 @@ export class PlacedRun {
       this.out.words.set([this.kind, ino, index, 0, block], this.at)
       Object.assign(this, { ino, index, block, count: 0 })
     }
-    this.out.words[this.out.room(1)] = sum
+    const at = this.out.room(1)
+    this.out.words[at] = sum
     this.out.words[this.at + 3] = ++this.count
   }
 }
