@@ -3,6 +3,7 @@ import { CheckedSteps, type CrashReport } from "./checked-steps.js"
 import { CheckDepth, checkCrashImage } from "./oracle/checker.js"
 import type { DiskSteps } from "./oracle/disk-steps.js"
 import { DiskHistory } from "./oracle/history.js"
+import { VolumeModel } from "./oracle/model.js"
 import { StepDisk, type SurvivingWrites } from "./oracle/step-disk.js"
 
 /** What a crash leaves for the next mount: the bytes, and what had been promised about them. */
@@ -20,6 +21,12 @@ export interface DiskSetup {
   readonly left: CrashedDisk | undefined
 }
 
+/** Whom the driver gives the root directory when it formats the disk. */
+export interface RootOwner {
+  readonly uid: number
+  readonly gid: number
+}
+
 export interface AttachedDisk {
   readonly disk: StepDisk
   readonly history: DiskHistory
@@ -28,17 +35,21 @@ export interface AttachedDisk {
 let attached: AttachedDisk | undefined
 
 /** The history of the mount to come. An image that never held a volume starts a new one. */
-async function historyAfter({ left, maxBlocks }: DiskSetup): Promise<DiskHistory> {
-  if (!left) return new DiskHistory()
+async function historyAfter(
+  { left, maxBlocks }: DiskSetup,
+  owner: RootOwner | undefined,
+): Promise<DiskHistory> {
+  const unformatted = new DiskHistory(new VolumeModel(owner))
+  if (!left) return unformatted
   const inspect = { maxBlocks, depth: CheckDepth.INSPECT }
   const { next } = await checkCrashImage(left.history, left.image, inspect)
-  return next ?? new DiskHistory()
+  return next ?? unformatted
 }
 
 /** The disk of this incarnation, checked on both sides of every request that writes. */
-export async function attachDisk(setup: DiskSetup): Promise<AttachedDisk> {
+export async function attachDisk(setup: DiskSetup, owner?: RootOwner): Promise<AttachedDisk> {
   const { steps, crashes, maxBlocks, left } = setup
-  const history = await historyAfter(setup)
+  const history = await historyAfter(setup, owner)
   const checked = new CheckedSteps(steps, crashes, maxBlocks)
   const options = { onPublish: history.publish }
   const disk = left

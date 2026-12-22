@@ -17,6 +17,7 @@ import type { CrashedDisk } from "./simulated-disk.ts"
 
 const KERNEL = join(import.meta.dir, "kernel-program.ts")
 const PAGE = join(import.meta.dir, "page-program.ts")
+const HOST = join(import.meta.dir, "..", "..", "..", "vfs", "worker", "kernel-worker.ts")
 
 /** Whether a page's sync covered every change the volume had answered when the page asked. */
 const PAGE_SYNC = "page.sync-coverage"
@@ -42,7 +43,9 @@ async function openTab(
 ): Promise<boolean> {
   const [near, far] = world.channels.connect(page, kernel)
   const setup = disk.setup(left)
-  await world.call(kernel, "serve", (program) => program.serve(far as unknown as MessagePort, setup))
+  await world.call(kernel, "serve", (program) =>
+    program.serve(far as unknown as MessagePort, setup),
+  )
   return world.call(page, "open", (program) => program.open(near as unknown as MessagePort))
 }
 
@@ -72,7 +75,15 @@ export const hostSuite: Suite<HostInput> = {
   always: [PAGE_SYNC].concat(Object.values(DiskCheck)),
   sometimes: DISK_WITNESSES,
   delays: DELAYS,
-  mutants: [],
+  mutants: [
+    {
+      name: "unwaited-page-sync",
+      file: HOST,
+      find: "await this.engine.syncAll(SyncCaller.PAGE)",
+      replace: "(void this.engine.syncAll(SyncCaller.PAGE).catch(() => {}), [])",
+      caughtBy: PAGE_SYNC,
+    },
+  ],
   async prepare(mutant) {
     const kernel = await buildProgram<typeof kernelProgram>(KERNEL, mutant)
     const page = await buildProgram<typeof pageProgram>(PAGE)

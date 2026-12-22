@@ -1,6 +1,7 @@
 import { memoryDisks } from "../../../testing/memory-disks.js"
 import { DiskfsDriver } from "../../../vfs/diskfs/engine.js"
 import { VfsEngine } from "../../../vfs/engine.js"
+import { DEFAULT_GUEST_GID, DEFAULT_GUEST_UID } from "../../../vfs/types.js"
 import { VfsKernelWorkerHost } from "../../../vfs/worker/kernel-worker.js"
 import type { KernelWorkerRequest } from "../../../vfs/worker/protocol.js"
 import { checkLiveVolume } from "./oracle/checker.js"
@@ -10,6 +11,9 @@ import { recordDriver } from "./recorded-driver.js"
 import { attachDisk, type DiskSetup } from "./simulated-disk.js"
 
 export { crashDisk } from "./simulated-disk.js"
+
+/** The host formats a new disk for the guest user. */
+const OWNER = { uid: DEFAULT_GUEST_UID, gid: DEFAULT_GUEST_GID }
 
 let history: DiskHistory
 let driver: DiskfsDriver | undefined
@@ -27,7 +31,7 @@ class ObservedEngine extends VfsEngine {
 
 /** Serve the page at the other end of `port`, as the kernel Worker does. */
 export async function serve(port: MessagePort, setup: DiskSetup): Promise<void> {
-  const attached = await attachDisk(setup)
+  const attached = await attachDisk(setup, OWNER)
   history = attached.history
   const host = new VfsKernelWorkerHost((event) => port.postMessage(event), {
     ...memoryDisks(attached.disk),
