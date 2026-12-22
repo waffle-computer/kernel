@@ -373,8 +373,11 @@ export class CombinedCalls implements Calls<Task> {
   fileOf(p: Task, fd: number): number {
     if (!p.threaded) return this.kernel.file(p.home, fd)
     const known = p.uses.find((use) => use.fd === fd)
-    if (known) return known.file
-    if (!this.kernel.hasThreads(p.slot)) return this.kernel.file(p.home, fd)
+    return known ? known.file : this.madeFile(p, fd)
+  }
+  /** The same for a descriptor that this call has made itself. When another thread has closed the one that the call began with, it can have that number. */
+  madeFile(p: Task, fd: number): number {
+    if (!p.threaded || !this.kernel.hasThreads(p.slot)) return this.kernel.file(p.home, fd)
     const file = this.kernel.useFile(p.slot, fd)
     if (file >= 0) p.uses.push({ fd, file })
     return file

@@ -745,8 +745,9 @@ export class Kernel {
     words[row + P.Worker] = words[own + P.Worker]!
     words[row + P.Umask] = words[from + P.Umask]!
     words[row + P.Blocked] = words[own + P.Blocked]!
-    // libc in the child still uses the number of the thread that called.
-    words[row + P.Thread] = words[own + P.Thread]!
+    // The thread that called is the first one of the child, and libc names it so. But its locks still know it by the number
+    // that it had, so no other thread of the child gets that.
+    words[row + P.LastThread] = words[from + P.LastThread]!
     words[row + P.Caught] = words[from + P.Caught]!
     words[row + P.Ignored] = words[from + P.Ignored]!
     words[row + P.Critical] = words[own + P.Critical]!
@@ -1100,6 +1101,7 @@ export class Kernel {
     this.set(row + P.Caught, 0)
     this.set(row + P.Critical, 0)
     this.set(row + P.Suspended, 0)
+    this.set(row + P.LastThread, 0)
     this.set(row + P.Executed, 1)
   }
 
@@ -1665,7 +1667,7 @@ export class Kernel {
     this.savepoint()
     this.prepareExecLocked(home)
     this.freeMemoryOf(home)
-    for (const field of [P.After, P.Exit, P.FirstLeft, P.Kill, P.LastThread, P.Pending]) this.set(row + field, 0)
+    for (const field of [P.After, P.Exit, P.FirstLeft, P.Kill, P.Pending]) this.set(row + field, 0)
     this.set(row + P.Pending, words[row + P.Shared]!)
     this.set(row + P.Shared, 0)
     this.set(row + P.Thread, MAIN_THREAD)

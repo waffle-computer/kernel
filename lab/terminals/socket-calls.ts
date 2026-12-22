@@ -224,7 +224,9 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
   }
   function nameTo(fd: number, at: number, lengthAt: number, ofPeer: boolean): number {
     const file = fileOf(fd)
-    if (file < 0) return -file
+    return file < 0 ? -file : nameOf(file, at, lengthAt, ofPeer)
+  }
+  function nameOf(file: number, at: number, lengthAt: number, ofPeer: boolean): number {
     const socket = sockets.socketOf(file)
     const domain: Domain = sockets.get(socket, K.Domain)
     const state: SocketState = sockets.get(socket, K.State)
@@ -449,7 +451,9 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     const socket = sockets.accept(seat.proc.slot, file, waits(file, 0, K.ReceiveLimit), (flags & TypeFlag.NONBLOCK) !== 0, (flags & TypeFlag.CLOEXEC) !== 0)
     if (socket < 0) return code(socket)
     store(more.out, socket)
-    return nameTo(socket, at, lengthAt, true)
+    const accepted = calls.madeFile(seat.proc, socket)
+    // Another thread has closed it at once.
+    return accepted < 0 ? 0 : nameOf(accepted, at, lengthAt, true)
   }
   const keepOut = (_fd: number, _at: number, _length: number, _flags: number, out: number): void => keep(0, 0, out)
 
