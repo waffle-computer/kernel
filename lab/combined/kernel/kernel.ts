@@ -643,6 +643,14 @@ export class Kernel {
     // A Worker that was told to stop is `Dead`, and stays it.
     Atomics.compareExchange(this.words, row + W.State, from, idle ? WorkerState.Idle : WorkerState.Busy)
   }
+  /** The page: only this start of the Worker may touch the tables from now on. 0 is no start at all. */
+  allow(worker: number, birth: number): void {
+    Atomics.store(this.words, WORKER_BASE + worker * W.WORDS + W.Birth, birth)
+  }
+  /** The Worker asks this once it has its Web Lock. If the page says no later, it sees that lock taken and waits for it. */
+  isAllowed(birth: number): boolean {
+    return Atomics.load(this.words, WORKER_BASE + this.worker * W.WORDS + W.Birth) === birth
+  }
   /** This Worker is ready for programs, unless it was told to stop while it started. */
   begin(): void {
     Atomics.compareExchange(this.words, WORKER_BASE + this.worker * W.WORDS + W.State, WorkerState.Off, WorkerState.Idle)

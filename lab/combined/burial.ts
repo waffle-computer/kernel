@@ -10,7 +10,7 @@ export interface Mortal {
   readonly worker: Worker
   /** Its number in the kernel. In the lock it is one more. */
   readonly number: number
-  /** Proof that it is gone, see `takeForGood`. */
+  /** Proof that it is gone: its Web Lock was free. */
   readonly gone: Promise<void>
 }
 export interface Burial {
@@ -24,25 +24,6 @@ export interface Burial {
 const LOCK_LIMIT_MS = 10_000
 const POLL_MS = 1
 
-/** Resolves when the holder of this Web Lock is gone. */
-export function whenReleased(lockName: string): Promise<void> {
-  return navigator.locks.request(lockName, () => undefined) as Promise<unknown> as Promise<void>
-}
-
-/**
- * Resolves when a Worker is gone, also one that was still starting. A Worker takes this lock before it touches the
- * tables. If it had it, it is gone now. If it had not, it never gets it, because the page keeps it.
- */
-export function takeForGood(lockName: string): Promise<void> {
-  return new Promise((taken, failed) => {
-    const keep = (): Promise<void> => {
-      taken()
-      return new Promise(() => {})
-    }
-    navigator.locks.request(lockName, keep).catch(failed)
-  })
-}
-
 export class Undertaker {
   constructor(private readonly kernel: Kernel, private readonly files: Files) {
     kernel.handles = files
@@ -53,7 +34,11 @@ export class Undertaker {
     const { kernel } = this
     const { number } = target
     const started = performance.now()
-    await this.lock()
+    if (!(await kernel.mutex.takeAsync(LOCK_LIMIT_MS))) {
+      // Perhaps this very Worker has the lock and stands still. Then its end is the way to get it.
+      target.worker.terminate()
+      return this.find(target)
+    }
     kernel.condemn(number)
     const overMs = performance.now() - started
     target.worker.terminate()

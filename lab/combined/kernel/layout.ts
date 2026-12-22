@@ -157,6 +157,8 @@ export enum W {
   ModulesLow = 2,
   ModulesHigh = 3,
   Used = 4,
+  /** Which start of this number may touch the tables, or 0 for none. */
+  Birth = 5,
   /** Wasm pages the Worker can still reach, and pages it has let go since it started. */
   Pages = 6,
   Dropped = 7,

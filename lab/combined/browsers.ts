@@ -47,6 +47,7 @@ export async function openLab(engine: Engine, { whole = false, dist: made = proc
     fetch(request) {
       const { pathname } = new URL(request.url)
       if (pathname === "/") return new Response("<!doctype html><link rel=icon href=data:,><script type=module src=/page.js></script>", { headers: { ...ISOLATED, "content-type": "text/html" } })
+      if (pathname === "/clear") return new Response("", { headers: { ...ISOLATED, "Clear-Site-Data": '"storage"' } })
       const program = /^\/programs\/([\w.-]+)$/.exec(pathname)?.[1]
       const name = pathname.slice(1)
       if (!program && !files.has(name)) return new Response("", { status: 404 })
