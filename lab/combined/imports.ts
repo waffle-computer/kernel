@@ -7,10 +7,11 @@ import { BLOCK, GONE } from "../abi/calls.ts"
 import { narrow } from "../abi/gate.ts"
 import { type GuestImport, makeImports } from "../abi/imports.ts"
 import { type BlockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
-import { EFAULT, EINTR, type Guest, Whence, writeByteString, writeU64 } from "../abi/wire.ts"
+import { EFAULT, EINTR, EINVAL, type Guest, Whence, writeByteString, writeU64 } from "../abi/wire.ts"
 import { threadImports } from "../threads/imports.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { type FiveCalls, SIGNATURES } from "./core/five.ts"
+import { pread, pwrite } from "./more-calls.ts"
 import { MORE, moreImports } from "./more-imports.ts"
 import { PIPE_BUF } from "./kernel/layout.ts"
 import type { Task } from "./task.ts"
@@ -66,18 +67,18 @@ export function makeGuestImports(
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
       const at = iovs + i * IOVEC_BYTES
-      if (!guest.holds(at, IOVEC_BYTES)) return EFAULT
+      if (!guest.holds(at, IOVEC_BYTES)) return cutShort(EFAULT, out)
       const from = guest.view.getUint32(at, true)
       const length = guest.view.getUint32(at + 4, true)
       if (skip >= length && (length > 0 || count > 1)) {
         skip -= length
         continue
       }
-      if (!guest.holds(from, length)) return EFAULT
+      if (!guest.holds(from, length)) return cutShort(EFAULT, out)
       const errno = writeAll(fd, from + skip, length - skip)
       skip = 0
       if (errno === BLOCK || errno === GONE) return errno
-      if (errno !== 0) return seat.progress > 0 ? endWrite(out) : errno
+      if (errno !== 0) return cutShort(errno, out)
     }
     return endWrite(out)
   }
@@ -96,6 +97,31 @@ export function makeGuestImports(
     seat.progress = 0
     return 0
   }
+
+  /** Move the pieces of `iovs` one after the other, to or from `position` on. What was moved is kept on the seat while the disk has to help. */
+  function placed(iovs: number, count: number, position: number, out: number, move: (bytes: Uint8Array, at: number) => number): number {
+    if (position < 0) return EINVAL
+    if (!guest.holds(out >>> 0, 4)) return EFAULT
+    let skip = seat.progress
+    for (let i = 0; i < count; i++) {
+      const at = (iovs >>> 0) + i * IOVEC_BYTES
+      if (!guest.holds(at, IOVEC_BYTES)) return cutShort(EFAULT, out)
+      const from = guest.view.getUint32(at, true)
+      const length = guest.view.getUint32(at + 4, true)
+      if (!guest.holds(from, length)) return cutShort(EFAULT, out)
+      for (let done = Math.min(skip, length); done < length; ) {
+        const n = move(guest.bytes.subarray(from + done, from + length), position + seat.progress)
+        if (n === BLOCK) return BLOCK
+        if (n <= 0) return cutShort(-n, out)
+        seat.progress += n
+        done += n
+      }
+      skip = Math.max(0, skip - length)
+    }
+    return endWrite(out)
+  }
+  /** Something is wrong with the next piece. Those before it count. */
+  const cutShort = (errno: number, out: number): number => (seat.progress > 0 || errno === 0 ? endWrite(out) : errno)
 
   const scratch = new Uint8Array(DIRENT_BYTES)
   const fields = new DataView(scratch.buffer)
@@ -137,6 +163,8 @@ export function makeGuestImports(
   const own: Readonly<Record<string, () => WebAssembly.ImportValue>> = {
     ...threadImports(seat, guest, calls, placement),
     "wasi_snapshot_preview1.fd_write": () => placement.blocking(seat, waits(4, write, Restart.SYS, (_fd, _iovs, _count, out) => (seat.progress > 0 ? endWrite(out) : EINTR))),
+    "wasi_snapshot_preview1.fd_pread": () => placement.blocking(seat, { ...waits(5, (fd, iovs, count, at, out) => placed(iovs, count, at, out, (bytes, from) => pread(calls, seat.proc, fd, bytes, from)), Restart.NOINTR, never), signature: "iiifi" }),
+    "wasi_snapshot_preview1.fd_pwrite": () => placement.blocking(seat, { ...waits(5, (fd, iovs, count, at, out) => placed(iovs, count, at, out, (bytes, to) => pwrite(calls, seat.proc, fd, bytes, to)), Restart.NOINTR, never), signature: "iiifi" }),
     "wasi_snapshot_preview1.fd_sync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),
     "wasi_snapshot_preview1.fd_datasync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),
     "runtime_fs.sync": () => placement.blocking(seat, waits(0, () => calls.sync(seat.proc), Restart.NOINTR, never)),

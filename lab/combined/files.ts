@@ -276,11 +276,16 @@ export class Files extends SharedStore implements Handles {
     }
   }
 
-  /** Write at the position, or at the end with `O_APPEND`, and move the position in the same change. */
-  writeNext(handle: number, from: Uint8Array): number {
+  /** Read at `from` and leave the position alone. */
+  readAt(handle: number, into: Uint8Array, from: number): number {
+    return this.read(handle, into.length > LONGEST_READ ? into.subarray(0, LONGEST_READ) : into, from)
+  }
+
+  /** Write at the position, or at the end with `O_APPEND`, and move the position in the same change. With `to` it stays, and the bytes go there. */
+  writeNext(handle: number, from: Uint8Array, to = AT_POSITION): number {
     const most = stepPages(this.at) * PAGE
     const part = from.length > most ? from.subarray(0, most) : from
-    return this.settledRoom(this.inside.withRoom(this.inside.handleInode(handle), () => this.writeOne(handle, part, AT_POSITION)))
+    return this.settledRoom(this.inside.withRoom(this.inside.handleInode(handle), () => this.writeOne(handle, part, to)))
   }
   /** The store's `writeStep`, with a position that is read and moved under the lock. */
   private writeOne(handle: number, all: Uint8Array, position: number): number {

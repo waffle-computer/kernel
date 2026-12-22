@@ -6,8 +6,8 @@ const CACHE = "/work/cache/waffle-redesign"
  */
 const BUILT = `${CACHE}/libc-543e86e4b4c8a5a2be25f1c524b51611776c6343`
 
-/** The test programs of `guest-names.ts`. `guests/build.sh` makes them. */
-export const GUESTS = process.env.LAB_GUESTS ?? `${BUILT}/guests`
+/** The test programs of `guest-names.ts` and `threads/guests`, whose `build.sh` makes them. */
+export const GUESTS = process.env.LAB_GUESTS ?? `${CACHE}/threads-guests`
 export const PROGRAMS = process.env.LAB_PROGRAMS ?? `${BUILT}/programs-all`
 /** The modules of Python, from the release. */
 export const PYTHON_MODULES = process.env.LAB_PYTHON_MODULES ?? `${CACHE}/python-stdlib.tgz`

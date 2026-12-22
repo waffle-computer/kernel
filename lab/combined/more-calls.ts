@@ -14,7 +14,7 @@ function stored(calls: CombinedCalls, p: Task, fd: number, access: number): numb
   if (flags & FILE_PATH_ONLY || ((flags >> FILE_ACCESS) & access) !== access) return -EBADF
   return isStored(kernel.fileWord(file, F.Kind)) ? file : -ESPIPE
 }
-/** Read at `position` and leave the descriptor where it is. The whole Worker waits when the disk has to help. */
+/** Read at `position` and leave the descriptor where it is. */
 export function pread(calls: CombinedCalls, p: Task, fd: number, into: Uint8Array, position: number): number {
   const { kernel, files, image } = calls
   const file = stored(calls, p, fd, Access.READ)
@@ -27,14 +27,20 @@ export function pread(calls: CombinedCalls, p: Task, fd: number, into: Uint8Arra
     into.set(bytes)
     return bytes.length
   }
-  return files.read(kernel.fileWord(file, F.Object), into, position)
+  files.waiter = p.slot
+  const n = files.readAt(kernel.fileWord(file, F.Object), into, position)
+  files.waiter = -1
+  return n
 }
 export function pwrite(calls: CombinedCalls, p: Task, fd: number, from: Uint8Array, position: number): number {
   const { kernel, files } = calls
   const file = stored(calls, p, fd, Access.WRITE)
   if (file < 0) return file
   if ((kernel.fileWord(file, F.Kind) as FileKind) === FileKind.Device) return calls.write(p, fd, from)
-  return files.write(kernel.fileWord(file, F.Object), from, position)
+  files.waiter = p.slot
+  const n = files.writeNext(kernel.fileWord(file, F.Object), from, position)
+  files.waiter = -1
+  return n
 }
 /** `dup2`, and the old number is closed. */
 export function renumber(calls: CombinedCalls, p: Task, from: number, to: number): number {

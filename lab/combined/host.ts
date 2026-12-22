@@ -908,7 +908,7 @@ export abstract class Host implements Lifecycle {
 }
 
 /** What a process has in its Worker beside its memory: its alarm, how its thread began, its limits, and before them how many bytes that is. */
-function packState({ alarm, alarmEvery, entry, limits }: Task): Uint8Array {
+export function packState({ alarm, alarmEvery, entry, limits }: Task): Uint8Array {
   const rows = Array.from(limits, ([which, [soft, hard]]) => [which, soft, hard]).flat()
   const numbers = new Float64Array([0, alarm + performance.timeOrigin, alarmEvery, entry?.number ?? 0, entry?.argument ?? 0].concat(rows))
   numbers[0] = numbers.byteLength

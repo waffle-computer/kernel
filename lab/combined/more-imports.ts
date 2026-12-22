@@ -2,7 +2,7 @@
 import type { Seat } from "../abi/placement.ts"
 import { byteString, EBADF, EFAULT, EINVAL, ENOTSUP, ERANGE, type Guest, msOfNs, writeByteString, writeU64 } from "../abi/wire.ts"
 import type { CombinedCalls } from "./calls.ts"
-import { chmodOpen, fchdir, pendingSignals, pread, pwrite, renumber, setPathTimes, truncatePath } from "./more-calls.ts"
+import { chmodOpen, fchdir, pendingSignals, renumber, setPathTimes, truncatePath } from "./more-calls.ts"
 import type { Task } from "./task.ts"
 
 const IOVEC_BYTES = 8
@@ -40,8 +40,6 @@ export type MoreImport = readonly [signature: string, call: AnyCall]
 
 /** All of them, so that a program that wants none does not have them made. */
 export const MORE: ReadonlySet<string> = new Set([
-  "wasi_snapshot_preview1.fd_pread",
-  "wasi_snapshot_preview1.fd_pwrite",
   "wasi_snapshot_preview1.fd_renumber",
   "wasi_snapshot_preview1.fd_advise",
   "wasi_snapshot_preview1.path_filestat_set_times",
@@ -60,27 +58,6 @@ export function moreImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
   const code = (result: number): number => (result < 0 ? -result : 0)
   const path = (ptr: number, len: number): string => byteString(guest.bytes, ptr >>> 0, len >>> 0)
 
-  /** Move the pieces of `iovs` one after the other, to or from `position` on. */
-  function pieces(iovs: number, count: number, position: bigint, out: number, move: (bytes: Uint8Array, at: number) => number): number {
-    if (position < 0n) return EINVAL
-    if (!guest.holds(out >>> 0, 4)) return EFAULT
-    const start = Number(position)
-    let moved = 0
-    for (let i = 0; i < count; i++) {
-      const at = (iovs >>> 0) + i * IOVEC_BYTES
-      if (!guest.holds(at, IOVEC_BYTES)) return EFAULT
-      const ptr = guest.view.getUint32(at, true)
-      const length = guest.view.getUint32(at + 4, true)
-      if (!guest.holds(ptr, length)) return EFAULT
-      const n = move(guest.bytes.subarray(ptr, ptr + length), start + moved)
-      if (n < 0 && moved === 0) return -n
-      if (n < 0) break
-      moved += n
-      if (n < length) break
-    }
-    guest.view.setUint32(out >>> 0, moved, true)
-    return 0
-  }
   function setTimes(dirfd: number, flags: number, ptr: number, len: number, atime: bigint, mtime: bigint, which: number): number {
     if (!guest.holds(ptr >>> 0, len >>> 0)) return EFAULT
     const now = performance.timeOrigin + performance.now()
@@ -130,10 +107,6 @@ export function moreImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
   }
 
   return {
-    "wasi_snapshot_preview1.fd_pread": ["iiiIi", (fd: number, iovs: number, count: number, at: bigint, out: number) =>
-      pieces(iovs, count, at, out, (bytes, from) => pread(calls, seat.proc, fd, bytes, from))],
-    "wasi_snapshot_preview1.fd_pwrite": ["iiiIi", (fd: number, iovs: number, count: number, at: bigint, out: number) =>
-      pieces(iovs, count, at, out, (bytes, to) => pwrite(calls, seat.proc, fd, bytes, to))],
     "wasi_snapshot_preview1.fd_renumber": ["ii", (from: number, to: number) => code(renumber(calls, seat.proc, from, to))],
     "wasi_snapshot_preview1.fd_advise": ["iIIi", (fd: number, _from: bigint, _length: bigint, advice: number) => {
       if (calls.kernel.file(seat.proc.home, fd) < 0) return EBADF
