@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
 import { BrowserObservation } from "../../testing/page-runner/browser-observation.js"
@@ -11,7 +11,15 @@ import {
   serveCollector,
   type SuiteAdapter,
 } from "../../testing/page-runner/suite-host.js"
+import type { Budgets } from "../../testing/page-runner/protocol.js"
 import { RUNNER_TMPDIR_LAYOUT, scratchTemplate } from "../../testing/browser-tmpdir.js"
+import { heldClock, restoreHeldClocks } from "./held-clock.js"
+import { expectPassed, FAILED_TEARDOWN_MS, hangCaps, limitOperation } from "./suite-limits.js"
+
+restoreHeldClocks(afterEach)
+
+/** What is left of a document's hello budget once its bootstrap is known to be missing. */
+const REMAINING_HELLO_MS = 100
 
 function collectorFixture() {
   const collector = new Collector("run", ["case"], ["case"], {
@@ -211,6 +219,8 @@ class ArrivalDriver extends PeerDriverFixture {
   late = true
   pauseAfter = 0
   bootstrapCount = 0
+  /** Runs as the main document's bootstrap goes missing, before the host starts waiting for it. */
+  mainMissing: (() => void) | undefined
   override async navigate(url: string): Promise<void> {
     if (new URL(url).pathname !== "/_waffle_observation_bootstrap") {
       this.bootstraps.delete(this.selected)
@@ -218,7 +228,9 @@ class ArrivalDriver extends PeerDriverFixture {
     }
     await this.windows.get(this.selected)?.stop()
     this.bootstraps.set(this.selected, url)
-    if (!this.late || this.bootstrapCount++ < this.pauseAfter) await this.arrive(url)
+    const index = this.bootstrapCount++
+    if (!this.late || index < this.pauseAfter) await this.arrive(url)
+    else if (index === 0) this.mainMissing?.()
     this.navigated.resolve(url)
   }
   override async closeWindow(): Promise<void> {
@@ -244,10 +256,16 @@ class ArrivalDriver extends PeerDriverFixture {
   }
 }
 
+type ArrivalOptions = {
+  signal?: AbortSignal
+  budgets?: Budgets
+  beforeOpen?: () => void
+  beforeReload?: () => void
+}
 async function suiteFixture(
   driver: ArrivalDriver,
   control: (running: Promise<Awaited<ReturnType<typeof runPageSuite>>>) => Promise<void>,
-  signal?: AbortSignal,
+  { signal, budgets = hangCaps, beforeOpen, beforeReload }: ArrivalOptions = {},
 ): Promise<void> {
   const root = await mkdtemp(scratchTemplate("arrival-", { layout: RUNNER_TMPDIR_LAYOUT }))
   const adapter: SuiteAdapter<null> = {
@@ -259,7 +277,9 @@ async function suiteFixture(
         request: () => null,
         observation: "workers-and-requests",
         drive: async (host) => {
+          beforeOpen?.()
           const peer = await host.openPeer()
+          beforeReload?.()
           const successor = await peer.reload()
           await successor.close()
           return true
@@ -268,14 +288,7 @@ async function suiteFixture(
     ],
     policy: { listIds: () => ["peer"], check() {} },
     assets: async () => ({}),
-    budgets: () => ({
-      hello: 300,
-      heartbeat: 1000,
-      case: 2000,
-      operation: 250,
-      group: 3000,
-      run: 5000,
-    }),
+    budgets: () => budgets,
   }
   const running = runPageSuite(adapter, () => driver, {
     signal,
@@ -296,7 +309,11 @@ test("navigate acknowledgement before each main/create/reload request cannot sta
   const driver = new ArrivalDriver()
   await suiteFixture(driver, async (running) => {
     for (let index = 0; index < 3; index++) {
-      const url = await bounded(driver.navigated.promise, 1000, "bootstrap navigation")
+      const url = await bounded(
+        driver.navigated.promise,
+        hangCaps.operation,
+        "bootstrap navigation",
+      )
       driver.navigated = Promise.withResolvers<string>()
       await Bun.sleep(0)
       expect(driver.observations).toHaveLength(index)
@@ -304,7 +321,7 @@ test("navigate acknowledgement before each main/create/reload request cannot sta
       await driver.arrive(url)
     }
     const result = await running
-    expect(result.exit).toBe(0)
+    expectPassed(result)
     expect(driver.observations).toHaveLength(3)
     expect(result.cleanup.server.status).toBe("confirmed")
     expect(result.cleanup.scratch.status).toBe("confirmed")
@@ -315,7 +332,7 @@ test("already arrived main/create/reload bootstraps need no additional navigatio
   const driver = new ArrivalDriver()
   driver.late = false
   await suiteFixture(driver, async (running) => {
-    expect((await running).exit).toBe(0)
+    expectPassed(await running)
     expect(driver.observations).toHaveLength(3)
     expect(driver.arrived.size).toBe(3)
   })
@@ -327,22 +344,39 @@ for (const pauseAfter of [0, 1, 2]) {
       const driver = new ArrivalDriver()
       driver.pauseAfter = pauseAfter
       const controller = new AbortController()
+      const budgets: Budgets = { ...hangCaps, teardown: FAILED_TEARDOWN_MS }
+      const limit = () => limitOperation(budgets)
+      if (!aborted && pauseAfter === 0) {
+        // Held to the end, so no pause can use up what is left before the host arms its timer.
+        const clock = heldClock()
+        driver.mainMissing = () => clock.step(budgets.hello - REMAINING_HELLO_MS)
+      }
       await suiteFixture(
         driver,
         async (running) => {
           for (let index = 0; index <= pauseAfter; index++) {
-            await bounded(driver.navigated.promise, 1000, "bootstrap navigation")
+            await bounded(driver.navigated.promise, hangCaps.operation, "bootstrap navigation")
             driver.navigated = Promise.withResolvers<string>()
           }
           if (aborted) controller.abort(new Error("control abort"))
           const result = await running
           expect(result.exit).toBe(2)
           expect(driver.observations).toHaveLength(pauseAfter)
-          expect(result.failures.length).toBeGreaterThan(0)
+          // The first failure names what ended the run, so a run or case deadline cannot stand in.
+          expect(result.failures[0]).toMatchObject(
+            aborted
+              ? { category: "interrupted" }
+              : { detail: "TimeoutError: The operation timed out." },
+          )
           expect(result.cleanup.server.status).toBe("confirmed")
           expect(result.cleanup.scratch.status).toBe("confirmed")
         },
-        controller.signal,
+        {
+          signal: controller.signal,
+          budgets,
+          beforeOpen: !aborted && pauseAfter === 1 ? limit : undefined,
+          beforeReload: !aborted && pauseAfter === 2 ? limit : undefined,
+        },
       )
     })
 }
