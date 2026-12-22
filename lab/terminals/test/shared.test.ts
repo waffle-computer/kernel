@@ -1,6 +1,7 @@
 /** What the terminals changed in the shared kernel, on the tables alone. Each of these fails without its change. */
 import { expect, test } from "bun:test"
 import { SharedStore } from "../../files/src/shared/shared-store.ts"
+import { Errno, newStat, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
 import { Disposition, Kernel } from "../../combined/kernel/kernel.ts"
 import { F, P, PAGE_OWNER, Signal, WOULD_BLOCK } from "../../combined/kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "../../combined/kernel/memory.ts"
@@ -68,4 +69,19 @@ test("a write of nothing finds no broken pipe", () => {
   one.close(slot, from)
   expect(one.writePipe(slot, pipe, false, new Uint8Array(0))).toBe(0)
   expect(one.writePipe(slot, pipe, false, byte)).toBe(-EPIPE)
+})
+
+test("the mode of an open file can change, also when it has no name any more", () => {
+  const memory = newMemory(at)
+  SharedStore.format(bufferOf(memory), at, false)
+  const store = new SharedStore(bufferOf(memory), at, 1)
+  const handle = store.open(ROOT_INO, "file", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  expect(store.chmodOpen(handle, 0o600)).toBe(0)
+  const stat = newStat()
+  store.stat(ROOT_INO, "file", true, stat)
+  expect(stat.mode).toBe(0o600)
+  store.unlink(ROOT_INO, "file")
+  expect(store.chmodOpen(handle, 0o640)).toBe(0)
+  store.close(handle)
+  expect(store.chmodOpen(handle, 0o640)).toBe(-Errno.BADF)
 })

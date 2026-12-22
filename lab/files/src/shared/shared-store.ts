@@ -1523,15 +1523,28 @@ export class SharedStore implements Store {
     this.begin()
     const ino = this.walk(dir, path, 0, path.length, true, 0)
     if (ino < 0) return this.abort(ino)
+    if (!this.setMode(ino, mode)) return this.abort(-Errno.PERM)
+    return this.end()
+  }
+  /** The same for an open file, which may have no name any more. */
+  chmodOpen(handle: number, mode: number): number {
+    const ino = this.handleInode(handle)
+    if (ino === 0) return -Errno.BADF
+    this.begin()
+    if (!this.setMode(ino, mode)) return this.abort(-Errno.PERM)
+    return this.end()
+  }
+  /** Inside a change. */
+  private setMode(ino: number, mode: number): boolean {
     const r = this.inode(ino)
-    if (this.uid !== 0 && this.uid !== this.w[r + I.UID]) return this.abort(-Errno.PERM)
+    if (this.uid !== 0 && this.uid !== this.w[r + I.UID]) return false
     const old = this.w[r + I.MODE]!
     this.openInode(r)
     if (old >>> 16 === FileType.DIR && ((old ^ mode) & SEARCH_BITS) !== 0) this.openMoved()
     this.set(r + I.MODE, (old & ~0xffff) | mode)
     this.setFloat(r + I.CTIME, Date.now())
     this.dirtyInode(ino)
-    return this.end()
+    return true
   }
   chown(dir: number, path: string, uid: number, gid: number): number {
     this.begin()

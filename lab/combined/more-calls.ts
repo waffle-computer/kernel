@@ -72,13 +72,10 @@ export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path:
     return errno < 0 ? errno : files.truncate(handle, size)
   })
 }
-/** By the name that the file has now, so it cannot reach one that was deleted. */
+/** Also when the file has no name any more. */
 export function chmodOpen(calls: CombinedCalls, p: Task, fd: number, mode: number): number {
-  const { kernel, files } = calls
   const file = stored(calls, p, fd, 0)
-  if (file < 0) return file
-  const path = files.pathOf(files.inoOf(kernel.fileWord(file, F.Object)))
-  return typeof path === "number" ? path : calls.chmod(p, 0, path, true, mode)
+  return file < 0 ? file : calls.files.chmodOpen(calls.kernel.fileWord(file, F.Object), mode & 0o7777)
 }
 /** The signals that wait, in the guest's numbering of bits. */
 export const pendingSignals = (calls: CombinedCalls, p: Task): number => (calls.kernel.proc(p.slot, P.Pending) & calls.kernel.proc(p.slot, P.Blocked)) >>> 1
