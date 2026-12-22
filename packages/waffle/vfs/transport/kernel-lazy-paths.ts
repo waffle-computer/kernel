@@ -120,13 +120,13 @@ export async function tryMaterializeOrShouldRetry(
 }
 
 /** What one run of a followed lookup found, and where its walk stopped at a missing name. */
-export interface LazyAttempt<T> {
+interface LazyAttempt<T> {
   readonly result: T
   readonly missing: boolean
   readonly stop: WalkStop | undefined
 }
 
-export interface LazyLookup<T> {
+interface LazyLookup<T> {
   readonly engine: VfsEngine
   readonly lazyPaths: LazyPathLookup
   readonly caller: CallerContext
@@ -139,7 +139,7 @@ export interface LazyLookup<T> {
   readonly canAdmit: () => boolean
 }
 
-export interface LazyOutcome<T> {
+interface LazyOutcome<T> {
   readonly result: T
   readonly retried: boolean
   /** A loader may still provide the missing name, so the miss must not be cached. */
