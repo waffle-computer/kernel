@@ -18,7 +18,7 @@
 use crate::abi;
 use crate::admit::{Admission, Profile, Rejection, Rule, Side};
 use crate::closure::{Closure, Refinement};
-use crate::emit::{self, Copies, Remap, Rewind};
+use crate::emit::{self, Copies, Rewind};
 use crate::functions::FunctionMap;
 use crate::hints::{self, BRANCH_HINT_SECTION, FunctionHints};
 use crate::interrupt::{Growth, InterruptOptions};
@@ -26,6 +26,7 @@ use crate::ir;
 use crate::liveness::SolveBudget;
 use crate::module::{self, Module, ScanError};
 use crate::order::sort_by_key;
+use crate::reencode::Remap;
 use crate::rewind_map::{
     ClosureEntry, ClosureKind, GuestTable, LayoutEntry, NumericType, RewindMapDraft, TypeAccessors,
 };

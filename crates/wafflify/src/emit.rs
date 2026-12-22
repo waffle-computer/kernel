@@ -82,6 +82,7 @@ use crate::ir::{FunctionIr, Item, Kind, Node, Site};
 use crate::module::Callee;
 use crate::order::sort_by_key;
 use crate::outline::{self, Exit, Frame, Measure, Outline};
+use crate::reencode::Remap;
 use crate::runtime::{self, RuntimeError, Shared, encode_type, zero};
 use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
@@ -98,42 +99,6 @@ mod tracking;
 use region::Target;
 use restore::groups;
 use tracking::Tracking;
-
-/// Maps the input's function indices to the output's.
-#[derive(Clone, Copy)]
-pub struct Remap {
-    /// The suspend import's index in the input.
-    pub suspend: u32,
-    /// The leaf function's index in the output.
-    pub leaf: u32,
-}
-
-impl Remap {
-    /// Keeps every index. One re-encoder serves both uses, so its code exists once.
-    pub const IDENTITY: Remap = Remap {
-        suspend: u32::MAX,
-        leaf: u32::MAX,
-    };
-
-    pub fn function(&self, function: u32) -> u32 {
-        match function.cmp(&self.suspend) {
-            core::cmp::Ordering::Less => function,
-            core::cmp::Ordering::Equal => self.leaf,
-            core::cmp::Ordering::Greater => function - 1,
-        }
-    }
-}
-
-impl Reencode for Remap {
-    type Error = core::convert::Infallible;
-
-    fn function_index(
-        &mut self,
-        function: u32,
-    ) -> Result<u32, wasm_encoder::reencode::Error<Self::Error>> {
-        Ok(Remap::function(self, function))
-    }
-}
 
 /// Canonical order of a saved local: its type's rank, then its index.
 fn saved_key((local, ty): &(u32, ValType)) -> u64 {
@@ -2088,8 +2053,8 @@ impl Emitter<'_, '_> {
             unreachable!();
         };
         let instruction = remap
-            .instruction(operator.clone())
-            .map_err(|_| RuntimeError::UnencodableOperator(op))?;
+            .operator(operator)
+            .ok_or(RuntimeError::UnencodableOperator(op))?;
         self.put(&instruction);
         Ok(())
     }
@@ -2152,8 +2117,8 @@ impl Emitter<'_, '_> {
             | Operator::ReturnCallRef { .. } => Err(RuntimeError::UnencodableOperator(op)),
             other => {
                 let instruction = Remap::IDENTITY
-                    .instruction(other.clone())
-                    .map_err(|_| RuntimeError::UnencodableOperator(op))?;
+                    .operator(other)
+                    .ok_or(RuntimeError::UnencodableOperator(op))?;
                 self.put(&instruction);
                 Ok(())
             }

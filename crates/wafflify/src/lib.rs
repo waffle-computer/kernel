@@ -37,6 +37,7 @@ mod module;
 mod order;
 mod outline;
 mod process;
+mod reencode;
 pub mod rewind_map;
 pub mod runtime;
 mod threaded;

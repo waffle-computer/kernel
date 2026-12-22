@@ -17,6 +17,7 @@ use crate::emit::{
 use crate::interrupt::{self, Growth, InterruptOptions};
 use crate::ir;
 use crate::order::sort_by_key;
+use crate::reencode::Remap;
 use crate::rewind_map::{
     ClosureEntry, ClosureKind, MapPolicy, MapProfile, ModuleBindings, NumericType, RewindMap,
 };
@@ -1333,7 +1334,7 @@ fn rewrite_unwrapped_op<'a>(
             reencode_op(op)
         }
         Operator::TryTable { try_table } => {
-            let ty = emit::Remap::IDENTITY
+            let ty = Remap::IDENTITY
                 .block_type(try_table.ty)
                 .map_err(|_| LazyError::new("unencodable try_table block type"))?;
             let catches = try_table
@@ -1712,9 +1713,9 @@ fn is_call_instruction(ins: &Instruction<'_>) -> bool {
 }
 
 fn reencode_op<'a>(op: &Operator<'a>) -> Result<Instruction<'a>, LazyError> {
-    emit::Remap::IDENTITY
-        .instruction(op.clone())
-        .map_err(|_| LazyError::new("failed to re-encode stripped operator"))
+    Remap::IDENTITY
+        .operator(op)
+        .ok_or_else(|| LazyError::new("failed to re-encode stripped operator"))
 }
 
 fn is_typed_zero(op: &Operator<'_>, ty: ValType) -> bool {

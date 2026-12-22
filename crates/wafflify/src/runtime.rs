@@ -19,7 +19,7 @@
 //! every push and pop.
 
 use crate::abi::{self, Mode, chunk, header, record};
-use crate::emit::Remap;
+use crate::reencode::Remap;
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
