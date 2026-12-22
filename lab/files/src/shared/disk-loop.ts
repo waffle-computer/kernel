@@ -24,7 +24,7 @@ export function runDisk(w: Int32Array, at: Layout, owner: number, disk: SharedDi
 /** Do what is due, or sleep. */
 function turn(w: Int32Array, disk: SharedDisk, calm: Calm): void {
   const wake = Atomics.load(w, Head.DISK_WAKE)
-  const unsaved = isDirty(w) || disk.postponed
+  const unsaved = isDirty(w)
   // Before looking for work, so that a change after the look wakes us. With changes waiting, only a sync, a page that is
   // needed or too many changed pages should.
   Atomics.store(w, Head.DISK_IDLE, unsaved ? DiskState.GATHERING : DiskState.IDLE)
@@ -44,15 +44,14 @@ function turn(w: Int32Array, disk: SharedDisk, calm: Calm): void {
 /** Milliseconds until a commit is due. */
 function timeLeft(w: Int32Array, unsaved: boolean, calm: Calm): number {
   if (Atomics.load(w, Head.SYNC_WANT) !== Atomics.load(w, Head.SYNC_DONE)) return 0
-  if (unsaved || isDirty(w)) return calm.left()
-  return Infinity
+  return calm.left(unsaved || isDirty(w))
 }
 
 function isDirty(w: Int32Array): boolean {
   return Atomics.load(w, Head.DIRTY_INODES) !== END || Atomics.load(w, Head.DIRTY_DENTRIES) !== END || Atomics.load(w, Head.DIRTY_PAGES) !== END
 }
 
-/** Tells how long unsaved changes may still wait. */
+/** Tells how long the disk may still be left alone. */
 class Calm {
   /** When the first of them was seen, or 0. */
   private first = 0
@@ -67,15 +66,18 @@ class Calm {
     this.first = 0
   }
 
-  left(): number {
+  left(dirty: boolean): number {
+    if (this.w[Head.FAILED] !== 0) return Infinity
     const now = performance.now()
-    if (this.disk.postponed) return this.disk.retryAt - now
+    const retry = this.disk.isRefusing ? this.disk.retryAt - now : Infinity
+    // What the disk did not take waits for the next try, and everything after it too.
+    if (!dirty || this.w[Head.SYNC_ERRNO] !== 0) return retry
     const changes = Atomics.load(this.w, Head.CHANGES)
     if (this.first === 0 || changes !== this.changes) this.since = now
     if (this.first === 0) this.first = now
     this.changes = changes
     if (this.w[Head.DIRTY_PAGE_COUNT]! > this.disk.at.pages >> 2) return 0
-    return Math.min(this.since + QUIET_MS, this.first + LATEST_MS) - now
+    return Math.min(retry, this.since + QUIET_MS - now, this.first + LATEST_MS - now)
   }
 }
 

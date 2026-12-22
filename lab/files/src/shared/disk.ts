@@ -1,6 +1,6 @@
 import { Errno, FileType } from "../store.ts"
 import { Checkpoint } from "./checkpoint.ts"
-import { diskErrno } from "./disk-state.ts"
+import { failForGood } from "./disk-state.ts"
 import { DentryField as D, DentryFlag, DIRECT_PAGES, END, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, LoadField, LoadState, NAME_LENGTH, NO_CUT, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { checksum } from "./log-file.ts"
@@ -13,7 +13,7 @@ import { NotWritten, SEGMENT, SEGMENT_BLOCKS, type Space, writeAll } from "./spa
 export const CHECKPOINT_BYTES = 4 << 20
 /** Consecutive pages that one load brings in, at most. */
 const LOAD_AHEAD = 64
-/** Wait this long before a commit that the disk did not take is tried again, then twice as long, up to the most. */
+/** Wait this long before a disk that had no room is asked again, then twice as long, up to the most. */
 const RETRY_MS = 1000
 const RETRY_MOST_MS = 30_000
 
@@ -83,20 +83,22 @@ export class SharedDisk {
   private readonly cuts: number[] = []
   retryAt = 0
   private retryMs = RETRY_MS
-  /** A commit failed and waits for another try. */
-  get postponed(): boolean {
-    return this.w[Head.FULL] !== 0
+  /** The disk did not take a commit, or has no room for more. It is asked again at `retryAt`. */
+  get isRefusing(): boolean {
+    return this.w[Head.FULL] !== 0 && this.w[Head.FAILED] === 0
   }
 
   /** Write everything that changed, flush once, and answer every sync that asked before the start. */
   commit(): number {
     const w = this.w
     const want = Atomics.load(w, Head.SYNC_WANT)
-    if (w[Head.SYNC_ERRNO] !== 0) return this.answer(want)
+    if (w[Head.FAILED] !== 0) return this.answer(want)
     const copies = this.freeze()
     if (copies.length > 0 || this.batches.length > 0) this.save(copies)
     // Only files without a name were closed: nothing on disk mentions them.
     else if (this.cuts.length > 0) this.release(this.settle([], NOTHING))
+    if (this.isRefusing && w[Head.SYNC_ERRNO] === 0) this.refuse(this.space.ensure(this.at.pages))
+    this.planRetry()
     Atomics.store(w, Head.COMMITTING, 0)
     this.makeRoom()
     this.note()
@@ -112,21 +114,39 @@ export class SharedDisk {
       this.postpone(copies, error)
       return
     }
+    // Before any of these pages can be changed again: programs may fill all pages before the next commit, and what they
+    // were told is written must fit on the disk. With less room than that, calls that add something fail from now on.
+    this.space.reserve = 2 + Math.ceil(this.log.length / SEGMENT)
+    this.refuse(this.space.ensure(this.at.pages))
     this.thaw(copies, written.blocks)
     const freed = this.settle(copies, written)
     if (!this.flush()) return
     this.commits++
     Atomics.add(this.w, Head.COMMITS, 1)
-    Atomics.store(this.w, Head.FULL, 0)
-    this.retryMs = RETRY_MS
+    Atomics.store(this.w, Head.SYNC_ERRNO, 0)
     // Only now does nothing on disk name these any more.
     this.release(freed)
-    this.space.reserve = 2 + Math.ceil(this.log.length / SEGMENT)
-    if (this.space.empty > this.space.reserve + Math.max(8, this.space.segments >> 1)) this.space.shrink()
+    this.space.shrink(this.at.pages)
+  }
+
+  /** Let calls that add something fail with `errno`, or go on. */
+  private refuse(errno: number): void {
+    const w = this.w
+    w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES)
+    Atomics.store(w, Head.FULL, errno)
+  }
+
+  private planRetry(): void {
+    if (!this.isRefusing) {
+      this.retryMs = RETRY_MS
+      return
+    }
+    this.retryAt = performance.now() + this.retryMs
+    this.retryMs = Math.min(this.retryMs * 2, RETRY_MOST_MS)
   }
 
   private release(blocks: readonly number[]): void {
-    for (const block of blocks) this.space.free(block)
+    for (const block of blocks) this.space.release(block)
   }
 
   private write(copies: readonly Copy[]): Written {
@@ -137,7 +157,7 @@ export class SharedDisk {
     try {
       if (group.some((words) => words.length > 0)) this.append(group)
     } catch (error) {
-      for (const block of written.blocks) this.space.free(block)
+      for (const block of written.blocks) this.space.release(block)
       throw error
     } finally {
       this.writeMs += performance.now() - started
@@ -174,7 +194,7 @@ export class SharedDisk {
         done += run.count
       }
     } catch (error) {
-      for (const block of blocks) if (block !== 0) this.space.free(block)
+      for (const block of blocks) if (block !== 0) this.space.release(block)
       throw error
     }
     for (const [i, { ino, index, named }] of copies.entries()) if (named) list.add(ino, index, blocks[i]!, sums[i]!)
@@ -211,7 +231,7 @@ export class SharedDisk {
     try {
       this.space.file.flush()
     } catch (error) {
-      Atomics.store(this.w, Head.SYNC_ERRNO, 1)
+      failForGood(this.w)
       console.error("flush failed", error)
       return false
     } finally {
@@ -223,7 +243,10 @@ export class SharedDisk {
     return true
   }
 
-  /** The disk did not take the commit, and nothing it had has changed. Everything stays in memory for another try. */
+  /**
+   * The disk did not take the commit, although the file had grown for it. Nothing that was saved has changed, and
+   * everything else stays in memory for another try. Until one succeeds, every sync says why.
+   */
   private postpone(copies: readonly Copy[], error: NotWritten): void {
     const w = this.w
     this.abandon(error)
@@ -239,17 +262,15 @@ export class SharedDisk {
         w[Head.DIRTY_PAGES] = page
         w[Head.DIRTY_PAGE_COUNT]!++
       }
-      w[Head.FULL_AT] = w[Head.CHANGES]!
-      Atomics.store(w, Head.FULL, error.errno)
     })
-    this.retryAt = performance.now() + this.retryMs
-    this.retryMs = Math.min(this.retryMs * 2, RETRY_MOST_MS)
+    Atomics.store(w, Head.SYNC_ERRNO, error.errno)
+    this.refuse(error.errno)
   }
 
   private answer(want: number): number {
     Atomics.store(this.w, Head.SYNC_DONE, want)
     Atomics.notify(this.w, Head.SYNC_DONE)
-    return diskErrno(this.w)
+    return 0 - this.w[Head.SYNC_ERRNO]!
   }
 
   private note(): void {
@@ -539,7 +560,7 @@ export class SharedDisk {
 
   /** One short piece of work on a new log, if one is due. False when there is nothing to do. */
   step(): boolean {
-    if (this.postponed || this.w[Head.SYNC_ERRNO] !== 0) return false
+    if (this.w[Head.SYNC_ERRNO] !== 0) return false
     const started = performance.now()
     try {
       if (!this.next && !this.begin()) return false
@@ -567,7 +588,7 @@ export class SharedDisk {
     if (!this.flush()) return
     this.commit()
     // That commit may have given the new log up.
-    if (this.next !== next || this.postponed || this.w[Head.SYNC_ERRNO] !== 0) return
+    if (this.next !== next || this.w[Head.SYNC_ERRNO] !== 0) return
     writeRoot(this.space.file, { generation: ++this.generation, start: next.log.start, mark: next.log.mark, base: next.log.length })
     this.retired = this.log.segments
     this.log = next.log

@@ -22,7 +22,7 @@ export const Head = {
   DYING: 18,
   /** One when changes are tracked for the disk. */
   DURABLE: 19,
-  /** `DISK_IDLE` is a `DiskState`. `SYNC_ERRNO` is 1 once a flush has failed: that is final. */
+  /** `DISK_IDLE` is a `DiskState`. `SYNC_ERRNO` is how the last commit went. Unless `FAILED` is set, it is tried again. */
   DISK_IDLE: 20, DISK_WAKE: 21, SYNC_WANT: 22, SYNC_DONE: 23, SYNC_ERRNO: 24,
   RECOVERIES: 27,
   /** 1 from the start of a commit until its flush has returned. */
@@ -33,14 +33,16 @@ export const Head = {
   LOCK_US: 31, WRITE_US: 32, FLUSH_US: 33, LOG_BYTES: 34, PAGES_OUT: 35, PAGES_IN: 36,
   /** Checkpoints, and microseconds of work and bytes of all of them together. They run in steps between commits. */
   CHECKPOINTS: 37, CHECKPOINT_US: 38, CHECKPOINT_BYTES: 39,
-  /** Errno of the last commit when the disk did not take it, else 0. Everything is still in memory and is tried again. */
+  /** Errno for calls that would add something, or 0. There may be room for what is unsaved, but not for more. */
   FULL: 40,
-  /** `CHANGES` at that moment: without a change since, asking again at once is of no use. */
+  /** `CHANGES` when that was found: without a change since, asking again at once is of no use. */
   FULL_AT: 41,
   /** 1 once the disk Worker is known to be gone. */
   DISK_GONE: 42,
   /** The longest the disk Worker has held the lock, in microseconds. */
   LOCK_MAX_US: 43,
+  /** 1 once a flush has failed, or the disk Worker is gone: nothing will be saved any more. */
+  FAILED: 44,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED: 64,
   /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */

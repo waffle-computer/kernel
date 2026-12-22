@@ -9,6 +9,8 @@ export class MemoryFile implements DiskFile {
   flushes = 0
   /** Bytes the browser lets this file have, as a quota does. */
   limit = Infinity
+  /** The machine's own disk is full: the file's length says nothing about that, only a write does. */
+  isDiskFull = false
 
   read(into: Uint8Array, { at }: { at: number }): number {
     const part = this.data.subarray(at, at + into.length)
@@ -16,6 +18,7 @@ export class MemoryFile implements DiskFile {
     return part.length
   }
   write(from: Uint8Array, { at }: { at: number }): number {
+    if (this.isDiskFull) throw new DOMException("no space left on device", "QuotaExceededError")
     if (at + from.length > this.data.length) this.truncate(at + from.length)
     this.data.set(from, at)
     for (let s = Math.floor(at / SECTOR); s * SECTOR < at + from.length; s++) this.pending.add(s)

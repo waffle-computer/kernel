@@ -86,6 +86,23 @@ export class Space {
     this.resize(this.segments + 1)
   }
 
+  /** Blocks that contents can still get without the file growing. */
+  get free(): number {
+    const inUse = this.segments - this.empty - this.logs
+    return (inUse + Math.max(0, this.empty - this.reserve)) * SEGMENT_BLOCKS - this.contents
+  }
+
+  /** Have `blocks` free ones, if the file may grow. 0, or the errno that kept it from growing. */
+  ensure(blocks: number): number {
+    try {
+      while (this.free < blocks) this.grow()
+      return 0
+    } catch (error) {
+      if (error instanceof NotWritten) return error.errno
+      throw error
+    }
+  }
+
   private isUsed(block: number): boolean {
     return (this.used[block >> 5]! & (1 << (block & 31))) !== 0
   }
@@ -106,7 +123,7 @@ export class Space {
     this.contents += count
   }
 
-  free(block: number): void {
+  release(block: number): void {
     const segment = Math.floor(block / SEGMENT_BLOCKS)
     if (block < ROOT_BLOCKS || !this.isUsed(block)) throw new Error(`block ${block} was not in use`)
     this.used[block >> 5]! &= ~(1 << (block & 31))
@@ -192,10 +209,12 @@ export class Space {
     this.logs--
   }
 
-  /** Give empty segments at the end of the file back, all but the reserve and one more. */
-  shrink(): void {
+  /** When most of the file is empty, give empty segments at its end back, but keep `blocks` free. */
+  shrink(blocks: number): void {
+    const kept = this.reserve + Math.ceil(blocks / SEGMENT_BLOCKS) + 1
+    if (this.empty < kept + Math.max(8, this.segments >> 1)) return
     let end = this.segments
-    let spare = this.empty - this.reserve - 1
+    let spare = this.empty - kept
     while (end > 1 && spare > 0 && this.uses[end - 1] === SegmentUse.EMPTY) {
       end--
       spare--

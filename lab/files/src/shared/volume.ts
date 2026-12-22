@@ -27,6 +27,7 @@ export function openVolume(memory: SharedArrayBuffer, at: Layout, owner: number,
       const disk = new SharedDisk(memory, at, owner, space, places, log, root.generation)
       disk.base = root.base
       space.reserve = 2 + Math.ceil(log.length / SEGMENT)
+      w[Head.FULL] = space.ensure(at.pages)
       return disk
     }
     // Only the first log can be without a commit: every later one was flushed before anything named it.
@@ -34,6 +35,7 @@ export function openVolume(memory: SharedArrayBuffer, at: Layout, owner: number,
   }
   w[Head.DURABLE] = 1
   const log = new SegmentLog(space, newMark(), [space.takeSegment()])
+  w[Head.FULL] = space.ensure(at.pages)
   writeRoot(file, { generation: 1, start: log.start, mark: log.mark, base: 0 })
   return new SharedDisk(memory, at, owner, space, places, log, 1)
 }

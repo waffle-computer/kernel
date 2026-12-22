@@ -73,6 +73,15 @@ function picture(store: Store, dir = "/"): string {
   return out.join("\n")
 }
 
+/** The first lines that only one of two pictures has. */
+function difference(seen: string, wanted: string): string {
+  const only = (a: string, b: string): string[] => {
+    const lines = new Set(b.split("\n"))
+    return a.split("\n").filter((line) => !lines.has(line)).slice(0, 4).map((line) => line.replaceAll(LONG, "LONG"))
+  }
+  return `there ${JSON.stringify(only(seen, wanted))}, missing ${JSON.stringify(only(wanted, seen))}`
+}
+
 const SEEDS = [[1, Kind.MEMORY], [2, Kind.DURABLE], [3, Kind.DURABLE], [4, Kind.DURABLE], [5, Kind.FULL], [6, Kind.FULL], [7, Kind.FULL], [8, Kind.DURABLE]] as const
 test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed, kind) => {
   const r = random(seed)
@@ -97,7 +106,10 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
       expect(check(after.store)).toEqual([])
       expect(checkDisk(after.store, after.disk)).toEqual([])
       const seen = picture(after.store)
-      if (seen !== saved && seen !== now) throw new Error(`${step}: crash ${crashes} shows a state that never was`)
+      if (seen !== saved && seen !== now) {
+        const { commits, checkpoints, log } = opened!.disk
+        throw new Error(`${step}: crash ${crashes} (${odds} of 10 kept) shows a state that never was. ${commits} commits, ${checkpoints} new logs, ${log.length} bytes. Against the last commit: ${difference(seen, saved)}. Against now: ${difference(seen, now)}`)
+      }
       crashes++
     }
   }
@@ -125,7 +137,7 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
   const toggleRoom = ({ disk: { space }, file }: Volume): void => {
     if (file.limit !== Infinity) {
       file.limit = Infinity
-      for (const block of hogged.splice(0)) space.free(block)
+      for (const block of hogged.splice(0)) space.release(block)
       return
     }
     file.limit = file.data.length
@@ -135,7 +147,7 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
         for (let i = 0; i < run.count; i++) hogged.push(run.block + i)
       }
     } catch {
-      for (const block of hogged.splice(0, r(60))) space.free(block)
+      for (const block of hogged.splice(0, r(60))) space.release(block)
     }
   }
   if (opened) {

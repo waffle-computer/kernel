@@ -36,24 +36,30 @@ function holds(store: SharedStore, path: string, pages: number, value: number): 
   return n === pages * PAGE && into.subarray(0, n).every((b) => b === value)
 }
 
-test("a full disk keeps what it could not save, says so at every sync, and goes on when there is room", () => {
+/** Files of 16 pages until one is refused. How many there are. */
+function fill(store: SharedStore): number {
+  let made = 0
+  while (made < 500 && put(store, `/new-${made}`, 16, 2) === 16 * PAGE) made++
+  expect(made).toBeGreaterThan(0)
+  expect(made).toBeLessThan(500)
+  return made
+}
+
+test("a volume that may not grow refuses what it cannot save, saves all it accepted, and goes on when there is room", () => {
   const { store, disk, file } = volume()
   for (let i = 0; i < 60; i++) expect(put(store, `/old-${i}`, 32, 1)).toBe(32 * PAGE)
   expect(store.sync()).toBe(0)
   file.limit = file.data.length
-  let made = 0
-  while (made < 500 && put(store, `/new-${made}`, 16, 2) === 16 * PAGE) made++
-  expect(made).toBeLessThan(500)
-  for (let i = 0; i < 3; i++) expect(store.sync()).toBe(-Errno.NOSPC)
-  // Everything can be read, saved or not. Nothing can be added, and names can still change.
-  for (let i = 0; i < made; i++) expect(holds(store, `/new-${i}`, 16, 2)).toBe(true)
-  expect(holds(store, "/old-7", 32, 1)).toBe(true)
+  const made = fill(store)
+  // Nothing can be added, and names can still change.
   expect(store.mkdir(ROOT_INO, "/more", 0o755)).toBe(-Errno.NOSPC)
   expect(store.rename(ROOT_INO, "/old-7", ROOT_INO, "/seven")).toBe(0)
-  // A crash now shows the last state that was saved.
-  const crashed = volume(file.crashed(() => true))
-  expect(holds(crashed.store, "/old-7", 32, 1)).toBe(true)
-  expect(crashed.store.stat(ROOT_INO, `/new-${made - 1}`, true, newStat())).toBe(-Errno.NOENT)
+  for (let i = 0; i < 3; i++) expect(store.sync()).toBe(0)
+  const crashed = volume(file.crashed(() => false))
+  for (const { store: found } of [{ store }, crashed]) {
+    for (let i = 0; i < made; i++) expect(holds(found, `/new-${i}`, 16, 2)).toBe(true)
+    expect(holds(found, "/seven", 32, 1)).toBe(true)
+  }
   // Deleting makes room, in the same file, and the next call that adds something finds it.
   for (let i = 10; i < 60; i++) expect(store.unlink(ROOT_INO, `/old-${i}`)).toBe(0)
   expect(put(store, "/after", 8, 3)).toBe(8 * PAGE)
@@ -61,10 +67,33 @@ test("a full disk keeps what it could not save, says so at every sync, and goes 
   expect(file.data.length).toBeLessThanOrEqual(file.limit)
   expect(check(store)).toEqual([])
   expect(checkDisk(store, disk)).toEqual([])
+  expect(holds(volume(file.crashed(() => false)).store, "/after", 8, 3)).toBe(true)
+})
+
+test("a machine without disk space keeps what it could not save, says so at every sync, and saves it later", () => {
+  const { store, disk, file } = volume()
+  expect(put(store, "/old", 32, 1)).toBe(32 * PAGE)
+  expect(store.sync()).toBe(0)
+  file.isDiskFull = true
+  const made = fill(store)
+  for (let i = 0; i < 3; i++) expect(store.sync()).toBe(-Errno.NOSPC)
+  for (let i = 0; i < made; i++) expect(holds(store, `/new-${i}`, 16, 2)).toBe(true)
+  expect(store.mkdir(ROOT_INO, "/more", 0o755)).toBe(-Errno.NOSPC)
+  expect(store.rename(ROOT_INO, "/old", ROOT_INO, "/renamed")).toBe(0)
+  expect(checkDisk(store, disk)).toEqual([])
+  // A crash now shows the last state that was saved.
+  const crashed = volume(file.crashed(() => true))
+  expect(holds(crashed.store, "/old", 32, 1)).toBe(true)
+  expect(crashed.store.stat(ROOT_INO, "/new-0", true, newStat())).toBe(-Errno.NOENT)
+  file.isDiskFull = false
+  expect(put(store, "/after", 8, 3)).toBe(8 * PAGE)
+  expect(store.sync()).toBe(0)
+  expect(check(store)).toEqual([])
+  expect(checkDisk(store, disk)).toEqual([])
   const again = volume(file.crashed(() => false))
   for (let i = 0; i < made; i++) expect(holds(again.store, `/new-${i}`, 16, 2)).toBe(true)
   expect(holds(again.store, "/after", 8, 3)).toBe(true)
-  expect(holds(again.store, "/seven", 32, 1)).toBe(true)
+  expect(holds(again.store, "/renamed", 32, 1)).toBe(true)
 })
 
 test("names can be saved and files deleted on a disk that is full to the last byte", () => {

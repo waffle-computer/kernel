@@ -3,7 +3,6 @@ import {
   DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
   OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
 } from "./layout.ts"
-import { diskErrno } from "./disk-state.ts"
 import { SharedLock } from "./lock.ts"
 
 /** A reader met a half-made change: read again. Never an errno. */
@@ -848,20 +847,24 @@ export class SharedStore implements Store {
       if (!crowded) return result
       if (++tries > ROOM_TRIES) return -Errno.NOSPC
       fetched = 0
-      const refused = diskErrno(this.w)
-      if (refused !== 0 && this.w[Head.FULL_AT] === this.w[Head.CHANGES]) return refused
+      if (this.isStillFull()) return 0 - load(this.w, Head.FULL)
       const errno = this.onSync()
       if (errno < 0) return errno
     }
   }
 
   /**
-   * The disk did not take the last commit, so nothing may be added now. The call then asks for another try, like one
-   * that finds no free page, and gets the disk's answer. Calls that take something away go on without asking.
+   * There is no room for more than what is unsaved now, so nothing may be added. The call then asks the disk Worker to
+   * look again, like one that finds no free page, and gets its answer. Calls that take something away just go on.
    */
   private isDiskFull(): boolean {
-    return this.durable && diskErrno(this.w) !== 0
+    return load(this.w, Head.FULL) !== 0
   }
+  /** Nothing has changed since the disk Worker found it full, so it need not look again. It does so by itself now and then. */
+  private isStillFull(): boolean {
+    return this.isDiskFull() && load(this.w, Head.COMMITTING) === 0 && this.w[Head.FULL_AT] === this.w[Head.CHANGES]
+  }
+
   /** Bring `count` pages from `cold` on into memory. */
   private fetch(ino: number, count: number): number {
     return this.loader ? this.loader.load(ino, this.cold, count) : -Errno.IO
@@ -1381,7 +1384,7 @@ export class SharedStore implements Store {
     const w = this.w
     for (;;) {
       const done = load(w, Head.SYNC_DONE)
-      if (load(w, Head.DISK_GONE) !== 0 || done - ticket >= 0) return diskErrno(w)
+      if (load(w, Head.DISK_GONE) !== 0 || done - ticket >= 0) return 0 - load(w, Head.SYNC_ERRNO)
       Atomics.wait(w, Head.SYNC_DONE, done)
     }
   }
@@ -1390,7 +1393,7 @@ export class SharedStore implements Store {
   isClean(): boolean {
     const w = this.w
     this.enter()
-    const clean = diskErrno(w) === 0 && w[Head.COMMITTING] === 0 && w[Head.DIRTY_INODES] === END && w[Head.DIRTY_DENTRIES] === END && w[Head.DIRTY_PAGES] === END
+    const clean = w[Head.SYNC_ERRNO] === 0 && w[Head.COMMITTING] === 0 && w[Head.DIRTY_INODES] === END && w[Head.DIRTY_DENTRIES] === END && w[Head.DIRTY_PAGES] === END
     this.lock.drop()
     return clean
   }

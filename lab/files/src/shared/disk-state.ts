@@ -1,10 +1,11 @@
 import { Errno, ROOT_INO } from "../store.ts"
 import { Head, InodeField as I, type Layout, LoadField, LoadState } from "./layout.ts"
 
-/** How the last commit went: 0, or -errno. A failed flush or a lost disk Worker is final, a full disk is not. */
-export function diskErrno(w: Int32Array): number {
-  if (Atomics.load(w, Head.SYNC_ERRNO) !== 0) return -Errno.IO
-  return 0 - Atomics.load(w, Head.FULL)
+/** Nothing will be saved any more. As today, that is final: nobody can say what reached the disk. */
+export function failForGood(w: Int32Array): void {
+  Atomics.store(w, Head.FAILED, 1)
+  Atomics.store(w, Head.SYNC_ERRNO, Errno.IO)
+  Atomics.store(w, Head.FULL, Errno.IO)
 }
 
 /**
@@ -13,7 +14,7 @@ export function diskErrno(w: Int32Array): number {
  * a page can call it.
  */
 export function loseDisk(w: Int32Array, at: Layout, disk: number): void {
-  Atomics.store(w, Head.SYNC_ERRNO, 1)
+  failForGood(w)
   Atomics.store(w, Head.DISK_GONE, 1)
   if (Atomics.load(w, Head.LOCK) === disk) {
     closeSequences(w, at)
