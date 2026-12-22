@@ -20,8 +20,9 @@ interface Subscriber {
 }
 
 /**
- * Every BroadcastChannel of the origin: a post reaches every other open subscriber, a task later,
- * or once the test lets messages to a held page through.
+ * Every BroadcastChannel of the origin: a post crosses to the browser as `relay` says, and from there
+ * reaches every other open subscriber, a task later, or once the test lets messages to a held page
+ * through.
  */
 export class ChannelHub {
   private readonly subscribers = new Set<Subscriber>()
@@ -78,8 +79,14 @@ export class ChannelHub {
     if (!this.subscribers.has(from))
       throw new DOMException("The channel is closed", "InvalidStateError")
     this.traffic.push({ page: page.name, channel: name, message })
+    // What the sender does with the message or the channel from here on changes nothing.
+    const sent = structuredClone(message)
+    this.tasks.relay(page.name, () => this.passOn(from, sent), OriginTaskKind.Broadcast)
+  }
+
+  private passOn(from: Subscriber, message: unknown): void {
     for (const peer of Array.from(this.subscribers)) {
-      if (peer === from || peer.name !== name) continue
+      if (peer === from || peer.name !== from.name) continue
       this.send(peer, structuredClone(message))
     }
   }
