@@ -3,7 +3,7 @@ import { Dead, type DeadRequest } from "./worker.ts"
 const run = (request: DeadRequest) => {
   const worker = new Worker("/worker.js", { type: "module" })
   return new Promise<any>((resolve, reject) => {
-    worker.onmessage = ({ data }) => resolve({ worker, data })
+    worker.onmessage = ({ data }) => (data.broken ? reject(new Error(data.broken)) : resolve({ worker, data }))
     worker.onerror = (event) => reject(new Error(event.message))
     worker.postMessage(request)
   })
