@@ -13,6 +13,9 @@ import { tally } from "./suites/tally.ts"
 
 const MAIN = join(import.meta.dir, "suites", "main.ts")
 const SPLIT_ADD = "split-add"
+/** What these two seeds do with the `stuck-add` mutant. */
+const STUCK_SEED = 1n
+const CAUGHT_SEED = 2n
 const out = await mkdtemp(join(tmpdir(), "waffle-sim-"))
 afterAll(() => rm(out, { recursive: true, force: true }))
 
@@ -57,16 +60,24 @@ test("every smaller case that is tried is reported, so a long search is no hang"
   expect(reported).toBe(runs)
 })
 
-test("a trace with a changed line does not replay in a fresh process", async () => {
+test("a trace of another run or another build does not replay in a fresh process", async () => {
   const report = await campaign({ mutant: SPLIT_ADD, seeds: [1n], requireCoverage: false })
   const { minimized } = report.failures[0]!
-  const changed = join(out, "changed.jsonl")
-  await Bun.write(changed, (await Bun.file(minimized).text()).replace('"at":0', '"at":1'))
-  const [same, other] = await Promise.all(
-    [minimized, changed].map((path) => runInWorker(MAIN, { kind: JobKind.REPLAY, path })),
-  )
-  expect(same!.problem).toBeUndefined()
-  expect(other!.problem).toStartWith("ReplayDivergence: Line 2 was")
+  const text = await Bun.file(minimized).text()
+  const traces = {
+    [minimized]: text,
+    [join(out, "changed-event.jsonl")]: text.replace('"at":0', '"at":1'),
+    [join(out, "changed-build.jsonl")]: text.replace(/"build":"[^"]*/, '"build":"another'),
+  }
+  const replays = Object.entries(traces).map(async ([path, lines]) => {
+    await Bun.write(path, lines)
+    return (await runInWorker(MAIN, { kind: JobKind.REPLAY, path })).problem
+  })
+  expect(await Promise.all(replays)).toEqual([
+    undefined,
+    expect.stringMatching(/^ReplayDivergence: Line 2 was/),
+    expect.stringMatching(/^ReplayDivergence: Line 1 was .*"build":"another"/),
+  ])
 })
 
 test("a campaign fails when nothing catches the mutant", async () => {
@@ -84,8 +95,21 @@ test("a campaign fails for a check that never ran and a state it never reached",
   ])
 })
 
+test("a seed without a verdict fails a campaign whose other seeds catch the mutant", async () => {
+  const report = await campaign({ mutant: "stuck-add", seeds: [CAUGHT_SEED, STUCK_SEED] })
+  expect(report.failures.map(({ violation }) => violation.property)).toEqual(["tally.sum"])
+  expect(report.problems).toEqual(["seed 0x0000000000000001 was still going after 50000 events"])
+})
+
 test("a campaign fails when a share does not finish, and names the seed", async () => {
   const report = await campaign({ mutant: "endless-add", seeds: [1n], stallMs: 1_500 })
   expect(report.problems[0]).toContain("during seed 0x0000000000000001, so the process was stopped")
   expect(report.failures).toEqual([])
+})
+
+test("a campaign fails when a process ends badly after its last report", async () => {
+  const main = join(import.meta.dir, "suites", "bad-exit.ts")
+  const report = await campaign({ main, seeds: [1n, 2n], requireCoverage: false })
+  expect(report.runs).toHaveLength(2)
+  expect(report.problems).toEqual(["share 1 of 1: the process ended with 3 after its last report"])
 })

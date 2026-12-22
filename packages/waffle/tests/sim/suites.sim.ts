@@ -81,6 +81,16 @@ async function hunt(suite: Suite, mutant: SuiteMutant): Promise<CampaignReport> 
   throw new Error(`No seed shows ${mutant.name}`)
 }
 
+// The tests below come from the list itself, so they would not miss a suite that left it.
+test("every suite is registered", () => {
+  expect(suites.map(({ name }) => name)).toEqual([
+    "diskfs",
+    "diskfs-host",
+    "opfs-workspaces",
+    "opfs-runtime",
+  ])
+})
+
 for (const suite of suites) {
   const promise = "holds, and gives the same bytes in any process behind any other seeds"
   test.concurrent(`${suite.name}: ${promise}`, { timeout: HANG_MS }, async () => {

@@ -42,7 +42,7 @@ export async function checkRecovery(
   options: { readonly maxBlocks?: bigint; readonly mount?: MountVolume },
 ): Promise<readonly Violation[]> {
   const { maxBlocks, mount = mountWritable } = options
-  const disk = await StepDisk.fromImage(image, IMMEDIATE_STEPS, { onPublish: history.publish })
+  const disk = await StepDisk.fromImage(image, IMMEDIATE_STEPS, history.diskEvents)
   let driver: DiskfsDriver
   try {
     driver = await mount(disk, maxBlocks)
@@ -68,7 +68,7 @@ class RecoveredVolume {
     private readonly history: DiskHistory,
     private readonly maxBlocks: bigint | undefined,
   ) {
-    this.volume = new RecordedVolume(driver, history)
+    this.volume = new RecordedVolume(driver, history, maxBlocks)
   }
 
   async check(): Promise<readonly Violation[]> {
@@ -133,7 +133,8 @@ class RecoveredVolume {
       await this.volume.sync()
       return undefined
     } catch (error) {
-      const isFull = isVfsErrnoError(error) && error.errno === Errno.ENOSPC
+      const isLimited = this.maxBlocks !== undefined
+      const isFull = isLimited && isVfsErrnoError(error) && error.errno === Errno.ENOSPC
       if (!isFull || availableBlocks >= PROBE_ROOM) {
         const detail = `with ${availableBlocks} blocks available: ${reasonOf(error)}`
         return violation(DiskProperty.ALLOCATION, phase, detail)

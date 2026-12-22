@@ -10,6 +10,8 @@ export const HandlerWait = {
   MASKED: "masked",
   /** A blocking `fd_read` on an empty pipe. */
   IMPORT: "import",
+  /** The same through `sleep_read`, in a threaded program, which never sleeps. */
+  UNSLEEPING: "unsleeping",
   /** `memory.atomic.wait32`. */
   MEMORY: "memory",
 } as const

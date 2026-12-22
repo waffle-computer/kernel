@@ -25,6 +25,7 @@ import {
   WASI_THREADS_TARGET,
 } from "../../../../tools/program-build-tools.ts"
 import { runOwned } from "../../scripts/owned-command.ts"
+import { runtimeArchive } from "../../scripts/runtime-archive.ts"
 
 const runtime = resolve(import.meta.dir, "../..")
 const fixture = "program-sdk-consumer.ts"
@@ -54,12 +55,7 @@ function assertIsolated(directory: string) {
 
 async function install(scratch: string, cwd: string) {
   const archive = join(scratch, "runtime.tgz")
-  if (positionals[0]) copyFileSync(positionals[0], archive)
-  else
-    await runOwned(
-      [process.execPath, "pm", "pack", "--ignore-scripts", "--quiet", "--filename", archive],
-      { cwd: runtime, signal },
-    )
+  copyFileSync(positionals[0] ?? (await runtimeArchive(join(scratch, "archive"), signal)), archive)
   writeFileSync(
     join(cwd, "package.json"),
     JSON.stringify({

@@ -24,7 +24,7 @@ export class TestVolume {
 
   static async format(steps: DiskSteps = IMMEDIATE_STEPS, maxBlocks?: bigint): Promise<TestVolume> {
     const history = new DiskHistory()
-    const disk = new StepDisk(steps, { onPublish: history.publish })
+    const disk = new StepDisk(steps, history.diskEvents)
     return TestVolume.open(disk, history, maxBlocks)
   }
 
@@ -35,7 +35,7 @@ export class TestVolume {
       autoGc: false,
       maxBlocks,
     })
-    return new TestVolume(disk, history, new RecordedVolume(driver, history), maxBlocks)
+    return new TestVolume(disk, history, new RecordedVolume(driver, history, maxBlocks), maxBlocks)
   }
 
   get driver(): DiskfsDriver {

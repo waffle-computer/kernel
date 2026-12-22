@@ -203,6 +203,9 @@ test("malformed exact ACK failure is sticky and future snapshots never run", asy
     },
     1,
   )
+  // Every look at the clock is a second later, so the budget is over before the first send.
+  let now = 0
+  reporter.clock.now = () => (now += 1000)
   await expect(reporter.send({ value: 1 })).rejects.toThrow("acknowledgement lost")
   expect(attempts).toBe(1)
   expect(reporter.observation.ackedThrough).toBe(-1)

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test"
 import { existsSync, statSync } from "node:fs"
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
+import { copyFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { pathToFileURL } from "node:url"
@@ -176,29 +176,33 @@ test(
   SUBPROCESS_TEST_MS,
 )
 
+/** The Worker's entry and the files it imports. Each test puts its own `worker.ts` beside them. */
+const ENTRY_FILES = ["preview1-worker.ts", "worker/preload.ts", "worker/lifetime.ts"]
+
+async function copyEntry(directory: string): Promise<void> {
+  await mkdir(join(directory, "worker"))
+  await Promise.all(
+    ENTRY_FILES.map((file) =>
+      copyFile(new URL(`../browser/${file}`, import.meta.url), join(directory, file)),
+    ),
+  )
+}
+
 test(
   "a speculative preload module failure after claim refuses only the new thread and keeps main alive",
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "waffle-preload-fetch-fail-"))
     try {
-      const realEntry = await Bun.file(
-        new URL("../browser/preview1-worker.ts", import.meta.url),
-      ).text()
-      const realPreload = await Bun.file(
-        new URL("../browser/worker/preload.ts", import.meta.url),
-      ).text()
       const realWorkerHref = new URL("../browser/worker.ts", import.meta.url).href
-      await mkdir(join(directory, "worker"))
-      await writeFile(join(directory, "worker/preload.ts"), realPreload)
-      await writeFile(join(directory, "preview1-worker.ts"), realEntry)
+      await copyEntry(directory)
       await writeFile(
         join(directory, "worker.ts"),
         [
           `import { bootstrapObservedPreview1, bootstrapPreview1 as realBootstrap, preloadThread as realPreload } from ${JSON.stringify(realWorkerHref)}`,
           `export { bootstrapObservedPreview1 }`,
           `let failFetch`,
-          `export function preloadThread(lifetime) {`,
-          `  return realPreload(lifetime, () => {`,
+          `export function preloadThread() {`,
+          `  return realPreload(() => {`,
           `    const client = new Promise((_, reject) => { failFetch = () => reject(new Error("speculative module fetch failed")) })`,
           `    const host = Promise.resolve([])`,
           `    client.catch(() => {})`,
@@ -247,20 +251,12 @@ test(
   async () => {
     const directory = await mkdtemp(join(tmpdir(), "waffle-preload-impl-fail-"))
     try {
-      const realEntry = await Bun.file(
-        new URL("../browser/preview1-worker.ts", import.meta.url),
-      ).text()
-      const realPreload = await Bun.file(
-        new URL("../browser/worker/preload.ts", import.meta.url),
-      ).text()
       const realWorkerHref = new URL("../browser/worker.ts", import.meta.url).href
       const loadedLog = join(directory, "loaded.log")
       const failNextMarker = join(directory, "fail-next")
       const loadingMarker = join(directory, "spare-loading")
       const failMarker = join(directory, "release-fail")
-      await mkdir(join(directory, "worker"))
-      await writeFile(join(directory, "worker/preload.ts"), realPreload)
-      await writeFile(join(directory, "preview1-worker.ts"), realEntry)
+      await copyEntry(directory)
       await writeFile(
         join(directory, "worker.ts"),
         [

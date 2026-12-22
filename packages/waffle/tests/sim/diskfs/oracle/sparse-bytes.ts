@@ -19,6 +19,15 @@ export class SparseBytes {
     return SparseBytes.EMPTY.write(0, bytes)
   }
 
+  toBytes(): Uint8Array {
+    const bytes = new Uint8Array(this.size)
+    for (const [page, content] of this.pages) {
+      const start = page * BLOCK_SIZE
+      bytes.set(content.subarray(0, Math.max(0, this.size - start)), start)
+    }
+    return bytes
+  }
+
   get pageNumbers(): readonly number[] {
     return Array.from(this.pages.keys())
   }

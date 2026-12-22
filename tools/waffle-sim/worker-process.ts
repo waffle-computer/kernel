@@ -57,5 +57,7 @@ export async function runInWorker(
   }
   const exit = child.signalCode ?? child.exitCode
   if (!usage) problem ??= `the process ended early with ${exit} during ${doing}`
+  // It reported everything, but something was wrong with it that no run can be blamed for.
+  if (exit !== 0) problem ??= `the process ended with ${exit} after its last report`
   return { runs, failures, usage, problem }
 }

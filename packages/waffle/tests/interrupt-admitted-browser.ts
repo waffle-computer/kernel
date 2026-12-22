@@ -11,6 +11,8 @@ import {
 import {
   ADMITTED_CACHE_PREFIX,
   ADMITTED_DIGEST_HEADER,
+  ADMITTED_STORE_LIMITS,
+  CacheStorageAdmittedStore,
   RECEIPT_HEADER,
   admittedKey,
   interruptTransformId,
@@ -24,10 +26,26 @@ import { SharedFilesystem } from "../browser/shared-fs.js"
 import {
   ADMITTED_PROGRAM_PATH,
   ADMITTED_PROGRAM_TEXT,
+  STUCK_STORE_QUERY,
+  TEST_STORE_WAIT_MS,
   ordinarySource,
 } from "./interrupt-admitted-fixture.js"
+import { StuckCacheStorage } from "./interrupt-cache-storage-fixture.js"
 
 const PROGRAM_TIMEOUT_MS = 30_000
+
+// These programs are far smaller than the ones a page stores.
+const stuckStorage = location.search === STUCK_STORE_QUERY ? new StuckCacheStorage() : undefined
+const waitMs = stuckStorage ? 1 : TEST_STORE_WAIT_MS
+const realmStore = realmAdmittedStore(
+  () =>
+    new CacheStorageAdmittedStore(
+      stuckStorage ?? caches,
+      location.origin,
+      ADMITTED_STORE_LIMITS,
+      () => waitMs,
+    ),
+)
 
 function check(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message)
@@ -212,10 +230,10 @@ async function compareLaunchers({ rustFirst, prime }: { rustFirst: boolean; prim
   return { results }
 }
 
-/** Both caches share the page's one store queue. Reload creates the whole pair afresh. */
+/** Both caches share the page's one store. Reload creates the whole pair afresh. */
 async function compareBackends({ rustFirst, prime }: { rustFirst: boolean; prime: boolean }) {
   const greeting = await source()
-  const store = realmAdmittedStore()
+  const store = realmStore
   check(store, "missing realm store")
   const probe = new WafflifyCacheFixture(store)
   const ts = new InterruptModuleCache(4, store)
@@ -261,8 +279,19 @@ async function compareBackends({ rustFirst, prime }: { rustFirst: boolean; prime
   }
 }
 
+/** Every launch and the disposal must end although the browser's cache never answers. */
+async function launchWithStuckStore() {
+  check(stuckStorage, "page has a working store")
+  performance.clearMeasures()
+  const launched = await launchArm(false, true, workers)
+  const asked = stuckStorage.calls.filter((call) => call === "match").length
+  check(asked === 1 && stages("admit").length === 3, "a start waited for the stuck store again")
+  return launched
+}
+
 /** @browserEntry */
 export const admittedHarness = {
+  launchWithStuckStore,
   compareBackends,
   compareLaunchers,
   coldControl: () => refusedColdTool(workers),

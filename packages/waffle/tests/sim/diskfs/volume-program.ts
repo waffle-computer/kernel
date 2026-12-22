@@ -6,7 +6,7 @@ import { RandomOperations } from "./oracle/random-operations.js"
 import { RecordedVolume } from "./oracle/recorded-volume.js"
 import { attachDisk, type DiskSetup } from "./simulated-disk.js"
 
-export { crashDisk } from "./simulated-disk.js"
+export { checkDisk, crashDisk } from "./simulated-disk.js"
 
 /** One in this many changes empties the volume. */
 const EMPTY_ODDS = 12
@@ -24,14 +24,15 @@ function draw(below: number): number {
 /** Open the volume with the shipped driver. False when the disk refused it. */
 export async function mount(setup: DiskSetup): Promise<boolean> {
   const { disk, history } = await attachDisk(setup)
+  const { maxBlocks } = setup
   try {
-    const { maxBlocks } = setup
     const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, maxBlocks })
-    volume = new RecordedVolume(driver, history)
+    volume = new RecordedVolume(driver, history, maxBlocks)
     const existing = history.expectedAt(driver.currentMutationSeq()).candidates[0]?.tree()
     operations = new RandomOperations({ driver, volume }, draw, existing)
     return true
   } catch (error) {
+    history.blameDisk(error, "a mount", 0)
     return refused(error)
   }
 }

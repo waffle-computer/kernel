@@ -1,7 +1,11 @@
+import { SUCCESS } from "../../core/control/errno.js"
+import { forgetHandlerError } from "../../core/control/handler-error.js"
+import { WasmSleepImport } from "../../memory/wasm-format.js"
 import type { Wasi } from "../../core/index.js"
 import { BigIntConstructor } from "../../proc/intrinsics.ts"
 import { createSignalHandlers, type SignalHandlerBackend } from "../../proc/abi/signal-handlers.js"
 import type { SignalDispatcher } from "../../proc/abi/signal-dispatcher.js"
+import { hostErrorErrno } from "../../proc/abi/host-error.js"
 import { runMaskedPoll } from "../../proc/abi/ppoll.js"
 import type { WorkerForkController } from "./fork-controller.js"
 
@@ -50,6 +54,17 @@ export function createFatalCheckpoint(
   }
 }
 
+/** The plain read behind `sleep_read`: a host error becomes its errno, as in `ProcessABI`. */
+function plainRead(wasi: Wasi, fd: number, iovs: number, count: number, out: number): number {
+  forgetHandlerError()
+  try {
+    const errno = wasi.fdRead(fd, iovs, count, out)
+    return errno === SUCCESS ? SUCCESS : -errno
+  } catch (error) {
+    return -hostErrorErrno(error)
+  }
+}
+
 /**
  * Lightweight standalone `runtime_proc` import builder for Worker bootstrap.
  * Never imports `ProcessABI` or the process owner (preserving pay-for-use loading), while
@@ -80,6 +95,11 @@ export function createStandaloneProcImports(
   }
   const signalHandlers = createSignalHandlers(() => signalBackend)
   const forkImports = forkController.buildForkImports(options.fatal)
+  const unsupportedSleep = () => {
+    forkController.assertNotLanding()
+    checkActive()
+    return -WASI_ENOSYS
+  }
   const imports: Record<string, (...args: number[]) => number | void> = {
     fd_reopen: (
       fd: number,
@@ -118,6 +138,18 @@ export function createStandaloneProcImports(
       if (forkController.inChildMode) return -WASI_ENOSYS
       return options.inherited()[index! >>> 0] ?? -WASI_ENOENT
     },
+    // Without sleep, both waits are the plain operations.
+    [WasmSleepImport.READ]: (fd, iovs, count, out) => {
+      forkController.assertNotLanding()
+      checkActive()
+      const result = plainRead(options.wasi()!, fd! >>> 0, iovs! >>> 0, count! >>> 0, out! >>> 0)
+      checkActive()
+      return result
+    },
+    [WasmSleepImport.PPOLL]: (subs, events, count, out, mask) =>
+      imports.ppoll!(subs!, events!, count!, out!, mask!),
+    [WasmSleepImport.RESERVE]: (_arena, _length) => unsupportedSleep(),
+    [WasmSleepImport.RESUME]: unsupportedSleep,
     ...forkImports,
     ...signalHandlers,
   }

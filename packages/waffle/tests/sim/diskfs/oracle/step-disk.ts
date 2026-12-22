@@ -38,6 +38,12 @@ export type SurvivingWrites = (write: UnflushedWrite) => boolean
 export interface StepDiskOptions {
   /** Told of every root before it takes effect, in the order the volume publishes them. */
   readonly onPublish?: (root: PublishedRoot) => void
+  /** Told of a root once it is durable, before the volume hears of it. */
+  readonly onLanded?: (root: PublishedRoot) => void
+  /** Told that a root failed. It may still be on the disk. */
+  readonly onRootFailed?: () => void
+  /** Told of every request that fails, before the volume hears of it. */
+  readonly onFault?: (fault: DiskFaultKind) => void
 }
 
 type FaultOutcome = DiskFaultKind | undefined
@@ -107,7 +113,8 @@ export class StepDisk extends FaultingMemoryDisk {
     const commitSequence = expectedSequence + 1n
     const root = await this.describeRoot(bytes)
     if (root) this.options.onPublish?.(root)
-    await this.run({ kind: DiskStepKind.PUBLISH, slot, commitSequence }, async (fault) => {
+    const step: DiskStep = { kind: DiskStepKind.PUBLISH, slot, commitSequence }
+    const publishing = this.run(step, async (fault) => {
       this.faults.failDataFlush = fault === DiskFaultKind.DATA_FLUSH
       this.faults.failMetaWrite = fault === DiskFaultKind.META_WRITE
       this.faults.tearMetaSlotNext = fault === DiskFaultKind.TORN_SLOT
@@ -120,6 +127,13 @@ export class StepDisk extends FaultingMemoryDisk {
         if (this.flushCount !== flushes) this.unflushed.clear()
       }
     })
+    try {
+      await publishing
+    } catch (error) {
+      this.options.onRootFailed?.()
+      throw error
+    }
+    if (root) this.options.onLanded?.(root)
   }
 
   override async truncateExtent(extent: number, blockCount: number): Promise<void> {
@@ -169,6 +183,7 @@ export class StepDisk extends FaultingMemoryDisk {
       await effect(fault)
     } finally {
       await this.steps.reply(step)
+      if (fault !== undefined) this.options.onFault?.(fault)
     }
     if (fault === DiskFaultKind.REPLY_LOST) throw injected(`${step.kind} reply loss`)
   }

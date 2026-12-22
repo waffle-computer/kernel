@@ -69,6 +69,17 @@ function webAssembly(): object {
   })
 }
 
+/** The engine names object URLs at random, and keeps them for the whole process. */
+function urlConstructor(): object {
+  const refused: Partial<Record<PropertyKey, unknown>> = {
+    createObjectURL: notSimulated("URL.createObjectURL"),
+    revokeObjectURL: notSimulated("URL.revokeObjectURL"),
+  }
+  return new Proxy(URL, {
+    get: (target, key) => refused[key] ?? (Reflect.get(target, key) as unknown),
+  })
+}
+
 /** Code from a string would run outside the allowlist. */
 function functionConstructor(): object {
   const refuse = notSimulated("The Function constructor")
@@ -101,17 +112,22 @@ class SilentRegistry {
   }
 }
 
-/** `globalThis` as a program sees it: the same names, and an error for any other. */
+/**
+ * `globalThis` as a program sees it: the same names, and an error for any other. Under a symbol a
+ * program may keep something of its own there, such as the mark of the one runtime of a page.
+ */
 function globalObject(bindings: Bindings): object {
+  const own = Object.create(null) as Record<symbol, unknown>
   const lookUp = (name: PropertyKey): unknown => {
-    if (typeof name === "symbol") return undefined
+    if (typeof name === "symbol") return own[name]
     if (!isListed(name)) throw new UnlistedGlobalError([String(name)])
     return bindings[name]
   }
-  return new Proxy(Object.create(null) as object, {
+  return new Proxy(own, {
     get: (_, name) => lookUp(name),
     has: (_, name) => lookUp(name) !== undefined,
-    set: (_, name) => {
+    set: (_, name, value) => {
+      if (typeof name === "symbol") return Reflect.set(own, name, value)
       throw new UnlistedGlobalError([`assignment to ${String(name)}`])
     },
   })
@@ -139,6 +155,7 @@ export function globalsFor(
     MessageChannel: shared.channels.constructorFor(actor),
     MessageEvent: SimMessageEvent,
     MessagePort: SimMessagePort,
+    URL: urlConstructor(),
     WeakRef: StrongRef,
     WebAssembly: webAssembly(),
     clearInterval: timers.clear,

@@ -1,9 +1,10 @@
 import { randomFrom } from "../../../fixtures/site-disk.js"
 import { CheckDepth, checkCrashImage, checkLiveVolume, type CrashCheck } from "./checker.js"
+import { CrashSampler } from "./crash-sampler.js"
 import {
   type DiskFaultKind,
-  DiskStepKind,
   FAULTS_OF_STEP,
+  isRead,
   type DiskStep,
   type DiskSteps,
 } from "./disk-steps.js"
@@ -11,14 +12,12 @@ import { TestVolume } from "./harness.js"
 import { DiskHistory } from "./history.js"
 import { DISK_PROMISES, type Violation } from "./properties.js"
 import { RandomOperations } from "./random-operations.js"
-import { StepDisk, type SurvivingWrites } from "./step-disk.js"
+import { StepDisk } from "./step-disk.js"
 
 /** The first mount formats the volume, the second one recovers it from a crash. */
 const LIVES = [0, 1] as const
 /** Keeps the second life of one seed apart from the first life of another. */
 const LIFE_SEEDS = 1_000_000
-
-const READS: ReadonlySet<DiskStep["kind"]> = new Set([DiskStepKind.READ, DiskStepKind.READ_META])
 
 interface CrashFinding extends Violation {
   readonly seed: number
@@ -54,9 +53,7 @@ class CrashEverywhere implements DiskSteps {
   steps = 0
   images = 0
   mounts = 0
-  disk: StepDisk | undefined
-  history = new DiskHistory()
-  private checked = ""
+  private sampler: CrashSampler | undefined
   private readonly chooseFault: (below: number) => number
   private readonly chooseSurvivor: (below: number) => number
 
@@ -65,9 +62,22 @@ class CrashEverywhere implements DiskSteps {
     this.chooseSurvivor = randomFrom(options.seed ^ 0x9e37)
   }
 
+  watch(disk: StepDisk, history: DiskHistory): void {
+    const { maxBlocks } = this.options
+    this.sampler = new CrashSampler(disk, history, {
+      maxBlocks,
+      survives: () => this.chooseSurvivor(4) > 0,
+      checked: (at, depth, { violations }) => {
+        this.images++
+        if (depth === CheckDepth.RECOVER) this.mounts++
+        this.report(at, violations)
+      },
+    })
+  }
+
   async before(step: DiskStep): Promise<DiskFaultKind | undefined> {
     this.steps++
-    if (!READS.has(step.kind)) await this.crash(`before ${step.kind}`)
+    if (!isRead(step)) await this.crash(`before ${step.kind}`)
     const { faultEvery } = this.options
     if (this.withoutFaults || faultEvery === undefined || this.chooseFault(faultEvery) > 0)
       return undefined
@@ -77,31 +87,11 @@ class CrashEverywhere implements DiskSteps {
   }
 
   async reply(step: DiskStep): Promise<void> {
-    if (!READS.has(step.kind)) await this.crash(`after ${step.kind}`)
+    if (!isRead(step)) await this.crash(`after ${step.kind}`)
   }
 
-  /** Check the image without unflushed writes, and one that kept a random part of them. */
   async crash(at: string): Promise<void> {
-    const { disk, history } = this
-    if (!disk) return
-    // An image that cannot differ from the last one, with the same promises, needs no new check.
-    const { commit, throughMutation } = history.durabilityClaim()
-    const state = `${disk.durableVersion}/${commit}/${throughMutation}`
-    if (state !== this.checked) {
-      this.checked = state
-      this.mounts++
-      await this.check(at, () => false, CheckDepth.RECOVER)
-    }
-    if (disk.unflushedCount === 0) return
-    await this.check(at, () => this.chooseSurvivor(4) > 0, CheckDepth.INSPECT)
-  }
-
-  private async check(at: string, survives: SurvivingWrites, depth: CheckDepth): Promise<void> {
-    this.images++
-    const { maxBlocks } = this.options
-    const image = await this.disk!.crashImage(survives)
-    const { violations } = await checkCrashImage(this.history, image, { maxBlocks, depth })
-    this.report(at, violations)
+    await this.sampler?.sample(at)
   }
 
   report(at: string, violations: CrashCheck["violations"]): void {
@@ -121,29 +111,36 @@ class CrashEverywhere implements DiskSteps {
 export async function crashEverywhere(options: CrashRunOptions): Promise<CrashRun> {
   const steps = new CrashEverywhere(options)
   const { seed, maxBlocks } = options
-  let disk = new StepDisk(steps, { onPublish: steps.history.publish })
+  let history = new DiskHistory()
+  let disk = new StepDisk(steps, history.diskEvents)
   for (const life of LIVES) {
-    steps.disk = disk
-    await runLife(steps, options, life)
+    steps.watch(disk, history)
+    await runLife(steps, { disk, history }, options, life)
     if (steps.findings.length > 0) break
     const image = await disk.crashImage()
     const inspect = { maxBlocks, depth: CheckDepth.INSPECT }
-    const { next } = await checkCrashImage(steps.history, image, inspect)
+    const { violations, next } = await checkCrashImage(history, image, inspect)
+    steps.report("the crash", violations)
     if (!next) break
-    steps.history = next
-    disk = await StepDisk.fromImage(image, steps, { onPublish: next.publish })
+    history = next
+    disk = await StepDisk.fromImage(image, steps, history.diskEvents)
   }
   const { findings, images, mounts } = steps
   return { findings, images, mounts, steps: steps.steps, seed }
 }
 
+interface WatchedDisk {
+  readonly disk: StepDisk
+  readonly history: DiskHistory
+}
+
 async function runLife(
   steps: CrashEverywhere,
+  { disk, history }: WatchedDisk,
   { seed, operations, maxBlocks }: CrashRunOptions,
   life: number,
 ): Promise<void> {
-  const { history } = steps
-  const volume = await openUnlessFaulty(steps, maxBlocks)
+  const volume = await openUnlessFaulty(steps, { disk, history }, maxBlocks)
   if (!volume) return
   const existing = history.expectedAt(volume.driver.currentMutationSeq()).candidates[0]?.tree()
   const work = new RandomOperations(volume, randomFrom(seed + life * LIFE_SEEDS), existing)
@@ -161,11 +158,12 @@ async function runLife(
 /** An injected fault may refuse the mount. The images it left on the way are still checked. */
 async function openUnlessFaulty(
   steps: CrashEverywhere,
+  { disk, history }: WatchedDisk,
   maxBlocks: bigint | undefined,
 ): Promise<TestVolume | undefined> {
   const injected = steps.injected
   try {
-    return await TestVolume.open(steps.disk!, steps.history, maxBlocks)
+    return await TestVolume.open(disk, history, maxBlocks)
   } catch (error) {
     if (steps.injected === injected) throw error
     return undefined

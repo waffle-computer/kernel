@@ -10,6 +10,7 @@ import {
   closeBrowserResources,
   type BrowserResourceOwner,
 } from "../testing/process-recycling-browser-runner-control.ts"
+import { runtimeArchive } from "../scripts/runtime-archive.ts"
 import { navigateTestPage } from "../testing/browser-navigation.ts"
 import type {} from "./fixtures/asset-load-recovery-page.ts"
 import { untilObserved, waitForPageCondition } from "../testing/page-wait.js"
@@ -27,12 +28,7 @@ let missingWorkerHold: { requested: PromiseWithResolvers<void>; release: Promise
 const packageRoot = resolve(import.meta.dir, "..")
 
 async function buildConsumer(): Promise<string> {
-  const archive = join(scratch, "runtime.tgz")
-  execFileSync("bun", ["pm", "pack", "--ignore-scripts", "--filename", archive], {
-    cwd: packageRoot,
-    stdio: "pipe",
-    timeout: 120_000,
-  })
+  const archive = await runtimeArchive(join(scratch, "archive"))
   const packed = join(scratch, "node_modules/@waffle-os/runtime")
   await mkdir(packed, { recursive: true })
   execFileSync("tar", ["-xzf", archive, "--strip-components=1", "-C", packed])

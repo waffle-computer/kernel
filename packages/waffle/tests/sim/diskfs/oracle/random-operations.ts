@@ -20,8 +20,8 @@ const ROOT_INODE: InodeId = 1n
 const FILE_NAMES = ["a", "b", "c", "d", "e"]
 const DIRECTORY_NAMES = ["p", "q", "r"]
 const TREE_NAMES = ["t", "u"]
-/** Around the inline limit, a block edge, and a few blocks. */
-const SIZES = [0, 1, 200, 256, 257, 4095, 4096, 4097, 9000, 20_000]
+/** One byte for the plainest choice, then around the inline limit, a block edge and a few blocks. */
+const SIZES = [1, 0, 200, 256, 257, 4095, 4096, 4097, 9000, 20_000]
 
 /** Enough to need an extent for data. */
 const LARGE_BYTES = 100_000
@@ -126,12 +126,15 @@ export class RandomOperations {
   }
 
   private async attempt(work: () => Promise<unknown>): Promise<boolean> {
+    const { history } = this.target.volume
+    const faultsBefore = history.faultCountAtSave
     try {
       await work()
       return true
     } catch (error) {
-      if (isVfsErrnoError(error) && EXPECTED.has(error.errno)) return false
-      throw error
+      if (!isVfsErrnoError(error) || !EXPECTED.has(error.errno)) throw error
+      history.blameDisk(error, "a request", faultsBefore)
+      return false
     }
   }
 
@@ -194,18 +197,22 @@ export class RandomOperations {
     if (inode?.kind === NodeKinds.FILE) this.files.push(inode.ino)
   }
 
+  /** Makes one if there never was any, so that a short run gets to use it. */
+  private async file(): Promise<InodeId> {
+    if (this.files.length === 0) await this.installFile()
+    return this.one(this.files)
+  }
+
   private async write(): Promise<void> {
-    if (this.files.length === 0) return
+    const inode = await this.file()
     const offset = BigInt(this.one(SIZES))
     const append = this.choose(4) === 0
-    const inode = this.one(this.files)
     await this.apply({ kind: MutationKind.WRITE, inode, offset, bytes: this.bytes(), append })
   }
 
   private async truncate(): Promise<void> {
-    if (this.files.length === 0) return
-    const size = BigInt(this.one(SIZES))
-    await this.apply({ kind: MutationKind.TRUNCATE, inode: this.one(this.files), size })
+    const inode = await this.file()
+    await this.apply({ kind: MutationKind.TRUNCATE, inode, size: BigInt(this.one(SIZES)) })
   }
 
   private async remove(): Promise<void> {
@@ -232,8 +239,7 @@ export class RandomOperations {
   }
 
   private async link(): Promise<void> {
-    if (this.files.length === 0) return
-    const targetIno = this.one(this.files)
+    const targetIno = await this.file()
     const parent = this.one(this.directories)
     await this.apply({ kind: MutationKind.LINK, parent, name: this.name(), targetIno })
   }
@@ -262,14 +268,19 @@ export class RandomOperations {
     const parent = this.one(this.directories)
     const options = { durable: this.durable(), ...this.opId() }
     const name = this.name()
-    if (this.choose(3) === 0) await volume.replaceContentFromStage(stage, parent, name, options)
-    else await volume.commitFileStage(stage, parent, name, options)
+    const { targetIno } =
+      this.choose(3) === 0
+        ? await volume.replaceContentFromStage(stage, parent, name, options)
+        : await volume.commitFileStage(stage, parent, name, options)
+    this.files.push(targetIno)
   }
 
   private async installFile(): Promise<void> {
     const options = { durable: this.durable(), mode: 0o755, uid: 4, ...this.opId() }
     const parent = this.one(this.directories)
-    await this.target.volume.commitCompleteFile(this.bytes(), parent, this.name(), options)
+    const { volume } = this.target
+    const file = await volume.commitCompleteFile(this.bytes(), parent, this.name(), options)
+    this.files.push(file.targetIno)
   }
 
   private async replaceContent(): Promise<void> {
@@ -336,14 +347,19 @@ export class RandomOperations {
       this.target.driver.releaseOpen(this.open.pop()!)
       return
     }
-    if (this.files.length === 0) return
-    const inode = this.one(this.files)
-    const exists = await this.target.driver.getattr(ROOT_CALLER, inode).then(
-      () => true,
-      () => false,
-    )
-    if (!exists) return
+    const inode = await this.file()
+    if (!(await this.exists(inode))) return
     this.target.driver.retainOpen(inode)
     this.open.push(inode)
+  }
+
+  private async exists(inode: InodeId): Promise<boolean> {
+    try {
+      await this.target.driver.getattr(ROOT_CALLER, inode)
+      return true
+    } catch (error) {
+      if (isVfsErrnoError(error) && error.errno === Errno.ENOENT) return false
+      throw error
+    }
   }
 }
