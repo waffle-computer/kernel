@@ -3,8 +3,8 @@ import os, sys, json, hashlib
 
 
 def run(argv, data=b""):
-    in_r, in_w = os.pipe()
-    out_r, out_w = os.pipe()
+    in_r, in_w = os.pipe2(0)
+    out_r, out_w = os.pipe2(0)
     actions = [
         (os.POSIX_SPAWN_DUP2, in_r, 0),
         (os.POSIX_SPAWN_DUP2, out_w, 1),

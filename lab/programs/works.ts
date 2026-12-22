@@ -16,7 +16,7 @@ const python = (id: string, script: string, before?: string): Work => ({ ...dash
 const both = (id: string, script: string, before?: string): Work[] => [dash(`${id}-dash`, script, before), bash(`${id}-bash`, script, before)]
 const UNPACK = `rm -rf readline; mkdir readline; cd readline; tar xf ${DATA}/readline.tar`
 const TREE = `rm -rf tree copy; tar xf ${DATA}/tree.tar`
-const configure = (shell: string): string => `cd readline; ${shell} ./configure CC=cc --disable-shared --build=x86_64-pc-linux-gnu >log 2>&1; echo $?; grep -c yes log; cksum <config.h; wc -l <Makefile`
+const configure = (shell: string): string => `cd readline; ${shell} ./configure CC=cc --disable-shared --build=x86_64-pc-linux-gnu >log 2>&1; echo $?; grep -c yes log; cksum <config.h`
 
 /** What people do. */
 export const WORKS: readonly Work[] = [
@@ -57,7 +57,7 @@ export const PROBES: readonly Work[] = [
   dash("sort-lines", "sort f | cksum", `awk 'BEGIN { x = 7; for (i = 0; i < 100000; i++) { x = (x * 69069 + 1) % 2147483648; printf "k%010d some words here\\n", x } }' >f`),
   dash("awk", `awk '{ n[$1 % 1000] += $1; s += length($0) } END { for (k in n) t += n[k]; printf "%d %d\\n", t, s }' f`, "seq 1 500000 >f"),
   dash("sed", "sed -e 's/1\\([0-9]\\)/<\\1>/g' -e '/77/d' f | cksum", "seq 1 200000 >f"),
-  dash("grep", "grep -c -E '([0-9])1\\1' f; grep -c -F 777 f; grep -v -c -E '^(1|2|3)+$' f", "seq 1 500000 >f"),
+  dash("grep", "grep -c -E '([0-9])7[0-4]*9' f; grep -c -F 777 f; grep -v -c -E '^(1|2|3)+$' f", "seq 1 500000 >f"),
   dash("tr-uniq", "tr 1-5 a-e <f | cut -c1-3 | sort | uniq -c | sort -rn | head -n 3 | tr -s ' '", "seq 1 100000 >f"),
   dash("diff", "diff a b | wc -l", "seq 1 100000 >a; seq 1 100000 | sed 's/99$/x/' >b"),
   dash("jq", "jq '[.[] | select(.a % 7 == 0) | .b | length] | add' f", `seq 1 30000 | awk 'BEGIN { print "[" } { printf "%s{\\"a\\":%d,\\"b\\":\\"text %d\\"}\\n", (NR > 1 ? "," : ""), $1, $1 } END { print "]" }' >f`),
