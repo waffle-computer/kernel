@@ -105,6 +105,8 @@ export interface ChargedLanes {
   currentAttachment?: SlotTableAttachment
   kernel?: Promise<void>
   kernelReleased?: boolean
+  /** Resolves when the kernel lets go of the context, for a refund that waits before it is asked to. */
+  releasing?: ReturnType<typeof Promise.withResolvers<void>>
   /** Survives disposal so a late positive exit proof still lifts the guest hold on exposed backings. */
   exposed?: boolean
 }

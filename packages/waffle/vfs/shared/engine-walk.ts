@@ -220,6 +220,8 @@ export async function resolveUnifiedOnceOp(
   if (policy.expanded) policy.expanded.count += parsed.components.length
   const curMount = parsed.absolute ? policy.rootMount : policy.startMount
   policy.onMountVisit?.(curMount.driver.kind)
+  policy.trail?.startAt(parsed.absolute)
+  if (policy.followed) policy.followed.length = 0
   const curInode = parsed.absolute ? policy.rootDir : policy.startDir
   const startVirtualEtc = parsed.absolute
     ? policy.rootVirtualEtcParent === true
@@ -289,6 +291,7 @@ async function walkComponents(
     if (isDot(comp)) continue
     if (isDotDot(comp)) {
       const climbed = await stepWalkDotDot(host, curMount, curRecord, policy)
+      if (climbed.mount !== curMount || climbed.inode !== curInode) policy.trail?.climb()
       curMount = climbed.mount
       curInode = climbed.inode
       curRecord = climbed.record
@@ -387,6 +390,7 @@ async function walkComponents(
           policy.confineToMount,
           policy.onMountVisit,
         )
+    policy.trail?.enter(comp)
     finalizeWalkStep(curMount, curInode, comp, crossed.inode, isFinalStep, isVirtual, policy)
     curMount = crossed.mount
     curInode = crossed.inode.ino
@@ -461,6 +465,7 @@ async function handleMissingWalkComponent(
   policy.onMissing?.(stop)
   if (stop.rest.length === 0 && policy.allowMissingLeaf) {
     validateEntryName(comp)
+    policy.trail?.enter(comp)
     return {
       kind: MissingOutcomeKind.RESULT,
       result: {
@@ -496,7 +501,7 @@ async function followSymlinkStep(
     : await useWalkedInode(curMount.driver.readlink(policy.caller, symlinkInode.ino))
   if (link.magicLink) rejectMagicSymlink(policy)
   const namesBefore = rest.length
-  const { nextMount, nextInode, trailingSlash } = applySymlinkTarget(
+  const { nextMount, nextInode, absolute, trailingSlash } = applySymlinkTarget(
     link.target,
     curMount,
     curDir,
@@ -505,6 +510,8 @@ async function followSymlinkStep(
     policy.absoluteSymlinks,
     rest,
   )
+  if (absolute) policy.trail?.startAt(true)
+  policy.followed?.push({ target: link.target, left: namesBefore })
   if (policy.expanded) policy.expanded.count += rest.length - namesBefore
   const record = await nextMount.driver.getattr(policy.caller, nextInode)
   const entryVersion = await computeEntryVersionForDir(nextMount, nextInode, policy.caller)

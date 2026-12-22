@@ -1292,8 +1292,8 @@ export class WorkerProcessClient {
     return runSleepReserve(this.continuationLane(false), wait)
   }
 
-  sleepFinish(attemptId: number, errno: number): number {
-    return runSleepFinish(this.continuationLane(true), attemptId, errno)
+  sleepFinish(attemptId: number, errno: number, threadCpuMicros: number): number {
+    return runSleepFinish(this.continuationLane(true), attemptId, errno, threadCpuMicros)
   }
 
   continuationReserve(
