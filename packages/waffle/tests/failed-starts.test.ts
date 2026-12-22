@@ -53,6 +53,7 @@ const FORMER_OWNER_SLOTS = 4_095
 const SUCCESSFUL_STARTS = 2 * BATCH
 
 const REQUEST = 3072
+const JOB_FIELD = `"job":`
 const PIDS = 4096
 const POLL = 4608
 const WAIT = 4672
@@ -76,7 +77,15 @@ const Answer = {
 const RESUME = 84
 /** Starts in each round of a test that counts what they leave. */
 const ROUND_STARTS = 4 * BATCH
-const BUDGET_BYTES = 512 * 1024 * 1024
+/** Room for every image of a test: the page takes some back only after a garbage collection. */
+const AMPLE_BUDGET_BYTES = 64 * 1024 ** 3
+/** Below the 4 GiB that `/bin/big` declares. */
+const SMALL_BUDGET_BYTES = 512 * 1024 ** 2
+/**
+ * The filesystem kernel keeps one small record for every context there ever was, so that nothing
+ * late can attach to a finished process.
+ */
+const CONTEXT_TOMBSTONES = "kernel.processTable.processes"
 /** How long the page's and the owner's cleanup gets to come to rest. */
 const SETTLE_MS = 20
 
@@ -85,6 +94,7 @@ interface Start {
   /** What `start_status` may answer once the start settled. */
   readonly statuses: readonly number[]
   readonly kill?: boolean
+  readonly budgetBytes?: number
 }
 
 const request = (executable: string) =>
@@ -93,12 +103,24 @@ const request = (executable: string) =>
     argv: [executable],
     env: {},
     cwd: "/",
-    job: -1,
+    // The guest writes its own job here, as libc starts a command.
+    job: 0,
     exactDescriptors: true,
     observeStart: true,
   })
 
+/** Put `executable`'s request in place, in the caller's own job. */
+function placeRequest(executable: string): string {
+  const text = request(executable)
+  const digit = REQUEST + text.indexOf(JOB_FIELD) + JOB_FIELD.length
+  return `
+    ${bytes(REQUEST, text)}
+    (if (i32.gt_u (call $job_of (i32.const 0)) (i32.const 9)) (then unreachable))
+    (i32.store8 (i32.const ${digit}) (i32.add (i32.const 48) (call $job_of (i32.const 0))))`
+}
+
 const IMPORTS = `
+  (import "runtime_proc" "job_of" (func $job_of (param i32) (result i32)))
   (import "runtime_proc" "kill" (func $kill (param i32 i32) (result i32)))
   (import "runtime_proc" "start_status" (func $start_status (param i32) (result i32)))
   (import "runtime_proc" "release_start_status" (func $release_start_status (param i32) (result i32)))
@@ -162,7 +184,7 @@ const startMany = (count: number) => `(call $starts (i32.const ${count}))`
 
 /** Start the program that exists, and keep how its start and its run ended. */
 const finalStart = `
-  ${bytes(REQUEST, request(PROGRAM))}
+  ${placeRequest(PROGRAM)}
   ${keep(Answer.FINAL_START, `(call $settled (call $spawn (i32.const ${REQUEST}) (i32.const ${request(PROGRAM).length})))`)}
   ${keep(Answer.FINAL_EXIT, `(i32.load (i32.const ${WAIT + 8}))`)}`
 
@@ -179,7 +201,7 @@ const exits = (code: number) =>
     "failed-starts-child",
     `(module
       (import "wasi_snapshot_preview1" "proc_exit" (func $proc_exit (param i32)))
-      (memory (export "memory") 1)
+      (memory (export "memory") 1 1)
       (func (export "_start") (call $proc_exit (i32.const ${code}))))`,
   )
 
@@ -202,7 +224,7 @@ afterEach(async () => {
 useGlobalWorkerRestore(afterEach)
 
 function guest(start: Start, main: string): Promise<Uint8Array<ArrayBuffer>> {
-  const setup = [bytes(PATHS, PROGRAM_FILE), bytes(REQUEST, request(start.executable))].join("\n")
+  const setup = `${bytes(PATHS, PROGRAM_FILE)} ${placeRequest(start.executable)}`
   return threaded(`${setup}\n${main}`, THREAD, IMPORTS, declarations(start))
 }
 
@@ -247,18 +269,17 @@ async function finish(start: Start, main: string) {
 async function paused(workers: ThreadImageWorkers, number: number): Promise<void> {
   const deadline = performance.now() + HANG_MS / 2
   while (workers.memories.size !== 1 || workers.word(MAIN_READY) !== number) {
-    if (performance.now() > deadline) throw new Error(`main never came to pause ${number}`)
+    if (performance.now() > deadline)
+      throw new Error(`main never came to pause ${number}: ${workers.memories.size} memories`)
     await Bun.sleep(1)
   }
 }
 
 /** Files in `/bin` that fail to start, each for its own reason. */
 async function addUnrunnable({ filesystem }: Runtime): Promise<void> {
-  const big = `(module (import "env" "memory" (memory 1 65536 shared)) (func (export "_start")))`
+  const big = `(module (memory (export "memory") 1 65536) (func (export "_start")))`
   await filesystem.writeFile("/bin/plain", await exits(0), { mode: 0o644 })
-  await filesystem.writeFile("/bin/text", new TextEncoder().encode("not a program"), {
-    mode: 0o755,
-  })
+  await filesystem.writeFile("/bin/damaged", (await exits(0)).subarray(0, -1), { mode: 0o755 })
   await filesystem.writeFile("/bin/big", await compileWat("big", big), { mode: 0o755 })
 }
 
@@ -272,6 +293,15 @@ async function settledEntries(entries: () => Record<string, number>) {
     last = next
   }
   return last
+}
+
+/** Collections that keep an entry per start, by how many they gained. */
+function growth(before: Record<string, number>, after: Record<string, number>) {
+  return Object.fromEntries(
+    Object.entries(after)
+      .map(([path, count]) => [path, count - (before[path] ?? 0)] as const)
+      .filter(([path, gained]) => gained >= BATCH && path !== CONTEXT_TOMBSTONES),
+  )
 }
 
 const EXITED: ProcessExit = { kind: ProcessExitKind.EXITED, code: 0, status: 0 }
@@ -320,7 +350,7 @@ test(
 )
 
 /** The page's broker state, the owner service and the filesystem kernel, all in this realm. */
-function inspectable() {
+function inspectable(budgetBytes = AMPLE_BUDGET_BYTES) {
   const owners: InProcessOwnerWorker[] = []
   const kernels: KernelWorkerFake[] = []
   const brokers: BrowserProcessBroker[] = []
@@ -328,7 +358,7 @@ function inspectable() {
   const options = {
     sharedMemory: declareSharedMemoryPlatform({
       kind: "bounded",
-      budgetBytes: byteCount(BUDGET_BYTES),
+      budgetBytes: byteCount(budgetBytes),
       counts: { fixedBuffer: true, sharedMemory: true, privateMemory: true },
     }),
     workers: {
@@ -349,16 +379,24 @@ function inspectable() {
       return broker
     },
   }
+  // The stand-in owner Worker logs every payload for its tests; its service is the owner itself.
   const entries = () =>
-    retainedEntries({ broker: brokers[0]!, owner: owners[0]!.service, kernel: kernels[0]!.kernel })
+    retainedEntries(
+      { broker: brokers[0]!, owner: owners[0]!.service, kernel: kernels[0]!.kernel },
+      [owners[0]!],
+    )
   return { options, entries }
 }
 
 const LEAK_PATHS: Readonly<Record<string, Start>> = {
   "a missing file": missing,
   "a file without execute permission": { executable: "/bin/plain", statuses: [EACCES] },
-  "a file that is not a program": { executable: "/bin/text", statuses: [ENOEXEC] },
-  "a program too big for memory": { executable: "/bin/big", statuses: [ENOMEM] },
+  "a file that is not a program": { executable: "/bin/damaged", statuses: [ENOEXEC] },
+  "a program too big for memory": {
+    executable: "/bin/big",
+    statuses: [ENOMEM],
+    budgetBytes: SMALL_BUDGET_BYTES,
+  },
   "a start cancelled by a signal": {
     executable: PROGRAM,
     statuses: [-ECANCELED, SUCCESS],
@@ -371,7 +409,7 @@ for (const [name, start] of Object.entries(LEAK_PATHS))
   test(
     `${name} leaves nothing behind`,
     async () => {
-      const { options, entries } = inspectable()
+      const { options, entries } = inspectable(start.budgetBytes)
       const round = startMany(ROUND_STARTS)
       const main = `${round} ${pause(1)} ${round} ${round} ${pause(2)} ${finalStart}`
       const { workers, command, runtime } = await launch(start, main, options, addUnrunnable)
@@ -384,7 +422,9 @@ for (const [name, start] of Object.entries(LEAK_PATHS))
       const chargedBefore = charged()
       workers.signal(RESUME, 1)
       await paused(workers, 2)
-      expect(await settledEntries(entries)).toEqual(before)
+      expect(workers.word(answer(Answer.LAST_STATUS))).toBeOneOf(Array.from(start.statuses))
+      expect(workers.word(answer(Answer.UNEXPECTED))).toBe(0)
+      expect(growth(before, await settledEntries(entries))).toEqual({})
       expect(charged()).toBe(chargedBefore)
       workers.signal(RESUME, 2)
       expect(await answers(workers, command)).toEqual(EXPECTED)

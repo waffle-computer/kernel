@@ -37,11 +37,14 @@ function size(value: object): number | undefined {
 
 /**
  * How many entries every map, set and array reachable from `roots` holds, by the path to it.
- * Private `#` fields and closures are out of reach.
+ * Private `#` fields and closures are out of reach, and so is everything behind `outside`.
  */
-export function retainedEntries(roots: Readonly<Record<string, object>>): Record<string, number> {
+export function retainedEntries(
+  roots: Readonly<Record<string, object>>,
+  outside: readonly object[] = [],
+): Record<string, number> {
   const entries: Record<string, number> = {}
-  const seen = new Set<object>()
+  const seen = new Set<object>(outside)
   const queue: Step[] = Object.entries(roots).map(([path, value]) => ({ path, value }))
   for (const { path, value } of queue) {
     if (typeof value !== "object" || value === null || seen.has(value) || isLeaf(value)) continue
