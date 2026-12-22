@@ -913,6 +913,7 @@ export class SharedFilesystem {
       charged.kernelReleased = true
       for (const lane of charged.lanes.values()) lane.pinned = undefined
       if (charged.currentAttachment) charged.currentAttachment.slotTable.pinned = undefined
+      charged.releasing?.resolve()
     })
     charged.kernel.catch(() => {})
     return pending
@@ -922,8 +923,12 @@ export class SharedFilesystem {
     if (!charged) return
     if (this.kernelStopped || charged.kernelReleased) return refund()
     const exited = () => this.kernelRetirement.promise.then(refund)
-    if (charged.kernel) void charged.kernel.then(refund, exited)
-    else void exited()
+    if (charged.kernel) {
+      void charged.kernel.then(refund, exited)
+      return
+    }
+    charged.releasing ??= Promise.withResolvers<void>()
+    void Promise.race([charged.releasing.promise, this.kernelRetirement.promise]).then(refund)
   }
 
   [retainOwnerSlots](context: ContextKey) {

@@ -86,13 +86,30 @@ describe("one probe of many paths", () => {
     await root.close()
   })
 
+  const longest = (name: string) => "./".repeat(NAMES_IN_LONGEST_PATH - 1) + name
+
   test("answers the longest paths there can be when no links are on them", async () => {
     const { engine, root } = await watchedEngine()
-    await (await root.open("found", { access: "write", create: true })).close()
-    const longest = (name: string) => "./".repeat(NAMES_IN_LONGEST_PATH - 1) + name
+    await (await root.open("f", { access: "write", create: true })).close()
     const paths = Array.from({ length: PATHS }, (_, at) => longest(at === PATHS - 1 ? "f" : "x"))
-    await root.symlink("found", "f")
     expect((await probe(engine, paths)).index).toBe(PATHS - 1)
+    await root.close()
+  })
+
+  test("finishes the path that goes over the limit, and refuses the next one", async () => {
+    const { engine, root } = await watchedEngine()
+    await (await root.open("found", { access: "write", create: true })).close()
+    await root.symlink("found", "f")
+    const paths = Array.from({ length: PATHS - 1 }, () => longest("x"))
+    const over = longest("f")
+    expect((await probe(engine, paths.concat(over))).index).toBe(PATHS - 1)
+    await root.symlink("none", "g")
+    const missed = paths.concat(longest("g"))
+    expect((await probe(engine, missed)).index).toBe(-1)
+    // One path more than a request may hold, so the check before it can be seen.
+    expect(await rejection(probe(engine, missed.concat("found")))).toMatchObject({
+      errno: Errno.ELOOP,
+    })
     await root.close()
   })
 })
