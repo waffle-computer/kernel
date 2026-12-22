@@ -167,16 +167,16 @@ tree and reconcile changes with a fresh listing after overflow.
 ```ts
 const watch = runtime.filesystem.watch("/workspace", {
   onBatch(batch) {
-    if (batch.kind === "overflow") console.warn("Refresh the directory");
-    if (batch.kind === "events") console.log(batch.events);
+    if (batch.kind === "overflow") console.warn("Refresh the directory")
+    if (batch.kind === "events") console.log(batch.events)
   },
   onError: console.error,
-});
+})
 try {
-  await showWorkspace();
+  await showWorkspace()
 } finally {
-  watch.close();
-  await watch.closed;
+  watch.close()
+  await watch.closed
 }
 ```
 
@@ -338,6 +338,12 @@ left is still there, so any later writer supersedes it and a reader that changed
 A read-only or forced read-only volume never writes the token, so its `meta` stays byte-identical.
 Older volumes whose `meta` ends after the superblocks have no token yet and gain one on their first
 change; a parked owner never matches a missing token.
+
+The first format of a volume writes and flushes the 16 bytes `WAFFLEFORMATTING` in the token's place
+before anything else. It then writes the extent, the first superblock and last its token, and flushes
+each before the next. So `meta` holds that marker only while the volume has never held a change, and a
+mount that may create the volume can format it again. See
+[A first start that stops](storage.md#a-first-start-that-stops).
 
 A mounted owner also checks its storage. Before each checkpoint, and before it opens, creates or
 removes a file in the volume directory, including each retry of a contended open, the I/O worker reads `meta` through the handle it opened it
@@ -533,14 +539,14 @@ test process, joined by a `MessageChannel`, so Bun and Node unit tests get the s
 filesystems, handles, watches and errno codes as a runtime, with no browser or Worker.
 
 ```ts
-import { Errno } from "@waffle-os/runtime";
-import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem";
+import { Errno } from "@waffle-os/runtime"
+import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem"
 
-const fs = await createTestFilesystem({ storage: "disk" });
-const project = await fs.root("/");
-await project.mkdir("src");
-await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST); // true
-await fs.dispose();
+const fs = await createTestFilesystem({ storage: "disk" })
+const project = await fs.root("/")
+await project.mkdir("src")
+await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST) // true
+await fs.dispose()
 ```
 
 `root`, `sync` and `reconcile` match `runtime.filesystem`. `storage: "memory"`, the default, mounts

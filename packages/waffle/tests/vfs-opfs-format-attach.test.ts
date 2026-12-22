@@ -39,6 +39,8 @@ setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 const { cleanup, withBrowserStorage } = catalogMountHarness(afterEach)
 const EXTENT_ZERO = opfsExtentFileName(0)
+/** Each is on disk before the next one starts, so a crash leaves a state that opens again. */
+const FORMAT_FLUSHES = [DISKFS_OPFS_META, EXTENT_ZERO, DISKFS_OPFS_META, DISKFS_OPFS_META]
 const HANDOFF_MS = 1_000
 const TORN_SLOT_BYTES = 512
 const PARTIAL_TOKEN_BYTES = 8
@@ -123,7 +125,7 @@ function installScopeHarness() {
   return { scope, ioChannel, trimChannel }
 }
 
-test("fresh OPFS volume format uses exactly 3 flushes with openToken before e0 and extent before superblock", async () => {
+test("fresh OPFS volume format uses exactly 4 flushes: its marker, e0, the superblock and the open token", async () => {
   const storage = withBrowserStorage()
   const flushes: string[] = []
   const events: string[] = []
@@ -144,50 +146,52 @@ test("fresh OPFS volume format uses exactly 3 flushes with openToken before e0 a
     events.push(`flush:${name}`)
   }
 
-  await withOpfsDisk("fresh-3-flushes", true, async (disk) => {
+  await withOpfsDisk("fresh-4-flushes", true, async (disk) => {
     const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, autoGc: false })
     await driver.release()
   })
 
-  expect(flushes).toEqual([DISKFS_OPFS_META, EXTENT_ZERO, DISKFS_OPFS_META])
+  expect(flushes).toEqual(FORMAT_FLUSHES)
   expect(extentWrites).toBe(1)
   const firstMetaFlush = events.indexOf(`flush:${DISKFS_OPFS_META}`)
   const extentCreate = events.indexOf(`get:${EXTENT_ZERO}:true`)
   const extentOpen = events.indexOf(`open:${EXTENT_ZERO}`)
   const extentFlush = events.indexOf(`flush:${EXTENT_ZERO}`)
-  const secondMetaWrite = events.lastIndexOf(`write:${DISKFS_OPFS_META}`)
-  const secondMetaFlush = events.lastIndexOf(`flush:${DISKFS_OPFS_META}`)
+  const superblockWrite = events.indexOf(`write:${DISKFS_OPFS_META}`, extentFlush)
+  const superblockFlush = events.indexOf(`flush:${DISKFS_OPFS_META}`, extentFlush)
+  const tokenWrite = events.lastIndexOf(`write:${DISKFS_OPFS_META}`)
 
   expect(firstMetaFlush).toBeGreaterThan(-1)
   expect(extentCreate).toBeGreaterThan(firstMetaFlush)
   expect(extentOpen).toBeGreaterThan(extentCreate)
   expect(extentFlush).toBeGreaterThan(extentOpen)
-  expect(secondMetaWrite).toBeGreaterThan(extentFlush)
-  expect(secondMetaFlush).toBeGreaterThan(secondMetaWrite)
+  expect(superblockWrite).toBeGreaterThan(extentFlush)
+  expect(superblockFlush).toBeGreaterThan(superblockWrite)
+  expect(tokenWrite).toBeGreaterThan(superblockFlush)
 
   // Verify the formatted volume reopens cleanly without reformatting.
-  await withOpfsDisk("fresh-3-flushes", false, async (disk) => {
+  await withOpfsDisk("fresh-4-flushes", false, async (disk) => {
     const driver = await DiskfsDriver.open(disk, { formatIfEmpty: false, autoGc: false })
     expect(driver.currentCommitSequence).toBe(1n)
     await driver.release()
   })
 })
 
-test("full OPFS filesystem mount formats with 3 flushes and persists writes across reopen", async () => {
+test("full OPFS filesystem mount formats with 4 flushes and persists writes across reopen", async () => {
   const storage = withBrowserStorage()
   const flushes: string[] = []
   storage.hooks.flush = (name) => flushes.push(name)
 
-  const first = openOpfsVolume(cleanup, "fresh-mount-3-flushes")
+  const first = openOpfsVolume(cleanup, "fresh-mount-4-flushes")
   await first.fs.ready()
-  expect(flushes).toEqual([DISKFS_OPFS_META, EXTENT_ZERO, DISKFS_OPFS_META])
-  await first.fs.writeFile("/hello.txt", "three-flushes")
+  expect(flushes).toEqual(FORMAT_FLUSHES)
+  await first.fs.writeFile("/hello.txt", "synced")
   await first.fs.sync()
   await first.fs.dispose()
 
-  const second = openOpfsVolume(cleanup, "fresh-mount-3-flushes")
+  const second = openOpfsVolume(cleanup, "fresh-mount-4-flushes")
   await second.fs.ready()
-  expect(new TextDecoder().decode(await second.fs.readFile("/hello.txt"))).toBe("three-flushes")
+  expect(new TextDecoder().decode(await second.fs.readFile("/hello.txt"))).toBe("synced")
 })
 
 test("empty meta replacement between meta open and e0 open loses startup, releases grant and lock, and never reaches ready", async () => {
@@ -302,9 +306,10 @@ test("missing newly created e0 entry rejects before root publication and leaves 
 })
 
 test.each([
-  ["open-token meta flush", 1],
+  ["marker meta flush", 1],
   ["extent data flush", 2],
   ["superblock meta flush", 3],
+  ["open-token meta flush", 4],
 ] as const)(
   "flush failure at step %s (%d) faults the volume and preserves pre-superblock durability",
   async (_label, failAt) => {
@@ -352,13 +357,15 @@ test.each([
       })
       return
     }
-    // Step 3 (superblock flush failure): e0 was already durably flushed.
+    // Steps 3 and 4 (superblock and token flush failure): e0 was already durably flushed.
     // Case A: the written superblock slot survived on disk -> clean reopen at commit 1.
     await withOpfsDisk(dir, false, async (disk) => {
       const recovered = await DiskfsDriver.open(disk, { formatIfEmpty: false, autoGc: false })
       expect(recovered.currentCommitSequence).toBe(1n)
       await recovered.release()
     })
+    // The superblock is on disk before the token is written, so no crash loses it any more.
+    if (failAt > 3) return
     // Case B: the unflushed superblock slot was lost on crash -> empty slots stay corrupt under
     // formatIfEmpty: false and cleanly reformat under formatIfEmpty: true.
     const metaAfterLostSlot = new Uint8Array(metaBytes)

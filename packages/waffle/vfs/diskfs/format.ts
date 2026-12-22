@@ -19,6 +19,47 @@ export const MAX_EXTENT_ID = 0xffff_ffff
  */
 export const OPEN_INTENT_OFFSET = 2 * BLOCK_SIZE
 export const OPEN_INTENT_BYTES = 16
+
+/**
+ * What `meta` holds in place of a token until the first format has finished. It is flushed before
+ * anything else is written, and a token replaces it once the first superblock is flushed, before
+ * the volume takes any other change. So a volume that finished its format never holds it.
+ */
+const UNFINISHED_FORMAT = new TextEncoder().encode("WAFFLEFORMATTING")
+
+/** The record the first format of a volume starts with. */
+export function unfinishedFormatRecord(): Uint8Array {
+  return new Uint8Array(UNFINISHED_FORMAT)
+}
+
+/** What `meta` says about a volume's first format. */
+export const FirstFormat = {
+  /** No format got as far as an extent file, unless the volume has one: then `meta` is damaged. */
+  NOT_STARTED: "not-started",
+  /** One started and never finished, so formatting the volume again loses nothing. */
+  UNFINISHED: "unfinished",
+  /** The volume may have held data, whatever its slots look like now. */
+  FINISHED: "finished",
+} as const
+export type FirstFormat = (typeof FirstFormat)[keyof typeof FirstFormat]
+
+/**
+ * Judge `meta` from its slots and the record after them, with zeros past the end of the file. A
+ * format never touches the second slot, and flushes its whole record before anything else. So a
+ * torn first slot needs that whole record, and only with both slots empty may the record itself
+ * have been cut short. A random token never looks like that.
+ */
+export function firstFormatOf(
+  slot0: Uint8Array,
+  slot1: Uint8Array,
+  record: Uint8Array,
+): FirstFormat {
+  if (!isAllZeroBytes(slot1) || decodeSuperblockSlot(slot0)) return FirstFormat.FINISHED
+  if (bytesEqual(record, UNFINISHED_FORMAT)) return FirstFormat.UNFINISHED
+  const cutShort = record.every((byte, at) => byte === 0 || byte === UNFINISHED_FORMAT[at])
+  return cutShort && isAllZeroBytes(slot0) ? FirstFormat.NOT_STARTED : FirstFormat.FINISHED
+}
+
 const MAX_COMMIT_SEQUENCE = 0xffff_ffff_ffff_fffen
 /** One past the last version 1 PBN: 43 address bits. */
 const MAX_HIGH_WATER_MARK = 1n << 43n

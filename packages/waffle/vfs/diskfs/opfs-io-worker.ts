@@ -21,8 +21,12 @@ import {
   BLOCKS_PER_EXTENT,
   CorruptDiskError,
   decodeSuperblockSlot,
+  FirstFormat,
+  firstFormatOf,
+  isAllZeroBytes,
   OPEN_INTENT_BYTES,
   OPEN_INTENT_OFFSET,
+  unfinishedFormatRecord,
 } from "./format.js"
 import {
   DISKFS_OPFS_META,
@@ -420,6 +424,8 @@ export class OpfsIoWorkerEngine {
   /** The open incarnation's open-intent token, and whether `meta` holds it yet. */
   private openToken = new Uint8Array(OPEN_INTENT_BYTES)
   private openTokenWritten = false
+  /** The volume's first format has not finished: no superblock is published yet. */
+  private formatting = false
 
   constructor(private readonly notify?: (notice: OpfsNotice) => void) {}
 
@@ -595,7 +601,7 @@ export class OpfsIoWorkerEngine {
         await this.writeRuns(req.runs, req.createExtents)
         return { response: { id: req.id, ok: true }, transfer: [] }
       case OpfsIoKind.READ_META: {
-        const buf = this.readMeta(req.slot)
+        const buf = this.publishedMeta(req.slot)
         return { response: { id: req.id, ok: true, bytes: buf }, transfer: [buf] }
       }
       case OpfsIoKind.PUBLISH_ROOT:
@@ -706,8 +712,9 @@ export class OpfsIoWorkerEngine {
     this.readOnly = readOnly
     this.faulted = false
     this.cap = Math.min(this.cap, maxHandles)
-    const slot0 = this.readMeta(0)
-    const slot1 = this.readMeta(1)
+    this.formatting = await this.neverFormatted(volumePath, dir)
+    const slot0 = this.publishedMeta(0)
+    const slot1 = this.publishedMeta(1)
     this.lastPublishedSequence = maxMetaSequence(slot0, slot1)
     return [slot0, slot1]
   }
@@ -1022,6 +1029,41 @@ export class OpfsIoWorkerEngine {
     return buf.buffer
   }
 
+  /**
+   * A slot as `ExtentDisk.readMeta` promises it. A first format that did not finish published
+   * nothing, whatever it left in the first slot. A finished one always filled that slot, so finding
+   * both empty is damage.
+   */
+  private publishedMeta(slot: 0 | 1): ArrayBuffer {
+    if (this.formatting) return new ArrayBuffer(BLOCK_SIZE)
+    const bytes = this.readMeta(slot)
+    if (slot === 1 || !isAllZeroBytes(new Uint8Array(bytes))) return bytes
+    if (isAllZeroBytes(new Uint8Array(this.readMeta(1)))) new Uint8Array(bytes).fill(0xff)
+    return bytes
+  }
+
+  /** Whether the volume's first format never finished, so the volume never held anything. */
+  private async neverFormatted(path: string, dir: FileSystemDirectoryHandle): Promise<boolean> {
+    const format = firstFormatOf(
+      new Uint8Array(this.readMeta(0)),
+      new Uint8Array(this.readMeta(1)),
+      this.readOpenRecord(),
+    )
+    if (format !== FirstFormat.NOT_STARTED) return format === FirstFormat.UNFINISHED
+    const files = dir as unknown as ListedDirectory
+    return !(await resolveForOpen(path, settled(hasExtentFile(files))))
+  }
+
+  /** What `meta` holds past its slots, with zeros past its end. */
+  private readOpenRecord(): Uint8Array {
+    const record = new Uint8Array(OPEN_INTENT_BYTES)
+    const kept = Math.min(this.metaHandle!.getSize() - OPEN_INTENT_OFFSET, OPEN_INTENT_BYTES)
+    if (kept <= 0) return record
+    const n = this.metaHandle!.read(record.subarray(0, kept), { at: OPEN_INTENT_OFFSET })
+    if (n !== kept) throw new Error(`Short open-intent read (${n})`)
+    return record
+  }
+
   /** The open-intent token `meta` holds, or undefined when `meta` ends before one. */
   private readOpenToken(): ArrayBuffer | undefined {
     if (!this.metaHandle) throw new Error("Meta handle not open")
@@ -1035,20 +1077,25 @@ export class OpfsIoWorkerEngine {
   /**
    * Before this incarnation's first change to the volume, write and flush its open-intent token.
    * `OPEN` and reads write nothing, so a refused or read-only mount leaves `meta` as it found it.
+   * A first format says that it is not finished instead, and `publishRoot` writes the token.
    */
   private stampOpenToken(): void {
     this.assertWritableVolume()
     if (this.openTokenWritten) return
+    this.writeOpenRecord(this.formatting ? unfinishedFormatRecord() : this.openToken)
+    this.openTokenWritten = true
+  }
+
+  private writeOpenRecord(record: Uint8Array): void {
     try {
-      const written = this.metaHandle!.write(this.openToken, { at: OPEN_INTENT_OFFSET })
-      this.metaImage!.wrote(this.openToken, OPEN_INTENT_OFFSET, written)
+      const written = this.metaHandle!.write(record, { at: OPEN_INTENT_OFFSET })
+      this.metaImage!.wrote(record, OPEN_INTENT_OFFSET, written)
       if (written !== OPEN_INTENT_BYTES) throw shortWrite(written, OPEN_INTENT_BYTES)
       this.metaHandle!.flush()
     } catch (err) {
       this.faulted = true
       throw err
     }
-    this.openTokenWritten = true
   }
 
   /**
@@ -1121,6 +1168,11 @@ export class OpfsIoWorkerEngine {
       throw err
     }
     this.lastPublishedSequence = nextSequence
+    if (!this.formatting) return
+
+    // 3. Only now is the first format finished, and the volume one that may hold data.
+    this.writeOpenRecord(this.openToken)
+    this.formatting = false
   }
 
   private async openCatalogHandle(
