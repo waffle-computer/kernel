@@ -57,6 +57,8 @@ export type DiskOperation =
       readonly gid: number
       readonly sealed: boolean
       readonly fingerprint?: Uint8Array
+      /** To leave it out is another request than `false`, as it is to the volume. */
+      readonly ifSingleLink?: boolean
     })
   | (NamedOperation & {
       readonly kind: typeof OperationKind.REPLACE_CONTENT

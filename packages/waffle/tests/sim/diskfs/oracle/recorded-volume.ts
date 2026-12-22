@@ -597,7 +597,7 @@ function installFile(
   name: Uint8Array,
   options: InstallOptions,
 ): DiskOperation {
-  const { sealed = false, opId, fingerprint } = options
+  const { sealed = false, opId, fingerprint, ifSingleLink } = options
   return {
     kind: OperationKind.INSTALL_FILE,
     parent,
@@ -605,6 +605,7 @@ function installFile(
     opId,
     fingerprint,
     sealed,
+    ifSingleLink,
     bytes,
     isConditional: isConditional(options),
     exclusive: options.exclusive,

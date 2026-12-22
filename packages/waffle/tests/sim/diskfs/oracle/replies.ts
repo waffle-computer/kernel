@@ -185,6 +185,7 @@ export function isSameRequest(a: PublicOperation, b: PublicOperation): boolean {
   if (a.kind === OperationKind.INSTALL_FILE && b.kind === a.kind) {
     const isSameOwner = a.mode === b.mode && a.uid === b.uid && a.gid === b.gid
     if (!isSameOwner || a.sealed !== b.sealed) return false
+    if (a.ifSingleLink !== b.ifSingleLink) return false
     const isSameMark = bytesEqual(a.fingerprint ?? NO_BYTES, b.fingerprint ?? NO_BYTES)
     return isSameMark && bytesEqual(a.bytes, b.bytes)
   }

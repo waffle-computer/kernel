@@ -79,6 +79,15 @@ test("a replacement that is repeated gets its first answer, and another one with
   }
 })
 
+test("a file asked for without `ifSingleLink` is not the one asked for with `false`", async () => {
+  const { volume, history } = await TestVolume.format()
+  await REPLACE.file(volume)
+  const others = { ifSingleLink: false }
+  await expect(REPLACE.file(volume, others)).rejects.toMatchObject({ errno: Errno.EINVAL })
+  expect(await REPLACE.file(volume)).toMatchObject({ replayed: true })
+  expect(history.violations).toEqual([])
+})
+
 /** A volume whose disk loses every root from the moment `lose` is called. */
 async function losingRoots() {
   let isFaulty = false
@@ -333,6 +342,18 @@ describe("a driver that breaks its word", () => {
       expect([kind, await refusalAfter(kind, false)]).toEqual([kind, [DiskProperty.REFUSALS]])
       expect([kind, await refusalAfter(kind, true)]).toEqual([kind, [DiskProperty.REFUSALS]])
     }
+  })
+
+  test("it refuses a file that is asked for with `false` both times", async () => {
+    const volume = await TestVolume.format()
+    const { driver, volume: recorded } = volume
+    const asked = { ifSingleLink: false }
+    await REPLACE.file(recorded, asked)
+    expect(await REPLACE.file(recorded, asked)).toMatchObject({ replayed: true })
+    expect(brokenBy(volume)).toEqual([])
+    driver.commitCompleteFile = () => Promise.reject(new VfsErrnoError(Errno.EINVAL, "refused"))
+    await expect(REPLACE.file(recorded, asked)).rejects.toThrow("refused")
+    expect(brokenBy(volume)).toEqual([DiskProperty.REFUSALS])
   })
 
   test("it says that an answer given again was never saved", async () => {
