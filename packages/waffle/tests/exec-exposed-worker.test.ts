@@ -152,6 +152,21 @@ test(
   SUBPROCESS_TEST_MS,
 )
 
+test(
+  "a program killed after its old image stopped and before its new one launches still ends",
+  () =>
+    interruptExec(
+      { between: (_runtime, command) => void command.kill() },
+      async ({ harness, command, oldWorker }) => {
+        expect((await command.result).exit?.kind).toBe(ProcessExitKind.SIGNALED)
+        expect(oldWorker.terminated).toBe(true)
+        expect(oldWorker.exited).toBe(false)
+        expect(harness.countedWorkers(PREVIEW1)).toHaveLength(1)
+      },
+    ),
+  SUBPROCESS_TEST_MS,
+)
+
 const refuseStop = new Error("the browser refused to stop the Worker")
 
 test(

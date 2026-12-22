@@ -409,7 +409,6 @@ async function stopRetiredForExposure(
   } finally {
     await settleStop(() => adapter?.terminate(), [])
     if (deps.children.get(pid) === child) deps.children.delete(pid)
-    if (deps.imageStops.get(pid) === child.stopping) deps.imageStops.delete(pid)
   }
 }
 
@@ -492,8 +491,9 @@ export async function runInPlaceStopReplacing(
     child.workerRecord = undefined
     if (transferred) {
       idleWatch.setOnFail((error) => handoff.failIdle(error))
+      // `imageStops` keeps this stop until a new program launches, so a process that ends first can
+      // still return its native consumer.
       if (deps.children.get(pid) === child) deps.children.delete(pid)
-      if (deps.imageStops.get(pid) === child.stopping) deps.imageStops.delete(pid)
       // Retire the outgoing `ownLaunch` registration now that `child.stopped` is true and the
       // Worker transferred, releasing `physicalStops` without touching Worker #1 or gen + 1.
       if (adapter) await adapter.terminate()
