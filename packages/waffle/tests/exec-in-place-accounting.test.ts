@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { COMPANION_TRANSFER_BYTES } from "../core/control/companion-transfer.js"
 import { bootEpochNs } from "../core/control/boot-clock.js"
 import { claimBootstrap } from "../core/control/bootstrap-claim.js"
@@ -18,8 +18,11 @@ import {
   createNotificationStateHold,
   InPlaceHandoffState,
 } from "../browser/process-broker/exec/in-place.js"
+import { registerSession } from "../browser/display/eligibility.js"
+import type { RuntimeDisplay } from "../browser/display/owner.js"
 import { MAIN_PRELOAD } from "../browser/worker/preload.js"
 import { CommandScopes } from "../browser/process-broker/command-scopes.js"
+import { installCommandGraphics } from "../browser/process-broker/graphics-launch.js"
 import type { ImageHost, ImageLaunch } from "../browser/process-broker/image-records.js"
 import { PipeReturns } from "../browser/process-broker/pipes/returns.js"
 import { ProcessImages } from "../browser/process-broker/process-images.js"
@@ -61,6 +64,7 @@ import {
 } from "../memory/reservations.js"
 import { PipeDirection } from "../core/slot-kind.js"
 import { EXEC_COMPLETION_BYTES } from "../proc/exec.js"
+import type { Runtime, RuntimeProcessContext } from "../runtime.js"
 import { ENDPOINT_CELL_BYTES } from "../proc/pipe/control.js"
 import { ProcessIdentityAllocator } from "../proc/identity.js"
 import { claimOutcome, readOutcome, type OutcomeWord } from "../proc/outcome.js"
@@ -81,13 +85,14 @@ import {
 } from "../proc/worker-client.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
 import { WorkerPipeBroker } from "../proc/worker-pipes.js"
-import { preview1Launch } from "../programs/preview1.js"
+import { preview1Launch, programLauncher } from "../programs/preview1.js"
 import { lazyExecTarget } from "./fixtures/exec-lazy-target.js"
 import { FakeLocks } from "./fixtures/fake-locks.js"
 import {
   ControlledSpareWorker,
   flushMicrotasks,
   onLaterMacrotask,
+  quotaExceededError,
 } from "./fixtures/main-spare-harness.js"
 import { manualClock } from "./fixtures/manual-clock.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
@@ -106,6 +111,15 @@ const MODULE_BYTES = await compileWat(
 )
 const MODULE = new WebAssembly.Module(MODULE_BYTES)
 declareModuleMemory(MODULE, MODULE_BYTES)
+const GRAPHICS_MODULE_BYTES = await compileWat(
+  "accounting-graphics.wat",
+  `(module
+    (import "runtime_gpu" "close" (func (param i32) (result i32)))
+    (memory (export "memory") 1 2)
+    (func (export "_start")))`,
+)
+const GRAPHICS_MODULE = new WebAssembly.Module(GRAPHICS_MODULE_BYTES)
+declareModuleMemory(GRAPHICS_MODULE, GRAPHICS_MODULE_BYTES)
 const MOCK_LANE_BYTES = 64
 const BUDGET_BYTES = 512 * 1024 * 1024
 
@@ -349,6 +363,9 @@ interface InPlaceBrokerHarnessOptions {
   readonly failNotificationFactory?: () => boolean
   readonly failWorkerTerminate?: () => Error | undefined
   readonly failSecondPost?: () => boolean
+  /** Native slots the page has. A stopped Worker keeps its slot until its exit. */
+  readonly slots?: () => number
+  readonly successorModule?: WebAssembly.Module
 }
 
 function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
@@ -384,9 +401,15 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
   const notifyWorkers: ControlledNotificationWorker[] = []
   const createdWorkers: ControlledSpareWorker[] = []
   let nextClient = 1
+  const slotsInUse = () =>
+    createdWorkers.filter((worker) => !worker.exited).length +
+    notifyWorkers.filter((worker) => !worker.exited).length
   const restoreGlobalWorker = swapGlobalWorker(
     class {
       constructor(_url: string | URL, workerOptions?: WorkerOptions) {
+        if (opts.slots && slotsInUse() >= opts.slots()) {
+          throw quotaExceededError(`no slot for ${workerOptions?.name}`)
+        }
         if (workerOptions?.name === "waffle-notify") {
           if (opts.failNotificationFactory?.()) {
             throw new Error("injected notification attach refusal")
@@ -671,7 +694,7 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
 
   const resolvedTarget: ResolvedModule = {
     kind: "module",
-    module: opts.successor ?? MODULE,
+    module: opts.successor ?? opts.successorModule ?? MODULE,
     adapter: "waffle-preview1",
     execution: {
       kind: ExecutionKind.GUEST,
@@ -709,6 +732,16 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
     } as unknown as ProcessContext
     return { context, revocations }
   }
+
+  /** The launcher every built-in program has, with its retries. */
+  const retryingLaunch = (context: ProcessContext) =>
+    programLauncher({} as Runtime)(
+      context as RuntimeProcessContext,
+      {
+        launchWorker: (...launch: Parameters<ProcessImages["launchWorker"]>) =>
+          images.launchWorker(...launch),
+      } as never,
+    )
 
   async function launchGen1(
     launchOpts: {
@@ -789,7 +822,7 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
     return { transport2, reservation: reservation! }
   }
 
-  function launchGen2(pid: number, transport2: WorkerProcessTransport) {
+  function installGen2(pid: number, transport2: WorkerProcessTransport) {
     transports.set(pid, transport2)
     const record = table.get(pid)
     if (record) {
@@ -797,12 +830,16 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
         transport2.generation
       ;(record.image as { generation: number; phase: ImagePhase }).phase = ImagePhase.CURRENT
     }
-    const { context } = makeContext(
+    return makeContext(
       pid,
       transport2.generation,
       workerProcessState(transport2).signals.outcome,
       resolvedTarget,
-    )
+    ).context
+  }
+
+  function launchGen2(pid: number, transport2: WorkerProcessTransport) {
+    const context = installGen2(pid, transport2)
     return images.launchWorker(context, {
       [preview1Launch]: true,
       worker: builtinPreview1(),
@@ -852,9 +889,12 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
     signalStops,
     reports,
     vfsHooks,
+    commands,
     launchGen1,
     reserveGen2,
+    installGen2,
     launchGen2,
+    retryingLaunch,
     dispose,
   }
 }
@@ -1585,8 +1625,9 @@ async function assertHeldFallbackToFreshWorker(
   worker1: ControlledSpareWorker,
   reservation: { release(): Promise<void> | void },
 ): Promise<void> {
-  h.launchGen2(pid, transport2)
+  const launching = h.retryingLaunch(h.installGen2(pid, transport2))
   onLaterMacrotask(() => worker1.completePhysicalExit())
+  await launching
   await reservation.release()
   expect(worker1.terminateCalls).toBe(1)
   expect(worker1.exited).toBe(true)
@@ -2481,6 +2522,107 @@ test(
       expect(h.pipeReturns.allocationRecordCount).toBe(0)
       expect(programBufferHolders(h.ledger)).toHaveLength(0)
     } finally {
+      await h.dispose()
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+/** Embedder code can now reach the processes, so the exec gives up the Worker it was keeping. */
+async function exposeHeldWorker(
+  h: ReturnType<typeof createInPlaceBrokerHarness>,
+  worker1: ControlledSpareWorker,
+): Promise<void> {
+  h.images.exposeAllThreadParks()
+  h.workers.disableMainSpare()
+  for (const worker of h.createdWorkers) {
+    if (worker !== worker1) worker.completePhysicalExit()
+  }
+  await h.workers.settleMainSpare()
+  expect(worker1.terminateCalls).toBe(1)
+  expect(worker1.exited).toBe(false)
+}
+
+for (const killed of [false, true]) {
+  test(
+    `an exec exposed while HELD waits for the old Worker's slot, then starts ${killed ? "nothing once killed" : "one successor"}`,
+    async () => {
+      let privateRuntime = true
+      let slots = Number.POSITIVE_INFINITY
+      const h = createInPlaceBrokerHarness({
+        processesPrivate: () => privateRuntime,
+        slots: () => slots,
+      })
+      try {
+        const { pid, transport2, worker1, reservation } = await holdInPlaceWorker(h)
+        privateRuntime = false
+        await exposeHeldWorker(h, worker1)
+        // The old Worker still has one of the two slots that the new program and its relay need.
+        slots = 2
+        const made = h.createdWorkers.length
+        const context = h.installGen2(pid, transport2)
+        const launching = Promise.resolve(h.retryingLaunch(context)).then(
+          () => undefined,
+          (error: unknown) => error,
+        )
+        await flushMicrotasks()
+        expect(h.createdWorkers).toHaveLength(made)
+        if (killed) {
+          claimOutcome(context.outcome, { kind: ProcessExitKind.SIGNALED, code: Signal.SIGKILL })
+        }
+        worker1.completePhysicalExit()
+        const failure = await launching
+        await reservation.release()
+
+        const started = killed ? 0 : 1
+        expect(failure === undefined).toBe(!killed)
+        expect(
+          h.createdWorkers.slice(made).filter(({ posted }) => posted.some(isBootstrapMessage)),
+        ).toHaveLength(started)
+        expect(h.notifyWorkers.filter((relay) => !relay.terminated)).toHaveLength(started)
+        expect(worker1.terminateCalls).toBe(1)
+        expect(h.ledger.snapshot().debtBytes).toBe(0)
+      } finally {
+        slots = Number.POSITIVE_INFINITY
+        await h.dispose()
+      }
+    },
+    SUBPROCESS_TEST_MS,
+  )
+}
+
+test(
+  "an exec into a graphics program exposed while HELD takes its one grant after the old Worker left",
+  async () => {
+    let privateRuntime = true
+    const h = createInPlaceBrokerHarness({
+      processesPrivate: () => privateRuntime,
+      successorModule: GRAPHICS_MODULE,
+    })
+    const oldWorkerLeft: boolean[] = []
+    const noGrant = new Error("this test has no display")
+    const rootFor = spyOn(h.commands, "rootFor")
+    try {
+      const { pid, transport1, transport2, worker1, reservation } = await holdInPlaceWorker(h)
+      const display = {}
+      const session = registerSession(display, new AbortController().signal, () => {
+        oldWorkerLeft.push(worker1.exited)
+        throw noGrant
+      })
+      const { id } = installCommandGraphics(transport1, session, display as RuntimeDisplay)
+      rootFor.mockReturnValue(transport1)
+      h.table.get(pid)!.commandGraphics = { id, active: () => true }
+      privateRuntime = false
+      await exposeHeldWorker(h, worker1)
+
+      const context = h.installGen2(pid, transport2)
+      const launching = Promise.resolve().then(() => h.retryingLaunch(context))
+      onLaterMacrotask(() => worker1.completePhysicalExit())
+      await expect(launching).rejects.toBe(noGrant)
+      expect(oldWorkerLeft).toEqual([true])
+      await reservation.release()
+    } finally {
+      rootFor.mockRestore()
       await h.dispose()
     }
   },

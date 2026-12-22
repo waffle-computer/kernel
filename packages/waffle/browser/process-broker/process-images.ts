@@ -2,7 +2,7 @@ import type { CompanionModuleCache } from "../../interrupt/companion-store.js"
 import { ThreadParkManager } from "./threads/park.js"
 import type { ContextKey } from "../../vfs/types.js"
 import { isMainSpareEligible, MainImageLauncher, type MainImage } from "./threads/main-launch.js"
-import { isWorkerQuotaError, QUOTA_EXCEEDED_ERROR } from "./workers/spare-worker.js"
+import { QUOTA_EXCEEDED_ERROR } from "./workers/spare-worker.js"
 import { AttachmentName, type DetachWitness } from "./threads/attachments.js"
 import type { RestoreRegistration } from "../../proc/owner/service-messages.js"
 import type { RestoreLaunch, RestoringWorker } from "./continuation/launch.js"
@@ -157,6 +157,13 @@ import type {
 import { ExecutionKind, type ResolvedExecutable } from "../../proc/registry.js"
 import { ImagePhase } from "../../proc/table.js"
 import { GroupIntent } from "./group-membership.js"
+
+/** Refuses a launch before it installed anything. Its launcher tries again once `room` settles. */
+function refusedUntil(room: Promise<void>): DOMException {
+  const refusal = new DOMException("Waiting for spare Worker slot", QUOTA_EXCEEDED_ERROR)
+  launchRoom.set(refusal, room)
+  return refusal
+}
 
 /** Owns each incarnation from local acquisition through its exact physical stop. */
 export class ProcessImages {
@@ -857,10 +864,23 @@ export class ProcessImages {
     )
       return
     const room = this.owners.workers.evictAndSettleMainSpareRoom()
-    if (!room) return
-    const error = new DOMException("Waiting for spare Worker slot", QUOTA_EXCEEDED_ERROR)
-    launchRoom.set(error, room)
-    throw error
+    if (room) throw refusedUntil(room)
+  }
+
+  /**
+   * An exec gives up the Worker it was keeping once embedder code can reach the process. Wait for
+   * that Worker's slot before this launch takes a grant or installs its image, because neither can
+   * be tried twice. The exec's reservation reports a failed stop.
+   */
+  private waitForExposedHandoff(context: ProcessContext, options: WorkerLaunchOptions): void {
+    const transport = this.owners.transport.get(context.pid)
+    if (transport?.generation !== context.generation) return
+    const handoff = this.admissions.inPlaceFor(transport)
+    if (!handoff || (!handoff.evictedForExposure && handoff.canReuse())) return
+    this.admissions.clearInPlace(transport)
+    const stopped = handoff.evictForExposure().catch(() => {})
+    const spare = this.evictUnusableSpare(transport, options, undefined)
+    throw refusedUntil(Promise.all([stopped, spare]).then(() => {}))
   }
 
   launchWorker<T extends RuntimeWorkerRequest>(
@@ -879,6 +899,7 @@ export class ProcessImages {
       },
     }
     try {
+      this.waitForExposedHandoff(context, options)
       this.preClearSpareForCommandGrants(context, options)
       const graphicsOwner =
         options.graphics ??
@@ -967,42 +988,22 @@ export class ProcessImages {
     return this.main.startNotifications(options)
   }
 
-  private prepareLaunchSlot<T extends RuntimeWorkerRequest>(
+  /** Stops a standing spare that this launch cannot take. Settles once its slot is free. */
+  private evictUnusableSpare(
     transport: WorkerProcessTransport,
-    options: WorkerLaunchOptions<T>,
+    options: WorkerLaunchOptions,
     sharedMemory: SharedMemoryModuleDeclaration | undefined,
   ): Promise<void> | undefined {
-    const hasPreloaded = this.admissions.hasPreloaded(transport)
-    const pendingInPlace = this.admissions.inPlaceFor(transport)
-    let evictedInPlaceStop: Promise<void> | undefined
-    if (pendingInPlace && (pendingInPlace.evictedForExposure || !pendingInPlace.canReuse())) {
-      evictedInPlaceStop = pendingInPlace.evictForExposure()
-      this.admissions.clearInPlace(transport)
-    }
-    const hasInPlace = this.admissions.hasInPlace(transport)
-    const eligibleForMainSpare =
-      !hasPreloaded &&
-      !hasInPlace &&
-      isMainSpareEligible(options, undefined, sharedMemory, this.owners.workers.speculatesMain)
+    const { workers } = this.owners
+    if (options[preview1Launch] !== true || options.graphics) return
+    if (this.admissions.hasInPlace(transport) || !workers.hasReclaimableMainSpare()) return
     const takesStandingSpare =
-      hasInPlace ||
-      (eligibleForMainSpare &&
-        this.owners.workers.hasMainSpare() &&
-        !this.owners.workers.hasUnstoppedMainSpare())
-    if (
-      options[preview1Launch] === true &&
-      !options.graphics &&
-      !takesStandingSpare &&
-      this.owners.workers.hasReclaimableMainSpare()
-    ) {
-      const room = this.owners.workers.evictAndSettleMainSpareRoom()
-      if (room) {
-        const error = new DOMException("Waiting for spare Worker slot", QUOTA_EXCEEDED_ERROR)
-        launchRoom.set(error, room)
-        throw error
-      }
-    }
-    return evictedInPlaceStop
+      !this.admissions.hasPreloaded(transport) &&
+      isMainSpareEligible(options, undefined, sharedMemory, workers.speculatesMain) &&
+      workers.hasMainSpare() &&
+      !workers.hasUnstoppedMainSpare()
+    if (takesStandingSpare) return
+    return workers.evictAndSettleMainSpareRoom()
   }
 
   private launchOwnedWorker<T extends RuntimeWorkerRequest>(
@@ -1027,7 +1028,8 @@ export class ProcessImages {
         !transport ? "process has no admitted worker transport" : "process already has a worker",
       )
     }
-    const evictedInPlaceStop = this.prepareLaunchSlot(transport, options, sharedMemory)
+    const room = this.evictUnusableSpare(transport, options, sharedMemory)
+    if (room) throw refusedUntil(room)
     const state = workerProcessState(transport)
     const filesystem = filesystemIdentity(transport)
     const admission = this.admissions.forLaunch(
@@ -1072,10 +1074,6 @@ export class ProcessImages {
         operations,
       )
     } catch (error) {
-      const inPlaceRoom =
-        evictedInPlaceStop ??
-        (admission.inPlace?.evictedForExposure ? admission.inPlace.evictForExposure() : undefined)
-      if (inPlaceRoom && isWorkerQuotaError(error)) launchRoom.set(error, inPlaceRoom)
       child.group?.abort()
       admission.attachHeadroom?.release()
       // Does nothing once a Worker can have the memory, as an exec's has before this launch.
