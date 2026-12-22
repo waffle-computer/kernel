@@ -62,6 +62,7 @@ export async function openLab(engine: Engine, whole = false, args: readonly stri
   const open = async (): Promise<Page> => {
     const opened = await context.newPage()
     opened.on("pageerror", (error: Error) => console.error(engine, "page error", error.message))
+    opened.on("crash", () => console.error(engine, "the page crashed"))
     opened.on("console", (message: { text(): string }) => console.error(engine, "console", message.text()))
     return opened
   }
