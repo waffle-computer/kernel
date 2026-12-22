@@ -22,7 +22,7 @@ export const Head = {
   DYING: 18,
   /** One when changes are tracked for the disk. */
   DURABLE: 19,
-  /** A `DiskState`. */
+  /** `DISK_IDLE` is a `DiskState`. `SYNC_ERRNO` is 1 once a flush has failed: that is final. */
   DISK_IDLE: 20, DISK_WAKE: 21, SYNC_WANT: 22, SYNC_DONE: 23, SYNC_ERRNO: 24,
   RECOVERIES: 27,
   /** 1 from the start of a commit until its flush has returned. */
@@ -31,8 +31,16 @@ export const Head = {
   CHANGES: 30,
   /** Sums over all commits, for the report: microseconds the disk Worker held the lock, wrote and flushed, and bytes. */
   LOCK_US: 31, WRITE_US: 32, FLUSH_US: 33, LOG_BYTES: 34, PAGES_OUT: 35, PAGES_IN: 36,
-  /** Checkpoints, and microseconds and bytes of all of them together. Each holds the lock from start to end. */
+  /** Checkpoints, and microseconds of work and bytes of all of them together. They run in steps between commits. */
   CHECKPOINTS: 37, CHECKPOINT_US: 38, CHECKPOINT_BYTES: 39,
+  /** Errno of the last commit when the disk did not take it, else 0. Everything is still in memory and is tried again. */
+  FULL: 40,
+  /** `CHANGES` at that moment: without a change since, asking again at once is of no use. */
+  FULL_AT: 41,
+  /** 1 once the disk Worker is known to be gone. */
+  DISK_GONE: 42,
+  /** The longest the disk Worker has held the lock, in microseconds. */
+  LOCK_MAX_US: 43,
   /** One word per Worker number: 1 once that Worker may change nothing more. */
   RETIRED: 64,
   /** One request per Worker number for pages that are only on disk. A Worker waits for its answer, so one is enough. */
@@ -76,6 +84,8 @@ export const DentryField = {
   /** 28 bytes of name, or the first overflow slot for a longer one. */
   NAME: 9, WORDS: 16,
 } as const
+/** The part of `DentryField.LENGTH` that is the length. */
+export const NAME_LENGTH = 0xffff
 export const DentryFlag = { SAVED: 0x10000, GONE: 0x20000 } as const
 export const INLINE_NAME_WORDS = DentryField.WORDS - DentryField.NAME
 /**
@@ -91,7 +101,7 @@ export const PageField = {
   /** Next free or next dirty page. */
   NEXT: 0, STATE: 1, INODE: 2, INDEX: 3,
   /**
-   * Where the log has these bytes, in 4-byte words, or 0. Such a page can leave memory: its place, negated,
+   * The block of the volume's file that has these bytes, or 0. Such a page can leave memory: its block, negated,
    * then stands in the file's page map.
    */
   PLACE: 4, WORDS: 8,

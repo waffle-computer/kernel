@@ -1,138 +1,293 @@
-import { Errno, FileType, ROOT_INO } from "../store.ts"
-import { DentryField as D, DentryFlag, DIRECT_PAGES, END, Head, INLINE_NAME_WORDS, InodeField as I, Layout, LoadField, LoadState, NO_CUT, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
-import { generationOf, LogBody, LogFile, LogWriter, openLog } from "./log-file.ts"
+import { Errno, FileType } from "../store.ts"
+import { Checkpoint } from "./checkpoint.ts"
+import { diskErrno } from "./disk-state.ts"
+import { DentryField as D, DentryFlag, DIRECT_PAGES, END, Head, INLINE_NAME_WORDS, InodeField as I, type Layout, LoadField, LoadState, NAME_LENGTH, NO_CUT, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
+import { checksum } from "./log-file.ts"
+import type { Places } from "./places.ts"
+import { PlacedRun, putEntry, putInode, putText, Record, Words } from "./records.ts"
+import { SegmentLog, writeRoot } from "./segment-log.ts"
+import { NotWritten, SEGMENT, SEGMENT_BLOCKS, type Space, writeAll } from "./space.ts"
 
-const Record = { DROP: 1, INODE: 2, ENTRY: 3, UNENTRY: 4, PAGE: 5 } as const
-/** Words of an inode as the log keeps them: mode to ctime, then cookie, parent and cut. */
-const INODE_KEPT = I.CTIME + 2
-const INODE_RECORD = 2 + INODE_KEPT + 3
-/** Start a new log when this one is larger than this and mostly old news. */
-export const CHECKPOINT_BYTES = 32 << 20
+/** Start a new log once this one has grown by this much, and by at least as much as names and metadata take. */
+export const CHECKPOINT_BYTES = 4 << 20
+/** Consecutive pages that one load brings in, at most. */
+const LOAD_AHEAD = 64
+/** Wait this long before a commit that the disk did not take is tried again, then twice as long, up to the most. */
+const RETRY_MS = 1000
+const RETRY_MOST_MS = 30_000
 
 interface Copy {
   readonly page: number
   readonly ino: number
   readonly index: number
-  readonly bytes: number
-  /** Where the old log has it, for a page that is not in memory. */
-  readonly from: number
+  /** False for an open file without a name: its pages may leave memory, but the log does not mention them. */
+  readonly named: boolean
 }
-/** Consecutive pages that one load brings in. */
-const LOAD_AHEAD = 16
+interface Written {
+  readonly blocks: Int32Array
+  readonly sums: Int32Array
+}
 
 /**
- * The one owner of the disk. A commit takes every change since the last one as final states, so a file that
- * came and went between two commits costs nothing. It holds the lock only to note what changed; pages it
- * still has to copy are frozen, and a program that changes one meanwhile gets a new page.
+ * The one owner of the disk. A commit takes every change since the last one as final states, so a file that came and
+ * went between two commits costs nothing. Contents go to free blocks and stay there; the log only gets names, metadata
+ * and the places of contents with their checksums. Both are in one file, so one flush saves both, in any order: a
+ * mount that finds the last group without its contents leaves that group out.
  *
- * Its own changes are not in the undo log: if this Worker dies, the volume ends, as it does today.
+ * It holds the lock only to note what changed. Pages it still has to copy are frozen, and a program that changes one
+ * meanwhile gets a new page. Its own changes are not in the undo log: if this Worker dies, the volume ends, as today.
  */
 export class SharedDisk {
   private readonly w: Int32Array
   private readonly bytes: Uint8Array
-  private readonly f: Float64Array
   private readonly lock: SharedLock
-  private meta = new Int32Array(1 << 14)
-  private metaUsed = 0
-  /** For the report: time the lock was held, and everything outside the disk's own calls. */
+  /** For the report: time the lock was held, and time spent in the disk's own calls. */
   lockMs = 0
+  private lockMostMs = 0
+  private writeMs = 0
+  private flushMs = 0
+  private written = 0
   commits = 0
   checkpoints = 0
-  /** A new file once the log has grown by this much, and by at least as much as the whole state takes. */
   checkpointAt = CHECKPOINT_BYTES
-  /** How long the log was when it held the whole state and nothing else. */
+  /** Bytes the log had when it began: about what one more would need. */
   base = 0
+  private next: Checkpoint | undefined
+  /** A checkpoint that found no room waits until the log is this long. */
+  private notBefore = 0
+  /** Segments of the log before this one. The next flush makes them free. */
+  private retired: readonly number[] = []
 
   constructor(
-    readonly memory: SharedArrayBuffer,
+    memory: SharedArrayBuffer,
     readonly at: Layout,
     owner: number,
-    public log: LogWriter,
-    private spare: LogFile | undefined,
+    readonly space: Space,
+    readonly places: Places,
+    public log: SegmentLog,
     private generation: number,
   ) {
     this.w = new Int32Array(memory)
-    this.f = new Float64Array(memory)
     this.bytes = new Uint8Array(memory)
     this.lock = new SharedLock(this.w, owner)
+  }
+
+  // ---- A commit ----
+
+  /** Names and metadata taken from memory and not yet on disk. More than one entry after a commit that the disk did not take. */
+  private readonly batches: Int32Array[] = []
+  /** Files, each with the page from which on they lost their blocks, in the order it happened. */
+  private readonly cuts: number[] = []
+  retryAt = 0
+  private retryMs = RETRY_MS
+  /** A commit failed and waits for another try. */
+  get postponed(): boolean {
+    return this.w[Head.FULL] !== 0
   }
 
   /** Write everything that changed, flush once, and answer every sync that asked before the start. */
   commit(): number {
     const w = this.w
-    if (w[Head.SYNC_ERRNO] !== 0) return this.answer(Atomics.load(w, Head.SYNC_WANT))
     const want = Atomics.load(w, Head.SYNC_WANT)
+    if (w[Head.SYNC_ERRNO] !== 0) return this.answer(want)
     const copies = this.freeze()
-    if (!copies) {
-      this.makeRoom()
-      return this.answer(want)
-    }
-    try {
-      this.writeGroup(copies)
-      this.thaw(copies)
-      this.log.flush()
-      this.commits++
-      Atomics.add(w, Head.COMMITS, 1)
-    } catch (error) {
-      // As today, a failed write or flush is final: nobody can say what reached the disk.
-      Atomics.store(w, Head.SYNC_ERRNO, 1)
-      console.error("commit failed", error)
-    }
+    if (copies.length > 0 || this.batches.length > 0) this.save(copies)
     Atomics.store(w, Head.COMMITTING, 0)
     this.makeRoom()
     this.note()
-    this.answer(want)
-    if (this.spare && this.log.end - this.base > Math.max(this.checkpointAt, this.base) && w[Head.SYNC_ERRNO] === 0) this.checkpoint()
-    return 0
+    return this.answer(want)
   }
 
-  private note(): void {
+  private save(copies: readonly Copy[]): void {
+    let written: Written
+    try {
+      written = this.write(copies)
+    } catch (error) {
+      if (!(error instanceof NotWritten)) throw error
+      this.postpone(copies, error)
+      return
+    }
+    this.thaw(copies, written.blocks)
+    const freed = this.settle(copies, written)
+    if (!this.flush()) return
+    this.commits++
+    Atomics.add(this.w, Head.COMMITS, 1)
+    Atomics.store(this.w, Head.FULL, 0)
+    this.retryMs = RETRY_MS
+    // Only now does nothing on disk name these any more.
+    for (const block of freed) this.space.free(block)
+    this.space.reserve = 2 + Math.ceil(this.log.length / SEGMENT)
+    if (this.space.empty > this.space.reserve + Math.max(8, this.space.segments >> 1)) this.space.shrink()
+  }
+
+  private write(copies: readonly Copy[]): Written {
+    const started = performance.now()
+    const fresh = new Words()
+    const written = this.writeContents(copies, fresh)
+    const group = this.batches.concat(fresh.taken())
+    try {
+      if (group.some((words) => words.length > 0)) this.append(group)
+    } catch (error) {
+      for (const block of written.blocks) this.space.free(block)
+      throw error
+    } finally {
+      this.writeMs += performance.now() - started
+    }
+    return written
+  }
+
+  /** While a new log is being made, it gets every group too: whatever it has already copied may just have changed. */
+  private append(group: readonly Int32Array[]): void {
+    const { length } = this.log
+    this.log.append(group)
+    this.written += this.log.length - length
+    if (!this.next) return
+    try {
+      this.next.log.append(group)
+    } catch (error) {
+      this.abandon(error)
+    }
+  }
+
+  private readonly staging = new Uint8Array(SEGMENT)
+  private readonly stagingWords = new Int32Array(this.staging.buffer)
+  /** Copy the pages to free blocks, as few runs as possible, and list where they went. */
+  private writeContents(copies: readonly Copy[], fresh: Words): Written {
+    const blocks = new Int32Array(copies.length)
+    const sums = new Int32Array(copies.length)
+    const list = new PlacedRun(fresh, Record.FRESH)
+    let done = 0
+    try {
+      while (done < copies.length) {
+        const run = this.space.take(copies.length - done)
+        for (let i = 0; i < run.count; i++) blocks[done + i] = run.block + i
+        this.writeRun(copies, done, run.count, run.block, sums)
+        done += run.count
+      }
+    } catch (error) {
+      for (const block of blocks) if (block !== 0) this.space.free(block)
+      throw error
+    }
+    for (const [i, { ino, index, named }] of copies.entries()) if (named) list.add(ino, index, blocks[i]!, sums[i]!)
+    return { blocks, sums }
+  }
+
+  private writeRun(copies: readonly Copy[], first: number, count: number, block: number, sums: Int32Array): void {
+    for (let i = 0; i < count; i++) {
+      const from = (this.at.page + copies[first + i]!.page * PAGE_WORDS) * 4
+      this.staging.set(this.bytes.subarray(from, from + PAGE), i * PAGE)
+      sums[first + i] = checksum(this.stagingWords, i * PAGE_WORDS, (i + 1) * PAGE_WORDS, block + i)
+    }
+    writeAll(this.space.file, this.staging.subarray(0, count * PAGE), block * PAGE)
+    this.written += count * PAGE
+  }
+
+  /** The group is written: from now on these are the places. Returns the blocks that no file has any more. */
+  private settle(copies: readonly Copy[], { blocks, sums }: Written): number[] {
+    const freed: number[] = []
+    const free = (block: number): void => void freed.push(block)
+    for (let i = 0; i < this.cuts.length; i += 2) this.places.cut(this.cuts[i]!, this.cuts[i + 1]!, free)
+    for (const [i, { ino, index }] of copies.entries()) {
+      const old = this.places.set(ino, index, blocks[i]!, sums[i]!)
+      if (old !== 0) freed.push(old)
+    }
+    this.cuts.length = 0
+    this.batches.length = 0
+    return freed
+  }
+
+  /** False when it failed. That is final, as today: nobody can say what reached the disk. */
+  private flush(): boolean {
+    const started = performance.now()
+    try {
+      this.space.file.flush()
+    } catch (error) {
+      Atomics.store(this.w, Head.SYNC_ERRNO, 1)
+      console.error("flush failed", error)
+      return false
+    } finally {
+      this.flushMs += performance.now() - started
+    }
+    // The record that names the current log is on disk now, whatever became of it before.
+    for (const segment of this.retired) this.space.freeSegment(segment)
+    this.retired = []
+    return true
+  }
+
+  /** The disk did not take the commit, and nothing it had has changed. Everything stays in memory for another try. */
+  private postpone(copies: readonly Copy[], error: NotWritten): void {
     const w = this.w
-    w[Head.LOCK_US] = this.lockMs * 1000
-    w[Head.WRITE_US] = this.log.writeMs * 1000
-    w[Head.FLUSH_US] = this.log.flushMs * 1000
-    w[Head.LOG_BYTES] = this.log.written
-    w[Head.PAGES_OUT] = this.evicted
-    w[Head.PAGES_IN] = this.loaded
+    this.abandon(error)
+    this.locked(() => {
+      for (const { page } of copies) {
+        const r = this.at.pageTable + page * P.WORDS
+        if ((w[r + P.STATE]! & PageState.DROPPED) !== 0) {
+          this.freePage(page, r)
+          continue
+        }
+        w[r + P.STATE] = PageState.DIRTY
+        w[r + P.NEXT] = w[Head.DIRTY_PAGES]!
+        w[Head.DIRTY_PAGES] = page
+        w[Head.DIRTY_PAGE_COUNT]!++
+      }
+      w[Head.FULL_AT] = w[Head.CHANGES]!
+      Atomics.store(w, Head.FULL, error.errno)
+    })
+    this.retryAt = performance.now() + this.retryMs
+    this.retryMs = Math.min(this.retryMs * 2, RETRY_MOST_MS)
   }
 
   private answer(want: number): number {
     Atomics.store(this.w, Head.SYNC_DONE, want)
     Atomics.notify(this.w, Head.SYNC_DONE)
-    return 0
+    return diskErrno(this.w)
+  }
+
+  private note(): void {
+    const w = this.w
+    w[Head.LOCK_US] = this.lockMs * 1000
+    w[Head.WRITE_US] = this.writeMs * 1000
+    w[Head.FLUSH_US] = this.flushMs * 1000
+    w[Head.LOG_BYTES] = this.written
+    w[Head.PAGES_OUT] = this.evicted
+    w[Head.PAGES_IN] = this.loaded
   }
 
   // ---- Under the lock ----
 
-  private freeze(): Copy[] | undefined {
-    const w = this.w
+  /** Every stretch in which programs cannot change anything because of the disk goes through here. */
+  readonly locked = <T>(work: () => T): T => {
     this.lock.take()
     const started = performance.now()
-    const dirty = w[Head.DIRTY_INODES] !== END || w[Head.DIRTY_DENTRIES] !== END || w[Head.DIRTY_PAGES] !== END
-    if (!dirty) {
-      this.lock.drop()
-      return undefined
-    }
-    Atomics.store(w, Head.COMMITTING, 1)
-    this.metaUsed = 0
-    this.takeDentries()
-    this.takeInodes()
-    const copies = this.takePages()
-    this.lockMs += performance.now() - started
+    const result = work()
+    const held = performance.now() - started
     this.lock.drop()
-    return copies
+    this.lockMs += held
+    if (held > this.lockMostMs) {
+      this.lockMostMs = held
+      this.w[Head.LOCK_MAX_US] = held * 1000
+    }
+    return result
   }
 
-  private room(words: number): number {
-    const at = this.metaUsed
-    if (at + words > this.meta.length) {
-      const larger = new Int32Array(Math.max(this.meta.length * 2, at + words))
-      larger.set(this.meta)
-      this.meta = larger
-    }
-    this.metaUsed = at + words
-    return at
+  private readonly removed = new Words()
+  private readonly made = new Words()
+  private readonly named = new Words()
+  /** Take everything that changed off the lists. Its pages stay as they are until they are copied. */
+  private freeze(): Copy[] {
+    const w = this.w
+    const copies = this.locked(() => {
+      const dirty = w[Head.DIRTY_INODES] !== END || w[Head.DIRTY_DENTRIES] !== END || w[Head.DIRTY_PAGES] !== END
+      if (!dirty) return []
+      Atomics.store(w, Head.COMMITTING, 1)
+      this.takeDentries()
+      this.takeInodes()
+      return this.takePages()
+    })
+    // What went away comes first: its number may be in use again.
+    for (const words of [this.removed, this.made, this.named]) if (words.used > 0) this.batches.push(words.taken())
+    return copies
   }
 
   private takeInodes(): void {
@@ -142,30 +297,22 @@ export class SharedDisk {
       const r = this.at.inode + ino * I.WORDS
       const next = w[r + I.DIRTY]!
       w[r + I.DIRTY] = 0
-      const live = w[r + I.MODE] !== 0 && w[r + I.NLINK] !== 0
-      if (live) this.putInode(ino, r)
-      else if (w[r + I.SAVED] === 1) this.meta.set([Record.DROP, ino], this.room(2))
-      w[r + I.SAVED] = live ? 1 : 0
-      if (w[r + I.MODE] === 0) {
+      const inUse = w[r + I.MODE] !== 0
+      const named = inUse && w[r + I.NLINK] !== 0
+      if (named) putInode(this.made, w, this.at, ino, w[r + I.CUT]!)
+      else if (w[r + I.SAVED] === 1) this.removed.push(Record.DROP, ino)
+      w[r + I.SAVED] = named ? 1 : 0
+      // A file that is open without a name keeps its blocks until it is closed.
+      const cut = inUse ? w[r + I.CUT]! : 0
+      if (cut !== NO_CUT) this.cuts.push(ino, cut)
+      w[r + I.CUT] = NO_CUT
+      if (!inUse) {
         w[r + I.DIRTY] = w[Head.INODE_FREE]!
         w[Head.INODE_FREE] = ino
       }
       ino = next
     }
     w[Head.DIRTY_INODES] = END
-  }
-
-  private putInode(ino: number, r: number): void {
-    const w = this.w
-    const at = this.room(INODE_RECORD)
-    const m = this.meta
-    m[at] = Record.INODE
-    m[at + 1] = ino
-    for (let i = 0; i < INODE_KEPT; i++) m[at + 2 + i] = w[r + i]!
-    m[at + 2 + INODE_KEPT] = w[r + I.COOKIE]!
-    m[at + 3 + INODE_KEPT] = w[r + I.PARENT]!
-    m[at + 4 + INODE_KEPT] = w[r + I.CUT]!
-    w[r + I.CUT] = NO_CUT
   }
 
   private takeDentries(): void {
@@ -177,10 +324,10 @@ export class SharedDisk {
       const flags = w[r + D.LENGTH]!
       w[r + D.DIRTY] = 0
       if ((flags & DentryFlag.GONE) === 0) {
-        this.putEntry(r)
+        putEntry(this.named, w, this.at, d)
         w[r + D.LENGTH] = flags | DentryFlag.SAVED
       } else {
-        if ((flags & DentryFlag.SAVED) !== 0) this.meta.set([Record.UNENTRY, w[r + D.PARENT]!, w[r + D.COOKIE]!], this.room(3))
+        if ((flags & DentryFlag.SAVED) !== 0) this.removed.push(Record.UNENTRY, w[r + D.PARENT]!, w[r + D.COOKIE]!)
         this.freeDentry(d, r)
       }
       d = next
@@ -188,31 +335,9 @@ export class SharedDisk {
     w[Head.DIRTY_DENTRIES] = END
   }
 
-  private putEntry(r: number): void {
-    const w = this.w
-    const length = w[r + D.LENGTH]! & 0xffff
-    const count = (length + 3) >> 2
-    const at = this.room(5 + count)
-    const m = this.meta
-    m[at] = Record.ENTRY
-    m[at + 1] = w[r + D.PARENT]!
-    m[at + 2] = w[r + D.COOKIE]!
-    m[at + 3] = w[r + D.CHILD]!
-    m[at + 4] = length
-    if (count <= INLINE_NAME_WORDS) {
-      for (let i = 0; i < count; i++) m[at + 5 + i] = w[r + D.NAME + i]!
-      return
-    }
-    let slot = w[r + D.NAME]!
-    for (let i = 0; i < count; i++) {
-      if (i > 0 && i % OVERFLOW_WORDS === 0) slot = w[this.at.dentry + slot * D.WORDS + O.NEXT]!
-      m[at + 5 + i] = w[this.at.dentry + slot * D.WORDS + O.NAME + (i % OVERFLOW_WORDS)]!
-    }
-  }
-
   private freeDentry(d: number, r: number): void {
     const w = this.w
-    const long = (w[r + D.LENGTH]! & 0xffff) > INLINE_NAME_WORDS * 4
+    const long = (w[r + D.LENGTH]! & NAME_LENGTH) > INLINE_NAME_WORDS * 4
     for (let slot = long ? w[r + D.NAME]! : 0; slot !== 0; ) {
       const next = w[this.at.dentry + slot * D.WORDS + O.NEXT]!
       this.freeSlot(slot)
@@ -236,20 +361,22 @@ export class SharedDisk {
       const r = this.at.pageTable + page * P.WORDS
       const next = w[r + P.NEXT]!
       const ino = w[r + P.INODE]!
-      const index = w[r + P.INDEX]!
-      const size = this.f[(this.at.inode + ino * I.WORDS + I.SIZE) >> 1]!
-      const unnamed = w[this.at.inode + ino * I.WORDS + I.NLINK] === 0
+      const inode = this.at.inode + ino * I.WORDS
+      const isLink = w[inode + I.MODE]! >>> 16 === FileType.LINK
       if ((w[r + P.STATE]! & PageState.DROPPED) !== 0) this.freePage(page, r)
-      else if (unnamed) w[r + P.STATE] = 0
-      else {
+      else if (isLink) {
+        w[r + P.STATE] = 0
+        putText(this.named, w, this.at.page + page * PAGE_WORDS, ino, new Float64Array(w.buffer, (inode + I.SIZE) * 4, 1)[0]!)
+      } else {
         w[r + P.STATE] = PageState.FROZEN
-        copies.push({ page, ino, index, bytes: Math.min(PAGE, size - index * PAGE), from: 0 })
+        copies.push({ page, ino, index: w[r + P.INDEX]!, named: w[inode + I.NLINK] !== 0 })
       }
       page = next
     }
     w[Head.DIRTY_PAGES] = END
     w[Head.DIRTY_PAGE_COUNT] = 0
-    return copies
+    // The list is newest first. Turned round, what was written in a row gets blocks in a row.
+    return copies.reverse()
   }
 
   private freePage(page: number, r: number): void {
@@ -258,69 +385,38 @@ export class SharedDisk {
     w[r + P.PLACE] = 0
     w[r + P.NEXT] = w[Head.PAGE_FREE]!
     w[Head.PAGE_FREE] = page
-    w[Head.PAGES_LEFT] = w[Head.PAGES_LEFT]! + 1
+    w[Head.PAGES_LEFT]!++
   }
 
-  /** The copies are written: programs may change these pages in place again. */
-  private thaw(copies: readonly Copy[]): void {
-    const places = this.places
+  /** The copies are written: programs may change these pages in place again, and they may leave memory. */
+  private thaw(copies: readonly Copy[], blocks: Int32Array): void {
     const w = this.w
-    this.lock.take()
-    const started = performance.now()
-    for (const [i, { page }] of copies.entries()) {
-      const r = this.at.pageTable + page * P.WORDS
-      if ((w[r + P.STATE]! & PageState.DROPPED) !== 0) this.freePage(page, r)
-      else {
+    this.locked(() => {
+      for (const [i, { page }] of copies.entries()) {
+        const r = this.at.pageTable + page * P.WORDS
+        if ((w[r + P.STATE]! & PageState.DROPPED) !== 0) {
+          this.freePage(page, r)
+          continue
+        }
         w[r + P.STATE] = 0
-        w[r + P.PLACE] = places[i]!
+        w[r + P.PLACE] = blocks[i]!
       }
-    }
-    this.lockMs += performance.now() - started
-    this.lock.drop()
-  }
-
-  // ---- Outside the lock ----
-
-  private readonly one = new Int32Array(1)
-  /** Where the last group put each of its pages, in words from the start of the file. */
-  private places: number[] = []
-  private writeGroup(copies: readonly Copy[], old?: LogFile): void {
-    const log = this.log
-    this.one[0] = this.metaUsed
-    log.put(this.one, 1)
-    log.put(this.meta, this.metaUsed)
-    const words = new Int32Array(log.chunk.buffer)
-    this.places = []
-    for (const { page, ino, index, bytes, from } of copies) {
-      const at = log.reserve(16 + bytes)
-      words[at >> 2] = Record.PAGE
-      words[(at >> 2) + 1] = ino
-      words[(at >> 2) + 2] = index
-      words[(at >> 2) + 3] = bytes
-      this.places.push(log.place(at + 16))
-      if (page > 0) {
-        const start = (this.at.page + page * PAGE_WORDS) * 4
-        log.chunk.set(this.bytes.subarray(start, start + bytes), at + 16)
-      } else old!.read(log.chunk.subarray(at + 16, at + 16 + bytes), { at: from * 4 })
-    }
-    log.writeLast()
+    })
   }
 
   // ---- Pages that are only on disk ----
 
-  /** With less than a quarter of the pages free, let saved ones go until half are. */
   private hand = 1
+  /** With less than a quarter of the pages free, let saved ones go until half are. */
   makeRoom(): void {
     const w = this.w
     if (Atomics.load(w, Head.PAGES_LEFT) >= this.at.pages >> 2) return
-    this.lock.take()
-    const started = performance.now()
-    for (let seen = 0; seen < this.at.pages && w[Head.PAGES_LEFT]! < this.at.pages >> 1; seen++) {
-      this.hand = this.hand + 1 >= w[Head.PAGE_HIGH]! ? 1 : this.hand + 1
-      this.evict(this.hand)
-    }
-    this.lockMs += performance.now() - started
-    this.lock.drop()
+    this.locked(() => {
+      for (let seen = 0; seen < this.at.pages && w[Head.PAGES_LEFT]! < this.at.pages >> 1; seen++) {
+        this.hand = this.hand + 1 >= w[Head.PAGE_HIGH]! ? 1 : this.hand + 1
+        this.evict(this.hand)
+      }
+    })
   }
 
   private evict(page: number): void {
@@ -329,8 +425,6 @@ export class SharedDisk {
     const place = w[r + P.PLACE]!
     if (place === 0 || w[r + P.STATE] !== 0) return
     const inode = this.at.inode + w[r + P.INODE]! * I.WORDS
-    // A link's text is read during path walks, which must not wait for the disk.
-    if (w[inode + I.MODE]! >>> 16 === FileType.LINK) return
     const slot = slotOf(w, this.at, inode, w[r + P.INDEX]!)
     if (slot === 0 || w[slot] !== page) throw new Error(`page ${page} is not where its file has it`)
     this.repoint(inode, slot, -place)
@@ -349,37 +443,52 @@ export class SharedDisk {
   }
 
   private readonly incoming = new Uint8Array(LOAD_AHEAD * PAGE)
-  /** Bring a page in, with those after it that lie behind it in the log. 0, or -errno. */
+  private readonly incomingWords = new Int32Array(this.incoming.buffer)
+  /** Bring a page in, with those after it that lie behind it on disk. 0, or -errno. */
   load(ino: number, first: number, count: number): number {
-    const w = this.w
-    const inode = this.at.inode + ino * I.WORDS
-    this.lock.take()
-    const places: number[] = []
-    for (let i = 0; i < Math.min(Math.max(count, 1), LOAD_AHEAD); i++) {
-      const slot = slotOf(w, this.at, inode, first + i)
-      const place = slot === 0 ? 0 : -w[slot]!
-      if (place <= 0) break
-      places.push(place)
-    }
-    this.lock.drop()
-    try {
-      for (const [i, place] of places.entries()) this.log.file.read(this.incoming.subarray(i * PAGE, (i + 1) * PAGE), { at: place * 4 })
-    } catch {
-      return -Errno.IO
-    }
+    const most = Math.min(Math.max(count, 1), LOAD_AHEAD, Math.max(1, this.at.pages >> 3))
+    const { block, found } = this.locked(() => this.placedAt(ino, first, most))
+    if (found === 0) return 0
+    if (!this.readBlocks(ino, first, block, found)) return -Errno.IO
     this.makeRoom()
-    this.lock.take()
-    let errno = 0
-    for (const [i, place] of places.entries()) errno ||= this.arrive(inode, ino, first + i, place, i)
-    this.lock.drop()
-    return errno
+    return this.locked(() => {
+      let errno = 0
+      for (let i = 0; i < found && errno === 0; i++) errno = this.arrive(ino, first + i, block + i, i)
+      return errno
+    })
   }
 
-  private arrive(inode: number, ino: number, index: number, place: number, i: number): number {
+  private placedAt(ino: number, first: number, most: number): { block: number; found: number } {
+    const inode = this.at.inode + ino * I.WORDS
+    const place = (i: number): number => {
+      const slot = slotOf(this.w, this.at, inode, first + i)
+      return slot === 0 ? 0 : -this.w[slot]!
+    }
+    const block = place(0)
+    let found = 0
+    while (block > 0 && found < most && place(found) === block + found) found++
+    return { block, found }
+  }
+
+  /** False when the disk does not have what was written there. */
+  private readBlocks(ino: number, first: number, block: number, count: number): boolean {
+    try {
+      this.space.file.read(this.incoming.subarray(0, count * PAGE), { at: block * PAGE })
+    } catch {
+      return false
+    }
+    for (let i = 0; i < count; i++) {
+      if (checksum(this.incomingWords, i * PAGE_WORDS, (i + 1) * PAGE_WORDS, block + i) !== this.places.sum(ino, first + i)) return false
+    }
+    return true
+  }
+
+  private arrive(ino: number, index: number, block: number, i: number): number {
     const w = this.w
+    const inode = this.at.inode + ino * I.WORDS
     const slot = slotOf(w, this.at, inode, index)
     // Cut, replaced or loaded meanwhile: nothing to do, the caller looks again.
-    if (slot === 0 || w[slot] !== -place) return 0
+    if (slot === 0 || w[slot] !== -block) return 0
     let page = w[Head.PAGE_FREE]!
     if (page !== 0) w[Head.PAGE_FREE] = w[this.at.pageTable + page * P.WORDS + P.NEXT]!
     else if (w[Head.PAGE_HIGH]! < this.at.pages) page = w[Head.PAGE_HIGH]!++
@@ -389,7 +498,7 @@ export class SharedDisk {
     w[r + P.STATE] = 0
     w[r + P.INODE] = ino
     w[r + P.INDEX] = index
-    w[r + P.PLACE] = place
+    w[r + P.PLACE] = block
     this.bytes.set(this.incoming.subarray(i * PAGE, (i + 1) * PAGE), (this.at.page + page * PAGE_WORDS) * 4)
     this.repoint(inode, slot, page)
     this.loaded++
@@ -418,79 +527,66 @@ export class SharedDisk {
     return served
   }
 
-  /**
-   * Write the whole state as the first group of the other file, then go on there. Until that group is
-   * flushed the old file is the newest whole one, so a crash at any point finds one of the two.
-   */
-  checkpoint(): void {
-    const w = this.w
-    const old = this.log.file
+  // ---- A new log ----
+
+  /** One short piece of work on a new log, if one is due. False when there is nothing to do. */
+  step(): boolean {
+    if (this.postponed || this.w[Head.SYNC_ERRNO] !== 0) return false
     const started = performance.now()
-    this.lock.take()
-    this.metaUsed = 0
-    const copies: Copy[] = []
-    for (let ino = ROOT_INO; ino < w[Head.INODE_HIGH]!; ino++) {
-      const r = this.at.inode + ino * I.WORDS
-      if (w[r + I.MODE] === 0 || w[r + I.NLINK] === 0) continue
-      this.putWhole(ino, r, copies)
-    }
-    // Pages must not change while they are copied: this is the simple version, which holds the lock.
     try {
-      const { writeMs, flushMs, written } = this.log
-      this.log = LogWriter.create(this.spare!, ++this.generation)
-      Object.assign(this.log, { writeMs, flushMs, written })
-      this.writeGroup(copies, old)
-      this.log.flush()
-      this.clearDirty()
-      this.moveTo(copies)
-      this.base = this.log.end
-      this.spare = old
-      this.checkpoints++
-      w[Head.CHECKPOINTS] = this.checkpoints
-      w[Head.CHECKPOINT_US]! += Math.round((performance.now() - started) * 1000)
-      w[Head.CHECKPOINT_BYTES]! += this.log.written - written
+      if (!this.next && !this.begin()) return false
+      if (this.next!.step()) this.takeOver(this.next!)
     } catch (error) {
-      Atomics.store(w, Head.SYNC_ERRNO, 1)
-      console.error("checkpoint failed", error)
+      this.abandon(error)
     }
-    this.lock.drop()
+    this.w[Head.CHECKPOINT_US]! += Math.round((performance.now() - started) * 1000)
+    return true
   }
 
-  /** The pages have new places: the old file is about to be written over. */
-  private moveTo(copies: readonly Copy[]): void {
-    const w = this.w
-    for (const [i, { page, ino, index }] of copies.entries()) {
-      const inode = this.at.inode + ino * I.WORDS
-      if (page > 0) w[this.at.pageTable + page * P.WORDS + P.PLACE] = this.places[i]!
-      else this.repoint(inode, slotOf(w, this.at, inode, index), -this.places[i]!)
-    }
+  private begin(): boolean {
+    const { length } = this.log
+    if (length - this.base <= Math.max(this.checkpointAt, this.base) || length < this.notBefore) return false
+    this.next = new Checkpoint(this.w, this.at, this.places, SegmentLog.create(this.space), this.locked)
+    return true
   }
 
-  private putWhole(ino: number, r: number, copies: Copy[]): void {
-    const w = this.w
-    this.putInode(ino, r)
-    w[r + I.SAVED] = 1
-    if (w[r + I.MODE]! >>> 16 === FileType.DIR) {
-      for (let d = w[r + I.FIRST]!; d !== 0; d = w[this.at.dentry + d * D.WORDS + D.NEXT]!) {
-        this.putEntry(this.at.dentry + d * D.WORDS)
-        w[this.at.dentry + d * D.WORDS + D.LENGTH]! |= DentryFlag.SAVED
-      }
-      return
-    }
-    const size = this.f[(r + I.SIZE) >> 1]!
-    eachPage(w, this.at, r, size, (page, index) => void copies.push({ page, ino, index, bytes: Math.min(PAGE, size - index * PAGE), from: page < 0 ? -page : 0 }))
+  /**
+   * The new log has a copy of everything, but not all copied at the same moment. The next commit makes it whole, since
+   * it takes all that changed after it was copied. From then on both logs say the same, and the new one can go on.
+   */
+  private takeOver(next: Checkpoint): void {
+    // The copy is flushed first, so that a program that waits for this commit waits for its own changes only.
+    if (!this.flush()) return
+    this.commit()
+    // That commit may have given the new log up.
+    if (this.next !== next || this.postponed || this.w[Head.SYNC_ERRNO] !== 0) return
+    writeRoot(this.space.file, { generation: ++this.generation, start: next.log.start, mark: next.log.mark, base: next.log.length })
+    this.retired = this.log.segments
+    this.log = next.log
+    this.base = next.log.length
+    this.notBefore = 0
+    this.next = undefined
+    this.checkpoints++
+    this.w[Head.CHECKPOINTS] = this.checkpoints
+    this.w[Head.CHECKPOINT_BYTES]! += this.base
   }
 
-  /** All live state was just written: what is still listed as changed is only what went away. */
-  private clearDirty(): void {
-    this.takeDentries()
-    this.takeInodes()
-    for (const { page } of this.takePages()) this.w[this.at.pageTable + page * P.WORDS + P.STATE] = 0
+  /** Segments of the log, of the one before it while the disk may still need that, and of the next. */
+  logSegments(): Set<number> {
+    return new Set(this.log.segments.concat(this.retired, this.next?.log.segments ?? []))
+  }
+
+  /** The disk is full: go on with the log there is, and try again when it is a quarter longer. */
+  private abandon(error: unknown): void {
+    if (!(error instanceof NotWritten)) throw error
+    for (const segment of this.next?.log.segments ?? []) this.space.freeSegment(segment)
+    this.next = undefined
+    this.notBefore = this.log.length * 1.25
   }
 }
 
 /** The word that names page `index` of a file, or 0 when a map page on the way is missing. */
-function slotOf(w: Int32Array, at: Layout, r: number, index: number): number {
+export function slotOf(w: Int32Array, at: Layout, r: number, index: number): number {
   const map = (pointer: number, within: number): number => {
     const page = pointer === 0 ? 0 : w[pointer]!
     return page === 0 ? 0 : at.page + page * PAGE_WORDS + within
@@ -499,150 +595,4 @@ function slotOf(w: Int32Array, at: Layout, r: number, index: number): number {
   if (rest < 0) return r + I.DIRECT + index
   if (rest < PAGE_WORDS) return map(r + I.INDIRECT, rest)
   return map(map(r + I.DOUBLE, Math.floor((rest - PAGE_WORDS) / PAGE_WORDS)), (rest - PAGE_WORDS) % PAGE_WORDS)
-}
-
-/** Every page a file has, in memory (above zero) or only on disk (its place, negated). */
-function eachPage(w: Int32Array, at: Layout, r: number, size: number, use: (page: number, index: number) => void): void {
-  const pages = Math.ceil(size / PAGE)
-  for (let index = 0; index < pages; index++) {
-    const slot = slotOf(w, at, r, index)
-    if (slot !== 0 && w[slot] !== 0) use(w[slot]!, index)
-  }
-}
-
-// ---- Mounting ----
-
-interface SavedInode {
-  kept: Int32Array
-  cookie: number
-  parent: number
-  readonly entries: Map<number, { child: number; name: Uint8Array }>
-  /** Page number to its place in the log and its bytes, kept only for links. */
-  readonly pages: Map<number, { place: number; bytes: Uint8Array | undefined }>
-}
-export type SavedState = Map<number, SavedInode>
-
-function applyGroup(state: SavedState, bodies: readonly LogBody[]): void {
-  const total = bodies.reduce((sum, body) => sum + body.words.length, 0)
-  const words = new Int32Array(total)
-  const starts: { from: number; at: number }[] = []
-  let to = 0
-  for (const body of bodies) {
-    words.set(body.words, to)
-    starts.push({ from: to, at: body.at / 4 })
-    to += body.words.length
-  }
-  const placeOf = (word: number): number => {
-    const body = starts.findLast(({ from }) => from <= word)!
-    return body.at + word - body.from
-  }
-  const bytes = new Uint8Array(words.buffer)
-  const metaEnd = 1 + words[0]!
-  // What went away first: the same inode number may come back in the same group.
-  for (let at = 1; at < metaEnd; at += lengthOf(words, at)) {
-    if (words[at] === Record.DROP) state.delete(words[at + 1]!)
-    if (words[at] === Record.UNENTRY) state.get(words[at + 1]!)?.entries.delete(words[at + 2]!)
-  }
-  for (let at = 1; at < metaEnd; at += lengthOf(words, at)) if (words[at] === Record.INODE) applyInode(state, words, at)
-  for (let at = 1; at < metaEnd; at += lengthOf(words, at)) {
-    if (words[at] !== Record.ENTRY) continue
-    const from = (at + 5) * 4
-    state.get(words[at + 1]!)!.entries.set(words[at + 2]!, { child: words[at + 3]!, name: bytes.slice(from, from + words[at + 4]!) })
-  }
-  for (let at = metaEnd; at < words.length; ) {
-    const length = words[at + 3]!
-    const inode = state.get(words[at + 1]!)!
-    const isLink = inode.kept[I.MODE]! >>> 16 === FileType.LINK
-    inode.pages.set(words[at + 2]!, { place: placeOf(at + 4), bytes: isLink ? bytes.slice((at + 4) * 4, (at + 4) * 4 + length) : undefined })
-    at += 4 + ((length + 3) >> 2)
-  }
-}
-
-function lengthOf(words: Int32Array, at: number): number {
-  switch (words[at]) {
-    case Record.DROP: return 2
-    case Record.INODE: return INODE_RECORD
-    case Record.UNENTRY: return 3
-    case Record.ENTRY: return 5 + ((words[at + 4]! + 3) >> 2)
-    default: throw new Error(`log record ${words[at]} at ${at}`)
-  }
-}
-
-function applyInode(state: SavedState, words: Int32Array, at: number): void {
-  const ino = words[at + 1]!
-  const old = state.get(ino)
-  const inode = old ?? { kept: words, cookie: 0, parent: 0, entries: new Map(), pages: new Map() }
-  inode.kept = words.slice(at + 2, at + 2 + INODE_KEPT)
-  inode.cookie = words[at + 2 + INODE_KEPT]!
-  inode.parent = words[at + 3 + INODE_KEPT]!
-  const cut = words[at + 4 + INODE_KEPT]!
-  if (old && cut !== NO_CUT) for (const index of [...inode.pages.keys()]) if (index >= cut) inode.pages.delete(index)
-  state.set(ino, inode)
-}
-
-/** Read what the newest whole log says. Undefined when neither file has a commit. */
-export function mount(files: readonly [LogFile, LogFile]): { state: SavedState; log: LogWriter; spare: LogFile; generation: number; base: number } | undefined {
-  const newestFirst = files.map((file) => ({ file, generation: generationOf(file) })).sort((a, b) => b.generation - a.generation)
-  for (const { file, generation } of newestFirst) {
-    if (generation < 0) continue
-    const state: SavedState = new Map()
-    const opened = openLog(file, (bodies) => applyGroup(state, bodies))
-    // A new file without one whole group is a checkpoint that was cut short: the other file still counts.
-    if (opened.groups === 0) continue
-    return { state, log: opened.writer, spare: file === files[0] ? files[1] : files[0], generation, base: opened.base }
-  }
-  return undefined
-}
-
-/** Fill formatted shared memory from what the log said. */
-export function restore(memory: SharedArrayBuffer, at: Layout, state: SavedState, attach: (parent: number, child: number, name: Uint8Array, cookie: number) => void): void {
-  const w = new Int32Array(memory)
-  const bytes = new Uint8Array(memory)
-  const high = Math.max(ROOT_INO, ...state.keys()) + 1
-  w[Head.INODE_HIGH] = high
-  for (const [ino, inode] of state) {
-    const r = at.inode + ino * I.WORDS
-    w.set(inode.kept, r)
-    w[r + I.PARENT] = inode.parent
-    w[r + I.CUT] = NO_CUT
-    w[r + I.SAVED] = 1
-    for (const [index, { place, bytes: text }] of inode.pages) {
-      const page = restorePage(w, at, r, ino, index, place, text !== undefined)
-      if (text) bytes.set(text, (at.page + page * PAGE_WORDS) * 4)
-    }
-  }
-  for (const [ino, inode] of state) {
-    for (const cookie of [...inode.entries.keys()].sort((a, b) => a - b)) attach(ino, inode.entries.get(cookie)!.child, inode.entries.get(cookie)!.name, cookie)
-    w[at.inode + ino * I.WORDS + I.COOKIE] = inode.cookie
-  }
-  for (let ino = high - 1; ino > ROOT_INO; ino--) {
-    if (state.has(ino)) continue
-    w[at.inode + ino * I.WORDS + I.DIRTY] = w[Head.INODE_FREE]!
-    w[Head.INODE_FREE] = ino
-  }
-}
-
-/** Files stay on disk until somebody reads them. Only links, and the maps of large files, are brought in. */
-function restorePage(w: Int32Array, at: Layout, r: number, ino: number, index: number, place: number, now: boolean): number {
-  const fresh = (which: number): number => {
-    const page = w[Head.PAGE_HIGH]!
-    if (page >= at.pages) throw new Error("the page maps of this volume are larger than the page cache")
-    w[Head.PAGE_HIGH] = page + 1
-    w[Head.PAGES_LEFT]!--
-    w[at.pageTable + page * P.WORDS + P.INODE] = ino
-    w[at.pageTable + page * P.WORDS + P.INDEX] = which
-    return page
-  }
-  const makeMap = (pointer: number): void => {
-    if (w[pointer] === 0) w[pointer] = fresh(-1)
-  }
-  const rest = index - DIRECT_PAGES
-  if (rest >= 0 && rest < PAGE_WORDS) makeMap(r + I.INDIRECT)
-  if (rest >= PAGE_WORDS) {
-    makeMap(r + I.DOUBLE)
-    makeMap(at.page + w[r + I.DOUBLE]! * PAGE_WORDS + Math.floor((rest - PAGE_WORDS) / PAGE_WORDS))
-  }
-  const slot = slotOf(w, at, r, index)
-  w[slot] = now ? fresh(index) : -place
-  return w[slot]!
 }

@@ -9,7 +9,7 @@ import { MemoryFile } from "./memory-file.ts"
 test("creating and replacing files goes on when freed inodes and names wait for a commit", () => {
   const at = layoutOf({ inodes: 32, dentries: 64, handles: 16, pages: 64 })
   const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, [new MemoryFile(), new MemoryFile()])
+  const disk = openVolume(memory, at, 9, new MemoryFile())
   const store = new SharedStore(memory, at, 1)
   store.onSync = () => disk.commit()
   for (let i = 0; i < 2000; i++) {
@@ -40,7 +40,7 @@ const PAGES = 64
 function crowded(): { store: SharedStore; commits: () => number; write: (path: string, pages: number, value: number) => number } {
   const at = layoutOf({ inodes: 32, dentries: 64, handles: 16, pages: PAGES })
   const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, [new MemoryFile(), new MemoryFile()])
+  const disk = openVolume(memory, at, 9, new MemoryFile())
   const store = new SharedStore(memory, at, 1)
   store.onSync = () => disk.commit()
   let loads = 0

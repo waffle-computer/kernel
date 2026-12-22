@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { writeFileSync } from "node:fs"
-import { check } from "../src/shared/check.ts"
+import { check, checkDisk } from "../src/shared/check.ts"
 import type { SharedDisk } from "../src/shared/disk.ts"
 import { Head, layoutOf, Sizes } from "../src/shared/layout.ts"
 import { openVolume } from "../src/shared/volume.ts"
@@ -12,24 +12,26 @@ import { TreeStore } from "../src/tree-store.ts"
 const SIZES: Sizes = { inodes: 512, dentries: 1024, handles: 64, pages: 4096 }
 /** Far less than the test's files hold, so that pages leave memory and come back all the time. */
 const FEW_PAGES: Sizes = { ...SIZES, pages: 192 }
-interface Volume { store: SharedStore; disk?: SharedDisk; files?: [MemoryFile, MemoryFile] }
-function shared(durable: boolean): Volume {
+/** `FULL` is a volume whose file cannot grow for a while, again and again. */
+const Kind = { MEMORY: "memory", DURABLE: "durable", FULL: "full" } as const
+type Kind = (typeof Kind)[keyof typeof Kind]
+interface Volume { store: SharedStore; disk: SharedDisk; file: MemoryFile }
+function inMemory(): SharedStore {
   const at = layoutOf(SIZES)
   const memory = new SharedArrayBuffer(at.bytes)
-  if (durable) return volume([new MemoryFile(), new MemoryFile()], FEW_PAGES)
   SharedStore.format(memory, at, false)
-  return { store: new SharedStore(memory, at, 1) }
+  return new SharedStore(memory, at, 1)
 }
 /** The disk "Worker" runs inside `sync`, so one thread can test both. */
-function volume(files: [MemoryFile, MemoryFile], sizes: Sizes): Volume {
+function volume(file: MemoryFile, sizes: Sizes): Volume {
   const at = layoutOf(sizes)
   const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, files)
-  disk.checkpointAt = 1 << 20
+  const disk = openVolume(memory, at, 9, file)
+  disk.checkpointAt = 1 << 16
   const store = new SharedStore(memory, at, 1)
   store.onSync = () => disk.commit()
   store.loader = { load: (ino, first, count) => disk.load(ino, first, count) }
-  return { store, disk, files }
+  return { store, disk, file }
 }
 function random(seed: number): (below: number) => number {
   let x = seed
@@ -71,49 +73,64 @@ function picture(store: Store, dir = "/"): string {
   return out.join("\n")
 }
 
-test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], [7, true], [8, true]] as const)("the shared store answers as the tree does, seed %p, durable %p", (seed, durable) => {
+const SEEDS = [[1, Kind.MEMORY], [2, Kind.DURABLE], [3, Kind.DURABLE], [4, Kind.DURABLE], [5, Kind.FULL], [6, Kind.FULL], [7, Kind.FULL], [8, Kind.DURABLE]] as const
+test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed, kind) => {
   const r = random(seed)
-  const { store, disk, files } = shared(durable)
-  const stores: Store[] = [new TreeStore(), store]
-  /** Pictures at each commit. A crash must show the last one, or the one being written. */
-  let lastCommit = picture(store)
+  const opened = kind === Kind.MEMORY ? undefined : volume(new MemoryFile(), FEW_PAGES)
+  const store = opened?.store ?? inMemory()
+  const tree = new TreeStore()
+  /** The picture of the last commit. A crash must show that, or the one being written. */
+  let saved = picture(store)
   let crashes = 0
-  let room = 0
-  // A write that finds no free page commits by itself, with the state from before that write. The picture comes after
-  // the commit: taking it reads files, and before the commit there may be no room to bring their pages in.
+  let crashedAtFlush = 0
+  let refused = 0
+  let failedCommits = 0
   /** Disk work inside one step. A call that asks again without end must fail here, not hang. */
   let asked = 0
   let step = "start"
   const ask = (what: string): void => {
-    if (++asked > 20_000) throw new Error(`${step}: still asking for ${what}. Pages free: ${store.w[Head.PAGES_LEFT]}, commits for room: ${room}, changed: ${[Head.DIRTY_INODES, Head.DIRTY_DENTRIES, Head.DIRTY_PAGES].map((at) => store.w[at])}`)
+    if (++asked > 20_000) throw new Error(`${step}: still asking for ${what}. Pages free: ${store.w[Head.PAGES_LEFT]}, changed: ${[Head.DIRTY_INODES, Head.DIRTY_DENTRIES, Head.DIRTY_PAGES].map((at) => store.w[at])}`)
   }
-  const commitForRoom = (): number => {
-    ask("room")
-    room++
-    const errno = disk!.commit()
-    lastCommit = picture(store)
+  const crash = (file: MemoryFile, now: string): void => {
+    for (const odds of [0, 3, 7, 10]) {
+      const after = volume(file.crashed(() => r(10) < odds), SIZES)
+      expect(check(after.store)).toEqual([])
+      expect(checkDisk(after.store, after.disk)).toEqual([])
+      const seen = picture(after.store)
+      if (seen !== saved && seen !== now) throw new Error(`${step}: crash ${crashes} shows a state that never was`)
+      crashes++
+    }
+  }
+  /** Disk work that may save what there is now, with a crash at some of its flushes, just before they take effect. */
+  const saving = ({ disk, file }: Volume, work: () => number): number => {
+    const now = picture(store)
+    const { flush } = MemoryFile.prototype
+    file.flush = () => {
+      if (crashes < 1200 && r(4) === 0) {
+        crashedAtFlush++
+        crash(file, now)
+      }
+      flush.call(file)
+    }
+    const errno = work()
+    file.flush = flush
+    expect(checkDisk(store, disk)).toEqual([])
+    if (errno === 0) saved = now
+    else failedCommits++
+    if (crashes < 1200 && r(8) === 0) crash(file, now)
     return errno
   }
-  if (disk) {
-    store.onSync = commitForRoom
-    // As the disk Worker does it: a page can only come in once unsaved ones have been saved.
+  if (opened) {
+    // A write that finds no free page commits by itself, with the state from before that write.
+    store.onSync = () => {
+      ask("room")
+      return saving(opened, () => opened.disk.commit())
+    }
     store.loader = {
       load: (ino, first, count) => {
         ask(`page ${first} (${count}) of file ${ino}`)
-        const errno = disk.load(ino, first, count)
-        if (errno !== -Errno.NOSPC) return errno
-        commitForRoom()
-        return disk.load(ino, first, count)
+        return opened.disk.load(ino, first, count)
       },
-    }
-  }
-  const crash = (now: string): void => {
-    for (const odds of [0, 3, 7, 10]) {
-      const after = volume(files!.map((file) => file.crashed(() => r(10) < odds)) as [MemoryFile, MemoryFile], SIZES)
-      expect(check(after.store)).toEqual([])
-      const seen = picture(after.store)
-      if (seen !== lastCommit && seen !== now) throw new Error(`crash at ${crashes} shows a state that never was`)
-      crashes++
     }
   }
   const open: number[][] = []
@@ -121,9 +138,15 @@ test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], 
     const depth = 1 + r(3)
     return `/${Array.from({ length: depth }, () => NAMES[r(NAMES.length)]).join("/")}`
   }
+  /** What the disk has no room for did not happen, so the tree does not hear of it. */
   const both = (what: string, run: (store: Store, which: number) => string | number): void => {
-    const [a, b] = stores.map(run)
-    if (a !== b) throw new Error(`${what}: tree ${a}, shared ${b}`)
+    const b = run(store, 1)
+    if (b === -Errno.NOSPC && kind === Kind.FULL) {
+      refused++
+      return
+    }
+    const a = run(tree, 0)
+    if (a !== b) throw new Error(`${step} ${what}: tree ${a}, shared ${b}`)
   }
   for (let i = 0; i < 6000; i++) {
     const p = path()
@@ -131,20 +154,20 @@ test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], 
     const at = r(3) === 0 ? r(80_000) : r(9000)
     const bytes = new Uint8Array(1 + (r(8) === 0 ? r(60_000) : r(6000))).map((_, k) => (k * 7 + i) & 255)
     const h = open.length > 0 ? open[r(open.length)]! : undefined
-    const kind = r(15)
+    const what = r(15)
     asked = 0
-    step = `step ${i}, kind ${kind}, ${bytes.length} bytes at ${at}`
+    step = `step ${i}, kind ${what}, ${bytes.length} bytes at ${at}`
     if (process.env.TRACE) writeFileSync(process.env.TRACE, step)
-    switch (kind) {
+    switch (what) {
       case 0: case 1: both(`mkdir ${p}`, (s) => s.mkdir(ROOT_INO, p, 0o755)); break
       case 2: case 3: case 4: {
         const flags = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ | (r(3) === 0 ? OpenFlag.TRUNC : 0) | (r(5) === 0 ? OpenFlag.EXCL : 0) | (r(5) === 0 ? OpenFlag.APPEND : 0)
-        const got = stores.map((s) => s.open(ROOT_INO, p, flags, 0o644))
-        if ((got[0]! < 0 || got[1]! < 0) && got[0] !== got[1]) throw new Error(`open ${p}: ${got}`)
-        if (got[0]! >= 0) open.push(got)
+        const got = [0, 0]
+        both(`open ${p}`, (s, k) => Math.min(0, (got[k] = s.open(ROOT_INO, p, flags, 0o644))))
+        if (got[0]! > 0) open.push(got)
         break
       }
-      case 5: case 6: case 7: if (h) both(`write ${at}+${bytes.length}`, (s, k) => s.write(h[k]!, bytes, r(1) + at)); break
+      case 5: case 6: case 7: if (h) both(`write ${at}+${bytes.length}`, (s, k) => s.write(h[k]!, bytes, at)); break
       case 8: if (h) both("read", (s, k) => { const into = new Uint8Array(9000); const n = s.read(h[k]!, into, at); return `${n} ${Bun.hash(into)}` }); break
       case 9: if (h) { both("close", (s, k) => s.close(h[k]!)); open.splice(open.indexOf(h), 1) } break
       case 10: both(`unlink ${p}`, (s) => s.unlink(ROOT_INO, p)); break
@@ -154,24 +177,24 @@ test.each([[1, false], [2, false], [3, true], [4, true], [5, false], [6, true], 
       case 14: if (h) { if (r(2) === 0) both(`truncate ${at}`, (s, k) => s.truncate(h[k]!, at)); else both("flock", (s, k) => s.flock(h[k]!, [LockKind.SHARED, LockKind.EXCLUSIVE, LockKind.UNLOCK][at % 3]!)) } break
     }
     if (open.length > 20) { const o = open.shift()!; both("close", (s, k) => s.close(o[k]!)) }
-    if (disk && r(40) === 0) {
-      const now = picture(store)
-      const files2 = files!.map((file) => file.flush)
-      // Crash at every flush of this commit, just before it takes effect.
-      files!.forEach((file, k) => (file.flush = () => { if (crashes < 400) crash(now); files2[k]!.call(file) }))
-      store.onSync = () => disk.commit()
-      expect(store.sync()).toBe(0)
-      store.onSync = commitForRoom
-      files!.forEach((file, k) => (file.flush = files2[k]!))
-      lastCommit = now
-      if (crashes < 400) crash(now)
+    if (opened && kind === Kind.FULL && r(150) === 0) opened.file.limit = opened.file.limit === Infinity ? opened.file.data.length : Infinity
+    if (opened && r(40) === 0) {
+      const errno = saving(opened, () => opened.disk.commit())
+      if (kind === Kind.DURABLE || opened.file.limit === Infinity) expect(errno).toBe(0)
     }
+    // A step of a new log commits only when it is the last one. What a crash may show is the same.
+    if (opened && r(10) === 0) saving(opened, () => { const { commits } = opened.disk; opened.disk.step(); return opened.disk.commits === commits ? 1 : 0 })
     if (i % 500 === 499) {
-      expect(check(stores[1] as SharedStore)).toEqual([])
-      expect(picture(stores[1]!)).toBe(picture(stores[0]!))
+      expect(check(store)).toEqual([])
+      expect(picture(store)).toBe(picture(tree))
     }
   }
+  if (opened) opened.file.limit = Infinity
   for (const h of open) both("close", (s, k) => s.close(h[k]!))
-  expect(check(stores[1] as SharedStore)).toEqual([])
-  if (disk) console.log(`seed ${seed}: ${disk.commits} commits, ${disk.checkpoints} checkpoints, ${crashes} crashes checked, ${room} commits for room, ${disk.evicted} pages out, ${disk.loaded} in, log ${disk.log.written} bytes`)
+  expect(check(store)).toEqual([])
+  if (!opened) return
+  expect(saving(opened, () => opened.disk.commit())).toBe(0)
+  expect(picture(store)).toBe(picture(tree))
+  const { disk, file } = opened
+  console.log(`seed ${seed}, ${kind}: ${disk.commits} commits, ${failedCommits} without one, ${refused} calls refused, ${disk.checkpoints} new logs, ${crashes} crashes checked, ${crashedAtFlush} flushes cut, ${disk.evicted} pages out, ${disk.loaded} in, file ${file.data.length >> 20} MiB`)
 })
