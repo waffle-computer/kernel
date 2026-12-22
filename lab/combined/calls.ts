@@ -19,7 +19,7 @@ import { Device, FileSystem, readDevice } from "./devices.ts"
 import type { Files } from "./files.ts"
 import { codeOf, valueOf } from "./kernel/child-status.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
-import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T } from "./kernel/layout.ts"
+import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "./kernel/layout.ts"
 import { ofShared } from "./kernel/clock.ts"
 import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
@@ -61,6 +61,7 @@ enum Ioctl {
   TIOCGWINSZ = 0x5413,
   FIONREAD = 0x541b,
 }
+const TERMIOS_BYTES = TERMIOS_WORDS * Int32Array.BYTES_PER_ELEMENT
 /** Bytes behind the pointer, where it is not a `termios`. */
 const SHORT_ARGUMENT: Readonly<Record<number, number>> = { [Ioctl.TIOCSCTTY]: 0, [Ioctl.TIOCGPGRP]: 4, [Ioctl.TIOCSPGRP]: 4, [Ioctl.TIOCGWINSZ]: 8 }
 /** libc's `posix_spawn` flags: the Preview 1 ones above bit 12, the access mode above those. */
@@ -620,16 +621,15 @@ export class CombinedCalls implements Calls<Task>, Beside {
     }
     if (kind !== FileKind.Terminal) return -ENOTTY
     const terminal = kernel.fileWord(file, F.Object)
-    const termios = kernel.termios(terminal)
-    if (arg + (SHORT_ARGUMENT[request] ?? termios.length) > view.byteLength) return -EFAULT
+    if (arg + (SHORT_ARGUMENT[request] ?? TERMIOS_BYTES) > view.byteLength) return -EFAULT
     switch (request) {
       case Ioctl.TCGETS:
-        new Uint8Array(view.buffer, arg, termios.length).set(termios)
+        new Uint8Array(view.buffer, arg, TERMIOS_BYTES).set(new Uint8Array(kernel.termios(terminal).buffer))
         return 0
       case Ioctl.TCSETS:
       case Ioctl.TCSETSW:
       case Ioctl.TCSETSF:
-        termios.set(new Uint8Array(view.buffer, arg, termios.length))
+        kernel.setTermios(terminal, new Int32Array(new Uint8Array(view.buffer, arg, TERMIOS_BYTES).slice().buffer))
         return 0
       case Ioctl.TIOCSCTTY:
         kernel.setProc(p.home, P.Terminal, terminal + 1)

@@ -2511,9 +2511,20 @@ export class Kernel {
   setTerminalWord(terminal: number, field: T, value: number): void {
     Atomics.store(this.words, TERMINAL_BASE + terminal * T.WORDS + field, value)
   }
-  /** The bytes of `struct termios`. */
-  termios(terminal: number): Uint8Array {
-    return new Uint8Array(this.memory, (TERMINAL_BASE + terminal * T.WORDS + T.Termios) * Int32Array.BYTES_PER_ELEMENT, TERMIOS_WORDS * Int32Array.BYTES_PER_ELEMENT)
+  /** A copy of the words of `struct termios`. */
+  termios(terminal: number): Int32Array {
+    return this.change(this, this.termiosLocked, terminal)
+  }
+  private termiosLocked(terminal: number): Int32Array {
+    const at = TERMINAL_BASE + terminal * T.WORDS + T.Termios
+    return this.words.slice(at, at + TERMIOS_WORDS)
+  }
+  setTermios(terminal: number, next: Int32Array): void {
+    this.change(this, this.setTermiosLocked, terminal, next)
+  }
+  private setTermiosLocked(terminal: number, next: Int32Array): void {
+    const at = TERMINAL_BASE + terminal * T.WORDS + T.Termios
+    for (let word = 0; word < TERMIOS_WORDS; word++) this.set(at + word, next[word]!)
   }
   openTerminal(slot: number, terminal: number, fdFlags: number, flags: number): number {
     return this.change(this, this.openTerminalLocked, slot, terminal, fdFlags, flags)

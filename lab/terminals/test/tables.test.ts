@@ -1,20 +1,23 @@
 /** What programs may do to the rows of terminals that others need. Each of these fails without its change. */
 import { expect, test } from "bun:test"
+import { Worker } from "node:worker_threads"
 import { setpgid, setsid } from "../../combined/kernel/jobs.ts"
 import { Kernel, WaitFor } from "../../combined/kernel/kernel.ts"
-import { Access, Errno, FILE_ACCESS, G, Kept, MAX_PROCS, MAX_TERMINALS, P, PAGE_OWNER, ProcState, T } from "../../combined/kernel/layout.ts"
+import { Access, Errno, F, FILE_ACCESS, G, Kept, MAX_PROCS, MAX_TERMINALS, P, PAGE_OWNER, ProcState, T } from "../../combined/kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "../../combined/kernel/memory.ts"
 import { SharedStore } from "../../files/src/shared/shared-store.ts"
 import { Master, Terminals } from "../kernel/tty.ts"
+import type { SettingsPlan } from "./settings-worker.ts"
 
 const layout = storeLayout(64)
+const LIMIT_MS = 60_000
 const ROWS = 24
 const COLUMNS = 80
-function world(): { kernel: Kernel; terminals: Terminals } {
+function world(): { memory: WebAssembly.Memory; kernel: Kernel; terminals: Terminals } {
   const memory = newMemory(layout)
   SharedStore.format(bufferOf(memory), layout, false)
   const kernel = new Kernel(memory, layout, PAGE_OWNER)
-  return { kernel, terminals: new Terminals(kernel) }
+  return { memory, kernel, terminals: new Terminals(kernel) }
 }
 const newTerminal = ({ kernel, terminals }: ReturnType<typeof world>): number => kernel.update(() => terminals.create(Master.PAGE, ROWS, COLUMNS))
 
@@ -81,3 +84,32 @@ test("programs that open all terminals leave the page some", () => {
   for (let slot = 0; slot < MAX_PROCS; slot++) if (kernel.proc(slot, P.State) !== ProcState.Free) kernel.end(slot, 0)
   expect(terminals.audit()).toEqual([])
 })
+
+const TURNS = 100_000
+/** Two Workers that set the same terminal. Answers how often one of them read words of both. */
+async function mixedReads(plan: Pick<SettingsPlan, "memory" | "terminal"> & { slots: readonly number[]; files: readonly number[] }): Promise<number> {
+  const { memory, terminal, slots, files } = plan
+  const start = new Int32Array(new SharedArrayBuffer(4))
+  const workers = slots.map((slot, worker) => {
+    const workerData: SettingsPlan = { memory, layout, worker, slot, terminal, file: files[worker]!, turns: TURNS, start }
+    return new Worker(new URL("settings-worker.ts", import.meta.url), { workerData })
+  })
+  const said = await Promise.all(workers.map((worker) => new Promise<number>((resolve, reject) => void worker.once("message", resolve).once("error", reject))))
+  await Promise.all(workers.map((worker) => worker.terminate()))
+  return said.reduce((sum, one) => sum + one, 0)
+}
+test("two programs that set a plain terminal at once never mix their settings", async () => {
+  const { memory, kernel } = world()
+  const slots = [kernel.createHost(0), kernel.createHost(1)]
+  expect(await mixedReads({ memory, terminal: kernel.createTerminal(0, 0, ROWS, COLUMNS), slots, files: [-1, -1] })).toBe(0)
+}, LIMIT_MS)
+
+test("nor those of a terminal with all rules", async () => {
+  const made = world()
+  const { memory, kernel, terminals } = made
+  const slots = [kernel.createHost(0), kernel.createHost(1)]
+  const terminal = newTerminal(made)
+  const files = slots.map((slot) => kernel.file(slot, kernel.update(() => terminals.open(slot, terminal, (Access.Read | Access.Write) << FILE_ACCESS, 0, false))))
+  expect(files.every((file) => kernel.fileWord(file, F.Object) === terminal)).toBe(true)
+  expect(await mixedReads({ memory, terminal, slots, files })).toBe(0)
+}, LIMIT_MS)
