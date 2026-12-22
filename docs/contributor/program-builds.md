@@ -16,7 +16,7 @@ Changing compiler policy requires a new producer build, not relabeling an accept
 
 1. Preserve the named compiler output and any producer proof.
 2. Optimize a private snapshot with the pinned Binaryen 133 `wasm-opt` binary, explicit supported
-   features, and `-Oz`. Keep scanner and syscall-wrapper bodies available for verification. Preserve
+   features, and `-Oz` unless [the build asks for `-O3`](#tool-and-receipts). Keep scanner and syscall-wrapper bodies available for verification. Preserve
    imports, exports, memory limits and dynamic metadata. A function of more than 10,000 IR nodes,
    about 25 KB, stays out of its only caller, so that merged bodies do not outgrow Safari's
    optimizing tier once Wafflify adds its checks.
@@ -38,6 +38,21 @@ CI provisions Binaryen with `.github/actions/program-optimizer`. Local builders 
 explicitly installed Binaryen 133 Linux x64 executable. The helper checks the exact version and
 executable SHA-256 on every invocation. See `tools/program-optimize.ts` and the action for the
 pinned archive, digest and complete flags. Builds never download an optimizer implicitly.
+
+`wasm-opt` runs at `-Oz` for every program. A program that spends its time in its own code can ask
+for `-O3`, the only other level:
+
+```ts
+import { ProgramOptimizationLevel, stageProgram } from "@waffle-os/runtime/tooling"
+
+stageProgram("build/app.wasm", "dist/app.wasm", {}, undefined, {
+  optimizationLevel: ProgramOptimizationLevel.Speed,
+})
+```
+
+The derivation records the level among the optimizer's flags, and `validateProgramDerivation` accepts
+only those two. Measure the program in all three browser engines first: `-O3` can make it larger and
+some work slower.
 
 Derivations bind the input, named optimized output, stripped bytes and any prepared output by size
 and SHA-256. They record the optimizer policy, executable identity, features, flags, environment and

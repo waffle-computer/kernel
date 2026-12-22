@@ -22,6 +22,8 @@ import {
   optimizeProgram,
   programCOptimizationFlags,
   programOptimizationFlags,
+  programOptimizationFlagsAt,
+  ProgramOptimizationLevel,
   programOptimizer,
   programOptimizerPath,
   programReleaseEnvironment,
@@ -148,10 +150,10 @@ test("optimization flags and Cargo release environment preserve preopen scanning
   assert.equal(programReleaseEnvironment.CARGO_PROFILE_RELEASE_LTO, "fat")
   assert.equal(programReleaseEnvironment.CARGO_PROFILE_RELEASE_PANIC, "abort")
   assert.equal(programReleaseEnvironment.CARGO_PROFILE_RELEASE_CODEGEN_UNITS, "1")
-  const flags: readonly string[] = programOptimizationFlags
-  for (const symbol of ["__wasilibc_populate_preopens"]) {
-    const flag = flags.indexOf(`--no-inline=${symbol}`)
-    assert.ok(flag >= 0 && flag < flags.indexOf("-Oz"), `Expected --no-inline=${symbol} before -Oz`)
+  for (const level of Object.values(ProgramOptimizationLevel)) {
+    const flags = programOptimizationFlagsAt(level)
+    const scan = flags.indexOf("--no-inline=__wasilibc_populate_preopens")
+    assert.ok(scan >= 0 && scan < flags.indexOf(level), `Expected --no-inline before ${level}`)
   }
   assert.ok(programOptimizationFlags.includes("-g"))
   assert.ok(programOptimizationFlags.includes("--enable-exception-handling"))
@@ -224,6 +226,40 @@ test("invocation uses fixed features, single-thread environment and only private
       { execute, timeoutMs: MAX_OPTIMIZER_TIMEOUT_MS },
     )
     assert.deepEqual(timeouts, [DEFAULT_OPTIMIZER_TIMEOUT_MS, 45_000, MAX_OPTIMIZER_TIMEOUT_MS])
+  })
+})
+
+test("one program can be optimized for speed and every other one stays at the size level", () => {
+  fixture((source, destination) => {
+    const passed: string[][] = []
+    const execute: NonNullable<OptimizerOptions["execute"]> = (command, args, options) => {
+      if (args[0] !== "--version") passed.push(args.slice(1, -2))
+      return execFileSync(command, args, options)
+    }
+    const program = { source, destination, verify }
+    const recorded = [
+      undefined,
+      ProgramOptimizationLevel.Size,
+      ProgramOptimizationLevel.Speed,
+      undefined,
+    ].map((level) => optimizeProgram({ ...program, level }, { execute }).optimizer.flags)
+    assert.deepEqual(recorded, passed, "the receipt records what wasm-opt got")
+    const levels = passed.map((flags) => flags.filter((flag) => flag.startsWith("-O")))
+    assert.deepEqual(levels, [["-Oz"], ["-Oz"], ["-O3"], ["-Oz"]])
+    const others = passed.map((flags) => flags.filter((flag) => !flag.startsWith("-O")))
+    for (const flags of others) assert.deepEqual(flags, others[0])
+    assert.deepEqual(passed[0], programOptimizationFlags)
+  })
+})
+
+test("another wasm-opt level fails before invoking wasm-opt", () => {
+  fixture((source, destination) => {
+    const execute: NonNullable<OptimizerOptions["execute"]> = () => assert.fail("wasm-opt ran")
+    for (const level of ["-O2", "-O4", "O3", ""]) {
+      const program = { source, destination, verify, level: level as ProgramOptimizationLevel }
+      assert.throws(() => optimizeProgram(program, { execute }), /Unknown wasm-opt level/)
+    }
+    assert.equal(readFileSync(destination, "utf8"), "accepted destination")
   })
 })
 

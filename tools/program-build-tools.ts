@@ -21,6 +21,7 @@ import {
   optimizeProgram,
   resolveOptimizerTimeout,
   verifyCommandTables,
+  type ProgramOptimizationLevel,
 } from "./program-optimize.ts"
 import {
   CWD_ROUTE_IMPORT,
@@ -90,6 +91,7 @@ export {
   programOptimizer,
   programOptimizationEnvironment,
   programOptimizationFlags,
+  ProgramOptimizationLevel,
   programOptimizationPolicy,
 } from "./program-optimize.ts"
 export {
@@ -869,6 +871,8 @@ export function validatePreparedProgram(
 export interface StageProgramOptions {
   readonly optimizerExecutable?: string
   readonly optimizerTimeoutMs?: number
+  /** The level `wasm-opt` runs at for this program. `ProgramOptimizationLevel.Size` when omitted. */
+  readonly optimizationLevel?: ProgramOptimizationLevel
   /** Omit generated TypeScript reference modules for JSON-only publications when false. */
   readonly emitReferences?: boolean
   /** Also publish `<name>-symbols.json` and, by default, its TypeScript reference. */
@@ -938,6 +942,7 @@ export function stageProgram(
         source,
         destination: candidate,
         producerReceipt,
+        level: options.optimizationLevel,
         ...(continuation || verification.profile === VerificationMode.Shared
           ? { verifyInput: verify }
           : {}),
