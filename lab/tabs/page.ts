@@ -42,4 +42,8 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     return tab!.system!.diskNumbers()
   },
 }
+addEventListener("pagehide", () => tab?.leave())
+addEventListener("pageshow", ({ persisted }) => {
+  if (persisted) tab?.setHidden(false)
+})
 Object.assign(globalThis, { tabs: (op: string, ...args: unknown[]): Promise<unknown> => ops[op]!(...(args as never[])) })

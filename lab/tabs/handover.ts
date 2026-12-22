@@ -81,7 +81,7 @@ async function round(way: string, leader: LabTab, follower: LabTab): Promise<str
   const isKept = kept.length === PROGRAMS && kept.every((count, i) => count >= promised[i]!) && prompt.out === "hello\n"
   if (!isKept) bad++
   const step = (when: number | undefined): number | undefined => (when === undefined ? undefined : when - at)
-  return `${isKept ? "kept" : "WRONG"} ${JSON.stringify({ promised, kept, lock: step(times.lock), open: step(times.open), mounted: step(times.mounted), booted: step(times.booted), works })}`
+  return `${isKept ? "kept" : "WRONG"} ${JSON.stringify({ promised, kept, lock: step(times.lock), open: step(times.open), mounted: step(times.mounted), mountMs: Math.round(times.mountMs ?? 0), booted: step(times.booted), works })}`
 }
 
 try {

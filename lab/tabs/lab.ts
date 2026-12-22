@@ -60,7 +60,9 @@ export async function openTabsLab(engine: Engine, main?: string): Promise<TabsLa
     if (path === "/") return new Response(PAGE, { headers: { ...ISOLATED, "content-type": "text/html" } })
     if (path === "/clear") return new Response("cleared", { headers: { ...ISOLATED, "Clear-Site-Data": '"storage"' } })
     const file = place(path)
-    return file ? new Response(Bun.file(file), { headers: ISOLATED }) : new Response("", { status: 404 })
+    // Programs come from the browser's cache the second time, as from a real server.
+    const cached = path.endsWith(".wasm") ? { "cache-control": "max-age=3600" } : {}
+    return file ? new Response(Bun.file(file), { headers: { ...ISOLATED, ...cached } }) : new Response("", { status: 404 })
   })
   return {
     ...tabs,

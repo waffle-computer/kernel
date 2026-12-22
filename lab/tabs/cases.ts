@@ -58,6 +58,36 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
     check("programs go on after a hidden time", after > before && (await verify(tab)) >= after, { before, after, awayMs, backMs })
     await tab.page.close()
   },
+  /** The only tab is loaded again. What it had written without a sync is there, and it starts at once. */
+  async "reload of the only tab"(volume) {
+    for (let i = 0; i < 3; i++) {
+      const tab = await open(volume)
+      await sh(tab, `cd /work; for n in 1 2 3 4 5 6 7 8; do echo ${i} >last$n; done`)
+      const from = Date.now()
+      await tab.page.reload()
+      await tab.page.waitForFunction("globalThis.tabs")
+      const loadedMs = Date.now() - from
+      await inTime("open again", tab.call("open", volume))
+      const { out } = await sh(tab, "cat last1 last8")
+      check("a reload keeps unsynced writes and does not wait", out === `${i}\n${i}\n`, { out, loadedMs, worksMs: Date.now() - from })
+      await tab.page.close()
+    }
+  },
+  /** On a computer a hidden tab goes on. */
+  async "a hidden tab that keeps the volume"(volume) {
+    const first = await lab.open()
+    await inTime("open", first.call("open", volume, { keepsWhenHidden: true }))
+    const second = await open(volume)
+    await record(first)
+    const before = await said(second)
+    await first.call("hidden", true)
+    await Bun.sleep(300)
+    const after = await said(second)
+    const [one, two] = [await state(first), await state(second)]
+    check("a hidden leader goes on, and the other tab still sees it", after > before && one.state === "leading" && two.state === "following", { before, after, first: one.state, second: two.state })
+    await first.page.close()
+    await second.page.close()
+  },
   /** Hidden and visible again before it has let go. */
   async "a short look away"(volume) {
     const tab = await open(volume)

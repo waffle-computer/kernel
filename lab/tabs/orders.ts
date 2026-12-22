@@ -43,4 +43,6 @@ export interface FromDisk {
   /** `Date.now()` when the lock came, and when the file was open. */
   readonly lockAt?: number
   readonly openAt?: number
+  /** How long the mount itself took. */
+  readonly mountMs?: number
 }

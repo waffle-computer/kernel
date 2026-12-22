@@ -32,6 +32,8 @@ export interface Times {
   open?: number
   mounted?: number
   booted?: number
+  /** Of that, reading the volume. */
+  mountMs?: number
 }
 
 export interface TabOptions extends SystemOptions {
@@ -50,7 +52,10 @@ export class Tab {
   readonly view: View
   private disk: Worker | undefined
   private orders = new Int32Array(new SharedArrayBuffer(4))
+  /** The page may be stopped at any moment, so it must not have the volume. */
   private isHidden = false
+  /** Somebody may be looking. A tab that nobody sees does not take over. */
+  private isSeen = true
   private isCleared = false
   /** The storage process was started again while this tab could not open its file anew yet. */
   private isShaken = false
@@ -148,9 +153,10 @@ export class Tab {
   private async mount(setup: DiskSetup): Promise<Worker> {
     const mounted = this.next(DiskNews.MOUNTED, DiskNews.FAILED)
     this.tell({ mount: setup })
-    const { error } = await mounted
+    const { error, mountMs } = await mounted
     if (error !== undefined) throw new Error(error)
     this.times.mounted = Date.now()
+    this.times.mountMs = mountMs
     return this.disk!
   }
   private resume(): void {
@@ -193,23 +199,32 @@ export class Tab {
 
   // What the browser says
 
-  /** The page is hidden on a device that may stop it at any moment, or visible again. */
+  /** The page is hidden, or visible again. */
   setHidden(isHidden: boolean): void {
-    this.isHidden = isHidden
+    this.isHidden = isHidden && !this.options.keepsWhenHidden
+    this.isSeen = !isHidden
+    this.adjust()
+  }
+  /**
+   * The page is left, for good or into the browser's history. The disk Worker has to come back from its sleep: Chromium gives a
+   * Worker that does not two seconds before it ends it, and until then no tab gets the volume. It also saves what is not saved yet.
+   */
+  leave(): void {
+    this.isHidden = true
+    this.isSeen = false
     this.adjust()
   }
   /** One step towards what the page's visibility asks for. The disk Worker's answer to it calls this again. */
   private adjust(): void {
     if (this.isHidden && this.state === TabState.LEADING) {
-      if (this.options.keepsWhenHidden) return
       this.view.lead(undefined)
       this.order(Order.AWAY)
-    } else if (this.isHidden && this.state === TabState.FOLLOWING) {
+    } else if (!this.isSeen && this.state === TabState.FOLLOWING) {
       // It has nothing yet. A tab that nobody sees should not take over.
       this.disk?.terminate()
       this.disk = undefined
       this.become(TabState.AWAY)
-    } else if (!this.isHidden && this.state === TabState.AWAY) this.comeBack()
+    } else if (this.isSeen && this.state === TabState.AWAY) this.comeBack()
   }
   private isAway(): void {
     this.become(TabState.AWAY)

@@ -103,12 +103,14 @@ async function mount(setup: DiskSetup): Promise<void> {
   // The page learns by this one, which no other tab wants, that this Worker is gone.
   await holdDisk(setup.name)
   const kernel = new Kernel(setup.tables, DISK_OWNER)
+  const started = performance.now()
   const disk = openVolume(setup.memory, setup.at, STORE_OWNER, file)
   if (setup.checkpointAt) disk.checkpointAt = setup.checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
+  const mountMs = performance.now() - started
   mounted = { setup, disk, kernel }
   await markMade()
-  tell(DiskNews.MOUNTED)
+  tell(DiskNews.MOUNTED, { mountMs })
   await work(mounted)
 }
 
