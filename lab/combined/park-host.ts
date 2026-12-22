@@ -105,12 +105,17 @@ export class ParkHost extends Host {
     this.sliceEnd = performance.now() + this.sliceMs
     image.lenders = this.stay(image)
     for (const { image: home, lender } of this.behind.splice(0)) {
-      home.lenders.push(lender.shared ? whole(home, lender) : lender)
+      home.lenders.push(lender.shared ? this.whole(home, lender) : lender)
       home.lenders = this.stay(home)
       const last = home.lenders.pop()
       if (last) this.behind.push({ image: home, lender: last })
       else this.slots.give(home)
     }
+  }
+  private whole(home: Image, lender: Snapshot): Snapshot {
+    const all = whole(home, lender)
+    this.kernel.countMemory(heldBy(all) - heldBy(lender))
+    return all
   }
   private stay({ program, lenders }: Image): Snapshot[] {
     return lenders.filter((lender) => {
@@ -190,8 +195,11 @@ export class ParkHost extends Host {
     return next ?? this.goOn()
   }
   private goOn(): Image | undefined {
-    const last = this.behind.pop()
-    return last && this.resume(last.image, last.lender)
+    for (let last = this.behind.pop(); last; last = this.behind.pop()) {
+      const back = this.giveBack(last.image, last.lender)
+      if (back) return back
+    }
+    return undefined
   }
   /** Its parent is in the middle of a call, so the child needs another Worker. */
   protected started(child: Task): void {

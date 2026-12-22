@@ -147,7 +147,7 @@ export function makePlace(program: Program, calls: CombinedCalls, five: (caller:
 }
 
 /** Throws a `RangeError` when the engine has no room for its memory. */
-export function instantiate(program: Program, place: Place, entrance: Entrance | undefined): Image {
+export function instantiate(program: Program, place: Place, entrance: Entrance | undefined, grow: (image: Image, missing: number) => boolean): Image {
   engine.doing(Doing.NewInstance)
   const instance = new WebAssembly.Instance(program.module!, place.imports)
   engine.doing(Doing.Other)
@@ -184,16 +184,20 @@ export function makeForkable(image: Image): void {
   image.forkable = true
 }
 
+/** The size of its memory, in pages. */
+export const sizeOf = ({ place }: Image): number => place.guest.bytes.length / PAGE
 /** The size of the program that runs in it, in pages. Its memory may be larger. */
 export const pagesOf = ({ exports }: Image): number => exports.__waffle_pages.value
 
 const spareBytes: Uint8Array[] = []
+/** A larger one goes. Nobody would count it. */
+const MOST_SPARE = 1 << 23
 function room(length: number): Uint8Array {
   const spare = spareBytes.pop()
   return spare && spare.length >= length ? spare : new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
 }
-export function forget(snapshot: Snapshot): void {
-  if (spareBytes.length < 4) spareBytes.push(snapshot.bytes)
+export function forget({ bytes }: Snapshot): void {
+  if (spareBytes.length < 4 && bytes.length <= MOST_SPARE) spareBytes.push(bytes)
 }
 /** What a saved program takes, in pages. */
 export const heldBy = ({ ranges }: Snapshot): number => Math.ceil(ranges.reduce((sum, { from, end }) => sum + end - from, 0) / PAGE)
@@ -256,12 +260,6 @@ export function whole(image: Image, snapshot: Snapshot): Snapshot {
   const bytes = room(end - from)
   bytes.set(memory.subarray(from, end))
   return { ...snapshot, bytes, ranges: [{ from, end }], pages, shared: false }
-}
-
-/** Throws a `RangeError` when the engine has no room. */
-export function makeRoom({ exports, place }: Image, pages: number): void {
-  const missing = pages - place.guest.bytes.length / PAGE
-  if (missing > 0) exports.memory.grow(missing)
 }
 /** Give the program in `image` another size. What a larger one before it had beyond that is cleared. */
 function resize({ exports, place }: Image, pages: number): void {

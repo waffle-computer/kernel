@@ -6,7 +6,7 @@ import { BLOCK, type ExecRequest, GONE, type SpawnRequest, type StringBlock } fr
 import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EACCES, EAGAIN, ELOOP, ENOEXEC, FT_FILE, SignalMode } from "../abi/wire.ts"
+import { EACCES, EAGAIN, ELOOP, ENOEXEC, ENOMEM, FT_FILE, SignalMode } from "../abi/wire.ts"
 import { FileType, newStat, ROOT_INO } from "../files/src/store.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
 import type { Caller, FiveCalls } from "./core/five.ts"
@@ -15,8 +15,9 @@ import type { Files } from "./files.ts"
 import { Condemned, type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
 import { exited, F, FD_PREOPEN, FileKind, Job, MAX_FDS, MAX_SIGNAL, NONE, P, Signal, signaled, wasSignaled } from "./kernel/layout.ts"
 import {
-  adopt, type Compiled, engine, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, makeRoom, PAGE, Program, restore, rewind, save, type Snapshot,
+  adopt, type Compiled, engine, forget, type Image, instantiate, heldBy, isCaptured, makeForkable, makePlace, PAGE, pagesOf, Program, restore, rewind, save, type Snapshot,
 } from "./program.ts"
+import { MemoryBudget, type MemoryLimits } from "./memory-budget.ts"
 import { type SlotLimits, Slots } from "./slots.ts"
 import type { SystemImage } from "./system-image.ts"
 import { Task } from "./task.ts"
@@ -105,6 +106,7 @@ export abstract class Host implements Lifecycle {
   readonly calls: CombinedCalls
   private readonly five: (caller: Caller) => FiveCalls
   readonly slots: Slots
+  private readonly budget: MemoryBudget
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
   /** Those of the system image, by number. */
@@ -119,7 +121,8 @@ export abstract class Host implements Lifecycle {
   constructor(readonly kernel: Kernel, readonly files: Files, readonly image: SystemImage, protected readonly options: HostOptions) {
     this.meteredCalls = options.meteredCalls ?? 256
     this.spread = options.spread ?? Spread.BUSY
-    this.slots = new Slots(options.kept, options.checked ? (program) => this.untouched(program) : undefined)
+    this.budget = new MemoryBudget(kernel, options.memory)
+    this.slots = new Slots(options.kept, options.checked ? (program) => this.untouched(program) : undefined, (pages) => kernel.countMemory(-pages))
     kernel.onStarving = () => this.slots.makeRoom()
     engine.doing = (what) => kernel.doing(what)
     const calls = new CombinedCalls(kernel, files, image, this)
@@ -236,7 +239,7 @@ export abstract class Host implements Lifecycle {
     return this.make(program)
   }
   private make(program: Program): Image {
-    return instantiate(program, makePlace(program, this.calls, this.five, this.placement), this.entrance)
+    return instantiate(program, makePlace(program, this.calls, this.five, this.placement), this.entrance, (image, missing) => this.budget.grow(image, missing))
   }
   /** Bind an image to a process and make its signal handlers callable. */
   protected occupy(image: Image, p: Task): void {
@@ -251,15 +254,16 @@ export abstract class Host implements Lifecycle {
 
   private made(program: Program): Image {
     this.slots.counts.made++
-    return this.make(program)
+    return this.budget.made(program.first.pages, () => this.make(program))
   }
   /** An instance for `program` with room for `pages`, or undefined when the engine has none. */
   protected instance(program: Program, pages = 0): Image | undefined {
     for (let tries = 0; ; tries++) {
       try {
         const image = this.slots.take(program) ?? this.made(program)
-        makeRoom(image, pages)
-        return image
+        if (this.budget.fit(image, pages)) return image
+        this.slots.give(image)
+        throw new RangeError("no memory left")
       } catch (error) {
         if (error instanceof RangeError && tries < ROOM_TRIES) {
           this.counters.starved++
@@ -347,14 +351,20 @@ export abstract class Host implements Lifecycle {
   }
   /** It was killed while its child had its instance. */
   protected bury(lender: Snapshot): void {
-    forget(lender)
+    this.release(lender)
     lender.proc.over ??= signaled(this.kernel.proc(lender.proc.slot, P.Kill) || Signal.KILL)
     this.finish(lender.proc)
+  }
+  /** What was saved is not needed any more. */
+  protected release(snapshot: Snapshot): void {
+    this.kernel.countMemory(-heldBy(snapshot))
+    forget(snapshot)
   }
   // Fork
 
   forkReserve(p: Task): number {
     if (this.kernel.isFull) return -EAGAIN
+    if (!p.borrowed && !this.budget.hasRoom(pagesOf(p.image!))) return -ENOMEM
     makeForkable(p.image!)
     return 0
   }
@@ -363,11 +373,13 @@ export abstract class Host implements Lifecycle {
     this.counters.forks++
     const parent = image.place.seat.proc
     const saved = save(image, parent, parent.borrowed)
+    this.kernel.countMemory(heldBy(saved))
+    const slot = this.kernel.fork(parent.slot)
     parent.borrowed = false
     if (slot < 0) {
       parent.forkResult = slot
       rewind(image, saved.arena)
-      forget(saved)
+      this.release(saved)
       return
     }
     const child = this.child(parent, slot)
@@ -397,11 +409,30 @@ export abstract class Host implements Lifecycle {
     if (image) makeForkable(image)
     return image
   }
+  /** Give the instance back to the nearest process that waits for it. One whose own functions break down there is over. */
+  protected giveBack(image: Image, first: Snapshot | undefined): Image | undefined {
+    for (let lender = first; lender; lender = this.nextLender(image.lenders)) {
+      try {
+        return this.resume(image, lender)
+      } catch (error) {
+        if (error instanceof Condemned) throw error
+        this.outcome(image, error)
+        clearSeat(image.place.seat)
+        lender.proc.image = undefined
+        this.finish(lender.proc)
+      }
+    }
+    if (first) this.slots.give(image)
+    return undefined
+  }
   /** Put a saved process back into an instance. */
   protected resume(image: Image, snapshot: Snapshot): Image {
     this.occupy(image, snapshot.proc)
-    restore(image, snapshot)
-    forget(snapshot)
+    try {
+      restore(image, snapshot)
+    } finally {
+      this.release(snapshot)
+    }
     return image
   }
 
@@ -506,7 +537,7 @@ export abstract class Host implements Lifecycle {
     }
     this.counters.moved++
     this.forgetTask(p)
-    forget(snapshot)
+    this.release(snapshot)
     return true
   }
   /** Take the next process that was sent here. Answers its instance, ready to run. */

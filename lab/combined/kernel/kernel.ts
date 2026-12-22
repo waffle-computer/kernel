@@ -321,22 +321,21 @@ export class Kernel {
    * This Worker has `pages` more, or fewer. Only the Worker itself writes the word, so it needs no lock. It outlives
    * terminate(): the browser may take seconds to stop a Worker, and its memory is in use until then.
    */
-  setMemory(memories: number, pages: number, dropped: number): void {
-    const row = WORKER_BASE + this.worker * W.WORDS
-    Atomics.store(this.words, row + W.Memories, memories)
-    Atomics.store(this.words, row + W.Pages, pages)
-    Atomics.store(this.words, row + W.Dropped, dropped)
+  countMemory(pages: number): void {
+    Atomics.add(this.words, WORKER_BASE + this.worker * W.WORDS + W.Pages, pages)
   }
-
-  /** What all Workers can reach together, ended ones included until `recover`. */
-  memoryHeld(): { memories: number; pages: number } {
-    const held = { memories: 0, pages: 0 }
-    for (let worker = 0; worker < MAX_WORKERS; worker++) {
-      const row = WORKER_BASE + worker * W.WORDS
-      held.memories += Atomics.load(this.words, row + W.Memories)
-      held.pages += Atomics.load(this.words, row + W.Pages)
-    }
-    return held
+  /** What the programs of all Workers have together, in pages. An ended Worker's count until `recover`. */
+  memoryHeld(): number {
+    let pages = 0
+    for (let worker = 0; worker < MAX_WORKERS; worker++) pages += Atomics.load(this.words, WORKER_BASE + worker * W.WORDS + W.Pages)
+    return pages
+  }
+  /** Count `pages` more, unless all Workers together would then have more than `most`. Two that ask at once may both hear no. */
+  takeMemory(pages: number, most: number): boolean {
+    this.countMemory(pages)
+    if (this.memoryHeld() <= most) return true
+    this.countMemory(-pages)
+    return false
   }
 
   /** Asks all Workers that sleep to give up dead memories, and waits a moment for them. */

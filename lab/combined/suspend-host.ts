@@ -277,7 +277,9 @@ export class SuspendHost extends Host {
     const next = p.next && this.launch(p)
     if (next) this.enter(next)
     else this.suspended()
-    return lender && this.resume(image, lender)
+    const back = this.giveBack(image, lender)
+    if (lender && !back) this.suspended()
+    return back
   }
   protected started(child: Task): void {
     const image = this.launch(child)
@@ -294,21 +296,22 @@ export class SuspendHost extends Host {
     this.counters.splits++
     // The child keeps computing: the parent does not have to share a Worker with it.
     if (childGoesOn && lenders.length === 0 && this.sendCaptured(image.program, lender, false)) return
-    queueMicrotask(() => {
-      if (this.calls.gone(lender.proc)) {
-        this.bury(lender)
-        for (const each of lenders) this.bury(each)
-        return
-      }
-      const home = this.second(image.program, lender.pages)
-      if (!home) {
-        lender.proc.over = signaled(Signal.KILL)
-        this.bury(lender)
-        return
-      }
-      home.lenders = lenders
-      this.resumed()
-      this.enter(this.resume(home, lender))
-    })
+    queueMicrotask(() => this.moveIn(image.program, lenders.concat(lender)))
+  }
+  /** The last of `lenders` that lives gets an instance, and the others wait behind it. One for which there is no room ends. */
+  private moveIn(program: Program, lenders: Snapshot[]): void {
+    for (let lender = this.nextLender(lenders); lender; lender = this.nextLender(lenders)) {
+      const home = this.second(program, lender.pages)
+      if (home) return this.goHome(home, lenders, lender)
+      lender.proc.over = signaled(Signal.KILL)
+      this.bury(lender)
+    }
+  }
+  private goHome(home: Image, lenders: Snapshot[], first: Snapshot): void {
+    home.lenders = lenders
+    this.resumed()
+    const back = this.giveBack(home, first)
+    if (back) this.enter(back)
+    else this.suspended()
   }
 }
