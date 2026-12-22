@@ -59,7 +59,7 @@ export class Checkpoint {
     putInode(this.out, w, this.at, ino, NO_CUT)
     w[r + I.SAVED] = 1
     if (w[r + I.MODE]! >>> 16 !== FileType.LINK) return
-    putText(this.out, w, this.at.page + w[r + I.DIRECT]! * PAGE_WORDS, ino, new Float64Array(w.buffer, (r + I.SIZE) * 4, 1)[0]!)
+    putText(this.out, w, this.at.page + w[r + I.DIRECT]! * PAGE_WORDS, ino, new Float64Array(w.buffer, w.byteOffset + (r + I.SIZE) * 4, 1)[0]!)
   }
 
   private copyNames(): void {

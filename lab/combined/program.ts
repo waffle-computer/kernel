@@ -4,6 +4,7 @@ import { Guest } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import { extractRewindMap, lazyOrdinalsOf } from "../../packages/waffle/interrupt/rewind-map.ts"
 import type { CombinedCalls } from "./calls.ts"
+import type { Caller, FiveCalls } from "./core/five.ts"
 import { makeGuestImports } from "./imports.ts"
 import { Doing } from "./kernel/layout.ts"
 import { type FirstMemory, prepare, prepareCompanion, RESET, SIZE_CALLS, SizeCall } from "./prepare.ts"
@@ -154,10 +155,10 @@ function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>
   } }
 }
 
-export function makePlace(program: Program, calls: CombinedCalls, placement: Placement<Task>): Place {
+export function makePlace(program: Program, calls: CombinedCalls, five: (caller: Caller) => FiveCalls, placement: Placement<Task>): Place {
   const seat: Seat<Task> = { proc: undefined as unknown as Task, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0 }
   const guest = new Guest()
-  return { seat, guest, imports: makeGuestImports(program.wanted, seat, guest, calls, placement) }
+  return { seat, guest, imports: makeGuestImports(program.wanted, seat, guest, calls, five({ seat, guest }), placement) }
 }
 
 /** Throws a `RangeError` when the engine has no room for its memory. */
