@@ -94,6 +94,8 @@ class SharedRelay {
   private readonly worker: Worker
   /** Live bridges by connection id: their dispose, for relay-reported failures. */
   private readonly members = new Map<number, () => Promise<void>>()
+  /** Execs that keep the relay for a new program whose bridge does not exist yet. */
+  private readonly holds = new Set<object>()
   /** Removed bridges waiting for the relay to acknowledge their drop. */
   private readonly drops = new Map<number, ReturnType<typeof Promise.withResolvers<void>>>()
   private readonly exit = Promise.withResolvers<boolean>()
@@ -117,7 +119,9 @@ class SharedRelay {
     this.worker.onerror = () => {
       this.removeFromRegistry()
       this.resolveIdentified()
+      this.holds.clear()
       for (const dispose of Array.from(this.members.values())) void dispose().catch(() => {})
+      this.releaseIfUnused()
     }
     this.worker.onmessage = ({
       data,
@@ -149,7 +153,7 @@ class SharedRelay {
   /** Resolves once the relay dropped the connection, or once its Worker was terminated. */
   remove(id: number): Promise<void> {
     const known = this.members.delete(id)
-    if (!this.members.size) return this.stop()
+    if (this.unused) return this.stop()
     if (!known) return Promise.resolve()
     const dropped = Promise.withResolvers<void>()
     this.drops.set(id, dropped)
@@ -161,9 +165,22 @@ class SharedRelay {
     return dropped.promise
   }
 
-  /** Stop a freshly created relay if bridge setup failed before `add()`. */
-  releaseIfEmpty(): void {
-    if (!this.members.size) void this.stop().catch(() => {})
+  /** Keeps the relay running, with or without a bridge, until the result is called or it fails. */
+  hold(): () => void {
+    const hold = {}
+    this.holds.add(hold)
+    return () => {
+      if (this.holds.delete(hold)) this.releaseIfUnused()
+    }
+  }
+
+  private get unused(): boolean {
+    return !this.members.size && !this.holds.size
+  }
+
+  /** Stop the relay if bridge setup failed before `add()`, or once the last hold ended. */
+  releaseIfUnused(): void {
+    if (this.unused) void this.stop().catch(() => {})
   }
 
   private installExitWitness(locksOverride?: LockManager): void {
@@ -359,7 +376,7 @@ function createBridge(
     relay = relayFor(worker, locksOverride)
     state = new Int32Array((allocate ?? allocateSharedControl)(NOTIFICATION_STATE_BYTES))
   } catch (error) {
-    relay?.releaseIfEmpty()
+    relay?.releaseIfUnused()
     channel.port1.close()
     channel.port2.close()
     throw error
@@ -398,12 +415,12 @@ function createBridge(
 }
 
 /**
- * Start the relay Worker if none runs, while the caller can still be refused without harm. The
- * result stops it again unless a bridge has joined.
+ * Keep the page's relay until the result is called, and start it if none runs. An exec passes the
+ * relay from its old program to its new one this way. Without it the relay stops with the old
+ * program and may still hold its Worker slot when the new one asks for another.
  */
-export function startNotificationRelay(source?: WorkerSource): () => void {
-  const relay = relayFor(serviceWorkerSource(RuntimeService.Notification, source))
-  return () => relay.releaseIfEmpty()
+export function holdNotificationRelay(source?: WorkerSource): () => void {
+  return relayFor(serviceWorkerSource(RuntimeService.Notification, source)).hold()
 }
 
 /** Page-owned. No guest closure is needed to fence or stop forwarding to the guest. */

@@ -200,6 +200,7 @@ class ControlledNotificationWorker {
   private readonly clientId: string
   private readonly reportClient: boolean
   private readonly reportGate?: Promise<void>
+  private readonly failPost?: () => boolean
 
   constructor(
     options: {
@@ -208,6 +209,7 @@ class ControlledNotificationWorker {
       readonly clientId?: string
       readonly reportClient?: boolean
       readonly reportGate?: Promise<void>
+      readonly failPost?: () => boolean
     } = {},
   ) {
     this.autoExitOnTerminate = options.autoExitOnTerminate ?? true
@@ -215,6 +217,7 @@ class ControlledNotificationWorker {
     this.clientId = options.clientId ?? "notify-worker"
     this.reportClient = options.reportClient ?? true
     this.reportGate = options.reportGate
+    this.failPost = options.failPost
   }
 
   addEventListener(type: string, listener: EventListener): void {
@@ -236,7 +239,9 @@ class ControlledNotificationWorker {
         if (this.terminated || this.exited) return
         this.onmessage?.(new MessageEvent("message", { data: { id, type: "dropped" } }))
       })
+      return
     }
+    if (this.failPost?.()) throw new Error("injected notification attach refusal")
   }
 
   terminate(): void {
@@ -366,7 +371,7 @@ interface InPlaceBrokerHarnessOptions {
   readonly stopUnwindMs?: number
   readonly processesPrivate?: () => boolean
   readonly cleanup?: () => void | Promise<void>
-  readonly failNotificationFactory?: () => boolean
+  readonly failNotificationPost?: () => boolean
   readonly failWorkerTerminate?: () => Error | undefined
   readonly failSecondPost?: () => boolean
   /** Native slots the page has. A stopped Worker keeps its slot until its exit. */
@@ -423,10 +428,7 @@ function createInPlaceBrokerHarness(opts: InPlaceBrokerHarnessOptions = {}) {
           throw quotaExceededError(`no slot for ${workerOptions?.name}`)
         }
         if (workerOptions?.name === "waffle-notify") {
-          if (opts.failNotificationFactory?.()) {
-            throw new Error("injected notification attach refusal")
-          }
-          const relay = new ControlledNotificationWorker()
+          const relay = new ControlledNotificationWorker({ failPost: opts.failNotificationPost })
           notifyWorkers.push(relay)
           return relay.asWorker()
         }
@@ -1815,7 +1817,7 @@ test(
     // 2. Failed successor attach() AFTER WorkerAdmissions.forLaunch deleted WeakMap entry.
     {
       let failNotify = false
-      const h = createInPlaceBrokerHarness({ failNotificationFactory: () => failNotify })
+      const h = createInPlaceBrokerHarness({ failNotificationPost: () => failNotify })
       try {
         const { pid, transport1, worker1 } = await h.launchGen1()
         const { transport2, reservation } = h.reserveGen2(pid, transport1)

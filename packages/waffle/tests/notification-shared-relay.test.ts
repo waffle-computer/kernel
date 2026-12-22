@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, expect, test } from "bun:test"
 import { notificationParker } from "./fixtures/notification-park.js"
-import { createNotificationBridge, type NotificationBridge } from "../browser/notification-relay.js"
+import {
+  createNotificationBridge,
+  holdNotificationRelay,
+  type NotificationBridge,
+} from "../browser/notification-relay.js"
 import {
   onAbandonedTest,
   realGlobalWorker,
@@ -167,6 +171,50 @@ for (const [name, message] of malformed)
       await healthy.bridge.dispose()
     }
   })
+
+test("a held relay outlives its last bridge, serves the next one, and stops with the last user", async () => {
+  const old = await guest()
+  const release = holdNotificationRelay(relayUrl)
+  await old.bridge.dispose()
+  expect(terminated).toEqual([])
+  const next = await guest()
+  try {
+    expect(relays()).toHaveLength(1)
+    expect(await forwarded(next)).toBe(true)
+    release()
+    expect(terminated).toEqual([])
+  } finally {
+    await next.bridge.dispose()
+  }
+  expect(terminated).toEqual([relayUrl])
+})
+
+test("a hold with no bridge starts a relay and stops it", () => {
+  const release = holdNotificationRelay(relayUrl)
+  expect(relays()).toHaveLength(1)
+  expect(terminated).toEqual([])
+  release()
+  release()
+  expect(terminated).toEqual([relayUrl])
+})
+
+test("a held relay that fails stops and settles the bridges it still owes an answer", async () => {
+  // This relay never acknowledges drops.
+  const stalled = new URL("./fixtures/notification-stalled-worker.ts", import.meta.url).href
+  const bridge = createNotificationBridge(stalled)
+  const release = holdNotificationRelay(stalled)
+  const closed = bridge.dispose()
+  expect(await within(closed, 50)).toBe("pending")
+  liveWorkers[0]!.onerror!(new ErrorEvent("error"))
+  expect(await within(closed, 1000)).toBe("settled")
+  expect(terminated).toEqual([stalled])
+  // The hold's late end must not touch the relay that replaced it.
+  const next = createNotificationBridge(stalled)
+  release()
+  expect(terminated).toEqual([stalled])
+  await next.dispose()
+  expect(terminated).toEqual([stalled, stalled])
+})
 
 test("termination of the last connection settles earlier unacknowledged drops with its result", async () => {
   // This relay never acknowledges drops, so the first removal waits on termination.
