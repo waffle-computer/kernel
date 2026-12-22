@@ -24,6 +24,7 @@ const TARGETS: Readonly<Record<string, string>> = {
   "main-memory": "waffle/?fs=memory",
   "main-opfs": "waffle/?fs=opfs",
   "unkernel": "unkernel/?",
+  "v86": "v86/?",
 }
 const PAGE_LIMIT_MS = 240_000
 const HERE = import.meta.dir

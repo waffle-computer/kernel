@@ -1,0 +1,25 @@
+#!/bin/sh
+# Stands in for a compiler: as many processes for a file as a small one starts, and it reads and writes the same files.
+out= mode=link from=
+while [ $# -gt 0 ]; do
+  case $1 in
+  -o) out=$2; shift ;;
+  -c) mode=object ;;
+  -E) mode=text ;;
+  --version) echo 'cc (stand-in) 1.0'; exit 0 ;;
+  -V|-version|-qversion|-v|-print*) exit 1 ;;
+  *.c|*.o|*.h|*.a) from="$from $1" ;;
+  esac
+  shift
+done
+[ "$from" ] || exit 1
+for f in $from; do [ -f "$f" ] || { echo "cc: $f: not found" >&2; exit 1; }; done
+# What the C library behind it lacks. The rest is there.
+grep -e ac_nonexistent -e '(void) strchr' -e '<sys/stream.h>' -e '<sys/pte.h>' -e 'char tgetent' -e 'char wcwidth ' $from >/dev/null && { echo "cc: not declared" >&2; exit 1; }
+case $mode in
+text) cat $from | sed '/^#/d' ;;
+object) [ "$out" ] || { out=${from##*[/ ]}; out=${out%.c}.o; }
+  sed -e 's/[ 	][ 	]*/ /g' -e '/^ *$/d' $from | cksum >"$out" ;;
+link) : ${out:=a.out}
+  cp "$0" "$out" && { echo '#!/bin/sh'; echo 'exit 0'; } >"$out" ;;
+esac
