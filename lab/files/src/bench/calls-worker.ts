@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 import { Layout } from "../shared/layout.ts"
 import { LogFile, LogWriter } from "../shared/log-file.ts"
+import { OwnerStore } from "../shared/owner-store.ts"
 import { ReadMode, SharedStore } from "../shared/shared-store.ts"
 import { newStat, OpenFlag, ROOT_INO, Store } from "../store.ts"
 import { buildTree, checkCopy, must, seedTree } from "../tree-input.ts"
@@ -10,7 +11,9 @@ import { runProgram } from "../wasi.ts"
 import { summary, Summary } from "./stats.ts"
 
 export interface CallsOrder {
-  kind: "tree" | "shared"
+  kind: "tree" | "shared" | "owner"
+  lane?: SharedArrayBuffer
+  bell?: SharedArrayBuffer
   readMode?: ReadMode
   durable: boolean
   memory?: SharedArrayBuffer
@@ -27,6 +30,7 @@ async function makeStore(order: CallsOrder): Promise<Store> {
     store.onSync = () => store.waitSync(store.askSync())
     return store
   }
+  if (order.kind === "owner") return new OwnerStore(order.memory!, order.at!, order.owner, order.lane!, order.bell!)
   const store = new TreeStore()
   if (!order.durable) return store
   const root = await navigator.storage.getDirectory()
@@ -81,13 +85,11 @@ async function run(order: CallsOrder): Promise<unknown> {
 
 /** One call at a time, in batches of 200, after the programs have warmed the store up. */
 function singleCalls(store: Store, budget: number): Record<string, Summary> {
-  const file = "work/tree/d03/f05.ts"
   const dir = must(store.open(ROOT_INO, "work/tree", OpenFlag.READ | OpenFlag.DIRECTORY, 0), "open tree")
   const root = ROOT_INO
   const first = nameIn(store, dir)
   const sub = must(store.open(ROOT_INO, `work/tree/${first}`, OpenFlag.READ | OpenFlag.DIRECTORY, 0), "open sub")
   const path = `/work/tree/${first}/${nameIn(store, sub)}`
-  void file
   const s = newStat()
   const page = new Uint8Array(4096).fill(3)
   const little = new Uint8Array(100).fill(4)

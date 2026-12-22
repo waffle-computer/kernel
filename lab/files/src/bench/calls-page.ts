@@ -1,4 +1,5 @@
 import { DiskState, Head, LAB_SIZES, layoutOf } from "../shared/layout.ts"
+import { Bell, LANE_BYTES } from "../shared/owner-store.ts"
 import { ReadMode, SharedStore } from "../shared/shared-store.ts"
 import type { CallsOrder } from "./calls-worker.ts"
 
@@ -30,6 +31,23 @@ async function shared(durable: boolean, readMode: ReadMode, budget: number): Pro
     disk?.terminate()
   }
 }
+/** Option 2: a second Worker makes every change. `spinMs` is how long it looks for more work before it sleeps. */
+async function owned(spinMs: number, budget: number): Promise<unknown> {
+  const at = layoutOf(LAB_SIZES)
+  const memory = new SharedArrayBuffer(at.bytes)
+  SharedStore.format(memory, at, false)
+  const lane = new SharedArrayBuffer(LANE_BYTES)
+  const bell = new SharedArrayBuffer(Bell.WORDS * 4)
+  const keeper = new Worker("/lab-owner-worker.js", { type: "module" })
+  const program = new Worker("/calls-worker.js", { type: "module" })
+  try {
+    await talk(keeper, { memory, at, lanes: [{ lane, owner: 2 }], bell, spinMs }, "ready")
+    return await talk(program, { kind: "owner", durable: false, memory, at, owner: 2, lane, bell, budget } satisfies CallsOrder, "ok")
+  } finally {
+    program.terminate()
+    keeper.terminate()
+  }
+}
 async function tree(durable: boolean, budget: number): Promise<unknown> {
   const program = new Worker("/calls-worker.js", { type: "module" })
   try {
@@ -45,6 +63,8 @@ async function tree(durable: boolean, budget: number): Promise<unknown> {
     "4 tree, RAM": () => tree(false, budget),
     "3 shared, RAM": () => shared(false, ReadMode.SEQUENCE, budget),
     "3 shared, lock for reads, RAM": () => shared(false, ReadMode.LOCK, budget),
+    "2 one owner Worker that sleeps when idle, RAM": () => owned(0, budget),
+    "2 one owner Worker that looks for work for 1 ms, RAM": () => owned(1, budget),
     "4 tree, OPFS": () => tree(true, budget),
     "3 shared, OPFS": () => shared(true, ReadMode.SEQUENCE, budget),
   }
