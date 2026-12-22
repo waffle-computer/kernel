@@ -26,7 +26,7 @@ export interface SealedNode {
   readonly linkTo?: bigint
 }
 
-export interface SealedEntry {
+interface SealedEntry {
   readonly name: Uint8Array
   readonly node: SealedNode
 }

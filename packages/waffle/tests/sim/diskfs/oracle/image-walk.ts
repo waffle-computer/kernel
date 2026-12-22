@@ -21,7 +21,7 @@ import { DiskProperty } from "./properties.js"
 
 export type TreeName = keyof DiskfsRoots
 
-export interface TreeRecord {
+interface TreeRecord {
   readonly key: Uint8Array
   readonly value: Uint8Array
 }

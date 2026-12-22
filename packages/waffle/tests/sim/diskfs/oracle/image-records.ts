@@ -28,7 +28,7 @@ import { DiskProperty } from "./properties.js"
 const OWNER_OFFSET = 1
 const RECEIPT_NAME_OFFSET = 5
 
-export interface NameRecord extends DirEntryRecord {
+interface NameRecord extends DirEntryRecord {
   readonly parent: bigint
   readonly name: string
 }

@@ -52,7 +52,7 @@ export interface Violation {
   readonly detail: string
 }
 
-export interface DiskPromise {
+interface DiskPromise {
   /** What must hold. */
   readonly holds: string
   /** Where the repository says so. */

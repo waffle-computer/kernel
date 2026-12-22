@@ -31,8 +31,8 @@ interface ModelNode {
   readonly entries: Map<string, ModelNode>
 }
 
-export const ReceiptEffect = { PUBLISHED: "published", DETACHED: "detached-tree" } as const
-export type ReceiptEffect = (typeof ReceiptEffect)[keyof typeof ReceiptEffect]
+const ReceiptEffect = { PUBLISHED: "published", DETACHED: "detached-tree" } as const
+type ReceiptEffect = (typeof ReceiptEffect)[keyof typeof ReceiptEffect]
 
 export interface ExpectedReceipt {
   readonly mutationSeq: bigint
