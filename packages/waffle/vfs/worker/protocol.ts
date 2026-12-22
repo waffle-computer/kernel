@@ -268,6 +268,9 @@ export interface ViewPortRevoke {
   readonly kind: typeof ViewPortMessageKind.Revoke
 }
 
+/** How the names of a kernel Worker's lifetime locks start. */
+export const KERNEL_LIFETIME = "waffle-vfs-kernel"
+
 /**
  * The kernel Worker's exit lock (exit-lock.ts): `holdExitLock` is answered with an `exit-lock`
  * notification once the Worker holds `name` for its life; `releaseExitLock` lets it go when the

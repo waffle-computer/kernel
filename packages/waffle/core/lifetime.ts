@@ -41,6 +41,9 @@ export interface LifetimeArm {
   readonly anchors: readonly string[]
 }
 
+/** How the exit lock names of every incarnation under `prefix` start. */
+export const exitLockPrefix = (prefix: string): string => `${prefix}-exit-`
+
 /** Anchors the owner holds at once, so that one stolen anchor never leaves it without a proof. */
 const ANCHORS = 2
 /** Pace of the backstop re-check. It only re-reads the proof; time alone never reports an exit. */
@@ -243,7 +246,7 @@ export class LifetimeAnchors {
     prefix: string,
   ) {
     const anchors = Array.from({ length: ANCHORS }, () => `${prefix}-anchor-${crypto.randomUUID()}`)
-    this.arm = { exit: `${prefix}-exit-${crypto.randomUUID()}`, anchors }
+    this.arm = { exit: `${exitLockPrefix(prefix)}${crypto.randomUUID()}`, anchors }
     this.threadScoped = queryIsThreadScoped(locks)
     this.live = new Set(anchors)
     for (const anchor of anchors) this.holdAnchor(anchor)

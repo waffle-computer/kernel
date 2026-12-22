@@ -9,7 +9,7 @@ import {
   WorkerLifetimeType,
   type WorkerLifetimeReply,
 } from "../../core/worker-exit-lock.js"
-import { LifetimeAnchors, lifetimeLocks } from "../../core/lifetime.js"
+import { exitLockPrefix, LifetimeAnchors, lifetimeLocks } from "../../core/lifetime.js"
 import { MessageChannelConstructor } from "../../proc/intrinsics/host.js"
 import { Errno, VfsErrnoError } from "../errno.js"
 import type { LastRefDrop } from "../kernel/ofd.js"
@@ -68,6 +68,7 @@ import {
   type KernelWorkerNotification,
   type OwnedKernelInit,
   KERNEL_EXITED,
+  KERNEL_LIFETIME,
   type KernelExitLockMessage,
   KernelRequestType,
   type KernelWorkerRequest,
@@ -576,7 +577,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
     if (this.ownedLocks) return this.watchLifetime(this.ownedLocks, mountsDisk)
     const locks = lifetimeLocks()
     if (!locks) return
-    const name = `waffle-vfs-kernel-exit-${crypto.randomUUID()}`
+    const name = `${exitLockPrefix(KERNEL_LIFETIME)}${crypto.randomUUID()}`
     this.exitWatch = { name, withdraw: new AbortController() }
     // Sent before `init`; the Worker answers with an `exit-lock` notification naming it.
     const hold: KernelExitLockMessage = { type: "holdExitLock", name, mountsDisk }
@@ -595,7 +596,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
   }
 
   private watchLifetime(locks: LockManager, mountsDisk: boolean): void {
-    const anchors = new LifetimeAnchors(locks, "waffle-vfs-kernel")
+    const anchors = new LifetimeAnchors(locks, KERNEL_LIFETIME)
     const ready = Promise.withResolvers<void>()
     const exited = Promise.withResolvers<void>()
     void exited.promise.catch(() => {})

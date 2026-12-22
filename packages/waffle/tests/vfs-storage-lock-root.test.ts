@@ -9,11 +9,11 @@ import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 import { RuntimeStartupStage } from "../vfs/shared/startup-stage.js"
 import { lockEligibleDisk } from "../vfs/worker/disk-open.js"
 import type { HoldKernelLifetime } from "../vfs/worker/exit-lock.js"
-import { installVfsKernelWorker } from "../vfs/worker/kernel-worker.js"
 import type { KernelExitLockMessage } from "../vfs/worker/protocol.js"
 import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { catalogMountHarness, diskMount, rejection } from "./fixtures/catalog-mount-harness.js"
 import type { FakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
+import { kernelWorker } from "./fixtures/installed-kernel-worker.js"
 import { lockReleased } from "./fixtures/opfs-volume.js"
 import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 
@@ -25,26 +25,6 @@ const LOCK = workspaceLockName(WORKSPACE)
 
 /** What a browser says when it cannot reach the site's storage for a moment. */
 const unknownError = () => new DOMException("A transient failure", "UnknownError")
-
-type KernelScope = Parameters<typeof installVfsKernelWorker>[0]
-
-/** A kernel Worker in this realm that takes its lifetime locks when the page asks, as a real one. */
-function kernelWorker(host?: Parameters<typeof installVfsKernelWorker>[1]): Worker {
-  const listeners = { onmessage: undefined as ((event: MessageEvent) => void) | undefined }
-  const event = (data: unknown) => new MessageEvent("message", { data })
-  const scope: KernelScope = {
-    onmessage: null,
-    postMessage: (message) => queueMicrotask(() => listeners.onmessage?.(event(message))),
-  }
-  const kernel = installVfsKernelWorker(scope, host)
-  const worker = Object.assign(listeners, {
-    postMessage: (message: unknown) => scope.onmessage?.(event(message)),
-    terminate: () => void kernel.dispose().catch(ignore),
-    addEventListener: ignore,
-    removeEventListener: ignore,
-  })
-  return worker as unknown as Worker
-}
 
 /** A filesystem whose kernel is `worker`, with its startup stages and losses in order. */
 function openFilesystem(

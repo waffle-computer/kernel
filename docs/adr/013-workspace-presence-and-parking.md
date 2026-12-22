@@ -76,12 +76,19 @@ sequence before touching the filesystem. Opening a volume only reads the token, 
 changed nothing leaves it alone, and a read-only volume never writes it. A parked writable volume
 stamps its token at detach.
 
-When the page becomes visible, the kernel takes each lock back without waiting, reopens each volume
-without creating it, and compares tokens. It resumes in place only when every volume still holds the
-token it left. Otherwise the runtime has lost its workspaces: waiting requests fail `OWNER_LOST`,
-each volume closes and releases its lock only once its I/O Worker is done with the files, all before
-the page hears, and `filesystem.onOwnershipLost` reports `superseded` (a held lock, a removed
-workspace or a foreign token), `storage-lost` (the volume is gone) or `fault`. After `superseded`
+When the page becomes visible, the kernel takes each lock back, reopens each volume without creating
+it, and compares tokens. It asks for a lock without waiting. If the lock is held, one lock query tells
+whether the holder's page is gone: a page keeps a request queued on its kernel Worker's exit lock for
+as long as both live. A closed tab's Worker holds its locks for a moment longer, 2 to 55 ms in
+desktop browsers. So the kernel waits up to one second for it, and the token then decides, as ext4's
+multi-mount protection waits to see whether the sequence still changes. It does not wait for a page
+that lives, for a holder without an exit lock, or behind another owner in line.
+
+The page resumes in place only when every volume still holds the token it left. Otherwise the runtime
+has lost its workspaces: waiting requests fail `OWNER_LOST`, each volume closes and releases its lock
+only once its I/O Worker is done with the files, all before the page hears, and
+`filesystem.onOwnershipLost` reports `superseded` (a lock another owner keeps, a removed workspace or a
+foreign token), `storage-lost` (the volume is gone) or `fault`. After `superseded`
 the page boots a new runtime from storage; after `storage-lost` it needs a reload first (see [After
 the site's data is cleared](#after-the-sites-data-is-cleared)). Disposing a parked runtime fails the
 waiting requests with `ECANCELED` and keeps what the park committed; work applied in memory since

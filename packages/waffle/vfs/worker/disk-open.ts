@@ -1,13 +1,16 @@
+import { exitLockPrefix } from "../../core/lifetime.js"
 import type { ExtentDisk } from "../diskfs/disk.js"
 import { admitOnly, type LockRoot } from "../diskfs/lock-root.js"
 import type { RootAdmission } from "../diskfs/opfs-layout.js"
 import { pageOpfsControl, type OpfsExtentDisk } from "../diskfs/opfs-disk.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
+import { requireWebLocks } from "../diskfs/storage-availability.js"
 import { CatalogRowState, readCatalogEntry } from "../diskfs/workspace-catalog.js"
 import {
   acquireWorkspaceLock,
   strandWorkspaceLock,
   WorkspaceBusy,
+  workspaceLockName,
 } from "../diskfs/workspace-lock.js"
 import { Errno, isVfsErrnoError, VfsErrnoError } from "../errno.js"
 import {
@@ -20,7 +23,11 @@ import {
 import { VfsErrorCode } from "../shared/error-code.js"
 import { StorageBackend } from "../types.js"
 import type { PageRequests } from "./page-request.js"
-import type { KernelWorkerInitConfig, KernelWorkerMountConfig } from "./protocol.js"
+import {
+  KERNEL_LIFETIME,
+  type KernelWorkerInitConfig,
+  type KernelWorkerMountConfig,
+} from "./protocol.js"
 import type { ParkableStorage, WorkspaceLockHold } from "../ownership/storage-park.js"
 
 const MAX_WORKSPACE_ID_BYTES = 1024
@@ -213,6 +220,55 @@ async function waitForWorkspaceLock(
   }
   onLockWait()
   return acquireWorkspaceLock(workspace, WorkspaceBusy.WAIT, signal)
+}
+
+/**
+ * How long a page that comes back waits for the Workers of a closed page to end. Desktop browsers
+ * took 2 to 55 ms, also with a Worker in the middle of a long task. A slow phone may need several
+ * times that. Only a Worker that hardly ends, or one of a page WebKit suspended, uses up the bound.
+ */
+const CLOSED_PAGE_GRACE_MS = 1_000
+
+const KERNEL_EXIT_LOCK = exitLockPrefix(KERNEL_LIFETIME)
+
+/**
+ * Lock a parked volume's workspace again with `lock`, which fails `WORKSPACE_BUSY` when another
+ * owner still holds it after the grace it is given. Another page that lives, or waits for the lock,
+ * has taken the workspace over, so that fails at once. A closed page's Worker only has yet to
+ * end: its lock is worth a short wait, and the token in `meta` then tells whether it wrote.
+ */
+export async function relockDisk<Locked>(
+  workspace: string,
+  cancelled: AbortSignal,
+  lock: (reloadGraceMs: number) => Promise<Locked>,
+): Promise<Locked> {
+  try {
+    return await lock(0)
+  } catch (error) {
+    if (!(error instanceof VfsError) || error.code !== VfsErrorCode.WorkspaceBusy) throw error
+    const left = leftByClosedPage(workspace).catch(() => false)
+    if (!(await raceAbort(left, cancelled, "Diskfs open cancelled"))) throw error
+  }
+  return lock(CLOSED_PAGE_GRACE_MS)
+}
+
+/**
+ * Whether the workspace lock is free by now, or its holder is a kernel Worker whose page is gone.
+ * A page keeps a request queued on its kernel Worker's exit lock for as long as both live. False
+ * for a holder without such a lock, which tells nothing, and when somebody already waits for the
+ * workspace, since that owner gets it next.
+ */
+async function leftByClosedPage(workspace: string): Promise<boolean> {
+  const locks = requireWebLocks("Web Locks API is unavailable for workspace liveness")
+  const { held = [], pending = [] } = await locks.query()
+  const name = workspaceLockName(workspace)
+  if (pending.some((lock) => lock.name === name)) return false
+  const holder = held.find((lock) => lock.name === name)
+  if (!holder) return true
+  const exit = held.find(
+    (lock) => lock.clientId === holder.clientId && lock.name?.startsWith(KERNEL_EXIT_LOCK),
+  )
+  return exit !== undefined && !pending.some((lock) => lock.name === exit.name)
 }
 
 /** A workspace disk under its exclusive lock, and how to close it and its I/O transport. */

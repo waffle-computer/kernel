@@ -349,9 +349,10 @@ is full, the page keeps its storage and its locks and tries again about once a s
 owner waits until the writes are saved. Closing the handles takes tens of milliseconds each in
 Firefox, so a workspace with many open files parks more slowly there.
 
-When the page becomes visible again, the kernel takes each lock back without waiting and reopens
-the volume. It resumes in place, waiting requests included, only when nobody has written the
-workspace since the park. Otherwise the runtime has lost its workspaces: pending and later calls
+When the page becomes visible again, the kernel takes each lock back and reopens the volume. It does
+not wait for a lock that another open page holds. If a tab that was just closed still holds it, the
+kernel waits up to a second for that tab's Worker to end. The page resumes in place, waiting requests
+included, only when nobody has written the workspace since the park. Otherwise the runtime has lost its workspaces: pending and later calls
 reject with `OWNER_LOST`, the status becomes `"failed"`, and `filesystem.onOwnershipLost` receives
 an `OwnerLoss` with one of these reasons:
 

@@ -78,6 +78,7 @@ import {
   diskWorkspaceId,
   lockEligibleDisk,
   openOpfsVolume,
+  relockDisk,
   type OpenedDisk,
   type OpfsVolumeHost,
 } from "./disk-open.js"
@@ -1477,18 +1478,20 @@ export class VfsKernelWorkerHost {
     return this.storageParkLoading
   }
 
-  /** Take a parked volume's lock again only if it is free and its workspace is still eligible. */
+  /** Take a parked volume's lock again, as `relockDisk` allows, if its workspace is still eligible. */
   private async relockDisk(
     volume: ParkableVolume,
     signal: AbortSignal,
   ): Promise<(() => void) | undefined> {
-    const config = { ...this.config, onBusy: WorkspaceBusy.ERROR, reloadGraceMs: 0 }
-    const { unlockDisk } = await this.lockDisk(
-      volume.workspace,
-      volume.spec,
-      config,
-      signal,
-      (id) => this.page.completeCatalogPublication(id, signal),
+    const { workspace, spec } = volume
+    const { unlockDisk } = await relockDisk(workspace, signal, (reloadGraceMs) =>
+      this.lockDisk(
+        workspace,
+        spec,
+        { ...this.config, onBusy: WorkspaceBusy.ERROR, reloadGraceMs },
+        signal,
+        (id) => this.page.completeCatalogPublication(id, signal),
+      ),
     )
     return unlockDisk
   }

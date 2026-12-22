@@ -41,8 +41,8 @@ export interface StorageParkHost {
    */
   mounting(): ReadonlySet<Promise<void>>
   /**
-   * Take `volume`'s workspace lock again, only if it is free and the workspace is still
-   * eligible (a catalog row still `ACTIVE`). Answers the lock's release.
+   * Take `volume`'s workspace lock again, only if it is free, or a closed page's Worker lets it go
+   * soon, and the workspace is still eligible (a catalog row still `ACTIVE`). Answers its release.
    */
   relock(volume: ParkableVolume, signal: AbortSignal): Promise<(() => void) | undefined>
   /** Tell the page its runtime lost its workspaces. */
