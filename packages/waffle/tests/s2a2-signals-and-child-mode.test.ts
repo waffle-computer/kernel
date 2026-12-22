@@ -1728,8 +1728,11 @@ test("S2a-2 R2-P2 #3: background child TTY writes and termios mutations honor ch
     // Fill the output, then wait until the lane phase explicitly reaches PARKED (5) before draining
     // master, proving the parked retry (tryAdvanceWrite -> resolveWaiterCaller) honors child SIGTTOU
     // state!
-    const rest = new Uint8Array(TTY_OUTPUT_CAP - 2).fill(0x78)
-    expect((await sendFrame(encodeClientWrite(rest))).res).toBe(rest.byteLength)
+    const chunk = new Uint8Array(TTY_OUTPUT_CAP / 32).fill(0x78)
+    for (let sent = 2; sent < TTY_OUTPUT_CAP; sent += chunk.byteLength) {
+      const { res } = await sendFrame(encodeClientWrite(chunk.slice(0, TTY_OUTPUT_CAP - sent)))
+      expect(res).toBe(Math.min(chunk.byteLength, TTY_OUTPUT_CAP - sent))
+    }
     const writeId = env.guestLane.publish(encodeClientWrite(enc.encode("y")))
     const laneState = new BigInt64Array(env.area.lane, 0, 1)
     const parkedWord = (BigInt(writeId) << 8n) | 5n

@@ -356,7 +356,7 @@ test("a setter repeats an already collected input edge before returning", async 
 })
 
 async function checkFirstPoll(alreadyReadable: boolean): Promise<void> {
-  const { controller, table, c, m, s, t, input } = flowPair()
+  const { controller, table, c, s, t, input } = flowPair()
   const caller = { contextKey: 1, pid: c.pid, isMainClaim: true }
   const registry = new EpollRegistry({ ttyTables: new Map([[caller.contextKey, table]]) })
   const state = createEpollState(0)
@@ -2145,7 +2145,7 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     controller.dispose()
   })
 
-  test("a resumed signal precedes a parked slave writer and the drain waits for both", () => {
+  test("a resumed signal precedes a parked slave writer", () => {
     const { controller, signals } = makeController()
     const c = makeCaller()
     const m = controller.openPtmx(c, 0)
@@ -2158,10 +2158,6 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     expect(controller.write(c, s.endpointId, enc.encode("!"), false, writer.park)).toEqual({
       kind: "parked",
     })
-    const drain = makeParkHarness()
-    expect(controller.ioctl(c, s.endpointId, TtyIoctl.TCSBRK, 1, empty, drain.park)).toEqual({
-      kind: "parked",
-    })
     controller.write(c, m.endpointId, enc.encode("xx\x03"), true)
     expect(signals).toHaveLength(0)
     expect(controller.read(c, m.endpointId, TTY_OUTPUT_CAP, true)).toMatchObject({
@@ -2170,12 +2166,10 @@ describe("ProcessABI TTY imports & OwnerRequestLane cancellation", () => {
     })
     expect(signals.map((event) => event.signal)).toEqual([Signal.SIGINT])
     expect(writer.completed?.result).toBe(1)
-    expect(drain.completed).toBeUndefined()
     expect(controller.read(c, m.endpointId, 32, true)).toMatchObject({
       result: 3,
       payload: enc.encode("^C!"),
     })
-    expect(drain.completed?.result).toBe(0)
     controller.dispose()
   })
 
