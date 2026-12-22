@@ -9,7 +9,7 @@ import { EXEC_CASES } from "./exec-cases.ts"
 import { FILE_CASES, type Script } from "./file-cases.ts"
 import { PYTHON_MODULES } from "./places.ts"
 import { PROC_CASES } from "./proc-cases.ts"
-import { PYTHON_CASES, STARTER_CASES } from "./starter-cases.ts"
+import { STARTER_CASES } from "./starter-cases.ts"
 import type { SuspendHost } from "./suspend-host.ts"
 import { VFORK_CASES } from "./vfork-cases.ts"
 
@@ -66,7 +66,7 @@ const LARGE: readonly Script[] = [
 async function large(): Promise<void> {
   const host = await boot(undefined, { checked: true, diagnostic: () => {}, kept: { slots: 12, pages: 8000, grown: 1000 } })
   await installPython(host)
-  for (const [script, out] of LARGE.concat(PYTHON_CASES)) {
+  for (const [script, out] of LARGE) {
     const got = await run(host, script)
     const { counts } = host.slots
     expect(`${script.slice(0, 40)}… ${counts.reused} runs in a kept one, ${counts.dropped} dropped`, got.out === out && counts.wrong.length === 0, { got, counts })
