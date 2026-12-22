@@ -121,7 +121,12 @@ import { evictQueued, parentQueued, restoreMap, type ForkFrame } from "./fork-fr
 import { DirectoryReader } from "./directory-reader.js"
 import { LookupCaches } from "./lookup-caches.js"
 import { pathStatToFileStat, posixToWasiErrno, vfsEntriesToWasi } from "./errno-map.js"
-import { CachedStatKind, type CachedStatAt, type HandleRecord } from "./handle-records.js"
+import {
+  CachedStatKind,
+  type CachedStatAt,
+  type HandleRecord,
+  type OpenRecord,
+} from "./handle-records.js"
 import { readFdflags, writeFdflags } from "./status-flags.js"
 import { NodeKinds, type PathTargetValue } from "../../core/node-kinds.js"
 import { OpenAccess } from "../../core/open-access.js"
@@ -368,18 +373,20 @@ export class VfsWasiFileSystem implements FileSystem {
     // A distinct runtime preopen can already occupy the cache. The kernel opened this
     // description at the root too. Renumber preserves it and eviction drops the record.
     const record = this.handles.get(handle)
-    if (key === "/" && record?.kind === "open") record.openedRoot = true
+    if (key === "/" && record?.kind === "open") record.isRoot = true
     return handle
   }
 
   /**
    * True iff `handle` names the filesystem root (`/`), checked via cached preopen or stateless
-   * `STAT("/")` so worker bootstrap never opens a second root kernel descriptor.
+   * `STAT("/")` so worker bootstrap never opens a second root kernel descriptor. A program
+   * that inherited its root asks this for every path, so the record keeps the answer.
    */
   isRootDirectory(handle: FileHandle): boolean {
     if (handle === ROOT_HANDLE) return true
     const record = this.handles.get(handle)
-    if (record?.kind === "open" && record.openedRoot) return true
+    const open = record?.kind === "open" ? record : undefined
+    if (open?.isRoot !== undefined) return open.isRoot
     const cachedRoot = this.preopens.get("/")
     if (cachedRoot !== undefined && this.handles.has(cachedRoot) && handle === cachedRoot) {
       return true
@@ -391,11 +398,21 @@ export class VfsWasiFileSystem implements FileSystem {
         cachedRoot !== undefined && this.handles.has(cachedRoot)
           ? this.stat(cachedRoot)
           : pathStatToFileStat(this.client.statSync(encodePathBytes("/")))
-      return st.ino === rootSt.ino && st.dev === rootSt.dev
+      const isRoot = st.ino === rootSt.ino && st.dev === rootSt.dev
+      if (open && !this.isParentRecord(handle)) open.isRoot = isRoot
+      return isRoot
     } catch (error) {
       if (error instanceof FilesystemError || error instanceof VfsErrnoError) return false
       throw error
     }
+  }
+
+  openedKind(handle: FileHandle): FileStat["kind"] | undefined {
+    const record = this.handles.get(handle)
+    const slot = record?.kind === "open" ? record.description : undefined
+    if (slot?.kind !== SlotKind.VFS) return undefined
+    // A device is a file here, as `stat` reports it.
+    return slot.directory ? NodeKinds.DIRECTORY : NodeKinds.FILE
   }
 
   writeFile(path: string, bytes: Uint8Array): void {
@@ -572,7 +589,7 @@ export class VfsWasiFileSystem implements FileSystem {
    */
   private retainOpen(
     handle: FileHandle,
-    rec: Extract<HandleRecord, { kind: "open" }>,
+    rec: OpenRecord,
     intent: RetainIntent | undefined,
   ): FileHandle {
     const grant = intent?.grant
@@ -1058,7 +1075,7 @@ export class VfsWasiFileSystem implements FileSystem {
   }
 
   private tryCachedPositionedRead(
-    rec: Extract<HandleRecord, { kind: "open" }>,
+    rec: OpenRecord,
     fd: number,
     chunks: readonly Uint8Array[],
     offset: number,
@@ -1638,7 +1655,7 @@ export class VfsWasiFileSystem implements FileSystem {
     restoreMap(this.preopens, frame.preopens)
   }
 
-  private setOpenHandle(handle: FileHandle, rec: Extract<HandleRecord, { kind: "open" }>): void {
+  private setOpenHandle(handle: FileHandle, rec: OpenRecord): void {
     this.handles.set(handle, rec)
     this.incarnations.set(rec.fd, handle)
   }
