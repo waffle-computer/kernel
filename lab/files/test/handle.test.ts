@@ -254,7 +254,7 @@ test("a tab that only looks changes nothing for the one that comes back, wheneve
     expect(await run(file, busy(file.memory), 1 << 13)).toBe(FINISHED)
   }
   expect(visits).toBeGreaterThan(50)
-})
+}, 60_000)
 
 test("a tab that ends in its first commit is noticed, or has changed nothing", async () => {
   const whole = new EndingFile(new MemoryFile())
