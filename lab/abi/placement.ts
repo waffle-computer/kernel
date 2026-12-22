@@ -45,6 +45,8 @@ export interface BlockingImport {
   readonly restart: Restart
   /** How many i32 arguments the import has. */
   readonly arity: number
+  /** The kernel reaches it too, through exports that it calls itself. Nothing can be suspended there. */
+  readonly fromHost?: boolean
 }
 /** How a program waits. */
 export interface Placement<P> {
@@ -122,7 +124,7 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
     }),
     blocking(seat, spec) {
       const { call } = spec
-      if (gated) {
+      if (gated || spec.fromHost) {
         const plain = (a: number, b: number, c: number, d: number): number => {
           const result = call(a, b, c, d)
           if (result === GONE) throw LEAVE

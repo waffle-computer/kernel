@@ -59,6 +59,8 @@ export interface Options {
   readonly borrow?: boolean
   /** Lend cleared memories to programs instead of letting each make its own. */
   readonly pooled?: boolean
+  /** How many pages a memory may have grown and still be lent again. */
+  readonly sparePages?: number
   /** Treat a fork as `vfork`: the child works in the parent's memory and nothing is copied. */
   readonly shared?: boolean
   /** Look at the clock after this many system calls, or this much data. Zero looks only at loop checks. */
@@ -109,7 +111,7 @@ export class Kernel implements Calls<Proc> {
   private readonly sliceMs: number
   private readonly lentSliceMs: number
   private readonly borrow: boolean
-  readonly memories = new MemoryPool()
+  readonly memories: MemoryPool
   /** The program whose slice is running, and when it ends. */
   private current: Proc | undefined
   /** Set while a benchmark wants to know where the time goes. */
@@ -126,6 +128,7 @@ export class Kernel implements Calls<Proc> {
     this.sliceMs = options.sliceMs ?? 4
     this.lentSliceMs = options.lentSliceMs ?? 1
     this.borrow = options.borrow ?? true
+    this.memories = new MemoryPool(options.sparePages)
     this.init = new Proc(1, undefined, 1, this.tree.root)
     this.processes.set(1, this.init)
     this.calls = options.trace ? traced(this, options.trace) : this

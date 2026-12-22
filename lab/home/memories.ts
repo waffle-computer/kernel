@@ -9,7 +9,7 @@ export const MEMORY_MODULE = "lab"
 export const MEMORY_NAME = "memory"
 const EXTERNAL_MEMORY = 2
 const HAS_MAXIMUM = 1
-/** How far a memory may have grown and still be lent again. */
+/** How far a memory may have grown and still be lent again, unless the kernel is told otherwise. */
 const SPARE_PAGES = 32
 
 export interface MemoryShape {
@@ -80,6 +80,7 @@ export class MemoryPool {
   made = 0
   lent = 0
   clearedBytes = 0
+  constructor(private readonly sparePages = SPARE_PAGES) {}
   private listOf({ initial, maximum }: MemoryShape): WebAssembly.Memory[] {
     const key = `${initial}:${maximum}`
     let list = this.spare.get(key)
@@ -101,7 +102,7 @@ export class MemoryPool {
    */
   give(memory: WebAssembly.Memory, shape: MemoryShape): void {
     const { buffer } = memory
-    if (buffer.byteLength > (shape.initial + SPARE_PAGES) * PAGE) return
+    if (buffer.byteLength > (shape.initial + this.sparePages) * PAGE) return
     new Uint8Array(buffer).fill(0)
     this.clearedBytes += buffer.byteLength
     this.listOf(shape).push(memory)

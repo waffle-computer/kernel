@@ -11,6 +11,7 @@ const BEST = { pooled: true, meteredCalls: 256 }
 const WAYS: Readonly<Record<string, Record<string, unknown>>> = {
   "borrowed instance, lent memory": BEST,
   "borrowed instance, new memory": { ...BEST, pooled: false },
+  "borrowed instance, lent memory dropped after 4 more pages": { ...BEST, sparePages: 4 },
   "vfork, lent memory": { ...BEST, shared: true },
   "second instance, lent memory": { ...BEST, borrow: false },
   "second instance, new memory": { ...BEST, borrow: false, pooled: false },

@@ -395,7 +395,7 @@ export function makeImports<P>(
       return EINTR
     }),
     "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
-    "runtime_proc.__waffle_fatal": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
+    "runtime_proc.__waffle_fatal": { ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR), fromHost: true },
     "runtime_proc.waitid": waits(4, waitid, Restart.SYS),
     "runtime_proc.exec": waits(2, exec, Restart.NOINTR),
     "runtime_proc.spawn": waits(2, spawn, Restart.NOINTR),
