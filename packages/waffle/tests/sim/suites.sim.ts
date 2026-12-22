@@ -9,10 +9,12 @@ import { suites } from "./suites.ts"
 // Not named `.test.ts`: these need the simulator's packages, which `bun run test` does not install.
 
 const MAIN = join(import.meta.dir, "main.ts")
-/** Enough for every suite to reach its rare states. */
-const SEEDS = Array.from({ length: 24 }, (_, seed) => BigInt(seed))
-/** A defect that has to be found shows in the first few seeds. */
-const MUTANT_SEEDS = SEEDS.slice(0, 8)
+/** The rarest state shows in one of seven seeds, so a change to the kernel cannot easily lose it. */
+const SEEDS = Array.from({ length: 40 }, (_, seed) => BigInt(seed))
+/** The defect that is hardest to find shows in one of three seeds. */
+const MUTANT_SEEDS = SEEDS.slice(0, 16)
+/** Seeds run once more, in other processes and behind fewer seeds. */
+const REPEATED_SEEDS = SEEDS.slice(-9)
 /** Only for a run that hangs. A busy machine may take far longer than usual. */
 const HANG_MS = 180_000
 
@@ -29,16 +31,12 @@ async function campaign(suite: Suite, options: Partial<CampaignOptions> = {}) {
 for (const suite of suites) {
   const promise = "holds, and gives the same bytes in any process behind any other seeds"
   test.concurrent(`${suite.name}: ${promise}`, { timeout: HANG_MS }, async () => {
-    const last = SEEDS.at(-1)!
-    const [together, shared, alone] = await Promise.all([
-      campaign(suite),
-      campaign(suite, { jobs: 3 }),
-      campaign(suite, { seeds: [last], requireCoverage: false }),
+    const [all, repeated] = await Promise.all([
+      campaign(suite, { jobs: 2 }),
+      campaign(suite, { jobs: 3, seeds: REPEATED_SEEDS, requireCoverage: false }),
     ])
-    expect(together.problems).toEqual([])
-    expect(shared.runs).toEqual(together.runs)
-    expect(shared.hash).toBe(together.hash)
-    expect(alone.runs).toEqual(together.runs.slice(-1))
+    expect(all.problems).toEqual([])
+    expect(repeated.runs).toEqual(all.runs.slice(-REPEATED_SEEDS.length))
   })
 
   for (const mutant of suite.mutants) {
