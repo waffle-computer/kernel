@@ -38,16 +38,17 @@ export class DescriptorTransport {
   ) {}
 
   forProcess(transport: WorkerProcessTransport) {
+    const { pid, rootPid } = workerProcessState(transport)
     return this.pipes.codec(
       createRuntimeTerminalCodec({
         fallback: createFilesystemDescriptorCodec(filesystemIdentity(transport)),
         output: deliveredTerminalOutput((target, data) => {
-          const destination = this.terminalOutputs.forProcess(workerProcessState(transport).pid)
+          const destination = this.terminalOutputs.forProcess(pid)
           return destination ? destination(target, data) : data.length
         }),
       }),
       // Imports register the pipe under the root of the process they import into.
-      workerProcessState(transport).rootPid,
+      rootPid,
     )
   }
   discard() {

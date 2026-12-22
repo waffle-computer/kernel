@@ -166,12 +166,10 @@ test("disabled diagnostics emit no name section, record no facts, and never bund
   expect(admittedModuleDiagnostics(mod)).toBeUndefined()
   expect(WebAssembly.Module.customSections(mod, "name")).toEqual([])
 
-  const streaming = spyOn(WebAssembly, "compileStreaming")
-  spies.push(streaming)
   const reused = await new InterruptModuleCache(16, store).compile(source)
   expect(admittedModuleDiagnostics(reused)).toBeUndefined()
   expect(WebAssembly.Module.customSections(reused, "name")).toEqual([])
-  expect(streaming).toHaveBeenCalledTimes(1)
+  expect(store.hits).toBe(1)
 
   let fetches = 0
   const sidecar = await encodeSidecar(source, 2, ["_start", "outer", "inner_trap"])
@@ -285,11 +283,11 @@ test("opt-in diagnostics append a 36-byte CSPRNG nonce, record facts, and keep C
   expect(factsHit!.nonce).not.toBe(factsMiss!.nonce)
   expect(readSubsection0ModuleName(modHit)).toBe(factsHit!.nonce)
 
-  // A non-diagnostic cache still reuses the same canonical CacheStorage entry via compileStreaming.
-  const streamingSpy = spyOn(WebAssembly, "compileStreaming")
-  spies.push(streamingSpy)
+  // A non-diagnostic cache still reuses the same canonical CacheStorage entry.
+  const hits = store.hits
   const modPlain = await new InterruptModuleCache(16, store).compile(source)
-  expect(streamingSpy).toHaveBeenCalledTimes(1)
+  expect(store.hits).toBe(hits + 1)
+  expect(store.puts).toBe(1)
   expect(admittedModuleDiagnostics(modPlain)).toBeUndefined()
   expect(WebAssembly.Module.customSections(modPlain, "name")).toEqual([])
 })
@@ -339,7 +337,7 @@ test("in-memory cache separates diagnostic and non-diagnostic modules and handle
   })
 })
 
-test("corrupted CacheStorage entry in diagnostic mode is evicted and re-admitted cleanly", async () => {
+test("corrupted CacheStorage entry in diagnostic mode is rejected and replaced cleanly", async () => {
   const store = new MemoryAdmittedStore()
   const source = emptyWasm()
   const sourceSha = await sha256Hex(source)
@@ -348,7 +346,7 @@ test("corrupted CacheStorage entry in diagnostic mode is evicted and re-admitted
     source,
   )
   await store.stored
-  expect(store.evictions).toBe(1)
+  expect(store.puts).toBe(1)
   const facts = admittedModuleDiagnostics(mod)!
   expect(facts.functions).toEqual([])
   expect(readSubsection0ModuleName(mod)).toBe(facts.nonce)

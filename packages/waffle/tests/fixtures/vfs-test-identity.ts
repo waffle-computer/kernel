@@ -1,3 +1,4 @@
+import { alignBootClock, sinceBootNs } from "../../core/control/boot-clock.js"
 import type { ExecSelection } from "../../vfs/kernel/exec-successor.js"
 import type { ReservedSuccessor } from "../../browser/process-broker/contracts.js"
 import type { FsContextTable } from "../../vfs/kernel/process-table.js"
@@ -23,10 +24,15 @@ export function createTestIdentity(parent?: VfsIdentity): VfsIdentity {
   })
 }
 
+/**
+ * No kernel answers this connection, so an image started on it in this thread could never compare
+ * its clock with one. Another test may have left that comparison open: it ends here.
+ */
 export function connectTestIdentity(identity: VfsIdentity): {
   readonly client: VfsConnection
   readonly server: VfsConnection
 } {
+  alignBootClock(sinceBootNs)
   const channel = new MessageChannel()
   return {
     client: { ...identity, port: channel.port2 },

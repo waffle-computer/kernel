@@ -1,9 +1,10 @@
+import type { SleepJoinKey, SleepWait, WakeIdentity } from "../../core/control/sleep.js"
 import type { ContextKey, CallerContext } from "../../vfs/types.js"
 import type { Reservation } from "./continuation/attempt.js"
 import type { DirectoryStampUnit } from "../directory.js"
 import type { PipePublicationRegistryHandle, PipeSharedHandle } from "../pipes.js"
 import type { TtyTransferRecord } from "../tty/controller.js"
-import type { CommandPrograms } from "../types.js"
+import type { CommandPrograms, ProcessExit } from "../types.js"
 import type { BootOutcome } from "../directory/boot-state.js"
 import type { AdoptedAutoReapedChild } from "./sigchld.js"
 import type {
@@ -59,8 +60,48 @@ export interface RestoreRegistration {
   readonly exitParent?: PublicationProbe
 }
 
+export type SleepControlMessage =
+  | {
+      readonly type: typeof OwnerControlType.SLEEP_BEGIN_ACK
+      readonly joinKey: SleepJoinKey
+      readonly ok: boolean
+    }
+  | { readonly type: typeof OwnerControlType.SLEEP_CAPTURE_STORED; readonly joinKey: SleepJoinKey }
+  | { readonly type: typeof OwnerControlType.SLEEP_ABORT; readonly joinKey: SleepJoinKey }
+  | { readonly type: typeof OwnerControlType.SLEEP_DISABLE }
+  | { readonly type: typeof OwnerControlType.WAKE_REQUEST; readonly sleepId: number }
+  | { readonly type: typeof OwnerControlType.WAKE_READY; readonly wake: WakeIdentity }
+  | {
+      readonly type: typeof OwnerControlType.WAKE_FAILED
+      readonly wake: WakeIdentity
+      readonly errno?: number
+    }
+
+export type SleepPageMessage =
+  | { readonly type: typeof OwnerPageType.SLEEP_BEGIN; readonly joinKey: SleepJoinKey }
+  | { readonly type: typeof OwnerPageType.SLEEP_ABORTED; readonly joinKey: SleepJoinKey }
+  | {
+      readonly type: typeof OwnerPageType.SLEEP_COMMITTED
+      readonly joinKey: SleepJoinKey
+      readonly sleepId: number
+    }
+  | {
+      readonly type: typeof OwnerPageType.SLEEP_TERMINATED
+      readonly joinKey: SleepJoinKey
+      readonly outcome: ProcessExit
+    }
+  | {
+      readonly type: typeof OwnerPageType.WAKE_REQUEST
+      readonly joinKey: SleepJoinKey
+      readonly wake: WakeIdentity
+      readonly wait: SleepWait
+    }
+  | { readonly type: typeof OwnerPageType.WAKE_REJECTED; readonly wake: WakeIdentity }
+  | { readonly type: typeof OwnerPageType.WAKE_COMMITTED; readonly wake: WakeIdentity }
+
 /** Page to owner, on the owner Worker's own channel. */
 export type ServiceControlMessage =
+  | SleepControlMessage
   | { readonly type: typeof OwnerControlType.RESTORE; readonly event: RestoreControlMessage }
   | {
       readonly type: typeof OwnerControlType.DOORBELL
@@ -163,6 +204,7 @@ export type ServiceControlMessage =
       readonly diagnostic?: import("./spawn.js").DiagnosticEpoch
       readonly continuation?: true
       readonly restore?: RestoreRegistration
+      readonly sleepWake?: WakeIdentity
       readonly key: number
       readonly root: number
       readonly directory: SharedArrayBuffer
@@ -346,6 +388,7 @@ export type PipeNoticeDisposition = "accepted" | "closed" | "rejected"
 
 /** Owner to page. */
 export type ServicePageMessage =
+  | SleepPageMessage
   | { readonly type: typeof OwnerPageType.RESTORE; readonly event: RestorePageMessage }
   | { readonly type: typeof OwnerPageType.LAUNCH; readonly payload: OwnerLaunchPayload }
   | { readonly type: typeof OwnerPageType.THREAD_LAUNCH; readonly payload: ThreadLaunchPayload }

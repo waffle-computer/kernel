@@ -69,6 +69,12 @@ export interface MainWorkerRecord {
  * record from local acquisition through its physical stop, and the host contract it calls.
  */
 export interface RuntimeChild {
+  sleep?: ReturnType<typeof import("./threads/sleep-control.js").sleepControls>
+  /** The original supervisor handle and revokers follow the currently adopted physical image. */
+  binding?: { current?: RuntimeChild }
+  /** Sleep and rejected wakes retire the lane through the VFS sleep transaction. */
+  sleepDetach?: boolean
+  sleepWake?: import("../../core/control/sleep.js").WakeIdentity
   continuation?: WorkerLaunchOptions
   continuationPin?: ContinuationImagePin
   companionResponder?: CompanionTransferResponder
@@ -265,6 +271,7 @@ export interface ImageControllerBindings {
 
 export interface ImageHost {
   continuationHooks?(): import("./continuation/hooks.js").ContinuationHooks | undefined
+  sendSleep?(message: import("../../proc/owner/service-messages.js").SleepControlMessage): void
   captured?(key: number, snapshot: import("../worker/contracts.js").CapturedImage): void
   suspended(): boolean
   /** Register this image with the process owner; undefined when its root has no owner. */

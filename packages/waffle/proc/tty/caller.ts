@@ -1,4 +1,14 @@
-import { SignalClaim } from "../signals.js"
+import { controlLoad } from "../control.js"
+import { directoryState, isCollectedProcess, type DirectoryHandle } from "../directory/state.js"
+import { readOutcome } from "../outcome.js"
+import {
+  isJobStopped,
+  signalDisposition,
+  SignalClaim,
+  SignalDisposition,
+  SIGNAL_BLOCKED,
+} from "../signals.js"
+import { Signal } from "../types.js"
 
 /** Who is calling the terminal controller, and which process epoch holds its endpoints. */
 export interface TtyCaller {
@@ -50,3 +60,28 @@ export const HOST_TTY_CALLER: TtyCaller = Object.freeze({
   uid: 0,
   gid: 0,
 })
+
+const Membership = { PGID: 0, SID: 1 } as const
+
+/** The owner serializes group changes and terminal turns. Resolve only the retained row,
+ * checking its slot and PID even after the original image has been retired. */
+export function sleepingCaller(handle: DirectoryHandle) {
+  try {
+    const { signals, membership, processIdentity } = directoryState(handle)
+    if (readOutcome(signals.outcome) || processIdentity.pid !== handle.pid) return
+    const pgid = controlLoad(membership, Membership.PGID)
+    if (!pgid) return
+    const state = signals.signalState
+    return {
+      logicalPid: processIdentity.pid,
+      pgid,
+      sid: controlLoad(membership, Membership.SID),
+      stopped: isJobStopped(signals),
+      defaultStop:
+        signalDisposition(state, Signal.SIGTTIN) === SignalDisposition.DEFAULT &&
+        (controlLoad(state, Signal.SIGTTIN) & SIGNAL_BLOCKED) === 0,
+    }
+  } catch (error) {
+    if (!isCollectedProcess(error)) throw error
+  }
+}

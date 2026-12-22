@@ -31,6 +31,7 @@ export function imageRegistration(
         }
       : {}),
     ...(extra?.continuation ? { continuation: true as const } : {}),
+    ...(extra?.sleepWake ? { sleepWake: extra.sleepWake } : {}),
     ...(extra?.restore ? { restore: extra.restore } : {}),
     key,
     root,

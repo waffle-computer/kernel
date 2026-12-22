@@ -116,6 +116,9 @@ import { NodeKinds } from "../core/node-kinds.js"
 
 export type { RootProcessOptions, SupervisorOptions }
 
+/** An exec waits at most for its program's page code and then for the memory of idle Workers. */
+const RESERVATION_WAITS = 2
+
 /**
  * Observe a child, or with `consume` claim its collection. Returns the CPU time that the claim
  * credited to the parent, in microseconds, or null if the child was already collected.
@@ -1105,14 +1108,15 @@ export class ProcessSupervisor {
       replacement.preloaded = reservation.preloaded
       replacement.releaseImage = () => reservation.release()
     }
-    try {
-      reserve()
-    } catch (error) {
-      const room = this.options.replacementRoom?.(error)
-      if (!room) throw error
-      await room
-      active()
-      reserve()
+    for (let waits = 0; ; waits++) {
+      try {
+        return reserve()
+      } catch (error) {
+        const room = waits < RESERVATION_WAITS ? this.options.replacementRoom?.(error) : undefined
+        if (!room) throw error
+        await room
+        active()
+      }
     }
   }
 

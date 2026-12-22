@@ -44,6 +44,11 @@ export class ImagePermit {
 
   readonly granted = (): boolean => this.#tid !== undefined
 
+  /** The hidden wake gate already observed this image's owner grant. */
+  adoptWake(): void {
+    this.#tid = this.ownTid
+  }
+
   /** `startPermitted`, recording a grant. */
   await(
     state: RuntimeWorkerState | null,
