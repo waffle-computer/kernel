@@ -159,6 +159,13 @@ export interface ResolvePolicy {
   readonly onFinalParent?: (mount: MountNode, ino: InodeId, leaf: Uint8Array) => void
   /** Optional observer receiving the place where the walk ends because a name does not exist. */
   readonly onMissing?: (stop: WalkStop) => void
+  /** Adds up the names this walk, and any it starts to find `/etc` or `/usr/share`, had to take. */
+  readonly expanded?: ExpandedNames
+}
+
+/** The names of some paths and of every link followed on them: the most steps their walks take. */
+export interface ExpandedNames {
+  count: number
 }
 
 /** Where a walk stands: a directory and what is left to do from there. */
