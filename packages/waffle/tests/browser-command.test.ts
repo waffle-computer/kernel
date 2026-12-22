@@ -13,6 +13,7 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { runBrowserSuite } from "../scripts/browser-command.ts"
 import { readPidFile, waitForPidFile } from "./pid-file.ts"
+import { ThreadHold } from "./support/thread-hold.ts"
 import {
   scratchRootMaxBytes,
   SHORT_TEMPORARY_DIRECTORY,
@@ -233,6 +234,57 @@ for (const mode of Object.keys(stopReasons) as ContainedMode[])
     () => containedFixture(mode),
     HANG_CAP_MS,
   )
+
+linuxTest(
+  "the browser supervisor waits for a killed child that is still exiting",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "wc-"))
+    const suite = join(root, "suite.ts")
+    // The detached child outlives its suite, so the supervisor adopts and kills it.
+    writeFileSync(
+      suite,
+      `import { existsSync, writeFileSync } from "node:fs"
+const browser = Bun.spawn([process.execPath, "-e", "setInterval(() => {}, 1000)"], { detached: true, stdout: "ignore", stderr: "ignore" })
+writeFileSync(process.env.PROBE + "/browser", String(browser.pid))
+while (!existsSync(process.env.PROBE + "/go")) await Bun.sleep(10)
+process.exit(0)
+`,
+    )
+    const child = Bun.spawn(
+      [process.execPath, resolve(repo, "scripts/browser-supervisor.ts"), "100"].concat(
+        process.execPath,
+        suite,
+      ),
+      {
+        env: { ...process.env, PROBE: root, WAFFLE_BROWSER_PARENT: String(process.pid) },
+        stdout: "ignore",
+        stderr: "pipe",
+      },
+    )
+    const stderr = new Response(child.stderr).text()
+    let hold: ThreadHold | undefined
+    try {
+      const held = await ThreadHold.any(await waitForPidFile(join(root, "browser"), 15_000))
+      hold = held
+      writeFileSync(join(root, "go"), "")
+      // Past the 5 s a killed child gets to stop running, so only its being in exit keeps the wait.
+      expect(await Promise.race([child.exited, Bun.sleep(6500).then(() => "waiting")])).toBe(
+        "waiting",
+      )
+      expect(alive(held.pid)).toBe(false)
+      expect(held.release()).toBe(true)
+      expect(await child.exited).toBe(0)
+      expect(await stderr).not.toContain("Browser descendants remain")
+    } finally {
+      // The supervisor has killed the child, or never adopted it; an unreleased hold pins its PID.
+      if (hold && !hold.release()) kill(hold.pid, "SIGKILL")
+      child.kill("SIGKILL")
+      await child.exited
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+  HANG_CAP_MS,
+)
 
 for (const mode of ["success", "failure", "interrupted"] as const)
   linuxTest(

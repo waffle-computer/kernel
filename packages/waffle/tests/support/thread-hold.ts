@@ -6,6 +6,15 @@ const PTRACE_SEIZE = 0x4206
 const WNOHANG = 1
 const WALL = 0x40000000
 
+/** Bounds a hang only: a runtime starts its first helper thread within milliseconds. */
+const THREAD_START_MS = 15_000
+
+function secondThread(pid: number): number | undefined {
+  return readdirSync(`/proc/${pid}/task`)
+    .map(Number)
+    .find((id) => id !== pid)
+}
+
 function openLibc() {
   return dlopen("libc.so.6", {
     ptrace: {
@@ -29,12 +38,15 @@ export class ThreadHold {
     readonly pid: number,
     private readonly thread: number,
   ) {}
-  /** Holds a thread of `pid` other than its main one. */
-  static any(pid: number): ThreadHold {
-    const thread = readdirSync(`/proc/${pid}/task`)
-      .map(Number)
-      .find((id) => id !== pid)
-    if (thread === undefined) throw new Error(`${pid} has no second thread to hold`)
+  /** Holds a thread of `pid` other than its main one, waiting for a new process to start one. */
+  static async any(pid: number): Promise<ThreadHold> {
+    const deadline = performance.now() + THREAD_START_MS
+    let thread = secondThread(pid)
+    while (thread === undefined) {
+      if (performance.now() >= deadline) throw new Error(`${pid} has no second thread to hold`)
+      await Bun.sleep(10)
+      thread = secondThread(pid)
+    }
     libc ??= openLibc()
     if (Number(libc.symbols.ptrace(PTRACE_SEIZE, thread, 0, 0)) !== 0)
       throw new Error(`cannot trace thread ${thread} of ${pid}`)

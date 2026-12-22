@@ -398,7 +398,7 @@ describe("browser close escalation", () => {
       }
       await guarded(async () => {
         const helper = await fake.ready()
-        const held = ThreadHold.any(helper)
+        const held = await ThreadHold.any(helper)
         hold = held
         const owner = hungOwner(fake.tree)
         const stopping = stopBrowserResource(new Set([owner]), owner, 50, {
