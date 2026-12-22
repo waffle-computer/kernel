@@ -45,7 +45,8 @@ function synthesizerFor(url: URL) {
 
 async function failure(url: URL): Promise<RuntimeFileError> {
   const error: unknown = await compileDriver(url).catch((error: unknown) => error)
-  if (!(error instanceof RuntimeFileError)) throw new Error("Expected a file error", { cause: error })
+  if (!(error instanceof RuntimeFileError))
+    throw new Error("Expected a file error", { cause: error })
   return error
 }
 
@@ -72,9 +73,7 @@ for (const status of [403, 404, 410])
     const error = await failure(url)
     expect(error.reason).toBe(RuntimeFileFailure.REFUSED)
     expect(error.status).toBe(status)
-    expect(error.message).toBe(
-      `Could not load ${url.href}: the server refused it (HTTP ${status})`,
-    )
+    expect(error.message).toBe(`Could not load ${url.href}: the server refused it (HTTP ${status})`)
     expect(requests()).toBe(1)
   })
 

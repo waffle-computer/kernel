@@ -19,10 +19,10 @@ The runtime loads some of its files only when a program needs them. `boot()` and
 | `status` | The HTTP status, or `undefined` when no response arrived                   |
 | `cause`  | The browser's original error, if there was one. A refused request has none |
 
-| `RuntimeFileFailure`          | Meaning                                                                                                             | Offer                                                  |
-| ----------------------------- | ------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------ |
-| `UNREACHABLE` (`unreachable`) | The connection failed before the whole file arrived. On Node, the file could not be read                            | Retry                                                  |
-| `REFUSED` (`refused`)         | The server answered with an error `status`                                                                          | Reload for 404 or 410. Retry later for a 5xx           |
+| `RuntimeFileFailure`          | Meaning                                                                                                              | Offer                                                |
+| ----------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `UNREACHABLE` (`unreachable`) | The connection failed before the whole file arrived. On Node, the file could not be read                             | Retry                                                |
+| `REFUSED` (`refused`)         | The server answered with an error `status`                                                                           | Reload for 404 or 410. Retry later for a 5xx         |
 | `INVALID` (`invalid`)         | The server sent something other than the file, such as the app page that some hosts return for every unknown address | Reload. If it happens again, the host lacks the file |
 
 ```ts
