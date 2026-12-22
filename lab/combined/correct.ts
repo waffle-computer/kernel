@@ -17,6 +17,9 @@ const WAYS = {
   "busy-checked": { ...FOUR, host: { spread: "busy", checked: true } },
   "one-opfs": { volume: "check1", host: { spread: "none" } },
   busy: { ...FOUR, host: { spread: "busy" } },
+  /** What a page gets when it asks for nothing: one Worker, and others when programs compute side by side. */
+  usual: {},
+  "usual-opfs": { volume: "check4", host: { checked: true } },
   "stages-opfs": { ...FOUR, volume: "check2", host: { spread: "stages" } },
   park: { workers: 24, warm: 6, wait: "park", host: { spread: "none" } },
   "park-opfs": { workers: 24, warm: 6, wait: "park", volume: "check3", host: { spread: "stages" } },

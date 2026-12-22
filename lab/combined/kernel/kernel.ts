@@ -41,6 +41,7 @@ import {
   PIPE_BYTES,
   PROC_BASE,
   ProcState,
+  QUEUE_BASE,
   Signal,
   signaled,
   T,
@@ -61,9 +62,13 @@ const NAP_BYTES = 1024
 const PIPE_TAG = MAX_PROCS + 1
 const QUARANTINE_TAG = PIPE_TAG + MAX_PIPES
 const NONBLOCK = 4
+/** A process in the queue goes to a busy Worker after this time. It is longer than the start of a Worker takes. */
+const PATIENCE_MS = 100
 const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
 
 const bitOf = (signal: number) => 1 << signal
+/** Milliseconds for all agents of the page, as far as their clocks agree. Only differences mean something, and it wraps around. */
+const clock = (): number => (performance.timeOrigin + performance.now()) | 0
 const UNCATCHABLE = bitOf(Signal.KILL) | bitOf(Signal.STOP)
 /** Signals without effect unless handled. Stopping a process is not part of the lab. */
 const DISCARDED = [Signal.CHLD, Signal.CONT, Signal.STOP, Signal.TSTP, Signal.TTIN, Signal.TTOU, Signal.URG, Signal.WINCH]
@@ -355,6 +360,8 @@ export class Kernel {
     this.endWorkerProcesses(worker, 0)
     this.retag(QUARANTINE_TAG + worker, 0)
     this.set(row + W.Memories, 0)
+    this.set(row + W.Load, 0)
+    this.set(row + W.Active, 0)
     this.set(row + W.Pages, 0)
     this.set(row + W.Dropped, 0)
     words[G.Deaths]!++
@@ -542,81 +549,125 @@ export class Kernel {
     this.set(row + P.JobFrom, job.from)
   }
 
-  /** Gives `slot` to the most recently used idle Worker that has the module. */
+  /** Gives `slot` to an idle Worker that has the module. */
   private dispatch(slot: number): boolean {
-    const { words } = this
     const row = PROC_BASE + slot * P.WORDS
-    const module = words[row + P.JobModule]!
-    const best = this.idleWorker(module)
-    if (best === NONE) return false
-    this.set(WORKER_BASE + best * W.WORDS + W.State, WorkerState.Busy)
-    this.set(row + P.Worker, best)
+    const worker = this.idleWorker(this.words[row + P.JobModule]!)
+    if (worker === NONE) return false
+    this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Busy)
+    this.set(row + P.Worker, worker)
     this.set(row + P.State, ProcState.Running)
     this.wakes.push(row + P.Wake)
     return true
   }
 
+  /** The one with the lowest number, so that those added last have the least to do and can go again. */
   private idleWorker(module: number): number {
-    const { words } = this
-    const mask = module < LOW_BITS ? W.ModulesLow : W.ModulesHigh
-    let best = NONE
-    let bestUse = -1
     for (let worker = 0; worker < MAX_WORKERS; worker++) {
-      const at = WORKER_BASE + worker * W.WORDS
-      if (worker === this.worker || words[at + W.State] !== WorkerState.Idle) continue
-      if (!(words[at + mask]! & (1 << (module % LOW_BITS)))) continue
-      if (words[at + W.Used]! <= bestUse) continue
-      best = worker
-      bestUse = words[at + W.Used]!
+      if (worker !== this.worker && this.isIdle(worker, module)) return worker
     }
-    return best
+    return NONE
   }
 
-  /** Whether another Worker is idle and has the module. Without the lock, so only a hint. */
+  /** Whether `worker` is idle and has the module. Without the lock, so only a hint, like the next one. */
+  isIdle(worker: number, module: number): boolean {
+    return this.words[WORKER_BASE + worker * W.WORDS + W.State] === WorkerState.Idle && this.knows(module, worker)
+  }
+  /** The same for any other Worker. */
   hasIdleWorker(module: number): boolean {
     return this.idleWorker(module) !== NONE
   }
 
-  /** The page keeps an eye on this word, and starts Workers up to its limit. */
+  /** The page keeps an eye on this word, and starts a Worker for each process in the queue up to its limit. */
   demandWorker(): void {
     Atomics.add(this.words, G.Demand, 1)
     Atomics.notify(this.words, G.Demand)
   }
 
   /**
-   * Moves a process of this Worker to an idle one. With none idle it stays, unless `queue` says that it
-   * cannot: then the next Worker that has nothing to do takes it.
+   * Moves a process of this Worker to an idle one. With none idle it stays, unless `queue` is set: then a Worker
+   * that has nothing to do takes it, or one that the page starts.
    */
   dispatchJob(slot: number, job: JobRequest, queue: boolean): boolean {
-    const moved = this.update(() => {
+    return this.update(() => {
       if (!queue && this.idleWorker(job.module) === NONE) return false
       this.setJob(slot, job)
+      this.set(QUEUE_BASE + slot, clock())
       if (this.dispatch(slot)) return true
       const row = PROC_BASE + slot * P.WORDS
       this.set(row + P.State, ProcState.Ready)
       this.set(row + P.Worker, NONE)
+      this.set(G.Queued, this.words[G.Queued]! + 1)
       return true
     })
-    if (this.proc(slot, P.State) === ProcState.Ready || !moved) this.demandWorker()
-    return moved
+  }
+
+  /** How many processes are in the queue. Without the lock, so only a hint. */
+  get queued(): number {
+    return Atomics.load(this.words, G.Queued)
+  }
+  /** How many more Workers may come. The page changes it. */
+  get room(): number {
+    return Atomics.load(this.words, G.Room)
+  }
+  set room(workers: number) {
+    Atomics.store(this.words, G.Room, workers)
+  }
+  /** How long ago the process in `slot` was sent, in milliseconds. */
+  queueTime(slot: number): number {
+    // The clock of a computer can be put back. Then the time says nothing, and the process has waited enough.
+    return Math.abs((clock() - this.words[QUEUE_BASE + slot]!) | 0)
+  }
+  /** The same for the one that this Worker would take first, or -1 when there is none. */
+  get longestQueueTime(): number {
+    const slot = this.queuedJob()
+    return slot === NONE ? NONE : this.queueTime(slot)
+  }
+  /** Whether a busy Worker should take a process from the queue: no other Worker will come soon, and this one has the least to do. */
+  get mayShare(): boolean {
+    return (this.room === 0 || this.longestQueueTime > PATIENCE_MS) && this.leastActive(NONE) >= this.active(this.worker)
+  }
+  /** Whether a process that leaves this busy Worker could have a better place. Without the lock, so only a hint. */
+  isWorthLeaving(module: number): boolean {
+    // Its own place in this Worker goes with it.
+    return this.room > 0 || this.hasIdleWorker(module) || this.leastActive(module) < this.active(this.worker) - 1
+  }
+  /** What the least busy of the other Workers has to do. One that has nothing to do yet has just been given something. */
+  private leastActive(module: number): number {
+    let least = Infinity
+    for (let worker = 0; worker < MAX_WORKERS; worker++) {
+      if (worker === this.worker || this.words[WORKER_BASE + worker * W.WORDS + W.State] !== WorkerState.Busy) continue
+      if (module !== NONE && !this.knows(module, worker)) continue
+      least = Math.min(least, Math.max(1, this.active(worker)))
+    }
+    return least
+  }
+  private active(worker: number): number {
+    return this.words[WORKER_BASE + worker * W.WORDS + W.Active]!
+  }
+  /** Says how many of this Worker's processes run or could run. */
+  setActive(processes: number): void {
+    this.words[WORKER_BASE + this.worker * W.WORDS + W.Active] = processes
   }
 
   /**
-   * A process that was given to this Worker and has not started here, or else a queued one. It makes the Worker busy
-   * in the same step. Otherwise it could be given another one that it finds only after the first has ended.
+   * A process that was given to this Worker and has not started here, or else a queued one if `mayQueue`. It makes the
+   * Worker busy in the same step. Otherwise it could be given another one that it finds only after the first has ended.
    */
-  nextJob(): number {
+  nextJob(mayQueue = true): number {
     // Without the lock first, because this is asked often and seldom true.
-    if (this.givenJob() === NONE && this.queuedJob() === NONE) return NONE
+    if (this.givenJob() === NONE && !(mayQueue && this.queuedJob() !== NONE)) return NONE
     return this.update(() => {
       const given = this.givenJob()
       if (given !== NONE) return given
-      const queued = this.queuedJob()
-      if (queued === NONE) return NONE
+      const queued = mayQueue ? this.queuedJob() : NONE
+      const state = WORKER_BASE + this.worker * W.WORDS + W.State
+      // The page ends a Worker that has had nothing to do for long, and has marked it first.
+      if (queued === NONE || this.words[state] === WorkerState.Dead) return NONE
       const row = PROC_BASE + queued * P.WORDS
       this.set(row + P.State, ProcState.Running)
       this.set(row + P.Worker, this.worker)
-      const state = WORKER_BASE + this.worker * W.WORDS + W.State
+      this.set(G.Queued, this.words[G.Queued]! - 1)
       if (this.words[state] === WorkerState.Idle) this.set(state, WorkerState.Busy)
       return queued
     })
@@ -624,8 +675,19 @@ export class Kernel {
   private givenJob(): number {
     return this.findJob((row) => this.words[row + P.State] === ProcState.Running && this.words[row + P.Worker] === this.worker)
   }
+  /** The one that has waited longest. */
   private queuedJob(): number {
-    return this.findJob((row) => this.words[row + P.State] === ProcState.Ready && this.knows(this.words[row + P.JobModule]!))
+    const { words } = this
+    if (words[G.Queued] === 0) return NONE
+    let best = NONE
+    let longest = -1
+    for (let slot = 0; slot < MAX_PROCS; slot++) {
+      const row = PROC_BASE + slot * P.WORDS
+      if (words[row + P.State] !== ProcState.Ready || !this.knows(words[row + P.JobModule]!) || this.queueTime(slot) <= longest) continue
+      best = slot
+      longest = this.queueTime(slot)
+    }
+    return best
   }
   private findJob(wanted: (row: number) => boolean): number {
     for (let slot = 0; slot < MAX_PROCS; slot++) {
@@ -655,16 +717,36 @@ export class Kernel {
   begin(): void {
     Atomics.compareExchange(this.words, WORKER_BASE + this.worker * W.WORDS + W.State, WorkerState.Off, WorkerState.Idle)
   }
+  /**
+   * The stamp of when `worker` last had something to do, or -1 when it has something now or a process that waits. The page
+   * asks, to end those that it does not need any more.
+   */
+  restingSince(worker: number): number {
+    const row = WORKER_BASE + worker * W.WORDS
+    const rests = Atomics.load(this.words, row + W.State) === WorkerState.Idle && this.words[row + W.Load] === 0
+    return rests ? this.words[row + W.Used]! : NONE
+  }
+  /** The page: give `worker` nothing any more, if it has still not had anything to do since `stamp`. The page has the lock, and this drops it. */
+  retire(worker: number, stamp: number): boolean {
+    this.take()
+    const rests = this.restingSince(worker) === stamp
+    if (rests) this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Dead)
+    this.commit()
+    return rests
+  }
   setLoad(processes: number): void {
     this.words[WORKER_BASE + this.worker * W.WORDS + W.Load] = processes
   }
 
-  private knows(module: number): boolean {
+  private knows(module: number, worker = this.worker): boolean {
+    // A program from a file belongs to one Worker.
+    if (module === NONE || module >= 2 * LOW_BITS) return false
     const mask = module < LOW_BITS ? W.ModulesLow : W.ModulesHigh
-    return (this.words[WORKER_BASE + this.worker * W.WORDS + mask]! & (1 << (module % LOW_BITS))) !== 0
+    return (this.words[WORKER_BASE + worker * W.WORDS + mask]! & (1 << (module % LOW_BITS))) !== 0
   }
 
   addModule(module: number): void {
+    if (module >= 2 * LOW_BITS) return
     const at = WORKER_BASE + this.worker * W.WORDS + (module < LOW_BITS ? W.ModulesLow : W.ModulesHigh)
     this.update(() => this.set(at, this.words[at]! | (1 << (module % LOW_BITS))))
   }
@@ -747,6 +829,7 @@ export class Kernel {
   private endLocked(slot: number, status: number): void {
     const { words } = this
     const row = PROC_BASE + slot * P.WORDS
+    if (words[row + P.State] === ProcState.Ready) this.set(G.Queued, words[G.Queued]! - 1)
     for (let fd = 0; fd < ALL_FDS; fd++) {
       if (!words[row + P.Fds + fd]) continue
       this.closeLocked(slot, fd)
@@ -1490,6 +1573,9 @@ export class Kernel {
       }
       if (tag !== owned[block]) wrong.push(`block ${block}: tag ${tag}, expected ${owned[block]}`)
     }
+    let queued = 0
+    for (let slot = 0; slot < MAX_PROCS; slot++) if (this.proc(slot, P.State) === ProcState.Ready) queued++
+    if (queued !== words[G.Queued]) wrong.push(`${words[G.Queued]} processes in the queue noted, ${queued} there`)
     if (words[this.count]) wrong.push(`${words[this.count]} words left in the undo log`)
     if (this.mutex.holder && !locked) wrong.push(`lock held: ${this.mutex.holder}`)
     return wrong

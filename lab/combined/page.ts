@@ -10,7 +10,7 @@ import type { DiskSetup, FromDisk } from "./disk-worker.ts"
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
-import { DISK_OWNER, G, PAGE_OWNER } from "./kernel/layout.ts"
+import { DISK_OWNER, G, HOME, NONE, PAGE_OWNER } from "./kernel/layout.ts"
 import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import type { Compiled } from "./program.ts"
@@ -31,9 +31,13 @@ export interface SystemOptions {
   readonly startDisk?: (setup: DiskSetup) => Promise<Worker>
   /** Longest sleep of the disk Worker without a break, 0 for no breaks. */
   readonly diskNapMs?: number
-  /** How many Workers may run programs, and how many start at once. */
+  /**
+   * How many Workers may run programs, and how many start at once. Without the first it is `mostWorkers`. One is enough
+   * to begin with: another is added when programs compute side by side, and ends when it has rested for `restMs`.
+   */
   readonly workers?: number
   readonly warm?: number
+  readonly restMs?: number
   readonly pages?: number
   readonly host?: Partial<HostOptions>
   /** Test programs to add to the released ones. */
@@ -67,7 +71,12 @@ interface Remote {
   /** Settled when it can take programs, or was ended before that. False when it has other Web Locks than the page. */
   readonly ready: Promise<boolean>
   settle(seesPage: boolean): void
+  /** It can take programs. */
+  works: boolean
+  /** The stamp of its last rest, and when the page first saw that one. */
+  rest: { readonly stamp: number; readonly since: number }
 }
+const NEVER_RESTED = { stamp: NONE, since: 0 }
 interface Waiting {
   readonly number: number
   readonly resolve: (value: never) => void
@@ -75,9 +84,13 @@ interface Waiting {
   readonly onText?: (text: string) => void
 }
 const LOOK_MS = 250
+/** A command that follows soon still finds the Workers that the last one needed. */
+const REST_MS = 10_000
+/** More have not made anything faster: programs then share the caches and the memory of the computer. */
+const MOST_WORKERS = 8
+export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwareConcurrency || 1)
 /** Other sleeping Workers take their breaks as often. */
 const DISK_NAP_MS = 100
-const HOME = 0
 /** No start of a Worker, see `W.Birth`. */
 const NO_BIRTH = 0
 
@@ -96,6 +109,10 @@ export class System {
   readonly undertaker: Undertaker
   readonly wait: Wait
   readonly locks: Locks
+  /** Workers that the queue asked for and that are starting. */
+  private starting = 0
+  /** No Worker can be started any more. */
+  private isFull = false
   /** Numbers of ended Workers that cannot be used again yet. */
   private readonly burying = new Set<number>()
   private readonly compiled: Compiled[] = []
@@ -149,12 +166,18 @@ export class System {
     installImage(this.files, new SystemImage(this.image))
     await this.start(HOME)
     for (let number = 1; number < warm; number++) await this.start(number)
+    this.sayRoom()
   }
 
   // Workers
 
   private get limit(): number {
-    return this.options.workers ?? 1
+    return this.options.workers ?? mostWorkers()
+  }
+  /** Tell the Workers whether it makes sense to wait for another one. */
+  private sayRoom(): void {
+    const working = Array.from(this.remotes.values()).filter(({ works }) => works).length
+    this.kernel.room = this.isFull ? 0 : Math.max(0, this.limit - working)
   }
   private async watchDisk(lockName: string): Promise<void> {
     await whenReleased(this.locks, lockName)
@@ -179,7 +202,7 @@ export class System {
       settle = resolve
       giveUp = reject
     })
-    const remote: Remote = { worker, number, lockName, ready, settle }
+    const remote: Remote = { worker, number, lockName, ready, settle, works: false, rest: NEVER_RESTED }
     this.remotes.set(number, remote)
     worker.onerror = (event) => {
       const error = new Error(`Worker ${number}: ${event.message}`)
@@ -198,7 +221,11 @@ export class System {
     let isReady = false
     try {
       isReady = await ready
-      if (isReady) return true
+      if (isReady) {
+        remote.works = this.remotes.get(number) === remote
+        this.sayRoom()
+        return true
+      }
       await excuse(pageLock, losses)
       return this.remotes.get(number) !== remote
     } finally {
@@ -231,6 +258,7 @@ export class System {
     const remote = this.remotes.get(number)!
     const { worker, lockName } = remote
     this.remotes.delete(number)
+    this.sayRoom()
     this.fail(new Error(`Worker ${number} was ended`), number)
     this.burying.add(number)
     remote.settle(true)
@@ -249,24 +277,63 @@ export class System {
     while (this.remotes.has(number) || this.burying.has(number)) number++
     return number
   }
-  /** Start another Worker whenever one was missing. */
+  /** Start Workers when processes wait for one, and end those that have had nothing to do for long. */
   private async watch(): Promise<void> {
     const { words } = this.kernel
     let seen = 0
     while (!this.stopped) {
       const now = Atomics.load(words, G.Demand)
-      if (now !== seen && this.remotes.size + this.burying.size < this.limit) {
-        const number = this.freeNumber()
-        const error = await this.start(number).then(() => undefined, (error: unknown) => error)
-        if (error instanceof NeedsReload) return this.options.onNeedsReload?.(error)
-        if (error) throw error
-        // It was ended before it could take anything, so somebody still needs one.
-        if (!this.remotes.has(number)) continue
-      }
+      if (now !== seen) this.startMissing()
       seen = now
+      this.endResting()
       const waiting = Atomics.waitAsync(words, G.Demand, now)
       if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
     }
+  }
+  /** One for each process in the queue. All start at the same time. */
+  private startMissing(): void {
+    if (this.isFull || this.stopped) return
+    const free = this.limit - this.remotes.size - this.burying.size
+    const missing = Math.min(free, this.kernel.queued - this.starting)
+    for (let i = 0; i < missing; i++) void this.startOne()
+  }
+  private async startOne(): Promise<void> {
+    const number = this.freeNumber()
+    this.starting++
+    try {
+      await this.start(number)
+    } catch (error) {
+      // The programs share the Workers that there are.
+      this.isFull = true
+      this.sayRoom()
+      if (!(error instanceof NeedsReload)) throw error
+      this.options.onNeedsReload?.(error)
+    } finally {
+      this.starting--
+    }
+    // It was ended before it could take anything, so somebody still needs one.
+    if (!this.remotes.has(number)) this.startMissing()
+  }
+  private endResting(): void {
+    if (this.wait === Wait.PARK) return
+    const now = performance.now()
+    for (const remote of this.remotes.values()) {
+      if (remote.number === HOME || !remote.works || this.isAsked(remote.number)) continue
+      const stamp = this.kernel.restingSince(remote.number)
+      if (stamp !== remote.rest.stamp) remote.rest = { stamp, since: now }
+      else if (stamp !== NONE && now - remote.rest.since >= (this.options.restMs ?? REST_MS)) void this.endIfResting(remote)
+    }
+  }
+  /** The page waits for an answer from it. */
+  private isAsked(number: number): boolean {
+    return Array.from(this.waiting.values()).some((waiting) => waiting.number === number)
+  }
+  private async endIfResting(remote: Remote): Promise<void> {
+    const { number, rest } = remote
+    remote.rest = NEVER_RESTED
+    if (!(await this.kernel.mutex.takeAsync(LOOK_MS))) return
+    if (this.remotes.get(number) !== remote) return this.kernel.mutex.drop()
+    if (this.kernel.retire(number, rest.stamp)) await this.kill(number)
   }
 
   // Calls to a Worker

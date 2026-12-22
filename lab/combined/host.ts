@@ -43,9 +43,9 @@ export enum Wait {
 export enum Spread {
   /** Never. */
   NONE = "none",
-  /** When something else here has used up its turn and wants to go on. */
+  /** When something else here has used up its turn and wants to go on. If no Worker is free, it waits for one that the page adds. */
   CROWDED = "crowded",
-  /** Also when it is part of a background job. */
+  /** Also when it is part of a background job and a Worker is free. */
   BUSY = "busy",
   /** And for every stage of a pipeline. */
   STAGES = "stages",
@@ -84,6 +84,9 @@ export interface Counters {
   sent: number
   moved: number
   taken: number
+  /** From when those were sent until they began here: all together, and the longest, in milliseconds. */
+  takenMs: number
+  takenMostMs: number
   /** How often the engine had no room for a memory. */
   starved: number
 }
@@ -98,7 +101,7 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
 }
 
 export abstract class Host implements Lifecycle {
-  readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, starved: 0 }
+  readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, takenMs: 0, takenMostMs: 0, starved: 0 }
   readonly calls: CombinedCalls
   private readonly five: (caller: Caller) => FiveCalls
   readonly slots: Slots
@@ -124,8 +127,10 @@ export abstract class Host implements Lifecycle {
   abstract tick(p: Task): number
   /** Run `image` until it ends, forks, execs or waits, and whatever comes after it. */
   protected abstract enter(image: Image): void
-  /** Whether another program here could go on now. */
-  protected abstract get crowded(): boolean
+  /** Whether another program than `p` computes here and wants to go on. */
+  protected abstract isCrowded(p: Task): boolean
+  /** No Worker was free for a process that was to go to another one. */
+  protected abstract missed(): void
 
   // Programs
 
@@ -335,7 +340,10 @@ export abstract class Host implements Lifecycle {
     makeForkable(p.image!)
     return 0
   }
-  /** The program unwound for `fork`. The child goes on in this instance, and the parent waits for it. */
+  /**
+   * The program unwound for `fork`. The child goes on in this instance, and the parent waits for it. In a crowded Worker
+   * the child leaves instead, and the parent goes on.
+   */
   protected lend(image: Image): void {
     this.counters.forks++
     const parent = image.place.seat.proc
@@ -348,8 +356,10 @@ export abstract class Host implements Lifecycle {
       forget(saved)
       return
     }
+    const { program } = image
     const child = this.child(parent, slot)
     parent.forkResult = child.pid
+    if (!saved.shared && this.mayQueue(parent, program) && this.sendCaptured(program, { ...saved, proc: child }, true)) return rewind(image, saved.arena)
     parent.image = undefined
     image.lenders.push(saved)
     this.occupy(image, child)
@@ -433,7 +443,11 @@ export abstract class Host implements Lifecycle {
   /** Whether a program that is about to start should do so in another Worker. */
   private goesAway(p: Task): boolean {
     if (this.spread === Spread.NONE) return false
-    return this.crowded || (this.spread !== Spread.CROWDED && this.kernel.isBackground(p.slot)) || (this.spread === Spread.STAGES && this.isStage(p))
+    return this.isCrowded(p) || (this.spread !== Spread.CROWDED && this.kernel.isBackground(p.slot)) || (this.spread === Spread.STAGES && this.isStage(p))
+  }
+  /** Whether a process that is about to start or was just forked should wait for another Worker instead of sharing this one. */
+  private mayQueue(p: Task, program: Program): boolean {
+    return this.spread !== Spread.NONE && this.isCrowded(p) && this.kernel.isWorthLeaving(program.id)
   }
   /** Its input or output is a pipe that its parent does not have there. */
   private isStage(p: Task): boolean {
@@ -447,48 +461,45 @@ export abstract class Host implements Lifecycle {
     const kind: FileKind = kernel.fileWord(file, F.Kind)
     return kind === FileKind.PipeRead || kind === FileKind.PipeWrite
   }
-  /** Let an idle Worker start the program of `p`. False when there is none. */
-  protected send(p: Task, program: Program, queue = false): boolean {
-    const { kernel } = this
-    if (!queue && !kernel.hasIdleWorker(program.id)) {
-      kernel.demandWorker()
-      return false
-    }
-    const record = pack(p.argv, p.environ)
-    const at = kernel.reserve(p.slot, record.length)
-    if (at === NONE) return false
-    kernel.data(at, record.length).set(record)
-    p.moved = kernel.dispatchJob(p.slot, { kind: Job.Exec, module: program.id, block: at, value: 0, bytes: record.length, arena: 0, from: 0 }, queue)
+  /** Let another Worker start the program of `p`. False when it stays here, which it may not if it `must` go. */
+  protected send(p: Task, program: Program, must = false): boolean {
+    p.moved = this.handOver(p, program, must || this.mayQueue(p, program), { kind: Job.Exec, value: 0, arena: 0, from: 0 }, pack(p.argv, p.environ))
     if (p.moved) this.counters.sent++
-    else kernel.releaseBlocks(at, record.length)
     return p.moved
   }
-  /** Let an idle Worker go on with a captured process. */
+  /** Let another Worker go on with a captured process. False when none is idle and it may not `queue`. */
   protected sendCaptured(program: Program, snapshot: Snapshot, queue: boolean): boolean {
-    const { kernel } = this
     const { proc: p, bytes, ranges, arena } = snapshot
-    if (!queue && !kernel.hasIdleWorker(program.id)) {
-      kernel.demandWorker()
-      return false
-    }
     const { from, end } = ranges[0]!
-    const length = end - from
-    const at = kernel.reserve(p.slot, length)
-    if (at === NONE) return false
-    kernel.data(at, length).set(bytes.subarray(0, length))
-    const moved = kernel.dispatchJob(p.slot, { kind: Job.Resume, module: program.id, block: at, value: p.forkResult, bytes: length, arena, from }, queue)
-    if (!moved) {
-      kernel.releaseBlocks(at, length)
-      return false
-    }
+    if (!this.handOver(p, program, queue, { kind: Job.Resume, value: p.forkResult, arena, from }, bytes.subarray(0, end - from))) return false
     this.counters.moved++
     this.forgetTask(p)
     forget(snapshot)
     return true
   }
-  /** Take the next process that was sent here. Answers its instance, ready to run. */
-  protected takeJob(): Image | undefined {
-    for (let slot = this.kernel.nextJob(); slot !== NONE; slot = this.kernel.nextJob()) {
+  private handOver(p: Task, { id: module }: Program, queue: boolean, job: Pick<JobRequest, "kind" | "value" | "arena" | "from">, payload: Uint8Array): boolean {
+    const { kernel } = this
+    // Only this Worker has a program from a file.
+    if (module === NONE) return false
+    if (!queue && !kernel.hasIdleWorker(module)) {
+      this.missed()
+      return false
+    }
+    const state = packState(p)
+    const bytes = state.length + payload.length
+    const block = kernel.reserve(p.slot, bytes)
+    if (block === NONE) return false
+    const data = kernel.data(block, bytes)
+    data.set(state)
+    data.set(payload, state.length)
+    const moved = kernel.dispatchJob(p.slot, { ...job, module, block, bytes }, queue)
+    if (!moved) kernel.releaseBlocks(block, bytes)
+    if (!moved || kernel.queued > 0) this.missed()
+    return moved
+  }
+  /** Take the next process that was sent here, or one from the queue. Answers its instance, ready to run. */
+  protected takeJob(mayQueue = true): Image | undefined {
+    for (let slot = this.kernel.nextJob(mayQueue); slot !== NONE; slot = this.kernel.nextJob(mayQueue)) {
       const image = this.start(slot, this.kernel.takeJob(slot))
       if (image) return image
       // It could not start. The job had made this Worker busy.
@@ -501,10 +512,14 @@ export abstract class Host implements Lifecycle {
   private start(slot: number, job: JobRequest): Image | undefined {
     const { kernel } = this
     if (job.kind === Job.None) throw new Error(`process ${slot} has no job, so another Worker acts under number ${kernel.worker}`)
-    this.counters.taken++
+    const { counters } = this
+    const waited = kernel.queueTime(slot)
+    counters.taken++
+    counters.takenMs += waited
+    counters.takenMostMs = Math.max(counters.takenMostMs, waited)
     const task = this.adoptTask(slot)
     const program = this.programs.get(String(job.module))!
-    const data = kernel.data(job.block, job.bytes)
+    const data = unpackState(kernel.data(job.block, job.bytes), task)
     if (job.kind === Job.Exec) {
       const [argv, environ] = unpack(data)
       kernel.finishJob(slot)
@@ -513,7 +528,7 @@ export abstract class Host implements Lifecycle {
       task.next = program
       return this.launch(task)
     }
-    const end = job.from + job.bytes
+    const end = job.from + data.length
     const pages = end / PAGE
     const image = this.second(program, pages)
     if (!image) {
@@ -597,6 +612,22 @@ export abstract class Host implements Lifecycle {
   }
 }
 
+/** What a process has in its Worker beside its memory: its alarm, its limits, and before them how many bytes that is. */
+function packState({ alarm, alarmEvery, limits }: Task): Uint8Array {
+  const rows = Array.from(limits, ([which, [soft, hard]]) => [which, soft, hard]).flat()
+  const numbers = new Float64Array([0, alarm + performance.timeOrigin, alarmEvery].concat(rows))
+  numbers[0] = numbers.byteLength
+  return new Uint8Array(numbers.buffer)
+}
+/** Gives it to the process here, and answers the bytes after it. */
+function unpackState(data: Uint8Array, p: Task): Uint8Array {
+  const length = new Float64Array(data.slice(0, Float64Array.BYTES_PER_ELEMENT).buffer)[0]!
+  const [, alarm, every, ...rows] = new Float64Array(data.slice(0, length).buffer) as unknown as [number, number, number, ...number[]]
+  p.alarm = alarm - performance.timeOrigin
+  p.alarmEvery = every
+  for (let at = 0; at < rows.length; at += 3) p.limits.set(rows[at]!, [rows[at + 1]!, rows[at + 2]!])
+  return data.subarray(length)
+}
 /** Argument and environment strings for another Worker: two counts, two lengths, then the bytes. */
 function pack(argv: StringBlock, environ: StringBlock): Uint8Array {
   const head = new Int32Array([argv.count, argv.bytes.length, environ.count, environ.bytes.length])

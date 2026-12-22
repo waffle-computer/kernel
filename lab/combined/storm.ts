@@ -3,6 +3,7 @@ import { check } from "../files/src/shared/check.ts"
 import type { Burial } from "./burial.ts"
 import type { Result } from "./driver.ts"
 import type { Script } from "./file-cases.ts"
+import { HOME } from "./kernel/layout.ts"
 import type { System } from "./page.ts"
 
 export interface StormPlan {
@@ -13,7 +14,6 @@ export interface StormPlan {
   readonly restMs: number
   readonly side: number
 }
-const HOME = 0
 const COPIES = 40
 const HANG_MS = 15_000
 const WORK: readonly Script[] = [

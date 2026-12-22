@@ -15,6 +15,8 @@ export const MAX_PIPES = 64
 export const MAX_BLOCKS = 96
 export const MAX_TERMINALS = 16
 export const NONE = -1
+/** The Worker that the page starts first and programs through. It stays as long as the page. */
+export const HOME = 0
 
 /** Global words. */
 export enum G {
@@ -35,6 +37,10 @@ export enum G {
   ProcessLimit = 56,
   /** What the disk Worker is doing, see `Doing`. */
   DiskDoing = 57,
+  /** How many processes wait in the queue for a Worker. */
+  Queued = 58,
+  /** How many more Workers may come: those that the page is starting, and those that it could start. */
+  Room = 59,
   WORDS = 64,
 }
 
@@ -168,6 +174,8 @@ export enum W {
   Load = 9,
   /** What it is doing, see `Doing`. */
   Doing = 10,
+  /** How many of its processes run or could run. */
+  Active = 11,
   WORDS = 16,
 }
 /** Where a Worker is, for a report about one that never comes back. Only the engine calls that can take long. */
@@ -193,7 +201,9 @@ export const PIPE_BASE = FILE_BASE + MAX_FILES * F.WORDS
 export const WORKER_BASE = PIPE_BASE + MAX_PIPES * I.WORDS
 export const BLOCK_BASE = WORKER_BASE + MAX_WORKERS * W.WORDS
 export const TERMINAL_BASE = BLOCK_BASE + MAX_BLOCKS
-const TABLE_WORDS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
+/** When each process was last sent to other Workers, in milliseconds. Workers agree on the time only roughly. */
+export const QUEUE_BASE = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
+const TABLE_WORDS = QUEUE_BASE + MAX_PROCS
 export const DATA_BASE = Math.ceil((TABLE_WORDS * WORD_BYTES) / BLOCK_BYTES) * BLOCK_BYTES
 export const KERNEL_BYTES = DATA_BASE + MAX_BLOCKS * BLOCK_BYTES
 

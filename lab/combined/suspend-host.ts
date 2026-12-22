@@ -7,8 +7,8 @@ import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../a
 import type { Files } from "./files.ts"
 import { Host, type HostOptions } from "./host.ts"
 import type { Kernel } from "./kernel/kernel.ts"
-import { P, Signal, signaled } from "./kernel/layout.ts"
-import { host, type Image, type Program, type Snapshot } from "./program.ts"
+import { HOME, P, Signal, signaled } from "./kernel/layout.ts"
+import { type Compiled, host, type Image, type Program, type Snapshot, whole } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
 import { WakeListener } from "./wake-listener.ts"
@@ -35,8 +35,8 @@ export class SuspendHost extends Host {
   private readonly waiting = new Map<number, Task>()
   /** Programs that go on after a turn of the event loop. */
   private readonly nextTurn: (() => void)[] = []
-  /** How many of those gave way at the end of their slice. */
-  private yielded = 0
+  /** Programs that have used up a slice, and have neither waited nor left their instance since. */
+  private readonly computing = new Set<Task>()
   /** Programs that are running or could run. */
   private active = 0
   /** It will look whether there is time to put instances back. */
@@ -65,6 +65,12 @@ export class SuspendHost extends Host {
   open(): void {
     this.kernel.begin()
     this.listener.open()
+    // Whoever this Worker was started for waits in the queue.
+    this.look()
+  }
+  learn(compiled: Compiled): void {
+    super.learn(compiled)
+    if (this.active === 0) this.look()
   }
   stop(): void {
     this.listener.close()
@@ -77,6 +83,7 @@ export class SuspendHost extends Host {
     this.counters.turns++
     this.turnStart = performance.now()
     this.look()
+    if (this.kernel.queued > 0) this.lookAtQueue()
     const due = this.nextTurn.splice(0)
     for (const resume of due) resume()
   }
@@ -92,9 +99,11 @@ export class SuspendHost extends Host {
       this.turn()
     }, 0)
   }
-  protected get crowded(): boolean {
-    return this.yielded > 0
+  protected isCrowded(p: Task): boolean {
+    return this.computing.size > Number(this.computing.has(p))
   }
+  /** A turn is on its way when somebody computes here, and it looks after the queue. */
+  protected missed(): void {}
   protected get hasRunning(): boolean {
     return this.active > 0
   }
@@ -125,6 +134,7 @@ export class SuspendHost extends Host {
     if (image && image.lenders.length > 0) this.split(image, yielding)
     return new Promise((resolve) => {
       if (yielding) return this.giveWay(p, resolve)
+      this.computing.delete(p)
       p.resume = resolve
       p.seen = seen
       if (!p.outside) this.suspended()
@@ -137,14 +147,12 @@ export class SuspendHost extends Host {
   }
   private giveWay(p: Task, resolve: () => void): void {
     p.yielding = false
-    this.yielded++
-    this.later(() => {
-      this.yielded--
-      resolve()
-    })
+    this.computing.add(p)
+    this.later(resolve)
   }
   private suspended(): void {
-    if (--this.active > 0) return
+    this.kernel.setActive(--this.active)
+    if (this.active > 0) return
     this.kernel.setIdle(true)
     this.listener.lookSoon()
     if (this.tidying) return
@@ -155,7 +163,8 @@ export class SuspendHost extends Host {
     }, 0)
   }
   private resumed(): void {
-    if (++this.active > 1) return
+    this.kernel.setActive(++this.active)
+    if (this.active > 1) return
     this.kernel.setIdle(false)
     // Nothing ran here, so nobody was kept waiting and this turn has only begun.
     this.turnStart = performance.now()
@@ -178,18 +187,32 @@ export class SuspendHost extends Host {
     if (p) this.wake(p)
   }
 
-  /** Look whether other Workers have woken a program that waits here, or sent one. */
+  /** Look whether other Workers have woken a program that waits here, or sent one. With nothing to do here, also take one that waits for a Worker. */
   private look(): void {
-    if (!this.listener.changed()) return
-    this.kernel.helpStarving()
-    for (const p of Array.from(this.waiting.values())) if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.wake(p)
-    this.takeJobs()
+    const isCalled = this.listener.changed()
+    if (isCalled) {
+      this.kernel.helpStarving()
+      for (const p of Array.from(this.waiting.values())) if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.wake(p)
+    }
+    if (isCalled || (this.active === 0 && this.kernel.queued > 0)) this.takeJobs()
   }
   private takeJobs(): void {
-    for (let image = this.takeJob(); image; image = this.takeJob()) {
-      this.resumed()
-      this.enter(image)
-    }
+    for (let image = this.takeJob(this.active === 0); image; image = this.takeJob(this.active === 0)) this.begin(image)
+  }
+  private begin(image: Image): void {
+    this.resumed()
+    this.enter(image)
+  }
+  /**
+   * Processes wait for a Worker while this one computes. The page is asked for another one only after a whole slice,
+   * because what runs here may well end or wait before that, and then this Worker takes them itself.
+   */
+  private lookAtQueue(): void {
+    const { kernel } = this
+    if (kernel.room > 0 && kernel.longestQueueTime >= this.sliceMs) kernel.demandWorker()
+    if (!kernel.mayShare) return
+    const image = this.takeJob()
+    if (image) this.begin(image)
   }
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
     program.waiting.push(p.slot)
@@ -253,6 +276,7 @@ export class SuspendHost extends Host {
     if (image) this.enter(image)
   }
   private left(image: Image, error: unknown): Image | undefined {
+    this.computing.delete(image.place.seat.proc)
     if (error === undefined && this.captured(image)) {
       this.lend(image)
       return image
@@ -264,7 +288,18 @@ export class SuspendHost extends Host {
     const next = p.next && this.launch(p)
     if (next) this.enter(next)
     else this.suspended()
-    return lender && this.resume(image, lender)
+    return lender && this.goOn(image, lender)
+  }
+  /** The child of `lender` has left `image`. A shell that had to leave the first Worker returns there when that is idle. */
+  private goOn(image: Image, lender: Snapshot): Image | undefined {
+    const { program, lenders } = image
+    const isAway = this.kernel.worker !== HOME && lenders.length === 0 && this.kernel.isIdle(HOME, program.id)
+    if (!isAway) return this.resume(image, lender)
+    const moving = lender.shared ? whole(image, lender) : lender
+    if (!this.sendCaptured(program, moving, false)) return this.resume(image, moving)
+    this.slots.give(image)
+    this.suspended()
+    return undefined
   }
   protected started(child: Task): void {
     const image = this.launch(child)

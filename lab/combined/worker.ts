@@ -11,6 +11,7 @@ import { DASH, ENV, type ExitStatus, type Launch, type Result, run, sh } from ".
 import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { Condemned, Kernel } from "./kernel/kernel.ts"
+import { HOME } from "./kernel/layout.ts"
 import { bufferOf } from "./kernel/memory.ts"
 import { DriverHost, ParkHost } from "./park-host.ts"
 import { compile, type Synthesize } from "./compile.ts"
@@ -44,8 +45,6 @@ export type FromWorker =
   | { readonly compiled: Compiled }
   | { readonly id: number; readonly value?: unknown; readonly error?: string; readonly text?: string }
 
-/** The Worker that the page starts programs through. Without JSPI it runs none itself. */
-const HOME = 0
 let host: SuspendHost | DriverHost
 let kernel: Kernel
 let files: Files
@@ -83,6 +82,7 @@ async function start({ memory, at, image, number, lockName, birth, pageLock, opt
   }
   const programs = new SystemImage(image)
   await versionOf(options.five).load?.()
+  // The first one starts the programs and runs none itself.
   const Parked = number === HOME ? DriverHost : ParkHost
   host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await synthesized()) : new SuspendHost(kernel, files, programs, all)) as typeof host
   for (const compiled of known.concat(early.splice(0))) host.learn(compiled)
