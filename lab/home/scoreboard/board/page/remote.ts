@@ -41,7 +41,9 @@ let looking = false
 function readWaffleOs(): string {
   if (visibleLines) return visibleLines().map((line) => line.trimEnd()).join("\n")
   const url = performance.getEntriesByType("resource").find((entry) => /\/assets\/desktop-.*\.js$/.test(entry.name))?.name
-  if (!url || looking) return ""
+  // The desktop's file needs the page's first script. Importing it before the page has hidden its boot screen would run that script
+  // too early, perhaps before the page has a body, and the page would stay at its boot screen.
+  if (!url || looking || !document.querySelector<HTMLElement>("#bootloader")?.hidden) return ""
   looking = true
   void import(url).then((mod: { visibleLines?: () => readonly string[] }) => {
     visibleLines = mod.visibleLines
@@ -64,7 +66,8 @@ function watch(selector: string, onText: (text: string) => void): () => void {
     if (!stopped) onText(readScreen(selector))
   }
   const observer = new MutationObserver(check)
-  observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true })
+  // At a page's very first moment WebKit has a document without an element in it.
+  observer.observe(document, { subtree: true, childList: true, characterData: true })
   // The observer is what times a case. The poll covers a terminal that draws on a canvas.
   const timer = setInterval(check, selector === WAFFLE_OS ? 8 : 250)
   check()
