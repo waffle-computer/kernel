@@ -26,9 +26,12 @@ const keptForLoads = (at: Layout): number => Math.max(4, at.pages >> 6)
 
 /** One write step may take this many pages. It is half of what can be made free at any time. */
 const stepPages = (at: Layout): number => Math.min(STEP_PAGES, at.pages >> 4)
-/** A longer write leaves a sixteenth of all pages to shorter ones. Or a program that streams would make every other one wait for the disk. */
-const SHORT_WRITE = 4 * PAGE
-const sparedByLong = (at: Layout): number => at.pages >> 4
+/**
+ * A sixteenth of all pages is only for programs that need few. One that has taken more than `modest` since the last
+ * commit, or wants more than that at once, leaves them. Or a program that streams would make all others wait for the disk.
+ */
+const setAside = (at: Layout): number => at.pages >> 4
+const modest = (at: Layout): number => Math.max(4, at.pages >> 6)
 
 export const ReadMode = { SEQUENCE: "sequence", LOCK: "lock" } as const
 export type ReadMode = (typeof ReadMode)[keyof typeof ReadMode]
@@ -457,6 +460,16 @@ export class SharedStore implements Store {
 
   /** Pages this change must leave to others. */
   private spared = 0
+  /** Pages this Worker has taken since the commit with this number. */
+  private taken = 0
+  private takenSince = 0
+  /** Before a change that needs about `count` pages. */
+  private plan(count: number): void {
+    const commits = this.w[Head.COMMITS]!
+    if (commits !== this.takenSince) this.taken = 0
+    this.takenSince = commits
+    this.spared = this.taken + count > modest(this.at) ? setAside(this.at) : 0
+  }
   private newPage(ino: number, index: number): number {
     if (this.durable && this.w[Head.PAGES_LEFT]! <= keptForLoads(this.at) + this.spared) return 0
     const page = this.take(Head.PAGE_FREE, Head.PAGE_HIGH, this.at.pageTable, P.WORDS, this.at.pages, P.NEXT)
@@ -468,6 +481,7 @@ export class SharedStore implements Store {
     this.set(r + P.INDEX, index)
     this.set(r + P.PLACE, 0)
     this.w[r + P.USED] = 0
+    this.taken++
     return page
   }
 
@@ -892,7 +906,7 @@ export class SharedStore implements Store {
     if (from.length === 0) return 0
     this.begin()
     if (this.isDiskFull()) return this.abort(-Errno.NOSPC)
-    this.spared = from.length > SHORT_WRITE ? sparedByLong(this.at) : 0
+    this.plan(Math.ceil(from.length / PAGE))
     const r = this.inode(ino)
     const flags = this.w[this.at.handle + handle * H.WORDS + H.FLAGS]!
     const size = this.f[(r + I.SIZE) >> 1]!

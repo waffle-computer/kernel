@@ -108,21 +108,24 @@ test("pages in use stay in memory while a program streams far more than fits", (
   expect(loads()).toBe(0)
 })
 
-test("a program that streams leaves room for the small changes of others", () => {
+const STREAMED = 4000
+test.each([["long", 200], ["short", 1]])("a program that streams with %s writes leaves room for the small changes of others", (_, pages) => {
   const { store, disk, write } = crowded(1024)
   const other = new SharedStore(store.w.buffer as SharedArrayBuffer, store.at, 2)
   other.onSync = () => {
     throw new Error("a small change had to wait")
   }
   const small = write("/small", 1, 1)
+  const stream = write("/stream", 1, 1)
   let waits = 0
   store.onSync = () => {
     waits++
-    // The long write found no room. Now others change a page each.
-    for (let i = 0; i < 40; i++) expect(other.write(small, new Uint8Array(100), i * PAGE)).toBe(100)
+    // The busy program found no room. Now another one changes a few pages.
+    for (let i = 0; i < 16; i++) expect(other.write(small, new Uint8Array(100), i * PAGE)).toBe(100)
     return disk.commit()
   }
-  for (let i = 0; i < 20; i++) store.close(write(`/stream-${i}`, 200, i))
-  expect(waits).toBeGreaterThan(3)
+  const bytes = new Uint8Array(pages * PAGE).fill(5)
+  for (let at = 0; at < STREAMED; at += pages) expect(store.write(stream, bytes, at * PAGE)).toBe(bytes.length)
+  expect(waits).toBeGreaterThan(2)
   expect(check(store)).toEqual([])
 })

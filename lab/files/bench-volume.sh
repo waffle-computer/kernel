@@ -23,7 +23,8 @@ for engine in ${1:-chromium firefox webkit}; do
   for size in "64 MiB" "1 GiB" "50,000"; do
     name=$(tr -dc '[:alnum:]' <<< "$size")
     run "$NEW" "new-$name" "$engine" volume 110 "{\"shapes\":[\"$size\"],\"checkpointAt\":262144}"
-    run "$OLD" "old-$name" "$engine" volume 110 "{\"shapes\":[\"$size\"]}"
+    # It rewrites the whole volume from time to time, and 1 GiB took longer than the 110 s there are.
+    [[ $size == "1 GiB" ]] || run "$OLD" "old-$name" "$engine" volume 110 "{\"shapes\":[\"$size\"]}"
   done
   run "$NEW" round2-new "$engine" calls 60 '{"budget":2500}'
   run "$OLD" round2-old "$engine" calls 60 '{"budget":2500}'
