@@ -18,7 +18,6 @@ export {
   workerWrites,
   observeWorkerWrites,
   BigInt64ArrayConstructor,
-  BigUint64ArrayConstructor,
   Int32ArrayConstructor,
   Uint8ArrayConstructor,
   numberIsSafeInteger,

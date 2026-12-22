@@ -2,8 +2,8 @@ import { EAGAIN, ENOMEM } from "../../core/control/errno.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import {
   ArrayBufferConstructor,
-  BigUint64ArrayConstructor,
   DataViewConstructor,
+  Int32ArrayConstructor,
   Uint32ArrayConstructor,
   Uint8ArrayConstructor,
   dataViewGetUint32,
@@ -27,17 +27,20 @@ import {
 } from "./contracts.js"
 import { WorkerMessageType } from "./message-types.js"
 
-const BIGUINT64_BYTES = 8
 const UINT32_BYTES = 4
-const WORDS_PER_SPARSE_PAGE = SPARSE_SNAPSHOT_PAGE_BYTES / BIGUINT64_BYTES
+const WORDS_PER_SPARSE_PAGE = SPARSE_SNAPSHOT_PAGE_BYTES / UINT32_BYTES
+/** Words tested per branch. `pageHasNonZero` lists them by hand, and a page is a multiple of it. */
+const WORDS_PER_TEST = 8
 const SPARSE_THRESHOLD_NUMERATOR = 3
 const SPARSE_THRESHOLD_DENOMINATOR = 4
-const ZERO_WORD = 0n
 
-function pageHasNonZero(words: BigUint64Array, startWord: number): boolean {
+/** Most pages are zero and read to the end. 64-bit words would need a BigInt, slower everywhere. */
+function pageHasNonZero(words: Int32Array, startWord: number): boolean {
   const endWord = startWord + WORDS_PER_SPARSE_PAGE
-  for (let i = startWord; i < endWord; i++) {
-    if (words[i] !== ZERO_WORD) return true
+  for (let i = startWord; i < endWord; i += WORDS_PER_TEST) {
+    const low = words[i]! | words[i + 1]! | words[i + 2]! | words[i + 3]!
+    const high = words[i + 4]! | words[i + 5]! | words[i + 6]! | words[i + 7]!
+    if ((low | high) !== 0) return true
   }
   return false
 }
@@ -52,7 +55,7 @@ function scanNonZeroPages(
     (pageCount * SPARSE_THRESHOLD_NUMERATOR) / SPARSE_THRESHOLD_DENOMINATOR,
   )
   const scratch = new Uint32ArrayConstructor(maxSparsePages)
-  const words = new BigUint64ArrayConstructor(sourceBuffer, 0, totalBytes / BIGUINT64_BYTES)
+  const words = new Int32ArrayConstructor(sourceBuffer, 0, totalBytes / UINT32_BYTES)
   let count = 0
   for (let page = 0; page < pageCount; page++) {
     if (!pageHasNonZero(words, page * WORDS_PER_SPARSE_PAGE)) continue

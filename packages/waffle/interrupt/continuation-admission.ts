@@ -19,6 +19,7 @@ import {
   WASM_V128_BYTES,
 } from "../memory/wasm-format.js"
 import { ExecutableFormatError } from "../proc/start-failure.js"
+import { activeDataRange, type ActiveDataRange } from "../memory/active-data.js"
 import { ContinuationAbi as abi } from "./continuation-abi.js"
 import {
   extractRewindMap,
@@ -501,11 +502,18 @@ function validateReservedExportsAndHoles(
   }
 }
 
+/** What admission learns about a continuation module and every later fork needs. */
+interface ContinuationFacts {
+  readonly rewindMap: RewindMap
+  /** Known only for a private memory: a shared one is copied, never installed over. */
+  readonly activeData: ActiveDataRange | undefined
+}
+
 export async function validateContinuation(
   module: WebAssembly.Module,
   bytes: Uint8Array,
   profile: InterruptRewriteProfile,
-): Promise<RewindMap> {
+): Promise<ContinuationFacts> {
   const memory = moduleMemoryDeclarations(module)
   const threaded = profile === InterruptProfile.Supervised
   const expectedProfile = threaded ? MapProfile.Supervised : MapProfile.Ordinary
@@ -551,7 +559,7 @@ export async function validateContinuation(
       map.startFidx !== undefined
     )
       fail("threaded continuation requires supervision")
-    return map
+    return { rewindMap: map, activeData: activeDataRange(command.sections, fail) }
   }
   const declaration = command.thread
   if (
@@ -567,5 +575,5 @@ export async function validateContinuation(
   const { inspectInitializer } = await import("./threaded-initializer.js")
   const initializerGuard = inspectInitializer(command, declaration.initialPages)
   declareThreadModule(module, Object.freeze({ ...declaration, initializerGuard }))
-  return map
+  return { rewindMap: map, activeData: undefined }
 }

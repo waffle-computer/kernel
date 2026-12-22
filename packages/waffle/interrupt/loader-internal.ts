@@ -839,8 +839,9 @@ async function finishPrepared(
       import("./companion-store.js"),
     ])
     try {
-      const rewindMap = await validateContinuation(module, bytes, profile)
-      recordContinuationImage(module, receipt.output.sha256, profile, bytes, rewindMap)
+      const { rewindMap, activeData } = await validateContinuation(module, bytes, profile)
+      const { sha256 } = receipt.output
+      recordContinuationImage(module, sha256, profile, bytes, rewindMap, activeData)
     } catch (error) {
       if (error instanceof WebAssembly.CompileError)
         throw new ExecutableFormatError(error.message, { cause: error })

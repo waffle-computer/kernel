@@ -262,6 +262,10 @@ function decodeInternalBody(
   count: number,
   usedEnd: number,
 ): InternalNode {
+  // An empty tree has no root page, so a page without children would hide what was below it.
+  if (count === 0) {
+    throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Internal page has no children")
+  }
   const view = new DataView(page.buffer, page.byteOffset, page.byteLength)
   const children: InternalChild[] = []
   let pos = NODE_HEADER_BYTES
