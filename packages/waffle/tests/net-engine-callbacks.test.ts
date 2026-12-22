@@ -6,6 +6,7 @@ import type { DatagramPort, DatagramReceiver } from "../browser/net/datagram-por
 import { KernelSocketTable, NetDomain, NetProtocol, NetType } from "../browser/net/endpoints.js"
 import type { LoopbackSocket, SocketSink } from "../browser/net/loopback-socket.js"
 import {
+  BACKLOG_FULL,
   NetNamespace,
   TCP_IN_USE,
   type PathListener,
@@ -13,7 +14,7 @@ import {
 } from "../browser/net/namespace.js"
 import { IpFamily } from "../browser/net/net-constants.js"
 import { ERROR, type PeerAddr } from "../browser/net/protocol.js"
-import { ECONNREFUSED } from "../browser/net/unix-status.js"
+import { ECONNREFUSED, ENOBUFS } from "../browser/net/unix-status.js"
 
 const LOCAL = { address: "127.0.0.1", family: IpFamily.V4 } as const
 const KEY = { rootIno: 1, mountKey: 1, ino: 1 }
@@ -169,6 +170,191 @@ test.each(["accepting", "backlogLimit", "accept"] as const)(
     }
   },
 )
+
+/** The listener slots pathname and abstract sockets share. */
+const UNIX_LISTENERS = 128
+/** The records connected ends and bound UDP ports share. */
+const RECORDS = 512
+/** Connections between pathname or abstract sockets, and pairs. */
+const UNIX_PAIRS = 128
+const TCP_LISTENERS = 1024
+
+test("a name bound while a path listener is read cannot take the slot reserved for it", async () => {
+  const ns = await NetNamespace.create()
+  try {
+    for (let index = 1; index < UNIX_LISTENERS; index++)
+      expect(ns.listenAbstract(`${NAME}${index}`, unix())).toBe(0)
+    expect(ns.reservePathListener()).toBe(true)
+    let nested: number | undefined
+    const listener = reading(unix(), "handle", () => {
+      nested = ns.listenAbstract(NAME, unix())
+    })
+    expect(ns.listenPath(KEY, listener)).toBe(0)
+    expect(nested).toBe(ENOBUFS)
+    expect(ns.reservePathListener()).toBe(false)
+  } finally {
+    ns.dispose()
+  }
+})
+
+test("a path bind whose reads throw gives its slot back once", async () => {
+  const ns = await NetNamespace.create()
+  try {
+    expect(ns.reservePathListener()).toBe(true)
+    const key = reading(KEY, "ino", fail("key"))
+    expect(failures(() => ns.listenPath(key, unix()))).toEqual(["key"])
+    expect(ns.reservePathListener()).toBe(true)
+    const listener = reading(unix(), "owner", fail("owner"))
+    expect(failures(() => ns.listenPath(KEY, listener))).toEqual(["owner"])
+
+    let slots = 0
+    while (ns.reservePathListener()) slots++
+    expect(slots).toBe(UNIX_LISTENERS)
+  } finally {
+    ns.dispose()
+  }
+})
+
+test.each(["accepting", "backlogLimit", "accept", "pending"] as const)(
+  "a connect made while a Unix listener's %s is read cannot overfill its backlog",
+  async (field) => {
+    for (const abstract of [true, false]) {
+      const ns = await NetNamespace.create()
+      const connect = () =>
+        abstract ? ns.connectAbstract(NAME, silent) : ns.connectPath(KEY, silent)
+      let queued = 0
+      let nested: LoopbackSocket | number | undefined
+      let entered = false
+      const listener = reading(
+        unix({
+          accepting: true,
+          backlogLimit: 1,
+          pending: () => queued,
+          accept: () => queued++,
+        }),
+        field,
+        () => {
+          if (entered) return
+          entered = true
+          nested = connect()
+        },
+      )
+      if (!abstract) ns.reservePathListener()
+      expect(abstract ? ns.listenAbstract(NAME, listener) : ns.listenPath(KEY, listener)).toBe(0)
+      expect(connect()).toBe(BACKLOG_FULL)
+      expect(typeof nested).toBe("object")
+      expect(queued).toBe(1)
+      ns.dispose()
+    }
+  },
+)
+
+test("a TCP connect obeys the backlog limit set while it counts the connections waiting", async () => {
+  const ns = await NetNamespace.create()
+  try {
+    let queued = 0
+    let lower = false
+    ns.listen(
+      8080,
+      tcp({
+        backlogLimit: 2,
+        pending: () => {
+          if (lower) ns.updateListener(local, { backlogLimit: 1 })
+          return queued
+        },
+        accept: () => queued++,
+      }),
+    )
+    const local = ns.address(8080)!
+    ns.commitListener(local)
+    expect(typeof ns.connect(8080, silent)).toBe("object")
+    lower = true
+    expect(ns.connect(8080, silent)).toBe(BACKLOG_FULL)
+    expect(queued).toBe(1)
+  } finally {
+    ns.dispose()
+  }
+})
+
+/** Each fills a quota to its last place, then takes that place from inside the call that wants it. */
+type LastPlace = (ns: NetNamespace) => { outer: unknown; nested: unknown }
+const lastPlaces: readonly (readonly [string, LastPlace, number])[] = [
+  [
+    "abstract name",
+    (ns) => {
+      for (let index = 1; index < UNIX_LISTENERS; index++)
+        ns.listenAbstract(`${NAME}${index}`, unix())
+      let nested: unknown
+      const take = () => (nested = ns.listenAbstract(NAME, unix()))
+      return { outer: ns.listenAbstract("\0last", reading(unix(), "handle", take)), nested }
+    },
+    ENOBUFS,
+  ],
+  [
+    "TCP listener",
+    (ns) => {
+      // The reserved DNS port holds one.
+      for (let index = 2; index < TCP_LISTENERS; index++) ns.listen(index + 1000, tcp())
+      let nested: unknown
+      const take = () => (nested = ns.listen(7, tcp()))
+      return { outer: ns.listen(8, reading(tcp(), "local", take)), nested }
+    },
+    ERROR,
+  ],
+  [
+    "socket record, for a UDP port",
+    (ns) => {
+      // The reserved DNS port holds one.
+      for (let index = 2; index < RECORDS; index++) bind(ns, index + 1000)
+      let nested: unknown
+      const take = () => (nested = ns.bindDatagram(LOCAL, 7, deaf))
+      return { outer: ns.bindDatagram(reading(LOCAL, "address", take), 8, deaf), nested }
+    },
+    ENOBUFS,
+  ],
+  [
+    "socket records, for a TCP connection",
+    (ns) => {
+      // The reserved DNS port holds one, and a connection takes two.
+      for (let index = 3; index < RECORDS; index++) bind(ns, index + 1000)
+      let nested: unknown
+      const pending = () => {
+        nested ??= ns.bindDatagram(LOCAL, 7, deaf)
+        return 0
+      }
+      ns.listen(8080, tcp({ backlogLimit: 1, pending }))
+      ns.commitListener(ns.address(8080)!)
+      return { outer: ns.connect(8080, silent), nested }
+    },
+    ERROR,
+  ],
+  [
+    "Unix pair",
+    (ns) => {
+      for (let index = 1; index < UNIX_PAIRS; index++) ns.createPair(silent, silent)
+      let nested: unknown
+      const pending = () => {
+        nested ??= ns.createPair(silent, silent)
+        return 0
+      }
+      ns.listenAbstract(NAME, unix({ pending }))
+      return { outer: ns.connectAbstract(NAME, silent), nested }
+    },
+    ENOBUFS,
+  ],
+]
+
+test.each(lastPlaces)("the last %s goes to one caller", async (_name, run, refusal) => {
+  const ns = await NetNamespace.create()
+  try {
+    const { outer, nested } = run(ns)
+    expect(outer).toBe(refusal)
+    const taken = typeof nested === "object" || nested === 0 || nested === 7
+    expect(taken).toBe(true)
+  } finally {
+    ns.dispose()
+  }
+})
 
 test("a port its receiver closes while naming the source gets no datagram", async () => {
   const ns = await NetNamespace.create()

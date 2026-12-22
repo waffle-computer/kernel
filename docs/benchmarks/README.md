@@ -36,9 +36,10 @@ Rows overlap. Adding them would count shared code more than once.
 | Network | First `runtime.network()`                          |     51,731 |
 | Network | With DNS and name lookup                           |     63,307 |
 
-The network rows were measured on 2026-12-22, after the network moved to TypeScript. They count
-code that the runtime entry has already loaded. None of these figures measures a full application,
-a program download, startup latency or memory use.
+The network rows were measured on 2026-12-22 at commit `cabb40108` of
+[#2037](https://github.com/waffle-computer/kernel/pull/2037), which moved the network to TypeScript.
+They count code that the runtime entry has already loaded. None of these figures measures a full
+application, a program download, startup latency or memory use.
 
 ### Full Vite build
 

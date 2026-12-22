@@ -1,3 +1,10 @@
+// The runtime's loopback network: listeners, connections, bound datagram ports and their quotas.
+//
+// Trust boundary: guests and their Workers are hostile, so nothing they send is believed unchecked.
+// Page code is trusted, but its callbacks and the fields it passes in may throw, dispose the
+// namespace or call back into it, and no quota may be exceeded when they do. So every method that
+// takes from a quota runs the caller's code first, then counts, then claims, with none of the
+// caller's code between the count and the claim.
 import {
   TCP_IN_USE,
   TCP_INVALID,
@@ -122,7 +129,10 @@ export interface PathListener {
   /** Subscribe to backlog space or listener close notifications (returns unsubscribe callback). */
   waitForBacklogSpace?(wake: (outcome: BacklogWake) => void): () => void
 }
-/** One bound path or name. Its owner and handle are read as it binds, the rest as peers connect. */
+/**
+ * One bound path or name. Its owner and handle are read as it binds. Each connect reads the rest
+ * once and asks for the pending count last.
+ */
 interface PathBinding {
   readonly owner: object
   readonly handle: number
@@ -190,12 +200,7 @@ const newBytes: AllocateBytes = (length) => new Uint8Array(length)
 
 /**
  * The runtime's loopback network: listeners, connections and bound datagram ports. Once disposed
- * it refuses new ones.
- *
- * Callbacks may dispose this namespace, throw or call back into it, and a caller's object may run
- * code as its fields are read. So each method reads what it needs once, then checks that the
- * namespace, listener, port and quota still allow the work, then registers without running any
- * caller's code in between.
+ * it refuses new ones. Each method reads a caller's fields once, before its last checks.
  */
 export class NetNamespace {
   static async create(
@@ -287,11 +292,20 @@ export class NetNamespace {
   releasePathListener(): void {
     this.reservedListeners--
   }
-  /** Consumes one reservation. The FS created the node exclusively, so a live key is a bug. */
+  /**
+   * Consumes one reservation, also when it fails or throws. The FS created the node exclusively,
+   * so a live key is a bug.
+   */
   listenPath(key: SocketKey, listener: PathListener): number {
-    this.reservedListeners--
-    const name = bindingKey(key)
-    const binding = pathBinding(listener)
+    let name: string
+    let binding: PathBinding
+    try {
+      name = bindingKey(key)
+      binding = pathBinding(listener)
+    } finally {
+      // Held until here, so that code run by those reads cannot take the slot.
+      this.reservedListeners--
+    }
     if (this.disposed) return ENETDOWN
     if (this.bindings.has(name)) return EADDRINUSE
     this.bindings.set(name, binding)
@@ -350,11 +364,11 @@ export class NetNamespace {
     const binding = find()
     if (!binding) return ECONNREFUSED
     const { listener } = binding
-    const full = listener.pending() >= (listener.backlogLimit ?? PATH_BACKLOG)
-    const { accepting, accept } = listener
+    const { accepting, accept, backlogLimit = PATH_BACKLOG } = listener
+    const pending = listener.pending()
     // That was the listener's own code, which may have closed it or this namespace.
     if (this.disposed || find() !== binding || accepting === false) return ECONNREFUSED
-    if (full) return BACKLOG_FULL
+    if (pending >= backlogLimit) return BACKLOG_FULL
     const pair = this.pathPair()
     if (!pair) return ENOBUFS
     const [client, server] = pair
@@ -521,14 +535,14 @@ export class NetNamespace {
     const sourcePort = sourceLocal?.port
     const listener = this.tcpListener(port)
     if (!listener) return TCP_REFUSED
-    const { backlogLimit } = listener
-    const full = backlogLimit !== undefined && (listener.pending?.() ?? 0) >= backlogLimit
-    // That was the listener's own code, which may have closed it or this namespace.
+    const pending = listener.backlogLimit === undefined ? 0 : (listener.pending?.() ?? 0)
+    // That was the listener's own code, which may have closed it or this namespace, or changed its
+    // backlog limit.
     if (this.tcpListener(port) !== listener) return TCP_REFUSED
     const dialed = host === undefined ? listener.local : tcpAddress(host)
     if (listener.v6only && listener.local.address === "::" && dialed?.family === IpFamily.V4)
       return TCP_REFUSED
-    if (full) return BACKLOG_FULL
+    if (listener.backlogLimit !== undefined && pending >= listener.backlogLimit) return BACKLOG_FULL
     if (sourcePort !== undefined && this.listeners.get(sourcePort)?.local !== sourceLocal)
       return TCP_INVALID
     // A host outside loopback: a socket bound here cannot reach it, and an unbound one may dial out.
