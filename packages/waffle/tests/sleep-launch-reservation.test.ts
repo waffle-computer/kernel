@@ -1,7 +1,12 @@
 import { afterEach, expect, test } from "bun:test"
+import { participates } from "../browser/process-broker/threads/sleep-control.js"
 import { SLEEP_CONTROL_BYTES, SleepControl } from "../core/control/sleep.js"
 import { SharedMemoryAdmissionError } from "../memory/reservations.js"
 import { preview1Launch } from "../programs/preview1.js"
+import { preparedContinuations } from "../core/wasi/preview1-abi-summary.js"
+import { declareSharedMemoryModule, inspectSharedMemorySource } from "../memory/declarations.js"
+import { PREPARE_SLEEP_EXPORT, WasmSleepImport } from "../memory/wasm-format.js"
+import { compileWat } from "./fixtures/preview1-runtime.js"
 import { useGlobalWorkerRestore } from "./helpers/test-worker.js"
 import { participant } from "./sleep-broker-fixture.js"
 import { launchFixture } from "./sleep-launch-fixture.js"
@@ -36,6 +41,28 @@ test("a launch that cannot sleep never reaches the gate or loads its code", () =
   page.private = false
   launch()
   expect(plan.loading(participant)).toBeUndefined()
+  expect(reserved()).toBe(0)
+  expect(admissions.active).toBe(false)
+  expect(page.loads).toBe(0)
+})
+
+test("a launch whose program declares shared memory takes no private reservation", async () => {
+  const source = await compileWat(
+    "shared-sleep.wat",
+    `(module
+      (import "env" "memory" (memory 1 2 shared))
+      (import "runtime_proc" "${WasmSleepImport.READ}" (func (param i32 i32 i32 i32) (result i32)))
+      (import "runtime_proc" "${WasmSleepImport.RESERVE}" (func (param i32 i32) (result i32)))
+      (import "runtime_proc" "${WasmSleepImport.RESUME}" (func (result i32)))
+      (func (export "_start"))
+      (func (export "${PREPARE_SLEEP_EXPORT}") (param i32 i32 i32) (result i32) i32.const 0))`,
+  )
+  const shared = new WebAssembly.Module(source)
+  preparedContinuations.add(shared)
+  const { page, launch, reserved, admissions } = launchFixture()
+  expect(participates(shared)).toBe(true)
+  declareSharedMemoryModule(shared, inspectSharedMemorySource(source)!)
+  launch(shared)
   expect(reserved()).toBe(0)
   expect(admissions.active).toBe(false)
   expect(page.loads).toBe(0)

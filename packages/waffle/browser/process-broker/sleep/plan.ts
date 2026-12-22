@@ -58,7 +58,8 @@ export class MainLaunchPlan {
 
   /**
    * An ordinary spawn learns its program only after its lane attached, so one that can sleep may
-   * arrive here with no reservation. Refuses that launch, and its room is a held reservation.
+   * arrive here with no reservation. Refuses that launch, and its room is a held reservation. That
+   * reservation is for a private memory, so a program that declares a shared one goes straight on.
    */
   beforeLaunch(
     transport: WorkerProcessTransport,
@@ -67,6 +68,7 @@ export class MainLaunchPlan {
   ): void {
     if (!this.options.processesPrivate?.() || this.admissions.holds(transport)) return
     if (!supportsContinuation(options, false, context) || !canSleepLaunch(options)) return
+    if (sharedMemoryModuleDeclaration(context.module)) return
     throw refuseUntil(this.holdImage(transport, context), "Waiting for an image reservation")
   }
 
