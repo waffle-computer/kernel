@@ -352,9 +352,11 @@ filesystem lane, and corrects its clock when the answer falls outside its own re
 after the request. One quick answer is normally enough. The process owner does the same when it
 connects to the kernel. Every later read is local to the Worker.
 
-A reading is never negative and never decreases within a Worker. A guest started four seconds after boot reads at least four seconds, as
-`/proc/uptime` does, and a reading taken after another process's pipe write is not below the
-writer's reading. wasi-libc maps `CLOCK_BOOTTIME` to MONOTONIC. An absolute MONOTONIC deadline
+A reading is never negative and never decreases within a Worker. A guest started four seconds
+after boot reads at least four seconds, as `/proc/uptime` does. The check leaves each Worker within
+100 microseconds of the kernel, so a reading taken after another process's pipe write is below the
+writer's by 200 microseconds at most. On a machine too busy to answer any of 16 requests quickly,
+the bound is the quickest answer's round trip instead. wasi-libc maps `CLOCK_BOOTTIME` to MONOTONIC. An absolute MONOTONIC deadline
 in `poll_oneoff`, `clock_nanosleep`, `timer_settime` or `timerfd_settime` names the same instant
 in every process. Without a runtime, a realm counts from its own time origin.
 

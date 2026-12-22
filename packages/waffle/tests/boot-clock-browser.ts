@@ -4,7 +4,7 @@ import { runBootClockCases, type BootClockReport } from "./fixtures/boot-clock-e
 import { SKEW_PARAMETER } from "./fixtures/skewed-origin.js"
 
 /** How late each kind of Worker's `performance.timeOrigin` is, in milliseconds. */
-export interface WorkerSkews {
+interface WorkerSkews {
   readonly fs: number
   readonly owner: number
   readonly guest: number
