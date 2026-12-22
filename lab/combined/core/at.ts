@@ -11,12 +11,12 @@ import { STORE_BASE, storeLayout } from "../kernel/memory.ts"
 export enum At {
   PROCS = 64,
   FILES = 12352,
-  HEAD = 2531328,
-  LOG = 2533696,
-  BUCKETS = 2550080,
-  INODES = 2558272,
-  DENTRIES = 2689344,
-  HANDLES = 2820416,
+  HEAD = 3055616,
+  LOG = 3057984,
+  BUCKETS = 3074368,
+  INODES = 3082560,
+  DENTRIES = 3213632,
+  HANDLES = 3344704,
 }
 export enum Of {
   BUCKET_MASK = 8191,
