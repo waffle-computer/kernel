@@ -22,13 +22,13 @@ import {
 import { attachServiceAccess, ServiceRun, type ServiceAccess } from "./service-readers.js"
 import { DisplaySurfaces, type CanceledRevision, type DisplaySurfacesOptions } from "./surfaces.js"
 
-const GrantPhase = {
+const GrantPhase = Object.freeze({
   live: "live",
   sealed: "sealed",
   readyToAck: "ready-to-ack",
   retired: "retired",
   retained: "retained",
-} as const
+} as const)
 type GrantPhase = (typeof GrantPhase)[keyof typeof GrantPhase]
 
 interface DisplayGrant {

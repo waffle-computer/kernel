@@ -22,16 +22,16 @@ export type { EntryVersion }
 
 export type WorkspaceId = string
 export type OperationId = string
-export const Durability = { VISIBLE: "visible", DURABLE: "durable" } as const
+export const Durability = Object.freeze({ VISIBLE: "visible", DURABLE: "durable" } as const)
 export type Durability = (typeof Durability)[keyof typeof Durability]
 
 export const MAX_BATCH_STAT_PATHS = 256
 
-export const StatManyStatus = {
+export const StatManyStatus = Object.freeze({
   OK: "ok",
   MISSING: "missing",
   ERROR: "error",
-} as const
+} as const)
 
 export type StatManyOutcome =
   | { readonly status: "ok"; readonly stat: PathStat }

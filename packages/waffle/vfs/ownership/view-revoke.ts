@@ -3,7 +3,7 @@
  * so they live apart from the view codec, which loads only once a view is served.
  */
 /** Why a view ended. */
-export const ViewRevokeReason = {
+export const ViewRevokeReason = Object.freeze({
   /** The leader's runtime let go of storage while its page is hidden. */
   Parked: "parked",
   /** The leader's runtime lost its workspaces to another owner, or their storage is gone. */
@@ -16,5 +16,5 @@ export const ViewRevokeReason = {
   Protocol: "protocol",
   /** The leader refused the grants. */
   Refused: "refused",
-} as const
+} as const)
 export type ViewRevokeReason = (typeof ViewRevokeReason)[keyof typeof ViewRevokeReason]

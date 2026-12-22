@@ -200,12 +200,12 @@ export interface CommittedSnapshot {
   readonly persistedStageCount: number
 }
 
-const SyncStepKind = {
+const SyncStepKind = Object.freeze({
   DONE: "done",
   JOIN: "join",
   WAIT: "wait",
   SKIP: "skip",
-} as const
+} as const)
 
 type SyncStep =
   | { readonly kind: typeof SyncStepKind.DONE; readonly receipt: CommitReceipt }
