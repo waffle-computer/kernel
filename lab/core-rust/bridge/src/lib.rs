@@ -28,7 +28,7 @@ global_asm!(
     ".globaltype budget, i32",
     ".import_module budget, turns",
     ".import_name budget, budget",
-    ".functype stat (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32, i64, i64, i64, f64, f64, f64, f64)",
+    ".functype stat (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32, i64, i64, i64, i64, i64, i64, i64)",
     ".import_module stat, kernel",
     ".import_name stat, stat",
     ".functype piece (i32, i32, v128, v128, v128, v128) -> ()",
@@ -164,15 +164,16 @@ struct Found {
     ids: u64,
     owner: u64,
     links: u64,
-    size: f64,
-    accessed: f64,
-    modified: f64,
-    changed: f64,
+    size: u64,
+    /// In nanoseconds, as the two below.
+    accessed: u64,
+    modified: u64,
+    changed: u64,
 }
 #[inline(always)]
 unsafe fn find(directory: i32, flags: i32, path: u32, bytes: u32) -> Found {
     let (status, ids, owner, links): (i32, u64, u64, u64);
-    let (size, accessed, modified, changed): (f64, f64, f64, f64);
+    let (size, accessed, modified, changed): (u64, u64, u64, u64);
     asm!(
         "local.get {caller}",
         "local.get {directory}",
@@ -213,10 +214,10 @@ impl Found {
         write(out + 8, self.ids & 0xffff_ffff);
         write(out + 16, (mode >> 16) as u64);
         write(out + 24, self.links & 0xffff_ffff);
-        write(out + 32, whole(self.size));
-        write(out + 40, nanoseconds(self.accessed));
-        write(out + 48, nanoseconds(self.modified));
-        write(out + 56, nanoseconds(self.changed));
+        write(out + 32, self.size);
+        write(out + 40, self.accessed);
+        write(out + 48, self.modified);
+        write(out + 56, self.changed);
     }
     #[inline(always)]
     unsafe fn write_more(&self, out: u32) {
@@ -224,22 +225,10 @@ impl Found {
         write(out + 64, HAS_MODE | HAS_OWNER | HAS_BLOCKS | if number != 0 { HAS_DEVICE } else { 0 });
         write(out + 68, (self.ids >> 32) as u32 & 0xffff);
         write(out + 72, self.owner);
-        write(out + 80, whole(self.size).div_ceil(BLOCK_BYTES));
+        write(out + 80, self.size.div_ceil(BLOCK_BYTES));
         write(out + 88, number as u64);
     }
 }
-/// The tables hold sizes and times as doubles that are never negative.
-#[inline(always)]
-fn whole(value: f64) -> u64 {
-    unsafe { value.to_int_unchecked() }
-}
-/// From milliseconds with a fraction, rounded as `writeNs` in TypeScript does.
-#[inline(always)]
-fn nanoseconds(ms: f64) -> u64 {
-    let full = whole(ms);
-    full * 1_000_000 + whole((ms - full as f64) * 1e6)
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn path_filestat_get(directory: i32, flags: i32, path: u32, bytes: u32, out: u32) -> i32 {
     if !holds(out, 64) {

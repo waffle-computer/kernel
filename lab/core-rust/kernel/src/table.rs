@@ -28,6 +28,10 @@ pub fn get_long(at: At) -> u64 {
     unsafe { (at as *const u64).read_unaligned() }
 }
 #[inline(always)]
+pub fn put_long(at: At, value: u64) {
+    unsafe { (at as *mut u64).write_volatile(value) }
+}
+#[inline(always)]
 pub fn get_unaligned(at: At) -> u32 {
     unsafe { (at as *const u32).read_unaligned() }
 }

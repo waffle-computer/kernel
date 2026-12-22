@@ -195,7 +195,19 @@ fn stat_by_name(area: Area, uid: i32, gid: i32, start: i32, bytes: u32, follow: 
     }
     if ino > 0 { to as i32 } else { ino }
 }
-/// Copy what the inode at `ino` says, in the order of `area::OUT`. False if it was changing.
+/// The tables hold sizes and times as doubles that are never negative.
+#[inline(always)]
+fn whole(value: f64) -> u64 {
+    // Never a trap: torn halves may be anything, and then the answer is thrown away.
+    value as u64
+}
+/// From milliseconds with a fraction, rounded as `writeNs` in TypeScript does.
+#[inline(always)]
+fn nanoseconds(ms: f64) -> u64 {
+    let full = whole(ms);
+    full.wrapping_mul(1_000_000).wrapping_add(whole((ms - full as f64) * 1e6))
+}
+/// Copy what the inode at `ino` says, as programs want it and in the order of `area::OUT`. False if it was changing.
 #[inline(always)]
 fn read_row(fence: At, out: At, ino: i32, before: i32) -> bool {
     let row = inode_row(ino);
@@ -209,10 +221,10 @@ fn read_row(fence: At, out: At, ino: i32, before: i32) -> bool {
     put(out + 12, get(row + inode::GID));
     put(out + 16, get(row + inode::NLINK));
     put(out + 20, if type_of(mode) == file_type::CHAR { get(row + inode::AUX) } else { 0 });
-    put_float(out + 24, get_float(row + inode::SIZE));
-    put_float(out + 32, get_float(row + inode::ATIME));
-    put_float(out + 40, get_float(row + inode::MTIME));
-    put_float(out + 48, get_float(row + inode::CTIME));
+    put_long(out + 24, whole(get_float(row + inode::SIZE)));
+    put_long(out + 32, nanoseconds(get_float(row + inode::ATIME)));
+    put_long(out + 40, nanoseconds(get_float(row + inode::MTIME)));
+    put_long(out + 48, nanoseconds(get_float(row + inode::CTIME)));
     // Cheaper than atomic loads of all fields, which JavaScriptCore makes slow.
     store(fence, 0);
     load(row + inode::SEQ) == before
