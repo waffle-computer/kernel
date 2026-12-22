@@ -16,6 +16,7 @@ import {
 import type { ExtentDisk } from "./disk.js"
 import {
   BLOCKS_PER_EXTENT,
+  CorruptDiskError,
   NULL_PHYSICAL_REF,
   packPbn,
   unpackPbn,
@@ -23,6 +24,7 @@ import {
   type PhysicalRef,
 } from "./format.js"
 import { KeyTag, decodeU64Key, encodeU64Key } from "./keys.js"
+import { VfsErrorCode } from "../shared/error-code.js"
 
 const BLOCKS_PER_EXTENT_BIG = BigInt(BLOCKS_PER_EXTENT)
 
@@ -222,18 +224,11 @@ export class DiskfsAllocator {
       this.recomputeHighWaterMark()
     }
 
-    for (const entry of await btree.scanAll(freeRoot)) {
-      const startPbn = decodeU64Key(entry.key, KeyTag.FREE_INTERVAL)
-      const blockCount = decodeFreeIntervalCount(entry.value)
-      this.insertFreeInterval(this.freeIntervals, startPbn, blockCount)
+    for (const run of await loadRuns(btree, freeRoot, KeyTag.FREE_INTERVAL)) {
+      this.addFree(run.startPbn, run.blockCount)
     }
-
-    for (const entry of await btree.scanAll(reservedRoot)) {
-      const startPbn = decodeU64Key(entry.key, KeyTag.RESERVED_INTERVAL)
-      const blockCount = decodeFreeIntervalCount(entry.value)
-      for (let i = 0n; i < blockCount; i++) {
-        this.reservedBlocks.push(startPbn + i)
-      }
+    for (const run of await loadRuns(btree, reservedRoot, KeyTag.RESERVED_INTERVAL)) {
+      for (let i = 0n; i < run.blockCount; i++) this.reservedBlocks.push(run.startPbn + i)
     }
     this.findWrittenEnds()
     this.needsMeasurement = true
@@ -339,7 +334,7 @@ export class DiskfsAllocator {
     const sp = this.savepoints.pop()
     if (!sp) return
     for (const pbn of sp.poppedFreePbns ?? []) {
-      this.insertFreeInterval(this.freeIntervals, pbn, 1n)
+      this.addFree(pbn, 1n)
     }
     this.reservedBlocks = sp.savedReservedBlocks.slice()
     this.activeMetaExtent = sp.activeMetaExtent
@@ -602,8 +597,7 @@ export class DiskfsAllocator {
    */
   applyCommittedGcFree(intervals: readonly FreeIntervalRecord[]): void {
     for (const iv of intervals) {
-      if (iv.blockCount <= 0n) continue
-      this.insertFreeInterval(this.freeIntervals, iv.startPbn, iv.blockCount)
+      this.addFree(iv.startPbn, iv.blockCount)
     }
   }
 
@@ -671,7 +665,7 @@ export class DiskfsAllocator {
   freeUncommitted(pbns: readonly bigint[]): void {
     if (pbns.length === 0) return
     for (const iv of coalescePbnsToIntervals(pbns)) {
-      this.insertFreeInterval(this.freeIntervals, iv.startPbn, iv.blockCount)
+      this.addFree(iv.startPbn, iv.blockCount)
     }
     for (const { startPbn, blockCount } of this.freeIntervals.slice()) {
       const { extent, block } = unpackPbn(startPbn)
@@ -819,7 +813,7 @@ export class DiskfsAllocator {
     const merged = this.freeIntervals.map((iv) => ({ ...iv }))
     if (pendingGcFree) {
       for (const iv of pendingGcFree) {
-        if (iv.blockCount > 0n) this.insertFreeInterval(merged, iv.startPbn, iv.blockCount)
+        insertFreeInterval(merged, iv.startPbn, iv.blockCount)
       }
     }
     return merged.map((iv) => ({
@@ -984,40 +978,8 @@ export class DiskfsAllocator {
     return pbn
   }
 
-  private insertFreeInterval(
-    target: FreeIntervalRecord[],
-    startPbn: bigint,
-    blockCount: bigint,
-  ): void {
-    if (blockCount <= 0n) return
-    const extId = unpackPbn(startPbn).extent
-    let newStart = startPbn
-    let newEnd = startPbn + blockCount
-    let idx = 0
-    while (idx < target.length && target[idx]!.startPbn + target[idx]!.blockCount < newStart) {
-      idx++
-    }
-    let removed = 0n
-    while (idx < target.length) {
-      const cur = target[idx]!
-      const curExt = unpackPbn(cur.startPbn).extent
-      const curEnd = cur.startPbn + cur.blockCount
-      if (cur.startPbn > newEnd) break
-      if (curExt !== extId && curEnd === newStart) {
-        idx++
-        continue
-      }
-      if (curExt !== extId && cur.startPbn === newEnd) break
-      if (cur.startPbn < newStart) newStart = cur.startPbn
-      if (curEnd > newEnd) newEnd = curEnd
-      removed += cur.blockCount
-      target.splice(idx, 1)
-    }
-    const inserted = newEnd - newStart
-    target.splice(idx, 0, { startPbn: newStart, blockCount: inserted })
-    if (target === this.freeIntervals) {
-      this.totalFreeBlocks += inserted - removed
-    }
+  private addFree(startPbn: bigint, blockCount: bigint): void {
+    this.totalFreeBlocks += insertFreeInterval(this.freeIntervals, startPbn, blockCount)
   }
 
   private subtractFreeRange(rangeStart: bigint, rangeEnd: bigint): void {
@@ -1098,6 +1060,86 @@ function mergeSavedExtentsIntoParent(
 function mergeSavepointIntoParent(parent: AllocatorSavepoint, child: AllocatorSavepoint): void {
   mergePoppedFreeIntoParent(parent, child.poppedFreePbns)
   mergeSavedExtentsIntoParent(parent, child.prevExtents)
+}
+
+/**
+ * Read a saved tree of runs. Commits only ever save runs that lie inside one extent and share no
+ * block, and allocating relies on both, so a tree with any other run is corrupt.
+ */
+async function loadRuns(
+  btree: CowBTree,
+  root: PhysicalRef,
+  tag: typeof KeyTag.FREE_INTERVAL | typeof KeyTag.RESERVED_INTERVAL,
+): Promise<FreeIntervalRecord[]> {
+  const runs: FreeIntervalRecord[] = []
+  let previousEnd = 0n
+  // In stored order: a scan by key would pass over an entry that is not in its place.
+  await btree.visitAllNodes(root, (_ref, entries = []) => {
+    for (const entry of entries) {
+      const startPbn = decodeU64Key(entry.key, tag)
+      const blockCount = decodeFreeIntervalCount(entry.value)
+      if (BigInt(unpackPbn(startPbn).block) + blockCount > BLOCKS_PER_EXTENT_BIG) {
+        throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Free interval runs past its extent")
+      }
+      if (startPbn < previousEnd) {
+        throw new CorruptDiskError(VfsErrorCode.CorruptDisk, "Free intervals overlap")
+      }
+      previousEnd = startPbn + blockCount
+      runs.push({ startPbn, blockCount })
+    }
+  })
+  return runs
+}
+
+/**
+ * Where the first run ending at or after `pbn` is. The runs are sorted and do not overlap, so their
+ * ends are in order too and the place can be found by halving. A fragmented volume has thousands of
+ * runs, and mounting and collecting insert that many.
+ */
+function firstEndingAtOrAfter(runs: readonly FreeIntervalRecord[], pbn: bigint): number {
+  let low = 0
+  let high = runs.length
+  while (low < high) {
+    const middle = (low + high) >>> 1
+    const run = runs[middle]!
+    if (run.startPbn + run.blockCount < pbn) low = middle + 1
+    else high = middle
+  }
+  return low
+}
+
+/**
+ * Add free blocks to `runs`, which stay sorted and apart. Runs that touch or overlap become one,
+ * except that touching runs of two extents stay separate. Returns how many blocks were not free yet.
+ */
+export function insertFreeInterval(
+  runs: FreeIntervalRecord[],
+  startPbn: bigint,
+  blockCount: bigint,
+): bigint {
+  if (blockCount <= 0n) return 0n
+  const { extent } = unpackPbn(startPbn)
+  let start = startPbn
+  let end = startPbn + blockCount
+  let index = firstEndingAtOrAfter(runs, start)
+  let merged = 0n
+  while (index < runs.length) {
+    const run = runs[index]!
+    const runEnd = run.startPbn + run.blockCount
+    if (run.startPbn > end) break
+    const sameExtent = unpackPbn(run.startPbn).extent === extent
+    if (!sameExtent && runEnd === start) {
+      index++
+      continue
+    }
+    if (!sameExtent && run.startPbn === end) break
+    if (run.startPbn < start) start = run.startPbn
+    if (runEnd > end) end = runEnd
+    merged += run.blockCount
+    runs.splice(index, 1)
+  }
+  runs.splice(index, 0, { startPbn: start, blockCount: end - start })
+  return end - start - merged
 }
 
 function compareBigint(a: bigint, b: bigint): number {

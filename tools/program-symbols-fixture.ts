@@ -1,6 +1,6 @@
 // Hand-encoded WASI guests for symbol sidecar tests: one `proc_exit` import, capped memory and
 // one exported `() -> i32` definition per name, so the pinned optimizer keeps every function.
-const header = [0, 97, 115, 109, 1, 0, 0, 0]
+export const header = [0, 97, 115, 109, 1, 0, 0, 0]
 const encoder = new TextEncoder()
 
 export function u32(value: number): number[] {
@@ -19,11 +19,11 @@ export function text(value: string | Uint8Array): number[] {
   return u32(bytes.length).concat(bytes)
 }
 
-function vector(items: readonly number[][]): number[] {
+export function vector(items: readonly number[][]): number[] {
   return u32(items.length).concat(items.flat())
 }
 
-function section(id: number, payload: readonly number[]): number[] {
+export function section(id: number, payload: readonly number[]): number[] {
   return [id].concat(u32(payload.length), payload)
 }
 
