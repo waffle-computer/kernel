@@ -1,3 +1,4 @@
+import { bytesEqual } from "../../../../vfs/bytes.js"
 import { BLOCK_SIZE } from "../../../../vfs/types.js"
 
 const ZERO_PAGE = new Uint8Array(BLOCK_SIZE)
@@ -59,7 +60,7 @@ export class SparseBytes {
     return pages.find((page) => {
       const mine = this.pages.get(page) ?? ZERO_PAGE
       const theirs = other.pages.get(page) ?? ZERO_PAGE
-      return mine !== theirs && Buffer.compare(mine, theirs) !== 0
+      return mine !== theirs && !bytesEqual(mine, theirs)
     })
   }
 }

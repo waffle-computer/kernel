@@ -48,7 +48,7 @@ export class RandomOperations {
   private opCount = 0
 
   constructor(
-    private readonly target: TestVolume,
+    private readonly target: Pick<TestVolume, "driver" | "volume">,
     private readonly choose: Choose,
     /** What the volume already holds. */
     existing: LogicalTree = new Map(),

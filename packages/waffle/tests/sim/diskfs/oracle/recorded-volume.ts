@@ -1,5 +1,5 @@
 import { NodeKinds } from "../../../../core/node-kinds.js"
-import { bytesToKey } from "../../../../vfs/bytes.js"
+import { bytesToKey, concatBytes } from "../../../../vfs/bytes.js"
 import type { DiskfsDriver, FileStageHandle } from "../../../../vfs/diskfs/engine.js"
 import type { TmpfsDriver } from "../../../../vfs/tmpfs.js"
 import {
@@ -233,7 +233,7 @@ export class RecordedVolume {
   }
 
   private bytesOf(stage: FileStageHandle): Uint8Array {
-    return Uint8Array.from(Buffer.concat(this.stagedBytes.get(stage) ?? []))
+    return concatBytes(this.stagedBytes.get(stage) ?? [])
   }
 
   /** A sealed directory cannot change, so what it holds now is what was published. */
