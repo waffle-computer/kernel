@@ -47,11 +47,11 @@ export function ranFrom({ verdict, violation, lines }: RunReport): Ran {
   return { isComplete, failed, detail: `${cause} ${detail}`, notes: notesIn(lines) }
 }
 
+const NOTES = ["heard", "given", "answered", "ranOut"] as const
+
 function notesIn(lines: readonly string[]): readonly SweepNote[] {
   return lines.flatMap((line) => {
     const { notes = [] } = JSON.parse(line) as { readonly notes?: readonly object[] }
-    return notes.filter(
-      (note): note is SweepNote => "heard" in note || "given" in note || "answered" in note,
-    )
+    return notes.filter((note): note is SweepNote => NOTES.some((name) => name in note))
   })
 }

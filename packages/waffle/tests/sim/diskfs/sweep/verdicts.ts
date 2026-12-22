@@ -23,6 +23,8 @@ export const SweepVerdict = {
   MISSED: "missed",
   /** The run was stopped, or it failed before the wrong answer was given. It proves nothing. */
   INCOMPLETE: "incomplete",
+  /** The run still asked for more after far too many calls. It was stopped, which proves nothing. */
+  OUT_OF_CALLS: "ran out of calls",
 } as const
 export type SweepVerdict = (typeof SweepVerdict)[keyof typeof SweepVerdict]
 
@@ -66,7 +68,8 @@ export function casesIn(
 
 /** What `ran`, the run with the wrong answer of `tried`, proves about the checks. */
 export function verdictOf(tried: Case, { isComplete, failed, notes }: Ran): CaseResult {
-  const { CAUGHT, RIGHT, MISSED, INCOMPLETE } = SweepVerdict
+  const { CAUGHT, RIGHT, MISSED, INCOMPLETE, OUT_OF_CALLS } = SweepVerdict
+  if (notes.some((note) => "ranOut" in note)) return { verdict: OUT_OF_CALLS, by: failed }
   if (!isComplete) return { verdict: INCOMPLETE, by: MET_LIMIT }
   const answers = notes.flatMap((note) => ("answered" in note ? [note.answered] : []))
   const isWrong = answers.includes(true)

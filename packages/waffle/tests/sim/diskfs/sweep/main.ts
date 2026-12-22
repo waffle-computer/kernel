@@ -93,12 +93,14 @@ function report({ judged, broken }: Judgement): boolean {
   const accepted = having(SweepVerdict.ACCEPTED)
   const right = having(SweepVerdict.RIGHT)
   const incomplete = having(SweepVerdict.INCOMPLETE)
-  const bad = having(SweepVerdict.MISSED).concat(incomplete)
+  const outOfCalls = having(SweepVerdict.OUT_OF_CALLS)
+  const bad = having(SweepVerdict.MISSED).concat(incomplete, outOfCalls)
   console.log(`${judged.length - right.length} wrong answers, ${caught.length} caught:`)
   console.log(countBy(caught, ({ by }) => by!))
   console.log(`${accepted.length} accepted:`)
   console.log(countBy(accepted, ({ by }) => by!))
   console.log(`${incomplete.length} without a verdict`)
+  console.log(`${outOfCalls.length} ran out of calls`)
   console.log(`${right.length} more turned out to be right`)
   const { history, call, once, sample } = values
   const isWhole = history === undefined && call === "" && !once && sample === undefined

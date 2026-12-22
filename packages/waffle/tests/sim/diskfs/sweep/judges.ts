@@ -3,7 +3,10 @@ import { SweepVerdict, type Case, type CaseResult } from "./verdicts.ts"
 /** The first argument of a process that judges what it is sent. */
 export const JUDGE_ARGUMENT = "judge"
 
-/** Far longer than any run of a sweep takes, also on a busy machine. */
+/**
+ * Far longer than a run of a sweep takes, also on a busy machine. Two are known to reach it all the
+ * same: either rename in "a page's names", answered with a change number that is far too high.
+ */
 const HANG_MS = 30_000
 
 /** From outside nobody can tell a run that loops for ever from one that had no time to start. */

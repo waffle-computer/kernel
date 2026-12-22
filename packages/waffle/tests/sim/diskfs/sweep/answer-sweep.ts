@@ -67,6 +67,8 @@ export interface SweepSetup {
   readonly given: () => void
   /** The planned answer is given now. `isWrong` is false when it turned out to be right. */
   readonly answered: (isWrong: boolean) => void
+  /** The run asked too often. Whatever fails from here on, the limit is what made it fail. */
+  readonly ranOut: () => void
 }
 
 /** One call through the interface under test. */
@@ -127,8 +129,8 @@ const WRONG_LATER: ReadonlySet<WrongKind> = new Set([
 /** A turn is there for the volume to write to. */
 const TURN_FIELD = "turn"
 
-/** Far more calls than any run makes. Something then asks again and again, on a clock at rest. */
-const MAX_CALLS_AFTER = 20_000
+/** Far more calls than any run makes. Something then asks again and again, maybe without an end. */
+export const MAX_CALLS_AFTER = 20_000
 
 const never = <T>(): Promise<T> => new Promise<T>(() => {})
 
@@ -153,6 +155,7 @@ const isEqual = (a: unknown, b: unknown): boolean => agrees(a, b) && agrees(b, a
  */
 export class AnswerSweep {
   private calls = 0
+  private isOut = false
   private highest = 0n
   private readonly last = new Map<string, unknown>()
 
@@ -170,10 +173,14 @@ export class AnswerSweep {
 
   private nextCall(): number {
     const { plan } = this.setup
-    if (plan && this.calls > plan.call + MAX_CALLS_AFTER) {
-      throw new Error(`Still asking ${MAX_CALLS_AFTER} calls after a wrong answer`)
-    }
+    if (plan && this.calls > plan.call + MAX_CALLS_AFTER) this.stop()
     return this.calls++
+  }
+
+  private stop(): never {
+    if (!this.isOut) this.setup.ranOut()
+    this.isOut = true
+    throw new Error(`Still asking ${MAX_CALLS_AFTER} calls after a wrong answer`)
   }
 
   private remember(name: string, value: unknown): void {

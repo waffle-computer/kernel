@@ -10,6 +10,7 @@ async function orderOf(wrong: WrongAnswer): Promise<readonly string[]> {
     heard: () => {},
     given: () => order.push("given"),
     answered: (isWrong) => order.push(isWrong ? "wrong" : "right"),
+    ranOut: () => order.push("ran out"),
   })
   const call = async () => {
     await Promise.resolve()

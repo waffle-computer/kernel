@@ -28,7 +28,10 @@ export interface ListedCall extends HeardCall, Pick<PlannedWrong, "life" | "side
 /** What a run of a sweep writes into its trace. */
 export type SweepNote =
   /** A `ListedCall` as text, since a trace writes an object that is there twice only once. */
-  { readonly heard: string } | { readonly given: true } | { readonly answered: boolean }
+  | { readonly heard: string }
+  | { readonly given: true }
+  | { readonly answered: boolean }
+  | { readonly ranOut: true }
 
 /** The one wrong answer of a run, or the list of all that it could be given. */
 export class RunSweep {
@@ -60,6 +63,7 @@ export class RunSweep {
         this.isAnswered = true
         note({ answered: isWrong })
       },
+      ranOut: () => note({ ranOut: true }),
     }
   }
 }

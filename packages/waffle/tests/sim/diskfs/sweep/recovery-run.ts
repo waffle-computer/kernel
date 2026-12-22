@@ -44,6 +44,7 @@ export async function runRecovery({ plan }: SweepInput): Promise<Ran> {
     },
     given: () => notes.push({ given: true }),
     answered: (isWrong) => notes.push({ answered: isWrong }),
+    ranOut: () => notes.push({ ranOut: true }),
   }
   const image = await volume.disk.crashImage()
   const mount: MountVolume = (disk) =>
