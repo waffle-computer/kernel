@@ -31,19 +31,19 @@ async function expectCollected(kept: () => number): Promise<void> {
   expect(kept()).toBeLessThanOrEqual(1)
 }
 
-/** What still listens to `signal`, counted from now on. */
-function countListeners(signal: AbortSignal): () => number {
-  let listeners = 0
+/** The callbacks added to `signal` from now on that are still there. */
+function trackListeners(signal: AbortSignal): ReadonlySet<unknown> {
+  const listeners = new Set<unknown>()
   const { addEventListener, removeEventListener } = signal
   signal.addEventListener = ((...args: Parameters<typeof addEventListener>) => {
-    listeners++
+    listeners.add(args[1])
     addEventListener.apply(signal, args)
   }) as typeof addEventListener
   signal.removeEventListener = ((...args: Parameters<typeof removeEventListener>) => {
-    listeners--
+    listeners.delete(args[1])
     removeEventListener.apply(signal, args)
   }) as typeof removeEventListener
-  return () => listeners
+  return listeners
 }
 
 test("a page can be freed while a command still has its graphics session", async () => {
@@ -57,13 +57,17 @@ test("a page can be freed while a command still has its graphics session", async
 
 test("a display that goes on keeps no session that was dropped or whose command ended", async () => {
   const { display, lifetime } = openSession()
-  const listeners = countListeners(lifetime.signal)
+  const listeners = trackListeners(lifetime.signal)
   const sessions = Array.from({ length: 10 }, (_, index) => {
     const session = registerSession(display, lifetime.signal, noLaunch)
-    if (index % 2 === 0) startCommand(session, display).revoke()
+    if (index % 2 === 0) {
+      const command = startCommand(session, display)
+      expect(listeners.size).toBe(1)
+      command.revoke()
+    }
     return new WeakRef(session)
   })
-  expect(listeners()).toBe(0)
+  expect(listeners.size).toBe(0)
   await expectCollected(() => sessions.filter((session) => session.deref() !== undefined).length)
   expect(lifetime.signal.aborted).toBe(false)
 })
