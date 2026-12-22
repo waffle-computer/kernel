@@ -26,7 +26,6 @@
 //! at one item outermost first.
 
 use crate::ir::{Cut, FunctionIr, Item, Kind};
-use crate::order::sort_by_key;
 use alloc::vec;
 use alloc::vec::Vec;
 use wasmparser::{Operator, ValType};
@@ -117,10 +116,6 @@ fn place(node: u32, arm: u32, start: u32) -> u64 {
 }
 
 impl Region {
-    fn place(&self) -> u64 {
-        place(self.node, self.arm, self.start)
-    }
-
     /// The region function's results: the function's results when it can return, every value
     /// of the frame, then the exit code when it has exits.
     pub fn results(&self, values: &[ValType], returns: &[ValType]) -> Vec<ValType> {
@@ -140,17 +135,19 @@ impl Region {
 #[derive(Default)]
 pub struct Outline {
     pub regions: Vec<Region>,
-    /// The regions in order of their [`Region::place`]. Of those that start at one item the
-    /// outermost comes first: each holds the next one's stub.
-    order: Vec<u32>,
+    /// Each region's [`place`] and the complement of its index, sorted. A group comes after the
+    /// regions it holds, so of those that start at one item the outermost sorts first: each holds
+    /// the next one's stub.
+    order: Vec<(u64, u32)>,
 }
 
 impl Outline {
-    /// A group comes after the regions it holds, so of those that start at one item the last
-    /// goes first.
     fn new(regions: Vec<Region>) -> Outline {
-        let mut order: Vec<u32> = (0..regions.len() as u32).rev().collect();
-        sort_by_key(&mut order, |&region| regions[region as usize].place());
+        let mut order: Vec<(u64, u32)> = (0u32..)
+            .zip(&regions)
+            .map(|(index, region)| (place(region.node, region.arm, region.start), !index))
+            .collect();
+        order.sort_unstable();
         Outline { regions, order }
     }
 
@@ -158,19 +155,16 @@ impl Outline {
     /// the outermost one, or the one after `inside` when `inside` starts here too.
     pub fn at(&self, node: u32, arm: u32, item: usize, inside: Option<u32>) -> Option<u32> {
         let place = place(node, arm, item as u32);
-        let first = self
-            .order
-            .partition_point(|&region| self.regions[region as usize].place() < place);
-        let chain = &self.order[first..];
-        let same = chain
+        let first = self.order.partition_point(|&(held, _)| held < place);
+        let mut chain = self.order[first..]
             .iter()
-            .take_while(|&&held| self.regions[held as usize].place() == place)
-            .count();
-        let chain = &chain[..same];
-        let next = inside
-            .and_then(|region| chain.iter().position(|&held| held == region))
+            .take_while(|&&(held, _)| held == place)
+            .map(|&(_, index)| !index);
+        let next = chain
+            .clone()
+            .position(|held| Some(held) == inside)
             .map_or(0, |position| position + 1);
-        chain.get(next).copied()
+        chain.nth(next)
     }
 }
 
