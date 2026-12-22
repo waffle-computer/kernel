@@ -8,6 +8,7 @@ import {
   type InodeId,
   type PreparedMutation,
 } from "../../../../vfs/types.js"
+import { AppendWatch, type Reached } from "./append-watch.js"
 import { readEntries } from "./driver-tree.js"
 import { nameOf, type TestVolume } from "./harness.js"
 import { reasonOf } from "./image-walk.js"
@@ -24,6 +25,19 @@ const MOST_UNSAVED = 4
 
 /** How many files a reader keeps while the volume is emptied. */
 const MOST_PINNED = 2
+
+/** The most programs that read beside one operation. */
+const MOST_READERS = 3
+/**
+ * How many turns into an operation the first read may begin. Most changes take tens of turns before
+ * they ask the disk, and some take hundreds.
+ */
+const FIRST_READS = [128, 16, 512]
+/** The most turns from one read to the next. Without a pause some read is always under way. */
+const MOST_PAUSE = 32
+
+/** A mix without the two long operations at its end, for whoever does much at every request. */
+export const SHORT_OPERATIONS: readonly number[] = Array.from({ length: 22 }, () => 1).concat(0, 0)
 
 const DIRECTORY_NAMES = ["p", "q", "r"]
 
@@ -51,6 +65,9 @@ interface EarlierWrite {
   readonly commit: Promise<CommitReceipt>
 }
 
+/** The volume to work on, and who hears of the rare states it got into. */
+type Target = Pick<TestVolume, "driver" | "volume" | "disk"> & { readonly reached?: Reached }
+
 type Action = Weighted<() => Promise<unknown>>
 
 /**
@@ -70,17 +87,18 @@ export class RandomOperations {
   private readonly unsaved: EarlierWrite[] = []
 
   constructor(
-    private readonly target: Pick<TestVolume, "driver" | "volume" | "disk">,
+    private readonly target: Target,
     private readonly choose: Choose,
     /** What the volume already holds. */
     existing: LogicalTree = new Map(),
     mix: readonly number[] = [],
   ) {
-    const { volume, disk } = target
+    const { volume, disk, reached = () => {} } = target
+    const watch = new AppendWatch(volume, disk, reached)
     this.draws = new RandomDraws(choose)
-    this.publications = new RandomPublications(volume, this.draws)
+    this.publications = new RandomPublications(volume, this.draws, watch)
     this.trees = new RandomTrees(volume, this.draws)
-    this.reads = new LiveReads(volume, disk)
+    this.reads = new LiveReads(volume, disk, () => watch.noteRead())
     this.actions = mixed(this.allActions(), mix)
     for (const { kind, ino } of new Set(existing.values())) {
       if (ino === undefined || ino === ROOT_INODE) continue
@@ -89,9 +107,15 @@ export class RandomOperations {
     }
   }
 
-  /** One operation. False when the volume refused it. */
+  /** One operation, often beside programs that read. False when the volume refused it. */
   step(): Promise<boolean> {
-    return this.attempt(pickWeighted(this.actions, this.choose))
+    const action = pickWeighted(this.actions, this.choose)
+    const readers = Array.from({ length: this.choose(MOST_READERS + 1) }, () => ({
+      first: this.choose(this.draws.one(FIRST_READS)),
+      pause: this.choose(MOST_PAUSE),
+    }))
+    const files = this.draws.recentFiles()
+    return this.attempt(() => this.reads.readBeside(action, files, readers))
   }
 
   /**
@@ -118,6 +142,11 @@ export class RandomOperations {
       await driver.collectGarbage()
       if (keepsPins) await this.reuseFreedRoom()
     })
+  }
+
+  /** Give the volume many small files. False when it had no room for one. */
+  unpack(): Promise<boolean> {
+    return this.attempt(() => this.publications.unpack())
   }
 
   /** Fill the volume with a few files of `byteLength`. False when it had no room for one. */
@@ -176,6 +205,8 @@ export class RandomOperations {
       [3, () => this.usePinned()],
       [2, () => this.target.driver.collectGarbage({ minTailTruncateBlocks: 1 })],
       [5, () => this.target.volume.sync()],
+      [12, () => this.publications.copyLargeFile()],
+      [2, () => this.publications.unpack()],
     ]
   }
 

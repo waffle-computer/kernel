@@ -192,6 +192,7 @@ export const hostSuite: Suite<HostInput> = {
           const tab = spawnTab(world)
           const disk = new DiskLife(world, tab.kernel, {
             crashAt: life.crashAt,
+            faultOdds: life.faultOdds,
             others: [tab.page as Actor],
           })
           const opened = openTab(world, tab, disk, left, input.isNested)

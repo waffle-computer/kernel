@@ -3,14 +3,20 @@ import { Sha256Hasher } from "../../../../vfs/diskfs/crc32.js"
 import type { FileStageHandle } from "../../../../vfs/diskfs/engine.js"
 import { NodeKinds } from "../../../../core/node-kinds.js"
 import { MutationKind, ROOT_CALLER } from "../../../../vfs/types.js"
+import type { AppendWatch } from "./append-watch.js"
 import { nameOf } from "./harness.js"
 import { DiskProperty } from "./properties.js"
 import { ROOT_INODE, SIZES, type RandomDraws } from "./random-draws.js"
 import type { RecordedVolume } from "./recorded-volume.js"
 
-/** More than a stage keeps in memory, so that it writes blocks before anything names them. */
-const SPILLING_BYTES = 270_000
-const SPILL_ODDS = 24
+/**
+ * What a program that copies a large file appends at once. A stage writes blocks early for every
+ * 256 KiB, before anything names them: twice, four times and once.
+ */
+const LONG_PARTS = [600_000, 1_100_000, 270_000]
+
+/** Enough small files that no tree fits in one page. */
+const UNPACKED_FILES = 40
 
 /** Operations that are asked again and again, each always with the same arguments. */
 const REPEATED = 5
@@ -39,6 +45,7 @@ export class RandomPublications {
   constructor(
     private readonly volume: RecordedVolume,
     private readonly draws: RandomDraws,
+    private readonly watch: AppendWatch,
   ) {}
 
   async useStage(): Promise<void> {
@@ -49,7 +56,7 @@ export class RandomPublications {
     }
     const stage = draws.one(this.stages)
     const action = draws.choose(4)
-    if (action < 2) return volume.appendFileStage(stage, this.chunk())
+    if (action < 2) return this.watch.append(stage, draws.bytes())
     this.stages.splice(this.stages.indexOf(stage), 1)
     if (action === 2) return volume.abortFileStage(stage)
     const parent = draws.parent()
@@ -61,6 +68,37 @@ export class RandomPublications {
     }
     const { targetIno } = await volume.commitFileStage(stage, parent, name, options)
     draws.files.push(targetIno)
+  }
+
+  /** Copy a large file in one or two long parts. One that was cut short stays among the stages. */
+  async copyLargeFile(): Promise<void> {
+    const { volume, draws } = this
+    const part = new Uint8Array(draws.one(LONG_PARTS)).fill(1 + draws.choose(250))
+    const isLonger = draws.choose(3) === 1
+    const name = draws.name()
+    const stage = await volume.openFileStage({ mode: 0o640 })
+    this.stages.push(stage)
+    await this.watch.append(stage, part)
+    if (isLonger) await this.watch.append(stage, part)
+    const place = this.stages.indexOf(stage)
+    // Whoever emptied the volume meanwhile gave it up.
+    if (place < 0) return
+    this.stages.splice(place, 1)
+    const { targetIno } = await volume.commitFileStage(stage, ROOT_INODE, name, { durable: false })
+    draws.files.push(targetIno)
+  }
+
+  /** Make many small files, as unpacking an archive does. */
+  async unpack(): Promise<void> {
+    const { volume, draws } = this
+    const bytes = draws.bytes()
+    for (let file = 0; file < UNPACKED_FILES; file++) {
+      const name = nameOf(`unpacked-${file}`)
+      const { targetIno } = await volume.commitCompleteFile(bytes, ROOT_INODE, name, {
+        durable: false,
+      })
+      draws.files.push(targetIno)
+    }
   }
 
   async abortStages(): Promise<void> {
@@ -182,10 +220,5 @@ export class RandomPublications {
     if (!inode) return
     this.draws.files.push(inode.ino)
     this.pendingAt = { parent, name }
-  }
-
-  private chunk(): Uint8Array {
-    if (this.draws.choose(SPILL_ODDS) === 1) return new Uint8Array(SPILLING_BYTES).fill(4)
-    return this.draws.bytes()
   }
 }

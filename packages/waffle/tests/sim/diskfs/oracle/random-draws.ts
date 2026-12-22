@@ -24,9 +24,13 @@ export class RandomDraws {
     return values[this.choose(values.length)]!
   }
 
-  /** One of the files the volume was given last. */
+  /** The files the volume was given last. */
+  recentFiles(): readonly InodeId[] {
+    return this.files.slice(-RECENT_FILES)
+  }
+
   file(): InodeId {
-    return this.one(this.files.slice(-RECENT_FILES))
+    return this.one(this.recentFiles())
   }
 
   parent(): InodeId {

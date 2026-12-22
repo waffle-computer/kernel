@@ -9,17 +9,7 @@ import {
 } from "./oracle/disk-steps.js"
 import type { DiskHistory } from "./oracle/history.js"
 import type { StepDisk } from "./oracle/step-disk.js"
-
-/** Rare states of the disk that a campaign has to see. */
-export const DiskWitness = {
-  /** A program changed the volume before it heard that the root before the change had landed. */
-  CHANGED_DURING_COMMIT: "disk.changed-during-commit",
-  /** Every block was flushed, but a crash still finds the old root. */
-  FLUSHED_UNDER_OLD_ROOT: "disk.flushed-under-old-root",
-  /** Everything in an extent was deleted, and the disk took the whole extent back. */
-  EXTENT_RECLAIMED: "disk.extent-reclaimed",
-} as const
-export type DiskWitness = (typeof DiskWitness)[keyof typeof DiskWitness]
+import { DiskWitness } from "./oracle/witnesses.js"
 
 /** Who hears about the crash images. */
 export interface CrashReport extends Omit<CrashSamplerOptions, "maxBlocks"> {

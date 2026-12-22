@@ -11,7 +11,7 @@ import {
 import { TestVolume } from "./harness.js"
 import { DiskHistory } from "./history.js"
 import { DISK_PROMISES, type Violation } from "./properties.js"
-import { RandomOperations } from "./random-operations.js"
+import { RandomOperations, SHORT_OPERATIONS } from "./random-operations.js"
 import { StepDisk } from "./step-disk.js"
 
 /** The first mount formats the volume, the second one recovers it from a crash. */
@@ -143,7 +143,12 @@ async function runLife(
   const volume = await openUnlessFaulty(steps, { disk, history }, maxBlocks)
   if (!volume) return
   const existing = history.expectedAt(volume.driver.currentMutationSeq()).candidates[0]?.tree()
-  const work = new RandomOperations(volume, randomFrom(seed + life * LIFE_SEEDS), existing)
+  const work = new RandomOperations(
+    volume,
+    randomFrom(seed + life * LIFE_SEEDS),
+    existing,
+    SHORT_OPERATIONS,
+  )
   for (let count = 0; count < operations && steps.findings.length === 0; count++) {
     await work.step()
     if (volume.driver.isFaulted) break

@@ -65,6 +65,11 @@ export class RecordedVolume {
     history.opened(driver.currentCommitSequence, maxBlocks !== undefined)
   }
 
+  /** Whether every request so far was answered. */
+  get isIdle(): boolean {
+    return this.running === 0
+  }
+
   async apply(tx: PreparedMutation): Promise<AppliedMutation> {
     const operation: DiskOperation = { kind: OperationKind.MUTATION, tx: ownBytes(tx) }
     const requested = this.history.request(operation)
@@ -346,7 +351,7 @@ export class RecordedVolume {
   }
 }
 
-function blocksInUse(driver: DiskfsDriver): bigint {
+export function blocksInUse(driver: DiskfsDriver): bigint {
   return driver.currentAllocatedBlocks - driver.freeBlockCount
 }
 

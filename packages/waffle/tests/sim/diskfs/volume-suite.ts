@@ -2,7 +2,6 @@ import { join } from "node:path"
 import { buildProgram, fc, type Actor, type Suite, type World } from "../simulator.ts"
 import {
   DELAYS,
-  DISK_WITNESSES,
   DiskCheck,
   DiskLife,
   lives,
@@ -11,8 +10,8 @@ import {
   runCommands,
   type Life,
 } from "./disk-life.ts"
-import { DiskWitness } from "./checked-steps.ts"
 import { DiskProperty } from "./oracle/properties.ts"
+import { DiskWitness } from "./oracle/witnesses.ts"
 import type { CrashedDisk } from "./simulated-disk.ts"
 import type * as volumeProgram from "./volume-program.ts"
 
@@ -33,6 +32,12 @@ interface VolumeInput {
   readonly maxBlocks: number
   /** 0 is a site that always has room. The others hold little more than the volume's reserve. */
   readonly siteBlocks: number
+  /** How many blocks the rest of the site leaves when the volume is made. 0 is all of them. */
+  readonly siteLeaves: number
+  /** Whether the rest of the site stores and deletes things all the time. */
+  readonly isSiteBusy: boolean
+  /** Whether the volume gets many files before anything else happens. */
+  readonly hasFiles: boolean
   /** Whether hardly anything stays in memory, so that most reads ask the disk. */
   readonly isForgetful: boolean
   readonly lives: readonly Life[]
@@ -47,14 +52,17 @@ export const volumeSuite: Suite<VolumeInput> = {
   name: "diskfs",
   input: fc.record({
     maxBlocks: fc.constantFrom(0, 0, 130, 200, 1_100, 1_100),
-    siteBlocks: fc.constantFrom(0, 0, 4_200, 4_600, 9_000),
+    siteBlocks: fc.constantFrom(0, 4_200, 4_600, 9_000),
+    siteLeaves: fc.constantFrom(0, 100, 200, 400, 1_000),
+    isSiteBusy: fc.boolean(),
+    hasFiles: fc.boolean(),
     isForgetful: fc.boolean(),
     lives,
     empties: fc.boolean(),
     fills: fc.boolean(),
   }),
   always: Object.values(DiskCheck),
-  sometimes: DISK_WITNESSES.concat(DiskWitness.EXTENT_RECLAIMED),
+  sometimes: Object.values(DiskWitness),
   delays: DELAYS,
   mutants: [
     {
@@ -107,11 +115,14 @@ export const volumeSuite: Suite<VolumeInput> = {
       async run(world, input) {
         const maxBlocks = input.maxBlocks === 0 ? undefined : BigInt(input.maxBlocks)
         const siteBlocks = input.siteBlocks === 0 ? undefined : input.siteBlocks
+        const siteLeaves = input.siteLeaves === 0 ? undefined : input.siteLeaves
+        const room = { maxBlocks, siteBlocks, siteLeaves }
         let left: CrashedDisk | undefined
-        for (const { commands, crashAt, mix } of input.lives) {
+        for (const { commands, crashAt, faultOdds, mix } of input.lives) {
           const volume = world.spawn("kernel", program)
-          const disk = new DiskLife(world, volume, { maxBlocks, siteBlocks, crashAt })
-          const use = { isForgetful: input.isForgetful, mix }
+          const disk = new DiskLife(world, volume, { ...room, crashAt, faultOdds })
+          const { isForgetful, isSiteBusy } = input
+          const use = { isForgetful, isSiteBusy, mix, unpacks: input.hasFiles && !left }
           left = await disk.liveUntilCrash(live(world, volume, disk, left, commands, use))
         }
         const volume = world.spawn("kernel", program)
@@ -126,17 +137,23 @@ export const volumeSuite: Suite<VolumeInput> = {
   },
 }
 
+interface LifeUse extends volumeProgram.MountUse {
+  /** Whether it gets many files first. */
+  readonly unpacks: boolean
+}
+
 async function live(
   world: World,
   volume: Volume,
   disk: DiskLife<typeof volumeProgram>,
   left: CrashedDisk | undefined,
   commands: Life["commands"],
-  use: volumeProgram.MountUse,
+  { unpacks, ...use }: LifeUse,
 ): Promise<void> {
   const setup = disk.setup(left)
   // An injected fault may refuse the mount. What it left is still checked.
   if (!(await world.call(volume, "mount", (program) => program.mount(setup, use)))) return
+  if (unpacks) await world.call(volume, "unpack", (program) => program.unpack())
   const look = async () =>
     reportViolations(world, await world.call(volume, "look", (program) => program.look()))
   await runCommands(world, commands, {
@@ -183,7 +200,7 @@ async function finish(
   left?.site?.storeElsewhere(0)
   const setup = disk.setup(left)
   const mounted = await world.call(volume, "mount", (program) =>
-    program.mount(setup, { isForgetful, mix: [] }),
+    program.mount(setup, { isForgetful, isSiteBusy: false, mix: [] }),
   )
   world.always(DiskProperty.MOUNT, mounted, "a disk without faults refused the mount")
   reportViolations(world, await world.call(volume, "look", (program) => program.look()))

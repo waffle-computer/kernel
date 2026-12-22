@@ -12,11 +12,21 @@ import { readEntries } from "./driver-tree.js"
 import { reasonOf } from "./image-walk.js"
 import type { VolumeModel } from "./model.js"
 import { DiskProperty } from "./properties.js"
+import { ROOT_INODE } from "./random-draws.js"
 import type { RecordedVolume } from "./recorded-volume.js"
 import { SparseBytes } from "./sparse-bytes.js"
 
 /** Enough for every file but the few that hold a hole or a whole stage. */
 const READ_BYTES = 8 * BLOCK_SIZE
+
+/** The most reads that one program makes beside one change. */
+const MOST_READS_BESIDE = 8
+
+/** When a program reads, in turns of the microtask queue. */
+interface ReadTimes {
+  readonly first: number
+  readonly pause: number
+}
 
 interface PinnedFile {
   readonly root: ContentRoot
@@ -39,6 +49,8 @@ export class LiveReads {
   constructor(
     private readonly volume: RecordedVolume,
     private readonly faults: FaultCount,
+    /** Told of every read that begins. */
+    private readonly onRead: () => void = () => {},
   ) {}
 
   get pinned(): number {
@@ -77,6 +89,38 @@ export class LiveReads {
     if (expected.some((entries) => isListing(entries, seen.value))) return
     const names = seen.value.map((entry) => `${bytesToKey(entry.name)}=${entry.ino}`)
     this.report(`a listing of inode ${ino} showed names it never held: ${names.join(" ")}`)
+  }
+
+  /**
+   * Run `change` beside programs that know nothing of it and read `files` until it is over. The
+   * times count turns of the microtask queue. Most of a change runs without asking the disk, and only
+   * that way a read can begin in the middle of it.
+   */
+  async readBeside<T>(
+    change: () => Promise<T>,
+    files: readonly InodeId[],
+    readers: readonly ReadTimes[],
+  ): Promise<T> {
+    let isOver = false
+    const changed = change().finally(() => {
+      isOver = true
+    })
+    const reads = readers.map((times) => this.readUntil(() => isOver, files, times))
+    const [result] = await Promise.all([changed, ...reads])
+    return result
+  }
+
+  private async readUntil(
+    isOver: () => boolean,
+    files: readonly InodeId[],
+    { first, pause }: ReadTimes,
+  ): Promise<void> {
+    await turnsUnless(isOver, first)
+    for (let read = 0; read < MOST_READS_BESIDE && !isOver(); read++) {
+      const file = files[(first + read) % (files.length + 1)]
+      await (file === undefined ? this.listDirectory(ROOT_INODE) : this.readFile(file))
+      await turnsUnless(isOver, pause)
+    }
   }
 
   /** Keep the content a file has now, whatever happens to the file. */
@@ -136,6 +180,7 @@ export class LiveReads {
     if (driver.isFaulted) return undefined
     const from = history.highestAnswered
     const { injected } = this.faults
+    this.onRead()
     let outcome: Pick<Observed<T>, "value" | "error">
     try {
       outcome = { value: await read() }
@@ -161,6 +206,11 @@ interface Observed<T> {
   readonly value: T
   readonly error?: string
   readonly states: readonly VolumeModel[]
+}
+
+/** Let `turns` turns of the microtask queue pass, or fewer once `isOver`. */
+async function turnsUnless(isOver: () => boolean, turns: number): Promise<void> {
+  for (let turn = 0; turn < turns && !isOver(); turn++) await undefined
 }
 
 function isSame(expected: SparseBytes, actual: SparseBytes): boolean {

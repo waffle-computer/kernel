@@ -23,6 +23,8 @@ export interface DiskSetup {
   readonly maxBlocks: bigint | undefined
   /** The quota of the site in blocks. Undefined for a site that always has room. */
   readonly siteBlocks: number | undefined
+  /** The blocks that the rest of a new site leaves. Undefined when it stores nothing. */
+  readonly siteLeaves?: number
   /** Undefined for a new disk. */
   readonly left: CrashedDisk | undefined
 }
@@ -57,9 +59,12 @@ async function historyAfter(
 }
 
 /** Errors have to come from this incarnation, so it never uses the room of an earlier one. */
-function siteOf({ left, siteBlocks }: DiskSetup): SiteRoom | undefined {
+function siteOf({ left, siteBlocks, siteLeaves }: DiskSetup): SiteRoom | undefined {
   if (left?.site) return SiteRoom.copyOf(left.site)
-  return siteBlocks === undefined ? undefined : new SiteRoom(siteBlocks)
+  if (siteBlocks === undefined) return undefined
+  const site = new SiteRoom(siteBlocks)
+  if (siteLeaves !== undefined) site.leave(siteLeaves)
+  return site
 }
 
 /** The disk of this incarnation, checked on both sides of every request that writes. */

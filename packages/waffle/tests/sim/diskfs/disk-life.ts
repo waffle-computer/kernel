@@ -1,5 +1,5 @@
 import { ActorKilledError, fc, TICKS_PER_MS, type Actor, type World } from "../simulator.ts"
-import { DiskWitness, type CrashReport } from "./checked-steps.ts"
+import type { CrashReport } from "./checked-steps.ts"
 import { CheckDepth } from "./oracle/checker.ts"
 import {
   DiskFaultKind,
@@ -10,6 +10,7 @@ import {
 } from "./oracle/disk-steps.ts"
 import type { Violation } from "./oracle/properties.ts"
 import type { SurvivingWrites } from "./oracle/step-disk.ts"
+import { DiskWitness } from "./oracle/witnesses.ts"
 import type { CrashedDisk, DiskSetup } from "./simulated-disk.ts"
 
 /** Checks a campaign has to have made. Each covers many promises, and a failure names the one. */
@@ -30,6 +31,8 @@ export const DELAYS = [0, 1, 30].map((ms) => ms * TICKS_PER_MS)
 
 /** One in this many requests of a kind that a seed lets fail does. */
 const FAULT_ODDS = 15
+/** Rare enough that an operation of hundreds of requests often succeeds, or fails near its end. */
+const RARE_FAULT_ODDS = 400
 /** The same for a root after the first. There are far fewer of them than of blocks. */
 const ROOT_FAULT_ODDS = 3
 
@@ -51,11 +54,16 @@ const PAUSE_ODDS = 10
 const PAUSE_MS = 2_000
 
 const MAX_COMMANDS = 40
-const MAX_NUMBERS = 10
+/** A long copy alone takes hundreds of requests. */
+const SHORT_LIFE = 600
+const LONG_LIFE = 4_000
+const MAX_NUMBERS = 24
 /** Enough places for every kind of command a suite has. */
 const MOST_KINDS = 24
 /** How many times as often as usual a kind of command is asked for. */
 const TIMES = [1, 0, 1, 6]
+/** The same for a life with only a few kinds, which then follow each other all the time. */
+const FEW = [0, 0, 0, 0, 1]
 
 export interface Command {
   /** Decide what is asked. Each command has its own, so leaving one out never changes another. */
@@ -68,6 +76,8 @@ export interface Life {
   readonly commands: readonly Command[]
   /** The disk request at which this life ends, unless its commands end first. */
   readonly crashAt: number
+  /** One in this many requests fails, of a kind that fails at all. */
+  readonly faultOdds: number
   /** How many times as often as usual each kind of command is asked for. Empty is the usual mix. */
   readonly mix: readonly number[]
 }
@@ -77,12 +87,14 @@ const command: fc.Arbitrary<Command> = fc.record({
   waits: fc.boolean(),
 })
 
-const mix = fc.array(fc.constantFrom(...TIMES), { minLength: MOST_KINDS, maxLength: MOST_KINDS })
+const mixOf = (times: readonly number[]) =>
+  fc.array(fc.constantFrom(...times), { minLength: MOST_KINDS, maxLength: MOST_KINDS })
 
 const life: fc.Arbitrary<Life> = fc.record({
   commands: fc.array(command, { maxLength: MAX_COMMANDS, size: "max" }),
-  crashAt: fc.nat({ max: 600 }),
-  mix: fc.oneof(fc.constant([]), mix),
+  crashAt: fc.oneof(fc.nat({ max: SHORT_LIFE }), fc.nat({ max: LONG_LIFE })),
+  faultOdds: fc.constantFrom(FAULT_ODDS, RARE_FAULT_ODDS),
+  mix: fc.oneof(fc.constant([]), mixOf(TIMES), mixOf(FEW)),
 })
 
 /** A few mounts of one disk, each ended by a crash. */
@@ -102,8 +114,11 @@ interface DiskHolder {
 interface DiskLifeOptions {
   readonly maxBlocks?: bigint
   readonly siteBlocks?: number
+  readonly siteLeaves?: number
   /** Undefined for a disk that neither fails nor crashes. */
   readonly crashAt: number | undefined
+  /** One in this many requests fails, of a kind that fails at all. */
+  readonly faultOdds?: number
   /** Whoever else dies in the same crash, such as the page of a tab. */
   readonly others?: readonly Actor[]
 }
@@ -113,10 +128,10 @@ function refusal(step: DiskStep): DiskFaultKind | undefined {
   return FAULTS_OF_STEP[step.kind].includes(DiskFaultKind.QUOTA) ? DiskFaultKind.QUOTA : undefined
 }
 
-function chooseFault(world: World, step: DiskStep) {
+function chooseFault(world: World, step: DiskStep, faultOdds: number) {
   const { kind } = step
   const isLaterRoot = step.kind === DiskStepKind.PUBLISH && step.commitSequence > 1n
-  const odds = isLaterRoot ? ROOT_FAULT_ODDS : FAULT_ODDS
+  const odds = isLaterRoot ? ROOT_FAULT_ODDS : faultOdds
   if (world.buggify(`disk lost by ${kind}`, LOSS_ODDS)) return DiskFaultKind.LOST
   if (!world.buggify(`disk ${kind}`, odds)) return undefined
   const kinds = FAULTS_OF_STEP[kind]
@@ -153,8 +168,9 @@ export class DiskLife<Program extends DiskHolder> {
   }
 
   setup(left: CrashedDisk | undefined): DiskSetup {
-    const { maxBlocks, siteBlocks } = this.options
-    return { steps: this.steps(), crashes: this.crashReport(), maxBlocks, siteBlocks, left }
+    const { maxBlocks, siteBlocks, siteLeaves } = this.options
+    const site = { siteBlocks, siteLeaves }
+    return { steps: this.steps(), crashes: this.crashReport(), maxBlocks, ...site, left }
   }
 
   /** Run `work`, then crash. A crash in the middle of it ends the work without an answer. */
@@ -181,7 +197,7 @@ export class DiskLife<Program extends DiskHolder> {
 
   private fault(step: DiskStep): DiskFaultKind | undefined {
     if (this.world.buggify("disk full", FULL_ODDS)) this.fill()
-    const chosen = chooseFault(this.world, step)
+    const chosen = chooseFault(this.world, step, this.options.faultOdds ?? FAULT_ODDS)
     return chosen ?? (this.requests <= this.fullUntil ? refusal(step) : undefined)
   }
 

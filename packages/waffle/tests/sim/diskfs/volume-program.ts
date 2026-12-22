@@ -2,12 +2,14 @@ import { DiskfsDriver } from "../../../vfs/diskfs/engine.js"
 import { Errno, isVfsErrnoError } from "../../../vfs/errno.js"
 import { BLOCK_SIZE, MutationKind } from "../../../vfs/types.js"
 import { RESERVE_BYTES } from "../../../vfs/diskfs/commit/space-reserve.js"
+import type { Reached } from "./oracle/append-watch.js"
 import { nameOf } from "./oracle/harness.js"
 import { CheckPhase, DiskProperty, type Violation } from "./oracle/properties.js"
 import { checkQuietVolume } from "./oracle/quiet-volume.js"
 import { ROOT_INODE } from "./oracle/random-draws.js"
 import { RandomOperations } from "./oracle/random-operations.js"
 import { RecordedVolume } from "./oracle/recorded-volume.js"
+import { DiskWitness } from "./oracle/witnesses.js"
 import { attachDisk, type AttachedDisk, type DiskSetup } from "./simulated-disk.js"
 
 export { checkDisk, crashDisk } from "./simulated-disk.js"
@@ -16,9 +18,14 @@ export { checkDisk, crashDisk } from "./simulated-disk.js"
 const SPECIAL_ODDS = 14
 const Special = { EMPTY: 1, SITE: 2, FILL: 3 } as const
 
-/** Blocks that the rest of a site stores. The last is more than any site has. */
-const ELSEWHERE = [0, 100, 4_000, 1_000_000]
+/** Blocks that the rest of a site leaves: all of them, none, or enough for a part of a long write. */
+const LEFT = [1_000_000, 0, 20, 100, 200, 400]
 const EVERYTHING = 1_000_000
+
+/** One in this many changes comes after the rest of a busy site stored or deleted something. */
+const BUSY_ODDS = 4
+/** The most blocks a busy site leaves: enough for two parts of a long write, but not for three. */
+const MOST_LEFT_BUSY = 200
 
 /** Whole files that fill a volume with a limit. */
 const FILLER_BYTES = 200_000
@@ -30,7 +37,10 @@ let volume: RecordedVolume
 let attached: AttachedDisk
 /** 0 is the shipped limit, which nothing here reaches. */
 let maxBlocks = 0
+/** Whether the rest of the site stores and deletes things all the time. */
+let isSiteBusy = false
 let operations: RandomOperations
+let reached: Reached
 /** The numbers the change under way draws from. Past its end every draw is 0. */
 let tape: Iterator<number> = [].values()
 
@@ -45,13 +55,17 @@ const SMALL_CACHES = { nodeCacheLimit: 1, dataCacheLimit: 0 }
 /** How one mount is used. */
 export interface MountUse {
   readonly isForgetful: boolean
+  readonly isSiteBusy: boolean
   /** Which kinds of operations it is asked for; see `RandomOperations`. */
   readonly mix: readonly number[]
 }
 
 /** Open the volume with the shipped driver. False when the disk refused it. */
-export async function mount(setup: DiskSetup, { isForgetful, mix }: MountUse): Promise<boolean> {
+export async function mount(setup: DiskSetup, use: MountUse): Promise<boolean> {
+  const { isForgetful, mix } = use
+  isSiteBusy = use.isSiteBusy
   attached = await attachDisk(setup)
+  reached = (state) => setup.crashes.reached(state)
   const { disk, history } = attached
   try {
     maxBlocks = Number(setup.maxBlocks ?? 0n)
@@ -60,7 +74,7 @@ export async function mount(setup: DiskSetup, { isForgetful, mix }: MountUse): P
     const driver = await DiskfsDriver.open(disk, { ...options, ...caches })
     volume = new RecordedVolume(driver, history, setup.maxBlocks)
     const existing = history.expectedAt(driver.currentMutationSeq()).candidates[0]?.tree()
-    operations = new RandomOperations({ driver, volume, disk }, draw, existing, mix)
+    operations = new RandomOperations({ driver, volume, disk, reached }, draw, existing, mix)
     return true
   } catch (error) {
     history.blameDisk(error, "a mount", 0)
@@ -70,15 +84,30 @@ export async function mount(setup: DiskSetup, { isForgetful, mix }: MountUse): P
 
 /** One change of the volume, chosen by `numbers`. False when the volume refused it. */
 export async function change(numbers: readonly number[]): Promise<boolean> {
+  const done = await changeBy(numbers)
+  const held = (attached.site?.heldBack ?? 0) * BLOCK_SIZE
+  if (done && held > 0 && held < RESERVE_BYTES) reached(DiskWitness.RESERVE_SHORT)
+  return done
+}
+
+async function changeBy(numbers: readonly number[]): Promise<boolean> {
   tape = numbers.values()
+  const { site } = attached
+  if (site && isSiteBusy && draw(BUSY_ODDS) === 1) site.leave(draw(MOST_LEFT_BUSY))
   const special = draw(SPECIAL_ODDS)
   if (special === Special.EMPTY) return operations.empty(draw(2) === 1)
   if (special === Special.FILL && maxBlocks > 0) {
     return operations.fill((maxBlocks * BLOCK_SIZE) / FILES_THAT_FILL)
   }
-  if (special !== Special.SITE || !attached.site) return operations.step()
-  attached.site.storeElsewhere(ELSEWHERE[draw(ELSEWHERE.length)]!)
+  if (special !== Special.SITE || !site) return operations.step()
+  site.leave(LEFT[draw(LEFT.length)]!)
   return true
+}
+
+/** Most volumes hold many files by the time that something goes wrong. */
+export async function unpack(): Promise<void> {
+  await operations.unpack()
+  await sync()
 }
 
 /** Leave nothing in the volume, and give its extents back to the disk, unless `isRead` meanwhile. */

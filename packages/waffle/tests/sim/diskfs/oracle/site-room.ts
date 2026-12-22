@@ -36,6 +36,11 @@ export class SiteRoom {
     this.elsewhere = Math.min(blocks, this.elsewhere + this.free)
   }
 
+  /** The rest of the site stores or deletes so much that `blocks` are left, if it can. */
+  leave(blocks: number): void {
+    this.elsewhere = Math.max(0, this.elsewhere + this.free - blocks)
+  }
+
   /** Make the file of `extent` at least `length` blocks long. */
   reach(extent: number, length: number): void {
     const before = this.lengths.get(extent) ?? 0
