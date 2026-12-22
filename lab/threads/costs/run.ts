@@ -17,6 +17,8 @@ const FILE = "/work/big"
 const CALLS: Readonly<Record<string, readonly [number, number]>> = {
   pid: [2000, 20], stat: [500, 20], open: [300, 20], read4k: [500, 20], read64k: [200, 15], read1m: [10, 15], pipe: [300, 20], round: [200, 15], child: [5, 15],
 }
+/** So many times more batches, to see what is left when a program has run for a while. */
+const LONGER = Number(process.env.LONGER ?? 1)
 /** `costs` runs twice in each round, once as the control of the other. */
 const LANE_SPINS = (process.env.LANE_SPINS ?? "2000,0").split(",").map(Number)
 interface Printed { out: string; err: string; status: number }
@@ -77,7 +79,7 @@ for (let round = 0; round < Number(rounds); round++) {
     for (const { name, run } of order) {
       const load = loadavg()[0]
       // The first run is not counted: it compiles.
-      const list = await limited(name, run, [call, String(count), "2", FILE]).then(() => limited(name, run, [call, String(count), String(batches), FILE])).catch((error: unknown) => {
+      const list = await limited(name, run, [call, String(count), "2", FILE]).then(() => limited(name, run, [call, String(count), String(batches * LONGER), FILE])).catch((error: unknown) => {
         failed++
         console.log(engine, name, call, String(error).slice(0, 1500))
         return []
