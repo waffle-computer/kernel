@@ -296,7 +296,7 @@ export abstract class Host implements Lifecycle {
     const p = seat.proc
     clearSeat(seat)
     p.image = undefined
-    const lender = this.nextLender(image)
+    const lender = this.nextLender(image.lenders)
     if (p.over !== undefined && wasSignaled(p.over)) image.spoiled = true
     if (!lender) this.slots.give(image)
     if (p.over !== undefined) this.finish(p)
@@ -307,12 +307,16 @@ export abstract class Host implements Lifecycle {
     this.tasks.delete(p.slot)
     this.kernel.setLoad(this.tasks.size)
   }
-  protected nextLender(image: Image): Snapshot | undefined {
+  protected nextLender(lenders: Snapshot[]): Snapshot | undefined {
     for (;;) {
-      const lender = image.lenders.pop()
+      const lender = lenders.pop()
       if (!lender || !this.calls.gone(lender.proc)) return lender
       this.bury(lender)
     }
+  }
+  /** Take away the processes that do not have to wait until the one in `image` has left it. `vfork` parents do. */
+  protected free({ lenders }: Image): Snapshot[] {
+    return lenders.splice(0, lenders.findLastIndex(({ shared }) => !shared) + 1)
   }
   /** It was killed while its child had its instance. */
   protected bury(lender: Snapshot): void {
@@ -332,7 +336,8 @@ export abstract class Host implements Lifecycle {
     this.counters.forks++
     const parent = image.place.seat.proc
     const slot = this.kernel.fork(parent.slot)
-    const saved = save(image, parent, false)
+    const saved = save(image, parent, parent.borrowed)
+    parent.borrowed = false
     if (slot < 0) {
       parent.forkResult = slot
       rewind(image, saved.arena)
@@ -513,7 +518,7 @@ export abstract class Host implements Lifecycle {
     }
     task.forkResult = job.value
     this.occupy(image, task)
-    restore(image, { proc: task, bytes: data, ranges: [{ from: job.from, end }], pages, arena: job.arena })
+    restore(image, { proc: task, bytes: data, ranges: [{ from: job.from, end }], pages, arena: job.arena, shared: false })
     kernel.finishJob(slot)
     return image
   }

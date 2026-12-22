@@ -80,6 +80,8 @@ export interface Snapshot {
   readonly ranges: readonly Range[]
   readonly pages: number
   readonly arena: number
+  /** Its child borrows its memory (`vfork`), so it waits for as long as the child has the instance. */
+  readonly shared: boolean
 }
 
 /** A running instance. */
@@ -238,7 +240,26 @@ function copyOut(image: Image, proc: Task, stackOnly: boolean): Snapshot {
     bytes.set(memory.subarray(range.from, range.end), at)
     at += range.end - range.from
   }
-  return { proc, bytes, ranges, pages, arena }
+  return { proc, bytes, ranges, pages, arena, shared: stackOnly }
+}
+function putBack(memory: Uint8Array, { bytes, ranges }: Snapshot): void {
+  let at = 0
+  for (const { from, end } of ranges) {
+    memory.set(bytes.subarray(at, at + end - from), from)
+    at += end - from
+  }
+}
+/** What a `vfork` parent is once its child has left `image`: the memory they shared, with the parent's stack put back. */
+export function whole(image: Image, snapshot: Snapshot): Snapshot {
+  const memory = image.place.guest.bytes
+  putBack(memory, snapshot)
+  forget(snapshot)
+  const { from } = snapshot.ranges[0]!
+  const pages = pagesOf(image)
+  const end = pages * PAGE
+  const bytes = room(end - from)
+  bytes.set(memory.subarray(from, end))
+  return { ...snapshot, bytes, ranges: [{ from, end }], pages, shared: false }
 }
 
 /** Throws a `RangeError` when the engine has no room. */
@@ -256,12 +277,9 @@ function resize({ exports, place }: Image, pages: number): void {
 export const restore = (image: Image, snapshot: Snapshot): void => direct(() => copyIn(image, snapshot))
 function copyIn(image: Image, snapshot: Snapshot): void {
   const { exports, place, program } = image
-  resize(image, snapshot.pages)
-  let at = 0
-  for (const { from, end } of snapshot.ranges) {
-    place.guest.bytes.set(snapshot.bytes.subarray(at, at + end - from), from)
-    at += end - from
-  }
+  // What a `vfork` child did to the size stays, as the rest of the memory they share.
+  if (!snapshot.shared) resize(image, snapshot.pages)
+  putBack(place.guest.bytes, snapshot)
   // An instance that has run says NORMAL, and rewinds only when it says that it was captured.
   const { started, setMode } = program.fork!
   if (exports.__wafflify_get_i32!(started) !== 0) exports.__wafflify_set_i32!(Mode.CAPTURED, setMode)

@@ -27,6 +27,8 @@ const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
 const UNLIMITED: readonly [number, number] = [Infinity, Infinity]
 const SPACE_CHILD_WAIT = 0x200
+/** `SignalMode.CRITICAL_ENTER` of a program that is about to call `vfork`. */
+const ENTER_VFORK = SignalMode.CRITICAL_ENTER | 0x400
 
 export enum Device {
   NULL = 0x103,
@@ -688,7 +690,8 @@ export class CombinedCalls implements Calls<Task> {
    */
   private signalZero(p: Task, mode: number): number {
     const { kernel } = this
-    switch (mode as SignalMode) {
+    p.borrowed = mode === ENTER_VFORK
+    switch ((p.borrowed ? SignalMode.CRITICAL_ENTER : mode) as SignalMode) {
       case SignalMode.CRITICAL_ENTER:
         kernel.critical(p.slot, 1)
         return 0

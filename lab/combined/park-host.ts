@@ -9,7 +9,7 @@ import type { Files } from "./files.ts"
 import { Host, type HostOptions } from "./host.ts"
 import type { Kernel } from "./kernel/kernel.ts"
 import { exited, P } from "./kernel/layout.ts"
-import { host, type Image, type Program, type Snapshot, type Synthesize } from "./program.ts"
+import { host, type Image, type Program, type Snapshot, type Synthesize, whole } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
 import { WakeListener } from "./wake-listener.ts"
@@ -104,7 +104,7 @@ export class ParkHost extends Host {
     this.sliceEnd = performance.now() + this.sliceMs
     image.lenders = this.stay(image)
     for (const { image: home, lender } of this.behind.splice(0)) {
-      home.lenders.push(lender)
+      home.lenders.push(lender.shared ? whole(home, lender) : lender)
       home.lenders = this.stay(home)
       const last = home.lenders.pop()
       if (last) this.behind.push({ image: home, lender: last })
@@ -113,7 +113,7 @@ export class ParkHost extends Host {
   }
   private stay({ program, lenders }: Image): Snapshot[] {
     return lenders.filter((lender) => {
-      if (!this.calls.gone(lender.proc)) return !this.sendCaptured(program, lender, true)
+      if (!this.calls.gone(lender.proc)) return lender.shared || !this.sendCaptured(program, lender, true)
       this.bury(lender)
       return false
     })
