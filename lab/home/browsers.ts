@@ -23,15 +23,23 @@ export interface Lab {
   close(): Promise<void>
 }
 
-export async function openLab(engine: Engine): Promise<Lab> {
+/** A job that waits in a queue runs a build made beforehand, whose directory `LAB_DIST` names. */
+const FROZEN = process.env.LAB_DIST
+async function build(): Promise<string> {
+  if (FROZEN) return FROZEN
   const out = await mkdtemp("/work/tmp/waffle-home-")
+  await buildInto(out)
+  return out
+}
+export async function buildInto(out: string): Promise<void> {
   const built = await Bun.build({ entrypoints: [`${HERE}/page.ts`, `${HERE}/worker.ts`], outdir: out, target: "browser", format: "esm" })
   if (!built.success) throw new Error(built.logs.join("\n"))
-  const files: Record<string, string> = {
-    "/page.js": `${out}/page.js`,
-    "/worker.js": `${out}/worker.js`,
-    "/wafflify.wasm": `${HERE}/../../packages/waffle/dist/interrupt/wafflify.wasm`,
-  }
+  await Bun.write(`${out}/wafflify.wasm`, Bun.file(`${HERE}/../../packages/waffle/dist/interrupt/wafflify.wasm`))
+}
+
+export async function openLab(engine: Engine): Promise<Lab> {
+  const dist = await build()
+  const files: Record<string, string> = { "/page.js": `${dist}/page.js`, "/worker.js": `${dist}/worker.js`, "/wafflify.wasm": `${dist}/wafflify.wasm` }
   const server = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -61,7 +69,7 @@ export async function openLab(engine: Engine): Promise<Lab> {
     async close() {
       await browser.close()
       server.stop(true)
-      await rm(out, { recursive: true, force: true })
+      if (!FROZEN) await rm(dist, { recursive: true, force: true })
     },
   }
 }

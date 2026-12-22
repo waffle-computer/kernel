@@ -18,6 +18,7 @@ import {
 import {
   compile, forget, host, type Image, instantiate, isCaptured, makeForkable, makePlace, PAGE, type Place, Program, restore, rewind, save, type Snapshot, type Synthesize,
 } from "./program.ts"
+import { MemoryPool } from "./memories.ts"
 import { Phase, Phases } from "./phases.ts"
 import { Inode, Kind, now, Tree } from "./tree.ts"
 
@@ -54,6 +55,12 @@ export interface Options {
   readonly gated?: boolean
   /** Run a forked child in its parent's instance until it execs, exits or waits. */
   readonly borrow?: boolean
+  /** Lend cleared memories to programs instead of letting each make its own. */
+  readonly pooled?: boolean
+  /** Treat a fork as `vfork`: the child works in the parent's memory and nothing is copied. */
+  readonly shared?: boolean
+  /** What each system call costs of the slice, in milliseconds. Zero leaves calls out. */
+  readonly callCostMs?: number
   readonly synthesizer: () => Promise<Synthesize>
   readonly diagnostic?: (text: string) => void
   /** Told about every call, for debugging. */
@@ -98,6 +105,7 @@ export class Kernel implements Calls<Proc> {
   private readonly sliceMs: number
   private readonly lentSliceMs: number
   private readonly borrow: boolean
+  readonly memories = new MemoryPool()
   /** The program whose slice is running, and when it ends. */
   private current: Proc | undefined
   /** Set while a benchmark wants to know where the time goes. */
@@ -137,7 +145,8 @@ export class Kernel implements Calls<Proc> {
     this.counters.suspends++
     this.current = undefined
     const { image } = p
-    if (image && image.lenders.length > 0) this.split(image)
+    // After `vfork` the parent sleeps until the child is done with its memory, whatever the child waits for.
+    if (image && image.lenders.length > 0 && !this.options.shared) this.split(image)
     return new Promise((resolve) => {
       p.resume = resolve
       if (!p.yielding) return
@@ -186,7 +195,7 @@ export class Kernel implements Calls<Proc> {
     const program = new Program(node.size.toString(), new Queue())
     this.programs.set(node.data, { version: node.version, program })
     const bytes = node.data.subarray(0, node.size)
-    compile(program, bytes, () => (this.synthesizer ??= this.options.synthesizer())).catch((error: unknown) => {
+    compile(program, bytes, this.options.pooled ?? false, () => (this.synthesizer ??= this.options.synthesizer())).catch((error: unknown) => {
       this.options.diagnostic?.(String(error))
       program.failed = true
     }).finally(() => this.wakeAll(program.ready))
@@ -218,7 +227,7 @@ export class Kernel implements Calls<Proc> {
     p.next = undefined
     let image: Image
     try {
-      image = instantiate(program, this.place(program))
+      image = instantiate(program, this.place(program), this.memories)
     } catch (error) {
       this.options.diagnostic?.(`${String(error)}\n`)
       this.finish(p, { code: 0, signal: Signal.KILL })
@@ -278,7 +287,8 @@ export class Kernel implements Calls<Proc> {
     }
   }
   private recycle(image: Image): void {
-    const { place, program } = image
+    const { place, program, exports } = image
+    if (program.shape) this.memories.give(exports.memory, program.shape)
     place.seat.dispatch = undefined
     program.spare.push(place)
   }
@@ -301,7 +311,7 @@ export class Kernel implements Calls<Proc> {
     const parent = image.place.seat.proc
     const child = this.child(parent)
     parent.forkResult = child.pid
-    const saved = save(image, parent)
+    const saved = save(image, parent, this.options.shared ?? false)
     if (this.borrow) {
       this.phases?.mark(Phase.COPY)
       image.lenders.push(saved)
@@ -335,7 +345,7 @@ export class Kernel implements Calls<Proc> {
     return child
   }
   private second(program: Program): Image {
-    const image = instantiate(program, this.place(program))
+    const image = instantiate(program, this.place(program), this.memories)
     makeForkable(image)
     return image
   }

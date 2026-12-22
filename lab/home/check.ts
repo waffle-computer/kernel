@@ -7,7 +7,7 @@ import { loadPrograms, type ProgramRow } from "./load.ts"
 import { loop, sh } from "./shell.ts"
 
 const DIR = "/work/reports/waffle-speed/harness-scoreboard/.cache/programs/programs-v0.0.43"
-const wafflify = new URL("../../packages/waffle/dist/interrupt/wafflify.wasm", import.meta.url)
+const wafflify = new URL("file:///work/worktrees/waffle/redesign-home/packages/waffle/dist/interrupt/wafflify.wasm")
 
 const lines: string[] = []
 
@@ -15,6 +15,8 @@ export async function boot(borrow = true): Promise<Kernel> {
   const kernel = new Kernel({
     borrow,
     gated: process.env.GATED !== "0",
+    pooled: process.env.POOLED === "1",
+    shared: process.env.SHARED === "1",
     synthesizer: async () => {
       const synthesize = await loadWafflifyCompanion(wafflify)
       return (source) => synthesize(source).bytes
@@ -54,6 +56,6 @@ if (import.meta.main) {
     const result = await sh(kernel, script)
     console.log(JSON.stringify(script), (performance.now() - started).toFixed(2), "ms", JSON.stringify(result), JSON.stringify(kernel.counters))
   }
-  if (process.env.LOOP) console.log(JSON.stringify(await loop(kernel, process.env.LOOP, 200, 10, process.env.PHASES !== undefined)))
+  if (process.env.LOOP) console.log(JSON.stringify(await loop(kernel, process.env.LOOP, 200, 10, process.env.PHASES !== undefined)), "memories made", kernel.memories.made, "lent again", kernel.memories.lent)
   process.exit(0)
 }

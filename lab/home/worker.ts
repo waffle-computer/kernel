@@ -2,7 +2,7 @@
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
 import { CASES } from "./cases.ts"
 import { Kernel, type Options } from "./kernel.ts"
-import { loadPrograms, type ProgramRow } from "./load.ts"
+import { ENV, loadPrograms, type ProgramRow } from "./load.ts"
 import { loop, sh } from "./shell.ts"
 
 let kernel: Kernel
@@ -26,6 +26,9 @@ const ops = {
     await loadPrograms(kernel, rows.programs, (id) => bytesOf(`/programs/${id}.wasm`))
     return rows.programs.length
   },
+  async install(files: readonly { path: string; bytes: Uint8Array }[]) {
+    for (const { path, bytes } of files) kernel.tree.install(path, bytes)
+  },
   sh: (script: string) => sh(kernel, script),
   loop: (command: string, count: number, batches: number, phases: boolean) => loop(kernel, command, count, batches, phases),
   async check() {
@@ -41,9 +44,23 @@ const ops = {
 }
 export type Ops = typeof ops
 
-onmessage = async ({ data: { id, op, args } }: MessageEvent<{ id: number; op: keyof Ops; args: unknown[] }>) => {
+/** Run a shell script file and pass its output on as it comes. */
+async function stream(id: number, args: readonly string[], cwd: string): Promise<{ status: number; err: string }> {
+  const text = new TextDecoder()
+  let err = ""
+  const exit = await kernel.run({
+    argv: ["/usr/bin/dash"].concat(args),
+    env: ENV,
+    cwd,
+    stdout: (bytes) => postMessage({ id, text: text.decode(bytes, { stream: true }) }),
+    stderr: (bytes) => void (err += new TextDecoder().decode(bytes)),
+  })
+  return { status: exit.signal ? 128 + exit.signal : exit.code, err: err + diagnostics }
+}
+
+onmessage = async ({ data: { id, op, args } }: MessageEvent<{ id: number; op: keyof Ops | "stream"; args: unknown[] }>) => {
   try {
-    const value = await (ops[op] as (...args: unknown[]) => Promise<unknown>)(...args)
+    const value = op === "stream" ? await stream(id, args[0] as string[], args[1] as string) : await (ops[op] as (...args: unknown[]) => Promise<unknown>)(...args)
     postMessage({ id, value })
   } catch (error) {
     postMessage({ id, error: `${String(error)}\n${(error as Error).stack ?? ""}\n${diagnostics}` })
