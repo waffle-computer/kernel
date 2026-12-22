@@ -85,16 +85,16 @@ export function createSessionWith<TGrant extends AudioGrant>(
   onOpen?: (grant: TGrant) => void,
 ): {
   readonly options: AudioGrantOptions
-  mintGrant(imageId: number): TGrant
+  mintGrant(imageId: number | symbol): TGrant
   dispose(): void
 } {
   checkLive()
   const frozenOptions = Object.freeze(validateGrantOptions(rawOptions))
-  const issued = new Map<number, TGrant>()
+  const issued = new Map<number | symbol, TGrant>()
   let sessionDisposed = false
   return {
     options: frozenOptions,
-    mintGrant(imageId: number): TGrant {
+    mintGrant(imageId: number | symbol): TGrant {
       if (sessionDisposed) {
         throw new Error("Audio session is disposed")
       }
@@ -111,7 +111,12 @@ export function createSessionWith<TGrant extends AudioGrant>(
       mintedRef = minted
       issued.set(imageId, minted)
       void minted.retired().then(removeIssued)
-      onOpen?.(minted)
+      try {
+        onOpen?.(minted)
+      } catch (error) {
+        minted.dispose()
+        throw error
+      }
       return minted
     },
     dispose(): void {

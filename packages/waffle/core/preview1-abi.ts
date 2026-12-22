@@ -266,6 +266,29 @@ const DEFAULT_NAMESPACES: ReadonlyMap<string, ReadonlyMap<string, WasmFunctionSi
     [WasmImportModule.RuntimeProc, RUNTIME_PROC_SIGNATURES],
     [WasmImportModule.RuntimeNet, RUNTIME_NET_SIGNATURES],
     [
+      WasmImportModule.RuntimeAudio,
+      new Map([
+        ["open", fn([I32, I32])],
+        ["write", fn([I32, I32, I32])],
+        ["read", fn([I32, I32, I32])],
+        ["wait", fn([I32, I32, I64, I32])],
+        ["status", fn([I32, I32])],
+        ["control", fn([I32, I32, I32])],
+        ["close", fn([I32])],
+      ]),
+    ],
+    [
+      WasmImportModule.RuntimeMedia,
+      new Map([
+        ["open", fn([I32, I32])],
+        ["append", fn([I32, I32, I32])],
+        ["completions", fn([I32, I32, I32, I64, I32])],
+        ["arena_write", fn([I32, I32, I32, I32])],
+        ["arena_read", fn([I32, I32, I32, I32])],
+        ["close", fn([I32])],
+      ]),
+    ],
+    [
       WasmImportModule.RuntimeGpu,
       new Map([
         ["open", fn([I32, I32])],
@@ -313,6 +336,8 @@ interface AbiScan {
   definesMemory: boolean
   /** Imported memories; each one was checked to be the shared `env.memory`. */
   importedMemories: number
+  audio?: boolean
+  media?: boolean
   gpu?: boolean
   cwdRoute?: boolean
   threadSpawn: boolean
@@ -371,6 +396,8 @@ export function inspectDefaultLauncherAbi(
   }
   if (options.privateCommand && (scan.threadSpawn || scan.importedMemories))
     return { valid: false, reason: "stock commands require private, defined memory" }
+  if (options.privateCommand && (scan.audio || scan.media))
+    return { valid: false, reason: "Audio and media require the kernel launcher" }
   if (scan.gpu && options.privateCommand)
     return { valid: false, reason: "WebGPU requires a graphics launch" }
   const reason = shapeFailure(scan)
@@ -580,6 +607,8 @@ function validateFunctionImport(
     if (scan.cwdRoute) return "duplicate runtime_fs.cwd_route"
     scan.cwdRoute = true
   }
+  if (mod === WasmImportModule.RuntimeAudio) scan.audio = true
+  if (mod === WasmImportModule.RuntimeMedia) scan.media = true
   if (mod === WasmImportModule.RuntimeGpu) scan.gpu = true
   if (mod === WasiThreads.Module) scan.threadSpawn = true
   else if (mod === WasmImportModule.RuntimeProc && WAIT_SIGNATURES.has(name)) scan.waits.add(name)

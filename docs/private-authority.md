@@ -264,7 +264,7 @@ describes the separate reader, normal grant acknowledgement and retained allocat
 
 `runtime.audio()` and `runtime.media()` return frozen page facades (`RuntimeAudio` and `RuntimeMedia`) that expose grant and session methods without exposing `suspend()`, `dispose()`, or internal owner state. Neither facade activates the process broker, and neither module loads until the embedder calls `runtime.audio()` or `runtime.media()`.
 
-Grant handles expose neither the connection nor the ledger. Only a private caller can claim the connection, attach threads and settle charges. The public API does not yet pass audio or media grants to commands.
+Grant handles expose neither the connection nor the ledger. Only a private caller can claim the connection, attach threads and settle charges. A command root may select sessions created by its runtime. Descendants inherit the selectors. The broker checks each new image against its live root and mints a grant only for a service the image imports.
 
 For audio, `browser/audio/protocol.ts`, `browser/audio/ring.ts`, `browser/audio/guest.ts`, and `browser/audio/prepare-audio.ts` are enforced guest-reachable modules using captured intrinsics with zero payload exceptions. `browser/audio/owner.ts` runs only on the page, and `browser/audio/worklet.ts` with `browser/audio/mixer-engine.ts` runs only in `AudioWorkletGlobalScope`.
 

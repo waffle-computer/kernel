@@ -1,7 +1,8 @@
 import { fileURLToPath } from "node:url"
 import { resolve } from "node:path"
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { importsMedia, prepareMedia } from "../browser/media/prepare-media.js"
+import { workerImportProfile } from "../browser/worker/fork-controller.js"
+import { prepareMedia } from "../browser/media/prepare-media.js"
 import { MEDIA_ERRNO } from "../browser/media/protocol.js"
 import { buildMediaImportingWasm } from "./helpers/media-wasm.js"
 import { enforcedModules, scanAuthorityProject } from "../tooling/private-authority.ts"
@@ -89,26 +90,19 @@ describe("browser/media private authority and bundle isolation", () => {
     })
   }
 
-  test("prepareMedia returns undefined without imports/grant and binds ABSENT_REGISTRY (-ENODEV) without grant", async () => {
+  test("selects only media importers and binds ABSENT_REGISTRY (-ENODEV) when ungranted", async () => {
     const emptyModule = await WebAssembly.compile(EMPTY_WASM)
-    expect(importsMedia(emptyModule)).toBe(false)
     const mem = new WebAssembly.Memory({ initial: 1 })
-    const none = await prepareMedia(
-      { module: emptyModule },
-      () => mem,
-      () => {},
-    )
-    expect(none).toBeUndefined()
-
     const mediaModule = await WebAssembly.compile(buildMediaImportingWasm())
-    expect(importsMedia(mediaModule)).toBe(true)
-    const absent = await prepareMedia(
-      { module: mediaModule },
+    expect(workerImportProfile(emptyModule).media).toBe(false)
+    expect(workerImportProfile(mediaModule).media).toBe(true)
+    const absent = prepareMedia(
+      undefined,
       () => mem,
       () => {},
     )
-    expect(absent).toBeDefined()
-    const mod = absent!.imports.runtime_media as Record<string, (...args: never[]) => number>
+    await WebAssembly.instantiate(mediaModule, absent.imports)
+    const mod = absent.imports.runtime_media as Record<string, (...args: never[]) => number>
     expect(mod.open!(0 as never, 0 as never)).toBe(MEDIA_ERRNO.nodev)
     expect(mod.close!(1 as never)).toBe(MEDIA_ERRNO.badf)
     expect(mod.append!(1 as never, 0 as never, 0 as never)).toBe(MEDIA_ERRNO.badf)
@@ -117,7 +111,7 @@ describe("browser/media private authority and bundle isolation", () => {
     expect(mod.completions!(1 as never, 0 as never, 64 as never, 0n as never, 128 as never)).toBe(
       MEDIA_ERRNO.badf,
     )
-    absent!.detach()
-    absent!.dispose()
+    absent.detach()
+    absent.dispose()
   })
 })

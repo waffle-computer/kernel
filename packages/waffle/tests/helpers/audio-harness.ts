@@ -8,12 +8,19 @@ import {
   type AudioWorkletNodeLike,
 } from "../../browser/audio/owner.js"
 import {
+  AUDIO_HEADER_BYTES,
   AudioContextStateName,
+  type AudioDirection,
+  AudioGuestMessageType,
+  AudioHeaderWord,
+  AudioOpenStatus,
+  AudioSlotState,
   AudioWorkletMessageType,
   AudioWorkletReplyType,
   type AudioOwner,
   type AudioWorkletCommand,
   type AudioWorkletReply,
+  type OwnedAudioGrant,
 } from "../../browser/audio/protocol.js"
 import { WaffleAudioMixerEngine } from "../../browser/audio/mixer-engine.js"
 import type { RuntimeReservations } from "../../memory/reservations.js"
@@ -98,6 +105,7 @@ class FakeAudioContext implements AudioContextLike {
 
 export interface FakeAudioHarnessOptions {
   readonly reservations?: RuntimeReservations
+  readonly assertLive?: () => void
   readonly initialState?: AudioContextStateName
   readonly sampleRate?: number
   readonly hangResume?: boolean
@@ -158,6 +166,7 @@ export function createFakeAudioHarness(options: FakeAudioHarnessOptions = {}): F
 
   const ownerOptions: AudioOwnerOptions = {
     reservations: options.reservations,
+    assertLive: options.assertLive,
     detachTimeoutMs: options.detachTimeoutMs ?? 200,
     reuseLockTimeoutMs: options.reuseLockTimeoutMs ?? 500,
     resumeTimeoutMs: options.resumeTimeoutMs ?? 150,
@@ -271,4 +280,32 @@ export async function waitUntil(predicate: () => boolean, timeoutMs = 2000): Pro
     }
     await Bun.sleep(2)
   }
+}
+
+/** Opens a stream as a guest would, without blocking this thread, and returns its status. */
+export async function openSlotThroughPort(
+  grant: OwnedAudioGrant,
+  slotIndex: number,
+  direction: AudioDirection,
+  channels = 2,
+): Promise<number> {
+  const slot = grant.connection.slots[slotIndex]!
+  const header = new Int32Array(slot.buffer, 0, AUDIO_HEADER_BYTES / 4)
+  const generation = Atomics.load(header, AudioHeaderWord.GENERATION)
+  Atomics.store(header, AudioHeaderWord.OPEN_STATUS, AudioOpenStatus.PENDING)
+  Atomics.store(header, AudioHeaderWord.SLOT_STATE, AudioSlotState.OPENING)
+  grant.connection.port.postMessage({
+    type: AudioGuestMessageType.OPEN,
+    slotIndex,
+    generation,
+    direction,
+    channels,
+    sampleRate: 48_000,
+    ringFrames: 0,
+    flags: 0,
+  })
+  await waitUntil(
+    () => Atomics.load(header, AudioHeaderWord.OPEN_STATUS) !== AudioOpenStatus.PENDING,
+  )
+  return Atomics.load(header, AudioHeaderWord.OPEN_STATUS)
 }

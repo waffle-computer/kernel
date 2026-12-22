@@ -51,6 +51,7 @@ import {
   recordSupervisorSignal,
   resolveJobOf,
   resolveSpawnCommandPrograms,
+  resolveSpawnCommandSessions,
   snapshot,
   type RootProcessOptions,
   type SupervisorOptions,
@@ -474,14 +475,6 @@ export class ProcessSupervisor {
       if (finalization.forkExec) image.forkExec = true
       if (finalization.preparedExecutable)
         image.preparedExecutable = finalization.preparedExecutable
-      const graphicsId =
-        parentPid === reservation.rootPid
-          ? (spec.hostGraphics ?? parent?.commandGraphics?.id)
-          : parent?.commandGraphics?.id
-      const commandGraphics =
-        graphicsId === undefined
-          ? undefined
-          : this.options.commandGraphics(reservation.rootPid, graphicsId)
       const commandPrograms = resolveSpawnCommandPrograms(
         parent,
         parentPid,
@@ -497,7 +490,13 @@ export class ProcessSupervisor {
           processIdentity,
           job,
           cgroup,
-          commandGraphics,
+          ...resolveSpawnCommandSessions(
+            parent,
+            parentPid,
+            reservation.rootPid,
+            spec,
+            this.options,
+          ),
           ...(commandPrograms === undefined ? {} : { commandPrograms }),
           image,
           controlParent: reservation.controlParent,

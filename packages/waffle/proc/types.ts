@@ -225,6 +225,8 @@ export interface SpawnRequest {
   hostTerminalMaster?: number
   /** Host command selector. The page checks the actual root and live session. */
   hostGraphics?: number
+  hostAudio?: number
+  hostMedia?: number
   /** Host-only: per-command program policy inherited by the child and its descendants. */
   hostPrograms?: CommandPrograms
 }
@@ -242,7 +244,21 @@ export type ExecRequest = Omit<
   | "signalDefault"
   | "searchPath"
   | "observeStart"
+  | "hostGraphics"
+  | "hostAudio"
+  | "hostMedia"
 >
+
+/** Reject a guest selection before exec projects the request down to image fields. */
+export function rejectGuestSessionSelectors(request: object): void {
+  if (
+    objectHasOwn(request, "hostGraphics") ||
+    objectHasOwn(request, "hostAudio") ||
+    objectHasOwn(request, "hostMedia")
+  )
+    throw new ProcessError(ProcessErrno.PERM, "only command roots may select host sessions")
+}
+
 /** Owned copy of the POSIX spawn attributes; threads share their process's membership. */
 export function checkedSpawnAttributes(
   request: Pick<SpawnRequest, "pgroup" | "setsid" | "processKind">,

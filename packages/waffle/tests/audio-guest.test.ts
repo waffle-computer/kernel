@@ -1,6 +1,8 @@
+import { WasmImportModule } from "../memory/wasm-format.js"
 import { describe, expect, test } from "bun:test"
 import { createAbsentAudioGuest, createAudioGuest } from "../browser/audio/guest.js"
-import { importsAudio, prepareAudio } from "../browser/audio/prepare-audio.js"
+import { workerImportProfile } from "../browser/worker/fork-controller.js"
+import { prepareAudio } from "../browser/audio/prepare-audio.js"
 import {
   AUDIO_DEFAULT_QUANTUM_FRAMES,
   AUDIO_ERRNO,
@@ -24,10 +26,9 @@ import {
   AudioWaitFlag,
   drainStateOf,
   packAudioStreamId,
-  RUNTIME_AUDIO_MODULE,
 } from "../browser/audio/protocol.js"
 import { AudioPcmRing } from "../browser/audio/ring.js"
-import { createFakeAudioHarness, waitUntil } from "./helpers/audio-harness.js"
+import { createFakeAudioHarness, openSlotThroughPort, waitUntil } from "./helpers/audio-harness.js"
 
 interface AudioImportTable {
   open(descPtr: number, outPtr: number): number
@@ -110,7 +111,7 @@ const AUDIO_IMPORT_WASM = new Uint8Array([
   0x17,
   0x01,
   0x0d,
-  ...Array.from(RUNTIME_AUDIO_MODULE, (ch) => ch.charCodeAt(0)),
+  ...Array.from(WasmImportModule.RuntimeAudio, (ch) => ch.charCodeAt(0)),
   0x05,
   ...Array.from("close", (ch) => ch.charCodeAt(0)),
   0x00,
@@ -181,29 +182,20 @@ async function spawnAudioSessionWorker(
 }
 
 describe("browser/audio prepareAudio and ABSENT_REGISTRY", () => {
-  test("returns undefined without imports/grant and binds ABSENT_REGISTRY when imported without grant", async () => {
+  test("selects only audio importers and binds ABSENT_REGISTRY when ungranted", async () => {
     const emptyModule = new WebAssembly.Module(EMPTY_WASM)
     const audioModule = new WebAssembly.Module(AUDIO_IMPORT_WASM)
     const memory = new WebAssembly.Memory({ initial: 1 })
 
-    expect(importsAudio(emptyModule)).toBe(false)
-    expect(importsAudio(audioModule)).toBe(true)
-
-    expect(
-      await prepareAudio(
-        { module: emptyModule },
-        () => memory,
-        () => {},
-      ),
-    ).toBeUndefined()
-
-    const absent = await prepareAudio(
-      { module: audioModule },
+    expect(workerImportProfile(emptyModule).audio).toBe(false)
+    expect(workerImportProfile(audioModule).audio).toBe(true)
+    const absent = prepareAudio(
+      undefined,
       () => memory,
       () => {},
     )
-    expect(absent).toBeDefined()
-    const api = absent!.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    await WebAssembly.instantiate(audioModule, absent.imports)
+    const api = absent.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
 
     writeOpenDesc(memory, 0, {
       direction: AudioDirection.PLAYBACK,
@@ -221,14 +213,16 @@ describe("browser/audio prepareAudio and ABSENT_REGISTRY", () => {
     expect(api.close(16)).toBe(AUDIO_ERRNO.BADF)
     // Out-of-bounds pointer returns -EINVAL.
     expect(api.open(0xffff_f000, 64)).toBe(AUDIO_ERRNO.INVAL)
-    absent!.detach()
-    absent!.dispose()
+    absent.detach()
+    absent.dispose()
 
     const directAbsent = createAbsentAudioGuest(
       () => memory,
       () => {},
     )
-    const directApi = directAbsent.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const directApi = directAbsent.imports[
+      WasmImportModule.RuntimeAudio
+    ] as unknown as AudioImportTable
     expect(directApi.open(0, 64)).toBe(AUDIO_ERRNO.NODEV)
   })
 })
@@ -243,7 +237,7 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       () => memory,
       () => {},
     )
-    const api = guest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const api = guest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
 
     // Playback slot (slotIndex 0): capacity 512, prefill 384 (capacity - prefill = 128).
     const playbackHeader = preOpenSlot(
@@ -323,7 +317,7 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
         },
       },
     )
-    const api = guest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const api = guest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
 
     const header = preOpenSlot(
       grant.connection.slots[0]!.buffer,
@@ -427,7 +421,7 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
         },
       },
     )
-    const api = guest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const api = guest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
 
     writeOpenDesc(memory, 0, {
       direction: AudioDirection.PLAYBACK,
@@ -487,7 +481,7 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
         },
       },
     )
-    const jumpApi = jumpGuest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const jumpApi = jumpGuest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
     let caughtOpenUnwind: unknown
     try {
       jumpApi.open(0, 64)
@@ -548,7 +542,9 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       () => memory,
       () => {},
     )
-    const exactApi = exactGuest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const exactApi = exactGuest.imports[
+      WasmImportModule.RuntimeAudio
+    ] as unknown as AudioImportTable
     writeOpenDesc(memory, 0, {
       direction: AudioDirection.PLAYBACK,
       channels: 2,
@@ -595,8 +591,8 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       () => memory,
       () => {},
     )
-    const apiA = guestA.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
-    const apiB = guestB.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const apiA = guestA.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
+    const apiB = guestB.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
 
     const slot = grant.connection.slots[0]!
     const header = preOpenSlot(slot.buffer, AudioDirection.PLAYBACK, 2, 2048, 512)
@@ -808,7 +804,9 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       () => postFaultMem,
       () => {},
     )
-    const postFaultApi = postFaultGuest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const postFaultApi = postFaultGuest.imports[
+      WasmImportModule.RuntimeAudio
+    ] as unknown as AudioImportTable
     writeOpenDesc(postFaultMem, 0, {
       direction: AudioDirection.PLAYBACK,
       channels: 2,
@@ -826,7 +824,9 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
       () => existingGrantMem,
       () => {},
     )
-    const existingApi = existingGuest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+    const existingApi = existingGuest.imports[
+      WasmImportModule.RuntimeAudio
+    ] as unknown as AudioImportTable
     Atomics.store(hdr2, AudioHeaderWord.SLOT_STATE, AudioSlotState.FREE)
     writeOpenDesc(existingGrantMem, 0, {
       direction: AudioDirection.PLAYBACK,
@@ -1017,4 +1017,96 @@ describe("browser/audio guest wait thresholds, suspension, signals, and threaded
     await Promise.all([grant.retired(), warmup.retired()])
     await harness.owner.dispose()
   })
+})
+
+/** Two threads of one image. The first has had its only playback open interrupted. */
+async function cancelledOpen() {
+  const harness = createFakeAudioHarness()
+  // An open stream has started the mixer, so it can fault.
+  const other = harness.owner.grant({ playback: true })
+  expect(await openSlotThroughPort(other, 0, AudioDirection.PLAYBACK)).toBe(AudioOpenStatus.READY)
+  const grant = harness.owner.grant({ playback: true })
+  const memory = new WebAssembly.Memory({ initial: 1 })
+  writeOpenDesc(memory, 0, {
+    direction: AudioDirection.PLAYBACK,
+    channels: 2,
+    sampleRate: 48_000,
+    ringFrames: 0,
+    flags: AudioOpenFlag.NONE,
+  })
+  /** Runs where a wait checks for signals, and says whether one is pending. */
+  const poll = { signalled: () => true, live: () => {} }
+  const connect = (interruptPending: () => boolean, live: () => void) => {
+    const { port } = grant.attachThread()
+    const guest = createAudioGuest({ ...grant.connection, port }, () => memory, live, {
+      interruptPending,
+    })
+    const api = guest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
+    return () => api.open(0, 64)
+  }
+  const open = connect(
+    () => poll.signalled(),
+    () => poll.live(),
+  )
+  const sibling = connect(
+    () => false,
+    () => {},
+  )
+  const header = new Int32Array(grant.connection.slots[0]!.buffer, 0, AUDIO_HEADER_BYTES / 4)
+  expect(open()).toBe(AUDIO_ERRNO.INTR)
+  return { harness, grant, poll, open, sibling, header }
+}
+
+test("a thread waits only for its own cancelled audio open", async () => {
+  const { harness, grant, poll, open, sibling, header } = await cancelledOpen()
+  // The page cannot run between these calls, so the cancellation stays pending.
+  expect(open()).toBe(AUDIO_ERRNO.INTR)
+  expect(sibling()).toBe(AUDIO_ERRNO.MFILE)
+
+  let stopped = false
+  poll.live = () => {
+    if (stopped) throw new Error("stopped")
+  }
+  poll.signalled = () => {
+    stopped = true
+    return false
+  }
+  expect(open).toThrow("stopped")
+  stopped = false
+
+  poll.signalled = () => {
+    grant.dispose()
+    return false
+  }
+  expect(open()).toBe(AUDIO_ERRNO.PIPE)
+  expect(Atomics.load(header, AudioHeaderWord.GUEST_LOCK)).toBe(AudioLockState.FREE)
+  await grant.retired()
+  await harness.owner.dispose()
+})
+
+test("the page wakes a waiting audio open when it recycles the cancelled slot", async () => {
+  const { harness, header } = await cancelledOpen()
+  const seen = Atomics.load(header, AudioHeaderWord.WAKE)
+  const woken = Atomics.waitAsync(header, AudioHeaderWord.WAKE, seen, 5000)
+  expect(await woken.value).toBe("ok")
+  expect(Atomics.load(header, AudioHeaderWord.SLOT_STATE)).toBe(AudioSlotState.FREE)
+  await harness.owner.dispose()
+})
+
+test("a retired slot or a mixer fault ends the wait for a cancelled audio open", async () => {
+  const retired = await cancelledOpen()
+  retired.poll.signalled = () => {
+    Atomics.store(retired.header, AudioHeaderWord.SLOT_STATE, AudioSlotState.RETIRED)
+    return false
+  }
+  expect(retired.open()).toBe(AUDIO_ERRNO.MFILE)
+  await retired.harness.owner.dispose()
+
+  const faulted = await cancelledOpen()
+  faulted.poll.signalled = () => {
+    faulted.harness.triggerProcessorError()
+    return false
+  }
+  expect(faulted.open()).toBe(AUDIO_ERRNO.IO)
+  await faulted.harness.owner.dispose()
 })

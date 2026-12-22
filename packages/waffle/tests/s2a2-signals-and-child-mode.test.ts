@@ -2,7 +2,11 @@ import { expect, test } from "bun:test"
 import { forkImportSignatures } from "../../../tools/program-fork-wasm.ts"
 import { createWorkerMemorySampler } from "../browser/worker/memory.js"
 import { WasmForkImport } from "../memory/wasm-format.js"
-import { WorkerForkController, createWorkerSignalView } from "../browser/worker/fork-controller.js"
+import {
+  WorkerForkController,
+  createWorkerSignalView,
+  workerImportProfile,
+} from "../browser/worker/fork-controller.js"
 import { createStandaloneProcImports } from "../browser/worker/standalone-proc-imports.js"
 import { SignalDispatcher } from "../proc/abi/signal-dispatcher.js"
 import { attachTerminalOutput, createTerminalOutput } from "../browser/terminal-output.js"
@@ -558,11 +562,13 @@ test("Gate 6: memory snapshot, memory.grow zeroing, landing restore, observation
   } as unknown as WorkerProcessClient
 
   const controller = new WorkerForkController({
-    module: buildWasmFixture("valid"),
+    imports: workerImportProfile(buildWasmFixture("valid")),
     hasProcessOwner: true,
     hasMemoryGroup: false,
     hasLinkPlan: false,
     hasGraphics: false,
+    hasAudio: false,
+    hasMedia: false,
     hasCustomInstantiate: false,
     hasExecutorNamespaces: false,
     isThreadMember: () => isThreadMember,
@@ -644,17 +650,25 @@ test("Gate 6: memory snapshot, memory.grow zeroing, landing restore, observation
     { hasMemoryGroup: true },
     { hasLinkPlan: true },
     { hasGraphics: true },
+    { hasAudio: true },
+    { hasMedia: true },
     { hasCustomInstantiate: true },
     { hasExecutorNamespaces: true },
-    { module: buildWasmFixture("extra-import", { module: "custom_exec", name: "call" }) },
+    {
+      imports: workerImportProfile(
+        buildWasmFixture("extra-import", { module: "custom_exec", name: "call" }),
+      ),
+    },
     { memory: () => sharedMem },
   ]) {
     const refused = new WorkerForkController({
-      module: buildWasmFixture("valid"),
+      imports: workerImportProfile(buildWasmFixture("valid")),
       hasProcessOwner: true,
       hasMemoryGroup: false,
       hasLinkPlan: false,
       hasGraphics: false,
+      hasAudio: false,
+      hasMedia: false,
       hasCustomInstantiate: false,
       hasExecutorNamespaces: false,
       isThreadMember: () => false,
@@ -863,11 +877,13 @@ test("Gate 6 (P2 #7): pendingLanding guards resolved runtime_proc.__waffle_fatal
   } as unknown as WorkerProcessClient
 
   const controller = new WorkerForkController({
-    module,
+    imports: workerImportProfile(module),
     hasProcessOwner: true,
     hasMemoryGroup: false,
     hasLinkPlan: false,
     hasGraphics: false,
+    hasAudio: false,
+    hasMedia: false,
     hasCustomInstantiate: false,
     hasExecutorNamespaces: false,
     isThreadMember: () => false,

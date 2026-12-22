@@ -19,7 +19,7 @@ import {
   type WireObject,
 } from "../../../browser/gpu/codec.js"
 import { encodeGpuCommand, encodeGpuPrivate } from "../../../tooling/gpu-stream-layout.js"
-import type { WireTables } from "../../../tooling/gpu-stream-model.js"
+import type { ReplayTables } from "../../../tooling/gpu-stream-model.js"
 import { blob, h } from "./bundle-query-fixture.js"
 import { replaceNativeProperty } from "../native-property.js"
 
@@ -473,17 +473,17 @@ async function mappingNegative(rig: AsyncNativeRig): Promise<void> {
 }
 /** Page-authored host control only. The separate C fixture owns compiled guest acceptance. */
 const SURFACE_ID = 1
-const tables: WireTables = gpuStream
+const tables: ReplayTables = gpuStream
 function cEnum(type: string, name: string): number {
   const value = tables.enums[type]?.[name]
   check(value !== undefined, `Missing ${type}.${name}`)
   return value
 }
 function textureFormat(native: unknown): number {
-  const names = tables.browserEnums["enum.texture_format"] ?? {}
-  const name = Object.keys(names).find((key) => names[key] === native)
-  check(name !== undefined, `Unmapped canvas format ${String(native)}`)
-  return cEnum("enum.texture_format", name)
+  check(typeof native === "string", "Expected a canvas format")
+  const value = gpuStream.browserEnums["enum.texture_format"].indexOf(native)
+  check(value >= 0, `Unmapped canvas format ${String(native)}`)
+  return value
 }
 /** Real surface stack: the preferred canvas format leads and configures the presentation canvas. */
 async function surfaceCapabilities(rig: AsyncNativeRig, gpu: object) {
