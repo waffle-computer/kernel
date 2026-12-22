@@ -755,7 +755,7 @@ function constructRuntime(
     void import("./proc/registry.js").catch(() => {})
     void import("./proc/table.js").catch(() => {})
     if (!processHost) void import("./browser/process-broker.js").catch(() => {})
-    void import("./proc/index.js").catch(() => {})
+    void import("./proc/supervisor.js").catch(() => {})
   }
   const activateProcesses = (): Promise<ProcessService> => {
     if (disposed) return Promise.reject(new Error("Runtime is disposed"))

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 import { gpuPayloadLayout } from "../browser/display/generated/graphics-layout.ts"
 import { WireReader, wireObject, type WireObject } from "../browser/gpu/codec.ts"
 import { gpuStream } from "../browser/gpu/generated/tables.ts"
-import type { WireTables } from "../tooling/gpu-stream-model.ts"
+import type { ReplayTables } from "../tooling/gpu-stream-model.ts"
 import { PayloadDirectory } from "../browser/gpu/payload.ts"
 import { ServiceCredit } from "../browser/gpu/protocol.ts"
 import type { SurfaceTarget } from "../browser/gpu/replay.ts"
@@ -19,7 +19,7 @@ import {
 } from "./fixtures/gpu/core-fixture.ts"
 import { serviceAccess } from "./fixtures/gpu/service-access.js"
 
-const tables: WireTables = gpuStream
+const tables: ReplayTables = gpuStream
 function queryResultLayout() {
   const layout = tables.completions.find((entry) => entry.name === "query-result")
   if (!layout) throw new Error("Missing query-result completion")

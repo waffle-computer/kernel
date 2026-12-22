@@ -1,4 +1,4 @@
-import type { WireTables } from "../../tooling/gpu-stream-model.js"
+import type { ReplayTables } from "../../tooling/gpu-stream-model.js"
 import { gpuDictionaryMembers, gpuSentinels, gpuStream } from "./generated/tables.js"
 import {
   safeGpuNumber,
@@ -19,13 +19,13 @@ const dictionaries: Readonly<Record<string, Readonly<Record<string, string | nul
 const sentinels: Readonly<Record<string, string>> = gpuSentinels
 
 function browserEnum(type: string, value: number): string | number | undefined {
-  const name = Object.keys(tables.enums[type] ?? {}).find(
-    (name) => tables.enums[type]?.[name] === value,
-  )
-  if (!name) throw new GpuProtocolError(`Unknown ${type}`)
-  const mapped = tables.browserEnums[type]?.[name]
-  if (mapped === undefined || mapped === null)
+  const mapped = tables.browserEnums[type]?.[value]
+  if (mapped === undefined) throw new GpuProtocolError(`Unknown ${type}`)
+  if (mapped === null) {
+    const values = tables.enums[type] ?? {}
+    const name = Object.keys(values).find((key) => values[key] === value)
     throw new GpuCallError(`Unsupported browser ${type}.${name}`)
+  }
   return mapped === "@omit" ? undefined : mapped
 }
 function browserFlags(type: string, value: bigint): number {
@@ -248,7 +248,7 @@ export function destroyNative(value: unknown): void {
   }
 }
 
-const tables: WireTables = gpuStream
+const tables: ReplayTables = gpuStream
 const undefinedTextureFormat = gpuStream.enums["enum.texture_format"].undefined
 const bindingArms: Readonly<Record<string, string>> = {
   buffer: "type",
