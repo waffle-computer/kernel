@@ -56,10 +56,10 @@ const sides: readonly Side[] = [
       "proc/abi.ts",
       "proc/worker-client.ts",
     ],
-    sleep: "browser/worker/sleep.ts",
+    sleep: "browser/worker/sleep/worker-sleep.ts",
     code: [
-      "browser/worker/sleep.ts",
-      "browser/worker/wake.ts",
+      "browser/worker/sleep/worker-sleep.ts",
+      "browser/worker/sleep/wake.ts",
       "proc/abi/sleep.ts",
       "core/wasi/sleep-deadline.ts",
     ],

@@ -1,13 +1,13 @@
-import { isSnapshotEndpoint, refuseUnmappableEndpoint } from "../../core/descriptor-adopt.js"
-import type { Wasi } from "../../core/wasi.js"
-import type { VfsRuntimeClient } from "../../vfs/runtime-bridge.js"
-import { arrayAppend } from "../../proc/intrinsics/core.js"
-import { EAGAIN, ENOMEM } from "../../core/control/errno.js"
-import { isFailedAllocation } from "../../proc/intrinsics/host.js"
-import { describeWorkerError } from "./completion.js"
-import { ExecutableFormatError } from "../../proc/start-failure.js"
-import type { RuntimeWorkerHost, RuntimeWorkerRequest, SleepRestoreSource } from "./contracts.js"
-import { WorkerMessageType } from "./message-types.js"
+import { isSnapshotEndpoint, refuseUnmappableEndpoint } from "../../../core/descriptor-adopt.js"
+import type { Wasi } from "../../../core/wasi.js"
+import type { VfsRuntimeClient } from "../../../vfs/runtime-bridge.js"
+import { arrayAppend } from "../../../proc/intrinsics/core.js"
+import { EAGAIN, ENOMEM } from "../../../core/control/errno.js"
+import { isFailedAllocation } from "../../../proc/intrinsics/host.js"
+import { describeWorkerError } from "../completion.js"
+import { ExecutableFormatError } from "../../../proc/start-failure.js"
+import type { RuntimeWorkerHost, RuntimeWorkerRequest, SleepRestoreSource } from "../contracts.js"
+import { WorkerMessageType } from "../message-types.js"
 
 export function privateSleepImage(req: RuntimeWorkerRequest): boolean {
   return (

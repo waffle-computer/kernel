@@ -42,7 +42,7 @@ export function loadBootstrapModules<R extends RuntimeWorkerRequest>(
   const supervisedWaits = loadSupervisedWaits(req)
   const continuation = canResumeCommand(req, executor) ? import("./continuation.js") : undefined
   const restore = req.continuation?.restore && continuation ? import("./restore.js") : undefined
-  const sleep = req.sleepControl && continuation ? import("./sleep.js") : undefined
+  const sleep = req.sleepControl && continuation ? import("./sleep/worker-sleep.js") : undefined
   const libcProfile = executor.kind !== "host" ? loadWorkerLibcProfile(req.module) : undefined
   continuation?.catch(() => {})
   restore?.catch(() => {})

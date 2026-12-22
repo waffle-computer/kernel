@@ -1,34 +1,34 @@
-import type { KeptDescription } from "../../core/descriptor-adopt.js"
-import { EAGAIN, ENOMEM, ENOSYS, SUCCESS } from "../../core/control/errno.js"
-import { forgetHandlerError, leavesImport } from "../../core/control/handler-error.js"
+import type { KeptDescription } from "../../../core/descriptor-adopt.js"
+import { EAGAIN, ENOMEM, ENOSYS, SUCCESS } from "../../../core/control/errno.js"
+import { forgetHandlerError, leavesImport } from "../../../core/control/handler-error.js"
 import {
   SleepControl,
   SleepWaitKind,
   type SleepHooks,
   type SleepJoinKey,
   type SleepWait,
-} from "../../core/control/sleep.js"
-import { ContinuationAbi } from "../../interrupt/continuation-abi.js"
-import { hasSleepHooks, defaultIdleTimeoutMs } from "./sleep-profile.js"
-import { WasmSleepImport } from "../../memory/wasm-format.js"
-import { commandExecTransfer } from "../../proc/command-transfer.js"
-import { controlLoad } from "../../proc/control.js"
+} from "../../../core/control/sleep.js"
+import { ContinuationAbi } from "../../../interrupt/continuation-abi.js"
+import { hasSleepHooks, defaultIdleTimeoutMs } from "./profile.js"
+import { WasmSleepImport } from "../../../memory/wasm-format.js"
+import { commandExecTransfer } from "../../../proc/command-transfer.js"
+import { controlLoad } from "../../../proc/control.js"
 import {
   isFailedAllocation,
   isInstance,
   isSharedArrayBuffer,
   sharedArrayBufferGrowable,
   wasmMemoryBuffer,
-} from "../../proc/intrinsics.js"
-import { ProcessError } from "../../proc/types.js"
-import { ForkError, type LiveBindings, type Runner } from "./continuation-types.js"
-import type { RuntimeWorkerHost, RuntimeWorkerRequest, SleepRestoreSource } from "./contracts.js"
+} from "../../../proc/intrinsics.js"
+import { ProcessError } from "../../../proc/types.js"
+import { ForkError, type LiveBindings, type Runner } from "../continuation-types.js"
+import type { RuntimeWorkerHost, RuntimeWorkerRequest, SleepRestoreSource } from "../contracts.js"
 import { keepDescriptions } from "./kept-descriptions.js"
 import { privateSleepImage } from "./wake.js"
-import { WorkerMessageType } from "./message-types.js"
+import { WorkerMessageType } from "../message-types.js"
 
 // One load brings all that a Worker needs to sleep and to wake.
-export { createSleepImports } from "../../proc/abi/sleep.js"
+export { createSleepImports } from "../../../proc/abi/sleep.js"
 export { HiddenWake } from "./wake.js"
 
 const MAX_SLEEP_CHUNKS = 4

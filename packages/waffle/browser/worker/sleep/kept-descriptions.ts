@@ -1,8 +1,8 @@
-import type { KeptDescription } from "../../core/descriptor-adopt.js"
-import { descriptorSlotDescId, type DescriptorTable } from "../../core/descriptors.js"
-import { NodeKinds } from "../../core/node-kinds.js"
-import { allocateSharedControl } from "../../memory/allocator.js"
-import { arrayAppend, SetConstructor, setAdd, setHas } from "../../proc/intrinsics.js"
+import type { KeptDescription } from "../../../core/descriptor-adopt.js"
+import { descriptorSlotDescId, type DescriptorTable } from "../../../core/descriptors.js"
+import { NodeKinds } from "../../../core/node-kinds.js"
+import { allocateSharedControl } from "../../../memory/allocator.js"
+import { arrayAppend, SetConstructor, setAdd, setHas } from "../../../proc/intrinsics.js"
 
 /**
  * The cells and flags of the terminals and devices `descriptors` maps, once per open description.

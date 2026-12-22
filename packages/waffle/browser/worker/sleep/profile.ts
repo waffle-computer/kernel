@@ -3,8 +3,8 @@ import {
   WasmImportModule,
   WasmJsKind,
   WasmSleepImport,
-} from "../../memory/wasm-format.js"
-import { wasmModuleExports, wasmModuleImports } from "../../proc/intrinsics/host.js"
+} from "../../../memory/wasm-format.js"
+import { wasmModuleExports, wasmModuleImports } from "../../../proc/intrinsics/host.js"
 
 const BOUNDED_IDLE_MS = 2_000
 const DESKTOP_IDLE_MS = 15_000

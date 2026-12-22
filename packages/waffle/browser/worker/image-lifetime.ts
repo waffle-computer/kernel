@@ -15,7 +15,7 @@ import { captureWorkerHost } from "./host-hooks.js"
 import { preview1BootstrapExecutor } from "./preview1.js"
 import { captureWorkerLaunch, type WorkerDevices } from "./process-bindings.js"
 import { leaveExecWorkerIdle, leaveWorkerIdle } from "./thread-end.js"
-import type { HiddenWake } from "./wake.js"
+import type { HiddenWake } from "./sleep/wake.js"
 
 type ImageBootstrap = <R extends RuntimeWorkerRequest>(
   req: R,
@@ -34,7 +34,7 @@ type ImageBootstrap = <R extends RuntimeWorkerRequest>(
  * entry has started its lifetime handshake by then, so the page can prove that this one ended.
  */
 async function hiddenWake(source: SleepRestoreSource): Promise<HiddenWake> {
-  const { HiddenWake } = await import("./sleep.js")
+  const { HiddenWake } = await import("./sleep/worker-sleep.js")
   return new HiddenWake(source)
 }
 

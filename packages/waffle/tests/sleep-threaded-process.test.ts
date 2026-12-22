@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test"
-import { hasSleepHooks } from "../browser/worker/sleep-profile.js"
+import { hasSleepHooks } from "../browser/worker/sleep/profile.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
 import { loadWafflify } from "../interrupt/wafflify.js"
 import { ProcessExitKind } from "../proc/types.js"

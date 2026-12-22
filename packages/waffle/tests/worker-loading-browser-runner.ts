@@ -23,7 +23,7 @@ const WORKER = "preview1-worker.js"
 /** Where the program Worker's lazily loaded scripts are served. */
 const WORKER_CODE = "program/"
 const WORKER_SOURCE = "browser/worker.ts"
-const SLEEP_SOURCE = "browser/worker/sleep.ts"
+const SLEEP_SOURCE = "browser/worker/sleep/worker-sleep.ts"
 const LIFETIME_SOURCE = "browser/worker/lifetime.ts"
 /** The first character of each line the page types, which the program exits with. */
 const READS = ["Q", "Z"].map((line) => line.charCodeAt(0))

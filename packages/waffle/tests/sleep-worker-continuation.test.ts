@@ -11,7 +11,7 @@ import {
 } from "../browser/worker/contracts.js"
 import { CompletionKind, WorkerMessageType } from "../browser/worker/message-types.js"
 import { restoreCommand, restoreSleep } from "../browser/worker/restore.js"
-import { HiddenWake, WorkerSleep } from "../browser/worker/sleep.js"
+import { HiddenWake, WorkerSleep } from "../browser/worker/sleep/worker-sleep.js"
 import { EAGAIN, ENOMEM } from "../core/control/errno.js"
 import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../core/control/park-lane.js"
 import {

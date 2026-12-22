@@ -44,7 +44,7 @@ import {
   type InstalledLazySlots,
 } from "./companion.js"
 import { ContinuationFailure } from "./completion.js"
-import type { WorkerSleep } from "./sleep.js"
+import type { WorkerSleep } from "./sleep/worker-sleep.js"
 import {
   ForkError,
   RestoreMode,

@@ -1,5 +1,5 @@
 import { workerEntrypoints } from "./worker/image-lifetime.js"
-import type { HiddenWake } from "./worker/wake.js"
+import type { HiddenWake } from "./worker/sleep/wake.js"
 import type { ContinuationCompletion, LiveBindings } from "./worker/continuation-types.js"
 import type { DiagnosticDeadline } from "../core/control/diagnostic.ts"
 import { terminalDiagnostic } from "../proc/owner/tty/codec.ts"
@@ -167,6 +167,7 @@ import {
 } from "./worker/completion.js"
 import {
   faultedResult,
+  type RestoreSource,
   RuntimeWorkerSignal,
   type HostProgramExecutor,
   type RuntimeWorkerHost,
@@ -1408,7 +1409,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       const { CommandContinuation } = await modules.continuation
       continuation = new CommandContinuation(req, postToHost, sleep?.WorkerSleep)
     }
-    if (restore) {
+    const resume = async (restore: RestoreSource) => {
       if (!continuation) throw new ExecutableFormatError("restore requires a prepared command")
       const [{ restoreImage }, libcProfile] = await Promise.all([
         modules.restore!,
@@ -1458,6 +1459,9 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         },
       })
       if (completion) finishCommand(completion)
+    }
+    if (restore) {
+      await resume(restore)
     } else {
       const startCommand = async () => {
         const { context, runtimeState } = initial!

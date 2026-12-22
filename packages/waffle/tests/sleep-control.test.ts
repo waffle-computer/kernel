@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { hasSleepHooks } from "../browser/worker/sleep-profile.js"
+import { hasSleepHooks } from "../browser/worker/sleep/profile.js"
 import { participates } from "../browser/process-broker/threads/sleep-control.js"
 import { preparedContinuations } from "../core/wasi/preview1-abi-summary.js"
 import { PREPARE_SLEEP_EXPORT } from "../memory/wasm-format.js"

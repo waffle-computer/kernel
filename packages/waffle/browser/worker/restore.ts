@@ -28,7 +28,7 @@ import {
 import { isOwnerFaulted } from "../../proc/control.js"
 import { readArena } from "./capture.js"
 import type { CommandContinuation } from "./continuation.js"
-import type { HiddenWake } from "./wake.js"
+import type { HiddenWake } from "./sleep/wake.js"
 import {
   ForkError,
   RestoreMode,
