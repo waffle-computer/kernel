@@ -3,6 +3,7 @@ import type { Publication, RootedFilesystem } from "../../../vfs/public/types.js
 import type { SyncResult } from "../../../vfs/types.js"
 import { VfsWorkerHostClient } from "../../../vfs/worker/host-client.js"
 import type { Acknowledgement } from "./oracle/history.js"
+import { mixed, pickWeighted, type Weighted } from "./oracle/weighted.js"
 
 /** The top twice, since the others do not exist until a command makes them. */
 const DIRECTORIES = ["", "", "p/", "p/q/"]
@@ -58,7 +59,7 @@ class Draw {
 }
 
 /** What a page can ask, each with how often it is asked. */
-const CHANGES: readonly (readonly [number, (draw: Draw) => Promise<unknown>])[] = [
+const CHANGES: readonly Weighted<(draw: Draw) => Promise<unknown>>[] = [
   [5, writeInPlace],
   [6, replaceFile],
   [3, replaceContent],
@@ -147,18 +148,15 @@ export async function open(
   }
 }
 
-/** One command, chosen by `numbers` from the kinds that `mix` does not leave out. False when the kernel refused it. */
-export async function change(numbers: readonly number[], mix: number): Promise<boolean> {
+/**
+ * One command, chosen by `numbers`, with each kind as often as `mix` says. False when the kernel
+ * refused it.
+ */
+export async function change(numbers: readonly number[], mix: readonly number[]): Promise<boolean> {
   const draw = new Draw(numbers)
-  const some = CHANGES.filter((_, place) => (mix & (1 << place)) === 0)
-  const changes = some.length > 0 ? some : CHANGES
-  let rest = draw.below(changes.reduce((total, [weight]) => total + weight, 0))
-  const chosen = changes.find(([weight]) => {
-    rest -= weight
-    return rest < 0
-  })
+  const run = pickWeighted(mixed(CHANGES, mix), (below) => draw.below(below))
   try {
-    await chosen![1](draw)
+    await run(draw)
     return true
   } catch (error) {
     return refused(error)
@@ -169,6 +167,18 @@ export async function change(numbers: readonly number[], mix: number): Promise<b
 export async function sync(): Promise<boolean> {
   try {
     saved(await client.sync())
+    return true
+  } catch (error) {
+    return refused(error)
+  }
+}
+
+/** One small change that nobody syncs. */
+export async function touch(): Promise<boolean> {
+  try {
+    const file = await root.open("touched", { access: "readwrite", create: true })
+    await file.write(new Uint8Array(300))
+    await file.close()
     return true
   } catch (error) {
     return refused(error)
@@ -200,10 +210,10 @@ export async function changeSteadily(ms: number): Promise<boolean> {
 export async function detach(): Promise<boolean> {
   try {
     const file = await root.open("last", { access: "readwrite", create: true })
-    await file.write(new Uint8Array(300))
     const mount = client.mounts.list().find(({ type }) => type === "diskfs")
     if (!mount || !isDetachable) return false
     await client.mounts.unmount(mount.id, { detach: true })
+    await file.write(new Uint8Array(300))
     // Closing it is what this sync has to wait for.
     file.close().catch(refused)
     return await sync()

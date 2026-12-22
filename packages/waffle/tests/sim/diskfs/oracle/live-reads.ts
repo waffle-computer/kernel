@@ -112,6 +112,10 @@ export class LiveReads {
     else pin.contents = matching
   }
 
+  async readAllPinned(): Promise<void> {
+    for (const index of this.pins.keys()) await this.readPinned(index)
+  }
+
   /** Reads of it that are still under way have to finish. */
   unpin(index: number): void {
     const [pin] = this.pins.splice(index, 1)

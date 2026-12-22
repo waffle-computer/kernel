@@ -21,6 +21,8 @@ export function recordDriver(driver: DiskfsDriver, history: DiskHistory): void {
   const volume = new RecordedVolume(shipped, history)
   driver.apply = (_caller, tx) => volume.apply(tx)
   driver.sync = (_through, writeWatermark) => volume.sync(writeWatermark)
+  driver.syncBackground = () => volume.alongside(() => shipped.syncBackground())
+  driver.syncAcceptedEpoch = (epoch) => volume.alongside(() => shipped.syncAcceptedEpoch(epoch))
   driver.openFileStage = (options) => volume.openFileStage(options)
   driver.appendFileStage = (stage, chunk) => volume.appendFileStage(stage, chunk)
   driver.abortFileStage = (stage) => volume.abortFileStage(stage)

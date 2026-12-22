@@ -63,7 +63,7 @@ test("a pinned file keeps its bytes while the volume goes on, and a changed one 
   await reads.readPinned(0)
   expect(broken()).toEqual([])
   target.driver.readPages = async () => [LARGE.slice(0, 4096), LARGE.slice(0, 4096).fill(7)]
-  await reads.readPinned(0)
+  await reads.readAllPinned()
   expect(broken()).toEqual([DiskProperty.LIVE_READS])
 })
 

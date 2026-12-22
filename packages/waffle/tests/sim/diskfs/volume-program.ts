@@ -12,9 +12,9 @@ import { attachDisk, type AttachedDisk, type DiskSetup } from "./simulated-disk.
 
 export { crashDisk } from "./simulated-disk.js"
 
-/** One in this many changes empties the volume, and one is up to the rest of the site. */
-const SPECIAL_ODDS = 12
-const Special = { EMPTY: 1, SITE: 2 } as const
+/** One in this many changes empties the volume, one fills it, and one is up to the rest of the site. */
+const SPECIAL_ODDS = 14
+const Special = { EMPTY: 1, SITE: 2, FILL: 3 } as const
 
 /** Blocks that the rest of a site stores. The last is more than any site has. */
 const ELSEWHERE = [0, 100, 4_000, 1_000_000]
@@ -23,9 +23,13 @@ const EVERYTHING = 1_000_000
 /** Whole files that fill a volume with a limit. */
 const FILLER_BYTES = 200_000
 const MOST_FILLERS = 64
+/** Few enough that the files with the usual names nearly fill a volume, and more changes free them. */
+const FILES_THAT_FILL = 6
 
 let volume: RecordedVolume
 let attached: AttachedDisk
+/** 0 is the shipped limit, which nothing here reaches. */
+let maxBlocks = 0
 let operations: RandomOperations
 /** The numbers the change under way draws from. Past its end every draw is 0. */
 let tape: Iterator<number> = [].values()
@@ -42,7 +46,7 @@ const SMALL_CACHES = { nodeCacheLimit: 1, dataCacheLimit: 0 }
 export interface MountUse {
   readonly isForgetful: boolean
   /** Which kinds of operations it is asked for; see `RandomOperations`. */
-  readonly mix: number
+  readonly mix: readonly number[]
 }
 
 /** Open the volume with the shipped driver. False when the disk refused it. */
@@ -50,9 +54,10 @@ export async function mount(setup: DiskSetup, { isForgetful, mix }: MountUse): P
   attached = await attachDisk(setup)
   const { disk, history } = attached
   try {
-    const { maxBlocks } = setup
+    maxBlocks = Number(setup.maxBlocks ?? 0n)
+    const options = { formatIfEmpty: true, maxBlocks: setup.maxBlocks }
     const caches = isForgetful ? SMALL_CACHES : {}
-    const driver = await DiskfsDriver.open(disk, { formatIfEmpty: true, maxBlocks, ...caches })
+    const driver = await DiskfsDriver.open(disk, { ...options, ...caches })
     volume = new RecordedVolume(driver, history)
     const existing = history.expectedAt(driver.currentMutationSeq()).candidates[0]?.tree()
     operations = new RandomOperations({ driver, volume, disk }, draw, existing, mix)
@@ -67,6 +72,9 @@ export async function change(numbers: readonly number[]): Promise<boolean> {
   tape = numbers.values()
   const special = draw(SPECIAL_ODDS)
   if (special === Special.EMPTY) return operations.empty()
+  if (special === Special.FILL && maxBlocks > 0) {
+    return operations.fill((maxBlocks * BLOCK_SIZE) / FILES_THAT_FILL)
+  }
   if (special !== Special.SITE || !attached.site) return operations.step()
   attached.site.storeElsewhere(ELSEWHERE[draw(ELSEWHERE.length)]!)
   return true
@@ -101,7 +109,7 @@ export async function fillSite(): Promise<boolean> {
   const { site } = attached
   if (!site || site.heldBack * BLOCK_SIZE < RESERVE_BYTES) return false
   site.storeElsewhere(EVERYTHING)
-  await operations.write()
+  await operations.write().catch(refused)
   await sync()
   return true
 }
@@ -113,8 +121,10 @@ function refused(error: unknown): false {
 }
 
 /** Compare the volume, which nobody is changing, with everything it answered. */
-export function look(): Promise<readonly Violation[]> {
-  return checkQuietVolume(volume, attached.disk)
+export async function look(): Promise<readonly Violation[]> {
+  const violations = await checkQuietVolume(volume, attached.disk)
+  await operations.readAllPinned()
+  return violations
 }
 
 /** Save everything. False when the disk could not. */

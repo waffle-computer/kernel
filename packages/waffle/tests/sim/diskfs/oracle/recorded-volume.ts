@@ -247,6 +247,17 @@ export class RecordedVolume {
     return result
   }
 
+  /** Run a save that nobody asked for. A request that overlaps with it is not alone. */
+  async alongside<T>(save: () => Promise<T>): Promise<T> {
+    this.started++
+    this.running++
+    try {
+      return await save()
+    } finally {
+      this.running--
+    }
+  }
+
   /** A request that is refused, with nothing else going on, takes no space. */
   private async ask<T>(call: () => Promise<T>): Promise<T> {
     const { driver } = this

@@ -143,7 +143,7 @@ async function finish(
   left?.site?.storeElsewhere(0)
   const setup = disk.setup(left)
   const mounted = await world.call(volume, "mount", (program) =>
-    program.mount(setup, { isForgetful, mix: 0 }),
+    program.mount(setup, { isForgetful, mix: [] }),
   )
   world.always(DiskProperty.MOUNT, mounted, "a disk without faults refused the mount")
   reportViolations(world, await world.call(volume, "look", (program) => program.look()))

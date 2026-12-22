@@ -1,7 +1,9 @@
 import { expect, test } from "bun:test"
+import { Errno, VfsErrnoError } from "../../../vfs/errno.js"
 import type { PublicationTurn } from "../../../vfs/shared/publication.js"
 import { DiskFaultKind, DiskStepKind } from "./oracle/disk-steps.js"
 import { nameOf, TestVolume } from "./oracle/harness.js"
+import { DiskProperty } from "./oracle/properties.js"
 
 const ROOT = 1n
 const BYTES = new Uint8Array(300).fill(1)
@@ -46,4 +48,31 @@ test("a publication whose root fails to land is not promised", async () => {
   await volume.volume.commitCompleteFile(BYTES, ROOT, nameOf("a"), { turn })
   await expect(turn.complete!()).rejects.toThrow("Injected")
   expect(volume.history.durabilityClaim().throughMutation).toBe(0n)
+})
+
+/** A volume that installs a file it is asked for, and then says that it did not. */
+async function volumeThatLeaks() {
+  const target = await TestVolume.format()
+  const { driver, volume, history } = target
+  const shipped = driver.commitCompleteFile.bind(driver)
+  driver.commitCompleteFile = async (bytes, parent, name) => {
+    await shipped(bytes, parent, name, { durable: false })
+    throw new VfsErrnoError(Errno.ENOSPC, "No room")
+  }
+  const install = async () => {
+    await expect(volume.commitCompleteFile(BYTES, ROOT, nameOf("a"))).rejects.toThrow("No room")
+  }
+  return { volume, install, broken: () => history.violations.map(({ property }) => property) }
+}
+
+test("a refused request that keeps blocks is found", async () => {
+  const { install, broken } = await volumeThatLeaks()
+  await install()
+  expect(broken()).toEqual([DiskProperty.ALLOCATION])
+})
+
+test("blocks taken while the volume also saves are not held against a refused request", async () => {
+  const { volume, install, broken } = await volumeThatLeaks()
+  await volume.alongside(install)
+  expect(broken()).toEqual([])
 })

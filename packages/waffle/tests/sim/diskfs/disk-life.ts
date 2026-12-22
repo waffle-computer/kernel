@@ -33,8 +33,13 @@ const FAULT_ODDS = 15
 /** The same for a root after the first. There are far fewer of them than of blocks. */
 const ROOT_FAULT_ODDS = 3
 
-/** One in this many requests loses a disk for good, where a seed lets that happen. */
-const LOSS_ODDS = 300
+/** One in this many requests of a kind loses the disk for good, where a seed lets that happen. */
+const LOSS_ODDS = 100
+
+/** One in this many requests finds the storage full for a while, where a seed lets that happen. */
+const FULL_ODDS = 200
+/** How many requests the storage stays full for, unless someone makes room before. */
+const FULL_REQUESTS = 60
 
 /** One in this many commands is followed by a sync. */
 const SYNC_ODDS = 4
@@ -47,8 +52,10 @@ const PAUSE_MS = 2_000
 
 const MAX_COMMANDS = 40
 const MAX_NUMBERS = 10
-/** Enough bits for every kind of command a suite has. */
-const ALL_KINDS = 2 ** 30 - 1
+/** Enough places for every kind of command a suite has. */
+const MOST_KINDS = 24
+/** How many times as often as usual a kind of command is asked for. */
+const TIMES = [1, 0, 1, 6]
 
 export interface Command {
   /** Decide what is asked. Each command has its own, so leaving one out never changes another. */
@@ -61,8 +68,8 @@ export interface Life {
   readonly commands: readonly Command[]
   /** The disk request at which this life ends, unless its commands end first. */
   readonly crashAt: number
-  /** Which kinds of commands are left out, one bit for each. */
-  readonly mix: number
+  /** How many times as often as usual each kind of command is asked for. Empty is the usual mix. */
+  readonly mix: readonly number[]
 }
 
 const command: fc.Arbitrary<Command> = fc.record({
@@ -70,10 +77,12 @@ const command: fc.Arbitrary<Command> = fc.record({
   waits: fc.boolean(),
 })
 
+const mix = fc.array(fc.constantFrom(...TIMES), { minLength: MOST_KINDS, maxLength: MOST_KINDS })
+
 const life: fc.Arbitrary<Life> = fc.record({
   commands: fc.array(command, { maxLength: MAX_COMMANDS, size: "max" }),
   crashAt: fc.nat({ max: 600 }),
-  mix: fc.oneof(fc.constant(0), fc.nat({ max: ALL_KINDS })),
+  mix: fc.oneof(fc.constant([]), mix),
 })
 
 /** A few mounts of one disk, each ended by a crash. */
@@ -99,11 +108,16 @@ interface DiskLifeOptions {
   readonly others?: readonly Actor[]
 }
 
+/** What a full storage answers to a request that needs room. */
+function refusal(step: DiskStep): DiskFaultKind | undefined {
+  return FAULTS_OF_STEP[step.kind].includes(DiskFaultKind.QUOTA) ? DiskFaultKind.QUOTA : undefined
+}
+
 function chooseFault(world: World, step: DiskStep) {
   const { kind } = step
   const isLaterRoot = step.kind === DiskStepKind.PUBLISH && step.commitSequence > 1n
   const odds = isLaterRoot ? ROOT_FAULT_ODDS : FAULT_ODDS
-  if (world.buggify("disk lost", LOSS_ODDS)) return DiskFaultKind.LOST
+  if (world.buggify(`disk lost by ${kind}`, LOSS_ODDS)) return DiskFaultKind.LOST
   if (!world.buggify(`disk ${kind}`, odds)) return undefined
   const kinds = FAULTS_OF_STEP[kind]
   return kinds[world.pick(`fault ${kind}`, kinds.length)]
@@ -115,6 +129,8 @@ export class DiskLife<Program extends DiskHolder> {
   private readonly survives: SurvivingWrites
   private requests = 0
   private isFaulty: boolean
+  /** The request at which the storage has room again. */
+  private fullUntil = 0
 
   constructor(
     private readonly world: World,
@@ -128,6 +144,12 @@ export class DiskLife<Program extends DiskHolder> {
   /** From now on nothing goes wrong, until the crash. */
   heal(): void {
     this.isFaulty = false
+    this.fullUntil = 0
+  }
+
+  /** Something else takes all the room there is, until `heal` or for many requests. */
+  fill(): void {
+    this.fullUntil = this.requests + FULL_REQUESTS
   }
 
   setup(left: CrashedDisk | undefined): DiskSetup {
@@ -146,15 +168,21 @@ export class DiskLife<Program extends DiskHolder> {
 
   /** The disk answers in order, but every request and every reply takes its own time. */
   private steps(): DiskSteps {
-    const { world, options } = this
+    const { options } = this
     return {
       before: (step) => {
         this.requests += 1
         if (this.requests === options.crashAt) this.scheduleCrash()
-        return this.later("disk", step, this.isFaulty ? chooseFault(world, step) : undefined)
+        return this.later("disk", step, this.isFaulty ? this.fault(step) : undefined)
       },
       reply: (step) => this.later("disk reply", step, undefined),
     }
+  }
+
+  private fault(step: DiskStep): DiskFaultKind | undefined {
+    if (this.world.buggify("disk full", FULL_ODDS)) this.fill()
+    const chosen = chooseFault(this.world, step)
+    return chosen ?? (this.requests <= this.fullUntil ? refusal(step) : undefined)
   }
 
   private later<T>(kind: string, detail: DiskStep, value: T): Promise<T> {

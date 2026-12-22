@@ -16,6 +16,7 @@ import { RandomDraws, ROOT_INODE, SIZES, type Choose } from "./random-draws.js"
 import { RandomPublications } from "./random-publications.js"
 import { RandomTrees } from "./random-trees.js"
 import { readEntries } from "./recorded-volume.js"
+import { mixed, pickWeighted, type Weighted } from "./weighted.js"
 
 /** How many earlier writes to remember. */
 const MOST_UNSAVED = 4
@@ -41,12 +42,11 @@ const EXPECTED: ReadonlySet<number> = new Set([
   Errno.EROFS,
 ])
 
-type Action = readonly [weight: number, run: () => Promise<unknown>]
+type Action = Weighted<() => Promise<unknown>>
 
 /**
- * Random work on one volume, drawn from `choose` alone. It uses every way to change a volume. Bit n
- * of `mix` leaves out the action at place n: with fewer kinds, the rest follow each other in ways
- * that a run with all of them hardly ever tries.
+ * Random work on one volume, drawn from `choose` alone. It uses every way to change a volume, each
+ * as often as `mix` says.
  */
 export class RandomOperations {
   private readonly draws: RandomDraws
@@ -63,16 +63,14 @@ export class RandomOperations {
     private readonly choose: Choose,
     /** What the volume already holds. */
     existing: LogicalTree = new Map(),
-    mix = 0,
+    mix: readonly number[] = [],
   ) {
     const { volume, disk } = target
     this.draws = new RandomDraws(choose)
     this.publications = new RandomPublications(volume, this.draws)
     this.trees = new RandomTrees(volume, this.draws)
     this.reads = new LiveReads(volume, disk)
-    const all = this.allActions()
-    const chosen = all.filter((_, place) => (mix & (1 << place)) === 0)
-    this.actions = chosen.length > 0 ? chosen : all
+    this.actions = mixed(this.allActions(), mix)
     for (const { kind, ino } of new Set(existing.values())) {
       if (ino === undefined || ino === ROOT_INODE) continue
       if (kind === NodeKinds.DIRECTORY) this.draws.directories.push(ino)
@@ -82,7 +80,7 @@ export class RandomOperations {
 
   /** One operation. False when the volume refused it. */
   step(): Promise<boolean> {
-    return this.attempt(() => this.pick(this.actions))
+    return this.attempt(pickWeighted(this.actions, this.choose))
   }
 
   /**
@@ -97,6 +95,7 @@ export class RandomOperations {
       // A small volume may have no room for it, but can still be emptied.
       await this.attempt(() => volume.commitCompleteFile(large, ROOT_INODE, nameOf("a")))
       for (const inode of this.open.splice(0)) driver.releaseOpen(inode)
+      await this.reads.readAllPinned()
       this.reads.unpinAll()
       await this.publications.abortStages()
       await this.trees.unpublishAll()
@@ -107,6 +106,16 @@ export class RandomOperations {
       }
       await driver.collectGarbage()
     })
+  }
+
+  /** Fill the volume with a few files of `byteLength`. False when it had no room for one. */
+  fill(byteLength: number): Promise<boolean> {
+    return this.attempt(() => this.publications.fill(byteLength))
+  }
+
+  /** Whatever happened to the files since, the pinned content of each is still there. */
+  readAllPinned(): Promise<void> {
+    return this.reads.readAllPinned()
   }
 
   private allActions(): readonly Action[] {
@@ -162,16 +171,6 @@ export class RandomOperations {
     }
   }
 
-  private pick(actions: readonly Action[]): Promise<unknown> {
-    const total = actions.reduce((sum, [weight]) => sum + weight, 0)
-    let rest = this.choose(total)
-    for (const [weight, action] of actions) {
-      if (rest < weight) return action()
-      rest -= weight
-    }
-    throw new Error("The weights do not add up")
-  }
-
   private one<T>(values: readonly T[]): T {
     return this.draws.one(values)
   }
@@ -210,10 +209,10 @@ export class RandomOperations {
 
   /** Change some bytes of a file. The commit that will hold them can be waited for later. */
   async write(): Promise<void> {
-    if (this.draws.files.length === 0) return
+    const inode = this.draws.file()
+    if (inode === undefined) return
     const offset = BigInt(this.one(SIZES))
     const append = this.choose(4) === 0
-    const inode = this.one(this.draws.files)
     const bytes = this.draws.bytes()
     const written = await this.apply({ kind: MutationKind.WRITE, inode, offset, bytes, append })
     if (!written.writeWatermark) return
@@ -222,9 +221,9 @@ export class RandomOperations {
   }
 
   private async truncate(): Promise<void> {
-    if (this.draws.files.length === 0) return
-    const size = BigInt(this.one(SIZES))
-    await this.apply({ kind: MutationKind.TRUNCATE, inode: this.one(this.draws.files), size })
+    const inode = this.draws.file()
+    if (inode === undefined) return
+    await this.apply({ kind: MutationKind.TRUNCATE, inode, size: BigInt(this.one(SIZES)) })
   }
 
   private async remove(): Promise<void> {
@@ -251,14 +250,14 @@ export class RandomOperations {
   }
 
   private async link(): Promise<void> {
-    if (this.draws.files.length === 0) return
-    const targetIno = this.one(this.draws.files)
+    const targetIno = this.draws.file()
+    if (targetIno === undefined) return
     const parent = this.one(this.draws.directories)
     await this.apply({ kind: MutationKind.LINK, parent, name: this.draws.name(), targetIno })
   }
 
   private async changeAttributes(): Promise<void> {
-    const inode = this.one(this.draws.files.concat(this.draws.directories))
+    const inode = this.draws.file() ?? this.draws.parent()
     if (this.choose(2) === 0) {
       await this.apply({ kind: MutationKind.CHMOD, inode, mode: this.choose(0o7777) })
       return
@@ -269,10 +268,9 @@ export class RandomOperations {
 
   /** A synchronous write in one or two parts. The second may only follow the first. */
   private async writeThrough(): Promise<void> {
-    const { files } = this.draws
-    if (files.length === 0) return
     const { volume } = this.target
-    const inode = this.one(files)
+    const inode = this.draws.file()
+    if (inode === undefined) return
     const offset = BigInt(this.one(SIZES))
     const bytes = this.draws.bytes()
     const write = { kind: MutationKind.WRITE, inode, bytes, append: false } as const
@@ -291,16 +289,15 @@ export class RandomOperations {
   }
 
   private async read(): Promise<void> {
-    const { files, directories } = this.draws
-    if (files.length === 0 || this.choose(4) === 1) {
-      return this.reads.listDirectory(this.one(directories))
+    const inode = this.draws.file()
+    if (inode === undefined || this.choose(4) === 1) {
+      return this.reads.listDirectory(this.draws.parent())
     }
-    await this.reads.readFile(this.one(files))
+    await this.reads.readFile(inode)
   }
 
   /** Pin the content of a file, or read or let go of one that was pinned before. */
   private async usePinned(): Promise<void> {
-    const { files } = this.draws
     const { pinned } = this.reads
     const action = this.choose(5)
     if (pinned > 0 && action > 1) {
@@ -309,7 +306,8 @@ export class RandomOperations {
       if (action === 4) this.reads.unpin(index)
       return read
     }
-    if (files.length > 0) await this.reads.pin(this.one(files))
+    const inode = this.draws.file()
+    if (inode !== undefined) await this.reads.pin(inode)
   }
 
   /** An open file outlives its last name, as an orphan the volume keeps on a list. */
@@ -318,8 +316,8 @@ export class RandomOperations {
       this.target.driver.releaseOpen(this.open.pop()!)
       return
     }
-    if (this.draws.files.length === 0) return
-    const inode = this.one(this.draws.files)
+    const inode = this.draws.file()
+    if (inode === undefined) return
     const exists = await this.target.driver.getattr(ROOT_CALLER, inode).then(
       () => true,
       () => false,

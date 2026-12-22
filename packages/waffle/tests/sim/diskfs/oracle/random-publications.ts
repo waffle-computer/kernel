@@ -4,6 +4,7 @@ import type { FileStageHandle } from "../../../../vfs/diskfs/engine.js"
 import { NodeKinds } from "../../../../core/node-kinds.js"
 import { MutationKind, ROOT_CALLER } from "../../../../vfs/types.js"
 import { nameOf } from "./harness.js"
+import { DiskProperty } from "./properties.js"
 import { ROOT_INODE, SIZES, type RandomDraws } from "./random-draws.js"
 import type { RecordedVolume } from "./recorded-volume.js"
 
@@ -47,8 +48,12 @@ export class RandomPublications {
     const parent = draws.parent()
     const options = { durable: draws.durable(), ...draws.opId() }
     const name = draws.name()
-    if (draws.choose(3) === 0) await volume.replaceContentFromStage(stage, parent, name, options)
-    else await volume.commitFileStage(stage, parent, name, options)
+    if (draws.choose(3) === 0) {
+      await volume.replaceContentFromStage(stage, parent, name, options)
+      return
+    }
+    const { targetIno } = await volume.commitFileStage(stage, parent, name, options)
+    draws.files.push(targetIno)
   }
 
   async abortStages(): Promise<void> {
@@ -58,7 +63,24 @@ export class RandomPublications {
   async installFile(): Promise<void> {
     const { draws } = this
     const options = { durable: draws.durable(), mode: 0o755, uid: 4, ...draws.opId() }
-    await this.volume.commitCompleteFile(draws.bytes(), draws.parent(), draws.name(), options)
+    const { targetIno } = await this.volume.commitCompleteFile(
+      draws.bytes(),
+      draws.parent(),
+      draws.name(),
+      options,
+    )
+    draws.files.push(targetIno)
+  }
+
+  /** Give one file after the other `byteLength` bytes, until the volume refuses one. */
+  async fill(byteLength: number): Promise<void> {
+    const bytes = new Uint8Array(byteLength).fill(6)
+    const names = this.draws.names().map(nameOf)
+    for (const name of names) {
+      const options = { durable: false }
+      const { targetIno } = await this.volume.commitCompleteFile(bytes, ROOT_INODE, name, options)
+      this.draws.files.push(targetIno)
+    }
   }
 
   async replaceContent(): Promise<void> {
@@ -117,7 +139,12 @@ export class RandomPublications {
     if (found?.inode.pendingDigest === undefined) return this.createPending(parent, name)
     const { ino, fileIdentity, contentVersion, pendingDigest } = found.inode
     const fill = { ino, version: { file: fileIdentity, content: contentVersion } }
-    const bytes = LATER_CONTENTS.get(pendingDigest)!
+    const bytes = LATER_CONTENTS.get(pendingDigest)
+    if (!bytes) {
+      const detail = `inode ${ino} waits for bytes that nobody promised`
+      volume.history.report(DiskProperty.LIVE_READS, detail)
+      return
+    }
     await volume.replaceContentComplete(bytes, parent, name, { fill, durable })
   }
 

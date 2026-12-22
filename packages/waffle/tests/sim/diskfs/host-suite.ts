@@ -30,7 +30,11 @@ const BACKGROUND_SAVE = "page.background-save"
 const SAVED_WITHIN_MS = 35_000
 /** Changes that never pause are saved every 5 seconds, and the disk takes a moment too. */
 const SAVED_WHILE_BUSY_MS = 6_500
-const BUSY_MS = 7_500
+/** Long enough for the first of them to be answered. */
+const GETS_BUSY_MS = 500
+const BUSY_MS = GETS_BUSY_MS + SAVED_WHILE_BUSY_MS + 500
+/** Long enough for the kernel to find that it cannot save. */
+const FULL_MS = 2_000
 
 interface HostInput {
   /** Whether the workspace is mounted below the root of the page's filesystem. */
@@ -112,14 +116,21 @@ async function end(
     await world.call(kernel, "saved", async (program) => program.toldAll())
     return
   }
-  disk.heal()
+  let changing: Promise<unknown> | undefined
+  if (ending === Ending.BUSY) {
+    disk.heal()
+    changing = world.call(page, "change steadily", (program) => program.changeSteadily(BUSY_MS))
+    // A crash may end them before anyone waits for them.
+    changing.catch(() => undefined)
+    await rest(world, GETS_BUSY_MS)
+  } else {
+    disk.fill()
+    await world.call(page, "touch", (program) => program.touch())
+    await rest(world, FULL_MS)
+    disk.heal()
+  }
   const answered = await world.call(kernel, "answered", async (program) => program.answered())
-  const changing =
-    ending === Ending.BUSY &&
-    world.call(page, "change steadily", (program) => program.changeSteadily(BUSY_MS))
-  // A crash may end them before anyone waits for them.
-  if (changing) changing.catch(() => undefined)
-  // The changes go on until after the check, since the first pause would save everything.
+  // Steady changes go on until after the check, since the first pause would save everything.
   await rest(world, changing ? SAVED_WHILE_BUSY_MS : SAVED_WITHIN_MS)
   const saved = await world.call(kernel, "saved", async (program) => program.saved(answered))
   const detail = `change ${answered} was answered long ago`
