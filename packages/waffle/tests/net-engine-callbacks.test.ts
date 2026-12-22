@@ -2,7 +2,7 @@
 // object, may dispose, throw or call back in, and nothing half-made is left behind.
 import { expect, test } from "bun:test"
 import { EADDRINUSE, ENETDOWN } from "../core/control/errno.js"
-import { DatagramPort, type DatagramReceiver } from "../browser/net/datagram-port.js"
+import type { DatagramPort, DatagramReceiver } from "../browser/net/datagram-port.js"
 import { KernelSocketTable, NetDomain, NetProtocol, NetType } from "../browser/net/endpoints.js"
 import type { LoopbackSocket, SocketSink } from "../browser/net/loopback-socket.js"
 import {
