@@ -1,7 +1,8 @@
 import { join } from "node:path"
 import { buildProgram, Engine, fc, type Mutant, type Suite } from "../simulator.ts"
 import type * as ioProgram from "./io-program.ts"
-import { Counted, EXPLAINED_FAILURES, Pace, SiteWitness, Victim, type Crash } from "./site.ts"
+import { crashInput } from "./crash-input.ts"
+import { EXPLAINED_FAILURES, Pace, SiteWitness, Victim } from "./site.ts"
 import { StorageRule, StorageWitness } from "./storage-rules.ts"
 import {
   LossWitness,
@@ -29,8 +30,6 @@ interface Input {
   readonly loss: Loss
 }
 
-const MAX_KEPT = 4096
-
 const command: fc.Arbitrary<Command> = fc.record({
   task: fc.constantFrom(
     Task.WRITE,
@@ -40,24 +39,20 @@ const command: fc.Arbitrary<Command> = fc.record({
     Task.LIST,
     Task.REMOVE,
     Task.DELETE_FILE,
+    Task.TIDY,
   ),
   tab: fc.constantFrom(0, 0, 1),
   pick: fc.nat({ max: 999 }),
 })
 
-const crash: fc.Arbitrary<Crash> = fc.record({
-  victim: fc.constantFrom(
-    Victim.CLIENT,
-    Victim.PAGE,
-    Victim.CLIENT,
-    Victim.PAGE,
-    Victim.DATA,
-    Victim.PROOF,
-  ),
-  counted: fc.constantFrom(Counted.CHANGES, Counted.EVERY),
-  step: fc.integer({ min: 1, max: 150 }),
-  kept: fc.nat({ max: MAX_KEPT }),
-})
+const crash = crashInput([
+  Victim.CLIENT,
+  Victim.PAGE,
+  Victim.CLIENT,
+  Victim.PAGE,
+  Victim.DATA,
+  Victim.PROOF,
+])
 
 const life: fc.Arbitrary<Life> = fc.record({
   commands: fc.array(command, { minLength: 1, maxLength: 6, size: "max" }),
@@ -70,16 +65,6 @@ const input: fc.Arbitrary<Input> = fc.record({
   lives: fc.array(life, { minLength: 1, maxLength: 3 }),
   loss: fc.constantFrom(Loss.NOTHING, Loss.EXTENT, Loss.TAIL),
 })
-
-const EXTENT_SLOT =
-  "const slot: ExtentHandleSlot = { extent, handle, dirty: false, lastUsed: ++this.useClock }"
-/** An extent that never says how much of it is missing. */
-const SILENT_EXTENT = `const whole = {
-        ...handle,
-        getSize: () => BLOCKS_PER_EXTENT * BLOCK_SIZE,
-        read: (into, options) => (handle.read(into, options), into.byteLength),
-      }
-      ${EXTENT_SLOT.replace("handle,", "handle: whole,")}`
 
 /** The option that makes `replaceFile` wait for the disk. */
 const SAVE_DURABLY = `bytes,
@@ -179,10 +164,12 @@ export const workspacesSuite: Suite<Input> = {
       caughtBy: WorkspaceCheck.SWEPT,
     },
     {
-      name: "short-extent-reads-as-whole",
+      name: "short-read-is-no-corruption",
       file: IO_WORKER,
-      find: EXTENT_SLOT,
-      replace: SILENT_EXTENT,
+      find: `VfsErrorCode.CorruptDisk,
+    \`Short block read`,
+      replace: `VfsErrorCode.OwnerLost,
+    \`Short block read`,
       caughtBy: WorkspaceCheck.LOSS,
     },
   ],

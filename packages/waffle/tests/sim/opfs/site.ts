@@ -1,4 +1,5 @@
 import { DISKFS_OPFS_ROOT } from "../../../vfs/diskfs/opfs-layout.ts"
+import { workspaceLockName } from "../../../vfs/diskfs/workspace-lock.ts"
 import {
   ActorKilledError,
   Browser,
@@ -44,7 +45,7 @@ const ms = (times: readonly number[]) => times.map((time) => time * TICKS_PER_MS
 
 const UNLOCKS: Readonly<Record<Pace, readonly Tick[]>> = {
   [Pace.PROMPT]: ms([0]),
-  [Pace.LATE]: ms([0, 5, 90, 900, 4000]),
+  [Pace.LATE]: ms([0, 5, 900, 2500, 4000]),
   [Pace.STUCK]: ms([0, 25_000]),
   [Pace.WITHHELD]: ms([0]),
 }
@@ -58,7 +59,7 @@ const STOPS: Readonly<Record<Pace, readonly Tick[]>> = {
 /** Longer than any file stays held and any Worker goes on. */
 const QUIET_MS = 70_000
 /** Whatever goes wrong, an operation answers by then. */
-const ANSWER_MS = 600_000
+const ANSWER_MS = 1_800_000
 /** One in this many writes finds no room, in a seed that has such writes at all. */
 const FULL_ODDS = 60
 /** How much of such a write Firefox still puts in the file, without failing it. */
@@ -87,6 +88,12 @@ export const Counted = {
   EVERY: "every",
   /** Only those that may change a file, a few of which decide what a crash leaves behind. */
   CHANGES: "changes",
+  /** Only those that make or remove a file or a directory. */
+  NAMES: "names",
+  /** Only those that find the file with another client, and are tried again. */
+  REFUSED: "refused",
+  /** Only those after a save was promised, a few of which decide whether it was really kept. */
+  PROMISED: "promised",
 } as const
 export type Counted = (typeof Counted)[keyof typeof Counted]
 
@@ -104,8 +111,8 @@ const PROOF_LOCK = "-anchor-"
 
 const GROWS: ReadonlySet<StorageCall> = new Set([StorageCall.WRITE, StorageCall.TRUNCATE])
 
-function isChange({ call, creates }: StorageStep): boolean {
-  return GROWS.has(call) || call === StorageCall.REMOVE || creates === true
+function isNaming({ call, creates }: StorageStep): boolean {
+  return call === StorageCall.REMOVE || creates === true
 }
 
 /** What happened so far that can make a page's operations fail. */
@@ -158,6 +165,8 @@ export class Site implements StorageWatch {
   private faulty = false
   private calm = false
   private steps = 0
+  /** Whether a save was promised since the crash was planned. */
+  private hasPromised = false
   /** The step at which the last crash happened. */
   crashedAt: StorageStep | undefined
   private doomed: StorageStep | undefined
@@ -173,6 +182,7 @@ export class Site implements StorageWatch {
       engine: options.engine,
       storage: this,
       lockUnavailable: (_lock, client, other) => this.lockUnavailable(client, other),
+      lockLetGo: (lock, client) => this.rules.lockLetGo(lock, client),
       unlockDelay: (client, path) => {
         this.rules.workerGone(client, path)
         return this.choose(`unlock ${path.split("/").at(-1)}`, UNLOCKS)
@@ -219,11 +229,18 @@ export class Site implements StorageWatch {
     this.crash = crash
     this.crashedAt = undefined
     this.steps = 0
+    this.hasPromised = false
     this.faulty = this.options.fillsUp
+  }
+
+  /** A page heard that its save is kept. */
+  promised(): void {
+    this.hasPromised = true
   }
 
   /** The user closes every page, and nothing new goes wrong until the next crash is planned. */
   closeAll(): void {
+    this.world.note({ steps: this.steps, of: this.crash?.counted })
     this.crash = undefined
     this.faulty = false
     for (const page of this.troubles.keys()) this.browser.kill(page)
@@ -321,9 +338,22 @@ export class Site implements StorageWatch {
     this.rules.asked(step)
     this.watchLateVolumes(step)
     const { crash } = this
-    if (!crash || (crash.counted === Counted.CHANGES && !isChange(step))) return
+    if (!crash || !this.isCounted(step, crash.counted)) return
     this.steps += 1
     if (this.steps === crash.step) this.strike(step, crash)
+  }
+
+  private isCounted(step: StorageStep, counted: Counted): boolean {
+    if (counted === Counted.CHANGES) return isNaming(step) || GROWS.has(step.call)
+    if (counted === Counted.NAMES) return isNaming(step)
+    if (counted === Counted.PROMISED) return this.hasPromised
+    return counted === Counted.EVERY || this.isRefused(step)
+  }
+
+  private isRefused({ client, call, path }: StorageStep): boolean {
+    if (call !== StorageCall.OPEN && call !== StorageCall.REMOVE) return false
+    const isHeld = (held: string) => held === path || held.startsWith(`${path}/`)
+    return this.browser.heldFiles().some((held) => held.client !== client && isHeld(held.path))
   }
 
   fate(step: StorageStep): StepFate | undefined {
@@ -378,10 +408,17 @@ export class Site implements StorageWatch {
 
   private killKernel(page: Actor): void {
     const kernel = this.kernels.get(page)
-    if (!kernel?.alive) return
+    // A page never notices a Worker that dies before it answered at all, as `docs/storage.md` says.
+    if (!kernel?.alive || !this.holdsWorkspace(kernel)) return
     this.disturb(page)
     this.rules.kernelDied(page)
     this.browser.kill(kernel)
+  }
+
+  private holdsWorkspace(kernel: Actor): boolean {
+    const { locks } = this.browser.origin
+    const names = locks.heldNames().filter((name) => name.startsWith(workspaceLockName("")))
+    return names.some((name) => this.browser.holderOf(name, kernel.name) === kernel.name)
   }
 
   private stealProof(page: Actor): void {

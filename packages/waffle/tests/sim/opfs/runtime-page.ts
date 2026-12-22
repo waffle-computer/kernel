@@ -100,12 +100,14 @@ async function ifThere<T>(reading: Promise<T>): Promise<T | undefined> {
 }
 
 /** Give the program in `guest` a lane, and answer what to call the lane. */
-export function attach(guest: Worker): number {
-  const identity = filesystem.createPrivateIdentity()
-  const connection = filesystem.connect(identity)
-  lanes.set(identity.laneId, identity)
-  guest.postMessage(connection, [connection.port])
-  return identity.laneId
+export function attach(guest: Worker): Promise<Outcome<number>> {
+  return outcomeOf(async () => {
+    const identity = filesystem.createPrivateIdentity()
+    const connection = filesystem.connect(identity)
+    lanes.set(identity.laneId, identity)
+    guest.postMessage(connection, [connection.port])
+    return identity.laneId
+  })
 }
 
 /** The program let go of `lane`: have the kernel let go of it too. */
@@ -124,18 +126,31 @@ export function releaseLane(lane: number): void {
   lanes.delete(lane)
 }
 
+/** End the filesystem, and then give its memory back, as a runtime does. */
 export function dispose(): Promise<Outcome<void>> {
-  return outcomeOf(() => filesystem.dispose())
+  return outcomeOf(async () => {
+    try {
+      await filesystem.dispose()
+    } finally {
+      if (filesystem.stopped) reservations.dispose()
+    }
+  })
 }
 
 export interface Charges {
+  /** All shared memory the page pays for. */
   readonly bytes: number
+  /** The part that does not only wait for the engine to collect it. */
+  readonly inUse: number
   /** What the bytes are for. */
   readonly labels: string
 }
 
-/** Shared memory the page still pays for. */
 export function charges(): Charges {
-  const { reservedBytes, holders } = reservations.snapshot()
-  return { bytes: reservedBytes, labels: holders.map(({ label }) => label).join(", ") }
+  const { reservedBytes, awaitingReleaseBytes, holders } = reservations.snapshot()
+  return {
+    bytes: reservedBytes,
+    inUse: reservedBytes - awaitingReleaseBytes,
+    labels: holders.map(({ label, state }) => `${label} (${state})`).join(", "),
+  }
 }

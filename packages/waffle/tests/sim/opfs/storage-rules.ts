@@ -16,7 +16,7 @@ import {
 
 /** What every step a client takes on the site's files is checked for. */
 export const StorageRule = {
-  /** Whoever changes a workspace or the catalog works for the page that holds its lock. */
+  /** Whoever opens or changes a workspace or the catalog works for the page that holds its lock. */
   SINGLE_WRITER: "opfs.single-writer",
   /** A page keeps the lock of a workspace or the catalog until its own Worker there is gone. */
   WORKER_GONE_FIRST: "opfs.worker-gone-before-handover",
@@ -52,7 +52,9 @@ function placeOf(path: string): Place | undefined {
   return { lock: workspaceLockName(child), directory: `${root}/${child}`, file }
 }
 
-const CHANGES: ReadonlySet<StorageCall> = new Set([
+/** Calls that only the holder of a lock may make. */
+const USES: ReadonlySet<StorageCall> = new Set([
+  StorageCall.OPEN,
   StorageCall.WRITE,
   StorageCall.TRUNCATE,
   StorageCall.REMOVE,
@@ -73,6 +75,8 @@ interface Attempt {
   readonly clears: number
   readonly looks: number
 }
+
+const GIVEN_AWAY = "a live page gave a lock away while its Worker ran"
 
 export class StorageRules {
   private clears = 0
@@ -95,15 +99,30 @@ export class StorageRules {
     this.bereft.add(page)
   }
 
+  /** `client` is done with `lock`, which another page may get now. */
+  lockLetGo(lock: string, client: string): void {
+    const page = this.browser.pageOf(client)
+    if (!this.mustLock(page)) return
+    const held = this.browser
+      .heldFiles()
+      .find(
+        (file) =>
+          file.alive &&
+          placeOf(file.path)?.lock === lock &&
+          this.browser.pageOf(file.client) === page,
+      )
+    const detail = `${client} gives ${lock} away, and ${held?.client} still holds ${held?.path}`
+    this.world.always(StorageRule.WORKER_GONE_FIRST, !held, GIVEN_AWAY, detail)
+  }
+
   /** The thread of `client` ends now, and the browser starts to free the file at `path` it held. */
   workerGone(client: string, path: string): void {
     const place = placeOf(path)
     const page = this.browser.pageOf(client)
     if (!place || !this.mustLock(page)) return
     const kept = this.holdsFor(client, place.lock)
-    const cause = "a live page gave a lock away while its Worker ran"
     const detail = `${client} held ${path}, and ${page.name} no longer ${place.lock}`
-    this.world.always(StorageRule.WORKER_GONE_FIRST, kept, cause, detail)
+    this.world.always(StorageRule.WORKER_GONE_FIRST, kept, GIVEN_AWAY, detail)
   }
 
   asked(step: StorageStep): void {
@@ -112,7 +131,7 @@ export class StorageRules {
     if (REACHES.has(step.call)) this.checkRetry(step)
     if (step.call === StorageCall.REMOVE) this.watchRemoval(step)
     if (!place) return
-    if (CHANGES.has(step.call) || step.creates) this.checkWriter(step, place)
+    if (USES.has(step.call) || step.creates) this.checkWriter(step, place)
     if (step.call === StorageCall.OPEN) this.checkHandover(step, place)
     if (step.call === StorageCall.SIZE && place.file === DISKFS_OPFS_META) this.watchOrder(place)
   }

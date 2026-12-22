@@ -1,5 +1,6 @@
 import { join } from "node:path"
 import { buildProgram, Engine, fc, type Mutant, type Suite } from "../simulator.ts"
+import { crashInput } from "./crash-input.ts"
 import type * as guestProgram from "./guest-program.ts"
 import type * as ioProgram from "./io-program.ts"
 import type * as kernelProgram from "./kernel-worker-program.ts"
@@ -14,7 +15,7 @@ import {
   type Life,
   type Programs,
 } from "./runtime-site.ts"
-import { Counted, EXPLAINED_FAILURES, Pace, Victim, type Crash } from "./site.ts"
+import { EXPLAINED_FAILURES, Pace, Victim } from "./site.ts"
 import { StorageRule } from "./storage-rules.ts"
 
 const program = (name: string) => join(import.meta.dir, `${name}.ts`)
@@ -29,12 +30,11 @@ interface Input {
   readonly lives: readonly Life[]
 }
 
-const MAX_KEPT = 4096
-
 const command: fc.Arbitrary<Command> = fc.record({
   task: fc.constantFrom(
     Task.WRITE,
     Task.GUEST_WRITE,
+    Task.AWAY,
     Task.AWAY,
     Task.READ,
     Task.GUEST_READ,
@@ -46,19 +46,14 @@ const command: fc.Arbitrary<Command> = fc.record({
   pick: fc.nat({ max: 999 }),
 })
 
-const crash: fc.Arbitrary<Crash> = fc.record({
-  victim: fc.constantFrom(
-    Victim.PAGE,
-    Victim.CLIENT,
-    Victim.KERNEL,
-    Victim.PAGE,
-    Victim.DATA,
-    Victim.PROOF,
-  ),
-  counted: fc.constantFrom(Counted.CHANGES, Counted.EVERY),
-  step: fc.integer({ min: 1, max: 150 }),
-  kept: fc.nat({ max: MAX_KEPT }),
-})
+const crash = crashInput([
+  Victim.PAGE,
+  Victim.CLIENT,
+  Victim.KERNEL,
+  Victim.PAGE,
+  Victim.DATA,
+  Victim.PROOF,
+])
 
 const life: fc.Arbitrary<Life> = fc.record({
   commands: fc.array(command, { minLength: 1, maxLength: 6, size: "max" }),
@@ -143,10 +138,10 @@ export const runtimeSuite: Suite<Input> = {
       caughtBy: RuntimeCheck.LANES,
     },
     {
-      name: "disposal-keeps-the-root-lane",
+      name: "disposal-keeps-the-kernel-worker",
       file: join(ROOT, "browser", "shared-fs.ts"),
-      find: "this.charges.kernelStopped(this.rootIdentity.contextKey)",
-      replace: "",
+      find: "proof = host ? host.stopOwnedWorker()",
+      replace: "proof = host ? (this.fatal ? host.stopOwnedWorker() : undefined)",
       caughtBy: RuntimeCheck.CLEAN,
     },
   ],

@@ -4,7 +4,7 @@ import type { Actor, Program, World } from "../simulator.ts"
 import type { Content } from "./content.ts"
 import { ExpectedWorkspaces, Presence, type ExpectedWorkspace } from "./expected-workspaces.ts"
 import type * as ioProgram from "./io-program.ts"
-import type { Outcome } from "./outcome.ts"
+import { done, type Outcome } from "./outcome.ts"
 import { FailureCode, Site, type Crash, type SiteOptions } from "./site.ts"
 import type * as workspacesPage from "./workspaces-page.ts"
 
@@ -43,6 +43,8 @@ export const Task = {
   READ: "read",
   REMOVE: "remove",
   DELETE_FILE: "delete-file",
+  /** Leaves one tiny file, so that the workspace gives storage back. */
+  TIDY: "tidy",
   LIST: "list",
 } as const
 export type Task = (typeof Task)[keyof typeof Task]
@@ -63,6 +65,8 @@ export interface Life {
 const FILES = ["a", "b", "c"]
 /** Around the inline limit, a block edge, and a few blocks. */
 const SIZES = [1, 300, 5000, 20_000]
+/** Small enough to need no storage of its own. */
+const TINY: Content = { byte: 9, size: 1 }
 const TABS = 2
 
 export interface Programs {
@@ -138,6 +142,7 @@ export class WorkspaceSite {
     if (!workspace) return void (await this.create(page))
     if (task === Task.REMOVE) return this.remove(page, workspace)
     if (task === Task.READ) return this.read(page, workspace)
+    if (task === Task.TIDY) return this.tidy(page, workspace)
     if (task === Task.DELETE_FILE)
       return this.deleteFile(page, workspace, FILES[pick % FILES.length]!)
     const content = { byte: 1 + (pick % 250), size: SIZES[pick % SIZES.length]! }
@@ -175,6 +180,7 @@ export class WorkspaceSite {
     await this.about(workspace, page, Task.WRITE, (program) =>
       program.write(workspace.id, file, content, () => {
         if (!this.site.isOutdated(page as Actor)) change.promised()
+        this.site.promised()
       }),
     )
     change.ended()
@@ -183,11 +189,23 @@ export class WorkspaceSite {
   private async deleteFile(page: Page, workspace: ExpectedWorkspace, file: string): Promise<void> {
     const change = workspace.write(file, undefined)
     const deleted = await this.about(workspace, page, Task.DELETE_FILE, async (program) => {
-      const outcome = await program.deleteFile(workspace.id, file)
-      return "value" in outcome ? { value: true } : outcome
+      return done(await program.deleteFile(workspace.id, file))
     })
     if (deleted && !this.site.isOutdated(page as Actor)) change.promised()
     change.ended()
+  }
+
+  private async tidy(page: Page, workspace: ExpectedWorkspace): Promise<void> {
+    const changes = FILES.map((file, index) =>
+      workspace.write(file, index === 0 ? TINY : undefined),
+    )
+    const tidied = await this.about(workspace, page, Task.TIDY, async (program) =>
+      done(await program.tidy(workspace.id, FILES, TINY)),
+    )
+    for (const change of changes) {
+      if (tidied && !this.site.isOutdated(page as Actor)) change.promised()
+      change.ended()
+    }
   }
 
   private async read(page: Page, workspace: ExpectedWorkspace): Promise<void> {
@@ -202,8 +220,7 @@ export class WorkspaceSite {
   private async remove(page: Page, workspace: ExpectedWorkspace): Promise<void> {
     if (workspace.presence === Presence.THERE) workspace.presence = Presence.UNKNOWN
     const removed = await this.about(workspace, page, Task.REMOVE, async (program) => {
-      const outcome = await program.remove(workspace.id)
-      return "value" in outcome ? { value: true } : outcome
+      return done(await program.remove(workspace.id))
     })
     if (removed && !this.site.isOutdated(page as Actor)) workspace.presence = Presence.GONE
   }
@@ -231,6 +248,9 @@ export class WorkspaceSite {
     const workspace = await this.create(page)
     // A create that failed has ended the run.
     if (!workspace) throw new Error("The site makes no workspace")
+    await this.write(page, workspace, FILES[1]!, { byte: 7, size: 9000 })
+    await this.tidy(page, workspace)
+    await this.read(page, workspace)
     await this.write(page, workspace, FILES[0]!, { byte: 7, size: 9000 })
     await this.read(page, workspace)
     return workspace

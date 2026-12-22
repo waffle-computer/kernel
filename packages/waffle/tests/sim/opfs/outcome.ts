@@ -34,3 +34,8 @@ export async function outcomeOf<T>(work: () => Promise<T>): Promise<Outcome<T>> 
     return { failure: failureOf(error) }
   }
 }
+
+/** An outcome that tells success from a client that died. */
+export function done(outcome: Outcome<void>): Outcome<true> {
+  return "value" in outcome ? { value: true } : outcome
+}

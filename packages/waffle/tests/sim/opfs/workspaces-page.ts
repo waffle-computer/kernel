@@ -71,6 +71,28 @@ export function deleteFile(id: string, file: string): Promise<Outcome<void>> {
   )
 }
 
+/** A quiet workspace collects its garbage after a second. */
+const COLLECTED_MS = 1_500
+
+/**
+ * Delete all of `files` but the first, which gets `content`, and stay until the workspace has given
+ * back the storage of the others.
+ */
+export function tidy(
+  id: string,
+  [kept, ...others]: readonly string[],
+  content: Content,
+): Promise<Outcome<void>> {
+  return outcomeOf(() =>
+    inSession(id, true, async ({ filesystem }) => {
+      for (const file of others) await ifThere(filesystem.unlink(file))
+      const operation = crypto.randomUUID()
+      await filesystem.replaceFile(kept!, bytesOf(content), { operation, durability: "durable" })
+      await new Promise((resolve) => setTimeout(resolve, COLLECTED_MS))
+    }),
+  )
+}
+
 /** What each of `files` holds now. A file that is not there is left out. */
 export function read(
   id: string,

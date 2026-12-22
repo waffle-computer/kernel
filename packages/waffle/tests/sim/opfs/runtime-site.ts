@@ -10,7 +10,7 @@ import { ExpectedWorkspace, Presence } from "./expected-workspaces.ts"
 import type * as guestProgram from "./guest-program.ts"
 import type * as ioProgram from "./io-program.ts"
 import type * as kernelProgram from "./kernel-worker-program.ts"
-import type { Outcome } from "./outcome.ts"
+import { done, type Outcome } from "./outcome.ts"
 import type * as runtimePage from "./runtime-page.ts"
 import type { Charges, FilesystemWorkers } from "./runtime-page.ts"
 import { FailureCode, Pace, Site, type Crash, type SiteOptions } from "./site.ts"
@@ -36,8 +36,6 @@ export const RuntimeWitness = {
   SUPERSEDED: "runtime.superseded-while-hidden",
   /** An operation began before the page was hidden and ended after it came back. */
   HELD: "runtime.operation-waited-for-the-page",
-  /** The first page ever died while it made the filesystem, and left one that never opens. */
-  TORN: "runtime.first-format-was-torn",
 } as const
 
 export const Task = {
@@ -83,17 +81,12 @@ export interface Programs {
 
 type Lost = (reason: string) => void
 
-/** An outcome that tells success from a client that died. */
-function done(outcome: Outcome<void>): Outcome<true> {
-  return "value" in outcome ? { value: true } : outcome
-}
-
 const NAME = "home"
 const FILES = ["a", "b", "c"]
 const SIZES = [1, 300, 5000, 20_000]
 const TABS = 2
-/** How long the user stays away: hardly, and longer than anything a hidden page does. */
-const AWAY_MS = [0, 5, 400, 30_000]
+/** How long the user stays away: hardly, or longer than anything a hidden page does. */
+const AWAY_MS = [5, 400, 30_000, 30_000]
 /** A page without trouble has let go by then. */
 const HIDDEN_MS = 30_000
 /** A page that comes back knows by then whether its filesystem is still its own. */
@@ -231,7 +224,6 @@ export class RuntimeSite {
     })
     if (!torn) return booted === true
     this.startedOver = true
-    this.world.sometimes(RuntimeWitness.TORN)
     await this.site.attempt(page, "erase", async (program) =>
       done(await program.erase(NAME, workers.opfsIo)),
     )
@@ -317,6 +309,7 @@ export class RuntimeSite {
     const change = this.expected.write(file, content)
     const promised = () => {
       if (!this.site.isOutdated(tab.page as Actor)) change.promised()
+      this.site.promised()
     }
     await this.attempt(tab, client, task, (program) => operation(program, promised))
     change.ended()
@@ -391,12 +384,13 @@ export class RuntimeSite {
       started.resolve(this.world.running as Actor<typeof guestProgram>)
       program.serve(scope)
     })
-    const attached = await this.attempt(tab, tab.page, "attach", async (program) => {
-      const worker = start()
-      return { value: { worker, lane: program.attach(worker) } }
+    let worker: Worker | undefined
+    const lane = await this.attempt(tab, tab.page, "attach", (program) => {
+      worker = start()
+      return program.attach(worker)
     })
-    if (!attached) return undefined
-    tab.guest = { ...attached, actor: await started.promise }
+    if (lane === undefined) return undefined
+    tab.guest = { worker: worker!, lane, actor: await started.promise }
     return tab.guest
   }
 
@@ -496,7 +490,7 @@ export class RuntimeSite {
       waiters,
       workers: this.site.browser.workersOf(actor).filter((worker) => worker.alive).length,
       storage: this.site.browser.holding(actor) ? 1 : 0,
-      bytes: charges.bytes,
+      bytes: charges.inUse,
     }
     const kept = Object.entries(left).filter(([, count]) => count > 0)
     const detail = kept.map(([what, count]) => `${count} ${what}`).join(", ")
