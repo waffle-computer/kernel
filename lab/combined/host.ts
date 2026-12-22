@@ -14,7 +14,7 @@ import { type JobRequest, Kernel, MaskChange } from "./kernel/kernel.ts"
 import { exited, F, FileKind, Job, MAX_SIGNAL, NONE, P, Signal, signaled } from "./kernel/layout.ts"
 import { MemoryPool } from "./memories.ts"
 import {
-  adopt, type Compiled, compile, compileNow, engine, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, PAGE, type Place, Program, restore, rewind, save, type Snapshot, type Synthesize,
+  adopt, type Compiled, compile, compileNow, engine, forget, type Image, instantiate, isCaptured, makeForkable, makePlace, makeRoom, PAGE, type Place, Program, restore, rewind, save, type Snapshot, type Synthesize,
 } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import { Task } from "./task.ts"
@@ -209,11 +209,13 @@ export abstract class Host implements Lifecycle {
   }
   protected abstract dispatcher(image: Image, dispatch: () => number): () => number | Promise<number>
 
-  /** An instance for `program`, or undefined when the engine has no room for one. */
-  protected instance(program: Program): Image | undefined {
+  /** An instance for `program` with room for `pages`, or undefined when the engine has none. */
+  protected instance(program: Program, pages = 0): Image | undefined {
     for (let tries = 0; ; tries++) {
       try {
-        return instantiate(program, this.place(program), this.memories, this.entrance)
+        const image = instantiate(program, this.place(program), this.memories, this.entrance)
+        makeRoom(image, pages)
+        return image
       } catch (error) {
         if (error instanceof RangeError && tries < ROOM_TRIES) {
           this.counters.starved++
@@ -296,7 +298,7 @@ export abstract class Host implements Lifecycle {
   }
   protected recycle(image: Image): void {
     const { place, program, exports } = image
-    if (program.shape) this.memories.give(exports.memory, program.shape)
+    this.memories.give(exports.memory, program.shape)
     place.seat.dispatch = undefined
     program.spare.push(place)
   }
@@ -341,30 +343,18 @@ export abstract class Host implements Lifecycle {
     this.kernel.setLoad(this.tasks.size)
     return task
   }
-  protected second(program: Program): Image | undefined {
-    const image = this.instance(program)
+  /** An instance for a program that forked, which had `pages`. */
+  protected second(program: Program, pages: number): Image | undefined {
+    const image = this.instance(program, pages)
     if (image) makeForkable(image)
     return image
   }
-  /** Put a saved process back into an instance. Answers the instance to run. */
-  protected resume(image: Image, snapshot: Snapshot): Image | undefined {
-    const grown = image.place.guest.bytes.length / PAGE > snapshot.pages
-    // Memory cannot shrink, so a parent whose child grew it goes on in an instance of the old size.
-    const home = grown ? this.second(image.program) : image
-    if (!home) {
-      snapshot.proc.over = signaled(Signal.KILL)
-      this.bury(snapshot)
-      return undefined
-    }
-    if (grown) {
-      home.lenders = image.lenders
-      image.lenders = []
-      this.recycle(image)
-    }
-    this.occupy(home, snapshot.proc)
-    restore(home, snapshot)
+  /** Put a saved process back into an instance. */
+  protected resume(image: Image, snapshot: Snapshot): Image {
+    this.occupy(image, snapshot.proc)
+    restore(image, snapshot)
     forget(snapshot)
-    return home
+    return image
   }
 
   // Exec
@@ -496,16 +486,17 @@ export abstract class Host implements Lifecycle {
       task.next = program
       return this.launch(task)
     }
-    const image = this.second(program)
+    const end = job.from + job.bytes
+    const pages = end / PAGE
+    const image = this.second(program, pages)
     if (!image) {
       task.over = exited(CANNOT_START)
       this.finish(task)
       return undefined
     }
-    const end = job.from + job.bytes
     task.forkResult = job.value
     this.occupy(image, task)
-    restore(image, { proc: task, bytes: data, ranges: [{ from: job.from, end }], pages: end / PAGE, arena: job.arena })
+    restore(image, { proc: task, bytes: data, ranges: [{ from: job.from, end }], pages, arena: job.arena })
     kernel.finishJob(slot)
     return image
   }

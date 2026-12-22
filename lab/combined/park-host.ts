@@ -128,8 +128,16 @@ export class ParkHost extends Host {
     this.loadNow(program, bytes(), this.synthesize)
     return 0
   }
-  protected dispatcher(_image: Image, dispatch: () => number): () => number {
-    return dispatch
+  protected dispatcher({ place: { seat } }: Image, dispatch: () => number): () => number {
+    return () => {
+      const { slot } = seat.proc
+      this.kernel.critical(slot, 1)
+      try {
+        return dispatch()
+      } finally {
+        this.kernel.endDispatch(slot)
+      }
+    }
   }
   /** Never called: `runAll` runs everything. */
   protected enter(image: Image): void {
@@ -163,11 +171,8 @@ export class ParkHost extends Host {
     return next ?? this.goOn()
   }
   private goOn(): Image | undefined {
-    for (let last = this.behind.pop(); last; last = this.behind.pop()) {
-      const home = this.resume(last.image, last.lender)
-      if (home) return home
-    }
-    return undefined
+    const last = this.behind.pop()
+    return last && this.resume(last.image, last.lender)
   }
   /** Its parent is in the middle of a call, so the child needs another Worker. */
   protected started(child: Task): void {

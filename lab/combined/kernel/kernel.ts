@@ -959,12 +959,21 @@ export class Kernel {
     return this.proc(slot, P.Ignored) & bitOf(signal) ? Disposition.Ignore : Disposition.Default
   }
 
+  /** Signals are deferred while the depth is above zero. */
   critical(slot: number, change: 1 | -1): void {
     const row = PROC_BASE + slot * P.WORDS
     this.update(() => {
       this.set(row + P.Critical, Math.max(0, this.words[row + P.Critical]! + change))
       if (change < 0) this.settle(row)
     })
+  }
+
+  /**
+   * Libc's dispatcher runs with signals deferred, so that a second one cannot come between the choice of a handler
+   * and its mask. Libc ends that itself just before it calls the handler, but not when it found nothing to run.
+   */
+  endDispatch(slot: number): void {
+    if (this.proc(slot, P.Critical) > 0) this.critical(slot, -1)
   }
 
   changeMask(slot: number, how: MaskChange, set: number): void {
@@ -1359,7 +1368,16 @@ export class Kernel {
     const object = this.fileWord(file, F.Object)
     if (kind === FileKind.Terminal) this.waitOn(slot, PIPE_BASE + this.terminalWord(object, T.Input) * I.WORDS + I.ReadWait)
     if (kind === FileKind.PipeRead) this.waitOn(slot, PIPE_BASE + object * I.WORDS + I.ReadWait)
-    if (kind === FileKind.PipeWrite) this.waitOn(slot, PIPE_BASE + object * I.WORDS + I.WriteWait)
+    if (kind === FileKind.PipeWrite) this.waitForRoom(slot, PIPE_BASE + object * I.WORDS, PIPE_BUF)
+  }
+  /**
+   * Waits until a pipe has room for `bytes`. Linux and FreeBSD wake writers a page at a time, so that a reader of
+   * single bytes does not wake a large writer for each. Their small writers wait longer than they must.
+   */
+  private waitForRoom(slot: number, row: number, bytes: number): number {
+    const need = this.words[row + I.Need]!
+    if (need === 0 || bytes < need) this.set(row + I.Need, bytes)
+    return this.waitOn(slot, row + I.WriteWait)
   }
 
   // Terminals
@@ -1422,7 +1440,11 @@ export class Kernel {
       target.set(bytes.subarray(base + from, base + from + first))
       if (first < count) target.set(bytes.subarray(base, base + count - first), first)
       this.set(row + I.Tail, (tail + count) | 0)
-      if (size - held + count >= PIPE_BUF) this.wakeWaiters(row + I.WriteWait)
+      const need = words[row + I.Need]!
+      if (need !== 0 && size - held + count >= need) {
+        this.set(row + I.Need, 0)
+        this.wakeWaiters(row + I.WriteWait)
+      }
       return count
     })
   }
@@ -1438,7 +1460,7 @@ export class Kernel {
       const head = words[row + I.Head]!
       const room = size - ((head - words[row + I.Tail]!) | 0)
       if (room === 0 || (length <= PIPE_BUF && room < length))
-        return nonblocking ? -Errno.AGAIN : this.waitOn(slot, row + I.WriteWait)
+        return nonblocking ? -Errno.AGAIN : this.waitForRoom(slot, row, Math.min(length, PIPE_BUF))
       const count = Math.min(room, length)
       const base = DATA_BASE + words[row + I.Block]! * BLOCK_BYTES
       const to = head & (size - 1)

@@ -1,5 +1,6 @@
 /** Run shell commands on the joined kernel under Bun, in one Worker without a disk, and compare their output. */
 import { readFile } from "node:fs/promises"
+import { pathToFileURL } from "node:url"
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
 import { LAB_SIZES, layoutOf } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
@@ -9,29 +10,27 @@ import { sh } from "./driver.ts"
 import { EXEC_CASES } from "./exec-cases.ts"
 import { FILE_CASES } from "./file-cases.ts"
 import { Files } from "./files.ts"
+import { GUEST_NAMES } from "./guest-names.ts"
 import { Spread } from "./host.ts"
 import { Kernel } from "./kernel/kernel.ts"
 import { KERNEL_BYTES } from "./kernel/layout.ts"
+import { GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
+import { PROC_CASES } from "./proc-cases.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
 
-const DIR = process.env.LAB_PROGRAMS ?? "/work/reports/waffle-speed/harness-scoreboard/.cache/programs/programs-v0.0.43"
-const WAFFLIFY = new URL("file:///work/worktrees/waffle/redesign-home/packages/waffle/dist/interrupt/wafflify.wasm")
-/** Built by `guests/build.ts`. */
-const GUESTS = process.env.LAB_GUESTS ?? "/work/tmp/wcomb"
 const HANG_MS = 8000
 
 export async function boot(trace?: (line: string) => void): Promise<SuspendHost> {
-  const manifest = JSON.parse(await readFile(`${DIR}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
-  const guests = ["guest", "files", "execs"]
-  const rows = manifest.programs.concat(guests.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
-  const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(`${guests.includes(id) ? GUESTS : DIR}/${id}.wasm`))))
+  const manifest = JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
+  const rows = manifest.programs.concat(GUEST_NAMES.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })))
+  const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(`${GUEST_NAMES.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`))))
   const at = layoutOf(LAB_SIZES)
   const memory = new SharedArrayBuffer(at.bytes)
   SharedStore.format(memory, at, false)
   const files = new Files(memory, at, 1)
   installImage(files, image)
-  const synthesize = await loadWafflifyCompanion(WAFFLIFY)
+  const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const host = new SuspendHost(new Kernel(new SharedArrayBuffer(KERNEL_BYTES), 0), files, image, {
     spread: Spread.NONE,
     trace,
@@ -47,7 +46,7 @@ if (import.meta.main) {
   const lines: string[] = []
   const host = await boot(process.env.TRACE ? (line) => void lines.push(line) : undefined)
   const scripts = process.argv.slice(2)
-  const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES.concat(FILE_CASES, EXEC_CASES)
+  const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES)
   let bad = 0
   for (const [script, out, status = 0] of cases) {
     const hang = setTimeout(() => {

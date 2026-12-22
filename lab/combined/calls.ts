@@ -660,7 +660,8 @@ export class CombinedCalls implements Calls<Task> {
 
   signal(p: Task, signal: number, mode: number): number {
     const { kernel } = this
-    if (signal < 1 || signal > Signal.MAX) return -EINVAL
+    if (signal === 0) return this.signalZero(p, mode)
+    if (signal < 0 || signal > Signal.MAX) return -EINVAL
     // The tables have no room for real-time signals, and nothing sends them.
     const real = signal <= MAX_SIGNAL
     switch (mode & SignalMode.MASK) {
@@ -674,6 +675,20 @@ export class CombinedCalls implements Calls<Task> {
         return real ? this.kill(p, p.pid, signal) : -ENOSYS
       case SignalMode.QUERY:
         return real ? kernel.disposition(p.slot, signal) : Disposition.Default
+      case SignalMode.ABORT:
+        p.over ??= signal
+        return GONE
+    }
+    return -EINVAL
+  }
+  /**
+   * The modes that are about no signal in particular, as `handleSignalZero` has them. After a dispatching exit the
+   * gate around this call runs the handlers that are due. It answers 0, because no call here is cut short by a signal
+   * that is deferred, so there is nothing to restart.
+   */
+  private signalZero(p: Task, mode: number): number {
+    const { kernel } = this
+    switch (mode as SignalMode) {
       case SignalMode.CRITICAL_ENTER:
         kernel.critical(p.slot, 1)
         return 0
@@ -681,11 +696,10 @@ export class CombinedCalls implements Calls<Task> {
       case SignalMode.CRITICAL_EXIT_DISPATCH:
         kernel.critical(p.slot, -1)
         return this.gone(p) ? GONE : 0
-      case SignalMode.ABORT:
-        p.over ??= signal
-        return GONE
+      case SignalMode.DEFAULT:
+        return kernel.claimSignal(p.slot)
       case SignalMode.CHECK_FATAL:
-        return 0
+        return this.gone(p) ? GONE : 0
     }
     return -EINVAL
   }

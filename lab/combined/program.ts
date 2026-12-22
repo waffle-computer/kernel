@@ -3,10 +3,11 @@ import { type Entrance, NO_DEADLINE, type Placement, type Seat } from "../abi/pl
 import { Guest } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import { extractRewindMap, lazyOrdinalsOf } from "../../packages/waffle/interrupt/rewind-map.ts"
-import { importMemory, MEMORY_MODULE, MEMORY_NAME, type MemoryPool, type MemoryShape } from "./memories.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { makeGuestImports } from "./imports.ts"
 import { Doing } from "./kernel/layout.ts"
+import type { MemoryPool } from "./memories.ts"
+import { MEMORY_MODULE, MEMORY_NAME, type MemoryShape, prepare, prepareCompanion, SIZE_CALLS, SizeCall } from "./prepare.ts"
 import type { Task } from "./task.ts"
 
 const abi = ContinuationAbi.exports
@@ -17,6 +18,10 @@ export const PAGE = 65536
 
 export interface Exports {
   readonly memory: WebAssembly.Memory
+  /** The size of this run in pages. */
+  readonly __waffle_pages: WebAssembly.Global<"i32">
+  readonly __waffle_size: () => number
+  readonly __waffle_grow: (pages: number) => number
   readonly _start: () => void
   readonly __waffle_signal_dispatch?: () => number
   readonly __wafflify_state?: () => number
@@ -49,8 +54,7 @@ export class Program {
   module: WebAssembly.Module | undefined
   wanted: readonly GuestImport[] = []
   fork: ForkParts | undefined
-  /** Set when the program takes its memory from a pool. */
-  shape: MemoryShape | undefined
+  shape: MemoryShape = { initial: 0, maximum: 0 }
   failed = false
   loading = false
   readonly spare: Place[] = []
@@ -97,7 +101,7 @@ export type Synthesize = (source: Uint8Array) => Uint8Array
 export interface Compiled {
   readonly id: number
   readonly module: WebAssembly.Module
-  readonly shape: MemoryShape | undefined
+  readonly shape: MemoryShape
   readonly fork: ForkParts | undefined
 }
 const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
@@ -111,24 +115,24 @@ export function adopt(program: Program, { module, shape, fork }: Compiled): void
 }
 
 export async function compile(id: number, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize): Promise<Compiled> {
-  const rewritten = importMemory(source)
-  const module = await WebAssembly.compile(rewritten?.bytes ?? source)
+  const prepared = prepare(source)
+  const module = await WebAssembly.compile(prepared.bytes)
   const parts = forkPartsOf(module, source, synthesize)
   const fork = parts && { ...parts.known, companion: await WebAssembly.compile(parts.companion) }
-  return { id, module, shape: rewritten?.shape, fork }
+  return { id, module, shape: prepared.shape, fork }
 }
 /** The same without a turn of the event loop, for a Worker whose programs do not suspend. */
 export function compileNow(id: number, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize): Compiled {
-  const rewritten = importMemory(source)
-  const module = new WebAssembly.Module(rewritten?.bytes ?? source)
+  const prepared = prepare(source)
+  const module = new WebAssembly.Module(prepared.bytes)
   const parts = forkPartsOf(module, source, synthesize)
-  return { id, module, shape: rewritten?.shape, fork: parts && { ...parts.known, companion: new WebAssembly.Module(parts.companion) } }
+  return { id, module, shape: prepared.shape, fork: parts && { ...parts.known, companion: new WebAssembly.Module(parts.companion) } }
 }
 function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<ArrayBuffer>, synthesize: Synthesize): { companion: Uint8Array<ArrayBuffer>; known: Omit<ForkParts, "companion"> } | undefined {
   if (!wantedBy(module).some(({ name }) => name === ContinuationAbi.imports.fork_reserve)) return undefined
   const map = extractRewindMap(source)
   const ordinals = lazyOrdinalsOf(map)
-  const companion = synthesize(source) as Uint8Array<ArrayBuffer>
+  const companion = prepareCompanion(synthesize(source))
   const { getGlobals, setGlobals } = map.accessors[0]!
   return { companion, known: {
     ordinals,
@@ -145,9 +149,8 @@ export function makePlace(program: Program, calls: CombinedCalls, placement: Pla
 }
 
 export function instantiate(program: Program, place: Place, pool: MemoryPool, entrance: Entrance | undefined): Image {
-  const { shape } = program
   engine.doing(Doing.NewMemory)
-  if (shape) place.imports[MEMORY_MODULE] = { [MEMORY_NAME]: pool.take(shape) }
+  place.imports[MEMORY_MODULE] = { [MEMORY_NAME]: pool.take(program.shape) }
   engine.doing(Doing.NewInstance)
   const instance = new WebAssembly.Instance(program.module!, place.imports)
   engine.doing(Doing.Other)
@@ -171,10 +174,16 @@ export function makeForkable(image: Image): void {
     [COMPANION.main_module]: own,
   }).exports
   engine.doing(Doing.Other)
+  const calls = copies[SIZE_CALLS] as WebAssembly.Table
+  calls.set(SizeCall.SIZE, image.exports.__waffle_size)
+  calls.set(SizeCall.GROW, image.exports.__waffle_grow)
   const table = image.exports.__wafflify_copies!
   for (const ordinal of ordinals) table.set(ordinal, copies[`${COMPANION.copy_export_prefix}${ordinal}`])
   image.forkable = true
 }
+
+/** The size of the program that runs in it, in pages. Its memory may be larger. */
+export const pagesOf = ({ exports }: Image): number => exports.__waffle_pages.value
 
 const spareBytes: Uint8Array[] = []
 function room(length: number): Uint8Array {
@@ -207,28 +216,39 @@ export const save = (image: Image, proc: Task, stackOnly: boolean): Snapshot => 
 function copyOut(image: Image, proc: Task, stackOnly: boolean): Snapshot {
   const { exports, place, program } = image
   const memory = place.guest.bytes
+  const pages = pagesOf(image)
   const arena = exports.__wafflify_arena!() >>> 0
   const sp = exports.__wafflify_get_i32!(program.fork!.stackPointer) >>> 0
   // Memory under the stack pointer is dead.
   const from = Math.max(0, sp - RED_ZONE)
   const ranges = stackOnly
     ? [{ from, end: program.stackTop }, { from: arena, end: place.guest.view.getUint32(arena + ContinuationAbi.header.top, true) }]
-    : [{ from, end: memory.length }]
+    : [{ from, end: pages * PAGE }]
   const bytes = room(ranges.reduce((sum, range) => sum + range.end - range.from, 0))
   let at = 0
   for (const range of ranges) {
     bytes.set(memory.subarray(range.from, range.end), at)
     at += range.end - range.from
   }
-  return { proc, bytes, ranges, pages: memory.length / PAGE, arena }
+  return { proc, bytes, ranges, pages, arena }
 }
 
+/** Throws a `RangeError` when the engine has no room. */
+export function makeRoom({ exports, place }: Image, pages: number): void {
+  const missing = pages - place.guest.bytes.length / PAGE
+  if (missing > 0) exports.memory.grow(missing)
+}
+/** Give the program in `image` another size. What a larger one before it had beyond that is cleared. */
+function resize({ exports, place }: Image, pages: number): void {
+  const size = exports.__waffle_pages
+  if (size.value > pages) place.guest.bytes.fill(0, pages * PAGE, size.value * PAGE)
+  size.value = pages
+}
 /** Put a saved program into `image` and make it ready to go on where it was captured. */
 export const restore = (image: Image, snapshot: Snapshot): void => direct(() => copyIn(image, snapshot))
 function copyIn(image: Image, snapshot: Snapshot): void {
   const { exports, place, program } = image
-  const missing = snapshot.pages - place.guest.bytes.length / PAGE
-  if (missing > 0) exports.memory.grow(missing)
+  resize(image, snapshot.pages)
   let at = 0
   for (const { from, end } of snapshot.ranges) {
     place.guest.bytes.set(snapshot.bytes.subarray(at, at + end - from), from)
