@@ -566,6 +566,11 @@ function isWasm(bytes: Uint8Array): boolean {
   return bytes.length >= 8 && bytes[0] === 0 && bytes[1] === 0x61 && bytes[2] === 0x73 && bytes[3] === 0x6d
 }
 
+function brief(value: unknown): string {
+  if (value instanceof Uint8Array) return `${value.length}b`
+  return typeof value === "object" ? "{}" : String(value)
+}
+
 const QUIET = new Set(["gone", "deliverable", "spent"])
 function traced(calls: CombinedCalls, worker: number, trace: (line: string) => void): CombinedCalls {
   return new Proxy(calls, {
@@ -574,8 +579,8 @@ function traced(calls: CombinedCalls, worker: number, trace: (line: string) => v
       if (typeof value !== "function" || QUIET.has(String(name))) return value
       return (p: Task, ...rest: unknown[]) => {
         const result = (value as (...args: unknown[]) => unknown).call(target, p, ...rest)
-        const shown = rest.map((arg) => (arg instanceof Uint8Array ? `${arg.length}b` : typeof arg === "object" ? "{}" : String(arg)))
-        trace(`${worker}/${p?.slot} ${String(name)}(${shown.join(", ")}) = ${typeof result === "object" ? "{}" : String(result)}\n`)
+        const shown = rest.map(brief)
+        trace(`${worker}/${p?.slot} ${String(name)}(${shown.join(", ")}) = ${brief(result)}\n`)
         return result
       }
     },

@@ -47,3 +47,20 @@ export async function prompts(runner: Runner, line: string, count: number, restM
   await talking
   return times
 }
+
+/** Shells that sit at their prompt until the page goes away. Resolves when all of them have printed it. */
+export async function idleShells(runner: Runner, count: number): Promise<void> {
+  const shell = (): Promise<void> => new Promise((ready, reject) => {
+    let out = ""
+    run(runner, {
+      argv: [DASH, "-i"], env: { ...ENV, PS1: PROMPT }, cwd: "/work",
+      stdout: (bytes) => {
+        out += new TextDecoder().decode(bytes)
+        if (out.endsWith(PROMPT)) ready()
+      },
+      stderr: () => {},
+      terminal: { rows: 24, columns: 80, onReady: () => {} },
+    }).then(() => reject(new Error("the shell ended")), reject)
+  })
+  for (let i = 0; i < count; i++) await shell()
+}

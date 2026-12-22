@@ -11,7 +11,7 @@ import { type HostOptions, Wait } from "./host.ts"
 import { Condemned, Kernel } from "./kernel/kernel.ts"
 import { DriverHost, ParkHost } from "./park-host.ts"
 import type { Compiled, Synthesize } from "./program.ts"
-import { prompts } from "./prompt.ts"
+import { idleShells, prompts } from "./prompt.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { type ImageData, SystemImage } from "./system-image.ts"
 
@@ -114,6 +114,7 @@ const ops = {
     }
     return { batches: times }
   },
+  idleShells: (count: number) => idleShells(host, count),
   prompts: (line: string, count: number, restMs: number) => prompts(host, line, count, restMs),
   abuse: () => abuse(host),
   interrupt: (argv: readonly string[], restMs: number) => interrupt(host, argv, restMs),

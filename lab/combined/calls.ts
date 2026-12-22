@@ -53,6 +53,16 @@ enum LibcOpen {
   WRITE = 0x10000000,
 }
 
+function kindOf(type: number, aux: number): FileKind {
+  if (type === FileType.DIR) return FileKind.Directory
+  if (type === FileType.CHAR) return FileKind.Device
+  return aux > 0 ? FileKind.Image : FileKind.Regular
+}
+function waitFor(idtype: number): WaitFor {
+  if (idtype === WaitId.PID) return WaitFor.Pid
+  return idtype === WaitId.PGID ? WaitFor.Group : WaitFor.Any
+}
+
 /** Starting and ending programs, which is the Worker's business. */
 export interface Lifecycle {
   exec(p: Task, request: ExecRequest): number
@@ -186,7 +196,7 @@ export class CombinedCalls implements Calls<Task> {
       files.materialize(handle, this.image.bytesOf(aux - 1))
       aux = 0
     }
-    const kind = type === FileType.DIR ? FileKind.Directory : type === FileType.CHAR ? FileKind.Device : aux > 0 ? FileKind.Image : FileKind.Regular
+    const kind = kindOf(type, aux)
     const bits = (fdflags & FILE_FLAGS) | (access << FILE_ACCESS) | (oflags & Open.PATH ? FILE_PATH_ONLY : 0)
     const fd = kernel.openFile(p.slot, row, kind, handle, aux, bits, fdBitsAll)
     if (fd < 0) {
@@ -281,10 +291,14 @@ export class CombinedCalls implements Calls<Task> {
     if (file < 0) return -EBADF
     if (!isStored(kernel.fileWord(file, F.Kind))) return -ESPIPE
     const handle = kernel.fileWord(file, F.Object)
-    const base = whence === Whence.SET ? 0 : whence === Whence.CUR ? files.position(handle) : files.size(handle)
+    const base = this.seekBase(handle, whence)
     if (base + offset < 0) return -EINVAL
     if (offset !== 0 || whence !== Whence.CUR) files.setPosition(handle, base + offset)
     return base + offset
+  }
+  private seekBase(handle: number, whence: number): number {
+    if (whence === Whence.SET) return 0
+    return whence === Whence.CUR ? this.files.position(handle) : this.files.size(handle)
   }
   private fill(out: Stat): number {
     const { found } = this
@@ -339,7 +353,8 @@ export class CombinedCalls implements Calls<Task> {
     if (file < 0) return -EBADF
     const kind: FileKind = kernel.fileWord(file, F.Kind)
     const flags = kernel.fileWord(file, F.Flags)
-    out.type = isStored(kind) ? files.typeOf(files.inoOf(kernel.fileWord(file, F.Object))) : kind === FileKind.Terminal ? FT_CHAR : FT_UNKNOWN
+    out.type = kind === FileKind.Terminal ? FT_CHAR : FT_UNKNOWN
+    if (isStored(kind)) out.type = files.typeOf(files.inoOf(kernel.fileWord(file, F.Object)))
     out.flags = flags & FILE_FLAGS
     out.access = (flags >> FILE_ACCESS) & (Access.READ | Access.WRITE)
     return 0
@@ -558,7 +573,7 @@ export class CombinedCalls implements Calls<Task> {
   }
   waitid(p: Task, idtype: number, id: number, options: number, out: ChildEvent): number {
     if (!(options & (WaitOption.EXITED | WaitOption.STOPPED | WaitOption.CONTINUED))) return -EINVAL
-    const which = idtype === WaitId.PID ? WaitFor.Pid : idtype === WaitId.PGID ? WaitFor.Group : WaitFor.Any
+    const which = waitFor(idtype)
     const result = this.kernel.wait(p.slot, which, id, !(options & WaitOption.NOHANG), this.out, (options & WaitOption.NOWAIT) !== 0)
     if (result < 0) return result
     const status = this.out[1]!

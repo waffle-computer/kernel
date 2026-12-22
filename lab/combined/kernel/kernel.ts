@@ -946,7 +946,9 @@ export class Kernel {
     const row = PROC_BASE + slot * P.WORDS
     this.update(() => {
       const old = this.words[row + P.Blocked]!
-      const next = how === MaskChange.Set ? set : how === MaskChange.Block ? old | set : old & ~set
+      let next = set
+      if (how === MaskChange.Block) next = old | set
+      if (how === MaskChange.Unblock) next = old & ~set
       this.set(row + P.Blocked, next & ~UNCATCHABLE)
       this.settle(row)
     })
