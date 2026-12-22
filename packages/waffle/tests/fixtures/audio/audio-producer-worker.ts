@@ -1,3 +1,4 @@
+import { WasmImportModule } from "../../../memory/wasm-format.js"
 import { createAbsentAudioGuest, createAudioGuest } from "../../../browser/audio/guest.js"
 import {
   AUDIO_ERRNO,
@@ -9,7 +10,6 @@ import {
   AudioStatusFlag,
   AudioStatusOutLayout,
   AudioWaitFlag,
-  RUNTIME_AUDIO_MODULE,
   type AudioConnection,
 } from "../../../browser/audio/protocol.js"
 
@@ -148,7 +148,7 @@ function runPlayback(
     () => memory,
     () => {},
   )
-  const api = guest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+  const api = guest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
   try {
     writeOpenDesc(memory, AudioDirection.PLAYBACK, STEREO_CHANNELS, 48_000)
     const openErr = api.open(DESC_PTR, OUT_PTR)
@@ -200,7 +200,7 @@ function runCapture(connection: AudioConnection, targetFrames: number) {
     () => memory,
     () => {},
   )
-  const api = guest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+  const api = guest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
   try {
     writeOpenDesc(memory, AudioDirection.CAPTURE, 1, 48_000)
     const openErr = api.open(DESC_PTR, OUT_PTR)
@@ -240,7 +240,7 @@ function runAbsent() {
     () => memory,
     () => {},
   )
-  const api = guest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioImportTable
+  const api = guest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
   writeOpenDesc(memory, AudioDirection.PLAYBACK, STEREO_CHANNELS, 48_000)
   const openErrno = api.open(DESC_PTR, OUT_PTR)
   const closeErrno = api.close(16)

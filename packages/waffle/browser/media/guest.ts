@@ -1,3 +1,4 @@
+import { WasmImportModule } from "../../memory/wasm-format.js"
 import {
   GrantRevocation,
   OpenClaim,
@@ -16,7 +17,16 @@ import { GPU_ERRNO, GPU_TERMINAL, GpuResourceError } from "../gpu/protocol.js"
 import { RecordRing, RingResultKind } from "../gpu/ring.js"
 import { LogicalAppend } from "../gpu/transport.js"
 import { ProcessError } from "../../core/control/errors.js"
-import { EBADF, EBUSY, EINTR, EINVAL, EMFILE, ENOBUFS, ENODEV } from "../../core/control/errno.js"
+import {
+  EBADF,
+  EBUSY,
+  EINTR,
+  EINVAL,
+  EMFILE,
+  ENOBUFS,
+  ENODEV,
+  SUCCESS,
+} from "../../core/control/errno.js"
 import {
   atomicsCompareExchange,
   atomicsExchange,
@@ -43,9 +53,9 @@ import {
 } from "../../proc/intrinsics.js"
 import { MediaArena } from "./arena.js"
 import {
+  FIRST_MEDIA_CLAIM,
   MEDIA_ARENA_LAYOUT,
   MEDIA_ERRNO,
-  MEDIA_IMPORT_MODULE,
   MediaArenaRole,
   MediaMessageType,
   type MediaConnection,
@@ -273,7 +283,7 @@ export function createAbsentMediaGuest(
   live: () => void,
 ): MediaGuest {
   const imports: WebAssembly.Imports = objectCreate(null)
-  imports[MEDIA_IMPORT_MODULE] = createMediaImports({
+  imports[WasmImportModule.RuntimeMedia] = createMediaImports({
     registry: ABSENT_REGISTRY,
     memory,
     live,
@@ -332,6 +342,7 @@ export function createMediaGuest(
     try {
       send({ __proto__: null, type: MediaMessageType.CLOSE, id: shared.id })
     } catch (error) {
+      rethrowStackExhaustion(error)
       if (!ignoreSendError) throw error
     }
   }
@@ -346,10 +357,9 @@ export function createMediaGuest(
     return reason !== undefined ? terminalErrnoOf(reason) : -EMFILE
   }
 
-  const registry: MediaConnectionRegistry = {
-    open(flags: number, outPtr: number): number {
-      const output = guestOutput(memory, outPtr, U32_BYTES)
-      if (flags !== 0) return MEDIA_ERRNO.invalid
+  const claimOpen = (): number => {
+    for (;;) {
+      live()
       if (atomicsLoad(revocation, GrantRevocation.flag)) {
         synchronize(entry)
         return MEDIA_ERRNO.pipe
@@ -360,9 +370,23 @@ export function createMediaGuest(
         entry.control,
         OpenControl.claim,
         OpenClaim.unopened,
-        OpenClaim.opening,
+        connection.claimToken,
       )
-      if (previous !== OpenClaim.unopened) return contendingOpenErrno(previous)
+      if (previous === OpenClaim.unopened) return SUCCESS
+      if (previous !== connection.claimToken) return contendingOpenErrno(previous)
+      // Only this thread's own interrupted open leaves its token here. The page clears the
+      // claim once the service has dropped that attempt.
+      if (interruptPending && interruptPending()) return -EINTR
+      atomicsWait(entry.control, OpenControl.claim, connection.claimToken, WAIT_SLICE_MS)
+    }
+  }
+
+  const registry: MediaConnectionRegistry = {
+    open(flags: number, outPtr: number): number {
+      const output = guestOutput(memory, outPtr, U32_BYTES)
+      if (flags !== 0) return MEDIA_ERRNO.invalid
+      const refused = claimOpen()
+      if (refused !== SUCCESS) return refused
       try {
         const openMsg: MediaOpen = {
           __proto__: null,
@@ -376,7 +400,7 @@ export function createMediaGuest(
         atomicsCompareExchange(
           entry.control,
           OpenControl.claim,
-          OpenClaim.opening,
+          connection.claimToken,
           OpenClaim.failed,
         )
         return atomicsLoad(entry.control, OpenControl.status)
@@ -388,8 +412,9 @@ export function createMediaGuest(
           // Post CANCEL_OPEN before returning -EINTR so invoke dispatches outside try/catch.
           try {
             send({ __proto__: null, type: MediaMessageType.CANCEL_OPEN, id: shared.id })
-          } catch {
-            /* Best-effort cancel notification before signal dispatch. */
+          } catch (error) {
+            rethrowStackExhaustion(error)
+            // A closed port cannot receive the cancellation.
           }
           return -EINTR
         }
@@ -401,12 +426,18 @@ export function createMediaGuest(
         atomicsCompareExchange(
           entry.control,
           OpenControl.claim,
-          OpenClaim.opening,
+          connection.claimToken,
           OpenClaim.failed,
         )
         return status
       }
-      atomicsCompareExchange(entry.control, OpenControl.claim, OpenClaim.opening, OpenClaim.open)
+      const claimed = atomicsCompareExchange(
+        entry.control,
+        OpenControl.claim,
+        connection.claimToken,
+        OpenClaim.open,
+      )
+      if (claimed !== connection.claimToken) return MEDIA_ERRNO.pipe
       dataViewSetUint32(output, 0, shared.id, true)
       return 0
     },
@@ -414,12 +445,10 @@ export function createMediaGuest(
     get(id: number): GuestMediaConnection {
       if (id !== shared.id) throw new ProcessError(EBADF, "Unknown media connection")
       const claim = atomicsLoad(entry.control, OpenControl.claim)
-      if (claim === OpenClaim.unopened || claim === OpenClaim.failed) {
-        throw new ProcessError(EBADF, "Unknown media connection")
-      }
       if (
-        claim === OpenClaim.opening &&
-        atomicsLoad(entry.control, OpenControl.status) === OpenStatus.pending
+        claim === OpenClaim.unopened ||
+        claim === OpenClaim.failed ||
+        claim <= FIRST_MEDIA_CLAIM
       ) {
         throw new ProcessError(EBADF, "Unknown media connection")
       }
@@ -432,24 +461,19 @@ export function createMediaGuest(
       const claim = atomicsLoad(entry.control, OpenControl.claim)
       if (claim === OpenClaim.unopened || claim === OpenClaim.failed) return -EBADF
       if (claim === OpenClaim.closed) return 0
-      if (
-        claim === OpenClaim.opening &&
-        atomicsLoad(entry.control, OpenControl.status) === OpenStatus.pending
-      ) {
-        return -EBADF
-      }
+      if (claim <= FIRST_MEDIA_CLAIM) return -EBADF
       retireShared(terminalReason, false)
       return 0
     },
 
     dispose(reason: number): void {
       const claim = atomicsLoad(entry.control, OpenControl.claim)
-      if (claim === OpenClaim.open || claim === OpenClaim.opening) retireShared(reason, true)
+      if (claim === OpenClaim.open || claim <= FIRST_MEDIA_CLAIM) retireShared(reason, true)
     },
   }
 
   const imports: WebAssembly.Imports = objectCreate(null)
-  imports[MEDIA_IMPORT_MODULE] = createMediaImports({
+  imports[WasmImportModule.RuntimeMedia] = createMediaImports({
     registry,
     memory,
     live,

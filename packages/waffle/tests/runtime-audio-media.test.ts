@@ -275,7 +275,8 @@ describe("Runtime lazy audio() and media() facades", () => {
       expect(mediaGrant.charges.every((charge) => charge.charged)).toBe(true)
       audioGrant.settleCharges({ everPosted: false, guestProven: true })
       mediaGrant.settleGuestStop({ everPosted: true, guestProven: true, exposed: false })
-      expect(mediaGrant.charges.every((charge) => !charge.charged)).toBe(true)
+      // The custom service saw these buffers. Their finalization receipts end the charges.
+      expect(mediaGrant.charges.every((charge) => charge.charged && !charge.deferred)).toBe(true)
       audioGrant.connection.port.close()
       mediaGrant.connection.port.close()
     }

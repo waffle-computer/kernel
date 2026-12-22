@@ -44,8 +44,6 @@ export interface EpochBlocksHost {
 export class EpochBlocks {
   /** The running operation's undo log. */
   undo: OpUndoLog | undefined
-  /** Extents a compaction is emptying. */
-  excludedExtents: ReadonlySet<number> | undefined
   /** Every block allocated since the last freeze, including ones a stage spill already wrote. */
   private allocated = new Set<bigint>()
   /** The same for the epoch whose root barrier is in flight. */
@@ -153,7 +151,7 @@ export class EpochBlocks {
 
   private reserve(group: ExtentLocalityGroup): bigint {
     return this.host.allocator.allocatePbn(
-      { group, excludeExtents: this.excludedExtents, reuseFirst: this.host.siteIsFull() },
+      { group, reuseFirst: this.host.siteIsFull() },
       this.host.blockLimit(),
       this.host.maxBlocks,
     )

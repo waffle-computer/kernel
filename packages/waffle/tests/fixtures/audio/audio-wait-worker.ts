@@ -1,3 +1,4 @@
+import { WasmImportModule } from "../../../memory/wasm-format.js"
 import { createAudioGuest } from "../../../browser/audio/guest.js"
 import {
   AUDIO_ERRNO,
@@ -5,7 +6,6 @@ import {
   AudioOpenFlag,
   AudioOpenOutLayout,
   AudioStatusOutLayout,
-  RUNTIME_AUDIO_MODULE,
   type AudioConnection,
   type AudioDirection,
 } from "../../../browser/audio/protocol.js"
@@ -106,7 +106,7 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
       () => memory,
       () => {},
     )
-    const api = guest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioWorkerTable
+    const api = guest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioWorkerTable
     self.postMessage({ phase: "waiting" })
     const result = api.wait(cmd.streamId, cmd.minFrames, cmd.timeoutNs, cmd.flags)
     guest.detach()
@@ -120,7 +120,7 @@ self.onmessage = (event: MessageEvent<WorkerCommand>) => {
       () => sessionMemory!,
       () => {},
     )
-    sessionApi = sessionGuest.imports[RUNTIME_AUDIO_MODULE] as unknown as AudioWorkerTable
+    sessionApi = sessionGuest.imports[WasmImportModule.RuntimeAudio] as unknown as AudioWorkerTable
     self.postMessage({ phase: "ready" })
     return
   }

@@ -10,7 +10,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 - [Descriptor flags](#descriptor-flags-and-duplication), [inheritance](#inherited-descriptor-list), [reopening](#reopen-an-existing-descriptor) and [terminals](#guest-pseudoterminals-tty)
 - [Paths](#byte-pathnames), [permissions](#inode-permission-query), [libc](#libc-profile-imports), [watches](#guest-filesystem-watches) and [locks](#advisory-file-locks)
 - [Memory groups](#memory-group-imports), [threads](#threaded-program-imports) and [notification waits](#mixed-notification-waits)
-- [Network and preview](#network-and-preview), [POSIX sockets](#kernel-posix-sockets-runtime_net) and [WebGPU](#webgpu-presentation)
+- [Network and preview](#network-and-preview), [POSIX sockets](#kernel-posix-sockets-runtime_net), [WebGPU](#webgpu-presentation) and [audio and media](#audio-and-media)
 
 ## Ownership
 
@@ -19,7 +19,7 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 ## Import index
 
 `bun run check:owners` compares the `runtime_proc`, `runtime_fs`, `runtime_shm`
-and `runtime_net` lists with their handler tables. The graphics imports below
+and `runtime_net` lists with their handler tables. The graphics, audio and media imports below
 are documented separately from those four checked sets.
 
 - `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `children_cpu_time`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `prlimit`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `inherited_fd`, `__waffle_fatal`
@@ -27,10 +27,75 @@ are documented separately from those four checked sets.
 - `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
 
+- `runtime_audio`: `open`, `write`, `read`, `wait`, `status`, `control`, `close`
+- `runtime_media`: `open`, `append`, `completions`, `arena_write`, `arena_read`, `close`
 - `runtime_gpu`: `open`, `append`, `completions`, `payload`, `close`
 - `runtime_window`: `surfaces`, `surface_info`
 
 Every guest address, length and count these imports and `wasi_snapshot_preview1` take is an unsigned 32-bit value. A shared memory can grow past 2 GiB, where an `i32` argument reaches JavaScript as a negative number, so each handler reads it with `>>> 0` before use. An iovec array that does not fit in memory is `EFAULT`.
+
+## Audio and media
+
+Pass a session from `(await runtime.audio()).createAudioSession({ playback: true })` as
+`audio` to `runtime.spawn` or `startCommand`. Capture requires `capture: true` and browser
+permission. For codecs, pass a session from `(await runtime.media()).createMediaSession()`
+as `media`. The command's descendants inherit the selections. Each image that imports a
+selected service gets a fresh grant, including after `exec`. Stopping the command revokes
+its grants. Disposing a session revokes its grants across commands.
+
+The default Preview 1 launcher accepts the imports below even without a session.
+An ungranted `open` returns `-ENODEV`. An image with a grant cannot fork (`-ENOSYS`).
+Imports alone do not prevent a fork. The stock WASI host cannot supply these imports.
+
+All arguments and results are `i32` except `timeout_ns`, a signed `i64`. A negative
+timeout waits indefinitely. Errors are negative WASI errno values. Blocking operations
+release their locks before dispatching signals. An interrupted wait returns `-EINTR`
+if the handler returns.
+
+### Audio streams
+
+`runtime_audio.open(desc, out)` reads five little-endian 32-bit words from `desc` in
+order. They specify direction (0 playback, 1 capture), channels, sample rate, ring capacity
+in frames and flags (bit 0 requires the exact rate). On success, `out` receives six words
+giving the stream ID, actual sample rate, channels, render quantum, prefill and capacity.
+The last three values count frames.
+
+A runtime has at most 16 open playback streams and 4 open capture streams across all its
+processes. Starting a program uses none of them. `open` returns `-EMFILE` at that limit, or when
+the image already uses every stream its session grants it. A closed stream counts until the
+mixer has released it. The buffers for an image's streams are allocated when it starts, so an
+image whose buffers do not fit in shared memory fails to start with `ENOMEM`.
+
+A signal cancels a pending `open`, which returns `-EINTR`. The same thread can retry at once: its
+next `open` in that direction first waits until the mixer has released the cancelled stream, and a
+signal interrupts that wait too. `open` does not wait for a stream that another thread cancelled,
+or for one that was closed.
+
+| Import                                    | Operation                                                                                                                                        |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `write(id, pcm, frames)`                  | Queue interleaved float32 playback and return the frame count written.                                                                           |
+| `read(id, pcm, frames)`                   | Copy captured float32 samples and return the frame count read.                                                                                   |
+| `wait(id, min_frames, timeout_ns, flags)` | Wait for playback space or captured frames. Bit 0 waits through suspension. Bit 1 waits for drain.                                               |
+| `status(id, out)`                         | Write six words for context state, available frames, free frames, xruns, latency in microseconds and flags, then a 64-bit processed frame count. |
+| `control(id, op, 0)`                      | Request drain (1) or drop buffered frames (2).                                                                                                   |
+| `close(id)`                               | Release the stream.                                                                                                                              |
+
+### Media connections
+
+`runtime_media.open(0, out)` writes the image's connection ID to `out`. Threads share
+one command queue and one completion queue. A concurrent second reader gets `-EBUSY`.
+
+`open` returns `-EMFILE` while another thread is opening the connection and once it is open. A
+signal cancels a pending `open`, which returns `-EINTR`. The same thread can retry at once: its
+next `open` first waits for the cancellation to finish, and a signal interrupts that wait too.
+
+| Import                                           | Operation                                                                                                       |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `append(id, cmd, len)`                           | Submit a framed codec command.                                                                                  |
+| `completions(id, dst, len, timeout_ns, written)` | Copy replies to guest memory and write the byte count to `written`.                                             |
+| `arena_write(id, handle, src, len)`              | Copy bytes to the upload arena and write four 32-bit words to `handle` for slot, generation, offset and length. |
+| `arena_read(id, handle, dst, len)`               | Claim and copy a download range using a handle from a reply.                                                    |
+| `close(id)`                                      | Close the shared connection.                                                                                    |
 
 ## WebGPU presentation
 
@@ -3068,7 +3133,7 @@ their `package.json`. The runtime package provides the integer, and every family
 family is released only against a runtime whose integer equals its own. Program release scripts in
 `waffle-computer/build-recipes` (and the shared manifest checker in
 `packages/waffle/tooling/host-interface.ts`) refuse missing, malformed, non-positive, non-safe and
-mismatched values, so every published `waffle-program-release/4` catalog records the
+mismatched values, so every published `waffle-program-release/5` catalog records the
 `runtime.waffleHostInterface` integer of the runtime it was qualified with.
 
 The runtime does not read the integer when it loads a family. A consumer can load any published
@@ -3103,7 +3168,7 @@ times to `FileStat` was such a change, and the Preview 1 time calls now do what 
 always asked for.
 
 Historical npm-packaged families declared `"@waffle-os/runtime": "*"` for package-manager placement
-only, without asserting a compatibility range; published `waffle-program-release/4` catalogs from
+only, without asserting a compatibility range; published `waffle-program-release/5` catalogs from
 `waffle-computer/build-recipes` instead record `runtime.waffleHostInterface` and `wafflify.revision`
 in `catalog.json`, and release qualification enforces exact integer equality against the pinned
 `@waffle-os/runtime` release independently of npm peer ranges.

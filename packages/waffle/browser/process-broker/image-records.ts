@@ -1,5 +1,7 @@
 import type { ContinuationImagePin } from "../../interrupt/companion-store.js"
 import type { ExecCaller } from "../../proc/table.js"
+import type { OwnedAudioGrant } from "../audio/protocol.js"
+import type { OwnedMediaGrant } from "../media/owner.js"
 import type { GraphicsGrant } from "../display/protocol.js"
 import type { MemberLease } from "../../group/state.js"
 import type { Headroom, Ticket } from "../../memory/reservations.js"
@@ -124,6 +126,8 @@ export interface RuntimeChild {
   revocationRefusal?: { readonly error: unknown }
   revoked?: boolean
   graphics?: GraphicsGrant
+  audio?: OwnedAudioGrant
+  media?: OwnedMediaGrant
   cleanup?(): void
   wake?(): void
   output?: TerminalOutputReader

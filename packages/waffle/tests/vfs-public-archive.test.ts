@@ -5,8 +5,6 @@ import {
   type ArchiveErrorCode,
   ArchiveError,
   ArchiveFrameKind,
-  DriverFileSpillBacking,
-  MemoryPageSpillBacking,
   bytesToHexLower,
   encodeBase64Url,
   encodeDirectoryFrame,
@@ -17,9 +15,9 @@ import {
   encodeHardlinkFrame,
   encodeHoleFrame,
   encodeManifestFrame,
-  exportWorkspaceArchive,
-  importWorkspaceArchive,
-} from "../vfs/archive/index.js"
+} from "../vfs/archive/format.js"
+import { exportWorkspaceArchive, importWorkspaceArchive } from "../vfs/archive/index.js"
+import { DriverFileSpillBacking, MemoryPageSpillBacking } from "../vfs/archive/paged-map.js"
 import { connectRuntimeView, createRuntime, type Runtime, type RuntimeOptions } from "../index.js"
 import { Sha256Hasher } from "../vfs/diskfs/crc32.js"
 import { FaultingMemoryDisk } from "../vfs/diskfs/disk.js"
