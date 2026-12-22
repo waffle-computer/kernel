@@ -182,6 +182,7 @@ export class Site implements StorageWatch {
   /** The step at which the last crash happened. */
   crashedAt: StorageStep | undefined
   private doomed: StorageStep | undefined
+  private pauses = 0
 
   constructor(
     private readonly world: World,
@@ -282,8 +283,12 @@ export class Site implements StorageWatch {
   }
 
   pause(time: number): Promise<void> {
+    this.pauses += 1
+    // Each in a queue of its own: events of one queue run in order, and a short pause of one tab would
+    // wait for a long one of another.
+    const queue = `pause:${this.pauses}`
     return new Promise((resolve) => {
-      this.world.schedule("pause", time * TICKS_PER_MS, resolve)
+      this.world.perform({ kind: "pause", queue, delay: time * TICKS_PER_MS, run: resolve })
     })
   }
 
