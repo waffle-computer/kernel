@@ -6,7 +6,7 @@ import {
   type ResolvePolicy,
   type ExpandedNames,
   type RetainedDirRef,
-  type WalkStop,
+  type FollowedLink,
   type WasiEngineHost,
 } from "../engine-helpers.js"
 import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
@@ -305,19 +305,13 @@ interface ProbeCandidateOutcome {
   readonly mayHaveMutated: boolean
 }
 
-function isProbeAbortError(host: Phase2DispatchHost, signal: AbortSignal, err: unknown): boolean {
-  if (signal.aborted || !host.canAdmit()) return true
-  if (!isVfsErrnoError(err)) return false
-  return err.errno === Errno.EINTR || err.errno === Errno.ECANCELED || err.errno === Errno.ESRCH
-}
-
 async function probeSingleCandidate(
   host: Phase2DispatchHost,
   req: Phase2OpRequest,
   cwd: RetainedDirRef | undefined,
   path: Uint8Array,
   opts: ProbeQueryOptions,
-  onMissing?: (stop: WalkStop) => void,
+  followed?: FollowedLink[],
 ): Promise<{ readonly status: number; readonly cacheable: boolean }> {
   const res = await probeAt(host.engine, [path], opts.wanted, {
     caller: req.caller,
@@ -326,20 +320,9 @@ async function probeSingleCandidate(
     hasMachineId: opts.hasMachineId,
     allowAbsolute: opts.allowAbsolute,
     expanded: opts.expanded,
-    onMissing,
+    followed,
   })
   return { status: res.statuses[0] ?? ProbeStatus.ERROR, cacheable: res.cacheable }
-}
-
-function resolveProbeLogicalPath(
-  host: Phase2DispatchHost,
-  req: Phase2OpRequest,
-  cwd: RetainedDirRef | undefined,
-  path: Uint8Array,
-  opts: ProbeQueryOptions,
-): Promise<string | undefined> {
-  const scopedCwd = opts.allowAbsolute && path[0] === SLASH ? undefined : cwd
-  return resolveLogicalPathForDir(host.engine, path, scopedCwd, req.caller)
 }
 
 async function probeCandidateWithLazy(
@@ -351,33 +334,31 @@ async function probeCandidateWithLazy(
   lazyPaths: LazyPathLookup,
   signal: AbortSignal,
 ): Promise<ProbeCandidateOutcome | undefined> {
-  let failed = false
+  // The limit is for the next path. This one gets its answer, however often it is walked again.
+  const repeats = { count: 0 }
+  let walk = opts
   const outcome = await lookUpLoading({
     engine: host.engine,
     lazyPaths,
     caller: req.caller,
+    path,
+    cwd: opts.allowAbsolute && path[0] === SLASH ? undefined : cwd,
+    confined: !opts.rooted,
+    signal,
+    cancelErrno: Errno.EINTR,
     canAdmit: () => host.canAdmit(),
-    asked: () => resolveProbeLogicalPath(host, req, cwd, path, opts),
     async attempt() {
-      let stop: WalkStop | undefined
-      const result = await probeSingleCandidate(host, req, cwd, path, opts, (at) => {
-        stop = at
-      })
-      return { result, missing: result.status === ProbeStatus.ENOENT, stop }
-    },
-    async load(matched) {
-      try {
-        await lazyPaths.materialize(matched, signal, Errno.EINTR)
-      } catch (err) {
-        if (isProbeAbortError(host, signal, err)) throw err
-        failed = true
-      }
-      return !failed
+      const followed: FollowedLink[] = []
+      repeats.count = 0
+      const result = await probeSingleCandidate(host, req, cwd, path, walk, followed)
+      opts.expanded.count += repeats.count
+      walk = { ...opts, expanded: repeats }
+      return { result, missing: result.status === ProbeStatus.ENOENT, followed }
     },
   })
   if (!outcome) return undefined
-  if (failed) return { status: ProbeStatus.ERROR, cacheable: false, mayHaveMutated: true }
-  const { result, retried, loadable } = outcome
+  const { result, retried, loadable, failure } = outcome
+  if (failure) return { status: ProbeStatus.ERROR, cacheable: false, mayHaveMutated: true }
   return {
     status: result.status,
     cacheable: result.cacheable && !loadable,
@@ -611,14 +592,14 @@ function runStatAtAttempt(
   host: Phase2DispatchHost,
   cwd: RetainedDirRef | undefined,
   req: Phase2OpRequest,
-  onMissing?: (stop: WalkStop) => void,
+  followed?: FollowedLink[],
 ): Promise<StatAtResult> {
   return statAtWithCacheability(host.engine, req.payload, {
     follow: (req.flags & StatFlagBit.FOLLOW) !== 0,
     caller: req.caller,
     cwd,
     rooted: (req.flags & StatFlagBit.ROOTED) !== 0,
-    onMissing,
+    followed,
   })
 }
 
@@ -633,31 +614,31 @@ async function handleStatAt(
   let epochBefore = host.currentNamespaceEpoch()
   const outcome = await withDirFd(host, contextKey, Number(req.arg0), async (cwd) => {
     if (!lazyPaths) {
-      return { result: await runStatAtAttempt(host, cwd, req), loadable: false }
+      const result = await runStatAtAttempt(host, cwd, req)
+      return { result, loadable: false, failure: undefined }
     }
     return lookUpLoading({
       engine: host.engine,
       lazyPaths,
       caller: req.caller,
+      path: req.payload,
+      cwd,
+      confined: (req.flags & StatFlagBit.ROOTED) === 0,
+      signal,
+      cancelErrno: Errno.EINTR,
       canAdmit: () => host.canAdmit(),
-      asked: () => resolveLogicalPathForDir(host.engine, req.payload, cwd, req.caller),
       async attempt() {
         epochBefore = host.currentNamespaceEpoch()
         lazyEpochAtLookup = lazyPaths.epoch
-        let stop: WalkStop | undefined
-        const result = await runStatAtAttempt(host, cwd, req, (at) => {
-          stop = at
-        })
-        return { result, missing: result.kind === StatAtResultKind.ENOENT, stop }
-      },
-      async load(matched) {
-        await lazyPaths.materialize(matched, signal, Errno.EINTR)
-        return true
+        const followed: FollowedLink[] = []
+        const result = await runStatAtAttempt(host, cwd, req, followed)
+        return { result, missing: result.kind === StatAtResultKind.ENOENT, followed }
       },
     })
   })
   if (!outcome) return
-  const { result: res, loadable } = outcome
+  const { result: res, loadable, failure } = outcome
+  if (failure) throw failure.error
   const epochAfter = host.currentNamespaceEpoch()
   const lazyChanged = lazyPaths !== undefined && lazyPaths.epoch !== lazyEpochAtLookup
   const cacheable =

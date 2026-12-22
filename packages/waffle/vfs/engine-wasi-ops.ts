@@ -15,6 +15,7 @@ import {
   type ResolvePolicy,
   type RetainedDirRef,
   type ExpandedNames,
+  type FollowedLink,
   type WalkStop,
   type WasiEngineHost,
 } from "./engine-helpers.js"
@@ -180,6 +181,8 @@ export async function statAtWithCacheability(
     readonly cwd?: RetainedDirRef
     readonly rooted?: boolean
     readonly onMissing?: (stop: WalkStop) => void
+    /** Receives every link followed on the way. */
+    readonly followed?: FollowedLink[]
     readonly expanded?: ExpandedNames
   } = {},
 ): Promise<StatAtResult> {
@@ -194,6 +197,7 @@ export async function statAtWithCacheability(
     allowMissingLeaf: true,
     onMountVisit,
     onMissing: options.onMissing,
+    followed: options.followed,
     expanded: options.expanded,
   }
   try {
@@ -335,8 +339,8 @@ export async function probeAt(
     /** The root has a machine ID, so it serves `/etc/machine-id` (core/synthetic-files.ts). */
     readonly hasMachineId?: boolean
     readonly expanded?: ExpandedNames
-    /** Receives the place where the walk of a missing path ends. */
-    readonly onMissing?: (stop: WalkStop) => void
+    /** Receives every link followed on the way to the last path walked. */
+    readonly followed?: FollowedLink[]
   } = {},
 ): Promise<ProbeAtResult> {
   const expanded = options.expanded ?? { count: 0 }
@@ -373,7 +377,7 @@ async function probeSinglePath(
     readonly allowAbsolute?: boolean
     readonly rooted?: boolean
     readonly hasMachineId?: boolean
-    readonly onMissing?: (stop: WalkStop) => void
+    readonly followed?: FollowedLink[]
   },
   expanded: ExpandedNames,
 ): Promise<{ readonly status: number; readonly cacheable: boolean }> {
@@ -386,7 +390,6 @@ async function probeSinglePath(
   let missing: WalkStop | undefined
   const onMissing = (stop: WalkStop): void => {
     missing = stop
-    options.onMissing?.(stop)
   }
   try {
     const res = await statAtWithCacheability(engine, path, {

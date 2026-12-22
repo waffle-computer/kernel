@@ -28,9 +28,11 @@ interface Case {
   /** Links the loader puts in place, instead of a file, when it is asked for their name. */
   readonly lazyLinks?: Readonly<Record<string, string>>
   readonly directories: readonly string[]
-  readonly prefix?: string
-  /** The loader finds nothing. */
-  readonly unknown?: boolean
+  readonly prefix?: string | readonly string[]
+  /** The loader finds nothing, or only the file with this name. */
+  readonly unknown?: boolean | string
+  /** The loader fails for this name. */
+  readonly failing?: string
 }
 
 /** What a guest gets from `lookup`, and the names the loader was asked for on the way. */
@@ -57,9 +59,10 @@ async function look(lookup: LazyLookup, { preopen, path, links, lazyLinks = {}, 
   for (const directory of rest.directories) await page.mkdirp(directory)
   for (const [name, target] of Object.entries(links)) await link(target, name)
   const loaded: string[] = []
-  page.registerLazyPaths({ prefixes: [rest.prefix ?? "/work/lazy"] }, async (name) => {
+  page.registerLazyPaths({ prefixes: [rest.prefix ?? "/work/lazy"].flat() }, async (name) => {
     loaded.push(name)
-    if (rest.unknown) return
+    if (rest.failing === name) throw new Error("no such file")
+    if (rest.unknown && rest.unknown !== name) return
     await page.mkdirp(name.slice(0, name.lastIndexOf("/")))
     const target = lazyLinks[name]
     if (target) await link(target, name)
@@ -176,4 +179,98 @@ describe("a file that is loaded when it is looked up", () => {
     })
     expect(seen).toEqual({ value, loaded: ["/work/dir/file"] })
   })
+
+  // `/lib` is a link to `/usr/lib` on most Linux systems, and programs are linked to `/lib/...`.
+  const libraries = { "/lib": "usr/lib" }
+  const byLibraryName: Readonly<Record<string, Case>> = {
+    "a link to it": {
+      preopen: "/",
+      path: "app/l",
+      links: { ...libraries, "/app/l": "/lib/x.so" },
+      directories: ["/usr/lib", "/app"],
+      prefix: "/lib",
+    },
+    "two links to it": {
+      preopen: "/",
+      path: "app/l",
+      links: { ...libraries, "/app/l": "m", "/app/m": "../lib/x.so" },
+      directories: ["/usr/lib", "/app"],
+      prefix: "/lib",
+    },
+    "a link beside it": {
+      preopen: "/",
+      path: "lib/l.so",
+      links: { ...libraries, "/usr/lib/l.so": "x.so" },
+      directories: ["/usr/lib"],
+      prefix: "/lib",
+    },
+  }
+  for (const [name, one] of Object.entries(byLibraryName)) {
+    test.each(LOOKUPS)(
+      `is loaded below a linked prefix by %s through ${name}`,
+      async (lookup, value) => {
+        expect(await look(lookup, one)).toEqual({ value, loaded: ["/lib/x.so"] })
+      },
+    )
+  }
+
+  test.each(LOOKUPS)(
+    "is loaded below a linked prefix by %s without a / preopen",
+    async (lookup, value) => {
+      const seen = await look(lookup, {
+        preopen: "/work",
+        path: "l",
+        links: { "/work/lib": "real", "/work/l": "lib/x" },
+        directories: ["/work/real"],
+        prefix: "/work/lib",
+      })
+      expect(seen).toEqual({ value, loaded: ["/work/lib/x"] })
+    },
+  )
+
+  for (const prefix of ["/", ["/work/dir", "/work/else"]]) {
+    test.each(LOOKUPS)(
+      `is loaded by %s by any of its names below ${prefix}`,
+      async (lookup, value) => {
+        const one: Case = {
+          preopen: "/",
+          path: "work/dir/file",
+          links: { "/work/dir": "else" },
+          directories: ["/work/else"],
+          prefix,
+        }
+        const asked = await look(lookup, { ...one, unknown: "/work/dir/file" })
+        expect(asked).toEqual({ value, loaded: ["/work/dir/file"] })
+        const landing = await look(lookup, { ...one, unknown: "/work/else/file" })
+        expect(landing).toEqual({ value, loaded: ["/work/dir/file", "/work/else/file"] })
+      },
+    )
+  }
+
+  test.each(LOOKUPS)(
+    "is loaded by %s after a load of another name failed",
+    async (lookup, value) => {
+      const seen = await look(lookup, {
+        preopen: "/",
+        path: "work/dir/file",
+        links: { "/work/dir": "else" },
+        directories: ["/work/else"],
+        prefix: ["/work/dir", "/work/else"],
+        failing: "/work/dir/file",
+      })
+      expect(seen).toEqual({ value, loaded: ["/work/dir/file", "/work/else/file"] })
+    },
+  )
+
+  test.each(["stat", "open", "probe"] as const)(
+    "is not looked for by %s outside the guest's directory",
+    async (lookup) => {
+      const links = { "/work/in/link": "gone/../../../lazy/s" }
+      for (const path of ["link", "gone/../../../lazy/s"]) {
+        const one = { preopen: "/work/in", path, links, directories: ["/work/in"], prefix: "/lazy" }
+        const missing = lookup === "probe" ? false : -ENOENT
+        expect(await look(lookup, one)).toEqual({ value: missing, loaded: [] })
+      }
+    },
+  )
 })

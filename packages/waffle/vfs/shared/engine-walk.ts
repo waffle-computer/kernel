@@ -221,6 +221,7 @@ export async function resolveUnifiedOnceOp(
   const curMount = parsed.absolute ? policy.rootMount : policy.startMount
   policy.onMountVisit?.(curMount.driver.kind)
   policy.trail?.startAt(parsed.absolute)
+  if (policy.followed) policy.followed.length = 0
   const curInode = parsed.absolute ? policy.rootDir : policy.startDir
   const startVirtualEtc = parsed.absolute
     ? policy.rootVirtualEtcParent === true
@@ -510,6 +511,7 @@ async function followSymlinkStep(
     rest,
   )
   if (absolute) policy.trail?.startAt(true)
+  policy.followed?.push({ target: link.target, left: namesBefore })
   if (policy.expanded) policy.expanded.count += rest.length - namesBefore
   const record = await nextMount.driver.getattr(policy.caller, nextInode)
   const entryVersion = await computeEntryVersionForDir(nextMount, nextInode, policy.caller)
