@@ -57,8 +57,8 @@ impl Remap {
                 Some(match operator {
                     $(Operator::$op $({ $($arg),* })? => if_admitted!(
                         $proposal,
-                        encode!($op [$($($arg)*)?] $($($arg)*)?),
-                        return self.unadmitted(operator)
+                        { encode!($op [$($($arg)*)?] $($($arg)*)?) },
+                        { return self.unadmitted(operator) }
                     ),)*
                     _ => return self.unadmitted(operator),
                 })

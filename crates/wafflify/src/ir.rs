@@ -209,12 +209,7 @@ pub fn validate(
         admission,
         function,
     )?;
-    let mut reader = pending.body.get_operators_reader()?;
-    while !reader.eof() {
-        let (op, offset) = reader.read_with_offset()?;
-        check::operator(&mut validator, offset, &op)?;
-    }
-    reader.finish()?;
+    check::operators(&mut validator, &mut pending.body.get_operators_reader()?)?;
     Ok(validator.into_allocations())
 }
 
