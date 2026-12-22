@@ -19,6 +19,9 @@ export interface Tabs {
 }
 export type Answer = (request: Request, path: string) => Response | Promise<Response>
 
+/** Firefox runs all isolated tabs of one site in one process, so one of them can't be killed alone unless it is told otherwise. */
+const OWN_PROCESSES = process.env.TABS_OWN_PROCESSES ? { "dom.ipc.processCount.webCOOP+COEP": 4 } : {}
+
 export async function openTabs(engine: Engine, answer: Answer): Promise<Tabs> {
   const scratch = await mkdtemp(`${SCRATCH}/wt-`)
   const server = Bun.serve({ port: 0, hostname: "127.0.0.1", idleTimeout: 60, fetch: (request) => answer(request, new URL(request.url).pathname) })
@@ -26,7 +29,7 @@ export async function openTabs(engine: Engine, answer: Answer): Promise<Tabs> {
   // OPFS needs a profile on disk in WebKit, and Chromium behaves differently without one after a clear.
   // Playwright's Firefox records a stack for every async step unless it is told not to. And with a process kept ready for the
   // next tab, nobody can tell which process a tab got.
-  const firefoxUserPrefs = engine === "firefox" ? { "javascript.options.asyncstack": false, "dom.ipc.processPrelaunch.enabled": false } : undefined
+  const firefoxUserPrefs = engine === "firefox" ? { "javascript.options.asyncstack": false, "dom.ipc.processPrelaunch.enabled": false, ...OWN_PROCESSES } : undefined
   const context: BrowserContext = await playwright[engine].launchPersistentContext(`${scratch}/profile`, { headless: true, executablePath: process.env.TABS_BROWSER ?? ENGINES[engine], firefoxUserPrefs })
   const origin = server.url.href
   return {

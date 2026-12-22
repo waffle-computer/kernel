@@ -77,7 +77,10 @@ async function round(way: string, leader: LabTab, follower: LabTab): Promise<str
   // Through the other tab's view, as a person there would see it. Today's view has terminals only, so there the leader is asked.
   const promised = await counts(MAIN ? leader : follower, "said said")
   const at = Date.now()
-  if (!WAYS[way]!(leader)) return "skipped: the tab has no process of its own"
+  if (!WAYS[way]!(leader)) {
+    if (process.env.TABS_OWN_PROCESSES) bad++
+    return "skipped: the tab has no process of its own"
+  }
   await inTime("the other tab leads", follower.call("until", "leading"))
   const prompt = await sh(follower, "echo hello")
   const works = Date.now() - at
@@ -97,6 +100,7 @@ try {
     for (let i = 0; i < Number(rounds); i++) {
       console.log(engine, MAIN ? "main" : "lab", way, await round(way, leader, follower))
       await leader.page.close().catch(() => undefined)
+      await inTime("the other tab leads", follower.call("until", "leading"))
       await sh(follower, "rm -rf /work/*; sync")
       leader = follower
       follower = await openTab()

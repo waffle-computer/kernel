@@ -4,8 +4,16 @@
 engine=$1 rounds=${2:-3}
 main=${TABS_CHECKOUT:?a checkout of the kernel}
 echo "load $(cut -d' ' -f1-3 /proc/loadavg)"
+run() { bun lab/tabs/handover.ts "$engine" "$rounds" "$@"; }
 for turn in 1 2; do
-  bun lab/tabs/handover.ts "$engine" "$rounds" close kill reload
-  TABS_MAIN=$main bun lab/tabs/handover.ts "$engine" "$rounds" close kill reload
+  if [ "$engine" = firefox ]; then
+    for side in "" "$main"; do
+      TABS_MAIN=$side run close reload
+      TABS_MAIN=$side TABS_OWN_PROCESSES=1 run kill
+    done
+    continue
+  fi
+  run close kill reload
+  TABS_MAIN=$main run close kill reload
 done
 echo "load $(cut -d' ' -f1-3 /proc/loadavg)"
