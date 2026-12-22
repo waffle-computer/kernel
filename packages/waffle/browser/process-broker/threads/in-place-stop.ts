@@ -27,6 +27,7 @@ import {
   InPlaceHandoffState,
   isInPlaceTargetEligible,
   watchIdleMainWorker,
+  type EndedWorkerStop,
   type InPlaceHandoff,
 } from "../exec/in-place.js"
 import type { InPlaceExecCandidate } from "../worker-plan.js"
@@ -202,7 +203,6 @@ export interface InPlaceStopHost {
   stopNotifications(child: RuntimeChild, errors: unknown[]): Promise<boolean>
   runStopPhysical(child: RuntimeChild, replacing: boolean): Promise<void>
   processesPrivate(): boolean
-  clearInPlace(successor: WorkerProcessTransport): void
 }
 
 interface UnwindPhaseResult {
@@ -404,17 +404,15 @@ async function stopRetiredForExposure(
   child: RuntimeChild,
   handoff: InPlaceHandoff,
   workerRecord: MainWorkerRecord,
-  stopIdle: () => Promise<void>,
+  stopIdle: () => EndedWorkerStop,
   adapter: RuntimeChild["adapter"],
 ): Promise<void> {
   const pid = child.context.pid
   if (!deps.processesPrivate()) exposeMainWorkerCharges(workerRecord)
   child.workerRecord = undefined
-  const successor = deps.transport.execSuccessor(pid)
-  if (successor) deps.clearInPlace(successor)
-  void handoff.close()
+  void handoff.evictForExposure()
   try {
-    await stopIdle()
+    await stopIdle().exited
   } finally {
     await settleStop(() => adapter?.terminate(), [])
     if (deps.children.get(pid) === child) deps.children.delete(pid)
@@ -510,7 +508,7 @@ export async function runInPlaceStopReplacing(
     }
     idleWatch.stop()
     try {
-      await stopIdle()
+      await stopIdle().exited
     } finally {
       await settleStop(() => adapter?.terminate(), [])
       if (deps.children.get(pid) === child) deps.children.delete(pid)

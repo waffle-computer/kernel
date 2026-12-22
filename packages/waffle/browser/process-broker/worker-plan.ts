@@ -285,26 +285,14 @@ export class WorkerAdmissions {
     return this.reserved.get(transport)?.preloaded !== undefined
   }
 
-  /** Whether `transport` holds an in-place exec Worker handoff from `reserveInPlace()`. */
+  /** Whether `transport` still gets the Worker that its in-place exec keeps. */
   hasInPlace(transport: WorkerProcessTransport): boolean {
-    return this.reserved.get(transport)?.inPlace !== undefined
+    return this.reserved.get(transport)?.inPlace?.canReuse() === true
   }
 
   /** Returns the reserved in-place exec handoff for `transport`, if any. */
   inPlaceFor(transport: WorkerProcessTransport): InPlaceHandoff | undefined {
     return this.reserved.get(transport)?.inPlace
-  }
-
-  /** Drops in-place handoff metadata when late exposure falls back to a fresh Worker. */
-  clearInPlace(transport: WorkerProcessTransport): void {
-    const reserved = this.reserved.get(transport)
-    if (!reserved?.inPlace) return
-    this.reserved.set(transport, {
-      ticket: reserved.ticket,
-      buffers: reserved.buffers,
-      sharedGuest: reserved.sharedGuest,
-      companion: reserved.companion,
-    })
   }
 
   /** Rollback owns the ticket until the launcher registers the child for cleanup. */

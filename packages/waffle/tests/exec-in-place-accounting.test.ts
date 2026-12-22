@@ -1663,8 +1663,9 @@ async function assertHeldFallbackToFreshWorker(
   worker1: ControlledSpareWorker,
   reservation: { release(): Promise<void> | void },
 ): Promise<void> {
-  h.launchGen2(pid, transport2)
+  const launching = h.retryingLaunch(h.installGen2(pid, transport2))
   onLaterMacrotask(() => worker1.completePhysicalExit())
+  await launching
   await reservation.release()
   expect(worker1.terminateCalls).toBe(1)
   expect(worker1.exited).toBe(true)
@@ -1808,11 +1809,11 @@ test(
           code: Signal.SIGINT,
         })
         h.transports.delete(pid)
-        const releasing = reservation.release()
-        onLaterMacrotask(() => worker1.completePhysicalExit())
-        await releasing
+        await reservation.release()
         // Calling release() a second time is idempotent and does not double-stop.
         await reservation.release()
+        // The release waits for no exit, and the memory comes back with it.
+        worker1.completePhysicalExit()
         h.terminalOutputs.retire(pid)
         await flushMicrotasks()
 
@@ -1850,9 +1851,8 @@ test(
         expect(() => h.launchGen2(pid, transport2)).toThrow("injected notification attach refusal")
         // Reservation closure STILL owns the HELD slot even after WeakMap entry was deleted in forLaunch()!
         h.transports.delete(pid)
-        const releasing = reservation.release()
-        onLaterMacrotask(() => worker1.completePhysicalExit())
-        await releasing
+        await reservation.release()
+        worker1.completePhysicalExit()
         h.terminalOutputs.retire(pid)
         await flushMicrotasks()
         expect(worker1.terminateCalls).toBe(1)
@@ -1918,9 +1918,8 @@ test(
         h.transports.delete(pid)
         h.images.transportChanged(pid)
 
-        const joining = Promise.all(h.images.stopAll())
-        onLaterMacrotask(() => worker1.completePhysicalExit())
-        await joining
+        await Promise.all(h.images.stopAll())
+        worker1.completePhysicalExit()
         await reservation.release()
         h.terminalOutputs.retire(pid)
         await flushMicrotasks()
@@ -1950,9 +1949,8 @@ test(
         await stopping
 
         h.transports.delete(pid)
-        const allStopped = Promise.all(h.images.stopAll())
-        onLaterMacrotask(() => worker1.completePhysicalExit())
-        await allStopped
+        await Promise.all(h.images.stopAll())
+        worker1.completePhysicalExit()
         await reservation.release()
         h.terminalOutputs.retire(pid)
         await flushMicrotasks()
@@ -2565,6 +2563,131 @@ test(
   SUBPROCESS_TEST_MS,
 )
 
+/** Embedder code can now reach the processes, so the exec gives up the Worker it was keeping. */
+async function exposeHeldWorker(
+  h: ReturnType<typeof createInPlaceBrokerHarness>,
+  worker1: ControlledSpareWorker,
+): Promise<void> {
+  h.images.exposeAllThreadParks()
+  h.workers.disableMainSpare()
+  for (const worker of h.createdWorkers) {
+    if (worker !== worker1) worker.completePhysicalExit()
+  }
+  await h.workers.settleMainSpare()
+  expect(worker1.terminateCalls).toBe(1)
+  expect(worker1.exited).toBe(false)
+}
+
+test(
+  "an exec exposed while HELD waits for the old Worker's slot, then starts one successor",
+  async () => {
+    let privateRuntime = true
+    let slots = Number.POSITIVE_INFINITY
+    const h = createInPlaceBrokerHarness({
+      processesPrivate: () => privateRuntime,
+      slots: () => slots,
+    })
+    try {
+      const { pid, transport2, worker1, reservation } = await holdInPlaceWorker(h)
+      privateRuntime = false
+      await exposeHeldWorker(h, worker1)
+      // The old Worker still has one of the two slots that the new program and its relay need.
+      slots = 2
+      const made = h.createdWorkers.length
+      const launching = h.retryingLaunch(h.installGen2(pid, transport2))
+      await flushMicrotasks()
+      expect(h.createdWorkers).toHaveLength(made)
+      worker1.completePhysicalExit()
+      await launching
+      await reservation.release()
+
+      expect(
+        h.createdWorkers.slice(made).filter(({ posted }) => posted.some(isBootstrapMessage)),
+      ).toHaveLength(1)
+      expect(h.notifyWorkers).toHaveLength(2)
+      expect(h.notifyWorkers.map((relay) => relay.terminated)).toEqual([true, false])
+      expect(worker1.terminateCalls).toBe(1)
+      expect(h.ledger.snapshot().debtBytes).toBe(0)
+    } finally {
+      slots = Number.POSITIVE_INFINITY
+      await h.dispose()
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+test(
+  "a killed exec stops waiting for a Worker that never leaves, whose memory stays charged until it does",
+  async () => {
+    const h = createInPlaceBrokerHarness()
+    try {
+      const { pid, transport2, worker1, reservation } = await holdInPlaceWorker(h)
+      h.workers.disableMainSpare()
+      for (const worker of nonFirst(h.createdWorkers)) worker.completePhysicalExit()
+      await h.workers.settleMainSpare()
+      const made = h.createdWorkers.length
+      const context = h.installGen2(pid, transport2)
+      const launching = Promise.resolve(h.retryingLaunch(context))
+      await flushMicrotasks()
+      expect(worker1.terminated).toBe(true)
+      expect(h.workers.holdsFills).toBe(true)
+
+      h.kill(context)
+      await expect(launching).rejects.toMatchObject({ errno: ProcessErrno.SRCH })
+      await reservation.release()
+      await Promise.all(h.images.stopAll())
+      expect(worker1.exited).toBe(false)
+      expect(h.workers.holdsFills).toBe(false)
+      expect(h.createdWorkers).toHaveLength(made)
+      expect(h.reports).toEqual([])
+
+      const charged = h.ledger.snapshot().reservedBytes
+      worker1.completePhysicalExit()
+      await flushMicrotasks()
+      expect(h.ledger.snapshot().reservedBytes).toBeLessThan(charged)
+      expect(h.ledger.snapshot().debtBytes).toBe(0)
+    } finally {
+      await h.dispose()
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
+
+for (const killed of [false, true]) {
+  test(
+    `an exec whose old Worker cannot be stopped starts nothing and tells the page once${killed ? ", also when killed first" : ""}`,
+    async () => {
+      const refusal = new Error("terminate refused")
+      const h = createInPlaceBrokerHarness()
+      try {
+        const { pid, transport2, worker1, reservation } = await holdInPlaceWorker(h)
+        const stop = Promise.withResolvers<void>()
+        spyOn(worker1, "terminate").mockReturnValue(stop.promise as never)
+        h.workers.disableMainSpare()
+        for (const worker of nonFirst(h.createdWorkers)) worker.completePhysicalExit()
+        await h.workers.settleMainSpare()
+        const made = h.createdWorkers.length
+        const context = h.installGen2(pid, transport2)
+        const launching = Promise.resolve(h.retryingLaunch(context))
+        await flushMicrotasks()
+        if (killed) h.kill(context)
+        stop.reject(refusal)
+        if (killed) await expect(launching).rejects.toMatchObject({ errno: ProcessErrno.SRCH })
+        else await expect(launching).rejects.toBe(refusal)
+        await expect(Promise.resolve(reservation.release())).rejects.toBe(refusal)
+        // The supervisor reports the failed launch of a process that still lives.
+        expect(h.reports).toEqual(killed ? [refusal] : [])
+        expect(h.createdWorkers).toHaveLength(made)
+        expect(h.workers.holdsFills).toBe(false)
+        expect(h.ledger.snapshot().debtBytes).toBeGreaterThan(0)
+      } finally {
+        await h.dispose()
+      }
+    },
+    SUBPROCESS_TEST_MS,
+  )
+}
+
 for (const [ending, refusal] of [
   ["the program is killed", undefined],
   ["the spare cannot be stopped", new Error("terminate refused")],
@@ -2593,6 +2716,44 @@ for (const [ending, refusal] of [
     SUBPROCESS_TEST_MS,
   )
 }
+
+test(
+  "an exec into a graphics program exposed while HELD takes its one grant after the old Worker left",
+  async () => {
+    let privateRuntime = true
+    const h = createInPlaceBrokerHarness({
+      processesPrivate: () => privateRuntime,
+      successorModule: GRAPHICS_MODULE,
+    })
+    const oldWorkerLeft: boolean[] = []
+    const noGrant = new Error("this test has no display")
+    const rootFor = spyOn(h.commands, "rootFor")
+    try {
+      const { pid, transport1, transport2, worker1, reservation } = await holdInPlaceWorker(h)
+      const display = {}
+      const session = registerSession(display, new AbortController().signal, () => {
+        oldWorkerLeft.push(worker1.exited)
+        throw noGrant
+      })
+      const { id } = installCommandGraphics(transport1, session, display as RuntimeDisplay)
+      rootFor.mockReturnValue(transport1)
+      h.table.get(pid)!.commandGraphics = { id, active: () => true }
+      privateRuntime = false
+      await exposeHeldWorker(h, worker1)
+
+      const context = h.installGen2(pid, transport2)
+      const launching = Promise.resolve().then(() => h.retryingLaunch(context))
+      onLaterMacrotask(() => worker1.completePhysicalExit())
+      await expect(launching).rejects.toBe(noGrant)
+      expect(oldWorkerLeft).toEqual([true])
+      await reservation.release()
+    } finally {
+      rootFor.mockRestore()
+      await h.dispose()
+    }
+  },
+  SUBPROCESS_TEST_MS,
+)
 
 const SHARED_BYTES = guestModule({ imports: [spawnImport], initial: [] })
 const SHARED_MODULE = new WebAssembly.Module(SHARED_BYTES)
@@ -2637,6 +2798,91 @@ test(
   },
   SUBPROCESS_TEST_MS,
 )
+
+/** What a page does to an exec's Worker, and when. */
+const LOST_WORKER = {
+  BEFORE_STOP: "before the old program stops",
+  RETIRING: "while the old program retires",
+  HELD: "while its Worker is held",
+} as const
+
+for (const phase of Object.values(LOST_WORKER)) {
+  test(
+    `an exec that loses its Worker ${phase} keeps the memory it was promised`,
+    async () => {
+      let privateRuntime = true
+      const h = createInPlaceBrokerHarness({ processesPrivate: () => privateRuntime })
+      const expose = async () => {
+        privateRuntime = false
+        h.images.exposeAllThreadParks()
+        h.workers.disableMainSpare()
+        for (const worker of nonFirst(h.createdWorkers)) worker.completePhysicalExit()
+        await h.workers.settleMainSpare()
+      }
+      // Another program asks for everything that is free the moment the old Worker is gone. The mock
+      // VFS connects at the launch. Production already staged this lane.
+      const takeRest = () => {
+        const free = h.ledger.snapshot().availableBytes! - MOCK_LANE_BYTES
+        return h.reservations.reserveBuffers([{ kind: "fixed-buffer", length: bytes(free) }])
+      }
+      let rest: ReturnType<typeof takeRest> | undefined
+      const { workerExited } = h.pipeReturns
+      const exited = spyOn(h.pipeReturns, "workerExited")
+      try {
+        const { pid, transport1, worker1 } = await h.launchGen1()
+        const { transport2, reservation } = h.reserveGen2(pid, transport1)
+        const retireGate = Promise.withResolvers<void>()
+        if (phase === LOST_WORKER.RETIRING) h.vfsHooks.retireOwnerGate = retireGate.promise
+        if (phase === LOST_WORKER.BEFORE_STOP) await expose()
+        const stopping = h.images.stopReplacing(
+          pid,
+          transport1.generation,
+          new AbortController().signal,
+        )
+        await flushMicrotasks()
+        if (phase !== LOST_WORKER.BEFORE_STOP) {
+          worker1.deliverMessage({
+            type: WorkerMessageType.EXEC_UNWOUND,
+            generation: transport1.generation,
+          })
+        }
+        await flushMicrotasks()
+        if (phase === LOST_WORKER.RETIRING) {
+          await expose()
+          retireGate.resolve()
+        }
+        if (phase !== LOST_WORKER.HELD) onLaterMacrotask(() => worker1.completePhysicalExit())
+        await stopping
+        if (phase === LOST_WORKER.HELD) await expose()
+        else rest = takeRest()
+
+        const launching = h.retryingLaunch(h.installGen2(pid, transport2))
+        if (phase === LOST_WORKER.HELD) {
+          exited.mockImplementation((...args) => {
+            workerExited.apply(h.pipeReturns, args)
+            rest ??= takeRest()
+          })
+          worker1.completePhysicalExit()
+        }
+        await launching
+        await reservation.release()
+        expect(rest).toBeDefined()
+        expect(
+          h.createdWorkers.filter((w) => w !== worker1 && w.posted.some(isBootstrapMessage)),
+        ).toHaveLength(1)
+        // The launch used up what was kept for it. Only the other program holds a promise now.
+        expect(
+          h.ledger.snapshot().holders.filter(({ label }) => label === "headroom"),
+        ).toHaveLength(1)
+      } finally {
+        rest?.release()
+        exited.mockRestore()
+        await h.dispose()
+      }
+    },
+    SUBPROCESS_TEST_MS,
+  )
+}
 
 function nonFirst(workers: readonly ControlledSpareWorker[]): readonly ControlledSpareWorker[] {
   return workers.slice(1)
