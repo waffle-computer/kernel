@@ -23,7 +23,7 @@ const OPEN_POLL_MS = 2
 /** Another handle has the file. WebKit has a name of its own for it. */
 const TAKEN = ["NoModificationAllowedError", "InvalidStateError"]
 
-export type ToDisk = { readonly lineUp: LineUp } | { readonly mount: DiskSetup } | { readonly back: true } | { readonly withdraw: true }
+export type ToDisk = { readonly lineUp: LineUp } | { readonly mount: DiskSetup } | { readonly back: true } | { readonly withdraw: true } | { readonly reopen: true }
 interface Openable { createSyncAccessHandle(): Promise<Handle> }
 interface Mounted {
   readonly setup: DiskSetup
@@ -39,6 +39,7 @@ let waiting = new AbortController()
 let handle: Handle
 let file: OwnedFile
 let mounted: Mounted | undefined
+let reopenNow = Promise.withResolvers<void>()
 
 const tell = (news: DiskNews, more: Omit<FromDisk, "news"> = {}): void => postMessage({ news, ...more } satisfies FromDisk)
 
@@ -134,7 +135,7 @@ async function work({ setup, disk, kernel }: Mounted): Promise<void> {
   for (;;) {
     runDisk(w, setup.at, STORE_OWNER, disk, sleeper(w, kernel, setup.napMs || Infinity), () => Atomics.load(orders, OrderWord.ORDER) !== Order.NONE)
     const order = Atomics.exchange(orders, OrderWord.ORDER, Order.NONE)
-    if (order === Order.REOPEN && (await reopen())) continue
+    if (order === Order.PAUSE && (await reopen())) continue
     if (order === Order.AWAY || order === Order.END) giveUp(disk, orders, order === Order.END ? DiskNews.ENDED : DiskNews.AWAY)
     return
   }
@@ -149,8 +150,10 @@ function giveUp(disk: SharedDisk, orders: Int32Array, news: DiskNews): void {
   tell(news)
 }
 
-/** The lock is still ours, so usually nobody else has written. */
+/** Once the page knows that the volume is still there. The lock is still ours, so usually nobody else has written. */
 async function reopen(): Promise<boolean> {
+  await reopenNow.promise
+  reopenNow = Promise.withResolvers()
   try {
     handle.close()
   } catch {
@@ -215,5 +218,6 @@ addEventListener("message", ({ data }: MessageEvent<ToDisk>) => {
     lineUp().catch(fail)
   } else if ("mount" in data) mount(data.mount).catch(fail)
   else if ("withdraw" in data) waiting.abort()
+  else if ("reopen" in data) reopenNow.resolve()
   else back().catch(fail)
 })

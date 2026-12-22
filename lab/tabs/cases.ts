@@ -34,10 +34,18 @@ async function open(volume: string): Promise<LabTab> {
   await inTime("open", tab.call("open", volume))
   return tab
 }
+/** Wait until the program has saved more than `before` records, and say how many. */
+async function more(tab: LabTab, before: number): Promise<number> {
+  for (const end = Date.now() + HANG_MS; Date.now() < end; await Bun.sleep(20)) {
+    const now = await said(tab)
+    if (now > before) return now
+  }
+  return before
+}
 /** A program that writes and syncs one record after the other, in the background of the tab it began in. */
 const record = async (tab: LabTab): Promise<void> => {
   await tab.call("begin", "files record rec 100000 >said")
-  await Bun.sleep(300)
+  await more(tab, 0)
 }
 function check(what: string, isRight: boolean, more: unknown): void {
   if (!isRight) bad++
@@ -59,8 +67,7 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
     await tab.call("hidden", false)
     await until(tab, "leading")
     const backMs = Date.now() - again
-    await Bun.sleep(300)
-    const after = await said(tab)
+    const after = await more(tab, before)
     check("programs go on after a hidden time", after > before && (await verify(tab)) >= after, { before, after, awayMs, backMs })
     await tab.page.close()
   },
@@ -101,8 +108,7 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
     await record(first)
     const before = await said(second)
     await first.call("hidden", true)
-    await Bun.sleep(300)
-    const after = await said(second)
+    const after = await more(second, before)
     const [one, two] = [await state(first), await state(second)]
     check("a hidden leader goes on, and the other tab still sees it", after > before && one.state === "leading" && two.state === "following", { before, after, first: one.state, second: two.state })
     await first.page.close()
@@ -120,8 +126,7 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
     }
     await until(tab, "leading")
     const before = await said(tab)
-    await Bun.sleep(300)
-    const after = await said(tab)
+    const after = await more(tab, before)
     check("twenty short looks away", after > before, { before, after })
     await tab.page.close()
   },
@@ -136,8 +141,7 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
     await saw.page.close()
     await first.call("hidden", false)
     await until(first, "leading")
-    await Bun.sleep(300)
-    const after = await said(first)
+    const after = await more(first, before)
     const { story } = await state(first)
     check("programs live on when another tab only looked", there >= before && after > before && story.length === 0, { before, there, after, story })
     await first.page.close()
@@ -183,8 +187,7 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
     const alone = await state(first)
     await first.call("hidden", false)
     await until(first, "leading")
-    await Bun.sleep(300)
-    const after = await said(first)
+    const after = await more(first, before)
     const { story } = await state(first)
     const right = between.state === "away" && alone.state === "away" && after > before && story.length === 0
     check("a hidden tab gives up its place, and its programs live on", right, { between: between.state, alone: alone.state, before, after, story })

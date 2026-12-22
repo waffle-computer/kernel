@@ -11,8 +11,11 @@ export const Order = {
   NONE: 0,
   /** Save, close the file, let the lock go, and wait for the message `back`. */
   AWAY: 1,
-  /** The handle may be dead: open the same file again under the lock it still has. */
-  REOPEN: 2,
+  /**
+   * The storage is gone or was started again, and the page is finding out which. Come back to the event loop and touch nothing:
+   * Firefox does not finish a clear before this Worker has heard that its file is closed. The message `reopen` says to go on.
+   */
+  PAUSE: 2,
   /** Save, close, let go, for good. */
   END: 3,
   /** The site's data is gone: come back at once and touch nothing. */

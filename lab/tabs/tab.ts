@@ -69,6 +69,8 @@ export class Tab {
   private readonly checks = setInterval(() => void this.checkFile(), CHECK_MS)
   /** The storage process was started again while this tab could not open its file anew yet. */
   private isShaken = false
+  /** The disk Worker waits for the message `reopen`. */
+  private isPaused = false
   /** Disk Workers that failed one after the other. */
   private failures = 0
   private listeners: ((news: FromDisk) => void)[] = []
@@ -104,6 +106,7 @@ export class Tab {
   private getInLine(): void {
     this.become(TabState.FOLLOWING)
     this.orders = newOrders()
+    this.isPaused = false
     this.disk = new Worker("/disk-worker.js", { type: "module" })
     this.disk.onmessage = ({ data }: MessageEvent<FromDisk>) => this.hear(data)
     this.disk.onerror = (event) => console.error("disk Worker:", event.message)
@@ -255,9 +258,10 @@ export class Tab {
 
   /** The browser has closed the records. Either everything is gone, or its storage process was started again. */
   private async lookAgain(): Promise<void> {
+    this.isShaken = true
+    if (this.state === TabState.LEADING) this.pause()
     const found = await this.findAgain()
     if (found?.file !== this.record.file) return this.cleared()
-    this.isShaken = true
     if (this.state === TabState.LEADING) this.reopen()
   }
   /** While a clear or a restart is still going on, a new connection can fail as well. */
@@ -289,9 +293,17 @@ export class Tab {
       await this.cleared()
     }
   }
+  /** One order for each message, or the disk Worker would stop again and hear nothing. */
+  private pause(): void {
+    if (this.isPaused) return
+    this.isPaused = true
+    this.order(Order.PAUSE)
+  }
   private reopen(): void {
     this.isShaken = false
-    this.order(Order.REOPEN)
+    this.pause()
+    this.isPaused = false
+    this.tell({ reopen: true })
   }
   /** Let go of the old file before a new tab writes. Nothing is saved: the file does not belong to the site any more. */
   private async cleared(): Promise<void> {

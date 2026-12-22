@@ -24,6 +24,8 @@ export async function buildTabs(out: string): Promise<void> {
   if (!built.success) throw new Error(built.logs.join("\n"))
 }
 
+/** `files` with its receipt, which main asks for: `bun lab/combined/guests/build.ts lab/combined/guests/files.c SYSROOT PREPARE.wasm` there. */
+const MAIN_GUEST = `${process.env.TABS_PACK ?? "/work/tmp/redesign-tabs-pack"}/guests-main/files.wasm`
 /** Today's runtime from a checkout, with the same test programs. */
 const MAIN_WORKERS = ["fs-worker", "opfs-io-worker", "preview1-worker", "notification-worker", "process-owner-worker"]
 async function buildMain(out: string, checkout: string): Promise<void> {
@@ -36,7 +38,8 @@ async function buildMain(out: string, checkout: string): Promise<void> {
   await cp(`${root}/interrupt/wafflify.wasm`, `${out}/wafflify.wasm`)
   const { programs } = (await Bun.file(`${PROGRAMS}/manifest.json`).json()) as { programs: { id: string; path: string; aliases: string[]; prepared?: unknown }[] }
   const released = programs.filter(({ id }) => MAIN_PROGRAMS.includes(id)).map((row) => ({ ...row, url: `/programs/${row.id}.wasm` }))
-  const files = { id: "files", path: "/usr/bin/files", aliases: [], url: "/files.wasm" }
+  const prepared: unknown = await Bun.file(`${MAIN_GUEST}.json`).json()
+  const files = { id: "files", path: "/usr/bin/files", aliases: [], url: "/files.wasm", prepared }
   await Bun.write(`${out}/programs.json`, JSON.stringify([...released, files]))
 }
 const MAIN_PROGRAMS = ["dash", "cp", "rm", "mkdir", "cat", "echo"]
@@ -51,6 +54,7 @@ export async function openTabsLab(engine: Engine, main?: string): Promise<TabsLa
     const program = /^\/programs\/([\w.-]+)$/.exec(path)?.[1]
     if (program) return `${PROGRAMS}/${program}`
     const name = path.slice(1)
+    if (main && name === "files.wasm") return MAIN_GUEST
     if (guests.has(name)) return `${GUESTS}/${name}`
     if (main) return `${dist}/${name.replace(/^main\//, "")}`
     if (name === "wafflify.wasm") return WAFFLIFY
