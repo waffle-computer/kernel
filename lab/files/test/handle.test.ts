@@ -634,6 +634,38 @@ test("a sign that meant nothing does not keep the disk Worker awake for good", a
   expect(how).toBe(FINISHED)
 }, 60_000)
 
+test("many changed pages are written without a flush. When the disk does not take them, its Worker sleeps until the next try", async () => {
+  const memory = new MemoryFile()
+  const how = await run(new EndingFile(memory), function* (system) {
+    const { store, w, naps, disk } = system
+    put(store, "/a", 1)
+    yield* sync(system)
+    const { flushes } = memory
+    const many = (disk.at.pages >> 2) + 1
+    put(store, "/b", 2, many)
+    yield
+    expect(w[Head.DIRTY_PAGE_COUNT]).toBe(0)
+    expect(memory.flushes).toBe(flushes)
+    // Not saved yet, so not forgotten either.
+    expect(naps.at(-1)).toBeLessThan(1000)
+    while (memory.flushes === flushes) yield
+    memory.isDiskFull = true
+    put(store, "/c", 3, many)
+    yield* sync(system, -Errno.NOSPC)
+    const slept = naps.length
+    const until = performance.now() + 200
+    // The time does not pass here while it sleeps, so it wakes at once each time. Only how long it wanted to sleep counts.
+    while (performance.now() < until) yield
+    expect(w[Head.DIRTY_PAGE_COUNT]).toBeGreaterThan(disk.at.pages >> 2)
+    expect(naps.length).toBeGreaterThan(slept)
+    expect(Math.max(...naps.slice(slept))).toBeGreaterThan(100)
+    memory.isDiskFull = false
+    yield* sync(system)
+    expect([valueOf(store, "/b", many), valueOf(store, "/c", many)]).toEqual([2, 3])
+  })
+  expect(how).toBe(FINISHED)
+})
+
 test("a clear that nobody noticed is found out a second later", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = await run(file, function* (system) {

@@ -177,6 +177,17 @@ test.each(SEEDS)("the shared store answers as the tree does, seed %p, %p", (seed
         ask(`names of row ${directory}`)
         return opened.disk.loader.names(directory)
       },
+      // Written and not flushed, so a crash still shows the last commit. With too much of that it is a commit after all.
+      room: (pages) => {
+        ask("room in memory")
+        let errno = 0
+        saving(opened, () => {
+          const { flushes } = opened.disk
+          errno = opened.disk.loader.room!(pages)
+          return opened.disk.flushes === flushes ? 1 : errno
+        })
+        return errno
+      },
     }
   }
   const open: number[][] = []

@@ -1481,9 +1481,10 @@ export class SharedStore implements Store {
       if (errno < 0) return errno
     }
   }
-  /** Pages for a file in memory come free without a commit. Everything else that is missing waits for one. */
+  /** What is missing in memory comes free without a commit. Only a full disk has to be asked with one. */
   private askForRoom(ino: number): number {
-    if (this.isShortOfPages && this.loader?.room && this.volumeOf(ino) !== FIRST_VOLUME) return this.loader.room(roomForStep(this.at))
+    const needsDisk = this.isDiskFull() && this.volumeOf(ino) === FIRST_VOLUME
+    if (this.loader?.room && !needsDisk) return this.loader.room(this.isShortOfPages ? roomForStep(this.at) : 0)
     return this.isStillFull() ? 0 - load(this.w, Head.FULL) : this.onSync()
   }
 
