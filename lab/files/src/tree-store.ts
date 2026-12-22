@@ -98,7 +98,7 @@ export class TreeStore implements Store {
   }
 
   open(dir: number, path: string, flags: number, mode: number): number {
-    const node = (flags & OpenFlag.CREAT) !== 0 ? this.openCreating(dir, path, flags, mode) : this.find(dir, path, (flags & OpenFlag.NOFOLLOW) === 0)
+    const node = (flags & OpenFlag.CREAT) !== 0 ? this.openCreating(dir, path, flags, mode, 0) : this.find(dir, path, (flags & OpenFlag.NOFOLLOW) === 0)
     if (!node) return this.failed
     if (node.type === FileType.LINK && (flags & OpenFlag.PATH) === 0) return -Errno.LOOP
     if (node.type !== FileType.DIR && (flags & OpenFlag.DIRECTORY) !== 0) return -Errno.NOTDIR
@@ -111,7 +111,7 @@ export class TreeStore implements Store {
     return slot
   }
 
-  private openCreating(dir: number, path: string, flags: number, mode: number): Node | undefined {
+  private openCreating(dir: number, path: string, flags: number, mode: number, depth: number): Node | undefined {
     if ((flags & OpenFlag.DIRECTORY) !== 0) return this.fail(Errno.INVAL)
     const parent = this.parentOf(dir, path)
     if (!parent) return undefined
@@ -119,7 +119,7 @@ export class TreeStore implements Store {
     const old = parent.entries!.get(name)
     if (old) {
       if ((flags & OpenFlag.EXCL) !== 0) return this.fail(Errno.EXIST)
-      if (old.node.type === FileType.LINK) return this.openCreating(parent.ino, old.node.target, flags, mode)
+      if (old.node.type === FileType.LINK) return depth >= LOOP_MAX ? this.fail(Errno.LOOP) : this.openCreating(parent.ino, old.node.target, flags, mode, depth + 1)
       if (old.node.type === FileType.DIR) return this.fail(Errno.ISDIR)
       return old.node
     }
@@ -415,7 +415,9 @@ export class TreeStore implements Store {
     return (path.charCodeAt(0) === 47 ? this.root : this.nodes.get(dir)) ?? this.fail(Errno.NOENT)
   }
 
+  private links = 0
   private walk(dir: number, path: string, end: number, follow: boolean, depth: number): Node | undefined {
+    if (depth === 0) this.links = 0
     let node = this.start(dir, path)
     let at = 0
     while (node && at < end) {
@@ -439,7 +441,8 @@ export class TreeStore implements Store {
     const node = from.entries.get(name)?.node
     if (!node) return this.fail(Errno.NOENT)
     if (node.type !== FileType.LINK || !follow) return node
-    if (depth >= LOOP_MAX) return this.fail(Errno.LOOP)
+    // All links on the way count, not only nested ones: links that name each other branch without end.
+    if (++this.links > LOOP_MAX) return this.fail(Errno.LOOP)
     return this.walk(from.ino, node.target, node.target.length, true, depth + 1)
   }
 }

@@ -1,0 +1,1291 @@
+import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store } from "../store.ts"
+import {
+  DentryField as D, DentryFlag, DIRECT_PAGES, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
+  OVERFLOW_WORDS, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
+} from "./layout.ts"
+import { SharedLock } from "./lock.ts"
+
+/** A reader met a half-made change: read again. Never an errno. */
+const TORN = -100_000
+const LOOP_MAX = 40
+const MAX_STEPS = 1_000_000
+const TRIES_BEFORE_LOCK = 64
+const load = Atomics.load
+const store = Atomics.store
+
+export const ReadMode = { SEQUENCE: "sequence", LOCK: "lock" } as const
+export type ReadMode = (typeof ReadMode)[keyof typeof ReadMode]
+
+/** What a cold page needs: someone who can read the disk. */
+export interface PageLoader {
+  /** Bring pages of an inode into memory. 0, or -errno. */
+  load(ino: number, firstPage: number, count: number): number
+}
+
+/**
+ * Option 3: every Worker reads and changes the one shared state itself.
+ *
+ * Changes hold one lock. Each word an operation is about to change goes to the undo log first, so an
+ * operation cut short is undone by `recover`. Readers take no lock: they read the sequence word, read, and
+ * read it again. It is odd during a change and never returns to an earlier value.
+ */
+export class SharedStore implements Store {
+  readonly w: Int32Array
+  readonly bytes: Uint8Array
+  readonly lock: SharedLock
+  readMode: ReadMode = ReadMode.SEQUENCE
+  loader: PageLoader | undefined
+  onSync: () => number = () => 0
+  retries = 0
+  private readonly f: Float64Array
+  private undoCount = 0
+  private namesOpen = false
+  /** The name being looked up, packed as words, with its length and hash. */
+  private readonly name = new Int32Array(64)
+  private readonly nameBytes = new Uint8Array(this.name.buffer)
+  private nameLength = 0
+  private nameHash = 0
+  private leafFrom = 0
+  private leafTo = 0
+  private readonly pair = new Int32Array(2)
+  private readonly pairFloat = new Float64Array(this.pair.buffer)
+  /** A word only this Worker writes, for a store that orders its earlier plain reads. */
+  private readonly fence = new Int32Array(new SharedArrayBuffer(4))
+  private readonly durable: boolean
+
+  constructor(
+    readonly memory: SharedArrayBuffer,
+    readonly at: Layout,
+    readonly owner: number,
+  ) {
+    this.w = new Int32Array(memory)
+    this.f = new Float64Array(memory)
+    this.bytes = new Uint8Array(memory)
+    this.lock = new SharedLock(this.w, owner)
+    this.durable = this.w[Head.DURABLE] === 1
+  }
+
+  /** Make an empty file system. Before any other Worker sees the memory. */
+  static format(memory: SharedArrayBuffer, at: Layout, durable: boolean): void {
+    const w = new Int32Array(memory)
+    w[Head.INODE_HIGH] = ROOT_INO + 1
+    w[Head.DENTRY_HIGH] = 1
+    w[Head.PAGE_HIGH] = 1
+    w[Head.HANDLE_HIGH] = 1
+    w[Head.PAGES_LEFT] = at.pages - 1
+    w[Head.DIRTY_INODES] = w[Head.DIRTY_DENTRIES] = w[Head.DIRTY_PAGES] = END
+    w[Head.DURABLE] = durable ? 1 : 0
+    w[Head.DISK_IDLE] = 1
+    const root = at.inode + ROOT_INO * I.WORDS
+    w[root + I.MODE] = (FileType.DIR << 16) | 0o755
+    w[root + I.NLINK] = 2
+    w[root + I.PARENT] = ROOT_INO
+    w[root + I.COOKIE] = 3
+    const f = new Float64Array(memory)
+    for (const field of [I.ATIME, I.MTIME, I.CTIME]) f[(root + field) >> 1] = Date.now()
+  }
+
+  // ---- The operation frame ----
+
+  private begin(): void {
+    this.lock.take()
+    this.undoCount = 0
+    this.namesOpen = false
+  }
+
+  /** Close the operation. From here on it cannot be undone. */
+  private end(): number {
+    this.closeSequences()
+    store(this.w, Head.UNDO, 0)
+    this.lock.drop()
+    if (this.durable && load(this.w, Head.DISK_IDLE) === 1) this.wakeDisk()
+    return 0
+  }
+
+  /** End an operation that changed nothing yet, or undo what it changed. */
+  private abort(errno: number): number {
+    undoAll(this.w, this.at, this.undoCount)
+    store(this.w, Head.UNDO, 0)
+    this.lock.drop()
+    return errno
+  }
+
+  private closeSequences(): void {
+    const w = this.w
+    const log = this.at.undo
+    // Sequence words that this operation opened are in the undo log, once each.
+    for (let i = 0; i < this.undoCount; i++) {
+      const address = w[log + i * 2]!
+      if (this.isSequence(address)) store(w, address, w[address]! + 1)
+    }
+  }
+
+  private isSequence(address: number): boolean {
+    return isSequenceWord(this.at, address)
+  }
+
+  private wakeDisk(): void {
+    if (Atomics.compareExchange(this.w, Head.DISK_IDLE, 1, 0) !== 1) return
+    Atomics.add(this.w, Head.DISK_WAKE, 1)
+    Atomics.notify(this.w, Head.DISK_WAKE)
+  }
+
+  private set(address: number, value: number): void {
+    const w = this.w
+    const n = this.undoCount
+    const log = this.at.undo + n * 2
+    w[log] = address
+    w[log + 1] = w[address]!
+    this.undoCount = n + 1
+    store(w, Head.UNDO, n + 1)
+    store(w, address, value)
+  }
+
+  private setFloat(address: number, value: number): void {
+    this.pairFloat[0] = value
+    this.set(address, this.pair[0]!)
+    this.set(address + 1, this.pair[1]!)
+  }
+
+  private openNames(): void {
+    if (this.namesOpen) return
+    this.namesOpen = true
+    this.set(Head.NAMES, this.w[Head.NAMES]! + 1)
+    load(this.w, Head.NAMES)
+  }
+
+  /** Make readers of this inode wait. `record` is its first word. */
+  private openInode(record: number): void {
+    const seq = this.w[record + I.SEQ]!
+    if ((seq & 1) !== 0) return
+    this.set(record + I.SEQ, seq + 1)
+    // A load after the store keeps the plain byte copies that follow from moving above it on ARM.
+    load(this.w, record + I.SEQ)
+  }
+
+  // ---- Reading without the lock ----
+
+  private inode(ino: number): number {
+    return this.at.inode + ino * I.WORDS
+  }
+
+  /** Run `attempt` until nothing changed under it. */
+  private consistent(sequence: number, attempt: () => number): number {
+    const w = this.w
+    if (this.readMode === ReadMode.LOCK) return this.locked(attempt)
+    for (let i = 0; i < TRIES_BEFORE_LOCK; i++) {
+      const before = load(w, sequence)
+      if ((before & 1) === 0) {
+        const result = attempt()
+        store(this.fence, 0, 0)
+        if (load(w, sequence) === before && result !== TORN) return result
+      }
+      this.retries++
+    }
+    return this.locked(attempt)
+  }
+
+  private locked(attempt: () => number): number {
+    this.lock.take()
+    const result = attempt()
+    this.lock.drop()
+    return result
+  }
+
+  private readFloat(address: number): number {
+    this.pair[0] = load(this.w, address)
+    this.pair[1] = load(this.w, address + 1)
+    return this.pairFloat[0]!
+  }
+
+  private fill(ino: number, out: Stat): number {
+    const w = this.w
+    const r = this.inode(ino)
+    const mode = load(w, r + I.MODE)
+    if (mode === 0) return TORN
+    out.ino = ino
+    out.type = mode >>> 16
+    out.mode = mode & 0xffff
+    out.uid = load(w, r + I.UID)
+    out.gid = load(w, r + I.GID)
+    out.nlink = load(w, r + I.NLINK)
+    out.size = this.readFloat(r + I.SIZE)
+    out.atime = this.readFloat(r + I.ATIME)
+    out.mtime = this.readFloat(r + I.MTIME)
+    out.ctime = this.readFloat(r + I.CTIME)
+    return 0
+  }
+
+  // ---- Names ----
+
+  private pack(path: string, from: number, to: number): void {
+    const bytes = this.nameBytes
+    const length = to - from
+    const words = this.name
+    words[(length - 1) >> 2] = 0
+    for (let i = 0; i < length; i++) bytes[i] = path.charCodeAt(from + i)
+    let hash = length
+    for (let i = 0; i < (length + 3) >> 2; i++) hash = (Math.imul(hash ^ words[i]!, 0x9e3779b1) >>> 15) ^ Math.imul(hash ^ words[i]!, 0x85ebca77)
+    this.nameLength = length
+    this.nameHash = hash
+  }
+
+  private bucketOf(parent: number): number {
+    const mixed = Math.imul(this.nameHash ^ Math.imul(parent, 0x9e3779b1), 0x85ebca77)
+    return this.at.buckets + ((mixed ^ (mixed >>> 15)) & this.at.bucketMask)
+  }
+
+  /** The dentry of the packed name in `parent`, 0, or `TORN`. */
+  private find(parent: number): number {
+    const w = this.w
+    const wanted = this.nameLength
+    let steps = 0
+    for (let d = load(w, this.bucketOf(parent)); d !== 0; ) {
+      const r = this.at.dentry + d * D.WORDS
+      if (load(w, r + D.HASH) === this.nameHash && load(w, r + D.PARENT) === parent && (load(w, r + D.LENGTH) & 0xffff) === wanted && this.sameName(r)) return d
+      d = load(w, r + D.BUCKET_NEXT)
+      if (++steps > MAX_STEPS) return TORN
+    }
+    return 0
+  }
+
+  private sameName(r: number): boolean {
+    const w = this.w
+    const count = (this.nameLength + 3) >> 2
+    if (count <= INLINE_NAME_WORDS) {
+      for (let i = 0; i < count; i++) if (load(w, r + D.NAME + i) !== this.name[i]) return false
+      return true
+    }
+    let slot = load(w, r + D.NAME)
+    for (let i = 0; i < count; i++) {
+      const within = i % OVERFLOW_WORDS
+      if (i > 0 && within === 0) slot = load(w, this.at.dentry + slot * D.WORDS)
+      if (load(w, this.at.dentry + slot * D.WORDS + 1 + within) !== this.name[i]) return false
+    }
+    return true
+  }
+
+  nameOf(d: number): string {
+    const w = this.w
+    const r = this.at.dentry + d * D.WORDS
+    const length = load(w, r + D.LENGTH) & 0xffff
+    const inline = length <= INLINE_NAME_WORDS * 4
+    let slot = load(w, r + D.NAME)
+    let text = ""
+    for (let i = 0; i < length; i += 4) {
+      const within = (i >> 2) % OVERFLOW_WORDS
+      if (!inline && i > 0 && within === 0) slot = load(w, this.at.dentry + slot * D.WORDS)
+      const word = load(w, inline ? r + D.NAME + (i >> 2) : this.at.dentry + slot * D.WORDS + 1 + within)
+      const left = length - i
+      text += left >= 4
+        ? String.fromCharCode(word & 255, (word >>> 8) & 255, (word >>> 16) & 255, word >>> 24)
+        : String.fromCharCode(word & 255, (word >>> 8) & 255, (word >>> 16) & 255).slice(0, left)
+    }
+    return text
+  }
+
+  private links = 0
+  private walk(dir: number, path: string, from: number, end: number, follow: boolean, depth: number): number {
+    if (path.length === 0) return -Errno.NOENT
+    if (depth === 0) this.links = 0
+    const w = this.w
+    let ino = path.charCodeAt(from) === 47 ? ROOT_INO : dir
+    let at = from
+    while (at < end) {
+      if (path.charCodeAt(at) === 47) {
+        at++
+        if (at === end && load(w, this.inode(ino) + I.MODE) >>> 16 !== FileType.DIR) return -Errno.NOTDIR
+        continue
+      }
+      let next = at + 1
+      while (next < end && path.charCodeAt(next) !== 47) next++
+      if (load(w, this.inode(ino) + I.MODE) >>> 16 !== FileType.DIR) return -Errno.NOTDIR
+      const dots = path.charCodeAt(at) === 46 ? next - at : 0
+      if (dots === 2 && path.charCodeAt(at + 1) === 46) ino = load(w, this.inode(ino) + I.PARENT)
+      else if (dots !== 1) {
+        this.pack(path, at, next)
+        const d = this.find(ino)
+        if (d === TORN) return TORN
+        if (d === 0) return -Errno.NOENT
+        const child = load(w, this.at.dentry + d * D.WORDS + D.CHILD)
+        if (load(w, this.inode(child) + I.MODE) >>> 16 === FileType.LINK && (follow || next < end)) {
+          // All links on the way count, not only nested ones: links that name each other branch without end.
+          if (++this.links > LOOP_MAX) return -Errno.LOOP
+          const target = this.linkText(child)
+          ino = this.walk(ino, target, 0, target.length, true, depth + 1)
+          if (ino < 0) return ino
+        } else ino = child
+      }
+      at = next
+    }
+    return ino
+  }
+
+  private linkText(ino: number): string {
+    const r = this.inode(ino)
+    const size = this.readFloat(r + I.SIZE)
+    const page = load(this.w, r + I.DIRECT)
+    let text = ""
+    if (page <= 0 || size > PAGE) return text
+    const at = (this.at.page + page * PAGE_WORDS) * 4
+    for (let i = 0; i < size; i++) text += String.fromCharCode(this.bytes[at + i]!)
+    return text
+  }
+
+  /** The directory of the last component, whose bounds go to `leafFrom` and `leafTo`. */
+  private parentOf(dir: number, path: string): number {
+    let end = path.length
+    while (end > 1 && path.charCodeAt(end - 1) === 47) end--
+    const slash = path.lastIndexOf("/", end - 1)
+    this.leafFrom = slash + 1
+    this.leafTo = end
+    const parent = slash < 0 ? (path.length === 0 ? -Errno.NOENT : dir) : this.walk(dir, path, 0, slash + 1, true, 0)
+    if (parent < 0) return parent
+    return this.w[this.inode(parent) + I.MODE]! >>> 16 === FileType.DIR ? parent : -Errno.NOTDIR
+  }
+
+  private leafIsDots(path: string): boolean {
+    const n = this.leafTo - this.leafFrom
+    if (n === 0) return true
+    return n <= 2 && path.charCodeAt(this.leafFrom) === 46 && path.charCodeAt(this.leafTo - 1) === 46
+  }
+
+  // ---- Allocation, under the lock ----
+
+  /** Take a slot from a free list or from above the high mark. 0 when the table is full. */
+  private take(freeHead: number, highMark: number, table: number, words: number, limit: number, link: number): number {
+    const w = this.w
+    const free = w[freeHead]!
+    if (free !== 0) {
+      this.set(freeHead, w[table + free * words + link]!)
+      return free
+    }
+    const next = w[highMark]!
+    if (next >= limit) return 0
+    this.set(highMark, next + 1)
+    return next
+  }
+
+  private newInode(type: number, mode: number, now: number): number {
+    const ino = this.take(Head.INODE_FREE, Head.INODE_HIGH, this.at.inode, I.WORDS, this.at.inodes, I.DIRTY)
+    if (ino === 0) return 0
+    const r = this.inode(ino)
+    this.openInode(r)
+    this.set(r + I.MODE, (type << 16) | mode)
+    this.set(r + I.NLINK, type === FileType.DIR ? 2 : 1)
+    this.setFloat(r + I.SIZE, 0)
+    this.setFloat(r + I.ATIME, now)
+    this.setFloat(r + I.MTIME, now)
+    this.setFloat(r + I.CTIME, now)
+    this.set(r + I.DIRTY, 0)
+    this.set(r + I.COOKIE, 3)
+    this.dirtyInode(ino)
+    return ino
+  }
+
+  private dirtyInode(ino: number): void {
+    if (!this.durable) return
+    const r = this.inode(ino)
+    if (this.w[r + I.DIRTY] !== 0) return
+    this.set(r + I.DIRTY, this.w[Head.DIRTY_INODES]!)
+    this.set(Head.DIRTY_INODES, ino)
+  }
+
+  private newPage(ino: number, index: number): number {
+    const page = this.take(Head.PAGE_FREE, Head.PAGE_HIGH, this.at.pageTable, P.WORDS, this.at.pages, P.NEXT)
+    if (page === 0) return 0
+    this.set(Head.PAGES_LEFT, this.w[Head.PAGES_LEFT]! - 1)
+    const r = this.at.pageTable + page * P.WORDS
+    this.set(r + P.STATE, 0)
+    this.set(r + P.INODE, ino)
+    this.set(r + P.INDEX, index)
+    this.set(r + P.PLACE, 0)
+    return page
+  }
+
+  private dirtyPage(page: number): void {
+    if (!this.durable) return
+    const r = this.at.pageTable + page * P.WORDS
+    const state = this.w[r + P.STATE]!
+    if ((state & PageState.DIRTY) !== 0) return
+    this.set(r + P.STATE, state | PageState.DIRTY)
+    this.set(r + P.NEXT, this.w[Head.DIRTY_PAGES]!)
+    this.set(Head.DIRTY_PAGES, page)
+    this.set(Head.DIRTY_PAGE_COUNT, this.w[Head.DIRTY_PAGE_COUNT]! + 1)
+  }
+
+  private freePage(page: number): void {
+    const w = this.w
+    const r = this.at.pageTable + page * P.WORDS
+    const state = w[r + P.STATE]!
+    if ((state & (PageState.DIRTY | PageState.FROZEN)) !== 0) {
+      this.set(r + P.STATE, state | PageState.DROPPED)
+      return
+    }
+    this.set(r + P.NEXT, w[Head.PAGE_FREE]!)
+    this.set(Head.PAGE_FREE, page)
+    this.set(Head.PAGES_LEFT, w[Head.PAGES_LEFT]! + 1)
+  }
+
+  // ---- A file's page map ----
+
+  /** Word that holds the page number of page `index`, or 0 when its map page is missing. `make` adds those. */
+  private slotOf(ino: number, index: number, make: boolean): number {
+    const r = this.inode(ino)
+    if (index < DIRECT_PAGES) return r + I.DIRECT + index
+    let rest = index - DIRECT_PAGES
+    if (rest < PAGE_WORDS) return this.within(ino, r + I.INDIRECT, rest, make)
+    rest -= PAGE_WORDS
+    const middle = this.within(ino, r + I.DOUBLE, Math.floor(rest / PAGE_WORDS), make)
+    return middle === 0 ? 0 : this.within(ino, middle, rest % PAGE_WORDS, make)
+  }
+
+  private within(ino: number, pointer: number, index: number, make: boolean): number {
+    let page = load(this.w, pointer)
+    if (page === 0) {
+      if (!make) return 0
+      page = this.newPage(ino, -1)
+      if (page === 0) return 0
+      this.w.fill(0, this.at.page + page * PAGE_WORDS, this.at.page + (page + 1) * PAGE_WORDS)
+      this.set(pointer, page)
+    }
+    return this.at.page + page * PAGE_WORDS + index
+  }
+
+  // ---- Files ----
+
+  open(dir: number, path: string, flags: number, mode: number): number {
+    this.begin()
+    const ino = (flags & OpenFlag.CREAT) !== 0 ? this.openCreating(dir, path, flags, mode, 0) : this.walk(dir, path, 0, path.length, (flags & OpenFlag.NOFOLLOW) === 0, 0)
+    if (ino < 0) return this.abort(ino)
+    const r = this.inode(ino)
+    const type = this.w[r + I.MODE]! >>> 16
+    if (type === FileType.LINK && (flags & OpenFlag.PATH) === 0) return this.abort(-Errno.LOOP)
+    if (type !== FileType.DIR && (flags & OpenFlag.DIRECTORY) !== 0) return this.abort(-Errno.NOTDIR)
+    if (type === FileType.DIR && (flags & (OpenFlag.WRITE | OpenFlag.TRUNC)) !== 0) return this.abort(-Errno.ISDIR)
+    if ((flags & OpenFlag.TRUNC) !== 0 && this.f[(r + I.SIZE) >> 1]! > 0) {
+      const errno = this.cut(ino, 0)
+      if (errno !== 0) return this.abort(errno)
+    }
+    const handle = this.take(Head.HANDLE_FREE, Head.HANDLE_HIGH, this.at.handle, H.WORDS, this.at.handles, H.NEXT)
+    if (handle === 0) return this.abort(-Errno.NOSPC)
+    const h = this.at.handle + handle * H.WORDS
+    this.set(h + H.INODE, ino)
+    this.set(h + H.FLAGS, flags)
+    this.set(h + H.OWNER, this.owner)
+    this.set(h + H.FLOCK, 0)
+    this.set(h + H.DIR_AT, 0)
+    this.set(r + I.OPENS, this.w[r + I.OPENS]! + 1)
+    this.end()
+    return handle
+  }
+
+  private openCreating(dir: number, path: string, flags: number, mode: number, depth: number): number {
+    if ((flags & OpenFlag.DIRECTORY) !== 0) return -Errno.INVAL
+    const parent = this.parentOf(dir, path)
+    if (parent < 0) return parent
+    if (this.leafIsDots(path)) return -Errno.ISDIR
+    this.pack(path, this.leafFrom, this.leafTo)
+    const d = this.find(parent)
+    if (d === 0) return this.add(parent, FileType.FILE, mode & 0o777)
+    if ((flags & OpenFlag.EXCL) !== 0) return -Errno.EXIST
+    const ino = this.w[this.at.dentry + d * D.WORDS + D.CHILD]!
+    const type = this.w[this.inode(ino) + I.MODE]! >>> 16
+    if (type === FileType.DIR) return -Errno.ISDIR
+    if (type !== FileType.LINK) return ino
+    return depth >= LOOP_MAX ? -Errno.LOOP : this.openCreating(parent, this.linkText(ino), flags, mode, depth + 1)
+  }
+
+  /** A new inode under the packed name. */
+  private add(parent: number, type: number, mode: number): number {
+    const now = Date.now()
+    this.openNames()
+    const ino = this.newInode(type, mode, now)
+    if (ino === 0 || this.attach(parent, ino) === 0) return -Errno.NOSPC
+    const p = this.inode(parent)
+    if (type === FileType.DIR) {
+      this.set(this.inode(ino) + I.PARENT, parent)
+      this.set(p + I.NLINK, this.w[p + I.NLINK]! + 1)
+    }
+    this.touch(parent, now)
+    return ino
+  }
+
+  /** A directory's or file's contents changed now. */
+  private touch(ino: number, now: number): void {
+    const r = this.inode(ino)
+    this.openInode(r)
+    this.setFloat(r + I.MTIME, now)
+    this.setFloat(r + I.CTIME, now)
+    this.dirtyInode(ino)
+  }
+
+  /** Give the packed name in `parent` to `ino`. The names are open. 0 when there is no room. */
+  private attach(parent: number, ino: number): number {
+    const w = this.w
+    const d = this.take(Head.DENTRY_FREE, Head.DENTRY_HIGH, this.at.dentry, D.WORDS, this.at.dentries, D.NEXT)
+    if (d === 0) return 0
+    const r = this.at.dentry + d * D.WORDS
+    if (!this.putName(r)) return 0
+    const p = this.inode(parent)
+    const bucket = this.bucketOf(parent)
+    const last = w[p + I.LAST]!
+    this.openInode(p)
+    this.set(r + D.PARENT, parent)
+    this.set(r + D.CHILD, ino)
+    this.set(r + D.HASH, this.nameHash)
+    this.set(r + D.LENGTH, this.nameLength)
+    this.set(r + D.COOKIE, w[p + I.COOKIE]!)
+    this.set(r + D.NEXT, 0)
+    this.set(r + D.PREVIOUS, last)
+    this.set(r + D.DIRTY, 0)
+    this.set(r + D.BUCKET_NEXT, w[bucket]!)
+    this.set(bucket, d)
+    this.set(last === 0 ? p + I.FIRST : this.at.dentry + last * D.WORDS + D.NEXT, d)
+    this.set(p + I.LAST, d)
+    this.set(p + I.COOKIE, w[p + I.COOKIE]! + 1)
+    this.set(p + I.COUNT, w[p + I.COUNT]! + 1)
+    this.dirtyDentry(d)
+    return d
+  }
+
+  private putName(r: number): boolean {
+    const count = (this.nameLength + 3) >> 2
+    if (count <= INLINE_NAME_WORDS) {
+      for (let i = 0; i < count; i++) this.set(r + D.NAME + i, this.name[i]!)
+      return true
+    }
+    let link = r + D.NAME
+    for (let i = 0; i < count; i += OVERFLOW_WORDS) {
+      const slot = this.take(Head.DENTRY_FREE, Head.DENTRY_HIGH, this.at.dentry, D.WORDS, this.at.dentries, D.NEXT)
+      if (slot === 0) return false
+      this.set(link, slot)
+      link = this.at.dentry + slot * D.WORDS
+      this.set(link, 0)
+      for (let j = 0; j < OVERFLOW_WORDS && i + j < count; j++) this.set(link + 1 + j, this.name[i + j]!)
+    }
+    return true
+  }
+
+  private dirtyDentry(d: number): void {
+    if (!this.durable) return
+    const r = this.at.dentry + d * D.WORDS
+    if (this.w[r + D.DIRTY] !== 0) return
+    this.set(r + D.DIRTY, this.w[Head.DIRTY_DENTRIES]!)
+    this.set(Head.DIRTY_DENTRIES, d)
+  }
+
+  /** Take dentry `d` out of its bucket and its directory. The names are open. */
+  private detach(d: number): void {
+    const w = this.w
+    const at = this.at.dentry
+    const r = at + d * D.WORDS
+    const parent = w[r + D.PARENT]!
+    const p = this.inode(parent)
+    this.openInode(p)
+    this.loadName(r)
+    let link = this.bucketOf(parent)
+    while (w[link] !== d) link = at + w[link]! * D.WORDS + D.BUCKET_NEXT
+    this.set(link, w[r + D.BUCKET_NEXT]!)
+    const next = w[r + D.NEXT]!
+    const previous = w[r + D.PREVIOUS]!
+    this.set(previous === 0 ? p + I.FIRST : at + previous * D.WORDS + D.NEXT, next)
+    this.set(next === 0 ? p + I.LAST : at + next * D.WORDS + D.PREVIOUS, previous)
+    this.set(p + I.COUNT, w[p + I.COUNT]! - 1)
+    if (!this.durable) return this.freeDentry(d)
+    // The disk may know this name: keep the slot until a commit has written that it is gone.
+    this.set(r + D.LENGTH, w[r + D.LENGTH]! | DentryFlag.GONE)
+    this.dirtyDentry(d)
+  }
+
+  private loadName(r: number): void {
+    this.nameHash = this.w[r + D.HASH]!
+  }
+
+  freeDentry(d: number): void {
+    const w = this.w
+    const r = this.at.dentry + d * D.WORDS
+    const length = w[r + D.LENGTH]! & 0xffff
+    if (length > INLINE_NAME_WORDS * 4) {
+      for (let slot = w[r + D.NAME]!; slot !== 0; ) {
+        const next = w[this.at.dentry + slot * D.WORDS]!
+        this.releaseSlot(slot)
+        slot = next
+      }
+    }
+    this.releaseSlot(d)
+  }
+
+  private releaseSlot(d: number): void {
+    const r = this.at.dentry + d * D.WORDS
+    this.set(r + D.PARENT, 0)
+    this.set(r + D.NEXT, this.w[Head.DENTRY_FREE]!)
+    this.set(Head.DENTRY_FREE, d)
+  }
+
+  close(handle: number): number {
+    this.begin()
+    return this.closeHandle(handle)
+  }
+
+  private closeHandle(handle: number): number {
+    const w = this.w
+    const h = this.at.handle + handle * H.WORDS
+    const ino = handle > 0 && handle < w[Head.HANDLE_HIGH]! ? w[h + H.INODE]! : 0
+    if (ino === 0) return this.abort(-Errno.BADF)
+    if (w[h + H.FLOCK] !== 0) this.unlockFile(h, ino)
+    this.set(h + H.INODE, 0)
+    this.set(h + H.NEXT, w[Head.HANDLE_FREE]!)
+    this.set(Head.HANDLE_FREE, handle)
+    const r = this.inode(ino)
+    this.set(r + I.OPENS, w[r + I.OPENS]! - 1)
+    return this.endAndDrop(ino)
+  }
+
+  /** End the operation, and free `ino` if nothing names or holds it any more. */
+  private endAndDrop(ino: number): number {
+    const r = this.inode(ino)
+    if (this.w[r + I.NLINK] !== 0 || this.w[r + I.OPENS] !== 0) return this.end()
+    this.set(Head.DYING, ino)
+    this.end()
+    this.lock.take()
+    this.finishDying()
+    return 0
+  }
+
+  /** Free the pages of an unlinked file, a step at a time. Holds the lock on entry and drops it. */
+  private finishDying(): void {
+    const w = this.w
+    for (;;) {
+      this.undoCount = 0
+      this.namesOpen = false
+      const ino = w[Head.DYING]!
+      if (ino === 0) return this.lock.drop()
+      const r = this.inode(ino)
+      const pages = Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE)
+      if (pages > STEP_PAGES) {
+        this.cut(ino, (pages - STEP_PAGES) * PAGE)
+      } else {
+        this.cut(ino, 0)
+        this.openInode(r)
+        this.set(r + I.MODE, 0)
+        this.set(Head.DYING, 0)
+        if (this.durable) this.dirtyInode(ino)
+        else this.releaseInode(ino)
+      }
+      this.end()
+      this.lock.take()
+    }
+  }
+
+  releaseInode(ino: number): void {
+    const r = this.inode(ino)
+    this.set(r + I.DIRTY, this.w[Head.INODE_FREE]!)
+    this.set(Head.INODE_FREE, ino)
+  }
+
+  private handleInode(handle: number): number {
+    if (handle <= 0 || handle >= this.at.handles) return 0
+    return load(this.w, this.at.handle + handle * H.WORDS)
+  }
+
+  read(handle: number, into: Uint8Array, position: number): number {
+    const ino = this.handleInode(handle)
+    if (ino === 0) return -Errno.BADF
+    const r = this.inode(ino)
+    if (load(this.w, r + I.MODE) >>> 16 === FileType.DIR) return -Errno.ISDIR
+    for (;;) {
+      this.cold = -1
+      const n = this.consistent(r + I.SEQ, () => this.copyOut(ino, into, position))
+      if (this.cold < 0) return n
+      const errno = this.loader ? this.loader.load(ino, this.cold, Math.ceil((position + into.length) / PAGE) - this.cold) : -Errno.IO
+      if (errno < 0) return errno
+    }
+  }
+  /** First page a read found on disk only, or -1. */
+  private cold = -1
+
+  private copyOut(ino: number, into: Uint8Array, position: number): number {
+    const size = this.readFloat(this.inode(ino) + I.SIZE)
+    const length = Math.min(into.length, size - position)
+    if (length <= 0) return 0
+    let done = 0
+    while (done < length) {
+      const at = position + done
+      const index = Math.floor(at / PAGE)
+      const slot = this.slotOf(ino, index, false)
+      const page = slot === 0 ? 0 : load(this.w, slot)
+      if (page < 0) {
+        this.cold = index
+        return 0
+      }
+      // One copy for as many pages as lie next to each other.
+      let span = PAGE - (at % PAGE)
+      while (page !== 0 && done + span < length && this.follows(ino, index, page, span + (at % PAGE))) span += PAGE
+      const n = Math.min(span, length - done)
+      if (page === 0) into.fill(0, done, done + n)
+      else {
+        const from = (this.at.page + page * PAGE_WORDS) * 4 + (at % PAGE)
+        into.set(this.bytes.subarray(from, from + n), done)
+      }
+      done += n
+    }
+    return length
+  }
+
+  private follows(ino: number, index: number, page: number, offset: number): boolean {
+    const step = offset / PAGE
+    const slot = this.slotOf(ino, index + step, false)
+    return slot !== 0 && load(this.w, slot) === page + step
+  }
+
+  write(handle: number, from: Uint8Array, position: number): number {
+    if (from.length <= STEP_PAGES * PAGE) return this.writeWithRoom(handle, from, position)
+    // As today, a very long write is several changes. A kill can leave a prefix of it.
+    let done = 0
+    while (done < from.length) {
+      const n = this.writeWithRoom(handle, from.subarray(done, done + STEP_PAGES * PAGE), position < 0 ? -1 : position + done)
+      if (n < 0) return done > 0 ? done : n
+      done += n
+    }
+    return done
+  }
+
+  /** Pages that wait for the disk are not free yet, but a commit frees them: ask for one and try again. */
+  private writeWithRoom(handle: number, from: Uint8Array, position: number): number {
+    for (;;) {
+      const waiting = this.durable && (load(this.w, Head.DIRTY_PAGE_COUNT) > 0 || load(this.w, Head.COMMITTING) === 1)
+      const n = this.writeStep(handle, from, position)
+      if (n !== -Errno.NOSPC || !waiting) return n
+      const errno = this.onSync()
+      if (errno < 0) return errno
+    }
+  }
+
+  private writeStep(handle: number, from: Uint8Array, position: number): number {
+    const ino = this.handleInode(handle)
+    if (ino === 0) return -Errno.BADF
+    if (from.length === 0) return 0
+    this.begin()
+    const r = this.inode(ino)
+    const flags = this.w[this.at.handle + handle * H.WORDS + H.FLAGS]!
+    const size = this.f[(r + I.SIZE) >> 1]!
+    const start = position < 0 || (flags & OpenFlag.APPEND) !== 0 ? size : position
+    this.openInode(r)
+    const errno = this.copyIn(ino, from, start, size)
+    if (errno !== 0) return this.abort(errno)
+    if (start + from.length > size) this.setFloat(r + I.SIZE, start + from.length)
+    this.touch(ino, Date.now())
+    this.end()
+    return from.length
+  }
+
+  /**
+   * Within one page the bytes change in place, with one copy. Over several, each page is a new one, so a
+   * writer that is cut short leaves the old contents whole.
+   */
+  private copyIn(ino: number, from: Uint8Array, start: number, size: number): number {
+    const first = Math.floor(start / PAGE)
+    const last = Math.floor((start + from.length - 1) / PAGE)
+    let runPage = 0
+    let runFrom = 0
+    let runAt = 0
+    let runLength = 0
+    for (let index = first; index <= last; index++) {
+      const slot = this.slotOf(ino, index, true)
+      if (slot === 0) return -Errno.NOSPC
+      const old = this.w[slot]!
+      const offset = index === first ? start % PAGE : 0
+      const at = index * PAGE + offset - start
+      const n = Math.min(PAGE - offset, from.length - at)
+      if (old < 0 && (offset > 0 || n < PAGE)) {
+        const errno = this.needPage(ino, index)
+        if (errno !== 0) return errno
+        return this.copyIn(ino, from, start, size)
+      }
+      const whole = offset === 0 && (n === PAGE || index * PAGE + n >= size)
+      const page = this.pageFor(ino, index, slot, old, first === last, whole)
+      if (page === 0) return -Errno.NOSPC
+      const to = (this.at.page + page * PAGE_WORDS) * 4 + offset
+      if (runLength > 0 && page === runPage + 1 && to === runAt + runLength) {
+        runLength += n
+      } else {
+        if (runLength > 0) this.bytes.set(from.subarray(runFrom, runFrom + runLength), runAt)
+        runFrom = at
+        runAt = to
+        runLength = n
+      }
+      runPage = page
+      // Bytes past the end of the file must read as zero when it grows later.
+      if (whole && n < PAGE) this.bytes.fill(0, to + n, to + PAGE)
+      this.dirtyPage(page)
+    }
+    if (runLength > 0) this.bytes.set(runFrom === 0 && runLength === from.length ? from : from.subarray(runFrom, runFrom + runLength), runAt)
+    return 0
+  }
+
+  /** A page to write into: the old one when it may change in place, else a new one with what must be kept. */
+  private pageFor(ino: number, index: number, slot: number, old: number, single: boolean, whole: boolean): number {
+    if (old > 0 && single && (this.w[this.at.pageTable + old * P.WORDS + P.STATE]! & PageState.FROZEN) === 0) return old
+    const page = this.newPage(ino, index)
+    if (page === 0) return 0
+    if (!whole) {
+      const to = this.at.page + page * PAGE_WORDS
+      if (old > 0) this.w.copyWithin(to, this.at.page + old * PAGE_WORDS, this.at.page + (old + 1) * PAGE_WORDS)
+      else this.w.fill(0, to, to + PAGE_WORDS)
+    }
+    this.set(slot, page)
+    if (old > 0) this.freePage(old)
+    return page
+  }
+
+  /** A change needs a page that is only on disk. The caller holds the lock, which the disk Worker needs. */
+  private needPage(ino: number, index: number): number {
+    if (!this.loader) return -Errno.IO
+    undoAll(this.w, this.at, this.undoCount)
+    store(this.w, Head.UNDO, 0)
+    this.undoCount = 0
+    this.lock.drop()
+    const errno = this.loader.load(ino, index, 1)
+    this.lock.take()
+    this.openInode(this.inode(ino))
+    return errno
+  }
+
+  size(handle: number): number {
+    const ino = this.handleInode(handle)
+    if (ino === 0) return -Errno.BADF
+    const r = this.inode(ino)
+    let size = 0
+    this.consistent(r + I.SEQ, () => {
+      size = this.readFloat(r + I.SIZE)
+      return 0
+    })
+    return size
+  }
+
+  truncate(handle: number, size: number): number {
+    const ino = this.handleInode(handle)
+    if (ino === 0) return -Errno.BADF
+    const r = this.inode(ino)
+    this.begin()
+    // Freeing many pages takes several steps; each leaves a shorter, whole file.
+    while (Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE) - Math.ceil(size / PAGE) > STEP_PAGES) {
+      this.cut(ino, (Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE) - STEP_PAGES) * PAGE)
+      this.end()
+      this.begin()
+    }
+    const errno = this.cut(ino, size)
+    if (errno !== 0) return this.abort(errno)
+    return this.end()
+  }
+
+  /** Set the size of a file, and free at most `STEP_PAGES` pages past it. */
+  private cut(ino: number, size: number): number {
+    const r = this.inode(ino)
+    const old = this.f[(r + I.SIZE) >> 1]!
+    this.openInode(r)
+    const keep = Math.ceil(size / PAGE)
+    if (this.durable && keep < this.w[r + I.CUT]!) this.set(r + I.CUT, keep)
+    for (let index = Math.ceil(old / PAGE) - 1; index >= keep; index--) {
+      const slot = this.slotOf(ino, index, false)
+      const page = slot === 0 ? 0 : this.w[slot]!
+      if (page !== 0) this.set(slot, 0)
+      if (page > 0) this.freePage(page)
+    }
+    this.dropMaps(r, keep)
+    if (size < old && size % PAGE !== 0) {
+      const slot = this.slotOf(ino, keep - 1, false)
+      const page = slot === 0 ? 0 : this.w[slot]!
+      const kept = page > 0 ? this.pageFor(ino, keep - 1, slot, page, true, false) : page
+      if (kept < 0) return -Errno.IO
+      if (kept > 0) {
+        const at = (this.at.page + kept * PAGE_WORDS) * 4
+        this.bytes.fill(0, at + (size % PAGE), at + PAGE)
+        this.dirtyPage(kept)
+      }
+    }
+    this.setFloat(r + I.SIZE, size)
+    this.touch(ino, Date.now())
+    return 0
+  }
+
+  /** Free map pages once no page they could name is left. */
+  private dropMaps(r: number, keep: number): void {
+    const w = this.w
+    const double = w[r + I.DOUBLE]!
+    if (double > 0) {
+      const from = Math.max(0, Math.ceil((keep - DIRECT_PAGES - PAGE_WORDS) / PAGE_WORDS))
+      for (let i = from; i < PAGE_WORDS; i++) {
+        const slot = this.at.page + double * PAGE_WORDS + i
+        const page = w[slot]!
+        if (page === 0) continue
+        this.set(slot, 0)
+        this.freePage(page)
+      }
+      if (keep <= DIRECT_PAGES + PAGE_WORDS) {
+        this.set(r + I.DOUBLE, 0)
+        this.freePage(double)
+      }
+    }
+    if (keep <= DIRECT_PAGES && w[r + I.INDIRECT]! > 0) {
+      this.freePage(w[r + I.INDIRECT]!)
+      this.set(r + I.INDIRECT, 0)
+    }
+  }
+
+  stat(dir: number, path: string, follow: boolean, out: Stat): number {
+    // Both sequences: the names, then the inode they lead to.
+    return this.consistent(Head.NAMES, () => {
+      const ino = this.walk(dir, path, 0, path.length, follow, 0)
+      if (ino < 0) return ino
+      return this.statInode(ino, out)
+    })
+  }
+
+  private statInode(ino: number, out: Stat): number {
+    const seq = this.inode(ino) + I.SEQ
+    if (this.readMode === ReadMode.LOCK) return this.fill(ino, out)
+    const before = load(this.w, seq)
+    // Every read in `fill` is atomic, so the check after it needs no fence.
+    if ((before & 1) !== 0 || this.fill(ino, out) === TORN || load(this.w, seq) !== before) return TORN
+    return 0
+  }
+
+  fstat(handle: number, out: Stat): number {
+    const ino = this.handleInode(handle)
+    if (ino === 0) return -Errno.BADF
+    return this.consistent(this.inode(ino) + I.SEQ, () => this.fill(ino, out))
+  }
+
+  inoOf(handle: number): number {
+    return this.handleInode(handle) || -Errno.BADF
+  }
+
+  readdir(handle: number, cookie: number, sink: DirSink): number {
+    const w = this.w
+    const ino = this.handleInode(handle)
+    if (ino === 0) return -Errno.BADF
+    const r = this.inode(ino)
+    if (load(w, r + I.MODE) >>> 16 !== FileType.DIR) return -Errno.NOTDIR
+    if (cookie < 1 && !sink(".", ino, FileType.DIR, 1)) return 0
+    if (cookie < 2 && !sink("..", load(w, r + I.PARENT), FileType.DIR, 2)) return 0
+    // Copy a batch in one consistent read, then hand it out: the sink may write guest memory.
+    let after = Math.max(cookie, 2)
+    const hint = this.at.handle + handle * H.WORDS + H.DIR_AT
+    for (;;) {
+      const batch: { name: string; ino: number; type: number; cookie: number; d: number }[] = []
+      this.consistent(r + I.SEQ, () => {
+        batch.length = 0
+        let d = this.entryAfter(r, ino, after, load(w, hint))
+        while (d > 0 && batch.length < 64) {
+          const e = this.at.dentry + d * D.WORDS
+          const child = load(w, e + D.CHILD)
+          batch.push({ name: this.nameOf(d), ino: child, type: load(w, this.inode(child) + I.MODE) >>> 16, cookie: load(w, e + D.COOKIE), d })
+          d = load(w, e + D.NEXT)
+        }
+        return d === TORN ? TORN : 0
+      })
+      if (batch.length === 0) return 0
+      for (const e of batch) {
+        if (!sink(e.name, e.ino, e.type, e.cookie)) return 0
+        after = e.cookie
+        store(w, hint, e.d)
+      }
+    }
+  }
+
+  /** First entry past `cookie`: from the hint when it still is in this directory, else from the start. */
+  private entryAfter(r: number, ino: number, cookie: number, hint: number): number {
+    const w = this.w
+    let d = load(w, r + I.FIRST)
+    if (hint > 0) {
+      const h = this.at.dentry + hint * D.WORDS
+      const live = load(w, h + D.PARENT) === ino && (load(w, h + D.LENGTH) & DentryFlag.GONE) === 0
+      if (live && load(w, h + D.COOKIE) <= cookie) d = hint
+    }
+    let steps = 0
+    while (d > 0 && load(w, this.at.dentry + d * D.WORDS + D.COOKIE) <= cookie) {
+      d = load(w, this.at.dentry + d * D.WORDS + D.NEXT)
+      if (++steps > MAX_STEPS) return TORN
+    }
+    return d
+  }
+
+  mkdir(dir: number, path: string, mode: number): number {
+    this.begin()
+    const parent = this.parentOf(dir, path)
+    if (parent < 0) return this.abort(parent)
+    if (this.leafIsDots(path)) return this.abort(-Errno.EXIST)
+    this.pack(path, this.leafFrom, this.leafTo)
+    if (this.find(parent) !== 0) return this.abort(-Errno.EXIST)
+    const ino = this.add(parent, FileType.DIR, mode & 0o1777)
+    return ino < 0 ? this.abort(ino) : this.end()
+  }
+
+  unlink(dir: number, path: string): number {
+    return this.removeName(dir, path, false)
+  }
+
+  rmdir(dir: number, path: string): number {
+    return this.removeName(dir, path, true)
+  }
+
+  private removeName(dir: number, path: string, directory: boolean): number {
+    const w = this.w
+    this.begin()
+    const parent = this.parentOf(dir, path)
+    if (parent < 0) return this.abort(parent)
+    this.pack(path, this.leafFrom, this.leafTo)
+    const d = this.find(parent)
+    if (d === 0) return this.abort(-Errno.NOENT)
+    const ino = w[this.at.dentry + d * D.WORDS + D.CHILD]!
+    const isDirectory = w[this.inode(ino) + I.MODE]! >>> 16 === FileType.DIR
+    if (isDirectory && !directory) return this.abort(-Errno.ISDIR)
+    if (!isDirectory && directory) return this.abort(-Errno.NOTDIR)
+    if (isDirectory && w[this.inode(ino) + I.COUNT]! > 0) return this.abort(-Errno.NOTEMPTY)
+    this.openNames()
+    this.detach(d)
+    const now = Date.now()
+    this.unlinked(parent, ino, now)
+    this.touch(parent, now)
+    return this.endAndDrop(ino)
+  }
+
+  /** `parent` lost a name of `ino`. */
+  private unlinked(parent: number, ino: number, now: number): void {
+    const w = this.w
+    const r = this.inode(ino)
+    this.openInode(r)
+    if (w[r + I.MODE]! >>> 16 === FileType.DIR) {
+      this.set(r + I.NLINK, 0)
+      const p = this.inode(parent)
+      this.set(p + I.NLINK, w[p + I.NLINK]! - 1)
+    } else {
+      this.set(r + I.NLINK, w[r + I.NLINK]! - 1)
+    }
+    this.setFloat(r + I.CTIME, now)
+    this.dirtyInode(ino)
+  }
+
+  rename(fromDir: number, from: string, toDir: number, to: string): number {
+    const w = this.w
+    const at = this.at.dentry
+    this.begin()
+    const source = this.parentOf(fromDir, from)
+    if (source < 0) return this.abort(source)
+    this.pack(from, this.leafFrom, this.leafTo)
+    const d = this.find(source)
+    if (d === 0) return this.abort(-Errno.NOENT)
+    const ino = w[at + d * D.WORDS + D.CHILD]!
+    const isDirectory = w[this.inode(ino) + I.MODE]! >>> 16 === FileType.DIR
+    const target = this.parentOf(toDir, to)
+    if (target < 0) return this.abort(target)
+    for (let up = target; isDirectory && up !== ROOT_INO; up = w[this.inode(up) + I.PARENT]!) if (up === ino) return this.abort(-Errno.INVAL)
+    this.pack(to, this.leafFrom, this.leafTo)
+    const over = this.find(target)
+    const old = over === 0 ? 0 : w[at + over * D.WORDS + D.CHILD]!
+    if (old === ino) return this.abort(0)
+    if (old !== 0) {
+      const oldIsDirectory = w[this.inode(old) + I.MODE]! >>> 16 === FileType.DIR
+      if (oldIsDirectory && !isDirectory) return this.abort(-Errno.ISDIR)
+      if (!oldIsDirectory && isDirectory) return this.abort(-Errno.NOTDIR)
+      if (oldIsDirectory && w[this.inode(old) + I.COUNT]! > 0) return this.abort(-Errno.NOTEMPTY)
+    }
+    this.openNames()
+    this.detach(d)
+    if (over !== 0) this.detach(over)
+    this.pack(to, this.leafFrom, this.leafTo)
+    if (this.attach(target, ino) === 0) return this.abort(-Errno.NOSPC)
+    const now = Date.now()
+    const r = this.inode(ino)
+    this.openInode(r)
+    this.setFloat(r + I.CTIME, now)
+    this.dirtyInode(ino)
+    if (isDirectory && source !== target) {
+      this.set(r + I.PARENT, target)
+      this.set(this.inode(source) + I.NLINK, w[this.inode(source) + I.NLINK]! - 1)
+      this.set(this.inode(target) + I.NLINK, w[this.inode(target) + I.NLINK]! + 1)
+    }
+    this.touch(source, now)
+    if (target !== source) this.touch(target, now)
+    if (old === 0) return this.end()
+    this.unlinked(target, old, now)
+    return this.endAndDrop(old)
+  }
+
+  link(fromDir: number, from: string, toDir: number, to: string): number {
+    this.begin()
+    const ino = this.walk(fromDir, from, 0, from.length, false, 0)
+    if (ino < 0) return this.abort(ino)
+    const r = this.inode(ino)
+    if (this.w[r + I.MODE]! >>> 16 === FileType.DIR) return this.abort(-Errno.PERM)
+    const parent = this.parentOf(toDir, to)
+    if (parent < 0) return this.abort(parent)
+    this.pack(to, this.leafFrom, this.leafTo)
+    if (this.find(parent) !== 0) return this.abort(-Errno.EXIST)
+    this.openNames()
+    if (this.attach(parent, ino) === 0) return this.abort(-Errno.NOSPC)
+    const now = Date.now()
+    this.openInode(r)
+    this.set(r + I.NLINK, this.w[r + I.NLINK]! + 1)
+    this.setFloat(r + I.CTIME, now)
+    this.dirtyInode(ino)
+    this.touch(parent, now)
+    return this.end()
+  }
+
+  symlink(target: string, dir: number, path: string): number {
+    if (target.length > PAGE) return -Errno.INVAL
+    this.begin()
+    const parent = this.parentOf(dir, path)
+    if (parent < 0) return this.abort(parent)
+    this.pack(path, this.leafFrom, this.leafTo)
+    if (this.find(parent) !== 0) return this.abort(-Errno.EXIST)
+    const ino = this.add(parent, FileType.LINK, 0o777)
+    if (ino < 0) return this.abort(ino)
+    const page = this.newPage(ino, 0)
+    if (page === 0) return this.abort(-Errno.NOSPC)
+    const at = (this.at.page + page * PAGE_WORDS) * 4
+    for (let i = 0; i < target.length; i++) this.bytes[at + i] = target.charCodeAt(i)
+    const r = this.inode(ino)
+    this.set(r + I.DIRECT, page)
+    this.setFloat(r + I.SIZE, target.length)
+    this.dirtyPage(page)
+    return this.end()
+  }
+
+  readlink(dir: number, path: string): string | number {
+    let text = ""
+    const result = this.consistent(Head.NAMES, () => {
+      const ino = this.walk(dir, path, 0, path.length, false, 0)
+      if (ino < 0) return ino
+      if (load(this.w, this.inode(ino) + I.MODE) >>> 16 !== FileType.LINK) return -Errno.INVAL
+      text = this.linkText(ino)
+      return 0
+    })
+    return result < 0 ? result : text
+  }
+
+  utimes(handle: number, atime: number, mtime: number): number {
+    const ino = this.handleInode(handle)
+    if (ino === 0) return -Errno.BADF
+    this.begin()
+    const r = this.inode(ino)
+    this.openInode(r)
+    if (atime === atime) this.setFloat(r + I.ATIME, atime)
+    if (mtime === mtime) this.setFloat(r + I.MTIME, mtime)
+    this.setFloat(r + I.CTIME, Date.now())
+    this.dirtyInode(ino)
+    return this.end()
+  }
+
+  chmod(dir: number, path: string, mode: number): number {
+    this.begin()
+    const ino = this.walk(dir, path, 0, path.length, true, 0)
+    if (ino < 0) return this.abort(ino)
+    const r = this.inode(ino)
+    this.openInode(r)
+    this.set(r + I.MODE, (this.w[r + I.MODE]! & ~0xffff) | mode)
+    this.setFloat(r + I.CTIME, Date.now())
+    this.dirtyInode(ino)
+    return this.end()
+  }
+
+  flock(handle: number, kind: number): number {
+    const ino = this.handleInode(handle)
+    if (ino === 0) return -Errno.BADF
+    this.begin()
+    const h = this.at.handle + handle * H.WORDS
+    const word = this.inode(ino) + I.FLOCK
+    const had = this.w[h + H.FLOCK]!
+    if (had !== 0) this.unlockFile(h, ino)
+    const holders = this.w[word]!
+    const refused = (kind === LockKind.SHARED && holders < 0) || (kind === LockKind.EXCLUSIVE && holders !== 0)
+    // A refused change keeps the lock it had: undoing brings it back.
+    if (refused) return this.abort(-Errno.AGAIN)
+    if (kind !== LockKind.UNLOCK) {
+      this.set(word, kind === LockKind.SHARED ? holders + 1 : -1)
+      this.set(h + H.FLOCK, kind)
+    }
+    this.end()
+    if (had !== 0) Atomics.notify(this.w, word)
+    return 0
+  }
+
+  private unlockFile(h: number, ino: number): void {
+    const word = this.inode(ino) + I.FLOCK
+    this.set(word, this.w[h + H.FLOCK] === LockKind.EXCLUSIVE ? 0 : this.w[word]! - 1)
+    this.set(h + H.FLOCK, 0)
+  }
+
+  sync(): number {
+    return this.durable && !this.isClean() ? this.onSync() : 0
+  }
+
+  /** True when every finished change is on the disk already. */
+  isClean(): boolean {
+    const w = this.w
+    this.lock.take()
+    const clean = w[Head.SYNC_ERRNO] === 0 && w[Head.COMMITTING] === 0 && w[Head.DIRTY_INODES] === END && w[Head.DIRTY_DENTRIES] === END && w[Head.DIRTY_PAGES] === END
+    this.lock.drop()
+    return clean
+  }
+
+  // ---- After a kill ----
+
+  /** Mounting: give `child` a name in `parent` that the disk already has, with the cookie it had. */
+  restoreEntry(parent: number, child: number, name: Uint8Array, cookie: number): void {
+    const text = String.fromCharCode(...name)
+    this.begin()
+    this.pack(text, 0, text.length)
+    this.set(this.inode(parent) + I.COOKIE, cookie)
+    const d = this.attach(parent, child)
+    if (d === 0) throw new Error("the volume has more names than the table")
+    this.set(this.at.dentry + d * D.WORDS + D.LENGTH, name.length | DentryFlag.SAVED)
+    this.end()
+  }
+
+  /**
+   * Worker `gone` is proven stopped. Undo what it left half done, then close what it had open.
+   * Returns how many words were put back.
+   */
+  recover(gone: number): number {
+    const w = this.w
+    let undone = 0
+    if (load(w, Head.LOCK) === gone) {
+      undone = load(w, Head.UNDO)
+      undoAll(w, this.at, undone)
+      store(w, Head.UNDO, 0)
+      // Take the dead Worker's lock over instead of opening it: its file may still be half freed.
+      store(w, Head.LOCK, this.owner)
+      this.finishDying()
+      Atomics.add(w, Head.RECOVERIES, 1)
+      Atomics.notify(w, Head.LOCK)
+    } else if (load(w, Head.DYING) !== 0) {
+      this.lock.take()
+      this.finishDying()
+    }
+    for (let handle = 1; handle < load(w, Head.HANDLE_HIGH); handle++) {
+      const h = this.at.handle + handle * H.WORDS
+      if (load(w, h + H.INODE) === 0 || load(w, h + H.OWNER) !== gone) continue
+      this.close(handle)
+    }
+    return undone
+  }
+
+}
+
+export function isSequenceWord(at: Layout, address: number): boolean {
+  if (address === Head.NAMES) return true
+  return address >= at.inode && address < at.dentry && (address - at.inode) % I.WORDS === I.SEQ
+}
+
+/** Put back `count` words, newest first. Sequence words move on instead, so no reader takes what it saw for whole. */
+export function undoAll(w: Int32Array, at: Layout, count: number): void {
+  for (let i = count - 1; i >= 0; i--) {
+    const address = w[at.undo + i * 2]!
+    const old = w[at.undo + i * 2 + 1]!
+    store(w, address, isSequenceWord(at, address) ? old + 2 : old)
+  }
+}
