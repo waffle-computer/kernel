@@ -229,6 +229,10 @@ export class FakeOpfsDirectory {
     return this.directories.has(name)
   }
 
+  get directoryNames(): readonly string[] {
+    return Array.from(this.directories.keys())
+  }
+
   hasFile(name: string): boolean {
     return this.files.has(name)
   }

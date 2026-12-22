@@ -175,7 +175,7 @@ test("a step can fail without changing anything", async () => {
   )
 })
 
-test("a terminated Worker is heard no more, runs on for a while and then lets go", async () => {
+test("a terminated Worker is heard no more, and lets go", async () => {
   await inBrowser(async (world, browser) => {
     const page = browser.openPage("page", program)
     const { worker, actor } = await startWorker(world, browser, page, "worker")
@@ -190,6 +190,29 @@ test("a terminated Worker is heard no more, runs on for a while and then lets go
     expect(page.program.seen).toEqual(["heard hello"])
     expect(browser.holding(actor as Actor)).toBe(false)
   })
+})
+
+test("a terminated Worker does nothing more, but keeps its lock until its thread is gone", async () => {
+  const LAG = 5_000 * TICKS_PER_MS
+  await inBrowser(
+    async (world, browser) => {
+      const page = browser.openPage("page", program)
+      const { worker, actor } = await startWorker(world, browser, page, "worker")
+      await hold(world, actor)
+      await world.call(page, "terminate", () => worker.terminate())
+      await settled(world)
+      const asked = world.call(actor, "hold", (site) => site.hold("another"))
+      browser.freeze(page as Actor)
+      browser.thaw(page as Actor)
+      await settled(world)
+      expect(browser.origin.locks.holder(LOCK)).toBe("worker#1")
+      expect(await asked.catch((error: Error) => error.name)).toBe("ActorKilledError")
+      expect(browser.origin.locks.held("another")).toBe(false)
+      await settled(world)
+      expect(browser.origin.locks.held(LOCK)).toBe(false)
+    },
+    { stopDelay: () => LAG },
+  )
 })
 
 test("a page takes its Workers with it", async () => {

@@ -63,6 +63,11 @@ export class OpfsClient {
     return this.handles.size > 0
   }
 
+  /** The files it holds. */
+  get paths(): readonly string[] {
+    return Array.from(this.handles, (handle) => handle.path)
+  }
+
   /**
    * The client's thread ended without closing its handles. Each file stays held until the browser
    * frees it, which each result stands for: Firefox does so after it reports the Worker gone.
@@ -111,6 +116,10 @@ export class SyncHandle {
     this.name = opened.path.slice(opened.path.lastIndexOf("/") + 1)
     opened.file.holder = this
     opened.client?.adopt(this)
+  }
+
+  get path(): string {
+    return this.opened.path
   }
 
   getSize(): number {

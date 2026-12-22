@@ -69,6 +69,8 @@ export class FakeLocks {
   private readonly queueWatchers = new Map<string, (() => void)[]>()
   /** Requests the manager rejects, as a browser may refuse one. */
   refuse: (name: string) => boolean = () => false
+  /** Hears of each `ifAvailable` request that got no lock, and whom it found holding or waiting for it. */
+  onUnavailable: ((name: string, client: string, other: string) => void) | undefined
   /** Runs once, at the next `query()`, before its snapshot is taken. */
   beforeSnapshot: (() => Promise<void>) | undefined
   /** `query()` calls so far. */
@@ -277,9 +279,15 @@ export class FakeLocks {
   private admit(entry: Entry, { steal, ifAvailable }: Options): void {
     if (steal) return this.steal(entry)
     if (!this.queue(entry.name).length && this.grantable(entry)) return this.grant(entry)
-    if (ifAvailable) return this.post(entry, () => this.settle(entry, null))
+    if (ifAvailable) return this.turnAway(entry)
     this.queue(entry.name).push(entry)
     notify(this.queueWatchers, entry.name)
+  }
+
+  private turnAway(entry: Entry): void {
+    const [other] = this.holders(entry.name).concat(this.queue(entry.name))
+    this.onUnavailable?.(entry.name, entry.client, other!.client)
+    this.post(entry, () => this.settle(entry, null))
   }
 
   /** Exclusive needs the lock free; shared needs no exclusive holder. */

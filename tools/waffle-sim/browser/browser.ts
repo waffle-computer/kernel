@@ -25,15 +25,27 @@ export type Engine = (typeof Engine)[keyof typeof Engine]
 export interface BrowserOptions {
   readonly engine?: Engine
   readonly storage?: StorageWatch
+  /** An `ifAvailable` request of `client` found the lock with `other`, which holds it or waits for it. */
+  readonly lockUnavailable?: (lock: string, client: string, other: string) => void
   /** How long after a client is gone the browser frees the file at `path` that it held. */
   readonly unlockDelay?: (client: string, path: string) => Tick
-  /** How long a Worker goes on after its owner terminated it. */
+  /** How long a terminated Worker still has its locks and files. It runs none of its code meanwhile. */
   readonly stopDelay?: (client: string) => Tick
+}
+
+/** A file that a client opened and that nobody else can open or remove yet. */
+export interface HeldFile {
+  readonly path: string
+  /** The client's name. It may be gone, and the browser about to free the file. */
+  readonly client: string
+  readonly alive: boolean
 }
 
 /** A page or a Worker, as the browser knows it. */
 interface Client {
   readonly actor: Actor
+  /** The page that started this Worker, or the page itself. */
+  readonly owner: Actor
   /** The lock manager it got when it started. Clearing the site's data may give later ones another. */
   readonly locks: FakeLocks
   readonly files: OpfsClient
@@ -57,6 +69,10 @@ function webkitContention(): DOMException {
 export class Browser implements OriginTasks {
   readonly origin: Origin
   private readonly clients = new Map<string, Client>()
+  /** Files of clients that are gone. */
+  private readonly unfreed = new Set<HeldFile>()
+  /** Workers whose code runs no more, though their threads are not gone yet. */
+  private readonly stopping = new Set<Actor>()
   private readonly engine: Engine
 
   constructor(
@@ -66,6 +82,7 @@ export class Browser implements OriginTasks {
     this.engine = options.engine ?? Engine.CHROMIUM
     const contentionError = this.engine === Engine.WEBKIT ? webkitContention : undefined
     this.origin = new Origin(this, contentionError ? { contentionError } : {})
+    this.watchLocks()
   }
 
   openPage<Exports>(id: string, program: Program<Exports>): Actor<Exports> {
@@ -83,7 +100,7 @@ export class Browser implements OriginTasks {
     start: (exports: Exports, scope: SimMessagePort) => void,
   ): SimWorker {
     owner.enter("Worker")
-    const worker = this.start(id, program, undefined)
+    const worker = this.start(id, program, undefined, owner)
     this.client(owner).workers.push(worker as Actor)
     const [near, scope] = this.world.channels.connect(owner, worker)
     worker.post({
@@ -119,7 +136,8 @@ export class Browser implements OriginTasks {
   }
 
   thaw(page: Actor): void {
-    for (const actor of this.client(page).workers.concat(page)) this.world.thaw(actor)
+    for (const actor of this.client(page).workers.concat(page))
+      if (!this.stopping.has(actor)) this.world.thaw(actor)
   }
 
   /** Tell a page of something the user did, such as `(page) => page.setVisibility("hidden")`. */
@@ -137,14 +155,33 @@ export class Browser implements OriginTasks {
   /** Clear the site's data under its open pages, the way the engine does. */
   clearSiteData(): void {
     this.world.note({ clear: this.engine })
-    if (this.engine === Engine.CHROMIUM) this.origin.clearSiteData()
-    else this.origin.clearKeepingLocks()
+    if (this.engine !== Engine.CHROMIUM) return this.origin.clearKeepingLocks()
+    this.origin.clearSiteData()
+    this.watchLocks()
   }
 
   /** Whether the browser still counts anything as `actor`'s: a lock, a request or a file. */
   holding(actor: Actor): boolean {
     const { locks, files } = this.client(actor)
     return locks.entries(actor.name) > 0 || files.holding
+  }
+
+  /** The page behind the client called `name`: itself, or the one that started the Worker. */
+  pageOf(name: string): Actor {
+    return this.named(name).owner
+  }
+
+  /** Who holds `lock` in the lock manager that `client` got. */
+  holderOf(lock: string, client: string): string | undefined {
+    return this.named(client).locks.holder(lock)
+  }
+
+  /** Every file that is held now. */
+  heldFiles(): readonly HeldFile[] {
+    const open = Array.from(this.clients.values()).flatMap(({ actor, files }) =>
+      files.paths.map((path) => ({ path, client: actor.name, alive: actor.alive })),
+    )
+    return open.concat(Array.from(this.unfreed))
   }
 
   post(client: string, task: () => void, why: OriginTaskKind): void {
@@ -169,10 +206,12 @@ export class Browser implements OriginTasks {
     id: string,
     program: Program<Exports>,
     page: OriginPage | undefined,
+    owner?: Actor,
   ): Actor<Exports> {
     return this.world.spawn(id, program, (actor) => {
       const client: Client = {
         actor: actor as Actor,
+        owner: owner ?? (actor as Actor),
         locks: this.origin.locks,
         files: new OpfsClient(actor.name),
         peer: peerOf(actor as Actor),
@@ -202,6 +241,10 @@ export class Browser implements OriginTasks {
     }
   }
 
+  private watchLocks(): void {
+    this.origin.locks.onUnavailable = this.options.lockUnavailable
+  }
+
   private client(actor: Actor): Client {
     return this.named(actor.name)
   }
@@ -219,14 +262,26 @@ export class Browser implements OriginTasks {
     else this.kill(actor)
   }
 
+  /** The Worker's code stops at the end of its task, and its thread some time later. */
   private terminate(worker: Actor): void {
+    const queue = `terminate:${worker.name}`
+    const stop = { kind: "terminate", queue, detail: worker.name }
     this.world.perform({
-      kind: "terminate",
-      queue: `terminate:${worker.name}`,
-      detail: worker.name,
-      delay: this.options.stopDelay?.(worker.name) ?? this.world.transit(),
-      run: () => this.kill(worker),
+      ...stop,
+      delay: this.world.transit(),
+      run: () => {
+        if (!worker.alive) return
+        this.stopping.add(worker)
+        this.world.freeze(worker)
+        const delay = this.options.stopDelay?.(worker.name) ?? this.world.transit()
+        this.world.perform({ ...stop, kind: "worker-exit", delay, run: () => this.exit(worker) })
+      },
     })
+  }
+
+  private exit(worker: Actor): void {
+    this.stopping.delete(worker)
+    this.kill(worker)
   }
 
   /** What a dead client leaves behind goes in later events, each on its own. */
@@ -240,12 +295,17 @@ export class Browser implements OriginTasks {
 
   private freeFiles({ actor, files }: Client): void {
     for (const { path, free } of files.stop()) {
+      const file: HeldFile = { path, client: actor.name, alive: false }
+      this.unfreed.add(file)
       this.world.perform({
         kind: OriginTaskKind.Unlock,
         queue: `unlock:${actor.name}:${path}`,
         detail: { client: actor.name, path },
         delay: this.options.unlockDelay?.(actor.name, path) ?? this.world.transit(),
-        run: free,
+        run: () => {
+          this.unfreed.delete(file)
+          free()
+        },
       })
     }
   }
