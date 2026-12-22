@@ -14,6 +14,10 @@ const ROOM_TRIES = 6
 /** A change needs at most three cold pages. When they do not come together, unsaved pages leave them no room. */
 const COLD_TRIES = 8
 const LOOP_MAX = 40
+/** Bytes of a name, as on Linux. */
+const NAME_MOST = 255
+/** Bytes of a file. Its page map has no place for more. */
+export const SIZE_MOST = (DIRECT_PAGES + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) * PAGE
 const TRIES_BEFORE_LOCK = 64
 const load = Atomics.load
 const store = Atomics.store
@@ -370,6 +374,7 @@ export class SharedStore implements Store {
       const dots = path.charCodeAt(at) === 46 ? next - at : 0
       if (dots === 2 && path.charCodeAt(at + 1) === 46) ino = w[this.inode(ino) + I.PARENT]!
       else if (dots !== 1) {
+        if (next - at > NAME_MOST) return -Errno.NAMETOOLONG
         this.pack(path, at, next)
         const d = this.find(ino)
         if (d === TORN) return TORN
@@ -408,7 +413,8 @@ export class SharedStore implements Store {
     this.leafTo = end
     const parent = slash < 0 ? (path.length === 0 ? -Errno.NOENT : dir) : this.walk(dir, path, 0, slash + 1, true, 0)
     if (parent < 0) return parent
-    return this.w[this.inode(parent) + I.MODE]! >>> 16 === FileType.DIR ? parent : -Errno.NOTDIR
+    if (this.w[this.inode(parent) + I.MODE]! >>> 16 !== FileType.DIR) return -Errno.NOTDIR
+    return this.leafTo - this.leafFrom > NAME_MOST ? -Errno.NAMETOOLONG : parent
   }
 
   private leafIsDots(path: string): boolean {
@@ -931,14 +937,16 @@ export class SharedStore implements Store {
     const flags = this.w[this.at.handle + handle * H.WORDS + H.FLAGS]!
     const size = this.f[(r + I.SIZE) >> 1]!
     const start = position < 0 || (flags & OpenFlag.APPEND) !== 0 ? size : position
+    if (start >= SIZE_MOST) return this.abort(-Errno.FBIG)
+    const taken = start + from.length > SIZE_MOST ? from.subarray(0, SIZE_MOST - start) : from
     this.openInode(r)
-    const errno = (start > size ? this.clearPastEnd(ino, size, start) : 0) || this.copyIn(ino, from, start, size)
+    const errno = (start > size ? this.clearPastEnd(ino, size, start) : 0) || this.copyIn(ino, taken, start, size)
     if (errno !== 0) return this.abort(errno)
     this.freeReplaced()
-    if (start + from.length > size) this.setFloat(r + I.SIZE, start + from.length)
+    if (start + taken.length > size) this.setFloat(r + I.SIZE, start + taken.length)
     this.touch(ino, Date.now())
     this.end()
-    return from.length
+    return taken.length
   }
 
   /**
@@ -1050,6 +1058,7 @@ export class SharedStore implements Store {
   truncate(handle: number, size: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
+    if (size > SIZE_MOST) return -Errno.FBIG
     return this.withRoom(ino, () => this.truncateStep(ino, size))
   }
 
