@@ -85,16 +85,30 @@ function withTree(): { file: MemoryFile; nodes: TreeNode[] } {
   return { file, nodes }
 }
 
-test("a volume with a damaged node of its tree is not mounted, and left as it is", () => {
+test("a damaged node of the tree is noticed by the mount or by whoever needs it, and the volume is left as it is", () => {
   const { file, nodes } = withTree()
   expect(nodes.length).toBeGreaterThan(5)
+  const opened = (damaged: MemoryFile): SharedStore | undefined => {
+    try {
+      return volume(damaged).store
+    } catch (error) {
+      expect(String(error)).toContain("damaged")
+      return undefined
+    }
+  }
+  let refused = 0
   for (const { block } of nodes) {
     const damaged = file.crashed(() => true)
     damaged.data[block * PAGE + 2000]! ^= 1
     const before = damaged.data.slice()
-    expect(() => volume(damaged)).toThrow("damaged")
+    const store = opened(damaged)
+    if (!store) refused++
+    // An error, and never "there is no such file".
+    for (let i = 0; store && i < 500; i += 9) expect([i & 0xff, -Errno.IO]).toContain(look(store, `/file-${i}`))
     expect(damaged.data.subarray(0, before.length)).toEqual(before)
   }
+  expect(refused).toBeGreaterThan(0)
+  expect(refused).toBeLessThan(nodes.length)
 })
 
 test("what a damaged volume still has can be read, and nothing wrong is", () => {

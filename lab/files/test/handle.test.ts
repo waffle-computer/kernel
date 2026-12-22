@@ -34,10 +34,13 @@ class EndingFile implements OpenFile {
   onReopen: () => void = () => {}
   /** The call at which it ends still reaches the file. */
   endsLate = false
+  /** What was written through a handle that ended is not on disk, and no flush through the next one brings it there. */
+  forgets = false
   constructor(readonly memory: MemoryFile, private readonly endsAt: (call: number) => boolean = () => false) {}
   private call<T>(work: () => T): T {
     if (!this.isLost && this.endsAt(++this.calls)) {
       if (this.endsLate) work()
+      if (this.forgets) this.memory.forget()
       this.isLost = true
     }
     if (this.isLost) throw new HandleLost("ended")
@@ -81,11 +84,18 @@ type Program = (system: System) => Generator<void>
 interface System { store: SharedStore; disk: SharedDisk; w: Int32Array; locks: string[] }
 const FINISHED = "the program has finished"
 
-/** Run a program and the disk Worker's loop by turns, until one of them ends. Tells how. */
-async function run(file: OpenFile, program: Program, checkpointAt = 1 << 30): Promise<string> {
+/** With all names in memory, because a program here cannot wait in the middle of a call. */
+function opened(file: OpenFile): { disk: SharedDisk; memory: SharedArrayBuffer } {
   const at = layoutOf(SIZES)
   const memory = new SharedArrayBuffer(at.bytes)
   const disk = openVolume(memory, at, DISK, file)
+  expect(disk.loader.names(ROOT_INO)).toBe(0)
+  return { disk, memory }
+}
+/** Run a program and the disk Worker's loop by turns, until one of them ends. Tells how. */
+async function run(file: OpenFile, program: Program, checkpointAt = 1 << 30): Promise<string> {
+  const at = layoutOf(SIZES)
+  const { disk, memory } = opened(file)
   disk.checkpointAt = checkpointAt
   const w = new Int32Array(memory)
   const locks: string[] = []
@@ -110,6 +120,12 @@ function* sync({ store }: System, expected = 0): Generator<void> {
   const ticket = store.askSync()
   while (Atomics.load(store.w, Head.SYNC_DONE) - ticket < 0) yield
   expect(store.waitSync(ticket)).toBe(expected)
+}
+/** A program of another tab. */
+function visitor(memory: SharedArrayBuffer, disk: SharedDisk): SharedStore {
+  const store = new SharedStore(memory, layoutOf(SIZES), 1)
+  store.loader = disk.loader
+  return store
 }
 function put(store: SharedStore, path: string, value: number, pages = 3): void {
   const h = store.open(ROOT_INO, path, NEW, 0o644)
@@ -137,9 +153,9 @@ function afterCrash(memory: MemoryFile): SharedStore {
 }
 
 const ROUNDS = 12
-const busy = (memory: MemoryFile): Program => function* (system) {
+const busy = (memory: MemoryFile, rounds = ROUNDS): Program => function* (system) {
   const { store, disk } = system
-  for (let i = 0; i < ROUNDS; i++) {
+  for (let i = 0; i < rounds; i++) {
     put(store, `/f${i % 5}`, i + 1)
     if (i % 4 === 3 && i > 3) expect(store.unlink(ROOT_INO, `/f${(i + 1) % 5}`)).toBe(0)
     yield* sync(system)
@@ -150,30 +166,38 @@ const busy = (memory: MemoryFile): Program => function* (system) {
   expect(checkDisk(store, disk)).toEqual([])
 }
 
-test("a handle that ends at any call is opened again, and every answered sync is on disk", async () => {
+test.each([false, true])("a handle that ends at any call is opened again, and every answered sync is on disk. The next one has to write all again: %p", async (forgets) => {
   const whole = new EndingFile(new MemoryFile())
   expect(await run(whole, busy(whole.memory), 1 << 14)).toBe(FINISHED)
   expect(whole.calls).toBeGreaterThan(50)
   // Mounting comes first. A mount whose handle ends just fails, and the page tries again.
   const mounted = new EndingFile(new MemoryFile())
-  openVolume(new SharedArrayBuffer(layoutOf(SIZES).bytes), layoutOf(SIZES), DISK, mounted)
+  opened(mounted)
   for (let i = 2 * (mounted.calls + 1); i <= 2 * whole.calls + 1; i++) {
     const end = i >> 1
     const file = new EndingFile(new MemoryFile(), (call) => call === end)
     file.endsLate = i % 2 === 1
+    file.forgets = forgets
     expect(await run(file, busy(file.memory), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBe(1)
   }
-})
+}, 60_000)
 
 test("a handle that ends twice, soon after another, is no matter either", async () => {
-  const whole = new EndingFile(new MemoryFile())
-  await run(whole, busy(whole.memory), 1 << 13)
-  for (let end = 12; end <= whole.calls; end++) {
-    for (const later of [3, 6, 9, 14]) {
-      const file = new EndingFile(new MemoryFile(), (call) => call === end || call === end + later)
-      file.endsLate = end % 2 === 0
-      expect(await run(file, busy(file.memory), 1 << 13)).toBe(FINISHED)
+  const [rounds, checkpointAt] = [4, 1 << 12]
+  // Somebody had it before, so that the first commit writes a mark.
+  const before = new EndingFile(new MemoryFile())
+  await run(before, busy(before.memory, rounds), checkpointAt)
+  const used = (): MemoryFile => before.memory.crashed(() => true)
+  const mounted = new EndingFile(used())
+  opened(mounted)
+  const whole = new EndingFile(used())
+  await run(whole, busy(whole.memory, rounds), checkpointAt)
+  for (let end = mounted.calls + 1; end <= whole.calls; end++) {
+    for (let later = 3; later <= 14; later++) {
+      const file = new EndingFile(used(), (call) => call === end || call === end + later)
+      file.endsLate = (end + later) % 2 === 0
+      expect([end, later, await run(file, busy(file.memory, rounds), checkpointAt)]).toEqual([end, later, FINISHED])
     }
   }
 }, 60_000)
@@ -206,7 +230,7 @@ function visit(memory: MemoryFile, value: number, endsAt = Infinity): EndingFile
   try {
     const disk = openVolume(shared, at, DISK, file)
     disk.checkpointAt = 1
-    if (value > 0) put(new SharedStore(shared, at, 1), "/theirs", value, 9)
+    if (value > 0) put(visitor(shared, disk), "/theirs", value, 9)
     disk.commit()
     for (let i = 0; i < 9; i++) disk.step()
   } catch (error) {
@@ -267,7 +291,8 @@ test("a tab that only looked cannot come back once the other one came back too a
   const open = (): { disk: SharedDisk; store: SharedStore } => {
     const at = layoutOf(SIZES)
     const shared = new SharedArrayBuffer(at.bytes)
-    return { disk: openVolume(shared, at, DISK, memory), store: new SharedStore(shared, at, 1) }
+    const disk = openVolume(shared, at, DISK, memory)
+    return { disk, store: visitor(shared, disk) }
   }
   const first = open()
   put(first.store, "/a", 1)
@@ -327,22 +352,22 @@ test("a full disk that is only a restart of the browser's storage is no error fo
     put(system.store, "/a", 1)
     yield* sync(system)
     file.saysFull = true
-    for (let i = 0; i < 12; i++) {
-      put(system.store, `/f${i}`, i + 1, 60)
+    for (let i = 0; i < 40; i++) {
+      put(system.store, `/f${i}`, i + 1, 20)
       yield* sync(system)
     }
     expect(file.reopened).toBe(1)
-    expect(valueOf(afterCrash(file.memory), "/f11", 60)).toBe(12)
+    expect(valueOf(afterCrash(file.memory), "/f39", 20)).toBe(40)
   })
   expect(how).toBe(FINISHED)
 })
 
 /** Others push the first page of a file out of memory, and are what is written again when the file is opened. */
-function* pushOut(system: System, row: number): Generator<void> {
+function* pushOut(system: System, row: number, others: string): Generator<void> {
   const { store, w } = system
   const isInMemory = (): boolean => w[layoutOf(SIZES).inode + row * InodeField.WORDS + InodeField.DIRECT]! > 0
   for (let i = 0; isInMemory() && i < 100; i++) {
-    put(store, `/good${i % 15}`, 2, 20)
+    put(store, `/${others}${i}`, 2, 20)
     yield* sync(system)
   }
   expect(isInMemory()).toBe(false)
@@ -360,7 +385,7 @@ function* bad(system: System): Generator<void, Stat> {
   yield* sync(system)
   const stat = newStat()
   expect(system.store.stat(ROOT_INO, "/bad", true, stat)).toBe(0)
-  yield* pushOut(system, stat.row)
+  yield* pushOut(system, stat.row, "other")
   return stat
 }
 
@@ -387,7 +412,7 @@ test("a place that could be read after all is not given up when the file ends th
       file.unreadableTimes = 1
       yield* ask(system, row, 0)
       expect(file.reopened).toBe(time)
-      yield* pushOut(system, row)
+      yield* pushOut(system, row, `more${time}-`)
     }
   })
   expect(how).toBe(FINISHED)
@@ -437,7 +462,7 @@ test("taking a volume back that somebody else wrote to ends the mount, and their
     const at = layoutOf(SIZES)
     const memory = new SharedArrayBuffer(at.bytes)
     const other = openVolume(memory, at, DISK, file.memory)
-    put(new SharedStore(memory, at, 1), "/theirs", 7)
+    put(visitor(memory, other), "/theirs", 7)
     expect(other.commit()).toBe(0)
     put(store, "/late", 2)
     const ticket = store.askSync()
