@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-Count the last run of a process killed while the process owner still compares its clock with the filesystem kernel's, also when that kernel is then lost, and confirm every exit without waiting for the comparison.
+Confirm every exit without waiting while the process owner still compares its clock with the filesystem kernel's, and keep the CPU time of a process killed meanwhile. `/proc` never shows less CPU time after a kill than before it.

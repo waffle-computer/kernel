@@ -6,12 +6,12 @@ import {
   sinceBootNs,
   type BootClock,
 } from "../core/control/boot-clock.js"
-import { startMarkMicros } from "../core/control/clock-ticks.js"
+import { startMarkMicros, wholeMicrosBigInt } from "../core/control/clock-ticks.js"
 import { PARK_LANE_BYTES } from "../core/control/park-lane.js"
 import { directoryState } from "../proc/directory.js"
 import { directoryRow, PROCESS_CPU_MAIN } from "../proc/directory/admission.js"
 import { CpuSlotWord } from "../proc/directory/cpu-slots.js"
-import { processCpuTime } from "../proc/directory/cpu-time.js"
+import { addSlotCpu, processCpuTime, readGroupCpuMicros } from "../proc/directory/cpu-time.js"
 import type { OwnerRequestLane } from "../proc/owner/lane.js"
 import { OwnerControlType, OwnerPageType } from "../proc/owner/message-types.js"
 import {
@@ -222,20 +222,31 @@ function clockAt(sinceBoot: () => number): BootClock {
 }
 
 const RAN_MS = 20
+/** An owner that takes an answer this late for a fresh one is this far behind the kernel. */
+const LATE_MS = 80
 /** How long the comparison goes on after the kill: time that must not be charged. */
 const HELD_MS = 100
 const SKEWS_NS = [["ahead of", AHEAD_NS] as const, ["behind", -AHEAD_NS] as const]
 
+/** Answer the first question with the time it was asked at, and hold the second. */
+async function holdAfterLateAnswer({ kernel, kernelNow }: Connection): Promise<void> {
+  await eventually(kernel.asked, true)
+  const asked = kernelNow()
+  await Bun.sleep(LATE_MS)
+  kernel.answer(asked)
+  await eventually(kernel.asked, true)
+}
+
 /**
  * A child whose main thread and second thread run on the kernel's clock while their owner,
- * `aheadNs` ahead of the kernel, has one answer from it and waits for the next.
+ * `aheadNs` ahead of the kernel, waits for an answer. `hold` serves the earlier ones.
  */
-async function runningWhileComparing(aheadNs: bigint) {
+async function runningWhileComparing(aheadNs: bigint, hold = holdSecondAnswer) {
   installBootEpoch(booted - aheadNs)
   const owner = await ownerWithThreads(cleanup)
   const asking = performance.now()
   const connection = connectKernel(owner.service, aheadNs)
-  await holdSecondAnswer(connection)
+  await hold(connection)
   /** One answer places the owner's clock to within the time it took, and coarse readings. */
   const answerMs = performance.now() - asking + 0.1
   const { child, service } = owner
@@ -249,12 +260,14 @@ async function runningWhileComparing(aheadNs: bigint) {
     cleanup.push(() => clock.stop())
   }
   const latest = now()
-  await Bun.sleep(RAN_MS)
+  // Longer than the answer took, so its error cannot hide a stretch that was not charged.
+  await Bun.sleep(RAN_MS + answerMs)
   const used = () => processCpuTime(child.directory, child.slot, child.pid) ?? NaN
   return {
     ...owner,
     ...connection,
     lane: owner.leaderLane,
+    now,
     used,
     confirm(id: number, { slot, pid }: { readonly slot: number; readonly pid: number }) {
       service.handle({ type: OwnerControlType.CONFIRM_PROCESS, id, root: ROOT_KEY, slot, pid })
@@ -327,5 +340,81 @@ test.each(SKEWS_NS)(
       owner.service.handle({ type: OwnerControlType.RETIRE_IMAGE, key: THREAD_IMAGE })
       imageCharge(owner.child)
     })
+  },
+)
+
+const HOLDS = [
+  ["no answer", ({ kernel }: Connection) => eventually(kernel.asked, true)] as const,
+  ["one late answer", holdAfterLateAnswer] as const,
+]
+const UNSURE = SKEWS_NS.flatMap(([where, aheadNs]) =>
+  HOLDS.map(([answers, hold]) => [where, answers, aheadNs, hold] as const),
+)
+
+test.each(UNSURE)(
+  "CPU time /proc has shown stays when the owner, %s the kernel with %s, ends the images",
+  async (_where, _answers, aheadNs, hold) => {
+    const owner = await runningWhileComparing(aheadNs, hold)
+    const { directory, slot, pid } = owner.child
+    const shown = () => {
+      const now = wholeMicrosBigInt(owner.now())
+      const machine = [0]
+      addSlotCpu(directory, machine, 1, now)
+      return [readGroupCpuMicros(directory, slot, pid, [{ slot, pid }], now, 0n), machine[0]!]
+    }
+    const [before, machineBefore] = shown()
+    if (aheadNs < 0n) expect(before).toBeGreaterThan(RAN_MS * 1_000)
+    retire(owner)
+    const [after, machineAfter] = shown()
+    expect(after).toBeGreaterThanOrEqual(before!)
+    expect(machineAfter).toBeGreaterThanOrEqual(machineBefore!)
+    expect(owner.used()).toBe(after!)
+  },
+)
+
+/** One image whose guest reads `guestMs` and whose owner is `aheadMs` ahead; all times scripted. */
+function scriptedImage(aheadMs: number) {
+  const { leader } = mountOwnerRoot({ key: ROOT, contextKey: CALLER.contextKey }, cleanup)
+  let guestMs = 5_000
+  const now = () => guestMs
+  const charge = imageCharge(
+    leader,
+    clockAt(() => guestMs + aheadMs),
+  )
+  return {
+    pass(ms: number): void {
+      guestMs += ms
+    },
+    run() {
+      const lane = new SharedArrayBuffer(PARK_LANE_BYTES)
+      const boot = clockAt(now)
+      const options = { lane, laneId: 0, process: leader, secondary: false, now, boot }
+      const clock = startWorkerCpuClock(options)
+      cleanup.push(() => clock.stop())
+      return clock
+    },
+    /** Stop the image; returns its milliseconds of CPU time. */
+    stop(): number {
+      charge()
+      return processCpuTime(leader.directory, leader.slot, leader.pid)! / 1_000
+    },
+  }
+}
+
+test.each([
+  ["as the kernel's", 0, 46],
+  ["ahead by more than the image waited", 131, 146],
+  ["behind by less than the last stretch", -10, 36],
+  ["behind by more than the last stretch", -50, 20],
+])(
+  "an owner's clock %s never charges more than the time since registration, or less than settled",
+  (_, aheadMs, charged) => {
+    const image = scriptedImage(aheadMs)
+    image.pass(100)
+    const clock = image.run()
+    image.pass(20)
+    clock.settle()
+    image.pass(26)
+    expect(image.stop()).toBe(charged)
   },
 )

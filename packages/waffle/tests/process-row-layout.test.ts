@@ -58,7 +58,7 @@ test("a root's directory is declared and charged at the width the row layout giv
   expect(declared).toBe(directoryBytes(ROOT_CAPACITY))
   // Per-row CPU fold seqlock, 48-byte main slot and diagnostic slot index, plus
   // directory-wide 4 KiB secondary CPU pool and 16-slot (131,328 B) diagnostic tail pool.
-  expect(declared).toBe(1_364_272)
+  expect(declared).toBe(1_364_280)
   checkBudget(declared, declared)
   checkBudget(declared, declared - 1)
 })

@@ -152,13 +152,17 @@ const MIDDLE_NS = 5_000n
 /** Report nothing left on the POSIX timer after its deadline, and on the timerfd before its own. */
 function runOutTimers(path: string, stdout: DataView): void {
   if (path !== BOOT_CLOCK_TIMERS) return
+  const read = (at: number) => stdout.getBigUint64(at, true)
   const write = (at: number, ns: bigint) => stdout.setBigUint64(at, ns, true)
   write(TimerLayout.POSIX_REMAINING, 0n)
   write(TimerLayout.TIMERFD_REMAINING, 0n)
-  const late = stdout.getBigUint64(TimerLayout.POSIX_DEADLINE, true) + 100n * NS_PER_MS
+  const late = read(TimerLayout.POSIX_DEADLINE) + 100n * NS_PER_MS
   write(TimerLayout.POSIX_BEFORE, late)
   write(TimerLayout.POSIX_AFTER, late)
   write(TimerLayout.POSIX_EXPIRED, late)
+  const early = read(TimerLayout.TIMERFD_DEADLINE) - 100n * NS_PER_MS
+  write(TimerLayout.TIMERFD_BEFORE, early)
+  write(TimerLayout.TIMERFD_AFTER, early)
 }
 
 test(
