@@ -25,6 +25,8 @@ export interface Lab {
   tools(): Promise<CDPSession>
   /** What this browser's processes have in memory, shared pages divided among those that share them, in MiB. */
   memory(): Promise<number>
+  /** Collect garbage now. */
+  collect(): Promise<void>
 }
 
 export interface OpenOptions {
@@ -133,6 +135,7 @@ export async function openLab(engine: Engine, { whole = false, dist: made = proc
       return killed
     },
     tools: () => context.newCDPSession(page),
+    collect: () => page.requestGC(),
     memory: async () => (await Promise.all(Array.from(await processesOf(profile), shareOf))).reduce((sum, kib) => sum + kib, 0) / 1024,
   }
 }

@@ -505,10 +505,6 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...options })
     return performance.now() - started
   },
-  async stop() {
-    await system?.stop()
-    system = undefined
-  },
   async disk() {
     return system!.diskNumbers()
   },
