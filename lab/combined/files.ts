@@ -5,7 +5,7 @@
 import { BLOCK } from "../abi/calls.ts"
 import { Errno, FileType, OpenFlag, ROOT_INO, type Stat } from "../files/src/store.ts"
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, LoadField, LoadState, PAGE } from "../files/src/shared/layout.ts"
-import { cutToFit, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
+import { cutToFit, MORE, SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, MAX_PROCS } from "./kernel/layout.ts"
 
@@ -27,8 +27,8 @@ interface Inside {
   abort(errno: number): number
   repair(): number
   finish(): void
-  finishDying(): void
-  endAndFree(): number
+  pauseStep(): number
+  reapStep(): void
   tellIfChanged(): void
   opened(dir: number, path: string, flags: number, mode: number): number
   newHandle(ino: number, flags: number, owner: number): number
@@ -185,7 +185,7 @@ export class Files extends SharedStore implements Handles {
   openFor(dir: number, path: string, flags: number, mode: number, rows: Opening): number {
     const once = (): number => this.openOnce(dir, path, flags, mode, rows)
     const result = once()
-    return result === -Errno.NOSPC && this.isDurable ? this.inside.withRoom(0, once) : result
+    return result === MORE || (result === -Errno.NOSPC && this.isDurable) ? this.inside.withRoom(0, once) : result
   }
   private openOnce(dir: number, path: string, flags: number, mode: number, rows: Opening): number {
     const { inside, w } = this
@@ -195,12 +195,13 @@ export class Files extends SharedStore implements Handles {
     if (room < 0) return inside.abort(room)
     if (w[Head.HANDLE_FREE] === 0 && w[Head.HANDLE_HIGH] === this.at.handles) return inside.abort(-Errno.NFILE)
     const ino = inside.opened(dir, path, flags, mode)
+    if (ino === MORE) return inside.pauseStep()
     if (ino < 0) return inside.abort(ino)
     const result = rows.attach(ino, inside.newHandle(ino, flags, rows.row + 1))
     // Working somewhere else may have closed the directory before.
     this.isReleasing = false
     if (result < 0) return inside.abort(result)
-    inside.endAndFree()
+    inside.end()
     return result
   }
 
@@ -214,7 +215,7 @@ export class Files extends SharedStore implements Handles {
     if (!this.isReleasing) return
     this.isReleasing = false
     this.inside.finish()
-    this.inside.finishDying()
+    if (this.mayReap) this.inside.reapStep()
     this.inside.tellIfChanged()
   }
   /** What the holder of the lock left half done is undone or finished, and a file that was being freed is freed. */

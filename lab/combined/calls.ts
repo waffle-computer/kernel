@@ -10,6 +10,7 @@ import {
 } from "../abi/wire.ts"
 import { type DirSink, Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import type { Files } from "./files.ts"
+import { SIZE_MOST } from "../files/src/shared/shared-store.ts"
 import { Disposition, type Kernel, MaskChange, WaitFor } from "./kernel/kernel.ts"
 import { exited, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_PROCS, MAX_SIGNAL, P, Signal as Sig, T } from "./kernel/layout.ts"
 import { host } from "./program.ts"
@@ -302,9 +303,10 @@ export class CombinedCalls implements Calls<Task> {
     if (!isStored(kernel.fileWord(file, F.Kind))) return -ESPIPE
     const handle = kernel.fileWord(file, F.Object)
     const base = this.seekBase(handle, whence)
-    if (base + offset < 0) return -EINVAL
-    if (offset !== 0 || whence !== Whence.CUR) files.setPosition(handle, base + offset)
-    return base + offset
+    const to = base + offset
+    if (whence < Whence.SET || whence > Whence.END || to < 0 || to > SIZE_MOST) return -EINVAL
+    if (offset !== 0 || whence !== Whence.CUR) files.setPosition(handle, to)
+    return to
   }
   private seekBase(handle: number, whence: number): number {
     if (whence === Whence.SET) return 0

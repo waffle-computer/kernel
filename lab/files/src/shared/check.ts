@@ -35,6 +35,7 @@ function inspect(store: SharedStore): string[] {
   const freeDentries = chain("free dentry", Head.DENTRY_FREE, at.dentry, D.WORDS, D.NEXT, at.dentries)
   const freePages = chain("free page", Head.PAGE_FREE, at.pageTable, P.WORDS, P.NEXT, at.pages)
   const freeHandles = chain("free handle", Head.HANDLE_FREE, at.handle, H.WORDS, H.NEXT, at.handles)
+  const dying = chain("dying file", Head.DYING, at.inode, I.WORDS, I.NEXT_DYING, at.inodes)
   const dirtyInodes = chain("dirty inode", Head.DIRTY_INODES, at.inode, I.WORDS, I.DIRTY, at.inodes)
   const dirtyDentries = chain("dirty dentry", Head.DIRTY_DENTRIES, at.dentry, D.WORDS, D.DIRTY, at.dentries)
   const dirtyPages = chain("dirty page", Head.DIRTY_PAGES, at.pageTable, P.WORDS, P.NEXT, at.pages)
@@ -131,7 +132,7 @@ function inspect(store: SharedStore): string[] {
     const named = links.get(ino) ?? 0
     const wanted = !isDirectory ? named : reached.has(ino) ? 2 + (children.get(ino) ?? 0) : 0
     if (w[r + I.NLINK] !== wanted) say(`inode ${ino} nlink ${w[r + I.NLINK]}, want ${wanted}`)
-    if (!reached.has(ino) && w[r + I.OPENS] === 0 && w[Head.DYING] !== ino) say(`inode ${ino} has no name and no handle`)
+    if (!reached.has(ino) && w[r + I.OPENS] === 0 && !dying.has(ino)) say(`inode ${ino} has no name and no handle`)
     if (isDirectory) continue
     const pages = Math.ceil(f[(r + I.SIZE) >> 1]! / PAGE)
     for (let i = 0; i < DIRECT_PAGES; i++) {

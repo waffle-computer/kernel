@@ -1,7 +1,7 @@
 import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store } from "../store.ts"
 import {
-  DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout, LONGEST_NAME,
-  OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_PAGES,
+  BUCKET_NAMES, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
+  LONG_COPY, LONGEST_NAME, LONGEST_PATH, MOST_LINK_TEXT, OVERFLOW_WORDS, OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { closeSequences, settle, undoAll } from "./undo.ts"
@@ -10,6 +10,8 @@ import { closeSequences, settle, undoAll } from "./undo.ts"
 const TORN = -100_000
 /** A change needs the page in `cold`, which is only on disk. Never an errno. */
 const COLD = -100_001
+/** A step of a longer change is done, and the lock is free. Go on with the next one. Never an errno. */
+export const MORE = -100_002
 /** How often a write that finds no free page asks the disk for some. */
 const ROOM_TRIES = 6
 /** A change needs at most three cold pages. When they do not come together, unsaved pages leave them no room. */
@@ -41,6 +43,12 @@ export const stepPages = (at: Layout): number => Math.min(STEP_PAGES, at.pages >
  */
 const setAside = (at: Layout): number => at.pages >> 4
 const modest = (at: Layout): number => Math.max(4, at.pages >> 6)
+
+/** First page whose number stands in the same map page as that of page `index`. */
+function firstOfMap(index: number): number {
+  const rest = index - DIRECT_PAGES
+  return rest < 0 ? 0 : DIRECT_PAGES + rest - (rest % PAGE_WORDS)
+}
 
 /** What an open file with these flags lets its user do. */
 const wanted = (flags: number): number => ((flags & OpenFlag.READ) !== 0 ? May.READ : 0) | ((flags & (OpenFlag.WRITE | OpenFlag.TRUNC)) !== 0 ? May.WRITE : 0)
@@ -78,6 +86,8 @@ export class SharedStore implements Store {
   private isReadersWait = false
   /** The disk has to hear of what was changed since the lock was taken. */
   private isForDisk = false
+  /** There may be files to free once the lock is given back. */
+  mayReap = false
   /** The name being looked up, packed as words, with its length and hash. */
   private readonly name = new Int32Array(64)
   private readonly nameBytes = new Uint8Array(this.name.buffer)
@@ -144,7 +154,7 @@ export class SharedStore implements Store {
   private repair(): number {
     this.repairs++
     const undone = settle(this.all, this.at)
-    this.finishDying()
+    this.mayReap = true
     // The change may have been over, and only the disk not told yet.
     if (this.durable) this.tellDisk()
     return undone
@@ -181,8 +191,10 @@ export class SharedStore implements Store {
 
   /** Wake the disk Worker if it must know, then let the next one in. In this order, or a kill between them would leave a change unsaved. */
   private leave(): number {
+    if (this.mayReap) this.reapStep()
     this.tellIfChanged()
     this.lock.drop()
+    this.reap()
     return 0
   }
 
@@ -219,6 +231,8 @@ export class SharedStore implements Store {
   protected set(address: number, value: number): void {
     const w = this.w
     const n = w[Head.UNDO]!
+    // What follows the log is everybody's. A throw leaves a change that can still be undone.
+    if (n >= UNDO_PAIRS) throw new RangeError("store update too large")
     const log = this.at.undo + n * 2
     w[log] = this.at.base + address
     w[log + 1] = w[address]!
@@ -366,6 +380,15 @@ export class SharedStore implements Store {
     return 0
   }
 
+  /** Whether no other name may go where the packed name would. The names are open. */
+  private isCrowded(parent: number): boolean {
+    let count = 0
+    for (let d = this.w[this.bucketOf(parent)]!; d > 0; d = this.w[this.at.dentry + d * D.WORDS + D.BUCKET_NEXT]!) {
+      if (++count === BUCKET_NAMES) return true
+    }
+    return false
+  }
+
   private sameName(r: number): boolean {
     const w = this.w
     const count = (this.nameLength + 3) >> 2
@@ -422,14 +445,24 @@ export class SharedStore implements Store {
   /** 0 when a name may be added, or -errno. A directory that was removed takes none, though somebody may still work in it. */
   private refuseNew(directory: number): number {
     if (this.w[this.inode(directory) + I.NLINK] === 0) return -Errno.NOENT
+    // No C program could name it: for all of them the name ends there.
+    const zero = this.nameBytes.indexOf(0)
+    if (zero >= 0 && zero < this.nameLength) return -Errno.INVAL
     return this.mayChange(directory) ? 0 : -Errno.ACCES
   }
 
-  /** Links on the way so far, in one call. */
+  /** Links on the way so far, in one call, and how much text they had. */
   private links = 0
+  private linked = 0
+  /** All links on the way count, not only nested ones: links that name each other branch without end. */
+  private isLoop(target: string): boolean {
+    this.linked += target.length
+    return ++this.links > LOOP_MAX || this.linked > MOST_LINK_TEXT
+  }
   private walk(dir: number, path: string, from: number, end: number, follow: boolean, depth: number): number {
     if (path.length === 0) return -Errno.NOENT
-    if (depth === 0) this.links = 0
+    if (path.length > LONGEST_PATH) return -Errno.NAMETOOLONG
+    if (depth === 0) this.links = this.linked = 0
     const w = this.w
     let ino = path.charCodeAt(from) === 47 ? ROOT_INO : dir
     let at = from
@@ -453,9 +486,8 @@ export class SharedStore implements Store {
         if (d === 0) return -Errno.NOENT
         const child = w[this.at.dentry + d * D.WORDS + D.CHILD]!
         if (w[this.inode(child) + I.MODE]! >>> 16 === FileType.LINK && (follow || next < end)) {
-          // All links on the way count, not only nested ones: links that name each other branch without end.
-          if (++this.links > LOOP_MAX) return -Errno.LOOP
           const target = this.linkText(child)
+          if (this.isLoop(target)) return -Errno.LOOP
           ino = this.walk(ino, target, 0, target.length, true, depth + 1)
           if (ino < 0) return ino
         } else ino = child
@@ -479,6 +511,7 @@ export class SharedStore implements Store {
   /** The directory of the last component, whose bounds go to `leafFrom` and `leafTo`. */
   private parentOf(dir: number, path: string, depth = 0): number {
     let end = path.length
+    if (end > LONGEST_PATH) return -Errno.NAMETOOLONG
     while (end > 1 && path.charCodeAt(end - 1) === 47) end--
     const slash = path.lastIndexOf("/", end - 1)
     this.leafFrom = slash + 1
@@ -657,19 +690,20 @@ export class SharedStore implements Store {
 
   open(dir: number, path: string, flags: number, mode: number): number {
     const result = this.openStep(dir, path, flags, mode)
-    if (result !== -Errno.NOSPC || !this.durable) return result
+    if (result !== MORE && (result !== -Errno.NOSPC || !this.durable)) return result
     return this.withRoom(0, () => this.openStep(dir, path, flags, mode))
   }
   private openStep(dir: number, path: string, flags: number, mode: number): number {
     this.begin()
     const ino = this.opened(dir, path, flags, mode)
+    if (ino === MORE) return this.pauseStep()
     if (ino < 0) return this.abort(ino)
     const handle = this.newHandle(ino, flags, this.owner)
     if (handle === 0) return this.abort(-Errno.NFILE)
     this.end()
     return handle
   }
-  /** The inode that a path opens, made or emptied as asked, or -errno. Inside a change. */
+  /** The inode that a path opens, made or emptied as asked, or -errno. Inside a change. `MORE` has made the file shorter, which stays. */
   private opened(dir: number, path: string, flags: number, mode: number): number {
     this.created = false
     const ino = (flags & OpenFlag.CREAT) !== 0 ? this.openCreating(dir, path, flags, mode, 0) : this.walk(dir, path, 0, path.length, (flags & OpenFlag.NOFOLLOW) === 0, 0)
@@ -707,7 +741,7 @@ export class SharedStore implements Store {
   private created = false
   private openCreating(dir: number, path: string, flags: number, mode: number, depth: number): number {
     if ((flags & OpenFlag.DIRECTORY) !== 0) return -Errno.INVAL
-    if (depth === 0) this.links = 0
+    if (depth === 0) this.links = this.linked = 0
     const parent = this.parentOf(dir, path, depth)
     if (parent < 0) return parent
     // A slash at the end asks for a directory, and this makes files.
@@ -723,7 +757,8 @@ export class SharedStore implements Store {
     const type = this.w[this.inode(ino) + I.MODE]! >>> 16
     if (type === FileType.DIR) return -Errno.ISDIR
     if (type !== FileType.LINK || (flags & OpenFlag.NOFOLLOW) !== 0) return ino
-    return ++this.links > LOOP_MAX ? -Errno.LOOP : this.openCreating(parent, this.linkText(ino), flags, mode, depth + 1)
+    const target = this.linkText(ino)
+    return this.isLoop(target) ? -Errno.LOOP : this.openCreating(parent, target, flags, mode, depth + 1)
   }
 
   /** A new inode under the packed name. */
@@ -755,6 +790,7 @@ export class SharedStore implements Store {
 
   /** Give the packed name in `parent` to `ino`. The names are open. 0 when there is no room. */
   private attach(parent: number, ino: number): number {
+    if (this.isCrowded(parent)) return 0
     const w = this.w
     const d = this.take(Head.DENTRY_FREE, Head.DENTRY_HIGH, this.at.dentry, D.WORDS, this.at.dentries, D.NEXT)
     if (d === 0) return 0
@@ -863,7 +899,7 @@ export class SharedStore implements Store {
     const known = handle > 0 && handle < this.w[Head.HANDLE_HIGH]! && this.handleInode(handle) !== 0
     if (!known) return this.abort(-Errno.BADF)
     this.releaseHandle(handle)
-    return this.endAndFree()
+    return this.end()
   }
   /** Nobody has this handle any more. Inside a change, after which `finishDying` is due. */
   private releaseHandle(handle: number): void {
@@ -876,42 +912,62 @@ export class SharedStore implements Store {
     this.set(Head.HANDLE_FREE, handle)
     const r = this.inode(ino)
     this.set(r + I.OPENS, w[r + I.OPENS]! - 1)
-    if (w[r + I.OPENS] === 0 && w[r + I.NLINK] === 0) this.set(Head.DYING, ino)
-  }
-  /** End a change that may have left a file which nothing names or holds. */
-  private endAndFree(): number {
-    this.finish()
-    this.finishDying()
-    return this.leave()
+    if (w[r + I.OPENS] === 0 && w[r + I.NLINK] === 0) this.letDie(ino)
   }
 
   /** End the operation, and free `ino` if nothing names or holds it any more. */
   private endAndDrop(ino: number): number {
     const r = this.inode(ino)
-    if (this.w[r + I.NLINK] !== 0 || this.w[r + I.OPENS] !== 0) return this.end()
-    this.set(Head.DYING, ino)
-    return this.endAndFree()
+    if (this.w[r + I.NLINK] === 0 && this.w[r + I.OPENS] === 0) this.letDie(ino)
+    return this.end()
   }
 
-  /** Free the pages of an unlinked file, a step at a time, so that a kill never leaves more than a step undone. Keeps the lock. */
-  private finishDying(): void {
-    const w = this.w
-    this.fresh()
-    for (let ino = w[Head.DYING]!; ino !== 0; ino = w[Head.DYING]!) {
-      const r = this.inode(ino)
-      const pages = Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE)
-      this.cut(ino, Math.max(0, pages - STEP_PAGES) * PAGE)
-      if (pages <= STEP_PAGES) this.forget(ino)
-      this.finish()
+  /** Nothing names or holds `ino` any more. Its pages are freed after this change, by `reap`. */
+  private letDie(ino: number): void {
+    this.set(this.inode(ino) + I.NEXT_DYING, this.w[Head.DYING]!)
+    this.set(Head.DYING, ino)
+    this.mayReap = true
+  }
+
+  /**
+   * Free the files that nothing names or holds. Of a large one, each step takes the lock for itself, so that nobody
+   * waits for the size of somebody else's file. Who is ended here leaves the rest to the next one that lets a file go.
+   */
+  reap(): void {
+    while (this.mayReap) {
+      this.lock.stepAside()
+      this.enter()
+      this.reapLocked()
     }
   }
+  /** One step of it by a caller that has the lock already, and gives it back. */
+  reapLocked(): void {
+    this.reapStep()
+    this.tellIfChanged()
+    this.lock.drop()
+  }
+  /** Between changes. The lock stays. */
+  private reapStep(): void {
+    this.fresh()
+    const ino = this.w[Head.DYING]!
+    if (ino !== 0 && this.cut(ino, 0) !== MORE) this.forget(ino)
+    this.finish()
+    this.mayReap = this.w[Head.DYING] !== 0
+  }
+  /** End one of several steps, and let those who wait for the lock have it first. */
+  private pauseStep(): number {
+    this.end()
+    this.lock.stepAside()
+    return MORE
+  }
 
-  /** Nothing names or holds `ino` any more, and it has no pages. */
+  /** The first dying file has no pages any more. */
   private forget(ino: number): void {
     const r = this.inode(ino)
     this.openInode(r)
     this.set(r + I.MODE, 0)
-    this.set(Head.DYING, 0)
+    this.set(Head.DYING, this.w[r + I.NEXT_DYING]!)
+    this.set(r + I.NEXT_DYING, 0)
     if (this.durable) this.dirtyInode(ino)
     else this.releaseInode(ino)
   }
@@ -932,6 +988,7 @@ export class SharedStore implements Store {
     if (ino === 0) return -Errno.BADF
     const r = this.inode(ino)
     if (this.w[r + I.MODE]! >>> 16 === FileType.DIR) return -Errno.ISDIR
+    if (position < 0) return -Errno.INVAL
     // The whole range is read again after each fetch, so that it shows one state of the file. That needs all its pages
     // in memory at once. When they push each other out, the read goes on from where it was, page by page.
     let kept = 0
@@ -1011,6 +1068,7 @@ export class SharedStore implements Store {
     let fetched = 0
     for (;;) {
       const result = change()
+      if (result === MORE) continue
       if (result === COLD && fetched < COLD_TRIES) {
         fetched++
         const errno = this.fetch(ino, 1)
@@ -1176,6 +1234,7 @@ export class SharedStore implements Store {
   truncate(handle: number, size: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
+    if (!(size >= 0)) return -Errno.INVAL
     if (size > SIZE_MOST) return -Errno.FBIG
     return this.withRoom(ino, () => this.truncateStep(ino, size))
   }
@@ -1184,37 +1243,51 @@ export class SharedStore implements Store {
     const r = this.inode(ino)
     this.begin()
     if (size > this.f[(r + I.SIZE) >> 1]! && this.isDiskFull()) return this.abort(-Errno.NOSPC)
-    // Freeing many pages takes several steps; each leaves a shorter, whole file.
-    while (Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE) - Math.ceil(size / PAGE) > STEP_PAGES) {
-      this.cut(ino, (Math.ceil(this.f[(r + I.SIZE) >> 1]! / PAGE) - STEP_PAGES) * PAGE)
-      this.end()
-      this.begin()
-    }
     const errno = this.cut(ino, size)
-    if (errno !== 0) return this.abort(errno)
-    return this.end()
+    if (errno === MORE) return this.pauseStep()
+    return errno === 0 ? this.end() : this.abort(errno)
   }
 
-  /** Set the size of a file, and free at most `STEP_PAGES` pages past it. */
+  /** Set the size of a file. One with many pages past it only gets shorter by a step, which leaves it whole, and the result is `MORE`. */
   private cut(ino: number, size: number): number {
     const r = this.inode(ino)
     const old = this.f[(r + I.SIZE) >> 1]!
     this.openInode(r)
-    const keep = Math.ceil(size / PAGE)
+    const wanted = Math.ceil(size / PAGE)
+    const keep = this.freeDown(ino, Math.ceil(old / PAGE), wanted)
     if (this.durable && keep < this.w[r + I.CUT]!) this.set(r + I.CUT, keep)
-    for (let index = Math.ceil(old / PAGE) - 1; index >= keep; index--) {
-      const slot = this.slotOf(ino, index, false)
-      const page = slot === 0 ? 0 : this.w[slot]!
-      if (page !== 0) this.set(slot, 0)
-      if (page > 0) this.freePage(page)
-    }
     this.dropMaps(r, keep)
     const errno = size > old ? this.clearPastEnd(ino, old, size) : 0
     if (errno !== 0) return errno
     this.freeReplaced()
-    this.setFloat(r + I.SIZE, size)
+    this.setFloat(r + I.SIZE, keep > wanted ? keep * PAGE : size)
     this.touch(ino, Date.now())
-    return 0
+    return keep > wanted ? MORE : 0
+  }
+
+  /**
+   * Free pages from `end` down to `keep`, at most `STEP_PAGES` of them, and answer where that stopped. The holes of a
+   * file cost next to nothing: a program can make one of 4 GiB with one call.
+   */
+  private freeDown(ino: number, end: number, keep: number): number {
+    let freed = 0
+    let looked = 0
+    let index = end
+    while (index > keep && freed < STEP_PAGES && looked++ < STEP_LOOKS) {
+      const slot = this.slotOf(ino, index - 1, false)
+      if (slot === 0) {
+        index = Math.max(keep, firstOfMap(index - 1))
+        continue
+      }
+      index--
+      const page = this.w[slot]!
+      if (page === 0) continue
+      this.set(slot, 0)
+      if (page > 0) this.freePage(page)
+      freed++
+    }
+    // A file that grows has nothing past its end.
+    return Math.max(index, keep)
   }
 
   /** Free map pages once no page they could name is left. */
@@ -1470,7 +1543,8 @@ export class SharedStore implements Store {
   }
 
   symlink(target: string, dir: number, path: string): number {
-    if (target.length > PAGE) return -Errno.INVAL
+    if (target.length === 0) return -Errno.NOENT
+    if (target.length > LONGEST_PATH) return -Errno.NAMETOOLONG
     return this.withRoom(0, () => this.symlinkStep(target, dir, path))
   }
 
@@ -1647,11 +1721,11 @@ export class SharedStore implements Store {
     let undone = 0
     if (this.lock.holder === gone) {
       undone = settle(this.all, this.at)
-      // Take the dead Worker's lock over instead of opening it: its file may still be half freed.
       this.lock.takeOver()
       Atomics.add(w, Head.RECOVERIES, 1)
     } else this.enter()
-    this.finishDying()
+    // It may have been ended while it freed a file.
+    this.mayReap = true
     this.leave()
     this.closeAllOf(gone)
     return undone

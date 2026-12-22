@@ -22,7 +22,7 @@ export enum Head {
   INODE_FREE = 5, INODE_HIGH = 6, DENTRY_FREE = 7, DENTRY_HIGH = 8, PAGE_FREE = 9, PAGE_HIGH = 10, PAGES_LEFT = 11,
   HANDLE_FREE = 12, HANDLE_HIGH = 13,
   DIRTY_INODES = 14, DIRTY_DENTRIES = 15, DIRTY_PAGES = 16, DIRTY_PAGE_COUNT = 17,
-  /** An unlinked file whose pages are being freed in steps. */
+  /** First of the files that nothing names or holds any more. Their pages are freed in steps. */
   DYING = 18,
   /** One when changes are tracked for the disk. */
   DURABLE = 19,
@@ -86,6 +86,8 @@ export enum InodeField {
   SEQ = 12, OPENS = 13, FIRST = 14, LAST = 15, COOKIE = 16, PARENT = 17, COUNT = 18,
   /** `PARENT` is only for directories. For anything else the word is a device number, or a system image's program plus one. */
   AUX = 17,
+  /** A file that dies has no entries, and a directory that dies has none left. */
+  NEXT_DYING = 14,
   /** Next dirty inode, `END`, or 0 when clean. */
   DIRTY = 19,
   /** Shared holders, or -1 for one exclusive holder. */
@@ -106,6 +108,10 @@ export enum DentryField {
   NAME = 9, WORDS = 16,
 }
 export const LONGEST_NAME = 255
+/** As on Linux, where the zero at the end counts too. */
+export const LONGEST_PATH = 4095
+/** A path may go through links, which have text of their own. All of it together, since the lock is held while it is read. */
+export const MOST_LINK_TEXT = 4 * PAGE
 /** The part of `DentryField.LENGTH` that is the length. */
 export const NAME_LENGTH = 0xffff
 export enum DentryFlag { SAVED = 0x10000, GONE = 0x20000 }
@@ -153,8 +159,19 @@ export const END = -1
 export const NO_CUT = 0x7fffffff
 /** Pairs of address in the whole memory and old value. An operation changes fewer words than this. */
 export const UNDO_PAIRS = 8192
+/**
+ * Names that one bucket of the name table can have. There are as many buckets as names, so by chance it is hardly ever
+ * more than eight. A program can choose names for one bucket, and every lookup there would take long under the lock.
+ */
+export const BUCKET_NAMES = 64
 /** Pages one operation may take or free, which bounds its undo log. */
 export const STEP_PAGES = 256
+/** Pages that one step of a long write fills. Copying them takes about as long as freeing `STEP_PAGES`. */
+export const WRITE_PAGES = 64
+/** After copying so many bytes under the lock, whoever waits for it goes first. */
+export const LONG_COPY = 1 << 16
+/** Places in its map that one step looks at, when most of them are holes. */
+export const STEP_LOOKS = 16384
 
 export interface Sizes {
   readonly inodes: number

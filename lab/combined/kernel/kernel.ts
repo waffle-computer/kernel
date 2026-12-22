@@ -105,6 +105,12 @@ export interface Handles {
   release(handle: number): void
   /** The change is made. Free what nothing names or holds any more. The lock stays. */
   settle(): void
+  /** There is more to free, for `reap` after the lock was given back. */
+  readonly mayReap: boolean
+  /** Free it in steps that take the lock one by one. */
+  reap(): void
+  /** One such step for a page, which has the lock already. It gives it back. */
+  reapLocked(): void
   /** Undo or finish what the holder of the lock left half done, in any table. Returns how many words, or minus those of a finished change. */
   mend(): number
 }
@@ -217,6 +223,8 @@ export class Kernel {
     this.mutex.drop()
     this.chaos?.()
     this.flush()
+    // A page may not wait for the lock. It does this in `recover`.
+    if (this.handles?.mayReap && this.mutex.mayPark) this.handles.reap()
   }
 
   /**
@@ -363,6 +371,10 @@ export class Kernel {
     words[G.WordsUndone]! += Math.max(0, undone)
     this.commit()
     this.wakeEveryone()
+    while (this.handles?.mayReap) {
+      await this.lockAsync()
+      this.handles.reapLocked()
+    }
     return { heldLock, undone }
   }
   /** Whether the ended `owner` still held the lock, which is ours now. */

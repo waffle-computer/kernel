@@ -20,6 +20,9 @@ export interface Stop {
   /** Within one page a write changes the bytes in place, so of a write that was cut short some bytes may be there. */
   readonly inPlace?: boolean
 }
+const isPage = (text: string): boolean => /^page \d/.test(text)
+/** First the change, then the file that nobody has any more is freed, in steps. */
+const AND_FREED = true
 const stops: Readonly<Record<string, Stop>> = {
   "open a file": { call: (h) => h.as(OWNER).open("/home/u/file") },
   "open a file for writing, through links": { call: (h) => h.as(OWNER).open("/homel/pub/../file", { write: true, flags: Open.CLOEXEC }) },
@@ -36,10 +39,11 @@ const stops: Readonly<Record<string, Stop>> = {
   "dup onto the last of an unlinked file": {
     prepare: (h) => { h.open("/etc"); h.open("/open/a"); h.unlink("/open/a") },
     call: (h) => h.world.five.dup(0, 1, DupFlag.EXACT),
+    several: AND_FREED,
   },
   "close one of two": { prepare: (h) => { h.open("/etc"); h.world.five.dup(0, 1, 0) }, call: (h) => h.world.five.close(0) },
   "close the last": { prepare: (h) => void h.open("/open/a"), call: (h) => h.world.five.close(0) },
-  "close the last of an unlinked file": { prepare: (h) => { h.open("/home/u/file"); h.unlink("/home/u/file") }, call: (h) => h.world.five.close(0) },
+  "close the last of an unlinked file": { prepare: (h) => { h.open("/home/u/file"); h.unlink("/home/u/file") }, call: (h) => h.world.five.close(0), several: AND_FREED },
   "close the end of a pipe": { prepare: (h) => void h.world.calls.pipe(h.task, 0), call: (h) => h.world.five.close(1) },
   "stat": { call: (h) => h.as(GROUP).stat("/homel/file") },
   "stat in vain": { call: (h) => h.as(STRANGER).stat("/homel/file") },
