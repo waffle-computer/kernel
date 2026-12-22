@@ -23,6 +23,7 @@ import { SharedSlotTableWriter, type PinWordRegistry } from "../kernel/slot-tabl
 import { DiagnosticBusy, FrameDelivery, type VfsOpenFile } from "../ofd.js"
 import { type ContextKey, ROOT_CALLER, type CallerContext } from "../types.js"
 import {
+  DoorbellRecheck,
   ScratchByteBudget,
   callersEqual,
   cloneCaller,
@@ -34,6 +35,7 @@ import {
   registerLaneCancellation,
   snapshotArgs,
   type AttachedLaneState,
+  type RecheckTimer,
   type RequestSnapshot,
 } from "./dispatcher-state.js"
 import { ExecutionActivity } from "./execution-activity.js"
@@ -115,7 +117,6 @@ import type { EndpointRelease } from "../kernel/endpoint-holds.js"
 import { ReleaseHandover, releasesSettled } from "./release-handover.js"
 import { SharedMappingManager, type SharedMappingHost } from "../shared/mappings.js"
 import type { LazyPathLookup } from "./kernel-lazy-paths.js"
-import { DoorbellRecheck, type RecheckTimer } from "./doorbell-recheck.js"
 
 export interface KernelDispatcherOptions {
   readonly maxFusedReadBytes?: number

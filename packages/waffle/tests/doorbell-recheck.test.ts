@@ -3,7 +3,7 @@ import { LaneKernel } from "../proc/owner/kernel-lane.js"
 import { WakeTick } from "../proc/owner/wake.js"
 import { VfsEngine } from "../vfs/engine.js"
 import type { AuthorityRequest } from "../vfs/transport/authority-lane.js"
-import type { RecheckTimer } from "../vfs/transport/doorbell-recheck.js"
+import type { RecheckTimer } from "../vfs/transport/dispatcher-state.js"
 import {
   VfsKernelDispatcher,
   type KernelDispatcherOptions,

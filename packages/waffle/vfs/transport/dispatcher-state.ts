@@ -41,7 +41,7 @@ import {
   LaneCancel,
   PIN_DESC_NONE,
 } from "./lane-layout.js"
-import { KickFlag } from "../../proc/intrinsics/host.js"
+import { KickFlag, cancelInterval, scheduleInterval } from "../../proc/intrinsics/host.js"
 import { OpenAccess } from "../../core/open-access.js"
 import type { CanonicalOfd, CanonicalOfdResource, ProcessFdTable } from "../kernel/ofd.js"
 import type { InodeSemaphore } from "../shared/tmpfs-semaphore.js"
@@ -119,6 +119,42 @@ export interface AttachedLaneState {
   unsubPin: (() => void) | undefined
   /** The request this lane is executing, joined before its detach is acknowledged. */
   activeTask: Promise<void> | undefined
+}
+
+/** Longest a lane waits before the kernel looks at it again, should its wake be lost. */
+const DOORBELL_RECHECK_MS = 250
+
+/** Calls `recheck` repeatedly until the function it returns is called. */
+export type RecheckTimer = (recheck: () => void) => () => void
+
+const recheckInterval: RecheckTimer = (recheck) => {
+  const interval = scheduleInterval(recheck, DOORBELL_RECHECK_MS)
+  return () => cancelInterval(interval)
+}
+
+/**
+ * The kernel's one timer for lost doorbell wakes. WebKit can lose the Worker wake for a settled
+ * `Atomics.waitAsync`, and then the promise never runs. A timeout on each wait would recover it
+ * too, but costs WebKit two timers for every request. This timer covers all lanes and runs only
+ * between `start` and `stop`.
+ */
+export class DoorbellRecheck {
+  private cancel: (() => void) | undefined
+
+  constructor(
+    private readonly recheck: () => void,
+    /** `null` disables the recheck for tests. */
+    private readonly timer: RecheckTimer | null = recheckInterval,
+  ) {}
+
+  start(): void {
+    this.cancel ??= this.timer?.(this.recheck)
+  }
+
+  stop(): void {
+    this.cancel?.()
+    this.cancel = undefined
+  }
 }
 
 /** Shared aggregate scratch byte budget across all lanes in one owner (Spec §10.3: 4 MiB). */
