@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { crashAtEveryStep, isFirstSuperblock, type Scenario } from "./crash-sweep.ts"
+import { crashAcross, isFirstSuperblock, type Scenario } from "./crash-sweep.ts"
 import { End, RuntimeSite, Task } from "./runtime-site.ts"
 import { buildRuntime } from "./runtime-suite.ts"
 import { Victim } from "./site.ts"
@@ -13,12 +13,11 @@ const HANG_MS = 180_000
 const programs = await buildRuntime()
 
 /** Crash a site's first boot, come back, and answer whether the user had to start over. */
-const bootAndComeBack: Scenario<boolean> = async (world, options, crash) => {
+const scenario: Scenario<boolean> = async (world, options, crash) => {
   const app = new RuntimeSite(world, programs, options)
   await app.live({ commands: READ, crash, end: End.CLOSE })
-  const step = app.site.crashedAt
   await app.finish()
-  return { step, found: app.startedOver }
+  return { site: app.site, found: app.startedOver }
 }
 
 // A named root is formatted by its first mount, and no catalog row says that it is unfinished. So
@@ -28,7 +27,7 @@ test(
   { timeout: HANG_MS },
   async () => {
     const torn = [1, 100, 4095]
-    const crashes = await crashAtEveryStep(bootAndComeBack, Victim.CLIENT, torn)
+    const crashes = await crashAcross({ scenario, victim: Victim.CLIENT, torn })
     const startedOver = crashes.filter(({ found }) => found)
     expect(startedOver.map(({ step, kept }) => [isFirstSuperblock(step), kept])).toEqual(
       torn.map((kept) => [true, kept]),
@@ -37,6 +36,6 @@ test(
 )
 
 test("a page dies at any step of the first boot", { timeout: HANG_MS }, async () => {
-  const crashes = await crashAtEveryStep(bootAndComeBack, Victim.PAGE)
+  const crashes = await crashAcross({ scenario, victim: Victim.PAGE, torn: [] })
   expect(crashes.filter(({ found }) => found)).toEqual([])
 })

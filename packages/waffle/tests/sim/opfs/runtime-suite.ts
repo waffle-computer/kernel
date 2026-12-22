@@ -104,6 +104,7 @@ export const runtimeSuite: Suite<Input> = {
       find: "await host.engine.syncAll(SyncCaller.GUEST)",
       replace: "void host.engine.syncAll(SyncCaller.GUEST).catch(() => {})",
       caughtBy: RuntimeCheck.CONTENT,
+      shownBy: [11n, 19n],
     },
     {
       name: "hidden-page-never-parks",
@@ -125,6 +126,7 @@ export const runtimeSuite: Suite<Input> = {
       find: "if (verdict === ReattachVerdict.SUPERSEDED) return supersededLoss(volume)",
       replace: "if (verdict === ReattachVerdict.SUPERSEDED) return undefined",
       caughtBy: RuntimeCheck.TOLD,
+      shownBy: [6n, 7n],
     },
     {
       name: "kernel-unlocks-before-exit",
