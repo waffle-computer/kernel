@@ -184,7 +184,7 @@ await runIsolatedPages({
     const { codes } = await runForks(page, [[0]], false)
     // Firefox puts only "Error" in the message's own text, so read what was logged.
     const args = logged.flatMap((message) => message.args())
-    const errors = await Promise.all(args.map((arg) => arg.evaluate(String)))
+    const errors = await Promise.all(args.map((arg) => arg.evaluate((value) => String(value))))
     const named = errors.some((text) => text.includes("RuntimeFileError") && text.includes(DRIVER))
     if (codes[0] !== EIO || !named)
       wrong.push(`the console names the file: ${JSON.stringify({ codes, errors })}`)
