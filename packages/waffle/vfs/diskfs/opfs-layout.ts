@@ -149,11 +149,18 @@ export class StorageRoot {
   }
 }
 
-/** The site's storage root, or undefined while it has none. Creates nothing. */
-export function findStorageRoot(context: string): Promise<StorageRoot | undefined> {
+/**
+ * The site's storage root, or undefined while it has none. Creates nothing. `finished` hears of each
+ * storage call that another one follows.
+ */
+export function findStorageRoot(
+  context: string,
+  finished?: () => void,
+): Promise<StorageRoot | undefined> {
   return pastRaces(async () => {
     const opfs = await requireOpfsRoot(context)
-    return { value: await electedRoot(opfs) }
+    finished?.()
+    return { value: await electedRoot(opfs, finished) }
   })
 }
 
@@ -230,24 +237,37 @@ async function listRoots(opfs: FileSystemDirectoryHandle): Promise<FoundRoots> {
  * that no page can mark one later and hide what is saved here. A candidate that is not listed yet
  * is made after this storage, and its page finds it and gives up.
  */
-async function electedRoot(opfs: FileSystemDirectoryHandle): Promise<StorageRoot | undefined> {
+async function electedRoot(
+  opfs: FileSystemDirectoryHandle,
+  finished?: () => void,
+): Promise<StorageRoot | undefined> {
   const { names, unsuffixed, suffixes } = await resolveForOpen(
     DISKFS_OPFS_ROOT,
     listRoots(opfs),
     opfs,
   )
+  finished?.()
   for (const suffix of suffixes) {
-    if (await isMarked(opfs, suffix)) return new StorageRoot(opfs, suffix, names)
+    if (await isMarked(opfs, suffix, finished)) return new StorageRoot(opfs, suffix, names)
+    finished?.()
   }
   if (!unsuffixed) return undefined
   const kept = names.has(DISKFS_OPFS_ROOT) ? DISKFS_OPFS_ROOT : WORKSPACE_CATALOG_DIR
-  for (const suffix of suffixes) await removeCandidate(opfs, suffix, kept)
+  for (const suffix of suffixes) {
+    await removeCandidate(opfs, suffix, kept)
+    finished?.()
+  }
   return new StorageRoot(opfs, "", names)
 }
 
-async function isMarked(opfs: FileSystemDirectoryHandle, suffix: string): Promise<boolean> {
+async function isMarked(
+  opfs: FileSystemDirectoryHandle,
+  suffix: string,
+  finished?: () => void,
+): Promise<boolean> {
   try {
     const dir = await opfs.getDirectoryHandle(`${DISKFS_OPFS_ROOT}${suffix}`, { create: false })
+    finished?.()
     await dir.getFileHandle(STORAGE_ROOT_MARK, { create: false })
     return true
   } catch (error) {

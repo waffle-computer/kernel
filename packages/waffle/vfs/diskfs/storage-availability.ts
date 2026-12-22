@@ -78,11 +78,16 @@ export class OpfsRootCheckError extends VfsError {}
  * Chromium distinguishes OPFS roots across an all-storage clear even though both names are "".
  * Compare handles only. A second listing can itself go stale and delete the replacement's files.
  * Let callers distinguish a mismatch from a failed comparison. Only a match permits cleanup or
- * a diagnosis of broken storage.
+ * a diagnosis of broken storage. `finished` hears of the root lookup before the comparison.
  */
-export async function isCurrentOpfsRoot(root: FileSystemDirectoryHandle): Promise<boolean> {
+export async function isCurrentOpfsRoot(
+  root: FileSystemDirectoryHandle,
+  finished?: () => void,
+): Promise<boolean> {
   try {
-    return await root.isSameEntry(await requireOpfsRoot())
+    const current = await requireOpfsRoot()
+    finished?.()
+    return await root.isSameEntry(current)
   } catch (cause) {
     const code = isStorageUnavailableError(cause)
       ? VfsErrorCode.StorageUnavailable

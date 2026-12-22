@@ -27,25 +27,31 @@ export type ContentionName = string | undefined
 /**
  * Learn how this engine reports contention: hold one sync handle on a fresh scratch file and try
  * a second. It runs in place of an open that just failed, on that open's handle permit. Any
- * failure, including removing the scratch file, rejects.
+ * failure, including removing the scratch file, rejects. `finished` hears of each call.
  */
-export async function probeContentionName(): Promise<ContentionName> {
+export async function probeContentionName(finished?: () => void): Promise<ContentionName> {
   const root = await requireOpfsRoot("OPFS storage is unavailable")
+  finished?.()
   const name = `${CONTENTION_PROBE_PREFIX}${crypto.randomUUID()}`
   const file = await root.getFileHandle(name, { create: true })
+  finished?.()
   try {
     requireSyncAccessHandleCapable(file)
     const held = await file.createSyncAccessHandle()
+    finished?.()
     try {
       return await file.createSyncAccessHandle().then(
         (second) => void second.close(),
         (error: unknown) => domErrorName(error),
       )
     } finally {
+      finished?.()
       held.close()
+      finished?.()
     }
   } finally {
     await root.removeEntry(name)
+    finished?.()
   }
 }
 

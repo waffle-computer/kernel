@@ -12,26 +12,34 @@ const MISSING_ENTRY: ReadonlySet<string | undefined> = new Set([
  * Whether nothing is at `path` any more, where `file` was found earlier. After WebKit clears a
  * site's data, every handle from before fails with `UnknownError`, which says nothing about the
  * path, so when `file` fails with anything but a missing entry the path is looked up again from a
- * fresh OPFS root. A lookup that fails for another reason does not show the file gone.
+ * fresh OPFS root. A lookup that fails for another reason does not show the file gone. `finished`
+ * hears of each storage call that another one follows.
  */
 export async function fileGone(
   file: { getFile(): Promise<unknown> },
   path: string,
+  finished?: () => void,
 ): Promise<boolean> {
   try {
     await file.getFile()
     return false
   } catch (error) {
-    return isMissing(error) || pathGone(path)
+    if (isMissing(error)) return true
+    finished?.()
+    return pathGone(path, finished)
   }
 }
 
-async function pathGone(path: string): Promise<boolean> {
+async function pathGone(path: string, finished?: () => void): Promise<boolean> {
   try {
     const names = path.split("/")
     const name = names.pop()!
     let dir = await requireOpfsRoot()
-    for (const parent of names) dir = await dir.getDirectoryHandle(parent, { create: false })
+    finished?.()
+    for (const parent of names) {
+      dir = await dir.getDirectoryHandle(parent, { create: false })
+      finished?.()
+    }
     await dir.getFileHandle(name, { create: false })
     return false
   } catch (error) {
@@ -104,11 +112,15 @@ export class MetaImage {
   /**
    * Whether the `meta` that `file` reaches now is anything but the volume's own: nothing is at
    * its path, or the file there differs from the image in size or in any byte. Every other
-   * failure to read it is rethrown.
+   * failure to read it is rethrown. `finished` hears of the lookup before the read.
    */
-  async movedFrom(file: Pick<FileSystemFileHandle, "getFile">): Promise<boolean> {
+  async movedFrom(
+    file: Pick<FileSystemFileHandle, "getFile">,
+    finished?: () => void,
+  ): Promise<boolean> {
     try {
       const found = await file.getFile()
+      finished?.()
       if (found.size !== this.size) return true
       const blob =
         found.size <= this.bytes.byteLength ? found : found.slice(0, this.bytes.byteLength)

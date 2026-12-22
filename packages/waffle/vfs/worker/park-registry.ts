@@ -426,7 +426,7 @@ const HOST_SHUTDOWN_CLOCK: ShutdownClock = {
   },
 }
 
-/** Bounds how long the kernel may go without progress while disposal waits on it. */
+/** Bounds how long the page may hear nothing from the kernel while disposal waits on it. */
 export class ShutdownDeadlineTracker {
   private cancel: (() => void) | undefined
   loss: VfsOwnerLostError | undefined
@@ -441,8 +441,8 @@ export class ShutdownDeadlineTracker {
     this.cancel = this.clock.after(this.timeoutMs, () => {
       this.cancel = undefined
       this.loss = new VfsOwnerLostError(
-        `VFS kernel answered nothing and finished no storage call for ${this.timeoutMs} ms while ` +
-          "disposal waited on it, so the page stops it; writes it had not synced may be lost",
+        `VFS kernel answered nothing and reported no storage progress for ${this.timeoutMs} ms ` +
+          "while disposal waited on it, so the page stops it; writes it had not synced may be lost",
       )
       onTimeout(this.loss)
     })

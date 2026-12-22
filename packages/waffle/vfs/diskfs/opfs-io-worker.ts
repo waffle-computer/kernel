@@ -45,6 +45,7 @@ import {
   type ContentionName,
 } from "./opfs-contention.js"
 import { retryHandoff, type HandoffAttempt } from "./opfs-handoff.js"
+import { reportingHandle, type OpfsSyncAccessHandle } from "./opfs-sync-handle.js"
 import {
   classifySyncAccessHandleError,
   domErrorName,
@@ -205,15 +206,6 @@ export type OpfsIoResponse =
       readonly reserveBefore?: number
     })
 
-interface OpfsSyncAccessHandle {
-  read(buffer: ArrayBufferView, options?: { at?: number }): number
-  write(buffer: ArrayBufferView, options?: { at?: number }): number
-  truncate(newSize: number): void
-  getSize(): number
-  flush(): void
-  close(): void
-}
-
 interface OpfsSyncFileHandle {
   createSyncAccessHandle(): Promise<OpfsSyncAccessHandle>
   getFile(): Promise<unknown>
@@ -264,9 +256,14 @@ class OpfsStorageLostError extends Error {
 }
 
 /** The site's storage root. Without `create`, a site that has none fails `NotFoundError`. */
-async function storageRoot(create: boolean, context: string): Promise<StorageRoot> {
+async function storageRoot(
+  create: boolean,
+  context: string,
+  finished: () => void,
+): Promise<StorageRoot> {
+  // Disposal abandons an `OPEN` that may create, so only a reattach's search has to report.
   if (create) return ensureStorageRoot(context)
-  const root = await findStorageRoot(context)
+  const root = await findStorageRoot(context, finished)
   if (!root) throw new DOMException("The site has no Waffle storage", "NotFoundError")
   return root
 }
@@ -276,8 +273,11 @@ async function requireFilePresent(
   root: StorageRoot,
   file: OpfsSyncFileHandle,
   path: string,
+  finished: () => void,
 ): Promise<void> {
-  if ((await isCurrentOpfsRoot(root.opfs)) && !(await fileGone(file, path))) return
+  const current = await isCurrentOpfsRoot(root.opfs, finished)
+  finished()
+  if (current && !(await fileGone(file, path, finished))) return
   throw new OpfsStorageLostError(path, "the file vanished before it could be opened")
 }
 
@@ -426,21 +426,28 @@ export class OpfsIoWorkerEngine {
   private openTokenWritten = false
   /** When the disk last sent a request or heard of progress. */
   private heardAt = 0
+  /**
+   * One storage call finished. A request can make many, each slow on a slow disk, so tell the disk
+   * before the request ends. Only finished calls count: a stuck one leaves this Worker silent. A
+   * call that ends within `OPFS_PROGRESS_MS` of the last report goes unreported.
+   */
+  private readonly progressed = (): void => {
+    const now = this.now()
+    if (now - this.heardAt < OPFS_PROGRESS_MS) return
+    this.heardAt = now
+    this.notify?.({ type: OpfsMessage.PROGRESS })
+  }
 
   constructor(
     private readonly notify?: (notice: OpfsNotice) => void,
     private readonly now: () => number = () => performance.now(),
   ) {}
 
-  /**
-   * One storage call finished. A request can make many, each slow on a slow disk, so tell the disk
-   * before the request ends. Only finished calls count: a stuck one leaves this Worker silent.
-   */
-  private progressed(): void {
-    const now = this.now()
-    if (now - this.heardAt < OPFS_PROGRESS_MS) return
-    this.heardAt = now
-    this.notify?.({ type: OpfsMessage.PROGRESS })
+  /** Await one storage call, then report it. */
+  private async finished<T>(call: Promise<T>): Promise<T> {
+    const result = await call
+    this.progressed()
+    return result
   }
 
   /**
@@ -546,7 +553,7 @@ export class OpfsIoWorkerEngine {
   /** Whether the open volume's `meta` is gone, or is a file other than the one it holds. */
   private async storageMoved(): Promise<boolean> {
     if (!this.metaFile || !this.metaImage) throw new Error("Meta handle not open")
-    return this.leaseClosed || this.metaImage.movedFrom(this.metaFile)
+    return this.leaseClosed || this.metaImage.movedFrom(this.metaFile, this.progressed)
   }
 
   /**
@@ -569,7 +576,8 @@ export class OpfsIoWorkerEngine {
 
   /** Even reading meta through a stale bucket can delete a new bucket's files in Chromium. */
   private async verifyVolumeOpen(): Promise<void> {
-    if (this.storageLost || this.leaseClosed || !(await isCurrentOpfsRoot(this.volumeRoot!)))
+    if (this.storageLost || this.leaseClosed) throw this.loseStorage()
+    if (!(await this.finished(isCurrentOpfsRoot(this.volumeRoot!, this.progressed))))
       throw this.loseStorage()
     await this.verifyStorage()
   }
@@ -658,7 +666,8 @@ export class OpfsIoWorkerEngine {
       return await dir.getFileHandle(DISKFS_OPFS_META, { create: false })
     } catch (error) {
       if (!(error instanceof DOMException) || error.name !== "NotFoundError") throw error
-      if (await hasExtentFile(dir as unknown as ListedDirectory)) {
+      this.progressed()
+      if (await this.finished(hasExtentFile(dir as unknown as ListedDirectory))) {
         throw new CorruptDiskError(
           VfsErrorCode.CorruptDisk,
           `OPFS diskfs volume "${dirName}" has extent files but no "${DISKFS_OPFS_META}" file`,
@@ -689,14 +698,17 @@ export class OpfsIoWorkerEngine {
       throw new Error("Cannot open read-only OPFS volume with create: true")
     }
     this.closeAll()
-    const root = await storageRoot(create, "OPFS storage is unavailable")
+    const root = await this.finished(
+      storageRoot(create, "OPFS storage is unavailable", this.progressed),
+    )
     const volumePath = `${root.disks}/${dirName}`
-    const disksDir = await resolveForOpen(root.disks, root.openDisks(create))
-    const dir = await resolveForOpen(volumePath, disksDir.getDirectoryHandle(dirName, { create }))
+    const disksDir = await this.finished(resolveForOpen(root.disks, root.openDisks(create)))
+    const dir = await this.finished(
+      resolveForOpen(volumePath, disksDir.getDirectoryHandle(dirName, { create })),
+    )
     // Acquire meta sync handle FIRST (acts as exclusive physical ownership lease, §6.2).
-    const metaFile = await resolveForOpen(
-      `${volumePath}/${DISKFS_OPFS_META}`,
-      this.openMetaFile(dir, dirName, create),
+    const metaFile = await this.finished(
+      resolveForOpen(`${volumePath}/${DISKFS_OPFS_META}`, this.openMetaFile(dir, dirName, create)),
     )
     requireSyncAccessHandleCapable(metaFile)
     const meta = await this.openSyncHandle(
@@ -704,7 +716,8 @@ export class OpfsIoWorkerEngine {
       `${volumePath}/${DISKFS_OPFS_META}`,
       handoffMs,
       OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT,
-      () => requireFilePresent(root, metaFile, `${volumePath}/${DISKFS_OPFS_META}`),
+      () =>
+        requireFilePresent(root, metaFile, `${volumePath}/${DISKFS_OPFS_META}`, this.progressed),
     ).catch((error: unknown) => {
       throw (
         classifySyncAccessHandleError(error, "OPFS FileSystemSyncAccessHandle is unavailable") ??
@@ -739,6 +752,7 @@ export class OpfsIoWorkerEngine {
    * `onContention` if every attempt met contention or `EIO` otherwise. A successful file lookup
    * can arrive after a clear. Check before the first attempt as well as every retry, since a
    * stale sync open can break the site's OPFS in Chromium. The check and open are not atomic.
+   * The handle reports each call it finishes.
    */
   private async openSyncHandle(
     file: OpfsSyncFileHandle,
@@ -747,10 +761,11 @@ export class OpfsIoWorkerEngine {
     onContention: HandleOpenCode,
     beforeAttempt: () => Promise<void>,
   ): Promise<OpfsSyncAccessHandle> {
-    await beforeAttempt()
+    const ready = () => this.finished(beforeAttempt())
+    await ready()
     let contendedOnly = true
     let announced = false
-    return retryHandoff(() => attemptSyncHandle(file), {
+    const handle = await retryHandoff(() => this.finished(attemptSyncHandle(file)), {
       deadline: performance.now() + budgetMs,
       aborted: () => this.handoffAborted,
       retry: async (error) => {
@@ -771,13 +786,14 @@ export class OpfsIoWorkerEngine {
           this.handoffEnd(contendedOnly, onContention),
           storageErrorDetail(error, path),
         ),
-      beforeRetry: beforeAttempt,
+      beforeRetry: ready,
     })
+    return reportingHandle(handle, this.progressed)
   }
 
   /** The probe's answer, probing once per engine. A failed probe answers undefined, kept for none. */
   private contention(): Promise<ContentionName> {
-    const probe = (this.contentionName ??= probeContentionName())
+    const probe = (this.contentionName ??= probeContentionName(this.progressed))
     return probe.catch(() => {
       if (this.contentionName === probe) this.contentionName = undefined
       return undefined
@@ -828,8 +844,7 @@ export class OpfsIoWorkerEngine {
     }
     this.pendingOpens++
     try {
-      const fh = await this.dirHandle.getFileHandle(fileName, { create })
-      this.progressed()
+      const fh = await this.finished(this.dirHandle.getFileHandle(fileName, { create }))
       requireSyncAccessHandleCapable(fh)
       const path = `${this.volumePath}/${fileName}`
       const handle = await this.openSyncHandle(
@@ -839,7 +854,6 @@ export class OpfsIoWorkerEngine {
         OpfsIoErrorCode.STORAGE_HANDOFF_TIMEOUT,
         () => this.verifyVolumeOpen(),
       )
-      this.progressed()
       return use(handle)
     } finally {
       this.pendingOpens--
@@ -855,10 +869,7 @@ export class OpfsIoWorkerEngine {
     if (this.uncertainClose) throw new Error("Uncertain OPFS handle close")
     const held = await this.withVolumeFile(DISKFS_OPFS_RESERVE, true, (handle) => {
       try {
-        return sizeReserve(handle.getSize(), bytes, (size) => {
-          resizeReserve(handle, size)
-          this.progressed()
-        })
+        return sizeReserve(handle.getSize(), bytes, (size) => resizeReserve(handle, size))
       } finally {
         this.tryClose(handle)
       }
@@ -947,7 +958,6 @@ export class OpfsIoWorkerEngine {
       const slice = out.subarray(i * BLOCK_SIZE, (i + 1) * BLOCK_SIZE)
       const n = slot.handle.read(slice, { at: addr.block * BLOCK_SIZE })
       if (n !== BLOCK_SIZE) throw shortBlockRead(n, addr.extent, addr.block)
-      this.progressed()
     }
     return out.buffer
   }
@@ -989,7 +999,6 @@ export class OpfsIoWorkerEngine {
       if (n !== view.byteLength) throw shortWrite(n, view.byteLength)
       slot.dirty = true
       this.touchedExtents.add(run.extent)
-      this.progressed()
       if (creating && !verifiedCreated!.has(run.extent)) {
         await this.verifyCreatedExtent(slot)
         verifiedCreated!.add(run.extent)
@@ -1000,7 +1009,9 @@ export class OpfsIoWorkerEngine {
   private async verifyCreatedExtent(slot: ExtentHandleSlot): Promise<void> {
     try {
       // Verify directory name resolves to the newly created extent file (§6.2).
-      await this.dirHandle!.getFileHandle(opfsExtentFileName(slot.extent), { create: false })
+      await this.finished(
+        this.dirHandle!.getFileHandle(opfsExtentFileName(slot.extent), { create: false }),
+      )
     } catch (err) {
       this.pendingExtentClose = slot
       await this.discardExtent(slot)
@@ -1063,7 +1074,6 @@ export class OpfsIoWorkerEngine {
       throw err
     }
     this.openTokenWritten = true
-    this.progressed()
   }
 
   /**
@@ -1092,7 +1102,6 @@ export class OpfsIoWorkerEngine {
       this.faulted = true
       throw err
     }
-    this.progressed()
   }
 
   private flushTouchedExtents(): void {
@@ -1150,7 +1159,7 @@ export class OpfsIoWorkerEngine {
     handoffMs: number,
   ): Promise<OpfsSyncAccessHandle> {
     checkHandoffBudget(handoffMs)
-    const root = await storageRoot(create, "OPFS workspace catalog is unavailable")
+    const root = await storageRoot(create, "OPFS workspace catalog is unavailable", this.progressed)
     const dir = await resolveForOpen(root.catalog, root.openCatalog(create))
     const name = workspaceCatalogSlotName(slot)
     const path = `${root.catalog}/${name}`
@@ -1158,7 +1167,7 @@ export class OpfsIoWorkerEngine {
     requireSyncAccessHandleCapable(file)
     // The catalog is shared by every workspace, so its contention is never a workspace handoff.
     return this.openSyncHandle(file, path, handoffMs, OpfsIoErrorCode.EIO, () =>
-      requireFilePresent(root, file, path),
+      requireFilePresent(root, file, path, this.progressed),
     ).catch((error: unknown) => {
       throw (
         classifySyncAccessHandleError(
@@ -1260,6 +1269,7 @@ export class OpfsIoWorkerEngine {
       aborted: () => this.handoffAborted,
       retry: (error) => {
         if (domErrorName(error) !== "NoModificationAllowedError") throw failed(error)
+        this.progressed()
       },
       expired: failed,
       beforeRetry: () => this.verifyStorage(),
@@ -1280,7 +1290,6 @@ export class OpfsIoWorkerEngine {
       this.faulted = true
       return false
     }
-    this.progressed()
     return true
   }
 

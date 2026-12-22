@@ -1,10 +1,9 @@
 import { afterEach, expect, test } from "bun:test"
 import { createSharedFilesystemWith, type SharedFilesystem } from "../browser/shared-fs.js"
-import { BLOCK_SIZE } from "../vfs/types.js"
-import { OPEN_INTENT_BYTES } from "../vfs/diskfs/format.js"
-import { OpfsIoWorkerEngine, type OpfsIoRequest } from "../vfs/diskfs/opfs-io-worker.js"
-import { DISKFS_OPFS_META, OpfsIoKind, opfsExtentFileName } from "../vfs/diskfs/opfs-layout.js"
+import { isDiskfsOpfsExtentName } from "../vfs/diskfs/opfs-layout.js"
+import { connectRuntimeView } from "../vfs/public/view.js"
 import { STORAGE_PROGRESS_EVENT, type KernelWorkerNotification } from "../vfs/worker/protocol.js"
+import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { installFakeBrowserStorage } from "./fixtures/fake-browser-storage.js"
 import { manualClock } from "./fixtures/manual-clock.js"
 import { TestOpfsWorker } from "./fixtures/opfs-worker.js"
@@ -37,10 +36,22 @@ function slowDisk() {
   return { time, storage, call }
 }
 
-function openFilesystem({ clock }: ReturnType<typeof manualClock>) {
+interface OpenOptions {
+  readonly limitMs?: number
+  /** Workspaces mounted at `/` and `/second`, instead of one named volume. */
+  readonly workspaces?: readonly [string, string]
+}
+
+function openFilesystem(
+  { clock }: ReturnType<typeof manualClock>,
+  { limitMs = LIMIT_MS, workspaces }: OpenOptions = {},
+) {
   const progress: KernelWorkerNotification[] = []
   let stops = 0
-  class ObservedKernel extends kernelWorkerClass({ onStop: () => stops++ }) {
+  class ObservedKernel extends kernelWorkerClass({
+    onStop: () => stops++,
+    host: { backgroundSyncClock: clock },
+  }) {
     override deliver(data: unknown): void {
       const event = data as KernelWorkerNotification
       if (event.type === STORAGE_PROGRESS_EVENT) progress.push(event)
@@ -50,8 +61,8 @@ function openFilesystem({ clock }: ReturnType<typeof manualClock>) {
   const filesystem = createSharedFilesystemWith(
     {
       storage: "opfs",
-      name: "slow",
-      shutdownTimeoutMs: LIMIT_MS,
+      ...(workspaces ? { mounts: twoVolumes(workspaces) } : { name: "slow" }),
+      shutdownTimeoutMs: limitMs,
       worker: () => new ObservedKernel() as unknown as Worker,
       opfsIo: () => new TestOpfsWorker(clock.now).asWorker(),
     },
@@ -60,6 +71,12 @@ function openFilesystem({ clock }: ReturnType<typeof manualClock>) {
   teardown.push(() => filesystem.dispose().catch(() => {}))
   return { filesystem, progress, stops: () => stops }
 }
+
+const twoVolumes = ([first, second]: readonly [string, string]) =>
+  [
+    { at: "/", type: "diskfs", workspace: first },
+    { at: "/second", type: "diskfs", workspace: second, createMountPoint: true },
+  ] as const
 
 function failureOf(filesystem: SharedFilesystem): Promise<unknown> {
   return filesystem.dispose().then(
@@ -129,54 +146,144 @@ test("one storage call longer than the limit fails disposal, though it would hav
   expect(await failureOf(filesystem)).toMatchObject({ code: "OWNER_LOST" })
 })
 
-type EngineRequest = OpfsIoRequest extends infer Request
-  ? Request extends OpfsIoRequest
-    ? Omit<Request, "id" | "incarnation">
-    : never
-  : never
+const SECOND_FILE = "/second/saved.txt"
+/** Longer than the longest wait between two background retries. */
+const PATIENT_LIMIT_MS = 60_000
+const STEP_MS = 1_000
 
-test.each([
-  ["a slow disk reports each flushed extent before the next one", SLOW_CALL_MS],
-  ["a fast disk reports nothing", 1],
-])("inside one checkpoint, %s", async (_name, flushMs) => {
+/**
+ * Two volumes, each with an unsaved file. A page sync of the first waits on a lookup its disk does
+ * not answer until `answer()`.
+ */
+async function firstVolumeStuck() {
   const { time, storage } = slowDisk()
-  const events: string[] = []
-  const engine = new OpfsIoWorkerEngine((notice) => events.push(notice.type), time.clock.now)
-  let id = 0
-  const request = async (body: EngineRequest) => {
-    const { response } = await engine.handle({ ...body, id: ++id, incarnation: 1 } as OpfsIoRequest)
-    expect(response).toMatchObject({ ok: true })
+  const api = createBrowserWorkspacesApi()
+  const first = (await api.create({ name: "first" })).id
+  const second = (await api.create({ name: "second" })).id
+  const open = () =>
+    openFilesystem(time, { limitMs: PATIENT_LIMIT_MS, workspaces: [first, second] })
+  const { filesystem, progress, stops } = open()
+  await filesystem.ready()
+  await filesystem.writeFile(FILE, "first")
+  const lookup = Promise.withResolvers<void>()
+  const stuck = Promise.withResolvers<void>()
+  storage.hooks.onGetFile = (path) => {
+    if (!path.includes(first)) return
+    stuck.resolve()
+    return lookup.promise
   }
-  const extents = [0, 1, 2]
-  await request({
-    kind: OpfsIoKind.OPEN,
-    dirName: "checkpoint",
-    create: true,
-    readOnly: false,
-    maxHandles: 8,
-    handoffMs: 0,
-    openToken: new ArrayBuffer(OPEN_INTENT_BYTES),
-  })
-  await request({
-    kind: OpfsIoKind.WRITE_RUNS,
-    runs: extents.map((extent) => ({ extent, startBlock: 0, bytes: new ArrayBuffer(BLOCK_SIZE) })),
-    createExtents: extents,
-  })
-  events.length = 0
-  storage.hooks.flush = (name) => {
-    events.push(name)
-    time.advance(flushMs)
+  const syncing = filesystem.sync().catch(() => {})
+  await stuck.promise
+  teardown.push(() => lookup.resolve())
+  await filesystem.writeFile(SECOND_FILE, "second")
+  /** Let the clock run in steps until `done`, for at most `ms`. */
+  const run = async (ms: number, done: () => boolean, each?: () => void): Promise<number> => {
+    const started = time.clock.now()
+    while (!done() && time.clock.now() - started < ms) {
+      each?.()
+      time.advance(STEP_MS)
+      await messagesArrive()
+    }
+    return time.clock.now() - started
   }
-  await request({
-    kind: OpfsIoKind.PUBLISH_ROOT,
-    expectedSequence: "0",
-    slot: 0,
-    bytes: new ArrayBuffer(BLOCK_SIZE),
-  })
-  const reported = flushMs === SLOW_CALL_MS ? ["storage-progress"] : []
-  expect(events).toEqual(
-    extents
-      .flatMap((extent) => [opfsExtentFileName(extent)].concat(reported))
-      .concat(DISKFS_OPFS_META),
+  const answer = async () => {
+    storage.hooks.onGetFile = undefined
+    lookup.resolve()
+    await syncing
+  }
+  return { second, storage, filesystem, progress, stops, open, run, answer }
+}
+
+/** Refuse every write to a volume's extents, as a full site does, and count them. */
+function refuseWrites(hooks: ReturnType<typeof slowDisk>["storage"]["hooks"]): () => number {
+  let refused = 0
+  hooks.write = (name) => {
+    if (!isDiskfsOpfsExtentName(name)) return
+    refused++
+    throw new DOMException("Quota exceeded", "QuotaExceededError")
+  }
+  return () => refused
+}
+
+test("saves that keep failing on one volume do not keep disposal waiting for a stuck one", async () => {
+  const { storage, filesystem, stops, run } = await firstVolumeStuck()
+  const refused = refuseWrites(storage.hooks)
+  let settled = false
+  const failure = failureOf(filesystem).finally(() => (settled = true))
+  await messagesArrive()
+  await run(6 * PATIENT_LIMIT_MS, () => settled)
+  expect(settled).toBe(true)
+  expect(await failure).toMatchObject({ code: "OWNER_LOST" })
+  expect(stops()).toBe(1)
+  // The second volume did try to save what it had.
+  expect(refused()).toBeGreaterThan(0)
+})
+
+test("a runtime view that keeps writing does not keep disposal waiting for a stuck volume", async () => {
+  const { filesystem, progress, stops, run } = await firstVolumeStuck()
+  const root = await filesystem.root("/second")
+  const view = await connectRuntimeView(
+    filesystem.createViewPort({ filesystem: { root, writable: true } }),
   )
+  let made = 0
+  const write = () => view.filesystem!.mkdir(`from-view-${made++}`)
+  await write()
+  let settled = false
+  let refusal: unknown
+  const failure = failureOf(filesystem).finally(() => (settled = true))
+  await messagesArrive()
+  await run(
+    6 * PATIENT_LIMIT_MS,
+    () => settled,
+    () => void write().catch((error: unknown) => (refusal = error)),
+  )
+  expect(settled).toBe(true)
+  expect(await failure).toMatchObject({ code: "OWNER_LOST" })
+  expect(stops()).toBe(1)
+  // The writes from before disposal were saved, and the view was told it ended.
+  expect(progress.length).toBeGreaterThan(0)
+  expect(refusal).toMatchObject({ code: "OWNER_LOST" })
+})
+
+test("a healthy volume still saves in the background while disposal waits on a stuck one", async () => {
+  const { filesystem, open, run, answer } = await firstVolumeStuck()
+  let settled = false
+  const failure = failureOf(filesystem).finally(() => (settled = true))
+  await messagesArrive()
+  await run(6 * PATIENT_LIMIT_MS, () => settled)
+  expect(await failure).toMatchObject({ code: "OWNER_LOST" })
+  await answer()
+
+  const reopened = open().filesystem
+  await reopened.ready()
+  expect(new TextDecoder().decode(await reopened.readFile(SECOND_FILE))).toBe("second")
+  await reopened.dispose()
+})
+
+test("a save that failed after disposal began is made by the final sync once there is room", async () => {
+  const { storage, filesystem, open, run, answer } = await firstVolumeStuck()
+  const refused = refuseWrites(storage.hooks)
+  const disposed = failureOf(filesystem)
+  await messagesArrive()
+  await run(10 * STEP_MS, () => refused() > 0)
+  expect(refused()).toBeGreaterThan(0)
+  storage.hooks.write = undefined
+  await answer()
+  expect(await disposed).toBeUndefined()
+
+  const reopened = open().filesystem
+  await reopened.ready()
+  expect(new TextDecoder().decode(await reopened.readFile(FILE))).toBe("first")
+  expect(new TextDecoder().decode(await reopened.readFile(SECOND_FILE))).toBe("second")
+  await reopened.dispose()
+})
+
+test("a volume that still cannot save at the final sync is reported by disposal", async () => {
+  const { second, storage, filesystem, run, answer } = await firstVolumeStuck()
+  const refused = refuseWrites(storage.hooks)
+  const disposed = failureOf(filesystem)
+  await messagesArrive()
+  await run(10 * STEP_MS, () => refused() > 0)
+  await answer()
+  expect(String(await disposed)).toContain(second)
 })

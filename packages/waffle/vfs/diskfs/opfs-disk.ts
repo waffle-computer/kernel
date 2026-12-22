@@ -63,7 +63,7 @@ export interface OpfsExtentDiskOptions {
    * later request fails with `error`. Reported once.
    */
   readonly onStorageLost?: (error: Error) => void
-  /** The I/O Worker answered a request or finished a storage call inside one. */
+  /** The I/O Worker answered a request or reported progress inside one. */
   readonly onProgress?: () => void
   /** Cancels the handshake. The page tracks the grant until worker exit. */
   readonly signal?: AbortSignal
