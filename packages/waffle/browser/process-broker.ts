@@ -162,8 +162,8 @@ export interface BrokerStrategies {
   readonly mainSpareClock?: SpareClock
   /** Supplies the Web Locks manager for clean built-in main Worker spare tests. */
   readonly mainSpareLocks?: () => LockManager | undefined
-  /** Observes non-fatal broker diagnostics in tests without exposing the process service. */
-  readonly onError?: (error: unknown) => void
+  /** Observes broker diagnostics without exposing the process service. */
+  readonly onError?: (error: unknown) => void | PromiseLike<void>
   /** Wraps accepted launch handles in tests without exposing the process service. */
   readonly onLaunchHandle?: (context: ProcessContext, handle: ProcessHandle) => ProcessHandle
 }

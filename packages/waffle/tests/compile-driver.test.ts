@@ -1,11 +1,13 @@
 import { afterEach, expect, test } from "bun:test"
 import { RuntimeFileError, RuntimeFileFailure } from "../core/control/runtime-file-error.js"
-import { compileDriver } from "../interrupt/compile-driver.js"
-import { pageCompanionSynthesizer } from "../interrupt/wafflify.js"
+import { reportBrokerError } from "../browser/process-broker/threads/park.js"
+import { loadWafflifyCompanion, pageCompanionSynthesizer } from "../interrupt/wafflify.js"
 import { defaultSharedMemoryPlatform } from "../memory/platform.js"
 import { SharedMemoryLedger } from "../memory/reservations.js"
 
 const EMPTY_MODULE = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
+const driver = await Bun.file(new URL("../interrupt/wafflify.wasm", import.meta.url)).bytes()
+const prepareDriver = new URL("../interrupt/wafflify-prepare.wasm", import.meta.url)
 const wasm = (body: Uint8Array<ArrayBuffer>) =>
   new Response(body, { headers: { "Content-Type": "application/wasm" } })
 
@@ -44,7 +46,7 @@ function synthesizerFor(url: URL) {
 }
 
 async function failure(url: URL): Promise<RuntimeFileError> {
-  const error: unknown = await compileDriver(url).catch((error: unknown) => error)
+  const error: unknown = await loadWafflifyCompanion(url).catch((error: unknown) => error)
   if (!(error instanceof RuntimeFileError))
     throw new Error("Expected a file error", { cause: error })
   return error
@@ -52,12 +54,12 @@ async function failure(url: URL): Promise<RuntimeFileError> {
 
 test("a server error is requested once more", async () => {
   const unavailable = () => new Response(null, { status: 503 })
-  const passes = serve(unavailable, () => wasm(EMPTY_MODULE))
-  expect(await compileDriver(passes.url)).toBeInstanceOf(WebAssembly.Module)
+  const passes = serve(unavailable, () => wasm(driver))
+  expect(await loadWafflifyCompanion(passes.url)).toBeFunction()
   expect(passes.requests()).toBe(2)
   await server!.stop(true)
 
-  const fails = serve(unavailable, unavailable, () => wasm(EMPTY_MODULE))
+  const fails = serve(unavailable, unavailable, () => wasm(driver))
   const { reason, status, url } = await failure(fails.url)
   expect({ reason, status, url }).toEqual({
     reason: RuntimeFileFailure.REFUSED,
@@ -86,6 +88,53 @@ test("bytes that are not a module are requested once", async () => {
   expect(requests()).toBe(1)
 })
 
+test("a module that is not the companion driver is invalid, and the next fork downloads again", async () => {
+  const { url, requests } = serve(
+    () => wasm(EMPTY_MODULE),
+    async () => wasm(await Bun.file(prepareDriver).bytes()),
+    () => wasm(driver),
+  )
+  const { synthesizer, reported } = synthesizerFor(url)
+  for (const wrong of [1, 2]) {
+    const error: unknown = await synthesizer.synthesize(EMPTY_MODULE).catch((error) => error)
+    expect(reported).toHaveLength(wrong)
+    expect(error).toBe(reported.at(-1))
+    expect(error).toMatchObject({ reason: RuntimeFileFailure.INVALID, status: 200 })
+  }
+  // The driver itself refuses the empty module, so it was kept and used.
+  for (let use = 0; use < 2; use++)
+    await expect(synthesizer.synthesize(EMPTY_MODULE)).rejects.toBeInstanceOf(
+      WebAssembly.CompileError,
+    )
+  expect(reported).toHaveLength(2)
+  expect(requests()).toBe(3)
+  const local = await failure(prepareDriver)
+  expect({ reason: local.reason, status: local.status }).toEqual({
+    reason: RuntimeFileFailure.INVALID,
+    status: undefined,
+  })
+})
+
+test("an error handler that rejects is contained", async () => {
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown) => unhandled.push(reason)
+  process.on("unhandledRejection", onUnhandled)
+  try {
+    const heard: unknown[] = []
+    const failure = new Error("a file is missing")
+    const onError = async (error: unknown) => {
+      heard.push(error)
+      throw new Error("report failed")
+    }
+    reportBrokerError(onError, failure)
+    await Bun.sleep(0)
+    expect(heard).toEqual([failure])
+    expect(unhandled).toEqual([])
+  } finally {
+    process.off("unhandledRejection", onUnhandled)
+  }
+})
+
 test("a server that is gone and a file that is gone are unreachable, with the original error", async () => {
   const { url } = serve()
   await server!.stop(true)
@@ -110,7 +159,7 @@ test("a cancelled download is neither retried nor reported", async () => {
   await arrived.promise
   cancel.abort()
   await expect(pending).rejects.toThrow("cancelled")
-  held.resolve(wasm(EMPTY_MODULE))
+  held.resolve(wasm(driver))
   await expect(synthesizer.synthesize(EMPTY_MODULE)).rejects.toBeInstanceOf(RuntimeFileError)
   // Only the second download, which the server answered with 410, failed on its own.
   expect(reported.map(({ status }) => status)).toEqual([410])

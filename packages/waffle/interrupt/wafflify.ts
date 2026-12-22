@@ -9,7 +9,7 @@ import {
 } from "../memory/wafflify-limits.js"
 import { withWafflifyMemory, type WafflifyReservations } from "../memory/wafflify.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
-import { compileDriver } from "./compile-driver.js"
+import { compileDriver, type DriverRequest } from "./compile-driver.js"
 import { BoundedPendingSlot, type PendingWaitOptions } from "./pending-work.js"
 
 export interface Driver extends WebAssembly.Exports {
@@ -25,6 +25,17 @@ interface CompanionDriver extends Driver {
   synthesize_companion(): number
 }
 
+/** The functions of `Driver`, which both driver builds export. */
+export const DRIVER_FUNCTIONS: readonly string[] = [
+  "allocate",
+  "output",
+  "output_len",
+  "message",
+  "message_len",
+  "exhausted",
+]
+const COMPANION_FUNCTIONS = DRIVER_FUNCTIONS.concat("synthesize_companion")
+
 export interface CompanionSynthesisRun {
   readonly bytes: Uint8Array<ArrayBuffer>
   readonly memoryBytes: number
@@ -32,7 +43,7 @@ export interface CompanionSynthesisRun {
 
 export type CompanionDriverLoader = (
   url?: URL,
-  signal?: AbortSignal,
+  request?: DriverRequest,
 ) => ReturnType<typeof loadWafflifyCompanion>
 
 export interface WafflifyPage {
@@ -160,9 +171,9 @@ function synthesizeCompanionModule(
 /** Load the companion build, the only one a page needs, for on-demand synthesis. */
 export async function loadWafflifyCompanion(
   url = new URL("./wafflify.wasm", import.meta.url),
-  signal?: AbortSignal,
+  request?: DriverRequest,
 ) {
-  const module = await compileDriver(url, signal)
+  const module = await compileDriver(url, COMPANION_FUNCTIONS, request)
   return (source: Uint8Array, maximumPages: WasmPages = wafflifyCompanionPages(source)) =>
     synthesizeCompanionModule(module, source, maximumPages)
 }
@@ -183,33 +194,38 @@ export function pageCompanionSynthesizer({
   const defaultLifetimeMs = driverTimeoutMs ?? COMPANION_PREPARE_DEADLINE_MS
   const driverSlot = new BoundedPendingSlot<Awaited<ReturnType<typeof loadWafflifyCompanion>>>()
   let resolved: Awaited<ReturnType<typeof loadWafflifyCompanion>> | undefined
+  let bypassCache = false
   const load = async (signal: AbortSignal) => {
     try {
-      return await loadCompanion(url, signal)
+      return await loadCompanion(url, { signal, bypassCache })
     } catch (error) {
-      if (error instanceof RuntimeFileError) report?.(error)
+      if (!(error instanceof RuntimeFileError)) throw error
+      bypassCache = true
+      report?.(error)
       throw error
     }
   }
+  /** Needs no program, so whoever asks first can start the download. */
+  const driver = async (options?: PendingWaitOptions) =>
+    resolved ??
+    driverSlot.run(
+      load,
+      {
+        signal: options?.signal,
+        deadlineMs: options?.deadlineMs,
+        defaultLifetimeMs,
+        label: "companion driver load",
+      },
+      (loaded) => {
+        resolved ??= loaded
+      },
+    )
   return {
     async synthesize(
       source: Uint8Array,
       options?: PendingWaitOptions,
     ): Promise<CompanionSynthesisRun> {
-      const synthesize =
-        resolved ??
-        (await driverSlot.run(
-          load,
-          {
-            signal: options?.signal,
-            deadlineMs: options?.deadlineMs,
-            defaultLifetimeMs,
-            label: "companion driver load",
-          },
-          (loaded) => {
-            resolved ??= loaded
-          },
-        ))
+      const synthesize = await driver(options)
       if (options?.signal?.aborted) throw new Error("companion synthesis cancelled")
       const maximumPages = wafflifyCompanionPages(source)
       return withWafflifyMemory(reservations, maximumPages, () => synthesize(source, maximumPages))

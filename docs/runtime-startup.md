@@ -17,13 +17,13 @@ The runtime loads some of its files only when a program needs them. `boot()` and
 | `url`    | The file's full URL                                                        |
 | `reason` | Why it failed, one of the `RuntimeFileFailure` values below                |
 | `status` | The HTTP status, or `undefined` when no response arrived                   |
-| `cause`  | The browser's original error, if there was one. A refused request has none |
+| `cause`  | The original error, if there was one. A refused request has none           |
 
 | `RuntimeFileFailure`          | Meaning                                                                                                              | Offer                                                |
 | ----------------------------- | -------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
 | `UNREACHABLE` (`unreachable`) | The connection failed before the whole file arrived. On Node, the file could not be read                             | Retry                                                |
 | `REFUSED` (`refused`)         | The server answered with an error `status`                                                                           | Reload for 404 or 410. Retry later for a 5xx         |
-| `INVALID` (`invalid`)         | The server sent something other than the file, such as the app page that some hosts return for every unknown address | Reload. If it happens again, the host lacks the file |
+| `INVALID` (`invalid`)         | The server sent something else, such as another version of the file or the app page for an unknown address            | Reload. If it happens again, the host lacks the file |
 
 ```ts
 import { createRuntime, RuntimeFileError, RuntimeFileFailure } from "@waffle-os/runtime"
@@ -40,6 +40,6 @@ const runtime = createRuntime({
 })
 ```
 
-The runtime asks again once after a failed connection or a 5xx response, and reports only the final failure. Programs that fork during a download share it, and `onError` runs once for all of them, before their `fork` returns. Each `fork` then fails with [`EIO`](host-abi.md#continuation-fork). Nothing is lost for good: the next `fork` downloads the file again, so a retry only has to run the program again. A download that the guest stops waiting for is not reported.
+The runtime asks again once after a failed connection or a 5xx response, and reports only the final failure. After a failure it asks the server, not the browser's HTTP cache. Programs that fork during a download share it, and `onError` runs once for all of them, before their `fork` returns. Each `fork` then fails with [`EIO`](host-abi.md#continuation-fork). The runtime keeps running, and the next `fork` downloads the file again, so a retry only has to run the program again. A download that the guest stops waiting for is not reported.
 
-Errors passed to `onError` are not fatal to the runtime. The option also receives start failures and cleanup errors, with whatever error the browser gave. A JavaScript module of the runtime that is missing after `boot()` arrives this way as the browser's import error, without a `RuntimeFileError`. Without `onError`, all of them go to `console.error`.
+`onError` also receives start failures, cleanup errors and a fault that stopped the process service, with whatever error the browser gave. Only a `RuntimeFileError` says that the runtime keeps running. A JavaScript module of the runtime that is missing after `boot()` arrives this way as the browser's import error, without a `RuntimeFileError`. What `onError` throws or rejects with is ignored. Without `onError`, all of these errors go to `console.error`.

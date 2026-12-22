@@ -276,10 +276,10 @@ export interface RuntimeOptions extends FilesystemRuntimeOptions {
   onProcessAdmission?: ProcessAdmissionObserver
   /**
    * Errors of the process service that no call returns, such as a `RuntimeFileError` when the first
-   * `fork` cannot download its driver. They are not fatal. Without it they go to `console.error`.
-   * See docs/runtime-startup.md.
+   * `fork` cannot download its driver. Without it they go to `console.error`. Throws and rejected
+   * async returns are ignored. See docs/runtime-startup.md.
    */
-  readonly onError?: (error: unknown) => void
+  readonly onError?: (error: unknown) => void | PromiseLike<void>
   /** Capture bounded post-entry operation observations for eligible Preview 1 commands. */
   readonly observeOperations?: boolean
   /** Optional filesystem startup milestones, never awaited. See docs/runtime-startup.md. */

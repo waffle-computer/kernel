@@ -4,14 +4,27 @@ import { outOfMemory } from "../proc/start-failure.js"
 const FIRST_SERVER_ERROR = 500
 const WASM_TYPE = "application/wasm"
 
-/** Load and compile a Wafflify driver. A request that may pass the second time is sent twice. */
-export async function compileDriver(url: URL, signal?: AbortSignal): Promise<WebAssembly.Module> {
-  if (url.protocol === "file:") return compileFile(url, signal)
+export interface DriverRequest {
+  readonly signal?: AbortSignal
+  /** Set after a failed download, whose response the browser's HTTP cache may have kept. */
+  readonly bypassCache?: boolean
+}
+
+/**
+ * Load and compile a Wafflify driver that has all the `required` functions. A request that may
+ * pass the second time is sent twice.
+ */
+export async function compileDriver(
+  url: URL,
+  required: readonly string[],
+  { signal, bypassCache = false }: DriverRequest = {},
+): Promise<WebAssembly.Module> {
+  if (url.protocol === "file:") return compileFile(url, required, signal)
   try {
-    return await download(url, signal)
+    return await download(url, required, bypassCache ? "reload" : "default", signal)
   } catch (error) {
     if (!mayPass(error)) throw error
-    return download(url, signal)
+    return download(url, required, "reload", signal)
   }
 }
 
@@ -21,16 +34,33 @@ function mayPass(error: unknown): boolean {
   return error.status !== undefined && error.status >= FIRST_SERVER_ERROR
 }
 
-async function download(url: URL, signal: AbortSignal | undefined): Promise<WebAssembly.Module> {
+async function download(
+  url: URL,
+  required: readonly string[],
+  cache: RequestCache,
+  signal: AbortSignal | undefined,
+): Promise<WebAssembly.Module> {
   let response: Response
   try {
-    response = await fetch(url, { signal })
+    response = await fetch(url, { cache, signal })
   } catch (cause) {
     if (signal?.aborted) throw cause
     throw new RuntimeFileError(url, RuntimeFileFailure.UNREACHABLE, { cause })
   }
   const { status } = response
   if (!response.ok) throw new RuntimeFileError(url, RuntimeFileFailure.REFUSED, { status })
+  const module = await compileResponse(url, response, signal)
+  if (!isDriver(module, required))
+    throw new RuntimeFileError(url, RuntimeFileFailure.INVALID, { status })
+  return module
+}
+
+async function compileResponse(
+  url: URL,
+  response: Response,
+  signal: AbortSignal | undefined,
+): Promise<WebAssembly.Module> {
+  const { status } = response
   const type = response.headers.get("Content-Type")
   try {
     return await WebAssembly.compileStreaming(response)
@@ -43,7 +73,22 @@ async function download(url: URL, signal: AbortSignal | undefined): Promise<WebA
   }
 }
 
-async function compileFile(url: URL, signal: AbortSignal | undefined): Promise<WebAssembly.Module> {
+/** Whether `runDriver` can run the module: it supplies one memory and calls these functions. */
+function isDriver(module: WebAssembly.Module, required: readonly string[]): boolean {
+  const [memory, ...others] = WebAssembly.Module.imports(module)
+  if (others.length > 0 || memory?.kind !== "memory") return false
+  if (memory.module !== "env" || memory.name !== "memory") return false
+  const exported = WebAssembly.Module.exports(module)
+  return required.every((name) =>
+    exported.some((entry) => entry.name === name && entry.kind === "function"),
+  )
+}
+
+async function compileFile(
+  url: URL,
+  required: readonly string[],
+  signal: AbortSignal | undefined,
+): Promise<WebAssembly.Module> {
   const adapter = "node:fs/promises"
   const files: {
     readFile(url: URL, options?: { signal?: AbortSignal }): Promise<Uint8Array<ArrayBuffer>>
@@ -52,5 +97,7 @@ async function compileFile(url: URL, signal: AbortSignal | undefined): Promise<W
     if (signal?.aborted) throw cause
     throw new RuntimeFileError(url, RuntimeFileFailure.UNREACHABLE, { cause })
   })
-  return WebAssembly.compile(bytes)
+  const module = await WebAssembly.compile(bytes)
+  if (!isDriver(module, required)) throw new RuntimeFileError(url, RuntimeFileFailure.INVALID)
+  return module
 }

@@ -15,6 +15,7 @@ import { ContinuationAbi } from "./continuation-abi.js"
 import { parsePreparedReceipt, type PreparedReceipt } from "./prepared.js"
 import {
   checkInput,
+  DRIVER_FUNCTIONS,
   driverMessage,
   driverOutput,
   mib,
@@ -38,6 +39,7 @@ export interface WafflifyRun extends WafflifyResult {
   readonly memoryBytes: number
 }
 
+const PREPARE_FUNCTIONS = DRIVER_FUNCTIONS.concat("process")
 const PREAMBLE_BYTES = 8
 const LIMITS_HAS_MAXIMUM = 1
 const encoder = new TextEncoder()
@@ -145,7 +147,7 @@ function processModule(
 
 /** Explicit standalone build tool. A page supplies its own ledger before running the tool. */
 export async function loadWafflify(url = new URL("./wafflify-prepare.wasm", import.meta.url)) {
-  const module = await compileDriver(url)
+  const module = await compileDriver(url, PREPARE_FUNCTIONS)
   return (
     source: Uint8Array,
     profile: InterruptRewriteProfile,
