@@ -37,7 +37,7 @@ export interface Runner {
   startFirst(slot: number, path: string, argv: ReturnType<typeof block>, environ: ReturnType<typeof block>): Promise<void>
 }
 export const ENV = { PATH: "/usr/bin:/bin", HOME: "/home/user", TERM: "xterm-256color", TMPDIR: "/tmp", LC_ALL: "C" }
-const DASH = "/usr/bin/dash"
+export const DASH = "/usr/bin/dash"
 const SIGNALLED = 128
 const CHUNK = 65536
 /** Descriptors above those that the program gets. */

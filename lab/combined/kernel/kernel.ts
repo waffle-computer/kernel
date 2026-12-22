@@ -444,6 +444,16 @@ export class Kernel {
     this.wakeEveryone()
   }
 
+  /** An agent that runs no programs has provably stopped, like the disk Worker. Undo what it left, and wake who waits for it. */
+  async takeOver(owner: number): Promise<void> {
+    if ((Atomics.load(this.words, G.Lock) & LOCK_OWNER) === owner + 1) {
+      this.undo(owner)
+      Atomics.store(this.words, G.Lock, this.owner | LOCK_WAITERS)
+    } else await this.lockAsync()
+    this.wakeWaiters(G.DiskWait)
+    this.commit()
+  }
+
   /**
    * For a page that gives up the whole system. Every Worker is marked and woken, so that none sleeps
    * when terminate() comes: Chromium would keep a sleeping one for two seconds. No lock is needed,
@@ -562,7 +572,7 @@ export class Kernel {
     return this.update(() => {
       const { words } = this
       const slot = this.freeSlot()
-      if (slot === NONE) return -Errno.AGAIN
+      if (slot === NONE || this.isAtLimit) return -Errno.AGAIN
       const from = PROC_BASE + parent * P.WORDS
       this.claim(slot, parent, words[from + P.Group]!, ProcState.Running)
       const row = PROC_BASE + slot * P.WORDS
@@ -756,7 +766,19 @@ export class Kernel {
 
   /** Whether no more process can start. */
   get isFull(): boolean {
-    return this.freeSlot() === NONE
+    return this.freeSlot() === NONE || this.isAtLimit
+  }
+  private get isAtLimit(): boolean {
+    const { words } = this
+    const limit = words[G.ProcessLimit]!
+    if (limit === 0) return false
+    let programs = 0
+    for (let slot = 0; slot < MAX_PROCS; slot++) {
+      const row = PROC_BASE + slot * P.WORDS
+      const state = words[row + P.State]!
+      if ((state === ProcState.Running && words[row + P.Worker] !== 0) || state === ProcState.Ready) programs++
+    }
+    return programs >= limit
   }
   /** Its parent will never ask for it. */
   forgetChild(slot: number): void {
@@ -1004,10 +1026,14 @@ export class Kernel {
     return WORKER_BASE + this.worker * W.WORDS + W.Wake
   }
 
+  /** Gives up dead memories when another Worker cannot get one. */
+  helpStarving(): void {
+    if (Atomics.load(this.words, G.Starving) > 0) this.onStarving?.()
+  }
   /** Stops this Worker until its wake word is no longer `seen`. */
   sleep(seen: number, limitMs: number): void {
     const { words, workerWakeAt, napMs } = this
-    if (Atomics.load(words, G.Starving) > 0) this.onStarving?.()
+    this.helpStarving()
     if (napMs === 0) return void Atomics.wait(words, workerWakeAt, seen, limitMs)
     const end = performance.now() + limitMs
     for (let left = limitMs; left > 0; left = end - performance.now()) {

@@ -1,0 +1,40 @@
+/**
+ * Workers that are ended at random moments. Usage: bun kills.ts ENGINE SECONDS WAY...
+ * Then the disk Worker is ended while programs ask for a sync.
+ */
+import { type Engine, openLab } from "./browsers.ts"
+
+const [engine = "chromium", seconds = "20", ...wanted] = process.argv.slice(2) as [Engine, string?, ...string[]]
+const WAYS: Readonly<Record<string, object>> = {
+  busy: { workers: 5, warm: 5, volume: "kills1", host: { spread: "busy" } },
+  stages: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages" } },
+  park: { workers: 24, warm: 8, wait: "park", volume: "kills3", host: { spread: "stages" } },
+}
+let bad = 0
+interface Storm { readonly failures: readonly string[] }
+for (const way of wanted.length > 0 ? wanted : ["stages"]) {
+  const lab = await openLab(engine)
+  const limit = Bun.sleep(Number(seconds) * 1000 + 40_000).then(() => Promise.reject(new Error("HANG")))
+  try {
+    await lab.call("boot", WAYS[way])
+    for (const mark of [1, 0.3]) {
+      const result = await Promise.race([lab.call<Storm>("storm", { seconds: Number(seconds) / 2, mark, restMs: 40, side: 2 }), limit])
+      bad += result.failures.length
+      console.log(engine, lab.version, way, `marked ${mark}`, JSON.stringify(result))
+    }
+    // Whoever waits for the disk when its Worker goes must be told, and the shell goes on in memory.
+    await lab.call("begin", "i=0; while files record r$i 1 >/dev/null; do i=$((i+1)); done; echo refused; echo after >m; cat m")
+    await Bun.sleep(300)
+    const lost = await Promise.race([lab.call("killDisk").then(() => "told"), Bun.sleep(5000)])
+    await Bun.sleep(500)
+    const text = await lab.call<string>("printed")
+    const right = lost === "told" && text.includes("refused\nafter\nstatus 0")
+    if (!right) bad++
+    console.log(engine, way, "disk Worker ended:", right ? "right" : "WRONG", JSON.stringify(text))
+  } catch (error) {
+    bad++
+    console.log(engine, way, "FAILED", String(error).slice(0, 2000))
+  }
+  await Promise.race([lab.close(), Bun.sleep(5000)])
+}
+process.exit(bad)

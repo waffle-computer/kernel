@@ -11,16 +11,10 @@ import { P, Signal, signaled } from "./kernel/layout.ts"
 import { host, type Image, type Program, type Snapshot } from "./program.ts"
 import type { SystemImage } from "./system-image.ts"
 import type { Task } from "./task.ts"
+import { WakeListener } from "./wake-listener.ts"
 
 /** WebKit runs no timer in a Worker while port messages keep coming, so this often a turn goes through a timer. */
 const TIMER_TURN_MS = 50
-/**
- * WebKit loses some `Atomics.waitAsync` wake-ups. So the Worker also looks by itself: soon after something
- * happened, and then less and less often.
- */
-const FIRST_LOOK_MS = 4
-const LAST_LOOK_MS = 250
-const LOOK_GROWTH = 4
 /** One checkpoint is 4,096 loop turns or calls of the program. */
 const BREATH_CHECKPOINTS = 64
 
@@ -43,11 +37,8 @@ export class SuspendHost extends Host {
   private turnStart = performance.now()
   private timerTurn = performance.now()
   private readonly turns = new MessageChannel()
-  private seenWake: number
-  private lookMs = FIRST_LOOK_MS
-  private lookTimer: ReturnType<typeof setTimeout> | undefined
+  private readonly listener: WakeListener
   private checkpoints = 0
-  private stopped = false
 
   constructor(kernel: Kernel, files: Files, image: SystemImage, options: HostOptions) {
     super(kernel, files, image, options)
@@ -55,19 +46,20 @@ export class SuspendHost extends Host {
     this.lentSliceMs = options.lentSliceMs ?? 1
     this.entrance = jspiEntrance()
     this.placement = jspiPlacement<Task>(this.calls, (p) => this.wait(p), true, this.meteredCalls)
-    this.seenWake = kernel.workerWake
+    this.listener = new WakeListener(kernel, () => {
+      this.turnStart = performance.now()
+      this.look()
+    })
     kernel.onWake = (slot) => this.woken(slot)
     this.turns.port1.onmessage = () => this.turn()
   }
   /** Take part: other Workers may give this one programs from now on. */
   open(): void {
     this.kernel.begin()
-    this.listen()
-    this.lookLater()
+    this.listener.open()
   }
   stop(): void {
-    this.stopped = true
-    clearTimeout(this.lookTimer)
+    this.listener.close()
     this.turns.port1.close()
   }
 
@@ -142,11 +134,7 @@ export class SuspendHost extends Host {
   private suspended(): void {
     if (--this.active > 0) return
     this.kernel.setIdle(true)
-    if (this.lookMs === FIRST_LOOK_MS) return
-    this.lookMs = FIRST_LOOK_MS
-    clearTimeout(this.lookTimer)
-    this.lookTimer = undefined
-    this.lookLater()
+    this.listener.lookSoon()
   }
   private resumed(): void {
     if (++this.active === 1) this.kernel.setIdle(false)
@@ -170,9 +158,8 @@ export class SuspendHost extends Host {
 
   /** Look whether other Workers have woken a program that waits here, or sent one. */
   private look(): void {
-    const wake = this.kernel.workerWake
-    if (wake === this.seenWake) return
-    this.seenWake = wake
+    if (!this.listener.changed()) return
+    this.kernel.helpStarving()
     for (const p of Array.from(this.waiting.values())) if (this.kernel.proc(p.slot, P.Wake) !== p.seen) this.wake(p)
     this.takeJobs()
   }
@@ -182,30 +169,6 @@ export class SuspendHost extends Host {
       this.enter(image)
     }
   }
-  /** One wait for the Worker's wake word is always under way. */
-  private listen(): void {
-    if (this.stopped) return
-    const { words, workerWakeAt } = this.kernel
-    const waiting = Atomics.waitAsync(words, workerWakeAt, this.seenWake)
-    const again = (): void => {
-      this.turnStart = performance.now()
-      this.look()
-      this.listen()
-    }
-    if (waiting.async) void waiting.value.then(again)
-    else setTimeout(again, 0)
-  }
-  private lookLater(): void {
-    if (this.lookTimer !== undefined || this.stopped) return
-    this.lookTimer = setTimeout(() => {
-      this.lookTimer = undefined
-      this.lookMs = Math.min(LAST_LOOK_MS, this.lookMs * LOOK_GROWTH)
-      this.turnStart = performance.now()
-      this.look()
-      this.lookLater()
-    }, this.lookMs)
-  }
-
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
     program.waiting.push(p.slot)
     this.load(program, bytes())

@@ -22,8 +22,18 @@ const EXEC_BITS = 0o111
 const FAULT_STATUS = 1
 const CANNOT_START = 126
 const SCRIPT_LINE = 256
+/** How often and how long to wait for other Workers to give up memories when the engine has no room. */
+const ROOM_TRIES = 8
+const ROOM_WAIT_MS = 25
 const encoder = new TextEncoder()
 
+/** How a program waits. */
+export enum Wait {
+  /** Its stack is put aside (JSPI), and its Worker runs another one. */
+  SUSPEND = "suspend",
+  /** Its Worker sleeps, so every waiting program needs one of its own. */
+  PARK = "park",
+}
 /** When a program goes to another Worker instead of the one its parent is in. */
 export enum Spread {
   /** Never. */
@@ -48,7 +58,8 @@ export interface HostOptions {
   readonly share?: (compiled: Compiled) => void
   /** Ask for a call after a turn of the event loop. Bun handles many port messages in one turn, so it needs another way. */
   readonly askTurn?: (turn: () => void) => void
-  readonly synthesize: Synthesize
+  /** The tool that makes what a program needs to fork. Loaded with the first program that is compiled here. */
+  readonly synthesizer: () => Promise<Synthesize>
 }
 export interface Counters {
   forks: number
@@ -60,6 +71,8 @@ export interface Counters {
   sent: number
   moved: number
   taken: number
+  /** How often the engine had no room for a memory. */
+  starved: number
 }
 
 export function block(strings: readonly string[]): StringBlock {
@@ -73,7 +86,7 @@ export function environment(env: ExecRequest["env"]): readonly string[] {
 }
 
 export abstract class Host implements Lifecycle {
-  readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0 }
+  readonly counters: Counters = { forks: 0, splits: 0, execs: 0, suspends: 0, turns: 0, sent: 0, moved: 0, taken: 0, starved: 0 }
   readonly calls: CombinedCalls
   readonly memories: MemoryPool
   readonly meteredCalls: number
@@ -88,6 +101,7 @@ export abstract class Host implements Lifecycle {
     this.meteredCalls = options.meteredCalls ?? 256
     this.spread = options.spread ?? Spread.BUSY
     this.memories = new MemoryPool(options.sparePages)
+    kernel.onStarving = () => this.memories.makeRoom()
     const calls = new CombinedCalls(kernel, files, image, this)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
   }
@@ -136,7 +150,8 @@ export abstract class Host implements Lifecycle {
   protected load(program: Program, bytes: Uint8Array): void {
     if (program.loading) return
     program.loading = true
-    compile(program.id, bytes.slice(), this.options.synthesize).then((compiled) => this.compiled(program, compiled)).catch((error: unknown) => {
+    const source = bytes.slice()
+    this.options.synthesizer().then((synthesize) => compile(program.id, source, synthesize)).then((compiled) => this.compiled(program, compiled)).catch((error: unknown) => {
       this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
       program.failed = true
       this.wakeWaiting(program)
@@ -147,9 +162,9 @@ export abstract class Host implements Lifecycle {
     this.ready(program, compiled)
     if (program.id !== NONE) this.options.share?.(compiled)
   }
-  protected loadNow(program: Program, bytes: Uint8Array): void {
+  protected loadNow(program: Program, bytes: Uint8Array, synthesize: Synthesize): void {
     try {
-      this.compiled(program, compileNow(program.id, bytes.slice(), this.options.synthesize))
+      this.compiled(program, compileNow(program.id, bytes.slice(), synthesize))
     } catch (error) {
       this.options.diagnostic?.(`cannot compile ${program.name}: ${String(error)}\n`)
       program.failed = true
@@ -165,6 +180,10 @@ export abstract class Host implements Lifecycle {
       const look = (): void => void (program.module || program.failed ? resolve() : setTimeout(look, 1))
       look()
     })
+  }
+  /** Whether to give a program that is not compiled here to a Worker that has it. */
+  protected startsElsewhere(_program: Program): boolean {
+    return false
   }
   /** `BLOCK` while the program is compiled, for a host whose programs can suspend. */
   protected abstract await(p: Task, program: Program, bytes: () => Uint8Array): number
@@ -185,11 +204,19 @@ export abstract class Host implements Lifecycle {
 
   /** An instance for `program`, or undefined when the engine has no room for one. */
   protected instance(program: Program): Image | undefined {
-    try {
-      return instantiate(program, this.place(program), this.memories, this.entrance)
-    } catch (error) {
-      this.options.diagnostic?.(`${String(error)}\n`)
-      return undefined
+    for (let tries = 0; ; tries++) {
+      try {
+        return instantiate(program, this.place(program), this.memories, this.entrance)
+      } catch (error) {
+        if (error instanceof RangeError && tries < ROOM_TRIES) {
+          this.counters.starved++
+          this.memories.makeRoom()
+          this.kernel.starve(ROOM_WAIT_MS)
+          continue
+        }
+        this.options.diagnostic?.(`no instance of ${program.name}: ${String(error)}\n`)
+        return undefined
+      }
     }
   }
   protected launch(p: Task): Image | undefined {
@@ -344,7 +371,7 @@ export abstract class Host implements Lifecycle {
     if (typeof head === "number") return head
     if (!isWasm(head)) return this.script(p, head, request)
     const program = this.find()
-    if (!program.module) {
+    if (!program.module && !this.startsElsewhere(program)) {
       if (program.failed) return -ENOEXEC
       const whole = image ?? this.contents(p, request.executable, stat.size)
       if (typeof whole === "number") return whole
@@ -355,7 +382,8 @@ export abstract class Host implements Lifecycle {
     p.argv = block(request.argv)
     p.environ = block(environment(request.env))
     this.kernel.prepareExec(p.slot)
-    if (program.id !== NONE && this.goesAway(p) && this.send(p, program)) return GONE
+    const away = !program.module || (program.id !== NONE && this.goesAway(p))
+    if (away && this.send(p, program, !program.module)) return GONE
     p.next = program
     return GONE
   }

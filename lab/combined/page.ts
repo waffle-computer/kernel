@@ -1,0 +1,271 @@
+/** The page: makes the shared memories, starts Workers when they are wanted, and ends them. */
+import { Head, LAB_SIZES, type Layout, layoutOf } from "../files/src/shared/layout.ts"
+import { SharedStore } from "../files/src/shared/shared-store.ts"
+import { auditFiles } from "./audit.ts"
+import { type Burial, type Mortal, Undertaker, whenReleased } from "./burial.ts"
+import type { DiskSetup } from "./disk-worker.ts"
+import { Files } from "./files.ts"
+import { type HostOptions, Wait } from "./host.ts"
+import { Kernel } from "./kernel/kernel.ts"
+import { DISK_OWNER, G, KERNEL_BYTES, PAGE_OWNER } from "./kernel/layout.ts"
+import type { Compiled } from "./program.ts"
+import { type StormPlan, storm } from "./storm.ts"
+import { type ImageData, installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
+import type { FromWorker, ToWorker } from "./worker.ts"
+
+export interface SystemOptions {
+  /** The name of an OPFS volume. Without one, files are only in memory. */
+  readonly volume?: string
+  readonly checkpointAt?: number
+  /** How many Workers may run programs, and how many start at once. */
+  readonly workers?: number
+  readonly warm?: number
+  readonly pages?: number
+  readonly host?: Partial<HostOptions>
+  /** Test programs to add to the released ones. */
+  readonly guests?: readonly string[]
+  /** How a waiting program waits. With JSPI it suspends, unless this says otherwise. */
+  readonly wait?: Wait
+}
+interface Remote extends Mortal {
+  readonly ready: Promise<void>
+}
+interface Waiting {
+  readonly number: number
+  readonly resolve: (value: never) => void
+  readonly reject: (error: Error) => void
+  readonly onText?: (text: string) => void
+}
+const LOOK_MS = 250
+const HOME = 0
+
+async function bytesOf(url: string): Promise<Uint8Array> {
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`GET ${url}: ${response.status}`)
+  return new Uint8Array(await response.arrayBuffer())
+}
+
+export class System {
+  readonly kernel: Kernel
+  readonly files: Files
+  readonly remotes = new Map<number, Remote>()
+  disk: Worker | undefined
+  /** Settled when the disk Worker is gone and everybody has been told. */
+  diskLost: Promise<void> | undefined
+  readonly undertaker: Undertaker
+  readonly wait: Wait
+  private readonly compiled: Compiled[] = []
+  private readonly waiting = new Map<number, Waiting>()
+  private nextId = 0
+  private generation = 0
+  private stopped = false
+  private readonly run = `lab-${Math.random()}`
+
+  private constructor(
+    readonly tables: SharedArrayBuffer,
+    readonly memory: SharedArrayBuffer,
+    readonly at: Layout,
+    readonly image: ImageData,
+    readonly options: SystemOptions,
+  ) {
+    this.kernel = new Kernel(tables, PAGE_OWNER)
+    this.files = new Files(memory, at, PAGE_OWNER + 1)
+    this.files.lock.mayPark = false
+    this.undertaker = new Undertaker(this.kernel, this.files)
+    this.wait = options.wait ?? ("Suspending" in WebAssembly ? Wait.SUSPEND : Wait.PARK)
+    // Programs that park need a Worker each, and one Worker only starts them.
+    if (this.wait === Wait.PARK) this.kernel.words[G.ProcessLimit] = this.limit - 1
+  }
+
+  static async boot(options: SystemOptions): Promise<System> {
+    const { programs } = (await (await fetch("/programs/manifest.json")).json()) as { programs: ProgramRow[] }
+    const guests = (options.guests ?? []).map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
+    const image = await loadImage(programs.concat(guests), (id) => bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`))
+    const at = layoutOf({ ...LAB_SIZES, pages: options.pages ?? LAB_SIZES.pages })
+    const tables = new SharedArrayBuffer(KERNEL_BYTES)
+    const memory = new SharedArrayBuffer(at.bytes)
+    let disk: Worker | undefined
+    const lock = `disk-${Math.random()}`
+    if (options.volume) disk = await startDisk({ tables, memory, at, name: options.volume, lockName: lock, checkpointAt: options.checkpointAt })
+    else SharedStore.format(memory, at, false)
+    const system = new System(tables, memory, at, image, options)
+    system.disk = disk
+    if (disk) system.diskLost = system.watchDisk(lock)
+    installImage(system.files, new SystemImage(image))
+    await system.start(HOME)
+    for (let number = 1; number < (options.warm ?? 1); number++) await system.start(number)
+    void system.watch()
+    return system
+  }
+
+  // Workers
+
+  private get limit(): number {
+    return this.options.workers ?? 1
+  }
+  private async watchDisk(lockName: string): Promise<void> {
+    await whenReleased(lockName)
+    if (!this.stopped) await this.undertaker.loseDisk(DISK_OWNER)
+  }
+
+  async start(number: number): Promise<void> {
+    const worker = new Worker("/worker.js", { type: "module" })
+    const lockName = `${this.run}-${number}-${++this.generation}`
+    let ready = (): void => {}
+    let gone = (): void => {}
+    const remote: Remote = { worker, number, ready: new Promise((resolve) => (ready = resolve)), gone: new Promise((resolve) => (gone = resolve)) }
+    this.remotes.set(number, remote)
+    worker.onerror = (event) => {
+      if (this.remotes.get(number) === remote) this.fail(new Error(`Worker ${number}: ${event.message}`), number)
+    }
+    worker.onmessage = ({ data }: MessageEvent<FromWorker>) => {
+      if ("ready" in data) {
+        // It has its lock by now, so ours is granted when it is gone.
+        void whenReleased(lockName).then(gone)
+        ready()
+      }
+      else if ("compiled" in data) this.share(data.compiled, number)
+      else this.receive(data)
+    }
+    this.send(remote, { setup: { tables: this.tables, memory: this.memory, at: this.at, image: this.image, number, lockName, options: this.options.host ?? {}, known: this.compiled, wait: this.wait } })
+    await remote.ready
+  }
+  private send({ worker }: Remote, message: ToWorker): void {
+    worker.postMessage(message)
+  }
+  private share(compiled: Compiled, from: number): void {
+    if (this.compiled.some(({ id }) => id === compiled.id)) return
+    this.compiled.push(compiled)
+    for (const remote of this.remotes.values()) {
+      if (remote.number === from) continue
+      this.send(remote, { compiled })
+      // An idle Worker whose programs park sleeps, and reads its messages when it is woken.
+      if (this.wait === Wait.PARK) this.kernel.wakeWorker(remote.number)
+    }
+  }
+  /** End a Worker and its programs. `mark` it first, or let it stop anywhere. Its number is free again afterwards. */
+  async kill(number: number, mark = true): Promise<Burial> {
+    const remote = this.remotes.get(number)!
+    this.remotes.delete(number)
+    this.fail(new Error(`Worker ${number} was ended`), number)
+    if (mark) return this.undertaker.condemn(remote)
+    remote.worker.terminate()
+    return this.undertaker.find(remote)
+  }
+  /** Start another Worker whenever one was missing. */
+  private async watch(): Promise<void> {
+    const { words } = this.kernel
+    let seen = 0
+    while (!this.stopped) {
+      const now = Atomics.load(words, G.Demand)
+      if (now !== seen && this.remotes.size < this.limit) {
+        let number = 1
+        while (this.remotes.has(number)) number++
+        await this.start(number)
+      }
+      seen = now
+      const waiting = Atomics.waitAsync(words, G.Demand, now)
+      if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
+    }
+  }
+
+  // Calls to a Worker
+
+  private receive({ id, value, error, text }: { id: number; value?: unknown; error?: string; text?: string }): void {
+    const waiting = this.waiting.get(id)
+    if (!waiting) return
+    if (text !== undefined) return waiting.onText?.(text)
+    this.waiting.delete(id)
+    if (error === undefined) waiting.resolve(value as never)
+    else waiting.reject(new Error(error))
+  }
+  private fail(error: Error, number: number): void {
+    for (const [id, waiting] of Array.from(this.waiting)) {
+      if (waiting.number !== number) continue
+      this.waiting.delete(id)
+      waiting.reject(error)
+    }
+  }
+  call<T>(op: string, args: readonly unknown[], onText?: (text: string) => void, number = HOME): Promise<T> {
+    const id = this.nextId++
+    return new Promise((resolve, reject) => {
+      this.waiting.set(id, { number, resolve, reject, onText })
+      this.send(this.remotes.get(number)!, { id, op, args })
+    })
+  }
+
+  /** What is wrong with the tables, looked at while nobody changes them. */
+  async audit(): Promise<string[]> {
+    return (await this.kernel.auditLive()).concat(auditFiles(this.kernel, this.files))
+  }
+  /** Give everything up. */
+  async stop(): Promise<void> {
+    this.stopped = true
+    this.kernel.dismissAll()
+    for (const { worker } of this.remotes.values()) worker.terminate()
+    this.disk?.terminate()
+  }
+  diskNumbers(): Record<string, number> {
+    const w = this.files.w
+    return { commits: w[Head.COMMITS]!, logBytes: w[Head.LOG_BYTES]!, flushUs: w[Head.FLUSH_US]!, pagesOut: w[Head.PAGES_OUT]!, pagesIn: w[Head.PAGES_IN]!, checkpoints: w[Head.CHECKPOINTS]! }
+  }
+}
+
+async function startDisk(setup: DiskSetup): Promise<Worker> {
+  const worker = new Worker("/disk-worker.js", { type: "module" })
+  await new Promise<void>((resolve, reject) => {
+    worker.onmessage = ({ data }: MessageEvent<{ error?: string }>) => (data.error ? reject(new Error(data.error)) : resolve())
+    worker.onerror = (event) => reject(new Error(event.message))
+    worker.postMessage(setup)
+  })
+  return worker
+}
+
+let system: System | undefined
+let printed = ""
+const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
+  async boot(options: SystemOptions = {}) {
+    await system?.stop()
+    system = undefined
+    const started = performance.now()
+    system = await System.boot({ guests: ["guest", "files"], ...options })
+    return performance.now() - started
+  },
+  async disk() {
+    return system!.diskNumbers()
+  },
+  async workers() {
+    return system!.remotes.size
+  },
+  async kill(number: number, mark: boolean) {
+    return system!.kill(number, mark)
+  },
+  async start(number: number) {
+    return system!.start(number)
+  },
+  async pageAudit() {
+    return system!.audit()
+  },
+  async storm(plan: StormPlan) {
+    return storm(system!, plan)
+  },
+  /** Run a script on the driver without waiting for it, and keep what it prints for `printed`. */
+  async begin(script: string) {
+    printed = ""
+    void system!.call<{ status: number; err: string }>("stream", [["-c", script], "/work"], (text) => (printed += text)).then(
+      ({ status, err }) => (printed += `status ${status} ${err}`),
+      (error: unknown) => (printed += String(error)),
+    )
+  },
+  async printed() {
+    return printed
+  },
+  /** End the disk Worker in the middle of whatever it does. */
+  async killDisk() {
+    system!.disk!.terminate()
+    await system!.diskLost
+  },
+}
+Object.assign(globalThis, {
+  lab: (op: string, ...args: unknown[]): Promise<unknown> => (ops[op] ? ops[op](...(args as never[])) : system!.call(op, args)),
+})

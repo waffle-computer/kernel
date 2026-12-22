@@ -14,6 +14,8 @@ const POSITION = 6
 const AT_POSITION = -2
 /** Load requests of processes follow those of Workers. */
 const FIRST_PROCESS_LOAD = 128
+/** `Head.DURABLE` once the disk Worker is gone. Nothing is saved any more. */
+const LOST = 2
 /** One read shows one state of the file. With more than this, its pages might not fit in the cache together. */
 const LONGEST_READ = 1 << 20
 
@@ -76,6 +78,7 @@ export class Files extends SharedStore {
 
   private askPages(ino: number, first: number, count: number): number {
     const { w, waiter } = this
+    if (this.isLost) return -Errno.IO
     const at = Head.LOADS + (waiter < 0 ? this.lockedAs : FIRST_PROCESS_LOAD + waiter) * LoadField.WORDS
     const state = at + LoadField.STATE
     if (Atomics.load(w, state) === LoadState.ASKED) {
@@ -84,12 +87,16 @@ export class Files extends SharedStore {
     }
     if (Atomics.load(w, state) === LoadState.DONE && waiter >= 0) {
       Atomics.store(w, state, LoadState.NONE)
-      if (w[at + LoadField.ERRNO] !== 0) return w[at + LoadField.ERRNO]!
+      // A process that is gone may have left the answer to a question of its own.
+      const ours = w[at + LoadField.INODE] === ino && w[at + LoadField.FIRST] === first
+      if (ours && w[at + LoadField.ERRNO] !== 0) return w[at + LoadField.ERRNO]!
     }
     w[at + LoadField.INODE] = ino
     w[at + LoadField.FIRST] = first
     w[at + LoadField.COUNT] = count
     Atomics.store(w, state, LoadState.ASKED)
+    // Either `loseDisk` sees the question, or this sees that nobody will answer it.
+    if (this.isLost) return -Errno.IO
     this.wakeDisk()
     if (waiter >= 0) return this.wait()
     while (Atomics.load(w, state) === LoadState.ASKED) Atomics.wait(w, state, LoadState.ASKED)
@@ -110,6 +117,24 @@ export class Files extends SharedStore {
   private get lockedAs(): number {
     return (this.lock as unknown as { owner: number }).owner
   }
+  private get isLost(): boolean {
+    return Atomics.load(this.w, Head.DURABLE) === LOST
+  }
+  /** The disk Worker is gone. What is in memory stays usable, and whoever waits for the disk gets an error. */
+  loseDisk(): void {
+    const { w } = this
+    if (!this.isDurable) return
+    Atomics.store(w, Head.DURABLE, LOST)
+    Atomics.store(w, Head.SYNC_ERRNO, Errno.IO)
+    Atomics.store(w, Head.SYNC_DONE, Atomics.load(w, Head.SYNC_WANT))
+    Atomics.notify(w, Head.SYNC_DONE)
+    for (let at: number = Head.LOADS; at < Head.WORDS; at += LoadField.WORDS) {
+      if (Atomics.load(w, at + LoadField.STATE) !== LoadState.ASKED) continue
+      w[at + LoadField.ERRNO] = -Errno.IO
+      Atomics.store(w, at + LoadField.STATE, LoadState.DONE)
+      Atomics.notify(w, at + LoadField.STATE)
+    }
+  }
   get isDurable(): boolean {
     return this.w[Head.DURABLE] === 1
   }
@@ -120,10 +145,10 @@ export class Files extends SharedStore {
     return this.reached(ticket) ? this.syncResult() : BLOCK
   }
   private reached(ticket: number): boolean {
-    return Atomics.load(this.w, Head.SYNC_DONE) - ticket >= 0
+    return this.isLost || Atomics.load(this.w, Head.SYNC_DONE) - ticket >= 0
   }
   private syncResult(): number {
-    return Atomics.load(this.w, Head.SYNC_ERRNO) === 0 ? 0 : -Errno.IO
+    return !this.isLost && Atomics.load(this.w, Head.SYNC_ERRNO) === 0 ? 0 : -Errno.IO
   }
 
   // ---- Handles ----
@@ -321,10 +346,18 @@ export class Files extends SharedStore {
       await new Promise((resolve) => setTimeout(resolve))
     }
   }
-  /** The Worker with this number may change nothing more. The lock is held on entry, and free afterwards. */
+  /** The Worker with this number may change nothing more. The lock is held. */
   retireLocked(number: number): void {
     Atomics.store(this.w, Head.RETIRED + number, 1)
+  }
+  unlock(): void {
     this.inside.leave()
+  }
+  /** A retired Worker can still win the lock, and be gone before it gives it back. It changes nothing in between. */
+  releaseFor(number: number): boolean {
+    if (Atomics.compareExchange(this.w, Head.LOCK, number, 0) !== number) return false
+    Atomics.notify(this.w, Head.LOCK, 1)
+    return true
   }
   /** That Worker has provably stopped. Undo or finish what it left half done. */
   settleAfter(number: number): boolean {

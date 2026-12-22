@@ -1,0 +1,88 @@
+/** Kills Workers at random moments while shells run commands and change files, and checks everything afterwards. */
+import { check } from "../files/src/shared/check.ts"
+import type { Burial } from "./burial.ts"
+import type { Result } from "./driver.ts"
+import type { Script } from "./file-cases.ts"
+import type { System } from "./page.ts"
+
+export interface StormPlan {
+  readonly seconds: number
+  /** Share of kills that mark the Worker first. The others stop it anywhere, as a browser does that ends it. */
+  readonly mark: number
+  /** Longest rest between two kills. */
+  readonly restMs: number
+  readonly side: number
+}
+const HOME = 0
+const COPIES = 40
+const HANG_MS = 15_000
+const WORK: readonly Script[] = [
+  ["for i in 1 2 3 4 5; do echo hello | cat | cat | wc -c; done", "6\n".repeat(5)],
+  ["i=0; while [ $i -lt 10 ]; do clear; i=$((i+1)); done; echo", `${"\u001b[H\u001b[2J\u001b[3J".repeat(10)}\n`],
+  ["seq 1 20000 | sort -r | cat | head -n 1", "9999\n"],
+  ["d=c$$; cp -r /tree $d; find $d -type f | wc -l; rm -r $d", `${COPIES}\n`],
+  ["f=l$$; for m in a b c; do files append $f $m 60 & done; wait; wc -c <$f; rm $f", `${3 * 60 * 32}\n`],
+  ["(i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo $i) & (i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo $i) & wait", "20000\n20000\n"],
+]
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
+
+export async function storm(system: System, { seconds, mark, restMs, side }: StormPlan) {
+  const failures: string[] = []
+  const counts = { scripts: 0, right: 0, hit: 0, kills: 0, marked: 0, heldKernel: 0, heldStore: 0, undone: 0 }
+  const overMs: number[] = []
+  const goneMs: number[] = []
+  const end = performance.now() + seconds * 1000
+  for (let i = 0; i < COPIES; i++) await system.call("put", [`/tree/d${i % 5}/f${i}`, new TextEncoder().encode(`file ${i}\n`.repeat(200 + i * 7))])
+  await system.call("sh", ["clear >/dev/null; seq 1 3 | sort | cat | head -n 1 | wc -l; find / -name x; rm -f x; mkdir -p x; rm -r x; cp /tree/d0/f0 y; rm y; files append y x 1; rm y"])
+  const before = system.kernel.counts()
+
+  const note = ({ heldKernel, heldStore, undone, overMs: over, goneMs: gone }: Burial): void => {
+    counts.heldKernel += Number(heldKernel)
+    counts.heldStore += Number(heldStore)
+    counts.undone += Number(undone > 0)
+    overMs.push(over)
+    goneMs.push(gone)
+  }
+  const kill = async (): Promise<void> => {
+    const numbers = Array.from(system.remotes.keys()).filter((number) => number !== HOME)
+    const number = numbers[Math.floor(Math.random() * numbers.length)]
+    if (number === undefined) return
+    const marked = Math.random() < mark
+    counts.kills++
+    counts.marked += Number(marked)
+    note(await system.kill(number, marked))
+    for (const wrong of await system.kernel.auditLive()) failures.push(`after kill ${counts.kills}: ${wrong}`)
+    await system.start(number)
+  }
+  const killing = (async () => {
+    while (performance.now() < end && failures.length === 0) {
+      await sleep(Math.random() * restMs)
+      await kill()
+    }
+  })()
+  const shell = async (first: number): Promise<void> => {
+    for (let i = first; performance.now() < end && failures.length === 0; i++) {
+      const [script, out] = WORK[i % WORK.length]!
+      const got = await Promise.race([system.call<Result>("sh", [script]), sleep(HANG_MS)])
+      if (!got) return void failures.push(`hang in ${script}`, String(await Promise.race([system.call("describe", []), sleep(1000)])))
+      counts.scripts++
+      if (got.out === out && got.status === 0) counts.right++
+      else counts.hit++
+    }
+  }
+  await Promise.all(Array.from({ length: side }, (_, i) => shell(i)).concat(killing))
+  for (let i = 0; i < 200 && system.kernel.counts().processes > 0; i++) await sleep(10)
+  // What a killed command left behind goes, and with it the last open files.
+  const last = await Promise.race([system.call<Result>("sh", ["rm -r /work/*; ls /work; clear >/dev/null; echo ok"]), sleep(HANG_MS)])
+  if (!last || last.out !== "ok\n") failures.push(`afterwards: ${JSON.stringify(last)}`)
+  await sleep(50)
+  const after = system.kernel.counts()
+  if (JSON.stringify(after) !== JSON.stringify(before)) failures.push(`left behind ${JSON.stringify(after)}, before ${JSON.stringify(before)}`)
+  failures.push(...(await system.audit()))
+  if (await system.files.lockAsync(1000)) {
+    system.files.unlock()
+    failures.push(...check(system.files))
+  } else failures.push("the store's lock stays taken")
+  const at = (list: number[], share: number): number => Number((list.toSorted((a, b) => a - b)[Math.floor(list.length * share)] ?? NaN).toFixed(2))
+  return { ...counts, overMs: [at(overMs, 0.5), at(overMs, 0.95), at(overMs, 1 - 1e-9)], goneMs: [at(goneMs, 0.5), at(goneMs, 0.95), at(goneMs, 1 - 1e-9)], failures: failures.slice(0, 12) }
+}

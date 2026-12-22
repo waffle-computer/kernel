@@ -31,6 +31,8 @@ export enum G {
   WordsUndone = 51,
   /** Processes that wait for the disk Worker, one bit each. */
   DiskWait = 52,
+  /** How many processes may exist outside Worker 0, or 0. Without JSPI each may need a Worker of its own. */
+  ProcessLimit = 56,
   WORDS = 64,
 }
 

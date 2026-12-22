@@ -1,0 +1,46 @@
+/** The shell scripts and the shared files in one engine, in every way the prototype can run. Usage: bun correct.ts ENGINE [WAY...] */
+import { type Engine, openLab } from "./browsers.ts"
+import { FILE_CASES } from "./file-cases.ts"
+
+const [engine = "chromium", ...wanted] = process.argv.slice(2) as [Engine, ...string[]]
+const HANG_MS = 40_000
+const FOUR = { workers: 4, warm: 4 }
+const WAYS = {
+  one: { host: { spread: "none" } },
+  "one-opfs": { volume: "check1", host: { spread: "none" } },
+  busy: { ...FOUR, host: { spread: "busy" } },
+  "stages-opfs": { ...FOUR, volume: "check2", host: { spread: "stages" } },
+  park: { workers: 24, warm: 6, wait: "park", host: { spread: "none" } },
+  "park-opfs": { workers: 24, warm: 6, wait: "park", volume: "check3", host: { spread: "stages" } },
+}
+const lab = await openLab(engine)
+let bad = 0
+
+interface Checked { total: number; bad: unknown[]; diagnostics: string }
+async function check(way: string, options: object): Promise<void> {
+  await lab.reload()
+  const bootMs = await lab.call<number>("boot", options)
+  const scripts = await lab.call<Checked>("check")
+  const files = await lab.call<Checked>("check", FILE_CASES)
+  const audit = await lab.call<string[]>("pageAudit")
+  const { batches } = await lab.call<{ batches: number[] }>("loop", "clear", 100, 5)
+  const wrong = scripts.bad.concat(files.bad, audit)
+  bad += wrong.length
+  console.log(engine, lab.version, way, `boot ${bootMs.toFixed(0)} ms, scripts ${scripts.total - scripts.bad.length} of ${scripts.total}, files ${files.total - files.bad.length} of ${files.total}, clear ms`, batches.map((ms) => ms.toFixed(3)).join(" "), "Workers", await lab.call("workers"), JSON.stringify(await lab.call("counters")), JSON.stringify(await lab.call("counts")), wrong.length > 0 ? JSON.stringify(wrong).slice(0, 2500) : "", files.diagnostics.slice(0, 600))
+}
+for (const [way, options] of Object.entries(WAYS)) {
+  if (wanted.length > 0 && !wanted.includes(way)) continue
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const hang = new Promise<never>((_, reject) => {
+    timer = setTimeout(async () => reject(new Error(`HANG ${await Promise.race([lab.call("describe"), Bun.sleep(1000)]).catch(String)}`)), HANG_MS)
+  })
+  try {
+    await Promise.race([check(way, options), hang])
+  } catch (error) {
+    bad++
+    console.log(engine, way, "FAILED", String(error).slice(0, 3000))
+  }
+  clearTimeout(timer)
+}
+await lab.close()
+process.exit(bad)

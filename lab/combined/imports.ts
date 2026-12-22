@@ -5,7 +5,7 @@
 import { BLOCK, GONE } from "../abi/calls.ts"
 import { type GuestImport, makeImports } from "../abi/imports.ts"
 import { type BlockingImport, type Placement, Restart, type Seat } from "../abi/placement.ts"
-import { EFAULT, EINTR, type Guest, writeByteString, writeU64 } from "../abi/wire.ts"
+import { EFAULT, EINTR, type Guest, Whence, writeByteString, writeU64 } from "../abi/wire.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { PIPE_BUF } from "./kernel/layout.ts"
 import type { Task } from "./task.ts"
@@ -117,6 +117,13 @@ export function makeGuestImports(
     return 0
   }
 
+  function tell(fd: number, out: number): number {
+    const position = calls.seek(seat.proc, fd, 0, Whence.CUR)
+    if (position < 0) return -position
+    writeU64(guest.view, out >>> 0, position)
+    return 0
+  }
+
   const waits = (arity: number, call: BlockingImport["call"], restart: Restart, interrupted: BlockingImport["call"]): BlockingImport => ({ arity, call, restart, interrupted })
   const never = (): number => EINTR
   const own: Readonly<Record<string, () => WebAssembly.ImportValue>> = {
@@ -124,6 +131,8 @@ export function makeGuestImports(
     "wasi_snapshot_preview1.fd_sync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),
     "wasi_snapshot_preview1.fd_datasync": () => placement.blocking(seat, waits(1, (fd) => code(calls.fsync(seat.proc, fd)), Restart.NOINTR, never)),
     "runtime_fs.sync": () => placement.blocking(seat, waits(0, () => calls.sync(seat.proc), Restart.NOINTR, never)),
+    "wasi_snapshot_preview1.fd_tell": () => tell as WebAssembly.ImportValue,
+    "runtime_proc.dup": () => ((fd: number) => calls.dup(seat.proc, fd, 0, false, false)) as WebAssembly.ImportValue,
     "wasi_snapshot_preview1.fd_readdir": () => {
       const call = readdir as WebAssembly.ImportValue
       return placement.plain ? placement.plain(seat, call, "iiiIi") : call
