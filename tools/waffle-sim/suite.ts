@@ -4,6 +4,9 @@ import type { Mutant } from "./program.ts"
 import { RandomStream, type Seed } from "./random.ts"
 import type { World } from "./world.ts"
 
+/** For suites outside this directory, which cannot resolve its packages. */
+export { fc }
+
 /** A defect the suite must find, and the check that has to name it. */
 interface SuiteMutant extends Mutant {
   readonly caughtBy: string

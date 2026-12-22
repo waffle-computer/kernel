@@ -58,6 +58,35 @@ has a fixed seed. To jump to the reduced case, temporarily set `seed` and `path`
 generator and its other options unchanged. Once you understand the failure, save the case as
 a regression test and remove the replay options.
 
+### Simulate crashes from a seed
+
+`tools/waffle-sim/` runs shipped TypeScript inside one Bun process on a virtual clock. Every page
+and Worker gets its own module state and only the browser globals on `allowlist.ts`. A 64-bit seed
+decides the workload, the order of events, the delays and the faults, so one seed always gives the
+same run. The suites live in `packages/waffle/tests/sim/`:
+
+- `diskfs` drives the disk driver with overlapping changes on a slow, failing disk.
+- `diskfs-host` drives the kernel host through the page client, with every message scheduled.
+
+Both check what a crash would leave before and after every disk request that writes.
+
+```sh
+bun run sim --seeds 0..99 --jobs 2          # search a range of seeds
+bun run sim --suite diskfs --seed 0x40      # repeat one seed
+bun run sim --suite diskfs --mutant early-sync   # put a known defect in and expect it to be found
+bun run sim --trace failure.min.jsonl       # repeat a recorded run, event for event
+bun run test:sim                            # the simulator's own tests, as CI runs them
+```
+
+A failure names the promise that broke. The command prints two traces: the run of the seed, and
+the smallest case that fails in the same way. `--trace` stops at the first line that differs, so a
+trace from older code can stop matching when the code changes. The seed and input at its top still
+show the case.
+
+A campaign also fails when a declared check never ran or a declared rare state was never reached.
+When a program needs another browser global, add it to `allowlist.ts` together with its simulated
+version. Never let a program reach the host.
+
 ## Run the browser suites
 
 Install the Playwright engines once. Run the storage and process suites from the repository root.
@@ -248,6 +277,7 @@ The libc suite builds guest binaries with a pinned wasi-sdk and runs them under 
 | `packages/waffle-relay/`                              | Relay client and native server.                                                                          |
 | `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                        |
 | `tools/rust-sdk/` and `tools/wayland-sdk/`            | Guest toolchains and conformance tests.                                                                  |
+| `tools/waffle-sim/`                                   | The [simulator](#simulate-crashes-from-a-seed). Its suites are in `packages/waffle/tests/sim/`.          |
 | `site/`                                               | The landing page. It has its own `package.json` and [README](../site/README.md).                         |
 | `docs/`                                               | These docs. [The index](README.md) maps them by kind.                                                    |
 

@@ -1,0 +1,134 @@
+import { isVfsErrnoError } from "../../../vfs/errno.js"
+import type { RootedFilesystem } from "../../../vfs/public/types.js"
+import { VfsWorkerHostClient } from "../../../vfs/worker/host-client.js"
+
+const DIRECTORIES = ["", "p/", "p/q/"]
+const NAMES = ["a", "b", "c", "d"]
+/** Around the inline limit, a block edge, and a few blocks. */
+const SIZES = [0, 1, 256, 257, 4096, 4097, 9000, 20_000]
+const TMPFS_BYTES = 1024 * 1024
+
+let client: VfsWorkerHostClient
+let root: RootedFilesystem
+let operations = 0
+
+/** Draws from one command's numbers. Past their end every draw is 0. */
+class Draw {
+  private at = 0
+
+  constructor(private readonly numbers: readonly number[]) {}
+
+  below(bound: number): number {
+    const number = this.numbers[this.at] ?? 0
+    this.at += 1
+    return number % bound
+  }
+
+  one<T>(values: readonly T[]): T {
+    return values[this.below(values.length)]!
+  }
+
+  path(): string {
+    return this.one(DIRECTORIES) + this.one(NAMES)
+  }
+
+  bytes(): Uint8Array {
+    return new Uint8Array(this.one(SIZES)).fill(1 + this.below(250))
+  }
+
+  publication() {
+    operations += 1
+    const durability = this.one(["visible", "durable"] as const)
+    return { operation: `op-${operations}`, durability }
+  }
+}
+
+/** What a page can ask, each with how often it is asked. */
+const CHANGES: readonly (readonly [number, (draw: Draw) => Promise<unknown>])[] = [
+  [5, writeInPlace],
+  [4, (draw) => root.replaceFile(draw.path(), draw.bytes(), draw.publication())],
+  [2, (draw) => root.replaceContent(draw.path(), draw.bytes(), draw.publication())],
+  [3, publishStage],
+  [3, (draw) => root.mkdir(draw.one(["p", "p/q"]), { recursive: draw.below(2) === 0 })],
+  [3, (draw) => root.rename(draw.path(), draw.path(), { exchange: draw.below(4) === 1 })],
+  [3, (draw) => root.unlink(draw.path())],
+  [1, (draw) => root.rmdir(draw.one(["p/q", "p"]))],
+  [1, (draw) => root.link(draw.path(), draw.path())],
+  [1, (draw) => root.symlink("target", draw.path())],
+  [1, (draw) => root.chmod(draw.path(), 0o600 + draw.below(64))],
+  [2, (draw) => root.readFile(draw.path())],
+]
+const TOTAL_WEIGHT = CHANGES.reduce((total, [weight]) => total + weight, 0)
+
+/** Write part of a file through a handle, and sometimes wait for that file alone. */
+async function writeInPlace(draw: Draw): Promise<void> {
+  const file = await root.open(draw.path(), { access: "readwrite", create: true })
+  try {
+    await file.write(draw.bytes(), { offset: BigInt(draw.one(SIZES)) })
+    if (draw.below(4) === 1) await file.truncate(BigInt(draw.one(SIZES)))
+    if (draw.below(4) === 1) await file.sync()
+  } finally {
+    await file.close()
+  }
+}
+
+async function publishStage(draw: Draw): Promise<void> {
+  const stage = await root.stageFile()
+  for (let chunks = draw.below(3); chunks >= 0; chunks -= 1) await stage.write(draw.bytes())
+  if (draw.below(5) === 1) return stage.abort()
+  await stage.finish()
+  await root.replaceFile(draw.path(), stage, draw.publication())
+}
+
+/** Start the kernel at the other end of `port`, as a page that opens its workspace. */
+export async function open(port: MessagePort): Promise<boolean> {
+  try {
+    client = await VfsWorkerHostClient.open(
+      {
+        mounts: [{ at: "/", type: "diskfs", backend: "memory", workspace: "simulated" }],
+        tmpfsBytes: TMPFS_BYTES,
+      },
+      { worker: port as unknown as Worker },
+    )
+    root = await client.root("/")
+    return true
+  } catch (error) {
+    return refused(error)
+  }
+}
+
+/** One command, chosen by `numbers`. False when the kernel refused it. */
+export async function change(numbers: readonly number[]): Promise<boolean> {
+  const draw = new Draw(numbers)
+  let rest = draw.below(TOTAL_WEIGHT)
+  const chosen = CHANGES.find(([weight]) => {
+    rest -= weight
+    return rest < 0
+  })
+  try {
+    await chosen![1](draw)
+    return true
+  } catch (error) {
+    return refused(error)
+  }
+}
+
+/** Save everything. False when the disk could not. */
+export async function sync(): Promise<boolean> {
+  try {
+    await client.sync()
+    return true
+  } catch (error) {
+    return refused(error)
+  }
+}
+
+export function dispose(): Promise<void> {
+  return client.dispose()
+}
+
+/** A refusal is an answer. Anything else is a defect, and fails the run. */
+function refused(error: unknown): false {
+  if (isVfsErrnoError(error)) return false
+  throw error
+}

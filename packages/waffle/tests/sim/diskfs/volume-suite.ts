@@ -1,0 +1,97 @@
+import { join } from "node:path"
+import { buildProgram, fc, type Actor, type Suite, type World } from "../simulator.ts"
+import {
+  DELAYS,
+  DISK_WITNESSES,
+  DiskCheck,
+  DiskLife,
+  lives,
+  reportViolations,
+  runCommands,
+  type Life,
+} from "./disk-life.ts"
+import { DiskProperty } from "./oracle/properties.ts"
+import type { CrashedDisk } from "./simulated-disk.ts"
+import type * as volumeProgram from "./volume-program.ts"
+
+type Volume = Actor<typeof volumeProgram>
+
+const PROGRAM = join(import.meta.dir, "volume-program.ts")
+const ENGINE = join(import.meta.dir, "..", "..", "..", "vfs", "diskfs", "engine.ts")
+
+/** A volume on a disk without faults is saved and closed well within this. */
+const SETTLE_MS = 60_000
+
+interface VolumeInput {
+  /** 0 is the shipped limit. The others leave little room beside the volume's own records. */
+  readonly maxBlocks: number
+  readonly lives: readonly Life[]
+}
+
+/** The shipped disk driver under overlapping changes, a slow and failing disk, and crashes. */
+export const volumeSuite: Suite<VolumeInput> = {
+  name: "diskfs",
+  input: fc.record({ maxBlocks: fc.constantFrom(0, 130, 200), lives }),
+  always: Object.values(DiskCheck),
+  sometimes: DISK_WITNESSES,
+  delays: DELAYS,
+  mutants: [
+    {
+      name: "early-sync",
+      file: ENGINE,
+      find: "void this.landBarrier(root, barrier, snapshot, options)",
+      replace: `barrier.epoch.resolve(barrier.receipt)
+    void this.landBarrier(root, barrier, snapshot, options)`,
+      caughtBy: DiskProperty.SYNC_LOST,
+    },
+  ],
+  async prepare(mutant) {
+    const program = await buildProgram<typeof volumeProgram>(PROGRAM, mutant)
+    return {
+      fingerprint: program.fingerprint,
+      async run(world, input) {
+        const maxBlocks = input.maxBlocks === 0 ? undefined : BigInt(input.maxBlocks)
+        let left: CrashedDisk | undefined
+        for (const { commands, crashAt } of input.lives) {
+          const volume = world.spawn("kernel", program)
+          const disk = new DiskLife(world, volume, { maxBlocks, crashAt })
+          left = await disk.liveUntilCrash(live(world, volume, disk, left, commands))
+        }
+        const volume = world.spawn("kernel", program)
+        const disk = new DiskLife(world, volume, { maxBlocks, crashAt: undefined })
+        await world.within("the recovered volume", SETTLE_MS, finish(world, volume, disk, left))
+      },
+    }
+  },
+}
+
+async function live(
+  world: World,
+  volume: Volume,
+  disk: DiskLife<typeof volumeProgram>,
+  left: CrashedDisk | undefined,
+  commands: Life["commands"],
+): Promise<void> {
+  const setup = disk.setup(left)
+  // An injected fault may refuse the mount. What it left is still checked.
+  if (!(await world.call(volume, "mount", (program) => program.mount(setup)))) return
+  await runCommands(commands, (numbers) =>
+    world.call(volume, "change", (program) => program.change(numbers)),
+  )
+}
+
+/** Without faults the volume has to mount, hold what it promised, save and close. */
+async function finish(
+  world: World,
+  volume: Volume,
+  disk: DiskLife<typeof volumeProgram>,
+  left: CrashedDisk | undefined,
+): Promise<void> {
+  const setup = disk.setup(left)
+  const mounted = await world.call(volume, "mount", (program) => program.mount(setup))
+  world.always(DiskProperty.MOUNT, mounted, "a disk without faults refused the mount")
+  reportViolations(world, await world.call(volume, "check", (program) => program.checkLive()))
+  world.always(DiskCheck.LIVE_VOLUME, true, "")
+  await world.call(volume, "sync", (program) => program.sync())
+  await world.call(volume, "release", (program) => program.release())
+}
