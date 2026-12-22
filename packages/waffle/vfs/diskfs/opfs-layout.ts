@@ -6,6 +6,7 @@ import {
   requireOpfsRoot,
   resolveForOpen,
 } from "./storage-availability.js"
+import { settled } from "./storage-calls.js"
 
 /**
  * The `kind` of each request the page posts to the OPFS I/O Worker. The page graph imports this
@@ -137,10 +138,10 @@ export class StorageRoot {
     other: string,
     create: boolean,
   ): Promise<FileSystemDirectoryHandle> {
-    if (!create || this.found.has(name)) return this.opfs.getDirectoryHandle(name)
-    const made = await this.opfs.getDirectoryHandle(name, { create: true })
+    if (!create || this.found.has(name)) return settled(this.opfs.getDirectoryHandle(name))
+    const made = await settled(this.opfs.getDirectoryHandle(name, { create: true }))
     try {
-      await this.opfs.getDirectoryHandle(other)
+      await settled(this.opfs.getDirectoryHandle(other))
       return made
     } catch (error) {
       await takeBack(this.opfs, name, error)
@@ -233,7 +234,7 @@ async function listRoots(opfs: FileSystemDirectoryHandle): Promise<FoundRoots> {
 async function electedRoot(opfs: FileSystemDirectoryHandle): Promise<StorageRoot | undefined> {
   const { names, unsuffixed, suffixes } = await resolveForOpen(
     DISKFS_OPFS_ROOT,
-    listRoots(opfs),
+    settled(listRoots(opfs)),
     opfs,
   )
   for (const suffix of suffixes) {
@@ -247,8 +248,9 @@ async function electedRoot(opfs: FileSystemDirectoryHandle): Promise<StorageRoot
 
 async function isMarked(opfs: FileSystemDirectoryHandle, suffix: string): Promise<boolean> {
   try {
-    const dir = await opfs.getDirectoryHandle(`${DISKFS_OPFS_ROOT}${suffix}`, { create: false })
-    await dir.getFileHandle(STORAGE_ROOT_MARK, { create: false })
+    const name = `${DISKFS_OPFS_ROOT}${suffix}`
+    const dir = await settled(opfs.getDirectoryHandle(name, { create: false }))
+    await settled(dir.getFileHandle(STORAGE_ROOT_MARK, { create: false }))
     return true
   } catch (error) {
     if (domErrorName(error) === "NotFoundError") return false
@@ -260,14 +262,14 @@ async function isMarked(opfs: FileSystemDirectoryHandle, suffix: string): Promis
 async function proposeRoot(opfs: FileSystemDirectoryHandle): Promise<StorageRoot> {
   const suffix = `-${crypto.randomUUID()}`
   const proposed = new StorageRoot(opfs, suffix, new Set([`${DISKFS_OPFS_ROOT}${suffix}`]))
-  const dir = await opfs.getDirectoryHandle(proposed.disks, { create: true })
+  const dir = await settled(opfs.getDirectoryHandle(proposed.disks, { create: true }))
   try {
-    const { unsuffixed, suffixes } = await listRoots(opfs)
+    const { unsuffixed, suffixes } = await settled(listRoots(opfs))
     if (unsuffixed)
       throw new DOMException("Another page made storage meanwhile", "InvalidModificationError")
     for (const other of suffixes)
       if (other !== suffix) await removeCandidate(opfs, other, proposed.disks)
-    await dir.getFileHandle(STORAGE_ROOT_MARK, { create: true })
+    await settled(dir.getFileHandle(STORAGE_ROOT_MARK, { create: true }))
     if (await isMarked(opfs, suffix)) return proposed
     throw new DOMException("Another page removed this candidate", "NotFoundError")
   } catch (error) {
@@ -290,8 +292,8 @@ async function takeBack(
     if (!(await isCurrentOpfsRoot(opfs))) return
     // removeEntry can delete a file too. Verify the directory, then account for a clear
     // while the browser was returning it.
-    await opfs.getDirectoryHandle(name)
-    if (await isCurrentOpfsRoot(opfs)) await opfs.removeEntry(name)
+    await settled(opfs.getDirectoryHandle(name))
+    if (await isCurrentOpfsRoot(opfs)) await settled(opfs.removeEntry(name))
   } catch {
     // It is gone, or holds something and stays.
   }
@@ -306,13 +308,14 @@ async function removeCandidate(
   suffix: string,
   kept: string,
 ): Promise<void> {
-  await opfs.getDirectoryHandle(kept)
+  await settled(opfs.getDirectoryHandle(kept))
   const name = `${DISKFS_OPFS_ROOT}${suffix}`
   try {
-    await opfs.removeEntry(name)
+    await settled(opfs.removeEntry(name))
   } catch (error) {
     if (domErrorName(error) === "NotFoundError") return
-    if (domErrorName(error) === "InvalidStateError" || !(await lostMark(opfs, name))) throw error
+    if (domErrorName(error) === "InvalidStateError" || !(await settled(lostMark(opfs, name))))
+      throw error
   }
 }
 
@@ -325,7 +328,7 @@ async function removeCandidate(
  */
 async function lostMark(opfs: FileSystemDirectoryHandle, name: string): Promise<boolean> {
   let holdsSomething = false
-  for await (const child of listed(await opfs.getDirectoryHandle(name))) {
+  for await (const child of listed(await settled(opfs.getDirectoryHandle(name)))) {
     if (child.name === STORAGE_ROOT_MARK) return false
     holdsSomething = true
   }
