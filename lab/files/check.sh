@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # check.sh unit | browsers [ENGINES]: types and unit tests, or the race and crash tests of each engine, side by side.
+# check.sh flushes: which system calls each engine's flush() makes on Linux.
 set -u
 cd "$(dirname "$0")"
 mkdir -p out
@@ -8,6 +9,12 @@ declare -A job
 if [[ $1 == unit ]]; then
   ../../node_modules/.bin/tsc -p . > out/types.txt 2>&1 & job[types]=$!
   for file in test/*.test.ts; do name=$(basename "$file" .test.ts); bun test "$file" > "out/$name.txt" 2>&1 & job[$name]=$!; done
+fi
+if [[ $1 == flushes ]]; then
+  cc -shared -fPIC -O2 -o out/sync-count.so src/bench/sync-count.c -ldl || exit 1
+  for engine in chromium firefox webkit; do
+    bun run.ts --page opfs --engines "$engine" --out out --label syncs --preload "$PWD/out/sync-count.so" --arg '{"share":"commits","budget":3000}' > "out/flushes-$engine.txt" 2>&1 & job[flushes-$engine]=$!
+  done
 fi
 engines=
 [[ $1 == browsers ]] && engines=${2:-chromium firefox webkit}
