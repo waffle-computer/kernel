@@ -102,7 +102,7 @@ try {
       console.log(engine, MAIN ? "main" : "lab", way, await round(way, leader, follower))
       await leader.page.close().catch(() => undefined)
       await inTime("the other tab leads", follower.call("until", "leading"))
-      await sh(follower, "rm -rf /work/*; sync")
+      await sh(follower, "rm -rf /work/*")
       leader = follower
       follower = await openTab()
     }
