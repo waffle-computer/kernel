@@ -216,9 +216,14 @@ export function runSleepReserve(ctx: ContinuationContext, wait: SleepWait): Slee
   return key
 }
 
-export function runSleepFinish(ctx: ContinuationContext, attemptId: number, errno: number): number {
+export function runSleepFinish(
+  ctx: ContinuationContext,
+  attemptId: number,
+  errno: number,
+  threadCpuMicros: number,
+): number {
   const { lane } = ctx
-  const length = writeSleepFinish(lane.scratch, lane.scratchView, attemptId, errno)
+  const length = writeSleepFinish(lane.scratch, lane.scratchView, attemptId, errno, threadCpuMicros)
   const id = lane.publishFinish(attemptId, length)
   // After commit no guest code may run on this image, even to park for a job stop.
   return awaitOwnerReply(ctx, id, () => lane.cancel(id))
