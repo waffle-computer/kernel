@@ -26,6 +26,7 @@
 //! at one item outermost first.
 
 use crate::ir::{Cut, FunctionIr, Item, Kind};
+use crate::order::sort_by_key;
 use alloc::vec;
 use alloc::vec::Vec;
 use wasmparser::{Operator, ValType};
@@ -108,9 +109,16 @@ pub struct Region {
     pub ends_unreachable: bool,
 }
 
+/// Where a region starts, as one number that sorts by node, then arm, then item. A construct has
+/// at most two arms, and the input limit keeps an arm far below 2^31 items.
+fn place(node: u32, arm: u32, start: u32) -> u64 {
+    debug_assert!(arm < 2 && start < 1 << 31);
+    u64::from(node) << 32 | u64::from(arm) << 31 | u64::from(start)
+}
+
 impl Region {
-    fn place(&self) -> (u32, u32, u32) {
-        (self.node, self.arm, self.start)
+    fn place(&self) -> u64 {
+        place(self.node, self.arm, self.start)
     }
 
     /// The region function's results: the function's results when it can return, every value
@@ -138,11 +146,21 @@ pub struct Outline {
 }
 
 impl Outline {
+    /// A group comes after the regions it holds, so of those that start at one item the last
+    /// goes first.
+    fn new(regions: Vec<Region>) -> Outline {
+        let mut order: Vec<u32> = (0..regions.len() as u32).rev().collect();
+        sort_by_key(&mut order, |&region| regions[region as usize].place());
+        Outline { regions, order }
+    }
+
     /// The region that starts at this item and is called from `inside` (the body when `None`):
     /// the outermost one, or the one after `inside` when `inside` starts here too.
     pub fn at(&self, node: u32, arm: u32, item: usize, inside: Option<u32>) -> Option<u32> {
-        let place = (node, arm, item as u32);
-        let first = self.before(place);
+        let place = place(node, arm, item as u32);
+        let first = self
+            .order
+            .partition_point(|&region| self.regions[region as usize].place() < place);
         let chain = &self.order[first..];
         let same = chain
             .iter()
@@ -153,19 +171,6 @@ impl Outline {
             .and_then(|region| chain.iter().position(|&held| held == region))
             .map_or(0, |position| position + 1);
         chain.get(next).copied()
-    }
-
-    /// Adds a region. A group is added after the regions it holds, so it goes first.
-    fn push(&mut self, region: Region) {
-        let first = self.before(region.place());
-        self.order.insert(first, self.regions.len() as u32);
-        self.regions.push(region);
-    }
-
-    /// How many regions start before `place`.
-    fn before(&self, place: (u32, u32, u32)) -> usize {
-        self.order
-            .partition_point(|&region| self.regions[region as usize].place() < place)
     }
 }
 
@@ -317,12 +322,12 @@ pub fn select(
         shielded,
         budget,
         force,
-        outline: Outline::default(),
+        regions: Vec::new(),
     };
     if frame.values <= MAX_FUNCTION_VALUES {
         selector.fit_arm(0, 0, budget, 0);
     }
-    selector.outline
+    Outline::new(selector.regions)
 }
 
 struct Selector<'s, 'a> {
@@ -337,7 +342,8 @@ struct Selector<'s, 'a> {
     budget: usize,
     /// An explicit zero asks for every legal cut, even if the stub grows the caller.
     force: bool,
-    outline: Outline,
+    /// The regions cut so far, a group after the regions it holds.
+    regions: Vec<Region>,
 }
 
 impl Selector<'_, '_> {
@@ -498,7 +504,7 @@ impl Selector<'_, '_> {
             packed.push(stub);
             index += taken;
             formed += 1;
-            self.outline.push(region);
+            self.regions.push(region);
         }
         packed.extend_from_slice(&units[index..]);
         (packed, formed)
