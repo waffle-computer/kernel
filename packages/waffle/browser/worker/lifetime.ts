@@ -3,9 +3,9 @@ import type { LifetimeArm } from "../../core/lifetime.js"
 import { reflectApply } from "../../proc/intrinsics/core.ts"
 
 // The page counts a program Worker as ended only if that Worker first named itself through its
-// lifetime locks. The entry starts this handshake beside loading the rest of the Worker's code, so
-// that code can fail to arrive and the page still learns that the Worker is gone. Keep the imports
-// here few: a Worker that cannot load this module cannot be proven to have ended.
+// lifetime locks. The entry imports this module itself and starts the handshake beside loading the
+// rest of the Worker's code, so that code can fail to arrive and the page still learns that the
+// Worker is gone. Keep the imports here few: every Worker loads them before it can start.
 
 /** The browser's own function, taken before a guest could replace the global. */
 const postMessage = globalThis.postMessage

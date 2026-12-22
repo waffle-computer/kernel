@@ -15,7 +15,7 @@ import {
 } from "../../core/control/errno.ts"
 import {
   isParked,
-  isWaking,
+  isPromised,
   trackRead,
   ReadTiming,
   TtySleeps,
@@ -868,6 +868,8 @@ export class TtyController {
       throw fail(EBADF, "invalid caller for resumed terminal read")
     if (!read || read.pid !== caller.pid || read.pair !== pair || maxBytes !== read.maxBytes)
       throw fail(EBADF, "stale terminal read")
+    // From here a signal handler can run, and only one with SA_RESTART lets the program ask again.
+    read.promised = false
     try {
       this.checkBackgroundRead(caller, pair)
     } catch (error) {
@@ -879,10 +881,7 @@ export class TtyController {
     timing.update(d, this.now)
     const expired = timing.deadlineNs !== undefined && this.now() >= timing.deadlineNs
     if (!nonblocking && !d.parkedSlaveReady(maxBytes, expired)) {
-      if (!park) {
-        read.probed = true
-        return { kind: "done", result: -EAGAIN }
-      }
+      if (!park) return { kind: "done", result: -EAGAIN }
       this.sleeps.release(caller.holder)
       return this.parkRead(caller, entry, maxBytes, park, false, timing, sleepId)
     }
@@ -1289,13 +1288,13 @@ export class TtyController {
       if (!ready.readable && !ready.hangup) return "waiting"
     } else {
       trackRead(waiter.read, this.now)
-      if (this.isBackgroundOnCtty(caller, pair)) {
-        if (this.stopSleepingReader(caller)) return "waiting"
-      } else if (
-        !waiter.read.timing.deadlineNs &&
-        !pair.discipline.parkedSlaveReady(waiter.read.maxBytes, false)
-      )
-        return "waiting"
+      const background = this.isBackgroundOnCtty(caller, pair)
+      if (background && this.stopSleepingReader(caller)) return "waiting"
+      const ready =
+        waiter.read.timing.deadlineNs !== undefined ||
+        pair.discipline.parkedSlaveReady(waiter.read.maxBytes, false)
+      if (!background && !ready) return "waiting"
+      waiter.read.promised = !background
     }
     this.wakeSleep(sleepId)
     onWake(sleepId)
@@ -1575,19 +1574,15 @@ export class TtyController {
       this.host.signalSessionLeader(prevSid, Signal.SIGHUP)
       this.host.signalSessionLeader(prevSid, Signal.SIGCONT)
     }
+    // The last bytes go first to the reads that input woke, then to those that still wait, and only
+    // then to those that a signal or a move to the background ended.
+    for (const waiter of pair.waiters) if (isPromised(waiter)) trackRead(waiter, this.now)
     this.wakeWaiters(pair)
-    this.shareLeftovers(pair)
+    for (const waiter of pair.waiters)
+      if (waiter.kind === TtyWaiterKind.RESUMING_READ) trackRead(waiter, this.now)
     pair.discipline.discardSlaveInput()
     pair.closingMaster = false
     this.publish(pair)
-  }
-
-  /** The readers that still wait take the last bytes first. The other resuming reads can be in a
-   * signal handler, and only a handler with SA_RESTART lets the program ask again. */
-  private shareLeftovers(pair: TtyPair): void {
-    for (const waiter of pair.waiters) if (isWaking(waiter)) trackRead(waiter, this.now)
-    for (const waiter of pair.waiters)
-      if (waiter.kind === TtyWaiterKind.RESUMING_READ) trackRead(waiter, this.now)
   }
 
   private maybeDestroyPair(pair: TtyPair): void {

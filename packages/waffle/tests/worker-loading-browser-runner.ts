@@ -24,7 +24,6 @@ const WORKER = "preview1-worker.js"
 const WORKER_CODE = "program/"
 const WORKER_SOURCE = "browser/worker.ts"
 const SLEEP_SOURCE = "browser/worker/sleep/worker-sleep.ts"
-const LIFETIME_SOURCE = "browser/worker/lifetime.ts"
 /** The first character of each line the page types, which the program exits with. */
 const READS = ["Q", "Z"].map((line) => line.charCodeAt(0))
 const STATIC_IMPORT = "import-statement"
@@ -101,8 +100,6 @@ const sleepCode = program.paths.get(SLEEP_SOURCE)
 assert.ok(workerCode && sleepCode, "the Worker's code and its sleep code load on their own")
 /** Without these a Worker cannot identify itself, so nothing can prove that it ended. */
 const identifying = closure(program, WORKER)
-const lifetimeCode = program.paths.get(LIFETIME_SOURCE)
-if (lifetimeCode) closure(program, lifetimeCode, identifying)
 
 /** What one tab's program Workers ask for. */
 interface Loads {

@@ -7,6 +7,7 @@ import {
   type ThreadPreload,
 } from "./worker/preload.js"
 import type { LifetimeArm } from "../core/lifetime.js"
+import { armLifetime } from "./worker/lifetime.js"
 import type { RuntimeWorkerRequest } from "./worker.js"
 import type { ObservedPreview1Bootstrap } from "./operations/protocol.js"
 
@@ -27,14 +28,14 @@ function isPreloadType(type: string): type is PreloadRequest["type"] {
 }
 
 /**
- * Loads the Worker's code beside its lifetime handshake, never before it: code that fails to arrive
- * must not leave the page with a Worker whose end it cannot prove.
+ * Starts the lifetime handshake beside loading the rest of the Worker's code, and from the entry's
+ * own code: a script that fails to arrive must not leave the page with a Worker whose end it cannot
+ * prove.
  */
-async function loadWorker(lifetime: LifetimeArm | undefined) {
+function loadWorker(lifetime: LifetimeArm | undefined) {
   const loading = import("./worker.js")
   if (!lifetime) return loading
   loading.catch(() => {})
-  const { armLifetime } = await import("./worker/lifetime.js")
   identified = armLifetime(lifetime)
   return loading
 }

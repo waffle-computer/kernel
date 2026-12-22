@@ -128,15 +128,14 @@ export interface ResumingRead {
   readonly maxBytes: number
   readonly timing: ReadTiming
   readonly withdrawn?: true
-  /** The woken program has asked once, so its next attempt can be behind a signal handler. */
-  probed?: true
+  /** Input woke the program, which has not asked for it yet. A parked read would have it already. */
+  promised: boolean
   hungUp?: TtyReadOutcome
   settled: boolean
 }
 
-/** The program has not run since the wake, so no signal handler can have ended the read. */
-export function isWaking(waiter: TtyWaiter): waiter is ResumingRead {
-  return waiter.kind === TtyWaiterKind.RESUMING_READ && !waiter.withdrawn && !waiter.probed
+export function isPromised(waiter: TtyWaiter): waiter is ResumingRead {
+  return waiter.kind === TtyWaiterKind.RESUMING_READ && waiter.promised
 }
 
 export function trackRead(read: ResumingRead, now: () => bigint): void {
@@ -194,6 +193,7 @@ export class TtySleeps {
       pair,
       maxBytes: waiter.maxBytes,
       timing: waiter.timing,
+      promised: false,
       settled: false,
     })
   }
@@ -229,6 +229,7 @@ export class TtySleeps {
       maxBytes: wait.maxBytes,
       timing: original?.timing ?? new ReadTiming(),
       hungUp: original?.hungUp,
+      promised: false,
       settled: false,
     }
     this.install({ ...sub, kind: TtyWaiterKind.DORMANT_READ, read })

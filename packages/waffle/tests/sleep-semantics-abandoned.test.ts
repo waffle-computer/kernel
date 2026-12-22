@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { EINTR, SUCCESS } from "../core/control/errno.js"
+import { EINTR, EIO, SUCCESS } from "../core/control/errno.js"
 import { DispatchFlags } from "../core/control/signal-restart.js"
 import { Signal } from "../proc/types.js"
 import { SleepShell, SleepTerminal } from "./sleep-semantics-fixture.js"
@@ -98,3 +98,56 @@ for (const [from, interrupt] of Object.entries(interrupts))
     }
     expect(first.read()).toBe(-EINTR)
   })
+
+/** The session leader sleeps, one line wakes it, and the terminal closes before it asks again. */
+function lastLineGoesTo(pty: SleepTerminal, leader: SleepShell) {
+  pty.foreground(leader.pgid)
+  leader.onWaking = () => pty.hangup()
+  pty.steps.unshift(() => pty.type(LINE))
+  expect(leader.read()).toBe(SUCCESS)
+  expect(leader.text).toBe(LINE)
+}
+
+function leaderAndChild() {
+  const pty = new SleepTerminal(true)
+  const leader = new SleepShell(pty)
+  const child = foregroundChild(pty, leader)
+  return { pty, leader, child }
+}
+
+test("a reader that caught SIGTTIN leaves the last line to the foreground while its handler runs", () => {
+  const { pty, leader, child } = leaderAndChild()
+  child.on(Signal.SIGTTIN)
+  pty.steps.push(() => pty.foreground(leader.pgid))
+  child.onHandler = () => {
+    lastLineGoesTo(pty, leader)
+    return DispatchFlags.RAN
+  }
+  expect(child.read()).toBe(-EINTR)
+})
+
+test("a reader woken by its move to the background leaves the last line to the foreground", () => {
+  const { pty, leader, child } = leaderAndChild()
+  child.on(Signal.SIGTTIN)
+  pty.steps.push(() => pty.foreground(leader.pgid))
+  child.onWaking = () => lastLineGoesTo(pty, leader)
+  expect(child.read()).toBe(-EIO)
+})
+
+test("a reader woken by a signal leaves the last line to the reader that the line woke", () => {
+  const { pty, leader, child } = leaderAndChild()
+  child.on(Signal.SIGINT)
+  pty.steps.push(() => child.deliver(Signal.SIGINT))
+  child.onWaking = () => lastLineGoesTo(pty, leader)
+  expect(child.read()).toBe(-EIO)
+})
+
+test("a stopped reader that still sleeps leaves the last line to the foreground", () => {
+  const { pty, leader, child } = leaderAndChild()
+  pty.steps.push(
+    () => pty.foreground(leader.pgid),
+    () => lastLineGoesTo(pty, leader),
+    () => child.deliver(Signal.SIGCONT),
+  )
+  expect(child.read()).toBe(-EIO)
+})
