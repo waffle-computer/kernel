@@ -20,20 +20,20 @@ use core::mem::ManuallyDrop;
 const SPINS: u32 = 200;
 
 /// How a closure under the lock ends without its result.
-pub trait Ending: From<Refusal> {
+pub trait Ending: From<Refusal> + Copy {
     /// Whether what it has changed is taken back.
-    fn takes_back(&self) -> bool;
+    fn takes_back(self) -> bool;
 }
 impl Ending for Refusal {
     #[inline(always)]
-    fn takes_back(&self) -> bool {
+    fn takes_back(self) -> bool {
         true
     }
 }
 /// Who waits has put itself on a list, and that stays.
 impl Ending for Stop {
     #[inline(always)]
-    fn takes_back(&self) -> bool {
+    fn takes_back(self) -> bool {
         match self {
             Stop::Refused(_) => true,
             Stop::NotYet(_) | Stop::FromDisk(_) => false,
@@ -54,7 +54,7 @@ pub fn with<T, E: Ending>(
         return Err(Refusal::Busy.into());
     };
     let result = work(held.changes());
-    match &result {
+    match result {
         Err(ending) if ending.takes_back() => held.give_up(),
         _ => held.finish(),
     }

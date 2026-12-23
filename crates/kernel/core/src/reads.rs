@@ -63,7 +63,7 @@ impl From<Refusal> for Halt {
 }
 impl Ending for Halt {
     #[inline(always)]
-    fn takes_back(&self) -> bool {
+    fn takes_back(self) -> bool {
         true
     }
 }

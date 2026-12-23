@@ -26,7 +26,8 @@ pub extern "C" fn take_over(worker: u32, gone: u32) -> i32 {
 /// there.
 #[unsafe(no_mangle)]
 pub extern "C" fn stop_half_way(worker: u32, value: i32) -> Answer {
-    lock::with(WorkerId::at(worker), |locked| -> Result<(), Refusal> {
+    // `move`, because the compiler doesn't inline what never comes back, and would pass `value` over a stack.
+    lock::with(WorkerId::at(worker), move |locked| -> Result<(), Refusal> {
         locked.set(global::demand(), value);
         ground::trap()
     })

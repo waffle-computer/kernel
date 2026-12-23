@@ -49,8 +49,7 @@ pub fn commit<P, T>(
         is_for_disk,
     } = change;
     if is_for_disk {
-        // While it can still be undone: one change too many does no harm, and one that was not counted would.
-        bump(head().changes());
+        count_change();
     }
     if let Some((made, parent)) = opened {
         let_readers_in(&notes, made.row(), parent.row());
@@ -112,6 +111,11 @@ impl<'held> Change<'held> {
         names.load();
         marked
     }
+}
+/// While the change can still be undone: one too many does no harm, and one that was not counted would.
+#[inline(always)]
+fn count_change() {
+    bump(head().changes());
 }
 #[inline(always)]
 fn let_readers_in(notes: &Notes, own: &Inode, directory: &Inode) {

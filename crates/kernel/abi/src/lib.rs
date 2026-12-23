@@ -15,6 +15,48 @@ pub trait Numbered: Copy {
     fn from_number(number: i32) -> Option<Self>;
     fn number(self) -> i32;
 }
+/// The numbers of an enum, one bit each, when all of them are small. A `match` with one arm for each becomes a jump with as many
+/// targets wherever a number is read, because the compiler may not make a table of data here.
+#[derive(Clone, Copy)]
+struct Known(u128);
+impl Known {
+    const fn of(numbers: &[i32]) -> Option<Known> {
+        let mut bits = 0u128;
+        let mut left = numbers;
+        while let [number, rest @ ..] = left {
+            if *number < 0 || *number >= u128::BITS as i32 {
+                return None;
+            }
+            bits |= 1 << *number;
+            left = rest;
+        }
+        Some(Known(bits))
+    }
+    #[inline(always)]
+    const fn has(self, number: i32) -> bool {
+        let number = number as u32;
+        let is_first_ones = self.0 & self.0.wrapping_add(1) == 0;
+        if is_first_ones {
+            return number < self.0.trailing_ones();
+        }
+        // In halves, because a shift of all of it by a number that isn't known would need a stack.
+        let half = if number < u64::BITS {
+            self.0 as u64
+        } else {
+            (self.0 >> u64::BITS) as u64
+        };
+        number < u128::BITS && half >> (number % u64::BITS) & 1 != 0
+    }
+}
+const _: () = {
+    let (Some(few), Some(first)) = (Known::of(&[1, 63, 64, 127]), Known::of(&[0, 1, 2])) else {
+        panic!()
+    };
+    assert!(few.has(1) && few.has(63) && few.has(64) && few.has(127));
+    assert!(!few.has(-1) && !few.has(0) && !few.has(65) && !few.has(128) && !few.has(i32::MIN));
+    assert!(first.has(0) && first.has(2) && !first.has(3) && !first.has(-1));
+    assert!(Known::of(&[1, 128]).is_none() && Known::of(&[-1]).is_none());
+};
 /// Makes an enum of the names and numbers in [`layout`].
 macro_rules! numbered {
     ($Name:ident $($Variant:ident = $number:literal,)+) => {
@@ -24,10 +66,18 @@ macro_rules! numbered {
         impl $crate::Numbered for $Name {
             #[inline(always)]
             fn from_number(number: i32) -> Option<$Name> {
-                match number {
-                    $($number => Some($Name::$Variant),)+
-                    _ => None,
+                const KNOWN: Option<$crate::Known> = $crate::Known::of(&[$($number),+]);
+                let Some(known) = KNOWN else {
+                    return match number {
+                        $($number => Some($Name::$Variant),)+
+                        _ => None,
+                    };
+                };
+                if !known.has(number) {
+                    return None;
                 }
+                // SAFETY: `known` has exactly the numbers of the variants, and the type is an `i32` that is one of them.
+                Some(unsafe { core::mem::transmute::<i32, $Name>(number) })
             }
             #[inline(always)]
             fn number(self) -> i32 {
