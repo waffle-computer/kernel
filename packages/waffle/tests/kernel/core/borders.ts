@@ -360,7 +360,7 @@ const cases: Readonly<Record<string, Case>> = {
 
   "somebody has the lock when a read comes"(f) {
     const h = new Hand(false)
-    const { kernel, files, words, at } = h.world
+    const { kernel, words, at } = h.world
     const program = new Program(h)
     const fd = h.open("/home/u/file")
     // The position is shared from now on, so each read takes the lock.
@@ -368,11 +368,17 @@ const cases: Readonly<Record<string, Case>> = {
     program.list([BUFFER, 100], [BUFFER + 100, 100])
     const lock = at.base + Head.LOCK
     words[lock] = OTHER + 1
-    files.meanwhile = () => {
+    // JavaScript waits for the lock there, and meanwhile the other one gives it back.
+    const update = kernel.update.bind(kernel)
+    let waits = 0
+    kernel.update = (change) => {
       words[lock] = 0
+      waits++
+      return update(change)
     }
     f.equal("read", program.read(fd), 0)
     f.equal("its count", program.moved, 200)
+    f.equal("waits for the lock", waits, 1)
     f.isWhole(h)
   },
   "another thread changes the descriptor between two steps"(f) {
@@ -407,7 +413,10 @@ const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
 const NEEDS_STEPS: ReadonlySet<string> = new Set([
   "another thread changes the descriptor between two steps",
 ])
-const NEEDS_RUST: ReadonlySet<string> = new Set(["somebody has the lock when a read comes"])
+const NEEDS_RUST: ReadonlySet<string> = new Set([
+  "somebody has the lock when a read comes",
+  "another thread changes the descriptor between two steps",
+])
 
 stopClock()
 await chooseCore(chosen, coreFile)

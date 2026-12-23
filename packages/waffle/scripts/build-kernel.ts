@@ -7,7 +7,7 @@
  */
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { copyFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 import { KERNEL_ASSETS, kernelChecksums, verifyKernel } from "../tooling/kernel-assets.ts"
@@ -64,7 +64,10 @@ export function compile(repository: string, crate: string, features: readonly st
   try {
     execFileSync("cargo", args.concat(features.flatMap((feature) => ["--features", feature])), { cwd, stdio: "inherit" })
   } catch (cause) {
-    throw new Error(`The kernel's core was not built. Install the pinned Rust toolchain and run rustup target add ${TARGET}.`, { cause })
+    throw new Error(
+      `The kernel's core was not built. When the linker says that the initial memory is too small, the module has data of its own: a static, a text, or an array that is looked up. Without a Rust toolchain, install the pinned one and run rustup target add ${TARGET}.`,
+      { cause },
+    )
   }
   return readFileSync(join(output, TARGET, "release", `${LIBRARIES[crate]}.wasm`))
 }
@@ -115,7 +118,6 @@ function buildForTests(root: string, out: string): void {
     const made = [named, join(out, build, "kernel.wasm"), join(out, build, "sites.json")]
     execFileSync(join(process.env.CARGO_TARGET_DIR ?? join(tool, MADE), "release/waffle-lab-pauses"), made.concat(options), { stdio: "inherit" })
   }
-  copyFileSync(join(repository, CRATES, "abi/src/layout.rs"), join(out, "layout.rs"))
 }
 
 // CI uses the runner's Node before tool setup. A warm cache needs neither Bun nor Rust.

@@ -66,7 +66,7 @@ const added = process.env.RUSTFLAGS_ADDED
 if (added) {
   const config = join(scratch, CRATES, ".cargo/config.toml")
   const flags = added.split(" ").map((flag) => `"${flag}"`)
-  writeFileSync(config, readFileSync(config, "utf8").replace(/rustflags = \[(.*)\]/, (_, own) => `rustflags = [${own}, ${flags.join(", ")}]`))
+  writeFileSync(config, readFileSync(config, "utf8").replace("rustflags = [", `rustflags = [${flags.join(", ")}, `))
 }
 /** Cargo looks at the time of a file, so what is planted goes into one that every case writes anew. */
 const file = join(scratch, CRATES, "core/src/calls.rs")
