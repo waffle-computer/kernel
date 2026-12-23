@@ -66,8 +66,10 @@ export const stepPages = (at: Layout): number => Math.min(WRITE_PAGES, at.pages 
  */
 const setAside = (at: Layout): number => at.pages >> 4
 const modest = (at: Layout): number => Math.max(4, at.pages >> 6)
+/** What the saved volume leaves to those in memory: one step of a write, with its maps. A disk that takes nothing must not stop them. */
+const keptForMemory = (at: Layout, volume: number): number => (volume === FIRST_VOLUME ? stepPages(at) + 3 : 0)
 /** Free pages that let one step of a long write go on, with its maps. */
-const roomForStep = (at: Layout): number => keptForLoads(at) + setAside(at) + stepPages(at) + 3
+const roomForStep = (at: Layout, volume: number): number => keptForLoads(at) + setAside(at) + stepPages(at) + 3 + keptForMemory(at, volume)
 
 /** First page whose number stands in the same map page as that of page `index`. */
 function firstOfMap(index: number): number {
@@ -832,7 +834,7 @@ export class SharedStore implements Store {
     const volume = this.volumeOf(ino)
     if (volume !== FIRST_VOLUME && replaced === 0 && this.isFull(volume, index < 0)) return 0
     // One to take again is on the list for the disk.
-    const page = (index < 0 || volume !== FIRST_VOLUME ? 0 : this.pageAgain()) || this.freshPage()
+    const page = (index < 0 || volume !== FIRST_VOLUME ? 0 : this.pageAgain()) || this.freshPage(volume)
     if (page === 0) return 0
     if (volume !== FIRST_VOLUME) this.countNew(volume, index < 0)
     const r = this.at.pageTable + page * P.WORDS
@@ -874,8 +876,8 @@ export class SharedStore implements Store {
   }
   /** What a change needed were pages of the cache. */
   private isShortOfPages = false
-  private freshPage(): number {
-    this.isShortOfPages = this.durable && this.w[Head.PAGES_LEFT]! <= keptForLoads(this.at) + this.spared
+  private freshPage(volume: number): number {
+    this.isShortOfPages = this.durable && this.w[Head.PAGES_LEFT]! <= keptForLoads(this.at) + this.spared + keptForMemory(this.at, volume)
     if (this.isShortOfPages) return 0
     const page = this.take(Head.PAGE_FREE, Head.PAGE_HIGH, this.at.pageTable, P.WORDS, this.at.pages, P.NEXT)
     if (page === 0) return 0
@@ -1481,8 +1483,9 @@ export class SharedStore implements Store {
   }
   /** What is missing in memory comes free without a commit. Only a full disk has to be asked with one. */
   private askForRoom(ino: number): number {
-    const needsDisk = this.isDiskFull() && this.volumeOf(ino) === FIRST_VOLUME
-    if (this.loader?.room && !needsDisk) return this.loader.room(this.isShortOfPages ? roomForStep(this.at) : 0)
+    const volume = this.volumeOf(ino)
+    const needsDisk = this.isDiskFull() && volume === FIRST_VOLUME
+    if (this.loader?.room && !needsDisk) return this.loader.room(this.isShortOfPages ? roomForStep(this.at, volume) : 0)
     return this.isStillFull() ? 0 - load(this.w, Head.FULL) : this.onSync()
   }
 

@@ -37,8 +37,11 @@ test("a full inode table is still an error when nothing waits for a commit", () 
 })
 
 const PAGES = 64
-/** Pages that a program with many unsaved ones leaves free: four so that one on disk can always come in, and four for others. */
-const LEFT_BY_BUSY = 8
+/**
+ * Pages that a program with many unsaved ones leaves free: four so that one on disk can always come in, four for others,
+ * and seven for a step of a write to a volume in memory, which a full disk must not stop.
+ */
+const LEFT_BY_BUSY = 15
 /** A volume with so few pages that files push each other out. A call that fetches without end fails. */
 function crowded(pages = PAGES): { store: SharedStore; disk: SharedDisk; commits: () => number; loads: (ino?: number) => number; write: (path: string, pages: number, value: number) => number } {
   const at = layoutOf({ inodes: 64, dentries: 64, handles: 16, pages })
