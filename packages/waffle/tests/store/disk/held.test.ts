@@ -16,7 +16,7 @@ import { APART, R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Mounted as Opened } from "../mounted.ts"
-import { isContents, isRoot, Recorder, type Write } from "../recorder.ts"
+import { isContents, isLog, isRoot, Recorder, type Write } from "../recorder.ts"
 
 /** Blocks that a commit gave up are written over only when the commits that name them cannot be the last ones left any more. */
 
@@ -557,4 +557,58 @@ test("a commit whose contents are missing stays, and is told of, when the one af
     allRight(next)
     save(next.store, `/d${mounts}`, 4)
   }
+})
+
+test("a commit that a mount has left out stays out, also in a volume whose first commits were all lost", () => {
+  // Of a new volume only contents have arrived, so the next mount says that all is lost.
+  const first = new Recorder()
+  save(volume(first).store, "/z", 1)
+  const second = new Recorder(first.after((_, write) => isContents(write)))
+  save(volume(second).store, "/left-out", 2)
+  const third = new Recorder(second.after((_, write) => !isContents(write)))
+  const { store } = volume(third)
+  expect(Atomics.load(store.w, Head.LOSS)).toBe(LossState.FOUND)
+  expect(look(store, "/left-out")).toBe(-Errno.NOENT)
+  save(store, "/next", 3)
+  const last = third.steps.length - 2
+  for (let missing = 0; missing <= APART; missing++) {
+    // Of the last flushes only the log has arrived.
+    const after = volume(third.after((step, write) => step <= last - missing || isLog(write)))
+    expect([missing, look(after.store, "/left-out")]).toEqual([missing, -Errno.NOENT])
+    allRight(after)
+  }
+})
+
+test("after a gap, a flush that fails while blocks are held back is the last thing that happens to the file", () => {
+  const before = new Recorder()
+  const { store } = volume(before)
+  save(store, "/a", 1)
+  // Gives up a block, and is the last commit that the next mount can go by.
+  save(store, "/a", 2)
+  const missing = before.steps.length - 1
+  save(store, "/b", 3)
+  save(store, "/c", 4)
+  const file = new Recorder(before.after((step) => step !== missing))
+  const next = volume(file)
+  expect(Atomics.load(next.store.w, Head.LOSS)).toBe(LossState.FOUND)
+  // Its file ends again and again before it has anything to save. Then its records are old enough, and the blocks are not.
+  for (let i = 0; i < APART - 1; i++) {
+    next.disk.save()
+    expect(next.disk.isStillMine()).toBe(true)
+  }
+  next.disk.save()
+  expect([next.disk.volume.hasGap, next.disk.volume.held.count]).toEqual([true, 1])
+  let isBroken = false
+  file.flush = () => {
+    isBroken = true
+    throw new DOMException("I/O error", "InvalidStateError")
+  }
+  const late: number[] = []
+  file.write = (bytes, options) => {
+    if (isBroken) late.push(options.at)
+    return Recorder.prototype.write.call(file, bytes, options)
+  }
+  put(next.store, "/d", 5)
+  expect(next.store.sync()).toBe(-Errno.IO)
+  expect([next.store.w[Head.FAILED], late]).toEqual([1, []])
 })

@@ -199,8 +199,9 @@ function mountFrom(
   const log = new SegmentLog(space, id, place, found)
   const known = lossIn(file, id, newest)
   // The record that tells of a gap comes before the tree that leads away from it. Without that tree the log still ends
-  // there, also when somebody has seen the note already: no group with one of those numbers would count.
-  found.hasGap ||= (known !== undefined || told.seen > 0) && found.here.group <= told.seen
+  // there, also when somebody has seen the note already: no group with one of those numbers would count. A volume that
+  // has lost everything has a note and no such numbers, so what is cut off there is no gap.
+  found.hasGap ||= told.seen > 0 && found.here.group <= told.seen
   const highest = Math.max(told.saved, found.later.seen, found.here.group, told.seen)
   const loss = lossOf(found, highest, index, known)
   if (found.hasGap)
