@@ -43,6 +43,7 @@ export class PageMachine implements Machine {
   run = (run: Run): Promise<Ran> => this.ask("run", [run])
   left = (): Promise<string[]> => this.ask("left", [])
   audit = (): Promise<string[]> => this.ask("audit", [])
+  describe = (): Promise<string> => this.ask("describe", [])
   dispose = (): Promise<void> => this.ask("dispose", [])
   async open(argv: readonly string[], env?: Readonly<Record<string, string>>): Promise<Terminal> {
     const at = await this.ask<number>("open", [argv, env])

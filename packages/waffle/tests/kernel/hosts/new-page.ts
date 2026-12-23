@@ -57,7 +57,7 @@ class NewMachine implements Machine {
   async run(run: Run): Promise<Ran> {
     const ended = await inTime(current().call<Result>("sh", ["", launchOf(run)]), run.limitMs)
     if (ended) return ended
-    const where = String(await ops.whereabouts!())
+    const where = await this.describe()
     await this.boot()
     return { out: "", err: `it did not end in ${run.limitMs} ms: ${where}`, status: HUNG }
   }
@@ -76,6 +76,7 @@ class NewMachine implements Machine {
     return processes === 0 ? [] : [`${processes} processes go on`]
   }
   audit = (): Promise<readonly string[]> => current().audit()
+  describe = async (): Promise<string> => String(await ops.whereabouts!())
   async dispose(): Promise<void> {}
 }
 expose(new NewMachine())

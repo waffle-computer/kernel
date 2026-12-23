@@ -125,6 +125,10 @@ export class LinuxMachine implements Machine {
   /** Whatever goes on ends with the case, because each has its own process numbers. */
   left = async (): Promise<readonly string[]> => []
   audit = async (): Promise<readonly string[]> => []
+  /** Nobody there knows. */
+  async describe(): Promise<string> {
+    return ""
+  }
   async dispose(): Promise<void> {
     if (this.folder) await rm(this.folder, { recursive: true, force: true })
   }

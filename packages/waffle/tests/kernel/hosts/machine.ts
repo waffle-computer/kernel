@@ -37,6 +37,8 @@ export interface Machine {
   left(): Promise<readonly string[]>
   /** What is wrong with the kernel's tables and files. */
   audit(): Promise<readonly string[]>
+  /** Where every process is, for whoever looks for what hangs. */
+  describe(): Promise<string>
   dispose(): Promise<void>
 }
 

@@ -81,5 +81,6 @@ export class NewInBun implements Machine {
     const { kernel, files } = this.host
     return auditFiles(kernel, files).concat(kernel.audit(), auditAdded(kernel)).map(String)
   }
+  describe = async (): Promise<string> => this.host.describe()
   async dispose(): Promise<void> {}
 }
