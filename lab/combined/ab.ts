@@ -8,7 +8,6 @@
 import { appendFileSync } from "node:fs"
 import { loadavg } from "node:os"
 import { type Engine, type Lab, openLab } from "./browsers.ts"
-import { GUEST_NAMES } from "./guest-names.ts"
 import { ADDED_GUESTS } from "./places.ts"
 import { PROMPT } from "../terminals/talk.ts"
 
@@ -112,7 +111,8 @@ async function open(argument: string): Promise<Side> {
   // The launcher reads it for each browser.
   process.env.LAB_FIREFOX = process.env.AB_PLAYWRIGHT === name ? "playwright" : ""
   const lab = await openLab(engine, { dist: `${directory}/dist`, programs: `${directory}/programs` })
-  await lab.call("boot", { guests: GUEST_NAMES.concat(ADDED_GUESTS), ...JSON.parse(process.env.AB_BOOT ?? `{"host":{"spread":"none"}}`) })
+  // Without the lab's test programs, which older versions lack.
+  await lab.call("boot", { guests: ADDED_GUESTS, ...JSON.parse(process.env.AB_BOOT ?? `{"host":{"spread":"none"}}`) })
   await lab.call("preload", ["dash", "clear", "cat", "wc", "echo", "cp", "rm", "ls", "head"])
   const side = { name, lab, commit: (await Bun.file(`${directory}/commit.txt`).text()).trim(), samples: new Map<string, number[]>() }
   await script(side, `mkdir /tmp/many; i=0; while [ $i -lt ${COPIED} ]; do echo hello >/tmp/many/$i; i=$((i+1)); done; echo $i`, `${COPIED}\n`)
