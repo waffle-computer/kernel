@@ -171,25 +171,37 @@ static void reader_goes(void) {
   }
 }
 
-/* Two writers with blocks of PIPE_BUF bytes: no block has bytes of another one in it. */
-static void write_blocks(int fd, char letter, int count) {
+/*
+ * Two writers with blocks of PIPE_BUF bytes: no block has bytes of another one in it. Each begins its second half when
+ * the other one has written its first, so neither is done before the other begins.
+ */
+static void write_blocks(int fd, char letter, int count, int mine, int other) {
   static char block[PIPE_BUF];
   memset(block, letter, sizeof block);
-  for (int at = 0; at < count; at++)
+  for (int at = 0; at < count; at++) {
+    if (at == count / 2) {
+      tell(mine, 'h');
+      hear(other);
+    }
     if (write(fd, block, sizeof block) != sizeof block) _exit(1);
+  }
   _exit(0);
 }
 static void whole_blocks(void) {
   enum { BLOCKS = 300 };
   static char block[PIPE_BUF];
-  int counts[2] = {0, 0}, torn = 0, turns = 0;
+  int counts[2] = {0, 0}, torn = 0, turns = 0, halves[2][2];
   char last = 0;
   mkfifo("fifo", 0600);
   int reader = sure(open("fifo", O_RDONLY | O_NONBLOCK), "open");
   int writer = sure(open("fifo", O_WRONLY), "open");
   waits(reader, 1);
-  for (int who = 0; who < 2; who++)
-    if (checked(fork()) == 0) write_blocks(who == 0 ? writer : sure(open("fifo", O_WRONLY), "open"), 'a' + who, BLOCKS);
+  for (int who = 0; who < 2; who++) sure(pipe(halves[who]), "pipe");
+  for (int who = 0; who < 2; who++) {
+    if (checked(fork()) != 0) continue;
+    int own = who == 0 ? writer : sure(open("fifo", O_WRONLY), "open");
+    write_blocks(own, 'a' + who, BLOCKS, halves[who][1], halves[1 - who][0]);
+  }
   close(writer);
   while (take_all(reader, block, sizeof block) == sizeof block) {
     for (size_t at = 1; at < sizeof block; at++) torn += block[at] != block[0];
@@ -223,6 +235,45 @@ static void room_for_a_block(void) {
   int events = ready(ends[1], POLLOUT, 0);
   ssize_t count = write(ends[1], block, sizeof block);
   printf("no part of a block: %d\n", events == POLLOUT ? count == sizeof block : count == -1 && errno == EAGAIN);
+}
+
+/* A writer waits for room, and the last reader closes. The writer has its part, and the next write finds nobody. */
+static void last_reader(void) {
+  enum { MUCH = 300000 };
+  static char much[MUCH];
+  int ends[2], up[2];
+  sure(pipe(ends), "pipe");
+  sure(pipe(up), "pipe");
+  pid_t child = checked(fork());
+  if (child == 0) {
+    close(ends[0]);
+    ssize_t count = write(ends[1], much, sizeof much);
+    tell(up[1], 'w');
+    printf("a part was written: %d", count > 0 && count < MUCH);
+    printf(", then %s\n", put(ends[1], "x"));
+    _exit(0);
+  }
+  close(ends[1]);
+  /* The write has begun. By the end of the rest it waits, as a rule. */
+  ready(ends[0], POLLIN, PATIENCE_MS);
+  rest(AT_REST_MS);
+  close(ends[0]);
+  printf("%s\n", news_when_woken(child, up[0]));
+}
+
+/* Pipes that are empty again keep nobody from filling another one, though all stay open. */
+static void empty_again(void) {
+  enum { PIPES = 120, ALL = 65536 };
+  static char block[ALL];
+  int ends[2], full = 0, came = 0;
+  for (int each = 0; each < PIPES; each++) {
+    sure(pipe(ends), "pipe");
+    waits(ends[0], 0);
+    waits(ends[1], 0);
+    full += write(ends[1], block, sizeof block) == ALL && write(ends[1], block, 1) == -1 && errno == EAGAIN;
+    came += take_all(ends[0], block, sizeof block) == ALL;
+  }
+  printf("filled %d of %d, emptied %d\n", full, PIPES, came);
 }
 
 /* Four that write blocks or less without waiting. Each write is refused or whole. */
@@ -275,7 +326,7 @@ int main(int count, char **args) {
       {"across", across},             {"in-turns", in_turns},       {"two-names", two_names},
       {"reader-goes", reader_goes},   {"blocks", whole_blocks},     {"room", room_for_a_block},
       {"crowd", crowd},               {"say-both", say_both},
-      {"output", output},
+      {"output", output},             {"last-reader", last_reader}, {"empty-again", empty_again},
   };
   begin();
   signal(SIGPIPE, SIG_IGN);

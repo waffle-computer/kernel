@@ -116,6 +116,16 @@ static inline int ready(int fd, int events, int ms) {
 }
 static inline int comes(int fd, int ms) { return ready(fd, POLLIN, ms) != 0; }
 
+/*
+ * For a child that something has to wake, and that tells `fd` when it goes on. One that sleeps on is killed. It has no
+ * alarm of its own, because that would wake it too, and then nobody would notice.
+ */
+static inline const char *news_when_woken(pid_t child, int fd) {
+  if (!comes(fd, PATIENCE_MS)) send_to(child, SIGKILL);
+  else hear(fd);
+  return news_of(child);
+}
+
 static inline void waits(int fd, int does_wait) {
   int flags = sure(fcntl(fd, F_GETFL), "F_GETFL");
   sure(fcntl(fd, F_SETFL, does_wait ? flags & ~O_NONBLOCK : flags | O_NONBLOCK), "F_SETFL");

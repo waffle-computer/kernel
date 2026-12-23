@@ -45,6 +45,8 @@ static void ticks(void) {
   sure(timerfd_settime(fd, 0, &now, NULL), "timerfd_settime");
   do timerfd_gettime(fd, &now);
   while (!is_zero(now.it_value));
+  /* On Linux it can say 0 a moment before there is something to read. */
+  ready(fd, POLLIN, PATIENCE_MS);
   printf("once: %s", number(fd));
   printf(", then %s\n", number(fd));
   now = times(0, 7);
@@ -216,13 +218,46 @@ static void alarm_and_stop(void) {
   alarm_at_stop(0);
 }
 
+/* Somebody waits already when the timer gets a time that comes sooner. */
+static const char *waits_for(int fd, int way) {
+  struct epoll_event event = {.events = EPOLLIN};
+  if (way == 1) ready(fd, POLLIN, -1);
+  if (way == 2) {
+    int events = sure(epoll_create1(0), "epoll_create1");
+    sure(epoll_ctl(events, EPOLL_CTL_ADD, fd, &event), "epoll_ctl");
+    sure(epoll_wait(events, &event, 1, -1), "epoll_wait");
+  }
+  return number(fd);
+}
+static void sooner(void) {
+  static const char *const ways[] = {"read", "poll", "epoll"};
+  int up[2];
+  sure(pipe(up), "pipe");
+  for (int way = 0; way < 3; way++) {
+    int fd = new_timer(DAY_S * 1000, 0, 0);
+    pid_t child = checked(fork());
+    if (child == 0) {
+      tell(up[1], 'r');
+      printf("%s: %s\n", ways[way], waits_for(fd, way));
+      tell(up[1], 'w');
+      _exit(0);
+    }
+    struct itimerspec soon = times(30, 0);
+    hear(up[0]);
+    rest(AT_REST_MS);
+    sure(timerfd_settime(fd, 0, &soon, NULL), "timerfd_settime");
+    printf("%s\n", news_when_woken(child, up[0]));
+    close(fd);
+  }
+}
+
 /* The end of a sleep stays where it was when a stop comes between. */
 static long now_ms(void) {
   struct timespec now;
   clock_gettime(CLOCK_MONOTONIC, &now);
   return now.tv_sec * 1000 + now.tv_nsec / MS_NS;
 }
-static void sleep_and_stop(void) {
+static int sleeps_on(void) {
   enum { SLEEP_MS = 2000 };
   int up[2];
   sure(pipe(up), "pipe");
@@ -231,18 +266,24 @@ static void sleep_and_stop(void) {
   if (child == 0) {
     struct timespec time = {SLEEP_MS / 1000, 0};
     tell(up[1], 'r');
-    printf("the sleep ends: %d\n", clock_nanosleep(CLOCK_MONOTONIC, 0, &time, NULL));
-    _exit(0);
+    _exit(clock_nanosleep(CLOCK_MONOTONIC, 0, &time, NULL));
   }
   hear(up[0]);
   rest(AT_REST_MS);
   send_to(child, SIGSTOP);
-  printf("%s\n", news_of(child));
+  if (strncmp(news_of(child), "stopped", 7) != 0) give_up("the stop");
   while (now_ms() < begin_ + SLEEP_MS + 100) rest(10);
   const long goes_on = now_ms();
   send_to(child, SIGCONT);
-  printf("%s\n", news_of(child));
-  printf("without a new beginning: %d\n", now_ms() - goes_on < SLEEP_MS * 3 / 4);
+  const int is_right = strcmp(news_of(child), "exited with 0") == 0;
+  return is_right && now_ms() - goes_on < SLEEP_MS * 3 / 4;
+}
+/* The stop can come before the sleep when the machine is busy. A sleep that begins anew fails each time. */
+static void sleep_and_stop(void) {
+  enum { TRIES = 3 };
+  int goes_on = 0;
+  for (int turn = 0; turn < TRIES && !goes_on; turn++) goes_on = sleeps_on();
+  printf("it ends in time, without a new beginning: %d\n", goes_on);
 }
 
 int main(int count, char **args) {
@@ -257,6 +298,7 @@ int main(int count, char **args) {
       {"alarm-over-exec", alarm_over_exec},
       {"alarm-and-stop", alarm_and_stop},
       {"sleep-and-stop", sleep_and_stop},
+      {"sooner", sooner},
   };
   begin();
   strcpy(self, path_of(args[0]));

@@ -113,6 +113,8 @@ static void next_reader(void) {
     char buffer[64];
     tell(begun[1], 'b');
     for (int round = 0; round < ROUNDS; round++) {
+      /* The writer has begun by then, however long it had to wait for its turn. */
+      if (round == ROUNDS / 2) hear(end[0]);
       int next = sure(open("fifo", O_RDONLY | O_NONBLOCK), "open");
       read(old, buffer, sizeof buffer);
       close(old);
@@ -128,6 +130,7 @@ static void next_reader(void) {
   for (; !comes(begun[0], 0); writes++) {
     broken += (ready(writer, POLLOUT, 0) & POLLERR) != 0;
     broken += write(writer, "x", 1) < 0 && errno == EPIPE;
+    if (writes == 0) tell(end[1], 'w');
   }
   printf("it wrote meanwhile: %d, without a reader: %d\n", writes > 0, broken);
   tell(end[1], 'e');

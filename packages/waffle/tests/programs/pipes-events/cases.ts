@@ -46,7 +46,10 @@ interface Raw {
   /** What the new kernel lacks. */
   readonly missing?: string
 }
-/** The call of WASI below `poll`, and those for the clocks. Main's kernel gives 28, which is EINVAL, for what isn't there. */
+/**
+ * The call of WASI below `poll`, and those for the clocks. The kernel before this one gave 28, which is EINVAL, for what
+ * isn't there, and 21, which is EFAULT, for memory that isn't.
+ */
 const RAW: readonly Raw[] = [
   {
     scene: "ready-one",
@@ -353,6 +356,16 @@ const cases: readonly Case[] = sent.concat([
     out: lines("60 others are full. It took a block: 1, refused: 0", "no part of a block: 1"),
   },
   {
+    name: "a writer that waits for room goes on when the last reader closes",
+    script: "pipe-data last-reader",
+    out: lines("a part was written: 1, then EPIPE", "exited with 0"),
+  },
+  {
+    name: "many pipes that are empty again leave room for another one",
+    script: "pipe-data empty-again",
+    out: lines("filled 120 of 120, emptied 120"),
+  },
+  {
     name: "each write of four writers is refused or whole",
     script: "pipe-data crowd",
     out: lines("writers that were wrong: 0, all bytes came: 1"),
@@ -423,6 +436,16 @@ const cases: readonly Case[] = sent.concat([
     name: "a read that waits stays with its pipe when another thread replaces the descriptor",
     script: "pipe-threads reading",
     out: lines("the read that waited: first", "the next one: second"),
+  },
+  {
+    name: "a child that is killed while it computes gives its time once",
+    script: "killed-time working",
+    out: lines("ended by 9", "all of its time: 1, and once: 1"),
+  },
+  {
+    name: "a child that is killed while it waits gives no time for the wait",
+    script: "killed-time waiting",
+    out: lines("ended by 9", "all of its time: 1, and nothing for the wait: 1"),
   },
   {
     name: "a program that a second thread starts goes on with the time of that thread",
@@ -498,6 +521,12 @@ const cases: readonly Case[] = sent.concat([
     ),
   },
   {
+    name: "a deadly signal that only the wait kept out ends the process when the wait is over",
+    script: "wait-masks deadly",
+    out: lines("ppoll: ended by 10", "epoll_pwait: ended by 10", "pselect: ended by 10"),
+    fails: { new: "the process goes on until its next wait" },
+  },
+  {
     name: "a signal ends the wait of the thread that lets it in",
     script: "signal-files let-in",
     out: lines(
@@ -523,6 +552,11 @@ const cases: readonly Case[] = sent.concat([
       "the first one takes it: 1",
       "never to write: 0",
     ),
+  },
+  {
+    name: "a new mask of a signalfd wakes the thread that waits",
+    script: "signal-files mask-wakes",
+    out: lines("read: 1", "poll: 1"),
   },
   {
     name: "the mask of a signalfd changes while others look",
@@ -727,7 +761,12 @@ const cases: readonly Case[] = sent.concat([
   {
     name: "a sleep ends in time although a stop came between",
     script: "timer-files sleep-and-stop",
-    out: lines("stopped by 19", "the sleep ends: 0", "exited with 0", "without a new beginning: 1"),
+    out: lines("it ends in time, without a new beginning: 1"),
+  },
+  {
+    name: "a new time for a timerfd wakes whoever waits for the old one",
+    script: "timer-files sooner",
+    out: lines("read: 1", "exited with 0", "poll: 1", "exited with 0", "epoll: 1", "exited with 0"),
   },
   {
     name: "a new time for a timerfd",

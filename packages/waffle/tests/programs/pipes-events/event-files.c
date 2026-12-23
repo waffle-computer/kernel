@@ -186,7 +186,10 @@ static void its_name(void) {
   puts(name);
 }
 
-/* Room that isn't there: nothing counts as read or told. */
+/*
+ * Room that isn't there: nothing counts as read or told. On Linux that is so for an address outside of every process, as
+ * here. For one inside, where nothing is, Linux has taken the count, the ticks or the signal already.
+ */
 static const char *read_nowhere(int fd, size_t size) { return refused(read(fd, nowhere, size)); }
 static void no_room(void) {
   enum { ROOM = 5000 };
