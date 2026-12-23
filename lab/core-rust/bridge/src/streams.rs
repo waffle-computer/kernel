@@ -72,17 +72,19 @@ pub unsafe extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> 
 /// How much came, or a negative answer when nothing did.
 #[inline(always)]
 unsafe fn read_pieces(fd: i32, pieces: u32, count: u32) -> i32 {
-    let mut total = 0;
+    // With nothing to read there is still a descriptor to look at.
+    let mut total = NOT_HERE;
     for index in 0..count {
         let (to, bytes) = piece(pieces, index);
         if bytes == 0 {
             continue;
         }
-        let came = if holds(to, bytes) { read_piece(fd, to, bytes, total == 0) } else { NOT_HERE };
+        let is_first = total == NOT_HERE;
+        let came = if holds(to, bytes) { read_piece(fd, to, bytes, is_first) } else { NOT_HERE };
         if came < 0 {
-            return if total > 0 { total } else { came };
+            return if is_first { came } else { total };
         }
-        total += came;
+        total = if is_first { came } else { total + came };
         if (came as u32) < bytes {
             break;
         }

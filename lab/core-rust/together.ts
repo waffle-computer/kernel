@@ -69,6 +69,8 @@ interface Runner {
   readonly calls: Readonly<Record<Name, (...args: number[]) => Promise<number>>>
   /** A call that is not over. */
   busy: boolean
+  /** Which that was, or the last one. */
+  doing?: Name
   /** How its last call ended. */
   said: string
   /** Handlers that ran. */
@@ -140,6 +142,7 @@ class Side {
   async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
     const runner = this.runners.get(slot)!
     runner.busy = true
+    runner.doing = name
     runner.said = ""
     const given = Array.from(IMPORTS[name][2], (type, i) => (type === "I" ? BigInt(args[i]!) : args[i]!))
     const over = (said: string): void => {
@@ -258,6 +261,11 @@ class Side {
 type Act = (side: Side) => unknown
 interface Step { readonly text: string; readonly run: Act }
 const SIGNALS = [1, 2, Signal.KILL, 10, Signal.TERM, Signal.CHLD, Signal.CONT, Signal.STOP, 20, 3] as const
+/**
+ * A stop wakes a process that waits. One that waits to write, or for a child, may find something to do then. In TypeScript it
+ * does that before it stops, and in Rust when it goes on. Both are right, but the two systems would no longer be the same.
+ */
+const STOPS: ReadonlySet<number> = new Set([Signal.STOP, 20])
 const LENGTHS = [0, 1, 5, 63, 64, 65, 100, 1000, 4095, 4096, 4097, 5000, 16_384, 70_000, 200_000] as const
 const PATHS = ["/open/a", "/open/b", "/etc/passwd", "/dev/null", "/open/new-one", "/open", "/none"] as const
 
@@ -340,9 +348,13 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     }
     case 20: case 21: {
       if (others.length === 0) return call("close", fd)
-      const signal = dice.of(SIGNALS)
+      const wanted = dice.of(SIGNALS)
       const target = pidOf(dice.of(others))
-      if (dice.rarely(3)) return through(`kill group ${target} ${signal}`, ({ calls }, task) => calls.killGroup(task, target, signal))
+      const isForGroup = dice.rarely(3)
+      const { kernel } = runner.worker
+      const reached = others.filter((other) => (isForGroup ? kernel.proc(other.worker.kernel.homeOf(other.task.slot), P.Group) === target : pidOf(other) === target))
+      const signal = STOPS.has(wanted) && reached.some(({ busy, doing }) => busy && doing !== "read") ? Signal.CONT : wanted
+      if (isForGroup) return through(`kill group ${target} ${signal}`, ({ calls }, task) => calls.killGroup(task, target, signal))
       return through(`kill ${target} ${signal}`, ({ calls }, task) => calls.kill(task, target, signal))
     }
     case 22: {
@@ -396,9 +408,12 @@ async function run(seed: number, steps: number, every: number, from: number, cho
   Object.assign(answering, usual)
   const sides = [typescript, rust] as const
   const said: string[] = []
+  /** The last step of each process. */
+  const last = new Map<number, string>()
+  const waits = (): string => Array.from(typescript.waiting.keys(), (slot) => `${slot} waits since ${last.get(slot)}`).join("\n")
   const kinds: Record<string, number> = {}
   const result = (step: number, bad: readonly string[]): Result => ({
-    steps: step, kinds, bad: bad.length === 0 ? [] : [`seed ${seed}, step ${step}`].concat(said.slice(-8), bad),
+    steps: step, kinds, bad: bad.length === 0 ? [] : [`seed ${seed}, step ${step}`].concat(said.slice(-8), waits(), bad),
     inRust: rust.workers.map(({ kernel }) => (kernel.core instanceof CheckedCore ? kernel.core.tally.report() : "")).join("\n"),
   })
   for (let i = 0; i < steps; i++) {
@@ -416,6 +431,7 @@ async function run(seed: number, steps: number, every: number, from: number, cho
       const answers: unknown[] = []
       for (const side of sides) answers.push(await step.run(side))
       said.push(`${i}: ${slot} ${step.text} = ${sides.map((side, j) => `${String(answers[j] ?? "")} ${side.runners.get(slot)?.busy ? "waits" : side.runners.get(slot)?.said ?? "gone"}`).join(" and ")}`)
+      last.set(slot, said.at(-1)!)
       const kind = `${/^\w+/.exec(step.text)![0]} ${typescript.runners.get(slot)?.busy ? "waits" : String(answers[0] ?? typescript.runners.get(slot)?.said ?? "gone")}`
       kinds[kind] = (kinds[kind] ?? 0) + 1
       if (answers[0] !== answers[1]) return result(i, ["the results differ"])

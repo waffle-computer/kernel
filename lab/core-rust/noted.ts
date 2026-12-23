@@ -1,11 +1,18 @@
 /**
+ * Two rules of the lock that nothing else here would notice.
+ *
  * The page leaves a note when somebody else has the lock, and whoever gives the lock back next has to serve it. Each call of
  * the Rust core that takes the lock must do so, after it is free. In a process: `LAB_CORE=rust bun lab/core-rust/hard-tests.ts noted`.
+ *
+ * A Worker that was told to stop may win the lock once more, and anybody may take it from there. So before it gives the lock
+ * back, it has to look whether that is still its own.
  */
 import { Hand } from "../combined/core/cases.ts"
 import type { PartResult } from "../combined/core/parts.ts"
+import { newWorker, OTHER, WORKER } from "../combined/core/world.ts"
 import { G, P } from "../combined/kernel/layout.ts"
 import { Task } from "../combined/task.ts"
+import { Head } from "../files/src/shared/layout.ts"
 import { pipe, read, wait, write } from "./programs.ts"
 
 type Prepare = (h: Hand) => void
@@ -30,8 +37,23 @@ const CALLS: Readonly<Record<string, readonly [prepare: Prepare, call: (h: Hand)
   "wait in vain": [(h) => void child(h), (h) => wait(h)],
 }
 
+/** What became of the lock of somebody who took it from a Worker that was told to stop. */
+function takenOver(): string[] {
+  const { world: { kernel: { memory, words }, at, tasks }, task } = new Hand(false)
+  const [lock, retired] = [at.base + Head.LOCK, at.base + Head.RETIRED + WORKER + 1]
+  const other = OTHER + 1
+  const { kernel: { core } } = newWorker(memory, at, WORKER, tasks, () => {
+    if (words[lock] === WORKER + 1) words[lock] = other
+  })
+  if (!core) return []
+  words[retired] = 1
+  const hasDone = [core.fork(task.slot) !== undefined, core.end(task.slot, 0)]
+  const bad = hasDone.includes(true) ? ["a Worker that was told to stop still changes the tables"] : []
+  return words[lock] === other ? bad : bad.concat(`it freed a lock that was not its own: ${words[lock]}`)
+}
+
 export function noted(): PartResult {
-  const bad: string[] = []
+  const bad = takenOver()
   for (const [name, [prepare, call]] of Object.entries(CALLS)) {
     const h = new Hand(false)
     const { kernel } = h.world

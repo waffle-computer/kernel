@@ -130,7 +130,7 @@ pub fn lock(worker: u32) -> bool {
         return false;
     }
     if get(head(head::RETIRED) + owner as u32 * 4) != 0 {
-        unlock();
+        release_for(owner);
         return false;
     }
     true
@@ -146,6 +146,22 @@ fn spin(owner: i32) -> bool {
         }
     }
     false
+}
+/// This Worker was told to stop. Somebody may have taken the lock from it already, and then it is theirs.
+#[cold]
+#[inline(never)]
+fn release_for(owner: i32) {
+    loop {
+        let seen = load(head(head::LOCK));
+        if seen & store::LOCK_OWNER != owner {
+            return;
+        }
+        // It fails when somebody has just noted in the same word that they wait. The lock is still this Worker's then.
+        if exchange(head(head::LOCK), seen, 0) == seen {
+            break;
+        }
+    }
+    notify(head(head::LOCK), 1);
 }
 /// The page leaves a note when it finds the lock taken, and whoever had it looks after giving it back.
 #[inline(always)]

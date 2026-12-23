@@ -1,5 +1,6 @@
 /** The Rust module for tests: it can be made to stop at any step, and it counts. A page needs nothing of this. */
 import { stepped } from "../combined/core/checked.ts"
+import { ownWork } from "../combined/core/mishap.ts"
 import { type Around, type CoreModules, type Imports, RustCore } from "./core.ts"
 import { type Sim, transparent } from "./sim.ts"
 
@@ -56,8 +57,9 @@ export class CheckedCore extends RustCore {
     }
     return { test: { tell } }
   }
-  /** No JavaScript runs while the module has the lock. */
+  /** No JavaScript runs while the module has the lock, unless a call before trapped with it. */
   private mustBeFree(what: string): void {
+    if (ownWork.traps > 0) return
     if (this.around.mutex.holder === this.worker + 1) throw new Error(`${what} calls JavaScript with the lock held`)
   }
   protected override now(): number {
@@ -72,14 +74,22 @@ export class CheckedCore extends RustCore {
     this.mustBeFree("notes")
     super.notes()
   }
+  private forHost<T>(work: () => T): T {
+    ownWork.depth++
+    try {
+      return work()
+    } finally {
+      ownWork.depth--
+    }
+  }
   override fork(caller: number): number | undefined {
-    const slot = super.fork(caller)
+    const slot = this.forHost(() => super.fork(caller))
     this.mustBeFree("fork")
     this.tally.count("fork", slot !== undefined)
     return slot
   }
   override end(slot: number, status: number): boolean {
-    const isDone = super.end(slot, status)
+    const isDone = this.forHost(() => super.end(slot, status))
     this.mustBeFree("end")
     this.tally.count("end", isDone)
     return isDone
