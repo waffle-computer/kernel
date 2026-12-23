@@ -37,7 +37,10 @@ const CLOSE_MS = 5000
 
 /** Playwright's Firefox records where every promise was made, which Mozilla's doesn't. */
 const LIKE_MOZILLAS = { "javascript.options.asyncstack": false }
-/** Unlike Playwright's small Chromium for Linux, the whole one turns a bad memory access into a trap. */
+/**
+ * Playwright's small Chromium for Linux loses the whole page when a program reads or writes outside its memory. The whole
+ * one, as other browsers, ends only the program.
+ */
 const WHOLE_CHROMIUM: BrowserSettings = { channel: "chromium" }
 
 export interface PageOptions {
@@ -45,8 +48,6 @@ export interface PageOptions {
   readonly respond?: (path: string) => Response | Promise<Response | undefined> | undefined
   /** The global that the page sets when it is ready. */
   readonly ready: string
-  /** For programs that do what they must not. */
-  readonly isWhole?: boolean
   readonly firefoxUserPrefs?: BrowserSettings["firefoxUserPrefs"]
   /** Whose programs the page gets, when it is another than the kernel of the run. */
   readonly kernel?: Kernel
@@ -91,10 +92,10 @@ export class TestPage {
     return opened
   }
   private settings(): BrowserSettings {
-    const { isWhole, firefoxUserPrefs } = this.options
+    const { firefoxUserPrefs } = this.options
     if (this.engine === Engine.Firefox)
       return { firefoxUserPrefs: { ...LIKE_MOZILLAS, ...firefoxUserPrefs } }
-    return this.engine === Engine.Chromium && isWhole ? WHOLE_CHROMIUM : {}
+    return this.engine === Engine.Chromium ? WHOLE_CHROMIUM : {}
   }
   /** What a page tells a test, and what the test answers instead of the files. */
   private async respond(request: Request): Promise<Response | undefined> {
