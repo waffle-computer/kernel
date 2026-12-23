@@ -153,11 +153,10 @@ function fatalGate(body: Cursor, fatal: number): void {
 /** The check of a function that has one at its entry. Only a check can name the countdown. */
 function checkpoint(body: Cursor, fatal: number, countdown: number): void {
   if (body.bytes[body.at] !== Op.GlobalGet) return
-  const start = body.at++
-  if (body.leb() !== countdown) {
-    body.at = start
-    return
-  }
+  const named = new Cursor(body.bytes.subarray(body.at + 1), body.invalid)
+  if (named.leb() !== countdown) return
+  body.expect(Op.GlobalGet)
+  body.index(countdown)
   body.expect(Op.I32Const, 1, Op.I32Sub, Op.GlobalSet)
   body.index(countdown)
   body.expect(Op.GlobalGet)
