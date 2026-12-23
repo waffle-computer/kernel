@@ -3,11 +3,11 @@
  * lock over and undoes or finishes the change. The tables must be as before the call or as after it, and whole.
  */
 import { Open, Signal } from "../../abi/wire.ts"
-import { DentryField as D, END, Head, InodeField as I } from "../../files/src/shared/layout.ts"
+import { Head } from "../../files/src/shared/layout.ts"
 import { Disposition } from "../kernel/kernel.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "./five.ts"
 import { Hand } from "./cases.ts"
-import { AT_CWD, broken, clock, copyOf, differences, LONG, newWorker, OTHER, restore, type Tables, tablesOf, WORKER, type World } from "./world.ts"
+import { allWritten, AT_CWD, broken, clock, copyOf, differences, LONG, newWorker, OTHER, restore, type Tables, tablesOf, WORKER, type World } from "./world.ts"
 
 class Stopped extends Error {}
 const [ROOT, OWNER, GROUP, STRANGER] = [0, 1, 2, 3] as const
@@ -25,20 +25,6 @@ export interface Stop {
   readonly quiet?: boolean
   /** Within one page a write changes the bytes in place, so of a write that was cut short some bytes may be there. */
   readonly inPlace?: boolean
-}
-/** As right after a commit: nothing is on the lists of what the disk lacks. Only where nothing was removed before. */
-function allWritten({ words, at }: World): void {
-  const w = words.subarray(at.base)
-  const empty = (head: number, table: number, size: number, next: number): void => {
-    for (let row = w[head]!; row !== END; ) {
-      const word = table + row * size + next
-      row = w[word]!
-      w[word] = 0
-    }
-    w[head] = END
-  }
-  empty(Head.DIRTY_INODES, at.inode, I.WORDS, I.DIRTY)
-  empty(Head.DIRTY_DENTRIES, at.dentry, D.WORDS, D.DIRTY)
 }
 const isPage = (text: string): boolean => /^page \d/.test(text)
 /** First the change, then the file that nobody has any more is freed, in steps. */
@@ -98,6 +84,8 @@ const stops: Readonly<Record<string, Stop>> = {
   "close one of two": { prepare: (h) => { h.open("/etc"); h.world.five.dup(0, 1, 0) }, call: (h) => h.world.five.close(0) },
   "close the last": { prepare: (h) => void h.open("/open/a"), call: (h) => h.world.five.close(0) },
   "close the last of an unlinked file": { prepare: (h) => { h.open("/home/u/file"); h.unlink("/home/u/file") }, call: (h) => h.world.five.close(0), several: AND_FREED },
+  // It has no inode. Its number, cut down to the rows of the table, is that of `/home/u`.
+  "close the last of a file in /proc": { prepare: (h) => { h.addProc(); h.open("/home/u"); h.open("/proc/uptime") }, call: (h) => h.world.five.close(1) },
   "close the end of a pipe": { prepare: (h) => void h.world.calls.pipe(h.task, 0), call: (h) => h.world.five.close(1) },
   "stat": { call: (h) => h.as(GROUP).stat("/homel/file"), quiet: true },
   "stat in vain": { call: (h) => h.as(STRANGER).stat("/homel/file"), quiet: true },

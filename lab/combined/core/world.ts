@@ -3,7 +3,7 @@ import { SLOW } from "../../abi/gate.ts"
 import { newSeat, type Seat } from "../../abi/placement.ts"
 import { Guest } from "../../abi/wire.ts"
 import { check } from "../../files/src/shared/check.ts"
-import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, PAGE_WORDS, PageField } from "../../files/src/shared/layout.ts"
+import { DentryField as D, END, HandleField as H, Head, InodeField as I, type Layout, PAGE_WORDS, PageField } from "../../files/src/shared/layout.ts"
 import { SharedStore } from "../../files/src/shared/shared-store.ts"
 import { ROOT_INO, SOURCE_WORDS } from "../../files/src/store.ts"
 import { auditFiles } from "../audit.ts"
@@ -281,4 +281,18 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
 }
 export function broken({ kernel, files }: World): string[] {
   return kernel.audit().concat(auditFiles(kernel, files), check(files))
+}
+/** As right after a commit: nothing is on the lists of what the disk lacks. Only where nothing was removed before. */
+export function allWritten({ words, at }: World): void {
+  const w = words.subarray(at.base)
+  const empty = (head: number, table: number, size: number, next: number): void => {
+    for (let row = w[head]!; row !== END; ) {
+      const word = table + row * size + next
+      row = w[word]!
+      w[word] = 0
+    }
+    w[head] = END
+  }
+  empty(Head.DIRTY_INODES, at.inode, I.WORDS, I.DIRTY)
+  empty(Head.DIRTY_DENTRIES, at.dentry, D.WORDS, D.DIRTY)
 }

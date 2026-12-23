@@ -432,8 +432,8 @@ pub fn close(me: Caller, fd: i32) -> i32 {
 /// One reference less to an open file.
 #[derive(Clone, Copy)]
 struct Dropped {
-    /// The last one of a pipe or a terminal may have to wake others, a lock on the file may let others in, and an unlinked file
-    /// has pages to free: all that is for TypeScript.
+    /// The last one of a pipe or a terminal may have to wake others, a lock on the file may let others in, an unlinked file has
+    /// pages to free, and one without a name in memory goes back to the disk Worker: all that is for TypeScript.
     is_not_here: bool,
     /// Its row, or 0 for none.
     row: At,
@@ -469,8 +469,8 @@ impl Dropped {
             return Dropped::NOT_HERE;
         }
         let opened = inode_row(ino);
-        let is_last_of_unlinked = get(opened + inode::NLINK) == 0 && get(opened + inode::OPENS) == 1;
-        Dropped { is_not_here: is_last_of_unlinked, row, description, number, handle: from, inode: opened }
+        let is_not_here = get(opened + inode::OPENS) == 1 && is_leaving(opened);
+        Dropped { is_not_here, row, description, number, handle: from, inode: opened }
     }
     #[inline(always)]
     fn note(self, change: &mut Change) {
@@ -498,6 +498,12 @@ impl Dropped {
             put(FILE_HINT, self.description);
         }
     }
+}
+
+/// Whether an inode goes with its last open file: it is unlinked, or its names have left memory and the disk Worker takes it back.
+#[inline(always)]
+fn is_leaving(opened: At) -> bool {
+    get(opened + inode::NLINK) == 0 || (get(opened + inode::NAMED) == 0 && get(opened + inode::MODE) >> 16 != file_type::DIR)
 }
 
 /// Where a handle is, whatever the number.

@@ -12,7 +12,7 @@ export const GUESTS = process.env.LAB_GUESTS ?? `${CACHE}/joined-guests`
 export const ADDED_GUESTS = (process.env.LAB_ADDED_GUESTS ?? "").split(",").filter(Boolean)
 export const PROGRAMS = process.env.LAB_PROGRAMS ?? `${BUILT}/programs-all`
 /** The Rust core, as `core-rust/build.ts` made it. After a change to it or to the tables, `lab/core-rust/out` has the new one. */
-export const CORE_MODULES = process.env.LAB_CORE_MODULES ?? `${CACHE}/core-rust-e134491ddc`
+export const CORE_MODULES = process.env.LAB_CORE_MODULES ?? `${CACHE}/core-rust-4acf7f061f`
 /** The modules of Python, from the release. */
 export const PYTHON_MODULES = process.env.LAB_PYTHON_MODULES ?? `${CACHE}/python-stdlib.tgz`
 export const WAFFLIFY = process.env.LAB_WAFFLIFY ?? `${import.meta.dir}/../../packages/waffle/interrupt/wafflify.wasm`

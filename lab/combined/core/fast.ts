@@ -393,6 +393,10 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     drop()
     return 0 - kernel.close(home, fd)
   }
+  /** Whether the inode at `r` goes with its last open file: it is unlinked, or its names have left memory and the disk Worker takes it back. */
+  function isLeaving(r: number): boolean {
+    return w[r + I.NLINK] === 0 || (w[r + I.NAMED] === 0 && w[r + I.MODE]! >>> 16 !== FileType.DIR)
+  }
   /** An errno. */
   function close(home: number, fd: number): number {
     const at = PROCS + home * P.WORDS + P.Fds + fd
@@ -419,14 +423,17 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     if (!isStored(kind) || w[f + F.Watches] !== 0 || files.hears(Change.CLOSED_WRITER | Change.CLOSED_READER)) return closeThere(home, fd)
     const handle = w[f + F.Object]!
     const h = HANDLES + handle * H.WORDS
-    const r = INODES + w[h + H.INODE]! * I.WORDS
+    const ino = w[h + H.INODE]!
+    // A file of `/proc` has no inode to count in.
+    if (ino >= COMPUTED || w[h + H.FLOCK] !== 0) return closeThere(home, fd)
+    const r = INODES + ino * I.WORDS
     const opens = w[r + I.OPENS]!
-    if (w[h + H.FLOCK] !== 0 || (opens === 1 && w[r + I.NLINK] === 0)) return closeThere(home, fd)
+    if (opens === 1 && isLeaving(r)) return closeThere(home, fd)
     const free = w[HEAD + Head.HANDLE_FREE]!
     w[LOG + 4] = f + F.Kind
     w[LOG + 5] = kind
     w[LOG + 6] = h + H.INODE
-    w[LOG + 7] = w[h + H.INODE]!
+    w[LOG + 7] = ino
     w[LOG + 8] = HEAD + Head.HANDLE_FREE
     w[LOG + 9] = free
     w[LOG + 10] = r + I.OPENS
