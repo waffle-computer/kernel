@@ -6,16 +6,10 @@
  * number of the function that was taken out. `OUT/whole` has all copies in one file, and `other` those of another build.
  */
 import { join } from "node:path"
-import { companionOf } from "../../../../../lab/combined/compile.ts"
-import {
-  type ForkList,
-  packed,
-  type Synthesizers,
-  usualAndRest,
-  withSection,
-} from "../../../../../lab/combined/packed.ts"
+import { companionOf } from "../../../kernel/worker/compile.ts"
+import { type ForkList, packed, type Synthesizers, usualAndRest, withSection } from "../packed.ts"
 import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
-import { LAB, PACKAGE, releasedPrograms } from "./places.ts"
+import { FORK_LISTS, PACKAGE, releasedPrograms } from "./places.ts"
 
 const AT_ONCE = 6
 type Bytes = Uint8Array<ArrayBuffer>
@@ -53,7 +47,7 @@ async function split(id: string, source: Bytes, what: string, list: ForkList): P
 }
 async function jobsOf(id: string): Promise<(() => Promise<void>)[]> {
   const source = await Bun.file(join(released, `${id}.wasm`)).bytes()
-  const list = (await Bun.file(join(LAB, "programs/fork-lists", `${id}.json`)).json()) as ForkList
+  const list = (await Bun.file(join(FORK_LISTS, `${id}.json`)).json()) as ForkList
   const without = (taken: number) => (): Promise<void> => {
     const functions = list.functions.filter((each) => each !== taken)
     return split(id, source, String(taken), { ...list, functions })

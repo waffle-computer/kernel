@@ -9,7 +9,6 @@ import type { TestRun } from "../runner/test-run.ts"
 const DISK = { volume: "crash", checkpointAt: 3 << 20 }
 const WAYS: Readonly<Record<string, BootOptions>> = {
   one: { ...DISK, host: { spread: "none" } },
-  park: { ...DISK, workers: 24, warm: 6, wait: "park", host: { spread: "none" } } as BootOptions,
 }
 const ROUNDS = 8
 const ROUND_LIMIT_MS = 60_000

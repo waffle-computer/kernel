@@ -13,7 +13,6 @@ const WAYS: Readonly<Record<string, BootOptions>> = {
   busy: { ...FOUR, host: { spread: "busy" } },
   /** As `busy`, but a busy program goes on to the end of its slice. */
   "busy-whole": { ...FOUR, host: { spread: "busy", wakeSliceMs: 4 } },
-  park: { workers: 24, warm: 6, wait: "park", host: { spread: "none" } } as BootOptions,
 }
 const LIMIT_MS = 45_000
 const INTERRUPT = 2

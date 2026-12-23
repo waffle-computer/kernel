@@ -1,9 +1,9 @@
 /** Shells whose copies for `fork` come in two files: each function in turn is missing from the first one. */
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
-import type { ForkList } from "../../../../../lab/combined/packed.ts"
+import type { ForkList } from "../packed.ts"
 import { When } from "../runner/names.ts"
-import { LAB, PACKAGE, REPOSITORY } from "../runner/places.ts"
+import { FORK_LISTS, LAB, PACKAGE, REPOSITORY } from "../runner/places.ts"
 import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
@@ -41,7 +41,7 @@ async function ran(command: readonly string[], env: Readonly<Record<string, stri
 async function allCases(): Promise<ForkCase[]> {
   const cases: ForkCase[] = []
   for (const program of Object.values(Program)) {
-    const list = await Bun.file(join(LAB, "programs/fork-lists", `${program}.json`)).json()
+    const list = await Bun.file(join(FORK_LISTS, `${program}.json`)).json()
     const { functions } = list as ForkList
     cases.push(...forkCases(program, functions, false), ...forkCases(program, functions, true))
   }

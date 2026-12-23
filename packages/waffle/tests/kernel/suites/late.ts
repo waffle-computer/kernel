@@ -13,8 +13,6 @@ const WAYS: Readonly<Record<string, BootOptions>> = {
   stages: { ...STAGES, workers: 4, warm: 4, volume: "late" },
   /** A cache of 2 MB, so that pages come and go all the time. */
   tight: { ...STAGES, workers: 4, warm: 4, volume: "late", pages: 512, rows: 1024 },
-  /** Each program has a Worker, which stops while the program waits. */
-  park: { ...STAGES, workers: 24, warm: 8, wait: "park", volume: "late" } as BootOptions,
 }
 /** Workers that rest are kept, so that there is something to end. */
 const MANY = { workers: 5, warm: 5, ...STAGES }
@@ -40,14 +38,13 @@ const inPage = (part: string, op: "cases" | "volumes", key: string): LateCase =>
 async function late(run: TestRun): Promise<void> {
   const { part } = run.plan
   const way = WAYS[part]!
-  const [{ CASES, FROM_FILE }, { VOLUME_CASES }] = await Promise.all([
+  const [{ CASES }, { VOLUME_CASES }] = await Promise.all([
     import("../../../../../lab/late/cases.ts"),
     import("../../../../../lab/late/volume-cases.ts"),
   ])
-  const names = CASES.map(([name]) => name).filter((name) => part !== "park" || name !== FROM_FILE)
-  const all = names
-    .map((name) => inPage(part, "cases", name))
-    .concat(VOLUME_CASES.map(([name]) => inPage(part, "volumes", name)))
+  const all = CASES.map(([name]) => inPage(part, "cases", name)).concat(
+    VOLUME_CASES.map(([name]) => inPage(part, "volumes", name)),
+  )
   if (part === "opfs")
     all.push({
       name: `${part}: a save with a mount in it`,

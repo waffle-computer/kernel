@@ -13,6 +13,8 @@ import { type Plan, planned } from "./plan.ts"
 export const PACKAGE = resolve(import.meta.dir, "../../..")
 export const REPOSITORY = resolve(PACKAGE, "../..")
 export const LAB = join(REPOSITORY, "lab")
+/** Which copies of its functions a program needs for most forks. */
+export const FORK_LISTS = join(PACKAGE, "tests/kernel/worker/fork-lists")
 export const PROGRAM_CASES = join(PACKAGE, "tests/programs")
 /** Kept between runs, and never in the repository. */
 const BUILT = join(REPOSITORY, ".build")

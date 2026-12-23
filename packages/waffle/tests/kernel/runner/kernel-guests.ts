@@ -1,28 +1,28 @@
 /** The C programs that the kernel's own suites use. */
 import { join } from "node:path"
 import { type Guest, guestOf } from "./guests.ts"
-import { LAB, newLibrary } from "./places.ts"
+import { newLibrary } from "./places.ts"
 
-const inLab = (folder: string, name: string): Guest =>
-  guestOf(join(LAB, folder, "guests", `${name}.c`))
-const TERMINALS = join(LAB, "terminals/guests")
+const SOURCES = join(import.meta.dir, "../guests")
+const from = (folder: string, name: string): Guest => guestOf(join(SOURCES, folder, `${name}.c`))
+const TERMINALS = join(SOURCES, "terminals")
 const RAW = "https://raw.githubusercontent.com"
 
 const GUESTS: readonly Guest[] = ["files", "proc", "memory", "execs", "vforks", "core"]
-  .map((name) => inLab("combined", name))
+  .map((name) => from("combined", name))
   .concat(
-    inLab("home", "guest"),
-    ["file", "many", "net", "outside", "term", "wait", "watch"].map((name) =>
-      inLab("terminals", name),
+    from("home", "guest"),
+    ["file", "many", "names", "net", "outside", "term", "wait", "watch"].map((name) =>
+      from("terminals", name),
     ),
-    { ...inLab("terminals", "writers"), isThreaded: false },
+    { ...from("terminals", "writers"), isThreaded: false },
     { name: "writers-threaded", source: join(TERMINALS, "writers.c"), isThreaded: true },
-    ["threads", "jsguest", "costs"].map((name) => inLab("threads", name)),
+    ["threads", "jsguest", "costs"].map((name) => from("threads", name)),
     // The same program under a name that runs behind a lane.
-    { name: "costs-lane", source: join(LAB, "threads/guests/costs.c") },
-    ["late", "held"].map((name) => inLab("late", name)),
-    inLab("faults", "faults"),
-    { ...inLab("faults", "plain"), isUnprepared: true },
+    { name: "costs-lane", source: join(SOURCES, "threads/costs.c") },
+    ["late", "held"].map((name) => from("late", name)),
+    from("faults", "faults"),
+    { ...from("faults", "plain"), isUnprepared: true },
     // A small editor and a pager, as their authors wrote them.
     {
       name: "kilo",

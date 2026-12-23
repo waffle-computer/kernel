@@ -1,9 +1,9 @@
 /** Programs that run in a Worker of their own without the kernel's tables, and scripts there that attack the kernel. */
-import { EXEC_CASES } from "../../../../../lab/combined/exec-cases.ts"
-import { FILE_CASES } from "../../../../../lab/combined/file-cases.ts"
-import { PROC_CASES } from "../../../../../lab/combined/proc-cases.ts"
-import { VFORK_CASES } from "../../../../../lab/combined/vfork-cases.ts"
-import { CASES } from "../../../../../lab/home/cases.ts"
+import { EXEC_CASES } from "../cases/exec-cases.ts"
+import { FILE_CASES } from "../cases/file-cases.ts"
+import { PROC_CASES } from "../cases/proc-cases.ts"
+import { VFORK_CASES } from "../cases/vfork-cases.ts"
+import { CASES } from "../cases/shell-cases.ts"
 import {
   ATTACK_SCRIPT,
   attacks,

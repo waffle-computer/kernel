@@ -8,11 +8,10 @@ import type { TestRun } from "../runner/test-run.ts"
 
 const WAYS: Readonly<Record<string, BootOptions>> = {
   usual: { workers: 4 },
-  /** Each program has a Worker, which stops while the program waits. The largest case has 14 programs at once. */
-  own: { workers: 20, wait: "park" } as BootOptions,
 }
 const LIMIT_MS = 40_000
-const ADDED = "file many net outside term wait watch writers writers-threaded kilo more".split(" ")
+const ADDED =
+  "file many names net outside term wait watch writers writers-threaded kilo more".split(" ")
 
 async function terminals(run: TestRun): Promise<void> {
   const { part } = run.plan

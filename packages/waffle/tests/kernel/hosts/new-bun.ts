@@ -1,13 +1,11 @@
 /** The new kernel in Bun: its tables, its files and all programs in one thread. It has no disk. */
-import { bootWith } from "../../../../../lab/combined/check.ts"
-import { type ExitStatus, sh } from "../../../../../lab/combined/driver.ts"
-import { Kernel } from "../../../../../lab/combined/kernel/kernel.ts"
-import { PAGE_OWNER } from "../../../../../lab/combined/kernel/layout.ts"
-import type { SuspendHost } from "../../../../../lab/combined/suspend-host.ts"
-import { auditFiles } from "../../../../../lab/combined/audit.ts"
+import { bootWith } from "../check.ts"
+import { type ExitStatus, sh } from "../../../kernel/worker/driver.ts"
+import { auditFiles, Kernel, PAGE_OWNER } from "../core.ts"
+import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { addDevices } from "../../../../../lab/terminals/devices.ts"
 import { auditAdded, terminalsOf } from "../../../../../lab/terminals/install.ts"
-import { Screens } from "../../../../../lab/terminals/screen.ts"
+import { Screens } from "../../../kernel/terminals/screen.ts"
 import { openSession } from "../../../../../lab/terminals/session.ts"
 import type { Terminal } from "../../programs/case.ts"
 import {

@@ -146,6 +146,11 @@
         ],
         "rules": { "no-restricted-imports": "off" }
       },
+      // The pages and cases of the kernel's older suites stay under lab/ until its core has moved.
+      {
+        "files": ["packages/waffle/tests/kernel/{hosts,runner,suites}/**/*.ts"],
+        "rules": { "no-restricted-imports": "off" }
+      },
       {
         "files": ["packages/waffle/tooling/quality-probes/*.ts"],
         "rules": {

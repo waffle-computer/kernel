@@ -16,8 +16,6 @@ const WAYS: Readonly<Record<string, BootOptions>> = {
   usual: { restMs: 200 },
   busy: { workers: 6, warm: 4 },
   opfs: { workers: 6, warm: 4, volume: "threads" },
-  /** Each thread needs a Worker here, and one case makes 32. */
-  park: { workers: 40, warm: 6, wait: "park", host: { spread: "none" } } as BootOptions,
 }
 const suite: Suite = {
   about: "Programs with threads, git and rg",

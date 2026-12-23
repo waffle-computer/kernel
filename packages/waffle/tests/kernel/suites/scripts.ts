@@ -1,11 +1,11 @@
 /** Scripts about files, processes and `/proc`, in every way that the new kernel can run. */
-import { EXEC_CASES } from "../../../../../lab/combined/exec-cases.ts"
-import { FILE_CASES } from "../../../../../lab/combined/file-cases.ts"
-import { PROC_CASES } from "../../../../../lab/combined/proc-cases.ts"
-import type { SlotCounts } from "../../../../../lab/combined/slots.ts"
-import { STARTER_CASES } from "../../../../../lab/combined/starter-cases.ts"
-import { VFORK_CASES } from "../../../../../lab/combined/vfork-cases.ts"
-import { CASES } from "../../../../../lab/home/cases.ts"
+import { EXEC_CASES } from "../cases/exec-cases.ts"
+import { FILE_CASES } from "../cases/file-cases.ts"
+import { PROC_CASES } from "../cases/proc-cases.ts"
+import type { SlotCounts } from "../../../kernel/worker/slots.ts"
+import { STARTER_CASES } from "../cases/starter-cases.ts"
+import { VFORK_CASES } from "../cases/vfork-cases.ts"
+import { CASES } from "../cases/shell-cases.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
@@ -27,15 +27,6 @@ const WAYS: Readonly<Record<string, BootOptions>> = {
   usual: {},
   "usual-opfs": { volume: "scripts", host: { checked: true } },
   "stages-opfs": { ...FOUR, volume: "scripts", host: { spread: "stages" } },
-  /** Each program has a Worker, which stops while the program waits. That needs no JSPI. */
-  park: { workers: 24, warm: 6, wait: "park", host: { spread: "none" } } as BootOptions,
-  "park-opfs": {
-    workers: 24,
-    warm: 6,
-    wait: "park",
-    volume: "scripts",
-    host: { spread: "stages" },
-  } as BootOptions,
 }
 const GROUPS = { shell: CASES, files: FILE_CASES, proc: PROC_CASES }
 /** Today's C library changes arguments that are not text, sorts the environment and has no `vfork`. */
