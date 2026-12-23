@@ -297,15 +297,15 @@ static void limits(void) {
   int many[MOST_FILES + 1];
   for (int at = 0; at <= MOST_FILES; at++) many[at] = file;
   printf("%d files: %s\n", MOST_FILES + 1, answer(send_files(over[0], "x", many, MOST_FILES + 1)));
-  printf("%d files: %s\n", MOST_FILES, answer(send_files(over[0], "x", many, MOST_FILES)));
+  must(send_files(over[0], "x", many, MOST_FILES), "as many files as fit");
   struct parcel got = take_all(over[1]);
   int right = 0;
   for (int at = 0; at < got.count; at++) right += write(got.files[at], "x", 1) == 1;
-  printf("came: %d, right: %d\n", got.count, right);
+  printf("%d files: %d came, %d are right\n", MOST_FILES, got.count, right);
   for (int at = 0; at < got.count; at++) close(got.files[at]);
 
-  printf("in two headers: %s", answer(in_two_headers(file, file)));
-  printf(", came: %d\n", take_all(over[1]).count);
+  must(in_two_headers(file, file), "two headers");
+  printf("in two headers: %d came\n", take_all(over[1]).count);
   pipe = witness();
   printf("without a byte: %s", answer(send_file(over[0], "", pipe.writer)));
   close(pipe.writer);

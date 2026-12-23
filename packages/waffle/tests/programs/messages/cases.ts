@@ -87,9 +87,8 @@ const cases: readonly ScriptCase[] = [
     out: lines(
       "a number that isn't open: EBADF, the pipe: closed, what came: EAGAIN",
       "254 files: EINVAL",
-      "253 files: 1",
-      "came: 253, right: 253",
-      "in two headers: 1, came: 2",
+      "253 files: 253 came, 253 are right",
+      "in two headers: 2 came",
       "without a byte: 0, the pipe: closed",
       "nobody there: EPIPE, the pipe: closed",
     ),
