@@ -1,0 +1,21 @@
+kill: 0, handled 1
+kill of the group: 0, handled 1
+raise while it is blocked: 0, handled 0
+sigprocmask that only looks: 0, handled 0
+sigprocmask that lets it through: 0, handled 1
+waitpid of a child that ends: 0, handled 1
+waitpid that a signal ends: -1 EINTR, handled 1
+write without a reader: -1 EPIPE, handled 1
+read that a signal ends: -1 EINTR, handled 1
+readv that goes on after five signals: 1, handled 5
+the memory grew: 1
+it has read x, and left the second part alone: 1
+poll, which never goes on: -1 EINTR, handled 1
+nanosleep, which never goes on: -1 EINTR, handled 1
+time is left: 1
+pause: -1 EINTR, handled 1
+sigsuspend with a signal that waits: -1 EINTR, handled 1
+blocked again: 1
+sigsuspend that a signal ends: -1 EINTR, handled 1
+a call in a handler: 10 12 -10
+exited with 0
