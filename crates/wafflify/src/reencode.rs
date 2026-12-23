@@ -151,6 +151,14 @@ mod tests {
         }
     }
 
+    fn compare_module(remap: &mut Remap, module: &[u8], counts: &mut [usize; 2]) {
+        for payload in Parser::new(0).parse_all(module) {
+            if let Payload::CodeSectionEntry(body) = payload.expect("valid module") {
+                compare(remap, &body, counts);
+            }
+        }
+    }
+
     /// Builds that check every proposal leave the operators of the others to the library. The
     /// page's build has no encoding for them.
     #[test]
@@ -161,11 +169,7 @@ mod tests {
         };
         let mut counts = [0usize; 2];
         for module in &generated::modules(400).0 {
-            for payload in Parser::new(0).parse_all(module) {
-                if let Payload::CodeSectionEntry(body) = payload.expect("valid module") {
-                    compare(&mut remap, &body, &mut counts);
-                }
-            }
+            compare_module(&mut remap, module, &mut counts);
         }
         assert!(counts[0] > 1_000, "{counts:?}");
         assert!(counts[1] > 10_000, "{counts:?}");

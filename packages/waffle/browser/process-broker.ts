@@ -1,6 +1,7 @@
 import type { ExecCaller } from "../proc/table.js"
 import { bootEpochNs } from "../core/control/boot-clock.js"
 import { CompanionModuleCache } from "../interrupt/companion-store.js"
+import type { StartTimer } from "../interrupt/wafflify.js"
 import { continuationHooks, registerCompanionCache } from "./process-broker/continuation/hooks.js"
 import type { RestoreLauncher } from "./process-broker/continuation/launch.js"
 import { RestoreStep } from "../proc/owner/message-types.js"
@@ -162,6 +163,8 @@ export interface BrokerStrategies {
   readonly mainSpareClock?: SpareClock
   /** Supplies the Web Locks manager for clean built-in main Worker spare tests. */
   readonly mainSpareLocks?: () => LockManager | undefined
+  /** Times the download of `wafflify.wasm` in place of the host's timer. */
+  readonly startDownloadLimit?: StartTimer
   /** Observes broker diagnostics without exposing the process service. */
   readonly onError?: (error: unknown) => void
   /** Wraps accepted launch handles in tests without exposing the process service. */
@@ -294,6 +297,7 @@ export class BrowserProcessBroker {
     this.companions = new CompanionModuleCache({
       reservations: options.reservations,
       report: (error) => this.report(error),
+      startDownloadLimit: strategies?.startDownloadLimit,
     })
     registerCompanionCache(this, this.companions)
     // The host's collection is the method itself, called with the broker as its receiver.

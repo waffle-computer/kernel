@@ -63,7 +63,7 @@ The first `fork` in a page downloads `wafflify.wasm`, and the download failed. T
 
 1. For 404, publish `wafflify.wasm` where the error says. After an update, reload the page.
 2. For HTTP 200, the server sent another file, often the app page. Return an error for unknown addresses, and serve `.wasm` files as `application/wasm`.
-3. With no status, check the connection and run the program again.
+3. With no status, or with a cause named `DownloadTimeout`, check the connection and run the program again. `DownloadTimeout` means that the server stopped sending, or that the file took longer than 45 seconds.
 
 A `CompanionRefusedError` is not a download problem. The runtime built rewind code for the program, and the browser refused it. Trying again gives the same error. Report it as a bug, with the message and the program.
 

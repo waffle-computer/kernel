@@ -66,6 +66,12 @@ test("recorded programs that are all refused fail", () => {
   expect(() => compareRecorded(check, programs, 1)).toThrow("only 0 of 1 recorded programs")
 })
 
+test("an empty program has no byte to change", () => {
+  const check = new CompanionCheck(synthesize, synthesize, executable)
+  expect(() => check.compareChanged("nothing", new Uint8Array(), 4)).toThrow("nothing is empty")
+  expect(check.finish()).toEqual({})
+})
+
 test("each changed copy differs from the program as it was given in one byte", () => {
   const seen: number[] = []
   const refuse: Synthesize = (program) => {
