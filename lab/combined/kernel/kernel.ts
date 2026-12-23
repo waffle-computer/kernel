@@ -239,6 +239,8 @@ export class Kernel {
   onAway: ((slot: number) => void) | undefined
   /** The first process of a session ends. The lock is held. */
   onLeaderEnd: ((slot: number) => void) | undefined
+  /** Rust, for a lab test: it makes these changes, or answers `undefined` or false when TypeScript has to. */
+  core: { fork(caller: number): number | undefined; end(slot: number, status: number): boolean } | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
   chaos: (() => void) | undefined
   /** Runs before a sleep while another Worker cannot get a Wasm memory. */
@@ -836,7 +838,7 @@ export class Kernel {
 
   /** The child's table row. It runs in the caller's own Worker until `dispatchJob` moves it. `caller` may be any thread. */
   fork(caller: number): number {
-    return this.change(this, this.forkLocked, caller)
+    return this.core?.fork(caller) ?? this.change(this, this.forkLocked, caller)
   }
   private forkLocked(caller: number): number {
     const { words } = this
@@ -1266,7 +1268,7 @@ export class Kernel {
   /** The program of `slot` is over. With `THREAD_OVER` only a thread is, or else its whole process. */
   end(slot: number, status: number): void {
     if (slot < 0) throw new RangeError(`no process ${slot}`)
-    this.change(this, this.leaveLocked, slot, status)
+    if (!this.core?.end(slot, status)) this.change(this, this.leaveLocked, slot, status)
   }
 
   private endLocked(slot: number, status: number): void {

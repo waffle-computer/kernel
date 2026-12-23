@@ -1,11 +1,10 @@
 /** The Rust module for tests: it can be made to stop at any step, and it counts. A page needs nothing of this. */
 import { stepped } from "../combined/core/checked.ts"
-import type { KernelLayout } from "../combined/kernel/memory.ts"
-import { type CoreModules, type Imports, RustCore } from "./core.ts"
+import { type Around, type CoreModules, type Imports, RustCore } from "./core.ts"
 import { type Sim, transparent } from "./sim.ts"
 
 /** The calls of a program, by the numbers that `bridge` tells. */
-export const CALLS = ["path_open_mode", "path_open", "fd_close", "dup", "fd_dup", "path_filestat_ext", "signal_mask"] as const
+export const CALLS = ["path_open_mode", "path_open", "fd_close", "dup", "fd_dup", "path_filestat_ext", "signal_mask", "fd_read", "fd_write", "pipe2", "waitid"] as const
 export interface Counted {
   /** Answered without JavaScript. */
   taken: number
@@ -42,8 +41,8 @@ export class Tally {
 export class CheckedCore extends RustCore {
   readonly tally = new Tally()
   /** `before` runs before every store and every atomic access. It may throw, and nothing in the module can catch that. */
-  constructor(modules: CoreModules, at: KernelLayout, worker: number, before: () => void = stepped, sim: Sim = transparent(modules.tables, before)) {
-    super(modules, at, worker, { sim: sim as unknown as Record<string, WebAssembly.ImportValue> })
+  constructor(modules: CoreModules, around: Around, before: () => void = stepped, sim: Sim = transparent(modules.tables, before)) {
+    super(modules, around, { sim: sim as unknown as Record<string, WebAssembly.ImportValue> })
   }
   protected override test(memory: WebAssembly.Memory): Imports {
     return { test: { tell: (call: number, missed: number, at: number, bytes: number) => this.tally.tell(memory, call, missed !== 0, at, bytes) } }
@@ -51,6 +50,6 @@ export class CheckedCore extends RustCore {
 }
 const isChecked = ({ kernel }: CoreModules): boolean => WebAssembly.Module.imports(kernel).some(({ module }) => module === "sim")
 /** The core of one Worker, for whichever build these modules are. */
-export const coreOf = (modules: CoreModules, at: KernelLayout, worker: number): RustCore => (isChecked(modules) ? new CheckedCore(modules, at, worker) : new RustCore(modules, at, worker))
+export const coreOf = (modules: CoreModules, around: Around): RustCore => (isChecked(modules) ? new CheckedCore(modules, around) : new RustCore(modules, around))
 /** What its calls needed, if it is the one for tests. */
 export const tallyOf = (core: RustCore | undefined): Tally | undefined => (core instanceof CheckedCore ? core.tally : undefined)

@@ -176,7 +176,8 @@ export abstract class Host implements Lifecycle {
     this.meteredCalls = options.meteredCalls ?? 256
     this.spread = options.spread ?? Spread.BUSY
     this.budget = new MemoryBudget(kernel, options.memory)
-    this.core = options.core && coreOf(options.core, kernel.at, kernel.worker)
+    this.core = options.core && coreOf(options.core, kernel)
+    kernel.core = this.core
     this.slots = new Slots(options.kept, options.checked ? (program) => this.untouched(program) : undefined, (pages) => kernel.countMemory(-pages))
     this.shared = new SharedImages(kernel, options.mostPages ?? MOST_PAGES, (known) => options.shareMemory?.(known))
     kernel.onStarving = () => this.slots.makeRoom()

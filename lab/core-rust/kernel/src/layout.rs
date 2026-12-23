@@ -147,6 +147,80 @@ pub mod worker {
     pub const RAN: u32 = 200;
     pub const WORDS: u32 = 204;
 }
+pub mod memory {
+    pub const STATE: u32 = 0;
+    pub const PAGES: u32 = 4;
+    pub const MAXIMUM: u32 = 8;
+    pub const KNOWN: u32 = 12;
+    pub const LOST: u32 = 20;
+    pub const WORDS: u32 = 32;
+}
+pub mod terminal {
+    pub const STATE: u32 = 0;
+    pub const INPUT: u32 = 4;
+    pub const OUTPUT: u32 = 8;
+    pub const FOREGROUND: u32 = 12;
+    pub const ROWS: u32 = 16;
+    pub const COLUMNS: u32 = 20;
+    pub const TERMIOS: u32 = 32;
+    pub const RULES: u32 = 128;
+    pub const WORDS: u32 = 720;
+    pub const WRITER: u32 = 648;
+}
+pub mod command {
+    pub const SEQ: u32 = 0;
+    pub const STARTED: u32 = 8;
+    pub const NAME: u32 = 16;
+    pub const PATH_BYTES: u32 = 32;
+    pub const ARGUMENT_BYTES: u32 = 36;
+    pub const TEXT: u32 = 40;
+}
+pub mod job {
+    pub const NONE: i32 = 0;
+    pub const EXEC: i32 = 1;
+    pub const RESUME: i32 = 2;
+    pub const THREAD: i32 = 3;
+    pub const RESUME_WHOLE: i32 = 4;
+}
+pub mod state {
+    pub const FREE: i32 = 0;
+    pub const READY: i32 = 1;
+    pub const RUNNING: i32 = 2;
+    pub const ZOMBIE: i32 = 3;
+}
+pub mod futex {
+    pub const NONE: i32 = 0;
+    pub const WAITING: i32 = 1;
+    pub const WOKEN: i32 = 2;
+}
+pub mod news {
+    pub const NONE: i32 = 0;
+    pub const STOPPED: i32 = 1;
+    pub const CONTINUED: i32 = 2;
+}
+pub mod memory_state {
+    pub const NONE: i32 = 0;
+    pub const FREE: i32 = 1;
+    pub const USED: i32 = 2;
+}
+pub mod wait_for {
+    pub const ANY: i32 = 0;
+    pub const PID: i32 = 1;
+    pub const GROUP: i32 = 2;
+}
+pub mod wait_event {
+    pub const ENDED: i32 = 1;
+    pub const STOPPED: i32 = 2;
+    pub const CONTINUED: i32 = 4;
+}
+pub mod over {
+    pub const NO: i32 = 0;
+    pub const RESTART: i32 = 1;
+    pub const OFF: i32 = 2;
+    pub const HALT: i32 = 3;
+    pub const INIT: i32 = 4;
+    pub const STOPPED: i32 = 5;
+}
 pub mod file_kind {
     pub const FREE: i32 = 0;
     pub const PIPE_READ: i32 = 1;
@@ -475,6 +549,7 @@ pub mod kept_rows {
     pub const TERMINALS: i32 = 4;
 }
 pub mod area {
+    pub const WAKES: u32 = 90624;
     pub const COUNT: u32 = 64;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;
@@ -486,7 +561,7 @@ pub mod area {
     pub const KEPT: u32 = 8704;
     pub const KEPT_BITS: u32 = 9;
     pub const KEPT_BYTES: u32 = 160;
-    pub const BYTES: u32 = 90624;
+    pub const BYTES: u32 = 90816;
 }
 pub mod kept {
     pub const VERSION: u32 = 0;
@@ -509,6 +584,7 @@ pub mod store {
     pub const LAST_FILE: i32 = 2147483646;
     pub const LAST_COOKIE: i32 = 2147483646;
     pub const BUCKET_NAMES: i32 = 64;
+    pub const UNDO_PAIRS: i32 = 8192;
     pub const PERMISSIONS: i32 = 4095;
     pub const FIRST_VOLUME: i32 = 0;
     pub const ROOT_INO: i32 = 1;

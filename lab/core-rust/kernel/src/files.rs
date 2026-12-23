@@ -5,6 +5,7 @@ use crate::calls::{Caller, FD_BYTES, file_row, is_stored};
 use crate::change::{Change, head};
 use crate::create::*;
 use crate::at;
+use crate::host;
 use crate::layout::{access, device, file, file_kind, file_type, global, handle, head as header, inode, kept_rows, kernel, kernel_errno, open_flag as flag, proc, store, store_errno as errno};
 use crate::path::*;
 use crate::stat::{Question, is_current};
@@ -61,7 +62,7 @@ impl Wanted {
 #[inline(always)]
 pub fn open(me: Caller, question: Question, wanted: Wanted) -> i32 {
     // The clock is JavaScript, so it is read before the lock is taken.
-    let ms = if wanted.has(flag::CREAT) { clock() } else { 0.0 };
+    let ms = if wanted.has(flag::CREAT) { host::now() } else { 0.0 };
     let Some(mut change) = Change::begin(me.worker) else {
         return NOT_HERE;
     };
@@ -75,7 +76,7 @@ pub fn open(me: Caller, question: Question, wanted: Wanted) -> i32 {
 }
 /// Somebody wants to hear of changes.
 #[inline(always)]
-fn is_watched() -> bool {
+pub fn is_watched() -> bool {
     get(head(header::WATCHED)) != 0
 }
 #[inline(always)]
@@ -320,10 +321,10 @@ fn last_name(at: At, end: At) -> At {
 // Rows and descriptors
 
 /// Where to look first for a free row. Only a hint, so it changes without a note in the list.
-const FILE_HINT: At = global::FILE_HINT;
+pub const FILE_HINT: At = global::FILE_HINT;
 /// A free row for an open file, or -1. The last ones are for the page, and TypeScript gives those out.
 #[inline(always)]
-fn free_row(me: Caller) -> i32 {
+pub fn free_row(me: Caller) -> i32 {
     let end = if get(me.process + proc::IS_PAGE) == 0 { kernel::MAX_FILES - kept_rows::FILES } else { kernel::MAX_FILES };
     let first = get(FILE_HINT);
     let mut row = first;
@@ -343,13 +344,13 @@ fn free_row(me: Caller) -> i32 {
     -1
 }
 #[inline(always)]
-fn fd_limit(me: Caller) -> i32 {
+pub fn fd_limit(me: Caller) -> i32 {
     let limit = get(me.process + proc::FILE_LIMIT);
     if limit == 0 { kernel::MAX_FDS } else { limit.min(kernel::MAX_FDS) }
 }
 /// The first free descriptor from `from` on, or -1.
 #[inline(always)]
-fn free_descriptor(me: Caller, from: i32) -> i32 {
+pub fn free_descriptor(me: Caller, from: i32) -> i32 {
     let limit = fd_limit(me);
     let mut fd = from;
     while fd < limit {
@@ -431,10 +432,10 @@ pub fn close(me: Caller, fd: i32) -> i32 {
 }
 /// One reference less to an open file.
 #[derive(Clone, Copy)]
-struct Dropped {
+pub struct Dropped {
     /// The last one of a pipe or a terminal may have to wake others, a lock on the file may let others in, an unlinked file has
     /// pages to free, and one without a name in memory goes back to the disk Worker: all that is for TypeScript.
-    is_not_here: bool,
+    pub is_not_here: bool,
     /// Its row, or 0 for none.
     row: At,
     description: i32,
@@ -448,7 +449,7 @@ impl Dropped {
     const NOT_HERE: Dropped = Dropped { is_not_here: true, ..Dropped::NOTHING };
     /// `word` is the descriptor's.
     #[inline(always)]
-    fn of(word: i32) -> Dropped {
+    pub fn of(word: i32) -> Dropped {
         // Any descriptor that closes gives up all locks that its process has on the file.
         if get(global::LOCKS) != 0 {
             return Dropped::NOT_HERE;
@@ -473,7 +474,7 @@ impl Dropped {
         Dropped { is_not_here, row, description, number, handle: from, inode: opened }
     }
     #[inline(always)]
-    fn note(self, change: &mut Change) {
+    pub fn note(self, change: &mut Change) {
         if self.row == 0 {
             return;
         }
@@ -486,7 +487,7 @@ impl Dropped {
         }
     }
     #[inline(always)]
-    fn go(self) {
+    pub fn go(self) {
         if self.row == 0 {
             return;
         }
@@ -502,7 +503,7 @@ impl Dropped {
 
 /// Whether an inode goes with its last open file: it is unlinked, or its names have left memory and the disk Worker takes it back.
 #[inline(always)]
-fn is_leaving(opened: At) -> bool {
+pub fn is_leaving(opened: At) -> bool {
     get(opened + inode::NLINK) == 0 || (get(opened + inode::NAMED) == 0 && get(opened + inode::MODE) >> 16 != file_type::DIR)
 }
 
@@ -510,13 +511,4 @@ fn is_leaving(opened: At) -> bool {
 #[inline(always)]
 pub fn handle_row(number: i32) -> At {
     at::handles() + (number as u32 & at::handle_mask()) * handle::WORDS
-}
-
-fn clock() -> f64 {
-    #[link(wasm_import_module = "host")]
-    unsafe extern "C" {
-        /// Milliseconds since the epoch, as the tables have them.
-        fn now() -> f64;
-    }
-    unsafe { now() }
 }

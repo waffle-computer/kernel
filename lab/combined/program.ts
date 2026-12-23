@@ -5,6 +5,7 @@ import { Guest, type SharedSize } from "../abi/wire.ts"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import type { Beside, RustCore } from "../core-rust/core.ts"
 import type { Limits } from "../core-rust/memory-outside.ts"
+import { waitsOf } from "../core-rust/waits.ts"
 import type { CombinedCalls } from "./calls.ts"
 import { makeGuestImports } from "./imports.ts"
 import { Doing, NONE } from "./kernel/layout.ts"
@@ -201,7 +202,7 @@ export function makePlace(program: Pick<Program, "wanted"> & Partial<Pick<Progra
   const wake = (address: number, count: number, offset: number): number => (host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0))
   const imports = makeGuestImports(program.wanted, seat, guest, calls, placement)
   const memory = shared ?? (program.outside && new WebAssembly.Memory(program.outside))
-  const beside = memory && core?.beside(memory, imports, placement.budget)
+  const beside = memory && core?.beside(memory, imports, placement.budget, waitsOf(seat, calls, placement))
   return { seat, guest, wake, imports, pause: () => placement.pause(seat), memory, beside }
 }
 

@@ -81,6 +81,10 @@ pub fn swap(at: At, value: i32) -> i32 {
 pub fn add(at: At, value: i32) -> i32 {
     atomic(at).fetch_add(value, SeqCst)
 }
+#[inline(always)]
+pub fn or(at: At, bits: i32) -> i32 {
+    atomic(at).fetch_or(bits, SeqCst)
+}
 /// Answers what was there. It was changed if that is `from`.
 #[inline(always)]
 pub fn exchange(at: At, from: i32, to: i32) -> i32 {
@@ -90,4 +94,14 @@ pub fn exchange(at: At, from: i32, to: i32) -> i32 {
 }
 pub fn notify(at: At, count: u32) {
     unsafe { core::arch::wasm32::memory_atomic_notify(at as *mut i32, count) };
+}
+/// Zero whole words.
+#[inline(always)]
+pub fn clear(from: At, to: At) {
+    unsafe { core::arch::asm!("local.get {}", "i32.const 0", "local.get {}", "memory.fill 0", in(local) from, in(local) to - from, options(nostack)) };
+}
+/// Copy bytes to a place that does not overlap. Not moved past any other access, as a copy that the compiler sees could be.
+#[inline(always)]
+pub fn carry(from: At, to: At, bytes: u32) {
+    unsafe { core::arch::asm!("local.get {}", "local.get {}", "local.get {}", "memory.copy 0, 0", in(local) to, in(local) from, in(local) bytes, options(nostack)) };
 }

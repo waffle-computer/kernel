@@ -9,8 +9,8 @@ use crate::stat::{Head64, Question, stat};
 use crate::table::*;
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 
-const SLOT_BITS: u32 = 16;
-const SLOT: u32 = (1 << SLOT_BITS) - 1;
+pub const SLOT_BITS: u32 = 16;
+pub const SLOT: u32 = (1 << SLOT_BITS) - 1;
 const AT_CWD: i32 = -2;
 const PROCS: At = kernel::PROC_BASE as u32 * 4;
 const FILES: At = kernel::FILE_BASE as u32 * 4;
@@ -29,12 +29,12 @@ pub struct Caller {
     /// The row of its process, which has the descriptors, the directory and the user.
     pub process: At,
     /// Its own row, with its signal mask. For the first thread of a process both are the same.
-    thread: At,
+    pub thread: At,
     pub worker: u32,
 }
 impl Caller {
     #[inline(always)]
-    fn of(caller: u32) -> Caller {
+    pub fn of(caller: u32) -> Caller {
         let thread = process_row(caller & SLOT);
         Caller { process: process_row(get(thread + proc::HOME) as u32), thread, worker: caller >> SLOT_BITS }
     }
@@ -64,7 +64,7 @@ impl Caller {
     }
 }
 #[inline(always)]
-fn process_row(slot: u32) -> At {
+pub fn process_row(slot: u32) -> At {
     PROCS + (slot & (kernel::MOST_PROCS as u32 - 1)) * proc::WORDS
 }
 #[inline(always)]
@@ -162,7 +162,7 @@ pub extern "C" fn mask(caller: u32, change: i32, bits: i32) -> i64 {
 const NOT_HERE_WIDE: i64 = (NOT_HERE as i64) << 32;
 /// Whether something is there that this mask does not hold back, for the thread or for its process.
 #[inline(always)]
-fn uncovers(me: Caller, mask: i32) -> bool {
+pub fn uncovers(me: Caller, mask: i32) -> bool {
     has_to_stop(me) || (load(me.thread + proc::PENDING) | load(me.process + proc::SHARED)) & !mask != 0
 }
 #[inline(always)]

@@ -22,6 +22,11 @@ impl Area {
     pub fn path(self) -> At {
         self.0 + area::PATHS
     }
+    /// A bit for each process that has to be woken once the lock is given back.
+    #[inline(always)]
+    pub fn wakes(self) -> At {
+        self.0 + area::WAKES
+    }
     /// The buffer that does not hold the path at `at`.
     #[inline(always)]
     pub fn other_path(self, at: At) -> At {

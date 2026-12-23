@@ -28,5 +28,6 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
     head: bytes(0), undo: bytes(at.undo), buckets: bytes(at.buckets), inodes: bytes(at.inode), dentries: bytes(at.dentry), handles: bytes(at.handle), areas: areasOf(at),
     bucket_mask: at.bucketMask, inode_mask: maskOf(at.inodes), dentry_mask: maskOf(at.dentries), handle_mask: maskOf(at.handles),
     inode_count: at.inodes, dentry_count: at.dentries, handle_count: at.handles, page_count: at.pages,
+    processes: at.processes, pipes: at.pipes, blocks: at.blocks, mask_words: at.maskWords, rings: at.ringBytes, block_bytes: at.blockBytes,
   }
 }

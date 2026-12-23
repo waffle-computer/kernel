@@ -41,12 +41,55 @@ global_asm!(
     ".functype open (i32, i32, i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module open, kernel",
     ".import_name open, open",
+    ".functype read (i32, i32, i32) -> (i32, i32, i32, i32)",
+    ".import_module read, kernel",
+    ".import_name read, read",
+    ".functype write (i32, i32, i32) -> (i32, i32, i32, i32)",
+    ".import_module write, kernel",
+    ".import_name write, write",
+    ".functype take_bytes (i32) -> (v128, v128, v128, v128)",
+    ".import_module take_bytes, kernel",
+    ".import_name take_bytes, take_bytes",
+    ".functype store_bytes (i32, v128, v128, v128, v128) -> ()",
+    ".import_module store_bytes, kernel",
+    ".import_name store_bytes, store_bytes",
+    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32)",
+    ".import_module wait, kernel",
+    ".import_name wait, wait",
+    // 64 bytes from a ring into the program's memory. Rust's inline assembly has no operands of this size.
+    ".globl out_whole",
+    ".type out_whole, @function",
+    "out_whole:",
+    ".functype out_whole (i32, i32) -> ()",
+    ".local v128, v128, v128, v128",
+    "local.get 0",
+    "call take_bytes",
+    "local.set 5",
+    "local.set 4",
+    "local.set 3",
+    "local.set 2",
+    "local.get 1", "local.get 2", "v128.store 0:p2align=0",
+    "local.get 1", "local.get 3", "v128.store 16:p2align=0",
+    "local.get 1", "local.get 4", "v128.store 32:p2align=0",
+    "local.get 1", "local.get 5", "v128.store 48:p2align=0",
+    "end_function",
 );
+
+mod streams;
 #[link(wasm_import_module = "kernel")]
 unsafe extern "C" {
     fn mask(caller: u32, change: i32, bits: i32) -> i64;
     fn close(caller: u32, fd: i32) -> i32;
     fn dup(caller: u32, fd: i32, target: i32, exact: i32, cloexec: i32) -> i32;
+    fn pipe(caller: u32, flags: i32) -> i32;
+    fn read_end(caller: u32, fd: i32, count: i32);
+    fn write_end(caller: u32, fd: i32, count: i32);
+    fn take_long(from: u32) -> u64;
+    fn store_long(to: u32, value: u64);
+    fn store_part(to: u32, bytes: u32, value: u64);
+}
+unsafe extern "C" {
+    fn out_whole(from: u32, to: u32);
 }
 /// The imports as they were.
 mod slow {
@@ -59,6 +102,18 @@ mod slow {
         pub fn path_open(directory: i32, follow: i32, path: u32, bytes: u32, flags: i32, rights: u64, inheriting: u64, fd_flags: i32, out: u32) -> i32;
         pub fn path_open_mode(directory: i32, follow: i32, path: u32, bytes: u32, flags: i32, rights: u64, inheriting: u64, fd_flags: i32, mode: i32, out: u32) -> i32;
         pub fn path_filestat_ext(directory: i32, flags: i32, path: u32, bytes: u32, out: u32, size: u32) -> i32;
+        pub fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> i32;
+        pub fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> i32;
+        pub fn pipe2(out: u32, flags: i32) -> i32;
+        pub fn waitid(kind: i32, id: i32, options: i32, out: u32) -> i32;
+        /// Wait until the caller's wake word is no longer `seen`, and run the signal handlers that are due. 0 to make the call
+        /// again, or the errno with which it ends. It does not return to a program that has ended.
+        pub fn wait(seen: i32) -> i32;
+        pub fn wait_for_child(seen: i32) -> i32;
+        /// Nobody can read what the caller writes. The errno, once its handler has run.
+        pub fn broken_pipe() -> i32;
+        /// So many bytes of the write that is made next are out already.
+        pub fn progress(bytes: u32);
     }
 }
 
@@ -131,6 +186,10 @@ enum Call {
     DupTo = 4,
     Stat = 5,
     Mask = 6,
+    Read = 7,
+    Write = 8,
+    Pipe = 9,
+    Wait = 10,
 }
 /// Say whether a call needed JavaScript. Only in the build for tests.
 #[cfg(feature = "checked")]

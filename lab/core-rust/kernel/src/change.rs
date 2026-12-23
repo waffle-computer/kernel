@@ -1,12 +1,14 @@
 //! One change to the tables: the lock, and the list of what it overwrote. Lock and list are the ones that TypeScript uses, so
 //! whoever finds a dead Worker's change half done undoes it, whichever language began it.
 use crate::at;
-use crate::layout::{disk_state, head, inode, store};
+use crate::host;
+use crate::layout::{disk_state, global, head, inode, store};
+use crate::locked::Locked;
 use crate::path::inode_row;
 use crate::table::*;
 
 const SPINS: u32 = 200;
-const ENTRY_BYTES: u32 = 8;
+pub const ENTRY_BYTES: u32 = 8;
 /// A word of the store's head. The sum never goes round, and knowing that lets the engine add the offset for nothing.
 #[inline(always)]
 pub fn head(field: u32) -> At {
@@ -28,27 +30,16 @@ impl Change {
     /// the way through TypeScript waits, repairs and leaves.
     #[inline(always)]
     pub fn begin(worker: u32) -> Option<Change> {
-        let owner = worker as i32 + 1;
-        if exchange(head(head::LOCK), 0, owner) != 0 && !Change::spin(owner) {
-            return None;
-        }
-        if get(head(head::RETIRED) + owner as u32 * 4) != 0 {
-            unlock();
-            return None;
-        }
-        Some(Change { noted: 0, made: 0, parent: 0, is_for_disk: false })
+        if lock(worker) { Some(Change::new()) } else { None }
     }
-    #[inline(never)]
-    fn spin(owner: i32) -> bool {
-        if load(head(head::LOCK)) & store::LOCK_OWNER == owner {
-            return false;
-        }
-        for _ in 0..SPINS {
-            if load(head(head::LOCK)) == 0 && exchange(head(head::LOCK), 0, owner) == 0 {
-                return true;
-            }
-        }
-        false
+    #[inline(always)]
+    fn new() -> Change {
+        Change { noted: 0, made: 0, parent: 0, is_for_disk: false }
+    }
+    /// More of a change that began step by step.
+    #[inline(always)]
+    pub fn after(_: Locked) -> Change {
+        Change { noted: get(head(head::UNDO)) as u32, ..Change::new() }
     }
 
     /// Write down what a word is now.
@@ -131,10 +122,39 @@ fn sequences(made: i32, parent: i32) -> (At, At, At) {
     (head(head::NAMES), inode_row(made) + inode::SEQ, inode_row(parent) + inode::SEQ)
 }
 
+/// Take the lock, or answer false as `Change::begin` says.
 #[inline(always)]
-fn unlock() {
+pub fn lock(worker: u32) -> bool {
+    let owner = worker as i32 + 1;
+    if exchange(head(head::LOCK), 0, owner) != 0 && !spin(owner) {
+        return false;
+    }
+    if get(head(head::RETIRED) + owner as u32 * 4) != 0 {
+        unlock();
+        return false;
+    }
+    true
+}
+#[inline(never)]
+fn spin(owner: i32) -> bool {
+    if load(head(head::LOCK)) & store::LOCK_OWNER == owner {
+        return false;
+    }
+    for _ in 0..SPINS {
+        if load(head(head::LOCK)) == 0 && exchange(head(head::LOCK), 0, owner) == 0 {
+            return true;
+        }
+    }
+    false
+}
+/// The page leaves a note when it finds the lock taken, and whoever had it looks after giving it back.
+#[inline(always)]
+pub fn unlock() {
     if swap(head(head::LOCK), 0) & store::LOCK_WAITERS != 0 {
         notify(head(head::LOCK), 1);
+    }
+    if load(global::NOTES) != 0 {
+        host::notes();
     }
 }
 /// The disk Worker saves changes. Wake it if it sleeps, or if it waits for a quiet moment and too much has piled up.
