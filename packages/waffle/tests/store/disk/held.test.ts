@@ -66,26 +66,33 @@ test("a commit stays whole when of all writes since only the contents of the las
 })
 
 const FILES = [0, 1, 2]
-/** Writes the same few files again and again, now and then with a new tree, a deleted file, or a new mount. Notes the state after so many flushes. */
-function busy(seed: number): { file: Recorder; states: number[][][] } {
-  const file = new Recorder()
-  let opened = volume(file)
+type Draw = (below: number) => number
+const drawer = (seed: number): Draw => {
   let left = seed
-  const draw = (below: number): number => {
+  return (below) => {
     left = (Math.imul(left, 1103515245) + 12345) >>> 0
     return (left >>> 16) % below
   }
-  const state = (): number[] => FILES.map((i) => look(opened.store, `/f${i}`))
-  const states = [[state()]]
+}
+const seen = (store: SharedStore): number[] => FILES.map((i) => look(store, `/f${i}`))
+interface History {
+  readonly file: Recorder
+  /** What could be saved after so many flushes. */
+  readonly states: number[][][]
+}
+/** Writes the same few files again and again, now and then with a new tree, a deleted file, or a new mount. The values go up from `from`. */
+function busy(draw: Draw, file = new Recorder(), from = 1, rounds = 16): History {
+  let opened = volume(file)
+  const states = [[seen(opened.store)]]
   const note = (): void => {
-    const now = state()
+    const now = seen(opened.store)
     const before = states.at(-1)!
     // Any of the flushes since the last look can be the one that has saved the change.
     while (states.length < file.steps.length - 1) states.push(before.concat([now]))
     states[file.steps.length - 1] = [now]
   }
   note()
-  for (let i = 1; i <= 16; i++) {
+  for (let i = from; i < from + rounds; i++) {
     const path = `/f${draw(FILES.length)}`
     if (draw(5) === 0) opened.store.unlink(ROOT_INO, path)
     else put(opened.store, path, i)
@@ -100,42 +107,61 @@ function busy(seed: number): { file: Recorder; states: number[][][] } {
   }
   return { file, states }
 }
+type Arrives = (step: number, write: Write) => boolean
+/** Of the last flushes up to `last` those with a bit in `missing` have not arrived, or only their contents, which may lie where something else was. */
+function without(missing: number, last: number, hasContents: boolean): Arrives {
+  const isMissing = (step: number): boolean =>
+    step > last || (last - step <= APART && (missing & (1 << (last - step))) !== 0)
+  return (step, write) => !isMissing(step) || (hasContents && step <= last && isContents(write))
+}
+/** Cuts the power after each flush, with each choice of the last ones missing. */
+function expectAlwaysSaved({ file, states }: History): void {
+  const isFullOf = (write: Write, value: number): boolean =>
+    isContents(write) && write.bytes.every((byte) => byte === value)
+  const has = (value: number, arrives: Arrives): boolean =>
+    file.steps.some((writes, step) =>
+      writes.some((write) => arrives(step, write) && isFullOf(write, value)),
+    )
+  const written = new Set(states.flat(2).filter((value) => value > 0 && has(value, () => true)))
+  for (let last = 1; last < file.steps.length; last++) {
+    const possible = states.slice(Math.max(0, last - APART), last + 2).flat()
+    for (let choice = 2; choice < 2 << (Math.min(APART, last) + 1); choice++) {
+      const arrives = without(choice >> 1, last, (choice & 1) === 1)
+      const found = seen(volume(file.after(arrives)).store)
+      // Contents that did not arrive are an error, also when a tree that did names them. Those that did must be there.
+      const fits = possible.some((state) =>
+        state.every(
+          (value, i) =>
+            found[i] === value ||
+            (found[i] === -Errno.IO && written.has(value) && !has(value, arrives)),
+        ),
+      )
+      expect(
+        fits
+          ? ""
+          : `${found} with ${choice.toString(2)} before ${last}: ${JSON.stringify(possible)}`,
+      ).toBe("")
+    }
+  }
+}
 
 test.each([1, 2, 3, 4, 5, 6])(
   "whichever of the last flushes are missing, the volume is as one of the last commits left it, seed %i",
   (seed) => {
-    const { file, states } = busy(seed)
-    const isFullOf = (write: Write, value: number): boolean =>
-      isContents(write) && write.bytes.every((byte) => byte === value)
-    for (let last = 1; last < file.steps.length; last++) {
-      const possible = states.slice(Math.max(0, last - APART), last + 2).flat()
-      for (let missing = 1; missing < 1 << Math.min(APART + 1, last); missing++) {
-        const isMissing = (step: number): boolean =>
-          step > last || (last - step <= APART && (missing & (1 << (last - step))) !== 0)
-        // Either nothing of those has arrived, or only their contents, which may lie where something else was.
-        for (const hasContents of [false, true]) {
-          const arrives = (step: number, write: Write): boolean =>
-            !isMissing(step) || (hasContents && step <= last && isContents(write))
-          const after = volume(file.after(arrives))
-          const found = FILES.map((i) => look(after.store, `/f${i}`))
-          // Contents that did not arrive are an error, also when a tree that did names them. Those that did must be there.
-          const isLost = (value: number): boolean =>
-            value > 0 &&
-            !file.steps.some((writes, step) =>
-              writes.some((write) => arrives(step, write) && isFullOf(write, value)),
-            )
-          const fits = possible.some((state) =>
-            state.every(
-              (value, i) => found[i] === value || (found[i] === -Errno.IO && isLost(value)),
-            ),
-          )
-          expect(
-            fits
-              ? ""
-              : `${found} with ${missing.toString(2)} missing before ${last}, ${hasContents}: ${JSON.stringify(possible)}`,
-          ).toBe("")
-        }
-      }
+    expectAlwaysSaved(busy(drawer(seed)))
+  },
+  60_000,
+)
+
+test.each([1, 2, 3, 4, 5, 6])(
+  "the same when the power is cut again soon after that, seed %i",
+  (seed) => {
+    const draw = drawer(seed)
+    const { file } = busy(draw)
+    for (let cuts = 0; cuts < 3; cuts++) {
+      const last = file.steps.length - 1 - draw(8)
+      const left = file.after(without(1 + draw((2 << APART) - 1), last, draw(2) === 0))
+      expectAlwaysSaved(busy(draw, new Recorder(left), 101, 3))
     }
   },
   60_000,
@@ -261,4 +287,46 @@ test("when more flushes are missing than blocks are held back for, the page is t
   )
   expect(Atomics.load(after.store.w, Head.LOSS)).toBe(LossState.FOUND)
   allRight(after)
+})
+
+const LAST = [
+  ["/f1", 3],
+  ["/f0", 4],
+] as const
+test.each([1, 2, 3].flatMap((seed) => LAST.map((_, i) => [i + 1, seed] as const)))(
+  "the same when the first cut has left only the log of the last commits: %i, seed %i",
+  (count, seed) => {
+    const file = new Recorder()
+    const { store } = volume(file)
+    save(store, "/f0", 1)
+    save(store, "/f1", 2)
+    const saved = file.steps.length - 1
+    for (const [path, value] of LAST.slice(0, count)) save(store, path, value)
+    const left = file.after((step, write) => step < saved || !isContents(write))
+    // The very last one looks as if it had been cut off.
+    expect(seen(volume(left).store)).toEqual([1, count === 1 ? 2 : -Errno.IO, -Errno.NOENT])
+    expectAlwaysSaved(busy(drawer(seed), new Recorder(left), 101, 3))
+  },
+  60_000,
+)
+
+test("a commit whose contents are missing stays, and is told of, when the one after it is left out", () => {
+  const file = new Recorder()
+  const { store } = volume(file)
+  save(store, "/a", 1)
+  const saved = file.steps.length - 1
+  save(store, "/b", 2)
+  save(store, "/c", 3)
+  const left = file.after((step, write) => step < saved || !isContents(write))
+  for (let mounts = 0; mounts < 3; mounts++) {
+    const next = volume(left)
+    expect(["/a", "/b", "/c"].map((path) => look(next.store, path))).toEqual([
+      1,
+      -Errno.IO,
+      -Errno.NOENT,
+    ])
+    expect(Atomics.load(next.store.w, Head.LOSS)).toBe(LossState.FOUND)
+    allRight(next)
+    save(next.store, `/d${mounts}`, 4)
+  }
 })
