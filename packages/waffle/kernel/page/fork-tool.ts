@@ -3,11 +3,7 @@
  * fork, so the page loads it then, once for all Workers. A `fork` waits for it. So whatever becomes of the request, there
  * is an answer, and after a failure the next `fork` makes a new one.
  */
-import {
-  compileDriver,
-  type DriverFile,
-  DownloadTimeout,
-} from "../../interrupt/compile-driver.ts"
+import { compileDriver, type DriverFile, DownloadTimeout } from "../../interrupt/compile-driver.ts"
 import { checkCompanionDriver } from "../../interrupt/wafflify.ts"
 import { outOfMemory } from "../../proc/start-failure.ts"
 import { EIO, ENOMEM } from "../abi/wire.ts"

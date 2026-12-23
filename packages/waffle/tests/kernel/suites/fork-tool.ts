@@ -78,8 +78,7 @@ class ToolPage {
   }
   told = (): Promise<readonly Told[]> =>
     this.page.tab.evaluate(() => (globalThis as unknown as { told: Told[] }).told, undefined)
-  fork = (worker = 0): Promise<Ended> =>
-    this.page.call("on", worker, "sh", "", { argv: [FORKER] })
+  fork = (worker = 0): Promise<Ended> => this.page.call("on", worker, "sh", "", { argv: [FORKER] })
 }
 /** Runs in the page, before the kernel looks for `console.error`. */
 function listen(): void {

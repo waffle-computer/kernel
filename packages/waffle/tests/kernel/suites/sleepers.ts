@@ -122,7 +122,12 @@ async function sleepers(run: TestRun): Promise<void> {
     const work = async (): Promise<string | undefined> => {
       heavy = sleeper
       await page.tab.reload()
-      await page.boot({ workers: 1, runners: SLEEPERS, volume: "sleepers", host: { lanes: ["clock-lane"] } })
+      await page.boot({
+        workers: 1,
+        runners: SLEEPERS,
+        volume: "sleepers",
+        host: { lanes: ["clock-lane"] },
+      })
       await page.sh(sleeper.script)
       for (let round = 0; round < ROUNDS; round++) {
         await page.sh(sleeper.wakes)

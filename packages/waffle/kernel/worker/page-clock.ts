@@ -52,7 +52,9 @@ export function takePageClock(post: (question: ClockQuestion) => void): void {
     learn(before)
     for (let round = 0; round < ROUNDS && !isClose(); round++) {
       const again = now()
-      if (Atomics.compareExchange(turn, TURN, Turn.Answered, Turn.Asks) !== (Turn.Answered as number))
+      if (
+        Atomics.compareExchange(turn, TURN, Turn.Answered, Turn.Asks) !== (Turn.Answered as number)
+      )
         break
       // The page is looking at this word, so it is not worth a sleep.
       while (Atomics.load(turn, TURN) === (Turn.Asks as number));

@@ -34,8 +34,8 @@ const SKEWS: Readonly<Record<string, Skews>> = {
   /** The computer's clock was set between their starts. */
   "clocks 20 s apart": {
     "/worker.js": [20_000, -20_000],
-    "/lane-worker.js": [-7000],
-    "/runner.js": [13_000],
+    "/lane-worker.js": [-15_000],
+    "/runner.js": [-15_000],
   },
   /** Workers that were held up for a moment. */
   "clocks 5 ms apart": {
@@ -149,6 +149,13 @@ async function late(clocks: Clocks, script: string, place?: Place): Promise<stri
   const isRight = isBetween(us / 1000, -CLOSE_MS, LATE_MS)
   return isRight ? [] : [shown(`${place ?? ""} ${script}`, us / 1000, -CLOSE_MS, LATE_MS)]
 }
+/** What the page's clock says about a script that lasts as long as its timer. */
+async function lasts(clocks: Clocks, what: string, script: () => Promise<unknown>) {
+  const before = await clocks.here()
+  await script()
+  const ms = (await clocks.here()).shared - before.shared
+  return isBetween(ms, TIMER_MS, LATE_MS) ? [] : [shown(what, ms, TIMER_MS, LATE_MS)]
+}
 /** A timer that one program sets and another one waits for, which runs in another Worker. */
 async function timers(clocks: Clocks): Promise<string> {
   const wrong: string[] = []
@@ -158,10 +165,13 @@ async function timers(clocks: Clocks): Promise<string> {
   ] as const
   for (const clock of CLOCKS)
     for (const isAbsolute of [0, 1])
-      for (const [from, to] of pairs)
-        wrong.push(
-          ...(await late(clocks, `${from} sets ${clock} ${isAbsolute} ${TIMER_MS} /usr/bin/${to}`)),
+      for (const [from, to] of pairs) {
+        const script = `${from} sets ${clock} ${isAbsolute} ${TIMER_MS} /usr/bin/${to}`
+        const lasted = await lasts(clocks, script, async () =>
+          wrong.push(...(await late(clocks, script))),
         )
+        wrong.push(...lasted)
+      }
   return wrong.join("\n")
 }
 /** Until a moment of a clock that the program has read before. */
@@ -169,28 +179,26 @@ async function sleeps(clocks: Clocks): Promise<string> {
   const wrong: string[] = []
   for (const place of Object.values(Place))
     for (const clock of CLOCKS)
-      wrong.push(
-        ...(await late(clocks, `${programIn(place)} sleeps ${clock} ${TIMER_MS}`, place)),
-      )
+      wrong.push(...(await late(clocks, `${programIn(place)} sleeps ${clock} ${TIMER_MS}`, place)))
   return wrong.join("\n")
 }
 /** An alarm goes on when its program becomes another one, also in another Worker. */
-async function alarms(clocks: Clocks): Promise<string | undefined> {
-  const before = await clocks.here()
-  const { status } = await clocks.sh(`clock alarms ${TIMER_MS} /usr/bin/clock-lane`)
-  const ms = (await clocks.here()).shared - before.shared
-  if (status !== ALARMED) return `status ${status}`
-  return isBetween(ms, TIMER_MS, LATE_MS) ? undefined : shown("ms", ms, TIMER_MS, LATE_MS)
+async function alarms(clocks: Clocks): Promise<string> {
+  const wrong = await lasts(clocks, "ms until the alarm", async () => {
+    const { status } = await clocks.sh(`clock alarms ${TIMER_MS} /usr/bin/clock-lane`)
+    if (status !== ALARMED) throw new Error(`status ${status}`)
+  })
+  return wrong.join("\n")
 }
 /** Somebody sets the computer's clock. `date` follows it, and nothing else does. */
 async function wallClockSet(clocks: Clocks): Promise<string | undefined> {
   const { page } = clocks.page.tab
   const before = await clocks.told(Place.First)
   const setTo = (ms: number): Promise<void> =>
-    page.evaluate(
-      ([channel, set]) => new BroadcastChannel(channel).postMessage(set),
-      [CHANNEL, ms] as const,
-    )
+    page.evaluate(([channel, set]) => new BroadcastChannel(channel).postMessage(set), [
+      CHANNEL,
+      ms,
+    ] as const)
   const ahead = async (): Promise<number> => {
     const [{ date }, { real }] = [await clocks.here(), await clocks.told(Place.First)]
     return real - date
@@ -230,13 +238,18 @@ const costs =
     }
   }
 
+/** A test is right when it answers nothing. */
+const said = (wrong: string | undefined): string | undefined => (wrong === "" ? undefined : wrong)
+
 async function clocks(run: TestRun): Promise<void> {
   const { part, folder } = run.plan
   const skews = SKEWS[part]!
   const all: Record<string, (clocks: Clocks) => Promise<string | undefined>> = { ...CASES }
   if (part === Object.keys(SKEWS)[0])
     Object.assign(all, { [JUMP]: wallClockSet, "what a look at a clock costs": costs(run) })
-  const chosen = run.choose(Object.keys(all).map((name) => ({ name: `${part}: ${name}`, work: all[name]! })))
+  const chosen = run.choose(
+    Object.keys(all).map((name) => ({ name: `${part}: ${name}`, work: all[name]! })),
+  )
   if (chosen.length === 0) return
   const asked = new Map<string, number>()
   const respond = async (path: string): Promise<Response | undefined> => {
@@ -249,10 +262,12 @@ async function clocks(run: TestRun): Promise<void> {
       headers: { "content-type": "text/javascript", "cache-control": "no-store" },
     })
   }
-  const page = await KernelPage.open(run, { respond: (path) => (skews[path] ? respond(path) : undefined) })
+  const page = await KernelPage.open(run, {
+    respond: (path) => (skews[path] ? respond(path) : undefined),
+  })
   await page.boot({ workers: 2, warm: 2, runners: 1, host: { lanes: ["clock-lane"] } })
   for (const { name, work } of chosen)
-    await page.test(name, async () => (await work(new Clocks(page))) || undefined, LIMIT_MS)
+    await page.test(name, async () => said(await work(new Clocks(page))), LIMIT_MS)
   if (Object.keys(skews).some((path) => !asked.has(path)))
     throw new Error("some Worker got the script without a skew")
 }

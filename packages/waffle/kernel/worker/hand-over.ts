@@ -18,13 +18,7 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
 export function packState({ alarm, alarmEvery, entry, limits }: Task): Uint8Array {
   const rows = Array.from(limits, ([which, [soft, hard]]) => [which, soft, hard]).flat()
   const numbers = new Float64Array(
-    [
-      0,
-      toShared(alarm),
-      alarmEvery,
-      entry?.number ?? 0,
-      entry?.argument ?? 0,
-    ].concat(rows),
+    [0, toShared(alarm), alarmEvery, entry?.number ?? 0, entry?.argument ?? 0].concat(rows),
   )
   numbers[0] = numbers.byteLength
   return new Uint8Array(numbers.buffer)

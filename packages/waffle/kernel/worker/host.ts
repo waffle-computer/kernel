@@ -708,8 +708,7 @@ export abstract class Host implements Lifecycle {
   }
   willFork({ image }: Task): void {
     const { program } = image!
-    if (program.fork && program.companions.length === 0)
-      this.loadCompanion(program)
+    if (program.fork && program.companions.length === 0) this.loadCompanion(program)
   }
   /** `BLOCK` while the program's companion is made, for a host whose programs can suspend. */
   protected abstract awaitCompanion(p: Task, program: Program): number

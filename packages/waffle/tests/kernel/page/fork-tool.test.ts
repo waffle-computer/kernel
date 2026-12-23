@@ -9,7 +9,12 @@ const TOOL = Bun.file(new URL("../../../interrupt/wafflify.wasm", import.meta.ur
 const LIMIT_MS = 50
 const silent = (): Promise<Response> => new Promise(() => {})
 const missing = (): Response => new Response("", { status: 404 })
+const busy = (): Response => new Response("", { status: 503 })
 const right = (): Response => new Response(TOOL)
+/** A module without any function. */
+const EMPTY = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
+const another = (): Response =>
+  new Response(EMPTY, { headers: { "Content-Type": "application/wasm" } })
 
 let server: ReturnType<typeof Bun.serve> | undefined
 afterEach(() => server?.stop(true))
@@ -61,11 +66,32 @@ test("a failure is told once, and the next one asks again", async () => {
   expect(await ask(newWorker()).answer).toHaveProperty("module")
   expect(requests).toHaveLength(2)
 })
-test("a server that says nothing is given up after the limit", async () => {
-  const { newWorker, told } = scene(silent)
+test("another module is not taken for the tool", async () => {
+  const { newWorker, told } = scene(another, right)
   expect(await ask(newWorker()).answer).toEqual({ errno: EIO })
+  expect(told).toMatchObject([{ reason: RuntimeFileFailure.INVALID, status: 200 }])
+  expect(await ask(newWorker()).answer).toHaveProperty("module")
+})
+for (const [what, answers] of [
+  ["says nothing", [silent]],
+  ["says nothing the second time", [busy, silent]],
+] as const)
+  test(`a server that ${what} is given up after one limit`, async () => {
+    const { newWorker, told, requests } = scene(...answers)
+    expect(await ask(newWorker()).answer).toEqual({ errno: EIO })
+    expect(told).toMatchObject([
+      { reason: RuntimeFileFailure.UNREACHABLE, cause: { name: "DownloadTimeout" } },
+    ])
+    expect(requests).toHaveLength(answers.length)
+  })
+test("one that stays hears of the failure when another one has left", async () => {
+  const { newWorker, told, requests } = scene(silent)
+  const [leaves, stays] = [ask(newWorker()), ask(newWorker())]
+  while (requests.length === 0) await Bun.sleep(1)
+  leaves.port.postMessage(undefined)
+  expect(await stays.answer).toEqual({ errno: EIO })
   expect(told).toHaveLength(1)
-  expect(told[0]).toMatchObject({ reason: RuntimeFileFailure.UNREACHABLE })
+  expect(requests).toHaveLength(1)
 })
 for (const [who, leave] of [
   ["the program", ({ port }: ReturnType<typeof ask>) => port.postMessage(undefined)],
