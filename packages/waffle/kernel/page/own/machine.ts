@@ -4,12 +4,12 @@ import { type OwnerLoss, OwnerLossReason, VfsError } from "../../../vfs/runtime-
 import { VfsErrorCode } from "../../../vfs/shared/error-code.ts"
 import { addedTo } from "../../core-install.ts"
 import { SystemImage } from "../../late/system-image.ts"
-import { nameMachine } from "../api/life/machine-id.ts"
-import { Zones } from "../api/life/zones.ts"
 import type { Life, Machine } from "../api/page.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { unlessAborted } from "./aborts.ts"
+import { nameMachine } from "./machine-id.ts"
 import { PageStore } from "./store.ts"
+import { Zones } from "./zones.ts"
 
 export async function startMachine(
   { workers }: RuntimeOptions,

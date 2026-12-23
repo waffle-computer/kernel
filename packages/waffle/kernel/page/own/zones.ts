@@ -5,8 +5,8 @@
  * prompt has not loaded them, and zones that nobody uses take no room in the tables. A listing shows only those that somebody has
  * asked for.
  */
-import { readZoneEntryTzif } from "../../../../core/tz/loader.ts"
-import { isZoneDirectory, lookupZoneEntry, type ZoneEntry } from "../../../../core/tz/lookup.ts"
+import { readZoneEntryTzif } from "../../../core/tz/loader.ts"
+import { isZoneDirectory, lookupZoneEntry, type ZoneEntry } from "../../../core/tz/lookup.ts"
 import {
   type Files,
   FileType,
@@ -17,10 +17,10 @@ import {
   StoreErrno as Errno,
   Time,
   Volumes,
-} from "../../../core.ts"
-import { CannotBring, type Supplier } from "../../../late/pending.ts"
-import { isSameSource } from "../../../late/source.ts"
-import { asRoot, withOpen } from "../../own/as-root.ts"
+} from "../../core.ts"
+import { CannotBring, type Supplier } from "../../late/pending.ts"
+import { isSameSource } from "../../late/source.ts"
+import { asRoot, withOpen } from "./as-root.ts"
 
 export const ZONES = "/usr/share/zoneinfo"
 const FOLDER = "/etc"

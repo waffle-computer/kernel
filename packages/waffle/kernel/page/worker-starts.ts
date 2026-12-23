@@ -16,8 +16,7 @@ const isLackOfMemory = (error: unknown): boolean =>
  * other failure, such as a script that did not load, may be over in a moment, so the page tries again, later each time.
  */
 export class WorkerStarts {
-  /** No Worker can be started any more. */
-  isOver = false
+  private isOver = false
   private isFull = false
   private failures = 0
   private nextAt = -Infinity
@@ -35,6 +34,10 @@ export class WorkerStarts {
       return
     }
     this.nextAt = performance.now() + Math.min(MOST_PAUSE_MS, FIRST_PAUSE_MS * 2 ** this.failures++)
+  }
+  /** No Worker can be started any more. */
+  giveUp(): void {
+    this.isOver = true
   }
   /** A Worker has ended, and its memory is free. */
   freed(): void {

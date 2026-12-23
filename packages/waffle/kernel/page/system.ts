@@ -523,7 +523,7 @@ export class System {
   private tellFailure(error: unknown): void {
     const { onNeedsReload, onError = console.error } = this.options
     if (!(error instanceof NeedsReload)) return onError(error)
-    this.starts.isOver = true
+    this.starts.giveUp()
     this.sayRoom()
     onNeedsReload?.(error)
   }

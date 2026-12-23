@@ -1,7 +1,7 @@
 /** `/etc/machine-id`: a name for this computer, as `machine-id(5)` says. */
-import { StoreErrno as Errno } from "../../../core.ts"
-import { KernelError } from "../../own/process.ts"
-import type { PageStore } from "../../own/store.ts"
+import { StoreErrno as Errno } from "../../core.ts"
+import { KernelError } from "./process.ts"
+import type { PageStore } from "./store.ts"
 
 const FOLDER = "/etc"
 export const MACHINE_ID = `${FOLDER}/machine-id`

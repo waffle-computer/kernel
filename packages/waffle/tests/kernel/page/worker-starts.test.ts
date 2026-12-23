@@ -37,7 +37,7 @@ test.each(NO_MEMORY)("after %p, another Worker is possible once one has ended", 
 })
 test("a page that has to be loaded again starts no more", () => {
   const starts = new WorkerStarts()
-  starts.isOver = true
+  starts.giveUp()
   starts.freed()
   starts.succeeded()
   expect(starts.isPossible).toBe(false)
