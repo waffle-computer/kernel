@@ -4,7 +4,7 @@
 #include <signal.h>
 #include <sys/resource.h>
 
-enum { MOST = 40, OURS = 32, FIRST_LIMIT = 12, MORE = 3, ROUNDS = 100 };
+enum { MOST = 40, OURS = 32, FIRST_LIMIT = 12, MORE = 3, ROUNDS = 100, TRIES = 5000 };
 static pthread_t threads[MOST];
 static int running;
 static atomic_int leaves;
@@ -44,17 +44,24 @@ static void lowered(void) {
   end_all();
 }
 static void *ends_at_once(void *arg) { return arg; }
+/* Tries again while there is no place: `slots` in `older/` asks whether it is free at once. */
+static int follows(void) {
+  pthread_t next;
+  for (int at = 0; at < TRIES; at++) {
+    int error = pthread_create(&next, NULL, ends_at_once, NULL);
+    if (error == 0) return pthread_join(next, NULL) == 0;
+    if (error != EAGAIN) return 0;
+    rest(1);
+  }
+  return 0;
+}
 static void most(void) {
   const char *refused = fill_threads();
   printf("threads beside the first: %d, then %s\n", running, refused);
   leaves = 1;
   pthread_join(threads[0], NULL);
   int right = 0;
-  for (int at = 0; at < ROUNDS; at++) {
-    pthread_t next;
-    if (pthread_create(&next, NULL, ends_at_once, NULL) != 0) break;
-    right += pthread_join(next, NULL) == 0;
-  }
+  while (right < ROUNDS && follows()) right++;
   threads[0] = threads[--running];
   printf("one ends, and %d follow in its place\n", right);
   end_all();

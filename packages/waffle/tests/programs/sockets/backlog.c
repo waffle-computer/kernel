@@ -2,6 +2,7 @@
 #include "common.h"
 #include <signal.h>
 
+enum { SURELY_AT_REST_MS = 1500 };
 static const char *const PATH = "s";
 static int line;
 
@@ -63,11 +64,12 @@ static void taken(void) {
   for (int at = 1; at < most; at++) take(server);
   printf("it is the last one: %c\n", hear(must(accept(server, NULL, NULL), "accept")));
 }
+/* Whoever comes after the second `listen` finds room, so here the wait has to have begun. */
 static void longer(void) {
   int server = listening(at_path(PATH), 1);
   fill_queue();
   pid_t child = comer(server, PATH, 'x');
-  printf("it waits: %d, ", still_waits());
+  printf("it waits: %d, ", !comes(line, SURELY_AT_REST_MS));
   must(listen(server, 8), "listen");
   printf("until the queue is longer: %c, ", ends_with(child));
   puts(end_of(child));

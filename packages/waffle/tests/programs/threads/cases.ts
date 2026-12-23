@@ -15,7 +15,7 @@ const cases: readonly Case[] = [
     },
   },
   {
-    name: "32 threads run beside the first, and one that ends makes room at once",
+    name: "32 threads run beside the first, and one that ends makes room",
     script: "limits most",
     out: lines(
       "threads beside the first: 32, then EAGAIN",
