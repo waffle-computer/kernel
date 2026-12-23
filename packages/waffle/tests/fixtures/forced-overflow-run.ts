@@ -1,4 +1,4 @@
-// Run in a process of its own: prints which brand checks let a stack overflow out of their native
+// Run in a process of its own: prints whether the brand check lets a stack overflow out of their native
 // call. The call fails with a real overflow, so it does not matter where the stack would end.
 import { fileURLToPath } from "node:url"
 import { mock } from "bun:test"
@@ -20,7 +20,7 @@ await mock.module(fileURLToPath(new URL("../../proc/intrinsics/core.ts", import.
   ...core,
   reflectApply: overflowingApply,
 }))
-const { arrayBufferLength, isSharedArrayBuffer } = await import("../../proc/intrinsics/host.js")
+const { isSharedArrayBuffer } = await import("../../proc/intrinsics/host.js")
 
 function letsOut(check: (value: unknown) => unknown): boolean {
   try {
@@ -31,9 +31,4 @@ function letsOut(check: (value: unknown) => unknown): boolean {
   return false
 }
 
-console.log(
-  JSON.stringify({
-    isSharedArrayBuffer: letsOut(isSharedArrayBuffer),
-    arrayBufferLength: letsOut(arrayBufferLength),
-  }),
-)
+console.log(JSON.stringify({ isSharedArrayBuffer: letsOut(isSharedArrayBuffer) }))

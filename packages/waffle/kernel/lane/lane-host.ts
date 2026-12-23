@@ -40,7 +40,7 @@ import {
   Turn,
   WORDS_PER_ARGUMENT,
 } from "./layout.ts"
-import type { RunnerInit } from "./runner.ts"
+import type { RunnerInit } from "./messages.ts"
 import { ALWAYS, type Shape, SHAPES } from "./shapes.ts"
 
 /** Longest sleep without a break, and the one while a program is being compiled here. */

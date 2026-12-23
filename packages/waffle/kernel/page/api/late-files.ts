@@ -1,11 +1,15 @@
 /** Files whose names or contents come later, and watching files. */
-import type { FilesystemWatchHandle, FilesystemWatchOptions } from "../../../vfs/runtime-bridge.ts"
 import { type WatchBatch, WatchBatchKind, PageWatches } from "../page-watch.ts"
 import { tell } from "../own/callbacks.ts"
+import type {
+  FilesystemWatchHandle,
+  FilesystemWatchOptions,
+  RuntimeFilesystem,
+} from "../types/files.ts"
 import { notBuilt } from "./not-built.ts"
-import type { KernelFilesystem, Page, Started } from "./page.ts"
+import type { Page, Started } from "./page.ts"
 
-export type LateFilesApi = Pick<KernelFilesystem, "registerLazyPaths" | "servePending" | "watch">
+export type LateFilesApi = Pick<RuntimeFilesystem, "registerLazyPaths" | "servePending" | "watch">
 /** The new kernel says what happened to which name, but not to which file. */
 const NO_ID = 0n
 

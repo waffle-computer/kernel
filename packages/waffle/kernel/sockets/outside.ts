@@ -28,10 +28,12 @@ import {
   Domain,
   NetErrno,
   newAddress,
+  newReceived,
   Shut,
   type Sockets,
   SocketType,
 } from "../core.ts"
+import { memoizeLoad } from "../../core/control/memoize-load.ts"
 import { addedTo } from "../core-install.ts"
 import { Lookout } from "../events/lookout.ts"
 
@@ -103,11 +105,25 @@ export class Connection {
   }
 }
 
+/** A message, and the program that sent it. */
+export interface Datagram extends Sender {
+  readonly bytes: Uint8Array
+  /** Where a program's own connections leave, if it has a way out. */
+  readonly way: NetworkEgress | undefined
+  /** False when more was sent than there was room for. */
+  readonly isWhole: boolean
+}
+export type Sender = Pick<ReturnType<typeof newAddress>, "domain" | "port">
+
 /** Where the addresses came from that programs connect to. */
 export interface KnownNames {
   /** The names that `way` has heard this address for, the newest first. */
   namesOf(way: NetworkEgress, host: string): readonly string[] | undefined
 }
+/** The code of the name server. It is loaded when the first gateway can answer questions for names. */
+export type NamesLoader = () => Promise<Pick<typeof import("./names.ts"), "serveNames">>
+const loadNames: NamesLoader = () => import("./names.ts")
+
 export class Outside {
   readonly buffer = new Uint8Array(CHUNK)
   private readonly open = new Map<number, Connection>()
@@ -115,7 +131,9 @@ export class Outside {
   private woken: (() => void)[] = []
   /** Who can reach other computers, by the numbers that programs have. */
   private readonly ways = new Map<number, NetworkEgress>()
-  private names: Promise<KnownNames> | undefined
+  private names: KnownNames | undefined
+  /** After a failure the next gateway begins again. */
+  private readonly startNames: () => Promise<KnownNames>
   private readonly lookout: Lookout
   private isLookingAgain = false
   /** Its row may belong to another process from then on, so it leaves the tables alone. */
@@ -126,7 +144,9 @@ export class Outside {
     private readonly epolls: Epolls,
     readonly slot: number,
     private readonly epoll: number,
+    load: NamesLoader,
   ) {
+    this.startNames = memoizeLoad(() => load().then(({ serveNames }) => serveNames(this)))
     const isPage = kernel.worker === PAGE_OWNER
     this.lookout = new Lookout(kernel.words, isPage ? this.wakeAt : kernel.workerWakeAt, () =>
       this.look(),
@@ -137,13 +157,13 @@ export class Outside {
       kernel.onWake = (woken) =>
         woken === slot && !this.isStopped ? queueMicrotask(() => this.look()) : others?.(woken)
   }
-  static async start(kernel: Kernel): Promise<Outside> {
+  static async start(kernel: Kernel, load = loadNames): Promise<Outside> {
     const { sockets, epolls } = addedTo(kernel)
     const slot = await kernel.whenTaken(() => kernel.createHost(kernel.worker))
     if (slot === NONE) throw new SocketError(Errno.AGAIN)
     const epoll = await kernel.whenTaken(() => epolls.create(slot, true))
     if (epoll < 0) throw new SocketError(-epoll)
-    return new Outside(kernel, sockets, epolls, slot, epoll)
+    return new Outside(kernel, sockets, epolls, slot, epoll, load)
   }
   /** Every connection that it holds is lost. */
   async stop(): Promise<void> {
@@ -263,6 +283,50 @@ export class Outside {
       await listener.news()
     }
   }
+  /** A server in here. `most` connections wait until it accepts them. */
+  async listen(port: number, most: number): Promise<Connection> {
+    const listener = await this.bound(SocketType.STREAM, port)
+    return this.kept(listener, (file) => this.sockets.listen(file, most))
+  }
+  /** What programs in here send to this port without a connection. */
+  datagrams(port: number): Promise<Connection> {
+    return this.bound(SocketType.DGRAM, port)
+  }
+  private async bound(type: SocketType, port: number): Promise<Connection> {
+    const socket = await this.socket(type)
+    return this.kept(socket, (file) => this.sockets.bind(file, { ...newAddress(), port }))
+  }
+  /** The socket after this step, or nothing: a socket that is no use is given back. */
+  private async kept(socket: Connection, step: (file: number) => number): Promise<Connection> {
+    try {
+      await this.must(socket, step)
+      return socket
+    } catch (error) {
+      await socket.close()
+      throw error
+    }
+  }
+  /** The next message, with at most as many bytes as `into` has room for. */
+  async receive(socket: Connection, into: Uint8Array): Promise<Datagram> {
+    const from = newReceived()
+    for (;;) {
+      const count = await this.on(socket, (file) =>
+        this.sockets.receive(this.slot, file, false, into, false, from),
+      )
+      if (count >= 0) {
+        const { domain, port, pid, length } = from
+        const bytes = into.slice(0, count)
+        return { domain, port, bytes, way: this.wayOf(pid), isWhole: length === count }
+      }
+      if (count !== -Errno.AGAIN) throw new SocketError(-count)
+      await socket.news()
+    }
+  }
+  /** Nobody hears of it when the message is lost. */
+  async send(socket: Connection, bytes: Uint8Array, { domain, port }: Sender): Promise<void> {
+    const to = { ...newAddress(), domain, port }
+    await this.on(socket, (file) => this.sockets.send(this.slot, file, bytes, to))
+  }
 
   /** A connection to a server in here. */
   async dial(port: number): Promise<Connection> {
@@ -279,20 +343,29 @@ export class Outside {
   }
 
   /**
+   * The name server comes when it is needed. It must import nothing of the kernel but types: a bundler that makes one file
+   * would otherwise wrap everything that both use, and all calls would be slower.
+   *
    * `way` makes the connections to other computers for every process that has the number this answers. If it can also
    * answer questions for names, there is a name server from then on.
    */
   async gateway(way: NetworkEgress): Promise<number> {
-    if (way.resolve) this.names ??= import("./names.ts").then(({ serveNames }) => serveNames(this))
-    await this.names
+    if (way.resolve) this.names = await this.startNames()
     const listener = await this.socket()
     const number = await this.on(listener, (file) => this.sockets.openGateway(file))
     this.ways.set(number, way)
     void this.serve(listener, way).catch(ignore)
     return number
   }
+  /** The way of the program at the other end. */
+  async wayOfPeer(connection: Connection): Promise<NetworkEgress | undefined> {
+    const { sockets } = this
+    return this.wayOf(
+      await this.on(connection, (file) => sockets.get(sockets.socketOf(file), K.PeerPid)),
+    )
+  }
   /** The way of a process, if it has one and is still there. */
-  wayOf(pid: number): NetworkEgress | undefined {
+  private wayOf(pid: number): NetworkEgress | undefined {
     const slot = this.kernel.find(pid)
     return slot === NONE ? undefined : this.ways.get(this.kernel.proc(slot, P.Gateway))
   }
@@ -329,7 +402,7 @@ export class Outside {
         port: this.sockets.get(socket, K.Port),
       }
     })
-    const names = (await this.names)?.namesOf(way, target.host)
+    const names = this.names?.namesOf(way, target.host)
     let outer: NetOutboundStream | undefined
     let errno = way.connect ? 0 : NetErrno.NETUNREACH
     try {
