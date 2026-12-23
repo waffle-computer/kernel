@@ -119,7 +119,6 @@ function formatFor(memory: SharedArrayBuffer, at: KernelLayout, most: number): v
   if (at.pages > FEWEST_PAGES || most >= FEWEST_PAGES) return
   const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   w[Head.PAGE_HIGH] = at.pages - most
-  w[Head.PAGES_LEFT] = most
 }
 function diskIn(memory: SharedArrayBuffer, at: KernelLayout): DiskTurns {
   const disk = openVolume(memory, at, DISK_OWNER + 1, new MemoryFile(), MEMORY_PLACES)

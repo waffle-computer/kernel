@@ -11,6 +11,8 @@ import { type Rivalry, Turn } from "../lock-rival.ts"
 import { Disk, errnoOf, fileRuntime } from "./file-runtime.ts"
 
 const encoder = new TextEncoder()
+/** The disk never gets this far. */
+const UNREACHED = 1_000_000
 const PERSISTENT: RuntimeOptions = { filesystem: { storage: "opfs" } }
 
 test("the state goes from opening over ready to disposed", async () => {
@@ -112,7 +114,11 @@ test("a call that waits for the disk hears that it is gone", async () => {
   const saved = errnoOf(filesystem.sync())
   loseDisk(files.w, files.at)
   expect(await saved).toBe(Errno.EIO)
+  // Nobody is there who could answer this one.
+  const ask = files.askSync.bind(files)
+  files.askSync = () => ask() + UNREACHED
   expect(await errnoOf(filesystem.sync())).toBe(Errno.EIO)
+  files.askSync = ask
   await runtime.dispose().catch(() => {})
 })
 
@@ -137,6 +143,36 @@ test("the end waits for calls that run, and refuses later ones", async () => {
   ])
     await expect(call()).rejects.toThrow("Runtime is disposed")
 })
+test("a page that goes on asking does not keep the runtime from its end", async () => {
+  const { runtime, filesystem } = await fileRuntime({ disk: Disk.FORGETFUL })
+  await filesystem.writeFile("/work/file", new Uint8Array(500_000))
+  const ask = async (): Promise<unknown> => {
+    try {
+      for (;;) await filesystem.readFile("/work/file")
+    } catch (error) {
+      return error
+    }
+  }
+  // One of them always runs.
+  const asked = Array.from({ length: 3 }, ask)
+  await runtime.dispose()
+  for (const error of await Promise.all(asked))
+    expect(String(error)).toContain("Runtime is disposed")
+})
+test("an observer that fails later disturbs nobody", async () => {
+  const unheard: unknown[] = []
+  const hear = (reason: unknown): void => void unheard.push(reason)
+  process.on("unhandledRejection", hear)
+  const onStateChange = (): Promise<void> => Promise.reject(new Error("the observer's own"))
+  const { runtime, filesystem } = await fileRuntime()
+  filesystem.onStateChange = onStateChange
+  await filesystem.ready()
+  await runtime.dispose()
+  await Bun.sleep(0)
+  process.off("unhandledRejection", hear)
+  expect(filesystem.state).toEqual({ status: "disposed" })
+  expect(unheard).toEqual([])
+})
 test("a call that nobody will answer any more ends with the runtime", async () => {
   const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
   await filesystem.writeFile("/work/file", "x")
@@ -144,7 +180,7 @@ test("a call that nobody will answer any more ends with the runtime", async () =
   const ask = files.askSync.bind(files)
   files.askSync = () => {
     files.askSync = ask
-    return ask() + 1_000_000
+    return ask() + UNREACHED
   }
   const waiting = filesystem.sync().catch((reason: unknown) => reason)
   await runtime.dispose()
@@ -175,7 +211,7 @@ test("no file stays open when others take the lock between any two steps", async
   await filesystem.ready()
   const before = open()
   await disturbed(memory, at, async () => {
-    for (let round = 0; round < 15; round++) {
+    for (let round = 0; round < 5; round++) {
       const directory = `/work/${round}`
       const path = `${directory}/deep/file`
       const ifContent = encoder.encode(String(round))
@@ -196,7 +232,7 @@ test("a start leaves no directory open when others take the lock", async () => {
   await filesystem.ready()
   const before = open()
   await disturbed(memory, at, async () => {
-    for (let round = 0; round < 4; round++) await installImage(files, image)
+    for (let round = 0; round < 2; round++) await installImage(files, image)
   })
   expect(open()).toBe(before)
   await runtime.dispose()

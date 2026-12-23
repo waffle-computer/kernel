@@ -1,6 +1,6 @@
 /** Reading and writing whole files, as a product does it. */
 import { afterEach, describe, expect, test } from "bun:test"
-import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
+import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { FileSizeLimitError } from "../../../../../vfs/runtime-bridge.ts"
 import { type Files, newStat, OpenFlag, ROOT_INO, USER } from "../../../core.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
@@ -51,7 +51,7 @@ describe.each([Disk.NONE, Disk.FORGETFUL])("with the disk %s", (disk) => {
   })
   test("calls that run together see whole contents only", async () => {
     const { filesystem } = await start({ disk })
-    const both = [pattern(600_000, 1), pattern(500_000, 2)]
+    const both = [pattern(300_000, 1), pattern(900_000, 2)]
     const hashes = both.map((bytes) => Bun.hash(bytes))
     await filesystem.writeFile("/work/file", both[0]!)
     const work = Array.from({ length: 12 }, async (_, turn) => {
@@ -60,7 +60,23 @@ describe.each([Disk.NONE, Disk.FORGETFUL])("with the disk %s", (disk) => {
       expect(hashes).toContain(Bun.hash(found!))
     })
     await Promise.all(work)
+    expect(hashes).toContain(Bun.hash((await filesystem.readFile("/work/file"))!))
   })
+})
+test("a read is of one moment, also when a program writes in the middle of it", async () => {
+  const { filesystem, files, others } = await start()
+  const [old, next] = [pattern(MIB, 1), pattern(MIB, 2)]
+  await filesystem.writeFile("/work/file", old)
+  const read = files.read.bind(files)
+  Object.assign(files, {
+    read: (...given: Parameters<Files["read"]>): number => {
+      const count = read(...given)
+      Object.assign(files, { read })
+      others.putNow("/work/file", next)
+      return count
+    },
+  })
+  expect(Bun.hash((await filesystem.readFile("/work/file"))!)).toBe(Bun.hash(next))
 })
 test("content belongs to the call from its start on", async () => {
   const { filesystem } = await start()
@@ -91,6 +107,13 @@ test("new files and directories belong to the programs' user", async () => {
   expect(whose("/opt/tool/bin")).toEqual([USER, USER, 0o755])
   for (const path of ["/opt", "/opt/tool", "/srv", "/srv/deep", "/srv/deep/er"])
     expect(whose(path)).toEqual([USER, USER, 0o755])
+  // Only root can make something in this one.
+  files.actFor(0, 0)
+  expect(files.mkdir(ROOT_INO, "/system", 0o755)).toBe(0)
+  await filesystem.writeFile("/system/file", "x")
+  await filesystem.mkdirp("/system/directory")
+  expect(whose("/system/file")).toEqual([USER, USER, 0o644])
+  expect(whose("/system/directory")).toEqual([USER, USER, 0o755])
 })
 test("a file that is there keeps its number, mode, owner and other names", async () => {
   const { filesystem, files } = await start()
@@ -143,7 +166,7 @@ test("a path that no file can have leaves nothing behind", async () => {
   ]
   for (const [path, errno] of cases) {
     const error = await filesystem.writeFile(path, "x").catch((reason: unknown) => reason)
-    expect([path, isVfsErrnoError(error) && error.errno]).toEqual([path, errno])
+    expect([path, error instanceof VfsErrnoError && error.errno]).toEqual([path, errno])
   }
   expect(await filesystem.listFiles("/work")).toEqual(["/work/plain"])
   expect(Array.from((await children(filesystem, "/work")).keys())).toEqual(["plain"])
@@ -204,7 +227,7 @@ test("a limit stops a file that is too large before it is read", async () => {
   expect(await filesystem.readFile("/work/missing", { maxBytes: 0 })).toBeUndefined()
 })
 test("a signal stops a read", async () => {
-  const { filesystem } = await start()
+  const { filesystem, files } = await start()
   await filesystem.writeFile("/work/file", pattern(MIB))
   const reason = new Error("not needed")
   await expect(
@@ -214,6 +237,16 @@ test("a signal stops a read", async () => {
   const read = filesystem.readFile("/work/file", { signal: stop.signal })
   stop.abort(reason)
   await expect(read).rejects.toBe(reason)
+  // In the middle of it.
+  const late = new AbortController()
+  const readOn = files.read.bind(files)
+  Object.assign(files, {
+    read: (...given: Parameters<Files["read"]>): number => {
+      late.abort(reason)
+      return readOn(...given)
+    },
+  })
+  await expect(filesystem.readFile("/work/file", { signal: late.signal })).rejects.toBe(reason)
 })
 
 test("files that are made when somebody reads them, devices and programs", async () => {
