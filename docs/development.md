@@ -63,12 +63,29 @@ same run. The suites live in `packages/waffle/tests/sim/`:
 
 Both check what a crash would leave before and after every disk request that writes.
 
+The other suites have the new kernel's volume, which is one file on disk (`packages/waffle/store/disk/`).
+They are in `packages/waffle/tests/sim/disk/`:
+
+- `disk` runs programs in one or more tabs while the disk loses, tears and refuses writes. It compares
+  every mount with a model. `cases.ts` has the histories that somebody wrote down.
+- `disk-order` has a disk that says a flush is done and still loses it. `disk-torn` and
+  `disk-torn-order` tear root records.
+- `disk-late` and its variants have one volume on such a disk, with a second power cut, an ended Worker
+  or a volume that is nearly full.
+- `disk-turns` and its variants have three tabs that take the volume from each other. `disk-roots` has
+  the two root records alone.
+- `disk-fixed` and `disk-left-out` try every power cut in a few short histories.
+
+`known.ts` lists what is wrong in the volume and not repaired yet. A test fails as soon as one of those
+is gone, so that the repair takes it off the list.
+
 ```sh
 bun run sim --seeds 0..99 --jobs 2          # search a range of seeds
 bun run sim --suite diskfs --seed 0x40      # repeat one seed
 bun run sim --suite diskfs --mutant early-sync   # put a known defect in and expect it to be found
 bun run sim --trace failure.min.jsonl       # repeat a recorded run, event for event
 bun run test:sim                            # the simulator's own tests, as CI runs them
+bun run sim:long --jobs 4                   # what takes too long for CI, see below
 ```
 
 A failure names the promise that broke. The command prints two traces: the run of the seed, and
@@ -89,6 +106,24 @@ bun run sim:sweep --history names --call "apply rename" --verbose
 A campaign also fails when a declared check never ran or a declared rare state was never reached.
 When a program needs another browser global, add it to `allowlist.ts` together with its simulated
 version. Never let a program reach the host.
+
+### Run the simulator for hours
+
+`bun run sim:long` is for a new version of the volume or of its lock. It runs many more seeds of
+every disk suite, every pair of torn root records, and every fixed case again with one more crash or
+failure at each of its steps. That is about five hours of work for one process. It stops at the first
+failure and prints the seed or the case, and the command that repeats it.
+
+The seeds begin at a number from the hash of the commit, so a new commit gets new ones and a repeated
+run gets the same. `--seed` chooses another number, `--list` prints the parts, `--only` runs some of
+them, and `--seconds 60` shows each for a minute.
+
+### Plant a fault
+
+Every suite lists faults that it has to find, as a piece of the code and what replaces it. When a
+change touches such a line, the suite says that it cannot find the text. Write the new line into the
+list in the same commit. `test:sim` plants all of them but two. `freed-block-waits-for-one-flush-less`
+and `left-out-commits-come-back` show in about one seed of a hundred, so only `sim:long` plants them.
 
 ## Run the browser suites
 

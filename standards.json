@@ -306,7 +306,9 @@
         "exports"
       ],
       // The kernel's test runner finds the cases of each folder and imports them by path.
-      "packages/waffle/tests/programs/*/{,*.}cases.ts": ["exports"]
+      "packages/waffle/tests/programs/*/{,*.}cases.ts": ["exports"],
+      // The simulator builds these programs by path, and calls what they export.
+      "packages/waffle/tests/sim/disk/**/*-program.ts": ["exports"]
     },
     "tags": ["-@browserEntry", "-@compileFixture", "-@public"],
     // `standards` comes from @shaulavo/standards in the monorepo root package.json; the host
@@ -326,7 +328,10 @@
         "entry": [
           "**/*.test.ts",
           // The simulator's suites, and the programs they build by path.
-          "tests/sim/{main,suites.sim}.ts",
+          "tests/sim/{main,long,suites.sim}.ts",
+          "tests/sim/disk/**/*{.sim,-program}.ts",
+          // For work on what the suites of the disk try.
+          "tests/sim/disk/{case,rates,sweep,torn-pairs}.ts",
           "tests/sim/diskfs/{volume,kernel,page}-program.ts",
           "tests/sim/diskfs/sweep/main.ts",
           // The new kernel and its file store, until the runtime starts them.

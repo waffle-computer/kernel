@@ -174,7 +174,9 @@ jobs:
             simulator:
               - "tools/waffle-sim/**"
               - "packages/waffle/tests/sim/**"
-              - "packages/waffle/{core,memory,proc,testing,vfs}/**"
+              - "packages/waffle/{core,kernel,memory,proc,store,testing,vfs}/**"
+              - "packages/waffle/tests/{kernel,store}/**"
+              - "lab/**"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"

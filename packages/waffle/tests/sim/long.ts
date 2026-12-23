@@ -1,0 +1,59 @@
+import { join } from "node:path"
+import { parseArgs } from "node:util"
+import { diskParts } from "./disk/long.ts"
+import { parseSeed, type Seed } from "./engine.ts"
+import { type Part, runParts } from "./long-run.ts"
+
+const USAGE = `Usage: bun run sim:long [options]
+
+  --seed SEED       the first seed (default: from the hash of the commit)
+  --jobs N          share every part between N processes (default 4)
+  --only NAME,…     only the parts with these words in their names
+  --seconds S       go to the next part after S seconds (default: when it is done)
+  --list            print the names of all parts
+  --out DIR         where the traces of failures go`
+
+const parts: readonly Part[] = diskParts
+
+/** As many digits of a hash as fit into a seed, with room to count on. */
+const SEED_DIGITS = 15
+/** A new commit gets new seeds, and the same one the same again. */
+async function seedOfCommit(): Promise<Seed> {
+  const commit = await Bun.$`git rev-parse HEAD`
+    .cwd(import.meta.dir)
+    .nothrow()
+    .quiet()
+    .text()
+  if (commit === "") throw new Error("This is no git checkout, so say which seed to begin with")
+  return parseSeed(`0x${commit.slice(0, SEED_DIGITS)}`)
+}
+
+async function main(): Promise<boolean> {
+  const { values } = parseArgs({
+    options: {
+      seed: { type: "string" },
+      jobs: { type: "string", default: "4" },
+      only: { type: "string", default: "" },
+      seconds: { type: "string", default: "Infinity" },
+      list: { type: "boolean", default: false },
+      out: { type: "string", default: join(import.meta.dir, "failures") },
+      help: { type: "boolean", default: false },
+    },
+  })
+  const words = values.only.split(",")
+  const chosen = parts.filter(({ name }) => words.some((word) => name.includes(word)))
+  if (values.help) console.log(USAGE)
+  else if (values.list) console.log(chosen.map(({ name }) => name).join("\n"))
+  if (values.help || values.list) return true
+  if (chosen.length === 0) throw new Error(`No part has ${values.only} in its name`)
+  return runParts(chosen, {
+    seed: values.seed === undefined ? await seedOfCommit() : parseSeed(values.seed),
+    jobs: Number(values.jobs),
+    seconds: Number(values.seconds),
+    out: values.out,
+  })
+}
+
+// Whoever stops this also stops the processes that it has started.
+for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => process.exit(1))
+if (!(await main())) process.exitCode = 1
