@@ -4,7 +4,8 @@
  */
 import { Files } from "../combined/files.ts"
 import { Kernel } from "../combined/kernel/kernel.ts"
-import { type KernelLayout, MAX_WORKERS } from "../combined/kernel/layout.ts"
+import { MAX_WORKERS } from "../combined/kernel/layout.ts"
+import type { KernelLayout } from "../combined/kernel/memory.ts"
 import { LockTaken, SharedLock } from "../files/src/shared/lock.ts"
 
 const STEPS_MOST = 200
