@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { prepareSubject, runCase, type Subject } from "../engine.ts"
-import { newVolume, newVolumeTorn } from "./cases.ts"
+import { firstRecordCut, newVolume, newVolumeTorn } from "./cases.ts"
 import { OrderCheck } from "./checks.ts"
 import { Known } from "./known.ts"
 import { Survival } from "./medium.ts"
@@ -8,14 +8,25 @@ import { youngVolumeRefused } from "./mutants.ts"
 import { sameFate } from "./order.ts"
 import type { DiskInput } from "./scenario.ts"
 import { HANG_MS } from "./seed-tests.ts"
-import { orderSuite } from "./suite.ts"
-import { notesOf } from "./trace.ts"
+import { diskSuite, orderSuite } from "./suite.ts"
+import { notesOf, runInput } from "./trace.ts"
 
-/** At every power cut the first so many writes of each flush arrive, or none of a flush that has only as many. */
+/** At every power cut the first so many writes of each flush arrive, or none of a flush that has fewer. */
 const firstOnes = (subject: Subject, input: DiskInput, count: number) =>
   runCase(subject, { seed: 0n, input, decisions: sameFate(Survival.FIRST, count) })
 /** In the first flush with a commit, the contents come before the root record. */
 const [CONTENTS, CONTENTS_AND_ROOT] = [1, 2] as const
+
+// When one of the next two is not reached any more, it is repaired. Then take it out of `known.ts`.
+test(
+  "a new volume whose first root record was cut does not open, which is known",
+  async () => {
+    const report = await runInput(await prepareSubject(diskSuite), firstRecordCut)
+    expect(report.violation).toBeUndefined()
+    expect(report.coverage.sometimes[Known.FIRST_RECORD_CUT]).toBeGreaterThan(0)
+  },
+  HANG_MS,
+)
 
 test(
   "a new volume that has only a piece of a root record left does not open, which is known",
@@ -24,11 +35,11 @@ test(
     const report = await firstOnes(code, newVolumeTorn, CONTENTS_AND_ROOT)
     expect(report.violation).toBeUndefined()
     const notes = notesOf(report).map((note) => JSON.stringify(note))
+    const answered = notes.findIndex((note) => /sync of state [1-9]\d* answers 0/.test(note))
+    expect(answered).toBeGreaterThan(-1)
+    // Also when a sync has been answered.
     const last = notes.findLastIndex((note) => note.includes(Known.FIRST_FLUSHES_LOST))
-    // Also after a sync was answered. When it is not reached any more, it is repaired. Then take it out of `known.ts`.
-    expect(last).toBeGreaterThan(
-      notes.findIndex((note) => /sync of state [1-9]\d* answers 0/.test(note)),
-    )
+    expect(last).toBeGreaterThan(answered)
   },
   HANG_MS,
 )

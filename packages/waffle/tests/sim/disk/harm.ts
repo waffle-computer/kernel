@@ -18,7 +18,7 @@ const Harm = {
   /** The disk has put something else there. */
   STRANGER: "with what belongs elsewhere",
 } as const
-export type Harm = (typeof Harm)[keyof typeof Harm]
+type Harm = (typeof Harm)[keyof typeof Harm]
 /** Most bits of a block say something else than its neighbours, so one is not enough. */
 const FLIPS = 8
 const HARMS: readonly Harm[] = Array.from({ length: FLIPS }, (): Harm => Harm.FLIPPED).concat(

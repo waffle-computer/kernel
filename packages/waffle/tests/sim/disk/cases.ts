@@ -296,6 +296,12 @@ const onLooseDisk = (...faults: readonly Fault[]): DiskInput => ({
 export const newVolume = onLooseDisk()
 export const newVolumeTorn = onLooseDisk(tears(1, WITH_MARK))
 
+/** On a disk that keeps what a flush has saved: of the first root record only two bytes arrive, before anything is saved. */
+export const firstRecordCut = scenario(
+  CHROMIUM,
+  turn([write, sync], { faults: [tears(0, 2, { kind: FaultKind.TORN_ENDED, times: FOREVER })] }),
+)
+
 /** Orders of events that were found by reading, each as small as it gets. */
 export const cases = {
   /** The tab goes before the flush of a commit. The next one shows that commit, and has nothing to save. */
