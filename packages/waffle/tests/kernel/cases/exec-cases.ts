@@ -33,6 +33,10 @@ export const EXEC_CASES: readonly Script[] = [
     "mkdir d; cd d; execs scripts; cd ..; rm -r d",
     `${script("./plain").repeat(2)}spawn: ok\n${script(String.raw`./caf\xc3\xa9 \xff`)}${script("./outer", "./plain", "a  b")}execve: ELOOP\nspawn circle: ELOOP\nexecve: ENOENT\nexecve: ENOEXEC\nexecve: ENOEXEC\n3 [${SELF}] [show] [./plain] | A=1 A=2\n`,
   ],
+  [
+    "execs places",
+    "nothing asked: group inherited, session inherited, terminal of others\na group of its own: group of its own, session inherited, terminal of others\nthe group of another child: group asked for, session inherited, terminal of others\na session, and the terminal it opens: group of its own, session of its own, terminal of its own\na session without the terminal: group of its own, session of its own, terminal of others\nids reset: group inherited, session inherited, terminal of others\na group that is gone: EPERM\na negative group: EINVAL\nboth: EPERM\nchildren left: none\n",
+  ],
   // The copy was never run before, so the call waits while it is compiled.
   ["cp /usr/bin/execs copy; execs changing ./copy; rm copy", "3 [name] [show] [as it was] |\n"],
 ]

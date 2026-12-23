@@ -99,7 +99,7 @@ export type FileAction =
     }
   | { readonly kind: FileActionKind.DUP2; readonly source: number; readonly fd: number }
   | { readonly kind: FileActionKind.CHDIR; readonly path: string }
-/** What the child does before its program starts: the signals, then the file actions, then the search. */
+/** What the child does before its program starts: the signals, its session, its group, the file actions, then the search. */
 export interface SpawnRequest extends ExecRequest {
   /** Directories to look in, separated by colons, when `executable` is a bare name. */
   readonly search: string | undefined
@@ -108,6 +108,10 @@ export interface SpawnRequest extends ExecRequest {
   readonly signalMask: bigint | undefined
   /** The signals to stop ignoring. */
   readonly signalDefault: bigint
+  /** The child begins a session, and with it a group. */
+  readonly beginsSession: boolean
+  /** The group it goes to, or 0 for one of its own. Undefined leaves it in that of its parent. */
+  readonly group: number | undefined
 }
 
 export interface Calls<P> {

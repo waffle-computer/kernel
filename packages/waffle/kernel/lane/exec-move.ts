@@ -7,7 +7,7 @@ import { isRecord } from "../abi/exec-request.ts"
 import { E2BIG, EFAULT, type Guest } from "../abi/wire.ts"
 
 const POINTER_BYTES = 4
-const RECORD_BYTES = 28
+const RECORD_BYTES = 36
 /** Where the record has pointers, see `abi/exec-request.ts`. */
 enum Field {
   PATH = 0,

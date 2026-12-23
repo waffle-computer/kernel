@@ -34,8 +34,18 @@ enum SpawnField {
   ACTIONS = 16,
   MASK = 20,
   DEFAULT = 24,
-  BYTES = 28,
+  FLAGS = 28,
+  GROUP = 32,
+  BYTES = 36,
 }
+/** Those of libc's `posix_spawn` flags that the kernel is asked for. */
+enum SpawnFlag {
+  /** A process has one user and one group here, so there is nothing to reset. */
+  RESETIDS = 1,
+  SETPGROUP = 2,
+  SETSID = 128,
+}
+const KNOWN_FLAGS = SpawnFlag.RESETIDS | SpawnFlag.SETPGROUP | SpawnFlag.SETSID
 /** JSON is always longer, so the length says which of the two a request is. Its first byte cannot: that is part of an address. */
 export const isRecord = (size: number): boolean => size <= SpawnField.BYTES
 /** musl's `struct fdop`. */
@@ -137,12 +147,16 @@ export function readSpawn(guest: Guest, at: number, size: number): SpawnRequest 
   const mask = view.getUint32(at + SpawnField.MASK, true)
   const defaults = view.getUint32(at + SpawnField.DEFAULT, true)
   if (!guest.holds(mask, 8) || !guest.holds(defaults, 8)) return -EFAULT
+  const flags = view.getUint32(at + SpawnField.FLAGS, true)
+  if (flags & ~KNOWN_FLAGS) return -EINVAL
   return {
     ...exec,
     search,
     fileActions,
     signalMask: mask === 0 ? undefined : view.getBigUint64(mask, true),
     signalDefault: defaults === 0 ? 0n : view.getBigUint64(defaults, true),
+    beginsSession: (flags & SpawnFlag.SETSID) !== 0,
+    group: flags & SpawnFlag.SETPGROUP ? view.getInt32(at + SpawnField.GROUP, true) : undefined,
   }
 }
 /** libc keeps the newest action first. Their paths take up no more than a list of arguments may. */

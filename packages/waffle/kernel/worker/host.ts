@@ -1339,7 +1339,15 @@ export abstract class Host implements Lifecycle {
     if (request.signalMask !== undefined)
       calls.setSignalMask(child, MaskChange.Set, request.signalMask)
     p.preparing = { request, child, done: 0 }
-    return 0
+    const errno = this.setPlace(child, request)
+    if (errno < 0) this.giveUp(p, p.preparing)
+    return errno
+  }
+  /** Gives a spawned child its session and its group, in the order of Linux's C libraries. 0, or why not. */
+  private setPlace(child: Task, { beginsSession, group }: SpawnRequest): number {
+    const session = beginsSession ? this.calls.setsid(child) : 0
+    if (session < 0) return session
+    return group === undefined ? 0 : this.calls.setpgid(child, 0, group)
   }
   /** Do what is left for the child. `GONE` when its program can start, `BLOCK` when `p` has to wait first, or why it cannot. */
   private prepare(p: Task, preparing: Preparing): number {

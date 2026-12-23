@@ -266,17 +266,73 @@ static int changing(char *program) {
   return 1;
 }
 
+/* The child: where it is, and whether this terminal is its own. */
+static int place(int asked) {
+  pid_t group = getpgrp(), session = getsid(0);
+  printf("group %s, session %s", group == getpid() ? "of its own" : group == asked ? "asked for" : "inherited",
+         session == getpid() ? "of its own" : "inherited");
+  printf(", terminal %s\n", tcgetpgrp(0) == group ? "of its own" : "of others");
+  return 0;
+}
+static void starts_at(const char *what, short flags, pid_t group, pid_t asked, char *terminal, int more) {
+  char number[16];
+  char *argv[] = {"name", "place", number, NULL}, *envp[] = {NULL};
+  posix_spawn_file_actions_t list;
+  posix_spawnattr_t attributes;
+  snprintf(number, sizeof number, "%d", asked);
+  posix_spawnattr_init(&attributes);
+  posix_spawnattr_setflags(&attributes, flags);
+  posix_spawnattr_setpgroup(&attributes, group);
+  posix_spawn_file_actions_init(&list);
+  posix_spawn_file_actions_addopen(&list, 0, terminal, O_RDWR | more, 0);
+  printf("%s: ", what);
+  int error = start(&list, &attributes, self, argv, envp);
+  if (error) printf("%s\n", error == EPERM ? "EPERM" : error == EINVAL ? "EINVAL" : strerror(error));
+  posix_spawn_file_actions_destroy(&list);
+}
+static int places(void) {
+  enum { GROUP = POSIX_SPAWN_SETPGROUP, SESSION = POSIX_SPAWN_SETSID };
+  int master = posix_openpt(O_RDWR | O_NOCTTY), hold[2];
+  if (master < 0 || grantpt(master) || unlockpt(master) || pipe(hold)) return 1;
+  char *terminal = ptsname(master), byte;
+  pid_t other = fork();
+  if (other == 0) {
+    close(hold[1]);
+    read(hold[0], &byte, 1);
+    _exit(0);
+  }
+  setpgid(other, other);
+  pid_t gone = fork();
+  if (gone == 0) _exit(0);
+  waitpid(gone, NULL, 0);
+  starts_at("nothing asked", 0, other, other, terminal, O_NOCTTY);
+  starts_at("a group of its own", GROUP, 0, other, terminal, O_NOCTTY);
+  starts_at("the group of another child", GROUP, other, other, terminal, O_NOCTTY);
+  starts_at("a session, and the terminal it opens", SESSION, 0, other, terminal, 0);
+  starts_at("a session without the terminal", SESSION, 0, other, terminal, O_NOCTTY);
+  starts_at("ids reset", POSIX_SPAWN_RESETIDS, 0, other, terminal, O_NOCTTY);
+  starts_at("a group that is gone", GROUP, gone, other, terminal, O_NOCTTY);
+  starts_at("a negative group", GROUP, -1, other, terminal, O_NOCTTY);
+  starts_at("both", GROUP | SESSION, 0, other, terminal, O_NOCTTY);
+  close(hold[1]);
+  waitpid(other, NULL, 0);
+  printf("children left: %s\n", waitpid(-1, NULL, WNOHANG) < 0 && errno == ECHILD ? "none" : "some");
+  return 0;
+}
+
 int main(int argc, char **argv) {
   const char *what = argc > 1 ? argv[1] : "";
   if (!strcmp(what, "show")) return show(argc, argv);
   if (!strcmp(what, "sum")) return sum(argc, argv);
   if (!strcmp(what, "state")) return state();
+  if (!strcmp(what, "place")) return place(atoi(argv[2]));
   self = getenv("EXECS_SELF");
   if (!self) self = "/usr/bin/execs";
   if (!strcmp(what, "bytes")) return bytes();
   if (!strcmp(what, "bad")) return bad();
   if (!strcmp(what, "many")) return many(atoi(argv[2]), atoi(argv[3]));
   if (!strcmp(what, "actions")) return actions();
+  if (!strcmp(what, "places")) return places();
   if (!strcmp(what, "search")) return search();
   if (!strcmp(what, "scripts")) return scripts();
   if (!strcmp(what, "changing")) return changing(argv[2]);

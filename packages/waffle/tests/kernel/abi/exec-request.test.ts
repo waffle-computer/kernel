@@ -21,7 +21,7 @@ import {
 
 const PAGE = 65536
 const EXEC_BYTES = 12
-const SPAWN_BYTES = 28
+const SPAWN_BYTES = 36
 
 /** A program's memory, filled from the bottom. */
 class Memory {
@@ -168,10 +168,15 @@ test("spawn reads the actions in order, the search path and the signal sets", ()
     actions: number,
     mask = 0,
     defaults = 0,
+    flags = 0,
+    group = 0,
   ): ReturnType<typeof readSpawn> =>
     readSpawn(
       memory.guest,
-      memory.words(memory.string("prog"), memory.list("prog"), 0, search, actions, mask, defaults),
+      memory.words(
+        ...[memory.string("prog"), memory.list("prog"), 0, search, actions],
+        ...[mask, defaults, flags, group],
+      ),
       SPAWN_BYTES,
     )
   const request = spawn(memory.string("/a::/b"), newest, sets, sets + 8)
@@ -189,7 +194,16 @@ test("spawn reads the actions in order, the search path and the signal sets", ()
     fileActions: [],
     signalMask: undefined,
     signalDefault: 0n,
+    beginsSession: false,
+    group: undefined,
   })
+  const [IDS, GROUP, SESSION] = [1, 2, 128]
+  const place = (flags: number, group: number): unknown => spawn(0, 0, 0, 0, flags, group)
+  expect(place(SESSION, 7)).toMatchObject({ beginsSession: true, group: undefined })
+  expect(place(GROUP, 0)).toMatchObject({ beginsSession: false, group: 0 })
+  expect(place(IDS | GROUP | SESSION, -1)).toMatchObject({ beginsSession: true, group: -1 })
+  // Whoever asks for more than the kernel knows hears of it.
+  expect(place(SESSION | 64, 0)).toBe(-EINVAL)
   expect(spawn(0, action(0, 99, 0))).toBe(-ENOSYS)
   expect(spawn(0, PAGE - 4)).toBe(-EFAULT)
   expect(spawn(PAGE, 0)).toBe(-EFAULT)
