@@ -598,11 +598,13 @@ export class NetHelper {
     this.connections.set(id, { data: () => {}, end, error: fail })
     const reader: SocketSink = {
       data: (bytes) => {
+        // The sink owns the bytes and may transfer them, which leaves this view empty.
+        const { length } = bytes
         const receipt = state === PreviewState.Open ? sink.data(bytes) : undefined
-        if (!receipt) socket?.consumed(bytes.length)
+        if (!receipt) socket?.consumed(length)
         else
           void receipt.then(
-            () => socket?.consumed(bytes.length),
+            () => socket?.consumed(length),
             (error: unknown) => fail(String(error)),
           )
       },
@@ -993,8 +995,10 @@ export class NetHelper {
     if (outbound) return outbound.write(data)
     const sink = this.connections.get(id)
     if (!sink) return ERROR
+    // The sink may transfer the bytes, which leaves this view empty.
+    const { length } = data
     sink.data(data)
-    return data.length
+    return length
   }
 
   private executeTcp(req: Exclude<TcpRequest, UnixRequest>): [number, number] {
