@@ -135,12 +135,12 @@ const cases: readonly Case[] = [
   {
     name: "a poll for room wakes when somebody reads",
     script: "polls room; echo status $?",
-    out: lines("full: nothing", "it says out", "read: no more", "exited with 0", "status 0"),
+    out: lines("full: nothing", "it says nothing", "read: out", "exited with 0", "status 0"),
   },
   {
     name: "a poll for room or input wakes when somebody reads",
     script: "polls room-or-input; echo status $?",
-    out: lines("full: nothing", "it says out", "read: no more", "exited with 0", "status 0"),
+    out: lines("full: nothing", "it says nothing", "read: out", "exited with 0", "status 0"),
   },
   {
     name: "a poll of three terminals sleeps until one has input",
@@ -204,6 +204,8 @@ const cases: readonly Case[] = [
     out: lines(
       "before the first byte: nothing",
       'then "ab", after its time: 1',
+      "exited with 0",
+      'three bytes: nothing, four: "abcd"',
       "exited with 0",
       "status 0",
     ),
@@ -282,7 +284,7 @@ const cases: readonly Case[] = [
       'echo "^C"',
       'echo "^\\"',
       'echo "^Z"',
-      "signals 2 ",
+      "signals 2 3 20 ",
       'the line: "Z\\n"',
       "exited with 0",
       "status 0",
