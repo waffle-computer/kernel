@@ -23,7 +23,7 @@ import type { RustCore } from "./core.ts"
 import { CheckedCore } from "./checked.ts"
 
 const WORKERS = [1, 2] as const
-const PROCESSES = 64
+const PROCESSES = 32
 const CACHE_PAGES = 512
 const PAGE = 65536
 /** More than a pipe holds. */
@@ -61,6 +61,15 @@ class Dice {
   }
 }
 
+/** Chromium has room for about a hundred memories at once, so those of programs that have ended are used again. */
+const memories: WebAssembly.Memory[] = []
+function cleanMemory(): WebAssembly.Memory {
+  const memory = memories.pop()
+  if (!memory) return new WebAssembly.Memory({ initial: GUEST_PAGES, maximum: GUEST_PAGES })
+  new Uint8Array(memory.buffer).fill(0)
+  return memory
+}
+
 /** A process or thread, with a memory of its own. */
 interface Runner {
   readonly task: Task
@@ -73,6 +82,8 @@ interface Runner {
   doing?: Name
   /** How its last call ended. */
   said: string
+  /** A call of its threw, and that ends a program. */
+  hasFailed: boolean
   /** Handlers that ran. */
   readonly handled: number[]
 }
@@ -115,12 +126,12 @@ class Side {
     const { calls, kernel } = worker
     const placement = jspiPlacement(calls as Calls<Task>, (p) => this.sleep(worker, p))
     const wanted = NAMES.map((name) => ({ module: IMPORTS[name][0] as string, name: IMPORTS[name][1] as string })).concat(THREADS)
-    const place = makePlace({ wanted, outside: { initial: GUEST_PAGES, maximum: GUEST_PAGES } }, calls, placement, kernel.core as RustCore | undefined)
+    const place = makePlace({ wanted }, calls, placement, kernel.core as RustCore | undefined, cleanMemory())
     place.guest.bind(place.memory!)
     place.seat.proc = task
     place.beside?.enter(task.slot)
     const runner: Runner = {
-      task, place, worker, busy: false, said: "", handled: [],
+      task, place, worker, busy: false, said: "", hasFailed: false, handled: [],
       calls: Object.fromEntries(NAMES.map((name) => [name, Jspi.promising(wrapped(IMPORTS[name][2], place.imports[IMPORTS[name][0]]![IMPORTS[name][1]] as WebAssembly.ImportValue))])) as Runner["calls"],
     }
     // Its handlers only say that they ran. Those of signals with an odd number let the call go on.
@@ -149,7 +160,10 @@ class Side {
       runner.busy = false
       runner.said = said
     }
-    runner.calls[name](...(given as number[])).then((result) => over(String(result)), (error) => over(error === LEAVE ? "left" : (error as Error).name))
+    runner.calls[name](...(given as number[])).then((result) => over(String(result)), (error) => {
+      over(error === LEAVE ? "left" : (error as Error).name)
+      runner.hasFailed = error !== LEAVE && slot !== 0
+    })
     await this.settle(runner)
   }
   private async settle(runner: Runner): Promise<void> {
@@ -173,10 +187,15 @@ class Side {
     }
     this.wrong.push("somebody is always woken")
   }
-  /** End one process whose program has left. */
+  /** End one process whose program has left or failed. */
   private bury(): boolean {
-    for (const { task, busy, worker: { calls, kernel } } of this.runners.values()) {
-      if (busy || !calls.gone(task)) continue
+    for (const { task, busy, hasFailed, worker: { calls, kernel } } of this.runners.values()) {
+      if (busy) continue
+      if (hasFailed) {
+        this.end(task.slot, signaled(Signal.SEGV))
+        return true
+      }
+      if (!calls.gone(task)) continue
       const why = kernel.proc(task.slot, P.Kill)
       this.end(task.slot, task.over ?? signaled(why > 0 ? why : 0))
       return true
@@ -184,10 +203,11 @@ class Side {
     return false
   }
   end(slot: number, status: number): void {
-    const { worker: { kernel } } = this.runners.get(slot)!
+    const { worker: { kernel }, place, busy } = this.runners.get(slot)!
     this.runners.delete(slot)
     this.woken.delete(slot)
     kernel.end(slot, status)
+    if (!busy) memories.push(place.memory!)
   }
   fork(slot: number, moves: boolean): number {
     const { worker } = this.runners.get(slot)!
