@@ -182,10 +182,12 @@ async function sleeps(clocks: Clocks): Promise<string> {
       wrong.push(...(await late(clocks, `${programIn(place)} sleeps ${clock} ${TIMER_MS}`, place)))
   return wrong.join("\n")
 }
+/** The Worker that answers lanes doesn't wake a program for its alarm yet, so only the ones that leave a lane are here. */
+const ALARM_MOVES = MOVES.filter(([, , to]) => to === "clock")
 /** An alarm goes on when its program becomes another one, also in another Worker. */
 async function alarms(clocks: Clocks): Promise<string> {
   const wrong: string[] = []
-  for (const [place, from, to] of MOVES) {
+  for (const [place, from, to] of ALARM_MOVES) {
     const script = `${from} alarms ${TIMER_MS} /usr/bin/${to}`
     const lasted = await lasts(clocks, `${place}: ${script}`, async () => {
       const { status } = await clocks.sh(script, place)

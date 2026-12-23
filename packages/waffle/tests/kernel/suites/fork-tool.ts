@@ -15,6 +15,8 @@ import type { TestRun } from "../runner/test-run.ts"
 const TOOL = "/wafflify.wasm"
 /** Prepares large programs that somebody has brought along. */
 const ADMISSION = "/admission-worker.js"
+/** Adds an empty section to a copy of a program, because the kernel knows its own programs by their bytes. */
+const CHANGE = "printf '\\0\\2\\1x' >>/work/large"
 const FORKER = "/usr/bin/forker"
 const LIMIT_MS = 40_000
 /** How long the page waits for the tool here. */
@@ -212,7 +214,7 @@ async function noAdmission(tool: ToolPage): Promise<string> {
   await tool.begin([])
   const { page } = tool
   const run = (): Promise<Ended> =>
-    page.sh("cp /usr/bin/dash /work/large; /work/large -c 'echo ran'")
+    page.sh(`cp /usr/bin/dash /work/large; ${CHANGE}; /work/large -c 'echo ran'`)
   tool.missing = ADMISSION
   const without = await run()
   tool.missing = undefined
