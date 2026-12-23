@@ -6,6 +6,7 @@ import { Engine } from "../../kernel/runner/names.ts"
 import { CLEAR } from "../../kernel/runner/page.ts"
 import type { Tab, Tabs } from "../../kernel/runner/tabs.ts"
 import {
+  expectFree,
   FILE,
   isKept,
   openPage,
@@ -118,7 +119,11 @@ const live: PageCase = {
   },
 }
 
-/** What is left when the start from before the clear goes on, beside a tab that opens after it. */
+/**
+ * What is left when the start from before the clear goes on, beside a tab that opens after it. A start that has compared the
+ * root just before the clear looks for its file through a directory that is gone. Chromium before 161 then deletes the
+ * files of the new tab, which has to hear at its end that they aren't saved. Nothing else may lose them.
+ */
 async function clearedDuring(
   t: Tabs,
   volume: string,
@@ -139,23 +144,32 @@ async function clearedDuring(
   await old.call("go")
   // It may wait for the lock now.
   const early = await soon(starting)
-  if (isFirst) {
-    const unsaved = await next.call("stop")
-    t.check("the new tab can save", unsaved === null, unsaved)
-  }
+  const lost = isFirst ? await next.call("stop") : null
   const failed = early ? early.value : await starting
   if (failed === null) t.check("it shows no old files", !(await isKept(old)), "kept")
   const unsaved = await old.call("stop")
   t.check("the old one ends well too", unsaved === null, { failed, unsaved, isFirst })
   await old.close()
+  if (lost) return expectCured(t, next, volume, lost)
   if (isFirst) return expectNew(t, volume)
   await expectUsable(t, await startedOrCleared(t, next, volume, opening), volume)
 }
+/** The tab couldn't save. Once it is closed and the site is cleared again, the volume works. */
+async function expectCured(t: Tabs, tab: StorePage, volume: string, lost: Told): Promise<void> {
+  t.check("only Chromium loses the files of the new tab", t.engine === Engine.Chromium, lost)
+  await tab.close()
+  await clear(t)
+  const page = await openPage(t)
+  await expectFree(t, page)
+  const failed = await page.call("start", volume)
+  t.check("a start after a second clear works", failed === null, failed)
+  await expectUsable(t, page, volume)
+}
 const during = PLACES.map((place): PageCase => ({
-  name: `a clear during a start (${place}) ends it or gives it an empty volume, and a new tab's files stay`,
+  name: `a clear during a start (${place}) ends it or gives it an empty volume, and no file of a new tab is lost in silence`,
   work: (t, volume) => clearedDuring(t, volume, place, 1),
 })).concat({
-  name: "two clears during one start end it or give it an empty volume, and a new tab's files stay",
+  name: "two clears during one start end it or give it an empty volume, and no file of a new tab is lost in silence",
   work: (t, volume) => clearedDuring(t, volume, Trouble.PAUSE_NAMES, 2),
 })
 
