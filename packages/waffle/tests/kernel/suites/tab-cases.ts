@@ -2,6 +2,7 @@
  * What happens to running programs when their tab is hidden, closed or loaded again, when the site's data is cleared, and
  * when WebKit's network process starts anew.
  */
+import { navigateTestPage } from "../../../testing/browser-navigation.ts"
 import { Engine } from "../runner/names.ts"
 import { CLEAR } from "../runner/page.ts"
 import type { Tab, Tabs } from "../runner/tabs.ts"
@@ -301,7 +302,7 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     await t.record(first)
     const page = await t.context.newPage()
     const from = Date.now()
-    await page.goto(`${t.url}clear`)
+    await navigateTestPage(page, `${t.url}clear`)
     const clearMs = Date.now() - from
     await t.until(first, "cleared")
     await t.until(second, "cleared")
