@@ -1,24 +1,22 @@
 //! Open files: `open`, `dup` and `close`. Each is one change under the lock. What is rare goes back to TypeScript with nothing
 //! changed: full tables, terminals, FIFOs, files whose bytes are elsewhere, and files that somebody watches or has locked.
-use crate::area::Area;
-use crate::calls::{Caller, FD_BYTES, file_row, is_stored};
-use crate::change::{Change, head};
+use ground::area::Area;
+use crate::calls::{Caller, FD_BYTES, is_stored};
+use ground::change::Change;
+use ground::rows::*;
+use ground::undo::Notes;
 use crate::create::*;
-use crate::at;
-use crate::host;
-use crate::layout::{access, device, file, file_kind, file_type, global, handle, head as header, inode, kept_rows, kernel, kernel_errno, open_flag as flag, proc, store, store_errno as errno};
+use ground::host;
+use abi::layout::{access, device, fd_flag, file, file_kind, file_type, global, handle, head as header, inode, kept_rows, kernel, kernel_errno, may, open, open_flag as flag, proc, store, store_errno as errno};
 use crate::path::*;
 use crate::stat::{Question, is_current};
-use crate::table::*;
+use ground::table::*;
 
 const PERMISSIONS: i32 = 0o777;
-const NEEDS_CLOCK: i32 = flag::CREAT | flag::TRUNC;
 /// What a program passes, and what of it goes to the descriptor and to the file row.
-const CLOEXEC: i32 = 64;
 const FOR_STORE: i32 = flag::CREAT | flag::DIRECTORY | flag::EXCL | flag::TRUNC | flag::PATH;
-const APPEND: i32 = 1;
 /// What `O_PATH` leaves of the other flags.
-const PATH_FLAGS: i32 = flag::PATH | flag::DIRECTORY | CLOEXEC;
+const PATH_FLAGS: i32 = flag::PATH | flag::DIRECTORY | open::CLOEXEC;
 
 #[derive(Clone, Copy)]
 pub struct Wanted {
@@ -45,15 +43,15 @@ impl Wanted {
     /// What of a file's permissions it takes.
     #[inline(always)]
     fn permission(self) -> i32 {
-        let read = if self.access & access::READ != 0 { May::READ } else { 0 };
-        read | if self.writes() || self.has(flag::TRUNC) { May::WRITE } else { 0 }
+        let read = if self.access & access::READ != 0 { may::READ } else { 0 };
+        read | if self.writes() || self.has(flag::TRUNC) { may::WRITE } else { 0 }
     }
     /// The store's flags, as its handle keeps them.
     #[inline(always)]
     fn for_store(self, follow: bool) -> i32 {
         let read = if self.access & access::READ != 0 { flag::READ } else { 0 };
         let write = if self.writes() { flag::WRITE } else { 0 };
-        let append = if self.fd_flags & APPEND != 0 { flag::APPEND } else { 0 };
+        let append = if self.fd_flags & fd_flag::APPEND != 0 { flag::APPEND } else { 0 };
         self.flags & FOR_STORE | read | write | append | if follow { 0 } else { flag::NOFOLLOW }
     }
 }
@@ -64,7 +62,7 @@ pub fn open(me: Caller, question: Question, wanted: Wanted) -> i32 {
     // The clock is JavaScript, so it is read before the lock is taken.
     let ms = if wanted.has(flag::CREAT) { host::now() } else { 0.0 };
     let Some(mut change) = Change::begin(me.worker) else {
-        return NOT_HERE;
+        return BUSY;
     };
     let answer = if is_watched() { NOT_HERE } else { open_locked(&mut change, me, question, wanted.sane(), ms) };
     if answer < 0 {
@@ -132,7 +130,7 @@ fn open_locked(change: &mut Change, me: Caller, question: Question, wanted: Want
     put(to + file::AUX, aux);
     put(to + file::MARK, 0);
     put(to + file::KIND, kind_of(kind));
-    let flags = if wanted.has(CLOEXEC) { kernel::FD_CLOEXEC } else { 0 };
+    let flags = if wanted.has(open::CLOEXEC) { kernel::FD_CLOEXEC } else { 0 };
     put(descriptor, (description + 1) | flags);
     if fd >= get(high) {
         put(high, fd + 1);
@@ -251,7 +249,7 @@ fn find_or_make(change: &mut Change, question: Question, wanted: Wanted, maker: 
         if wanted.has(flag::EXCL) {
             return -errno::EXIST;
         }
-        let ino = get(dentry_row(entry) + crate::layout::dentry::CHILD);
+        let ino = get(dentry_row(entry) + abi::layout::dentry::CHILD);
         let kind = type_of(get(inode_row(ino) + inode::MODE));
         if kind == file_type::DIR {
             return -errno::ISDIR;
@@ -299,7 +297,7 @@ fn parent_of(area: Area, who: Who, start: i32, at: At, name: At) -> i32 {
     if type_of(mode) != file_type::DIR {
         return -errno::NOTDIR;
     }
-    if who.may(row, mode, May::SEARCH) { parent } else { -errno::ACCES }
+    if who.may(row, mode, may::SEARCH) { parent } else { -errno::ACCES }
 }
 #[inline(always)]
 fn without_slashes(at: At, mut end: At) -> At {
@@ -366,7 +364,7 @@ pub fn free_descriptor(me: Caller, from: i32) -> i32 {
 #[inline(always)]
 pub fn dup(me: Caller, fd: i32, target: i32, exact: bool, cloexec: bool) -> i32 {
     let Some(mut change) = Change::begin(me.worker) else {
-        return NOT_HERE;
+        return BUSY;
     };
     let answer = dup_locked(&mut change, me, fd, target, exact, if cloexec { kernel::FD_CLOEXEC } else { 0 });
     if answer < 0 {
@@ -398,7 +396,7 @@ fn dup_locked(change: &mut Change, me: Caller, fd: i32, target: i32, exact: bool
     change.note(references);
     change.note(descriptor);
     change.note(high);
-    dropped.note(change);
+    dropped.note(&mut change.notes);
     change.mark();
     // Both may be the same file.
     put(references, get(references) + 1);
@@ -413,7 +411,7 @@ fn dup_locked(change: &mut Change, me: Caller, fd: i32, target: i32, exact: bool
 #[inline(always)]
 pub fn close(me: Caller, fd: i32) -> i32 {
     let Some(mut change) = Change::begin(me.worker) else {
-        return NOT_HERE;
+        return BUSY;
     };
     let word = me.descriptor(fd);
     let dropped = if word == 0 { Dropped::NOTHING } else { Dropped::of(word) };
@@ -423,7 +421,7 @@ pub fn close(me: Caller, fd: i32) -> i32 {
     }
     let descriptor = me.process + proc::FDS + fd as u32 * FD_BYTES;
     change.note(descriptor);
-    dropped.note(&mut change);
+    dropped.note(&mut change.notes);
     change.mark();
     put(descriptor, 0);
     dropped.go();
@@ -474,16 +472,16 @@ impl Dropped {
         Dropped { is_not_here, row, description, number, handle: from, inode: opened }
     }
     #[inline(always)]
-    pub fn note(self, change: &mut Change) {
+    pub fn note(self, notes: &mut Notes) {
         if self.row == 0 {
             return;
         }
-        change.note(self.row + file::REFS);
+        notes.note(self.row + file::REFS);
         if self.handle != 0 {
-            change.note(self.row + file::KIND);
-            change.note(self.handle + handle::INODE);
-            change.note(free_handles());
-            change.note(self.inode + inode::OPENS);
+            notes.note(self.row + file::KIND);
+            notes.note(self.handle + handle::INODE);
+            notes.note(free_handles());
+            notes.note(self.inode + inode::OPENS);
         }
     }
     #[inline(always)]
@@ -505,10 +503,4 @@ impl Dropped {
 #[inline(always)]
 pub fn is_leaving(opened: At) -> bool {
     get(opened + inode::NLINK) == 0 || (get(opened + inode::NAMED) == 0 && get(opened + inode::MODE) >> 16 != file_type::DIR)
-}
-
-/// Where a handle is, whatever the number.
-#[inline(always)]
-pub fn handle_row(number: i32) -> At {
-    at::handles() + (number as u32 & at::handle_mask()) * handle::WORDS
 }

@@ -1,7 +1,7 @@
 /** The Rust module for tests: it can be made to stop at any step, and it counts. A page needs nothing of this. */
 import { stepped } from "../../packages/waffle/kernel/worker/stepped.ts"
 import { ownWork } from "../combined/core/mishap.ts"
-import { type Around, type CoreModules, type Imports, RustCore } from "./core.ts"
+import { type Around, type CoreModules, type Imports, RustCore } from "../../packages/waffle/kernel/core/core.ts"
 import { type Sim, transparent } from "./sim.ts"
 
 /** The calls of a program, by the numbers that `bridge` tells. */

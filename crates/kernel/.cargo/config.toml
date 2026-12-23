@@ -7,4 +7,9 @@ target = "wasm32-unknown-unknown"
 RUSTC_BOOTSTRAP = "1"
 
 [target.wasm32-unknown-unknown]
-rustflags = ["-Ctarget-feature=+simd128,+atomics,+bulk-memory,+multivalue,+mutable-globals"]
+rustflags = [
+  "-Ctarget-feature=+simd128,+atomics,+bulk-memory,+multivalue,+mutable-globals",
+  # Without this, LLVM makes a table of data out of a `match` that picks one of many numbers, and the module may have no data.
+  # With it, the `match` becomes a jump. `-Cjump-tables=no` would do that too, but it forbids the jumps as well.
+  "-Cllvm-args=-switch-to-lookup=false",
+]

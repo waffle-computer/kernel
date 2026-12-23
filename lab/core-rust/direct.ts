@@ -4,32 +4,27 @@
  */
 import { BLOCK } from "../abi/calls.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
-import { Errno, WOULD_BLOCK } from "../combined/kernel/layout.ts"
+import { Errno, PIPE_BUF } from "../combined/kernel/layout.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
-import { NOT_HERE, type RustCore } from "./core.ts"
+import { AREA } from "../../packages/waffle/kernel/core/area.ts"
+import type { RustCore } from "../../packages/waffle/kernel/core/core.ts"
+import { Answer, Step } from "../../packages/waffle/kernel/core/shared-numbers.ts"
 
 const LONG = 8
 const EVENTS_SHIFT = 8
-/** What `read` answers for a file, see `kernel/src/reads.rs`. */
-const IS_FILE = WOULD_BLOCK - 1
-const PLACE_BITS = 32
+const VALUE_BITS = 32
 enum How { NoWait = 1, Keep = 2 }
-type Moved = readonly [answer: number, at: number, first: number, ring: number]
 interface Exports {
-  read(caller: number, fd: number, bytes: number): Moved
-  write(caller: number, fd: number, bytes: number): Moved
-  read_end(caller: number, fd: number, count: number): void
-  read_file(caller: number, fd: number, bytes: number): Moved
-  file_part(caller: number, fd: number, done: number): bigint
-  file_end(caller: number, fd: number, seen: number, count: number): number
+  read(caller: number, fd: number, bytes: number, how: number): bigint
+  write(caller: number, fd: number, bytes: number, how: number): bigint
   file_over(caller: number): void
-  write_end(caller: number, fd: number, count: number): void
-  take_long(from: number): bigint
-  store_long(to: number, value: bigint): void
-  store_part(to: number, bytes: number, value: bigint): void
+  put_long(caller: number, offset: number, value: bigint): void
+  take_long(caller: number, offset: number): bigint
   pipe(caller: number, flags: number): number
   wait(caller: number, which: number, id: number, how: number): readonly [answer: number, pid: number, status: number]
 }
+/** What `Reply` in Rust has: an answer, and a number that comes with it. */
+const replyOf = (packed: bigint): readonly [answer: number, value: number] => [Number(packed >> BigInt(VALUE_BITS)), Number(BigInt.asUintN(VALUE_BITS, packed))]
 
 /** `settle` runs whenever the module has returned. How often Rust did it is in `taken`. */
 export class Direct {
@@ -58,83 +53,71 @@ export class Direct {
   /** Undefined when TypeScript has to do it. */
   private said(answer: number, seen: number): number | undefined {
     this.settle()
-    if (answer === NOT_HERE) return undefined
+    if (answer === Answer.NOT_HERE) return undefined
     this.taken++
-    if (answer !== WOULD_BLOCK) return answer
+    if (answer !== Answer.NOT_YET && answer !== Answer.FROM_DISK) return answer
     this.kernel.parkedAt = seen
     return BLOCK
   }
+  /** Makes a call again until it has got the lock. */
+  private onceFree<T>(call: () => T, answerOf: (result: T) => number): T {
+    for (;;) {
+      const result = call()
+      if (answerOf(result) !== Answer.BUSY) return result
+      this.core.waitForLock()
+    }
+  }
+  private step(call: () => bigint): readonly [answer: number, value: number] {
+    return replyOf(this.onceFree(call, (packed) => replyOf(packed)[0]))
+  }
   /** Those whose read has asked the disk. */
   private readonly asking = new Set<number>()
-  private readFile(slot: number, fd: number, into: Uint8Array): number | undefined {
-    const { core, exports } = this
-    const caller = core.caller(slot)
-    for (;;) {
-      const [count, seen] = exports.read_file(caller, fd, into.length)
-      if (count === WOULD_BLOCK) this.asking.add(slot)
-      else if (count <= 0 || this.copied(caller, fd, seen, into.subarray(0, count))) {
-        if (this.asking.delete(slot)) exports.file_over(caller)
-        return this.said(count, 0)
-      }
-      if (count === WOULD_BLOCK) return this.said(count, seen)
-    }
-  }
-  /** False when the file has changed meanwhile. */
-  private copied(caller: number, fd: number, seen: number, into: Uint8Array): boolean {
-    const { exports } = this
-    for (let done = 0; done < into.length; ) {
-      const part = exports.file_part(caller, fd, done)
-      const [from, there] = [Number(BigInt.asUintN(PLACE_BITS, part)), Number(part >> BigInt(PLACE_BITS))]
-      const length = Math.min(there, into.length - done)
-      if (from === 0) into.fill(0, done, done + length)
-      else for (const [at, to, bytes] of runs(length, from, length, 0)) this.take(at, into, done + to, bytes)
-      done += length
-    }
-    return exports.file_end(caller, fd, seen, into.length) !== 0
-  }
-  private take(from: number, into: Uint8Array, to: number, length: number): void {
-    const value = this.exports.take_long(from)
-    for (let i = 0; i < length; i++) into[to + i] = Number((value >> BigInt(i * LONG)) & 0xffn)
-  }
   private read(slot: number, fd: number, into: Uint8Array): number | undefined {
     if (into.length === 0) return undefined
     const { core, exports } = this
-    const [count, at, first, ring] = exports.read(core.caller(slot), fd, into.length)
-    if (count === IS_FILE) return this.readFile(slot, fd, into)
-    if (count <= 0) return this.said(count, at)
-    for (const [from, to, length] of runs(count, at, first, ring)) this.take(from, into, to, length)
-    exports.read_end(core.caller(slot), fd, count)
-    return this.said(count, 0)
+    const caller = core.caller(slot)
+    let done = 0
+    for (;;) {
+      const wanted = into.length - done
+      const [answer, value] = this.step(() => exports.read(caller, fd, wanted, done > 0 ? Step.LATER : 0))
+      if (answer === Answer.FROM_DISK) this.asking.add(slot)
+      else if (this.asking.delete(slot)) exports.file_over(caller)
+      if (answer !== Answer.DONE) return done > 0 ? this.said(done, 0) : this.said(answer, value)
+      for (let at = 0; at < value; at += LONG) this.take(caller, at, into.subarray(done + at, done + Math.min(at + LONG, value)))
+      done += value
+      if (value < Math.min(wanted, AREA.STAGE_BYTES) || done === into.length) return this.said(done, 0)
+    }
+  }
+  private take(caller: number, offset: number, into: Uint8Array): void {
+    const value = this.exports.take_long(caller, offset)
+    for (let i = 0; i < into.length; i++) into[i] = Number((value >> BigInt(i * LONG)) & 0xffn)
   }
   private write(slot: number, fd: number, from: Uint8Array): number | undefined {
     if (from.length === 0) return undefined
     const { core, exports } = this
-    const [count, at, first, ring] = exports.write(core.caller(slot), fd, from.length)
-    if (count <= 0) return this.said(count, at)
-    for (const [to, start, length] of runs(count, at, first, ring)) {
-      let value = 0n
-      for (let i = 0; i < length; i++) value |= BigInt(from[start + i]!) << BigInt(i * LONG)
-      if (length === LONG) exports.store_long(to, value)
-      else exports.store_part(to, length, value)
+    const caller = core.caller(slot)
+    let done = 0
+    for (;;) {
+      const bytes = from.subarray(done, done + AREA.STAGE_BYTES)
+      for (let at = 0; at < bytes.length; at += LONG) this.put(caller, at, bytes.subarray(at, at + LONG))
+      const how = (done > 0 ? Step.LATER : 0) | (from.length <= PIPE_BUF ? Step.WHOLE : 0)
+      const [answer, value] = this.step(() => exports.write(caller, fd, bytes.length, how))
+      if (answer !== Answer.DONE) return done > 0 ? this.said(done, 0) : this.said(answer, value)
+      done += value
+      if (value < bytes.length || done === from.length) return this.said(done, 0)
     }
-    exports.write_end(core.caller(slot), fd, count)
-    return this.said(count, 0)
+  }
+  private put(caller: number, offset: number, bytes: Uint8Array): void {
+    let value = 0n
+    for (let i = 0; i < bytes.length; i++) value |= BigInt(bytes[i]!) << BigInt(i * LONG)
+    this.exports.put_long(caller, offset, value)
   }
   private pipe(slot: number, flags: number): number | undefined {
-    return this.said(this.exports.pipe(this.core.caller(slot), flags), 0)
+    return this.said(this.onceFree(() => this.exports.pipe(this.core.caller(slot), flags), (answer) => answer), 0)
   }
   private wait(slot: number, which: number, id: number, how: number, out: Int32Array): number | undefined {
-    const [answer, pid, status] = this.exports.wait(this.core.caller(slot), which, id, how)
+    const [answer, pid, status] = this.onceFree(() => this.exports.wait(this.core.caller(slot), which, id, how), ([said]) => said)
     if (answer === 0) out.set([pid, status])
     return this.said(answer, pid)
-  }
-}
-/** Up to eight bytes each: where in the ring, where in the program's bytes, and how many. */
-function* runs(count: number, at: number, first: number, ring: number): Generator<readonly [ring: number, own: number, length: number]> {
-  for (let done = 0; done < count; ) {
-    const end = done < first ? Math.min(first, count) : count
-    const length = Math.min(LONG, end - done)
-    yield [done < first ? at + done : ring + done - first, done, length]
-    done += length
   }
 }

@@ -6,8 +6,8 @@
 import { appendFileSync } from "node:fs"
 import { loadavg } from "node:os"
 import { type Engine, openLab } from "../combined/browsers.ts"
-import { Core } from "./core.ts"
-import { TYPESCRIPT } from "./load.ts"
+import { Core } from "../../packages/waffle/kernel/core/core.ts"
+import { TYPESCRIPT } from "../../packages/waffle/kernel/core/load.ts"
 import type { Marked } from "./marks.ts"
 
 const [engine, out, pages, directory, chosen] = process.argv.slice(2) as [Engine, string, string, string, string]

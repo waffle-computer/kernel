@@ -1,9 +1,9 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
-use crate::area::Area;
-use crate::change::head;
-use crate::layout::{area, file_system, file_type, head as header, inode, kept, store};
+use ground::area::Area;
+use ground::rows::*;
+use abi::layout::{area, file_system, file_type, head as header, inode, kept, store};
 use crate::path::*;
-use crate::table::*;
+use ground::table::*;
 use core::arch::wasm32::*;
 
 const TRIES: u32 = 64;
@@ -233,6 +233,6 @@ fn read_row(fence: At, out: At, ino: i32, before: i32) -> bool {
     put_pair(out + 40, get_pair(row + inode::MTIME));
     put_pair(out + 48, get_pair(row + inode::CTIME));
     // Cheaper than atomic loads of all fields, which JavaScriptCore makes slow.
-    crate::table::store(fence, 0);
+    ground::table::store(fence, 0);
     load(row + inode::SEQ) == before
 }

@@ -1,189 +1,112 @@
-//! One change to the tables: the lock, and the list of what it overwrote. Lock and list are the ones that TypeScript uses, so
-//! whoever finds a dead Worker's change half done undoes it, whichever language began it.
+//! The list of what a change has overwritten. There is one, in the tables, and TypeScript has the same: a word is written down
+//! with its address before it changes, and then the count is. Whoever finds the lock with somebody who is gone puts the words
+//! back, whichever language wrote them down.
+//!
+//! Only the end of a Worker makes others look at the list, and then everything it stored is there. So all that counts is that
+//! engines keep plain stores in the order they have here, and leave none out.
 use crate::at;
-use crate::host;
-use crate::layout::{disk_state, global, head, inode, store};
-use crate::locked::Locked;
-use crate::path::inode_row;
+use crate::layout::{head, inode, store};
+use crate::rows::head;
 use crate::table::*;
 
-const SPINS: u32 = 200;
-pub const ENTRY_BYTES: u32 = 8;
-/// A word of the store's head. The sum never goes round, and knowing that lets the engine add the offset for nothing.
-#[inline(always)]
-pub fn head(field: u32) -> At {
-    unsafe { at::head().unchecked_add(field) }
-}
+const WORD: u32 = 4;
+/// The address of a word, counted in words from the start of the memory, and what was there.
+const ENTRY_BYTES: u32 = 2 * WORD;
 
-/// A call looks at everything first. Then it notes every word that others rely on, marks the notes, and writes. Nothing fails
-/// after the first mark, so only a call that was cut short is ever undone, and TypeScript does that.
-pub struct Change {
-    noted: u32,
-    /// The new inode and its directory, while readers wait for them.
-    made: i32,
-    parent: i32,
-    /// Whether the disk Worker has something to save.
-    pub is_for_disk: bool,
+/// Words that are written down, and how many. `mark` makes the count known, and from then on they are put back.
+pub struct Notes {
+    count: u32,
 }
-impl Change {
-    /// Take the lock. Nothing when that takes long, when an earlier call of this Worker was cut off, or when it was told to stop:
-    /// the way through TypeScript waits, repairs and leaves.
+impl Notes {
+    /// None yet. The list is empty whenever somebody takes the lock.
     #[inline(always)]
-    pub fn begin(worker: u32) -> Option<Change> {
-        if lock(worker) { Some(Change::new()) } else { None }
+    pub(crate) fn none() -> Notes {
+        Notes { count: 0 }
     }
+    /// Behind those that are marked already.
     #[inline(always)]
-    fn new() -> Change {
-        Change { noted: 0, made: 0, parent: 0, is_for_disk: false }
+    pub fn so_far() -> Notes {
+        Notes { count: get(head(head::UNDO)) as u32 }
     }
-    /// More of a change that began step by step.
-    #[inline(always)]
-    pub fn after(_: Locked) -> Change {
-        Change { noted: get(head(head::UNDO)) as u32, ..Change::new() }
-    }
-
-    /// Write down what a word is now.
     #[inline(always)]
     pub fn note(&mut self, at: At) {
-        let entry = at::undo() + self.noted * ENTRY_BYTES;
-        put(entry, (at >> 2) as i32);
-        put(entry + 4, get(at));
-        self.noted += 1;
+        if self.count == store::UNDO_PAIRS as u32 {
+            too_many();
+        }
+        let entry = entry(self.count);
+        put(entry, (at / WORD) as i32);
+        put(entry + WORD, get(at));
+        self.count += 1;
     }
     /// Both halves of a time.
     #[inline(always)]
     pub fn note_long(&mut self, at: At) {
         self.note(at);
-        self.note(at + 4);
+        self.note(at + WORD);
     }
-    /// From here on, whoever finds this change cut short puts all noted words back.
-    ///
-    /// Only the end of this Worker makes others look at the list, and then everything it stored is there. So all that counts is
-    /// that engines keep plain stores in the order they have here, and leave none out. TypeScript's version relies on it too.
     #[inline(always)]
     pub fn mark(&self) {
-        put(head(head::UNDO), self.noted as i32);
+        put(head(head::UNDO), self.count as i32);
     }
-    /// Let readers of names, of a new inode and of its directory wait from here on. This marks all notes.
+    /// The change is done, and its readers are let in again, see `settle`.
     #[inline(always)]
-    pub fn open(&mut self, made: i32, parent: i32) {
-        self.made = made;
-        self.parent = parent;
-        let (names, own, directory) = sequences(made, parent);
-        self.note(names);
-        self.note(own);
-        self.note(directory);
-        self.mark();
-        put(own, get(own) + 1);
-        put(directory, get(directory) + 1);
-        // On ARM a plain store may move above an atomic one, but not above the atomic load behind it.
-        crate::table::store(names, get(names) + 1);
-        load(names);
-    }
-
-    /// The change is done, and readers may see it.
-    #[inline(always)]
-    pub fn finish(self) {
-        if self.is_for_disk {
-            // While it can still be undone: one change too many does no harm, and one that was not counted would.
-            put(head(head::CHANGES), get(head(head::CHANGES)).wrapping_add(1));
-        }
-        if self.made != 0 {
-            self.let_readers_in();
-        }
-        // The load looks useless, but without one between `mark` and here an engine may leave out what `mark` stored, because it
-        // is overwritten and this thread never reads it.
-        if get(head(head::UNDO)) != 0 {
-            put(head(head::UNDO), 0);
-        }
-        if self.is_for_disk {
-            tell_disk();
-        }
-        unlock();
-    }
-    #[inline(always)]
-    fn let_readers_in(&self) {
-        let (names, own, directory) = sequences(self.made, self.parent);
-        // The mark comes before the first reader can see the change: whoever finds it from here on finishes it.
-        crate::table::store(head(head::UNDO), -(self.noted as i32));
+    pub(crate) fn mark_done(&self) {
+        store(head(head::UNDO), -(self.count as i32));
         load(head(head::UNDO));
-        put(own, get(own) + 1);
-        put(directory, get(directory) + 1);
-        crate::table::store(names, get(names) + 1);
-    }
-    /// Nothing was changed.
-    #[inline(always)]
-    pub fn give_up(self) {
-        unlock();
     }
 }
 #[inline(always)]
-fn sequences(made: i32, parent: i32) -> (At, At, At) {
-    (head(head::NAMES), inode_row(made) + inode::SEQ, inode_row(parent) + inode::SEQ)
+fn entry(index: u32) -> At {
+    at::undo() + index * ENTRY_BYTES
 }
-
-/// Take the lock, or answer false as `Change::begin` says.
-#[inline(always)]
-pub fn lock(worker: u32) -> bool {
-    let owner = worker as i32 + 1;
-    if exchange(head(head::LOCK), 0, owner) != 0 && !spin(owner) {
-        return false;
-    }
-    if get(head(head::RETIRED) + owner as u32 * 4) != 0 {
-        release_for(owner);
-        return false;
-    }
-    true
-}
-#[inline(never)]
-fn spin(owner: i32) -> bool {
-    if load(head(head::LOCK)) & store::LOCK_OWNER == owner {
-        return false;
-    }
-    for _ in 0..SPINS {
-        if load(head(head::LOCK)) == 0 && exchange(head(head::LOCK), 0, owner) == 0 {
-            return true;
-        }
-    }
-    false
-}
-/// This Worker was told to stop. Somebody may have taken the lock from it already, and then it is theirs.
+/// A trap. The next call of this Worker takes the change back.
 #[cold]
 #[inline(never)]
-fn release_for(owner: i32) {
-    loop {
-        let seen = load(head(head::LOCK));
-        if seen & store::LOCK_OWNER != owner {
-            return;
-        }
-        // It fails when somebody has just noted in the same word that they wait. The lock is still this Worker's then.
-        if exchange(head(head::LOCK), seen, 0) == seen {
-            break;
-        }
-    }
-    notify(head(head::LOCK), 1);
+fn too_many() -> ! {
+    core::arch::wasm32::unreachable()
 }
-/// The page leaves a note when it finds the lock taken, and whoever had it looks after giving it back.
-#[inline(always)]
-pub fn unlock() {
-    if swap(head(head::LOCK), 0) & store::LOCK_WAITERS != 0 {
-        notify(head(head::LOCK), 1);
-    }
-    if load(global::NOTES) != 0 {
-        host::notes();
-    }
-}
-/// The disk Worker saves changes. Wake it if it sleeps, or if it waits for a quiet moment and too much has piled up.
+
+/// Puts back what this Worker's own change has marked, the newest first. No reader waits for any of it.
 #[inline(never)]
-fn tell_disk() {
-    let state = load(head(head::DISK_IDLE));
-    let full = get(head(head::DIRTY_PAGE_COUNT)) > (at::page_count() >> 2) as i32;
-    if state != disk_state::IDLE && !(state == disk_state::GATHERING && full) {
-        return;
+pub(crate) fn undo() {
+    let mut left = get(head(head::UNDO)) as u32;
+    while left > 0 {
+        left -= 1;
+        put(get(entry(left)) as u32 * WORD, get(entry(left) + WORD));
     }
-    if exchange(head(head::DISK_IDLE), state, disk_state::AWAKE) != state {
-        return;
+    put(head(head::UNDO), 0);
+}
+
+/// Whoever had the lock stopped in the middle: takes its change back, or finishes it when it was done but for its readers. The
+/// lock is the caller's. Answers how many words were put back, or minus the number of a finished change. Twice does no harm.
+#[inline(never)]
+pub fn settle() -> i32 {
+    let count = load(head(head::UNDO));
+    if count < 0 { close_sequences(-count as u32) } else { put_back(count as u32) }
+    store(head(head::UNDO), 0);
+    count
+}
+/// Lets readers in again. Each sequence word that a change opened is in its list once.
+fn close_sequences(count: u32) {
+    for index in 0..count {
+        let at = get(entry(index)) as u32 * WORD;
+        if is_sequence(at) && get(at) & 1 != 0 {
+            store(at, get(at).wrapping_add(1));
+        }
     }
-    add(head(head::DISK_WAKE), 1);
-    notify(head(head::DISK_WAKE), u32::MAX);
+}
+/// Sequence words move on instead of going back, so that no reader takes what it saw for whole.
+fn put_back(count: u32) {
+    for index in (0..count).rev() {
+        let at = get(entry(index)) as u32 * WORD;
+        let old = get(entry(index) + WORD);
+        store(at, if is_sequence(at) { old.wrapping_add(2) } else { old });
+    }
+}
+/// Whether this is a word that is odd while something changes.
+fn is_sequence(at: At) -> bool {
+    if at == head(head::NAMES) || at == head(head::MOVED) {
+        return true;
+    }
+    at >= at::inodes() && at < at::dentries() && (at - at::inodes()) % inode::WORDS == inode::SEQ
 }

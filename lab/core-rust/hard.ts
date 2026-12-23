@@ -4,6 +4,7 @@
  */
 import type { PartResult } from "../combined/core/parts.ts"
 import { stopClock } from "../combined/core/world.ts"
+import { long, LONG_PART } from "./long.ts"
 import { noted } from "./noted.ts"
 import { stopped } from "./stopped.ts"
 import { together } from "./together.ts"
@@ -16,6 +17,7 @@ const count = (length: number, name: string): string[] => Array.from({ length },
 export const HARD_PARTS: readonly string[] = ["noted 1"].concat(count(SHARES, "stopped"), count(SHARES, "together"))
 /** Undefined for a part of the contract test. */
 export async function runHard(part: string, choose: () => Promise<void>): Promise<PartResult | undefined> {
+  if (part === LONG_PART) return long(choose)
   if (!HARD_PARTS.includes(part)) return undefined
   stopClock()
   const [kind, number] = part.split(" ") as [string, string]

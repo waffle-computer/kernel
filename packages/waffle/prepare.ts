@@ -1,5 +1,6 @@
 import { copyFileSync, existsSync } from "node:fs"
 import { join } from "node:path"
+import { prepareKernel } from "./tooling/kernel-assets.ts"
 import {
   prepareWafflify,
   WAFFLIFY_ASSETS,
@@ -15,6 +16,7 @@ if (typeof Bun.Transpiler !== "function") {
 }
 const { buildNodeModules } = await import("./build")
 prepareWafflify(root)
+prepareKernel(root)
 await buildNodeModules(root)
 for (const asset of [WAFFLIFY_ASSETS.companion, WAFFLIFY_ASSETS.prepare, WAFFLIFY_ASSETS.checksums])
   copyFileSync(join(root, "interrupt", asset), join(root, "dist/interrupt", asset))

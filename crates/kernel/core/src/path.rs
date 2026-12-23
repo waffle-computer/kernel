@@ -1,38 +1,30 @@
 //! From a path to an inode, on the store's tables. The path is in this Worker's area of the shared memory, where the calls put
 //! it from registers. Without the lock another Worker may change names meanwhile, so a caller compares the sequence words after.
-use crate::area::{self, Area};
-use crate::at;
-use crate::layout::{dentry, file_type, inode, mode_flag, overflow, proc, store, store_errno as errno};
-use crate::table::*;
+use ground::area::{self, Area};
+use ground::at;
+use abi::layout::{dentry, file_type, inode, may, mode_flag, name_hash, overflow, proc, store, store_errno as errno};
+use abi::Answer;
+use ground::rows::*;
+use ground::table::*;
 use core::arch::wasm32::{i8x16_bitmask, i8x16_eq, u8x16_splat};
 
 /// A number that cannot be right, because somebody was changing it. Read again.
 pub const TORN: i32 = -100_000;
-/// The caller has to take the way through TypeScript. Nothing has changed.
-pub const NOT_HERE: i32 = i32::MIN;
+/// Where a number is an inode, a descriptor or a negative answer, these are the two of `Answer`.
+pub const NOT_HERE: i32 = Answer::NOT_HERE.0;
+pub const BUSY: i32 = Answer::BUSY.0;
 pub const SLASH: u8 = b'/';
 const DOT: u8 = b'.';
 pub const LOOP_MAX: u32 = 40;
 /// What links on the way may say together. More counts as several calls, and TypeScript does the counting.
 pub const MOST_LINK_TEXT: u32 = 128;
-pub const LONGEST_NAME: u32 = 255;
+pub const LONGEST_NAME: u32 = store::LONGEST_NAME as u32;
 const VECTOR_BYTES: u32 = 16;
 const INLINE_NAME_BYTES: u32 = dentry::WORDS - dentry::NAME;
 const OVERFLOW_BYTES: u32 = dentry::WORDS - overflow::NAME;
-const NAME_LENGTH: u32 = 0xffff;
+const NAME_LENGTH: u32 = store::NAME_LENGTH as u32;
 const EVERYBODY_MAY_SEARCH: i32 = 0o111;
-const PRIME: u32 = 0x9e37_79b1;
-const PRIME_2: u32 = 0x85eb_ca77;
 
-// A masked number stays inside the shared memory, whatever another Worker is writing there. The host makes sure of that.
-#[inline(always)]
-pub fn inode_row(ino: i32) -> At {
-    at::inodes() + (ino as u32 & at::inode_mask()) * inode::WORDS
-}
-#[inline(always)]
-pub fn dentry_row(entry: i32) -> At {
-    at::dentries() + (entry as u32 & at::dentry_mask()) * dentry::WORDS
-}
 #[inline(always)]
 pub fn type_of(mode: i32) -> i32 {
     (mode as u32 >> 16) as i32
@@ -51,7 +43,7 @@ impl Who {
     }
     #[inline(always)]
     fn may_search(self, row: At, mode: i32) -> bool {
-        mode & EVERYBODY_MAY_SEARCH == EVERYBODY_MAY_SEARCH || self.may(row, mode, May::SEARCH)
+        mode & EVERYBODY_MAY_SEARCH == EVERYBODY_MAY_SEARCH || self.may(row, mode, may::SEARCH)
     }
     /// Whether this user has all of `want` on the inode at `row`. Root has everything.
     #[inline(always)]
@@ -59,15 +51,8 @@ impl Who {
         self.uid == 0 || is_allowed(self.uid, self.gid, row, mode, want)
     }
 }
-/// Permission bits of one of owner, group and others.
-pub struct May;
-impl May {
-    pub const READ: i32 = 4;
-    pub const WRITE: i32 = 2;
-    pub const SEARCH: i32 = 1;
-    /// To add names to a directory and take them away.
-    pub const CHANGE: i32 = May::WRITE | May::SEARCH;
-}
+/// To add names to a directory and take them away.
+pub const MAY_CHANGE: i32 = may::WRITE | may::SEARCH;
 #[inline(never)]
 fn is_allowed(uid: i32, gid: i32, row: At, mode: i32, want: i32) -> bool {
     let bits = if get(row + inode::UID) == uid {
@@ -103,7 +88,7 @@ impl Name {
     }
     #[inline(always)]
     pub fn bucket(self, parent: i32) -> At {
-        let mixed = (self.hash ^ (parent as u32).wrapping_mul(PRIME)).wrapping_mul(PRIME_2);
+        let mixed = (self.hash ^ (parent as u32).wrapping_mul(name_hash::WORD)).wrapping_mul(name_hash::BUCKET);
         at::buckets() + ((mixed ^ (mixed >> 15)) & at::bucket_mask()) * 4
     }
     /// The entry with this name in `parent`, or 0.
@@ -149,7 +134,7 @@ fn is_long_name(row: At, at: At, bytes: u32) -> bool {
 }
 #[inline(always)]
 fn mix(x: u32) -> u32 {
-    let mixed = x.wrapping_mul(PRIME);
+    let mixed = x.wrapping_mul(name_hash::WORD);
     mixed ^ (mixed >> 15)
 }
 /// One to three bytes, with zeros above them.
