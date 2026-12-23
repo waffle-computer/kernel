@@ -91,6 +91,8 @@ const numberIn = (name: string): number => (/^(?:0|[1-9]\d{0,8})$/.test(name) ? 
 export class Proc implements ComputedFiles {
   /** Pages of a process that lives in this Worker, or 0. */
   pagesOf: (slot: number) => number = () => 0
+  /** Notes in the tables how long a thread of this Worker has run until now. Others are up to a slice behind. */
+  refresh: (slot: number) => void = () => {}
   /** What an open file is called that is no file of the store, or nothing. */
   nameOfOpen: (file: number) => string | undefined = () => undefined
   /** The row of the open file behind `OPEN_FILE`, and the process and descriptor that have it. */
@@ -402,6 +404,7 @@ export class Proc implements ComputedFiles {
     const row = this.rowOf(node)
     // It was opened before the process ended.
     if (this.present(node) !== 0) return ""
+    if (this.running !== NONE) this.refresh(this.running)
     return text(this, this.entryOf(node), row)
   }
   /** Only the name of a process can be written, by itself. */

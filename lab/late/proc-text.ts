@@ -10,6 +10,7 @@ const SIGCHLD = 17
 const NICE_NORMAL = 20
 const NO_LIMIT = "18446744073709551615"
 const TICKS_PER_SECOND = 100
+const UNITS_PER_TICK = 1000
 const CPUS = 1
 const STATES = { R: "running", S: "sleeping", T: "stopped", Z: "zombie" } as const
 /** Columns of a CPU line after user, nice, system and idle. */
@@ -21,6 +22,8 @@ const AFTER_PROCESSOR = 13
 const zeros = (count: number): string => Array(count).fill("0").join(" ")
 
 const ticks = (ms: number): number => Math.floor((ms / 1000) * TICKS_PER_SECOND)
+/** What the tables have, in units of 0.01 ms, as ticks. */
+const ticksOf = (units: number): number => Math.floor(units / UNITS_PER_TICK)
 const seconds = (ms: number): string => (Math.floor(ms / 10) / 100).toFixed(2)
 const upTime = (proc: Proc): number => Math.max(0, performance.timeOrigin + performance.now() - proc.booted)
 
@@ -45,8 +48,8 @@ function status(proc: Proc, row: number): string {
   const all = (id: number): string => Array(4).fill(id).join("\t")
   return `Name:\t${name}\nState:\t${state} (${STATES[state]})\nTgid:\t${pid}\nPid:\t${kernel.proc(row, P.Pid)}\nPPid:\t${parentOf(proc, slot)}\nUid:\t${all(uid)}\nGid:\t${all(gid)}\nNSpgid:\t${group}\nNSsid:\t${kernel.proc(slot, P.Session)}\nThreads:\t${threadsOf(proc, slot)}\n`
 }
-/** 52 numbers. Where nothing is known Linux prints 0 too. */
-function stat(proc: Proc, row: number): string {
+/** 52 numbers. Where nothing is known Linux prints 0 too. `isWhole` is about all threads, and otherwise it is about one. */
+function stat(proc: Proc, row: number, isWhole: boolean): string {
   const { kernel } = proc
   const slot = kernel.proc(row, P.Home)
   const { name, started } = kernel.commands.of(slot)
@@ -56,14 +59,19 @@ function stat(proc: Proc, row: number): string {
   const pages = proc.pagesOf(slot)
   const [device, foreground] = terminal < 0 ? [0, NO_TERMINAL] : [TERMINAL_DEVICE + terminal, kernel.terminalWord(terminal, T.Foreground)]
   const who = `${parentOf(proc, slot)} ${group} ${kernel.proc(slot, P.Session)} ${device} ${foreground} ${zeros(5)}`
-  const when = `${zeros(4)} ${NICE_NORMAL} 0 ${threadsOf(proc, slot)} 0 ${ticks(Math.max(0, started - proc.booted))}`
+  // Nothing here tells the time in the kernel from that in the program.
+  const when = `${ticksOf(kernel.timeOf(row, isWhole))} 0 ${ticksOf(kernel.proc(slot, P.CpuChildren))} 0 ${NICE_NORMAL} 0 ${threadsOf(proc, slot)} 0 ${ticks(Math.max(0, started - proc.booted))}`
   const memory = `${pages * WASM_PAGE} ${pages} ${NO_LIMIT}`
   return `${kernel.proc(row, P.Pid)} (${name}) ${state} ${who} ${when} ${memory} ${zeros(AFTER_LIMIT)} ${state === "R" ? 0 : 1} 0 0 ${SIGCHLD} 0 ${zeros(AFTER_PROCESSOR)}\n`
 }
+/** How long all programs ran together. */
+const busyOf = (proc: Proc): number => ticksOf(proc.slots().reduce((sum, slot) => sum + proc.kernel.timeOf(slot, true), proc.kernel.timeOfGone))
 function machineStat(proc: Proc): string {
-  const idle = ticks(upTime(proc))
-  const cpus = Array.from({ length: CPUS }, (_, cpu) => `cpu${cpu} 0 0 0 ${idle}${REST_OF_CPU}\n`).join("")
-  return `cpu  0 0 0 ${idle * CPUS}${REST_OF_CPU}\n${cpus}intr 0\nctxt 0\nbtime ${Math.floor(proc.booted / 1000)}\nprocesses ${lastPid(proc)}\nprocs_running 1\nprocs_blocked 0\nsoftirq ${zeros(SOFTIRQ_KINDS + 1)}\n`
+  const busy = busyOf(proc)
+  // Programs run side by side in several Workers, and yet this shows one processor.
+  const idle = Math.max(0, ticks(upTime(proc)) - busy)
+  const cpus = Array.from({ length: CPUS }, (_, cpu) => `cpu${cpu} ${busy} 0 0 ${idle}${REST_OF_CPU}\n`).join("")
+  return `cpu  ${busy} 0 0 ${idle * CPUS}${REST_OF_CPU}\n${cpus}intr 0\nctxt 0\nbtime ${Math.floor(proc.booted / 1000)}\nprocesses ${lastPid(proc)}\nprocs_running 1\nprocs_blocked 0\nsoftirq ${zeros(SOFTIRQ_KINDS + 1)}\n`
 }
 const lastPid = (proc: Proc): number => Math.max(...proc.slots().map((slot) => proc.kernel.proc(slot, P.Pid)))
 
@@ -84,7 +92,7 @@ export function text(proc: Proc, entry: Entries, row: number): string {
       return `${proc.kernel.commands.of(slot).name}\n`
     case Entry.STAT:
     case Entry.TASK_STAT:
-      return stat(proc, row)
+      return stat(proc, row, entry === Entry.STAT)
     case Entry.STATM:
       return `${proc.pagesOf(slot)} ${proc.pagesOf(slot)} ${zeros(5)}\n`
     case Entry.STATUS:

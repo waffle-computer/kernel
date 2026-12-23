@@ -29,6 +29,7 @@ import {
   FileKind,
   FIRST_ADDED_KIND,
   Futex,
+  CPU_CARRY,
   G,
   I,
   isStored,
@@ -680,6 +681,7 @@ export class Kernel {
   /** Nobody has this row any more. */
   private vacate(slot: number): void {
     const { words } = this
+    if (words[rowOf(slot) + P.Home] === slot) this.countGone(this.timeOf(slot, true))
     this.set(rowOf(slot) + P.State, ProcState.Free)
     let high = words[G.ProcHigh]!
     if (slot + 1 !== high) return
@@ -1258,7 +1260,10 @@ export class Kernel {
       if (!(events & WaitEvent.Ended)) continue
       out[0] = words[row + P.Pid]!
       out[1] = words[row + P.Status]!
-      if (!keep) this.vacate(other)
+      if (keep) return 0
+      const time = this.timeOf(other, true) + words[row + P.CpuChildren]!
+      this.set(rowOf(home) + P.CpuChildren, words[rowOf(home) + P.CpuChildren]! + time)
+      this.vacate(other)
       return 0
     }
     if (children === 0) return -Errno.CHILD
@@ -1847,6 +1852,15 @@ export class Kernel {
     let sum = this.proc(home, P.CpuPast)
     for (let at = home; at !== NONE; at = this.nextThread(at)) sum += this.proc(at, P.Cpu)
     return sum
+  }
+  private countGone(units: number): void {
+    const sum = this.words[G.CpuGone]! + units
+    this.set(G.CpuGone, sum % CPU_CARRY)
+    if (sum >= CPU_CARRY) this.set(G.CpuGoneCarries, this.words[G.CpuGoneCarries]! + Math.floor(sum / CPU_CARRY))
+  }
+  /** How long all processes ran that are gone, in units of 0.01 ms. */
+  get timeOfGone(): number {
+    return this.words[G.CpuGoneCarries]! * CPU_CARRY + this.words[G.CpuGone]!
   }
   /** Says whether a thread runs code of its program. No lock: only the thread's own Worker writes it. */
   setRunning(slot: number, runs: boolean): void {

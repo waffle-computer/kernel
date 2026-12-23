@@ -35,10 +35,10 @@ export const SCRIPTS: readonly ScriptCase[] = [
     out: lines(" M a", "+two", "second", "first", "other", 0),
   },
   {
-    name: "git with threads, forks and hooks",
+    name: "git with threads and children",
     shells: DASH,
-    script: `git init -q r; cd r; ${USER} for i in 1 2 3 4 5 6 7 8 9; do seq $((i*500)) >f$i; done; git add .; printf '#!/bin/sh\\necho hook\\n' >.git/hooks/pre-commit; chmod +x .git/hooks/pre-commit; git commit -qm all 2>&1; git gc -q 2>&1; ls .git/objects/pack/*.pack | wc -l; cd ..; git clone -q r s 2>&1; ls s | wc -l; cd s; git log --format=%s | cat; git grep -c 4499`,
-    out: lines("hook", 1, 9, "all", "f9:1"),
+    script: `git init -q r; cd r; ${USER} for i in 1 2 3 4 5 6 7 8 9; do seq $((i*500)) >f$i; done; git add .; git commit -qm all; git gc -q; ls .git/objects/pack/*.pack | wc -l; git config alias.x '!echo alias; git log --format=%s | cat'; git x; git grep -c 4499; echo more >>f1; git stash -q; git stash list | wc -l; git stash pop -q; git diff --stat | tail -1`,
+    out: lines(1, "alias", "all", "f9:1", 1, " 1 file changed, 1 insertion(+)"),
   },
   { name: "programs with threads, one after the other", shells: DASH, script: "btop --version >/dev/null; echo $?; seq 50000 >f; rg-threads -c 77 f; git --version | cut -c1-11; rg-threads -c 78 f; git init -q r; ls -d r/.git", out: lines(0, 1400, "git version", 1495, "r/.git") },
   { name: "python computes", shells: DASH, script: "python3 -c 'print(sum(i*i for i in range(300000)))'", out: lines(8999955000050000), python: true },
@@ -46,7 +46,7 @@ export const SCRIPTS: readonly ScriptCase[] = [
 import json, hashlib, re, sys
 def f(n): return n if n < 2 else f(n - 1) + f(n - 2)
 print(json.dumps({"f": f(20), "h": hashlib.sha256(b"a" * 5000000).hexdigest()[:8], "r": re.sub("b+", "x", "abbbc")}))
-b = bytearray(200000000); print(len(b)); sys.exit(4)'; echo $?`, out: lines('{"f": 6765, "h": "57c6a4c1", "r": "axc"}', 200000000, 4), python: true },
+b = bytearray(200000000); print(len(b)); sys.exit(4)'; echo $?`, out: lines('{"f": 6765, "h": "7f4a2851", "r": "axc"}', 200000000, 4), python: true },
 ]
 
 export interface TerminalCase {

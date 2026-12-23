@@ -167,6 +167,10 @@ export abstract class Host implements Lifecycle {
     engine.doing = (what) => kernel.doing(what)
     const calls = new CombinedCalls(kernel, files, image, this, options.stepped ? stepped : undefined)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
+    this.calls.proc.refresh = (slot) => {
+      const p = this.tasks.get(slot)
+      if (p) this.cpuTime(p, false)
+    }
     this.calls.proc.pagesOf = (slot) => (this.tasks.get(slot)?.image?.exports.memory.buffer.byteLength ?? 0) / PAGE
   }
 
