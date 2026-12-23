@@ -1,4 +1,5 @@
 /** Tabs that are left, hidden or ended in the middle of something. None keeps the files from the others, and what is lost is told. */
+import { waitForPageCondition } from "../../../testing/page-wait.ts"
 import type { State, Tab, Tabs } from "../runner/tabs.ts"
 
 /** A tab gives its disk Worker 20 seconds to start. */
@@ -11,7 +12,7 @@ const QUIET_MS = 300
 const LEFT_MS = 1000
 const DISK_WORKER = "/disk-worker.js"
 const PROGRAM_WORKER = "/worker.js"
-const SILENCED = "globalThis.isSilenced"
+const isSilenced = (): boolean => "isSilenced" in globalThis
 
 interface Left {
   readonly isSaved: boolean
@@ -189,7 +190,7 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
       ] as const) {
         await silenceFirst(tab, PROGRAM_WORKER)
         void tab.call("open", name).catch(() => undefined)
-        await t.inTime("the Worker is ended", tab.page.waitForFunction(SILENCED))
+        await t.inTime("the Worker is ended", waitForPageCondition(tab.page, isSilenced))
       }
       const before = [(await t.state(first)).state, (await t.state(closing)).state]
       await first.call("hidden", true)

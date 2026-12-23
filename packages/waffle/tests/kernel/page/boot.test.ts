@@ -4,6 +4,7 @@ import { Head, SharedStore } from "../core.ts"
 import { System } from "../../../kernel/page/system.ts"
 import { lifeLock } from "../../../store/disk/disk-watch.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
+import { swapGlobalWorker, useGlobalWorkerRestore } from "../../helpers/test-worker.ts"
 
 /** Whoever asks waits for all who have asked before. */
 class PlayedLocks implements Locks {
@@ -42,18 +43,15 @@ class StartedWorker extends PlayedWorker {
     workers.push(this)
   }
 }
-const RealWorker = globalThis.Worker
+useGlobalWorkerRestore(afterEach)
 let restore = (): void => {}
 beforeEach(() => {
   workers.length = 0
   const fetches = spyOn(globalThis, "fetch").mockImplementation(
     Object.assign(async () => Response.json({ programs: [] }), { preconnect: () => {} }),
   )
-  globalThis.Worker = StartedWorker as unknown as typeof Worker
-  restore = () => {
-    fetches.mockRestore()
-    globalThis.Worker = RealWorker
-  }
+  swapGlobalWorker(StartedWorker)
+  restore = () => fetches.mockRestore()
 })
 afterEach(() => restore())
 
