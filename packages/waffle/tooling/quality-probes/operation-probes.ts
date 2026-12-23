@@ -37,22 +37,22 @@ export async function operationProbes(workspace: ProbeWorkspace): Promise<void> 
   )
   const preAdoptionMap = join(directory, "pre-adoption-owners.md")
   await writeFile(preAdoptionMap, stripped)
-  const withoutControl = lines
-    .filter((line) => !line.startsWith("| Owner control messages "))
+  const withoutProcesses = lines
+    .filter((line) => !line.startsWith("| `runtime_proc` imports "))
     .join("\n")
-  await writeFile(ownersMap, withoutControl)
+  await writeFile(ownersMap, withoutProcesses)
   await ownersMustFail(
     "a required operation set removed against a pre-adoption base",
     ownersOptions(ownersMap, preAdoptionMap),
-    'operation set "Owner control messages" (OwnerControlMessage) was removed',
+    'operation set "runtime_proc imports" (runtime_proc) was removed',
   )
   const misspelled = lines
-    .map((line) => line.replace("`OwnerControlMessage`", "`OwnerControlMessages`"))
+    .map((line) => line.replace("host-abi.md` `runtime_proc`", "host-abi.md` `runtime_process`"))
     .join("\n")
   await writeFile(ownersMap, misspelled)
   await ownersMustFail(
     "a misspelled operation declaration symbol",
     ownersOptions(ownersMap, realMap),
-    "does not declare OwnerControlMessages",
+    "does not index import module runtime_process",
   )
 }
