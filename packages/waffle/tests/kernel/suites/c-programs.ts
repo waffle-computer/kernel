@@ -22,10 +22,10 @@ async function cPrograms(run: TestRun): Promise<void> {
   await machine.dispose()
 }
 async function check(machine: Machine, program: MainProgram): Promise<string | undefined> {
-  const { guest, argv, env, cwd, expected, match, status } = program
+  const { guest, argv, env, cwd, asRoot, expected, match, status } = program
   await machine.begin({})
   const command = [`/usr/bin/${guest.name}`].concat(argv)
-  const ran = await machine.run({ argv: command, env, cwd, limitMs: LIMIT_MS })
+  const ran = await machine.run({ argv: command, env, cwd, asRoot, limitMs: LIMIT_MS })
   const wanted = expected === undefined ? undefined : await Bun.file(expected).text()
   const isRight =
     ran.status === status &&

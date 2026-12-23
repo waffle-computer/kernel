@@ -174,11 +174,17 @@ export class SafariSession {
   }
   on(): void {}
   browser = () => ({ version: () => this.version })
+  /** The first is the tab in front that a session begins with. A browser gives less time to those behind it. */
   async newPage(): Promise<SafariTab> {
-    const { handle } = await this.ask<{ handle: string }>("POST", "/window/new", { type: "tab" })
+    const handle =
+      this.tabs.length === 0 ? await this.ask<string>("GET", "/window") : await this.newTab()
     const tab = new SafariTab(this, handle)
     this.tabs.push(tab)
     return tab
+  }
+  private async newTab(): Promise<string> {
+    const { handle } = await this.ask<{ handle: string }>("POST", "/window/new", { type: "tab" })
+    return handle
   }
   /** Closes its windows too, and forgets what the pages have stored. */
   async close(): Promise<void> {

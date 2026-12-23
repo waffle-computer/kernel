@@ -16,6 +16,7 @@ import {
   modeOf,
   placeOf,
   type Ran,
+  ROOT,
   ROWS,
   type Run,
   SIGNALLED,
@@ -61,12 +62,13 @@ class NewMachine implements Machine {
     for (const [path, text] of Object.entries(files))
       await this.put(placeOf(path), encoder.encode(text), modeOf(text))
   }
-  async run({ argv, env, input, cwd = WORK, limitMs }: Run): Promise<Ran> {
+  async run({ argv, env, input, cwd = WORK, asRoot, limitMs }: Run): Promise<Ran> {
     const launch: Partial<Launch> = {
       argv,
       cwd,
       env: { ...ENV, ...env },
       ...(input !== undefined && { stdin: encoder.encode(input) }),
+      ...(asRoot && { user: ROOT }),
     }
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = new Promise<undefined>((resolve) => {

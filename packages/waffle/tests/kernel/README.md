@@ -13,6 +13,7 @@ bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one en
 - `today` is the kernel in this package, `new` the one that replaces it. Without a word it is `new`.
 - `linux` runs a case on this computer's own Linux. It shows whether the case expects the right thing.
 - A case runs when its name has one of your words in it.
+- `--times 10` runs everything ten times, to find cases that are only right most of the time.
 - Without arguments the command lists all suites, with their engines.
 - It prints what was wrong and what was expected. It ends with 0 only if everything was right.
 
@@ -67,9 +68,28 @@ export default cases
 **Then**
 
 1. Run it on `linux`. If it is wrong there, the case is wrong.
-2. Run it on `both` kernels in `bun`, and at the end in `browsers`.
+2. Run it on `both` kernels in `bun`, and at the end in `browsers`, with `--times 3`.
 3. If a kernel fails it, write down why: `fails: { new: "no statfs yet" }`, or `fails: { today: "…" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away.
 4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
+
+## Safari
+
+`safari` as the engine runs the same suites in the real browser, one job at a time. Only the browser has to be on a Mac. The runner, the builds and the pages can stay on another computer, with a tunnel between them.
+
+1. On the Mac, start `safaridriver -p 4444`. "Allow remote automation" must be on in Safari's developer settings.
+2. From the other computer: `ssh -L 4444:127.0.0.1:4444 -R 8123:127.0.0.1:8123 MAC`.
+3. `WAFFLE_TEST_WEBDRIVER=http://127.0.0.1:4444 WAFFLE_TEST_PAGE_PORT=8123 bun tests/kernel/run.ts programs safari`
+
+`WAFFLE_TEST_CAPABILITIES` is what WebDriver has to give, as JSON. For an iPhone in the simulator:
+
+```json
+{
+  "browserName": "Safari",
+  "platformName": "iOS",
+  "safari:useSimulator": true,
+  "safari:deviceUDID": "THE SIMULATOR'S"
+}
+```
 
 ## A new suite
 

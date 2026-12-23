@@ -21,6 +21,7 @@ import {
   placeOf,
   type ProgramRow,
   type Ran,
+  ROOT,
   ROWS,
   type Run,
   SIGNALLED,
@@ -66,13 +67,14 @@ export class NewInBun implements Machine {
     for (const [path, text] of Object.entries(files))
       await this.host.files.put(placeOf(path), encoder.encode(text), modeOf(text))
   }
-  async run({ argv, env, input, cwd = WORK, limitMs }: Run): Promise<Ran> {
+  async run({ argv, env, input, cwd = WORK, asRoot, limitMs }: Run): Promise<Ran> {
     const { host } = this
     const ended = sh(host, "", {
       argv,
       cwd,
       env: { ...ENV, ...env },
       ...(input !== undefined && { stdin: encoder.encode(input) }),
+      ...(asRoot && { user: ROOT }),
     })
     let timer: ReturnType<typeof setTimeout> | undefined
     const late = new Promise<undefined>((resolve) => {

@@ -13,6 +13,8 @@ export interface Run {
   readonly input?: string
   /** `/work` when nothing is said. */
   readonly cwd?: string | undefined
+  /** For a program that writes where only the system may. Today's kernel has no users. */
+  readonly asRoot?: boolean | undefined
   readonly limitMs: number
 }
 export interface Ran {
@@ -57,6 +59,7 @@ const EXECUTABLE = 0o755
 const PLAIN = 0o644
 export const modeOf = (text: string): number => (text.startsWith("#!") ? EXECUTABLE : PLAIN)
 export const placeOf = (path: string): string => (path.startsWith("/") ? path : `${WORK}/${path}`)
+export const ROOT = 0
 /** The status that a shell would show. */
 export const SIGNALLED = 128
 /** The status of a program that did not end in time. */

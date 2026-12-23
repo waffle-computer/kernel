@@ -2,10 +2,10 @@
  * The C test programs that are older than this runner, and what each must print. They stay where they are: in
  * `tests/fixtures`, in the Open POSIX Test Suite, and among the tests of our C library.
  */
-import { readdirSync } from "node:fs"
+import { readdirSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { readWasiLibcPin } from "../../../../../tools/wasi-libc-install.ts"
-import type { Guest } from "./guests.ts"
+import { type Guest, isThreaded } from "./guests.ts"
 import { fetchedArchive, PACKAGE } from "./places.ts"
 
 export interface MainProgram {
@@ -16,6 +16,7 @@ export interface MainProgram {
   readonly argv: readonly string[]
   readonly env: Readonly<Record<string, string>>
   readonly cwd?: string | undefined
+  readonly asRoot?: boolean | undefined
   /** The file with the output of Linux. Without one the status must be 0. */
   readonly expected?: string
   /** What must be somewhere in its output. */
@@ -46,10 +47,13 @@ const THREADED = wordsOf(`
 const NOT_OURS =
   /^(coop_|sockets-|udp|tcp|poll-connect|poll-nonblocking|setsockopt|getaddrinfo|initial_cwd_|external_entrypoint|multi_tls|task_|futex_|busywait|pthread_(cond|mutex|tsd|timedwait)|cwd_relative_threads|test-|link_|stdio-dup2-fflush|strcspn|strspn)/
 const ABORTED = 134
-type More = Partial<Pick<MainProgram, "argv" | "env" | "cwd" | "match" | "status">>
+type More = Partial<Pick<MainProgram, "argv" | "env" | "cwd" | "asRoot" | "match" | "status">>
 const LIBC_MORE: Readonly<Record<string, More>> = {
   argv_two_args: { argv: ["foo", "bar"] },
-  initial_cwd: { argv: ["/"], cwd: "/" },
+  initial_cwd: { argv: ["/"], cwd: "/", asRoot: true },
+  close: { asRoot: true },
+  link: { cwd: "/", asRoot: true },
+  ftruncate: { asRoot: true },
   opendir: { argv: ["/tmp"] },
   open_relative_path: { argv: ["/tmp"] },
   "environ-reset": { env: { WASI_ENV_TEST: "original", WASI_ENV_EMPTY: "" } },
@@ -97,7 +101,14 @@ async function ofLibc(): Promise<MainProgram[]> {
   return cNames(tests)
     .filter((name) => !NOT_OURS.test(name))
     .map((name) => {
-      const guest = { name, source: join(tests, `${name}.c`), support, flags: [`-I${common}`] }
+      const source = join(tests, `${name}.c`)
+      const guest = {
+        name,
+        source,
+        support,
+        flags: [`-I${common}`],
+        isThreaded: isThreaded(readFileSync(source, "utf8")),
+      }
       return program(Group.Libc, guest, LIBC_MORE[name])
     })
 }

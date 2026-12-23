@@ -30,12 +30,13 @@ const DEFAULT_MINUTES = 30
 /** A browser with a kernel keeps about four processors busy. */
 const PROCESSORS_EACH = 4
 
-export const USAGE = `Usage: bun tests/kernel/run.ts SUITE ENGINE [KERNEL] [CASE]... [--side-by-side N] [--minutes N] [--json FILE]
+export const USAGE = `Usage: bun tests/kernel/run.ts SUITE ENGINE [KERNEL] [CASE]... [--times N] [--side-by-side N] [--minutes N] [--json FILE]
 
   SUITE    one of the suites below, several with commas, or all
   ENGINE   linux, bun, chromium, firefox, webkit, safari, several with commas, or browsers
   KERNEL   new (when nothing is said), today, or both
   CASE     words from the names of the wanted cases
+  --times  runs all of it so often, each time in new browsers
 
 `
 export function listSuites(): string {
@@ -54,6 +55,7 @@ const optionsOf = (argv: readonly string[]) =>
     args: Array.from(argv),
     allowPositionals: true,
     options: {
+      times: { type: "string" },
       "side-by-side": { type: "string" },
       minutes: { type: "string" },
       json: { type: "string" },
@@ -68,7 +70,8 @@ export function readCommand(argv: readonly string[]): Command {
   const kernels = kernelsOf(isKernel ? rest[0]! : Kernel.New)
   const wanted = isKernel ? rest.slice(1) : rest
   const names = suites === ALL ? listed : suites.split(",")
-  const jobs = names.flatMap((name) => jobsOf(name, enginesOf(engines), kernels, suites === ALL))
+  const once = names.flatMap((name) => jobsOf(name, enginesOf(engines), kernels, suites === ALL))
+  const jobs = Array.from({ length: numberOf(values.times, 1) }, () => once).flat()
   if (jobs.length === 0) throw new UsageError("No suite runs there")
   return {
     jobs,
