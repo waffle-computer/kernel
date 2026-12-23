@@ -37,6 +37,9 @@ const direct: Placement<Task> = {
 }
 /** Calls that the shapes of the lane do not have. */
 const OTHERS = [
+  ...["random_get", "args_sizes_get", "environ_sizes_get", "clock_time_get"].map(
+    (name) => `${WASI}.${name}`,
+  ),
   `${FS}.path_mkfifo`,
   `${FS}.inotify_init1`,
   `${FS}.inotify_add_watch`,
@@ -75,9 +78,7 @@ const OTHERS = [
     "shutdown",
   ].map((name) => `${NET}.${name}`),
 ]
-const NAMES = Array.from(
-  new Set(Array.from(SHAPES.keys()).concat(Array.from(MORE), OTHERS, `${WASI}.random_get`)),
-)
+const NAMES = Array.from(new Set(Array.from(SHAPES.keys()).concat(Array.from(MORE), OTHERS)))
 
 class Scene {
   readonly world: World = makeWorld()
@@ -729,4 +730,55 @@ test("no other call reads its memory twice, whatever is in it", () => {
     scene.world.seat.progress = 0
     scene.world.seat.deadline = -1
   }
+})
+/** Addresses that are not all inside the memory for a result of four bytes. */
+const OUTSIDE = [0x1ffff, 0x20000, 0x7fffffff, -4, -1]
+test("no call throws because of an address, whether it reads or writes there", () => {
+  const scene = new Scene()
+  const { seat } = scene.world
+  const file = scene.open("/open/a", Access.READ | Access.WRITE)
+  const ending = new Set(["proc_exit", "__waffle_fatal", "fd_close", "fd_renumber"])
+  const threw = new Set<string>()
+  for (const [name, parts] of SHAPES) {
+    if (!NAMES.includes(name) || ending.has(name.split(".")[1]!)) continue
+    for (const at of OUTSIDE) {
+      const args = parts.flatMap(
+        ({ kind }, i): (number | bigint)[] =>
+          [[i === 0 ? file : 1], [1n], [at], [at, 16], [at, 100]][kind]!,
+      )
+      try {
+        scene.make(name, ...args)
+      } catch (error) {
+        threw.add(`${name}: ${String(error)}`)
+      }
+      seat.progress = 0
+      seat.deadline = -1
+    }
+  }
+  expect(Array.from(threw)).toEqual([])
+})
+test("a call that has no place for its result says so", () => {
+  const scene = new Scene()
+  const file = scene.open("/open/a", Access.READ | Access.WRITE)
+  const directory = scene.open("/open")
+  const list = scene.words(OUT, 4)
+  const calls: readonly (readonly [name: string, args: (out: number) => (number | bigint)[]])[] = [
+    ["args_sizes_get", (out) => [OUT, out]],
+    ["args_sizes_get", (out) => [out, OUT]],
+    ["environ_sizes_get", (out) => [OUT, out]],
+    ["clock_time_get", (out) => [0, 0n, out]],
+    ["clock_time_get", (out) => [2, 0n, out]],
+    ["fd_write", (out) => [file, list, 1, out]],
+    ["fd_pwrite", (out) => [file, list, 1, 0n, out]],
+    ["fd_read", (out) => [file, list, 1, out]],
+    ["fd_pread", (out) => [file, list, 1, 0n, out]],
+    ["fd_seek", (out) => [file, 0n, 0, out]],
+    ["fd_tell", (out) => [file, out]],
+    ["fd_fdstat_get", (out) => [file, out]],
+    ["fd_readdir", (out) => [directory, OUT, 100, 0n, out]],
+    ["poll_oneoff", (out) => [scene.bytes(new Uint8Array(48)), OUT, 1, out]],
+  ]
+  for (const [name, args] of calls)
+    for (const out of OUTSIDE)
+      expect([name, out, scene.make(`${WASI}.${name}`, ...args(out))]).toEqual([name, out, EFAULT])
 })
