@@ -6,7 +6,7 @@
 #include <sys/mman.h>
 #include <sys/uio.h>
 
-#include "pieces.h"
+#include "other.h"
 /* `<pthread.h>` is here only so that it gets a memory that others can map, and `fork(` because the runner looks for it. */
 #define SELF "/tests/shared-memory/seals"
 #define BYTES 100
@@ -93,8 +93,8 @@ static void elsewhere(void) {
   /* Linux says that a file with a name in memory is sealed against seals. */
   printf("a file in /dev/shm: %d, ", fcntl(named, F_GET_SEALS) == F_SEAL_SEAL);
   printf("%s\n", seal(named, F_SEAL_GROW));
-  printf("a file on disk: %s, ", outcome(fcntl(stored, F_GET_SEALS) >= 0));
-  printf("%s\n", seal(stored, F_SEAL_GROW));
+  /* Why depends on the disk: some folders of Linux are in memory too. */
+  printf("a file in a folder: %d\n", fcntl(stored, F_ADD_SEALS, F_SEAL_GROW) < 0);
   printf("a pipe: %s\n", outcome(fcntl(ends[1], F_GET_SEALS) >= 0));
   MUST(shm_unlink("/sealed") == 0);
 }

@@ -3,7 +3,7 @@
 #include <stdint.h>
 #include <time.h>
 
-#include "pieces.h"
+#include "other.h"
 #define FOR_EVER (-1)
 
 #ifdef __wasm__

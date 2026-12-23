@@ -4,7 +4,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 
-#include "pieces.h"
+#include "other.h"
 /* Another program that these scenes start: this one. `fork(` stands here because the runner looks for it. */
 #define SELF "/tests/shared-memory/memfd"
 #define MANY 300

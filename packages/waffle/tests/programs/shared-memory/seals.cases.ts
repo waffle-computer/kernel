@@ -75,7 +75,7 @@ const cases: readonly Case[] = [
     script: "seals elsewhere; echo status $?",
     out: lines(
       "a file in /dev/shm: 1, EPERM",
-      "a file on disk: EINVAL, EINVAL",
+      "a file in a folder: 1",
       "a pipe: EINVAL",
       "status 0",
     ),

@@ -6,7 +6,7 @@
 #include <sys/mman.h>
 #include <time.h>
 
-#include "pieces.h"
+#include "other.h"
 /* `fork(` stands here because the runner looks for it. */
 #define PROCESSES 3
 #define ADDS 2000

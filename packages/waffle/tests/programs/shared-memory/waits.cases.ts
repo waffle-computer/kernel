@@ -3,8 +3,8 @@ import { type Case, lines } from "../case.ts"
 
 const cases: readonly Case[] = [
   {
-    name: "wait: another process wakes it",
-    script: "wait woken; echo status $?",
+    name: "waits: another process wakes it",
+    script: "waits woken; echo status $?",
     out: lines(
       "woken: 1",
       "one that sees what was stored before: status 0",
@@ -13,13 +13,13 @@ const cases: readonly Case[] = [
     ),
   },
   {
-    name: "wait: the same word at two addresses",
-    script: "wait addresses; echo status $?",
+    name: "waits: the same word at two addresses",
+    script: "waits addresses; echo status $?",
     out: lines("at another address: 1", "woken: 1", "child: status 0", "status 0"),
   },
   {
-    name: "wait: how many are woken",
-    script: "wait counted; echo status $?",
+    name: "waits: how many are woken",
+    script: "waits counted; echo status $?",
     out: lines(
       "one at a time: 1, 1",
       "the others: 2",
@@ -31,8 +31,8 @@ const cases: readonly Case[] = [
     ),
   },
   {
-    name: "wait: the value is another one",
-    script: "wait changed; echo status $?",
+    name: "waits: the value is another one",
+    script: "waits changed; echo status $?",
     out: lines(
       "another value: changed",
       "changed by the other one: changed",
@@ -41,8 +41,8 @@ const cases: readonly Case[] = [
     ),
   },
   {
-    name: "wait: nobody comes",
-    script: "wait late; echo status $?",
+    name: "waits: nobody comes",
+    script: "waits late; echo status $?",
     out: lines(
       "nobody comes: late",
       "not too early: 1",
@@ -52,18 +52,18 @@ const cases: readonly Case[] = [
     ),
   },
   {
-    name: "wait: another word and another file",
-    script: "wait other-places; echo status $?",
+    name: "waits: another word and another file",
+    script: "waits other-places; echo status $?",
     out: lines("woken from elsewhere: 0", "child: status 0", "status 0"),
   },
   {
-    name: "wait: private memory at the same address",
-    script: "wait private; echo status $?",
+    name: "waits: private memory at the same address",
+    script: "waits private; echo status $?",
     out: lines("woken: 0, and the child was late: status 0", "status 0"),
   },
   {
-    name: "wait: a killed one takes no wake",
-    script: "wait killed; echo status $?",
+    name: "waits: a killed one takes no wake",
+    script: "waits killed; echo status $?",
     out: lines(
       "first: signal 9",
       "nobody waits: 0",
@@ -74,18 +74,18 @@ const cases: readonly Case[] = [
     ),
   },
   {
-    name: "wait: a signal in between",
-    script: "wait handler; echo status $?",
+    name: "waits: a signal in between",
+    script: "waits handler; echo status $?",
     out: lines("the handler ran: 1", "child: status 0", "status 0"),
   },
   {
-    name: "wait: threads and another process at one word",
-    script: "wait threads; echo status $?",
+    name: "waits: threads and another process at one word",
+    script: "waits threads; echo status $?",
     out: lines("woken: 3", "thread: yes", "thread: yes", "child: status 0", "status 0"),
   },
   {
-    name: "wait: neither a name nor an open file",
-    script: "wait without-file; echo status $?",
+    name: "waits: neither a name nor an open file",
+    script: "waits without-file; echo status $?",
     out: lines("woken: 1", "child: status 0", "status 0"),
   },
 ]
