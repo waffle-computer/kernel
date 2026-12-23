@@ -1,0 +1,189 @@
+/** Run shell commands on the joined kernel under Bun, in one Worker without a disk, and compare their output. */
+import { readFile } from "node:fs/promises"
+import { pathToFileURL } from "node:url"
+import { rewriteInterruptsOwned } from "../../interrupt/rewriter-internal.ts"
+import { loadWafflifyCompanion } from "../../interrupt/wafflify.ts"
+import {
+  SharedStore,
+  auditFiles,
+  Files,
+  Kernel,
+  type KernelLayout,
+  kernelLayout,
+  newMemory,
+} from "./core.ts"
+import { CASES } from "./cases/shell-cases.ts"
+import type { Admit } from "../../kernel/worker/admission.ts"
+import {
+  type Admission,
+  companionOf,
+  compile,
+  forkFile,
+  forkInside,
+  isPacked,
+  packedOf,
+} from "../../kernel/worker/compile.ts"
+import { sh } from "../../kernel/worker/driver.ts"
+import { nearDisk, openNear } from "./late/near-disk.ts"
+import { EXEC_CASES } from "./cases/exec-cases.ts"
+import { FILE_CASES } from "./cases/file-cases.ts"
+import { GUEST_NAMES } from "./guest-names.ts"
+import { type HostOptions, Spread } from "../../kernel/worker/host.ts"
+import { ADDED_GUESTS, GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
+import { PROC_CASES } from "./cases/proc-cases.ts"
+import { STARTER_CASES } from "./cases/starter-cases.ts"
+import { SuspendHost } from "../../kernel/worker/suspend-host.ts"
+import {
+  installImage,
+  loadImage,
+  type ProgramRow,
+  SystemImage,
+} from "../../kernel/page/system-image.ts"
+import { VFORK_CASES } from "./cases/vfork-cases.ts"
+
+/** A disk may be slow, and that is no hang. */
+const HANG_MS = 60_000
+type Options = Partial<HostOptions & Pick<Admission, "away">>
+
+export async function boot(
+  trace?: (line: string) => void,
+  more: Options = {},
+  added: readonly string[] = [],
+): Promise<SuspendHost> {
+  const guests = Array.from(new Set(GUEST_NAMES.concat(ADDED_GUESTS, added)))
+  const rows = (await releasedPrograms()).concat(
+    guests.map((id) => ({ id, path: `/usr/bin/${id}`, aliases: [] })),
+  )
+  return bootWith(
+    rows,
+    (id) => `${guests.includes(id) ? GUESTS : PROGRAMS}/${id}.wasm`,
+    trace,
+    more,
+  )
+}
+export async function releasedPrograms(): Promise<ProgramRow[]> {
+  return (
+    JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
+  ).programs
+}
+/** A number from outside, for runs with other sizes. */
+const chosen = (name: string): number | undefined =>
+  process.env[name] ? Number(process.env[name]) : undefined
+/** A file system without a disk: it holds what fits into the shared memory. */
+async function openInMemory(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
+  SharedStore.format(memory, at, false)
+}
+/** The same with these programs only. `fileOf` names the file of each. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
+export async function bootWith(
+  rows: readonly ProgramRow[],
+  fileOf: (id: string) => string,
+  trace?: (line: string) => void,
+  { away, ...more }: Options = {},
+): Promise<SuspendHost> {
+  const openStore = process.env.LAB_DISK ? openNear : openInMemory
+  const image = new SystemImage(
+    await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))),
+  )
+  const at = kernelLayout({
+    pages: chosen("LAB_PAGES"),
+    rows: chosen("LAB_ROWS"),
+    processes: chosen("LAB_PROCESSES"),
+  })
+  const memory = newMemory(at)
+  await openStore(memory, at)
+  const files = new Files(memory, at, 1)
+  await installImage(files, image)
+  const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
+  const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
+  const host = new SuspendHost(new Kernel(memory, at, 0), files, image, {
+    spread: Spread.NONE,
+    trace,
+    askTurn: (turn) => void setImmediate(turn),
+    compile: (id, source, checked, signal) =>
+      compile(id, source, { admitter, away }, checked, signal),
+    companion: async (source, module, file) =>
+      WebAssembly.compile(
+        forkInside(module) ??
+          (isPacked(source)
+            ? await readFile(`${PROGRAMS}/${forkFile(packedOf(module).id, file)}`)
+            : companionOf(source, (from) => synthesize(from).bytes)),
+      ),
+    diagnostic: (text) => process.stderr.write(text),
+    ...more,
+  })
+  host.open()
+  return host
+}
+
+export type Cases = readonly (readonly [script: string, out: string | undefined, status?: number])[]
+/** Run them one after the other in one kernel. Answers how many were wrong. */
+export async function runCases(
+  host: SuspendHost,
+  cases: Cases,
+  lines: string[] = [],
+  hangMs = HANG_MS,
+): Promise<number> {
+  let bad = 0
+  for (const [script, out, status = 0] of cases) {
+    const hang = setTimeout(() => {
+      console.log(lines.slice(-60).join(""), "HANG", script, host.describe())
+      process.exit(1)
+    }, hangMs)
+    lines.length = 0
+    const got = await sh(host, script)
+    clearTimeout(hang)
+    const wrong = auditFiles(host.kernel, host.files).concat(host.kernel.audit())
+    if (out === undefined) console.log(JSON.stringify(got))
+    if (wrong.length === 0 && (out === undefined || (got.out === out && got.status === status)))
+      continue
+    bad++
+    console.log(
+      lines.slice(-120).join(""),
+      "BAD",
+      JSON.stringify(script),
+      JSON.stringify(got),
+      "expected",
+      JSON.stringify(out),
+      wrong,
+    )
+  }
+  if (nearDisk)
+    console.log(
+      `forgot ${nearDisk.forgot} times, ${nearDisk.disk.names.brought} directories and ${nearDisk.disk.loaded} pages came back`,
+    )
+  console.log(
+    `${cases.length - bad} of ${cases.length} right`,
+    JSON.stringify(host.counters),
+    JSON.stringify(host.kernel.counts()),
+  )
+  return bad
+}
+
+if (import.meta.main) {
+  const lines: string[] = []
+  const host = await boot(process.env.TRACE ? (line) => void lines.push(line) : undefined)
+  const scripts = process.argv.slice(2)
+  const cases =
+    scripts.length > 0
+      ? scripts.map((script) => [script, undefined, 0] as const)
+      : CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES, STARTER_CASES)
+  const bad = await runCases(host, cases, lines)
+  if (process.env.LOOP) await time(host, process.env.LOOP)
+  process.exit(bad)
+}
+
+/** Milliseconds per command in a shell loop, with the empty loop taken off. */
+async function time(host: SuspendHost, command: string): Promise<void> {
+  const count = 200
+  const script = (body: string): string =>
+    `i=0; while [ $i -lt ${count} ]; do ${body}; i=$((i+1)); done; echo $i`
+  const times: number[] = []
+  for (let i = 0; i < 20; i++) {
+    const empty = await sh(host, script(":"))
+    const full = await sh(host, script(`${command} >/dev/null`))
+    if (full.out !== `${count}\n`) throw new Error(JSON.stringify(full))
+    times.push((full.ms - empty.ms) / count)
+  }
+  times.sort((a, b) => a - b)
+  console.log(command, "median", times[10]!.toFixed(4), "ms, fastest", times[0]!.toFixed(4))
+}

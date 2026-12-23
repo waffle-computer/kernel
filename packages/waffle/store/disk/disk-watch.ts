@@ -1,0 +1,58 @@
+import { doubtFile } from "./disk-hold.ts"
+import { loseDisk } from "./disk-state.ts"
+import { type Layout } from "../../kernel/core.ts"
+import { type GiveBack, holdLock, whenReleased } from "./web-locks.ts"
+
+const volumeLock = (volume: string): string => `volume:${volume}`
+/** The Web Lock that a disk Worker holds as long as it lives. `life` is a random text that the page has given it. */
+export const lifeLock = (life: string): string => `disk:${life}`
+
+/**
+ * The disk Worker takes this before anything else and never gives it back. The browser does, however the Worker ends:
+ * that is the only sign that always comes.
+ */
+export const holdLife = async (life: string): Promise<void> =>
+  void (await holdLock(navigator.locks, lifeLock(life)))
+
+/** Whoever has a volume's file open holds this. It keeps a second owner out. */
+export const holdVolume = (volume: string, signal?: AbortSignal): Promise<GiveBack> =>
+  holdLock(navigator.locks, volumeLock(volume), signal)
+
+/**
+ * For the page, or any Worker that never blocks: wait in line behind disk Worker `disk`. Start it once that Worker is
+ * ready, and end it with the signal before stopping the Worker on purpose.
+ */
+export function watchDisk(
+  life: string,
+  w: Int32Array,
+  at: Layout,
+  disk: number,
+  signal: AbortSignal,
+): void {
+  whenReleased(navigator.locks, lifeLock(life), signal).then(
+    () => loseDisk(w, at, disk),
+    (error: unknown) => {
+      if (!signal.aborted) throw error
+    },
+  )
+}
+
+/** An empty database. Only its connection is of use. */
+const SIGN = "volume-sign"
+/**
+ * For the page: no browser wakes the holder of an open file when the site's data is cleared, but all of them end the
+ * connections to databases, and tell their holders within milliseconds. Without this, the disk Worker finds out with its
+ * next commit, and Firefox does not finish the clear before that. Ends with the signal.
+ */
+export function watchSite(w: Int32Array, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const opening = indexedDB.open(SIGN)
+    opening.onerror = () => reject(opening.error ?? new Error("no database"))
+    opening.onsuccess = () => {
+      const database = opening.result
+      database.onclose = () => doubtFile(w)
+      signal.addEventListener("abort", () => database.close())
+      resolve()
+    }
+  })
+}

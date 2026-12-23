@@ -1,0 +1,497 @@
+// The kernel's tables, at the start of the shared memory. Offsets are in 32-bit words. The lock and the undo log
+// are the store's, which follows, because one change may be in both.
+export const WORD_BYTES = 4
+export const BLOCK_BYTES = 65536
+/**
+ * The most that a page may choose when it starts, see `Sizes` in `memory.ts`. The rows of processes come last, so only
+ * the bytes behind the tables move with the choice, and all other tables have fixed places with room for the most. Rows
+ * that nobody ever used cost no memory: the system gives a page of it to what is written.
+ */
+export const MOST_PROCS = 1024
+export const MOST_PIPES = 1024
+export const MOST_BLOCKS = 1024
+/** Words of a bit mask with one bit per process. */
+export const MASK_WORDS = MOST_PROCS / 32
+/**
+ * A list of who waits for something: one bit per process, and then the first of the lasting watches that `epoll`
+ * keeps there, or 0.
+ */
+export const LIST_WORDS = MASK_WORDS + 1
+export const MAX_WORKERS = 64
+/** The page and the disk Worker take the lock too, as two more owners. */
+export const PAGE_OWNER = MAX_WORKERS
+export const DISK_OWNER = MAX_WORKERS + 1
+/** Words of a mask of all of them. */
+export const OWNER_WORDS = (DISK_OWNER >>> 5) + 1
+/** As many as Linux allows a process at first. */
+export const MAX_FDS = 1024
+export const MAX_FILES = 4096
+export const MAX_TERMINALS = 32
+/** Shared Wasm memories for programs with threads. An engine may never give one back, so they are used again. */
+export const MAX_MEMORIES = 32
+/** Threads of one process beside its first. */
+export const MAX_THREADS = 32
+/**
+ * What only the page may take when programs have taken everything else, so that it can still start one that ends them.
+ * FreeBSD keeps its last ten processes for the superuser in the same way.
+ */
+export enum Kept {
+  /** The page takes two for each program that it starts. */
+  Procs = 8,
+  Files = 32,
+  Pipes = 8,
+  Blocks = 8,
+  /** Linux keeps the last ones back in the same way (`kernel.pty.reserve`). */
+  Terminals = 4,
+}
+export const NONE = -1
+export const ROOT_UID = 0
+/** The user and the group that Waffle's libc gives every program. */
+export const USER = 1000
+/** The Worker that the page starts first and programs through. It stays as long as the page. */
+export const HOME = 0
+/** The first process number, and the last one, which is Linux's. */
+export const FIRST_PID = 2
+export const LAST_PID = 0x3fffff
+
+/** Global words. */
+export enum G {
+  NextPid = 16,
+  Uses = 17,
+  /** Where to look first for a free row of an open file. It may be wrong. */
+  FileHint = 18,
+  /** How many blocks are taken. */
+  Blocks = 25,
+  /** Where to look first for a free pipe. It may be wrong. */
+  PipeHint = 26,
+  Demand = 32,
+  Deaths = 48,
+  LocksRecovered = 49,
+  UpdatesUndone = 50,
+  WordsUndone = 51,
+  /** Process number 1, as a row number plus one. A page that only runs programs has none. */
+  First = 52,
+  /** Why the system is over, an `Over`, how process number 1 ended, and the word that wakes the page then and whenever somebody leaves. */
+  Over = 53,
+  OverStatus = 54,
+  OverWake = 55,
+  /** How many processes may exist outside Worker 0, or 0. Without JSPI each may need a Worker of its own. */
+  ProcessLimit = 56,
+  /** What the disk Worker is doing, see `Doing`. */
+  DiskDoing = 57,
+  /** How many processes wait in the queue for a Worker. */
+  Queued = 58,
+  /** How many more Workers may come: those that the page is starting, and those that it could start. */
+  Room = 59,
+  /** How many processes are stopped. */
+  Stopped = 60,
+  /** Things that the page left for whoever has the lock next, one bit per terminal. */
+  Notes = 61,
+  /** Terminals with output that the page has not looked for yet, and the word that wakes it. */
+  Screens = 62,
+  ScreenWake = 63,
+  /** How many locks on files there are. */
+  Locks = 64,
+  /** 1 once the numbers of processes have begun again, so that the next one may still be taken. */
+  PidsAgain = 65,
+  /** From this row on, no process has one. */
+  ProcHigh = 66,
+  /** The last `F.Mark` that was given. */
+  Marks = 67,
+  /** Who cannot get a Wasm memory at the moment, a bit each: `OWNER_WORDS` words. */
+  Starving = 68,
+  /** Who waits for the disk Worker. */
+  DiskWait = 72,
+  WORDS = DiskWait + LIST_WORDS,
+}
+
+/** One process. The wake word sits on its own cache line. */
+export enum P {
+  State = 0,
+  Pid = 1,
+  Parent = 2,
+  Group = 3,
+  Worker = 4,
+  Status = 5,
+  Kill = 6,
+  Pending = 7,
+  Blocked = 8,
+  Caught = 9,
+  Ignored = 10,
+  Umask = 11,
+  Job = 12,
+  JobBlock = 13,
+  JobModule = 14,
+  JobValue = 15,
+  Wake = 16,
+  JobBytes = 17,
+  JobArena = 18,
+  JobFrom = 19,
+  /** The mask to put back after `sigsuspend`, and whether one is running. */
+  SavedMask = 20,
+  Suspended = 21,
+  Critical = 22,
+  /** The child that ended last, for the handler's `siginfo`. */
+  ChildPid = 23,
+  ChildStatus = 24,
+  NoChildWait = 25,
+  /** The open directory it works in, as a file number plus one. */
+  Cwd = 26,
+  /** Its terminal, plus one. */
+  Terminal = 27,
+  /** Soft and hard limit of descriptors. Zero stands for `MAX_FDS`. */
+  FileLimit = 28,
+  FileLimitHard = 29,
+  /** For whom it opens, looks up and makes files. */
+  Uid = 30,
+  Gid = 31,
+  /**
+   * The row of its process, which is the row itself for a process's first thread. A thread has a row of its own for
+   * what it waits for, its signal mask and the signals sent to it alone. All else is in the row of its process.
+   */
+  Home = 32,
+  /** Its number inside its process, `MAIN_THREAD` or higher. */
+  Thread = 33,
+  /** The next thread of the process, as a row number plus one. The list begins in the row of the process. */
+  NextThread = 34,
+  /** For a process: how many threads it has beside the first, and the highest number it gave one. */
+  Threads = 35,
+  LastThread = 36,
+  /** Signals for the whole process, which wait for a thread that takes them. Used once it has a second thread. */
+  Shared = 37,
+  /** How the process ends when its threads have left, plus one, and whether the first one has left. */
+  Exit = 38,
+  FirstLeft = 39,
+  /** The `Job` that the process goes on with instead of ending: another program. */
+  After = 40,
+  /** Its shared memory, as a row number plus one. */
+  Memory = 41,
+  /** What a thread waits for in that memory: a `Futex`, the address, and when it came. */
+  Futex = 42,
+  FutexAt = 43,
+  FutexTurn = 44,
+  /** For a process: how many of its threads wait that way, and how often one began to. */
+  Waiters = 45,
+  Turns = 46,
+  /** For a process: its threads may not go on, because one is copying its memory. */
+  Still = 47,
+  /** The thread runs code of its program. Kept only for a process with several. */
+  Active = 48,
+  /** How long its program has run, in units of 0.01 ms, and for a process the same of its threads that have left. */
+  Cpu = 49,
+  CpuPast = 50,
+  /** The open file that a call of this thread uses, as a row number plus one. Another thread may close it meanwhile. See also `UsesToo`. */
+  Uses = 51,
+  Session = 52,
+  /** The signal that stopped it, or 0. */
+  Stopped = 53,
+  /** What `waitid` has not told its parent yet, and the signal that did it. */
+  News = 54,
+  NewsSignal = 55,
+  /** It does not want SIGCHLD when a child stops. */
+  NoChildStop = 56,
+  /** It has called `exec`, so its parent can't move it to another group any more. */
+  Executed = 57,
+  /** From this descriptor on, all are free and their words are 0, also in a row that nobody has. */
+  FdHigh = 58,
+  /** It is no program but the page's own agent, which may take the last rows, see `Kept`. */
+  IsPage = 59,
+  /** Who takes its connections to other computers: the number of a gateway, or 0. Its children get the same. */
+  Gateway = 60,
+  /** The one Worker that may start the program it goes on with, plus one, or 0 for any that can. */
+  AfterIn = 61,
+  /** The second open file of a call that uses two, as `rename` does with its directories. */
+  UsesToo = 62,
+  /** The open file from which it starts its next program, as a row number plus one, until that is read. No descriptor leads to it. */
+  Program = 63,
+  /** The Worker in which it ran, plus one, while that one was told to stop and may still write here. Until then nobody gets this row, see `condemn`. */
+  HeldBy = 64,
+  /** How long the children that it has collected have run, and those that they had collected, in units of 0.01 ms. */
+  CpuChildren = 65,
+  /** The size of its memory when it last waited or its slice was over, in Wasm pages. */
+  Pages = 66,
+  /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
+  Fds = 80,
+  WORDS = Fds + MAX_FDS,
+}
+/** The number of a process's first thread. */
+export const MAIN_THREAD = 1
+/** In `P.Kill`, above all signals: the thread has to go, because its process ends or runs another program. */
+export const LEAVING = 0x100
+/** The status of a thread that ended by itself. Its process goes on. */
+export const THREAD_OVER = -1
+export enum Futex {
+  None = 0,
+  Waiting = 1,
+  Woken = 2,
+}
+export enum ChildNews {
+  NONE = 0,
+  STOPPED = 1,
+  CONTINUED = 2,
+}
+export enum ProcState {
+  Free = 0,
+  Ready = 1,
+  Running = 2,
+  Zombie = 3,
+}
+export enum Job {
+  None = 0,
+  /** Start `JobModule` with the arguments in `JobBlock`. Without a module, the program is in the open file `P.Program`. */
+  Exec = 1,
+  /** Continue a captured image from the memory in `JobBlock`, with `JobValue` as fork's result. */
+  Resume = 2,
+  /** Start a thread with the argument `JobValue`, in the memory `JobFrom`. */
+  Thread = 3,
+  /** `Resume` for a stack that may need any copy of the program's functions, not only the usual ones. */
+  ResumeWhole = 4,
+}
+
+/** An open file description. */
+export enum F {
+  Kind = 0,
+  Refs = 1,
+  Flags = 2,
+  Object = 3,
+  /** A device number, or the number of a program in the system image plus one. */
+  Aux = 4,
+  /** How many lasting watches there are on it. */
+  Watches = 5,
+  /** For the module that looks after this kind of file. */
+  Own = 6,
+  /** A number that no other open file had or will have, for one that had to be told from the others, and otherwise 0. */
+  Mark = 7,
+  WORDS = 8,
+}
+export enum FileKind {
+  Free = 0,
+  PipeRead = 1,
+  PipeWrite = 2,
+  Terminal = 4,
+  /** From here on, `Object` is a handle of the file store. */
+  Regular = 5,
+  Directory = 6,
+  Device = 7,
+  /** A file whose bytes are in the system image. */
+  Image = 8,
+  /** A file of `/proc`, see `late/proc.ts`. */
+  Computed = 9,
+}
+/** Kinds from here on belong to modules beside the kernel, see `FileType`. */
+export const FIRST_ADDED_KIND = 16
+export const isStored = (kind: FileKind): boolean => kind >= FileKind.Regular && kind < FIRST_ADDED_KIND
+
+/**
+ * A pipe. Head and tail only grow. Every pipe has a small ring of its own, which is there without asking. A pipe that
+ * has to hold more gets a block, as long as there are some, and one that is empty gives it back when others need it.
+ */
+export enum I {
+  State = 0,
+  Readers = 1,
+  Writers = 2,
+  Head = 3,
+  Tail = 4,
+  /** The block with its bytes, or `NONE` while they are in its small ring. */
+  Block = 5,
+  /** Capacity, a power of two. */
+  Bytes = 6,
+  /** The least room that a waiting writer needs, or 0 when none waits. */
+  Need = 7,
+  /** Who waits for bytes, and for room. */
+  ReadWait = 8,
+  WriteWait = ReadWait + LIST_WORDS,
+  WORDS = WriteWait + LIST_WORDS,
+}
+
+/** A terminal: two pipes to whoever draws it, and what `ioctl` reads and writes. */
+export enum T {
+  /** 1 when in use. */
+  State = 0,
+  Input = 1,
+  Output = 2,
+  Foreground = 3,
+  Rows = 4,
+  Columns = 5,
+  Termios = 8,
+  /** From here on, words of the module that follows the terminal's rules. */
+  Rules = 32,
+  /** It has three lists of who waits. */
+  WORDS = 84 + 3 * MASK_WORDS,
+}
+export const TERMIOS_WORDS = 15
+
+export enum W {
+  State = 0,
+  Wake = 1,
+  ModulesLow = 2,
+  ModulesHigh = 3,
+  Used = 4,
+  /** Which start of this number may touch the tables, or 0 for none. */
+  Birth = 5,
+  /** Wasm pages the Worker can still reach, and pages it has let go since it started. */
+  Pages = 6,
+  Dropped = 7,
+  /** How many memories those are. Chromium allows 125 per page. */
+  Memories = 8,
+  /** Processes that live there, for the choice of the least loaded one. */
+  Load = 9,
+  /** What it is doing, see `Doing`. */
+  Doing = 10,
+  /** The modules whose forked processes it can go on with. */
+  ForksLow = 11,
+  ForksHigh = 12,
+  /** How many of its processes run or could run. */
+  Active = 13,
+  /** 1 while a program computes there in the background beside one that may start others. */
+  Spare = 14,
+  /** Those of which it has every copy that a forked process can need. */
+  WholeLow = 15,
+  WholeHigh = 16,
+  /** Processes there that other Workers have woken since it last looked, a bit each. */
+  Woken = 17,
+  /** Milliseconds for which programs have run there, also before the last start of this number. */
+  Ran = Woken + MASK_WORDS + 1,
+  WORDS = Ran + 1,
+}
+/** A shared memory. */
+export enum M {
+  State = 0,
+  /** How much of it the program has, in pages. The memory itself may be larger. */
+  Pages = 1,
+  Maximum = 2,
+  /** The Workers that have it, one bit each. */
+  Known = 3,
+  /** Workers that were told to stop and may still write into it, one bit each. */
+  Lost = 5,
+  WORDS = 8,
+}
+export enum MemoryState {
+  None = 0,
+  Free = 1,
+  Used = 2,
+}
+
+/** Where a Worker is, for a report about one that never comes back. Only the engine calls that can take long. */
+export enum Doing {
+  Other = 0,
+  Sleep = 1,
+  NewMemory = 2,
+  NewInstance = 3,
+  NewCompanion = 4,
+  Load = 5,
+  Commit = 6,
+  /** A test made it stand still, see `core/mishap.ts`. */
+  Stuck = 7,
+}
+export enum WorkerState {
+  Off = 0,
+  Idle = 1,
+  Busy = 2,
+  Dead = 3,
+}
+
+export const FILE_BASE = G.WORDS
+export const PIPE_BASE = FILE_BASE + MAX_FILES * F.WORDS
+export const WORKER_BASE = PIPE_BASE + MOST_PIPES * I.WORDS
+export const BLOCK_BASE = WORKER_BASE + MAX_WORKERS * W.WORDS
+export const TERMINAL_BASE = BLOCK_BASE + MOST_BLOCKS
+export const MEMORY_BASE = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
+/** When each process was last sent to other Workers, in milliseconds. Workers agree on the time only roughly. */
+export const QUEUE_BASE = MEMORY_BASE + MAX_MEMORIES * M.WORDS
+/** What each process runs, see `late/commands.ts`. This and the tables behind it hold numbers of 64 bits, which need an even place. */
+export const COMMAND_BASE = Math.ceil((QUEUE_BASE + MOST_PROCS) / 16) * 16
+export const COMMAND_WORDS = 64
+/** Tables of modules beside the kernel. */
+export const MODULE_BASE = COMMAND_BASE + MOST_PROCS * COMMAND_WORDS
+export const MODULE_WORDS = 36 << 12
+/** On a cache line of its own, as each row is. */
+export const PROC_BASE = Math.ceil((MODULE_BASE + MODULE_WORDS) / 16) * 16
+/** The small rings of all pipes, in bytes. The system gives memory to those that were ever used. */
+export const SMALL_PIPE_BYTES = 4096
+/** Pipes and unread events leave so many blocks to those who can't do with less, as the arguments of a program. */
+export const KEPT_BLOCKS = 16 + Kept.Blocks
+
+/** A descriptor word: the file number plus one, and flags above it. */
+export const FD_FILE = 0xffff
+export const FD_CLOEXEC = 1 << 16
+export const FD_PREOPEN = 1 << 17
+
+/** An open file's flags word: descriptor flags below, the access mode above. */
+export const FILE_ACCESS = 8
+export const FILE_FLAGS = (1 << FILE_ACCESS) - 1
+/** Opened with `O_PATH`: only good for names. */
+export const FILE_PATH_ONLY = 1 << 12
+export enum Access {
+  Read = 1,
+  Write = 2,
+}
+
+/** Somebody who waits wants to know, beside the two of `Access`, that the other side sends no more. */
+export const WANT_END = 4
+
+export const PIPE_BYTES = BLOCK_BYTES
+export const PIPE_BUF = 4096
+
+/** Negative results are errnos. This one says the caller has to park and ask again. */
+export const WOULD_BLOCK = -0x1_0000
+
+/** WASI errno values. */
+export enum Errno {
+  ACCES = 2,
+  AGAIN = 6,
+  BADF = 8,
+  BUSY = 10,
+  CHILD = 12,
+  EXIST = 20,
+  FAULT = 21,
+  INTR = 27,
+  INVAL = 28,
+  IO = 29,
+  ISDIR = 31,
+  LOOP = 32,
+  MFILE = 33,
+  NFILE = 41,
+  NOENT = 44,
+  NOMEM = 48,
+  NOSPC = 51,
+  NOEXEC = 45,
+  NOSYS = 52,
+  NOTDIR = 54,
+  NOTTY = 59,
+  PERM = 63,
+  PIPE = 64,
+  ROFS = 69,
+  SPIPE = 70,
+  SRCH = 71,
+}
+export enum Signal {
+  HUP = 1,
+  INT = 2,
+  ILL = 4,
+  TRAP = 5,
+  BUS = 7,
+  FPE = 8,
+  KILL = 9,
+  SEGV = 11,
+  PIPE = 13,
+  CHLD = 17,
+  CONT = 18,
+  STOP = 19,
+  TSTP = 20,
+  TTIN = 21,
+  TTOU = 22,
+  URG = 23,
+  WINCH = 28,
+  /** What `pthread_cancel` sends. It has the one bit that is left, because `1 << 32` is 1. */
+  CANCEL = 32,
+  SYS = 31,
+}
+/** The tables hold signals 1 to 31, each as the bit of its number, and `Signal.CANCEL`. */
+export const MAX_SIGNAL = 31
+/** Exit status word: code in bits 8 to 15, or a signal number in the low 7 bits. */
+export const exited = (code: number) => (code & 255) << 8
+export const signaled = (signal: number) => signal
+/** The signal in an exit status word, or 0. */
+export const signalIn = (status: number) => status & 127
+export const wasSignaled = (status: number) => (status & 127) !== 0
