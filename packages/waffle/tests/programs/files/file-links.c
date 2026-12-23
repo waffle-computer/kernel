@@ -40,6 +40,10 @@ static void parents(void) {
   points("raw");
   printf("deep/.. is a: %d, deep/. is a/b: %d\n", is_same(link_of("deep/.."), stat_of("a")),
          is_same(link_of("deep/."), stat_of("a/b")));
+  TRY(rename("a/b", "d/b"));
+  printf("after a move d/b/.. is d: %d\n", is_same(stat_of("d/b/.."), stat_of("d")));
+  show("d/b/../../file");
+  show("d/b/c/../file");
   show("missing/../file");
   show("a/file/..");
   show("a/file/../file");

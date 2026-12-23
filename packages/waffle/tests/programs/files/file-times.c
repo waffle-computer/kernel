@@ -89,6 +89,14 @@ static void below_zero(void) {
   printf("mtime with -1 ns: %s\n", set("file", before.st_atim, minus) < 0 ? error_name(errno) : "ok");
   times("file");
 }
+/* Whether the status changed since `last`, after a pause that is longer than a clock tick of the disk. */
+static struct timespec later(const char *path, struct timespec last) {
+  struct timespec now = stat_of(path).st_ctim;
+  int is_later = now.tv_sec > last.tv_sec || (now.tv_sec == last.tv_sec && now.tv_nsec > last.tv_nsec);
+  printf("ctime is later: %d\n", is_later);
+  usleep(20000);
+  return now;
+}
 static void changes(void) {
   put("file", "x");
   MUST(mkdir("dir", 0755) == 0);
@@ -108,11 +116,16 @@ static void changes(void) {
   printf("mtime is ctime: %d\n", memcmp(&found.st_mtim, &found.st_ctim, sizeof found.st_mtim) == 0);
   SET("file", THEN(1), THEN(2));
   SET("dir", THEN(3), THEN(4));
+  struct timespec last = stat_of("file").st_ctim;
+  usleep(20000);
   TRY(chmod("file", 0600));
   times("file");
+  last = later("dir/../file", last);
   TRY(link("file", "dir/other"));
+  last = later("file", last);
   TRY(rename("file", "dir/file"));
   times("dir/file");
+  later("dir/other", last);
   times("dir");
   SET("dir", THEN(3), THEN(4));
   TRY(unlink("dir/file"));
