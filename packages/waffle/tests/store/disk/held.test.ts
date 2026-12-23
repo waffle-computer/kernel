@@ -16,7 +16,7 @@ import { APART, R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Mounted as Opened } from "../mounted.ts"
-import { isContents, Recorder, type Write } from "../recorder.ts"
+import { isContents, isRoot, Recorder, type Write } from "../recorder.ts"
 
 /** Blocks that a commit gave up are written over only when the commits that name them cannot be the last ones left any more. */
 
@@ -496,6 +496,31 @@ test("a tab that only reads flushes once after a gap, and leaves the root record
   }
   expect([file.steps.length - flushes, readRoots(file)]).toEqual([1, before])
 })
+
+test.each([false, true])(
+  "a commit that a mount has left out does not count after a person has seen the note either, with a sync before that: %p",
+  (isAsked) => {
+    const file = new Recorder()
+    const { store } = volume(file)
+    save(store, "/a", 1)
+    save(store, "/b", 2)
+    const saved = file.steps.length - 1
+    save(store, "/b", 3)
+    save(store, "/a", 4)
+    const second = new Recorder(file.after((step, write) => step < saved || !isContents(write)))
+    const next = volume(second)
+    expect(["/a", "/b"].map((path) => look(next.store, path))).toEqual([1, -Errno.IO])
+    if (isAsked) expect(next.store.sync()).toBe(0)
+    next.disk.forgetLoss()
+    save(next.store, "/c", 5)
+    const tree = readRoot(second)![R.TREE]! * PAGE
+    const flush = second.steps.findIndex((writes) => writes.some(({ at }) => at === tree))
+    expect(flush).toBeGreaterThan(0)
+    // The new tree is missing, and the record that names it is there.
+    const after = volume(second.after((step, write) => step !== flush || isRoot(write)))
+    expect(look(after.store, "/a")).toBe(1)
+  },
+)
 
 test("a commit whose contents are missing stays, and is told of, when the one after it is left out", () => {
   const file = new Recorder()
