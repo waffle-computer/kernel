@@ -43,6 +43,8 @@ const NOTED_WITHIN_MS = 60
  * The released bash forgets which job is the current one if a program stops before bash has noted it as a job. On Linux
  * bash has its child wait for that, a choice of its `configure` that the release lacks. And `fg` prints the command before
  * the job has the terminal, so that a key that comes at once reaches bash itself, on Linux as well.
+ * A Ctrl-C that comes after bash has shown its prompt and before it waits for a key is printed and then forgotten until
+ * the next key. Bash 5.3 does the same on Linux when its output is slow.
  */
 async function press(talk: Talk, key: string): Promise<void> {
   await sleep(NOTED_WITHIN_MS)
@@ -82,7 +84,9 @@ export const CASES: Record<string, Case> = {
     has(await talk.see(PROMPT), "hello right\r\n")
   }),
   ...inShells("Ctrl-C at the prompt and at a program", async (talk) => {
-    talk.type("echo never\x03")
+    talk.type("echo never")
+    await talk.see("never")
+    await press(talk, "\x03")
     await talk.see(PROMPT)
     await start(talk, "cat")
     talk.type("back\n")

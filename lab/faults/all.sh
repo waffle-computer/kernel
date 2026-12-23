@@ -4,7 +4,7 @@
 here=$(dirname "$0")
 out=$(mktemp -d "${LAB_SCRATCH:-/work/tmp}/redesign-faults-XXXXXX")
 trap 'rm -rf "$out"' EXIT
-"$here/guests/build.sh" "$out" > /dev/null || exit 1
+"$here/../../packages/waffle/tests/kernel/guests/faults/build.sh" "$out" > /dev/null || exit 1
 export LAB_GUESTS=$out
 engine=$1; shift
 if [ "$engine" != unit ]; then bun "$here/browser.ts" "$engine" "$@"; exit; fi

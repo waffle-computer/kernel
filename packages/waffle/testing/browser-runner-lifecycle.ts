@@ -1,6 +1,13 @@
 import { lstat, mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises"
 import { resolve } from "node:path"
-import { chromium, firefox, webkit, type Browser, type BrowserContext } from "playwright"
+import {
+  chromium,
+  firefox,
+  webkit,
+  type Browser,
+  type BrowserContext,
+  type LaunchOptions,
+} from "playwright"
 import {
   BROWSER_TMPDIR_MAX_BYTES,
   checkBrowserTmpdir,
@@ -14,10 +21,10 @@ import { confirmPlaywrightLaunchExit } from "./playwright-launch-exit.js"
 import { browserLaunchTimeoutMs } from "./browser-timeouts.js"
 import { launchTracked } from "./browser-processes.js"
 import {
-  fencedOrphanWait,
+  fencedExitWait,
   stopBrowserResource,
   type BrowserResourceOwner,
-  type OrphanWait,
+  type ExitWait,
   type ResourceCloseObserver,
 } from "./process-recycling-browser-runner-control.js"
 import {
@@ -47,6 +54,8 @@ type Owner<T extends Browser | BrowserContext> = BrowserResourceOwner & {
   creation: Promise<T>
   parent?: Owner<Browser>
 }
+/** What a runner may choose about the browser itself. */
+export type BrowserSettings = Pick<LaunchOptions, "channel" | "firefoxUserPrefs">
 type NavigationServerObserver = (event: NavigationServerEvent) => void
 function acquireNavigationObserver(
   getObserver: () => NavigationServerObserver,
@@ -92,14 +101,14 @@ async function closeMatchingResource<T extends Browser | BrowserContext>(
   owners: Set<Owner<T>>,
   resource: T,
   phase: string,
-  orphans: OrphanWait,
+  wait: ExitWait,
 ): Promise<void> {
   for (const owner of owners) {
     const allocated = await bounded(
       owner.creation.catch(() => undefined),
       phase,
     )
-    if (allocated === resource) await stopBrowserResource(owners, owner, undefined, orphans)
+    if (allocated === resource) await stopBrowserResource(owners, owner, undefined, wait)
   }
 }
 /** The longest real path a scratch root may have and still leave a short enough browser TMPDIR. */
@@ -127,10 +136,10 @@ export class BrowserRunnerLifecycle {
    * the signal `close()` was given. */
   private readonly teardown = new AbortController()
   /**
-   * How teardown waits for a browser's orphaned processes. The wait reads `deadline` as it runs,
+   * How teardown waits for a browser's processes to exit. The wait reads `deadline` as it runs,
    * so a stop that began before cleanup is still held to the fence cleanup sets later.
    */
-  private readonly orphans: OrphanWait = fencedOrphanWait(() => this.fenceDeadline, {
+  private readonly exitWait: ExitWait = fencedExitWait(() => this.fenceDeadline, {
     signal: this.teardown.signal,
   })
   private interrupted = () => {
@@ -142,7 +151,7 @@ export class BrowserRunnerLifecycle {
       .finally(() => process.exit(1))
   }
   private deadline: ReturnType<typeof setTimeout> | undefined
-  /** The `performance.now()` time an orphan wait must end by, once a standalone cleanup starts. */
+  /** The `performance.now()` time an exit wait must end by, once a standalone cleanup starts. */
   private fenceDeadline = Infinity
   scratch = ""
   get controllerInterrupted(): boolean {
@@ -342,10 +351,12 @@ export class BrowserRunnerLifecycle {
     profile: string,
     args?: readonly string[],
     env?: Readonly<Record<string, string>>,
+    settings: BrowserSettings = {},
   ): Promise<BrowserContext> {
     this.assertLive()
     const options = {
       ...this.launchOptions({ ...this.profileEnvironment(name, profile), ...env }),
+      ...settings,
       ...(args === undefined ? {} : { args: Array.from(args) }),
     }
     const { creation, processes } = launchTracked(name, options, (tagged) =>
@@ -373,8 +384,8 @@ export class BrowserRunnerLifecycle {
     try {
       const direct = this.resolvedContexts.get(context)
       if (direct)
-        await stopBrowserResource(this.contexts, direct, this.cleanupTimeoutMs, this.orphans)
-      else await closeMatchingResource(this.contexts, context, "context allocation", this.orphans)
+        await stopBrowserResource(this.contexts, direct, this.cleanupTimeoutMs, this.exitWait)
+      else await closeMatchingResource(this.contexts, context, "context allocation", this.exitWait)
       const browser = context.browser()
       if (browser) await this.closeBrowser(browser)
     } catch (error) {
@@ -386,11 +397,11 @@ export class BrowserRunnerLifecycle {
     try {
       const direct = this.resolvedBrowsers.get(browser)
       if (direct) {
-        await stopBrowserResource(this.browsers, direct, this.cleanupTimeoutMs, this.orphans)
+        await stopBrowserResource(this.browsers, direct, this.cleanupTimeoutMs, this.exitWait)
         this.releaseClosedContexts(direct)
         return
       }
-      await closeMatchingResource(this.browsers, browser, "browser allocation", this.orphans)
+      await closeMatchingResource(this.browsers, browser, "browser allocation", this.exitWait)
     } catch (error) {
       this.admissionStopped = true
       throw error
@@ -404,7 +415,7 @@ export class BrowserRunnerLifecycle {
   private async stopContexts(failures: unknown[]): Promise<void> {
     for (const owner of this.contexts) {
       try {
-        await stopBrowserResource(this.contexts, owner, this.cleanupTimeoutMs, this.orphans)
+        await stopBrowserResource(this.contexts, owner, this.cleanupTimeoutMs, this.exitWait)
       } catch (error) {
         failures.push(error)
       }
@@ -424,7 +435,7 @@ export class BrowserRunnerLifecycle {
   private async stopBrowsers(failures: unknown[]): Promise<void> {
     for (const owner of this.browsers) {
       try {
-        await stopBrowserResource(this.browsers, owner, this.cleanupTimeoutMs, this.orphans)
+        await stopBrowserResource(this.browsers, owner, this.cleanupTimeoutMs, this.exitWait)
       } catch (error) {
         failures.push(error)
       }

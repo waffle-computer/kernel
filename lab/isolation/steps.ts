@@ -3,7 +3,7 @@
  * change, or after some changes of the same owner. Words that a Worker changes without the lock are left out.
  */
 import {
-  BLOCK_BASE, F, FILE_BASE, FileKind, G, I, MAX_FDS, MAX_FILES, MAX_WORKERS, MOST_PIPES, MOST_PROCS, NONE, P, PAGE_OWNER, PIPE_BASE, PROC_BASE, ProcState, W, WORKER_BASE,
+  BLOCK_BASE, F, FILE_BASE, FileKind, G, I, KNOWN_BASE, KNOWN_WORDS, MAX_FDS, MAX_FILES, MAX_WORKERS, MOST_PIPES, MOST_PROCS, NONE, P, PAGE_OWNER, PIPE_BASE, PROC_BASE, ProcState, W, WORKER_BASE,
   WorkerState,
 } from "../combined/kernel/layout.ts"
 import type { KernelLayout } from "../combined/kernel/memory.ts"
@@ -93,7 +93,15 @@ function workerSteps({ before, after, actor, say }: Step, worker: number): void 
   const to: WorkerState = after[row + W.State]!
   if (from === to || actor === PAGE_OWNER) return
   if (from === WorkerState.Dead || to === WorkerState.Dead) say("C8", `Worker ${worker} went from ${WorkerState[from]} to ${WorkerState[to]} by ${actor}, which only the page may do`)
-  for (const field of [W.ModulesLow, W.ModulesHigh]) if (before[row + field] !== after[row + field] && worker !== actor) say("C8", `modules of Worker ${worker} were changed by ${actor}`)
+}
+
+function knownSteps({ before, after, actor, say }: Step): void {
+  if (actor === PAGE_OWNER) return
+  for (let at = KNOWN_BASE; at < KNOWN_BASE + MAX_WORKERS * KNOWN_WORDS; at++) {
+    if (before[at] === after[at]) continue
+    const worker = Math.floor((at - KNOWN_BASE) / KNOWN_WORDS)
+    if (worker !== actor) say("C8", `what Worker ${worker} knows of programs was changed by ${actor}`)
+  }
 }
 
 /** What was wrong about this step. Each line begins with the rule's number in TABLES.md. */
@@ -105,5 +113,6 @@ export function wrongSteps(sizes: KernelLayout, before: Int32Array, after: Int32
   for (let pipe = 0; pipe < sizes.pipes; pipe++) pipeSteps(step, pipe)
   for (let block = 0; block < sizes.blocks; block++) blockSteps(step, block)
   for (let worker = 0; worker < MAX_WORKERS; worker++) workerSteps(step, worker)
+  knownSteps(step)
   return wrong
 }

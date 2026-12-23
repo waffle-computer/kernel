@@ -1,0 +1,94 @@
+/** What the page tells a Worker about running programs, and what the Worker counts while it does. */
+import type { CoreModules, Question } from "../core.ts"
+import type { KnownMemory } from "./shared-images.ts"
+import type { Admit } from "./admission.ts"
+import type { MemoryLimits } from "./memory-budget.ts"
+import type { Compiled } from "./program.ts"
+import type { SlotLimits } from "./slots.ts"
+
+/** When a program goes to another Worker instead of the one its parent is in. */
+export enum Spread {
+  /** Never. */
+  NONE = "none",
+  /** When something else here has used up its turn and wants to go on. If no Worker is free, it waits for one that the page adds. */
+  CROWDED = "crowded",
+  /** Also when it is part of a background job and a Worker is free. */
+  BUSY = "busy",
+  /** And for every stage of a pipeline. */
+  STAGES = "stages",
+}
+export interface HostOptions {
+  /** The calls that programs make most in Rust. Without it they are in TypeScript. */
+  readonly core?: CoreModules | undefined
+  readonly sliceMs?: number
+  /** The same while its parent waits to get the shared instance back. */
+  readonly lentSliceMs?: number
+  /** The same once another Worker has woken a program that waits here. */
+  readonly wakeSliceMs?: number
+  /** Look at the clock after this many system calls, or this much data. */
+  readonly meteredCalls?: number
+  readonly spread?: Spread
+  /** Which instances of ended programs a Worker keeps. */
+  readonly kept?: SlotLimits
+  readonly memory?: MemoryLimits
+  /** Compare every kept instance with one that never ran. For tests. */
+  readonly checked?: boolean
+  /** Let a test stop this Worker at any store of the calls in `core/`. */
+  readonly stepped?: boolean
+  /** Tell the page what a process waits for. */
+  readonly want?: (question: Question) => void
+  readonly trace?: (line: string) => void
+  readonly diagnostic?: (text: string) => void
+  /** Programs that run JavaScript in their Worker, see `kernel/lane`. */
+  readonly lanes?: readonly string[]
+  /** Print every call that comes over a lane. */
+  readonly traceLanes?: boolean
+  /** Tell the other Workers about a program that this one compiled. */
+  readonly share?: (compiled: Compiled) => void
+  /** Tell them about a shared memory that this one made, and how many pages such a memory may have. */
+  readonly shareMemory?: (known: KnownMemory) => void
+  readonly mostPages?: number
+  /** Ask for a call after a turn of the event loop. Bun handles many port messages in one turn, so it needs another way. */
+  readonly askTurn?: (turn: () => void) => void
+  /**
+   * Make a program ready to run. `checked` adds what the comparison of kept instances needs. The signal comes when nobody
+   * waits for it any more. A `CompileError` says that the program is wrong, and any other error that it could not be done now.
+   */
+  readonly compile: (
+    id: number,
+    source: Uint8Array<ArrayBuffer>,
+    checked: boolean | undefined,
+    signal: AbortSignal,
+  ) => Promise<Compiled>
+  /** Makes programs from files ready in a Worker that cannot wait for it. */
+  readonly admit?: Admit
+  /** Get the module that its forked processes go on in. Asked for when it first forks, and again for the second `file`. */
+  readonly companion: (
+    source: Uint8Array<ArrayBuffer>,
+    module: WebAssembly.Module,
+    file: number,
+    signal: AbortSignal,
+  ) => Promise<WebAssembly.Module>
+  /** False: don't look at the stack before a fork, so that a missing copy is found after it. For tests. */
+  readonly foresees?: boolean
+}
+export interface Counters {
+  forks: number
+  splits: number
+  execs: number
+  suspends: number
+  turns: number
+  /** Programs started in, and shells moved to, another Worker. */
+  sent: number
+  moved: number
+  taken: number
+  /** From when those were sent until they began here: all together, and the longest, in milliseconds. */
+  takenMs: number
+  takenMostMs: number
+  /** How often the engine had no room for a memory. */
+  starved: number
+  /** Threads that began here. */
+  threads: number
+  /** Forks that needed the second file of copies, though the look at the stack before them had not shown it. */
+  unforeseen: number
+}

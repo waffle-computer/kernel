@@ -7,12 +7,17 @@ import {
   readdirSync,
   realpathSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs"
-import { tmpdir } from "node:os"
+import { constants, tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { runBrowserSuite } from "../scripts/browser-command.ts"
 import { readPidFile, waitForPidFile } from "./pid-file.ts"
+import { CHILD_LIMIT_MS, testCap } from "./subprocess-caps.ts"
+import { ThreadHold } from "./support/thread-hold.ts"
+import { ProcessHandle } from "../testing/pidfd.ts"
+import { SUPERVISOR_RETIRE_MS } from "../testing/process-exit.ts"
 import {
   scratchRootMaxBytes,
   SHORT_TEMPORARY_DIRECTORY,
@@ -22,6 +27,7 @@ import {
 
 const linuxTest = process.platform === "linux" ? test : test.skip
 const repo = resolve(import.meta.dir, "..")
+const { SIGKILL } = constants.signals
 function alive(pid: number): boolean {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8")
@@ -36,6 +42,20 @@ function kill(pid: number | undefined, signal: NodeJS.Signals): void {
     process.kill(pid, signal)
   } catch {}
 }
+
+/** The suite budget every mode but `deadline` runs under, which no fixture reaches. */
+const SUITE_BUDGET_MS = 5000
+/** The first deadline tried, and the longest; only the latter bounds a hang. */
+const FIRST_DEADLINE_MS = 100
+const LAST_DEADLINE_MS = 6400
+/**
+ * How long past its budget a supervisor may take to stop the suite and retire its children, which
+ * covers its wait for children already in exit. Each run's hang cap is its budget plus this, so a
+ * longer last deadline never fails a correct one.
+ */
+const RETIRE_MARGIN_MS = SUPERVISOR_RETIRE_MS + 5000
+/** Bounds a hang of a test that supervises a suite; no outcome depends on it. */
+const HANG_CAP_MS = testCap(1, 2 * LAST_DEADLINE_MS + RETIRE_MARGIN_MS)
 
 linuxTest(
   "browser cancellation waits for bounded owner cleanup and retires detached children",
@@ -78,7 +98,7 @@ setInterval(() => {}, 1000);
       rmSync(root, { recursive: true, force: true })
     }
   },
-  15_000,
+  HANG_CAP_MS,
 )
 
 type ContainedMode =
@@ -96,18 +116,6 @@ const stopReasons: Record<ContainedMode, ((budget: number) => string) | undefine
   "killed-launcher": () => "its launcher exited",
   deadline: (budget) => `its ${budget} ms deadline passed`,
 }
-/** The suite budget every mode but `deadline` runs under, which no fixture reaches. */
-const SUITE_BUDGET_MS = 5000
-/** The first deadline tried, and the longest; only the latter bounds a hang. */
-const FIRST_DEADLINE_MS = 100
-const LAST_DEADLINE_MS = 6400
-/**
- * How long past its budget a supervisor may take to stop the suite and retire its children. Each
- * run's hang cap is its budget plus this, so a longer last deadline never fails a correct one.
- */
-const RETIRE_MARGIN_MS = 5000
-/** Bounds a hang of a test that repeats its run; no outcome depends on it. */
-const HANG_CAP_MS = 60_000
 /**
  * Repeats `run` with its deadline doubled until the suite was ready when the deadline passed, which
  * `run` returns. The supervisor's clock starts before the suite's runtime does, so under load
@@ -233,6 +241,217 @@ for (const mode of Object.keys(stopReasons) as ContainedMode[])
     HANG_CAP_MS,
   )
 
+/** Adopted by the supervisor once its suite exits. It ends itself if nothing else does. */
+const adoptedBrowser = `setTimeout(() => {}, ${HANG_CAP_MS})`
+
+type Step = (supervisor: Bun.Subprocess) => void | Promise<void>
+
+/** What a test does to a supervised run right before and after its browser is held. */
+interface Steps {
+  readonly before?: Step
+  readonly after?: Step
+}
+
+/** What a supervised run started, captured while its files are known to be readable. */
+interface Started {
+  /** The suite and its browser. The handles keep a later signal from reaching a reused PID. */
+  readonly processes: ProcessHandle[]
+  directories: readonly string[]
+  held?: ThreadHold
+}
+
+/**
+ * Ends a supervised run, whatever failed before. The supervisor's own SIGTERM path does the work,
+ * so no step needs a file. It cannot finish while a dead thread is held, and a supervisor that was
+ * itself lost leaves its processes and directories here.
+ */
+async function endRun(supervisor: Bun.Subprocess, started: Started): Promise<void> {
+  const { held, processes, directories } = started
+  supervisor.kill("SIGTERM")
+  await collected(held, supervisor)
+  await supervisor.exited
+  for (const handle of processes) handle.signal(SIGKILL)
+  const gone = (): boolean =>
+    (held?.release() ?? true) && processes.every((handle) => handle.exited())
+  const end = Date.now() + RETIRE_MARGIN_MS
+  while (!gone() && Date.now() < end) await Bun.sleep(10)
+  const left = processes.filter((handle) => !handle.exited()).map((handle) => handle.pid)
+  for (const handle of processes) handle.close()
+  for (const directory of directories) rmSync(directory, { recursive: true, force: true })
+  if (left.length) throw Error(`supervised processes remain: ${left.join(", ")}`)
+}
+
+/** A handle for `pid` if it still is a process of the run in `root`, which its `PROBE` names. */
+function openOwned(pid: number, root: string): ProcessHandle | undefined {
+  const handle = ProcessHandle.open(pid)
+  if (!handle) return undefined
+  try {
+    const environment = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0")
+    if (environment.includes(`PROBE=${root}`)) return handle
+  } catch {
+    // It has exited since.
+  }
+  handle.close()
+  return undefined
+}
+
+/**
+ * Runs a supervised suite whose detached browser is kept from finishing its exit, and expects the
+ * supervisor to wait for it. Whatever fails, nothing it started is left when it settles.
+ */
+async function retireHeldBrowser(root: string, steps: Steps = {}): Promise<void> {
+  const suite = join(root, "suite.ts")
+  writeFileSync(
+    suite,
+    `import { existsSync, writeFileSync } from "node:fs"
+const probe = process.env.PROBE
+const browser = Bun.spawn([process.execPath, "-e", ${JSON.stringify(adoptedBrowser)}], { detached: true, stdout: "ignore", stderr: "ignore" })
+writeFileSync(probe + "/scratch", process.env.STORAGE_SCRATCH_ROOT + "\\n" + process.env.WAFFLE_BROWSER_SHM_ROOT)
+writeFileSync(probe + "/suite", String(process.pid))
+writeFileSync(probe + "/browser", String(browser.pid))
+const end = Date.now() + ${HANG_CAP_MS}
+while (!existsSync(probe + "/go") && Date.now() < end) await Bun.sleep(10)
+process.exit(0)
+`,
+  )
+  const child = Bun.spawn(
+    [process.execPath, resolve(repo, "scripts/browser-supervisor.ts"), "100"].concat(
+      process.execPath,
+      suite,
+    ),
+    {
+      env: { ...process.env, PROBE: root, WAFFLE_BROWSER_PARENT: String(process.pid) },
+      stdout: "ignore",
+      stderr: "pipe",
+    },
+  )
+  const log = { text: "" }
+  const started: Started = { processes: [], directories: [] }
+  const logged = collect(child.stderr, log)
+  const settled = logged.catch(() => {})
+  try {
+    const extended = (): boolean => log.text.includes("are already exiting")
+    // The suite writes this file last.
+    const browser = await waitForPidFile(join(root, "browser"), CHILD_LIMIT_MS)
+    started.directories = readFileSync(join(root, "scratch"), "utf8").split("\n")
+    for (const pid of [browser, await waitForPidFile(join(root, "suite"), 0)]) {
+      const handle = openOwned(pid, root)
+      if (handle) started.processes.push(handle)
+    }
+    await steps.before?.(child)
+    const held = await ThreadHold.any(browser)
+    started.held = held
+    await steps.after?.(child)
+    writeFileSync(join(root, "go"), "")
+    while (!extended() && !ended(child)) await Bun.sleep(10)
+    // It waits only because the browser is in exit, with one dead thread left to collect.
+    expect([extended(), ended(child), alive(held.pid)]).toEqual([true, false, false])
+    await collected(held, child)
+    expect(await child.exited).toBe(0)
+    await logged
+    expect(log.text).not.toContain("Browser descendants remain")
+  } finally {
+    await endRun(child, started)
+    await settled
+  }
+}
+/** Appends what `stream` prints to `log` as it arrives. */
+async function collect(stream: ReadableStream<Uint8Array>, log: { text: string }): Promise<void> {
+  const decoder = new TextDecoder()
+  for await (const chunk of stream) log.text += decoder.decode(chunk, { stream: true })
+}
+/** True once `child` has exited, also by a signal, which leaves its exit code null. */
+function ended(child: Bun.Subprocess): boolean {
+  return child.exitCode !== null || child.signalCode !== null
+}
+/** Collects the held thread once the supervisor's SIGKILL ends it, or stops with the supervisor. */
+async function collected(held: ThreadHold | undefined, supervisor: Bun.Subprocess): Promise<void> {
+  while (held && !held.release() && !ended(supervisor)) await Bun.sleep(10)
+}
+
+linuxTest(
+  "the browser supervisor waits for a killed child that is still exiting",
+  async () => {
+    const root = mkdtempSync(join(tmpdir(), "wc-"))
+    try {
+      await retireHeldBrowser(root)
+      await expectRetired(root, readPidFile(join(root, "browser")))
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  },
+  HANG_CAP_MS,
+)
+
+/** Each way the run can fail once its browser is up, and the error that must come through. */
+const heldFailures: Record<string, { steps: (root: string) => Steps; error: string }> = {
+  "the browser cannot be traced": {
+    steps: () => ({
+      before() {
+        throw new Error("tracing denied")
+      },
+    }),
+    error: "tracing denied",
+  },
+  "a step fails while the browser is held": {
+    steps: () => ({
+      after() {
+        throw new Error("step failed")
+      },
+    }),
+    error: "step failed",
+  },
+  "the suite cannot be told to stop": {
+    steps: (root) => ({
+      after: () => symlinkSync(join(root, "missing", "go"), join(root, "go")),
+    }),
+    error: "ENOENT",
+  },
+  "the supervisor is killed": {
+    steps: () => ({
+      async after(supervisor) {
+        supervisor.kill("SIGKILL")
+        await supervisor.exited
+      },
+    }),
+    error: "expect(received).toEqual(expected)",
+  },
+}
+for (const [name, { steps, error }] of Object.entries(heldFailures))
+  linuxTest(
+    `a supervised suite and its browser are retired when ${name}`,
+    async () => {
+      const root = mkdtempSync(join(tmpdir(), "wc-"))
+      const supervisors: Bun.Subprocess[] = []
+      const { before, after } = steps(root)
+      const failing: Steps = {
+        before(supervisor) {
+          supervisors.push(supervisor)
+          return before?.(supervisor)
+        },
+        after,
+      }
+      try {
+        // Awaited here because the test's own limit cannot end a wait inside `expect().rejects`.
+        const failure = await retireHeldBrowser(root, failing).then(
+          () => undefined,
+          (reason: unknown) => reason,
+        )
+        expect(String(failure)).toContain(error)
+        expect(supervisors.map(ended)).toEqual([true])
+        const pids = ["suite", "browser"].map((file) => readPidFile(join(root, file)))
+        expect(pids).toEqual([expect.any(Number), expect.any(Number)])
+        // Checked at once: the run has already ended both and removed its directories.
+        expect(pids.map((pid) => alive(pid!))).toEqual([false, false])
+        const directories = readFileSync(join(root, "scratch"), "utf8").split("\n")
+        expect(directories.map((directory) => existsSync(directory))).toEqual([false, false])
+      } finally {
+        rmSync(root, { recursive: true, force: true })
+      }
+    },
+    HANG_CAP_MS,
+  )
+
 for (const mode of ["success", "failure", "interrupted"] as const)
   linuxTest(
     `browser supervisor preserves dispatcher short TMPDIR after ${mode}`,
@@ -306,7 +525,7 @@ try {
         rmSync(root, { recursive: true, force: true })
       }
     },
-    15_000,
+    HANG_CAP_MS,
   )
 
 linuxTest(

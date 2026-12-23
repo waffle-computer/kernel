@@ -59,6 +59,61 @@ describe("a probe for a missing path costs one walk of it", () => {
   })
 })
 
+describe("one probe of many paths", () => {
+  const PATHS = 64
+  const NAMES_IN_LONGEST_PATH = 2_048
+  const probe = (engine: VfsEngine, paths: readonly string[]) =>
+    probeAt(engine, paths.map(encodePathBytes), "file", { allowAbsolute: true })
+
+  test.each([
+    ["on the paths", "/hop0"],
+    ["to /etc, where a served file could be", "/d/hosts"],
+    ["to /etc, where the virtual localtime could be", "/d/localtime"],
+  ])("ends with ELOOP when links expand too far: %s", async (_where, path) => {
+    const { volume, engine, root } = await watchedEngine()
+    volume.limit = 4 * PATHS * NAMES_IN_LONGEST_PATH
+    await root.mkdir("d")
+    await linkChain(root, 38, 400, "gone")
+    await root.symlink("hop0", "etc")
+    const onePath = await volume.lookupsOf(() => probe(engine, [path]))
+    expect(onePath).toBeGreaterThan(38 * 400)
+    const all = Array.from({ length: PATHS }, () => path)
+    const lookups = await volume.lookupsOf(async () =>
+      expect(await rejection(probe(engine, all))).toMatchObject({ errno: Errno.ELOOP }),
+    )
+    // Each `d/..` is two names and one lookup.
+    expect(lookups).toBeLessThan((PATHS * NAMES_IN_LONGEST_PATH) / 2 + 2 * onePath)
+    await root.close()
+  })
+
+  const longest = (name: string) => "./".repeat(NAMES_IN_LONGEST_PATH - 1) + name
+
+  test("answers the longest paths there can be when no links are on them", async () => {
+    const { engine, root } = await watchedEngine()
+    await (await root.open("f", { access: "write", create: true })).close()
+    const paths = Array.from({ length: PATHS }, (_, at) => longest(at === PATHS - 1 ? "f" : "x"))
+    expect((await probe(engine, paths)).index).toBe(PATHS - 1)
+    await root.close()
+  })
+
+  test("finishes the path that goes over the limit, and refuses the next one", async () => {
+    const { engine, root } = await watchedEngine()
+    await (await root.open("found", { access: "write", create: true })).close()
+    await root.symlink("found", "f")
+    const paths = Array.from({ length: PATHS - 1 }, () => longest("x"))
+    const over = longest("f")
+    expect((await probe(engine, paths.concat(over))).index).toBe(PATHS - 1)
+    await root.symlink("none", "g")
+    const missed = paths.concat(longest("g"))
+    expect((await probe(engine, missed)).index).toBe(-1)
+    // One path more than a request may hold, so the check before it can be seen.
+    expect(await rejection(probe(engine, missed.concat("found")))).toMatchObject({
+      errno: Errno.ELOOP,
+    })
+    await root.close()
+  })
+})
+
 describe("a recursive mkdir finds /etc once, not once per directory", () => {
   /** A few lookups for each new directory, on top of finding `/etc` once. */
   const allowed = (etcCost: number) => etcCost + 4 * DIRECTORIES

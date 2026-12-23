@@ -2,13 +2,14 @@
 import { current, ops } from "../combined/page.ts"
 import type { Result } from "../combined/driver.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
-import { Wait } from "../combined/host.ts"
 import "../terminals/page.ts"
 import { addDevices } from "../terminals/devices.ts"
 import { type Case, chosen, Helper, LATER, type LatePlace, type Page, PROGRAM_MODE, type Verdict } from "./cases.ts"
 import { Later } from "./later.ts"
 import { outsider } from "./outsider.ts"
+import { Word } from "./silence-words.ts"
 
+const LOOK_MS = 5
 const WORKER_OF = { [Helper.Disk]: "/disk-worker.js", [Helper.Lanes]: "/lane-worker.js" }
 const Real = globalThis.Worker
 const terminate = Real.prototype.terminate
@@ -20,7 +21,7 @@ let kept: Worker[] | undefined
 globalThis.Worker = new Proxy(Real, {
   construct(target, [url, options]: [string, WorkerOptions]) {
     const worker = new target(url, options)
-    const muzzle = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT)
+    const muzzle = new SharedArrayBuffer(Word.COUNT * Int32Array.BYTES_PER_ELEMENT)
     if (Object.values(WORKER_OF).includes(url)) {
       muzzles.set(url, new Int32Array(muzzle))
       worker.postMessage({ muzzle })
@@ -35,8 +36,8 @@ async function plain(): Promise<Uint8Array> {
 }
 const later = new Later((path, bytes) => current().call("put", [path, bytes]))
 const page: Page & LatePlace = {
-  async start({ workers, volume, parks = false, lanes } = {}) {
-    await ops.boot!({ guests: GUEST_NAMES.concat("faults"), workers, volume, wait: parks ? Wait.PARK : undefined, host: { lanes }, supplier: later } as never)
+  async start({ workers, volume, lanes } = {}) {
+    await ops.boot!({ guests: GUEST_NAMES.concat("faults"), workers, volume, host: { lanes }, supplier: later } as never)
     addDevices(current().files)
     await current().call("giveDir", [LATER])
     await current().call("awaitNames", [LATER])
@@ -47,7 +48,9 @@ const page: Page & LatePlace = {
   async silence(helper) {
     if (helper === Helper.ForkModule) return void (await Promise.all(Array.from(current().remotes.keys(), (number) => current().call("cutOff", [], undefined, number))))
     const word = muzzles.get(WORKER_OF[helper])!
-    Atomics.store(word, 0, 1)
+    Atomics.store(word, Word.SILENT, 1)
+    // What it has begun it still finishes.
+    while (Atomics.load(word, Word.ASLEEP) === 0) await new Promise((again) => setTimeout(again, LOOK_MS))
   },
   refuseWorkers() {
     globalThis.Worker = class {

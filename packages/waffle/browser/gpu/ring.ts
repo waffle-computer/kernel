@@ -56,7 +56,7 @@ const growableGetter = SharedArrayBufferConstructor
   : undefined
 
 /** Discriminators of ring write, acquire and read results, and of the logical reads built on them. */
-export const RingResultKind = {
+export const RingResultKind = Object.freeze({
   written: "written",
   full: "full",
   acquired: "acquired",
@@ -67,7 +67,7 @@ export const RingResultKind = {
   terminal: "terminal",
   readerClosed: "reader-closed",
   progress: "progress",
-} as const
+} as const)
 type RingKind = typeof RingResultKind
 
 export interface RingTerminal {

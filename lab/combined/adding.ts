@@ -21,9 +21,12 @@ import { SuspendHost } from "./suspend-host.ts"
 const LOOP = "i=0; while [ $i -lt 150000 ]; do i=$((i+1)); done"
 const LOOPS = (count: number): string => `for j in ${Array.from({ length: count }, (_, j) => j).join(" ")}; do (${LOOP}; echo $i) & done; wait`
 const LINES = (count: number): string => "150000\n".repeat(count)
+/** So long that no stage of a short pipeline needs a whole one, unless a test takes it away. */
+const SHORT_TURN_MS = 200
 const results: Record<string, boolean> = {}
-// A turn is as long as on a computer that has nothing else to do.
-performance.now = computedMs
+// A turn is as long as on a computer that has nothing else to do, but for what a test takes away.
+let lostMs = 0
+performance.now = () => computedMs() + lostMs
 const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
 
 /** The first Worker, and what the page does: start others when it is asked. */
@@ -121,6 +124,36 @@ const taken = (hosts: readonly SuspendHost[]): string => hosts.map(({ counters }
   const { hosts, run, stop } = await start({ limit: 2 })
   results["six loops on two Workers are shared evenly"] = (await run(LOOPS(6), LINES(6))) && taken(hosts).split(",").every((count) => count === "2" || count === "3")
   console.log("six loops on two:", taken(hosts))
+  stop()
+}
+{
+  // Something takes the first turn away from one short stage, as a collection of garbage does.
+  const { hosts, home, run, stop } = await start({ limit: 4, warm: 2, sliceMs: SHORT_TURN_MS })
+  const { tick } = home
+  let from = ""
+  const hit = new Set<number>()
+  home.tick = (p) => {
+    const answer = tick.call(home, p)
+    if (p.image?.program.name !== from || hit.has(p.pid)) return answer
+    hit.add(p.pid)
+    lostMs += SHORT_TURN_MS
+    return tick.call(home, p)
+  }
+  for (const name of ["cat", "seq"]) {
+    from = name
+    const moved = home.counters.moved + home.counters.sent
+    const right = await run("i=0; while [ $i -lt 20 ]; do seq 1 1 | cat | cat | wc -c; i=$((i+1)); done", "2\n".repeat(20))
+    results[`a stage of ${name} that loses its first turn sends no other one away`] = right && home.counters.moved + home.counters.sent === moved
+  }
+  results["and that happened often enough"] = hit.size > 40
+  console.log("lost turns:", hit.size, taken(hosts))
+  stop()
+}
+{
+  const { hosts, run, stop } = await start({ limit: 4 })
+  const right = await run(`(${LOOP}; echo $i >&2) | (${LOOP}; echo $i >&2) | (${LOOP}; echo $i)`, "150000\n")
+  results["stages that compute for long get a Worker each"] = right && taken(hosts).split(",").filter((count) => count !== "0").length >= 2
+  console.log("computing stages:", taken(hosts))
   stop()
 }
 {

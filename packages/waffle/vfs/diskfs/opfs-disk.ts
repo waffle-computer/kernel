@@ -5,7 +5,12 @@ import type { StorageErrorDetail } from "../runtime-error.js"
 import { VfsErrorCode } from "../shared/error-code.js"
 import { BLOCK_SIZE } from "../types.js"
 import type { ExtentDisk, ExtentWriteBatchItem } from "./disk.js"
-import { CorruptDiskError, OPEN_INTENT_BYTES, type BlockAddress } from "./format.js"
+import {
+  CorruptDiskError,
+  OPEN_INTENT_BYTES,
+  openIntentToken,
+  type BlockAddress,
+} from "./format.js"
 import { OpfsIoErrorCode, opfsIoError } from "./opfs-io-errors.js"
 import type { OpfsIoRequest, OpfsIoResponse } from "./opfs-io-worker.js"
 import { OpfsIoKind } from "./opfs-layout.js"
@@ -41,12 +46,14 @@ export const ReattachVerdict = Object.freeze({
 export type ReattachVerdict = (typeof ReattachVerdict)[keyof typeof ReattachVerdict]
 
 function freshOpenToken(): ArrayBuffer {
-  return crypto.getRandomValues(new Uint8Array(OPEN_INTENT_BYTES)).buffer
+  return openIntentToken(crypto.getRandomValues(new Uint8Array(OPEN_INTENT_BYTES))).buffer
 }
 
 export interface OpfsExtentDiskOptions {
   readonly port: MessagePort
   readonly dirName: string
+  /** Each `OPEN` fails with a storage loss if the site's OPFS root is another one by then. */
+  readonly lockRoot?: FileSystemDirectoryHandle
   readonly incarnation: number
   readonly create?: boolean
   readonly readOnly?: boolean
@@ -78,7 +85,10 @@ export class OpfsExtentDisk implements ExtentDisk {
   private _initialMetaSlots: readonly [Uint8Array, Uint8Array] | undefined
 
   private readonly port: MessagePort
-  private readonly volume: Pick<OpfsExtentDiskOptions, "dirName" | "maxHandles" | "handoffMs">
+  private readonly volume: Pick<
+    OpfsExtentDiskOptions,
+    "dirName" | "lockRoot" | "maxHandles" | "handoffMs"
+  >
   /** Stamped on each request as it leaves the gate; a reattach that opens moves to the next one. */
   private incarnation: number
   /** Closed while the volume is parked: requests wait here, never at a detached I/O Worker. */
@@ -101,9 +111,9 @@ export class OpfsExtentDisk implements ExtentDisk {
   private _storageLoss: VfsOwnerLostError | undefined
 
   private constructor(options: OpfsExtentDiskOptions, readOnly: boolean) {
-    const { port, dirName, maxHandles, handoffMs } = options
+    const { port, dirName, lockRoot, maxHandles, handoffMs } = options
     this.port = port
-    this.volume = { dirName, maxHandles, handoffMs }
+    this.volume = { dirName, maxHandles, handoffMs, ...(lockRoot ? { lockRoot } : {}) }
     this.incarnation = options.incarnation
     this.readOnly = readOnly
     this.onHandoffWait = options.onHandoffWait

@@ -154,11 +154,8 @@ const threadsFixture: FixtureSpec = {
 }
 
 const fixtures: readonly FixtureSpec[] = [cwdCommand, threadsFixture]
-const toolchainInputs = [
-  "rust-toolchain.toml",
-  "packages/waffle/rust-toolchain.toml",
-  builderPath,
-] as const
+const toolchainPin = "rust-toolchain.toml"
+const toolchainInputs = [toolchainPin, builderPath] as const
 
 type ArtifactContract = FixtureSpec & Readonly<{ sysroot: SysrootIdentity }>
 
@@ -242,11 +239,10 @@ function sysrootIdentity(
 /** What a receipt must match: sources, toolchain pins, flags, imports and each sysroot. */
 export function rustSysrootFixtureContract(options: RustSysrootOptions = {}): Receipt["contract"] {
   const sourceRoot = options.sourceRoot ?? root
-  for (const name of toolchainInputs.filter((path) => path.endsWith("rust-toolchain.toml"))) {
-    const pin = record(Bun.TOML.parse(readFileSync(join(sourceRoot, name), "utf8")), name)
-    if (record(pin.toolchain, name).channel !== toolchain)
-      throw new Error(`${name} must pin ${toolchain}`)
-  }
+  const pinSource = readFileSync(join(sourceRoot, toolchainPin), "utf8")
+  const pin = record(Bun.TOML.parse(pinSource), toolchainPin)
+  if (record(pin.toolchain, toolchainPin).channel !== toolchain)
+    throw new Error(`${toolchainPin} must pin ${toolchain}`)
   const selected = selectedFixtures(options.local)
   const paths = Array.from(selected, (fixture) => fixture.source).concat(toolchainInputs)
   const inputDigest = (path: string) => digest(readFileSync(join(sourceRoot, path)))

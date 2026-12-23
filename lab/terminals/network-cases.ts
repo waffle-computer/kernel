@@ -26,7 +26,7 @@ export const NETWORK_CASES: Record<string, Case> = {
   "connections to other computers": async (place) => {
     const outside = await place.outside()
     const far = new Far()
-    const gateway = await outside.gateway(far.connect)
+    const gateway = await outside.gateway(far)
     const { talk, ended } = await guest(place, ["all", FAR_HOST, String(FAR_PORT)], gateway)
     const shown = await talk.see("right\r\n")
     same(shown, "outside: ")
@@ -45,7 +45,7 @@ export const NETWORK_CASES: Record<string, Case> = {
   "a line that is cut, and nobody left who holds it": async (place) => {
     const outside = await place.outside()
     const far = new Far(true)
-    const gateway = await outside.gateway(far.connect)
+    const gateway = await outside.gateway(far)
     const cut = await guest(place, ["until", FAR_HOST, String(FAR_PORT)], gateway)
     await cut.talk.see("open\r\n")
     far.break()
@@ -57,7 +57,7 @@ export const NETWORK_CASES: Record<string, Case> = {
     // A program that ends is heard outside.
     const again = await place.outside()
     const later = new Far(true)
-    const ends = await guest(place, ["until", FAR_HOST, String(FAR_PORT)], await again.gateway(later.connect))
+    const ends = await guest(place, ["until", FAR_HOST, String(FAR_PORT)], await again.gateway(later))
     await ends.talk.see("open\r\n")
     same(later.noted, [])
     ends.close()

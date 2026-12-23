@@ -66,12 +66,18 @@ export function ordinarySource(hash: string): AdmittedSource {
 
 export const admittedOrigin = "https://example.test"
 
-/** Run real persistence and repair on the in-memory Cache Storage double. */
+/** Opens the browser harness with a store that never answers. */
+export const STUCK_STORE_QUERY = "?stuck-store"
+
+/** Lets a test store hold programs of any size. No test waits this long. */
+export const TEST_STORE_WAIT_MS = 30_000
+
+/** Run real persistence and repair on the in-memory Cache Storage double, for programs of any size. */
 export class MemoryAdmittedStore extends CacheStorageAdmittedStore {
   opens = 0
   hits = 0
   puts = 0
-  evictions = 0
+  /** Settles once every write so far has. */
   stored: Promise<void> = Promise.resolve()
 
   readonly backing: MemoryCacheStorage
@@ -80,9 +86,10 @@ export class MemoryAdmittedStore extends CacheStorageAdmittedStore {
     private readonly bounds: ConstructorParameters<
       typeof CacheStorageAdmittedStore
     >[2] = ADMITTED_STORE_LIMITS,
+    waitMs = TEST_STORE_WAIT_MS,
   ) {
     const backing = new MemoryCacheStorage()
-    super(backing, admittedOrigin, bounds)
+    super(backing, admittedOrigin, bounds, () => waitMs)
     this.backing = backing
   }
 
@@ -95,13 +102,9 @@ export class MemoryAdmittedStore extends CacheStorageAdmittedStore {
 
   override put(source: AdmittedSource, bytes: Uint8Array<ArrayBuffer>, receipt?: PreparedReceipt) {
     this.puts++
-    this.stored = super.put(source, bytes, receipt)
-    return this.stored
-  }
-
-  override evict(source: AdmittedSource) {
-    this.evictions++
-    return super.evict(source)
+    const written = super.put(source, bytes, receipt)
+    this.stored = Promise.all([this.stored, written]).then(() => {})
+    return written
   }
 
   bucket() {

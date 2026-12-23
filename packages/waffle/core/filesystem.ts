@@ -84,14 +84,14 @@ export const TtyDeviceKind = objectFreeze({
 })
 
 /** Linux's character device majors (Documentation/admin-guide/devices.txt). */
-const DeviceMajor = {
+const DeviceMajor = Object.freeze({
   /** Memory devices: null, zero, full, random, urandom. */
   MEM: 1,
   /** Alternate TTY devices: tty, console, ptmx. */
   TTY_ALT: 5,
   /** Unix98 PTY slaves, `/dev/pts/N`. */
   PTS: 136,
-} as const
+} as const)
 
 /** A device number in musl's `dev_t` layout, which libc's `major()` and `minor()` decode. */
 function makedev(major: number, minor: number): bigint {
@@ -329,6 +329,8 @@ export interface FileSystem {
   preopen(path: string, fd?: number): FileHandle
   /** True iff `handle` opens the active filesystem root (`/`), without opening a new kernel fd. */
   isRootDirectory?(handle: FileHandle): boolean
+  /** The kind of what `handle` opened, if the open itself reported it; otherwise `stat` tells. */
+  openedKind?(handle: FileHandle): FileStat["kind"] | undefined
   /**
    * One retain/release pair per open description; duplicates share that lifetime. Returns the
    * handle the new reference owns: `handle`, or a new one when the open needs its own description.
@@ -394,7 +396,8 @@ export interface FileSystem {
   ): string | number
   /** The index of the first of `paths` that names a `kind` node, each looked up from `directory`
    * with every link followed (a stat with the follow flag), or -1 when none does. A path that
-   * fails to resolve does not match. A bad `directory` throws a FilesystemError. */
+   * fails to resolve does not match. A bad `directory`, or links that expand the paths too far for
+   * one request (ELOOP), throws a FilesystemError. */
   probe(
     directory: FileHandle,
     paths: readonly string[],

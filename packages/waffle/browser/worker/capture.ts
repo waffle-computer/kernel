@@ -1,3 +1,5 @@
+import type { KeptDescription } from "../../core/descriptor-adopt.js"
+import type { SleepJoinKey } from "../../core/control/sleep.js"
 import { EAGAIN, ENOMEM } from "../../core/control/errno.js"
 import { ContinuationAbi as abi } from "../../interrupt/continuation-abi.js"
 import {
@@ -22,6 +24,7 @@ import { ForkError, type LiveBindings, type Runner } from "./continuation-types.
 import {
   CapturedMemoryKind,
   SPARSE_SNAPSHOT_PAGE_BYTES,
+  type CapturedImage,
   type CapturedMemory,
   type RuntimeWorkerHost,
 } from "./contracts.js"
@@ -142,17 +145,51 @@ export function readArena(memory: WebAssembly.Memory, arena: number, generation?
   return { arena, generation: current, top, topChunk }
 }
 
+/** Hands the page a private image: a fork's parent, or a whole program that goes to sleep. */
+function postPrivateSnapshot(
+  reservation: number | SleepJoinKey,
+  snapshot: CapturedImage,
+  transfer: Transferable[],
+  post: RuntimeWorkerHost["postMessage"],
+  describe: (() => readonly KeptDescription[]) | undefined,
+): void {
+  if (typeof reservation === "number") {
+    post({ type: WorkerMessageType.CAPTURE, snapshot }, transfer)
+    return
+  }
+  const sleeping = { ...snapshot, descriptions: describe?.() }
+  post(
+    { type: WorkerMessageType.SLEEP_CAPTURE, joinKey: reservation, snapshot: sleeping },
+    transfer,
+  )
+}
+
+/** Microseconds this thread has run, across its sleeps and execs. */
+function threadTime(live: LiveBindings): number {
+  return live.wasi.state.opts.cpuClock?.()?.threadTime() ?? 0
+}
+
 export function capture(
   image: Runner,
-  id: number,
+  reservation: number | SleepJoinKey,
   live: LiveBindings,
   post: RuntimeWorkerHost["postMessage"],
   threaded: boolean,
   beforeFinish?: () => void,
+  describe?: () => readonly KeptDescription[],
 ) {
+  const id = typeof reservation === "number" ? reservation : reservation.attemptId
   live.checkActive()
   const address = image.arena() >>> 0
-  const cursor = readArena(image.memory, address)
+  let cursor
+  try {
+    cursor = readArena(image.memory, address)
+  } catch (error) {
+    // There is no trustworthy stack to replay. Close the reserved owner turn before failing.
+    if (typeof reservation !== "number")
+      live.client.sleepFinish(id, isFailedAllocation(error) ? ENOMEM : EAGAIN, 0)
+    throw error
+  }
   let errno = 0
   let allocated = false
   try {
@@ -163,17 +200,20 @@ export function capture(
     } else {
       const { captured, transfer } = packPrivateMemory(image.memory)
       allocated = true
-      post(
-        { type: WorkerMessageType.CAPTURE, snapshot: { ...cursor, memory: captured, id, rooted } },
-        transfer,
-      )
+      const snapshot = { ...cursor, memory: captured, id, rooted }
+      postPrivateSnapshot(reservation, snapshot, transfer, post, describe)
     }
   } catch (error) {
     rethrowStackExhaustion(error)
     errno = !allocated && isFailedAllocation(error) ? ENOMEM : EAGAIN
   }
   if (!errno) beforeFinish?.()
-  const result = live.client.continuationFinish(id, errno)
+  const result =
+    typeof reservation === "number"
+      ? live.client.continuationFinish(id, errno)
+      : live.client.sleepFinish(id, errno, threadTime(live))
+  // Once acknowledged, this Worker no longer owns a live process or its descriptors.
+  if (typeof reservation !== "number" && result === 0) return { arena: address, result }
   live.checkActive()
   readArena(image.memory, address, cursor.generation)
   return { arena: address, result }

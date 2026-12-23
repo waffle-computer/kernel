@@ -10,11 +10,12 @@ import { WAFFLIFY_MAXIMUM_BYTES, wafflifyMemoryBytes } from "../memory/wafflify-
 import { withWafflifyMemory } from "../memory/wafflify.js"
 import { WasmImportKind, WasmSection, WasmValType } from "../memory/wasm-format.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
+import { compileDriver, type DriverFile } from "./compile-driver.js"
 import { ContinuationAbi } from "./continuation-abi.js"
 import { parsePreparedReceipt, type PreparedReceipt } from "./prepared.js"
 import {
   checkInput,
-  compileDriver,
+  DRIVER_FUNCTIONS,
   driverMessage,
   driverOutput,
   mib,
@@ -38,6 +39,7 @@ export interface WafflifyRun extends WafflifyResult {
   readonly memoryBytes: number
 }
 
+const PREPARE_FUNCTIONS = DRIVER_FUNCTIONS.concat("process")
 const PREAMBLE_BYTES = 8
 const LIMITS_HAS_MAXIMUM = 1
 const encoder = new TextEncoder()
@@ -126,13 +128,17 @@ export function wafflifyPages(source: Uint8Array): WasmPages {
 }
 
 function processModule(
-  module: WebAssembly.Module,
+  file: DriverFile,
   source: Uint8Array,
   profile: InterruptRewriteProfile,
   maximumPages: WasmPages,
 ): WafflifyRun {
-  const { driver, buffer, success } = runDriver<PrepareDriver>(module, source, maximumPages, (d) =>
-    d.process(profile === InterruptProfile.Supervised),
+  const { driver, buffer, success } = runDriver<PrepareDriver>(
+    file,
+    PREPARE_FUNCTIONS,
+    source,
+    maximumPages,
+    (d) => d.process(profile === InterruptProfile.Supervised),
   )
   const message = driverMessage(driver, buffer)
   if (!success) throw new WebAssembly.CompileError(message)
@@ -145,12 +151,12 @@ function processModule(
 
 /** Explicit standalone build tool. A page supplies its own ledger before running the tool. */
 export async function loadWafflify(url = new URL("./wafflify-prepare.wasm", import.meta.url)) {
-  const module = await compileDriver(url)
+  const file = await compileDriver(url)
   return (
     source: Uint8Array,
     profile: InterruptRewriteProfile,
     maximumPages: WasmPages = wafflifyPages(source),
-  ) => processModule(module, source, profile, maximumPages)
+  ) => processModule(file, source, profile, maximumPages)
 }
 
 /** One compilation per cache. A transient load failure leaves the next request free to retry. */

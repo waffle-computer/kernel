@@ -7,6 +7,7 @@
 
 use crate::abi;
 use crate::admit::{self, Admission, OperatorClass, Profile, Rule, Side};
+use crate::capture::Pair;
 use crate::runtime;
 use alloc::collections::BTreeMap;
 use alloc::format;
@@ -16,8 +17,8 @@ use core::ops::Range;
 use wasmparser::types::{CoreTypeId, Types};
 use wasmparser::{
     CompositeInnerType, ConstExpr, DataKind, ElementItems, ElementKind, ExternalKind,
-    FuncToValidate, FunctionBody, KnownCustom, Name, Operator, Parser, Payload, RefType, TableInit,
-    TypeRef, ValType, ValidPayload, Validator, ValidatorResources, WasmFeatures,
+    FuncToValidate, FunctionBody, Name, NameSectionReader, Operator, Parser, Payload, RefType,
+    TableInit, TypeRef, ValType, ValidPayload, Validator, ValidatorResources, WasmFeatures,
 };
 
 /// The largest input the tool reads: room for the largest programs the runtime admits, such as
@@ -35,6 +36,12 @@ pub const REFERENCED_FUNCTIONS: u32 = u32::MAX;
 pub struct ScanError {
     pub message: String,
     pub offset: u64,
+}
+
+impl core::fmt::Display for ScanError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{} (at offset {:#x})", self.message, self.offset)
+    }
 }
 
 impl From<wasmparser::BinaryReaderError> for ScanError {
@@ -100,8 +107,9 @@ pub struct Module<'a> {
     pub globals: u32,
     /// `(ValType, mutable)` for every global in index order (imported then defined).
     pub global_types: Vec<(ValType, bool)>,
-    /// Types of defined mutable numeric globals, which the root wrapper saves.
-    pub saved_globals: Vec<ValType>,
+    /// The exact image the root wrapper saves, including optional counters.
+    pub saved_globals: Vec<(u32, ValType)>,
+    pub(crate) capture: Option<Pair>,
     /// Number of tags, imported and defined.
     pub tag_count: u32,
     /// Number of types in the type section.
@@ -216,6 +224,12 @@ pub fn scan_with_profile(
     }
     scanner.referenced.sort_unstable();
     scanner.referenced.dedup();
+    let capture = scanner.capture_globals();
+    if let Some(pair) = capture {
+        scanner
+            .saved_globals
+            .extend(pair.indices().map(|index| (index, ValType::I32)));
+    }
     scanner.pass_requirements();
     let defined = scanner.bodies.len() as u32;
     Ok(Module {
@@ -234,6 +248,7 @@ pub fn scan_with_profile(
         globals: scanner.globals,
         global_types: scanner.global_types,
         saved_globals: scanner.saved_globals,
+        capture,
         tag_count: scanner.tag_count,
         type_count: scanner.type_count,
         code_section: scanner.code_section,
@@ -261,7 +276,7 @@ struct Scanner<'a> {
     global_types: Vec<(ValType, bool)>,
     /// Per global: the functions its initializer names, or `None` when the host chooses it.
     global_functions: Vec<Option<Vec<u32>>>,
-    saved_globals: Vec<ValType>,
+    saved_globals: Vec<(u32, ValType)>,
     tag_count: u32,
     type_count: u32,
     code_section: Range<u64>,
@@ -340,8 +355,8 @@ impl<'a> Scanner<'a> {
                 if self.side == Side::Input && reader.name() == abi::REWIND_MAP_SECTION {
                     self.rewind_map_offset.get_or_insert(reader.range().start);
                 }
-                if let KnownCustom::Name(names) = reader.as_known() {
-                    self.name_section(names);
+                if reader.name() == abi::NAME_SECTION {
+                    self.name_section(NameSectionReader::new(reader.data_reader()));
                 }
                 Ok(())
             }
@@ -645,7 +660,7 @@ impl<'a> Scanner<'a> {
                 );
                 continue;
             }
-            self.saved_globals.push(ty);
+            self.saved_globals.push((self.globals - 1, ty));
         }
         Ok(())
     }
@@ -807,6 +822,22 @@ impl<'a> Scanner<'a> {
         }
     }
 
+    /// Decide once, before the record limit check, so analysis, emission
+    /// and replay all use the same globals image. A program with threads never
+    /// sleeps, so its image tracks nothing even when it links the hooks.
+    fn capture_globals(&self) -> Option<Pair> {
+        self.suspend?;
+        if self.profile != Profile::Ordinary {
+            return None;
+        }
+        self.imports
+            .iter()
+            .any(|import| {
+                import.module == abi::HOST_MODULE && import.name == abi::SLEEP_RESERVE_IMPORT
+            })
+            .then(|| Pair::at(runtime::PassGlobals::after(self.globals).abi + 1))
+    }
+
     /// What the pass needs from a module it will rewrite: one that imports `wafflify.suspend`.
     fn pass_requirements(&mut self) {
         if self.profile != Profile::Ordinary && self.memories == 0 {
@@ -858,7 +889,8 @@ impl<'a> Scanner<'a> {
             );
             self.reject(Rule::SuspendReferenced, detail, offset);
         }
-        match runtime::record_bytes(&self.saved_globals) {
+        let image: Vec<_> = self.saved_globals.iter().map(|&(_, ty)| ty).collect();
+        match runtime::record_bytes(&image) {
             Ok(image) if image > runtime::MAX_RECORD_BYTES => {
                 let detail = format!("a {image}-byte globals image");
                 self.reject(Rule::RecordTooLarge, detail, offset);

@@ -10,7 +10,9 @@ import {
   NAMESPACE_EPOCH_WRAP_LIMIT,
   WORD_DOORBELL_STATE,
   WORD_ERRNO,
+  ROOT_MOUNT_NONE,
   WORD_NAMESPACE_EPOCH,
+  WORD_ROOT_MOUNT,
   WORD_OWNER_EPOCH,
   WORD_PIN_DESC_ID,
   WORD_STATE,
@@ -47,6 +49,7 @@ export class LaneSupervisor {
   private readonly authorityLanes = new Set<number>()
   private nextLaneId = 1
   private namespaceEpoch: number
+  private rootMount: number = ROOT_MOUNT_NONE
   private terminated = false
   private readonly terminationListeners = new Set<(reason: string) => void>()
   private readonly releaseListeners = new Set<(laneId: number, clearPin: boolean) => void>()
@@ -107,7 +110,7 @@ export class LaneSupervisor {
     Atomics.store(view.ctrl, WORD_STATE, LaneState.IDLE)
     Atomics.store(view.ctrl, WORD_DOORBELL_STATE, DoorbellState.IDLE)
     Atomics.store(view.ctrl, WORD_OWNER_EPOCH, this.ownerEpoch)
-    Atomics.store(view.ctrl, WORD_NAMESPACE_EPOCH, this.namespaceEpoch)
+    this.publishNamespace(view)
     Atomics.store(view.ctrl, WORD_PIN_DESC_ID, PIN_DESC_NONE)
     this.lanes.set(laneId, view)
     return { view, ownerEpoch: this.ownerEpoch }
@@ -129,7 +132,7 @@ export class LaneSupervisor {
     }
     if (laneId >= this.nextLaneId) this.nextLaneId = laneId + 1
     const view = createLaneView(laneId, sab)
-    Atomics.store(view.ctrl, WORD_NAMESPACE_EPOCH, this.namespaceEpoch)
+    this.publishNamespace(view)
     this.lanes.set(laneId, view)
     return { view, ownerEpoch: this.ownerEpoch }
   }
@@ -144,7 +147,7 @@ export class LaneSupervisor {
     }
     if (laneId >= this.nextLaneId) this.nextLaneId = laneId + 1
     const view = createLaneView(laneId, sab)
-    Atomics.store(view.ctrl, WORD_NAMESPACE_EPOCH, this.namespaceEpoch)
+    this.publishNamespace(view)
     this.lanes.set(laneId, view)
     this.authorityLanes.add(laneId)
     return { view, ownerEpoch: this.ownerEpoch }
@@ -189,10 +192,20 @@ export class LaneSupervisor {
       const next = this.namespaceEpoch + 1
       this.namespaceEpoch = next >= NAMESPACE_EPOCH_WRAP_LIMIT ? NAMESPACE_EPOCH_DISABLED : next
     }
-    for (const lane of this.lanes.values()) {
-      Atomics.store(lane.ctrl, WORD_NAMESPACE_EPOCH, this.namespaceEpoch)
-    }
+    for (const lane of this.lanes.values()) this.publishNamespace(lane)
     return this.namespaceEpoch
+  }
+
+  /** Tell every lane the key of the mount at `/`, or `ROOT_MOUNT_NONE`. */
+  publishRootMount(mount: number): void {
+    if (mount === this.rootMount) return
+    this.rootMount = mount
+    for (const lane of this.lanes.values()) this.publishNamespace(lane)
+  }
+
+  private publishNamespace(lane: LaneView): void {
+    Atomics.store(lane.ctrl, WORD_NAMESPACE_EPOCH, this.namespaceEpoch)
+    Atomics.store(lane.ctrl, WORD_ROOT_MOUNT, this.rootMount)
   }
 
   onTerminate(listener: (reason: string) => void): () => void {

@@ -56,11 +56,19 @@ export function resetTerminalOutputBuffer(buffer: SharedArrayBuffer): void {
 // Signals publish on the process interrupt word, not this buffer's sequence.
 const SIGNAL_RESCAN_MS = 10
 /** Values of the `armed`, `want` and `closed` header words. */
-const Flag = { Clear: 0, Set: 1 } as const
+const Flag = Object.freeze({ Clear: 0, Set: 1 } as const)
 /** Header value of a writer with no credit left. */
 const NO_CREDIT = 0
 const WAKE_STEP = 1
-const H = { write: 0, read: 1, wake: 2, armed: 3, closed: 4, credit: 5, want: 6 } as const
+const H = Object.freeze({
+  write: 0,
+  read: 1,
+  wake: 2,
+  armed: 3,
+  closed: 4,
+  credit: 5,
+  want: 6,
+} as const)
 /** Buffer bytes, headers included, one root's writers may hold accepted and undelivered. */
 const TERMINAL_OUTPUT_BUDGET = 65536
 
@@ -166,7 +174,7 @@ function before(a: number, b: number): boolean {
  * delivered in order; taken after it, so held for a later pass; or farther after it than any
  * honest record can be, so delivered at once in buffer order and never held.
  */
-const HeadPlace = { ORDERED: 0, HELD: 1, STRAY: 2 } as const
+const HeadPlace = Object.freeze({ ORDERED: 0, HELD: 1, STRAY: 2 } as const)
 type HeadPlace = (typeof HeadPlace)[keyof typeof HeadPlace]
 
 /** A buffer with a record to deliver in this pass, and its head record's sequence number. */
@@ -221,6 +229,8 @@ export class TerminalOutputReader {
   private draining = false
   /** Credit handed to this writer and not yet returned by delivery, in buffer bytes. */
   granted = 0
+  /** The last service call that found this writer waiting for credit. */
+  servedBy = 0
   constructor(
     buffer: SharedArrayBuffer,
     private readonly order: SharedArrayBuffer,
@@ -244,8 +254,8 @@ export class TerminalOutputReader {
   }
   /**
    * The writer ran out of credit and waits for a grant. A writer that read its credit just
-   * before a grant stores its request after it; that request is stale while the credit still
-   * funds a record, and must not cost the writer its armed doorbell. The page clears the
+   * before a grant stores its request after it. That stale request reads as a real one once the
+   * writer has used the credit, even while it still copies the record. The page clears the
    * request only as part of a grant, so reading it never loses a newer one.
    */
   wants(): boolean {
@@ -261,6 +271,10 @@ export class TerminalOutputReader {
     atomicsAdd(this.state, H.credit, units)
     this.granted += units
     notify(this.state)
+  }
+  /** Credit the writer holds and has not used. */
+  unused(): number {
+    return this.retired ? NO_CREDIT : atomicsLoad(this.state, H.credit)
   }
   /** Takes back credit the writer has not used. It asks again when it needs more. */
   reclaim(): void {
@@ -284,13 +298,16 @@ export class TerminalOutputReader {
       this.draining = false
     }
   }
-  /** Arms the doorbell. False when the writer has bytes or a credit request the page must see. */
-  park(): boolean {
-    if (this.retired) return true
-    atomicsStore(this.state, H.armed, Flag.Set)
-    if (!this.pending() && !this.wants()) return true
-    // If the writer already took the arm, its doorbell follows.
-    return atomicsExchange(this.state, H.armed, Flag.Clear) === Flag.Clear
+  /** The writer rings at its next record or credit request. Look for either after arming. */
+  arm(): void {
+    if (!this.retired) atomicsStore(this.state, H.armed, Flag.Set)
+  }
+  /**
+   * Takes the arm back, only for a page that then looks again itself: the writer does not ring
+   * until the next `arm()`. False when the writer took the arm first, so its doorbell follows.
+   */
+  disarm(): boolean {
+    return !this.retired && atomicsExchange(this.state, H.armed, Flag.Clear) === Flag.Set
   }
   private deliverRecord(deliver: TerminalOutputDelivery): boolean {
     const read = atomicsLoad(this.state, H.read)
@@ -367,6 +384,8 @@ export class TerminalOutputReader {
 export class TerminalOutputBudget {
   readonly readers = new SetConstructor<TerminalOutputReader>()
   private servicing = false
+  /** The number of the running service call, which marks the writers it serves. */
+  private call = 0
   private readonly order: SharedArrayBuffer
   private readonly orderWord: Int32Array
   /** How far after the word an honest head record's number can be. */
@@ -410,11 +429,14 @@ export class TerminalOutputBudget {
   /**
    * Delivers, grants credit and re-arms doorbells until nothing can progress. A call from
    * inside a delivery joins the running pass. Returns without spinning when the destination
-   * is full or no credit is free; a later doorbell, outputDrained or retire resumes it.
+   * is full or no credit is free; a later doorbell, outputDrained or retire resumes it. Unless
+   * the destination is full, it returns with every doorbell armed or already rung: a writer that
+   * finds its doorbell disarmed trusts the page to look again, and does not ring.
    */
   service(deliver: TerminalOutputDelivery): void {
     if (this.servicing) return
     this.servicing = true
+    this.call++
     try {
       for (;;) {
         // Nothing may overtake a record the destination took short: wait for outputDrained.
@@ -461,13 +483,17 @@ export class TerminalOutputBudget {
     if (distance < 0) return HeadPlace.ORDERED
     return distance < this.window ? HeadPlace.HELD : HeadPlace.STRAY
   }
-  /** True when a writer has bytes, or wants credit that is now free. */
+  /**
+   * Arms every doorbell, then looks for work a writer left before that. True when the page has to
+   * look again itself, because it took back the doorbell of a writer with such work.
+   */
   private parkAll(): boolean {
+    setForEach(this.readers, (reader) => reader.arm())
+    const fundable = this.fundable()
     let again = false
     setForEach(this.readers, (reader) => {
-      if (reader.park()) return
-      if (this.deliverable(reader) || (reader.wants() && this.available() > RECORD_BYTES))
-        again = true
+      const work = this.deliverable(reader) || (fundable && reader.wants())
+      if (work && reader.disarm()) again = true
     })
     return again
   }
@@ -480,23 +506,45 @@ export class TerminalOutputBudget {
     const bound = atomicsLoad(this.orderWord, ORDER_WORD)
     return this.place(reader.headSequence(), bound) !== HeadPlace.HELD
   }
+  /**
+   * Splits all unused credit between the writers this call found waiting. One it served earlier
+   * keeps an equal share, so two writers never take the credit from each other in turns. The other
+   * writers lose theirs, and ask again when they write.
+   */
   private distribute(): void {
-    const wanting: TerminalOutputReader[] = []
+    if (!this.fundable()) return
+    setForEach(this.readers, (reader) => reader.reclaim())
+    const share = this.share()
+    if (share <= RECORD_BYTES) return
     setForEach(this.readers, (reader) => {
-      if (reader.wants()) wanting[wanting.length] = reader
+      if (this.served(reader)) reader.grant(share)
     })
-    if (!wanting.length) return
-    // Idle writers give their unused credit back; they ask again when they write.
+  }
+  /**
+   * True when a writer waits and there is credit for it. Without credit, the budget is in records
+   * that other writers are still copying, and they ring once a record is in their buffer.
+   */
+  private fundable(): boolean {
+    let waiting = false
     setForEach(this.readers, (reader) => {
-      if (!reader.wants()) reader.reclaim()
+      if (!reader.wants()) return
+      reader.servedBy = this.call
+      waiting = true
     })
+    return waiting && this.share() > RECORD_BYTES
+  }
+  private served(reader: TerminalOutputReader): boolean {
+    return !reader.retired && reader.servedBy === this.call
+  }
+  /** What each writer this call serves gets when they split all unused credit. */
+  private share(): number {
     let pool = this.available()
-    for (let index = 0; index < wanting.length; index++) {
-      const share = Math.floor(pool / (wanting.length - index))
-      if (share <= RECORD_BYTES) continue
-      wanting[index]!.grant(share)
-      pool -= share
-    }
+    let writers = 0
+    setForEach(this.readers, (reader) => {
+      pool += reader.unused()
+      if (this.served(reader)) writers++
+    })
+    return writers ? Math.floor(pool / writers) : 0
   }
 }
 

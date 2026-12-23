@@ -1,4 +1,4 @@
-import { type GuestImport, makeImports } from "../abi/imports.ts"
+import { type GuestImport, makeImports } from "../../packages/waffle/kernel/abi/imports.ts"
 import { type Entrance, newSeat, type Placement, type Seat } from "../abi/placement.ts"
 import { type Calls } from "../abi/calls.ts"
 import { Guest } from "../abi/wire.ts"

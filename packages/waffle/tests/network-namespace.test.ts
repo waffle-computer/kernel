@@ -1,10 +1,14 @@
 import { expect, test } from "bun:test"
 import { NetHelper, NetNamespace } from "../browser/net/helper.js"
 import { NetHost } from "../browser/net/host.js"
-import { AGAIN, ERROR, Kind, OK } from "../browser/net/protocol.js"
+import type { LoopbackSocket } from "../browser/net/loopback-socket.js"
+import { TcpReplyCell } from "../browser/net/net-constants.js"
+import { AGAIN, ERROR, Kind, OK, READ_COUNT_BYTES } from "../browser/net/protocol.js"
 import { CAPACITY, createRing, RingReader } from "../browser/net/ring.js"
+import { TCP_INVALID, TCP_PIPE } from "../browser/net/tcp-status.js"
 
 const bytes = (text: string) => new TextEncoder().encode(text)
+const REPLY_BYTES = (TcpReplyCell.Value + 1) * Int32Array.BYTES_PER_ELEMENT
 // Enough to read a preview request in one call.
 const REQUEST_CAP = 65_536
 function text(value: Uint8Array | number): string {
@@ -725,7 +729,7 @@ test("preview terminal callback exceptions remain visible during disposal", asyn
         },
       ),
     ).toBe(true)
-    expect(() => server.helper.dispose()).toThrow("Network helper disposal failed")
+    expect(() => server.helper.dispose()).toThrow("sink failed")
     expect(errors).toBe(1)
     expect(server.host.listen("localhost", 32129)).toBe(ERROR)
   } finally {
@@ -763,6 +767,117 @@ test("reading a full connection wakes the blocked peer's ring and closing releas
     expect(server.listen("localhost", port)).toBeGreaterThan(0)
   } finally {
     f.close()
+  }
+})
+
+test("a read count no reader can have returns no credit and strands no writer", async () => {
+  const f = await fixture()
+  try {
+    const server = f.add(),
+      client = f.add().host
+    const listener = server.host.listen("localhost", 32128),
+      conn = client.connect("localhost", 32128)
+    const accepted = await until(
+      () => server.host.accept(listener),
+      (id) => id > 0,
+    )
+    const claim = (count: number) =>
+      server.helper.handle({ type: "tcp-read", id: accepted, bytes: count })
+    const read = () =>
+      until(
+        () => server.host.read(accepted, CAPACITY),
+        (value) => value instanceof Uint8Array,
+      )
+    const forged = [-(1 << 20), -1, 0.5, Number.NaN, Infinity, -Infinity, 1, 2 ** 53]
+    for (const count of forged) claim(count)
+    expect(client.write(conn, bytes("one"))).toBe(3)
+    expect(client.write(conn, bytes("two"))).toBe(3)
+    let received = ""
+    while (received.length < 6) received += text(await read())
+    expect(received).toBe("onetwo")
+
+    // The whole window is in flight: only what was delivered can come back.
+    const window = new Uint8Array(1 << 20).fill(1)
+    expect(client.write(conn, window)).toBe(window.length)
+    for (const count of forged.filter((each) => each !== 1).concat(window.length + 1)) claim(count)
+    expect(client.write(conn, bytes("full"))).toBe(AGAIN)
+    for (let left = window.length; left > 0;) {
+      const chunk = await read()
+      if (chunk instanceof Uint8Array) left -= chunk.length
+    }
+    expect(client.write(conn, window)).toBe(window.length)
+    expect(client.write(conn, bytes("full"))).toBe(AGAIN)
+  } finally {
+    f.close()
+  }
+})
+
+test("a write whose data is not bytes is refused and leaves the connection's credit alone", async () => {
+  const f = await fixture()
+  try {
+    const server = f.add().host,
+      client = f.add()
+    const listener = server.listen("localhost", 32128),
+      conn = client.host.connect("localhost", 32128)
+    const accepted = await until(
+      () => server.accept(listener),
+      (id) => id > 0,
+    )
+    for (const data of [new Uint16Array(4), new DataView(new ArrayBuffer(8)), { length: 8 }]) {
+      const reply = new Int32Array(new SharedArrayBuffer(REPLY_BYTES))
+      client.helper.handle({
+        type: "tcp-write",
+        id: conn,
+        reply: reply.buffer,
+        data: data as unknown as Uint8Array,
+      })
+      expect(reply[TcpReplyCell.Status]).toBe(TCP_INVALID)
+    }
+    expect(client.host.write(conn, bytes("after"))).toBe(5)
+    const got = await until(
+      () => server.read(accepted, 100),
+      (value) => value instanceof Uint8Array,
+    )
+    expect(text(got)).toBe("after")
+  } finally {
+    f.close()
+  }
+})
+
+test("a helper its listener disposes while accepting keeps no connection", async () => {
+  const namespace = await NetNamespace.create()
+  const ring = createRing()
+  const helper = new NetHelper(ring, () => Promise.reject(new Error("no fetch")), {}, namespace)
+  const accepted: LoopbackSocket[] = []
+  const accept = (socket: LoopbackSocket) => {
+    accepted.push(socket)
+    helper.dispose()
+  }
+  try {
+    const owner = {}
+    const local = { address: "127.0.0.1", family: "IPv4", port: 32128 } as const
+    namespace.listen(32128, {
+      owner,
+      handle: 1,
+      local,
+      accept: (_peer, _local, socket) => accept(socket),
+    })
+    namespace.commitListener(namespace.address(32128)!)
+    const reply = new Int32Array(new SharedArrayBuffer(REPLY_BYTES))
+    helper.handle({
+      type: "tcp-connect",
+      id: 1,
+      port: 32128,
+      host: "127.0.0.1",
+      reply: reply.buffer,
+      read: new SharedArrayBuffer(READ_COUNT_BYTES),
+    })
+    expect(reply[TcpReplyCell.Status]).toBe(ERROR)
+    expect(accepted).toHaveLength(1)
+    expect(accepted[0]!.write(bytes("x"))).toBe(TCP_PIPE)
+  } finally {
+    helper.dispose()
+    namespace.dispose()
   }
 })
 

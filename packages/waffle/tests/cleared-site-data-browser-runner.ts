@@ -14,6 +14,7 @@ import {
 import { within } from "../testing/storage-runner-request.js"
 import { CLEAR_SITE_DATA_PATH } from "../testing/storage-navigation-diagnostics.js"
 import { DISKFS_OPFS_ROOT } from "../vfs/diskfs/opfs-layout.js"
+import { workspaceLockName } from "../vfs/diskfs/workspace-lock.js"
 import { PresenceRole } from "../vfs/ownership/presence.js"
 import { VfsErrorCode } from "../vfs/shared/error-code.js"
 import { withEngineContext } from "./fixtures/engine-context.js"
@@ -219,6 +220,126 @@ async function leaderAndFollower(site: Site): Promise<void> {
   await assertUsable(site, elected, "two tabs")
 }
 
+/** What a clear did to a site, as a tab from before it can tell. */
+interface Aftermath {
+  /** A tab opened since sees none of the old tabs' locks. */
+  readonly locksSplit: boolean
+  /** The site has another OPFS root than before. */
+  readonly rootReplaced: boolean
+}
+
+/** Clear the site under `old`, one of whose locks is the workspace lock, and see what that did. */
+async function clearUnderLock(site: Site, old: Page, what: string): Promise<Aftermath> {
+  const root = await old.evaluateHandle(() => navigator.storage.getDirectory())
+  await site.clear(old)
+  const rootKept = await old.evaluate(
+    async (before) => before.isSameEntry(await navigator.storage.getDirectory()),
+    root,
+  )
+  const fresh = await openReadyPage(site.context, site.origin)
+  const locksSplit = !(await holdsStorage(fresh))
+  await closeWithinLimit(fresh)
+  const found = { locksSplit, rootReplaced: !rootKept }
+  console.log(`${what}: ${JSON.stringify(found)}`)
+  assert(!locksSplit || !rootKept, `${what}: the locks split, but the OPFS root is the same`)
+  return found
+}
+
+/**
+ * `old` had a start under way when the site was cleared. A `refused` one asks for a reload. Any
+ * other leads on the new files, and a new tab must see its locks and follow.
+ */
+async function assertStartAfterClear(site: Site, old: Page, refused: boolean): Promise<void> {
+  if (refused) {
+    const leader = await openLeader(site)
+    await assertOutdated(old, 1, "The old tab")
+    await assertUsable(site, leader, "beside an old start")
+    await closeWithinLimit(old)
+    return
+  }
+  await waitForSettled(old, PresenceRole.Leader)
+  const next = await openReadyPage(site.context, site.origin)
+  await joinNamed(next, WORKSPACE)
+  await waitForSettled(next, PresenceRole.Follower)
+  await closeWithinLimit(next)
+  await assertUsable(site, old, "led by an old tab")
+}
+
+/**
+ * An old tab waits for the workspace lock when the data is cleared, and then the lock's holder
+ * closes. Leading on the new files, it would keep them from every tab that cannot see its lock.
+ */
+async function queuedThroughClear(site: Site): Promise<void> {
+  const leader = await openLeader(site)
+  await write(leader, "/before.txt", "before")
+  await closeWithinLimit(leader)
+  // Not a leader kept busy: Firefox runs both tabs on one thread, so the second would stall too.
+  const holder = await openReadyPage(site.context, site.origin)
+  await holdWorkspaceLock(holder)
+  const queued = await openReadyPage(site.context, site.origin)
+  await joinNamed(queued, WORKSPACE)
+  await waitFor(queued, () => waitsForStorage(queued), Boolean, "the old tab waits for the storage")
+  const seen = await clearUnderLock(site, queued, "A start that waits for the lock")
+  await closeWithinLimit(holder)
+  // The kernel compares a handle of its own, which tells in WebKit too, though the locks are kept.
+  await assertStartAfterClear(site, queued, seen.rootReplaced)
+}
+
+/** The data is cleared once an old tab has the workspace lock, before its I/O Worker opens a file. */
+async function clearedBeforeOpen(site: Site): Promise<void> {
+  const leader = await openLeader(site)
+  await write(leader, "/before.txt", "before")
+  await closeWithinLimit(leader)
+  const old = await openReadyPage(site.context, site.origin)
+  await old.evaluate(() =>
+    (globalThis as unknown as PageHandle).__waffleWorkspacePresence.holdFiles(),
+  )
+  await joinNamed(old, WORKSPACE)
+  await waitFor(
+    old,
+    () => snapshot(old),
+    ({ state }) => state.role === PresenceRole.Leader,
+    "the old tab has the workspace lock",
+  )
+  const seen = await clearUnderLock(site, old, "A start about to open its files")
+  await old.evaluate(() =>
+    (globalThis as unknown as PageHandle).__waffleWorkspacePresence.letFilesOpen(),
+  )
+  // WebKit cannot compare the I/O Worker's clone any more, and there the lock still counts.
+  await assertStartAfterClear(site, old, seen.locksSplit)
+}
+
+/** `page` holds the workspace lock until it closes, as a runtime without presence does. */
+function holdWorkspaceLock(page: Page): Promise<void> {
+  return page.evaluate(
+    (name) =>
+      new Promise<void>((held, failed) => {
+        const untilClosed = () => {
+          held()
+          return new Promise<never>(() => {})
+        }
+        navigator.locks.request(name, untilClosed).catch(failed)
+      }),
+    workspaceLockName(WORKSPACE),
+  )
+}
+
+/** `page` sees that a kernel Worker or tab of the site holds the workspace lock. */
+function holdsStorage(page: Page): Promise<boolean> {
+  return page.evaluate(async (name) => {
+    const { held = [] } = await navigator.locks.query()
+    return held.some((lock) => lock.name === name)
+  }, workspaceLockName(WORKSPACE))
+}
+
+/** A kernel Worker of the site waits for the workspace lock. */
+function waitsForStorage(page: Page): Promise<boolean> {
+  return page.evaluate(async (name) => {
+    const { pending = [] } = await navigator.locks.query()
+    return pending.some((lock) => lock.name === name)
+  }, workspaceLockName(WORKSPACE))
+}
+
 /** A second clear, once right after the first and once under the storage made since. */
 async function clearedTwice(site: Site): Promise<void> {
   const page = await openLeader(site)
@@ -236,6 +357,8 @@ const CASES = [
   closedThenReopened,
   openedBesideOldTab,
   leaderAndFollower,
+  queuedThroughClear,
+  clearedBeforeOpen,
   clearedTwice,
 ]
 

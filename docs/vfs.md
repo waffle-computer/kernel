@@ -100,11 +100,19 @@ When the full file bytes are already in memory, `replaceFile(path, bytes, option
 (including all four fields of `ifVersion`) synchronously before any `await`, reject
 `SharedArrayBuffer`-backed views and lone-surrogate `operation` IDs with `EINVAL`, and transfer
 private exact-size `ArrayBuffer` copies to the kernel worker without detaching caller buffers.
-On diskfs, operation receipts and binding digests match `FileStage` byte for byte, so retries can
-interoperate across `FileStage` and `Uint8Array`. Files strictly under 256 KiB publish directly in
-one savepoint with no stage records; files of 256 KiB or more stream through a stage outside the
-mutation queue and clean it up on failure. Rooted complete-file writes fail with `ENOTSUP` on
-unsupported mounts such as `/proc` or `/dev`.
+
+On diskfs, asking again with the same `operation` and arguments returns the first answer, whether or
+not that change is saved yet. Asking again as `durable` resolves once it is saved. Reusing an
+`operation` for another method, destination or content fails with `EINVAL`. For `replaceFile`, so
+does another `mode`, another condition or a stage that is sealed when the first one was not, or the
+other way around. `replaceContent` does not compare its conditions (`ifVersion`, `ifSize` and
+`ifSingleLink`) with those of the first request. An `ifSize` above 2^64 - 1 is always `EINVAL`.
+
+Operation receipts and binding digests match `FileStage` byte for byte, so retries can interoperate
+across `FileStage` and `Uint8Array`. Files strictly under 256 KiB publish directly in one savepoint
+with no stage records; files of 256 KiB or more stream through a stage outside the mutation queue
+and clean it up on failure. Rooted complete-file writes fail with `ENOTSUP` on unsupported mounts
+such as `/proc` or `/dev`.
 
 ## Files awaiting content
 
@@ -154,7 +162,12 @@ handler returns without filling the file, the guest gets `EIO`. A handler can th
 
 For a directory whose entries you don't yet know, use
 `runtime.filesystem.registerLazyPaths({ prefixes: ["/lib"] }, materialize)`. A guest
-lookup of a missing name under that prefix waits for `materialize(path, signal)`.
+lookup of a missing name under that prefix waits for `materialize(path, signal)`. A lookup
+through links counts too, by any of the names it goes by, such as the one a link leads to. The
+[symbolic link rules](host-abi.md#symbolic-links) list them in the order `materialize` is asked. If
+it has nothing for a name, let it return, or throw a `VfsErrnoError` with `ENOENT`: the next name is
+tried, and in the end the guest gets `ENOENT`. Any other error ends the lookup and is what the guest
+gets, so a download that fails is not tried again by another name.
 When all its entries exist, call `registration.markMaterialized({ prefixes: ["/lib"] })`
 on the returned registration. Use pending files for names you already know.
 
@@ -167,16 +180,16 @@ tree and reconcile changes with a fresh listing after overflow.
 ```ts
 const watch = runtime.filesystem.watch("/workspace", {
   onBatch(batch) {
-    if (batch.kind === "overflow") console.warn("Refresh the directory");
-    if (batch.kind === "events") console.log(batch.events);
+    if (batch.kind === "overflow") console.warn("Refresh the directory")
+    if (batch.kind === "events") console.log(batch.events)
   },
   onError: console.error,
-});
+})
 try {
-  await showWorkspace();
+  await showWorkspace()
 } finally {
-  watch.close();
-  await watch.closed;
+  watch.close()
+  await watch.closed
 }
 ```
 
@@ -338,6 +351,19 @@ left is still there, so any later writer supersedes it and a reader that changed
 A read-only or forced read-only volume never writes the token, so its `meta` stays byte-identical.
 Older volumes whose `meta` ends after the superblocks have no token yet and gain one on their first
 change; a parked owner never matches a missing token.
+
+The first format of a volume writes and flushes a record in the token's place before anything else: the
+8-byte marker `WAFFMKFS`, then the second half of its token. It then writes the extent, the first
+superblock and last its whole token, and flushes each before the next. No token begins like the
+marker, so `meta` holds it only while the volume has never held a change, and a mount that may create
+the volume can format it again. See
+[A first start that stops](storage.md#a-first-start-that-stops). The random half keeps the records of
+two volumes apart, also when only a part of the token lands. A parked reader and the storage check
+below rely on that.
+
+Tokens that earlier builds wrote were random in every bit. One of them begins like the marker with a
+chance of 1 in 2^64, and then only damage to both superblocks could make a start take its volume for
+an unfinished one. That chance is accepted.
 
 A mounted owner also checks its storage. Before each checkpoint, and before it opens, creates or
 removes a file in the volume directory, including each retry of a contended open, the I/O worker reads `meta` through the handle it opened it
@@ -520,6 +546,9 @@ that arrives after it does nothing. An exec moves the holds of the endpoints it 
 successor. Spawn, and an exec from a thread that reached the end through the relay, refuse a
 relayed synthetic file or terminal with `ENOTSUP`. An exact exec carries one the calling thread
 never used: the new image gets its own transfer of a terminal and shares a synthetic file's offset.
+A process that wakes from an idle sleep relays neither: its sleep capture keeps the flags and offset
+cells its last image mapped, by the kernel's description id, and the new image maps them again as it
+adopts the slots. Its spawns, forks and execs carry a terminal or synthetic file as they did before.
 
 If the kernel cannot release a reference it holds, because the page could not map the pipe, refused
 it or the relay failed to load, the page reports it as a runtime error. A pipe the page no longer
@@ -533,14 +562,14 @@ test process, joined by a `MessageChannel`, so Bun and Node unit tests get the s
 filesystems, handles, watches and errno codes as a runtime, with no browser or Worker.
 
 ```ts
-import { Errno } from "@waffle-os/runtime";
-import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem";
+import { Errno } from "@waffle-os/runtime"
+import { createTestFilesystem } from "@waffle-os/runtime/testing/filesystem"
 
-const fs = await createTestFilesystem({ storage: "disk" });
-const project = await fs.root("/");
-await project.mkdir("src");
-await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST); // true
-await fs.dispose();
+const fs = await createTestFilesystem({ storage: "disk" })
+const project = await fs.root("/")
+await project.mkdir("src")
+await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST) // true
+await fs.dispose()
 ```
 
 `root`, `sync` and `reconcile` match `runtime.filesystem`. `storage: "memory"`, the default, mounts

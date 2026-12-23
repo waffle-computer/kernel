@@ -36,14 +36,14 @@ import {
   VFS_CELL_BYTES,
   VFS_IDENTITY_COUNTER_BYTES,
   VFS_LANE_BYTES,
-  VFS_OWNER_STATES_BYTES,
   VFS_SLOT_TABLE_BYTES,
 } from "../vfs/runtime-bridge.js"
 import { TmpfsDriver } from "../vfs/tmpfs.js"
 import { createSlotTableCells } from "../vfs/transport/guest-client-encoding.js"
 import { LaneSupervisor, VfsGuestClient, VfsKernelDispatcher } from "../vfs/transport/index.js"
 import {
-  EVENT_NOTIFY_BYTES,
+  DEFAULT_BOUNDED_ADMITTED_LANES,
+  eventNotifyBytes,
   LaneState,
   WORD_ATTACH_GENERATION,
   WORD_OWNER_EPOCH,
@@ -56,16 +56,15 @@ import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
 
 /**
  * An unproven stop leaves the process's lane, slot table and its own two cells as debt, and the
- * filesystem-wide counter, owner-state table and runtime revocation word its Worker also mapped.
+ * filesystem-wide counter and runtime revocation word its Worker also mapped.
  */
 const UNPROVEN_CONTEXT_BYTES =
   VFS_LANE_BYTES +
   VFS_SLOT_TABLE_BYTES +
   2 * VFS_CELL_BYTES +
   VFS_IDENTITY_COUNTER_BYTES +
-  VFS_OWNER_STATES_BYTES +
   VFS_CELL_BYTES +
-  EVENT_NOTIFY_BYTES
+  eventNotifyBytes(DEFAULT_BOUNDED_ADMITTED_LANES)
 
 const cleanups: (() => void | Promise<void>)[] = []
 

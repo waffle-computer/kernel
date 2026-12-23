@@ -25,7 +25,7 @@ export const programOptimizer = {
 } as const
 
 export const programOptimizationPolicy = "waffle-program-size-v2"
-/** Default hang cap for single-threaded `wasm-opt -Oz` on large modules (30 minutes). */
+/** Default hang cap for single-threaded `wasm-opt` on large modules (30 minutes). */
 export const DEFAULT_OPTIMIZER_TIMEOUT_MS = 1_800_000
 /** Portable 32-bit signed integer timeout ceiling across Node and Bun subprocess runners. */
 export const MAX_OPTIMIZER_TIMEOUT_MS = 2_147_483_647
@@ -45,7 +45,7 @@ export const programOptimizationEnvironment = {
  */
 const ONE_CALLER_INLINE_MAX_NODES = 10_000
 
-export const programOptimizationFlags = [
+const programOptimizationBaseFlags: readonly string[] = [
   "--mvp-features",
   "--enable-sign-ext",
   "--enable-mutable-globals",
@@ -60,9 +60,26 @@ export const programOptimizationFlags = [
   "--no-inline=__wasilibc_populate_preopens",
   "--strip-dwarf",
   `--one-caller-inline-max-function-size=${ONE_CALLER_INLINE_MAX_NODES}`,
-  "-Oz",
-  "-g",
-] as const
+]
+
+/** The levels `wasm-opt` may run at. A program gets `Size` unless its build asks for `Speed`. */
+export const ProgramOptimizationLevel = { Size: "-Oz", Speed: "-O3" } as const
+
+export type ProgramOptimizationLevel =
+  (typeof ProgramOptimizationLevel)[keyof typeof ProgramOptimizationLevel]
+
+const programOptimizationLevels: readonly unknown[] = Object.values(ProgramOptimizationLevel)
+
+export function isProgramOptimizationLevel(level: unknown): level is ProgramOptimizationLevel {
+  return programOptimizationLevels.includes(level)
+}
+
+/** Everything `wasm-opt` is told about a program at this level. */
+export function programOptimizationFlagsAt(level: ProgramOptimizationLevel): readonly string[] {
+  return programOptimizationBaseFlags.concat(level, "-g")
+}
+
+export const programOptimizationFlags = programOptimizationFlagsAt(ProgramOptimizationLevel.Size)
 
 export const programReleaseEnvironment = {
   CARGO_PROFILE_RELEASE_OPT_LEVEL: "z",
@@ -81,6 +98,8 @@ export interface ProgramOptimization {
   readonly verifyInput?: (path: string) => void
   readonly verify: (optimizedPath: string) => void
   readonly producerReceipt?: string
+  /** `Size` when omitted. */
+  readonly level?: ProgramOptimizationLevel
 }
 
 export interface OptimizerOptions {
@@ -361,6 +380,9 @@ export function assertSeparateSource(source: string, destination: string) {
 
 export function optimizeProgram(program: ProgramOptimization, options: OptimizerOptions = {}) {
   const timeout = resolveOptimizerTimeout(options.timeoutMs)
+  const level = program.level ?? ProgramOptimizationLevel.Size
+  assert.ok(isProgramOptimizationLevel(level), `Unknown wasm-opt level: ${String(level)}`)
+  const flags = programOptimizationFlagsAt(level)
   const source = realpathSync(program.source)
   const destination = resolve(program.destination)
   assertSeparateSource(source, destination)
@@ -384,7 +406,7 @@ export function optimizeProgram(program: ProgramOptimization, options: Optimizer
     }
     optimizer.execute(
       optimizer.executable,
-      [stagedInput].concat(programOptimizationFlags, ["-o", optimized]),
+      [stagedInput].concat(flags, ["-o", optimized]),
       { env: optimizer.env, stdio: "pipe", timeout },
     )
     const output = retainTargetFeatures(before, readFileSync(optimized))
@@ -408,7 +430,7 @@ export function optimizeProgram(program: ProgramOptimization, options: Optimizer
         policy: programOptimizationPolicy,
         version: programOptimizer.version,
         sha256: programOptimizer.linuxX64Sha256,
-        flags: Array.from(programOptimizationFlags),
+        flags: Array.from(flags),
         environment: optimizer.env,
       },
       input: identity(input),

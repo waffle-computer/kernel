@@ -4,7 +4,7 @@ Status: item 2 is **Approved, scheduled later**. Items 3 to 5 are
 **Idea**: product direction is still open. Item 6 is rejected.
 
 This plan comes from a library audit run against Waffle at `e6f15264`. The audit built and ran
-probes for each candidate natively, as Wasm in Node, and as wasm2js where Waffle ships that form. It
+probes for each candidate natively and as Wasm in Node. It
 did not run in browsers. The full report is kept at
 `/work/reports/waffle-library-audit/waffle-library-audit-20261203.pdf`. Every item below must
 still pass the Chromium, Firefox and WebKit matrix before it ships.

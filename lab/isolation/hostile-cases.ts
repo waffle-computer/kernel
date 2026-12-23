@@ -6,6 +6,7 @@ import { EINVAL, SignalMode } from "../abi/wire.ts"
 import { nsOf } from "../files/src/time.ts"
 import type { Neighbourhood } from "./neighbour.ts"
 import type { Case } from "./apart.ts"
+import { CLAIM, PIPE, TIMER } from "./threaded-calls.ts"
 
 export interface Hostile extends Case {
   /** Files to run, `/work/h0` and so on. */
@@ -28,6 +29,7 @@ const POLL: Import = { module: WASI, name: "poll_oneoff", params: [I32, I32, I32
 const IOCTL: Import = { module: PROC, name: "ioctl", params: [I32, I32, I32], results: [I32] }
 const KILL: Import = { module: PROC, name: "kill", params: [I32, I32], results: [I32] }
 const SIGNAL: Import = { module: PROC, name: "signal", params: [I32, I32], results: [I32] }
+const [LOAD, STORE] = [[0x28, 2, 0], [0x36, 2, 0]]
 const USR1 = 10
 const LOOP_FOREVER = [Op.LOOP, 0x40, Op.BR, 0, Op.END]
 export const text = (value: string): Uint8Array => new TextEncoder().encode(value)
@@ -110,10 +112,33 @@ export const HOSTILE: readonly Hostile[] = [
       return result?.out === "second " ? undefined : `prints ${JSON.stringify(result?.out)}`
     },
   },
+  {
+    name: "makes the list of a write empty while the write waits", should: "the write ends with what it had written, and status 0", programs: [forgetful()], script: "/work/h0; echo $?",
+    look: (_, out) => (out === "0\n" ? undefined : `says ${JSON.stringify(out)}`),
+  },
   { name: "catches everything around its own end", should: "status 3", programs: [catches([Op.BLOCK, VOID, TRY_TABLE, VOID, 1, CATCH_ALL, 0].concat(LEAVES, Op.END, Op.END))], script: "/work/h0; echo $?", look: ended },
   { name: "the same with the older instructions", should: "status 3, or refused", programs: [catches([OLD_TRY, VOID].concat(LEAVES, OLD_CATCH_ALL, Op.END))], script: "/work/h0 2>/dev/null; echo $?", look: ended },
   { name: "kills everybody", should: "EPERM for what is not its child", programs: [], script: "i=1; while [ $i -lt 40 ]; do [ $i = $$ ] || kill -9 $i 2>/dev/null; i=$((i+1)); done; echo alive", look: (_, out) => (out === "alive\n" ? undefined : `says ${JSON.stringify(out)}`) },
 ]
+
+/** Writes more to its own pipe than fits. A timer runs a handler that says the piece has no bytes, and the call is made again. */
+function forgetful(): Uint8Array {
+  const [ENDS, LIST, OUT, TIME, INFO, TEXT] = [0, 16, 32, 64, 128, 1024]
+  const [ALARM, HANDLED_AND_RESTARTS] = [14, 3]
+  const words = (...values: number[]): Uint8Array => new Uint8Array(Uint32Array.from(values).buffer)
+  return build({
+    imports: [PIPE, WRITE, SIGNAL, TIMER, CLAIM], pages: 4,
+    functions: [
+      start(constant(ENDS).concat(
+        constant(0), call(0), DROP, constant(ALARM), constant(SignalMode.HANDLE), call(2), DROP, constant(0), constant(TIME), constant(0), call(3), DROP,
+        constant(ENDS + 4), LOAD, constant(LIST), constant(1), constant(OUT), call(1), DROP,
+      )),
+      { results: [I32], export: "__waffle_signal_dispatch", code: constant(INFO).concat(call(4), DROP, constant(LIST + 4), constant(0), STORE, constant(HANDLED_AND_RESTARTS)) },
+    ],
+    // 30 ms from now, once.
+    data: [{ at: LIST, bytes: words(TEXT, 200_000) }, { at: TIME, bytes: words(0, 0, 0, 0, 0, 0, 30_000, 0) }],
+  })
+}
 
 const DESCRIBED = ["keys", "entries", "is", "assign", "create"] as const
 const GOOD = DESCRIBED.map((name) => Object[name])

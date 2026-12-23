@@ -4,10 +4,12 @@ import { classifyWebLockError, requireWebLocks } from "../diskfs/storage-availab
 import {
   CatalogRowState,
   OpfsWorkspaceCatalog,
+  admitPresentRoot,
   isIncompletePublication,
   isRowDeletedInBothSlots,
   isRowPendingRemoval,
   isVisibleRow,
+  readCatalogEntry,
   readOpfsCatalogSlots,
   rowInfo,
   withOriginCatalogLock,
@@ -402,13 +404,13 @@ function createCatalogStore(
       return rowInfo(row)
     },
 
-    async canOpenRecord(id) {
-      const snapshot = await catalog.readSnapshot()
+    async canOpenRecord(id, signal) {
+      const snapshot = await catalog.readSnapshot(signal)
       return isVisibleRow(snapshot.rows.get(id))
     },
 
-    async getPublishedRecordLocked(id) {
-      const snapshot = await catalog.readSnapshot()
+    async getPublishedRecordLocked(id, signal) {
+      const snapshot = await catalog.readSnapshot(signal)
       const row = snapshot.rows.get(id)
       if (!isVisibleRow(row) || isIncompletePublication(id, snapshot)) return undefined
       return rowInfo(row)
@@ -457,7 +459,7 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
         wait: !tryOnly,
         ...(signal ? { signal } : {}),
         beforeOpen: async () => {
-          const snapshot = await opfsCatalog.readSnapshot()
+          const snapshot = await opfsCatalog.readSnapshot(signal)
           const row = snapshot.rows.get(id)
           if (!isVisibleRow(row)) return
           if (!readOnly || isIncompletePublication(id, snapshot)) {
@@ -492,18 +494,23 @@ export function createOpfsWorkspacesApi(options: OpfsWorkspacesTestOptions = {})
     remover: createWorkspaceRemover(removalOps),
     heldElsewhere,
   })
-  /** Erase a named root, which only the kernel's mount knows: catalog workspaces are refused. */
+  /**
+   * Erase a named root, which only the kernel's mount knows: catalog workspaces are refused. The OPFS
+   * root is noted before the lock, since the catalog read can wait. Noted after a clear during that
+   * wait, it would be the new one, with volumes this page's lock does not guard.
+   */
   const eraseCorrupt = async (name: string): Promise<void> => {
+    const admit = await admitPresentRoot()
     const releaseLock = await lockWorkspace(name, { wait: false })
     try {
-      if ((await opfsCatalog.readSnapshot()).rows.has(name)) {
+      if (await readCatalogEntry(name, admit)) {
         throw new VfsErrnoError(
           Errno.EINVAL,
           `Workspace ${name} is in the workspace catalog; use remove() instead`,
         )
       }
       const { eraseCorruptVolume } = await import("./browser-workspace-disk.js")
-      await eraseCorruptVolume(name, { host, source })
+      await eraseCorruptVolume(name, admit, { host, source })
     } finally {
       await releaseLock()
     }

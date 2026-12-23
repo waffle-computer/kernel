@@ -47,7 +47,7 @@ import { encodeCursorId, encodePipeRings, type InstallRing } from "./pipe-ring-w
  * grant-carrying `OPENAT` replies; the preopen name follows. The slot generation the grant was read
  * at travels here, never in `res`, which some of those replies use for the new fd.
  */
-const DescriptionLayout = {
+const DescriptionLayout = Object.freeze({
   BASE: 0,
   INHERITING: 8,
   INCARNATION: 16,
@@ -58,9 +58,9 @@ const DescriptionLayout = {
   GENERATION: 36,
   DESC_ID: 40,
   BYTES: 44,
-} as const
+} as const)
 
-const DescriptionFlag = {
+const DescriptionFlag = Object.freeze({
   CLOEXEC: 1,
   PREOPEN: 2,
   RELAY: 4,
@@ -71,7 +71,7 @@ const DescriptionFlag = {
   VIA_CTTY: 128,
   KERNEL_STATUS: 256,
   CHARACTER_DEVICE: 512,
-} as const
+} as const)
 
 /**
  * The flags word's field for what a path-only slot names: `0` for any other slot, else one more
@@ -170,13 +170,13 @@ export function decodeSlotDescription(fd: number, payload: Uint8Array): SlotDesc
 }
 
 /** A WASI `path_open` rights request that prefixes an `OPENAT` path (`OpenFlagBit.WASI_GRANT`). */
-const GrantRequestLayout = {
+const GrantRequestLayout = Object.freeze({
   BASE: 0,
   INHERITING: 8,
   AUTHORITY_FD: 16,
   AUTHORITY_INCARNATION: 20,
   BYTES: 24,
-} as const
+} as const)
 
 /**
  * The kernel slot whose grant authorizes a `path_open`: the WASI directory descriptor the path is

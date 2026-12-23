@@ -1,5 +1,47 @@
-# Filesystem startup observation
+# Runtime startup and loading errors
+
+## Filesystem startup
 
 `createRuntime({ onStartupStage(stage, detail) {} })` reports filesystem startup on the page. It emits `opening` first. Each persistent workspace mounted during startup then reports `lock-waiting` (only when another owner holds the workspace lock and startup waits for it, under `onBusy: "wait"` or a reload grace), `lock-acquired`, `storage-handoff` (once for each OPFS file a previous owner's handle still holds, with `detail` naming the file and the browser's error) and `storage-ready`. Startup ends with `ready` or `failed`, and no stage follows it, even a kernel report still on its way. On failure, `detail` is the mapped error. An in-memory filesystem goes from `opening` straight to `ready`. `@waffle-os/runtime` exports the stages as `RuntimeStartupStage`, such as `RuntimeStartupStage.StorageReady`.
 
 `runtime.filesystem.ready(signal)` resolves when the kernel worker is ready and rejects on startup failure or abort. When the workspace's storage is lost during startup, `filesystem.onOwnershipLost` runs first; [Park a hidden page](storage.md#park-a-hidden-page) lists the reasons it reports and the startup failures that only reject `ready()`. The filesystem state reports startup and disposal status through `onStateChange`. Persistent storage records `lockGrantedAt` when readiness is reported. Dispose the runtime when finished. After a failed startup, `runtime.dispose()` still tears everything down and resolves: the startup error was already reported by `ready()` and `onStartupStage`, so disposal rejects only for a new teardown failure.
+
+## Files that fail to load later
+
+The runtime loads some of its files only when a program needs them. `boot()` and `processes()` have resolved by then, so no call can reject. The first `fork` of a [prepared program](host-abi.md#continuation-fork) downloads `wafflify.wasm`. An init that forks to start its first shell does this during startup.
+
+`createRuntime({ onError(error) {} })` receives the errors of the process service that no call returns. If `wafflify.wasm` does not load, the error is a `RuntimeFileError`:
+
+| Field    | Value                                                            |
+| -------- | ---------------------------------------------------------------- |
+| `url`    | The file's full URL                                              |
+| `reason` | Why it failed, one of the `RuntimeFileFailure` values below      |
+| `status` | The HTTP status, or `undefined` when no response arrived         |
+| `cause`  | The original error, if there was one. A refused request has none |
+
+| `RuntimeFileFailure`          | Meaning                                                                                                    | Offer                                                |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| `UNREACHABLE` (`unreachable`) | The connection failed, or the whole file did not arrive within 45 seconds. On Node, it could not be read   | Retry                                                |
+| `REFUSED` (`refused`)         | The server answered with an error `status`                                                                 | Reload for 404 or 410. Retry later for a 5xx         |
+| `INVALID` (`invalid`)         | The server sent something else, such as another version of the file or the app page for an unknown address | Reload. If it happens again, the host lacks the file |
+
+```ts
+import { createRuntime, RuntimeFileError, RuntimeFileFailure } from "@waffle-os/runtime"
+
+const runtime = createRuntime({
+  onError(error) {
+    console.error(error)
+    if (!(error instanceof RuntimeFileError)) return
+    const outdated =
+      error.reason === RuntimeFileFailure.INVALID || error.status === 404 || error.status === 410
+    if (outdated) offerReload()
+    else offerRetry()
+  },
+})
+```
+
+The runtime asks again once after a failed connection or a 5xx response, and reports only the final failure. A download may take 45 seconds in total, including that second request. A server that accepts the request and then stops sending counts as `UNREACHABLE` once they pass, and the `cause` is named `DownloadTimeout`. After a failure the runtime asks the server, not the browser's HTTP cache. Programs that fork during a download share it, and `onError` runs once for all of them, before their `fork` returns. Each `fork` then fails with [`EIO`](host-abi.md#continuation-fork). The runtime keeps running, and the next `fork` downloads the file again, so a retry only has to run the program again. A download that no program waits for any more is dropped without a report. A program killed in the moment before the 45 seconds pass may not have been detached yet, and then the stalled download is still reported.
+
+A `fork` that waits also gives up by itself after 60 seconds, with `EAGAIN` and no report. The 15 seconds in between are headroom, not a guarantee. The `fork` can still give up first when the page was too busy to start the download, or when the computer or the tab slept.
+
+`onError` also receives start failures, cleanup errors and a fault that stopped the process service, with whatever error the browser gave. Only two of them say that the runtime keeps running: a `RuntimeFileError`, and an error named `CompanionRefusedError`. The second one means that the browser refused the rewind code the runtime built for a program that forks. Its message includes the browser's, and a retry gives the same error, so please report it as a bug. A JavaScript module of the runtime that is missing after `boot()` arrives this way as the browser's import error, without a `RuntimeFileError`. What `onError` throws or rejects with is ignored. Without `onError`, all of these errors go to `console.error`.

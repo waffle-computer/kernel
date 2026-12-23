@@ -21,8 +21,6 @@ const WAYS = {
   usual: {},
   "usual-opfs": { volume: "check4", host: { checked: true } },
   "stages-opfs": { ...FOUR, volume: "check2", host: { spread: "stages" } },
-  park: { workers: 24, warm: 6, wait: "park", host: { spread: "none" } },
-  "park-opfs": { workers: 24, warm: 6, wait: "park", volume: "check3", host: { spread: "stages" } },
 }
 const lab = await openLab(engine)
 let bad = 0
@@ -35,9 +33,9 @@ async function check(way: string, options: object): Promise<void> {
   const files = await lab.call<Checked>("check", FILE_CASES.concat(PROC_CASES, EXEC_CASES, VFORK_CASES, STARTER_CASES))
   const audit = await lab.call<string[]>("pageAudit")
   const { batches } = await lab.call<{ batches: number[] }>("loop", "clear", 100, 5)
-  const left = way.startsWith("park") ? undefined : await lab.call<SlotCounts>("leftovers")
-  const unchecked = way.endsWith("checked") && left!.checked < 100 ? ["too few comparisons"] : []
-  const wrong = scripts.bad.concat(files.bad, audit, left?.wrong ?? [], unchecked)
+  const left = await lab.call<SlotCounts>("leftovers")
+  const unchecked = way.endsWith("checked") && left.checked < 100 ? ["too few comparisons"] : []
+  const wrong = scripts.bad.concat(files.bad, audit, left.wrong, unchecked)
   bad += wrong.length
   console.log(engine, lab.version, way, `boot ${bootMs.toFixed(0)} ms, scripts ${scripts.total - scripts.bad.length} of ${scripts.total}, files ${files.total - files.bad.length} of ${files.total}, clear ms`, batches.map((ms) => ms.toFixed(3)).join(" "), "Workers", await lab.call("workers"), JSON.stringify(await lab.call("counters")), JSON.stringify(await lab.call("counts")), JSON.stringify(left), wrong.length > 0 ? JSON.stringify(wrong).slice(0, 2500) : "", files.diagnostics.slice(0, 600))
 }

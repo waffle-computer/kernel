@@ -6,7 +6,7 @@ import { Files } from "../combined/files.ts"
 import { Kernel } from "../combined/kernel/kernel.ts"
 import { PAGE_OWNER } from "../combined/kernel/layout.ts"
 import { type Place, runCases } from "./cases.ts"
-import { addDevices } from "./devices.ts"
+import { addDevices, addNameFiles } from "./devices.ts"
 import { ENV } from "./env.ts"
 import { Outside } from "./outside.ts"
 import { PageWatches } from "./page-watch.ts"
@@ -18,6 +18,7 @@ const HANG_MS = Number(process.env.HANG_MS ?? 60_000)
 const lines: string[] = []
 const host = await boot(process.env.TRACE ? (line) => void lines.push(line) : undefined)
 await addDevices(host.files)
+await addNameFiles(host.files)
 const page = new Kernel(host.kernel.memory, host.kernel.at, PAGE_OWNER)
 const terminals = terminalsOf(page)
 const screens = new Screens(terminals)

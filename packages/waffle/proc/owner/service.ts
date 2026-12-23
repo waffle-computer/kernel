@@ -1,3 +1,4 @@
+import { OwnerSleep } from "./continuation/sleep.js"
 import { mainImage } from "./continuation/main-image.js"
 import { alignBootClockAsync, installBootEpoch } from "../../core/control/boot-clock.js"
 import type { ContextKey } from "../../vfs/types.js"
@@ -9,13 +10,7 @@ import {
   type HoldWorkerLifetime,
   type WorkerLifetimeReply,
 } from "../../core/worker-exit-lock.js"
-import {
-  bindRootContext,
-  chargeProcessUsage,
-  HeldCharges,
-  imageCharge,
-  publishControllingTty,
-} from "./procfs.js"
+import { bindRootContext, chargeProcessUsage, imageCharge } from "./procfs.js"
 import { controlLoad } from "../control.js"
 import {
   directoryReaperPid,
@@ -33,13 +28,11 @@ import { attachPipePublicationRegistry } from "../pipes.js"
 import { wakeParkWord } from "../signals.js"
 import { spawnError } from "../start-failure.js"
 import type { TtyCaller } from "../tty/caller.js"
-import { TtyController, type TtyParkContext } from "../tty/controller.js"
+import { rootTerminals } from "./tty/root.js"
+import type { TtyParkContext } from "../tty/controller.js"
 import { allocateTtyTable, DEFAULT_COMMAND_PTY_CAPACITY } from "../tty/table.js"
 import { ProcessErrno, ProcessError, ProcessExitKind, Signal } from "../types.js"
 import {
-  deliverTtyGroupSignal,
-  deliverTtySessionLeaderSignal,
-  hasLiveSessionGroup,
   reconcileOwnerGroupLifecycles,
   serveGuestSetpgid,
   serveGuestSignalSend,
@@ -86,6 +79,7 @@ import {
   signalNoticeMessage,
   buildPageSignalReply,
   OwnerEpollWatches,
+  SignalAcks,
   SignalfdMaskStore,
   type GuestSignalOutcome,
 } from "./signals.js"
@@ -104,8 +98,6 @@ import {
 } from "./fork.js"
 import {
   buildOwnerTtyCaller,
-  isTtyCallerSignalIgnoredOrBlocked,
-  isTtyCallerSignalPending,
   serveGuestTtyRequest,
   serveTtyDiagnostic,
   preserveBackgroundDenial,
@@ -124,14 +116,12 @@ import {
   createLogicalStopStore,
   createTtyParkContext,
   isLogicalProcessStopped,
-  isOrphanedProcessGroupLive,
   reconcilePendingLogicalStops,
   removeLogicalMember,
   runSharedDefault,
   serveGuestDefaultStop,
   serveGuestSignalDisposition,
   serveGuestSignalMask,
-  wakeRootTtyWaiters,
 } from "./stop.js"
 import { OwnerHostTtyBridge } from "./tty/host.js"
 import {
@@ -167,7 +157,6 @@ export function selectContinuationKill(word: OutcomeWord): boolean {
 
 /** Backstop for a lost WebKit wake on the owner's doorbell and kernel reply waits. */
 const OWNER_RECHECK_MS = 250
-const WASI_EIO = 29
 const EMPTY_TTY_REPLY = new Uint8Array(0)
 
 /** The owner channel also carries lifetime and fork-fence messages. */
@@ -178,6 +167,7 @@ export type OwnerControlMessage =
 export type OwnerPageMessage = WorkerLifetimeReply | ForkFencePageMessage | ServicePageMessage
 
 export interface OwnerPage {
+  readonly armSleepDeadline?: (expire: () => void) => () => void
   readonly continuation?: ContinuationPage
   readonly restoreTransport?: true
   postMessage(message: OwnerPageMessage): void
@@ -192,6 +182,7 @@ export interface OwnerPage {
  * nothing more, and the page terminates it.
  */
 export class ProcessOwnerService {
+  private readonly sleep: OwnerSleep
   private readonly roots = new Map<number, OwnerRoot>()
   private readonly images = new Map<number, OwnerImage>()
   /** Accepted spawn turns by image key. */
@@ -201,20 +192,15 @@ export class ProcessOwnerService {
   /** Pipe notices the page dispatched, per registered image; deleted with its retirement. */
   private readonly received = new Map<number, number>()
   /** Pending page host-revocation acknowledgements for fatal guest signal notices. */
-  private readonly signalAcks = new Map<
-    number,
-    { readonly root: number; resolve(result: number): void }
-  >()
+  private readonly signalAcks = new SignalAcks()
   private readonly forkFence: ForkContextFence
   private readonly hostTty: OwnerHostTtyBridge
   private readonly signalfdMasks = new SignalfdMaskStore()
-  private nextSignalAck = 1
   private nextTtyTransferId = 1
   private readonly fence: NamedPipeFence
   private kernel?: LaneKernel
   /** The owner's clock is final once this settles. Timer requests wait for it. */
   private clockComparison?: Promise<void>
-  private readonly heldCharges = new HeldCharges()
   private doorbell?: OwnerDoorbell
   /** One backstop tick for the owner's doorbell and kernel reply waits (`null` disables it for tests). */
   private readonly tick: WakeTick | null
@@ -237,6 +223,14 @@ export class ProcessOwnerService {
     fenceRecheckMs?: number,
     tickMs: number | null = OWNER_RECHECK_MS,
   ) {
+    this.sleep = new OwnerSleep({
+      armDeadline: page.armSleepDeadline,
+      post: (message) => this.postPageMessage(message),
+      check: (image) => this.kernel?.canSleep(image.contextKey) ?? Promise.resolve(false),
+      listen: (image, message) => this.doorbell!.add(image.key, image.lane, message.kickPort),
+      unlink: (key) => this.doorbell?.delete(key),
+      install: (image, message) => this.installMain(image, message),
+    })
     this.tick = tickMs === null ? null : new WakeTick(tickMs)
     this.epollWatches = new OwnerEpollWatches(
       (root, pid, signal, ack) =>
@@ -274,7 +268,8 @@ export class ProcessOwnerService {
     this.doorbell?.stop()
     this.doorbell = undefined
     this.tick?.stop()
-    this.releaseAllSignalAcks()
+    this.signalAcks.releaseAll()
+    this.epollWatches.releaseAll()
     this.forkFence.releaseAll()
     for (const root of this.roots.values()) {
       root.timers?.dispose()
@@ -285,6 +280,15 @@ export class ProcessOwnerService {
   handle(message: OwnerControlMessage): void {
     if (this.faulted) return
     switch (message.type) {
+      case OwnerControlType.SLEEP_BEGIN_ACK:
+      case OwnerControlType.SLEEP_CAPTURE_STORED:
+      case OwnerControlType.SLEEP_ABORT:
+      case OwnerControlType.SLEEP_DISABLE:
+      case OwnerControlType.WAKE_REQUEST:
+      case OwnerControlType.WAKE_READY:
+      case OwnerControlType.WAKE_FAILED:
+        this.sleep.receive(message)
+        return
       case WorkerLifetimeType.HOLD:
         // A reply the page cannot receive faults the owner, as every other failed page post does.
         reportWorkerLifetime(message, (reply) => this.page.postMessage(reply)).catch(
@@ -316,63 +320,26 @@ export class ProcessOwnerService {
         this.kernel?.notifyOwnerLost()
         for (const root of this.roots.values()) root.threads?.cancelCopies()
         this.continuations?.kernelLost()
+        this.sleep.kernelLost()
         return
       case OwnerControlType.KERNEL_STOPPED:
         this.kernelStopped = true
         for (const root of this.roots.values()) root.threads?.cancelCopies()
         this.continuations?.kernelLost()
+        this.sleep.kernelLost()
         if (this.kernel) this.releaseKernel(this.kernel)
         return
       case OwnerControlType.ROOT: {
         const ttyTable =
           message.ttyTable ?? allocateTtyTable(undefined, DEFAULT_COMMAND_PTY_CAPACITY)
-        const ttys = new TtyController(ttyTable, {
-          signalGroup: (sessionId, pgid, signal, caller) => {
-            const root = this.roots.get(message.key)
-            if (!root) return undefined
-            const outcome = deliverTtyGroupSignal(root, sessionId, pgid, signal, caller)
-            if (outcome.pids.length > 0) this.postSignalNotice(root.key, outcome)
-            return {
-              callerStopped: outcome.callerStopped,
-              callerHandled: outcome.callerHandled,
-            }
-          },
-          signalSessionLeader: (sessionId, signal) => {
-            const root = this.roots.get(message.key)
-            if (!root) return
-            const outcome = deliverTtySessionLeaderSignal(root, sessionId, signal)
-            if (outcome.pids.length > 0) this.postSignalNotice(root.key, outcome)
-          },
-          hasLiveGroupInSession: (sessionId, pgid) =>
-            hasLiveSessionGroup(message.directory, sessionId, pgid),
-          isSigttinIgnoredOrBlocked: (caller) =>
-            caller.forkChild
-              ? caller.forkChildSigttinSuppressed === true
-              : isTtyCallerSignalIgnoredOrBlocked(caller, Signal.SIGTTIN, (key) =>
-                  this.resolveLiveImageRow(key),
-                ),
-          isSigttouIgnoredOrBlocked: (caller) =>
-            caller.forkChild
-              ? caller.forkChildSigttouSuppressed === true
-              : isTtyCallerSignalIgnoredOrBlocked(caller, Signal.SIGTTOU, (key) =>
-                  this.resolveLiveImageRow(key),
-                ),
-          isOrphanedProcessGroup: (sessionId, pgid) =>
-            isOrphanedProcessGroupLive(message.directory, sessionId, pgid),
-          isCallerStopped: (caller) => {
-            const root = this.roots.get(message.key)
-            return root ? isLogicalProcessStopped(root, caller.logicalPid) : false
-          },
-          isCallerInterrupted: (caller) =>
-            isTtyCallerSignalPending(caller, (key) => this.resolveLiveImageRow(key)) ||
-            hasThreadSignal(this.images.get(caller.imageKey)?.threadSignals),
+        const ttys = rootTerminals(ttyTable, message.directory, {
+          root: () => this.roots.get(message.key),
+          notice: (outcome) => this.postSignalNotice(message.key, outcome),
+          row: (key) => this.resolveLiveImageRow(key),
+          threadInterrupted: (key) => hasThreadSignal(this.images.get(key)?.threadSignals),
           allocateTransferId: () => this.nextTtyTransferId++,
-          resolveCaller: (imageKey) => this.resolveLiveTtyCaller(imageKey),
-          onSlotNotify: (slot) => {
-            wakeRootTtyWaiters(this.roots.get(message.key))
-            this.epollWatches.notifyTty(message.key, slot)
-          },
-          onControllingTty: (pid, slot) => publishControllingTty(message.directory, pid, slot),
+          resolveCaller: (key) => this.resolveLiveTtyCaller(key),
+          notify: (slot) => this.epollWatches.notifyTty(message.key, slot),
         })
         const pendingSignals = new PendingSignals()
         const root: OwnerRoot = {
@@ -405,16 +372,21 @@ export class ProcessOwnerService {
           imageParks: new Map(),
           spawnStartReceipts: createSpawnStartReceiptStore(),
           pendingSignals,
-          heldCharges: this.heldCharges,
           timers: createOwnerTimerStore(() => this.roots.get(message.key), pendingSignals, {
             onFatal: (ownerRoot, fatalPids, signal) =>
               this.handleOwnerFatal(ownerRoot, fatalPids, signal),
+            // A sleeper keeps input that arrived during the stop until something reconciles it.
+            onResume: (ownerRoot) => this.sleep.reconcile(ownerRoot),
           }),
           bootState:
             directoryReaperPid(message.directory) !== 0 ? BootState.RUNNING : BootState.NONE,
           onSignalPublished: (pid, signal) => {
             const owner = this.roots.get(message.key)
-            if (owner) routeRowSignals(owner, pid, signal)
+            if (owner) {
+              routeRowSignals(owner, pid, signal)
+              if (owner.jobControl.sleepingEpochs.has(pid))
+                queueMicrotask(() => this.sleep.reconcile(owner))
+            }
             this.epollWatches.notifySignal(message.key, pid, signal)
           },
           // The wake is optional: a page that is gone has no wait to end.
@@ -475,7 +447,7 @@ export class ProcessOwnerService {
         )
         return
       case OwnerControlType.SIGNAL_ACK:
-        this.acknowledgeSignal(message.id, message.ok, message.errno)
+        this.signalAcks.acknowledge(message.id, message.ok, message.errno)
         return
       case OwnerControlType.RESTORE:
         this.restoreTransport?.receive(message.event)
@@ -601,11 +573,6 @@ export class ProcessOwnerService {
     }
     const retire: unknown = message.retire
     chargeProcessUsage(root, message.pid, this.images.values())
-    // Confirmation publishes the usage a waiter reads. An owner that faults meanwhile drops it.
-    if (this.heldCharges.pending) {
-      void this.clockComparison?.then(() => this.handle(message))
-      return
-    }
     const confirmed = serveChildConfirmed(root, message.slot, message.pid, retire === true)
     this.postPageMessage({
       type: OwnerPageType.PROCESS_CONFIRMED,
@@ -653,7 +620,11 @@ export class ProcessOwnerService {
     if (key === undefined) root.threads?.epochStopped(pid, generation)
     else root.threads?.imageStopped(key)
     // Keep the member until the last stop witness, including the gap before a successor joins.
-    if (!root.threads?.epochLive(pid, generation) && !execHoldsMember(root, pid, generation))
+    if (
+      root.jobControl.sleepingEpochs.get(pid) !== generation &&
+      !root.threads?.epochLive(pid, generation) &&
+      !execHoldsMember(root, pid, generation)
+    )
       removeLogicalMember(root, logicalPid, pid, generation)
     this.reconcileRootLifecycles(root)
     this.checkBootInitExit(root)
@@ -704,12 +675,25 @@ export class ProcessOwnerService {
   }
 
   private register(message: MainRegistration): void {
+    if (message.sleepWake) {
+      const owner = this.roots.get(message.root)
+      if (
+        !owner ||
+        !this.doorbell ||
+        this.images.has(message.key) ||
+        !this.sleep.epochs.register(owner, message, message.sleepWake)
+      )
+        this.refuseImage(message)
+      return
+    }
     if (message.restore) {
       if (!this.restoreTransport?.attach(message, message.restore)) this.refuseImage(message)
       return
     }
     const root = this.roots.get(message.root)
     if (!root || !this.doorbell || (message.parkLane && !isBootAdmissionOpen(root)))
+      return this.refuseBeforeAdoption(message, root)
+    if (root.jobControl.sleepingEpochs.has(message.pid))
       return this.refuseBeforeAdoption(message, root)
     const image = mainImage(root, message)
     const row = this.liveRow(image)
@@ -751,7 +735,7 @@ export class ProcessOwnerService {
     // A launched CPU image (it has a park lane; page-held command and embedder channels do not)
     // has its permit decided in this turn, after the member joined any job stop in progress.
     if (message.parkLane) {
-      if (row) lane.chargeUsage = imageCharge(image.handle, undefined, undefined, this.heldCharges)
+      if (row) lane.chargeUsage = imageCharge(image.handle)
       root.threads?.registerMain({
         key: message.key,
         handle: image.handle,
@@ -810,6 +794,7 @@ export class ProcessOwnerService {
    * as it retired, so a release that arrives after that finds nothing and does nothing.
    */
   private releaseTtyHold(contextKey: ContextKey, endpointId: number): void {
+    this.sleep.epochs.closeHold(contextKey, endpointId)
     for (const image of this.images.values()) {
       if (image.contextKey !== contextKey) continue
       image.root.ttys.closeHold(image.holder, endpointId)
@@ -836,6 +821,7 @@ export class ProcessOwnerService {
   }
 
   private reconcileRootLifecycles(root: OwnerRoot): void {
+    this.sleep.reconcile(root)
     reconcileOwnerGroupLifecycles(
       root,
       (outcome) => this.postSignalNotice(root.key, outcome),
@@ -869,6 +855,7 @@ export class ProcessOwnerService {
    */
   private epochHolder(root: OwnerRoot, key: number): number | undefined {
     const holder = this.images.get(key)?.holder ?? key
+    if (this.sleep.epochs.holds(root, holder)) return holder
     for (const image of this.images.values()) {
       if (image.root === root && !image.retired && image.holder === holder) return holder
     }
@@ -877,7 +864,7 @@ export class ProcessOwnerService {
 
   /** One claimed request from the doorbell's scan, served as its own task. */
   private serve(key: number, request: OwnerRequestCopy): void {
-    const image = this.images.get(key)
+    const image = this.images.get(key) ?? this.sleep.epochs.hiddenImage(key)
     if (!image || image.retired) return
     this.track(key, this.imageRequest(image, request))
   }
@@ -906,7 +893,8 @@ export class ProcessOwnerService {
     root?.pendingSignals?.dispose()
     this.roots.delete(key)
     this.releasedRoots.add(key)
-    this.releaseRootSignalAcks(key)
+    this.signalAcks.releaseRoot(key)
+    this.epollWatches.releaseRoot(key)
     this.forkFence.releaseRoot(key)
     this.hostTty.cancelRoot(key)
     this.rootUnreferenced(key)
@@ -917,28 +905,6 @@ export class ProcessOwnerService {
     if (this.faulted || !this.live(root)) return
     this.reconcileRootLifecycles(root)
     this.postPageMessage(signalNoticeMessage(root.key, { pids: fatalPids, fatalPids, signal }))
-  }
-
-  private acknowledgeSignal(id: number, ok: boolean, errno?: number): void {
-    const pending = this.signalAcks.get(id)
-    if (!pending) return
-    this.signalAcks.delete(id)
-    pending.resolve(ok ? 0 : -(errno ?? WASI_EIO))
-  }
-
-  private releaseRootSignalAcks(root: number): void {
-    for (const [id, pending] of Array.from(this.signalAcks)) {
-      if (pending.root !== root) continue
-      this.signalAcks.delete(id)
-      pending.resolve(-ProcessErrno.SRCH)
-    }
-    this.epollWatches.releaseRoot(root)
-  }
-
-  private releaseAllSignalAcks(): void {
-    for (const pending of Array.from(this.signalAcks.values())) pending.resolve(-WASI_EIO)
-    this.signalAcks.clear()
-    this.epollWatches.releaseAll()
   }
 
   private handlePageSignal(
@@ -956,6 +922,8 @@ export class ProcessOwnerService {
         this.reconcileRootLifecycles(root),
       ),
     )
+    const root = this.roots.get(rootKey)
+    if (root) this.sleep.reconcile(root)
   }
 
   private rootUnreferenced(key: number): void {
@@ -971,6 +939,7 @@ export class ProcessOwnerService {
   }
 
   private cancelPendingWork(root?: OwnerRoot): void {
+    this.sleep.dispose(root)
     if (root) root.threads?.cancelCopies()
     else for (const active of this.roots.values()) active.threads?.cancelCopies()
     for (const image of this.images.values()) {
@@ -982,6 +951,7 @@ export class ProcessOwnerService {
 
   /** Closed to new claims at once; a turn already accepted finishes and its reply goes nowhere. */
   private retire(key: number): void {
+    this.sleep.retire(key)
     const image = this.images.get(key)
     if (image?.retired) return
     const rollback = this.continuations?.retire(key)
@@ -1055,7 +1025,22 @@ export class ProcessOwnerService {
       this.checkServes(image)
       if ("errno" in copy) throw new ProcessError(copy.errno, "request body is invalid")
       const frame = decodeOwnerRequestFrame(copy.body, copy.length)
+      if (
+        this.sleep.epochs.hiddenImage(image.key) &&
+        frame.kind !== OwnerRequestKind.TTY_DESCRIBE
+      ) {
+        emitRefused = false
+        throw new ProcessError(ProcessErrno.PERM, "hidden wake only permits terminal description")
+      }
       switch (frame.kind) {
+        case OwnerRequestKind.SLEEP_RESERVE:
+          emitRefused = false
+          await this.sleep.reserve(image, id, frame.wait)
+          return
+        case OwnerRequestKind.SLEEP_FINISH:
+          emitRefused = false
+          this.sleep.finish(image, id, frame)
+          return
         case OwnerRequestKind.SPAWN:
           result = await this.claimedSpawn(image, lane, id, frame.body)
           break
@@ -1136,6 +1121,7 @@ export class ProcessOwnerService {
         case OwnerRequestKind.TTY_OPEN_SLAVE:
         case OwnerRequestKind.TTY_OPEN_CTTY:
         case OwnerRequestKind.TTY_READ:
+        case OwnerRequestKind.TTY_ABANDON_READ:
         case OwnerRequestKind.TTY_WRITE:
         case OwnerRequestKind.TTY_IOCTL:
         case OwnerRequestKind.TTY_CLOSE:
@@ -1355,20 +1341,17 @@ export class ProcessOwnerService {
       await this.epollWatches.flush(batch)
       return 0
     }
-    const ack = this.nextSignalAck++
-    const acknowledged = Promise.withResolvers<number>()
-    this.signalAcks.set(ack, { root: image.root.key, resolve: acknowledged.resolve })
-    try {
-      this.postSignalNotice(image.root.key, outcome, ack)
-    } catch (error) {
-      this.signalAcks.delete(ack)
-      throw error
-    }
-    const [res] = await Promise.all([acknowledged.promise, this.epollWatches.flush(batch)])
+    const { key } = image.root
+    const acknowledged = this.signalAcks.request(key, (ack) =>
+      this.postSignalNotice(key, outcome, ack),
+    )
+    const [res] = await Promise.all([acknowledged, this.epollWatches.flush(batch)])
     return res
   }
 
   private postSignalNotice(root: number, outcome: GuestSignalOutcome, ack?: number): void {
+    const owner = this.roots.get(root)
+    if (owner) this.sleep.reconcile(owner)
     if (!this.postPageMessage(signalNoticeMessage(root, outcome, ack))) throw new OwnerFaulted()
   }
 
@@ -1578,24 +1561,16 @@ export class ProcessOwnerService {
 
   /** Settles once the comparison is over, also when the kernel is lost: its processes end with it. */
   private async alignClock(kernel: LaneKernel): Promise<void> {
-    this.heldCharges.begin()
     try {
-      const correction = await this.clockCorrection(kernel)
-      // The first images register before the comparison can finish.
-      if (correction !== 0n)
-        for (const { directory } of this.roots.values()) moveCpuRegistrations(directory, correction)
-      this.heldCharges.settle(correction)
+      await alignBootClockAsync(
+        () => kernel.bootClock(),
+        // The first images register before the comparison can finish.
+        (byNs) => {
+          for (const { directory } of this.roots.values()) moveCpuRegistrations(directory, byNs)
+        },
+      )
     } catch (error) {
-      this.faultOwner(error)
-    }
-  }
-
-  private async clockCorrection(kernel: LaneKernel): Promise<bigint> {
-    try {
-      return await alignBootClockAsync(() => kernel.bootClock())
-    } catch (error) {
-      if (error instanceof KernelLaneLost) return 0n
-      throw error
+      if (!(error instanceof KernelLaneLost)) this.faultOwner(error)
     }
   }
 
@@ -1607,7 +1582,8 @@ export class ProcessOwnerService {
     this.doorbell?.stop()
     this.tick?.stop()
     this.fence.changed()
-    this.releaseAllSignalAcks()
+    this.signalAcks.releaseAll()
+    this.epollWatches.releaseAll()
     this.forkFence.releaseAll()
     for (const image of this.images.values()) clearImagePark(image, true)
     this.hostTty.clear()

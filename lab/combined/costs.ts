@@ -12,7 +12,6 @@ const [engine = "chromium", ...wanted] = process.argv.slice(2) as [Engine, ...st
 const WAYS: Readonly<Record<string, object>> = {
   one: { host: { spread: "none" }, volume: "costs" },
   busy: { workers: 5, host: { spread: "busy" }, volume: "costs" },
-  park: { workers: 40, warm: 3, wait: "park", host: { spread: "none" }, volume: "costs" },
 }
 const MIB = 2 ** 20
 async function settled(): Promise<number> {

@@ -1,6 +1,0 @@
-[
-  {"page": "soak", "out": "long-chromium", "limit": 200, "args": ["--engine", "chromium", "--timeout", "70"], "cases": [{"variant": "auto, given memory, naps", "seconds": 35}, {"variant": "home, naps", "seconds": 25}, {"variant": "home, given memory, naps", "seconds": 25}]},
-  {"page": "soak", "out": "long-webkit-naps", "limit": 300, "args": ["--engine", "webkit", "--timeout", "90"], "cases": [{"variant": "home, naps", "seconds": 60}, {"variant": "home, new instance, naps", "seconds": 60}, {"variant": "auto, given memory, naps", "seconds": 35}]},
-  {"page": "soak", "out": "long-webkit-plain", "limit": 300, "args": ["--engine", "webkit", "--timeout", "90"], "cases": [{"variant": "home, instance reused", "seconds": 60}, {"variant": "home, new instance", "seconds": 60}]},
-  {"page": "dead", "out": "dead-collect", "limit": 100, "args": ["--parallel", "--timeout", "45"], "cases": [{"kind": "own", "collect": true}, {"kind": "shared", "collect": true}]}
-]

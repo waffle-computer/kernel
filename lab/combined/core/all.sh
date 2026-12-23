@@ -17,11 +17,11 @@ if [[ $engine == unit ]]; then
   add types bash -c "! node_modules/.bin/tsc -p lab/combined --noEmit | grep -v ^lab/home/scoreboard"
 else
   # Without a browser too, but they need the programs.
-  [[ $engine == chromium ]] && add scripts bun lab/combined/check.ts && add mistakes bun lab/combined/mistakes.ts
+  [[ $engine == chromium ]] && add scripts bun packages/waffle/tests/kernel/check.ts && add mistakes bun lab/combined/mistakes.ts
   add store bash lab/files/check.sh browsers "$engine"
   add contract bun lab/combined/core/contract-browser.ts "$engine"
   add correct bun lab/combined/correct.ts "$engine"
-  for way in busy stages checked park; do add "kills-$way" bun lab/combined/kills.ts "$engine" "$seconds" "$way"; done
+  for way in busy stages checked; do add "kills-$way" bun lab/combined/kills.ts "$engine" "$seconds" "$way"; done
   add crash bun lab/combined/crash.ts "$engine" "$seconds"
   add abuse bun lab/combined/abuse.ts "$engine"
 fi

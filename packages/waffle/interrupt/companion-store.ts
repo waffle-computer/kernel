@@ -8,6 +8,7 @@ import {
   pageCompanionSynthesizer,
   type CompanionDriverLoader,
   type PageCompanionSynthesizer,
+  type StartTimer,
 } from "./wafflify.js"
 
 /** Validated continuation metadata retained with an admitted `WebAssembly.Module`. */
@@ -98,6 +99,17 @@ export interface PreparedCompanion {
   readonly bytes: Uint8Array<ArrayBuffer>
 }
 
+/**
+ * The browser refused a companion that Wafflify built. No other check of a companion runs in a
+ * page, so this is how a bug in Wafflify shows up. The program's next `fork` fails the same way.
+ */
+export class CompanionRefusedError extends Error {
+  override readonly name = "CompanionRefusedError"
+  constructor(cause: WebAssembly.CompileError) {
+    super(`fork: the browser refused the companion Wafflify built: ${cause.message}`, { cause })
+  }
+}
+
 interface CachedCompanion {
   readonly module: WebAssembly.Module
   readonly byteLength: number
@@ -110,6 +122,9 @@ export interface CompanionCacheOptions {
   readonly pendingLifetimeMs?: number
   readonly driverUrl?: URL
   readonly loadCompanion?: CompanionDriverLoader
+  readonly startDownloadLimit?: StartTimer
+  /** Hears once about each failed download and refused companion, however many forks waited. */
+  readonly report?: (error: Error) => void
   readonly synthesizeHook?: (
     record: ContinuationImageRecord,
     run: () => Promise<PreparedCompanion>,
@@ -137,6 +152,7 @@ export class CompanionModuleCache {
   private readonly maxBytes: number
   private readonly pendingLifetimeMs: number
   private readonly synthesizeHook: CompanionCacheOptions["synthesizeHook"]
+  private readonly report: CompanionCacheOptions["report"]
   private retainedBytes = 0
   private disposed = false
 
@@ -145,11 +161,14 @@ export class CompanionModuleCache {
     this.maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
     this.pendingLifetimeMs = options.pendingLifetimeMs ?? COMPANION_PREPARE_DEADLINE_MS
     this.synthesizeHook = options.synthesizeHook
+    this.report = options.report
     this.synthesizer = pageCompanionSynthesizer({
       reservations: options.reservations,
       url: options.driverUrl,
       driverTimeoutMs: this.pendingLifetimeMs,
       loadCompanion: options.loadCompanion,
+      startDownloadLimit: options.startDownloadLimit,
+      report: options.report,
     })
   }
 
@@ -231,11 +250,27 @@ export class CompanionModuleCache {
     if (this.disposed || !isCurrent()) {
       throw new Error("companion synthesis superseded before compilation")
     }
-    const compiledModule = await WebAssembly.compile(bytes)
+    const compiled = await this.compile(bytes)
     if (this.disposed || !isCurrent()) {
       throw new Error("companion synthesis superseded during compilation")
     }
-    return { module: compiledModule, bytes }
+    if (compiled instanceof CompanionRefusedError) {
+      this.report?.(compiled)
+      throw compiled
+    }
+    return { module: compiled, bytes }
+  }
+
+  /** The browser's check of the companion is the only one in a page. */
+  private async compile(
+    bytes: Uint8Array<ArrayBuffer>,
+  ): Promise<WebAssembly.Module | CompanionRefusedError> {
+    try {
+      return await WebAssembly.compile(bytes)
+    } catch (cause) {
+      if (!(cause instanceof WebAssembly.CompileError)) throw cause
+      return new CompanionRefusedError(cause)
+    }
   }
 
   /** Return a cached whole-closure companion module or synthesize and cache one on demand. */

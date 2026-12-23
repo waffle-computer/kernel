@@ -34,7 +34,7 @@ adds a workspace and shell on top of the kernel.
 - [Process and device files under `/proc` and `/dev`](reference/procfs-devfs.md)
 - [Filesystem](vfs.md), [watches](vfs.md#watches) and [permissions](permissions.md)
 - [Processes, signals and terminals](processes.md), [process observation](process-observation.md) and [runtime startup](runtime-startup.md)
-- [Unix sockets and descriptor passing](unix-sockets.md), [networking](network.md), [name lookup](network-lookup.md) and [network module ABI](network-module.md)
+- [Unix sockets and descriptor passing](unix-sockets.md), [networking](network.md) and [name lookup](network-lookup.md)
 - [Shared-memory reservations](shared-memory.md), [memory groups](memory-groups.md) and [dynamic linking](linking.md)
 - [Host ABI](host-abi.md) and [guest imports](host-abi.md#import-index)
 
@@ -52,7 +52,7 @@ adds a workspace and shell on top of the kernel.
   - [002. The page owns one runtime and guests borrow capabilities](adr/002-page-owns-one-runtime.md)
   - [003. Select filesystem guarantees, not storage backends](adr/003-select-filesystem-guarantees-not-backends.md) (superseded)
   - [004. Load the process service on first spawn](adr/004-load-the-process-service-on-first-spawn.md)
-  - [005. Lazy Rust WebAssembly network module](adr/005-lazy-rust-wasm-network.md)
+  - [005. Run the loopback network in TypeScript](adr/005-typescript-loopback-network.md)
   - [006. Outbound TCP through an injected connector](adr/006-outbound-tcp-through-an-injected-connector.md)
   - [007. Native relay server](adr/007-native-relay-server.md)
   - [008. Guest UDP and DNS through the relay](adr/008-guest-udp-and-dns-through-the-relay.md)

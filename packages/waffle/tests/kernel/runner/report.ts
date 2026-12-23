@@ -1,0 +1,90 @@
+/** Reads what a part has written, and prints it for people. */
+import { existsSync, readFileSync } from "node:fs"
+import type { Job } from "./command.ts"
+import { Engine } from "./names.ts"
+import { type Result, type Row, RowKind } from "./plan.ts"
+
+const LOG_LINES = 30
+export interface PartReport {
+  readonly results: Result[]
+  readonly notes: string[]
+  /** Cases that it was to run and has not begun. */
+  left: readonly string[]
+  /** What ran when it ended too early. */
+  running?: string | undefined
+  isOver: boolean
+  version: string
+}
+export function readRows(path: string): PartReport {
+  const report: PartReport = { results: [], notes: [], left: [], isOver: false, version: "" }
+  const rows = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : []
+  for (const row of rows) add(report, JSON.parse(row) as Row)
+  const ended = new Set(report.results.map(({ name }) => name))
+  report.left = report.left.filter((name) => !ended.has(name) && name !== report.running)
+  return report
+}
+function add(report: PartReport, row: Row): void {
+  switch (row.kind) {
+    case RowKind.Cases:
+      report.left = row.names
+      return
+    case RowKind.Begin:
+      report.running = row.name
+      return
+    case RowKind.End:
+      report.running = undefined
+      report.results.push(row)
+      return
+    case RowKind.Note:
+      report.notes.push(row.text)
+      return
+    case RowKind.Over:
+      report.isOver = true
+      report.version = row.version
+  }
+}
+export const lastOf = (log: string): string =>
+  existsSync(log)
+    ? readFileSync(log, "utf8").trimEnd().split("\n").slice(-LOG_LINES).join("\n")
+    : ""
+
+const placeOf = ({ engine, kernel }: Job): string =>
+  engine === Engine.Linux ? engine : `${engine}, ${kernel} kernel`
+export const titleOf = (job: Job): string => `${job.suite} in ${placeOf(job)}`
+
+/** Not what a list of known failures says: it fails and nobody knew, or it is right and the list says otherwise. */
+export const isSurprise = ({ problem, known }: Result): boolean =>
+  (problem === undefined) === (known !== undefined)
+
+export interface JobResult extends Result {
+  readonly job: Job
+}
+export function printSurprise({ job, name, problem, known }: JobResult): void {
+  if (problem === undefined) {
+    console.log(`RIGHT NOW  ${name} — ${titleOf(job)}\n  Remove its note: ${known}`)
+    return
+  }
+  console.log(`WRONG  ${name} — ${titleOf(job)}\n  ${problem.trimEnd().replaceAll("\n", "\n  ")}`)
+}
+
+const SECOND_MS = 1000
+export const seconds = (ms: number): string => `${(ms / SECOND_MS).toFixed(1)} s`
+
+/** One line for each suite, engine and kernel, with the time that its parts took together. */
+export function printSummary(
+  results: readonly JobResult[],
+  times: ReadonlyMap<string, number>,
+): void {
+  const groups = Map.groupBy(results, ({ job }) => titleOf(job))
+  for (const [title, all] of groups) {
+    const right = all.filter(({ problem }) => problem === undefined).length
+    const known = all.filter(
+      ({ problem, known: why }) => problem !== undefined && why !== undefined,
+    ).length
+    const more = known > 0 ? `, ${known} known to fail` : ""
+    const verdict = all.some(isSurprise) ? "WRONG" : "right"
+    console.log(
+      `${verdict}  ${title}: ${right} of ${all.length} right${more}, ${seconds(times.get(title) ?? 0)}`,
+    )
+  }
+}

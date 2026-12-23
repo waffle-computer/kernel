@@ -17,7 +17,7 @@
 import { SLOW } from "../../abi/gate.ts"
 import { Access, accessOf, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_UNKNOWN, Open } from "../../abi/wire.ts"
 import { COMPUTED, DentryField as D, HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, OverflowField as O, PERMISSIONS } from "../../files/src/shared/layout.ts"
-import { NAMELESS, UNKNOWN, Who } from "../../files/src/shared/lookup.ts"
+import { NAMELESS, TEXT_LIMIT, UNKNOWN, Who } from "../../files/src/shared/lookup.ts"
 import { MORE } from "../../files/src/shared/shared-store.ts"
 import { Change, OF_OPEN_FILES } from "../../files/src/shared/witness.ts"
 import { FileType, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
@@ -118,7 +118,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
   const records = new Int32Array(RECORDS * Record.WORDS)
   const nothing = new Int32Array(new SharedArrayBuffer(4))
   let masks = MASKS_A_TURN
-  return { base, open, openPath, dup, close, stat, mask, quickMask }
+  return { base, open, openShared, openPath, dup, close, stat, mask, quickMask }
 
   /** From here on the first `count` entries of the log are undone if this Worker ends. */
   function mark(count: number): void {
@@ -130,15 +130,22 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     Atomics.store(words, address, value)
     step?.()
   }
-  /** The lock, if nobody has it. */
+  /** The lock, if nobody has it. A Worker that was told to stop gives it back, unless somebody has taken it over already. */
   function take(): boolean {
     if (Atomics.compareExchange(words, HEAD + Head.LOCK, 0, owner) !== 0) return false
     if (w[HEAD + Head.RETIRED + owner] === 0) return true
-    drop()
+    step?.()
+    kernel.mutex.releaseFor(owner)
     return false
   }
+  /**
+   * Afterwards it does what the page has noted while the lock was taken, as `Lock.drop` does. The page notes first and tries
+   * the lock second, so one of the two sees the other. That needs an atomic load here.
+   */
   function drop(): void {
+    kernel.mutex.mustHold()
     if ((Atomics.exchange(words, HEAD + Head.LOCK, 0) & LOCK_WAITERS) !== 0) Atomics.notify(words, HEAD + Head.LOCK, 1)
+    if (Atomics.load(words, G.Notes) !== 0) kernel.mutex.onDropped?.()
   }
   /**
    * The change is done. The load looks useless, but without one between `mark` and here a compiler may leave out what
@@ -179,6 +186,20 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     if (dir < 0) return -dir
     const access = accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
     const fd = openPath(w[PROCS + slot * P.WORDS + P.Home]!, view, limit, dir, at, length, dirflags & FOLLOW, oflags, access, fdflags, mode, 0)
+    if (fd < 0) return -fd
+    view.setInt32(out, fd, true)
+    return 0
+  }
+  /** `open` in a memory that others may change meanwhile: the path is copied first. Apart from it, because one function for both was slower in Firefox. */
+  function openShared(slot: number, view: DataView, limit: number, dirfd: number, held: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
+    if (at + length > limit || out + 4 > limit) return EFAULT
+    if (length === 0) return ENOENT
+    if (length > LONGEST_PATH) return ENAMETOOLONG
+    const path = paths.take(view, at, length)
+    const dir = base(slot, dirfd, path.getUint8(0), held)
+    if (dir < 0) return -dir
+    const access = accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
+    const fd = openPath(w[PROCS + slot * P.WORDS + P.Home]!, path, TEXT_LIMIT, dir, 0, length, dirflags & FOLLOW, oflags, access, fdflags, mode, 0)
     if (fd < 0) return -fd
     view.setInt32(out, fd, true)
     return 0
@@ -452,14 +473,16 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
   }
 
   /** An errno, or something above all of them, see `isElsewhere`. */
-  function stat(slot: number, view: DataView, limit: number, dirfd: number, held: number, flags: number, at: number, length: number, out: number, size: number): number {
+  function stat(slot: number, view: DataView, limit: number, isShared: boolean, dirfd: number, held: number, flags: number, at: number, length: number, out: number, size: number): number {
     if (size !== STAT_BYTES) return EINVAL
     if (at + length > limit || out + STAT_BYTES > limit) return EFAULT
     if (length === 0) return ENOENT
     if (length > LONGEST_PATH) return ENAMETOOLONG
-    const dir = base(slot, dirfd, view.getUint8(at), held)
+    const path = isShared ? paths.take(view, at, length) : view
+    const from = isShared ? 0 : at
+    const dir = base(slot, dirfd, path.getUint8(from), held)
     if (dir < 0) return -dir
-    const ino = known(view, limit, dir, at, length, flags & FOLLOW)
+    const ino = known(path, isShared ? TEXT_LIMIT : limit, dir, from, length, flags & FOLLOW)
     if (ino < 0) return -ino
     if (ino >= COMPUTED) return -UNTOLD
     const record = (ino % RECORDS) * Record.WORDS

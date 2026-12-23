@@ -36,10 +36,10 @@ export const LOCK_CONFLICT_LENGTH = 16
 const MAX_LOCK_OFFSET = BigInt(Number.MAX_SAFE_INTEGER)
 
 /** Why a lock range is refused: it reaches below offset 0 (EINVAL) or past `MAX_LOCK_OFFSET` (EOVERFLOW). */
-export const LockRangeFault = {
+export const LockRangeFault = Object.freeze({
   NEGATIVE: 1,
   OVERFLOW: 2,
-} as const
+} as const)
 export type LockRangeFault = (typeof LockRangeFault)[keyof typeof LockRangeFault]
 
 /**

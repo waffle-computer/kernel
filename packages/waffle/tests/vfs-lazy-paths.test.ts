@@ -20,12 +20,10 @@ import { VfsEngine } from "../vfs/engine.js"
 import { TmpfsBudget, TmpfsDriver } from "../vfs/tmpfs.js"
 import { VfsRuntimeClient } from "../vfs/runtime-bridge.js"
 import {
-  LANE_TOTAL_BYTES,
   ProbeFlagBit,
   StatFlagBit,
   VfsOpcode,
   WORD_NAMESPACE_EPOCH,
-  WORD_OWNER_EPOCH,
   ReplyFlagBit,
   ProbeStatus,
 } from "../vfs/transport/lane-layout.js"
@@ -39,13 +37,11 @@ import { encodeProbePayload } from "../vfs/wasi/errno-map.js"
 import { decodePathStat } from "../vfs/transport/codec.js"
 import { LazyPathsHost } from "../vfs/worker/lazy-paths-host.js"
 import { LazyPathEventType, type PageAnswer } from "../vfs/worker/protocol.js"
-import { VfsKernelDispatcher } from "../vfs/transport/kernel-dispatcher.js"
-import { FsContextTable } from "../vfs/kernel/process-table.js"
-import { LaneSupervisor } from "../vfs/transport/supervisor.js"
-import { VfsGuestClient } from "../vfs/transport/guest-client.js"
+import type { VfsGuestClient } from "../vfs/transport/guest-client.js"
 import { encodeBytePath } from "../vfs/bytes.js"
-import { ROOT_CALLER } from "../vfs/types.js"
 import { wasiCat } from "./fixtures/wasi-cat.js"
+import { inProcessDispatcher } from "./fixtures/in-process-dispatcher.js"
+import { linkChain, watchedEngine } from "./fixtures/watched-volume.js"
 import { createPreview1Runtime } from "./fixtures/preview1-runtime.js"
 import { compileLazySigintGuest } from "./fixtures/lazy-sigint-guest.js"
 
@@ -130,31 +126,9 @@ async function readGuestFdText(client: VfsGuestClient, fd: number): Promise<stri
   }
 }
 
-function connectInProcessDispatcher(
-  engine: VfsEngine,
-  lazyPaths: LazyPathLookup,
-  closeExtra: () => Promise<void>,
-) {
-  const processTable = new FsContextTable(engine)
-  const supervisor = new LaneSupervisor()
-  const dispatcher = new VfsKernelDispatcher(engine, supervisor, { processTable, lazyPaths })
-  const sab = new SharedArrayBuffer(LANE_TOTAL_BYTES)
-  Atomics.store(new Int32Array(sab), WORD_OWNER_EPOCH, 1)
-  const { port1, port2 } = new MessageChannel()
-  const admitted = supervisor.registerExternalLane(1, sab)
-  dispatcher.attachLane(admitted.view, port1, { caller: { ...ROOT_CALLER, contextKey: 1 } })
-  const client = new VfsGuestClient({
-    laneId: 1,
-    sab,
-    doorbellPort: port2,
-    caller: { ...ROOT_CALLER, contextKey: 1 },
-    ownerEpoch: 1,
-  })
-  cleanups.push(async () => {
-    client.close()
-    await dispatcher.close()
-    await closeExtra()
-  })
+function connectInProcessDispatcher(...connection: Parameters<typeof inProcessDispatcher>) {
+  const { client, supervisor, close } = inProcessDispatcher(...connection)
+  cleanups.push(close)
   return { client, supervisor }
 }
 
@@ -1538,4 +1512,36 @@ test("LazyPathsHost ignores stale worker materialize events after markMaterializ
     { request: 102, answer: { ok: true, value: undefined } },
   ])
   reg.dispose()
+})
+
+test("a probe that fetches lazy paths counts every lookup it repeats against one limit", async () => {
+  const { volume, engine, root } = await watchedEngine()
+  volume.limit = 400_000
+  await root.mkdir("d")
+  await linkChain(root, 10, 100, "gone")
+  let fetches = 0
+  const lazyPaths: LazyPathLookup = {
+    epoch: 1,
+    isEmpty: false,
+    match: (path) => ({ registrationId: 1, path }),
+    materialize: async () => {
+      fetches += 1
+    },
+  }
+  const { client } = connectInProcessDispatcher(engine, lazyPaths, () => root.close())
+  const few = await probeRaw(client, ["/hop0", "/hop0"])
+  expect(few.errno).toBe(0)
+  expect(Number(few.res)).toBe(-1)
+  // Each path is asked for by its own name and the one each of its 10 links leads to.
+  expect(fetches).toBe(22)
+  // Each fetch makes the probe look at all earlier paths again.
+  let refused: unknown
+  const lookups = await volume.lookupsOf(async () => {
+    refused = await probeRaw(
+      client,
+      Array.from({ length: 64 }, () => "/hop0"),
+    )
+  })
+  expect(refused).toMatchObject({ errno: Errno.ELOOP })
+  expect(lookups).toBeLessThan(80_000)
 })

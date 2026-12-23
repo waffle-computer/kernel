@@ -363,7 +363,7 @@ export class Files extends SharedStore implements Handles {
   }
 
   /**
-   * Read at the position and move it. `shared`: another process or thread may do so at the same time. A position that others
+   * Read at the position and move it. `shared`: another process or thread may do so at the same time, or look at `into`. A position that others
    * move under the lock is moved under the lock by everybody, or a seek could be lost. Without the lock this may still come
    * after the Worker was told to stop, so the kernel keeps the file open until then, see `staysOpen` there.
    */
@@ -399,6 +399,10 @@ export class Files extends SharedStore implements Handles {
   /** Read at `from` and leave the position alone. */
   readAt(handle: number, into: Uint8Array, from: number): number {
     return this.read(handle, into.length > LONGEST_READ ? into.subarray(0, LONGEST_READ) : into, from)
+  }
+  /** `readAt` for when others can look at `into` meanwhile. */
+  readAtWatched(handle: number, into: Uint8Array, from: number): number {
+    return this.readWatched(handle, into.subarray(0, LONGEST_READ), from)
   }
 
   /** Write at the position, or at the end with `O_APPEND`, and move the position in the same change. With `to` it stays, and the bytes go there. */
@@ -522,22 +526,34 @@ export class Files extends SharedStore implements Handles {
     if (ino === -Errno.NOENT) return this.newFile(path, FileType.FILE, 0o755 | ModeFlag.OF_IMAGE, { source, size })
     if (ino < 0) return this.abort(ino)
     if (!this.isOfImage(ino)) return this.abort(0)
-    // Somebody may have begun to copy the old contents in.
+    // From the first step on its contents are elsewhere, so nobody takes a part of the old ones for the program.
+    if (!this.putSource(ino, source)) return this.abort(-Errno.NOSPC)
+    // The old contents may be here: main's kernel has read them, or somebody has begun to copy them in.
     const errno = this.shorten(ino, 0)
+    if (errno < 0 && errno !== MORE) return this.abort(errno)
+    const mode = this.inode(ino) + I.MODE
+    this.set(mode, this.w[mode]! | ModeFlag.OF_IMAGE)
     if (errno === MORE) return this.pauseStep()
-    if (errno < 0) return this.abort(errno)
-    this.putSource(ino, source)
     this.setFloat(this.inode(ino) + I.SIZE, size)
     return this.end()
   }
-  /** Take a name away, when it is a program of the system image and `isKnown` does not know its contents any more. */
+  /** Take a name away, when it is a program of the system image and `isKnown` does not know its contents any more. One that has them here stays, because nothing says which they are. */
   dropImageFile(path: string, isKnown: (source: Int32Array) => boolean): number {
     this.actForSystem()
     this.begin()
     const ino = this.find(ROOT_INO, path, false)
-    const isOld = ino >= 0 && this.isOfImage(ino) && !isKnown(this.sourceAt(ino)!)
+    const isOld = ino >= 0 && this.isOfImage(ino) && this.isElsewhere(ino) && !isKnown(this.sourceAt(ino)!)
     this.abort(0)
     return isOld ? this.unlink(ROOT_INO, path) : Math.min(0, ino)
+  }
+  /** Whether the page has made the file with this name for a program of its own, and nobody has written to it since. It does not follow a link. */
+  isImageFile(path: string): boolean {
+    this.actForSystem()
+    this.begin()
+    const ino = this.find(ROOT_INO, path, false)
+    const isOne = ino >= 0 && this.isOfImage(ino)
+    this.abort(0)
+    return isOne
   }
   /** All names in a directory, or -errno. */
   namesIn(path: string): string[] | number {
@@ -551,7 +567,7 @@ export class Files extends SharedStore implements Handles {
   }
   /** Inside a change. Not one that a program has written to since. */
   private isOfImage(ino: number): boolean {
-    return ino < COMPUTED && (this.w[this.inode(ino) + I.MODE]! & ModeFlag.OF_IMAGE) !== 0 && this.isElsewhere(ino)
+    return ino < COMPUTED && this.typeOf(ino) === FileType.FILE && (this.w[this.inode(ino) + I.MODE]! & ModeFlag.OF_IMAGE) !== 0
   }
   /** `work` needs no pages, so a full disk is no reason to refuse it. */
   withoutRoom(work: () => number): number {
@@ -691,6 +707,16 @@ export class Files extends SharedStore implements Handles {
     for (let at = 0; at < bytes.length && n >= 0; at += n) n = await this.patient(() => this.write(handle, bytes.subarray(at), at))
     await this.patient(() => this.close(handle))
     if (n < 0) throw new Error(`${path}: ${n}`)
+  }
+  /** The first `length` bytes of a file, all of them when it has that many. */
+  async get(path: string, length: number): Promise<Uint8Array> {
+    const handle = await this.patient(() => this.open(ROOT_INO, path, OpenFlag.READ, 0))
+    if (handle < 0) throw new Error(`${path}: ${handle}`)
+    const bytes = new Uint8Array(length)
+    let at = 0
+    for (let n = 1; n > 0 && at < length; at += Math.max(0, n)) n = await this.patient(() => this.read(handle, bytes.subarray(at), at))
+    await this.patient(() => this.close(handle))
+    return bytes.subarray(0, at)
   }
   private openToPut(path: string, mode: number): number {
     return this.makeDirs(path.slice(0, path.lastIndexOf("/")) || "/") || this.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.TRUNC, mode)

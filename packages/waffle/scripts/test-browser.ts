@@ -72,6 +72,9 @@ const runners = [
   "tests/guest-exit-browser-runner.ts",
   "tests/handler-errors-browser-runner.ts",
   "tests/boot-clock-browser-runner.ts",
+  "tests/first-fork-download-browser-runner.ts",
+  "tests/refused-companion-browser-runner.ts",
+  "tests/device-files-browser-runner.ts",
   operationDiagnosticsRunner,
   gpuRunner,
 ]
@@ -152,6 +155,16 @@ const isolatedTasks: SuiteTask[] = [
   },
   {
     runner: "tests/memory-group-browser-runner.ts",
+    engines: ["chromium"],
+    targetEngines: ["chromium"],
+  },
+  {
+    runner: "tests/worker-loading-browser-runner.ts",
+    engines: ["chromium"],
+    targetEngines: ["chromium"],
+  },
+  {
+    runner: "tests/wake-stages-browser-runner.ts",
     engines: ["chromium"],
     targetEngines: ["chromium"],
   },

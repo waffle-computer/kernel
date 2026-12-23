@@ -8,7 +8,7 @@ imports resolve to generated files. See [architecture](architecture.md).
 
 ## Set up
 
-You need [Bun](https://bun.sh) and the Rust toolchain pinned in `rust-toolchain.toml`. Building the network module or wafflify for WebAssembly also needs `rustup target add wasm32-unknown-unknown`. CI uses Bun 1.4.4. From the repository root:
+You need [Bun](https://bun.sh) and the Rust toolchain pinned in `rust-toolchain.toml`. Building wafflify for WebAssembly also needs `rustup target add wasm32-unknown-unknown`. CI uses Bun 1.4.4. From the repository root:
 
 ```sh
 bun install --frozen-lockfile
@@ -16,15 +16,7 @@ bun install --cwd site --frozen-lockfile
 bun run prepare:package
 ```
 
-`bun run build:network` builds the Rust Wasm and its translated ArrayBuffer factory with pinned npm Binaryen 132 invoked by Bun. `bun run size:network` measures its Wasm and JavaScript artifacts. Native and compiled-module tests run with `WAFFLE_TCP_MODULE=$PWD/packages/waffle/browser/net/network.wasm bun run test:network:rust`.
-
-`bun run --cwd packages/waffle tooling/build-network.ts --verify` checks the artifact against all producer inputs, both SHA-256 checksums and the 136-slab allocator trace without running Cargo or the translator. CI restores this artifact outside `packages/waffle/dist/` and sets `WAFFLE_NETWORK_PREBUILT=1`, so missing, stale or corrupt assets fail before dist changes rather than building again.
-
 `bun run prepare:package` writes the Node entry points under `packages/waffle/dist/`. `packages/waffle/dist/` is ignored, and CI fails if `git ls-files packages/waffle/dist` lists anything.
-
-The compiler pin lives in `packages/waffle/tooling/network-translator/{package.json,bun.lock}`, outside consumer dependencies. Raw source preparation provisions it into `WAFFLE_TOOL_CACHE` or the platform user cache; prepared archives carry both forms and require no compiler/download. The install drops a registry download that sends nothing for about ten seconds and lets Bun retry it, instead of waiting out its five-minute default. Set `BUN_CONFIG_HTTP_IDLE_TIMEOUT` to keep a different limit, for example behind a slow mirror or proxy. Published tool directories are immutable: corrupt ones fail and must be removed manually when unused. Concurrent cold producers validate and reuse the winner. The separate native Binaryen 133 optimizer is unchanged. The network producer runs `bun tooling/network-source-smoke.ts` to test truly raw source without ancestor dependencies; set `WAFFLE_RAW_SOURCE_SCRATCH_ROOT` to an isolated data-drive directory if needed.
-
-[Virtual network allocation contract](network-module.md#virtual-network-allocation) explains the conditional allocator bound, complete current-artifact trace and source identity.
 
 ## Check your change
 
@@ -57,6 +49,46 @@ has a fixed seed. To jump to the reduced case, temporarily set `seed` and `path`
 `fc.assert` options to the values in the failure report and add `endOnFailure: true`. Keep the
 generator and its other options unchanged. Once you understand the failure, save the case as
 a regression test and remove the replay options.
+
+### Simulate crashes from a seed
+
+`tools/waffle-sim/` runs shipped TypeScript inside one Bun process on a virtual clock. Every page
+and Worker gets its own module state and only the browser globals on `allowlist.ts`. A 64-bit seed
+decides the workload, the order of events, the delays and the faults, so one seed always gives the
+same run. The suites live in `packages/waffle/tests/sim/`:
+
+- `diskfs` drives the disk driver with overlapping changes on a slow, failing disk.
+- `diskfs-host` drives the kernel host through the page client, with every message scheduled. Every
+  change, answer and refusal has to fit what the page asked for.
+
+Both check what a crash would leave before and after every disk request that writes.
+
+```sh
+bun run sim --seeds 0..99 --jobs 2          # search a range of seeds
+bun run sim --suite diskfs --seed 0x40      # repeat one seed
+bun run sim --suite diskfs --mutant early-sync   # put a known defect in and expect it to be found
+bun run sim --trace failure.min.jsonl       # repeat a recorded run, event for event
+bun run test:sim                            # the simulator's own tests, as CI runs them
+```
+
+A failure names the promise that broke. The command prints two traces: the run of the seed, and
+the smallest case that fails in the same way. `--trace` stops at the first line that differs. The
+top line names the build, so a trace only replays on the code that made it. Its seed and input still
+show the case after the code changes.
+
+The checks are tested too. The sweep in `packages/waffle/tests/sim/diskfs/sweep/` repeats a few fixed
+runs, and each time changes one answer of the driver or the kernel: another error, a success instead
+of a refusal, one wrong field, stale data, no answer, or a caller's buffer that is written to. A check
+has to fail, or `accepted.ts` has to say why none does.
+
+```sh
+bun run sim:sweep --jobs 8                       # every wrong answer in every fixed run
+bun run sim:sweep --history names --call "apply rename" --verbose
+```
+
+A campaign also fails when a declared check never ran or a declared rare state was never reached.
+When a program needs another browser global, add it to `allowlist.ts` together with its simulated
+version. Never let a program reach the host.
 
 ## Run the browser suites
 
@@ -244,10 +276,10 @@ The libc suite builds guest binaries with a pinned wasi-sdk and runs them under 
 | `packages/waffle/testing/`                            | The published `./testing/*` helpers and the files they need. `tests/` is never published.                |
 | `packages/waffle/tooling/`                            | Size gate, quality probes, benchmark and storage tooling.                                                |
 | `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build. |
-| `packages/waffle/network/`                            | Rust virtual sockets and native socket adapter.                                                          |
 | `packages/waffle-relay/`                              | Relay client and native server.                                                                          |
 | `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                        |
 | `tools/rust-sdk/` and `tools/wayland-sdk/`            | Guest toolchains and conformance tests.                                                                  |
+| `tools/waffle-sim/`                                   | The [simulator](#simulate-crashes-from-a-seed), and in `origin/` the browser models unit tests share.    |
 | `site/`                                               | The landing page. It has its own `package.json` and [README](../site/README.md).                         |
 | `docs/`                                               | These docs. [The index](README.md) maps them by kind.                                                    |
 
@@ -279,6 +311,64 @@ The check reads tracked files, not build output. The relay's `scripts/build.ts` 
 published `dist/` but is not published itself, so a change to that build script alone is not
 caught; add the changeset by hand.
 
+## Pack the runtime
+
+`bun run pack` writes the npm archive to `packages/waffle/.build/pack`. The release does the same
+work and adds the commit it was built from.
+
+The package's TypeScript differs from the repository's. `scripts/packed-source/` rewrites a copy of
+it so an app's bundler can drop more:
+
+- **Constants.** `Op.RETIRE` becomes its value when `Op` is a module-level table frozen where it is
+  declared, `const Op = Object.freeze({ ... })`, and holds only plain names with constant values. It
+  may spread another such table. Any other table stays as it is in Git. `as const` freezes nothing.
+  A read that would run before its table exists now gives the value instead of throwing.
+- **Unused tables.** An `Object.freeze` call that is the whole initializer of a module-level `const`
+  is marked removable when running it can have no effect and cannot throw.
+
+Compilers drop an import that nothing reads, so a constant is written in only when its import is safe
+to skip. The packer reads only this repository's source to decide that. An import is safe to skip
+when everything it loads comes from static imports of shipped files or of modules built into Node
+and Bun, and none of it:
+
+- is listed in `sideEffects`;
+- awaits while it loads;
+- has an `import()` anywhere;
+- uses `node:module`.
+
+Anything else stays as it is in Git, and so does a read in syntax the rewrite does not know. A module
+that changes state while it loads must be listed in `sideEffects`. If it is not, any bundler may
+drop it.
+
+Packing prints what it left and why. To make a table eligible, freeze it.
+
+The rewrite never adds or removes a line or changes a name, so a stack trace from the packaged
+TypeScript shows the names and lines of the repository at that release's tag. Only columns move.
+
+Packing fails when:
+
+- the rewritten source does not type-check;
+- `sideEffects` has a pattern, such as `./core/*.ts`, that could cover a shipped file. List each file;
+- a shipped module names `require` or spells it as a string or template literal, because packing does
+  not follow what it loads. A method of that name is fine. A name put together at run time is not
+  found: the packer reads only this repository's reviewed source;
+- a shipped module does more with the global `Object` than read or call `Object.name`, writes a
+  member called `freeze`, or spells `Object` or `freeze` in a string. A frozen table is constant
+  only while `Object.freeze` is the built-in one.
+
+`prepare.ts` then builds the Node output from the rewritten files.
+
+Unit tests run on the repository's source. To run any test command against the packed package,
+outside the repository:
+
+```sh
+cd packages/waffle
+bun scripts/test-installed.ts bun scripts/test-browser.ts --engine chromium --filter network-browser
+```
+
+Each check that installs the package packs its own copy. Set `RUNTIME_ARCHIVE` to use an archive you
+already have, as CI does with the one its shared artifacts job packs.
+
 ## Release the runtime
 
 Cut a patch release from a clean checkout with `bun run release:version` (`standards release prepare`). It audits the Changesets release plan, versions `@waffle-os/runtime` and `@waffle-os/relay` together, updates the changelogs and `bun.lock`, and verifies the resulting tree against `HEAD`. Commit the result on a branch and open a pull request targeting `main`.
@@ -294,7 +384,7 @@ and Release waits up to 90 minutes for its exact push run.
 On a versioned push to `main`, `.github/workflows/release.yml` runs six least-privilege jobs:
 
 1. `qualify` verifies the release plan and CI evidence (skipping CI polling when the merge parent already proved full CI, or waiting for exact-SHA push CI otherwise).
-2. `pack` restores the verified `wafflify.wasm`, `wafflify-prepare.wasm` and `network.wasm` artifacts, builds and checks both archives once, runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
+2. `pack` restores the verified `wafflify.wasm` and `wafflify-prepare.wasm` artifacts, builds and checks both archives once (the runtime's from [rewritten source](#pack-the-runtime)), runs `tarball-smoke.ts`, `pack-check.ts`, and `standards publint` on both tarballs, and uploads an immutable SHA-256-bound manifest artifact plus the retained runtime pack.
 3. `publish` downloads the artifact by ID in an isolated job (`id-token: write`), validates every tarball without executing repository code, and submits missing versions to npm with provenance.
 4. `tag` verifies npm registry metadata, archive digests, and SLSA v1 provenance before creating the Git tags and GitHub releases (keeping `@waffle-os/relay@<version>` as a draft until binaries attach).
 5. `build-binaries` runs in parallel with `publish` and `tag`, building the static musl relay binaries and `wafflify` CLI and smoke-testing them against the retained runtime tarball.
@@ -312,4 +402,4 @@ bun scripts/publish-runtime.ts --verify-dir "$OUTPUT"
 The output contains `runtime/runtime-<version>.tgz`, `relay/relay-<version>.tgz`, and
 `runtime-release.json`. The receipt records the archive digests and the digest of each packed
 `package.json`, including its `gitHead` stamp. The runtime archive includes prepared Node
-modules, source and browser worker entries, network assets, and licenses.
+modules, source and browser worker entries, and licenses.

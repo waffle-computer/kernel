@@ -12,11 +12,11 @@ export function isPreviewFramingHeader(name: string): boolean {
 }
 
 /** The `type` of each frame on an authenticated preview host exchange. */
-export const PreviewFrame = {
+export const PreviewFrame = Object.freeze({
   Pull: "pull",
   Accepted: "accepted",
   Head: "head",
   Data: "data",
   End: "end",
   Error: "error",
-} as const
+} as const)

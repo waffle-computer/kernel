@@ -1,12 +1,11 @@
 /**
  * Times the prototype and main in turns, in one session. Usage: compare.ts ENGINE PART [ROUNDS]. Parts: idle-keys, busy-keys,
  * commands, waits, sockets, streams. Prints a line of JSON for each measurement and then a table.
- * WORKERS=1,4,own says how many Workers the prototype has in each turn. With `own`, each program has one that stops while it waits.
+ * WORKERS=1,4 says how many Workers the prototype has in each turn.
  */
 import { loadavg } from "node:os"
 import { openLab, type Engine } from "../../combined/browsers.ts"
 import { GUEST_NAMES } from "../../combined/guest-names.ts"
-import { Wait } from "../../combined/host.ts"
 import { ADDED_GUESTS } from "../../combined/places.ts"
 import type { KeyPlan, KeyTimes } from "../measures.ts"
 import { PROMPT } from "../talk.ts"
@@ -77,9 +76,7 @@ const run = PARTS[part]
 if (!run) throw new Error(`no such part: ${part}`)
 const lab = await openLab(engine, { entries: `${import.meta.dir}/..` })
 const main = await openMain(engine)
-const OWN = { workers: 20, warm: 12, wait: Wait.PARK }
 const turns = (process.env.WORKERS ?? "1,4").split(",").map((count) => {
-  if (count === "own") return { name: "prototype, own Workers", options: OWN }
   const workers = Number(count)
   return { name: `prototype, ${workers} Worker${workers > 1 ? "s" : ""}`, options: { workers, warm: workers } }
 })

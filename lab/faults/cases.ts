@@ -26,8 +26,6 @@ export const PROGRAM_MODE = 0o755
 export interface Plan {
   readonly workers?: number
   readonly volume?: string
-  /** Programs that wait keep their Worker. */
-  readonly parks?: boolean
   /** Programs with a Worker of their own that has no tables. */
   readonly lanes?: readonly string[]
 }
@@ -98,7 +96,6 @@ const killed = (script: string): string => `${script} & p=$!; faults nap 300; ki
 const KILLED = "137\non\n"
 const LONG_NAME = "n".repeat(300)
 const TOO_LONG = "stat ENAMETOOLONG, access ENAMETOOLONG, open ENAMETOOLONG, spawn ENAMETOOLONG, chdir ENAMETOOLONG, exec ENAMETOOLONG\n"
-const PARKED = { parks: true, workers: 6 }
 /** In a directory of root, so it belongs to root. */
 const UNREADABLE = "/usr/bin/unreadable"
 const NOT_FOR_ALL = "/usr/bin/not-for-all"
@@ -137,25 +134,13 @@ export const CASES: readonly Case[] = [
     await place.bring("/work/plain")
     await prints(place, "faults from-thread ./plain one; echo $?", "plain one\n0\n", "exec EAGAIN, and this thread goes on\n3\n")
   } },
-  { fault: 1, name: "exec where programs park", async inPage(page) {
-    await page.start(PARKED)
-    await page.bring("/work/plain")
-    await prints(page, "dash -c 'exec echo one'; dash -c 'exec ./plain two'; faults from-thread /usr/bin/echo three; faults spawn /usr/bin/echo four", "one\nplain two\nthree\nfour\nended 0\n")
-  } },
-  { fault: 1, name: "a program from outside where programs park", async inPage(page) {
-    await page.start(PARKED)
-    await page.bring("/work/plain")
-    await prints(page, "faults spawn ./plain one", "plain one\nended 0\n", "posix_spawn EAGAIN\n", "posix_spawn ENOEXEC\n")
-  } },
   { fault: 1, name: "a program that may be started and not read", run: (place) => unreadable(place, {}) },
-  { fault: 1, name: "a program that may be started and not read, where programs park", inPage: (page) => unreadable(page, PARKED) },
   { fault: 1, name: "a program that only its owner may start", async run(place) {
     await place.start()
     await place.bring(NOT_FOR_ALL, { mode: 0o744 })
     await prints(place, `faults errors ${NOT_FOR_ALL}; faults from-thread ${NOT_FOR_ALL}`, "stat ok, access EACCES, open ok, spawn EACCES, chdir ENOTDIR, exec EACCES\nexec EACCES, and this thread goes on\n")
   } },
   { fault: 1, name: "exec with no descriptor left", run: (place) => withFullTable(place, {}) },
-  { fault: 1, name: "exec with no descriptor left, where programs park", inPage: (page) => withFullTable(page, PARKED) },
   { fault: 1, name: "exec while another thread closes all descriptors", async run(place) {
     await place.start()
     await place.bring("/work/plain")

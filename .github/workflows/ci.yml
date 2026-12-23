@@ -146,11 +146,9 @@ jobs:
     outputs:
       paths_outcome: ${{ steps.paths.outcome }}
       selection_valid: ${{ steps.select.outputs.selection_valid }}
-      network_built: ${{ steps.network-artifact.outputs.cache-hit != 'true' }}
       relay: ${{ steps.select.outputs.relay }}
       relay_server: ${{ steps.select.outputs.relay_server }}
       wafflify: ${{ steps.select.outputs.wafflify }}
-      network: ${{ steps.select.outputs.network }}
       browser: ${{ steps.select.outputs.browser }}
       libc: ${{ steps.select.outputs.libc }}
       node_host: ${{ steps.select.outputs.node_host }}
@@ -158,6 +156,8 @@ jobs:
       need_browser_wasi_sdk: ${{ steps.select.outputs.need_browser_wasi_sdk }}
       program_sdk: ${{ steps.select.outputs.program_sdk }}
       site: ${{ steps.select.outputs.site }}
+      simulator: ${{ steps.select.outputs.simulator }}
+      runtime_archive: ${{ steps.pack.outputs.archive }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -171,6 +171,14 @@ jobs:
           base: ${{ needs.classify.outputs.push_base || github.sha }}
           ref: ${{ github.sha }}
           filters: |
+            simulator:
+              - "tools/waffle-sim/**"
+              - "packages/waffle/tests/sim/**"
+              - "packages/waffle/{core,memory,proc,testing,vfs}/**"
+              - "package.json"
+              - "bun.lock"
+              - ".github/workflows/ci.yml"
+              - ".github/workflows/ci-main.yml"
             relay:
               - "tools/wayland-sdk/**"
               - "tools/rust-sdk/**"
@@ -185,17 +193,6 @@ jobs:
               - ".github/actions/playwright-browsers/**"
               - ".github/actions/ubuntu-main-archive/**"
               - "tools/ci-*.ts"
-              - "packages/waffle/Cargo.toml"
-              - "packages/waffle/Cargo.lock"
-              - "packages/waffle/rust-toolchain.toml"
-              - "packages/waffle/network/**"
-              - "packages/waffle/tooling/build-network.ts"
-              - "packages/waffle/tooling/network-translator.ts"
-              - "packages/waffle/tooling/network-translator.test.ts"
-              - "packages/waffle/tooling/network-source-smoke.ts"
-              - "packages/waffle/tooling/network-translator/**"
-              - "packages/waffle/tooling/network-growth.ts"
-              - "packages/waffle/tooling/check-network-rust.ts"
               - "packages/waffle/build.ts"
               - "packages/waffle/prepare.ts"
               # The libc gate's Node leg runs on the Node Worker host.
@@ -233,6 +230,10 @@ jobs:
               - "tools/program-symbols.ts"
               - "packages/waffle/scripts/build-memory-group-fixture.ts"
               - "packages/waffle/tooling/build-gpu-fixture.ts"
+              - "packages/waffle/scripts/pack-runtime.ts"
+              - "packages/waffle/scripts/runtime-archive.ts"
+              - "packages/waffle/scripts/packed-source/**"
+              - "packages/waffle/scripts/test-installed.ts"
               - "packages/waffle/scripts/test-browser.ts"
               - "packages/waffle/scripts/browser-command.ts"
               - "packages/waffle/scripts/browser-supervisor.ts"
@@ -307,47 +308,6 @@ jobs:
               - "packages/waffle-relay/src/token.ts"
               - "packages/waffle/browser/net/**"
               - "packages/waffle/tests/network-worker-peer.ts"
-              - "packages/waffle/Cargo.toml"
-              - "packages/waffle/Cargo.lock"
-              - "packages/waffle/rust-toolchain.toml"
-              - "packages/waffle/network/Cargo.toml"
-              - "packages/waffle/network/src/**"
-              - "packages/waffle/tooling/build-network.ts"
-              - "packages/waffle/tooling/network-translator.ts"
-              - "packages/waffle/tooling/network-translator/**"
-              - "packages/waffle/tooling/network-growth.ts"
-            network:
-              - ".github/workflows/ci.yml"
-              - ".github/workflows/ci-main.yml"
-              - ".github/actions/release-downloads/**"
-              - ".github/actions/save-release-downloads/**"
-              - ".github/actions/setup-tools/**"
-              - "tools/ci-*.ts"
-              - "packages/waffle/Cargo.toml"
-              - "packages/waffle/Cargo.lock"
-              - "packages/waffle/rust-toolchain.toml"
-              - "packages/waffle/network/**"
-              - "packages/waffle/tooling/build-network.ts"
-              - "packages/waffle/tooling/network-translator.ts"
-              - "packages/waffle/tooling/network-translator.test.ts"
-              - "packages/waffle/tooling/network-source-smoke.ts"
-              - "packages/waffle/tooling/network-translator/**"
-              - "packages/waffle/tooling/network-growth.ts"
-              - "packages/waffle/tooling/check-network-rust.ts"
-              - "packages/waffle/build.ts"
-              - "packages/waffle/prepare.ts"
-              - "packages/waffle/tooling/network-size.ts"
-              - "packages/waffle/browser/net/module.ts"
-              - "packages/waffle/browser/net/namespace.ts"
-              - "packages/waffle/tests/network-module.test.ts"
-              - "packages/waffle/tests/network-module-host.test.ts"
-              - "packages/waffle/tests/network-wire.test.ts"
-              - "packages/waffle/tests/network-size.test.ts"
-              - "packages/waffle/tests/network-lazy.test.ts"
-              - "packages/waffle/tests/packaging.test.ts"
-              - "packages/waffle/tests/git-install.test.ts"
-              - "packages/waffle/tests/node-exports.test.ts"
-              - "packages/waffle/tests/runtime-size.test.ts"
             program_sdk:
               - ".github/workflows/ci.yml"
               - ".github/workflows/ci-main.yml"
@@ -364,16 +324,17 @@ jobs:
               - "rust-toolchain.toml"
               - "crates/**"
               - "packages/waffle/{build,index,prepare,runtime,support}.ts"
-              - "packages/waffle/{package.json,Cargo.toml,Cargo.lock,rust-toolchain.toml}"
-              - "packages/waffle/{adapter,browser,cmake,core,group,interrupt,link,memory,network,proc,programs,runtime,vfs}/**"
-              - "packages/waffle/scripts/{wasi-libc.json,build-wasi-libc.sh,owned-command.ts,build-wafflify.ts}"
-              - "packages/waffle/tests/{continuation-fork-probes,fixtures/preview1-runtime,threads-guest-module}.ts"
-              - "packages/waffle/tooling/{build-network,ci-paths.test,host-interface,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
-              - "packages/waffle/tooling/{network-translator,program}/**"
+              - "packages/waffle/package.json"
+              - "packages/waffle/{adapter,browser,cmake,core,group,interrupt,link,memory,proc,programs,runtime,vfs}/**"
+              - "packages/waffle/scripts/{wasi-libc.json,build-wasi-libc.sh,owned-command.ts,build-wafflify.ts,pack-runtime.ts,runtime-archive.ts}"
+              - "packages/waffle/scripts/packed-source/**"
+              - "packages/waffle/tests/{continuation-fork-probes,fixtures/n1-wasm-programs,fixtures/preview1-runtime,threads-guest-module}.ts"
+              - "packages/waffle/tooling/{ci-paths.test,host-interface,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
+              - "packages/waffle/tooling/program/**"
               - "tools/ci-*.ts"
               - "tools/fixtures/{stock-locks,stock-process,threaded-fork-roots,threaded-generator}.c"
               - "tools/tsconfig.kernel-tools.json"
-              - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
+              - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-companion-check,wafflify-companions,wafflify-fork-fixture,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
               - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,inline-fixture,name-section.test,optimize,optimize.test,preparation,release-smoke,release-smoke.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
               - "tools/waffle-process.cfg"
               - "tools/wasi-cxx-sysroot-outputs.txt"
@@ -406,7 +367,6 @@ jobs:
               - "docs/unix-sockets.md"
               - "docs/vfs.md"
               - "packages/waffle-relay/package.json"
-              - "packages/waffle/programs/index.ts"
               - "packages/waffle/scripts/owned-command.ts"
             browser:
               - ".github/workflows/ci.yml"
@@ -417,17 +377,6 @@ jobs:
               - ".github/actions/save-release-downloads/**"
               - ".github/actions/setup-tools/**"
               - "tools/ci-*.ts"
-              - "packages/waffle/Cargo.toml"
-              - "packages/waffle/Cargo.lock"
-              - "packages/waffle/rust-toolchain.toml"
-              - "packages/waffle/network/**"
-              - "packages/waffle/tooling/build-network.ts"
-              - "packages/waffle/tooling/network-translator.ts"
-              - "packages/waffle/tooling/network-translator.test.ts"
-              - "packages/waffle/tooling/network-source-smoke.ts"
-              - "packages/waffle/tooling/network-translator/**"
-              - "packages/waffle/tooling/network-growth.ts"
-              - "packages/waffle/tooling/check-network-rust.ts"
               - "packages/waffle/build.ts"
               - "packages/waffle/prepare.ts"
               - "packages/waffle/core/**"
@@ -464,6 +413,10 @@ jobs:
               - "tools/program-symbols.ts"
               - "packages/waffle/scripts/build-memory-group-fixture.ts"
               - "packages/waffle/tooling/build-gpu-fixture.ts"
+              - "packages/waffle/scripts/pack-runtime.ts"
+              - "packages/waffle/scripts/runtime-archive.ts"
+              - "packages/waffle/scripts/packed-source/**"
+              - "packages/waffle/scripts/test-installed.ts"
               - "packages/waffle/scripts/test-browser.ts"
               - "packages/waffle/scripts/browser-command.ts"
               - "packages/waffle/scripts/browser-supervisor.ts"
@@ -541,8 +494,10 @@ jobs:
               - "packages/waffle/scripts/fixture-sysroot.ts"
               - "packages/waffle/tests/fixtures/threads.rs"
               - "rust-toolchain.toml"
-              - "packages/waffle/rust-toolchain.toml"
               - "packages/waffle/scripts/owned-command.ts"
+              - "packages/waffle/scripts/pack-runtime.ts"
+              - "packages/waffle/scripts/runtime-archive.ts"
+              - "packages/waffle/scripts/packed-source/**"
               - "packages/waffle/tooling/vfs-guest.ts"
               - "packages/waffle/core/**"
               - "packages/waffle/vfs/**"
@@ -651,6 +606,9 @@ jobs:
               - "packages/waffle/group/**"
               - "packages/waffle/programs/**"
               - "packages/waffle/scripts/owned-command.ts"
+              - "packages/waffle/scripts/pack-runtime.ts"
+              - "packages/waffle/scripts/runtime-archive.ts"
+              - "packages/waffle/scripts/packed-source/**"
               - "packages/waffle/tests/node-host/**"
               - "packages/waffle/tests/fixtures/command-guests.ts"
               - "packages/waffle/tests/fixtures/process-groups-*.ts"
@@ -679,7 +637,7 @@ jobs:
               - "packages/waffle/memory/wafflify-limits.ts"
               - "packages/waffle/memory/wafflify.ts"
               - "packages/waffle/tests/wafflify.test.ts"
-              - "tools/wafflify-wasm.test.ts"
+              - "tools/wafflify-{wasm.test,companion-check,companions,companions.test,fork-fixture}.ts"
               - "tools/program-wafflify.ts"
               - "packages/waffle/tests/fixtures/n1-wasm-programs.ts"
               - "packages/waffle/tests/fixtures/wasi-cat.ts"
@@ -707,12 +665,12 @@ jobs:
           P_RELAY: ${{ steps.paths.outputs.relay }}
           P_RELAY_SERVER: ${{ steps.paths.outputs.relay_server }}
           P_WAFFLIFY: ${{ steps.paths.outputs.wafflify }}
-          P_NETWORK: ${{ steps.paths.outputs.network }}
           P_BROWSER: ${{ steps.paths.outputs.browser }}
           P_LIBC: ${{ steps.paths.outputs.libc }}
           P_NODE_HOST: ${{ steps.paths.outputs.node_host }}
           P_PROGRAM_SDK: ${{ steps.paths.outputs.program_sdk }}
           P_SITE: ${{ steps.paths.outputs.site }}
+          P_SIMULATOR: ${{ steps.paths.outputs.simulator }}
         run: |
           set -euo pipefail
           fallback=false
@@ -725,7 +683,6 @@ jobs:
           relay=$(pick "$P_RELAY")
           relay_server=$(pick "$P_RELAY_SERVER")
           wafflify=$(pick "$P_WAFFLIFY")
-          network=$(pick "$P_NETWORK")
           browser=$(pick "$P_BROWSER")
           libc=$(pick "$P_LIBC")
           node_host=$(pick "$P_NODE_HOST")
@@ -733,12 +690,12 @@ jobs:
           need_browser_wasi_sdk=$libc_or_browser
           program_sdk=$(pick "$P_PROGRAM_SDK")
           site=$(pick "$P_SITE")
+          simulator=$(pick "$P_SIMULATOR")
           {
             echo "selection_valid=true"
             echo "relay=$relay"
             echo "relay_server=$relay_server"
             echo "wafflify=$wafflify"
-            echo "network=$network"
             echo "browser=$browser"
             echo "libc=$libc"
             echo "node_host=$node_host"
@@ -746,18 +703,8 @@ jobs:
             echo "need_browser_wasi_sdk=$need_browser_wasi_sdk"
             echo "program_sdk=$program_sdk"
             echo "site=$site"
+            echo "simulator=$simulator"
           } | tee -a "$GITHUB_OUTPUT"
-      - uses: actions/cache@v4
-        id: network-artifact
-        with:
-          path: |
-            packages/waffle/browser/net/network.wasm
-            packages/waffle/browser/net/network.input-hash
-            packages/waffle/browser/net/network.sha256
-            packages/waffle/browser/net/network.buffer.js
-            packages/waffle/browser/net/network.buffer.sha256
-            packages/waffle/browser/net/network.growth.json
-          key: network-wasm-v2-${{ hashFiles('packages/waffle/Cargo.toml', 'packages/waffle/Cargo.lock', 'packages/waffle/rust-toolchain.toml', 'packages/waffle/network/Cargo.toml', 'packages/waffle/network/src/**', 'packages/waffle/tooling/build-network.ts', 'packages/waffle/tooling/network-translator.ts', 'packages/waffle/tooling/network-translator/**', 'packages/waffle/tooling/network-growth.ts') }}
       - name: Identify Wafflify Wasm inputs
         id: wafflify-key
         run: node packages/waffle/scripts/build-wafflify.ts --cache-key >> "$GITHUB_OUTPUT"
@@ -780,32 +727,11 @@ jobs:
           path: ${{ runner.temp }}/relay-stage/x86_64-unknown-linux-musl
           key: relay-binary-x86_64-musl-v1-${{ hashFiles('packages/waffle-relay/server/src/**', 'packages/waffle-relay/server/vendor/**', 'packages/waffle-relay/server/Cargo.*', 'packages/waffle-relay/server/rust-toolchain.toml', 'packages/waffle-relay/server/.cargo/**', 'packages/waffle-relay/server/about.toml', 'packages/waffle-relay/server/licenses.hbs', 'packages/waffle-relay/LICENSE', 'packages/waffle-relay/scripts/build-server.ts', 'packages/waffle-relay/scripts/stage-server.ts', 'tools/ci-release-download.ts') }}
       - uses: ./.github/actions/release-downloads
-        if: steps.network-artifact.outputs.cache-hit != 'true' || (steps.select.outputs.relay == 'true' && steps.binary-cache.outputs.cache-hit != 'true')
       - uses: ./.github/actions/setup-tools
-        if: steps.network-artifact.outputs.cache-hit != 'true' || (steps.select.outputs.relay == 'true' && steps.binary-cache.outputs.cache-hit != 'true')
         with:
           bun-version: ${{ env.BUN_VERSION }}
-      - name: Cache pinned network translator
-        if: steps.network-artifact.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
-        id: translator-cache
-        with:
-          path: .network-tools
-          key: network-translator-v1-${{ hashFiles('packages/waffle/tooling/network-translator.ts', 'packages/waffle/tooling/network-translator/**') }}
-      - name: Cache Rust toolchain and Cargo build inputs
-        if: steps.network-artifact.outputs.cache-hit != 'true'
-        uses: actions/cache@v4
-        id: rust-cache
-        with:
-          path: |
-            ~/.rustup/toolchains
-            ~/.cargo/registry
-            ~/.cargo/git
-            packages/waffle/target
-          key: ${{ runner.os }}-${{ runner.arch }}-network-rust-${{ hashFiles('packages/waffle/Cargo.lock', 'packages/waffle/rust-toolchain.toml') }}-${{ hashFiles('packages/waffle/network/**/*.rs') }}
-          restore-keys: ${{ runner.os }}-${{ runner.arch }}-network-rust-${{ hashFiles('packages/waffle/Cargo.lock', 'packages/waffle/rust-toolchain.toml') }}-
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.network-artifact.outputs.cache-hit != 'true' || steps.wafflify-artifact.outputs.cache-hit != 'true'
+        if: steps.wafflify-artifact.outputs.cache-hit != 'true'
         with:
           toolchain: 1.98.1
           targets: wasm32-unknown-unknown
@@ -823,25 +749,6 @@ jobs:
             packages/waffle/interrupt/wafflify-prepare.wasm
             packages/waffle/interrupt/wafflify.sha256
             packages/waffle/interrupt/wafflify.input-hash
-          if-no-files-found: error
-          retention-days: 7
-      - name: Build exact-input network artifact once
-        if: steps.network-artifact.outputs.cache-hit != 'true'
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/packages/waffle/target
-          WAFFLE_TOOL_CACHE: ${{ github.workspace }}/.network-tools
-        run: bun run --cwd packages/waffle build:network
-      - name: Upload the shared network artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: waffle-network-artifact
-          path: |
-            packages/waffle/browser/net/network.wasm
-            packages/waffle/browser/net/network.input-hash
-            packages/waffle/browser/net/network.sha256
-            packages/waffle/browser/net/network.buffer.js
-            packages/waffle/browser/net/network.buffer.sha256
-            packages/waffle/browser/net/network.growth.json
           if-no-files-found: error
           retention-days: 7
       - uses: ./.github/actions/relay-cargo-cache
@@ -869,6 +776,42 @@ jobs:
           name: waffle-relay-x86_64-linux-musl
           path: ${{ runner.temp }}/relay-stage/x86_64-unknown-linux-musl
           if-no-files-found: error
+          retention-days: 7
+      - name: Restore Bun package downloads
+        uses: actions/cache/restore@v4
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
+      - name: Install the packing dependencies
+        run: bun install --frozen-lockfile --ignore-scripts
+      # The checks of the published package share this one archive. When packing fails, those jobs
+      # still run their other checks, then fail where they download it. Two Core checks pack the
+      # repository's source themselves on purpose, because they do not test the rewrite:
+      # program-build-tools.test.ts checks the build tools, and the relay's install-check.ts checks
+      # that the relay installs next to a runtime.
+      - name: Pack the runtime archive
+        id: pack
+        continue-on-error: true
+        env:
+          WAFFLE_WAFFLIFY_PREBUILT: "1"
+        run: |
+          bun run pack
+          shopt -s failglob
+          archives=("$PWD"/packages/waffle/.build/pack/*.tgz)
+          if [ "${#archives[@]}" -ne 1 ]; then
+            echo "::error::expected one runtime archive, found: ${archives[*]}"
+            exit 1
+          fi
+          echo "path=${archives[0]}" >> "$GITHUB_OUTPUT"
+          echo "archive=$(basename "${archives[0]}")" >> "$GITHUB_OUTPUT"
+      # A rerun of one failed job keeps using the archive the first attempt made.
+      - uses: actions/upload-artifact@v4
+        if: steps.pack.outcome == 'success'
+        with:
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ steps.pack.outputs.path }}
+          if-no-files-found: error
+          overwrite: true
           retention-days: 7
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
@@ -930,62 +873,6 @@ jobs:
         working-directory: site
         run: bun run test
       - uses: ./.github/actions/wafflify-wasm
-      - name: Install shared network artifact
-        id: network-artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: waffle-network-artifact
-          path: packages/waffle/browser/net
-      - name: Cache pinned network translator
-        if: needs.artifacts.outputs.network_built == 'true' || needs.artifacts.outputs.network == 'true'
-        uses: actions/cache@v4
-        id: translator-cache
-        with:
-          path: .network-tools
-          key: network-translator-v1-${{ hashFiles('packages/waffle/tooling/network-translator.ts', 'packages/waffle/tooling/network-translator/**') }}
-      - name: Cache Rust toolchain and Cargo build inputs
-        if: needs.artifacts.outputs.network_built == 'true' || needs.artifacts.outputs.network == 'true'
-        uses: actions/cache@v4
-        id: rust-cache
-        with:
-          path: |
-            ~/.rustup/toolchains
-            ~/.cargo/registry
-            ~/.cargo/git
-            packages/waffle/target
-          key: ${{ runner.os }}-${{ runner.arch }}-network-rust-${{ hashFiles('packages/waffle/Cargo.lock', 'packages/waffle/rust-toolchain.toml') }}-${{ hashFiles('packages/waffle/network/**/*.rs') }}
-          restore-keys: ${{ runner.os }}-${{ runner.arch }}-network-rust-${{ hashFiles('packages/waffle/Cargo.lock', 'packages/waffle/rust-toolchain.toml') }}-
-      - uses: dtolnay/rust-toolchain@stable
-        if: needs.artifacts.outputs.network_built == 'true' || needs.artifacts.outputs.network == 'true'
-        with:
-          toolchain: 1.98.1
-          targets: wasm32-unknown-unknown
-          components: clippy,rustfmt
-      - name: Rust native, state and actual WASM tests
-        if: needs.artifacts.outputs.network_built == 'true' || needs.artifacts.outputs.network == 'true'
-        working-directory: packages/waffle
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/packages/waffle/target
-          WAFFLE_TOOL_CACHE: ${{ github.workspace }}/.network-tools
-          WAFFLE_TCP_MODULE: ${{ github.workspace }}/packages/waffle/browser/net/network.wasm
-        run: |
-          bun tooling/check-network-rust.ts
-          cargo fmt --all -- --check
-          cargo clippy --release --all-targets --features module-tests --locked -- -D warnings
-          cargo test --release -p waffle-tcp --features module-tests --locked -- --nocapture
-      - name: Verify network compiler lifecycle and raw source installation
-        if: needs.artifacts.outputs.network_built == 'true' || needs.artifacts.outputs.network == 'true'
-        working-directory: packages/waffle
-        env:
-          CARGO_TARGET_DIR: ${{ github.workspace }}/packages/waffle/target
-          WAFFLE_TOOL_CACHE: ${{ github.workspace }}/.network-tools
-        run: |
-          bun test tooling/network-translator.test.ts
-          bun tooling/network-source-smoke.ts
-      - name: Verify exact-input network artifact before installation
-        run: |
-          bun run --cwd packages/waffle tooling/build-network.ts --verify
-          echo 'WAFFLE_NETWORK_PREBUILT=1' >> "$GITHUB_ENV"
       - name: Install workspace dependencies
         id: root-install
         run: bun install --frozen-lockfile --ignore-scripts
@@ -1130,38 +1017,38 @@ jobs:
             )
           fi
           bun packages/waffle/tooling/test-stall/reporter.ts "${args[@]}" && bun run test:ci
+      - name: Simulate storage crashes from fixed seeds
+        if: needs.artifacts.outputs.simulator == 'true'
+        run: bun run test:sim
       - name: Type-check and test kernel tools and release scripts
         run: |
           bun run check:tools
           bun run --cwd packages/waffle tsc -p ../../scripts/tsconfig.json
           bun run test:tools
-      # The archive lives outside dist/: every later pack runs prepare, which rebuilds dist/.
-      - name: Pack the runtime archive
-        id: pack
-        run: |
-          rm -rf packages/waffle/.build/pack
-          bun run pack
-          shopt -s failglob
-          archives=("$PWD"/packages/waffle/.build/pack/*.tgz)
-          if [ "${#archives[@]}" -ne 1 ]; then
-            echo "::error::expected one runtime archive, found: ${archives[*]}"
-            exit 1
-          fi
-          echo "archive=${archives[0]}" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - name: Download the packed runtime archive
+        uses: actions/download-artifact@v4
         with:
-          name: waffle-runtime-tarball-${{ github.run_id }}-${{ github.run_attempt }}
-          path: ${{ steps.pack.outputs.archive }}
-          if-no-files-found: error
-          retention-days: 7
-      - run: bun run pack:check
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-archive
+      - name: Smoke test the packed archive
         env:
           TMPDIR: ${{ runner.temp }}
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
+        run: bun run pack:check "$RUNTIME_ARCHIVE"
+      - name: Check guest authority on the installed package
+        env:
+          TMPDIR: ${{ runner.temp }}
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
+        run: |
+          bun packages/waffle/scripts/test-installed.ts \
+            bun test --timeout 30000 tests/root-authority.test.ts tests/view-authority.test.ts \
+            tests/network-control-authority.test.ts tests/media-authority.test.ts \
+            tests/preview1-start-failure-intrinsics.test.ts
       - name: Node host conformance against the packed archive
         if: needs.artifacts.outputs.node_host == 'true'
         env:
           TMPDIR: ${{ runner.temp }}
-          RUNTIME_ARCHIVE: ${{ steps.pack.outputs.archive }}
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
         run: |
           test -f "$RUNTIME_ARCHIVE" || { echo "::error::runtime archive missing: '$RUNTIME_ARCHIVE'"; exit 1; }
           bun run --cwd packages/waffle test:node-host --archive "$RUNTIME_ARCHIVE"
@@ -1250,15 +1137,6 @@ jobs:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - uses: ./.github/actions/wafflify-wasm
-      - name: Install shared network artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: waffle-network-artifact
-          path: packages/waffle/browser/net
-      - name: Verify exact-input network artifact before installation
-        run: |
-          bun run --cwd packages/waffle tooling/build-network.ts --verify
-          echo 'WAFFLE_NETWORK_PREBUILT=1' >> "$GITHUB_ENV"
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run prepare:package
       - uses: actions/cache@v4
@@ -1295,12 +1173,20 @@ jobs:
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
         run: bun run test:program-sdk
+      - name: Download the packed runtime archive
+        uses: actions/download-artifact@v4
+        with:
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-archive
       - name: Build and run a C command with the installed program SDK
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
         run: bun packages/waffle/tooling/libc/program-sdk-smoke.ts --with-c-build
       - name: Run SHA-256-pinned live program release smoke
         run: bun run smoke:programs
+      - name: Check companions of the released shells and git built by the shared page module
+        run: bun tools/wafflify-companions.ts programs
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
@@ -1324,16 +1210,6 @@ jobs:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - uses: ./.github/actions/wafflify-wasm
-      - name: Install shared network artifact
-        id: network-artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: waffle-network-artifact
-          path: packages/waffle/browser/net
-      - name: Verify exact-input network artifact before installation
-        run: |
-          bun run --cwd packages/waffle tooling/build-network.ts --verify
-          echo 'WAFFLE_NETWORK_PREBUILT=1' >> "$GITHUB_ENV"
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Install native relay fixture
         if: needs.artifacts.outputs.browser == 'true'
@@ -1373,7 +1249,7 @@ jobs:
             ~/.rustup/update-hashes
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-${{ runner.arch }}-shared-rust-1.98.1-p1-false-thr-true-v1-${{ hashFiles('packages/waffle/Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-shared-rust-1.98.1-p1-false-thr-true-v1-${{ hashFiles('rust-toolchain.toml') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-shared-rust-1.98.1-p1-false-thr-true-v1-
             ${{ runner.os }}-${{ runner.arch }}-shared-rust-1.98.1-p1-true-thr-true-v1-
@@ -1416,7 +1292,7 @@ jobs:
         if: needs.artifacts.outputs.browser == 'true'
         with:
           path: ${{ runner.temp }}/rust-sysroot-fixtures
-          key: ${{ runner.os }}-rust-sysroot-fixtures-rust1.98.1-${{ hashFiles('rust-toolchain.toml', 'packages/waffle/rust-toolchain.toml', 'packages/waffle/scripts/build-rust-sysroot-fixtures.ts', 'packages/waffle/scripts/fixture-sysroot.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/scripts/wasi-libc.json', 'packages/waffle/scripts/build-wasi-libc.sh', 'tools/program-build-tools.ts', 'tools/waffle-process.cfg', 'tools/wasi-libc-install.ts', 'tools/tar-gz.ts', 'tools/ci-release-download.ts', 'packages/waffle/tests/fixtures/threads.rs', 'packages/waffle/tests/fixtures/command-cwd-rust.rs') }}
+          key: ${{ runner.os }}-rust-sysroot-fixtures-rust1.98.1-${{ hashFiles('rust-toolchain.toml', 'packages/waffle/scripts/build-rust-sysroot-fixtures.ts', 'packages/waffle/scripts/fixture-sysroot.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/scripts/wasi-libc.json', 'packages/waffle/scripts/build-wasi-libc.sh', 'tools/program-build-tools.ts', 'tools/waffle-process.cfg', 'tools/wasi-libc-install.ts', 'tools/tar-gz.ts', 'tools/ci-release-download.ts', 'packages/waffle/tests/fixtures/threads.rs', 'packages/waffle/tests/fixtures/command-cwd-rust.rs') }}
       - name: Build the Rust sysroot fixtures on cache miss
         if: needs.artifacts.outputs.browser == 'true' && steps.rust-sysroot-fixtures.outputs.cache-hit != 'true'
         run: bun packages/waffle/scripts/build-rust-sysroot-fixtures.ts "$RUNNER_TEMP/rust-sysroot-fixtures" >/dev/null
@@ -1492,6 +1368,28 @@ jobs:
           THREAD_FIXTURE_DIR: ${{ runner.temp }}/rust-sysroot-fixtures
           STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
           PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
+      - name: Download the packed runtime archive
+        if: needs.artifacts.outputs.browser == 'true'
+        uses: actions/download-artifact@v4
+        with:
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-archive
+      # The matrix above runs the repository's source. Packing rewrites it, so the suites that
+      # reach the filesystem, sockets, GPU and audio run again on the package apps install.
+      - name: Check the installed package in Chromium
+        if: needs.artifacts.outputs.browser == 'true'
+        env:
+          TMPDIR: ${{ runner.temp }}
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
+          GPU_FIXTURE_DIR: ${{ runner.temp }}/gpu-fixture
+          STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
+          PROCESS_SCRATCH_ROOT: ${{ runner.temp }}
+          STORAGE_TEST_FILTER: reopen
+        run: |
+          bun packages/waffle/scripts/test-installed.ts \
+            bun scripts/test-browser.ts --engine chromium \
+            --filter storage-browser --filter network-browser --filter gpu-browser \
+            --filter audio-browser --filter vite-audio-media
       - name: Retain browser parallel failure protocol
         if: failure() && needs.artifacts.outputs.browser == 'true'
         uses: actions/upload-artifact@v4
@@ -1528,16 +1426,6 @@ jobs:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - uses: ./.github/actions/wafflify-wasm
-      - name: Install shared network artifact
-        id: network-artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: waffle-network-artifact
-          path: packages/waffle/browser/net
-      - name: Verify exact-input network artifact before installation
-        run: |
-          bun run --cwd packages/waffle tooling/build-network.ts --verify
-          echo 'WAFFLE_NETWORK_PREBUILT=1' >> "$GITHUB_ENV"
       - run: bun install --frozen-lockfile --ignore-scripts
       # Both the libc and browser gates run the relay binary; the Python gates do not.
       - name: Install native relay fixture
@@ -1591,7 +1479,7 @@ jobs:
             ~/.rustup/update-hashes
             ~/.cargo/registry
             ~/.cargo/git
-          key: ${{ runner.os }}-${{ runner.arch }}-shared-rust-1.98.1-p1-false-thr-true-v1-${{ hashFiles('packages/waffle/Cargo.lock', 'rust-toolchain.toml') }}
+          key: ${{ runner.os }}-${{ runner.arch }}-shared-rust-1.98.1-p1-false-thr-true-v1-${{ hashFiles('rust-toolchain.toml') }}
           restore-keys: |
             ${{ runner.os }}-${{ runner.arch }}-shared-rust-1.98.1-p1-false-thr-true-v1-
             ${{ runner.os }}-${{ runner.arch }}-shared-rust-1.98.1-p1-true-thr-true-v1-
@@ -1610,7 +1498,7 @@ jobs:
         if: needs.artifacts.outputs.browser == 'true'
         with:
           path: ${{ runner.temp }}/rust-sysroot-fixtures
-          key: ${{ runner.os }}-rust-sysroot-fixtures-rust1.98.1-${{ hashFiles('rust-toolchain.toml', 'packages/waffle/rust-toolchain.toml', 'packages/waffle/scripts/build-rust-sysroot-fixtures.ts', 'packages/waffle/scripts/fixture-sysroot.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/scripts/wasi-libc.json', 'packages/waffle/scripts/build-wasi-libc.sh', 'tools/program-build-tools.ts', 'tools/waffle-process.cfg', 'tools/wasi-libc-install.ts', 'tools/tar-gz.ts', 'tools/ci-release-download.ts', 'packages/waffle/tests/fixtures/threads.rs', 'packages/waffle/tests/fixtures/command-cwd-rust.rs') }}
+          key: ${{ runner.os }}-rust-sysroot-fixtures-rust1.98.1-${{ hashFiles('rust-toolchain.toml', 'packages/waffle/scripts/build-rust-sysroot-fixtures.ts', 'packages/waffle/scripts/fixture-sysroot.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/scripts/wasi-libc.json', 'packages/waffle/scripts/build-wasi-libc.sh', 'tools/program-build-tools.ts', 'tools/waffle-process.cfg', 'tools/wasi-libc-install.ts', 'tools/tar-gz.ts', 'tools/ci-release-download.ts', 'packages/waffle/tests/fixtures/threads.rs', 'packages/waffle/tests/fixtures/command-cwd-rust.rs') }}
       - uses: actions/cache@v4
         id: group-fixture
         if: needs.artifacts.outputs.libc_or_browser == 'true'
@@ -1628,7 +1516,7 @@ jobs:
         if: needs.artifacts.outputs.libc == 'true'
         with:
           path: ${{ runner.temp }}/libc-fixtures
-          key: ${{ runner.os }}-libc-sdk35-bun${{ env.BUN_VERSION }}-rust1.98.1-${{ hashFiles('rust-toolchain.toml', 'packages/waffle/rust-toolchain.toml', 'tools/program-build-tools.ts', 'tools/waffle-process.cfg', 'tools/program-fork-verifier.ts', 'tools/program-fork-wasm.ts', 'packages/waffle/memory/wasm-format.ts', 'tools/program-optimize.ts', 'tools/linked-artifacts.ts', 'tools/linked-imports.ts', 'packages/waffle/tooling/vfs-guest.ts', 'packages/waffle/scripts/build-wasi-libc.sh', 'packages/waffle/tooling/test-wasi-libc.ts', 'packages/waffle/tooling/libc/socket-fixtures.ts', 'packages/waffle/tooling/libc/fixtures.ts', 'packages/waffle/tooling/libc/threads.ts', 'packages/waffle/scripts/build-rust-sysroot-fixtures.ts', 'packages/waffle/scripts/fixture-sysroot.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/scripts/wasi-libc.json', 'tools/tar-gz.ts', 'tools/ci-release-download.ts', 'tools/wasi-libc-install.ts', 'tools/wasi-cxx-sysroot-outputs.txt', 'packages/waffle/cmake/**', 'packages/waffle/tests/fixtures/wasm-start-section.ts', 'packages/waffle/tests/signal-libc-runtime.ts', 'packages/waffle/tests/signal-libc-tooling.ts', 'packages/waffle/tests/fork-libc-tooling.ts', 'packages/waffle/tests/continuation-fork-tooling.ts', '.github/actions/program-optimizer/action.yml', 'packages/waffle/tests/fixtures/**/*.c', 'packages/waffle/tests/fixtures/**/*.h', 'packages/waffle/tests/fixtures/**/*.rs') }}
+          key: ${{ runner.os }}-libc-sdk35-bun${{ env.BUN_VERSION }}-rust1.98.1-${{ hashFiles('rust-toolchain.toml', 'tools/program-build-tools.ts', 'tools/waffle-process.cfg', 'tools/program-fork-verifier.ts', 'tools/program-fork-wasm.ts', 'packages/waffle/memory/wasm-format.ts', 'tools/program-optimize.ts', 'tools/linked-artifacts.ts', 'tools/linked-imports.ts', 'packages/waffle/tooling/vfs-guest.ts', 'packages/waffle/scripts/build-wasi-libc.sh', 'packages/waffle/tooling/test-wasi-libc.ts', 'packages/waffle/tooling/libc/socket-fixtures.ts', 'packages/waffle/tooling/libc/fixtures.ts', 'packages/waffle/tooling/libc/threads.ts', 'packages/waffle/scripts/build-rust-sysroot-fixtures.ts', 'packages/waffle/scripts/fixture-sysroot.ts', 'packages/waffle/scripts/owned-command.ts', 'packages/waffle/scripts/wasi-libc.json', 'tools/tar-gz.ts', 'tools/ci-release-download.ts', 'tools/wasi-libc-install.ts', 'tools/wasi-cxx-sysroot-outputs.txt', 'packages/waffle/cmake/**', 'packages/waffle/tests/fixtures/wasm-start-section.ts', 'packages/waffle/tests/signal-libc-runtime.ts', 'packages/waffle/tests/signal-libc-tooling.ts', 'packages/waffle/tests/fork-libc-tooling.ts', 'packages/waffle/tests/continuation-fork-tooling.ts', '.github/actions/program-optimizer/action.yml', 'packages/waffle/tests/fixtures/**/*.c', 'packages/waffle/tests/fixtures/**/*.h', 'packages/waffle/tests/fixtures/**/*.rs') }}
       - uses: actions/cache@v4
         if: needs.artifacts.outputs.libc == 'true' && steps.fixtures.outputs.cache-hit != 'true'
         with:
@@ -1770,6 +1658,11 @@ jobs:
             sudo apt-get install -y --no-install-recommends "${ubuntu[@]}" pkg-config libexpat1-dev
           fi
           bun run test:wayland-sdk
+      - name: Download the packed runtime archive
+        uses: actions/download-artifact@v4
+        with:
+          name: waffle-runtime-tarball-${{ github.run_id }}
+          path: ${{ runner.temp }}/runtime-archive
       # The libc gate runs its process and signal fixtures on Waffle Workers in all three engines,
       # then under Node through nodeWorkers() against the packed package.
       - run: bun run test:libc
@@ -1778,6 +1671,7 @@ jobs:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
           WASI_LIBC_SCRATCH_ROOT: ${{ runner.temp }}
           WASMTIME: wasmtime
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
           WASI_LIBC_FIXTURE_CACHE: ${{ runner.temp }}/libc-fixtures
           WASI_LIBC_SYSROOT_CACHE: ${{ runner.temp }}/libc-sysroot
       - name: Identify host C compiler for pthread fixtures
@@ -1809,6 +1703,7 @@ jobs:
         run: bun run test:browser 2>&1 | tee "$RUNNER_TEMP/waffle-browser-webkit-protocol.log"
         env:
           WAFFLE_BROWSER_GROUP: serial
+          RUNTIME_ARCHIVE: ${{ runner.temp }}/runtime-archive/${{ needs.artifacts.outputs.runtime_archive }}
           GPU_FIXTURE_DIR: ${{ runner.temp }}/gpu-fixture
           MEMORY_GROUP_FIXTURE_DIR: ${{ runner.temp }}/memory-group-fixture
           THREAD_FIXTURE_DIR: ${{ runner.temp }}/rust-sysroot-fixtures
@@ -1856,16 +1751,6 @@ jobs:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - uses: ./.github/actions/wafflify-wasm
-      - name: Install shared network artifact
-        id: network-artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: waffle-network-artifact
-          path: packages/waffle/browser/net
-      - name: Verify exact-input network artifact before installation
-        run: |
-          bun run --cwd packages/waffle tooling/build-network.ts --verify
-          echo 'WAFFLE_NETWORK_PREBUILT=1' >> "$GITHUB_ENV"
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run prepare:package
       - uses: actions/cache/restore@v4
@@ -1953,17 +1838,6 @@ jobs:
       - name: Build the candidate image
         id: image
         run: bun tools/ci-relay-oci.ts build "${{ steps.relay-binary.outputs.dir }}"
-      # The kernel rows import the network module.
-      - name: Install shared network artifact
-        id: network-artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: waffle-network-artifact
-          path: packages/waffle/browser/net
-      - name: Verify exact-input network artifact before installation
-        run: |
-          bun run --cwd packages/waffle tooling/build-network.ts --verify
-          echo 'WAFFLE_NETWORK_PREBUILT=1' >> "$GITHUB_ENV"
       - name: Install workspace dependencies
         run: bun install --frozen-lockfile --ignore-scripts
       - name: Conformance rows on the candidate image
@@ -2032,14 +1906,21 @@ jobs:
       # cargo test builds the native CLI used below. Shared CI artifacts built the Wasm module.
       - name: Format, lint and test wafflify natively and for wasm32-unknown-unknown
         working-directory: crates
+        env:
+          WAFFLIFY_COMPANION_INPUTS: ${{ runner.temp }}/wafflify-companion-inputs
         run: |
+          mkdir "$WAFFLIFY_COMPANION_INPUTS"
           cargo fmt --all -- --check
           cargo clippy --locked -p wafflify -p wafflify-cli --all-targets -- -D warnings
           cargo test --locked -p wafflify -p wafflify-cli
-          cargo clippy --locked -p wafflify -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings
+          cargo test --locked -p wafflify --no-default-features --lib --test lazy
+          cargo clippy --locked -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings
           cargo clippy --locked -p wafflify-wasm --features prepare --target wasm32-unknown-unknown -- -D warnings
-      - name: Compare the shared Wafflify module with the tested native CLI
-        run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts
+      - name: Compare the shared Wafflify module with the tested native CLI and test the companion check
+        run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts tools/wafflify-companions.test.ts
+      # A page's module leaves the check of a companion to the browser.
+      - name: Check companions of the tests' programs built by the shared page module
+        run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun tools/wafflify-companions.ts tests "$RUNNER_TEMP/wafflify-companion-inputs"
       - name: Verify the static Wafflify release archive
         run: |
           out=$(mktemp -d "$RUNNER_TEMP/wafflify-assets-XXXXXX")
@@ -2086,11 +1967,9 @@ jobs:
           ARTIFACTS: ${{ needs.artifacts.result }}
           PATHS_OUTCOME: ${{ needs.artifacts.outputs.paths_outcome }}
           SELECTION_VALID: ${{ needs.artifacts.outputs.selection_valid }}
-          NETWORK_BUILT: ${{ needs.artifacts.outputs.network_built }}
           RELAY: ${{ needs.artifacts.outputs.relay }}
           RELAY_SERVER_SELECTED: ${{ needs.artifacts.outputs.relay_server }}
           WAFFLIFY_SELECTED: ${{ needs.artifacts.outputs.wafflify }}
-          NETWORK: ${{ needs.artifacts.outputs.network }}
           BROWSER_SELECTED: ${{ needs.artifacts.outputs.browser }}
           LIBC: ${{ needs.artifacts.outputs.libc }}
           NODE_HOST: ${{ needs.artifacts.outputs.node_host }}
@@ -2098,6 +1977,8 @@ jobs:
           NEED_BROWSER_WASI_SDK: ${{ needs.artifacts.outputs.need_browser_wasi_sdk }}
           PROGRAM_SDK: ${{ needs.artifacts.outputs.program_sdk }}
           SITE_SELECTED: ${{ needs.artifacts.outputs.site }}
+          SIMULATOR: ${{ needs.artifacts.outputs.simulator }}
+          RUNTIME_ARCHIVE: ${{ needs.artifacts.outputs.runtime_archive }}
           CORE: ${{ needs.core.result }}
           PROGRAM_SMOKE: ${{ needs.program-smoke.result }}
           BROWSER_PARALLEL: ${{ needs.browser-parallel.result }}
@@ -2134,6 +2015,10 @@ jobs:
             echo "::error::Complete CI requires valid check selection ($SELECTION_VALID)."
             exit 1
           fi
+          if [[ "$RUNTIME_ARCHIVE" != *.tgz ]]; then
+            echo "::error::Complete CI requires the packed runtime archive ($RUNTIME_ARCHIVE)."
+            exit 1
+          fi
           if [[ "$CORE" != success ]]; then
             echo "::error::Complete CI requires core ($CORE) to succeed."
             exit 1
@@ -2146,8 +2031,8 @@ jobs:
             fi
           }
           for flag in \
-            NETWORK_BUILT RELAY RELAY_SERVER_SELECTED WAFFLIFY_SELECTED NETWORK BROWSER_SELECTED LIBC NODE_HOST \
-            LIBC_OR_BROWSER NEED_BROWSER_WASI_SDK PROGRAM_SDK SITE_SELECTED; do
+            RELAY RELAY_SERVER_SELECTED WAFFLIFY_SELECTED BROWSER_SELECTED LIBC NODE_HOST \
+            LIBC_OR_BROWSER NEED_BROWSER_WASI_SDK PROGRAM_SDK SITE_SELECTED SIMULATOR; do
             require_bool "$flag"
           done
           any() { for v in "$@"; do [[ "$v" == true ]] && { echo true; return; }; done; echo false; }

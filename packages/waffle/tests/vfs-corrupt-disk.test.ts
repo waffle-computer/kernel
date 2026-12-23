@@ -228,6 +228,34 @@ test("eraseCorrupt of a named root that was never created does nothing", async (
   expect(peekVolume(storage, "absent-ws")).toBeUndefined()
 })
 
+test.each([
+  ["NotReadableError", Errno.EIO],
+  ["AbortError", Errno.EIO],
+  ["QuotaExceededError", Errno.ENOSPC],
+])(
+  "eraseCorrupt whose first storage lookup fails with %s reports an errno",
+  async (name, errno) => {
+    const storage = withBrowserStorage()
+    storage.setGetDirectory(() => Promise.reject(new DOMException("lookup failed", name)))
+    const err = await rejection(createBrowserWorkspacesApi().eraseCorrupt("absent-ws"))
+    expect(err).toBeInstanceOf(VfsErrnoError)
+    expect(err).toMatchObject({ errno })
+    expect(storage.locks.heldNames()).toHaveLength(0)
+  },
+)
+
+test("eraseCorrupt looks the storage up again after one NotFoundError", async () => {
+  const storage = withBrowserStorage()
+  let lookups = 0
+  storage.setGetDirectory(async () => {
+    lookups++
+    if (lookups === 1) throw new DOMException("missing", "NotFoundError")
+    return storage.opfs.handle()
+  })
+  await createBrowserWorkspacesApi().eraseCorrupt("absent-ws")
+  expect(lookups).toBeGreaterThan(1)
+})
+
 test("eraseCorrupt refuses a healthy volume with EINVAL", async () => {
   const storage = withBrowserStorage()
   await bootAndDispose("healthy-ws")

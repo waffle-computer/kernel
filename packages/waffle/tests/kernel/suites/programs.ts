@@ -1,0 +1,95 @@
+/** Runs the cases of `tests/programs` on Linux or on one of the kernels. */
+import { DASH, type ScriptCase, type TerminalCase } from "../../programs/case.ts"
+import { ENV, type Machine, programsOf, type Ran } from "../hosts/machine.ts"
+import { cPrograms, findCases, type FoundCase } from "../runner/areas.ts"
+import { Engine, Kernel, When } from "../runner/names.ts"
+import { machineFor } from "../runner/machines.ts"
+import { siteOf } from "../runner/sites.ts"
+import { longestFor, MINUTE_MS, shareOf, shares, type Suite, withThreads } from "../runner/suite.ts"
+import type { TestRun } from "../runner/test-run.ts"
+
+/** What a program left behind needs a moment to end. */
+const SETTLED_MS = 5000
+const LOOK_MS = 20
+
+async function programs(run: TestRun): Promise<void> {
+  const chosen = run.choose(withThreads(run, shareOf(run, await findCases(run.plan.wanted))))
+  if (chosen.length === 0) return
+  const machine = await machineFor(run)
+  await machine.boot()
+  if (chosen.some(({ each }) => each.python)) await machine.addPython()
+  for (const found of chosen) {
+    const { name, each } = found
+    const known = each.fails?.[run.plan.engine === Engine.Linux ? Engine.Linux : run.plan.kernel]
+    await run.test(name, () => check(machine, found, longestFor(known)), { known })
+  }
+  const wrong = await machine.audit()
+  if (wrong.length > 0)
+    await run.test("the kernel's tables afterwards", async () => wrong.join("\n"))
+  await machine.dispose()
+}
+
+async function check(
+  machine: Machine,
+  { area, shell, each }: FoundCase,
+  limitMs: number,
+): Promise<string | undefined> {
+  // The programs of its own folder come first.
+  const env = { ...each.env, PATH: `${programsOf(area)}:${each.env?.PATH ?? ENV.PATH}` }
+  const own = { limitMs, ...each, env }
+  const problem =
+    "script" in own ? await runScript(machine, shell, own) : await runTerminal(machine, own)
+  return problem ?? (await leftOver(machine))
+}
+async function runScript(
+  machine: Machine,
+  shell: string,
+  each: ScriptCase & { readonly limitMs: number },
+): Promise<string | undefined> {
+  const { script, env, input, status = 0, out, files = {}, limitMs } = each
+  await machine.begin(files)
+  const ran = await machine.run({ argv: [`/usr/bin/${shell}`, "-c", script], env, input, limitMs })
+  return ran.out === out && ran.status === status ? undefined : difference(each, status, ran)
+}
+async function runTerminal(machine: Machine, each: TerminalCase): Promise<string | undefined> {
+  await machine.begin({})
+  const terminal = await machine.open(each.argv ?? DASH, each.env)
+  try {
+    await each.talk(terminal)
+  } catch (error) {
+    return `${String(error)}\n${await machine.describe()}`.trimEnd()
+  } finally {
+    await terminal.close()
+  }
+  return undefined
+}
+function difference({ script, out }: ScriptCase, status: number, ran: Ran): string {
+  const parts = [`script:   ${script}`]
+  if (ran.out !== out)
+    parts.push(`expected: ${JSON.stringify(out)}`, `got:      ${JSON.stringify(ran.out)}`)
+  if (ran.status !== status) parts.push(`expected status ${status}, got ${ran.status}`)
+  if (ran.err) parts.push(`errors:   ${JSON.stringify(ran.err)}`)
+  return parts.join("\n")
+}
+async function leftOver(machine: Machine): Promise<string | undefined> {
+  const until = performance.now() + SETTLED_MS
+  for (;;) {
+    const left = await machine.left()
+    if (left.length === 0) return undefined
+    if (performance.now() > until) return `left behind: ${left.join(", ")}`
+    await Bun.sleep(LOOK_MS)
+  }
+}
+
+const suite: Suite = {
+  about: "The cases of tests/programs: scripts, C programs and terminals, with the output of Linux",
+  engines: Object.values(Engine),
+  kernels: Object.values(Kernel),
+  parts: shares(4),
+  limitMs: 10 * MINUTE_MS,
+  when: When.Change,
+  site: siteOf,
+  guests: async (wanted) => cPrograms(await findCases(wanted)),
+  run: programs,
+}
+export default suite

@@ -110,7 +110,10 @@ export interface Around {
   unknown(directory: number): number
 }
 
-/** Where a path is: `length` bytes from `path` on in `view`, whose memory ends at `limit`. It is not empty. */
+/**
+ * Where a path is: `length` bytes from `path` on in `view`, whose memory ends at `limit`. It is not empty. It is read more
+ * than once, and what was found is remembered for these bytes, so nobody may change them meanwhile, see `take`.
+ */
 export interface Lookup {
   readonly who: Int32Array
   /** The last name of a path, as words. What is left of the last one is zero. */
@@ -119,6 +122,8 @@ export interface Lookup {
   readonly text: DataView
   /** Its length, or -errno. */
   put(path: string): number
+  /** Copies a path out of a memory that others may change at any moment. The copy begins at 0, ends at `TEXT_LIMIT` and lasts until the next one. */
+  take(view: DataView, path: number, length: number): DataView
   /** The inode, -errno or `NAMELESS`. `follow` is 1 or 0. */
   find(view: DataView, limit: number, dir: number, path: number, length: number, follow: number): number
   /** The directory of the last name, -errno or `NAMELESS`. The name goes to `name` and what it is to `who`. It may be a computed one. */
@@ -156,13 +161,15 @@ export function makeLookup(w: Int32Array, layout: Layout, around: Around): Looku
   const nameBytes = new Uint8Array(name.buffer)
   const kept = new Int32Array(Entry.WORDS << ENTRY_BITS)
   const text = new DataView(new ArrayBuffer(TEXT_LIMIT))
+  /** Apart from `text`, which the links on the way of this very path use. */
+  const taken = new DataView(new ArrayBuffer(TEXT_LIMIT))
   /** One for each link that leads to the next. */
   const targets = [text]
   const fence = new Int32Array(new SharedArrayBuffer(4))
   const pair = new Int32Array(2)
   const pairFloat = new Float64Array(pair.buffer)
   who[Who.SELF] = -1
-  return { who, name, text, put, find, parent, entry, missing, isComputed, computedLeaf, bucketOf, above, readLink: (ino) => readLink(ino, text), may, refusal }
+  return { who, name, text, put, take, find, parent, entry, missing, isComputed, computedLeaf, bucketOf, above, readLink: (ino) => readLink(ino, text), may, refusal }
 
   function put(path: string): number {
     return putInto(text, path)
@@ -172,6 +179,13 @@ export function makeLookup(w: Int32Array, layout: Layout, around: Around): Looku
     if (length > LONGEST_PATH) return -Errno.NAMETOOLONG
     for (let i = 0; i < length; i++) to.setUint8(i, path.charCodeAt(i))
     return length || -Errno.NOENT
+  }
+
+  function take(view: DataView, path: number, length: number): DataView {
+    let at = 0
+    for (; at + 4 <= length; at += 4) taken.setInt32(at, view.getInt32(path + at, true), true)
+    for (; at < length; at++) taken.setUint8(at, view.getUint8(path + at))
+    return taken
   }
 
   function find(view: DataView, limit: number, dir: number, path: number, length: number, follow: number): number {

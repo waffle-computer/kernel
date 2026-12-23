@@ -19,13 +19,17 @@
 //! every push and pop.
 
 use crate::abi::{self, Mode, chunk, header, record};
+use crate::reencode::Remap;
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::cell::Cell;
-use wasm_encoder::reencode::{Reencode, RoundtripReencoder};
+use wasm_encoder::reencode::Reencode;
 use wasm_encoder::{BlockType, Encode, Function, Instruction, MemArg, MemArgTarget};
 use wasmparser::ValType;
+
+mod sleep;
+pub use sleep::prepare_sleep;
 
 /// The largest record the pass emits: one frame's saved values, or the globals image. A larger
 /// one is rejected (`record-too-large`); it is also the most a single growth asks for.
@@ -64,7 +68,7 @@ pub enum RuntimeError {
 }
 
 pub fn encode_type(ty: ValType) -> Result<wasm_encoder::ValType, RuntimeError> {
-    RoundtripReencoder
+    Remap::identity()
         .val_type(ty)
         .map_err(|_| RuntimeError::Unencodable(ty))
 }
@@ -78,7 +82,7 @@ pub fn zero(ty: ValType) -> Result<Instruction<'static>, RuntimeError> {
         ValType::F64 => Instruction::F64Const(0.0f64.into()),
         ValType::V128 => Instruction::V128Const(0),
         ValType::Ref(reference) => {
-            let heap = RoundtripReencoder
+            let heap = Remap::identity()
                 .heap_type(reference.heap_type())
                 .map_err(|_| RuntimeError::Unencodable(ty))?;
             Instruction::RefNull(heap)
@@ -642,32 +646,118 @@ pub const MEMORY_GROW_FAILED: i32 = -1;
 /// Smallest `len` the leaf accepts: the arena header, the first chunk's header and one trailer.
 pub const MIN_ARENA_BYTES: u32 = header::BYTES + chunk::BYTES + record::TRAILER_BYTES;
 
+// Both suspend and sleep preflight receive the same first two arguments.
+const ARENA: u32 = 0;
+const LEN: u32 = 1;
+
+fn first_chunk() -> [Instruction<'static>; 3] {
+    [
+        Instruction::LocalGet(ARENA),
+        Instruction::I32Const(header::BYTES as i32),
+        Instruction::I32Add,
+    ]
+}
+
+fn first_capacity() -> [Instruction<'static>; 3] {
+    [
+        Instruction::LocalGet(LEN),
+        Instruction::I32Const(header::BYTES as i32),
+        Instruction::I32Sub,
+    ]
+}
+
+fn invalid_arena_extent(code: &mut Vec<Instruction<'static>>) {
+    // `len` must hold both headers and one trailer, and `arena + len` must not wrap.
+    code.extend([
+        Instruction::LocalGet(LEN),
+        Instruction::I32Const(MIN_ARENA_BYTES as i32),
+        Instruction::I32LtU,
+        Instruction::LocalGet(ARENA),
+        Instruction::I32Const(u32::MAX as i32),
+        Instruction::LocalGet(LEN),
+        Instruction::I32Sub,
+        Instruction::I32GtU,
+        Instruction::I32Or,
+    ]);
+}
+
+fn initialize_arena(code: &mut Vec<Instruction<'static>>) {
+    let field = |offset: u32, value: Instruction<'static>| {
+        [
+            Instruction::LocalGet(ARENA),
+            value,
+            Instruction::I32Store(memarg(offset)),
+        ]
+    };
+    code.extend(field(
+        header::MAGIC,
+        Instruction::I32Const(abi::ARENA_MAGIC as i32),
+    ));
+    code.extend(field(
+        header::ABI_REVISION,
+        Instruction::I32Const(abi::ABI_REVISION as i32),
+    ));
+    code.extend(field(header::GENERATION, Instruction::I32Const(0)));
+    code.push(Instruction::LocalGet(ARENA));
+    code.extend(first_chunk());
+    code.push(Instruction::I32Store(memarg(header::FIRST_CHUNK_BASE)));
+    code.push(Instruction::LocalGet(ARENA));
+    code.extend(first_capacity());
+    code.push(Instruction::I32Store(memarg(header::FIRST_CHUNK_CAPACITY)));
+    code.extend(field(header::TOP, Instruction::I32Const(0)));
+    code.extend(field(header::TOP_CHUNK_BASE, Instruction::I32Const(0)));
+    code.extend(field(header::SPARE_HEAD, Instruction::I32Const(0)));
+    code.extend(field(
+        header::BYTES + chunk::PREVIOUS_BASE,
+        Instruction::I32Const(0),
+    ));
+    code.extend(field(
+        header::BYTES + chunk::PREVIOUS_TOP,
+        Instruction::I32Const(0),
+    ));
+    code.push(Instruction::LocalGet(ARENA));
+    code.extend(first_capacity());
+    code.push(Instruction::I32Store(memarg(
+        header::BYTES + chunk::CAPACITY,
+    )));
+    code.extend(field(
+        header::BYTES + chunk::NEXT_SPARE,
+        Instruction::I32Const(0),
+    ));
+}
+
+fn header_mismatch(code: &mut Vec<Instruction<'static>>) {
+    // A later fork: the same buffer, under the same ABI.
+    code.extend([
+        Instruction::LocalGet(ARENA),
+        Instruction::I32Load(memarg(header::MAGIC)),
+        Instruction::I32Const(abi::ARENA_MAGIC as i32),
+        Instruction::I32Ne,
+        Instruction::LocalGet(ARENA),
+        Instruction::I32Load(memarg(header::ABI_REVISION)),
+        Instruction::I32Const(abi::ABI_REVISION as i32),
+        Instruction::I32Ne,
+        Instruction::I32Or,
+        Instruction::LocalGet(ARENA),
+        Instruction::I32Load(memarg(header::FIRST_CHUNK_BASE)),
+    ]);
+    code.extend(first_chunk());
+    code.extend([
+        Instruction::I32Ne,
+        Instruction::I32Or,
+        Instruction::LocalGet(ARENA),
+        Instruction::I32Load(memarg(header::FIRST_CHUNK_CAPACITY)),
+    ]);
+    code.extend(first_capacity());
+    code.extend([Instruction::I32Ne, Instruction::I32Or]);
+}
+
 /// `wafflify.suspend(arena, len) -> i32`, replaced. In REWIND it checks that every record was
 /// consumed, sets NORMAL and returns 1. In NORMAL it validates the arena, writes the headers on
 /// the first fork (or checks them on a later one), bumps the generation, sets CAPTURE and
 /// returns 0. Any other mode traps.
 pub fn leaf(shared: &Shared) -> Function {
     let g = &shared.globals;
-    let (arena, len) = (0, 1);
-    let field = |offset: u32, value: Instruction<'static>| {
-        [
-            Instruction::LocalGet(arena),
-            value,
-            Instruction::I32Store(memarg(offset)),
-        ]
-    };
-    let first_chunk = |code: &mut Vec<Instruction<'static>>| {
-        code.extend([
-            Instruction::LocalGet(arena),
-            Instruction::I32Const(header::BYTES as i32),
-            Instruction::I32Add,
-        ]);
-    };
-    let capacity = [
-        Instruction::LocalGet(len),
-        Instruction::I32Const(header::BYTES as i32),
-        Instruction::I32Sub,
-    ];
     let mut code = Vec::new();
     mode_is(&mut code, g, Mode::Rewind, true);
     code.push(Instruction::If(BlockType::Empty));
@@ -694,101 +784,34 @@ pub fn leaf(shared: &Shared) -> Function {
         Instruction::GlobalGet(g.mode),
     ]);
     trap_if(&mut code);
-    // `len` must hold both headers and one trailer, and `arena + len` must not wrap.
-    code.extend([
-        Instruction::LocalGet(len),
-        Instruction::I32Const(MIN_ARENA_BYTES as i32),
-        Instruction::I32LtU,
-        Instruction::LocalGet(arena),
-        Instruction::I32Const(u32::MAX as i32),
-        Instruction::LocalGet(len),
-        Instruction::I32Sub,
-        Instruction::I32GtU,
-        Instruction::I32Or,
-    ]);
+    invalid_arena_extent(&mut code);
     trap_if(&mut code);
     code.extend([
-        Instruction::LocalGet(arena),
+        Instruction::LocalGet(ARENA),
         Instruction::I32Load(memarg(header::MAGIC)),
         Instruction::I32Eqz,
         Instruction::If(BlockType::Empty),
     ]);
-    code.extend(field(
-        header::MAGIC,
-        Instruction::I32Const(abi::ARENA_MAGIC as i32),
-    ));
-    code.extend(field(
-        header::ABI_REVISION,
-        Instruction::I32Const(abi::ABI_REVISION as i32),
-    ));
-    code.extend(field(header::GENERATION, Instruction::I32Const(0)));
-    code.push(Instruction::LocalGet(arena));
-    first_chunk(&mut code);
-    code.push(Instruction::I32Store(memarg(header::FIRST_CHUNK_BASE)));
-    code.push(Instruction::LocalGet(arena));
-    code.extend(capacity.clone());
-    code.push(Instruction::I32Store(memarg(header::FIRST_CHUNK_CAPACITY)));
-    code.extend(field(header::TOP, Instruction::I32Const(0)));
-    code.extend(field(header::TOP_CHUNK_BASE, Instruction::I32Const(0)));
-    code.extend(field(header::SPARE_HEAD, Instruction::I32Const(0)));
-    code.extend(field(
-        header::BYTES + chunk::PREVIOUS_BASE,
-        Instruction::I32Const(0),
-    ));
-    code.extend(field(
-        header::BYTES + chunk::PREVIOUS_TOP,
-        Instruction::I32Const(0),
-    ));
-    code.push(Instruction::LocalGet(arena));
-    code.extend(capacity.clone());
-    code.push(Instruction::I32Store(memarg(
-        header::BYTES + chunk::CAPACITY,
-    )));
-    code.extend(field(
-        header::BYTES + chunk::NEXT_SPARE,
-        Instruction::I32Const(0),
-    ));
+    initialize_arena(&mut code);
     code.push(Instruction::Else);
-    // A later fork: the same buffer, under the same ABI.
-    code.extend([
-        Instruction::LocalGet(arena),
-        Instruction::I32Load(memarg(header::MAGIC)),
-        Instruction::I32Const(abi::ARENA_MAGIC as i32),
-        Instruction::I32Ne,
-        Instruction::LocalGet(arena),
-        Instruction::I32Load(memarg(header::ABI_REVISION)),
-        Instruction::I32Const(abi::ABI_REVISION as i32),
-        Instruction::I32Ne,
-        Instruction::I32Or,
-        Instruction::LocalGet(arena),
-        Instruction::I32Load(memarg(header::FIRST_CHUNK_BASE)),
-    ]);
-    first_chunk(&mut code);
-    code.extend([
-        Instruction::I32Ne,
-        Instruction::I32Or,
-        Instruction::LocalGet(arena),
-        Instruction::I32Load(memarg(header::FIRST_CHUNK_CAPACITY)),
-    ]);
-    code.extend(capacity);
-    code.extend([Instruction::I32Ne, Instruction::I32Or]);
+    header_mismatch(&mut code);
     trap_if(&mut code);
     code.push(Instruction::End);
     code.extend([
-        Instruction::LocalGet(arena),
-        Instruction::LocalGet(arena),
+        Instruction::LocalGet(ARENA),
+        Instruction::LocalGet(ARENA),
         Instruction::I32Load(memarg(header::GENERATION)),
         Instruction::I32Const(1),
         Instruction::I32Add,
         Instruction::I32Store(memarg(header::GENERATION)),
-        Instruction::LocalGet(arena),
+        Instruction::LocalGet(ARENA),
         Instruction::GlobalSet(g.arena),
     ]);
-    first_chunk(&mut code);
+    code.extend(first_chunk());
     code.extend([
         Instruction::GlobalSet(g.chunk),
-        Instruction::LocalGet(arena),
-        Instruction::LocalGet(len),
+        Instruction::LocalGet(ARENA),
+        Instruction::LocalGet(LEN),
         Instruction::I32Add,
         Instruction::GlobalSet(g.limit),
         Instruction::GlobalGet(g.chunk),
@@ -1154,6 +1177,27 @@ pub fn chunk_pages(largest_record: u32) -> u32 {
     (largest_record + 2 * chunk::BYTES).div_ceil(PAGE_BYTES)
 }
 
+// Convert a newly allocated page index to its byte address and trim the final
+// chunk if its exclusive end would otherwise wrap at 4 GiB.
+fn grown_chunk(code: &mut Vec<Instruction<'static>>, base: u32, capacity: u32, pages: u32) {
+    code.extend([
+        Instruction::LocalGet(base),
+        Instruction::I32Const(PAGE_SHIFT as i32),
+        Instruction::I32Shl,
+        Instruction::LocalTee(base),
+        Instruction::I32Const((pages << PAGE_SHIFT) as i32),
+        Instruction::LocalTee(capacity),
+        Instruction::I32Add,
+        Instruction::I32Eqz,
+        Instruction::If(BlockType::Empty),
+        Instruction::LocalGet(capacity),
+        Instruction::I32Const(chunk::BYTES as i32),
+        Instruction::I32Sub,
+        Instruction::LocalSet(capacity),
+        Instruction::End,
+    ]);
+}
+
 /// `grow(need)`: makes the current chunk a fresh one.
 ///
 /// Every chunk it makes has one size, [`chunk_pages`] of `largest_record`, the largest record
@@ -1203,22 +1247,9 @@ pub fn grow(shared: &Shared, largest_record: u32) -> Function {
         Instruction::GlobalSet(g.mode),
         Instruction::Return,
         Instruction::End,
-        Instruction::LocalGet(base),
-        Instruction::I32Const(PAGE_SHIFT as i32),
-        Instruction::I32Shl,
-        Instruction::LocalTee(base),
-        Instruction::I32Const((pages << PAGE_SHIFT) as i32),
-        Instruction::LocalTee(capacity),
-        Instruction::I32Add,
-        Instruction::I32Eqz,
-        Instruction::If(BlockType::Empty),
-        Instruction::LocalGet(capacity),
-        Instruction::I32Const(chunk::BYTES as i32),
-        Instruction::I32Sub,
-        Instruction::LocalSet(capacity),
-        Instruction::End,
-        Instruction::End,
     ]);
+    grown_chunk(&mut code, base, capacity, pages);
+    code.push(Instruction::End);
     code.extend([
         Instruction::LocalGet(base),
         Instruction::GlobalGet(g.chunk),

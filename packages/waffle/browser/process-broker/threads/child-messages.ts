@@ -39,9 +39,9 @@ export interface MainChildMessageHost {
   stopSafely(child: RuntimeChild): void
 }
 
-function handleControlAllocation<T extends RuntimeWorkerRequest>(
-  deps: MainChildMessageHost,
-  child: RuntimeChild,
+export function handleControlAllocation<T extends RuntimeWorkerRequest>(
+  deps: Pick<MainChildMessageHost, "pipeReturns">,
+  child: import("./main-launch.js").MainImage,
   options: WorkerLaunchOptions<T>,
   data: Extract<
     RuntimeWorkerMessage,

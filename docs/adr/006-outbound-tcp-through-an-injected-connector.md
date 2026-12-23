@@ -6,7 +6,7 @@ Accepted on 2026-10-31. The helper now takes the connector as `egress.connect`. 
 
 ## Decision
 
-Browser Waffle keeps its Rust network module virtual-only and accepts an optional page-owned
+Browser Waffle keeps its own network virtual-only and accepts an optional page-owned
 `NetConnect` function on `RuntimeNetwork.createHelper`. Loopback names and addresses always use the
 existing virtual namespace. A non-loopback connect uses the injected connector only when the helper
 was explicitly configured; otherwise it returns the existing `ENOTSUP` result.

@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { NetHelper, NetNamespace } from "../browser/net/helper.js"
+import type { NetNamespaceOptions } from "../browser/net/namespace.js"
 import { EVENTTYPE_FD_WRITE, EVENTTYPE_FD_STATE } from "../core/wasi/constants.js"
 import { PollEvent } from "../core/wasi/poll-event.js"
 import { pollEventFlags } from "../core/wasi/poll-state.js"
@@ -7,7 +8,7 @@ import { NetHost } from "../browser/net/host.js"
 import { NetRequestType, type NetRequest, READ_COUNT_BYTES } from "../browser/net/protocol.js"
 import { createRing, RingReader } from "../browser/net/ring.js"
 import { attachPreview1Sockets } from "../browser/preview1-socket.js"
-import { ECONNRESET, EIO, ENOMEM, EPIPE, SUCCESS } from "../core/control/errno.js"
+import { ECONNRESET, EIO, ENOBUFS, ENOMEM, EPIPE, SUCCESS } from "../core/control/errno.js"
 import { Wasi } from "../core/wasi.js"
 import {
   CONTROL_GRANT_STATE_BYTES,
@@ -16,6 +17,7 @@ import {
   installSharedControlAllocator,
 } from "../memory/control.js"
 import { guestFunction, guestModule } from "./fixtures/publication-wasm.js"
+import { scarceMemory } from "./fixtures/scarce-memory.js"
 import { TestVfs } from "./vfs-test-fs.js"
 
 const module = guestModule("wasi_snapshot_preview1", [
@@ -32,8 +34,8 @@ const SENTINEL = 0xabcdef
 const address = { host: "127.0.0.1", port: 32168 }
 const payload = new Uint8Array([42])
 
-async function fixture(resetOnSecondWrite = false) {
-  const ns = await NetNamespace.create()
+async function fixture(resetOnSecondWrite = false, network?: NetNamespaceOptions) {
+  const ns = await NetNamespace.create(undefined, network)
   const ring = createRing()
   const reader = new RingReader(ring)
   const clientRing = createRing()
@@ -206,6 +208,34 @@ test("sock_send returns partial progress and leaves the reset for the next call"
     await f.changed(before)
     expect(f.read(fd)).toBe(SUCCESS)
     expect(f.count()).toBe(0)
+  } finally {
+    f.close()
+  }
+})
+
+test("sends with no memory return ENOBUFS or their progress, and the socket keeps working", async () => {
+  const memory = scarceMemory()
+  const f = await fixture(false, memory)
+  try {
+    expect(f.accept()).toBe(SUCCESS)
+    const fd = f.count()
+    memory.runOut()
+    expect(f.send(fd)).toBe(ENOBUFS)
+    expect(f.write(fd, 2)).toBe(ENOBUFS)
+    expect(f.poll(fd, EVENTTYPE_FD_STATE)).toMatchObject({ errno: SUCCESS, error: SUCCESS })
+    // The first vector goes; the second finds no memory.
+    memory.runOut(1)
+    expect(f.send(fd, 2)).toBe(SUCCESS)
+    expect(f.count()).toBe(1)
+    memory.runOut(1)
+    expect(f.write(fd, 2)).toBe(SUCCESS)
+    expect(f.count()).toBe(1)
+    memory.restore()
+    expect(f.write(fd, 2)).toBe(SUCCESS)
+    expect(f.count()).toBe(2)
+    await f.deliver()
+    expect(f.read(fd)).toBe(SUCCESS)
+    expect(f.byte()).toBe(payload[0]!)
   } finally {
     f.close()
   }

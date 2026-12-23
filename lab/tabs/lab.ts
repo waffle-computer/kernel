@@ -3,6 +3,7 @@ import { cp, mkdtemp, rm } from "node:fs/promises"
 import type { Page } from "playwright"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { GUESTS, PROGRAMS, SCRATCH, WAFFLIFY } from "../combined/places.ts"
+import { CHECKED } from "../files/checked.ts"
 import { buildBrowserBundle, resolveWafflePackageRoot } from "../home/scoreboard/lib/waffle-bundle.ts"
 import { type Engine, ISOLATED, openTabs, type Tabs } from "./browser.ts"
 
@@ -21,7 +22,7 @@ export interface TabsLab extends Tabs {
 }
 
 export async function buildTabs(out: string): Promise<void> {
-  const built = await Bun.build({ entrypoints: SOURCES, outdir: out, naming: "[name].[ext]", define: { "process.env.LAB_FIVE": '""' }, target: "browser", format: "esm" })
+  const built = await Bun.build({ entrypoints: SOURCES, outdir: out, naming: "[name].[ext]", define: { "process.env.LAB_FIVE": '""', ...CHECKED }, target: "browser", format: "esm" })
   if (!built.success) throw new Error(built.logs.join("\n"))
 }
 

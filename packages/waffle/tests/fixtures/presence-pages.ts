@@ -39,6 +39,7 @@ import { RuntimeStartupStage } from "../../vfs/shared/startup-stage.js"
 import type { ChannelPeer } from "../../../../tools/waffle-sim/origin/channels.ts"
 import type { FakeLocks } from "../../../../tools/waffle-sim/origin/locks.ts"
 import { ClientFiles, Origin } from "../../../../tools/waffle-sim/origin/origin.ts"
+import type { OriginTasks } from "../../../../tools/waffle-sim/origin/tasks.ts"
 import { DrivenPage } from "./driven-page.js"
 import { PresenceInbox } from "./presence-inbox.js"
 
@@ -63,13 +64,21 @@ export interface PageOptions {
 /** Where a page remembers that it led the workspace, until the site's data is cleared. */
 const LED_MARKER = `led:${WORKSPACE}`
 
+export interface WorldOptions {
+  readonly led?: boolean
+  readonly tasks?: OriginTasks
+}
+
 /** The origin, and the pages open on it. */
 export class PresenceWorld extends Origin {
   readonly pages: TestPage[] = []
 
-  /** An origin where a page led the workspace before, unless `led` says none did. */
-  constructor({ led = true }: { readonly led?: boolean } = {}) {
-    super()
+  /**
+   * An origin where a page led the workspace before, unless `led` says none did. Its messages and
+   * lock grants run on `tasks`, or on this realm's own queues.
+   */
+  constructor({ led = true, tasks }: WorldOptions = {}) {
+    super(tasks)
     this.led = led
   }
 
@@ -131,12 +140,16 @@ export class TestPage implements ChannelPeer {
   failOpen: Error | undefined
   /** Work a start does before its runtime asks for storage, as booting its kernel Worker is. */
   beforeStorage: Promise<void> | undefined
+  /** A runtime that has the workspace lock opens its files only once this settles. */
+  beforeFiles: Promise<void> | undefined
   /** Work the app's start still does after the runtime is ready. */
   afterReady: Promise<void> | undefined
   /** A parked runtime's reattach waits until this settles. */
   beforeReattach: Promise<void> | undefined
   /** A storage check waits for this before it reads the volume's identity. */
   beforeCheck: Promise<void> | undefined
+  /** The page hears what a storage check read only once this settles, as a busy page does. */
+  beforeCheckAnswer: Promise<void> | undefined
   /** An aborted start takes until this settles to reject. */
   slowAbort: Promise<void> | undefined
   /**
@@ -279,8 +292,8 @@ export class FakeRuntime implements LeaderRuntime {
   disposed = false
   /** The origin's lock manager when this runtime's Workers started. */
   private readonly locks: FakeLocks
-  /** The site's files when this runtime started, which its I/O Worker holds open. */
-  private readonly files: ClientFiles
+  /** The site's files, as this runtime found them when its I/O Worker opened them. */
+  private files: ClientFiles
   /** Settles once this runtime's Workers are gone, and with them its handles. */
   private readonly stop = Promise.withResolvers<void>()
   private release: (() => void) | undefined
@@ -332,13 +345,29 @@ export class FakeRuntime implements LeaderRuntime {
       })
     }
     if (abort.aborted) throw abort.reason
-    this.files.hold()
+    this.assertLockCurrent()
     onStartupStage(RuntimeStartupStage.LockAcquired)
+    await this.page.beforeFiles
+    if (abort.aborted) throw abort.reason
+    this.assertLockCurrent()
+    this.files = new ClientFiles(this.page.world)
+    this.files.hold()
     const failure = this.page.failOpen
     this.page.failOpen = undefined
     if (failure) throw failure
     this.opening = false
     onStartupStage(RuntimeStartupStage.Ready)
+  }
+
+  /**
+   * A kernel refuses a lock from before a clear that split the locks: once when it gets the lock,
+   * before its page leads, and once more in the I/O Worker that opens the files.
+   */
+  private assertLockCurrent(): void {
+    if (this.locks === this.page.world.locks) return
+    const message = "The site's data was cleared since this page first used its storage"
+    this.lose({ reason: OwnerLossReason.StorageLost, message })
+    throw new VfsOwnerLostError(message)
   }
 
   /** A filesystem leaves the page lifecycle as its shutdown begins, and stops its Workers after. */
@@ -363,7 +392,7 @@ export class FakeRuntime implements LeaderRuntime {
   /** Read whether the storage is still this runtime's own; gone, the runtime loses it. */
   private async check(): Promise<void> {
     if (this.page.beforeCheck) await this.page.beforeCheck
-    if (!this.files.open || this.files.current) return
+    if (!this.files.open || this.files.current) return this.page.beforeCheckAnswer
     this.lose({ reason: OwnerLossReason.StorageLost, message: "The volume is gone" })
     throw new VfsOwnerLostError("The volume is gone")
   }
@@ -384,16 +413,13 @@ export class FakeRuntime implements LeaderRuntime {
     await this.page.beforeReattach
     if (this.release || this.disposed) return
     const { world } = this.page
+    // After a clear that split the locks, its I/O Worker refuses the new files at once.
     const cleared = this.locks !== world.locks
     if (!cleared && (await this.lock({ ifAvailable: true }))) {
       this.files.hold()
       return
     }
-    // After a clear it finds no volume, or waits for the one a newer page holds open there.
-    const gone = cleared && world.storageHolder() === undefined
-    while (cleared && world.storageHolder() !== undefined && !this.disposed) await Bun.sleep(5)
-    if (this.disposed) throw new Error("The runtime was disposed while it waited for its volume")
-    const reason = gone ? OwnerLossReason.StorageLost : OwnerLossReason.Superseded
+    const reason = cleared ? OwnerLossReason.StorageLost : OwnerLossReason.Superseded
     this.leave({ reason, message: "The storage is not the one this page left" })
     throw new Error(reason)
   }

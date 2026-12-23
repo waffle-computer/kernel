@@ -18,7 +18,7 @@ import {
   type TtyTableWriter,
   WINSIZE_BYTES,
 } from "./table.js"
-import { TtyWaiterKind, type TtyWaiter } from "./waiters.js"
+import { setterMustWait, TtyWaiterKind, type TtyWaiter } from "./waiters.js"
 
 function fail(errno: number, message: string): ProcessError {
   return new ProcessError(errno, message)
@@ -114,15 +114,13 @@ function tryIoctlTermios(
       return { kind: "done", result: 0, payload: out }
     }
     case TtyIoctl.TCSETS:
-      return handleTcsets(access, caller, entry, payload, false, false)
     case TtyIoctl.TCSETSW:
-      return handleTcsets(access, caller, entry, payload, true, false, park)
     case TtyIoctl.TCSETSF:
-      return handleTcsets(access, caller, entry, payload, true, true, park)
+      return handleTcsets(access, caller, entry, req, payload, park)
     case TtyIoctl.TCFLSH:
       return handleTcflsh(access, caller, entry, argInt)
     case TtyIoctl.TCSBRK:
-      return handleTcsbrk(access, caller, entry, argInt, park)
+      return handleTcsbrk(access, caller, entry)
     case TtyIoctl.TCXONC:
       return handleTcxonc(access, caller, entry, argInt)
     default:
@@ -245,30 +243,9 @@ function handleTcflsh(
   return { kind: "done", result: 0 }
 }
 
-function handleTcsbrk(
-  access: TtyIoctlAccess,
-  caller: TtyCaller,
-  entry: IoctlEntry,
-  argInt: number,
-  park?: TtyParkContext,
-): TtyOpResult {
-  const pair = entry.pair
+/** A drain is done at once: a PTY has no device behind it, and Linux waits only for that. */
+function handleTcsbrk(access: TtyIoctlAccess, caller: TtyCaller, entry: IoctlEntry): TtyOpResult {
   access.checkMutateAuthorization(caller, entry)
-  if (argInt !== 0 && pair.discipline.pendingOutputBytes > 0 && pair.discipline.masterOpen) {
-    if (!park) return { kind: "done", result: -EAGAIN }
-    park.onPark()
-    pair.waiters.push({
-      kind: TtyWaiterKind.DRAIN,
-      imageKey: caller.imageKey,
-      caller,
-      role: entry.role,
-      flushInput: false,
-      park,
-      interrupted: false,
-      settled: false,
-    })
-    return { kind: "parked" }
-  }
   return { kind: "done", result: 0 }
 }
 
@@ -294,24 +271,25 @@ function handleTcsets(
   access: TtyIoctlAccess,
   caller: TtyCaller,
   entry: IoctlEntry,
+  request: number,
   payload: Uint8Array,
-  drain: boolean,
-  flushInput: boolean,
   park?: TtyParkContext,
 ): TtyOpResult {
   const pair = entry.pair
   access.checkMutateAuthorization(caller, entry)
   if (payload.byteLength < TERMIOS_BYTES) throw fail(EINVAL, "truncated termios payload")
-  const next = decodeTermios(payload)
-  if (drain && pair.discipline.pendingOutputBytes > 0 && pair.discipline.masterOpen) {
+  const termios = decodeTermios(payload)
+  const flushInput = request === TtyIoctl.TCSETSF
+  // Written output never holds a setter back, read or not. Only a write in progress does.
+  if (request !== TtyIoctl.TCSETS && setterMustWait(pair.waiters)) {
     if (!park) return { kind: "done", result: -EAGAIN }
     park.onPark()
     pair.waiters.push({
-      kind: TtyWaiterKind.DRAIN,
+      kind: TtyWaiterKind.SETTER,
       imageKey: caller.imageKey,
       caller,
       role: entry.role,
-      termios: next,
+      termios,
       flushInput,
       park,
       interrupted: false,
@@ -319,7 +297,7 @@ function handleTcsets(
     })
     return { kind: "parked" }
   }
-  const signals = access.applyTermiosDirect(pair, next, flushInput)
+  const signals = access.applyTermiosDirect(pair, termios, flushInput)
   access.afterIoProgress(pair, signals)
   return { kind: "done", result: 0 }
 }

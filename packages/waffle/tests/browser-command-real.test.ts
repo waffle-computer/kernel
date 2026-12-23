@@ -10,10 +10,12 @@ import {
   writeFileSync,
 } from "node:fs"
 import { tmpdir } from "node:os"
-import { join, resolve } from "node:path"
+import { dirname, join, resolve } from "node:path"
 import { startOwned } from "../scripts/owned-command.ts"
 import { waitForPidFile } from "./pid-file.ts"
+import { SUPERVISOR_RETIRE_MS } from "../testing/process-exit.ts"
 import { installStorageBudget } from "./browser-matrix-fixture.ts"
+import { sourceClosure } from "./helpers/source-graph.ts"
 import { testCap } from "./subprocess-caps.ts"
 
 const realTest =
@@ -42,8 +44,8 @@ const contextClosureMs = 10_000
  * launcher limit, so a supervisor that waited it out is seen in its log, not only as a hang.
  */
 const killedOwnerGraceMs = 10_000
-/** The launcher's own limit: Chromium start, the suite's closure bound and the supervisor's reap. */
-const launcherLimitMs = 45_000
+/** The launcher's own limit: Chromium's start and the suite's closure, then the supervisor's reap. */
+const launcherLimitMs = 40_000 + SUPERVISOR_RETIRE_MS
 const graceExpired = "cleanup grace; killing it"
 /** What the suite's bounded closure reports for the context its stopped Chromium never closes. */
 const closureTimedOut = "Error: Process browser resource closure did not settle during teardown"
@@ -84,12 +86,14 @@ async function stoppedChromiumCleanup({
   onRoot?.(root)
   mkdirSync(join(root, "scripts"))
   mkdirSync(join(root, "tests"))
-  mkdirSync(join(root, "testing"))
   mkdirSync(join(root, "supervisor"))
   await installStorageBudget(root)
-  for (const file of ["test-browser.ts", "browser-supervisor.ts", "owned-command.ts"])
-    copyFileSync(resolve(import.meta.dir, "../scripts", file), join(root, "scripts", file))
-  copyFileSync(resolve(import.meta.dir, "../testing/pidfd.ts"), join(root, "testing/pidfd.ts"))
+  // The real command and supervisor, with every module they import; the budget is stubbed.
+  const entries = ["scripts/test-browser.ts", "scripts/browser-supervisor.ts"]
+  for (const path of sourceClosure(entries, ["testing/storage-run-budget.ts"])) {
+    mkdirSync(dirname(join(root, path)), { recursive: true })
+    copyFileSync(resolve(import.meta.dir, "..", path), join(root, path))
+  }
   const command = readFileSync(resolve(import.meta.dir, "../scripts/browser-command.ts"), "utf8")
   const grace = forced ? String(killedOwnerGraceMs) : "65000"
   if (!command.includes('"65000"'))

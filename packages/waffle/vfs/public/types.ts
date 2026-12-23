@@ -22,16 +22,16 @@ export type { EntryVersion }
 
 export type WorkspaceId = string
 export type OperationId = string
-export const Durability = { VISIBLE: "visible", DURABLE: "durable" } as const
+export const Durability = Object.freeze({ VISIBLE: "visible", DURABLE: "durable" } as const)
 export type Durability = (typeof Durability)[keyof typeof Durability]
 
 export const MAX_BATCH_STAT_PATHS = 256
 
-export const StatManyStatus = {
+export const StatManyStatus = Object.freeze({
   OK: "ok",
   MISSING: "missing",
   ERROR: "error",
-} as const
+} as const)
 
 export type StatManyOutcome =
   | { readonly status: "ok"; readonly stat: PathStat }
@@ -485,7 +485,9 @@ export interface WorkspacesApi {
    * catalog workspace) when its mount fails `CORRUPT_DISK`, so the next boot formats it fresh.
    * Takes the workspace lock without waiting (`EBUSY` while anything holds it). A volume that
    * mounts fails `EINVAL`, as does a catalog id; a newer build's volume fails `UNSUPPORTED_FORMAT`.
-   * A volume that does not exist resolves. Fails `ENOTSUP` without OPFS volumes.
+   * A volume that does not exist resolves. Checks the OPFS root before each attempt to delete: if it
+   * has changed, fails `OWNER_LOST`, and the page needs a reload. Fails `ENOTSUP` without OPFS
+   * volumes.
    */
   eraseCorrupt(name: string): Promise<void>
   export(

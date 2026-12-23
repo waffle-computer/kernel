@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test"
 import { Head, LoadField } from "../../files/src/shared/layout.ts"
 import { SharedStore } from "../../files/src/shared/shared-store.ts"
+import { newStat, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
 import { Kernel, WaitFor } from "./kernel.ts"
 import { BLOCK_BYTES, Errno, Kept, MOST_BLOCKS, MOST_PIPES, MOST_PROCS, NONE, P, ProcState, WORD_BYTES } from "./layout.ts"
 import { FIRST_PROCESS_LOAD, kernelLayout, newMemory, type Sizes } from "./memory.ts"
@@ -91,6 +92,21 @@ for (const sizes of [FEWEST, UNEVEN, {}, MOST]) {
     expect(new Set(blocks).size).toBe(blocks.length)
     expect(kernel.blockAt(Math.max(...blocks)) + BLOCK_BYTES).toBeLessThanOrEqual(at.base * WORD_BYTES)
   })
+}
+
+for (const rows of [1024, undefined, 2 ** 17]) {
+  test(`${rows ?? "the usual"} files: a file for every row`, () => {
+    const { at, memory } = newKernel({ rows })
+    const store = new SharedStore(memory, at, WORKER)
+    const create = (n: number): number => store.open(ROOT_INO, `/${n}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    let made = 0
+    let handle = create(made)
+    for (; handle >= 0; handle = create(++made)) store.close(handle)
+    expect(handle).toBe(-Errno.NOSPC)
+    // The first row means "none", and the second is the root.
+    expect(made).toBe(at.inodes - 2)
+    expect(store.stat(ROOT_INO, `/${made - 1}`, true, newStat())).toBe(0)
+  }, LIMIT_MS)
 }
 
 test("a size that cannot be is refused", () => {

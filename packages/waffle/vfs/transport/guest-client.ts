@@ -105,6 +105,7 @@ import {
   LanePortMessage,
   WORD_GUEST_FRAME_SEQ,
   WORD_NAMESPACE_EPOCH,
+  WORD_ROOT_MOUNT,
   WORD_OWNER_EPOCH,
   WORD_PIN_DESC_ID,
   WORD_STATE,
@@ -1634,6 +1635,11 @@ export class VfsGuestClient {
   /** Current owner-published atomic namespace epoch (0 when caching is disabled). */
   get currentNamespaceEpoch(): number {
     return atomicsLoad(this.view.ctrl, WORD_NAMESPACE_EPOCH)
+  }
+
+  /** Key of the mount at `/`, or `ROOT_MOUNT_NONE`. */
+  get currentRootMount(): number {
+    return atomicsLoad(this.view.ctrl, WORD_ROOT_MOUNT)
   }
 
   /** Whether the kernel holds the current call's descriptors. */

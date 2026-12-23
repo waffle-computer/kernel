@@ -106,7 +106,7 @@ export function fixtures(): Fixture[] {
     named(["procfs-links"], { flags: FORKING.concat(LISTING, "-lwasi-emulated-signal"), objects: plain.objects.concat(FORK) }),
     named(THREADED, { group: Group.LinuxThreads, threads: true }),
     named(["libc-mmap-shared"], { group: Group.LinuxThreads, threads: true, flags: ["-lwasi-emulated-mman"] }),
-    { ...plain, name: "long-wait", group: Group.Own, source: `${import.meta.dir}/guests/long-wait.c` },
+    { ...plain, name: "long-wait", group: Group.Own, source: `${import.meta.dir}/../../packages/waffle/tests/kernel/guests/move/long-wait.c` },
     libc,
     posix,
   )

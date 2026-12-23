@@ -1,6 +1,6 @@
 /** What it costs to put an instance back, in parts, beside a new one. Runs in a Worker of the page. */
 import type { Host } from "./host.ts"
-import { type Image, PAGE } from "./program.ts"
+import { type Image, PAGE } from "../../packages/waffle/kernel/worker/program.ts"
 
 /** About what a small command writes: its stack, its variables and a page of heap. */
 const STACK_BYTES = 6000

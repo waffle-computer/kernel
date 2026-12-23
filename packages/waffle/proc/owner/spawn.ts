@@ -82,7 +82,6 @@ import {
   type ExactStagePlan,
   type ExactStageResource,
 } from "./exact-stage.js"
-import type { HeldCharges } from "./procfs.js"
 import type { OwnerPipeDirectory } from "./pipes/directory.js"
 import type { OwnerRequestBody, OwnerWireBinding } from "./request-codec.js"
 import type { TtyController } from "../tty/controller.js"
@@ -137,8 +136,6 @@ export interface OwnerRoot {
   readonly spawnStartReceipts: SpawnStartReceiptStore
   /** Owner-serialized `ITIMER_REAL` and POSIX `timer_create` state for this root. */
   readonly timers?: OwnerTimerStore
-  /** CPU time that waits for the owner's clock; shared by every root of the owner. */
-  readonly heldCharges?: HeldCharges
   /** Every pending signal of the root whose siginfo the owner holds. */
   readonly pendingSignals?: PendingSignals
   /** Every process's resource limits but `RLIMIT_NOFILE` (`limits/store.ts`). */
@@ -184,11 +181,11 @@ export interface OwnerForkReservation {
   limits?: ChangedLimits
 }
 
-export const ContinuationKind = {
+export const ContinuationKind = Object.freeze({
   PRIVATE: "private",
   THREADED: "threaded",
   PRE_EXEC: "pre-exec",
-} as const
+} as const)
 
 export interface DiagnosticEpoch {
   readonly slots: Int32Array
@@ -722,7 +719,11 @@ function failure(error: unknown): number {
   return -spawnError(error).errno
 }
 
-export const ContextRelease = { EXIT: "exit", FENCE: "fence", STAGE: "stage" } as const
+export const ContextRelease = Object.freeze({
+  EXIT: "exit",
+  FENCE: "fence",
+  STAGE: "stage",
+} as const)
 type ContextRelease = (typeof ContextRelease)[keyof typeof ContextRelease]
 
 /** Report every cleanup failure. Only a complete release permits a fork to return its credit. */

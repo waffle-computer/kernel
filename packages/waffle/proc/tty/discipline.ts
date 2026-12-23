@@ -198,7 +198,7 @@ export class TtyDiscipline {
     return opost && onlcr ? 2 : 1
   }
 
-  /** Apply termios immediately (caller handles TCSADRAIN/TCSAFLUSH wait/flush before calling). */
+  /** Applies termios at once. The caller waits for a blocked write and flushes input first. */
   setTermiosNow(next: Termios): readonly number[] {
     const wasCanon = this.isCanonical
     const prevVmin = this.vmin
@@ -388,6 +388,20 @@ export class TtyDiscipline {
     if (maxBytes === 0 || !this.masterOpen) return { kind: "data", bytes: EMPTY_BYTES, signals: [] }
     if (this.isCanonical) return this.readSlaveCanonical(maxBytes)
     return this.readSlaveRaw(maxBytes, timerExpired, nonBlock)
+  }
+
+  /** The predicate and completion of a blocking read, including one detached from its lane. */
+  parkedSlaveReady(maxBytes: number, timerExpired: boolean): boolean {
+    if (!this.masterOpen) return true
+    if (this.isCanonical) return this.readableCount > 0
+    if (timerExpired) return this.readableBytes > 0 || this.vmin === 0
+    if (this.vmin === 0) return this.readableBytes > 0 || this.vtime === 0
+    return this.readableBytes >= Math.min(maxBytes, this.vmin)
+  }
+
+  readParkedSlave(maxBytes: number, timerExpired: boolean, nonBlock = false): TtyReadOutcome {
+    if (!this.masterOpen) return this.readHungUpSlave(maxBytes)
+    return this.readSlave(maxBytes, timerExpired, nonBlock)
   }
 
   /**

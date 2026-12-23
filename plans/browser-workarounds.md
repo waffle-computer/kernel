@@ -47,8 +47,10 @@ while the underlying behavior persists.
   and the native waiter leaves at its own deadline, so none lingers to take a later count-1
   notify. Deadlines past the host timer limit get no backstop, like untimed waits. Used by the
   thread service's pipe and offset waits, the filesystem request-memory retirement and
-  quiescence waits (50 ms recheck), the VFS guest client's reply wait (50 ms) and the VFS kernel
-  doorbell (250 ms) in `vfs/transport/`. An earlier version shared one untimed native wait per view; review found it left
+  quiescence waits (50 ms recheck) and the VFS guest client's reply wait (50 ms) in
+  `vfs/transport/`. The VFS kernel's doorbell waits have no timeout. One interval, nominally
+  250 ms, replaces the waits of all attached lanes and serves any request it finds
+  (`DoorbellWaits` in `vfs/transport/dispatcher-state.ts`). An earlier version shared one untimed native wait per view; review found it left
   waiters that took count-1 notifies, reported notifies from before a retry, and turned zero
   timeouts async.
 - **Evidence.** Reproduced on Linux with Playwright 1.64.1, WebKit 2370 (27.2). This is the same
@@ -63,8 +65,8 @@ while the underlying behavior persists.
   browser check, which is why the teardown loops recheck and the open loops below matter.
   Scope on macOS Safari, iOS Simulator Safari, and physical iPhone is unknown.
   [Browser check](../packages/waffle/tests/wait-async-browser-runner.ts).
-- **Cost.** One host timer per pending timed wait. Teardown waits recheck every 50 ms. Each idle
-  VFS lane costs the kernel Worker one doorbell recheck pass every 250 ms.
+- **Cost.** One host timer per pending timed wait. Teardown waits recheck every 50 ms. The VFS
+  kernel has one interval for all its lanes, and each pass gives every idle lane a new wait.
 - **Removal check.** Run the browser check with the helper replaced by native timed waits on each
   supported engine; remove the helper when the native run never stalls.
 - **Open.** These `waitAsync` loops have no backstop and can still hang on WebKit when a wake is
@@ -73,14 +75,35 @@ while the underlying behavior persists.
   `waitForVfsQuiescence` (`vfs/runtime-bridge.ts`), the pipe relay (`waitChanged` in
   `proc/pipes.ts`), and the process broker and terminal input loops in `browser/`. The VFS guest
   client's untimed reply wait stalled the WebKit `threads-runtime` fd cases in about half of runs
-  (the thread service's 10 ms stdin wait lost a wake first) until it and the kernel doorbell moved
-  to the helper. Each loop rechecks its state, so a bounded
+  (the thread service's 10 ms stdin wait lost a wake first) until it moved to the helper and the
+  kernel doorbell was rechecked. Each loop rechecks its state, so a bounded
   `atomicsWaitAsyncFor` recheck would cover it. The network ring and quiescence tests replace the
   global `Atomics.waitAsync` to count or race waits, so they need a seam on the captured intrinsic
   first. Measure the idle timer cost before converting the long-lived loops.
   The GPU command ring needs fresh admission before a backstop reads a cell after
   grant sealing or service reader shutdown. Alternatively, request a recheck without
   reading the ring.
+
+## An unfinished async wait keeps its page in memory
+
+- **Site.** `pageWaits` in [page-waits.ts](../packages/waffle/proc/intrinsics/page-waits.ts), which
+  every `Atomics.waitAsync` of a page goes through. When the browser says that the page goes away for
+  good, it notifies the words its unfinished waits watch, and a wait begun later never settles. A
+  `pagehide` made by a script does nothing. Workers get the native function.
+- **Evidence.** Reproduced on Linux with Firefox 162.0.2 and
+  [reported](https://bugzilla.mozilla.org/show_bug.cgi?id=2077868). Firefox keeps an unfinished
+  wait's promise alive until the wait ends or its memory is collected. Once what runs after the wait
+  can reach that memory, neither happens, and the whole page stays: its scripts, heaps and shared
+  memory. A wait with a timeout keeps the page even without that. An idle runtime has one such wait,
+  for the end of its pipes. A console reloaded 60 times grew from 1.1 to 4.8 GB, and 60 pages were
+  still alive after Firefox was asked to free memory. Chromium freed the same pages.
+- **Limit.** A page that enters the back/forward cache keeps its waits, so a page dropped from that
+  cache is not covered. Firefox did not put a page with a runtime there in any recorded run.
+  A page without a runtime that Firefox brought back had working waits, old and new.
+  `document.open()` removes the listener: the page's waits go on working, but its end is not noticed.
+- **Cost.** A weak reference and a map entry for each unfinished wait of a page.
+- **Removal check.** Return the native function and run the page release case of the
+  [wait runner](../packages/waffle/tests/wait-async-browser-runner.ts) on every supported Firefox.
 
 ## A sleeping Worker holds up garbage collection
 
@@ -328,6 +351,25 @@ without awaiting them. Restore awaits only after the isolated and loaded link ru
   `commit_thread_stacks()` and run the pthread conformance step on WebKit at least 10 times on
   4 CPUs. Require no lost page and no Worker segfault in the kernel log, then drop the limitation
   from the guides for the engines that carry the fix.
+
+## A joined abort signal keeps its page
+
+- **Site.** A graphics session ends with its display or when it is revoked. `registerSession` in
+  [display eligibility](../packages/waffle/browser/display/eligibility.ts) keeps those two signals
+  apart instead of joining them, and a running command listens to both for as long as it runs.
+- **Evidence.** Reproduced on Linux with Playwright 1.65.2, WebKit 2388 (27.2), and with WebKit 2413. WebKit keeps a signal from `AbortSignal.any` alive while it has an abort listener and a
+  source that still exists, also after its page is gone. The listener reaches the page, the page
+  reaches the source, and neither is ever freed. A page with no Waffle code keeps every reload that
+  way: one 20 MB array, one joined signal and one listener grow by 20 MB each time, and a plain
+  signal does not. Chromium and Firefox free the page. The Waffle OS console kept one whole page
+  per reload, about 45 MB. With this one call changed it kept none. Shipped macOS Safari and iOS
+  Safari scope is unknown.
+- **Rule.** Page code can join signals for a short operation that removes its listener at the end.
+  A listener that waits for as long as the page lives belongs on an ordinary signal.
+- **Cost.** Two listeners per running command instead of one, removed when it ends.
+- **Removal check.** Join the two signals again in a console build and reload it 12 times in one tab
+  of a supported WebKit. A heap snapshot after a collection must show no window of an earlier page.
+  Bun has the same rule, so `graphics-session-release.test.ts` must pass as well.
 
 ## Reservation and thread qualification
 

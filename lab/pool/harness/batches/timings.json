@@ -1,4 +1,0 @@
-[
-  {"page": "shell", "out": "shell-steps", "limit": 420, "args": ["--timeout", "90"], "cases": [{"mode": "time", "variants": ["auto, given memory", "auto, given memory, naps"]}, {"mode": "time", "variants": ["home, given memory", "stay, given memory"]}]},
-  {"page": "pipes", "out": "pipes", "limit": 330, "args": ["--timeout", "100"]}
-]

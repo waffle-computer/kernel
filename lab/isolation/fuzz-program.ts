@@ -2,7 +2,7 @@
  * A random valid program: some hundred calls to the kernel with arguments that are often nearly right. Its memory holds
  * paths, lists of pieces, poll entries and requests to start programs, whose fields point at each other or nowhere.
  */
-import { I32, Kind, Op } from "../combined/wasm-code.ts"
+import { I32, Kind, Misc, Op, VOID } from "../combined/wasm-code.ts"
 import { build, call, constant, DROP, type Func, I64, type Import, wide } from "./module.ts"
 
 const PAGE = 65536
@@ -102,8 +102,21 @@ function oneCall(random: Random, layout: Layout, imports: readonly Import[]): nu
   return code.concat(Op.LOCAL_SET, 0, constant(RESULTS + random.below(RESULT_WORDS) * 4), Op.LOCAL_GET, 0, 0x36, 2, 0)
 }
 
-/** `all` are the imports that real programs have, with their types. */
-export function randomProgram(seed: number, all: readonly Import[]): Uint8Array<ArrayBuffer> {
+/** Paths, as addresses and lengths, and all else that a word of its memory may be. For a second thread that changes them. */
+export interface Words { readonly bytes: Uint8Array; next(): number }
+export function wordsOf(seed: number): Words {
+  const random = new Random(seed)
+  const { bytes, paths } = memoryOf(random)
+  const kinds = [() => random.of(paths)[0], () => random.of(paths)[1], () => random.below(bytes.length) & ~7, () => random.below(70), () => random.of(EDGES)]
+  return { bytes, next: () => random.of(kinds)() }
+}
+/** Puts all of the first segment to the start of the memory. */
+const fills = (length: number): number[] => constant(0).concat(constant(0), constant(length), Op.MISC, Misc.MEMORY_INIT, 0, 0)
+/**
+ * `all` are the imports that real programs have, with their types. `turns`: its memory is one that threads share, and it makes
+ * its calls so many times.
+ */
+export function randomProgram(seed: number, all: readonly Import[], turns = 0): Uint8Array<ArrayBuffer> {
   const random = new Random(seed)
   const layout = memoryOf(random)
   const usable = all.filter(({ name }) => !LEFT_OUT.has(name))
@@ -112,8 +125,11 @@ export function randomProgram(seed: number, all: readonly Import[]): Uint8Array<
   const body = calls(CALLS)
   // Its memory grows between two calls, which moves it.
   const grow = [Op.I32_CONST, 1, Op.MEMORY_GROW, 0, DROP]
-  const functions: Func[] = [{ code: random.chance(50) ? calls(CALLS >> 1).concat(grow, body) : body, locals: [I32], export: "_start" }]
+  const code = random.chance(50) ? calls(CALLS >> 1).concat(grow, body) : body
+  const isShared = turns > 0
+  const again = isShared ? fills(layout.bytes.length).concat(constant(turns), Op.LOCAL_SET, 1, Op.LOOP, VOID, code, Op.LOCAL_GET, 1, constant(1), Op.I32_SUB, Op.LOCAL_TEE, 1, Op.BR_IF, 0, Op.END) : code
+  const functions: Func[] = [{ code: again, locals: isShared ? [I32, I32] : [I32], export: "_start" }]
   if (random.chance(40)) functions.push({ code: calls(HANDLER_CALLS).concat(constant(random.below(8))), locals: [I32], results: [I32], export: "__waffle_signal_dispatch" })
   if (random.chance(20)) functions.push({ code: calls(HANDLER_CALLS).concat(constant(random.below(5))), locals: [I32], results: [I32], export: "__wafflify_state" })
-  return build({ imports, functions, pages: PAGES, data: [{ at: 0, bytes: layout.bytes }], exports: random.chance(10) ? [["_initialize", Kind.FUNCTION, imports.length]] : [] })
+  return build({ imports, functions, pages: PAGES, shared: isShared, data: [{ ...(!isShared && { at: 0 }), bytes: layout.bytes }], exports: random.chance(10) ? [["_initialize", Kind.FUNCTION, imports.length]] : [] })
 }

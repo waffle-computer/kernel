@@ -30,6 +30,10 @@ pub const FORK_RESERVE_IMPORT: &str = "fork_reserve";
 /// `runtime_proc.fork_resume() -> i32`: called after the leaf resumes.
 pub const FORK_RESUME_IMPORT: &str = "fork_resume";
 
+/// Opt-in host gate and its generated arena preflight, both returning a signed i32.
+pub const SLEEP_RESERVE_IMPORT: &str = "sleep_reserve";
+pub const PREPARE_SLEEP_EXPORT: &str = "__wafflify_prepare_sleep";
+
 /// The root export the pass wraps.
 pub const ROOT_EXPORT: &str = "_start";
 /// `__wafflify_state() -> i32`: the current [`Mode`].
@@ -161,3 +165,6 @@ pub mod record {
 /// libc's static arena: a zeroed buffer of this size and alignment that libc never touches.
 pub const STATIC_ARENA_BYTES: u32 = 64 * 1024;
 pub const STATIC_ARENA_ALIGN: u32 = 16;
+
+/// The standard name section.
+pub const NAME_SECTION: &str = "name";

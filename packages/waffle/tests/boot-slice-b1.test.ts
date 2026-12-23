@@ -17,7 +17,6 @@ import { createRuntime, createRuntimeWith, type Runtime } from "../runtime.js"
 import { splitGraph } from "../tooling/runtime-size.js"
 import { FakeLocks } from "../../../tools/waffle-sim/origin/locks.ts"
 import {
-  flushMicrotasks,
   holdLifetimeArm,
   isMainPreloadMessage,
   onLaterMacrotask,
@@ -26,7 +25,7 @@ import {
 import { manualClock } from "./fixtures/manual-clock.js"
 import { compileWat } from "./fixtures/preview1-runtime.js"
 import { swapGlobalWorker, useGlobalWorkerRestore } from "./helpers/test-worker.js"
-import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
+import { CHILD_LIMIT_MS, SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 import { guestModule, spawnImport } from "./threads-guest-module.js"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
@@ -246,10 +245,31 @@ function installBootWorkerHarness(harness: BootWorkerHarness): () => void {
   )
 }
 
+/**
+ * Keeps every root's filesystem buffers reachable until the returned call, so the garbage collector
+ * never returns their charges. Only the runtime's own release can.
+ */
+function holdRootIdentities(): () => void {
+  const create = SharedFilesystem.prototype.createPrivateIdentity
+  const held: ReturnType<typeof create>[] = []
+  const spy = spyOn(SharedFilesystem.prototype, "createPrivateIdentity")
+  spy.mockImplementation(function (this: SharedFilesystem) {
+    const identity = create.call(this)
+    held.push(identity)
+    return identity
+  })
+  return () => spy.mockRestore()
+}
+
 function createBootHarnessRuntime(options?: { readonly useOwnerLocks?: boolean }) {
   const harness = new BootWorkerHarness()
   const { clock, advance } = manualClock()
-  const restore = harness.install()
+  const restoreWorker = harness.install()
+  const releaseIdentities = holdRootIdentities()
+  const restore = () => {
+    releaseIdentities()
+    restoreWorker()
+  }
   const runtime = createRuntimeWith(
     { filesystem: { storage: "memory" } },
     {
@@ -318,18 +338,29 @@ async function expectReject(promise: Promise<unknown>, pattern: RegExp | string)
   throw new Error(`Expected promise to reject matching ${String(pattern)}`)
 }
 
-async function waitUntil(
-  predicate: () => boolean,
-  label: string,
-  timeoutMs = 5_000,
-): Promise<void> {
-  const deadline = Date.now() + timeoutMs
-  while (Date.now() < deadline) {
-    if (predicate()) return
-    await flushMicrotasks(4)
+/** Polls until `predicate` holds. The cap only ends a hang, so a slow machine never reaches it. */
+async function waitUntil(predicate: () => boolean, label: string): Promise<void> {
+  const deadline = performance.now() + CHILD_LIMIT_MS
+  while (!predicate()) {
+    if (performance.now() >= deadline) throw new Error(`Timed out waiting for: ${label}`)
     await new Promise((resolve) => setTimeout(resolve, 5))
   }
-  if (!predicate()) throw new Error(`Timed out waiting for: ${label}`)
+}
+
+/**
+ * A refused root's lane and slot table return once the filesystem kernel confirms it released the
+ * process. The caller gets its error without waiting for that reply.
+ */
+function refusedRootReleased(runtime: Runtime, holdersBefore: number): Promise<void> {
+  return waitUntil(
+    () => countFilesystemHolders(runtime) === holdersBefore,
+    `${holdersBefore} filesystem holders after the refused root`,
+  )
+}
+
+/** A rejection nothing observes fails the running test once the current macrotask has drained. */
+function reportUnhandledRejections(): Promise<void> {
+  return new Promise((resolve) => onLaterMacrotask(resolve, 0))
 }
 
 function holderKey(holder: { readonly label: string; readonly declaredBytes: number }): string {
@@ -429,11 +460,13 @@ test("createRuntime constructs zero process-owner/preview1 Workers, keeps runtim
     runtime = undefined
 
     const gate = Promise.withResolvers<void>()
+    const hostCalled = Promise.withResolvers<void>()
     let createdBroker: BrowserProcessBroker | undefined
     let disposeSpyCalls = 0
     runtime = createRuntime({
       filesystem: { storage: "memory" },
       processHost: async (hostOptions) => {
+        hostCalled.resolve()
         await gate.promise
         createdBroker = new BrowserProcessBroker(hostOptions)
         const originalDispose = createdBroker.dispose.bind(createdBroker)
@@ -446,7 +479,7 @@ test("createRuntime constructs zero process-owner/preview1 Workers, keeps runtim
     })
     const pendingProcesses = runtime.processes()
     void pendingProcesses.catch(() => {})
-    await flushMicrotasks()
+    await hostCalled.promise
     const disposing = runtime.dispose()
     gate.resolve()
     await disposing
@@ -498,9 +531,9 @@ test("cold speculative spare onerror stays local without faulting ProcessOwnerHo
     await installBytesProgram(runtime, "/bin/exit0", EXIT_ZERO_BYTES)
     const first = await runtime.run("/bin/exit0")
     expect(first.exit).toMatchObject({ kind: "exited", code: 0 })
-    await flushMicrotasks()
-    const standing = harness.spares().find((entry) => !entry.terminated)
-    expect(standing).toBeDefined()
+    const findStanding = () => harness.spares().find((entry) => !entry.terminated)
+    await waitUntil(() => findStanding() !== undefined, "a standing main spare")
+    const standing = findStanding()
 
     harness.holdTerminatedSpares = true
     standing!.deliverError("synthetic cold spare boot failure")
@@ -535,12 +568,10 @@ test("refused cwd during initProcessCwd cleans up unadopted root without leaking
       bootCase.runtime.boot("/sbin/init", { cwd: "/no-such-directory" }),
       /Path does not exist|ENOENT/,
     )
-    await flushMicrotasks(12)
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await refusedRootReleased(bootCase.runtime, beforeFsHolders)
 
     expect(bootCase.harness.workersNamed(PROCESS_OWNER_WORKER_NAME).length).toBe(1)
     expect(bootCase.harness.spares().length).toBe(1)
-    expect(countFilesystemHolders(bootCase.runtime)).toBe(beforeFsHolders)
 
     // Subsequent library command reuses the speculative cold spare cleanly.
     const ok = await bootCase.runtime.run("/sbin/init")
@@ -577,12 +608,10 @@ test("refused cwd during initProcessCwd cleans up unadopted root without leaking
 
     await expectReject(cmdCase.runtime.run("/bin/exit0"), "refused command root cwd")
     initCwdSpy.mockRestore()
-    await flushMicrotasks(12)
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await refusedRootReleased(cmdCase.runtime, beforeFsHolders)
 
     expect(cmdCase.harness.workersNamed(PROCESS_OWNER_WORKER_NAME).length).toBe(1)
     expect(cmdCase.harness.spares().length).toBe(1)
-    expect(countFilesystemHolders(cmdCase.runtime)).toBe(beforeFsHolders)
 
     const ok = await cmdCase.runtime.run("/bin/exit0")
     expect(ok.exit).toMatchObject({ kind: "exited", code: 0 })
@@ -663,15 +692,11 @@ test("runtime.dispose() during ProcessOwnerHost Web Lock handshake and cold spar
     const running = runtime.run("/bin/exit0")
     void running.catch(() => {})
 
-    const deadline = Date.now() + 5_000
-    while (
-      Date.now() < deadline &&
-      (harness.workersNamed(PROCESS_OWNER_WORKER_NAME).length === 0 ||
-        harness.spares().length === 0)
-    ) {
-      await flushMicrotasks(2)
-      await new Promise((resolve) => setTimeout(resolve, 2))
-    }
+    await waitUntil(
+      () =>
+        harness.workersNamed(PROCESS_OWNER_WORKER_NAME).length > 0 && harness.spares().length > 0,
+      "the process owner and cold spare Workers",
+    )
     expect(harness.workersNamed(PROCESS_OWNER_WORKER_NAME).length).toBe(1)
     expect(harness.spares().length).toBe(1)
 
@@ -752,8 +777,7 @@ test("runtime.boot() with graphics starts display() concurrently without specula
         hostGate.resolve()
         await expectReject(bootPromise, "process host init failed")
         displayGate.reject(new Error("late display init failed"))
-        await flushMicrotasks(10)
-        await new Promise((resolve) => setTimeout(resolve, 10))
+        await reportUnhandledRejections()
         expect(displayCalls).toBe(1)
         expect(unhandled).toEqual([])
       } finally {
@@ -766,9 +790,12 @@ test("runtime.boot() with graphics starts display() concurrently without specula
     {
       const hostGate = Promise.withResolvers<void>()
       const displayGate = Promise.withResolvers<never>()
+      const hostStarted = Promise.withResolvers<void>()
+      const displayStarted = Promise.withResolvers<void>()
       const failingRuntime = createRuntime({
         filesystem: { storage: "memory" },
         processHost: async () => {
+          hostStarted.resolve()
           await hostGate.promise
           throw new Error("late process host init failed")
         },
@@ -776,16 +803,21 @@ test("runtime.boot() with graphics starts display() concurrently without specula
       let displayCalls = 0
       const displaySpy = spyOn(failingRuntime, "display").mockImplementation(() => {
         displayCalls++
+        displayStarted.resolve()
         return displayGate.promise
       })
       try {
         const fakeSession = {} as NonNullable<Parameters<Runtime["boot"]>[1]>["graphics"]
         const bootPromise = failingRuntime.boot("/sbin/init", { graphics: fakeSession })
+        // Boot itself has started both, so `processes()` below joins its activation.
+        await Promise.all([displayStarted.promise, hostStarted.promise])
         displayGate.reject(new Error("display init failed"))
         await expectReject(bootPromise, "display init failed")
+        // Joins the activation boot started, so its rejection has reached boot's sibling too.
+        const activation = failingRuntime.processes()
         hostGate.resolve()
-        await flushMicrotasks(10)
-        await new Promise((resolve) => setTimeout(resolve, 10))
+        await expectReject(activation, "late process host init failed")
+        await reportUnhandledRejections()
         expect(displayCalls).toBe(1)
         expect(unhandled).toEqual([])
       } finally {
@@ -846,10 +878,8 @@ test("ProcessOwnerHost Worker constructor failure during runtime.boot() cleans u
     harness.failOwnerConstruction = new Error("owner worker construction refused")
 
     await expect(runtime.boot("/sbin/init")).rejects.toThrow("owner worker construction refused")
-    await flushMicrotasks(12)
-    await new Promise((resolve) => setTimeout(resolve, 25))
+    await refusedRootReleased(runtime, baselineFsHolders)
 
-    expect(countFilesystemHolders(runtime)).toBe(baselineFsHolders)
     expect(filesystemHolderBytes(runtime)).toBeLessThanOrEqual(baselineFsBytes)
     expect(harness.spares().length).toBe(0)
   } finally {

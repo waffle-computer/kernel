@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
 import { NetConnectError, type NetConnect } from "../browser/net/outbound.js"
 import {
-  encodeWireSockAddr,
   NET_DOMAIN_INET4,
   NET_DOMAIN_INET6,
   NET_DOMAIN_UNIX,
@@ -37,9 +36,9 @@ import {
   NET_TCP_NODELAY,
   NET_TYPE_STREAM,
   NET_UNIX_PATH_MAX,
-  decodeWireSockAddr,
   type WireSockAddr,
 } from "../browser/net/socket-lane-layout.js"
+import { encodeWireSockAddr, decodeWireSockAddr } from "../browser/net/wire-sock-addr.js"
 import { PAGE_PIN_TABLE_BYTES } from "../browser/net/socket-router.js"
 import {
   EACCES,

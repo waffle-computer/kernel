@@ -13,13 +13,13 @@ export interface PipeEpollReadiness {
 
 const CLOSED_GENERATION_MASK = 0x00ff_ffff
 const CLOSED_GENERATION_SHIFT = 5
-export const PipeClosedBit = {
+export const PipeClosedBit = Object.freeze({
   DISPOSED: 1,
   EOF: 2,
   READER_HANGUP: 4,
   HAS_READERS: 8,
   HIDE_HANGUP: 0x1000_0000,
-} as const
+} as const)
 
 /** `errHupSeq`: a number that changes with the pipe's generation or any of its closed bits. */
 export function closedSequence(generation: number, bits: number, hideHangup: boolean): number {

@@ -254,8 +254,6 @@ export interface RuntimeNetworkSocketHost {
    * lookups read the synthetic file.
    */
   readHosts?(signal: AbortSignal): Promise<Uint8Array>
-  /** Allow lazy promotion to a resizable ArrayBuffer on slab growth; defaults to true. */
-  readonly resizable?: boolean
 }
 
 const loadDnsForwarder = (hints: NameHints): Promise<DnsService> =>
@@ -289,10 +287,7 @@ export async function createRuntimeNetwork(
   attach?: AttachSocketScope,
   socketHost?: RuntimeNetworkSocketHost,
 ) {
-  const namespace = await NetNamespace.create(
-    assertLive,
-    socketHost?.resizable === undefined ? undefined : { resizable: socketHost.resizable },
-  )
+  const namespace = await NetNamespace.create(assertLive)
   const sockets = new KernelSocketTable(namespace)
   let router: KernelSocketRouter | undefined
   let routerPromise: Promise<KernelSocketRouter | undefined> | undefined

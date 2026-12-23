@@ -1,11 +1,10 @@
 import { bootEpochNs } from "../core/control/boot-clock.js"
 import { createWiredSupervisor } from "./support/owned-supervisor.js"
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import { KernelSocketTable, NetProtocol, NetType } from "../browser/net/endpoints.js"
 import { SocketState } from "../browser/net/net-constants.js"
 import { NetNamespace } from "../browser/net/namespace.js"
 import {
-  encodeWireSockAddr,
   NET_DOMAIN_INET4,
   NET_DOMAIN_UNIX,
   NET_DOMAIN_UNSPEC,
@@ -39,6 +38,7 @@ import {
   NET_WORD_STATE,
   NetOp,
 } from "../browser/net/socket-lane-layout.js"
+import { encodeWireSockAddr } from "../browser/net/wire-sock-addr.js"
 import {
   KernelSocketRouter,
   PAGE_PIN_TABLE_BYTES,
@@ -918,6 +918,9 @@ test("I13 68 KiB socket lane reservation: exact delta, pre-construction refusal,
 // ---------------------------------------------------------------------------
 
 test("createRuntime() pay-for-use: non-socket Wasm launch and helper-only runtime.network() allocate zero socket router pin tables", async () => {
+  // Every launch asks for its lane here, and gets none unless its program can use sockets.
+  using lanes = spyOn(SocketLaneManager.prototype, "prepare")
+  const lanesMade = () => lanes.mock.results.filter(({ value }) => value !== undefined).length
   const runtime = createRuntime()
   activeRuntimes.push(runtime)
   await installPrograms(runtime, [
@@ -938,10 +941,10 @@ test("createRuntime() pay-for-use: non-socket Wasm launch and helper-only runtim
       .snapshot()
       .holders.filter((holder) => holder.label === "control" && holder.declaredBytes === size)
       .length
-  const lanesBeforeSecondRun = countControlOfSize(NET_LANE_BYTES)
   const res2 = await runtime.run("/usr/bin/cat", ["/dev/stdin"], { stdin: enc.encode("no-net-2") })
   expect(res2.exit).toEqual({ kind: "exited", code: 0, status: 0 })
-  expect(countControlOfSize(NET_LANE_BYTES)).toBe(lanesBeforeSecondRun)
+  expect(lanes).toHaveBeenCalledTimes(2)
+  expect(lanesMade()).toBe(0)
 
   // Wait for cat's transient 4 KiB worker control buffers to settle so the pre-router count is 0.
   const deadline = performance.now() + 5_000
@@ -959,6 +962,7 @@ test("createRuntime() pay-for-use: non-socket Wasm launch and helper-only runtim
   expect(tcpRes.exit).toEqual({ kind: "exited", code: 0, status: 0 })
   expect(dec.decode(tcpRes.stdout.bytes)).toBe("lazy-ok")
   expect(countControlOfSize(PAGE_PIN_TABLE_BYTES)).toBeGreaterThanOrEqual(1)
+  expect(lanesMade()).toBe(1)
 }, 60_000)
 
 test("createRuntime() parent runtime_net socketpair inherited by child Wasm module with ZERO runtime_net imports", async () => {

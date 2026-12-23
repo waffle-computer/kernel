@@ -11,7 +11,6 @@ const WAYS: Readonly<Record<string, object>> = {
   /** The page adds Workers while others are ended. */
   usual: { workers: 5, restMs: 100, volume: "thread-kills3" },
   stages: { workers: 5, warm: 5, volume: "thread-kills1", host: { spread: "stages" } },
-  park: { workers: 24, warm: 8, wait: "park", volume: "thread-kills2", host: { spread: "stages" } },
 }
 const GIT = "export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=a GIT_AUTHOR_EMAIL=a@b.c GIT_COMMITTER_NAME=a GIT_COMMITTER_EMAIL=a@b.c"
 /** With the answers when nothing is ended. */

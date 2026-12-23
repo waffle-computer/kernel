@@ -63,6 +63,7 @@ import {
   TermiosLFlag,
   decodeTermios,
   encodeTermios,
+  TTY_OUTPUT_CAP,
   TtyIoctl,
   allocateTtyTable,
 } from "../proc/tty/table.js"
@@ -1710,7 +1711,7 @@ test("S2a-2 R2-P2 #3: background child TTY writes and termios mutations honor ch
 
     // Direction B: parent unblocks SIGTTOU (default), but child blocks SIGTTOU.
     // Client reads childSignals (suppressed=true), so child background TOSTOP write, TCSETS,
-    // AND a genuinely PARKED TCSETSW drain all SUCCEED!
+    // AND a genuinely PARKED write all SUCCEED!
     changeSignalMask(
       parentSignals.signalState,
       SignalMaskHow.UNBLOCK,
@@ -1724,18 +1725,23 @@ test("S2a-2 R2-P2 #3: background child TTY writes and termios mutations honor ch
     expect((await sendFrame(encodeClientWrite(enc.encode("ok")))).res).toBe(2)
     expect((await sendFrame(encodeClientIoctl(TtyIoctl.TCSETS, withTostop))).res).toBe(0)
 
-    // Parked TCSETSW drain: wait until lane phase explicitly reaches PARKED (5) before draining master,
-    // proving the parked retry (tryAdvanceDrain -> resolveWaiterCaller) honors child SIGTTOU state!
-    const drainFrame = encodeClientIoctl(TtyIoctl.TCSETSW, withTostop)
-    const drainId = env.guestLane.publish(drainFrame)
+    // Fill the output, then wait until the lane phase explicitly reaches PARKED (5) before draining
+    // master, proving the parked retry (tryAdvanceWrite -> resolveWaiterCaller) honors child SIGTTOU
+    // state!
+    const chunk = new Uint8Array(TTY_OUTPUT_CAP / 32).fill(0x78)
+    for (let sent = 2; sent < TTY_OUTPUT_CAP; sent += chunk.byteLength) {
+      const { res } = await sendFrame(encodeClientWrite(chunk.slice(0, TTY_OUTPUT_CAP - sent)))
+      expect(res).toBe(Math.min(chunk.byteLength, TTY_OUTPUT_CAP - sent))
+    }
+    const writeId = env.guestLane.publish(encodeClientWrite(enc.encode("y")))
     const laneState = new BigInt64Array(env.area.lane, 0, 1)
-    const parkedWord = (BigInt(drainId) << 8n) | 5n
+    const parkedWord = (BigInt(writeId) << 8n) | 5n
     const parkDeadline = Date.now() + 5000
     while (Atomics.load(laneState, 0) !== parkedWord && Date.now() < parkDeadline) {
       await new Promise((r) => setTimeout(r, 2))
     }
     expect(Atomics.load(laneState, 0)).toBe(parkedWord)
-    expect(env.guestLane.result(drainId)).toBeUndefined()
+    expect(env.guestLane.result(writeId)).toBeUndefined()
     const drained = ttys.read(
       {
         imageKey: 2,
@@ -1752,7 +1758,7 @@ test("S2a-2 R2-P2 #3: background child TTY writes and termios mutations honor ch
       true,
     )
     expect(drained.kind).toBe("done")
-    expect(await awaitGuest(drainId)).toBe(0)
+    expect(await awaitGuest(writeId)).toBe(1)
 
     const cancelId = env.guestLane.publishFixed(
       writeOwnerForkCancelFixed(env.guestLane.scratch, env.guestLane.scratchView, childPid),

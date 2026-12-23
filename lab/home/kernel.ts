@@ -7,7 +7,7 @@ import {
   BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
 } from "../abi/calls.ts"
 import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
-import { PollBit } from "../abi/imports.ts"
+import { PollBit } from "../../packages/waffle/kernel/abi/imports.ts"
 import { clearSeat, type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import {
   Access, ChildCode, EACCES, EAGAIN, EBADF, ECHILD, EEXIST, EINTR, EINVAL, EISDIR, ELOOP, ENOENT, ENOEXEC, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE,

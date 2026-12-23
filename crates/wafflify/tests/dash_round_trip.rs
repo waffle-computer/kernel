@@ -6,12 +6,13 @@ mod instrument;
 mod oracle;
 
 use host::{Host, Process};
+use oracle::synthesize_companion;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use wafflify::abi::{self, Mode};
 use wafflify::interrupt;
-use wafflify::lazy::{SynthesisOptions, TargetOrdinals, synthesize_companion};
+use wafflify::lazy::{SynthesisOptions, TargetOrdinals};
 use wasmtime::{Extern, Instance, InstancePre, Linker, Module, Ref, Store};
 
 const FORK_ROWS: &[(&str, &str)] = &[

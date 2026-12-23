@@ -7,6 +7,13 @@ rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["full-checks"]
+# Check operators of every proposal `wasmparser` knows, name the proposal in its words, and check
+# each module this crate writes. The companion-only driver leaves this out: it links the checks of
+# the admitted proposals alone, and the browser checks a companion when it compiles it.
+full-checks = []
+
 [dependencies]
 wasmparser = { workspace = true }
 wasm-encoder = { workspace = true, features = ["wasmparser"] }
