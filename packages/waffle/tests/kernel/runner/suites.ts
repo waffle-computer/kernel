@@ -9,6 +9,7 @@ import hostile from "../suites/hostile.ts"
 import kills from "../suites/kills.ts"
 import lanes from "../suites/lanes.ts"
 import late from "../suites/late.ts"
+import pageCalls from "../suites/page-calls.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
 import scripts from "../suites/scripts.ts"
@@ -36,6 +37,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   faults,
   forks,
   contract,
+  "page-calls": pageCalls,
   speed,
   "runner-check": runnerCheck,
 }

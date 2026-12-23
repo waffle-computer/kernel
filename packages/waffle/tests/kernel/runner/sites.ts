@@ -17,6 +17,8 @@ export const Site = {
   Faults: "faults",
   /** Several of these share a workspace. */
   Tabs: "tabs",
+  /** The page's own calls, as a product makes them. */
+  Calls: "calls",
 } as const
 export type Site = (typeof Site)[keyof typeof Site]
 
@@ -67,6 +69,7 @@ const ENTRIES: Readonly<Record<Site, () => Entries>> = {
       entriesIn("faults", ["page", "worker", "disk-worker", "admission-worker", "lane-worker"]),
     ),
   [Site.Tabs]: () => newEntries(entriesIn("tabs", ["page", "disk-worker"])),
+  [Site.Calls]: () => newEntries({ "page.js": join(HOSTS, "../page/api/browser.ts") }),
 }
 
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
