@@ -325,15 +325,16 @@ static int last_number(int file) {
   if (errno != EMFILE) give_up("dup");
   return last;
 }
+/* Linux holds the files that all programs of a user have on their way against this limit, so it goes down after the sending. */
 static void crowded(void) {
-  struct rlimit few = {128, 128};
-  setrlimit(RLIMIT_NOFILE, &few);
   joined();
   struct witness pipes[] = {witness(), witness(), witness()};
   int files[] = {pipes[0].writer, pipes[1].writer};
   must(send_files(over[0], "x", files, 2), "sendmsg");
   must(send_file(over[0], "y", pipes[2].writer), "sendmsg");
   for (int at = 0; at < 3; at++) close(pipes[at].writer);
+  struct rlimit few = {128, 128};
+  must(setrlimit(RLIMIT_NOFILE, &few), "setrlimit");
   int last = last_number(over[0]);
   close(last);
   struct parcel got = take_all(over[1]);
