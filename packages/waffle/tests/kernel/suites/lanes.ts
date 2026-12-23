@@ -16,7 +16,7 @@ import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
-import { named, runInPage, type Script } from "./script-cases.ts"
+import { type Groups, named, runInPage, type Script, withNewLibrary } from "./script-cases.ts"
 
 /** Programs that never fork, so all of them can run behind a lane. */
 const PLAIN =
@@ -27,7 +27,9 @@ const ALIVE: Script = ["echo still here; ls /usr/bin | wc -l > /dev/null", "stil
 interface Part {
   /** The programs that run behind a lane. */
   readonly lanes: readonly string[]
-  readonly groups: Readonly<Record<string, readonly Script[]>>
+  readonly groups: Groups
+  /** Those that only programs of the new C library pass. */
+  readonly needNewLibrary?: Groups
 }
 const PARTS: Readonly<Record<string, Part>> = {
   plain: {
@@ -36,9 +38,8 @@ const PARTS: Readonly<Record<string, Part>> = {
       shell: CASES,
       files: FILE_CASES,
       proc: PROC_CASES,
-      exec: EXEC_CASES,
-      vfork: VFORK_CASES,
     },
+    needNewLibrary: { exec: EXEC_CASES, vfork: VFORK_CASES },
   },
   scripts: { lanes: ["jsguest"], groups: { scripts: LANE_CASES } },
   calls: { lanes: ["jsguest", "costs-lane"], groups: { calls: CALL_CASES } },
@@ -62,8 +63,9 @@ const suite: Suite = {
   guests: () => kernelGuests(...USUAL, "jsguest", "costs", "costs-lane"),
   async run(run: TestRun): Promise<void> {
     const { part } = run.plan
-    const { lanes, groups } = PARTS[part]!
-    await runInPage(run, named(part, groups), async () => {
+    const { lanes, groups, needNewLibrary = {} } = PARTS[part]!
+    const chosen = withNewLibrary(run, groups, needNewLibrary)
+    await runInPage(run, named(part, chosen), async () => {
       const page = await KernelPage.open(run)
       await page.boot({ workers: 3, warm: 2, runners: 2, host: { lanes } })
       const attack = Array.from(new TextEncoder().encode(ATTACK_SCRIPT))

@@ -9,8 +9,8 @@ export interface PublicTypeEntry {
   readonly source: string
   /** Entry sources a consumer of `source` imports the named types from, `source` included. */
   readonly namedFrom: readonly string[]
-  /** Check only exports declared under this directory. Omission checks every export. */
-  readonly declaredUnder?: string
+  /** Check only exports declared in these files. Omission checks every export. */
+  readonly declaredIn?: readonly string[]
 }
 
 /** One unexported type and the first declaration found naming it. */
@@ -129,15 +129,15 @@ function declarationLabel(node: ts.Node, enclosing: string): string {
   return enclosing ? `${enclosing}.${name.text}` : name.text
 }
 
-function declaredUnder(
+function declaredIn(
   declarations: Declarations,
   symbol: ts.Symbol,
-  directory: string | undefined,
+  files: readonly string[] | undefined,
 ): boolean {
-  if (!directory) return true
+  if (!files) return true
   const file = symbol.declarations?.[0]?.getSourceFile()
   if (!file || !declarations.isPackageFile(file)) return false
-  return declarations.sourceName(file).startsWith(`${directory}/`)
+  return files.includes(declarations.sourceName(file))
 }
 
 /** Symbols that name a type a consumer writes down, as opposed to an inline shape. */
@@ -319,7 +319,7 @@ function walkEntry(declarations: Declarations, entry: PublicTypeEntry): UnnamedT
   }
 
   for (const symbol of entryExports(declarations, entry.source)) {
-    if (declaredUnder(declarations, symbol, entry.declaredUnder)) queue(symbol, "")
+    if (declaredIn(declarations, symbol, entry.declaredIn)) queue(symbol, "")
   }
   while (pending.length) {
     const { node, label } = pending.pop()!

@@ -1,6 +1,7 @@
 /** What a suite gets: the plan, a browser when it wants one, and somebody to tell the results. */
 import { appendFileSync } from "node:fs"
 import type { BrowserRunnerLifecycle } from "../../../testing/browser-runner-lifecycle.ts"
+import { LOCK_MISUSED } from "../core.ts"
 import { type Plan, type Row, RowKind } from "./plan.ts"
 
 /** How long somebody may look for what hangs. */
@@ -47,13 +48,16 @@ export class TestRun {
     this.said = []
     const started = performance.now()
     const ended = this.limited(work, limitMs, describe)
-    const { problem, isLate = false } = await ended.catch(
+    const { problem: answer, isLate = false } = await ended.catch(
       (error: unknown) =>
         ({
           problem: String(error),
         }) as Ended,
     )
     const ms = Math.round(performance.now() - started)
+    // A page can only say so in an error that nobody waits for. Whatever the case answers, it is wrong then.
+    const misuse = this.said.find((line) => line.includes(LOCK_MISUSED))
+    const problem = [answer, misuse].find(Boolean)
     this.write({
       kind: RowKind.End,
       name,

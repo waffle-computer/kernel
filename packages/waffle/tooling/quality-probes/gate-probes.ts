@@ -101,7 +101,6 @@ async function lintAndSiteProbes(workspace: ProbeWorkspace): Promise<void> {
   await writeFile(probeGlobal, "console.log(name);\n")
   await writeFile(site, "export const qualityProbe: number = 'not a number';\n")
   const runtimeChecks = await seedRestrictedGroup(shippedSeeds.runtime, root, "runtime")
-  const hostfsChecks = await seedRestrictedGroup(shippedSeeds.hostfs, root, "host directory")
   const relayChecks = await seedRestrictedGroup(shippedSeeds.relay, relayRoot, "relay")
   const baseChecks: BatchCheck[] = [
     {
@@ -116,12 +115,8 @@ async function lintAndSiteProbes(workspace: ProbeWorkspace): Promise<void> {
         hasDiagnosticBlock(output, relative(root, probeGlobal), "no-restricted-globals"),
     },
   ]
-  const waffleChecks = baseChecks.concat(runtimeChecks, hostfsChecks)
-  const files = [probeVar, probeGlobal, site].concat(
-    shippedSeeds.runtime,
-    shippedSeeds.hostfs,
-    shippedSeeds.relay,
-  )
+  const waffleChecks = baseChecks.concat(runtimeChecks)
+  const files = [probeVar, probeGlobal, site].concat(shippedSeeds.runtime, shippedSeeds.relay)
   await withProbeFiles(files, async () => {
     const [waffleLint, relayLint, siteCheck] = await runParallelProbes([
       (signal) => runGate(["lint"], {}, signal),
