@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test"
 import {
   checkDisk,
+  Head,
   layoutOf,
   PAGE,
   type StoreSizes as Sizes,
@@ -230,4 +231,23 @@ test("a tab that only reads writes nothing, also when its tables and pages have 
   two.disk.save()
   expect(two.file.writes).toBe(writes)
   expect(one.disk.isStillMine()).toBe(true)
+})
+
+test("while the mark of a sync is refused, no later save says that all is well", () => {
+  for (const refusals of [1, 3]) {
+    const { memory, one } = threw(1, 1, ended)
+    const two = tab(memory)
+    two.disk.save()
+    const ticket = two.store.askSync()
+    two.file.refuses = full
+    for (let i = 0; i < refusals; i++) two.disk.save(i === 0)
+    two.disk.answer(ticket)
+    expect(two.store.w[Head.SYNC_ERRNO]).not.toBe(0)
+    two.file.refuses = undefined
+    // The disk Worker tries again by itself before the program has read its answer.
+    two.disk.save()
+    expect(two.store.waitSync(ticket)).toBe(0)
+    expect(one.disk.isStillMine()).toBe(false)
+    for (const after of cuts(memory)) expect(valueOf(after, "/new-0")).toBe(7)
+  }
 })
