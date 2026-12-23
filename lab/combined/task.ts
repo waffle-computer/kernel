@@ -41,6 +41,8 @@ export class Task {
   moved = false
   /** Its next fork is a `vfork`: the child borrows its memory. */
   borrowed = false
+  /** The turn of its Worker in which it last lent its instance to a child. */
+  lentIn = 0
   /** A call of its was cut short by a signal that the C library had put off, and may be made again. */
   restarts = false
   /** The functions on its stack when it asked to fork, until that is answered. `undefined` when nobody has looked, see `Callers`. */

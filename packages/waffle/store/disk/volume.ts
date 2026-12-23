@@ -33,7 +33,7 @@ import {
   type Reader,
   SegmentLog,
 } from "./segment-log.ts"
-import { reserveFor, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
+import { Misfit, reserveFor, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
 
@@ -58,8 +58,9 @@ export function openVolume(
   const roots = readRoots(file)
   const found = roots.length > 0 ? open(file, roots) : create(file)
   const leftovers = new Words()
-  if (found.index.tree.find(ROOT_INO, Item.INODE, 0)) NameCache.mount(found.index, memory, at)
-  else putInode(leftovers, w, new Float64Array(memory, base), at, ROOT_INO, NO_CUT)
+  NameCache.mount(found.index, memory, at)
+  if (!found.index.tree.find(ROOT_INO, Item.INODE, 0))
+    putInode(leftovers, w, new Float64Array(memory, base), at, ROOT_INO, NO_CUT)
   for (const file of found.index.orphans()) leftovers.push(Record.DROP, file)
   w[Head.DURABLE] = 1
   w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += places
@@ -140,8 +141,26 @@ function attempt(work: () => Found): Found | undefined {
   }
 }
 
-/** `words` is the root record to open. `older` is the older one of the two, unless this mount is because of what that lacks. */
+/**
+ * `words` is the root record to open. `older` is the older one of the two, unless this mount is because of what that lacks.
+ *
+ * A mount that went on with the older record took the blocks of the newer one's tree for free. When the flush is missing
+ * that wrote over the newer record, that record is still there, and the log after it uses blocks which its map has too.
+ */
 function mount(file: DiskFile, words: Int32Array, newest: Int32Array, older?: Int32Array): Found {
+  try {
+    return mountFrom(file, words, newest, older)
+  } catch (error) {
+    if (error instanceof Misfit) throw new Damaged(error.message)
+    throw error
+  }
+}
+function mountFrom(
+  file: DiskFile,
+  words: Int32Array,
+  newest: Int32Array,
+  older?: Int32Array,
+): Found {
   const space = new Space(file)
   const mapBlocks = readMap(file, space, { block: words[R.MAP]!, sum: words[R.MAP_SUM]! })
   const read = nodeReader(file)
@@ -169,8 +188,11 @@ function mount(file: DiskFile, words: Int32Array, newest: Int32Array, older?: In
     isWhole,
   )
   const log = new SegmentLog(space, id, place, found)
-  const highest = Math.max(saved, found.later.seen, found.here.group)
-  const loss = lossOf(found, highest, index, lossIn(file, id, newest))
+  const known = lossIn(file, id, newest)
+  // The record that tells of a gap comes before the tree that leads away from it. Without that tree the log still ends there.
+  found.hasGap ||= known !== undefined && found.here.group <= known.seen
+  const highest = Math.max(saved, found.later.seen, found.here.group, known?.seen ?? 0)
+  const loss = lossOf(found, highest, index, known)
   if (found.hasGap)
     index.skipTo(numberAfterGap(index, found.later.groups.concat(loss?.later.groups ?? [])))
   const kept = new Kept(space, loss?.later, log.segments)

@@ -44,7 +44,7 @@ const OTHERS = [
   ...["ppoll", "sigtimedwait", "eventfd", "timerfd_create", "timerfd_settime", "timerfd_gettime", "signalfd", "epoll_create1", "epoll_ctl", "epoll_pwait", "tty_openpt"].map((name) => `${PROC}.${name}`),
   ...["socket", "socketpair", "bind", "listen", "connect", "accept4", "getsockname", "getpeername", "getsockopt", "setsockopt", "send", "recv", "sendto", "recvfrom", "sendmsg", "recvmsg", "shutdown"].map((name) => `${NET}.${name}`),
 ]
-const NAMES = Array.from(new Set(Array.from(SHAPES.keys()).concat(Array.from(MORE), OTHERS)))
+const NAMES = Array.from(new Set(Array.from(SHAPES.keys()).concat(Array.from(MORE), OTHERS, `${WASI}.random_get`)))
 
 class Scene {
   readonly world: World = makeWorld()
@@ -363,7 +363,7 @@ test("nobody changes a file while it is copied to where others can look", () => 
     expect(() => other.kernel.mutex.take()).toThrow(LockTaken)
     isHeld = true
   }
-  expect(files.read(handle, into, 0, true)).toBe(PAGE * 2)
+  expect(files.readWatched(handle, into, 0)).toBe(PAGE * 2)
   expect(isHeld).toBe(true)
 })
 
@@ -444,6 +444,47 @@ test("sockets go where the address said", () => {
   scene.guest.change = undefined
   expect(scene.call(`${NET}.connect`, client, 64, 0x10000)).toBe(37)
   expect(scene.call(`${NET}.connect`, client, 64, -61)).toBe(EFAULT)
+  expect(scene.faults()).toEqual([])
+})
+
+test("what comes through sockets is what was sent, by every call", () => {
+  const scene = new Scene()
+  const { guest } = scene
+  const descriptors = (name: string, ...args: number[]): number[] => {
+    expect(scene.call(`${NET}.${name}`, ...args, OUT)).toBe(0)
+    return [scene.out(), scene.out(1)]
+  }
+  const receivedBy = ([name, fd, ...rest]: readonly [name: string, fd: number, ...rest: number[]]): string => {
+    const into = OUT + 0x100
+    guest.own.fill(0, into, into + 5)
+    expect([name, scene.call(`${NET}.${name}`, fd, into, 5, 0, ...rest)]).toEqual([name, 0])
+    return new TextDecoder().decode(guest.own.slice(into, into + 5))
+  }
+  const [here, there] = descriptors("socketpair", UNIX, STREAM, 0) as [number, number]
+  for (const receive of [["recv", there, OUT], ["recvfrom", there, 0, 0, OUT, 0], ["recvmsg", there, 0, 0, 0, 0, OUT, 0, 0]] as const) {
+    expect(scene.call(`${NET}.sendmsg`, here, scene.text("hello"), 5, 0, 0, 0, 0, 0, OUT)).toBe(0)
+    expect(receivedBy(receive)).toBe("hello")
+  }
+  const to = address(INET, 0x20, 0x02, 127, 0, 0, 1)
+  const [inbox, sender] = [descriptors("socket", INET, DATAGRAM, 0)[0]!, descriptors("socket", INET, DATAGRAM, 0)[0]!]
+  expect(scene.call(`${NET}.bind`, inbox, scene.bytes(to), to.length)).toBe(0)
+  for (const receive of [["recvfrom", inbox, OUT + 0x200, scene.words(100), OUT, 0], ["recvmsg", inbox, OUT + 0x200, scene.words(100), 0, 0, OUT, 0, 0]] as const) {
+    expect(scene.call(`${NET}.sendmsg`, sender, scene.text("hello"), 5, 0, scene.bytes(to), to.length, 0, 0, OUT)).toBe(0)
+    expect(receivedBy(receive)).toBe("hello")
+  }
+  expect(scene.call(`${NET}.getpeername`, here, OUT, scene.words(100))).toBe(0)
+  expect(scene.call(`${NET}.shutdown`, here, 3)).toBe(0)
+  expect(scene.faults()).toEqual([])
+})
+test("locks, timers, events and random bytes", () => {
+  const scene = new Scene()
+  const file = scene.open("/open/a", Access.READ | Access.WRITE)
+  const [EXCLUSIVE, SET, WRITE] = [2, 1, 1]
+  expect(scene.call(`${FS}.fd_flock`, file, EXCLUSIVE)).toBe(0)
+  expect(scene.call(`${FS}.fd_lock`, file, SET, WRITE, 0, 0n, 10n, OUT)).toBe(0)
+  expect(scene.call(`${PROC}.eventfd`, 3, 0)).toBeGreaterThan(0)
+  expect(scene.call(`${PROC}.timerfd_gettime`, scene.call(`${PROC}.timerfd_create`, 1, 0), OUT)).toBe(0)
+  expect(scene.call(`${WASI}.random_get`, OUT, 100)).toBe(0)
   expect(scene.faults()).toEqual([])
 })
 

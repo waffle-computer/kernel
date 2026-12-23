@@ -118,7 +118,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
   const records = new Int32Array(RECORDS * Record.WORDS)
   const nothing = new Int32Array(new SharedArrayBuffer(4))
   let masks = MASKS_A_TURN
-  return { base, open, openPath, dup, close, stat, mask, quickMask }
+  return { base, open, openShared, openPath, dup, close, stat, mask, quickMask }
 
   /** From here on the first `count` entries of the log are undone if this Worker ends. */
   function mark(count: number): void {
@@ -171,16 +171,28 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     return w[HANDLES + w[at + F.Object]! * H.WORDS + H.INODE]!
   }
 
-  function open(slot: number, view: DataView, limit: number, isShared: boolean, dirfd: number, held: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
+  function open(slot: number, view: DataView, limit: number, dirfd: number, held: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
     if (at + length > limit || out + 4 > limit) return EFAULT
     if (length === 0) return ENOENT
     if (length > LONGEST_PATH) return ENAMETOOLONG
-    const path = isShared ? paths.take(view, at, length) : view
-    const from = isShared ? 0 : at
-    const dir = base(slot, dirfd, path.getUint8(from), held)
+    const dir = base(slot, dirfd, view.getUint8(at), held)
     if (dir < 0) return -dir
     const access = accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
-    const fd = openPath(w[PROCS + slot * P.WORDS + P.Home]!, path, isShared ? TEXT_LIMIT : limit, dir, from, length, dirflags & FOLLOW, oflags, access, fdflags, mode, 0)
+    const fd = openPath(w[PROCS + slot * P.WORDS + P.Home]!, view, limit, dir, at, length, dirflags & FOLLOW, oflags, access, fdflags, mode, 0)
+    if (fd < 0) return -fd
+    view.setInt32(out, fd, true)
+    return 0
+  }
+  /** `open` in a memory that others may change meanwhile: the path is copied first. Apart from it, because one function for both was slower in Firefox. */
+  function openShared(slot: number, view: DataView, limit: number, dirfd: number, held: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
+    if (at + length > limit || out + 4 > limit) return EFAULT
+    if (length === 0) return ENOENT
+    if (length > LONGEST_PATH) return ENAMETOOLONG
+    const path = paths.take(view, at, length)
+    const dir = base(slot, dirfd, path.getUint8(0), held)
+    if (dir < 0) return -dir
+    const access = accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
+    const fd = openPath(w[PROCS + slot * P.WORDS + P.Home]!, path, TEXT_LIMIT, dir, 0, length, dirflags & FOLLOW, oflags, access, fdflags, mode, 0)
     if (fd < 0) return -fd
     view.setInt32(out, fd, true)
     return 0
