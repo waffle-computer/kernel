@@ -3,6 +3,7 @@
  * Usage: size.ts [CHECKOUT OF THE PROTOTYPE WITHOUT IT [CHECKOUT OF MAIN]]
  */
 import { gzipSync } from "node:zlib"
+import type { BunPlugin } from "bun"
 
 const HERE = import.meta.dir
 const [without, main] = process.argv.slice(2)
@@ -13,8 +14,10 @@ interface Bundle {
   /** Bytes in the bundle, by source file. */
   readonly inputs: ReadonlyMap<string, number>
 }
-async function bundle(entry: string): Promise<Bundle> {
-  const built = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm", minify: true, metafile: true })
+/** Leaves out what the page loads only when somebody may ask for a name. */
+const later: BunPlugin = { name: "later", setup: (build) => void build.onResolve({ filter: /^\.\/names\.ts$/ }, ({ path }) => ({ path, external: true })) }
+async function bundle(entry: string, plugins: BunPlugin[] = [later]): Promise<Bundle> {
+  const built = await Bun.build({ entrypoints: [entry], plugins, target: "browser", format: "esm", minify: true, metafile: true })
   if (!built.success) throw new Error(built.logs.map(String).join("\n"))
   const code = Buffer.from(await built.outputs[0]!.arrayBuffer())
   const inputs = new Map<string, number>()
@@ -22,10 +25,10 @@ async function bundle(entry: string): Promise<Bundle> {
     for (const [path, { bytesInOutput }] of Object.entries(used)) inputs.set(path, (inputs.get(path) ?? 0) + bytesInOutput)
   return { min: code.length, gzip: gzipSync(code, { level: 9 }).length, inputs }
 }
-async function entryOf(lines: readonly string[]): Promise<Bundle> {
+async function entryOf(lines: readonly string[], plugins?: BunPlugin[]): Promise<Bundle> {
   const file = `${HERE}/.size-${crypto.randomUUID()}.ts`
   await Bun.write(file, lines.join("\n"))
-  return bundle(file).finally(() => Bun.file(file).delete())
+  return bundle(file, plugins).finally(() => Bun.file(file).delete())
 }
 const say = (what: string, { min, gzip }: Pick<Bundle, "min" | "gzip">): void => console.log(`| ${what} | ${min.toLocaleString("en")} | ${gzip.toLocaleString("en")} |`)
 const less = (a: Bundle, b: Bundle): Bundle => ({ min: a.min - b.min, gzip: a.gzip - b.gzip, inputs: a.inputs })
@@ -53,11 +56,14 @@ const holds = await above([OUTSIDE], withSockets)
 say("page: watching files, above the tables", await above([`export { PageWatches } from "./page-watch.ts"`], withSockets))
 say("page or Worker: connections to other computers, above the tables", holds)
 const holding = await entryOf([`export { addedTo } from "./install.ts"`, `export { Lookout } from "./lookout.ts"`, OUTSIDE])
+const names = await entryOf([`export { addedTo } from "./install.ts"`, `export { Lookout } from "./lookout.ts"`, OUTSIDE], [])
+say("page or Worker: the name server, when the first way out can answer for names", less(names, holding))
+say("main: its name server and what that needs", await entryOf([`export { DnsForwarder } from "../../packages/waffle/browser/net/dns-forwarder.ts"`]))
 say("page: requests to servers in here, above that, with main's http1.ts", await above([OUTSIDE, `export { answerOf, request, watchServers } from "./servers.ts"`], holding))
 say("page or Worker: main's relay client as it is, above that", await above([OUTSIDE, RELAY], holding))
 
 if (main) {
-  const parts = { terminals: /\/tty\/|terminal/i, sockets: /browser\/net\/(?!network|dns|http)|preview1-socket|socket/i, "waiting: poll, epoll, notifications": /poll|epoll|notification|waiters/i, "idle sleep": /sleep|suspend|idle|resume|parked/i, "watched files": /watch/i, "network as a whole": /browser\/net\/|preview1-socket|socket/i }
+  const parts = { terminals: /\/tty\/|terminal/i, sockets: /browser\/net\/(?!network|dns|http)|preview1-socket|socket/i, "waiting: poll, epoll, notifications": /poll|epoll|notification|waiters/i, "idle sleep": /sleep|suspend|idle|resume|parked/i, "watched files": /watch/i, names: /browser\/net\/(dns-|name-hints|address|lookup\/)/, "network as a whole": /browser\/net\/|preview1-socket|socket/i }
   console.log("\n| main, minified bytes by source file | " + Object.keys(parts).join(" | ") + " | all |\n|---|" + "---:|".repeat(Object.keys(parts).length + 1))
   for (const entry of ["runtime.ts", "browser/process-owner-worker.ts", "browser/worker.ts", "browser/notification-worker.ts", "browser/fs-worker.ts"]) {
     const { inputs, min, gzip } = await bundle(`${main}/packages/waffle/${entry}`)

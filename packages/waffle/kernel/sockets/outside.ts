@@ -5,8 +5,8 @@
  */
 import {
   netErrorErrno,
-  type NetConnect,
   type NetOutboundStream,
+  type NetworkEgress,
 } from "../../browser/net/outbound.ts"
 import {
   type Kernel,
@@ -24,6 +24,7 @@ import {
   type Epolls,
   Socket as K,
   Domain,
+  NetErrno,
   newAddress,
   Shut,
   type Sockets,
@@ -31,6 +32,7 @@ import {
 } from "../core.ts"
 import { addedTo } from "../core-install.ts"
 import { Lookout } from "../events/lookout.ts"
+import type { NameServer } from "./names.ts"
 
 const CHUNK = 65536
 /** So much news is taken with the lock held once. */
@@ -105,6 +107,9 @@ export class Outside {
   private readonly open = new Map<number, Connection>()
   /** Who waits for anything that wakes the process, as for room in a pipe. */
   private woken: (() => void)[] = []
+  /** Who can reach other computers, by the numbers that programs have. */
+  private readonly ways = new Map<number, NetworkEgress>()
+  private names: Promise<NameServer> | undefined
   private readonly lookout: Lookout
   private isLookingAgain = false
   /** Its row may belong to another process from then on, so it leaves the tables alone. */
@@ -242,12 +247,27 @@ export class Outside {
     await this.call(() => this.kernel.close(this.slot, connection.fd))
     connection.tell()
   }
-  private async socket(): Promise<Connection> {
-    const fd = await this.call(() =>
-      this.sockets.open(this.slot, Domain.INET4, SocketType.STREAM, true, true),
-    )
+  async socket(type = SocketType.STREAM): Promise<Connection> {
+    const fd = await this.call(() => this.sockets.open(this.slot, Domain.INET4, type, true, true))
     if (fd < 0) throw new SocketError(-fd)
     return this.hold(fd)
+  }
+  /** For a call that never waits. Its errno is thrown. */
+  async must(connection: Connection, work: (file: number) => number): Promise<number> {
+    const result = await this.on(connection, work)
+    if (result < 0) throw new SocketError(-result)
+    return result
+  }
+  /** The next connection that a listener has. */
+  async accept(listener: Connection): Promise<Connection> {
+    for (;;) {
+      const fd = await this.on(listener, (file) =>
+        this.sockets.accept(this.slot, file, false, true, true),
+      )
+      if (fd >= 0) return this.hold(fd)
+      if (fd !== -Errno.AGAIN) throw new SocketError(-fd)
+      await listener.news()
+    }
   }
 
   /** A connection to a server in here. */
@@ -264,25 +284,30 @@ export class Outside {
     }
   }
 
-  /** `connect` makes the connections to other computers for every process that has the number this answers. */
-  async gateway(connect: NetConnect): Promise<number> {
+  /**
+   * `way` makes the connections to other computers for every process that has the number this answers. If it can also
+   * answer questions for names, there is a name server from then on.
+   */
+  async gateway(way: NetworkEgress): Promise<number> {
+    if (way.resolve)
+      this.names ??= import("./names.ts").then(({ NameServer }) => NameServer.start(this))
+    await this.names
     const listener = await this.socket()
     const number = await this.on(listener, (file) => this.sockets.openGateway(file))
-    void this.serve(listener, connect).catch(ignore)
+    this.ways.set(number, way)
+    void this.serve(listener, way).catch(ignore)
     return number
   }
-  private async serve(listener: Connection, connect: NetConnect): Promise<void> {
-    for (;;) {
-      const fd = await this.on(listener, (file) =>
-        this.sockets.accept(this.slot, file, false, true, true),
-      )
-      if (fd >= 0) void this.carry(await this.hold(fd), connect).catch(ignore)
-      else if (fd === -Errno.AGAIN) await listener.news()
-      else throw new SocketError(-fd)
-    }
+  /** The way of a process, if it has one and is still there. */
+  wayOf(pid: number): NetworkEgress | undefined {
+    const slot = this.kernel.find(pid)
+    return slot === NONE ? undefined : this.ways.get(this.kernel.proc(slot, P.Gateway))
+  }
+  private async serve(listener: Connection, way: NetworkEgress): Promise<void> {
+    for (;;) void this.carry(await this.accept(listener), way).catch(ignore)
   }
   /** One connection to another computer, from the program's `connect` to its end. Whatever breaks it is a reset for both sides. */
-  private async carry(inner: Connection, connect: NetConnect): Promise<void> {
+  private async carry(inner: Connection, way: NetworkEgress): Promise<void> {
     const abort = new AbortController()
     // Before it is connected the program can send nothing, so all there may be to read is that it has given up.
     const first = inner.read()
@@ -290,7 +315,7 @@ export class Outside {
     const givenUp = (): void => void (isOpen || abort.abort())
     void first.then(givenUp, givenUp)
     try {
-      const outer = await this.reach(inner, connect, abort.signal)
+      const outer = await this.reach(inner, way, abort.signal)
       isOpen = true
       if (outer) await relay(inner, outer, first)
     } finally {
@@ -301,7 +326,7 @@ export class Outside {
   /** Makes the connection and says so to the program, or why it can't. */
   private async reach(
     inner: Connection,
-    connect: NetConnect,
+    way: NetworkEgress,
     signal: AbortSignal,
   ): Promise<NetOutboundStream | undefined> {
     const target = await this.on(inner, (file) => {
@@ -311,10 +336,11 @@ export class Outside {
         port: this.sockets.get(socket, K.Port),
       }
     })
+    const names = (await this.names)?.namesOf(way, target.host)
     let outer: NetOutboundStream | undefined
-    let errno = 0
+    let errno = way.connect ? 0 : NetErrno.NETUNREACH
     try {
-      outer = await connect(target, signal)
+      outer = await way.connect?.(names ? { ...target, names } : target, signal)
     } catch (error) {
       errno = netErrorErrno((error as { code?: string } | undefined)?.code)
     }

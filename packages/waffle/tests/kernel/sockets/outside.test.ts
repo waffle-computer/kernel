@@ -1,5 +1,6 @@
 /** What the page is told of connections that it holds. */
 import { expect, test } from "bun:test"
+import { NetConnectError } from "../../../browser/net/outbound.ts"
 import {
   SharedStore,
   Kernel,
@@ -13,6 +14,7 @@ import {
   Ctl,
   EpollBit,
   Domain,
+  NetErrno,
   newAddress,
   SocketType,
 } from "../core.ts"
@@ -107,5 +109,40 @@ test("a closed connection leaves the next one with its number alone", async () =
   const other = one.file(server, sockets.accept(server, listener, false, true, true))
   await next.write(byte)
   expect(sockets.read(server, other, false, byte, false)).toBe(1)
+  await outside.stop()
+})
+
+test("a connection leaves through the way that its program was given, and through no other", async () => {
+  const { page, one } = world()
+  const { sockets } = addedTo(one)
+  const outside = await Outside.start(page)
+  const used: string[] = []
+  const way = (name: string): Promise<number> =>
+    outside.gateway({
+      connect: ({ host }) => {
+        used.push(`${name} to ${host}`)
+        return Promise.reject(new NetConnectError("ECONNREFUSED", host))
+      },
+    })
+  const [first, second] = [await way("first"), await way("second")]
+  const leave = (gateway: number): number => {
+    const slot = one.createHost(0)
+    one.setProc(slot, P.Gateway, gateway)
+    const file = one.file(slot, sockets.open(slot, Domain.INET4, SocketType.STREAM, true, true))
+    return sockets.connect(
+      slot,
+      file,
+      { ...newAddress(), port: PORT, isLocal: false, host: Uint8Array.of(192, 0, 2, 7) },
+      true,
+    )
+  }
+  expect([second, first, second + 1, 0].map(leave)).toEqual([
+    -NetErrno.INPROGRESS,
+    -NetErrno.INPROGRESS,
+    -NetErrno.NETUNREACH,
+    -NetErrno.NETUNREACH,
+  ])
+  for (let tries = 0; used.length < 2 && tries < 500; tries++) await Bun.sleep(5)
+  expect(used.toSorted()).toEqual(["first to 192.0.2.7", "second to 192.0.2.7"])
   await outside.stop()
 })

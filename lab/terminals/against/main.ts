@@ -10,14 +10,15 @@ import type { MainProgram } from "./main-page.ts"
 const CHECKOUT = process.env.LAB_MAIN ?? "/work/worktrees/waffle/redesign-terminals-main"
 /** Released programs with the receipts that main wants. */
 const RELEASED = process.env.LAB_RELEASED ?? "/work/reports/waffle-speed/harness-scoreboard/.cache/programs/programs-v0.0.43"
-const WANTED = ["bash", "cat", "clear", "cp", "dash", "echo", "env", "head", "ls", "mkdir", "rm", "seq", "wc", "which"]
+const WANTED = ["bash", "cat", "clear", "cp", "curl", "dash", "echo", "env", "git", "git-remote-http", "head", "ls", "mkdir", "rm", "seq", "sha256sum", "sort", "wc", "which"]
 const WORKERS = ["fs-worker", "opfs-io-worker", "preview1-worker", "notification-worker", "process-owner-worker"]
 const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" }
 
 export interface MainLab {
   readonly version: string
   call<T>(op: string, ...args: unknown[]): Promise<T>
-  origin(): Promise<string>
+  /** Run a function of the script in the page. */
+  run<T>(work: () => T): Promise<T>
   reload(): Promise<void>
   close(): Promise<void>
 }
@@ -72,7 +73,7 @@ export async function openMain(engine: Engine): Promise<MainLab> {
   return {
     version: context.browser()?.version() ?? "",
     call: (op, ...args) => page.evaluate(([name, rest]: [string, unknown[]]) => (globalThis as unknown as { lab(op: string, ...args: unknown[]): unknown }).lab(name, ...rest), [op, args] as [string, unknown[]]) as Promise<never>,
-    origin: () => page.evaluate(() => location.origin),
+    run: (work) => page.evaluate(work),
     reload,
     async close() {
       await context.close()

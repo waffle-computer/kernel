@@ -10,7 +10,7 @@ import { F, P } from "../combined/kernel/layout.ts"
 import type { AddedImport } from "../combined/modules.ts"
 import type { Task } from "../combined/task.ts"
 import { Kind } from "./kernel/kinds.ts"
-import { type Address, Domain, newAddress, Option, type Received, type Sockets, SocketState, SocketType } from "./kernel/sockets.ts"
+import { type Address, Domain, newAddress, newReceived, Option, type Sockets, SocketState, SocketType } from "./kernel/sockets.ts"
 import { Socket as K } from "./kernel/rows.ts"
 
 /** The Preview 1 type of a socket, which is also its type in the store. */
@@ -168,7 +168,7 @@ export function addSocketCalls(calls: CombinedCalls, sockets: Sockets): void {
 export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls, sockets: Sockets): Record<string, AddedImport> {
   const { kernel, files } = calls
   const address = newAddress()
-  const received: Received = { length: 0, domain: Domain.INET4, port: 0 }
+  const received = newReceived()
   const found = newStat()
   const code = (result: number): number => (result < 0 && result !== BLOCK && result !== GONE ? -result : result)
   const fileOf = (fd: number): number => {

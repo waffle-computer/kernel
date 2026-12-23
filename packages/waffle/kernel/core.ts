@@ -140,10 +140,12 @@ export {
 } from "../../../lab/terminals/kernel/rows.ts"
 export {
   Domain,
+  NetErrno,
   Shut,
   SocketType,
   type Sockets,
   newAddress,
+  newReceived,
 } from "../../../lab/terminals/kernel/sockets.ts"
 export { type Terminals } from "../../../lab/terminals/kernel/tty.ts"
 export {
