@@ -51,6 +51,7 @@ const cases: readonly Case[] = [
     name: "a write that may not wait takes what fits",
     script: "nonblocking writes; echo status $?",
     out: lines(
+      "a part of it: 1",
       "full: EAGAIN, poll nothing",
       "all of it came out: 1, then the master EAGAIN",
       'room again: poll out, write ok, "y"',
@@ -160,6 +161,17 @@ const cases: readonly Case[] = [
       'which is "x"',
       "nobody there: hup, read EIO",
       "open again: out",
+      "status 0",
+    ),
+  },
+  {
+    name: "who waits at the master hears of output and of the last close",
+    script: "polls master-waits; echo status $?",
+    out: lines(
+      'a read: nothing, then "one"',
+      'a poll: nothing, then in, "two"',
+      "a poll: nothing, nobody there: hup",
+      "exited with 0",
       "status 0",
     ),
   },

@@ -102,6 +102,38 @@ static void master_side(void) {
   slave = another_slave(O_RDWR);
   printf("open again: %s\n", events_of(master, POLLIN | POLLOUT, 0));
 }
+/* Whoever waits at the master hears of output, and that the last program has left. */
+static void waits_at_master(void) {
+  close(slave);
+  say("reads");
+  say(got(master));
+  say("polls");
+  say(events_of(master, POLLIN, -1));
+  say(got(master));
+  say("polls again");
+  say(strstr(events_of(master, POLLIN, -1), "hup") ? "hup" : "something else");
+}
+static void master_waits(void) {
+  open_pair();
+  make_raw(slave, 1, 0);
+  lends_master = 1;
+  struct job job = start(waits_at_master, SAME_GROUP);
+  until_in(job, "reads");
+  printf("a read: %s", murmur(job));
+  put(slave, "one");
+  printf(", then %s\n", said(job));
+  until_in(job, "polls");
+  printf("a poll: %s", murmur(job));
+  put(slave, "two");
+  printf(", then %s", said(job));
+  printf(", %s\n", said(job));
+  until_in(job, "polls again");
+  printf("a poll: %s", murmur(job));
+  close(slave);
+  slave = -1;
+  printf(", nobody there: %s\n", said(job));
+  puts(end_of(job));
+}
 /* The slave sees that the master has gone, whatever it asks for. */
 static void hung_up(void) {
   open_pair();
@@ -119,7 +151,7 @@ static void hung_up(void) {
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"whole-line", whole_line}, {"nothing-there", nothing_there}, {"room", room},       {"room-or-input", room_or_input},
-      {"many", many},             {"master", master_side},          {"hung-up", hung_up}, {0},
+      {"many", many},             {"master", master_side},          {"hung-up", hung_up}, {"master-waits", master_waits}, {0},
   };
   return play(count, args, scenes);
 }

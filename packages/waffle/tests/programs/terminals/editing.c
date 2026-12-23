@@ -373,10 +373,13 @@ TABLE(flow,
   {"an interrupt with NOFLSH", .modes = {.in_on = IXON, .on = NOFLSH}, .typed = "\023a\003Z\n"},
   {"any key starts it", .modes = {.in_on = IXON | IXANY}, .typed = "\023abc\n"},
   {"a return that is ignored starts it too", .modes = {.in_on = IXON | IXANY | IGNCR}, .typed = "\023\r\004"},
-  {"an interrupt comes before any key", .modes = {.in_on = IXON}, .first = "\023p\n", .holds = 2, .later = {.in_on = IXANY, .keys = {KEY(VINTR, '\n')}}, .typed = "\rZ\004"},
-  {"the same with NOFLSH", .modes = {.in_on = IXON, .on = NOFLSH}, .first = "\023p\n", .holds = 2, .later = {.in_on = IXANY, .keys = {KEY(VINTR, '\n')}}, .typed = "\rZ\004", .reads = 2},
   {"thrown away output keeps the echo", .modes = {.in_on = IXON}, .first = "\023a\n", .holds = 2, .flush = TCOFLUSH + 1, .typed = "\021"},
   {"a tab after the interrupt", .modes = {.in_on = IXON}, .before = "ppp", .typed = "\023abc\003\t\177Z\n"})
+
+/* A return is a new line before anybody asks for the signal keys, so it interrupts and nothing else (docs/host-abi.md). */
+TABLE(mapped_interrupt,
+  {"with a new line as interrupt", .modes = {.in_on = IXON}, .first = "\023p\n", .holds = 2, .later = {.in_on = IXANY, .keys = {KEY(VINTR, '\n')}}, .typed = "\rZ\004"},
+  {"the same with NOFLSH", .modes = {.in_on = IXON, .on = NOFLSH}, .first = "\023p\n", .holds = 2, .later = {.in_on = IXANY, .keys = {KEY(VINTR, '\n')}}, .typed = "\rZ\004", .reads = 2})
 
 /* Leaving the lines forgets a quote, and the line comes before what is typed later. */
 static void leaves_lines(void) {
@@ -496,7 +499,7 @@ static void full(void) {
 
 int main(int count, char **args) {
   static const struct scene scenes[] = {
-      {"signals", signals}, {"erases", erases}, {"columns", columns}, {"tabs", tabs}, {"newlines", newlines}, {"words", words}, {"kills", kills}, {"kill-wipes", kill_wipes}, {"redraws", redraws}, {"quotes", quotes}, {"same-keys", same_keys}, {"flow", flow}, {"leaves-lines", leaves_lines}, {"ends", ends}, {"too-long", too_long}, {"settings", settings}, {"full", full}, {0},
+      {"signals", signals}, {"erases", erases}, {"columns", columns}, {"tabs", tabs}, {"newlines", newlines}, {"words", words}, {"kills", kills}, {"kill-wipes", kill_wipes}, {"redraws", redraws}, {"quotes", quotes}, {"same-keys", same_keys}, {"flow", flow}, {"mapped-interrupt", mapped_interrupt}, {"leaves-lines", leaves_lines}, {"ends", ends}, {"too-long", too_long}, {"settings", settings}, {"full", full}, {0},
   };
   return play(count, args, scenes);
 }
