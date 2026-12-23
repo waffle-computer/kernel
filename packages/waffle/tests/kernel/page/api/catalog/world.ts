@@ -1,0 +1,105 @@
+/** What the tests of installed programs share: a runtime with nothing in it, and packages whose loads they can count and hold. */
+import { afterEach } from "bun:test"
+import { FileType, newStat, ROOT_INO, type Files } from "../../../core.ts"
+import type { KernelRuntime } from "../../../../../kernel/page/api/page.ts"
+import type { ProgramPackage } from "../../../../../programs/index.ts"
+import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import { type Behaviour, makeRuntime } from "../fake-worker.ts"
+
+const encoder = new TextEncoder()
+const decoder = new TextDecoder()
+export const WASM = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
+const EXEC = 0o111
+
+export class World {
+  readonly runtime: KernelRuntime
+  readonly files: Files
+  readonly started: readonly string[]
+  constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
+    const { runtime, files, started } = makeRuntime({}, options, undefined, later)
+    Object.assign(this, { runtime, files, started })
+    this.runtime = runtime
+    this.files = files
+    this.started = started
+    worlds.push(this)
+  }
+  /** `installPrograms` asks for a runtime with all of today's calls. */
+  get whole(): Runtime {
+    return this.runtime as unknown as Runtime
+  }
+  exit = async (path: string, args: readonly string[] = []) =>
+    (await this.runtime.run(path, args)).exit
+  /** What a program printed. */
+  print = async (path: string, args: readonly string[] = []): Promise<string> =>
+    decoder.decode((await this.runtime.run(path, args)).stdout.bytes)
+  /** Whether somebody could run this file. Nothing when there is none. */
+  async mode(path: string): Promise<number | undefined> {
+    await this.runtime.programs.ready
+    const stat = newStat()
+    const errno = await this.files.patient(() => {
+      this.files.actFor(0, 0)
+      return this.files.stat(ROOT_INO, path, false, stat)
+    })
+    return errno < 0 || stat.type !== FileType.FILE ? undefined : stat.mode & 0o7777
+  }
+  async isRunnable(path: string): Promise<boolean> {
+    return (((await this.mode(path)) ?? 0) & EXEC) !== 0
+  }
+  /** As a program would do it that replaces the file. */
+  async replace(path: string, text: string): Promise<void> {
+    await this.runtime.filesystem.remove(path)
+    await this.runtime.filesystem.writeFile(path, text)
+  }
+}
+const worlds: World[] = []
+afterEach(async () => {
+  for (const { runtime } of worlds.splice(0)) await runtime.dispose().catch(() => {})
+})
+
+export const failureOf = (work: Promise<unknown>): Promise<unknown> =>
+  work.then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+export async function until(isTrue: () => boolean | Promise<boolean>): Promise<void> {
+  while (!(await isTrue())) await Bun.sleep(1)
+}
+/** Long enough for work that should not happen to happen. */
+export const settle = (): Promise<void> => Bun.sleep(40)
+
+interface Behaving {
+  /** So many loads fail before one works. */
+  readonly failures?: number
+  readonly gate?: Promise<unknown>
+  readonly bytes?: Uint8Array
+}
+/** A package with one program, `tool`, that has two paths. */
+export class Tool {
+  loads = 0
+  disposals = 0
+  readonly pkg: ProgramPackage
+  constructor({ failures = 0, gate, bytes = WASM }: Behaving = {}) {
+    const source = async (): Promise<Uint8Array> => {
+      this.loads++
+      if (this.loads <= failures) throw new Error("the source is not available")
+      await gate
+      return bytes
+    }
+    const dispose = async (): Promise<void> => void this.disposals++
+    const program = { path: "/usr/bin/tool", aliases: ["/bin/tool"], source }
+    this.pkg = { name: "tool", programs: [program], dispose }
+  }
+}
+export const TOOL_PATHS = ["/usr/bin/tool", "/bin/tool"] as const
+export const one = (name: string, more: object = {}): ProgramPackage => ({
+  name,
+  programs: [{ path: `/bin/${name}`, source: async () => WASM, ...more }],
+})
+/** A program that says which name it has. */
+export const tell: Behaviour = async ({ argv, write }) => {
+  await write(1, argv.join(" "))
+  return 0
+}
+export const toolBehaviours = (behaviour: Behaviour): Record<string, Behaviour> =>
+  Object.fromEntries(TOOL_PATHS.map((path) => [path, behaviour]))
+export const bytesOf = (text: string): Uint8Array => encoder.encode(text)

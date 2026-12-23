@@ -1,0 +1,169 @@
+/**
+ * The bytes of one program, for all of its paths. Nobody knows what they are before they are loaded, so each file first awaits
+ * a source that stands for nothing. Whoever wants the program asks for that one, and the load gives the files the right one.
+ */
+import { ProgramConflictError } from "../../../../programs/index.ts"
+import { ProgramLoadKind } from "../../../../proc/types.ts"
+import type { ProgramLoadState } from "../../../../runtime.ts"
+import { Errno, NONE, SOURCE_WORDS } from "../../../core.ts"
+import { CannotBring } from "../../../late/pending.ts"
+import { isSameSource, sourceOf } from "../../../late/source.ts"
+import { tell } from "../../own/callbacks.ts"
+import { KernelError } from "../../own/process.ts"
+import type { PageStore } from "../../own/store.ts"
+import type { Fetching, Supplies } from "../../own/supplies.ts"
+import { check, type Load, NotRunnable } from "./loads.ts"
+import type { Contents, Places } from "./places.ts"
+
+export interface PayloadParts extends Fetching {
+  readonly places: Places
+  readonly store: PageStore
+}
+export interface PayloadPlan {
+  /** The first one is the program's own, the others are its aliases. */
+  readonly paths: readonly [string, ...string[]]
+  readonly load: Load
+  /** What the build says that the bytes are. */
+  readonly receipt: unknown
+  readonly onLoad: ((state: ProgramLoadState) => void) | undefined
+}
+const NOTHING = new Uint8Array(0)
+/** A file that awaits something may not be empty. */
+const UNKNOWN_SIZE = 1
+
+export class Payload {
+  /** Stands for the bytes while nobody knows them. */
+  readonly unknown: Contents = {
+    source: crypto.getRandomValues(new Int32Array(SOURCE_WORDS)),
+    size: UNKNOWN_SIZE,
+  }
+  /** What the files await, or have. */
+  private known = this.unknown
+  /** Only while a load goes on. Afterwards one of the files has them. */
+  private bytes: Uint8Array | undefined
+  private loading: Promise<void> | undefined
+  private isLoaded = false
+  private readonly closing = new AbortController()
+  private readonly forget = new Map<Contents, () => void>()
+
+  constructor(
+    readonly plan: PayloadPlan,
+    private readonly supplies: Supplies,
+    private readonly parts: Promise<PayloadParts>,
+  ) {
+    this.answerFor(this.unknown)
+  }
+
+  /** Loads the program and puts its bytes into one of its files. All who want it share this, and after a failure the next one tries again. */
+  load(): Promise<void> {
+    if (this.closing.signal.aborted) return Promise.reject(uninstalled())
+    if (this.loading) return this.loading
+    const loading = this.run()
+    this.loading = loading
+    loading.catch(() => (this.loading = undefined))
+    return loading
+  }
+  /** The same for somebody who wants to run it under its own name. */
+  async preload(): Promise<void> {
+    await this.load()
+    const [path] = this.plan.paths
+    const { places } = await this.parts
+    if (!(await places.isOurs(path))) throw replaced(path)
+  }
+  /** Loads nothing any more, and tells a load that goes on to stop. */
+  readonly stop = (): void => this.closing.abort(uninstalled())
+  /** The same, and settles when that load has ended. */
+  async close(): Promise<void> {
+    this.stop()
+    await this.loading?.catch(() => {})
+    for (const forget of this.forget.values()) forget()
+    this.forget.clear()
+  }
+
+  private async run(): Promise<void> {
+    const { signal } = this.closing
+    this.isLoaded = false
+    this.tell({ kind: ProgramLoadKind.PREPARING })
+    try {
+      const bytes = await this.plan.load(signal)
+      signal.throwIfAborted()
+      await this.put(bytes)
+      signal.throwIfAborted()
+      this.isLoaded = true
+      this.tell({ kind: ProgramLoadKind.LOADED })
+    } catch (error) {
+      this.tell({ kind: ProgramLoadKind.ERROR, error })
+      throw error
+    } finally {
+      this.bytes = undefined
+    }
+  }
+  private async put(bytes: Uint8Array): Promise<void> {
+    const contents = { source: await sourceOf(bytes), size: bytes.length }
+    const [path] = this.plan.paths
+    check(path, bytes, contents, this.plan.receipt)
+    const row = await this.give(contents)
+    this.bytes = bytes
+    const { image, bring } = await this.parts
+    // Every Worker has the system's own programs already.
+    if (image.find(contents.source) !== NONE) return
+    const errno = await bring(row, contents.source, this.closing.signal)
+    if (errno < 0) throw new KernelError(-errno, path)
+  }
+  /** Tells all files what they await. Answers the row of one that needs it. */
+  private async give(contents: Contents): Promise<number> {
+    const { places } = await this.parts
+    const before = this.known
+    if (isSameSource(before.source, contents.source)) contents = before
+    this.answerFor(contents)
+    const rows: number[] = []
+    // After a failure half way, some await what the others don't any more.
+    for (const path of this.plan.paths)
+      for (const from of new Set([before, this.unknown])) {
+        const row = await places.change(path, from, contents)
+        if (row !== undefined) rows.push(row)
+      }
+    this.known = contents
+    const [row] = rows
+    if (row === undefined) throw replaced(this.plan.paths[0])
+    return row
+  }
+
+  private answerFor(contents: Contents): void {
+    if (this.forget.has(contents)) return
+    this.forget.set(contents, this.supplies.add(contents.source, this.bring))
+  }
+  private readonly bring = async (source: Int32Array): Promise<Uint8Array> => {
+    try {
+      return isSameSource(source, this.unknown.source) ? await this.first() : await this.again()
+    } catch (error) {
+      if (error instanceof NotRunnable) throw new CannotBring(Errno.NOEXEC)
+      throw error instanceof KernelError ? new CannotBring(error.errno) : error
+    }
+  }
+  /** Somebody wants a program that isn't loaded yet. Its file awaits something else afterwards, so they look again. */
+  private async first(): Promise<Uint8Array> {
+    await this.load()
+    return NOTHING
+  }
+  /** The bytes for another path, or for a file that did not get them because a load failed near its end. */
+  private async again(): Promise<Uint8Array> {
+    const bytes = this.bytes ?? (await this.read())
+    if (bytes) return bytes
+    if (this.isLoaded) this.loading = undefined
+    await this.load()
+    return (await this.read()) ?? NOTHING
+  }
+  private async read(): Promise<Uint8Array | undefined> {
+    const { places, store } = await this.parts
+    for (const path of this.plan.paths) if (await places.isFilled(path)) return store.read(path)
+    return undefined
+  }
+  private tell(state: ProgramLoadState): void {
+    if (this.closing.signal.aborted || !this.plan.onLoad) return
+    tell(this.plan.onLoad, Object.freeze(state))
+  }
+}
+const uninstalled = (): Error => new Error("Program is being uninstalled")
+const replaced = (path: string): ProgramConflictError =>
+  new ProgramConflictError(path, "somebody has replaced its file")

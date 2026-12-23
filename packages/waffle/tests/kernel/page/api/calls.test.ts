@@ -18,7 +18,7 @@ type Forgotten =
 const isNoneForgotten: [Forgotten] extends [never] ? true : never = true
 
 const { runtime } = makeRuntime({})
-const { filesystem, mounts, programs, sharedMemory } = runtime
+const { filesystem, mounts, sharedMemory } = runtime
 afterAll(() => runtime.dispose())
 
 test("no call of today's runtime is forgotten", () => {
@@ -37,7 +37,6 @@ const later: Record<string, () => unknown> = {
   "filesystem.state": () => filesystem.state,
   "filesystem.directoryHandle": () => filesystem.directoryHandle("/"),
   "mounts.list": () => mounts.list(),
-  "programs.status": () => programs.status(),
   "sharedMemory.snapshot": () => sharedMemory.snapshot(),
   runtimeAvailability: () => entry.runtimeAvailability(),
   eraseCorrupt: () => entry.images.eraseCorrupt("x"),
@@ -53,7 +52,7 @@ test.each(Object.entries(later))("%s says that it is not built yet", async (name
 test("an option that would do nothing is refused at once", () => {
   const refused: readonly RuntimeOptions[] = [
     { workers: {} },
-    { programs: {} },
+    { preparedReceipts: [] },
     { timezone: "UTC" },
     { filesystem: { onBusy: "wait" } },
   ]

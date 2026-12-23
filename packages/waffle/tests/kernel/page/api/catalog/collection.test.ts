@@ -1,0 +1,359 @@
+/** `runtime.programs`, the option of the same name, and single programs. */
+import { expect, test } from "bun:test"
+import { defineProgramPackage, installPrograms } from "../../../../../kernel/page/api/catalog.ts"
+import type { LaterProgram } from "../../../../../kernel/page/api/catalog/registration.ts"
+import {
+  ProgramConflictError,
+  type ProgramHandle,
+  type ProgramPackage,
+} from "../../../../../programs/index.ts"
+import {
+  bytesOf,
+  failureOf,
+  one,
+  settle,
+  tell,
+  Tool,
+  TOOL_PATHS,
+  toolBehaviours,
+  until,
+  WASM,
+  World,
+} from "./world.ts"
+
+const NOT_THERE = { kind: "start-failed", error: "ENOENT" }
+
+test("a runtime has no programs of its own, and an unknown name fails", async () => {
+  const { runtime } = new World()
+  await runtime.programs.ready
+  expect(runtime.programs.status()).toEqual([])
+  expect(runtime.programs.path).toEqual([])
+  expect(runtime.programs.get("tool")).toBeUndefined()
+  expect(String(await failureOf(runtime.programs.preload("tool")))).toContain("not installed")
+})
+test("the first command finds the programs of the options without waiting for `ready`", async () => {
+  const tool = new Tool()
+  const world = new World(toolBehaviours(tell), { programs: { onDemand: [tool.pkg] } })
+  expect(await world.print("/bin/tool")).toBe("/bin/tool")
+  const { programs } = world.runtime
+  const handle = programs.get("tool")!
+  expect(handle).toMatchObject({ name: "tool", path: "/usr/bin/tool", aliases: ["/bin/tool"] })
+  expect(programs.get("/bin/tool")).toBe(handle)
+  expect(Array.from(programs)).toEqual([handle])
+  const seen: ProgramHandle[] = []
+  programs.forEach((each) => seen.push(each))
+  expect(seen).toEqual([handle])
+})
+test("a handle tells what is wanted and what is", async () => {
+  const tool = new Tool()
+  const world = new World(toolBehaviours(tell), { programs: { onDemand: [tool.pkg] } })
+  const { programs } = world.runtime
+  await programs.ready
+  const handle = programs.get("tool")!
+  expect([handle.mode, handle.state.kind]).toEqual(["onDemand", "registered"])
+  await world.exit("/bin/tool")
+  expect([handle.mode, handle.state.kind]).toEqual(["onDemand", "loaded"])
+  await handle.preload()
+  expect(handle.mode).toBe("preload")
+  await programs.onDemand(tool.pkg)
+  expect([handle.mode, handle.state.kind]).toEqual(["onDemand", "loaded"])
+  expect(tool.loads).toBe(1)
+})
+test("`ready` waits for preloads, and all who want the program share the load", async () => {
+  const gate = Promise.withResolvers<void>()
+  const tool = new Tool({ gate: gate.promise })
+  const world = new World(toolBehaviours(tell), { programs: { preload: [tool.pkg] } })
+  const { programs } = world.runtime
+  let isReady = false
+  void programs.ready.then(() => (isReady = true))
+  await until(() => tool.loads > 0)
+  const handle = programs.get("tool")!
+  expect(handle.state.kind).toBe("preparing")
+  const all = [programs.preload("tool"), handle.preload(), world.exit("/bin/tool")]
+  await settle()
+  expect(isReady).toBe(false)
+  gate.resolve()
+  await Promise.all(all)
+  await programs.ready
+  expect(handle.state.kind).toBe("loaded")
+  expect(tool.loads).toBe(1)
+})
+test("a preload that fails can be tried again, and commands go on", async () => {
+  const tool = new Tool({ failures: 1 })
+  const other = one("other")
+  const options = { programs: { preload: [tool.pkg], onDemand: [other] } }
+  const world = new World({ ...toolBehaviours(tell), "/bin/other": tell }, options)
+  const { programs } = world.runtime
+  expect(String(await failureOf(programs.ready))).toContain("not available")
+  expect(programs.get("tool")!.state).toMatchObject({ kind: "error" })
+  expect(await world.print("/bin/other")).toBe("/bin/other")
+  await programs.preload(tool.pkg, "tool")
+  expect(programs.get("tool")!.state.kind).toBe("loaded")
+  expect([tool.loads, programs.status().length]).toEqual([2, 2])
+})
+test("an option that can't be installed fails `ready`, and commands go on", async () => {
+  const world = new World(
+    { "/bin/other": tell },
+    { programs: { onDemand: [one("same"), { ...one("same"), name: "another" }] } },
+  )
+  expect(await failureOf(world.runtime.programs.ready)).toBeInstanceOf(ProgramConflictError)
+  expect(world.runtime.programs.status()).toEqual([])
+  await world.runtime.programs.onDemand(one("other"))
+  expect(await world.print("/bin/other")).toBe("/bin/other")
+})
+test("parts of a package belong together, and the last one releases it", async () => {
+  const world = new World()
+  const { programs } = world.runtime
+  let releases = 0
+  const family = defineProgramPackage({
+    name: "family",
+    programs: [one("one").programs[0]!, one("two").programs[0]!],
+    dispose: async () => void releases++,
+  })
+  const all = defineProgramPackage({
+    name: "all",
+    programs: family.programs,
+    packages: [family],
+  })
+  await programs.onDemand(family.pick("one"), family.pick("/bin/one"))
+  expect(programs.status()).toHaveLength(1)
+  await programs.onDemand(all)
+  expect(programs.status()).toHaveLength(2)
+  expect(() => family.pick("missing")).toThrow("Unknown program")
+  await programs.get("one")!.remove()
+  expect(releases).toBe(0)
+  await programs.get("two")!.remove()
+  expect(releases).toBe(1)
+  expect(programs.status()).toEqual([])
+})
+test("another program with the same path, or package with the same name, changes nothing", async () => {
+  const world = new World()
+  const { programs } = world.runtime
+  const tool = new Tool()
+  await programs.onDemand(tool.pkg)
+  const others: readonly ProgramPackage[] = [
+    one("tool"),
+    { ...tool.pkg, programs: tool.pkg.programs.map((program) => ({ ...program })) },
+    { ...one("fresh"), name: "tool" },
+  ]
+  for (const other of others) {
+    const failure = await failureOf(programs.onDemand(one("new"), other))
+    expect(failure).toBeInstanceOf(ProgramConflictError)
+    expect(await world.mode("/bin/new")).toBeUndefined()
+  }
+  expect(programs.status()).toHaveLength(1)
+})
+test("nothing brings a program back that is removed while it loads", async () => {
+  const gate = Promise.withResolvers<void>()
+  const tool = new Tool({ gate: gate.promise })
+  const world = new World(toolBehaviours(tell))
+  const { programs } = world.runtime
+  await programs.onDemand(tool.pkg)
+  const old = programs.get("tool")!
+  const loading = failureOf(old.preload())
+  await until(() => tool.loads > 0)
+  let isGone = false
+  const gone = old.remove().then(() => (isGone = true))
+  await settle()
+  expect([isGone, old.state.kind]).toEqual([false, "removed"])
+  expect(await failureOf(programs.onDemand(tool.pkg))).toBeInstanceOf(ProgramConflictError)
+  gate.resolve()
+  expect(await loading).toBeInstanceOf(Error)
+  await gone
+  expect(tool.disposals).toBe(1)
+  expect(await world.mode("/bin/tool")).toBeUndefined()
+  await programs.onDemand(tool.pkg)
+  expect(programs.get("tool")).not.toBe(old)
+  expect(await failureOf(old.preload())).toBeInstanceOf(Error)
+  await old.remove()
+  expect(await world.isRunnable("/bin/tool")).toBe(true)
+})
+test("a package's name stays taken while it releases what it has", async () => {
+  const world = new World()
+  const { programs } = world.runtime
+  const gate = Promise.withResolvers<void>()
+  let hasBegun = false
+  const dispose = async (): Promise<void> => {
+    hasBegun = true
+    await gate.promise
+  }
+  const pkg = { ...one("tool"), dispose }
+  await programs.onDemand(pkg)
+  const gone = programs.get("tool")!.remove()
+  await until(() => hasBegun)
+  expect(await failureOf(programs.onDemand(pkg))).toBeInstanceOf(ProgramConflictError)
+  gate.resolve()
+  await gone
+  await programs.onDemand(pkg)
+})
+test("the end of the runtime removes its programs, and packages release files that are still there", async () => {
+  const world = new World()
+  const { runtime } = world
+  let text: string | undefined
+  const dispose = async (): Promise<void> => {
+    text = await runtime.filesystem.readText("/tmp/data")
+  }
+  await runtime.filesystem.writeFile("/tmp/data", "data")
+  await runtime.programs.onDemand({ ...one("tool"), dispose })
+  await runtime.dispose()
+  expect(text).toBe("data")
+  expect(runtime.programs.status()).toEqual([])
+  expect(String(await failureOf(runtime.programs.onDemand(one("late"))))).toContain("disposed")
+})
+test("a runtime in another object has the same programs", async () => {
+  const world = new World()
+  const wrapped = Object.create(world.whole) as typeof world.whole
+  await installPrograms(wrapped, [one("tool")])
+  expect(await world.isRunnable("/bin/tool")).toBe(true)
+})
+
+// Scripts
+
+const echo = one("echo")
+const script = (name: string, interpreter: string, source: () => Promise<string>) =>
+  ({ name, programs: [{ path: `/bin/${name}`, script: { interpreter, source } }] }) as const
+
+test("a script gets its first line, and its preload loads what runs it", async () => {
+  const world = new World({ "/bin/echo": tell })
+  const { programs, filesystem } = world.runtime
+  await programs.onDemand(
+    echo,
+    script("inner", "/bin/echo", async () => "inner\n"),
+    script("outer", "/bin/inner", async () => "outer\n"),
+  )
+  await programs.preload("outer")
+  for (const { state } of programs) expect(state.kind).toBe("loaded")
+  expect(await filesystem.readText("/bin/outer")).toBe("#!/bin/inner\nouter\n")
+  expect(await world.print("/bin/outer", ["a"])).toBe("/bin/echo /bin/inner /bin/outer a")
+})
+test("a script without a preload brings what runs it when it starts", async () => {
+  const world = new World({ "/bin/echo": tell })
+  const { programs } = world.runtime
+  await programs.onDemand(
+    echo,
+    script("tool", "/bin/echo", async () => ""),
+  )
+  expect(await world.print("/bin/tool")).toBe("/bin/echo /bin/tool")
+})
+test("a script whose text can't be had fails its preload, and what runs it loads all the same", async () => {
+  const world = new World()
+  const { programs } = world.runtime
+  const failing = script("tool", "/bin/echo", () => Promise.reject(new Error("no text")))
+  await programs.onDemand(echo, failing)
+  expect(String(await failureOf(programs.preload("tool")))).toContain("no text")
+  expect(programs.get("tool")!.state.kind).toBe("error")
+  expect(programs.get("echo")!.state.kind).toBe("loaded")
+})
+test("a preload tells when somebody has replaced the file, and leaves that one alone", async () => {
+  const world = new World()
+  const { programs, filesystem } = world.runtime
+  await programs.onDemand(
+    echo,
+    script("tool", "/bin/echo", async () => "text"),
+  )
+  await world.replace("/bin/tool", "mine")
+  expect(await failureOf(programs.preload("tool"))).toBeInstanceOf(ProgramConflictError)
+  await programs.get("tool")!.remove()
+  expect(await filesystem.readText("/bin/tool")).toBe("mine")
+})
+test("a script is in use while its interpreter runs it", async () => {
+  const world = new World({ "/bin/echo": ({ sleep }) => sleep() })
+  const { programs } = world.runtime
+  await programs.onDemand(
+    echo,
+    script("tool", "/bin/echo", async () => ""),
+  )
+  const running = world.runtime.spawn("/bin/tool")
+  await until(() => world.started.length > 0)
+  let isGone = false
+  const gone = programs
+    .get("tool")!
+    .remove()
+    .then(() => (isGone = true))
+  await settle()
+  expect(isGone).toBe(false)
+  await running.kill()
+  await gone
+})
+test("each path of a program keeps the mode that somebody gives it", async () => {
+  const world = new World(toolBehaviours(tell))
+  await installPrograms(world.whole, [new Tool().pkg])
+  const { files } = world
+  const change = (path: string, mode: number): Promise<number> =>
+    files.patient(() => (files.actFor(0, 0), files.chmod(1, path, mode)))
+  await change("/usr/bin/tool", 0o711)
+  await change("/bin/tool", 0o644)
+  expect(await world.exit("/bin/tool")).toMatchObject({ error: "EACCES" })
+  expect(await world.exit("/usr/bin/tool")).toMatchObject({ code: 0 })
+  expect(await Promise.all(TOOL_PATHS.map((path) => world.mode(path)))).toEqual([0o711, 0o644])
+})
+
+// Single programs
+
+const register = (world: World, path: string, program: LaterProgram): (() => void) =>
+  world.runtime.registerProgram(path, program as never)
+
+test("a registered program is there for the next command, until it is released", async () => {
+  const world = new World({ "/bin/tool": tell })
+  const kinds: string[] = []
+  const release = register(world, "/bin/tool", {
+    source: async () => WASM,
+    onLoad: ({ kind }) => void kinds.push(kind),
+  })
+  expect(await world.print("/bin/tool")).toBe("/bin/tool")
+  expect(kinds).toEqual(["preparing", "loaded"])
+  expect(world.runtime.programs.path).toEqual(["/bin"])
+  expect(() => register(world, "/bin/tool", { source: WASM })).toThrow(ProgramConflictError)
+  release()
+  release()
+  await until(async () => (await world.mode("/bin/tool")) === undefined)
+  expect(await world.exit("/bin/tool")).toMatchObject(NOT_THERE)
+})
+test("a registered program that finds another file tells its listener", async () => {
+  const world = new World()
+  await world.runtime.filesystem.writeFile("/bin/tool", "mine")
+  const heard = Promise.withResolvers<unknown>()
+  register(world, "/bin/tool", {
+    source: WASM,
+    onLoad: (state) => state.kind === "error" && heard.resolve(state.error),
+  })
+  expect(await heard.promise).toBeInstanceOf(ProgramConflictError)
+  expect(await world.runtime.filesystem.readText("/bin/tool")).toBe("mine")
+})
+test("an adapter is refused by name", () => {
+  const world = new World()
+  expect(() => register(world, "/bin/tool", { source: WASM, adapter: "bun" })).toThrow("adapter")
+})
+
+// Receipts
+
+const receipt = async (bytes: Uint8Array): Promise<Record<string, unknown>> => {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice()))
+  const identity = { bytes: bytes.length, sha256: digest.toHex() }
+  const what = { source: identity, output: identity, profile: "ordinary" }
+  return { revision: 7, ...what, fork: null, functions: [] }
+}
+test("a receipt has to fit the bytes, as it was when the program was installed", async () => {
+  const world = new World({ "/bin/good": tell, "/bin/changed": tell, "/bin/other": tell })
+  const good = await receipt(WASM)
+  const changed = structuredClone(good)
+  const wrong: Record<string, unknown> = {
+    other: await receipt(bytesOf("others")),
+    old: { ...good, revision: 6 },
+    more: { ...good, more: true },
+    self: Object.assign(structuredClone(good), { self: good }),
+  }
+  await installPrograms(world.whole, [
+    one("good", { prepared: good }),
+    one("changed", { prepared: changed }),
+  ])
+  changed.revision = 6
+  expect(await world.exit("/bin/good")).toMatchObject({ code: 0 })
+  expect(await world.exit("/bin/changed")).toMatchObject({ code: 0 })
+  for (const [name, prepared] of Object.entries(wrong)) {
+    await installPrograms(world.whole, [one(name, { prepared })])
+    expect(await world.exit(`/bin/${name}`)).toMatchObject({ error: "ENOEXEC" })
+  }
+  const code = failureOf(installPrograms(world.whole, [one("code", { prepared: () => 1 })]))
+  expect(await code).toBeInstanceOf(TypeError)
+})
