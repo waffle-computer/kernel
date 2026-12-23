@@ -182,10 +182,16 @@ static inline char state_at(const char *path) {
   char *end = strrchr(text, ')');
   return end ? end[2] : 0;
 }
+static inline long long now_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return now.tv_sec * 1000LL + now.tv_nsec / MS_NS;
+}
 /* Looks until it is in this state. Nothing tells a program when another one has begun to wait. */
 static inline char state_until(const char *path, char wanted) {
   char state = 0;
-  for (int waited = 0; waited < PATIENCE_MS && (state = state_at(path)) != wanted; waited++) rest(1);
+  long long end = now_ms() + PATIENCE_MS;
+  while ((state = state_at(path)) != wanted && now_ms() < end) rest(1);
   return state;
 }
 

@@ -855,7 +855,7 @@ const threads: readonly Case[] = [
     "one waits: S, the other computes: R",
     "the first one waits: S, and the process with it: S",
     "stopped by 19: T T T",
-    "again: S R",
+    "again: S",
     "ended: Z",
     KILLED,
   ),

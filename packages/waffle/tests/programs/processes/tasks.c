@@ -1,4 +1,7 @@
-/* The threads of another process as `/proc` shows them: one waits, one computes, and the first one waits for both. */
+/*
+ * The threads of another process as `/proc` shows them: one waits, one computes, and the first one waits for both.
+ * Only the one that computes can say for sure that it does: for others it may be waiting for a processor.
+ */
 #include <pthread.h>
 #include "common.h"
 #include <signal.h>
@@ -7,40 +10,14 @@
 enum { THREADS = 2 };
 static atomic_int is_over;
 static int down[2], up[2];
+/* What the thread that computes has seen of itself. */
+static char looked;
 
 static void *waits(void *unused) {
   (void)unused;
   tell(up[1], 'r');
   hear(down[0]);
   return NULL;
-}
-static void *computes(void *unused) {
-  (void)unused;
-  tell(up[1], 'r');
-  while (!atomic_load(&is_over)) continue;
-  return NULL;
-}
-static pid_t begin_group(void) {
-  close_others();
-  two_ends(up);
-  two_ends(down);
-  pid_t child = checked(fork());
-  if (child != 0) {
-    close(up[1]);
-    close(down[0]);
-    expect(up[0], 'r');
-    expect(up[0], 'r');
-    return child;
-  }
-  not_forever();
-  close(up[0]);
-  close(down[1]);
-  pthread_t waiting, computing;
-  if (pthread_create(&waiting, NULL, waits, NULL) || pthread_create(&computing, NULL, computes, NULL)) _exit(1);
-  pthread_join(waiting, NULL);
-  tell(up[1], 'w');
-  hear(down[0]);
-  _exit(0);
 }
 /* The numbers of the tasks but the leader's. The one that waits began first, so its number is lower. */
 static int others(pid_t leader, pid_t *found) {
@@ -64,6 +41,39 @@ static const char *task_path(pid_t leader, pid_t task, const char *name) {
   snprintf(path, sizeof paths[0], "/proc/%d/task/%d/%s", (int)leader, (int)task, name);
   return path;
 }
+static void *computes(void *unused) {
+  (void)unused;
+  pid_t tasks[THREADS] = {0};
+  if (others(getpid(), tasks) != THREADS) _exit(1);
+  tell(up[1], state_at(task_path(getpid(), tasks[1], "stat")));
+  while (!atomic_load(&is_over)) continue;
+  return NULL;
+}
+static pid_t begin_group(void) {
+  close_others();
+  two_ends(up);
+  two_ends(down);
+  pid_t child = checked(fork());
+  if (child != 0) {
+    close(up[1]);
+    close(down[0]);
+    for (int i = 0; i < THREADS; i++) {
+      char said = hear(up[0]);
+      if (said == 0) give_up("the threads");
+      if (said != 'r') looked = said;
+    }
+    return child;
+  }
+  not_forever();
+  close(up[0]);
+  close(down[1]);
+  pthread_t waiting, computing;
+  if (pthread_create(&waiting, NULL, waits, NULL) || pthread_create(&computing, NULL, computes, NULL)) _exit(1);
+  pthread_join(waiting, NULL);
+  tell(up[1], 'w');
+  hear(down[0]);
+  _exit(0);
+}
 static int links_of(int folder) {
   struct stat about;
   return fstat(folder, &about) == 0 ? (int)about.st_nlink : -errno;
@@ -77,8 +87,7 @@ static void states(char **args) {
   pid_t leader = begin_group(), tasks[THREADS] = {0};
   printf("other threads: %d\n", others(leader, tasks));
   pid_t waiting = tasks[0], computing = tasks[1];
-  printf("one waits: %c, the other computes: %c\n", state_until(task_path(leader, waiting, "stat"), 'S'),
-         state_until(task_path(leader, computing, "stat"), 'R'));
+  printf("one waits: %c, the other computes: %c\n", state_until(task_path(leader, waiting, "stat"), 'S'), looked);
   printf("the first one waits: %c, and the process with it: %c\n", state_until(task_path(leader, leader, "stat"), 'S'),
          state_until(proc_path(leader, "stat"), 'S'));
   send_to(leader, SIGSTOP);
@@ -86,8 +95,7 @@ static void states(char **args) {
   printf("%c %c %c\n", state_until(task_path(leader, leader, "stat"), 'T'), state_until(task_path(leader, waiting, "stat"), 'T'),
          state_until(task_path(leader, computing, "stat"), 'T'));
   send_to(leader, SIGCONT);
-  printf("again: %c %c\n", state_until(task_path(leader, waiting, "stat"), 'S'),
-         state_until(task_path(leader, computing, "stat"), 'R'));
+  printf("again: %c\n", state_until(task_path(leader, waiting, "stat"), 'S'));
   send_to(leader, SIGKILL);
   until_zombie(leader);
   printf("ended: %c\n", state_until(proc_path(leader, "stat"), 'Z'));
