@@ -58,24 +58,31 @@ interface KernelExports {
   end(caller: number, status: number): number
 }
 /** What the module answers when TypeScript has to do it, with nothing changed. */
-const NOT_HERE = -(2 ** 31)
+export const NOT_HERE = -(2 ** 31)
 
 export class RustCore {
-  private readonly kernel: WebAssembly.Exports
-  private readonly worker: number
+  /** What the module offers. Programs reach only what the part beside them passes on. */
+  readonly kernel: WebAssembly.Exports
+  readonly worker: number
   /** `sim` is what the build for tests imports too. */
-  constructor(private readonly modules: CoreModules, around: Around, sim: Imports = {}) {
+  constructor(private readonly modules: CoreModules, public around: Around, sim: Imports = {}) {
     const { at, worker } = around
     this.worker = worker
     // An earlier Worker with this number may have been ended while it wrote down a path.
     areaOf(modules.tables, at, worker).fill(0)
-    const host = { now: () => Date.now(), woken: (slot: number) => around.onWake?.(slot), notes: () => around.mutex.onDropped?.() }
+    const host = { now: () => Date.now(), woken: (slot: number) => this.woken(slot), notes: () => this.notes() }
     this.kernel = new WebAssembly.Instance(modules.kernel, { kernel: { memory: modules.tables }, at: addressesOf(modules.tables, at), host, ...sim }).exports
+  }
+  protected woken(slot: number): void {
+    this.around.onWake?.(slot)
+  }
+  protected notes(): void {
+    this.around.mutex.onDropped?.()
   }
   private get calls(): KernelExports {
     return this.kernel as unknown as KernelExports
   }
-  private caller(slot: number): number {
+  caller(slot: number): number {
     return slot | (this.worker << WORKER_SHIFT)
   }
   /** The child's row or a negative errno, or `undefined` when TypeScript has to do it. */
