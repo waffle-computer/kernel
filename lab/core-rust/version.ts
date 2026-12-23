@@ -59,11 +59,16 @@ const never = (): never => {
 }
 const NO_WAITS: Waits = { wait: never, wait_for_rest: never, wait_for_child: never, wait_for_lock: never, let_go: never, broken_pipe: never, progress: never }
 
+/** A test may look at every pause, see `store-check.ts`. */
+export const watch: { stores?: (tables: WebAssembly.Memory, calls: CombinedCalls) => (site: number, address: number) => void } = {}
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
-function stoppable({ tables }: CoreModules, { files, kernel }: CombinedCalls, step: () => void): Sim {
+function stoppable({ tables }: CoreModules, calls: CombinedCalls, step: () => void): Sim {
+  const { files, kernel } = calls
+  const look = watch.stores?.(tables, calls)
   const lock = kernel.at.base + Head.LOCK
   const words = new Int32Array(tables.buffer)
-  const pause = (_site: number, address: number): void => {
+  const pause = (site: number, address: number): void => {
+    look?.(site, address)
     step()
     if (address >> 2 === lock && words[lock] === 0 && files instanceof SteppedFiles) files.beforeLock()
   }

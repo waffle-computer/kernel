@@ -630,6 +630,13 @@ jobs:
               - "tools/ci-*.ts"
               - ".github/workflows/release.yml"
               - ".github/actions/wafflify-wasm/**"
+              # The kernel's core in Rust has its tests in the same job. They run it inside the TypeScript kernel.
+              - "packages/waffle/kernel/core/**"
+              - "packages/waffle/tests/kernel/core/**"
+              - "packages/waffle/scripts/build-kernel.ts"
+              - "packages/waffle/scripts/kernel-module.ts"
+              - "packages/waffle/tooling/kernel-assets.ts"
+              - "lab/**"
               - "packages/waffle/scripts/build-wafflify.ts"
               - "packages/waffle/tooling/program-tools-package.ts"
               - "packages/waffle/prepare.ts"
@@ -1953,6 +1960,9 @@ jobs:
             LAB_CORE=$core bun packages/waffle/tests/kernel/core/borders.ts
           done
           LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/second-module.ts
+          LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/readers.ts
+          LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/listed.ts
+          LAB_CORE=rust-checked bun lab/core-rust/hard-tests.ts stopped
           bun packages/waffle/tests/kernel/core/refused.ts
       - name: Compare the shared Wafflify module with the tested native CLI and test the companion check
         run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts tools/wafflify-companions.test.ts

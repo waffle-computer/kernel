@@ -5,6 +5,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair, STOPS, stopEverywhere } from "../../../../../lab/combined/core/stops.ts"
 import { transparent } from "../../../../../lab/core-rust/sim.ts"
+import { checkStores, strayStores } from "../../../../../lab/core-rust/store-check.ts"
 import { chooseCore, memories } from "../../../../../lab/core-rust/version.ts"
 import { IS_RETIRED, LOCK_WAITERS, ownerWord } from "../../../../../lab/files/src/shared/layout.ts"
 import { AREA } from "../../../kernel/core/area.ts"
@@ -29,6 +30,7 @@ const TAKER = OTHER + 1
 
 stopClock()
 await chooseCore(process.env.LAB_CORE, coreFile)
+await checkStores()
 const module = await WebAssembly.compile(await coreFile("plain/checks.wasm"))
 /** The same with a pause before each access that others could notice. */
 const paused = await WebAssembly.compile(await coreFile("checked/checks.wasm"))
@@ -221,6 +223,7 @@ for (const times of met) equal("they were in time", times, 2)
   equal("the text", new TextDecoder().decode(stage), lines.join(""))
   equal("the lock", words[at.base + Head.LOCK], 0)
 }
+wrong.push(...strayStores)
 console.log(
   wrong.length === 0
     ? `ok: stopped ${steps} times, undid ${undone} changes and finished ${finished}, met ${met.join(" and ")} times`

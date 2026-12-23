@@ -71,6 +71,8 @@ const single: Readonly<Record<string, Stop>> = {
   "write several pieces": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100, 0, 3000) },
   "write more than the small ring holds": { prepare: (h) => { pipe(h); write(h, 1, 3000) }, call: (h) => write(h, 1, 3000) },
   "write much": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 5000) },
+  "write of several steps in a thread": { prepare: (h) => { pipe(h); thread(h, true) }, call: (h) => write(h, 1, 16_384), several: true },
+  "read of several steps in a thread": { prepare: (h) => { pipe(h); write(h, 1, 16_384); thread(h, true) }, call: (h) => read(h, 0, 16_384), several: true },
   "read a file": { prepare: (h) => void h.open("/etc/passwd"), call: (h) => read(h, 0, 5000) },
   "read a file that another process has too": { prepare: (h) => { h.open("/etc/passwd"); child(h) }, call: (h) => read(h, 0, 5000) },
   "read a part": { prepare: (h) => { pipe(h); write(h, 1, 3000) }, call: (h) => read(h, 0, 100) },
@@ -108,8 +110,8 @@ const ends: Readonly<Record<string, End>> = {
     prepare: (h) => {
       const { kernel } = h.world
       const [one, two] = [child(h), child(h)]
-      kernel.setpgid(h.task.slot, one.pid, one.pid)
-      kernel.setpgid(h.task.slot, two.pid, one.pid)
+      kernel.setpgid(h.task.slot, one.slot, one.pid)
+      kernel.setpgid(h.task.slot, two.slot, one.pid)
       kernel.kill(two.pid, Signal.STOP)
     },
   },
@@ -120,6 +122,9 @@ const ends: Readonly<Record<string, End>> = {
   "end of a thread": { prepare: (h) => { LAST.at = thread(h, true) }, slot: () => LAST.at, status: THREAD_OVER },
   "end of the first thread": { prepare: (h) => void thread(h, true), status: THREAD_OVER },
 }
+
+/** The names of all cases. `packages/waffle/tests/kernel/core/listed.ts` compares them with what the module offers. */
+export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys(ends))
 
 /** Neither how often somebody was woken counts, nor what is noted about the lost Worker. Of a wait that has moved away, nobody asks the row. */
 function comparable(live: Tables): Tables {
