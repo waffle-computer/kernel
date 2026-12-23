@@ -2,6 +2,7 @@ import {
   FileType,
   ROOT_INO,
   checksum,
+  failForGood,
   Head,
   type Layout,
   PAGE,
@@ -14,7 +15,6 @@ import {
 import { Damaged, VolumeError } from "./damage.ts"
 import { SharedDisk } from "./disk.ts"
 import type { DiskFile } from "./disk-file.ts"
-import { failForGood } from "./disk-state.ts"
 import { eachPlace, firstPageOf, Index, Item } from "./index.ts"
 import { N, NODE_WORDS, TreeNode } from "./node.ts"
 import { R, readRoot, Root } from "./root.ts"

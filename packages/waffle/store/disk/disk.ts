@@ -3,6 +3,8 @@ import {
   Changes,
   type Copy,
   checksum,
+  failForGood,
+  isDirty,
   Head,
   type Layout,
   LOAD_NAMES,
@@ -24,7 +26,6 @@ import {
 import { Checkpoint } from "./checkpoint.ts"
 import { Damaged } from "./damage.ts"
 import { HandleLost } from "./disk-file.ts"
-import { failForGood, isDirty } from "./disk-state.ts"
 import type { Index } from "./index.ts"
 import { R, type Root } from "./root.ts"
 import type { LogPlace, SegmentLog } from "./segment-log.ts"

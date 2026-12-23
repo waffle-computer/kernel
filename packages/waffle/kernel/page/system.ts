@@ -1,8 +1,7 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
 import { fileState, letGo } from "../../store/disk/disk-hold.ts"
-import { isSaved } from "../../store/disk/disk-state.ts"
-import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import {
+  isSaved,
   FileState,
   Head,
   SharedStore,
@@ -22,6 +21,7 @@ import {
   type Sizes,
   MEMORY_PLACES,
 } from "../core.ts"
+import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { makeBell } from "../lane/layout.ts"
 import { LANES, Runners } from "../lane/runners.ts"
 import type { FromLaneWorker, ToLaneWorker } from "../lane/worker.ts"

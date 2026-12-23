@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test"
 import { check, checkDisk } from "../check.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { loseDisk } from "../../../store/disk/disk-state.ts"
 import {
+  loseDisk,
   Head,
   type Layout,
   layoutOf,
