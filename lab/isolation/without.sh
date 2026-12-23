@@ -15,7 +15,7 @@ edit() {
   mv $3.new $3
 }
 judge() {
-  timeout -s KILL 60 bun test --timeout 20000 lab/isolation/once.test.ts > without.txt 2>&1
+  timeout -s KILL 60 bun test --timeout 20000 lab/isolation/once.test.ts packages/waffle/tests/kernel/lane/lane-end.test.ts > without.txt 2>&1
   local code=$?
   echo "== without $1: exit $code"
   grep "^(fail)\|^error: Cannot\|SyntaxError\|is not a function" without.txt | sort -u | cut -c1-160
@@ -25,11 +25,13 @@ try "the repair of write" packages/waffle/kernel/calls/imports.ts
 # These two go together, since the limit of a path has moved from one to the other.
 try "the repairs of poll and of requests to start programs" packages/waffle/kernel/abi/imports.ts packages/waffle/kernel/abi/exec-request.ts
 try "the repair of requests to start programs" packages/waffle/kernel/abi/exec-request.ts
-# Their functions have another parameter now, so only the copy itself goes.
-edit "the copy of a path for open and stat" 's/isShared ? paths.take(view, at, length) : view/view/; s/isShared ? 0 : at/at/; s/isShared ? TEXT_LIMIT : limit/limit/' lab/combined/core/fast.ts
-try "the repair of reads" lab/files/src/shared/shared-store.ts
+# These have functions or parameters now that were not there, so only the repair itself goes.
+edit "the copy of a path for open and stat" 's/isShared ? paths.take(view, at, length) : view/view/; s/isShared ? 0 : at/at/; s/isShared ? TEXT_LIMIT : limit/limit/; s/= paths.take(view, at, length)$/= view/; s/path.getUint8(0)/path.getUint8(at)/; s/TEXT_LIMIT, dir, 0,/limit, dir, at,/' lab/combined/core/fast.ts
+edit "taking back the bytes of a disturbed read" 's/if ((attempt as unknown) === this.copyOut) this.takeBack(b as Uint8Array, result)//' lab/files/src/shared/shared-store.ts
+edit "the lock for a read that others can look at" 's/^    this.readMode = ReadMode.LOCK$//' lab/files/src/shared/shared-store.ts
 try "the repairs of times" lab/terminals/event-calls.ts
 try "the repairs of addresses" lab/terminals/socket-calls.ts
+try "the repair of a lane's end" packages/waffle/kernel/lane/caller.ts
 try "a limit for mkfifo" lab/terminals/fifo-calls.ts
 try "a limit for watches" lab/terminals/watch-calls.ts
 try "a limit for statfs" packages/waffle/kernel/threads/imports.ts

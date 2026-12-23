@@ -51,6 +51,12 @@ const path = (value: string): Put => ({ at: PATHS, bytes: text(value) })
 /** It opens and looks at one of two paths of the same length, and the second thread turns one into the other. */
 const NAMES = ["/work/aaaa/f", "/work/bbbb/f", "/work/newname"] as const
 
+/** The files that the programs use, and one that says whether the kernel still knows which path is which. */
+export const PREPARE = "mkdir -p /work/aaaa /work/bbbb; echo one >/work/aaaa/f; echo second >/work/bbbb/f; chmod 777 /work /work/aaaa /work/bbbb"
+export const LOOK = "echo $(cat /work/aaaa/f) $(cat /work/bbbb/f); wc -c </work/aaaa/f"
+/** Whether `LOOK` has printed what a program can have written, and nothing else. */
+export const saysNames = (out: string): boolean => !/[^a-z0-9\s]/.test(out)
+
 export const THREADED: readonly Threaded[] = [
   {
     name: "writes a list of pieces to a pipe, and reads what came", should: "only its own bytes",

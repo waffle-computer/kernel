@@ -456,11 +456,20 @@ export class SuspendHost extends Host {
     while (image) {
       if (performance.now() - this.turnStart > this.sliceMs) {
         const next = image
+        this.letLendersGo(next)
         // Commands that never wait would otherwise keep messages and timers out for as long as they last.
         return this.later(() => this.enter(next))
       }
       image = this.run(image)
     }
+  }
+  /**
+   * A turn is used up. A loop of short commands never waits and never uses up a slice by itself, so whoever has lent it an
+   * instance since an earlier turn would wait for as long as the loop lasts.
+   */
+  private letLendersGo(image: Image): void {
+    const [first] = image.lenders
+    if (first && first.proc.lentIn !== this.counters.turns) this.split(image, true)
   }
   /** Run one instance until it leaves or suspends. Answers what to run next here. */
   private run(image: Image): Image | undefined {

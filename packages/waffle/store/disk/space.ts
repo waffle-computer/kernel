@@ -41,6 +41,12 @@ function bitsIn(word: number): number {
   return count
 }
 
+/**
+ * What is said to be in use, or free, is not. A mount can find that in a map and a log that do not belong together. After
+ * that it is a mistake in this code.
+ */
+export class Misfit extends Error {}
+
 export interface Run {
   readonly block: number
   readonly count: number
@@ -208,13 +214,13 @@ export class Space {
   mark(block: number, count: number): void {
     const segment = Math.floor(block / SEGMENT_BLOCKS)
     if (segment >= this.segments || this.uses[segment] === SegmentUse.LOG)
-      throw new Error(`block ${block} is not one for contents`)
+      throw new Misfit(`block ${block} is not one for contents`)
     if (this.uses[segment] === SegmentUse.EMPTY) {
       this.uses[segment] = SegmentUse.CONTENTS
       this.empty--
     }
     for (let i = block; i < block + count; i++) {
-      if (this.isUsed(i)) throw new Error(`block ${i} is used twice`)
+      if (this.isUsed(i)) throw new Misfit(`block ${i} is used twice`)
       this.used[i >> 5]! |= 1 << (i & 31)
     }
     this.usedIn[segment]! += count
@@ -224,7 +230,8 @@ export class Space {
   release(block: number): void {
     if (this.shared.delete(block)) return
     const segment = Math.floor(block / SEGMENT_BLOCKS)
-    if (block < ROOT_BLOCKS || !this.isUsed(block)) throw new Error(`block ${block} was not in use`)
+    if (block < ROOT_BLOCKS || !this.isUsed(block))
+      throw new Misfit(`block ${block} was not in use`)
     this.used[block >> 5]! &= ~(1 << (block & 31))
     if (this.isTreeOnItsWay) this.late[block >> 5]! |= 1 << (block & 31)
     this.contents--
@@ -342,7 +349,7 @@ export class Space {
   markLog(segment: number): void {
     this.cover(segment)
     if (this.uses[segment] !== SegmentUse.EMPTY)
-      throw new Error(`segment ${segment} is not free for a log`)
+      throw new Misfit(`segment ${segment} is not free for a log`)
     this.uses[segment] = SegmentUse.LOG
     this.empty--
     this.logs++

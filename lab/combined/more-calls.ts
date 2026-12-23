@@ -35,7 +35,8 @@ function readAt(calls: CombinedCalls, p: Task, fd: number, file: number, into: U
     return bytes.length
   }
   files.waiter = p.slot
-  return files.waited(files.readAt(kernel.fileWord(file, F.Object), into, position, p.isWatched))
+  const object = kernel.fileWord(file, F.Object)
+  return files.waited(p.isWatched ? files.readAtWatched(object, into, position) : files.readAt(object, into, position))
 }
 export function pwrite(calls: CombinedCalls, p: Task, fd: number, from: Uint8Array, position: number): number {
   const file = stored(calls, p, fd, Access.WRITE)

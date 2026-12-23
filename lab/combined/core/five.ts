@@ -65,8 +65,10 @@ export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest):
     calls.followed(length)
     return errno
   }
-  const open = (dirfd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number =>
-    over(length >>> 0, fast.open(seat.proc.slot, guest.view, guest.bytes.length, guest.isShared, dirfd, held(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
+  const open = (dirfd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number => {
+    if (guest.isShared) return over(length >>> 0, fast.openShared(seat.proc.slot, guest.view, guest.bytes.length, dirfd, held(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
+    return over(length >>> 0, fast.open(seat.proc.slot, guest.view, guest.bytes.length, dirfd, held(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
+  }
   // Apart from the quick ones, so that only a call that is made in the general way makes a function or a string.
   const openWaiting: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) =>
     resultOf(calls.openWaiting(seat.proc, () => 0 - open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out)))
