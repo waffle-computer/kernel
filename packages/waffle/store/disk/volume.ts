@@ -19,6 +19,7 @@ import {
 import { Damaged, VolumeError } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"
 import type { DiskFile } from "./disk-file.ts"
+import { Held } from "./held.ts"
 import { contentsLeft, Index, type Run } from "./index.ts"
 import { Item } from "./items.ts"
 import { Kept, type Loss, lossIn, lostAll, writeLoss } from "./loss.ts"
@@ -33,7 +34,7 @@ import {
   type Reader,
   SegmentLog,
 } from "./segment-log.ts"
-import { Misfit, reserveFor, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
+import { Misfit, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
 
@@ -103,6 +104,7 @@ function create(file: DiskFile): Found {
     highest: 0,
     hasGap: false,
     kept,
+    held: new Held(space),
     repeat: (unlogged) => repeat(file, root, log, unlogged),
   }
 }
@@ -111,13 +113,12 @@ function create(file: DiskFile): Found {
  * Both records can lead to different trees: a new tree is written, and flushed, before the first record names it, and only
  * some commits later the second one does. Until then nothing of the old tree and of the log since is given up. So the
  * older record leads to the same state, and what it needs has been on the disk for longer. Only when that way has a gap
- * the newer record is tried, and then its tree must be whole: the log no longer says what is in it. Also when the old
- * tree and its log have to go, because whoever goes on with the older record writes over the newer one.
+ * the newer record is tried, and then its tree must be whole: the log no longer says what is in it.
  */
 export function open(file: DiskFile, [newest, older]: readonly Int32Array[]): Found {
   if (!older || leadsToSame(newest!, older)) return mount(file, newest!, newest!, older)
   const before = attempt(() => mount(file, older, newest!, older))
-  if (before && !before.hasGap && !isShort(before)) return before
+  if (before && !before.hasGap) return before
   const now = attempt(() => {
     const found = mount(file, newest!, newest!)
     found.index.tree.scan(0, 0, 0, () => true)
@@ -126,11 +127,6 @@ export function open(file: DiskFile, [newest, older]: readonly Int32Array[]): Fo
   if (!now) return before ?? mount(file, newest!, newest!)
   const leadsFurther = before && now.hasGap && (!before.hasGap || before.log.group > now.log.group)
   return leadsFurther ? before : now
-}
-/** The same as in `SharedDisk`: a page that lives for a few commits only never finishes a new tree otherwise. */
-function isShort({ space, index, mapBlocks, log }: Found): boolean {
-  space.keepBack(reserveFor(index.tree.nodes + mapBlocks.length))
-  return log.isLong || space.ensure(0) !== 0
 }
 function attempt(work: () => Found): Found | undefined {
   try {
@@ -171,10 +167,7 @@ function mountFrom(
   const index = new Index(new Tree(read, top, Math.max(1, words[R.TREE_NODES]!)))
   if (words[R.TREE] !== 0) startIndex(index, words)
   const place = logPlace(words)
-  const blocks = {
-    placed: (block: number, count: number) => space.markRun(block, count),
-    freed: (block: number) => space.release(block),
-  }
+  const held = new Held(space)
   const saved = Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!)
   const id = idOf(words)
   const isWhole = (group: Int32Array): boolean =>
@@ -184,7 +177,7 @@ function mountFrom(
     id,
     place,
     saved,
-    (group) => index.apply(group, blocks),
+    (group) => follow(group, index, space, held),
     isWhole,
   )
   const log = new SegmentLog(space, id, place, found)
@@ -196,6 +189,7 @@ function mountFrom(
   if (found.hasGap)
     index.skipTo(numberAfterGap(index, found.later.groups.concat(loss?.later.groups ?? [])))
   const kept = new Kept(space, loss?.later, log.segments)
+  held.fit()
   space.fit()
   const { hasGap } = found
   const root = new Root(file, words, newest, older)
@@ -214,8 +208,21 @@ function mountFrom(
     highest,
     hasGap,
     kept,
+    held,
     repeat: again,
   }
+}
+
+/** One more group of the log. It was begun after the flush of the one before. */
+function follow(group: Int32Array, index: Index, space: Space, held: Held): void {
+  held.flushed()
+  const freed: number[] = []
+  const placed = (block: number, count: number): void => {
+    held.takenAgain(block, count)
+    space.markRun(block, count)
+  }
+  index.apply(group, { placed, freed: (block) => void freed.push(block) })
+  held.add(freed)
 }
 
 /**
