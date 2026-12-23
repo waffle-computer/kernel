@@ -19,6 +19,7 @@ import { APART, leadsToSame, R, readRoot, readRoots } from "../../../store/disk/
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Mounted } from "../mounted.ts"
+import { isContents, isLog, isRoot, Recorder, type Write } from "../recorder.ts"
 
 /** What a mount finds when flushes that had returned did not reach the disk, or not in their order. */
 
@@ -61,42 +62,6 @@ function laterIn(file: MemoryFile): SharedStore | undefined {
 const allRight = ({ store, disk }: Mounted): void =>
   expect(check(store).concat(checkDisk(store, disk))).toEqual([])
 const copyOf = (file: MemoryFile): MemoryFile => file.crashed(() => true)
-
-/** One write as the disk has it, or not. */
-interface Write {
-  readonly at: number
-  readonly bytes: Uint8Array
-}
-/** Keeps what every flush brought, so that a test can choose which of them arrived. */
-class Recorder extends MemoryFile {
-  /** The writes of each flush, and at the end those that no flush has covered. */
-  readonly steps: Write[][] = [[]]
-  constructor(readonly start = new MemoryFile()) {
-    super(start)
-  }
-  override write(from: Uint8Array, options: { at: number }): number {
-    this.steps.at(-1)!.push({ at: options.at, bytes: from.slice() })
-    return super.write(from, options)
-  }
-  override flush(): void {
-    this.steps.push([])
-    super.flush()
-  }
-  /** The disk after a power cut, with the writes that `arrives` says. The file's length is always there. */
-  after(arrives: (step: number, write: Write) => boolean): MemoryFile {
-    const file = new MemoryFile(this.start)
-    file.truncate(this.getSize())
-    for (const [step, writes] of this.steps.entries()) {
-      for (const write of writes)
-        if (arrives(step, write) && write.at < file.getSize()) file.write(write.bytes, write)
-    }
-    file.flush()
-    return file
-  }
-}
-const isRoot = ({ at }: Write): boolean => at < 2 * PAGE
-const isLog = ({ bytes }: Write): boolean => new Int32Array(bytes.buffer, 0, 2)[1] === 0x4b4e_4843
-const isContents = (write: Write): boolean => !isRoot(write) && !isLog(write)
 
 /** Six commits, each with one new file `/fN` full of `N`. `flushOf` says which flush brought a commit. */
 function sixCommits(): { file: Recorder; flushOf: number[]; times: number[] } {
