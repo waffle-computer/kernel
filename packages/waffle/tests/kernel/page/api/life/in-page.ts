@@ -1,10 +1,9 @@
 /** What a page does for a test that stands outside of it, see `../../../suites/page-life.ts`, or in another page. */
-import type { KernelRuntime } from "../../../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
-import type { RuntimeOptions } from "../../../../../runtime.ts"
+import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
 
-export async function sh(runtime: KernelRuntime, script: string): Promise<string> {
+export async function sh(runtime: Runtime, script: string): Promise<string> {
   const { stdout, stderr } = await runtime.run(DASH, ["-c", script], { env: ENV })
   return textOf(stdout.bytes) + textOf(stderr.bytes)
 }
@@ -42,8 +41,8 @@ export async function openBeside(): Promise<Beside> {
 /** Doesn't keep it. */
 let left: WeakRef<LifeOfPage> | undefined
 
-let runtime: KernelRuntime | undefined
-const live = (): KernelRuntime => {
+let runtime: Runtime | undefined
+const live = (): Runtime => {
   if (!runtime) throw new Error("nothing was begun")
   return runtime
 }

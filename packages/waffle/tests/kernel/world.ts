@@ -406,7 +406,7 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       from: FILE_BASE,
       rows: MAX_FILES,
       words: F.WORDS,
-      idle: [F.Refs, F.Flags, F.Object, F.Aux],
+      idle: [F.Refs, F.Flags, F.Target, F.Aux],
       isFree: (table, row) => table[row + F.Kind] === FileKind.Free,
     },
     {

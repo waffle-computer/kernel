@@ -55,31 +55,6 @@ const packagePath = (root: string, from: string, specifier: string) =>
   relative(root, resolve(dirname(join(root, from)), specifier))
 
 /**
- * Each runtime import, in a module Node loads from `entries` (package paths), that does not name a
- * `.ts` file itself, as `"<module> imports <specifier>"`.
- */
-export function sourceGraphViolations(entries: readonly string[], root = packageRoot): string[] {
-  const reached = new Set(entries)
-  const pending = Array.from(entries)
-  const violations: string[] = []
-  while (pending.length > 0) {
-    const module = pending.pop()!
-    for (const specifier of runtimeImports(root, module)) {
-      if (!specifier.endsWith(".ts")) {
-        violations.push(`${module} imports ${specifier}`)
-        continue
-      }
-      const target = packagePath(root, module, specifier)
-      if (reached.has(target)) continue
-      reached.add(target)
-      pending.push(target)
-    }
-  }
-  violations.sort()
-  return violations
-}
-
-/**
  * Package paths of `entries` and every module they reach through relative runtime imports,
  * sorted. The walk does not enter `stubs`, which a caller provides itself. A `.js` specifier
  * reaches its `.ts` source.

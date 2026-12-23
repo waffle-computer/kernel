@@ -25,12 +25,7 @@ import {
   type ProcessPlan,
 } from "../memory/reservations.js"
 import { defaultSharedMemoryPlatform, validateDeclaration } from "../memory/platform.js"
-import {
-  parseModuleMemory,
-  declareModuleMemory,
-  moduleMemoryDeclarations,
-} from "../memory/declarations.js"
-import { startFailure } from "../proc/start-failure.js"
+import { parseModuleMemory } from "../memory/declarations.js"
 import { ProcessError } from "../core/control/errors.js"
 import { MemoryGroups } from "../group/state.js"
 import { GroupOp } from "../group/protocol.js"
@@ -178,30 +173,6 @@ test("bounded real groups grant logical pages without growing and clear stray wr
   for (const port of launched.transfer) (port as MessagePort).close()
   first.stopped()
   expect(() => first.group.buffer()).toThrow(ProcessError)
-})
-
-test("module declarations use actual imported and defined byte limits and errno 48 maps to ENOMEM", () => {
-  const source = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 4, 1, 1, 1, 2])
-  const module = new WebAssembly.Module(source)
-  declareModuleMemory(module, source)
-  expect(moduleMemoryDeclarations(module)).toEqual([
-    { kind: "private", initialPages: pages(1), maximumPages: pages(2), origin: "defined" },
-  ])
-  const runtime = new SharedMemoryLedger(bounded(PAGE_BYTES)).openRuntime(bounded(PAGE_BYTES))
-  try {
-    runtime.admit({
-      ...plan(),
-      guest: { kind: "declared", memories: moduleMemoryDeclarations(module)! },
-    })
-    throw new Error("admitted")
-  } catch (error) {
-    expect(error).toBeInstanceOf(ProcessError)
-    expect(startFailure(error)).toMatchObject({ error: "ENOMEM", code: 12 })
-  }
-  expect(
-    parseModuleMemory(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 5, 3, 1, 0, 1]))[0]
-      ?.maximumPages,
-  ).toBe(pages(65_536))
 })
 
 /** A ledger whose finalization callbacks run only when the test delivers them. */
@@ -1011,20 +982,6 @@ for (const kind of ["fixed-buffer", "memory-group"] as const)
     })
     expect(runtime.snapshot()).toEqual(before)
   })
-
-test("F6 reservation measurement-pending API is removed without deleting lifecycle settlement", async () => {
-  const reservations = await Bun.file(new URL("../memory/reservations.ts", import.meta.url)).text()
-  const broker = await Bun.file(new URL("../browser/process-broker.ts", import.meta.url)).text()
-  const membership = await Bun.file(
-    new URL("../browser/process-broker/group-membership.ts", import.meta.url),
-  ).text()
-  expect(reservations).not.toMatch(
-    /\bremeasure\b|readonly measurementError:|measurement pending|settled\(\): Promise<void>/,
-  )
-  expect(broker).not.toContain("reservations.settled()")
-  expect(membership).toContain(".stopped()")
-  expect(new SharedMemoryLedger(unlimited).openRuntime(unlimited)).not.toHaveProperty("settled")
-})
 
 test("trusted declarations are chosen without probing and remain explicitly declared", () => {
   const restoreWorker = swapGlobalWorker(

@@ -2,11 +2,12 @@
 import { StoreErrno as Errno } from "../../core.ts"
 import { KernelError } from "../own/process.ts"
 import type { PageStore } from "../own/store.ts"
+import type { RuntimeFilesystem } from "../types/files.ts"
 import { notBuilt, notBuiltLater, refuse } from "./not-built.ts"
-import type { KernelFilesystem, Page } from "./page.ts"
+import type { Page } from "./page.ts"
 
 export type FilesApi = Pick<
-  KernelFilesystem,
+  RuntimeFilesystem,
   | "chmod"
   | "listFiles"
   | "lookup"

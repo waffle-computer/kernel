@@ -2,10 +2,10 @@
  * A Worker that ends in the middle of a call, tried at every single step. Another Worker then takes the
  * lock over and undoes or finishes the change. The tables must be as before the call or as after it, and whole.
  */
-import { Open, Signal } from "../../abi/wire.ts"
-import { Head } from "../../files/src/shared/layout.ts"
-import { Disposition } from "../kernel/kernel.ts"
-import { DupFlag, FOLLOW, STAT_BYTES } from "./five.ts"
+import { Open, Signal } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
+import { Head } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
+import { Disposition } from "../../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
+import { DupFlag, FOLLOW, STAT_BYTES } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { Hand } from "./cases.ts"
 import { allWritten, AT_CWD, broken, clock, copyOf, differences, LONG, newWorker, OTHER, restore, type Tables, tablesOf, WORKER, type World } from "./world.ts"
 

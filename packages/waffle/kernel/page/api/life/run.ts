@@ -4,7 +4,7 @@ import {
   pageSharedMemoryLedger,
   type RuntimeReservations,
 } from "../../../../memory/reservations.ts"
-import type { RuntimeOptions } from "../../../../runtime.ts"
+import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../../../vfs/shared/startup-stage.ts"
 import { CountedMemory } from "../../counted-memory.ts"
@@ -13,14 +13,14 @@ import { Ending } from "../../own/ending.ts"
 import { Notices } from "../../own/notices.ts"
 import { PageProcess } from "../../own/process.ts"
 import { PageStore } from "../../own/store.ts"
-import type { KernelRuntime, Life, Machine, Page, Started, StartMachine } from "../page.ts"
+import type { Life, Machine, Page, Started, StartMachine } from "../page.ts"
 import type { LifePlan } from "./options.ts"
 import { Ownership } from "./ownership.ts"
 import { type PageView, Parking } from "./parking.ts"
 import { stagesOf } from "./stages.ts"
 
 const NOT_SAVED = "The runtime ended before all files were saved"
-export type LifeApi = Pick<KernelRuntime, "disposed" | "dispose" | "onDispose">
+export type LifeApi = Pick<Runtime, "disposed" | "dispose" | "onDispose">
 
 /** What a runtime needs of its page. */
 export interface Surroundings {

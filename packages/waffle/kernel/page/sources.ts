@@ -6,15 +6,11 @@ export interface WorkerSources {
   readonly lanes: WorkerSource
   readonly disk: WorkerSource
 }
-const SOURCES: WorkerSources = {
-  program: "/worker.js",
-  lanes: "/lane-worker.js",
-  disk: "/disk-worker.js",
-}
-/** Those that are missing are the usual ones. */
-export const sourcesOf = (given: Partial<WorkerSources> | undefined): WorkerSources => ({
-  ...SOURCES,
-  ...given,
+/** Those that nobody has given are the package's own files, which the app serves beside its page. */
+export const sourcesOf = (given: Partial<WorkerSources> = {}): WorkerSources => ({
+  program: given.program ?? "/worker.js",
+  lanes: given.lanes ?? "/lane-worker.js",
+  disk: given.disk ?? "/disk-worker.js",
 })
 /** The browser gives no reason when it can't load a Worker's script. */
 export function reasonOf(source: WorkerSource, { message }: Partial<ErrorEvent>): string {

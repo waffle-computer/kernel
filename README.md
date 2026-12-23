@@ -46,7 +46,7 @@ Waffle skips hardware emulation completely. Guest code executes directly on V8, 
 
 `createRuntime()` starts the filesystem worker immediately. Optional services (the process supervisor, the loopback network, and the display owner and service worker) load on first use, so a page that only opens the filesystem never downloads or parses them.
 
-Standalone minified bundles measured on 2026-12-14 (Bun 1.4.4 at [`1b6e7970d`](https://github.com/waffle-computer/kernel/commit/1b6e7970dca136f00bb14b9014547d52762d479a), `bun run size`, `bun run size:gpu`, and `bun run size:network`). Split paths count reachable chunks and overlap, so rows are not additive, and figures exclude guest programs.
+Standalone minified bundles measured on 2026-12-14 (Bun 1.4.4 at [`1b6e7970d`](https://github.com/waffle-computer/kernel/commit/1b6e7970dca136f00bb14b9014547d52762d479a), `bun run size` and `bun run size:gpu`). Split paths count reachable chunks and overlap, so rows are not additive, and figures exclude guest programs.
 
 | Component | Gzip size | Notes |
 | --- | ---: | --- |
@@ -62,9 +62,12 @@ Standalone minified bundles measured on 2026-12-14 (Bun 1.4.4 at [`1b6e7970d`](h
 | Display owner | 9,086 B | Loaded on `runtime.display()` |
 | Display service worker (split before replay / single-file with replay) | 12,467 B / 50,294 B | Alternative service builds, started when presenting a surface (such as `presentShm()`); guest bridge is 6,784 B |
 
-See [docs/benchmarks/README.md](docs/benchmarks/README.md) for the full component table, measurement method, and the `bun run bench:vfs` OPFS filesystem benchmark suite.
+See [docs/benchmarks/README.md](docs/benchmarks/README.md) for the full component table and the measurement method.
 
 ## Quick start
+
+This page describes the release on npm. This checkout is moving to a new kernel, and
+[some of what it shows isn't built there yet](docs/status.md#this-checkout-is-between-two-kernels).
 
 Install `@waffle-os/runtime`:
 

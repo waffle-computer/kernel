@@ -1,5 +1,6 @@
 /** A runtime on the new kernel, from its start to its end. It is put together from the groups' calls here, and nowhere else. */
-import type { RuntimeOptions } from "../../../runtime.ts"
+import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
+import type { RuntimeFilesystem } from "../types/files.ts"
 import { bootOf } from "./boot.ts"
 import { CATALOG_OPTIONS, catalogOf } from "./catalog.ts"
 import { filesOf } from "./files.ts"
@@ -12,9 +13,10 @@ import { type PageView, pageView } from "./life/parking.ts"
 import { live } from "./life/run.ts"
 import { foldersOf, MOUNT_OPTIONS, mountsOf } from "./mounts.ts"
 import { networkOf } from "./network.ts"
+import { startOnHost } from "./node.ts"
 import { refuse } from "./not-built.ts"
 import { errorsOf, OBSERVE_OPTIONS, observeOf } from "./observe.ts"
-import type { KernelFilesystem, KernelRuntime, Page, StartMachine } from "./page.ts"
+import type { Page, StartMachine } from "./page.ts"
 import { programsOf } from "./programs.ts"
 import { rootedOf } from "./rooted.ts"
 import { soundOf } from "./sound.ts"
@@ -24,16 +26,20 @@ import { pixelsOf, windowsOf } from "./windows.ts"
 
 export { runtimeAvailability } from "./life/page-owner.ts"
 
-/** Options that this group will read. */
-const OPTIONS = ["workers"] as const
+/** Workers for windows and sound, which those groups will start. */
+const WORKER_OPTIONS = ["display", "media", "audioWorklet"] as const
 /** The states of the files belong to the calls about files. */
 const FILE_OPTIONS = ["onStateChange"] as const
 /** One of the options on that list is read here, see `stagesOf`. */
 const UNREAD_OPTIONS = OBSERVE_OPTIONS.filter((name) => name !== "onStartupStage")
 
 /** The page loads the kernel's code only now. */
-const startLater: StartMachine = async (options, onError, life) =>
+const startInPage: StartMachine = async (options, onError, life) =>
   (await import("../own/machine.ts")).startMachine(options, onError, life)
+const startLater: StartMachine = (options, onError, life) =>
+  "document" in globalThis
+    ? startInPage(options, onError, life)
+    : startOnHost(options, onError, life)
 
 /**
  * The runtime can be used at once. Its calls wait for the start, and reject when that fails. A page has one at a time, and a wrong
@@ -43,7 +49,7 @@ export function createRuntime(
   options: RuntimeOptions = {},
   start: StartMachine = startLater,
   view: PageView | undefined = pageView(),
-): KernelRuntime {
+): Runtime {
   const leavePage = takePage()
   try {
     return runtimeOf(options, start, view, leavePage)
@@ -57,8 +63,8 @@ function runtimeOf(
   start: StartMachine,
   view: PageView | undefined,
   leavePage: () => void,
-): KernelRuntime {
-  refuse(options, OPTIONS)
+): Runtime {
+  refuse(options.workers ?? {}, WORKER_OPTIONS)
   refuse(options, CATALOG_OPTIONS)
   refuse(options, MOUNT_OPTIONS)
   refuse(options, UNREAD_OPTIONS)
@@ -80,7 +86,7 @@ function runtimeOf(
     { filesystem: filesystemOf(page) },
   )
 }
-const filesystemOf = (page: Page): KernelFilesystem =>
+const filesystemOf = (page: Page): RuntimeFilesystem =>
   joined(
     ownershipOf(page),
     filesOf(page),

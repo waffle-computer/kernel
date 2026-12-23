@@ -7,20 +7,17 @@ import { SystemImage } from "../../late/system-image.ts"
 import { nameMachine } from "../api/life/machine-id.ts"
 import { Zones } from "../api/life/zones.ts"
 import type { Life, Machine } from "../api/page.ts"
-import type { WorkerSources } from "../sources.ts"
 import { System, type SystemOptions } from "../system.ts"
 import { unlessAborted } from "./aborts.ts"
 import { PageStore } from "./store.ts"
 
-/** `sources` are the Workers that are not the usual ones. */
 export async function startMachine(
-  _options: RuntimeOptions,
+  { workers }: RuntimeOptions,
   onError: (error: unknown) => void,
   life: Life,
-  sources?: Partial<WorkerSources>,
 ): Promise<Machine> {
   const zones = new Zones(life.plan.timezone)
-  const system = await boot({ supplier: zones, sources }, onError, life)
+  const system = await boot({ supplier: zones, sources: workers }, onError, life)
   const { kernel, files } = system
   await furnish(system, zones, onError, life)
   // Worker 1 compiles it and tells the others. A failure isn't kept, so the next start asks again.

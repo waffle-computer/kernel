@@ -2,10 +2,11 @@
 import type { OwnerLoss } from "../../../../vfs/runtime-error.ts"
 import { unlessAborted } from "../../own/aborts.ts"
 import { tell } from "../../own/callbacks.ts"
-import type { KernelFilesystem, Page } from "../page.ts"
+import type { RuntimeFilesystem } from "../../types/files.ts"
+import type { Page } from "../page.ts"
 
 export type OwnershipApi = Pick<
-  KernelFilesystem,
+  RuntimeFilesystem,
   "machineId" | "onOwnershipLost" | "ownershipLost" | "ready" | "timezone"
 >
 

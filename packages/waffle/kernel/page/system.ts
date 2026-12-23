@@ -24,7 +24,7 @@ import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
 import { LANES, Runners } from "../lane/runners.ts"
-import type { FromLaneWorker, ToLaneWorker } from "../lane/worker.ts"
+import type { FromLaneWorker, ToLaneWorker } from "../lane/messages.ts"
 import type { KnownMemory } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
@@ -46,7 +46,7 @@ import {
   type ProgramRow,
   SystemImage,
 } from "../late/system-image.ts"
-import type { ToWorker } from "../worker/worker.ts"
+import type { ToWorker } from "../worker/messages.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 import { createModuleWorker } from "../../browser/worker/source.ts"
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"

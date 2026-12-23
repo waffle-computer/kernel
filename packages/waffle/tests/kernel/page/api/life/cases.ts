@@ -1,13 +1,11 @@
 /** How a runtime starts and ends in a real browser, and what is left of it. Each case has runtimes of its own, one after the other. */
 import { pageSharedMemoryLedger } from "../../../../../memory/reservations.ts"
 import { defaultSharedMemoryPlatform } from "../../../../../memory/platform.ts"
-import type { KernelRuntime } from "../../../../../kernel/page/api/page.ts"
 import { type PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { waitOnPage } from "../../../../../kernel/events/page-waits.ts"
-import { startMachine } from "../../../../../kernel/page/own/machine.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import { Runtime as QuickStart } from "../../../../../kernel/page/runtime.ts"
-import type { RuntimeOptions } from "../../../../../runtime.ts"
+import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { DASH, ENV, type PageCase, sleep, textOf } from "../case.ts"
 import { codeOf, heldLocks, openBeside, sh } from "./in-page.ts"
 
@@ -100,7 +98,7 @@ type Created = Parameters<typeof createRuntime>
 /** A page has one runtime at a time, so the one that every case gets has to go first. */
 async function withRuntime<T>(
   options: RuntimeOptions,
-  work: (runtime: KernelRuntime) => Promise<T>,
+  work: (runtime: Runtime) => Promise<T>,
   ...more: Created extends [unknown?, ...infer Rest] ? Rest : never
 ): Promise<T> {
   const runtime = createRuntime(options, ...more)
@@ -193,7 +191,7 @@ export const lifeCases: readonly PageCase[] = [
     async got(place) {
       await place.runtime.dispose()
       const all: string[] = []
-      const start = (work: (runtime: KernelRuntime) => Promise<void>): Promise<void> => {
+      const start = (work: (runtime: Runtime) => Promise<void>): Promise<void> => {
         const stages: string[] = []
         const onStartupStage = (stage: string): void => void stages.push(stage)
         return withRuntime(inVolume("life-kept", { onStartupStage }), work).finally(() =>
@@ -345,8 +343,10 @@ export const lifeCases: readonly PageCase[] = [
       let failure: unknown
       const left = await leftBy(async () => {
         const stuck = createRuntime(
-          inVolume("life-stuck", { filesystem: { shutdownTimeoutMs: 300 } }),
-          (...given) => startMachine(...given, { disk: hangingDisk }),
+          inVolume("life-stuck", {
+            filesystem: { shutdownTimeoutMs: 300 },
+            workers: { disk: hangingDisk },
+          }),
         )
         await sh(stuck, "echo saved >/work/first; sync")
         await stuck.filesystem.writeFile("/work/second", encoder.encode(HANG))
@@ -418,21 +418,44 @@ export const lifeCases: readonly PageCase[] = [
         if (made++ > 0) throw new RangeError("Array buffer allocation failed")
         return programWorker()
       }
-      const options: RuntimeOptions = { onError: (error) => void failures.add(nameOf(error)) }
+      const options: RuntimeOptions = {
+        workers: { program },
+        onError: (error) => void failures.add(nameOf(error)),
+      }
       const left = await leftBy(() =>
-        withRuntime(
-          options,
-          async (runtime) => {
-            const count = "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo $0"
-            const all = Array.from({ length: 4 }, (_, at) =>
-              runtime.run(DASH, ["-c", count, String(at)], { env: ENV }),
-            )
-            for (const { stdout } of await Promise.all(all)) said.push(textOf(stdout.bytes).trim())
-          },
-          (...given) => startMachine(...given, { program }),
-        ),
+        withRuntime(options, async (runtime) => {
+          const count = "i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo $0"
+          const all = Array.from({ length: 4 }, (_, at) =>
+            runtime.run(DASH, ["-c", count, String(at)], { env: ENV }),
+          )
+          for (const { stdout } of await Promise.all(all)) said.push(textOf(stdout.bytes).trim())
+        }),
       )
       return [said.join(" "), Array.from(failures).join(" "), left]
+    },
+  },
+  {
+    name: "a page names its own Workers, and is told when one of them isn't there",
+    right: [["disk", "program"], "hi\n", true],
+    async got(place) {
+      await place.runtime.dispose()
+      const made = new Set<string>()
+      const from = (kind: string, path: string) => (): Worker => {
+        made.add(kind)
+        return new Worker(path, { type: "module" })
+      }
+      const workers = {
+        disk: from("disk", "/disk-worker.js"),
+        program: from("program", "/worker.js"),
+      }
+      const said = await withRuntime(inVolume("life-sources", { workers }), (runtime) =>
+        sh(runtime, "echo hi"),
+      )
+      const missing = new URL("/nowhere.js", location.href)
+      const why = await withRuntime({ workers: { program: missing } }, ({ filesystem }) =>
+        codeOf(filesystem.ready()),
+      )
+      return [Array.from(made).toSorted(), said, String(why).includes(missing.href)]
     },
   },
   {
@@ -449,7 +472,7 @@ export const lifeCases: readonly PageCase[] = [
       }
       const said: unknown[] = []
       const left = await leftBy(async () => {
-        const runtime = createRuntime({}, (...given) => startMachine(...given, { program }))
+        const runtime = createRuntime({ workers: { program } })
         await sh(runtime, "true")
         void runtime.run(DASH, LOOP, { env: ENV }).catch(() => {})
         await sleep(100)
@@ -488,7 +511,7 @@ export const lifeCases: readonly PageCase[] = [
       const eyes = new Eyes()
       const isFree = async (): Promise<boolean> =>
         !(await heldLocks()).includes(volumeLock("life-parked"))
-      const work = async (runtime: KernelRuntime): Promise<unknown> => {
+      const work = async (runtime: Runtime): Promise<unknown> => {
         await sh(runtime, "echo before >/work/file")
         eyes.see(Sight.Hidden)
         const wasFree = await until(isFree)
