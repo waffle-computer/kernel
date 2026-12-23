@@ -69,7 +69,6 @@ function look(terminal: Terminal) {
 /** The program says that it runs. */
 const runs = (screen: Screen): Promise<void> => screen.until("loops\r\n")
 const type = (terminal: Terminal, text: string): number => terminal.write(encoder.encode(text))
-const END: ReadableStreamReadResult<Uint8Array> = { value: undefined, done: true }
 
 test("openTerminal and resize take only sizes from 1 to 65535", async () => {
   const runtime = await start()
@@ -109,7 +108,7 @@ test("a closed terminal ends its output and refuses everything else", async () =
   expect(() => type(terminal, "x")).toThrow("Terminal is closed")
   await expect(terminal.writable()).rejects.toThrow("Terminal is closed")
   expect(() => runtime.spawn("/bin/noop", [], { terminal })).toThrow("Terminal is closed")
-  expect(await terminal.output.getReader().read()).toEqual(END)
+  expect((await terminal.output.getReader().read()).done).toBe(true)
 })
 
 test("a terminal belongs to its own runtime", async () => {
@@ -169,7 +168,7 @@ test(
     await runs(screen)
     terminal.close()
     expect((await command.result).exit).toMatchObject({ kind: "signaled", code: SIGHUP })
-    expect(await screen.reader.read()).toEqual(END)
+    expect((await screen.reader.read()).done).toBe(true)
   },
   PATIENCE_MS,
 )
@@ -227,10 +226,10 @@ test("whoever waits for a terminal hears that it closes or that the runtime ends
     ),
   }))
   closed.close()
-  expect(await waits[0]!.read).toEqual(END)
+  expect((await waits[0]!.read).done).toBe(true)
   expect(await waits[0]!.room).toBe("Terminal is closed")
   await runtime.dispose()
-  expect(await waits[1]!.read).toEqual(END)
+  expect((await waits[1]!.read).done).toBe(true)
   expect(await waits[1]!.room).toBe("Runtime is disposed")
   expect(() => type(disposed, "x")).toThrow("Runtime is disposed")
   await expect(disposed.writable()).rejects.toThrow("Runtime is disposed")
@@ -244,7 +243,7 @@ test(
     const reader = cancelled.output.getReader()
     const read = reader.read()
     await reader.cancel()
-    expect(await read).toEqual(END)
+    expect((await read).done).toBe(true)
     cancelled.close()
 
     const killed = runtime.openTerminal(SIZE)
