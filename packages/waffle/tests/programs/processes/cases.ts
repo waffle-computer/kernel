@@ -764,6 +764,17 @@ const proc: readonly Case[] = [
     fails: { new: NO_SEQUENCES },
   },
   scene(
+    "a held link of /proc leads nowhere once its process has ended",
+    "proc-links held",
+    "its program: link 1, mode 777, size 0, a path",
+    "read: link 1, mode 500, size 64, a path",
+    "write: link 1, mode 300, size 64, a path",
+    "both: link 1, mode 700, size 64, a path",
+    "ended: ENOENT, ENOENT",
+    OK,
+    "collected: EACCES, EACCES",
+  ),
+  scene(
     "a file of /proc has no size and yet its text",
     "proc-files sizes",
     ...["status", "stat", "statm", "comm", "cmdline"].map(
@@ -858,6 +869,11 @@ const threads: readonly Case[] = [
     "again: S",
     "ended: Z",
     KILLED,
+  ),
+  scene(
+    "a thread's name is in /proc, wherever it is set, and leaves no file open",
+    "thread-names procfs",
+    "procfs names agree with comm and close every descriptor",
   ),
   scene(
     "a thread that has ended is gone from /proc, and its open file stays",
