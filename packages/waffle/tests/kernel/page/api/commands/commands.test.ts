@@ -1,5 +1,5 @@
 /** How a command begins and ends, on real tables and with a Worker that this thread plays. */
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import type { SpawnCommandOptions } from "../../../../../proc/start-command.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { Kernel, PAGE_OWNER } from "../../../core.ts"
@@ -7,6 +7,7 @@ import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
 
 const encoder = new TextEncoder()
 const TERM = 15
+const DEADLINE_MS = 98_765
 const KILLED = { kind: "signaled", code: 9, status: 137 }
 /** A start takes fewer turns of the page than this. */
 const TURNS = 60
@@ -177,4 +178,18 @@ test("a result that nobody reads makes no noise when the runtime ends, and its i
   expect(unhandled).toEqual([])
   expect(cancels()).toBe(1)
   await expect(read.result).rejects.toThrow("disposed")
+})
+test("a command that ends before its deadline leaves no timer", async () => {
+  const { runtime } = make()
+  const set = spyOn(globalThis, "setTimeout")
+  const clear = spyOn(globalThis, "clearTimeout")
+  try {
+    await runtime.run("/bin/true", [], { deadlineMs: DEADLINE_MS })
+    const at = set.mock.calls.findIndex(([, ms]) => ms === DEADLINE_MS)
+    expect(at).not.toBe(-1)
+    expect(clear.mock.calls).toContainEqual([set.mock.results[at]!.value])
+  } finally {
+    set.mockRestore()
+    clear.mockRestore()
+  }
 })
