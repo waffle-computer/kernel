@@ -1,17 +1,42 @@
 /** A wait of more than 24.8 days must not spin: `setTimeout` fires at once for a longer time. */
-import { expect } from "bun:test"
+import { expect, test } from "bun:test"
 import { bootWith } from "../check.ts"
 import { ENV, run } from "../../../kernel/worker/driver.ts"
-import { FIXTURES } from "../places.ts"
-import { testFixture } from "../program-tests.ts"
+import { SCRATCH } from "../places.ts"
+import { I32 } from "../../../kernel/worker/wasm-code.ts"
+import { build, call, constant, DROP } from "./module.ts"
 
 const LONGEST = 2 ** 31 - 1
+const YEARS = 300_000_000n
+const MONOTONIC = 1
+const TIME = 16
+const sleepForYears = build({
+  imports: [
+    {
+      module: "runtime_proc",
+      name: "clock_nanosleep",
+      params: [I32, I32, I32, I32],
+      results: [I32],
+    },
+  ],
+  functions: [
+    {
+      code: constant(MONOTONIC).concat(constant(0), constant(TIME), constant(0), call(0), DROP),
+      export: "_start",
+    },
+  ],
+  pages: 1,
+  data: [{ at: TIME, bytes: new Uint8Array(new BigInt64Array([YEARS, 0n]).buffer) }],
+})
 
-testFixture("a sleep of years asks for no timer that JavaScript cannot keep", async () => {
+test("a sleep of years asks for no timer that JavaScript cannot keep", async () => {
+  const file = `${SCRATCH}/long-wait-${process.pid}.wasm`
+  await Bun.write(file, sleepForYears)
   const host = await bootWith(
     [{ id: "long-wait", path: "/bin/long-wait", aliases: [] }],
-    (id) => `${FIXTURES}/${id}.wasm`,
+    () => file,
   )
+  await Bun.file(file).delete()
   const real = globalThis.setTimeout
   const waits: number[] = []
   globalThis.setTimeout = ((call: () => void, ms = 0) => {

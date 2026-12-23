@@ -3,15 +3,12 @@ import { expect } from "bun:test"
 import { pathToFileURL } from "node:url"
 import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
 import { companionOf } from "../../../kernel/worker/compile.ts"
-import { bootWith, releasedPrograms } from "../check.ts"
+import { bootReleased } from "../check.ts"
 import { ENV, sh } from "../../../kernel/worker/driver.ts"
-import { RELEASE, WAFFLIFY } from "../places.ts"
+import { WAFFLIFY } from "../places.ts"
 import { testReleased } from "../program-tests.ts"
-import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { newStat, ROOT_INO } from "../core.ts"
 
-const bootReleased = async (more?: Parameters<typeof bootWith>[3]): Promise<SuspendHost> =>
-  bootWith(await releasedPrograms(RELEASE), (id) => `${RELEASE}/${id}.wasm`, undefined, more)
 async function run(
   shell: string,
   script: string,
