@@ -1,0 +1,91 @@
+/** The Worker that answers all lanes is ended while programs wait for it: they end, and nothing of theirs stays. */
+import { LANES } from "../../../kernel/lane/runners.ts"
+import { KernelPage } from "../runner/kernel-page.ts"
+import type { TestRun, Work } from "../runner/test-run.ts"
+import type { Script } from "../suites/script-cases.ts"
+
+/** These of `tests/programs/lane/ends.c` wait without another program. */
+const WAITS = ["accept", "accept-by-path", "epoll", "eventfd", "inotify"]
+/** Long enough for all of them to wait. Those that don't yet are ended too. */
+const REST_MS = 500
+const OVER_WITHIN_MS = 10_000
+const LOOK_MS = 20
+const STORM_SECONDS = 5
+/** The share of Workers that are told before they are ended. */
+const MARKS = [1, 0]
+const LIMIT_MS = 50_000
+
+interface Storm {
+  readonly failures: readonly string[]
+  readonly right: number
+  readonly hit: number
+}
+/** `path` leads to the programs, all of which run behind a lane. `scripts` are cases of theirs. */
+export async function endWorkers(
+  run: TestRun,
+  lanes: readonly string[],
+  path: string,
+  scripts: readonly Script[],
+): Promise<void> {
+  let page!: KernelPage
+  const all: { name: string; work: Work }[] = MARKS.flatMap((mark) => {
+    const how = mark === 1 ? "after it was told" : "at any moment"
+    return [
+      {
+        name: `ends: programs that wait end with it, ${how}`,
+        work: () => waitersEnd(page, path, mark === 1, scripts[0]!),
+      },
+      { name: `ends: again and again, ${how}`, work: () => storm(run, page, mark, scripts) },
+    ]
+  })
+  const chosen = run.choose(all)
+  if (chosen.length === 0) return
+  page = await KernelPage.open(run)
+  await page.boot({ workers: 2, warm: 2, runners: 2, host: { lanes } })
+  for (const { name, work } of chosen) await page.test(name, work, LIMIT_MS)
+}
+async function waitersEnd(
+  page: KernelPage,
+  path: string,
+  isTold: boolean,
+  [script, out]: Script,
+): Promise<string | undefined> {
+  const waits = WAITS.map((what) => `${path}/ends wait ${what} &`).join(" ")
+  await page.call("begin", `rm -f /tmp/ends-socket; ${waits} wait; echo all over`)
+  await Bun.sleep(REST_MS)
+  const early = await page.call<string>("printed")
+  if (early !== "") return `they did not wait: ${early}`
+  await page.call("kill", LANES, isTold)
+  let text = ""
+  for (const end = performance.now() + OVER_WITHIN_MS; performance.now() < end;) {
+    text = await page.call<string>("printed")
+    if (text.includes("status")) break
+    await Bun.sleep(LOOK_MS)
+  }
+  if (!text.startsWith("all over\nstatus 0")) return `the shell printed ${JSON.stringify(text)}`
+  await page.call("start", LANES)
+  const again = await page.sh(script)
+  if (again.out !== out) return `afterwards a program prints ${JSON.stringify(again)}`
+  return wrongIn(page)
+}
+/** What is wrong with the tables of the kernel, and with those of sockets, events and locks. */
+async function wrongIn(page: KernelPage): Promise<string | undefined> {
+  const [tables, added] = await Promise.all([
+    page.call<string[]>("pageAudit"),
+    page.call<string[]>("terminalAudit"),
+  ])
+  return tables.concat(added).join("\n") || undefined
+}
+async function storm(
+  run: TestRun,
+  page: KernelPage,
+  mark: number,
+  work: readonly Script[],
+): Promise<string | undefined> {
+  const plan = { seconds: STORM_SECONDS, mark, restMs: 300, side: 2, inside: 0, work }
+  const result = await page.call<Storm>("storm", plan)
+  run.log(JSON.stringify(result))
+  if (result.failures.length > 0) return result.failures.join("\n")
+  if (result.right === 0 || result.hit === 0) return `it proved nothing: ${JSON.stringify(result)}`
+  return wrongIn(page)
+}
