@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { Host } from "../host.ts"
 import { Task } from "../task.ts"
 import { type JobRequest, Kernel, WaitFor } from "./kernel.ts"
-import { BLOCK_BASE, Job, NONE, P, PAGE_OWNER, ProcState, Signal, signaled, THREAD_OVER } from "./layout.ts"
+import { BLOCK_BASE, DISK_OWNER, Job, NONE, P, PAGE_OWNER, ProcState, Signal, signaled, THREAD_OVER } from "./layout.ts"
 import { kernelLayout, newMemory } from "./memory.ts"
 
 const MODULE = 0
@@ -16,7 +16,7 @@ const [SHELL, FIRST, SECOND, FOURTH] = [1, 2, 3, 4] as const
 function scene() {
   const at = kernelLayout()
   const memory = newMemory(at)
-  const kernels = new Map([SHELL, FIRST, SECOND, FOURTH, PAGE_OWNER].map((worker) => [worker, new Kernel(memory, at, worker)]))
+  const kernels = new Map([SHELL, FIRST, SECOND, FOURTH, PAGE_OWNER, DISK_OWNER].map((worker) => [worker, new Kernel(memory, at, worker)]))
   const of = (worker: number): Kernel => kernels.get(worker)!
   for (const worker of [SHELL, FIRST, SECOND, FOURTH]) of(worker).addModule(MODULE, Job.Exec)
   const shell = of(SHELL).createHost(SHELL)
@@ -100,4 +100,21 @@ for (const signal of [Signal.INT, Signal.KILL]) test(`${Signal[signal]} ends a p
   expect(Array.from(out)).toEqual([pid, signaled(signal)])
   expect(kernel.proc(program, P.State)).toBe(ProcState.Free)
   expect(kernel.audit(true)).toEqual([])
+})
+
+test("the disk Worker ends after it has let go of the lock and before it wakes those who waited for it", async () => {
+  const { of, program } = scene()
+  const page = of(PAGE_OWNER)
+  const disk = of(DISK_OWNER)
+  of(FIRST).waitForDisk(program)
+  const wake = page.proc(program, P.Wake)
+  let lost = 0
+  disk.chaos = () => {
+    if (!disk.mutex.held()) lost += disk.wakes.splice(0).length
+  }
+  disk.wakeDiskWaiters()
+  expect(lost).toBe(1)
+  expect(page.proc(program, P.Wake)).toBe(wake)
+  await page.endDiskWaits()
+  expect(page.proc(program, P.Wake)).not.toBe(wake)
 })

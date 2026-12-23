@@ -13,7 +13,7 @@ const ONLY = process.env.ONLY?.split(",")
 const TIMES = Number(process.env.TIMES ?? 1)
 const chosen = (cases: Cases): Cases => Array.from({ length: TIMES }, () => cases.filter(([script]) => !ONLY || ONLY.some((word) => script.includes(word)))).flat()
 const WAYS: Readonly<Record<string, object>> = {
-  /** One Worker to begin with, so every thread but the first has to wait for a new one, or takes turns. */
+  /** One Worker to begin with, so every thread but the first has to wait for a new one, or takes turns. They are so short that a long call never gets done in one. */
   one: { workers: 1, host: SHORT_TURNS },
   /** What a page gets that asks for nothing: others come when they are wanted, and end soon. */
   usual: { restMs: 200 },

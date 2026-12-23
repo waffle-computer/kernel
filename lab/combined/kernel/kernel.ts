@@ -547,11 +547,15 @@ export class Kernel {
     this.wakeEveryone()
   }
 
-  /** The disk Worker has provably stopped, and `loseDisk` has ended what it was doing. Wake who waits for it. */
+  /**
+   * The disk Worker has provably stopped, and `loseDisk` has ended what it was doing. Wake who waits for it, and everybody
+   * else: it may have taken some from the list and ended before it woke them.
+   */
   async endDiskWaits(): Promise<void> {
     await this.lockAsync()
     this.wakeWaiters(G.DiskWait)
     this.commit()
+    this.wakeEveryone()
   }
 
   /**

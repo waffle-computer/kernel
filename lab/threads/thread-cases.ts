@@ -9,7 +9,7 @@ const FIRST_TWO = "read pid; read other; [ $pid = ready ] && pid=$other;"
 const WAITED = "pipe 1, end of a pipe 0, event 8, timer 8, socket 1, server 0, lock 0, epoll 1, terminal 3, "
 
 /** The long writes of `moves-cut` take less than a usual turn on a quick computer, and in one Worker nobody else runs in the middle then. */
-export const SHORT_TURNS = { sliceMs: 0.2 }
+export const SHORT_TURNS = { sliceMs: 0.1 }
 
 export const THREAD_CASES: Cases = [
   own("join", "sum 140, own variable of the first thread 0\n"),
