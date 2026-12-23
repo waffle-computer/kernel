@@ -40,6 +40,11 @@ function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: nu
   })
   return made(h, WASI, name, fd, IOVS, lengths.length, OUT)
 }
+/** What the last read brought, of one piece. */
+export function bytesOf(h: Hand): Uint8Array {
+  const { guest: { view } } = placeOf(h.world)
+  return new Uint8Array(view.buffer, BUFFER, view.getUint32(OUT, true)).slice()
+}
 export const pipe = (h: Hand, flags = 0): number => made(h, PROC, "pipe2", OUT, flags)
 export const read = (h: Hand, fd: number, ...lengths: number[]): number => moves(h, "fd_read", fd, ...lengths)
 export const write = (h: Hand, fd: number, ...lengths: number[]): number => moves(h, "fd_write", fd, ...lengths)
