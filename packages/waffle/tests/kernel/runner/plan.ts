@@ -1,4 +1,5 @@
 /** What the runner hands to the process that has one browser, and what it hears back. */
+import { LOCK_MISUSED } from "../../../../../lab/files/src/shared/lock.ts"
 import type { Engine, Kernel } from "./names.ts"
 
 export interface Plan {
@@ -26,6 +27,9 @@ export const planned = {
   linux: (folder: string): string => `${folder}/linux`,
 }
 
+export const namesMisuse = (text: string | undefined): boolean =>
+  text?.includes(LOCK_MISUSED) ?? false
+
 export const RowKind = {
   /** All cases that this part will run. */
   Cases: "cases",
@@ -33,8 +37,8 @@ export const RowKind = {
   End: "end",
   /** Something to read, such as a time. */
   Note: "note",
-  /** The page said that the kernel's lock was misused, and no case ran that could be wrong for it. */
-  Outside: "outside",
+  /** The page said that the kernel's lock was misused, in the case that runs or between two. */
+  Misuse: "misuse",
   /** The part came to its end. */
   Over: "over",
 } as const
@@ -43,7 +47,7 @@ export type Row =
   | { readonly kind: typeof RowKind.Begin; readonly name: string }
   | ({ readonly kind: typeof RowKind.End } & Result)
   | { readonly kind: typeof RowKind.Note; readonly text: string }
-  | { readonly kind: typeof RowKind.Outside; readonly problem: string }
+  | { readonly kind: typeof RowKind.Misuse; readonly problem: string }
   | { readonly kind: typeof RowKind.Over; readonly version: string }
 
 export interface Result {

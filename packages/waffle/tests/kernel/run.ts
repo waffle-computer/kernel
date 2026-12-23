@@ -12,7 +12,7 @@ import {
 import { makeRunFolder } from "./runner/folder.ts"
 import { Engine } from "./runner/names.ts"
 import { endLeftSession } from "./runner/safari.ts"
-import type { Plan } from "./runner/plan.ts"
+import { namesMisuse, type Plan } from "./runner/plan.ts"
 import { prepare } from "./runner/prepare.ts"
 import {
   isSurprise,
@@ -118,18 +118,28 @@ class Run {
       () => undefined,
       (error: Error) => error.message.split(":")[0]!,
     )
-    if (this.stopped.signal.aborted) return true
-    const { results, notes, outside, left, running, isOver } = readRows(plan.rows)
+    const { results, notes, misuses, left, running, isOver } = readRows(plan.rows)
     const add = (result: Omit<JobResult, "job">): void => {
       const whole = { ...result, job }
       this.results.push(whole)
       done.push(result.name)
       if (isSurprise(whole)) printSurprise(whole)
     }
+    const unnamed = misuses.map((problem) => ({
+      name: `part ${job.part}, the kernel's lock`,
+      ms: 0,
+      problem,
+    }))
+    if (this.stopped.signal.aborted) {
+      // It is not through, so its cases say nothing. But a misuse may be why it had to be stopped.
+      results
+        .filter(({ problem }) => namesMisuse(problem))
+        .concat(unnamed)
+        .forEach(add)
+      return true
+    }
     for (const note of notes) console.log(`${titleOf(job)}: ${note}`)
-    results.forEach(add)
-    for (const problem of outside)
-      add({ name: `part ${job.part}, while no case ran`, ms: 0, problem })
+    results.concat(unnamed).forEach(add)
     if (isOver && !ended) return true
     const problem = `${ended ?? "It ended too early"}\n${lastOf(plan.log)}`
     add({ name: running ?? `part ${job.part}`, ms: 0, problem })

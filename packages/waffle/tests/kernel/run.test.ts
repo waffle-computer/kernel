@@ -21,16 +21,17 @@ const start = (...args: readonly string[]) =>
     stdout: "pipe",
     stderr: "inherit",
   })
-/** Starts the case that never ends, and answers once there is a process of it, not of an earlier run. */
-async function hanging(...args: readonly string[]) {
+/** Starts cases of which the last never ends, and answers once there is a process of it, not of an earlier run. */
+async function hangingIn(cases: readonly string[], ...args: readonly string[]) {
   const before = await readdir(root)
-  const child = start("never ends", ...args)
+  const child = start(...cases, ...args)
   await until(async () => {
     const own = (await readdir(root)).find((name) => !before.includes(name))
     return own !== undefined && (await processesOf(join(root, own))).length > 0
   })
   return child
 }
+const hanging = (...args: readonly string[]) => hangingIn(["never ends"], ...args)
 const sleepers = (): Promise<number[]> => processesOf(join(root, "wk-"))
 async function until(isTrue: () => Promise<boolean>): Promise<void> {
   const end = performance.now() + HANG_MS
@@ -85,6 +86,16 @@ const MISUSE = "lock misused: 1 gives the lock back, and 2 has it"
 const MISUSES = [
   { when: "in a case that is wrong anyway", wanted: ["two faults"], says: "expected 3, got 4" },
   {
+    when: "that is the answer of a case that is known to fail",
+    wanted: ["answers a misuse"],
+    says: "Error: page error: ",
+  },
+  {
+    when: "in a case that ends its process",
+    wanted: ["ends after a misuse"],
+    says: 'in "ends after a misuse": ',
+  },
+  {
     when: "before the first case",
     wanted: ["begins after a misuse"],
     says: "before the first case: ",
@@ -109,6 +120,27 @@ for (const { when, wanted, says } of MISUSES)
       expect(text).toContain(MISUSE)
       expect(text).toContain(says)
       expect(await child.exited).toBe(1)
+      await expectClean()
+    },
+    HANG_MS,
+  )
+
+const STOPS = [
+  { by: "a signal", args: [], signal: "SIGTERM" },
+  { by: "the time", args: ["--minutes", "0.05"], signal: undefined },
+] as const
+for (const { by, args, signal } of STOPS)
+  test(
+    `a run that is stopped by ${by} shows every misuse of the lock until then`,
+    async () => {
+      const cases = ["goes on", "two faults", "begins after a misuse", "hangs after a misuse"]
+      const child = await hangingIn(cases, ...args)
+      if (signal) child.kill(signal)
+      const text = await new Response(child.stdout).text()
+      expect(await child.exited).toBe(1)
+      expect(text).toContain("expected 3, got 4")
+      expect(text).toContain(`after "two faults": page error: ${MISUSE}`)
+      expect(text).toContain(`in "hangs after a misuse": page error: ${MISUSE}`)
       await expectClean()
     },
     HANG_MS,

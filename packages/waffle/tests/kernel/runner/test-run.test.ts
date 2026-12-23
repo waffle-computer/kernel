@@ -52,19 +52,49 @@ test("a case that is known to fail doesn't hide a misuse", async () => {
   expect(result!.known).toBeUndefined()
 })
 
+test("a case that is known to fail doesn't hide a misuse that a Worker answers a call with, and names it once", async () => {
+  const { run, read } = newRun()
+  const work = async (): Promise<void> => {
+    run.log(MISUSE)
+    throw new Error(`evaluate: ${LOCK_MISUSED}: 1 gives the lock back, and 2 has it`)
+  }
+  await run.test("only answered", async () => Promise.reject(new Error(LOCK_MISUSED)), {
+    known: "nobody knows",
+  })
+  await run.test("answered and said", work, { known: "nobody knows" })
+  const { results } = read()
+  expect(results.map(({ known }) => known)).toEqual([undefined, undefined])
+  expect(results[0]!.problem).toBe(`Error: ${LOCK_MISUSED}`)
+  expect(results[1]!.problem!.split("\n").slice(0, 2)).toEqual([
+    `Error: evaluate: ${LOCK_MISUSED}: 1 gives the lock back, and 2 has it`,
+    "The page said:",
+  ])
+})
+
+test("a misuse in a case is written down at once, for a case that never comes to its end", async () => {
+  const { run, read } = newRun()
+  await run.test("case", async () => {
+    misuse(run)
+    expect(read().misuses).toEqual([`in "case": ${MISUSE}`])
+  })
+  const { misuses, results } = read()
+  expect(misuses).toEqual([])
+  expect(results[0]!.problem).toStartWith(MISUSE)
+})
+
 test("a misuse while no case runs is written down at once, with its place", async () => {
   const { run, read } = newRun()
   misuse(run)
-  expect(read().outside).toEqual([`before the first case: ${MISUSE}`])
+  expect(read().misuses).toEqual([`before the first case: ${MISUSE}`])
   await run.test("one", right)
   await run.test("two", right)
   run.log("console: what came before")
   misuse(run)
   run.over()
-  const { outside, results, isOver } = read()
-  expect(outside).toHaveLength(2)
-  expect(outside[1]).toStartWith(`after "two": ${MISUSE}\n`)
-  expect(outside[1]).toContain("what came before")
+  const { misuses, results, isOver } = read()
+  expect(misuses).toHaveLength(2)
+  expect(misuses[1]).toStartWith(`after "two": ${MISUSE}\n`)
+  expect(misuses[1]).toContain("what came before")
   expect(results.map(({ problem }) => problem)).toEqual([undefined, undefined])
   expect(isOver).toBe(true)
 })
@@ -76,14 +106,14 @@ test("many misuses in a row are written down once for each time between two case
   await run.test("one", right)
   misuse(run)
   misuse(run)
-  expect(read().outside).toHaveLength(2)
+  expect(read().misuses).toHaveLength(2)
 })
 
 test("a misuse in a case counts for that case alone", async () => {
   const { run, read } = newRun()
   await run.test("one", async () => misuse(run))
   await run.test("two", right)
-  const { outside, results } = read()
-  expect(outside).toEqual([])
+  const { misuses, results } = read()
+  expect(misuses).toEqual([])
   expect(results.map(({ problem }) => problem?.split("\n")[0])).toEqual([MISUSE, undefined])
 })

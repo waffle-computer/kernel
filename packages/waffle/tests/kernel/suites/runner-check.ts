@@ -23,6 +23,11 @@ function leaveProcess(run: TestRun): void {
   Bun.spawnSync(["ln", "-sf", Bun.which("sleep")!, link])
   Bun.spawn(["setsid", link, "300"], { stdio: ["ignore", "ignore", "ignore"] }).unref()
 }
+/** What the page says last hides what it said first. */
+function sayMisuse(run: TestRun): void {
+  run.log(MISUSE)
+  for (let line = 0; line < MANY_LINES; line++) run.log(`console: line ${line}`)
+}
 async function runnerCheck(run: TestRun): Promise<void> {
   const cases: Readonly<Record<string, Check>> = {
     right: { work: async () => undefined },
@@ -39,15 +44,31 @@ async function runnerCheck(run: TestRun): Promise<void> {
     },
     "two faults": {
       async work() {
-        run.log(MISUSE)
-        for (let line = 0; line < MANY_LINES; line++) run.log(`console: line ${line}`)
+        sayMisuse(run)
         return "expected 3, got 4"
+      },
+    },
+    "answers a misuse": {
+      work: async () => Promise.reject(new Error(MISUSE)),
+      known: "nobody knows",
+    },
+    "ends after a misuse": {
+      async work() {
+        sayMisuse(run)
+        process.exit(3)
       },
     },
     "begins after a misuse": { work: async () => undefined, before: MISUSE },
     "misuse at the end": {
       async work() {
         run.closers.push(async () => run.log(MISUSE))
+      },
+    },
+    "hangs after a misuse": {
+      async work() {
+        sayMisuse(run)
+        leaveProcess(run)
+        await new Promise(() => {})
       },
     },
   }

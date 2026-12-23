@@ -8,12 +8,14 @@ const LOG_LINES = 30
 export interface PartReport {
   readonly results: Result[]
   readonly notes: string[]
-  /** What was wrong while no case ran. */
-  readonly outside: string[]
+  /** Misuses of the kernel's lock that no result names: no case ran, or it never came to its end. */
+  readonly misuses: string[]
   /** Cases that it was to run and has not begun. */
   left: readonly string[]
   /** What ran when it ended too early. */
   running?: string | undefined
+  /** How the lock was misused in that case. */
+  runningMisuse?: string | undefined
   isOver: boolean
   version: string
 }
@@ -21,13 +23,14 @@ export function readRows(path: string): PartReport {
   const report: PartReport = {
     results: [],
     notes: [],
-    outside: [],
+    misuses: [],
     left: [],
     isOver: false,
     version: "",
   }
   const rows = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : []
   for (const row of rows) add(report, JSON.parse(row) as Row)
+  if (report.runningMisuse) report.misuses.push(report.runningMisuse)
   const ended = new Set(report.results.map(({ name }) => name))
   report.left = report.left.filter((name) => !ended.has(name) && name !== report.running)
   return report
@@ -42,13 +45,15 @@ function add(report: PartReport, row: Row): void {
       return
     case RowKind.End:
       report.running = undefined
+      report.runningMisuse = undefined
       report.results.push(row)
       return
     case RowKind.Note:
       report.notes.push(row.text)
       return
-    case RowKind.Outside:
-      report.outside.push(row.problem)
+    case RowKind.Misuse:
+      if (report.running === undefined) report.misuses.push(row.problem)
+      else report.runningMisuse = row.problem
       return
     case RowKind.Over:
       report.isOver = true
