@@ -17,7 +17,7 @@ const ROWS = [
 async function sizeOf(lab: string, files: readonly string[]): Promise<{ readonly raw: number; readonly gzip: number }> {
   const entrypoints = files.map((file) => `${lab}/${file}`).filter((path) => existsSync(path))
   if (entrypoints.length === 0) return { raw: 0, gzip: 0 }
-  const built = await Bun.build({ entrypoints, splitting: files.length > 1, target: "browser", format: "esm", minify: true, define: { "process.env.LAB_FIVE": '""' } })
+  const built = await Bun.build({ entrypoints, splitting: files.length > 1, target: "browser", format: "esm", minify: true })
   if (!built.success) throw new Error(built.logs.join("\n"))
   const all = await Promise.all(built.outputs.map(async (file) => new Uint8Array(await file.arrayBuffer())))
   return { raw: all.reduce((sum, { length }) => sum + length, 0), gzip: all.reduce((sum, bytes) => sum + gzipSync(bytes, { level: 9 }).length, 0) }

@@ -4,12 +4,12 @@ import { BLOCK } from "../abi/calls.ts"
 import { Files } from "../combined/files.ts"
 import { Kernel } from "../combined/kernel/kernel.ts"
 import { DISK_OWNER, PAGE_OWNER, USER } from "../combined/kernel/layout.ts"
-import { bufferOf, newMemory, storeLayout } from "../combined/kernel/memory.ts"
+import { type KernelLayout, kernelLayout, newMemory } from "../combined/kernel/memory.ts"
 import { installImage, type ImageEntry, SystemImage } from "../combined/system-image.ts"
 import { check } from "../files/src/shared/check.ts"
 import type { SharedDisk } from "../files/src/shared/disk.ts"
 import { loseDisk } from "../files/src/shared/disk-state.ts"
-import { Head, type Layout, PAGE } from "../files/src/shared/layout.ts"
+import { Head, PAGE } from "../files/src/shared/layout.ts"
 import { SharedLock } from "../files/src/shared/lock.ts"
 import { SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
@@ -23,15 +23,15 @@ const PROCESS = 7
 const LONG_MS = 60
 
 interface Tab {
-  readonly at: Layout
+  readonly at: KernelLayout
   readonly disk: SharedDisk
   /** The page's view, and a Worker's. */
   readonly page: Files
   readonly files: Files
 }
 function tab(file: MemoryFile, pages = PAGES): Tab {
-  const at = storeLayout(pages)
-  const memory = bufferOf(newMemory(at))
+  const at = kernelLayout({ pages })
+  const memory = newMemory(at)
   const disk = openVolume(memory, at, DISK_OWNER + 1, file)
   const page = new Files(memory, at, PAGE_OWNER + 1)
   page.lock.mayPark = false
@@ -285,9 +285,9 @@ test("what the disk answers to a process that has ended is not taken for an answ
 })
 
 test("a process that ended with its Worker can still be woken, and no table hears of it", async () => {
-  const at = storeLayout(PAGES)
+  const at = kernelLayout({ pages: PAGES })
   const memory = newMemory(at)
-  SharedStore.format(bufferOf(memory), at, false)
+  SharedStore.format(memory, at, false)
   const [ended, other, page] = [WORKER, WORKER + 1, PAGE_OWNER].map((number) => new Kernel(memory, at, number)) as [Kernel, Kernel, Kernel]
   const slot = ended.createHost(WORKER)
   await page.recover(WORKER)

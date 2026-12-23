@@ -14,7 +14,7 @@ interface Bundle {
   readonly inputs: ReadonlyMap<string, number>
 }
 async function bundle(entry: string): Promise<Bundle> {
-  const built = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm", minify: true, metafile: true, define: { "process.env.LAB_FIVE": '""' } })
+  const built = await Bun.build({ entrypoints: [entry], target: "browser", format: "esm", minify: true, metafile: true })
   if (!built.success) throw new Error(built.logs.map(String).join("\n"))
   const code = Buffer.from(await built.outputs[0]!.arrayBuffer())
   const inputs = new Map<string, number>()

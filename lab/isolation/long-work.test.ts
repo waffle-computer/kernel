@@ -247,15 +247,17 @@ afterEach(() => Bun.gc(true))
 for (const { name, shape, script = "/work/h" } of LONG) test(`${name} is whole, and others have their turns`, async () => {
   const host = await boot()
   host.files.makeDirs("/work")
-  host.files.put("/work/h", new Uint8Array(build({ functions: [{ code: [], export: "_start" }] })), 0o755)
+  await host.files.put("/work/h", new Uint8Array(build({ functions: [{ code: [], export: "_start" }] })), 0o755)
   const holes = host.files.open(1, "/work/holes", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   host.files.truncate(holes, HUGE)
   host.files.close(holes)
-  const idle = await turnsDuring(sh(host, script))
-  host.files.put("/work/i", build(shape), 0o755)
+  // What a run without the long call takes, at best: a busy machine adds turns to each of them.
+  const idle: number[] = []
+  for (let i = 0; i < 5; i++) idle.push((await turnsDuring(sh(host, script))).turns)
+  await host.files.put("/work/i", build(shape), 0o755)
   const { turns, result } = await turnsDuring(sh(host, script.replace("/work/h", "/work/i")))
   expect(result).toMatchObject({ status: 0, err: "" })
-  expect(turns - idle.turns).toBeGreaterThan(8)
+  expect(turns - Math.min(...idle)).toBeGreaterThan(8)
 }, 30_000)
 
 test("a write whose second piece is outside the memory says what it wrote, and the next one is whole", async () => {
@@ -263,7 +265,7 @@ test("a write whose second piece is outside the memory says what it wrote, and t
   host.files.makeDirs("/work")
   const write = (at: number, count: number): number[] => constant(1).concat(constant(at), constant(count), constant(COUNT), call(0))
   const shape = run({ name: "fd_write", ...list }, write(0, 2).concat(expected(3), write(32, 1), expected(5)), MIB, [48, 3, 0x7fff_0000, 9, 0, 0, 0, 0, 48, 5, 0, 0, 0x6463_6261, 0x65])
-  host.files.put("/work/h", build(shape), 0o755)
+  await host.files.put("/work/h", build(shape), 0o755)
   expect(await sh(host, "/work/h >/work/out; echo $?; cat /work/out")).toMatchObject({ out: "0\nabcabcde" })
   // A pipe gets all pieces or none, as from `writev` in Linux when an address is outside.
   expect(await sh(host, "/work/h | cat")).toMatchObject({ out: "" })

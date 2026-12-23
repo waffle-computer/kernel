@@ -104,7 +104,7 @@ export const HOSTILE: readonly Hostile[] = [
     look: async (n) => {
       n.host.files.actFor(0, 0)
       n.host.files.unlink(1, "/work/h0")
-      n.host.files.put("/work/h0", prints("second "), 0o755)
+      await n.host.files.put("/work/h0", prints("second "), 0o755)
       times(n, 1000)
       const { result } = await n.beside("/work/h0")
       return result?.out === "second " ? undefined : `prints ${JSON.stringify(result?.out)}`

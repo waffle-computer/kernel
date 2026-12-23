@@ -6,11 +6,11 @@ import { execFileSync } from "node:child_process"
 import { closeSync, fsyncSync, ftruncateSync, mkdtempSync, openSync, readSync, rmSync, fstatSync, writeSync } from "node:fs"
 import { Kernel } from "../combined/kernel/kernel.ts"
 import { DISK_OWNER } from "../combined/kernel/layout.ts"
-import { bufferOf } from "../combined/kernel/memory.ts"
+import type { KernelLayout } from "../combined/kernel/memory.ts"
 import type { SharedDisk } from "../files/src/shared/disk.ts"
 import type { DiskFile } from "../files/src/shared/disk-file.ts"
 import { isDirty } from "../files/src/shared/disk-state.ts"
-import { Head, type Layout, MEMORY_PLACES } from "../files/src/shared/layout.ts"
+import { Head, MEMORY_PLACES } from "../files/src/shared/layout.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
 
 /** It forgets after this many answers, or a number between the two, so that every call gets on. */
@@ -65,11 +65,10 @@ export class NearDisk {
   private random = Number(process.env.SEED ?? 1)
   /** How often it forgot everything that it could. */
   forgot = 0
-  constructor(whole: WebAssembly.Memory, private readonly at: Layout, private readonly forgets = true) {
-    const shared = bufferOf(whole)
-    this.w = new Int32Array(shared, at.base * Int32Array.BYTES_PER_ELEMENT)
-    this.disk = openVolume(shared, at, DISK_OWNER + 1, new RealFile(process.env.LAB_VOLUME), MEMORY_PLACES)
-    const kernel = new Kernel(whole, at, DISK_OWNER)
+  constructor(memory: SharedArrayBuffer, private readonly at: KernelLayout, private readonly forgets = true) {
+    this.w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    this.disk = openVolume(memory, at, DISK_OWNER + 1, new RealFile(process.env.LAB_VOLUME), MEMORY_PLACES)
+    const kernel = new Kernel(memory, at, DISK_OWNER)
     this.disk.onAnswered = () => kernel.wakeDiskWaiters()
     this.disk.lock.onDropped = kernel.mutex.onDropped
     this.left = this.draw()
@@ -111,6 +110,6 @@ export class NearDisk {
 }
 /** The one that programs run on when `LAB_DISK` is set. */
 export let nearDisk: NearDisk | undefined
-export async function openNear(whole: WebAssembly.Memory, at: Layout): Promise<void> {
-  nearDisk = new NearDisk(whole, at, process.env.LAB_DISK !== CALM)
+export async function openNear(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
+  nearDisk = new NearDisk(memory, at, process.env.LAB_DISK !== CALM)
 }

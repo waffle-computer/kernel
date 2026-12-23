@@ -1,7 +1,6 @@
 /// <reference lib="webworker" />
 /** The Worker that answers all lanes. */
 import { admission } from "../../combined/admission-office.ts"
-import { versionOf } from "../../combined/core/version.ts"
 import { companion } from "../../combined/companion.ts"
 import { compile } from "../../combined/compile.ts"
 import { join, Refusal, type WorkerSetup } from "../../combined/join.ts"
@@ -27,7 +26,6 @@ async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<v
   const joined = await join(setup)
   if (joined === Refusal.OtherLocks) return post({ otherLocks: true })
   if (joined === Refusal.Ended) return
-  await versionOf(setup.options.five).load?.()
   host = new LaneHost(joined.kernel, joined.files, new SystemImage(setup.image), {
     ...setup.options,
     spare,

@@ -47,6 +47,8 @@ export class Task {
 
   /** How to resume it. */
   resume: (() => void) | undefined
+  /** It waits, and its Worker does not count it among those that could run. */
+  isAway = false
   /** Its wake word when it began to wait. */
   seen = 0
   timer: ReturnType<typeof setTimeout> | undefined

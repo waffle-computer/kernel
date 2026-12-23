@@ -6,7 +6,8 @@ import { closeSync, fsyncSync, ftruncateSync, fstatSync, openSync, readSync, wri
 import { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises"
 import type { DiskFile } from "../../files/src/shared/disk-file.ts"
 import { Files } from "../../combined/files.ts"
-import { Head, layoutOf } from "../../files/src/shared/layout.ts"
+import { kernelLayout, newMemory } from "../../combined/kernel/memory.ts"
+import { Head } from "../../files/src/shared/layout.ts"
 import { openVolume } from "../../files/src/shared/volume.ts"
 import { OpenFlag, ROOT_INO } from "../../files/src/store.ts"
 import { must } from "../../files/src/tree-input.ts"
@@ -79,8 +80,8 @@ async function repository(): Promise<Map<string, Uint8Array | undefined>> {
 function fill(own: Map<string, Uint8Array | undefined>): object {
   const count = plan.files.length + plan.directories.length + plan.links.length + own.size + 1000
   // With little room in the tables names would leave memory, and nobody could bring them back here.
-  const at = layoutOf({ inodes: count * 2, dentries: count * 5, handles: 64, pages: 65_536 })
-  const memory = new SharedArrayBuffer(at.bytes)
+  const at = kernelLayout({ rows: Math.ceil(count * 2.5), pages: 65_536 })
+  const memory = newMemory(at)
   const file = new VolumeOnDisk(`${out}/volume`)
   const disk = openVolume(memory, at, OWNER + 1, file)
   const store = new Files(memory, at, OWNER)

@@ -6,7 +6,6 @@
 import { beforeAll, expect, test } from "bun:test"
 import { Open, Signal } from "../abi/wire.ts"
 import type { Hand } from "../combined/core/cases.ts"
-import { general } from "../combined/core/five.ts"
 import { type Stop, tryAll } from "../combined/core/stops.ts"
 import { AT_CWD, LONG, OTHER, stopClock } from "../combined/core/world.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
@@ -117,7 +116,7 @@ beforeAll(stopClock)
 for (const [name, stop] of Object.entries(STOPS)) {
   for (const durable of [false, true]) {
     test(`${name}${durable ? ", on disk" : ""}`, () => {
-      const { steps, old, done, bad } = tryAll(general, name, stop, durable, ({ kernel, files }) => brokenRules(kernel, files).filter((text) => !isHalfTold(name, text)))
+      const { steps, old, done, bad } = tryAll(name, stop, durable, ({ kernel, files }) => brokenRules(kernel, files).filter((text) => !isHalfTold(name, text)))
       expect(bad).toEqual([])
       expect(steps).toBeGreaterThan(0)
       console.log(`${name}: ${steps} steps, ${old} undone, ${done} done`)

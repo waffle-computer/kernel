@@ -2,9 +2,16 @@
 // are the store's, which follows, because one change may be in both.
 export const WORD_BYTES = 4
 export const BLOCK_BYTES = 65536
-export const MAX_PROCS = 128
+/**
+ * The most that a page may choose when it starts, see `Sizes` in `memory.ts`. The rows of processes come last, so only
+ * the bytes behind the tables move with the choice, and all other tables have fixed places with room for the most. Rows
+ * that nobody ever used cost no memory: the system gives a page of it to what is written.
+ */
+export const MOST_PROCS = 1024
+export const MOST_PIPES = 1024
+export const MOST_BLOCKS = 1024
 /** Words of a bit mask with one bit per process. */
-export const MASK_WORDS = MAX_PROCS / 32
+export const MASK_WORDS = MOST_PROCS / 32
 /**
  * A list of who waits for something: one bit per process, and then the first of the lasting watches that `epoll`
  * keeps there, or 0.
@@ -17,8 +24,6 @@ export const DISK_OWNER = MAX_WORKERS + 1
 /** As many as Linux allows a process at first. */
 export const MAX_FDS = 1024
 export const MAX_FILES = 4096
-export const MAX_PIPES = 1024
-export const MAX_BLOCKS = 96
 export const MAX_TERMINALS = 32
 /** Shared Wasm memories for programs with threads. An engine may never give one back, so they are used again. */
 export const MAX_MEMORIES = 32
@@ -34,6 +39,8 @@ export enum Kept {
   Files = 32,
   Pipes = 8,
   Blocks = 8,
+  /** Linux keeps the last ones back in the same way (`kernel.pty.reserve`). */
+  Terminals = 4,
 }
 export const NONE = -1
 export const ROOT_UID = 0
@@ -51,8 +58,6 @@ export enum G {
   Uses = 17,
   /** Where to look first for a free row of an open file. It may be wrong. */
   FileHint = 18,
-  /** Who waits for the disk Worker. */
-  DiskWait = 20,
   /** How many blocks are taken. */
   Blocks = 25,
   /** Where to look first for a free pipe. It may be wrong. */
@@ -83,9 +88,13 @@ export enum G {
   Locks = 64,
   /** 1 once the numbers of processes have begun again, so that the next one may still be taken. */
   PidsAgain = 65,
+  /** From this row on, no process has one. */
+  ProcHigh = 66,
   /** The last `F.Mark` that was given. */
-  Marks = 70,
-  WORDS = 72,
+  Marks = 67,
+  /** Who waits for the disk Worker. */
+  DiskWait = 72,
+  WORDS = DiskWait + LIST_WORDS,
 }
 
 /** One process. The wake word sits on its own cache line. */
@@ -347,6 +356,8 @@ export enum Doing {
   NewCompanion = 4,
   Load = 5,
   Commit = 6,
+  /** A test made it stand still, see `core/mishap.ts`. */
+  Stuck = 7,
 }
 export enum WorkerState {
   Off = 0,
@@ -355,27 +366,24 @@ export enum WorkerState {
   Dead = 3,
 }
 
-export const PROC_BASE = G.WORDS
-export const FILE_BASE = PROC_BASE + MAX_PROCS * P.WORDS
+export const FILE_BASE = G.WORDS
 export const PIPE_BASE = FILE_BASE + MAX_FILES * F.WORDS
-export const WORKER_BASE = PIPE_BASE + MAX_PIPES * I.WORDS
+export const WORKER_BASE = PIPE_BASE + MOST_PIPES * I.WORDS
 export const BLOCK_BASE = WORKER_BASE + MAX_WORKERS * W.WORDS
-export const TERMINAL_BASE = BLOCK_BASE + MAX_BLOCKS
+export const TERMINAL_BASE = BLOCK_BASE + MOST_BLOCKS
 export const MEMORY_BASE = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
 /** When each process was last sent to other Workers, in milliseconds. Workers agree on the time only roughly. */
 export const QUEUE_BASE = MEMORY_BASE + MAX_MEMORIES * M.WORDS
-/** What each process runs, see `late/commands.ts`. */
-export const COMMAND_BASE = QUEUE_BASE + MAX_PROCS
+/** What each process runs, see `late/commands.ts`. This and the tables behind it hold numbers of 64 bits, which need an even place. */
+export const COMMAND_BASE = Math.ceil((QUEUE_BASE + MOST_PROCS) / 16) * 16
 export const COMMAND_WORDS = 64
 /** Tables of modules beside the kernel. */
-export const MODULE_BASE = COMMAND_BASE + MAX_PROCS * COMMAND_WORDS
-export const MODULE_WORDS = 1 << 17
-const TABLE_WORDS = MODULE_BASE + MODULE_WORDS
+export const MODULE_BASE = COMMAND_BASE + MOST_PROCS * COMMAND_WORDS
+export const MODULE_WORDS = 36 << 12
+/** On a cache line of its own, as each row is. */
+export const PROC_BASE = Math.ceil((MODULE_BASE + MODULE_WORDS) / 16) * 16
 /** The small rings of all pipes, in bytes. The system gives memory to those that were ever used. */
 export const SMALL_PIPE_BYTES = 4096
-export const RING_BASE = Math.ceil((TABLE_WORDS * WORD_BYTES) / BLOCK_BYTES) * BLOCK_BYTES
-export const DATA_BASE = RING_BASE + MAX_PIPES * SMALL_PIPE_BYTES
-export const KERNEL_BYTES = DATA_BASE + MAX_BLOCKS * BLOCK_BYTES
 /** Pipes and unread events leave so many blocks to those who can't do with less, as the arguments of a program. */
 export const KEPT_BLOCKS = 16 + Kept.Blocks
 

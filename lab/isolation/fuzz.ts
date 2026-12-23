@@ -47,7 +47,7 @@ for (let seed = first; seed < first + count && performance.now() < end; seed++, 
   n.host.files.actFor(0, 0)
   n.host.files.chmod(1, "/work", 0o755)
   n.host.files.unlink(1, "/work/r")
-  n.host.files.put("/work/r", randomProgram(seed, imports), 0o755)
+  await n.host.files.put("/work/r", randomProgram(seed, imports), 0o755)
   const { result, wrong } = await n.beside("/work/r", RUN_MS)
   const status = result ? String(result.status) : "stopped"
   statuses.set(status, (statuses.get(status) ?? 0) + 1)

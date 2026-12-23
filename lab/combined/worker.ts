@@ -5,7 +5,8 @@ import { delayOps } from "../isolation/delay-ops.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { admission } from "./admission-office.ts"
 import { auditFiles } from "./audit.ts"
-import { versionOf } from "./core/version.ts"
+import { arm, disarm } from "./core/checked.ts"
+import type { Mishap } from "./core/mishap.ts"
 import { DASH, ENV, type ExitStatus, type Launch, type Result, run, sh } from "./driver.ts"
 import type { KnownMemory } from "../threads/shared-images.ts"
 import type { Files } from "./files.ts"
@@ -53,6 +54,7 @@ const earlyMemories: KnownMemory[] = []
 /** False when this Worker must not touch the tables. */
 async function start(setup: WorkerSetup): Promise<boolean> {
   const { image, number, options, known, memories, wait } = setup
+  if (!Object.values(Wait).includes(wait)) throw new Error(`no way to wait: ${wait}`)
   const joined = await join(setup)
   if (joined === Refusal.OtherLocks) post({ otherLocks: true })
   if (typeof joined === "string") return false
@@ -71,7 +73,6 @@ async function start(setup: WorkerSetup): Promise<boolean> {
     },
   }
   const programs = new SystemImage(image)
-  await versionOf(options.five).load?.()
   // The first one starts the programs and runs none itself.
   const Parked = number === HOME ? DriverHost : ParkHost
   host = (wait === Wait.PARK ? new Parked(kernel, files, programs, all, await synthesized()) : new SuspendHost(kernel, files, programs, all)) as typeof host
@@ -157,6 +158,10 @@ export const ops = {
   },
   resetCost: (name: string, batches: number) => resetCost(host, name, batches),
   memories: async () => host.slots.counts,
+  ...delayOps(() => host),
+  /** A mishap within the next `steps` stores of the calls in `core/`, with the option `stepped`. */
+  arm: async (steps: number, mishap: Mishap) => arm(kernel.words, kernel.worker, steps, mishap),
+  disarm: async () => disarm(),
   ...delayOps(() => host),
 }
 export type WorkerOps = typeof ops

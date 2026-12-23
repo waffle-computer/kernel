@@ -19,7 +19,7 @@ export class LockTaken extends Error {}
 export class SharedLock {
   spins = 0
   parks = 0
-  /** A page never waits here, neither in `Atomics.wait` nor in a loop. What it does without the lock in hand can throw `LockTaken`. */
+  /** A page never waits here, neither asleep nor in a loop. What it does without the lock in hand can throw `LockTaken`. */
   mayPark = true
   constructor(
     /** The store's words, so that `Head` counts from their start. */

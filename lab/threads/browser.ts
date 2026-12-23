@@ -4,7 +4,7 @@ import type { Cases } from "../combined/check.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import type { Engine } from "../home/browsers.ts"
 import { GIT_CASES } from "./git-cases.ts"
-import { THREAD_CASES } from "./thread-cases.ts"
+import { SHORT_TURNS, THREAD_CASES } from "./thread-cases.ts"
 
 const [engine = "chromium", ...wanted] = process.argv.slice(2) as [Engine, ...string[]]
 const HANG_MS = Number(process.env.HANG_MS ?? 45_000)
@@ -13,8 +13,8 @@ const ONLY = process.env.ONLY?.split(",")
 const TIMES = Number(process.env.TIMES ?? 1)
 const chosen = (cases: Cases): Cases => Array.from({ length: TIMES }, () => cases.filter(([script]) => !ONLY || ONLY.some((word) => script.includes(word)))).flat()
 const WAYS: Readonly<Record<string, object>> = {
-  /** One Worker to begin with, so every thread but the first has to wait for a new one, or takes turns. */
-  one: { workers: 1 },
+  /** One Worker to begin with, so every thread but the first has to wait for a new one, or takes turns. They are so short that a long call never gets done in one. */
+  one: { workers: 1, host: SHORT_TURNS },
   /** What a page gets that asks for nothing: others come when they are wanted, and end soon. */
   usual: { restMs: 200 },
   busy: { workers: 6, warm: 4 },

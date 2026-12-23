@@ -9,7 +9,6 @@ import type { DiskFile } from "../files/src/shared/space.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
 import { Kernel } from "../combined/kernel/kernel.ts"
 import { DISK_OWNER } from "../combined/kernel/layout.ts"
-import { bufferOf } from "../combined/kernel/memory.ts"
 
 const CHUNK = 256 * PAGE
 export class HeapFile implements DiskFile {
@@ -52,18 +51,17 @@ export class HeapFile implements DiskFile {
 }
 
 export interface HeapDiskSetup {
-  readonly memory: WebAssembly.Memory
+  readonly memory: SharedArrayBuffer
   readonly at: Layout
   readonly limit: number
 }
 if (!Bun.isMainThread) {
   addEventListener("message", ({ data }: MessageEvent<HeapDiskSetup>) => {
     const { memory, at, limit } = data
-    const shared = bufferOf(memory)
     const kernel = new Kernel(memory, at, DISK_OWNER)
-    const disk = openVolume(shared, at, DISK_OWNER + 1, new HeapFile(limit))
+    const disk = openVolume(memory, at, DISK_OWNER + 1, new HeapFile(limit))
     disk.onAnswered = () => kernel.wakeDiskWaiters()
     postMessage("ready")
-    runDisk(new Int32Array(shared, at.base * 4), at, DISK_OWNER + 1, disk)
+    runDisk(new Int32Array(memory, at.base * 4), at, DISK_OWNER + 1, disk)
   })
 }

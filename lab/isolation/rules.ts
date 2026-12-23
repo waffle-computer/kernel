@@ -6,8 +6,8 @@ import { auditFiles } from "../combined/audit.ts"
 import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
 import {
-  Access, BLOCK_BASE, BLOCK_BYTES, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_PATH_ONLY, FileKind, FIRST_PID, G, I, isStored, Job, LAST_PID, MAX_BLOCKS, MAX_FDS, MAX_FILES,
-  MAX_PIPES, MAX_PROCS, MAX_SIGNAL, MAX_TERMINALS, MAX_WORKERS, NONE, P, PIPE_BASE, PROC_BASE, ProcState, Signal, SMALL_PIPE_BYTES, T, TERMINAL_BASE, W, WORKER_BASE, WorkerState,
+  Access, BLOCK_BASE, BLOCK_BYTES, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_PATH_ONLY, FileKind, FIRST_PID, G, I, isStored, Job, LAST_PID, MAX_FDS, MAX_FILES,
+  MAX_SIGNAL, MAX_TERMINALS, MAX_WORKERS, NONE, P, PIPE_BASE, PROC_BASE, ProcState, Signal, SMALL_PIPE_BYTES, T, TERMINAL_BASE, W, WORKER_BASE, WorkerState,
 } from "../combined/kernel/layout.ts"
 import { check } from "../files/src/shared/check.ts"
 import {
@@ -33,12 +33,13 @@ function lockRules(kernel: Kernel, { w }: Files, say: Say): void {
   if (Math.abs(w[Head.UNDO]!) > UNDO_PAIRS) say("L4", `the undo log has ${w[Head.UNDO]} entries`)
 }
 
-function processRules({ words }: Kernel, say: Say): void {
+function processRules(kernel: Kernel, say: Say): void {
+  const { at: sizes, words } = kernel
   const row = (slot: number): number => PROC_BASE + slot * P.WORDS
   const state = (slot: number): ProcState => words[row(slot) + P.State]!
-  const lives = (slot: number): boolean => within(slot, MAX_PROCS) && (state(slot) === ProcState.Running || state(slot) === ProcState.Ready)
+  const lives = (slot: number): boolean => within(slot, sizes.processes) && (state(slot) === ProcState.Running || state(slot) === ProcState.Ready)
   const pids = new Map<number, number>()
-  for (let slot = 0; slot < MAX_PROCS; slot++) {
+  for (let slot = 0; slot < sizes.processes; slot++) {
     const at = (field: P): number => words[row(slot) + field]!
     const who = `process row ${slot}`
     // Who gets the row next clears no more than that.
@@ -54,7 +55,7 @@ function processRules({ words }: Kernel, say: Say): void {
     if (state(slot) === ProcState.Running) runningRules(words, who, at(P.Worker), say)
     if (state(slot) === ProcState.Ready && (at(P.Worker) !== NONE || at(P.Job) === Job.None)) say("P5", `${who} waits for a Worker and has Worker ${at(P.Worker)}, job ${at(P.Job)}`)
     if (state(slot) === ProcState.Zombie) zombieRules(words, slot, say)
-    if (at(P.Job) !== Job.None) jobRules(words, slot, say)
+    if (at(P.Job) !== Job.None) jobRules(kernel, slot, say)
     for (let fd = 0; fd < MAX_FDS; fd++) if ((at(P.Fds + fd) & ~FD_BITS) !== 0) say("P8", `${who} descriptor ${fd} is ${at(P.Fds + fd)}`)
     if (((at(P.Blocked) | at(P.Ignored) | at(P.Caught)) & UNCATCHABLE) !== 0) say("P9", `${who} holds off a signal that nobody can`)
     if ((at(P.Caught) & at(P.Ignored)) !== 0) say("P9", `${who} catches and ignores the same signal`)
@@ -76,20 +77,20 @@ function zombieRules(words: Int32Array, slot: number, say: Say): void {
   if (words[row + P.Parent] === NONE) say("P6", `process row ${slot} has ended and nobody will ask for it`)
   if (open >= 0 || words[row + P.Cwd] !== 0) say("P6", `process row ${slot} has ended with descriptor ${open} and directory ${words[row + P.Cwd]}`)
   if (words[row + P.Worker] !== NONE || words[row + P.Job] !== Job.None) say("P6", `process row ${slot} has ended and still has a Worker or a job`)
-  if (words.subarray(BLOCK_BASE, BLOCK_BASE + MAX_BLOCKS).includes(slot + 1)) say("P6", `process row ${slot} has ended and still has blocks`)
+  if (words.subarray(BLOCK_BASE, TERMINAL_BASE).includes(slot + 1)) say("P6", `process row ${slot} has ended and still has blocks`)
 }
-function jobRules(words: Int32Array, slot: number, say: Say): void {
+function jobRules({ at: sizes, words }: Kernel, slot: number, say: Say): void {
   const row = PROC_BASE + slot * P.WORDS
   const first = words[row + P.JobBlock]!
   const count = Math.ceil(words[row + P.JobBytes]! / BLOCK_BYTES)
-  if (count < 1 || first < 0 || first + count > MAX_BLOCKS) return say("P7", `process row ${slot} has a job in blocks ${first} to ${first + count}`)
+  if (count < 1 || first < 0 || first + count > sizes.blocks) return say("P7", `process row ${slot} has a job in blocks ${first} to ${first + count}`)
   for (let block = first; block < first + count; block++) if (words[BLOCK_BASE + block] !== slot + 1) say("P7", `process row ${slot} has a job in block ${block}, tag ${words[BLOCK_BASE + block]}`)
 }
 
 const isTerminal = (words: Int32Array, terminal: number): boolean => within(terminal, MAX_TERMINALS) && words[TERMINAL_BASE + terminal * T.WORDS + T.State] === 1
 
 function fileRules(kernel: Kernel, say: Say): void {
-  const { words } = kernel
+  const { at: sizes, words } = kernel
   for (let file = 0; file < MAX_FILES; file++) {
     const at = (field: F): number => words[FILE_BASE + file * F.WORDS + field]!
     const kind: FileKind = at(F.Kind)
@@ -97,37 +98,37 @@ function fileRules(kernel: Kernel, say: Say): void {
     if (FileKind[kind] === undefined) say("F1", `file row ${file} is of kind ${kind}`)
     if (at(F.Refs) < 1) say("F2", `file row ${file} (${FileKind[kind]}) is open and nothing refers to it`)
     const isPipe = kind === FileKind.PipeRead || kind === FileKind.PipeWrite
-    if (isPipe && !(within(at(F.Object), MAX_PIPES) && words[PIPE_BASE + at(F.Object) * I.WORDS + I.State] === 1)) say("F3", `file row ${file} is an end of pipe ${at(F.Object)}, which is free`)
+    if (isPipe && !(within(at(F.Object), sizes.pipes) && words[PIPE_BASE + at(F.Object) * I.WORDS + I.State] === 1)) say("F3", `file row ${file} is an end of pipe ${at(F.Object)}, which is free`)
     if (kind === FileKind.Terminal && !isTerminal(words, at(F.Object))) say("F3", `file row ${file} is terminal ${at(F.Object)}, which is free`)
   }
 }
 
-function pipeRules({ words }: Kernel, say: Say): void {
-  for (let pipe = 0; pipe < MAX_PIPES; pipe++) {
+function pipeRules({ at: sizes, words }: Kernel, say: Say): void {
+  for (let pipe = 0; pipe < sizes.pipes; pipe++) {
     const at = (field: I): number => words[PIPE_BASE + pipe * I.WORDS + field]!
     if (at(I.State) === 0) continue
     const bytes = at(I.Bytes)
     const held = (at(I.Head) - at(I.Tail)) | 0
     if (at(I.Readers) + at(I.Writers) < 1) say("I1", `pipe ${pipe} is in use without an end`)
     // It begins in the small ring that belongs to it, and gets a block when it has more to hold.
-    const isRight = at(I.Block) === NONE ? bytes === SMALL_PIPE_BYTES : bytes === BLOCK_BYTES && within(at(I.Block), MAX_BLOCKS)
+    const isRight = at(I.Block) === NONE ? bytes === SMALL_PIPE_BYTES : bytes === BLOCK_BYTES && within(at(I.Block), sizes.blocks)
     if (!isRight) say("I2", `pipe ${pipe} has ${bytes} bytes from block ${at(I.Block)}`)
     if (held < 0 || held > bytes) say("I3", `pipe ${pipe} holds ${held} of ${bytes} bytes`)
   }
 }
-function terminalRules({ words }: Kernel, say: Say): void {
+function terminalRules({ at: sizes, words }: Kernel, say: Say): void {
   for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
     if (!isTerminal(words, terminal)) continue
     for (const field of [T.Input, T.Output]) {
       const pipe = words[TERMINAL_BASE + terminal * T.WORDS + field]!
-      if (!within(pipe, MAX_PIPES) || words[PIPE_BASE + pipe * I.WORDS + I.State] !== 1) say("T2", `terminal ${terminal} uses pipe ${pipe}, which is free`)
+      if (!within(pipe, sizes.pipes) || words[PIPE_BASE + pipe * I.WORDS + I.State] !== 1) say("T2", `terminal ${terminal} uses pipe ${pipe}, which is free`)
     }
   }
 }
 
-function workerRules({ words }: Kernel, { w }: Files, quiet: boolean, say: Say): void {
+function workerRules({ at: sizes, words }: Kernel, { w }: Files, quiet: boolean, say: Say): void {
   const lived = new Set<number>()
-  for (let slot = 0; slot < MAX_PROCS; slot++) if (words[PROC_BASE + slot * P.WORDS + P.State] === ProcState.Running) lived.add(words[PROC_BASE + slot * P.WORDS + P.Worker]!)
+  for (let slot = 0; slot < sizes.processes; slot++) if (words[PROC_BASE + slot * P.WORDS + P.State] === ProcState.Running) lived.add(words[PROC_BASE + slot * P.WORDS + P.Worker]!)
   for (let worker = 0; worker < MAX_WORKERS; worker++) {
     const state: WorkerState = words[WORKER_BASE + worker * W.WORDS + W.State]!
     if (!within(state, WorkerState.Dead + 1)) say("W1", `Worker ${worker} is in state ${state}`)
@@ -159,7 +160,7 @@ function togetherRules(kernel: Kernel, { w, at }: Files, quiet: boolean, say: Sa
     const position = f[(h + H.POSITION) >> 1]!
     if (!Number.isSafeInteger(position) || position < 0) say("X4", `handle ${handle} is at ${position}`)
   }
-  for (let slot = 0; slot < MAX_PROCS; slot++) {
+  for (let slot = 0; slot < kernel.at.processes; slot++) {
     const cwd = kernel.proc(slot, P.Cwd) - 1
     if (kernel.proc(slot, P.State) === (ProcState.Free as number) || cwd < 0) continue
     if (kernel.fileWord(cwd, F.Kind) !== (FileKind.Directory as number)) say("X5", `process row ${slot} works in file row ${cwd}, which is ${FileKind[kernel.fileWord(cwd, F.Kind)]}`)
@@ -237,9 +238,9 @@ function mapRules(w: Int32Array, at: Files["at"], ino: number, say: Say): void {
   for (let i = 0; i < PAGE_WORDS; i++) map(w[at.page + double * PAGE_WORDS + i]!, MapPage.OTHERS - i, DIRECT_PAGES + (i + 1) * PAGE_WORDS)
 }
 
-function requestRules({ w }: Files, say: Say): void {
+function requestRules({ at, w }: Files, say: Say): void {
   if (w[Head.SYNC_WANT]! - w[Head.SYNC_DONE]! < 0) say("S8", `${w[Head.SYNC_DONE]} syncs are done, ${w[Head.SYNC_WANT]} were wanted`)
-  for (let load: number = Head.LOADS; load < Head.WORDS; load += LoadField.WORDS) {
+  for (let load: number = Head.LOADS; load < at.undo; load += LoadField.WORDS) {
     if (!within(w[load + LoadField.STATE]!, LoadState.DONE + 1)) say("S8", `request ${(load - Head.LOADS) / LoadField.WORDS} is in state ${w[load + LoadField.STATE]}`)
   }
 }

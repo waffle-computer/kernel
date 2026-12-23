@@ -2,7 +2,7 @@
 import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { resolve } from "node:path"
 import type { BunPlugin } from "bun"
-import type { BrowserContext, Page } from "playwright"
+import type { BrowserContext, CDPSession, Page } from "playwright"
 import { ENGINES, type Engine, type LaunchOptions, PLAYWRIGHT, settingsOf, WHOLE_CHROMIUM } from "../home/browsers.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import { ADDED_GUESTS, BUN_SOURCE, GUESTS, PROGRAMS, SCRATCH, WAFFLIFY } from "./places.ts"
@@ -21,6 +21,8 @@ export interface Lab {
   close(): Promise<void>
   /** Kill every process of this browser at once, and start it again on the same profile. */
   crash(): Promise<number>
+  /** Chromium's own tools for the page. */
+  tools(): Promise<CDPSession>
   /** What this browser's processes have in memory, shared pages divided among those that share them, in MiB. */
   memory(): Promise<number>
 }
@@ -31,6 +33,8 @@ export interface OpenOptions {
   /** A build made beforehand, also of another version, and the programs for it. */
   readonly dist?: string | undefined
   readonly programs?: string
+  /** More for the command line of the engine. */
+  readonly args?: readonly string[]
   /** Test programs beside the usual ones. */
   readonly guests?: readonly string[]
   /** The folder of the page and the Workers, for a part of the prototype that adds to them. */
@@ -59,11 +63,11 @@ const bunSource: BunPlugin = {
   },
 }
 async function buildOne(path: string, out: string, name: string): Promise<void> {
-  const built = await Bun.build({ entrypoints: [path], plugins: [bunSource], outdir: out, naming: `${name}.[ext]`, define: { "process.env.LAB_FIVE": JSON.stringify(process.env.LAB_FIVE ?? "") }, target: "browser", format: "esm" })
+  const built = await Bun.build({ entrypoints: [path], plugins: [bunSource], outdir: out, naming: `${name}.[ext]`, target: "browser", format: "esm" })
   if (!built.success) throw new Error(built.logs.join("\n"))
 }
 
-export async function openLab(engine: Engine, { whole = false, dist: made = process.env.LAB_DIST, programs = PROGRAMS, guests: added = [], entries = HERE, files: others = {} }: OpenOptions = {}): Promise<Lab> {
+export async function openLab(engine: Engine, { whole = false, dist: made = process.env.LAB_DIST, programs = PROGRAMS, args = [], guests: added = [], entries = HERE, files: others = {} }: OpenOptions = {}): Promise<Lab> {
   await mkdir(SCRATCH, { recursive: true })
   const scratch = await mkdtemp(`${SCRATCH}/wc-`)
   const dist = made ?? `${scratch}/dist`
@@ -87,8 +91,9 @@ export async function openLab(engine: Engine, { whole = false, dist: made = proc
   const profile = `${scratch}/profile`
   const playwright = await import(PLAYWRIGHT)
   const options: LaunchOptions = whole && engine === "chromium" ? WHOLE_CHROMIUM : {}
+  const command = args.length > 0 ? { args: (options.args ?? []).concat(args) } : {}
   // OPFS needs a profile on disk in WebKit.
-  const launch = (): Promise<BrowserContext> => playwright[engine].launchPersistentContext(profile, { headless: true, executablePath: ENGINES[engine], ...settingsOf(engine), ...options })
+  const launch = (): Promise<BrowserContext> => playwright[engine].launchPersistentContext(profile, { headless: true, executablePath: ENGINES[engine], ...settingsOf(engine), ...options, ...command })
   const open = async (): Promise<Page> => {
     const opened = await context.newPage()
     opened.on("pageerror", (error: Error) => console.error(engine, "page error", error.message))
@@ -121,6 +126,7 @@ export async function openLab(engine: Engine, { whole = false, dist: made = proc
       await reload()
       return killed
     },
+    tools: () => context.newCDPSession(page),
     memory: async () => (await Promise.all(Array.from(await processesOf(profile), shareOf))).reduce((sum, kib) => sum + kib, 0) / 1024,
   }
 }

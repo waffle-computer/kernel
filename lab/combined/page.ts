@@ -1,6 +1,6 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
 import { lifeLock, watchSite } from "../files/src/shared/disk-watch.ts"
-import { Head, type Layout } from "../files/src/shared/layout.ts"
+import { Head } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { makeBell } from "../threads/lane/layout.ts"
 import { LANES, Runners } from "../threads/lane/runners.ts"
@@ -16,7 +16,7 @@ import { type HostOptions, Wait } from "./host.ts"
 import { pageKey } from "../isolation/page-key.ts"
 import { type BellOf, Kernel } from "./kernel/kernel.ts"
 import { DISK_OWNER, G, HOME, NONE, PAGE_OWNER } from "./kernel/layout.ts"
-import { bufferOf, newMemory, storeLayout } from "./kernel/memory.ts"
+import { type KernelLayout, kernelLayout, newMemory, type Sizes } from "./kernel/memory.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import { MEMORY_PLACES } from "../files/src/shared/layout.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
@@ -27,7 +27,7 @@ import { SuspendableLocks } from "./suspendable-locks.ts"
 import { type ImageData, installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
 import type { ToWorker } from "./worker.ts"
 
-export interface SystemOptions {
+export interface SystemOptions extends Sizes {
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
@@ -44,9 +44,6 @@ export interface SystemOptions {
   readonly workers?: number
   readonly warm?: number
   readonly restMs?: number
-  readonly pages?: number
-  /** Files in memory at the same time. Others leave it and come back. */
-  readonly rows?: number
   /** Pages of files in memory, as in `/tmp`, that the disk Worker keeps when the cache has no room for them. */
   readonly memoryPlaces?: number
   readonly host?: Partial<HostOptions>
@@ -145,8 +142,8 @@ export class System {
   private readonly ended = new AbortController()
 
   private constructor(
-    readonly memory: WebAssembly.Memory,
-    readonly at: Layout,
+    readonly memory: SharedArrayBuffer,
+    readonly at: KernelLayout,
     readonly image: ImageData,
     readonly options: SystemOptions,
     private readonly pageLock: KeptLock,
@@ -155,7 +152,7 @@ export class System {
   ) {
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
-    this.files = new Files(bufferOf(memory), at, PAGE_OWNER + 1)
+    this.files = new Files(memory, at, PAGE_OWNER + 1)
     this.files.lock.mayPark = this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
     this.pending = new Pending(this.kernel, this.files, options.supplier ?? {}, (ino, source, bytes) => this.call("fillPending", [ino, source, bytes]))
@@ -169,7 +166,7 @@ export class System {
     const { programs } = (await (await fetch("/programs/manifest.json")).json()) as { programs: ProgramRow[] }
     const guests = (options.guests ?? []).map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
     const image = await loadImage(programs.concat(guests), (id) => bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`))
-    const at = storeLayout(options.pages, options.rows)
+    const at = kernelLayout(options)
     const memory = newMemory(at)
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `lab-${Math.random()}`)
     let system: System | undefined
@@ -456,10 +453,10 @@ export class System {
 }
 
 /** Mounts the volume, or makes an empty file system in memory. Before that nobody may use the store. */
-async function openFiles(memory: WebAssembly.Memory, at: Layout, options: SystemOptions, pageLock: KeptLock, bell: BellOf | undefined): Promise<Worker | undefined> {
+async function openFiles(memory: SharedArrayBuffer, at: KernelLayout, options: SystemOptions, pageLock: KeptLock, bell: BellOf | undefined): Promise<Worker | undefined> {
   const { volume, checkpointAt, memoryPlaces: places = MEMORY_PLACES } = options
   if (!volume) {
-    SharedStore.format(bufferOf(memory), at, false)
+    SharedStore.format(memory, at, false)
     return undefined
   }
   const setup: DiskSetup = { memory, at, name: volume, life: pageLock.name, pageLock: pageLock.name, checkpointAt, places, bell }
@@ -572,10 +569,10 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async printed() {
     return printed
   },
-  /** One part of the contract test for a version of the calls in `core/`. */
-  async contract(version: string, part: string) {
+  /** One part of the contract test for the calls in `core/`. */
+  async contract(part: string) {
     const worker = new Worker("/contract-worker.js", { type: "module" })
-    const request: PartRequest = { version, part }
+    const request: PartRequest = { part }
     const answer = await new Promise<PartAnswer>((resolve, reject) => {
       worker.onmessage = ({ data }: MessageEvent<PartAnswer>) => resolve(data)
       worker.onerror = (event) => reject(new Error(event.message))

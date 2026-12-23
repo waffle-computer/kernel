@@ -55,6 +55,11 @@ function endCall<P>(seat: Seat<P>): void {
   clearSeat(seat)
   for (const note of seat.notes) note.forget()
 }
+/** A call that seldom waits ends in its wait. */
+function endSeldom<P>(seat: Seat<P>, { interrupted }: SeldomWaits): number {
+  endCall(seat)
+  return interrupted()
+}
 
 export type SystemCall = (a: number, b: number, c: number, d: number, e: number) => number
 
@@ -148,12 +153,6 @@ function join(first: number, flags: number): number {
   if (flags & NO_RESTART) return RAN | NO_RESTART
   return first === 0 ? flags : first
 }
-/** The end of a call that seldom waits, when it is not made again. */
-function cutOff<P>(seat: Seat<P>, waits: SeldomWaits): number {
-  const result = waits.interrupted()
-  endCall(seat)
-  return result
-}
 
 interface Waits<P> {
   /** Wait, and leave when the process has ended meanwhile. */
@@ -233,10 +232,10 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   async function again(seat: Seat<P>, waits: SeldomWaits): Promise<number> {
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
-    if (isCut(calls, seat, waits)) return cutOff(seat, waits)
+    if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
     if (!calls.deliverable(proc)) await wait(proc)
     if (calls.gone(proc)) throw LEAVE
-    return calls.deliverable(proc) && !repeats(waits.restart, await handlers(seat)) ? cutOff(seat, waits) : BLOCK
+    return calls.deliverable(proc) && !repeats(waits.restart, await handlers(seat)) ? endSeldom(seat, waits) : BLOCK
   }
   return { rest, finish, whole, again }
 }
@@ -353,10 +352,11 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
   function again(seat: Seat<P>, waits: SeldomWaits): number {
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
-    if (isCut(calls, seat, waits)) return cutOff(seat, waits)
+    if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
     if (!calls.deliverable(proc)) park(proc)
     if (calls.gone(proc)) throw LEAVE
-    return calls.deliverable(proc) && !repeats(waits.restart, handlers(seat)) ? cutOff(seat, waits) : BLOCK
+    const isOver = calls.deliverable(proc) && !repeats(waits.restart, handlers(seat))
+    return isOver ? endSeldom(seat, waits) : BLOCK
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)
   return {

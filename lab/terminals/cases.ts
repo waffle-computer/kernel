@@ -226,6 +226,12 @@ export const CASES: Record<string, Case> = {
     const lines = text.trimEnd().split("\r\n")
     same([lines.length, lines[0]!.slice(0, 11), lines[19999]!.slice(0, 11)], [20000, "line 000000", "line 019999"])
   },
+  "a shell owns what it makes": async (place) => {
+    const { talk, close } = await place.open(BASH)
+    await talk.see(PROMPT)
+    same(await talk.command("mkdir /work/mine; [ -O /work/mine ] && echo mine"), "mine\r\n")
+    close()
+  },
   "an editor": async (place) => {
     const { talk } = await place.open(DASH)
     await talk.see(PROMPT)
@@ -278,7 +284,8 @@ export const CASES: Record<string, Case> = {
     for (const how of ["read", "poll", "epoll"]) has(await place.sh(`/usr/bin/wait circle 12 300 ${how}`), `12 processes, ${how}:`)
   },
   "sockets on one computer": async (place) => {
-    same(await place.sh("net"), "net: right\n")
+    // The next files get numbers that are not their rows.
+    same(await place.sh("for i in 1 2 3; do echo $i >/tmp/gone; rm /tmp/gone || echo no rm; done; net"), "net: right\n")
   },
   "Ctrl-C and Ctrl-Z at a server that waits": async (place) => {
     const { talk } = await place.open(BASH)

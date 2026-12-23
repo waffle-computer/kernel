@@ -3,7 +3,7 @@ import { ROOT_INO } from "../files/src/store.ts"
 import { type ExitStatus, type Runner } from "../combined/driver.ts"
 import { block, environment } from "../combined/host.ts"
 import { WaitFor } from "../combined/kernel/kernel.ts"
-import { Access, FD_PREOPEN, FILE_ACCESS, P } from "../combined/kernel/layout.ts"
+import { Access, FD_PREOPEN, FILE_ACCESS, P, USER } from "../combined/kernel/layout.ts"
 import { Task } from "../combined/task.ts"
 import { Master, type Terminals } from "./kernel/tty.ts"
 
@@ -15,6 +15,8 @@ export interface SessionPlan {
   readonly columns: number
   /** Who takes its connections to other computers. */
   readonly gateway?: number
+  /** Whom it runs as, in the group with the same number. `USER` when nobody says. */
+  readonly user?: number
 }
 export interface Session {
   readonly terminal: number
@@ -22,7 +24,7 @@ export interface Session {
   readonly ended: Promise<ExitStatus>
 }
 
-export async function openSession(runner: Runner, terminals: Terminals, { argv, env, cwd = "/work", rows, columns, gateway = 0 }: SessionPlan): Promise<Session> {
+export async function openSession(runner: Runner, terminals: Terminals, { argv, env, cwd = "/work", rows, columns, gateway = 0, user = USER }: SessionPlan): Promise<Session> {
   const { calls } = runner
   const { kernel, files } = calls
   const terminal = kernel.update(() => terminals.create(Master.PAGE, rows, columns))
@@ -32,6 +34,8 @@ export async function openSession(runner: Runner, terminals: Terminals, { argv, 
   const me = new Task(slot, kernel.proc(slot, P.Pid))
   me.outside = true
   kernel.setProc(slot, P.Gateway, gateway)
+  kernel.setProc(slot, P.Uid, user)
+  kernel.setProc(slot, P.Gid, user)
   const failed = await files.patient(() => calls.enter(slot, ROOT_INO, cwd))
   const child = failed < 0 ? failed : kernel.fork(slot)
   if (child < 0) throw new Error(`no process: ${child}`)

@@ -27,7 +27,7 @@ for (let seed = first; seed < first + count && performance.now() < end; seed++, 
   const wrongBefore = hosts.kept.slots.counts.wrong.length
   for (const host of [hosts.fresh, hosts.kept]) {
     host.files.actFor(0, 0)
-    host.files.put("/work/k", bytes, 0o755)
+    await host.files.put("/work/k", bytes, 0o755)
     const { out } = await sh(host, SCRIPT)
     runs.push(out)
   }

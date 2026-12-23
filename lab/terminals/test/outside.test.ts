@@ -3,20 +3,20 @@ import { expect, test } from "bun:test"
 import { SharedStore } from "../../files/src/shared/shared-store.ts"
 import { Kernel, Ready } from "../../combined/kernel/kernel.ts"
 import { F, P, PAGE_OWNER, WOULD_BLOCK } from "../../combined/kernel/layout.ts"
-import { bufferOf, newMemory, storeLayout } from "../../combined/kernel/memory.ts"
+import { kernelLayout, newMemory } from "../../combined/kernel/memory.ts"
 import { addedTo } from "../install.ts"
 import { Ctl, EpollBit } from "../kernel/epoll.ts"
 import { Domain, newAddress, SocketType } from "../kernel/sockets.ts"
 import { Outside } from "../outside.ts"
 
-const at = storeLayout(64)
+const at = kernelLayout({ pages: 64 })
 const PORT = 80
 const byte = new Uint8Array(1)
 const ignore = (): void => {}
 
 function world(): { page: Kernel; one: Kernel } {
   const memory = newMemory(at)
-  SharedStore.format(bufferOf(memory), at, false)
+  SharedStore.format(memory, at, false)
   return { page: new Kernel(memory, at, PAGE_OWNER), one: new Kernel(memory, at, 0) }
 }
 

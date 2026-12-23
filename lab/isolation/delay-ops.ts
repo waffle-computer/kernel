@@ -1,6 +1,6 @@
 /** What a program Worker does for `delays.ts`: `cat` on a terminal gives back each key, while a hog runs beside it. */
 import { DASH, ENV, run, type Runner, type Terminal } from "../combined/driver.ts"
-import { MAX_PROCS, P, ProcState, Signal } from "../combined/kernel/layout.ts"
+import { P, ProcState, Signal } from "../combined/kernel/layout.ts"
 
 const KEY = new Uint8Array([120])
 const quiet = (): void => {}
@@ -11,7 +11,7 @@ export function delayOps(host: () => Runner) {
   const spared = new Set<number>()
   const live = (): number[] => {
     const { kernel } = host().calls
-    return Array.from({ length: MAX_PROCS }, (_, slot) => slot).filter((slot) => kernel.proc(slot, P.State) === ProcState.Running || kernel.proc(slot, P.State) === ProcState.Ready)
+    return Array.from({ length: kernel.at.processes }, (_, slot) => slot).filter((slot) => kernel.proc(slot, P.State) === ProcState.Running || kernel.proc(slot, P.State) === ProcState.Ready)
   }
   return {
     /** Start `cat` on a terminal, and wait until it has given back a first key. */

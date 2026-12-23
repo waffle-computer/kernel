@@ -3,7 +3,8 @@
  * what the imports let through: any bytes as a path, and any signed 64-bit number as a size or a position.
  */
 import { check } from "../files/src/shared/check.ts"
-import { LAB_SIZES, layoutOf, PAGE } from "../files/src/shared/layout.ts"
+import { PAGE } from "../files/src/shared/layout.ts"
+import { kernelLayout, newMemory } from "../combined/kernel/memory.ts"
 import { SharedStore, SIZE_MOST } from "../files/src/shared/shared-store.ts"
 import { newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { Files } from "../combined/files.ts"
@@ -30,12 +31,12 @@ const contentsOf = (file: number): Uint8Array => new Uint8Array(NEIGHBOUR_BYTES)
 const pathOf = (file: number): string => `/neighbour/f${file}`
 
 export function bench(): Bench {
-  const at = layoutOf(LAB_SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
+  const at = kernelLayout()
+  const memory = newMemory(at)
   SharedStore.format(memory, at, false)
   const files = new Files(memory, at, ATTACKER)
   const neighbour = new Files(memory, at, NEIGHBOUR)
-  for (let file = 0; file < NEIGHBOUR_FILES; file++) neighbour.put(pathOf(file), contentsOf(file))
+  for (let file = 0; file < NEIGHBOUR_FILES; file++) neighbour.putNow(pathOf(file), contentsOf(file))
   files.makeDirs("/work")
   return { files, neighbour, open: (path, flags = RW) => files.open(ROOT_INO, path, flags, 0o644) }
 }
@@ -57,7 +58,7 @@ export function damage({ neighbour }: Bench): string[] {
     if (n !== want.length || differs >= 0) say(`neighbour: ${pathOf(file)} has ${n} bytes, the first wrong one at ${differs}`)
     neighbour.close(handle)
   }
-  neighbour.put("/neighbour/new", contentsOf(40))
+  neighbour.putNow("/neighbour/new", contentsOf(40))
   if (neighbour.rename(ROOT_INO, "/neighbour/new", ROOT_INO, "/neighbour/newer") !== 0) say("neighbour: cannot rename")
   if (neighbour.unlink(ROOT_INO, "/neighbour/newer") !== 0) say("neighbour: cannot unlink")
   for (const line of check(neighbour)) say(`after the neighbour's own work: ${line}`)

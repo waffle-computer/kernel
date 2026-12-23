@@ -23,6 +23,10 @@ const BREATH_CHECKPOINTS = 64
 const LONGEST_TIMER_MS = 2 ** 31 - 1
 /** Programs up to this size are compiled while their Worker waits. */
 const AT_ONCE_BYTES = 256 * 1024
+/** Each takes 60 bytes or more in every engine, so these are 16 KB. */
+const FRAMES_AHEAD = 256
+/** Throws at once when the stack is nearly full, and not in the middle of what follows. */
+const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames - 1) + 1)
 
 export class SuspendHost extends Host {
   protected readonly placement: Placement<Task>
@@ -82,6 +86,10 @@ export class SuspendHost extends Host {
     this.turns.close()
   }
 
+  override describe(): string {
+    return `${super.describe()}\n${this.active} active, ${this.computing.size} compute, ${this.nextTurn.length} wait for a turn, ${this.waiting.size} for the tables`
+  }
+
   // Turns
 
   private turn(): void {
@@ -93,9 +101,13 @@ export class SuspendHost extends Host {
     const due = this.nextTurn.splice(0)
     for (const resume of due) resume()
   }
+  /**
+   * This may run on a program's stack, which can be full at any call. So ask first: a turn with nothing to do does no
+   * harm, and an entry for which no turn comes would keep everybody waiting.
+   */
   private later(resume: () => void): void {
-    if (this.nextTurn.push(resume) > 1) return
-    this.askTurn()
+    if (this.nextTurn.length === 0) this.askTurn()
+    this.nextTurn.push(resume)
   }
   private askTurn(): void {
     if (this.options.askTurn) return this.options.askTurn(() => this.turn())
@@ -175,19 +187,32 @@ export class SuspendHost extends Host {
     const seen = this.kernel.parkedAt
     const { image, yielding } = p
     // While its child waits, the parent can go on. It needs an instance of its own for that.
-    if (image && image.lenders.length > 0) this.split(image, yielding)
+    if (image && image.lenders.length > 0) {
+      tryStack(FRAMES_AHEAD)
+      this.split(image, yielding)
+    }
     return new Promise((resolve) => {
       if (yielding) return this.giveWay(p, resolve)
       this.stopsComputing(p)
       p.resume = resolve
       p.seen = seen
-      if (!p.outside) this.suspended()
+      if (!p.outside) this.suspended(p)
       this.waiting.set(p.slot, p)
       if (p.until !== Infinity) p.timer = setTimeout(() => this.wake(p), Math.min(LONGEST_TIMER_MS, Math.max(0, p.until - performance.now())))
       p.deadline = Infinity
       if (this.kernel.proc(p.slot, P.Wake) !== seen) this.wake(p)
+      // What this may start and wake would run on the rest of this program's stack.
+      if (this.listener.called || this.kernel.queued > 0) tryStack(FRAMES_AHEAD)
       this.look()
     })
+  }
+  /** Its stack was full in the middle of `pause`. It ends, so it will not wait any more. */
+  private comeBack(p: Task): void {
+    this.waiting.delete(p.slot)
+    clearTimeout(p.timer)
+    p.timer = undefined
+    p.resume = undefined
+    this.resumed(p)
   }
   private giveWay(p: Task, resolve: () => void): void {
     p.yielding = false
@@ -197,8 +222,11 @@ export class SuspendHost extends Host {
       resolve()
     })
   }
-  private suspended(): void {
-    this.kernel.setActive(--this.active)
+  /** One less can run here. Nothing can fail between the first two lines, so a full stack does not leave the count wrong. */
+  private suspended(p?: Task): void {
+    this.active--
+    if (p) p.isAway = true
+    this.kernel.setActive(this.active)
     if (this.active > 0) return
     this.kernel.setIdle(true)
     this.listener.lookSoon()
@@ -226,8 +254,10 @@ export class SuspendHost extends Host {
       else this.slots.rest()
     }, ms)
   }
-  private resumed(): void {
-    this.kernel.setActive(++this.active)
+  private resumed(p?: Task): void {
+    this.active++
+    if (p) p.isAway = false
+    this.kernel.setActive(this.active)
     if (this.active > 1) return
     this.kernel.setIdle(false)
     // Nothing ran here, so nobody was kept waiting and this turn has only begun.
@@ -245,7 +275,7 @@ export class SuspendHost extends Host {
     this.waiting.delete(p.slot)
     clearTimeout(p.timer)
     p.timer = undefined
-    if (!p.outside) this.resumed()
+    if (!p.outside) this.resumed(p)
     this.startClock(p)
     // Wake-ups run as microtasks, which would keep the page's messages out for as long as they last.
     if (performance.now() - this.turnStart > this.sliceMs) this.later(resume)
@@ -377,9 +407,11 @@ export class SuspendHost extends Host {
     if (image) this.enter(image)
   }
   private left(image: Image, error: unknown): Image | undefined {
-    this.stopsComputing(image.place.seat.proc)
+    const { proc } = image.place.seat
+    if (proc.isAway) this.comeBack(proc)
+    this.stopsComputing(proc)
     if (error === undefined && this.captured(image)) {
-      if (this.kernel.hasThreads(image.place.seat.proc.slot)) {
+      if (this.kernel.hasThreads(proc.slot)) {
         void this.forkApart(image)
         return undefined
       }

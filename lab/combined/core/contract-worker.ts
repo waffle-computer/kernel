@@ -2,10 +2,14 @@
 /** One part of the contract test in a Worker of its own. */
 import { type PartResult, runPart } from "./parts.ts"
 
-export interface PartRequest { readonly version: string; readonly part: string }
+export interface PartRequest { readonly part: string }
 export type PartAnswer = PartResult | { readonly error: string }
 
-addEventListener("message", async ({ data }: MessageEvent<PartRequest>) => {
-  const answer: PartAnswer = await runPart(data.version, data.part).catch((error: unknown) => ({ error: String((error as Error).stack ?? error) }))
-  postMessage(answer)
-})
+function answer(part: string): PartAnswer {
+  try {
+    return runPart(part)
+  } catch (error) {
+    return { error: String((error as Error).stack ?? error) }
+  }
+}
+addEventListener("message", ({ data }: MessageEvent<PartRequest>) => postMessage(answer(data.part)))

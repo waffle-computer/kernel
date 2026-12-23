@@ -7,7 +7,8 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises"
 import { loadavg } from "node:os"
 import { buildInto, type Engine, openLab } from "../../combined/browsers.ts"
 import { GUEST_NAMES } from "../../combined/guest-names.ts"
-import { KERNEL_BYTES } from "../../combined/kernel/layout.ts"
+import { WORD_BYTES } from "../../combined/kernel/layout.ts"
+import { kernelLayout } from "../../combined/kernel/memory.ts"
 import { ADDED_GUESTS, SCRATCH } from "../../combined/places.ts"
 import { openMain } from "./main.ts"
 
@@ -97,6 +98,6 @@ try {
   console.log("FAILED", String(error).slice(0, 1500))
 }
 await rm(dist, { recursive: true })
-console.log(JSON.stringify({ engine, which, version, rounds, load: loadavg()[0], kernelBytes: KERNEL_BYTES, samples: Object.fromEntries(found) }))
+console.log(JSON.stringify({ engine, which, version, rounds, load: loadavg()[0], kernelBytes: kernelLayout().base * WORD_BYTES, samples: Object.fromEntries(found) }))
 for (const [plan, { page, shared, said }] of found) if (page.length > 0) console.log(`${engine} ${which} ${plan}: page +${(middle(page) / MB).toFixed(1)} MB (${(Math.min(...page) / MB).toFixed(1)} to ${(Math.max(...page) / MB).toFixed(1)}), shared tables +${(middle(shared) / MB).toFixed(2)} MB, ${said}`)
 process.exit(bad)

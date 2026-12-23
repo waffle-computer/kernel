@@ -48,8 +48,8 @@ export class Fifos implements FileType {
     return fifo
   }
 
-  /** The first step. It answers a descriptor or an errno below zero. */
-  attach(slot: number, inode: number, handle: number, flags: number, fdFlags: number): number {
+  /** The first step: 0, or an errno below zero. */
+  attach(home: number, fd: number, file: number, inode: number, handle: number, flags: number, fdFlags: number): number {
     const { kernel } = this
     const access = flags >> FILE_ACCESS
     if (access === 0) return -Errno.INVAL
@@ -66,9 +66,9 @@ export class Fifos implements FileType {
     const seen = this.get(fifo, others) - (met ? 1 : 0)
     if (access & Access.Read) this.enter(fifo, row + I.Readers, Fifo.ReaderOpens)
     if (access & Access.Write) this.enter(fifo, row + I.Writers, Fifo.WriterOpens)
-    const fd = kernel.attach(slot, Kind.FIFO as number, fifo, handle, flags, fdFlags)
-    kernel.set(FILE_BASE + kernel.openingRow * F.WORDS + F.Own, seen)
-    return fd
+    kernel.openAs(home, fd, file, Kind.FIFO as number, fifo, handle, flags, fdFlags)
+    kernel.set(FILE_BASE + file * F.WORDS + F.Own, seen)
+    return 0
   }
   private enter(fifo: number, ends: number, opens: Fifo): void {
     this.kernel.set(ends, this.kernel.words[ends]! + 1)

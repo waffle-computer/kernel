@@ -1,7 +1,7 @@
 // The kernel's tables and the operations on them. Every Worker runs this code on the same shared
 // words. One lock guards all of it, and the file store too. Every change to a live word is first noted in the
 // undo log, so a Worker that dies or throws halfway leaves enough behind to undo its update.
-import { Head, type Layout, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
+import { Head, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
 import { SharedLock } from "../../files/src/shared/lock.ts"
 import { sleep } from "../../files/src/shared/sleep.ts"
 import { settle } from "../../files/src/shared/undo.ts"
@@ -14,7 +14,6 @@ import {
   BLOCK_BASE,
   BLOCK_BYTES,
   ChildNews,
-  DATA_BASE,
   Doing,
   Errno,
   exited,
@@ -40,12 +39,11 @@ import {
   M,
   MAIN_THREAD,
   MASK_WORDS,
-  MAX_BLOCKS,
   MAX_FDS,
   MAX_FILES,
   MAX_MEMORIES,
-  MAX_PIPES,
-  MAX_PROCS,
+  MOST_PIPES,
+  MOST_PROCS,
   MAX_SIGNAL,
   LAST_PID,
   MAX_TERMINALS,
@@ -60,7 +58,6 @@ import {
   PROC_BASE,
   ProcState,
   QUEUE_BASE,
-  RING_BASE,
   ROOT_UID,
   Signal,
   signalIn,
@@ -75,16 +72,19 @@ import {
   WorkerState,
   WOULD_BLOCK,
 } from "./layout.ts"
-import { bufferOf } from "./memory.ts"
+import type { KernelLayout } from "./memory.ts"
 import { ring } from "../../threads/lane/layout.ts"
 
 const LOW_BITS = 32
 const BREATH_BYTES = 1024
 /** Block tags: 0 is free, then one per process, one per pipe, one per Worker that may still write. */
-const PIPE_TAG = MAX_PROCS + 1
-const QUARANTINE_TAG = PIPE_TAG + MAX_PIPES
+const PIPE_TAG = MOST_PROCS + 1
+const QUARANTINE_TAG = PIPE_TAG + MOST_PIPES
 /** For blocks of modules beside the kernel, which check them themselves. */
 export const MODULE_TAG = QUARANTINE_TAG + MAX_WORKERS
+/** Blocks from `first` up to `end`. */
+interface Run { readonly first: number; readonly end: number }
+const NOTHING: Run = { first: 0, end: 0 }
 const NONBLOCK = 4
 /** The word of a Worker that says whether it has what a job of `kind` needs from the module. */
 function modulesFor(kind: Job, module: number): W {
@@ -210,7 +210,6 @@ export interface BellOf {
 }
 
 export class Kernel {
-  readonly shared: SharedArrayBuffer
   readonly words: Int32Array
   readonly bytes: Uint8Array
   /** The caller's wake word as it was when an operation answered WOULD_BLOCK. */
@@ -249,24 +248,19 @@ export class Kernel {
   private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   /** Words that change by one after the unlock, and wake who sleeps on them. */
   readonly wakes: number[] = []
-  /** The descriptor and the row for the file that is being opened. */
-  private nextFd = NONE
-  private nextFile = NONE
 
   constructor(
-    readonly memory: WebAssembly.Memory,
+    readonly memory: SharedArrayBuffer,
     /** Of the store, which has the lock and the undo log. */
-    readonly at: Layout,
+    readonly at: KernelLayout,
     readonly worker: number,
     /** What one Worker sleeps on instead of its wake word, because programs without the tables wake it too. */
     readonly bell?: BellOf,
   ) {
-    const shared = bufferOf(memory)
-    this.shared = shared
-    this.words = new Int32Array(shared)
-    this.bytes = new Uint8Array(shared)
-    this.commands = new Commands(this.words)
-    this.mutex = new SharedLock(new Int32Array(shared, at.base * Int32Array.BYTES_PER_ELEMENT), worker + 1)
+    this.words = new Int32Array(memory)
+    this.bytes = new Uint8Array(memory)
+    this.commands = new Commands(this.words, at.processes)
+    this.mutex = new SharedLock(new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT), worker + 1)
     this.mutex.onRetired = () => {
       throw new Condemned("this Worker was told to stop")
     }
@@ -355,7 +349,7 @@ export class Kernel {
   private wakeOne(at: number): void {
     const { words } = this
     Atomics.add(words, at, 1)
-    if (at < PROC_BASE || at >= FILE_BASE) return void Atomics.notify(words, at)
+    if (at < PROC_BASE) return void Atomics.notify(words, at)
     const slot = Math.floor((at - PROC_BASE) / P.WORDS)
     const worker = Atomics.load(words, PROC_BASE + slot * P.WORDS + P.Worker)
     // The page has no row among the Workers. It waits for the word itself.
@@ -369,7 +363,7 @@ export class Kernel {
   /** Calls `on` for each process here that another Worker has woken since the last time, however many wait. */
   takeWoken(on: (slot: number) => void): void {
     const row = WORKER_BASE + this.worker * W.WORDS + W.Woken
-    for (let part = 0; part < MASK_WORDS; part++) {
+    for (let part = 0; part < this.at.maskWords; part++) {
       if (Atomics.load(this.words, row + part) === 0) continue
       let mask = Atomics.exchange(this.words, row + part, 0)
       while (mask !== 0) {
@@ -448,7 +442,7 @@ export class Kernel {
   /** One line per process and Worker, for a hang. */
   describe(): string[] {
     const lines: string[] = [`lock ${this.mutex.holder}`]
-    for (let slot = 0; slot < MAX_PROCS; slot++) {
+    for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       if (this.proc(slot, P.State) === ProcState.Free) continue
       const fields = ["State", "Pid", "Parent", "Home", "Worker", "Kill", "Pending", "Blocked", "Caught", "Job", "Wake", "Suspended", "Critical", "Threads", "Futex", "Exit", "Still", "Active"] as const
       lines.push(`${slot}: ${fields.map((name) => `${name} ${this.proc(slot, P[name])}`).join(", ")}`)
@@ -553,11 +547,15 @@ export class Kernel {
     this.wakeEveryone()
   }
 
-  /** The disk Worker has provably stopped, and `loseDisk` has ended what it was doing. Wake who waits for it. */
+  /**
+   * The disk Worker has provably stopped, and `loseDisk` has ended what it was doing. Wake who waits for it, and everybody
+   * else: it may have taken some from the list and ended before it woke them.
+   */
   async endDiskWaits(): Promise<void> {
     await this.lockAsync()
     this.wakeWaiters(G.DiskWait)
     this.commit()
+    this.wakeEveryone()
   }
 
   /**
@@ -572,10 +570,10 @@ export class Kernel {
 
   private endWorkerProcesses(worker: number, blockTag: number): void {
     const { words } = this
-    for (let slot = 0; slot < MAX_PROCS; slot++) {
+    for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = PROC_BASE + slot * P.WORDS
       if (words[row + P.State] !== ProcState.Running || words[row + P.Worker] !== worker) continue
-      this.retag(slot + 1, blockTag)
+      this.retag(slot + 1, blockTag, this.nextJobBlocks(row))
       const memory = words[rowOf(words[row + P.Home]!) + P.Memory]! - 1
       if (memory >= 0 && blockTag !== 0) this.mark(MEMORY_BASE + memory * M.WORDS + M.Lost, worker, true)
       this.savepoint()
@@ -587,21 +585,26 @@ export class Kernel {
   private wakeEveryone(): void {
     const { words } = this
     this.mutex.wakeAll()
-    for (let slot = 0; slot < MAX_PROCS; slot++) {
+    for (let slot = 0; slot < this.at.processes; slot++) {
       Atomics.add(words, PROC_BASE + slot * P.WORDS + P.Wake, 1)
       if (words[PROC_BASE + slot * P.WORDS + P.Worker] === this.worker) this.onWake?.(slot)
     }
     for (let worker = 0; worker < MAX_WORKERS; worker++) {
       const row = WORKER_BASE + worker * W.WORDS + W.Woken
-      for (let part = 0; part < MASK_WORDS; part++) Atomics.store(words, row + part, -1)
+      for (let part = 0; part < this.at.maskWords; part++) Atomics.store(words, row + part, -1)
       this.wakeWorker(worker)
     }
   }
 
   // Blocks of shared data: pipe buffers, arguments and fork memory
 
+  /** Where a block begins, in bytes. */
+  blockAt(block: number): number {
+    return this.at.blockBytes + block * BLOCK_BYTES
+  }
   allocate(count: number, tag: number, isForPage = false): number {
-    const end = isForPage ? MAX_BLOCKS : MAX_BLOCKS - Kept.Blocks
+    const { blocks } = this.at
+    const end = isForPage ? blocks : blocks - Kept.Blocks
     const first = this.freeRun(count, end)
     const found = first === NONE && this.takeBack() ? this.freeRun(count, end) : first
     if (found === NONE) return NONE
@@ -624,13 +627,13 @@ export class Kernel {
   }
   /** Whether somebody who can do without may have a block. */
   hasSpareBlock(): boolean {
-    return this.words[G.Blocks]! < MAX_BLOCKS - KEPT_BLOCKS || this.takeBack()
+    return this.words[G.Blocks]! < this.at.blocks - KEPT_BLOCKS || this.takeBack()
   }
   /** Frees the blocks of pipes with nothing in them. Nothing is lost when this is undone. */
   private takeBack(): boolean {
     const { words } = this
     let found = false
-    for (let pipe = 0; pipe < MAX_PIPES; pipe++) {
+    for (let pipe = 0; pipe < this.at.pipes; pipe++) {
       const row = PIPE_BASE + pipe * I.WORDS
       if (words[row + I.State] === 0 || words[row + I.Block] === NONE || this.held(pipe) > 0) continue
       this.free(words[row + I.Block]!, 1)
@@ -647,7 +650,8 @@ export class Kernel {
   }
   private reserveLocked(slot: number, bytes: number): number {
     // Of what is kept for the page, the first program that it starts may have some.
-    const isForPage = this.isPage(slot) || this.isPage(this.words[rowOf(slot) + P.Parent]!)
+    const home = this.words[rowOf(slot) + P.Home]!
+    const isForPage = this.isPage(home) || this.isPage(this.words[rowOf(home) + P.Parent]!)
     return this.allocate(Math.ceil(bytes / BLOCK_BYTES), slot + 1, isForPage)
   }
 
@@ -659,7 +663,7 @@ export class Kernel {
   }
 
   data(block: number, bytes: number): Uint8Array {
-    return new Uint8Array(this.shared, DATA_BASE + block * BLOCK_BYTES, bytes)
+    return new Uint8Array(this.memory, this.blockAt(block), bytes)
   }
 
   // Processes
@@ -668,15 +672,29 @@ export class Kernel {
   private isPage(slot: number): boolean {
     return slot !== NONE && this.words[rowOf(slot) + P.IsPage] !== 0
   }
+  /** From this row on, no process has one. Whoever looks at all of them stops here. */
+  get procHigh(): number {
+    return this.words[G.ProcHigh]!
+  }
+  /** Nobody has this row any more. */
+  private vacate(slot: number): void {
+    const { words } = this
+    this.set(rowOf(slot) + P.State, ProcState.Free)
+    let high = words[G.ProcHigh]!
+    if (slot + 1 !== high) return
+    while (high > 0 && words[rowOf(high - 1) + P.State] === ProcState.Free) high--
+    this.set(G.ProcHigh, high)
+  }
   private freeSlot(isForPage = false): number {
     const { words } = this
-    const end = isForPage ? MAX_PROCS : MAX_PROCS - Kept.Procs
+    const { processes } = this.at
+    const end = isForPage ? processes : processes - Kept.Procs
     for (let slot = 0; slot < end; slot++)
       if (words[PROC_BASE + slot * P.WORDS + P.State] === ProcState.Free) return slot
     return NONE
   }
 
-  /** As on Linux, the numbers begin again after the last one, and those that a process, a group or a session still has are left out. */
+  /** As on Linux, the numbers begin again after the last one, and those that a process, a group, a session or a terminal still has are left out. */
   private newPid(): number {
     const { words } = this
     let pid = words[G.NextPid]! || FIRST_PID
@@ -687,11 +705,19 @@ export class Kernel {
   }
   private isPidTaken(pid: number): boolean {
     const { words } = this
-    for (let slot = 0; slot < MAX_PROCS; slot++) {
+    for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = rowOf(slot)
       if (words[row + P.State] === ProcState.Free) continue
       if (words[row + P.Pid] === pid || words[row + P.Group] === pid || words[row + P.Session] === pid) return true
+      // The leader of a session that lost its terminal still ends the group that was in its foreground.
+      if (words[row + P.Terminal] === -pid) return true
     }
+    return this.isInForeground(pid)
+  }
+  /** A terminal keeps the group in its foreground also when all of that group have ended, until its session names another. */
+  private isInForeground(group: number): boolean {
+    const { words } = this
+    for (let row = TERMINAL_BASE; row < TERMINAL_BASE + MAX_TERMINALS * T.WORDS; row += T.WORDS) if (words[row + T.State] && words[row + T.Foreground] === group) return true
     return false
   }
 
@@ -712,6 +738,7 @@ export class Kernel {
     words[row + P.Home] = slot
     words[row + P.Thread] = MAIN_THREAD
     this.set(row + P.State, state)
+    if (slot >= words[G.ProcHigh]!) this.set(G.ProcHigh, slot + 1)
     return pid
   }
 
@@ -972,7 +999,7 @@ export class Kernel {
     if (words[G.Queued] === 0) return NONE
     let best = NONE
     let longest = -1
-    for (let slot = 0; slot < MAX_PROCS; slot++) {
+    for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = rowOf(slot)
       if (words[row + P.State] !== ProcState.Ready || !this.canStart(row, this.worker) || this.queueTime(slot) <= longest) continue
       best = slot
@@ -990,7 +1017,7 @@ export class Kernel {
     return words[row + P.Job] === Job.Resume ? words[row + P.Memory]! - 1 : NONE
   }
   private findJob(wanted: (row: number) => boolean): number {
-    for (let slot = 0; slot < MAX_PROCS; slot++) {
+    for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = PROC_BASE + slot * P.WORDS
       if (this.words[row + P.Job] !== Job.None && wanted(row)) return slot
     }
@@ -1124,7 +1151,7 @@ export class Kernel {
     const limit = words[G.ProcessLimit]!
     if (limit === 0) return false
     let programs = 0
-    for (let slot = 0; slot < MAX_PROCS; slot++) {
+    for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = PROC_BASE + slot * P.WORDS
       const state = words[row + P.State]!
       if ((state === ProcState.Running && words[row + P.Worker] !== 0) || state === ProcState.Ready) programs++
@@ -1170,32 +1197,37 @@ export class Kernel {
     release(this, row)
     if (words[row + P.Session] === words[row + P.Pid]) this.onLeaderEnd?.(slot)
     this.savepoint()
-    for (let other = 0; other < MAX_PROCS; other++) {
+    for (let other = 0, end = this.procHigh; other < end; other++) {
       const at = PROC_BASE + other * P.WORDS
       if (words[at + P.State] === ProcState.Free || words[at + P.Parent] !== slot) continue
       this.set(at + P.Parent, NONE)
-      if (words[at + P.State] === ProcState.Zombie) this.set(at + P.State, ProcState.Free)
+      if (words[at + P.State] === ProcState.Zombie) this.vacate(other)
     }
     const parent = words[row + P.Parent]!
-    if (parent === NONE) {
-      this.set(row + P.State, ProcState.Free)
-      return
-    }
+    if (parent === NONE) return this.vacate(slot)
     const parentRow = PROC_BASE + parent * P.WORDS
     this.set(parentRow + P.ChildPid, words[row + P.Pid]!)
     this.set(parentRow + P.ChildStatus, status)
     this.set(row + P.Worker, NONE)
     const unwanted = words[parentRow + P.NoChildWait] !== 0 || (words[parentRow + P.Ignored]! & bitOf(Signal.CHLD)) !== 0
-    this.set(row + P.State, unwanted ? ProcState.Free : ProcState.Zombie)
+    if (unwanted) this.vacate(slot)
+    else this.set(row + P.State, ProcState.Zombie)
     this.sendLocked(parent, Signal.CHLD)
     this.wakeThreads(parent)
   }
 
-  private retag(from: number, to: number): void {
+  /** The arguments of the program that another thread of this process has asked for: it needs them also when the first thread is gone. */
+  private nextJobBlocks(row: number): Run {
+    const { words } = this
+    if (words[row + P.After] === Job.None) return NOTHING
+    const first = words[row + P.JobBlock]!
+    return { first, end: first + Math.ceil(words[row + P.JobBytes]! / BLOCK_BYTES) }
+  }
+  private retag(from: number, to: number, kept = NOTHING): void {
     const { words } = this
     let count = 0
-    for (let block = 0; block < MAX_BLOCKS; block++) {
-      if (words[BLOCK_BASE + block] !== from) continue
+    for (let block = 0; block < this.at.blocks; block++) {
+      if (words[BLOCK_BASE + block] !== from || (block >= kept.first && block < kept.end)) continue
       this.set(BLOCK_BASE + block, to)
       count++
     }
@@ -1211,7 +1243,7 @@ export class Kernel {
     const home = words[rowOf(slot) + P.Home]!
     const group = id || words[rowOf(home) + P.Group]!
     let children = 0
-    for (let other = 0; other < MAX_PROCS; other++) {
+    for (let other = 0, end = this.procHigh; other < end; other++) {
       const row = PROC_BASE + other * P.WORDS
       const state = words[row + P.State]!
       if (state === ProcState.Free || words[row + P.Parent] !== home) continue
@@ -1225,7 +1257,7 @@ export class Kernel {
       if (!(events & WaitEvent.Ended)) continue
       out[0] = words[row + P.Pid]!
       out[1] = words[row + P.Status]!
-      if (!keep) this.set(row + P.State, ProcState.Free)
+      if (!keep) this.vacate(other)
       return 0
     }
     if (children === 0) return -Errno.CHILD
@@ -1306,7 +1338,10 @@ export class Kernel {
   private killLocked(home: number, signal: number): void {
     const { words } = this
     const row = rowOf(home)
-    if (words[row + P.Threads] !== 0) return this.dismiss(home, signaled(signal), signal)
+    if (words[row + P.Threads] !== 0) {
+      this.dismiss(home, signaled(signal), signal)
+      return this.finishWhenLeft(home)
+    }
     const first = words[row + P.Kill]!
     if (first === 0 || this.comesFirst(row, first, signal)) this.set(row + P.Kill, signal)
   }
@@ -1593,7 +1628,9 @@ export class Kernel {
     this.set(rowOf(home) + P.Threads, words[rowOf(home) + P.Threads]! - 1)
     this.unqueue(row)
     this.set(row + P.Job, Job.None)
-    this.set(row + P.State, ProcState.Free)
+    // Arguments that it reserved for a program, when the process ended first.
+    this.retag(slot + 1, 0)
+    this.vacate(slot)
   }
 
   /**
@@ -1614,7 +1651,13 @@ export class Kernel {
     else this.dropThread(slot)
     // A `fork` may be waiting until this one runs no more.
     if (words[process + P.Still] !== 0) this.wakeThreads(home)
-    if (words[process + P.Threads] === 0 && words[process + P.FirstLeft] !== 0) this.finishLocked(home, words[process + P.Exit] ? words[process + P.Exit]! - 1 : 0)
+    this.finishWhenLeft(home)
+  }
+  /** Whoever takes the last thread away ends the process, or lets it go on with its next program. */
+  private finishWhenLeft(home: number): void {
+    const { words } = this
+    const row = rowOf(home)
+    if (words[row + P.Threads] === 0 && words[row + P.FirstLeft] !== 0) this.finishLocked(home, words[row + P.Exit] ? words[row + P.Exit]! - 1 : 0)
   }
   /** The row stays, because it is also the one of the process. */
   private leaveFirst(row: number, status: number): void {
@@ -2010,12 +2053,12 @@ export class Kernel {
   }
   /** The disk Worker has answered. */
   wakeDiskWaiters(): void {
-    for (let i = 0; i < MASK_WORDS; i++) if (Atomics.load(this.words, G.DiskWait + i) !== 0) return this.change(this, this.wakeWaiters, G.DiskWait)
+    for (let i = 0; i < this.at.maskWords; i++) if (Atomics.load(this.words, G.DiskWait + i) !== 0) return this.change(this, this.wakeWaiters, G.DiskWait)
   }
 
   /** The row of a process, or NONE. */
   find(pid: number): number {
-    for (let slot = 0; slot < MAX_PROCS; slot++)
+    for (let slot = 0, end = this.procHigh; slot < end; slot++)
       if (this.proc(slot, P.State) !== ProcState.Free && this.proc(slot, P.Pid) === pid && this.proc(slot, P.Home) === slot) return slot
     return NONE
   }
@@ -2039,7 +2082,7 @@ export class Kernel {
   }
 
   /** A free row, or NONE. Looking starts at a hint, which every successful change of these rows moves. */
-  private freeFile(slot: number): number {
+  freeFile(slot: number): number {
     const { words } = this
     const end = this.isPage(slot) ? MAX_FILES : MAX_FILES - Kept.Files
     const hint = words[G.FileHint]!
@@ -2117,39 +2160,20 @@ export class Kernel {
     this.set(FILE_BASE + file * F.WORDS + field, value)
   }
 
-  /** Inside a change of the store that opens a file: 0 when there is a descriptor and a row for it, or -errno. */
-  roomToOpen(slot: number): number {
-    this.nextFd = this.freeFd(slot, 0)
-    if (this.nextFd === NONE) return -Errno.MFILE
-    this.nextFile = this.freeFile(slot)
-    return this.nextFile === NONE ? -Errno.NFILE : 0
+  /** Inside a change of the store that opens a file: the free descriptor `fd` leads to `file`, a free row, from now on. */
+  openAs(slot: number, fd: number, file: number, kind: FileKind, object: number, aux: number, flags: number, fdFlags: number): void {
+    this.fillFile(file, kind, object, aux, flags)
+    this.addRef(file)
+    this.setFd(slot, fd, (file + 1) | fdFlags)
   }
-  /** The row that `roomToOpen` found. */
-  get openingRow(): number {
-    return this.nextFile
-  }
-  /** The same change: the file is open, with one descriptor. */
-  attach(slot: number, kind: FileKind, handle: number, aux: number, flags: number, fdFlags: number): number {
-    const { nextFd, nextFile } = this
-    this.fillFile(nextFile, kind, handle, aux, flags)
-    this.addRef(nextFile)
-    this.setFd(slot, nextFd, (nextFile + 1) | fdFlags)
-    return nextFd
-  }
-  /** The same for a directory that `slot` works in from now on, which needs no descriptor. */
-  roomToWork(slot: number): number {
-    this.nextFile = this.freeFile(slot)
-    return this.nextFile === NONE ? -Errno.NFILE : 0
-  }
-  attachCwd(slot: number, handle: number): number {
-    const { nextFile } = this
-    this.fillFile(nextFile, FileKind.Directory, handle, 0, Access.Read << FILE_ACCESS)
-    this.addRef(nextFile)
+  /** Inside a change of the store that has opened a directory: `slot` works there from now on. `file` is a free row. */
+  workIn(slot: number, file: number, handle: number): void {
+    this.fillFile(file, FileKind.Directory, handle, 0, Access.Read << FILE_ACCESS)
+    this.addRef(file)
     const at = PROC_BASE + slot * P.WORDS + P.Cwd
     const old = this.words[at]!
-    this.set(at, nextFile + 1)
+    this.set(at, file + 1)
     if (old) this.dropFile(old - 1)
-    return 0
   }
   /** An image file that was opened for writing has bytes of its own now. */
   dup(slot: number, fd: number, target: number, exact: boolean, cloexec: boolean): number {
@@ -2299,7 +2323,8 @@ export class Kernel {
   newPipe(slot = NONE): number {
     const { words } = this
     const hint = words[G.PipeHint]!
-    const end = this.isPage(slot) ? MAX_PIPES : MAX_PIPES - Kept.Pipes
+    const { pipes } = this.at
+    const end = this.isPage(slot) ? pipes : pipes - Kept.Pipes
     for (let i = 0; i < end; i++) {
       const pipe = (hint + i) % end
       const row = PIPE_BASE + pipe * I.WORDS
@@ -2310,7 +2335,7 @@ export class Kernel {
       words[row + I.Readers] = 1
       words[row + I.Writers] = 1
       this.set(row + I.State, 1)
-      words[G.PipeHint] = (pipe + 1) % MAX_PIPES
+      words[G.PipeHint] = (pipe + 1) % pipes
       return pipe
     }
     return NONE
@@ -2318,7 +2343,7 @@ export class Kernel {
   /** Where the bytes of a pipe begin. */
   ringOf(pipe: number): number {
     const block = this.words[PIPE_BASE + pipe * I.WORDS + I.Block]!
-    return block === NONE ? RING_BASE + pipe * SMALL_PIPE_BYTES : DATA_BASE + block * BLOCK_BYTES
+    return block === NONE ? this.at.ringBytes + pipe * SMALL_PIPE_BYTES : this.blockAt(block)
   }
   /** Gives a pipe a block in place of its small ring, if it has none and there is one. */
   grow(pipe: number): boolean {
@@ -2327,7 +2352,7 @@ export class Kernel {
     if (words[row + I.Block] !== NONE || !this.hasSpareBlock()) return false
     const block = this.allocate(1, PIPE_TAG + pipe)
     if (block === NONE) return false
-    const [from, to] = [RING_BASE + pipe * SMALL_PIPE_BYTES, DATA_BASE + block * BLOCK_BYTES]
+    const [from, to] = [this.at.ringBytes + pipe * SMALL_PIPE_BYTES, this.blockAt(block)]
     // Its bytes keep their places in the stream, which may go around the end of the small ring.
     const head = words[row + I.Head]!
     for (let at = words[row + I.Tail]!; at !== head; ) {
@@ -2364,7 +2389,7 @@ export class Kernel {
   }
 
   wakeWaiters(at: number): void {
-    for (let part = 0; part < MASK_WORDS; part++) {
+    for (let part = 0; part < this.at.maskWords; part++) {
       let mask = this.words[at + part]!
       if (mask === 0) continue
       this.set(at + part, 0)
@@ -2486,9 +2511,20 @@ export class Kernel {
   setTerminalWord(terminal: number, field: T, value: number): void {
     Atomics.store(this.words, TERMINAL_BASE + terminal * T.WORDS + field, value)
   }
-  /** The bytes of `struct termios`. */
-  termios(terminal: number): Uint8Array {
-    return new Uint8Array(this.shared, (TERMINAL_BASE + terminal * T.WORDS + T.Termios) * Int32Array.BYTES_PER_ELEMENT, TERMIOS_WORDS * Int32Array.BYTES_PER_ELEMENT)
+  /** A copy of the words of `struct termios`. */
+  termios(terminal: number): Int32Array {
+    return this.change(this, this.termiosLocked, terminal)
+  }
+  private termiosLocked(terminal: number): Int32Array {
+    const at = TERMINAL_BASE + terminal * T.WORDS + T.Termios
+    return this.words.slice(at, at + TERMIOS_WORDS)
+  }
+  setTermios(terminal: number, next: Int32Array): void {
+    this.change(this, this.setTermiosLocked, terminal, next)
+  }
+  private setTermiosLocked(terminal: number, next: Int32Array): void {
+    const at = TERMINAL_BASE + terminal * T.WORDS + T.Termios
+    for (let word = 0; word < TERMIOS_WORDS; word++) this.set(at + word, next[word]!)
   }
   openTerminal(slot: number, terminal: number, fdFlags: number, flags: number): number {
     return this.change(this, this.openTerminalLocked, slot, terminal, fdFlags, flags)
@@ -2605,8 +2641,9 @@ export class Kernel {
     const wrong: string[] = []
     const refs = new Int32Array(MAX_FILES)
     const live = (slot: number) => words[PROC_BASE + slot * P.WORDS + P.State] !== ProcState.Free
-    for (let slot = 0; slot < MAX_PROCS; slot++) {
+    for (let slot = 0; slot < this.at.processes; slot++) {
       if (!live(slot)) continue
+      if (slot >= this.procHigh) wrong.push(`process ${slot} is above all`)
       for (let fd = 0; fd < MAX_FDS; fd++) {
         if (this.file(slot, fd) >= 0) refs[this.file(slot, fd)]!++
         if (fd >= words[PROC_BASE + slot * P.WORDS + P.FdHigh]! && this.fdWord(slot, fd) !== 0) wrong.push(`process ${slot} has descriptor ${fd} above all`)
@@ -2615,8 +2652,8 @@ export class Kernel {
       for (const use of [P.Uses, P.UsesToo]) if (words[rowOf(slot) + use]) refs[words[rowOf(slot) + use]! - 1]!++
     }
     this.auditThreads(wrong)
-    const readers = new Int32Array(MAX_PIPES)
-    const writers = new Int32Array(MAX_PIPES)
+    const readers = new Int32Array(this.at.pipes)
+    const writers = new Int32Array(this.at.pipes)
     for (let file = 0; file < MAX_FILES; file++) {
       const kind = this.fileWord(file, F.Kind)
       const expected = kind === FileKind.Free ? 0 : this.fileWord(file, F.Refs)
@@ -2626,8 +2663,8 @@ export class Kernel {
       if (kind === FileKind.PipeWrite) writers[this.fileWord(file, F.Object)]!++
     }
     this.onAudit?.(readers, writers)
-    const owned = new Int32Array(MAX_BLOCKS)
-    for (let pipe = 0; pipe < MAX_PIPES; pipe++) {
+    const owned = new Int32Array(this.at.blocks)
+    for (let pipe = 0; pipe < this.at.pipes; pipe++) {
       const row = PIPE_BASE + pipe * I.WORDS
       if (!words[row + I.State]) {
         if (readers[pipe]! + writers[pipe]! > 0) wrong.push(`pipe ${pipe} is free but has open ends`)
@@ -2640,21 +2677,21 @@ export class Kernel {
         wrong.push(`pipe ${pipe}: ${words[row + I.Readers]}/${words[row + I.Writers]} noted, ${readers[pipe]}/${writers[pipe]} held`)
     }
     if (this.counts().blocks !== words[G.Blocks]) wrong.push(`${words[G.Blocks]} blocks noted, ${this.counts().blocks} taken`)
-    for (let block = 0; block < MAX_BLOCKS; block++) {
+    for (let block = 0; block < this.at.blocks; block++) {
       const tag = words[BLOCK_BASE + block]!
       if (tag >= MODULE_TAG) continue
       if (tag >= QUARANTINE_TAG) {
         if (words[WORKER_BASE + (tag - QUARANTINE_TAG) * W.WORDS + W.State] !== WorkerState.Dead) wrong.push(`block ${block} kept for a live Worker`)
         continue
       }
-      if (tag > 0 && tag <= MAX_PROCS) {
+      if (tag > 0 && tag <= MOST_PROCS) {
         if (!live(tag - 1)) wrong.push(`block ${block} belongs to a process that is gone`)
         continue
       }
       if (tag !== owned[block]) wrong.push(`block ${block}: tag ${tag}, expected ${owned[block]}`)
     }
     let queued = 0
-    for (let slot = 0; slot < MAX_PROCS; slot++) if (this.proc(slot, P.State) === ProcState.Ready) queued++
+    for (let slot = 0; slot < this.at.processes; slot++) if (this.proc(slot, P.State) === ProcState.Ready) queued++
     if (queued !== words[G.Queued]) wrong.push(`${words[G.Queued]} processes in the queue noted, ${queued} there`)
     if (words[this.count]) wrong.push(`${words[this.count]} words left in the undo log`)
     if (this.mutex.holder && !locked) wrong.push(`lock held: ${this.mutex.holder}`)
@@ -2663,10 +2700,10 @@ export class Kernel {
 
   private auditThreads(wrong: string[]): void {
     const { words } = this
-    const threads = new Int32Array(MAX_PROCS)
-    const waiters = new Int32Array(MAX_PROCS)
+    const threads = new Int32Array(this.at.processes)
+    const waiters = new Int32Array(this.at.processes)
     const users = new Int32Array(MAX_MEMORIES)
-    for (let slot = 0; slot < MAX_PROCS; slot++) {
+    for (let slot = 0; slot < this.at.processes; slot++) {
       const row = rowOf(slot)
       if (words[row + P.State] === ProcState.Free) continue
       const home = words[row + P.Home]!
@@ -2674,7 +2711,7 @@ export class Kernel {
       if (words[row + P.Futex] === Futex.Waiting) waiters[home]!++
       if (words[row + P.Memory]) users[words[row + P.Memory]! - 1]!++
     }
-    for (let slot = 0; slot < MAX_PROCS; slot++) {
+    for (let slot = 0; slot < this.at.processes; slot++) {
       const row = rowOf(slot)
       if (words[row + P.State] === ProcState.Free) {
         if (threads[slot]) wrong.push(`process ${slot} is gone and has ${threads[slot]} threads`)
@@ -2700,10 +2737,10 @@ export class Kernel {
       return used
     }
     return {
-      processes: count(PROC_BASE + P.State, P.WORDS, MAX_PROCS),
+      processes: count(PROC_BASE + P.State, P.WORDS, this.at.processes),
       files: count(FILE_BASE + F.Kind, F.WORDS, MAX_FILES),
-      pipes: count(PIPE_BASE + I.State, I.WORDS, MAX_PIPES),
-      blocks: count(BLOCK_BASE, 1, MAX_BLOCKS),
+      pipes: count(PIPE_BASE + I.State, I.WORDS, this.at.pipes),
+      blocks: count(BLOCK_BASE, 1, this.at.blocks),
     }
   }
 }

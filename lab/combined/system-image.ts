@@ -1,8 +1,8 @@
 /** The released programs: one read-only buffer that every Worker maps. The file store has only their names and sizes. */
-import { Errno, FileType, newStat, ROOT_INO } from "../files/src/store.ts"
+import { Errno, FileType, newStat, ROOT_INO, SOURCE_WORDS } from "../files/src/store.ts"
 import { isSameSource, sourceOf } from "../late/source.ts"
 import { type MountOptions, Volumes } from "../late/volumes.ts"
-import { Device } from "./calls.ts"
+import { Device } from "./devices.ts"
 import { NONE } from "./kernel/layout.ts"
 import type { Files } from "./files.ts"
 
@@ -27,13 +27,27 @@ export interface ImageData {
 export class SystemImage {
   readonly entries: readonly ImageEntry[]
   private readonly bytes: Uint8Array
+  /** What stands for the bytes of each, one after another. */
+  private readonly sources: Int32Array
   constructor({ entries, bytes }: ImageData) {
     this.entries = entries
     this.bytes = new Uint8Array(bytes)
+    this.sources = new Int32Array(entries.length * SOURCE_WORDS)
+    for (const [i, { source }] of entries.entries()) this.sources.set(source, i * SOURCE_WORDS)
   }
   /** The program whose bytes these are, or `NONE`. */
   find(source: Int32Array): number {
-    return this.entries.findIndex((entry) => isSameSource(entry.source, source))
+    return this.findAt(source, 0)
+  }
+  /** The same for a source among other words, such as those of the store. */
+  findAt(words: Int32Array, from: number): number {
+    const { sources } = this
+    for (let at = 0; at < sources.length; at += SOURCE_WORDS) {
+      let i = 0
+      while (i < SOURCE_WORDS && sources[at + i] === words[from + i]) i++
+      if (i === SOURCE_WORDS) return at / SOURCE_WORDS
+    }
+    return NONE
   }
   bytesOf(index: number): Uint8Array {
     const { at, size } = this.entries[index]!
@@ -69,7 +83,7 @@ export async function loadImage(rows: readonly ProgramRow[], bytesOf: (id: strin
 const DEVICES = { null: Device.NULL, zero: Device.ZERO, full: Device.FULL, random: Device.RANDOM, urandom: Device.URANDOM, tty: Device.TTY }
 
 /** What the names of the usual descriptors lead to. A link takes a page. */
-const DEVICE_LINKS = { fd: "/proc/self/fd", stdin: "/proc/self/fd/0", stdout: "/proc/self/fd/1", stderr: "/proc/self/fd/2" }
+export const DEVICE_LINKS = { fd: "/proc/self/fd", stdin: "/proc/self/fd/0", stdout: "/proc/self/fd/1", stderr: "/proc/self/fd/2" }
 const DEVICE_PAGES = 64
 
 /** One step of the installation, which may be done twice. */

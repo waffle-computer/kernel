@@ -10,7 +10,7 @@ import { AT_CWD, idle } from "../combined/core/world.ts"
 import { Files } from "../combined/files.ts"
 import { Kernel, Ready } from "../combined/kernel/kernel.ts"
 import { Access, F, FILE_ACCESS, G, P, PAGE_OWNER, PROC_BASE, T, WOULD_BLOCK } from "../combined/kernel/layout.ts"
-import { bufferOf, newMemory, storeLayout } from "../combined/kernel/memory.ts"
+import { kernelLayout, newMemory } from "../combined/kernel/memory.ts"
 import { SystemImage } from "../combined/system-image.ts"
 import { Task } from "../combined/task.ts"
 import { Change } from "../files/src/shared/witness.ts"
@@ -32,7 +32,7 @@ const PORT = 700
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 
-const at = storeLayout(64)
+const at = kernelLayout({ pages: 64 })
 /** Every world starts on the same memory, emptied. */
 const memory = newMemory(at)
 const nothing = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
@@ -57,7 +57,7 @@ interface Caller {
 }
 function newCaller(worker: number, step?: () => void): Caller {
   const kernel = new Kernel(memory, at, worker)
-  const files = new SteppedFiles(bufferOf(memory), at, worker + 1)
+  const files = new SteppedFiles(memory, at, worker + 1)
   const calls = new CombinedCalls(kernel, files, nothing, idle)
   kernel.chaos = files.step = step
   const slot = kernel.createHost(worker)
@@ -77,14 +77,14 @@ class World {
   readonly living: Caller
   private step: (() => void) | undefined
   constructor() {
-    new Int32Array(bufferOf(memory)).fill(0)
-    SharedStore.format(bufferOf(memory), at, false)
+    new Int32Array(memory).fill(0)
+    SharedStore.format(memory, at, false)
     this.ending = newCaller(VICTIM, () => this.step?.())
     this.living = newCaller(SURVIVOR)
     this.victim = this.ending.kernel
     this.survivor = this.living.kernel
     this.page = new Kernel(memory, at, PAGE_OWNER)
-    const files = new Files(bufferOf(memory), at, PAGE_OWNER + 1)
+    const files = new Files(memory, at, PAGE_OWNER + 1)
     this.page.handles = files
     watchesFor(this.page, files)
     this.words = this.page.words

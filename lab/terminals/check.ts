@@ -4,7 +4,6 @@ import { boot } from "../combined/check.ts"
 import { sh } from "../combined/driver.ts"
 import { Files } from "../combined/files.ts"
 import { Kernel } from "../combined/kernel/kernel.ts"
-import { bufferOf } from "../combined/kernel/memory.ts"
 import { PAGE_OWNER } from "../combined/kernel/layout.ts"
 import { type Place, runCases } from "./cases.ts"
 import { addDevices } from "./devices.ts"
@@ -22,7 +21,7 @@ await addDevices(host.files)
 const page = new Kernel(host.kernel.memory, host.kernel.at, PAGE_OWNER)
 const terminals = terminalsOf(page)
 const screens = new Screens(terminals)
-const files = new Files(bufferOf(page.memory), page.at, PAGE_OWNER + 1)
+const files = new Files(page.memory, page.at, PAGE_OWNER + 1)
 const watches = new PageWatches(page, files, watchesFor(page, files))
 const place: Place = {
   async open(argv, env = ENV, gateway = 0) {

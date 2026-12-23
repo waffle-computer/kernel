@@ -5,10 +5,10 @@ import { SharedStore, SIZE_MOST } from "../src/shared/shared-store.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO } from "../src/store.ts"
 
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-function emptyStore(): SharedStore {
-  const at = layoutOf({ inodes: 64, dentries: 256, handles: 32, pages: 256 })
+function emptyStore(pages = 256, durable = false): SharedStore {
+  const at = layoutOf({ inodes: 64, dentries: 256, handles: 32, pages })
   const memory = new SharedArrayBuffer(at.bytes)
-  SharedStore.format(memory, at, false)
+  SharedStore.format(memory, at, durable)
   return new SharedStore(memory, at, 1)
 }
 
@@ -56,5 +56,23 @@ test("a name of more than 255 bytes is refused wherever a path has one", () => {
     symlink: () => store.symlink("x", ROOT_INO, `/${long}`),
   }
   for (const [name, call] of Object.entries(calls)) expect([name, call()]).toEqual([name, -Errno.NAMETOOLONG])
+  expect(check(store)).toEqual([])
+})
+
+for (const durable of [false, true]) test(`opening a file to empty it frees all its pages, however many ${durable ? "the disk lacks" : "there are"}`, () => {
+  const pages = 3000
+  const store = emptyStore(pages * 3, durable)
+  const other = store.open(ROOT_INO, "/other", NEW, 0o644)
+  expect(store.write(other, new Uint8Array(PAGE).fill(5), 0)).toBe(PAGE)
+  const large = store.open(ROOT_INO, "/large", NEW, 0o644)
+  expect(store.write(large, new Uint8Array(pages * PAGE).fill(1), 0)).toBe(pages * PAGE)
+  const again = store.open(ROOT_INO, "/large", OpenFlag.WRITE | OpenFlag.TRUNC, 0)
+  expect(again).toBeGreaterThan(0)
+  expect(store.size(large)).toBe(0)
+  expect(check(store)).toEqual([])
+  const seen = new Uint8Array(PAGE)
+  expect(store.read(other, seen, 0)).toBe(PAGE)
+  expect(seen.every((byte) => byte === 5)).toBe(true)
+  expect(store.write(again, seen, 0)).toBe(PAGE)
   expect(check(store)).toEqual([])
 })

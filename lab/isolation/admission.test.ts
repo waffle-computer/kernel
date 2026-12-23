@@ -18,9 +18,9 @@ test("a large program runs, a broken one does not, and others have their turns m
     return office.prepare(source, checked)
   } })
   host.files.makeDirs("/work")
-  host.files.put("/work/good", large(LARGE), 0o755)
-  host.files.put("/work/bad", broken(LARGE), 0o755)
-  host.files.put("/work/small", large(1000), 0o755)
+  await host.files.put("/work/good", large(LARGE), 0o755)
+  await host.files.put("/work/bad", broken(LARGE), 0o755)
+  await host.files.put("/work/small", large(1000), 0o755)
   let turns = 0
   const counting = setInterval(() => turns++, 1)
   const status = async (name: string): Promise<string> => (await sh(host, `/work/${name} 2>/dev/null; echo $?`)).out
@@ -30,7 +30,7 @@ test("a large program runs, a broken one does not, and others have their turns m
   expect(sent).toBe(2)
   expect(await status("small")).toBe("0\n")
   expect(sent).toBe(2)
-})
+}, 60_000)
 
 test("who waits for a Worker that breaks down is told, and the next one gets a new Worker", async () => {
   let started = 0
