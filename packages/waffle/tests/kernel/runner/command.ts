@@ -1,7 +1,7 @@
 /** Reads the command line. */
 import { parseArgs } from "node:util"
 import { availableParallelism } from "node:os"
-import { Engine, isBrowser, Kernel } from "./names.ts"
+import { Engine, isBrowser, Kernel, When } from "./names.ts"
 import type { Suite } from "./suite.ts"
 import { listed, SUITES } from "./suites.ts"
 
@@ -32,7 +32,8 @@ const PROCESSORS_EACH = 4
 
 export const USAGE = `Usage: bun tests/kernel/run.ts SUITE ENGINE [KERNEL] [CASE]... [--times N] [--side-by-side N] [--minutes N] [--json FILE]
 
-  SUITE    one of the suites below, several with commas, or all
+  SUITE    one of the suites below, several with commas, or all.
+           change is those that CI runs on every change, night the others
   ENGINE   linux, bun, chromium, firefox, webkit, safari, several with commas, or browsers
   KERNEL   new (when nothing is said), today, or both
   CASE     words from the names of the wanted cases
@@ -43,8 +44,8 @@ export function listSuites(): string {
   const width = Math.max(...listed.map((name) => name.length))
   return listed
     .map((name) => {
-      const { about, engines, kernels } = SUITES[name]!
-      const where = `${engines.join(", ")}; ${kernels.join(" and ")}`
+      const { about, engines, kernels, when } = SUITES[name]!
+      const where = `${engines.join(", ")}; ${kernels.join(" and ")}; ${when}`
       return `  ${name.padEnd(width)}  ${about}\n  ${" ".repeat(width)}  ${where}\n`
     })
     .join("")
@@ -69,8 +70,10 @@ export function readCommand(argv: readonly string[]): Command {
   const isKernel = rest[0] === BOTH || Object.values<string | undefined>(Kernel).includes(rest[0])
   const kernels = kernelsOf(isKernel ? rest[0]! : Kernel.New)
   const wanted = isKernel ? rest.slice(1) : rest
-  const names = suites === ALL ? listed : suites.split(",")
-  const once = names.flatMap((name) => jobsOf(name, enginesOf(engines), kernels, suites === ALL))
+  const group = groupOf(suites)
+  const once = (group ?? suites.split(",")).flatMap((name) =>
+    jobsOf(name, enginesOf(engines), kernels, group !== undefined),
+  )
   const jobs = Array.from({ length: numberOf(values.times, 1) }, () => once).flat()
   if (jobs.length === 0) throw new UsageError("No suite runs there")
   return {
@@ -80,6 +83,12 @@ export function readCommand(argv: readonly string[]): Command {
     limitMs: numberOf(values.minutes, DEFAULT_MINUTES) * MINUTE_MS,
     json: values.json,
   }
+}
+/** The suites that one word stands for. */
+function groupOf(word: string): readonly string[] | undefined {
+  if (word === ALL) return listed
+  if (!Object.values<string>(When).includes(word)) return undefined
+  return listed.filter((name) => SUITES[name]!.when === word)
 }
 const usualSideBySide = (): number =>
   Math.max(1, Math.floor(availableParallelism() / PROCESSORS_EACH))
@@ -101,12 +110,12 @@ function enginesOf(words: string): readonly Engine[] {
     return [word as Engine]
   })
 }
-/** What a suite has of the wanted combinations. To have none is an error, unless somebody asked for all suites. */
+/** What a suite has of the wanted combinations. To have none is an error, unless one word stood for several suites. */
 function jobsOf(
   name: string,
   engines: readonly Engine[],
   kernels: readonly Kernel[],
-  isAll: boolean,
+  isGroup: boolean,
 ): Job[] {
   const suite = SUITES[name]
   if (!suite) throw new UsageError(`No suite is called ${name}`)
@@ -117,7 +126,7 @@ function jobsOf(
         .filter((kernel) => suite.kernels.includes(kernel))
         .flatMap((kernel) => partsOf(suite, { suite: name, engine, kernel })),
     )
-  if (jobs.length === 0 && !isAll) throw new UsageError(`${name} doesn't run there`)
+  if (jobs.length === 0 && !isGroup) throw new UsageError(`${name} doesn't run there`)
   return jobs
 }
 /** Linux has its own kernel. */
