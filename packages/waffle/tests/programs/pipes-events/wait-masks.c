@@ -168,11 +168,50 @@ static void nothing_happens(void) {
   }
 }
 
+/* Another process sends the signal during the wait. The wait's mask says whether it comes in, also while the handler runs. */
+static volatile sig_atomic_t was_blocked;
+static void look(int signal) {
+  runs++;
+  was_blocked = is_blocked(SIGUSR2);
+}
+static void during(int is_let_in) {
+  int up[2];
+  sure(pipe(up), "pipe");
+  for (enum way way = 0; way < SIGSUSPEND; way++) {
+    pid_t child = checked(fork());
+    if (child == 0) {
+      const sigset_t mask = set_of(is_let_in ? 0 : SIGUSR1);
+      sigset_t before = set_of(SIGUSR2);
+      if (is_let_in) sigaddset(&before, SIGUSR1);
+      sigprocmask(SIG_SETMASK, &before, NULL);
+      tell(up[1], 'r');
+      printf("%s: %s", names[way], found(wait_with(way, &mask, PATIENCE_MS)));
+      printf(", handled %d with SIGUSR2 %d, then %d\n", runs, was_blocked, is_blocked(SIGUSR2));
+      _exit(0);
+    }
+    hear(up[0]);
+    rest(AT_REST_MS);
+    send_to(child, SIGUSR1);
+    rest(AT_REST_MS);
+    if (!is_let_in) put(ends[1], "x");
+    news_of(child);
+    if (!is_let_in) take(ends[0]);
+  }
+}
+static void from_outside(void) {
+  open_ends();
+  handle(SIGUSR1, look, 0);
+  puts("let in");
+  during(1);
+  puts("kept out until the wait is over");
+  during(0);
+}
+
 int main(int count_, char **args) {
   static const struct scene scenes[] = {
       {"jump", jump},         {"ready-first", ready_first},         {"no-mask", no_mask},
       {"failures", failures}, {"nothing-happens", nothing_happens},
-      {"no-time", no_time},
+      {"no-time", no_time},   {"from-outside", from_outside},
   };
   begin();
   return PLAY(scenes, args[1]);

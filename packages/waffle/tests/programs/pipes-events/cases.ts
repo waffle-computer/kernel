@@ -431,6 +431,7 @@ const cases: readonly Case[] = sent.concat([
       "the time of the thread is there: 1, and none of the first one: 1",
       "the process has both: 1",
     ),
+    fails: { new: "the program goes on with the time of the first thread" },
   },
   // Waits
   {
@@ -483,6 +484,26 @@ const cases: readonly Case[] = sent.concat([
     name: "a signal that does nothing doesn't end a wait",
     script: "wait-masks nothing-happens",
     out: lines("ppoll: 1", "exited with 0", "epoll_pwait: 1", "exited with 0"),
+  },
+  {
+    name: "a signal during a wait comes in when the wait's mask says so",
+    script: "wait-masks from-outside",
+    out: lines(
+      "let in",
+      "ppoll: EINTR, handled 1 with SIGUSR2 0, then 1",
+      "epoll_pwait: EINTR, handled 1 with SIGUSR2 0, then 1",
+      "kept out until the wait is over",
+      "ppoll: 1, handled 1 with SIGUSR2 1, then 1",
+      "epoll_pwait: 1, handled 1 with SIGUSR2 1, then 1",
+    ),
+  },
+  {
+    name: "a signal ends the wait of the thread that lets it in",
+    script: "signal-files let-in",
+    out: lines(
+      "for the process: the wait ends 1, handled there 1, and here 0",
+      "for the thread: the wait ends 1, handled there 1, and here 0",
+    ),
   },
   {
     name: "a thread's wait gives back the mask of that thread",
@@ -572,16 +593,135 @@ const cases: readonly Case[] = sent.concat([
       "it goes with a byte unread: ERR HUP",
     ),
   },
+  {
+    name: "what an eventfd counts and refuses",
+    script: "event-files counters",
+    out: lines(
+      "both numbers have one count: 1 12",
+      "empty: EAGAIN",
+      "half a number: EINVAL",
+      "more than it can hold: EINVAL",
+      "a number from nowhere: EFAULT, and the count is still 9",
+      "one at a time: 1 1 EAGAIN",
+      "a timer that is written: EINVAL",
+    ),
+  },
+  {
+    name: "what a signalfd reads and refuses",
+    script: "event-files signals",
+    out: lines(
+      "nothing: EAGAIN",
+      "in one read: 2, the lower one first: 1",
+      "a new mask, the same number: 1, and it still doesn't wait: EAGAIN",
+      "room for half of one: EINVAL",
+      "written: EINVAL",
+      "the signal is still there: 1",
+    ),
+  },
+  {
+    name: "a signalfd has the signals of the process that reads it",
+    script: "event-files whose-signal",
+    out: lines(
+      "the parent hears of nothing: 0 1",
+      "of its own it does: 1",
+      "the child takes its own: 1, and no other: 1",
+      "the new program takes it: 1",
+      "and there is no more: 1",
+      "exited with 0",
+      "the parent's one is still there: 1",
+    ),
+  },
+  {
+    name: "poll and epoll say when one direction of a socket ends",
+    script: "event-files half-closed",
+    out: lines(
+      "bytes: nothing, then the end: the end",
+      "epoll: 1, and for the other side 0",
+      "open: 0, its own reading ends: 1",
+      "a datagram socket: nothing",
+    ),
+  },
+  {
+    name: "what epoll refuses",
+    script: "event-files refusals",
+    out: lines(
+      "an unknown flag: EINVAL",
+      "read: EINVAL",
+      "an event from nowhere: EFAULT",
+      "no descriptor: EBADF",
+      "a plain file: EPERM",
+      "itself: EINVAL",
+      "an unknown order: EINVAL",
+      "not there: ENOENT ENOENT",
+      "twice: EEXIST",
+    ),
+  },
+  {
+    name: "who asks poll for bytes and for the end gets both",
+    script: "event-files bytes-and-end",
+    out: lines("open: bytes, then bytes and the end"),
+    fails: { new: "with POLLIN beside it, poll doesn't tell POLLRDHUP" },
+  },
+  {
+    name: "what epoll refuses besides",
+    script: "event-files more-refusals",
+    out: lines("written: EINVAL", "EPOLLEXCLUSIVE and EPOLLONESHOT: EINVAL"),
+    fails: { new: "a write to an epoll is EBADF, and it takes EPOLLEXCLUSIVE with EPOLLONESHOT" },
+  },
+  {
+    name: "the name of an epoll in /proc",
+    script: "event-files its-name",
+    out: lines("anon_inode:[eventpoll]"),
+    fails: { new: "in /proc an epoll has the name of a pipe" },
+  },
+  {
+    name: "events that can't be written aren't told",
+    script: "event-files no-room",
+    out: lines("events for nowhere: EFAULT", "both are told: 2, then 0"),
+  },
+  {
+    name: "an epoll in an epoll in an epoll",
+    script: "event-files one-in-another",
+    out: lines("5 in one another, then ELOOP", "a circle: ELOOP", "the outer one: 0, then 1"),
+  },
+  {
+    name: "a semaphore that is taken once is no news",
+    script: "event-files still-one",
+    out: lines("two: 1, 1 is taken: 0, one is added: 1"),
+  },
+  {
+    name: "a program waits with epoll for files that it began with",
+    script: "event-files other-program",
+    out: lines("the socket: the end", "the pipe: gone", "the terminal: bytes", "exited with 0"),
+  },
+  {
+    name: "a child puts a pipe into its parent's epoll",
+    script: "event-files by-child",
+    out: lines(
+      "forked: exited with 0, nothing: 0, a byte: 1, taken out: 0",
+      "spawned: exited with 0, nothing: 0, a byte: 1, taken out: 0",
+    ),
+  },
+  {
+    name: "an edge-triggered wait hears of room in a pipe",
+    script: "event-files room-again",
+    out: lines("empty: 1, full: 0, a block is read: 1"),
+  },
+  {
+    name: "files that come over a socket when their sender has closed them",
+    script: "event-files given",
+    out: lines(
+      "all four: 1",
+      "the counter: 19, the timer: 1, the signal: 1",
+      "epoll is ready: 1, and still tells it: 1",
+    ),
+    fails: { new: "sockets can't carry descriptors yet" },
+  },
   // Timers
   {
     name: "a sleep ends in time although a stop came between",
     script: "timer-files sleep-and-stop",
-    out: lines(
-      "stopped by 19",
-      "the sleep ends: 0",
-      "exited with 0",
-      "without a new beginning: 1",
-    ),
+    out: lines("stopped by 19", "the sleep ends: 0", "exited with 0", "without a new beginning: 1"),
   },
   {
     name: "a new time for a timerfd",

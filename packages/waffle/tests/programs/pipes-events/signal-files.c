@@ -8,7 +8,7 @@
 enum { SHORT_MS = 30 };
 static int go[2], done[2];
 static int file;
-static pthread_t first_thread;
+static pthread_t first_thread, second_thread;
 
 static sigset_t both_of(int first, int second) {
   sigset_t set = set_of(first);
@@ -165,21 +165,49 @@ static void own_mask(void) {
          sigismember(&mine, SIGHUP));
 }
 
+/* Both threads block the signal, and only the wait of the second one lets it in. */
+static int volatile second_handled, first_handled;
+static void note(int signal) {
+  if (pthread_equal(pthread_self(), first_thread)) first_handled++;
+  else second_handled++;
+}
+static int wait_open(void) {
+  const sigset_t none = set_of(0);
+  const struct timespec time = {PATIENCE_MS / 1000, 0};
+  tell(done[1], 'r');
+  return ppoll(NULL, 0, &time, &none) == -1 && errno == EINTR;
+}
+static void let_in(void) {
+  handle(SIGUSR1, note, 0);
+  for (int is_for_thread = 0; is_for_thread < 2; is_for_thread++) {
+    first_handled = second_handled = 0;
+    work = wait_open;
+    tell(go[1], 'g');
+    hear(done[0]);
+    rest(AT_REST_MS);
+    if (is_for_thread) pthread_kill(second_thread, SIGUSR1);
+    else send_to(getpid(), SIGUSR1);
+    hear(done[0]);
+    printf("for the %s: the wait ends %d, handled there %d, and here %d\n", is_for_thread ? "thread" : "process", result,
+           second_handled, first_handled);
+  }
+}
+
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"who-sees", who_sees}, {"new-masks", new_masks}, {"once", once}, {"added-late", added_late}, {"own-mask", own_mask},
+      {"let-in", let_in},
   };
-  pthread_t thread;
   begin();
   const sigset_t mask = both_of(SIGUSR1, SIGUSR2);
   pthread_sigmask(SIG_BLOCK, &mask, NULL);
   first_thread = pthread_self();
   sure(pipe(go), "pipe");
   sure(pipe(done), "pipe");
-  errno = pthread_create(&thread, NULL, serve, NULL);
+  errno = pthread_create(&second_thread, NULL, serve, NULL);
   if (errno != 0) give_up("pthread_create");
   int status = PLAY(scenes, args[1]);
   tell(go[1], 'e');
-  pthread_join(thread, NULL);
+  pthread_join(second_thread, NULL);
   return status;
 }
