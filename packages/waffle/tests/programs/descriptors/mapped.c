@@ -1,4 +1,7 @@
-/* What a process wrote into shared memory of a file stays in the file when the process is gone. */
+/*
+ * Files in memory: what a process wrote through a mapping stays in the file when the process is gone, and a seal keeps the
+ * size.
+ */
 #include "common.h"
 #include <signal.h>
 #include <sys/mman.h>
@@ -46,7 +49,28 @@ static void named(void) {
   need(shm_unlink("/mapped"), "shm_unlink");
   survives(fd, 0);
 }
+/* posix_fallocate answers the error itself. */
+static const char *allocated(int fd, off_t from, off_t length) {
+  int error = posix_fallocate(fd, from, length);
+  return error ? error_name(error) : "ok";
+}
+static void cannot_grow(void) {
+  int fd = need(memfd_create("sealed", MFD_ALLOW_SEALING), "memfd_create");
+  need(write(fd, "abcdef", 6), "write");
+  need(fcntl(fd, F_ADD_SEALS, F_SEAL_GROW), "F_ADD_SEALS");
+  printf("posix_fallocate inside: %s\n", allocated(fd, 0, 1));
+  printf("up to the end: %s\n", allocated(fd, 0, 6));
+  printf("over the end: %s\n", allocated(fd, 0, 7));
+  printf("behind the end: %s\n", allocated(fd, 6, 1));
+  say("ftruncate to the same size", ftruncate(fd, 6));
+  say("to a larger one", ftruncate(fd, 7));
+  say("a write behind the end", pwrite(fd, "g", 1, 6));
+  struct stat about;
+  need(fstat(fd, &about), "fstat");
+  printf("the size is %lld\n", (long long)about.st_size);
+  say("a smaller one is allowed", ftruncate(fd, 3));
+}
 static void nothing(void) {}
 
-static const struct scene SCENES[] = {{"ends", ends}, {"starts", starts}, {"named", named}, {"nothing", nothing}};
+static const struct scene SCENES[] = {{"ends", ends}, {"starts", starts}, {"named", named}, {"cannot-grow", cannot_grow}, {"nothing", nothing}};
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }

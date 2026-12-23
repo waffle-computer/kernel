@@ -572,6 +572,22 @@ const cases: readonly Case[] = first.concat(
       ),
       fails: { new: "there is no `/dev/shm` yet" },
     },
+    {
+      name: "a file in memory that is sealed against growing keeps its size",
+      script: "mapped cannot-grow",
+      out: lines(
+        "posix_fallocate inside: ok",
+        "up to the end: ok",
+        "over the end: EPERM",
+        "behind the end: EPERM",
+        "ftruncate to the same size: ok",
+        "to a larger one: EPERM",
+        "a write behind the end: EPERM",
+        "the size is 6",
+        "a smaller one is allowed: ok",
+      ),
+      fails: { new: "`memfd_create` is not there yet" },
+    },
   ],
 )
 export default cases
