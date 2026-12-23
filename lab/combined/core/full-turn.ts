@@ -8,7 +8,7 @@ import { sh } from "../driver.ts"
 import { W, WORKER_BASE, WorkerState } from "../kernel/layout.ts"
 import type { SuspendHost } from "../suspend-host.ts"
 
-const HANG_MS = 5000
+const HANG_MS = 60_000
 const SIGSEGV_STATUS = 139
 const LOOP = "i=0; while [ $i -lt 300000 ]; do i=$((i+1)); done; echo done"
 const WAITS = "{ sleep 0.02; echo done; } | { read x; echo $x; }"

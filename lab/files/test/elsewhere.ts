@@ -11,7 +11,7 @@ interface Steps {
   handleInode(handle: number): number
   inode(ino: number): number
   openInode(row: number): void
-  cut(ino: number, size: number): number
+  shorten(ino: number, size: number): number
   putSource(ino: number, hash: Int32Array): boolean
   dropSource(ino: number): void
   setFloat(at: number, value: number): void
@@ -30,7 +30,7 @@ export function setSource(store: SharedStore, handle: number, hash: Int32Array |
   return steps.withRoom(ino, () => {
     steps.begin()
     // Some of the contents before may have come already.
-    const errno = hash === undefined ? 0 : steps.cut(ino, 0)
+    const errno = hash === undefined ? 0 : steps.shorten(ino, 0)
     if (errno === MORE) return steps.pauseStep()
     if (errno < 0) return steps.abort(errno)
     steps.openInode(r)
