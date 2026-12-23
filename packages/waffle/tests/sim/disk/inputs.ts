@@ -229,8 +229,9 @@ const turnFields = {
   ops: fc.oneof({ weight: 4, arbitrary: ops }, { weight: 1, arbitrary: nothing }),
   beside: fc.array(request(changeBeside, busy), { maxLength: 2 }),
   hidden: fc.array(request(fc.oneof(change, only(SYNC)), calm), { maxLength: 2 }),
-  hideAt: fc.option(aroundFlush, { freq: 1 }),
-  stop: fc.option(moment, { freq: 1 }),
+  // Half of them have none: `freq` says that one of so many is nothing.
+  hideAt: fc.option(aroundFlush, { freq: 2 }),
+  stop: fc.option(moment, { freq: 2 }),
   sectors: fc.nat({ max: 9 }),
   refusals: fc.constantFrom(0, 0, 0, 1, 20),
   end: fc.constantFrom(End.HIDE, End.HIDE, End.POWER, End.POWER, End.KILL),

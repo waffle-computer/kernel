@@ -62,6 +62,14 @@ const Fate = { LOST: 0, KEPT: 1, BY_SECTOR: 2, COUNT: 3 } as const
 
 const EMPTY_SECTOR = new Uint8Array(SECTOR)
 
+/** As much as a mount reads at once. Most of that was never written, and goes to new memory. */
+const ZEROS = new Uint8Array(1 << 20)
+/** New memory is only looked at. The system would have to find real pages for zeros written there, which took half of all time. */
+function clear(bytes: Uint8Array): void {
+  if (bytes.length === ZEROS.length && Buffer.compare(bytes, ZEROS) === 0) return
+  bytes.fill(0)
+}
+
 /**
  * One file on a disk, with what the operating system still has to write to it. Programs read what
  * they wrote, saved or not. Only a flush that succeeds makes it stay, whatever happens to the machine.
@@ -113,8 +121,7 @@ export class Medium {
 
   read(into: Uint8Array, at: number): number {
     const length = Math.max(0, Math.min(into.length, this.cachedSize - at))
-    // A mount reads a whole segment, and most of its sectors were never written.
-    into.fill(0, 0, length)
+    clear(into.subarray(0, length))
     for (let done = 0; done < length;) {
       const within = (at + done) % SECTOR
       const count = Math.min(SECTOR - within, length - done)
