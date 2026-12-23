@@ -124,6 +124,15 @@ export const commandCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a signal sent right after the call reaches the program",
+    right: signaled(TERM),
+    async got({ runtime }) {
+      const command = runtime.spawn("/usr/bin/sleep", ["3"])
+      await command.signal(TERM)
+      return (await command.result).exit
+    },
+  },
+  {
     name: "a signal reaches a whole pipeline",
     right: signaled(TERM),
     async got(place) {

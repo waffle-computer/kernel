@@ -69,12 +69,16 @@ test.each([
   start.reject(new Error("no system"))
   await runtime.dispose()
 })
-test("the first request to stop is the one that counts", async () => {
+test.each([["kill"], ["deadline"]])("when both come, a %s counts if it is first", async (first) => {
   const { runtime } = make()
-  const command = runtime.spawn("/bin/sleep", [], { deadlineMs: 50 })
-  void command.kill()
-  await Bun.sleep(60)
-  expect((await command.kill()).stopRequested).toBe("kill")
+  const set = spyOn(globalThis, "setTimeout")
+  const command = runtime.spawn("/bin/sleep", [], { deadlineMs: DEADLINE_MS })
+  const [expire] = set.mock.calls.find(([, ms]) => ms === DEADLINE_MS)!
+  set.mockRestore()
+  const requests = [command.kill, expire as () => void]
+  if (first === "deadline") requests.reverse()
+  for (const request of requests) void request()
+  expect(await command.result).toMatchObject({ stopRequested: first })
 })
 test("a signal sent before the program begins reaches it", async () => {
   const { runtime } = make()
