@@ -295,7 +295,7 @@ function visit(memory: MemoryFile, value: number, endsAt = Infinity): EndingFile
     const disk = openVolume(shared, at, DISK, file)
     disk.checkpointAt = 1
     if (value > 0) put(visitor(shared, disk), "/theirs", value, 9)
-    disk.commit()
+    disk.save()
     for (let i = 0; i < 9; i++) disk.step()
   } catch (error) {
     if (!(error instanceof HandleLost)) throw error
@@ -370,7 +370,7 @@ test("a tab that only looked cannot come back once the other one came back too a
   put(first.store, "/a", 1)
   expect(first.disk.commit()).toBe(0)
   const second = open()
-  expect(second.disk.commit()).toBe(0)
+  second.disk.save()
   expect(first.disk.isStillMine()).toBe(true)
   put(first.store, "/b", 2)
   expect(first.disk.commit()).toBe(0)
@@ -577,9 +577,16 @@ test("a volume that was let go is taken back, with what programs did meanwhile",
   const file = new EndingFile(new MemoryFile())
   const how = await run(file, function* (system) {
     const { store, w, locks } = system
+    const whileClosing: FileState[] = []
+    file.close = () => {
+      whileClosing.push(fileState(w))
+      EndingFile.prototype.close.call(file)
+    }
     put(store, "/before", 1)
     letGo(w)
     while (fileState(w) !== FileState.CLOSED) yield
+    // A page that is left has to know that all is saved before the browser has closed the file.
+    expect(whileClosing).toEqual([FileState.CLOSING])
     expect(locks).toEqual(["given"])
     expect(file.isLost).toBe(true)
     // Saved before it was closed.
@@ -641,7 +648,7 @@ test("reading a volume in between does not keep its owner from taking it back", 
     letGo(w)
     while (fileState(w) !== FileState.CLOSED) yield
     const at = layoutOf(SIZES)
-    openVolume(new SharedArrayBuffer(at.bytes), at, DISK, file.memory).commit()
+    openVolume(new SharedArrayBuffer(at.bytes), at, DISK, file.memory).save()
     takeBack(w)
     put(store, "/late", 2)
     yield* sync(system)
@@ -748,4 +755,22 @@ test("a clear that nobody noticed is found out a second later", async () => {
     expect(fileState(w)).toBe(FileState.CLEARED)
   })
   expect(how).toContain("cleared")
+})
+
+test("a tab that only looked leaves no mark when it gives the file up, unless a program waits for a sync", async () => {
+  for (const asks of [false, true]) {
+    const memory = new MemoryFile()
+    const { disk: first, memory: words } = opened(new EndingFile(memory))
+    put(new SharedStore(words, layoutOf(SIZES), 1), "/a", 1)
+    expect(first.commit()).toBe(0)
+    const how = await run(new EndingFile(memory), function* ({ store, w }) {
+      const ticket = asks ? store.askSync() : 0
+      letGo(w)
+      while (fileState(w) !== FileState.CLOSED) yield
+      expect(Atomics.load(w, Head.SYNC_DONE)).toBe(ticket)
+    })
+    expect(how).toBe(FINISHED)
+    // The first tab comes back, and goes on only if nobody has written.
+    expect(first.isStillMine()).toBe(!asks)
+  }
 })

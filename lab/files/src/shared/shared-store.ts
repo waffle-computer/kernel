@@ -2138,10 +2138,10 @@ export class SharedStore implements Store {
     }
   }
 
-  /** True when every finished change is on the disk already. */
+  /** True when every finished change is on the disk already, and no other tab can take back what this one has found there. */
   isClean(): boolean {
     this.enter()
-    const clean = isSaved(this.w)
+    const clean = isSaved(this.w) && load(this.w, Head.MARKED) !== 0
     this.lock.drop()
     return clean
   }

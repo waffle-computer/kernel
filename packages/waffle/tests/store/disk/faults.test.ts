@@ -199,27 +199,29 @@ test("a volume of a version that is not known is refused, and not called damaged
   expect(trouble).toBe(Trouble.UNKNOWN_VERSION)
 })
 
-test("each owner that writes leaves its mark, and one that only reads does not", () => {
+test("each owner that writes or syncs leaves its mark once, and one that only reads does not", () => {
   const file = new MemoryFile()
   const markOf = (): string => String(readRoot(file)!.subarray(R.OWNER, R.OWNER + 2))
-  put(volume(file).store, "/a", 1)
-  const marks = new Set<string>()
-  for (let i = 0; i < 5; i++) {
+  const first = volume(file).store
+  put(first, "/a", 1)
+  expect(first.sync()).toBe(0)
+  const marks = new Set([markOf()])
+  for (let i = 0; i < 6; i++) {
     const { store, disk } = volume(file)
-    if (i === 0) put(store, "/a", 1)
-    expect(store.sync()).toBe(0)
-    marks.add(markOf())
+    disk.save()
     while (disk.step());
     valueOf(store, "/a")
-    expect(store.sync()).toBe(0)
+    disk.save()
     expect(marks.has(markOf())).toBe(true)
-    if (i < 2) continue
-    put(store, "/a", i)
+    if (i % 3 === 0) continue
+    if (i % 3 === 1) put(store, "/a", i)
     expect(store.sync()).toBe(0)
     expect(marks.has(markOf())).toBe(false)
     marks.add(markOf())
+    expect(store.sync()).toBe(0)
+    expect(marks.has(markOf())).toBe(true)
   }
-  expect(marks.size).toBe(4)
+  expect(marks.size).toBe(5)
 })
 
 test("a file of something else is refused and left alone", () => {

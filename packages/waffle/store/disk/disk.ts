@@ -120,6 +120,7 @@ export class SharedDisk {
     this.root = volume.root
     this.mapBlocks = volume.mapBlocks
     this.isOurs = volume.isNew
+    Atomics.store(this.w, Head.MARKED, 0)
     this.loss = volume.loss
     this.mustStartOver = volume.hasGap
     this.leftovers = volume.leftovers
@@ -206,14 +207,14 @@ export class SharedDisk {
   /** Save, and answer every sync that asked before the start. */
   commit(): number {
     const want = Atomics.load(this.w, Head.SYNC_WANT)
-    this.save()
+    this.save(true)
     return this.answer(want)
   }
 
-  /** Write everything that changed and flush once. `answer` can say afterwards how it went. */
-  save(): void {
+  /** Write everything that changed and flush once. `answer` can say afterwards how it went. `isSync`: somebody waits for it. */
+  save(isSync = false): void {
     if (this.w[Head.FAILED] !== 0) return
-    this.guarded(() => this.saveAll())
+    this.guarded(() => this.saveAll(isSync))
     this.settle()
   }
   private settle(): void {
@@ -232,7 +233,8 @@ export class SharedDisk {
   putDown(): void {
     if (this.w[Head.FAILED] !== 0) return
     if (this.mustFlush()) return this.save()
-    this.guarded(() => this.saveChanges(this.takeChanges(), false))
+    // Whoever only reads may need room too, and writes nothing for that, not even its mark.
+    if (isDirty(this.w)) this.guarded(() => this.saveChanges(this.takeChanges(), false))
     // A flush gives blocks back, and the answer to whoever finds the disk full has to be true.
     if (this.isRefusing) return this.save()
     this.settle()
@@ -285,12 +287,22 @@ export class SharedDisk {
     }
   }
 
-  private saveAll(): void {
+  private saveAll(isSync: boolean): void {
     if (!this.prove() || !this.startOver() || !this.hurryTree()) return
     const copies = this.takeChanges()
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
-    else Atomics.store(this.w, Head.SYNC_ERRNO, 0)
+    else if (!isSync || this.vouch()) Atomics.store(this.w, Head.SYNC_ERRNO, 0)
     if (this.isRefusing) this.refuse(this.makeSure())
+  }
+
+  /**
+   * Nothing has changed, and a program wants to hear that what it sees is saved. Some of that may be from an owner who
+   * thinks that writing it has failed, and who would write over it after coming back. With our mark there, it cannot.
+   */
+  private vouch(): boolean {
+    if (this.w[Head.MARKED] !== 0) return true
+    this.claim()
+    return this.flush()
   }
 
   private takeChanges(): readonly Copy[] {
@@ -447,6 +459,7 @@ export class SharedDisk {
       this.w[Head.FLUSH_MAX_US] = Math.max(this.w[Head.FLUSH_MAX_US]!, took * 1000)
     }
     this.flushes++
+    if (this.isOurs) Atomics.store(this.w, Head.MARKED, 1)
     this.savedGroup = this.log.group
     this.root.flushed(this.isShort)
     if (this.next?.mapPlace && this.canNameTree) this.nameTree(this.next)
