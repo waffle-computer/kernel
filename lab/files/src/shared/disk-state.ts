@@ -6,6 +6,13 @@ import { settle } from "./undo.ts"
 export function isDirty(w: Int32Array): boolean {
   return Atomics.load(w, Head.DIRTY_INODES) !== END || Atomics.load(w, Head.DIRTY_DENTRIES) !== END || Atomics.load(w, Head.DIRTY_PAGES) !== END
 }
+/**
+ * Everything that was changed is on the disk. A name that the last save could not write is in no list any more, and then
+ * only the error says so. Whoever asks while others may change something has the lock.
+ */
+export function isSaved(w: Int32Array): boolean {
+  return Atomics.load(w, Head.SYNC_ERRNO) === 0 && Atomics.load(w, Head.COMMITTING) === 0 && !isDirty(w)
+}
 
 /** Nothing will be saved any more. As today, that is final: nobody can say what reached the disk. */
 export function failForGood(w: Int32Array): void {

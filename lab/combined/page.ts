@@ -1,6 +1,6 @@
 /** The page: makes the shared memory, starts Workers when they are wanted, and ends them. */
 import { fileState, letGo } from "../files/src/shared/disk-hold.ts"
-import { isDirty } from "../files/src/shared/disk-state.ts"
+import { isSaved } from "../files/src/shared/disk-state.ts"
 import { lifeLock, watchSite } from "../files/src/shared/disk-watch.ts"
 import { FileState, Head } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
@@ -494,10 +494,10 @@ export class System {
       this.fail(new Error(GIVEN_UP), number)
     }
     this.runners?.stop()
-    const isSaved = isWhole && (await this.closeVolume())
+    const isKept = isWhole && (await this.closeVolume())
     if (!this.options.startDisk) this.disk?.terminate()
     this.pageLock.release()
-    return isSaved
+    return isKept
   }
   /** The disk Worker saves, closes the file and gives its lock back, or whoever owns it had it do so before. */
   private async closeVolume(): Promise<boolean> {
@@ -508,7 +508,7 @@ export class System {
     const end = performance.now() + LAST_SAVE_MS
     if (!this.options.startDisk) letGo(w)
     while (!this.options.startDisk && !isGone && fileState(w) !== FileState.CLOSED && performance.now() < end) await new Promise((resolve) => setTimeout(resolve, SAVE_LOOK_MS))
-    return fileState(w) === FileState.CLOSED && !isDirty(w) && w[Head.FAILED] === 0
+    return fileState(w) === FileState.CLOSED && isSaved(w)
   }
   diskNumbers(): Record<string, number> {
     const w = this.files.w
