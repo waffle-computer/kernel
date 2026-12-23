@@ -48,7 +48,12 @@ export class PageMachine implements Machine {
   async open(argv: readonly string[], env?: Readonly<Record<string, string>>): Promise<Terminal> {
     const at = await this.ask<number>("open", [argv, env])
     const on = <T>(method: TerminalMethod, ...args: unknown[]): Promise<T> =>
-      this.ask(method, args, at)
+      // What is left out would arrive as null in Safari, and as a limit that is over at once.
+      this.ask(
+        method,
+        args.filter((each) => each !== undefined),
+        at,
+      )
     return {
       type: (text) => on("type", text),
       see: (wanted, limitMs) => on("see", wanted, limitMs),

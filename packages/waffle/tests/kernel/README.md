@@ -75,7 +75,7 @@ export default cases
 
 ## Safari
 
-`safari` as the engine runs the same suites in the real browser, one job at a time. Only the browser has to be on a Mac. The runner, the builds and the pages can stay on another computer, with a tunnel between them.
+`safari` as the engine runs the same suites in the real browser, one part at a time and only on the new kernel. Today's doesn't start there under WebDriver. `tabs`, `takeover`, `crash` and `faults` need Playwright and are left out. Only the browser has to be on a Mac. The runner, the builds and the pages can stay on another computer, with a tunnel between them.
 
 1. On the Mac, start `safaridriver -p 4444`. "Allow remote automation" must be on in Safari's developer settings.
 2. From the other computer: `ssh -L 4444:127.0.0.1:4444 -R 8123:127.0.0.1:8123 MAC`.
