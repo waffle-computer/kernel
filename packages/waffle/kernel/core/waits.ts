@@ -53,6 +53,9 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
       interrupted: () => EINTR,
       call: brokenPipe,
     }),
-    progress: ((bytes: number) => void (seat.progress = bytes)) as WebAssembly.ImportValue,
+    progress: ((bytes: number, fd: number) => {
+      seat.progress = bytes
+      calls.goOnWith(seat.proc, fd)
+    }) as WebAssembly.ImportValue,
   }
 }

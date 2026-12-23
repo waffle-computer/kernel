@@ -374,9 +374,16 @@ export class CombinedCalls implements Calls<Task>, Beside {
   /** The same for a descriptor that this call has made itself. When another thread has closed the one that the call began with, it can have that number. */
   madeFile(p: Task, fd: number): number {
     if (!p.threaded || !this.kernel.hasThreads(p.slot)) return this.kernel.file(p.home, fd)
+    // A call in Rust that an exception ended has left its file.
+    if (p.uses.length === 0 && this.kernel.proc(p.slot, P.Uses) !== 0) this.kernel.releaseFiles(p.slot)
     const file = this.kernel.useFile(p.slot, fd)
     if (file >= 0) p.uses.push({ fd, file })
     return file
+  }
+  /** A call that has begun in Rust goes on here, in the open file that it keeps. What `fd` means by now doesn't matter. */
+  goOnWith(p: Task, fd: number): void {
+    const file = this.kernel.proc(p.slot, P.Uses) - 1
+    if (file >= 0) p.uses.push({ fd, file })
   }
   /** What an import answers. Unless it has to wait, its open files are not used any more. */
   letGo<Result>(p: Task, result: Result): Result {

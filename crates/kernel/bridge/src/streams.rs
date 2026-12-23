@@ -165,9 +165,9 @@ pub unsafe extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) ->
     let (done, end) = (moved.0.value(), moved.0.answer());
     if end == Answer::NOT_HERE {
         missed(Call::Write, 0, 0);
-        // TypeScript goes on behind what is out already.
+        // TypeScript goes on behind what is out already, in the same open file.
         if done > 0 {
-            host::progress(done);
+            host::progress(done, fd);
         }
         return slow::fd_write(fd, pieces, count, out);
     }
@@ -208,6 +208,8 @@ unsafe fn write_pieces(fd: i32, pieces: u32, count: u32, total: u32) -> Moved {
             continue;
         }
         if answer == Answer::error(wire::EPIPE) {
+            // The handler makes calls of its own, and it may jump away.
+            let_go(total);
             break Answer::error(host::broken_pipe());
         }
         if answer != Answer::DONE {
@@ -224,6 +226,9 @@ unsafe fn write_pieces(fd: i32, pieces: u32, count: u32, total: u32) -> Moved {
             break Answer::DONE;
         }
     };
-    let_go(total);
+    let goes_on = done > 0 && end == Answer::NOT_HERE;
+    if !goes_on {
+        let_go(total);
+    }
     Moved::with(done, end)
 }

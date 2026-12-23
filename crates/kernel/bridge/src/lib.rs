@@ -55,8 +55,8 @@ mod host {
         pub fn let_go();
         /// Nobody can read what the caller writes. The errno, once its handler has run.
         pub fn broken_pipe() -> i32;
-        /// So many bytes of the write that is made next are out already.
-        pub fn progress(bytes: u32);
+        /// So many bytes of the write to `fd` that is made next are out already. It goes on in the open file that this call kept.
+        pub fn progress(bytes: u32, fd: i32);
     }
 }
 #[inline(always)]

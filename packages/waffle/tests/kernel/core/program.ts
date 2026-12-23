@@ -15,6 +15,8 @@ const WANTED = [
   [WASI, "fd_seek"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
+  // A program that can have threads lets go of its files when a call is over, and before a handler.
+  ["wasi", "thread-spawn"],
 ] as const
 const PAGE = 65536
 /** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
@@ -49,6 +51,11 @@ export class Program {
     this.place = makePlace({ wanted, outside }, world.calls, placement, core, shared)
     this.place.guest.bind(this.place.memory!)
   }
+  /** Who calls, when it isn't the first process. */
+  by: Task | undefined
+  private get task(): Task {
+    return this.by ?? this.h.task
+  }
   get view(): DataView {
     return new DataView(this.place.memory!.buffer)
   }
@@ -74,8 +81,9 @@ export class Program {
   }
   /** `undefined` when the program would sleep. */
   private call(module: string, name: string, ...args: (number | bigint)[]): number | undefined {
-    this.place.seat.proc = this.h.task
-    this.place.beside?.enter(this.h.task.slot)
+    const { task } = this
+    this.place.seat.proc = task
+    this.place.beside?.enter(task.slot)
     this.view.setUint32(OUT, COUNT_UNTOUCHED, true)
     const call = this.place.imports[module]![name] as unknown as (
       ...args: (number | bigint)[]

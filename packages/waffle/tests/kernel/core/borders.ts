@@ -26,6 +26,9 @@ import { answering, broken, OTHER, stopClock, WORKER } from "../world.ts"
 import { Asleep, BUFFER, type Piece, Program } from "./program.ts"
 
 const PIPE_BYTES = 65536
+const PIPE_BUF = 4096
+/** More than one step of the module. */
+const LONG = 16384
 const OWN = 0x41
 const FOREIGN = 0x53
 const GIB = 2 ** 30
@@ -347,8 +350,8 @@ const cases: Readonly<Record<string, Case>> = {
     h.world.seat.proc = one
     f.isTrue("the file opens", h.open("/open/a") >= 0)
     h.unlink("/open/a")
-    kernel.setpgid(me.slot, one.pid, one.pid)
-    kernel.setpgid(me.slot, two.pid, one.pid)
+    f.equal("a group of its own", kernel.setpgid(me.slot, one.slot, one.pid), 0)
+    f.equal("the other one in it", kernel.setpgid(me.slot, two.slot, one.pid), 0)
     thread(h, one, false)
     kernel.end(one.slot, THREAD_OVER)
     kernel.kill(two.pid, Signal.STOP)
@@ -439,6 +442,161 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("waits for the lock", waits, 1)
     f.isWhole(h)
   },
+  "somebody has the lock when a long read goes on"(f) {
+    const h = new Hand(false)
+    const { files, kernel, words, at } = h.world
+    const [writer, reader] = [new Program(h), new Program(h)]
+    writer.pipe()
+    writer.list([BUFFER, LONG])
+    f.equal("write", writer.write(1), 0)
+    const lock = at.base + Head.LOCK
+    let locks = 0
+    const come = (): void => {
+      files.meanwhile = ++locks < 2 ? come : undefined
+      if (locks === 2) words[lock] = OTHER + 1
+    }
+    files.meanwhile = come
+    const update = kernel.update.bind(kernel)
+    let waits = 0
+    kernel.update = (change) => {
+      words[lock] = 0
+      waits++
+      return update(change)
+    }
+    reader.list([BUFFER, LONG])
+    f.equal("read", reader.read(0), 0)
+    f.equal("its count", reader.moved, LONG)
+    f.equal("waits for the lock", waits, 1)
+    f.isWhole(h)
+  },
+  "another thread changes the descriptor before each lock of a long write"(f) {
+    for (let k = 1, locks = k; locks >= k && k < 40; k++) {
+      const h = new Hand(false)
+      const { files, kernel } = h.world
+      const [writer, reader] = [new Program(h), new Program(h)]
+      writer.pipe()
+      writer.pipe()
+      const there = PIPE_BYTES - 9000
+      writer.list([BUFFER, there])
+      writer.write(1)
+      // The reader is a process of its own, and keeps files of its own.
+      reader.by = childOf(h, h.task, WORKER)
+      thread(h, h.task, true)
+      h.task.threaded = true
+      const another = new Task(h.task.slot, h.task.pid)
+      writer.list([BUFFER, LONG])
+      locks = 0
+      let isIn = false
+      const outside = (act: () => void): void => {
+        if (isIn) return
+        isIn = true
+        act()
+        isIn = false
+      }
+      const come = (): void => {
+        files.meanwhile = come
+        outside(() => void (++locks === k && h.other.dup(another, 3, 1, true, false)))
+      }
+      files.meanwhile = come
+      const take = kernel.mutex.take.bind(kernel.mutex)
+      kernel.mutex.take = () => {
+        outside(() => void (++locks === k && h.other.dup(another, 3, 1, true, false)))
+        return take()
+      }
+      let drained = 0
+      const drain = (fd: number): number => {
+        reader.list([BUFFER, PIPE_BYTES])
+        return reader.read(fd) === 0 ? reader.moved! : 0
+      }
+      writer.onPark = () => outside(() => void (drained += drain(0)))
+      f.equal(`lock ${k}: write`, writer.write(1), 0)
+      files.meanwhile = undefined
+      kernel.mutex.take = take
+      const first = drained + drain(0) - there
+      const second = drain(2)
+      f.isTrue(
+        `lock ${k}: ${first} bytes in the one pipe and ${second} in the other`,
+        first === 0 || second === 0,
+      )
+      f.equal(`lock ${k}: a file that the thread still keeps`, kernel.proc(h.task.slot, P.Uses), 0)
+    }
+  },
+  "a long write that threw leaves a file, and the next one goes to another pipe"(f) {
+    const h = new Hand(false)
+    const [writer, reader] = [new Program(h), new Program(h)]
+    writer.pipe()
+    writer.pipe()
+    thread(h, h.task, true)
+    h.task.threaded = true
+    writer.list([BUFFER, LONG])
+    const { set } = Uint8Array.prototype
+    let sets = 0
+    Uint8Array.prototype.set = function (this: Uint8Array, ...args: Parameters<typeof set>) {
+      const isSecond = args[0].length >= PIPE_BUF && ++sets === 2
+      if (isSecond) throw new RangeError("Maximum call stack size exceeded.")
+      return set.apply(this, args)
+    }
+    let threw = false
+    try {
+      writer.write(1)
+    } catch (error) {
+      threw = error instanceof RangeError
+    }
+    Uint8Array.prototype.set = set
+    f.isTrue("it threw", threw)
+    f.equal("the next write, to the other pipe", writer.write(3), 0)
+    f.equal("its count", writer.moved, LONG)
+    reader.list([BUFFER, PIPE_BYTES])
+    f.equal("bytes in the other pipe", reader.read(2) === 0 ? reader.moved : 0, LONG)
+    f.equal("a file that the thread still keeps", h.world.kernel.proc(h.task.slot, P.Uses), 0)
+    f.isWhole(h)
+  },
+  "a SIGPIPE handler of a process with threads writes much to another pipe"(f) {
+    for (const jumps of [false, true]) {
+      const h = new Hand(false)
+      const { files, kernel } = h.world
+      const [writer, reader] = [new Program(h), new Program(h)]
+      writer.pipe()
+      writer.pipe()
+      thread(h, h.task, true)
+      h.task.threaded = true
+      const { slot } = h.task
+      kernel.dispose(slot, Signal.PIPE, Disposition.Handle, false)
+      writer.list([BUFFER, LONG])
+      let locks = 0
+      const come = (): void => {
+        files.meanwhile = ++locks < 2 ? come : undefined
+        if (locks === 2) h.other.close(h.task, 0)
+      }
+      files.meanwhile = come
+      let handled = 0
+      const writeMuch = (): void => {
+        writer.list([BUFFER, LONG])
+        f.equal("a write to the other pipe", writer.write(3), 0)
+        f.equal("its count", writer.moved, LONG)
+      }
+      writer.place.seat.dispatch = () => {
+        handled++
+        kernel.setProc(slot, P.Pending, 0)
+        kernel.setProc(slot, P.Shared, 0)
+        f.equal("a file that the thread keeps in the handler", kernel.proc(slot, P.Uses), 0)
+        if (jumps) throw new Error("siglongjmp")
+        writeMuch()
+        return 1
+      }
+      try {
+        writer.write(1)
+      } catch (error) {
+        f.equal("it jumps", (error as Error).message, "siglongjmp")
+      }
+      files.meanwhile = undefined
+      if (jumps) writeMuch()
+      f.equal("handlers that ran", handled, 1)
+      reader.list([BUFFER, PIPE_BYTES])
+      f.equal("bytes in the other pipe", reader.read(2) === 0 ? reader.moved : 0, LONG)
+      f.isWhole(h)
+    }
+  },
   "another thread changes the descriptor between two steps"(f) {
     const h = new Hand(false)
     const { files } = h.world
@@ -471,9 +629,14 @@ const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
 ])
 /** These look between two steps of the module, which only the build for tests lets them do. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([
+  "somebody has the lock when a long read goes on",
+  "a SIGPIPE handler of a process with threads writes much to another pipe",
   "another thread changes the descriptor between two steps",
 ])
 const NEEDS_RUST: ReadonlySet<string> = new Set([
+  "somebody has the lock when a long read goes on",
+  "a long write that threw leaves a file, and the next one goes to another pipe",
+  "a SIGPIPE handler of a process with threads writes much to another pipe",
   "somebody has the lock when a read comes",
   "another thread changes the descriptor between two steps",
 ])

@@ -3,7 +3,7 @@
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
 use crate::calls::{Caller, FD_BYTES, is_called};
 use crate::files::{FILE_HINT, fd_limit, free_row};
-use crate::held::{Opened, opened};
+use crate::held::{Opened, has_leftover, opened};
 use abi::layout::{
     access, area, fd_flag, file, file_kind, global, kept_rows, kernel, kernel_errno as errno, pipe,
     proc, step, store,
@@ -124,7 +124,8 @@ pub fn read(me: Caller, fd: i32, bytes: u32, how: u32) -> Reply {
 #[inline(always)]
 fn read_locked(locked: Locked, me: Caller, fd: i32, bytes: u32, how: u32) -> Reply {
     let open = opened(me, fd, how);
-    let Some(number) = end_of(open, file_kind::PIPE_READ, access::READ).filter(|_| !is_called(me))
+    let Some(number) = end_of(open, file_kind::PIPE_READ, access::READ)
+        .filter(|_| !is_called(me) && !has_leftover(me, how))
     else {
         return Reply::only(Answer::NOT_HERE);
     };
@@ -182,8 +183,8 @@ pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
 #[inline(always)]
 fn write_locked(locked: Locked, me: Caller, fd: i32, bytes: u32, how: u32) -> Reply {
     let open = opened(me, fd, how);
-    let Some(number) =
-        end_of(open, file_kind::PIPE_WRITE, access::WRITE).filter(|_| !is_called(me))
+    let Some(number) = end_of(open, file_kind::PIPE_WRITE, access::WRITE)
+        .filter(|_| !is_called(me) && !has_leftover(me, how))
     else {
         return Reply::only(Answer::NOT_HERE);
     };

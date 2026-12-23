@@ -41,16 +41,26 @@ pub fn opened(me: Caller, fd: i32, how: u32) -> Opened {
     }
 }
 impl Opened {
-    /// The first step of several keeps the file, if there is anybody who could close it.
+    /// The first step of several keeps the file, if there is anybody who could close it. See `has_leftover` for one that is there.
     #[inline(always)]
     pub fn keep(self, locked: Locked, me: Caller, how: u32) {
-        let is_first = how & (step::MORE | step::LATER) == step::MORE;
-        if !is_first || !me.has_threads() || get(me.thread + proc::USES) != 0 {
+        if !is_first(how) || !me.has_threads() {
             return;
         }
         locked.set(me.thread + proc::USES, self.number + 1);
         locked.add(self.row + file::REFS, 1);
     }
+}
+
+#[inline(always)]
+fn is_first(how: u32) -> bool {
+    how & (step::MORE | step::LATER) == step::MORE
+}
+/// Whether an earlier call of the thread has left a file behind, because an exception or a handler that jumped away ended it.
+/// The first step of a call must not go on in that one. It answers `NOT_HERE`, and the call lets go of the file.
+#[inline(always)]
+pub fn has_leftover(me: Caller, how: u32) -> bool {
+    is_first(how) && get(me.thread + proc::USES) != 0
 }
 
 /// The call is over. `NOT_HERE` when nobody else has the file any more and its end is for TypeScript.
