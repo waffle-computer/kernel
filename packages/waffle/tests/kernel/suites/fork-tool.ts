@@ -1,4 +1,6 @@
 /**
+ * Files that the page loads only when a program needs them, and that then don't come as they should.
+ *
  * The page loads the tool for `fork` when a program that the build has not prepared forks for the first time. Here it
  * comes late, cut off, wrong or not at all. The `fork` must end with an error number, and the next one must work.
  */
@@ -11,6 +13,8 @@ import { MINUTE_MS, ONLY_NEW, PAGES, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 const TOOL = "/wafflify.wasm"
+/** Prepares large programs that somebody has brought along. */
+const ADMISSION = "/admission-worker.js"
 const FORKER = "/usr/bin/forker"
 const LIMIT_MS = 40_000
 /** How long the page waits for the tool here. */
@@ -60,9 +64,12 @@ const cut: Answer = begun((stream) => setTimeout(() => stream.error(), CUT_MS))
 class ToolPage {
   answers: Answer[] = []
   requests = 0
+  /** The server doesn't have this one. */
+  missing: string | undefined
   private constructor(readonly page: KernelPage) {}
   static async open(run: TestRun): Promise<ToolPage> {
     const respond = (path: string): Response | Promise<Response> | undefined => {
+      if (path === opened.missing) return new Response("", { status: NOT_FOUND })
       if (path !== TOOL) return undefined
       opened.requests++
       return opened.answers.shift()?.()
@@ -200,6 +207,23 @@ async function killed(tool: ToolPage): Promise<string> {
     ["requests", tool.requests, 2],
   ])
 }
+async function noAdmission(tool: ToolPage): Promise<string> {
+  await tool.begin([])
+  const { page } = tool
+  const run = (): Promise<Ended> =>
+    page.sh("cp /usr/bin/dash /work/large; /work/large -c 'echo ran'")
+  tool.missing = ADMISSION
+  const without = await run()
+  tool.missing = undefined
+  const said = await page.call<string>("diagnostics")
+  const reason = `cannot load ${ADMISSION}. The app has to serve it.`
+  const again = await run()
+  return differences([
+    ["without it", without.out, ""],
+    ["the kernel names it", said.includes(reason) || said, true],
+    ["when it is there", again.out, "ran\n"],
+  ])
+}
 const CASES: Readonly<Record<string, Work>> = {
   "the connection is dropped": dropped,
   "the file is cut off": fails({
@@ -244,6 +268,7 @@ const CASES: Readonly<Record<string, Work>> = {
   "a program is killed while it waits": killed,
   "four fork together": together,
   "four fork together, and it isn't there": togetherInVain,
+  "a large program, and what prepares it isn't there": noAdmission,
   // Last, because a kernel that takes what the browser keeps gets it in all later cases.
   "the browser keeps the answer that it isn't there": fails({
     answers: [refuses(NOT_FOUND, KEEP)],
@@ -267,7 +292,7 @@ async function forkTool(run: TestRun): Promise<void> {
     await tool.page.test(name, async () => (await work(tool)) || undefined, LIMIT_MS)
 }
 const suite: Suite = {
-  about: "The first fork when its tool comes late, cut off, wrong or not at all",
+  about: "The tool for fork and other files that come late, cut off, wrong or not at all",
   engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,

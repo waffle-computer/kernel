@@ -34,6 +34,7 @@ import type { HostOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import type { Compiled } from "../worker/program.ts"
+import { reasonOf } from "../worker/script-error.ts"
 import {
   type ImageData,
   installImage,
@@ -147,11 +148,6 @@ async function programList(): Promise<readonly ProgramRow[]> {
     )
   }
 }
-/** The browser gives no reason when it can't load a Worker's script. */
-const reasonOf = (script: string, { message }: Partial<ErrorEvent>): string =>
-  message === undefined || message === ""
-    ? `cannot load ${script}. The app has to serve it.`
-    : message
 async function bytesOf(url: string): Promise<Uint8Array> {
   const response = await fetch(url)
   if (!response.ok) throw new Error(`GET ${url}: ${response.status}`)
