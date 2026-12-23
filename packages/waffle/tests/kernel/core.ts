@@ -17,6 +17,7 @@ export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
   DIRECT_PAGES,
   DentryField,
+  END,
   HAS_SOURCE,
   HandleField,
   InodeField,
@@ -31,7 +32,6 @@ export {
   stayWord,
 } from "../../../../lab/files/src/shared/layout.ts"
 export { MORE } from "../../../../lab/files/src/shared/shared-store.ts"
-export { type Stat as StoreStat } from "../../../../lab/files/src/store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
 export { STARTED_FIELDS } from "../../../../lab/late/commands.ts"
 export { type Address } from "../../../../lab/terminals/kernel/sockets.ts"

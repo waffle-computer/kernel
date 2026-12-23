@@ -11,7 +11,7 @@ import { SEGMENT, SEGMENT_BLOCKS, type Space, writeAll } from "./space.ts"
  * chunk: checksum of the rest, magic, volume, group, piece, bytes of the body, flags, next segment, checksum of the chunk before | body
  *
  * The last word makes sure that a chunk which an earlier, cut-off attempt left behind is never taken for the next one.
- * Each chunk can be checked by itself, so a mount can tell damage in the middle from the end.
+ * Each chunk can be checked by itself, so a mount can tell a gap in the middle from the end.
  */
 const CHUNK_MAGIC = 0x4b4e_4843
 const Chunk = {
@@ -28,6 +28,10 @@ const Chunk = {
 } as const
 const CHUNK_HEADER = Chunk.WORDS * 4
 const ChunkFlag = { LAST: 1 } as const
+/** After a gap the groups go on so far above every number that was seen that none which is still somewhere can follow them. Files too. */
+export const NUMBERS_LEFT_OUT = 1 << 20
+/** A new tree is begun after 4 MiB of log. More than this comes only from pages that never live long enough to finish one. */
+const SEGMENTS_MOST = 16
 
 /** Where the next group goes. */
 export interface LogPlace {
@@ -43,6 +47,20 @@ interface Position extends LogPlace {
   /** The segment that follows, or 0 when none is chosen yet. */
   readonly next: number
   readonly written: number
+}
+/** One group with all its records. */
+export interface Group {
+  readonly number: number
+  readonly words: Int32Array
+}
+/** Whole groups that the log does not lead to, because one before them is missing. */
+export interface Later {
+  /** Oldest first. More of them can be missing in between. */
+  readonly groups: readonly Group[]
+  /** The segments they are in. */
+  readonly segments: ReadonlySet<number>
+  /** The highest number of any chunk behind the place, or 0. */
+  readonly seen: number
 }
 /** What a chunk must be checked against, two words of the volume's random number. */
 export type LogId = readonly [number, number]
@@ -85,6 +103,10 @@ export class SegmentLog {
   get length(): number {
     return this.here.written
   }
+  /** From now on giving up the old tree matters more than having two ways to open the volume. */
+  get isLong(): boolean {
+    return this.segments.length > SEGMENTS_MOST
+  }
   /** The number of the last group. */
   get group(): number {
     return this.here.group
@@ -96,10 +118,24 @@ export class SegmentLog {
     return { segment, at, group, sum }
   }
 
-  /** No mount reads what is before this place any more. */
-  dropBefore({ segment }: LogPlace): void {
+  /** No mount reads what is before this place any more. Some segments may be `kept` for another reason. */
+  dropBefore({ segment }: LogPlace, kept: ReadonlySet<number>): void {
     for (const old of this.segments.splice(0, this.segments.indexOf(segment)))
-      this.space.freeSegment(old)
+      if (!kept.has(old)) this.space.freeSegment(old)
+  }
+
+  /**
+   * Go on in a segment of its own, and touch nothing that lies behind the last group. A new tree has to lead there. `seen`
+   * is the highest number that anything in the file says. The segment can have groups of an earlier try that no root
+   * record ever led to. Those must not follow the new ones either.
+   */
+  startOver(seen: number): void {
+    if (this.here.group > seen) return
+    const segment = this.space.takeSegment()
+    this.segments.push(segment)
+    const group = Math.max(seen, highestIn(this.space.file, this.id, segment)) + NUMBERS_LEFT_OUT
+    this.here = { segment, at: 0, group, sum: 0, next: 0, written: this.here.written }
+    this.before = this.place
   }
 
   /** Write one group. Either all of it is there afterwards, or the log is as before and this throws. */
@@ -174,14 +210,16 @@ export class SegmentLog {
   }
 
   /**
-   * Read the log from a place on and hand every whole group to `apply`, as one run of words. A group that has another
-   * after it was flushed before that one was begun. Nobody can say that of the last, so `isWhole` decides whether the
-   * contents it names have arrived; if not, the log ends before it.
+   * Read the log from a place on and hand every whole group to `apply`, as one run of words. A group that was flushed
+   * counts, whatever became of its contents: each page of them is checked when it is read. That is so for every group
+   * with something after it, because that was begun later, and up to number `saved`. Of any other last group nobody can
+   * say it. So `isWhole` decides whether the contents it names have arrived; if not, the log ends before it.
    */
   static read(
     file: DiskFile,
     id: LogId,
     place: LogPlace,
+    saved: number,
     apply: (words: Int32Array) => void,
     isWhole: (words: Int32Array) => boolean,
   ): Reader {
@@ -193,9 +231,16 @@ export class SegmentLog {
       apply(last)
       last = next
     }
-    if (last && isWhole(last)) apply(last)
-    else if (last) reader.stepBack()
-    reader.checkEnd()
+    reader.later = laterGroups(file, id, reader.here, Infinity, reader)
+    const { group } = reader.here
+    // Only one group can be on its way to the disk at a time. So one that is further on proves that the next one is missing.
+    reader.hasGap = saved > group || reader.later.seen > group + 1
+    if (!last) return reader
+    const isHurt = !isWhole(last)
+    const wasFlushed = saved >= group || reader.later.seen > group
+    if (isHurt && !wasFlushed) reader.stepBack()
+    else apply(last)
+    reader.hasGap ||= isHurt && wasFlushed
     return reader
   }
 }
@@ -207,6 +252,9 @@ interface Piece {
 
 export class Reader {
   here: Position
+  /** Something is missing that was saved once: groups behind this place, or contents of the last one before it. */
+  hasGap = false
+  later: Later = { groups: [], segments: new Set(), seen: 0 }
   /** Where the last whole group began. */
   before: LogPlace
   readonly segments: number[]
@@ -243,14 +291,7 @@ export class Reader {
     this.back = here
     this.before = here
     this.here = { ...this.here, group: here.group + 1 }
-    if (parts.length === 1) return parts[0]!
-    const all = new Int32Array(parts.reduce((sum, part) => sum + part.length, 0))
-    let at = 0
-    for (const part of parts) {
-      all.set(part, at)
-      at += part.length
-    }
-    return all
+    return together(parts)
   }
 
   /** The last group does not count. */
@@ -285,7 +326,7 @@ export class Reader {
   }
 
   /** The chunk at this place, if there is one of this volume and all of it is right. */
-  private chunkAt(segment: number, at: number): Int32Array | undefined {
+  chunkAt(segment: number, at: number): Int32Array | undefined {
     // A whole segment at once: a log of many small commits has hundreds of chunks, and each call costs 42 µs in Firefox.
     if (this.held !== segment) {
       this.words = new Int32Array(SEGMENT / 4)
@@ -301,26 +342,79 @@ export class Reader {
     if (w[from] !== checksum(w, from + Chunk.MAGIC, to, this.id[1])) return undefined
     return w.subarray(from, to)
   }
+}
 
-  /**
-   * Only one group can be on its way to the disk at a time. So when there is a whole chunk of one after that, what
-   * looks like the end of the log is a damaged group in its middle.
-   */
-  checkEnd(): void {
-    const { group } = this.here
-    const seen = new Set<number>()
-    const waiting = this.segments.slice(-2)
-    for (let segment = waiting.pop(); segment !== undefined; segment = waiting.pop()) {
-      if (seen.has(segment)) continue
-      seen.add(segment)
-      for (let block = 0; block < SEGMENT_BLOCKS; block++) {
-        const words = this.chunkAt(segment, block * PAGE)
-        if (!words) continue
-        const ahead = (words[Chunk.GROUP]! - group) | 0
-        if (ahead > 1)
-          throw new Damaged(`commit ${group + 1} cannot be read, and there is one after it`)
-        if (ahead > 0) waiting.push(words[Chunk.NEXT]!)
-      }
+/**
+ * Look for whole groups behind a place in the log, whatever is missing between it and them. Every chunk names the segment
+ * after its own, so one that is left leads on. `highest` ends the search where the log was begun anew later.
+ */
+export function laterGroups(
+  file: DiskFile,
+  id: LogId,
+  place: LogPlace & { readonly next?: number },
+  highest = Infinity,
+  reader = new Reader(file, id, place),
+): Later {
+  const pieces = new Map<number, Int32Array[]>()
+  const segments = new Set<number>()
+  const known = new Set<number>()
+  let seen = 0
+  for (const waiting = [place.next ?? 0, place.segment]; waiting.length > 0;) {
+    const segment = waiting.pop()!
+    if (segment === 0 || known.has(segment)) continue
+    known.add(segment)
+    for (let block = 0; block < SEGMENT_BLOCKS; block++) {
+      const words = reader.chunkAt(segment, block * PAGE)
+      if (!words) continue
+      const group = words[Chunk.GROUP]!
+      const isBefore = segment === place.segment && block * PAGE < place.at
+      const isLater = !isBefore && group > place.group && group <= highest
+      if (isBefore || isLater) waiting.push(words[Chunk.NEXT]!)
+      if (!isLater) continue
+      segments.add(segment)
+      seen = Math.max(seen, group)
+      pieces.set(group, (pieces.get(group) ?? []).concat(words))
     }
   }
+  const groups: Group[] = []
+  for (const number of Array.from(pieces.keys()).sort((a, b) => a - b)) {
+    const words = joined(pieces.get(number)!)
+    if (words) groups.push({ number, words })
+  }
+  return { groups, segments, seen }
+}
+
+/** The highest number of any group that has a chunk in this segment, or 0. */
+function highestIn(file: DiskFile, id: LogId, segment: number): number {
+  const reader = new Reader(file, id, { segment, at: 0, group: 0, sum: 0 })
+  let highest = 0
+  for (let at = 0; at < SEGMENT; at += PAGE)
+    highest = Math.max(highest, reader.chunkAt(segment, at)?.[Chunk.GROUP] ?? 0)
+  return highest
+}
+
+/** The records of a group, or undefined when one of its chunks is missing. */
+function joined(chunks: readonly Int32Array[]): Int32Array | undefined {
+  const bodies: Int32Array[] = []
+  let chunk = chunks.find((words) => words[Chunk.PIECE] === 0)
+  while (chunk) {
+    bodies.push(chunk.subarray(Chunk.WORDS))
+    if ((chunk[Chunk.FLAGS]! & ChunkFlag.LAST) !== 0) return together(bodies)
+    const { [Chunk.SUM]: sum } = chunk
+    chunk = chunks.find(
+      (words) => words[Chunk.PIECE] === bodies.length && words[Chunk.PREVIOUS] === sum,
+    )
+  }
+  return undefined
+}
+
+function together(parts: readonly Int32Array[]): Int32Array {
+  if (parts.length === 1) return parts[0]!
+  const all = new Int32Array(parts.reduce((sum, part) => sum + part.length, 0))
+  let at = 0
+  for (const part of parts) {
+    all.set(part, at)
+    at += part.length
+  }
+  return all
 }

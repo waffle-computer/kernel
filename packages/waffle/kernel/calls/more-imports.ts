@@ -1,9 +1,7 @@
 /** The imports behind `more-calls.ts`. They are made only for a program that asks for one of them. */
 import { GOES_ON, resultOf as code } from "../abi/imports.ts"
-import { PATH_MAX } from "../abi/exec-request.ts"
 import type { Seat, SeldomWaits } from "../abi/placement.ts"
 import {
-  byteString,
   EBADF,
   EFAULT,
   EINVAL,
@@ -73,8 +71,7 @@ export function moreImports(
   guest: Guest,
   calls: CombinedCalls,
 ): Readonly<Record<string, MoreImport>> {
-  const path = (ptr: number, len: number): string =>
-    byteString(guest.bytes, ptr >>> 0, Math.min(len >>> 0, PATH_MAX))
+  const path = (ptr: number, len: number): string => guest.path(ptr, len)
 
   function setTimes(
     dirfd: number,

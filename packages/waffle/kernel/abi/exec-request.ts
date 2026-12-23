@@ -18,6 +18,7 @@ import {
   ENOENT,
   ENOSYS,
   type Guest,
+  PATH_MAX,
   writeByteString,
 } from "./wire.ts"
 
@@ -48,8 +49,6 @@ enum ActionField {
   PATH = 28,
 }
 const POINTER_BYTES = 4
-/** A path with its NUL. */
-export const PATH_MAX = 4096
 /** Linux's limits: one string with its NUL, and both lists with a pointer for each string. */
 export const MAX_STRING = 0x20000
 export const MAX_STRINGS = 0x200000
@@ -61,10 +60,10 @@ let scratch = new Uint8Array(4096)
 
 export const NO_STRINGS: StringBlock = { bytes: new Uint8Array(0), count: 0 }
 
-/** Copy the string at `ptr` with its NUL to `at` in `scratch`. Answers where it ends there, or a negative errno. */
-function copyString(memory: Uint8Array, ptr: number, at: number): number {
+/** Copy the string at `ptr` with its NUL, at most `limit` bytes, to `at` in `scratch`. Answers where it ends there, or a negative errno. */
+function copyString(memory: Uint8Array, ptr: number, at: number, limit = MAX_STRING): number {
   let into = scratch
-  const end = Math.min(memory.length, ptr + MAX_STRING)
+  const end = Math.min(memory.length, ptr + limit)
   for (let from = ptr; from < end; from++) {
     if (at === into.length) {
       into = new Uint8Array(at * 2)
@@ -75,7 +74,7 @@ function copyString(memory: Uint8Array, ptr: number, at: number): number {
     into[at++] = byte
     if (byte === 0) return at
   }
-  return ptr + MAX_STRING > memory.length ? -EFAULT : -E2BIG
+  return ptr + limit > memory.length ? -EFAULT : -E2BIG
 }
 /** Copy a list of strings that ends with a null pointer. `room` is what it may take up. */
 function copyStrings(guest: Guest, list: number, room: number): StringBlock | number {
@@ -95,15 +94,12 @@ function copyStrings(guest: Guest, list: number, room: number): StringBlock | nu
 }
 const sizeOf = (bytes: number, count: number): number => bytes + count * POINTER_BYTES
 
-/** The string at `ptr` as a byte string of less than `limit` bytes. */
+/** The string at `ptr` as a byte string of less than `limit` bytes, which is at most `MAX_STRING`. */
 function text(guest: Guest, ptr: number, limit: number): string | number {
   if (ptr === 0) return -EFAULT
-  const { bytes } = guest
-  const end = Math.min(bytes.length, ptr + limit)
-  let at = ptr
-  while (at < end && bytes[at] !== 0) at++
-  if (at < end) return byteString(bytes, ptr, at - ptr)
-  return ptr + limit > bytes.length ? -EFAULT : -ENAMETOOLONG
+  const end = copyString(guest.bytes, ptr, 0, limit)
+  if (end === -E2BIG) return -ENAMETOOLONG
+  return end < 0 ? end : byteString(scratch, 0, end - 1)
 }
 
 export function readExec(guest: Guest, at: number, size: number): ExecRequest | number {
@@ -149,14 +145,16 @@ export function readSpawn(guest: Guest, at: number, size: number): SpawnRequest 
     signalDefault: defaults === 0 ? 0n : view.getBigUint64(defaults, true),
   }
 }
-/** libc keeps the newest action first. */
+/** libc keeps the newest action first. Their paths take up no more than a list of arguments may. */
 function readActions(guest: Guest, newest: number): readonly FileAction[] | number {
   const actions: FileAction[] = []
+  let room = MAX_STRINGS
   for (let at = newest; at !== 0; at = guest.view.getUint32(at + ActionField.NEXT, true)) {
     if (!guest.holds(at, ActionField.PATH)) return -EFAULT
     const action = readAction(guest, at)
     if (typeof action === "number") return action
-    if (actions.push(action) > MAX_ACTIONS) return -E2BIG
+    if ("path" in action) room -= action.path.length
+    if (room < 0 || actions.push(action) > MAX_ACTIONS) return -E2BIG
   }
   return actions.reverse()
 }

@@ -12,22 +12,23 @@ import {
   TYPE_SHIFT,
   SharedStore,
 } from "../../kernel/core.ts"
-import { Damaged, VolumeError } from "./damage.ts"
+import { Damaged } from "./damage.ts"
 import { SharedDisk } from "./disk.ts"
 import type { DiskFile } from "./disk-file.ts"
 import { eachPlace, firstPageOf, Index, Item } from "./index.ts"
 import { N, NODE_WORDS, TreeNode } from "./node.ts"
-import { R, readRoot, Root } from "./root.ts"
-import { type LogPlace, SegmentLog } from "./segment-log.ts"
+import { Kept } from "./loss.ts"
+import { R, readRoot, readRoots, Root } from "./root.ts"
+import { type Group, type LogPlace, SegmentLog } from "./segment-log.ts"
 import { Space } from "./space.ts"
 import { Tree } from "./tree.ts"
-import { idOf, logPlace, startIndex } from "./volume.ts"
+import { idOf, logPlace, open, startIndex } from "./volume.ts"
 
 /** What a rescued volume does not have any more. */
 export interface Missing {
   /** Nodes of the tree that cannot be read. Each held some 30 files, or more names. */
   nodes: number
-  /** The log was damaged in the middle. All commits after that place are missing. */
+  /** The log has a gap. All commits after that place are missing. */
   isLogCut: boolean
   /** Names whose file is missing, and files whose directory is. Those are in `lost+found` under their numbers. */
   namesWithoutFile: number
@@ -61,18 +62,10 @@ export function rescueVolume(
   at: Layout,
   owner: number,
   file: DiskFile,
-): { disk: SharedDisk; missing: Missing } {
-  const fixed: DiskFile = {
-    read: (into, options) => file.read(into, options),
-    getSize: () => file.getSize(),
-    close: () => file.close(),
-    write: readOnly,
-    truncate: readOnly,
-    flush: readOnly,
-  }
+): Rescued {
+  const fixed = fixedFile(file)
   const words = readRoot(fixed)
   if (!words) throw new Damaged("there is nothing in it")
-  SharedStore.format(memory, at, false)
   const missing: Missing = { nodes: 0, isLogCut: false, namesWithoutFile: 0, filesWithoutName: 0 }
   // Into a new tree in memory, which can take changes wherever the one on disk has holes.
   const index = new Index(Tree.inMemory())
@@ -87,20 +80,105 @@ export function rescueVolume(
       holes,
     )
   missing.nodes = holes.length
-  readLog(fixed, words, index, missing)
+  const { hasGap } = SegmentLog.read(
+    fixed,
+    idOf(words),
+    logPlace(words),
+    words[R.LOG_SAVED]!,
+    (group) => index.apply(group, NOBODY),
+    () => true,
+  )
+  missing.isLogCut = hasGap
   markLost(index.tree, holes, words[R.NEXT_FILE]!)
+  return show(memory, at, owner, fixed, words, index, missing)
+}
+
+/**
+ * Open the commits after a gap, which the mount left out. Only what they say themselves is there, so nothing in it is a
+ * mixture with an older state: a page that none of them wrote answers with an error, and a file or a directory whose
+ * name none of them has is in `lost+found`. Undefined when there are none. Nothing is written.
+ */
+export function rescueLater(
+  memory: SharedArrayBuffer,
+  at: Layout,
+  owner: number,
+  file: DiskFile,
+): Rescued | undefined {
+  const fixed = fixedFile(file)
+  const roots = readRoots(fixed)
+  const groups = roots.length > 0 ? (open(fixed, roots).loss?.later.groups ?? []) : []
+  if (groups.length === 0) return undefined
+  const index = new Index(Tree.inMemory())
+  for (const [i, { number, words }] of groups.entries()) {
+    if (i > 0 && number !== groups[i - 1]!.number + 1) forgetChanged(index, groups.slice(i))
+    index.apply(words, NOBODY)
+  }
+  markLost(index.tree, [{ from: START, to: END }], Infinity)
+  return show(memory, at, owner, fixed, roots[0]!, index, {
+    nodes: 0,
+    isLogCut: true,
+    namesWithoutFile: 0,
+    filesWithoutName: 0,
+  })
+}
+
+/**
+ * One more commit is missing before these. It may have changed the same files, so what is known of them from before that
+ * would not fit. Names stay, and files that these do not touch are whole as they were.
+ */
+function forgetChanged(index: Index, groups: readonly Group[]): void {
+  const changed = new Index(Tree.inMemory())
+  for (const { words } of groups) changed.apply(words, NOBODY)
+  const files = new Set<number>()
+  changed.tree.scan(ROOT_INO, Item.INODE, 0, (file, kind) => {
+    if (kind !== Item.NAME) files.add(file)
+    return true
+  })
+  for (const file of files)
+    if (!index.tree.seek(file, Item.NAME, 0) || index.tree.file !== file) index.drop(file)
+}
+
+export interface Rescued {
+  readonly disk: SharedDisk
+  readonly missing: Missing
+}
+const NOBODY = { placed: () => {}, freed: () => {} }
+const fixedFile = (file: DiskFile): DiskFile => ({
+  read: (into, options) => file.read(into, options),
+  getSize: () => file.getSize(),
+  close: () => file.close(),
+  write: readOnly,
+  truncate: readOnly,
+  flush: readOnly,
+})
+
+/** Mount what was found, so that programs can read it and change nothing. */
+function show(
+  memory: SharedArrayBuffer,
+  at: Layout,
+  owner: number,
+  file: DiskFile,
+  root: Int32Array,
+  index: Index,
+  missing: Missing,
+): Rescued {
   mend(index, missing)
+  SharedStore.format(memory, at, false)
   NameCache.mount(index, memory, at)
-  const space = new Space(fixed)
+  const space = new Space(file)
   const place: LogPlace = { segment: 1, at: 0, group: 0, sum: 0 }
   const disk = new SharedDisk(memory, at, owner, {
     space,
     index,
-    log: new SegmentLog(space, idOf(words), place),
-    root: new Root(fixed, words, false),
+    log: new SegmentLog(space, idOf(root), place),
+    root: new Root(file, root, root),
     mapBlocks: [],
     leftovers: new Int32Array(0),
     isNew: false,
+    loss: undefined,
+    kept: new Kept(space, undefined, []),
+    hasGap: false,
+    highest: 0,
     repeat: readOnly,
   })
   const w = new Int32Array(memory, at.base * 4)
@@ -200,23 +278,6 @@ function markPlaces(tree: Tree, file: number, stretch: number, count: number): v
   if (tree.find(file, Item.BLOCKS, stretch)) eachPlace(tree.words, tree.at, tree.length, use)
   tree.put(file, Item.BLOCKS, stretch, places.length)
   tree.words.set(places, tree.at)
-}
-
-function readLog(file: DiskFile, root: Int32Array, index: Index, missing: Missing): void {
-  const blocks = { placed: () => {}, freed: () => {} }
-  try {
-    const { here } = SegmentLog.read(
-      file,
-      idOf(root),
-      logPlace(root),
-      (group) => index.apply(group, blocks),
-      () => true,
-    )
-    missing.isLogCut = here.group < root[R.LOG_SAVED]!
-  } catch (error) {
-    if (!(error instanceof VolumeError)) throw error
-    missing.isLogCut = true
-  }
 }
 
 /** Make names and files fit together again: every name leads to a file, and every file has a name or was already deleted. */

@@ -17,6 +17,7 @@ import {
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { Item } from "../../../store/disk/index.ts"
 import { rescueVolume } from "../../../store/disk/rescue.ts"
+import { APART } from "../../../store/disk/root.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { setSource } from "../elsewhere.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -200,8 +201,11 @@ test("a file that does not say what its contents are is damage, and one that say
   expect(disk.index.problems()).toEqual([`file ${ino} has 0 words of text, wants ${SOURCE_WORDS}`])
   disk.checkpointAt = 0
   while (disk.step()) continue
-  expect(store.chmod(ROOT_INO, "/", 0o755)).toBe(0)
-  expect(store.sync()).toBe(0)
+  // Until both root records lead to that tree, a mount takes the one before.
+  for (let i = 0; i <= APART; i++) {
+    expect(store.chmod(ROOT_INO, "/", i % 2 === 0 ? 0o755 : 0o700)).toBe(0)
+    expect(store.sync()).toBe(0)
+  }
   const { store: after } = volume(first.file.crashed(() => false))
   expect(after.stat(ROOT_INO, "/bad/tool", true, newStat())).toBe(-Errno.IO)
   expect(after.stat(ROOT_INO, "/bad/other", true, newStat())).toBe(-Errno.IO)

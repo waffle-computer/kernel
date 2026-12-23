@@ -17,7 +17,7 @@
 import { SLOW } from "../../abi/gate.ts"
 import { Access, accessOf, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_UNKNOWN, Open } from "../../abi/wire.ts"
 import { COMPUTED, DentryField as D, HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, OverflowField as O, PERMISSIONS } from "../../files/src/shared/layout.ts"
-import { NAMELESS, UNKNOWN, Who } from "../../files/src/shared/lookup.ts"
+import { NAMELESS, TEXT_LIMIT, UNKNOWN, Who } from "../../files/src/shared/lookup.ts"
 import { MORE } from "../../files/src/shared/shared-store.ts"
 import { Change, OF_OPEN_FILES } from "../../files/src/shared/witness.ts"
 import { FileType, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
@@ -171,14 +171,16 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     return w[HANDLES + w[at + F.Object]! * H.WORDS + H.INODE]!
   }
 
-  function open(slot: number, view: DataView, limit: number, dirfd: number, held: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
+  function open(slot: number, view: DataView, limit: number, isShared: boolean, dirfd: number, held: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
     if (at + length > limit || out + 4 > limit) return EFAULT
     if (length === 0) return ENOENT
     if (length > LONGEST_PATH) return ENAMETOOLONG
-    const dir = base(slot, dirfd, view.getUint8(at), held)
+    const path = isShared ? paths.take(view, at, length) : view
+    const from = isShared ? 0 : at
+    const dir = base(slot, dirfd, path.getUint8(from), held)
     if (dir < 0) return -dir
     const access = accessOf(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
-    const fd = openPath(w[PROCS + slot * P.WORDS + P.Home]!, view, limit, dir, at, length, dirflags & FOLLOW, oflags, access, fdflags, mode, 0)
+    const fd = openPath(w[PROCS + slot * P.WORDS + P.Home]!, path, isShared ? TEXT_LIMIT : limit, dir, from, length, dirflags & FOLLOW, oflags, access, fdflags, mode, 0)
     if (fd < 0) return -fd
     view.setInt32(out, fd, true)
     return 0
@@ -393,6 +395,10 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     drop()
     return 0 - kernel.close(home, fd)
   }
+  /** Whether the inode at `r` goes with its last open file: it is unlinked, or its names have left memory and the disk Worker takes it back. */
+  function isLeaving(r: number): boolean {
+    return w[r + I.NLINK] === 0 || (w[r + I.NAMED] === 0 && w[r + I.MODE]! >>> 16 !== FileType.DIR)
+  }
   /** An errno. */
   function close(home: number, fd: number): number {
     const at = PROCS + home * P.WORDS + P.Fds + fd
@@ -419,14 +425,17 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     if (!isStored(kind) || w[f + F.Watches] !== 0 || files.hears(Change.CLOSED_WRITER | Change.CLOSED_READER)) return closeThere(home, fd)
     const handle = w[f + F.Object]!
     const h = HANDLES + handle * H.WORDS
-    const r = INODES + w[h + H.INODE]! * I.WORDS
+    const ino = w[h + H.INODE]!
+    // A file of `/proc` has no inode to count in.
+    if (ino >= COMPUTED || w[h + H.FLOCK] !== 0) return closeThere(home, fd)
+    const r = INODES + ino * I.WORDS
     const opens = w[r + I.OPENS]!
-    if (w[h + H.FLOCK] !== 0 || (opens === 1 && w[r + I.NLINK] === 0)) return closeThere(home, fd)
+    if (opens === 1 && isLeaving(r)) return closeThere(home, fd)
     const free = w[HEAD + Head.HANDLE_FREE]!
     w[LOG + 4] = f + F.Kind
     w[LOG + 5] = kind
     w[LOG + 6] = h + H.INODE
-    w[LOG + 7] = w[h + H.INODE]!
+    w[LOG + 7] = ino
     w[LOG + 8] = HEAD + Head.HANDLE_FREE
     w[LOG + 9] = free
     w[LOG + 10] = r + I.OPENS
@@ -445,14 +454,16 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
   }
 
   /** An errno, or something above all of them, see `isElsewhere`. */
-  function stat(slot: number, view: DataView, limit: number, dirfd: number, held: number, flags: number, at: number, length: number, out: number, size: number): number {
+  function stat(slot: number, view: DataView, limit: number, isShared: boolean, dirfd: number, held: number, flags: number, at: number, length: number, out: number, size: number): number {
     if (size !== STAT_BYTES) return EINVAL
     if (at + length > limit || out + STAT_BYTES > limit) return EFAULT
     if (length === 0) return ENOENT
     if (length > LONGEST_PATH) return ENAMETOOLONG
-    const dir = base(slot, dirfd, view.getUint8(at), held)
+    const path = isShared ? paths.take(view, at, length) : view
+    const from = isShared ? 0 : at
+    const dir = base(slot, dirfd, path.getUint8(from), held)
     if (dir < 0) return -dir
-    const ino = known(view, limit, dir, at, length, flags & FOLLOW)
+    const ino = known(path, isShared ? TEXT_LIMIT : limit, dir, from, length, flags & FOLLOW)
     if (ino < 0) return -ino
     if (ino >= COMPUTED) return -UNTOLD
     const record = (ino % RECORDS) * Record.WORDS

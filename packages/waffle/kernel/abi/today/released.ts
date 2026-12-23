@@ -7,7 +7,6 @@ import { BLOCK, type Calls, ChildEvent, SignalInfo, Stat } from "../calls.ts"
 import type { AnyImport } from "../imports.ts"
 import { type BlockingImport, Restart, type Seat } from "../placement.ts"
 import {
-  byteString,
   ChildCode,
   EACCES,
   EAGAIN,
@@ -78,9 +77,9 @@ export function releasedImports<P>(
     return 1
   }
   function access(ptr: number, len: number, cwd: number, cwdLen: number): number {
-    if (!guest.holds(ptr >>> 0, len) || !guest.holds(cwd >>> 0, cwdLen)) return -EFAULT
-    const path = byteString(guest.bytes, ptr >>> 0, len)
-    const dir = byteString(guest.bytes, cwd >>> 0, cwdLen)
+    if (!guest.holds(ptr >>> 0, len >>> 0) || !guest.holds(cwd >>> 0, cwdLen >>> 0)) return -EFAULT
+    const path = guest.path(ptr, len)
+    const dir = guest.path(cwd, cwdLen)
     if (path === "") return -EINVAL
     const stat = new Stat()
     const errno = calls.stat(

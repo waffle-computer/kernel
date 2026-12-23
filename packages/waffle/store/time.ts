@@ -18,6 +18,7 @@ export const highOf = (ms: number): number =>
 /** `ms` can have a fraction. */
 export const nsOf = (ms: number): bigint =>
   BigInt(Math.floor(ms)) * 1_000_000n + BigInt(Math.floor((ms % 1) * NS_PER_MS))
+export const msAt = (words: Int32Array, at: number): number => Number(nsAt(words, at) / 1_000_000n)
 export const nsAt = (words: Int32Array, at: number): bigint =>
   (BigInt(words[at + 1]!) << 32n) | BigInt(words[at]! >>> 0)
 export function putNs(words: Int32Array, at: number, ns: bigint): void {

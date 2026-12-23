@@ -472,6 +472,7 @@ export class LaneHost extends Host {
     p.next = undefined
     guest.bind({ buffer: runner.lane.window } as unknown as WebAssembly.Memory)
     seat.proc = p
+    p.isWatched = guest.isShared
     p.hears = true
     seat.dispatch = () => this.dispatch(runner, p)
     runner.task = p

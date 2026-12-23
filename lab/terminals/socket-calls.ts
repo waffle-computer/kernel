@@ -2,7 +2,7 @@
 import { BLOCK, GONE } from "../abi/calls.ts"
 import { type BlockingImport, Restart, type Seat, type SystemCall } from "../abi/placement.ts"
 import {
-  EADDRINUSE, EAFNOSUPPORT, EALREADY, EBADF, ECONNREFUSED, EEXIST, EFAULT, EINPROGRESS, EINTR, EINVAL, ENOPROTOOPT, ENOTCONN, ENOTSOCK, ENOTSUP, EPIPE, EPROTONOSUPPORT, type Guest,
+  EADDRINUSE, EAFNOSUPPORT, EALREADY, EBADF, ECONNREFUSED, EEXIST, EFAULT, EINPROGRESS, EINTR, EINVAL, ENAMETOOLONG, ENOPROTOOPT, ENOTCONN, ENOTSOCK, ENOTSUP, EPIPE, EPROTONOSUPPORT, type Guest, PATH_MAX,
 } from "../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
 import { newStat, ROOT_INO } from "../files/src/store.ts"
@@ -62,6 +62,8 @@ const RING_BYTES = 65536
 const LOOPBACK4 = 127
 const INET4_BYTES = 7
 const INET6_BYTES = 23
+/** A domain and a path. */
+const LONGEST_ADDRESS = 1 + PATH_MAX
 const SLASH = 47
 const LINGER_BYTES = 8
 const TIME_BYTES = 16
@@ -88,7 +90,7 @@ function hostBytes(domain: Domain, port: number, isAny: boolean, host: Uint8Arra
   return wire
 }
 const isZero = (bytes: Uint8Array): boolean => bytes.every((byte) => byte === 0)
-/** Reads the address of the wire form, or answers an errno. */
+/** Reads the address of the wire form, or answers an errno. The bytes are nobody else's. */
 function parse(bytes: Uint8Array, out: Address): number {
   out.port = out.inode = out.named = 0
   out.name = bytes.subarray(0, 0)
@@ -96,7 +98,7 @@ function parse(bytes: Uint8Array, out: Address): number {
     out.domain = Domain.UNIX
     out.isLocal = true
     out.isAny = false
-    out.name = bytes.slice(1)
+    out.name = bytes.subarray(1)
     return 0
   }
   const isV4 = bytes[0] === Domain.INET4
@@ -105,7 +107,7 @@ function parse(bytes: Uint8Array, out: Address): number {
   out.domain = isV4 ? Domain.INET4 : Domain.INET6
   out.port = (bytes[1]! << 8) | bytes[2]!
   const host = bytes.subarray(3, isV4 ? INET4_BYTES : INET6_BYTES - 4)
-  out.host = host.slice()
+  out.host = host
   out.isAny = isZero(host)
   const isLoopback6 = !isV4 && isZero(host.subarray(0, 15)) && host[15] === 1
   const isMapped = !isV4 && isZero(host.subarray(0, 10)) && host[10] === 0xff && host[11] === 0xff && host[12] === LOOPBACK4
@@ -183,8 +185,10 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
   // Addresses
 
   function readAddress(at: number, length: number): number {
+    length >>>= 0
     if (!guest.holds(at, length)) return EFAULT
-    return length === 0 ? EINVAL : parse(guest.bytes.subarray(at, at + length), address)
+    if (length === 0) return EINVAL
+    return length > LONGEST_ADDRESS ? ENAMETOOLONG : parse(guest.bytes.slice(at, at + length), address)
   }
   const isPath = (): boolean => address.domain === Domain.UNIX && address.name.length > 0 && address.name[0] !== 0
   /** The name up to its first zero. */

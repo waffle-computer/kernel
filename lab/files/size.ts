@@ -23,7 +23,7 @@ const root = (await $`git rev-parse --show-toplevel`.text()).trim()
 for (const commit of process.argv.slice(2).concat("HEAD")) {
   const scratch = await mkdtemp(join(tmpdir(), "disk-size-"))
   try {
-    await $`git -C ${root} archive ${commit} lab | tar -x -C ${scratch}`.quiet()
+    await $`git -C ${root} archive ${commit} lab packages/waffle | tar -x -C ${scratch}`.quiet()
     await report(commit.slice(0, 9), join(scratch, "lab"))
   } finally {
     await rm(scratch, { recursive: true, force: true })

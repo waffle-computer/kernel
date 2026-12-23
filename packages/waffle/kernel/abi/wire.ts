@@ -103,7 +103,8 @@ export enum ChildCode {
 
 /** Linux's limit for `readv` and `writev`. A longer list is an error, and so is one of things to poll: the kernel goes through both in one go. */
 export const MOST_PIECES = 1024
-/** Guest linear memory. Growing detaches the buffer, which shows as a zero-length view. */
+/** A path with its NUL. */
+export const PATH_MAX = 4096
 /** Where the size of a shared memory is written, in pages. It changes after the memory itself has grown. */
 export interface SharedSize {
   readonly words: Int32Array
@@ -111,8 +112,28 @@ export interface SharedSize {
 }
 const PAGE = 65536
 
+/**
+ * The memory of a program, whose buffer another one replaces when a private memory grows.
+ *
+ * It is not ours. Another thread of the program can change it at any moment, and so can the script at the other end of a
+ * lane. While a call waits, a signal handler can. So this holds for all code that an import runs:
+ *
+ * 1. Each word is read once, into a value of our own. That value is checked, and only that value is used. Nothing that was
+ *    checked is read again, and nothing that was counted is counted on: a list, a path or a record is copied first.
+ * 2. A call that is made again after a wait reads and checks all of it again. What it has kept, such as `seat.progress`,
+ *    need not fit what is there now.
+ * 3. Nobody gets more of a buffer of ours that programs share than this call has put into it. The number of bytes that were
+ *    copied says how much that is, and not the number that was expected.
+ * 4. What is written into a program's memory has been seen by it. So what still has to be checked goes into a buffer of
+ *    ours first, or it is copied under the lock.
+ *
+ * `isShared` is false when nobody else can run during a call. Only then may a path stay where it is while it is looked up.
+ * `lab/isolation/once.test.ts` makes every call on a memory that changes with each read.
+ */
 export class Guest {
   memory!: WebAssembly.Memory
+  /** Others can change this memory during a call. */
+  isShared = false
   private u8 = new Uint8Array(0)
   private dv = new DataView(new ArrayBuffer(0))
   private i32 = new Int32Array(0)
@@ -123,6 +144,7 @@ export class Guest {
   bind(memory: WebAssembly.Memory, size?: SharedSize): void {
     this.memory = memory
     this.size = size
+    this.isShared = memory.buffer instanceof SharedArrayBuffer
     this.refresh()
   }
   private refresh(): void {
@@ -154,6 +176,10 @@ export class Guest {
   /** Whether `length` bytes at `ptr` are inside the memory. Both are unsigned already. */
   holds(ptr: number, length: number): boolean {
     return ptr + length <= this.bytes.length
+  }
+  /** A path as a string of our own. The store refuses what fills `PATH_MAX`, so there is no need to read more than that. */
+  path(ptr: number, length: number): string {
+    return byteString(this.bytes, ptr >>> 0, Math.min(length >>> 0, PATH_MAX))
   }
 }
 

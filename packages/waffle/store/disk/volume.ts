@@ -16,24 +16,33 @@ import {
   Words,
   SharedStore,
 } from "../../kernel/core.ts"
-import { Damaged } from "./damage.ts"
+import { Damaged, VolumeError } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"
 import type { DiskFile } from "./disk-file.ts"
 import { contentsLeft, Index, Item, type Run } from "./index.ts"
+import { Kept, type Loss, lossIn, lostAll, writeLoss } from "./loss.ts"
 import { TreeNode } from "./node.ts"
 import { nodeReader } from "./node-reader.ts"
-import { firstRoot, R, readRoot, Root } from "./root.ts"
-import { type LogId, type LogPlace, SegmentLog } from "./segment-log.ts"
-import { SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
+import { firstRoot, hasRemains, leadsToSame, R, readRoots, Root } from "./root.ts"
+import {
+  type Group,
+  type LogId,
+  type LogPlace,
+  NUMBERS_LEFT_OUT,
+  type Reader,
+  SegmentLog,
+} from "./segment-log.ts"
+import { reserveFor, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
 
 /**
  * The disk Worker's part of opening a volume, which is one file: get `memory` ready for it, or make it new. Reads the log
  * and what that changes in the tree, and of the contents only those that came with the last commit. Names come when a
- * program needs them. May make the file longer, but writes nothing. Throws a `VolumeError` for a
- * file that is something else, or damaged, or of a version it does not know. For volumes in memory it keeps `places`
- * pages that the cache has no room for.
+ * program needs them. May make the file longer, but writes nothing. When saved commits are missing it goes back to the
+ * last one before them, and `loss` tells. Throws a `VolumeError` for a file that is something else, or of a version it
+ * does not know, or in which no root record leads to a tree. For volumes in memory it keeps `places` pages that the
+ * cache has no room for.
  */
 export function openVolume(
   memory: SharedArrayBuffer,
@@ -44,8 +53,8 @@ export function openVolume(
 ): SharedDisk {
   SharedStore.format(memory, at, false)
   const w = new Int32Array(memory, at.base * 4)
-  const words = readRoot(file)
-  const found = words ? mount(file, words) : create(file)
+  const roots = readRoots(file)
+  const found = roots.length > 0 ? open(file, roots) : create(file)
   const leftovers = new Words()
   if (found.index.tree.find(ROOT_INO, Item.INODE, 0)) NameCache.mount(found.index, memory, at)
   else putInode(leftovers, w, new Float64Array(memory, at.base * 4), at, ROOT_INO, NO_CUT)
@@ -73,9 +82,13 @@ function create(file: DiskFile): Found {
   const segment = space.takeSegment()
   space.freeSegment(segment)
   const words = firstRoot(segment * SEGMENT_BLOCKS)
-  const log = new SegmentLog(space, idOf(words), { segment, at: 0, group: 0, sum: 0 })
+  const place = { segment, at: 0, group: 0, sum: 0 }
+  const log = new SegmentLog(space, idOf(words), place)
+  const loss = hasRemains(file) ? lostAll(place) : undefined
+  writeLoss(words, loss)
   const tree = new Tree(nodeReader(file), TreeNode.empty(0), 1)
-  const root = new Root(file, words, true)
+  const root = new Root(file, words)
+  const kept = new Kept(space, undefined, [])
   return {
     space,
     log,
@@ -83,11 +96,50 @@ function create(file: DiskFile): Found {
     root,
     mapBlocks: [],
     isNew: true,
+    loss,
+    highest: 0,
+    hasGap: false,
+    kept,
     repeat: (unlogged) => repeat(file, root, log, unlogged),
   }
 }
 
-function mount(file: DiskFile, words: Int32Array): Found {
+/**
+ * Both records can lead to different trees: a new tree is written, and flushed, before the first record names it, and only
+ * some commits later the second one does. Until then nothing of the old tree and of the log since is given up. So the
+ * older record leads to the same state, and what it needs has been on the disk for longer. Only when that way has a gap
+ * the newer record is tried, and then its tree must be whole: the log no longer says what is in it. Also when the old
+ * tree and its log have to go, because whoever goes on with the older record writes over the newer one.
+ */
+export function open(file: DiskFile, [newest, older]: readonly Int32Array[]): Found {
+  if (!older || leadsToSame(newest!, older)) return mount(file, newest!, newest!, older)
+  const before = attempt(() => mount(file, older, newest!, older))
+  if (before && !before.hasGap && !isShort(before)) return before
+  const now = attempt(() => {
+    const found = mount(file, newest!, newest!)
+    found.index.tree.scan(0, 0, 0, () => true)
+    return found
+  })
+  if (!now) return before ?? mount(file, newest!, newest!)
+  const leadsFurther = before && now.hasGap && (!before.hasGap || before.log.group > now.log.group)
+  return leadsFurther ? before : now
+}
+/** The same as in `SharedDisk`: a page that lives for a few commits only never finishes a new tree otherwise. */
+function isShort({ space, index, mapBlocks, log }: Found): boolean {
+  space.reserve = reserveFor(index.tree.nodes + mapBlocks.length)
+  return log.isLong || space.ensure(0) !== 0
+}
+function attempt(work: () => Found): Found | undefined {
+  try {
+    return work()
+  } catch (error) {
+    if (error instanceof VolumeError) return undefined
+    throw error
+  }
+}
+
+/** `words` is the root record to open. `older` is the older one of the two, unless this mount is because of what that lacks. */
+function mount(file: DiskFile, words: Int32Array, newest: Int32Array, older?: Int32Array): Found {
   const space = new Space(file)
   const mapBlocks = readMap(file, space, { block: words[R.MAP]!, sum: words[R.MAP_SUM]! })
   const read = nodeReader(file)
@@ -102,20 +154,31 @@ function mount(file: DiskFile, words: Int32Array): Found {
     placed: (block: number, count: number) => space.markRun(block, count),
     freed: (block: number) => space.release(block),
   }
+  const saved = Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!)
+  const id = idOf(words)
+  const isWhole = (group: Int32Array): boolean =>
+    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
   const found = SegmentLog.read(
     file,
-    idOf(words),
+    id,
     place,
+    saved,
     (group) => index.apply(group, blocks),
-    (group) => contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined),
+    isWhole,
   )
-  if (found.here.group < words[R.LOG_SAVED]!)
-    throw new Damaged(
-      `the log ends at commit ${found.here.group}, and ${words[R.LOG_SAVED]} was saved`,
-    )
-  const log = new SegmentLog(space, idOf(words), place, found)
+  const log = new SegmentLog(space, id, place, found)
+  const highest = Math.max(saved, found.later.seen, found.here.group)
+  const loss = lossOf(found, highest, index, lossIn(file, id, newest))
+  if (found.hasGap)
+    index.nextFile = numberAfterGap(index, found.later.groups.concat(loss?.later.groups ?? []))
+  const kept = new Kept(space, loss?.later, log.segments)
   space.fit()
-  const root = new Root(file, words, false)
+  const { hasGap } = found
+  const root = new Root(file, words, newest, older)
+  writeLoss(root.words, loss)
+  // With a gap, something after the last commit proves that a flush has returned for it.
+  const again = (unlogged: readonly Int32Array[]): void =>
+    log.group === found.here.group && hasGap ? root.repeat() : repeat(file, root, log, unlogged)
   return {
     space,
     log,
@@ -123,8 +186,33 @@ function mount(file: DiskFile, words: Int32Array): Found {
     root,
     mapBlocks,
     isNew: false,
-    repeat: (unlogged) => repeat(file, root, log, unlogged),
+    loss,
+    highest,
+    hasGap,
+    kept,
+    repeat: again,
   }
+}
+
+/**
+ * Files that were made in the commits after a gap, or in the missing ones, have numbers that nothing here knows of. A new
+ * file must not get one of them, or a rescue could give one file the contents of another.
+ */
+function numberAfterGap(index: Index, groups: readonly Group[]): number {
+  const later = new Index(Tree.inMemory())
+  for (const { words } of groups) later.apply(words, { placed: () => {}, freed: () => {} })
+  return Math.max(index.nextFile, later.nextFile) + NUMBERS_LEFT_OUT
+}
+
+/** What to tell the page: of this gap or, when nothing after it can be read, of one that nobody has seen yet. */
+function lossOf(
+  { hasGap, later, here }: Reader,
+  seen: number,
+  index: Index,
+  known: Loss | undefined,
+): Loss | undefined {
+  if (!hasGap || (known && later.groups.length === 0)) return known
+  return { place: here, seen, since: index.latest.slice(), later }
 }
 
 function repeat(

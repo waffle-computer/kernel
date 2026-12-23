@@ -2,7 +2,7 @@
 import type { StringBlock } from "../abi/calls.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { E2BIG, EFAULT, ENOSYS, type Guest, writeNs } from "../abi/wire.ts"
+import { E2BIG, EFAULT, EINVAL, ENOSYS, type Guest, MOST_PIECES, writeNs } from "../abi/wire.ts"
 import { sleep } from "../core.ts"
 import { moveRequest } from "./exec-move.ts"
 import { L, type LaneBuffers, Reply, ring, Special, Turn, WINDOW_START } from "./layout.ts"
@@ -292,28 +292,25 @@ export class Caller implements LaneCalls {
     return this.pull(index)
   }
 
-  /** The bytes that a list of buffers has room for, or -1 when the list or a buffer is not in memory. */
-  private total(iovs: number, count: number): number {
+  /** The address and the length of each buffer of a list, read once, see `Guest`. Or an errno. A handler can change the list while the call waits. */
+  private buffers(iovs: number, count: number): Uint32Array | number {
     const { guest } = this
-    if (!guest.holds(iovs, count * IOVEC_BYTES)) return -1
-    let sum = 0
-    for (let at = iovs, end = iovs + count * IOVEC_BYTES; at < end; at += IOVEC_BYTES) {
-      const length = guest.view.getUint32(at + 4, true)
-      if (!guest.holds(guest.view.getUint32(at, true), length)) return -1
-      sum += length
-    }
-    return sum
+    if (count >>> 0 > MOST_PIECES) return EINVAL
+    if (!guest.holds(iovs, count * IOVEC_BYTES)) return EFAULT
+    const list = new Uint32Array(guest.bytes.slice(iovs, iovs + count * IOVEC_BYTES).buffer)
+    for (let i = 0; i < list.length; i += 2) if (!guest.holds(list[i]!, list[i + 1]!)) return EFAULT
+    return list
   }
   /** Copies `length` bytes between the window and a list of buffers, from byte `skip` of the list on. */
-  private spread(iovs: number, skip: number, length: number, at: number, into: boolean): void {
-    const { bytes, view } = this.guest
-    for (let iov = iovs; length > 0; iov += IOVEC_BYTES) {
-      const size = view.getUint32(iov + 4, true)
+  private spread(list: Uint32Array, skip: number, length: number, at: number, into: boolean): void {
+    const { bytes } = this.guest
+    for (let i = 0; length > 0; i += 2) {
+      const size = list[i + 1]!
       if (skip >= size) {
         skip -= size
         continue
       }
-      const ptr = view.getUint32(iov, true) + skip
+      const ptr = list[i]! + skip
       const part = Math.min(size - skip, length)
       if (into) bytes.set(this.window.subarray(at, at + part), ptr)
       else this.window.set(bytes.subarray(ptr, ptr + part), at)
@@ -367,8 +364,9 @@ export class Caller implements LaneCalls {
     out: number,
     place?: Place,
   ): number {
-    const total = this.total(iovs, count)
-    if (total < 0) return EFAULT
+    const list = this.buffers(iovs, count)
+    if (typeof list === "number") return list
+    const total = roomOf(list)
     let done = 0
     do {
       const bytes = Math.min(total - done, this.largest)
@@ -377,7 +375,7 @@ export class Caller implements LaneCalls {
       const errno = this.ask(index)
       if (errno !== 0 && done === 0) return errno
       const moved = errno === 0 ? this.view.getUint32(WINDOW_START, true) : 0
-      this.spread(iovs, done, moved, at, true)
+      this.spread(list, done, moved, at, true)
       done += moved
       if (moved < bytes) break
     } while (done < total && this.isRegular(fd))
@@ -392,14 +390,15 @@ export class Caller implements LaneCalls {
     out: number,
     place?: Place,
   ): number {
-    const total = this.total(iovs, count)
-    if (total < 0) return EFAULT
+    const list = this.buffers(iovs, count)
+    if (typeof list === "number") return list
+    const total = roomOf(list)
     let done = 0
     do {
       const bytes = Math.min(total - done, this.largest)
       const at = this.piece(fd, bytes)
       place?.(WINDOW_START, done)
-      this.spread(iovs, done, bytes, at, false)
+      this.spread(list, done, bytes, at, false)
       const errno = this.ask(index)
       if (errno !== 0 && done === 0) return errno
       const moved = errno === 0 ? this.view.getUint32(WINDOW_START, true) : 0
@@ -411,6 +410,12 @@ export class Caller implements LaneCalls {
   }
 }
 
+/** How many bytes all buffers of a list have room for. */
+function roomOf(list: Uint32Array): number {
+  let sum = 0
+  for (let i = 1; i < list.length; i += 2) sum += list[i]!
+  return sum
+}
 function sizes(
   guest: Guest,
   { count, bytes }: StringBlock,

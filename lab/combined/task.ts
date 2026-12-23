@@ -84,6 +84,8 @@ export class Task {
   ticket = 0
   /** Its process has or had more than one thread. */
   threaded = false
+  /** Others can look at its memory during a call, see `Guest.isShared`. So nothing is copied there that may turn out to be wrong. */
+  isWatched = false
   /**
    * The descriptors that its call has looked up, and the open files that they were then. Those stay open until the call is
    * over. The tables know them too, as `P.Uses`. Empty when the process has one thread.

@@ -14,6 +14,7 @@ import {
 } from "../../kernel/core.ts"
 import type { TreeNode } from "../../../store/disk/node.ts"
 import { rescueVolume } from "../../../store/disk/rescue.ts"
+import { APART, R, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { setSource } from "../elsewhere.ts"
@@ -74,6 +75,28 @@ test("after a flush that failed nothing more is said to be saved, and the next o
   }
 })
 
+test("a root record that a failed flush has forgotten is written again by the next owner", () => {
+  const file = new MemoryFile()
+  const first = volume(file)
+  put(first.store, "/a", 1)
+  expect(first.store.sync()).toBe(0)
+  const second = volume(file)
+  put(second.store, "/b", 2)
+  file.flush = () => {
+    if (file.flushes > flushes) file.forget()
+    if (file.flushes > flushes) throw new Error("input/output error")
+    MemoryFile.prototype.flush.call(file)
+  }
+  const { flushes } = file
+  expect(second.store.sync()).toBe(-Errno.IO)
+  file.flush = MemoryFile.prototype.flush
+  const third = volume(file)
+  put(third.store, "/c", 3)
+  expect(third.store.sync()).toBe(0)
+  const numbers = (from: MemoryFile): number[] => readRoots(from).map((root) => root[R.GENERATION]!)
+  expect(numbers(file.crashed(() => false))).toEqual(numbers(file))
+})
+
 const ELSEWHERE = new Int32Array(SOURCE_WORDS).fill(4711)
 /** A volume with 500 files and one large file, whose tree is on disk and not in memory. `pieces` pages of that one lie far apart. */
 function withTree(pieces = 4): { file: MemoryFile; nodes: TreeNode[] } {
@@ -95,9 +118,11 @@ function withTree(pieces = 4): { file: MemoryFile; nodes: TreeNode[] } {
   disk.checkpointAt = 0
   while (disk.checkpoints === 0) disk.step()
   disk.checkpointAt = 1 << 30
-  // The other place of the root record. Not a new file, whose inode would go into the last node.
-  put(store, "/file-0", 0)
-  expect(store.sync()).toBe(0)
+  // Until both root records lead to this tree. Not a new file, whose inode would go into the last node.
+  for (let i = 0; i <= APART; i++) {
+    put(store, "/file-0", 0)
+    expect(store.sync()).toBe(0)
+  }
   const nodes: TreeNode[] = []
   disk.index.tree.each((node) => void (node.block !== 0 && nodes.push(node)))
   return { file, nodes }
@@ -187,7 +212,7 @@ test("a log that is damaged in the middle can be read up to there", () => {
     expect(store.sync()).toBe(0)
   }
   file.data[starts[3]! + 40]! ^= 1
-  expect(() => volume(file)).toThrow("damaged")
+  expect(volume(file).disk.loss?.seen).toBe(5)
   const at = layoutOf({ inodes: 1024, dentries: 2048, handles: 32, pages: PAGES })
   const memory = new SharedArrayBuffer(at.bytes)
   const rescued = rescueVolume(memory, at, 9, file)

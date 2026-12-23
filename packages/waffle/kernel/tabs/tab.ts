@@ -210,7 +210,12 @@ export class Tab {
   /** Another tab has written while this one was away. What this one had in memory is older, so its programs end. */
   private async startOver(): Promise<void> {
     this.story.push("another tab went on with these files, so the programs of this tab have ended")
+    const { system } = this
     await this.endSystem()
+    if (system?.isCutShort)
+      return this.startAgain(
+        "a Worker stood still in the middle of a change, so the disk Worker starts anew too",
+      )
     await this.lead({ news: DiskNews.MINE, lockAt: Date.now(), openAt: Date.now() })
   }
   /** The disk Worker ended by itself. */

@@ -11,6 +11,7 @@ import {
   LOAD_ROOM,
   LoadField,
   LoadState,
+  LossState,
   type PageLoader,
   sleep,
 } from "../../kernel/core.ts"
@@ -131,6 +132,7 @@ class DiskLoop {
     // needed or too many changed pages should.
     Atomics.store(w, Head.DISK_IDLE, unsaved ? DiskState.GATHERING : DiskState.IDLE)
     disk.serveLoads()
+    if (Atomics.load(w, Head.LOSS) === LossState.SEEN) disk.forgetLoss()
     const left = timeLeft(w, unsaved, this.calm)
     if (left > 0 && this.isCrowded()) return disk.putDown()
     if (left > 0) {

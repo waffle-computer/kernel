@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 /** The one Worker that touches OPFS. It mounts the volume, then saves changes and brings pages in for everybody. */
 import { VolumeFile } from "../../store/disk/disk-file.ts"
+import { lostSince } from "../../store/disk/disk-hold.ts"
 import { runDisk } from "../../store/disk/disk-loop.ts"
 import { holdLife, holdVolume } from "../../store/disk/disk-watch.ts"
 import { type KernelLayout, type BellOf, Kernel, DISK_OWNER } from "../core.ts"
@@ -26,9 +27,9 @@ export interface DiskSetup {
   readonly bell?: BellOf | undefined
 }
 
-/** To the page. */
+/** To the page. `lostSince`: commits that were saved after this time are missing, in ms since 1970. */
 export type FromDisk =
-  | { readonly ready: number }
+  | { readonly ready: number; readonly lostSince: number | undefined }
   | { readonly error: string }
   | { readonly otherLocks: true }
 const post = (message: FromDisk): void => postMessage(message)
@@ -50,8 +51,8 @@ addEventListener("message", async ({ data }: MessageEvent<DiskSetup>) => {
     if (checkpointAt) disk.checkpointAt = checkpointAt
     disk.onAnswered = () => tables.wakeDiskWaiters()
     disk.lock.onDropped = tables.mutex.onDropped
-    post({ ready: performance.now() - started })
     const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    post({ ready: performance.now() - started, lostSince: lostSince(w) })
     await runDisk({
       w,
       at,

@@ -12,7 +12,6 @@ import {
   Stat,
   type StringBlock,
 } from "./calls.ts"
-import { PATH_MAX } from "./exec-request.ts"
 import { readAnyExec, readAnySpawn } from "./today/exec-json.ts"
 import {
   type BlockingImport,
@@ -222,9 +221,7 @@ export function makeImports<P>(
   const fdstat = new FdStat()
   const info = new SignalInfo()
   const code = resultOf
-  /** The store refuses what fills `PATH_MAX`, so there is no need to read more than that. */
-  const path = (ptr: number, len: number): string =>
-    byteString(guest.bytes, ptr >>> 0, Math.min(len >>> 0, PATH_MAX))
+  const path = (ptr: number, len: number): string => guest.path(ptr, len)
   const store = (ptr: number, result: number): number => {
     if (result < 0) return -result
     guest.view.setUint32(ptr >>> 0, result, true)
@@ -283,7 +280,8 @@ export function makeImports<P>(
       if (!guest.holds(at, IOVEC_BYTES)) return endMove(out, EFAULT)
       const ptr = guest.view.getUint32(at, true)
       const len = guest.view.getUint32(at + 4, true)
-      if (skip >= len && (len > 0 || count > 1)) {
+      // After a wait the list can be another one, also a shorter one than what was moved.
+      if (skip >= len && (skip > 0 || count > 1)) {
         skip -= len
         continue
       }
@@ -451,13 +449,19 @@ export function makeImports<P>(
     return -EINTR
   }
 
-  function pollEntries(ptr: number, count: number): { entries: PollEntry[]; timeout: number } {
+  /** `tags` says what each of the `count` things is, for the answer. */
+  function pollEntries(
+    ptr: number,
+    count: number,
+  ): { entries: PollEntry[]; tags: Uint8Array; timeout: number } {
     const view = guest.view
     const entries: PollEntry[] = []
+    const tags = new Uint8Array(count)
     let timeout = Infinity
     for (let i = 0; i < count; i++) {
       const at = ptr + i * Sub.BYTES
       const tag = view.getUint8(at + 8)
+      tags[i] = tag
       if (tag !== Sub.CLOCK) {
         entries.push({
           fd: view.getUint32(at + 16, true),
@@ -472,7 +476,7 @@ export function makeImports<P>(
       const absolute = (view.getUint16(at + 40, true) & 1) !== 0
       timeout = Math.min(timeout, absolute ? ms - performance.timeOrigin : performance.now() + ms)
     }
-    return { entries, timeout }
+    return { entries, tags, timeout }
   }
   const poll = (inPtr: number, outPtr: number, count: number, eventsPtr: number): number =>
     pollUnder(false, inPtr, outPtr, count, eventsPtr)
@@ -488,7 +492,7 @@ export function makeImports<P>(
     if (count === 0 || count >>> 0 > MOST_PIECES) return EINVAL
     if (!guest.holds(inPtr, count * Sub.BYTES) || !guest.holds(outPtr, count * Sub.EVENT_BYTES))
       return EFAULT
-    const { entries, timeout } = pollEntries(inPtr, count)
+    const { entries, tags, timeout } = pollEntries(inPtr, count)
     if (seat.deadline === NO_DEADLINE) seat.deadline = timeout
     const ready = calls.poll(seat.proc, entries, seat.deadline, isMasked)
     if (ready === BLOCK) return BLOCK
@@ -498,7 +502,7 @@ export function makeImports<P>(
     let nextEntry = 0
     for (let i = 0; i < count; i++) {
       const at = inPtr + i * Sub.BYTES
-      const tag = view.getUint8(at + 8)
+      const tag = tags[i]!
       const watched = tag === Sub.CLOCK ? undefined : entries[nextEntry++]!
       if (watched ? watched.revents === 0 : ready > 0) continue
       const to = outPtr + events++ * Sub.EVENT_BYTES

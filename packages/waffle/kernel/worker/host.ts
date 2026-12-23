@@ -12,6 +12,7 @@ import {
   newStat,
   OpenFlag,
   ROOT_INO,
+  type StoreStat as Stat,
   Time,
   CombinedCalls,
   type Lifecycle,
@@ -357,9 +358,16 @@ export abstract class Host implements Lifecycle {
       files.actFor(0, 0)
       return files.stat(ROOT_INO, path, true, stat)
     })
-    const program = errno === 0 && stat.aux !== 0 ? this.image.find(stat.source) : NONE
+    const program = errno === 0 ? await this.programOfFile(path, stat) : NONE
     if (program === NONE) throw new Error(`no program ${path}: ${errno}`)
     return this.programFor(this.image.entries[program]!.name)
+  }
+  /** The program of the image that this file is, also when main's kernel has brought its contents into the volume. */
+  private async programOfFile(path: string, { type, aux, source, size }: Stat): Promise<number> {
+    if (type !== FileType.FILE) return NONE
+    return aux !== 0
+      ? this.image.find(source)
+      : this.image.indexOf(await this.files.get(path, size))
   }
   /** The same by its name in the image. */
   async programFor(name: string): Promise<Program> {
@@ -483,8 +491,9 @@ export abstract class Host implements Lifecycle {
   }
   /** Bind an image to a process and make its signal handlers callable. */
   protected occupy(image: Image, p: Task): void {
-    const { seat } = image.place
+    const { seat, guest } = image.place
     seat.proc = p
+    p.isWatched = guest.isShared
     p.image = image
     if (seat.dispatch) return
     const dispatch = image.exports.__waffle_signal_dispatch

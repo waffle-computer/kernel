@@ -57,8 +57,10 @@ const IOVEC_BYTES = 8
 const DIRENT_BYTES = 24
 /** Listing so many bytes takes as long as a short call. */
 const LISTED_PER_CALL = 128
-/** Reused for writes in pieces. Nothing in it outlives the call. */
+/** Reused for writes in pieces. Nothing in it outlives the call, and nobody gets more of it than the call has put there. */
 const joined = new Uint8Array(PIPE_BUF)
+/** The address and the length of each piece of a write, as the call has read them. */
+const pieces = new Uint32Array(MOST_PIECES * 2)
 
 export function makeGuestImports(
   wanted: readonly GuestImport[],
@@ -77,51 +79,60 @@ export function makeGuestImports(
   const code = (result: number): number =>
     result < 0 && result !== BLOCK && result !== GONE ? -result : result
 
-  /** The length of a write in several pieces that a pipe must take as one, or 0. */
-  function pieces(iovs: number, count: number): number {
-    if (count < 2 || !guest.holds(iovs, count * IOVEC_BYTES)) return 0
+  /** Reads the list of a write once, see `Guest`. False when it is not all in memory. */
+  function readPieces(iovs: number, count: number): boolean {
+    if (!guest.holds(iovs, count * IOVEC_BYTES)) return false
     const { view } = guest
+    for (let word = 0; word < count * 2; word++)
+      pieces[word] = view.getUint32(iovs + word * 4, true)
+    return true
+  }
+  /** Whether a pipe must take these pieces as one write. */
+  function isShort(count: number): boolean {
     let total = 0
     let used = 0
     for (let i = 0; i < count; i++) {
-      const length = view.getUint32(iovs + i * IOVEC_BYTES + 4, true)
+      const length = pieces[i * 2 + 1]!
       total += length
       if (length > 0) used++
     }
-    return used > 1 && total <= PIPE_BUF ? total : 0
+    return used > 1 && total <= PIPE_BUF
   }
-  function gather(iovs: number, count: number): boolean {
-    const { view, bytes } = guest
+  /** Copies the pieces to `joined`, and answers how many bytes that were, or -1 when one is not in memory. */
+  function gather(count: number): number {
+    const { bytes } = guest
     let at = 0
     for (let i = 0; i < count; i++) {
-      const from = view.getUint32(iovs + i * IOVEC_BYTES, true)
-      const length = view.getUint32(iovs + i * IOVEC_BYTES + 4, true)
-      if (!guest.holds(from, length)) return false
+      const from = pieces[i * 2]!
+      const length = pieces[i * 2 + 1]!
+      if (!guest.holds(from, length)) return -1
       joined.set(bytes.subarray(from, from + length), at)
       at += length
     }
-    return true
+    return at
   }
   function write(fd: number, iovs: number, count: number, out: number): number {
-    iovs >>>= 0
     if (count >>> 0 > MOST_PIECES) return EINVAL
-    const total = seat.progress === 0 ? pieces(iovs, count) : 0
-    if (total === 0 || !calls.isPipe(seat.proc, fd)) return scattered(fd, iovs, count, out)
-    if (!gather(iovs, count)) return EFAULT
+    if (!readPieces(iovs >>> 0, count)) return endWrite(out, EFAULT)
+    if (count < 2 || seat.progress > 0 || !isShort(count) || !calls.isPipe(seat.proc, fd))
+      return scattered(fd, count, out)
+    const total = gather(count)
+    if (total < 0) return EFAULT
     const n = calls.write(seat.proc, fd, joined.subarray(0, total))
     if (n < 0) return code(n)
     guest.view.setUint32(out >>> 0, n, true)
     return 0
   }
-  /** As in `lab/abi`: each piece until it is all written, with what was moved kept on the seat. */
-  function scattered(fd: number, iovs: number, count: number, out: number): number {
+  /**
+   * As in `lab/abi`: each piece until it is all written, with what was moved kept on the seat. After a wait the list can
+   * be another one, also a shorter one than what was moved.
+   */
+  function scattered(fd: number, count: number, out: number): number {
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
-      const at = iovs + i * IOVEC_BYTES
-      if (!guest.holds(at, IOVEC_BYTES)) return endWrite(out, EFAULT)
-      const from = guest.view.getUint32(at, true)
-      const length = guest.view.getUint32(at + 4, true)
-      if (skip >= length && (length > 0 || count > 1)) {
+      const from = pieces[i * 2]!
+      const length = pieces[i * 2 + 1]!
+      if (skip >= length && (skip > 0 || count > 1)) {
         skip -= length
         continue
       }
