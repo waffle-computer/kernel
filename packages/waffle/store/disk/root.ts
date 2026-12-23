@@ -45,6 +45,7 @@ export const R = {
   /**
    * When commits were missing in the middle of the log: the block of that place, or 0 when nothing is missing or somebody
    * has seen it. Then the last group before it, the highest one after it, and the time of the latest change before it.
+   * The two groups stay when somebody has seen it: what lies between them in the log does not count.
    */
   LOST_BLOCK: 25,
   LOST_AFTER: 26,
@@ -198,6 +199,10 @@ export class Root {
   get isBlank(): boolean {
     return this.record === undefined
   }
+  /** The newest record leads to what this goes by, and what it went over does not come back any more. */
+  get isNewestSafe(): boolean {
+    return this.isSafe(this.place)
+  }
   /** A record that leads to something new can be written, and the other one is good enough if that does not arrive. */
   get isReady(): boolean {
     return this.isSafe(0) || this.isSafe(1)
@@ -220,17 +225,17 @@ export class Root {
   }
 
   /** Does the next record go to the other place, or over the newest one? */
-  private isOtherNext(isUrgent: boolean): boolean {
+  private isOtherNext(): boolean {
     const { place, safeFrom } = this
     if (!this.record || this.isSafe(place)) return true
     const other = safeFrom[otherThan(place)]!
-    return this.left === 2 ? other > safeFrom[place]! : isUrgent || other === NEVER
+    return this.left === 2 ? other > safeFrom[place]! : other === NEVER
   }
 
-  /** Before a flush: write the record to the next place, if that is due. `isUrgent`: do not wait for more commits. */
-  write(savedGroup: number, isUrgent = false): void {
+  /** Before a flush: write the record to the next place, if that is due. */
+  write(savedGroup: number): void {
     if (this.left === 0 || this.isWritten) return
-    const isOther = this.isOtherNext(isUrgent)
+    const isOther = this.isOtherNext()
     // The place that leads to what was there before has to stay for some more commits.
     if (this.left === 1 && !isOther) return
     const next = this.words.slice()
@@ -263,7 +268,7 @@ export class Root {
   }
 
   /** After every flush. */
-  flushed(isUrgent = false): void {
+  flushed(): void {
     this.flushes++
     const { place } = this
     if (this.isWritten) {
@@ -272,7 +277,7 @@ export class Root {
       // If this does not arrive, what was there before still counts. Where nothing was, it takes one flush more.
       this.safeFrom[place] = this.flushes + (this.safeFrom[place] === NEVER ? APART : APART - 1)
     }
-    if (this.left > 0 || !(isUrgent || this.isSafe(place))) return
+    if (this.left > 0 || !this.isSafe(place)) return
     for (const then of this.settled.splice(0)) then()
   }
 
