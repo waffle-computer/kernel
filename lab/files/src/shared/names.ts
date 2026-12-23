@@ -91,11 +91,12 @@ export class NameCache {
     const w = new Int32Array(memory, at.base * 4)
     const f = new Float64Array(memory, at.base * 4)
     const { tree } = index
+    // Also when nothing is left of the volume: the files that are gone had numbers too.
+    w[Head.NEXT_FILE] = index.nextFile
     if (!tree.find(ROOT_INO, Item.INODE, 0)) return
     const r = at.inode + ROOT_INO * I.WORDS
     takeInode(tree.words, tree.at, tree.length, w, f, r, ROOT_INO)
     w[r + I.PARENT] = ROOT_INO
-    w[Head.NEXT_FILE] = index.nextFile
     w.set(index.latest, Head.LATEST)
   }
 

@@ -773,6 +773,7 @@ export abstract class Host implements Lifecycle {
       return rewind(image, saved.arena, parent.entry, this.entrance)
     if (image.number !== NONE) this.kernel.passMemory(parent.home, slot)
     parent.image = undefined
+    parent.lentIn = this.counters.turns
     image.lenders.push(saved)
     this.occupy(image, child)
     rewind(image, saved.arena, child.entry, this.entrance)

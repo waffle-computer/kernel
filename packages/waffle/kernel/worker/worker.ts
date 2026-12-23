@@ -42,6 +42,10 @@ export type FromWorker =
       readonly text?: string
     }
 
+/** How this Worker compiles. A test may put something around it before the setup comes. */
+export const own: { compile: HostOptions["compile"] } = {
+  compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
+}
 let host: SuspendHost
 let kernel: Kernel
 let files: Files
@@ -60,7 +64,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   ;({ kernel, files } = joined)
   const all: HostOptions = {
     ...options,
-    compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
+    ...own,
     companion,
     share: (compiled) => post({ compiled }),
     want: (asked) => post({ asked }),

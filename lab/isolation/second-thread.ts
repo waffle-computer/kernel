@@ -1,18 +1,17 @@
 /**
- * A second thread for the programs of `threaded.ts` and `fuzz.ts`, which changes what their calls read. The kernel refuses
- * such programs from outside today. Here they are let in, so that this is harmless before it is allowed.
+ * A second thread for the programs of `threaded.ts`, `threaded-browsers.ts` and `fuzz.ts`, which changes what their calls
+ * read. The kernel refuses such programs from outside today. Here they are let in, so that this is harmless before it is allowed.
  */
 import { rewriteInterruptsOwned } from "../../packages/waffle/interrupt/rewriter-internal.ts"
-import { compile } from "../combined/compile.ts"
 import { sh } from "../combined/driver.ts"
-import type { HostOptions } from "../combined/host.ts"
-import { NONE } from "../combined/kernel/layout.ts"
+import type { Host, HostOptions } from "../combined/host.ts"
+import { NONE, ROOT_UID } from "../combined/kernel/layout.ts"
 import { prepare } from "../combined/prepare.ts"
 import { type Compiled, guests } from "../../packages/waffle/kernel/worker/program.ts"
-import { ChangingGuest } from "./changing.ts"
+import { ChangingGuest, ToldGuest } from "./changing.ts"
 import { Random, type Words, wordsOf } from "./fuzz-program.ts"
 import { build, call, constant, DROP } from "./module.ts"
-import { type Neighbourhood, OWNER } from "./neighbour.ts"
+import { type Orders, Shared } from "./shared-orders.ts"
 import { PIPE, READ, WRITE } from "./threaded-calls.ts"
 
 export enum Second {
@@ -21,9 +20,6 @@ export enum Second {
   /** A Worker that writes all the time. */
   WORKER = "worker",
 }
-/** What the Worker gets, and the word that ends it. */
-export interface Orders { readonly memory: WebAssembly.Memory; readonly over: Int32Array<SharedArrayBuffer>; readonly seed: number }
-
 const LETTERS = Array.from("//..ab\0l%", (letter) => letter.charCodeAt(0))
 const KEPT_PERCENT = 50
 function changeWith(random: Random, { bytes, next }: Words) {
@@ -46,14 +42,14 @@ async function letIn(source: Uint8Array<ArrayBuffer>, checked?: boolean): Promis
 }
 
 /** Bytes that nobody but the owner of the neighbour's files may see. */
-const SECRET = Uint8Array.from("<not yours> ", (letter) => letter.charCodeAt(0))
+const SECRET = "<not yours> "
 const SECRET_BYTES = 2040
 const SECRET_PATH = "/neighbour/secret"
 const [ENDS, PIECES, INTO, OUT, TEXT, ROOM] = [0, 16, 32, 48, 64, 8192]
 /** Writes the secret to a pipe of its own, in two pieces, and reads it again. */
 function keeper(): Uint8Array<ArrayBuffer> {
   const load = (at: number): number[] => constant(at).concat(0x28, 2, 0)
-  const text = new Uint8Array(SECRET_BYTES * 2).map((_, i) => SECRET[i % SECRET.length]!)
+  const text = new Uint8Array(SECRET_BYTES * 2).map((_, i) => SECRET.charCodeAt(i % SECRET.length))
   const words = (...values: number[]): Uint8Array => new Uint8Array(Uint32Array.from(values).buffer)
   return build({
     imports: [PIPE, WRITE, READ],
@@ -62,47 +58,56 @@ function keeper(): Uint8Array<ArrayBuffer> {
   })
 }
 
+type Compile = HostOptions["compile"]
 export class SecondThread {
-  private readonly memories: WebAssembly.Memory[] = []
-  private readonly over = new Int32Array(new SharedArrayBuffer(4))
-  private readonly workers: Worker[] = []
-  private readonly random: Random
+  private readonly memories = new Set<WebAssembly.Memory>()
+  private readonly shared = new Int32Array(new SharedArrayBuffer(Shared.WORDS * Int32Array.BYTES_PER_ELEMENT))
+  private readonly makeGuest = guests.make
+  private latest: WebAssembly.Memory | undefined
+  private worker: Worker | undefined
 
-  constructor(private readonly kind: Second, private readonly seed: number) {
-    this.random = new Random(seed)
-    if (kind !== Second.AFTER_READS) return
-    const change = changeWith(this.random, wordsOf(seed))
-    guests.make = () => new ChangingGuest(change)
+  /** `start` starts `second-thread-worker.ts`. */
+  constructor(private readonly kind: Second, private readonly seed: number, private readonly start: () => Worker) {
+    const change = changeWith(new Random(seed), wordsOf(seed))
+    guests.make = () => {
+      const guest = kind === Second.AFTER_READS ? new ChangingGuest(change) : new ToldGuest()
+      guest.onShared = this.took
+      return guest
+    }
   }
-  /** For the kernel. */
-  readonly options: Partial<HostOptions> = {
-    compile: (id, source, checked, signal) => (id === NONE && isThreaded(source) ? letIn(source, checked) : compile(id, source, { admitter: async () => rewriteInterruptsOwned }, checked, signal)),
-    shareMemory: ({ memory }) => {
-      this.memories.push(memory)
-      if (this.kind !== Second.WORKER) return
-      const worker = new Worker(new URL("./second-thread-worker.ts", import.meta.url))
-      worker.postMessage({ memory, over: this.over, seed: this.seed } satisfies Orders)
-      this.workers.push(worker)
-    },
+  /** Compiles programs for a kernel. Those with a memory that threads share are let in. */
+  admits(compile: Compile): Compile {
+    return (id, source, checked, signal) => (id === NONE && isThreaded(source) ? letIn(source, checked) : compile(id, source, checked, signal))
+  }
+  /** A program has got this memory, which may have been another one's before. Only the last one changes. */
+  private readonly took = (memory: WebAssembly.Memory): void => {
+    this.memories.add(memory)
+    if (this.kind !== Second.WORKER || memory === this.latest) return
+    this.latest = memory
+    this.worker?.terminate()
+    this.worker = this.start()
+    this.worker.postMessage({ memory, shared: this.shared, seed: this.seed } satisfies Orders)
   }
   /** The secret goes through every buffer of the kernel that is used again. */
-  async keepSecret(n: Neighbourhood): Promise<void> {
-    n.host.files.actFor(0, 0)
-    await n.host.files.put(SECRET_PATH, keeper(), 0o700)
-    const { status, err } = await sh(n.host, SECRET_PATH, OWNER)
+  async keepSecret(host: Parameters<typeof sh>[0] & Pick<Host, "files">): Promise<void> {
+    host.files.actFor(0, 0)
+    await host.files.put(SECRET_PATH, keeper(), 0o700)
+    const { status, err } = await sh(host, SECRET_PATH, { user: ROOT_UID })
     if (status !== 0) throw new Error(`the secret: status ${status}, ${err}`)
   }
   /** What the programs should not have, but do. `out` is what they printed. */
   leaked(out = ""): string[] {
-    const found = this.memories.filter(({ buffer }) => Buffer.from(new Uint8Array(buffer).slice()).includes(SECRET)).map(() => "it has bytes of another program")
-    return found.concat(out.includes(new TextDecoder().decode(SECRET)) ? ["it prints bytes of another program"] : [])
+    const text = new TextDecoder("latin1")
+    const found = Array.from(this.memories).filter(({ buffer }) => text.decode(new Uint8Array(buffer).slice()).includes(SECRET)).map(() => "it has bytes of another program")
+    return found.concat(out.includes(SECRET) ? ["it prints bytes of another program"] : [])
   }
-  /** How many memories there were to change. Without one, nothing was tried. */
-  get count(): number {
-    return this.memories.length
+  /** Whether there was a memory to change, and somebody who changed it. */
+  get hasTried(): boolean {
+    return this.memories.size > 0 && (this.kind !== Second.WORKER || Atomics.load(this.shared, Shared.PLACES) > 0)
   }
   end(): void {
-    Atomics.store(this.over, 0, 1)
-    for (const worker of this.workers) worker.terminate()
+    Atomics.store(this.shared, Shared.IS_OVER, 1)
+    this.worker?.terminate()
+    guests.make = this.makeGuest
   }
 }

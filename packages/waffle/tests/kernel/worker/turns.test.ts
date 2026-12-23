@@ -60,3 +60,35 @@ test("a job that computes has its turns although others never stop", async () =>
   )
   expect(after).toBeGreaterThan(before!)
 })
+const COMMANDS = "(while :; do /usr/bin/echo x >/dev/null; done) &"
+const ROUNDS = 5
+const HANG_MS = 60_000
+for (const [what, loops, most] of [
+  ["one loop", COMMANDS, 4],
+  ["two loops", `${COMMANDS} ${COMMANDS}`, 8],
+] as const) {
+  test(
+    `${what} of short commands in the background leaves the shell its turns`,
+    async () => {
+      const turns: number[] = []
+      for (let round = 0; round < ROUNDS; round++) {
+        // Such a loop never waits. Here it never uses up a slice in the shell's place either.
+        const host = await boot(undefined, {
+          spread: Spread.BUSY,
+          sliceMs: 1,
+          lentSliceMs: Infinity,
+        })
+        // Loading a program for the first time is a wait.
+        await sh(host, "/usr/bin/echo x")
+        const before = host.counters.turns
+        const { out } = await sh(host, `${loops} echo through; kill -9 0`)
+        expect(out).toBe("through\n")
+        turns.push(host.counters.turns - before)
+      }
+      // Now and then something in the engine lets the shell go on, so one round says little.
+      const usual = turns.toSorted((a, b) => a - b)[ROUNDS >> 1]
+      expect(usual).toBeLessThanOrEqual(most)
+    },
+    HANG_MS,
+  )
+}
