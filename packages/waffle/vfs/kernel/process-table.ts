@@ -1,6 +1,7 @@
 import type { SlotGrant } from "./grant.js"
 import { onlineCpuCount } from "../../core/control/thread-limits.js"
 import type { KernelSystemInfo } from "../../core/filesystem.js"
+import { memoizeLoad } from "../../core/memoize-load.js"
 import { encodeBytePath } from "../bytes.js"
 import type { RetainedDirRef, VfsEngine } from "../engine.js"
 import { Errno, VfsErrnoError } from "../errno.js"
@@ -256,7 +257,11 @@ export class FsContextTable {
   /** What `sysinfo` reports now, if this kernel serves it. */
   readonly systemLoad: FsContextTableOptions["systemLoad"]
   /** The FIFOs open now, across every process: loaded on the first FIFO open. */
-  private fifoTable: Promise<FifoTable> | undefined
+  readonly fifos = memoizeLoad(async (): Promise<FifoTable> => {
+    const { FifoTable } = await this.importFifos()
+    return new FifoTable(() => this.fifoPipes?.(), allocateDescriptionId)
+  })
+  private readonly importFifos: () => Promise<typeof import("./fifo.js")>
   private nextIncarnation = 1n
   /** The highest task pid any context has run for; see `lastTaskPid`. */
   private highestTaskPid = NO_TASK
@@ -288,6 +293,7 @@ export class FsContextTable {
     this.onCellRelease = options?.onCellRelease
     this.endpointHolds = options?.endpointHolds
     this.fifoPipes = options?.fifoPipes
+    this.importFifos = options?.importFifos ?? (() => import("./fifo.js"))
     this.readFlagsCell = options?.readFlagsCell
     this.onContextInherited = options?.onContextInherited
     this.onContextRetired = options?.onContextRetired
@@ -297,13 +303,6 @@ export class FsContextTable {
       cpus: onlineCpuCount(),
       release: KERNEL_RELEASE,
     }
-  }
-  /** The FIFOs open now, across every process. The table loads on the first FIFO open. */
-  fifos(): Promise<FifoTable> {
-    this.fifoTable ??= import("./fifo.js").then(
-      ({ FifoTable }) => new FifoTable(() => this.fifoPipes?.(), allocateDescriptionId),
-    )
-    return this.fifoTable
   }
 
   onSignalDelivered(listener: (contextKey: ContextKey, signal: number) => void): () => void {

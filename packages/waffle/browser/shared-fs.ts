@@ -197,7 +197,14 @@ const unprovenKernelStops = new Set<SharedFilesystem>()
 export interface SharedFilesystemStrategies {
   readonly poolClock?: SlabPoolClock
   readonly shutdownClock?: ShutdownClock
+  /** Loads the page's lifecycle controller in place of the runtime's own import. */
+  readonly importPageLifecycle?: ImportPageLifecycle
 }
+
+type ImportPageLifecycle = () => Promise<{
+  pageLifecycle(): Pick<PageLifecycle, "watch">
+}>
+const importPageLifecycle: ImportPageLifecycle = () => import("../vfs/ownership/page-lifecycle.js")
 
 const filesystemStrategies = new WeakMap<SharedFilesystemOptions, SharedFilesystemStrategies>()
 
@@ -354,6 +361,8 @@ export class SharedFilesystem {
   private leaveLifecycle: ((loss?: OwnerLoss) => void) | undefined
   /** Set once the filesystem stops hearing page lifecycle changes, for good. */
   private leftLifecycle = false
+  /** Holds the open until the filesystem joined the page lifecycle, or left it for good. */
+  private readonly lifecycleJoin: ReturnType<typeof Promise.withResolvers<void>> | undefined
 
   /**
    * `lifecycle` replaces the page's own lifecycle controller, which a filesystem with a
@@ -578,7 +587,11 @@ export class SharedFilesystem {
       reportFailure(() => onStartupStage?.(RuntimeStartupStage.Failed, mapped))
       throw mapped
     }
-    this.readyPromise = Promise.race([ready, abandoned.promise]).then(({ rootBackend }) => {
+    if (rootIsDiskfs && !lifecycle) this.lifecycleJoin = Promise.withResolvers<void>()
+    const opened = this.lifecycleJoin
+      ? Promise.all([ready, this.lifecycleJoin.promise]).then(([answer]) => answer)
+      : ready
+    this.readyPromise = Promise.race([opened, abandoned.promise]).then(({ rootBackend }) => {
       client.onStartupStage = undefined
       if (rootBackend) this.descriptor = getVfsDescriptor(rootBackend)
       // An ownership signal that abandoned the startup just after the kernel answered still wins.
@@ -609,7 +622,15 @@ export class SharedFilesystem {
     if (ownershipSignal)
       this.startupStep(() => this.abandonStartupOn(ownershipSignal), abortStartup)
     if (rootIsDiskfs)
-      this.startupStep(() => this.watchLifecycle(ownership?.park, lifecycle), abortStartup)
+      this.startupStep(
+        () =>
+          this.watchLifecycle(
+            ownership?.park,
+            lifecycle,
+            strategies?.importPageLifecycle ?? importPageLifecycle,
+          ),
+        abortStartup,
+      )
     this.authorityLanes = new AuthorityLanePool({
       allocator: this.allocator,
       ownerEpoch: this.ownerEpoch,
@@ -712,10 +733,16 @@ export class SharedFilesystem {
     )
   }
 
-  /** Register with the page lifecycle: park or sync on `hidden`, reattach on `visible`. */
+  /**
+   * Register with the page lifecycle: park or sync on `hidden`, reattach on `visible`. Storage is
+   * not opened without it. A hidden page would keep acknowledged writes in memory, where the
+   * browser may drop them, and keep the workspace from other pages, and the page would not learn
+   * that the browser cleared its storage.
+   */
   private watchLifecycle(
     policy: StorageParkParticipant["policy"],
     lifecycle: Pick<PageLifecycle, "watch"> | undefined,
+    load: ImportPageLifecycle,
   ): void {
     const participant: StorageParkParticipant = {
       policy,
@@ -731,9 +758,9 @@ export class SharedFilesystem {
       this.enterLifecycle(() => lifecycle.watch(participant))
       return
     }
-    void import("../vfs/ownership/page-lifecycle.js").then(({ pageLifecycle }) =>
-      this.enterLifecycle(() => pageLifecycle().watch(participant)),
-    )
+    void load()
+      .then(({ pageLifecycle }) => this.enterLifecycle(() => pageLifecycle().watch(participant)))
+      .then(this.lifecycleJoin?.resolve, (error: unknown) => this.abandonOpening(error))
   }
 
   /** Join the page lifecycle, unless the filesystem already left it. */
@@ -751,6 +778,7 @@ export class SharedFilesystem {
    */
   private exitLifecycle(loss?: OwnerLoss): void {
     this.leftLifecycle = true
+    this.lifecycleJoin?.resolve()
     const leave = this.leaveLifecycle
     this.leaveLifecycle = undefined
     leave?.(loss)

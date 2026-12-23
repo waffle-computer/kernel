@@ -14,10 +14,6 @@ import {
   encodeStageContextPayload,
 } from "../../vfs/transport/authority-lane.js"
 
-let forkSnapshotModule: Promise<typeof import("../../vfs/transport/fork-snapshot.js")> | undefined
-function loadForkSnapshot(): Promise<typeof import("../../vfs/transport/fork-snapshot.js")> {
-  return (forkSnapshotModule ??= import("../../vfs/transport/fork-snapshot.js"))
-}
 import type { ImageRecord } from "../../vfs/kernel/image-record.js"
 import { Errno, isVfsErrnoError } from "../../vfs/errno.js"
 import {
@@ -63,6 +59,7 @@ import {
   WORD_STATE,
   WORD_WAIT_SEQ,
 } from "../../vfs/transport/lane-layout.js"
+import { memoizeLoad } from "../../core/memoize-load.js"
 import { forkExitModeToWire, ForkExitMode } from "../../vfs/kernel/fork-exit-mode.js"
 import { packTaskBinding, type TaskBinding } from "../../vfs/kernel/task-binding.js"
 import { posixToWasiErrno } from "../../vfs/wasi/errno-map.js"
@@ -82,6 +79,8 @@ import {
 } from "../intrinsics.js"
 import { ProcessErrno, ProcessError } from "../types.js"
 import { SequenceWait, WakeTick } from "./wake.js"
+
+const loadForkSnapshot = memoizeLoad(() => import("../../vfs/transport/fork-snapshot.js"))
 
 /** Longest park on the reply sequence before a recheck: WebKit can lose a waitAsync wake. */
 const REPLY_RECHECK_MS = 250

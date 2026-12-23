@@ -33,16 +33,14 @@ import {
   ReplyFlagBit,
   WORD_WAIT_SEQ,
 } from "./lane-layout.js"
+import { memoizeLoad } from "../../core/memoize-load.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { ENDPOINT_RESOURCE } from "../../core/slot-kind.js"
 import { SyntheticKind } from "../../core/synthetic-names.js"
 import { syntheticFileCode, syntheticFileFromCode } from "../../core/synthetic-files.js"
 import { StageActionKind } from "../kernel/stage-action-kind.js"
 
-let forkSnapshotModule: Promise<typeof import("./fork-snapshot.js")> | undefined
-function loadForkSnapshot(): Promise<typeof import("./fork-snapshot.js")> {
-  return (forkSnapshotModule ??= import("./fork-snapshot.js"))
-}
+const loadForkSnapshot = memoizeLoad(() => import("./fork-snapshot.js"))
 
 const StageActionTag = {
   OPEN: 1,

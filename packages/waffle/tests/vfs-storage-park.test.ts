@@ -1,6 +1,11 @@
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
-import { SharedFilesystem } from "../browser/shared-fs.js"
+import {
+  createSharedFilesystemWith,
+  SharedFilesystem,
+  type SharedFilesystemStrategies,
+} from "../browser/shared-fs.js"
 import { DrivenPage } from "./fixtures/driven-page.js"
+import { until } from "./fixtures/presence-pages.js"
 import {
   PageLifecycle,
   PageSignal,
@@ -1232,4 +1237,101 @@ test("a park that waits for a commit lets go of a clear that starts meanwhile", 
 
 test("a storage check without a mounted volume read nothing, so it fails", async () => {
   await expect(checkDisks([])).rejects.toThrow("No OPFS volume is mounted")
+})
+
+/** Open like a page does, with its lifecycle code loaded by `importPageLifecycle`. */
+function openLoading(
+  name: string,
+  importPageLifecycle: SharedFilesystemStrategies["importPageLifecycle"],
+): SharedFilesystem {
+  const fs = createSharedFilesystemWith(
+    {
+      worker: () => new defaultKernel() as unknown as Worker,
+      opfsIo: () => new HeldOpfsWorker().asWorker(),
+      storage: "opfs",
+      name,
+      workspaceOwnership: { onBusy: "error", park: "hidden" },
+    },
+    { importPageLifecycle },
+  )
+  cleanup.push(() => fs.dispose())
+  return fs
+}
+
+test("an open whose lifecycle code does not load fails with that error and lets storage go", async () => {
+  const storage = withBrowserStorage()
+  const first = open(storage, "park-unloaded")
+  await first.fs.ready()
+  await first.fs.writeFile("/kept.txt", "kept")
+  await first.fs.dispose()
+
+  const failure = new TypeError("Failed to fetch dynamically imported module")
+  const states: SharedFilesystemState["status"][] = []
+  const fs = openLoading("park-unloaded", () => Promise.reject(failure))
+  fs.onStateChange = ({ status }) => void states.push(status)
+  expect(await rejection(fs.ready())).toBe(failure)
+  expect(await rejection(fs.writeFile("/lost.txt", "lost"))).toBeInstanceOf(Error)
+  await fs.dispose()
+  expect(states).toEqual(["failed", "disposed"])
+  expect(diskLocksHeld(storage)).toEqual([])
+
+  const again = open(storage, "park-unloaded")
+  await again.fs.ready()
+  expect(await text(again.fs, "/kept.txt")).toBe("kept")
+  expect(await again.fs.readFile("/lost.txt")).toBeUndefined()
+})
+
+test("storage opens only once its lifecycle code has loaded, and parks from then on", async () => {
+  const storage = withBrowserStorage()
+  const page = new DrivenPage()
+  const lifecycle = new PageLifecycle(page)
+  const loading = Promise.withResolvers<{ pageLifecycle(): PageLifecycle }>()
+  const fs = openLoading("park-loading", () => loading.promise)
+  const written = fs.writeFile("/early.txt", "early")
+  await until(() => diskLocksHeld(storage).length === 1, "the kernel opens its volume")
+  await settle()
+  expect(fs.state.status).toBe("opening")
+  loading.resolve({ pageLifecycle: () => lifecycle })
+  await fs.ready()
+  await written
+  page.emit(PageSignal.Hidden)
+  await parked(fs)
+  expect(diskLocksHeld(storage)).toEqual([])
+})
+
+test("disposal does not wait for lifecycle code that never arrives", async () => {
+  const storage = withBrowserStorage()
+  const fs = openLoading("park-stalled", () => new Promise(() => {}))
+  const ready = rejection(fs.ready())
+  const write = fs.writeFile("/early.txt", "early").catch((error: unknown) => error)
+  await until(() => diskLocksHeld(storage).length === 1, "the kernel opens its volume")
+  await settle()
+  await fs.dispose()
+  await Promise.all([ready, write])
+  expect(diskLocksHeld(storage)).toEqual([])
+})
+
+test("a park whose code fails to load once parks the next time", async () => {
+  const storage = withBrowserStorage()
+  const failed = Promise.withResolvers<void>()
+  let loads = 0
+  const Kernel = kernelWorkerClass({
+    host: {
+      importStoragePark: async () => {
+        if (++loads > 1) return import("../vfs/ownership/storage-park.js")
+        failed.resolve()
+        throw new TypeError("fetch failed")
+      },
+    },
+  })
+  const { fs, page } = open(storage, "park-reloaded", { Kernel })
+  await fs.ready()
+  page.emit(PageSignal.Hidden)
+  await failed.promise
+  await settle()
+  expect(diskLocksHeld(storage)).toHaveLength(1)
+  page.emit(PageSignal.Visible, PageSignal.Hidden)
+  await parked(fs)
+  expect(diskLocksHeld(storage)).toEqual([])
+  expect(loads).toBe(2)
 })

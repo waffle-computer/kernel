@@ -1,3 +1,4 @@
+import { memoizeLoad } from "./core/memoize-load.js"
 import { retainOwnerSlots } from "./core/control/owner-slots.js"
 import {
   commandDisposals,
@@ -413,6 +414,7 @@ function constructRuntime(
   const mediaWorker = workers?.media
   const loadAudio = hardwareLoaders?.loadAudio
   const loadMedia = hardwareLoaders?.loadMedia
+  const loadDisplay = hardwareLoaders?.loadDisplay ?? (() => import("./browser/display/owner.js"))
   const owner = new PageRuntimeOwner()
   let receipts: ReturnType<typeof snapshotPreparedReceipts>
   let hostIdentity: ReturnType<typeof snapshotHostIdentity>
@@ -525,43 +527,39 @@ function constructRuntime(
     inFlightHostWrite: (path) => filesystem.inFlightHostWrite(path),
     setHostWriteObserver: (observer) => filesystem.setHostWriteObserver(observer),
   })
-  let registryActivation: Promise<ExecutableRegistry> | undefined
-  const getRegistry = (): Promise<ExecutableRegistry> => {
-    registryActivation ??= import("./proc/registry.js").then(
-      ({ createExecutableLeaseHandle, ExecutableRegistry }) => {
-        const rawWasmLaunch = programLauncher(runtime)
-        const rawWasmExecution: AdapterExecution = Object.freeze({
-          kind: "guest",
-          preview1: true,
-          launch: (context: ProcessContext) =>
-            ownLaunch(() =>
-              rawWasmLaunch(
-                { ...context, identity: createProcessIdentity(context, hostIdentity) },
-                service!,
-              ),
+  const getRegistry = memoizeLoad((): Promise<ExecutableRegistry> =>
+    import("./proc/registry.js").then(({ createExecutableLeaseHandle, ExecutableRegistry }) => {
+      const rawWasmLaunch = programLauncher(runtime)
+      const rawWasmExecution: AdapterExecution = Object.freeze({
+        kind: "guest",
+        preview1: true,
+        launch: (context: ProcessContext) =>
+          ownLaunch(() =>
+            rawWasmLaunch(
+              { ...context, identity: createProcessIdentity(context, hostIdentity) },
+              service!,
             ),
-        })
-        registry = new ExecutableRegistry({
-          bindings,
-          rawWasmAdapter: "waffle-preview1",
-          rawWasmExecution,
-          acquireLease: async (path, cwdContext, signal) => {
-            const acquired = await filesystem.acquireExecutableLease(path, cwdContext, signal)
-            if (!acquired) return undefined
-            return createExecutableLeaseHandle(
-              acquired,
-              (id, maxBytes) => filesystem.readExecutableLease(id, maxBytes),
-              (id) => filesystem.releaseExecutableLease(id),
-            )
-          },
-          probe: (path, cwdContext, signal) => filesystem.probeExecutable(path, cwdContext, signal),
-          compileRawWasm: (lease) => compileLeasedWasm(lease, assertLive, compiler, receipts),
-        })
-        return registry
-      },
-    )
-    return registryActivation
-  }
+          ),
+      })
+      registry = new ExecutableRegistry({
+        bindings,
+        rawWasmAdapter: "waffle-preview1",
+        rawWasmExecution,
+        acquireLease: async (path, cwdContext, signal) => {
+          const acquired = await filesystem.acquireExecutableLease(path, cwdContext, signal)
+          if (!acquired) return undefined
+          return createExecutableLeaseHandle(
+            acquired,
+            (id, maxBytes) => filesystem.readExecutableLease(id, maxBytes),
+            (id) => filesystem.releaseExecutableLease(id),
+          )
+        },
+        probe: (path, cwdContext, signal) => filesystem.probeExecutable(path, cwdContext, signal),
+        compileRawWasm: (lease) => compileLeasedWasm(lease, assertLive, compiler, receipts),
+      })
+      return registry
+    }),
+  )
   const launching = new Set<Promise<ProcessHandle>>()
   const physicalStops = new Map<object, PhysicalStop>()
   const cleanupDebt = new Map<object, Promise<void>>()
@@ -1076,11 +1074,17 @@ function constructRuntime(
         displayHandedOut = true
         host?.disableMainSpare?.()
       }
-      ownedDisplay ??= import("./browser/display/owner.js").then(({ createDisplayOwner }) => {
-        if (disposed) return undefined
-        displayOwner = createDisplayOwner(assertLive, { worker: options.workers?.display })
-        return displayOwner
-      })
+      ownedDisplay ??= loadDisplay().then(
+        ({ createDisplayOwner }) => {
+          if (disposed) return undefined
+          displayOwner = createDisplayOwner(assertLive, { worker: options.workers?.display })
+          return displayOwner
+        },
+        (error: unknown) => {
+          ownedDisplay = undefined
+          throw error
+        },
+      )
       owner.display = ownedDisplay
       if (!displayActivation) {
         const pending = Promise.all([

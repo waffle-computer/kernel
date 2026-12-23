@@ -281,6 +281,9 @@ make a shell such as Bash wait and fork again for a file that may not exist.
 `fork_reserve` also returns `-EIO` when the browser refuses the rewind code that `wafflify.wasm`
 built for the program. That is a bug in Wafflify, and every `fork` of the program fails the same way.
 
+The page also loads its own fork code with the first `fork`. If that file does not load, `fork_reserve`
+returns `-EIO` to every program that waited for it, and the next `fork` loads it again.
+
 A threaded caller enters signal deferral before reserve. The main thread or any granted
 pthread can call. The process owner admits one attempt per image generation. After capture
 it pauses peer writes while the filesystem clones the committed descriptor table and the

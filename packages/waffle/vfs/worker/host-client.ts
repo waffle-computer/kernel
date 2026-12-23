@@ -1393,11 +1393,17 @@ export class VfsWorkerHostClient extends HostPathRequests {
 
   /** The registry of this runtime's port views, loaded with the first one. */
   private viewRegistry(): Promise<PortViews> {
-    this.views ??= import("../ownership/view-registry.js").then(({ PortViews }) => {
-      const views = new PortViews()
-      if (this.viewsEnded) views.end(this.viewsEnded.superseded)
-      return views
-    })
+    this.views ??= import("../ownership/view-registry.js").then(
+      ({ PortViews }) => {
+        const views = new PortViews()
+        if (this.viewsEnded) views.end(this.viewsEnded.superseded)
+        return views
+      },
+      (error: unknown) => {
+        this.views = undefined
+        throw error
+      },
+    )
     return this.views
   }
 

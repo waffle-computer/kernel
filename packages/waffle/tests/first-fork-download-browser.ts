@@ -1,4 +1,4 @@
-import { createBrokerWith } from "../browser/process-broker.js"
+import { createBrokerWith, type BrokerStrategies } from "../browser/process-broker.js"
 import { installContinuationHooks } from "../browser/process-broker/continuation/hooks.js"
 import { createRuntime, RuntimeFileError, type Runtime } from "../index.js"
 import type { WafflifyResult } from "../interrupt/wafflify-prepare.js"
@@ -7,6 +7,7 @@ import type { RunningCommand } from "../proc/start-command.js"
 import { defineProgramPackage, installPrograms } from "../programs/index.js"
 import {
   DRIVER,
+  LAUNCHER_FAILURE,
   STALLED,
   StallEnd,
   type FileFailure,
@@ -73,18 +74,34 @@ class Stall {
   )
 }
 
+/** Fails the first load of the page's fork code, as an import does when its file is cut off. */
+function failingLauncher(): BrokerStrategies {
+  let loads = 0
+  return {
+    importRestoreLauncher: async () => {
+      if (++loads === 1) throw new TypeError(LAUNCHER_FAILURE)
+      return import("../browser/process-broker/continuation/launch.js")
+    },
+  }
+}
+
 /** @browserEntry Runs programs that each fork. */
 export async function runFirstForks(
   guests: readonly WafflifyResult[],
-  { batches, observe, stall: plan }: ForkPlan,
+  { batches, observe, stall: plan, launcherFails }: ForkPlan,
 ): Promise<FirstForkReport> {
   const failures: FileFailure[] = []
+  const errors: string[] = []
   const onError = (error: unknown) => {
-    if (!(error instanceof RuntimeFileError)) throw error
+    if (!(error instanceof RuntimeFileError)) {
+      errors.push(error instanceof Error ? error.message : String(error))
+      return
+    }
     const { url, reason, status, cause } = error
     failures.push({ url, reason, status, hasCause: cause instanceof Error })
   }
   const stall = plan && new Stall(plan, batches[0]!.length)
+  const strategies = launcherFails ? failingLauncher() : stall
   const runtime = createRuntime({
     filesystem: { storage: "memory" },
     workers: {
@@ -94,7 +111,7 @@ export async function runFirstForks(
       processOwner: `/${runtimeHostEntries.processOwner}`,
     },
     ...(observe ? { onError } : {}),
-    ...(stall ? { processHost: (options) => createBrokerWith(options, stall) } : {}),
+    ...(strategies ? { processHost: (options) => createBrokerWith(options, strategies) } : {}),
   })
   try {
     const programs = guests.map(({ bytes, receipt }, index) => ({
@@ -111,7 +128,7 @@ export async function runFirstForks(
       const results = await Promise.all(commands.map(({ result }) => result))
       codes.push(...results.map(({ exit }) => exit?.code ?? null))
     }
-    return { codes, failures }
+    return { codes, failures, errors }
   } finally {
     stall?.release()
     await runtime.dispose()

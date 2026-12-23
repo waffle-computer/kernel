@@ -1,4 +1,5 @@
 import { withPendingContent } from "../transport/pending-wait.js"
+import { memoizeLoad } from "../../core/memoize-load.js"
 import { decodePathBytes } from "../../core/path-bytes.js"
 import { encodeBytePath, type ParsedBytePath } from "../bytes.js"
 import { admitAfterExitLock } from "./exit-lock.js"
@@ -188,6 +189,8 @@ export interface KernelWorkerHostOptions {
    * join directly.
    */
   readonly joinAdmitted?: (join: () => Promise<void>) => Promise<void>
+  /** Loads the storage park's code; the production import by default. */
+  readonly importStoragePark?: () => Promise<typeof import("../ownership/storage-park.js")>
   /** How long one attempt of a storage park may hold requests (default 1,500 ms). */
   readonly parkBudgetMs?: number
   /** Monotonic clock and timer source for background sync scheduling. */
@@ -264,7 +267,7 @@ export class VfsKernelWorkerHost {
   private readonly parkBudgetMs: number
   /** Loaded with the first park or reattach request. */
   private storagePark: StoragePark | undefined
-  private storageParkLoading: Promise<StoragePark> | undefined
+  private readonly importStoragePark: () => Promise<typeof import("../ownership/storage-park.js")>
   /** Diskfs mounts under way, each settled when it ends: a park waits for them. */
   private readonly diskMounts = new Set<Promise<void>>()
   private disposed = false
@@ -295,6 +298,8 @@ export class VfsKernelWorkerHost {
     this.emitEvent = emitEvent
     this.lockDisk = options.lockDisk ?? lockEligibleDisk
     this.openDisk = options.openDisk
+    this.importStoragePark =
+      options.importStoragePark ?? (() => import("../ownership/storage-park.js"))
     this.hostDirectories = options.hostDirectories?.()
     const join = () => this.joinAdmittedWork()
     const joinAdmitted = options.joinAdmitted
@@ -1418,23 +1423,21 @@ export class VfsKernelWorkerHost {
   }
 
   /** The storage park coordinator, loaded with the first park: a kernel that never parks skips it. */
-  private storageParkLoaded(): Promise<StoragePark> {
-    this.storageParkLoading ??= import("../ownership/storage-park.js").then(({ StoragePark }) => {
-      const park = new StoragePark({
-        volumes: () =>
-          this.ownedDisks().flatMap((mounted) => (mounted.parkable ? [mounted.parkable] : [])),
-        mounting: () => this.diskMounts,
-        relock: (volume, signal) => this.relockDisk(volume, signal),
-        lost: (loss) => this.reportOwnerLost(loss.message, loss.reason),
-        budgetMs: this.parkBudgetMs,
-        shutdown: this.lifetime.signal,
-      })
-      if (this.parkedWaitsEnded) park.endWaits()
-      this.storagePark = park
-      return park
+  private readonly storageParkLoaded = memoizeLoad(async (): Promise<StoragePark> => {
+    const { StoragePark } = await this.importStoragePark()
+    const park = new StoragePark({
+      volumes: () =>
+        this.ownedDisks().flatMap((mounted) => (mounted.parkable ? [mounted.parkable] : [])),
+      mounting: () => this.diskMounts,
+      relock: (volume, signal) => this.relockDisk(volume, signal),
+      lost: (loss) => this.reportOwnerLost(loss.message, loss.reason),
+      budgetMs: this.parkBudgetMs,
+      shutdown: this.lifetime.signal,
     })
-    return this.storageParkLoading
-  }
+    if (this.parkedWaitsEnded) park.endWaits()
+    this.storagePark = park
+    return park
+  })
 
   /** Take a parked volume's lock again only if it is free and its workspace is still eligible. */
   private async relockDisk(

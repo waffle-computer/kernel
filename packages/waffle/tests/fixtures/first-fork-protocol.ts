@@ -4,6 +4,9 @@ export const FORKED_CHILD_STATUS = 77
 
 export const DRIVER = "/wafflify.wasm"
 
+/** What `onError` hears when the page's fork code does not load. */
+export const LAUNCHER_FAILURE = "This test does not load the fork code"
+
 /** The server answers this once the current case's stalled answer is under way. */
 export const STALLED = "/stalled"
 
@@ -28,6 +31,8 @@ export interface ForkPlan {
     /** The server sends headers and half of the file first. */
     readonly partway: boolean
   }
+  /** The page's own fork code does not load for the first fork. */
+  readonly launcherFails?: boolean
 }
 
 /** What one page heard about a file that failed to load. */
@@ -45,4 +50,6 @@ export interface FileFailure {
 export interface FirstForkReport {
   readonly codes: readonly (number | null)[]
   readonly failures: readonly FileFailure[]
+  /** The messages of the other errors that `onError` heard. */
+  readonly errors: readonly string[]
 }

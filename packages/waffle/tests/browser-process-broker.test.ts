@@ -96,7 +96,7 @@ function interruptibleFixtureProcesses() {
 }
 
 /** A broker whose supervisor activation is counted and whose launches are never expected. */
-function lazyBroker() {
+function lazyBroker(load = () => import("../proc/index.js")) {
   const identities = new ProcessIdentityAllocator(),
     table = new ProcessTable(identities)
   let activations = 0
@@ -108,7 +108,7 @@ function lazyBroker() {
     registry: new ExecutableRegistry(),
     activate: async () => {
       activations++
-      return import("../proc/index.js")
+      return load()
     },
     filesystem: unusedFilesystem(),
     launch() {
@@ -480,6 +480,26 @@ test("explicit lazy root identities advance the shared allocator before activati
       expect(supervisor.get(pid)!.processIdentity).toEqual({ pid, parentPid: 0 })
       expect(Object.isFrozen(supervisor.get(pid)!.processIdentity)).toBe(true)
     }
+  } finally {
+    await broker.dispose()
+  }
+})
+
+test("a supervisor that fails to load once loads again, with every root reserved before", async () => {
+  const failure = new TypeError("fetch failed")
+  let failed = false
+  const { broker, activations } = lazyBroker(async () => {
+    if (failed) return import("../proc/index.js")
+    failed = true
+    throw failure
+  })
+  try {
+    const pid = broker.reserveRoot({})
+    await expect(broker.ready()).rejects.toBe(failure)
+    const supervisor = await broker.ready()
+    expect(supervisor.get(pid)?.processIdentity).toEqual({ pid, parentPid: 0 })
+    expect(await broker.ready()).toBe(supervisor)
+    expect(activations()).toBe(2)
   } finally {
     await broker.dispose()
   }

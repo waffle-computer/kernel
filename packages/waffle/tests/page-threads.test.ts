@@ -9,6 +9,7 @@ import {
   type BuiltThreadImage,
 } from "../browser/process-broker/threads/images.ts"
 import type { ThreadLaunchHost } from "../browser/process-broker/threads/launch.ts"
+import type { RuntimeChild } from "../browser/process-broker/image-records.ts"
 import type { ThreadLaunchPayload } from "../proc/owner/thread-spawns.ts"
 
 const FIRST_KEY = 100
@@ -70,7 +71,7 @@ function pageThreads() {
     stopThreadImages: () => [],
     stopExecSiblings: async () => {},
   }
-  const loading = Promise.withResolvers<ThreadComponentModule>()
+  let loading = Promise.withResolvers<ThreadComponentModule>()
   let loads = 0
   const threads = new PageThreads(
     () => ({}) as ThreadLaunchHost,
@@ -80,7 +81,9 @@ function pageThreads() {
       return loading.promise
     },
   )
-  return { threads, built, failed, unavailable, module, loading, loads: () => loads }
+  /** Hold the next load apart from the one that settled. */
+  const reload = () => (loading = Promise.withResolvers<ThreadComponentModule>())
+  return { threads, built, failed, unavailable, module, loading, reload, loads: () => loads }
 }
 
 /** Let every queued continuation run. */
@@ -115,6 +118,25 @@ describe("the page's thread component", () => {
     f.loading.reject(new Error("no thread component"))
     await settle()
     expect(f.unavailable).toEqual([0])
+  })
+
+  test("a component that failed to load loads again, and a process it left without threads stops", async () => {
+    const f = pageThreads()
+    const main = { ownerImage: MAIN_IMAGE } as RuntimeChild
+    const stopMain = async () => {}
+    f.threads.launch(payload(0))
+    const stopping = f.threads.stop(main)
+    const replacing = f.threads.stopSiblings(main, FIRST_KEY, stopMain)
+    f.loading.reject(new Error("no thread component"))
+    expect(await stopping).toEqual([])
+    await replacing
+    expect(await f.threads.stop(main)).toEqual([])
+    f.reload().resolve(f.module)
+    f.threads.launch(payload(1))
+    await settle()
+    expect(f.unavailable).toEqual([0])
+    expect(f.built).toEqual([1])
+    expect(f.loads()).toBe(2)
   })
 
   test("a process killed while its first create is queued has it cancelled", async () => {

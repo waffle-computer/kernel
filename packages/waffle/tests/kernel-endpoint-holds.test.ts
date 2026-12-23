@@ -90,3 +90,22 @@ test("stopping the page with a release in flight rejects it with the original er
   expect(faults).toHaveLength(1)
   expect(faults[0]).toContain("leaked: The page stopped before it answered")
 })
+
+test("a pipe relay that fails to load once loads again for the next pipe", async () => {
+  const emit = () => undefined
+  const failure = new TypeError("fetch failed")
+  let loads = 0
+  const holds = new KernelEndpointHolds(
+    emit,
+    () => true,
+    new PageRequests(emit),
+    async () => {
+      if (++loads === 1) throw failure
+      return import("../vfs/worker/pipe-ring-relay.js")
+    },
+  )
+  await expect(holds.server()).rejects.toBe(failure)
+  const relay = await holds.server()
+  expect(await holds.server()).toBe(relay)
+  expect(loads).toBe(2)
+})

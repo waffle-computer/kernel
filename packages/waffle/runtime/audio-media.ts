@@ -15,10 +15,11 @@ interface LazyHardwareSlot<Facade> {
   retire(attempt: (operation: () => unknown) => Promise<void>, failures: unknown[]): Promise<void>
 }
 
-/** Internal test seam for the two dynamic imports. */
+/** Internal test seam for the hardware owners' dynamic imports. */
 export interface HardwareOwnerLoaders {
   readonly loadAudio?: () => Promise<typeof import("../browser/audio/owner.js")>
   readonly loadMedia?: () => Promise<typeof import("../browser/media/owner.js")>
+  readonly loadDisplay?: () => Promise<typeof import("../browser/display/owner.js")>
 }
 
 interface SlotOptions {
