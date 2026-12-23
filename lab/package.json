@@ -41,6 +41,7 @@
     "./combined/init.ts",
     "./combined/kernel/ends.test.ts",
     "./combined/kernel/first.test.ts",
+    "./combined/kernel/programs.test.ts",
     "./combined/kernel/sizes.test.ts",
     "./combined/kills.ts",
     "./combined/leftovers.ts",

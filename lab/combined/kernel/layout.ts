@@ -27,6 +27,8 @@ export const OWNER_WORDS = (DISK_OWNER >>> 5) + 1
 export const MAX_FDS = 1024
 export const MAX_FILES = 4096
 export const MAX_TERMINALS = 32
+/** Programs of the system image. All others are read from their files. */
+export const MAX_PROGRAMS = 1024
 /** Shared Wasm memories for programs with threads. An engine may never give one back, so they are used again. */
 export const MAX_MEMORIES = 32
 /** Threads of one process beside its first. */
@@ -324,36 +326,39 @@ export const TERMIOS_WORDS = 15
 export enum W {
   State = 0,
   Wake = 1,
-  ModulesLow = 2,
-  ModulesHigh = 3,
-  Used = 4,
+  Used = 2,
   /** Which start of this number may touch the tables, or 0 for none. */
-  Birth = 5,
+  Birth = 3,
   /** Wasm pages the Worker can still reach, and pages it has let go since it started. */
-  Pages = 6,
-  Dropped = 7,
+  Pages = 4,
+  Dropped = 5,
   /** How many memories those are. Chromium allows 125 per page. */
-  Memories = 8,
+  Memories = 6,
   /** Processes that live there, for the choice of the least loaded one. */
-  Load = 9,
+  Load = 7,
   /** What it is doing, see `Doing`. */
-  Doing = 10,
-  /** The modules whose forked processes it can go on with. */
-  ForksLow = 11,
-  ForksHigh = 12,
+  Doing = 8,
   /** How many of its processes run or could run. */
-  Active = 13,
+  Active = 9,
   /** 1 while a program computes there in the background beside one that may start others. */
-  Spare = 14,
-  /** Those of which it has every copy that a forked process can need. */
-  WholeLow = 15,
-  WholeHigh = 16,
+  Spare = 10,
   /** Processes there that other Workers have woken since it last looked, a bit each. */
-  Woken = 17,
+  Woken = 11,
   /** Milliseconds for which programs have run there, also before the last start of this number. */
   Ran = Woken + MASK_WORDS + 1,
   WORDS = Ran + 1,
 }
+/** What a Worker can do with a program of the image. Each is a mask with a bit per program. */
+export enum Knows {
+  /** Start it, or a thread of it. */
+  Start = 0,
+  /** Go on with a forked process of it. */
+  Forks = 1,
+  /** The same, with every copy that such a process can need. */
+  AllForks = 2,
+  KINDS = 3,
+}
+export const PROGRAM_WORDS = MAX_PROGRAMS / 32
 /** A shared memory. */
 export enum M {
   State = 0,
@@ -399,8 +404,11 @@ export const TERMINAL_BASE = BLOCK_BASE + MOST_BLOCKS
 export const MEMORY_BASE = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
 /** When each process was last sent to other Workers, in milliseconds. Workers agree on the time only roughly. */
 export const QUEUE_BASE = MEMORY_BASE + MAX_MEMORIES * M.WORDS
+/** For each Worker what it knows, see `Knows`. Apart from the rows of the Workers, which somebody goes through again and again. */
+export const KNOWN_BASE = QUEUE_BASE + MOST_PROCS
+export const KNOWN_WORDS = Knows.KINDS * PROGRAM_WORDS
 /** What each process runs, see `late/commands.ts`. This and the tables behind it hold numbers of 64 bits, which need an even place. */
-export const COMMAND_BASE = Math.ceil((QUEUE_BASE + MOST_PROCS) / 16) * 16
+export const COMMAND_BASE = Math.ceil((KNOWN_BASE + MAX_WORKERS * KNOWN_WORDS) / 16) * 16
 export const COMMAND_WORDS = 64
 /** Tables of modules beside the kernel. */
 export const MODULE_BASE = COMMAND_BASE + MOST_PROCS * COMMAND_WORDS

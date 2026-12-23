@@ -36,6 +36,7 @@ export {
   I,
   Job,
   LEAVING,
+  MAX_PROGRAMS,
   MAX_SIGNAL,
   MAX_TERMINALS,
   MAX_WORKERS,
