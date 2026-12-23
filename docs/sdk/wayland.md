@@ -51,16 +51,11 @@ after the static SDK libraries.
 - For pthreads, use the same shared memory settings, add `-pthread` and
   export `__wasi_thread_spawn` and `wasi_thread_start`.
 
-## Check the buffer exchange
+## Check the libraries
 
 Run `bun run test:wayland-sdk`. The tests check the private archives for
-atomic instructions and run a [Wayland roundtrip](../../tools/wayland-sdk/roundtrip.c)
-with all four libraries on each target. They also launch Weston's unmodified
-`weston-simple-shm` with and without pthreads against a
-[test compositor](../../tools/wayland-sdk/compositor.ts). The client draws
-through a writable [`MAP_SHARED` mapping](../guides/shared-memory-files.md)
-and sends the file descriptor with [`SCM_RIGHTS` over `AF_UNIX`](../unix-sockets.md).
-The peer reads the submitted buffer, compares pixels across two commits
-and closes the window. The suite also checks cursor connections, keyboard
-translation, composition and cleanup. See the [SDK sources](../../tools/wayland-sdk/README.md)
+atomic instructions, and that the kernel can prepare every client on each target.
+The clients include Weston's unmodified `weston-simple-shm`, with and without
+pthreads. No test runs them on the new kernel yet.
+See the [SDK sources](../../tools/wayland-sdk/README.md)
 for the pinned protocol and library revisions.

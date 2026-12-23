@@ -1,6 +1,11 @@
 import { Ascii, CONTROL_JSON_MAX_DEPTH, U32_MAX, Utf16Surrogate } from "./format-chars.js"
-import type { ArchiveLimits } from "../public/types.js"
 import { NAME_MAX, PATH_MAX } from "../types.js"
+
+export interface ArchiveLimits {
+  readonly maxEntries: number
+  readonly maxLogicalBytes: bigint
+  readonly maxStoredBytes: bigint
+}
 
 export const ARCHIVE_FORMAT_V1 = "waffle-diskfs-archive-v1" as const
 export const ARCHIVE_MAGIC = new Uint8Array([0x57, 0x41, 0x46, 0x44, 0x41, 0x30, 0x30, 0x31]) // "WAFDA001"

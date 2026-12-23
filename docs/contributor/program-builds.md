@@ -144,16 +144,14 @@ when the producer named none. Imports carry no entry.
 The reference module exports `symbols = { url, bytes, sha256 }`. Callers take the trusted digest
 from it, never from the fetched sidecar.
 
-## Verify the SDK and live release smoke
+## Verify the SDK
 
-From the kernel checkout, run the provisioned SDK tests and the pinned live smoke against published
-`waffle-program-release/5` artifacts:
+From the kernel checkout, run the provisioned SDK tests:
 
 ```sh
 bun run check:tools
 bun run test:tools
 bun run test:program-sdk
-bun run smoke:programs
 ```
 
 See [Program releases](../program-release.md) for the `waffle-program-release/5` catalog format and

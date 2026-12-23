@@ -6,10 +6,10 @@ import { navigateTestPage } from "../../../testing/browser-navigation.ts"
 import type { BrowserSettings } from "../../../testing/browser-runner-lifecycle.ts"
 import { untilObserved, waitForPageCondition } from "../../../testing/page-wait.ts"
 import { processesOf } from "./folder.ts"
-import { Engine, isPlaywright } from "./names.ts"
+import { Engine, isPlaywright, type Kernel } from "./names.ts"
 import { ANSWER, type PageAnswer, safariPlace, SafariSession } from "./safari.ts"
-import { programFile } from "./places.ts"
 import { type Plan, planned } from "./plan.ts"
+import { programFile } from "./programs.ts"
 import type { Site } from "./sites.ts"
 import type { TestRun } from "./test-run.ts"
 
@@ -47,6 +47,8 @@ export interface PageOptions {
   /** For programs that do what they must not. */
   readonly isWhole?: boolean
   readonly firefoxUserPrefs?: BrowserSettings["firefoxUserPrefs"]
+  /** Whose programs the page gets, when it is another than the kernel of the run. */
+  readonly kernel?: Kernel
   /** Has another build of the site than the run's folder, and gets the profile. */
   readonly folder?: string
   /** Takes the browser and the tab of this one, so that only one of the two is open at a time. */
@@ -71,12 +73,13 @@ export class TestPage {
   ) {}
 
   static async open(run: TestRun, site: Site, options: PageOptions): Promise<TestPage> {
-    const { engine, folder } = run.plan
+    const { engine, folder, kernel } = run.plan
+    const plan = { ...run.plan, kernel: options.kernel ?? kernel }
     const port = engine === Engine.Safari ? safariPlace().port : 0
     const opened: TestPage = new TestPage(
       run,
       engine,
-      serve(planned.site(options.folder ?? folder, site), run.plan, port, (request) =>
+      serve(planned.site(options.folder ?? folder, site), plan, port, (request) =>
         opened.respond(request),
       ),
       join(options.folder ?? run.lifecycle.scratch, "profile"),
@@ -213,7 +216,10 @@ async function findFile(site: string, path: string, plan: Plan) {
   if (program) return existing(await programFile(plan, program))
   if (!/^(?:\/[\w-][\w.-]*)+$/.test(path)) return undefined
   // A few test programs are not among the installed ones, and the page asks for them here.
-  return (await existing(join(site, path))) ?? existing(join(planned.programs(plan.folder), path))
+  return (
+    (await existing(join(site, path))) ??
+    existing(join(planned.programs(plan.folder, plan.kernel), path))
+  )
 }
 async function existing(path: string) {
   const file = Bun.file(path)
