@@ -308,9 +308,15 @@ export function makeGuestImports(
     const key = `${module}.${name}`
     const make = own[key]
     const another = added[key]
-    if (another) imports[module]![name] = bound(seat, another, placement)
-    else if (make) imports[module]![name] = make()
-    if (another || make || !MORE.has(key)) continue
+    if (another) {
+      imports[module]![name] = bound(seat, another, placement)
+      continue
+    }
+    if (make) {
+      imports[module]![name] = make()
+      continue
+    }
+    if (!MORE.has(key)) continue
     more ??= moreImports(seat, guest, calls)
     const [signature, call, seldom] = more[key]!
     imports[module]![name] = plain(signature, call as WebAssembly.ImportValue, seldom)

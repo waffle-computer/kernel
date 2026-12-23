@@ -1,5 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test"
-import { access, mkdtemp, rm } from "node:fs/promises"
+import { access, mkdtemp, readFile, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import { BrowserRunnerLifecycle } from "../testing/browser-runner-lifecycle.js"
@@ -13,6 +13,7 @@ import {
   SafariMeasurementLifecycle,
   runGpuMeasurementSafari,
 } from "../tooling/gpu-measure.js"
+import { processMemorySample } from "../tooling/gpu/measure-host.js"
 import {
   assertImagePixel,
   assertUpload,
@@ -37,7 +38,6 @@ test("bounded options reject non-integers, unbounded trials and malformed comman
     { warmup: 6 },
     { extraWorkers: 5 },
     { timeoutMs: Infinity },
-    { runtimeFixture: "yes" },
   ])
     expect(() => measurementOptions({ ...options, ...patch })).toThrow()
   expect(measurementRequest({ kind: "device" })).toEqual({ kind: "device" })
@@ -104,6 +104,16 @@ test("failed controls remain explicit and unknown physical memory is never estim
   expect(unavailableMemory().kind).toBe("unavailable")
   expect(unavailableMemory()).not.toHaveProperty("bytes")
 })
+test("host memory is explicitly process RSS rather than physical GPU or logical image bytes", () => {
+  const sample = processMemorySample()
+  expect(["observed", "unavailable"]).toContain(sample.kind)
+  expect(sample).not.toHaveProperty("physicalGpuBytes")
+})
+test("the measurement page is always opened through the shared helper", async () => {
+  const source = await readFile(new URL("../tooling/gpu-measure.ts", import.meta.url), "utf8")
+  expect(source).not.toMatch(/[.]goto\s*[(]/)
+  expect(source).toContain("navigateTestPage")
+})
 test("Safari evidence rejects Playwright WebKit, iOS and simulator sessions", () => {
   expect(
     desktopSafariCapabilities({ browserName: "Safari", platformName: "macOS" }).platformName,
@@ -129,9 +139,6 @@ test("native routes bundle independently and own isolated server teardown", asyn
     const response = await fetch(url)
     expect(response.headers.get("cross-origin-embedder-policy")).toBe("require-corp")
     expect((await fetch(`${url}/unknown`)).status).toBe(404)
-    await expect(gpuMeasurementRoutes({ ...options, runtimeFixture: true })).rejects.toThrow(
-      "GPU_FIXTURE_DIR",
-    )
   } finally {
     await runner.close()
   }

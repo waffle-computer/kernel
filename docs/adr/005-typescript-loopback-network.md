@@ -20,9 +20,9 @@ The same crate also served native programs through a `socket2` adapter behind th
 
 ## Decision
 
-- **One TypeScript engine.** `browser/net/namespace.ts` owns ports, listeners, pairs and quotas.
-  `browser/net/loopback-socket.ts` owns a connected byte stream: queued bytes, credit, half-close and
-  reset. `browser/net/datagram-port.ts` owns a bound UDP port and its receive queue.
+- **One TypeScript engine.** One module owns ports, listeners, pairs and quotas. One
+  owns a connected byte stream: queued bytes, credit, half-close and reset. One owns a bound UDP
+  port and its receive queue.
 - **No public engine.** `@waffle-os/runtime/network` is gone. Pages use `runtime.network()`, and
   `@waffle-os/runtime/adapter/net` exports the connector and resolver types.
 - **Loading stays lazy.** The engine arrives with the first `runtime.network()` call. It creates no

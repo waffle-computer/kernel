@@ -1,7 +1,8 @@
 /** Compares how fast two commits are. The README says how to ask. */
 import { appendFileSync } from "node:fs"
 import { join } from "node:path"
-import { When } from "../runner/names.ts"
+import { Kernel, When } from "../runner/names.ts"
+import { buildPrograms } from "../runner/programs.ts"
 import { siteOf } from "../runner/sites.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
@@ -35,6 +36,8 @@ const suite: Suite = {
     const sides = await Promise.all(
       names.map((name, at) => buildSide(name, join(run.plan.folder, `side-${at}`))),
     )
+    if (sides.some(isToday))
+      await buildPrograms(Kernel.Today, new Map([[run.plan.suite, GUESTS]]), run.plan.folder)
     const after = sides.pop()!
     for (const before of sides) {
       const title = `${shortName(before)} before, ${shortName(after)} after`

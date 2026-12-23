@@ -22,9 +22,9 @@ import {
   uleb,
   wasmName,
 } from "../packages/waffle/tests/fixtures/n1-wasm-programs.ts"
-import { wasiCat } from "../packages/waffle/tests/fixtures/wasi-cat.ts"
 import { largeCommand } from "../packages/waffle/tests/fixtures/scaled-wasm.ts"
-import { guestModule, wait32, wait64 } from "../packages/waffle/tests/threads-guest-module.ts"
+import { guestModule, wait32, wait64 } from "./threads-guest-module.ts"
+import { wasiCat } from "./wasi-cat-fixture.ts"
 import { wafflifyExecutable } from "./program-wafflify.ts"
 import { threadedFork } from "./wafflify-fork-fixture.ts"
 

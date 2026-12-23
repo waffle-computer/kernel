@@ -13,22 +13,12 @@ const boundaries: Readonly<Record<string, string>> = {
     "Import-inert realm router; live runtimes install their captured, charged allocator. The captured native fallback is only for standalone core embeddings.",
   "memory/control.ts":
     "Captured guest control allocator claims a finite grant before construction.",
-  "proc/intrinsics/host.ts":
-    "Captured native primitive; runtime callers must supply an allocation authority.",
-  "proc/pipe/control.ts":
-    "Pipe backing is charged by the owning realm. Standalone pipes and registries use these native fallbacks.",
-  "proc/owner/lane.ts":
-    "The page charges every image's request area through its allocator. Standalone areas use these native fallbacks.",
   "group/state.ts":
     "Runtime groups use GroupMemorySource; standalone low-level tests retain the growable-memory constructor.",
-  "vfs/transport/supervisor.ts":
-    "LaneSupervisor.admitLane's fixed 68 KiB lane, bounded by maxLanes; only transport tests call it.",
-  "vfs/runtime-bridge.ts":
-    "Standalone native fallback for identities minted without backings; the page runtime passes its ledger.",
   "interrupt/wafflify.ts":
-    "The driver's private memory: pageCompanionSynthesizer and pageWafflify charge it through withWafflifyMemory before construction; loadWafflify is the standalone build tool.",
+    "The driver's private memory: pageWafflify charges it through withWafflifyMemory before construction; loadWafflify is the standalone build tool.",
 }
-const roots = ["memory", "core", "vfs", "proc", "browser", "group", "link", "interrupt", "runtime"]
+const roots = ["memory", "core", "vfs", "proc", "browser", "group", "link", "interrupt"]
 const nativeConstruction =
   /\bnew\s+(?:SharedArrayBuffer|SharedArrayBufferConstructor|NativeSharedArrayBuffer|WebAssembly\.Memory)\s*\(|\bcreateGrowableSharedArrayBuffer\s*\(|\bReflect\.construct\s*\(\s*SharedArrayBuffer/
 /** The guard's failure, naming what to do instead. Shared with the quality probes. */

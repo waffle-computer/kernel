@@ -1088,7 +1088,7 @@ export class MemoryGroupOwner {
    * True when the incarnation can never run guest code again, without waiting for its thread.
    * The caller already stored WAIT_CLOSED. The member publishes an odd WAIT_EPOCH before it
    * reads WAIT_CLOSED and parks, and stores the even epoch before it reads WAIT_CLOSED again
-   * on the way out (group/member.ts, `wait`). All four accesses are sequentially consistent,
+   * on the way out. All four accesses are sequentially consistent,
    * so an odd epoch read after the CLOSED store means the member's read on the way out still
    * lies ahead: it is parked or about to park, and any return throws the stop instead of
    * resuming guest code. Guest code that catches that throw (Wasm `catch_all`) is the residual

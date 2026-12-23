@@ -109,9 +109,10 @@ bun run size
 `bun run --cwd packages/waffle format` fixes Markdown formatting in `docs/`. `README.md` and `AGENTS.md` are not
 formatter inputs.
 
-The browser storage matrix is `bun packages/waffle/testing/storage-browser-runner.ts chromium firefox webkit`.
-It requires Playwright's three browser engines. Set `STORAGE_SCRATCH_ROOT` to a
-verified data-drive scratch directory; the runner owns its browser and profile cleanup.
+The kernel's own tests are `bun tests/kernel/run.ts change browsers new`, run in `packages/waffle`.
+They need Playwright's three browser engines and wasi-sdk 35 in `WASI_SDK_PATH`. Set
+`STORAGE_SCRATCH_ROOT` to a verified data-drive scratch directory; the runner owns its browser and
+profile cleanup. `packages/waffle/tests/kernel/README.md` lists the suites.
 Do not duplicate another agent's substantial browser workload without coordinating.
 
 On the owner's PC, run substantial builds and suites through the heavy runner described in

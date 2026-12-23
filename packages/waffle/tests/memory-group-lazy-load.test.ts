@@ -4,7 +4,7 @@ import { fileURLToPath } from "node:url"
 const fixture = fileURLToPath(new URL("./fixtures/group-state-load.ts", import.meta.url))
 
 // Its own process: any earlier test file in this one may already have loaded group state.
-test("group state loads with the first group plan a page prepares, not with the process implementation", async () => {
+test("group state loads with the first group plan a page prepares, not with the runtime", async () => {
   const child = Bun.spawn([process.execPath, fixture], {
     stdout: "pipe",
     stderr: "pipe",
@@ -18,7 +18,6 @@ test("group state loads with the first group plan a page prepares, not with the 
   expect(code, stderr).toBe(0)
   expect(JSON.parse(stdout)).toEqual({
     runtime: false,
-    firstSpawn: false,
     linkEntry: false,
     groupPlan: true,
   })

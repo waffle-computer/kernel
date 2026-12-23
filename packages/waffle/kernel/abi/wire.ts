@@ -3,7 +3,10 @@ import { TIME_NOW } from "../../store/time.ts"
 import type { LentView } from "./guest.ts"
 export * from "./guest.ts"
 export * from "../../core/control/errno.ts"
-export { FT_CHAR, FT_DIR, FT_FILE, FT_SYMLINK, FT_UNKNOWN } from "../../core/wasi/preview1-flags.ts"
+export { FT_CHAR, FT_DIR, FT_FILE, FT_UNKNOWN } from "../../core/wasi/preview1-flags.ts"
+
+/** Preview 1's file type `symbolic_link`. */
+export const FT_SYMLINK = 7
 
 /** `path_open_mode` oflags: Preview 1's four, then the private ones. */
 export enum Open {
