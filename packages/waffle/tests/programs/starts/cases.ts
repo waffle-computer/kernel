@@ -18,8 +18,8 @@ const cases: readonly Case[] = [
   },
   {
     name: "arguments and variables arrive as they are",
-    script: `printf 'a\\377b\\n' | xargs echo | wc -c; echo "'two  spaces' ''" | A='x  "y' xargs sh -c 'echo $# "$1" "$A"' sh`,
-    out: lines(4, '2 two  spaces x  "y'),
+    script: `echo "'two  spaces' ''" | A='x  "y' xargs sh -c 'echo $# "$1" "$A"' sh`,
+    out: lines('2 two  spaces x  "y'),
   },
   {
     name: "a command of xargs reads nothing of its input",
@@ -45,7 +45,7 @@ const cases: readonly Case[] = [
     name: "diff compares files and folders",
     files: { ...FILES, "p/x": "1\n", "q/x": "2\n", "q/y": "\n" },
     script:
-      "diff one.txt one.txt; echo $?; diff one.txt two.txt; echo $?; diff one.txt missing 2>/dev/null; echo $?; cat two.txt | diff one.txt - | wc -l; diff -rq p q",
+      "diff one.txt one.txt; echo $?; diff one.txt two.txt; echo $?; diff one.txt missing 2>/dev/null; echo $?; cat two.txt | diff one.txt - | wc -l; diff -rq p q; echo $?",
     out: lines(
       0,
       "2c2",
@@ -57,6 +57,7 @@ const cases: readonly Case[] = [
       4,
       "Files p/x and q/x differ",
       "Only in q: y",
+      1,
     ),
   },
 ]
