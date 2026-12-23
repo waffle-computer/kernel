@@ -118,9 +118,14 @@ function create(file: DiskFile): Found {
 
 /**
  * Both records can lead to different trees: a new tree is written, and flushed, before the first record names it, and only
- * some commits later the second one does. Until then nothing of the old tree and of the log since is given up. So the
- * older record leads to the same state, and what it needs has been on the disk for longer. Only when that way has a gap
- * the newer record is tried, and then its tree must be whole: the log no longer says what is in it.
+ * some commits later the second one does. So the older record leads to the same state, and what it needs has been on the
+ * disk for longer. Only when that way has a gap the newer record is tried, and then its tree must be whole: the log no
+ * longer says what is in it.
+ *
+ * Blocks of the older tree can be in use again while the flushes with the second record may still be missing. That is safe
+ * only because a mount applies the whole log since that tree. This log changes each node that the newer tree has replaced,
+ * so all of them are read here, and one that was written over is a gap. Whoever puts that off, or leaves nodes out, loses
+ * files without noticing.
  */
 export function open(file: DiskFile, [newest, older]: readonly Int32Array[]): Found {
   if (!older || leadsToSame(newest!, older)) return mount(file, newest!, newest!, older)
