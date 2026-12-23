@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
-import { check } from "../check.ts"
 import {
+  check,
   DIRECT_PAGES,
   layoutOf,
   PAGE,

@@ -1,8 +1,7 @@
 import { expect, test } from "bun:test"
-import { check, checkDisk } from "../check.ts"
-import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { Item } from "../../../store/disk/index.ts"
 import {
+  check,
+  checkDisk,
   HAS_SOURCE,
   Head,
   layoutOf,
@@ -15,6 +14,8 @@ import {
   SOURCE_WORDS,
   type StoreStat as Stat,
 } from "../../kernel/core.ts"
+import type { SharedDisk } from "../../../store/disk/disk.ts"
+import { Item } from "../../../store/disk/index.ts"
 import { rescueVolume } from "../../../store/disk/rescue.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { setSource } from "../elsewhere.ts"

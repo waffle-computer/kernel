@@ -5,9 +5,8 @@
 import { boot } from "../check.ts"
 import { type Result, sh } from "../../../kernel/worker/driver.ts"
 import type { HostOptions } from "../../../kernel/worker/host.ts"
-import { type Kernel, P, ProcState, ROOT_UID } from "../core.ts"
+import { type Kernel, P, ProcState, ROOT_UID, brokenRulesLocked } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
-import { brokenRulesLocked } from "./rules.ts"
 
 const FILES = 6
 const FILE_BYTES = 9000

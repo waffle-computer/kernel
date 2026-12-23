@@ -1,8 +1,6 @@
 import { expect, test } from "bun:test"
-import { checkDisk } from "../check.ts"
-import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { HandleLost } from "../../../store/disk/disk-file.ts"
 import {
+  checkDisk,
   layoutOf,
   PAGE,
   type StoreSizes as Sizes,
@@ -12,6 +10,8 @@ import {
   OpenFlag,
   ROOT_INO,
 } from "../../kernel/core.ts"
+import type { SharedDisk } from "../../../store/disk/disk.ts"
+import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { readRoot } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"

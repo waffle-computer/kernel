@@ -136,6 +136,7 @@
     "./isolation/hostile.ts",
     "./isolation/kept.ts",
     "./isolation/main-delays-page.ts",
+    "./isolation/rules.test.ts",
     "./isolation/size.ts",
     "./isolation/stops.test.ts",
     "./isolation/store.ts",
