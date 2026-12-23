@@ -248,7 +248,7 @@ export class SharedDisk {
    */
   save(isSync = false, isLast = false): void {
     if (this.w[Head.FAILED] !== 0) return
-    this.space.mayGrow = !isLast
+    this.space.beginSave(isLast)
     this.guarded(() => this.saveAll(isSync))
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
     if (this.canHaveRoom && (isSync || this.hasChanges))
