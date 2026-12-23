@@ -35,7 +35,7 @@ static inline const char *error_name(int error) {
   } known[] = {
       {EAGAIN, "EAGAIN"}, {EBADF, "EBADF"},   {ECHILD, "ECHILD"}, {EFAULT, "EFAULT"}, {EINTR, "EINTR"},
       {EINVAL, "EINVAL"}, {ENOENT, "ENOENT"}, {ENOSYS, "ENOSYS"}, {ENXIO, "ENXIO"},   {EPIPE, "EPIPE"},
-      {ESRCH, "ESRCH"},   {ENAMETOOLONG, "ENAMETOOLONG"},
+      {ESRCH, "ESRCH"},   {ENOTDIR, "ENOTDIR"}, {ENAMETOOLONG, "ENAMETOOLONG"},
   };
   for (size_t at = 0; at < sizeof known / sizeof *known; at++)
     if (known[at].error == error) return known[at].name;

@@ -243,12 +243,30 @@ static void looking(void) {
   append("in/a", "x");
   append("in/b", "x");
   for (int turn = 0; turn < 2; turn++) printf("two there: %d %d\n", ready(fd, POLLIN, 0) != 0, epoll_wait(events, &event, 1, 0));
+  printf("no room for one: %s\n", read(fd, buffer, sizeof(struct inotify_event)) < 0 ? error_name(errno) : "it reads");
   ssize_t bytes = read(fd, buffer, sizeof(struct inotify_event) + 16);
   printf("one is read: %d, still ready: %d %d\n", bytes == sizeof(struct inotify_event) + 16, ready(fd, POLLIN, 0) != 0,
          epoll_wait(events, &event, 1, 0));
   append("in/c", "x");
   heard("the others", fd);
   printf("then: %d %d\n", ready(fd, POLLIN, 0) != 0, epoll_wait(events, &event, 1, 0));
+}
+
+/* What can't be watched is refused, and the watch that is there goes on. */
+static void refuse(const char *what, int result) { printf("%s: %s\n", what, result < 0 ? error_name(errno) : "it works"); }
+static void refused(void) {
+  mkdir("in", 0755);
+  append("file", "x");
+  int fd = new_watcher(), file = sure(open("file", O_RDONLY), "open");
+  watch(fd, "in", IN_CREATE);
+  refuse("no descriptor", inotify_add_watch(77, "in", IN_CREATE));
+  refuse("another kind", inotify_add_watch(file, "in", IN_CREATE));
+  refuse("no such file", inotify_add_watch(fd, "none", IN_CREATE));
+  refuse("nothing to hear", inotify_add_watch(fd, "in", 0));
+  refuse("a file as a directory", inotify_add_watch(fd, "file", IN_CREATE | IN_ONLYDIR));
+  refuse("no such watch", inotify_rm_watch(fd, 77));
+  append("in/file", "x");
+  heard("the watch", fd);
 }
 
 /* A change reaches each watch that it is about, once, and no other one. */
@@ -395,8 +413,29 @@ static void whole_tree(void) {
   const struct inotify_event *event = (const struct inotify_event *)buffer;
   printf("a path of %zu bytes: %d\n", strlen(path), strcmp(event->name, path) == 0);
 }
+/* A directory that comes, moves or goes with all that is in it. */
+static void moved_tree(void) {
+  mkdir("tree", 0755);
+  mkdir("tree/a", 0755);
+  mkdir("tree/a/deep", 0755);
+  append("tree/a/deep/file", "1");
+  int fd = new_watcher();
+  watch(fd, "tree", IN_MODIFY | IN_RECURSIVE);
+  append("tree/a/deep/file", "2");
+  heard("before", fd);
+  rename("tree/a", "tree/b");
+  append("tree/b/deep/file", "3");
+  heard("moved", fd);
+  rename("tree/b", "outside");
+  append("outside/deep/file", "4");
+  heard("outside", fd);
+  rename("outside", "tree/c");
+  append("tree/c/deep/file", "5");
+  heard("back again", fd);
+}
 #else
 static void whole_tree(void) { puts("no watch for a tree"); }
+static void moved_tree(void) { whole_tree(); }
 #endif
 
 int main(int count_, char **args) {
@@ -416,6 +455,8 @@ int main(int count_, char **args) {
       {"many-files", many_files},
       {"slow-and-fast", slow_and_fast},
       {"whole-tree", whole_tree},
+      {"moved-tree", moved_tree},
+      {"refused", refused},
   };
   begin();
   return PLAY(scenes, args[1]);

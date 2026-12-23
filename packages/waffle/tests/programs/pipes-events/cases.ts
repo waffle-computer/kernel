@@ -702,9 +702,23 @@ const cases: readonly Case[] = sent.concat([
       "idle: 0 0",
       "two there: 1 1",
       "two there: 1 1",
+      "no room for one: EINVAL",
       "one is read: 1, still ready: 1 1",
       "the others: 1 create b; 1 create c;",
       "then: 0 0",
+    ),
+  },
+  {
+    name: "what can't be watched is refused",
+    script: "watches refused",
+    out: lines(
+      "no descriptor: EBADF",
+      "another kind: EINVAL",
+      "no such file: ENOENT",
+      "nothing to hear: EINVAL",
+      "a file as a directory: ENOTDIR",
+      "no such watch: EINVAL",
+      "the watch: 1 create file;",
     ),
   },
   {
@@ -751,6 +765,17 @@ const cases: readonly Case[] = sent.concat([
     name: "one watch for a whole tree tells long paths",
     script: "watches whole-tree",
     out: lines("a path of 3019 bytes: 1"),
+    fails: { linux: "IN_RECURSIVE is ours" },
+  },
+  {
+    name: "one watch for a whole tree follows directories that move",
+    script: "watches moved-tree",
+    out: lines(
+      "before: 1 modify a/deep/file;",
+      "moved: 1 modify b/deep/file;",
+      "outside: nothing",
+      "back again: 1 modify c/deep/file;",
+    ),
     fails: { linux: "IN_RECURSIVE is ours" },
   },
 ])
