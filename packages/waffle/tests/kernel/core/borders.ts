@@ -3,7 +3,7 @@
  * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
  */
 import { Worker } from "node:worker_threads"
-import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { FdFlag, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Disposition } from "../../../../../lab/combined/kernel/kernel.ts"
 import { chooseCore } from "../../../../../lab/core-rust/version.ts"
@@ -23,12 +23,14 @@ import {
 } from "../core.ts"
 import { coreFile } from "./files.ts"
 import { answering, broken, OTHER, stopClock, WORKER } from "../world.ts"
-import { BUFFER, type Piece, Program } from "./program.ts"
+import { Asleep, BUFFER, type Piece, Program } from "./program.ts"
 
 const PIPE_BYTES = 65536
 const OWN = 0x41
 const FOREIGN = 0x53
 const GIB = 2 ** 30
+/** What a program's dispatcher answers after a handler with `SA_RESTART`. */
+const RAN_AND_RESTARTS = 1 | 2
 const chosen = process.env.LAB_CORE
 const isRust = chosen === Core.RUST || chosen === Core.CHECKED
 
@@ -358,6 +360,45 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("asked for", program.waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
     f.isWhole(h)
   },
+  "a list of which the pipe has room for a part"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.pipe()
+    f.equal("non-blocking", h.world.calls.setFlags(h.task, 1, FdFlag.NONBLOCK), 0)
+    program.list([BUFFER, PIPE_BYTES])
+    f.equal("the pipe gets full", program.write(1) === 0 ? program.moved : 0, PIPE_BYTES)
+    const room = 65
+    program.list([BUFFER, room])
+    f.equal("a reader makes room", program.read(0) === 0 ? program.moved : 0, room)
+    // The second piece alone would have to fit, but the list as a whole is longer than `PIPE_BUF`.
+    program.list([BUFFER, 64], [BUFFER, 100], [BUFFER, 5000])
+    f.equal("write", program.write(1), 0)
+    f.equal("its count", program.moved, room)
+    f.isWhole(h)
+  },
+  "a handler runs while a part of a write is out"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const program = new Program(h)
+    program.pipe()
+    kernel.dispose(h.task.slot, Signal.INT, Disposition.Handle, false)
+    let handled = 0
+    program.place.seat.dispatch = () => {
+      if (kernel.claimSignal(h.task.slot) !== Signal.INT) return 0
+      handled++
+      return RAN_AND_RESTARTS
+    }
+    let waits = 0
+    program.onPark = () => {
+      if (++waits > 1) throw new Asleep("it waits again")
+      kernel.kill(h.task.pid, Signal.INT)
+    }
+    program.list([BUFFER, PIPE_BYTES + 5000])
+    f.equal("write", program.write(1), 0)
+    f.equal("its count", program.moved, PIPE_BYTES)
+    f.equal("handlers that ran", handled, 1)
+    f.isWhole(h)
+  },
 
   "somebody has the lock when a read comes"(f) {
     const h = new Hand(false)
@@ -409,6 +450,8 @@ const cases: Readonly<Record<string, Case>> = {
 /** What the TypeScript core does wrong too. It is a copy that goes when the last call is in Rust, so it stays as it is. */
 const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
   "waitid that does not ask for ended children",
+  "a list of which the pipe has room for a part",
+  "a handler runs while a part of a write is out",
 ])
 /** These look between two steps of the module, which only the build for tests lets them do. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([
