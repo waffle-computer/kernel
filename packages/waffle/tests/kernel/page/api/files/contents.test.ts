@@ -53,7 +53,8 @@ describe.each([Disk.NONE, Disk.FORGETFUL])("with the disk %s", (disk) => {
     const { filesystem } = await start({ disk })
     const both = [pattern(300_000, 1), pattern(900_000, 2)]
     const hashes = both.map((bytes) => Bun.hash(bytes))
-    await filesystem.writeFile("/work/file", both[0]!)
+    // The first of them cuts it off while the next one writes past that.
+    await filesystem.writeFile("/work/file", both[1]!)
     const work = Array.from({ length: 12 }, async (_, turn) => {
       if (turn % 3 === 0) return filesystem.writeFile("/work/file", both[(turn / 3) % 2]!)
       const found = await filesystem.readFile("/work/file")
