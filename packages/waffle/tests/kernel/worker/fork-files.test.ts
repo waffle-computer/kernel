@@ -19,7 +19,7 @@ const usual = (await Bun.file(`${import.meta.dir}/fork-lists/bash.json`).json())
 /** On the stack for `x=$(...)`, and not for `(...)`. */
 const FOR_SUBSTITUTION = 596
 const list = { ...usual, functions: usual.functions.filter((each) => each !== FOR_SUBSTITUTION) }
-let source: Uint8Array
+let source: Uint8Array<ArrayBuffer>
 let split: PackedProgram
 beforeAll(async () => {
   if (RELEASE === "" || FORK_TOOL === "") return
