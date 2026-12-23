@@ -127,11 +127,11 @@ export class SharedLock {
     if (w[Head.RETIRED + this.owner] !== 0) this.onRetired()
   }
 
-  /** For a page, which may not wait. The next operation takes the lock as it is. */
-  async takeAsync(limitMs = Infinity): Promise<boolean> {
+  /** For a page, which may not wait. The next operation takes the lock as it is. False after `limitMs`, or once it `isPointless` to go on. */
+  async takeAsync(limitMs = Infinity, isPointless = (): boolean => false): Promise<boolean> {
     const end = performance.now() + limitMs
     while (!this.tryAsWaiter()) {
-      if (performance.now() > end) return false
+      if (performance.now() > end || isPointless()) return false
       this.noteWaiter()
       await new Promise((resolve) => setTimeout(resolve))
     }

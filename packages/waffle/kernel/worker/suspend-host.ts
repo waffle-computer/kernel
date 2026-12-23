@@ -158,6 +158,24 @@ export class SuspendHost extends Host {
   }
   private stopsComputing(p: Task): void {
     if (this.computing.delete(p) && this.computing.size === 0) this.sayNeed()
+    this.letParentGoOn(p)
+  }
+  /**
+   * Whether `p` has used up its first turn, or is about to, and may well be through in the next one: a collection of
+   * garbage, a compiler or a busy computer can take a turn away from a short command. If its parent went on at once, it
+   * would find a program that computes here, and send all that it starts next to other Workers. A job in the background
+   * is there to run beside its parent.
+   */
+  private mayBeThrough(p: Task): boolean {
+    return this.spread !== Spread.NONE && !this.kernel.isBackground(p.slot)
+  }
+  private letParentGoOn(p: Task): void {
+    const { heldParent } = p
+    if (!heldParent) return
+    p.heldParent = undefined
+    this.resumed()
+    // Not on the stack of `p`.
+    queueMicrotask(heldParent)
   }
   /** While a program computes here in the background, what is started next should find a Worker with nothing to do. */
   private sayNeed(): void {
@@ -227,7 +245,8 @@ export class SuspendHost extends Host {
     const seen = this.kernel.parkedAt
     const { image, yielding } = p
     // While its child waits, the parent can go on. It needs an instance of its own for that.
-    if (image && image.lenders.length > 0) {
+    const isFirstTurn = yielding && !this.computing.has(p) && this.mayBeThrough(p)
+    if (image && image.lenders.length > 0 && !isFirstTurn) {
       tryStack(FRAMES_AHEAD)
       this.split(image, yielding)
     }
@@ -260,6 +279,8 @@ export class SuspendHost extends Host {
   }
   private giveWay(p: Task, resolve: () => void): void {
     p.yielding = false
+    // It has used up a second one.
+    if (this.computing.has(p)) this.letParentGoOn(p)
     this.computing.add(p)
     this.later(() => {
       this.startClock(p)
@@ -501,7 +522,11 @@ export class SuspendHost extends Host {
     const next = p.next && this.launch(p)
     if (next) this.enter(next)
     else this.suspended()
-    return lender && this.goOn(image, lender)
+    if (!lender || !this.computing.has(p) || !this.mayBeThrough(p))
+      return lender && this.goOn(image, lender)
+    p.heldParent = () => this.go(this.goOn(image, lender))
+    this.suspended()
+    return undefined
   }
   /** The child of `lender` has left `image`. A shell that had to leave the first Worker returns there when that is idle. */
   private goOn(image: Image, lender: Snapshot): Image | undefined {
