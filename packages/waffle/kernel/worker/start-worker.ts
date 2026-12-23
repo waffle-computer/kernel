@@ -2,7 +2,7 @@
 /** A Worker that runs programs, with nothing in it that only tests need. */
 import { SharedStore, Files, Condemned, Kernel, HOME, type KernelLayout } from "../core.ts"
 import { DASH, ENV, run } from "./driver.ts"
-import type { Spread } from "./host.ts"
+import type { Spread } from "./options.ts"
 import { installNow, SystemImage } from "../page/system-image.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import { StartHost } from "./start-host.ts"

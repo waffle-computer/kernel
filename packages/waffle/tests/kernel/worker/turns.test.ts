@@ -3,7 +3,7 @@ import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
 import { boot } from "../check.ts"
 import { computedMs } from "../computed.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { Spread } from "../../../kernel/worker/host.ts"
+import { Spread } from "../../../kernel/worker/options.ts"
 import { ProcState, P } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 

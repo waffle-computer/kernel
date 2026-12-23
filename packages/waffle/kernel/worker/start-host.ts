@@ -1,7 +1,7 @@
 /** Programs that were prepared ahead of time: fetched and compiled when somebody wants them, and never read by our code. */
 import { type Admission, compile, forkFile, forkInside, packedOf } from "./compile.ts"
 import { type Files, type Kernel, NONE, type Task } from "../core.ts"
-import type { HostOptions } from "./host.ts"
+import type { HostOptions } from "./options.ts"
 import type { Compiled, Program } from "./program.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { SystemImage } from "../page/system-image.ts"

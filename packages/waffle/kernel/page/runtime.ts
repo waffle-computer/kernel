@@ -3,7 +3,7 @@
  * both Workers at once and compiles the shell meanwhile. What the page needs later, to end Workers and to start more of them,
  * is in `care.ts` and comes after the first command.
  */
-import type { Spread } from "../worker/host.ts"
+import type { Spread } from "../worker/options.ts"
 import { type Kernel, type KernelLayout, kernelLayout, newMemory } from "../core.ts"
 import { takeBack } from "../../store/disk/disk-hold.ts"
 import { KeptLock } from "../../store/disk/web-locks.ts"

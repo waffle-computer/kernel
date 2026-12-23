@@ -12,7 +12,7 @@ import {
 } from "../core.ts"
 import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "./driver.ts"
 import type { KnownMemory } from "../threads/shared-images.ts"
-import type { HostOptions } from "./host.ts"
+import type { HostOptions } from "./options.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { companion } from "./companion.ts"
 import { compile } from "./compile.ts"

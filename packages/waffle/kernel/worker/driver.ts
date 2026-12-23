@@ -15,7 +15,7 @@ import {
   USER,
   Task,
 } from "../core.ts"
-import { block, environment } from "./host.ts"
+import { block, environment } from "./hand-over.ts"
 
 export type Sink = (bytes: Uint8Array) => void
 export interface Launch {

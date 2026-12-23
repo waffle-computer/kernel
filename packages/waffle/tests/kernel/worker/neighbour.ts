@@ -4,7 +4,7 @@
  */
 import { boot } from "../check.ts"
 import { type Result, sh } from "../../../kernel/worker/driver.ts"
-import type { HostOptions } from "../../../kernel/worker/host.ts"
+import type { HostOptions } from "../../../kernel/worker/options.ts"
 import { type Kernel, P, ProcState, ROOT_UID } from "../core.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { brokenRulesLocked } from "./rules.ts"

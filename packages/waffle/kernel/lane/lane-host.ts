@@ -22,7 +22,9 @@ import {
   type Task,
   sleep,
 } from "../core.ts"
-import { Host, type HostOptions, unpack, unpackState } from "../worker/host.ts"
+import { unpack, unpackState } from "../worker/hand-over.ts"
+import { Host } from "../worker/host.ts"
+import type { HostOptions } from "../worker/options.ts"
 import { makePlace, type Program } from "../worker/program.ts"
 import type { SystemImage } from "../page/system-image.ts"
 import { Turns } from "../worker/turns.ts"

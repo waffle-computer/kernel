@@ -2,11 +2,11 @@
  * What every Worker does with programs: compile and start them, lend an instance to a forked child, and
  * give it back. How a program waits is the business of `suspend-host.ts` and `lane/lane-host.ts`.
  */
-import { BLOCK, type ExecRequest, GONE, type SpawnRequest, type StringBlock } from "../abi/calls.ts"
+import { BLOCK, type ExecRequest, GONE, type SpawnRequest } from "../abi/calls.ts"
 import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { EACCES, EAGAIN, ELOOP, ENOEXEC, ENOMEM, FT_FILE, SignalMode } from "../abi/wire.ts"
+import { EACCES, EAGAIN, ELOOP, ENOEXEC, ENOMEM, SignalMode } from "../abi/wire.ts"
 import {
   FileType,
   newStat,
@@ -33,7 +33,6 @@ import {
   signaled,
   THREAD_OVER,
   wasSignaled,
-  type Question,
   type Preparing,
   type Reading,
   Task,
@@ -41,7 +40,6 @@ import {
 } from "../core.ts"
 import { nsAt } from "../../store/time.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "../threads/shared-images.ts"
-import type { Admit } from "./admission.ts"
 import { compileNow, forkInside, isMadeFor } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
 import { stepped } from "./stepped.ts"
@@ -71,8 +69,11 @@ import {
   spareMemory,
   whole,
 } from "./program.ts"
-import { MemoryBudget, type MemoryLimits } from "./memory-budget.ts"
-import { type SlotLimits, Slots } from "./slots.ts"
+import { pack, packState, unpack, unpackState } from "./hand-over.ts"
+import { MemoryBudget } from "./memory-budget.ts"
+import { type Counters, type HostOptions, Spread } from "./options.ts"
+import { Slots } from "./slots.ts"
+import { traced } from "./traced.ts"
 import type { SystemImage } from "../page/system-image.ts"
 
 const FAULT_STATUS = 1
@@ -89,109 +90,14 @@ const ROOM_WAIT_MS = 25
 const TIME_UNITS = 100
 /** Programs in files that users made, which a Worker keeps compiled. */
 const MOST_OTHERS = 32
-const encoder = new TextEncoder()
 type JobKind = Pick<JobRequest, "kind" | "value" | "arena" | "from">
 const START: JobKind = { kind: Job.Exec, value: 0, arena: 0, from: 0 }
-
-/** When a program goes to another Worker instead of the one its parent is in. */
-export enum Spread {
-  /** Never. */
-  NONE = "none",
-  /** When something else here has used up its turn and wants to go on. If no Worker is free, it waits for one that the page adds. */
-  CROWDED = "crowded",
-  /** Also when it is part of a background job and a Worker is free. */
-  BUSY = "busy",
-  /** And for every stage of a pipeline. */
-  STAGES = "stages",
-}
-export interface HostOptions {
-  readonly sliceMs?: number
-  /** The same while its parent waits to get the shared instance back. */
-  readonly lentSliceMs?: number
-  /** The same once another Worker has woken a program that waits here. */
-  readonly wakeSliceMs?: number
-  /** Look at the clock after this many system calls, or this much data. */
-  readonly meteredCalls?: number
-  readonly spread?: Spread
-  /** Which instances of ended programs a Worker keeps. */
-  readonly kept?: SlotLimits
-  readonly memory?: MemoryLimits
-  /** Compare every kept instance with one that never ran. For tests. */
-  readonly checked?: boolean
-  /** Let a test stop this Worker at any store of the calls in `core/`. */
-  readonly stepped?: boolean
-  /** Tell the page what a process waits for. */
-  readonly want?: (question: Question) => void
-  readonly trace?: (line: string) => void
-  readonly diagnostic?: (text: string) => void
-  /** Programs that run JavaScript in their Worker, see `lab/threads/lane`. */
-  readonly lanes?: readonly string[]
-  /** Print every call that comes over a lane. */
-  readonly traceLanes?: boolean
-  /** Tell the other Workers about a program that this one compiled. */
-  readonly share?: (compiled: Compiled) => void
-  /** Tell them about a shared memory that this one made, and how many pages such a memory may have. */
-  readonly shareMemory?: (known: KnownMemory) => void
-  readonly mostPages?: number
-  /** Ask for a call after a turn of the event loop. Bun handles many port messages in one turn, so it needs another way. */
-  readonly askTurn?: (turn: () => void) => void
-  /**
-   * Make a program ready to run. `checked` adds what the comparison of kept instances needs. The signal comes when nobody
-   * waits for it any more. A `CompileError` says that the program is wrong, and any other error that it could not be done now.
-   */
-  readonly compile: (
-    id: number,
-    source: Uint8Array<ArrayBuffer>,
-    checked: boolean | undefined,
-    signal: AbortSignal,
-  ) => Promise<Compiled>
-  /** Makes programs from files ready in a Worker that cannot wait for it. */
-  readonly admit?: Admit
-  /** Get the module that its forked processes go on in. Asked for when it first forks, and again for the second `file`. */
-  readonly companion: (
-    source: Uint8Array<ArrayBuffer>,
-    module: WebAssembly.Module,
-    file: number,
-    signal: AbortSignal,
-  ) => Promise<WebAssembly.Module>
-  /** False: don't look at the stack before a fork, so that a missing copy is found after it. For tests. */
-  readonly foresees?: boolean
-}
-export interface Counters {
-  forks: number
-  splits: number
-  execs: number
-  suspends: number
-  turns: number
-  /** Programs started in, and shells moved to, another Worker. */
-  sent: number
-  moved: number
-  taken: number
-  /** From when those were sent until they began here: all together, and the longest, in milliseconds. */
-  takenMs: number
-  takenMostMs: number
-  /** How often the engine had no room for a memory. */
-  starved: number
-  /** Threads that began here. */
-  threads: number
-  /** Forks that needed the second file of copies, though the look at the stack before them had not shown it. */
-  unforeseen: number
-}
 
 const MANY_LOOKS = 100
 /** What another Worker must have to go on with a process of `program` that this one has captured. */
 export const resumeJob = ({ companions }: Program): Job =>
   companions.length > 1 ? Job.ResumeWhole : Job.Resume
 const mapOf = (program: Program): ForkMap => (program.forkMap ??= new ForkMap(program.module!))
-
-export function block(strings: readonly string[]): StringBlock {
-  let text = ""
-  for (const string of strings) text += `${string}\0`
-  return { bytes: encoder.encode(text), count: strings.length }
-}
-export function environment(env: Readonly<Record<string, string>>): readonly string[] {
-  return Object.entries(env).map(([name, value]) => `${name}=${value}`)
-}
 
 /** A program that is read from the file which its process has open for that. */
 export interface ProgramFile {
@@ -1506,57 +1412,6 @@ export abstract class Host implements Lifecycle {
 /** Nothing is under way for it. */
 const isSettled = ({ work }: Program): boolean => work === undefined
 
-/** What a process has in its Worker beside its memory: its alarm, how its thread began, its limits, and before them how many bytes that is. */
-export function packState({ alarm, alarmEvery, entry, limits }: Task): Uint8Array {
-  const rows = Array.from(limits, ([which, [soft, hard]]) => [which, soft, hard]).flat()
-  const numbers = new Float64Array(
-    [
-      0,
-      alarm + performance.timeOrigin,
-      alarmEvery,
-      entry?.number ?? 0,
-      entry?.argument ?? 0,
-    ].concat(rows),
-  )
-  numbers[0] = numbers.byteLength
-  return new Uint8Array(numbers.buffer)
-}
-/** Gives it to the process here, and answers the bytes after it. */
-export function unpackState(data: Uint8Array, p: Task): Uint8Array {
-  const length = new Float64Array(data.slice(0, Float64Array.BYTES_PER_ELEMENT).buffer)[0]!
-  const [, alarm, every, number, argument, ...rows] = new Float64Array(
-    data.slice(0, length).buffer,
-  ) as unknown as [number, number, number, number, number, ...number[]]
-  p.alarm = alarm - performance.timeOrigin
-  p.alarmEvery = every
-  if (number > 0) p.entry = { number, argument }
-  for (let at = 0; at < rows.length; at += 3)
-    p.limits.set(rows[at]!, [rows[at + 1]!, rows[at + 2]!])
-  return data.subarray(length)
-}
-/** Argument and environment strings for another Worker: two counts, two lengths, then the bytes. */
-function pack(argv: StringBlock, environ: StringBlock): Uint8Array {
-  const head = new Int32Array([argv.count, argv.bytes.length, environ.count, environ.bytes.length])
-  const record = new Uint8Array(head.byteLength + argv.bytes.length + environ.bytes.length)
-  record.set(new Uint8Array(head.buffer))
-  record.set(argv.bytes, head.byteLength)
-  record.set(environ.bytes, head.byteLength + argv.bytes.length)
-  return record
-}
-export function unpack(data: Uint8Array): [StringBlock, StringBlock] {
-  const bytes = data.slice()
-  const [argc, argBytes, envc, envBytes] = new Int32Array(bytes.buffer, 0, 4) as unknown as [
-    number,
-    number,
-    number,
-    number,
-  ]
-  const from = 4 * Int32Array.BYTES_PER_ELEMENT
-  return [
-    { count: argc, bytes: bytes.subarray(from, from + argBytes) },
-    { count: envc, bytes: bytes.subarray(from + argBytes, from + argBytes + envBytes) },
-  ]
-}
 function isWasm(bytes: Uint8Array): boolean {
   return (
     bytes.length >= 8 &&
@@ -1566,29 +1421,3 @@ function isWasm(bytes: Uint8Array): boolean {
     bytes[3] === 0x6d
   )
 }
-
-function brief(value: unknown): string {
-  if (value instanceof Uint8Array) return `${value.length}b`
-  return typeof value === "object" ? "{}" : String(value)
-}
-
-const QUIET = new Set(["gone", "deliverable", "spent"])
-function traced(
-  calls: CombinedCalls,
-  worker: number,
-  trace: (line: string) => void,
-): CombinedCalls {
-  return new Proxy(calls, {
-    get(target, name) {
-      const value = Reflect.get(target, name, target) as unknown
-      if (typeof value !== "function" || QUIET.has(String(name))) return value
-      return (p: Task, ...rest: unknown[]) => {
-        const result = (value as (...args: unknown[]) => unknown).call(target, p, ...rest)
-        const shown = rest.map(brief)
-        trace(`${worker}/${p?.slot} ${String(name)}(${shown.join(", ")}) = ${brief(result)}\n`)
-        return result
-      }
-    },
-  })
-}
-export { FT_FILE }

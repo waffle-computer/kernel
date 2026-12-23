@@ -29,7 +29,7 @@ import { type KnownMemory, makeMemory, MOST_PAGES } from "../threads/shared-imag
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import type { DiskSetup, FromDisk } from "./disk-worker.ts"
-import type { HostOptions } from "../worker/host.ts"
+import type { HostOptions } from "../worker/options.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import type { Compiled } from "../worker/program.ts"
 import {

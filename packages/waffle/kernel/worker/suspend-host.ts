@@ -17,7 +17,8 @@ import {
   signaled,
   type Task,
 } from "../core.ts"
-import { Host, type HostOptions, type ProgramFile, resumeJob, Spread } from "./host.ts"
+import { Host, type ProgramFile, resumeJob } from "./host.ts"
+import { type HostOptions, Spread } from "./options.ts"
 import {
   arenaOf,
   type Compiled,
