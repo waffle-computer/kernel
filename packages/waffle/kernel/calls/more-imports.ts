@@ -1,5 +1,6 @@
 /** The imports behind `more-calls.ts`. They are made only for a program that asks for one of them. */
-import { GOES_ON, resultOf as code } from "../abi/imports.ts"
+import { GOES_ON } from "../abi/imports.ts"
+import { resultOf as code } from "../abi/results.ts"
 import { PATH_MAX } from "../abi/exec-request.ts"
 import type { Seat, SeldomWaits } from "../abi/placement.ts"
 import {

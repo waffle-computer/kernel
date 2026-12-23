@@ -1,1 +1,1 @@
-export * from "../../packages/waffle/kernel/abi/imports.ts"
+export * from "../../packages/waffle/kernel/abi/results.ts"

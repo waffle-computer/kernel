@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { check, checkDisk } from "../check.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { Item } from "../../../store/disk/index.ts"
+import { Item } from "../../../store/disk/items.ts"
 import {
   HAS_SOURCE,
   Head,

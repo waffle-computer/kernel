@@ -24,6 +24,7 @@ import {
   type SeldomWaits,
   type SystemCall,
 } from "./placement.ts"
+import { MOST_AT_ONCE, resultOf, writeStat } from "./results.ts"
 import { releasedImports } from "./today/released.ts"
 import { LEAVE } from "./trap.ts"
 import {
@@ -63,13 +64,6 @@ const WAIT_BYTES = 20
 const SIGINFO_BYTES = 24
 const KERNEL_CWD = 1
 const NO_DISPATCH = 0x100
-enum StatExt {
-  MODE = 1,
-  OWNER = 2,
-  BLOCKS = 4,
-  FIFO = 8,
-  RDEV = 16,
-}
 enum Clock {
   REALTIME = 0,
   MONOTONIC = 1,
@@ -109,8 +103,6 @@ const marksOf = (revents: number): number =>
   (revents & PollBit.RDHUP ? RDHUP_MARK : 0)
 const RANDOM_CHUNK = 65536
 const RANDOM = new Uint8Array(RANDOM_CHUNK)
-/** After so many bytes a call asks whether the turn is over. */
-export const MOST_AT_ONCE = 1 << 20
 /** What a piece of a read can answer besides an errno: the file or the pipe had no more, or others have their turn now. */
 const ENDED = 1
 const AWAY = 2
@@ -120,28 +112,6 @@ export interface GuestImport {
   readonly name: string
 }
 export type { StringBlock }
-
-export function writeStat(view: DataView, ptr: number, stat: Stat, extended: boolean): 0 {
-  writeU64(view, ptr, stat.dev)
-  writeU64(view, ptr + 8, stat.ino)
-  writeU64(view, ptr + 16, stat.type)
-  writeU64(view, ptr + 24, stat.nlink)
-  writeU64(view, ptr + 32, stat.size)
-  writeTimes(view, ptr + 40, stat.times)
-  if (!extended) return 0
-  const fifo = stat.fifo ? StatExt.FIFO : 0
-  view.setUint32(
-    ptr + 64,
-    StatExt.MODE | StatExt.OWNER | StatExt.BLOCKS | fifo | (stat.rdev ? StatExt.RDEV : 0),
-    true,
-  )
-  view.setUint32(ptr + 68, stat.mode, true)
-  view.setUint32(ptr + 72, stat.uid, true)
-  view.setUint32(ptr + 76, stat.gid, true)
-  writeU64(view, ptr + 80, stat.blocks)
-  writeU64(view, ptr + 88, stat.rdev)
-  return 0
-}
 
 function writeStrings(guest: Guest, block: StringBlock, pointers: number, at: number): number {
   const { bytes, count } = block
@@ -198,12 +168,6 @@ const UNMETERED = new Set([
 ])
 /** Both `path_open` and `path_open_mode` carry more arguments than a waiting call may have. */
 export type AnyImport = (...args: never[]) => unknown
-
-/** A Preview 1 result: zero or a positive errno. `BLOCK` stays what it is. */
-export function resultOf(result: number): number {
-  if (result >= 0) return 0
-  return result === BLOCK ? BLOCK : -result
-}
 
 /**
  * The imports a program asks for, bound to `seat` and `guest`. Nothing here keeps state of its own,

@@ -7,6 +7,7 @@ import { type CombinedCalls, Doing, NONE, type Task, type ThreadEntry } from "..
 import { makeGuestImports } from "../calls/imports.ts"
 import { Ask, type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
 import { copiesIn, type ForkMap } from "./fork-stack.ts"
+import { host } from "./host-calls.ts"
 
 const abi = ContinuationAbi.exports
 const COMPANION = ContinuationAbi.companion
@@ -348,8 +349,6 @@ export function forget({ bytes }: Snapshot): void {
 export const heldBy = ({ ranges }: Snapshot): number =>
   Math.ceil(ranges.reduce((sum, { from, end }) => sum + end - from, 0) / PAGE)
 
-/** The kernel calls these exports outside the program's own stack, where a loop check cannot wait. */
-export const host = { calling: false }
 function direct<T>(call: () => T): T {
   host.calling = true
   try {

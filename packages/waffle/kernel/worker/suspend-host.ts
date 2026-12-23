@@ -18,11 +18,11 @@ import {
   type Task,
 } from "../core.ts"
 import { Host, type ProgramFile, resumeJob } from "./host.ts"
+import { host } from "./host-calls.ts"
 import { type HostOptions, Spread } from "./options.ts"
 import {
   arenaOf,
   type Compiled,
-  host,
   type Image,
   makeForkable,
   type Program,
