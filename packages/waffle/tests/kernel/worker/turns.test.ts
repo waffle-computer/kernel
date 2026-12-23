@@ -143,10 +143,11 @@ testPrograms("a stopped program whose sleep is over takes no turn from others", 
   const at: { ms: number; turns: number }[] = []
   const stdout = (): void => void at.push({ ms: performance.now(), turns: host.counters.turns })
   const loop = "i=0; while [ $i -lt 250000 ]; do i=$((i+1)); done"
-  // The first loop lasts longer than the sleep. After it the shell has used up a turn.
+  // The first nap brings the program, so that the second sleeps when it is stopped. The first loop lasts longer than that
+  // sleep, and after it the shell has used up a turn.
   const { status } = await sh(
     host,
-    `nap & kill -STOP $!; ${loop}; echo; ${loop}; echo; kill -KILL $!`,
+    `nap; nap & kill -STOP $!; ${loop}; echo; ${loop}; echo; kill -KILL $!`,
     { stdout, atOnce: true },
   )
   expect(status).toBe(0)
