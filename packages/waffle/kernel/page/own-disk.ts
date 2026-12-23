@@ -77,8 +77,8 @@ export class OwnDisk {
 
   /**
    * Has it save everything and close the file. Waits as long as the device takes something, and then for `limitMs`. Answers
-   * whether all is saved. A page that had given its file to others doesn't take it back for that: what its programs wrote since
-   * is lost as in a crash.
+   * whether all is saved: a file that takes long only to close has its last save behind it. A page that had given its file to
+   * others doesn't take it back for that: what its programs wrote since is lost as in a crash.
    */
   async close(w: Int32Array, limitMs: number): Promise<boolean> {
     if (isAway(w)) return true
@@ -86,14 +86,17 @@ export class OwnDisk {
     const started = performance.now()
     while (isOpen(w) && !this.trouble) {
       const left = Math.max(started, this.movedAt) + limitMs - performance.now()
-      if (left <= 0) return false
+      if (left <= 0) break
       await fileChange(w, Math.min(left, LOOK_MS))
     }
-    return fileState(w) === FileState.CLOSED && isSaved(w)
+    return hadLastSave(w) && isSaved(w)
   }
 }
 const isOpen = (w: Int32Array): boolean =>
   fileState(w) === FileState.OPEN || fileState(w) === FileState.CLOSING
+/** The disk Worker says that it closes the file only once its last save is done. */
+const hadLastSave = (w: Int32Array): boolean =>
+  fileState(w) === FileState.CLOSED || fileState(w) === FileState.CLOSING
 /** The page has given its file to others for a while. */
 export const isAway = (w: Int32Array): boolean => fileState(w) === FileState.CLOSED
 

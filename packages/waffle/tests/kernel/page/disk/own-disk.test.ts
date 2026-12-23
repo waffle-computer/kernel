@@ -18,6 +18,7 @@ import {
   newMemory,
   PAGE_OWNER,
   SharedStore,
+  StoreErrno as Errno,
 } from "../../core.ts"
 import { mountedDisk, QuietWorker, startQuiet } from "./quiet-worker.ts"
 
@@ -101,6 +102,16 @@ test("a disk that hangs at the end is given up, and what it did not save is said
   expect(await disk.close(w, 20)).toBe(false)
   expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.LET_GO)
 })
+test.each([0, Errno.NOSPC])(
+  "a file that only takes too long to close has its last save behind it. That save answered %p",
+  async (errno) => {
+    const w = words()
+    const disk = await mountedDisk()
+    Atomics.store(w, Head.SYNC_ERRNO, errno)
+    setFileState(w, FileState.CLOSING)
+    expect(await disk.close(w, 20)).toBe(errno === 0)
+  },
+)
 test("a slow disk has longer than that, as long as it takes something", async () => {
   const w = words()
   const worker = new QuietWorker()
