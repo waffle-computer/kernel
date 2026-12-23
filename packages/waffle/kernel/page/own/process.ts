@@ -12,7 +12,10 @@ import {
   endEverybody,
   Errno,
   F,
+  FD_CLOEXEC,
   FD_PREOPEN,
+  FILE_ACCESS,
+  FileKind,
   type Files,
   type Kernel,
   type Lifecycle,
@@ -45,6 +48,8 @@ export class KernelError extends Error {
   }
 }
 
+/** Two descriptors of the page: the one to read from, and the one to write to. */
+export type PipePair = readonly [read: number, write: number]
 export type StartPlan = Omit<StartRequest, "uid" | "gid">
 /** A process for a program, and all that it starts in turn. When the runtime ends first, its promises reject. */
 export interface Program {
@@ -193,12 +198,39 @@ export class PageProcess {
 
   // Pipes
 
-  /** Two descriptors of the page: the one to read from, and the one to write to. */
-  async pipe(): Promise<readonly [read: number, write: number]> {
+  /**
+   * So many pipes in one change of the tables, all or none. If a command took them one by one, many at once could each get a
+   * first one, and then nobody would find the rest.
+   */
+  async pipes(count: number): Promise<readonly PipePair[]> {
+    const pairs = await this.change(() => {
+      const made: PipePair[] = []
+      while (made.length < count) {
+        const pair = this.newPair()
+        if (typeof pair === "number") {
+          this.kernel.undoAll()
+          return pair
+        }
+        made.push(pair)
+      }
+      return made
+    })
+    if (typeof pairs === "number") throw new KernelError(-pairs, "no pipe")
+    return pairs
+  }
+  /** Part of a change. When it answers an errno, that change has to be taken back. */
+  private newPair(): PipePair | number {
+    const pipe = this.kernel.newPipe(this.slot)
+    if (pipe === NONE) return -Errno.NFILE
+    const read = this.openEnd(pipe, FileKind.PipeRead, Access.Read)
+    if (read < 0) return read
+    const write = this.openEnd(pipe, FileKind.PipeWrite, Access.Write)
+    return write < 0 ? write : [read, write]
+  }
+  private openEnd(pipe: number, kind: FileKind, access: Access): number {
     const { kernel, slot } = this
-    const pair = await this.change(() => kernel.pipe(slot, true))
-    if (typeof pair === "number") throw new KernelError(-pair, "no pipe")
-    return pair
+    const file = kernel.newFile(kind, pipe, access << FILE_ACCESS, slot)
+    return file === NONE ? -Errno.NFILE : kernel.bind(slot, 0, file, FD_CLOEXEC)
   }
   /** The next bytes of a pipe, at most `most`. Nothing when nobody can write to it any more. */
   async take(fd: number, most: number): Promise<Uint8Array<ArrayBuffer> | undefined> {

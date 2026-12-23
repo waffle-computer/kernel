@@ -1,5 +1,5 @@
 /** Input and output of a command: pipes between the page's process and the program. */
-import type { PageProcess } from "../own/process.ts"
+import type { PageProcess, PipePair } from "../own/process.ts"
 import { TurnShare } from "../own/turns.ts"
 import type { CommandOptions, CommandOutput } from "../types/commands.ts"
 import { Capture } from "./streams/capture.ts"
@@ -56,7 +56,6 @@ class PipeStreams implements Streams {
     try {
       await streams.openAll()
     } catch (error) {
-      await streams.handedOver()
       await streams.close()
       throw error
     }
@@ -64,13 +63,14 @@ class PipeStreams implements Streams {
   }
   private async openAll(): Promise<void> {
     const { stdin, stdout, stderr } = this.options
-    if (stdin !== CLOSED) this.inEnd = await this.pipe(0)
-    if (stdout !== CLOSED) this.outEnd = await this.pipe(1)
-    if (stderr !== CLOSED) this.errEnd = await this.pipe(2)
+    const open = [stdin, stdout, stderr].filter((stream) => stream !== CLOSED)
+    const pairs = (await this.process.pipes(open.length)).values()
+    if (stdin !== CLOSED) this.inEnd = this.split(pairs.next().value!, 0)
+    if (stdout !== CLOSED) this.outEnd = this.split(pairs.next().value!, 1)
+    if (stderr !== CLOSED) this.errEnd = this.split(pairs.next().value!, 2)
   }
   /** The program gets one end as its descriptor `target`. Answers the other one. */
-  private async pipe(target: 0 | 1 | 2): Promise<PipeEnd> {
-    const [read, write] = await this.process.pipe()
+  private split([read, write]: PipePair, target: 0 | 1 | 2): PipeEnd {
     this.given[target] = target === 0 ? read : write
     return new PipeEnd(this.process, target === 0 ? write : read)
   }
