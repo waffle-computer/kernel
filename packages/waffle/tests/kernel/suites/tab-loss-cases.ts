@@ -2,7 +2,7 @@
 import { waitForPageCondition } from "../../../testing/page-wait.ts"
 import type { State, Tab, Tabs } from "../runner/tabs.ts"
 
-/** A tab gives its disk Worker 20 seconds to start. */
+/** A tab gives its disk Worker 20 seconds to start, and then its programs' Workers as long. */
 const START_MS = 40_000
 /** The disk Worker asks the browser about its file once a second. */
 const BUSY_MS = 1300
@@ -205,6 +205,24 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
         { before, other, isClosed },
       )
       for (const { page } of [first, second, closing]) await page.close()
+    },
+    /** Nobody hides it or closes it, so it has to notice by itself. */
+    async "a program Worker that never starts in a tab that stays visible"(t, volume) {
+      const tab = await t.bare()
+      await silenceFirst(tab, PROGRAM_WORKER)
+      const from = Date.now()
+      await t.inTime("open", tab.call("open", volume), START_MS)
+      const { state, story } = await t.state(tab)
+      const { out } = await t.sh(tab, "echo works")
+      t.check(
+        "a start whose program Worker never answers begins anew, and the tab says so",
+        state === "leading" &&
+          out === "works\n" &&
+          story.length === 1 &&
+          story[0]!.includes("took too long"),
+        { state, out, story, ms: Date.now() - from },
+      )
+      await tab.page.close()
     },
     /** The last save can't get the lock that it needs, so the disk Worker ends before it. */
     async "left while it closes without a disk Worker"(t, volume) {

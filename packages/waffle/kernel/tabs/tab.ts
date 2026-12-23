@@ -13,6 +13,7 @@ import { DiskLink, type DiskStarter } from "./disk-link.ts"
 import { DiskNews, type FromDisk } from "./news.ts"
 import { patiently } from "./patience.ts"
 import { type RecordBook, Records, type VolumeRecord } from "./record.ts"
+import { takesTooLong } from "./start-limit.ts"
 import { isOver, Losses, type NoteStore } from "./unsaved.ts"
 import { View } from "./view.ts"
 import { changeOrLook, lookLater } from "../events/page-waits.ts"
@@ -266,22 +267,35 @@ export class Tab<S extends TabSystem = System> {
   /** Answers nothing if the site was cleared, the page hidden or the tab closed meanwhile. Then what has started has ended. */
   private async start(disk: DiskLink): Promise<S | undefined> {
     const over = Promise.withResolvers<void>()
+    let hasSettled = false
     try {
       const system = await this.browser.boot({
         ...this.options,
         volume: `${this.volume}/${this.id}-${++this.mounts}`,
-        startDisk: (setup) => {
+        startDisk: async (setup) => {
           // Before this it only loads programs. If it is given up by then, the mount fails, and nobody has to wait for it.
           this.ending = Promise.all([this.ending, over.promise])
-          return this.mount(disk, setup)
+          const worker = await this.mount(disk, setup)
+          void this.watchStart(disk, () => hasSettled)
+          return worker
         },
       })
       this.times.booted = Date.now()
       if (this.disk === disk) return system
       await system.stop()
     } finally {
+      hasSettled = true
       over.resolve()
     }
+  }
+  /**
+   * What is left of a start is mostly loading Workers for programs. The browser may have ended one in silence, and the start waits
+   * for that one for ever. It ends with its disk Worker, so the tab begins with a new one.
+   */
+  private async watchStart(disk: DiskLink, hasSettled: () => boolean): Promise<void> {
+    const isAnswered = (): boolean => hasSettled() || this.disk !== disk
+    if (await takesTooLong(isAnswered, this.failures, this.browser.startLimitMs))
+      this.startAgain("the start failed: the Workers for its programs took too long")
   }
   private async mount(disk: DiskLink, setup: DiskSetup): Promise<Worker> {
     const { worker, mountMs } = await disk.mount(setup)

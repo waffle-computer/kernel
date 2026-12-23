@@ -466,6 +466,64 @@ test("a disk Worker whose script does not load is replaced", async () => {
   expect(tab.story).toEqual(["the disk Worker failed: its script did not load"])
 })
 
+/** As a real start does when its disk Worker has ended. */
+const DISK_ENDED = new Error("the disk Worker has ended")
+
+test("a start whose Workers never answer ends with its disk Worker, and the tab starts anew", async () => {
+  browser.startLimitMs = 40
+  const programs = Promise.withResolvers<void>()
+  browser.afterMount = programs.promise
+  const tab = await browser.lead()
+  expect(tab.state).toBe(TabState.STARTING)
+  const [first] = browser.disks
+  while (browser.disks.length < 2) await settle()
+  expect(first!.isEnded).toBe(true)
+  expect(tab.story).toEqual([expect.stringContaining("took too long")])
+  browser.afterMount = Promise.resolve()
+  programs.reject(DISK_ENDED)
+  browser.disk.isFirst()
+  await settle()
+  expect(tab.state).toBe(TabState.LEADING)
+  expect(tab.story).toHaveLength(1)
+})
+
+test("the next start gets twice as long for its Workers", async () => {
+  const [first, second] = [7, 14]
+  browser.startLimitMs = 20 * first
+  const [programs, again] = [Promise.withResolvers<void>(), Promise.withResolvers<void>()]
+  browser.afterMount = programs.promise
+  await browser.lead()
+  while (browser.disks.length < 2) await settle()
+  browser.afterMount = again.promise
+  programs.reject(DISK_ENDED)
+  // The disk Worker's own start is over once somebody has looked after it is there.
+  browser.disk.says(DiskNews.HERE)
+  await Bun.sleep(3 * second)
+  const waits = spyOn(globalThis, "setTimeout")
+  browser.disk.says(DiskNews.MINE, { lockAt: 0, openAt: 0 })
+  await settle()
+  const asked = waits.mock.calls.map(([, ms]) => ms)
+  waits.mockRestore()
+  again.resolve()
+  expect(asked).toContain(second)
+  expect(asked).not.toContain(first)
+})
+
+test("a start that is over is not given up later, and a slow mount does not count", async () => {
+  browser.startLimitMs = 20
+  const tab = await browser.open()
+  const { disk } = browser
+  disk.mountsItself = false
+  disk.isFirst()
+  await Bun.sleep(100)
+  expect(tab.state).toBe(TabState.STARTING)
+  disk.says(DiskNews.MOUNTED)
+  await Bun.sleep(100)
+  expect(tab.state).toBe(TabState.LEADING)
+  expect(browser.disks).toHaveLength(1)
+  expect(tab.story).toEqual([])
+})
+
 test("closing a tab ends its start", async () => {
   const installed = Promise.withResolvers<void>()
   browser.afterMount = installed.promise
