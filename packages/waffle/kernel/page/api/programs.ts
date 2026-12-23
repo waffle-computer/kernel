@@ -105,8 +105,7 @@ class Command implements RunningCommand {
     this.running = this.start(process, streams)
     try {
       const { over } = await this.running
-      if (this.input.onLeaderExit === CommandLeaderExit.STOP)
-        void over.then(() => this.end())
+      if (this.input.onLeaderExit === CommandLeaderExit.STOP) void over.then(() => this.end())
       await streams.carry(over)
       return exitOf(await over)
     } catch (error) {
