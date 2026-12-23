@@ -5,6 +5,8 @@ import { type Plan, type Row, RowKind } from "./plan.ts"
 
 /** How long somebody may look for what hangs. */
 const LOOK_MS = 3000
+/** So much of what the page said during a case is shown with what was wrong. */
+const SAID_LINES = 20
 /** Answers what is wrong, or nothing. */
 export type Work = () => Promise<string | undefined | void>
 interface Ended {
@@ -16,6 +18,8 @@ export class TestRun {
   version = ""
   /** What has to be closed when the suite is through, or has failed. */
   readonly closers: (() => Promise<void>)[] = []
+  /** What the page has said since the case began. */
+  private said: string[] = []
   constructor(
     readonly plan: Plan,
     readonly lifecycle: BrowserRunnerLifecycle,
@@ -40,6 +44,7 @@ export class TestRun {
     { limitMs, known, describe, recover }: TestOptions = {},
   ): Promise<boolean> {
     this.write({ kind: RowKind.Begin, name })
+    this.said = []
     const started = performance.now()
     const ended = this.limited(work, limitMs, describe)
     const { problem, isLate = false } = await ended.catch(
@@ -53,7 +58,7 @@ export class TestRun {
       kind: RowKind.End,
       name,
       ms,
-      ...(problem && { problem }),
+      ...(problem && { problem: known ? problem : this.withSaid(problem) }),
       ...(known && { known }),
     })
     if (isLate) await recover?.()
@@ -80,7 +85,12 @@ export class TestRun {
   note(text: string): void {
     this.write({ kind: RowKind.Note, text })
   }
+  private withSaid(problem: string): string {
+    if (this.said.length === 0) return problem
+    return [problem, "The page said:"].concat(this.said.slice(-SAID_LINES)).join("\n")
+  }
   log(text: string): void {
+    this.said.push(text)
     appendFileSync(this.plan.log, `${text}\n`)
   }
   over(): void {
