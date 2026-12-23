@@ -555,14 +555,22 @@ export class Files extends SharedStore implements Handles {
     this.abort(0)
     return isOne
   }
-  /** All names in a directory, or -errno. */
+  /** The directory that `namesIn` has open. */
+  private listed = 0
+  /**
+   * All names in a directory, or -errno. For `patient`, which makes the same call again when the lock was taken or the disk
+   * has to bring something. So the directory stays open until it is closed, and is not opened again.
+   */
   namesIn(path: string): string[] | number {
     this.actForSystem()
-    const handle = this.open(ROOT_INO, path, OpenFlag.DIRECTORY, 0)
+    const handle = this.listed || this.open(ROOT_INO, path, OpenFlag.DIRECTORY, 0)
     if (handle < 0) return handle
+    this.listed = handle
     const names: string[] = []
     const errno = this.readdir(handle, 0, (name) => names.push(name) > 0)
+    if (errno === BLOCK) return BLOCK
     this.close(handle)
+    this.listed = 0
     return errno < 0 ? errno : names
   }
   /** Inside a change. Not one that a program has written to since. */
