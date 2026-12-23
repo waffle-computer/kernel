@@ -18,13 +18,11 @@ const cases: readonly ScriptCase[] = [
     name: "a file opened with O_SYNC",
     script: "sync-flags",
     out: lines("O_SYNC: wrote 5 and 1, read 5 Saved, the flag is kept 1"),
-    fails: { new: "O_SYNC does nothing yet" },
   },
   {
     name: "a file opened with O_DSYNC",
     script: "sync-flags data",
     out: lines("O_DSYNC: wrote 5 and 1, read 5 Saved, the flag is kept 1"),
-    fails: { new: "O_DSYNC does nothing yet" },
   },
 ]
 export default cases

@@ -76,20 +76,21 @@ test("whatever takes nothing goes on, and is saved together with the rest when t
 })
 
 test("a file that is deleted before it was saved is not written any more", async () => {
-  await liveDay(new LoopFile(), function* (day) {
-    const { store, file } = day
-    yield* fullDisk(day)
-    expect(store.unlink(ROOT_INO, "/unsaved")).toBe(0)
-    file.isDiskFull = false
-    const written: number[] = []
-    const write = file.write.bind(file)
-    file.write = (from, options) => {
-      written.push(from.length)
-      return write(from, options)
-    }
-    expect(yield* synced(day)).toBe(0)
-    expect(sizeOf(afterPowerCut(file), "/unsaved")).toBe(-Errno.NOENT)
-    // A contents' run would be one write of both pages.
-    expect(written).not.toContain(2 * PAGE)
-  })
+  for (const isDeleted of [false, true])
+    await liveDay(new LoopFile(), function* (day) {
+      const { store, file } = day
+      yield* fullDisk(day)
+      if (isDeleted) expect(store.unlink(ROOT_INO, "/unsaved")).toBe(0)
+      file.isDiskFull = false
+      const written: number[] = []
+      const write = file.write.bind(file)
+      file.write = (from, options) => {
+        written.push(from.length)
+        return write(from, options)
+      }
+      expect(yield* synced(day)).toBe(0)
+      expect(sizeOf(afterPowerCut(file), "/unsaved")).toBe(isDeleted ? -Errno.NOENT : 2 * PAGE)
+      // Its contents are one write of both pages.
+      expect(written.includes(2 * PAGE)).toBe(!isDeleted)
+    })
 })

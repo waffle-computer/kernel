@@ -30,5 +30,10 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
       throw new DOMException("the device fails", "InvalidStateError")
     }
   },
+  [Trouble.NO_FLUSH]: () => {
+    FileSystemSyncAccessHandle.prototype.flush = () => {
+      throw new DOMException("the device fails", "InvalidStateError")
+    }
+  },
 }
 troubles[globalThis.name as Trouble]()

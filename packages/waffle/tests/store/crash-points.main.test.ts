@@ -3,7 +3,14 @@
  * or mixes what was written since the last flush.
  */
 import { expect, test } from "bun:test"
-import { newStat, OpenFlag, PAGE, ROOT_INO, type SharedStore, StoreErrno as Errno } from "../kernel/core.ts"
+import {
+  newStat,
+  OpenFlag,
+  PAGE,
+  ROOT_INO,
+  type SharedStore,
+  StoreErrno as Errno,
+} from "../kernel/core.ts"
 import { Trouble, VolumeError } from "../../store/disk/damage.ts"
 import { put, SIZES, valueOf } from "./disk-day.ts"
 import { MemoryFile, SECTOR } from "./memory-file.ts"
@@ -73,8 +80,7 @@ test("a file that was deleted while a program had it open costs no room after a 
     expect(store.open(ROOT_INO, `/gone${round}`, OpenFlag.READ, 0)).toBeGreaterThan(0)
   }
   expect(store.sync()).toBe(0)
-  for (let round = 0; round < 20; round++)
-    expect(store.unlink(ROOT_INO, `/gone${round}`)).toBe(0)
+  for (let round = 0; round < 20; round++) expect(store.unlink(ROOT_INO, `/gone${round}`)).toBe(0)
   expect(store.sync()).toBe(0)
   // They are open, so their contents still are there.
   expect(disk.space.contents).toBeGreaterThanOrEqual(before + 20 * PAGES)
@@ -152,7 +158,11 @@ test("a write that the browser cuts short is a full disk, and is saved whole lat
     expect(store.sync()).toBe(0)
     put(store, "/a", 2, PAGES)
     file.write = (from, options) =>
-      MemoryFile.prototype.write.call(file, from.subarray(0, Math.min(kept, from.length - 1)), options)
+      MemoryFile.prototype.write.call(
+        file,
+        from.subarray(0, Math.min(kept, from.length - 1)),
+        options,
+      )
     expect(store.sync()).toBe(-Errno.NOSPC)
     expect(valueOf(store, "/a")).toBe(2)
     file.write = MemoryFile.prototype.write

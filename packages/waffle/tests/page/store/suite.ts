@@ -1,6 +1,7 @@
 /** Volumes that cannot be opened or are given up, see `cases.ts`. */
 import { join } from "node:path"
 import { guestsApart, USUAL } from "../../kernel/runner/kernel-guests.ts"
+import { guestOf } from "../../kernel/runner/guests.ts"
 import { When } from "../../kernel/runner/names.ts"
 import { planned } from "../../kernel/runner/plan.ts"
 import { Site } from "../../kernel/runner/sites.ts"
@@ -14,7 +15,7 @@ import {
 } from "../../kernel/runner/suite.ts"
 import { Tabs } from "../../kernel/runner/tabs.ts"
 import type { TestRun } from "../../kernel/runner/test-run.ts"
-import { PAGE_CASES } from "./cases.ts"
+import { PAGE_CASES, SYNC_WRITE } from "./cases.ts"
 
 const LIMIT_MS = 90_000
 const KERNEL = join(import.meta.dir, "../../../kernel/page")
@@ -46,7 +47,8 @@ async function pages(run: TestRun): Promise<void> {
     await run.test(name, () => tabs.run(() => work(tabs, volume)), { limitMs: LIMIT_MS, known })
 }
 const suite: Suite = {
-  about: "Volumes that the browser refuses, that are damaged or in use, and tabs that give theirs up",
+  about:
+    "Volumes that the browser refuses, that are damaged or in use, and tabs that give theirs up",
   engines: BROWSERS,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
@@ -55,7 +57,11 @@ const suite: Suite = {
   when: When.Change,
   site: () => Site.Tabs,
   // This page asks for its programs itself.
-  guests: () => guestsApart(...USUAL),
+  guests: () =>
+    guestsApart(...USUAL).concat({
+      ...guestOf(join(import.meta.dir, `${SYNC_WRITE}.c`)),
+      isApart: true,
+    }),
   build,
   run: pages,
 }

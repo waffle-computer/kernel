@@ -11,6 +11,8 @@ export const Trouble = {
   LOOKUP_NO_ROOM: "the lookup has no room",
   /** The device fails at every read. Chromium says it like this. */
   UNREADABLE: "nothing can be read",
+  /** It takes what is written and never says that it is safe. */
+  NO_FLUSH: "every flush fails",
 } as const
 export type Trouble = (typeof Trouble)[keyof typeof Trouble]
 

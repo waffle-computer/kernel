@@ -1,7 +1,9 @@
 /** An application's page that starts runtimes on a disk where something may be wrong. A case calls it through `storePage`. */
 import { images } from "../../../kernel/page/api/images.ts"
-import type { KernelRuntime } from "../../../kernel/page/api/page.ts"
+import type { KernelRuntime, StartMachine } from "../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../kernel/page/api/start.ts"
+import { startMachine } from "../../../kernel/page/own/machine.ts"
+import { type Files, ROOT_INO } from "../../kernel/core.ts"
 import type { Deed, Order, Told, Trouble } from "./trouble.ts"
 
 const DISK_WORKER = "/disk-worker.js"
@@ -41,12 +43,19 @@ async function told(work: () => Promise<unknown>): Promise<Told | null> {
   }
 }
 let runtime: KernelRuntime | undefined
+/** The runtime's own store. The page's calls cannot set the mode of a file yet. */
+let store: Files | undefined
+const start: StartMachine = async (options, onError) => {
+  const machine = await startMachine(options, onError)
+  store = machine.files
+  return machine
+}
 const ops = {
   /** Without a volume, its files are in memory. */
   start(volume?: string, wrong?: Trouble): Promise<Told | null> {
     trouble = wrong
-    const filesystem = volume === undefined ? {} : { storage: "opfs", name: volume } as const
-    const started = createRuntime({ filesystem })
+    const filesystem = volume === undefined ? {} : ({ storage: "opfs", name: volume } as const)
+    const started = createRuntime({ filesystem }, start)
     runtime = started
     return told(() => started.filesystem.ready())
   },
@@ -55,6 +64,19 @@ const ops = {
   },
   async write(path: string, text: string): Promise<void> {
     await runtime!.filesystem.writeFile(path, text)
+  },
+  async install(name: string, path: string): Promise<void> {
+    const bytes = await (await fetch(`/${name}.wasm`)).bytes()
+    await runtime!.filesystem.writeFile(path, bytes)
+    await store!.patient(() => {
+      store!.actFor(0, 0)
+      return store!.chmod(ROOT_INO, path, 0o755)
+    })
+  },
+  /** What the program writes to its standard output. */
+  async run(path: string, ...args: string[]): Promise<string> {
+    const { exit, stdout } = await runtime!.run(path, args)
+    return `${new TextDecoder().decode(stdout.bytes)}${exit.code === 0 ? "" : JSON.stringify(exit)}`
   },
   /** Null when there is no such file. */
   async read(path: string): Promise<string | null> {

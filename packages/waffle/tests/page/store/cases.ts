@@ -8,13 +8,18 @@ import { Deed, type Told, Trouble } from "./trouble.ts"
 
 const EBUSY = 16
 const EINVAL = 22
+const EIO = 5
 const FILE = "/tmp/kept"
+/** `sync-write.c`, and where the page puts it. */
+export const SYNC_WRITE = "sync-write"
+const PROGRAM = "/tmp/sync-write"
 /** An answer that waits for no other tab. */
 const AT_ONCE_MS = 3000
 /** Less than a start waits for a file, and more than its first tries take. */
 const HELD_MS = 1500
 
 const NO_CODES = "errors of the start have no codes yet: page-life"
+const NO_SYNC_FLAGS = "O_SYNC and O_DSYNC do nothing yet"
 const NO_ERASE = "eraseCorrupt is not built yet: page-images"
 
 type Call = <Op extends keyof StoreOps>(
@@ -51,7 +56,8 @@ async function stopped({ call }: StorePage): Promise<void> {
   const failed = await call("stop")
   if (failed) throw new Error(`the end of a runtime failed: ${failed.message}`)
 }
-const isKept = async ({ call }: StorePage): Promise<boolean> => (await call("read", FILE)) === "kept"
+const isKept = async ({ call }: StorePage): Promise<boolean> =>
+  (await call("read", FILE)) === "kept"
 
 /** What a volume can suffer, and how it is put right again if that is possible. */
 interface Ill {
@@ -351,4 +357,34 @@ const hidden: readonly PageCase[] = [
     },
   },
 ]
-export const PAGE_CASES: readonly PageCase[] = denials.concat(waits, starts, erasures, refusals, hidden)
+/** On a disk that refuses every flush. Linux gives the error to whoever asked for a safe write. */
+const syncs = ["plain", "fsync", "O_SYNC", "O_DSYNC"].map((how): PageCase => {
+  const expected = how === "plain" ? 0 : EIO
+  const answer = expected === EIO ? "fails with EIO" : "succeeds"
+  return {
+    name: `a write (${how}) on a disk that cannot flush ${answer}`,
+    known: how.startsWith("O_") ? NO_SYNC_FLAGS : undefined,
+    async work(t, volume) {
+      const page = await withVolume(t, volume)
+      const { call } = page
+      await call("start", volume)
+      await call("install", SYNC_WRITE, PROGRAM)
+      const healthy = await call("run", PROGRAM, how)
+      await stopped(page)
+      t.check("a healthy disk takes it", healthy === "0\n", healthy)
+      const failed = await call("start", volume, Trouble.NO_FLUSH)
+      t.check("the start needs no flush", failed === null, failed)
+      const told = await call("run", PROGRAM, how)
+      t.check("what the program hears", told === `${expected}\n`, told)
+    },
+  }
+})
+
+export const PAGE_CASES: readonly PageCase[] = denials.concat(
+  syncs,
+  waits,
+  starts,
+  erasures,
+  refusals,
+  hidden,
+)

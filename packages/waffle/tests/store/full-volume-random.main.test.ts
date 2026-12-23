@@ -1,7 +1,7 @@
 /** Programs that go on while the disk refuses their changes, takes some, and refuses again. */
 import { expect, test } from "bun:test"
-import { check, checkDisk, OpenFlag, PAGE, ROOT_INO, StoreErrno as Errno } from "../kernel/core.ts"
-import { put, SIZES, valueOf } from "./disk-day.ts"
+import { check, checkDisk, OpenFlag, PAGE, ROOT_INO, type SharedStore, StoreErrno as Errno } from "../kernel/core.ts"
+import { afterPowerCut, put, SIZES, valueOf } from "./disk-day.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { mounted } from "./mounted.ts"
 
@@ -58,21 +58,26 @@ test.each([1, 2, 3, 4, 5, 6])(
         told.set(to, value)
       },
     ]
+    const expectTold = (each: SharedStore): void => {
+      for (let i = 0; i < NAMES; i++)
+        expect(valueOf(each, `/f${i}`)).toBe(told.get(`/f${i}`) ?? -Errno.NOENT)
+    }
+    const syncs = (): void => {
+      const errno = store.sync()
+      // Also on a full disk, when nothing had to be saved.
+      if (errno === 0) return expectTold(afterPowerCut(file))
+      expect(errno).toBe(-Errno.NOSPC)
+      expect(file.isDiskFull).toBe(true)
+    }
     for (let step = 1; step <= STEPS; step++) {
       if (step % EVERY_TURN === 0) file.isDiskFull = !file.isDiskFull
       changes[next(changes.length)]!()
-      if (step % EVERY_SYNC === 0) expect(store.sync()).toBe(file.isDiskFull ? -Errno.NOSPC : 0)
+      if (step % EVERY_SYNC === 0) syncs()
     }
     expect(refused).toBeGreaterThan(0)
     file.isDiskFull = false
-    expect(store.sync()).toBe(0)
-    const found = mounted(
-      file.crashed(() => false),
-      SIZES,
-    ).store
-    for (const each of [store, found])
-      for (let i = 0; i < NAMES; i++)
-        expect(valueOf(each, `/f${i}`)).toBe(told.get(`/f${i}`) ?? -Errno.NOENT)
+    syncs()
+    expectTold(store)
     expect(check(store)).toEqual([])
     expect(checkDisk(store, disk)).toEqual([])
   },
@@ -99,10 +104,7 @@ test("each file that is deleted before it was saved makes room for the others, a
   for (const path of made.slice(1)) expect(store.unlink(ROOT_INO, path)).toBe(0)
   file.isDiskFull = false
   expect(store.sync()).toBe(0)
-  const found = mounted(
-    file.crashed(() => false),
-    SIZES,
-  ).store
+  const found = afterPowerCut(file)
   expect(valueOf(found, made[0]!)).toBe(2)
   for (const path of made.slice(1)) expect(valueOf(found, path)).toBe(-Errno.NOENT)
   store.close(handle)

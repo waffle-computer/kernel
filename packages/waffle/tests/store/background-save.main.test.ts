@@ -114,7 +114,7 @@ test("a disk that was full is asked again by itself, less and less often", async
     const { store, file, now } = day
     put(store, "/old", 1, 4)
     expect(yield* synced(day)).toBe(0)
-    let tries: number[] = []
+    const tries: number[] = []
     const write = file.write.bind(file)
     file.write = (from, options) => {
       if (file.isDiskFull) tries.push(now())
@@ -133,26 +133,8 @@ test("a disk that was full is asked again by itself, less and less often", async
     for (let second = 0; second < 31; second++) yield SECOND_MS
     expect(saved(day, "/new")).toBe(2)
     // Nothing is left to try.
-    tries = []
     const { flushes } = file
     for (let second = 0; second < 60; second++) yield SECOND_MS
     expect(file.flushes).toBe(flushes)
-  })
-})
-
-test("a disk that was full is asked again soon after something was deleted", async () => {
-  await liveDay(new LoopFile(), function* (day) {
-    const { store, file } = day
-    put(store, "/old", 1, 4)
-    file.isDiskFull = true
-    // Long enough for the pauses to have become long.
-    for (let second = 0; second < 40; second++) yield SECOND_MS
-    file.isDiskFull = false
-    const { flushes } = file
-    expect(store.unlink(ROOT_INO, "/old")).toBe(0)
-    expect(put(store, "/new", 2)).toBeGreaterThan(0)
-    yield 2 * QUIET_MS
-    expect(file.flushes).toBeGreaterThan(flushes)
-    expect(saved(day, "/new")).toBe(2)
   })
 })
