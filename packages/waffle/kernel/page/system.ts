@@ -156,7 +156,9 @@ export class System {
   readonly kernel: Kernel
   readonly files: Files
   readonly remotes = new Map<number, Remote>()
-  /** Settled when the disk Worker is gone and everybody has been told. */
+  /** Settled when the disk Worker is gone, however it ended. */
+  private diskGone: Promise<void> | undefined
+  /** Settled when everybody has been told of that. */
   diskLost: Promise<void> | undefined
   readonly undertaker: Undertaker
   readonly pending: Pending
@@ -226,7 +228,7 @@ export class System {
         : undefined
       const disk = await openFiles(memory, at, options, pageLock, bell)
       system = new System(memory, at, image, options, pageLock, disk, bell)
-      await system.open()
+      await system.openWithDisk()
     } catch (error) {
       await system?.stop()
       pageLock.release()
@@ -235,10 +237,22 @@ export class System {
     void system.watch()
     return system
   }
+  /**
+   * Open, but not without the disk Worker. Whoever gives this start up ends that one, and can do no more. Any other Worker may have
+   * ended in silence, and then what this waits for never comes.
+   */
+  private async openWithDisk(): Promise<void> {
+    const opening = this.open()
+    const lost = this.diskGone?.then(() => {
+      throw new Error("the disk Worker has ended")
+    })
+    await (lost ? Promise.race([opening, lost]) : opening)
+  }
   private async open(): Promise<void> {
     const { volume, warm = 1 } = this.options
     if (volume) {
-      this.diskLost = this.watchDisk(lifeLock(this.pageLock.name))
+      this.diskGone = whenReleased(this.locks, lifeLock(this.pageLock.name))
+      this.diskLost = this.diskGone.then(() => this.tellDiskLost())
       if (!this.options.startDisk)
         void watchSite(this.files.w, this.ended.signal).catch((error: unknown) =>
           console.error("no sign when the site is cleared:", error),
@@ -272,16 +286,15 @@ export class System {
   private get count(): number {
     return this.remotes.size + this.burying.size - (this.remotes.has(LANES) ? 1 : 0)
   }
-  private async watchDisk(lockName: string): Promise<void> {
-    await whenReleased(this.locks, lockName)
+  private async tellDiskLost(): Promise<void> {
     if (!this.stopped) await this.undertaker.loseDisk(DISK_OWNER)
   }
 
-  /** Resolves when the Worker takes programs, or was ended before. */
+  /** Resolves when the Worker takes programs, or was ended before. A system that was given up starts none. */
   async start(number: number): Promise<void> {
     if (this.remotes.has(number) || this.burying.has(number))
       throw new Error(`number ${number} is taken`)
-    while (!(await this.tryStart(number)));
+    while (!this.stopped && !(await this.tryStart(number)));
   }
   /** False when it has to be tried again, because this page had just lost its lock. */
   private async tryStart(number: number): Promise<boolean> {

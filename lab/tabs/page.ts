@@ -1,6 +1,10 @@
 /** What the test script can do in a tab. */
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { MAX_WORKERS } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import {
+  failForGood,
+  isSaved,
+} from "../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
 import { Head } from "../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { Tab, type TabOptions, TabState } from "./tab.ts"
 
@@ -14,8 +18,17 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async open(volume: string, options: TabOptions = {}) {
     const opened = await Tab.open(volume, { guests: GUEST_NAMES, ...options })
     tab = opened
+    // `followPage` does this for a page of a product. Here the script says when somebody looks.
+    opened.setHidden(false)
     await Promise.race([opened.until(TabState.LEADING), opened.view.seen()])
     return { state: opened.state, ms: Date.now() - openedAt }
+  },
+  /** Hidden in the middle of its start, before it leads. */
+  async openAndHide(volume: string, options: TabOptions = {}) {
+    tab = await Tab.open(volume, { guests: GUEST_NAMES, ...options })
+    await tab.until(TabState.STARTING)
+    tab.setHidden(true)
+    return tab.state
   },
   async until(...states: TabState[]) {
     return tab!.until(...states)
@@ -31,20 +44,63 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** Start a script here and do not wait. `diagnose` can say later how it ended. */
   async begin(script: string) {
-    began.push(tab!.sh(script).then((result) => `${script}: ${JSON.stringify(result)}`, (error: unknown) => `${script}: ${String(error)}`))
+    began.push(
+      tab!.sh(script).then(
+        (result) => `${script}: ${JSON.stringify(result)}`,
+        (error: unknown) => `${script}: ${String(error)}`,
+      ),
+    )
+  },
+  /** The same in this tab's own system, also while another tab leads. */
+  async beginHere(script: string) {
+    began.push(
+      tab!.system!.call("sh", [script]).then(
+        () => `${script}: ended`,
+        (error: unknown) => `${script}: ${String(error)}`,
+      ),
+    )
   },
   async left() {
     return JSON.parse(localStorage.getItem(LEFT) ?? "null")
   },
   async diagnose() {
-    const ended = await Promise.all(began.map((script) => Promise.race([script, Promise.resolve("still running")])))
-    return JSON.stringify({ state: tab!.state, ended, where: tab!.system?.whereabouts().split("\n"), worker: await tab!.system?.call("describe", []) })
+    const ended = await Promise.all(
+      began.map((script) => Promise.race([script, Promise.resolve("still running")])),
+    )
+    return JSON.stringify({
+      state: tab!.state,
+      ended,
+      where: tab!.system?.whereabouts().split("\n"),
+      worker: await tab!.system?.call("describe", []),
+    })
   },
   async hidden(isHidden: boolean) {
     tab!.setHidden(isHidden)
   },
   async close() {
-    await tab!.close()
+    return tab!.close()
+  },
+  /** The page is left just when it has been busy for a while, so that its Workers wait for an answer of the browser. */
+  async leaveBusy(busyMs: number) {
+    const end = performance.now() + busyMs
+    while (performance.now() < end);
+    const isSaved = tab!.leave()
+    return { isSaved, ms: Math.round(performance.now() - end) }
+  },
+  /** The store can't read its own tree any more, as after an error of the disk. */
+  async failStore() {
+    failForGood(tab!.system!.files.w)
+  },
+  /** What the next page in this tab would hear. */
+  async note() {
+    return Array.from({ length: sessionStorage.length }, (_, at) =>
+      sessionStorage.getItem(sessionStorage.key(at)!),
+    )
+  },
+  /** Is everything in the volume's file, and if not, why? */
+  async unsaved() {
+    const { w } = tab!.system!.files
+    return { isSaved: isSaved(w), errno: w[Head.SYNC_ERRNO]!, full: w[Head.FULL]! }
   },
   /** End the disk Worker in the middle of whatever it does. */
   async killDisk() {
@@ -64,9 +120,15 @@ const LEFT = "left"
 addEventListener("pagehide", () => {
   const from = performance.now()
   const isSaved = tab?.leave()
-  if (isSaved !== undefined) localStorage.setItem(LEFT, JSON.stringify({ ms: Math.round(performance.now() - from), isSaved }))
+  if (isSaved !== undefined)
+    localStorage.setItem(
+      LEFT,
+      JSON.stringify({ ms: Math.round(performance.now() - from), isSaved }),
+    )
 })
 addEventListener("pageshow", (event) => {
   if ((event as PageTransitionEvent).persisted) tab?.setHidden(false)
 })
-Object.assign(globalThis, { tabs: (op: string, ...args: unknown[]): Promise<unknown> => ops[op]!(...(args as never[])) })
+Object.assign(globalThis, {
+  tabs: (op: string, ...args: unknown[]): Promise<unknown> => ops[op]!(...(args as never[])),
+})
