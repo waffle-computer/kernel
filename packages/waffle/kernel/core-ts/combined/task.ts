@@ -66,6 +66,8 @@ export class Task {
   inherited: readonly number[] = []
   /** It gave way at a loop check, and goes on after a turn of the event loop. */
   yielding = false
+  /** While it waits: when it goes on in any case. */
+  goesOnAt = Infinity
   /** Lets its parent go on, which waits until this one has waited, ended or used up two turns. */
   heldParent: (() => void) | undefined
   /** It waits for one of its children, so it starts nothing before that ends. */
