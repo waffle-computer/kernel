@@ -23,7 +23,7 @@
     "pack": "bun run --cwd packages/waffle pack",
     "test:rust-sdk": "bun tools/rust-sdk/install.ts",
     "test:wayland-sdk": "bun test tools/wayland-sdk/weston-simple-shm.test.ts",
-    "test:tools": "bun test scripts/runtime-release.test.ts scripts/npm-release-archive.test.ts tools/linked-artifacts.test.ts tools/node-scripts.test.ts tools/program-build-tools.test.ts tools/program-build-tools-verifier.test.ts tools/wafflify-measure.test.ts tools/program-release-smoke.test.ts tools/rust-sdk/install.test.ts tools/rust-sdk/caps.test.ts",
+    "test:tools": "bun test scripts/runtime-release.test.ts scripts/npm-release-archive.test.ts tools/linked-artifacts.test.ts tools/node-scripts.test.ts tools/program-build-tools.test.ts tools/program-build-tools-verifier.test.ts tools/wafflify-measure.test.ts tools/program-release.test.ts tools/rust-sdk/install.test.ts tools/rust-sdk/caps.test.ts",
     "test:sim": "bun run sim:install && bun test tools/waffle-sim/tests/campaign.test.ts tools/waffle-sim/tests/isolation.test.ts tools/waffle-sim/tests/ports.test.ts tools/waffle-sim/tests/replay.test.ts tools/waffle-sim/tests/run.test.ts tools/waffle-sim/tests/turns.test.ts tools/waffle-sim/tests/waits.test.ts ./packages/waffle/tests/sim/suites.sim.ts",
     "test:program-sdk": "bun test --timeout 120000 tools/program-optimize.test.ts tools/program-name-section.test.ts tools/program-derivation.test.ts tools/program-wafflify.test.ts tools/program-wasi-command.test.ts tools/program-wasi-kernel.test.ts",
     "sim": "bun run sim:install && bun packages/waffle/tests/sim/main.ts",

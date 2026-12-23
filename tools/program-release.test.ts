@@ -6,7 +6,7 @@ import {
   readBoundedResponse,
   sha256Hex,
   SMOKE_RELEASE,
-} from "./program-release-smoke.ts"
+} from "./program-release.ts"
 
 test("fetchPinnedCatalog rejects altered catalog SHA-256 before parsing", async () => {
   const payload = new TextEncoder().encode("not even json")
@@ -70,5 +70,8 @@ test("fetchPinnedCatalog rejects a correctly hashed catalog with the old payload
     }),
   )
   const fetchImpl = (async () => new Response(bytes)) as unknown as typeof fetch
-  await assert.rejects(fetchPinnedCatalog({ fetchImpl, sha256: sha256Hex(bytes) }), /catalog schema/)
+  await assert.rejects(
+    fetchPinnedCatalog({ fetchImpl, sha256: sha256Hex(bytes) }),
+    /catalog schema/,
+  )
 })
