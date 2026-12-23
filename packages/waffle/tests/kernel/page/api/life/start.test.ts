@@ -82,7 +82,9 @@ test("whoever stops waiting for the files gets their own reason, and the start g
   expect(await reasonOf(runtime.filesystem.ready(stop.signal))).toBe(reason)
   expect(getEventListeners(stop.signal, "abort")).toHaveLength(0)
   resolve(machineOf())
-  await runtime.filesystem.ready()
+  const patient = new AbortController()
+  await runtime.filesystem.ready(patient.signal)
+  expect(getEventListeners(patient.signal, "abort")).toHaveLength(0)
 })
 test("the page's signal ends a start with its own reason, and nothing after it", async () => {
   const stop = new AbortController()

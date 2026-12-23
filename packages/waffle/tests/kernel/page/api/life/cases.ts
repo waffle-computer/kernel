@@ -3,14 +3,18 @@ import { pageSharedMemoryLedger } from "../../../../../memory/reservations.ts"
 import { defaultSharedMemoryPlatform } from "../../../../../memory/platform.ts"
 import type { KernelRuntime } from "../../../../../kernel/page/api/page.ts"
 import { type PageView, Sight } from "../../../../../kernel/page/api/life/parking.ts"
+import { waitOnPage } from "../../../../../kernel/events/page-waits.ts"
 import { startMachine } from "../../../../../kernel/page/own/machine.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import { Runtime as QuickStart } from "../../../../../kernel/page/runtime.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { DASH, ENV, type PageCase, sleep, textOf } from "../case.ts"
+import { codeOf, heldLocks, openBeside, sh } from "./in-page.ts"
 
 const LOOK_MS = 10
 const SETTLE_MS = 10_000
+/** A wait that was ended stops its timer in the next turn. Shorter than any timer of the kernel that comes again. */
+const TIMER_MS = 50
 /** What a disk Worker's script must not find in a file that a test wants to be saved. */
 const HANG = "please hang here"
 const MACHINE_ID = "0123456789abcdef0123456789abcdef"
@@ -19,7 +23,7 @@ const volumeLock = (volume: string): string => `volume:${volume}`
 
 /** Counts the page's timers that are still to come. */
 class Timers {
-  private readonly running = new Set<number>()
+  private readonly running = new Map<number, number | undefined>()
   private readonly start = globalThis.setTimeout
   private readonly stop = globalThis.clearTimeout
   constructor() {
@@ -31,7 +35,7 @@ class Timers {
           work()
         }, ms),
       )
-      running.add(timer)
+      running.set(timer, ms)
       return timer
     }
     globalThis.setTimeout = count as typeof setTimeout
@@ -40,20 +44,19 @@ class Timers {
       stop(timer)
     }) as typeof clearTimeout
   }
-  get pending(): number {
-    return this.running.size
+  /** How long each of them was to take, in ms. */
+  get pending(): readonly (number | undefined)[] {
+    return Array.from(this.running.values())
+  }
+  /** A pause that isn't counted. */
+  turn(ms: number): Promise<void> {
+    const { start } = this
+    return new Promise((resolve) => void start(resolve, ms))
   }
   end(): void {
     globalThis.setTimeout = this.start
     globalThis.clearTimeout = this.stop
   }
-}
-/** Each Worker of the kernel holds a Web Lock as long as it lives, and so do an open volume and the page itself. */
-async function heldLocks(): Promise<string[]> {
-  const { held = [] } = await navigator.locks.query()
-  return held
-    .map(({ name }) => String(name))
-    .filter((name) => /^(page|start|disk|volume)[-:]/.test(name))
 }
 const reserved = (): number =>
   pageSharedMemoryLedger(defaultSharedMemoryPlatform).snapshot().reservedBytes
@@ -65,22 +68,27 @@ const isDatabaseFree = (): Promise<boolean> =>
     deleting.onblocked = deleting.onerror = () => resolve(false)
   })
 /** Browsers end a Worker a moment after they were told to. */
-async function until(isTrue: () => boolean | Promise<boolean>): Promise<boolean> {
-  for (const end = performance.now() + SETTLE_MS; performance.now() < end; await sleep(LOOK_MS))
+async function until(
+  isTrue: () => boolean | Promise<boolean>,
+  limitMs = SETTLE_MS,
+): Promise<boolean> {
+  for (const end = performance.now() + limitMs; performance.now() < end; await sleep(LOOK_MS))
     if (await isTrue()) return true
   return false
 }
 /** What `work` leaves behind in the page. Nothing is right. */
 async function leftBy(work: () => Promise<unknown>): Promise<Record<string, unknown>> {
-  const before = reserved()
+  // The runtime before this one may still have Workers that end.
+  await until(() => reserved() === 0)
   const timers = new Timers()
   try {
     await work()
     const left: Record<string, unknown> = {}
-    if (timers.pending > 0) left.timers = timers.pending
+    if (timers.pending.length > 0) await timers.turn(TIMER_MS)
+    if (timers.pending.length > 0) left.timers = timers.pending
     if (runtimeAvailability().state !== "free") left.page = runtimeAvailability().state
     if (!(await until(async () => (await heldLocks()).length === 0))) left.locks = await heldLocks()
-    if (!(await until(() => reserved() === before))) left.bytes = reserved() - before
+    if (!(await until(() => reserved() === 0))) left.bytes = reserved()
     if (!(await isDatabaseFree())) left.database = "open"
     return left
   } finally {
@@ -106,20 +114,7 @@ const inVolume = (name: string, more: RuntimeOptions = {}): RuntimeOptions => ({
   ...more,
   filesystem: { storage: "opfs", name, ...more.filesystem },
 })
-async function sh(runtime: KernelRuntime, script: string): Promise<string> {
-  const { stdout, stderr } = await runtime.run(DASH, ["-c", script], { env: ENV })
-  return textOf(stdout.bytes) + textOf(stderr.bytes)
-}
 const nameOf = (error: unknown): string => (error instanceof Error ? error.name : String(error))
-const codeOf = async (work: Promise<unknown>): Promise<unknown> => {
-  try {
-    await work
-    return undefined
-  } catch (error) {
-    const { code, message } = error as Error & { readonly code?: string }
-    return code ?? message
-  }
-}
 /** Somebody else has the volume until the answer is called. */
 async function ownVolume(name: string): Promise<() => void> {
   const taken = Promise.withResolvers<() => void>()
@@ -142,18 +137,6 @@ function hangingDisk(): Worker {
     }`
   const url = URL.createObjectURL(new Blob([script], { type: "text/javascript" }))
   return new Worker(url, { type: "module" })
-}
-/** What another page of the same site is asked for. */
-const life = { createRuntime }
-Object.assign(globalThis, { life })
-/** This page once more, beside itself. For the browser that is another page, with Web Locks and Workers of its own. */
-async function openBeside(): Promise<{ life: typeof life; close(): void }> {
-  const frame = document.createElement("iframe")
-  frame.src = location.href
-  document.body.append(frame)
-  await new Promise((resolve) => frame.addEventListener("load", resolve, { once: true }))
-  const { life: theirs } = frame.contentWindow as unknown as { readonly life: typeof life }
-  return { life: theirs, close: () => frame.remove() }
 }
 /** Its Workers are the ones in this folder, and it needs a program to compile. */
 const QUICK = {
@@ -276,6 +259,25 @@ export const lifeCases: readonly PageCase[] = [
     },
   },
   {
+    name: "a page that is left saves what its programs have just written, and gives its volume away",
+    right: ["last words\n", {}],
+    async got(place) {
+      await place.runtime.dispose()
+      const said: unknown[] = []
+      const other = await openBeside()
+      const left = await leftBy(async () => {
+        const theirs = other.life.createRuntime(inVolume("life-left"))
+        await sh(theirs, "echo last words >/work/file")
+        other.close()
+        const options = { workspaceOwnership: { onBusy: "wait" } } as const
+        await withRuntime(inVolume("life-left", options), async (next) => {
+          said.push(await sh(next, "cat /work/file"))
+        })
+      })
+      return said.concat(left)
+    },
+  },
+  {
     name: "a page that starts everything at once is refused a volume that somebody has, new or not",
     right: ["WORKSPACE_BUSY", "WORKSPACE_BUSY", "WORKSPACE_BUSY", "WORKSPACE_BUSY", {}],
     async got(place) {
@@ -327,7 +329,7 @@ export const lifeCases: readonly PageCase[] = [
       const options = { timezone: "Asia/Tokyo", filesystem: { machineId: MACHINE_ID } }
       return withRuntime(options, async (runtime) => [
         await sh(runtime, "cat /etc/machine-id"),
-        await sh(runtime, "readlink /etc/localtime"),
+        (await sh(runtime, "ls -l /etc/localtime")).split(" -> ")[1],
         await sh(runtime, "head -c 4 /etc/localtime"),
         await sh(runtime, "head -c 4 /usr/share/zoneinfo/America/New_York"),
         await sh(runtime, "test -e /usr/share/zoneinfo/Asia/Nowhere || echo none"),
@@ -349,7 +351,9 @@ export const lifeCases: readonly PageCase[] = [
         await sh(stuck, "echo saved >/work/first; sync")
         await stuck.filesystem.writeFile("/work/second", encoder.encode(HANG))
         failure = await codeOf(stuck.dispose())
-        await withRuntime(inVolume("life-stuck"), async (next) => {
+        // The browser needs a moment to end the Worker that hangs, and nobody can have the volume before.
+        const patient = { workspaceOwnership: { onBusy: "wait" } } as const
+        await withRuntime(inVolume("life-stuck", patient), async (next) => {
           said = await sh(next, "cat /work/first")
         })
       })
@@ -445,7 +449,6 @@ export const lifeCases: readonly PageCase[] = [
       }
       const said: unknown[] = []
       const left = await leftBy(async () => {
-        const before = reserved()
         const runtime = createRuntime({}, (...given) => startMachine(...given, { program }))
         await sh(runtime, "true")
         void runtime.run(DASH, LOOP, { env: ENV }).catch(() => {})
@@ -453,10 +456,28 @@ export const lifeCases: readonly PageCase[] = [
         await runtime.dispose()
         said.push(runtimeAvailability().state)
         await sleep(100)
-        said.push(reserved() > before)
+        said.push(reserved() > 0)
         for (const { stop } of stubborn) stop()
       })
       return said.concat(left)
+    },
+  },
+  {
+    name: "a made-up pagehide changes nothing: waits still end, and the volume stays",
+    right: [true, "changed", "still here\n"],
+    async got(place) {
+      await place.runtime.dispose()
+      return withRuntime(inVolume("life-made-up"), async (runtime) => {
+        await sh(runtime, "echo before >/work/file; sync")
+        dispatchEvent(new PageTransitionEvent("pagehide"))
+        await sleep(100)
+        const hasVolume = (await heldLocks()).includes(volumeLock("life-made-up"))
+        const word = new Int32Array(new SharedArrayBuffer(4))
+        const waiting = Promise.resolve(waitOnPage(word, 0, 0).value).then(() => "changed")
+        Atomics.notify(word, 0)
+        const ended = await Promise.race([waiting, sleep(SETTLE_MS).then(() => "nothing")])
+        return [hasVolume, ended, await sh(runtime, "echo still here")]
+      })
     },
   },
   {

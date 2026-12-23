@@ -28,7 +28,7 @@ export function startQuiet(
   setup = {} as OwnDiskSetup,
 ): Promise<OwnDisk> {
   return OwnDisk.start(setup, {
-    startWorker: () => worker.asWorker,
+    source: () => worker.asWorker,
     tellStage: () => {},
     onError: (error) => {
       throw error

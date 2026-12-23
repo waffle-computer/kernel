@@ -1,0 +1,95 @@
+/** What a page does for a test that stands outside of it, see `../../../suites/page-life.ts`, or in another page. */
+import type { KernelRuntime } from "../../../../../kernel/page/api/page.ts"
+import { createRuntime } from "../../../../../kernel/page/api/start.ts"
+import type { RuntimeOptions } from "../../../../../runtime.ts"
+import { DASH, ENV, sleep, textOf } from "../case.ts"
+
+export async function sh(runtime: KernelRuntime, script: string): Promise<string> {
+  const { stdout, stderr } = await runtime.run(DASH, ["-c", script], { env: ENV })
+  return textOf(stdout.bytes) + textOf(stderr.bytes)
+}
+/** Nothing, or why it failed. */
+export async function codeOf(work: Promise<unknown>): Promise<string | undefined> {
+  try {
+    await work
+    return undefined
+  } catch (error) {
+    const { code, message } = error as Error & { readonly code?: string }
+    return code ?? message
+  }
+}
+/** Its Web Locks: each Worker holds one as long as it lives, and so do an open volume and the page itself. */
+export async function heldLocks(): Promise<string[]> {
+  const { held = [] } = await navigator.locks.query()
+  return held
+    .map(({ name }) => String(name))
+    .filter((name) => /^(page|start|disk|volume)[-:]/.test(name))
+}
+
+interface Beside {
+  readonly life: LifeOfPage
+  readonly close: () => void
+}
+/** This page once more, beside itself. For the browser that is another page, with Web Locks and Workers of its own. */
+export async function openBeside(): Promise<Beside> {
+  const frame = document.createElement("iframe")
+  frame.src = location.href
+  document.body.append(frame)
+  await new Promise((resolve) => frame.addEventListener("load", resolve, { once: true }))
+  const { life } = frame.contentWindow as unknown as { readonly life: LifeOfPage }
+  return { life, close: () => frame.remove() }
+}
+/** Doesn't keep it. */
+let left: WeakRef<LifeOfPage> | undefined
+
+let runtime: KernelRuntime | undefined
+const live = (): KernelRuntime => {
+  if (!runtime) throw new Error("nothing was begun")
+  return runtime
+}
+/** The part of a site's storage that Chromium can break. Undefined when it works. */
+const storageTrouble = async (): Promise<string | undefined> => {
+  const root = await navigator.storage.getDirectory()
+  return codeOf(root.getDirectoryHandle(`probe-${crypto.randomUUID()}`, { create: true }))
+}
+const inPage = {
+  createRuntime,
+  /** Nothing once it is ready, or why it isn't. */
+  begin(options: RuntimeOptions): Promise<string | undefined> {
+    runtime = createRuntime(options)
+    return codeOf(runtime.filesystem.ready())
+  },
+  sh: (script: string): Promise<string> => sh(live(), script),
+  /** Kills it at once. */
+  async killed(script: string): Promise<unknown> {
+    return (await live().spawn(DASH, ["-c", script], { env: ENV }).kill()).stopRequested
+  },
+  /** Goes on for good. */
+  loop(): void {
+    void live()
+      .run(DASH, ["-c", "while :; do :; done"], { env: ENV })
+      .catch(() => {})
+  },
+  end: (): Promise<string | undefined> => codeOf(live().dispose()),
+  heldLocks,
+  storageTrouble,
+  /** Another page has a runtime with a program that sleeps, and is closed. */
+  async leaveOther(): Promise<void> {
+    const { life, close } = await openBeside()
+    await life.begin({})
+    void life.sh("sleep 1000")
+    await sleep(200)
+    left = new WeakRef(life)
+    close()
+  },
+  isOtherGone: (): boolean => left !== undefined && left.deref() === undefined,
+  /** Deletes everything that the site has, and then makes a file in a folder from before, as the Worker of a page that is closing can. */
+  async clearWithLateFile(path: string): Promise<void> {
+    const root = await navigator.storage.getDirectory()
+    const old = await root.getDirectoryHandle("old", { create: true })
+    await fetch(path)
+    await codeOf(old.getFileHandle("late", { create: true }))
+  },
+}
+export type LifeOfPage = typeof inPage
+Object.assign(globalThis, { life: inPage })

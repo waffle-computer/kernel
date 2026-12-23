@@ -196,12 +196,12 @@ export class Runtime {
   private noFiles: Error | undefined
   private giveUpWhenLeft(): void {
     const w = new Int32Array(this.memory, this.at.base * Int32Array.BYTES_PER_ELEMENT)
-    addEventListener("pagehide", () => {
-      if (this.isOpen) leaveVolume(w)
+    addEventListener("pagehide", ({ isTrusted }) => {
+      if (isTrusted && this.isOpen) leaveVolume(w)
     })
     // Somebody went back to a page that the browser had kept.
     addEventListener("pageshow", (event) => {
-      if ((event as PageTransitionEvent).persisted) takeBack(w)
+      if (event.isTrusted && (event as PageTransitionEvent).persisted) takeBack(w)
     })
   }
   private startDisk(name: string, ready: MessagePort[]): Worker {

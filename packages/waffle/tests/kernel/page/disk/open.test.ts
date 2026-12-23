@@ -118,22 +118,29 @@ class Site implements SiteStorage, Directory {
   }
 }
 const HELD = "NoModificationAllowedError"
+const LOST = "InvalidStateError"
 const patient = (handoffTimeoutMs: number) =>
   ({ onBusy: "error", reloadGraceMs: 0, handoffTimeoutMs }) as const
 const openIn = (site: SiteStorage, handoffMs: number, tell: (stage: string) => void) =>
   openOwn("one", patient(handoffMs), tell, lockThatIsTaken(false), site)
 
+/** The volume was there before. */
+function siteWithFile(refusals: string[]): Site {
+  const site = new Site(refusals)
+  site.names.push("one.0")
+  return site
+}
 test("a file that its last owner has for a moment longer is waited for, and that is told once", async () => {
   const { told, tell } = toldStages()
   // WebKit has only the second word for it.
-  const site = new Site([HELD, HELD, "InvalidStateError"])
+  const site = siteWithFile([HELD, HELD, LOST])
   const { file } = await openIn(site, NEVER, tell)
   expect(told).toEqual(["lock-acquired", "storage-handoff"])
   expect(site.opened).toBe(1)
   expect(file.getSize()).toBe(0)
 })
 test("a file that stays taken ends the start, with the browser's own word", async () => {
-  const site = new Site(Array.from({ length: 1000 }, () => HELD))
+  const site = siteWithFile(Array.from({ length: 1000 }, () => HELD))
   const reason = await reasonOf(openIn(site, SOON, () => {}))
   expect(reason).toBeInstanceOf(DiskRefusal)
   const { code, detail } = (reason as DiskRefusal).trouble
@@ -151,6 +158,16 @@ test("a browser without this storage, and one that lost track of it, are told ap
   const none: SiteStorage = { getDirectory: () => Promise.reject(new Named("SecurityError")) }
   expect(await codeOf(openIn(none, 0, () => {}))).toBe("STORAGE_UNAVAILABLE")
   const lost = new Site()
-  lost.listingFails = new Named("InvalidStateError")
+  lost.listingFails = new Named(LOST)
   expect(await codeOf(openIn(lost, 0, () => {}))).toBe("STORAGE_RESTART_REQUIRED")
+})
+test("a new file that can't be opened has no other owner, so the browser's storage is broken", async () => {
+  const { told, tell } = toldStages()
+  const broken = new Site(Array.from({ length: 1000 }, () => LOST))
+  expect(await codeOf(openIn(broken, NEVER, tell))).toBe("STORAGE_RESTART_REQUIRED")
+  expect(told).toEqual(["lock-acquired"])
+  // WebKit's process for storage may be starting again.
+  const slow = new Site([LOST, LOST])
+  await openIn(slow, NEVER, tell)
+  expect(slow.opened).toBe(1)
 })

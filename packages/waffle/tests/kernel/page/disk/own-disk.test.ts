@@ -80,9 +80,11 @@ test("the stages of the Worker and what the disk has lost are told, and the star
   const stages: unknown[] = []
   const errors: Error[] = []
   const worker = new QuietWorker()
+  const { signal } = new AbortController()
   const starting = startQuiet(worker, {
     tellStage: (...all) => stages.push(all),
     onError: (error) => errors.push(error),
+    signal,
   })
   worker.say({ stage: "lock-waiting" })
   worker.say({ ready: 1, lostSince: Date.UTC(2026, 0, 2) })
@@ -90,6 +92,7 @@ test("the stages of the Worker and what the disk has lost are told, and the star
   expect(stages).toEqual([["lock-waiting", undefined]])
   expect(errors).toEqual([new SavesLost(Date.UTC(2026, 0, 2))])
   expect(errors[0]!.message).toContain("2026-01-02")
+  expect(getEventListeners(signal, "abort")).toHaveLength(0)
 })
 
 test("a disk that hangs at the end is given up, and what it did not save is said", async () => {

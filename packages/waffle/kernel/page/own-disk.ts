@@ -1,16 +1,18 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
+import { createModuleWorker, type WorkerSource } from "../../browser/worker/source.ts"
 import { fileState, letGo } from "../../store/disk/disk-hold.ts"
 import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
 import { FileState, Head, isSaved } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
 import { errorOf, SavesLost } from "./disk-errors.ts"
+import { reasonOf } from "./sources.ts"
 import type { DiskTrouble, FromDisk, OwnDiskSetup, TellStage } from "./disk-messages.ts"
 
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
 
 export interface DiskHooks {
-  readonly startWorker: () => Worker
+  readonly source: WorkerSource
   readonly tellStage: TellStage
   readonly onError: (error: Error) => void
   /** Ends the wait for the volume, and with it the Worker. */
@@ -31,13 +33,14 @@ export class OwnDisk {
     private readonly hooks: DiskHooks,
   ) {
     worker.onmessage = ({ data }: MessageEvent<FromDisk>) => this.hear(data)
-    worker.onerror = ({ message }) => this.opened.reject(new Error(`disk Worker: ${message}`))
+    worker.onerror = (event) =>
+      this.opened.reject(new Error(`disk Worker: ${reasonOf(hooks.source, event)}`))
   }
   /** Settled when the volume is mounted. Rejects with why it can't be, or with `OTHER_LOCKS`, and then the Worker is ended. */
   static async start(setup: OwnDiskSetup, hooks: DiskHooks): Promise<OwnDisk> {
     const { signal } = hooks
     signal?.throwIfAborted()
-    const disk = new OwnDisk(hooks.startWorker(), hooks)
+    const disk = new OwnDisk(createModuleWorker(hooks.source), hooks)
     const stop = (): void => disk.opened.reject(signal?.reason)
     signal?.addEventListener("abort", stop, { once: true })
     try {

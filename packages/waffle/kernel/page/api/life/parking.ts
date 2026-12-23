@@ -106,19 +106,24 @@ export function pageView(): PageView | undefined {
       CSS.supports("-webkit-touch-callout", "none") || matchMedia("(any-hover: none)").matches,
     listen(listener) {
       const over = new AbortController()
-      const options = { signal: over.signal }
-      document.addEventListener(
-        "visibilitychange",
-        () => listener(document.visibilityState === "hidden" ? Sight.Hidden : Sight.Visible),
-        options,
+      // A script on the page may send such events too, and they mean nothing.
+      const on = (
+        from: EventTarget,
+        name: string,
+        sightOf: (event: Event) => Sight | undefined,
+      ) => {
+        const hear = (event: Event): void => {
+          const sight = event.isTrusted ? sightOf(event) : undefined
+          if (sight) listener(sight)
+        }
+        from.addEventListener(name, hear, { signal: over.signal })
+      }
+      on(document, "visibilitychange", () =>
+        document.visibilityState === "hidden" ? Sight.Hidden : Sight.Visible,
       )
-      addEventListener("pagehide", () => listener(Sight.Left), options)
-      addEventListener(
-        "pageshow",
-        (event) => isRestored(event) && listener(Sight.Restored),
-        options,
-      )
-      addEventListener("focus", () => listener(Sight.Focused), options)
+      on(globalThis, "pagehide", () => Sight.Left)
+      on(globalThis, "pageshow", (event) => (isRestored(event) ? Sight.Restored : undefined))
+      on(globalThis, "focus", () => Sight.Focused)
       return () => over.abort()
     },
   }

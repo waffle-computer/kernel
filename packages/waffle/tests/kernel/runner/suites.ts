@@ -10,6 +10,7 @@ import kills from "../suites/kills.ts"
 import lanes from "../suites/lanes.ts"
 import late from "../suites/late.ts"
 import pageCalls from "../suites/page-calls.ts"
+import pageLife from "../suites/page-life.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
 import scripts from "../suites/scripts.ts"
@@ -38,6 +39,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   forks,
   contract,
   "page-calls": pageCalls,
+  "page-life": pageLife,
   speed,
   "runner-check": runnerCheck,
 }

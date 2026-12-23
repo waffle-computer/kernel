@@ -21,6 +21,8 @@ const HANDOFF_LOOK_MS = 20
 const HELD: readonly string[] = ["NoModificationAllowedError", "InvalidStateError"]
 /** The browser knows the site's folder, but not what is in it. */
 const RESTART = "InvalidStateError"
+/** So long a browser may need when its process for storage is starting again. */
+const RESTART_MS = 1000
 const nameOf = (error: unknown): string => String((error as Partial<Error> | undefined)?.name)
 
 /** How to ask for the volume's lock. A test plays the browser. */
@@ -115,15 +117,16 @@ export class HandoffStorage implements SiteStorage {
   started(): void {
     this.isStarting = false
   }
-  async open(entry: Entry, file: string): Promise<DiskFile> {
-    const end = performance.now() + this.limitMs
+  /** `isNew`: this Worker has just made the file, so nobody else can have it open. */
+  async open(entry: Entry, file: string, isNew: boolean): Promise<DiskFile> {
+    const end = performance.now() + (isNew ? Math.min(RESTART_MS, this.limitMs) : this.limitMs)
     for (;;) {
       try {
         return await entry.createSyncAccessHandle()
       } catch (error) {
         if (!HELD.includes(nameOf(error))) throw error
-        if (performance.now() >= end) return this.giveUp(error, file)
-        this.tellOnce(error, file)
+        if (performance.now() >= end) return this.giveUp(error, file, isNew)
+        if (!isNew) this.tellOnce(error, file)
       }
       await new Promise((resolve) => setTimeout(resolve, HANDOFF_LOOK_MS))
     }
@@ -133,20 +136,23 @@ export class HandoffStorage implements SiteStorage {
     this.isTold = true
     this.tellStage(Stage.StorageHandoff, detailOf(error, file))
   }
-  private giveUp(error: unknown, file: string): Promise<never> {
+  private giveUp(error: unknown, file: string, isNew: boolean): Promise<never> {
     if (!this.isStarting) throw error
-    const detail = detailOf(error, file)
-    this.refuse(
-      new DiskRefusal({
-        code: Code.StorageHandoffTimeout,
-        message: `OPFS file ${file} is still held by another handle after the handoff budget (${detail.name}: ${detail.message})`,
-        detail,
-      }),
-    )
+    this.refuse(isNew ? restartNeeded(error, file) : stillHeld(error, file))
     return new Promise(() => {})
   }
 }
+function stillHeld(error: unknown, file: string): DiskRefusal {
+  const detail = detailOf(error, file)
+  return new DiskRefusal({
+    code: Code.StorageHandoffTimeout,
+    message: `OPFS file ${file} is still held by another handle after the handoff budget (${detail.name}: ${detail.message})`,
+    detail,
+  })
+}
 class HandoffDirectory implements Directory {
+  /** Files that were there before this Worker made any. */
+  private readonly old = new Set<string>()
   constructor(
     private readonly directory: Directory,
     private readonly storage: HandoffStorage,
@@ -154,12 +160,16 @@ class HandoffDirectory implements Directory {
   isSameEntry(other: Directory): Promise<boolean> {
     return this.directory.isSameEntry(other instanceof HandoffDirectory ? other.directory : other)
   }
-  keys(): AsyncIterable<string> {
-    return this.directory.keys()
+  async *keys(): AsyncIterable<string> {
+    for await (const name of this.directory.keys()) {
+      this.old.add(name)
+      yield name
+    }
   }
   async getFileHandle(name: string, options?: { create?: boolean }): Promise<Entry> {
     const entry = (await this.directory.getFileHandle(name, options)) as Entry
-    return { createSyncAccessHandle: () => this.storage.open(entry, name) }
+    const isNew = !this.old.has(name)
+    return { createSyncAccessHandle: () => this.storage.open(entry, name, isNew) }
   }
 }
 
@@ -206,6 +216,7 @@ const isRestart = (error: unknown): boolean =>
 const restartNeeded = (error: unknown, name: string): DiskRefusal =>
   new DiskRefusal({
     code: Code.StorageRestartRequired,
-    message: "The browser cannot list the site's files. Restart the browser if this happens again",
+    message:
+      "The browser has lost track of the site's files. Restart the browser if this happens again",
     detail: detailOf(error, name),
   })

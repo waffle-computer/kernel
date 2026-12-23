@@ -28,6 +28,7 @@ import type { FromLaneWorker, ToLaneWorker } from "../lane/worker.ts"
 import type { KnownMemory } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
+import { reasonOf, sourcesOf, type WorkerSources } from "./sources.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import { Busy, type DiskSetup, type Patience, type TellStage } from "./disk-messages.ts"
 import { errorOf } from "./disk-errors.ts"
@@ -47,26 +48,11 @@ import {
 } from "../late/system-image.ts"
 import type { ToWorker } from "../worker/worker.ts"
 import { changeOrLook } from "../events/page-waits.ts"
+import { createModuleWorker } from "../../browser/worker/source.ts"
 import { PAGE_BYTES } from "../../memory/wasm-pages.ts"
 import type { OwnerLoss } from "../../vfs/runtime-error.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
 
-/** Where a page's Workers come from. */
-export interface WorkerSources {
-  readonly program: () => Worker
-  readonly lanes: () => Worker
-  readonly disk: () => Worker
-}
-const module = (url: string) => (): Worker => new Worker(url, { type: "module" })
-const SOURCES: WorkerSources = {
-  program: module("/worker.js"),
-  lanes: module("/lane-worker.js"),
-  disk: module("/disk-worker.js"),
-}
-const sourcesOf = ({ sources }: Pick<SystemOptions, "sources">): WorkerSources => ({
-  ...SOURCES,
-  ...sources,
-})
 /** Without a word about it, a start waits for as long as somebody else has the volume. */
 const PATIENT: Patience = { onBusy: Busy.Wait, reloadGraceMs: 0, handoffTimeoutMs: 20_000 }
 
@@ -87,7 +73,6 @@ export interface SystemOptions extends Sizes {
   readonly saveLimitMs?: number
   /** Ends the start, with all that it has begun. After that, it says that no Worker is to be started any more. */
   readonly signal?: AbortSignal
-  /** Those that are missing are the usual ones. */
   readonly sources?: Partial<WorkerSources> | undefined
   /** Where its shared memory is counted. */
   readonly counted?: CountedMemory
@@ -337,8 +322,9 @@ export class System {
   private async tryStart(number: number): Promise<boolean> {
     const { pageLock } = this
     const { changes } = pageLock
-    const { lanes, program } = sourcesOf(this.options)
-    const worker = number === LANES ? lanes() : program()
+    const { lanes, program } = sourcesOf(this.options.sources)
+    const source = number === LANES ? lanes : program
+    const worker = createModuleWorker(source)
     const birth = ++this.generation
     const lockName = `${pageLock.name}-${number}-${birth}`
     let settle = (_: boolean): void => {}
@@ -359,8 +345,7 @@ export class System {
     this.remotes.set(number, remote)
     this.lockNames.add(lockName)
     worker.onerror = (event) => {
-      const why = event.message ?? "its script did not load"
-      const error = new WorkerFailure(`Worker ${number}: ${why}`)
+      const error = new WorkerFailure(`Worker ${number}: ${reasonOf(source, event)}`)
       // That changes nothing once it was ready.
       giveUp(error)
       if (this.remotes.get(number) === remote) this.fail(error, number)
@@ -484,6 +469,8 @@ export class System {
     const { words } = this.kernel
     while (!this.stopped) {
       const now = Atomics.load(words, G.Demand)
+      // The pause after a failed start may be over. Until programs hear of that, they share Workers and ask for none.
+      this.sayRoom()
       // Also when nobody has asked: there may have been no room when somebody did.
       this.startMissing()
       this.endResting()
@@ -766,7 +753,7 @@ async function startOwn(
   try {
     return await OwnDisk.start(
       { ...setup, patience },
-      { startWorker: sourcesOf(options).disk, tellStage, onError, signal },
+      { source: sourcesOf(options.sources).disk, tellStage, onError, signal },
     )
   } catch (error) {
     if (error !== OTHER_LOCKS) throw error
