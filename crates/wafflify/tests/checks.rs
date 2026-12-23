@@ -257,6 +257,10 @@ fn moving(memory: &str) -> String {
               (memory.fill (local.get 0) (local.get 1) (local.get 2)))
             (func (export "copy") (param i32 i32 i32)
               (memory.copy (local.get 0) (local.get 1) (local.get 2)))
+            (func (export "fill sum") (param i32 i32 i32)
+              (memory.fill (local.get 0) (local.get 1) (i32.add (local.get 2) (i32.const 0))))
+            (func (export "copy sum") (param i32 i32 i32)
+              (memory.copy (local.get 0) (local.get 1) (i32.add (local.get 2) (i32.const 0))))
             (func (export "init") (param i32 i32 i32)
               (memory.init $d (local.get 0) (local.get 1) (local.get 2)))
             (func (export "small") (memory.fill (i32.const 0) (i32.const 1) (i32.const 1024)))
@@ -282,6 +286,10 @@ fn bytes((store, instance): &mut (Store<Host>, Instance)) -> &mut [u8] {
     memory.data_mut(store)
 }
 
+/// With the length in a local, and with one that the instruction before computes.
+const FILLS: [&str; 2] = ["fill", "fill sum"];
+const COPIES: [&str; 2] = ["copy", "copy sum"];
+
 /// `length` bytes from `to` on become a copy of those at `from`.
 type Case = (usize, usize, usize);
 
@@ -295,10 +303,12 @@ fn a_move_in_pieces_does_what_the_instruction_does() {
     let lengths = [0, 1, 1024, 1025, PIECE - 1, PIECE, PIECE + 1, LONG];
     for length in lengths {
         let mut expected = vec![7u8; size];
-        bytes(&mut program).fill(7);
         expected[5..5 + length].fill(0xab);
-        assert!(call(&mut program, "fill", &[5, 0x12ab, length]));
-        assert!(bytes(&mut program) == expected, "a fill of {length}");
+        for fill in FILLS {
+            bytes(&mut program).fill(7);
+            assert!(call(&mut program, fill, &[5, 0x12ab, length]));
+            assert!(bytes(&mut program) == expected, "a {fill} of {length}");
+        }
     }
     let copies: Vec<Case> = lengths
         .into_iter()
@@ -319,14 +329,17 @@ fn a_move_in_pieces_does_what_the_instruction_does() {
         .filter(|(to, from, length)| to + length <= size && from + length <= size)
         .collect();
     for (to, from, length) in copies {
-        let mut expected: Vec<u8> = (0..size).map(|at| (at % 251) as u8).collect();
-        bytes(&mut program).copy_from_slice(&expected);
+        let before: Vec<u8> = (0..size).map(|at| (at % 251) as u8).collect();
+        let mut expected = before.clone();
         expected.copy_within(from..from + length, to);
-        assert!(call(&mut program, "copy", &[to, from, length]));
-        assert!(
-            bytes(&mut program) == expected,
-            "a copy of {length} from {from} to {to}"
-        );
+        for copy in COPIES {
+            bytes(&mut program).copy_from_slice(&before);
+            assert!(call(&mut program, copy, &[to, from, length]));
+            assert!(
+                bytes(&mut program) == expected,
+                "a {copy} of {length} from {from} to {to}"
+            );
+        }
     }
 }
 
@@ -354,19 +367,28 @@ fn a_move_outside_the_memory_writes_nothing() {
         ("copy", [0, huge, LONG]),
         ("copy", [0, size + 1, 0]),
     ];
+    let both = |name: &str| [String::from(name), format!("{name} sum")];
     for (name, arguments) in cases {
-        assert!(
-            !call(&mut program, name, &arguments),
-            "{name} {arguments:?}"
-        );
-        assert!(
-            bytes(&mut program).iter().all(|byte| *byte == 0),
-            "{name} {arguments:?}"
-        );
+        for name in both(name) {
+            assert!(
+                !call(&mut program, &name, &arguments),
+                "{name} {arguments:?}"
+            );
+            assert!(
+                bytes(&mut program).iter().all(|byte| *byte == 0),
+                "{name} {arguments:?}"
+            );
+        }
     }
-    assert!(call(&mut program, "fill", &[size, 1, 0]));
-    assert!(call(&mut program, "copy", &[size, size, 0]));
-    assert!(call(&mut program, "fill", &[size - LONG, 1, LONG]));
+    for name in both("fill") {
+        assert!(call(&mut program, &name, &[size, 1, 0]));
+        assert!(call(&mut program, &name, &[0, 1, 0]));
+        assert!(call(&mut program, &name, &[size - LONG, 1, LONG]));
+    }
+    for name in both("copy") {
+        assert!(call(&mut program, &name, &[size, size, 0]));
+        assert!(call(&mut program, &name, &[0, 0, 0]));
+    }
 }
 
 /// At the usual interval the host is asked once for each piece.
@@ -374,8 +396,8 @@ fn a_move_outside_the_memory_writes_nothing() {
 fn the_host_is_asked_between_the_pieces() {
     let options = InterruptOptions::default();
     let result = instrumented(&own_memory(), &options);
-    // The fill, the copy, the `memory.init` and the large constant.
-    assert_eq!(result.stats.moves, 4);
+    // Two fills, two copies, the `memory.init` and the large constant.
+    assert_eq!(result.stats.moves, 6);
     let long = 60 * PAGE;
     for (name, arguments) in [
         ("fill", [0, 1, long]),

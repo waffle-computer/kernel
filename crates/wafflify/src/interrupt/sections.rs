@@ -2,7 +2,7 @@
 //! standard section order.
 
 use super::bulk::{self, Places};
-use super::code::{self, Context, Prologue, op};
+use super::code::{self, Context, Helpers, Prologue, op};
 use super::{
     FATAL_IMPORT, HOST_MODULE, InterruptError, InterruptOptions, InterruptStats, Policy, Profile,
     WAIT32_IMPORT, WAIT64_IMPORT,
@@ -935,7 +935,10 @@ pub(super) fn rewrite(
     let context = Context {
         imported_functions: imports.functions,
         added_functions,
-        helpers: (helpers > 0).then_some(imports.functions + added_imports),
+        helpers: (helpers > 0).then_some(Helpers {
+            first: imports.functions + added_imports,
+            moves_type: helper_type + 1,
+        }),
         waits,
         checkpoint: code::checkpoint(countdown_global, fatal_fidx, options.interval),
     };

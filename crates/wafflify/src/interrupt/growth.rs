@@ -2,14 +2,18 @@
 //! can size its bodies as the engine finally sees them. Instrumentation is local and
 //! deterministic ([`super::code`]): a checkpoint after each `loop` header and at the entry of
 //! some bodies, and function indices shifted past what the pass adds. Everything else it copies
-//! byte for byte, except supervised waits and fills. The appended wrappers of the waits have no
-//! index until outlining finishes, so count the call index at its widest, as for a call to an
-//! outlined region. Which bodies get a checkpoint at their entry is known only once all are
-//! written, so each is counted with one.
+//! byte for byte, except supervised waits, fills and copies. The appended wrappers of the waits
+//! have no index until outlining finishes, so count the call index at its widest, as for a call to
+//! an outlined region, and so the type of a long move. Which bodies get a checkpoint at their
+//! entry is known only once all are written, so each is counted with one.
 
-use super::bulk::Helper;
+use super::bulk::{Helper, Length};
 use super::{InterruptOptions, Policy, bulk, code};
+use alloc::vec::Vec;
 use wasm_encoder::Instruction;
+
+const FILL_BYTES: usize = 3;
+const COPY_BYTES: usize = 4;
 
 /// What instrumentation adds to each body of one module.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -25,6 +29,8 @@ pub struct Growth {
     pub added_functions: u32,
     /// The index of the first helper.
     pub helpers: u32,
+    /// What the instruction before says of the length of a move.
+    said: Option<Length>,
 }
 
 impl Growth {
@@ -45,11 +51,21 @@ impl Growth {
             imported_functions,
             added_functions: options.profile.added_imports() + bulk::helpers(true),
             helpers: imported_functions + options.profile.added_imports(),
+            said: None,
         }
     }
 
-    /// The bytes instrumentation adds to `instruction`, written as the shortest encoding.
-    pub fn instruction(&self, instruction: &Instruction<'_>, widest: &mut u32) -> usize {
+    /// The bytes instrumentation adds to `instruction`, written as the shortest encoding. It
+    /// comes right after the one this was called with before.
+    pub fn instruction(&mut self, instruction: &Instruction<'_>, widest: &mut u32) -> usize {
+        let length = self.said.take();
+        self.said = match instruction {
+            Instruction::I32Const(value) => Some(Length::Constant(*value as u32)),
+            Instruction::LocalGet(local) | Instruction::LocalTee(local) => {
+                Some(Length::Local(*local))
+            }
+            _ => None,
+        };
         match instruction {
             Instruction::Loop(_) => self.checkpoint as usize,
             Instruction::MemoryAtomicWait32(arg) | Instruction::MemoryAtomicWait64(arg) => {
@@ -62,16 +78,36 @@ impl Growth {
                 let signed_bytes = (33 - significant.leading_zeros()).div_ceil(7) as usize;
                 2 + signed_bytes + crate::emit::CALL_INDEX_BYTES - (3 + index_bytes(offset))
             }
-            // Three bytes become a call.
-            Instruction::MemoryFill(_) => {
-                (1 + index_bytes(self.helpers + Helper::Fill as u32)).saturating_sub(3)
-            }
+            Instruction::MemoryFill(_) => self.moves(Helper::Fill, FILL_BYTES, length, widest),
+            Instruction::MemoryCopy { .. } => self.moves(Helper::Copy, COPY_BYTES, length, widest),
             Instruction::Call(function)
             | Instruction::ReturnCall(function)
             | Instruction::RefFunc(function) => {
                 index_bytes(self.shifted(*function)) - index_bytes(*function)
             }
             _ => 0,
+        }
+    }
+
+    /// What a fill or a copy of so many `bytes` grows by.
+    fn moves(
+        &self,
+        helper: Helper,
+        bytes: usize,
+        length: Option<Length>,
+        widest: &mut u32,
+    ) -> usize {
+        let call = 1 + index_bytes(self.helpers + helper as u32);
+        match length {
+            Some(Length::Constant(length)) if length <= helper.uncounted() => 0,
+            Some(Length::Local(local)) => {
+                *widest += 1;
+                let mut opening = Vec::new();
+                bulk::if_long(local, 0, &mut opening);
+                // The type's index at its widest instead of in one byte, and `else` and `end`.
+                opening.len() - 1 + crate::emit::CALL_INDEX_BYTES + call + 2
+            }
+            _ => call.saturating_sub(bytes),
         }
     }
 
@@ -102,35 +138,56 @@ mod tests {
     /// An index grows only where the shift carries it across a width, and an import's never.
     #[test]
     fn indices_grow_where_the_shift_crosses_a_width() {
-        let growth = Growth::of(&InterruptOptions::default(), 3, 10);
-        assert_eq!(growth.added_functions, 7);
-        assert_eq!(growth.instruction(&Instruction::Call(120), &mut 0), 0);
-        assert_eq!(growth.instruction(&Instruction::Call(121), &mut 0), 1);
+        let mut growth = Growth::of(&InterruptOptions::default(), 3, 10);
+        assert_eq!(growth.added_functions, 5);
+        assert_eq!(growth.instruction(&Instruction::Call(122), &mut 0), 0);
+        assert_eq!(growth.instruction(&Instruction::Call(123), &mut 0), 1);
         assert_eq!(
             growth.instruction(&Instruction::ReturnCall(16_383), &mut 0),
             1
         );
         assert_eq!(growth.instruction(&Instruction::RefFunc(128), &mut 0), 0);
-        let imports = Growth::of(&InterruptOptions::default(), 3, 200);
+        let mut imports = Growth::of(&InterruptOptions::default(), 3, 200);
         assert_eq!(imports.instruction(&Instruction::Call(127), &mut 0), 0);
         assert_eq!(imports.instruction(&Instruction::Call(200), &mut 0), 0);
     }
 
-    /// A fill is as long as a call of a helper whose index takes two bytes.
+    /// A fill of any length is as long as a call of a helper whose index takes two bytes.
     #[test]
     fn a_fill_grows_where_its_helper_needs_a_third_byte() {
         for (imported, bytes) in [(0, 0), (200, 0), (16_383, 1)] {
-            let growth = Growth::of(&InterruptOptions::default(), 3, imported);
+            let mut growth = Growth::of(&InterruptOptions::default(), 3, imported);
             let fill = growth.instruction(&Instruction::MemoryFill(0), &mut 0);
             assert_eq!(fill, bytes, "{imported}");
         }
+    }
+
+    /// With its length in a local it stays, behind a test. A short constant one stays alone.
+    #[test]
+    fn a_fill_grows_by_the_test_of_its_length() {
+        let mut growth = Growth::of(&InterruptOptions::default(), 3, 200);
+        let mut after = |before: Instruction<'_>| {
+            let mut widest = 0;
+            growth.instruction(&before, &mut widest);
+            let fill = growth.instruction(&Instruction::MemoryFill(0), &mut widest);
+            (fill, widest)
+        };
+        // local.get, i32.const, i32.gt_u, if with the widest type, call, else and end.
+        assert_eq!(after(Instruction::LocalGet(1)), (2 + 3 + 1 + 6 + 3 + 2, 1));
+        assert_eq!(
+            after(Instruction::LocalTee(128)),
+            (3 + 3 + 1 + 6 + 3 + 2, 1)
+        );
+        assert_eq!(after(Instruction::I32Const(1024)), (0, 0));
+        assert_eq!(after(Instruction::I32Const(-1)), (0, 0));
+        assert_eq!(after(Instruction::Drop), (0, 0));
     }
 
     /// The checkpoint's countdown global widens at 128 globals; the entry is the checkpoint, or
     /// the host check under the entry policy.
     #[test]
     fn checkpoints_widen_with_the_countdown_global() {
-        let narrow = Growth::of(&InterruptOptions::default(), 127, 0);
+        let mut narrow = Growth::of(&InterruptOptions::default(), 127, 0);
         let wide = Growth::of(&InterruptOptions::default(), 128, 0);
         assert_eq!(wide.checkpoint, narrow.checkpoint + 4);
         assert_eq!(narrow.entry, narrow.checkpoint);

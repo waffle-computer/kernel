@@ -75,6 +75,34 @@ fn compact_spill_at_one_site_round_trips_both_sites() {
     check_processed(body, 2);
 }
 
+/// A copy made on demand comes from a body in which the length of each move is tested already.
+#[test]
+fn a_copy_on_demand_moves_what_the_function_moves() {
+    let body = r#"(func $worker (param $length i32) (result i32)
+        (local $round i32)
+        (loop $again
+          (memory.fill (i32.const 131072) (local.get $round) (local.get $length))
+          (call $log (call $fork))
+          (memory.copy (i32.const 131000) (i32.const 131072) (local.get $length))
+          (call $log (i32.load8_u (i32.const 131000)))
+          (local.set $length (i32.add (local.get $length) (i32.const 2000)))
+          (br_if $again
+            (i32.lt_u (local.tee $round (i32.add (local.get $round) (i32.const 1))) (i32.const 3))))
+        (i32.add (local.get $length) (i32.load8_u (i32.const 135000))))
+      (func (export "_start")
+        (call $log (call $worker (i32.const 1000))))"#;
+    let input = program(body);
+    let processed = process(&input, &ProcessOptions::default()).expect("process");
+    assert_eq!(processed.interrupt.moves, 2);
+    let map = RewindMap::extract(&processed.bytes).expect("rewind map");
+    assert!(
+        map.closures
+            .iter()
+            .any(|entry| entry.kind == ClosureKind::Lazy && entry.site_count == 1)
+    );
+    check_processed(body, 3);
+}
+
 /// P1 #2: Unbounded guest table `(table 4 funcref)` must preserve `maximum: None` in `main`,
 /// `wafflify.rewind_map`, and companion imports — never fabricating a `maximum`.
 #[test]

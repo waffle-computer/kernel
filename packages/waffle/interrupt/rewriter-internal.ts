@@ -36,9 +36,13 @@ import {
   helperBodies,
   helperFor,
   helpersOf,
+  ifLong,
+  inLocal,
+  isInLocal,
   isUncounted,
   WITHOUT_MEMORY,
   type HelperPlaces,
+  type Length,
 } from "./bulk.ts"
 
 // Bump on every edit. interrupt-transform-pin.test.ts binds this revision to the implementation.
@@ -324,6 +328,8 @@ interface InstructionContext {
   addedFunctions: number
   /** The index of the first helper. */
   helpers: number
+  /** The type of the helpers that move. */
+  movesType: number
   waits: { wait32: number; wait64: number } | null
 }
 function shifted(
@@ -369,21 +375,32 @@ function miscInstruction(reader: Reader): number {
   return sub
 }
 
-/** An instruction that moves many bytes becomes a call of its helper, or gets one before it. */
+/**
+ * An instruction that moves many bytes becomes a call of its helper, or gets one before it. With its length in a local,
+ * only a long one calls the helper.
+ */
 function countMoved(
   reader: Reader,
   writer: Writer,
   context: InstructionContext,
-  length: number | undefined,
+  length: Length | undefined,
   start: number,
   copiedFrom: number,
 ): number {
   const moved = helperFor(miscInstruction(reader))
   if (!moved || isUncounted(moved.helper, length)) return copiedFrom
   writer.bytes(reader.bytes.subarray(copiedFrom, start))
+  const isTested = moved.replaces && isInLocal(length)
+  if (isTested) ifLong(writer, length, context.movesType)
   writer.byte(WasmOp.Call)
   writer.u32(context.helpers + moved.helper)
-  return moved.replaces ? reader.position : start
+  if (!moved.replaces) return start
+  if (isTested) {
+    writer.byte(WasmOp.Else)
+    writer.bytes(reader.bytes.subarray(start, reader.position))
+    writer.byte(WasmOp.End)
+  }
+  return reader.position
 }
 
 /** Parse one complete expression. Validation has already checked its typing. */
@@ -395,12 +412,12 @@ function instructions(
 ): void {
   let depth = 0
   let copiedFrom = reader.position
-  // The value of an `i32.const` just before the instruction.
-  let previous: number | undefined
+  // What the instruction before this one says of a length.
+  let said: Length | undefined
   const flush = (end: number) => writer.bytes(reader.bytes.subarray(copiedFrom, end))
   for (;;) {
-    const length = previous
-    previous = undefined
+    const length = said
+    said = undefined
     const start = reader.position
     const opcode = reader.byte()
     if (constant && !CONSTANT_EXPRESSION_OPCODES.has(opcode)) {
@@ -437,9 +454,7 @@ function instructions(
         break
       case WasmOp.Br:
       case WasmOp.BrIf: // branches
-      case WasmOp.LocalGet:
       case WasmOp.LocalSet:
-      case WasmOp.LocalTee: // locals
       case WasmOp.GlobalGet:
       case WasmOp.GlobalSet: // globals
       case WasmOp.TableGet:
@@ -477,7 +492,11 @@ function instructions(
         memoryIndex(reader)
         break
       case WasmOp.I32Const:
-        previous = reader.signed(5)
+        said = reader.signed(5) >>> 0
+        break
+      case WasmOp.LocalGet:
+      case WasmOp.LocalTee:
+        said = inLocal(reader.u32())
         break
       case WasmOp.I64Const:
         reader.signed(10)
@@ -1077,6 +1096,7 @@ export function rewriteInterruptsOwned(
     importedFunctions,
     addedFunctions,
     helpers: firstHelper,
+    movesType: helperType + 1,
     waits: supervised ? { wait32: firstWaitWrapper, wait64: firstWaitWrapper + 1 } : null,
     tags,
     checkpoint: checkpoint(countdown, importedFunctions, interval),

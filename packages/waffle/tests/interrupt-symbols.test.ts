@@ -249,7 +249,7 @@ test("opt-in diagnostics append a 36-byte CSPRNG nonce, record facts, and keep C
   expect(factsMiss!.sourceSha256).toBe(sourceSha)
   expect(factsMiss!.profile).toBe("ordinary")
   // Two imports, then three definitions moved past the one added import.
-  expect(factsMiss!.functions).toEqual([[9, 2, 3]])
+  expect(factsMiss!.functions).toEqual([[7, 2, 3]])
   expect(factsMiss!.nonce).toMatch(/^w_[0-9a-f]{24}$/)
   expect(Object.isFrozen(factsMiss)).toBe(true)
   expect(readSubsection0ModuleName(modMiss)).toBe(factsMiss!.nonce)
@@ -276,7 +276,7 @@ test("opt-in diagnostics append a 36-byte CSPRNG nonce, record facts, and keep C
   expect(factsHit).toBeDefined()
   expect(factsHit!.sourceSha256).toBe(sourceSha)
   expect(factsHit!.admittedSha256).toBe(storedEntry.admittedSha256)
-  expect(factsHit!.functions).toEqual([[9, 2, 3]])
+  expect(factsHit!.functions).toEqual([[7, 2, 3]])
   expect(factsHit!.nonce).toMatch(/^w_[0-9a-f]{24}$/)
   expect(factsHit!.nonce).not.toBe(factsMiss!.nonce)
   expect(readSubsection0ModuleName(modHit)).toBe(factsHit!.nonce)
@@ -300,7 +300,7 @@ test("in-memory cache separates diagnostic and non-diagnostic modules and handle
   expect(admittedModuleDiagnostics(diag)).toBeDefined()
   expect(await sharedCache.compile(source, "ordinary", { symbolDiagnostics: true })).toBe(diag)
 
-  // Supervised-thread (moved by 3 imports and 6 helpers, with 2 trailing wait wrappers left out of the function map).
+  // Supervised-thread (moved by 3 imports and 4 helpers, with 2 trailing wait wrappers left out of the function map).
   const supSource = supervisedGuestFixture()
   const store = new MemoryAdmittedStore()
   const supMod = await new InterruptModuleCache(16, store, {}, { symbolDiagnostics: true }).compile(
@@ -310,7 +310,7 @@ test("in-memory cache separates diagnostic and non-diagnostic modules and handle
   await store.stored
   const supFacts = admittedModuleDiagnostics(supMod)!
   expect(supFacts.profile).toBe("supervised-thread")
-  expect(supFacts.functions).toEqual([[10, 1, 2]])
+  expect(supFacts.functions).toEqual([[8, 1, 2]])
 
   const supSidecar = await encodeSidecar(supSource, 1, ["_start", "inner_trap"])
   const table = bindSymbolSidecar(supFacts, supSidecar.payload)!
@@ -319,11 +319,11 @@ test("in-memory cache separates diagnostic and non-diagnostic modules and handle
   expect(table.lookup(1)).toBeUndefined() // __waffle_fatal
   expect(table.lookup(2)).toBeUndefined() // __waffle_wait32
   expect(table.lookup(3)).toBeUndefined() // __waffle_wait64
-  expect(table.lookup(9)).toBeUndefined() // the last helper
-  expect(table.lookup(10)).toBe("_start")
-  expect(table.lookup(11)).toBe("inner_trap")
-  expect(table.lookup(12)).toBeUndefined() // trailing wait32 wrapper
-  expect(table.lookup(13)).toBeUndefined() // trailing wait64 wrapper
+  expect(table.lookup(7)).toBeUndefined() // the last helper
+  expect(table.lookup(8)).toBe("_start")
+  expect(table.lookup(9)).toBe("inner_trap")
+  expect(table.lookup(10)).toBeUndefined() // trailing wait32 wrapper
+  expect(table.lookup(11)).toBeUndefined() // trailing wait64 wrapper
 
   // Cache hit on supervised-thread also preserves exact layout.
   const supHit = await new InterruptModuleCache(16, store, {}, { symbolDiagnostics: true }).compile(
@@ -332,7 +332,7 @@ test("in-memory cache separates diagnostic and non-diagnostic modules and handle
   )
   expect(admittedModuleDiagnostics(supHit)).toMatchObject({
     profile: "supervised-thread",
-    functions: [[10, 1, 2]],
+    functions: [[8, 1, 2]],
   })
 })
 
@@ -363,10 +363,10 @@ test("sidecar digest verification, schema validation, and binding reject every m
   expect(parsed).toBeDefined()
   const table = bindSymbolSidecar(facts, parsed!)!
   expect(table.lookup(2)).toBeUndefined() // __waffle_fatal
-  expect(table.lookup(9)).toBe("_start")
-  expect(table.lookup(10)).toBeUndefined() // null entry stays raw
-  expect(table.lookup(11)).toBe("inner_trap")
-  expect(table.lookup(12)).toBeUndefined() // past end
+  expect(table.lookup(7)).toBe("_start")
+  expect(table.lookup(8)).toBeUndefined() // null entry stays raw
+  expect(table.lookup(9)).toBe("inner_trap")
+  expect(table.lookup(10)).toBeUndefined() // past end
   expect(table.lookup(-1)).toBeUndefined()
   expect(table.lookup(3.5)).toBeUndefined()
   expect(table.lookup(Number.NaN)).toBeUndefined()
@@ -589,13 +589,13 @@ test("engine-specific frame matching and annotation name only owned unnamed fram
   // Chromium V8 multi-module + already-named + streaming helper + truncated line
   const v8Stack = [
     "RuntimeError: unreachable",
-    `    at ${tokA} (wasm://wasm/${tokA}-deadbeef:wasm-function[11]:0x128)`,
-    `    at ${tokB} (wasm://wasm/${tokB}-01234567:wasm-function[10]:0x10b)`,
-    `    at ${tokA}.already_named (wasm://wasm/${tokA}-deadbeef:wasm-function[10]:0x10b)`,
-    `    at ${tokA} (http://127.0.0.1:8080/helper.wasm:wasm-function[11]:0x51)`,
-    "    at wasm://wasm/1a8a0f42:wasm-function[11]:0x51",
+    `    at ${tokA} (wasm://wasm/${tokA}-deadbeef:wasm-function[9]:0x128)`,
+    `    at ${tokB} (wasm://wasm/${tokB}-01234567:wasm-function[8]:0x10b)`,
+    `    at ${tokA}.already_named (wasm://wasm/${tokA}-deadbeef:wasm-function[8]:0x10b)`,
+    `    at ${tokA} (http://127.0.0.1:8080/helper.wasm:wasm-function[9]:0x51)`,
+    "    at wasm://wasm/1a8a0f42:wasm-function[9]:0x51",
     `    at ${tokA} (wasm://wasm/${tokA}-deadbeef:wasm-function[2]:0x40)`,
-    `    at ${tokA} (wasm://wasm/${tokA}-deadbeef:wasm-function[11]:0x1... [truncated]`,
+    `    at ${tokA} (wasm://wasm/${tokA}-deadbeef:wasm-function[9]:0x1... [truncated]`,
     "    at Wasi.launch (http://127.0.0.1:8080/worker.js:100:7)",
   ].join("\n")
   const v8Annotated = annotateStack(v8Stack, [tableA, tableB])
@@ -603,13 +603,13 @@ test("engine-specific frame matching and annotation name only owned unnamed fram
   expect(v8Annotated.stack).toBe(
     [
       "RuntimeError: unreachable",
-      `    at ${tokA}.inner_trap_a (wasm://wasm/${tokA}-deadbeef:wasm-function[11]:0x128)`,
-      `    at ${tokB}.outer_b (wasm://wasm/${tokB}-01234567:wasm-function[10]:0x10b)`,
-      `    at ${tokA}.already_named (wasm://wasm/${tokA}-deadbeef:wasm-function[10]:0x10b)`,
-      `    at ${tokA} (http://127.0.0.1:8080/helper.wasm:wasm-function[11]:0x51)`,
-      "    at wasm://wasm/1a8a0f42:wasm-function[11]:0x51",
+      `    at ${tokA}.inner_trap_a (wasm://wasm/${tokA}-deadbeef:wasm-function[9]:0x128)`,
+      `    at ${tokB}.outer_b (wasm://wasm/${tokB}-01234567:wasm-function[8]:0x10b)`,
+      `    at ${tokA}.already_named (wasm://wasm/${tokA}-deadbeef:wasm-function[8]:0x10b)`,
+      `    at ${tokA} (http://127.0.0.1:8080/helper.wasm:wasm-function[9]:0x51)`,
+      "    at wasm://wasm/1a8a0f42:wasm-function[9]:0x51",
       `    at ${tokA} (wasm://wasm/${tokA}-deadbeef:wasm-function[2]:0x40)`,
-      `    at ${tokA} (wasm://wasm/${tokA}-deadbeef:wasm-function[11]:0x1... [truncated]`,
+      `    at ${tokA} (wasm://wasm/${tokA}-deadbeef:wasm-function[9]:0x1... [truncated]`,
       "    at Wasi.launch (http://127.0.0.1:8080/worker.js:100:7)",
     ].join("\n"),
   )
@@ -621,20 +621,20 @@ test("engine-specific frame matching and annotation name only owned unnamed fram
 
   // Firefox SpiderMonkey (cache miss URL + CacheStorage hit empty URL + already-named + other module)
   const ffStack = [
-    `${tokA}.@http://127.0.0.1:8080/page.js line 42 > WebAssembly.compile:wasm-function[11]:0x128`,
-    `${tokA}.@:wasm-function[9]:0xeb`,
-    `${tokA}.already_named@:wasm-function[10]:0x10b`,
-    "@:wasm-function[11]:0x128",
+    `${tokA}.@http://127.0.0.1:8080/page.js line 42 > WebAssembly.compile:wasm-function[9]:0x128`,
+    `${tokA}.@:wasm-function[7]:0xeb`,
+    `${tokA}.already_named@:wasm-function[8]:0x10b`,
+    "@:wasm-function[9]:0x128",
     "launch@http://127.0.0.1:8080/worker.js:100:7",
   ].join("\n")
   const ffAnnotated = annotateStack(ffStack, [tableA])
   expect(ffAnnotated.annotatedFrames).toBe(2)
   expect(ffAnnotated.stack).toBe(
     [
-      `${tokA}.inner_trap_a@http://127.0.0.1:8080/page.js line 42 > WebAssembly.compile:wasm-function[11]:0x128`,
-      `${tokA}._start@:wasm-function[9]:0xeb`,
-      `${tokA}.already_named@:wasm-function[10]:0x10b`,
-      "@:wasm-function[11]:0x128",
+      `${tokA}.inner_trap_a@http://127.0.0.1:8080/page.js line 42 > WebAssembly.compile:wasm-function[9]:0x128`,
+      `${tokA}._start@:wasm-function[7]:0xeb`,
+      `${tokA}.already_named@:wasm-function[8]:0x10b`,
+      "@:wasm-function[9]:0x128",
       "launch@http://127.0.0.1:8080/worker.js:100:7",
     ].join("\n"),
   )
@@ -642,25 +642,25 @@ test("engine-specific frame matching and annotation name only owned unnamed fram
 
   // WebKit JSC
   const wkStack = [
-    `@${tokA}:wasm-function[11]`,
-    `already_named@${tokA}:wasm-function[10]`,
-    "11@wasm-function[11]",
     `@${tokA}:wasm-function[9]`,
+    `already_named@${tokA}:wasm-function[8]`,
+    "9@wasm-function[9]",
+    `@${tokA}:wasm-function[7]`,
   ].join("\n")
   const wkAnnotated = annotateStack(wkStack, [tableA])
   expect(wkAnnotated.annotatedFrames).toBe(2)
   expect(wkAnnotated.stack).toBe(
     [
-      `inner_trap_a@${tokA}:wasm-function[11]`,
-      `already_named@${tokA}:wasm-function[10]`,
-      "11@wasm-function[11]",
-      `_start@${tokA}:wasm-function[9]`,
+      `inner_trap_a@${tokA}:wasm-function[9]`,
+      `already_named@${tokA}:wasm-function[8]`,
+      "9@wasm-function[9]",
+      `_start@${tokA}:wasm-function[7]`,
     ].join("\n"),
   )
   expect(annotateStack(wkAnnotated.stack, [tableA]).annotatedFrames).toBe(0)
 
   // Nonce validation in matchOwnedWasmFrame rejects unsafe characters
-  expect(matchOwnedWasmFrame(`@${tokA}:wasm-function[11]`, `${tokA}.bad`)).toBeNull()
+  expect(matchOwnedWasmFrame(`@${tokA}:wasm-function[9]`, `${tokA}.bad`)).toBeNull()
 })
 
 test("annotateError preserves original error reference on success and failure and skips unreferenced modules", async () => {
@@ -674,7 +674,7 @@ test("annotateError preserves original error reference on success and failure an
   const sidecarB = await encodeSidecar(sourceB, 2, ["_start", "outer_b", "inner_trap_b"])
 
   const original = new WebAssembly.RuntimeError("unreachable")
-  const rawStack = `RuntimeError: unreachable\n    at ${factsA.nonce} (wasm://wasm/${factsA.nonce}-12345678:wasm-function[11]:0x128)`
+  const rawStack = `RuntimeError: unreachable\n    at ${factsA.nonce} (wasm://wasm/${factsA.nonce}-12345678:wasm-function[9]:0x128)`
   original.stack = rawStack
 
   const fetchedUrls: string[] = []
@@ -774,7 +774,7 @@ test("gzip-encoded HTTP response with compressed Content-Length succeeds and enf
       sha256: sidecar.sha256,
     })
     expect(table).toBeDefined()
-    expect(table!.lookup(11)).toBe("inner_trap")
+    expect(table!.lookup(9)).toBe("inner_trap")
 
     // Decoded bytes exceeding maxBytes are rejected even when compressed Content-Length < maxBytes
     const tooSmallBudget = Math.min(gzipped.byteLength + 1, sidecar.bytes.byteLength - 1)
@@ -872,16 +872,16 @@ test("sidecar names containing LF, CR, or NUL match PR 608 acceptance and render
   expect(parsed).toBeDefined()
   const table = bindSymbolSidecar(facts, parsed!)!
   expect(table).toBeDefined()
-  expect(table.lookup(9)).toBe("_start")
-  expect(table.lookup(10)).toBe("weird\nline\r\0name")
-  expect(table.lookup(11)).toBe("inner_trap")
+  expect(table.lookup(7)).toBe("_start")
+  expect(table.lookup(8)).toBe("weird\nline\r\0name")
+  expect(table.lookup(9)).toBe("inner_trap")
 
   const tok = facts.nonce
   const rawStack = [
     "RuntimeError: unreachable",
-    `    at ${tok} (wasm://wasm/${tok}-deadbeef:wasm-function[11]:0x128)`,
-    `    at ${tok} (wasm://wasm/${tok}-deadbeef:wasm-function[10]:0x10b)`,
-    `    at ${tok} (wasm://wasm/${tok}-deadbeef:wasm-function[9]:0xeb)`,
+    `    at ${tok} (wasm://wasm/${tok}-deadbeef:wasm-function[9]:0x128)`,
+    `    at ${tok} (wasm://wasm/${tok}-deadbeef:wasm-function[8]:0x10b)`,
+    `    at ${tok} (wasm://wasm/${tok}-deadbeef:wasm-function[7]:0xeb)`,
   ].join("\n")
   const annotated = annotateStack(rawStack, [table])
   expect(annotated.annotatedFrames).toBe(3)
@@ -1015,32 +1015,32 @@ test("Firefox owned-frame grammar accepts /@/tests.js, /@tests.js, scoped npm pa
   const tok = facts.nonce
 
   const ffStack = [
-    `${tok}.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[11]:0x120`,
-    `${tok}.@http://127.0.0.1:41234/@tests.js line 1904 > WebAssembly.compile:wasm-function[10]:0x10b`,
-    `${tok}.@http://127.0.0.1:41234/node_modules/@scope/pkg/test.js line 42 > WebAssembly.compile:wasm-function[9]:0xeb`,
-    `${tok}.@https://user@example.test:8080/@scope/page.js line 12 > WebAssembly.compile:wasm-function[11]:0x128`,
-    `${tok}.@/@/tests.js line 9 > WebAssembly.compile:wasm-function[10]:0x10b`,
-    `${tok}.@:wasm-function[9]:0xeb`,
-    `${tok}.already_named@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[11]:0x120`,
-    `other_mod.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[11]:0x120`,
-    `other_mod.@https://name.example/f@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[11]:0x120`,
-    `${tok}.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[11]:0x1... [truncated]`,
+    `${tok}.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[9]:0x120`,
+    `${tok}.@http://127.0.0.1:41234/@tests.js line 1904 > WebAssembly.compile:wasm-function[8]:0x10b`,
+    `${tok}.@http://127.0.0.1:41234/node_modules/@scope/pkg/test.js line 42 > WebAssembly.compile:wasm-function[7]:0xeb`,
+    `${tok}.@https://user@example.test:8080/@scope/page.js line 12 > WebAssembly.compile:wasm-function[9]:0x128`,
+    `${tok}.@/@/tests.js line 9 > WebAssembly.compile:wasm-function[8]:0x10b`,
+    `${tok}.@:wasm-function[7]:0xeb`,
+    `${tok}.already_named@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[9]:0x120`,
+    `other_mod.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[9]:0x120`,
+    `other_mod.@https://name.example/f@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[9]:0x120`,
+    `${tok}.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[9]:0x1... [truncated]`,
   ].join("\n")
 
   const pass1 = annotateStack(ffStack, [table], { engine: "firefox" })
   expect(pass1.annotatedFrames).toBe(6)
   expect(pass1.stack).toBe(
     [
-      `${tok}.inner_trap@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[11]:0x120`,
-      `${tok}.outer@http://127.0.0.1:41234/@tests.js line 1904 > WebAssembly.compile:wasm-function[10]:0x10b`,
-      `${tok}._start@http://127.0.0.1:41234/node_modules/@scope/pkg/test.js line 42 > WebAssembly.compile:wasm-function[9]:0xeb`,
-      `${tok}.inner_trap@https://user@example.test:8080/@scope/page.js line 12 > WebAssembly.compile:wasm-function[11]:0x128`,
-      `${tok}.outer@/@/tests.js line 9 > WebAssembly.compile:wasm-function[10]:0x10b`,
-      `${tok}._start@:wasm-function[9]:0xeb`,
-      `${tok}.already_named@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[11]:0x120`,
-      `other_mod.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[11]:0x120`,
-      `other_mod.@https://name.example/f@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[11]:0x120`,
-      `${tok}.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[11]:0x1... [truncated]`,
+      `${tok}.inner_trap@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[9]:0x120`,
+      `${tok}.outer@http://127.0.0.1:41234/@tests.js line 1904 > WebAssembly.compile:wasm-function[8]:0x10b`,
+      `${tok}._start@http://127.0.0.1:41234/node_modules/@scope/pkg/test.js line 42 > WebAssembly.compile:wasm-function[7]:0xeb`,
+      `${tok}.inner_trap@https://user@example.test:8080/@scope/page.js line 12 > WebAssembly.compile:wasm-function[9]:0x128`,
+      `${tok}.outer@/@/tests.js line 9 > WebAssembly.compile:wasm-function[8]:0x10b`,
+      `${tok}._start@:wasm-function[7]:0xeb`,
+      `${tok}.already_named@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[9]:0x120`,
+      `other_mod.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[9]:0x120`,
+      `other_mod.@https://name.example/f@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[9]:0x120`,
+      `${tok}.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[9]:0x1... [truncated]`,
     ].join("\n"),
   )
   const pass2 = annotateStack(pass1.stack, [table], { engine: "firefox" })
@@ -1066,9 +1066,9 @@ test("restricted ASCII escaping guarantees lossless reversible rendering and ide
     "@https://name.example/symbol",
     "@",
     "weird\nline\r\0name",
-    `    at ${tok} (wasm://wasm/${tok}-deadbeef:wasm-function[11]:0x128)`,
-    `${tok}.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[11]:0x120`,
-    `@${tok}:wasm-function[11]`,
+    `    at ${tok} (wasm://wasm/${tok}-deadbeef:wasm-function[9]:0x128)`,
+    `${tok}.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[9]:0x120`,
+    `@${tok}:wasm-function[9]`,
     `${tok}.`,
     "trap_😀_𐍈",
     "\\u{0040}",
@@ -1085,23 +1085,23 @@ test("restricted ASCII escaping guarantees lossless reversible rendering and ide
     const parsed = await parseSymbolSidecar(sidecar.bytes, sidecar.sha256, sidecar.bytes.byteLength)
     expect(parsed).toBeDefined()
     const table = bindSymbolSidecar(facts, parsed!)!
-    expect(table.lookup(11)).toBe(hostile)
+    expect(table.lookup(9)).toBe(hostile)
 
     const engineCases = [
       [
         "chromium",
-        `    at ${tok} (wasm://wasm/${tok}-deadbeef:wasm-function[11]:0x128)`,
+        `    at ${tok} (wasm://wasm/${tok}-deadbeef:wasm-function[9]:0x128)`,
         (line: string) => line.slice(`    at ${tok}.`.length, line.indexOf(" (wasm://")),
       ],
       [
         "firefox",
-        `${tok}.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[11]:0x120`,
+        `${tok}.@http://127.0.0.1:41234/@/tests.js line 1905 > WebAssembly.compile:wasm-function[9]:0x120`,
         (line: string) => line.slice(`${tok}.`.length, line.indexOf("@http://")),
       ],
       [
         "webkit",
-        `@${tok}:wasm-function[11]`,
-        (line: string) => line.slice(0, line.indexOf(`@${tok}:wasm-function[11]`)),
+        `@${tok}:wasm-function[9]`,
+        (line: string) => line.slice(0, line.indexOf(`@${tok}:wasm-function[9]`)),
       ],
     ] as const
 

@@ -2,7 +2,7 @@
 //! function indices shifted past what the pass adds, supervised waits routed to their wrappers,
 //! and instructions that move many bytes to theirs.
 
-use super::bulk::Helper;
+use super::bulk::{self, Helper, Length};
 use super::{InterruptError, InterruptStats, types};
 use crate::hints::FunctionHints;
 use alloc::vec::Vec;
@@ -34,6 +34,7 @@ pub(super) mod op {
     pub const I32_LT_S: u8 = 0x48;
     pub const I32_LT_U: u8 = 0x49;
     pub const I32_GT_U: u8 = 0x4b;
+    pub const I32_LE_U: u8 = 0x4d;
     pub const I32_GE_U: u8 = 0x4f;
     pub const I32_ADD: u8 = 0x6a;
     pub const I32_SUB: u8 = 0x6b;
@@ -60,12 +61,21 @@ pub(super) struct Context {
     /// The functions the pass puts between the imported and the defined ones: its imports, then
     /// its helpers.
     pub added_functions: u32,
-    /// The index of the first [`Helper`]. Without it, instructions that move many bytes stay.
-    pub helpers: Option<u32>,
+    /// Without them, instructions that move many bytes stay.
+    pub helpers: Option<Helpers>,
     /// The supervised wait wrappers, for `wait32` and `wait64`.
     pub waits: Option<[u32; 2]>,
     /// The countdown checkpoint, at loop headers and, under the countdown policy, entries.
     pub checkpoint: Vec<u8>,
+}
+
+/// The functions of [`Helper`].
+#[derive(Clone, Copy)]
+pub(super) struct Helpers {
+    /// The index of the first one.
+    pub first: u32,
+    /// The type of those that move.
+    pub moves_type: u32,
 }
 
 impl Context {
@@ -179,13 +189,13 @@ impl Splice<'_, '_> {
 
     fn run(&mut self, mut ops: OperatorsReader<'_>) -> Result<usize, InterruptError> {
         let mut depth = 0u32;
-        // The value of an `i32.const` just before the instruction.
-        let mut constant = None;
+        // What the instruction before this one says of a length.
+        let mut said = None;
         loop {
             let start = ops.original_position() as usize;
             let operator = ops.read()?;
             let end = ops.original_position() as usize;
-            let length = constant.take();
+            let length = said.take();
             if let Some(hints) = self.hints.as_mut() {
                 let moved = self.out.len() + (start - self.copied) - self.out_start;
                 hints.at(start, &operator, moved)?;
@@ -230,7 +240,10 @@ impl Splice<'_, '_> {
                 Operator::RefNull { hty } => types::heap_type(hty)?,
                 Operator::MemoryAtomicWait32 { memarg } => self.wait(WAIT32, memarg, start..end)?,
                 Operator::MemoryAtomicWait64 { memarg } => self.wait(WAIT64, memarg, start..end)?,
-                Operator::I32Const { value } => constant = Some(value as u32),
+                Operator::I32Const { value } => said = Some(Length::Constant(value as u32)),
+                Operator::LocalGet { local_index } | Operator::LocalTee { local_index } => {
+                    said = Some(Length::Local(local_index));
+                }
                 _ => {
                     if let Some(helper) = Helper::of(&operator) {
                         self.moves(helper, length, start..end);
@@ -249,20 +262,34 @@ impl Splice<'_, '_> {
     }
 
     /// An instruction that moves many bytes becomes a call of its helper, or gets one before it.
-    fn moves(&mut self, helper: Helper, length: Option<u32>, instruction: Range<usize>) {
-        let Some(first) = self.context.helpers else {
+    /// With its length in a local, only a long one calls the helper.
+    fn moves(&mut self, helper: Helper, length: Option<Length>, instruction: Range<usize>) {
+        let Some(helpers) = self.context.helpers else {
             return;
         };
-        if length.is_some_and(|length| length <= helper.uncounted()) {
+        if matches!(length, Some(Length::Constant(length)) if length <= helper.uncounted()) {
             return;
         }
         self.flush(instruction.start);
-        self.out.push(op::CALL);
-        (first + helper as u32).encode(self.out);
-        if helper.replaces() {
-            self.copied = instruction.end;
-        }
         self.stats.moves += 1;
+        let call = |out: &mut Vec<u8>| {
+            out.push(op::CALL);
+            (helpers.first + helper as u32).encode(out);
+        };
+        if !helper.replaces() {
+            call(self.out);
+            return;
+        }
+        let Some(Length::Local(local)) = length else {
+            call(self.out);
+            self.copied = instruction.end;
+            return;
+        };
+        bulk::if_long(local, helpers.moves_type, self.out);
+        call(self.out);
+        self.out.push(op::ELSE);
+        self.flush(instruction.end);
+        self.out.push(op::END);
     }
 
     /// `memory.atomic.wait{32,64}` becomes `i32.const offset; call $wrapper`.

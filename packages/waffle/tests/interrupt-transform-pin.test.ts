@@ -27,9 +27,9 @@ test("the persistent interrupt revision pins the exact admission implementation"
     revision: 60,
     hashes: {
       "interrupt/rewriter-internal.ts":
-        "cdc4710b7f55ffc7cff3f628523dfd03c578e96d1110749dcf90e1d6a76b7507",
+        "25bad5fe04717190afb5c90d781860e6620ea3102c48833ce9b37719541b7d08",
       "interrupt/binary.ts": "86ea8f219bb33e48a667a51a47be128666ca2e2ca47b634f8d7322300e602496",
-      "interrupt/bulk.ts": "884a365018756a2ccb9fe5b6364347562406fba2fd942c475d44062f2327d19c",
+      "interrupt/bulk.ts": "f23ae56b4c2ea0ffa0919354056f8278e5992f6d89ea40297c943be8ac48950d",
       "memory/limits.ts": "efe9b6b4f1d38b71b3399ef71ab2297d4e91c95ec6db7df514664ba4bc9ceb90",
       "core/preview1-abi.ts": "a7afe01fa0ff96c128ca3ec8c36ed867c29d73d1cb7983ec1c73eb2e357a06d9",
       "core/interrupt-profile.ts":

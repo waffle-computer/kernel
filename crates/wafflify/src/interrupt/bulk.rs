@@ -8,7 +8,8 @@
 //!
 //! This is the work of a few functions that the pass puts before the module's own ones, so that
 //! those keep their order and stay the last. An instruction with a small constant length stays as
-//! it is.
+//! it is. For any other length a compiler has a local, so the test for a small one comes right
+//! before the instruction: a call for each of the many short moves of a program is slow.
 
 use super::code::{self, op};
 use alloc::vec::Vec;
@@ -24,13 +25,19 @@ pub(super) enum Helper {
     CountEntries = 1,
     Fill = 2,
     Copy = 3,
-    LongFill = 4,
-    LongCopy = 5,
+}
+
+/// What the instruction before a move says of its length.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Length {
+    Constant(u32),
+    /// It is in this local.
+    Local(u32),
 }
 
 /// The helpers of a module without a memory, where nothing can fill or copy one.
 const WITHOUT_MEMORY: u32 = 2;
-const WITH_MEMORY: u32 = 6;
+const WITH_MEMORY: u32 = 4;
 
 /// How many bytes count as much as one loop turn, as a power of two.
 const BYTES_SHIFT: u8 = 8;
@@ -81,6 +88,17 @@ impl Helper {
     }
 }
 
+/// What comes before a move whose length is in `local`: it opens an `if` for a long one, to which
+/// the three operands go. Its type is that of the helpers that move.
+pub(super) fn if_long(local: u32, moves_type: u32, out: &mut Vec<u8>) {
+    out.push(op::LOCAL_GET);
+    local.encode(out);
+    out.push(op::I32_CONST);
+    (UNCOUNTED as i32).encode(out);
+    out.extend([op::I32_GT_U, op::IF]);
+    i64::from(moves_type).encode(out);
+}
+
 /// How many functions the pass puts before those of a module.
 pub(super) fn helpers(memory: bool) -> u32 {
     if memory { WITH_MEMORY } else { WITHOUT_MEMORY }
@@ -106,10 +124,8 @@ impl Places {
     pub fn bodies(&self, checkpoint: &[u8], helpers: u32) -> Vec<Vec<u8>> {
         let mut bodies = alloc::vec![self.count(), self.count_entries()];
         if helpers == WITH_MEMORY {
-            bodies.push(self.short(&FILL, Helper::LongFill));
-            bodies.push(self.short(&COPY, Helper::LongCopy));
-            bodies.push(self.long_fill(checkpoint));
-            bodies.push(self.long_copy(checkpoint));
+            bodies.push(self.fill(checkpoint));
+            bodies.push(self.copy(checkpoint));
         }
         bodies
     }
@@ -151,20 +167,6 @@ impl Places {
         out
     }
 
-    /// Does `instruction`, or calls `long` for what takes long.
-    fn short(&self, instruction: &[u8], long: Helper) -> Vec<u8> {
-        let mut out = alloc::vec![0, op::LOCAL_GET, LENGTH, op::I32_CONST];
-        (UNCOUNTED as i32).encode(&mut out);
-        out.extend([op::I32_GT_U, op::IF, op::VOID]);
-        operands(&mut out);
-        self.call(long, &mut out);
-        out.extend([op::RETURN, op::END]);
-        operands(&mut out);
-        out.extend_from_slice(instruction);
-        out.push(op::END);
-        out
-    }
-
     /// `local.set 3` with the length of the next piece, counted.
     fn piece(&self, out: &mut Vec<u8>) {
         out.extend([op::LOCAL_GET, LENGTH, op::I32_CONST]);
@@ -176,8 +178,9 @@ impl Places {
         out.extend([op::LOCAL_SET, PIECE_NOW]);
     }
 
-    fn long_fill(&self, checkpoint: &[u8]) -> Vec<u8> {
+    fn fill(&self, checkpoint: &[u8]) -> Vec<u8> {
         let mut out = alloc::vec![1, 1, op::I32];
+        at_once(&FILL, &mut out);
         refuse_outside(TO, &FILL, &mut out);
         out.extend([op::LOOP, op::VOID]);
         out.extend_from_slice(checkpoint);
@@ -193,8 +196,9 @@ impl Places {
 
     /// From the end when the target lies behind the source, so that no piece overwrites what a
     /// later one reads.
-    fn long_copy(&self, checkpoint: &[u8]) -> Vec<u8> {
+    fn copy(&self, checkpoint: &[u8]) -> Vec<u8> {
         let mut out = alloc::vec![1, 1, op::I32];
+        at_once(&COPY, &mut out);
         refuse_outside(TO, &COPY, &mut out);
         refuse_outside(FROM, &COPY, &mut out);
         out.extend([op::LOCAL_GET, TO, op::LOCAL_GET, FROM]);
@@ -228,6 +232,16 @@ fn operands(out: &mut Vec<u8>) {
     for local in [TO, VALUE, LENGTH] {
         out.extend([op::LOCAL_GET, local]);
     }
+}
+
+/// Leaves a short move to the instruction. It can have no bytes at all.
+fn at_once(instruction: &[u8], out: &mut Vec<u8>) {
+    out.extend([op::LOCAL_GET, LENGTH, op::I32_CONST]);
+    (UNCOUNTED as i32).encode(out);
+    out.extend([op::I32_LE_U, op::IF, op::VOID]);
+    operands(out);
+    out.extend_from_slice(instruction);
+    out.extend([op::RETURN, op::END]);
 }
 
 /// Moves a local by the length of the piece.

@@ -7,7 +7,8 @@
  * string instruction.
  *
  * This is the work of a few functions that come before the module's own ones, so that those keep their order and stay the
- * last. An instruction with a small constant length stays as it is.
+ * last. An instruction with a small constant length stays as it is. For any other length a compiler has a local, so the
+ * test for a small one comes right before the instruction: a call for each of the many short moves of a program is slow.
  *
  * `crates/wafflify/src/interrupt/bulk.rs` writes the same bytes.
  */
@@ -22,13 +23,11 @@ export const Helper = {
   CountEntries: 1,
   Fill: 2,
   Copy: 3,
-  LongFill: 4,
-  LongCopy: 5,
 } as const
 export type Helper = (typeof Helper)[keyof typeof Helper]
 /** The helpers of a module without a memory, where nothing can fill or copy one. They take one i32 and answer it. */
 export const WITHOUT_MEMORY = 2
-const WITH_MEMORY = 6
+const WITH_MEMORY = 4
 
 /** How many bytes count as much as one loop turn, as a power of two. */
 const BYTES_SHIFT = 8
@@ -51,6 +50,7 @@ const Unsigned = {
   Load8: 0x2d,
   Less: 0x49,
   Greater: 0x4b,
+  LessOrEqual: 0x4d,
   GreaterOrEqual: 0x4f,
   ShiftLeft: 0x74,
   ShiftRight: 0x76,
@@ -77,10 +77,30 @@ const MOVED: ReadonlyMap<number, Moved> = new Map([
 ])
 export const helperFor = (sub: number): Moved | undefined => MOVED.get(sub)
 
-/** Whether an instruction with this constant length is not counted. */
-export function isUncounted(helper: Helper, length: number | undefined): boolean {
-  if (length === undefined) return false
-  return length >>> 0 <= (helper === Helper.CountEntries ? UNCOUNTED >> ENTRY_SHIFT : UNCOUNTED)
+/**
+ * What the instruction before a move says of its length: the length itself, or the local that it is in, which `inLocal`
+ * makes a number below zero. A program has millions of them, so this is no object.
+ */
+export type Length = number
+export const inLocal = (local: number): Length => ~local
+export const isInLocal = (length: Length | undefined): length is Length =>
+  length !== undefined && length < 0
+/** Whether an instruction with this length is not counted. */
+export function isUncounted(helper: Helper, length: Length | undefined): boolean {
+  if (length === undefined || length < 0) return false
+  return length <= (helper === Helper.CountEntries ? UNCOUNTED >> ENTRY_SHIFT : UNCOUNTED)
+}
+/**
+ * What comes before a move whose length is in a local: it opens an `if` for a long one, to which the three operands go.
+ * Its type is that of the helpers that move.
+ */
+export function ifLong(writer: Writer, length: Length, movesType: number): void {
+  writer.byte(Op.LocalGet)
+  writer.u32(~length)
+  writer.byte(Op.I32Const)
+  writer.i32(UNCOUNTED)
+  writer.all(Unsigned.Greater, Op.If)
+  writer.i32(movesType)
 }
 /** How many functions come before those of a module. */
 export const helpersOf = (hasMemory: boolean): number => (hasMemory ? WITH_MEMORY : WITHOUT_MEMORY)
@@ -103,12 +123,7 @@ function written(write: (body: Writer) => void): Uint8Array {
 export function helperBodies(places: HelperPlaces, count: number): readonly Uint8Array[] {
   const counting = [countBody(places), countEntriesBody(places)]
   if (count === WITHOUT_MEMORY) return counting
-  return counting.concat(
-    shortBody(places, FILL, Helper.LongFill),
-    shortBody(places, COPY, Helper.LongCopy),
-    longFillBody(places),
-    longCopyBody(places),
-  )
+  return counting.concat(fillBody(places), copyBody(places))
 }
 
 /** The countdown never gets to zero by this: a checkpoint looks for zero after it has taken one off. */
@@ -137,32 +152,22 @@ const countEntriesBody = (places: HelperPlaces): Uint8Array =>
     call(body, places, Helper.Count)
     body.all(Op.Drop, Op.LocalGet, 0, Op.End)
   })
-/** Does `instruction`, or calls `long` for what takes long. */
-const shortBody = (
-  places: HelperPlaces,
-  instruction: readonly number[],
-  long: Helper,
-): Uint8Array =>
+const fillBody = (places: HelperPlaces): Uint8Array =>
   written((body) => {
-    body.all(0, Op.LocalGet, LENGTH, Op.I32Const)
-    body.i32(UNCOUNTED)
-    body.all(Unsigned.Greater, Op.If, WASM_BLOCK_VOID, ...OPERANDS)
-    call(body, places, long)
-    body.all(Op.Return, Op.End, ...OPERANDS, ...instruction, Op.End)
-  })
-const longFillBody = (places: HelperPlaces): Uint8Array =>
-  written((body) => {
-    body.all(1, 1, WasmValType.I32, ...refuseOutside(TO, FILL))
-    body.all(Op.Loop, WASM_BLOCK_VOID)
+    body.all(1, 1, WasmValType.I32)
+    atOnce(body, FILL)
+    body.all(...refuseOutside(TO, FILL), Op.Loop, WASM_BLOCK_VOID)
     body.bytes(places.checkpoint)
     piece(body, places)
     body.all(Op.LocalGet, TO, Op.LocalGet, VALUE, Op.LocalGet, PIECE_NOW, ...FILL)
     body.all(...step(TO), ...AGAIN, Op.End)
   })
 /** From the end when the target lies behind the source, so that no piece overwrites what a later one reads. */
-const longCopyBody = (places: HelperPlaces): Uint8Array =>
+const copyBody = (places: HelperPlaces): Uint8Array =>
   written((body) => {
-    body.all(1, 1, WasmValType.I32, ...refuseOutside(TO, COPY), ...refuseOutside(FROM, COPY))
+    body.all(1, 1, WasmValType.I32)
+    atOnce(body, COPY)
+    body.all(...refuseOutside(TO, COPY), ...refuseOutside(FROM, COPY))
     body.all(Op.LocalGet, TO, Op.LocalGet, FROM, Unsigned.Greater, Op.If, WASM_BLOCK_VOID)
     body.all(Op.Loop, WASM_BLOCK_VOID)
     body.bytes(places.checkpoint)
@@ -190,6 +195,13 @@ const step = (local: number): number[] =>
 function call(body: Writer, { first }: HelperPlaces, helper: Helper): void {
   body.byte(Op.Call)
   body.u32(first + helper)
+}
+/** Leaves a short move to the instruction. It can have no bytes at all. */
+function atOnce(body: Writer, instruction: readonly number[]): void {
+  body.all(Op.LocalGet, LENGTH, Op.I32Const)
+  body.i32(UNCOUNTED)
+  body.all(Unsigned.LessOrEqual, Op.If, WASM_BLOCK_VOID)
+  body.all(...OPERANDS, ...instruction, Op.Return, Op.End)
 }
 /** Sets `PIECE_NOW` to the length of the next piece, counted. */
 function piece(body: Writer, places: HelperPlaces): void {
