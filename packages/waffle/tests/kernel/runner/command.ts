@@ -1,0 +1,138 @@
+/** Reads the command line. */
+import { parseArgs } from "node:util"
+import { availableParallelism } from "node:os"
+import { Engine, isBrowser, Kernel, When } from "./names.ts"
+import type { Suite } from "./suite.ts"
+import { listed, SUITES } from "./suites.ts"
+
+export interface Job {
+  readonly suite: string
+  readonly engine: Engine
+  readonly kernel: Kernel
+  readonly part: string
+}
+export interface Command {
+  readonly jobs: readonly Job[]
+  readonly wanted: readonly string[]
+  readonly sideBySide: number
+  /** For the whole run. */
+  readonly limitMs: number
+  readonly json?: string | undefined
+}
+export class UsageError extends Error {}
+
+const ALL = "all"
+const BOTH = "both"
+/** Every engine that needs a browser and that this computer has through Playwright. */
+const BROWSERS = "browsers"
+const MINUTE_MS = 60_000
+const DEFAULT_MINUTES = 30
+/** A browser with a kernel keeps about four processors busy. */
+const PROCESSORS_EACH = 4
+
+export const USAGE = `Usage: bun tests/kernel/run.ts SUITE ENGINE [KERNEL] [CASE]... [--times N] [--side-by-side N] [--minutes N] [--json FILE]
+
+  SUITE    one of the suites below, several with commas, or all.
+           change is those that CI runs on every change, night the others
+  ENGINE   linux, bun, chromium, firefox, webkit, safari, several with commas, or browsers
+  KERNEL   new (when nothing is said), today, or both
+  CASE     words from the names of the wanted cases
+  --times  runs all of it so often, each time in new browsers
+
+`
+export function listSuites(): string {
+  const width = Math.max(...listed.map((name) => name.length))
+  return listed
+    .map((name) => {
+      const { about, engines, kernels, when } = SUITES[name]!
+      const where = `${engines.join(", ")}; ${kernels.join(" and ")}; ${when}`
+      return `  ${name.padEnd(width)}  ${about}\n  ${" ".repeat(width)}  ${where}\n`
+    })
+    .join("")
+}
+
+const optionsOf = (argv: readonly string[]) =>
+  parseArgs({
+    args: Array.from(argv),
+    allowPositionals: true,
+    options: {
+      times: { type: "string" },
+      "side-by-side": { type: "string" },
+      minutes: { type: "string" },
+      json: { type: "string" },
+    },
+  })
+
+export function readCommand(argv: readonly string[]): Command {
+  const { values, positionals } = optionsOf(argv)
+  const [suites, engines, ...rest] = positionals
+  if (!suites || !engines) throw new UsageError("Which suite, and which engine?")
+  const isKernel = rest[0] === BOTH || Object.values<string | undefined>(Kernel).includes(rest[0])
+  const kernels = kernelsOf(isKernel ? rest[0]! : Kernel.New)
+  const wanted = isKernel ? rest.slice(1) : rest
+  const group = groupOf(suites)
+  const once = (group ?? suites.split(",")).flatMap((name) =>
+    jobsOf(name, enginesOf(engines), kernels, group !== undefined),
+  )
+  const jobs = Array.from({ length: numberOf(values.times, 1) }, () => once).flat()
+  if (jobs.length === 0) throw new UsageError("No suite runs there")
+  return {
+    jobs,
+    wanted,
+    sideBySide: numberOf(values["side-by-side"], usualSideBySide()),
+    limitMs: numberOf(values.minutes, DEFAULT_MINUTES) * MINUTE_MS,
+    json: values.json,
+  }
+}
+/** The suites that one word stands for. */
+function groupOf(word: string): readonly string[] | undefined {
+  if (word === ALL) return listed
+  if (!Object.values<string>(When).includes(word)) return undefined
+  return listed.filter((name) => SUITES[name]!.when === word)
+}
+const usualSideBySide = (): number =>
+  Math.max(1, Math.floor(availableParallelism() / PROCESSORS_EACH))
+
+function numberOf(text: string | undefined, usual: number): number {
+  const value = text === undefined ? usual : Number(text)
+  if (!(value > 0)) throw new UsageError(`${text} is not a number above 0`)
+  return value
+}
+function kernelsOf(word: string): readonly Kernel[] {
+  return word === BOTH ? Object.values(Kernel) : [word as Kernel]
+}
+function enginesOf(words: string): readonly Engine[] {
+  return words.split(",").flatMap((word) => {
+    if (word === BROWSERS)
+      return Object.values(Engine).filter((one) => isBrowser(one) && one !== Engine.Safari)
+    if (!Object.values<string>(Engine).includes(word))
+      throw new UsageError(`No engine is called ${word}`)
+    return [word as Engine]
+  })
+}
+/** What a suite has of the wanted combinations. To have none is an error, unless one word stood for several suites. */
+function jobsOf(
+  name: string,
+  engines: readonly Engine[],
+  kernels: readonly Kernel[],
+  isGroup: boolean,
+): Job[] {
+  const suite = SUITES[name]
+  if (!suite) throw new UsageError(`No suite is called ${name}`)
+  const jobs = engines
+    .filter((engine) => suite.engines.includes(engine))
+    .flatMap((engine) =>
+      kernelsFor(engine, kernels)
+        .filter((kernel) => suite.kernels.includes(kernel))
+        .flatMap((kernel) => partsOf(suite, { suite: name, engine, kernel })),
+    )
+  if (jobs.length === 0 && !isGroup) throw new UsageError(`${name} doesn't run there`)
+  return jobs
+}
+/** Linux has its own kernel. Today's doesn't start in Safari's driver: "The object can not be cloned". */
+function kernelsFor(engine: Engine, kernels: readonly Kernel[]): readonly Kernel[] {
+  if (engine === Engine.Linux) return kernels.slice(0, 1)
+  return engine === Engine.Safari ? kernels.filter((kernel) => kernel === Kernel.New) : kernels
+}
+const partsOf = ({ parts }: Suite, job: Omit<Job, "part">): Job[] =>
+  parts.map((part) => ({ ...job, part }))

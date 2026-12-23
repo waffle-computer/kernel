@@ -1,6 +1,13 @@
 import { lstat, mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises"
 import { resolve } from "node:path"
-import { chromium, firefox, webkit, type Browser, type BrowserContext } from "playwright"
+import {
+  chromium,
+  firefox,
+  webkit,
+  type Browser,
+  type BrowserContext,
+  type LaunchOptions,
+} from "playwright"
 import {
   BROWSER_TMPDIR_MAX_BYTES,
   checkBrowserTmpdir,
@@ -47,6 +54,8 @@ type Owner<T extends Browser | BrowserContext> = BrowserResourceOwner & {
   creation: Promise<T>
   parent?: Owner<Browser>
 }
+/** What a runner may choose about the browser itself. */
+export type BrowserSettings = Pick<LaunchOptions, "channel" | "firefoxUserPrefs">
 type NavigationServerObserver = (event: NavigationServerEvent) => void
 function acquireNavigationObserver(
   getObserver: () => NavigationServerObserver,
@@ -342,10 +351,12 @@ export class BrowserRunnerLifecycle {
     profile: string,
     args?: readonly string[],
     env?: Readonly<Record<string, string>>,
+    settings: BrowserSettings = {},
   ): Promise<BrowserContext> {
     this.assertLive()
     const options = {
       ...this.launchOptions({ ...this.profileEnvironment(name, profile), ...env }),
+      ...settings,
       ...(args === undefined ? {} : { args: Array.from(args) }),
     }
     const { creation, processes } = launchTracked(name, options, (tagged) =>

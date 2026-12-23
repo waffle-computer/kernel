@@ -1,0 +1,66 @@
+/** What a suite is. Each has a file in `../suites/`, and a line in `suites.ts`. */
+import type { Guest } from "./guests.ts"
+import { Engine, Kernel, PLAYWRIGHT_ENGINES, type When } from "./names.ts"
+import type { Site } from "./sites.ts"
+import type { TestRun } from "./test-run.ts"
+
+export interface Suite {
+  /** One line for the list. */
+  readonly about: string
+  readonly engines: readonly Engine[]
+  readonly kernels: readonly Kernel[]
+  /** They run side by side, each with a browser of its own. */
+  readonly parts: readonly string[]
+  /** How long one part may take before it is ended. */
+  readonly limitMs: number
+  readonly when: When
+  /** Neither in the list of suites nor in `all`. */
+  readonly isHidden?: boolean
+  /** It is about the new kernel, and uses the programs of the new C library when somebody has them. */
+  readonly usesNewLibrary?: boolean
+  /** The page that it opens, if it runs in browsers. */
+  site(kernel: Kernel): Site
+  /** The C programs that it needs, when only cases with one of these words are wanted. */
+  guests?(wanted: readonly string[]): readonly Guest[] | Promise<readonly Guest[]>
+  /** Makes more into the folder of the run, once and before all parts. */
+  build?(folder: string): Promise<void>
+  run(run: TestRun): Promise<void>
+}
+export const MINUTE_MS = 60_000
+/** Only what hangs takes so long, also on a computer that has too much to do. */
+const HANG_MS = 90_000
+const KNOWN_HANG_MS = 30_000
+/** How long one program may take. Some that are known to fail hang, and nobody should wait long for them. */
+export const longestFor = (known: string | undefined): number =>
+  known === undefined ? HANG_MS : KNOWN_HANG_MS
+export const BROWSERS: readonly Engine[] = PLAYWRIGHT_ENGINES
+/** Suites that ask nothing of the browser itself run in Safari too. */
+export const PAGES: readonly Engine[] = BROWSERS.concat(Engine.Safari)
+export const ONLY_NEW: readonly Kernel[] = [Kernel.New]
+
+/** Leaves out what needs threads where the new kernel has only one, and says so. */
+export function withThreads<T extends { readonly needsThreads: boolean }>(
+  run: TestRun,
+  all: readonly T[],
+): readonly T[] {
+  const { engine, kernel } = run.plan
+  if (engine !== Engine.Bun || kernel !== Kernel.New) return all
+  const able = all.filter(({ needsThreads }) => !needsThreads)
+  const left = all.length - able.length
+  if (left > 0)
+    run.note(`${left} not run: they need threads, which the new kernel has only in a page`)
+  return able
+}
+
+/** `1/4` to `4/4`, for a suite whose cases can be shared out in any way. */
+export const shares = (count: number): string[] =>
+  Array.from({ length: count }, (_, at) => `${at + 1}/${count}`)
+
+/** So few cases are not worth more than one browser. */
+const FEW = 8
+/** Every fourth case for one of four parts, so that the slow ones are not all in the same. */
+export function shareOf<T>({ plan }: TestRun, all: readonly T[]): T[] {
+  const [share, of] = plan.part.split("/").map(Number) as [number, number]
+  if (all.length <= FEW) return share === 1 ? Array.from(all) : []
+  return all.filter((_, at) => at % of === share - 1)
+}

@@ -1,0 +1,165 @@
+# Tests of the kernel
+
+One command runs them all, on both kernels, in Bun and in browsers. Start it in `packages/waffle`:
+
+```sh
+bun tests/kernel/run.ts SUITE ENGINE [KERNEL] [CASE]...
+
+bun tests/kernel/run.ts programs linux,bun both pipes/       # one folder, in seconds
+bun tests/kernel/run.ts programs browsers both pipes/        # the same in Chromium, Firefox and WebKit
+bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one engine, some cases
+```
+
+- `today` is the kernel in this package, `new` the one that replaces it. Without a word it is `new`.
+- `linux` runs a case on this computer's own Linux. It shows whether the case expects the right thing.
+- A case runs when its name has one of your words in it.
+- `--times 10` runs everything ten times, to find cases that are only right most of the time.
+- `change` instead of a suite stands for all that CI runs on every change, `night` for the longer ones, and `all` for both.
+- Without arguments the command lists all suites, with their engines.
+- It prints what was wrong and what was expected. It ends with 0 only if everything was right.
+
+It needs the WASI SDK as the program builds do (`WASI_SDK_PATH`), `bwrap` for `linux`, and Playwright's browsers. Programs of the pinned release are downloaded once, so the first run needs the network.
+
+Some suites test what today's C library can't ask for, such as `vfork`. They leave those cases out and say so, unless `WAFFLE_TEST_NEW_LIBRARY` names a folder with `programs-all/` and `sysroot/` of the new one.
+
+## A new case
+
+Each folder in `tests/programs/` is found by itself. There is no list to add it to. Take a folder that only you write in.
+
+**A script** goes into `tests/programs/YOURS/cases.ts`. More files called `WHAT.cases.ts` are fine.
+
+```ts
+import { type Case, lines, PROMPT } from "../case.ts"
+
+const cases: readonly Case[] = [
+  {
+    name: "head ends the program that writes to it",
+    script: "seq 1 100000 | head -n 2; echo status $?",
+    out: lines(1, 2, "status 0"),
+  },
+  {
+    name: "a file with input",
+    files: { "names.txt": "b\na\n" },
+    input: "c\n",
+    script: "cat names.txt - | sort; exit 4",
+    out: lines("a", "b", "c"),
+    status: 4,
+  },
+  {
+    name: "Ctrl-C ends cat",
+    async talk(terminal) {
+      await terminal.see(PROMPT)
+      await terminal.type("cat\n")
+      await terminal.type("\x03")
+      await terminal.see(PROMPT)
+    },
+  },
+]
+export default cases
+```
+
+**A C program** goes beside it, as `NAME.c`. It is the command `NAME` for the scripts of this folder. With a file `NAME.expected` it is a case by itself, which prints exactly that and ends with 0. See `tests/programs/pipes/pipe-ends.c`.
+
+- Every case begins with an empty `/work` and an empty `/tmp`, as an ordinary user.
+- Print facts, not times, process numbers or addresses.
+- In Bun the new kernel has one thread. Cases with threads run on it only in browsers. The runner sees that by the headers of a C program. For another program, such as Python, say `threads: true`.
+- One program may check many small things and print a line for each. That is faster than many programs.
+- All fields are in `tests/programs/case.ts`.
+
+**Then**
+
+1. Run it on `linux`. If it is wrong there, the case is wrong.
+2. Run it on `both` kernels in `bun`, and at the end in `browsers`, with `--times 3`.
+3. If a kernel fails it, write down why: `fails: { new: "no statfs yet" }`, or `fails: { today: "…" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away.
+4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
+
+## Safari
+
+`safari` as the engine runs the same suites in the real browser, one part at a time and only on the new kernel. Today's doesn't start there under WebDriver. `tabs`, `takeover`, `crash` and `faults` need Playwright and are left out. Only the browser has to be on a Mac. The runner, the builds and the pages can stay on another computer, with a tunnel between them.
+
+1. On the Mac, start `safaridriver -p 4444`. "Allow remote automation" must be on in Safari's developer settings.
+2. From the other computer: `ssh -L 4444:127.0.0.1:4444 -R 8123:127.0.0.1:8123 MAC`.
+3. `WAFFLE_TEST_WEBDRIVER=http://127.0.0.1:4444 WAFFLE_TEST_PAGE_PORT=8123 bun tests/kernel/run.ts programs safari`
+
+`WAFFLE_TEST_CAPABILITIES` is what WebDriver has to give, as JSON. For an iPhone in the simulator:
+
+```json
+{
+  "browserName": "Safari",
+  "platformName": "iOS",
+  "safari:useSimulator": true,
+  "safari:deviceUDID": "THE SIMULATOR'S"
+}
+```
+
+## In CI
+
+- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. All of it took 8 minutes with four parts at a time. Chromium and Firefox fit into one job, WebKit into the other browser job, and Bun into the job with the unit tests.
+- **At night:** `night`, which is `late`, `takeover`, `contract` and `forks`, and `change` with `--times 3`.
+- **While both kernels exist,** `programs` and `c-programs` also run on `today`. That is 4 to 6 minutes of work for each engine.
+- These times are from a computer with 16 processors. A smaller one needs longer.
+- A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.
+
+## A new suite
+
+A suite is a file in `suites/` and a line in `runner/suites.ts`. `suites/threads.ts` is a short one. A page of the new kernel does what `KernelPage` offers, and `call` reaches every operation of the test page.
+
+## How fast it is
+
+The suite `speed` compares two commits. A change on the path of a command or of a file call needs it.
+
+```sh
+bun tests/kernel/run.ts speed chromium new before=COMMIT                    # a commit, and this checkout as it is
+bun tests/kernel/run.ts speed chromium new before=COMMIT after=COMMIT       # two commits
+bun tests/kernel/run.ts speed chromium new before=COMMIT clear stat         # only rows with one of these words
+bun tests/kernel/run.ts speed chromium new before=COMMIT long --minutes 60  # finds smaller losses
+bun tests/kernel/run.ts speed chromium new before=today                     # is a row slower than on today's kernel?
+```
+
+| Form  | Finds a loss of | Ends within                                  |
+| ----- | --------------- | -------------------------------------------- |
+| short | 10%             | 5 minutes for each engine                    |
+| long  | 3%              | an hour for each engine, often in 35 minutes |
+
+It prints this. Here an older commit is compared with a newer one:
+
+```text
+speed in chromium, new kernel: 3129c1ec18 before, here after, in version 159.0.8154.6
+                        before    after       CPU time           time  rounds                      would see
+first prompt            290 ms   308 ms  1.057 ± 0.013  1.057 ± 0.013      12  slower                   6.8%
+clear, new page         845 µs   851 µs  1.033 ± 0.021  1.002 ± 0.017      22  no difference seen       9.9%
+cat, new page           670 µs   653 µs  1.045 ± 0.022  1.030 ± 0.021      38  no difference seen       9.8%
+clear                  98.1 µs   110 µs  1.135 ± 0.021  1.145 ± 0.022      19  slower                   9.5%
+pipeline of four        755 µs   817 µs  1.068 ± 0.020  1.067 ± 0.021      16  no difference seen       9.6%
+cp -r, 200 files       5.31 ms  5.53 ms  1.026 ± 0.012  1.021 ± 0.016      12  no difference seen       6.5%
+grep -r, 200 files     1.54 ms  1.51 ms  0.994 ± 0.020  0.997 ± 0.020      27  no difference seen       9.8%
+stat                    156 ns   158 ns  1.016 ± 0.013  1.026 ± 0.012      12  no difference seen       7.0%
+small read              295 ns   290 ns  1.029 ± 0.020  1.029 ± 0.020      21  no difference seen      10.0%
+git status, 200 files  1.58 ms  1.64 ms  1.049 ± 0.011  1.052 ± 0.020      12  slower                   5.6%
+shell loop             3.07 µs  2.93 µs  1.001 ± 0.014  1.001 ± 0.013      12  no difference seen       7.6%
+154 s, load 9 to 18
+```
+
+- **before, after:** the CPU time that all Workers use for one turn, such as one `clear` or one `stat`. The first prompt is the time from the page's address to the prompt.
+- **CPU time:** how many times as long as before, with the standard error. 1.100 is a loss of 10%.
+- **time:** the same for the time that passes. It scatters more, but waiting is in it too.
+- **The word:** `slower`, `faster` or `no difference seen`. It is `slower` when one of the two ratios is surely above 1.
+- **would see:** the smallest loss that these rounds find nine times out of ten. A smaller one can still be there.
+
+The run ends with 1 if a row is slower. With equal kernels, one row in about 400 is called slower, so one run in about 40 has such a row. If a row surprises you, run it once more alone, with its name after the commit.
+
+**How it works.** Both kernels are built from their commits and get the same programs. In each round both open a new page, in two browsers, and measure the same row at the same moment. So other work on the machine meets both. After each round the browsers change sides. A row is left out of further rounds once it is known well enough, whichever side is faster.
+
+**To know before you use it**
+
+- Compare ratios of one run. Never compare the times of two runs.
+- The rows are in `speed/rows.ts`. Those with "new page" are the first commands of a page, before the browser has compiled the kernel well. The others come after 1,200 commands.
+- The three engines differ. A change on a hot path needs all three.
+- A machine with other work is fine, but every row then needs more rounds. If the time is over first, the last line names the rows that are not known well enough.
+- The commit must be in this clone and must have this runner. A branch that exists only on your computer has no name in a copy of the checkout elsewhere, so give the hash.
+- With `before=today` all rows count the time that passes, and today's kernel gets fewer turns.
+- `raw=FILE` keeps the times of every round.
+
+## What it leaves behind
+
+Nothing. A run keeps everything in one folder, `wk-XXXXXX` in the temporary directory or in `STORAGE_SCRATCH_ROOT`. It ends its browsers and removes the folder when it is done, on an error, on a signal and when its time is over. After `kill -9` the next run does that. It knows its own dead folders by a lock in them, and touches no others. `run.test.ts` checks all this.
