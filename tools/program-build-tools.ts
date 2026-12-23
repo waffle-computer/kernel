@@ -1417,6 +1417,9 @@ function guestDisassembler(path: string, sdk?: string): Disassemble {
   }
 }
 
+/** The hook that a program has when the kernel keeps its working directory. */
+const GETCWD_IMPORT = "getcwd"
+
 /**
  * The `runtime_fs` imports of Waffle's libc profile. Only `waffle-process.o` defines the hooks
  * that import them, so a stock link imports none (docs/wasi-libc.md).
@@ -1437,7 +1440,7 @@ export const waffleLibcProfileImports: ReadonlySet<string> = new Set([
   "chdir",
   "fchdir",
   CWD_ROUTE_IMPORT,
-  "getcwd",
+  GETCWD_IMPORT,
   "memfd_create",
   "fd_get_seals",
   "fd_add_seals",
@@ -1521,13 +1524,13 @@ function verifyProfile(
   if (routes.length) verifyRouteType(path, bytes)
   if (mode !== VerificationMode.Shared) return
   const resolver =
-    names.has("__waffle_cwd_route_hook") ||
     names.has("__wasilibc_resolve_paths") ||
     names.has("__wasilibc_absolutize") ||
     names.has("chdir") ||
-    names.has("fchdir") ||
-    imports.some((entry) => entry.module === WasmImportModule.RuntimeFs && entry.name === "getcwd")
-  if (resolver) assert.equal(routes.length, 1, path + ": missing runtime_fs.cwd_route")
+    names.has("fchdir")
+  // libc leaves paths to the kernel when this hook is linked. Without it they resolve in libc.
+  if (resolver)
+    verifyRequiredImports(path, imports, [`${WasmImportModule.RuntimeFs}.${GETCWD_IMPORT}`])
 }
 
 /** The one `runtime_proc` import `__waffle_abort` needs: RAISE, then ABORT. */
