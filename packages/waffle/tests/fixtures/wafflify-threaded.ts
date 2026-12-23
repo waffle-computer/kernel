@@ -39,6 +39,19 @@ export async function threadedForkSource(
   return assemble(wat)
 }
 
+/** The threaded program with so much data and zeroed memory that its start function moves them with a call. */
+export async function threadedLongStartSource(): Promise<Uint8Array<ArrayBuffer>> {
+  const start = (address: number, length: number) =>
+    new RegExp(String.raw`i32\.const ${address}\s+i32\.const 0\s+i32\.const ${length}\s`)
+  const source = await threadedWat()
+  return assemble(
+    source
+      .replace("abcd", "abcd".repeat(500))
+      .replace(start(65536, 4), "i32.const 66000 i32.const 0 i32.const 2000 ")
+      .replace(start(65616, 64), "i32.const 71000 i32.const 0 i32.const 5000 "),
+  )
+}
+
 /** The threaded program with libc's sleeping `read` as its main. It writes a `?` prompt, reads a
  * line and exits with the line's first byte. */
 export async function threadedSleepReadSource(): Promise<Uint8Array<ArrayBuffer>> {

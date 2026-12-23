@@ -31,7 +31,7 @@ import {
 import { inspectInitializer } from "../interrupt/threaded-initializer.js"
 import { i32Const, uleb } from "./fixtures/n1-wasm-programs.js"
 import { ExecutableFormatError } from "../proc/start-errno.js"
-import { threadedForkSource } from "./fixtures/wafflify-threaded.js"
+import { threadedForkSource, threadedLongStartSource } from "./fixtures/wafflify-threaded.js"
 
 const profile = InterruptProfile.Supervised
 const prepare = await loadWafflify()
@@ -214,6 +214,17 @@ test("a raw intrinsic or an unsupervised receipt cannot enter threaded restore",
       prepared: { ...output.receipt, profile: ordinary },
     }),
   ).rejects.toThrow(ExecutableFormatError)
+})
+
+test("a start function can move so much that it counts", async () => {
+  const { bytes, receipt } = prepare(await threadedLongStartSource(), profile)
+  const prepared = await compileInterruptibleOwned(bytes, profile, { prepared: receipt })
+  expect(prepared).toBeInstanceOf(WebAssembly.Module)
+  const command = inspectStaticCommand(bytes, true)!
+  expect(inspectInitializer(command, command.thread!.initialPages)).toEqual({
+    address: guard,
+    complete: 2,
+  })
 })
 
 const changes = [
