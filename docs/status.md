@@ -23,8 +23,8 @@ runtime no longer has.
 ## This checkout is between two kernels
 
 The process and file code of release 0.0.211 has been removed, and `createRuntime()` starts the
-kernel that replaces it. The other pages here still describe the release. Install it from npm to
-use what they show. A call that isn't built yet throws an error that names it, such as
+kernel that replaces it. [Kernel architecture](architecture.md) describes the new one. The other
+pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
 `mounts.mount is not built yet`.
 
 | Works now                                                                      | Not built yet                                                                                                  |

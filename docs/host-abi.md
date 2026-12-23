@@ -3260,8 +3260,8 @@ guest as an unknown import, or fails to link that module import. A family's requ
 changes only when it is released or rebound for a runtime with a new integer. A removed export,
 changed signature, or incompatible result, error, readiness, authority, or lifetime rule does
 when a family can depend on it: a guest import any family calls, or a module export a family
-imports. Published program releases are built in `waffle-computer/build-recipes` and smoke-tested
-against the local runtime (`bun run smoke:programs`), so a changed export that no family imports
+imports. Published program releases are built in `waffle-computer/build-recipes`, and the kernel's
+tests run them on the local kernel, so a changed export that no family imports
 does not require a bump, provided every existing guest call keeps its meaning. Replacing `FileSystem.setMtime` with `setTimes` and adding
 times to `FileStat` was such a change, and the Preview 1 time calls now do what their arguments
 always asked for.
