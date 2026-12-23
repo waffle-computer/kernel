@@ -12,7 +12,6 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
-import { readRoot } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"
@@ -123,7 +122,7 @@ function gaveUp(
   const before = Array.from({ length: B }, (_, i) => disk.index.blockOf(ino, i))
   expect(holding(file, before, 2)).toEqual(before)
   const { group } = disk.log
-  if (trouble === Trouble.ENDED) expect(disk.isStillMine(readRoot(file))).toBe(true)
+  if (trouble === Trouble.ENDED) expect(disk.isStillMine()).toBe(true)
   giveUp(store)
   expect(store.sync()).toBe(0)
   expect(disk.log.group).toBe(group + 1)
@@ -194,7 +193,7 @@ for (const { trouble, way, giveUp, left } of CASES) {
     disk.save()
     file.write = MemoryFile.prototype.write
     expect(holding(file, blocks, 4)).toEqual(blocks)
-    expect(disk.isStillMine(readRoot(file))).toBe(true)
+    expect(disk.isStillMine()).toBe(true)
     expect(store.sync()).toBe(0)
     const after = volume(file.crashed(() => false))
     expect([

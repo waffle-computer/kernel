@@ -463,18 +463,19 @@ export class SharedDisk {
 
   private isProven = false
   /**
-   * The file is open again. False when somebody else has written to it, or when it is not the same volume.
+   * The file is open again. False when somebody else has written to it, when it is not the same volume, or when a root
+   * record of ours got there in part. Whoever hears that opens the volume anew.
    *
    * Nobody can say which writes through the old handle a flush through the new one covers. So whatever no flush has
    * covered yet is written again, by `prove`, or dropped, like a tree. And our mark counts for one opening only. Another
    * tab may have opened the file meanwhile and gone away without a change. With the same mark after our next commit, it
    * would come back and take the file for what it knows.
    */
-  isStillMine(root: Int32Array | undefined): boolean {
+  isStillMine(): boolean {
     this.isProven = false
     this.isOurs = false
     this.dropTree()
-    return this.root.isStill(root)
+    return this.root.isStill()
   }
 
   /**
