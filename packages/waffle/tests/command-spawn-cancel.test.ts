@@ -250,6 +250,27 @@ test("cmd.kill cancels a PENDING owner-lane spawn cleanly", async () => {
   }
 })
 
+test.each(["captured", "terminal"] as const)(
+  "a %s command cancelled while PENDING cancels its stdin stream and keeps it locked",
+  async (stdio) => {
+    const f = await createFixture({ holdImages: true })
+    let cancelled = 0
+    const stdin = new ReadableStream<Uint8Array>({ cancel: () => void cancelled++ })
+    try {
+      const terminal = stdio === "terminal" ? (await openReadyTerminal(f)).tty : undefined
+      const cmd = f.runtime.spawn("/fixture", [], { stdin, terminal })
+      const lane = await f.waitLane()
+      await waitForLaneState(lane, { id: 1, phase: PHASE_PENDING })
+      expect(await cmd.kill()).toMatchObject({ exit: null, stopRequested: "kill" })
+      expect(cancelled).toBe(1)
+      expect(stdin.locked).toBe(true)
+      terminal?.close()
+    } finally {
+      await f.runtime.dispose()
+    }
+  },
+)
+
 test("host RuntimeTerminal deadlineMs cancels a PENDING spawn, frees the lease, and runs a follow-up command", async () => {
   const f = await createFixture({ holdImages: true })
   const deadline = captureControlledDeadline()
