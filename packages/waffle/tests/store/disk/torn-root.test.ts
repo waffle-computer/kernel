@@ -261,7 +261,9 @@ test.each(THEIRS)(
       expect(other.disk.isStillMine()).toBe(true)
       tearRoots(file, cut)
       put(other.store, "/e", 5)
-      expect(other.store.sync()).toBeLessThan(0)
+      // When all of it is there although the write threw, a second try can find that.
+      if (cut < ROOT_BYTES) expect(other.store.sync()).toBeLessThan(0)
+      else other.store.sync()
       file.write = MemoryFile.prototype.write
 
       expect(disk.isStillMine()).toBe(false)

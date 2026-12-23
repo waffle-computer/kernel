@@ -15,6 +15,7 @@ import {
 import { Damaged } from "./damage.ts"
 import { SharedDisk } from "./disk.ts"
 import type { DiskFile } from "./disk-file.ts"
+import { Held } from "./held.ts"
 import { firstPageOf, Index } from "./index.ts"
 import { eachPlace, Item } from "./items.ts"
 import { N, NODE_WORDS, TreeNode } from "./node.ts"
@@ -178,6 +179,7 @@ function show(
     isNew: false,
     loss: undefined,
     kept: new Kept(space, undefined, []),
+    held: new Held(space),
     hasGap: false,
     highest: 0,
     repeat: readOnly,

@@ -11,7 +11,7 @@ import {
   OpenFlag,
   ROOT_INO,
 } from "../../kernel/core.ts"
-import { SEGMENT } from "../../../store/disk/space.ts"
+import { ROOT_BLOCKS, SEGMENT, SEGMENT_BLOCKS, Space } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
 
@@ -131,6 +131,15 @@ test("a tree takes no block that a commit has freed since it began", () => {
     expect([before, checkDisk(after.store, after.disk)]).toEqual([before, []])
   }
 }, 60_000)
+
+test("a tree leaves the blocks alone that came free since it was begun, however long it takes", () => {
+  const space = new Space(new MemoryFile())
+  // Nothing else is free in the first two segments.
+  space.markRun(ROOT_BLOCKS, 2 * SEGMENT_BLOCKS - ROOT_BLOCKS)
+  space.beginTree()
+  for (let i = 0; i < SEGMENT_BLOCKS / 2; i++) space.release(SEGMENT_BLOCKS + i)
+  expect(space.takeForTree(8).block).toBeGreaterThanOrEqual(2 * SEGMENT_BLOCKS)
+})
 
 const NAMES = ["/a", "/b"]
 /** One file in a volume that cannot get any larger. */

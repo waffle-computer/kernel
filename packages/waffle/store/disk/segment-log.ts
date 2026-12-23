@@ -103,7 +103,7 @@ export class SegmentLog {
   get length(): number {
     return this.here.written
   }
-  /** From now on giving up the old tree matters more than having two ways to open the volume. */
+  /** So long that the next tree, and giving up the old one, cannot wait for more commits. */
   get isLong(): boolean {
     return this.segments.length > SEGMENTS_MOST
   }
