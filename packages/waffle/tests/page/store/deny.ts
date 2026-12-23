@@ -7,14 +7,19 @@ const DENIED = "SecurityError"
 const refusing = (error: string) => (): Promise<never> =>
   Promise.reject(new DOMException("the test refuses this", error))
 
-function denyLocks(start: string): void {
-  const { locks } = navigator
-  const request = locks.request.bind(locks) as (...args: unknown[]) => Promise<unknown>
-  locks.request = ((name: string, ...rest: unknown[]) =>
-    name.startsWith(start) ? refusing(DENIED)() : request(name, ...rest)) as LockManager["request"]
+type Request = (name: string, ...rest: unknown[]) => Promise<unknown>
+/** `before` runs before each request for a lock whose name begins with `start`, and can refuse it. */
+function guardLocks(start: string, before: () => Promise<void>): void {
+  // Not on `navigator.locks`: WebKit may make that object anew.
+  const locks = LockManager.prototype as unknown as { request: Request }
+  const { request } = locks
+  locks.request = async function (name, ...rest) {
+    if (name.startsWith(start)) await before()
+    return request.call(this, name, ...rest)
+  }
 }
 function failLookup(error: string): void {
-  navigator.storage.getDirectory = refusing(error)
+  StorageManager.prototype.getDirectory = refusing(error)
 }
 /** Does one of the pages of `bytes` begin with `words`? */
 function hasPage(bytes: Uint8Array, words: Uint8Array): boolean {
@@ -60,8 +65,8 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
   [Trouble.NO_HANDLES]: () => {
     delete (FileSystemFileHandle.prototype as Partial<FileSystemFileHandle>).createSyncAccessHandle
   },
-  [Trouble.NO_VOLUME_LOCK]: () => denyLocks("volume:"),
-  [Trouble.NO_LIFE_LOCK]: () => denyLocks("disk:"),
+  [Trouble.NO_VOLUME_LOCK]: () => guardLocks("volume:", refusing(DENIED)),
+  [Trouble.NO_LIFE_LOCK]: () => guardLocks("disk:", refusing(DENIED)),
   [Trouble.LOOKUP_NOT_READABLE]: () => failLookup("NotReadableError"),
   [Trouble.LOOKUP_ABORTED]: () => failLookup("AbortError"),
   [Trouble.LOOKUP_NO_ROOM]: () => failLookup("QuotaExceededError"),
@@ -84,14 +89,7 @@ const troubles: Readonly<Record<Trouble, () => void>> = {
     }
   },
   [Trouble.PAUSE_ROOT]: () => pauseAt(StorageManager.prototype, "getDirectory"),
-  [Trouble.PAUSE_LOCK]: () => {
-    const { locks } = navigator
-    const request = locks.request.bind(locks) as (...args: unknown[]) => Promise<unknown>
-    locks.request = (async (name: string, ...rest: unknown[]) => {
-      if (name.startsWith("volume:")) await pause()
-      return request(name, ...rest)
-    }) as LockManager["request"]
-  },
+  [Trouble.PAUSE_LOCK]: () => guardLocks("volume:", pause),
   [Trouble.PAUSE_COMPARE]: () => pauseAt(FileSystemHandle.prototype, "isSameEntry"),
   [Trouble.PAUSE_NAMES]: pauseAtNames,
   [Trouble.PAUSE_FILE]: () => pauseAt(directories, "getFileHandle"),
