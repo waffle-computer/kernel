@@ -24,6 +24,7 @@ import {
   PROC_BASE,
   ROOT_INO,
   Task,
+  type UnderLock,
   USER,
   WaitFor,
   WOULD_BLOCK,
@@ -124,15 +125,13 @@ export class PageProcess {
     notices: Notices,
     prepare: Prepare,
   ): Promise<PageProcess> {
-    const slot = await underLock(kernel, () => kernel.createHost(kernel.worker))
+    const slot = await kernel.whenTaken(() => kernel.createHost(kernel.worker))
     if (slot < 0) throw new KernelError(-slot, "no room for the page's process")
     const process = new PageProcess(kernel, files, image, slot, notices, prepare)
-    await process.change(() =>
-      kernel.update(() => {
-        kernel.set(rowOf(slot) + P.Uid, USER)
-        kernel.set(rowOf(slot) + P.Gid, USER)
-      }),
-    )
+    await process.change(() => {
+      kernel.set(rowOf(slot) + P.Uid, USER)
+      kernel.set(rowOf(slot) + P.Gid, USER)
+    })
     await process.settleIn()
     return process
   }
@@ -154,10 +153,8 @@ export class PageProcess {
     this.leave()
     this.goOn()
     const { kernel, slot } = this
-    await underLock(kernel, () => kernel.end(slot, 0), LOCK_LIMIT_MS).catch((error: unknown) => {
-      // Somebody keeps the lock. The system ends without this too.
-      if (!(error instanceof KernelError)) throw error
-    })
+    // When somebody keeps the lock, the system ends without this too.
+    await kernel.whenTaken(() => kernel.end(slot, 0), LOCK_LIMIT_MS)
   }
 
   // Programs
@@ -180,9 +177,7 @@ export class PageProcess {
   private async furnish(child: number, { path, module }: Runnable, plan: StartPlan): Promise<void> {
     const { kernel, calls } = this
     // A group of its own, so that a signal reaches what it starts too.
-    await this.change(() =>
-      kernel.update(() => kernel.set(rowOf(child) + P.Group, kernel.proc(child, P.Pid))),
-    )
+    await this.change(() => kernel.set(rowOf(child) + P.Group, kernel.proc(child, P.Pid)))
     must(await this.act(child, () => calls.enter(child, ROOT_INO, plan.cwd)), plan.cwd)
     for (const [target, fd] of plan.descriptors.entries())
       if (fd !== NONE)
@@ -274,7 +269,8 @@ export class PageProcess {
   /** Kills all programs of the system, whoever started them. */
   async endPrograms(): Promise<void> {
     const { kernel } = this
-    await underLock(kernel, () => kernel.update(() => endEverybody(kernel)), LOCK_LIMIT_MS)
+    const isDone = await kernel.whenTaken(() => (endEverybody(kernel), true), LOCK_LIMIT_MS)
+    if (!isDone) throw new KernelError(Errno.AGAIN, "somebody keeps the lock")
   }
 
   // Pipes
@@ -327,8 +323,8 @@ export class PageProcess {
   // Waiting. The page may not sleep, so it waits for the lock and for everything else in its own way.
 
   /** `work` makes one change of the kernel's tables. */
-  private change<T>(work: () => T): Promise<T> {
-    return underLock(this.kernel, () => {
+  private change<T>(work: UnderLock<T>): Promise<T> {
+    return this.kernel.whenTaken(() => {
       if (this.isStopped) throw new KernelError(Errno.SRCH, "the page's process is over")
       return work()
     })
@@ -387,25 +383,6 @@ export class PageProcess {
   }
 }
 
-/**
- * `work` makes one change with the lock, for which the page waits. All calls of the page have the same number in the lock. So
- * another one can use it and give it back before this one goes on, and that is why it looks again right before its change.
- */
-async function underLock<T>(kernel: Kernel, work: () => T, limitMs = Infinity): Promise<T> {
-  const { mutex } = kernel
-  let isOurs = mutex.tryTake()
-  while (!isOurs) {
-    if (!(await mutex.takeAsync(limitMs)))
-      throw new KernelError(Errno.AGAIN, "somebody keeps the lock")
-    isOurs = mutex.held()
-  }
-  try {
-    return work()
-  } finally {
-    // Each change gives the lock back. There may have been none.
-    if (mutex.held()) kernel.commit()
-  }
-}
 const rowOf = (slot: number): number => PROC_BASE + slot * P.WORDS
 /** A result that isn't an errno. */
 function must(result: number, what: string): number {
