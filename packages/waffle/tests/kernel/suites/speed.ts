@@ -9,7 +9,7 @@ import { type Pair, type Round, compare, Verdict } from "../speed/comparison.ts"
 import { type Request, requestFrom } from "../speed/request.ts"
 import { GUESTS, ROWS } from "../speed/rows.ts"
 import { buildSide, isToday, type Side } from "../speed/sides.ts"
-import { tableOf } from "../speed/table.ts"
+import { shortName, tableOf } from "../speed/table.ts"
 import { Visitor } from "../speed/visitor.ts"
 
 const suite: Suite = {
@@ -30,7 +30,7 @@ const suite: Suite = {
     )
     const after = sides.pop()!
     for (const before of sides) {
-      const title = `${before.name} before, ${after.name} after`
+      const title = `${shortName(before)} before, ${shortName(after)} after`
       await run.test(title, () => compareSides(run, [before, after], request))
     }
   },

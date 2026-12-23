@@ -16,17 +16,22 @@ export function tableOf(
   const widths = HEADS.map((_, at) => Math.max(...lines.map((line) => line[at]!.length)))
   const pad = (cell: string, at: number): string =>
     LEFT.has(at) ? cell.padEnd(widths[at]!) : cell.padStart(widths[at]!)
-  const { seconds, loads } = comparison
-  const title = `${before.name} before, ${after.name} after, in version ${version}`
+  const { seconds, loads, unknown } = comparison
+  const title = `${shortName(before)} before, ${shortName(after)} after, in version ${version}`
   const load = loads.map((one) => one.toFixed(0)).join(" to ")
-  const about = `${seconds.toFixed(0)} s, load ${load}`
+  const names = unknown.map(({ row }) => row.name).join("; ")
+  const more = names ? [`Out of time, so ask again for these rows alone: ${names}`] : []
   return [title]
     .concat(
       lines.map((line) => line.map(pad).join("  ").trimEnd()),
-      about,
+      `${seconds.toFixed(0)} s, load ${load}`,
+      more,
     )
     .join("\n")
 }
+/** So much of a commit's hash is enough. */
+const HASH = 10
+export const shortName = ({ name }: Side): string => name.slice(0, HASH)
 const cellsOf = (one: Compared): string[] => [
   one.row.name,
   timeOf(one.before),

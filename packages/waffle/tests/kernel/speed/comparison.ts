@@ -13,7 +13,7 @@ export interface Aim {
   readonly share: number
   readonly minutes: number
 }
-export const SHORT: Aim = { share: 0.1, minutes: 4.25 }
+export const SHORT: Aim = { share: 0.1, minutes: 4.5 }
 export const LONG: Aim = { share: 0.03, minutes: 55 }
 
 export const Verdict = { Slower: "slower", Faster: "faster", Same: "no difference seen" } as const
@@ -47,6 +47,8 @@ export interface Compared {
 }
 export interface Comparison {
   readonly rows: readonly Compared[]
+  /** Those that a loss of the wanted share could have escaped, because the time was over. */
+  readonly unknown: readonly Compared[]
   readonly seconds: number
   readonly loads: readonly [least: number, most: number]
 }
@@ -112,6 +114,8 @@ export type Pair<T> = readonly [before: T, after: T]
 export type Round = ReadonlyMap<string, Pair<readonly Sample[]>>
 /** How often a page runs each row that wants a warm one. */
 const PASSES = 12
+/** The rows of a new page scatter most and take the least time, so they get so many rounds for one with all rows. */
+const NEW_PAGES = 3
 
 /** A row that is known well enough is left out of the rounds that follow. Who is faster has no part in that. */
 export async function compare(
@@ -129,18 +133,28 @@ export async function compare(
   for (let count = 0; open.length > 0 && performance.now() < end; count++) {
     const first = count % 2
     const pair = [browsers[first]![0], browsers[1 - first]![1]] as const
-    const wanted = open.map(({ row }) => row)
-    const round = await runRound(pair, wanted)
+    const wanted = wantedIn(count, open)
+    const round = await runRound(
+      pair,
+      wanted.map(({ row }) => row),
+    )
     report(round)
-    for (const series of open) series.add(round.get(series.row.name)!)
+    for (const series of wanted) series.add(round.get(series.row.name)!)
     loads.push(loadavg()[0]!)
     open = open.filter((series) => !series.isDone(aim.share))
   }
   return {
     rows: all.map((series) => series.result()),
+    unknown: open.map((series) => series.result()),
     seconds: (performance.now() - started) / 1000,
     loads: [Math.min(...loads), Math.max(...loads)],
   }
+}
+/** Rounds with all rows, and between them some with those of a new page only. */
+function wantedIn(count: number, open: readonly RowSeries[]): readonly RowSeries[] {
+  if (count % NEW_PAGES === 0) return open
+  const onNewPage = open.filter(({ row }) => row.stage !== Stage.Warm)
+  return onNewPage.length > 0 ? onNewPage : open
 }
 async function runRound(pair: Pair<Visitor>, rows: readonly Row[]): Promise<Round> {
   const round = new Map(rows.map(({ name }) => [name, [[], []] as Pair<Sample[]>]))
