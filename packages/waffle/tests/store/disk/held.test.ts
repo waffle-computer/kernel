@@ -232,6 +232,21 @@ test("a volume that was full and is opened again has the room of what was delete
   allRight(next)
 })
 
+test("a tab that only reads flushes once, also when the last commits of a full volume gave something up", () => {
+  const { store, file } = full(24)
+  for (let i = 0; i < ENOUGH; i++) store.unlink(ROOT_INO, `/f${i}`)
+  expect(store.sync()).toBe(0)
+  for (let tab = 0; tab < 3; tab++) {
+    const { flushes } = file
+    const { disk } = volume(file)
+    for (let turn = 0; turn < 8; turn++) disk.save()
+    expect(file.flushes - flushes).toBe(1)
+  }
+  // The room is there for whoever wants to write.
+  const next = volume(file)
+  expect([put(next.store, "/new", 1, 1), next.store.sync()]).toEqual([0, 0])
+})
+
 test("a file that is written and deleted again and again leaves no more than a few of it behind", () => {
   const file = new MemoryFile()
   const { store, disk } = volume(file, { ...SIZES, pages: 8 * MIB })
