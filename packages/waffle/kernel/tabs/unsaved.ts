@@ -36,6 +36,9 @@ export class Losses {
   private unseen = ""
   /** Something of that was this page's own, and not what the page before has left. */
   private hasLost = false
+  /** The store of a system that was told to end, when nothing was unsaved in it. */
+  private ending: Int32Array | undefined
+  private isCleared = false
 
   constructor(
     private readonly store: NoteStore,
@@ -95,24 +98,45 @@ export class Losses {
   close(): boolean {
     const isAllSaved = this.left()
     this.end(false)
+    this.ended(false)
     return isAllSaved
   }
-  /** The system ends. Answers what goes with it. */
+  /** The system is told to end. Answers what goes with it. Until it has ended, `late` can find more. */
   end(isSeen: boolean): string {
     const loss = this.w ? this.now(this.w) : ""
-    if (!isSeen && loss !== "") {
-      this.unseen += loss
-      this.hasLost = true
-    }
+    this.ending = loss === "" ? this.w : undefined
+    this.lose(loss, isSeen)
     this.forget()
     return loss
   }
+  /**
+   * A program in the middle of a call finishes it before it ends, and hears that it has worked. Answers what was changed that
+   * way since `end`, once.
+   */
+  late(isSeen: boolean): string {
+    const loss = this.ending ? lossOf(this.ending, NO_ERROR) : ""
+    if (loss === "") return ""
+    this.ending = undefined
+    this.lose(loss, isSeen)
+    this.keepNote()
+    return this.isCleared ? "" : loss
+  }
+  /** The system has ended, and nothing can change its store any more. Answers what `late` does. */
+  ended(isSeen: boolean): string {
+    const loss = this.late(isSeen)
+    this.ending = undefined
+    return loss
+  }
+  private lose(loss: string, isSeen: boolean): void {
+    if (loss === "" || (isSeen && !this.isCleared)) return
+    this.hasLost = true
+    if (!this.isCleared) this.unseen += loss
+  }
   /** The site's data was cleared, so everything is gone, and only a refused save is worth a word. */
   endCleared(): string {
-    const loss = this.w ? this.now(this.w) : ""
     const isRefused = (this.refusal ?? NO_ERROR) !== NO_ERROR
-    if (loss !== "") this.hasLost = true
-    this.forget()
+    this.isCleared = true
+    const loss = this.end(false)
     return isRefused ? loss : ""
   }
   private forget(): void {

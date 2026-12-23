@@ -608,6 +608,83 @@ test("a page that is left says what went with the programs of a hidden tab, unti
   expect(browser.note).toBe("")
 })
 
+const STILL_AT_WORK = `a program was still at work when it was ended. ${NOT_SAVED}`
+
+test("closing a tab says that something is lost if a program still finishes a write while it is ended", async () => {
+  browser.systemsEndAtOnce = false
+  const tab = await browser.lead()
+  const { system, disk } = browser
+  const closing = tab.close()
+  await browser.loses(disk)
+  expect(system.isStopped).toBe(true)
+  expect(browser.note).toBe("")
+  system.writes()
+  system.ends()
+  expect(await closing).toBe(false)
+  expect(tab.leave()).toBe(false)
+  expect(browser.note).toContain(NOT_SAVED)
+})
+
+test.each([
+  ["before", false],
+  ["after", true],
+])(
+  "a hidden tab whose page is left %s its programs have ended says what they still wrote",
+  async (_, hasEnded) => {
+    browser.systemsEndAtOnce = false
+    const tab = await browser.lead()
+    const { system, disk } = browser
+    tab.setHidden(true)
+    await system.is(FileState.CLOSED)
+    await browser.loses(disk)
+    system.writes()
+    if (hasEnded) system.ends()
+    await settle()
+    expect(tab.leave()).toBe(false)
+    expect(browser.note).toContain(NOT_SAVED)
+    system.ends()
+    await settle()
+    // Whoever comes back reads it once.
+    tab.setHidden(false)
+    expect(tab.story.filter((line) => line.includes(NOT_SAVED))).toEqual([STILL_AT_WORK])
+    expect(tab.leave()).toBe(true)
+  },
+)
+
+test("a tab that somebody looks at says it too, and leaves no note", async () => {
+  browser.systemsEndAtOnce = false
+  const tab = await browser.lead()
+  const { system, disk } = browser
+  await browser.loses(disk)
+  system.writes()
+  system.ends()
+  await settle()
+  expect(tab.story.at(-1)).toBe(STILL_AT_WORK)
+  expect(browser.note).toBe("")
+})
+
+test("programs that write nothing more while they are ended have lost nothing", async () => {
+  browser.systemsEndAtOnce = false
+  const tab = await browser.lead()
+  const { system, disk } = browser
+  const closing = tab.close()
+  await browser.loses(disk)
+  system.ends()
+  expect(await closing).toBe(true)
+  expect(browser.note).toBe("")
+})
+
+test("a closed tab lets go of its system's memory", async () => {
+  const tab = await browser.lead()
+  const { system } = browser
+  void system.is(FileState.CLOSED)
+  expect(await tab.close()).toBe(true)
+  // Nothing writes there now, but it shows whether the tab still looks.
+  system.writes()
+  expect(tab.leave()).toBe(true)
+  expect(browser.note).toBe("")
+})
+
 test("what the page before has lost is no loss of this one, but its note stays", async () => {
   const tab = await browser.lead()
   browser.system.writes()
@@ -637,6 +714,20 @@ test("a tab whose site is cleared while it closes says that something is lost", 
   browser.loseRecords()
   expect(await closing).toBe(false)
   expect(tab.state).toBe(TabState.CLOSED)
+})
+
+test("a tab whose site was cleared says when it closes that a program still wrote, but leaves no note", async () => {
+  browser.systemsEndAtOnce = false
+  const tab = await browser.lead()
+  const { system } = browser
+  browser.record = undefined
+  browser.loseRecords()
+  await tab.until(TabState.CLEARED)
+  system.writes()
+  system.ends()
+  expect(await tab.close()).toBe(false)
+  expect(browser.note).toBe("")
+  expect(tab.story).toHaveLength(1)
 })
 
 test("closing a tab takes its note back if the disk has taken the last save after all", async () => {

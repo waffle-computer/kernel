@@ -181,7 +181,7 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
       )
       await tab.page.close()
     },
-    /** The start waits for it for ever, so whoever gives that start up must not wait for its end. */
+    /** The start waits for it for 20 seconds. Whoever gives that start up earlier must not wait for its end. */
     async "a program Worker that never starts"(t, volume) {
       const [first, closing] = [await t.bare(), await t.bare()]
       for (const [tab, name] of [

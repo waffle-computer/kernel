@@ -360,7 +360,10 @@ export class Tab<S extends TabSystem = System> {
     this.system = undefined
     this.view.lead(undefined)
     // The disk Worker is this tab's and outlives the system.
-    const stopped = system.stop().catch((error: unknown) => console.error(error))
+    const stopped = system
+      .stop()
+      .catch((error: unknown) => console.error(error))
+      .then(() => this.tellLate(this.losses.ended(this.isSeen)))
     this.ending = Promise.all([this.ending, stopped])
     return this.ending
   }
@@ -388,6 +391,9 @@ export class Tab<S extends TabSystem = System> {
   private tellEnd(why: string): void {
     const loss = this.losses.end(this.isSeen)
     this.say(why + loss, loss !== "")
+  }
+  private tellLate(loss: string): void {
+    if (loss !== "") this.say(`a program was still at work when it was ended${loss}`, true)
   }
   /** A start that fails again and again has only one thing to say, but each loss is a new one. */
   private say(what: string, isNew = false): void {
@@ -427,7 +433,8 @@ export class Tab<S extends TabSystem = System> {
     // A page that the browser keeps would keep the file from all other tabs.
     if (w && !this.waitForLastSave(w))
       this.startAgain("the disk was too slow when this page was left, so its programs have ended")
-    // Also without a system: `close` may still wait for its programs, or it has lost something that nobody has heard of.
+    // Also without a system: its programs may still be ending, or it has lost something that nobody has heard of.
+    this.tellLate(this.losses.late(false))
     return this.losses.left()
   }
   /** False if the disk Worker still saves after all this time. */
