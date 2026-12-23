@@ -19,7 +19,7 @@ import { Device, FileSystem, readDevice } from "./devices.ts"
 import type { Files } from "./files.ts"
 import { codeOf, valueOf } from "./kernel/child-status.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
-import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "./kernel/layout.ts"
+import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "./kernel/layout.ts"
 import { ofShared } from "./kernel/clock.ts"
 import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
@@ -408,9 +408,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if (flags & FILE_PATH_ONLY || !((flags >> FILE_ACCESS) & access)) return -EBADF
     return file
   }
-  /** Whether somebody else may move the position of `file` at the same time: another process or another thread. */
+  /**
+   * Whether somebody else may move the position of `file` at the same time: another process or another thread. For a thread
+   * that is not the first, that is always so: its Worker may be told to stop, and then nothing keeps the files of the process.
+   */
   private isShared(p: Task, file: number): boolean {
-    return this.kernel.fileWord(file, F.Refs) > 1 || this.kernel.hasThreads(p.slot)
+    return p.slot !== p.home || this.kernel.fileWord(file, F.Refs) > 1 || this.kernel.hasThreads(p.slot)
   }
   /** Whether a short write in several pieces has to arrive as one. */
   isPipe(p: Task, fd: number): boolean {
@@ -570,12 +573,15 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return 0
   }
   setFlags(p: Task, fd: number, flags: number): number {
-    const { kernel } = this
     const file = this.fileOf(p, fd)
     if (file < 0) return -EBADF
-    if (isStored(kernel.fileWord(file, F.Kind))) this.files.setAppend(kernel.fileWord(file, F.Object), (flags & FdFlag.APPEND) !== 0)
-    kernel.setFileWord(file, F.Flags, (kernel.fileWord(file, F.Flags) & ~FILE_FLAGS) | flags)
+    this.kernel.change(this, this.setFlagsLocked, file, flags)
     return 0
+  }
+  private setFlagsLocked(file: number, flags: number): void {
+    const { kernel, files } = this
+    if (isStored(kernel.fileWord(file, F.Kind))) files.setAppend(kernel.fileWord(file, F.Object), (flags & FdFlag.APPEND) !== 0)
+    kernel.set(FILE_BASE + file * F.WORDS + F.Flags, (kernel.fileWord(file, F.Flags) & ~FILE_FLAGS) | flags)
   }
   truncate(p: Task, fd: number, size: number): number {
     const file = this.row(p, fd, Access.WRITE)

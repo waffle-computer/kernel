@@ -75,7 +75,9 @@ function zombieRules(words: Int32Array, slot: number, say: Say): void {
   const row = PROC_BASE + slot * P.WORDS
   const open = words.subarray(row + P.Fds, row + P.Fds + MAX_FDS).findIndex((word) => word !== 0)
   if (words[row + P.Parent] === NONE) say("P6", `process row ${slot} has ended and nobody will ask for it`)
-  if (open >= 0 || words[row + P.Cwd] !== 0) say("P6", `process row ${slot} has ended with descriptor ${open} and directory ${words[row + P.Cwd]}`)
+  // One whose Worker was told to stop keeps its files until that Worker is gone.
+  const isHeld = words[row + P.HeldBy] !== 0
+  if ((open >= 0 && !isHeld) || words[row + P.Cwd] !== 0) say("P6", `process row ${slot} has ended with descriptor ${open} and directory ${words[row + P.Cwd]}`)
   if (words[row + P.Worker] !== NONE || words[row + P.Job] !== Job.None) say("P6", `process row ${slot} has ended and still has a Worker or a job`)
   if (words.subarray(BLOCK_BASE, TERMINAL_BASE).includes(slot + 1)) say("P6", `process row ${slot} has ended and still has blocks`)
 }

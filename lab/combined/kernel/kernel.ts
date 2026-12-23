@@ -52,6 +52,7 @@ import {
   MEMORY_BASE,
   MemoryState,
   NONE,
+  OWNER_WORDS,
   P,
   PIPE_BASE,
   PIPE_BUF,
@@ -481,11 +482,12 @@ export class Kernel {
 
   /** Asks all Workers that sleep to give up dead memories, and waits a moment for them. */
   starve(ms: number): void {
-    const { words } = this
-    Atomics.add(words, G.Starving, 1)
+    const { words, worker } = this
+    const at = G.Starving + (worker >>> 5)
+    Atomics.or(words, at, bitOf(worker))
     this.wakeEveryone()
     sleep(this.never, 0, 0, ms)
-    Atomics.sub(words, G.Starving, 1)
+    Atomics.and(words, at, ~bitOf(worker))
   }
 
   // Death of a Worker
@@ -506,7 +508,10 @@ export class Kernel {
     const row = WORKER_BASE + worker * W.WORDS
     this.set(row + W.State, WorkerState.Dead)
     this.endWorkerProcesses(worker, 0)
+    this.releaseRows(worker)
     this.retag(QUARANTINE_TAG + worker, 0)
+    // It may have ended while it waited for a memory.
+    Atomics.and(words, G.Starving + (worker >>> 5), ~bitOf(worker))
     this.forgetMemories(worker)
     this.set(row + W.Memories, 0)
     this.set(row + W.Load, 0)
@@ -536,8 +541,12 @@ export class Kernel {
   /**
    * Stops `worker` from ever changing the tables again, before anyone calls terminate(). The caller
    * holds the lock, so the Worker is not inside an update now, and it checks the mark after every
-   * lock it takes. Nobody has to wait for the browser to stop it. It may still be filling blocks it
-   * reserved, which happens without the lock, so those stay out of use until `recover`.
+   * lock it takes. Nobody has to wait for the browser to stop it.
+   *
+   * Its programs end now for everybody: their exit status, pipes, locks and wake-ups. But until it has
+   * stopped, it may still store what takes no lock. So whatever it may write that way stays out of use
+   * until `recover`: blocks (`QUARANTINE_TAG`), the rows of its processes and threads (`P.HeldBy`), and
+   * what these have open in the file store (`staysOpen`). UNLOCKED.md lists all such stores.
    */
   condemn(worker: number): void {
     this.take()
@@ -583,6 +592,7 @@ export class Kernel {
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
       const row = PROC_BASE + slot * P.WORDS
       if (words[row + P.State] !== ProcState.Running || words[row + P.Worker] !== worker) continue
+      if (blockTag !== 0) this.set(row + P.HeldBy, worker + 1)
       this.retag(slot + 1, blockTag, this.nextJobBlocks(row))
       const memory = words[rowOf(words[row + P.Home]!) + P.Memory]! - 1
       if (memory >= 0 && blockTag !== 0) this.mark(MEMORY_BASE + memory * M.WORDS + M.Lost, worker, true)
@@ -590,6 +600,56 @@ export class Kernel {
       this.leaveLocked(slot, signaled(Signal.KILL))
       this.savepoint()
     }
+  }
+
+  /** The Worker can't write any more. Its rows, and what they had open, can be somebody else's now. */
+  private releaseRows(worker: number): void {
+    const { words } = this
+    for (let slot = 0; slot < this.at.processes; slot++) {
+      const row = rowOf(slot)
+      if (words[row + P.HeldBy] !== worker + 1) continue
+      for (const use of [P.Uses, P.UsesToo]) this.dropKept(row + use)
+      // Its first thread is gone, and others may still run, or have asked for the next program.
+      const goesOn = words[row + P.State] === ProcState.Running
+      const high = goesOn ? 0 : words[row + P.FdHigh]!
+      for (let fd = 0; fd < high; fd++) this.dropKept(row + P.Fds + fd)
+      this.set(row + P.HeldBy, 0)
+      if (goesOn) this.finishWhenLeft(slot)
+      this.savepoint()
+    }
+  }
+  private dropKept(at: number): void {
+    const file = (this.words[at]! & FD_FILE) - 1
+    if (file === NONE) return
+    this.set(at, 0)
+    this.dropFile(file)
+    this.savepoint()
+  }
+  /**
+   * Whether an open file of this process or thread stays open when it ends. A Worker moves the position of a file that only
+   * one process has without the lock, so it must be over before somebody else gets the file, or has it alone.
+   */
+  private staysOpen(row: number, file: number): boolean {
+    return this.words[row + P.HeldBy] !== 0 && isStored(this.words[FILE_BASE + file * F.WORDS + F.Kind]!)
+  }
+  /** The locks of a file that stays open like that go at once: those of the process, and those of the file with the last process that had it. */
+  private unlockKept(slot: number, file: number): void {
+    if (this.words[G.Locks] === 0) return
+    const inode = this.inodeOf(file)
+    this.locks!.descriptorClosed(slot, file, inode)
+    if (this.isOnlyKept(slot, file)) this.locks!.closed(file, inode)
+  }
+  /** Whether nobody has `file` but `ending` and processes that are over. */
+  private isOnlyKept(ending: number, file: number): boolean {
+    const { words } = this
+    let others = this.fileWord(file, F.Refs)
+    for (let slot = 0; slot < this.at.processes; slot++) {
+      const row = rowOf(slot)
+      if (words[row + P.HeldBy] === 0 || (slot !== ending && words[row + P.State] === ProcState.Running)) continue
+      const end = row + P.Fds + words[row + P.FdHigh]!
+      for (let at = row + P.Fds; at < end; at++) if ((words[at]! & FD_FILE) === file + 1) others--
+    }
+    return others === 0
   }
 
   private wakeEveryone(): void {
@@ -700,7 +760,7 @@ export class Kernel {
     const { processes } = this.at
     const end = isForPage ? processes : processes - Kept.Procs
     for (let slot = 0; slot < end; slot++)
-      if (words[PROC_BASE + slot * P.WORDS + P.State] === ProcState.Free) return slot
+      if (words[PROC_BASE + slot * P.WORDS + P.State] === ProcState.Free && words[PROC_BASE + slot * P.WORDS + P.HeldBy] === 0) return slot
     return NONE
   }
 
@@ -1195,8 +1255,10 @@ export class Kernel {
     this.unqueue(row)
     const high = words[row + P.FdHigh]!
     for (let fd = 0; fd < high; fd++) {
-      if (!words[row + P.Fds + fd]) continue
-      this.closeLocked(slot, fd)
+      const file = (words[row + P.Fds + fd]! & FD_FILE) - 1
+      if (file === NONE) continue
+      if (this.staysOpen(row, file)) this.unlockKept(slot, file)
+      else this.closeLocked(slot, fd)
       this.savepoint()
     }
     if (words[row + P.Cwd]) {
@@ -1313,7 +1375,8 @@ export class Kernel {
       taker = slot
       break
     }
-    this.sendTo(taker, signal, row + (words[row + P.Threads] === 0 ? P.Pending : P.Shared))
+    const isAlone = words[row + P.Threads] === 0 && words[row + P.FirstLeft] === 0
+    this.sendTo(taker, signal, row + (isAlone ? P.Pending : P.Shared))
   }
   /** Going on takes back what would stop a process, and the other way round. Going on works even if the signal is blocked. */
   private replaces(home: number, signal: number): void {
@@ -1360,7 +1423,7 @@ export class Kernel {
   private killLocked(home: number, signal: number): void {
     const { words } = this
     const row = rowOf(home)
-    if (words[row + P.Threads] !== 0) {
+    if (words[row + P.Threads] !== 0 || words[row + P.FirstLeft] !== 0) {
       this.dismiss(home, signaled(signal), signal)
       return this.finishWhenLeft(home)
     }
@@ -1725,9 +1788,11 @@ export class Kernel {
   private finishLocked(home: number, status: number): void {
     const { words } = this
     const row = rowOf(home)
+    const after: Job = words[row + P.After]!
+    // The Worker of the first thread may still write into this row, so its next program waits until `releaseRows`.
+    if (after !== Job.None && words[row + P.HeldBy] !== 0) return
     // If this Worker is ended before it is through, whoever buries it goes on from here.
     this.set(row + P.Worker, this.worker)
-    const after: Job = words[row + P.After]!
     if (after === Job.None) return this.endLocked(home, status)
     this.savepoint()
     this.prepareExecLocked(home)
@@ -1744,11 +1809,14 @@ export class Kernel {
     this.place(home)
     if (words[row + P.State] === ProcState.Ready) this.unplaced = true
   }
-  /** The process of `caller` goes on with another program as soon as all of its threads have left this one, in `worker` or in any that can start it. */
-  replace(caller: number, job: JobRequest, worker = NONE): void {
-    this.change(this, this.replaceLocked, caller, job, worker)
+  /**
+   * The process of `caller` goes on with another program as soon as all of its threads have left this one, in `worker` or in
+   * any that can start it. `name` writes down for `/proc` which one that is, unless it ends or another thread was first.
+   */
+  replace(caller: number, job: JobRequest, worker = NONE, name?: () => void): void {
+    this.change(this, this.replaceLocked, caller, job, worker, name)
   }
-  private replaceLocked(caller: number, job: JobRequest, worker: number): void {
+  private replaceLocked(caller: number, job: JobRequest, worker: number, name?: () => void): void {
     const { words } = this
     const own = rowOf(caller)
     const home = words[own + P.Home]!
@@ -1760,6 +1828,7 @@ export class Kernel {
     this.set(row + P.After, job.kind)
     this.set(row + P.AfterIn, worker + 1)
     this.set(row + P.Blocked, words[own + P.Blocked]!)
+    name?.()
     this.dismiss(home, 0, LEAVING)
   }
   /** How the process of `slot` ends, for a thread that was told to leave. */
@@ -1857,7 +1926,7 @@ export class Kernel {
     return found
   }
 
-  /** How long a thread has run. No lock: only the thread's own Worker writes it. */
+  /** How long a thread has run. No lock: only the thread's own Worker writes it, and not after it has handed the process over. */
   setTime(slot: number, units: number): void {
     this.words[rowOf(slot) + P.Cpu] = units
   }
@@ -2059,7 +2128,7 @@ export class Kernel {
 
   /** Gives up dead memories when another Worker cannot get one. */
   helpStarving(): void {
-    if (Atomics.load(this.words, G.Starving) > 0) this.onStarving?.()
+    for (let part = 0; part < OWNER_WORDS; part++) if (Atomics.load(this.words, G.Starving + part) !== 0) return this.onStarving?.()
   }
   /** Stops this Worker while its wake word is `seen`. It can end early, so look again. */
   sleep(seen: number, limitMs = Infinity): void {
@@ -2178,13 +2247,6 @@ export class Kernel {
     return this.words[FILE_BASE + file * F.WORDS + field]!
   }
 
-  setFileWord(file: number, field: F, value: number): void {
-    this.change(this, this.setFileWordLocked, file, field, value)
-  }
-  private setFileWordLocked(file: number, field: F, value: number): void {
-    this.set(FILE_BASE + file * F.WORDS + field, value)
-  }
-
   /** Inside a change of the store that opens a file: the free descriptor `fd` leads to `file`, a free row, from now on. */
   openAs(slot: number, fd: number, file: number, kind: FileKind, object: number, aux: number, flags: number, fdFlags: number): void {
     this.fillFile(file, kind, object, aux, flags)
@@ -2274,7 +2336,7 @@ export class Kernel {
   private releaseLocked(row: number): void {
     for (const use of [P.Uses, P.UsesToo]) {
       const file = this.words[row + use]! - 1
-      if (file === NONE) continue
+      if (file === NONE || this.staysOpen(row, file)) continue
       this.set(row + use, 0)
       this.dropFile(file)
     }
@@ -2555,7 +2617,10 @@ export class Kernel {
     return Atomics.load(this.words, TERMINAL_BASE + terminal * T.WORDS + field)
   }
   setTerminalWord(terminal: number, field: T, value: number): void {
-    Atomics.store(this.words, TERMINAL_BASE + terminal * T.WORDS + field, value)
+    this.change(this, this.setTerminalLocked, TERMINAL_BASE + terminal * T.WORDS + field, value)
+  }
+  private setTerminalLocked(at: number, value: number): void {
+    this.set(at, value)
   }
   /** A copy of the words of `struct termios`. */
   termios(terminal: number): Int32Array {
@@ -2690,8 +2755,10 @@ export class Kernel {
     const refs = new Int32Array(MAX_FILES)
     const live = (slot: number) => words[PROC_BASE + slot * P.WORDS + P.State] !== ProcState.Free
     for (let slot = 0; slot < this.at.processes; slot++) {
-      if (!live(slot)) continue
-      if (slot >= this.procHigh) wrong.push(`process ${slot} is above all`)
+      const holder = words[rowOf(slot) + P.HeldBy]! - 1
+      if (holder !== NONE && words[WORKER_BASE + holder * W.WORDS + W.State] !== WorkerState.Dead) wrong.push(`process ${slot} kept for a live Worker`)
+      if (!live(slot) && holder === NONE) continue
+      if (live(slot) && slot >= this.procHigh) wrong.push(`process ${slot} is above all`)
       for (let fd = 0; fd < MAX_FDS; fd++) {
         if (this.file(slot, fd) >= 0) refs[this.file(slot, fd)]!++
         if (fd >= words[PROC_BASE + slot * P.WORDS + P.FdHigh]! && this.fdWord(slot, fd) !== 0) wrong.push(`process ${slot} has descriptor ${fd} above all`)

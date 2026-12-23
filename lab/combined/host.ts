@@ -885,11 +885,13 @@ export abstract class Host implements Lifecycle {
       return -ENOMEM
     }
     this.counters.execs++
-    kernel.commands.runs(p.home, this.absolute(p, executable), argv.bytes, name)
+    const path = this.absolute(p, executable)
+    const runs = (): void => kernel.commands.runs(p.home, path, argv.bytes, name)
     if (kernel.hasThreads(p.slot)) {
-      kernel.replace(p.slot, job, this.onlyIn(program))
+      kernel.replace(p.slot, job, this.onlyIn(program), runs)
       return GONE
     }
+    runs()
     kernel.prepareExec(p.slot)
     if (p.image) this.returnMemory(p.image, p)
     this.giveAway(p, program, job)

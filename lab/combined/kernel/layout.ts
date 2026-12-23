@@ -21,6 +21,8 @@ export const MAX_WORKERS = 64
 /** The page and the disk Worker take the lock too, as two more owners. */
 export const PAGE_OWNER = MAX_WORKERS
 export const DISK_OWNER = MAX_WORKERS + 1
+/** Words of a mask of all of them. */
+export const OWNER_WORDS = (DISK_OWNER >>> 5) + 1
 /** As many as Linux allows a process at first. */
 export const MAX_FDS = 1024
 export const MAX_FILES = 4096
@@ -63,8 +65,6 @@ export enum G {
   /** Where to look first for a free pipe. It may be wrong. */
   PipeHint = 26,
   Demand = 32,
-  /** How many Workers cannot get a Wasm memory at the moment. */
-  Starving = 33,
   Deaths = 48,
   LocksRecovered = 49,
   UpdatesUndone = 50,
@@ -92,6 +92,8 @@ export enum G {
   ProcHigh = 66,
   /** The last `F.Mark` that was given. */
   Marks = 67,
+  /** Who cannot get a Wasm memory at the moment, a bit each: `OWNER_WORDS` words. */
+  Starving = 68,
   /** Who waits for the disk Worker. */
   DiskWait = 72,
   WORDS = DiskWait + LIST_WORDS,
@@ -196,8 +198,10 @@ export enum P {
   UsesToo = 62,
   /** The open file from which it starts its next program, as a row number plus one, until that is read. No descriptor leads to it. */
   Program = 63,
-  /** Last, so that a process that has few open files needs no more than the start of its row. */
-  Fds = 64,
+  /** The Worker in which it ran, plus one, while that one was told to stop and may still write here. Until then nobody gets this row, see `condemn`. */
+  HeldBy = 64,
+  /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
+  Fds = 80,
   WORDS = Fds + MAX_FDS,
 }
 /** The number of a process's first thread. */

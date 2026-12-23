@@ -292,12 +292,14 @@ export class Sockets implements FileType {
     return this.kernel.update(() => this.bindWithin(this.socketOf(file), address))
   }
   setOption(file: number, option: Option, on: boolean): void {
-    const row = rowOf(this.socketOf(file)) + K.Options
-    if (on) Atomics.or(this.kernel.words, row, option)
-    else Atomics.and(this.kernel.words, row, ~option)
+    this.kernel.update(() => {
+      const socket = this.socketOf(file)
+      const others = this.get(socket, K.Options) & ~option
+      this.put(socket, K.Options, on ? others | option : others)
+    })
   }
   setLimit(file: number, limit: K.ReceiveLimit | K.SendLimit, ms: number): void {
-    Atomics.store(this.kernel.words, rowOf(this.socketOf(file)) + limit, ms)
+    this.kernel.update(() => this.put(this.socketOf(file), limit, ms))
   }
   listen(file: number, backlog: number): number {
     return this.kernel.update(() => {

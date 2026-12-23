@@ -355,16 +355,17 @@ export class Files extends SharedStore implements Handles {
     if (shared) this.lock.drop()
     return from
   }
-  /** `O_APPEND` can be switched on and off. */
+  /** `O_APPEND` can be switched on and off. Inside a change of the kernel. */
   setAppend(handle: number, on: boolean): void {
     const at = this.at.handle + handle * H.WORDS + H.FLAGS
-    if (on) Atomics.or(this.w, at, OpenFlag.APPEND)
-    else Atomics.and(this.w, at, ~OpenFlag.APPEND)
+    const flags = this.w[at]! & ~OpenFlag.APPEND
+    this.set(at, on ? flags | OpenFlag.APPEND : flags)
   }
 
   /**
    * Read at the position and move it. `shared`: another process or thread may do so at the same time. A position that others
-   * move under the lock is moved under the lock by everybody, or a seek could be lost.
+   * move under the lock is moved under the lock by everybody, or a seek could be lost. Without the lock this may still come
+   * after the Worker was told to stop, so the kernel keeps the file open until then, see `staysOpen` there.
    */
   readNext(handle: number, into: Uint8Array, shared: boolean): number {
     const target = into.length > LONGEST_READ ? into.subarray(0, LONGEST_READ) : into
