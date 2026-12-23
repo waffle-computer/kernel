@@ -34,8 +34,15 @@ const STATUS: Readonly<Record<string, number>> = {
   "old-exit exit-sem_wait": 41,
 }
 const FAILS: Readonly<Record<string, Case["fails"]>> = {
-  "libc-sockets": { linux: "it checks the sizes of Waffle's own buffers" },
-  "libc-udp": { linux: "it checks our C library's own numbers for flags" },
+  "libc-sockets": {
+    linux: "it checks the sizes of Waffle's own buffers",
+    new: "SO_DOMAIN gives nothing when there is room for one byte",
+  },
+  "libc-udp": {
+    linux: "it checks our C library's own numbers for flags",
+    new: "SO_BROADCAST can be set, as on Linux",
+  },
+  "continuation-semaphores": { new: "there are no named semaphores yet" },
 }
 
 export default Object.entries(PROGRAMS).flatMap(([program, scenes]) =>

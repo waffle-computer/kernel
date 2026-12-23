@@ -1,4 +1,5 @@
 /* What the programs of this folder have in common. Each names <signal.h> itself: the build looks for it in the `.c`. */
+#include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>

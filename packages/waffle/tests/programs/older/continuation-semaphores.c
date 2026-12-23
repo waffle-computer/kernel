@@ -1,5 +1,4 @@
-/* An older program, whole. The headers are here for the build, which looks for them in this file only. */
+/* An older program, whole. It calls fork(), and like the headers the build looks for that in this file only. */
 #define _GNU_SOURCE
-#include <semaphore.h>
 #include <signal.h>
 #include "../../fixtures/continuation-semaphores.c"

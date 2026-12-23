@@ -36,7 +36,12 @@ static pid_t comer(int server, const char *path, char letter) {
   _exit(0);
 }
 static int still_waits(void) { return !comes(line, AT_REST_MS); }
-static char ends_with(void) { return comes(line, PATIENCE_MS) ? hear(line) : '-'; }
+/* One that waits for ever is killed, so that the case ends. */
+static char ends_with(pid_t child) {
+  if (comes(line, PATIENCE_MS)) return hear(line);
+  send_to(child, SIGKILL);
+  return '-';
+}
 static void take(int server) { must(accept(server, NULL, NULL), "accept"); }
 
 static void size(void) {
@@ -53,7 +58,8 @@ static void taken(void) {
   pid_t child = comer(server, PATH, 'x');
   printf("one more waits: %d, ", still_waits());
   take(server);
-  printf("until one is taken: %c, the queue is full again: %d, %s\n", ends_with(), fill_queue() == 0, end_of(child));
+  printf("until one is taken: %c, ", ends_with(child));
+  printf("the queue is full again: %d, %s\n", fill_queue() == 0, end_of(child));
   for (int at = 1; at < most; at++) take(server);
   printf("it is the last one: %c\n", hear(must(accept(server, NULL, NULL), "accept")));
 }
@@ -63,7 +69,8 @@ static void longer(void) {
   pid_t child = comer(server, PATH, 'x');
   printf("it waits: %d, ", still_waits());
   must(listen(server, 8), "listen");
-  printf("until the queue is longer: %c, %s\n", ends_with(), end_of(child));
+  printf("until the queue is longer: %c, ", ends_with(child));
+  puts(end_of(child));
 }
 static void shorter(void) {
   int server = listening(at_path(PATH), 2);
@@ -74,7 +81,8 @@ static void shorter(void) {
   take(server);
   printf("one is taken, and it still waits: %d, ", still_waits());
   take(server);
-  printf("one more: %c, %s\n", ends_with(), end_of(child));
+  printf("one more: %c, ", ends_with(child));
+  puts(end_of(child));
 }
 static void gone(void) {
   int server = listening(at_path(PATH), 1);
@@ -82,7 +90,8 @@ static void gone(void) {
   pid_t child = comer(server, PATH, 'x');
   printf("it waits: %d, ", still_waits());
   close(server);
-  printf("until the listener closes: %c, %s\n", ends_with(), end_of(child));
+  printf("until the listener closes: %c, ", ends_with(child));
+  puts(end_of(child));
 }
 /* One of two that wait is killed. The room goes to the other one. */
 static void killed(void) {
@@ -95,7 +104,8 @@ static void killed(void) {
   pid_t second = comer(server, PATH, '2');
   printf("the second one waits: %d, ", still_waits());
   take(server);
-  printf("then not: %c, %s\n", ends_with(), end_of(second));
+  printf("then not: %c, ", ends_with(second));
+  puts(end_of(second));
 }
 static void two_names(void) {
   must(symlink(PATH, "link"), "symlink");

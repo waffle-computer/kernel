@@ -30,9 +30,7 @@ static void both_families(void) {
   must(set_six_only(server, 0), "setsockopt");
   must(bind_to(server, any_six()), "bind");
   int port = port_of(name_of(server));
-  printf("it has a port: %d, taken for IPv4 too: %s, ", port > 0, binds(here(port)));
-  printf("only for IPv6, too late: %s, ", answer(set_six_only(server, 1)));
-  printf("and for an IPv4 socket: %s\n", answer(set_six_only(socket_of(AF_INET, SOCK_STREAM), 1)));
+  printf("it has a port: %d, taken for IPv4 too: %s\n", port > 0, binds(here(port)));
   printf("before it listens: %s\n", connects(here(port)));
   must(listen(server, 4), "listen");
   printf("IPv4 reaches it: %d, ", echoes(must(connected(here(port)), "connect"), server));
@@ -42,6 +40,8 @@ static void one_family(void) {
   int server = socket_of(AF_INET6, SOCK_STREAM);
   must(set_six_only(server, 1), "setsockopt");
   must(bind_to(server, any_six()), "bind");
+  printf("after a bind it stays so: %s, ", answer(set_six_only(server, 0)));
+  printf("an IPv4 socket has none of it: %s\n", answer(set_six_only(socket_of(AF_INET, SOCK_STREAM), 1)));
   must(listen(server, 4), "listen");
   int port = port_of(name_of(server));
   printf("IPv6 reaches it: %d, ", echoes(must(connected(here_six(port)), "connect"), server));

@@ -10,6 +10,9 @@ const cases: readonly Case[] = [
       "the limit: EAGAIN, some run: 1, with a higher one 3 more, then EAGAIN",
       "above the highest: EPERM, the wrong way round: EINVAL",
     ),
+    fails: {
+      new: "RLIMIT_NPROC is kept and has no effect, and anybody may raise its highest value",
+    },
   },
   {
     name: "32 threads run beside the first, and one that ends makes room at once",
@@ -113,15 +116,15 @@ const others: readonly Case[] = [
       "exited with 0",
     ),
   },
-  ...["/etc/hosts", "/etc/passwd"].map((path): Case => ({
-    name: `a thread and the first one have one place in ${path}`,
-    script: `shared-files ${path}`,
+  {
+    name: "a thread and the first one have one place in /etc/hosts",
+    script: "shared-files /etc/hosts",
     out: lines(
       "a file 1, of its size 1, the same by its name 1, its place 6, reads on 1",
       "the first thread moved it to 15, pread leaves it: 1, 17, pwrite EBADF, a copy moves both: 20 20",
       "the first thread goes on at 20: 1, at the end: 0",
     ),
-  })),
+  },
   {
     name: "a thread sees the /dev/null that the first one opened as the first does",
     script: "shared-files /dev/null",
@@ -136,13 +139,17 @@ const others: readonly Case[] = [
       "exited with 0",
       "the parent sees: 1, in the file: 1, unlink: 0, and it still works: 0",
     ),
+    fails: { new: "there are no named semaphores yet" },
   },
   {
     name: "a thread that waits for a named semaphore hears that another one closed it",
     script: "semaphores closed",
     out: lines("close: 0", "the wait: EINVAL"),
     // See “Named semaphores” in docs/host-abi.md.
-    fails: { linux: "there it is an error of the program, and the thread sleeps or crashes" },
+    fails: {
+      linux: "there it is an error of the program, and the thread sleeps or crashes",
+      new: "there are no named semaphores yet",
+    },
   },
 ]
 

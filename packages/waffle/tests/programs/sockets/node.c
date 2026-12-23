@@ -23,15 +23,18 @@ static void no_file(void) {
   int other = socket_of(AF_UNIX, SOCK_STREAM);
   printf("bind again: %s\n", answer(bind_to(other, at_path("s"))));
   printf("create it: %s, a folder: %s\n", answer(open("s", O_CREAT | O_EXCL | O_RDWR, 0600)), answer(mkdir("s", 0700)));
-  printf("open to read: %s, ", answer(open("s", O_RDONLY)));
-  printf("to write: %s, ", answer(open("s", O_WRONLY)));
-  printf("to create or write: %s\n", answer(open("s", O_CREAT | O_RDWR, 0600)));
   printf("truncate: %s\n", answer(truncate("s", 1)));
   printf("another name for it: %s, ", answer(link("s", "t")));
   printf("the same node %d, links %d\n", status_of("s").st_ino == status_of("t").st_ino, (int)status_of("s").st_nlink);
   int client = must(connected(at_path("t")), "connect by the other name");
   tell(client, 'x');
   printf("its listener hears: %c\n", hear(must(accept(server, NULL, NULL), "accept")));
+}
+static void not_opened(void) {
+  serve("s");
+  printf("to read: %s, ", answer(open("s", O_RDONLY)));
+  printf("to write: %s, ", answer(open("s", O_WRONLY)));
+  printf("to create or write: %s\n", answer(open("s", O_CREAT | O_RDWR, 0600)));
 }
 /* So many files that the list comes in several pieces. */
 static void in_a_list(void) {
@@ -68,6 +71,7 @@ int main(int count, char **args) {
   const char *scene = args[1];
   if (strcmp(scene, "kind") == 0) kind();
   if (strcmp(scene, "no-file") == 0) no_file();
+  if (strcmp(scene, "not-opened") == 0) not_opened();
   if (strcmp(scene, "list") == 0) in_a_list();
   if (strcmp(scene, "renamed") == 0) renamed();
   return 0;

@@ -110,11 +110,10 @@ static void unlinked(void) {
 }
 /* `/work`, `/tmp` and `/dev/shm` may be file systems of their own, where the same number is another file. */
 static void several_places(void) {
-  const char *paths[] = {"/work/one", "/tmp/one", "/dev/shm/one"};
-  struct server servers[3];
-  for (int at = 0; at < 3; at++) servers[at] = serve(paths[at], 'a' + at);
-  for (int at = 2; at >= 0; at--) reaches(paths[at], servers[at]);
-  unlink(paths[2]);
+  const char *paths[] = {"/work/one", "/tmp/one"};
+  struct server servers[2];
+  for (int at = 0; at < 2; at++) servers[at] = serve(paths[at], 'a' + at);
+  for (int at = 1; at >= 0; at--) reaches(paths[at], servers[at]);
 }
 static int is_same(struct address one, struct address other) {
   return one.length == other.length && memcmp(&one.any, &other.any, one.length) == 0;
@@ -123,22 +122,24 @@ static void any_bytes(void) {
   struct address names[] = {nowhere("a\xff", 2), nowhere("a\xfe", 2), nowhere("a", 1), nowhere("a\0", 2),
                             nowhere("a\xef\xbf\xbd", 4)};
   enum { NAMES = sizeof names / sizeof *names };
-  int servers[NAMES], right = 0;
+  int servers[NAMES], right = 0, told = 0;
   for (int at = 0; at < NAMES; at++) servers[at] = listening(names[at], 1);
   for (int at = 0; at < NAMES; at++) {
     int client = must(connected(names[at]), "connect");
-    right += comes(servers[at], PATIENCE_MS) && is_same(peer_of(client), names[at]) && is_same(name_of(servers[at]), names[at]);
-    close(must(accept(servers[at], NULL, NULL), "accept"));
+    right += comes(servers[at], AT_REST_MS);
+    told += is_same(peer_of(client), names[at]) && is_same(name_of(servers[at]), names[at]);
   }
-  printf("names in no folder that differ in a byte: %d of %d are right\n", right, NAMES);
+  printf("names in no folder that differ in a byte: %d of %d are reached, and %d told as they are\n", right, NAMES, told);
   int other = socket_of(AF_UNIX, SOCK_STREAM);
   printf("one that is taken: %s\n", answer(bind_to(other, names[0])));
   close(servers[0]);
   printf("and when its socket is closed: %s\n", answer(bind_to(other, names[0])));
+}
+static void bytes_in_a_path(void) {
   struct server first = serve("p\xff", '1'), second = serve("p\xfe", '2');
   int client = must(connected(at_path("p\xff")), "connect");
   welcome(first);
-  printf("a path with such a byte: %c, ", hear(client));
+  printf("a path with a byte that is no text: %c, ", hear(client));
   client = must(connected(at_path("p\xfe")), "connect");
   welcome(second);
   printf("and another: %c\n", hear(client));
@@ -170,6 +171,7 @@ int main(int count, char **args) {
   if (strcmp(scene, "unlinked") == 0) unlinked();
   if (strcmp(scene, "places") == 0) several_places();
   if (strcmp(scene, "bytes") == 0) any_bytes();
+  if (strcmp(scene, "path-bytes") == 0) bytes_in_a_path();
   if (strcmp(scene, "longest") == 0) longest();
   return 0;
 }

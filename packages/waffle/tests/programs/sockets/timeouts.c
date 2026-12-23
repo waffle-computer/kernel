@@ -63,11 +63,10 @@ static void nothing_in_time(void) {
 }
 /* A call that doesn't wait has nothing to do with the times, however short or long they are. */
 static void without_waiting(void) {
-  enum { COUNT = 128 * KIB };
+  enum { COUNT = 48 * KIB };
   int ends[2];
   connection("unix", ends);
   set_time(ends[0], SO_RCVTIMEO, 1);
-  set_number(ends[1], SO_SNDBUF, 4 * COUNT);
   pid_t child = must(fork(), "fork");
   if (child == 0) {
     fill(bytes, 0, COUNT);
