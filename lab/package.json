@@ -257,8 +257,6 @@
     "./terminals/disk-worker.ts",
     "./terminals/idle.ts",
     "./terminals/install.ts",
-    "./terminals/kernel/rows.ts",
-    "./terminals/kernel/tty.ts",
     "./terminals/killed.ts",
     "./terminals/main-c.ts",
     "./terminals/page.ts",

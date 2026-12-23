@@ -19,7 +19,6 @@ import {
   PIPE_BASE,
   PROC_BASE,
   WOULD_BLOCK,
-  addedTo,
   Ctl,
   EpollBit,
   type Epolls,
@@ -30,6 +29,7 @@ import {
   type Sockets,
   SocketType,
 } from "../core.ts"
+import { addedTo } from "../core-install.ts"
 import { Lookout } from "../events/lookout.ts"
 
 const CHUNK = 65536

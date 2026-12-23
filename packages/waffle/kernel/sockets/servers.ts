@@ -7,7 +7,8 @@ import {
   type ResponseSink,
   serializeRequest,
 } from "../../browser/net/http1.ts"
-import { type Kernel, addedTo, Network, NETWORK_BASE } from "../core.ts"
+import { type Kernel, Network, NETWORK_BASE } from "../core.ts"
+import { addedTo } from "../core-install.ts"
 import { Lookout } from "../events/lookout.ts"
 import type { Outside } from "./outside.ts"
 
