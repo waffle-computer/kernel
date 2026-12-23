@@ -1,6 +1,7 @@
 /** All suites. A new one needs a line here and a file in `../suites/`. */
 import abuse from "../suites/abuse.ts"
 import cPrograms from "../suites/c-programs.ts"
+import clocks from "../suites/clocks.ts"
 import contract from "../suites/contract.ts"
 import crash from "../suites/crash.ts"
 import faults from "../suites/faults.ts"
@@ -35,6 +36,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   hostile,
   faults,
   forks,
+  clocks,
   contract,
   speed,
   "runner-check": runnerCheck,

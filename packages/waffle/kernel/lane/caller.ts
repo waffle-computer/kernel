@@ -1,12 +1,14 @@
 /** The program's end of a lane: its imports, which copy what a call needs into the window and ask the kernel's end. */
+import { now } from "../../store/clock.ts"
 import type { StringBlock } from "../abi/calls.ts"
+import { Clock, timeOf } from "../abi/clocks.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
 import { E2BIG, EFAULT, EINVAL, ENOSYS, type Guest, MOST_PIECES, writeNs } from "../abi/wire.ts"
 import { sleep } from "../core.ts"
 import { moveRequest } from "./exec-move.ts"
 import { Flag, L, type LaneBuffers, Reply, ring, Special, Turn, WINDOW_START } from "./layout.ts"
-import { fillRandom, now, wallTime } from "./realm.ts"
+import { fillRandom } from "./realm.ts"
 import { Kind, type Part, SHAPES } from "./shapes.ts"
 
 /** What code that a program brings along can do with the lane: put something into the window, and call. */
@@ -36,8 +38,6 @@ const FDSTAT_BYTES = 24
 const REGULAR_FILE = 4
 const FDSTAT = "wasi_snapshot_preview1.fd_fdstat_get"
 const RANDOM_CHUNK = 65536
-/** Clocks with this number and the next one count CPU time. */
-const CPU_CLOCKS = 2
 const WORDS_PER_ARGUMENT = 2
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
 type Args = readonly (number | bigint)[]
@@ -244,7 +244,7 @@ export class Caller implements LaneCalls {
       // Its Worker runs nothing else, so the time since it began is near enough to its CPU time.
       "wasi_snapshot_preview1.clock_time_get":
         () => (clock: number, _precision: bigint, out: number) => {
-          writeNs(guest.view, out >>> 0, clock < CPU_CLOCKS ? wallTime() : now())
+          writeNs(guest.view, out >>> 0, clock < Clock.PROCESS_CPU ? timeOf(clock) : now())
           return 0
         },
       "wasi_snapshot_preview1.random_get": () => (ptr: number, length: number) =>

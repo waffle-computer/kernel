@@ -1,4 +1,5 @@
 /** What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them. Main has the same formats in `vfs/procfs-files.ts`. */
+import { sharedNow } from "../../packages/waffle/store/clock.ts"
 import { parentPid } from "../combined/kernel/first.ts"
 import { MAX_WORKERS, P, T } from "../combined/kernel/layout.ts"
 import { type Entry as Entries, Entry, LAST_PID, type Proc } from "./proc.ts"
@@ -26,7 +27,7 @@ const ticks = (ms: number): number => Math.floor((ms / 1000) * TICKS_PER_SECOND)
 /** What the tables have, in units of 0.01 ms, as ticks. */
 const ticksOf = (units: number): number => Math.floor(units / UNITS_PER_TICK)
 const seconds = (ms: number): string => (Math.floor(ms / 10) / 100).toFixed(2)
-const upTime = (proc: Proc): number => Math.max(0, performance.timeOrigin + performance.now() - proc.booted)
+const upTime = (proc: Proc): number => Math.max(0, sharedNow() - proc.booted)
 
 /**
  * One of several threads says in the tables whether it runs. A process with one thread doesn't, so of those only the one

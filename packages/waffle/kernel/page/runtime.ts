@@ -12,6 +12,7 @@ import { leaveVolume } from "./leave.ts"
 import type { Care } from "./care.ts"
 import type { DiskSetup, FromDisk } from "./start-disk.ts"
 import { addMarks, mark, type Mark, marks } from "../worker/marks.ts"
+import { tellClock } from "../worker/page-clock.ts"
 import type { PackedProgram } from "../worker/programs.ts"
 import type { FromWorker, ToWorker, Warmth, WorkerSetup } from "../worker/start-worker.ts"
 
@@ -164,6 +165,7 @@ export class Runtime {
       at,
     } = this
     const worker = new Worker(`${base}worker.js`, { type: "module" })
+    tellClock(worker)
     const setup: WorkerSetup = {
       memory,
       at,

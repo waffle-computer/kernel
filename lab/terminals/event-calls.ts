@@ -1,9 +1,9 @@
 /** The system calls of `epoll`, `eventfd`, `timerfd` and `signalfd`, as docs/host-abi.md has them. */
+import { ofShared } from "../../packages/waffle/store/clock.ts"
 import { BLOCK, SignalInfo } from "../abi/calls.ts"
 import { type BlockingImport, NO_DEADLINE, Restart, type Seat } from "../abi/placement.ts"
 import { EBADF, EFAULT, EINTR, EINVAL, EPERM, type Guest } from "../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
-import { ofShared } from "../combined/kernel/clock.ts"
 import { F } from "../combined/kernel/layout.ts"
 import type { AddedImport } from "../combined/modules.ts"
 import type { Task } from "../combined/task.ts"

@@ -12,6 +12,7 @@ import {
   Stat,
   type StringBlock,
 } from "./calls.ts"
+import { Clock, deadlineAt, timeOf } from "./clocks.ts"
 import { readAnyExec, readAnySpawn } from "./today/exec-json.ts"
 import {
   type BlockingImport,
@@ -61,10 +62,6 @@ const WAIT_BYTES = 20
 const SIGINFO_BYTES = 24
 const KERNEL_CWD = 1
 const NO_DISPATCH = 0x100
-enum Clock {
-  REALTIME = 0,
-  MONOTONIC = 1,
-}
 const TIMER_ABSTIME = 1
 const nothing = (): void => undefined
 /** `poll_oneoff` tags, record sizes and the poll-state marks of docs/host-abi.md. */
@@ -385,8 +382,7 @@ export function makeImports<P>(
     const view = guest.view
     const ms =
       Number(view.getBigInt64(ptr >>> 0, true)) * 1000 + view.getInt32((ptr >>> 0) + 8, true) / 1e6
-    if (!(flags & TIMER_ABSTIME)) return performance.now() + ms
-    return clock === Clock.REALTIME ? ms - performance.timeOrigin : ms - performance.timeOrigin
+    return flags & TIMER_ABSTIME ? deadlineAt(clock, ms) : performance.now() + ms
   }
   function sleep(clock: number, flags: number, request: number): number {
     if (clock !== Clock.REALTIME && clock !== Clock.MONOTONIC) return -EINVAL
@@ -436,7 +432,8 @@ export function makeImports<P>(
       }
       const ms = msOfNs(view.getBigUint64(at + 24, true))
       const absolute = (view.getUint16(at + 40, true) & 1) !== 0
-      timeout = Math.min(timeout, absolute ? ms - performance.timeOrigin : performance.now() + ms)
+      const clock = view.getUint32(at + 16, true)
+      timeout = Math.min(timeout, absolute ? deadlineAt(clock, ms) : performance.now() + ms)
     }
     return { entries, tags, timeout }
   }
@@ -651,8 +648,8 @@ export function makeImports<P>(
       sizes(calls.environ(seat.proc), count, size),
     "wasi_snapshot_preview1.environ_get": (pointers: number, at: number) =>
       writeStrings(guest, calls.environ(seat.proc), pointers >>> 0, at >>> 0),
-    "wasi_snapshot_preview1.clock_time_get": (_clock: number, _precision: bigint, out: number) => {
-      writeNs(guest.view, out >>> 0, performance.timeOrigin + performance.now())
+    "wasi_snapshot_preview1.clock_time_get": (clock: number, _precision: bigint, out: number) => {
+      writeNs(guest.view, out >>> 0, timeOf(clock))
       return 0
     },
     "wasi_snapshot_preview1.proc_exit": (status: number) => {

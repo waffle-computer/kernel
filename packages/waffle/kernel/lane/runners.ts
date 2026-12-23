@@ -1,6 +1,7 @@
 /** The page's side of the lanes: it starts and ends Workers for programs that run JavaScript in their realm. */
 import type { WorkerSetup } from "../worker/join.ts"
 import { type BellOf, MAX_WORKERS } from "../core.ts"
+import { tellClock } from "../worker/page-clock.ts"
 import { Bell, L } from "./layout.ts"
 import type { RunnerInit } from "./runner.ts"
 import type { ToLaneWorker } from "./worker.ts"
@@ -36,6 +37,7 @@ export class Runners {
     }
     try {
       const worker = new Worker("/runner.js", { type: "module" })
+      tellClock(worker)
       worker.onerror = (event) => lose(event.message)
       worker.postMessage(init, [init.port])
       this.running.set(number, { worker, words: new Int32Array(init.lane.control) })

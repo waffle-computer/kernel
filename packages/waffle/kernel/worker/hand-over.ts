@@ -1,4 +1,5 @@
 /** What a process takes with it to another Worker, as bytes in the data area: its state there, its arguments and its environment. */
+import { ofShared, toShared } from "../../store/clock.ts"
 import type { StringBlock } from "../abi/calls.ts"
 import type { Task } from "../core.ts"
 
@@ -19,7 +20,7 @@ export function packState({ alarm, alarmEvery, entry, limits }: Task): Uint8Arra
   const numbers = new Float64Array(
     [
       0,
-      alarm + performance.timeOrigin,
+      toShared(alarm),
       alarmEvery,
       entry?.number ?? 0,
       entry?.argument ?? 0,
@@ -34,7 +35,7 @@ export function unpackState(data: Uint8Array, p: Task): Uint8Array {
   const [, alarm, every, number, argument, ...rows] = new Float64Array(
     data.slice(0, length).buffer,
   ) as unknown as [number, number, number, number, number, ...number[]]
-  p.alarm = alarm - performance.timeOrigin
+  p.alarm = ofShared(alarm)
   p.alarmEvery = every
   if (number > 0) p.entry = { number, argument }
   for (let at = 0; at < rows.length; at += 3)

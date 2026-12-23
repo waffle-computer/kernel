@@ -1,4 +1,5 @@
 /** The imports behind `more-calls.ts`. They are made only for a program that asks for one of them. */
+import { sharedNow } from "../../store/clock.ts"
 import { GOES_ON } from "../abi/imports.ts"
 import { resultOf as code } from "../abi/results.ts"
 import type { Seat, SeldomWaits } from "../abi/placement.ts"
@@ -47,6 +48,8 @@ enum Timer {
   VIRTUAL = 1,
   PROF = 2,
 }
+const upSeconds = ({ proc }: CombinedCalls): number =>
+  Math.ceil(Math.max(0, sharedNow() - proc.booted) / 1000)
 type AnyCall = (...args: never[]) => number
 /** The letters of its arguments, `i`, or `I` for i64, and what becomes of it when it had to wait, if it ever does. */
 export type MoreImport = readonly [signature: string, call: AnyCall, waits?: SeldomWaits]
@@ -194,7 +197,7 @@ export function moreImports(
         const { view } = guest
         out >>>= 0
         guest.bytes.fill(0, out, out + bytes)
-        view.setUint32(out + SysInfo.UPTIME, Math.ceil(performance.now() / 1000), true)
+        view.setUint32(out + SysInfo.UPTIME, upSeconds(calls), true)
         view.setUint32(out + SysInfo.TOTAL_RAM, RAM_PAGES, true)
         view.setUint16(out + SysInfo.PROCS, calls.kernel.counts().processes, true)
         view.setUint32(out + SysInfo.MEM_UNIT, RAM_PAGE, true)

@@ -30,6 +30,7 @@ import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.t
 import { type Burial, Undertaker } from "./burial.ts"
 import type { DiskSetup, FromDisk } from "./disk-worker.ts"
 import type { HostOptions } from "../worker/options.ts"
+import { tellClock } from "../worker/page-clock.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import type { Compiled } from "../worker/program.ts"
 import {
@@ -274,6 +275,7 @@ export class System {
     const worker = new Worker(number === LANES ? "/lane-worker.js" : "/worker.js", {
       type: "module",
     })
+    tellClock(worker)
     const birth = ++this.generation
     const lockName = `${pageLock.name}-${number}-${birth}`
     let settle = (_: boolean): void => {}
