@@ -6,86 +6,37 @@
 import { diskSleep, STORE_OWNER } from "../page/disk-sleep.ts"
 import type { DiskSetup } from "../page/disk-worker.ts"
 import { Kernel, DISK_OWNER } from "../core.ts"
-import { SiteCleared, VolumeFile } from "../../store/disk/disk-file.ts"
+import { SiteCleared, type VolumeFile } from "../../store/disk/disk-file.ts"
 import { MountOver, runDisk } from "../../store/disk/disk-loop.ts"
-import { holdLife, holdVolume } from "../../store/disk/disk-watch.ts"
+import { holdLife } from "../../store/disk/disk-watch.ts"
 import { openVolume } from "../../store/disk/volume.ts"
-import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
+import { isTaken } from "../../store/disk/web-locks.ts"
+import { Line } from "./line.ts"
 import { DiskNews, type FromDisk, type LineUp, type ToDisk } from "./news.ts"
-import { Records } from "./record.ts"
 
 /** After this long the page is told what it waits for. */
 const SAY_SO_MS = 1000
-/** Another handle has the file. WebKit has a name of its own for it. */
-const TAKEN = ["NoModificationAllowedError", "InvalidStateError"]
 
-let line: LineUp
+let line: Line
 let file: VolumeFile
-let giveBack: GiveBack
-/** Whether this tab is in line, and what a tab that left it waits for. */
-let isWanted = true
-let wanted = Promise.withResolvers<void>()
-let waiting = new AbortController()
 
 const tell = (news: DiskNews, more: Omit<FromDisk, "news"> = {}): void =>
   postMessage({ news, ...more } satisfies FromDisk)
 
-/** The browser takes the lock back however this Worker ends. */
-async function holdLock(): Promise<GiveBack> {
-  for (;;) {
-    while (!isWanted) await wanted.promise
-    waiting = new AbortController()
-    try {
-      return await holdVolume(line.volume, waiting.signal)
-    } catch (error) {
-      if ((error as Error).name !== "AbortError") throw error
-    }
-  }
-}
-/**
- * Wait behind the leading tab. The record comes before the file: after a clear, a look for the old file would make some versions
- * of Chromium delete a new tab's files.
- */
-async function takeTurn(known?: Records): Promise<void> {
-  giveBack = await holdLock()
-  if ((await readRecord(known))?.file === line.file) return
-  await giveBack()
-  throw new SiteCleared()
-}
-/** A connection from before a clear or a restart has ended. A new one tells how things are now. */
-async function readRecord(known?: Records): ReturnType<Records["find"]> {
+async function lineUp(at: LineUp): Promise<void> {
+  line = Line.at(at)
+  await holdLife(at.life)
+  tell(DiskNews.HERE)
+  let late: ReturnType<typeof setTimeout> | undefined
   try {
-    if (known) return await known.find(line.volume)
-  } catch {
-    // Ask again below.
+    const opened = await line.open(() => {
+      late = setTimeout(() => tell(DiskNews.WAITING), SAY_SO_MS)
+    })
+    file = opened.file
+    tell(DiskNews.MINE, { lockAt: opened.lockAt, openAt: opened.openAt })
+  } finally {
+    clearTimeout(late)
   }
-  const records = await Records.open(() => undefined)
-  const found = await records.find(line.volume)
-  records.close()
-  return found
-}
-
-/** A tab that just ended may hold the file longer than its lock, in Firefox for seconds on a busy machine. Nobody else can take it now. */
-async function openFile(): Promise<VolumeFile> {
-  const late = setTimeout(() => tell(DiskNews.WAITING), SAY_SO_MS)
-  for (;;) {
-    try {
-      const opened = await VolumeFile.open(line.file, await VolumeFile.root())
-      clearTimeout(late)
-      return opened
-    } catch (error) {
-      if (!TAKEN.includes((error as Error).name)) throw error
-    }
-  }
-}
-async function lineUp(): Promise<void> {
-  // Opened while there is time: it takes far longer than the look.
-  const records = await Records.open(() => undefined)
-  await takeTurn(records)
-  const lockAt = Date.now()
-  records.close()
-  file = await openFile()
-  tell(DiskNews.MINE, { lockAt, openAt: Date.now() })
 }
 
 /** One system's whole life. How it stands with the file is in `Head.FILE_STATE`, also when the mount is over. */
@@ -109,8 +60,10 @@ async function mount(setup: DiskSetup): Promise<void> {
       disk,
       file,
       sleep: diskSleep(w, kernel),
-      takeLock: takeTurn,
-      giveLockBack: () => giveBack(),
+      takeLock: () => line.takeTurn(),
+      giveLockBack: () => line.giveBack(),
+      onUnsaved: (refusal) =>
+        refusal === undefined ? tell(DiskNews.SAVES) : tell(DiskNews.UNSAVED, { refusal }),
     })
   } catch (error) {
     kernel.wakeDiskWaiters()
@@ -118,24 +71,15 @@ async function mount(setup: DiskSetup): Promise<void> {
   }
 }
 
-function withdraw(): void {
-  isWanted = false
-  wanted = Promise.withResolvers()
-  waiting.abort()
-}
-function back(): void {
-  isWanted = true
-  wanted.resolve()
-}
 function fail(error: unknown): void {
   if (error instanceof SiteCleared) return tell(DiskNews.CLEARED)
-  tell(DiskNews.FAILED, { error: `${String(error)} ${(error as Error).stack ?? ""}` })
+  // The person gets the error, and whoever looks for the reason also where it came from.
+  console.error(error)
+  tell(DiskNews.FAILED, { error: String(error) })
 }
 addEventListener("message", ({ data }: MessageEvent<ToDisk>) => {
-  if ("lineUp" in data) {
-    line = data.lineUp
-    lineUp().catch(fail)
-  } else if ("mount" in data) mount(data.mount).catch(fail)
-  else if ("withdraw" in data) withdraw()
-  else back()
+  if ("lineUp" in data) lineUp(data.lineUp).catch(fail)
+  else if ("mount" in data) mount(data.mount).catch(fail)
+  else if ("withdraw" in data) line.withdraw()
+  else line.back()
 })
