@@ -24,6 +24,7 @@ const HANG_MS = 20_000
 const COPIED = 200
 const COPIES = 4
 const FILES = 200
+const GIT_RUNS = 4
 const KEYS = 20
 /** Longer than the keys take. */
 const BUSY_MS = 2500
@@ -68,7 +69,10 @@ const GIT = "git init -q --template= && git config user.name b && git config use
 const BESIDE: typeof cases = {
   "git, init to log": async (side) => {
     if (!side.samples.has(TREE)) await tree(side)
-    return [await script(side, `cd /work/tree; rm -rf .git; ${GIT}; wc -l </work/o1`, "1\n")]
+    const samples: number[] = []
+    for (let i = 0; i < GIT_RUNS; i++) samples.push(await script(side, `cd /work/tree; rm -rf .git; ${GIT}; wc -l </work/o1`, "1\n"))
+    // Workers that had nothing to do for 10 s are gone, so the first run after the turns of the others may have to start some.
+    return samples.slice(1)
   },
   "a key beside a busy program": async ({ lab }) => {
     const load = `/usr/bin/term spin ${BUSY_MS} & wait`
