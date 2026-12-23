@@ -22,9 +22,10 @@ const cases: readonly Case[] = [
     out: lines('2 two  spaces x  "y'),
   },
   {
+    // One that did would find the rest of a long input.
     name: "a command of xargs reads nothing of its input",
-    script: "printf 'x\\ny\\n' | xargs -n 1 sh -c 'cat; echo $1' sh",
-    out: lines("x", "y"),
+    script: "seq 20000 | xargs -n 500 sh -c 'cat | wc -c' | sort -u",
+    out: lines(0),
   },
   {
     name: "what xargs says about the end of its commands",
