@@ -9,7 +9,20 @@ export { SIGNATURES, fiveCalls } from "../../../lab/combined/core/five.ts"
 export { Device } from "../../../lab/combined/devices.ts"
 export { Files } from "../../../lab/combined/files.ts"
 export { holding } from "../../../lab/combined/holding.ts"
-export { codeOf, valueOf } from "../../../lab/combined/kernel/child-status.ts"
+export {
+  Start,
+  appCount,
+  endApp,
+  hasBegun,
+  isBeginning,
+  startFor,
+} from "../../../lab/combined/kernel/apps.ts"
+export {
+  codeOf,
+  notStarted,
+  startErrnoOf,
+  valueOf,
+} from "../../../lab/combined/kernel/child-status.ts"
 export { Over, endEverybody, forceStop, programsLeft } from "../../../lab/combined/kernel/first.ts"
 export {
   type BellOf,
