@@ -29,7 +29,7 @@ const cases: readonly Case[] = [
   },
   {
     name: "what xargs says about the end of its commands",
-    script: `for c in 'exit 0' 'exit 3' 'exit 255' 'kill -TERM $$'; do echo x | xargs sh -c "$c" 2>/dev/null; echo $?; done; echo x | xargs missing 2>/dev/null; echo $?; echo x | xargs /etc 2>/dev/null; echo $?`,
+    script: `for c in 'exit 0' 'exit 3' 'exit 255' 'kill -TERM $$'; do echo x | xargs sh -c "$c" 2>/dev/null; echo $?; done; echo x | xargs missing 2>/dev/null; echo $?; echo x | xargs $PWD 2>/dev/null; echo $?`,
     out: lines(0, 123, 124, 125, 127, 126),
   },
   {
