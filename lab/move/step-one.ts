@@ -20,6 +20,7 @@ import { buildOf, type ForkList, packed, usualAndRest } from "../combined/packed
 import { PROGRAMS, WAFFLIFY } from "../combined/places.ts"
 import type { ProgramRow } from "../combined/system-image.ts"
 import { Atomic, body, Cursor, get, HEADER_BYTES, I32, i32, Kind, name, Op, Section, sections, skipType, u32 } from "../combined/wasm-code.ts"
+import { MOST_PAGES } from "../threads/shared-images.ts"
 import { fewerChecks } from "./fewer-checks.ts"
 
 type Bytes = Uint8Array<ArrayBuffer>
@@ -124,8 +125,8 @@ function forBoth(ready: Bytes, source: Bytes): Bytes {
   if (exported(exports, ASK)) fill(module, imported, ASK, ASKING)
   if (!exported(exports, SIZE_CALLS)) return module.bytes
   fill(module, imported, SIZE_CALLS, SIZING)
-  // Main makes the memory as large as the program says. The new kernel makes it larger itself before the program gets it.
-  module.replace(Section.IMPORT, new Additions(source).content(Section.IMPORT))
+  // Main makes the memory as large as the program says. The new kernel lends one that it has, which may become this large.
+  module.replace(Section.IMPORT, withLargestMemory(new Additions(source).content(Section.IMPORT)))
   const start = exported(exports, START)
   if (!start) return module.bytes
   // Main wants the start function itself to be out of reach.
@@ -135,6 +136,24 @@ function forBoth(ready: Bytes, source: Bytes): Bytes {
   module.replace(Section.EXPORT, Buffer.concat([exports.subarray(0, start.from), new Uint8Array(u32(func)), exports.subarray(start.end)]))
   const guard = guardOf(source)
   return guard === undefined ? module.bytes : noted(module.bytes, `"guard":${guard},`)
+}
+/** The imports, with a memory that may have at least `MOST_PAGES`. An engine refuses a memory that can become larger than the program says. */
+function withLargestMemory(content: Uint8Array): Uint8Array {
+  const cursor = new Cursor(content)
+  for (let left = cursor.u32(); left > 0; left--) {
+    cursor.name()
+    cursor.name()
+    if (cursor.byte() === Kind.FUNCTION) {
+      cursor.skip()
+      continue
+    }
+    cursor.byte()
+    cursor.skip()
+    const from = cursor.at
+    const most = Math.max(cursor.u32(), MOST_PAGES)
+    return Buffer.concat([content.subarray(0, from), new Uint8Array(u32(most)), content.subarray(cursor.at)])
+  }
+  throw new Error("no memory among the imports")
 }
 /** Adds to the note for the kernel, which is the last section. */
 function noted(bytes: Bytes, more: string): Bytes {

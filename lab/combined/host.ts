@@ -362,9 +362,10 @@ export abstract class Host implements Lifecycle {
   /** The first instance of a process on a shared memory. With `pages` the caller puts a program into it. */
   private sharedInstance(program: Program, p: Task, pages: number): Image {
     const memory = this.shared.memoryFor(program, p.home)
-    const image = this.threadImage(program, memory)
     const size = Math.max(pages, program.first.pages)
+    // The program may say how large its memory is at least, and the engine compares.
     grow(memory.memory, size)
+    const image = this.threadImage(program, memory)
     image.exports.__waffle_clear(0, memory.size.value * PAGE)
     memory.size.value = size
     if (pages === 0) fillMemory(image)

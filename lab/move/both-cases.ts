@@ -40,6 +40,7 @@ export const SCRIPTS: readonly ScriptCase[] = [
     script: `git init -q r; cd r; ${USER} for i in 1 2 3 4 5 6 7 8 9; do seq $((i*500)) >f$i; done; git add .; printf '#!/bin/sh\\necho hook\\n' >.git/hooks/pre-commit; chmod +x .git/hooks/pre-commit; git commit -qm all 2>&1; git gc -q 2>&1; ls .git/objects/pack/*.pack | wc -l; cd ..; git clone -q r s 2>&1; ls s | wc -l; cd s; git log --format=%s | cat; git grep -c 4499`,
     out: lines("hook", 1, 9, "all", "f9:1"),
   },
+  { name: "programs with threads, one after the other", shells: DASH, script: "btop --version >/dev/null; echo $?; seq 50000 >f; rg-threads -c 77 f; git --version | cut -c1-11; rg-threads -c 78 f; git init -q r; ls -d r/.git", out: lines(0, 1400, "git version", 1495, "r/.git") },
   { name: "python computes", shells: DASH, script: "python3 -c 'print(sum(i*i for i in range(300000)))'", out: lines(8999955000050000), python: true },
   { name: "python and its modules", shells: DASH, script: `python3 -c '
 import json, hashlib, re, sys

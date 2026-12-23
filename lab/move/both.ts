@@ -1,8 +1,9 @@
 /**
  * Runs the same programs on main or on the new kernel, in a browser.
  * Usage: bun both.ts build DIST, which makes the pages of both. `MAIN_ROOT` is `packages/waffle` of a checkout of main.
- * Then: bun both.ts ENGINE new|main DIST OUT.jsonl [WORDS] [plain]. The programs are in `LAB_PROGRAMS`. With `plain` main
- * gets no files of copies, as with the released programs. WORDS picks the cases whose names have them.
+ * Then: bun both.ts ENGINE new|main DIST OUT.jsonl [SHARE] [plain]. The programs are in `LAB_PROGRAMS`. With `plain` main
+ * gets no files of copies, as with the released programs. SHARE is `2/4` for the second of four shares of
+ * the cases, or words that are in the names of the wanted ones.
  */
 import { appendFile, cp } from "node:fs/promises"
 import { buildInto } from "../combined/browsers.ts"
@@ -35,7 +36,7 @@ if (process.argv[2] === "build") {
   await Promise.all([buildMain(`${to}/${System.MAIN}`), buildNew(`${to}/${System.NEW}`)])
   process.exit(0)
 }
-const [engine, system, dist, out, words = "", plain] = process.argv.slice(2) as [Engine, System, string, string, string?, string?]
+const [engine, system, dist, out, wanted = "", plain] = process.argv.slice(2) as [Engine, System, string, string, string?, string?]
 const site = await openSite(engine, system, dist)
 if (!plain) await site.page.evaluate("globalThis.waffleCopies = true")
 let [total, bad] = [0, 0]
@@ -46,17 +47,18 @@ async function note(name: string, problem: string, ms: number): Promise<void> {
   if (problem) console.log(engine, system, "WRONG", name, problem.slice(0, 700))
 }
 await site.call("boot", { storage: "opfs" })
-const wantsPython = ({ python, name }: { readonly python?: boolean; readonly name: string }): boolean => python === true && name.includes(words)
-if (SCRIPTS.some(wantsPython) || AT_TERMINALS.some(wantsPython)) await site.call("python")
-for (const { name, shells, script, out: wanted } of SCRIPTS.filter(({ name }) => name.includes(words))) {
-  for (const shell of shells) {
-    await site.call("run", "cd /; rm -rf /work /tmp; mkdir /work /tmp", "dash")
-    const ran = await site.call<Ran>("run", script, shell, LIMIT_MS)
-    await note(`${shell}: ${name}`, ran.out === wanted ? "" : JSON.stringify(ran), ran.ms)
-  }
+const [, share, of] = /^(\d+)\/(\d+)$/.exec(wanted) ?? []
+/** Picks from all cases, so that those with Python or `git` are not all in one browser. */
+const isMine = (name: string, at: number): boolean => (of ? at % Number(of) === Number(share) - 1 : name.includes(wanted))
+const scripts = SCRIPTS.flatMap((one) => one.shells.map((shell) => ({ ...one, shell, name: `${shell}: ${one.name}` }))).filter(({ name }, at) => isMine(name, at))
+const terminals = AT_TERMINALS.map((one, index) => ({ ...one, index })).filter(({ name, index }) => isMine(name, index))
+if (scripts.some(({ python }) => python) || terminals.some(({ python }) => python)) await site.call("python")
+for (const { name, shell, script, out: expected } of scripts) {
+  await site.call("run", "cd /; rm -rf /work /tmp; mkdir /work /tmp", "dash")
+  const ran = await site.call<Ran>("run", script, shell, LIMIT_MS)
+  await note(name, ran.out === expected ? "" : JSON.stringify(ran), ran.ms)
 }
-for (const [index, { name }] of AT_TERMINALS.entries()) {
-  if (!name.includes(words)) continue
+for (const { name, index } of terminals) {
   const started = performance.now()
   await note(name, await site.page.evaluate(`atTerminal(${index})`), performance.now() - started)
 }
