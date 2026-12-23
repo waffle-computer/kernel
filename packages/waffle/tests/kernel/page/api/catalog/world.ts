@@ -1,5 +1,4 @@
 /** What the tests of installed programs share: a runtime with nothing in it, and packages whose loads they can count and hold. */
-import { afterEach } from "bun:test"
 import { FileType, newStat, ROOT_INO, type Files } from "../../../core.ts"
 import type { KernelRuntime } from "../../../../../kernel/page/api/page.ts"
 import type { ProgramPackage } from "../../../../../programs/index.ts"
@@ -52,9 +51,10 @@ export class World {
   }
 }
 const worlds: World[] = []
-afterEach(async () => {
+/** For the end of each test. */
+export async function endWorlds(): Promise<void> {
   for (const { runtime } of worlds.splice(0)) await runtime.dispose().catch(() => {})
-})
+}
 
 export const failureOf = (work: Promise<unknown>): Promise<unknown> =>
   work.then(

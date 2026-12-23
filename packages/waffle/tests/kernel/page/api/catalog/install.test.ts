@@ -1,5 +1,5 @@
 /** Packages that a page installs, on real tables and with a Worker that this thread plays. */
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import {
   ProgramConflictError,
@@ -7,6 +7,7 @@ import {
   ProgramRollbackError,
 } from "../../../../../programs/index.ts"
 import {
+  endWorlds,
   bytesOf,
   failureOf,
   one,
@@ -19,6 +20,8 @@ import {
   WASM,
   World,
 } from "./world.ts"
+
+afterEach(endWorlds)
 
 const NOT_THERE = { kind: "start-failed", error: "ENOENT" }
 

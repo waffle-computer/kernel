@@ -243,13 +243,14 @@ export const catalogCases: readonly PageCase[] = [
     async got(place) {
       const { fetch } = globalThis
       let asked = 0
-      globalThis.fetch = (what, init) => {
+      const played = (what: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
         if (typeof what !== "string" || !what.endsWith(TOOL_URL)) return fetch(what, init)
         asked++
         return new Promise((_, reject) =>
           init!.signal!.addEventListener("abort", () => reject(init!.signal!.reason as Error)),
         )
       }
+      globalThis.fetch = played as typeof fetch
       try {
         await installPrograms(whole(place), [linked()])
         const run = place.sh("/usr/bin/linked").then(

@@ -1,5 +1,5 @@
 /** `runtime.programs`, the option of the same name, and single programs. */
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { defineProgramPackage, installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type { LaterProgram } from "../../../../../kernel/page/api/catalog/registration.ts"
 import {
@@ -8,6 +8,7 @@ import {
   type ProgramPackage,
 } from "../../../../../programs/index.ts"
 import {
+  endWorlds,
   bytesOf,
   failureOf,
   one,
@@ -20,6 +21,8 @@ import {
   WASM,
   World,
 } from "./world.ts"
+
+afterEach(endWorlds)
 
 const NOT_THERE = { kind: "start-failed", error: "ENOENT" }
 

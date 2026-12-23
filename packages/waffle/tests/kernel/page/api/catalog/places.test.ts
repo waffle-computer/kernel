@@ -1,10 +1,12 @@
 /** The files of programs, when somebody else changes the same ones between two steps of the page. */
-import { expect, test } from "bun:test"
+import { afterEach, expect, test } from "bun:test"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { type PlaceFiles, Places } from "../../../../../kernel/page/api/catalog/places.ts"
 import { ProgramConflictError } from "../../../../../programs/index.ts"
 import { type Files, ROOT_INO } from "../../../core.ts"
-import { failureOf, World } from "./world.ts"
+import { endWorlds, failureOf, World } from "./world.ts"
+
+afterEach(endWorlds)
 
 const PATH = "/bin/tool"
 const NO_PROGRAMS = { entries: [], bytes: new SharedArrayBuffer(0) }

@@ -2,7 +2,7 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
 import type { ProgramPackage } from "../../../../../programs/index.ts"
-import { failureOf, one, settle, tell, until, WASM, World } from "./world.ts"
+import { endWorlds, failureOf, one, settle, tell, until, WASM, World } from "./world.ts"
 
 const URL_OF_TOOL = new URL("http://programs.test/tool.wasm")
 const MIB = 1024 * 1024
@@ -34,7 +34,10 @@ class Site {
   }
 }
 let spy: { mockRestore(): void } | undefined
-afterEach(() => spy?.mockRestore())
+afterEach(async () => {
+  await endWorlds()
+  spy?.mockRestore()
+})
 
 const tool = (more: object = {}): ProgramPackage =>
   one("tool", { source: undefined, wasm: URL_OF_TOOL, ...more })
