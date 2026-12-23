@@ -139,7 +139,7 @@ const secondIsHeld = (bench: Bench): Promise<string | undefined> =>
     await tab.evaluate(loop, undefined)
     await tab.evaluate(loop, undefined)
     await server.whenAsked(PROGRAMS, 2)
-    const stopped = await tab.evaluate(killed, "echo late")
+    const stopped = await tab.evaluate(killed, "sleep 1000")
     return unlike([stopped, await tab.evaluate(end, undefined)], ["kill", undefined])
   })
 /** Programs share the Workers that there are, and the page asks again. */

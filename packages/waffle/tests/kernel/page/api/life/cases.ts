@@ -16,6 +16,7 @@ const TIMER_MS = 50
 /** What a disk Worker's script must not find in a file that a test wants to be saved. */
 const HANG = "please hang here"
 const MACHINE_ID = "0123456789abcdef0123456789abcdef"
+const TICKS = "/tmp/ticks"
 const encoder = new TextEncoder()
 const volumeLock = (volume: string): string => `volume:${volume}`
 
@@ -381,6 +382,30 @@ export const lifeCases: readonly PageCase[] = [
         await Promise.all(commands)
       })
       return [ended === wanted, left]
+    },
+  },
+  {
+    name: "programs that a command has left behind are over when the page's hooks run",
+    right: [true, true, {}],
+    async got(place) {
+      await place.runtime.dispose()
+      const said: unknown[] = []
+      const left = await leftBy(async () => {
+        const runtime = createRuntime()
+        const written = async (): Promise<number> =>
+          (await runtime.filesystem.readText(TICKS))?.length ?? 0
+        await sh(runtime, `(while echo >>${TICKS}; do sleep 0.02; done) >/dev/null 2>&1 &`)
+        said.push(await until(async () => (await written()) > 0))
+        runtime.onDispose(async () => {
+          // One that was in the middle of a call may still finish it.
+          await sleep(100)
+          const before = await written()
+          await sleep(300)
+          said.push((await written()) === before)
+        })
+        await runtime.dispose()
+      })
+      return said.concat(left)
     },
   },
   {

@@ -12,7 +12,6 @@ const ID = "0123456789abcdef0123456789abcdef"
 const OTHER_ID = "fedcba9876543210fedcba9876543210"
 const TOKYO = "Asia/Tokyo"
 const HERE: readonly string[] = [".", ".."]
-const signal = new AbortController().signal
 const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text)
 const textOf = (bytes: Uint8Array): string => new TextDecoder().decode(bytes)
 
@@ -71,7 +70,7 @@ test("the page's zone is a link, and nothing is loaded before somebody reads a z
   const wanted = (await readZoneTzif(TOKYO))!
   expect(stat.size).toBe(wanted.length)
   const source = stat.source.slice()
-  const bytes = await zones.contents(source, signal)
+  const bytes = await zones.contents(source)
   expect(files.fillContents(stat.row, source, bytes)).toBe(0)
   expect(await new PageStore(files).read(LOCALTIME)).toEqual(new Uint8Array(wanted))
   expect(read).toEqual([TOKYO])
@@ -86,7 +85,7 @@ test("a name that is no zone stays without a file, and so does one elsewhere", a
 })
 test("contents that are no zone's are refused", async () => {
   const { zones } = await zonesIn(machineOf().files)
-  const failing = zones.contents(new Int32Array(8), signal).then(
+  const failing = zones.contents(new Int32Array(8)).then(
     () => "brought",
     () => "refused",
   )
