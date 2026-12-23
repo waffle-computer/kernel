@@ -219,11 +219,14 @@ export class System {
       path: `/usr/bin/${id}`,
       aliases: [],
     }))
-    const image = await loadImage(programs.concat(guests), (id) =>
-      bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`),
-    )
     const at = kernelLayout(options)
-    const core = options.core && (await loadCore(options.core, at))
+    // Side by side: after the programs, the page would wait for the core for as long as it takes to fetch and compile it.
+    const [image, core] = await Promise.all([
+      loadImage(programs.concat(guests), (id) =>
+        bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`),
+      ),
+      options.core && loadCore(options.core, at),
+    ])
     const memory = core ? wordsOf(core) : newMemory(at)
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `lab-${Math.random()}`)
     let system: System | undefined

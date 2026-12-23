@@ -7,8 +7,11 @@ import { Answer, Caller } from "./shared-numbers.ts"
 import { addressesOf, areaOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
-/** The files that `scripts/build-kernel.ts` makes. */
-export const MODULES = ["kernel.wasm", "bridge.wasm", "bridge-shared.wasm"] as const
+/** The file that a page loads, which `scripts/build-kernel.ts` makes. */
+export const CORE_FILE = "kernel.wasm"
+/** Custom sections of that file with the small modules beside programs, because each file that a page asks for delays its start. */
+export const BridgeSection = { OWN: "bridge", SHARED: "bridge-shared" } as const
+export type BridgeSection = (typeof BridgeSection)[keyof typeof BridgeSection]
 
 /** Compiled once by the page and sent to every Worker, with the memory that has the tables. */
 export interface CoreModules {

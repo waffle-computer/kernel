@@ -1,16 +1,26 @@
 /** Gets the modules of the core ready for a kernel of a certain size. */
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
-import { type CoreModules, MODULES } from "./core.ts"
+import { BridgeSection, CORE_FILE, type CoreModules } from "./core.ts"
 import { newTables } from "./tables.ts"
 
-/** Gets one of `MODULES`. A page and a process have different ways. */
+/** Gets `CORE_FILE`. A page and a process have different ways. */
 export type BytesOf = (file: string) => Promise<BufferSource>
 type Compiled = Omit<CoreModules, "tables">
 
+async function bridgeIn(
+  kernel: WebAssembly.Module,
+  section: BridgeSection,
+): Promise<WebAssembly.Module> {
+  const [bytes] = WebAssembly.Module.customSections(kernel, section)
+  if (!bytes) throw new Error(`the kernel's module has no ${section} in it`)
+  return WebAssembly.compile(bytes)
+}
 export async function compileCore(bytesOf: BytesOf): Promise<Compiled> {
-  const [kernel, bridge, sharedBridge] = (await Promise.all(
-    MODULES.map(async (file) => WebAssembly.compile(await bytesOf(file))),
-  )) as [WebAssembly.Module, WebAssembly.Module, WebAssembly.Module]
+  const kernel = await WebAssembly.compile(await bytesOf(CORE_FILE))
+  const [bridge, sharedBridge] = await Promise.all([
+    bridgeIn(kernel, BridgeSection.OWN),
+    bridgeIn(kernel, BridgeSection.SHARED),
+  ])
   return { kernel, bridge, sharedBridge }
 }
 export const loadCore = async (bytesOf: BytesOf, at: KernelLayout): Promise<CoreModules> => ({
