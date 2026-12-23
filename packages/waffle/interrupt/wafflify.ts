@@ -58,7 +58,7 @@ export type CompanionDriverLoader = (
 /** Calls `expire` after `ms` and returns what cancels that: a timer, unless a test picks the moment. */
 export type StartTimer = (expire: () => void, ms: number) => () => void
 
-export const startHostTimer: StartTimer = (expire, ms) => {
+const startHostTimer: StartTimer = (expire, ms) => {
   const timer = setTimeout(expire, ms)
   return () => clearTimeout(timer)
 }

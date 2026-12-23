@@ -1,10 +1,10 @@
 // The imports keep `.js` specifiers because vfs/errno.ts is in the published package's type
 // closure. Node-run tools load this module through loadStockLocks (tools/program-wasi-locks.ts),
 // whose resolve hook maps them to their `.ts` sources.
-import { LockRangeFault, resolveLockRange } from "../core/wasi/lock-commands.js"
 import { objectFreeze } from "../proc/intrinsics/core.js"
 import { Errno, VfsErrnoError } from "./errno.js"
-import type { ContextKey, InodeId, LockConflict, LockRequest } from "./types.js"
+import type { LockRequest } from "../kernel/page/types/rooted.js"
+import type { InodeId, LockConflict } from "./types.js"
 
 /** The lock families a request names: BSD `flock`, POSIX record locks and open-file-description locks. */
 export const LockStyle = objectFreeze({
@@ -36,14 +36,6 @@ export interface LockHolder {
   readonly pid: number
   readonly ofdId: bigint
   readonly fdId: bigint
-}
-
-/**
- * The POSIX lock owner of filesystem context `contextKey` when it runs for no task, such as a
- * public file handle. It is negative, so no task id can take it, and F_GETLK reports no pid.
- */
-export function taskLessLockOwner(contextKey: ContextKey): number {
-  return -contextKey
 }
 
 type LockMode = "shared" | "exclusive"
@@ -107,20 +99,6 @@ function normalizeRange(
   const end = s + len - 1n
   if (end > MAX_OFFSET) throw new VfsErrnoError(Errno.EINVAL, "Lock range overflows 64-bit offset")
   return { start: s, end }
-}
-
-/** The absolute range of a lock request `start` bytes from `base`; see `resolveLockRange`. */
-export function absoluteLockRange(
-  base: bigint,
-  start: bigint,
-  length: bigint,
-): { readonly start: bigint; readonly length: bigint } {
-  const range = resolveLockRange(base, start, length)
-  if (range === LockRangeFault.NEGATIVE)
-    throw new VfsErrnoError(Errno.EINVAL, "Negative lock range")
-  if (range === LockRangeFault.OVERFLOW)
-    throw new VfsErrnoError(Errno.EOVERFLOW, "Lock range overflows")
-  return range
 }
 
 function rangesOverlap(aStart: bigint, aEnd: bigint, bStart: bigint, bEnd: bigint): boolean {

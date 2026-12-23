@@ -29,7 +29,7 @@ interface PrepareDriver extends Driver {
   process(supervised: boolean): number
 }
 
-export interface WafflifyResult {
+interface WafflifyResult {
   readonly bytes: Uint8Array<ArrayBuffer>
   readonly receipt: PreparedReceipt
 }

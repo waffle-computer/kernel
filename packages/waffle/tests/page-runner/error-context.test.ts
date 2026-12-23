@@ -1,13 +1,12 @@
 import { expect, test } from "bun:test"
 import { ProcessError } from "../../core/control/errors.js"
-import { spawnError } from "../../proc/start-failure.js"
 import { formatHostError } from "../../testing/page-runner/protocol.js"
 import { hostileErrorField } from "../fixtures/hostile-error.js"
 
 test("native cause class, message, stack and mapped numeric errno reach the page report", () => {
   const native = new RangeError("Out of memory")
   native.stack = "RangeError: Out of memory\n    at originalAllocation (native.ts:17:3)"
-  const converted = spawnError(native)
+  const converted = new ProcessError(48, native.message, { cause: native })
   const wrapped = new Error("Notification scenario revoked failed", { cause: converted })
   const text = formatHostError(wrapped)
   expect(text).toContain(wrapped.message)

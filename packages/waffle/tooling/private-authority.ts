@@ -71,124 +71,8 @@ const trustedModules: Readonly<Record<string, string>> = {
   "browser/media/slots.ts": "Service-only codec slot table and held-output cap owner.",
   "browser/media/credit.ts": "Service-only partitioned 32 MiB media heap credit.",
   "browser/media/wire.ts": "Service-only media wire record encoder and decoder.",
-  "browser/command-owner.ts":
-    "Page-only runtime-keyed command-owner channel and trusted Preview 1 launchers.",
-  "browser/process-broker/fork-precommit.ts":
-    "Page-only precommit FORK_EXEC target resolution and prepared-target cache.",
-  "proc/start-command.ts": "Page-only lazy installed command entry.",
-  "proc/command-options.ts": "Page-only validation and snapshot of host command inputs.",
-  "browser/run-command.ts": "Page-only command root and I/O ownership.",
-  "browser/command-input.ts": "Page-only stream and stdin relay consumer.",
-  "proc/command.ts": "Trusted page-command data contract, not imported by the guest bootstrap.",
-  "proc/command-runner.ts": "Page-only trusted command execution and physical task ownership.",
-  "proc/owner/kernel-lane.ts": "Process-owner Worker only: its authority lane on the VFS kernel.",
-  "proc/owner/backing.ts":
-    "Page and dedicated process-owner Worker only; guests import only its types.",
-  "proc/owner/tty/root.ts": "Owner-side terminal signal routing and readiness notifications.",
-  "proc/owner/continuation/sleep.ts":
-    "Process owner only. Joins authenticated capture receipts and owner lane replies.",
-  "proc/owner/continuation/sleep-epochs.ts":
-    "Process owner only. Retains dormant identities and authorizes hidden main registrations.",
-  "proc/owner/continuation/main-image.ts":
-    "Owner-side image registration, never loaded by the guest.",
-  "proc/owner/service.ts": "Process-owner Worker only: its turns never run guest code.",
-  "proc/owner/exec.ts": "Exec control turns run only on the process owner Worker.",
-  "proc/owner/queued-messages.ts":
-    "Page-owned control queue selectors, never reachable in a guest.",
-  "proc/owner/procfs.ts":
-    "Process-owner Worker only: publishes process counters in the process directory.",
-  "proc/owner/doorbell.ts": "Process-owner Worker only: its doorbell scan never runs guest code.",
-  "proc/owner/wake.ts": "Process-owner Worker only: its untimed waits and lost-wake backstop tick.",
-  "proc/owner/pipes/directory.ts": "Process-owner Worker only: its pipe registrations by id.",
-  "proc/owner/pipes/fence.ts": "Process-owner Worker only: its named-pipe registration fence.",
-  "proc/owner/spawn.ts": "Process-owner Worker spawn turns; guests import only its request type.",
-  "proc/owner/host-spawn.ts":
-    "Page-side spawn producer for command roots, not imported by the guest bootstrap.",
-  "proc/owner/spawn-validate.ts":
-    "Process-owner Worker spawn request validation helpers; guests never import it.",
-  "proc/owner/tty/host.ts":
-    "Process-owner Worker host-held PTY master bridge; guests never import it.",
-  "proc/owner/tty/guest.ts":
-    "Process-owner Worker guest TTY dispatch helpers; guests never import it.",
-  "proc/owner/sigchld.ts":
-    "Process-owner Worker SIGCHLD, zero-window auto-reap, and startup receipt owner; guests never import it.",
-  "proc/owner/timers.ts":
-    "Process-owner Worker ITIMER_REAL and POSIX timer store; guests never import it.",
-  "proc/owner/limits/store.ts":
-    "Process-owner Worker resource-limit store; guests never import it.",
-  "proc/owner/exact-stage.ts":
-    "Process-owner Worker exact-table spawn staging; guests never import it.",
-  "proc/owner/continuation/transport.ts":
-    "The owner Worker matches restoration channels and replies to private attempt identities.",
-  "proc/owner/continuation/attempt.ts":
-    "Only the process owner stages, publishes and unwinds hidden children.",
-  "proc/owner/fork.ts":
-    "Process-owner Worker fork reserve/cancel/exit/exec turns; guests never import it.",
-  "proc/directory/boot-state.ts":
-    "Process-owner Worker boot lifecycle state, admission gates, and PID 1 teardown; guests never import it.",
-  "proc/owner/signals.ts":
-    "Process-owner Worker signal and exec-commit turns; guests never import it.",
-  "proc/owner/groups.ts":
-    "Process-owner Worker process-group and session turns; guests never import it.",
-  "proc/owner/stop.ts":
-    "Process-owner Worker logical job-control stop/continue state; guests never import it.",
-  "proc/owner/threads.ts":
-    "Process-owner Worker thread membership and start permits; guests never import it.",
-  "proc/owner/continuation/thread-copy.ts":
-    "The process owner borrows private image controls while copying a threaded epoch.",
-  "proc/owner/thread-spawns.ts":
-    "Process-owner Worker thread-spawn reservations held under tickets; guests never import it.",
-  "proc/owner/thread-signals/requests.ts":
-    "Process-owner Worker one-turn thread requests and signals; guests never import it.",
-  "proc/owner/thread-signals/store.ts":
-    "Process-owner Worker only: its store of pending signals' siginfo, which guests never import.",
-  "proc/owner/thread-signals/shared.ts":
-    "Process-owner Worker routing of process-directed signals to threads; guests never import it.",
-  "proc/tty/byte-ring.ts": "Only the process-owner TTY discipline imports these byte queues.",
-  "proc/tty/discipline.ts": "Process-owner Worker TTY line discipline; guests never import it.",
-  "proc/tty/controller.ts":
-    "Process-owner Worker TTY controller and slot authority; guests never import it.",
-  "proc/tty/controller-ioctl.ts":
-    "Process-owner Worker TTY ioctl dispatch and session/termios handlers; guests never import it.",
-  "proc/tty/caller.ts": "Process-owner Worker TTY caller identity; guests never import it.",
-  "proc/tty/slave-access.ts":
-    "Process-owner Worker devpts slave permission policy; guests never import it.",
-  "proc/tty/host-master.ts":
-    "Process-owner Worker host-held PTY master helpers; guests never import it.",
-  "proc/tty/waiters.ts": "Process-owner Worker TTY parked-waiter records; guests never import it.",
-  "proc/command-stdio.ts": "Page-only asynchronous descriptor I/O for trusted host callbacks.",
-  "proc/supervisor.ts": "Page-owned supervisor, not imported by the guest bootstrap.",
-  "proc/supervisor/authorization.ts":
-    "Page-owned signal and job authorization probes, not imported by the guest bootstrap.",
-  "proc/supervisor/helpers.ts":
-    "Page-owned supervisor helpers, not imported by the guest bootstrap.",
-  "proc/supervisor/join-started.ts":
-    "Page-owned fence joining for the broker and retirement, not imported by the guest bootstrap.",
-  "proc/supervisor/kept-downloads.ts":
-    "Page-owned downloads of withdrawn execs, not imported by the guest bootstrap.",
-  "proc/supervisor/kept-images.ts":
-    "Page-owned program Workers of withdrawn execs, not imported by the guest bootstrap.",
-  "proc/supervisor/retirement.ts": "Page-owned exit confirmation and physical consumer retirement.",
-  "proc/supervisor/spawn-finalizer.ts":
-    "Page-owned one-shot spawn finalizer state machine, not imported by the guest bootstrap.",
-  "proc/table.ts": "Page-owned process table, not imported by the guest bootstrap.",
-  "proc/registry.ts": "Page-owned process registry, not imported by the guest bootstrap.",
-  "proc/bindings.ts":
-    "Page-owned VFS executable binding store, not imported by the guest bootstrap.",
   "core/preview1-abi.ts":
     "Page-owned static Preview 1 ABI inventory, not imported by the guest bootstrap.",
-  "proc/supervisor/task-turn.ts": "Page-owned waits, not imported by the guest bootstrap.",
-  "proc/supervisor/worker-broker-helpers.ts":
-    "Page-owned worker-broker helpers, not imported by the guest bootstrap.",
-  "proc/worker-broker.ts": "Page-owned message broker, not imported by the guest bootstrap.",
-  "proc/worker-broker-types.ts":
-    "Page-owned worker-broker types, not imported by the guest bootstrap.",
-  "vfs/worker/kernel-worker.ts":
-    "VFS kernel runs in its dedicated trusted Worker, not the guest realm.",
-  "vfs/engine.ts": "VFS engine owned by the dedicated kernel Worker.",
-  "vfs/transport/kernel-dispatcher.ts":
-    "Kernel side of guest lanes, run only by the kernel Worker.",
-  "vfs/diskfs/opfs-disk.ts": "OPFS storage used only by the dedicated kernel Worker.",
 }
 
 interface PayloadException {
@@ -201,35 +85,9 @@ interface PayloadException {
 
 // Exact expression + owning function, never a whole-file escape hatch. Changes
 // here require a payload provenance explanation in docs/private-authority.md.
-export const payloadExceptions: readonly PayloadException[] = [
-  {
-    file: "browser/runtime-terminals.ts",
-    scope: "createRuntimeTerminalCodec.import.write",
-    rule: "mutable-builtin",
-    expression: "chunks.reduce((size, bytes) => size + bytes.length, 0)",
-    reason: "Guest terminal iovecs and numeric byte counting only.",
-  },
-  {
-    file: "browser/runtime-terminals.ts",
-    scope: "createRuntimeTerminalCodec.import.write",
-    rule: "mutable-builtin",
-    expression: "new Uint8Array(total)",
-    reason: "Fresh outbound terminal payload; no private input to the constructor.",
-  },
-  {
-    file: "browser/runtime-terminals.ts",
-    scope: "createRuntimeTerminalCodec.import.write",
-    rule: "private-iteration",
-    expression: "chunks",
-    reason: "Guest terminal iovecs, never private Stream provenance entries.",
-  },
-]
+const payloadExceptions: readonly PayloadException[] = []
 
-const payloadReturnScopes = new Set(["proc/abi.ts:ProcessABI.span", "proc/abi.ts:ProcessABI.view"])
 export const enforcedModules = [
-  "browser/operations/cells.ts",
-  "browser/operations/guest.ts",
-  "browser/operations/writer.ts",
   "browser/display/protocol.ts",
   "browser/display/guest.ts",
   "browser/display/surface-info.ts",
@@ -249,164 +107,36 @@ export const enforcedModules = [
   "browser/media/guest.ts",
   "browser/media/media-guest.ts",
   "browser/media/prepare-media.ts",
-  "core/filesystem-section.ts",
   "proc/intrinsics.ts",
   "proc/intrinsics/core.ts",
   "proc/intrinsics/host.ts",
-  "proc/intrinsics/after-task.ts",
   "core/control/errors.ts",
   "proc/tty/table.ts",
-  "proc/tty/endpoint.ts",
-  "proc/tty/relayed.ts",
-  "proc/tty/client.ts",
-  "proc/owner/tty/codec.ts",
-  "core/control/diagnostic.ts",
-  "browser/worker/stderr.ts",
-  "browser/diagnostic.ts",
-  "vfs/transport/guest-reply.ts",
-  "vfs/transport/grant-requirements.ts",
-  "vfs/transport/call-scope.ts",
-  "browser/worker.ts",
-  "browser/worker/contracts.ts",
-  "browser/worker/completion.ts",
-  "browser/worker/job-stop.ts",
-  "browser/worker/copy-fence.ts",
-  "browser/worker/held-guest.ts",
-  "browser/worker/image-lifetime.ts",
-  "browser/worker/sleep/kept-descriptions.ts",
-  "browser/worker/lifetime.ts",
-  "browser/worker/sleep/worker-sleep.ts",
-  "browser/worker/sleep/profile.ts",
-  "browser/worker/sleep/wake.ts",
   "browser/display/prepare-graphics.ts",
-  "browser/worker/cpu-clock.ts",
   "browser/worker/realm-state.ts",
-  "browser/worker/host-hooks.ts",
-  "browser/worker/process-bindings.ts",
-  "browser/worker/preview1.ts",
-  "browser/worker/memory.ts",
-  "browser/worker/fork-controller.ts",
-  "browser/worker/dependencies.ts",
-  "browser/worker/capture.ts",
-  "browser/worker/companion.ts",
-  "browser/worker/continuation-types.ts",
-  "browser/worker/continuation.ts",
-  "browser/worker/restore.ts",
-  "browser/worker/standalone-proc-imports.ts",
-  "browser/worker/stdio.ts",
-  "browser/preview1-socket.ts",
-  "browser/guarded-stream.ts",
-  "browser/runtime-terminals.ts",
-  "browser/terminal-output.ts",
-  "core/control/guest-exit.ts",
-  "core/descriptors.ts",
-  "core/wasi/stream.ts",
-  "group/member.ts",
   "group/protocol.ts",
   "link/dylink.ts",
-  "proc/abi.ts",
-  "proc/abi/epoll.ts",
-  "proc/abi/event-streams.ts",
-  "proc/abi/exec-wait.ts",
-  "proc/abi/host-error.ts",
-  "proc/abi/poll.ts",
-  "proc/abi/ppoll.ts",
-  "proc/abi/sleep.ts",
-  "core/control/sleep.ts",
-  "core/wasi/sleep-deadline.ts",
-  "proc/abi/prlimit.ts",
-  "proc/abi/process-control.ts",
-  "proc/abi/signal-dispatcher.ts",
-  "proc/abi/signal-handlers.ts",
-  "proc/abi/temporary-mask.ts",
-  "proc/abi/timers.ts",
-  "proc/abi/transfer.ts",
-  "proc/abi/tty.ts",
-  "proc/abi/waitid.ts",
-  "proc/owner/spawn-action-parse.ts",
-  "proc/supervisor/access.ts",
-  "proc/admission.ts",
   "core/control/cells.ts",
-  "core/control/clock-ticks.ts",
   "core/control/companion-transfer.ts",
   "core/control/park-lane.ts",
   "core/control/signal-restart.ts",
-  "proc/control.ts",
-  "proc/directory.ts",
   "proc/directory/admission.ts",
-  "proc/directory/cpu-slots.ts",
-  "proc/directory/cpu-time.ts",
-  "proc/directory/diagnostic-pool.ts",
-  "proc/directory/memory-pages.ts",
-  "proc/directory/reserved-row.ts",
-  "proc/directory/state.ts",
-  "proc/directory/arbiter.ts",
-  "proc/directory/job-lifetime.ts",
-  "proc/directory/procfs-rows.ts",
-  "proc/filesystem-codec.ts",
-  "proc/identity.ts",
   "proc/outcome.ts",
-  "proc/observation.ts",
-  "proc/pipes.ts",
-  "proc/pipe/blocking.ts",
-  "proc/pipe/control.ts",
-  "proc/pipe/cursor-word.ts",
-  "proc/pipe/epoll.ts",
-  "proc/pipe/handles.ts",
-  "proc/pipe/own-buffers.ts",
-  "proc/pipe/registry.ts",
-  "proc/pipe/reuse.ts",
-  "proc/pipe/ring.ts",
-  "proc/pipe/ring-list.ts",
-  "proc/pipe/shared-pipe.ts",
-  "proc/pipe/source.ts",
-  "vfs/wasi/direct-pipe-cache.ts",
-  "vfs/wasi/relayed-endpoints.ts",
   "proc/signals.ts",
-  "proc/exec.ts",
   "proc/start-errno.ts",
   "proc/start-diagnostic.ts",
   "proc/start-failure.ts",
   "proc/types.ts",
-  "proc/exec-access.ts",
-  "proc/worker-client.ts",
-  "proc/owner/lane.ts",
-  "proc/client/fork.ts",
-  "proc/client/threaded-reserve.ts",
-  "proc/client/completion.ts",
-  "proc/client/exec-access.ts",
-  "proc/owner/client-lane.ts",
-  "proc/owner/request-codec.ts",
-  "proc/owner/continuation/sources.ts",
   "proc/owner/timer-codec.ts",
-  "proc/owner/continuation/sleep-codec.ts",
-  "proc/owner/limits/codec.ts",
-  "proc/owner/thread-codec.ts",
-  "proc/owner/thread-signals/pending.ts",
-  "proc/owner/wire-io.ts",
-  "proc/owner/worker-transport.ts",
-  "proc/owner/attachment.ts",
-  "proc/owner/directory-siblings.ts",
-  "proc/owner/message-types.ts",
-  "proc/owner/service-messages.ts",
-  "proc/owner/proc-operation.ts",
-  "proc/owner/resource-kind.ts",
-  "proc/owner/exact-bindings.ts",
-  "proc/command-transfer.ts",
-  "proc/worker-pipes.ts",
 ]
 
 const transportOnlyModules = new Set(["core/memory-views.ts"])
 
 const roots = [
-  "browser/preview1-worker.ts",
-  "browser/worker.ts",
   "browser/audio/prepare-audio.ts",
   "browser/audio/guest.ts",
   "browser/media/prepare-media.ts",
   "browser/media/guest.ts",
-  "proc/worker-client.ts",
-  "proc/worker-pipes.ts",
 ]
 const views = new Set([
   "Int8Array",
@@ -460,50 +190,11 @@ const authority = new Set([
   "LogicalReader",
   "RingTerminal",
   "Arena",
-  "FilesystemTransportSection",
-  "FilesystemRequestMemory",
-  "FilesystemRequestBuffer",
-  "FilesystemRequestPool",
   "SharedArrayBuffer",
   "TaggedCells",
   "OutcomeCell",
-  "ProcessObserver",
-  "ProcessObservationTransfer",
   "ControlCells",
   "OutcomeWord",
-  "Descriptor",
-  "DescriptorTable",
-  "Resource",
-  "Stream",
-  "OpenDescription",
-  "OpenFileDescription",
-  "WorkerProcessTransport",
-  "WorkerProcessClient",
-  "WorkerProcessMessage",
-  "WorkerDescriptorCodec",
-  "PipeEndpoint",
-  "PipeController",
-  "PipeState",
-  "PipePublicationRegistry",
-  "PipeSpace",
-  "PipeSlot",
-  "PagePool",
-  "PageMap",
-  "Ring",
-  "PipeEndpointHandle",
-  "DirectPipeCache",
-  "InitialPipeMap",
-  "PipePublicationRegistryHandle",
-  "FilesystemConnection",
-  "FilesystemIdentity",
-  "FilesystemReservation",
-  "FilesystemCompletion",
-  "FilesystemClient",
-  "GuestOperationBinding",
-  "OperationBinding",
-  "OperationCells",
-  "OperationWriter",
-  "FilesystemSection",
   "SharedFilesystemState",
 ])
 const nativeOwners = new Set([
@@ -1117,14 +808,6 @@ function finalizeInference(
   node: ast.Node,
   result: Set<string>,
 ): Set<string> {
-  const key = `${relative(context.root, node.getSourceFile().fileName)}:${scopeOf(node)}`
-  if (
-    (ast.isMethodDeclaration(node) || ast.isFunctionDeclaration(node)) &&
-    payloadReturnScopes.has(key)
-  ) {
-    result.delete("#private")
-    result.add("#payload")
-  }
   if (
     !result.has("#payload") &&
     Array.from(result).some((name) => authority.has(name) || views.has(name))
@@ -1138,7 +821,7 @@ function inference(program: ast.Program, root: string) {
   const checker = program.getTypeChecker()
   const context: InferenceContext = { program, checker, root, memo: new Map() }
   return {
-    isLiveTransportCall: createTransportCheck(program, checker, root),
+    isLiveTransportCall: createTransportCheck(checker, root),
     infer: (node: ast.Node | undefined, seen?: Set<ast.Node>) => inferNode(context, node, seen),
     declaration: (node: ast.Node) => declarationAt(checker, node),
     isPrivate: (node: ast.Node) => inferNode(context, node).has("#private"),
@@ -1485,8 +1168,6 @@ function scanNode(node: ast.Node, context: ScanContext): void {
       if (!hasNullPrototype) context.report(literal, "native-conversion")
     })
   if (Object.hasOwn(intrinsicModules, context.path)) return
-  if (context.path === "proc/worker-pipes.ts" && scopeOf(node).split(".")[0] === "WorkerPipeBroker")
-    return
   if (ast.isCallExpression(node) || ast.isNewExpression(node)) scanCall(node, context)
   if (!context.enforceAllRules) return
   if (ast.isArrayBindingPattern(node)) {

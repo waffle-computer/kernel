@@ -17,32 +17,25 @@ function withoutDomWorker(body: string): string {
 }
 
 test("a host with a DOM Worker falls back to one shared default per service", () => {
-  const first = serviceWorkerSource(RuntimeService.Notification, undefined)
-  expect(serviceWorkerSource(RuntimeService.Notification, undefined)).toBe(first)
-  expect(serviceWorkerSource(RuntimeService.Filesystem, undefined)).not.toBe(first)
+  const display = serviceWorkerSource(RuntimeService.Display, undefined)
+  expect(serviceWorkerSource(RuntimeService.Display, undefined)).toBe(display)
   const media = serviceWorkerSource(RuntimeService.Media, undefined)
   expect(serviceWorkerSource(RuntimeService.Media, undefined)).toBe(media)
-  expect(media).not.toBe(first)
+  expect(media).not.toBe(display)
   const given = () => new Worker("data:text/javascript,")
-  expect(serviceWorkerSource(RuntimeService.Notification, given)).toBe(given)
+  expect(serviceWorkerSource(RuntimeService.Display, given)).toBe(given)
 })
 
 test("without a DOM Worker, a missing source names the key and the remedy that supplies it", () => {
   const lines = withoutDomWorker(`
-    console.log(message(() => serviceWorkerSource(RuntimeService.Filesystem, undefined)));
     console.log(message(() => serviceWorkerSource(RuntimeService.Display, undefined)));
     console.log(message(() => serviceWorkerSource(RuntimeService.Media, undefined)));
   `).split("\n")
   expect(lines[0]).toBe(
-    "TypeError: This host has no DOM Worker to start the fs service: pass workers.fs " +
-      "(on Node, workers: nodeWorkers() from @waffle-os/runtime/adapter/node)",
-  )
-  // nodeWorkers() has no display or media entry, so neither error sends the reader there.
-  expect(lines[1]).toBe(
     "TypeError: This host has no DOM Worker to start the display service: the display service is " +
       "browser-only, so pass workers.display as a Worker factory",
   )
-  expect(lines[2]).toBe(
+  expect(lines[1]).toBe(
     "TypeError: This host has no DOM Worker to start the media service: the media service is " +
       "browser-only, so pass workers.media as a Worker factory",
   )
@@ -50,12 +43,11 @@ test("without a DOM Worker, a missing source names the key and the remedy that s
 
 test("without a DOM Worker, a URL source fails with a TypeError and a factory still starts", () => {
   const lines = withoutDomWorker(`
-    console.log(message(() => createModuleWorker("/fs-worker.js")));
+    console.log(message(() => createModuleWorker("/display-worker.js")));
     console.log(message(() => createModuleWorker(() => ({}))));
   `).split("\n")
   expect(lines[0]).toBe(
-    "TypeError: This host has no DOM Worker to start /fs-worker.js: pass a Worker factory " +
-      "(on Node, workers: nodeWorkers() from @waffle-os/runtime/adapter/node)",
+    "TypeError: This host has no DOM Worker to start /display-worker.js: pass a Worker factory",
   )
   expect(lines[1]).toBe("started")
 })

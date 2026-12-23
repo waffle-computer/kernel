@@ -6,7 +6,8 @@ export {
   instantiateLinkPlan,
   type LinkMemberSource,
   type LinkPlanSource,
+  type LinkCalls,
   type LinkHost,
   type LinkedGroup,
 } from "./plan.js"
-export { linkedWorkerHooks, type LinkedWorkerRequest } from "./worker.js"
+export { linkedWorkerHooks, type LinkedWorkerContext, type LinkedWorkerHooks } from "./worker.js"

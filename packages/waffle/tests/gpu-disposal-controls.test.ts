@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
 import { validateDisposalResult } from "./gpu-disposal-browser.js"
 
 function compiled(id: number) {
@@ -424,17 +423,6 @@ test("active disposal rejects retired native calls and result publications", () 
     for (const state of [r.disposal.stopped, r.disposal.after])
       state.audits[1]!.service.fairness.native["2:draw"].count++
   }, "late retired replay or native work")
-})
-test("complete compiled gate discovers active disposal without replacing prior G3 helpers", () => {
-  const source = readFileSync(new URL("./gpu-browser-runner.ts", import.meta.url), "utf8")
-  for (const helper of [
-    "disposalCases",
-    "regrantCases",
-    "admissionCases",
-    "malformedCases",
-    "ownershipCases",
-  ])
-    expect(source).toContain(`await ${helper}(page, url, available)`)
 })
 
 test("active disposal needs a positive shared audit before the expensive held work", () => {

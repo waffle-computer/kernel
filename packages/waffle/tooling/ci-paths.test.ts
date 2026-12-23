@@ -15,16 +15,9 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import {
-  HostCwd,
-  NODE_HOST_CASES,
-  NODE_HOST_LIBC_CASES,
-  NODE_HOST_LIBC_FIXTURES,
-} from "../tests/node-host/cases.ts"
 import "../scripts/wafflify-ci.test.ts"
 import { fullMarker, pushGate, pushWorkflow } from "../../../tools/ci-main-base.ts"
 import { RUST_SDK_SUITES } from "../../../tools/rust-sdk/install.ts"
-import { workerOracleFixtureArgs } from "./test-wasi-libc.ts"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -203,7 +196,6 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
     WAFFLIFY_SELECTED: "false",
     BROWSER_SELECTED: "false",
     LIBC: "false",
-    NODE_HOST: "false",
     LIBC_OR_BROWSER: "false",
     NEED_BROWSER_WASI_SDK: "false",
     PROGRAM_SDK: "false",
@@ -417,8 +409,6 @@ test("browser shards prepare Playwright and gate compiled fixtures on the select
   const fixturePredicates: Record<string, string> = {
     sdk: browserSdk,
     "Install pinned wasi-sdk 35": `${browserSdk} && steps.sdk.outputs.cache-hit != 'true'`,
-    wasmtime: libcOrBrowser,
-    "Add cached Wasmtime to PATH": libcOrBrowser,
     "group-fixture": libcOrBrowser,
     "gpu-fixture": libcOrBrowser,
     "Test the wasm32 source sentinel with the pinned SDK": libcOrBrowser,
@@ -433,9 +423,6 @@ test("browser shards prepare Playwright and gate compiled fixtures on the select
     expect(matches, key).toHaveLength(1)
     expect(matches[0]?.if, key).toBe(predicate)
   }
-  expect(
-    browserWebkitSteps.find((step) => step.uses === "./.github/actions/setup-wasmtime")?.if,
-  ).toBe(`${libcOrBrowser} && steps.wasmtime.outputs.cache-hit != 'true'`)
 })
 
 function runCentralSelect(env: Record<string, string>): Record<string, string> {
@@ -453,7 +440,6 @@ function runCentralSelect(env: Record<string, string>): Record<string, string> {
         P_WAFFLIFY: "false",
         P_BROWSER: "false",
         P_LIBC: "false",
-        P_NODE_HOST: "false",
         P_PROGRAM_SDK: "false",
         P_OUTSIDE_SDK_PROOF: "true",
         P_PROGRAMS: "false",
@@ -499,7 +485,7 @@ test("browser shard selection runs browser-webkit for libc-only, and both for br
     libc_or_browser: "false",
     need_browser_wasi_sdk: "false",
   })
-  // The libc gate runs its fixture in all three engines, so browser-webkit runs and browser-parallel skips.
+  // The C toolchain is checked beside WebKit, so browser-webkit runs and browser-parallel skips.
   const libcOnly = runCentralSelect({ P_LIBC: "true" })
   expect({
     browser: libcOnly.browser,
@@ -599,7 +585,6 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
       "wafflify",
       "browser",
       "libc",
-      "node_host",
       "libc_or_browser",
       "need_browser_wasi_sdk",
       "program_sdk",
@@ -608,37 +593,6 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
     ])
       expect(all[key], `${JSON.stringify(fallbackEnv)}: ${key}`).toBe("true")
   }
-})
-
-test("continuation preparation and matrix inputs select the libc gate and its relay", () => {
-  const inputs = [
-    "crates/Cargo.lock",
-    "crates/Cargo.toml",
-    "crates/wafflify/src/lib.rs",
-    "crates/wafflify-wasm/src/lib.rs",
-    ".github/actions/wafflify-wasm/action.yml",
-    "packages/waffle/scripts/build-wafflify.ts",
-    "packages/waffle/tooling/libc/continuation.ts",
-    "packages/waffle/tests/continuation-fork-tooling.ts",
-    "packages/waffle/tests/continuation-fork-browser.ts",
-    "packages/waffle/tests/continuation-fork-matrix.ts",
-    "packages/waffle/tests/continuation-fork.test.ts",
-    "packages/waffle/tests/continuation-launch.test.ts",
-    "packages/waffle/tests/continuation-release.test.ts",
-    "packages/waffle/tests/runtime-host-sources.ts",
-    "packages/waffle/memory/reservations.ts",
-  ]
-  for (const path of inputs) {
-    expect(selected("libc", path), path).toBe(true)
-    expect(selected("relay", path), path).toBe(true)
-  }
-  const install = browserWebkitSteps.findIndex(
-    (step) => step.uses === "./.github/actions/wafflify-wasm",
-  )
-  const gate = browserWebkitSteps.findIndex((step) => step.run === "bun run test:libc")
-  expect(install).toBeGreaterThanOrEqual(0)
-  expect(gate).toBeGreaterThan(install)
-  expect(browserWebkitSteps[gate]?.if).toBe("needs.artifacts.outputs.libc == 'true'")
 })
 
 test("the packed CMake gate runs with libc and its sysroot cache inputs", () => {
@@ -652,18 +606,8 @@ test("the packed CMake gate runs with libc and its sysroot cache inputs", () => 
     "tools/wasi-cxx-sysroot-outputs.txt",
     "packages/waffle/tooling/libc/test-cmake.ts",
     "packages/waffle/tooling/libc/cmake/simple.cpp",
-  ]) {
+  ])
     expect(selected("libc", path), path).toBe(true)
-    expect(selected("relay", path), path).toBe(true)
-  }
-  for (const cache of ["libc-fixtures", "libc-sysroot"]) {
-    const row = browserWebkitSteps.find(
-      (item) => isRecord(item.with) && item.with.path === "${{ runner.temp }}/" + cache,
-    )
-    const key = String(record(row?.with).key)
-    expect(key).toContain("'packages/waffle/cmake/**'")
-    expect(key).toContain("'tools/wasi-cxx-sysroot-outputs.txt'")
-  }
 })
 
 test("the native WASI command harness and libc profile inputs select libc qualification", () => {
@@ -678,36 +622,21 @@ test("the native WASI command harness and libc profile inputs select libc qualif
   expect(selected("libc", "tools/program-optimize.ts")).toBe(true)
   expect(selected("libc", ".github/actions/program-optimizer/action.yml")).toBe(true)
   expect(selected("libc", "tools/linked-artifacts.ts")).toBe(true)
-  expect(selected("libc", "packages/waffle/tooling/test-wasi-libc.ts")).toBe(true)
-  expect(selected("libc", "packages/waffle/tooling/libc/fixtures.ts")).toBe(true)
-  expect(selected("libc", "packages/waffle/tooling/libc/threads.ts")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/libc-guest-runner.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/tests/fixtures/libc-device.expected")).toBe(true)
-  expect(selected("libc", "packages/waffle/tooling/libc/socket-fixtures.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/scripts/build-rust-sysroot-fixtures.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/scripts/fixture-sysroot.ts")).toBe(true)
-  // The Rust bundle in the libc fixture cache is keyed on its thread source and toolchain pins.
   for (const path of ["packages/waffle/tests/fixtures/threads.rs", "rust-toolchain.toml"])
     expect(selected("libc", path), path).toBe(true)
-  expect(selected("libc", "packages/waffle/tooling/vfs-guest.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/scripts/wasi-libc.json")).toBe(true)
   expect(selected("libc", "packages/waffle/scripts/build-wasi-libc.sh")).toBe(true)
   expect(selected("libc", "packages/waffle/tests/fixtures/signal-guest.c")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/signal-libc.test.ts")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/signal-libc-runtime.ts")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/signal-libc-tooling.ts")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/signal-libc-browser-runner.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/tests/fixtures/wasi-command-guest.c")).toBe(true)
   expect(selected("libc", "packages/waffle/tests/fixtures/command-cwd-guest.c")).toBe(true)
   expect(selected("libc", "packages/waffle/tests/fixtures/command-cwd-rust.rs")).toBe(true)
   expect(selected("libc", "packages/waffle/tests/fixtures/libc-sjlj.c")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fork-libc.test.ts")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fork-libc-tooling.ts")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/fork-libc-browser-runner.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/tests/fixtures/libc-fork-s2q.c")).toBe(true)
   expect(selected("libc", "packages/waffle/tests/fixtures/libc-fork-wrapper.c")).toBe(true)
   expect(selected("libc", "packages/waffle/tests/fixtures/libc-fork-start-command.c")).toBe(true)
-  expect(selected("libc", "packages/waffle/tests/sockets-libc.test.ts")).toBe(true)
   expect(selected("libc", "packages/waffle/tests/fixtures/libc-sockets.c")).toBe(true)
   expect(selected("libc", "packages/waffle/tests/fixtures/libc-sockets-stock.c")).toBe(true)
   for (const group of ["libc", "program_sdk"]) {
@@ -721,69 +650,21 @@ test("the native WASI command harness and libc profile inputs select libc qualif
   expect(record(sdkToolTests?.env).WASI_SDK_PATH).toBe(
     "${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux",
   )
-  const fixturesCache = browserWebkitSteps.find((step) => step.id === "fixtures")
-  const fixturesKey = String(record(fixturesCache?.with).key)
-  // Every byte-producing input must reach the key, directly or through a fixture source glob.
-  const keyInputs = Array.from(
-    fixturesKey.match(/hashFiles\((.*)\)/)?.[1]?.matchAll(/'([^']+)'/g) ?? [],
-    (match) => match[1]!,
-  )
-  for (const input of [
-    "packages/waffle/tests/fixtures/libc-process.c",
-    "packages/waffle/tests/fixtures/libc-proc-threads.c",
-    "packages/waffle/tests/fixtures/libc-device.c",
-    "packages/waffle/tooling/libc/fixtures.ts",
-    "packages/waffle/tooling/libc/threads.ts",
-    "packages/waffle/tooling/libc/socket-fixtures.ts",
-    "packages/waffle/tests/fixtures/libc-cloexec-stock.c",
-    "packages/waffle/tests/fixtures/libc-posix-wiring.c",
-    "packages/waffle/tests/fixtures/libc-sjlj.c",
-    "packages/waffle/tests/fixtures/libc-fixture.h",
-    "packages/waffle/tests/fixtures/pipe-bytes.h",
-    "packages/waffle/tests/fixtures/signal-guest.c",
-    "packages/waffle/tests/fixtures/abort-guest.c",
-    "packages/waffle/tests/signal-libc-runtime.ts",
-    "packages/waffle/tests/signal-libc-tooling.ts",
-    ".github/actions/program-optimizer/action.yml",
-    "packages/waffle/tests/fixtures/libc-udp.c",
-    "packages/waffle/tests/fixtures/tty-libc-guest.c",
-    "tools/program-fork-verifier.ts",
-    "tools/program-fork-wasm.ts",
-    "packages/waffle/tests/fixtures/libc-fork-s2q.c",
-    "packages/waffle/tests/fixtures/libc-fork-wrapper.c",
-    "packages/waffle/tests/fixtures/libc-fork-start-command.c",
-    "packages/waffle/tests/fork-libc-tooling.ts",
-    "packages/waffle/tests/continuation-fork-tooling.ts",
-    "packages/waffle/tests/fixtures/continuation-fork.c",
-    "packages/waffle/tests/fixtures/continuation-fork-memory.h",
-    "packages/waffle/tests/fixtures/libc-sockets.c",
-    "packages/waffle/tests/fixtures/libc-sockets-stock.c",
-    "packages/waffle/scripts/build-rust-sysroot-fixtures.ts",
-    "packages/waffle/scripts/fixture-sysroot.ts",
-    "packages/waffle/tests/fixtures/command-cwd-rust.rs",
-    "packages/waffle/tests/fixtures/threads.rs",
-    "rust-toolchain.toml",
-  ]) {
-    expect(
-      keyInputs.some((pattern) => new Glob(pattern).match(input)),
-      input,
-    ).toBe(true)
-  }
-  expect(fixturesKey).toContain("-rust1.98.1-")
 })
 
 for (const name of ["browser", "libc"]) {
   test(`${name} selects runtime, dependency and workflow inputs`, () => {
     for (const path of [
-      "packages/waffle/core/wasi.ts",
+      "packages/waffle/kernel/abi/imports.ts",
+      "packages/waffle/store/log.ts",
+      "lab/fs/kernel.ts",
       "packages/waffle/core/memory-views.ts",
-      "packages/waffle/vfs/engine.ts",
-      "packages/waffle/proc/abi.ts",
+      "packages/waffle/vfs/errno.ts",
+      "packages/waffle/proc/signals.ts",
       "packages/waffle/interrupt/rewriter.ts",
-      "packages/waffle/browser/net/host.ts",
+      "packages/waffle/browser/net/outbound.ts",
       "packages/waffle/index.ts",
       "packages/waffle/runtime.ts",
-      "packages/waffle/runtime/capabilities.ts",
       "package.json",
       "bun.lock",
       ".github/workflows/ci.yml",
@@ -806,66 +687,17 @@ for (const name of ["browser", "libc"]) {
   })
 }
 
-test("relay consumers download one executable fixture before their gates", () => {
-  for (const path of [
-    "packages/waffle/tests/network-relay-browser-runner.ts",
-    "packages/waffle/tests/network-relay-worker.ts",
-    "packages/waffle/tests/fixtures/preview1-relay.wat",
-    "packages/waffle-relay/src/tcp-client.ts",
-    "packages/waffle-relay/package.json",
-    "packages/waffle-relay/server/src/main.rs",
-    "packages/waffle-relay/conformance/launcher.ts",
-    "packages/waffle-relay/scripts/build-server.ts",
-  ])
-    expect(selected("browser", path), path).toBe(true)
-  // The relay libc tests (DNS and UDP) and both halves of the relay routes they go through.
-  for (const path of [
-    "packages/waffle/tests/dns-relay-libc.test.ts",
-    "packages/waffle/tests/udp-relay-libc.test.ts",
-    "packages/waffle/tests/udp-relay-browser-runner.ts",
-    "packages/waffle/tests/public-loopback.ts",
-    "packages/waffle-relay/src/udp-websocket.ts",
-    "packages/waffle-relay/server/src/udp/association.rs",
-    "packages/waffle-relay/src/dns-exchange.ts",
-    "packages/waffle-relay/src/tcp-client.ts",
-    "packages/waffle-relay/src/node-fetch.ts",
-    "packages/waffle-relay/src/token.ts",
-    "packages/waffle-relay/server/src/dns/mod.rs",
-    "packages/waffle-relay/server/src/dns/scope.rs",
-    "packages/waffle-relay/server/src/resolver.rs",
-    "packages/waffle-relay/server/src/chain.rs",
-    "packages/waffle-relay/server/src/server.rs",
-    "packages/waffle-relay/server/src/address.rs",
-    "packages/waffle-relay/server/Cargo.lock",
-    "packages/waffle-relay/src/tcp-async.ts",
-    "packages/waffle-relay/conformance/launcher.ts",
-    "packages/waffle-relay/conformance/launchers/native.ts",
-  ])
-    expect(selected("libc", path), path).toBe(true)
-  // The WebKit job installs the staged binary for every libc or browser run instead of leaving
-  // test:libc to build it again. Python-only runs need no relay, which artifacts may not stage.
-  expect(browserWebkitJob.if).toContain("needs.artifacts.outputs.libc_or_browser == 'true'")
-  for (const name of ["Install native relay fixture", "Make the relay fixture executable"])
-    expect(browserWebkitSteps.find((step) => step.name === name)?.if, name).toBe(
-      "needs.artifacts.outputs.libc_or_browser == 'true'",
-    )
-  for (const [job, steps, command] of [
-    [core, coreSteps, "bun run relay:check"],
-    [browserParallelJob, browserParallelSteps, "bun run test:browser"],
-    [browserWebkitJob, browserWebkitSteps, "bun run test:browser"],
-    // tests/dns-relay-libc.test.ts and tests/udp-relay-libc.test.ts go through the native relay.
-    [browserWebkitJob, browserWebkitSteps, "bun run test:libc"],
-  ] as const) {
-    expect(job.needs).toEqual(job === core ? ["classify", "artifacts"] : "artifacts")
-    const downloaded = steps.findIndex((step) => step.name === "Install native relay fixture")
-    const executable = steps.findIndex((step) => step.name === "Make the relay fixture executable")
-    const gate = steps.findIndex((step) => stringField(step.run).startsWith(command))
-    expect(downloaded).toBeGreaterThanOrEqual(0)
-    expect(record(steps[downloaded]?.with).name).toBe("waffle-relay-x86_64-linux-musl")
-    expect(executable).toBeGreaterThan(downloaded)
-    expect(String(steps[executable]?.run)).toContain("WAFFLE_RELAY_SERVER_BIN=$binary")
-    expect(gate).toBeGreaterThan(executable)
-  }
+test("Core downloads one executable relay fixture before the relay checks", () => {
+  const downloaded = coreSteps.findIndex((step) => step.name === "Install native relay fixture")
+  const executable = coreSteps.findIndex(
+    (step) => step.name === "Make the relay fixture executable",
+  )
+  const gate = coreSteps.findIndex((step) => step.run === "bun run relay:check")
+  expect(downloaded).toBeGreaterThanOrEqual(0)
+  expect(record(coreSteps[downloaded]?.with).name).toBe("waffle-relay-x86_64-linux-musl")
+  expect(executable).toBeGreaterThan(downloaded)
+  expect(String(coreSteps[executable]?.run)).toContain("WAFFLE_RELAY_SERVER_BIN=$binary")
+  expect(gate).toBeGreaterThan(executable)
 })
 
 const consumerFilters = ["program_sdk", "browser", "libc"] as const
@@ -891,9 +723,6 @@ test("shared workflow inputs select the gates that consume them", () => {
     ])
       expect(selected(name, path), `${name}: ${path}`).toBe(true)
   }
-  expect(selected("libc", ".github/actions/setup-wasmtime/action.yml")).toBe(true)
-  for (const name of ["program_sdk", "browser"])
-    expect(selected(name, ".github/actions/setup-wasmtime/action.yml"), name).toBe(false)
   expect(selected("program_sdk", "tools/program-wasi-command.ts")).toBe(true)
   for (const runner of [
     "tools/program-wasi-kernel.ts",
@@ -1162,27 +991,21 @@ test("browser selects runners, shared controls and guest fixtures", () => {
     "packages/waffle/scripts/owned-command.ts",
     "packages/waffle/scripts/build-memory-group-fixture.ts",
     "packages/waffle/tooling/build-gpu-fixture.ts",
-    "packages/waffle/tests/gpu-browser-runner.ts",
     "packages/waffle/tests/gpu-native-browser-runner.ts",
-    "packages/waffle/tests/gpu-present-browser-runner.ts",
-    "packages/waffle/tests/gpu-async-browser-runner.ts",
+    "packages/waffle/tests/kernel/run.ts",
+    "packages/waffle/tests/kernel/runner/suites.ts",
+    "packages/waffle/tests/programs/case.ts",
     "packages/waffle/tests/page-runner/browser-controls-runner.ts",
     "packages/waffle/tests/page-runner/browser-controls-suite.ts",
-    "packages/waffle/tests/page-runner/gpu-async-controls-runner.ts",
-    "packages/waffle/tests/threads-runtime-browser-runner.ts",
-    "packages/waffle/tests/operation-diagnostics-browser-runner.ts",
-    "packages/waffle/tests/fixtures/operation-page.ts",
-    "packages/waffle/tests/fixtures/operation-observer-worker.ts",
     "packages/waffle/tests/fixtures/threads.rs",
     "packages/waffle/tests/fixtures/command-cwd-rust.rs",
     "packages/waffle/scripts/build-rust-sysroot-fixtures.ts",
-    "packages/waffle/scripts/build-c-thread-fixture.ts",
     "packages/waffle/scripts/fixture-sysroot.ts",
     "packages/waffle/scripts/wasi-libc.json",
     "tools/wasi-libc-install.ts",
     "tools/tar-gz.ts",
     "tools/ci-release-download.ts",
-    "packages/waffle/browser/process-broker/threads/launch.ts",
+    "packages/waffle/browser/display/service-worker.ts",
     "packages/waffle/memory/reservations.ts",
     "packages/waffle/group/state.ts",
     "packages/waffle/link/code.ts",
@@ -1192,37 +1015,16 @@ test("browser selects runners, shared controls and guest fixtures", () => {
     expect(selected("browser", path), path).toBe(true)
 })
 
-test("both browser shards share the browser-rust-cache key, paths and inputs with restore-only parallel", () => {
+test("the WebKit job builds and checks the Rust sysroot bundle, cached by its inputs", () => {
   const browser = "needs.artifacts.outputs.browser == 'true'"
-  const producer = record(browserWebkitSteps.find((step) => step.id === "browser-rust-cache"))
-  const consumer = record(browserParallelSteps.find((step) => step.id === "browser-rust-cache"))
-  expect(producer.uses).toBe("actions/cache@v4")
-  expect(consumer.uses).toBe("actions/cache/restore@v4")
-  for (const step of [producer, consumer]) {
-    expect(step.if).toBe(browser)
-    expect(record(step.with).key).toBe(record(producer.with).key)
-    expect(record(step.with).path).toBe(record(producer.with).path)
-  }
-  const key = String(record(producer.with).key)
-  expect(key).toContain("p1-false-thr-true-v1-")
-  expect(key).toContain("'rust-toolchain.toml'")
-})
-
-test("both browser shards run the thread runner on one Rust sysroot bundle, cached by its inputs", () => {
-  const browser = "needs.artifacts.outputs.browser == 'true'"
-  const bundle = "${{ runner.temp }}/rust-sysroot-fixtures"
-  const [producer, consumer] = [browserWebkitSteps, browserParallelSteps].map((steps) =>
-    record(steps.find((step) => step.id === "rust-sysroot-fixtures")),
-  )
-  // WebKit owns the cache entry; Chromium and Firefox only restore it.
-  expect(producer?.uses).toBe("actions/cache@v4")
-  expect(consumer?.uses).toBe("actions/cache/restore@v4")
-  for (const step of [producer, consumer]) {
-    expect(step?.if).toBe(browser)
-    expect(record(step?.with).path).toBe(bundle)
-    expect(record(step?.with).key).toBe(record(producer?.with).key)
-  }
-  const key = String(record(producer?.with).key)
+  const toolchain = record(browserWebkitSteps.find((step) => step.id === "browser-rust-cache"))
+  expect(toolchain.uses).toBe("actions/cache@v4")
+  expect(toolchain.if).toBe(browser)
+  expect(String(record(toolchain.with).key)).toContain("'rust-toolchain.toml'")
+  const bundle = record(browserWebkitSteps.find((step) => step.id === "rust-sysroot-fixtures"))
+  expect(bundle.if).toBe(browser)
+  expect(record(bundle.with).path).toBe("${{ runner.temp }}/rust-sysroot-fixtures")
+  const key = String(record(bundle.with).key)
   for (const input of [
     "packages/waffle/scripts/build-rust-sysroot-fixtures.ts",
     "packages/waffle/scripts/fixture-sysroot.ts",
@@ -1232,19 +1034,41 @@ test("both browser shards run the thread runner on one Rust sysroot bundle, cach
     "rust-toolchain.toml",
   ])
     expect(key, input).toContain(`'${input}'`)
-  for (const steps of [browserWebkitSteps, browserParallelSteps]) {
-    const runs = steps.filter((step) =>
-      stringField(step.run).includes("scripts/build-rust-sysroot-fixtures.ts"),
-    )
-    expect(runs.map((step) => step.if)).toEqual([
-      `${browser} && steps.rust-sysroot-fixtures.outputs.cache-hit != 'true'`,
-      browser,
-    ])
-    expect(stringField(runs[1]?.run)).toContain('"$RUNNER_TEMP/rust-sysroot-fixtures" --verify')
-    const matrix = steps.find((step) => step.id === "browser-tests")
-    expect(record(matrix?.env).THREAD_FIXTURE_DIR).toBe(bundle)
-    expect(steps.indexOf(runs[1]!)).toBeLessThan(steps.indexOf(record(matrix)))
+  const runs = browserWebkitSteps.filter((step) =>
+    stringField(step.run).includes("scripts/build-rust-sysroot-fixtures.ts"),
+  )
+  expect(runs.map((step) => step.if)).toEqual([
+    `${browser} && steps.rust-sysroot-fixtures.outputs.cache-hit != 'true'`,
+    browser,
+  ])
+  expect(stringField(runs[1]?.run)).toContain('"$RUNNER_TEMP/rust-sysroot-fixtures" --verify')
+})
+
+/** Which engines each browser job runs the kernel's tests in. */
+const kernelRuns = [
+  ["browser-parallel", browserParallelSteps, "chromium,firefox"],
+  ["browser-webkit", browserWebkitSteps, "webkit,bun"],
+] as const
+
+test("the two browser jobs run the kernel's tests in every engine and in Bun", () => {
+  for (const [label, steps, engines] of kernelRuns) {
+    const command = `bun tests/kernel/run.ts change ${engines} new --side-by-side 2`
+    const at = steps.findIndex((step) => step.run === command)
+    const step = record(steps[at])
+    expect(step.if, label).toBe("needs.artifacts.outputs.browser == 'true'")
+    expect(step["working-directory"], label).toBe("packages/waffle")
+    expect(step["continue-on-error"], label).toBeUndefined()
+    const before = steps.slice(0, at)
+    const sdk = record(before.find((item) => item.id === "sdk"))
+    expect(record(step.env).WASI_SDK_PATH, label).toBe(record(sdk.with).path)
+    for (const action of ["wafflify-wasm", "wasi-libc-cache", "playwright-browsers"])
+      expect(
+        before.some((item) => item.uses === `./.github/actions/${action}`),
+        `${label}: ${action}`,
+      ).toBe(true)
   }
+  const runner = importClosure(["packages/waffle/tests/kernel/run.ts"], { dynamic: false })
+  expect(runner.filter((path) => !selected("browser", path))).toEqual([])
 })
 
 /** Where a job puts the one archive the artifacts job packs. */
@@ -1254,17 +1078,14 @@ const isArchiveDownload = (step: Record<string, unknown>) =>
   step.uses === "actions/download-artifact@v4" &&
   record(step.with).path === "${{ runner.temp }}/runtime-archive"
 
-/** What installs the packed runtime in CI. The serial browser group runs the asset recovery check. */
+/** What installs the packed runtime in CI. */
 const archiveCommands = [
   "bun run pack:check",
   "scripts/test-installed.ts",
-  "test:node-host",
-  "bun run test:libc",
   "tooling/libc/program-sdk-smoke.ts",
 ]
 const usesArchive = (step: Record<string, unknown>) =>
-  archiveCommands.some((command) => stringField(step.run).includes(command)) ||
-  (isRecord(step.env) && step.env.WAFFLE_BROWSER_GROUP === "serial")
+  archiveCommands.some((command) => stringField(step.run).includes(command))
 
 /** What decides the bytes of the packed runtime, besides the runtime's own source. */
 const packers = [
@@ -1293,10 +1114,9 @@ test("one job packs the published runtime and the jobs that check it share that 
   // A rerun of one job has a new attempt number and the old archive.
   expect(String(record(upload.with).name)).not.toContain("run_attempt")
   for (const [label, steps, consumers] of [
-    ["core", coreSteps, 3],
+    ["core", coreSteps, 1],
     ["program-smoke", programSmokeSteps, 1],
     ["browser-parallel", browserParallelSteps, 1],
-    ["browser-webkit", browserWebkitSteps, 2],
   ] as const) {
     const [download, ...others] = steps.filter(isArchiveDownload)
     expect(others, label).toEqual([])
@@ -1317,13 +1137,10 @@ test("checks of the published package take the shared archive, and two others pa
     readFileSync(join(repositoryRoot, "packages/waffle", path), "utf8")
   for (const path of [
     "scripts/test-installed.ts",
-    "tests/asset-load-recovery-browser-runner.ts",
-    "tests/node-host/conformance.ts",
     "tooling/libc/program-sdk-smoke.ts",
     "tooling/tarball-smoke.ts",
   ])
     expect(source(path), path).toContain("await runtimeArchive(")
-  expect(source("tooling/test-wasi-libc.ts")).toContain('"tests/node-host/conformance.ts"')
   // These test the build tools and the relay, not the rewrite, so they pack Git source.
   for (const path of [
     "tests/program-build-tools.test.ts",
@@ -1333,11 +1150,11 @@ test("checks of the published package take the shared archive, and two others pa
 })
 
 test("a change to the packer runs every job that installs the package", () => {
-  for (const filter of ["browser", "libc", "node_host", "program_sdk"])
+  for (const filter of ["browser", "libc", "program_sdk"])
     for (const path of packers) expect(selected(filter, path), `${filter} ${path}`).toBe(true)
 })
 
-test("the installed package runs the storage, socket, GPU and audio browser suites", () => {
+test("the installed package runs the audio browser suite", () => {
   const installed = browserParallelSteps.find((step) =>
     stringField(step.run).includes("packages/waffle/scripts/test-installed.ts"),
   )
@@ -1345,16 +1162,9 @@ test("the installed package runs the storage, socket, GPU and audio browser suit
   expect(run).toContain("bun scripts/test-browser.ts --engine chromium")
   const filters = Array.from(run.matchAll(/--filter (\S+)/g), ([, filter]) => filter)
   const runners = readFileSync(new URL("../scripts/test-browser.ts", import.meta.url), "utf8")
-  expect(filters).toEqual([
-    "storage-browser",
-    "network-browser",
-    "gpu-browser",
-    "audio-browser",
-    "vite-audio-media",
-  ])
+  expect(filters).toEqual(["audio-browser"])
   for (const filter of filters) expect(runners).toContain(`/${filter}`)
   expect(record(installed?.env).RUNTIME_ARCHIVE).toBe(runtimeArchive)
-  expect(record(installed?.env).GPU_FIXTURE_DIR).toBe("${{ runner.temp }}/gpu-fixture")
   expect(installed?.if).toBe("needs.artifacts.outputs.browser == 'true'")
   expect(installed?.["continue-on-error"]).toBeUndefined()
 })
@@ -1374,13 +1184,6 @@ test("browser shards partition the complete matrix into parallel and serial grou
   expect(parallelTest?.["continue-on-error"]).toBeUndefined()
   expect(record(parallelTest?.env).DEBUG).toBeUndefined()
   expect(record(parallelTest?.env).WAFFLE_BROWSER_GROUP).toBe("parallel")
-  expect(record(parallelTest?.env).GPU_FIXTURE_DIR).toBe("${{ runner.temp }}/gpu-fixture")
-  expect(record(parallelTest?.env).MEMORY_GROUP_FIXTURE_DIR).toBe(
-    "${{ runner.temp }}/memory-group-fixture",
-  )
-  expect(record(parallelTest?.env).THREAD_FIXTURE_DIR).toBe(
-    "${{ runner.temp }}/rust-sysroot-fixtures",
-  )
   const parallelUpload = artifactStep(browserParallelSteps, parallelProtocolPath)
   expect(parallelUpload.if).toBe("failure() && needs.artifacts.outputs.browser == 'true'")
   expect(record(parallelUpload.with).name).toBe(
@@ -1398,13 +1201,6 @@ test("browser shards partition the complete matrix into parallel and serial grou
   expect(webkitTest?.["continue-on-error"]).toBeUndefined()
   expect(record(webkitTest?.env).DEBUG).toBeUndefined()
   expect(record(webkitTest?.env).WAFFLE_BROWSER_GROUP).toBe("serial")
-  expect(record(webkitTest?.env).GPU_FIXTURE_DIR).toBe("${{ runner.temp }}/gpu-fixture")
-  expect(record(webkitTest?.env).MEMORY_GROUP_FIXTURE_DIR).toBe(
-    "${{ runner.temp }}/memory-group-fixture",
-  )
-  expect(record(webkitTest?.env).THREAD_FIXTURE_DIR).toBe(
-    "${{ runner.temp }}/rust-sysroot-fixtures",
-  )
   const result = "${{ runner.temp }}/browser-controls-results.json"
   expect(record(webkitTest?.env).BROWSER_CONTROLS_RESULT).toBe(result)
 
@@ -1615,12 +1411,12 @@ test("Bun cache, workspace install and package checks run once in order", () => 
   expect(record(smoke?.env).TMPDIR).toBe("${{ runner.temp }}")
   expect(coreSteps.filter((step) => step.name === packageTestsStepName)).toHaveLength(1)
   expect(String(coreSteps[tests]?.run)).toContain(
-    "args=(./tests --parallel=4 --timings=.build/unit-test-timings.json --update-timings)",
+    "./tests --parallel=4 --timings=.build/unit-test-timings.json --update-timings",
   )
   expect(String(coreSteps[tests]?.run)).toContain(
     "bun packages/waffle/tooling/test-stall/reporter.ts",
   )
-  expect(String(coreSteps[tests]?.run)).toContain("&& bun run test:ci")
+  expect(String(coreSteps[tests]?.run)).toContain("bun run test:ci")
   // program-smoke restores the Bun cache read-only and bootstraps the workspace independently.
   const smokeBunRestore = programSmokeSteps.filter(
     (step) =>
@@ -1664,13 +1460,13 @@ function selectChanges(...changes: string[]) {
   return runCentralSelect(env)
 }
 
-test("program-smoke runs for SDK, runtime and live smoke inputs", () => {
+test("program-smoke runs for SDK and runtime inputs", () => {
   const smoke = "packages/waffle/tooling/libc/program-sdk-smoke.ts"
   for (const path of [
     smoke,
     "packages/waffle/tooling/fixtures/program-sdk-consumer.ts",
-    "tools/program-release-smoke.ts",
-    "tools/program-release-smoke.test.ts",
+    "tools/program-release.ts",
+    "tools/program-release.test.ts",
     "tools/program-optimize.test.ts",
     "tools/program-wafflify.test.ts",
     "tools/wasi-artifact-fixture.ts",
@@ -1681,8 +1477,9 @@ test("program-smoke runs for SDK, runtime and live smoke inputs", () => {
     "tools/cargo-about.ts",
     "packages/waffle/runtime.ts",
     "packages/waffle/index.ts",
-    "packages/waffle/browser/net/namespace.ts",
-    "packages/waffle/tests/threads-guest-module.ts",
+    "packages/waffle/browser/net/outbound.ts",
+    "packages/waffle/kernel/abi/imports.ts",
+    "tools/threads-guest-module.ts",
     "tools/program-symbols-fixture.ts",
     "tools/fixtures/stock-process.c",
     "tools/fixtures/threaded-fork-roots.c",
@@ -1705,16 +1502,12 @@ test("program-smoke runs for SDK, runtime and live smoke inputs", () => {
   const sdkSuites = String(rootScripts["test:program-sdk"])
     .split(/\s+/)
     .filter((token) => token.endsWith(".test.ts"))
-  const sdkClosure = importClosure(
-    sdkSuites.concat([smoke, "tools/program-release-smoke.ts", "tools/wafflify-companions.ts"]),
-  )
+  const sdkClosure = importClosure(sdkSuites.concat([smoke, "tools/wafflify-companions.ts"]))
   for (const path of sdkClosure) expect(selected("program_sdk", path), path).toBe(true)
 
   const check = programSmokeSteps.find((step) => step.run === `bun ${smoke} --with-c-build`)
   expect(check).toBeDefined()
   expect(record(check?.env).WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux")
-  const liveSmoke = programSmokeSteps.find((step) => step.run === "bun run smoke:programs")
-  expect(liveSmoke).toBeDefined()
   const companions = "bun tools/wafflify-companions.ts programs"
   const companionStep = programSmokeSteps.findIndex((step) => step.run === companions)
   const sdkTests = programSmokeSteps.find((step) => step.run === "bun run test:program-sdk")
@@ -1808,8 +1601,8 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
     ["core:test:sim", simulatorTests],
     ["program-smoke", programSdkTests],
     ["wafflify", wafflifyTests],
-    ["rust-sdk:test:rust-sdk", RUST_SDK_SUITES],
     ["browser-webkit:test:wayland-sdk", waylandSdkTests],
+    ["rust-sdk:test:rust-sdk", RUST_SDK_SUITES],
   ]
   const owners = new Map<string, string>()
   for (const [bucket, files] of buckets) {
@@ -1945,29 +1738,7 @@ const lifecycleSuites: Readonly<Record<string, readonly string[]>> = {
   ".": ["test:browser"],
   "packages/waffle": ["test:browser"],
 }
-const cppRunner = "packages/waffle/tests/cpp-conformance/runner.ts"
-const pthreadRunner = "packages/waffle/tests/pthread-conformance/runner.ts"
 
-/**
- * Directly launched runners that take their scratch from a variable of their own. Every other
- * runner needs STORAGE_SCRATCH_ROOT. An import closure cannot decide this: shared helpers such as
- * tests/isolated-page-runner.ts import the lifecycle and pass it their own root, so nearly every
- * runner's closure reaches it.
- */
-const ownScratchRoots: Readonly<Record<string, string>> = {
-  [cppRunner]: "WASI_LIBC_SCRATCH_ROOT",
-  [pthreadRunner]: "PROCESS_SCRATCH_ROOT",
-  "packages/waffle/tests/c-threads-runtime-browser-runner.ts": "PROCESS_SCRATCH_ROOT",
-  "packages/waffle/tests/dns-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
-  "packages/waffle/tests/fork-libc-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
-  "packages/waffle/tests/large-memory-browser-runner.ts": "PROCESS_SCRATCH_ROOT",
-  "packages/waffle/tests/libc-fixture-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
-  "packages/waffle/tests/linux-parity-libc-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
-  "packages/waffle/tests/popen-libc-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
-  "packages/waffle/tests/signal-libc-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
-  "packages/waffle/tests/udp-egress-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
-  "packages/waffle/tests/udp-relay-browser-runner.ts": "WASI_LIBC_SCRATCH_ROOT",
-}
 const RUNNER_ENTRY = /-browser-runner\.ts$/
 
 /** One `bun` invocation in a step: the directory it runs in and the script or file it starts. */
@@ -2014,23 +1785,15 @@ function bunLaunches(step: Readonly<Record<string, unknown>>): BunLaunch[] {
   )
 }
 
-/** The variable a launch's browser scratch comes from, or undefined when it starts no runner. */
-function scratchVariable(launch: BunLaunch): string | undefined {
-  if (launch.file !== undefined) {
-    const path = join(launch.cwd, launch.file)
-    if (Object.hasOwn(ownScratchRoots, path)) return ownScratchRoots[path]
-    return RUNNER_ENTRY.test(`/${path}`) ? "STORAGE_SCRATCH_ROOT" : undefined
-  }
+/** Whether a launch starts browser runners, which take their scratch from STORAGE_SCRATCH_ROOT. */
+function startsRunners(launch: BunLaunch): boolean {
+  if (launch.file !== undefined) return RUNNER_ENTRY.test(`/${join(launch.cwd, launch.file)}`)
   const suites = lifecycleSuites[launch.cwd] ?? []
   return launch.script !== undefined && suites.includes(launch.script)
-    ? "STORAGE_SCRATCH_ROOT"
-    : undefined
 }
 
-/** The scratch variables a step's browser runners read. */
-function scratchVariables(step: Readonly<Record<string, unknown>>): string[] {
-  return bunLaunches(step).flatMap((launch) => scratchVariable(launch) ?? [])
-}
+const needsScratch = (step: Readonly<Record<string, unknown>>): boolean =>
+  bunLaunches(step).some(startsRunners)
 
 function workflowSteps() {
   return Object.values(jobs).flatMap((job) => {
@@ -2039,122 +1802,6 @@ function workflowSteps() {
   })
 }
 
-test("C++20 runs in the libc gate with both targets and the pinned yaml-cpp archive", () => {
-  const directory = dirname(cppRunner)
-  const sources = readdirSync(join(repositoryRoot, directory)).map((file) => join(directory, file))
-  const inputs = sources.concat(importClosure([cppRunner], { dynamic: false }), [
-    "packages/waffle/cmake/waffle-toolchain.cmake",
-    "packages/waffle/scripts/wasi-libc.json",
-    "packages/waffle/scripts/build-wasi-libc.sh",
-  ])
-  expect(inputs.filter((path) => !selected("libc", path))).toEqual([])
-  const runs = workflowSteps().filter((step) => step.run === `bun ${cppRunner}`)
-  expect(runs).toHaveLength(1)
-  const step = runs[0]!
-  expect(step.if).toBe("needs.artifacts.outputs.libc == 'true'")
-  expect(scratchVariables(step)).toEqual(["WASI_LIBC_SCRATCH_ROOT"])
-  const env = record(step.env)
-  expect(env.WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux")
-  const index = browserWebkitSteps.indexOf(step)
-  expect(index).toBeGreaterThan(0)
-  const before = browserWebkitSteps.slice(0, index)
-  for (const action of [
-    "release-downloads",
-    "wafflify-wasm",
-    "program-optimizer",
-    "playwright-browsers",
-  ])
-    expect(
-      before.some((row) => row.uses === "./.github/actions/" + action),
-      action,
-    ).toBe(true)
-  const cache = before.find((row) => row.id === "cpp-fixtures")
-  expect(cache?.uses).toBe("actions/cache@v4")
-  expect(cache?.if).toBe(step.if)
-  const options = record(cache?.with)
-  expect(options.path).toBe(env.CPP_FIXTURE_CACHE)
-  expect(env.CPP_FIXTURE_CACHE_HIT).toBe("${{ steps.cpp-fixtures.outputs.cache-hit }}")
-  for (const input of [
-    "env.WASI_SDK_SHA256",
-    "steps.cpp-tools.outputs.version",
-    directory + "/**",
-    "packages/waffle/cmake/**",
-    "packages/waffle/scripts/wasi-libc.json",
-    "packages/waffle/scripts/fixture-sysroot.ts",
-    "packages/waffle/tooling/libc/packed-toolchain.ts",
-    "tools/ci-release-download.ts",
-    "tools/wasi-libc-install.ts",
-  ])
-    expect(options.key).toContain(input)
-})
-
-test("the pthread matrix selects the browser job for the native and Wasm fixture inputs", () => {
-  const sources = [
-    "packages/waffle/tests/pthread-conformance/fixture.h",
-    "packages/waffle/tests/pthread-conformance/exit.c",
-    "packages/waffle/tests/pthread-conformance/exit-only.c",
-    "packages/waffle/tests/pthread-conformance/sync.c",
-    "packages/waffle/tests/pthread-conformance/io.c",
-    "packages/waffle/tests/pthread-conformance/process.c",
-    "packages/waffle/tests/fixtures/libc-fixture.h",
-    "packages/waffle/scripts/build-wasi-libc.sh",
-    "packages/waffle/scripts/wasi-libc.json",
-  ]
-  const imports = importClosure([pthreadRunner], { dynamic: false })
-  expect(imports).toContain("packages/waffle/tests/pthread-conformance/page.ts")
-  expect(imports).toContain("packages/waffle/scripts/fixture-sysroot.ts")
-  for (const path of sources.concat(imports)) expect(selected("browser", path), path).toBe(true)
-})
-
-test("the pthread matrix splits engines across browser shards with one shared fixture cache", () => {
-  const runs = workflowSteps().filter((step) =>
-    bunLaunches(step).some(({ cwd, file }) => file && join(cwd, file) === pthreadRunner),
-  )
-  expect(runs).toHaveLength(2)
-  const [parallelStep, webkitStep] = runs
-  expect(browserParallelSteps).toContain(parallelStep!)
-  expect(browserWebkitSteps).toContain(webkitStep!)
-  expect(parallelStep?.run).toBe(`bun ${pthreadRunner} --no-bun --engines chromium,firefox`)
-  expect(webkitStep?.run).toBe(`bun ${pthreadRunner} --engines webkit`)
-  const producerCache = record(browserWebkitSteps.find((item) => item.id === "pthread-fixtures"))
-  const consumerCache = record(browserParallelSteps.find((item) => item.id === "pthread-fixtures"))
-  expect(producerCache.uses).toBe("actions/cache@v4")
-  expect(consumerCache.uses).toBe("actions/cache/restore@v4")
-  expect(record(consumerCache.with).key).toBe(record(producerCache.with).key)
-  expect(record(consumerCache.with).path).toBe(record(producerCache.with).path)
-  const key = String(record(producerCache.with).key)
-  for (const input of [
-    "steps.pthread-cc.outputs.version",
-    "env.WASI_SDK_SHA256",
-    "packages/waffle/tests/pthread-conformance/**",
-    "packages/waffle/core/control/thread-limits.ts",
-    "packages/waffle/scripts/wasi-libc.json",
-    "packages/waffle/scripts/fixture-sysroot.ts",
-    "packages/waffle/tests/fixtures/libc-fixture.h",
-  ])
-    expect(key, input).toContain(input)
-  for (const [label, steps, step, expectedBrowsers] of [
-    ["browser-parallel", browserParallelSteps, parallelStep!, "chromium firefox"],
-    ["browser-webkit", browserWebkitSteps, webkitStep!, "chromium firefox webkit"],
-  ] as const) {
-    expect(step.if, label).toBe("needs.artifacts.outputs.browser == 'true'")
-    expect(scratchVariables(step), label).toEqual(["PROCESS_SCRATCH_ROOT"])
-    const index = steps.indexOf(step)
-    expect(index, label).toBeGreaterThan(0)
-    const before = steps.slice(0, index)
-    const sdk = before.find((item) => item.id === "sdk")
-    expect(record(sdk?.with).path, label).toBe("${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux")
-    expect(record(step.env).WASI_SDK_PATH, label).toBe(record(sdk?.with).path)
-    expect(record(step.env).PTHREAD_FIXTURE_CACHE, label).toBe(record(producerCache.with).path)
-    expect(
-      before.some((item) => item.name === "Install pinned wasi-sdk 35"),
-      label,
-    ).toBe(true)
-    const install = before.find((item) => item.uses === "./.github/actions/playwright-browsers")
-    expect(record(install?.with).browsers, label).toBe(expectedBrowsers)
-  }
-})
-
 test("browser suite steps keep their scratch under the runner's temp directory", () => {
   // String-based: the suites spawn their runners by path, so no import graph names them.
   for (const [directory, scripts] of Object.entries(lifecycleSuites)) {
@@ -2162,53 +1809,34 @@ test("browser suite steps keep their scratch under the runner's temp directory",
     for (const script of scripts)
       expect(record(record(manifest).scripts)[script], `${directory} ${script}`).toBeDefined()
   }
-  for (const path of Object.keys(ownScratchRoots))
-    expect(existsSync(join(repoRoot, path)), path).toBe(true)
-  const steps = workflowSteps()
-  const storage = steps.filter((step) => scratchVariables(step).includes("STORAGE_SCRATCH_ROOT"))
+  const storage = workflowSteps().filter(needsScratch)
   expect(storage.length).toBeGreaterThanOrEqual(2)
-  for (const step of steps)
-    for (const variable of scratchVariables(step))
-      expect(record(step.env)[variable], `${String(step.name)} ${variable}`).toBe(
-        "${{ runner.temp }}",
-      )
+  for (const step of storage)
+    expect(record(step.env).STORAGE_SCRATCH_ROOT, String(step.name)).toBe("${{ runner.temp }}")
   const reads = (run: string, workingDirectory?: string) =>
-    scratchVariables({ run, "working-directory": workingDirectory })
+    needsScratch({ run, "working-directory": workingDirectory })
   for (const run of [
     "bun run test:browser 2>&1 | tee protocol.log",
     "bun run --cwd packages/waffle test:browser",
     "bun run --cwd=packages/waffle test:browser",
     "bun --cwd packages/waffle run test:browser",
-    "bun packages/waffle/tests/notification-fairness-browser-runner.ts chromium",
-    "bun packages/waffle/tests/gpu-async-browser-runner.ts chromium",
+    "bun packages/waffle/tests/media-browser-runner.ts chromium",
   ])
-    expect(reads(run), run).toEqual(["STORAGE_SCRATCH_ROOT"])
-  expect(reads("bun run test:browser", "packages/waffle")).toEqual(["STORAGE_SCRATCH_ROOT"])
-  expect(reads("bun tests/tty-browser-runner.ts", "packages/waffle")).toEqual([
-    "STORAGE_SCRATCH_ROOT",
-  ])
-  expect(reads("bun packages/waffle/tests/c-threads-runtime-browser-runner.ts")).toEqual([
-    "PROCESS_SCRATCH_ROOT",
-  ])
-  expect(reads("bun packages/waffle/tests/dns-browser-runner.ts chromium")).toEqual([
-    "WASI_LIBC_SCRATCH_ROOT",
-  ])
+    expect(reads(run), run).toBe(true)
+  expect(reads("bun run test:browser", "packages/waffle")).toBe(true)
+  expect(reads("bun tests/audio-browser-runner.ts", "packages/waffle")).toBe(true)
   // Trailing separators, line continuations and Bun's script shorthand.
-  expect(reads("bun run --cwd packages/waffle/ test:browser")).toEqual(["STORAGE_SCRATCH_ROOT"])
-  expect(reads("bun run test:browser", "packages/waffle/")).toEqual(["STORAGE_SCRATCH_ROOT"])
-  expect(reads("bun run \\\n  test:browser")).toEqual(["STORAGE_SCRATCH_ROOT"])
-  expect(reads("bun test:browser")).toEqual(["STORAGE_SCRATCH_ROOT"])
-  expect(reads("bun install --frozen-lockfile && bun test tests/vfs.test.ts")).toEqual([])
+  expect(reads("bun run --cwd packages/waffle/ test:browser")).toBe(true)
+  expect(reads("bun run test:browser", "packages/waffle/")).toBe(true)
+  expect(reads("bun run \\\n  test:browser")).toBe(true)
+  expect(reads("bun test:browser")).toBe(true)
+  expect(reads("bun install --frozen-lockfile && bun test tests/sleep.test.ts")).toBe(false)
 })
 
-test("the simulator runs in the Core job when it, or code it runs, changes", () => {
+test("the simulator's own tests run in the Core job when it changes", () => {
   for (const path of [
     "tools/waffle-sim/world.ts",
     "tools/waffle-sim/bun.lock",
-    "packages/waffle/tests/sim/main.ts",
-    "packages/waffle/tests/sim/diskfs/oracle/checker.ts",
-    "packages/waffle/vfs/diskfs/engine.ts",
-    "packages/waffle/testing/memory-disks.ts",
     "package.json",
     ".github/workflows/ci.yml",
   ])
@@ -2382,22 +2010,12 @@ test("artifacts stages one relay binary for every consumer when relay inputs cha
     path: record(binaryCache?.with).path,
     "if-no-files-found": "error",
   })
-  // Every pattern that triggers browser, libc or relay-server must also select the relay artifact.
-  expect(selectsRelay("packages/waffle/tooling/libc/fixtures.ts")).toBe(true)
-  expect(selectsRelay("packages/waffle/tooling/libc/threads.ts")).toBe(true)
-  expect(selectsRelay("packages/waffle/tooling/libc/socket-fixtures.ts")).toBe(true)
+  // Every pattern that triggers relay-server must also select the relay artifact.
   const serverPatterns = filters.relay_server
-  const browserPatterns = filters.browser
-  const libcPatterns = filters.libc
-  if (
-    !Array.isArray(serverPatterns) ||
-    !Array.isArray(browserPatterns) ||
-    !Array.isArray(libcPatterns)
-  )
-    throw new Error("expected browser, libc and relay_server patterns")
+  if (!Array.isArray(serverPatterns)) throw new Error("expected relay_server patterns")
   const sampleFromPattern = (pattern: string) =>
     pattern.replace(/\/\*\*$/, "/sample.ts").replace(/\*/g, "sample")
-  for (const pattern of browserPatterns.concat(serverPatterns, libcPatterns)) {
+  for (const pattern of serverPatterns) {
     const sample = sampleFromPattern(String(pattern))
     expect(selectsRelay(sample), `${pattern} -> ${sample}`).toBe(true)
   }
@@ -2506,8 +2124,8 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
   expect(coldRelay).toContain("build")
   expect(coldRelay).toContain("Upload the native relay fixture")
 
-  // Core downloads the relay fixture only when artifacts selected it, runs conformance/meta
-  // without compiling, and skips only the two relay-binary test files when relay is off.
+  // Core downloads the relay fixture only when artifacts selected it, and runs conformance/meta
+  // without compiling.
   expect(coreSteps.find((step) => step.name === "Install native relay fixture")?.if).toBe(
     "needs.artifacts.outputs.relay == 'true'",
   )
@@ -2516,15 +2134,6 @@ test("a docs-only change skips the relay binary, program-smoke, browser and rela
   )
   const metaStep = coreSteps.find((step) => step.name === "Check the relay ledger and harness")
   expect(String(metaStep?.run)).toContain("bun conformance/run.ts --no-build --")
-  const testStep = coreSteps.find((step) => step.name === packageTestsStepName)
-  expect(record(testStep?.env).RELAY_SELECTED).toBe("${{ needs.artifacts.outputs.relay }}")
-  expect(String(testStep?.run)).toContain(
-    "--path-ignore-patterns '**/network-relay-runner.test.ts'",
-  )
-  expect(String(testStep?.run)).toContain(
-    "--path-ignore-patterns '**/network-safari-websocket.test.ts'",
-  )
-
   // Docs-only matches none of program_sdk, browser, libc or relay_server, so those jobs
   // are skipped at the job level (0 runners started).
   for (const path of docs) {
@@ -2931,69 +2540,6 @@ test("publish-report derives verdict from Complete CI gate and guards PR comment
   }
 })
 
-test("the Core job runs the Node host conformance cases against its packed archive when runtime inputs change", () => {
-  expect(NODE_HOST_CASES).toEqual([
-    "worker-scope",
-    "first-spawn-loads-process-code",
-    "program-output",
-    "host-mount",
-    "process-groups",
-    "tty",
-    "independent-runtimes",
-    "missing-worker-source",
-    "boot-clock",
-    "worker-release",
-  ])
-  const packageScripts = record(
-    record(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))).scripts,
-  )
-  expect(String(packageScripts.pack)).toContain("--destination .build/pack")
-  const download = coreSteps.findIndex(isArchiveDownload)
-  const node = coreSteps.findIndex((step) => step.uses === "./.github/actions/setup-tools")
-  const packCheck = coreSteps.findIndex((step) => step.run === packCheckCommand)
-  const authority = coreSteps.findIndex((step) =>
-    stringField(step.run).includes("packages/waffle/scripts/test-installed.ts"),
-  )
-  const conformance = coreSteps.findIndex((step) =>
-    stringField(step.run).includes(
-      'bun run --cwd packages/waffle test:node-host --archive "$RUNTIME_ARCHIVE"',
-    ),
-  )
-  expect(node).toBeGreaterThanOrEqual(0)
-  expect(record(coreSteps[node]?.with)["node-version"]).toBe("${{ env.NODE_VERSION }}")
-  expect(record(workflow.env).NODE_VERSION).toBe("26.14.0")
-  expect(download).toBeGreaterThanOrEqual(0)
-  expect(packCheck).toBeGreaterThan(download)
-  expect(authority).toBeGreaterThan(download)
-  expect(conformance).toBeGreaterThan(packCheck)
-  // Every check of the installed package reads the one downloaded archive.
-  for (const step of [packCheck, authority, conformance])
-    expect(record(coreSteps[step]?.env).RUNTIME_ARCHIVE).toBe(runtimeArchive)
-  expect(coreSteps[conformance]?.if).toBe("needs.artifacts.outputs.node_host == 'true'")
-  for (const path of [
-    "packages/waffle/adapter/node-workers.ts",
-    "packages/waffle/support.ts",
-    "packages/waffle/core/worker-post.ts",
-    "packages/waffle/browser/fs-worker.ts",
-    "packages/waffle/proc/owner/service.ts",
-    "packages/waffle/vfs/worker/kernel-worker.ts",
-    "packages/waffle/adapter/node-fs-worker.ts",
-    "packages/waffle/adapter/node-host-mounts.ts",
-    "packages/waffle/tests/node-host/host-directory.ts",
-    "packages/waffle/tests/node-host/runner.ts",
-    "packages/waffle/tests/fixtures/tty-e2e.ts",
-    "packages/waffle/tests/fixtures/process-groups-guests.ts",
-    "packages/waffle/package.json",
-    "packages/waffle/build.ts",
-  ])
-    expect(selected("node_host", path), path).toBe(true)
-  for (const path of ["README.md", "docs/architecture.md", "packages/waffle/tests/vfs.test.ts"])
-    expect(selected("node_host", path), path).toBe(false)
-  expect(runCentralSelect({ P_NODE_HOST: "false" }).node_host).toBe("false")
-  expect(runCentralSelect({ P_NODE_HOST: "true" }).node_host).toBe("true")
-  expect(runCentralSelect({ PATHS_OUTCOME: "failure", P_NODE_HOST: "" }).node_host).toBe("true")
-})
-
 const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url))
 
 /**
@@ -3053,84 +2599,6 @@ test("one composite action owns the patched libc cache for every job that restor
   expect(libcAction).toContain("'packages/waffle/cmake/**'")
   expect(libcAction).toContain("'tools/wasi-cxx-sysroot-outputs.txt'")
   expect(selected("program_sdk", ".github/actions/wasi-libc-cache/action.yml")).toBe(true)
-})
-
-test("test:libc runs the pinned libc oracle fixtures under Node after the browser engines", () => {
-  expect(NODE_HOST_LIBC_FIXTURES).toEqual([
-    "libc-process",
-    "libc-posix-spawn-exec",
-    "libc-posix-wiring",
-    "libc-proc",
-    "libc-pipe-fstat",
-    "libc-fifo-reopen",
-    "libc-descriptor-io",
-    "libc-pipe-writable",
-    "libc-pipe-handoff",
-    "libc-socket-poll",
-    "libc-socket-unconnected",
-    "libc-socket-refused-connect",
-    "libc-poll-fd-state",
-    "libc-memfd-seals",
-    "libc-linux-events",
-    "libc-opath-parity",
-    "libc-statfs-parity",
-    "libc-signals-parity",
-    "libc-clock-parity",
-    "libc-resource-limits",
-    "libc-ppoll",
-    "libc-sched-parity",
-    "libc-sjlj",
-    "s1b-signal-dispatch",
-    "s2a-sigchld-waitid",
-    "s2b-sigpipe",
-    "s3-timers-sleep",
-    "sigtimedwait-guest",
-  ])
-  const hostOnly: Array<(typeof HostCwd)[keyof typeof HostCwd]> = [
-    "host-posix-wiring",
-    "host-descriptor-io",
-    "host-pipe",
-    "host-fifo",
-  ]
-  expect(Object.values(HostCwd)).toEqual(hostOnly)
-  const expected: typeof NODE_HOST_LIBC_CASES = Array.from(NODE_HOST_LIBC_FIXTURES)
-  expect(NODE_HOST_LIBC_CASES).toEqual(
-    expected.concat(process.platform === "linux" ? hostOnly : [], "worker-release"),
-  )
-  // The job that runs test:libc installs the pinned Node line the Node leg requires.
-  const node = browserWebkitSteps.findIndex((step) => step.uses === "./.github/actions/setup-tools")
-  const libc = browserWebkitSteps.findIndex((step) => step.run === "bun run test:libc")
-  expect(node).toBeGreaterThanOrEqual(0)
-  expect(record(browserWebkitSteps[node]?.with)["node-version"]).toBe("${{ env.NODE_VERSION }}")
-  expect(libc).toBeGreaterThan(node)
-  // The Node leg's inputs select the libc gate, so a Node host change reruns it.
-  for (const path of [
-    "packages/waffle/adapter/node-workers.ts",
-    "packages/waffle/build.ts",
-    "packages/waffle/adapter/node-fs-worker.ts",
-    "packages/waffle/adapter/node-host-mounts.ts",
-    "packages/waffle/tests/node-host/host-directory.ts",
-    "packages/waffle/tests/node-host/runner.ts",
-    "packages/waffle/tests/node-host/cases.ts",
-    "packages/waffle/tests/fixtures/libc-pipe-fstat.c",
-    "packages/waffle/tests/fixtures/libc-pipe-fstat.expected",
-    "packages/waffle/tests/fixtures/libc-pipe-handoff.c",
-    "packages/waffle/tests/fixtures/libc-pipe-handoff.expected",
-    "packages/waffle/tests/linux-parity-devpts.ts",
-    "packages/waffle/tests/linux-parity-libc-build.ts",
-    "packages/waffle/tests/linux-parity-libc.test.ts",
-    "packages/waffle/tests/linux-parity-libc-browser-runner.ts",
-    "packages/waffle/tests/popen-libc-build.ts",
-    "packages/waffle/tests/popen-libc.test.ts",
-    "packages/waffle/tests/popen-libc-browser-runner.ts",
-    "packages/waffle/tests/fixtures/libc-popen.c",
-    "packages/waffle/tests/fixtures/libc-popen.expected",
-  ])
-    expect(selected("libc", path), path).toBe(true)
-  // test:libc passes the browser engines and Node the same list, and the Node run refuses any other.
-  expect(workerOracleFixtureArgs()).toEqual(
-    NODE_HOST_LIBC_FIXTURES.flatMap((name) => ["--fixture", name]),
-  )
 })
 
 test("the browser models that tests share with the simulator are checked and used on every change", () => {

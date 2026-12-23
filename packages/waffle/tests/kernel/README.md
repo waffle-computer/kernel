@@ -1,17 +1,17 @@
 # Tests of the kernel
 
-One command runs them all, on both kernels, in Bun and in browsers. Start it in `packages/waffle`:
+One command runs them all, in Bun and in browsers. Start it in `packages/waffle`:
 
 ```sh
 bun tests/kernel/run.ts SUITE ENGINE [KERNEL] [CASE]...
 
-bun tests/kernel/run.ts programs linux,bun both pipes/       # one folder, in seconds
-bun tests/kernel/run.ts programs browsers both pipes/        # the same in Chromium, Firefox and WebKit
+bun tests/kernel/run.ts programs linux,bun new pipes/        # one folder, in seconds
+bun tests/kernel/run.ts programs browsers new pipes/         # the same in Chromium, Firefox and WebKit
 bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one engine, some cases
 ```
 
-- `today` is the kernel in this package, `new` the one that replaces it. Without a word it is `new`.
 - `linux` runs a case on this computer's own Linux. It shows whether the case expects the right thing.
+- `new` is the kernel in this package, and what runs when you name none. `today` is the one before it. See [The kernel before this one](#the-kernel-before-this-one).
 - A case runs when its name has one of your words in it.
 - `--times 10` runs everything ten times, to find cases that are only right most of the time.
 - `change` instead of a suite stands for all that CI runs on every change, `night` for the longer ones, and `all` for both.
@@ -71,8 +71,8 @@ export default cases
 **Then**
 
 1. Run it on `linux`. If it is wrong there, the case is wrong.
-2. Run it on `both` kernels in `bun`, and at the end in `browsers`, with `--times 3`.
-3. If a kernel fails it, write down why: `fails: { new: "no statfs yet" }`, or `fails: { today: "…" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away.
+2. Run it in `bun`, and at the end in `browsers`, with `--times 3`.
+3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away.
 4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
 
 ## Safari
@@ -96,13 +96,17 @@ export default cases
 
 ## In CI
 
-CI runs only the unit tests beside this file so far. The suites are meant to run there like this:
-
-- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. All of it took 8 minutes with four parts at a time. Chromium and Firefox fit into one job, WebKit into the other browser job, and Bun into the job with the unit tests.
+- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. All of it took 8 minutes with four parts at a time. Chromium and Firefox run in one browser job, WebKit and Bun in the other.
 - **At night:** `night`, which is `late`, `takeover`, `contract` and `forks`, and `change` with `--times 3`.
-- **While both kernels exist,** `programs` and `c-programs` also run on `today`. That is 4 to 6 minutes of work for each engine.
+- **Never on `today`.** Linux says what is right.
 - These times are from a computer with 16 processors. A smaller one needs longer.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.
+
+## The kernel before this one
+
+`today` in place of `new` runs `programs` and `c-programs` on the old kernel, `both` on the two of them. Ask for it only to compare speed, or for a case that Linux can't answer. A case that it fails says so with `fails: { today: "…" }`.
+
+It isn't in this repository any more. `runner/today.ts` names the last commit that has it, and takes everything from a checkout of that commit: the kernel, its page, the C library and the released programs. The first run that asks for it makes the checkout, in about half a minute. It needs that commit in this clone, the network and Rust. The checkout is kept in `.build/test-kernels`, or in the folder that `WAFFLE_TEST_KERNELS` names, so that several clones can share it.
 
 ## A new suite
 
@@ -152,7 +156,7 @@ shell loop             3.07 µs  2.93 µs  1.001 ± 0.014  1.001 ± 0.013      1
 
 The run ends with 1 if a row is slower. With equal kernels, one row in about 400 is called slower, so one run in about 40 has such a row. If a row surprises you, run it once more alone, with its name after the commit.
 
-**How it works.** Both kernels are built from their commits and get the same programs. In each round both open a new page, in two browsers, and measure the same row at the same moment. So other work on the machine meets both. After each round the browsers change sides. A row is left out of further rounds once it is known well enough, whichever side is faster.
+**How it works.** Both kernels are built from their commits. Two new ones get the same programs, those of this checkout. In each round both open a new page, in two browsers, and measure the same row at the same moment. So other work on the machine meets both. After each round the browsers change sides. A row is left out of further rounds once it is known well enough, whichever side is faster.
 
 **To know before you use it**
 
@@ -161,7 +165,7 @@ The run ends with 1 if a row is slower. With equal kernels, one row in about 400
 - The three engines differ. A change on a hot path needs all three.
 - A machine with other work is fine, but every row then needs more rounds. If the time is over first, the last line names the rows that are not known well enough.
 - The commit must be in this clone and must have this runner. A branch that exists only on your computer has no name in a copy of the checkout elsewhere, so give the hash.
-- With `before=today` all rows count the time that passes, and today's kernel gets fewer turns.
+- With `before=today` all rows count the time that passes, and the old kernel gets fewer turns. It runs its own programs, so a difference may come from them.
 - `raw=FILE` keeps the times of every round.
 
 ## What it leaves behind

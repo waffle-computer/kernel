@@ -106,7 +106,7 @@ export async function sha256Hex(bytes: Uint8Array<ArrayBuffer>): Promise<string>
 }
 
 /** No longer than preparing the program again would take. */
-export function storeWaitMs(sourceBytes: number): number {
+function storeWaitMs(sourceBytes: number): number {
   if (sourceBytes < MINIMUM_SOURCE_BYTES) return 0
   return Math.ceil((sourceBytes / MIB) * WAIT_MS_PER_MIB)
 }

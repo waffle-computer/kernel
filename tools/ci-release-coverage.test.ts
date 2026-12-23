@@ -82,9 +82,7 @@ function verifyJob(path: string, job: Record<string, unknown>) {
   const list = steps(job.steps)
   const cache = list.findIndex((step) => step.uses === "./.github/actions/release-downloads")
   const consumers = list.flatMap((step, index) =>
-    /^\.\/\.github\/actions\/(setup-tools|program-optimizer|setup-wasmtime)$/.test(
-      String(step.uses),
-    )
+    /^\.\/\.github\/actions\/(setup-tools|program-optimizer)$/.test(String(step.uses))
       ? [index]
       : [],
   )

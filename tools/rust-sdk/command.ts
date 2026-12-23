@@ -6,7 +6,7 @@ import {
   type PreparedReceipt,
   type Runtime,
   type RuntimeOptions,
-} from "../../packages/waffle/runtime.ts"
+} from "../../packages/waffle/index.ts"
 
 export async function withCommand(
   path: string,

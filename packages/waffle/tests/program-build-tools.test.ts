@@ -365,11 +365,8 @@ function checkLazyCompiler(scratch: string, installed: string, runtime: string) 
   }
 }
 
-/**
- * A guest that imports shared memory runs on the kernel, which the installed runner loads by
- * the package's own name: no repository and no second copy of the runtime.
- */
-function checkKernelRunner(
+/** A guest that imports shared memory needs the kernel, so the installed runner refuses it by name. */
+function checkKernelRefusal(
   compiler: Awaited<ReturnType<typeof wabt>>,
   scratch: string,
   runner: string,
@@ -380,15 +377,8 @@ function checkKernelRunner(
     "shared.wat",
     `(module
     (import "env" "memory" (memory 1 1 shared))
-    (import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))
-    (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
     (export "memory" (memory 0))
-    (data (i32.const 16) "on the kernel\\n")
-    (func (export "_start")
-      (i32.store (i32.const 0) (i32.const 16))
-      (i32.store (i32.const 4) (i32.const 14))
-      (drop (call $write (i32.const 1) (i32.const 0) (i32.const 1) (i32.const 8)))
-      (call $exit (i32.const 7))))`,
+    (func (export "_start")))`,
     { threads: true },
   )
   try {
@@ -401,8 +391,9 @@ function checkKernelRunner(
     [runner, "--dir", `${directory}=${directory}`, "--", join(directory, "shared.wasm")],
     { cwd: scratch, encoding: "utf8", input: "" },
   )
-  assert.equal(result.status, 7, result.stderr)
-  assert.equal(result.stdout, "on the kernel\n")
+  assert.notEqual(result.status, 0)
+  assert.match(result.stderr, /so only Waffle's kernel can run it/)
+  assert.equal(result.stdout, "")
 }
 
 async function checkRunner(scratch: string, installed: string) {
@@ -419,7 +410,7 @@ async function checkRunner(scratch: string, installed: string) {
   assert.equal(imported.status, 0, imported.stderr)
   assert.equal(imported.stdout, "imported\n")
   const compiler = await wabt()
-  checkKernelRunner(compiler, scratch, runner)
+  checkKernelRefusal(compiler, scratch, runner)
   const module = compiler.parseWat(
     "clock.wat",
     `(module
