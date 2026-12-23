@@ -4,7 +4,6 @@ import {
   isSaved,
   FileState,
   Head,
-  SharedStore,
   auditFiles,
   Files,
   type BellOf,
@@ -28,7 +27,8 @@ import type { FromLaneWorker, ToLaneWorker } from "../lane/messages.ts"
 import { type KnownMemory, makeMemory, MOST_PAGES } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
-import type { DiskSetup, FromDisk } from "./disk-messages.ts"
+import type { DiskSetup, FromDisk, MemorySetup } from "./disk-messages.ts"
+import { formatInMemory, untilNeeded } from "./memory-files.ts"
 import type { HostOptions } from "../worker/options.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import type { Compiled } from "../worker/program.ts"
@@ -59,7 +59,10 @@ export interface SystemOptions extends Sizes {
   readonly workers?: number
   readonly warm?: number
   readonly restMs?: number
-  /** Pages of files in memory, as in `/tmp`, that the disk Worker keeps when the cache has no room for them. */
+  /**
+   * Pages of files in memory, as in `/tmp`, that the disk Worker keeps when the cache has no room for them. Without a volume
+   * all files are in memory, and may have so many pages altogether. Then there is no such Worker before one is needed.
+   */
   readonly memoryPlaces?: number
   readonly host?: Partial<HostOptions>
   /** Shared memories for programs with threads that are made before one asks. */
@@ -189,7 +192,8 @@ export class System {
     readonly image: ImageData,
     readonly options: SystemOptions,
     private readonly pageLock: KeptLock,
-    readonly disk: Worker | undefined,
+    /** Without a volume there is none until the shared pages run low. */
+    public disk: Worker | undefined,
     readonly bell: BellOf | undefined,
   ) {
     addFeatures()
@@ -257,7 +261,7 @@ export class System {
         void watchSite(this.files.w, this.ended.signal).catch((error: unknown) =>
           console.error("no sign when the site is cleared:", error),
         )
-    }
+    } else this.diskLost = this.keepInMemory()
     const most = this.options.host?.mostPages ?? MOST_PAGES
     for (let count = this.options.memories ?? 1; count > 0; count--) {
       const number = await this.kernel.whenTaken(() => this.kernel.addMemory(NONE, most))
@@ -285,6 +289,22 @@ export class System {
   /** How many Workers for programs there are, or were a moment ago. */
   private get count(): number {
     return this.remotes.size + this.burying.size - (this.remotes.has(LANES) ? 1 : 0)
+  }
+  /** Starts the disk Worker of a page without a volume, once one is needed. Settled when that one has ended, or none can start. */
+  private async keepInMemory(): Promise<void> {
+    const { memory, at, options, pageLock, locks, bell } = this
+    const { name: life } = pageLock
+    const { memoryPlaces: places = MEMORY_PLACES } = options
+    try {
+      await untilNeeded(this.files.w, at, this.ended.signal)
+      if (this.stopped) return
+      this.disk = await startDisk({ memory, at, life, pageLock: life, places, bell }, pageLock)
+      await whenReleased(locks, lifeLock(life))
+    } catch (error) {
+      if (error instanceof NeedsReload) this.tellReload(error)
+      else console.error("nobody keeps files in memory:", error)
+    }
+    await this.tellDiskLost()
   }
   private async tellDiskLost(): Promise<void> {
     if (!this.stopped) await this.undertaker.loseDisk(DISK_OWNER)
@@ -653,7 +673,7 @@ async function openFiles(
 ): Promise<Worker | undefined> {
   const { volume, checkpointAt, memoryPlaces: places = MEMORY_PLACES } = options
   if (!volume) {
-    SharedStore.format(memory, at, false)
+    formatInMemory(memory, at, places)
     return undefined
   }
   const setup: DiskSetup = {
@@ -667,12 +687,18 @@ async function openFiles(
     bell,
   }
   if (options.startDisk) return options.startDisk(setup)
+  return startDisk(setup, pageLock)
+}
+async function startDisk(setup: DiskSetup | MemorySetup, pageLock: KeptLock): Promise<Worker> {
   let disk: Worker | undefined
-  while (!disk) disk = await startDisk(setup, pageLock)
+  while (!disk) disk = await tryDisk(setup, pageLock)
   return disk
 }
 /** Undefined when it has to be tried again, because this page had just lost its lock. */
-async function startDisk(setup: DiskSetup, pageLock: KeptLock): Promise<Worker | undefined> {
+async function tryDisk(
+  setup: DiskSetup | MemorySetup,
+  pageLock: KeptLock,
+): Promise<Worker | undefined> {
   const { changes } = pageLock
   const script = "/disk-worker.js"
   const worker = new Worker(script, { type: "module" })

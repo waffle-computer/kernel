@@ -22,6 +22,7 @@ function machineOf(running: System): Machine {
     running: () => running.pending.running,
     mount: (path, options) => running.call("mount", [path, options]),
     unmount: (path) => running.call("unmount", [path]),
+    isInMemory: running.options.volume === undefined,
     audit: async () => (await running.audit()).concat(await auditStore(running.files)),
   }
 }

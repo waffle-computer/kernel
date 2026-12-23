@@ -18,7 +18,7 @@ under one lock, so most system calls send no message.
 | Page             | Makes the shared memory, starts Workers when they are wanted, and ends them      | `kernel/page/`, `runtime.ts`        |
 | Program Workers  | Compile, start and run programs, and answer their system calls                   | `kernel/worker/worker.ts`           |
 | Lane Worker      | Answers the system calls of programs that run JavaScript in their Worker's realm | `kernel/lane/worker.ts`             |
-| Disk Worker      | The only one that touches OPFS: opens the volume, saves changes, reads pages in  | `kernel/page/disk-worker.ts`        |
+| Disk Worker      | The only one that touches OPFS. Also keeps files in memory that are too large    | `kernel/page/disk-worker.ts`        |
 | Admission Worker | Checks and rewrites large programs, so that no program waits for it              | `kernel/worker/admission-worker.ts` |
 | Core             | The tables, the file store in memory, and the calls that work on both            | `kernel/core.ts`                    |
 | Volume           | The file format on disk: a log, a tree of files, and a map of the space in use   | `store/disk/`                       |
@@ -49,6 +49,14 @@ A workspace is one file in the origin private file system. The disk Worker write
 into a log. A group counts only when all of it is there, so a crash leaves the volume as it was
 after an earlier group. From time to time the log goes into the tree of files. One tab at a time
 holds the volume's lock and its open file.
+
+## Files in memory
+
+Files in `/tmp`, or all files of a page without storage, lie in the shared pages as long as there is
+room. When fewer than a quarter of the pages are free, the disk Worker moves those that nobody has
+used lately into its own memory. A read that needs one waits until it is back. The Worker's memory
+grows and shrinks with the files. Without storage, that Worker starts only when the pages run low
+for the first time, so a page with small files never has it.
 
 ## GPU service reader lifetime
 

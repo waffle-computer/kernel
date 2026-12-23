@@ -9,6 +9,7 @@ import hostile from "../suites/hostile.ts"
 import kills from "../suites/kills.ts"
 import lanes from "../suites/lanes.ts"
 import late from "../suites/late.ts"
+import memoryFiles from "../suites/memory-files.ts"
 import packaged from "../suites/package.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
@@ -29,6 +30,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   threads,
   lanes,
   late,
+  "memory-files": memoryFiles,
   tabs,
   takeover,
   kills,

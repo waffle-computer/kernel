@@ -1,0 +1,248 @@
+/** A page without a volume: how much its files may have, and the Worker that keeps what the shared pages have no room for. */
+import { join } from "node:path"
+import { untilObserved } from "../../../testing/page-wait.ts"
+import { guestOf } from "../runner/guests.ts"
+import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
+import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
+import { When } from "../runner/names.ts"
+import { Site } from "../runner/sites.ts"
+import { MINUTE_MS, ONLY_NEW, PAGES, type Suite } from "../runner/suite.ts"
+import type { TestRun } from "../runner/test-run.ts"
+
+const PAGE = 4096
+const MIB = 1 << 20
+const MAPPED = guestOf(join(import.meta.dir, "../guests/memory/mapped.c"))
+/** The same as somebody brings it. What was prepared may not change any more. */
+const LARGE = { ...MAPPED, name: "large", isApart: true, isUnprepared: true }
+const LIMIT_MS = 60_000
+/** What the page has when it asks for nothing. */
+const USUAL_PAGES = (512 * MIB) / PAGE
+/** 2 MB of shared pages, so that most of every file is with the Worker. */
+const TIGHT: BootOptions = { pages: 512 }
+/** `seq 1 4000000` on Linux, with its `cksum`. */
+const NUMBERS = { bytes: 30_888_896, sum: "2466756779 30888896" }
+/** `head` writes so many pages at a time, and what does not fit whole is not written. */
+const PAGES_AT_ONCE = 2
+/** A file's map has 7 pages in its row, 1024 in a page, and all others behind a page of such pages. */
+const mapsOf = (pages: number): number => 2 + Math.ceil((pages - 7 - 1024) / 1024)
+/** The longest file that `head` can write when there may be `limit` pages, and how many are left then. */
+function longest(limit: number): { readonly bytes: number; readonly left: number } {
+  let pages = limit - (limit % PAGES_AT_ONCE)
+  while (pages + mapsOf(pages) > limit) pages -= PAGES_AT_ONCE
+  return { bytes: pages * PAGE, left: limit - pages - mapsOf(pages) }
+}
+
+/** The lock that a disk Worker holds as long as it lives. */
+const DISK_LOCK = "disk:"
+const PROGRAMS_PUT = 0o755
+/** More than any program that we know. */
+const LARGE_BYTES = 100 * MIB
+
+// These run in the page.
+const countLocks = async (prefix: string): Promise<number> =>
+  (await navigator.locks.query()).held!.filter(({ name }) => name!.startsWith(prefix)).length
+/** Puts a program there with so many bytes behind it that nobody reads, in a section of its own. */
+async function putLarge([bytes, mode]: readonly [number, number]): Promise<void> {
+  const program = new Uint8Array(await (await fetch("/large.wasm")).arrayBuffer())
+  const large = new Uint8Array(program.length + bytes)
+  large.set(program)
+  // Its size in five groups of seven bits, and a name of one byte.
+  const groups = Array.from({ length: 5 }, (_, at) => ((bytes - 6) >>> (7 * at)) & 0x7f)
+  const size = groups.map((group, at) => (at < 4 ? group | 0x80 : group))
+  large.set([0].concat(size, [1, 0x78]), program.length)
+  const { lab } = globalThis as unknown as { lab(...call: unknown[]): Promise<void> }
+  await lab("put", "/work/large", large, mode)
+}
+
+const workers = (page: KernelPage): Promise<number> => page.tab.evaluate(countLocks, DISK_LOCK)
+const untilWorkers = (page: KernelPage, wanted: number): Promise<void> =>
+  untilObserved(async () => (await workers(page)) === wanted, `${wanted} Workers`)
+
+interface Step {
+  readonly script: string
+  readonly wanted: string
+}
+/** Runs them one after the other, and answers what is wrong. */
+async function prints(page: KernelPage, ...steps: readonly Step[]): Promise<string> {
+  const wrong: string[] = []
+  for (const { script, wanted } of steps) {
+    const { out, err } = await page.sh(script)
+    if (out + err !== wanted)
+      wrong.push(`${script}: got ${JSON.stringify(out + err)}, not ${JSON.stringify(wanted)}`)
+  }
+  return wrong.join("\n")
+}
+const step = (script: string, wanted = ""): Step => ({ script, wanted })
+/** Writes the numbers and compares them when all have been written. */
+const numbers = (file: string): Step =>
+  step(`seq 1 4000000 >${file}; cksum <${file}`, `${NUMBERS.sum}\n`)
+
+interface MemoryCase {
+  readonly name: string
+  readonly options?: BootOptions
+  work(page: KernelPage): Promise<string>
+}
+/** Fills everything twice: what a removed file had is there for the next one, to the last page. */
+const fillsUp =
+  (limit: number) =>
+  (page: KernelPage): Promise<string> => {
+    const { bytes, left } = longest(limit)
+    const fill = step(
+      `head -c ${bytes + MIB} /dev/zero >a 2>/dev/null || echo full; wc -c <a; for i in 1 2 3; do echo x 2>/dev/null >b$i || rm b$i; done; ls | wc -l; rm *`,
+      `full\n${bytes}\n${1 + left}\n`,
+    )
+    const fits = step(`head -c ${bytes} /dev/zero >a && wc -c <a; rm a`, `${bytes}\n`)
+    return prints(page, fill, fits, fill)
+  }
+const SMALL_LIMIT = 8192
+const REST_LIMIT = 10_240
+
+const STORM_SECONDS = 5
+/** Each writes more than the shared pages have room for. */
+const STORM = [
+  ["f=l$$; seq 1 400000 >$f; cksum <$f; rm $f", "2852415605 2688895\n"],
+  ["d=c$$; cp -r /tree $d; find $d -type f | wc -l; rm -r $d", "40\n"],
+] as const
+const STOPS = 12
+const STOP_STEP_MS = 15
+/** Longer than a new start takes. A lock that nobody gives back takes five seconds. */
+const STOP_LIMIT_MS = 4000
+
+const CASES: readonly MemoryCase[] = [
+  {
+    name: "small files start no Worker, and large ones start one",
+    async work(page) {
+      const small = await prints(page, step("seq 1 100000 >a; tail -n 1 a; rm a", "100000\n"))
+      const before = await workers(page)
+      const large = await prints(page, numbers("a"))
+      const counts = `${before}, then ${await workers(page)}`
+      return [small, large, counts === "0, then 1" ? "" : counts]
+        .filter(Boolean)
+        .join("\n")
+    },
+  },
+  {
+    name: "files have what the page allows, to the last page",
+    options: { memoryPlaces: SMALL_LIMIT },
+    work: fillsUp(SMALL_LIMIT),
+  },
+  { name: "512 MB when the page says nothing", work: fillsUp(USUAL_PAGES) },
+  {
+    name: "what files had is there for the next ones, and they keep their contents",
+    // Two such files don't fit.
+    options: { memoryPlaces: REST_LIMIT },
+    work: (page) =>
+      prints(
+        page,
+        step("seq 1 5000 >small"),
+        ...["a", "b", "c", "a", "b"].flatMap((name) => [numbers(name), step(`rm ${name}`)]),
+        step("for i in 1 2 3 4 5 6; do seq 1 4000000 >c; done; cksum <c", `${NUMBERS.sum}\n`),
+        step(": >c; tail -n 1 small", "5000\n"),
+        numbers("d"),
+      ),
+  },
+  {
+    name: "many programs that write and read at once",
+    options: { ...TIGHT, workers: 4, warm: 4 },
+    work: (page) =>
+      prints(
+        page,
+        step(
+          "for i in 1 2 3 4; do (seq 1 4000000 >f$i; cksum <f$i) & done; wait",
+          `${NUMBERS.sum}\n`.repeat(4),
+        ),
+        step("cat f1 f2 f3 f4 | wc -c; rm f?", `${4 * NUMBERS.bytes}\n`),
+      ),
+  },
+  {
+    name: "a program of 100 MB",
+    async work(page) {
+      await page.tab.evaluate(putLarge, [LARGE_BYTES, PROGRAMS_PUT] as const)
+      const works = "./large fill a 10; ./large compare a 10"
+      return prints(page, step(works, "10 pages, 0 wrong\n"), step(works, "10 pages, 0 wrong\n"))
+    },
+  },
+  {
+    name: "a mapped file that is larger than the shared pages",
+    options: TIGHT,
+    work: (page) =>
+      prints(
+        page,
+        step("mapped fill a 5000; mapped compare a 5000", "5000 pages, 0 wrong\n"),
+        step(
+          "head -c 20000000 /dev/zero >b & mapped compare a 5000; wait; wc -c <b",
+          "5000 pages, 0 wrong\n20000000\n",
+        ),
+      ),
+  },
+  {
+    name: "programs' Workers end while there are few pages",
+    options: { ...TIGHT, workers: 5, warm: 5 },
+    async work(page) {
+      const plan = {
+        seconds: STORM_SECONDS,
+        mark: 0.3,
+        restMs: 40,
+        side: 2,
+        inside: 0,
+        work: STORM,
+      }
+      const { failures } = await page.call<{ failures: readonly string[] }>("storm", plan)
+      return failures.concat(await page.call<string[]>("pageAudit")).join("\n")
+    },
+  },
+  {
+    name: "without the Worker, what it had is lost, and the rest goes on",
+    options: TIGHT,
+    async work(page) {
+      const before = await prints(page, numbers("a"), step("echo kept >b"))
+      await page.call("killDisk")
+      const after = await prints(
+        page,
+        step("cksum <a 2>/dev/null || echo lost; cat b", "lost\nkept\n"),
+        step("head -c 20000000 /dev/zero 2>/dev/null >c || echo no room", "no room\n"),
+        step("rm c; seq 1 1000 >d; tail -n 1 d | cat", "1000\n"),
+      )
+      return before + after
+    },
+  },
+  {
+    name: "a page that ends takes the Worker with it, whatever that does",
+    options: TIGHT,
+    async work(page) {
+      for (let restMs = 0; restMs < STOPS * STOP_STEP_MS; restMs += STOP_STEP_MS) {
+        await page.call("begin", "while :; do head -c 20000000 /dev/zero >a; done")
+        await Bun.sleep(restMs)
+        const tookMs = await page.boot(TIGHT)
+        if (tookMs > STOP_LIMIT_MS) return `${tookMs} ms after ${restMs} ms`
+      }
+      await untilWorkers(page, 0)
+      return ""
+    },
+  },
+]
+async function memoryFiles(run: TestRun): Promise<void> {
+  const chosen = run.choose(CASES)
+  if (chosen.length === 0) return
+  const page = await KernelPage.open(run)
+  for (const { name, options = {}, work } of chosen) {
+    const bootAndWork = async (): Promise<string> => {
+      await page.boot(options)
+      return work(page)
+    }
+    await page.test(name, bootAndWork, LIMIT_MS)
+  }
+}
+const suite: Suite = {
+  about: "How much the files of a page without a volume may have, and the Worker that keeps them",
+  engines: PAGES,
+  kernels: ONLY_NEW,
+  usesNewLibrary: true,
+  parts: ["all"],
+  limitMs: 5 * MINUTE_MS,
+  when: When.Change,
+  site: () => Site.New,
+  guests: () => kernelGuests(...USUAL).concat(MAPPED, LARGE),
+  run: memoryFiles,
+}
+export default suite
