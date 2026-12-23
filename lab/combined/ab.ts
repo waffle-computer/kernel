@@ -2,11 +2,15 @@
  * Several versions of the prototype in one engine, taking turns, so that they meet the same load. Every output is checked.
  * Usage: bun ab.ts ENGINE OUT.jsonl SECONDS NAME=DIRECTORY... where `freeze.ts` has built each directory. All versions run
  * in the same browser with the same settings. AB_CASES names some of the cases, AB_BOOT gives boot options, and a version
- * that AB_PLAYWRIGHT names keeps the settings of Playwright's Firefox.
+ * that AB_PLAYWRIGHT names keeps the settings of Playwright's Firefox. The last two cases need the page of `terminals` and
+ * its programs, see `freeze.ts`, and run only when AB_CASES names them.
  */
 import { appendFileSync } from "node:fs"
 import { loadavg } from "node:os"
 import { type Engine, type Lab, openLab } from "./browsers.ts"
+import { GUEST_NAMES } from "./guest-names.ts"
+import { ADDED_GUESTS } from "./places.ts"
+import { PROMPT } from "../terminals/talk.ts"
 
 const [engine, out, seconds, ...named] = process.argv.slice(2) as [Engine, string, string, ...string[]]
 interface Result { readonly out: string; readonly err: string; readonly ms: number }
@@ -19,6 +23,10 @@ const REST_MS = 150
 const HANG_MS = 20_000
 const COPIED = 200
 const COPIES = 4
+const FILES = 200
+const KEYS = 20
+/** Longer than the keys take. */
+const BUSY_MS = 2500
 /** Name, the body of a shell loop, what one turn prints and how many turns make a sample. The empty loop is taken off. */
 const LOOPS = [
   ["clear", "clear >/dev/null", "", 150],
@@ -56,10 +64,29 @@ const cases: Readonly<Record<string, (side: Side) => Promise<readonly number[]>>
     return samples
   },
 }
+const GIT = "git init -q && git config user.name b && git config user.email b@example.com && git add . && git commit -q -m init && git status --short >../o && git log -1 --oneline >../o1"
+const BESIDE: typeof cases = {
+  "git, init to log": async (side) => {
+    if (!side.samples.has(TREE)) await tree(side)
+    return [await script(side, `cd /work/tree; rm -rf .git; ${GIT}; wc -l </work/o1`, "1\n")]
+  },
+  "a key beside a busy program": async ({ lab }) => {
+    const load = `/usr/bin/term spin ${BUSY_MS} & wait`
+    const { echo } = await lab.call<{ echo: number[] }>("keys", { argv: ["/usr/bin/dash", "-i"], ready: PROMPT, shows: "$", keys: KEYS, load })
+    return echo
+  },
+}
+const TREE = "the files are there"
+async function tree(side: Side): Promise<void> {
+  const line = `${"some text that a file could have ".repeat(12)}\n`
+  for (let i = 0; i < FILES; i++) await side.lab.call("put", `/work/tree/d${i % 10}/file${i}.txt`, Array.from(new TextEncoder().encode(`${i}\n${line.repeat(1 + (i % 9))}`)))
+  side.samples.set(TREE, [])
+}
 const loop = (body: string, turns: number): string => `i=0; while [ $i -lt ${turns} ]; do ${body}; i=$((i+1)); done; echo $i`
 const quantile = (list: readonly number[], share: number): number => list.toSorted((a, b) => a - b)[Math.min(list.length - 1, Math.floor(list.length * share))]!
 
-const wanted = process.env.AB_CASES?.split(",") ?? Object.keys(cases)
+const wanted = process.env.AB_CASES?.split(";") ?? Object.keys(cases)
+const all = { ...cases, ...BESIDE }
 
 async function script({ name, lab }: Side, text: string, printed: string): Promise<number> {
   const got = await Promise.race([lab.call<Result>("sh", text), Bun.sleep(HANG_MS)])
@@ -72,11 +99,11 @@ async function open(argument: string): Promise<Side> {
   // The launcher reads it for each browser.
   process.env.LAB_FIREFOX = process.env.AB_PLAYWRIGHT === name ? "playwright" : ""
   const lab = await openLab(engine, { dist: `${directory}/dist`, programs: `${directory}/programs` })
-  await lab.call("boot", JSON.parse(process.env.AB_BOOT ?? `{"host":{"spread":"none"}}`))
+  await lab.call("boot", { guests: GUEST_NAMES.concat(ADDED_GUESTS), ...JSON.parse(process.env.AB_BOOT ?? `{"host":{"spread":"none"}}`) })
   await lab.call("preload", ["dash", "clear", "cat", "wc", "echo", "cp", "rm", "ls", "head"])
   const side = { name, lab, commit: (await Bun.file(`${directory}/commit.txt`).text()).trim(), samples: new Map<string, number[]>() }
   await script(side, `mkdir /tmp/many; i=0; while [ $i -lt ${COPIED} ]; do echo hello >/tmp/many/$i; i=$((i+1)); done; echo $i`, `${COPIED}\n`)
-  for (const name of wanted) if (!name.endsWith("prompt")) await cases[name]!(side)
+  for (const name of wanted) if (!name.endsWith("prompt")) await all[name]!(side)
   await lab.call("prompts", "clear", WARMING, -1)
   await lab.call("prompts", "echo hello | cat | cat | wc -c", WARMING, -1)
   return side
@@ -92,7 +119,7 @@ try {
     loads.push(loadavg()[0]!)
     for (const side of round % 2 ? sides : sides.toReversed()) {
       for (const name of wanted) {
-        const ms = await cases[name]!(side)
+        const ms = await all[name]!(side)
         side.samples.set(name, (side.samples.get(name) ?? []).concat(ms))
       }
     }
