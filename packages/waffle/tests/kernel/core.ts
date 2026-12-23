@@ -13,6 +13,7 @@ export {
   WORD_BYTES,
   WORKER_BASE,
 } from "../../../../lab/combined/kernel/layout.ts"
+export { FIRST_PROCESS_LOAD } from "../../../../lab/combined/kernel/memory.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
   DIRECT_PAGES,
@@ -24,14 +25,17 @@ export {
   LAST_COOKIE,
   LAST_FILE,
   MAX_WORKERS as MOST_STORE_OWNERS,
+  ModeFlag,
   PageField,
+  STEP_PAGES,
   type Sizes as StoreSizes,
   fileAt,
   layoutOf,
   stayBit,
   stayWord,
 } from "../../../../lab/files/src/shared/layout.ts"
-export { MORE } from "../../../../lab/files/src/shared/shared-store.ts"
+export { MORE, stepPages } from "../../../../lab/files/src/shared/shared-store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
+export { Waiter } from "../../../../lab/late/askings.ts"
 export { STARTED_FIELDS } from "../../../../lab/late/commands.ts"
 export { type Address } from "../../../../lab/terminals/kernel/sockets.ts"
