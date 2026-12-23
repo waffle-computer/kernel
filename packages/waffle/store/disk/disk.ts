@@ -61,6 +61,11 @@ export interface Volume {
   /** Records that go with the first commit: what a crash left behind. */
   readonly leftovers: Int32Array
   readonly isNew: boolean
+  /**
+   * What the mount goes by, or has to wipe, can be from the last few flushes before it. If a power cut takes that back
+   * and leaves what is written from now on, the two do not fit together.
+   */
+  readonly isYoung: boolean
   /** What is missing, and what is kept of the commits after that. */
   readonly loss: Loss | undefined
   readonly kept: Kept
@@ -544,15 +549,21 @@ export class SharedDisk {
   /**
    * Whoever had this volume before may have written its last commit without flushing it, or its flush may have failed.
    * Everything from now on builds on that commit, so it is written again and flushed first. A commit that the mount left
-   * out is wiped with the same flush.
+   * out is wiped with the same flush. When that one or a gap shows that a power cut may have been here, all of it gets
+   * as old as anything has to be that later writes rely on.
    */
   private prove(): boolean {
     if (this.isProven) return true
     this.space.coverFile()
     if (this.root.isBlank) this.root.write(0)
     else this.volume.repeat(this.unlogged)
-    this.isProven = this.flush()
-    return this.isProven
+    if (!this.flush()) return false
+    while (this.volume.isYoung && this.flushes <= APART) {
+      this.root.repeat()
+      if (!this.flush()) return false
+    }
+    this.isProven = true
+    return true
   }
 
   /** Tell every sync up to number `want` how the last save went. */

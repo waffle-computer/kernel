@@ -212,23 +212,26 @@ export class SegmentLog {
   /**
    * Read the log from a place on and hand every whole group to `apply`, as one run of words. A group that was flushed
    * counts, whatever became of its contents: each page of them is checked when it is read. That is so for every group
-   * with something after it, because that was begun later, and up to number `saved`. Of any other last group nobody can
+   * with something after it, because that was begun later, and up to number `told.saved`. Of any other last group nobody can
    * say it. So `isWhole` decides whether the contents it names have arrived; if not, the log ends before it.
    */
   static read(
     file: DiskFile,
     id: LogId,
     place: LogPlace,
-    saved: number,
+    told: Told,
     apply: (words: Int32Array) => void,
     isWhole: (words: Int32Array) => boolean,
   ): Reader {
-    const reader = new Reader(file, id, place)
+    const reader = new Reader(file, id, place, told)
+    const { saved } = told
     let last = reader.group()
+    let before: Int32Array | undefined
     while (last) {
       const next = reader.group()
       if (!next) break
       apply(last)
+      before = last
       last = next
     }
     reader.later = laterGroups(file, id, reader.here, Infinity, reader)
@@ -238,11 +241,27 @@ export class SegmentLog {
     if (!last) return reader
     const isHurt = !isWhole(last)
     const wasFlushed = saved >= group || reader.later.seen > group
-    if (isHurt && !wasFlushed) reader.stepBack()
-    else apply(last)
-    reader.hasGap ||= isHurt && wasFlushed
+    if (!isHurt || wasFlushed) {
+      apply(last)
+      reader.hasGap ||= isHurt
+      return reader
+    }
+    reader.stepBack()
+    if (!before || isWhole(before)) return reader
+    // Only the group that is left out proves that the one before it was saved. Without it, that one would be left out next.
+    reader.hasGap = true
+    reader.later = laterGroups(file, id, reader.here, Infinity, reader)
     return reader
   }
+}
+
+/** What the root record says of the log. */
+export interface Told {
+  /** The highest group whose flush had returned. */
+  readonly saved: number
+  /** A mount has left out the groups after this one, up to number `seen`. They do not count, whatever arrives later. */
+  readonly after: number
+  readonly seen: number
 }
 
 interface Piece {
@@ -255,6 +274,11 @@ export class Reader {
   /** Something is missing that was saved once: groups behind this place, or contents of the last one before it. */
   hasGap = false
   later: Later = { groups: [], segments: new Set(), seen: 0 }
+  /** A commit that does not count stands where the next one goes. */
+  get hasLeftOver(): boolean {
+    const { segment, at, group } = this.here
+    return this.chunkAt(segment, at)?.[Chunk.GROUP] === group + 1
+  }
   /** Where the last whole group began. */
   before: LogPlace
   readonly segments: number[]
@@ -267,6 +291,7 @@ export class Reader {
     private readonly file: DiskFile,
     private readonly id: LogId,
     place: LogPlace,
+    private readonly told?: Told,
   ) {
     this.segments = [place.segment]
     this.here = this.back = { ...place, next: 0, written: 0 }
@@ -275,7 +300,8 @@ export class Reader {
 
   /** The words of the next group, if all of it is there. */
   group(): Int32Array | undefined {
-    const { here, chunks } = this
+    const { here, chunks, told } = this
+    if (told && here.group >= told.after && here.group < told.seen) return undefined
     this.chunks = []
     const parts: Int32Array[] = []
     for (;;) {

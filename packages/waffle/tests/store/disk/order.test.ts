@@ -274,8 +274,8 @@ test("when only the record that tells of a gap has arrived, the next mount does 
   const first = volume(third)
   expect([first.disk.loss?.place.group, first.disk.loss?.seen]).toEqual([5, 6])
   save(first.store, "/x", 10)
-  // The first flush has the last commit once more, the second one the mark of the new owner with the note.
-  const left = third.after((step, write) => step === 1 && isRoot(write))
+  // After a gap the first five flushes have only what was there, and the next one has the mark of the new owner with the note.
+  const left = third.after((step, write) => step === APART + 1 && isRoot(write))
   expect(readRoot(left)![R.LOST_SEEN]).toBe(6)
   expect(readRoot(left)![R.LOG_SAVED]).toBe(5)
   for (let i = 1; i <= 3; i++) {

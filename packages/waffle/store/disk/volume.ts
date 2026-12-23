@@ -33,6 +33,7 @@ import {
   NUMBERS_LEFT_OUT,
   type Reader,
   SegmentLog,
+  type Told,
 } from "./segment-log.ts"
 import { Misfit, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { readMap } from "./space-map.ts"
@@ -76,6 +77,11 @@ export const logPlace = (root: Int32Array): LogPlace => ({
   group: root[R.LOG_GROUP]!,
   sum: root[R.LOG_SUM]!,
 })
+export const toldBy = (root: Int32Array): Told => ({
+  saved: root[R.LOG_SAVED]!,
+  after: root[R.LOST_AFTER]!,
+  seen: root[R.LOST_SEEN]!,
+})
 /** The tree that a root record names does not say itself which numbers files had that are gone. */
 export const startIndex = (index: Index, root: Int32Array): void =>
   index.startFrom(root[R.NEXT_FILE]!, root.subarray(R.LATEST, R.LATEST + TIME_WORDS))
@@ -100,6 +106,7 @@ function create(file: DiskFile): Found {
     root,
     mapBlocks: [],
     isNew: true,
+    isYoung: false,
     loss,
     highest: 0,
     hasGap: false,
@@ -126,7 +133,8 @@ export function open(file: DiskFile, [newest, older]: readonly Int32Array[]): Fo
   })
   if (!now) return before ?? mount(file, newest!, newest!)
   const leadsFurther = before && now.hasGap && (!before.hasGap || before.log.group > now.log.group)
-  return leadsFurther ? before : now
+  // The next record goes over the older one, and then nothing else leads to a volume if this tree is missing.
+  return leadsFurther ? before : { ...now, isYoung: true }
 }
 function attempt(work: () => Found): Found | undefined {
   try {
@@ -168,7 +176,10 @@ function mountFrom(
   if (words[R.TREE] !== 0) startIndex(index, words)
   const place = logPlace(words)
   const held = new Held(space)
-  const saved = Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!)
+  const told = {
+    ...toldBy(newest),
+    saved: Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!),
+  }
   const id = idOf(words)
   const isWhole = (group: Int32Array): boolean =>
     contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
@@ -176,15 +187,16 @@ function mountFrom(
     file,
     id,
     place,
-    saved,
+    told,
     (group) => follow(group, index, space, held),
     isWhole,
   )
   const log = new SegmentLog(space, id, place, found)
   const known = lossIn(file, id, newest)
-  // The record that tells of a gap comes before the tree that leads away from it. Without that tree the log still ends there.
-  found.hasGap ||= known !== undefined && found.here.group <= known.seen
-  const highest = Math.max(saved, found.later.seen, found.here.group, known?.seen ?? 0)
+  // The record that tells of a gap comes before the tree that leads away from it. Without that tree the log still ends
+  // there, also when somebody has seen the note already: no group with one of those numbers would count.
+  found.hasGap ||= (known !== undefined || told.seen > 0) && found.here.group <= told.seen
+  const highest = Math.max(told.saved, found.later.seen, found.here.group, told.seen)
   const loss = lossOf(found, highest, index, known)
   if (found.hasGap)
     index.skipTo(numberAfterGap(index, found.later.groups.concat(loss?.later.groups ?? [])))
@@ -204,6 +216,7 @@ function mountFrom(
     root,
     mapBlocks,
     isNew: false,
+    isYoung: hasGap || found.hasLeftOver,
     loss,
     highest,
     hasGap,

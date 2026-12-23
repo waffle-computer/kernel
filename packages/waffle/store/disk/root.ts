@@ -45,6 +45,7 @@ export const R = {
   /**
    * When commits were missing in the middle of the log: the block of that place, or 0 when nothing is missing or somebody
    * has seen it. Then the last group before it, the highest one after it, and the time of the latest change before it.
+   * The two groups stay when somebody has seen it: what lies between them in the log does not count.
    */
   LOST_BLOCK: 25,
   LOST_AFTER: 26,
