@@ -1,0 +1,74 @@
+/** Messages that are larger than the window. The lane takes `PIECE_BYTES` of them at a time. */
+import type { Guest } from "../abi/wire.ts"
+import { PIECE_BYTES } from "./layout.ts"
+
+type Call = (...args: number[]) => number
+/** The arguments that all calls for messages begin with, behind the descriptor. */
+enum Argument {
+  Bytes = 1,
+  Length = 2,
+  Flags = 3,
+}
+/** How `runtime_net` has these flags. */
+enum Message {
+  PEEK = 1,
+  WAITALL = 2,
+  NOSIGNAL = 0x4000,
+}
+interface Transfer {
+  /** The argument that points to how much was moved. */
+  readonly moved: number
+  /** The one that says how many descriptors go with the message. Only the first piece has them. */
+  readonly descriptors?: number
+  readonly isSend?: boolean
+}
+const TRANSFERS: Readonly<Record<string, Transfer>> = {
+  "runtime_net.send": { moved: 4, isSend: true },
+  "runtime_net.sendto": { moved: 6, isSend: true },
+  "runtime_net.sendmsg": { moved: 8, isSend: true, descriptors: 7 },
+  "runtime_net.recv": { moved: 4 },
+  "runtime_net.recvfrom": { moved: 6 },
+  "runtime_net.recvmsg": { moved: 8 },
+}
+
+/**
+ * On Linux a call that waits sends all that it was given, and one that receives waits for all only with `MSG_WAITALL`.
+ * A datagram is never in pieces: the kernel refuses the first, which is longer than any.
+ */
+const isWhole = ({ isSend }: Transfer, length: number, flags: number): boolean =>
+  length <= PIECE_BYTES ||
+  (!isSend && (flags & (Message.WAITALL | Message.PEEK)) !== Message.WAITALL)
+
+/** `call` as it is, or made as often as a large message needs. */
+export function inPieces(guest: Guest, key: string, call: Call): Call {
+  const transfer = TRANSFERS[key]
+  if (!transfer) return call
+  return (...args) => {
+    const length = args[Argument.Length]! >>> 0
+    const from = args[Argument.Bytes]! >>> 0
+    // The kernel says what is wrong with a message that is not in memory.
+    if (isWhole(transfer, length, args[Argument.Flags]!) || !guest.holds(from, length))
+      return call(...args)
+    return moveAll(guest, transfer, call, args)
+  }
+}
+function moveAll(guest: Guest, transfer: Transfer, call: Call, args: number[]): number {
+  const [from, length] = [args[Argument.Bytes]! >>> 0, args[Argument.Length]! >>> 0]
+  const at = args[transfer.moved]! >>> 0
+  let done = 0
+  while (done < length) {
+    const bytes = Math.min(length - done, PIECE_BYTES)
+    args[Argument.Bytes] = from + done
+    args[Argument.Length] = bytes
+    const errno = call(...args)
+    // As for every call that has moved something, the error is for the next one.
+    if (errno !== 0 && done === 0) return errno
+    const moved = errno === 0 ? guest.view.getUint32(at, true) : 0
+    done += moved
+    if (moved < bytes) break
+    if (transfer.isSend) args[Argument.Flags]! |= Message.NOSIGNAL
+    if (transfer.descriptors) args[transfer.descriptors] = 0
+  }
+  guest.view.setUint32(at, done, true)
+  return 0
+}

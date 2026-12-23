@@ -1,0 +1,41 @@
+accept: yes, length 16, family inet, address 7f000001, port yes
+recv: 5
+hello
+send: 5
+recv, all of it: 300007
+right: 300007
+recv at the end: 0
+send, all of it: 300007
+the other half: exit 0
+getsockname in 4 bytes: 0
+length 16, the fifth byte is ee
+getpeername: 0
+the listener's port: 1
+getsockopt: 0
+type 1, length 4
+setsockopt: 0
+getsockopt of a file: ENOTSOCK
+recv, not now: EAGAIN
+recv, only to see: 4
+and again: 4
+recvfrom: 10
+a datagram, from another port: 1
+the other half: exit 0
+sendto itself: 65507
+recv in 3 bytes: 65507
+sendto, too long: EMSGSIZE
+recv with a limit: EAGAIN
+bind to a path: 0
+the other half: exit 0
+recvmsg: 12
+in t, wo parts
+socketpair: 0
+send to nobody: EPIPE
+and with a signal: EPIPE
+SIGPIPE 1
+accept, with a signal: EINTR
+the other half: exit 0
+recv, that goes on: 5
+later, handled 1
+the other half: exit 0
+the other half: exit 0

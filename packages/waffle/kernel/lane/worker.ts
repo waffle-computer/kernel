@@ -10,6 +10,10 @@ import type { FromWorker } from "../worker/worker.ts"
 import { LaneHost } from "./lane-host.ts"
 import type { RunnerInit } from "./runner.ts"
 
+// Terminals, sockets and events for the programs behind lanes. Bundlers leave out an import that nobody uses, so it is one of
+// the exports.
+export { addedTo } from "../core-install.ts"
+
 export interface LaneSetup {
   /** How many Workers wait for a program. */
   readonly spare: number

@@ -1,4 +1,4 @@
-/** What a program brings along to run JavaScript beside its Wasm module. Bun has such an adapter too, only larger. */
+/** What a program brings along to run JavaScript beside its Wasm module. */
 import type { Guest } from "../abi/wire.ts"
 import type { LaneCalls } from "./caller.ts"
 
@@ -29,7 +29,7 @@ interface Offered {
 }
 const O_RDONLY = 0x04000000
 
-/** A small stand-in for Bun: a script gets `os`, whose functions are the C library of its program. */
+/** A small one for tests: a script gets `os`, whose functions are the C library of its program. */
 function scriptAdapter(guest: Guest, lane: LaneCalls): Adapter {
   let c: Offered
   let script: unknown
@@ -108,12 +108,13 @@ function scriptAdapter(guest: Guest, lane: LaneCalls): Adapter {
   }
 }
 const ADAPTERS: Readonly<Record<string, MakeAdapter>> = { jsguest: scriptAdapter }
-/** Adapters that are too large to load for others. Each module has one as its default export. */
-const FILES: Readonly<Record<string, string>> = { bun: "/bun-adapter.js" }
 
-export async function adapterOf(name: string): Promise<MakeAdapter | undefined> {
-  const file = FILES[name]
-  if (!file) return ADAPTERS[name]
-  const { default: make } = (await import(file)) as { default: MakeAdapter }
+/** The adapter of a program, if it has one: the default export of the module at `url`, which only that program's Worker loads. */
+export async function adapterOf(
+  name: string,
+  url: string | undefined,
+): Promise<MakeAdapter | undefined> {
+  if (url === undefined) return ADAPTERS[name]
+  const { default: make } = (await import(url)) as { readonly default: MakeAdapter }
   return make
 }

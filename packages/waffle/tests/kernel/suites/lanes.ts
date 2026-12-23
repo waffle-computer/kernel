@@ -10,7 +10,10 @@ import {
   CALL_CASES,
   LANE_CASES,
 } from "../../../../../lab/threads/lane/cases.ts"
+import type { ScriptCase } from "../../programs/case.ts"
+import { programsOf } from "../hosts/machine.ts"
 import { measureCosts } from "../lane/costs.ts"
+import { cPrograms, findCases } from "../runner/areas.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
@@ -23,6 +26,8 @@ import { named, runInPage, type Script } from "./script-cases.ts"
 const PLAIN =
   "cat clear cp echo env find grep head ls mkdir rm seq sha256sum sort wc which rg".split(" ")
 const ATTACKS = 20
+/** The folder in `tests/programs` with programs that wait for another process in every way. */
+const AREA = "lane"
 /** Files with the same bytes are one program for the kernel, and `costs` has no lane. */
 const OTHER_BYTES = ["-Wl,-z,stack-size=1114112"]
 /** This part runs only when somebody asks for it. */
@@ -55,23 +60,34 @@ const PARTS: Readonly<Record<string, Part>> = {
     },
   },
 }
+/** The cases of `AREA`, where every program has a lane, and so has whatever it starts. */
+async function programsPart(): Promise<Part> {
+  const cases = await findCases([`${AREA}/`])
+  const scripts = cases.map(({ each }): Script => {
+    const { script, out, status } = each as ScriptCase
+    return [`PATH=${programsOf(AREA)}:$PATH; ${script}`, out, status]
+  })
+  return { lanes: cPrograms(cases).map(({ name }) => name), groups: { [AREA]: scripts } }
+}
+
 const suite: Suite = {
   about: "Programs in Workers without the kernel's tables, and attacks from there",
   engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
-  parts: Object.keys(PARTS).concat(COSTS),
+  parts: Object.keys(PARTS).concat("programs", COSTS),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
-  guests: () =>
+  guests: async () =>
     kernelGuests(...USUAL, "jsguest", "costs").concat(
       kernelGuests("costs-lane").map((guest) => ({ ...guest, flags: OTHER_BYTES })),
+      cPrograms(await findCases([`${AREA}/`])),
     ),
   async run(run: TestRun): Promise<void> {
     const { part } = run.plan
     if (part === COSTS) return run.plan.wanted.includes(COSTS) ? measureCosts(run) : undefined
-    const { lanes, groups } = PARTS[part]!
+    const { lanes, groups } = PARTS[part] ?? (await programsPart())
     await runInPage(run, named(part, groups), async () => {
       const page = await KernelPage.open(run)
       await page.boot({ workers: 3, warm: 2, runners: 2, host: { lanes } })

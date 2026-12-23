@@ -1,0 +1,27 @@
+flock, not now: EAGAIN
+flock: 0
+the other half: exit 0
+flock, given back: 0
+who has it: 0
+the other half: 1, type 1, from 5, 10 bytes
+a range, not now: EAGAIN
+a range: 0
+the other half: exit 0
+a range, given back: 0
+a range, with a signal: EINTR
+the other half: exit 0
+the other half: exit 0
+mkfifo: 0
+once more: EEXIST
+open for writing, not now: ENXIO
+open: 1, a FIFO: 1
+read: 7
+through
+read at the end: 0
+the other half: exit 0
+open, with a signal: EINTR
+the other half: exit 0
+openpty: 0
+7 rows, 70 columns, a terminal: 1
+read: 5
+session of its own: 0
