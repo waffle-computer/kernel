@@ -11,6 +11,7 @@ import {
   NetProtocol,
   NetShutdownHow,
   NetType,
+  SOCKET_RECEIVE_WINDOW,
   type ConnectResult,
   type KernelSocketEndpoint,
 } from "../browser/net/endpoints.js"
@@ -289,6 +290,140 @@ test("a reader on the helper's own thread may acknowledge a fetch record as soon
     expect(ended).toBe(true)
   }))
 
+test.each([
+  ["head", true, []],
+  ["body", false, [Kind.Head]],
+] as const)(
+  "a fetch cancelled while its %s waits for room in the ring never sends it",
+  (_name, full, sent) =>
+    scope(async (own) => {
+      const namespace = await NetNamespace.create()
+      own(() => namespace.dispose())
+      const ring = createRing()
+      const body = new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(new Uint8Array(MAX_RECORD)),
+      })
+      const fetch = async () => new Response(body)
+      const helper = new NetHelper(ring, fetch, undefined, namespace)
+      own(() => helper.dispose())
+      // Leaves room for the response's head and not for a whole record of its body.
+      const filler = new RingWriter(ring)
+      const records = CAPACITY / MAX_RECORD - 1
+      for (let record = 0; record < records; record++)
+        await filler.write(9, Kind.Data, new Uint8Array(MAX_RECORD))
+      // A record adds 12 bytes to its payload; this one leaves no room at all.
+      const rest = CAPACITY - records * (MAX_RECORD + 12) - 12
+      if (full) await filler.write(9, Kind.Data, new Uint8Array(rest))
+      const reader = new RingReader(ring)
+      const request = { method: "GET", url: "https://example.test/", headers: [], body: null }
+      helper.handle({ type: FETCH, id: 1, redirect: "follow", ...request })
+      await Bun.sleep(20)
+      helper.handle({ type: "close", id: 1 })
+      const kinds: number[] = []
+      for (let turn = 0; turn < 50; turn++) {
+        for (const { handle, kind } of reader.drain()) if (handle === 1) kinds.push(kind)
+        await Bun.sleep(1)
+      }
+      expect(kinds).toEqual(sent.slice())
+    }),
+)
+
+test("a preview that reads what its server sent during the connect gives the room back", () =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    const { helper } = helperIn(namespace)
+    own(() => helper.dispose())
+    let server: LoopbackSocket
+    listenRaw(namespace, (end) => {
+      server = end
+      end.write(new Uint8Array(SOCKET_RECEIVE_WINDOW))
+    })
+    let received = 0
+    const connection = helper.connect(PORT, {
+      data: (bytes) => {
+        received += bytes.length
+      },
+      end() {},
+      error() {},
+    })
+    expect(connection).not.toBeNull()
+    expect(received).toBe(SOCKET_RECEIVE_WINDOW)
+    // Nothing is unread, so the server can go on.
+    expect(server!.write(new Uint8Array(1))).toBe(1)
+    expect(received).toBe(SOCKET_RECEIVE_WINDOW + 1)
+  }))
+
+/** Takes `bytes` as a page that posts them to a Worker does, and gives their count. */
+function transferred(bytes: Uint8Array): number {
+  return structuredClone(bytes, { transfer: [bytes.buffer as ArrayBuffer] }).length
+}
+
+test.each([
+  ["at once", false],
+  ["with a receipt", true],
+] as const)("a page that transfers the bytes it takes %s gives their room back", (_name, receipt) =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    const { helper } = helperIn(namespace)
+    own(() => helper.dispose())
+    let server: LoopbackSocket
+    listenRaw(namespace, (end) => {
+      server = end
+    })
+    let received = 0
+    const connection = helper.connect(PORT, {
+      data: (bytes) => {
+        received += transferred(bytes)
+        return receipt ? Promise.resolve() : undefined
+      },
+      end() {},
+      error() {},
+    })
+    expect(connection).not.toBeNull()
+    const window = new Uint8Array(SOCKET_RECEIVE_WINDOW)
+    for (let sent = 0; sent < 3; sent++) {
+      expect(server!.write(window)).toBe(window.length)
+      await Bun.sleep(0)
+    }
+    expect(received).toBe(3 * window.length)
+  }),
+)
+
+test("a guest's write counts its bytes also when the page transfers them", () =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    const { helper, reader } = helperIn(namespace)
+    own(() => helper.dispose())
+    helper.handle({ type: "listen", id: 1, port: PORT, host: "localhost" })
+    let received = 0
+    const sink = {
+      data: (bytes: Uint8Array) => {
+        received += transferred(bytes)
+      },
+      end() {},
+      error() {},
+    }
+    expect(helper.connect(PORT, sink)).not.toBeNull()
+    const id = await announcedConnection(reader)
+    const cells = new Int32Array(new SharedArrayBuffer(12))
+    const reply = cells.buffer as SharedArrayBuffer
+    helper.handle({ type: "tcp-write", id, data: new Uint8Array(3), reply })
+    expect(cells[1]).toBe(3)
+    expect(received).toBe(3)
+  }))
+
+/** The id of the next page connection that `reader` hears of. */
+async function announcedConnection(reader: RingReader): Promise<number> {
+  for (;;) {
+    const announced = reader.drain().find(({ kind }) => kind === Kind.Conn)
+    if (announced) return JSON.parse(new TextDecoder().decode(announced.payload)).conn as number
+    await Bun.sleep(0)
+  }
+}
+
 test("a guest's write that is not bytes never reaches the page's connection", () =>
   scope(async (own) => {
     const namespace = await NetNamespace.create()
@@ -305,12 +440,7 @@ test("a guest's write that is not bytes never reaches the page's connection", ()
       error() {},
     })
     expect(connection).not.toBeNull()
-    let id: number | undefined
-    while (id === undefined) {
-      const announced = reader.drain().find(({ kind }) => kind === Kind.Conn)
-      if (announced) id = JSON.parse(new TextDecoder().decode(announced.payload)).conn as number
-      await Bun.sleep(0)
-    }
+    const id = await announcedConnection(reader)
     const cells = new Int32Array(new SharedArrayBuffer(12))
     const reply = cells.buffer as SharedArrayBuffer
     const tcpWrite = (data: unknown) => {
