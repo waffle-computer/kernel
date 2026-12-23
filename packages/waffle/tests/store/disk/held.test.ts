@@ -517,6 +517,31 @@ test("a tab that only reads flushes once after a gap, and leaves the root record
   expect([file.steps.length - flushes, readRoots(file)]).toEqual([1, before])
 })
 
+test("the same when the crash has left a file without a name, which only the next commit drops", () => {
+  const first = new Recorder()
+  const { store } = volume(first)
+  const h = store.open(ROOT_INO, "/open", NEW, 0o644)
+  expect(store.write(h, new Uint8Array(PAGE).fill(1), 0)).toBe(PAGE)
+  expect(store.unlink(ROOT_INO, "/open")).toBe(0)
+  save(store, "/old", 1)
+  const missing = first.steps.length - 1
+  for (let i = 2; i < 5; i++) save(store, "/new", i)
+  const file = new Recorder(first.after((step) => step !== missing))
+  const before = readRoots(file)
+  const opened = volume(file)
+  expect([opened.disk.volume.hasGap, opened.disk.volume.leftovers.length > 0]).toEqual([true, true])
+  const flushes = file.steps.length
+  for (let turn = 0; turn < 8; turn++) {
+    opened.disk.save()
+    opened.disk.step()
+  }
+  expect([file.steps.length - flushes, readRoots(file)]).toEqual([1, before])
+  save(opened.store, "/new", 5)
+  const next = volume(file)
+  expect([next.disk.volume.leftovers.length, look(next.store, "/old")]).toEqual([0, 1])
+  allRight(next)
+})
+
 test.each([false, true])(
   "a commit that a mount has left out does not count after a person has seen the note either, with a sync before that: %p",
   (isAsked) => {
