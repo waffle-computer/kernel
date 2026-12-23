@@ -320,7 +320,7 @@ export abstract class Host implements Lifecycle {
     if (failure !== ENOEXEC) program.failure = 0
     return failure
   }
-  private compiled(program: Program, compiled: Compiled): void {
+  protected compiled(program: Program, compiled: Compiled): void {
     if (program.module) return
     this.ready(program, compiled)
     if (program.id !== NONE) this.options.share?.(compiled)
