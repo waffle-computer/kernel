@@ -200,6 +200,8 @@ function afterCrash(memory: MemoryFile): SharedStore {
 }
 
 const ROUNDS = 12
+/** So many that a tree is written, both root records lead to it, and the old one is given up. */
+const ROUNDS_OF_A_TREE = 20
 const busy = (memory: MemoryFile, rounds = ROUNDS): Program =>
   function* (system) {
     const { store, disk } = system
@@ -214,21 +216,25 @@ const busy = (memory: MemoryFile, rounds = ROUNDS): Program =>
     expect(checkDisk(store, disk)).toEqual([])
   }
 
+/** The first call after mounting. A mount whose handle ends just fails, and the page tries again. */
+function firstCall(memory = new MemoryFile()): number {
+  const mounted = new EndingFile(memory)
+  opened(mounted)
+  return mounted.calls + 1
+}
+
 test.each([false, true])(
   "a handle that ends at any call is opened again, and every answered sync is on disk. The next one has to write all again: %p",
   async (forgets) => {
     const whole = new EndingFile(new MemoryFile())
-    expect(await run(whole, busy(whole.memory), 1 << 14)).toBe(FINISHED)
+    expect(await run(whole, busy(whole.memory, ROUNDS_OF_A_TREE), 1 << 14)).toBe(FINISHED)
     expect(whole.calls).toBeGreaterThan(50)
-    // Mounting comes first. A mount whose handle ends just fails, and the page tries again.
-    const mounted = new EndingFile(new MemoryFile())
-    opened(mounted)
-    for (let i = 2 * (mounted.calls + 1); i <= 2 * whole.calls + 1; i++) {
+    for (let i = 2 * firstCall(); i <= 2 * whole.calls + 1; i++) {
       const end = i >> 1
       const file = new EndingFile(new MemoryFile(), (call) => call === end)
       file.endsLate = i % 2 === 1
       file.forgets = forgets
-      expect(await run(file, busy(file.memory), 1 << 14)).toBe(FINISHED)
+      expect(await run(file, busy(file.memory, ROUNDS_OF_A_TREE), 1 << 14)).toBe(FINISHED)
       expect(file.reopened).toBe(1)
     }
   },
@@ -243,11 +249,9 @@ test(
     const before = new EndingFile(new MemoryFile())
     await run(before, busy(before.memory, rounds), checkpointAt)
     const used = (): MemoryFile => before.memory.crashed(() => true)
-    const mounted = new EndingFile(used())
-    opened(mounted)
     const whole = new EndingFile(used())
     await run(whole, busy(whole.memory, rounds), checkpointAt)
-    for (let end = mounted.calls + 1; end <= whole.calls; end++) {
+    for (let end = firstCall(used()); end <= whole.calls; end++) {
       for (let later = 3; later <= 14; later++) {
         const file = new EndingFile(used(), (call) => call === end || call === end + later)
         file.endsLate = (end + later) % 2 === 0
@@ -303,9 +307,9 @@ test(
   "a tab that only looks changes nothing for the one that comes back, whenever its file ended",
   async () => {
     const whole = new EndingFile(new MemoryFile())
-    await run(whole, busy(whole.memory), 1 << 13)
+    await run(whole, busy(whole.memory, ROUNDS_OF_A_TREE), 1 << 13)
     let visits = 0
-    for (let end = 12; end <= whole.calls; end++) {
+    for (let end = firstCall(); end <= whole.calls; end++) {
       const file = new EndingFile(new MemoryFile(), (call) => call === end)
       file.onReopen = () => {
         // While it says nothing yet, it is nobody's volume, and whoever comes makes it theirs.
@@ -313,7 +317,7 @@ test(
         visit(file.memory, 0)
         visits++
       }
-      expect(await run(file, busy(file.memory), 1 << 13)).toBe(FINISHED)
+      expect(await run(file, busy(file.memory, ROUNDS_OF_A_TREE), 1 << 13)).toBe(FINISHED)
     }
     expect(visits).toBeGreaterThan(50)
   },
@@ -325,7 +329,7 @@ test("a tab that ends in its first commit is noticed, or has changed nothing", a
   await run(whole, busy(whole.memory), 1 << 13)
   const all = visit(whole.memory, 7).calls
   let unnoticed = 0
-  for (let end = 12; end <= whole.calls; end += 3) {
+  for (let end = firstCall(); end <= whole.calls; end += 3) {
     for (let theirs = 1; theirs <= all; theirs++) {
       const file = new EndingFile(new MemoryFile(), (call) => call === end)
       let mark = ""

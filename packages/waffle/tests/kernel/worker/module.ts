@@ -18,6 +18,8 @@ export const DROP = 0x1a
 const FUNCTION_TYPE = 0x60
 const MUTABLE = 1
 const HAS_MAXIMUM = 1
+const SHARED = 2
+const MOST_SHARED = 4096
 const WASM = [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0]
 
 export interface Signature {
@@ -39,6 +41,8 @@ export interface Shape {
   readonly pages?: number
   /** Without it the memory has no maximum. */
   readonly most?: number
+  /** Threads can share the memory, which is imported then as `env.memory`. Data without an address only. */
+  readonly shared?: boolean
   readonly memoryExport?: string
   readonly globals?: readonly (readonly number[])[]
   readonly table?: number
@@ -76,6 +80,7 @@ export function build(shape: Shape): Uint8Array<ArrayBuffer> {
     functions,
     pages = 1,
     most,
+    shared = false,
     memoryExport = "memory",
     globals = [],
     table,
@@ -89,23 +94,30 @@ export function build(shape: Shape): Uint8Array<ArrayBuffer> {
   const section = (id: Section, content: readonly number[]): void =>
     void parts.push([id].concat(u32(content.length), content))
   section(Section.TYPE, vector(imports.map(signature).concat(functions.map(signature))))
-  if (imports.length > 0)
-    section(
-      Section.IMPORT,
-      vector(
-        imports.map(({ module, name: field }, i) =>
-          name(module).concat(name(field), Kind.FUNCTION, u32(i)),
+  const sharedMemory = shared
+    ? [
+        name("env").concat(
+          name("memory"),
+          Kind.MEMORY,
+          SHARED | HAS_MAXIMUM,
+          u32(pages),
+          u32(most ?? MOST_SHARED),
         ),
-      ),
-    )
+      ]
+    : []
+  const imported = imports
+    .map(({ module, name: field }, i) => name(module).concat(name(field), Kind.FUNCTION, u32(i)))
+    .concat(sharedMemory)
+  if (imported.length > 0) section(Section.IMPORT, vector(imported))
   section(Section.FUNCTION, vector(functions.map((_, i) => u32(imports.length + i))))
   if (table !== undefined) section(Section.TABLE, [1, FUNCREF, 0].concat(u32(table)))
-  section(
-    Section.MEMORY,
-    [1].concat(
-      most === undefined ? [0].concat(u32(pages)) : [HAS_MAXIMUM].concat(u32(pages), u32(most)),
-    ),
-  )
+  if (!shared)
+    section(
+      Section.MEMORY,
+      [1].concat(
+        most === undefined ? [0].concat(u32(pages)) : [HAS_MAXIMUM].concat(u32(pages), u32(most)),
+      ),
+    )
   if (globals.length > 0) section(Section.GLOBAL, vector(globals))
   const named = functions.flatMap((func, i) =>
     func.export === undefined ? [] : [[func.export, Kind.FUNCTION, imports.length + i] as const],

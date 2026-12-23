@@ -992,7 +992,9 @@ export class SharedStore implements Store {
     this.openInode(r)
     this.setTime(r + I.MTIME, this.now)
     this.setTime(r + I.CTIME, this.latest)
-    if (this.w[r + I.MODE]! >>> 16 !== FileType.DIR) this.setTime(r + I.CONTENTS, this.latest)
+    const mode = this.w[r + I.MODE]!
+    if (mode >>> 16 !== FileType.DIR) this.setTime(r + I.CONTENTS, this.latest)
+    if ((mode & ModeFlag.OF_IMAGE) !== 0) this.set(r + I.MODE, mode & ~ModeFlag.OF_IMAGE)
     this.dirtyInode(ino)
   }
 
@@ -1232,7 +1234,8 @@ export class SharedStore implements Store {
     return this.w[this.at.handle + handle * H.WORDS]!
   }
 
-  read(handle: number, into: Uint8Array, position: number): number {
+  /** `isWatched`: others can look at `into` meanwhile. */
+  read(handle: number, into: Uint8Array, position: number, isWatched = false): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
     const r = this.inode(ino)
@@ -1244,7 +1247,7 @@ export class SharedStore implements Store {
     let kept = 0
     let furthest = -1
     for (;;) {
-      const n = this.consistent(r + I.SEQ, this.copyOut, ino, kept === 0 ? into : into.subarray(kept), position + kept)
+      const n = this.copyWhole(ino, kept === 0 ? into : into.subarray(kept), position + kept, isWatched)
       const all = kept + n
       if (this.cold < 0) {
         if (this.hears(Change.READ) && all > 0) this.tellRead(handle, ino)
@@ -1256,12 +1259,26 @@ export class SharedStore implements Store {
       if (errno < 0) return this.cutShort(all, errno)
     }
   }
+  /**
+   * `copyOut` until nothing changed under it. A try that was disturbed may have copied from a page that another file has by
+   * now, and further than the last one, so none of that stays. Where others can look at any moment, it never gets there.
+   */
+  private copyWhole(ino: number, into: Uint8Array, position: number, isWatched: boolean): number {
+    if (isWatched) return this.locked(this.copyOut, ino, into, position)
+    const { retries } = this
+    this.copied = 0
+    const n = this.consistent(this.inode(ino) + I.SEQ, this.copyOut, ino, into, position)
+    if (this.retries !== retries && this.copied > n) into.fill(0, n, this.copied)
+    return n
+  }
   /** What comes before the page that cannot be read is right. The next read gets the error. */
   protected cutShort(done: number, errno: number): number {
     return done > 0 ? done : errno
   }
   /** First page a read or a change found on disk only, or -1. */
   protected cold = -1
+  /** How far the tries of a read have written. */
+  private copied = 0
 
   protected copyOut(ino: number, into: Uint8Array, position: number): number {
     this.cold = -1
@@ -1281,6 +1298,7 @@ export class SharedStore implements Store {
       let span = PAGE - (at % PAGE)
       while (page !== 0 && done + span < length && this.follows(ino, index, page, span + (at % PAGE))) span += PAGE
       const n = Math.min(span, length - done)
+      if (done + n > this.copied) this.copied = done + n
       if (page === 0) into.fill(0, done, done + n)
       else {
         const from = (this.at.page + page * PAGE_WORDS) * 4 + (at % PAGE)

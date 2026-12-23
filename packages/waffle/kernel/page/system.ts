@@ -553,6 +553,8 @@ export class System {
       )
       .join("\n")
   }
+  /** It was given up without the lock, which nobody gives back any more. A disk Worker that somebody else brought may wait for it for good, so its owner has to end it. */
+  isCutShort = false
   /**
    * Give everything up. No Worker that was told to stop can change anything, so nobody waits until the browser has ended them.
    * Only the volume has to be saved and closed, and that has a limit. Answers whether it was.
@@ -567,8 +569,12 @@ export class System {
     this.ended.abort()
     // Whoever has the lock finishes its change first. If it never does, what is in memory is not fit to be saved.
     const isWhole = await kernel.mutex.takeAsync(LAST_SAVE_MS)
-    kernel.dismissAll()
-    if (isWhole) kernel.mutex.drop()
+    // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
+    this.isCutShort = !isWhole
+    if (isWhole) {
+      kernel.dismissAll()
+      kernel.mutex.drop()
+    }
     for (const { worker, number } of remotes.values()) {
       worker.terminate()
       this.fail(new Error(GIVEN_UP), number)
@@ -648,6 +654,14 @@ async function startDisk(setup: DiskSetup, pageLock: KeptLock): Promise<Worker |
     worker.postMessage(setup)
   })
   if ("ready" in answer) {
+    // A desktop asks here what to do with the commits after that, and `forgetLoss` tells the disk Worker.
+    const { lostSince } = answer
+    if (lostSince !== undefined)
+      console.error(
+        lostSince === 0
+          ? "the disk has lost everything that was saved"
+          : `the disk has lost changes that were saved after ${new Date(lostSince).toISOString()}`,
+      )
     // Its Web Lock is free only when it is gone, and that is what everybody is told by.
     worker.onmessage = ({ data }: MessageEvent<FromDisk>) => {
       if (!("error" in data)) return

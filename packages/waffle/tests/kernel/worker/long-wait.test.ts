@@ -27,5 +27,6 @@ test("a sleep of years asks for no timer that JavaScript cannot keep", async () 
   await Bun.sleep(200)
   globalThis.setTimeout = real
   expect(waits.filter((ms) => ms > LONGEST)).toEqual([])
-  expect(waits.filter((ms) => ms > 1000)).toHaveLength(1)
+  // Shorter ones are not the sleep: a Worker that checks programs ends after some idle seconds, for example.
+  expect(waits.filter((ms) => ms === LONGEST)).toHaveLength(1)
 })

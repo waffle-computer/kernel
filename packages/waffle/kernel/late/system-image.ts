@@ -8,6 +8,7 @@ import {
   type MountOptions,
   Volumes,
   Device,
+  MAX_PROGRAMS,
   NONE,
   type Files,
 } from "../core.ts"
@@ -37,6 +38,10 @@ export class SystemImage {
   /** What stands for the bytes of each, one after another. */
   private readonly sources: Int32Array
   constructor({ entries, bytes }: ImageData) {
+    if (entries.length > MAX_PROGRAMS)
+      throw new RangeError(
+        `the system has ${entries.length} programs, and at most ${MAX_PROGRAMS} are possible`,
+      )
     this.entries = entries
     this.bytes = new Uint8Array(bytes)
     this.sources = new Int32Array(entries.length * SOURCE_WORDS)

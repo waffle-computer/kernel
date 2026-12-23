@@ -36,6 +36,9 @@ import {
   Kept,
   Job,
   KEPT_BLOCKS,
+  KNOWN_BASE,
+  KNOWN_WORDS,
+  Knows,
   LEAVING,
   M,
   MAIN_THREAD,
@@ -59,6 +62,7 @@ import {
   PIPE_BUF,
   PROC_BASE,
   ProcState,
+  PROGRAM_WORDS,
   QUEUE_BASE,
   ROOT_UID,
   Signal,
@@ -77,7 +81,7 @@ import {
 import type { KernelLayout } from "./memory.ts"
 import { ring } from "../../threads/lane/layout.ts"
 
-const LOW_BITS = 32
+const WORD_BITS = 32
 const BREATH_BYTES = 1024
 /** Block tags: 0 is free, then one per process, one per pipe, one per Worker that may still write. */
 const PIPE_TAG = MOST_PROCS + 1
@@ -88,12 +92,13 @@ export const MODULE_TAG = QUARANTINE_TAG + MAX_WORKERS
 interface Run { readonly first: number; readonly end: number }
 const NOTHING: Run = { first: 0, end: 0 }
 const NONBLOCK = 4
-/** The word of a Worker that says whether it has what a job of `kind` needs from the module. */
-function modulesFor(kind: Job, module: number): W {
-  if (kind === Job.Resume) return module < LOW_BITS ? W.ForksLow : W.ForksHigh
-  if (kind === Job.ResumeWhole) return module < LOW_BITS ? W.WholeLow : W.WholeHigh
-  return module < LOW_BITS ? W.ModulesLow : W.ModulesHigh
+/** What a Worker has to know about a program for a job of `kind`. */
+function knowledgeFor(kind: Job): Knows {
+  if (kind === Job.Resume) return Knows.Forks
+  return kind === Job.ResumeWhole ? Knows.AllForks : Knows.Start
 }
+/** The word with the bit of `module`, which is the number of a program in the image. */
+const knownAt = (worker: number, module: number, kind: Job): number => KNOWN_BASE + worker * KNOWN_WORDS + knowledgeFor(kind) * PROGRAM_WORDS + (module >>> 5)
 /** A process in the queue goes to a busy Worker after this time. It is longer than the start of a Worker takes. */
 const PATIENCE_MS = 100
 const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
@@ -364,7 +369,7 @@ export class Kernel {
     if (worker === this.worker) return this.onWake?.(slot)
     // Nobody needs a process that the page has ended. Until its row is used again, that has the page's number.
     if (worker === NONE || worker >= MAX_WORKERS) return
-    Atomics.or(words, WORKER_BASE + worker * W.WORDS + W.Woken + (slot >>> 5), 1 << (slot % LOW_BITS))
+    Atomics.or(words, WORKER_BASE + worker * W.WORDS + W.Woken + (slot >>> 5), 1 << (slot % WORD_BITS))
     this.wakeWorker(worker)
   }
   /** Calls `on` for each process here that another Worker has woken since the last time, however many wait. */
@@ -376,7 +381,7 @@ export class Kernel {
       while (mask !== 0) {
         const bit = 31 - Math.clz32(mask)
         mask &= ~(1 << bit)
-        on(part * LOW_BITS + bit)
+        on(part * WORD_BITS + bit)
       }
     }
   }
@@ -575,8 +580,8 @@ export class Kernel {
 
   /**
    * For a page that gives up the whole system. Every Worker is marked and woken, so that none sleeps
-   * when terminate() comes: Chromium would keep a sleeping one for two seconds. No lock is needed,
-   * because an update that is under way is finished first and nobody uses the tables afterwards.
+   * when terminate() comes: Chromium would keep a sleeping one for two seconds. Called with the lock,
+   * so no change is under way, and nobody uses the tables afterwards.
    */
   dismissAll(): void {
     for (let worker = 0; worker < MAX_WORKERS; worker++) this.mutex.retire(worker + 1)
@@ -1163,19 +1168,15 @@ export class Kernel {
   private knows(module: number, kind: Job, worker = this.worker): boolean {
     // Any Worker can read a program from its file.
     if (module === NONE) return kind === Job.Exec
-    if (module >= 2 * LOW_BITS) return false
-    const mask = modulesFor(kind, module)
-    return (this.words[WORKER_BASE + worker * W.WORDS + mask]! & (1 << (module % LOW_BITS))) !== 0
+    return (this.words[knownAt(worker, module, kind)]! & (1 << (module % WORD_BITS))) !== 0
   }
 
   /** This Worker can take jobs of that kind for the module. */
   addModule(module: number, kind: Job): void {
-    if (module >= 2 * LOW_BITS) return
-    const at = WORKER_BASE + this.worker * W.WORDS + modulesFor(kind, module)
-    this.change(this, this.addModuleLocked, module, at)
+    this.change(this, this.addModuleLocked, module, knownAt(this.worker, module, kind))
   }
   private addModuleLocked(module: number, at: number): void {
-    this.set(at, this.words[at]! | (1 << (module % LOW_BITS)))
+    this.set(at, this.words[at]! | (1 << (module % WORD_BITS)))
   }
 
   takeJob(slot: number): JobRequest {
@@ -2045,11 +2046,11 @@ export class Kernel {
 
   private mark(at: number, worker: number, on: boolean): void {
     const word = at + (worker >>> 5)
-    const bit = 1 << (worker % LOW_BITS)
+    const bit = 1 << (worker % WORD_BITS)
     this.set(word, on ? this.words[word]! | bit : this.words[word]! & ~bit)
   }
   private hasMemory(worker: number, memory: number): boolean {
-    return memory === NONE || (this.words[MEMORY_BASE + memory * M.WORDS + M.Known + (worker >>> 5)]! & (1 << (worker % LOW_BITS))) !== 0
+    return memory === NONE || (this.words[MEMORY_BASE + memory * M.WORDS + M.Known + (worker >>> 5)]! & (1 << (worker % WORD_BITS))) !== 0
   }
   /** That Worker has provably stopped, and writes nothing any more. */
   private forgetMemories(worker: number): void {
@@ -2567,7 +2568,7 @@ export class Kernel {
       while (mask !== 0) {
         const bit = 31 - Math.clz32(mask)
         mask &= ~(1 << bit)
-        this.wakes.push(PROC_BASE + (part * LOW_BITS + bit) * P.WORDS + P.Wake)
+        this.wakes.push(PROC_BASE + (part * WORD_BITS + bit) * P.WORDS + P.Wake)
       }
     }
     if (this.words[at + MASK_WORDS] !== 0) this.onWatched!(at)
@@ -2575,7 +2576,7 @@ export class Kernel {
 
   waitOn(slot: number, at: number): number {
     const word = at + (slot >>> 5)
-    this.set(word, this.words[word]! | (1 << (slot % LOW_BITS)))
+    this.set(word, this.words[word]! | (1 << (slot % WORD_BITS)))
     return this.block(slot)
   }
 
@@ -2801,12 +2802,7 @@ export class Kernel {
     await this.lockAsync()
     const row = WORKER_BASE + worker * W.WORDS
     this.set(row + W.State, WorkerState.Off)
-    this.set(row + W.ModulesLow, 0)
-    this.set(row + W.ModulesHigh, 0)
-    this.set(row + W.ForksLow, 0)
-    this.set(row + W.ForksHigh, 0)
-    this.set(row + W.WholeLow, 0)
-    this.set(row + W.WholeHigh, 0)
+    for (let at = KNOWN_BASE + worker * KNOWN_WORDS, end = at + KNOWN_WORDS; at < end; at++) if (this.words[at] !== 0) this.set(at, 0)
     this.mutex.admit(worker + 1)
     this.commit()
   }

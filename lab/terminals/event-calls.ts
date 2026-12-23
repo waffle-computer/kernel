@@ -57,8 +57,11 @@ export function addEventCalls(calls: CombinedCalls, { events, timers, signals }:
   calls.added[Kind.EPOLL] = { type: FT_UNKNOWN, read: () => -EINVAL, write: () => -EINVAL }
 }
 
+/** Milliseconds, or -1 when it is no time. */
 function readSpec(view: DataView, at: number): number {
-  return Number(view.getBigInt64(at, true)) * MS_PER_S + view.getInt32(at + 8, true) / NS_PER_MS
+  const seconds = Number(view.getBigInt64(at, true))
+  const ns = view.getInt32(at + 8, true)
+  return seconds < 0 || ns < 0 || ns >= NS_PER_S ? -1 : seconds * MS_PER_S + ns / NS_PER_MS
 }
 function writeSpec(view: DataView, at: number, ms: number): void {
   const ns = Math.round(ms * NS_PER_MS)
@@ -66,7 +69,6 @@ function writeSpec(view: DataView, at: number, ms: number): void {
   view.setInt32(at + 8, ns % NS_PER_S, true)
   view.setInt32(at + 12, 0, true)
 }
-const isValid = (view: DataView, at: number): boolean => view.getBigInt64(at, true) >= 0n && view.getInt32(at + 8, true) >= 0 && view.getInt32(at + 8, true) < NS_PER_S
 
 export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls, { events, timers, signals, epolls }: EventTables): Record<string, AddedImport> {
   const { kernel } = calls
@@ -137,8 +139,9 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
     timeAt >>>= 0
     if (!set || !signalAt || !guest.holds(set, MASK_BYTES) || !guest.holds(signalAt, 4)) return -EFAULT
     if (!guest.holds(infoAt, SIGINFO_BYTES) || !guest.holds(timeAt, TIMER_BYTES / 2)) return -EFAULT
-    if (timeAt && !isValid(guest.view, timeAt)) return -EINVAL
-    if (seat.deadline === NO_DEADLINE) seat.deadline = timeAt ? performance.now() + readSpec(guest.view, timeAt) : Infinity
+    const most = timeAt ? readSpec(guest.view, timeAt) : Infinity
+    if (most < 0) return -EINVAL
+    if (seat.deadline === NO_DEADLINE) seat.deadline = performance.now() + most
     const signal = takeSignal(kernel, seat.proc.slot, toBits(guest.view.getBigUint64(set, true)), performance.now() >= seat.deadline)
     if (signal === BLOCK) {
       seat.proc.deadline = seat.deadline
@@ -182,8 +185,10 @@ export function eventImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
       if (file < 0) return file
       if (!guest.holds(next, TIMER_BYTES) || (old && !guest.holds(old, TIMER_BYTES))) return -EFAULT
       const { view } = guest
-      if (flags & ~(ABSTIME | CANCEL_ON_SET) || !isValid(view, next) || !isValid(view, next + TIMER_BYTES / 2)) return -EINVAL
-      timers.settime(file, readSpec(view, next + TIMER_BYTES / 2), (flags & ABSTIME) !== 0, readSpec(view, next), setting)
+      const period = readSpec(view, next)
+      const first = readSpec(view, next + TIMER_BYTES / 2)
+      if (flags & ~(ABSTIME | CANCEL_ON_SET) || period < 0 || first < 0) return -EINVAL
+      timers.settime(file, first, (flags & ABSTIME) !== 0, period, setting)
       if (old) writeSetting(old)
       return 0
     },

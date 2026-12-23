@@ -36,6 +36,7 @@ export {
   I,
   Job,
   LEAVING,
+  MAX_PROGRAMS,
   MAX_SIGNAL,
   MAX_TERMINALS,
   MAX_WORKERS,
@@ -90,6 +91,7 @@ export {
   type Layout,
   LoadField,
   LoadState,
+  LossState,
   MEMORY_PLACES,
   MountField,
   NO_CUT,
@@ -124,6 +126,7 @@ export {
   OpenFlag,
   ROOT_INO,
   SOURCE_WORDS,
+  type Stat as StoreStat,
   Time,
   newStat,
 } from "../../../lab/files/src/store.ts"
