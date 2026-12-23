@@ -410,6 +410,15 @@ export const orderMutants: readonly SuiteMutant[] = [
 ]
 
 const ROOT = diskFile("root.ts")
+/** Not in any list, because no volume that is young opens with it. */
+export const youngVolumeRefused: SuiteMutant = {
+  name: "whole-first-record-counts-as-torn",
+  file: ROOT,
+  find: "  if (words[R.SUM] !== checksum(words, 0, R.SUM, SUM_SEED)) return Slot.TORN\n",
+  replace:
+    "  if (words[R.GENERATION] === 1 || words[R.SUM] !== checksum(words, 0, R.SUM, SUM_SEED)) return Slot.TORN\n",
+  caughtBy: OrderCheck.OPENS,
+}
 /**
  * Each takes one thing away that keeps a volume whole when a root record arrives only in part. Random tabs with a whole
  * volume find only the last one. For the others a tab has to write over the older record while the newest one counts as old,

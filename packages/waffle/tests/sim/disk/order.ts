@@ -1,9 +1,11 @@
 import { NUMBERS_LEFT_OUT } from "../../../store/disk/segment-log.ts"
 import { linesOf, plainFile, type AuditOptions } from "./audit.ts"
 import { OrderCheck, OrderWitness } from "./checks.ts"
-import { describeSurvivors, ROOT_BYTES } from "./device.ts"
+import { describeSurvivors } from "./device.ts"
 import { wrongAgainst, wrongInRescue } from "./harm.ts"
-import { Survival, type Medium, type Pick, type Survivors } from "./medium.ts"
+import { Known } from "./known.ts"
+import { type Medium, type Pick, ROOT_BYTES, Survival, type Survivors } from "./medium.ts"
+import { hasOnlyTornRoot } from "./new-volume.ts"
 import { type World } from "../engine.ts"
 import type { Volume, VolumeProgram } from "./tab.ts"
 import type { FoundEntry } from "./volume-program.ts"
@@ -30,6 +32,12 @@ const KINDS: readonly Survival[] = [
 ]
 const DEPTH = 6
 
+/** For a case that somebody writes: at each power cut the same happens to every flush, and all the rest goes the plain way. */
+export function sameFate(kind: Survival, at: number): { readonly pick: Pick } {
+  const answers = [KINDS.indexOf(kind), at, 0]
+  let asked = 0
+  return { pick: (stream) => (stream === "fate" ? answers[asked++ % answers.length]! : 0) }
+}
 function fate(pick: Pick): Survivors {
   return {
     kind: KINDS[pick("fate", KINDS.length)]!,
@@ -42,7 +50,7 @@ function fate(pick: Pick): Survivors {
 export const tally = { cuts: 0 }
 
 /** What the volume may show: the lines of every state, oldest first, and the last one that an `fsync` covered. */
-interface Known {
+interface Expected {
   states: string[][]
   confirmed: number
   /** The page has heard that commits are missing, and nobody has said that they know. */
@@ -69,7 +77,7 @@ export function liveOn(
   pick: Pick,
 ): void {
   const { past } = options
-  const known: Known = {
+  const known: Expected = {
     // Before all others, the volume was not there.
     states: [[] as string[]].concat(
       Array.from({ length: past.latest + 1 }, (_, version) =>
@@ -109,10 +117,11 @@ function look(
   world: World,
   program: VolumeProgram,
   medium: Medium,
-  { past, pages, clock }: AuditOptions,
-  known: Known,
+  options: AuditOptions,
+  known: Expected,
   what: string,
 ): boolean {
+  const { past, pages, clock } = options
   const mountOptions = { pages, checkpointAt: Infinity, file: plainFile(medium.copy()), clock }
   let volume: Volume
   let found: FoundEntry[]
@@ -120,11 +129,15 @@ function look(
     volume = program.mount(mountOptions)
     found = volume.survey()
   } catch (error) {
+    if (hasOnlyTornRoot(program, medium, options, String(error))) {
+      world.sometimes(Known.FIRST_FLUSHES_LOST)
+      return false
+    }
     world.always(
       OrderCheck.OPENS,
       false,
       "a volume does not open after flushes out of order",
-      `${String(error)}\n${what}\n${rootsOf(medium)}`,
+      `${String(error)}\nstates ${known.states.length}, saved ${known.confirmed}\n${what}\n${rootsOf(medium)}`,
     )
     return false
   }
@@ -213,7 +226,7 @@ function look(
 function pagesOf(
   found: readonly FoundEntry[],
   shown: ReadonlySet<string>,
-  { states }: Known,
+  { states }: Expected,
 ): string {
   const paths = Array.from(shown)
     .filter((line) => !states.some((state) => state.includes(line)))
@@ -229,7 +242,7 @@ function pagesOf(
 
 /** What is wrong with each of the last states, and what they say of the first file that differs. */
 function whyNone(
-  { states, confirmed }: Known,
+  { states, confirmed }: Expected,
   shown: ReadonlySet<string>,
   missing: readonly string[],
 ): string {
@@ -299,7 +312,7 @@ function goOn(
   program: VolumeProgram,
   medium: Medium,
   options: AuditOptions,
-  known: Known,
+  known: Expected,
   pick: Pick,
 ): boolean {
   const { pages, clock } = options

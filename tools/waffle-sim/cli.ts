@@ -63,6 +63,7 @@ export function printCampaign(title: string, report: CampaignReport): void {
   for (const [name, seed] of report.witnesses) {
     if (seed !== "") console.log(`  reached ${name}, first with seed ${seed}`)
   }
+  for (const [name, seeds] of report.unasked) console.log(`  met ${name} with ${seeds} seeds`)
   for (const { seed, violation, trace, minimized, minimizedEvents } of report.failures) {
     console.log(`  seed ${seed} fails ${violation.property}: ${violation.cause}`)
     console.log(`    ${violation.detail}`)

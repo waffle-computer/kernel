@@ -69,9 +69,8 @@ const tears = (root: number, bytes: number, part: Partial<Fault> = {}): Fault =>
   bytes,
   point: { root },
 })
-/** All of a mark, but not all of the record. Or nothing of a mark. */
+/** All of a mark, but not all of the record. */
 const WITH_MARK = 64
-const WITHOUT_MARK = 20
 /** A mount reads the two root records, then without a tree the log, and then what the last commit wrote. */
 const cannotRead = (nth: number, times = 1): Partial<Turn> => ({
   faults: [fault({ call: IoCall.READ, nth, times, mounting: true })],
@@ -287,6 +286,15 @@ export function refusedAndTorn({
   })
   return scenario(CHROMIUM, turn([write, sync], HIDDEN), visit, back, turn([read], { tab: 2 }))
 }
+
+/** Before each flush the power is cut once, on a disk that can lose the last flushes although they have returned. */
+const onLooseDisk = (...faults: readonly Fault[]): DiskInput => ({
+  ...scenario(CHROMIUM, turn([write, sync, chmod, sync, chmod, sync], { faults, probes: 1 })),
+  loose: APART,
+})
+/** A new volume, and one whose second root record arrives only in part at first. */
+export const newVolume = onLooseDisk()
+export const newVolumeTorn = onLooseDisk(tears(1, WITH_MARK))
 
 /** Orders of events that were found by reading, each as small as it gets. */
 export const cases = {

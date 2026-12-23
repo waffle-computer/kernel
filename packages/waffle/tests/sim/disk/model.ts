@@ -93,7 +93,7 @@ export const DIR_MODE = 0o755
 const PROGRAM_MODE = 0o755
 const PERMISSIONS = 0o777
 /** The mark of a file of the system image. It stays until somebody writes to the file. */
-export const OF_IMAGE = 0x2000
+const OF_IMAGE = 0x2000
 const LINK_MODE = 0o777
 
 function parentOf(path: string): string {

@@ -2,6 +2,9 @@
 export const SECTOR = 512
 /** The operating system keeps, writes and forgets whole pages of a file. */
 const PAGE_SECTORS = 8
+/** A volume keeps its root records at the front of its first two pages. */
+export const ROOT_BYTES = 128
+const ROOT_SECTORS = [0, PAGE_SECTORS] as const
 
 /** Contents by sector number. A sector that is missing holds zeros. Sectors are never changed in place. */
 type Sectors = Map<number, Uint8Array>
@@ -75,6 +78,10 @@ export class Medium {
   private recent: (readonly Unsaved[])[] = []
   private settled: Sectors = new Map()
   private settledSize = 0
+  /** Sectors as they were right after somebody wrote a whole root record there. */
+  private wholeRoots = new WeakSet<Uint8Array>()
+  /** Such a sector has been on this disk for certain once: no power cut could take it any more, or one had left it. */
+  hadRoot = false
 
   /** For so many of the last flushes the disk does not promise that they arrive, or in which order. */
   constructor(private readonly loose = 0) {}
@@ -99,6 +106,8 @@ export class Medium {
     other.recent = this.recent.slice()
     other.settled = new Map(this.settled)
     other.settledSize = this.settledSize
+    other.wholeRoots = this.wholeRoots
+    other.hadRoot = this.hadRoot
     return other
   }
 
@@ -130,6 +139,8 @@ export class Medium {
       sectors.set(number, sector)
       done += count
     }
+    if (from.length === ROOT_BYTES && ROOT_SECTORS.some((root) => root * SECTOR === at))
+      this.wholeRoots.add(sectors.get(at / SECTOR)!)
     this.takeForgotten(sectors)
     for (const [number, sector] of sectors) this.cached.set(number, sector)
     this.unsaved.push({ kind: EventKind.WRITE, sectors, size: this.cachedSize })
@@ -163,6 +174,13 @@ export class Medium {
   }
   private settle(events: readonly Unsaved[]): void {
     this.settledSize = bring(events, events.length, this.settled, this.settledSize)
+    this.noteRoot()
+  }
+  private noteRoot(): void {
+    this.hadRoot ||= ROOT_SECTORS.some((root) => {
+      const sector = this.settled.get(root)
+      return sector !== undefined && this.wholeRoots.has(sector)
+    })
   }
 
   /**
@@ -202,6 +220,7 @@ export class Medium {
     this.cachedSize = this.savedSize
     this.settled = new Map(this.saved)
     this.settledSize = this.savedSize
+    this.noteRoot()
   }
 
   /** Only `survivors` get saved, and the caller hears that it failed. */
@@ -212,6 +231,7 @@ export class Medium {
     this.recent = []
     this.settled = new Map(this.saved)
     this.settledSize = this.savedSize
+    this.noteRoot()
     if (after === AfterFailure.WAITING) return
     // The journal still has the file's length to write.
     this.unsaved = this.unsaved.filter(({ kind }) => kind === EventKind.RESIZE)

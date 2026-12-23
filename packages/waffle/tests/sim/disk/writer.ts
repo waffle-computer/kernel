@@ -47,7 +47,14 @@ function describe({ kind, path, to, at, length, ms, busy, isCutOff }: Op): strin
       return `${during}${kind} ${ms} ms`
     case OpKind.SYNC:
       return `${during}${kind}`
-    default:
+    case OpKind.UNLINK:
+    case OpKind.SYMLINK:
+    case OpKind.MKDIR:
+    case OpKind.RMDIR:
+    case OpKind.CHMOD:
+    case OpKind.EMPTY:
+    case OpKind.ARRIVE:
+    case OpKind.KEEP:
       return `${during}${kind} ${path}`
   }
 }
@@ -177,6 +184,9 @@ export class Writer {
         this.changed(op, volume.chmod(path, mode), (model) => model.changedMode(path, mode))
         return
       }
+      // The disk Worker sleeps, and nobody asks for anything.
+      case OpKind.REST:
+        return
     }
   }
 

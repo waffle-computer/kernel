@@ -158,9 +158,6 @@ interface AwaitedPage {
 /** Where a program says which page it needs. */
 const OWN_LOAD = Head.LOADS + WRITER * LoadField.WORDS
 
-/** The mark of a file of the system image. */
-export const OF_IMAGE: number = ModeFlag.OF_IMAGE
-
 export { Damaged, Errno, FileType }
 
 /** The shipped volume with one program on it, in one Worker: whoever drives it decides who runs when. */
@@ -600,6 +597,16 @@ export function mount(options: MountOptions): Volume {
 const CHUNK = { SUM: 0, MAGIC: 1, VOLUME: 2, GROUP: 3, BYTES: 5, HEAD: 9 } as const
 const CHUNK_MAGIC = 0x4b4e_4843
 
+let room = new Int32Array(0)
+/** The whole file, always in the same memory. A search looks at some thousand of them in a row. */
+function wordsOf(file: OpenFile): Int32Array {
+  const length = file.getSize() / 4
+  if (room.length < length) room = new Int32Array(length)
+  const words = room.subarray(0, length)
+  file.read(new Uint8Array(words.buffer, 0, file.getSize()), { at: 0 })
+  return words
+}
+
 /** What the file tells of commits, wherever it does: the highest one, and whether the two root records lead to different trees. */
 export function traces(file: OpenFile): {
   readonly highest: number
@@ -611,8 +618,7 @@ export function traces(file: OpenFile): {
   // Without a record nobody can say of a commit that it belongs to this volume.
   if (!root) return { highest: 0, saved: 0, hasTwoTrees: false }
   let highest = 0
-  const words = new Int32Array(file.getSize() / 4)
-  file.read(new Uint8Array(words.buffer), { at: 0 })
+  const words = wordsOf(file)
   for (let at = 0; at < words.length; at += PAGE / 4) {
     if (words[at + CHUNK.MAGIC] !== CHUNK_MAGIC || words[at + CHUNK.VOLUME] !== root[R.VOLUME])
       continue

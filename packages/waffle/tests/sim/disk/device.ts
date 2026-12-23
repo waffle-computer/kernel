@@ -1,6 +1,13 @@
 import { type Directory, type DiskFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
 import { DiskWitness } from "./checks.ts"
-import { AfterFailure, SECTOR, type Medium, type Pick, type Survivors } from "./medium.ts"
+import {
+  AfterFailure,
+  type Medium,
+  type Pick,
+  ROOT_BYTES,
+  SECTOR,
+  type Survivors,
+} from "./medium.ts"
 
 /** What the storage code asks of its file. */
 export const IoCall = { READ: "read", WRITE: "write", RESIZE: "resize", FLUSH: "flush" } as const
@@ -15,11 +22,11 @@ export interface CallPoint {
   readonly mounting: boolean
 }
 /** The call of any kind that comes after so many others, counted from the begin of the turn, with its mount. */
-export interface Step {
+interface Step {
   readonly step: number
 }
 /** The write of a root record that comes after so many others, counted from the begin of the turn. */
-export interface RootWrite {
+interface RootWrite {
   readonly root: number
 }
 export type IoPoint = CallPoint | Step | RootWrite
@@ -206,8 +213,7 @@ interface Range {
   readonly length: number
 }
 const NOWHERE: Range = { at: 0, length: 0 }
-/** A root record, and the end of the two places that it can be written to. */
-export const ROOT_BYTES = 128
+/** The end of the two places that a root record can be written to. */
 const ROOTS_END = 2 * BLOCK
 const isRoot = ({ at, length }: Range): boolean => at < ROOTS_END && length === ROOT_BYTES
 

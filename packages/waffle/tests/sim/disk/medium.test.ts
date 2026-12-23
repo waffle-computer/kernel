@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { AfterFailure, Medium, SECTOR, Survival, type Survivors } from "./medium.ts"
+import { AfterFailure, Medium, ROOT_BYTES, SECTOR, Survival, type Survivors } from "./medium.ts"
 
 const BLOCK = 4096
 const plain = (): number => 0
@@ -29,6 +29,35 @@ test("a power cut takes what no flush has saved, and a length with it", () => {
   medium.cutPower(survive(Survival.NONE), plain)
   expect(byteAt(medium, 0)).toBe(1)
   expect(medium.size).toBe(BLOCK)
+})
+
+test("the disk knows whether it ever had a whole root record for certain", () => {
+  const [root, piece] = [filled(1, ROOT_BYTES), filled(1, ROOT_BYTES - 1)]
+  const loose = new Medium(2)
+  loose.resize(2 * BLOCK)
+  loose.write(root, BLOCK)
+  loose.flush()
+  loose.flush()
+  const lost = loose.copy()
+  // The third flush makes the first one certain, and what comes over it later changes nothing.
+  loose.flush()
+  loose.write(piece, BLOCK)
+  expect(loose.hadRoot).toBe(true)
+  expect(loose.copy().hadRoot).toBe(true)
+  expect(lost.hadRoot).toBe(false)
+
+  const left = lost.copy()
+  const [none, all] = [survive(Survival.NONE), survive(Survival.ALL)]
+  lost.cutLoosely([none, none, none], plain)
+  expect(lost.hadRoot).toBe(false)
+  left.cutLoosely([all, none, none], plain)
+  expect(left.hadRoot).toBe(true)
+
+  const torn = new Medium()
+  torn.write(piece, 0)
+  torn.write(root, SECTOR)
+  torn.flush()
+  expect(torn.hadRoot).toBe(false)
 })
 
 test("a flush makes writes and lengths stay", () => {

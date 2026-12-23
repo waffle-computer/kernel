@@ -12,7 +12,8 @@ export function testSeeds(suite: Suite, count: number): void {
     `${count} seeds of ${suite.name} find nothing`,
     async () => {
       const subject = await prepareSubject(suite)
-      const [checked, reached] = [new Set<string>(), new Set<string>()]
+      const checked = new Set<string>()
+      const reached = new Map<string, number>()
       const hashes = new Bun.CryptoHasher("sha256")
       for (let seed = 0; seed < count; seed++) {
         const { verdict, violation, coverage, hash } = await runSeed(subject, BigInt(seed))
@@ -23,11 +24,14 @@ export function testSeeds(suite: Suite, count: number): void {
           violation: undefined,
         })
         for (const name of Object.keys(coverage.always)) checked.add(name)
-        for (const name of Object.keys(coverage.sometimes)) reached.add(name)
+        for (const name of Object.keys(coverage.sometimes))
+          reached.set(name, (reached.get(name) ?? 0) + 1)
         hashes.update(hash)
       }
       // The same on every machine.
       console.log(`${suite.name}: ${count} seeds, hash ${hashes.digest("hex")}`)
+      const known = Array.from(reached).filter(([name]) => !suite.sometimes.includes(name))
+      for (const [name, seeds] of known) console.log(`  met ${name} with ${seeds} of them`)
       expect(suite.always.filter((name) => !checked.has(name))).toEqual([])
       expect(suite.sometimes.filter((name) => !reached.has(name))).toEqual([])
     },

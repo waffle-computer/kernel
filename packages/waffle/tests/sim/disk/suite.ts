@@ -90,7 +90,7 @@ export const promptSuite = diskSuiteWith("disk-prompt", {
 })
 
 /** The same volume on a disk that promises nothing about the order of its last flushes. */
-export const orderSuiteWith = (name: string, looseMost?: number): Suite<DiskInput> => ({
+const orderSuiteWith = (name: string, looseMost?: number): Suite<DiskInput> => ({
   ...diskSuiteWith(name),
   input: orderInput(looseMost),
   always: Object.values(OrderCheck),

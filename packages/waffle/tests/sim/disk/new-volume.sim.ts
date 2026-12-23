@@ -1,0 +1,48 @@
+import { expect, test } from "bun:test"
+import { prepareSubject, runCase, type Subject } from "../engine.ts"
+import { newVolume, newVolumeTorn } from "./cases.ts"
+import { OrderCheck } from "./checks.ts"
+import { Known } from "./known.ts"
+import { Survival } from "./medium.ts"
+import { youngVolumeRefused } from "./mutants.ts"
+import { sameFate } from "./order.ts"
+import type { DiskInput } from "./scenario.ts"
+import { HANG_MS } from "./seed-tests.ts"
+import { orderSuite } from "./suite.ts"
+import { notesOf } from "./trace.ts"
+
+/** At every power cut the first so many writes of each flush arrive, or none of a flush that has only as many. */
+const firstOnes = (subject: Subject, input: DiskInput, count: number) =>
+  runCase(subject, { seed: 0n, input, decisions: sameFate(Survival.FIRST, count) })
+/** In the first flush with a commit, the contents come before the root record. */
+const [CONTENTS, CONTENTS_AND_ROOT] = [1, 2] as const
+
+test(
+  "a new volume that has only a piece of a root record left does not open, which is known",
+  async () => {
+    const code = await prepareSubject(orderSuite)
+    const report = await firstOnes(code, newVolumeTorn, CONTENTS_AND_ROOT)
+    expect(report.violation).toBeUndefined()
+    const notes = notesOf(report).map((note) => JSON.stringify(note))
+    const last = notes.findLastIndex((note) => note.includes(Known.FIRST_FLUSHES_LOST))
+    // Also after a sync was answered. When it is not reached any more, it is repaired. Then take it out of `known.ts`.
+    expect(last).toBeGreaterThan(
+      notes.findIndex((note) => /sync of state [1-9]\d* answers 0/.test(note)),
+    )
+  },
+  HANG_MS,
+)
+
+test(
+  "a new volume that has had a whole root record for certain has to open",
+  async () => {
+    const suite = { ...orderSuite, mutants: [youngVolumeRefused] }
+    const code = await prepareSubject(suite)
+    expect((await firstOnes(code, newVolume, CONTENTS)).violation).toBeUndefined()
+    const broken = await prepareSubject(suite, youngVolumeRefused.name)
+    const { violation } = await firstOnes(broken, newVolume, CONTENTS)
+    expect(violation?.property).toBe(OrderCheck.OPENS)
+    expect(violation?.detail).toContain("both root records")
+  },
+  HANG_MS,
+)

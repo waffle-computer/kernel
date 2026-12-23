@@ -10,7 +10,7 @@ const BLOCK = 4096
 const ROOT_BLOCKS = 2
 
 /** What can become of a block long after it was saved. */
-export const Harm = {
+const Harm = {
   /** One bit is another one. */
   FLIPPED: "one bit flipped",
   /** Only zeros come back. */
