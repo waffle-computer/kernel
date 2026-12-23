@@ -30,6 +30,7 @@ export async function stopAll(): Promise<void> {
 /** The errors of the page carry the numbers of WASI. */
 const ERRORS: Readonly<Record<number, string>> = {
   10: "EBUSY",
+  20: "EEXIST",
   28: "EINVAL",
   44: "ENOENT",
   51: "ENOSPC",

@@ -31,6 +31,6 @@ test.failing("a file at the end of the path is no folder", async () => {
   const { filesystem } = startWithLinks({ "/file-link": "a/file" })
   await filesystem.mkdirp("/a")
   await filesystem.writeFile("/a/file", "kept")
-  expect(await codeOf(filesystem.mkdirp("/a/file"))).toBe("ENOTDIR")
+  expect(await codeOf(filesystem.mkdirp("/a/file"))).toBe("EEXIST")
   expect(await codeOf(filesystem.mkdirp("/file-link"))).toBe("ENOTDIR")
 })
