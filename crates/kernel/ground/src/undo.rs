@@ -101,19 +101,20 @@ fn close_sequences(count: u32) {
         }
     }
 }
-/// Sequence words move on instead of going back, so that no reader takes what it saw for whole.
+/// Readers are let in last: one that comes before a name is back would remember the wrong one for good. Their sequence words move
+/// on instead of going back, so that no reader takes what it saw for whole.
 fn put_back(count: u32) {
     for index in (0..count).rev() {
         let at = get(entry(index)) as u32 * WORD;
-        let old = get(entry(index) + WORD);
-        store(
-            at,
-            if is_sequence(at) {
-                old.wrapping_add(2)
-            } else {
-                old
-            },
-        );
+        if !is_sequence(at) {
+            store(at, get(entry(index) + WORD));
+        }
+    }
+    for index in 0..count {
+        let at = get(entry(index)) as u32 * WORD;
+        if is_sequence(at) {
+            store(at, get(entry(index) + WORD).wrapping_add(2));
+        }
     }
 }
 /// Whether this is a word that is odd while something changes.
