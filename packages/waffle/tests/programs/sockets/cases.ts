@@ -410,6 +410,11 @@ const alone: readonly Case[] = [
     ),
   },
   {
+    name: "a TCP connection has the times of its listener",
+    script: "timeouts listener",
+    out: lines("one that was taken: EAGAIN"),
+  },
+  {
     name: "a call that doesn't wait pays no heed to the times",
     script: "timeouts without",
     out: lines(

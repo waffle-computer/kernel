@@ -85,6 +85,15 @@ static void without_waiting(void) {
   printf("a part is sent: %d, then %s, ", filled > 0, answer(send(ends[0], "x", 1, 0)));
   printf("at once: %d\n", now_ms() - before < PATIENCE_MS);
 }
+/* Whoever is taken over TCP has the times of its listener from the start. */
+static void of_listener(void) {
+  int server = listening(here(0), 1);
+  set_time(server, SO_RCVTIMEO, 50);
+  must(connected(name_of(server)), "connect");
+  int taken = must(accept(server, NULL, NULL), "accept");
+  char what;
+  printf("one that was taken: %s\n", comes(taken, 0) ? "?" : answer(recv(taken, &what, 1, 0)));
+}
 
 int main(int count, char **args) {
   begin();
@@ -92,5 +101,6 @@ int main(int count, char **args) {
   if (strcmp(scene, "long") == 0) long_send();
   if (strcmp(scene, "nothing") == 0) nothing_in_time();
   if (strcmp(scene, "without") == 0) without_waiting();
+  if (strcmp(scene, "listener") == 0) of_listener();
   return 0;
 }
