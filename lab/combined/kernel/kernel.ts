@@ -564,10 +564,9 @@ export class Kernel {
     if (undone > 0) words[G.UpdatesUndone]!++
     words[G.WordsUndone]! += Math.max(0, undone)
   }
-  /** Whether the ended `owner` still held the lock, which is ours now. */
+  /** Whether the ended `owner` still held the lock, which is ours now. Somebody who waits for it may be quicker. */
   private inheritLock(owner: number): boolean {
-    if (this.mutex.holder !== owner) return false
-    this.mutex.takeOver()
+    if (!this.mutex.takeOver(owner)) return false
     this.words[G.LocksRecovered]!++
     return true
   }

@@ -9,8 +9,10 @@ export const PAGE = 4096
 export const PAGE_WORDS = PAGE / 4
 
 export enum Head {
-  /** The holder's number, and `LOCK_WAITERS`. In the joined kernel it guards the kernel's tables too. */
+  /** Who has the lock, see `ownerWord`, and `LOCK_WAITERS`. In the joined kernel it guards the kernel's tables too. */
   LOCK = 1,
+  /** Who is changing something under the lock, or 0. Only builds that check the lock's use say it here. */
+  AT_WORK = 2,
   /** Odd while names change. */
   NAMES = 3,
   /**
@@ -64,7 +66,10 @@ export enum Head {
   MOVED = 48,
   /** Of which kinds of change somebody wants to hear, as bits of `Change`, or 0. Whoever looks up a path has this line in its cache. */
   WATCHED = 62,
-  /** One word per Worker number: 1 once that Worker may change nothing more. */
+  /**
+   * One word per Worker number: twice how often the number was given to another Worker, and `IS_RETIRED` once the Worker that
+   * has it now may change nothing more.
+   */
   RETIRED = 64,
   /** What a `DiskHold` asks for, and the `FileState` that came of it. */
   DISK_HOLD = 320, FILE_STATE = 321,
@@ -299,10 +304,21 @@ export enum PageState {
   DROPPED = 4,
 }
 
-/** The lock word: the holder's number, and this bit when somebody may be asleep on it. */
+/** The lock word: who has it, and this bit when somebody may be asleep on it. */
 export const LOCK_WAITERS = 1 << 30
 export const LOCK_OWNER = LOCK_WAITERS - 1
+/** Who has it is a Worker's number, and how often that number was given to another Worker. */
+const TURN_SHIFT = 8
+export const LOCK_NUMBER = (1 << TURN_SHIFT) - 1
 export const MAX_WORKERS = Head.DISK_HOLD - Head.RETIRED
+/** In a word of `Head.RETIRED`. */
+export const IS_RETIRED = 1
+/**
+ * What the lock says when Worker `number` has it, whose word in `Head.RETIRED` is `life`. No two Workers have the same, also
+ * when one gets the other's number. Whoever has looked at the lock and swaps itself in later relies on that: the swap must
+ * fail when the lock belongs to somebody else by then. After four million Workers under one number the count begins again.
+ */
+export const ownerWord = (number: number, life: number): number => ((life >>> 1) << TURN_SHIFT | number) & LOCK_OWNER
 export const END = -1
 export const NO_CUT = 0x7fffffff
 /** Pairs of address in the whole memory and old value. An operation changes fewer words than this. */
