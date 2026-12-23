@@ -33,7 +33,7 @@ import {
   ReplyFlagBit,
   WORD_WAIT_SEQ,
 } from "./lane-layout.js"
-import { memoizeLoad } from "../../core/memoize-load.js"
+import { memoizeLoad } from "../../core/control/memoize-load.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 import { ENDPOINT_RESOURCE } from "../../core/slot-kind.js"
 import { SyntheticKind } from "../../core/synthetic-names.js"

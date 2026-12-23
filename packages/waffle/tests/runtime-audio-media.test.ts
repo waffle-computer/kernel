@@ -9,7 +9,7 @@ import {
   type Runtime,
   type RuntimeOptions,
 } from "../index.js"
-import { createRuntimeWith } from "../runtime.js"
+import { createRuntimeWith, type RuntimeOwnerLoaders } from "../runtime.js"
 import {
   AUDIO_HEADER_BYTES,
   AUDIO_REVOCATION_BYTES,
@@ -19,7 +19,6 @@ import {
 import { GrantRevocation } from "../browser/display/protocol.js"
 import { claimAudioGrant } from "../browser/audio/owner.js"
 import { claimMediaGrant } from "../browser/media/owner.js"
-import type { HardwareOwnerLoaders } from "../runtime/audio-media.js"
 import { spawnSync } from "node:child_process"
 import { splitGraph } from "../tooling/runtime-size.js"
 import { collectGarbage } from "./collect-garbage.js"
@@ -80,7 +79,7 @@ function assertNoRawLedgerControls(grant: object): void {
   }
 }
 
-function withLoaders(loaders: HardwareOwnerLoaders): Runtime {
+function withLoaders(loaders: RuntimeOwnerLoaders): Runtime {
   const runtime = createRuntimeWith({ filesystem: { storage: "memory" } }, undefined, loaders)
   runtimes.push(runtime)
   return runtime

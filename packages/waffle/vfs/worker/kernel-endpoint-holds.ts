@@ -2,7 +2,7 @@ import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.js"
 import type { PipeSharedHandle } from "../../proc/pipes.js"
 import type { FifoPipe, FifoPipes } from "../kernel/fifo.js"
 import type { PipeRing } from "../../core/filesystem.js"
-import { memoizeLoad } from "../../core/memoize-load.js"
+import { memoizeLoad } from "../../core/control/memoize-load.js"
 import {
   HeldEndpointKind,
   type EndpointHoldHooks,

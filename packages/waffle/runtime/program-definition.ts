@@ -1,5 +1,5 @@
 import { InterruptProfile } from "../core/interrupt-profile.js"
-import { memoizeLoad } from "../core/memoize-load.js"
+import { memoizeLoad } from "../core/control/memoize-load.js"
 import {
   readPreparedReceipt,
   type PreparedReceipt,

@@ -1,4 +1,4 @@
-import { memoizeLoad } from "./core/memoize-load.js"
+import { memoizeLoad } from "./core/control/memoize-load.js"
 import { retainOwnerSlots } from "./core/control/owner-slots.js"
 import {
   commandDisposals,
@@ -379,11 +379,16 @@ export function createRuntime(options: RuntimeOptions = {}): Runtime {
   return constructRuntime(options)
 }
 
+/** Internal test seam for the owners' dynamic imports. */
+export interface RuntimeOwnerLoaders extends HardwareOwnerLoaders {
+  readonly loadDisplay?: () => Promise<typeof import("./browser/display/owner.js")>
+}
+
 /** Internal test entry only. Replaces broker strategies without marking processes handed out. */
 export function createRuntimeWith(
   options: RuntimeOptions = {},
   brokerStrategies?: BrokerStrategies,
-  hardwareLoaders?: HardwareOwnerLoaders,
+  hardwareLoaders?: RuntimeOwnerLoaders,
   prepare?: WafflifyPreparer["prepare"],
 ): Runtime {
   return constructRuntime(options, prepare, brokerStrategies, hardwareLoaders)
@@ -400,7 +405,7 @@ function constructRuntime(
   options: RuntimeOptions,
   prepare?: WafflifyPreparer["prepare"],
   brokerStrategies?: BrokerStrategies,
-  hardwareLoaders?: HardwareOwnerLoaders,
+  hardwareLoaders?: RuntimeOwnerLoaders,
 ): Runtime {
   const observeOperations = options.observeOperations === true
   // Read once: the hand-out latch and the hand-out itself must see the same embedder code.

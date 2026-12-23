@@ -1,4 +1,4 @@
-import { memoizeLoad } from "../../core/memoize-load.js"
+import { memoizeLoad } from "../../core/control/memoize-load.js"
 import type { CellRelay } from "./cell-relay.js"
 import type { PageRequests } from "./page-request.js"
 import { CellEventType, type KernelEventSink } from "./protocol.js"

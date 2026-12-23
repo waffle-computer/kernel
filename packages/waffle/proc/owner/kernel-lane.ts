@@ -59,7 +59,7 @@ import {
   WORD_STATE,
   WORD_WAIT_SEQ,
 } from "../../vfs/transport/lane-layout.js"
-import { memoizeLoad } from "../../core/memoize-load.js"
+import { memoizeLoad } from "../../core/control/memoize-load.js"
 import { forkExitModeToWire, ForkExitMode } from "../../vfs/kernel/fork-exit-mode.js"
 import { packTaskBinding, type TaskBinding } from "../../vfs/kernel/task-binding.js"
 import { posixToWasiErrno } from "../../vfs/wasi/errno-map.js"

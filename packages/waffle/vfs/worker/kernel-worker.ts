@@ -1,5 +1,5 @@
 import { withPendingContent } from "../transport/pending-wait.js"
-import { memoizeLoad } from "../../core/memoize-load.js"
+import { memoizeLoad } from "../../core/control/memoize-load.js"
 import { decodePathBytes } from "../../core/path-bytes.js"
 import { encodeBytePath, type ParsedBytePath } from "../bytes.js"
 import { admitAfterExitLock } from "./exit-lock.js"

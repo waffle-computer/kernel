@@ -1,7 +1,7 @@
 import type { SlotGrant } from "./grant.js"
 import { onlineCpuCount } from "../../core/control/thread-limits.js"
 import type { KernelSystemInfo } from "../../core/filesystem.js"
-import { memoizeLoad } from "../../core/memoize-load.js"
+import { memoizeLoad } from "../../core/control/memoize-load.js"
 import { encodeBytePath } from "../bytes.js"
 import type { RetainedDirRef, VfsEngine } from "../engine.js"
 import { Errno, VfsErrnoError } from "../errno.js"

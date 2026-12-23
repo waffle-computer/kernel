@@ -97,6 +97,10 @@ import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
 import { StorageCallCounts } from "../vfs/shared/storage-call-counts.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
+import {
+  LifecycleMembership,
+  type ImportPageLifecycle,
+} from "../vfs/ownership/lifecycle-membership.js"
 import type { PageLifecycle, StorageParkParticipant } from "../vfs/ownership/page-lifecycle.js"
 import {
   kernelInitSent,
@@ -200,11 +204,6 @@ export interface SharedFilesystemStrategies {
   /** Loads the page's lifecycle controller in place of the runtime's own import. */
   readonly importPageLifecycle?: ImportPageLifecycle
 }
-
-type ImportPageLifecycle = () => Promise<{
-  pageLifecycle(): Pick<PageLifecycle, "watch">
-}>
-const importPageLifecycle: ImportPageLifecycle = () => import("../vfs/ownership/page-lifecycle.js")
 
 const filesystemStrategies = new WeakMap<SharedFilesystemOptions, SharedFilesystemStrategies>()
 
@@ -357,12 +356,8 @@ export class SharedFilesystem {
   private readonly processDirectories = new Map<number, SharedArrayBuffer>()
   /** Event, signalfd, and lazy 96 KiB socket-epoll bridge coordinator. */
   private readonly eventBridges?: SharedFsEventCoordinator
-  /** Ends this filesystem's page lifecycle registration, with the loss that ended it, if any. */
-  private leaveLifecycle: ((loss?: OwnerLoss) => void) | undefined
-  /** Set once the filesystem stops hearing page lifecycle changes, for good. */
-  private leftLifecycle = false
-  /** Holds the open until the filesystem joined the page lifecycle, or left it for good. */
-  private readonly lifecycleJoin: ReturnType<typeof Promise.withResolvers<void>> | undefined
+  /** Only persistent storage hears page lifecycle changes. */
+  private readonly membership: LifecycleMembership | undefined
 
   /**
    * `lifecycle` replaces the page's own lifecycle controller, which a filesystem with a
@@ -427,6 +422,8 @@ export class SharedFilesystem {
           return parsed.absolute && parsed.components.length === 0
         })
       : storage === StorageBackend.OPFS
+    if (rootIsDiskfs)
+      this.membership = new LifecycleMembership(lifecycle, strategies?.importPageLifecycle)
     this.machineId = rootMachineId(options.machineId, rootIsDiskfs)
     this.timezone =
       options.timezone !== undefined
@@ -587,9 +584,8 @@ export class SharedFilesystem {
       reportFailure(() => onStartupStage?.(RuntimeStartupStage.Failed, mapped))
       throw mapped
     }
-    if (rootIsDiskfs && !lifecycle) this.lifecycleJoin = Promise.withResolvers<void>()
-    const opened = this.lifecycleJoin
-      ? Promise.all([ready, this.lifecycleJoin.promise]).then(([answer]) => answer)
+    const opened = this.membership
+      ? Promise.all([ready, this.membership.joined]).then(([answer]) => answer)
       : ready
     this.readyPromise = Promise.race([opened, abandoned.promise]).then(({ rootBackend }) => {
       client.onStartupStage = undefined
@@ -621,16 +617,7 @@ export class SharedFilesystem {
     })
     if (ownershipSignal)
       this.startupStep(() => this.abandonStartupOn(ownershipSignal), abortStartup)
-    if (rootIsDiskfs)
-      this.startupStep(
-        () =>
-          this.watchLifecycle(
-            ownership?.park,
-            lifecycle,
-            strategies?.importPageLifecycle ?? importPageLifecycle,
-          ),
-        abortStartup,
-      )
+    this.startupStep(() => this.joinLifecycle(ownership?.park), abortStartup)
     this.authorityLanes = new AuthorityLanePool({
       allocator: this.allocator,
       ownerEpoch: this.ownerEpoch,
@@ -658,7 +645,7 @@ export class SharedFilesystem {
   private failStartup(client: VfsWorkerHostClient, cause: unknown, mapped: Error): void {
     if (cause instanceof ReplySendError && cause.succeeded) return
     this.startupFenced = true
-    this.exitLifecycle()
+    this.membership?.leave()
     client.fence(mapped)
     attemptStop(() => this.stopWorkers())
   }
@@ -733,17 +720,7 @@ export class SharedFilesystem {
     )
   }
 
-  /**
-   * Register with the page lifecycle: park or sync on `hidden`, reattach on `visible`. Storage is
-   * not opened without it. A hidden page would keep acknowledged writes in memory, where the
-   * browser may drop them, and keep the workspace from other pages, and the page would not learn
-   * that the browser cleared its storage.
-   */
-  private watchLifecycle(
-    policy: StorageParkParticipant["policy"],
-    lifecycle: Pick<PageLifecycle, "watch"> | undefined,
-    load: ImportPageLifecycle,
-  ): void {
+  private joinLifecycle(policy: StorageParkParticipant["policy"]): void {
     const participant: StorageParkParticipant = {
       policy,
       starting: () => this.opening(),
@@ -754,34 +731,7 @@ export class SharedFilesystem {
       check: () => this.admit(() => this.checkStorage()),
       stopped: this.kernelRetirement.promise,
     }
-    if (lifecycle) {
-      this.enterLifecycle(() => lifecycle.watch(participant))
-      return
-    }
-    void load()
-      .then(({ pageLifecycle }) => this.enterLifecycle(() => pageLifecycle().watch(participant)))
-      .then(this.lifecycleJoin?.resolve, (error: unknown) => this.abandonOpening(error))
-  }
-
-  /** Join the page lifecycle, unless the filesystem already left it. */
-  private enterLifecycle(watch: () => (loss?: OwnerLoss) => void): void {
-    if (this.leftLifecycle || this.shuttingDown || this.disposal) return
-    const leave = watch()
-    // Joining a hidden page can abandon the opening before `leave` is kept.
-    if (this.leftLifecycle || this.shuttingDown) leave()
-    else this.leaveLifecycle = leave
-  }
-
-  /**
-   * Stop hearing page lifecycle changes: at shutdown, a failed start or a lost owner. Observers
-   * hear that this storage ended, with `loss` when it was lost.
-   */
-  private exitLifecycle(loss?: OwnerLoss): void {
-    this.leftLifecycle = true
-    this.lifecycleJoin?.resolve()
-    const leave = this.leaveLifecycle
-    this.leaveLifecycle = undefined
-    leave?.(loss)
+    this.membership?.join(participant, (error) => this.abandonOpening(error))
   }
 
   private async parkStorage(): Promise<boolean> {
@@ -1443,7 +1393,7 @@ export class SharedFilesystem {
   beginShutdown(): void {
     if (this.shuttingDown) return
     this.shuttingDown = true
-    this.exitLifecycle()
+    this.membership?.leave()
     const host = this.host as VfsWorkerHostClient | undefined
     if (!host || this.skipKernelShutdown || this.ownershipLost) return
     const arm = () =>
@@ -1620,7 +1570,7 @@ export class SharedFilesystem {
     this.ownershipLost = true
     this.fatal ??= error
     const loss: OwnerLoss = { reason, message: error.message }
-    this.exitLifecycle(loss)
+    this.membership?.leave(loss)
     Atomics.store(
       new Int32Array(this.coreBackings.rootRevocation),
       REVOCATION_WORD,
