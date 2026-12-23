@@ -111,7 +111,7 @@ test(
     }
     const afterClass = findings.filter((finding) => isIn(finding, "liveAfterNamedClass"))
     expect(afterClass.map((finding) => finding.expression)).toEqual(['new Worker("./worker.js")'])
-    const rules = new Set(findings.map((finding) => finding.rule))
+    const rules = new Set<string>(findings.map((finding) => finding.rule))
     for (const rule of [
       "mutable-getter",
       "private-iteration",

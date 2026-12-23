@@ -17,9 +17,9 @@ row! {
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
-        /// What is behind it: a handle of the store, or a pipe.
-        handle: Word<OrZero<HandleId>> = OBJECT;
-        pipe: Word<PipeId> = OBJECT;
+        /// What it is open on: a handle of the store, or a pipe.
+        handle: Word<OrZero<HandleId>> = TARGET;
+        pipe: Word<PipeId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
         /// How many want to hear of it as long as it is open.

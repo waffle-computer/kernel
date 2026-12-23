@@ -219,7 +219,6 @@
         "exports",
         "types"
       ],
-      "packages/waffle/tests/fixtures/gpu/desktop-arm-contract.ts": ["exports", "types"],
       // The archive of a workspace, which waits for a way to copy files out of a volume.
       "packages/waffle/vfs/archive/{export,format-chars,format,import,index,paged-map}.ts": [
         "exports",
@@ -252,15 +251,22 @@
       "packages/waffle": {
         "entry": [
           "**/*.test.ts",
-          // The kernel and its file store. Their Workers are started by path, and the test pages in lab/,
-          // which Knip does not read, use many of these exports.
-          "{kernel,store,tests/kernel,tests/store}/**/*.ts",
+          // The kernel's Workers are started by path.
+          "kernel/worker/{worker,admission-worker}.ts",
+          "kernel/lane/worker.ts",
+          "kernel/page/disk-worker.ts",
+          // Parts of the kernel that nothing starts yet: calls from JavaScript in a program's Worker, and
+          // several tabs on one workspace. Each goes when its caller comes.
+          "kernel/lane/{adapters,runner}.ts",
+          "kernel/tabs/{disk-worker,follow-page,news,record,tab,view}.ts",
           // Browser scenario pages and their runners, Workers and pages bundled or started by path.
           "tests/*-browser{,-runner}.ts",
           // The kernel's test runner, the processes and pages that it starts, and the cases that it finds.
           "tests/kernel/run.ts",
           "tests/kernel/runner/{part,fork-copies}.ts",
-          "tests/kernel/hosts/new-page.ts",
+          "tests/kernel/hosts/{core,new}-page.ts",
+          // The core's tests that somebody starts by hand: with other sizes than in the suites, and in V8.
+          "tests/kernel/core/{borders-node,hard-tests}.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.
@@ -307,7 +313,6 @@
           "browser/media/media-guest.ts",
           // The archive of a workspace, until files can be copied out of a volume.
           "vfs/archive/index.ts",
-          "tests/fixtures/gpu/integration-service-worker.ts",
           // Page-runner control scripts bundled by path, and fixtures run in their own process.
           "tests/page-runner/{asset-hold-controls,console-controls,key-press-controls-native}.ts",
           "tests/page-runner/browser-controls-{runner,suite,process-fixture,stall-timeout-fixture}.ts",

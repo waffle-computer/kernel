@@ -150,9 +150,12 @@ export async function ownershipProbes(workspace: ProbeWorkspace): Promise<void> 
       `${seed}:1 imports ${OWNED}`,
     )
     await writeFile(kernelSeed, "export class QualityProbeProcessTable {}\n")
+    const marked = await seededOwnershipMap(workspace, {
+      Owners: `| Probe | \`${OWNED}\` | | \`/ProcessTable$/\` | |`,
+    })
     await ownersMustPass(
       "a state name outside its owner is advisory",
-      ownersOptions(baseMap),
+      ownersOptions(marked),
       `advisory: ${seed}:1 declares QualityProbeProcessTable`,
     )
     await rm(kernelSeed)

@@ -11,6 +11,8 @@ export const PAGE_WORDS = PAGE / 4
 export enum Head {
   /** Who has the lock, see `ownerWord`, and `LOCK_WAITERS`. In the joined kernel it guards the kernel's tables too. */
   LOCK = 1,
+  /** Who is changing something under the lock, or 0. Only builds that check the lock's use say it here. */
+  AT_WORK = 2,
   /** Odd while names change. */
   NAMES = 3,
   /**

@@ -567,10 +567,9 @@ export class Kernel {
     if (undone > 0) words[G.UpdatesUndone]!++
     words[G.WordsUndone]! += Math.max(0, undone)
   }
-  /** Whether the ended `owner` still held the lock, which is ours now. */
+  /** Whether the ended `owner` still held the lock, which is ours now. Somebody who waits for it may be quicker. */
   private inheritLock(owner: number): boolean {
-    if (this.mutex.holder !== owner) return false
-    this.mutex.takeOver()
+    if (!this.mutex.takeOver(owner)) return false
     this.words[G.LocksRecovered]!++
     return true
   }
@@ -2026,6 +2025,17 @@ export class Kernel {
   ranIn(worker: number): number {
     return this.words[WORKER_BASE + worker * W.WORDS + W.Ran]!
   }
+  /**
+   * What to tell as the machine's idle time, in ticks. Programs run by the clock on the wall, so with more Workers than
+   * processors they can use more time than there was. Linux's idle time never goes back, and so this one stands still then.
+   */
+  idleTime(ticks: number): number {
+    for (;;) {
+      const told = Atomics.load(this.words, G.Idle)
+      if (told >>> 0 >= ticks) return told >>> 0
+      if (Atomics.compareExchange(this.words, G.Idle, told, ticks) === told) return ticks
+    }
+  }
   /** Says whether a thread runs code of its program. No lock: only the thread's own Worker writes it. */
   setRunning(slot: number, runs: boolean): void {
     Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)
@@ -2280,7 +2290,7 @@ export class Kernel {
     const row = FILE_BASE + file * F.WORDS
     words[row + F.Refs] = 0
     words[row + F.Flags] = flags
-    words[row + F.Object] = object
+    words[row + F.Target] = object
     words[row + F.Aux] = aux
     words[row + F.Mark] = 0
     this.set(row + F.Kind, kind)
@@ -2459,7 +2469,7 @@ export class Kernel {
   /** The handle in the file store, or 0 for what is not there. */
   handleOf(file: number): number {
     const kind: FileKind = this.fileWord(file, F.Kind)
-    if (isStored(kind)) return this.fileWord(file, F.Object)
+    if (isStored(kind)) return this.fileWord(file, F.Target)
     return this.types[kind]?.handleOf?.(file) ?? 0
   }
   private inodeOf(file: number): number {
@@ -2487,7 +2497,7 @@ export class Kernel {
     this.set(row + F.Kind, FileKind.Free)
     words[G.FileHint] = file
     if (handle !== 0) this.handles!.release(handle)
-    if (kind === FileKind.PipeRead || kind === FileKind.PipeWrite) this.closeEnd(words[row + F.Object]!, kind)
+    if (kind === FileKind.PipeRead || kind === FileKind.PipeWrite) this.closeEnd(words[row + F.Target]!, kind)
   }
 
   /** Whoever ended in the middle of closing a file left its row without a descriptor. */
@@ -2633,10 +2643,10 @@ export class Kernel {
     const write = want & Access.Write ? Ready.Out : 0
     const kind: FileKind = this.fileWord(file, F.Kind)
     if (kind >= FIRST_ADDED_KIND) return this.types[kind]!.readiness(file, want, slot)
-    if (kind === FileKind.Terminal) return write | (this.held(this.terminalWord(this.fileWord(file, F.Object), T.Input)) > 0 ? read : 0)
+    if (kind === FileKind.Terminal) return write | (this.held(this.terminalWord(this.fileWord(file, F.Target), T.Input)) > 0 ? read : 0)
     if (kind !== FileKind.PipeRead && kind !== FileKind.PipeWrite) return read | write
     const { words } = this
-    const pipe = this.fileWord(file, F.Object)
+    const pipe = this.fileWord(file, F.Target)
     const row = PIPE_BASE + pipe * I.WORDS
     if (kind === FileKind.PipeRead) return (this.held(pipe) > 0 ? read : 0) | (words[row + I.Writers] === 0 ? Ready.Hup : 0)
     return (this.hasRoom(pipe) ? write : 0) | (words[row + I.Readers] === 0 ? Ready.Err : 0)
@@ -2653,7 +2663,7 @@ export class Kernel {
     if (file < 0) return
     const kind: FileKind = this.fileWord(file, F.Kind)
     if (kind >= FIRST_ADDED_KIND) return this.types[kind]!.watch(file, want, on)
-    const object = this.fileWord(file, F.Object)
+    const object = this.fileWord(file, F.Target)
     if (kind === FileKind.Terminal) on(PIPE_BASE + this.terminalWord(object, T.Input) * I.WORDS + I.ReadWait)
     if (kind === FileKind.PipeRead) on(PIPE_BASE + object * I.WORDS + I.ReadWait)
     if (kind === FileKind.PipeWrite) this.watchRoom(object, on)
@@ -2856,8 +2866,8 @@ export class Kernel {
       const expected = kind === FileKind.Free ? 0 : this.fileWord(file, F.Refs)
       if (kind !== FileKind.Free && expected === 0) wrong.push(`file ${file}: open, and nobody has it`)
       if (refs[file] !== expected) wrong.push(`file ${file}: ${expected} refs noted, ${refs[file]} held`)
-      if (kind === FileKind.PipeRead) readers[this.fileWord(file, F.Object)]!++
-      if (kind === FileKind.PipeWrite) writers[this.fileWord(file, F.Object)]!++
+      if (kind === FileKind.PipeRead) readers[this.fileWord(file, F.Target)]!++
+      if (kind === FileKind.PipeWrite) writers[this.fileWord(file, F.Target)]!++
     }
     this.onAudit?.(readers, writers)
     const owned = new Int32Array(this.at.blocks)

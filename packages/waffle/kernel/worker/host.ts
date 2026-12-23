@@ -52,6 +52,7 @@ import {
   arenaOf,
   type Compiled,
   copyMemory,
+  dropLarge,
   engine,
   fillMemory,
   forget,
@@ -167,6 +168,8 @@ export abstract class Host implements Lifecycle {
     kernel.onStarving = () => this.slots.makeRoom()
     files.questions.tell = options.want
     engine.doing = (what) => kernel.doing(what)
+    // The buffer of a host before this one, as tests have it, counts for the kernel of that one.
+    dropLarge()
     spareMemory.counts = (pages) => kernel.countMemory(pages)
     const calls = new CombinedCalls(
       kernel,
@@ -1034,7 +1037,7 @@ export abstract class Host implements Lifecycle {
   private dirOf(p: Task, path: string): number {
     this.calls.actFor(p.home)
     if (path.charCodeAt(0) === 47) return ROOT_INO
-    return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.home, P.Cwd) - 1, F.Object))
+    return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.home, P.Cwd) - 1, F.Target))
   }
   /** The first `length` bytes of the file in `this.stat`, or all when there are fewer. `BLOCK` while the disk brings them. What is there already is kept. */
   private contents(p: Task, path: string, length: number): Uint8Array | number {
@@ -1283,7 +1286,7 @@ export abstract class Host implements Lifecycle {
   /** The handle of the file that `slot` has open for its next program, or 0. */
   private fileFor(slot: number): number {
     const file = this.kernel.proc(slot, P.Program) - 1
-    return file === NONE ? 0 : this.kernel.fileWord(file, F.Object)
+    return file === NONE ? 0 : this.kernel.fileWord(file, F.Target)
   }
   /** The program in that file, which is in `this.stat` then. */
   private programBehind(slot: number): Program | undefined {

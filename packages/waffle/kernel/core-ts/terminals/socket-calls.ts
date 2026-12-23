@@ -201,7 +201,7 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     calls.mayWait(seat.proc)
     calls.actFor(seat.proc.home)
     if (address.name[0] === SLASH) return ROOT_INO
-    return files.inoOf(kernel.fileWord(kernel.proc(seat.proc.home, P.Cwd) - 1, F.Object))
+    return files.inoOf(kernel.fileWord(kernel.proc(seat.proc.home, P.Cwd) - 1, F.Target))
   }
   /** Finds the socket behind a path. */
   function lookUp(): number {

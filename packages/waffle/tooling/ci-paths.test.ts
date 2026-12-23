@@ -1091,6 +1091,8 @@ test("the two browser jobs run the kernel's tests in every engine and in Bun", (
     const before = steps.slice(0, at)
     const sdk = record(before.find((item) => item.id === "sdk"))
     expect(record(step.env).WASI_SDK_PATH, label).toBe(record(sdk.with).path)
+    // The runner's temp directory leaves too little room for the paths of a browser's folders.
+    expect(record(step.env).STORAGE_SCRATCH_ROOT, label).toBeUndefined()
     for (const action of ["wafflify-wasm", "wasi-libc-cache", "playwright-browsers"])
       expect(
         before.some((item) => item.uses === `./.github/actions/${action}`),
@@ -1761,6 +1763,27 @@ test("wafflify checks both targets and compares the shared module with the nativ
     for (const step of steps) expect(stringField(step.run), label).not.toContain("-p wafflify")
 })
 
+test("the kernel's tests have the programs that they start, with both cores", () => {
+  const get = 'bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"'
+  const tests = "Run the tests with real programs on both builds of the core"
+  for (const [steps, name] of [
+    [coreSteps, packageTestsStepName],
+    [kernelCoreSteps, tests],
+  ] as const) {
+    const rust = steps.findIndex((step) => step.uses === "dtolnay/rust-toolchain@stable")
+    const programs = steps.findIndex((step) => step.run === get)
+    // One of them is a tool that is built with cargo.
+    expect(rust, name).toBeGreaterThan(-1)
+    expect(programs, name).toBeGreaterThan(rust)
+    expect(steps.findIndex((step) => step.name === name)).toBeGreaterThan(programs)
+  }
+  const run = stringField(kernelCoreSteps.find((step) => step.name === tests)?.run)
+  expect(Array.from(run.matchAll(/LAB_CORE=(\S+)/g), (match) => match[1])).toEqual([
+    "rust",
+    "rust-checked",
+  ])
+})
+
 test("a change of the kernel's core or of what its tests need starts the job that builds and tries it", () => {
   const commands = kernelCoreSteps.map((step) => stringField(step.run)).join("\n")
   const entries = Array.from(commands.matchAll(/bun (packages\/waffle\/\S+\.ts)/g), (m) => m[1]!)
@@ -1769,6 +1792,9 @@ test("a change of the kernel's core or of what its tests need starts the job tha
   const tried = importClosure(
     entries.concat(
       ["contract", "compare"].map((name) => `packages/waffle/tests/kernel/hosts/${name}.ts`),
+      Array.from(
+        new Bun.Glob("packages/waffle/tests/kernel/worker/*.test.ts").scanSync(repositoryRoot),
+      ),
     ),
     { dynamic: false },
   )
@@ -1782,7 +1808,11 @@ test("a change of the kernel's core or of what its tests need starts the job tha
   ]
   const inputs = tried.concat(
     crates.map((path) => `crates/kernel/${path}`),
+    "lab/programs/fork-modules/Cargo.toml",
+    "crates/wafflify/src/lib.rs",
+    "crates/Cargo.lock",
     "rust-toolchain.toml",
+    "packages/waffle/tooling/test-stall/reporter.ts",
     "packages/waffle/tooling/kernel-tables.ts",
     "packages/waffle/tooling/kernel-numbers.ts",
   )

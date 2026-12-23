@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** The one Worker that touches OPFS. It mounts the volume, then saves changes and brings pages in for everybody. */
+import "../core-install.ts"
 import { VolumeFile } from "../../store/disk/disk-file.ts"
 import { lostSince } from "../../store/disk/disk-hold.ts"
 import { holdLife, holdVolume } from "../../store/disk/disk-watch.ts"

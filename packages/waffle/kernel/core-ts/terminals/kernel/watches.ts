@@ -111,7 +111,7 @@ export class FileWatches implements FileType, Witness {
     return inotify
   }
   closed(file: number): void {
-    this.end(this.kernel.fileWord(file, F.Object))
+    this.end(this.kernel.fileWord(file, F.Target))
   }
   end(inotify: number): void {
     const { kernel } = this
@@ -498,7 +498,7 @@ export class FileWatches implements FileType, Witness {
   read(slot: number, file: number, nonblock: boolean, into: Uint8Array): number {
     const { kernel } = this
     return kernel.update(() => {
-      const row = rowOf(kernel.fileWord(file, F.Object))
+      const row = rowOf(kernel.fileWord(file, F.Target))
       if (this.isEmpty(row)) return nonblock ? -Errno.AGAIN : kernel.waitOn(slot, row + V.Wait)
       return this.take(row, into)
     })
@@ -559,7 +559,7 @@ export class FileWatches implements FileType, Witness {
   /** Bytes that wait. */
   unread(file: number): number {
     const { words } = this.kernel
-    const row = rowOf(this.kernel.fileWord(file, F.Object))
+    const row = rowOf(this.kernel.fileWord(file, F.Target))
     let sum = words[row + V.Lost] === 0 ? 0 : EVENT_BYTES
     let from = words[row + V.ReadAt]!
     for (let block = words[row + V.First]!; block !== 0; from = BlockHead.BYTES) {
@@ -570,10 +570,10 @@ export class FileWatches implements FileType, Witness {
     return sum
   }
   readiness(file: number, want: number): number {
-    return want & Access.Read && !this.isEmpty(rowOf(this.kernel.fileWord(file, F.Object))) ? Ready.In : 0
+    return want & Access.Read && !this.isEmpty(rowOf(this.kernel.fileWord(file, F.Target))) ? Ready.In : 0
   }
   watch(file: number, _want: number, on: (list: number) => void): void {
-    on(rowOf(this.kernel.fileWord(file, F.Object)) + V.Wait)
+    on(rowOf(this.kernel.fileWord(file, F.Target)) + V.Wait)
   }
 
   /** What is wrong with these tables. */

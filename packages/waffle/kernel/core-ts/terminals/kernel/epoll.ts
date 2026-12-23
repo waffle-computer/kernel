@@ -50,7 +50,7 @@ export class Epolls implements FileType {
     })
   }
   closed(file: number): void {
-    const epoll = this.kernel.fileWord(file, F.Object)
+    const epoll = this.kernel.fileWord(file, F.Target)
     if (this.kernel.words[rowOf(epoll) + E.Count]! > 0) this.dropAll(W.Epoll, epoll + 1)
     this.kernel.set(rowOf(epoll) + E.State, 0)
   }
@@ -87,7 +87,7 @@ export class Epolls implements FileType {
       if (own < 0 || file < 0) return -Errno.BADF
       if (kernel.fileWord(own, F.Kind) !== (Kind.EPOLL as number) || own === file) return -Errno.INVAL
       if (!canWatch(kernel.fileWord(file, F.Kind))) return -Errno.PERM
-      const epoll = kernel.fileWord(own, F.Object)
+      const epoll = kernel.fileWord(own, F.Target)
       const watch = this.find(epoll, file, fd)
       if (op === Ctl.ADD) return watch ? -Errno.EXIST : this.add(epoll, file, fd, events, dataLow, dataHigh, slot)
       if (op !== Ctl.DEL && op !== Ctl.MOD) return -Errno.INVAL
@@ -178,7 +178,7 @@ export class Epolls implements FileType {
   /** Epolls may watch each other, but not in a circle, and only so deep. */
   private isTooDeep(epoll: number, file: number): boolean {
     if (this.kernel.fileWord(file, F.Kind) !== (Kind.EPOLL as number)) return false
-    const inner = this.kernel.fileWord(file, F.Object)
+    const inner = this.kernel.fileWord(file, F.Target)
     return inner === epoll || this.depth(inner, epoll) + this.height(epoll) + 1 > DEEPEST
   }
   /** How many epolls are below, or more than allowed when `banned` is among them. */
@@ -189,7 +189,7 @@ export class Epolls implements FileType {
       if (this.kernel.words[row + W.Epoll] !== epoll + 1) return
       const file = this.kernel.words[row + W.File]!
       if (this.kernel.fileWord(file, F.Kind) !== (Kind.EPOLL as number)) return
-      const inner = this.kernel.fileWord(file, F.Object)
+      const inner = this.kernel.fileWord(file, F.Target)
       most = Math.max(most, inner === banned ? DEEPEST + 1 : 1 + this.depth(inner, banned, level + 1))
     })
     return most
@@ -199,7 +199,7 @@ export class Epolls implements FileType {
     let most = 0
     this.each((_, row) => {
       const file = this.kernel.words[row + W.File]!
-      if (this.kernel.fileWord(file, F.Kind) !== (Kind.EPOLL as number) || this.kernel.fileWord(file, F.Object) !== epoll) return
+      if (this.kernel.fileWord(file, F.Kind) !== (Kind.EPOLL as number) || this.kernel.fileWord(file, F.Target) !== epoll) return
       most = Math.max(most, 1 + this.height(this.kernel.words[row + W.Epoll]! - 1, level + 1))
     })
     return most
@@ -272,7 +272,7 @@ export class Epolls implements FileType {
     return kernel.update(() => {
       if (file < 0) return -Errno.BADF
       if (kernel.fileWord(file, F.Kind) !== (Kind.EPOLL as number)) return -Errno.INVAL
-      const epoll = kernel.fileWord(file, F.Object)
+      const epoll = kernel.fileWord(file, F.Target)
       kernel.soonest = Infinity
       this.lookAtQuiet(epoll, slot)
       const count = this.collect(epoll, slot, most, emit)
@@ -307,14 +307,14 @@ export class Epolls implements FileType {
   readiness(file: number, want: number, slot: number): number {
     if (!(want & Access.Read)) return 0
     const { words } = this.kernel
-    const epoll = this.kernel.fileWord(file, F.Object)
+    const epoll = this.kernel.fileWord(file, F.Target)
     this.lookAtQuiet(epoll, slot)
     for (let watch = words[rowOf(epoll) + E.FirstReady]!; watch; watch = words[watchAt(watch) + W.NextReady]!)
       if (this.newsOf(watchAt(watch), slot) !== 0) return Ready.In
     return 0
   }
   watch(file: number, _want: number, on: (list: number) => void): void {
-    on(rowOf(this.kernel.fileWord(file, F.Object)) + E.Wait)
+    on(rowOf(this.kernel.fileWord(file, F.Target)) + E.Wait)
   }
 
   /** What is wrong with the rows, for tests. */

@@ -27,6 +27,10 @@ commands. In a loop of `clear`, TypeScript took 2.8 times as long for them as Ru
 1.2 times in WebKit. Whole commands gain less, because these calls are a small part of them: 1 to 2% for `clear`. Copying
 200 files with `cp -r` was 28% faster in Firefox, and in the other two the gain was within the noise.
 
+The page with the Rust core also works on an iPhone with Safari 27.4 and in the simulator with iOS 27.2. On the phone both
+versions are about equally fast. In one run `clear` took 0.17 ms with Rust and 0.21 ms with TypeScript, a pipeline of four
+commands 1.48 and 1.42 ms, and copying 200 files 7.84 and 8.42 ms.
+
 ## Decision
 
 The kernel's core is written in Rust, in `crates/kernel`. What stays TypeScript is what only JavaScript can do: starting

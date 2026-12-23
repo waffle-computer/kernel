@@ -133,6 +133,24 @@ const GIVEN_UP = "this system was given up"
 const NO_BIRTH = 0
 
 const copiesOf = ({ companions = [] }: Compiled): number => companions.length
+const PROGRAM_LIST = "/programs/manifest.json"
+/** Many servers answer with a page for a file that they don't have. */
+async function programList(): Promise<readonly ProgramRow[]> {
+  const response = await fetch(PROGRAM_LIST)
+  try {
+    return ((await response.json()) as { programs: ProgramRow[] }).programs
+  } catch (cause) {
+    throw new Error(
+      `GET ${PROGRAM_LIST}: ${response.status}, and no list of programs. The app has to serve it.`,
+      { cause },
+    )
+  }
+}
+/** The browser gives no reason when it can't load a Worker's script. */
+const reasonOf = (script: string, { message }: Partial<ErrorEvent>): string =>
+  message === undefined || message === ""
+    ? `cannot load ${script}. The app has to serve it.`
+    : message
 async function bytesOf(url: string): Promise<Uint8Array> {
   const response = await fetch(url)
   if (!response.ok) throw new Error(`GET ${url}: ${response.status}`)
@@ -143,7 +161,9 @@ export class System {
   readonly kernel: Kernel
   readonly files: Files
   readonly remotes = new Map<number, Remote>()
-  /** Settled when the disk Worker is gone and everybody has been told. */
+  /** Settled when the disk Worker is gone, however it ended. */
+  private diskGone: Promise<void> | undefined
+  /** Settled when everybody has been told of that. */
   diskLost: Promise<void> | undefined
   readonly undertaker: Undertaker
   readonly pending: Pending
@@ -193,9 +213,7 @@ export class System {
   }
 
   static async boot(options: SystemOptions): Promise<System> {
-    const { programs } = (await (await fetch("/programs/manifest.json")).json()) as {
-      programs: ProgramRow[]
-    }
+    const programs = await programList()
     const guests = (options.guests ?? []).map((id): ProgramRow => ({
       id,
       path: `/usr/bin/${id}`,
@@ -217,7 +235,7 @@ export class System {
       const disk = await openFiles(memory, at, options, pageLock, bell)
       const chosen = core ? { ...options, host: { ...options.host, core } } : options
       system = new System(memory, at, image, chosen, pageLock, disk, bell)
-      await system.open()
+      await system.openWithDisk()
     } catch (error) {
       await system?.stop()
       pageLock.release()
@@ -226,10 +244,22 @@ export class System {
     void system.watch()
     return system
   }
+  /**
+   * Open, but not without the disk Worker. Whoever gives this start up ends that one, and can do no more. Any other Worker may have
+   * ended in silence, and then what this waits for never comes.
+   */
+  private async openWithDisk(): Promise<void> {
+    const opening = this.open()
+    const lost = this.diskGone?.then(() => {
+      throw new Error("the disk Worker has ended")
+    })
+    await (lost ? Promise.race([opening, lost]) : opening)
+  }
   private async open(): Promise<void> {
     const { volume, warm = 1 } = this.options
     if (volume) {
-      this.diskLost = this.watchDisk(lifeLock(this.pageLock.name))
+      this.diskGone = whenReleased(this.locks, lifeLock(this.pageLock.name))
+      this.diskLost = this.diskGone.then(() => this.tellDiskLost())
       if (!this.options.startDisk)
         void watchSite(this.files.w, this.ended.signal).catch((error: unknown) =>
           console.error("no sign when the site is cleared:", error),
@@ -263,24 +293,22 @@ export class System {
   private get count(): number {
     return this.remotes.size + this.burying.size - (this.remotes.has(LANES) ? 1 : 0)
   }
-  private async watchDisk(lockName: string): Promise<void> {
-    await whenReleased(this.locks, lockName)
+  private async tellDiskLost(): Promise<void> {
     if (!this.stopped) await this.undertaker.loseDisk(DISK_OWNER)
   }
 
-  /** Resolves when the Worker takes programs, or was ended before. */
+  /** Resolves when the Worker takes programs, or was ended before. A system that was given up starts none. */
   async start(number: number): Promise<void> {
     if (this.remotes.has(number) || this.burying.has(number))
       throw new Error(`number ${number} is taken`)
-    while (!(await this.tryStart(number)));
+    while (!this.stopped && !(await this.tryStart(number)));
   }
   /** False when it has to be tried again, because this page had just lost its lock. */
   private async tryStart(number: number): Promise<boolean> {
     const { pageLock } = this
     const { changes } = pageLock
-    const worker = new Worker(number === LANES ? "/lane-worker.js" : "/worker.js", {
-      type: "module",
-    })
+    const script = number === LANES ? "/lane-worker.js" : "/worker.js"
+    const worker = new Worker(script, { type: "module" })
     const birth = ++this.generation
     const lockName = `${pageLock.name}-${number}-${birth}`
     let settle = (_: boolean): void => {}
@@ -300,7 +328,7 @@ export class System {
     }
     this.remotes.set(number, remote)
     worker.onerror = (event) => {
-      const error = new Error(`Worker ${number}: ${event.message}`)
+      const error = new Error(`Worker ${number}: ${reasonOf(script, event)}`)
       // That changes nothing once it was ready.
       giveUp(error)
       if (this.remotes.get(number) === remote) this.fail(error, number)
@@ -653,10 +681,11 @@ async function openFiles(
 /** Undefined when it has to be tried again, because this page had just lost its lock. */
 async function startDisk(setup: DiskSetup, pageLock: KeptLock): Promise<Worker | undefined> {
   const { changes } = pageLock
-  const worker = new Worker("/disk-worker.js", { type: "module" })
+  const script = "/disk-worker.js"
+  const worker = new Worker(script, { type: "module" })
   const answer = await new Promise<FromDisk>((resolve, reject) => {
     worker.onmessage = ({ data }: MessageEvent<FromDisk>) => resolve(data)
-    worker.onerror = (event) => reject(new Error(event.message))
+    worker.onerror = (event) => reject(new Error(`disk Worker: ${reasonOf(script, event)}`))
     worker.postMessage(setup)
   })
   if ("ready" in answer) {

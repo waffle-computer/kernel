@@ -22,7 +22,12 @@ It needs the WASI SDK as the program builds do (`WASI_SDK_PATH`), `bwrap` for `l
 
 Some suites test what today's C library can't ask for, such as `vfork`. They leave those cases out and say so, unless `WAFFLE_TEST_NEW_LIBRARY` names a folder with `programs-all/` and `sysroot/` of the new one.
 
-The unit tests in the folders beside this file run with `bun test`. A few of them start real programs. They are left out until variables name the programs, see `places.ts`.
+The unit tests in the folders beside this file run with `bun test`. Some of them start real programs. They are left out until variables name the programs, and in CI that is an error. This gets the programs, for which it needs the network and `cargo`:
+
+```sh
+export $(bun tests/kernel/fetch-programs.ts)
+bun test tests/kernel
+```
 
 ## A new case
 
@@ -125,10 +130,10 @@ When the TypeScript core goes, `compare/`, `hosts/compare.ts`, `suites/compare.t
 
 ## In CI
 
-- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. All of it took 8 minutes with four parts at a time. Chromium and Firefox run in one browser job, WebKit and Bun in the other.
-- **At night:** `night`, which is `late`, `takeover`, `contract`, `compare` and `forks`, and `change` with `--times 3`.
+- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. Chromium and Firefox run in one browser job and take 7 minutes there, WebKit and Bun in the other and take 5.
+- **Not in CI yet:** `night`, which is `late`, `takeover`, `contract`, `compare` and `forks`, and `change` with `--times 3`.
+- **When something of the core changes:** `contract` and `compare` in Bun, and the unit tests with real programs on the Rust core.
 - **Never on `today`.** Linux says what is right.
-- These times are from a computer with 16 processors. A smaller one needs longer.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.
 
 ## The kernel before this one

@@ -271,7 +271,6 @@ jobs:
               - "docs/getting-started.md"
               - "docs/guides/bundlers.md"
               - "docs/guides/display-and-gpu.md"
-              - "docs/guides/node-host.md"
               - "docs/guides/persist-the-filesystem.md"
               - "docs/guides/terminals.md"
               - "docs/host-abi.md"
@@ -490,21 +489,18 @@ jobs:
               - "bun.lock"
               - "rust-toolchain.toml"
               - "crates/kernel/**"
-              # The core in TypeScript, which has to do the same, and what both suites need to try them.
-              - "packages/waffle/kernel/**"
+              # The tool that prepares a test's programs for fork.
+              - "crates/wafflify/**"
+              - "crates/Cargo.{toml,lock}"
+              - ".github/actions/wafflify-wasm/**"
+              # The core in TypeScript, which has to do the same, and what the tests of both need.
+              - "packages/waffle/{core,interrupt,kernel,memory,proc,store}/**"
               - "packages/waffle/tests/kernel/**"
               - "lab/**"
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
               - "packages/waffle/tooling/{kernel-numbers,kernel-tables}.ts"
-              - "packages/waffle/memory/wasm-format.ts"
-              - "packages/waffle/store/time.ts"
-              - "packages/waffle/store/disk/{disk-file,items,space}.ts"
-              - "packages/waffle/interrupt/{arena-walk,continuation-abi,rewind-map}.ts"
-              - "packages/waffle/core/interrupt-profile.ts"
-              - "packages/waffle/core/control/{boot-types,errno,errno-name}.ts"
-              - "packages/waffle/core/wasi/{prepared-receipt,preview1-flags}.ts"
-              - "packages/waffle/proc/{intrinsics,start-diagnostic,start-errno,start-failure}.ts"
-              - "packages/waffle/proc/intrinsics/**"
+              - "packages/waffle/tooling/test-stall/**"
+              - "tools/program-release.ts"
       - name: Select CI checks and shared artifacts
         id: select
         env:
@@ -852,6 +848,12 @@ jobs:
           path: packages/waffle/.build/unit-test-timings.json
           key: ${{ runner.os }}-${{ runner.arch }}-unit-test-timings-v1-${{ hashFiles('packages/waffle/tests/**/*.test.ts') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-unit-test-timings-v1-
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.98.1
+      # Without them the kernel's tests fail in CI. Elsewhere they are left out.
+      - name: Get the programs that the kernel's tests start
+        run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
       # A stalled run fails with its files in flight and thread stacks instead of hanging the job.
       - name: Run package tests
         env:
@@ -1071,13 +1073,12 @@ jobs:
         with:
           browsers: chromium firefox
       # The kernel's programs, threads, terminals, sockets and file store. Linux says what is right.
+      # Its scratch stays in /tmp: a browser's own folders below the runner's temp get too long a path.
       - name: Test the kernel in Chromium and Firefox
         if: needs.artifacts.outputs.browser == 'true'
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-          STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
-          LAB_SCRATCH: ${{ runner.temp }}
         run: bun tests/kernel/run.ts change chromium,firefox new --side-by-side 2
       - name: Run Chromium and Firefox browser matrix
         id: browser-tests
@@ -1235,21 +1236,24 @@ jobs:
         env:
           GPU_FIXTURE_DIR: ${{ runner.temp }}/gpu-fixture
         run: |
-          bun test packages/waffle/tests/gpu-fixture.test.ts packages/waffle/tests/gpu-fixture-closed.test.ts packages/waffle/tests/gpu-scene-fixture.test.ts packages/waffle/tests/gpu-fairness-fixture.test.ts --test-name-pattern 'compiled Preview 1 C fixture|compiled C closed replies during waits|compiled C completion handling|bounded frame-mode wire controls|compiled textured depth scene|compiled fairness fixture' --reporter=junit --reporter-outfile "$RUNNER_TEMP/gpu-fixture-tests.xml"
+          bun test packages/waffle/tests/gpu-fixture.test.ts packages/waffle/tests/gpu-fixture-closed.test.ts packages/waffle/tests/gpu-scene-fixture.test.ts packages/waffle/tests/gpu-fairness-fixture.test.ts packages/waffle/tests/gpu-async-fixture.test.ts --test-name-pattern 'compiled Preview 1 C fixture|compiled C closed replies during waits|compiled C completion handling|bounded frame-mode wire controls|compiled textured depth scene|compiled fairness fixture|real compiled C decoder under protocol controls, not native acceptance' --reporter=junit --reporter-outfile "$RUNNER_TEMP/gpu-fixture-tests.xml"
           python3 - "$RUNNER_TEMP/gpu-fixture-tests.xml" <<'PYTHON'
           import sys
           import xml.etree.ElementTree as ET
           names = {"compiled Preview 1 C fixture", "compiled C completion handling, not GPU acceptance", "bounded frame-mode wire controls, not native GPU acceptance", "compiled textured depth scene, protocol assertions", "compiled fairness fixture, protocol and deterministic scheduling"}
+          async_name = "real compiled C decoder under protocol controls, not native acceptance"
           closed_name = "compiled C closed replies during waits"
-          names = names | {closed_name}
+          names = names | {async_name, closed_name}
           suites = [suite for suite in ET.parse(sys.argv[1]).iter("testsuite") if suite.get("name") in names]
           assert {suite.get("name") for suite in suites} == names, "Missing compiled GPU fixture suite"
           assert all(suite.findall("testcase") for suite in suites), "Empty compiled GPU fixture suite"
           cases = [case for suite in suites for case in suite.findall("testcase")]
-          historical = [case for suite in suites if suite.get("name") != closed_name for case in suite.findall("testcase")]
+          historical = [case for suite in suites if suite.get("name") not in {async_name, closed_name} for case in suite.findall("testcase")]
+          asynchronous = [case for suite in suites if suite.get("name") == async_name for case in suite.findall("testcase")]
           closed = [case for suite in suites if suite.get("name") == closed_name for case in suite.findall("testcase")]
           assert len(closed) >= 84, "Compiled closed-reply fixture tests did not execute"
           assert len(historical) >= 35, "Historical compiled GPU fixture tests did not execute"
+          assert len(asynchronous) >= 20, "Compiled async GPU fixture tests did not execute"
           assert all(case.find(tag) is None for case in cases for tag in ("skipped", "failure", "error")), "Compiled GPU fixture tests skipped or failed"
           print(f"Verified {len(cases)} compiled GPU fixture tests without skips")
           PYTHON
@@ -1310,13 +1314,12 @@ jobs:
           fi
           bun run test:wayland-sdk
       # The kernel's programs, threads, terminals, sockets and file store. Linux says what is right.
+      # Its scratch stays in /tmp: a browser's own folders below the runner's temp get too long a path.
       - name: Test the kernel in WebKit and Bun
         if: needs.artifacts.outputs.browser == 'true'
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-          STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
-          LAB_SCRATCH: ${{ runner.temp }}
         run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2
       - name: Escalate hung browser closes in the installed engines
         if: needs.artifacts.outputs.browser == 'true'
@@ -1572,7 +1575,8 @@ jobs:
             ~/.cargo/registry
             crates/kernel/target
             crates/kernel/pauses/target
-          key: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('crates/kernel/**') }}
+            .build/fork-modules
+          key: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-${{ hashFiles('crates/kernel/**', 'crates/wafflify/**', 'lab/programs/fork-modules/**') }}
           restore-keys: ${{ runner.os }}-${{ runner.arch }}-kernel-core-rust-${{ hashFiles('crates/kernel/Cargo.lock', 'crates/kernel/pauses/Cargo.lock', 'rust-toolchain.toml') }}-
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -1583,6 +1587,7 @@ jobs:
       - uses: ./.github/actions/setup-tools
         with:
           bun-version: ${{ env.BUN_VERSION }}
+      - uses: ./.github/actions/wafflify-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Format and lint the core
         working-directory: crates/kernel
@@ -1607,6 +1612,16 @@ jobs:
       - name: Try both versions of the core, also stopped at each step
         working-directory: packages/waffle
         run: bun tests/kernel/run.ts contract,compare bun
+      - name: Get the programs that the kernel's tests start
+        run: bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"
+      # The package's tests in the Core job are the same with the core in TypeScript.
+      - name: Run the tests with real programs on both builds of the core
+        working-directory: packages/waffle
+        env:
+          LAB_SCRATCH: ${{ runner.temp }}
+        run: |
+          LAB_CORE=rust bun tooling/test-stall/reporter.ts ./tests/kernel/worker --parallel=4
+          LAB_CORE=rust-checked bun tooling/test-stall/reporter.ts ./tests/kernel/worker --parallel=4
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 

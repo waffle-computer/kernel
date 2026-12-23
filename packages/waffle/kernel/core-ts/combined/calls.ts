@@ -227,7 +227,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   // Files of the store and their rows
 
   private cwd(p: Task): number {
-    return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.home, P.Cwd) - 1, F.Object))
+    return this.files.inoOf(this.kernel.fileWord(this.kernel.proc(p.home, P.Cwd) - 1, F.Target))
   }
   /** While a spawned child is prepared, its parent, whose call that is. */
   caller: Task | undefined
@@ -444,7 +444,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   private readFile(p: Task, file: number, into: Uint8Array): number {
     const { kernel, files } = this
-    const object = kernel.fileWord(file, F.Object)
+    const object = kernel.fileWord(file, F.Target)
     const nonblocking = (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0
     switch (kernel.fileWord(file, F.Kind) as FileKind) {
       case FileKind.Regular: {
@@ -479,7 +479,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   private writeFile(p: Task, file: number, from: Uint8Array, goesOn: boolean): number {
     const { kernel, files } = this
-    const object = kernel.fileWord(file, F.Object)
+    const object = kernel.fileWord(file, F.Target)
     switch (kernel.fileWord(file, F.Kind) as FileKind) {
       case FileKind.Regular: {
         files.waiter = p.slot
@@ -517,7 +517,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if (!isStored(kind)) return -ESPIPE
     // As on Linux, `/dev/null` and the like stay at 0.
     if (kind === FileKind.Device) return 0
-    return files.seek(kernel.fileWord(file, F.Object), offset, whence, this.isShared(p, file))
+    return files.seek(kernel.fileWord(file, F.Target), offset, whence, this.isShared(p, file))
   }
   private fill(out: Stat): number {
     const { found } = this
@@ -546,7 +546,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   private statRow(file: number, out: Stat): number {
     const { kernel, files } = this
     const kind: FileKind = kernel.fileWord(file, F.Kind)
-    const object = kernel.fileWord(file, F.Object)
+    const object = kernel.fileWord(file, F.Target)
     const handle = kernel.handleOf(file)
     if (handle !== 0) return files.fstat(handle, this.found) || this.fill(out)
     const added = this.added[kind]
@@ -581,7 +581,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const flags = kernel.fileWord(file, F.Flags)
     out.type = this.added[kind]?.type ?? (kind === FileKind.Terminal ? FT_CHAR : FT_UNKNOWN)
     out.hasPosition = isStored(kind)
-    if (isStored(kind)) out.type = shownType(files.typeOf(files.inoOf(kernel.fileWord(file, F.Object))))
+    if (isStored(kind)) out.type = shownType(files.typeOf(files.inoOf(kernel.fileWord(file, F.Target))))
     out.flags = flags & FILE_FLAGS
     out.access = (flags >> FILE_ACCESS) & (Access.READ | Access.WRITE)
     return 0
@@ -594,7 +594,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   private setFlagsLocked(file: number, flags: number): void {
     const { kernel, files } = this
-    if (isStored(kernel.fileWord(file, F.Kind))) files.setAppend(kernel.fileWord(file, F.Object), (flags & FdFlag.APPEND) !== 0)
+    if (isStored(kernel.fileWord(file, F.Kind))) files.setAppend(kernel.fileWord(file, F.Target), (flags & FdFlag.APPEND) !== 0)
     kernel.set(FILE_BASE + file * F.WORDS + F.Flags, (kernel.fileWord(file, F.Flags) & ~FILE_FLAGS) | flags)
   }
   truncate(p: Task, fd: number, size: number): number {
@@ -602,13 +602,13 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const kind: FileKind = file < 0 ? FileKind.Free : this.kernel.fileWord(file, F.Kind)
     if (kind !== FileKind.Regular && kind !== FileKind.Computed) return -EINVAL
     this.mayWait(p)
-    return this.files.waited(this.files.truncate(this.kernel.fileWord(file, F.Object), size))
+    return this.files.waited(this.files.truncate(this.kernel.fileWord(file, F.Target), size))
   }
   setTimes(p: Task, fd: number, atime: bigint | undefined, mtime: bigint | undefined): number {
     const file = this.fileOf(p, fd)
     if (file < 0 || !isStored(this.kernel.fileWord(file, F.Kind))) return -EBADF
     this.actFor(p.home)
-    return this.files.utimes(this.kernel.fileWord(file, F.Object), atime, mtime)
+    return this.files.utimes(this.kernel.fileWord(file, F.Target), atime, mtime)
   }
   /** Directory entries after `cookie`, until `sink` is full. */
   list(p: Task, fd: number, cookie: number, sink: DirSink): number {
@@ -616,7 +616,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if (file < 0) return -EBADF
     if ((this.kernel.fileWord(file, F.Kind) as FileKind) !== FileKind.Directory) return -ENOTDIR
     this.mayWait(p)
-    return this.files.waited(this.files.readdir(this.kernel.fileWord(file, F.Object), cookie, (name, ino, type, next) => sink(name, ino, shownType(type), next)))
+    return this.files.waited(this.files.readdir(this.kernel.fileWord(file, F.Target), cookie, (name, ino, type, next) => sink(name, ino, shownType(type), next)))
   }
   readdir(p: Task, fd: number, cookie: number, out: DirEntry): number {
     let count = 0
@@ -656,14 +656,14 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const added = this.added[kind]
     if (added?.ioctl) return added.ioctl(p, file, request, arg, view)
     if (request === (Ioctl.FIONREAD as number)) {
-      const unread = kind === FileKind.PipeRead || kind === FileKind.PipeWrite ? kernel.held(kernel.fileWord(file, F.Object)) : added?.unread?.(file)
+      const unread = kind === FileKind.PipeRead || kind === FileKind.PipeWrite ? kernel.held(kernel.fileWord(file, F.Target)) : added?.unread?.(file)
       if (unread === undefined) return -ENOTTY
       if (arg + 4 > view.byteLength) return -EFAULT
       view.setInt32(arg, unread, true)
       return 0
     }
     if (kind !== FileKind.Terminal) return -ENOTTY
-    const terminal = kernel.fileWord(file, F.Object)
+    const terminal = kernel.fileWord(file, F.Target)
     if (arg + (SHORT_ARGUMENT[request] ?? TERMIOS_BYTES) > view.byteLength) return -EFAULT
     switch (request) {
       case Ioctl.TCGETS:

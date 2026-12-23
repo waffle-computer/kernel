@@ -72,6 +72,8 @@ pub fn take_over(worker: WorkerId, gone: WorkerId) -> Option<i32> {
         return None;
     }
     let held = Held { worker };
+    // Whoever had the lock may have said that it is at work. It is gone, so it doesn't say that this is over.
+    head().at_work().put(0);
     let settled = settle();
     held.finish();
     Some(settled)

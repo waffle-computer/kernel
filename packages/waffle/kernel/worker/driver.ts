@@ -142,7 +142,7 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
       kernel.close(slot, pair[0])
       kernel.close(slot, pair[1])
       if (target >= 0) gifts.push([given, target])
-      return { pipe: kernel.fileWord(kernel.file(slot, end), F.Object), end }
+      return { pipe: kernel.fileWord(kernel.file(slot, end), F.Target), end }
     }
     const gifts: [from: number, target: number][] = []
     const streams: Stream[] = []

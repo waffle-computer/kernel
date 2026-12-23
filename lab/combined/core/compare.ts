@@ -65,7 +65,7 @@ export class Match {
     }
     const handleOf = (what: string, file: number, node: Node): number => {
       equal(`${what}: is a file`, isStored(kernel.fileWord(file, F.Kind)), true)
-      const handle = kernel.fileWord(file, F.Object)
+      const handle = kernel.fileWord(file, F.Target)
       meet(what, node, w[at.handle + handle * H.WORDS + H.INODE]!)
       opens.set(node, (opens.get(node) ?? 0) + 1)
       return handle
