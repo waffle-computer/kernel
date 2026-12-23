@@ -40,6 +40,13 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal
   stop.reject(new Error(`stopped by ${signal}`))
 })
 mkdirSync(values.out, { recursive: true })
+/** Every row with `ok: false` in what a page answers, however deep. */
+function wrongRows(value: unknown): object[] {
+  if (typeof value !== "object" || value === null) return []
+  if ("ok" in value && value.ok === false) return [value]
+  return Object.values(value).flatMap(wrongRows)
+}
+
 let failed = false
 for (const engine of values.engines.split(",") as Engine[]) {
   if (isStopped) break
@@ -68,7 +75,9 @@ for (const engine of values.engines.split(",") as Engine[]) {
     ])
     record = { result, version: context.browser()?.version(), log }
     // A page reports a failed check as a row with `ok: false`.
-    failed ||= JSON.stringify(result).includes('"ok":false')
+    const wrong = wrongRows(result)
+    failed ||= wrong.length > 0
+    for (const each of wrong.slice(0, 5)) console.log(engine, "WRONG", JSON.stringify(each).slice(0, 1500))
   } catch (error) {
     failed = true
     record = { failed: String((error as Error).message ?? error).slice(0, 2000) }
