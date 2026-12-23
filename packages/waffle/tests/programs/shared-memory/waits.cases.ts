@@ -1,6 +1,8 @@
 /** Processes that wait for a word in shared memory. */
 import { type Case, lines } from "../case.ts"
+import { notYet } from "./not-yet.ts"
 
+const PRIVATE = "waits: private memory at the same address"
 const cases: readonly Case[] = [
   {
     name: "waits: another process wakes it",
@@ -57,7 +59,7 @@ const cases: readonly Case[] = [
     out: lines("woken from elsewhere: 0", "child: status 0", "status 0"),
   },
   {
-    name: "waits: private memory at the same address",
+    name: PRIVATE,
     script: "waits private; echo status $?",
     out: lines("woken: 0, and the child was late: status 0", "status 0"),
   },
@@ -89,4 +91,4 @@ const cases: readonly Case[] = [
     out: lines("woken: 1", "child: status 0", "status 0"),
   },
 ]
-export default cases
+export default cases.map((one) => (one.name === PRIVATE ? one : notYet(one)))

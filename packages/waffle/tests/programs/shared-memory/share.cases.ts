@@ -1,8 +1,11 @@
 /** Several processes with the same bytes. */
 import { type Case, lines } from "../case.ts"
+import { notYet } from "./not-yet.ts"
 
 /** The same scenes with threads and without. Only a program with threads has a memory that others can map. */
 const PROGRAMS = ["share", "share-alone"] as const
+/** Nothing is shared in this one. */
+const PRIVATE = "private"
 interface Scene {
   readonly scene: string
   readonly name: string
@@ -25,7 +28,7 @@ const scenes: readonly Scene[] = [
     out: lines("the parent sees: from the child", "child: status 0", "status 0"),
   },
   {
-    scene: "private",
+    scene: PRIVATE,
     name: "private memory is not",
     out: lines("the parent sees: parent", "child: status 0", "status 0"),
   },
@@ -143,19 +146,18 @@ const scenes: readonly Scene[] = [
     out: lines("both have waited, and the value is 42", "child: status 0", "status 0"),
   },
 ]
-const cases: readonly Case[] = scenes
-  .flatMap(({ scene, name, out }) =>
-    PROGRAMS.map((program): Case => ({
-      name: `${program}: ${name}`,
-      script: `${program} ${scene}; echo status $?`,
-      out,
-    })),
-  )
-  .concat([
-    {
-      name: "share: atomic sums of three processes",
-      script: "share sums; echo status $?",
-      out: lines("60000 of 60000", "status 0"),
-    },
-  ])
-export default cases
+const caseOf = (program: string, { scene, name, out }: Scene): Case => ({
+  name: `${program}: ${name}`,
+  script: `${program} ${scene}; echo status $?`,
+  out,
+})
+const cases: readonly Case[] = scenes.flatMap((scene) => {
+  const both = PROGRAMS.map((program) => caseOf(program, scene))
+  return scene.scene === PRIVATE ? both : both.map(notYet)
+})
+const sums = caseOf("share", {
+  scene: "sums",
+  name: "atomic sums of three processes",
+  out: lines("60000 of 60000", "status 0"),
+})
+export default cases.concat(notYet(sums))

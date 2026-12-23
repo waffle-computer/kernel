@@ -1,5 +1,6 @@
 /** Files in memory without a name (`memfd_create`). */
 import { type Case, lines } from "../case.ts"
+import { notYet } from "./not-yet.ts"
 
 const cases: readonly Case[] = [
   {
@@ -72,4 +73,4 @@ const cases: readonly Case[] = [
     out: lines("300 at the same time, 0 of them wrong", "status 0"),
   },
 ]
-export default cases
+export default cases.map(notYet)

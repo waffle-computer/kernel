@@ -75,8 +75,18 @@ static void may(void) {
   MUST(shm_unlink("/piece") == 0);
 }
 
+/* It was there before this program. */
+static void shows(void) {
+  int fd = shm_open("/piece", O_RDONLY, 0);
+  char text[40];
+  MUST(fd >= 0);
+  ssize_t got = read(fd, text, sizeof text);
+  MUST(got > 0 && shm_unlink("/piece") == 0);
+  printf("%.*s", (int)got, text);
+}
+
 int main(int argc, char **argv) {
   static const struct scene scenes[] = {
-      {"flags", flags}, {"names", names}, {"removed", removed}, {"may", may}};
+      {"flags", flags}, {"names", names}, {"removed", removed}, {"may", may}, {"shows", shows}};
   return PLAY(scenes, argc, argv);
 }

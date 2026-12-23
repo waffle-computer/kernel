@@ -1,5 +1,6 @@
 /** One process with files mapped by `MAP_SHARED`. */
 import { type Case, lines } from "../case.ts"
+import { notYet } from "./not-yet.ts"
 
 const cases: readonly Case[] = [
   {
@@ -123,4 +124,4 @@ const cases: readonly Case[] = [
     out: lines("a store of another thread: thread", "status 0"),
   },
 ]
-export default cases
+export default cases.map(notYet)

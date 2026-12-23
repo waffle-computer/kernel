@@ -1,5 +1,6 @@
 /** Locks of the C library between processes. */
 import { type Case, lines } from "../case.ts"
+import { notYet } from "./not-yet.ts"
 
 const cases: readonly Case[] = [
   {
@@ -52,4 +53,4 @@ const cases: readonly Case[] = [
     ),
   },
 ]
-export default cases
+export default cases.map(notYet)

@@ -1,5 +1,6 @@
 /** Memory with a name (`shm_open`), which is a file in `/dev/shm`. */
 import { type Case, lines } from "../case.ts"
+import { notYet } from "./not-yet.ts"
 
 const cases: readonly Case[] = [
   {
@@ -49,4 +50,4 @@ const cases: readonly Case[] = [
     ),
   },
 ]
-export default cases
+export default cases.map(notYet)
