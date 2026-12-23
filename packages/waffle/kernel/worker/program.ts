@@ -9,7 +9,6 @@ import { Ask, type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memo
 import { copiesIn, type ForkMap } from "./fork-stack.ts"
 import { host } from "./host-calls.ts"
 
-const abi = ContinuationAbi.exports
 const COMPANION = ContinuationAbi.companion
 export const Mode = ContinuationAbi.modes
 const RED_ZONE = 128

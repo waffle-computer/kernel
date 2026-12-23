@@ -51,7 +51,6 @@ import {
   WANT_END,
   writeByteString,
   writeNs,
-  writeTimes,
   writeU64,
 } from "./wire.ts"
 

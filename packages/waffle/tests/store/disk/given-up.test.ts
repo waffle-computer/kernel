@@ -48,7 +48,7 @@ function put(store: SharedStore, path: string, value: number, pages: number): vo
   expect(store.write(h, new Uint8Array(pages * PAGE).fill(value), 0)).toBe(pages * PAGE)
   store.close(h)
 }
-const pages = (count: number, value: number): number[] => new Array<number>(count).fill(value)
+const pages = (count: number, value: number): number[] => Array.from({ length: count }, () => value)
 /** The value of each page of a file. */
 function pagesOf(store: SharedStore, path: string): number[] {
   const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)

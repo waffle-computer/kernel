@@ -1,5 +1,5 @@
 /** The imports that a program with threads needs beside those of `lab/abi`, and a few that `git` calls. */
-import { BLOCK, GONE } from "../abi/calls.ts"
+import { BLOCK } from "../abi/calls.ts"
 import {
   type BlockingImport,
   NO_DEADLINE,
@@ -42,8 +42,6 @@ export function threadImports(
   calls: CombinedCalls,
   placement: Placement<Task>,
 ): Readonly<Record<string, Make>> {
-  const code = (result: number): number =>
-    result < 0 && result !== BLOCK && result !== GONE ? -result : 0
   const path = (ptr: number, len: number): string => byteString(guest.bytes, ptr >>> 0, len >>> 0)
   const plain =
     (call: (...args: never[]) => unknown, signature = "i".repeat(call.length)): Make =>

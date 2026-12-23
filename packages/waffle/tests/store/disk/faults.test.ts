@@ -174,7 +174,7 @@ test("a volume that was never finished is begun again, wherever that stopped", (
     expect(again.store.sync()).toBe(0)
     expect(valueOf(volume(state.crashed(() => false)).store, "/b")).toBe(3)
   }
-  expect(Array.from(seen).sort()).toEqual(["1", "2", "none"])
+  expect(Array.from(seen).toSorted()).toEqual(["1", "2", "none"])
 })
 
 test("a volume of a version that is not known is refused, and not called damaged", () => {

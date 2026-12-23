@@ -55,9 +55,12 @@ function closeRealm(): void {
       owner && owner !== Object.prototype;
       owner = Object.getPrototypeOf(owner) as object | undefined
     )
-      for (const name of names)
-        if (Object.hasOwn(owner, name) && !Reflect.deleteProperty(owner, name))
-          throw new Error(`${name} stays`)
+      takeAway(owner, names)
+}
+function takeAway(owner: object, names: readonly string[]): void {
+  for (const name of names)
+    if (Object.hasOwn(owner, name) && !Reflect.deleteProperty(owner, name))
+      throw new Error(`${name} stays`)
 }
 
 async function run(

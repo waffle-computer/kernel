@@ -158,7 +158,8 @@ function readActions(guest: Guest, newest: number): readonly FileAction[] | numb
     if (typeof action === "number") return action
     if (actions.push(action) > MAX_ACTIONS) return -E2BIG
   }
-  return actions.reverse()
+  actions.reverse()
+  return actions
 }
 function readAction(guest: Guest, at: number): FileAction | number {
   const { view } = guest

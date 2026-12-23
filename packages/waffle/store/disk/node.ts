@@ -48,7 +48,7 @@ export class TreeNode {
     if (words[N.MAGIC] !== NODE_MAGIC) return undefined
     return new TreeNode(
       words,
-      words[N.LEVEL]! > 0 ? new Array<undefined>(words[N.COUNT]!) : undefined,
+      words[N.LEVEL]! > 0 ? Array.from<undefined>({ length: words[N.COUNT]! }) : undefined,
     )
   }
   copy(): TreeNode {

@@ -29,7 +29,6 @@ import {
   workBodies,
 } from "./long-work.ts"
 import {
-  Atomic,
   body,
   Cursor,
   fail,
@@ -417,8 +416,10 @@ type Replace = (
 ) => readonly number[] | undefined
 const sizes =
   (size: readonly number[], grow: readonly number[]): Replace =>
-  (op) =>
-    op === Op.MEMORY_SIZE ? size : op === Op.MEMORY_GROW ? grow : undefined
+  (op) => {
+    if (op === Op.MEMORY_SIZE) return size
+    return op === Op.MEMORY_GROW ? grow : undefined
+  }
 /** The same for a shared memory. `wake` gets the instruction's offset as one more argument. */
 const shares =
   (size: readonly number[], grow: readonly number[], wake: readonly number[]): Replace =>
@@ -620,6 +621,17 @@ function entryOf(module: Module): number | undefined {
   return undefined
 }
 
+/** The code of a program with one memory of its own, and how many pages that has at first. */
+function ownMemory(module: Module): { readonly code: Part; readonly initial: number } {
+  const memory = module.part(Section.MEMORY)
+  const code = module.part(Section.CODE)
+  if (!memory || !code || module.count(Section.MEMORY, Kind.MEMORY) !== 1)
+    fail("it needs one memory of its own")
+  const { flags, initial } = limits(new Cursor(module.source, memory.from + 1))
+  if (flags & ~HAS_MAXIMUM) fail(flags & SHARED ? "a shared memory" : "a memory of another kind")
+  return { code, initial }
+}
+
 /**
  * Throws for a program with a memory of another kind, or that has an instruction this file does not know. `checked` adds
  * what a check needs to see every global. `strict` is for a program that nobody vouches for.
@@ -630,12 +642,7 @@ export function prepare(source: Uint8Array, checked = false, strict = false): Pr
   // Its start function, which nothing could stop, runs before the program does.
   if (imported && strict) fail("a program from outside with a memory that threads share")
   if (imported) return prepareShared(module, imported, checked)
-  const memory = module.part(Section.MEMORY)
-  const code = module.part(Section.CODE)
-  if (!memory || !code || module.count(Section.MEMORY, Kind.MEMORY) !== 1)
-    fail("it needs one memory of its own")
-  const { flags, initial } = limits(new Cursor(source, memory.from + 1))
-  if (flags & ~HAS_MAXIMUM) fail(flags & SHARED ? "a shared memory" : "a memory of another kind")
+  const { code, initial } = ownMemory(module)
   const pages = module.count(Section.GLOBAL, Kind.GLOBAL)
   const type = module.count(Section.TYPE)
   const size = module.count(Section.FUNCTION, Kind.FUNCTION)

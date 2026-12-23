@@ -13,7 +13,6 @@ import {
   G,
   HOME,
   NONE,
-  P,
   PAGE_OWNER,
   type KernelLayout,
   kernelLayout,

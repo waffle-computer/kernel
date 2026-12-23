@@ -3,7 +3,8 @@ import type { CombinedCalls, Task } from "../core.ts"
 
 function brief(value: unknown): string {
   if (value instanceof Uint8Array) return `${value.length}b`
-  return typeof value === "object" ? "{}" : String(value)
+  if (typeof value === "string") return value
+  return typeof value === "object" ? "{}" : `${value as number | bigint | boolean | undefined}`
 }
 
 const QUIET = new Set(["gone", "deliverable", "spent"])

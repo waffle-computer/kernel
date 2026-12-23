@@ -82,6 +82,36 @@ function broken(tree: Tree): string[] {
   return bad
 }
 
+interface SavedTree {
+  readonly snapshot: Snapshot
+  readonly items: Item[]
+  readonly dead: number[]
+  readonly nodes: number
+}
+/** What was written is all there, and nothing that it needs was given back. */
+function reopened(
+  blocks: Blocks,
+  tree: Tree,
+  saved: SavedTree,
+): { readonly again: Tree; readonly live: ReadonlySet<number> } {
+  for (const block of saved.dead) blocks.held.delete(block)
+  const { root } = saved.snapshot
+  const again = new Tree(
+    blocks.read,
+    Tree.root(blocks.read, root.block, root.sum, root.level),
+    saved.nodes,
+  )
+  expect(itemsOf(again)).toEqual(saved.items)
+  const live = new Set<number>()
+  again.each((node) => live.add(node.block))
+  expect(live.size).toBe(again.nodes)
+  // Blocks that no root names any more are given back with the next snapshot, and no block is forgotten.
+  const waiting = new Set(tree.dead)
+  for (const block of blocks.held.keys())
+    if (!live.has(block) && !waiting.has(block)) throw new Error(`block ${block} is lost`)
+  return { again, live }
+}
+
 /** Few files with many items, or many with few, as names and as places of pages are. */
 const SHAPES = [
   { files: 3, args: 4000, longest: 12 },
@@ -95,9 +125,17 @@ for (let seed = 1; seed <= 12; seed++) {
     const blocks = new Blocks()
     let tree = new Tree(blocks.read, TreeNode.empty(0), 1)
     const model = new Map<string, Item>()
-    let saved: { snapshot: Snapshot; items: Item[]; dead: number[]; nodes: number } | undefined
+    let saved: SavedTree | undefined
     let writing: Generator<TreeNode> | undefined
     let inOrder = 0
+    /** Goes on with what a mount finds. */
+    const goBack = (again: Tree, live: ReadonlySet<number>, items: readonly Item[]): void => {
+      tree = again
+      // What a mount finds in no map is free.
+      for (const block of blocks.held.keys()) if (!live.has(block)) blocks.held.delete(block)
+      model.clear()
+      for (const item of items) model.set(item.slice(0, 3).join(), item)
+    }
     const change = (): void => {
       const isAdding = r(100) < (model.size > 12_000 ? 20 : 62)
       const key: [number, number, number] =
@@ -128,42 +166,21 @@ for (let seed = 1; seed <= 12; seed++) {
         if (!next.done) blocks.write(next.value, tree)
         else writing = undefined
       }
-      const items = Array.from(model.values()).sort(order)
+      const items = Array.from(model.values()).toSorted(order)
       if (round % 6 === 0) {
         expect(itemsOf(tree)).toEqual(items)
         expect(broken(tree)).toEqual([])
       }
       if (writing) continue
       if (saved) {
-        // What was written is all there, and nothing that it needs was given back.
-        for (const block of saved.dead) blocks.held.delete(block)
-        const { root } = saved.snapshot
-        const again = new Tree(
-          blocks.read,
-          Tree.root(blocks.read, root.block, root.sum, root.level),
-          saved.nodes,
-        )
-        expect(itemsOf(again)).toEqual(saved.items)
-        const live = new Set<number>()
-        again.each((node) => live.add(node.block))
-        expect(live.size).toBe(again.nodes)
-        // Blocks that no root names any more are given back with the next snapshot, and no block is forgotten.
-        const waiting = new Set(tree.dead)
-        for (const block of blocks.held.keys())
-          if (!live.has(block) && !waiting.has(block)) throw new Error(`block ${block} is lost`)
-        if (r(3) === 0) {
-          tree = again
-          // What a mount finds in no map is free.
-          for (const block of blocks.held.keys()) if (!live.has(block)) blocks.held.delete(block)
-          model.clear()
-          for (const item of saved.items) model.set(item.slice(0, 3).join(), item)
-        }
+        const { again, live } = reopened(blocks, tree, saved)
+        if (r(3) === 0) goBack(again, live, saved.items)
       }
       tree.trim(r(3) === 0 ? 0 : 40)
       const dead = tree.takeDead()
       saved = {
         snapshot: tree.snapshot(),
-        items: Array.from(model.values()).sort(order),
+        items: Array.from(model.values()).toSorted(order),
         dead,
         nodes: tree.nodes,
       }

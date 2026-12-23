@@ -69,8 +69,8 @@ export async function packed(
   const all = fork && make.all(source)
   const isInside = all !== undefined && all.length <= insideBytes
   const isOld = list !== undefined && list.build !== build
-  const made =
-    all && list && !isOld && !isInside ? await make.parts(source, list.functions) : all ? [all] : []
+  const inOne = all ? [all] : []
+  const made = all && list && !isOld && !isInside ? await make.parts(source, list.functions) : inOne
   const copies = made.map((module) =>
     withNames(withSection(module, BUILD_SECTION, encoder.encode(build))),
   )

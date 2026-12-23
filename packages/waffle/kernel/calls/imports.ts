@@ -4,7 +4,7 @@
  * Five calls come from `core/`.
  */
 import { BLOCK, GONE } from "../abi/calls.ts"
-import { follow, narrow, SLOW } from "../abi/gate.ts"
+import { follow, SLOW } from "../abi/gate.ts"
 import { GOES_ON, type GuestImport, makeImports } from "../abi/imports.ts"
 import { MOST_AT_ONCE } from "../abi/results.ts"
 import {

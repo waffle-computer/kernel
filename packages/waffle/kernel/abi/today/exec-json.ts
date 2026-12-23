@@ -50,9 +50,17 @@ interface Wire {
 
 /** What libc writes for a full request: each byte of a string may take six characters. */
 const MAX_JSON = MAX_STRINGS * 6
+const MAX_BYTE = 0xff
 type Check = (value: unknown) => boolean
 /** A byte per character, and no NUL. An escape could name others, `\u012f` for one, whose low byte is a slash. */
-const isText: Check = (value) => typeof value === "string" && !/[^\x01-\xff]/.test(value)
+function isText(value: unknown): boolean {
+  if (typeof value !== "string") return false
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i)
+    if (code === 0 || code > MAX_BYTE) return false
+  }
+  return true
+}
 const isInt: Check = (value) => Number.isInteger(value) && ((value as number) | 0) === value
 const isSet: Check = (value) =>
   value === undefined || (typeof value === "string" && /^\d{1,20}$/.test(value))

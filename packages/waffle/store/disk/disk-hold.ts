@@ -1,4 +1,4 @@
-import { DiskHold, FileState, Head } from "../../kernel/core.ts"
+import { DiskHold, type FileState, Head } from "../../kernel/core.ts"
 
 /**
  * A tab that is hidden has to let go of the volume's file, so that another one can have it. Its programs live on. For

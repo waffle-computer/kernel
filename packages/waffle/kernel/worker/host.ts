@@ -18,7 +18,7 @@ import {
   type Files,
   Condemned,
   type JobRequest,
-  Kernel,
+  type Kernel,
   MaskChange,
   exited,
   F,

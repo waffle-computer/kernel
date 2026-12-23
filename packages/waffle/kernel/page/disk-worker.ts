@@ -33,7 +33,8 @@ export type FromDisk =
   | { readonly otherLocks: true }
 const post = (message: FromDisk): void => postMessage(message)
 
-addEventListener("message", async ({ data }: MessageEvent<DiskSetup>) => {
+addEventListener("message", ({ data }: MessageEvent<DiskSetup>) => void serve(data))
+async function serve(data: DiskSetup): Promise<void> {
   const { memory, at, name, life, pageLock, checkpointAt, places } = data
   let kernel: Kernel | undefined
   try {
@@ -66,4 +67,4 @@ addEventListener("message", async ({ data }: MessageEvent<DiskSetup>) => {
     kernel?.wakeDiskWaiters()
     post({ error: String((error as Error).stack ?? error) })
   }
-})
+}

@@ -10,7 +10,6 @@ import {
   Condemned,
   type Kernel,
   HOME,
-  Job,
   NONE,
   P,
   Signal,
@@ -22,7 +21,6 @@ import { host } from "./host-calls.ts"
 import { type HostOptions, Spread } from "./options.ts"
 import {
   arenaOf,
-  type Compiled,
   type Image,
   makeForkable,
   type Program,

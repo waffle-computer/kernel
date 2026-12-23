@@ -66,6 +66,15 @@ test("a program sees every file of a volume that has twenty times as many as fit
   const file = new MemoryFile()
   const first = mounted(file, FEW)
   const nameOf = (i: number): string => (i % 7 === 0 ? `${LONG}${i}` : `f${i}`)
+  /** The numbers of the files in directory `d`, after a look into each. */
+  const numbersIn = (store: SharedStore, d: number): number[] =>
+    Array.from({ length: 50 }, (_, i) => {
+      const stat = newStat()
+      const path = `/d${d}/${i % 2 === 0 ? "" : "deep/"}${nameOf(i)}`
+      expect(look(store, path)).toBe((d + i) & 0xff)
+      expect(store.stat(ROOT_INO, path, true, stat)).toBe(0)
+      return stat.ino
+    })
   for (let d = 0; d < 100; d++) {
     expect(first.store.mkdir(ROOT_INO, `/d${d}`, 0o755)).toBe(0)
     expect(first.store.mkdir(ROOT_INO, `/d${d}/deep`, 0o755)).toBe(0)
@@ -75,7 +84,6 @@ test("a program sees every file of a volume that has twenty times as many as fit
   expect(first.store.sync()).toBe(0)
   isSound(first.store, first.disk)
   for (const { store, disk } of [first, mounted(file, FEW)]) {
-    const stat = newStat()
     const numbers = new Set<number>()
     for (let turn = 0; turn < 2; turn++) {
       expect(namesIn(store, "/")).toEqual(Array.from({ length: 100 }, (_, d) => `d${d}`))
@@ -84,12 +92,7 @@ test("a program sees every file of a volume that has twenty times as many as fit
           "deep",
           ...Array.from({ length: 25 }, (_, i) => nameOf(i * 2)),
         ])
-        for (let i = 0; i < 50; i++) {
-          const path = `/d${d}/${i % 2 === 0 ? "" : "deep/"}${nameOf(i)}`
-          expect(look(store, path)).toBe((d + i) & 0xff)
-          expect(store.stat(ROOT_INO, path, true, stat)).toBe(0)
-          numbers.add(stat.ino)
-        }
+        numbersIn(store, d).forEach((ino) => numbers.add(ino))
         expect(look(store, `/d${d}/deep/nothing`)).toBe(-Errno.NOENT)
       }
       isSound(store, disk)

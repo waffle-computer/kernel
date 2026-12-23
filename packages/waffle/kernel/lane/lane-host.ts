@@ -33,7 +33,6 @@ import type { RunnerInit } from "./runner.ts"
 import { ALWAYS, Kind, type Part, SHAPES } from "./shapes.ts"
 
 /** Longest sleep without a break, and the one while a program is being compiled here. */
-const NAP_MS = 50
 const LOADING_NAP_MS = 1
 /** How often messages get a turn while there is always something to do. */
 const TURN_MS = 5

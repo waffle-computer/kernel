@@ -149,7 +149,7 @@ test("a map that is needed in the middle of a commit does not bring back what wa
   let h = first.store.open(ROOT_INO, "/cut", NEW, 0o644)
   expect(first.store.write(h, new Uint8Array(pages * PAGE).fill(7), 0)).toBe(pages * PAGE)
   expect(first.store.sync()).toBe(0)
-  const { store, disk } = again(first)
+  const { store } = again(first)
   h = store.open(ROOT_INO, "/cut", OLD, 0)
   expect(store.truncate(h, (DIRECT_PAGES + 3) * PAGE)).toBe(0)
   expect(store.truncate(h, pages * PAGE)).toBe(0)

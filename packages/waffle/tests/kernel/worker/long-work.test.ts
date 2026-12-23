@@ -11,17 +11,7 @@ import { PROGRAMS } from "../places.ts"
 import { prepare } from "../../../kernel/worker/prepare.ts"
 import { get, I32, Misc, Op } from "../../../kernel/worker/wasm-code.ts"
 import { OpenFlag } from "../core.ts"
-import {
-  build,
-  call,
-  constant,
-  DROP,
-  type Func,
-  I64,
-  type Import,
-  type Shape,
-  wide,
-} from "./module.ts"
+import { build, call, constant, type Func, I64, type Import, type Shape, wide } from "./module.ts"
 
 const PAGE = 65536
 const MIB = 1 << 20
