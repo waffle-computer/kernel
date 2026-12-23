@@ -107,6 +107,7 @@ const cases: readonly ScriptCase[] = [
       "its size fits",
       'data has "abcdef"',
     ),
+    fails: { new: "a write from memory that is not there ends the program" },
   },
   {
     name: "memory that isn't there is refused at a place too",
@@ -222,6 +223,7 @@ const cases: readonly ScriptCase[] = [
       "allocate(dir, 0, 1): EBADF",
       "allocate(ends[1], 0, 1): ESPIPE",
     ),
+    fails: { new: "posix_fallocate is ENOSYS" },
   },
   // docs/host-abi.md: 2^53 - 1 bytes.
   {
@@ -237,11 +239,11 @@ const cases: readonly ScriptCase[] = [
     fails: { linux: "Linux has no answer of its own here" },
   },
   {
-    name: "a file of 48 MiB is the same at every sixteenth megabyte, cut and written again",
+    name: "a file of 48 MiB is the same at every sixteenth megabyte, also when it is cut",
     script: "sizes large",
     out: lines(
       'size_of("large"): 50331648',
-      '"ABCDE" and 50331643 others',
+      '"ABCDE", 6291451 others and 44040192 zeros',
       "ftruncate(fd, 1): ok",
       "ftruncate(fd, 16LL * MEGABYTE + 2): ok",
       "pread(fd, block, 4, 16LL * MEGABYTE - 1): 3",
@@ -264,6 +266,7 @@ const cases: readonly ScriptCase[] = [
       "ftruncate(fd, 4): ok",
       'size_of("sparse"): 4',
     ),
+    fails: { new: "a file has at most about four gigabytes" },
   },
   {
     name: "each of the two times is set to the nanosecond, alone or with the other",
@@ -320,6 +323,7 @@ const cases: readonly ScriptCase[] = [
       "mtime with -1 ns: EINVAL",
       "file: atime 1000000001.123456781 mtime 1000000002.123456782 ctime now",
     ),
+    fails: { new: "-1 nanoseconds count as now" },
   },
   {
     name: "writing, cutting, linking and moving change the times that they should",

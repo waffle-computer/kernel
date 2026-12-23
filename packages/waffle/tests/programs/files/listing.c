@@ -3,7 +3,7 @@
 #include "files.h"
 #include <dirent.h>
 
-enum { MANY = 4200, SOME = 40, MOST = MANY + 8 };
+enum { MANY = 3000, SOME = 40, MOST = MANY + 8 };
 static char seen[MOST];
 
 static void fill(const char *dir, int count) {

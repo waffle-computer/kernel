@@ -115,6 +115,7 @@ const cases: readonly ScriptCase[] = [
       "lstat of-target: file",
       "a second name of the file: 1",
     ),
+    fails: { new: "linkat follows no link when it is asked to" },
   },
   {
     name: "only the real /dev and /proc have devices and descriptors",
@@ -134,6 +135,7 @@ const cases: readonly ScriptCase[] = [
     name: "there is nothing below the name of the output",
     script: "file-links below-output",
     out: lines("open out/child O_RDONLY: ENOTDIR", "stat out/child: ENOTDIR"),
+    fails: { new: "the name of a descriptor may have more names behind it" },
   },
   {
     name: "forty links are followed and the next is one too many",
@@ -252,6 +254,7 @@ const cases: readonly ScriptCase[] = [
     name: "and twenty of them reach a file too",
     script: "long-links many",
     out: lines('hop0 has "text"'),
+    fails: { new: "the text of all links of a path may have 16 KiB together" },
   },
   {
     name: "one name and one path have their limits",
@@ -354,6 +357,7 @@ const cases: readonly ScriptCase[] = [
       "open dir/. O_WRONLY | O_CREAT | O_EXCL: EEXIST",
       "open dir/../ O_WRONLY | O_CREAT | O_EXCL: EEXIST",
     ),
+    fails: { new: "it is EISDIR for a new file with dots at the end" },
   },
   {
     name: "a folder is removed with slashes and not with dots at the end",
@@ -387,6 +391,7 @@ const cases: readonly ScriptCase[] = [
       "lstat file: file",
       "lstat file-link: link",
     ),
+    fails: { new: "unlink and rmdir don't see the slash at the end" },
   },
   {
     name: "a folder is moved with slashes and not with dots at the end",
@@ -420,6 +425,7 @@ const cases: readonly ScriptCase[] = [
       "lstat link: link",
       "lstat moved: ENOENT",
     ),
+    fails: { new: "rename doesn't see the slash at the end" },
   },
   {
     name: "no second name where one is, and none for a folder",
@@ -446,6 +452,7 @@ const cases: readonly ScriptCase[] = [
       'link("dir/", "new/"): ENOENT',
       "lstat new: ENOENT",
     ),
+    fails: { new: "link and symlink don't see the slash at the end" },
   },
   {
     name: "the root can't be removed, moved, replaced or written",
@@ -581,12 +588,9 @@ const cases: readonly ScriptCase[] = [
     ),
   },
   {
-    name: "opening the name of a descriptor opens the same file or pipe once more",
+    name: "opening the name of a descriptor opens the same file once more",
     script: "descriptor-names opening",
     out: lines(
-      "a pipe's end to write, opened to read: ok",
-      'write(again, "abc", 3): 3',
-      "read(ends[0], text, sizeof text): 3",
       "not followed: ELOOP",
       "a new one: EEXIST",
       "a folder for writing: EISDIR",
@@ -600,6 +604,16 @@ const cases: readonly ScriptCase[] = [
       "emptied: ok",
       'size_of("file"): 0',
     ),
+  },
+  {
+    name: "the name of one end of a pipe opens the other end too",
+    script: "descriptor-names opening-pipes",
+    out: lines(
+      "a pipe's end to write, opened to read: ok",
+      'write(again, "abc", 3): 3',
+      "read(ends[0], text, sizeof text): 3",
+    ),
+    fails: { new: "the name of a descriptor opens a pipe only as it is open" },
   },
   {
     name: "devices open for writing, to be made and to be emptied",

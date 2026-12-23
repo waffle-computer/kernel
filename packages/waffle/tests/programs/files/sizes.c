@@ -114,24 +114,26 @@ static void allocating(void) {
   TRY(allocate(ends[1], 0, 1));
 }
 enum { MEGABYTE = 1 << 20 };
-/* Bytes on both sides of every sixteenth megabyte. */
+/* Bytes on both sides of every sixteenth megabyte. Only the megabytes there are written, so that a small disk is enough. */
 static void large(void) {
   static char block[MEGABYTE];
   static const long long marks[] = {0, 16LL * MEGABYTE - 1, 16LL * MEGABYTE, 32LL * MEGABYTE, 48LL * MEGABYTE - 1};
   int fd = open("large", O_RDWR | O_CREAT, 0644);
   memset(block, 'b', sizeof block);
-  for (int at = 0; at < 48; at++) MUST(write(fd, block, MEGABYTE) == MEGABYTE);
+  for (int at = 0; at < 48; at++)
+    if (at % 16 == 0 || at % 16 == 15) MUST(pwrite(fd, block, MEGABYTE, (off_t)at * MEGABYTE) == MEGABYTE);
   for (int at = 0; at < 5; at++) MUST(pwrite(fd, &"ABCDE"[at], 1, marks[at]) == 1);
   COUNT(size_of("large"));
-  long long others = 0;
+  long long others = 0, zeros = 0;
   char found[6] = "";
   MUST(lseek(fd, 0, SEEK_SET) == 0);
   for (ssize_t count; (count = read(fd, block, sizeof block)) > 0;)
     for (ssize_t at = 0; at < count; at++) {
       if (block[at] == 'b') others++;
+      else if (block[at] == 0) zeros++;
       else if (strlen(found) < 5) found[strlen(found)] = block[at];
     }
-  printf("\"%s\" and %lld others\n", found, others);
+  printf("\"%s\", %lld others and %lld zeros\n", found, others, zeros);
   TRY(ftruncate(fd, 1));
   TRY(ftruncate(fd, 16LL * MEGABYTE + 2));
   COUNT(pread(fd, block, 4, 16LL * MEGABYTE - 1));

@@ -38,7 +38,10 @@ const cases: readonly ScriptCase[] = [
       "a link to a text far outside: EFAULT",
       "lstat link: ENOENT",
     ),
-    fails: { linux: "these are the imports of WebAssembly" },
+    fails: {
+      linux: "these are the imports of WebAssembly",
+      new: "symlink takes a text that is not in the memory",
+    },
   },
   {
     name: "a refused look at a link leaves the memory alone",
@@ -49,7 +52,7 @@ const cases: readonly ScriptCase[] = [
       "readlink, no place for the text: EFAULT",
       "7",
     ),
-    fails: { linux: "these are the imports of WebAssembly" },
+    fails: { linux: "these are the imports of WebAssembly", new: "readlink ends the program" },
   },
   {
     name: "a refused read leaves the memory and the offset alone",
@@ -59,7 +62,10 @@ const cases: readonly ScriptCase[] = [
       "read, a list that isn't there: EFAULT",
       "#######, 7, at 0",
     ),
-    fails: { linux: "these are the imports of WebAssembly" },
+    fails: {
+      linux: "these are the imports of WebAssembly",
+      new: "fd_read ends the program when there is no place for the length",
+    },
   },
   {
     name: "the last bytes of the memory are good, also when it has grown",

@@ -18,6 +18,7 @@ HELPER const char *error_name(int error) {
   static char unnamed[24];
   switch (error) {
     NAMED(EACCES);
+    NAMED(EAGAIN);
     NAMED(EBADF);
     NAMED(EBUSY);
     NAMED(EEXIST);

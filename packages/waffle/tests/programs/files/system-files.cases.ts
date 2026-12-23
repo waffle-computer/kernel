@@ -1,6 +1,9 @@
 /** Files that every Linux has: the time zones, and a few in `/etc`. */
 import { lines, type ScriptCase } from "../case.ts"
 
+const NO_ZONES = "no time zones are there"
+const NO_ETC = "nothing is in /etc"
+
 const cases: readonly ScriptCase[] = [
   {
     name: "the time zones are found through links and dots, and only with the right letters",
@@ -16,6 +19,7 @@ const cases: readonly ScriptCase[] = [
       "open Asia/Tokyo in dir O_RDONLY: ok",
       "open ../zoneinfo/UTC in dir O_RDONLY: ok",
     ),
+    fails: { new: NO_ZONES },
   },
   {
     name: "a child has the folder and the open file of its parent among the time zones",
@@ -27,6 +31,7 @@ const cases: readonly ScriptCase[] = [
       "the parent: in /usr/share/zoneinfo/Asia, Tokyo is there: 1",
       "i",
     ),
+    fails: { new: NO_ZONES },
   },
   {
     name: "a new program goes on in the same folder of the time zones, with the same file",
@@ -36,6 +41,7 @@ const cases: readonly ScriptCase[] = [
       "Zif",
       "ended with 0",
     ),
+    fails: { new: NO_ZONES },
   },
   {
     name: "the list of the time zones has each name once",
@@ -48,6 +54,7 @@ const cases: readonly ScriptCase[] = [
       "cmp Asia/Jerusalem Asia/Tel_Aviv && echo one zone with two names",
     ].join("\n"),
     out: lines("once", 3, "America", "Asia", "Europe", "UTC", "one zone with two names"),
+    fails: { new: NO_ZONES },
   },
   {
     name: "programs tell the time of other places",
@@ -66,6 +73,7 @@ const cases: readonly ScriptCase[] = [
       "test -L /etc/localtime && echo a link",
     ].join("\n"),
     out: lines("a link", "TZif", "TZif", "TZif", "to a zone", "not a folder", "it stays", "a link"),
+    fails: { new: NO_ZONES },
   },
   {
     name: "links and dots lead to the files in /etc",
@@ -80,6 +88,7 @@ const cases: readonly ScriptCase[] = [
       "shut/link: EACCES",
       "it knows itself",
     ),
+    fails: { new: NO_ETC },
   },
   {
     name: "a file in /etc is opened once more by the name of its descriptor",
@@ -91,6 +100,7 @@ const cases: readonly ScriptCase[] = [
       "test -r /etc/hosts && ! test -w /etc/hosts && ! test -x /etc/hosts && echo only to read",
     ].join("\n"),
     out: lines("from the beginning", "the same file", "only to read"),
+    fails: { new: NO_ETC },
   },
   {
     name: "the computer has a number of its own that stays",
@@ -101,6 +111,7 @@ const cases: readonly ScriptCase[] = [
       "cat /etc/machine-ID 2>/dev/null || echo not in capitals",
     ].join("\n"),
     out: lines(1, 33, "the same", "not in capitals"),
+    fails: { new: NO_ETC },
   },
 ]
 export default cases

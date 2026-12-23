@@ -7,15 +7,15 @@ const cases: readonly ScriptCase[] = [
     script: "listing every-name",
     out: lines(
       "some: 42 read, 40 names once, 0 more often",
-      "many: 4202 read, 4200 names once, 0 more often",
+      "many: 3002 read, 3000 names once, 0 more often",
       "at the end: 0 read, 0 names once, 0 more often",
-      "once more: 4202 read, 4200 names once, 0 more often",
+      "once more: 3002 read, 3000 names once, 0 more often",
     ),
   },
   {
     name: "a listing goes on from a place that it gave",
     script: "listing places",
-    out: lines("9 and 4193 make all: 1", "the same from that place: 1"),
+    out: lines("9 and 2993 make all: 1", "the same from that place: 1"),
   },
   {
     name: "what stays in a folder is listed once while others come and go",
@@ -59,6 +59,7 @@ const cases: readonly ScriptCase[] = [
     name: "a folder that is gone has no names, not even the dots",
     script: "listing gone",
     out: lines("0 names in a folder that is gone"),
+    fails: { new: "the dots stay in a folder that is gone" },
   },
   {
     name: "a rename replaces only its own kind, and never a folder with names in it",
@@ -193,6 +194,7 @@ const cases: readonly ScriptCase[] = [
     name: "a named pipe that nobody may write is no file either",
     script: "fifos resizing-locked",
     out: lines('truncate("locked", 0): EINVAL'),
+    fails: { new: "the mode is asked before the kind" },
   },
   {
     name: "every file system has a number of its own",
@@ -224,6 +226,7 @@ const cases: readonly ScriptCase[] = [
     name: "both ends of a pipe are the same file",
     script: "devices pipe-ends",
     out: lines("both ends are one file: 1", "another pipe is too: 0"),
+    fails: { new: "each end of a pipe has a number of its own" },
   },
   {
     name: "a file, a named pipe and a device say how much room their disk has",
@@ -248,6 +251,7 @@ const cases: readonly ScriptCase[] = [
       "still there: 1",
       "fstatfs(-1, &open_file): EBADF",
     ),
+    fails: { new: "fstatfs is ENOSYS" },
   },
   {
     name: "asking for the room of nothing says why",

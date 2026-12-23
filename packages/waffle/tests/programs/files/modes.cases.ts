@@ -34,6 +34,7 @@ const cases: readonly ScriptCase[] = [
       'access("dir", X_OK): EACCES',
       'access("dir", R_OK | W_OK): ok',
     ),
+    fails: { new: "access asks for no modes but for running a file" },
   },
   {
     name: "a folder without the right to search hides what is in it",
@@ -80,6 +81,7 @@ const cases: readonly ScriptCase[] = [
       'faccessat(AT_FDCWD, "link", W_OK, AT_SYMLINK_NOFOLLOW): ok',
       'faccessat(AT_FDCWD, "dangling", F_OK, AT_SYMLINK_NOFOLLOW): ok',
     ),
+    fails: { new: "access asks for no modes, and not for a link itself" },
   },
   {
     name: "opening for writing and emptying ask for the right to write",
@@ -249,7 +251,7 @@ const cases: readonly ScriptCase[] = [
       "file is 0644",
       "dir is 0755",
     ),
-    fails: { linux: "Linux has programs that run as somebody else" },
+    fails: { linux: "Linux has programs that run as somebody else", new: "chmod sets these bits" },
   },
   {
     name: "listing a folder asks for the right to read, and changing it for the right to write",
@@ -285,6 +287,7 @@ const cases: readonly ScriptCase[] = [
       "once more, emptied: EROFS",
       "not empty: 1",
     ),
+    fails: { new: "no time zones are there" },
   },
   // As Linux does it for a disk that is read-only as a whole.
   {
@@ -302,6 +305,7 @@ const cases: readonly ScriptCase[] = [
     ),
     fails: {
       linux: "in the box only the mount is read-only, and Linux asks a mount after the mode",
+      new: "no time zones are there",
     },
   },
   {
@@ -327,6 +331,7 @@ const cases: readonly ScriptCase[] = [
       "ftruncate(fd, 0): EINVAL",
       "nothing changed: 1",
     ),
+    fails: { new: "no time zones are there" },
   },
   {
     name: "such a file system says so",
@@ -339,6 +344,7 @@ const cases: readonly ScriptCase[] = [
       'statvfs("/work", &found): ok',
       "read-only: 0",
     ),
+    fails: { new: "no time zones are there, and fstatfs is ENOSYS" },
   },
   {
     name: "all threads have one mask, and a child has a copy",

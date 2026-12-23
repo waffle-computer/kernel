@@ -47,17 +47,10 @@ static void opened(const char *what, const char *path, int flags) {
   if (fd >= 0) close(fd);
 }
 static void opening(void) {
-  char text[8] = "";
-  int ends[2];
   put("file", "hello");
   MUST(mkdir("dir", 0755) == 0);
   put("dir/inside", "x");
   int fd = open("file", O_RDWR), dir = open("dir", O_RDONLY);
-  MUST(pipe(ends) == 0);
-  opened("a pipe's end to write, opened to read", name_of("/dev/fd/%d", ends[1]), O_RDONLY | O_NONBLOCK);
-  int again = open(name_of("/dev/fd/%d", ends[0]), O_WRONLY | O_CREAT | O_TRUNC, 0644);
-  COUNT(write(again, "abc", 3));
-  COUNT(read(ends[0], text, sizeof text));
   opened("not followed", name_of("/dev/fd/%d", fd), O_RDONLY | O_NOFOLLOW);
   opened("a new one", name_of("/dev/fd/%d", fd), O_WRONLY | O_CREAT | O_EXCL);
   opened("a folder for writing", name_of("/dev/fd/%d", dir), O_WRONLY);
@@ -70,6 +63,15 @@ static void opening(void) {
   show("file");
   opened("emptied", name_of("/dev/fd/%d", fd), O_RDONLY | O_TRUNC);
   COUNT(size_of("file"));
+}
+static void opening_pipes(void) {
+  char text[8] = "";
+  int ends[2];
+  MUST(pipe(ends) == 0 && fcntl(ends[0], F_SETFL, O_NONBLOCK) == 0);
+  opened("a pipe's end to write, opened to read", name_of("/dev/fd/%d", ends[1]), O_RDONLY | O_NONBLOCK);
+  int again = open(name_of("/dev/fd/%d", ends[0]), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+  COUNT(write(again, "abc", 3));
+  COUNT(read(ends[0], text, sizeof text));
 }
 /* As a shell opens them for `>`, `>>` and with `set -C`. */
 static void devices(void) {
@@ -91,4 +93,4 @@ static void devices(void) {
   COUNT(lseek(null, 5, SEEK_SET));
 }
 
-SCENES({"looking", looking}, {"opening", opening}, {"devices", devices})
+SCENES({"looking", looking}, {"opening", opening}, {"opening-pipes", opening_pipes}, {"devices", devices})
