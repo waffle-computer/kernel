@@ -38,7 +38,7 @@ import {
   ENOTSUP,
   ERANGE,
   FdFlag,
-  type Guest,
+  type GuestMemory,
   MOST_PIECES,
   msOfNs,
   Open,
@@ -55,19 +55,19 @@ import {
 } from "./wire.ts"
 
 const FOLLOW = 1
-const IOVEC_BYTES = 8
 const FDSTAT_BYTES = 24
 const FILESTAT_BYTES = 64
 const FILESTAT_EXT_BYTES = 96
 const DIRENT_BYTES = 24
 const WAIT_BYTES = 20
 const SIGINFO_BYTES = 24
-const RLIMIT_BYTES = 16
 const KERNEL_CWD = 1
+/** Seconds in 8 bytes, then nanoseconds in 4. */
+const TIMESPEC_BYTES = 12
+/** A signal mask, or one of the two halves of a limit. */
+const LONG_BYTES = 8
 const NO_DISPATCH = 0x100
 const TIMER_ABSTIME = 1
-/** The seconds and the nanoseconds of `clock_nanosleep`, without the padding behind them. */
-const TIMESPEC_BYTES = 12
 const nothing = (): void => undefined
 /** `poll_oneoff` tags, record sizes and the poll-state marks of docs/host-abi.md. */
 enum Sub {
@@ -122,7 +122,12 @@ export interface GuestImport {
 }
 export type { StringBlock }
 
-function writeStrings(guest: Guest, block: StringBlock, pointers: number, at: number): number {
+function writeStrings(
+  guest: GuestMemory,
+  block: StringBlock,
+  pointers: number,
+  at: number,
+): number {
   const { bytes, count } = block
   if (!guest.holds(at, bytes.length) || !guest.holds(pointers, count * 4)) return EFAULT
   guest.bytes.set(bytes, at)
@@ -185,7 +190,7 @@ export type AnyImport = (...args: never[]) => unknown
 export function makeImports<P>(
   wanted: readonly GuestImport[],
   seat: Seat<P>,
-  guest: Guest,
+  guest: GuestMemory,
   calls: Calls<P>,
   placement: Placement<P>,
 ): WebAssembly.Imports {
@@ -195,11 +200,12 @@ export function makeImports<P>(
   const fdstat = new FdStat()
   const info = new SignalInfo()
   const code = resultOf
-  const holdsPath = (ptr: number, len: number): boolean => guest.holds(ptr >>> 0, len >>> 0)
-  /** A call with a path. A path that isn't whole inside the memory is never read, also not the part that is there. */
-  const onPath = (ptr: number, len: number, call: (path: string) => number): number =>
-    holdsPath(ptr, len) ? code(call(guest.path(ptr, len))) : EFAULT
-  /** The same with two paths. Both are looked at before either is read. */
+  /** A call with a path. */
+  function onPath(ptr: number, len: number, call: (path: string) => number): number {
+    const path = guest.path(ptr, len)
+    return path === undefined ? EFAULT : code(call(path))
+  }
+  /** A call with two paths. It does nothing when one of them is not inside the memory. */
   function onPaths(
     ptr: number,
     len: number,
@@ -207,13 +213,21 @@ export function makeImports<P>(
     otherLen: number,
     call: (path: string, other: string) => number,
   ): number {
-    if (!holdsPath(ptr, len) || !holdsPath(otherPtr, otherLen)) return EFAULT
-    return code(call(guest.path(ptr, len), guest.path(otherPtr, otherLen)))
+    const path = guest.path(ptr, len)
+    const other = guest.path(otherPtr, otherLen)
+    return path === undefined || other === undefined ? EFAULT : code(call(path, other))
   }
   const store = (ptr: number, result: number): number => {
     if (result < 0) return -result
     if (!guest.holds(ptr >>> 0, 4)) return EFAULT
     guest.view.setUint32(ptr >>> 0, result, true)
+    return 0
+  }
+  /** The same for a result of 8 bytes. */
+  const storeLong = (ptr: number, result: number): number => {
+    if (result < 0) return -result
+    if (!guest.holds(ptr >>> 0, LONG_BYTES)) return EFAULT
+    writeU64(guest.view, ptr >>> 0, result)
     return 0
   }
   /** Leave the guest if the call ended the process. */
@@ -226,12 +240,12 @@ export function makeImports<P>(
   function read(fd: number, iovs: number, count: number, out: number): number {
     if (count >>> 0 > MOST_PIECES) return EINVAL
     if (!guest.holds(out >>> 0, 4)) return EFAULT
+    const pieces = guest.pieces(iovs >>> 0, count)
+    if (!pieces) return endMove(out, EFAULT)
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
-      const at = (iovs >>> 0) + i * IOVEC_BYTES
-      if (!guest.holds(at, IOVEC_BYTES)) return endMove(out, EFAULT)
-      const ptr = guest.view.getUint32(at, true)
-      const len = guest.view.getUint32(at + 4, true)
+      const ptr = pieces[i * 2]!
+      const len = pieces[i * 2 + 1]!
       if (skip >= len) {
         skip -= len
         continue
@@ -265,12 +279,12 @@ export function makeImports<P>(
   function write(fd: number, iovs: number, count: number, out: number): number {
     if (count >>> 0 > MOST_PIECES) return EINVAL
     if (!guest.holds(out >>> 0, 4)) return EFAULT
+    const pieces = guest.pieces(iovs >>> 0, count)
+    if (!pieces) return endMove(out, EFAULT)
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
-      const at = (iovs >>> 0) + i * IOVEC_BYTES
-      if (!guest.holds(at, IOVEC_BYTES)) return endMove(out, EFAULT)
-      const ptr = guest.view.getUint32(at, true)
-      const len = guest.view.getUint32(at + 4, true)
+      const ptr = pieces[i * 2]!
+      const len = pieces[i * 2 + 1]!
       // After a wait the list can be another one, also a shorter one than what was moved.
       if (skip >= len && (skip > 0 || count > 1)) {
         skip -= len
@@ -337,8 +351,8 @@ export function makeImports<P>(
     out: number,
   ): number {
     const access = accessOfRights(rights) | (oflags & Open.WRITE_INTENT ? Access.WRITE : 0)
-    if (!holdsPath(ptr, len) || !guest.holds(out >>> 0, 4)) return EFAULT
     const name = guest.path(ptr, len)
+    if (name === undefined || !guest.holds(out >>> 0, 4)) return EFAULT
     return store(
       out,
       alive(
@@ -364,8 +378,9 @@ export function makeImports<P>(
     extended: boolean,
   ): number {
     if (!guest.holds(out >>> 0, extended ? FILESTAT_EXT_BYTES : FILESTAT_BYTES)) return EFAULT
-    if (!holdsPath(ptr, len)) return EFAULT
-    const result = calls.stat(seat.proc, dirfd, guest.path(ptr, len), (flags & FOLLOW) !== 0, stat)
+    const path = guest.path(ptr, len)
+    if (path === undefined) return EFAULT
+    const result = calls.stat(seat.proc, dirfd, path, (flags & FOLLOW) !== 0, stat)
     if (result < 0) return resultOf(result)
     writeStat(guest.view, out >>> 0, stat, extended)
     return 0
@@ -412,17 +427,18 @@ export function makeImports<P>(
     return 0
   }
 
-  function sleepDeadline(clock: number, flags: number, ptr: number): number {
-    const view = guest.view
-    const ms =
-      Number(view.getBigInt64(ptr >>> 0, true)) * 1000 + view.getInt32((ptr >>> 0) + 8, true) / 1e6
+  function sleepDeadline(clock: number, flags: number, time: DataView): number {
+    const ms = Number(time.getBigInt64(0, true)) * 1000 + time.getInt32(8, true) / 1e6
     if (!(flags & TIMER_ABSTIME)) return performance.now() + ms
     return clock === Clock.REALTIME ? ms - performance.timeOrigin : ms - performance.timeOrigin
   }
   function sleep(clock: number, flags: number, request: number): number {
     if (clock !== Clock.REALTIME && clock !== Clock.MONOTONIC) return -EINVAL
-    if (!guest.holds(request >>> 0, TIMESPEC_BYTES)) return -EFAULT
-    if (seat.deadline === NO_DEADLINE) seat.deadline = sleepDeadline(clock, flags, request)
+    if (seat.deadline === NO_DEADLINE) {
+      const time = guest.take(request >>> 0, TIMESPEC_BYTES)
+      if (!time) return -EFAULT
+      seat.deadline = sleepDeadline(clock, flags, time)
+    }
     const result = calls.sleep(seat.proc, seat.deadline)
     if (result !== BLOCK) seat.deadline = NO_DEADLINE
     return result
@@ -449,21 +465,20 @@ export function makeImports<P>(
    * descriptors. Their times count from when the call began, and only a call that has such times asks what time that is.
    */
   function pollEntries(
-    ptr: number,
+    asked: DataView,
     count: number,
   ): { entries: PollEntry[]; timed: number; timeout: number; since: number } {
-    const view = guest.view
     const entries: PollEntry[] = []
     let timed = 0
     let timeout = Infinity
     let since = seat.deadline
     for (let i = 0; i < count; i++) {
-      const at = ptr + i * Sub.BYTES
-      const tag = view.getUint8(at + 8)
+      const at = i * Sub.BYTES
+      const tag = asked.getUint8(at + 8)
       tags[i] = tag
       if (isWatched(tag)) {
         entries.push({
-          fd: view.getUint32(at + 16, true),
+          fd: asked.getUint32(at + 16, true),
           want: WANTED[tag]!,
           revents: 0,
           bytes: 0,
@@ -472,7 +487,7 @@ export function makeImports<P>(
         continue
       }
       if (since === NO_DEADLINE) since = performance.now()
-      const due = tag === Sub.CLOCK ? dueAt(view, at, since) : REFUSED
+      const due = tag === Sub.CLOCK ? dueAt(asked, at, since) : REFUSED
       dues[timed++] = due
       timeout = Math.min(timeout, due)
     }
@@ -498,10 +513,10 @@ export function makeImports<P>(
     inPtr >>>= 0
     outPtr >>>= 0
     if (count === 0 || count >>> 0 > MOST_PIECES) return EINVAL
-    if (!guest.holds(inPtr, count * Sub.BYTES) || !guest.holds(outPtr, count * Sub.EVENT_BYTES))
-      return EFAULT
+    const asked = guest.take(inPtr, count * Sub.BYTES)
+    if (!asked || !guest.holds(outPtr, count * Sub.EVENT_BYTES)) return EFAULT
     if (!guest.holds(eventsPtr >>> 0, 4)) return EFAULT
-    const { entries, timed, timeout, since } = pollEntries(inPtr, count)
+    const { entries, timed, timeout, since } = pollEntries(asked, count)
     const ready = calls.poll(seat.proc, entries, timeout, isMasked)
     // Each clock has a time of its own, so what stays on the seat is when the call began.
     seat.deadline = ready === BLOCK ? since : NO_DEADLINE
@@ -512,14 +527,13 @@ export function makeImports<P>(
     let nextEntry = 0
     let nextDue = 0
     for (let i = 0; i < count; i++) {
-      const at = inPtr + i * Sub.BYTES
       const tag = tags[i]!
       const watched = isWatched(tag) ? entries[nextEntry++]! : undefined
       const due = watched ? 0 : dues[nextDue++]!
       if (watched ? watched.revents === 0 : due > over) continue
       const refusal = due === REFUSED ? EINVAL : 0
       const to = outPtr + events++ * Sub.EVENT_BYTES
-      view.setBigUint64(to, view.getBigUint64(at, true), true)
+      view.setBigUint64(to, asked.getBigUint64(i * Sub.BYTES, true), true)
       view.setUint16(to + 8, watched ? watched.errno : refusal, true)
       view.setUint8(to + 10, tag)
       writeU64(view, to + 16, watched?.bytes ?? 0)
@@ -539,8 +553,9 @@ export function makeImports<P>(
     mask: number,
   ): number {
     if (!mask) return negative(poll(inPtr, outPtr, count, eventsPtr))
-    if (!guest.holds(mask >>> 0, 8)) return -EFAULT
-    calls.maskDuring?.(seat.proc, guest.view.getBigUint64(mask >>> 0, true))
+    const set = guest.take(mask >>> 0, LONG_BYTES)
+    if (!set) return -EFAULT
+    calls.maskDuring?.(seat.proc, set.getBigUint64(0, true))
     const result = negative(pollUnder(true, inPtr, outPtr, count, eventsPtr))
     // A signal that only this mask kept out can end the process now, and then nobody hears the result.
     if (result !== BLOCK && calls.endSuspend(seat.proc) === GONE) return GONE
@@ -566,7 +581,7 @@ export function makeImports<P>(
   }
   /** Read the request when the call is first made. Later calls find it on the seat. */
   function starting<R extends ExecRequest>(
-    read: (guest: Guest, ptr: number, len: number) => R | number,
+    read: (guest: GuestMemory, ptr: number, len: number) => R | number,
     call: (proc: P, request: R) => number,
   ): SystemCall {
     return (ptr, len) => {
@@ -580,10 +595,10 @@ export function makeImports<P>(
   const isPreopen = (fd: number): boolean => calls.preopen(seat.proc, fd) !== undefined
   function signalMask(how: number, set: number, old: number): number {
     const { proc } = seat
-    if (!guest.holds(old >>> 0, 8) || !guest.holds(set >>> 0, 8)) return -EFAULT
+    const next = guest.take(set >>> 0, LONG_BYTES)
+    if (!next || !guest.holds(old >>> 0, LONG_BYTES)) return -EFAULT
     if (old) guest.view.setBigUint64(old >>> 0, calls.signalMask(proc), true)
-    if (!set) return 0
-    return calls.setSignalMask(proc, how & ~NO_DISPATCH, guest.view.getBigUint64(set >>> 0, true))
+    return set ? calls.setSignalMask(proc, how & ~NO_DISPATCH, next.getBigUint64(0, true)) : 0
   }
   function claim(out: number): number {
     if (!guest.holds(out >>> 0, SIGINFO_BYTES)) return -EFAULT
@@ -599,16 +614,16 @@ export function makeImports<P>(
   function prlimit(pid: number, resource: number, next: number, old: number): number {
     if (pid !== 0 && pid !== calls.pid(seat.proc)) return -ENOTSUP
     if (resource < 0 || resource > 15) return -EINVAL
-    if (!guest.holds(next >>> 0, RLIMIT_BYTES) || !guest.holds(old >>> 0, RLIMIT_BYTES))
-      return -EFAULT
-    const view = guest.view
+    const asked = guest.take(next >>> 0, LONG_BYTES * 2)
+    if (!asked || !guest.holds(old >>> 0, LONG_BYTES * 2)) return -EFAULT
+    const { view } = guest
     const infinite = 0xffffffffffffffffn
     const wire = (value: number): bigint => (value === Infinity ? infinite : BigInt(value))
     const value = (raw: bigint): number => (raw === infinite ? Infinity : Number(raw))
     const current = calls.getLimit(seat.proc, resource)
     if (next) {
-      const soft = value(view.getBigUint64(next >>> 0, true))
-      const hard = value(view.getBigUint64((next >>> 0) + 8, true))
+      const soft = value(asked.getBigUint64(0, true))
+      const hard = value(asked.getBigUint64(LONG_BYTES, true))
       const result = calls.setLimit(seat.proc, resource, soft, hard)
       if (result < 0) return result
     }
@@ -688,11 +703,9 @@ export function makeImports<P>(
     "runtime_proc.sigsuspend": waits(
       2,
       (mask, len) => {
-        if (len && !guest.holds(mask >>> 0, 8)) return -EFAULT
-        return calls.suspendSignals(
-          seat.proc,
-          len ? guest.view.getBigUint64(mask >>> 0, true) : undefined,
-        )
+        const set = guest.take(mask >>> 0, LONG_BYTES)
+        if (!set) return -EFAULT
+        return calls.suspendSignals(seat.proc, len ? set.getBigUint64(0, true) : undefined)
       },
       Restart.NOHAND,
       () => alive(calls.endSuspend(seat.proc)),
@@ -721,9 +734,9 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.fd_close": (fd: number) => code(calls.close(seat.proc, fd)),
     "wasi_snapshot_preview1.fd_fdstat_get": (fd: number, out: number) => {
       out >>>= 0
-      if (!guest.holds(out, FDSTAT_BYTES)) return EFAULT
       const result = calls.fdstat(seat.proc, fd, fdstat)
       if (result < 0) return -result
+      if (!guest.holds(out, FDSTAT_BYTES)) return EFAULT
       const view = guest.view
       const rights = rightsOfAccess(fdstat.access, fdstat.hasPosition)
       writeU64(view, out, fdstat.type | (fdstat.flags << 16))
@@ -754,26 +767,22 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.fd_prestat_get": (fd: number, out: number) => {
       const name = calls.preopen(seat.proc, fd)
       if (name === undefined) return 8
-      if (!guest.holds(out >>> 0, 8)) return EFAULT
-      writeU64(guest.view, out >>> 0, name.length * 0x100000000)
-      return 0
+      return storeLong(out, name.length * 0x100000000)
     },
     "wasi_snapshot_preview1.fd_prestat_dir_name": (fd: number, ptr: number, len: number) => {
       const name = calls.preopen(seat.proc, fd)
       if (name === undefined) return 8
-      const length = Math.min(len >>> 0, name.length)
-      if (!guest.holds(ptr >>> 0, length)) return EFAULT
-      writeByteString(name, guest.bytes, ptr >>> 0, length)
+      const n = Math.min(len >>> 0, name.length)
+      if (!guest.holds(ptr >>> 0, n)) return EFAULT
+      writeByteString(name, guest.bytes, ptr >>> 0, n)
       return 0
     },
     "wasi_snapshot_preview1.fd_readdir": readdir,
-    "wasi_snapshot_preview1.fd_seek": (fd: number, offset: bigint, whence: number, out: number) => {
-      if (!guest.holds(out >>> 0, 8)) return EFAULT
-      const result = calls.seek(seat.proc, fd, Number(offset), whence)
-      if (result < 0) return -result
-      writeU64(guest.view, out >>> 0, result)
-      return 0
-    },
+    // The place comes first, because a position that has changed stays so.
+    "wasi_snapshot_preview1.fd_seek": (fd: number, offset: bigint, whence: number, out: number) =>
+      guest.holds(out >>> 0, LONG_BYTES)
+        ? storeLong(out, calls.seek(seat.proc, fd, Number(offset), whence))
+        : EFAULT,
     "wasi_snapshot_preview1.path_create_directory": (fd: number, ptr: number, len: number) =>
       onPath(ptr, len, (path) => calls.mkdir(seat.proc, fd, path, 0o700)),
     "wasi_snapshot_preview1.path_filestat_get": (
@@ -814,8 +823,9 @@ export function makeImports<P>(
       size: number,
       used: number,
     ) => {
-      if (!holdsPath(ptr, len)) return EFAULT
-      const target = calls.readlink(seat.proc, fd, guest.path(ptr, len))
+      const path = guest.path(ptr, len)
+      if (path === undefined) return EFAULT
+      const target = calls.readlink(seat.proc, fd, path)
       if (typeof target === "number") return code(target)
       const n = Math.min(size >>> 0, target.length)
       if (!guest.holds(buf >>> 0, n)) return EFAULT
@@ -931,10 +941,7 @@ export function makeImports<P>(
   }
 
   function sizes(block: StringBlock, count: number, size: number): number {
-    if (!guest.holds(count >>> 0, 4) || !guest.holds(size >>> 0, 4)) return EFAULT
-    guest.view.setUint32(count >>> 0, block.count, true)
-    guest.view.setUint32(size >>> 0, block.bytes.length, true)
-    return 0
+    return store(count, block.count) || store(size, block.bytes.length)
   }
 
   const metered = (name: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => {

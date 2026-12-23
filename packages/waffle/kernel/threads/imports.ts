@@ -8,7 +8,15 @@ import {
   type Seat,
   type SystemCall,
 } from "../abi/placement.ts"
-import { Clock, clockErrno, EFAULT, EINVAL, type Guest, writeNs, writeU64 } from "../abi/wire.ts"
+import {
+  Clock,
+  clockErrno,
+  EFAULT,
+  EINVAL,
+  type GuestMemory,
+  writeNs,
+  writeU64,
+} from "../abi/wire.ts"
 import { type CombinedCalls, WaitResult, type Task } from "../core.ts"
 
 /** The program stops with a trap, as the engine's own instruction would. */
@@ -32,12 +40,9 @@ const DISK_BLOCKS = 1 << 20
 
 type Make = () => WebAssembly.ImportValue
 
-/** From the place of a byte to that of its word. */
-const WORD_SHIFT = 2
-
 export function threadImports(
   seat: Seat<Task>,
-  guest: Guest,
+  guest: GuestMemory,
   calls: CombinedCalls,
   placement: Placement<Task>,
 ): Readonly<Record<string, Make>> {
@@ -71,12 +76,9 @@ export function threadImports(
     const spec: BlockingImport = { arity: 4, signature, call, interrupted, restart: Restart.NOHAND }
     return () => placement.blocking(seat, spec)
   }
-  const isStill32 = (at: number, expected: number): boolean =>
-    Atomics.load(guest.words, at >>> WORD_SHIFT) === expected
-  const isStill64 = (at: number, expected: number): boolean => {
-    const wide = new BigInt64Array(guest.words.buffer, at, 1)
-    return Atomics.load(wide, 0) === (expected as unknown as bigint)
-  }
+  const isStill32 = (at: number, expected: number): boolean => guest.isStill32(at, expected)
+  const isStill64 = (at: number, expected: number): boolean =>
+    guest.isStill64(at, expected as unknown as bigint)
 
   function clock(which: number, _precision: bigint, out: number): number {
     const errno = clockErrno(guest, which, out)
@@ -101,8 +103,9 @@ export function threadImports(
   ): number {
     if (bytes !== STATFS_BYTES) return EINVAL
     out >>>= 0
-    if (!guest.holds(out, bytes) || !guest.holds(ptr >>> 0, len >>> 0)) return EFAULT
-    const missing = calls.access(seat.proc, dir, guest.path(ptr, len), 0, (flags & FOLLOW) !== 0)
+    const path = guest.path(ptr, len)
+    if (path === undefined || !guest.holds(out, bytes)) return EFAULT
+    const missing = calls.access(seat.proc, dir, path, 0, (flags & FOLLOW) !== 0)
     if (missing < 0) return -missing
     const { view } = guest
     guest.bytes.fill(0, out, out + bytes)
