@@ -108,8 +108,8 @@ const ends: Readonly<Record<string, End>> = {
     prepare: (h) => {
       const { kernel } = h.world
       const [one, two] = [child(h), child(h)]
-      kernel.setpgid(h.task.slot, one.pid, one.pid)
-      kernel.setpgid(h.task.slot, two.pid, one.pid)
+      kernel.setpgid(h.task.slot, one.slot, one.pid)
+      kernel.setpgid(h.task.slot, two.slot, one.pid)
       kernel.kill(two.pid, Signal.STOP)
     },
   },

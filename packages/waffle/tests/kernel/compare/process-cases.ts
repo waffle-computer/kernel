@@ -43,8 +43,8 @@ const PIPES: Cases = {
     prepare: (p) => open(p, "/etc"),
     call: (p) => pipe(p, 1),
   },
-  "write a little": { prepare: (p) => pipe(p), call: (p) => p.write(1, 100) },
-  "write several pieces": { prepare: (p) => pipe(p), call: (p) => p.write(1, 100, 0, 3000) },
+  "write a little": { prepare: (p) => pipe(p), call: (p) => p.write(1, 101) },
+  "write several pieces": { prepare: (p) => pipe(p), call: (p) => p.write(1, 101, 0, 3000) },
   "write more than the small ring holds": {
     prepare: (p) => {
       pipe(p)
@@ -95,7 +95,7 @@ const PIPES: Cases = {
       pipe(p)
       p.write(1, 3000)
     },
-    call: (p) => p.read(0, 1000, 4000),
+    call: (p) => p.read(0, 1001, 4000),
   },
   "read over the end of the ring": {
     prepare: (p) => {
@@ -153,7 +153,7 @@ const SIGNALS: Cases = {
 }
 
 const PROCESSES: Cases = {
-  "fork": { call: forked },
+  fork: { call: forked },
   "fork with open files": {
     prepare: (p) => {
       pipe(p)
@@ -217,7 +217,7 @@ const PROCESSES: Cases = {
 }
 
 const ENDS: Cases = {
-  "exit": { isLost: true, call: (p) => end(p) },
+  exit: { isLost: true, call: (p) => end(p) },
   "exit with open files": {
     isLost: true,
     prepare: (p) => {

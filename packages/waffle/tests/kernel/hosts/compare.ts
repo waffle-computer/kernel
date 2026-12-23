@@ -1,5 +1,5 @@
 /** One case of the comparison in this process or Worker, with the TypeScript core as the measure and the Rust core beside it. */
-import { type BytesOf } from "../../../../../lab/core-rust/load.ts"
+import type { BytesOf } from "../../../kernel/core/load.ts"
 import { chooseCore } from "../../../../../lab/core-rust/version.ts"
 import { CASES } from "../compare/cases.ts"
 import { type Compared, compareCase } from "../compare/compare.ts"

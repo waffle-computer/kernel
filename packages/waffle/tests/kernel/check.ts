@@ -9,13 +9,13 @@ import {
   Files,
   Kernel,
   type KernelLayout,
-  coreFile,
   kernelLayout,
   loadCore,
   newMemory,
   tallyOf,
   wordsOf,
 } from "./core.ts"
+import { coreFile } from "./built-core.ts"
 import { CASES } from "./cases/shell-cases.ts"
 import type { Admit } from "../../kernel/worker/admission.ts"
 import {

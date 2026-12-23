@@ -28,54 +28,60 @@ test(
   "two equal versions",
   async () => {
     for (const name of ["make a pipe", "exit with open files", "write into a full pipe"])
-      expect(await compared(name, planted(() => {}))).toBe("")
+      expect(
+        await compared(
+          name,
+          planted(() => {}),
+        ),
+      ).toBe("")
   },
   HANG_MS,
 )
 
-const FAULTS: Readonly<Record<string, readonly [plant: (calls: CombinedCalls) => void, found: RegExp]>> =
-  {
-    "another answer": [
-      (calls) => {
-        calls.pipe = () => NO_ROOM
-      },
-      /^the answers are 0 and -24/,
-    ],
-    "another result in the program's memory": [
-      (calls) => {
-        const pipe = calls.pipe.bind(calls)
-        calls.pipe = (p, flags) => {
-          const pair = pipe(p, flags)
-          return (pair >>> 16) | ((pair & 0xffff) << 16)
-        }
-      },
-      /^the program's memory at \d+: 0 and 1/,
-    ],
-    "another word in the tables": [
-      (calls) => {
-        const pipe = calls.pipe.bind(calls)
-        calls.pipe = (p, flags) => {
-          calls.kernel.setProc(p.slot, P.Umask, 0o77)
-          return pipe(p, flags)
-        }
-      },
-      /^process 0, word \d+: \d+ and 63/,
-    ],
-    "a change that a stop does not take back": [
-      (calls) => {
-        const { kernel } = calls
-        const pipe = calls.pipe.bind(calls)
-        calls.pipe = (p, flags) => {
-          const umask = kernel.proc(p.slot, P.Umask)
-          kernel.setProc(p.slot, P.Umask, 0o77)
-          const pair = pipe(p, flags)
-          kernel.setProc(p.slot, P.Umask, umask)
-          return pair
-        }
-      },
-      /^planted stopped at step \d+ leaves what measure never does\nprocess 0, word \d+: 63 and \d+/,
-    ],
-  }
+const FAULTS: Readonly<
+  Record<string, readonly [plant: (calls: CombinedCalls) => void, found: RegExp]>
+> = {
+  "another answer": [
+    (calls) => {
+      calls.pipe = () => NO_ROOM
+    },
+    /^the answers are 0 and -24/,
+  ],
+  "another result in the program's memory": [
+    (calls) => {
+      const pipe = calls.pipe.bind(calls)
+      calls.pipe = (p, flags) => {
+        const pair = pipe(p, flags)
+        return (pair >>> 16) | ((pair & 0xffff) << 16)
+      }
+    },
+    /^the program's memory at \d+: 0 and 1/,
+  ],
+  "another word in the tables": [
+    (calls) => {
+      const pipe = calls.pipe.bind(calls)
+      calls.pipe = (p, flags) => {
+        calls.kernel.setProc(p.slot, P.Umask, 0o77)
+        return pipe(p, flags)
+      }
+    },
+    /^process 0, word \d+: \d+ and 63/,
+  ],
+  "a change that a stop does not take back": [
+    (calls) => {
+      const { kernel } = calls
+      const pipe = calls.pipe.bind(calls)
+      calls.pipe = (p, flags) => {
+        const umask = kernel.proc(p.slot, P.Umask)
+        kernel.setProc(p.slot, P.Umask, 0o77)
+        const pair = pipe(p, flags)
+        kernel.setProc(p.slot, P.Umask, umask)
+        return pair
+      }
+    },
+    /^planted stopped at step \d+ leaves what measure never does\nprocess 0, word \d+: 63 and \d+/,
+  ],
+}
 for (const [name, [plant, found]] of Object.entries(FAULTS))
   test(
     `${name} is found`,

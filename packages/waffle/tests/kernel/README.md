@@ -73,6 +73,33 @@ export default cases
 3. If a kernel fails it, write down why: `fails: { new: "no statfs yet" }`, or `fails: { today: "…" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away.
 4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
 
+## A call in both versions of the core
+
+While the kernel's core exists in TypeScript and in Rust, the suite `compare` makes the same calls on both. TypeScript is the measure, so nobody writes down what is right. A case is a line in `compare/file-cases.ts` or `compare/process-cases.ts`. A new file with cases needs a line in `compare/cases.ts`.
+
+```ts
+"rename a file onto another": {
+  prepare: (p) => open(p.as(OWNER), "/open/a"),
+  call: (p) => p.call("path_rename", CWD, "/open/a", CWD, "/open/b"),
+},
+```
+
+`p.call` takes the name of any import in `kernel/lane/shapes.ts` and its arguments. Texts and results get their place in the program's memory by themselves. What only the host asks for is on `p.kernel`.
+
+Each case runs as it is, with a shared memory and with a disk. Both answers must be the same, and so must the program's memory, all tables, what is in the pipes and who was woken. Then the Worker ends at each step of the call, in both versions, and another Worker clears up. Rust may leave only tables that TypeScript can leave too. `isLost` is for the end of a process: there the other Worker ends all programs of the lost one.
+
+```sh
+bun scripts/build-kernel.ts --tests /tmp/core                                   # the Rust modules that can be stopped
+LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts compare bun "onto another"   # some cases, in seconds
+LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts compare bun,browsers         # everything
+```
+
+- Use lengths and numbers that are not round. A mistake with the last byte of an odd length stays hidden behind even ones.
+- `the preparations differ already` means that a call in `prepare` is wrong, and not the one that is tried.
+- A case sees no other Worker that changes something during the call.
+
+When the TypeScript core goes, `compare/`, `hosts/compare*.ts`, `suites/compare.ts` and their lines in `runner/sites.ts` and `runner/suites.ts` go with it.
+
 ## Safari
 
 `safari` as the engine runs the same suites in the real browser, one part at a time and only on the new kernel. Today's doesn't start there under WebDriver. `tabs`, `takeover`, `crash` and `faults` need Playwright and are left out. Only the browser has to be on a Mac. The runner, the builds and the pages can stay on another computer, with a tunnel between them.
@@ -95,7 +122,7 @@ export default cases
 ## In CI
 
 - **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. All of it took 8 minutes with four parts at a time. Chromium and Firefox fit into one job, WebKit into the other browser job, and Bun into the job with the unit tests.
-- **At night:** `night`, which is `late`, `takeover`, `contract` and `forks`, and `change` with `--times 3`.
+- **At night:** `night`, which is `late`, `takeover`, `contract`, `compare` and `forks`, and `change` with `--times 3`.
 - **While both kernels exist,** `programs` and `c-programs` also run on `today`. That is 4 to 6 minutes of work for each engine.
 - These times are from a computer with 16 processors. A smaller one needs longer.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.

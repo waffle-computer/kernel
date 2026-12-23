@@ -6,6 +6,7 @@ import { Worker } from "node:worker_threads"
 import { Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Disposition } from "../../../../../lab/combined/kernel/kernel.ts"
+import { coreFile } from "../built-core.ts"
 import { chooseCore } from "../../../../../lab/core-rust/version.ts"
 import { Core } from "../../../kernel/core/core.ts"
 import {
@@ -19,7 +20,6 @@ import {
   Task,
   THREAD_OVER,
   WOULD_BLOCK,
-  coreFile,
 } from "../core.ts"
 import { answering, broken, OTHER, stopClock, WORKER } from "../world.ts"
 import { BUFFER, type Piece, Program } from "./program.ts"
