@@ -14,7 +14,7 @@ import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
-import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
+import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { named, runInPage, type Script } from "./script-cases.ts"
 
@@ -52,7 +52,7 @@ const PARTS: Readonly<Record<string, Part>> = {
 }
 const suite: Suite = {
   about: "Programs in Workers without the kernel's tables, and attacks from there",
-  engines: BROWSERS,
+  engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
   parts: Object.keys(PARTS),

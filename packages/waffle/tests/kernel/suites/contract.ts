@@ -3,7 +3,7 @@ import { PARTS, type PartResult, runPart } from "../../../../../lab/combined/cor
 import { KernelPage } from "../runner/kernel-page.ts"
 import { Engine, When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
-import { BROWSERS, MINUTE_MS, ONLY_NEW, shares, type Suite } from "../runner/suite.ts"
+import { PAGES, MINUTE_MS, ONLY_NEW, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 const SHARES = 4
@@ -24,7 +24,7 @@ async function contract(run: TestRun): Promise<void> {
 }
 const suite: Suite = {
   about: "The calls on the kernel's tables, and Workers that end in the middle of one",
-  engines: [Engine.Bun, ...BROWSERS],
+  engines: [Engine.Bun, ...PAGES],
   kernels: ONLY_NEW,
   parts: shares(SHARES),
   limitMs: 5 * MINUTE_MS,

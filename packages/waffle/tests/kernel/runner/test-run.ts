@@ -14,6 +14,8 @@ interface Ended {
 
 export class TestRun {
   version = ""
+  /** What has to be closed when the suite is through, or has failed. */
+  readonly closers: (() => Promise<void>)[] = []
   constructor(
     readonly plan: Plan,
     readonly lifecycle: BrowserRunnerLifecycle,

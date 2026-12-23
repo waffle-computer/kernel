@@ -10,6 +10,8 @@ import {
   UsageError,
 } from "./runner/command.ts"
 import { makeRunFolder } from "./runner/folder.ts"
+import { Engine } from "./runner/names.ts"
+import { endLeftSession } from "./runner/safari.ts"
 import type { Plan } from "./runner/plan.ts"
 import { prepare } from "./runner/prepare.ts"
 import {
@@ -59,11 +61,14 @@ class Run {
       console.log(
         `Built in ${seconds(performance.now() - started)}. ${jobs.length} parts, ${sideBySide} at a time.`,
       )
-      const queue = jobs.values()
-      const work = async (): Promise<void> => {
+      const work = async (queue: Iterable<Job>): Promise<void> => {
         for (const job of queue) if (!this.stopped.signal.aborted) await this.part(job)
       }
-      await Promise.all(Array.from({ length: sideBySide }, work))
+      const inSafari = jobs.filter(({ engine }) => engine === Engine.Safari)
+      const queue = jobs.filter(({ engine }) => engine !== Engine.Safari).values()
+      // Safari has one session at a time.
+      const working = Array.from({ length: sideBySide }, () => work(queue)).concat(work(inSafari))
+      await Promise.all(working)
     } finally {
       clearTimeout(timer)
     }
@@ -140,6 +145,7 @@ async function main(argv: readonly string[]): Promise<number> {
   try {
     return await run.everything()
   } finally {
+    await endLeftSession(folder.path)
     await folder.remove()
   }
 }

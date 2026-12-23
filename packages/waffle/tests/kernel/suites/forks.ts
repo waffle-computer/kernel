@@ -5,7 +5,7 @@ import type { ForkList } from "../../../../../lab/combined/packed.ts"
 import { When } from "../runner/names.ts"
 import { LAB, PACKAGE, REPOSITORY } from "../runner/places.ts"
 import { Site } from "../runner/sites.ts"
-import { BROWSERS, MINUTE_MS, ONLY_NEW, shareOf, shares, type Suite } from "../runner/suite.ts"
+import { PAGES, MINUTE_MS, ONLY_NEW, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { type ForkCase, forkCases } from "./fork-cases.ts"
 import { ForkPage, Program } from "./fork-page.ts"
@@ -55,7 +55,7 @@ async function forks(run: TestRun): Promise<void> {
 }
 const suite: Suite = {
   about: "Shells whose copies for fork are missing, late or from another build",
-  engines: BROWSERS,
+  engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
   parts: shares(8),

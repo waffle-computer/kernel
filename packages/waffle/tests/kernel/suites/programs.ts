@@ -81,7 +81,7 @@ async function leftOver(machine: Machine): Promise<string | undefined> {
 
 const suite: Suite = {
   about: "The cases of tests/programs: scripts, C programs and terminals, with the output of Linux",
-  engines: Object.values(Engine).filter((engine) => engine !== Engine.Safari),
+  engines: Object.values(Engine),
   kernels: Object.values(Kernel),
   parts: shares(4),
   limitMs: 10 * MINUTE_MS,

@@ -11,7 +11,7 @@ import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
 import { newLibrary } from "../runner/places.ts"
 import { Site } from "../runner/sites.ts"
-import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
+import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { named, runInPage } from "./script-cases.ts"
 
@@ -62,7 +62,7 @@ async function scripts(run: TestRun): Promise<void> {
 }
 const suite: Suite = {
   about: "Scripts about files, processes and /proc, in every way that the kernel can run",
-  engines: BROWSERS,
+  engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
   parts: Object.keys(WAYS),

@@ -98,7 +98,7 @@ function enginesOf(words: string): readonly Engine[] {
     return [word as Engine]
   })
 }
-/** A combination that a suite doesn't have is an error when somebody asks for it, and nothing for `all`. */
+/** What a suite has of the wanted combinations. To have none is an error, unless somebody asked for all suites. */
 function jobsOf(
   name: string,
   engines: readonly Engine[],
@@ -107,14 +107,15 @@ function jobsOf(
 ): Job[] {
   const suite = SUITES[name]
   if (!suite) throw new UsageError(`No suite is called ${name}`)
-  return engines.flatMap((engine) =>
-    kernelsFor(engine, kernels).flatMap((kernel) => {
-      const isThere = suite.engines.includes(engine) && suite.kernels.includes(kernel)
-      if (!isThere && !isAll)
-        throw new UsageError(`${name} doesn't run in ${engine} with the kernel ${kernel}`)
-      return isThere ? partsOf(suite, { suite: name, engine, kernel }) : []
-    }),
-  )
+  const jobs = engines
+    .filter((engine) => suite.engines.includes(engine))
+    .flatMap((engine) =>
+      kernelsFor(engine, kernels)
+        .filter((kernel) => suite.kernels.includes(kernel))
+        .flatMap((kernel) => partsOf(suite, { suite: name, engine, kernel })),
+    )
+  if (jobs.length === 0 && !isAll) throw new UsageError(`${name} doesn't run there`)
+  return jobs
 }
 /** Linux has its own kernel. */
 const kernelsFor = (engine: Engine, kernels: readonly Kernel[]): readonly Kernel[] =>

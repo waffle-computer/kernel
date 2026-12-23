@@ -3,7 +3,7 @@ import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
-import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
+import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
 
 const STAGES = { host: { spread: "stages" } }
@@ -77,7 +77,7 @@ async function storm(run: TestRun, page: KernelPage, way: BootOptions): Promise<
 }
 const suite: Suite = {
   about: "Files that come when a program asks for them, and mounted volumes",
-  engines: BROWSERS,
+  engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
   parts: Object.keys(WAYS),

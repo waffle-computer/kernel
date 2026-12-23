@@ -20,5 +20,10 @@ try {
   failure = error
   run.log(error instanceof Error ? (error.stack ?? String(error)) : String(error))
 }
+for (const close of run.closers)
+  await close().catch((error: unknown) => {
+    failure ??= error
+    run.log(String(error))
+  })
 await lifecycle.close()
 process.exit(failure ? 1 : 0)

@@ -4,7 +4,7 @@ import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
-import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
+import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
 
 const FIVE = { workers: 5, warm: 5, volume: "kills" }
@@ -76,7 +76,7 @@ async function diskEnds(page: KernelPage): Promise<string | undefined> {
 }
 const suite: Suite = {
   about: "Workers that end at any moment, and the disk's Worker",
-  engines: BROWSERS,
+  engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
   parts: Object.keys(WAYS),

@@ -5,6 +5,7 @@ import type { BrowserContext, Page } from "playwright"
 import type { BrowserSettings } from "../../../testing/browser-runner-lifecycle.ts"
 import { processesOf } from "./folder.ts"
 import { Engine, isPlaywright, type PlaywrightEngine } from "./names.ts"
+import { ANSWER, type PageAnswer, safariPlace, SafariSession } from "./safari.ts"
 import { programFile } from "./places.ts"
 import { type Plan, planned } from "./plan.ts"
 import type { Site } from "./sites.ts"
@@ -53,9 +54,10 @@ const DRAWN_BY_MESA = { __EGL_VENDOR_LIBRARY_FILENAMES: MESA, LIBGL_ALWAYS_SOFTW
 export class TestPage {
   context!: BrowserContext
   page!: Page
+  private safari?: SafariSession
   private constructor(
     private readonly run: TestRun,
-    private readonly engine: PlaywrightEngine,
+    private readonly engine: Engine,
     /** With a slash at its end. */
     readonly url: string,
     readonly profile: string,
@@ -64,10 +66,14 @@ export class TestPage {
 
   static async open(run: TestRun, site: Site, options: PageOptions): Promise<TestPage> {
     const { engine, folder } = run.plan
-    if (!isPlaywright(engine)) throw new Error(`${engine} has no page`)
-    const { url } = serve(planned.site(folder, site), run.plan, options.respond)
-    const profile = join(run.lifecycle.scratch, "profile")
-    const opened = new TestPage(run, engine, url.href, profile, options)
+    const port = engine === Engine.Safari ? safariPlace().port : 0
+    const opened: TestPage = new TestPage(
+      run,
+      engine,
+      serve(planned.site(folder, site), run.plan, port, (request) => opened.respond(request)),
+      join(run.lifecycle.scratch, "profile"),
+      options,
+    )
     await opened.launch()
     run.version = opened.context.browser()?.version() ?? ""
     return opened
@@ -78,15 +84,32 @@ export class TestPage {
       return { firefoxUserPrefs: { ...LIKE_MOZILLAS, ...firefoxUserPrefs } }
     return this.engine === Engine.Chromium && isWhole ? WHOLE_CHROMIUM : {}
   }
-  private async launch(): Promise<void> {
+  /** What a page tells a test, and what the test answers instead of the files. */
+  private async respond(request: Request): Promise<Response | undefined> {
+    const { pathname } = new URL(request.url)
+    if (pathname !== ANSWER) return this.options.respond?.(pathname)
+    this.safari?.answered((await request.json()) as PageAnswer)
+    return new Response("")
+  }
+  private async openContext(): Promise<BrowserContext> {
+    const { run, engine } = this
+    if (engine === Engine.Safari) {
+      this.safari = await SafariSession.open(safariPlace(), run.plan.folder)
+      run.closers.push(() => this.safari!.close())
+      return this.safari.asContext()
+    }
+    if (!isPlaywright(engine)) throw new Error(`${engine} has no page`)
     // OPFS needs a profile on disk in WebKit.
-    this.context = await this.run.lifecycle.persistent(
-      this.engine,
+    return run.lifecycle.persistent(
+      engine,
       this.profile,
       undefined,
       this.engine === Engine.WebKit && existsSync(MESA) ? DRAWN_BY_MESA : undefined,
       this.settings(),
     )
+  }
+  private async launch(): Promise<void> {
+    this.context = await this.openContext()
     this.context.on("page", (page) => this.listen(page))
     this.page = await this.context.newPage()
     await this.reload()
@@ -129,14 +152,19 @@ export function kill(pid: number): boolean {
   }
 }
 
-function serve(site: string, plan: Plan, respond: PageOptions["respond"]): Bun.Server<undefined> {
-  return Bun.serve({
-    port: 0,
+function serve(
+  site: string,
+  plan: Plan,
+  port: number,
+  respond: (request: Request) => Promise<Response | undefined>,
+): string {
+  const { url } = Bun.serve({
+    port,
     hostname: "127.0.0.1",
     idleTimeout: IDLE_SECONDS,
     async fetch(request) {
       const { pathname } = new URL(request.url)
-      const instead = await respond?.(pathname)
+      const instead = await respond(request)
       if (instead) return isolated(instead.body, WASM, { status: instead.status })
       if (pathname === "/") return isolated(PAGE, "text/html")
       if (pathname === `/${CLEAR}`)
@@ -146,6 +174,7 @@ function serve(site: string, plan: Plan, respond: PageOptions["respond"]): Bun.S
       return isolated(file, TYPES[pathname.slice(pathname.lastIndexOf(".") + 1)] ?? "")
     },
   })
+  return url.href
 }
 const isolated = (
   body: BodyInit | null,

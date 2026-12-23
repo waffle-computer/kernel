@@ -28,6 +28,8 @@ export interface Suite {
 }
 export const MINUTE_MS = 60_000
 export const BROWSERS: readonly Engine[] = PLAYWRIGHT_ENGINES
+/** Suites that ask nothing of the browser itself run in Safari too. */
+export const PAGES: readonly Engine[] = BROWSERS.concat(Engine.Safari)
 export const ONLY_NEW: readonly Kernel[] = [Kernel.New]
 
 /** Leaves out what needs threads where the new kernel has only one, and says so. */

@@ -5,7 +5,7 @@ import { machineFor } from "../runner/machines.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
 import { siteOf } from "../runner/sites.ts"
-import { BROWSERS, MINUTE_MS, shareOf, shares, type Suite, withThreads } from "../runner/suite.ts"
+import { PAGES, MINUTE_MS, shareOf, shares, type Suite, withThreads } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 const LIMIT_MS = 15_000
@@ -50,7 +50,7 @@ function difference({ out, err, status }: Ran, wantedStatus: number, wanted = ""
 }
 const suite: Suite = {
   about: "Main's C test programs for the C library, POSIX and threads",
-  engines: [Engine.Bun, ...BROWSERS],
+  engines: [Engine.Bun, ...PAGES],
   kernels: Object.values(Kernel),
   parts: shares(4),
   limitMs: 10 * MINUTE_MS,
