@@ -163,7 +163,8 @@ const taken = (hosts: readonly SuspendHost[]): string => hosts.map(({ counters }
   const isIdle = kernel.restingSince(1) >= 0
   const stamp = kernel.restingSince(1)
   results["a Worker rests only while it has no process"] = isIdle && !kernel.retire(1, stamp + 1) && kernel.retire(1, stamp) && kernel.restingSince(1) < 0
-  results["one that is told to go gets nothing any more"] = (await run(LOOPS(2), LINES(2))) && taken(hosts).endsWith(",0")
+  results["one that is told to go gets nothing any more"] = (await run(LOOPS(2), LINES(2))) && hosts[1]!.counters.taken === 0
+  console.log("told to go:", taken(hosts))
   stop()
   void HOME
 }
