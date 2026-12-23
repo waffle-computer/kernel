@@ -13,7 +13,8 @@ static void *breaks(void *unused) {
   __builtin_trap();
 }
 __attribute__((noinline)) static int deep(int depth) {
-  static volatile int sink;
+  static volatile int sink, limit;
+  if (limit < 0) return 0;
   int below = deep(depth + 1);
   sink += below;
   return below ^ depth;

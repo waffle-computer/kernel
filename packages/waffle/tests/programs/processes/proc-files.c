@@ -158,10 +158,10 @@ static void collected(char **args) {
   printf("its path: %s, its folder: %s\n", answer(open(proc_path(target, "status"), O_RDONLY)),
          answer(stat(proc_path(target, ""), &about)));
   printf("through the open folder: %s\n", answer(openat(folder, "status", O_RDONLY)));
+  int left = 0;
   rewinddir(list);
-  errno = 0;
-  while (readdir(list)) continue;
-  printf("the folder had entries: %d, and now: %s\n", has_entries, error_name(errno));
+  while (readdir(list)) left++;
+  printf("the folder had entries: %d, and now %d\n", has_entries, left);
 }
 static void sizes(char **args) {
   (void)args;
@@ -202,8 +202,10 @@ static void states(char **args) {
   printf("ended: %c\n", state_at(proc_path(target, "stat")));
   puts(end_of(target));
   target = checked(fork());
-  if (target == 0)
+  if (target == 0) {
+    not_forever();
     for (volatile int at = 0;; at++) continue;
+  }
   printf("it computes: %c\n", state_until(proc_path(target, "stat"), 'R'));
   send_to(target, SIGSTOP);
   printf("%s: %c\n", news(target, WUNTRACED), state_until(proc_path(target, "stat"), 'T'));

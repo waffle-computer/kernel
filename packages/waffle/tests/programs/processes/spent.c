@@ -1,16 +1,12 @@
 /* Who gets the processor's time of a child that has ended: only a parent that waited for it. */
-#define _GNU_SOURCE
 #include "common.h"
 #include <signal.h>
 #include <sys/resource.h>
+#include <sys/times.h>
 
 enum { WORK_MS = 150, SOME_MS = 100, TICK_MS = 10, SLEEP_MS = 400 };
 
-static long own_ms(void) {
-  struct timespec used;
-  clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &used);
-  return used.tv_sec * 1000 + used.tv_nsec / MS_NS;
-}
+static long own_ms(void) { return (long)(clock() / (CLOCKS_PER_SEC / 1000)); }
 static void work(void) {
   for (volatile unsigned at = 0; own_ms() < WORK_MS;)
     for (int step = 0; step < 100000; step++) at += (unsigned)step;

@@ -3,7 +3,7 @@
 #include <signal.h>
 #include <spawn.h>
 
-enum { NAME = 200 };
+enum { NAME = 200, MOST_ON_LINUX = 38 };
 extern char **environ;
 
 static void start(char *path, int looks) {
@@ -33,6 +33,10 @@ static void path(char **args) {
   static char name[NAME + 1];
   memset(name, 'p', NAME);
   int count = atoi(args[0]);
+#ifdef __linux__
+  /* Where a Linux has AppArmor, no path may be longer than 8 KiB. */
+  if (count > MOST_ON_LINUX) count = MOST_ON_LINUX;
+#endif
   for (int at = 0; at < count; at++) {
     must(mkdir(name, 0755), "mkdir");
     must(chdir(name), "chdir");

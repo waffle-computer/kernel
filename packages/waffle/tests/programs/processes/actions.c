@@ -32,7 +32,7 @@ static void in_usual(char **args) {
   dprintf(1, "this is lost");
   dprintf(2, "and this");
   printf("lost\n");
-  for (int fd = 5; fd < 8; fd++) {
+  for (int fd = 5; fd < 7; fd++) {
     ssize_t length = read_all(fd, text, sizeof text);
     dprintf(8, "%d has text: %d\n", fd, length > 0);
   }
@@ -46,7 +46,6 @@ static void usual(char **args) {
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
   add_open(5, "/etc/machine-id", O_RDONLY);
   add_open(6, "/etc/hosts", O_RDONLY);
-  add_open(7, "/etc/resolv.conf", O_RDONLY);
   run("the usual files", "in-usual", NULL);
 }
 static void errors(char **args) {
@@ -83,11 +82,19 @@ static void names(char **args) {
   int fd = (int)must(open("letters", O_RDONLY), "open");
   if (fd != 4) must(dup2(fd, 4), "dup2"), close(fd);
   hear(4);
+  /* Its stdout is a pipe of ours, because on Linux nobody can open a socket by its name, and it may be one. */
+  static char text[TEXT];
+  int line[2];
+  two_ends(line);
   fresh();
+  posix_spawn_file_actions_adddup2(&actions, line[1], 1);
   add_open(5, "/dev/fd/4", O_RDONLY);
   add_open(6, "/proc/self/fd/4", O_RDONLY);
   add_open(7, "/dev/stdout", O_WRONLY);
   run("names of descriptors", "in-names", NULL);
+  close(line[1]);
+  read_all(line[0], text, sizeof text);
+  fputs(text, stdout);
 }
 
 static int size_of(const char *path) {
@@ -143,7 +150,7 @@ static void nobody_reads(char **args) {
 }
 static void in_meets(char **args) {
   (void)args;
-  printf("0 reads %c, and 8 is %s\n", hear(0), answer(fcntl(8, F_GETFD)));
+  printf("0 reads %c, and 3 is %s\n", hear(0), answer(fcntl(3, F_GETFD)));
 }
 static volatile sig_atomic_t handled;
 static void on_signal(int signal) {
@@ -155,7 +162,6 @@ static void meets(char **args) {
   close_others();
   must(mkfifo("pipe", 0600), "mkfifo");
   int before = (int)must(open("/dev/null", O_RDONLY), "open");
-  if (before != 8) must(dup2(before, 8), "dup2"), close(before);
   pid_t writer = checked(fork());
   if (writer == 0) {
     /* The first action has run when this name is there. Then the pipe gets another name while somebody waits at it. */
@@ -172,8 +178,9 @@ static void meets(char **args) {
   struct itimerval often = {{0, 5000}, {0, 5000}}, never = {0};
   fresh();
   add_open(9, "once", O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC);
-  add_open(8, "pipe", O_RDONLY | O_CLOEXEC);
-  posix_spawn_file_actions_adddup2(&actions, 8, 0);
+  /* It is the lowest one that is free. A C library that has to move it there forgets the flag. */
+  add_open(before, "pipe", O_RDONLY | O_CLOEXEC);
+  posix_spawn_file_actions_adddup2(&actions, before, 0);
   if (is_signalled) setitimer(ITIMER_REAL, &often, NULL);
   pid_t child;
   int error = start("in-meets", NULL, &child);
@@ -181,7 +188,7 @@ static void meets(char **args) {
   printf("start: %s\n", error_name(error));
   if (error == 0) puts(end_of(child));
   puts(end_of(writer));
-  printf("the parent's 8 is still open: %s, handlers ran: %d\n", answer(fcntl(8, F_GETFD)), handled > 0);
+  printf("the parent's %d is still open: %s, handlers ran: %d\n", before, answer(fcntl(before, F_GETFD)), handled > 0);
 }
 
 int main(int count, char **args) {

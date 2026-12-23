@@ -32,6 +32,7 @@ static pid_t begin_group(void) {
     expect(up[0], 'r');
     return child;
   }
+  not_forever();
   close(up[0]);
   close(down[1]);
   pthread_t waiting, computing;

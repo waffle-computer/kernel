@@ -17,7 +17,7 @@
 #include <sys/prctl.h>
 #endif
 
-enum { PATIENCE_MS = 10000, MS_NS = 1000000, FAULT = 97, NO_CHILD = 98, TEXT = 8192 };
+enum { PATIENCE_MS = 10000, LIFE_S = 60, MS_NS = 1000000, FAULT = 97, NO_CHILD = 98, TEXT = 8192 };
 
 /* Whole lines go out at once, so a fork copies none. */
 static inline void begin(void) { setvbuf(stdout, NULL, _IOLBF, 0); }
@@ -73,6 +73,9 @@ static inline char *path_of(const char *name) {
   snprintf(path, sizeof path, "/tests/processes/%s", base ? base + 1 : name);
   return path;
 }
+
+/* For a program that never waits: it ends by itself when the one that should end it is gone. */
+static inline void not_forever(void) { alarm(LIFE_S); }
 
 static inline void rest(int ms) {
   struct timespec time = {ms / 1000, ms % 1000 * MS_NS};

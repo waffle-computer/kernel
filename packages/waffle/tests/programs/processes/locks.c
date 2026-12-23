@@ -1,5 +1,4 @@
 /* Whose are the locks of a file after a fork, an exec, a close and an end? */
-#define _GNU_SOURCE
 #include "common.h"
 #include <signal.h>
 #include <sys/file.h>
@@ -9,15 +8,35 @@ static int to_child[2], to_parent[2];
 static struct flock range(int type, off_t at) {
   return (struct flock){.l_type = (short)type, .l_whence = SEEK_SET, .l_start = at, .l_len = 1};
 }
+#ifdef __wasm__
+/* The C library has these locks only for processes, not for open files. The kernel has both. See docs/host-abi.md, "Byte-range locks". */
+enum { F_OFD_GETLK = 3, F_OFD_SETLK = 4 };
+__attribute__((import_module("runtime_fs"), import_name("fd_lock"))) extern int32_t fd_lock(uint32_t, uint32_t, uint32_t,
+                                                                                            uint32_t, int64_t, int64_t, void *);
+struct held {
+  int32_t type, pid;
+  int64_t start, length;
+};
+static int ask(int fd, int command, struct flock *lock) {
+  if (command != F_OFD_GETLK && command != F_OFD_SETLK) return fcntl(fd, command, lock);
+  struct held held = {0};
+  errno = fd_lock((uint32_t)fd, (uint32_t)command, (uint32_t)lock->l_type, SEEK_SET, lock->l_start, lock->l_len, &held);
+  if (errno != 0) return -1;
+  if (command == F_OFD_GETLK) lock->l_type = (short)held.type, lock->l_pid = held.pid;
+  return 0;
+}
+#else
+static int ask(int fd, int command, struct flock *lock) { return fcntl(fd, command, lock); }
+#endif
 static const char *take(int fd, int command, int type, off_t at) {
   struct flock lock = range(type, at);
-  int result = fcntl(fd, command, &lock);
+  int result = ask(fd, command, &lock);
   return result < 0 && errno == EACCES ? "EAGAIN" : answer(result);
 }
 /* Who stands in the way of a lock for writing? */
 static const char *holder(int fd, int command, off_t at, pid_t parent) {
   struct flock lock = range(F_WRLCK, at);
-  must(fcntl(fd, command, &lock), "who has the lock");
+  must(ask(fd, command, &lock), "who has the lock");
   if (lock.l_type == F_UNLCK) return "nobody";
   if (lock.l_pid == parent) return "the parent";
   return lock.l_pid == -1 ? "an open file" : "somebody else";
@@ -95,7 +114,6 @@ static void outlives(char **args) {
   child = checked(fork());
   if (child == 0) _exit(0);
   puts(end_of(child));
-  close(fd);
   int third = opened("locked", 0);
   printf("a child that ends takes no lock of its parent along: %s\n", answer(flock(third, LOCK_EX | LOCK_NB)));
 }
@@ -122,7 +140,7 @@ static void folder(char **args) {
 static void look(char **args) {
   int kept = atoi(args[0]);
   int marked = atoi(args[1]);
-  printf("after exec: %d %s, %d %s\n", kept, answer(fcntl(kept, F_GETFD)), marked, answer(fcntl(marked, F_GETFD)));
+  printf("after exec: the kept file %s, the marked one %s\n", answer(fcntl(kept, F_GETFD)), answer(fcntl(marked, F_GETFD)));
   tell(atoi(args[2]), 't');
   expect(atoi(args[3]), 't');
 }

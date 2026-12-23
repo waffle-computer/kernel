@@ -5,33 +5,39 @@
 #include "common.h"
 #include <signal.h>
 
+/* `limit` never changes, but the compiler can't know it. */
 static volatile int sink, limit;
 static int null_fd;
 
 __attribute__((noinline)) static int plain(int depth) {
+  if (limit < 0) return 0;
   int below = plain(depth + 1);
   sink += below;
   return below ^ depth;
 }
 __attribute__((noinline)) static int asking(int depth) {
+  if (limit < 0) return 0;
   sink += getppid();
   int below = asking(depth + 1);
   sink += below;
   return below ^ depth;
 }
 __attribute__((noinline)) static int writing(int depth) {
+  if (limit < 0) return 0;
   sink += (int)write(null_fd, "x", 1);
   int below = writing(depth + 1);
   sink += below;
   return below ^ depth;
 }
 __attribute__((noinline)) static int opening(int depth) {
+  if (limit < 0) return 0;
   sink += close(open("/dev/null", O_RDONLY));
   int below = opening(depth + 1);
   sink += below;
   return below ^ depth;
 }
 __attribute__((noinline)) static int failing(int depth) {
+  if (limit < 0) return 0;
   sink += close(-1);
   int below = failing(depth + 1);
   sink += below;

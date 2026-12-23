@@ -9,8 +9,9 @@ static volatile sig_atomic_t grown;
 static void on_signal(int signal) {
   (void)signal;
   if (grown) return;
-  char *more = malloc(MUCH);
-  memset(more, 1, MUCH);
+  volatile char *more = malloc(MUCH);
+  for (int at = 0; at < MUCH; at += 4096) more[at] = 1;
+  more[MUCH - 1] = 1;
   grown = more[MUCH - 1];
   if (write(asks[1], "g", 1) != 1) _exit(FAULT);
 }
@@ -21,13 +22,6 @@ static size_t pages(void) {
   return grown ? 1 : 0;
 #endif
 }
-/* The child sends signals until the memory has grown, which its parent's handler tells, and only then the byte. */
-static pid_t sender(void) {
-  grown = 0;
-  pid_t parent_side = checked(fork());
-  if (parent_side != 0) return parent_side;
-  return 0;
-}
 static void waits_in(char **args) {
   int is_poll = strcmp(args[0], "poll") == 0;
   two_ends(asks);
@@ -37,9 +31,9 @@ static void waits_in(char **args) {
   size_t before = pages();
   struct sigaction action = {.sa_handler = on_signal, .sa_flags = SA_RESTART};
   sigaction(SIGUSR1, &action, NULL);
-  pid_t child = sender();
+  pid_t child = checked(fork());
   if (child != 0) {
-    /* This side sends, because a program may signal only those that it started. */
+    /* It sends until the handler says that the memory has grown, and only then the byte. */
     struct pollfd told = {asks[0], POLLIN, 0};
     while (poll(&told, 1, 5) == 0) send_to(child, SIGUSR1);
     expect(asks[0], 'g');

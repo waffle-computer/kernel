@@ -19,7 +19,10 @@ static void modes(void) {
     int fd = (int)must(open(path, O_RDONLY), path);
     printf("the end: %s, ", answer(lseek(fd, 0, SEEK_END)));
     close(fd);
-    printf("has text: %d, can be written: %d\n", read_path(path, text, sizeof text) > 0, open(path, O_WRONLY) >= 0);
+    printf("has text: %d", read_path(path, text, sizeof text) > 0);
+    /* Who may write the others depends on whose this Linux is. */
+    if (!(about.st_mode & 0222)) printf(", writing it: %s", answer(open(path, O_WRONLY)));
+    puts("");
   }
 }
 /* Whatever ours says is said as Linux says it: these names in this order, and each number ends in the same column. */
