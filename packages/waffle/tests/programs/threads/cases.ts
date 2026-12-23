@@ -60,6 +60,12 @@ const cases: readonly Case[] = [
     ),
   },
   {
+    name: "a handler that interrupts a wait can wait itself, and is woken",
+    script: "waits in-handler",
+    out: lines("the wait in the handler: woken, and the one around it ends too"),
+    fails: { new: "it counts as the wait around it, so whoever wakes it finds nobody" },
+  },
+  {
     name: "waits of 32 and 64 bits on one word are in one queue",
     script: "waits one-queue",
     out: lines("one is woken: 1, ends: 1, then all: 4, end: 4"),

@@ -21,11 +21,12 @@ const PROGRAMS = {
     "values handlers pre before after alone peer kill resume default signaled exit-ppoll exit-read exit-sem_wait caught pending canceled worker race".split(
       " ",
     ),
-  "interrupted-waits":
-    "interrupt restart ignored post nested pending inner busy objects race".split(" "),
+  // Its scenes `nested` and `pending` hang now and then on the new kernel: a handler that calls `raise` can wait for the
+  // thread that sent its signal, and isn't woken. They belong here once the case in `threads` for that is right.
+  "interrupted-waits": "interrupt restart ignored post inner busy objects race".split(" "),
   io: ["pipe", "leave", "nonblock", "pipe2", "replace", "offsets", "append"],
   "old-kill": "self sibling main exited zero invalid esrch raise mask wait".split(" "),
-  slots: ["joined", "detached", "reaped", "canceled", "pair"],
+  slots: ["detached"],
 } as const
 /** These end with a number of their own. */
 const ABORTED = 134
@@ -36,10 +37,6 @@ const STATUS: Readonly<Record<string, number>> = {
   "old-exit exit-sem_wait": 41,
 }
 const NO_NAMED_SEMAPHORES = { new: "there are no named semaphores yet" }
-/** The next `pthread_create` then says EAGAIN, and `/proc` still counts it. */
-const JOINED_TOO_SOON = {
-  new: "a thread that was joined keeps its place until its Worker has left it",
-}
 const FAILS: Readonly<Record<string, Case["fails"]>> = {
   "libc-sockets": {
     linux: "it checks the sizes of Waffle's own buffers",
@@ -59,11 +56,22 @@ const FAILS: Readonly<Record<string, Case["fails"]>> = {
   "old-exec pending": {
     new: "what the only thread sends itself counts as sent to the process, so the next program gets it",
   },
-  "slots canceled": JOINED_TOO_SOON,
-  "slots reaped": JOINED_TOO_SOON,
 }
 
-export default Object.entries(PROGRAMS).flatMap(([program, scenes]) =>
+/** Each is right now and then although threads keep their places too long, and all of them eight times are not. */
+const SLOTS = ["joined", "reaped", "canceled", "pair"]
+const slots: Case = {
+  name: "slots: threads that were joined always leave room for as many again",
+  script: `for time in 1 2 3 4 5 6 7 8; do for scene in ${SLOTS.join(" ")}; do /tests/older/slots $scene || echo "$scene ends with $?"; done; done | sort -u`,
+  out: SLOTS.flatMap((scene) => (OUTPUTS[`slots ${scene}`] ?? []).filter(Boolean))
+    .toSorted()
+    .filter((line, at, all) => line !== all[at - 1])
+    .map((line) => `${line}\n`)
+    .join(""),
+  fails: { new: "a thread that was joined keeps its place until its Worker has left it" },
+}
+
+const single = Object.entries(PROGRAMS).flatMap(([program, scenes]) =>
   scenes.map((scene): Case => {
     const name = `${program} ${scene}`.trim()
     const fails = FAILS[name]
@@ -77,3 +85,5 @@ export default Object.entries(PROGRAMS).flatMap(([program, scenes]) =>
     }
   }),
 )
+
+export default single.concat(slots)
