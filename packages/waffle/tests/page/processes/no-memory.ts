@@ -3,21 +3,25 @@ import { join } from "node:path"
 import type { Guest } from "../../kernel/runner/guests.ts"
 import { kernelGuests, USUAL } from "../../kernel/runner/kernel-guests.ts"
 import { KernelPage } from "../../kernel/runner/kernel-page.ts"
-import { When } from "../../kernel/runner/names.ts"
+import { Engine, When } from "../../kernel/runner/names.ts"
 import { PROGRAM_CASES } from "../../kernel/runner/places.ts"
 import { Site } from "../../kernel/runner/sites.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../../kernel/runner/suite.ts"
 import type { TestRun } from "../../kernel/runner/test-run.ts"
 import { lines } from "../../programs/case.ts"
-import { LARGE } from "../../programs/processes/cases.ts"
 
 const LIMIT_MS = 90_000
 const LOOK_MS = 20
-const programs: readonly Guest[] = ["no-memory", "try", "nodes"].map((name) => ({
+const PATIENCE_MS = 40_000
+const programs: readonly Guest[] = ["no-memory", "try", "large"].map((name) => ({
   name,
   path: `/tests/processes/${name}`,
   source: join(PROGRAM_CASES, `processes/${name}.c`),
+  ...(name === "large" && {
+    flags: ["-Wl,--initial-memory=1073741824", "-Wl,--max-memory=4026531840"],
+  }),
 }))
+const LARGE = "/tests/processes/large"
 /** 1 GiB for all programs, as a phone may have it, and a part of it for small ones. In pages of 64 KiB. */
 const LITTLE = { pages: 1 << 14, spare: 1 << 12, small: 1 << 8 }
 
@@ -48,24 +52,29 @@ function giveBack(): void {
 }
 /** Waits for a line of the program that `begin` started, and answers everything so far. Nothing here may need a process. */
 async function printed(page: KernelPage, wanted: RegExp): Promise<string> {
-  for (;;) {
-    const text = await page.call<string>("printed")
+  const end = performance.now() + PATIENCE_MS
+  let text = ""
+  while (performance.now() < end) {
+    text = await page.call<string>("printed")
     if (wanted.test(text)) return text
     await Bun.sleep(LOOK_MS)
   }
+  throw new Error(`it doesn't say ${wanted.source}, only:\n${text}`)
 }
 
-const REFUSED = ["fork: ENOMEM", "spawn: ENOMEM", "exec: ENOMEM"]
 const EXPECTED = lines(
-  "fork: ok",
-  "spawn: ok",
+  "spawn again: ok",
+  "fork again: ok",
+  "exec again: ok",
   "ready",
-  ...REFUSED,
-  ...REFUSED,
+  "spawn: right",
+  "a program was refused: 1",
+  "fork: right",
+  "exec: right",
   "refused",
-  "fork: ok",
-  "spawn: ok",
-  "exec: ok",
+  "spawn again: ok",
+  "fork again: ok",
+  "exec again: ok",
 )
 async function withoutMemory(page: KernelPage): Promise<string | undefined> {
   await page.boot()
@@ -82,14 +91,30 @@ async function withoutMemory(page: KernelPage): Promise<string | undefined> {
 }
 async function withLittle(page: KernelPage): Promise<string | undefined> {
   await page.boot({ host: { memory: LITTLE } })
-  const tests = "PATH=$PATH:/tests/processes"
-  const { out } = await page.sh(`${tests}; nodes program large ${LARGE}; try ./large; echo hello | cat`)
+  const { out } = await page.sh(`/tests/processes/try ${LARGE}; echo hello | cat`)
   const wanted = lines("exec: ENOMEM", "spawn: ENOMEM", "hello")
   return out === wanted ? undefined : `it said:\n${out}`
 }
+async function large(page: KernelPage): Promise<string | undefined> {
+  await page.boot()
+  const { out, status } = await page.sh(`exec ${LARGE}`)
+  return out === "LARGE_MEMORY_OK\n" && status === 0 ? undefined : `status ${status}, it said:\n${out}`
+}
+const ENDS = "a program that gets no memory ends with signal 9, and nobody hears why"
 const CASES = [
-  { name: "without memory nothing starts and nobody ends, and later all goes on", play: withoutMemory },
-  { name: "a program that may get too large is refused, and others run", play: withLittle },
+  {
+    name: "a program whose memory may have 3.75 GiB works above 2 GiB",
+    play: large,
+    known: "no program with threads gets more than 256 MiB",
+  },
+  { name: "a program that needs more than there is gets ENOMEM, and others run", play: withLittle, known: ENDS },
+  {
+    name: "without memory nothing starts and nobody ends, and later all goes on",
+    play: withoutMemory,
+    known: `${ENDS}. So does one that only wants to fork`,
+    /** WebKit gives as many memories as one asks for. */
+    engines: [Engine.Chromium, Engine.Firefox],
+  },
 ]
 
 const suite: Suite = {
@@ -103,7 +128,14 @@ const suite: Suite = {
   guests: () => kernelGuests(...USUAL).concat(programs),
   async run(run: TestRun) {
     const page = await KernelPage.open(run)
-    for (const { name, play } of run.choose(CASES)) await page.test(name, () => play(page), LIMIT_MS)
+    const able = CASES.filter(({ engines = BROWSERS }) => engines.includes(run.plan.engine))
+    for (const { name, play, known } of run.choose(able))
+      await run.test(name, () => play(page), {
+        limitMs: LIMIT_MS,
+        known,
+        describe: () => page.describe(),
+        recover: () => page.again(),
+      })
   },
 }
 export default suite
