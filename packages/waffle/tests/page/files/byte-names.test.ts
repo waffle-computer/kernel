@@ -60,7 +60,7 @@ test.failing("links whose names look alike have their own numbers and targets", 
       names.map((name) => filesystem.stat(`/dir/${name}`, { follow: false })),
     )
     for (const [at, name] of names.entries()) {
-      const link = { kind: "symlink", target: `${name}-target` }
+      const link = { kind: "symlink", target: `${name}-target` } as const
       expect(found[at]).toMatchObject(link)
       expect(await filesystem.lookup(`/dir/${name}`)).toMatchObject({
         ...link,

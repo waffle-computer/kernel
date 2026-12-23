@@ -8,7 +8,8 @@ const made: Made[] = []
 export function start(options: RuntimeOptions = {}): Page {
   const all = makeRuntime({}, options)
   made.push(all)
-  return all.runtime
+  // What the new page has not built yet is missing in its type too, and throws when a test asks for it.
+  return all.runtime as unknown as Page
 }
 export async function stopAll(): Promise<void> {
   for (const { runtime } of made.splice(0)) await runtime.dispose().catch(() => {})
