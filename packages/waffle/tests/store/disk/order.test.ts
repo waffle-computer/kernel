@@ -331,13 +331,16 @@ function writeUntilTaken(file: Recorder, store: SharedStore, block: number): voi
   }
 }
 
-/** Each run of flushes from number `first` on that can be missing when the power goes after flush `end`. */
+/**
+ * Each run of flushes from number `first` on that can be missing when the power goes during flush `end`. What goes with
+ * that one can be there already, while all of the last few that had returned are missing.
+ */
 function* runsOfMissing(
   first: number,
   steps: number,
 ): Generator<{ end: number; from: number; to: number }> {
   for (let end = first; end < steps; end++) {
-    for (let from = Math.max(first, end - APART + 1); from <= end; from++)
+    for (let from = Math.max(first, end - APART); from <= end; from++)
       for (let to = from; to <= end; to++) yield { end, from, to }
   }
 }
