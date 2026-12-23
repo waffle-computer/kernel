@@ -1,0 +1,74 @@
+/** Programs that run in a Worker of their own without the kernel's tables, and scripts there that attack the kernel. */
+import { EXEC_CASES } from "../../../../../lab/combined/exec-cases.ts"
+import { FILE_CASES } from "../../../../../lab/combined/file-cases.ts"
+import { PROC_CASES } from "../../../../../lab/combined/proc-cases.ts"
+import { VFORK_CASES } from "../../../../../lab/combined/vfork-cases.ts"
+import { CASES } from "../../../../../lab/home/cases.ts"
+import {
+  ATTACK_SCRIPT,
+  attacks,
+  CALL_CASES,
+  LANE_CASES,
+} from "../../../../../lab/threads/lane/cases.ts"
+import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
+import { KernelPage } from "../runner/kernel-page.ts"
+import { When } from "../runner/names.ts"
+import { Site } from "../runner/sites.ts"
+import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
+import type { TestRun } from "../runner/test-run.ts"
+import { named, runInPage, type Script } from "./script-cases.ts"
+
+/** Programs that never fork, so all of them can run behind a lane. */
+const PLAIN =
+  "cat clear cp echo env find grep head ls mkdir rm seq sha256sum sort wc which rg".split(" ")
+const ATTACKS = 20
+/** After each attack the kernel must still work. */
+const ALIVE: Script = ["echo still here; ls /usr/bin | wc -l > /dev/null", "still here\n"]
+interface Part {
+  /** The programs that run behind a lane. */
+  readonly lanes: readonly string[]
+  readonly groups: Readonly<Record<string, readonly Script[]>>
+}
+const PARTS: Readonly<Record<string, Part>> = {
+  plain: {
+    lanes: PLAIN,
+    groups: {
+      shell: CASES,
+      files: FILE_CASES,
+      proc: PROC_CASES,
+      exec: EXEC_CASES,
+      vfork: VFORK_CASES,
+    },
+  },
+  scripts: { lanes: ["jsguest"], groups: { scripts: LANE_CASES } },
+  calls: { lanes: ["jsguest", "costs-lane"], groups: { calls: CALL_CASES } },
+  attacks: {
+    lanes: ["jsguest"],
+    groups: {
+      attacks: attacks(ATTACKS).flatMap((script): Script[] => [[script, ""], ALIVE]),
+      afterwards: LANE_CASES,
+    },
+  },
+}
+const suite: Suite = {
+  about: "Programs in Workers without the kernel's tables, and attacks from there",
+  engines: BROWSERS,
+  kernels: ONLY_NEW,
+  parts: Object.keys(PARTS),
+  limitMs: 5 * MINUTE_MS,
+  when: When.Change,
+  site: () => Site.New,
+  guests: () => kernelGuests(...USUAL, "jsguest", "costs", "costs-lane"),
+  async run(run: TestRun): Promise<void> {
+    const { part } = run.plan
+    const { lanes, groups } = PARTS[part]!
+    await runInPage(run, named(part, groups), async () => {
+      const page = await KernelPage.open(run)
+      await page.boot({ workers: 3, warm: 2, runners: 2, host: { lanes } })
+      const attack = Array.from(new TextEncoder().encode(ATTACK_SCRIPT))
+      await page.call("put", "/work/attack.js", attack)
+      return page
+    })
+  },
+}
+export default suite

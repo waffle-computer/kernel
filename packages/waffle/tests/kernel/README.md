@@ -1,0 +1,77 @@
+# Tests of the kernel
+
+One command runs them all, on both kernels, in Bun and in browsers. Start it in `packages/waffle`:
+
+```sh
+bun tests/kernel/run.ts SUITE ENGINE [KERNEL] [CASE]...
+
+bun tests/kernel/run.ts programs linux,bun both pipes/       # one folder, in seconds
+bun tests/kernel/run.ts programs browsers both pipes/        # the same in Chromium, Firefox and WebKit
+bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one engine, some cases
+```
+
+- `today` is the kernel in this package, `new` the one that replaces it. Without a word it is `new`.
+- `linux` runs a case on this computer's own Linux. It shows whether the case expects the right thing.
+- A case runs when its name has one of your words in it.
+- Without arguments the command lists all suites, with their engines.
+- It prints what was wrong and what was expected. It ends with 0 only if everything was right.
+
+It needs the WASI SDK as the program builds do (`WASI_SDK_PATH`), `bwrap` for `linux`, and Playwright's browsers. Programs of the pinned release are downloaded once.
+
+## A new case
+
+Each folder in `tests/programs/` is found by itself. There is no list to add it to. Take a folder that only you write in.
+
+**A script** goes into `tests/programs/YOURS/cases.ts`. More files called `WHAT.cases.ts` are fine.
+
+```ts
+import { type Case, lines, PROMPT } from "../case.ts"
+
+const cases: readonly Case[] = [
+  {
+    name: "head ends the program that writes to it",
+    script: "seq 1 100000 | head -n 2; echo status $?",
+    out: lines(1, 2, "status 0"),
+  },
+  {
+    name: "a file with input",
+    files: { "names.txt": "b\na\n" },
+    input: "c\n",
+    script: "cat names.txt - | sort; exit 4",
+    out: lines("a", "b", "c"),
+    status: 4,
+  },
+  {
+    name: "Ctrl-C ends cat",
+    async talk(terminal) {
+      await terminal.see(PROMPT)
+      await terminal.type("cat\n")
+      await terminal.type("\x03")
+      await terminal.see(PROMPT)
+    },
+  },
+]
+export default cases
+```
+
+**A C program** goes beside it, as `NAME.c`. It is the command `NAME` for the scripts of this folder. With a file `NAME.expected` it is a case by itself, which prints exactly that and ends with 0. See `tests/programs/pipes/pipe-ends.c`.
+
+- Every case begins with an empty `/work` and an empty `/tmp`, as an ordinary user.
+- Print facts, not times, process numbers or addresses.
+- One program may check many small things and print a line for each. That is faster than many programs.
+- All fields are in `tests/programs/case.ts`.
+
+**Then**
+
+1. Run it on `linux`. If it is wrong there, the case is wrong.
+2. Run it on `both` kernels in `bun`, and at the end in `browsers`.
+3. If a kernel fails it, write down why: `fails: { new: "no statfs yet" }`, or `fails: { today: "…" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away.
+4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
+
+## A new suite
+
+A suite is a file in `suites/` and a line in `runner/suites.ts`. `suites/threads.ts` is a short one. A page of the new kernel does what `KernelPage` offers, and `call` reaches every operation of the test page.
+
+## What it leaves behind
+
+Nothing. A run keeps everything in one folder, `wk-XXXXXX` in the temporary directory or in `STORAGE_SCRATCH_ROOT`. It ends its browsers and removes the folder when it is done, on an error, on a signal and when its time is over. After `kill -9` the next run does that. It knows its own dead folders by a lock in them, and touches no others. `run.test.ts` checks all this.

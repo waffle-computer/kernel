@@ -1,0 +1,71 @@
+/** Builds everything that the chosen jobs need, once, into the folder of the run. */
+import { mkdir } from "node:fs/promises"
+import { join } from "node:path"
+import type { ProgramRow } from "../hosts/machine.ts"
+import { MANIFEST, programsFrom, RECEIPTS } from "../hosts/programs.ts"
+import type { Job } from "./command.ts"
+import { type Built, buildForKernels, buildForLinux, type Guest, pathOf } from "./guests.ts"
+import { Engine, isBrowser } from "./names.ts"
+import { releasedPrograms } from "./places.ts"
+import { planned } from "./plan.ts"
+import { buildSite } from "./sites.ts"
+import { SUITES } from "./suites.ts"
+
+export async function prepare(
+  jobs: readonly Job[],
+  wanted: readonly string[],
+  folder: string,
+): Promise<void> {
+  const inBrowsers = jobs.filter(({ engine }) => isBrowser(engine))
+  const sites = new Set(inBrowsers.map(({ suite, kernel }) => SUITES[suite]!.site(kernel)))
+  const onLinux = jobs.filter(({ engine }) => engine === Engine.Linux)
+  const onKernels = jobs.filter(({ engine }) => engine !== Engine.Linux)
+  const [forLinux, forKernels] = await Promise.all([
+    guestsOf(onLinux, wanted),
+    guestsOf(onKernels, wanted),
+  ])
+  await Promise.all([
+    ...Array.from(sites, (site) => buildSite(site, planned.site(folder, site))),
+    buildLinux(forLinux, planned.linux(folder)),
+    buildPrograms(forKernels, folder),
+  ])
+}
+type GuestsOfSuites = ReadonlyMap<string, readonly Guest[]>
+async function guestsOf(jobs: readonly Job[], wanted: readonly string[]): Promise<GuestsOfSuites> {
+  const guests = new Map<string, readonly Guest[]>()
+  for (const suite of new Set(jobs.map((job) => job.suite)))
+    guests.set(suite, (await SUITES[suite]!.guests?.(wanted)) ?? [])
+  return guests
+}
+/** Suites may share some. */
+const eachOnce = (guests: GuestsOfSuites): Guest[] =>
+  Array.from(
+    new Map(
+      Array.from(guests.values()).flatMap((all) => all.map((one) => [one.name, one])),
+    ).values(),
+  )
+
+async function buildLinux(guests: GuestsOfSuites, out: string): Promise<void> {
+  await mkdir(out, { recursive: true })
+  await buildForLinux(eachOnce(guests), out)
+}
+/** The compiled programs, and for each suite the lists of all programs that it has. */
+async function buildPrograms(guests: GuestsOfSuites, folder: string): Promise<void> {
+  const out = planned.programs(folder)
+  await mkdir(out, { recursive: true })
+  const released = await releasedPrograms()
+  const theirs = programsFrom((name) => Bun.file(join(released, name)).arrayBuffer())
+  const built = new Map<string, Built>()
+  for (const one of await buildForKernels(eachOnce(guests), out)) built.set(one.guest.name, one)
+  for (const [suite, all] of guests) {
+    const listed = all.filter(({ isApart }) => !isApart)
+    const own = listed.map((one): ProgramRow => ({ id: one.name, path: pathOf(one), aliases: [] }))
+    const programs = (await theirs.rows()).concat(own)
+    const receipts = (await theirs.receipts()).concat(
+      listed.map(({ name }) => built.get(name)!.receipt),
+    )
+    const lists = planned.lists(folder, suite)
+    await Bun.write(join(lists, MANIFEST), JSON.stringify({ programs }))
+    await Bun.write(join(lists, RECEIPTS), JSON.stringify(receipts))
+  }
+}

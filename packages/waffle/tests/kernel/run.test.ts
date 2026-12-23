@@ -1,0 +1,126 @@
+/** The runner itself: what it says about cases that go wrong, and that nothing of a run is left, however it ends. */
+import { afterAll, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
+import { mkdir, mkdtemp, readdir, rm, utimes } from "node:fs/promises"
+import { join } from "node:path"
+import { scratchTemplate, SUPERVISED_TMPDIR_LAYOUT } from "../../testing/browser-tmpdir.ts"
+import { processesOf } from "./runner/folder.ts"
+import type { JobResult } from "./runner/report.ts"
+
+const HANG_MS = 60_000
+const LOOK_MS = 50
+const HOUR_MS = 3_600_000
+const root = await mkdtemp(
+  scratchTemplate("wt-", { layout: `/wk-XXXXXX${SUPERVISED_TMPDIR_LAYOUT}` }),
+)
+afterAll(() => rm(root, { recursive: true, force: true }))
+
+const start = (...args: readonly string[]) =>
+  Bun.spawn([process.execPath, join(import.meta.dir, "run.ts"), "runner-check", "bun", ...args], {
+    env: { ...process.env, STORAGE_SCRATCH_ROOT: root },
+    stdout: "pipe",
+    stderr: "inherit",
+  })
+/** Starts the case that never ends, and answers once it has left a process. */
+async function hanging(...args: readonly string[]) {
+  const child = start("never ends", ...args)
+  await until(async () => (await sleepers()).length > 0)
+  return child
+}
+const sleepers = (): Promise<number[]> => processesOf(join(root, "wk-"))
+async function until(isTrue: () => Promise<boolean>): Promise<void> {
+  const end = performance.now() + HANG_MS
+  while (!(await isTrue())) {
+    if (performance.now() > end) throw new Error("it takes too long")
+    await Bun.sleep(LOOK_MS)
+  }
+}
+async function expectClean(): Promise<void> {
+  expect(await readdir(root)).toEqual([])
+  expect(await sleepers()).toEqual([])
+}
+
+test(
+  "it says what was right, wrong and known, and goes on after a case that ends its process",
+  async () => {
+    const json = join(root, "out.json")
+    const wanted = ["right", "wrong", "known", "no more", "ends its", "goes on"]
+    const child = start(...wanted, "--json", json)
+    const text = await new Response(child.stdout).text()
+    expect(await child.exited).toBe(1)
+    const results = (await Bun.file(json).json()) as JobResult[]
+    await rm(json)
+    const wrong = results.filter(({ problem }) => problem).map(({ name }) => name)
+    expect(results.map(({ name }) => name).toSorted()).toEqual([
+      "ends its process",
+      "fails no more",
+      "goes on after that",
+      "known to fail",
+      "right",
+      "wrong",
+    ])
+    expect(wrong.toSorted()).toEqual(["ends its process", "known to fail", "wrong"])
+    expect(text).toContain("expected 1, got 2")
+    expect(text).toContain("fails no more")
+    await expectClean()
+  },
+  HANG_MS,
+)
+
+test(
+  "only right cases end with 0",
+  async () => {
+    const child = start("goes on")
+    expect(await child.exited).toBe(0)
+    await expectClean()
+  },
+  HANG_MS,
+)
+
+for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
+  test(
+    `nothing is left after ${signal}`,
+    async () => {
+      const child = await hanging()
+      child.kill(signal)
+      expect(await child.exited).toBe(1)
+      await expectClean()
+    },
+    HANG_MS,
+  )
+
+test(
+  "nothing is left when the time is over",
+  async () => {
+    const child = await hanging("--minutes", "0.05")
+    expect(await child.exited).toBe(1)
+    await expectClean()
+  },
+  HANG_MS,
+)
+
+test(
+  "after kill -9 the next run removes the folder, and none that is in use or somebody else's",
+  async () => {
+    const dead = await hanging()
+    dead.kill("SIGKILL")
+    await dead.exited
+    const [left] = await readdir(root)
+    expect(left).toStartWith("wk-")
+    const alive = await hanging()
+    expect(existsSync(join(root, left!))).toBe(false)
+    const inUse = (await readdir(root))[0]!
+    // One that only looks like it, and is old.
+    const theirs = join(root, "wk-abc123")
+    await mkdir(join(theirs, "work"), { recursive: true })
+    const old = new Date(Date.now() - HOUR_MS)
+    await utimes(theirs, old, old)
+    expect(await start("right").exited).toBe(0)
+    expect((await readdir(root)).toSorted()).toEqual([inUse, "wk-abc123"].toSorted())
+    await rm(theirs, { recursive: true })
+    alive.kill("SIGTERM")
+    await alive.exited
+    await expectClean()
+  },
+  HANG_MS,
+)

@@ -1,0 +1,154 @@
+/** Runs the kernel's tests in Bun and in browsers. See `README.md`, or start it without arguments. */
+import { join } from "node:path"
+import { runBrowserSuite } from "../../scripts/browser-command.ts"
+import {
+  type Command,
+  type Job,
+  listSuites,
+  readCommand,
+  USAGE,
+  UsageError,
+} from "./runner/command.ts"
+import { makeRunFolder } from "./runner/folder.ts"
+import type { Plan } from "./runner/plan.ts"
+import { prepare } from "./runner/prepare.ts"
+import {
+  isSurprise,
+  type JobResult,
+  lastOf,
+  printSummary,
+  printSurprise,
+  readRows,
+  seconds,
+  titleOf,
+} from "./runner/report.ts"
+import { SUITES } from "./runner/suites.ts"
+
+const EXIT = { Right: 0, Wrong: 1, Usage: 2 } as const
+const SIGNALS = ["SIGINT", "SIGTERM", "SIGHUP"] as const
+/** A case that ends its browser is skipped by the next one. So often at most. */
+const MOST_BROWSERS = 6
+/** The supervisor gives a part this long after its own limit, so that the part closes its browser itself. */
+const GRACE_MS = 15_000
+
+class Run {
+  private readonly stopped = new AbortController()
+  private readonly results: JobResult[] = []
+  /** Seconds from the first start of a suite to its last end, by title. */
+  private readonly times = new Map<string, number>()
+  private readonly starts = new Map<string, number>()
+  private parts = 0
+  private reason = ""
+  constructor(
+    private readonly command: Command,
+    private readonly folder: string,
+  ) {}
+
+  stop(reason: string): void {
+    if (this.stopped.signal.aborted) return
+    this.reason = reason
+    console.log(`Stopping: ${reason}`)
+    this.stopped.abort()
+  }
+  async everything(): Promise<number> {
+    const { jobs, limitMs, sideBySide, json } = this.command
+    const timer = setTimeout(() => this.stop("the time is over"), limitMs)
+    try {
+      const started = performance.now()
+      await prepare(jobs, this.command.wanted, this.folder)
+      console.log(
+        `Built in ${seconds(performance.now() - started)}. ${jobs.length} parts, ${sideBySide} at a time.`,
+      )
+      const queue = jobs.values()
+      const work = async (): Promise<void> => {
+        for (const job of queue) if (!this.stopped.signal.aborted) await this.part(job)
+      }
+      await Promise.all(Array.from({ length: sideBySide }, work))
+    } finally {
+      clearTimeout(timer)
+    }
+    printSummary(this.results, this.times)
+    if (json) await Bun.write(json, `${JSON.stringify(this.results, null, 1)}\n`)
+    if (this.reason) return EXIT.Wrong
+    if (this.results.length === 0) console.log("No case has such a name")
+    const isRight = this.results.length > 0 && !this.results.some(isSurprise)
+    return isRight ? EXIT.Right : EXIT.Wrong
+  }
+  private async part(job: Job): Promise<void> {
+    const title = titleOf(job)
+    const started = this.starts.get(title) ?? performance.now()
+    this.starts.set(title, started)
+    const done: string[] = []
+    for (let browsers = 0; browsers < MOST_BROWSERS; browsers++) {
+      if (await this.browser(job, done)) break
+    }
+    this.times.set(title, performance.now() - started)
+  }
+  /** Answers whether the part is through, or whether another browser has to go on. */
+  private async browser(job: Job, done: string[]): Promise<boolean> {
+    const at = join(this.folder, `part-${this.parts++}`)
+    const { limitMs } = SUITES[job.suite]!
+    const { wanted } = this.command
+    const plan: Plan = {
+      ...job,
+      wanted,
+      done,
+      limitMs,
+      folder: this.folder,
+      rows: `${at}.jsonl`,
+      log: `${at}.log`,
+    }
+    const ended = await runBrowserSuite(
+      [process.execPath, join(import.meta.dir, "runner/part.ts"), JSON.stringify(plan)],
+      {
+        cwd: process.cwd(),
+        env: {
+          ...process.env,
+          STORAGE_SCRATCH_ROOT: this.folder,
+          PROCESS_SCRATCH_ROOT: this.folder,
+        },
+        signal: this.stopped.signal,
+        timeoutMs: limitMs + GRACE_MS,
+      },
+    ).then(
+      () => undefined,
+      (error: Error) => error.message.split(":")[0]!,
+    )
+    if (this.stopped.signal.aborted) return true
+    const { results, notes, left, running, isOver } = readRows(plan.rows)
+    const add = (result: Omit<JobResult, "job">): void => {
+      const whole = { ...result, job }
+      this.results.push(whole)
+      done.push(result.name)
+      if (isSurprise(whole)) printSurprise(whole)
+    }
+    for (const note of notes) console.log(`${titleOf(job)}: ${note}`)
+    results.forEach(add)
+    if (isOver && !ended) return true
+    const problem = `${ended ?? "It ended too early"}\n${lastOf(plan.log)}`
+    add({ name: running ?? `part ${job.part}`, ms: 0, problem })
+    const isStuck = results.length === 0 && running === undefined
+    return left.length === 0 || isStuck
+  }
+}
+
+async function main(argv: readonly string[]): Promise<number> {
+  const command = readCommand(argv)
+  const folder = await makeRunFolder()
+  const run = new Run(command, folder.path)
+  for (const signal of SIGNALS) process.on(signal, () => run.stop(`got ${signal}`))
+  try {
+    return await run.everything()
+  } finally {
+    await folder.remove()
+  }
+}
+try {
+  process.exitCode = await main(process.argv.slice(2))
+} catch (error) {
+  if (!(error instanceof UsageError) && process.argv.length > 2) throw error
+  console.log(
+    `${process.argv.length > 2 ? `${String((error as Error).message)}\n\n` : ""}${USAGE}${listSuites()}`,
+  )
+  process.exitCode = EXIT.Usage
+}
