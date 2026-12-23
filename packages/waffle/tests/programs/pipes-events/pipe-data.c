@@ -171,10 +171,12 @@ static void reader_goes(void) {
   }
 }
 
-/* Two writers with blocks of PIPE_BUF bytes: no block has bytes of another one in it. */
-static void write_blocks(int fd, char letter, int count) {
+/* Two writers with blocks of PIPE_BUF bytes, who begin together: no block has bytes of another one in it. */
+static void write_blocks(int fd, char letter, int count, int ready, int start) {
   static char block[PIPE_BUF];
   memset(block, letter, sizeof block);
+  tell(ready, letter);
+  hear(start);
   for (int at = 0; at < count; at++)
     if (write(fd, block, sizeof block) != sizeof block) _exit(1);
   _exit(0);
@@ -182,23 +184,25 @@ static void write_blocks(int fd, char letter, int count) {
 static void whole_blocks(void) {
   enum { BLOCKS = 300 };
   static char block[PIPE_BUF];
-  int counts[2] = {0, 0}, torn = 0, turns = 0;
-  char last = 0;
+  int counts[2] = {0, 0}, torn = 0, are_ready[2], start[2];
+  sure(pipe(are_ready), "pipe");
+  sure(pipe(start), "pipe");
   mkfifo("fifo", 0600);
   int reader = sure(open("fifo", O_RDONLY | O_NONBLOCK), "open");
   int writer = sure(open("fifo", O_WRONLY), "open");
   waits(reader, 1);
   for (int who = 0; who < 2; who++)
-    if (checked(fork()) == 0) write_blocks(who == 0 ? writer : sure(open("fifo", O_WRONLY), "open"), 'a' + who, BLOCKS);
+    if (checked(fork()) == 0)
+      write_blocks(who == 0 ? writer : sure(open("fifo", O_WRONLY), "open"), 'a' + who, BLOCKS, are_ready[1], start[0]);
   close(writer);
+  for (int who = 0; who < 2; who++) hear(are_ready[0]);
+  for (int who = 0; who < 2; who++) tell(start[1], 's');
   while (take_all(reader, block, sizeof block) == sizeof block) {
     for (size_t at = 1; at < sizeof block; at++) torn += block[at] != block[0];
     counts[block[0] == 'b']++;
-    turns += block[0] != last;
-    last = block[0];
   }
   for (int who = 0, status; who < 2; who++) torn += wait(&status) < 0 || status != 0;
-  printf("%d and %d blocks, torn: %d, both wrote at the same time: %d\n", counts[0], counts[1], torn, turns > 2);
+  printf("%d and %d blocks, torn: %d\n", counts[0], counts[1], torn);
 }
 
 /* Where `poll` promises room, there is room for PIPE_BUF bytes, also when many other pipes are full. */

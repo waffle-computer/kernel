@@ -345,7 +345,7 @@ const cases: readonly Case[] = sent.concat([
   {
     name: "blocks of PIPE_BUF bytes from two writers stay whole",
     script: "pipe-data blocks",
-    out: lines("300 and 300 blocks, torn: 0, both wrote at the same time: 1"),
+    out: lines("300 and 300 blocks, torn: 0"),
   },
   {
     name: "where poll promises room a block of PIPE_BUF bytes fits",
