@@ -15,14 +15,13 @@ export const Known = {
    */
   FIRST_FLUSHES_LOST: "known.first-flushes-lost",
   /**
-   * A new volume loses everything, then the next commit loses its contents, and a mount leaves that out. After a third power
-   * cut its file is there again and cannot be read. The volume was empty before, so nothing that was saved is lost.
-   */
-  LEFT_OUT_COMMIT_UNREADABLE: "known.left-out-commit-unreadable",
-  /**
    * A commit of more than 1 MiB of log fills a whole segment. If its flush is missing, a mount does not find the ones after it
    * and says nothing. Once the same is saved again, the next mount finds them and says that something is missing, though
    * nothing is.
    */
   BIG_COMMIT_MESSAGE: "known.big-commit-message",
 } as const
+
+const NAMES: readonly string[] = Object.values(Known)
+/** A run can meet one of these, or a rare state that only another suite asks for. */
+export const isKnown = (state: string): boolean => NAMES.includes(state)

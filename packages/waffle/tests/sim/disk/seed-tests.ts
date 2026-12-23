@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { prepareSubject, runSeed, type Suite, Verdict } from "../engine.ts"
+import { isKnown } from "./known.ts"
 
 /** Only for a run that hangs. */
 export const HANG_MS = 180_000
@@ -30,8 +31,8 @@ export function testSeeds(suite: Suite, count: number): void {
       }
       // The same on every machine.
       console.log(`${suite.name}: ${count} seeds, hash ${hashes.digest("hex")}`)
-      const known = Array.from(reached).filter(([name]) => !suite.sometimes.includes(name))
-      for (const [name, seeds] of known) console.log(`  met ${name} with ${seeds} of them`)
+      for (const [name, seeds] of Array.from(reached).filter(([name]) => isKnown(name)))
+        console.log(`  met ${name} with ${seeds} of them`)
       expect(suite.always.filter((name) => !checked.has(name))).toEqual([])
       expect(suite.sometimes.filter((name) => !reached.has(name))).toEqual([])
     },

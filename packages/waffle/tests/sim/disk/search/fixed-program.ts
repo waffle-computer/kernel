@@ -1,0 +1,258 @@
+import {
+  OpenFlag,
+  ROOT_INO,
+  type SharedStore,
+  StoreErrno as Errno,
+  type StoreSizes,
+} from "../../../kernel/core.ts"
+import { lostSince } from "../../../../store/disk/disk-hold.ts"
+import { APART } from "../../../../store/disk/root.ts"
+import { MemoryFile } from "../../../store/memory-file.ts"
+import { isContents, isLog, Recorder, type Write } from "../../../store/recorder.ts"
+import { Known } from "../known.ts"
+import { FixedCheck } from "./checks.ts"
+import { type FixedInput, FixedSearch } from "./fixed-input.ts"
+import { Gap } from "./left-out-input.ts"
+import type { Mounted } from "./mounted.ts"
+import {
+  firstLoose,
+  lastStep,
+  look,
+  replayed,
+  save,
+  settled,
+  storeOn,
+  tabOn,
+  withoutTree,
+  write,
+} from "./recorded.ts"
+import { type Finding, findingOf, type Referee, Wrong } from "./referee.ts"
+import { RefusingFile } from "./refusing-file.ts"
+
+const fails = (check: string, cause: string, detail = ""): never => {
+  throw new Wrong({ check, cause, detail })
+}
+/** Every row of so many answers. */
+function rowsOf<T>(answers: readonly T[], length: number): readonly (readonly T[])[] {
+  if (length === 0) return [[]]
+  return rowsOf(answers, length - 1).flatMap((row) => answers.map((one) => row.concat(one)))
+}
+
+// ---- A commit that a mount has wiped ----
+
+const Arrives = { NOTHING: "nothing", ALL: "all", LOG: "log" } as const
+type Arrives = (typeof Arrives)[keyof typeof Arrives]
+const isThere = (arrives: Arrives | undefined, write: Write): boolean =>
+  arrives === Arrives.ALL || (arrives === Arrives.LOG && isLog(write))
+
+/** `/old` is 1. The commit that made it 2 is on the disk without its contents. */
+function withoutContents(): MemoryFile {
+  const { file, store } = settled()
+  const from = lastStep(file)
+  save(store, "/old", 2)
+  return file.after((step, write) => step < from || isLog(write))
+}
+/**
+ * The first mount after a power cut leaves that commit out, and wipes it. It ends after some flushes, but the system goes on,
+ * so the next mount does not see that anything was wiped. After two saves of that one the power is cut again.
+ */
+function wipedCommit(): void {
+  const whole = new Recorder(withoutContents())
+  const first = storeOn(whole)
+  if (look(first, "/old") !== 1) throw new Error("the first mount does not leave the commit out")
+  save(first, "/new", 30)
+  for (let end = 1; end <= lastStep(whole); end++) wipedUpTo(whole, end)
+}
+function wipedUpTo(whole: Recorder, end: number): void {
+  const file = replayed(whole, whole.steps.slice(0, end))
+  const store = storeOn(file)
+  save(store, "/new", 40)
+  save(store, "/new", 41)
+  const sure = firstLoose(lastStep(file))
+  for (const row of rowsOf(Object.values(Arrives), lastStep(file) - sure)) {
+    const left = file.after((step, write) => step < sure || isThere(row[step - sure], write))
+    const old = look(storeOn(left), "/old")
+    if (old !== 1)
+      fails(
+        FixedCheck.GONE,
+        "a wiped commit comes back",
+        `/old = ${old}, the first mount ended before flush ${end}, then came: ${row.join(", ")}`,
+      )
+  }
+}
+
+// ---- A tree that is written once more ----
+
+const Part = { NOTHING: "nothing", TREE: "the tree", ALL: "all" } as const
+type Part = (typeof Part)[keyof typeof Part]
+/**
+ * The contents of a saved commit are missing, so a mount begins a new tree, with its own log. At the next power cut a node of
+ * that tree is missing, so the mount after it goes back to the old tree and writes the same new one to the same blocks. If
+ * that arrives, and its root record does not, the older record must not lead to the log of the first one again.
+ */
+function treeWrittenTwice(): void {
+  const { file: start, tree } = withoutTree(Gap.CONTENTS)
+  const file = new Recorder(start)
+  const store = storeOn(file)
+  const old = look(store, "/old")
+  save(store, "/new", 30)
+  const isPart = (part: Part | undefined, { at }: Write): boolean =>
+    part === Part.ALL || (part === Part.TREE && at === tree)
+  for (let end = 0; end < file.steps.length; end++) {
+    const sure = firstLoose(end)
+    for (const row of rowsOf(Object.values(Part), end + 1 - sure)) {
+      const left = file.after((step, write) => step < sure || isPart(row[step - sure], write))
+      const now = look(storeOn(left), "/old")
+      if (now !== old)
+        fails(
+          FixedCheck.GONE,
+          "commits that a mount left out come back",
+          `/old = ${now} and was ${old}, after flush ${end} came: ${row.join(", ")}`,
+        )
+    }
+  }
+}
+
+// ---- A new volume that has lost everything ----
+
+/**
+ * The first power cut leaves only contents of a new volume. The second one takes the contents of its next commit, so the
+ * mount after it leaves that out. The third one leaves only the log of the last flushes.
+ */
+function lostBeginning(): void {
+  const first = new Recorder()
+  save(storeOn(first), "/first", 1)
+  const second = new Recorder(first.after((_, write) => isContents(write)))
+  save(storeOn(second), "/left-out", 2)
+  const third = new Recorder(second.after((_, write) => !isContents(write)))
+  const store = storeOn(third)
+  const before = look(store, "/left-out")
+  if (before !== -Errno.NOENT)
+    fails(FixedCheck.GONE, "a commit without contents counts", `${before}`)
+  save(store, "/last", 3)
+  const sure = lastStep(third) - 1 - APART
+  const left = third.after((step, write) => step <= sure || isLog(write))
+  const now = look(storeOn(left), "/left-out")
+  if (now !== -Errno.NOENT)
+    fails(FixedCheck.GONE, "a left-out commit comes back", `it reads ${now}`)
+}
+
+// ---- A commit that is longer than a segment of the log ----
+
+const MANY: StoreSizes = { inodes: 40_000, dentries: 80_000, handles: 8, pages: 128 }
+const LONG_NAME = "n".repeat(200)
+const longNames = (count: number): readonly string[] =>
+  Array.from({ length: count }, (_, i) => `/${LONG_NAME}${i}`)
+/** With names this long, that is more than 1 MiB of log. */
+const [BIG, BIG_AGAIN] = [9_000, 8_900] as const
+/** Small commits before the big one, and after it: as many as can be there without it. */
+const [BEFORE, AFTER] = [9, 3] as const
+/** Without a new tree, whose own log would begin elsewhere. */
+function withoutTrees(file: MemoryFile): Mounted {
+  const tab = tabOn(file, MANY)
+  tab.disk.checkpointAt = Infinity
+  return tab
+}
+function make(store: SharedStore, names: readonly string[]): void {
+  for (const name of names) {
+    const h = store.open(ROOT_INO, name, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+    if (h < 0) throw new Error(`${name}: ${h}`)
+    store.close(h)
+  }
+  const errno = store.sync()
+  if (errno !== 0) throw new Error(`not saved: ${errno}`)
+}
+const isTold = ({ store }: Mounted): boolean => lostSince(store.w) !== undefined
+/**
+ * The flush of such a commit is missing after a power cut, and the ones after it are there. Then the same is done again and
+ * saved, and the volume is opened once more, without a power cut.
+ */
+function bigCommit(referee: Referee): void {
+  const file = new Recorder()
+  const { store } = withoutTrees(file)
+  const before = Array.from({ length: BEFORE }, (_, i) => `/before${i}`)
+  for (const name of before) make(store, [name])
+  const from = lastStep(file)
+  make(store, longNames(BIG))
+  const to = lastStep(file)
+  for (let i = 0; i < AFTER; i++) make(store, [`/after${i}`])
+
+  const left = new Recorder(file.after((step) => step < from || step >= to))
+  const second = withoutTrees(left)
+  const isRight = isTold(second)
+  const again = longNames(BIG_AGAIN)
+  make(second.store, again)
+  const third = withoutTrees(left)
+  const isWrong = isTold(third)
+  const lost = before.concat(again).filter((name) => look(third.store, name) < 0)
+  if (lost.length > 0)
+    fails(FixedCheck.SAVED, "a saved file is gone", `${lost.length} files, the first is ${lost[0]}`)
+  if (isRight && !isWrong) return
+  if (isRight || !isWrong)
+    fails(FixedCheck.TOLD, "the page hears the wrong thing", `gap ${isRight}, no gap ${isWrong}`)
+  referee.sometimes(Known.BIG_COMMIT_MESSAGE)
+}
+
+// ---- A tab that only looks ----
+
+/**
+ * After two such power cuts a tab has opened the volume and saved nothing yet. Another one opens it too, only looks, and is
+ * left. A page that is left saves, although it has nothing to save. The first tab has to be able to go on.
+ */
+function onlyLooks(): void {
+  const file = new Recorder(withoutTree(Gap.COMMIT).file)
+  const waits = tabOn(file)
+  const looks = tabOn(file)
+  look(looks.store, "/old")
+  looks.disk.save()
+  if (!waits.disk.isStillMine()) fails(FixedCheck.LOOKS, "a tab that only looked takes the volume")
+}
+
+// ---- A sync whose mark is refused ----
+
+/** The disk Worker tries again by itself, once or some times before the program reads its answer. */
+const REFUSALS = [1, 3] as const
+/**
+ * All of a tab's commit arrives, but its file ends before the tab knows. Another tab finds the commit, and its sync is
+ * saved only once that tab has written a root record of its own. Otherwise the first one comes back and writes over it.
+ */
+function syncWithoutRoom(): void {
+  for (const refusals of REFUSALS) refusedMark(refusals)
+}
+function refusedMark(refusals: number): void {
+  const medium = new MemoryFile()
+  const file = new RefusingFile(medium)
+  const first = tabOn(file)
+  save(first.store, "/old", 1)
+  write(first.store, "/new", 2)
+  file.endsAfterLog = true
+  first.disk.save()
+  if (!file.isLost) throw new Error("the first tab writes no commit")
+  file.isLost = false
+
+  const refusing = new RefusingFile(medium)
+  const second = tabOn(refusing)
+  second.disk.save()
+  const ticket = second.store.askSync()
+  refusing.isRefusing = true
+  for (let i = 0; i < refusals; i++) second.disk.save(i === 0)
+  second.disk.answer(ticket)
+  refusing.isRefusing = false
+  second.disk.save()
+  const errno = second.store.waitSync(ticket)
+  if (errno !== 0) fails(FixedCheck.SAVED, "a sync fails although there is room again", `${errno}`)
+  if (first.disk.isStillMine())
+    fails(FixedCheck.SAVED, "a sync is called saved without a mark", `after ${refusals} refusals`)
+}
+
+const SEARCHES: Readonly<Record<FixedSearch, (referee: Referee) => void>> = {
+  [FixedSearch.WIPED_COMMIT]: wipedCommit,
+  [FixedSearch.TREE_WRITTEN_TWICE]: treeWrittenTwice,
+  [FixedSearch.LOST_BEGINNING]: lostBeginning,
+  [FixedSearch.BIG_COMMIT]: bigCommit,
+  [FixedSearch.ONLY_LOOKS]: onlyLooks,
+  [FixedSearch.SYNC_WITHOUT_ROOM]: syncWithoutRoom,
+}
+export function play({ search }: FixedInput, referee: Referee): Finding | undefined {
+  return findingOf(() => SEARCHES[search](referee))
+}

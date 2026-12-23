@@ -1,0 +1,61 @@
+import { join } from "node:path"
+import { buildProgram, type fc, type Suite, type SuiteMutant, type World } from "../../engine.ts"
+import { LOCK_CHECKS } from "../suite.ts"
+import type { Finding, Referee, Search } from "./referee.ts"
+
+const STREAM = "search"
+
+export interface SearchOptions<Input> {
+  readonly name: string
+  /** The file in this directory that exports `play`. */
+  readonly program: string
+  readonly input: fc.Arbitrary<Input>
+  readonly checks: readonly string[]
+  readonly witnesses?: readonly string[]
+  readonly mutants?: readonly SuiteMutant[]
+}
+
+const refereeOf = (world: World): Referee => ({
+  pick: (count) => world.pick(STREAM, count),
+  note: (what) => world.note(what),
+  sometimes: (witness) => world.sometimes(witness),
+})
+function judge(world: World, checks: readonly string[], found: Finding | undefined): void {
+  if (found) world.always(found.check, false, found.cause, found.detail)
+  else for (const check of checks) world.always(check, true, "")
+}
+
+/**
+ * A search is one program that has the store and a file in memory. It plays an input from start to end and says what was
+ * wrong first. So a seed repeats it, and a failing input is made smaller, as with any other suite.
+ */
+export function searchSuite<Input>({
+  name,
+  program,
+  input,
+  checks,
+  witnesses = [],
+  mutants = [],
+}: SearchOptions<Input>): Suite<Input> {
+  return {
+    name,
+    input,
+    always: checks,
+    sometimes: witnesses,
+    delays: [0],
+    mutants,
+    async prepare(mutant) {
+      const entry = join(import.meta.dir, program)
+      const built = await buildProgram<Search<Input>>(entry, LOCK_CHECKS, mutant)
+      return {
+        fingerprint: built.fingerprint,
+        async run(world, input) {
+          const worker = world.spawn("search", built)
+          await world.call(worker, "play", ({ play }) =>
+            judge(world, checks, play(input, refereeOf(world))),
+          )
+        },
+      }
+    },
+  }
+}
