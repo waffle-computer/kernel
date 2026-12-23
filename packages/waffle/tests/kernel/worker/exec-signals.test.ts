@@ -7,6 +7,7 @@ import {
   Disposition,
   Job,
   Kernel,
+  LEAVING,
   MaskChange,
   P,
   PAGE_OWNER,
@@ -25,8 +26,11 @@ const [STARTER, FIRST, SECOND, THIRD, NEXT] = [1, 2, 3, 4, 5] as const
 /** The number of the program that the process runs, and also of the one that it goes on with. */
 const PROGRAM = 3
 const SOME_PAGES = 10
+const { INT, KILL, CHLD, CONT, STOP } = Signal
+/** The kernel has no names for these. */
+const [USR1, USR2, TERM] = [10, 12, 15] as const
 
-const bits = (...signals: readonly Signal[]): number =>
+const bits = (...signals: readonly number[]): number =>
   signals.reduce<number>((mask, signal) => mask | (1 << signal), 0)
 
 interface Thread {
@@ -80,14 +84,14 @@ const exec = ({ slot, kernel }: Thread): void => kernel.replace(slot, start(Job.
 function leave({ slot, kernel }: Thread): void {
   const why = kernel.proc(slot, P.Kill)
   expect(why).not.toBe(0)
-  kernel.end(slot, why > Signal.SYS ? kernel.exitOf(slot) : signaled(why))
+  kernel.end(slot, why === LEAVING ? kernel.exitOf(slot) : signaled(why))
 }
 
 const signalsIn = (mask: number): string =>
   Array.from({ length: 32 }, (_, signal) => signal)
     .filter((signal) => mask & (1 << signal))
     .join(" ") || "none"
-const ended = (signal: Signal): string => `ended by ${signal}`
+const ended = (signal: number): string => `ended by ${signal}`
 const runs = (waiting = 0, blocked = 0, how = "runs"): string =>
   `the next program ${how}, waiting: ${signalsIn(waiting)}, blocked: ${signalsIn(blocked)}`
 
@@ -165,21 +169,20 @@ function play(
   })
 }
 const always = (result: string) => () => result
-const maskAll = (threads: readonly Thread[], ...signals: readonly Signal[]): void => {
+const maskAll = (threads: readonly Thread[], ...signals: readonly number[]): void => {
   for (const thread of threads) mask(thread, ...signals)
 }
-const mask = ({ slot, kernel }: Thread, ...signals: readonly Signal[]): void =>
+const mask = ({ slot, kernel }: Thread, ...signals: readonly number[]): void =>
   kernel.changeMask(slot, MaskChange.Set, bits(...signals))
-const dispose = ({ slot, first }: Scene, signal: Signal, how: Disposition): void =>
+const dispose = ({ slot, first }: Scene, signal: number, how: Disposition): void =>
   void first.kernel.dispose(slot, signal, how, false)
 
 interface SignalCase {
   readonly name: string
-  readonly signals: readonly Signal[]
+  readonly signals: readonly number[]
   readonly expected: string | ((time: Time) => string)
   readonly prepare?: Prepare
 }
-const { TERM, KILL, INT, CHLD, STOP, CONT, USR1, USR2 } = Signal
 const SIGNALS: readonly SignalCase[] = [
   { name: "one that ends a process", signals: [TERM], expected: ended(TERM) },
   { name: "SIGKILL", signals: [KILL], expected: ended(KILL) },
@@ -251,8 +254,8 @@ const SIGNALS: readonly SignalCase[] = [
   },
 ]
 const senders = {
-  "another process": ({ starter, pid }: Scene, signal: Signal) => starter.kill(pid, signal),
-  "the page": ({ page, pid }: Scene, signal: Signal) => page.kill(pid, signal),
+  "another process": ({ starter, pid }: Scene, signal: number) => starter.kill(pid, signal),
+  "the page": ({ page, pid }: Scene, signal: number) => page.kill(pid, signal),
 }
 
 for (const [sender, send] of Object.entries(senders))
