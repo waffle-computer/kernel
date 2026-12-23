@@ -19,8 +19,7 @@ export async function openPage(): Promise<OwnPage> {
   files.lock.mayPark = kernel.mutex.mayPark = false
   const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const notices = new Notices(kernel.words)
-  const nothing = (): Promise<void> => Promise.resolve()
-  const process = await PageProcess.open(kernel, files, image, notices, nothing, nothing)
+  const process = await PageProcess.open(kernel, files, image, notices)
   return {
     process,
     async stop() {
