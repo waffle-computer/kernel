@@ -128,7 +128,7 @@ bun tests/kernel/run.ts speed chromium new before=today                     # is
 It prints this. Here an older commit is compared with a newer one:
 
 ```text
-speed in chromium, new kernel: 3129c1ec18 before, here after, in version 159.0.8154.6
+speed in chromium, new kernel: COMMIT before, here after, in version 159.0.8154.6
                         before    after       CPU time           time  rounds                      would see
 first prompt            290 ms   308 ms  1.057 ± 0.013  1.057 ± 0.013      12  slower                   6.8%
 clear, new page         845 µs   851 µs  1.033 ± 0.021  1.002 ± 0.017      22  no difference seen       9.9%

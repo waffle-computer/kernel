@@ -1,4 +1,4 @@
-/** How a program ended, in the words of main's public types. */
+/** How a program ended, in the words of the public types. */
 import { failures, type StartFailure } from "../../../proc/start-errno.ts"
 import type { ProcessExit, ProcessExitKind } from "../../../proc/types.ts"
 import { ChildCode } from "../../abi/wire.ts"
@@ -18,7 +18,7 @@ export function exitOf(status: number): ProcessExit {
   if (codeOf(status) === ChildCode.EXITED) return { kind: Kind.EXITED, code, status: code }
   return { kind: Kind.SIGNALED, code, status: SIGNALED + code }
 }
-/** For a program that never began. Reasons that main has no name for are an `EIO`. */
+/** For a program that never began. Reasons that those types have no name for are an `EIO`. */
 export function startFailure(errno: number): ProcessExit {
   const names = Object.keys(failures) as StartFailure[]
   const error = names.find((name) => failures[name].wasi === errno) ?? "EIO"

@@ -1,4 +1,4 @@
-/** Calls that the new kernel doesn't have yet. They have main's types already, so that other code can be compiled against them. */
+/** Calls that the new kernel doesn't have yet. They have their types already, so that other code can be compiled against them. */
 export class NotBuiltYet extends Error {
   constructor(readonly call: string) {
     super(`${call} is not built yet`)
