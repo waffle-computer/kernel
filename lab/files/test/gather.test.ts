@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 import { check, checkDisk } from "../src/shared/check.ts"
 import type { SharedDisk } from "../src/shared/disk.ts"
-import { layoutOf, PAGE, type Sizes } from "../src/shared/layout.ts"
+import { Head, layoutOf, PAGE, type Sizes } from "../src/shared/layout.ts"
 import { readRoot } from "../src/shared/root.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
 import { openVolume } from "../src/shared/volume.ts"
@@ -195,4 +195,16 @@ test("a directory gets its place in memory although another program takes everyt
   expect(values(next.store, "/new")).toEqual([4])
   next.store.close(held)
   isWhole(next)
+})
+
+test("whoever needs more pages than a quarter gets them, when enough can leave", () => {
+  const { store, disk } = volume(new MemoryFile())
+  const quarter = SMALL.pages >> 2
+  const h = store.open(ROOT_INO, "/a", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+  for (let page = 0; store.w[Head.PAGES_LEFT]! > quarter + 1; page++) expect(store.write(h, new Uint8Array(PAGE).fill(1), page * PAGE)).toBe(PAGE)
+  store.close(h)
+  expect(store.sync()).toBe(0)
+  expect(store.w[Head.PAGES_LEFT]).toBe(quarter + 1)
+  expect(disk.loader.room!(quarter + 6)).toBe(0)
+  expect(store.w[Head.PAGES_LEFT]).toBeGreaterThanOrEqual(quarter + 6)
 })

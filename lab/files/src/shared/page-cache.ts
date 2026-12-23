@@ -28,10 +28,13 @@ export class PageCache {
   }
 
   private hand = 1
-  /** With less than a quarter of the pages free, let saved ones and those of files in memory go until half are. One in use gets a second chance. */
-  makeRoom(): void {
+  /**
+   * With less than a quarter of the pages free, or fewer than `wanted`, let saved ones and those of files in memory go until
+   * half are. One in use gets a second chance.
+   */
+  makeRoom(wanted = 0): void {
     const { w, at } = this
-    if (Atomics.load(w, Head.PAGES_LEFT) >= at.pages >> 2) return
+    if (Atomics.load(w, Head.PAGES_LEFT) >= Math.max(at.pages >> 2, wanted)) return
     this.memory.makeRoom()
     for (let seen = 0; seen < 2 * at.pages && Atomics.load(w, Head.PAGES_LEFT) < at.pages >> 1; ) seen += this.locked(() => this.evictSome(2 * at.pages - seen))
   }
@@ -47,7 +50,7 @@ export class PageCache {
   }
   /** Whether that many pages are free, after some have left. */
   hasRoom(pages: number): boolean {
-    this.makeRoom()
+    this.makeRoom(pages)
     return Atomics.load(this.w, Head.PAGES_LEFT) >= pages
   }
 
