@@ -1,6 +1,8 @@
 /** What a child of `posix_spawn` begins with. */
 import { type Case, lines } from "../case.ts"
 
+const NO_PLACES = "the C library of the released programs refuses to ask for a group or a session"
+
 const cases: readonly Case[] = [
   {
     name: "an open action follows all flags of open",
@@ -25,6 +27,24 @@ const cases: readonly Case[] = [
       "close-on-exec at the first free number: closed",
       "status 0",
     ),
+  },
+  {
+    name: "a child begins in the group or the session that is asked for",
+    script: "places; echo status $?",
+    out: lines(
+      "nothing asked: group inherited, session inherited, terminal of others",
+      "a group of its own: group of its own, session inherited, terminal of others",
+      "the group of another child: group asked for, session inherited, terminal of others",
+      "a session, and the terminal it opens: group of its own, session of its own, terminal of its own",
+      "a session without the terminal: group of its own, session of its own, terminal of others",
+      "ids reset: group inherited, session inherited, terminal of others",
+      "a group that is gone: EPERM",
+      "a negative group: EINVAL",
+      "both: EPERM",
+      "children left: none",
+      "status 0",
+    ),
+    fails: { today: NO_PLACES, new: NO_PLACES },
   },
 ]
 export default cases
