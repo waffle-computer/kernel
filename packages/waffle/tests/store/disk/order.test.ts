@@ -14,30 +14,17 @@ import {
   ROOT_INO,
 } from "../../kernel/core.ts"
 import { forgetLoss, lostSince } from "../../../store/disk/disk-hold.ts"
-import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { rescueLater } from "../../../store/disk/rescue.ts"
 import { APART, leadsToSame, R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { mounted, type Mounted } from "../mounted.ts"
 
 /** What a mount finds when flushes that had returned did not reach the disk, or not in their order. */
 
 const SIZES: Sizes = { inodes: 512, dentries: 1024, handles: 32, pages: 256 }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
-interface Opened {
-  readonly store: SharedStore
-  readonly disk: SharedDisk
-}
-function volume(file: MemoryFile): Opened {
-  const at = layoutOf(SIZES)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk }
-}
+const volume = (file: MemoryFile): Mounted => mounted(file, SIZES)
 function put(store: SharedStore, path: string, value: number): void {
   const h = store.open(ROOT_INO, path, NEW, 0o644)
   expect(h).toBeGreaterThan(0)
@@ -71,7 +58,7 @@ function laterIn(file: MemoryFile): SharedStore | undefined {
   store.loader = rescued.disk.loader
   return store
 }
-const allRight = ({ store, disk }: Opened): void =>
+const allRight = ({ store, disk }: Mounted): void =>
   expect(check(store).concat(checkDisk(store, disk))).toEqual([])
 const copyOf = (file: MemoryFile): MemoryFile => file.crashed(() => true)
 
@@ -406,7 +393,7 @@ test("when a new tree is missing although the root record names it, the old one 
 })
 
 /** 200 files and a tree with them that no root record names yet. */
-function withUnnamedTree(): Opened & { file: MemoryFile } {
+function withUnnamedTree(): Mounted & { file: MemoryFile } {
   const file = new MemoryFile()
   const { store, disk } = volume(file)
   for (let i = 1; i <= 200; i++) put(store, `/f${i}`, i)
