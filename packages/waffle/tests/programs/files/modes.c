@@ -156,6 +156,29 @@ static void listing(void) {
   TRY(unlink("dir/file"));
   TRY(chmod("dir", 0700));
 }
+/* A child and a program that it starts have the mask as it is at that moment. */
+static void say_mask(const char *who) {
+  mode_t mask = umask(022);
+  umask(mask);
+  printf("%s has %03o\n", who, (unsigned)mask);
+  fflush(stdout);
+}
+static void started(void) { say_mask("the program it became"); }
+static void mask_handed_on(void) {
+  umask(027);
+  fflush(stdout);
+  pid_t child = fork();
+  if (child == 0) {
+    say_mask("the child");
+    umask(077);
+    execl("/tests/files/modes", "modes", "started", (char *)NULL);
+    _exit(127);
+  }
+  int status = 0;
+  MUST(child > 0 && waitpid(child, &status, 0) == child && status == 0);
+  say_mask("the parent still");
+}
 
 SCENES({"changing", changing}, {"open-keeps", open_keeps}, {"unlinked", unlinked}, {"once-more", once_more},
-       {"child-sees", child_sees}, {"resizing", resizing}, {"special-bits", special_bits}, {"listing", listing})
+       {"child-sees", child_sees}, {"resizing", resizing}, {"special-bits", special_bits}, {"listing", listing},
+       {"mask-handed-on", mask_handed_on}, {"started", started})

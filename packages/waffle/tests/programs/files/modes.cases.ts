@@ -269,6 +269,11 @@ const cases: readonly ScriptCase[] = [
     ),
   },
   {
+    name: "a child and what it starts have the mask, and keep theirs apart",
+    script: "modes mask-handed-on",
+    out: lines("the child has 027", "the program it became has 022", "the parent still has 027"),
+  },
+  {
     name: "nothing is made or emptied where all is for reading only",
     script: "read-only opening",
     out: lines(
