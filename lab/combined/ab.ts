@@ -26,6 +26,8 @@ const COPIES = 4
 const FILES = 200
 const GIT_RUNS = 4
 const KEYS = 20
+const LARGE_FORKS = 20
+const FORKS_REPORTED = 100
 /** Longer than the keys take. */
 const BUSY_MS = 2500
 /** Name, the body of a shell loop, what one turn prints and how many turns make a sample. The empty loop is taken off. */
@@ -73,6 +75,13 @@ const BESIDE: typeof cases = {
     for (let i = 0; i < GIT_RUNS; i++) samples.push(await script(side, `cd /work/tree; rm -rf .git; ${GIT}; wc -l </work/o1`, "1\n"))
     // Workers that had nothing to do for 10 s are gone, so the first run after the turns of the others may have to start some.
     return samples.slice(1)
+  },
+  // The text takes the shell above 16 MB. Each turn starts a new shell, and its first two forks don't count.
+  "100 forks of a shell with 16 MB": async (side) => {
+    const large = "y=0123456789abcdef; for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20; do y=$y$y; done; x=$(:); x=$(:)"
+    const empty = await script(side, `${large}; echo \${#y}`, "16777216\n")
+    const full = await script(side, `${large}; i=0; while [ $i -lt ${LARGE_FORKS} ]; do x=$(:); i=$((i+1)); done; echo \${#y}`, "16777216\n")
+    return [((full - empty) / LARGE_FORKS) * FORKS_REPORTED]
   },
   "a key beside a busy program": async ({ lab }) => {
     const load = `/usr/bin/term spin ${BUSY_MS} & wait`
