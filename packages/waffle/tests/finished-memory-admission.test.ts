@@ -8,8 +8,6 @@ import {
   SharedMemoryLedger,
   type RuntimeReservations,
 } from "../memory/reservations.js"
-import { installSharedControlAllocator } from "../memory/control.js"
-import { createDirectory } from "../proc/directory/state.js"
 import { ChargeState } from "../memory/shared-guest.js"
 
 const MEMORY_PAGES = 4
@@ -135,24 +133,6 @@ test("a charge that doesn't fit uncounts finished memory oldest first, and only 
   expect(charged(runtime)).toBe(3)
   collect(second.memory)
   expect(charged(runtime)).toBe(2)
-})
-
-test("a new command's control buffers get the room finished memory takes", async () => {
-  // Where a page of short programs was refused: the process directory of the next command.
-  const { runtime, start } = page(3)
-  for (let run = 0; run < 3; run++) await start().finish()
-  const restore = installSharedControlAllocator((length) =>
-    runtime.buffer("control", { kind: "fixed-buffer", length: bytes(length) }),
-  )
-  try {
-    expect(createDirectory(1).byteLength).toBeGreaterThan(0)
-  } finally {
-    restore()
-  }
-  expect(runtime.snapshot()).toMatchObject({
-    awaitingReleaseBytes: MEMORY_BYTES * 2,
-    uncollectedBytes: MEMORY_BYTES,
-  })
 })
 
 test("a charge that can't fit is refused at once and leaves every finished memory counted", async () => {

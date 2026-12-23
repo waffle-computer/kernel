@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
 import { validateAdmissionResult } from "./gpu-admission-browser.js"
 
 const checkpointNames = [
@@ -471,13 +470,6 @@ test("all original latency misses remain not-met and never become hardware quali
     targetStatus: "not-met",
     hardwareQualified: false,
   })
-})
-test("the complete registered compiled browser runner includes admission coverage", () => {
-  const runner = readFileSync(new URL("./gpu-browser-runner.ts", import.meta.url), "utf8")
-  expect(runner).toContain('import { admissionCases } from "./gpu-admission-browser.js"')
-  expect(runner).toContain("await admissionCases(page, url, available)")
-  expect(runner).toContain("await malformedCases(page, url, available)")
-  expect(runner).toContain("await ownershipCases(page, url, available)")
 })
 
 test("each admitted native cohort member needs its own positive work observations", () => {

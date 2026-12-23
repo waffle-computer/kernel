@@ -43,17 +43,12 @@ it was built and prepared for. The kernel enforces this pair in `packages/waffle
 program rebuild; a breaking host-interface or Wafflify revision bump requires a new program release
 cut and qualified in `waffle-computer/build-recipes` against the new runtime version.
 
-## Live smoke verification in kernel CI
+## Released programs in kernel CI
 
 Full family build, oracle, browser, and publication qualification runs in
-`waffle-computer/build-recipes`. Kernel CI runs a focused live smoke test (`bun run smoke:programs`,
-`tools/program-release-smoke.ts`) in the **Program SDK and live release smoke** job
-(`program-smoke`). It fetches the pinned `waffle-program-release/5` `catalog.json` from
-`packages.waffleos.dev`, verifies the catalog SHA-256 and `runtime.waffleHostInterface`, fetches and
-verifies the five selected published binaries (`git`, `python`, `rg`, `tar`, and `jq`) plus Python's
-`python-stdlib.tgz` against their `family.artifacts[]` `bytes` and `sha256` entries (and receipt
-output digests), and executes them directly on the local `packages/waffle` runtime (including Python
-stdlib imports and loopback TCP/UDP sockets).
+`waffle-computer/build-recipes`. Kernel CI runs released programs on the local kernel in the
+`programs` cases of the kernel's tests (`packages/waffle/tests/kernel/`), in Chromium, Firefox,
+WebKit and Bun.
 
 See [Program builds](contributor/program-builds.md) for the kernel-owned staging and preparation
 contract exported by `@waffle-os/runtime/tooling`.

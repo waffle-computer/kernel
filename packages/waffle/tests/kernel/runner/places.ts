@@ -6,9 +6,8 @@ import {
   fetchPinnedCatalog,
   fetchVerifiedArtifact,
   SMOKE_RELEASE,
-} from "../../../../../tools/program-release-smoke.ts"
+} from "../../../../../tools/program-release.ts"
 import { MANIFEST, PYTHON, RECEIPTS } from "../hosts/programs.ts"
-import { type Plan, planned } from "./plan.ts"
 
 export const PACKAGE = resolve(import.meta.dir, "../../..")
 export const REPOSITORY = resolve(PACKAGE, "../..")
@@ -17,7 +16,7 @@ export const LAB = join(REPOSITORY, "lab")
 export const FORK_LISTS = join(PACKAGE, "tests/kernel/worker/fork-lists")
 export const PROGRAM_CASES = join(PACKAGE, "tests/programs")
 /** Kept between runs, and never in the repository. */
-const BUILT = join(REPOSITORY, ".build")
+export const BUILT = join(REPOSITORY, ".build")
 const DOWNLOADS = 8
 
 /** The released programs, which are downloaded once for a checkout. `WAFFLE_TEST_PROGRAMS` names others. */
@@ -106,12 +105,4 @@ export async function fetchedArchive(archive: Remote): Promise<string> {
   await Bun.$`tar -xzf ${packed} --strip-components=1 -C ${early}`.quiet()
   await rename(early, folder)
   return folder
-}
-
-/** Finds a file of a program: one that only this suite has, one made for the tests, or a released one. */
-export async function programFile({ folder, suite }: Plan, name: string): Promise<string> {
-  const own = join(planned.lists(folder, suite), name)
-  if (name === MANIFEST || name === RECEIPTS || existsSync(own)) return own
-  const made = join(planned.programs(folder), name)
-  return existsSync(made) ? made : join(await releasedPrograms(), name)
 }

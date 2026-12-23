@@ -6,15 +6,14 @@ import { mustFail, mustPass, ownersCheck, ownersMustFail, ownersMustPass } from 
 import { minimalManifest, minimalProbeMap, seeded } from "./transport-fixtures.ts"
 import type { ProbeWorkspace } from "./workspace.ts"
 
-/**
- * Single-file import-table probes use unique filenames in-process with a minimal probe map;
- * the re-exported helper positive/negative pair runs on the cold CLI path so Bun's module registry
- * reloads the changed helper fresh.
- */
+/** Each table is a file of its own, checked with a map that has only its row. */
 export async function importProbes(workspace: ProbeWorkspace): Promise<void> {
   const { transportSeed } = workspace
-  await writeFile(join(transportSeed, "abi.md"), "- `probe_mod`: `a`, `b`\n")
-  const table = "{ a: () => 0, b: () => 0 }"
+  await writeFile(
+    join(transportSeed, "abi.md"),
+    "- `probe_mod`: `a`, `b`\n- Not built yet in `probe_mod`: `later`\n",
+  )
+  const table = '{ "probe_mod.a": () => 0, "probe_mod.b": () => 0 }'
   const emptyManifest = await minimalManifest(workspace, {})
   const inProcessImport = async (
     fileName: string,
@@ -39,7 +38,7 @@ export async function importProbes(workspace: ProbeWorkspace): Promise<void> {
     "an import key deleted after the table literal",
     await inProcessImport(
       "imports-2.ts",
-      `export const probeImports: Record<string, () => number> = ${table};\ndelete probeImports.b;\n`,
+      `export const probeImports: Record<string, () => number> = ${table};\ndelete probeImports["probe_mod.b"];\n`,
     ),
     "probe_mod.b is declared",
   )
@@ -47,7 +46,7 @@ export async function importProbes(workspace: ProbeWorkspace): Promise<void> {
     "an undocumented import key assigned through a local alias",
     await inProcessImport(
       "imports-3.ts",
-      `export const probeImports: Record<string, () => number> = ${table};\nconst alias = probeImports;\nalias.c = () => 0;\n`,
+      `export const probeImports: Record<string, () => number> = ${table};\nconst alias = probeImports;\nalias["probe_mod.c"] = () => 0;\n`,
     ),
     "handles probe_mod.c, which",
   )
@@ -55,7 +54,7 @@ export async function importProbes(workspace: ProbeWorkspace): Promise<void> {
     "an undocumented import key added with Object.assign",
     await inProcessImport(
       "imports-4.ts",
-      `export const probeImports: Record<string, () => number> = ${table};\nObject.assign(probeImports, { c: () => 0 });\n`,
+      `export const probeImports: Record<string, () => number> = ${table};\nObject.assign(probeImports, { "probe_mod.c": () => 0 });\n`,
     ),
     "handles probe_mod.c, which",
   )
@@ -68,9 +67,18 @@ export async function importProbes(workspace: ProbeWorkspace): Promise<void> {
     "probe_mod.a is handled at",
   )
 
+  await ownersMustFail(
+    "an import that is both answered and listed as not built yet",
+    await inProcessImport(
+      "imports-6.ts",
+      `export const probeImports: Record<string, () => number> = ${table.replace(" }", ', "probe_mod.later": () => 0 }')};\n`,
+    ),
+    "still lists as not built yet",
+  )
+
   const cliMap = await minimalProbeMap(
     workspace,
-    `| Probe imports | \`${seeded(workspace)}/abi.md\` \`probe_mod\` | \`${seeded(workspace)}/\` | \`${seeded(workspace)}/imports.ts\` \`probeImports\` |`,
+    `| Probe imports | \`${seeded(workspace)}/abi.md\` \`probe_mod\` | \`${seeded(workspace)}/\` | \`${seeded(workspace)}/imports.ts\`, \`${seeded(workspace)}/table.ts\` \`probeImports\`, \`table\` |`,
   )
   const cliArgs = ownersCheck(cliMap).concat(["--manifest", emptyManifest])
   const imports = join(transportSeed, "imports.ts")
@@ -78,7 +86,10 @@ export async function importProbes(workspace: ProbeWorkspace): Promise<void> {
   await writeFile(tableFile, `export const table: Record<string, () => number> = ${table};\n`)
   await writeFile(imports, 'export { table as probeImports } from "./table.ts";\n')
   await mustPass("an import table re-exported from a helper module", cliArgs)
-  await writeFile(tableFile, "export const table: Record<string, () => number> = { a: () => 0 };\n")
+  await writeFile(
+    tableFile,
+    'export const table: Record<string, () => number> = { "probe_mod.a": () => 0 };\n',
+  )
   await mustFail(
     "a changed table imported by an unchanged handler",
     cliArgs,

@@ -85,6 +85,8 @@ function aggregate(values: Record<string, Aggregate>, key: string, duration: num
   item.maxMs = Math.max(item.maxMs, duration)
 }
 
+const LARGE_BLOB_BYTES = 4 * 1024 * 1024
+
 /** Observation only. It never changes a budget, command, native argument or replay result. */
 export class FairnessObserver {
   #epoch = 0
@@ -116,7 +118,6 @@ export class FairnessObserver {
   constructor(
     readonly now: () => number = () => performance.now(),
     readonly limit = 8192,
-    readonly blobThreshold = 4 * 1024 * 1024,
   ) {}
   trace(replay: GpuReplay): ConnectionTrace {
     const found = this.#connections.get(replay)
@@ -186,7 +187,7 @@ export class FairnessObserver {
         cursor.bytes.byteOffset + cursor.top,
       ).getUint32(16, true)
       cursor.nested = { at: cursor.top + 20, end: cursor.top + 20 + size }
-      if (record.length > this.blobThreshold) this.#beginLarge(trace, record.length, end)
+      if (record.length > LARGE_BLOB_BYTES) this.#beginLarge(trace, record.length, end)
       return
     }
     if (record.kind === "nested" && cursor.nested) {
@@ -386,12 +387,8 @@ export class FairnessObserver {
 }
 
 /** Test worker only; production modules are unchanged and arguments/results pass through. */
-export interface FairnessInstrumentation {
-  readonly caps: "on" | "off"
-  readonly blobThreshold: number
-}
-export function installFairnessObserver(options?: FairnessInstrumentation): FairnessObserver {
-  const observer = new FairnessObserver(undefined, undefined, options?.blobThreshold)
+export function installFairnessObserver(): FairnessObserver {
+  const observer = new FairnessObserver()
   const accept = GpuReplay.prototype.accept,
     step = GpuReplay.prototype.step,
     slice = GpuConnection.prototype.slice
@@ -403,15 +400,7 @@ export function installFairnessObserver(options?: FairnessInstrumentation): Fair
     return observer.step(this, () => step.call(this))
   }
   GpuConnection.prototype.slice = function (budget) {
-    const activeBudget =
-      options?.caps === "off"
-        ? {
-            bytes: Number.MAX_SAFE_INTEGER,
-            milliseconds: Number.MAX_VALUE,
-            now: () => performance.now(),
-          }
-        : budget
-    return observer.slice(this, () => slice.call(this, activeBudget))
+    return observer.slice(this, () => slice.call(this, budget))
   }
   observeNative(observer, "GPURenderPassEncoder", "draw")
   observeNative(observer, "GPUCommandEncoder", "finish")

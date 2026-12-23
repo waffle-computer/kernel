@@ -7,11 +7,9 @@ import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
 
 const relocated = [
   "tests/gpu-browser-qualification.ts",
-  "tests/gpu-async-assets.ts",
   "tests/gpu-async-native.ts",
   "tests/gpu-label-native.ts",
   "tests/gpu-copy-draw-native.ts",
-  "tests/gpu-loading-browser.ts",
   "tooling/gpu-measure.ts",
 ]
 
@@ -56,29 +54,6 @@ for (const name of ["space root", "literal %20 café"]) {
       "transferFromImageBitmap",
     )
 
-    const asyncAssets: typeof import("./gpu-async-assets.js") = await import(
-      url("tests/gpu-async-assets.ts")
-    )
-    const wasm = new Uint8Array([0, 97, 115, 109])
-    const routes = await asyncAssets.asyncRoutes(wasm)
-    expect(Object.keys(routes)).toEqual([
-      "/",
-      "/qualification-page.js",
-      "/qualification-worker.js",
-      "/async-page.js",
-      "/gpu-guest.js",
-      "/display/service-worker.ts",
-      "/fs-worker.js",
-      "/process-owner-worker.js",
-      "/gpu-async-operations.js",
-      "/async.wasm",
-    ])
-    expect(new Uint8Array(await new Response(routes["/async.wasm"]).arrayBuffer())).toEqual(wasm)
-    for (const [route, body] of Object.entries(routes)) {
-      if (route.endsWith(".wasm") || typeof body === "string") continue
-      expect(body.size).toBeGreaterThan(0)
-    }
-
     const nativeAsync: typeof import("./gpu-async-native.js") = await import(
       url("tests/gpu-async-native.ts")
     )
@@ -91,10 +66,6 @@ for (const name of ["space root", "literal %20 café"]) {
       url("tests/gpu-copy-draw-native.ts")
     )
     expect((await copyDraw.copyDrawNativeRoutes())["/copy-draw.js"].size).toBeGreaterThan(0)
-    const loading: typeof import("./gpu-loading-browser.js") = await import(
-      url("tests/gpu-loading-browser.ts")
-    )
-    expect((await loading.gpuLazyRoutes()).routes["/lazy-page.js"]?.size).toBeGreaterThan(0)
     const measurements: typeof import("../tooling/gpu-measure.js") = await import(
       url("tooling/gpu-measure.ts")
     )

@@ -1,6 +1,4 @@
 import { expect, test } from "bun:test"
-import { createGroupMember } from "../group/member.js"
-import { MEMBER_CELL_WORDS, PAGE_BYTES } from "../group/protocol.js"
 import { decodeDylinkMemoryInfo, readDylinkMemoryInfo } from "../link/dylink.js"
 import { inspectProfile } from "../link/metadata.js"
 import { ExecutableFormatError } from "../proc/start-errno.js"
@@ -22,30 +20,6 @@ function wasmWithDylink(payload: readonly number[]): Uint8Array<ArrayBuffer> {
   const body = encodeU32(nameBytes.length).concat(nameBytes, payload)
   const custom = [0].concat(encodeU32(body.length), body)
   return new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0].concat(custom))
-}
-
-function createLooseMember() {
-  const channel = new MessageChannel()
-  const member = createGroupMember(
-    {
-      memory: new WebAssembly.Memory({ initial: 1, maximum: 2, shared: true }),
-      control: new SharedArrayBuffer(16 + 4 * 16),
-      reply: new SharedArrayBuffer(MEMBER_CELL_WORDS * 4),
-      port: channel.port2,
-      index: 0,
-      watches: 4,
-      parallelism: 1,
-      stackBytes: PAGE_BYTES,
-    },
-    { checkActive() {} },
-  )
-  return {
-    member,
-    dispose() {
-      member.dispose()
-      channel.port1.close()
-    },
-  }
 }
 
 test("readDylinkMemoryInfo decodes memory-info alone and alongside skipped subsections", () => {
@@ -158,26 +132,5 @@ test("link/metadata inspectProfile delegates dylink.0 errors as ExecutableFormat
     const bytes = wasmWithDylink(payload)
     expect(() => inspectProfile(bytes, "probe", true)).toThrow(ExecutableFormatError)
     expect(() => inspectProfile(bytes, "probe", true)).toThrow(pattern)
-  }
-})
-
-test("group/member bindings rejects malformed dylink.0 payloads with TypeError", () => {
-  const { member, dispose } = createLooseMember()
-  try {
-    const malformed: readonly [readonly number[], RegExp][] = [
-      [[1, 4, 16, 2, 0, 0, 1, 4, 32, 2, 0, 0], /duplicate dylink\.0 memory-info/],
-      [[1, 10, 16, 2, 0, 0], /truncated section/],
-      [[1, 0x80, 0x80, 0x80, 0x80, 0x10], /u32 overflow/],
-      [[1, 5, 16, 2, 0, 0, 0], /unexpected trailing bytes/],
-      // Valid memory-info alongside a skipped subsection 2 reaches the member page-alignment check.
-      [[2, 1, 0, 1, 4, 16, 17, 0, 0], /member data alignment exceeds a page/],
-    ]
-    for (const [payload, pattern] of malformed) {
-      const module = new WebAssembly.Module(wasmWithDylink(payload))
-      expect(() => member.bindings(module)).toThrow(TypeError)
-      expect(() => member.bindings(module)).toThrow(pattern)
-    }
-  } finally {
-    dispose()
   }
 })

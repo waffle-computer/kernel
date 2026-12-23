@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
 import { payloadImports, validatePayloadPressureResult } from "./gpu-payload-pressure-browser.js"
 import { entries } from "./gpu-ownership-browser.js"
 
@@ -387,26 +386,6 @@ function rejects(change: (value: ReturnType<typeof fixture>) => void, reason: Re
 
 test("the complete payload scalar model passes with correlated non-default tokens", () => {
   expect(validatePayloadPressureResult(fixture()).hardwareQualified).toBe(false)
-})
-test("default compiled and unit commands discover payload pressure", () => {
-  const runner = readFileSync(new URL("./gpu-browser-runner.ts", import.meta.url), "utf8")
-  expect(runner).toContain(
-    'import { payloadPressureCases } from "./gpu-payload-pressure-browser.js"',
-  )
-  expect(runner).toMatch(/await payloadPressureCases\(page, url, available\)/)
-  expect(runner).toMatch(/if \(payloadOnly\)/)
-  const manifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
-  expect(manifest.scripts.test).toBe("bun scripts/test-unit.ts")
-})
-test("the opt-in observation delegates actual payload and close imports", () => {
-  const source = readFileSync(
-    new URL("./fixtures/gpu/integration-guest.ts", import.meta.url),
-    "utf8",
-  )
-  expect(source).toContain('data.args.includes("--payload-pressure")')
-  expect(source).toContain('["payload", "close"]')
-  expect(source).toContain("apply(original, this, args)")
-  expect(source).toContain("throw error")
 })
 
 test("missing native positive coverage fails for its intended reason", () => {

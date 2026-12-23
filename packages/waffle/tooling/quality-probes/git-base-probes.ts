@@ -9,7 +9,7 @@ import {
   runParallelProbes,
   withEnv,
 } from "./harness.ts"
-import { seededMap, type ProbeWorkspace } from "./workspace.ts"
+import { PROBE_CHANGE, seededMap, type ProbeWorkspace } from "./workspace.ts"
 
 // The Git-backed comparison probes use a disposable repository inside the probe directory, with
 // a fixed identity and no user or system configuration, so they need nothing from the checkout:
@@ -64,7 +64,7 @@ export async function gitBaseProbes(workspace: ProbeWorkspace): Promise<void> {
   const env = fixtureEnv(directory)
   const processEnv = withEnv(env)
   const broken = await readFile(
-    await seededMap(workspace, { "Retired import exemptions": "| `proc/abi.ts` |" }),
+    await seededMap(workspace, { "Retired import exemptions": "| `core/rights.ts` |" }),
     "utf8",
   )
   const brokenCommit = fixtureCommit(directory, broken)
@@ -74,7 +74,7 @@ export async function gitBaseProbes(workspace: ProbeWorkspace): Promise<void> {
   fixtureGit(directory, ["update-ref", "refs/remotes/origin/main", base])
   const defaultBaseOverrides = { ...env, GITHUB_BASE_REF: "", GITHUB_ACTIONS: "" }
   const recorded = await seededMap(workspace, {
-    "Known violations": "| `proc/abi.ts imports proc/table.ts` | `tty-owner` |",
+    "Known violations": `| \`core/rights.ts imports kernel/calls/more-imports.ts\` | \`${PROBE_CHANGE}\` |`,
   })
 
   // Both CLI probes and the in-process probes only read the finished fixture repository above.
@@ -123,7 +123,7 @@ export async function gitBaseProbes(workspace: ProbeWorkspace): Promise<void> {
       await ownersMustFail(
         "a known violation added against the Git comparison base",
         { mapPath: recorded, baseRef: base, env: processEnv },
-        "known violations may only shrink; added: proc/abi.ts imports proc/table.ts",
+        "known violations may only shrink; added: core/rights.ts imports kernel/calls/more-imports.ts",
         signal,
       )
     },
