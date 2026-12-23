@@ -206,6 +206,30 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
       )
       for (const { page } of [first, second, closing]) await page.close()
     },
+    /** The last save can't get the lock that it needs, so the disk Worker ends before it. */
+    async "left while it closes without a disk Worker"(t, volume) {
+      const tab = await t.open(volume)
+      await t.sh(tab, "echo saved >saved; sync; echo late >late")
+      await tab.call("standStill")
+      const closing = tab.call<boolean>("close")
+      await tab.call("killDisk")
+      await t.until(tab, "away", "closed")
+      const left = await t.inTime("leave", tab.call<Left>("leaveBusy", 0))
+      const note = await t.note(tab)
+      const isClosed = await t.inTime("close", closing)
+      const { story } = await loadAgain(t, tab, volume)
+      const { out } = await t.sh(tab, "cat saved")
+      t.check(
+        "a page that is left while its tab closes says what went with the disk Worker",
+        !left.isSaved &&
+          !isClosed &&
+          note.includes("lost") &&
+          tellsLoss(story) &&
+          out === "saved\n",
+        { ...left, isClosed, note, story, out },
+      )
+      await tab.page.close()
+    },
     /** One of its Workers never gives the lock back that the disk Worker needs for the last save, so that takes too long. */
     async "left while the disk takes too long"(t, volume) {
       const [first, second] = [await t.open(volume), await t.open(volume)]

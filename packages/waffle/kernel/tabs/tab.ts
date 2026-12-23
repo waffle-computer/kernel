@@ -8,7 +8,7 @@ import { System, type SystemOptions } from "../page/system.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../store/disk/disk-watch.ts"
 import { whenReleased } from "../../store/disk/web-locks.ts"
-import { FileState, Head, isSaved } from "../core.ts"
+import { FileState, Head } from "../core.ts"
 import { DiskLink, type DiskStarter } from "./disk-link.ts"
 import { DiskNews, type FromDisk } from "./news.ts"
 import { patiently } from "./patience.ts"
@@ -403,18 +403,18 @@ export class Tab<S extends TabSystem = System> {
    * Worker that does not two seconds before it ends it, and until then no tab gets the volume. It also saves what is not saved
    * yet. WebKit ends the Worker together with the page, so the page stays until that is done. It must not sleep, so it looks.
    * It does not ask for a sync: that would write this tab's mark, and the programs of a tab that comes back would end although
-   * this one only looked. Returns false if something is not saved: the disk did not take it or took too long, or a program
-   * has changed it since the last commit began. Nobody hears of a change that comes after the answer if the page ends then.
+   * this one only looked. Returns false if something is not saved: the disk did not take it or took too long, a program has
+   * changed it since the last commit began, or it went with a system that has ended since somebody looked last. Nobody hears of a
+   * change that comes after the answer if the page ends then.
    */
   leave(): boolean {
     const w = this.system?.files.w
     this.goAway()
-    // `close` may still wait for the programs of its system.
-    if (!w) return this.losses.left()
-    if (this.waitForLastSave(w)) return this.losses.left()
     // A page that the browser keeps would keep the file from all other tabs.
-    this.startAgain("the disk was too slow when this page was left, so its programs have ended")
-    return isSaved(w)
+    if (w && !this.waitForLastSave(w))
+      this.startAgain("the disk was too slow when this page was left, so its programs have ended")
+    // Also without a system: `close` may still wait for its programs, or it has lost something that nobody has heard of.
+    return this.losses.left()
   }
   /** False if the disk Worker still saves after all this time. */
   private waitForLastSave(w: Int32Array): boolean {
@@ -513,13 +513,11 @@ export class Tab<S extends TabSystem = System> {
     await this.endSystem()
   }
 
-  /** Save and let go. False if something is not saved, whoever asks and how often. */
+  /** Save and let go. False if something is not saved, as `leave` says it, whoever asks and how often. */
   close(): Promise<boolean> {
     return (this.closing ??= this.saveAndEnd())
   }
   private async saveAndEnd(): Promise<boolean> {
-    // It can end while this waits for it, and what it had not saved is still the answer.
-    const { system } = this
     clearInterval(this.checks)
     if (this.state === TabState.LEADING) {
       this.goAway()
@@ -531,8 +529,7 @@ export class Tab<S extends TabSystem = System> {
     this.view.close()
     this.records.close()
     // Not before: until the system has ended, a program can change something that nobody saves any more.
-    this.losses.left()
-    return !system || isSaved(system.files.w)
+    return this.losses.close()
   }
 
   /** Run a command wherever the programs are. */

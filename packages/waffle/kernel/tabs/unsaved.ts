@@ -34,6 +34,8 @@ export class Losses {
   private refusal: number | undefined
   /** What went while nobody was looking. */
   private unseen = ""
+  /** Something of that was this page's own, and not what the page before has left. */
+  private hasLost = false
 
   constructor(
     private readonly store: NoteStore,
@@ -72,31 +74,46 @@ export class Losses {
     this.refusal = refusal
     this.keepNote()
   }
-  /** The page is left or its tab is closed, and may not hear the disk Worker any more. Answers whether everything is saved. */
+  /**
+   * The page is left, and may not hear the disk Worker any more. Answers whether everything is saved, also of a system that has
+   * ended since somebody looked last.
+   */
   left(): boolean {
     const { w } = this
-    if (!w || isSaved(w)) {
+    if (!w) return !this.hasLost
+    if (isSaved(w)) {
       // The disk may have refused it before, and the note still says so.
       this.hear(undefined)
-      return true
+      return !this.hasLost
     }
     // A mount that is over has put an error of its own there.
     const isMounted = Atomics.load(w, Head.DISK_GONE) === Flag.DOWN
     this.hear(isMounted ? Atomics.load(w, Head.SYNC_ERRNO) : (this.refusal ?? NO_ERROR))
-    return this.now(w) === ""
+    return !this.hasLost && this.now(w) === ""
+  }
+  /** The tab is closed, and its programs have ended. The same answer. From here on the note belongs to the next tab of this page. */
+  close(): boolean {
+    const isAllSaved = this.left()
+    this.end(false)
+    return isAllSaved
   }
   /** The system ends. Answers what goes with it. */
   end(isSeen: boolean): string {
     const loss = this.w ? this.now(this.w) : ""
-    if (!isSeen) this.unseen += loss
+    if (!isSeen && loss !== "") {
+      this.unseen += loss
+      this.hasLost = true
+    }
     this.forget()
     return loss
   }
   /** The site's data was cleared, so everything is gone, and only a refused save is worth a word. */
   endCleared(): string {
-    const loss = this.w && this.refusal ? this.now(this.w) : ""
+    const loss = this.w ? this.now(this.w) : ""
+    const isRefused = (this.refusal ?? NO_ERROR) !== NO_ERROR
+    if (loss !== "") this.hasLost = true
     this.forget()
-    return loss
+    return isRefused ? loss : ""
   }
   private forget(): void {
     this.w = undefined
@@ -106,6 +123,7 @@ export class Losses {
   /** Somebody looks at this tab, and can read what it says. */
   seen(): void {
     this.unseen = ""
+    this.hasLost = false
     this.keepNote()
   }
 }
