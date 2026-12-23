@@ -3,7 +3,7 @@
  * Usage: bun both.ts build DIST, which makes the pages of both. `MAIN_ROOT` is `packages/waffle` of a checkout of main.
  * Then: bun both.ts ENGINE new|main DIST OUT.jsonl [SHARE] [plain]. The programs are in `LAB_PROGRAMS`. With `plain` main
  * gets no files of copies, as with the released programs. SHARE is `2/4` for the second of four shares of
- * the cases, or words that are in the names of the wanted ones.
+ * the cases, or words that are in the names of the wanted ones. `LAB_WORKERS` says how many Workers the new kernel starts with.
  */
 import { appendFile, cp } from "node:fs/promises"
 import { buildInto } from "../combined/browsers.ts"
@@ -16,6 +16,8 @@ import { AT_TERMINALS, SCRIPTS } from "./both-cases.ts"
 const HERE = import.meta.dir
 const MAIN_WORKERS = ["fs-worker", "opfs-io-worker", "preview1-worker", "notification-worker", "process-owner-worker"]
 const LIMIT_MS = 60_000
+const SETTLED_MS = 5_000
+const LOOK_MS = 100
 
 async function buildMain(dist: string, mainRoot = process.env.MAIN_ROOT!): Promise<void> {
   await Bun.write(`${dist}/page.js`, await buildBrowserBundle(`${HERE}/both-main-page.ts`, mainRoot))
@@ -46,7 +48,8 @@ async function note(name: string, problem: string, ms: number): Promise<void> {
   await appendFile(out, `${JSON.stringify({ engine, version: site.version, system, name, right: problem === "", ms: Math.round(ms), ...(problem && { problem: problem.slice(0, 1500) }) })}\n`)
   if (problem) console.log(engine, system, "WRONG", name, problem.slice(0, 700))
 }
-await site.call("boot", { storage: "opfs" })
+const workers = Number(process.env.LAB_WORKERS ?? 1)
+await site.call("boot", { storage: "opfs", workers })
 const [, share, of] = /^(\d+)\/(\d+)$/.exec(wanted) ?? []
 /** Picks from all cases, so that those with Python or `git` are not all in one browser. */
 const isMine = (name: string, at: number): boolean => (of ? at % Number(of) === Number(share) - 1 : name.includes(wanted))
@@ -62,9 +65,20 @@ for (const { name, index } of terminals) {
   const started = performance.now()
   await note(name, await site.page.evaluate(`atTerminal(${index})`), performance.now() - started)
 }
-const state = await site.call<{ wrong: string[]; numbers: Record<string, number> }>("state")
+interface State { readonly wrong: string[]; readonly numbers: Readonly<Record<string, number>> }
+/** What the last terminal had needs a moment to end after it is closed. */
+async function settled(): Promise<State> {
+  const from = performance.now()
+  for (;;) {
+    const state = await site.call<State>("state")
+    if (!state.numbers.processes || performance.now() - from > SETTLED_MS) return state
+    await Bun.sleep(LOOK_MS)
+  }
+}
+const state = await settled()
+if (state.numbers.processes) await note("processes left", JSON.stringify(state), 0)
 if (state.wrong.length > 1 || (system === System.MAIN && state.wrong.length > 0)) await note("tables", JSON.stringify(state.wrong), 0)
-await appendFile(out, `${JSON.stringify({ engine, version: site.version, system, total, bad, numbers: state.numbers })}\n`)
+await appendFile(out, `${JSON.stringify({ engine, version: site.version, system, workers, total, bad, numbers: state.numbers })}\n`)
 console.log(engine, system, `${total - bad} of ${total} right`, JSON.stringify(state).slice(0, 400))
 await Promise.race([site.close(), Bun.sleep(5000)])
 process.exit(Number(bad > 0))

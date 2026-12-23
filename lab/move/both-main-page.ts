@@ -79,6 +79,6 @@ exposeTerminals(async (argv) => {
   talk.screen = { type: (bytes) => void terminal.write(bytes), resize: (rows, cols) => terminal.resize(cols, rows), close: () => terminal.close() }
   void terminal.output.pipeTo(new WritableStream({ write: talk.onOutput })).catch(() => {})
   const command = rt.spawn(argv[0]!, argv.slice(1), { cwd: "/work", env: ENV, terminal })
-  void command.result.catch((error: unknown) => talk.onOutput(new TextEncoder().encode(`[ended: ${String(error)}]`)))
-  return { talk, close: () => terminal.close() }
+  const ended = command.result.then(({ exit }) => exit, (error: unknown) => talk.onOutput(new TextEncoder().encode(`[ended: ${String(error)}]`)))
+  return { talk, ended, close: () => terminal.close() }
 })
