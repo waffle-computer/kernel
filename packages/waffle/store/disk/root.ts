@@ -1,6 +1,7 @@
 import { checksum, PAGE } from "../../kernel/core.ts"
 import { Damaged, Trouble, VolumeError } from "./damage.ts"
 import type { DiskFile } from "./disk-file.ts"
+import { isRecordThereFrom, isThereFrom } from "./flushes.ts"
 import { SEGMENT, writeAll } from "./space.ts"
 
 /** "WaffleFS" as it stands in the file. */
@@ -150,13 +151,6 @@ export function leadsToSame(a: Int32Array, b: Int32Array): boolean {
   return true
 }
 
-/**
- * So many commits lie between a new tree and what makes the old one useless. Safari and Firefox on Apple's systems do
- * not say in which order flushes reach the disk. As long as only the last few of them can be out of order, one of the
- * two trees is whole.
- */
-export const APART = 4
-
 /** Nothing can be opened from this place: it is blank or torn, or what its record leads to is not whole. */
 const NEVER = Infinity
 const otherThan = (place: number): number => 1 - place
@@ -196,10 +190,13 @@ export class Root {
     this.there = wordsOf(file)
     // When this goes on with the older one, commits soon take the blocks of the tree that the newest one leads to.
     if (newest)
-      this.safeFrom[placeOf(newest[R.GENERATION]!)] = leadsToSame(newest, words) ? APART : NEVER
+      this.safeFrom[placeOf(newest[R.GENERATION]!)] = leadsToSame(newest, words)
+        ? isThereFrom(0)
+        : NEVER
     else this.left = 2
     // The very first record of a volume can be as young as the second one. Any other was left alone when a newer one came.
-    if (older) this.safeFrom[placeOf(older[R.GENERATION]!)] = older[R.GENERATION] === 1 ? APART : 0
+    if (older)
+      this.safeFrom[placeOf(older[R.GENERATION]!)] = older[R.GENERATION] === 1 ? isThereFrom(0) : 0
   }
 
   /** Written, and no flush has returned since. */
@@ -284,8 +281,8 @@ export class Root {
     if (this.isWritten) {
       this.isWritten = false
       this.left--
-      // If this does not arrive, what was there before still counts. Where nothing was, it takes one flush more.
-      this.safeFrom[place] = this.flushes + (this.safeFrom[place] === NEVER ? APART : APART - 1)
+      const wentOverNothing = this.safeFrom[place] === NEVER
+      this.safeFrom[place] = (wentOverNothing ? isThereFrom : isRecordThereFrom)(this.flushes)
     }
     if (this.left > 0 || !this.isSafe(place)) return
     for (const then of this.settled.splice(0)) then()

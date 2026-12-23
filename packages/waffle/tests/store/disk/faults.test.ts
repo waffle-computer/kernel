@@ -10,7 +10,8 @@ import {
   ROOT_INO,
 } from "../../kernel/core.ts"
 import { Trouble, type VolumeError } from "../../../store/disk/damage.ts"
-import { APART, R, readRoot } from "../../../store/disk/root.ts"
+import { APART } from "../../../store/disk/flushes.ts"
+import { R, readRoot } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"

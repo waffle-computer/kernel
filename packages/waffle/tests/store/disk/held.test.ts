@@ -12,7 +12,8 @@ import {
   type StoreSizes as Sizes,
 } from "../../kernel/core.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
-import { APART, R, readRoot, readRoots } from "../../../store/disk/root.ts"
+import { APART } from "../../../store/disk/flushes.ts"
+import { R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Mounted as Opened } from "../mounted.ts"
