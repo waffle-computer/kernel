@@ -17,7 +17,7 @@ import {
 import { NameHints } from "../../browser/net/name-hints.ts"
 import type { NetworkEgress, NetResolve } from "../../browser/net/outbound.ts"
 import { Errno, Socket as K, newAddress, newReceived, SocketType } from "../core.ts"
-import { type Connection, type Outside, SocketError } from "./outside.ts"
+import { type Connection, type KnownNames, type Outside, SocketError } from "./outside.ts"
 
 export const DNS_PORT = 53
 /** Half of the time after which the C library asks again. */
@@ -31,26 +31,25 @@ const LENGTH_BYTES = 2
 const IDS = 0x10000
 const ignore = (): void => {}
 
-export class NameServer {
+class NameServer implements KnownNames {
   private readonly hints = new NameHints()
   /** Questions without an answer yet, and streams that are open. */
   private asked = 0
   private streams = 0
   private nextId = Math.floor(Math.random() * IDS)
-  private constructor(private readonly outside: Outside) {}
+  constructor(private readonly outside: Outside) {}
 
-  static async start(outside: Outside): Promise<NameServer> {
-    const server = new NameServer(outside)
+  async start(): Promise<this> {
+    const { outside } = this
     const { sockets } = outside
     const [datagrams, listener] = [await outside.socket(SocketType.DGRAM), await outside.socket()]
     for (const socket of [datagrams, listener])
       await outside.must(socket, (file) => sockets.bind(file, { ...newAddress(), port: DNS_PORT }))
     await outside.must(listener, (file) => sockets.listen(file, MOST_STREAMS))
-    void server.serveDatagrams(datagrams).catch(ignore)
-    void server.serveStreams(listener).catch(ignore)
-    return server
+    void this.serveDatagrams(datagrams).catch(ignore)
+    void this.serveStreams(listener).catch(ignore)
+    return this
   }
-  /** The names that `way` has heard this address for, the newest first. */
   namesOf(way: NetworkEgress, host: string): readonly string[] | undefined {
     return this.hints.names(way, host)
   }
@@ -192,3 +191,6 @@ function framed(message: Uint8Array): Uint8Array {
   bytes.set(message, LENGTH_BYTES)
   return bytes
 }
+
+/** Start the name server among the sockets of `outside`. */
+export const serveNames = (outside: Outside): Promise<KnownNames> => new NameServer(outside).start()

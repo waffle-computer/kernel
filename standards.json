@@ -130,7 +130,7 @@
             {
               "patterns": [
                 {
-                  "group": ["**/lab/**"],
+                  "regex": "^(\\.\\./)+lab/",
                   "message": "Import the kernel's core from kernel/core.ts, and in tests from tests/kernel/core.ts."
                 }
               ]

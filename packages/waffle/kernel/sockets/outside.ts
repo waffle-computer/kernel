@@ -32,7 +32,6 @@ import {
 } from "../core.ts"
 import { addedTo } from "../core-install.ts"
 import { Lookout } from "../events/lookout.ts"
-import type { NameServer } from "./names.ts"
 
 const CHUNK = 65536
 /** So much news is taken with the lock held once. */
@@ -102,6 +101,11 @@ export class Connection {
   }
 }
 
+/** Where the addresses came from that programs connect to. */
+export interface KnownNames {
+  /** The names that `way` has heard this address for, the newest first. */
+  namesOf(way: NetworkEgress, host: string): readonly string[] | undefined
+}
 export class Outside {
   readonly buffer = new Uint8Array(CHUNK)
   private readonly open = new Map<number, Connection>()
@@ -109,7 +113,7 @@ export class Outside {
   private woken: (() => void)[] = []
   /** Who can reach other computers, by the numbers that programs have. */
   private readonly ways = new Map<number, NetworkEgress>()
-  private names: Promise<NameServer> | undefined
+  private names: Promise<KnownNames> | undefined
   private readonly lookout: Lookout
   private isLookingAgain = false
   /** Its row may belong to another process from then on, so it leaves the tables alone. */
@@ -289,8 +293,7 @@ export class Outside {
    * answer questions for names, there is a name server from then on.
    */
   async gateway(way: NetworkEgress): Promise<number> {
-    if (way.resolve)
-      this.names ??= import("./names.ts").then(({ NameServer }) => NameServer.start(this))
+    if (way.resolve) this.names ??= import("./names.ts").then(({ serveNames }) => serveNames(this))
     await this.names
     const listener = await this.socket()
     const number = await this.on(listener, (file) => this.sockets.openGateway(file))
