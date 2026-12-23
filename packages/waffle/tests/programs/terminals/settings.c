@@ -91,8 +91,7 @@ static void changes_a_lot(void) {
   }
 }
 static void key_there(void) {
-  struct job job = start(changes_a_lot, OWN_GROUP);
-  to_foreground(job.pid);
+  struct job job = start_in_front(changes_a_lot);
   for (int at = 0; at < WAY_COUNT; at++) {
     said(job);
     put(master, "\003");

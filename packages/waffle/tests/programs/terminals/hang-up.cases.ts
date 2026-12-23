@@ -36,9 +36,14 @@ const cases: readonly Case[] = [
       "read the end, write EIO",
       "TCGETS EIO, TCSETS EIO, TIOCGWINSZ EIO, TIOCSWINSZ EIO",
       "TIOCGPGRP EIO, TIOCSPGRP ENOTTY, TCFLSH EIO, TCSBRK EIO",
-      "open EIO, isatty 0",
+      "open EIO",
       "status 0",
     ),
+  },
+  {
+    name: "isatty after a hang-up",
+    script: "hang-up isatty; echo status $?",
+    out: lines("before 1, after 0", "status 0"),
   },
   {
     name: "a hang-up ends a write that waits",

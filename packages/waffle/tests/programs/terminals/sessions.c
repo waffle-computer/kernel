@@ -28,7 +28,8 @@ static void tells_where(void) {
   snprintf(line, sizeof line, "group %s, session %s", getpgrp() == getppid() ? "of the parent" : "another", getsid(0) == getppid() ? "of the parent" : "another");
   say(line);
   hear();
-  snprintf(line, sizeof line, "setsid %d, group %d, session %d", setsid() == getpid(), getpgrp() == getpid(), getsid(0) == getpid());
+  int is_new = setsid() == getpid();
+  snprintf(line, sizeof line, "setsid %d, group %d, session %d", is_new, getpgrp() == getpid(), getsid(0) == getpid());
   say(line);
   hear();
 }

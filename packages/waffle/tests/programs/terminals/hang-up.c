@@ -111,7 +111,15 @@ static void afterwards(void) {
   printf(", TCFLSH %s", did(tcflush(slave, TCIFLUSH)));
   printf(", TCSBRK %s\n", did(tcdrain(slave)));
   int again = open(slave_name, O_RDWR | O_NOCTTY);
-  printf("open %s, isatty %d\n", did(again), isatty(slave));
+  printf("open %s\n", did(again));
+}
+
+/* It is no terminal any more. */
+static void is_none(void) {
+  open_pair();
+  printf("before %d", isatty(slave));
+  leave();
+  printf(", after %d\n", isatty(slave));
 }
 
 /* A write that waits for room ends. */
@@ -149,7 +157,7 @@ static void slave_leaves(void) {
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"waiting", waiting},       {"two", two},       {"with-handler", with_handler},
-      {"afterwards", afterwards}, {"writer", writer}, {"slave-leaves", slave_leaves},
+      {"afterwards", afterwards}, {"isatty", is_none}, {"writer", writer}, {"slave-leaves", slave_leaves},
       {0},
   };
   return play(count, args, scenes);

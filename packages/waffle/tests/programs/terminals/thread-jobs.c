@@ -126,8 +126,7 @@ static void *reads_on(void *none) {
 }
 static void has_a_reader(void) { pthread_join(begun(reads_on), NULL); }
 static void parked_there(void) {
-  struct job job = start(has_a_reader, OWN_GROUP);
-  to_foreground(job.pid);
+  struct job job = start_in_front(has_a_reader);
   until_in(job, "reads");
   rest(AT_REST_MS);
   send_to_group(job.pid, SIGSTOP);

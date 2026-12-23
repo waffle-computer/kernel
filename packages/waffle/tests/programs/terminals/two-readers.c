@@ -156,11 +156,9 @@ static void reads_with_ttin(void) {
   reads();
 }
 static void moved_away(void) {
-  struct job first = start(reads_with_ttin, OWN_GROUP);
-  to_foreground(first.pid);
+  struct job first = start_in_front(reads_with_ttin);
   until_in(first, "reads");
-  struct job second = start(reads, OWN_GROUP);
-  to_foreground(second.pid);
+  struct job second = start_in_front(reads);
   until_in(second, "reads");
   put(master, "one\n");
   printf("in the background: %s\n", said(first));
@@ -171,13 +169,11 @@ static void moved_away(void) {
 }
 static void moved(void) { in_session(moved_away); }
 static void stopped_away(void) {
-  struct job first = start(reads, OWN_GROUP);
-  to_foreground(first.pid);
+  struct job first = start_in_front(reads);
   until_in(first, "reads");
   send_to_group(first.pid, SIGSTOP);
   puts(stop_of(first.pid));
-  struct job second = start(reads, OWN_GROUP);
-  to_foreground(second.pid);
+  struct job second = start_in_front(reads);
   until_in(second, "reads");
   put(master, "one\n");
   printf("the second: %s\n", said(second));

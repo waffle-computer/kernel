@@ -88,8 +88,7 @@ static void hears_keys(void) {
   say(line);
 }
 static void keys_there(void) {
-  struct job job = start(hears_keys, OWN_GROUP);
-  to_foreground(job.pid);
+  struct job job = start_in_front(hears_keys);
   until_in(job, "here");
   put(master, "a\003");
   printf("echo %s\n", exactly(master, 2));
@@ -124,8 +123,7 @@ static void hears_all(void) {
   say(all);
 }
 static void at_once_there(void) {
-  struct job job = start(hears_all, OWN_GROUP);
-  to_foreground(job.pid);
+  struct job job = start_in_front(hears_all);
   until_in(job, "here");
   put(master, "a\003\003b\034\032Z\n");
   printf("the line: %s", said(job));

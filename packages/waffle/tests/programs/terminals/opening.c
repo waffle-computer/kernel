@@ -79,7 +79,11 @@ static void names(void) {
   printf(", something in it %s\n", opened(directory, O_RDWR));
   printf("a number that isn't there %s", opened("/dev/pts/9999", O_RDWR));
   printf(", no number %s\n", opened("/dev/pts/x", O_RDWR));
-  printf("ttyname %d\n", ttyname(slave) && strcmp(ttyname(slave), slave_name) == 0);
+}
+static void own_name(void) {
+  open_pair();
+  const char *name = ttyname(slave);
+  printf("%s\n", name && strcmp(name, slave_name) == 0 ? "its name" : "another one");
 }
 
 /* What it was opened for is all it can do, and flags belong to the open file. */
@@ -91,13 +95,6 @@ static void directions(void) {
   printf(", read %s\n", got(in));
   printf("O_WRONLY: read %s", got(out));
   printf(", write %s\n", put(out, "x"));
-  static const int ways[] = {O_RDONLY, O_WRONLY, O_RDWR};
-  static const char *const names_of[] = {"O_RDONLY", "O_WRONLY", "O_RDWR"};
-  for (int at = 0; at < 3; at++) {
-    int fd = ioctl(master, TIOCGPTPEER, ways[at] | O_NOCTTY);
-    printf("TIOCGPTPEER %s: %s, flags as asked %d", names_of[at], did(fd), (fcntl(fd, F_GETFL) & O_ACCMODE) == ways[at]);
-    printf(", write %s\n", put(fd, "x"));
-  }
   int fd = another_slave(O_RDWR | O_APPEND | O_NONBLOCK), same = dup(fd);
   int flags = fcntl(fd, F_GETFL);
   printf("O_APPEND %d, O_NONBLOCK %d", (flags & O_APPEND) != 0, (flags & O_NONBLOCK) != 0);
@@ -105,6 +102,18 @@ static void directions(void) {
   flags = fcntl(same, F_GETFL);
   printf(", taken away, the copy has them: %d %d\n", (flags & O_APPEND) != 0, (flags & O_NONBLOCK) != 0);
   printf("lseek %s\n", did((int)lseek(slave, 0, SEEK_CUR)));
+}
+
+/* The master can open the other end without a name, and says how. */
+static void peers(void) {
+  open_pair();
+  static const int ways[] = {O_RDONLY, O_WRONLY, O_RDWR};
+  static const char *const names_of[] = {"O_RDONLY", "O_WRONLY", "O_RDWR"};
+  for (int at = 0; at < 3; at++) {
+    int fd = ioctl(master, TIOCGPTPEER, ways[at] | O_NOCTTY);
+    printf("TIOCGPTPEER %s: %s, flags as asked %d", names_of[at], did(fd), (fcntl(fd, F_GETFL) & O_ACCMODE) == ways[at]);
+    printf(", write %s\n", put(fd, "x"));
+  }
 }
 
 /* A name is in the folder as long as its terminal is there. */
@@ -130,7 +139,7 @@ static void listed(void) {
 
 int main(int count, char **args) {
   static const struct scene scenes[] = {
-      {"no-terminal", no_terminal}, {"dev-tty", dev_tty}, {"locked", locked}, {"names", names}, {"directions", directions}, {"listed", listed}, {0},
+      {"no-terminal", no_terminal}, {"dev-tty", dev_tty}, {"locked", locked}, {"names", names}, {"ttyname", own_name}, {"directions", directions}, {"peers", peers}, {"listed", listed}, {0},
   };
   return play(count, args, scenes);
 }

@@ -101,8 +101,7 @@ static void key_there(void) {
   flow_keys(slave, 1);
   put(master, "\023");
   until_stopped();
-  struct job job = start(writes_through, OWN_GROUP);
-  to_foreground(job.pid);
+  struct job job = start_in_front(writes_through);
   until_in(job, "writes");
   put(master, "\003");
   printf("%s", said(job));

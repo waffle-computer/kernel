@@ -41,7 +41,6 @@ const cases: readonly Case[] = [
       "read: EIO",
       "write: EIO",
       "TCSETS: EIO",
-      "TIOCSPGRP: ENOTTY",
       "a write that ignores SIGTTOU: ok",
       "then no more",
       "status 0",
@@ -66,7 +65,6 @@ const cases: readonly Case[] = [
     script: "background output; echo status $?",
     out: lines(
       "writes: ok, exited with 0",
-      "resizes: ok, exited with 0",
       "writes: stopped by 22, ok, exited with 0",
       "changes: stopped by 22, ok, exited with 0",
       "flushes: stopped by 22, ok, exited with 0",
@@ -96,6 +94,17 @@ const cases: readonly Case[] = [
     out: lines('stopped by 21, SIGCONT, EINTR, "line\\n"', "exited with 0", "status 0"),
   },
   {
+    name: "a new size from the background",
+    script: "background size; echo status $?",
+    out: lines("resizes: ok, exited with 0", "status 0"),
+  },
+  {
+    name: "an orphan can't take the foreground",
+    script: "background orphan-takes; echo status $?",
+    out: lines("exited with 0", "EIO", "status 0"),
+    fails: { linux: "Linux says ENOTTY there, and docs/host-abi.md says EIO, as POSIX does" },
+  },
+  {
     name: "a terminal of nobody's session asks for no job control",
     script: "background foreign; echo status $?",
     out: lines(
@@ -112,7 +121,7 @@ const cases: readonly Case[] = [
     out: lines(
       "the leader: group 1, session 1",
       "a child: group of the parent, session of the parent",
-      "then: setsid 1, group 0, session 0",
+      "then: setsid 1, group 1, session 1",
       "seen by its parent: group 1, session 1",
       "exited with 0",
       "status 0",

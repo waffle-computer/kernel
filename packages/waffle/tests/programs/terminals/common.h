@@ -104,7 +104,7 @@ static inline const char *error_name(int error) {
       {0, "ok"},          {EACCES, "EACCES"}, {EAGAIN, "EAGAIN"}, {EBADF, "EBADF"},   {EBUSY, "EBUSY"},     {ECHILD, "ECHILD"},
       {EEXIST, "EEXIST"}, {EFAULT, "EFAULT"}, {EINTR, "EINTR"},   {EINVAL, "EINVAL"}, {EIO, "EIO"},         {ELOOP, "ELOOP"},
       {EMFILE, "EMFILE"}, {ENOENT, "ENOENT"}, {ENOSPC, "ENOSPC"}, {ENOSYS, "ENOSYS"}, {ENOTDIR, "ENOTDIR"}, {ENOTTY, "ENOTTY"},
-      {ENXIO, "ENXIO"},   {EPERM, "EPERM"},   {EROFS, "EROFS"},   {ESRCH, "ESRCH"},
+      {ENXIO, "ENXIO"},   {EPERM, "EPERM"},   {EROFS, "EROFS"},   {ESPIPE, "ESPIPE"}, {ESRCH, "ESRCH"},
   };
   for (size_t at = 0; at < sizeof known / sizeof *known; at++)
     if (known[at].error == error) return known[at].name;
@@ -177,14 +177,17 @@ static inline const char *outcome(int status) {
   else snprintf(all, TEXT_BYTES, "continued");
   return all;
 }
+static const char *const NO_NEWS = "nothing";
 static inline const char *news_with(pid_t pid, int flags) {
-  int status = 0;
-  while (waitpid(pid, &status, flags) < 0)
-    if (errno != EINTR) return error_name(errno);
+  int status = 0, end = now_ms() + PATIENCE_MS;
+  for (pid_t who; (who = waitpid(pid, &status, flags | WNOHANG)) != pid; rest(1)) {
+    if (who < 0 && errno != EINTR) return error_name(errno);
+    if (now_ms() > end) return NO_NEWS;
+  }
   return outcome(status);
 }
 static inline const char *news_of(pid_t pid) { return news_with(pid, WUNTRACED); }
-/* A child that has ended has given its number back, so nothing may be sent to it any more. */
+/* A child that has ended has given its number back, so nothing may be sent to it any more. One that says nothing is there. */
 static inline const char *stop_of(pid_t pid) {
   const char *news = news_of(pid);
   if (strncmp(news, "stopped", 7) == 0) return news;
@@ -301,6 +304,8 @@ enum { OWN_GROUP = 0, SAME_GROUP = -1 };
 static int up = -1, down = -1;
 /* A job has the slave, but the master only when this is set, so that others can hang up. */
 static int lends_master;
+static int waits_for_front;
+static inline void hear(void);
 static inline struct job start(void (*work)(void), pid_t group) {
   int said[2], heard[2];
   if (pipe(said) != 0 || pipe(heard) != 0) give_up("pipe");
@@ -314,6 +319,7 @@ static inline struct job start(void (*work)(void), pid_t group) {
     up = said[1];
     down = heard[0];
     if (group != SAME_GROUP && setpgid(0, group) != 0) give_up("setpgid");
+    if (waits_for_front) hear();
     work();
     fflush(stdout);
     _exit(0);
@@ -371,10 +377,15 @@ static inline void until_in(struct job job, const char *what) {
   }
   until_waits(job.pid);
 }
+/* One that doesn't end by itself is ended, so that the lines after it still show something. */
 static inline const char *end_of(struct job job) {
   close(job.from);
   close(job.to);
-  return news_with(job.pid, 0);
+  const char *news = news_with(job.pid, 0);
+  if (news != NO_NEWS) return news;
+  send_to(job.pid, SIGKILL);
+  news_with(job.pid, 0);
+  return "it had to be killed";
 }
 
 /* A new session whose terminal is a new pair. Its leader is in the foreground, and alone has the master. */
@@ -389,8 +400,9 @@ static inline void in_session(void (*work)(void)) {
     _exit(0);
   }
   close_pair();
-  const char *news = news_of(leader);
-  if (strcmp(news, "exited with 0") != 0) printf("the leader %s\n", news);
+  int status = 0;
+  while (waitpid(leader, &status, WUNTRACED) < 0 && errno == EINTR) continue;
+  if (status != 0) printf("the leader %s\n", outcome(status));
 }
 /* Any process of the session may do this, and isn't stopped for it. */
 static inline void to_foreground(pid_t group) {
@@ -400,6 +412,16 @@ static inline void to_foreground(pid_t group) {
   sigprocmask(SIG_BLOCK, &only, &before);
   if (tcsetpgrp(slave, group) != 0) give_up("tcsetpgrp");
   sigprocmask(SIG_SETMASK, &before, NULL);
+}
+
+/* A job of its own that begins when it is in the foreground. */
+static inline struct job start_in_front(void (*work)(void)) {
+  waits_for_front = 1;
+  struct job job = start(work, OWN_GROUP);
+  waits_for_front = 0;
+  to_foreground(job.pid);
+  tell(job);
+  return job;
 }
 
 static inline void handle(int signal, void (*handler)(int), int flags) {

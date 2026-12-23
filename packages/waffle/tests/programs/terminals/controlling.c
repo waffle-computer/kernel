@@ -235,6 +235,7 @@ static void after_hang_up(void) {
 
 /* A new size is told to the foreground, once, and the same size to nobody. */
 static void size_there(void) {
+  hold(SIGTTOU);
   struct job front = start(listens, OWN_GROUP), back = start(listens, OWN_GROUP);
   said(front);
   said(back);

@@ -96,15 +96,31 @@ static void orphan(void) {
   say(got(slave));
   say(put(slave, "x"));
   say(did(tcsetattr(slave, TCSANOW, &modes)));
-  say(did(tcsetpgrp(slave, getpgrp())));
   signal(SIGTTOU, SIG_IGN);
   say(put(slave, "x"));
 }
+static void takes_the_front(void) {
+  up = orphan_line[1];
+  close(orphan_word[1]);
+  char what;
+  read(orphan_word[0], &what, 1);
+  say(did(tcsetpgrp(slave, getpgrp())));
+}
+static void (*orphans_work)(void) = orphan;
 static void has_an_orphan(void) {
   if (checked(copy()) == 0) {
-    orphan();
+    orphans_work();
     _exit(0);
   }
+}
+static void taking_orphan(void) {
+  orphans_work = takes_the_front;
+  if (pipe(orphan_line) != 0 || pipe(orphan_word) != 0) give_up("pipe");
+  struct job parent = start(has_an_orphan, OWN_GROUP);
+  puts(end_of(parent));
+  close(orphan_line[1]);
+  write(orphan_word[1], "g", 1);
+  printf("%s\n", line_within(orphan_line[0], PATIENCE_MS));
 }
 static void orphaned(void) {
   local_modes(slave, TOSTOP, 0);
@@ -113,7 +129,7 @@ static void orphaned(void) {
   puts(end_of(parent));
   close(orphan_line[1]);
   write(orphan_word[1], "g", 1);
-  static const char *const calls[] = {"read", "write", "TCSETS", "TIOCSPGRP", "a write that ignores SIGTTOU"};
+  static const char *const calls[] = {"read", "write", "TCSETS", "a write that ignores SIGTTOU"};
   for (size_t at = 0; at < sizeof calls / sizeof *calls; at++) printf("%s: %s\n", calls[at], line_within(orphan_line[0], PATIENCE_MS));
   printf("then %s\n", line_within(orphan_line[0], PATIENCE_MS));
 }
@@ -225,9 +241,10 @@ static void goes_through(void (*work)(void)) {
   for (const char *more; strcmp(more = said(job), "no more") != 0;) printf(", %s", more);
   printf(", %s\n", end_of(job));
 }
+/* A new size is no change that the background has to ask for. */
+static void new_size(void) { goes_through(resizes); }
 static void output(void) {
   goes_through(writes);
-  goes_through(resizes);
   local_modes(slave, TOSTOP, 0);
   stops_until_foreground(writes);
   local_modes(slave, TOSTOP, 0);
@@ -256,8 +273,7 @@ static void reads_prepared(void) {
 }
 static void suspended_with(const char *name, void (*how)(void)) {
   prepare = how;
-  struct job job = start(reads_prepared, OWN_GROUP);
-  to_foreground(job.pid);
+  struct job job = start_in_front(reads_prepared);
   until_in(job, "reads");
   put(master, "\032");
   printf("%s: %s", name, stop_of(job.pid));
@@ -315,17 +331,19 @@ SESSION(handled, read_handled)
 SESSION(restarted, read_restarted)
 SESSION(deaf, read_deaf)
 SESSION(orphans, orphaned)
+SESSION(orphan_takes, taking_orphan)
 SESSION(poll_there, polled)
 SESSION(group, whole_group)
 SESSION(changes_there, output)
 SESSION(foreign, another_terminal)
 SESSION(stop_key, suspended)
 SESSION(cont, cont_handled)
+SESSION(size, new_size)
 
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"read", stops},     {"handled", handled}, {"restarted", restarted},  {"deaf", deaf},       {"orphan", orphans},
-      {"poll", poll_there}, {"group", group},     {"output", changes_there}, {"foreign", foreign}, {"stop-key", stop_key}, {"cont", cont}, {0},
+      {"poll", poll_there}, {"group", group},     {"output", changes_there}, {"foreign", foreign}, {"stop-key", stop_key}, {"cont", cont}, {"size", size}, {"orphan-takes", orphan_takes}, {0},
   };
   return play(count, args, scenes);
 }
