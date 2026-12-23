@@ -6,6 +6,7 @@ import { LANES } from "../../packages/waffle/kernel/lane/runners.ts"
 import { P } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import type { SlotCounts } from "../../packages/waffle/kernel/worker/slots.ts"
 import { GUEST_NAMES } from "../../packages/waffle/tests/kernel/guest-names.ts"
+import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { type StormPlan, storm } from "./storm.ts"
 import { SuspendableLocks } from "./suspendable-locks.ts"
 
@@ -22,7 +23,7 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     system = undefined
     const started = performance.now()
     locks = new SuspendableLocks()
-    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...options })
+    system = await System.boot({ guests: GUEST_NAMES, locks, onNeedsReload: ({ message }) => console.error(message), ...pageCore, ...options })
     return performance.now() - started
   },
   async disk() {

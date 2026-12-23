@@ -31,6 +31,8 @@ export const buildOf =
   (core: InRust, bytesOf: BytesOf): BytesOf =>
   (file) =>
     bytesOf(`${FOLDERS[core]}/${file}`)
+/** What a page loads, below the folder with all builds. */
+export const FOLDER_FOR_PAGES = FOLDERS[Core.RUST]
 export const FILES: readonly string[] = Object.values(FOLDERS).flatMap((folder) =>
   MODULES.map((file) => `${folder}/${file}`),
 )

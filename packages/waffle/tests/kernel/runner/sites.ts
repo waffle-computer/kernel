@@ -3,6 +3,8 @@ import { cp } from "node:fs/promises"
 import { join } from "node:path"
 import type { BunPlugin } from "bun"
 import { Kernel } from "./names.ts"
+import { copyCore } from "../core/files.ts"
+import { FOLDER_FOR_PAGES } from "../core/builds.ts"
 import { LAB, PACKAGE } from "./places.ts"
 import { buildTodaySite } from "./today.ts"
 
@@ -66,12 +68,35 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
 
 /** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
 const CHECKED = { LOCK_CHECKS: "true" }
-export async function buildSite(site: Site, out: string, isChecked = false): Promise<void> {
+const MODULES = "core"
+/** `hosts/page-core.ts` gets the core from there. */
+const CORE_PLACE = `/${MODULES}/${FOLDER_FOR_PAGES}`
+const WITH_RUST = { CORE_PLACE: JSON.stringify(CORE_PLACE) }
+export interface SiteOptions {
+  readonly isChecked?: boolean
+  /** A folder that `scripts/build-kernel.ts` has made. The kernel of the page then has the core in Rust. */
+  readonly modules?: string | undefined
+}
+export async function buildSite(
+  site: Site,
+  out: string,
+  { isChecked = false, modules }: SiteOptions = {},
+): Promise<void> {
   if (site === Site.Today) return buildTodaySite(out)
   const entries = Object.entries(ENTRIES[site]())
-  const define = isChecked ? CHECKED : {}
+  // This one tries both cores, and its suites bring the modules.
+  const getsRust = modules !== undefined && site !== Site.Core
+  const define = { ...(isChecked && CHECKED), ...(getsRust && WITH_RUST) }
   await Promise.all(entries.map(([name, source]) => bundle(source, join(out, name), define)))
   await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))
+  if (!getsRust) return
+  await copyCore(join(out, MODULES), modules)
+  await mustAskForRust(out)
+}
+/** A page that knows nothing of the core in Rust would have the other one, and nobody would notice. */
+export async function mustAskForRust(out: string): Promise<void> {
+  const page = await Bun.file(join(out, "page.js")).text()
+  if (!page.includes(CORE_PLACE)) throw new Error(`${out}: this page can't have the core in Rust`)
 }
 
 const receipts: BunPlugin = {

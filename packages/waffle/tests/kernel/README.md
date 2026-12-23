@@ -99,6 +99,7 @@ Each case runs as it is, with a shared memory and with a disk. Both answers must
 bun scripts/build-kernel.ts /tmp/core                                           # the Rust modules, as they are and for tests
 LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts compare bun "onto another"   # some cases, in seconds
 LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts contract,compare bun,browsers   # everything
+LAB_CORE_MODULES=/tmp/core LAB_CORE=rust bun tests/kernel/run.ts scripts webkit    # any other suite, on pages with the core in Rust
 ```
 
 - Use lengths and numbers that are not round. A mistake with the last byte of an odd length stays hidden behind even ones.
@@ -156,6 +157,7 @@ bun tests/kernel/run.ts speed chromium new before=COMMIT after=COMMIT       # tw
 bun tests/kernel/run.ts speed chromium new before=COMMIT clear stat         # only rows with one of these words
 bun tests/kernel/run.ts speed chromium new before=COMMIT long --minutes 60  # finds smaller losses
 bun tests/kernel/run.ts speed chromium new before=today                     # is a row slower than on today's kernel?
+LAB_CORE=rust bun tests/kernel/run.ts speed chromium new before=COMMIT      # both sides with the core in Rust, each with its own
 ```
 
 | Form  | Finds a loss of | Ends within                                  |

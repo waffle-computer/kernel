@@ -74,6 +74,7 @@ export const ROWS: readonly Row[] = [
     turnsToday: 4,
     body: "echo hello | cat | cat | wc -c >/dev/null",
   },
+  { name: "fork in a shell", stage: Stage.Warm, turns: 200, turnsToday: 4, body: "(:)" },
   {
     name: `cp -r, ${FILES} files`,
     stage: Stage.Warm,
