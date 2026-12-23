@@ -15,7 +15,8 @@ const FREE_MS = 0.02
 const HELD_MS = 0.05
 
 function pass(ms: number): void {
-  for (const end = performance.now() + ms; performance.now() < end;) Atomics.pause()
+  const end = performance.now() + ms
+  while (performance.now() < end);
 }
 addEventListener("message", ({ data: { memory, at, state } }: MessageEvent<Rivalry>) => {
   const { mutex } = new Kernel(memory, at, RIVAL)

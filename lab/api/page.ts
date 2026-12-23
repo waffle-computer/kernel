@@ -1,6 +1,8 @@
 /** An application's page: it makes a runtime on the new kernel and uses nothing but its calls. */
-import type { KernelRuntime, Machine, StartMachine } from "../../packages/waffle/kernel/page/api/page.ts"
+import type { KernelRuntime } from "../../packages/waffle/kernel/page/api/page.ts"
 import { createRuntime } from "../../packages/waffle/kernel/page/api/start.ts"
+import { forget, step, whereabouts } from "./trace.ts"
+import { writes } from "./writes-page.ts"
 
 const SH = "/usr/bin/dash"
 const MIB = 1024 * 1024
@@ -12,21 +14,6 @@ const textOf = (bytes: Uint8Array): string => decoder.decode(bytes)
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 let runtime: KernelRuntime
-/** For a look at the tables when something hangs: the last two, as one case has two runtimes one after the other. */
-const machines: Machine[] = []
-const start: StartMachine = async (options, onError) => {
-  const { startMachine } = await import("../../packages/waffle/kernel/page/own/machine.ts")
-  step("start")
-  const machine = await startMachine(options, onError)
-  step("started")
-  machines.splice(0, machines.length - 1)
-  machines.push(machine)
-  return machine
-}
-/** How far a case has got, and when, in ms. */
-const steps: string[] = []
-const step = (name: string): void => void steps.push(`${name} ${Math.round(performance.now())}`)
-const whereabouts = (): unknown => ({ now: Math.round(performance.now()), steps, tables: machines.map(({ kernel }) => kernel.describe()) })
 const KILLS = 40
 const sh = (script: string, options = {}) => runtime.run(SH, ["-c", script], { env: { PATH: "/usr/bin:/bin" }, ...options })
 
@@ -129,8 +116,7 @@ const cases: Record<string, () => Promise<unknown>> = {
 async function twice(): Promise<unknown> {
   const name = `api-${Math.random()}`
   const options = { filesystem: { storage: "opfs", name } } as const
-  steps.length = 0
-  const first = createRuntime(options, start)
+  const first = createRuntime(options)
   await first.filesystem.writeFile("/kept", "before")
   step("written")
   first.onDispose(async () => {
@@ -141,7 +127,7 @@ async function twice(): Promise<unknown> {
   const endless = first.run(SH, ["-c", "while :; do :; done"]).then(() => "it ended", messageOf)
   await first.dispose()
   step("first over")
-  const second = createRuntime(options, start)
+  const second = createRuntime(options)
   const kept = [await second.filesystem.readText("/kept"), await second.filesystem.readText("/last")]
   step("read")
   await second.dispose()
@@ -151,7 +137,7 @@ async function twice(): Promise<unknown> {
 /** How long a page's first command takes, and the next ones: milliseconds. */
 async function times(): Promise<unknown> {
   const from = performance.now()
-  runtime = createRuntime({}, start)
+  runtime = createRuntime({})
   await sh("echo hi")
   const first = performance.now() - from
   const next: number[] = []
@@ -164,8 +150,10 @@ async function times(): Promise<unknown> {
 }
 Object.assign(globalThis, {
   lab: (name: string): Promise<unknown> => {
-    if (name === "tables") return Promise.resolve(whereabouts())
+    if (name === "tables") return whereabouts()
+    forget()
     if (name === "times") return times()
+    if (name === "writes") return writes()
     return name === "twice" ? twice() : cases[name]!()
   },
 })
