@@ -23,6 +23,10 @@ export type Verdict = (typeof Verdict)[keyof typeof Verdict]
 const LIKELY = 1.3
 /** A large difference doesn't have to be known as well as a small one. */
 const PART_OF_DIFFERENCE = 1 / 2
+/** Fewer rounds often look alike by accident, and then seem to be known well. */
+const FEWEST_ROUNDS = 12
+/** Of the logarithm. A difference by more than half is no accident, also after a few rounds. */
+const LARGE = 0.5
 const MINUTE_MS = 60_000
 
 /** How many times as long as before, and the standard error of that. */
@@ -47,7 +51,7 @@ export interface Compared {
 }
 export interface Comparison {
   readonly rows: readonly Compared[]
-  /** Those that a loss of the wanted share could have escaped, because the time was over. */
+  /** Those without a difference where the wanted share could have escaped, because the time was over. */
   readonly unknown: readonly Compared[]
   readonly seconds: number
   readonly loads: readonly [least: number, most: number]
@@ -82,6 +86,7 @@ export class RowSeries {
   }
   isDone(share: number): boolean {
     const found = this.used.estimate()
+    if (found.rounds < FEWEST_ROUNDS && Math.abs(found.mean) < LARGE) return false
     return (
       visibleTo(found) <= Math.max(Math.log1p(share), Math.abs(found.mean) * PART_OF_DIFFERENCE)
     )
@@ -113,7 +118,7 @@ export type Pair<T> = readonly [before: T, after: T]
 /** What one round has measured, by the name of the row. */
 export type Round = ReadonlyMap<string, Pair<readonly Sample[]>>
 /** How often a page runs each row that wants a warm one. */
-const PASSES = 12
+export const Passes = { Usual: 12, WithToday: 2 } as const
 /** The rows of a new page scatter most and take the least time, so they get so many rounds for one with all rows. */
 const NEW_PAGES = 3
 
@@ -123,6 +128,7 @@ export async function compare(
   browsers: Pair<Pair<Visitor>>,
   rows: readonly Row[],
   aim: Aim,
+  passes: number,
   report: (round: Round) => void,
 ): Promise<Comparison> {
   const all = rows.map((row) => new RowSeries(row))
@@ -137,6 +143,7 @@ export async function compare(
     const round = await runRound(
       pair,
       wanted.map(({ row }) => row),
+      passes,
     )
     report(round)
     for (const series of wanted) series.add(round.get(series.row.name)!)
@@ -145,7 +152,9 @@ export async function compare(
   }
   return {
     rows: all.map((series) => series.result()),
-    unknown: open.map((series) => series.result()),
+    unknown: open
+      .map((series) => series.result())
+      .filter(({ verdict }) => verdict === Verdict.Same),
     seconds: (performance.now() - started) / 1000,
     loads: [Math.min(...loads), Math.max(...loads)],
   }
@@ -156,7 +165,7 @@ function wantedIn(count: number, open: readonly RowSeries[]): readonly RowSeries
   const onNewPage = open.filter(({ row }) => row.stage !== Stage.Warm)
   return onNewPage.length > 0 ? onNewPage : open
 }
-async function runRound(pair: Pair<Visitor>, rows: readonly Row[]): Promise<Round> {
+async function runRound(pair: Pair<Visitor>, rows: readonly Row[], passes: number): Promise<Round> {
   const round = new Map(rows.map(({ name }) => [name, [[], []] as Pair<Sample[]>]))
   const both = <T>(work: (visitor: Visitor) => Promise<T>): Promise<[T, T]> =>
     Promise.all([work(pair[0]), work(pair[1])])
@@ -171,7 +180,7 @@ async function runRound(pair: Pair<Visitor>, rows: readonly Row[]): Promise<Roun
   const warm = rows.filter(({ stage }) => stage === Stage.Warm)
   if (warm.length === 0) return round
   await both((visitor) => visitor.warmUp(warm))
-  for (let pass = 0; pass < PASSES; pass++)
+  for (let pass = 0; pass < passes; pass++)
     for (const row of warm) add(row, await both((visitor) => visitor.measure(row)))
   return round
 }

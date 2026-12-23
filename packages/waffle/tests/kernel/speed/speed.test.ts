@@ -3,7 +3,6 @@ import { describe, expect, test } from "bun:test"
 import { type Compared, SHORT, RowSeries, Verdict } from "./comparison.ts"
 import { requestFrom } from "./request.ts"
 import { ROWS } from "./rows.ts"
-import { FEWEST_ROUNDS } from "./statistics.ts"
 
 const ROW = ROWS[0]!
 const MOST_ROUNDS = 500
@@ -47,8 +46,14 @@ describe("rounds", () => {
   test("a large loss needs few rounds", () => {
     const { verdict, rounds, used } = comparison(3, dice(7))
     expect(verdict).toBe(Verdict.Slower)
-    expect(rounds).toBeLessThanOrEqual(2 * FEWEST_ROUNDS)
+    expect(rounds).toBeLessThan(12)
     expect(used.ratio).toBeCloseTo(3, 0)
+  })
+  test("too few rounds say nothing", () => {
+    const series = new RowSeries(ROW)
+    series.add([[{ cpu: 1, ms: 1 }], [{ cpu: 9, ms: 9 }]])
+    expect(series.isDone(SHORT.share)).toBe(false)
+    expect(series.result().verdict).toBe(Verdict.Same)
   })
   test("waiting counts, though no Worker uses time for it", () => {
     const { verdict, used, passed } = comparison(1, dice(7), 1)

@@ -116,10 +116,10 @@ bun tests/kernel/run.ts speed chromium new before=COMMIT long --minutes 60  # fi
 bun tests/kernel/run.ts speed chromium new before=today                     # is a row slower than on today's kernel?
 ```
 
-| Form  | Finds a loss of | Ends within                                     |
-| ----- | --------------- | ----------------------------------------------- |
-| short | 10%             | 5 minutes for each engine                       |
-| long  | 3%              | LONGTIME |
+| Form  | Finds a loss of | Ends within               |
+| ----- | --------------- | ------------------------- |
+| short | 10%             | 5 minutes for each engine |
+| long  | 3%              | LONGTIME                  |
 
 It prints this. Here a commit is compared with the same one in which every program takes 10% longer:
 

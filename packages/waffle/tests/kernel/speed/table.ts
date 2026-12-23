@@ -44,11 +44,12 @@ const cellsOf = (one: Compared): string[] => [
 ]
 const ratioOf = ({ ratio, error }: Ratio): string => `${ratio.toFixed(3)} ± ${error.toFixed(3)}`
 const UNITS = [
+  { name: "s", ms: 1000 },
   { name: "ms", ms: 1 },
   { name: "µs", ms: 1e-3 },
   { name: "ns", ms: 1e-6 },
 ] as const
 function timeOf(ms: number): string {
-  const unit = UNITS.find((one) => ms >= one.ms) ?? UNITS[2]
+  const unit = UNITS.find((one) => ms >= one.ms) ?? UNITS[3]
   return `${(ms / unit.ms).toPrecision(3)} ${unit.name}`
 }
