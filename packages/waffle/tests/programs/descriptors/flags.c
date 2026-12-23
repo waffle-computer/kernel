@@ -1,6 +1,7 @@
 /* What two descriptors share when one is a copy of the other: where they are, their flags, and their end. */
 #include "common.h"
 #include <signal.h>
+#include <sys/ioctl.h>
 
 static const char *flags_of(int fd) {
   static char text[40];
@@ -63,6 +64,20 @@ static void copies(void) {
   say("the first", write(fd, "!", 1));
   printf("the file: %s\n", text_of("f"));
 }
+static void show_unread(const char *when, int fd) {
+  int count = -1;
+  int result = ioctl(fd, FIONREAD, &count);
+  printf("%s: %s, %d\n", when, said(result), count);
+}
+static void unread(void) {
+  make("f", "abcdef");
+  int fd = need(open("f", O_RDONLY), "f"), copy = dup(fd);
+  show_unread("at the start", fd);
+  lseek(copy, 2, SEEK_SET);
+  show_unread("after a seek of the copy", fd);
+  lseek(copy, 0, SEEK_END);
+  show_unread("at the end", fd);
+}
 /* Many small writes of two processes through one description. None may be lost or lie over another. */
 static void together(void) {
   enum { ROUNDS = 200 };
@@ -95,6 +110,6 @@ static void synced(void) {
 }
 
 static const struct scene SCENES[] = {
-    {"processes", processes}, {"copies", copies}, {"together", together}, {"created", created}, {"synced", synced},
+    {"processes", processes}, {"copies", copies}, {"together", together}, {"created", created}, {"synced", synced}, {"unread", unread},
 };
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }

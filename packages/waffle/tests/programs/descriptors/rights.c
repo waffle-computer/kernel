@@ -37,15 +37,15 @@ struct received {
   char word;
   int fds[MOST];
 };
-/* With room for so many. */
-static int receive(int socket, int room, struct received *into) {
-  *into = (struct received){0};
-  struct iovec part = {&into->word, 1};
+/* With room for so many descriptors and bytes. */
+static int receive_text(int socket, int room, int flags, char *text, size_t size, struct received *into) {
+  struct iovec part = {text, size};
   struct msghdr message = {.msg_iov = &part, .msg_iovlen = 1};
   memset(&control, 0, sizeof control);
   message.msg_control = room ? control.bytes : NULL;
   message.msg_controllen = room ? CMSG_LEN(room * sizeof(int)) : 0;
-  int result = recvmsg(socket, &message, 0);
+  into->count = 0;
+  int result = recvmsg(socket, &message, flags);
   if (result < 0) return result;
   into->is_cut = (message.msg_flags & MSG_CTRUNC) != 0;
   struct cmsghdr *header = CMSG_FIRSTHDR(&message);
@@ -53,6 +53,10 @@ static int receive(int socket, int room, struct received *into) {
   into->count = (header->cmsg_len - CMSG_LEN(0)) / sizeof(int);
   memcpy(into->fds, CMSG_DATA(header), into->count * sizeof(int));
   return result;
+}
+static int receive(int socket, int room, struct received *into) {
+  *into = (struct received){0};
+  return receive_text(socket, room, 0, &into->word, 1, into);
 }
 static int receive_one(int socket) {
   struct received one;
@@ -199,6 +203,61 @@ static void quota(void) {
   say("after all were received", send_all(sockets[0][0], many, MOST, 'q'));
 }
 
+/* A look at a message gives a descriptor too, and the message still has its own. */
+static void peeked(void) {
+  int sockets[2], ends[2], fds[2];
+  char word;
+  struct received got;
+  pair(sockets);
+  need(pipe(ends), "pipe");
+  need(send_one(sockets[0], ends[1], 'p'), "sendmsg");
+  close(ends[1]);
+  for (int each = 0; each < 2; each++) {
+    need(receive_text(sockets[1], 1, each ? 0 : MSG_PEEK, &word, 1, &got), "recvmsg");
+    fds[each] = got.fds[0];
+    printf("%s: %c, descriptors %d\n", each ? "taken" : "looked at", word, got.count);
+  }
+  printf("they have two numbers: %d\n", fds[0] != fds[1]);
+  for (int each = 0; each < 2; each++) {
+    tell(fds[each], '1' + each);
+    close(fds[each]);
+    printf("the pipe gives %c\n", hear(ends[0]));
+  }
+  printf("then the end: %d\n", hear(ends[0]) == 0);
+}
+/* A read with room for all bytes stops behind the ones that a descriptor came with. */
+static void bounded(void) {
+  int sockets[2], ends[2];
+  struct received got;
+  pair(sockets);
+  need(pipe(ends), "pipe");
+  tell(sockets[0], 'a');
+  need(send_one(sockets[0], ends[0], 'b'), "sendmsg");
+  need(send_one(sockets[0], ends[1], 'c'), "sendmsg");
+  tell(sockets[0], 'd');
+  for (int each = 0; each < 3; each++) {
+    char text[8] = {0};
+    need(receive_text(sockets[1], 4, MSG_DONTWAIT, text, sizeof text - 1, &got), "recvmsg");
+    printf("%s, descriptors %d\n", text, got.count);
+  }
+}
+/* Two come, and only one number is free. */
+static void no_number(void) {
+  int sockets[2], ends[2], fd, last = -1;
+  struct received got;
+  struct rlimit limit;
+  pair(sockets);
+  need(pipe(ends), "pipe");
+  need(send_all(sockets[0], ends, 2, 'n'), "sendmsg");
+  need(getrlimit(RLIMIT_NOFILE, &limit), "getrlimit");
+  limit.rlim_cur = 32;
+  need(setrlimit(RLIMIT_NOFILE, &limit), "setrlimit");
+  while ((fd = dup(ends[0])) >= 0) last = fd;
+  close(last);
+  need(receive(sockets[1], 2, &got), "recvmsg");
+  printf("got %d, at the free one: %d, cut %d\n", got.count, got.fds[0] == last, got.is_cut);
+}
+
 static void nothing(int signal) {}
 static void interrupted(void) {
   int sockets[2], asks[2];
@@ -223,6 +282,6 @@ static void interrupted(void) {
 
 static const struct scene SCENES[] = {
     {"writer", writer}, {"again", again}, {"forwarded", forwarded},     {"refused", refused},         {"cut", cut},
-    {"most", most},     {"quota", quota}, {"interrupted", interrupted}, {"sends-socket", sends_socket},
+    {"most", most},     {"quota", quota}, {"interrupted", interrupted}, {"sends-socket", sends_socket}, {"peeked", peeked}, {"bounded", bounded}, {"no-number", no_number},
 };
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }

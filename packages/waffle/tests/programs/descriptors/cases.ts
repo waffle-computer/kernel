@@ -148,6 +148,12 @@ const first: readonly Case[] = [
     ),
   },
   {
+    name: "`FIONREAD` says how much of a file is behind the position",
+    script: "flags unread",
+    out: lines("at the start: ok, 6", "after a seek of the copy: ok, 4", "at the end: ok, 0"),
+    fails: { new: "it says ENOTTY for a file" },
+  },
+  {
     name: "`O_SYNC` stays with the descriptor",
     script: "flags synced",
     out: lines("O_SYNC: ok, kept 1"),
@@ -338,6 +344,43 @@ const first: readonly Case[] = [
     },
   },
   {
+    name: "a path-only descriptor refuses all that needs an open file",
+    script: "path-only refuses",
+    out: lines(
+      "read: EBADF",
+      "pread: EBADF",
+      "write: EBADF",
+      "lseek: EBADF",
+      "F_SETFL: EBADF",
+      "ftruncate: EBADF",
+      "futimens: EBADF",
+      "fsync: EBADF",
+      "fdatasync: EBADF",
+      "posix_fallocate: EBADF",
+      "fchmod: EBADF",
+      "flock: EBADF",
+      "F_SETLK: EBADF",
+      "shutdown: EBADF",
+      "epoll_ctl: EBADF",
+      "poll: 1, POLLNVAL 1",
+      "fstat: 5 bytes",
+      "a copy: path only 1",
+    ),
+  },
+  {
+    name: "a path-only open makes and empties nothing, whatever its flags are",
+    script: "path-only drops-flags",
+    out: lines(
+      "O_CREAT and O_EXCL: ENOENT",
+      "it is there: ENOENT",
+      "flags: path only 1, others 0",
+      "the file has: plain",
+      "O_DIRECTORY for a file: ENOTDIR",
+      "O_DIRECTORY for a folder: ok",
+      "O_CLOEXEC stays: 1",
+    ),
+  },
+  {
     name: "a child uses the path-only descriptors of its parent",
     script: "path-only inherited",
     out: lines(
@@ -525,6 +568,31 @@ const cases: readonly Case[] = first.concat(
       name: "`recvmsg` for all bytes ends with EINTR",
       script: "rights interrupted",
       out: lines("recvmsg with MSG_WAITALL that a signal ends: EINTR", "exited with 0"),
+    },
+    {
+      name: "a look at a message gives a descriptor, and the message keeps its own",
+      script: "rights peeked",
+      out: lines(
+        "looked at: p, descriptors 1",
+        "taken: p, descriptors 1",
+        "they have two numbers: 1",
+        "the pipe gives 1",
+        "the pipe gives 2",
+        "then the end: 1",
+      ),
+      fails: { new: "a message can't carry pipe ends yet" },
+    },
+    {
+      name: "a read ends behind the bytes that a descriptor came with",
+      script: "rights bounded",
+      out: lines("ab, descriptors 1", "c, descriptors 1", "d, descriptors 0"),
+      fails: { new: "a message can't carry pipe ends yet" },
+    },
+    {
+      name: "with one free number one of two descriptors arrives, and the message is cut",
+      script: "rights no-number",
+      out: lines("got 1, at the free one: 1, cut 1"),
+      fails: { new: "a message can't carry pipe ends yet" },
     },
     {
       // docs/host-abi.md: a message carries files, pipe ends and descriptors for events.

@@ -1,8 +1,12 @@
 /* Descriptors of O_PATH: they name a file and open nothing. */
 #include "common.h"
 #include <dirent.h>
+#include <poll.h>
 #include <signal.h>
 #include <spawn.h>
+#include <sys/epoll.h>
+#include <sys/file.h>
+#include <sys/socket.h>
 
 extern char **environ;
 static const char *name_of(int fd) {
@@ -107,10 +111,57 @@ static void inherited(void) {
   say("the parent still has it", faccessat(folder, "new", F_OK, 0));
 }
 
+/* All that needs an open file says EBADF. */
+static void refuses(void) {
+  char byte = 'x';
+  make("plain", "plain");
+  int fd = path_only("plain", 0), error;
+  struct epoll_event event = {.events = EPOLLIN};
+  struct flock whole = {.l_type = F_RDLCK, .l_whence = SEEK_SET};
+  struct pollfd wait = {fd, POLLIN, 0};
+  struct stat about;
+  say("read", read(fd, &byte, 1));
+  say("pread", pread(fd, &byte, 1, 0));
+  say("write", write(fd, &byte, 1));
+  say("lseek", lseek(fd, 0, SEEK_CUR));
+  say("F_SETFL", fcntl(fd, F_SETFL, O_NONBLOCK));
+  say("ftruncate", ftruncate(fd, 0));
+  say("futimens", futimens(fd, NULL));
+  say("fsync", fsync(fd));
+  say("fdatasync", fdatasync(fd));
+  error = posix_fallocate(fd, 0, 1);
+  printf("posix_fallocate: %s\n", error ? error_name(error) : "ok");
+  say("fchmod", fchmod(fd, 0600));
+  say("flock", flock(fd, LOCK_SH | LOCK_NB));
+  say("F_SETLK", fcntl(fd, F_SETLK, &whole));
+  say("shutdown", shutdown(fd, SHUT_WR));
+  say("epoll_ctl", epoll_ctl(need(epoll_create1(0), "epoll_create1"), EPOLL_CTL_ADD, fd, &event));
+  printf("poll: %d, ", poll(&wait, 1, 0));
+  printf("POLLNVAL %d\n", (wait.revents & POLLNVAL) != 0);
+  need(fstat(fd, &about), "fstat");
+  printf("fstat: %d bytes\n", (int)about.st_size);
+  int copy = dup(fd);
+  printf("a copy: path only %d\n", (fcntl(copy, F_GETFL) & O_PATH) != 0);
+}
+/* The other flags of an open mean nothing here, except for those that say what the name may be. */
+static void drops_flags(void) {
+  make("plain", "plain");
+  need(mkdir("folder", 0755), "folder");
+  say("O_CREAT and O_EXCL", open("missing", O_PATH | O_CREAT | O_EXCL, 0644));
+  say("it is there", access("missing", F_OK));
+  int fd = path_only("plain", O_RDWR | O_TRUNC | O_APPEND | O_NONBLOCK);
+  int flags = fcntl(fd, F_GETFL);
+  printf("flags: path only %d, others %d\n", (flags & O_PATH) != 0, (flags & (O_APPEND | O_NONBLOCK)) != 0);
+  printf("the file has: %s\n", text_of("plain"));
+  say("O_DIRECTORY for a file", open("plain", O_PATH | O_DIRECTORY));
+  say("O_DIRECTORY for a folder", open("folder", O_PATH | O_DIRECTORY));
+  fd = path_only("plain", O_CLOEXEC);
+  printf("O_CLOEXEC stays: %d\n", (fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
+}
 static void nothing(void) {}
 
 static const struct scene SCENES[] = {
     {"access", access_by_name}, {"open", open_by_name}, {"spawned", spawned},
-    {"started-with", started_with}, {"inherited", inherited}, {"nothing", nothing},
+    {"started-with", started_with}, {"inherited", inherited}, {"nothing", nothing}, {"refuses", refuses}, {"drops-flags", drops_flags},
 };
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }
