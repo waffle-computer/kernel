@@ -150,6 +150,28 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
     check("programs live on when another tab only looked", there >= before && after > before && story.length === 0, { before, there, after, story })
     await first.page.close()
   },
+  /** The same, but the other page is left as a person leaves it. The browser then tells the page, which gives the file up itself. */
+  async "another tab only looked and was left"(volume) {
+    const first = await open(volume)
+    await record(first)
+    const rows: { readonly before: number; readonly there: number; readonly after: number; readonly left: { readonly isSaved: boolean } }[] = []
+    for (const looks of [true, false]) {
+      const saw = await open(volume)
+      const before = await said(first)
+      await first.call("hidden", true)
+      await until(saw, "leading")
+      const there = looks ? await verify(saw) : before
+      await saw.page.goto("about:blank")
+      const left = await first.call<{ readonly isSaved: boolean }>("left")
+      await first.call("hidden", false)
+      await until(first, "leading")
+      rows.push({ before, there, after: await more(first, before), left })
+    }
+    const { story } = await state(first)
+    const isRight = rows.every(({ before, there, after, left }) => there >= before && after > before && left.isSaved)
+    check("programs live on when another tab only looked and was left", isRight && story.length === 0, { rows, story })
+    await first.page.close()
+  },
   /** Another tab leads meanwhile and writes. */
   async "another tab wrote"(volume) {
     const [first, other] = [await open(volume), await open(volume)]

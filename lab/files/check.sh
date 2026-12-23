@@ -12,7 +12,7 @@ if [[ $1 == unit ]]; then
   # Bun reads the settings of the folder where it starts, and these are the lab's.
   export BUN_OPTIONS=--config=$(cd ../.. && pwd)/bunfig.toml
   timeout -k 5 120 ../../node_modules/.bin/tsc -p . > out/types.txt 2>&1 & job[types]=$!
-  for name in lock sleep kill room loads owner disk records given-up faults trouble tree checksum handle tree-room names volume-file limits maps versions node-reader source gather order torn-root root-owners; do timeout -k 5 240 bun test --timeout 100000 "test/$name.test.ts" > "out/$name.txt" 2>&1 & job[$name]=$!; done
+  for name in lock sleep kill room loads owner disk records given-up faults trouble tree checksum handle tree-room names volume-file limits maps versions node-reader source gather order torn-root root-owners sync-marks; do timeout -k 5 240 bun test --timeout 100000 "test/$name.test.ts" > "out/$name.txt" 2>&1 & job[$name]=$!; done
   for seed in 1 2 3 4 5 6 7 8 9 10 11; do timeout -k 5 240 bun test --timeout 200000 -t "seed $seed," test/random.test.ts > "out/random-$seed.txt" 2>&1 & job[random-$seed]=$!; done
 fi
 if [[ $1 == flushes ]]; then

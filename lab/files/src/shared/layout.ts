@@ -82,6 +82,8 @@ export enum Head {
   PLACES_LOST = 330,
   /** A `LossState`, and the time of the latest change that is left, two words. */
   LOSS = 331, LOSS_SINCE = 332,
+  /** 1 once this mount has flushed a mark of its own. Until then a sync asks the disk Worker, also when nothing has changed. */
+  MARKED = 334,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 336,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
@@ -155,6 +157,8 @@ export enum FileState {
   CLEARED = 3,
   /** The device fails. Nothing more will be saved, or read. */
   BROKEN = 4,
+  /** Whatever could be saved is. The file and the lock are about to be free, in WebKit as soon as the page's own thread has time. */
+  CLOSING = 5,
 }
 
 export enum DiskState {
