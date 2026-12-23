@@ -25,32 +25,34 @@ const JAVASCRIPT = "text/javascript"
 /** Says that a Worker has made its garbage and now goes to sleep. */
 const ASLEEP = "asleep"
 /**
- * Goes before the script of a Worker, so that what sleeps there finds this `Atomics.wait`. One that has nothing to do
- * for a moment makes its garbage, and then sleeps for as long as it wanted.
+ * Goes before the script of a Worker, so that what sleeps there finds this `Atomics.wait`. One that was woken and then
+ * has nothing to do for a moment makes its garbage, once, and sleeps for as long as it wanted.
  */
 const HEAVY = `
 {
   const LIVE = 1_000_000, AT_ONCE = 200_000, LEAST_MS = 50, RANDOM_MS = 400, AGAIN_MS = 1000, IDLE_MS = 40
   const { wait } = Atomics
   const asleep = new BroadcastChannel(${JSON.stringify(ASLEEP)})
-  let live, due = 0
+  let live, wasWoken = true
   // One long list, because a collector can't share the marking of it among threads.
   const makeGarbage = () => {
-    if (performance.now() < due) return
     if (!live) for (let i = 0; i < LIVE; i++) live = { next: live }
     let garbage = []
     for (const end = performance.now() + LEAST_MS + Math.random() * RANDOM_MS; performance.now() < end; ) {
       for (let i = 0; i < 1000; i++) garbage.push({ i })
       if (garbage.length > AT_ONCE) garbage = []
     }
-    due = performance.now() + AGAIN_MS
     asleep.postMessage(0)
   }
   Atomics.wait = (words, at, expected, ms = Infinity) => {
     const result = wait.call(Atomics, words, at, expected, Math.min(ms, IDLE_MS))
+    if (result !== "timed-out") wasWoken = true
     if (result !== "timed-out" || !(ms > IDLE_MS)) return result
-    makeGarbage()
-    return wait.call(Atomics, words, at, expected, ms - IDLE_MS)
+    if (wasWoken) makeGarbage()
+    wasWoken = false
+    const end = wait.call(Atomics, words, at, expected, ms - IDLE_MS)
+    if (end !== "timed-out") wasWoken = true
+    return end
   }
   WAITS_FOR_EVENTS
 }

@@ -311,7 +311,6 @@ export class System {
     const script = number === LANES ? "/lane-worker.js" : "/worker.js"
     const worker = new Worker(script, { type: "module" })
     tellClock(worker)
-    this.forkTool.serve(worker)
     const birth = ++this.generation
     const lockName = `${pageLock.name}-${number}-${birth}`
     let settle = (_: boolean): void => {}
@@ -345,6 +344,7 @@ export class System {
       else if ("compiled" in data) this.share(data.compiled, number)
       else if ("asked" in data) this.pending.ask(data.asked)
       else if ("shared" in data) this.shareMemory(data.shared, number)
+      else if ("forkTool" in data) this.forkTool.hear(worker, data)
       else this.receive(data)
     }
     this.kernel.allow(number, birth)

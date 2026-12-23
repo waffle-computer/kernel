@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test"
 import { RuntimeFileError, RuntimeFileFailure } from "../../../core/control/runtime-file-error.ts"
 import { EIO } from "../../../kernel/abi/wire.ts"
 import { ForkTool } from "../../../kernel/page/fork-tool.ts"
-import type { ToolAnswer, ToolRequest } from "../../../kernel/worker/fork-tool.ts"
+import type { ToolAnswer, ToolReply } from "../../../kernel/worker/fork-tool.ts"
 
 const TOOL = Bun.file(new URL("../../../interrupt/wafflify.wasm", import.meta.url))
 const LIMIT_MS = 50
@@ -30,81 +30,79 @@ function scene(...answers: readonly (() => Response | Promise<Response>)[]) {
   const told: unknown[] = []
   const url = new URL("/wafflify.wasm", server.url)
   const tool = new ForkTool({ url, onError: (error) => told.push(error), limitMs: LIMIT_MS })
-  const newWorker = (): Worker => {
-    const worker = new EventTarget() as Worker
-    tool.serve(worker)
-    return worker
+  /** One that can only ask, and that hears of its last request. */
+  let last = 0
+  const ask = (): Asked => {
+    const { promise, resolve } = Promise.withResolvers<ToolAnswer>()
+    const forkTool = ++last
+    const worker = {
+      postMessage: (reply: ToolReply) => reply.forkTool === forkTool && resolve(reply.answer),
+    } as unknown as Worker
+    tool.hear(worker, { forkTool })
+    return { answer: promise, worker, leave: () => tool.hear(worker, { forkTool, isOver: true }) }
   }
-  return { tool, told, requests, newWorker, url }
+  return { tool, told, requests, ask, url }
 }
-function ask(worker: Worker): { readonly port: MessagePort; readonly answer: Promise<ToolAnswer> } {
-  const { port1, port2 } = new MessageChannel()
-  const answer = new Promise<ToolAnswer>((resolve) => {
-    port1.onmessage = ({ data }: MessageEvent<ToolAnswer>) => {
-      port1.close()
-      resolve(data)
-    }
-  })
-  const data: ToolRequest = { forkTool: port2 }
-  worker.dispatchEvent(new MessageEvent("message", { data }))
-  return { port: port1, answer }
+interface Asked {
+  readonly answer: Promise<ToolAnswer>
+  readonly worker: Worker
+  readonly leave: () => void
 }
 
 test("all who wait get the same tool, and so does one who comes later", async () => {
-  const { requests, newWorker, told } = scene(right)
-  const answers = await Promise.all([newWorker(), newWorker()].map((worker) => ask(worker).answer))
-  answers.push(await ask(newWorker()).answer)
+  const { requests, ask, told } = scene(right)
+  const answers = await Promise.all([ask(), ask()].map(({ answer }) => answer))
+  answers.push(await ask().answer)
   for (const answer of answers) expect(answer).toHaveProperty("module")
   expect(requests).toHaveLength(1)
   expect(told).toEqual([])
 })
 test("a failure is told once, and the next one asks again", async () => {
-  const { requests, newWorker, told, url } = scene(missing, right)
-  const failed = await Promise.all([newWorker(), newWorker()].map((worker) => ask(worker).answer))
+  const { requests, ask, told, url } = scene(missing, right)
+  const failed = await Promise.all([ask(), ask()].map(({ answer }) => answer))
   expect(failed).toEqual([{ errno: EIO }, { errno: EIO }])
   expect(told).toEqual([new RuntimeFileError(url, RuntimeFileFailure.REFUSED, { status: 404 })])
-  expect(await ask(newWorker()).answer).toHaveProperty("module")
+  expect(await ask().answer).toHaveProperty("module")
   expect(requests).toHaveLength(2)
 })
 test("another module is not taken for the tool", async () => {
-  const { newWorker, told } = scene(another, right)
-  expect(await ask(newWorker()).answer).toEqual({ errno: EIO })
+  const { ask, told } = scene(another, right)
+  expect(await ask().answer).toEqual({ errno: EIO })
   expect(told).toMatchObject([{ reason: RuntimeFileFailure.INVALID, status: 200 }])
-  expect(await ask(newWorker()).answer).toHaveProperty("module")
+  expect(await ask().answer).toHaveProperty("module")
 })
 for (const [what, answers] of [
   ["says nothing", [silent]],
   ["says nothing the second time", [busy, silent]],
 ] as const)
   test(`a server that ${what} is given up after one limit`, async () => {
-    const { newWorker, told, requests } = scene(...answers)
-    expect(await ask(newWorker()).answer).toEqual({ errno: EIO })
+    const { ask, told, requests } = scene(...answers)
+    expect(await ask().answer).toEqual({ errno: EIO })
     expect(told).toMatchObject([
       { reason: RuntimeFileFailure.UNREACHABLE, cause: { name: "DownloadTimeout" } },
     ])
     expect(requests).toHaveLength(answers.length)
   })
 test("one that stays hears of the failure when another one has left", async () => {
-  const { newWorker, told, requests } = scene(silent)
-  const [leaves, stays] = [ask(newWorker()), ask(newWorker())]
+  const { ask, told, requests } = scene(silent)
+  const [leaves, stays] = [ask(), ask()]
   while (requests.length === 0) await Bun.sleep(1)
-  leaves.port.postMessage(undefined)
+  leaves.leave()
   expect(await stays.answer).toEqual({ errno: EIO })
   expect(told).toHaveLength(1)
   expect(requests).toHaveLength(1)
 })
 for (const [who, leave] of [
-  ["the program", ({ port }: ReturnType<typeof ask>) => port.postMessage(undefined)],
-  ["its Worker", (_: unknown, tool: ForkTool, worker: Worker) => tool.forget(worker)],
+  ["the program", ({ leave }: Asked) => leave()],
+  ["its Worker", ({ worker }: Asked, tool: ForkTool) => tool.forget(worker)],
 ] as const)
   test(`a request is given up without a word when ${who} is gone`, async () => {
-    const { tool, requests, newWorker, told } = scene(silent, right)
-    const worker = newWorker()
-    const asked = ask(worker)
+    const { tool, requests, ask, told } = scene(silent, right)
+    const asked = ask()
     while (requests.length === 0) await Bun.sleep(1)
-    leave(asked, tool, worker)
+    leave(asked, tool)
     // Longer than the limit, which would be an error.
     await Bun.sleep(LIMIT_MS * 2)
     expect(told).toEqual([])
-    expect(await ask(newWorker()).answer).toHaveProperty("module")
+    expect(await ask().answer).toHaveProperty("module")
   })
