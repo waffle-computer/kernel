@@ -285,7 +285,7 @@
           // and the CLI's prepared test (crates/wafflify-cli) the prepared load path.
           "tests/fixtures/{interrupt-oracle,prepared-check}.ts",
           // The authority guard's test scans them as source.
-          "tests/fixtures/private-authority-{cases,bridge,origin}.ts",
+          "tests/fixtures/private-authority-{bridge,cases,examples,origin}.ts",
           "tests/fixtures/wait-async-{waiter,notifier}.ts",
           "tests/fixtures/size-flows/entry.ts",
           "tests/fixtures/display/shm-tight-worker.ts",

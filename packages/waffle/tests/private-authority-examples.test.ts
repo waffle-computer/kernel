@@ -139,6 +139,9 @@ async function scanWith(
 }
 
 const GUEST_ENTRY = "browser/audio/guest.ts"
+/** Gets the transport checks alone. */
+const MEMORY_VIEWS = "core/memory-views.ts"
+const LOADS_VIEWS = 'import "../../core/memory-views.ts";'
 
 test(
   "loop variables and qualified globals mean what they are bound to",
@@ -151,7 +154,7 @@ function ownedAfterLoop(callbacks: readonly ((value: number) => void)[]) {
 function ownedQualifiedSender(globalThis: { self: { postMessage(value: number): void } }) {
   globalThis.self.postMessage(0);
 }`
-    expect(await scanWith({ [GUEST_ENTRY]: probe })).toEqual([])
+    expect(await scanWith({ [GUEST_ENTRY]: LOADS_VIEWS, [MEMORY_VIEWS]: probe })).toEqual([])
   },
   AUTHORITY_SCAN_HANG_CAP_MS,
 )
@@ -159,15 +162,14 @@ function ownedQualifiedSender(globalThis: { self: { postMessage(value: number): 
 test(
   "the view of a guest's memory gets the transport checks alone",
   async () => {
-    const VIEWS = "core/memory-views.ts"
     const send = "globalThis.postMessage(908)"
-    const added = { [GUEST_ENTRY]: `import "../../${VIEWS}";\n${send};`, [VIEWS]: `${send};` }
+    const added = { [GUEST_ENTRY]: `${LOADS_VIEWS}\n${send};`, [MEMORY_VIEWS]: `${send};` }
     const findings = await scanWith(added)
     expect(findings).toHaveLength(2)
-    for (const file of [GUEST_ENTRY, VIEWS])
+    for (const file of [GUEST_ENTRY, MEMORY_VIEWS])
       expect(findings).toContainEqual(expect.objectContaining({ file, expression: send }))
     const audit = await scanWith(added, true)
-    expect(audit.filter((finding) => finding.file === VIEWS)).toEqual([
+    expect(audit.filter((finding) => finding.file === MEMORY_VIEWS)).toEqual([
       expect.objectContaining({ expression: send }),
     ])
   },
