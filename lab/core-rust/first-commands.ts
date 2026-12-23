@@ -1,7 +1,8 @@
 /**
  * The first commands of a page, typed at a prompt, each on its own: `clear`, a short pipeline, `cp -r` of 200 files. Every page
  * is a new browser with an empty disk, and has the settings that every page gets.
- * Usage: bun first-commands.ts ENGINE OUT.jsonl PAGES DIRECTORY, where `../combined/freeze.ts` has built the directory.
+ * Usage: bun first-commands.ts ENGINE OUT.jsonl PAGES DIRECTORY [ready], where `../combined/freeze.ts` has built the directory.
+ * With `ready` the programs are fetched and compiled before the first command, so that less of its time is the engine's.
  */
 import { appendFileSync } from "node:fs"
 import { loadavg } from "node:os"
@@ -10,7 +11,8 @@ import { children, workerTime } from "../programs/thread-time.ts"
 import { Core } from "./core.ts"
 import { TYPESCRIPT } from "./load.ts"
 
-const [engine, out, pages, directory] = process.argv.slice(2) as [Engine, string, string, string]
+const [engine, out, pages, directory, ready] = process.argv.slice(2) as [Engine, string, string, string, string?]
+const USED = ["dash", "clear", "echo", "cat", "wc", "cp"]
 const SIDES = { typescript: TYPESCRIPT, rust: Core.RUST, control: TYPESCRIPT } as const
 type Side = keyof typeof SIDES
 const FILES = 200
@@ -39,6 +41,7 @@ async function onePage(side: Side, page: number): Promise<void> {
     const bootMs = await lab.call<number>("boot", { volume: "first", guests: [], core: SIDES[side] })
     if (hasRust !== (side === "rust")) throw new Error(`${side} has the wrong core`)
     await sh("echo READY", "READY\n")
+    if (ready) await lab.call("preload", USED)
     await Promise.all(Array.from({ length: FILES }, (_, i) => lab.call("put", `/work/many/${i}`, TEXT)))
     await Bun.sleep(SETTLE_MS)
     const ms: Record<string, number> = {}
