@@ -56,25 +56,25 @@ static void who_sees(void) {
 }
 
 /* The mask changes all the time, and each look is right about what doesn't change. */
-static int volatile is_over;
+static int volatile is_over, changes;
 static int switch_masks(void) {
   const sigset_t masks[2] = {both_of(SIGUSR1, SIGHUP), both_of(SIGUSR1, SIGTERM)};
-  int turns = 0;
-  for (; !is_over; turns++) sure(signalfd(file, &masks[turns % 2], 0), "signalfd");
-  return turns;
+  for (; !is_over; changes++) sure(signalfd(file, &masks[changes % 2], 0), "signalfd");
+  return 0;
 }
 static void new_masks(void) {
-  enum { LOOKS = 3000 };
+  enum { LOOKS = 3000, CHANGES = 1000 };
   const sigset_t mask = set_of(SIGUSR1), other = set_of(SIGHUP);
   file = new_file(&mask);
   int missed = 0, wrong = 0;
   for (int is_pending = 0; is_pending < 2; is_pending++) {
     /* SIGUSR2 waits all the time, and no mask has it. */
     send_to(getpid(), is_pending ? SIGUSR1 : SIGUSR2);
-    is_over = 0;
+    is_over = changes = 0;
     work = switch_masks;
     tell(go[1], 'g');
-    for (int look = 0; look < LOOKS; look++) {
+    /* The other thread begins when it likes, so its changes count too. */
+    for (int look = 0; look < LOOKS || changes < CHANGES; look++) {
       if (is_pending) missed += !sees();
       else wrong += sees();
     }

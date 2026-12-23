@@ -216,6 +216,35 @@ static void alarm_and_stop(void) {
   alarm_at_stop(0);
 }
 
+/* The end of a sleep stays where it was when a stop comes between. */
+static long now_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return now.tv_sec * 1000 + now.tv_nsec / MS_NS;
+}
+static void sleep_and_stop(void) {
+  enum { SLEEP_MS = 2000 };
+  int up[2];
+  sure(pipe(up), "pipe");
+  const long begin_ = now_ms();
+  pid_t child = checked(fork());
+  if (child == 0) {
+    struct timespec time = {SLEEP_MS / 1000, 0};
+    tell(up[1], 'r');
+    printf("the sleep ends: %d\n", clock_nanosleep(CLOCK_MONOTONIC, 0, &time, NULL));
+    _exit(0);
+  }
+  hear(up[0]);
+  rest(AT_REST_MS);
+  send_to(child, SIGSTOP);
+  printf("%s\n", news_of(child));
+  while (now_ms() < begin_ + SLEEP_MS + 100) rest(10);
+  const long goes_on = now_ms();
+  send_to(child, SIGCONT);
+  printf("%s\n", news_of(child));
+  printf("without a new beginning: %d\n", now_ms() - goes_on < SLEEP_MS * 3 / 4);
+}
+
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"ticks", ticks},
@@ -227,6 +256,7 @@ int main(int count, char **args) {
       {"alarm-rings", alarm_rings},
       {"alarm-over-exec", alarm_over_exec},
       {"alarm-and-stop", alarm_and_stop},
+      {"sleep-and-stop", sleep_and_stop},
   };
   begin();
   strcpy(self, path_of(args[0]));

@@ -1,8 +1,8 @@
-/* `poll_oneoff`, the call of WASI below `poll` and `nanosleep`. Linux has nothing like it. */
+/* `poll_oneoff`, the call of WASI below `poll` and `nanosleep`, and its calls for the clocks. Linux has nothing like it. */
 #ifndef __wasm__
 #include <stdio.h>
 int main(void) {
-  puts("no poll_oneoff");
+  puts("no calls of WASI");
   return 1;
 }
 #else
@@ -16,6 +16,11 @@ static __wasi_event_t told[MOST];
 
 __attribute__((import_module("wasi_snapshot_preview1"), import_name("poll_oneoff"))) int raw_poll(
     uint32_t in, uint32_t out, uint32_t count, uint32_t done);
+
+__attribute__((import_module("wasi_snapshot_preview1"), import_name("clock_time_get"))) int raw_time(
+    uint32_t clock, uint64_t precision, uint32_t out);
+__attribute__((import_module("wasi_snapshot_preview1"), import_name("clock_res_get"))) int raw_precision(
+    uint32_t clock, uint32_t out);
 
 static void ask_clock(int at, uint32_t clock, uint64_t timeout, int is_absolute) {
   asked[at] = (__wasi_subscription_t){.userdata = at, .u.tag = __WASI_EVENTTYPE_CLOCK};
@@ -84,11 +89,41 @@ static void place_of_count(void) {
   ask_month();
   printf("the count across the end: refused %d\n", raw_poll(at(asked), at(told), 1, end - 2) != 0);
 }
+/* What the four clocks tell. Others tell nothing. */
+static void clock_ids(void) {
+  static uint64_t time, precision;
+  for (uint32_t clock = 0; clock < 6; clock++) {
+    time = precision = 0;
+    int error = raw_time(clock, 1, at(&time)), other = raw_precision(clock, at(&precision));
+    printf("clock %u: %d %d, told %d %d\n", clock, error, other, time != 0, precision != 0);
+  }
+}
+/* They write into memory that is new, and not where there is none. */
+static void clock_places(void) {
+  uint32_t end = (uint32_t)__builtin_wasm_memory_size(0) * SPACE_BYTES;
+  if (__builtin_wasm_memory_grow(0, 1) == SIZE_MAX) give_up("memory.grow");
+  printf("into new memory: %d", raw_time(1, 1, end));
+  printf(", told %d\n", *(uint64_t *)(uintptr_t)end != 0);
+  end += SPACE_BYTES;
+  printf("across the end: %d", raw_time(1, 1, end - 4));
+  printf(", behind it: %d\n", raw_precision(1, end));
+}
+/* A process that sleeps uses no time of the processor. */
+static void clock_kinds(void) {
+  enum { SLEEP_MS = 300 };
+  uint64_t before[4], after[4];
+  for (uint32_t clock = 0; clock < 4; clock++) raw_time(clock, 1, at(&before[clock]));
+  rest(SLEEP_MS);
+  for (uint32_t clock = 0; clock < 4; clock++) raw_time(clock, 1, at(&after[clock]));
+  for (uint32_t clock = 0; clock < 4; clock++)
+    printf("clock %u went on meanwhile: %d\n", clock, after[clock] - before[clock] >= (SLEEP_MS - 5) * (uint64_t)MS_NS);
+}
 
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"ready-one", ready_one}, {"type", no_such_type}, {"clocks", clocks},
       {"counts", counts},       {"places", places},     {"place-of-count", place_of_count},
+      {"clock-ids", clock_ids}, {"clock-places", clock_places}, {"clock-kinds", clock_kinds},
   };
   begin();
   /* So that a wait which should have been an error ends. */

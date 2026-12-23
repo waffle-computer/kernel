@@ -38,7 +38,7 @@ const sent = WAYS.map((way): Case => ({
   out: SENT,
 }))
 
-const NOT_ON_LINUX = "poll_oneoff is a call of WASI"
+const NOT_ON_LINUX = "Linux has no calls of WASI"
 interface Raw {
   readonly scene: string
   readonly about: string
@@ -46,7 +46,7 @@ interface Raw {
   /** What the new kernel lacks. */
   readonly missing?: string
 }
-/** The call of WASI below `poll`. Main's kernel gives 28, which is EINVAL, for what isn't there. */
+/** The call of WASI below `poll`, and those for the clocks. Main's kernel gives 28, which is EINVAL, for what isn't there. */
 const RAW: readonly Raw[] = [
   {
     scene: "ready-one",
@@ -88,12 +88,37 @@ const RAW: readonly Raw[] = [
     missing: "it waits first, and then the program ends",
   },
 ]
-const raw = RAW.map(({ scene, about, out, missing }): Case => ({
-  name: `poll_oneoff ${about}`,
-  script: `poll-oneoff ${scene}`,
-  out: lines(...out),
-  fails: missing ? { linux: NOT_ON_LINUX, new: missing } : { linux: NOT_ON_LINUX },
-}))
+const CLOCKS: readonly Raw[] = [
+  {
+    scene: "clock-ids",
+    about: "are four, and others tell nothing",
+    out: [0, 1, 2, 3]
+      .map((clock) => `clock ${clock}: 0 0, told 1 1`)
+      .concat([4, 5].map((clock) => `clock ${clock}: 28 28, told 0 0`)),
+    missing: "a clock that isn't there tells a time",
+  },
+  {
+    scene: "clock-places",
+    about: "write only where there is memory",
+    out: ["into new memory: 0, told 1", "across the end: 21, behind it: 21"],
+    missing: "the program ends",
+  },
+  {
+    scene: "clock-kinds",
+    about: "go on during a sleep, except the two of the processor",
+    out: [1, 1, 0, 0].map((goes, clock) => `clock ${clock} went on meanwhile: ${goes}`),
+  },
+]
+const named = (what: string, all: readonly Raw[]): readonly Raw[] =>
+  all.map((raw) => ({ ...raw, about: `${what} ${raw.about}` }))
+const raw = named("poll_oneoff", RAW)
+  .concat(named("the clocks of WASI", CLOCKS))
+  .map(({ scene, about, out, missing }): Case => ({
+    name: about,
+    script: `poll-oneoff ${scene}`,
+    out: lines(...out),
+    fails: missing ? { linux: NOT_ON_LINUX, new: missing } : { linux: NOT_ON_LINUX },
+  }))
 
 const cases: readonly Case[] = sent.concat([
   {
@@ -499,7 +524,65 @@ const cases: readonly Case[] = sent.concat([
     script: "signal-files added-late",
     out: lines("added: 1", "changed: 1", "added with another epoll between: 1"),
   },
+  {
+    name: "what poll says of a pipe and a FIFO in each state",
+    script: "poll-states states",
+    out: lines(
+      "empty: none and OUT",
+      "a byte: IN and OUT",
+      "without a writer: IN HUP, and empty: HUP",
+      "without a reader: OUT ERR",
+      "full: IN and none, and without a reader: ERR",
+      "a FIFO for both: OUT, with a byte: IN OUT",
+    ),
+  },
+  {
+    name: "what poll says of a terminal's master",
+    script: "poll-states terminal",
+    out: lines("a master: OUT", "a byte, and the slave is closed: IN OUT HUP, and empty: OUT HUP"),
+  },
+  {
+    name: "an edge-triggered wait hears of each change once, and of no read",
+    script: "poll-states last-events",
+    out: lines(
+      "written: IN, then nothing",
+      "a byte is read: nothing, and the last one: nothing",
+      "written and closed: IN HUP, then nothing",
+      "the last byte is read: c, nothing",
+      "the end is read: 0, nothing",
+    ),
+  },
+  {
+    name: "with room for one event each one has its turn",
+    script: "poll-states turns",
+    out: lines("one after the other: 1 2 3 1 2"),
+  },
+  {
+    name: "epoll tells of a file for each of its numbers",
+    script: "poll-states aliases",
+    out: lines("idle: 0, written: 64, read: 0"),
+  },
+  {
+    name: "a wait for nothing ends when the other side goes",
+    script: "poll-states ends-wait",
+    out: lines(
+      "the writer goes: HUP",
+      "the reader goes: ERR",
+      "the other socket goes: HUP",
+      "it goes with a byte unread: ERR HUP",
+    ),
+  },
   // Timers
+  {
+    name: "a sleep ends in time although a stop came between",
+    script: "timer-files sleep-and-stop",
+    out: lines(
+      "stopped by 19",
+      "the sleep ends: 0",
+      "exited with 0",
+      "without a new beginning: 1",
+    ),
+  },
   {
     name: "a new time for a timerfd",
     script: "timer-files ticks",
@@ -622,6 +705,34 @@ const cases: readonly Case[] = sent.concat([
     name: "the deadly signal of a timer is let through",
     script: "posix-timers deadly",
     out: lines("it waits", "ended by 15"),
+    fails: { new: NO_TIMERS },
+  },
+  {
+    name: "signals of timers and of kill come in their order",
+    script: "posix-timers with-kill",
+    out: lines(
+      "kill first: kill; timer 77, too late 1; timer 88, too late 0;",
+      "kill last: timer 88, too late 0; nothing; nothing;",
+    ),
+    fails: { new: NO_TIMERS },
+  },
+  {
+    name: "a timer with SIGCONT ends the stop of its process",
+    script: "posix-timers go-on",
+    out: lines(
+      "stopped by 19",
+      "it goes on, the handler ran: 1",
+      "exited with 0",
+      "stopped by 19",
+      "it goes on, the handler ran: 0",
+      "exited with 0",
+    ),
+    fails: { new: NO_TIMERS },
+  },
+  {
+    name: "a timer's signal that waits when its handler goes",
+    script: "posix-timers given-up",
+    out: lines("ended by 10", "stopped by 20", "it is still there", "exited with 0"),
     fails: { new: NO_TIMERS },
   },
   {

@@ -138,6 +138,87 @@ static void stop_and_go(void) {
   printf("SIGCONT waits %d, SIGTSTP waits %d\n", is_pending(SIGCONT), is_pending(SIGTSTP));
 }
 
+/* Signals with one number come one by one in the order in which they were sent. One from `kill` is dropped when one waits. */
+static void print_next(void) {
+  const sigset_t chosen = set_of(SIGUSR1);
+  const struct timespec none = {0};
+  siginfo_t info;
+  if (sigtimedwait(&chosen, &info, &none) != SIGUSR1) printf(" nothing;");
+  else if (info.si_code == SI_TIMER) printf(" timer %d, too late %d;", info.si_value.sival_int, info.si_overrun > 0);
+  else printf(" %s;", info.si_code == SI_USER ? "kill" : "something else");
+}
+static void with_kill(void) {
+  block(SIG_BLOCK, SIGUSR1);
+  timer_t often = make(SIGUSR1, 77), once = make(SIGUSR1, 88);
+  send_to(getpid(), SIGUSR1);
+  set(often, 0, MS_NS, MS_NS);
+  rest(20);
+  ring(once);
+  printf("kill first:");
+  for (int each = 0; each < 3; each++) print_next();
+  set(often, 0, 0, 0);
+  ring(once);
+  send_to(getpid(), SIGUSR1);
+  printf("\nkill last:");
+  for (int each = 0; each < 3; each++) print_next();
+  puts("");
+}
+
+/* A timer with SIGCONT ends the stop of its own process, whatever the process does with that signal. */
+static void go_on(void) {
+  for (int is_ignored = 0; is_ignored < 2; is_ignored++) {
+    pid_t child = checked(fork());
+    if (child == 0) {
+      if (is_ignored) signal(SIGCONT, SIG_IGN);
+      else handle(SIGCONT, count_run, 0);
+      block(SIG_BLOCK, SIGCONT);
+      set(make(SIGCONT, 0), 0, 200 * MS_NS, 0);
+      raise(SIGSTOP);
+      block(SIG_UNBLOCK, SIGCONT);
+      printf("it goes on, the handler ran: %d\n", runs);
+      _exit(0);
+    }
+    printf("%s\n", news_of(child));
+    printf("%s\n", news_of(child));
+  }
+}
+
+/* The signal waits, and only then the process gives up its handler. */
+static void given_up(int signal_) {
+  pid_t child = checked(fork());
+  if (child == 0) {
+    handle(signal_, count_run, 0);
+    block(SIG_BLOCK, signal_);
+    ring(make(signal_, 0));
+    signal(signal_, SIG_DFL);
+    block(SIG_UNBLOCK, signal_);
+    puts("it is still there");
+    _exit(0);
+  }
+  const char *news = news_of(child);
+  printf("%s\n", news);
+  if (strncmp(news, "stopped", 7) != 0) return;
+  send_to(child, SIGCONT);
+  printf("%s\n", news_of(child));
+}
+static void no_handler_any_more(void) {
+  /* SIGTSTP only stops a group of processes that somebody outside of it looks after, in the same session. */
+  pid_t in_between = checked(fork());
+  if (in_between == 0) {
+    setsid();
+    pid_t group = checked(fork());
+    if (group == 0) {
+      setpgid(0, 0);
+      given_up(SIGUSR1);
+      given_up(SIGTSTP);
+      _exit(0);
+    }
+    news_of(group);
+    _exit(0);
+  }
+  news_of(in_between);
+}
+
 static void deadly(void) {
   pid_t child = checked(fork());
   if (child == 0) {
@@ -155,6 +236,7 @@ int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"far-ahead", far_ahead}, {"too-often", too_often}, {"after-exec", after_exec},   {"exec", exec_ends_them},
       {"stops", stops},         {"dropped", dropped},     {"stop-and-go", stop_and_go}, {"deadly", deadly},
+      {"with-kill", with_kill}, {"go-on", go_on},         {"given-up", no_handler_any_more},
   };
   begin();
   strcpy(self, path_of(args[0]));
