@@ -3,7 +3,30 @@ use crate::program::{holds, write};
 use crate::*;
 use abi::layout::{child_code, child_status, signal, wait_event, wait_option};
 
-#[unsafe(no_mangle)]
+global_asm!(
+    ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32)",
+    ".import_module wait, kernel",
+    ".import_name wait, wait",
+);
+mod kernel {
+    use abi::Answer;
+    #[link(wasm_import_module = "kernel")]
+    unsafe extern "C" {
+        pub fn pipe(caller: u32, flags: i32) -> Answer;
+    }
+}
+/// The imports as they were. Each has the name of the export that stands in for it.
+mod slow {
+    #[link(wasm_import_module = "slow")]
+    unsafe extern "C" {
+        #[link_name = "runtime_proc.pipe2"]
+        pub fn pipe2(out: u32, flags: i32) -> i32;
+        #[link_name = "runtime_proc.waitid"]
+        pub fn waitid(kind: i32, id: i32, options: i32, out: u32) -> i32;
+    }
+}
+
+#[unsafe(export_name = "runtime_proc.pipe2")]
 pub unsafe extern "C" fn pipe2(out: u32, flags: i32) -> i32 {
     let ends = if has_turns(0) && holds(out, 8) {
         once_free!(kernel::pipe(caller(), flags))
@@ -68,7 +91,7 @@ fn told(status: i32) -> (i32, i32) {
         (child_code::EXITED, status >> 8 & 0xff)
     }
 }
-#[unsafe(no_mangle)]
+#[unsafe(export_name = "runtime_proc.waitid")]
 pub unsafe extern "C" fn waitid(kind: i32, id: i32, options: i32, out: u32) -> i32 {
     let has_events =
         options & (wait_option::EXITED | wait_option::STOPPED | wait_option::CONTINUED) != 0;

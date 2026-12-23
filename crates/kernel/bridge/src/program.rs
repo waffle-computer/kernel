@@ -2,12 +2,12 @@
 //! once is used once, and each address is checked right before it is used.
 use abi::REGISTERS;
 use abi::layout::{area, wire};
-use core::arch::{asm, wasm32::memory_size};
+use core::arch::{asm, global_asm, wasm32::memory_size};
 
-use crate::{caller, kernel, stage};
+use crate::caller;
 
 // How large the memory was when that last mattered. It only ever grows.
-core::arch::global_asm!(".globaltype known, i64", "known:");
+global_asm!(".globaltype known, i64", "known:");
 
 /// Whether so many bytes from `at` on are in the memory. It never says yes for bytes that go around its end.
 #[inline(always)]
@@ -52,6 +52,59 @@ unsafe fn read_byte(at: u32) -> u32 {
 }
 
 // Between the program and the stage
+
+global_asm!(
+    ".functype put (i32, i32, v128, v128, v128, v128) -> ()",
+    ".import_module put, kernel",
+    ".import_name put, put",
+    ".functype take (i32, i32) -> (v128, v128, v128, v128)",
+    ".import_module take, kernel",
+    ".import_name take, take",
+    // 64 bytes from the stage into the program's memory. Rust's inline assembly has no operands of this size.
+    ".globl take_whole",
+    ".type take_whole, @function",
+    "take_whole:",
+    ".functype take_whole (i32, i32, i32) -> ()",
+    ".local v128, v128, v128, v128",
+    "local.get 0",
+    "local.get 1",
+    "call take",
+    "local.set 6",
+    "local.set 5",
+    "local.set 4",
+    "local.set 3",
+    "local.get 2",
+    "local.get 3",
+    "v128.store 0:p2align=0",
+    "local.get 2",
+    "local.get 4",
+    "v128.store 16:p2align=0",
+    "local.get 2",
+    "local.get 5",
+    "v128.store 32:p2align=0",
+    "local.get 2",
+    "local.get 6",
+    "v128.store 48:p2align=0",
+    "end_function",
+);
+unsafe extern "C" {
+    fn take_whole(caller: u32, offset: u32, to: u32);
+}
+/// JavaScript copies many bytes at once faster than registers do. It does so while nobody has the lock.
+mod stage {
+    #[link(wasm_import_module = "stage")]
+    unsafe extern "C" {
+        pub fn fill(from: u32, offset: u32, bytes: u32);
+        pub fn empty(offset: u32, to: u32, bytes: u32);
+    }
+}
+mod kernel {
+    #[link(wasm_import_module = "kernel")]
+    unsafe extern "C" {
+        pub fn put_long(caller: u32, offset: u32, value: u64);
+        pub fn take_long(caller: u32, offset: u32) -> u64;
+    }
+}
 
 const LONG: u32 = 8;
 /// From so many bytes on, JavaScript copies them faster than registers do.
@@ -102,7 +155,7 @@ unsafe fn take(mut offset: u32, mut to: u32, mut bytes: u32) {
         return stage::empty(offset, to, bytes);
     }
     while bytes >= REGISTERS {
-        crate::take_whole(caller(), offset, to);
+        take_whole(caller(), offset, to);
         (offset, to, bytes) = (offset + REGISTERS, to + REGISTERS, bytes - REGISTERS);
     }
     while bytes >= LONG {

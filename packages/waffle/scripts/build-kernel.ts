@@ -46,7 +46,7 @@ function inputHash(repository: string): string {
     "packages/waffle/scripts/build-kernel.ts",
     "packages/waffle/scripts/kernel-module.ts",
     "packages/waffle/tooling/kernel-assets.ts",
-  ).sort()
+  ).toSorted()
   const hash = createHash("sha256")
   // Names and digests are framed, so moving bytes between neighbours changes the key.
   for (const file of inputs) {

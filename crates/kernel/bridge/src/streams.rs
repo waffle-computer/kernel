@@ -8,6 +8,27 @@ use crate::*;
 use abi::Reply;
 use abi::layout::{area, kernel as limits, step, wire};
 
+mod kernel {
+    use abi::{Answer, Reply};
+    #[link(wasm_import_module = "kernel")]
+    unsafe extern "C" {
+        pub fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
+        pub fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply;
+        pub fn file_over(caller: u32);
+        pub fn let_go(caller: u32) -> Answer;
+    }
+}
+/// The imports as they were. Each has the name of the export that stands in for it.
+mod slow {
+    #[link(wasm_import_module = "slow")]
+    unsafe extern "C" {
+        #[link_name = "wasi_snapshot_preview1.fd_read"]
+        pub fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> i32;
+        #[link_name = "wasi_snapshot_preview1.fd_write"]
+        pub fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> i32;
+    }
+}
+
 /// A read of a file asks the disk this often. More means that its pages push each other out of memory.
 const MOST_LOADS: u32 = 32;
 /// Moving so many bytes counts as one call more.
@@ -50,7 +71,7 @@ unsafe fn let_go(total: u32) {
     }
 }
 
-#[unsafe(no_mangle)]
+#[unsafe(export_name = "wasi_snapshot_preview1.fd_read")]
 pub unsafe extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> i32 {
     let total = if has_turns(0) && holds(out, 4) {
         total(pieces, count).unwrap_or(0)
@@ -129,7 +150,7 @@ unsafe fn wait(done: u32, seen: u32) -> i32 {
     }
 }
 
-#[unsafe(no_mangle)]
+#[unsafe(export_name = "wasi_snapshot_preview1.fd_write")]
 pub unsafe extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> i32 {
     let total = if has_turns(0) && holds(out, 4) {
         total(pieces, count).unwrap_or(0)

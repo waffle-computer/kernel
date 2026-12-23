@@ -37,7 +37,7 @@ const IMPORTS = {
   read: [WASI, "fd_read", "iiii"], write: [WASI, "fd_write", "iiii"], close: [WASI, "fd_close", "i"], flags: [WASI, "fd_fdstat_set_flags", "ii"],
   open: ["runtime_fs", "path_open_mode", "iiiiiIIiii"], pipe: [PROC, "pipe2", "ii"], dup: [PROC, "fd_dup", "iii"], wait: [PROC, "waitid", "iiii"], mask: [PROC, "signal_mask", "iii"],
 } as const
-/** With this import a program can have threads, and its calls hold the files that they use. */
+/** With this import a program can have threads, and its calls hold the files that they use. Those of every second seed have it. */
 const THREADS = { module: "wasi", name: "thread-spawn" }
 type Name = keyof typeof IMPORTS
 const NAMES = Object.keys(IMPORTS) as Name[]
@@ -97,7 +97,7 @@ class Side {
   readonly woken = new Set<number>()
   readonly wrong: string[] = []
   readonly tables: Tables
-  constructor(readonly name: string) {
+  constructor(readonly name: string, readonly hasThreads: boolean) {
     const at = kernelLayout({ pages: CACHE_PAGES, processes: PROCESSES })
     const memory = answering.tables(at)
     SharedStore.format(memory, at, false)
@@ -125,7 +125,7 @@ class Side {
   add(task: Task, worker: World): Runner {
     const { calls, kernel } = worker
     const placement = jspiPlacement(calls as Calls<Task>, (p) => this.sleep(worker, p))
-    const wanted = NAMES.map((name) => ({ module: IMPORTS[name][0] as string, name: IMPORTS[name][1] as string })).concat(THREADS)
+    const wanted = NAMES.map((name) => ({ module: IMPORTS[name][0] as string, name: IMPORTS[name][1] as string })).concat(this.hasThreads ? THREADS : [])
     const place = makePlace({ wanted }, calls, placement, kernel.core as RustCore | undefined, cleanMemory())
     place.guest.bind(place.memory!)
     place.seat.proc = task
@@ -299,8 +299,9 @@ function putPieces(memory: WebAssembly.Memory, pieces: readonly (readonly [numbe
     for (let j = 0; j < length && at + j < bytes.length; j++) bytes[at + j] = fill + j + (j >>> 8)
   })
 }
-function piecesOf(dice: Dice): readonly (readonly [number, number])[] {
-  const count = dice.of([1, 1, 1, 2, 3, 0])
+/** For a program with threads the TypeScript core makes a call of each piece, and Rust one of the whole list, as POSIX wants it. */
+function piecesOf(dice: Dice, isOne: boolean): readonly (readonly [number, number])[] {
+  const count = isOne ? 1 : dice.of([1, 1, 1, 2, 3, 0])
   let at = BUFFER + dice.below(9)
   return Array.from({ length: count }, () => {
     const length = Math.min(dice.of(LENGTHS), GUEST_PAGES * PAGE - at)
@@ -343,7 +344,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     }
     case 8: case 9: return call("pipe", dice.rarely(60) ? GUEST_PAGES * PAGE - 4 : OUT, dice.below(2))
     case 10: case 11: case 12: case 13: case 14: case 15: {
-      const pieces = piecesOf(dice)
+      const pieces = piecesOf(dice, side.hasThreads)
       const writes = dice.rarely(2)
       const out = dice.rarely(80) ? GUEST_PAGES * PAGE - 2 : OUT
       return {
@@ -392,7 +393,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     }
     case 24: {
       if (dice.rarely(3)) return { text: "take a thread", run: (at) => at.take(at.runners.get(slot)!.worker) }
-      if (!dice.rarely(3) || slot === 0) return call("flags", fd, dice.rarely(2) ? FdFlag.NONBLOCK : 0)
+      if (!dice.rarely(3) || slot === 0 || !side.hasThreads) return call("flags", fd, dice.rarely(2) ? FdFlag.NONBLOCK : 0)
       return { text: "start a thread", run: (at) => at.startThread(slot) }
     }
     default: return through("unlink /open/new-one", ({ calls }, task) => calls.unlink(task, AT_CWD, "/open/new-one"))
@@ -423,9 +424,10 @@ interface Result { readonly steps: number; readonly kinds: Readonly<Record<strin
 async function run(seed: number, steps: number, every: number, from: number, choose: () => Promise<void>, tells: boolean): Promise<Result> {
   const dice = new Dice(seed)
   const usual = { ...answering }
-  const typescript = new Side("TypeScript")
+  const hasThreads = seed % 2 === 1
+  const typescript = new Side("TypeScript", hasThreads)
   await choose()
-  const rust = new Side("Rust")
+  const rust = new Side("Rust", hasThreads)
   Object.assign(answering, usual)
   const sides = [typescript, rust] as const
   const said: string[] = []
