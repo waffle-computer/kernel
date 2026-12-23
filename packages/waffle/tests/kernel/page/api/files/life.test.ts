@@ -1,0 +1,174 @@
+/** What the page says of its files from the start to the end, what the disk has of them, and calls that others disturb. */
+import { afterAll, expect, test } from "bun:test"
+import { DurableWriteError } from "../../../../../vfs/runtime-bridge.ts"
+import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
+import type { RuntimeOptions } from "../../../../../runtime.ts"
+import { createRuntime } from "../../../../../kernel/page/api/start.ts"
+import { setFileState } from "../../../../../store/disk/disk-hold.ts"
+import { FileState, isDirty, type KernelLayout, loseDisk, Volumes } from "../../../core.ts"
+import { type Rivalry, Turn } from "../lock-rival.ts"
+import { Disk, errnoOf, fileRuntime } from "./file-runtime.ts"
+
+const encoder = new TextEncoder()
+const PERSISTENT: RuntimeOptions = { filesystem: { storage: "opfs" } }
+
+test("the state goes from opening over ready to disposed", async () => {
+  const { runtime, filesystem } = await fileRuntime()
+  const seen: string[] = []
+  expect(filesystem.state).toEqual({ status: "opening" })
+  filesystem.onStateChange = (state) => {
+    seen.push(state.status)
+    throw new Error("the observer's own")
+  }
+  const { reportError } = globalThis
+  const reported: unknown[] = []
+  globalThis.reportError = (error) => reported.push(error)
+  await filesystem.ready()
+  expect(filesystem.state).toEqual({ status: "ready" })
+  expect(Object.isFrozen(filesystem.state)).toBe(true)
+  await runtime.dispose()
+  globalThis.reportError = reportError
+  expect(filesystem.state).toEqual({ status: "disposed" })
+  expect(seen).toEqual(["ready", "disposed"])
+  expect(reported).toHaveLength(2)
+})
+test("a start that fails is a state too, with its reason", async () => {
+  const reason = new Error("no memory")
+  const { filesystem, dispose } = createRuntime({}, () => Promise.reject(reason))
+  expect(filesystem.ready()).rejects.toBe(reason)
+  await Promise.allSettled([filesystem.ready()])
+  expect(filesystem.state).toEqual({ status: "failed", error: reason })
+  expect(filesystem.readFile("/x")).rejects.toBe(reason)
+  await dispose()
+  expect(filesystem.state).toEqual({ status: "disposed" })
+})
+test("a page can show that the disk is let go of for a while", async () => {
+  const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM, options: PERSISTENT })
+  expect(filesystem.vfs).toEqual({
+    implementation: "waffle-vfs-opfs",
+    persistent: true,
+    storage: "opfs",
+  })
+  await filesystem.ready()
+  const lockGrantedAt = filesystem.state.lockGrantedAt!
+  expect(filesystem.state).toEqual({ status: "ready", lockGrantedAt })
+  const next = (): Promise<unknown> =>
+    new Promise((resolve) => (filesystem.onStateChange = resolve))
+  const parked = next()
+  setFileState(files.w, FileState.CLOSED)
+  expect(await parked).toEqual({ status: "ready", lockGrantedAt, parked: true })
+  const back = next()
+  setFileState(files.w, FileState.OPEN)
+  expect(await back).toEqual({ status: "ready", lockGrantedAt })
+  await runtime.dispose()
+})
+
+test("a durable write is on the disk when it is done", async () => {
+  const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
+  const receipt = await filesystem.writeFileDurable("work/a/file", "kept")
+  expect(receipt).toEqual({ path: "/work/a/file", durable: true })
+  expect(isDirty(files.w)).toBe(false)
+  await filesystem.writeFile("/work/a/file", "also", { durable: true })
+  expect(isDirty(files.w)).toBe(false)
+  const ifContent = encoder.encode("also")
+  await filesystem.writeFile("/work/a/file", "last", { durable: true, ifContent })
+  expect(isDirty(files.w)).toBe(false)
+  const [disk, ...rest] = await filesystem.sync()
+  expect(disk).toMatchObject({ kind: "durable", volume: "0" })
+  expect(rest.map(({ kind }) => kind)).toEqual(["volatile", "volatile"])
+  await runtime.dispose()
+})
+test("nothing is written when the disk could not keep it", async () => {
+  const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
+  await filesystem.mkdirp("/work/memory")
+  files.actFor(0, 0)
+  await files.patient(() => new Volumes(files).mount("/work/memory"))
+  for (const path of ["/work/memory/x", "/work/memory/new/x"]) {
+    expect(await errnoOf(filesystem.writeFile(path, "x", { durable: true }))).toBe(Errno.ENOTSUP)
+    const error = await filesystem.writeFileDurable(path, "x").catch((reason: unknown) => reason)
+    expect(error).toBeInstanceOf(DurableWriteError)
+    expect(error).toMatchObject({ path, cause: { errno: Errno.ENOTSUP } })
+  }
+  expect(await filesystem.listFiles("/work/memory")).toEqual([])
+  const wrong = { mode: -1 }
+  expect(filesystem.writeFileDurable("/work/x", "x", wrong)).rejects.toMatchObject({
+    name: "DurableWriteError",
+    cause: { name: "RangeError" },
+  })
+  await runtime.dispose()
+})
+test("files in memory have nothing to wait for, and are not durable", async () => {
+  const { runtime, filesystem } = await fileRuntime()
+  const all = await filesystem.sync()
+  expect(new Set(all.map(({ kind }) => kind))).toEqual(new Set(["volatile"]))
+  expect(await errnoOf(filesystem.writeFile("/work/x", "x", { durable: true }))).toBe(Errno.ENOTSUP)
+  expect(await filesystem.stat("/work/x")).toBeUndefined()
+  await runtime.dispose()
+})
+test("a call that waits for the disk hears that it is gone", async () => {
+  const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
+  await filesystem.writeFile("/work/file", "x")
+  const saved = errnoOf(filesystem.sync())
+  loseDisk(files.w)
+  expect(await saved).toBe(Errno.EIO)
+  expect(await errnoOf(filesystem.sync())).toBe(Errno.EIO)
+  await runtime.dispose().catch(() => {})
+})
+
+test("the end waits for calls that run, and refuses later ones", async () => {
+  const { runtime, filesystem, files, open } = await fileRuntime({ disk: Disk.FORGETFUL })
+  await filesystem.ready()
+  const bytes = new Uint8Array(1_000_000).fill(7)
+  const writes = ["a", "b", "c"].map((name) => filesystem.writeFile(`/work/${name}`, bytes))
+  runtime.onDispose(() => filesystem.writeFile("/work/last", "in a hook"))
+  await Promise.all([runtime.dispose(), ...writes])
+  expect(open()).toBe(0)
+  const size = await files.patient(() => {
+    const handle = files.open(1, "/work/last", 1024, 0)
+    return handle < 0 ? handle : files.size(handle)
+  })
+  expect(size).toBe("in a hook".length)
+  for (const call of [
+    filesystem.readFile("/work/a"),
+    filesystem.writeFile("/work/a", "x"),
+    filesystem.remove("/work/a"),
+    filesystem.sync(),
+  ])
+    expect(call).rejects.toThrow("Runtime is disposed")
+})
+test("a call that nobody will answer any more ends with the runtime", async () => {
+  const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
+  await filesystem.writeFile("/work/file", "x")
+  // The disk hears of nothing, as while another tab has it.
+  files.askSync = () => Atomics.load(files.w, 0) + 1_000_000
+  const waiting = filesystem.sync().catch((reason: unknown) => reason)
+  await runtime.dispose()
+  const error = await waiting
+  expect(isVfsErrnoError(error) && error.errno).toBe(Errno.ECANCELED)
+  expect(String(error)).toContain("Runtime is disposed")
+}, 20_000)
+
+const rival = new Worker(new URL("../lock-rival.ts", import.meta.url))
+afterAll(() => rival.terminate())
+test("no file stays open when others take the lock between any two steps", async () => {
+  const state = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
+  const beside = async (memory: SharedArrayBuffer, at: KernelLayout): Promise<void> => {
+    rival.postMessage({ memory, at, state } satisfies Rivalry)
+    while (Atomics.load(state, 0) === Turn.NOT_YET) await Bun.sleep(0)
+  }
+  const { runtime, filesystem, files, open } = await fileRuntime({ beside })
+  await filesystem.ready()
+  const before = files.handles().length
+  for (let round = 0; round < 15; round++) {
+    const ifContent = encoder.encode(String(round))
+    await filesystem.writeFile(`/work/${round}/deep/file`, String(round))
+    expect(await filesystem.readText(`/work/${round}/deep/file`)).toBe(String(round))
+    await filesystem.writeFile(`/work/${round}/deep/file`, "next", { ifContent })
+    expect((await filesystem.lookup(`/work/${round}`))?.kind).toBe("dir")
+    expect(await filesystem.listFiles(`/work/${round}`)).toHaveLength(1)
+    expect(await filesystem.remove(`/work/${round}`)).toBe(true)
+  }
+  expect(open()).toBe(before)
+  await runtime.dispose()
+  Atomics.store(state, 0, Turn.OVER)
+}, 60_000)
