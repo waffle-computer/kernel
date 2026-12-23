@@ -59,10 +59,10 @@ export async function endWorkers(
   })
   const chosen = run.choose(all)
   if (chosen.length === 0) return
+  page = await KernelPage.open(run)
   const describe = (): Promise<string> => page.describe()
   for (const { name, work, known } of chosen) {
-    page = await KernelPage.open(run)
-    await page.boot({ workers: 2, warm: 2, runners: 2, host: { lanes } })
+    await page.again({ workers: 2, warm: 2, runners: 2, host: { lanes } })
     if (!known) await page.call("watch", PAGE_WATCHES)
     await run.test(name, work, { limitMs: LIMIT_MS, known, describe })
   }
