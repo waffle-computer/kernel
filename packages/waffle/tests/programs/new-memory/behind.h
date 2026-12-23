@@ -1,31 +1,11 @@
-/* Memory that a program gets is zero, whatever others have left where it comes from. */
-#include <stddef.h>
-#include <stdint.h>
-#include <stdio.h>
+/* Programs that leave marks in memory, also behind their own end, and others that look for them. */
+#include "marks.h"
 #include <string.h>
 #include <sys/wait.h>
-#include <unistd.h>
 #ifdef __linux__
 #include <sys/prctl.h>
 #endif
 
-enum { MIB = 1 << 20, STEP = 4096, MARK = 0x5a };
-
-/* The first byte of `size` new ones. */
-static inline volatile char *more(size_t size) {
-  void *from = sbrk((intptr_t)size);
-  if (from != (void *)-1) return from;
-  puts("no memory");
-  _exit(3);
-}
-static inline void mark(volatile char *from, size_t size) {
-  for (size_t at = 0; at < size; at += STEP) from[at] = MARK;
-}
-static inline size_t count_marks(const volatile char *from, size_t size) {
-  size_t found = 0;
-  for (size_t at = 0; at < size; at++) found += from[at] != 0;
-  return found;
-}
 static inline void take_and_leave(size_t size) { mark(more(size), size); }
 /* From its own end on. On Linux nothing is there. A browser may still have what a larger program had. */
 static inline void write_behind(size_t size) {
@@ -37,8 +17,10 @@ static inline void write_behind(size_t size) {
 }
 static inline void look(size_t size) { printf("%zu bytes are not zero\n", count_marks(more(size), size)); }
 
+/* Each program has it in its own file, because that is where the build looks for `fork`. */
+static pid_t begin_child(void);
 static inline void in_child(void (*run)(size_t), size_t size) {
-  pid_t child = fork();
+  pid_t child = begin_child();
   if (child == 0) {
     run(size);
     _exit(0);
