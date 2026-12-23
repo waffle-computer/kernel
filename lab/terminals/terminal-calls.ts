@@ -78,7 +78,7 @@ export function addTerminalCalls(calls: CombinedCalls, terminals: Terminals): vo
   })
   calls.devices.set(PTMX, ({ home }, flags, fdFlags) => terminals.openMaster(home, flags, fdFlags))
   for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
-    calls.devices.set(PTY_MAJOR + terminal, ({ home }, flags, fdFlags) => kernel.update(() => terminals.open(home, terminal, flags, fdFlags, true)))
+    calls.devices.set(PTY_MAJOR + terminal, ({ home }, flags, fdFlags, takes) => kernel.update(() => terminals.open(home, terminal, flags, fdFlags, takes)))
     calls.deviceStats.set(PTY_MAJOR + terminal, (out) => describe(terminal, out))
   }
 }

@@ -15,6 +15,8 @@ export enum Open {
   DIRECTORY = 2,
   EXCL = 4,
   TRUNC = 8,
+  /** The terminal that is opened does not become the one of the process. */
+  NOCTTY = 16,
   WRITE_INTENT = 32,
   CLOEXEC = 64,
   PATH = 128,

@@ -76,7 +76,8 @@ export interface NodeCalls {
   attach(home: number, fd: number, file: number, ino: number, handle: number, flags: number, fdFlags: number): number
 }
 /** Opens a device that a module looks after: a descriptor, or -errno. */
-export type OpenDevice = (p: { readonly home: number }, flags: number, fdFlags: number) => number
+/** With `takes` a terminal may become the one of the process, as it does unless the program says `O_NOCTTY`. */
+export type OpenDevice = (p: { readonly home: number }, flags: number, fdFlags: number, takes: boolean) => number
 
 /** What the calls here leave to somebody who has more than the tables. */
 export interface Beside {
@@ -233,7 +234,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     if (type !== FileType.FILE && type !== FileType.DIR && !isPathOnly) {
       if (type === FileType.CHAR && (aux === Device.TTY || beside.devices.has(aux))) {
         files.abort(0)
-        return openDevice(home, aux, fileFlags, fdBits)
+        return openDevice(home, aux, fileFlags, fdBits, (oflags & Open.NOCTTY) === 0)
       }
       const node = beside.nodes[type]
       if (node !== undefined) {
@@ -267,9 +268,9 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     files.end()
     return fd
   }
-  function openDevice(home: number, rdev: number, fileFlags: number, fdBits: number): number {
+  function openDevice(home: number, rdev: number, fileFlags: number, fdBits: number, takes: boolean): number {
     const device = beside.devices.get(rdev)
-    if (device !== undefined) return device({ home }, fileFlags, fdBits)
+    if (device !== undefined) return device({ home }, fileFlags, fdBits, takes)
     // `/dev/tty` stands for the terminal of the process.
     const terminal = w[PROCS + home * P.WORDS + P.Terminal]! - 1
     return terminal < 0 ? -ENXIO : kernel.openTerminal(home, terminal, fdBits, fileFlags)
