@@ -340,6 +340,30 @@ describe("Runtime lazy audio() and media() facades", () => {
     expect(runtimeAvailability().state).toBe(RuntimeAvailabilityState.Free)
   })
 
+  test("a display asked for again while its failure settles shares it, and loads once more after", async () => {
+    const failure = new TypeError("fetch failed")
+    const loads: PromiseWithResolvers<typeof import("../browser/display/owner.js")>[] = []
+    const runtime = withLoaders({
+      loadDisplay: () => {
+        const load = Promise.withResolvers<typeof import("../browser/display/owner.js")>()
+        loads.push(load)
+        return load.promise
+      },
+    })
+    const first = runtime.display()
+    loads[0]!.reject(failure)
+    await Promise.resolve()
+    expect(runtime.display()).toBe(first)
+    expect(loads).toHaveLength(1)
+    await expect(first).rejects.toBe(failure)
+
+    const retried = runtime.display()
+    expect(loads).toHaveLength(2)
+    loads[1]!.resolve(await import("../browser/display/owner.js"))
+    expect(await retried).toBeDefined()
+    await runtime.dispose()
+  })
+
   test("delayed successful dynamic import resolving after runtime.dispose() starts leaks no owner and allows successor runtime", async () => {
     let audioOwnerConstructed = 0
     let mediaOwnerConstructed = 0

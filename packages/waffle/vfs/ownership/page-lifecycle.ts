@@ -1,7 +1,7 @@
 /**
  * The page lifecycle for persistent filesystems and workspace presence: the one place that listens
- * for `visibilitychange`, `pagehide`, `pageshow` and `focus` on their behalf. Loaded only by a
- * filesystem whose root is a persistent OPFS volume, or by presence.
+ * for `visibilitychange`, `pagehide`, `pageshow` and `focus` on their behalf. It listens from the
+ * first filesystem whose root is a persistent OPFS volume, or from presence, and not before.
  */
 import { OwnerLossReason, type OwnerLoss } from "../runtime-error.js"
 
@@ -161,9 +161,9 @@ export class PageLifecycle {
   }
 
   /**
-   * Register `participant`. A page already hidden, perhaps since before this module loaded,
-   * counts as hiding now. The returned function unregisters it once and then tells observers its
-   * storage ended, with `loss` when it was lost.
+   * Register `participant`. A page already hidden counts as hiding now. The returned
+   * function unregisters it once and then tells observers its storage ended, with `loss` when it
+   * was lost.
    */
   watch(participant: StorageParkParticipant): (loss?: OwnerLoss) => void {
     const state = { parksWhenHidden: parksWhenHidden(participant.policy), away: false }

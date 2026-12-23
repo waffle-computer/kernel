@@ -357,10 +357,6 @@ is full, the page keeps its storage and its locks and tries again about once a s
 owner waits until the writes are saved. Closing the handles takes tens of milliseconds each in
 Firefox, so a workspace with many open files parks more slowly there.
 
-The code that watches the page loads while the kernel opens its storage. Without it a hidden page
-could neither save what it acknowledged nor release its workspace, so persistent storage does not
-open: `filesystem.ready()` rejects with the import error and the workspace locks are released.
-
 When the page becomes visible again, the kernel takes each lock back without waiting and reopens
 the volume. It resumes in place, waiting requests included, only when nobody has written the
 workspace since the park. Otherwise the runtime has lost its workspaces: pending and later calls

@@ -2,9 +2,9 @@ import { expect, test } from "bun:test"
 import { resolve } from "node:path"
 import ts from "typescript-api"
 
-// `field ??= import(…)` keeps the promise. If the file fails to load once, every later use gets the
-// same failure for the life of the page, so the assignment needs a rejection handler that clears
-// the field: `memoizeLoad`, a `.catch(…)` or a second argument to `.then(…)`.
+// `field ??= import(…)` with no rejection handler keeps a failed load for the life of the page. This
+// finds only that bare form. It cannot tell whether a handler clears the field: the tests of
+// `memoizeLoad` and of each loader that has its own handler show that a failed load is retried.
 
 const root = resolve(import.meta.dir, "..")
 const SHIPPED = [
@@ -37,7 +37,7 @@ function containsImport(node: ts.Node): boolean {
   return ts.forEachChild(node, containsImport) ?? false
 }
 
-/** Whether a call in this promise chain handles its rejection. */
+/** Whether this promise chain has a rejection handler, whatever the handler does. */
 function handlesRejection(node: ts.Expression): boolean {
   if (ts.isParenthesizedExpression(node)) return handlesRejection(node.expression)
   if (!ts.isCallExpression(node) || !ts.isPropertyAccessExpression(node.expression)) return false
@@ -64,7 +64,7 @@ function keptImports(file: string, text: string): string[] {
   return kept
 }
 
-test("the check finds a kept import and accepts one that is cleared", () => {
+test("the check finds a bare kept import and accepts one with a rejection handler", () => {
   const kept = 'let a; a ??= import("./x.js")\na ??= import("./x.js").then((x) => x.y)'
   expect(keptImports("kept.ts", kept)).toEqual(["kept.ts:1", "kept.ts:2"])
   const cleared = [
@@ -76,7 +76,7 @@ test("the check finds a kept import and accepts one that is cleared", () => {
   expect(keptImports("cleared.ts", cleared)).toEqual([])
 })
 
-test("no shipped module keeps an import that failed", async () => {
+test("no shipped module keeps an import without a rejection handler", async () => {
   const files = shippedFiles()
   expect(files.length).toBeGreaterThan(100)
   const kept = await Promise.all(

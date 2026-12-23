@@ -1,13 +1,16 @@
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
+import { SharedFilesystem } from "../browser/shared-fs.js"
 import {
-  createSharedFilesystemWith,
-  SharedFilesystem,
-  type SharedFilesystemStrategies,
-} from "../browser/shared-fs.js"
+  createRuntime,
+  runtimeAvailability,
+  RuntimeAvailabilityState,
+  RuntimeStartupStage,
+} from "../index.js"
+import { replaceGlobal } from "./fixtures/display/mock-display.js"
 import { DrivenPage } from "./fixtures/driven-page.js"
-import { until } from "./fixtures/presence-pages.js"
 import {
   PageLifecycle,
+  pageLifecycle,
   PageSignal,
   type StorageParkPolicy,
 } from "../vfs/ownership/page-lifecycle.js"
@@ -39,7 +42,7 @@ import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
-const { cleanup, releases, withBrowserStorage } = catalogMountHarness(afterEach)
+const { cleanup, releases, withBrowserStorage, memoryRuntime } = catalogMountHarness(afterEach)
 const dec = new TextDecoder()
 const enc = new TextEncoder()
 const DISK_LOCK_PREFIX = workspaceLockName("")
@@ -1239,75 +1242,141 @@ test("a storage check without a mounted volume read nothing, so it fails", async
   await expect(checkDisks([])).rejects.toThrow("No OPFS volume is mounted")
 })
 
-/** Open like a page does, with its lifecycle code loaded by `importPageLifecycle`. */
-function openLoading(
-  name: string,
-  importPageLifecycle: SharedFilesystemStrategies["importPageLifecycle"],
-): SharedFilesystem {
-  const fs = createSharedFilesystemWith(
+/** What a filesystem opened through its public options tells the page while it opens. */
+function openObserved(name: string, Kernel: ReturnType<typeof kernelWorkerClass> = defaultKernel) {
+  const stages: RuntimeStartupStage[] = []
+  const states: SharedFilesystemState["status"][] = []
+  const fs = new SharedFilesystem(
     {
-      worker: () => new defaultKernel() as unknown as Worker,
+      worker: () => new Kernel() as unknown as Worker,
       opfsIo: () => new HeldOpfsWorker().asWorker(),
       storage: "opfs",
       name,
       workspaceOwnership: { onBusy: "error", park: "hidden" },
+      onStateChange: ({ status }) => void states.push(status),
     },
-    { importPageLifecycle },
+    (stage) => void stages.push(stage),
   )
   cleanup.push(() => fs.dispose())
-  return fs
+  return { fs, stages, states }
 }
 
-test("an open whose lifecycle code does not load fails with that error and lets storage go", async () => {
+test("storage has joined the page's own lifecycle before its kernel can answer", async () => {
   const storage = withBrowserStorage()
-  const first = open(storage, "park-unloaded")
-  await first.fs.ready()
-  await first.fs.writeFile("/kept.txt", "kept")
-  await first.fs.dispose()
-
-  const failure = new TypeError("Failed to fetch dynamically imported module")
-  const states: SharedFilesystemState["status"][] = []
-  const fs = openLoading("park-unloaded", () => Promise.reject(failure))
-  fs.onStateChange = ({ status }) => void states.push(status)
-  expect(await rejection(fs.ready())).toBe(failure)
-  expect(await rejection(fs.writeFile("/lost.txt", "lost"))).toBeInstanceOf(Error)
-  await fs.dispose()
-  expect(states).toEqual(["failed", "disposed"])
-  expect(diskLocksHeld(storage)).toEqual([])
-
-  const again = open(storage, "park-unloaded")
-  await again.fs.ready()
-  expect(await text(again.fs, "/kept.txt")).toBe("kept")
-  expect(await again.fs.readFile("/lost.txt")).toBeUndefined()
-})
-
-test("storage opens only once its lifecycle code has loaded, and parks from then on", async () => {
-  const storage = withBrowserStorage()
-  const page = new DrivenPage()
-  const lifecycle = new PageLifecycle(page)
-  const loading = Promise.withResolvers<{ pageLifecycle(): PageLifecycle }>()
-  const fs = openLoading("park-loading", () => loading.promise)
-  const written = fs.writeFile("/early.txt", "early")
-  await until(() => diskLocksHeld(storage).length === 1, "the kernel opens its volume")
-  await settle()
-  expect(fs.state.status).toBe("opening")
-  loading.resolve({ pageLifecycle: () => lifecycle })
+  const watch = spyOn(pageLifecycle(), "watch")
+  cleanup.push(() => watch.mockRestore())
+  const { fs } = openObserved("park-joined")
+  expect(watch).toHaveBeenCalledTimes(1)
   await fs.ready()
-  await written
-  page.emit(PageSignal.Hidden)
-  await parked(fs)
+  await fs.writeFile("/kept.txt", "kept")
+  expect(await watch.mock.calls[0]![0].park()).toBe(true)
   expect(diskLocksHeld(storage)).toEqual([])
 })
 
-test("disposal does not wait for lifecycle code that never arrives", async () => {
+test("storage in memory does not join the page lifecycle", async () => {
+  const watch = spyOn(pageLifecycle(), "watch")
+  cleanup.push(() => watch.mockRestore())
+  const runtime = memoryRuntime()
+  await runtime.filesystem.ready()
+  expect(watch).not.toHaveBeenCalled()
+})
+
+test("a runtime created on a hidden page abandons its start and frees the page", async () => {
   const storage = withBrowserStorage()
-  const fs = openLoading("park-stalled", () => new Promise(() => {}))
-  const ready = rejection(fs.ready())
-  const write = fs.writeFile("/early.txt", "early").catch((error: unknown) => error)
-  await until(() => diskLocksHeld(storage).length === 1, "the kernel opens its volume")
+  replaceGlobal(cleanup, "document", { visibilityState: "hidden", addEventListener() {} })
+  const stages: RuntimeStartupStage[] = []
+  const runtime = createRuntime({
+    filesystem: { storage: "opfs", name: "park-hidden-runtime" },
+    workspaceOwnership: { onBusy: "error", park: "hidden" },
+    workers: {
+      fs: () => new defaultKernel() as unknown as Worker,
+      opfsIo: () => new HeldOpfsWorker().asWorker(),
+    },
+    onStartupStage: (stage) => void stages.push(stage),
+  })
+  cleanup.push(() => runtime.dispose())
+  const error = await rejection(runtime.filesystem.ready())
+  expect((error as Error).message).toContain("hidden")
+  await runtime.dispose()
+  expect(stages.at(-1)).toBe(RuntimeStartupStage.Failed)
+  expect(stages).not.toContain(RuntimeStartupStage.Ready)
+  expect(diskLocksHeld(storage)).toEqual([])
+  expect(runtimeAvailability().state).toBe(RuntimeAvailabilityState.Free)
+})
+
+/** When something happens to a filesystem that opens, relative to its kernel's answer to `init`. */
+const Moment = { BEFORE: "before its kernel answers", BEHIND: "right behind its answer" } as const
+type Moment = (typeof Moment)[keyof typeof Moment]
+const moments = Object.values(Moment)
+
+/** A kernel Worker that opens its volume and runs `act` around its answer to `init`. */
+function interruptedKernel(
+  moment: Moment,
+  act: (kernel: InstanceType<typeof defaultKernel>) => void,
+) {
+  return class extends defaultKernel {
+    private init: number | undefined
+
+    override postMessage(message: KernelWorkerRequest): void {
+      if (message.type === KernelRequestType.INIT) this.init = message.id
+      super.postMessage(message)
+    }
+
+    override deliver(data: unknown): void {
+      const answer = data as { readonly id?: number }
+      if (this.init === undefined || answer.id !== this.init) return super.deliver(data)
+      if (moment === Moment.BEFORE) act(this)
+      super.deliver(data)
+      if (moment === Moment.BEHIND) queueMicrotask(() => act(this))
+    }
+  }
+}
+
+test.each(moments)("a kernel that dies %s fails the open", async (moment) => {
+  const storage = withBrowserStorage()
+  const Kernel = interruptedKernel(moment, (kernel) =>
+    kernel.onerror?.(new ErrorEvent("error", { message: "kernel died" })),
+  )
+  const { fs, stages, states } = openObserved("park-dead-kernel", Kernel)
+  const losses: OwnerLoss[] = []
+  fs.onOwnershipLost = (loss) => losses.push(loss)
+  expect(await rejection(fs.ready())).toMatchObject({
+    message: expect.stringContaining("kernel died"),
+  })
   await settle()
-  await fs.dispose()
-  await Promise.all([ready, write])
+  expect(fs.state.status).toBe("failed")
+  expect(states).not.toContain("ready")
+  expect(stages).not.toContain(RuntimeStartupStage.Ready)
+  expect(losses.map(({ reason }) => reason)).toEqual([OwnerLossReason.Fault])
+  await fs.dispose().catch(() => {})
+  expect(diskLocksHeld(storage)).toEqual([])
+})
+
+test.each(moments)("a runtime disposed %s never reports its storage ready", async (moment) => {
+  const storage = withBrowserStorage()
+  const stages: RuntimeStartupStage[] = []
+  const states: SharedFilesystemState["status"][] = []
+  const disposed = Promise.withResolvers<void>()
+  const Kernel = interruptedKernel(moment, () => disposed.resolve(runtime.dispose()))
+  const runtime = createRuntime({
+    filesystem: {
+      storage: "opfs",
+      name: "park-disposed-runtime",
+      onStateChange: ({ status }) => void states.push(status),
+    },
+    workers: {
+      fs: () => new Kernel() as unknown as Worker,
+      opfsIo: () => new HeldOpfsWorker().asWorker(),
+    },
+    onStartupStage: (stage) => void stages.push(stage),
+  })
+  cleanup.push(() => runtime.dispose())
+  runtime.filesystem.ready().catch(() => {})
+  await disposed.promise
+  await settle()
+  expect(states).not.toContain("ready")
+  expect(states.at(-1)).toBe("disposed")
+  expect(stages).not.toContain(RuntimeStartupStage.Ready)
   expect(diskLocksHeld(storage)).toEqual([])
 })
 

@@ -1079,6 +1079,7 @@ function constructRuntime(
         displayHandedOut = true
         host?.disableMainSpare?.()
       }
+      if (displayActivation) return displayActivation
       ownedDisplay ??= loadDisplay().then(
         ({ createDisplayOwner }) => {
           if (disposed) return undefined
@@ -1091,25 +1092,23 @@ function constructRuntime(
         },
       )
       owner.display = ownedDisplay
-      if (!displayActivation) {
-        const pending = Promise.all([
-          ownedDisplay,
-          Promise.resolve().then(async () => {
-            host?.disableMainSpare?.()
-            await host?.settleMainSpare?.()
-          }),
-        ]).then(([createdDisplay]) => {
-          assertLive()
-          if (!createdDisplay) throw new Error("Runtime is disposed")
-          return createdDisplay.display
-        })
-        const guarded = pending.catch((error: unknown) => {
-          if (!disposed && displayActivation === guarded) displayActivation = undefined
-          throw error
-        })
-        displayActivation = guarded
-      }
-      return displayActivation
+      const pending = Promise.all([
+        ownedDisplay,
+        Promise.resolve().then(async () => {
+          host?.disableMainSpare?.()
+          await host?.settleMainSpare?.()
+        }),
+      ]).then(([createdDisplay]) => {
+        assertLive()
+        if (!createdDisplay) throw new Error("Runtime is disposed")
+        return createdDisplay.display
+      })
+      const guarded = pending.catch((error: unknown) => {
+        if (!disposed && displayActivation === guarded) displayActivation = undefined
+        throw error
+      })
+      displayActivation = guarded
+      return guarded
     },
     audio() {
       return audioSlot.activate()
