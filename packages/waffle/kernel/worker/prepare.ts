@@ -63,6 +63,7 @@ import {
   u32,
 } from "./wasm-code.ts"
 import {
+  type Changeable,
   changeable,
   firstMemory,
   HAS_MAXIMUM,
@@ -113,7 +114,8 @@ export function prepare(source: Uint8Array, checked = false, strict = false): Pr
     type: [I32],
     first: [Op.I32_CONST].concat(i32(initial)),
   }
-  const globals = changeable(module).concat(pagesNow, extra?.globals ?? [])
+  const counters = [pagesNow].concat(extra?.globals ?? [])
+  const globals = changeable(module).concat(counters)
   const shown = checked ? globals.filter(({ type: [kind] }) => NUMBERS.has(kind)) : []
   const added = new Additions(type, size)
   added.add({
