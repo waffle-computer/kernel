@@ -1,7 +1,12 @@
-/** Programs that the page starts. Each command is one child of the page's process, with what that one starts in turn. */
+/** Programs that the page starts. Each command is a tree: one child of the page's process, with all that this one starts in turn. */
 import type { Runtime } from "../../../runtime.ts"
 import { snapshotCommand } from "../../../proc/command-options.ts"
-import type { CommandOptions, CommandResult, RunningCommand } from "../../../proc/start-command.ts"
+import type {
+  CommandOptions,
+  CommandOutput,
+  CommandResult,
+  RunningCommand,
+} from "../../../proc/start-command.ts"
 import {
   checkedSignal,
   CommandLeaderExit,
@@ -12,17 +17,15 @@ import {
 } from "../../../proc/types.ts"
 import { exitOf, startFailure } from "../own/exits.ts"
 import { KernelError, type PageProcess, type Program } from "../own/process.ts"
+import { unless } from "../own/unless.ts"
 import { NotBuiltYet, refuse } from "./not-built.ts"
 import type { Page } from "./page.ts"
-import type { OpenStreams, Streams } from "./streams.ts"
+import type { OpenStreams, Outputs, Streams } from "./streams.ts"
 
 export type ProgramsApi = Pick<Runtime, "run" | "spawn">
 
 const StopRequest = { KILL: "kill", DEADLINE: "deadline" } as const
 type StopRequest = (typeof StopRequest)[keyof typeof StopRequest]
-interface Running extends Program {
-  readonly process: PageProcess
-}
 
 export function programsOf(page: Page, open: OpenStreams): ProgramsApi {
   const spawn: ProgramsApi["spawn"] = (executable, args = [], options = {}) => {
@@ -38,8 +41,11 @@ export function programsOf(page: Page, open: OpenStreams): ProgramsApi {
 
 class Command implements RunningCommand {
   readonly result: Promise<CommandResult>
-  private running: Promise<Running> | undefined
+  /** Aborted when somebody has asked for the end. A start that is under way is given up then. */
+  private readonly stopping = new AbortController()
   private stopRequested: StopRequest | undefined
+  /** The program once it runs, or nothing when it never will. */
+  private readonly begun = Promise.withResolvers<Program | undefined>()
   private isSettled = false
 
   constructor(
@@ -61,70 +67,100 @@ class Command implements RunningCommand {
       this.isSettled = true
       clearTimeout(deadline)
       signal.removeEventListener("abort", giveUp)
+      this.begun.resolve(undefined)
+      discard(input.stdin)
     })
+    // Whoever never reads the result need not hear that the runtime has ended.
+    this.result.catch(() => {})
   }
 
+  /** Settled when the program has it. One that hasn't begun gets it when it does. */
   readonly signal = async (signal: ProcessSignal): Promise<void> => {
     const number = checkedSignal(signal)
     if (number === Signal.SIGKILL) return this.stop(StopRequest.KILL)
-    await this.send(number)
+    const program = await this.begun.promise
+    if (!this.isSettled) await program?.signal(number)
   }
   readonly kill = (): Promise<CommandResult> => {
     this.stop(StopRequest.KILL)
     return this.result
   }
+  /** Only the first request counts. */
   private stop(request: StopRequest): void {
     if (this.isSettled || this.stopRequested) return
     this.stopRequested = request
-    void this.send(Signal.SIGKILL)
-  }
-  /** To the program and all that it has started, but for those that made a group of their own. A program that didn't start gets none. */
-  private async send(signal: number): Promise<void> {
-    if (this.isSettled) return
-    const running = await this.running?.catch(() => undefined)
-    await running?.process.signalGroup(running.pid, signal).catch(() => {})
+    this.stopping.abort()
   }
 
   private async go(): Promise<CommandResult> {
-    const { process } = await this.page.started
-    const streams = await this.open(process, this.input)
+    const { signal } = this.stopping
+    const started = await unless(signal, this.page.started)
+    if (!started) return this.answer(null, nothingSaid())
+    const streams = await this.open(started.process, this.input)
     try {
-      return this.answer(await this.live(process, streams), streams)
+      const exit = await this.live(started.process, streams)
+      return this.answer(exit, streams.results())
     } finally {
       await streams.close()
     }
   }
-  /** From the start to the end. Null when somebody stopped it before that. */
+  /** From the start to the end. Null when somebody stopped it before it began. */
   private async live(process: PageProcess, streams: Streams): Promise<ProcessExit | null> {
-    if (this.stopRequested) return null
-    this.running = this.start(process, streams)
+    let program: Program | undefined
     try {
-      const { over } = await this.running
-      if (this.input.onLeaderExit === CommandLeaderExit.STOP)
-        void over.then(() => this.send(Signal.SIGKILL))
-      await streams.carry(over)
-      return exitOf(await over)
+      program = await this.start(process, streams)
     } catch (error) {
       if (error instanceof KernelError) return startFailure(error.errno)
-      await this.send(Signal.SIGKILL)
       throw error
     }
+    return program ? this.lead(program, streams) : null
   }
-  private async start(process: PageProcess, streams: Streams): Promise<Running> {
+  private async start(process: PageProcess, streams: Streams): Promise<Program | undefined> {
     const { args = [], cwd = "/", env = {} } = this.input
     const path = this.executable
-    const argv = [path].concat(args)
+    const plan = { path, argv: [path].concat(args), env, cwd, descriptors: streams.given }
     try {
-      const program = await process.start({ path, argv, env, cwd, descriptors: streams.given })
-      return { process, pid: program.pid, over: program.over }
+      const program = await process.start(plan, this.stopping.signal)
+      this.begun.resolve(program)
+      return program
     } finally {
       await streams.handedOver()
     }
   }
-  private answer(exit: ProcessExit | null, streams: Streams): CommandResult {
+  /** Until nobody of its tree is left. */
+  private async lead(program: Program, streams: Streams): Promise<ProcessExit> {
+    const kill = (): void => void program.endTree(Signal.SIGKILL)
+    const { signal } = this.stopping
+    if (signal.aborted) kill()
+    signal.addEventListener("abort", kill)
+    if (this.input.onLeaderExit === CommandLeaderExit.STOP) program.over.then(kill, () => {})
+    try {
+      await streams.carry(program.left)
+      return exitOf(await program.over)
+    } catch (error) {
+      kill()
+      await program.left
+      throw error
+    } finally {
+      signal.removeEventListener("abort", kill)
+    }
+  }
+  private answer(exit: ProcessExit | null, { stdout, stderr }: Outputs): CommandResult {
     const { stopRequested } = this
-    const { stdout, stderr } = streams.results()
     if (!exit) return { exit, stdout, stderr, stopRequested: stopRequested! }
     return stopRequested ? { exit, stdout, stderr, stopRequested } : { exit, stdout, stderr }
   }
+}
+
+const silence = (): CommandOutput => ({ bytes: new Uint8Array(0), truncated: false })
+const nothingSaid = (): Outputs => ({ stdout: silence(), stderr: silence() })
+
+/** The input belongs to its command, also when that ended before it could read any. It stays locked, as one that was read does. */
+function discard(stdin: CommandOptions["stdin"]): void {
+  if (!(stdin instanceof ReadableStream) || stdin.locked) return
+  // What its source thinks of that changes nothing here.
+  stdin
+    .getReader()
+    .cancel()
+    .catch(() => {})
 }
