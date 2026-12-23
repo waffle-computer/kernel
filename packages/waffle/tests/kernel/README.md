@@ -97,6 +97,8 @@ LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts compare bun,browsers         
 - Use lengths and numbers that are not round. A mistake with the last byte of an odd length stays hidden behind even ones.
 - `the preparations differ already` means that a call in `prepare` is wrong, and not the one that is tried.
 - A case sees no other Worker that changes something during the call.
+- `notInRust` marks a case that Rust leaves to TypeScript. Such a case only shows that nothing is left behind by that. Take the mark away when you port the call. The suite fails when a mark is missing, and when one is no longer true.
+- A call that has to wait can't tell who answered it. Look at the module yourself there.
 
 When the TypeScript core goes, `compare/`, `hosts/compare*.ts`, `suites/compare.ts` and their lines in `runner/sites.ts` and `runner/suites.ts` go with it.
 

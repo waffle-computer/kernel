@@ -14,6 +14,11 @@ export interface Case {
    * is not one change. The caller is then a child of the first process, and everybody else lives in another Worker.
    */
   readonly isLost?: boolean
+  /**
+   * Rust leaves this call to TypeScript, so the case only shows that nothing is left behind by that. Whoever ports the call
+   * takes this away. The comparison fails when it is missing, and when it is no longer true.
+   */
+  readonly notInRust?: true
 }
 export type Cases = Readonly<Record<string, Case>>
 

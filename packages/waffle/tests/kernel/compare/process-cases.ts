@@ -124,6 +124,7 @@ const SIGNALS: Cases = {
   },
   "change the mask in no way that there is": { call: (p) => p.call("signal_mask", 7, signals(1)) },
   "uncover a signal that is handled": {
+    notInRust: true,
     prepare: (p) => {
       mask(p, MaskChange.Block, Signal.INT)
       isOwn(p, Signal.INT, SignalMode.HANDLE)
@@ -132,6 +133,7 @@ const SIGNALS: Cases = {
     call: (p) => mask(p, MaskChange.Unblock, Signal.INT),
   },
   "uncover a signal that is ignored": {
+    notInRust: true,
     prepare: (p) => {
       mask(p, MaskChange.Block, Signal.INT)
       p.kernel.kill(p.task.pid, Signal.INT)
@@ -140,6 +142,7 @@ const SIGNALS: Cases = {
     call: (p) => mask(p, MaskChange.Unblock, Signal.INT),
   },
   "uncover a signal that is deadly": {
+    notInRust: true,
     prepare: (p) => {
       mask(p, MaskChange.Block, Signal.INT)
       p.kernel.kill(p.task.pid, Signal.INT)
@@ -147,6 +150,7 @@ const SIGNALS: Cases = {
     call: (p) => mask(p, MaskChange.Unblock, Signal.INT),
   },
   "send a signal": {
+    notInRust: true,
     prepare: (p) => childOf(p),
     call: (p) => p.call("kill", p.children[0]!.pid, Signal.TERM),
   },
@@ -219,6 +223,7 @@ const PROCESSES: Cases = {
 const ENDS: Cases = {
   exit: { isLost: true, call: (p) => end(p) },
   "exit with open files": {
+    notInRust: true,
     isLost: true,
     prepare: (p) => {
       open(p, "/etc")

@@ -4,6 +4,7 @@
  */
 import { copyOf, differences, restore, type Tables } from "../world.ts"
 import type { Case } from "./case.ts"
+import { Ended } from "./program.ts"
 import { comparable, Side, type Version } from "./side.ts"
 
 /** So much is said about one difference. */
@@ -28,13 +29,33 @@ function differencesNow(sides: readonly [Side, Side]): string[] {
     sides.flatMap((side) => side.broken().map((text) => `${side.version.name}: ${text}`)),
   )
 }
+/**
+ * Makes the call on the second side, and looks whether that version answered it itself. Otherwise the first version would be
+ * compared with itself, and nobody would know. A call that has to wait has not been answered, so nothing is said about it.
+ */
+function callAndCheck(side: Side, { notInRust }: Case): { answer: string; bad: string[] } {
+  const { name, answered } = side.version
+  const before = answered?.()
+  const answer = String(side.call())
+  if (!answered || answer === Ended.WAITS) return { answer, bad: [] }
+  const isOwn = answered() !== before
+  if (isOwn === !notInRust) return { answer, bad: [] }
+  const what = isOwn
+    ? "answers this now, so take `notInRust` away"
+    : "left the call to the other one"
+  return { answer, bad: [`${name} ${what}`] }
+}
 /** The call as it is, on both. */
-function compareWhole(sides: readonly [Side, Side]): string[] {
+function compareWhole(sides: readonly [Side, Side], tried: Case): string[] {
   const before = differencesNow(sides)
   if (before.length > 0) return ["the preparations differ already"].concat(before)
-  const [answer, other] = sides.map((side) => String(side.call()))
-  const isSame = answer === other
-  return (isSame ? [] : [`the answers are ${answer} and ${other}`]).concat(differencesNow(sides))
+  const expected = String(sides[0].call())
+  const { answer, bad } = callAndCheck(sides[1], tried)
+  const isSame = answer === expected
+  return bad.concat(
+    isSame ? [] : [`the answers are ${expected} and ${answer}`],
+    differencesNow(sides),
+  )
 }
 
 /** Makes the call up to one of its steps, where its Worker ends. False when it was over before. */
@@ -128,12 +149,13 @@ export async function compareCase(
     const make = (version: Version): Side => new Side(version, tried, isDurable, isShared)
     const sides = (): [Side, Side] => [make(versions[0]), make(versions[1])]
     const about = `${isDurable ? "with a disk: " : ""}${isShared ? "with threads: " : ""}`
-    const whole = compareWhole(sides())
+    const whole = compareWhole(sides(), tried)
     if (whole.length > 0) return { text: about, bad: whole.map((text) => about + text) }
     if (isShared) continue
     const { text, bad } = await compareStops(sides())
     if (bad.length > 0) return { text: about, bad: bad.map((one) => about + one) }
     texts.push(about + text)
   }
+  if (tried.notInRust) texts.push("not in Rust")
   return { text: texts.join(", "), bad: [] }
 }

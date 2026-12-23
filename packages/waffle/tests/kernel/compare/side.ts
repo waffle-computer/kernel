@@ -20,6 +20,8 @@ import { Program } from "./program.ts"
 export interface Version {
   readonly name: string
   readonly core: Answering
+  /** How many calls it has answered itself so far. Not there for a version that never leaves one to the other. */
+  readonly answered?: () => number
 }
 /** When the tables are made, and when the call comes. Far enough apart for both words of a time to differ. */
 const THEN = 1_700_000_000_000

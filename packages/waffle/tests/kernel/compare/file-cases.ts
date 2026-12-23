@@ -30,7 +30,7 @@ export const FILE_CASES: Cases = {
   },
   "open a file that is not for everybody": { call: (p) => open(p.as(STRANGER), "/home/u/file") },
   "open what is not there": { call: (p) => open(p, "/home/none") },
-  "open a loop of links": { call: (p) => open(p, "/loop1") },
+  "open a loop of links": { notInRust: true, call: (p) => open(p, "/loop1") },
   "open a link and not its file": { call: (p) => open(p, "/l1", { follow: 0 }) },
   "open a directory": { call: (p) => open(p, "/etc", { flags: Open.DIRECTORY }) },
   "open a file as a directory": {
@@ -45,11 +45,13 @@ export const FILE_CASES: Cases = {
     call: (p) => open(p, "x", { dir: 0 }),
   },
   "open a device": { call: (p) => open(p, "/dev/null", { rights: READ_WRITE }) },
-  "open a program of the image": { call: (p) => open(p, "/bin/tool") },
+  "open a program of the image": { notInRust: true, call: (p) => open(p, "/bin/tool") },
   "open a path outside of the memory": {
+    notInRust: true,
     call: (p) => p.call("path_open_mode", CWD, FOLLOW, { at: FAR, length: 100 }, 0, 2, 0, 0, 0),
   },
   "open with no room for the descriptor": {
+    notInRust: true,
     call: (p) => p.call("path_open_mode", CWD, FOLLOW, "/etc", 0, 2, 0, 0, 0, { at: FAR }),
   },
   "make a file": { call: (p) => open(p.as(OWNER), "/home/u/fresh", CREATE) },
@@ -67,12 +69,14 @@ export const FILE_CASES: Cases = {
     call: (p) => open(p.as(OWNER), "/open/other", { ...CREATE, fdflags: FdFlag.APPEND }),
   },
   "empty a file": {
+    notInRust: true,
     call: (p) => open(p, "/home/u/file", { flags: Open.TRUNC, rights: READ_WRITE }),
   },
   "look at a file": { call: (p) => stat(p.as(GROUP), "/homel/file") },
   "look at a file in vain": { call: (p) => stat(p.as(STRANGER), "/homel/file") },
   "look at a link": { call: (p) => stat(p, "/l1", 0) },
   "look with little room": {
+    notInRust: true,
     call: (p) => p.call("path_filestat_ext", CWD, FOLLOW, "/etc", STAT_BYTES - 8),
   },
   dup: { prepare: (p) => open(p, "/etc"), call: (p) => p.call("dup", 0) },
@@ -80,8 +84,9 @@ export const FILE_CASES: Cases = {
     prepare: (p) => open(p, "/etc"),
     call: (p) => p.call("fd_dup", 0, 5, DupFlag.CLOEXEC),
   },
-  "dup what is not open": { call: (p) => p.call("dup", NOBODY_HAS) },
+  "dup what is not open": { notInRust: true, call: (p) => p.call("dup", NOBODY_HAS) },
   "dup to a number that is too high": {
+    notInRust: true,
     prepare: (p) => open(p, "/etc"),
     call: (p) => dup2(p, 0, MOST_FDS),
   },
@@ -94,6 +99,7 @@ export const FILE_CASES: Cases = {
     call: (p) => dup2(p, 0, 1),
   },
   "dup onto the last of an unlinked file": {
+    notInRust: true,
     prepare: (p) => {
       open(p, "/etc")
       open(p, "/open/a")
@@ -110,13 +116,14 @@ export const FILE_CASES: Cases = {
   },
   "close the last": { prepare: (p) => open(p, "/open/a"), call: (p) => close(p, 0) },
   "close the last of an unlinked file": {
+    notInRust: true,
     prepare: (p) => {
       open(p, "/home/u/file")
       unlink(p, "/home/u/file")
     },
     call: (p) => close(p, 0),
   },
-  "close the end of a pipe": { prepare: (p) => pipe(p), call: (p) => close(p, 1) },
+  "close the end of a pipe": { notInRust: true, prepare: (p) => pipe(p), call: (p) => close(p, 1) },
   "close what is not open": { call: (p) => close(p, NOBODY_HAS) },
   "read a file": { prepare: (p) => open(p, "/etc/passwd"), call: (p) => p.read(0, 5000) },
   "read a file into several pieces": {
@@ -130,21 +137,29 @@ export const FILE_CASES: Cases = {
     },
     call: (p) => p.read(0, 5000),
   },
-  "read a directory": { prepare: (p) => open(p, "/etc"), call: (p) => p.read(0, 100) },
+  "read a directory": {
+    notInRust: true,
+    prepare: (p) => open(p, "/etc"),
+    call: (p) => p.read(0, 100),
+  },
   "read into what is not there": {
+    notInRust: true,
     prepare: (p) => open(p, "/etc/passwd"),
     call: (p) => p.call("fd_read", 0, FAR, 1, 0),
   },
   "write a file": {
+    notInRust: true,
     prepare: (p) => open(p, "/open/a", { rights: READ_WRITE }),
     call: (p) => p.write(0, 100, 5000),
   },
   "write a file that is only read": {
+    notInRust: true,
     prepare: (p) => open(p, "/open/a"),
     call: (p) => p.write(0, 100),
   },
   "rename a file onto another": {
+    notInRust: true,
     call: (p) => p.call("path_rename", CWD, "/open/a", CWD, "/open/b"),
   },
-  "remove a file": { call: (p) => unlink(p, "/home/u/file") },
+  "remove a file": { notInRust: true, call: (p) => unlink(p, "/home/u/file") },
 }
