@@ -57,7 +57,7 @@ export interface Group {
 export interface Later {
   /** Oldest first. More of them can be missing in between. */
   readonly groups: readonly Group[]
-  /** The segments they are in. */
+  /** The segments they are in, and the one that leads there. */
   readonly segments: ReadonlySet<number>
   /** The highest number of any chunk behind the place, or 0. */
   readonly seen: number
@@ -381,6 +381,8 @@ export function laterGroups(
     const words = joined(pieces.get(number)!)
     if (words) groups.push({ number, words })
   }
+  // The chunks before the place are the way to the others.
+  if (segments.size > 0) segments.add(place.segment)
   return { groups, segments, seen }
 }
 

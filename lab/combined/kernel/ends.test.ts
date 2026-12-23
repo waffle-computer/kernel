@@ -4,7 +4,7 @@ import type { ExecRequest } from "../../abi/calls.ts"
 import { Host } from "../host.ts"
 import { Task } from "../task.ts"
 import { type JobRequest, Kernel, WaitFor } from "./kernel.ts"
-import { BLOCK_BASE, DISK_OWNER, Job, NONE, P, PAGE_OWNER, ProcState, Signal, signaled, THREAD_OVER } from "./layout.ts"
+import { BLOCK_BASE, DISK_OWNER, Errno, Job, NONE, P, PAGE_OWNER, ProcState, Signal, signaled, THREAD_OVER } from "./layout.ts"
 import { kernelLayout, newMemory } from "./memory.ts"
 
 const MODULE = 0
@@ -118,4 +118,16 @@ test("the disk Worker ends after it has let go of the lock and before it wakes t
   expect(page.proc(program, P.Wake)).toBe(wake)
   await page.endDiskWaits()
   expect(page.proc(program, P.Wake)).not.toBe(wake)
+})
+
+test("whoever is about to end gets no child any more, which the signal would have missed", () => {
+  const { of, shell, program } = scene()
+  const kernel = of(FIRST)
+  const group = kernel.proc(program, P.Group)
+  const before = kernel.fork(program)
+  expect(before).toBeGreaterThan(0)
+  of(SHELL).setProc(shell, P.Group, 0)
+  expect(of(SHELL).killGroup(group, Signal.KILL)).toBe(0)
+  expect(kernel.proc(before, P.Kill)).toBe(Signal.KILL)
+  expect(kernel.fork(program)).toBe(-Errno.AGAIN)
 })

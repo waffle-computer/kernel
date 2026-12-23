@@ -53,6 +53,10 @@ export type FromWorker =
       readonly text?: string
     }
 
+/** What a part of the prototype may replace before the setup comes, see `isolation/threaded-lab/worker.ts`. */
+export const own: { compile: HostOptions["compile"] } = {
+  compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
+}
 let host: SuspendHost | DriverHost
 let kernel: Kernel
 let files: Files
@@ -74,7 +78,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   ;({ kernel, files } = joined)
   const all: HostOptions = {
     ...options,
-    compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
+    ...own,
     companion,
     ...(wait === Wait.PARK && { admit: await admission.admitter() }),
     share: (compiled) => post({ compiled }),

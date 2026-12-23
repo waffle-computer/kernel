@@ -44,7 +44,7 @@ export interface Node {
   readonly rdev: number
   /** What stands for the contents of a program of the system image, until it gets some of its own. */
   source: Int32Array | undefined
-  /** A `ModeFlag`, or 0. That of a program of the system image goes away when somebody writes to the file. */
+  /** A `ModeFlag`, or 0. That of a program of the system image goes when somebody writes to the file. */
   flag: number
 }
 export interface Description { readonly node: Node; readonly access: number; readonly isPathOnly: boolean; readonly appends: boolean; position: number }

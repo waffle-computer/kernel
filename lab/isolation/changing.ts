@@ -2,7 +2,7 @@
  * The memory of a program whose second thread is always as fast as it can be: whatever a call reads may change as soon as it
  * has been read. Where the rules in `Guest` hold, no call reads a byte twice, and each does what it would have done alone.
  */
-import { Guest } from "../abi/wire.ts"
+import { Guest, type SharedSize } from "../abi/wire.ts"
 
 const FLIPPED = 0xff
 type Note = (at: number, length: number) => void
@@ -77,7 +77,15 @@ function noted(bytes: Uint8Array, note: Note): Uint8Array {
   return new Proxy(bytes, { get, set: (_, key, value) => Reflect.set(bytes, key, value, bytes) })
 }
 
-export class ChangingGuest extends Guest {
+/** Says which memory a program gets, when others can change it. */
+export class ToldGuest extends Guest {
+  onShared: ((memory: WebAssembly.Memory) => void) | undefined
+  override bind(memory: WebAssembly.Memory, size?: SharedSize): void {
+    super.bind(memory, size)
+    if (this.isShared) this.onShared?.(memory)
+  }
+}
+export class ChangingGuest extends ToldGuest {
   /** What a call has read more than once since `begin`. */
   readonly twice = new Set<number>()
   private once: Set<number> | undefined

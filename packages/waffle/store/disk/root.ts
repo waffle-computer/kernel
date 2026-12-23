@@ -176,7 +176,9 @@ export class Root {
     older?: Int32Array,
   ) {
     this.record = newest?.slice()
-    if (newest) this.safeFrom[placeOf(newest[R.GENERATION]!)] = APART
+    // When this goes on with the older one, commits soon take the blocks of the tree that the newest one leads to.
+    if (newest)
+      this.safeFrom[placeOf(newest[R.GENERATION]!)] = leadsToSame(newest, words) ? APART : NEVER
     else this.left = 2
     // The very first record of a volume can be as young as the second one. Any other was left alone when a newer one came.
     if (older) this.safeFrom[placeOf(older[R.GENERATION]!)] = older[R.GENERATION] === 1 ? APART : 0
