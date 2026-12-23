@@ -122,7 +122,7 @@ for (const [code, errno] of CODES)
     look()
     expect(events.length).toBe(1)
     expect(state()).toBe(Ready.In | Ready.Out | Ready.Err | Ready.Hup)
-    expect(sockets.takeError(one.fileWord(file, F.Object))).toBe(errno)
+    expect(sockets.takeError(one.fileWord(file, F.Target))).toBe(errno)
     expect([write("late"), read()]).toEqual([-Errno.PIPE, 0])
   })
 
