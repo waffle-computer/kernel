@@ -14,6 +14,8 @@ export enum More {
   I64_SHL = 0x86,
   I64_EXTEND_I32_S = 0xac,
 }
+export const FLOAT_32 = [Op.F32_CONST, 0, 0, 0, 0]
+export const FLOAT_64 = [Op.F64_CONST, 0, 0, 0, 0, 0, 0, 0, 0]
 export const load = (address: readonly number[], at = 0): number[] =>
   address.concat(More.I32_LOAD, 2, at)
 export const store = (address: readonly number[], value: readonly number[]): number[] =>

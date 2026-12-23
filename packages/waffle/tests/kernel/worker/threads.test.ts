@@ -19,7 +19,7 @@ import {
 
 /** Not a shell, which would read the file as a script. */
 const ASKS = "env /work/a 2>&1; echo $?"
-const REFUSED = "env: can't execute '/work/a': Exec format error\n126\n"
+const REFUSED = "env: '/work/a': Exec format error\n126\n"
 const PAGES_PER_MIB = 16
 
 /** Runs `/work/a` and so on beside a neighbour that must not notice. Answers what `script` printed, or undefined when it had to be killed. */
@@ -82,7 +82,7 @@ testPrograms(
 testPrograms("a program whose file is written again gets no more threads", async () => {
   const programs = { a: spawnsLater, other: joins }
   const script = (into: string): string =>
-    `cd /work; mkfifo in out; ./a <in >out & exec 3>in; read begun <out; cat other >${into}; echo >&3; wait $!; echo $?`
+    `cd /work; : >begun; { until [ -s begun ]; do cat /dev/null; done; cat other >${into}; echo; } | ./a >begun; echo $?`
   expect((await beside(programs, script("b"))).out).toBe("0\n")
   expect((await beside(programs, script("a"))).out).toBe(`${NO_THREAD}\n`)
 })

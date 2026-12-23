@@ -26,10 +26,11 @@ import {
   wide,
 } from "../worker/module.ts"
 import { JOINED, joins, threaded } from "../worker/threaded.ts"
-import { type Attempt, Ends, FOLDER, together } from "./attempt.ts"
+import { type Attempt, Ends, FOLDER, PLAYGROUND, together } from "./attempt.ts"
 import { ALL_CALLS, fileOf } from "./calls.ts"
 import {
   bytesOf,
+  CLAIM,
   CLOSE,
   EXIT,
   forever,
@@ -215,14 +216,15 @@ const inTable = (which: Import, args: readonly number[]): Uint8Array<ArrayBuffer
   })
 const EBADF = 8
 
-const [LIST, OUT, ROOM, TIME] = [16, 32, 128, 64]
+const [LIST, OUT, TIME, ROOM, INFO] = [16, 32, 64, 128, 160]
 const readOne = constant(0).concat(constant(LIST), constant(1), constant(OUT), call(0), DROP)
 const list = { at: LIST, bytes: bytesOf(ROOM, 1) }
 const letter = load(constant(ROOM))
 const SENDS_A = "{ sleep 0.1; printf A; }"
 const A = "A".charCodeAt(0)
 const HANDLED_AND_RESTARTS = 3
-const NOTHING_TRIED = 2
+/** Not one of the shell's own. */
+const NOTHING_TRIED = 77
 /** Its start function waits for a byte, which `_start` then ends with. */
 const readsAtStart = build({
   imports: [READ, EXIT],
@@ -230,12 +232,21 @@ const readsAtStart = build({
   start: 3,
   data: [list],
 })
-/** The same while a timer makes the memory larger again and again. So the memory of the call is another one after the wait. */
+/**
+ * The same while a timer makes the memory larger again and again. So the memory of the call is another one after the wait.
+ * It writes something when it is about to wait.
+ */
 const growsMeanwhile = build({
-  imports: [READ, EXIT, SIGNAL, TIMER],
+  imports: [READ, EXIT, SIGNAL, TIMER, WRITE, CLAIM],
   functions: [
     {
-      code: constant(ALARM).concat(
+      code: constant(1).concat(
+        constant(LIST),
+        constant(1),
+        constant(OUT),
+        call(4),
+        DROP,
+        constant(ALARM),
         constant(SignalMode.HANDLE),
         call(2),
         DROP,
@@ -256,16 +267,23 @@ const growsMeanwhile = build({
       export: "_start",
     },
     {
-      code: when(
-        [Op.MEMORY_SIZE, 0].concat(constant(64), Op.I32_LT_U),
-        constant(1).concat(Op.MEMORY_GROW, 0, DROP),
-      ).concat(constant(HANDLED_AND_RESTARTS)),
+      code: constant(INFO).concat(
+        call(5),
+        DROP,
+        when(
+          [Op.MEMORY_SIZE, 0].concat(constant(64), Op.I32_LT_U),
+          constant(1).concat(Op.MEMORY_GROW, 0, DROP),
+        ),
+        constant(HANDLED_AND_RESTARTS),
+      ),
       results: [I32],
       export: "__waffle_signal_dispatch",
     },
   ],
   data: [list, { at: TIME, bytes: bytesOf(0, 0, 1000, 0, 0, 0, 1000, 0) }],
 })
+/** Sends the byte only when the program waits for it. */
+const SENDS_LATE = "{ until [ -s begun ]; do cat /dev/null; done; sleep 0.1; printf A; }"
 const SHARED_READ: Import = READ
 /** The same with a thread that makes the memory larger. */
 const threadGrows = threaded({
@@ -315,7 +333,7 @@ const SINGLE: readonly Attempt[] = [
   {
     name: "a memory that grows while a call waits",
     programs: { a: growsMeanwhile },
-    script: `${SENDS_A} | ${FOLDER}/a; echo $?`,
+    script: `cd ${PLAYGROUND}; : >begun; ${SENDS_LATE} | ${FOLDER}/a >begun; echo $?`,
     ends: [`${A}`],
   },
   {
