@@ -80,7 +80,6 @@ static void refused_there(void) {
   printf("to a negative one: %s\n", did(tcsetpgrp(slave, -1)));
   tell(job);
   end_of(job);
-  printf("to one that isn't there: %s\n", did(tcsetpgrp(slave, job.pid)));
   printf("it is still %d\n", tcgetpgrp(slave) == getpid());
   int first = slave;
   open_pair();
@@ -89,17 +88,28 @@ static void refused_there(void) {
 }
 static void refused(void) { in_session(refused_there); }
 
+static void no_group_there(void) {
+  struct job job = start(listens, OWN_GROUP);
+  tell(job);
+  end_of(job);
+  printf("tcsetpgrp %s", did(tcsetpgrp(slave, job.pid)));
+  printf(", it is still %d\n", tcgetpgrp(slave) == getpid());
+}
+static void no_group(void) { in_session(no_group_there); }
+
 /* A master answers for the session on its other end. */
 static void of_master_there(void) {
   struct job job = start(listens, OWN_GROUP);
   to_foreground(job.pid);
   pid_t group = 0;
   printf("%s", did(ioctl(master, TIOCGPGRP, &group)));
-  printf(", foreground %d, session %d\n", group == job.pid, tcgetsid(master) == getpid());
+  printf(", foreground %d\n", group == job.pid);
   tell(job);
   end_of(job);
 }
 static void of_master(void) { in_session(of_master_there); }
+static void session_there(void) { printf("session %d\n", tcgetsid(master) == getpid()); }
+static void session_of_master(void) { in_session(session_there); }
 
 /* A member that gives it up does so for itself alone. */
 static void gives_up(void) {
@@ -294,7 +304,7 @@ static void other_session(void) { in_session(other_session_there); }
 
 int main(int count, char **args) {
   static const struct scene scenes[] = {
-      {"acquired", acquired},       {"refused", refused}, {"of-master", of_master},         {"member", member},
+      {"acquired", acquired},       {"refused", refused}, {"of-master", of_master}, {"session-of-master", session_of_master}, {"no-group", no_group},         {"member", member},
       {"leader", leader},           {"leader-ends", leader_ends}, {"master-closes", master_closes}, {"forgets", forgets},
       {"after-hang-up", after_hang_up}, {"size", size},   {"other-session", other_session}, {0},
   };

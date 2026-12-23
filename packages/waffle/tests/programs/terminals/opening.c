@@ -29,20 +29,28 @@ static void no_terminal(void) {
   puts(end_of(job));
 }
 static void dev_tty_there(void) {
-  struct stat path, descriptor;
   int fd = open("/dev/tty", O_RDWR);
   printf("open %s, isatty %d\n", did(fd), isatty(fd));
-  stat("/dev/tty", &path);
-  fstat(fd, &descriptor);
-  printf("path and descriptor agree: %d", path.st_rdev == descriptor.st_rdev && path.st_mode == descriptor.st_mode && path.st_ino == descriptor.st_ino);
-  printf(", %d:%d\n", (int)major(descriptor.st_rdev), (int)minor(descriptor.st_rdev));
   put(fd, "out");
   put(master, "in\n");
   printf("%s", exactly(master, 3));
   printf(", %s\n", got(fd));
   printf("tcgetpgrp %d\n", tcgetpgrp(fd) == getpid());
 }
-static void dev_tty(void) { in_session(dev_tty_there); }
+static void dev_tty(void) {
+  /* Another one, so that the terminal of the session isn't the first. */
+  open_pair();
+  in_session(dev_tty_there);
+}
+static void number_there(void) {
+  struct stat path, descriptor;
+  int fd = open("/dev/tty", O_RDWR);
+  stat("/dev/tty", &path);
+  fstat(fd, &descriptor);
+  printf("path and descriptor agree: %d", path.st_rdev == descriptor.st_rdev && path.st_mode == descriptor.st_mode && path.st_ino == descriptor.st_ino);
+  printf(", %d:%d\n", (int)major(descriptor.st_rdev), (int)minor(descriptor.st_rdev));
+}
+static void number_of_tty(void) { in_session(number_there); }
 
 /* `/dev/ptmx` hands the other end out locked. */
 static void locked(void) {
@@ -140,7 +148,7 @@ static void listed(void) {
 
 int main(int count, char **args) {
   static const struct scene scenes[] = {
-      {"no-terminal", no_terminal}, {"dev-tty", dev_tty}, {"locked", locked}, {"names", names}, {"ttyname", own_name}, {"directions", directions}, {"peers", peers}, {"listed", listed}, {0},
+      {"no-terminal", no_terminal}, {"dev-tty", dev_tty}, {"dev-tty-number", number_of_tty}, {"locked", locked}, {"names", names}, {"ttyname", own_name}, {"directions", directions}, {"peers", peers}, {"listed", listed}, {0},
   };
   return play(count, args, scenes);
 }

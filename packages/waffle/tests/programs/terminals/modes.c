@@ -1,6 +1,7 @@
 /* Who may open a terminal, and who may change that. */
 #include "common.h"
 #include <sys/stat.h>
+#include <sys/sysmacros.h>
 
 static pid_t copy(void) { return fork(); }
 
@@ -21,7 +22,9 @@ static void new_one(void) {
   struct stat there;
   open_pair();
   stat(slave_name, &there);
-  printf("%04o, mine %d\n", there.st_mode & PERMISSIONS, there.st_uid == getuid());
+  printf("%04o, mine %d", there.st_mode & PERMISSIONS, there.st_uid == getuid());
+  int number = atoi(slave_name + strlen("/dev/pts/"));
+  printf(", its number is in its name %d\n", major(there.st_rdev) == 136 && (int)minor(there.st_rdev) == number);
 }
 static void group(void) {
   struct stat there;

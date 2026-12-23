@@ -13,13 +13,12 @@ const cases: readonly Case[] = [
   {
     name: "/dev/tty is the terminal of the session",
     script: "opening dev-tty; echo status $?",
-    out: lines(
-      "open ok, isatty 1",
-      "path and descriptor agree: 1, 5:0",
-      '"out", "in\\n"',
-      "tcgetpgrp 1",
-      "status 0",
-    ),
+    out: lines("open ok, isatty 1", '"out", "in\\n"', "tcgetpgrp 1", "status 0"),
+  },
+  {
+    name: "/dev/tty has a number of its own, also for its descriptor",
+    script: "opening dev-tty-number; echo status $?",
+    out: lines("path and descriptor agree: 1, 5:0", "status 0"),
     fails: { new: "a descriptor of /dev/tty says the numbers of the terminal behind it" },
   },
   {
@@ -106,7 +105,7 @@ const cases: readonly Case[] = [
   {
     name: "the owner and mode of a new terminal",
     script: "modes new; echo status $?",
-    out: lines("0620, mine 1", "status 0"),
+    out: lines("0620, mine 1, its number is in its name 1", "status 0"),
   },
   {
     name: "a new terminal belongs to the group tty",
