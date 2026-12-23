@@ -1,6 +1,6 @@
 import { join } from "node:path"
 import { parseArgs } from "node:util"
-import { diskParts } from "./disk/long.ts"
+import { diskNote, diskParts } from "./disk/long.ts"
 import { parseSeed, type Seed } from "./engine.ts"
 import { type Part, runParts } from "./long-run.ts"
 
@@ -51,6 +51,7 @@ async function main(): Promise<boolean> {
   else if (values.list) console.log(chosen.map(({ name }) => name).join("\n"))
   if (values.help || values.list) return true
   if (chosen.length === 0) throw new Error(`No part has ${values.only} in its name`)
+  console.log(diskNote)
   return runParts(chosen, {
     seed: values.seed === undefined ? await seedOfCommit() : parseSeed(values.seed),
     jobs: Number(values.jobs),

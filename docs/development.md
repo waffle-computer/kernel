@@ -69,7 +69,9 @@ The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, wh
 - `disk-fixed` and `disk-left-out` try every power cut in a few short histories.
 
 `known.ts` lists what is wrong in the volume and not repaired yet. A test fails as soon as one of those
-is gone, so that the repair takes it off the list.
+is gone, so that the repair takes it off the list. `repair.ts` has the repair of one more fault, at which
+every long run would end. Only the long run uses it, in `disk-torn-order-repaired` and
+`disk-order-repaired`. When the volume is repaired, the build says that it cannot find the text.
 
 ```sh
 bun run sim --seeds 0..99 --jobs 2          # search a range of seeds

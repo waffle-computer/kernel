@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test"
 import { prepareSubject, runCase, type Subject } from "../engine.ts"
-import { firstRecordCut, newVolume, newVolumeTorn } from "./cases.ts"
+import { firstRecordCut, newVolume, newVolumeTorn, recordWithoutFlush } from "./cases.ts"
 import { OrderCheck } from "./checks.ts"
 import { Known } from "./known.ts"
 import { Survival } from "./medium.ts"
 import { youngVolumeRefused } from "./mutants.ts"
 import { sameFate } from "./order.ts"
+import { repair } from "./repair.ts"
 import type { DiskInput } from "./scenario.ts"
 import { HANG_MS } from "./seed-tests.ts"
 import { diskSuite, orderSuite } from "./suite.ts"
@@ -14,6 +15,16 @@ import { notesOf, runInput } from "./trace.ts"
 /** At every power cut the first so many writes of each flush arrive, or none of a flush that has fewer. */
 const firstOnes = (subject: Subject, input: DiskInput, count: number) =>
   runCase(subject, { seed: 0n, input, decisions: sameFate(Survival.FIRST, count) })
+/**
+ * One write of each flush arrives. Of the first one it is the log, so the first root record is lost. Of the one with the new
+ * tree it is a node, so the map is lost. Of the last one it is the second root record, which leads to that map.
+ */
+const withoutTree = (subject: Subject) =>
+  runCase(subject, {
+    seed: 0n,
+    input: recordWithoutFlush,
+    decisions: sameFate(Survival.ONLY, 3),
+  })
 /** In the first flush with a commit, the contents come before the root record. */
 const [CONTENTS, CONTENTS_AND_ROOT] = [1, 2] as const
 
@@ -54,6 +65,20 @@ test(
     const { violation } = await firstOnes(broken, newVolume, CONTENTS)
     expect(violation?.property).toBe(OrderCheck.OPENS)
     expect(violation?.detail).toContain("both root records")
+  },
+  HANG_MS,
+)
+
+// This one is not in `known.ts`: no run goes on past it. When it fails because the text is not there any more, the volume is
+// repaired, and `repair.ts` says what to do.
+test(
+  "a new volume whose first root record had no flush when its tab ended opens only with the repair",
+  async () => {
+    const { violation } = await withoutTree(await prepareSubject(orderSuite))
+    expect(violation?.property).toBe(OrderCheck.OPENS)
+    const suite = { ...orderSuite, mutants: [{ ...repair, caughtBy: OrderCheck.OPENS }] }
+    const repaired = await prepareSubject(suite, repair.name)
+    expect((await withoutTree(repaired)).violation).toBeUndefined()
   },
   HANG_MS,
 )

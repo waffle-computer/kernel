@@ -296,6 +296,19 @@ const onLooseDisk = (...faults: readonly Fault[]): DiskInput => ({
 export const newVolume = onLooseDisk()
 export const newVolumeTorn = onLooseDisk(tears(1, WITH_MARK))
 
+/**
+ * The first tab ends before any flush, so only the system has the first root record. The next one finds it there, and saves
+ * enough for a new tree.
+ */
+export const recordWithoutFlush: DiskInput = {
+  ...scenario(
+    CHROMIUM,
+    turn([write, sync], killedAtFlush(0)),
+    turn([sync, write, sync, chmod, sync], { ...NEW_TREES, probes: 1 }),
+  ),
+  loose: APART,
+}
+
 /** On a disk that keeps what a flush has saved: of the first root record only two bytes arrive, before anything is saved. */
 export const firstRecordCut = scenario(
   CHROMIUM,

@@ -1,4 +1,5 @@
 import type { Suite } from "../engine.ts"
+import { repairedSuites } from "./repair.ts"
 import { fixedSuite, leftOutSuite } from "./search/fixed.ts"
 import { lateSuites } from "./search/late.ts"
 import { rootSuite } from "./search/roots.ts"
@@ -10,5 +11,5 @@ const searches: readonly Suite[] = [rootSuite, fixedSuite, leftOutSuite]
 
 /** Suites in which every seed has to pass. */
 export const diskSuites = volumes.concat(tornSuites, lateSuites, turnSuites, searches)
-/** With more flushes at risk than the volume is made for. They show how it fails then. */
-export const beyondSuites: readonly Suite[] = looseSuites
+/** The long run's own, and two with more flushes at risk than the volume is made for, which show how it fails then. */
+export const namedSuites = (looseSuites as readonly Suite[]).concat(repairedSuites)

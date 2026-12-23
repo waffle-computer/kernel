@@ -23,6 +23,8 @@ const BYTES_PER_MIB = 1024 * 1024
 
 export interface CliOptions {
   readonly suites: readonly Suite[]
+  /** Suites that run only when `--suite` asks for them. */
+  readonly byName?: readonly Suite[]
   /** The file that was started, so that workers can start it again. */
   readonly main: string
 }
@@ -92,7 +94,10 @@ function lastLine(lines: readonly string[]): { readonly end: string } {
   return { end: violation ? `${end} ${violation.property}: ${violation.cause}` : end }
 }
 
-async function runCommand({ suites, main }: CliOptions, args: readonly string[]): Promise<boolean> {
+const allSuites = ({ suites, byName = [] }: CliOptions): readonly Suite[] => suites.concat(byName)
+
+async function runCommand(options: CliOptions, args: readonly string[]): Promise<boolean> {
+  const { suites, main } = options
   const { values } = parseArgs({
     args: args.slice(),
     options: {
@@ -112,7 +117,8 @@ async function runCommand({ suites, main }: CliOptions, args: readonly string[])
   }
   if (values.trace !== undefined) return replay(main, values.trace)
   const { mutant, out } = values
-  const chosen = values.suite === undefined ? suites : [suiteNamed(suites, values.suite)]
+  const chosen =
+    values.suite === undefined ? suites : [suiteNamed(allSuites(options), values.suite)]
   const seeds = parseSeeds(values.seed ?? values.seeds)
   const jobs = parseJobs(values.jobs)
   let passed = true
@@ -128,7 +134,7 @@ async function runCommand({ suites, main }: CliOptions, args: readonly string[])
 /** The simulator's command line, for the suites a program registers. */
 export async function main(options: CliOptions): Promise<void> {
   const [first, second] = process.argv.slice(2)
-  if (first === WORKER_ARGUMENT) return runWorker(options.suites, JSON.parse(second!) as Job)
+  if (first === WORKER_ARGUMENT) return runWorker(allSuites(options), JSON.parse(second!) as Job)
   try {
     if (!(await runCommand(options, process.argv.slice(2)))) process.exitCode = 1
   } catch (error) {
