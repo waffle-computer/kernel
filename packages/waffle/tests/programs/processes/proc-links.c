@@ -42,7 +42,9 @@ static void held(char **args) {
   until_zombie(child);
   printf("ended: %s, %s\n", text_of(program), text_of(links[0]));
   puts(end_of(child));
-  printf("collected: %s, %s\n", text_of(program), text_of(links[0]));
+  /* Older kernels say EACCES here, and newer ones ENOENT. */
+  char name;
+  printf("collected: they lead nowhere: %d\n", readlinkat(program, "", &name, 1) < 0 && readlinkat(links[0], "", &name, 1) < 0);
 }
 
 int main(int count, char **args) {

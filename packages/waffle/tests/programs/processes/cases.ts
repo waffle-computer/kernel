@@ -772,7 +772,7 @@ const proc: readonly Case[] = [
     "both: link 1, mode 700, size 64, a path",
     "ended: ENOENT, ENOENT",
     OK,
-    "collected: EACCES, EACCES",
+    "collected: they lead nowhere: 1",
   ),
   scene(
     "a file of /proc has no size and yet its text",

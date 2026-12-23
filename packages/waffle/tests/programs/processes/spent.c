@@ -2,26 +2,26 @@
 #include "common.h"
 #include <signal.h>
 #include <sys/resource.h>
-#include <sys/times.h>
 
 enum { WORK_MS = 150, SOME_MS = 100, TICK_MS = 10, SLEEP_MS = 400, PROCESSES = 2 };
 
-static long own_ms(void) { return (long)(clock() / (CLOCKS_PER_SEC / 1000)); }
-static void work(void) {
-  static volatile unsigned sum;
-  /* The clock of a forked process may go on from that of its parent. */
-  long begun = own_ms();
-  while (own_ms() - begun < WORK_MS)
-    for (unsigned step = 0; step < 100000; step++) sum += step;
-}
-/* Of the children that it waited for, from `/proc/self/stat`. */
-static long children_ms(void) {
+/* The time of this process, or of the children that it waited for, from `/proc/self/stat`. */
+static long used_ms(int is_of_children) {
   static char text[TEXT];
-  unsigned long user, system;
+  unsigned long own[2], children[2];
   read_path("/proc/self/stat", text, sizeof text);
   const char *rest_of_line = strrchr(text, ')');
-  int found = sscanf(rest_of_line + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %*u %*u %lu %lu", &user, &system);
-  return found == 2 ? (long)(user + system) * TICK_MS : -1;
+  int found = sscanf(rest_of_line + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu %lu %lu", &own[0], &own[1], &children[0], &children[1]);
+  const unsigned long *wanted = is_of_children ? children : own;
+  return found == 4 ? (long)(wanted[0] + wanted[1]) * TICK_MS : -1;
+}
+static long children_ms(void) { return used_ms(1); }
+/* By its own time and not by the clock, because a process that waits for its turn uses none. */
+static void work(void) {
+  static volatile unsigned sum;
+  long begun = used_ms(0);
+  while (used_ms(0) - begun < WORK_MS)
+    for (unsigned step = 0; step < 100000; step++) sum += step;
 }
 static long ms_of(const struct rusage *usage) {
   return (usage->ru_utime.tv_sec + usage->ru_stime.tv_sec) * 1000 + (usage->ru_utime.tv_usec + usage->ru_stime.tv_usec) / 1000;
