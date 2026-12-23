@@ -94,8 +94,8 @@ export class Tabs {
     await this.inTime("open", tab.call("open", volume, options))
     return tab
   }
-  async inTime<T>(what: string, work: Promise<T>): Promise<T> {
-    const done = await Promise.race([work.then((value) => ({ value })), Bun.sleep(HANG_MS)])
+  async inTime<T>(what: string, work: Promise<T>, limitMs = HANG_MS): Promise<T> {
+    const done = await Promise.race([work.then((value) => ({ value })), Bun.sleep(limitMs)])
     if (!done) throw new Error(`it hangs: ${what}. ${await this.states()}`)
     return done.value
   }
@@ -116,6 +116,28 @@ export class Tabs {
   until = (tab: Tab, ...states: readonly string[]): Promise<string> =>
     this.inTime(`until ${states.join(" or ")}`, tab.call<string>("until", ...states))
   state = (tab: Tab): Promise<State> => tab.call<State>("state")
+
+  /** What the next page in this tab would hear. */
+  note = async (tab: Tab): Promise<string> => (await tab.call<string[]>("note")).join()
+  /** The same, as soon as there is something. */
+  async noteSoon(tab: Tab): Promise<string> {
+    const end = performance.now() + MORE_MS
+    while (performance.now() < end) {
+      const note = await this.note(tab)
+      if (note !== "") return note
+      await Bun.sleep(LOOK_MS)
+    }
+    return ""
+  }
+  /** Whether there is nothing left to say, after a moment at most. */
+  async isNoteGone(tab: Tab): Promise<boolean> {
+    const end = performance.now() + MORE_MS
+    while (performance.now() < end) {
+      if ((await this.note(tab)) === "") return true
+      await Bun.sleep(LOOK_MS)
+    }
+    return false
+  }
 
   // One program writes and syncs numbered records, and says which were saved.
 

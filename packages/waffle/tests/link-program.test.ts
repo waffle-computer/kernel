@@ -1,0 +1,920 @@
+import { expect, spyOn, test } from "bun:test"
+import {
+  adoptLinkPlan,
+  PreparedLinkPlan,
+  prepareLinkPlan,
+  type LinkPlanSource,
+} from "../link/index.js"
+import { compileInterruptible } from "../interrupt/loader.js"
+import { inspectProfile } from "../link/metadata.js"
+
+const u32 = (n: number): number[] =>
+  n < 128 ? [n] : [(n % 128) + 128].concat(u32(Math.floor(n / 128)))
+const text = (s: string) =>
+  u32(new TextEncoder().encode(s).length).concat(Array.from(new TextEncoder().encode(s)))
+const vector = (items: readonly number[][]) => u32(items.length).concat(items.flat())
+const section = (id: number, bytes: number[]) => [id].concat(u32(bytes.length), bytes)
+const binary = (...sections: number[][]) =>
+  new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0].concat(sections.flat()))
+const type = (args: number[], result: number[] = []) =>
+  [0x60].concat(vector(args.map((x) => [x])), vector(result.map((x) => [x])))
+const exp = (name: string, kind: number, index: number) => text(name).concat([kind], u32(index))
+const imp = (ns: string, name: string, descriptor: number[]) =>
+  text(ns).concat(text(name), descriptor)
+const body = (ops: number[], locals: number[] = [0]) => {
+  const bytes = locals.concat(ops, [0x0b])
+  return u32(bytes.length).concat(bytes)
+}
+const global = (mutable: boolean, value: number) =>
+  [0x7f, Number(mutable), 0x41].concat(u32(value), [0x0b])
+
+function core(
+  options: {
+    pages?: number
+    reserve?: number[]
+    aliases?: readonly [string, number][]
+    addParameter?: 0x7f | 0x7e
+    addResult?: 0x7f | 0x7e
+    stackMutable?: boolean
+    stackBounds?: readonly [number, number]
+  } = {},
+): Uint8Array<ArrayBuffer> {
+  const bounds = options.stackBounds ?? [0, 65536]
+  return binary(
+    section(
+      1,
+      vector([
+        type([]),
+        type([0x7f, 0x7f], [0x7f]),
+        type([options.addParameter ?? 0x7f], [options.addResult ?? 0x7f]),
+      ]),
+    ),
+    section(2, vector([imp("env", "check", [0, 0])])),
+    section(3, vector([[1], [2], [0], [0], [2]])),
+    section(4, [1, 0x70, 1, 1, 32]),
+    section(5, [1, 1].concat(u32(options.pages ?? 2), u32(128))),
+    section(
+      6,
+      vector([
+        global(options.stackMutable ?? true, 65536),
+        global(true, 1024),
+        global(false, 32),
+        global(false, 40),
+        global(false, 48),
+        global(true, 0),
+        global(false, bounds[0]),
+        global(false, bounds[1]),
+      ]),
+    ),
+    section(
+      7,
+      vector(
+        [
+          exp("check", 0, 0),
+          exp("memory", 2, 0),
+          exp("__indirect_function_table", 1, 0),
+          exp("__stack_pointer", 3, 0),
+          exp("stdout", 3, 2),
+          exp("_CLOCK_MONOTONIC", 3, 3),
+          exp("errno", 3, 4),
+          exp("initialized", 3, 5),
+          exp("__stack_low", 3, 6),
+          exp("__stack_high", 3, 7),
+          exp("bun_core_alloc", 0, 1),
+          exp("add", 0, 2),
+          exp("_start", 0, 3),
+          exp("init", 0, 4),
+          exp("invoke", 0, 5),
+        ].concat((options.aliases ?? []).map(([name, index]) => exp(name, 0, index))),
+      ),
+    ),
+    section(
+      10,
+      vector([
+        // Round core's bump up to align, advance by size, return the reserved pointer.
+        body(
+          options.reserve ?? [
+            0x23, 1, 0x20, 1, 0x6a, 0x41, 1, 0x6b, 0x20, 1, 0x41, 1, 0x6b, 0x41, 0x7f, 0x73, 0x71,
+            0x22, 2, 0x20, 0, 0x6a, 0x24, 1, 0x20, 2,
+          ],
+          [1, 1, 0x7f],
+        ),
+        body(
+          [0x10, 0, 0x20, 0].concat(
+            options.addParameter === 0x7e ? [0xa7] : [],
+            [0x41, 7, 0x6a],
+            options.addResult === 0x7e ? [0xac] : [],
+          ),
+        ),
+        body([0x10, 0]),
+        body([0x23, 5, 0x41, 1, 0x6a, 0x24, 5]),
+        body([0x20, 0, 0x41, 1, 0x11, 2, 0]),
+      ]),
+    ),
+  )
+}
+function side(
+  got = "errno",
+  namespace = "GOT.mem",
+  alignment = 4,
+  options: {
+    relocationCheck?: boolean
+    aliases?: readonly [string, number][]
+    dylink?: number[]
+    addName?: string
+    addModule?: string
+    gotDescriptor?: number[]
+    baseMutable?: boolean
+    globalInitializer?: number[]
+    dataSegments?: number[][]
+  } = {},
+): Uint8Array<ArrayBuffer> {
+  return binary(
+    section(0, text("dylink.0").concat([1, 4, 16, alignment, 1, 0], options.dylink ?? [])),
+    section(1, vector([type([]), type([0x7f], [0x7f])])),
+    section(
+      2,
+      vector([
+        imp("env", "check", [0, 0]),
+        imp(options.addModule ?? "env", options.addName ?? "add", [0, 1]),
+        imp("env", "memory", [2, 1, 1].concat(u32(128))),
+        imp("env", "__indirect_function_table", [1, 0x70, 1, 0, 32]),
+        imp("env", "__memory_base", [3, 0x7f, Number(options.baseMutable ?? false)]),
+        imp("env", "__table_base", [3, 0x7f, 0]),
+        imp("env", "__stack_pointer", [3, 0x7f, 1]),
+        imp(namespace, got, options.gotDescriptor ?? [3, 0x7f, 1]),
+      ]),
+    ),
+    section(3, vector([[1], [0], [0]])),
+    ...(options.globalInitializer
+      ? [section(6, vector([[0x7f, 0].concat(options.globalInitializer)]))]
+      : []),
+    section(
+      7,
+      vector(
+        [
+          exp("run", 0, 2),
+          exp("init", 0, 3),
+          exp("__wasm_apply_data_relocs", 0, 4),
+          exp("stack", 3, 2),
+          exp("got", 3, 3),
+        ].concat((options.aliases ?? []).map(([name, index]) => exp(name, 0, index))),
+      ),
+    ),
+    section(9, [1, 0, 0x23, 1, 0x0b, 1, 2]),
+    section(
+      10,
+      vector([
+        body([
+          0x10, 0, 0x23, 2, 0x41, 16, 0x6b, 0x24, 2, 0x20, 0, 0x10, 1, 0x23, 2, 0x41, 16, 0x6a,
+          0x24, 2,
+        ]),
+        body([0x10, 0, 0x23, 0, 0x41, 4, 0x6a, 0x41, 0xe3, 0, 0x36, 2, 0]),
+        body(
+          (options.relocationCheck ? [0x10, 0] : []).concat([
+            0x23, 0, 0x41, 8, 0x6a, 0x23, 1, 0x36, 2, 0,
+          ]),
+        ),
+      ]),
+    ),
+    section(11, vector(options.dataSegments ?? [[0, 0x23, 0, 0x0b, 3, 1, 2, 3]])),
+  )
+}
+function source(): LinkPlanSource {
+  const member = (id: string, bytes: Uint8Array) => ({
+    id,
+    source: bytes,
+    cooperative: true as const,
+    checkpoint: { module: "env", name: "check" },
+    initializeMemory: [],
+    initialize: ["init"],
+  })
+  return {
+    core: member("core", core()),
+    libraries: [member("engine", side())],
+    reserve: "bun_core_alloc",
+  }
+}
+
+const importRecord = (module: string, field: string, flags = 0x11) =>
+  text(module).concat(text(field), u32(flags))
+const importInfo = (...records: number[][]) => section(4, vector(records))
+
+for (const options of [{ addParameter: 0x7e }, { addResult: 0x7e }] satisfies Parameters<
+  typeof core
+>[0][]) {
+  test(`same-arity core providers with different Wasm types ${JSON.stringify(options)} fail preparation`, async () => {
+    const input = source()
+    await expect(
+      prepareLinkPlan({ ...input, core: { ...input.core, source: core(options) } }),
+    ).rejects.toThrow("env.add has an incompatible core function signature")
+  })
+}
+
+for (const weak of [false, true]) {
+  test(`missing ${weak ? "weak direct" : "required"} provider fails preparation`, async () => {
+    const input = source()
+    const dylink = weak ? importInfo(importRecord("env", "absent")) : []
+    await expect(
+      prepareLinkPlan({
+        ...input,
+        libraries: [
+          {
+            ...input.libraries[0]!,
+            source: side("errno", "GOT.mem", 4, { dylink, addName: "absent" }),
+          },
+        ],
+      }),
+    ).rejects.toThrow(`unresolved ${weak ? "weak direct" : "required"} function env.absent`)
+  })
+}
+
+test("profile retains qualified function bindings and complete global types", () => {
+  const profile = inspectProfile(
+    side("errno", "GOT.mem", 4, { dylink: importInfo(importRecord("env", "add")) }),
+    "engine",
+    true,
+  )
+  expect(profile.importInfo).toEqual([{ module: "env", name: "add", flags: 0x11 }])
+  expect(profile.functionImports.find((entry) => entry.name === "add")).toEqual({
+    module: "env",
+    name: "add",
+    index: 1,
+    binding: "weak",
+    params: [0x7f],
+    results: [0x7f],
+  })
+  expect(profile.functionImports.find((entry) => entry.name === "check")?.binding).toBe("required")
+  expect(profile.globalImports.find((entry) => entry.module === "GOT.mem")).toEqual({
+    module: "GOT.mem",
+    name: "errno",
+    index: 3,
+    value: 0x7f,
+    mutable: true,
+  })
+  const owner = inspectProfile(core(), "core", false)
+  expect(owner.globalExports.get("__stack_pointer")).toEqual({ value: 0x7f, mutable: true })
+  expect(owner.globalExports.get("errno")).toEqual({ value: 0x7f, mutable: false })
+})
+
+for (const flags of [0, 1, 0x10, 0x12, 0x15, 0x31, 0x111, 0x80000011]) {
+  test(`unsupported import-info flags ${flags} fail closed`, async () => {
+    const input = source()
+    await expect(
+      prepareLinkPlan({
+        ...input,
+        libraries: [
+          {
+            ...input.libraries[0]!,
+            source: side("errno", "GOT.mem", 4, {
+              dylink: importInfo(importRecord("env", "add", flags)),
+            }),
+          },
+        ],
+      }),
+    ).rejects.toThrow("unsupported import-info flags")
+  })
+}
+
+for (const record of [
+  importRecord("env", "absent"),
+  importRecord("env", "__stack_pointer"),
+  importRecord("GOT.mem", "errno"),
+  importRecord("foreign", "add"),
+  importRecord("env.part", "add"),
+]) {
+  test(`unmatched or wrong-kind/module import-info ${record.join()} fails closed`, () => {
+    expect(() =>
+      inspectProfile(side("errno", "GOT.mem", 4, { dylink: importInfo(record) }), "engine", true),
+    ).toThrow("must name an imported env function")
+  })
+}
+
+for (const flags of [0x11, 0x10]) {
+  test(`duplicate/conflicting qualified import-info ${flags} fails closed`, () => {
+    const dylink = importInfo(importRecord("env", "add")).concat(
+      importInfo(importRecord("env", "add", flags)),
+    )
+    expect(() => inspectProfile(side("errno", "GOT.mem", 4, { dylink }), "engine", true)).toThrow(
+      "duplicate or conflicting import-info env.add",
+    )
+  })
+}
+
+const malformedInfo = [
+  { bytes: [1], error: "truncated binary" },
+  { bytes: [1, 3, 0x65], error: "truncated section" },
+  { bytes: [1].concat(text("env"), [1, 0xff, 0x11]), error: "invalid UTF-8" },
+  { bytes: [1, 2, 0xef, 0xbb].concat(text("add"), [0x11]), error: "invalid UTF-8" },
+  { bytes: [1].concat(text("env"), text("add"), [0x80]), error: "truncated binary" },
+  {
+    bytes: [1].concat(text("env"), text("add"), [0x80, 0x80, 0x80, 0x80, 0x10]),
+    error: "u32 overflow",
+  },
+  { bytes: vector([importRecord("env", "add")]).concat([0]), error: "unexpected trailing bytes" },
+  { bytes: [2].concat(importRecord("env", "add")), error: "truncated binary" },
+]
+for (const [index, fixture] of malformedInfo.entries()) {
+  test(`malformed import-info record ${index} fails within its payload`, () => {
+    expect(() =>
+      inspectProfile(
+        side("errno", "GOT.mem", 4, { dylink: section(4, fixture.bytes) }),
+        "engine",
+        true,
+      ),
+    ).toThrow(fixture.error)
+  })
+}
+
+test("wrong-kind function provider and immutable core stack fail preparation", async () => {
+  const input = source()
+  await expect(
+    prepareLinkPlan({
+      ...input,
+      libraries: [
+        { ...input.libraries[0]!, source: side("errno", "GOT.mem", 4, { addName: "stdout" }) },
+      ],
+    }),
+  ).rejects.toThrow("core export env.stdout must be a function")
+  await expect(
+    prepareLinkPlan({ ...input, core: { ...input.core, source: core({ stackMutable: false }) } }),
+  ).rejects.toThrow("env.__stack_pointer requires")
+})
+
+test("GOT type and base/segment restrictions remain explicit", () => {
+  expect(() =>
+    inspectProfile(side("errno", "GOT.mem", 4, { gotDescriptor: [3, 0x7e, 1] }), "engine", true),
+  ).toThrow("only i32 global imports")
+  expect(() =>
+    inspectProfile(side("errno", "GOT.mem", 4, { gotDescriptor: [3, 0x7f, 0] }), "engine", true),
+  ).toThrow("GOT.mem requires mutable i32")
+  expect(() =>
+    inspectProfile(side("errno", "GOT.mem", 4, { baseMutable: true }), "engine", true),
+  ).toThrow("side bases must be immutable i32")
+  const profile = (options: Parameters<typeof side>[3]) =>
+    inspectProfile(side("errno", "GOT.mem", 4, options), "engine", true)
+  // Extended-const base plus offset, the form wasm-ld emits for PIC data and table addresses.
+  expect(() => profile({ globalInitializer: [0x23, 0, 0x41, 1, 0x6a, 0x0b] })).not.toThrow()
+  expect(() => profile({ globalInitializer: [0x23, 1, 0x41, 1, 0x6a, 0x0b] })).not.toThrow()
+  expect(() => profile({ globalInitializer: [0x23, 2, 0x41, 1, 0x6a, 0x0b] })).toThrow(
+    "imported-base relative initializers",
+  )
+  expect(() => profile({ globalInitializer: [0x23, 0, 0x41, 1, 0x6b, 0x0b] })).toThrow(
+    "imported-base relative initializers",
+  )
+  const segments = (...dataSegments: number[][]) => profile({ dataSegments })
+  expect(() =>
+    segments([0, 0x23, 0, 0x0b, 1, 1], [0, 0x23, 0, 0x41, 8, 0x6a, 0x0b, 1, 2]),
+  ).not.toThrow()
+  expect(() =>
+    segments([0, 0x23, 0, 0x0b, 4, 1, 2, 3, 4], [0, 0x23, 0, 0x41, 2, 0x6a, 0x0b, 1, 2]),
+  ).toThrow("overlapping active side segments")
+  expect(() => segments([0, 0x23, 0, 0x41, 15, 0x6a, 0x0b, 2, 1, 2])).toThrow(
+    "active segment exceeds dylink.0 reservation",
+  )
+  expect(() => segments([0, 0x23, 0, 0x41, 0x7f, 0x6a, 0x0b, 1, 1])).toThrow(
+    "active segment exceeds dylink.0 reservation",
+  )
+  expect(() => segments([0, 0x23, 2, 0x0b, 1, 1])).toThrow("imported base global")
+})
+
+test("cooperative trust, checkpoint import and narrow GOT admission fail closed", async () => {
+  const input = source()
+  await expect(
+    prepareLinkPlan({ ...input, core: { ...input.core, cooperative: false as true } }),
+  ).rejects.toThrow("cooperative")
+  await expect(
+    prepareLinkPlan({
+      ...input,
+      core: { ...input.core, checkpoint: { module: "env", name: "absent" } },
+    }),
+  ).rejects.toThrow("checkpoint")
+  await expect(
+    prepareLinkPlan({ ...input, libraries: [{ ...input.libraries[0]!, source: side("other") }] }),
+  ).rejects.toThrow("GOT.mem.other requires a core immutable i32 global export")
+  await expect(compileInterruptible(side())).rejects.toThrow()
+})
+
+test("GOT.func without a function provider and true Wasm start fail before any instance", async () => {
+  const input = source()
+  await expect(
+    prepareLinkPlan({
+      ...input,
+      libraries: [{ ...input.libraries[0]!, source: side("errno", "GOT.func") }],
+    }),
+  ).rejects.toThrow("core export GOT.func.errno must be a function")
+  await expect(
+    prepareLinkPlan({
+      ...input,
+      libraries: [{ ...input.libraries[0]!, source: side("errno", "GOT.other") }],
+    }),
+  ).rejects.toThrow("unsupported GOT.other.errno")
+  await expect(
+    prepareLinkPlan({
+      ...input,
+      core: {
+        ...input.core,
+        source: new Uint8Array(Array.from(input.core.source).concat(section(8, [3]))),
+      },
+    }),
+  ).rejects.toThrow("true Wasm start")
+  await expect(
+    prepareLinkPlan({
+      ...input,
+      libraries: [{ ...input.libraries[0]!, source: side("absent", "GOT.func") }],
+    }),
+  ).rejects.toThrow("GOT.func.absent requires a core or same-side function export")
+})
+
+const sideMemory = imp("env", "memory", [2, 1, 1].concat(u32(128)))
+const sideTable = imp("env", "__indirect_function_table", [1, 0x70, 1, 0, 32])
+const sideStack = imp("env", "__stack_pointer", [3, 0x7f, 1])
+const sideLinking = section(0, text("dylink.0").concat([1, 4, 16, 4, 1, 0]))
+const layoutCases: readonly (readonly [string, number[][], boolean, string])[] = [
+  [
+    "renamed table import",
+    [sideLinking, section(2, vector([sideMemory, imp("env", "table", [1, 0x70, 1, 0, 32])]))],
+    true,
+    "side table must import env.__indirect_function_table",
+  ],
+  [
+    "renamed memory import",
+    [sideLinking, section(2, vector([imp("env", "mem", [2, 1, 1].concat(u32(128))), sideTable]))],
+    true,
+    "side memory must import env.memory",
+  ],
+  [
+    "second memory import",
+    [sideLinking, section(2, vector([sideMemory, sideMemory, sideTable]))],
+    true,
+    "multiple memories/tables are unsupported",
+  ],
+  [
+    "missing table import",
+    [sideLinking, section(2, vector([sideMemory, sideStack]))],
+    true,
+    "side requires one imported memory and table",
+  ],
+  ["missing import section", [sideLinking], true, "side requires imports"],
+  [
+    "missing stack pointer",
+    [sideLinking, section(2, vector([sideMemory, sideTable]))],
+    true,
+    "side must import the core stack pointer",
+  ],
+  [
+    "defined table",
+    [
+      sideLinking,
+      section(2, vector([sideMemory, sideTable, sideStack])),
+      section(4, [1, 0x70, 0, 1]),
+    ],
+    true,
+    "side cannot define tables or memory",
+  ],
+  ["duplicate known section", [section(1, [0]), section(1, [0])], false, "duplicate section 1"],
+  ["second dylink.0", [sideLinking, sideLinking], true, "unsupported custom section dylink.0"],
+  [
+    "linking custom section",
+    [section(0, text("linking"))],
+    false,
+    "unsupported custom section linking",
+  ],
+  ["exception tag section", [section(13, [0])], false, "exception tags are unsupported"],
+  ["side without dylink.0", [], true, "side requires dylink.0"],
+  [
+    "plain core importing memory",
+    [section(2, vector([sideMemory]))],
+    false,
+    "core must define its own memory and table",
+  ],
+  [
+    "tag import",
+    [section(2, vector([imp("env", "tag", [4, 0, 0])]))],
+    false,
+    "tags and unknown import kinds are unsupported",
+  ],
+]
+for (const [label, sections, isSide, message] of layoutCases)
+  test(`module layout rejects ${label}`, () => {
+    expect(() => inspectProfile(binary(...sections), "engine", isSide)).toThrow(message)
+  })
+
+for (const member of ["core", "engine"]) {
+  test(`duplicate ${member} initializers reject during preparation`, async () => {
+    const input = source()
+    const target = member === "core" ? input.core : input.libraries[0]!
+    const repeated = { ...target, initialize: ["init", "init"] }
+    const changed =
+      member === "core" ? { ...input, core: repeated } : { ...input, libraries: [repeated] }
+    await expect(prepareLinkPlan(changed)).rejects.toThrow("duplicate initializer")
+    await expect(prepareLinkPlan(structuredClone(changed))).rejects.toThrow("duplicate initializer")
+  })
+}
+
+for (const name of ["_start", "entry_alias"]) {
+  test(`command entry ${name} cannot be scheduled as an initializer`, async () => {
+    const input = source()
+    await expect(
+      prepareLinkPlan({
+        ...input,
+        core: {
+          ...input.core,
+          source: core({ aliases: [["entry_alias", 3]] }),
+          initializeMemory: [],
+          initialize: [name],
+        },
+      }),
+    ).rejects.toThrow("command entry")
+  })
+}
+
+for (const name of ["__wasm_apply_data_relocs", "reloc_alias"]) {
+  test(`relocation ${name} must be a memory stage`, async () => {
+    const input = source()
+    await expect(
+      prepareLinkPlan({
+        ...input,
+        libraries: [
+          {
+            ...input.libraries[0]!,
+            source: side("errno", "GOT.mem", 4, { aliases: [["reloc_alias", 4]] }),
+            initializeMemory: [],
+            initialize: [name],
+          },
+        ],
+      }),
+    ).rejects.toThrow("must be a memory stage")
+  })
+}
+
+test("constructor aliases cannot schedule the same function twice", async () => {
+  const input = source()
+  await expect(
+    prepareLinkPlan({
+      ...input,
+      core: {
+        ...input.core,
+        source: core({ aliases: [["init_alias", 4]] }),
+        initializeMemory: [],
+        initialize: ["init", "init_alias"],
+      },
+    }),
+  ).rejects.toThrow("duplicate initializer")
+})
+
+test("qualified bindings do not collide when module and field contain dots", () => {
+  const dylink = importInfo(importRecord("env", "part.add"))
+  expect(() =>
+    inspectProfile(
+      side("errno", "GOT.mem", 4, {
+        addModule: "env.part",
+        dylink,
+      }),
+      "engine",
+      true,
+    ),
+  ).toThrow("must name an imported env function")
+})
+
+test("foreign function imports retain their host namespace instead of binding to core", async () => {
+  const input = source()
+  const bytes = side("errno", "GOT.mem", 4, { addModule: "foreign" })
+  const profile = inspectProfile(bytes, "engine", true)
+  expect(profile.functionImports.find((entry) => entry.name === "add")?.module).toBe("foreign")
+  await prepareLinkPlan({ ...input, libraries: [{ ...input.libraries[0]!, source: bytes }] })
+})
+
+test("oversized import-info subsection cannot read the following sections", () => {
+  const dylink = [4].concat(u32(1000000), [1])
+  expect(() => inspectProfile(side("errno", "GOT.mem", 4, { dylink }), "engine", true)).toThrow(
+    "truncated section",
+  )
+})
+
+test("weak binding never bypasses exact provider signature checks", async () => {
+  const input = source()
+  await expect(
+    prepareLinkPlan({
+      ...input,
+      core: { ...input.core, source: core({ addParameter: 0x7e }) },
+      libraries: [
+        {
+          ...input.libraries[0]!,
+          source: side("errno", "GOT.mem", 4, {
+            dylink: importInfo(importRecord("env", "add")),
+          }),
+        },
+      ],
+    }),
+  ).rejects.toThrow("env.add has an incompatible core function signature")
+})
+
+test("data GOT accepts any typed core address export; absent providers fail", async () => {
+  const input = source()
+  const prepare = (symbol: string) =>
+    prepareLinkPlan({ ...input, libraries: [{ ...input.libraries[0]!, source: side(symbol) }] })
+  await expect(prepare("stderr")).rejects.toThrow(
+    "GOT.mem.stderr requires a core immutable i32 global export",
+  )
+  await expect(prepare("initialized")).rejects.toThrow(
+    "GOT.mem.initialized requires a core immutable i32 global export",
+  )
+})
+
+for (const [module, field] of [
+  ["\uFEFFenv", "add"],
+  ["env", "\uFEFFadd"],
+] satisfies readonly [string, string][]) {
+  test(`weak metadata must preserve leading BOM identity: ${JSON.stringify([module, field])}`, () => {
+    const bytes = side("errno", "GOT.mem", 4, { dylink: importInfo(importRecord(module, field)) })
+    expect(WebAssembly.Module.imports(new WebAssembly.Module(bytes))).toContainEqual({
+      module: "env",
+      name: "add",
+      kind: "function",
+    })
+    expect(() => inspectProfile(bytes, "engine", true)).toThrow(
+      "must name an imported env function",
+    )
+  })
+}
+
+// A side whose `env.<field>` import is also its own defined export, as wasm-ld emits for
+// preemptible definitions. Its element segment holds the imported (relayed) function.
+function selfSide(
+  options: {
+    field?: string
+    increment?: number
+    exportIndex?: number
+    got?: boolean
+    alias?: string
+  } = {},
+): Uint8Array<ArrayBuffer> {
+  const field = options.field ?? "f"
+  return binary(
+    section(0, text("dylink.0").concat([1, 4, 0, 0, 1, 0])),
+    section(1, vector([type([]), type([0x7f], [0x7f])])),
+    section(
+      2,
+      vector(
+        [
+          imp("env", "check", [0, 0]),
+          imp("env", field, [0, 1]),
+          imp("env", "memory", [2, 1, 1].concat(u32(128))),
+          imp("env", "__indirect_function_table", [1, 0x70, 1, 0, 32]),
+          imp("env", "__memory_base", [3, 0x7f, 0]),
+          imp("env", "__table_base", [3, 0x7f, 0]),
+          imp("env", "__stack_pointer", [3, 0x7f, 1]),
+        ].concat(
+          options.got ? [imp("GOT.func", field, [3, 0x7f, 1])] : [],
+          options.alias ? [imp("GOT.func", options.alias, [3, 0x7f, 1])] : [],
+        ),
+      ),
+    ),
+    section(3, vector([[1], [1], [0]])),
+    section(
+      7,
+      vector(
+        [exp(field, 0, options.exportIndex ?? 2), exp("entry", 0, 3), exp("init", 0, 4)].concat(
+          options.got ? [exp("got", 3, 3)] : [],
+          options.alias ? [exp(options.alias, 0, 2), exp("aliasGot", 3, options.got ? 4 : 3)] : [],
+        ),
+      ),
+    ),
+    section(9, [1, 0, 0x23, 1, 0x0b, 1, 1]),
+    section(
+      10,
+      vector([
+        body([0x20, 0, 0x41, options.increment ?? 1, 0x6a]),
+        body([0x20, 0, 0x10, 1]),
+        body([]),
+      ]),
+    ),
+  )
+}
+
+function selfSource(...libraries: Uint8Array[]): LinkPlanSource {
+  const input = source()
+  return {
+    ...input,
+    libraries: libraries.map((bytes, index) => ({
+      ...input.libraries[0]!,
+      id: `side${index}`,
+      source: bytes,
+    })),
+  }
+}
+
+test("a same-side export of an import or of another type is not a definition", async () => {
+  await expect(prepareLinkPlan(selfSource(selfSide({ exportIndex: 1 })))).rejects.toThrow(
+    "env.f same-side export re-exports an import, not a definition",
+  )
+  await expect(prepareLinkPlan(selfSource(selfSide({ exportIndex: 4 })))).rejects.toThrow(
+    "env.f has an incompatible same-side function signature",
+  )
+  await expect(
+    prepareLinkPlan(selfSource(selfSide({ field: "add", exportIndex: 4 }))),
+  ).resolves.toBeDefined()
+})
+
+test("a wrong-kind core GOT provider cannot fall back to a same-side definition", async () => {
+  await expect(prepareLinkPlan(selfSource(selfSide({ alias: "errno" })))).rejects.toThrow(
+    "core export GOT.func.errno must be a function",
+  )
+})
+
+for (const [base, offset, encoded] of [
+  [0, -1, [0x7f]],
+  [0, 17, [17]],
+  [1, 2, [2]],
+] as const) {
+  test(`relative global ${base} + ${offset} stays in its reservation`, async () => {
+    const input = source()
+    await expect(
+      prepareLinkPlan({
+        ...input,
+        libraries: [
+          {
+            ...input.libraries[0]!,
+            source: side("errno", "GOT.mem", 4, {
+              globalInitializer: [0x23, base, 0x41].concat(Array.from(encoded), [0x6a, 0x0b]),
+            }),
+          },
+        ],
+      }),
+    ).rejects.toThrow("relative global exceeds dylink.0 reservation")
+  })
+}
+
+for (const [label, initializeMemory, initialize, message] of [
+  ["empty memory stages", [], [], "passive data requires declared memory stages"],
+  ["unlisted relocation", ["init"], [], "must be a declared memory stage"],
+  ["constructor relocation", [], ["__wasm_apply_data_relocs"], "must be a memory stage"],
+  ["relocation first", ["__wasm_apply_data_relocs", "init"], [], "cannot precede"],
+] as const) {
+  test(`passive ${label} fails closed`, async () => {
+    const input = source()
+    await expect(
+      prepareLinkPlan({
+        ...input,
+        libraries: [
+          {
+            ...input.libraries[0]!,
+            source: side("errno", "GOT.mem", 4, { dataSegments: [[1, 3, 1, 2, 3]] }),
+            initializeMemory,
+            initialize,
+          },
+        ],
+      }),
+    ).rejects.toThrow(message)
+  })
+}
+
+test("relocation aliases share identity across the memory stages", async () => {
+  const input = source()
+  await expect(
+    prepareLinkPlan({
+      ...input,
+      libraries: [
+        {
+          ...input.libraries[0]!,
+          source: side("errno", "GOT.mem", 4, {
+            dataSegments: [[1, 3, 1, 2, 3]],
+            aliases: [["reloc_alias", 4]],
+          }),
+          initializeMemory: ["init", "reloc_alias", "__wasm_apply_data_relocs"],
+          initialize: [],
+        },
+      ],
+    }),
+  ).rejects.toThrow("duplicate initializer")
+})
+
+test("late byte validation failure starts no member compilation", async () => {
+  const input = source()
+  const spy = spyOn(WebAssembly, "compile")
+  try {
+    await expect(
+      prepareLinkPlan({
+        ...input,
+        libraries: [{ ...input.libraries[0]!, initialize: ["absent"] }],
+      }),
+    ).rejects.toThrow("link engine:")
+    expect(spy).not.toHaveBeenCalled()
+  } finally {
+    spy.mockRestore()
+  }
+})
+
+test("compilation observes all rejections immediately and reports the first member in order", async () => {
+  const input = source()
+  const first = Promise.withResolvers<WebAssembly.Module>()
+  let calls = 0
+  const unhandled: unknown[] = []
+  const observer = (error: unknown) => unhandled.push(error)
+  process.on("unhandledRejection", observer)
+  const spy = spyOn(WebAssembly, "compile").mockImplementation(() => {
+    calls++
+    return calls === 1
+      ? first.promise
+      : Promise.reject(new WebAssembly.CompileError("second compile"))
+  })
+  try {
+    const pending = prepareLinkPlan(input)
+    const rejected = pending.then(
+      () => undefined,
+      (error: unknown) => error,
+    )
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    first.reject(new WebAssembly.CompileError("first compile"))
+    const error = await rejected
+    expect(error).toBeInstanceOf(Error)
+    expect(String(error)).toContain("link core: first compile")
+    expect(calls).toBe(2)
+    expect(unhandled).toEqual([])
+  } finally {
+    spy.mockRestore()
+    process.off("unhandledRejection", observer)
+  }
+})
+
+test("each explicit preparation owns its compilation and adoption is synchronous with zero compiles", async () => {
+  const compile = spyOn(WebAssembly, "compile")
+  try {
+    const first = await prepareLinkPlan(source())
+    const count = compile.mock.calls.length
+    expect(count).toBe(2)
+    const second = await prepareLinkPlan(source())
+    expect(compile.mock.calls.length).toBe(count * 2)
+    expect(second.entryModule).not.toBe(first.entryModule)
+    const restored = adoptLinkPlan(structuredClone(first.shared))
+    expect(restored).not.toBeInstanceOf(Promise)
+    expect(compile.mock.calls.length).toBe(count * 2)
+  } finally {
+    compile.mockRestore()
+  }
+})
+
+test("member lookup returns the exact compiled modules without compilation or instantiation", async () => {
+  const input = source()
+  const compile = WebAssembly.compile
+  const compiled: Promise<WebAssembly.Module>[] = []
+  const compilation = spyOn(WebAssembly, "compile").mockImplementation((bytes) => {
+    if (!(bytes instanceof Uint8Array) || !(bytes.buffer instanceof ArrayBuffer))
+      throw new Error("expected private Uint8Array compiler input")
+    const pending = compile(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
+    compiled.push(pending)
+    return pending
+  })
+  const instantiate = spyOn(WebAssembly, "instantiate")
+  const instance = spyOn(WebAssembly, "Instance")
+  const moduleConstructor = WebAssembly.Module
+  WebAssembly.Module = new Proxy(moduleConstructor, {
+    construct() {
+      throw new Error("unexpected synchronous compilation")
+    },
+  })
+  try {
+    const plan = await prepareLinkPlan({
+      ...input,
+      libraries: input.libraries.concat([{ ...input.libraries[0]!, id: "second" }]),
+    })
+    const [coreModule, engineModule, secondModule] = await Promise.all(compiled)
+    expect(compiled.length).toBe(3)
+    if (!coreModule || !engineModule || !secondModule) throw new Error("missing compiled member")
+    expect(plan.memberModule("core")).toBe(coreModule)
+    expect(plan.memberModule("core")).toBe(plan.entryModule)
+    expect(plan.memberModule("engine")).toBe(engineModule)
+    expect(plan.memberModule("engine")).toBe(plan.memberModule("engine"))
+    expect(plan.memberModule("second")).toBe(secondModule)
+    expect(secondModule).not.toBe(engineModule)
+    expect(WebAssembly.Module.exports(plan.memberModule("engine"))).toContainEqual({
+      name: "run",
+      kind: "function",
+    })
+    const adopted = adoptLinkPlan(plan.shared)
+    expect(adopted.memberModule("engine")).toBe(engineModule)
+    const cloned = adoptLinkPlan(structuredClone(plan.shared))
+    expect(cloned.memberModule("core")).toBe(cloned.entryModule)
+    expect(cloned.memberModule("engine")).toBe(cloned.memberModule("engine"))
+    expect(compilation).toHaveBeenCalledTimes(3)
+    expect(instantiate).not.toHaveBeenCalled()
+    expect(instance).not.toHaveBeenCalled()
+  } finally {
+    compilation.mockRestore()
+    instantiate.mockRestore()
+    instance.mockRestore()
+    WebAssembly.Module = moduleConstructor
+  }
+})
+
+test("member lookup rejects unknown ids and unprepared receivers", async () => {
+  const plan = await prepareLinkPlan(source())
+  for (const id of ["missing", "", "__proto__", "toString"]) {
+    expect(() => plan.memberModule(id)).toThrow(`link ${id}: unknown member id`)
+    expect(() => adoptLinkPlan(plan.shared).memberModule(id)).toThrow("unknown member id")
+  }
+  expect(() => PreparedLinkPlan.prototype.memberModule.call(structuredClone(plan), "core")).toThrow(
+    "expected a local prepared plan",
+  )
+})

@@ -127,7 +127,7 @@ export async function seededOwnershipMap(
   await writeFile(join(transportSeed, "ownership-abi.md"), "- `ownership_probe`: `ok`\n")
   await writeFile(
     join(transportSeed, "ownership-imports.ts"),
-    "export const ownershipProbeImports = { ok: () => 0 };\n",
+    'export const ownershipProbeImports = { "ownership_probe.ok": () => 0 };\n',
   )
   const rel = relative(root, transportSeed)
   const probeRow = `| Ownership probe | \`${rel}/ownership-abi.md\` \`ownership_probe\` | \`${rel}/\` | \`${rel}/ownership-imports.ts\` \`ownershipProbeImports\` |`

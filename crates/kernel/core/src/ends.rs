@@ -93,7 +93,7 @@ pub fn can_drop(file: i32) -> bool {
     }
     let row = file_row(file - 1);
     let kind = get(row + file::KIND);
-    let object = get(row + file::OBJECT);
+    let object = get(row + file::TARGET);
     if get(row + file::WATCHES) != 0 {
         return false;
     }
@@ -122,7 +122,7 @@ pub fn drop_file(me: Locked, number: i32) {
     me.set(row + file::KIND, file_kind::FREE);
     put(FILE_HINT, number);
     if kind == file_kind::PIPE_READ || kind == file_kind::PIPE_WRITE {
-        close_end(me, get(row + file::OBJECT), kind);
+        close_end(me, get(row + file::TARGET), kind);
     }
 }
 /// As `close` does it. The words written down before it stay so.

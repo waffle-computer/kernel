@@ -11,7 +11,7 @@ import {
 } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import { check } from "../files/src/shared/check.ts"
 import {
-  BUCKET_NAMES, DentryField as D, DIRECT_PAGES, HandleField as H, Head, InodeField as N, LoadField, LoadState, LONGEST_NAME, LONGEST_PATH, MapPage, NAME_LENGTH, PAGE, PAGE_WORDS, PageField as Q, UNDO_PAIRS,
+  BUCKET_NAMES, DentryField as D, DIRECT_PAGES, HandleField as H, Head, InodeField as N, IS_RETIRED, LoadField, LoadState, LONGEST_NAME, LONGEST_PATH, MapPage, NAME_LENGTH, PAGE, PAGE_WORDS, PageField as Q, UNDO_PAIRS,
 } from "../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { FileType, LockKind, OpenFlag } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
 
@@ -100,8 +100,8 @@ function fileRules(kernel: Kernel, say: Say): void {
     if (FileKind[kind] === undefined) say("F1", `file row ${file} is of kind ${kind}`)
     if (at(F.Refs) < 1) say("F2", `file row ${file} (${FileKind[kind]}) is open and nothing refers to it`)
     const isPipe = kind === FileKind.PipeRead || kind === FileKind.PipeWrite
-    if (isPipe && !(within(at(F.Object), sizes.pipes) && words[PIPE_BASE + at(F.Object) * I.WORDS + I.State] === 1)) say("F3", `file row ${file} is an end of pipe ${at(F.Object)}, which is free`)
-    if (kind === FileKind.Terminal && !isTerminal(words, at(F.Object))) say("F3", `file row ${file} is terminal ${at(F.Object)}, which is free`)
+    if (isPipe && !(within(at(F.Target), sizes.pipes) && words[PIPE_BASE + at(F.Target) * I.WORDS + I.State] === 1)) say("F3", `file row ${file} is an end of pipe ${at(F.Target)}, which is free`)
+    if (kind === FileKind.Terminal && !isTerminal(words, at(F.Target))) say("F3", `file row ${file} is terminal ${at(F.Target)}, which is free`)
   }
 }
 
@@ -134,7 +134,7 @@ function workerRules({ at: sizes, words }: Kernel, { w }: Files, quiet: boolean,
   for (let worker = 0; worker < MAX_WORKERS; worker++) {
     const state: WorkerState = words[WORKER_BASE + worker * W.WORDS + W.State]!
     if (!within(state, WorkerState.Dead + 1)) say("W1", `Worker ${worker} is in state ${state}`)
-    if (w[Head.RETIRED + worker + 1] !== 0 && state !== WorkerState.Dead) say("W2", `Worker ${worker} was told to stop and is ${WorkerState[state]}`)
+    if ((w[Head.RETIRED + worker + 1]! & IS_RETIRED) !== 0 && state !== WorkerState.Dead) say("W2", `Worker ${worker} was told to stop and is ${WorkerState[state]}`)
     const pages = words[WORKER_BASE + worker * W.WORDS + W.Pages]!
     if (pages < 0) say("W4", `Worker ${worker} has ${pages} pages of memory`)
     if (quiet && state === WorkerState.Busy && !lived.has(worker)) say("W3", `Worker ${worker} is busy and has no process`)
@@ -148,7 +148,7 @@ function togetherRules(kernel: Kernel, { w, at }: Files, quiet: boolean, say: Sa
   for (let row = 0; row < MAX_FILES; row++) {
     const kind: FileKind = kernel.fileWord(row, F.Kind)
     if (!isStored(kind)) continue
-    const handle = kernel.fileWord(row, F.Object)
+    const handle = kernel.fileWord(row, F.Target)
     const h = at.handle + handle * H.WORDS
     if (!within(handle - 1, at.handles - 1) || w[h + H.INODE] === 0 || w[h + H.OWNER] !== row + 1) {
       say("X1", `file row ${row} has handle ${handle}, which is not its own`)

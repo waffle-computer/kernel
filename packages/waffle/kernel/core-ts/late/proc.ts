@@ -268,7 +268,7 @@ export class Proc implements ComputedFiles {
   private cwdOf(slot: number): number {
     const { kernel } = this
     const row = kernel.proc(slot, P.Cwd) - 1
-    const ino = row < 0 ? 0 : this.files.inoOf(kernel.fileWord(row, F.Object))
+    const ino = row < 0 ? 0 : this.files.inoOf(kernel.fileWord(row, F.Target))
     // Without the lock the row can be somebody else's by now.
     return ino > 0 && kernel.proc(slot, P.Cwd) - 1 === row ? ino : ENOENT
   }
@@ -283,7 +283,7 @@ export class Proc implements ComputedFiles {
     const row = kernel.file(slot, fd)
     if (row < 0) return ENOENT
     if (isStored(kernel.fileWord(row, F.Kind))) {
-      const ino = this.files.inoOf(kernel.fileWord(row, F.Object))
+      const ino = this.files.inoOf(kernel.fileWord(row, F.Target))
       return ino > 0 && kernel.file(slot, fd) === row ? ino : ENOENT
     }
     Object.assign(this.opened, { file: row, slot, fd })
@@ -306,7 +306,7 @@ export class Proc implements ComputedFiles {
     }
     const { kernel, opened } = this
     const isTerminal = (kernel.fileWord(opened.file, F.Kind) as FileKind) === FileKind.Terminal
-    return this.nameOfOpen(opened.file) ?? (isTerminal ? "/dev/tty" : `pipe:[${kernel.fileWord(opened.file, F.Object)}]`)
+    return this.nameOfOpen(opened.file) ?? (isTerminal ? "/dev/tty" : `pipe:[${kernel.fileWord(opened.file, F.Target)}]`)
   }
   private nameOf(ino: number): string | number {
     return ino < 0 ? ino : this.files.pathNow(ino)

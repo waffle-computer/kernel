@@ -36,8 +36,6 @@ import { GUEST_NAMES } from "./guest-names.ts"
 import { type HostOptions, Spread } from "../../kernel/worker/options.ts"
 import { ADDED_GUESTS, GUESTS, PROGRAMS, RELEASE, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./cases/proc-cases.ts"
-import { dropLarge } from "../../kernel/worker/program.ts"
-import { LIMITS } from "../../kernel/worker/slots.ts"
 import { STARTER_CASES } from "./cases/starter-cases.ts"
 import { SuspendHost } from "../../kernel/worker/suspend-host.ts"
 import {
@@ -50,8 +48,6 @@ import { VFORK_CASES } from "./cases/vfork-cases.ts"
 
 /** A disk may be slow, and that is no hang. */
 const HANG_MS = 60_000
-/** Later than any run ends. */
-const NEVER_MS = 1e9
 type Options = Partial<HostOptions & Pick<Admission, "away">>
 
 export async function boot(
@@ -110,11 +106,8 @@ export async function bootWith(
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
   addFeatures()
-  // Outside of tests a Worker has one system. Here the one before must leave nothing, and not tidy up while this one runs.
-  dropLarge()
   const host = new SuspendHost(new Kernel(memory, at, 0), files, image, {
     spread: Spread.NONE,
-    kept: { ...LIMITS, restMs: NEVER_MS },
     trace,
     askTurn: (turn) => void setImmediate(turn),
     core,

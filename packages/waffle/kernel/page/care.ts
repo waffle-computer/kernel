@@ -7,6 +7,7 @@ import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { whenReleased } from "../../store/disk/web-locks.ts"
 
 const LOOK_MS = 250
+const LOCK_LIMIT_MS = 1_000
 
 /** The kernel that it looks after, as the page holds it. */
 export interface Charge {
@@ -80,9 +81,10 @@ export class Care {
       gone: whenReleased(navigator.locks, `${this.runtime.run}-${number}`),
     })
   }
-  stop(): void {
+  /** Whoever has the lock finishes its change first. If it never does, the Workers are ended without a mark. */
+  async stop(): Promise<void> {
     this.stopped = true
     this.ended.abort()
-    this.kernel.dismissAll()
+    await this.kernel.whenTaken(() => this.kernel.dismissAll(), LOCK_LIMIT_MS)
   }
 }

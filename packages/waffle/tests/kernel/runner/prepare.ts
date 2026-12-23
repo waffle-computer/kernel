@@ -24,7 +24,7 @@ export async function prepare(
     own: jobs.filter((job) => job.engine !== Engine.Linux && job.kernel === kernel),
   }))
   await Promise.all([
-    ...Array.from(sites, (site) => buildSite(site, planned.site(folder, site))),
+    ...Array.from(sites, (site) => buildSite(site, planned.site(folder, site), true)),
     buildLinux(neededBy(onLinux, guests), planned.linux(folder)),
     ...onKernels
       .filter(({ own }) => own.length > 0)

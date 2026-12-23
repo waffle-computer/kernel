@@ -110,6 +110,8 @@ test("the producer runs only the compiled fixture suites with its verified artif
   expect(step).toContain("compiled fairness fixture")
   expect(step).toContain("gpu-fixture-closed.test.ts")
   expect(step).toContain("compiled C closed replies during waits")
+  expect(step).toContain("gpu-async-fixture.test.ts")
+  expect(step).toContain("real compiled C decoder under protocol controls, not native acceptance")
   expect(step).toContain("--reporter=junit")
   expect(step).toContain("assert")
   expect(step).toContain("skipped")
@@ -117,7 +119,7 @@ test("the producer runs only the compiled fixture suites with its verified artif
   expect(producer.indexOf("build-gpu-fixture.ts --verify")).toBeLessThan(producer.indexOf(step!))
 })
 
-// The report guards start python3 12 and 7 times: two 90 s shares, 20 s per start.
+// The report guards start python3 18 and 7 times: two 90 s shares, 20 s per start.
 const budget = new SubprocessBudget("gpu-ci.test.ts", 200_000)
 
 /** Run a report guard against one XML document; resolves to python3's exit code. */
@@ -168,9 +170,10 @@ test("compiled-suite report guard rejects missing, empty, filtered or failed ass
     "bounded frame-mode wire controls, not native GPU acceptance",
     "compiled textured depth scene, protocol assertions",
     "compiled fairness fixture, protocol and deterministic scheduling",
+    "real compiled C decoder under protocol controls, not native acceptance",
     "compiled C closed replies during waits",
   ]
-  const counts = [31, 1, 1, 1, 1, 84]
+  const counts = [31, 1, 1, 1, 1, 20, 84]
   const passing = suites
     .map(
       (name, index) =>
@@ -193,7 +196,10 @@ test("compiled-suite report guard rejects missing, empty, filtered or failed ass
       expect(
         await check(passing.replace("<testcase/>", `<testcase><${tag}/></testcase>`)),
       ).not.toBe(0)
-    for (const [index, count] of [[5, 84]] satisfies [number, number][]) {
+    for (const [index, count] of [
+      [5, 20],
+      [6, 84],
+    ] satisfies [number, number][]) {
       await checkRequiredSuite(check, passing, suites[index]!, count)
     }
   } finally {

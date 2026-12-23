@@ -47,7 +47,7 @@ export function lockImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
     if (file < 0) return EBADF
     const mode = MODES[operation & ~Flock.NONBLOCK]
     if (mode === undefined || !isStored(kernel.fileWord(file, F.Kind))) return EINVAL
-    const inode = files.inoOf(kernel.fileWord(file, F.Object))
+    const inode = files.inoOf(kernel.fileWord(file, F.Target))
     return code(locks.change(seat.proc.slot, file, { kind: LockKind.FLOCK, inode, mode, start: 0, end: NO_END }, !(operation & Flock.NONBLOCK)))
   }
   /** The bytes that a request means, or an errno. */
@@ -67,7 +67,7 @@ export function lockImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
     const step: Command = command % Command.FILE
     if (step === Command.GET && mode !== (LockMode.READ as number) && mode !== (LockMode.WRITE as number)) return EINVAL
     if (!isStored(kernel.fileWord(file, F.Kind))) return EINVAL
-    const handle = kernel.fileWord(file, F.Object)
+    const handle = kernel.fileWord(file, F.Target)
     const bytes = range(handle, whence)
     if (typeof bytes === "number") return bytes
     if (mode < (LockMode.READ as number) || mode > (LockMode.NONE as number)) return EINVAL

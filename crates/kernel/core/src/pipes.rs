@@ -84,7 +84,7 @@ fn end_of(open: Opened, kind: i32, access: i32) -> Option<i32> {
     let is_end = get(open.row + file::KIND) == kind
         && open.flags & kernel::FILE_PATH_ONLY == 0
         && open.flags >> kernel::FILE_ACCESS & access != 0;
-    let number = get(open.row + file::OBJECT);
+    let number = get(open.row + file::TARGET);
     if is_end && !is_watched(pipe_row(number)) {
         Some(number)
     } else {
@@ -391,7 +391,7 @@ fn new_file(me: Locked, caller: Caller, kind: i32, object: i32, access: i32) -> 
     let row = file_row(number);
     put(row + file::REFS, 0);
     put(row + file::FLAGS, access << kernel::FILE_ACCESS);
-    put(row + file::OBJECT, object);
+    put(row + file::TARGET, object);
     put(row + file::AUX, 0);
     put(row + file::MARK, 0);
     me.set(row + file::KIND, kind);

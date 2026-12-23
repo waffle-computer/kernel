@@ -125,7 +125,7 @@ interface Tried { readonly steps: number; readonly old: number; readonly done: n
 /** Takes the lock from the lost Worker, takes back what it left, and gives the lock back. A test puts the Rust version here, see `packages/waffle/tests/kernel/core/second-module.ts`. */
 export const repair = {
   with: ({ files }: World): void => {
-    files.lock.takeOver()
+    if (!files.lock.takeOver(WORKER + 1)) return
     files.mend()
     files.lock.drop()
   },

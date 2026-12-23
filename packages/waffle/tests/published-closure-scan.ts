@@ -114,6 +114,8 @@ function existsInPackage(path: string): boolean {
 // when a browser suite runs, so every literal entry handed to a bundler or Worker must exist.
 // The bundler resolves a ".js" entry to its ".ts" source, so entries use module resolution.
 // Fixture paths that tests create in scratch directories are not entries and are not checked.
+// These tests write their own entry file into a scratch directory before bundling it.
+const writesOwnEntry = new Set(["tests/storage-navigation-diagnostics.test.ts"])
 const entryStart = /(?:\bbrowserBundle\(|\bentrypoints:\s*\[|\bnew\s+Worker\()/g
 
 /** The text of a call's arguments, up to its matching close, across lines and nested calls. */
@@ -189,7 +191,7 @@ function unpublishedReferences(published: readonly string[]): string[] {
 function staleTrackedEntries(): string[] {
   const stale: string[] = []
   for (const file of trackedTypeScript(listTracked)) {
-    if (scannerSources.has(file)) continue
+    if (scannerSources.has(file) || writesOwnEntry.has(file)) continue
     for (const path of staleBundleEntries(file, readFileSync(resolve(root, file), "utf8")))
       stale.push(`${file} -> ${path}`)
   }

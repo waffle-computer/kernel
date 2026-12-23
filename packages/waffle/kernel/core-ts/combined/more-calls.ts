@@ -26,7 +26,7 @@ function readAt(calls: CombinedCalls, p: Task, fd: number, file: number, into: U
   if (kind === FileKind.Device) return calls.read(p, fd, into)
   if (kind === FileKind.Computed) {
     calls.actFor(p.home)
-    return calls.proc.readAt(kernel.fileWord(file, F.Object), into, position)
+    return calls.proc.readAt(kernel.fileWord(file, F.Target), into, position)
   }
   calls.moves(into.length)
   if (kind === FileKind.Image) {
@@ -35,7 +35,7 @@ function readAt(calls: CombinedCalls, p: Task, fd: number, file: number, into: U
     return bytes.length
   }
   files.waiter = p.slot
-  const object = kernel.fileWord(file, F.Object)
+  const object = kernel.fileWord(file, F.Target)
   return files.waited(p.isWatched ? files.readAtWatched(object, into, position) : files.readAt(object, into, position))
 }
 export function pwrite(calls: CombinedCalls, p: Task, fd: number, from: Uint8Array, position: number): number {
@@ -48,7 +48,7 @@ function writeAt(calls: CombinedCalls, p: Task, fd: number, file: number, from: 
   if (kind === FileKind.Device || kind === FileKind.Computed) return calls.write(p, fd, from)
   calls.moves(from.length)
   files.waiter = p.slot
-  return files.waited(files.writeNext(kernel.fileWord(file, F.Object), from, position))
+  return files.waited(files.writeNext(kernel.fileWord(file, F.Target), from, position))
 }
 /** `dup2`, and the old number is closed. */
 export function renumber(calls: CombinedCalls, p: Task, from: number, to: number): number {
@@ -89,7 +89,7 @@ export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path:
 export function chmodOpen(calls: CombinedCalls, p: Task, fd: number, mode: number): number {
   const file = stored(calls, p, fd, 0)
   calls.actFor(p.home)
-  return file < 0 ? file : calls.files.chmodOpen(calls.kernel.fileWord(file, F.Object), mode & 0o7777)
+  return file < 0 ? file : calls.files.chmodOpen(calls.kernel.fileWord(file, F.Target), mode & 0o7777)
 }
 /** The signals that wait for this thread or for any of its process, in the guest's numbering of bits. */
 export function pendingSignals({ kernel }: CombinedCalls, p: Task): number {

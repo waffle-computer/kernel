@@ -67,7 +67,7 @@ struct Look {
 impl Reader {
     #[inline(always)]
     fn of(open: At) -> Reader {
-        let from = handle_row(get(open + file::OBJECT));
+        let from = handle_row(get(open + file::TARGET));
         let ino = get(from + handle::INODE);
         Reader {
             ino,

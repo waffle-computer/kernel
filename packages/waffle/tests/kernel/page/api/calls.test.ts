@@ -35,6 +35,11 @@ test.each(Object.entries(later))("%s says that it is not built yet", async (name
   expect(error).toBeInstanceOf(NotBuiltYet)
   expect(String(error)).toBe(`Error: ${name} is not built yet`)
 })
+test("there is no runtime without a page yet", async () => {
+  const host = entry.createRuntime()
+  await expect(host.run("/bin/x")).rejects.toThrow(NotBuiltYet)
+  await host.dispose()
+})
 test("an option that would do nothing is refused at once", () => {
   const refused: readonly RuntimeOptions[] = [
     { workers: {} },

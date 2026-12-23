@@ -41,7 +41,7 @@ test("a failed download is reported, and asked for again when the next command i
     const outcomes = [failure, undefined]
     let [loads, stops] = [0, 0]
     class PlayedCare {
-      stop(): void {
+      async stop(): Promise<void> {
         stops++
       }
     }

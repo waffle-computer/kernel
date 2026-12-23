@@ -29,7 +29,7 @@ pages here still describe the release. Install it from npm to use what they show
 
 | Works now                                                                      | Not built yet                                                                                                  |
 | ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| `createRuntime()`, `dispose()` and `probeRuntimeSupport()`                     | Node and Bun hosts: `nodeWorkers()` is gone, and so are the `./adapter/*` and `./workers/*` entries            |
+| `createRuntime()`, `dispose()` and `probeRuntimeSupport()`                     | A runtime in Node or Bun, see below                                                                            |
 | `run()` and commands with input, output and error streams                      | A command's `terminal` option and `openTerminal()`                                                             |
 | `filesystem.readFile`, `readText`, `writeFile`, `mkdirp`, `remove` and `watch` | The other `filesystem` calls, such as `stat`, `listFiles`, `move`, `chmod` and `sync`, and every `mounts` call |
 | Pipes, signals, `fork`, threads, terminals and sockets inside a program        | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS`                    |
@@ -38,6 +38,29 @@ pages here still describe the release. Install it from npm to use what they show
 |                                                                                | Program catalogs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()` and loading on demand     |
 
 The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
+
+These package entries are gone: `./adapter/*`, `./workers/fs`, `./workers/preview1`,
+`./workers/notification`, `./workers/process-owner`, `./testing/storage-runner` and
+`./testing/filesystem`. `./workers/display`, `./workers/media` and `./workers/audio-worklet` stay.
+
+In Bun, `createRuntime()` throws `NotBuiltYet`. In Node, importing `@waffle-os/runtime` already fails
+with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, because only the TypeScript source is exported.
+
+### Files the app has to serve
+
+`createRuntime()` loads these from the root of the site. No package entry has the Workers yet, and the
+Vite plugin doesn't build them. In a clone of this repository, bundle each source for the browser.
+
+| File                                                  | Made from                                                                                              |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `/worker.js`                                          | `packages/waffle/kernel/worker/worker.ts`                                                              |
+| `/disk-worker.js`                                     | `packages/waffle/kernel/page/disk-worker.ts`                                                           |
+| `/admission-worker.js`                                | `packages/waffle/kernel/worker/admission-worker.ts`, which checks large programs                       |
+| `/wafflify.wasm`                                      | `packages/waffle/interrupt/wafflify.wasm`, which programs need for `fork`                              |
+| `/programs/manifest.json` and `/programs/<name>.wasm` | The programs of the system: `{ "programs": [{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }] }` |
+
+The site of the test suite `package` in
+[`sites.ts`](../packages/waffle/tests/kernel/runner/sites.ts) serves them this way.
 
 ## What the release supports
 

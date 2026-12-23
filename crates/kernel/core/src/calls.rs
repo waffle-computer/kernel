@@ -81,7 +81,7 @@ impl Caller {
         if !is_stored(get(row + file::KIND)) {
             return -errno::NOTDIR;
         }
-        let ino = get(handle_row(get(row + file::OBJECT)) + handle::INODE);
+        let ino = get(handle_row(get(row + file::TARGET)) + handle::INODE);
         // In `/proc`.
         if ino >= store::COMPUTED {
             NOT_HERE

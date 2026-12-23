@@ -188,7 +188,7 @@ fn open_locked(
         to + file::FLAGS,
         wanted.fd_flags & kernel::FILE_FLAGS | wanted.access << kernel::FILE_ACCESS | path_only,
     );
-    put(to + file::OBJECT, new.number);
+    put(to + file::TARGET, new.number);
     put(to + file::AUX, aux);
     put(to + file::MARK, 0);
     put(to + file::KIND, kind_of(kind));
@@ -611,7 +611,7 @@ impl Dropped {
         if !is_stored(get(row + file::KIND)) || get(row + file::WATCHES) != 0 || is_watched() {
             return Dropped::NOT_HERE;
         }
-        let number = get(row + file::OBJECT);
+        let number = get(row + file::TARGET);
         let from = handle_row(number);
         let ino = get(from + handle::INODE);
         // A file of `/proc` has no inode to count in.

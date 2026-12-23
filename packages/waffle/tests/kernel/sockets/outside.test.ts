@@ -40,7 +40,7 @@ test("whoever waits all the time is woken by what comes after the news it was gi
   const epoll = epolls.create(reader, true)
   const [from, to] = page.pipe(reader, false) as readonly [number, number]
   epolls.control(reader, epoll, Ctl.ADD, from, Ready.In | EpollBit.ET, from, 0)
-  const pipe = page.fileWord(page.file(reader, to), F.Object)
+  const pipe = page.fileWord(page.file(reader, to), F.Target)
   const send = (): number => one.writePipe(writer, pipe, false, byte)
   const wait = (isLasting: boolean): number =>
     epolls.wait(reader, epoll, 8, false, ignore, isLasting)

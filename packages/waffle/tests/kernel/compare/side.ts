@@ -98,8 +98,7 @@ export class Side {
     const { files, kernel } = this.judge
     if (this.tried.isLost) return void (await kernel.recover(WORKER))
     const { lock } = files
-    if (lock.holder !== WORKER + 1) return
-    lock.takeOver()
+    if (!lock.takeOver(WORKER + 1)) return
     files.mend()
     lock.drop()
   }

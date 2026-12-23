@@ -177,7 +177,7 @@ export class Terminals implements FileType {
     })
   }
   closed(file: number): void {
-    const terminal = this.kernel.fileWord(file, F.Object)
+    const terminal = this.kernel.fileWord(file, F.Target)
     this.put(terminal, Y.Slaves, this.get(terminal, Y.Slaves) - 1)
     if (this.get(terminal, Y.Slaves) > 0) return
     this.kernel.wakeWaiters(rowOf(terminal) + Y.MasterWait)
@@ -269,7 +269,7 @@ export class Terminals implements FileType {
 
   read(slot: number, file: number, nonblocking: boolean, into: Uint8Array, state: ReadState): number {
     return this.kernel.update(() => {
-      const terminal = this.kernel.fileWord(file, F.Object)
+      const terminal = this.kernel.fileWord(file, F.Target)
       if (this.get(terminal, Y.Master) === Master.NOBODY) return this.readHungUp(terminal, into, state)
       const held = this.background(slot, terminal, Signal.TTIN, -Errno.IO)
       if (held !== 0) return held
@@ -305,7 +305,7 @@ export class Terminals implements FileType {
   write(slot: number, file: number, nonblocking: boolean, from: Uint8Array, goesOn: boolean): number {
     return this.kernel.update(() => {
       const { kernel } = this
-      const terminal = kernel.fileWord(file, F.Object)
+      const terminal = kernel.fileWord(file, F.Target)
       if (this.get(terminal, Y.Master) === Master.NOBODY) return -Errno.IO
       // Another one may have its turn meanwhile, so this one must not begin again before it goes on.
       if (kernel.isStopped(slot)) return kernel.block(slot)
@@ -359,7 +359,7 @@ export class Terminals implements FileType {
     Atomics.store(this.kernel.words, at, least)
   }
   readiness(file: number, want: number): number {
-    const terminal = this.kernel.fileWord(file, F.Object)
+    const terminal = this.kernel.fileWord(file, F.Target)
     const [read, write] = [want & Access.Read ? Ready.In : 0, want & Access.Write ? Ready.Out : 0]
     if (this.get(terminal, Y.Master) === Master.NOBODY) return read | write | Ready.Hup | Ready.Err
     const line = this.line(terminal)
@@ -370,7 +370,7 @@ export class Terminals implements FileType {
     return line.canWrite && this.get(terminal, Y.Writer) === 0
   }
   watch(file: number, want: number, on: (list: number) => void): void {
-    const terminal = this.kernel.fileWord(file, F.Object)
+    const terminal = this.kernel.fileWord(file, F.Target)
     const row = rowOf(terminal)
     on(row + Y.ReadWait)
     if (!(want & Access.Write)) return
@@ -514,7 +514,7 @@ export class Terminals implements FileType {
   /** What `ioctl` does. `view` is the program's memory. */
   ioctl(slot: number, file: number, request: number, arg: number, view: DataView): number {
     return this.kernel.update(() => {
-      const terminal = this.kernel.fileWord(file, F.Object)
+      const terminal = this.kernel.fileWord(file, F.Target)
       const isMaster = (this.kernel.fileWord(file, F.Kind) as number) === Kind.MASTER
       if (!isMaster && this.get(terminal, Y.Master) === Master.NOBODY) return request === Ioctl.TIOCSPGRP ? -Errno.NOTTY : -Errno.IO
       return isMaster ? this.masterIoctl(slot, terminal, request, arg, view) : this.slaveIoctl(slot, terminal, request, arg, view)
@@ -650,7 +650,7 @@ export class Terminals implements FileType {
     const { words } = this.kernel
     const wrong: string[] = []
     const open = new Int32Array(MAX_TERMINALS)
-    for (let row = FILE_BASE; row < FILE_BASE + MAX_FILES * F.WORDS; row += F.WORDS) if (words[row + F.Kind] === (Kind.TERMINAL as number)) open[words[row + F.Object]!]!++
+    for (let row = FILE_BASE; row < FILE_BASE + MAX_FILES * F.WORDS; row += F.WORDS) if (words[row + F.Kind] === (Kind.TERMINAL as number)) open[words[row + F.Target]!]!++
     for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
       if (!this.isOpen(terminal)) {
         if (open[terminal]) wrong.push(`terminal ${terminal} is free, but ${open[terminal]} files name it`)
@@ -671,24 +671,24 @@ class Masters implements FileType {
   constructor(private readonly terminals: Terminals) {}
   readiness(file: number, want: number): number {
     const { terminals } = this
-    const terminal = terminals.kernel.fileWord(file, F.Object)
+    const terminal = terminals.kernel.fileWord(file, F.Target)
     const line = terminals.line(terminal)
     const read = want & Access.Read && line.visible > 0 ? Ready.In : 0
     const write = want & Access.Write && line.waiting < RINGS.raw ? Ready.Out : 0
     return read | write | (terminals.isLeft(terminal) ? Ready.Hup : 0)
   }
   watch(file: number, _want: number, on: (list: number) => void): void {
-    on(rowOf(this.terminals.kernel.fileWord(file, F.Object)) + Y.MasterWait)
+    on(rowOf(this.terminals.kernel.fileWord(file, F.Target)) + Y.MasterWait)
   }
   closed(file: number): void {
-    this.terminals.hangUp(this.terminals.kernel.fileWord(file, F.Object))
+    this.terminals.hangUp(this.terminals.kernel.fileWord(file, F.Target))
   }
 }
 /** A program that has the other side reads what was printed. */
 export function readMaster(terminals: Terminals, slot: number, file: number, nonblocking: boolean, into: Uint8Array): number {
   const { kernel } = terminals
   return kernel.update(() => {
-    const terminal = kernel.fileWord(file, F.Object)
+    const terminal = kernel.fileWord(file, F.Target)
     const count = terminals.line(terminal).takeOutput(into)
     if (count > 0 || into.length === 0) {
       terminals.goOn(terminal)
@@ -702,7 +702,7 @@ export function readMaster(terminals: Terminals, slot: number, file: number, non
 export function writeMaster(terminals: Terminals, slot: number, file: number, nonblocking: boolean, from: Uint8Array): number {
   const { kernel } = terminals
   return kernel.update(() => {
-    const terminal = kernel.fileWord(file, F.Object)
+    const terminal = kernel.fileWord(file, F.Target)
     const count = terminals.line(terminal).type(from)
     if (count > 0 || from.length === 0) {
       terminals.goOn(terminal)

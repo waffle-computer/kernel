@@ -102,6 +102,8 @@ export enum G {
   Marks = 67,
   /** Who cannot get a Wasm memory at the moment, a bit each: `OWNER_WORDS` words. */
   Starving = 68,
+  /** The longest idle time that `/proc` has told anybody, in ticks. */
+  Idle = 71,
   /** Who waits for the disk Worker. */
   DiskWait = 72,
   WORDS = DiskWait + LIST_WORDS,
@@ -255,7 +257,8 @@ export enum F {
   Kind = 0,
   Refs = 1,
   Flags = 2,
-  Object = 3,
+  /** What it is open on: a pipe, a terminal, or a handle of the file store. */
+  Target = 3,
   /** A device number, or the number of a program in the system image plus one. */
   Aux = 4,
   /** How many lasting watches there are on it. */
@@ -271,7 +274,7 @@ export enum FileKind {
   PipeRead = 1,
   PipeWrite = 2,
   Terminal = 4,
-  /** From here on, `Object` is a handle of the file store. */
+  /** From here on, `Target` is a handle of the file store. */
   Regular = 5,
   Directory = 6,
   Device = 7,
@@ -410,7 +413,7 @@ export const KNOWN_WORDS = Knows.KINDS * PROGRAM_WORDS
 /** What each process runs, see `late/commands.ts`. This and the tables behind it hold numbers of 64 bits, which need an even place. */
 export const COMMAND_BASE = Math.ceil((KNOWN_BASE + MAX_WORKERS * KNOWN_WORDS) / 16) * 16
 export const COMMAND_WORDS = 64
-/** Tables of modules beside the kernel, and room for those of features to come, see `regions.ts`. */
+/** Tables of modules beside the kernel, and room for those of features to come, see `kernel/core/regions.ts`. */
 export const MODULE_BASE = COMMAND_BASE + MOST_PROCS * COMMAND_WORDS
 export const MODULE_WORDS = 50 << 12
 /** On a cache line of its own, as each row is. */

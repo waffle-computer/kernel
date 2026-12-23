@@ -130,10 +130,10 @@ When the TypeScript core goes, `compare/`, `hosts/compare.ts`, `suites/compare.t
 
 ## In CI
 
-- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. All of it took 8 minutes with four parts at a time. Chromium and Firefox run in one browser job, WebKit and Bun in the other.
-- **At night:** `night`, which is `late`, `takeover`, `contract`, `compare` and `forks`, and `change` with `--times 3`.
+- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. Chromium and Firefox run in one browser job and take 7 minutes there, WebKit and Bun in the other and take 5.
+- **Not in CI yet:** `night`, which is `late`, `takeover`, `contract`, `compare` and `forks`, and `change` with `--times 3`.
+- **When something of the core changes:** `contract` and `compare` in Bun, and the unit tests with real programs on the Rust core.
 - **Never on `today`.** Linux says what is right.
-- These times are from a computer with 16 processors. A smaller one needs longer.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.
 
 ## The kernel before this one

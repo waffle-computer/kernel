@@ -807,7 +807,7 @@ async function sourceInstallParity(
     signal,
   )
   const installed = join(consumer, "node_modules/@waffle-os/runtime")
-  if (!existsSync(join(installed, "dist/index.js")))
+  if (!existsSync(join(installed, "dist/vite.js")))
     throw new Error("source preparation did not emit Node entries")
   if (!existsSync(join(installed, "dist/testing/page-runner/framework.js")))
     throw new Error("source preparation did not emit the framework host")

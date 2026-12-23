@@ -16,8 +16,7 @@ import {
 } from "../../browser/net/dns-message.ts"
 import { NameHints } from "../../browser/net/name-hints.ts"
 import type { NetworkEgress, NetResolve } from "../../browser/net/outbound.ts"
-import { Errno, Socket as K, newAddress, newReceived, SocketType } from "../core.ts"
-import { type Connection, type KnownNames, type Outside, SocketError } from "./outside.ts"
+import type { Connection, Datagram, KnownNames, Outside } from "./outside.ts"
 
 export const DNS_PORT = 53
 /** Half of the time after which the C library asks again. */
@@ -41,19 +40,12 @@ class NameServer implements KnownNames {
 
   async start(): Promise<this> {
     const { outside } = this
-    const { sockets } = outside
-    const [datagrams, listener] = [await outside.socket(SocketType.DGRAM), await outside.socket()]
-    try {
-      for (const socket of [datagrams, listener])
-        await outside.must(socket, (file) =>
-          sockets.bind(file, { ...newAddress(), port: DNS_PORT }),
-        )
-      await outside.must(listener, (file) => sockets.listen(file, MOST_STREAMS))
-    } catch (error) {
+    const datagrams = await outside.datagrams(DNS_PORT)
+    const listener = await outside.listen(DNS_PORT, MOST_STREAMS).catch(async (error: unknown) => {
       // The next gateway tries again.
-      await Promise.all([datagrams.close(), listener.close()])
+      await datagrams.close()
       throw error
-    }
+    })
     void this.serveDatagrams(datagrams).catch(ignore)
     void this.serveStreams(listener).catch(ignore)
     return this
@@ -63,33 +55,15 @@ class NameServer implements KnownNames {
   }
 
   private async serveDatagrams(socket: Connection): Promise<void> {
-    const { outside } = this
-    const [into, from] = [new Uint8Array(DNS_UDP_MAX), newReceived()]
+    const into = new Uint8Array(DNS_UDP_MAX)
     for (;;) {
-      const count = await outside.on(socket, (file) =>
-        outside.sockets.receive(outside.slot, file, false, into, false, from),
-      )
-      if (count === -Errno.AGAIN) await socket.news()
-      else if (count < 0) throw new SocketError(-count)
-      else if (from.length === count)
-        void this.answerTo(
-          socket,
-          { ...newAddress(), domain: from.domain, port: from.port },
-          into.slice(0, count),
-          outside.wayOf(from.pid),
-        ).catch(ignore)
+      const question = await this.outside.receive(socket, into)
+      if (question.isWhole) void this.answerTo(socket, question).catch(ignore)
     }
   }
-  private async answerTo(
-    socket: Connection,
-    to: ReturnType<typeof newAddress>,
-    message: Uint8Array,
-    way: NetworkEgress | undefined,
-  ): Promise<void> {
-    const { outside } = this
-    const answer = await this.answer(message, true, way)
-    if (answer)
-      await outside.on(socket, (file) => outside.sockets.send(outside.slot, file, answer, to))
+  private async answerTo(socket: Connection, question: Datagram): Promise<void> {
+    const answer = await this.answer(question.bytes, true, question.way)
+    if (answer) await this.outside.send(socket, answer, question)
   }
 
   private async serveStreams(listener: Connection): Promise<void> {
@@ -101,12 +75,7 @@ class NameServer implements KnownNames {
   }
   /** Its questions are answered one after another. The C library asks one per stream. */
   private async serveStream(stream: Connection): Promise<void> {
-    const { outside } = this
-    const way = outside.wayOf(
-      await outside.on(stream, (file) =>
-        outside.sockets.get(outside.sockets.socketOf(file), K.PeerPid),
-      ),
-    )
+    const way = await this.outside.wayOfPeer(stream)
     let idle = setTimeout(() => void stream.close(), IDLE_MS)
     this.streams++
     try {
