@@ -40,6 +40,8 @@ const refuses =
   () =>
     new Response("", { status, headers })
 const silent: Answer = () => new Promise(() => {})
+/** Until then the browser has the beginning. It asks again by itself when a connection ends without any answer. */
+const CUT_MS = 100
 /** The beginning of a module, and then `end`. */
 const begun =
   (end: (stream: ReadableStreamDefaultController<Uint8Array>) => void): Answer =>
@@ -52,6 +54,8 @@ const begun =
         },
       }),
     )
+
+const cut: Answer = begun((stream) => setTimeout(() => stream.error(new Error("cut off")), CUT_MS))
 
 class ToolPage {
   answers: Answer[] = []
@@ -190,7 +194,7 @@ async function killed(tool: ToolPage): Promise<string> {
 const CASES: Readonly<Record<string, Work>> = {
   "the connection is dropped": dropped,
   "the file is cut off": fails({
-    answers: [begun((stream) => stream.error()), begun((stream) => stream.error())],
+    answers: [cut, cut],
     requests: 2,
     reason: "unreachable",
     status: HTTP_OK,
