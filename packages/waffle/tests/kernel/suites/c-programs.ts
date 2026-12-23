@@ -1,6 +1,6 @@
 /** The older C test programs, in Bun and in pages. See `main-c-programs.ts` for where they are. */
 import type { Machine, Ran } from "../hosts/machine.ts"
-import { knownFor } from "./c-programs-known.ts"
+import { knownFor, unsteadyFor } from "./c-programs-known.ts"
 import { machineFor } from "../runner/machines.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
@@ -17,7 +17,8 @@ import {
 import type { TestRun } from "../runner/test-run.ts"
 
 async function cPrograms(run: TestRun): Promise<void> {
-  const chosen = run.choose(withThreads(run, shareOf(run, await mainPrograms())))
+  const all = withThreads(run, shareOf(run, await mainPrograms()))
+  const chosen = run.choose(all.filter(({ name }) => isSteady(run, name)))
   if (chosen.length === 0) return
   const machine = await machineFor(run)
   await machine.boot()
@@ -26,6 +27,11 @@ async function cPrograms(run: TestRun): Promise<void> {
     await run.test(each.name, () => check(machine, each, longestFor(known)), { known })
   }
   await machine.dispose()
+}
+function isSteady(run: TestRun, name: string): boolean {
+  const why = unsteadyFor(run.plan, name)
+  if (why) run.note(`${name} not run: ${why}`)
+  return why === undefined
 }
 async function check(
   machine: Machine,
