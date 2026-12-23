@@ -306,7 +306,7 @@ Virtual decoding uses incremental platform `DecompressionStream` instances, with
 
 ## Virtual network capacity
 
-Runtime virtual TCP, pathname and abstract sockets share at most 256 live pairs (512 endpoint records). Both halves remain charged until both close. Each bound UDP socket takes one of the same 512 records, so stream pairs and datagram sockets exhaust one budget; the next bind returns `ENOBUFS`. A UDP receive queue holds at most 256 records. TCP can exhaust the shared budget before any pathname connection exists; pathname/abstract sockets also retain their 128-pair cap. There are at most 1,024 virtual TCP listeners. Each direction holds at most 1 MiB of unconsumed bytes.
+Runtime virtual TCP, pathname and abstract sockets share 512 endpoint records. A pair takes two, which remain charged until both halves close, and each bound UDP socket takes one. The runtime's DNS service holds one, so at most 255 pairs are live at once. Stream pairs and datagram sockets exhaust one budget; the next bind returns `ENOBUFS`. A UDP receive queue holds at most 256 records. TCP can exhaust the shared budget before any pathname connection exists; pathname/abstract sockets also retain their 128-pair cap. There are at most 1,024 virtual TCP listeners, and DNS is one of them, which leaves 1,023. Each direction holds at most 1 MiB of unconsumed bytes.
 
 Memory for queued bytes is allocated as they are written and released as they are read. Quota refusal leaves existing traffic healthy, and closing resources restores admission.
 

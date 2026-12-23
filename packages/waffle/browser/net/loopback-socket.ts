@@ -1,7 +1,7 @@
 // Connected loopback byte streams: queued bytes, receive credit, half-close and reset.
 import { rethrowStackExhaustion } from "../../proc/intrinsics/core.js"
 import { AGAIN } from "./protocol.js"
-import { runAll } from "./run-all.js"
+import { Failures } from "./run-all.js"
 import { TCP_NO_BUFFERS, TCP_PIPE, TCP_RESET } from "./tcp-status.js"
 
 /** Bytes one end may have outstanding: delivered to its reader and not consumed yet. */
@@ -9,8 +9,13 @@ const STREAM_WINDOW = 1 << 20
 /** Bytes one `data` call delivers at most, and what one queued buffer holds. */
 const CHUNK_BYTES = 1 << 16
 
+/**
+ * What reads one end. Calls to `data`, `end` and `peerClosed` never overlap: what arrives while one
+ * runs is delivered after it returns. Two readers that answer each other from inside `data` for ever
+ * therefore loop for ever, as any other endless loop in the page's code. A guest cannot cause that,
+ * because its writes reach the page as messages.
+ */
 export interface SocketSink {
-  readonly unixEndpoint?: import("./endpoints.js").KernelSocketEndpoint
   /** The sink owns `bytes`; nothing else writes them. */
   data(bytes: Uint8Array): void
   end(): void
@@ -18,8 +23,9 @@ export interface SocketSink {
   /**
    * The peer closed its socket, after the bytes it sent were delivered. Unlike the `end()` a
    * write half-close also gives, nothing written back can be read any more. A peer that `reset`
-   * its end, by closing with received bytes unread or lingering zero seconds, delivers no `end()`:
-   * as with Linux's RST, the reset takes the FIN's place.
+   * its end, by closing with received bytes unread or lingering zero seconds, delivers no `end()`
+   * unless it shut down its writes first: as with Linux's RST, the reset takes the FIN's place. After a close without one, a write that
+   * draws a reset calls this again.
    */
   peerClosed?(reset: boolean): void
 }
@@ -96,15 +102,26 @@ class PendingBytes {
   }
 }
 
+/** Tells a reader how its stream ends. */
+type Ending = (sink: SocketSink) => void
+const END: Ending = (sink) => sink.end()
+const PEER_CLOSED: Ending = (sink) => sink.peerClosed?.(false)
+const PEER_RESET: Ending = (sink) => sink.peerClosed?.(true)
+
 /** One end of a connected pair. */
 export class LoopbackSocket {
   private peer!: LoopbackSocket
   private sink: SocketSink | null = null
   private closed = false
-  private writeEnded = false
+  /** This end sent a FIN: it shut down its writes, or closed without a reset. */
+  private finSent = false
+  /** `drain` is running, perhaps further up the stack. */
+  private delivering = false
   private ended = false
-  /** The peer closed with a reset, which takes the place of this end's `end()`. */
-  private resetByPeer = false
+  /** The peer reset this end, by closing or in answer to a write after its close. */
+  private reset = false
+  /** What the sink's last `peerClosed` said; undefined before it. */
+  private toldReset: boolean | undefined
   private readonly pending: PendingBytes
   /** Bytes sent to this end and not consumed yet, queued ones included. */
   private inFlight = 0
@@ -129,32 +146,80 @@ export class LoopbackSocket {
     return [client, server]
   }
 
+  /** Attach the reader, which first gets whatever arrived before it, the peer's close included. */
   receive(sink: SocketSink): void {
+    if (this.closed) return
     this.sink = sink
     this.drain()
   }
 
+  /**
+   * Tell the reader everything it has not heard. Nothing else calls its `data`, `end` or
+   * `peerClosed`, and this never runs inside itself: the outer call goes on with what a callback
+   * changed. A callback that throws does not stop it.
+   */
   private drain(): void {
-    for (;;) {
-      if (this.closed || !this.sink) return
-      const bytes = this.pending.shift()
-      if (!bytes) break
-      this.sink.data(bytes)
+    if (this.delivering) return
+    this.delivering = true
+    let failures: Failures | undefined
+    try {
+      failures = this.deliver()
+    } finally {
+      this.delivering = false
     }
-    if (this.ended || this.resetByPeer || !this.peer.writeEnded) return
-    this.ended = true
-    this.sink.end()
+    failures?.rethrow("Delivering to a loopback socket's reader failed")
   }
 
-  /** The first nonempty send after a clean TCP close succeeds and draws a reset.
-   * A half-closed peer still accepts data. Unix streams use write() directly. */
+  private deliver(): Failures | undefined {
+    let failures: Failures | undefined
+    while (this.sink) {
+      const { sink } = this
+      const news = this.next()
+      if (!news) break
+      try {
+        if (typeof news === "function") news(sink)
+        else sink.data(news)
+      } catch (error) {
+        failures ??= new Failures()
+        failures.add(error)
+      }
+    }
+    return failures
+  }
+
+  /** Take what the reader hears next: bytes in order, then their end, then the peer's close. */
+  private next(): Uint8Array | Ending | undefined {
+    const { peer } = this
+    const bytes = this.pending.shift()
+    if (bytes) return bytes
+    if (peer.finSent && !this.ended) {
+      this.ended = true
+      return END
+    }
+    if (!peer.closed || this.toldReset === this.reset) return undefined
+    this.toldReset = this.reset
+    return this.reset ? PEER_RESET : PEER_CLOSED
+  }
+
+  /**
+   * The first nonempty send after a clean TCP close succeeds and draws a reset; a send after a reset
+   * fails, even while the reader has yet to hear of it. A half-closed peer still accepts data. Unix
+   * streams use write() directly.
+   */
   writeTcp(bytes: Uint8Array): number {
     const own = ownBytes(bytes)
-    if (this.closed || !this.peer.closed || !own.length) return this.writeOwn(own)
-    if (this.resetByPeer) return this.ended ? TCP_PIPE : TCP_RESET
-    this.resetByPeer = true
-    this.closedByPeer(true)
+    const { peer } = this
+    if (this.closed || this.finSent || !peer.closed || !own.length) return this.writeOwn(own)
+    if (this.reset) return peer.finSent ? TCP_PIPE : TCP_RESET
+    this.reset = true
+    this.drain()
     return own.length
+  }
+
+  /** Why TCP sends fail since the peer's reset, until the reader hears of that reset; 0 otherwise. */
+  unheardReset(): number {
+    if (!this.reset || this.toldReset) return 0
+    return this.peer.finSent ? TCP_PIPE : TCP_RESET
   }
 
   /**
@@ -180,7 +245,7 @@ export class LoopbackSocket {
 
   private send(bytes: Uint8Array): number {
     const { peer } = this
-    if (this.writeEnded || peer.closed) return TCP_PIPE
+    if (this.closed || this.finSent || peer.closed) return TCP_PIPE
     const credit = Math.min(bytes.length, STREAM_WINDOW - peer.inFlight)
     if (credit === 0) return AGAIN
     const accepted = credit === bytes.length ? bytes : bytes.subarray(0, credit)
@@ -199,6 +264,7 @@ export class LoopbackSocket {
     this.inFlight -= bytes
     if (!full || this.inFlight === STREAM_WINDOW) return
     this.peer.wakeWriters()
+    // Not from `drain`: room to write has no place in the order of the bytes the peer reads.
     this.peer.sink?.writable?.()
   }
 
@@ -229,33 +295,25 @@ export class LoopbackSocket {
 
   shutdown(): void {
     if (this.closed) return
-    this.writeEnded = true
+    this.finSent = true
     this.peer.drain()
   }
 
   /**
    * Closes this end. `reset` resets the peer in place of ending it, as when the owner holds
-   * received bytes it never read.
+   * received bytes it never read. Bytes that no reader was given yet are such bytes too.
    */
   close(reset = false): void {
     if (this.closed) return
+    const resets = reset || this.pending.length > 0
     this.closed = true
-    this.writeEnded = true
     this.pending.clear()
     this.release(this)
-    if (reset) this.peer.resetByPeer = true
-    runAll("Closing a loopback socket failed", [
-      () => this.peer.drain(),
-      () => {
-        this.sink = null
-        this.wakeWriters()
-        this.peer.wakeWriters()
-      },
-      () => this.peer.closedByPeer(reset),
-    ])
-  }
-
-  private closedByPeer(reset: boolean): void {
-    if (!this.closed) this.sink?.peerClosed?.(reset)
+    if (resets) this.peer.reset = true
+    else this.finSent = true
+    this.sink = null
+    this.wakeWriters()
+    this.peer.wakeWriters()
+    this.peer.drain()
   }
 }

@@ -30,6 +30,15 @@ const PAYLOAD_MAX = 65_527
 const ownAddress = ({ address, family, port }: PeerAddr): PeerAddr =>
   Object.freeze({ address, family, port })
 
+/**
+ * The engine's own view of a datagram. Throws for one whose buffer was transferred or shrunk away:
+ * that has no length either, but is not the empty datagram its sender meant.
+ */
+function ownDatagram(bytes: Uint8Array): Uint8Array {
+  const own = ownBytes(bytes)
+  return own.length > 0 ? own : new Uint8Array(bytes)
+}
+
 const charge = (length: number) => Math.max(RECORD_HEADER + length, RECORD_CHARGE)
 
 /** The bound socket's side of its port. */
@@ -98,7 +107,7 @@ export class DatagramPort {
     from?: DatagramPort,
     egress?: NetworkEgress,
   ): DatagramDelivery | undefined {
-    const own = ownBytes(bytes)
+    const own = ownDatagram(bytes)
     if (this.closed) return undefined
     const { receiver } = this
     const seen = receiver.sourceFor(family, port)
@@ -124,7 +133,7 @@ export class DatagramPort {
 
   /** Queue one datagram from `source` as the receiver sees it, or drop it whole. */
   queue(source: PeerAddr, bytes: Uint8Array): DatagramDelivery {
-    return this.enqueue(ownAddress(source), ownBytes(bytes))
+    return this.enqueue(ownAddress(source), ownDatagram(bytes))
   }
 
   private enqueue(source: PeerAddr, bytes: Uint8Array): DatagramDelivery {
