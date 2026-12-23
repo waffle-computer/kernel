@@ -49,6 +49,8 @@ export interface Day {
   readonly w: Int32Array
   readonly file: LoopFile
   readonly locks: readonly LockNews[]
+  /** What the page hears about changes that are not saved: an error number, or `undefined` once all is well again. */
+  readonly unsaved: readonly (number | undefined)[]
   /** Milliseconds since the beginning. */
   now(): number
 }
@@ -89,9 +91,10 @@ export async function liveDay(file: LoopFile, program: DayProgram): Promise<void
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   const w = new Int32Array(memory)
   const locks: LockNews[] = []
+  const unsaved: (number | undefined)[] = []
   const store = new SharedStore(memory, at, PROGRAM)
   const now = (): number => clock.ms - STARTED_AT
-  const clock = new Clock(w, program({ store, w, file, locks, now }))
+  const clock = new Clock(w, program({ store, w, file, locks, unsaved, now }))
   const time = spyOn(performance, "now").mockImplementation(() => clock.ms)
   try {
     await runDisk({
@@ -103,6 +106,7 @@ export async function liveDay(file: LoopFile, program: DayProgram): Promise<void
       sleep: clock.sleep,
       takeLock: async () => void locks.push(LockNews.TAKEN),
       giveLockBack: async () => void locks.push(LockNews.GIVEN),
+      onUnsaved: (refusal) => void unsaved.push(refusal),
     })
   } catch (error) {
     if (!(error instanceof ProgramOver)) throw error

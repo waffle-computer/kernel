@@ -37,31 +37,26 @@ test("a hidden tab gives its file up when all is saved", async () => {
   })
 })
 
-/** It gives the file and the lock away, so another tab can write, and then these writes are lost. */
-test.failing(
-  "a hidden tab on a full disk keeps the volume until its writes are saved, however many tries that takes",
-  async () => {
-    await liveDay(new LoopFile(), function* (day) {
-      const { store, w, file, locks } = day
-      put(store, "/a", 1)
-      expect(yield* synced(day)).toBe(0)
-      file.isDiskFull = true
-      put(store, "/a", 2)
-      letGo(w)
-      expect(yield* untilClosed(day)).toBe(LONG_S)
-      expect(locks).toEqual([])
-      expect(valueOf(store, "/a")).toBe(2)
-      file.isDiskFull = false
-      expect(yield* untilClosed(day)).toBeLessThan(LONG_S)
-      expect(locks).toEqual([LockNews.GIVEN])
-      expect(valueOf(afterPowerCut(file), "/a")).toBe(2)
-    })
-  },
-)
+/** Another tab may go on, so the page has to know what that costs. */
+test("a hidden tab on a full disk gives its file up too, and the page hears why its last writes are not saved", async () => {
+  await liveDay(new LoopFile(), function* (day) {
+    const { store, w, file, locks, unsaved } = day
+    put(store, "/a", 1)
+    expect(yield* synced(day)).toBe(0)
+    file.isDiskFull = true
+    put(store, "/a", 2)
+    letGo(w)
+    expect(yield* untilClosed(day)).toBeLessThan(2)
+    expect(locks).toEqual([LockNews.GIVEN])
+    expect(unsaved).toEqual([Errno.NOSPC])
+    expect(valueOf(store, "/a")).toBe(2)
+    expect(valueOf(afterPowerCut(file), "/a")).toBe(1)
+  })
+})
 
 test("a tab that is seen again on a full disk still has its writes, and saves them when there is room", async () => {
   await liveDay(new LoopFile(), function* (day) {
-    const { store, w, file } = day
+    const { store, w, file, unsaved } = day
     file.isDiskFull = true
     put(store, "/a", 1)
     letGo(w)
@@ -73,6 +68,8 @@ test("a tab that is seen again on a full disk still has its writes, and saves th
     expect(yield* synced(day)).toBe(-Errno.NOSPC)
     file.isDiskFull = false
     expect(yield* synced(day)).toBe(0)
+    yield SECOND_MS
+    expect(unsaved).toEqual([Errno.NOSPC, undefined])
     expect(valueOf(afterPowerCut(file), "/a")).toBe(1)
   })
 })
