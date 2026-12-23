@@ -48,7 +48,7 @@ const RECHECK_MS = 2000
 /** Consecutive `query()` rejections that end a wait as unprovable. Each retry is a later check. */
 const QUERY_ATTEMPTS = 3
 
-interface LifetimeRecheckClock {
+export interface LifetimeRecheckClock {
   /** `arm` names the incarnation whose proof `run` re-reads. */
   schedule(run: () => Promise<void>, ms: number, arm: LifetimeArm): () => void
 }
@@ -65,6 +65,115 @@ const defaultRecheckClock: LifetimeRecheckClock = {
 }
 
 const recheckClocks = new WeakMap<LockManager, LifetimeRecheckClock>()
+
+/** Replaces the backstop timer clock for one `LockManager` in deterministic tests; returns a restore callback. */
+export function useLifetimeRecheckClock(
+  locks: LockManager,
+  clock: LifetimeRecheckClock,
+): () => void {
+  const previous = recheckClocks.get(locks)
+  recheckClocks.set(locks, clock)
+  return () => {
+    if (previous === undefined) recheckClocks.delete(locks)
+    else recheckClocks.set(locks, previous)
+  }
+}
+
+/**
+ * Member side of {@link LifetimeAnchors}: take the exit lock with `ifAvailable`, then queue on
+ * every anchor only once the exit lock is held, and keep all of it until this thread exits.
+ * Taking the exit lock first guarantees an agent never queues pending anchor requests after the
+ * owner has already claimed the exit lock in `awaitExit()`. Resolves with this agent's lock
+ * client id once its exit lock is identified and the same snapshot shows a request of that client
+ * on every anchor. That snapshot comes back on the agent's one ordered channel to the lock
+ * manager after its anchor requests, so the manager has them before `retired` is read. Resolves
+ * `undefined`, with every request withdrawn, when `retired()` is true then or someone already
+ * holds the exit lock. Rejects, with every request withdrawn, when the manager refused an anchor
+ * request: the owner would read its absence as this thread's exit.
+ */
+export async function holdLifetimeArm(
+  arm: LifetimeArm,
+  retired: () => boolean,
+): Promise<string | undefined> {
+  const locks = lifetimeLocks()
+  if (!locks) throw new Error("Web Locks API is unavailable")
+  const withdraw = new AbortController()
+  const released = Promise.withResolvers<void>()
+  const release = () => {
+    withdraw.abort()
+    released.resolve()
+  }
+  const holder = await identifyHolder(locks, arm, withdraw.signal, released.promise, release).catch(
+    (error: unknown) => {
+      release()
+      throw error
+    },
+  )
+  if (holder && !registered(holder, arm.anchors)) {
+    release()
+    throw new Error("The lock manager refused a lifetime anchor request")
+  }
+  if (holder && !retired()) return holder.client
+  release()
+  return undefined
+}
+
+interface Holder {
+  readonly client: string
+  readonly snapshot: LockManagerSnapshot
+}
+
+/** Whether the snapshot shows a request of the holder's, pending or granted, on every anchor. */
+function registered({ client, snapshot }: Holder, anchors: readonly string[]): boolean {
+  const { held = [], pending = [] } = snapshot
+  const mine = pending.concat(held).filter((lock) => lock.clientId === client)
+  return anchors.every((anchor) => mine.some((lock) => lock.name === anchor))
+}
+
+/**
+ * Hold `arm.exit` until `released`, queue on `arm.anchors` only once `arm.exit` is held, and
+ * resolve with the client id and snapshot that reported them, or `undefined` when someone already
+ * holds `arm.exit`. A steal before the snapshot is reported to this agent before the snapshot
+ * itself (one ordered channel per agent), so an identified id is this agent's, never a thief's.
+ * A steal after identification rejects the outer request without calling `release`, so the
+ * running agent keeps its pending anchor requests until its thread exits.
+ */
+function identifyHolder(
+  locks: LockManager,
+  arm: LifetimeArm,
+  signal: AbortSignal,
+  released: Promise<void>,
+  release: () => void,
+): Promise<Holder | undefined> {
+  const identified = Promise.withResolvers<Holder | undefined>()
+  let stolen = false
+  const hold = async (granted: Lock | null): Promise<void> => {
+    if (!granted) {
+      identified.resolve(undefined)
+      return
+    }
+    for (const anchor of arm.anchors) {
+      void locks.request(anchor, { signal }, () => released).catch(() => {})
+    }
+    try {
+      const snapshot = await locks.query()
+      const client = snapshot.held?.find((lock) => lock.name === arm.exit)?.clientId
+      if (stolen || client === undefined)
+        throw new Error("The exit lock was taken before it was identified")
+      identified.resolve({ client, snapshot })
+    } catch (error) {
+      release()
+      identified.reject(error)
+      return
+    }
+    return released
+  }
+  void locks.request(arm.exit, { ifAvailable: true }, hold).catch((error: unknown) => {
+    stolen = true
+    identified.reject(error)
+  })
+  return identified.promise
+}
 
 /**
  * Owner side: reports once whether a member incarnation's thread exited, and never on a forged

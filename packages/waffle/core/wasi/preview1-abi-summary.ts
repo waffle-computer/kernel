@@ -21,3 +21,9 @@ export function rememberDefaultLauncherAbi(
 ): void {
   defaultLauncherSummaries.set(module, summary)
 }
+
+export function defaultLauncherAbiSummary(
+  module: WebAssembly.Module,
+): DefaultLauncherAbiSummary | undefined {
+  return defaultLauncherSummaries.get(module)
+}

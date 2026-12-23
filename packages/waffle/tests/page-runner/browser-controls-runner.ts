@@ -41,7 +41,7 @@ function stderrDeadline(exited: Promise<number>, cancellation: AbortController) 
 function ignoreForwardingFailure(): void {}
 
 /** Observe the OS exit, not Bun's exit event, which can report 0 for an unhandled rejection. */
-async function runControlProcess(command: string[], resultPath: string): Promise<number> {
+export async function runControlProcess(command: string[], resultPath: string): Promise<number> {
   const controlsPath = `${resultPath}.controls.json`
   const stderrPath = `${resultPath}.stderr.log`
   await writeResult(controlsPath, [])

@@ -63,7 +63,7 @@ function clampSubarrayIndex(index: number, length: number): number {
 /** Native subarray still consults the mutable .constructor/@@species chain.
  * These private views instead use their captured intrinsic constructor directly.
  * All callers supply integer bounds on one of these three internal view types. */
-export function typedArraySubarray<T extends Int32Array | Uint8Array | BigInt64Array>(
+function typedArraySubarray<T extends Int32Array | Uint8Array | BigInt64Array>(
   view: T,
   begin = 0,
   end = typedArrayLength(view),
@@ -238,8 +238,7 @@ function memoryBufferKind(buffer: ArrayBuffer | SharedArrayBuffer): MemoryBuffer
   return isSharedArrayBuffer(buffer) ? sharedKind : privateKind
 }
 
-export const PromiseConstructor = Promise
-
+const PromiseConstructor = Promise
 const promiseThenMethod = Promise.prototype.then
 
 const LONGEST_TIMER_MS = 0x7fffffff
@@ -298,7 +297,7 @@ function backstopped(
   })
 }
 
-export function afterNativePromise<T>(
+function afterNativePromise<T>(
   promise: Promise<T>,
   fulfilled: (value: T) => void,
   rejected: (cause: unknown) => void,

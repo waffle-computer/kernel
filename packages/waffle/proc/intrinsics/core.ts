@@ -29,7 +29,7 @@ const min = Math.min
 export const FIRST_SLEEP_MS = 16
 export const LONGEST_SLEEP_MS = 10_000
 /** One tick of the coarsest page clock. */
-export const CLOCK_TICK_MS = 1
+const CLOCK_TICK_MS = 1
 /** More than JavaScriptCore serves from a free list. */
 const GARBAGE_BYTES = 1024
 

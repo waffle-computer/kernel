@@ -10,7 +10,6 @@ import {
 import type { PreparedReceipt } from "../interrupt/prepared.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
 import { MemoryCacheStorage } from "./interrupt-cache-storage-fixture.js"
-import { assembleWasmModule, I32, i32Const, uleb, wasmName } from "./fixtures/n1-wasm-programs.js"
 
 export const emptyWasm = () => new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
 export const tickWasm = () =>
@@ -20,18 +19,11 @@ export const tickWasm = () =>
     ]),
   )
 
-const I32_STORE = [0x36, 2, 0]
-const CALL = 0x10
-const DROP = 0x1a
-const END = 0x0b
-const IOVEC = 0
-const TEXT = 16
-
 export function ordinarySource(hash: string): AdmittedSource {
   return { hash, profile: InterruptProfile.Ordinary }
 }
 
-const admittedOrigin = "https://example.test"
+export const admittedOrigin = "https://example.test"
 
 /** Lets a test store hold programs of any size. No test waits this long. */
 export const TEST_STORE_WAIT_MS = 30_000

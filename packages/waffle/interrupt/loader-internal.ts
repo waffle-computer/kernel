@@ -104,9 +104,9 @@ interface CacheLimits {
 }
 
 const DEFAULT_MODULE_CACHE_CAPACITY = 64
-export const BOUNDED_MAX_RETAINED_BYTES = 128 * 1024 * 1024
+const BOUNDED_MAX_RETAINED_BYTES = 128 * 1024 * 1024
 
-export const MAX_ACTIVE_REWRITE_BYTES = ADMITTED_STORE_LIMITS.maxTotalBytes
+const MAX_ACTIVE_REWRITE_BYTES = ADMITTED_STORE_LIMITS.maxTotalBytes
 
 const cacheLimits: CacheLimits = {
   maxRetainedBytes: ADMITTED_STORE_LIMITS.maxTotalBytes,
@@ -938,7 +938,7 @@ let store: AdmittedModuleStore | null | undefined
 let modules: InterruptModuleCache | undefined
 
 /** Cache even an unavailable result. Every backend in this realm shares one store. */
-export function realmAdmittedStore(create = cacheStorageAdmittedStore): AdmittedModuleStore | null {
+function realmAdmittedStore(create = cacheStorageAdmittedStore): AdmittedModuleStore | null {
   if (store === undefined) store = create()
   return store
 }
@@ -998,5 +998,3 @@ export async function compileInterruptibleRevision(
 ): Promise<WebAssembly.Module> {
   return compiler(binding).compileRevision(revisionKey, sourceBytes, readOwned, inspect, options)
 }
-
-export { programStage } from "./admitted-store.js"

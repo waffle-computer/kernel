@@ -275,8 +275,8 @@
           // The interrupt pass's differential test (crates/wafflify) runs the rewriter through it,
           // and the CLI's prepared test (crates/wafflify-cli) the prepared load path.
           "tests/fixtures/{interrupt-oracle,prepared-check}.ts",
-          // The authority guard's test scans both as source.
-          "tests/fixtures/private-authority-{cases,bridge}.ts",
+          // The authority guard's test scans them as source.
+          "tests/fixtures/private-authority-{cases,bridge,origin}.ts",
           "tests/fixtures/wait-async-{waiter,notifier}.ts",
           "tests/fixtures/size-flows/entry.ts",
           "tests/fixtures/display/shm-tight-worker.ts",
@@ -296,7 +296,7 @@
           "tests/fixtures/gpu/integration-service-worker.ts",
           // Page-runner control scripts bundled by path, and fixtures run in their own process.
           "tests/page-runner/{asset-hold-controls,console-controls,key-press-controls-native}.ts",
-          "tests/page-runner/browser-controls-{runner,suite}.ts",
+          "tests/page-runner/browser-controls-{runner,suite,process-fixture,stall-timeout-fixture}.ts",
           "tests/page-runner/{aggregate-error,reporter-intrinsics}-fixture.ts",
           "tests/page-runner/framework-controls/installed.ts"
         ],

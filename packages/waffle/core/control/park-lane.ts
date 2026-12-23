@@ -1,6 +1,7 @@
 import {
   BigInt64ArrayConstructor,
   Int32ArrayConstructor,
+  atomicsLoad,
   objectFreeze,
 } from "../../proc/intrinsics/core.ts"
 
@@ -19,7 +20,7 @@ export const NO_WAIT_GENERATION = 0
 /** Bytes `memory.atomic.wait32` and `wait64` compare: the values of a `Width` cell. */
 export const WAIT32_BYTES = Int32ArrayConstructor.BYTES_PER_ELEMENT as 4
 export const WAIT64_BYTES = BigInt64ArrayConstructor.BYTES_PER_ELEMENT as 8
-export type WaitWidth = typeof WAIT32_BYTES | typeof WAIT64_BYTES
+type WaitWidth = typeof WAIT32_BYTES | typeof WAIT64_BYTES
 /** The first generation an image's waits issue, and the one they wrap back to. */
 const FIRST_WAIT_GENERATION = 1
 /** The last generation before the counter wraps; generations always fit the Int32 cell. */
@@ -34,4 +35,15 @@ export interface WaitRegistration {
   readonly generation: number
   readonly address: number
   readonly width: WaitWidth
+}
+
+/** A single guest writer publishes generation last. The page never waits on a guest lock. */
+export function readWaitRegistration(cells: Int32Array): WaitRegistration | null {
+  const generation = atomicsLoad(cells, WaitCell.Generation)
+  if (generation === NO_WAIT_GENERATION) return null
+  const address = atomicsLoad(cells, WaitCell.Address) >>> 0
+  const width = atomicsLoad(cells, WaitCell.Width)
+  if (atomicsLoad(cells, WaitCell.Generation) !== generation) return null
+  if (width !== WAIT32_BYTES && width !== WAIT64_BYTES) return null
+  return { generation, address, width }
 }

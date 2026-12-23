@@ -270,8 +270,28 @@ function wasmCommand(library: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> 
   return join(out)
 }
 
+/**
+ * The module with a data section of one active segment per entry of `segmentBytes`, placed back
+ * to back from address 0. The module must have no data section and end with its code section.
+ */
+export function withDataSegments(
+  module: Uint8Array,
+  segmentBytes: readonly number[],
+): Uint8Array<ArrayBuffer> {
+  let address = 0
+  const segments = segmentBytes.map((length) => {
+    const flags: number[] = [WasmDataSegment.Active]
+    const header = flags.concat(i32Const(address), [WasmOp.End], uleb(length))
+    address += length
+    const segment = new Uint8Array(header.length + length)
+    segment.set(header)
+    return segment
+  })
+  return join([module, encode(WasmSection.Data, vector(segments.length, segments))])
+}
+
 /** The size every large-module test reaches: over 100 MB of real code. */
-const LARGE_MODULE_BYTES = 110_000_000
+export const LARGE_MODULE_BYTES = 110_000_000
 
 /** A runnable command of at least `targetBytes`, scaled from the packaged tool's own code. */
 export function largeCommand(targetBytes = LARGE_MODULE_BYTES): Uint8Array<ArrayBuffer> {
@@ -279,4 +299,15 @@ export function largeCommand(targetBytes = LARGE_MODULE_BYTES): Uint8Array<Array
     readFileSync(new URL("../../interrupt/wafflify-prepare.wasm", import.meta.url)),
   )
   return scaleWasmModule(wasmCommand(library), targetBytes)
+}
+
+/**
+ * A small runnable command made as large by one custom section. The filesystem, admission and the
+ * store handle every byte of it, but the engine compiles little code, so it takes a fraction of the
+ * memory `largeCommand` takes to run.
+ */
+export function paddedCommand(targetBytes = LARGE_MODULE_BYTES): Uint8Array<ArrayBuffer> {
+  const command = largeCommand(1)
+  const padding = encode(WasmSection.Custom, [name("padding"), new Uint8Array(targetBytes)])
+  return join([command, padding])
 }

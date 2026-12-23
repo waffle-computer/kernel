@@ -429,7 +429,7 @@ export function takeSignal(state: ControlCells, interrupt?: ControlCells): numbe
 }
 /** Where to finish a claim: in the cell, or on the owner when a queued delivery may take priority. */
 const PendingSource = objectFreeze({ STANDARD: "standard", QUEUED: "queued" } as const)
-export type PendingSource = (typeof PendingSource)[keyof typeof PendingSource]
+type PendingSource = (typeof PendingSource)[keyof typeof PendingSource]
 export interface ClaimedSignal {
   readonly signal: number
   readonly source: PendingSource

@@ -12,7 +12,7 @@ export interface StorageErrorDetail {
 }
 
 /** Why a runtime lost its workspaces, as `filesystem.onOwnershipLost` reports it. */
-const OwnerLossReason = Object.freeze({
+export const OwnerLossReason = Object.freeze({
   /** Another owner may have changed a workspace while it was parked, or holds it now. */
   Superseded: "superseded",
   /** A workspace's storage is gone, as when a parked or live workspace's site data is cleared. */

@@ -58,7 +58,7 @@ test(
     const allowed = [
       'new URL("grant-handoff.ts", import.meta.url)',
       'new URL("https://example.com/x", import.meta.url)',
-      'resolve(import.meta.dir, "worker.ts")',
+      'resolve(import.meta.dir, "grant-handoff.ts")',
       'import("./grant-handoff.js")',
     ]
     for (const source of allowed)

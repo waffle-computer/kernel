@@ -4,7 +4,6 @@ import type {
   PreviewRequestOptions,
   PreviewSink,
 } from "./connection.js"
-export type { PreviewRequestOptions } from "./connection.js"
 import type { PreviewRequest } from "../browser/net/http1.js"
 import type { PreviewHostOptions, PreviewHostRelay } from "./preview-host.js"
 
