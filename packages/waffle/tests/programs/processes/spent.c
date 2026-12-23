@@ -4,7 +4,7 @@
 #include <sys/resource.h>
 #include <sys/times.h>
 
-enum { WORK_MS = 150, SOME_MS = 100, TICK_MS = 10, SLEEP_MS = 400 };
+enum { WORK_MS = 150, SOME_MS = 100, TICK_MS = 10, SLEEP_MS = 400, PROCESSES = 2 };
 
 static long own_ms(void) { return (long)(clock() / (CLOCKS_PER_SEC / 1000)); }
 static void work(void) {
@@ -26,11 +26,14 @@ static long children_ms(void) {
 static long ms_of(const struct rusage *usage) {
   return (usage->ru_utime.tv_sec + usage->ru_stime.tv_sec) * 1000 + (usage->ru_utime.tv_usec + usage->ru_stime.tv_usec) / 1000;
 }
-/* A busy machine makes it more, and never less. */
-static const char *about(long ms, long wanted) {
+/*
+ * These processes work one after the other, so they have used no more than what has passed since `begun`. Time that is
+ * counted twice is more than that.
+ */
+static const char *about(long ms, long wanted, long long begun) {
   static char texts[2][32];
   static int next;
-  if (ms >= wanted && ms < wanted * 4) return "right";
+  if (ms >= wanted && ms <= now_ms() - begun + PROCESSES * TICK_MS) return "right";
   char *text = texts[next++ % 2];
   snprintf(text, sizeof texts[0], "%ld ms", ms);
   return text;
@@ -53,20 +56,22 @@ static pid_t family(void) {
 }
 static void collected(char **args) {
   (void)args;
+  long long begun = now_ms();
   pid_t child = family();
   until_zombie(child);
   printf("looking at it brings nothing: %ld\n", children_ms());
   printf("the wait takes it: %s\n", end_of(child));
   long got = children_ms();
-  printf("the time of the child and of its child: %s\n", about(got, 2 * SOME_MS));
+  printf("the time of the child and of its child: %s\n", about(got, 2 * SOME_MS, begun));
   printf("again: %s, and nothing more: %d\n", end_of(child), children_ms() == got);
 }
 static void told(char **args) {
   (void)args;
   struct rusage usage;
   int status;
+  long long begun = now_ms();
   must(wait4(family(), &status, 0, &usage), "wait4");
-  printf("%s, the time of the child and of its child: %s\n", outcome(status), about(ms_of(&usage), 2 * SOME_MS));
+  printf("%s, the time of the child and of its child: %s\n", outcome(status), about(ms_of(&usage), 2 * SOME_MS, begun));
 }
 static void uncollected(char **args) {
   (void)args;
@@ -97,6 +102,7 @@ static void uncollected(char **args) {
 }
 static void stopped(char **args) {
   (void)args;
+  long long begun = now_ms();
   pid_t child = checked(fork());
   if (child == 0) {
     work();
@@ -110,7 +116,7 @@ static void stopped(char **args) {
   must(waitpid(child, &status, WCONTINUED), "waitpid");
   /* It may have ended before the parent looked, and then nobody hears that it went on. */
   if (WIFCONTINUED(status)) end_of(child);
-  printf("at its end: %s\n", about(children_ms(), SOME_MS));
+  printf("at its end: %s\n", about(children_ms(), SOME_MS, begun));
 }
 static void asleep(char **args) {
   (void)args;
@@ -124,6 +130,7 @@ static void asleep(char **args) {
 }
 static void told_stopped(char **args) {
   (void)args;
+  long long begun = now_ms();
   pid_t child = checked(fork());
   if (child == 0) {
     work();
@@ -133,7 +140,7 @@ static void told_stopped(char **args) {
   struct rusage usage;
   int status;
   must(wait4(child, &status, WUNTRACED, &usage), "wait4");
-  printf("%s, its time so far: %s\n", outcome(status), about(ms_of(&usage), SOME_MS));
+  printf("%s, its time so far: %s\n", outcome(status), about(ms_of(&usage), SOME_MS, begun));
   send_to(child, SIGCONT);
   puts(end_of(child));
 }

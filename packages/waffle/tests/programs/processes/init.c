@@ -23,15 +23,18 @@ static pid_t sleeper(void) {
 
 static void immune(char **args) {
   (void)args;
-  pid_t other = sleeper(), attacker = checked(fork());
+  pid_t other = sleeper();
+  /* So that it would notice if the signal for all came here too. */
+  signal(SIGUSR1, on_signal);
+  pid_t attacker = checked(fork());
   if (attacker == 0) {
     const int signals[] = {0, SIGKILL, SIGTERM, SIGSTOP, SIGSEGV};
     for (int at = 0; at < 5; at++) printf("a child sends %d: %s\n", signals[at], answer(kill(1, signals[at])));
-    printf("and to all: %s\n", answer(kill(-1, SIGTERM)));
+    printf("and to all: %s\n", answer(kill(-1, SIGUSR1)));
     _exit(0);
   }
   printf("the one that sent: %s\n", end_of(attacker));
-  printf("the other: %s\n", end_of(other));
+  printf("the other: %s, and number 1 heard nothing: %d\n", end_of(other), handled == 0);
   printf("itself: %s\n", answer(kill(getpid(), SIGTERM)));
   printf("raise: %d\n", raise(SIGHUP));
 }
@@ -50,8 +53,9 @@ static void timer(char **args) {
 }
 static void orphans(char **args) {
   (void)args;
-  int fd = (int)must(open("/work/lock", O_RDWR | O_CREAT, 0644), "open"), told[2];
+  int fd = (int)must(open("/work/lock", O_RDWR | O_CREAT, 0644), "open"), told[2], go[2];
   two_ends(told);
+  two_ends(go);
   pid_t child = checked(fork());
   if (child == 0) {
     pid_t below = checked(fork());
@@ -59,12 +63,14 @@ static void orphans(char **args) {
     int own = (int)must(open("/work/lock", O_RDWR), "open");
     must(flock(own, LOCK_EX), "flock");
     for (int waited = 0; waited < PATIENCE_MS && getppid() != 1; waited++) rest(1);
+    hear(go[0]);
     printf("its parent is now %d\n", (int)getppid());
     tell(told[1], 'r');
     _exit(77);
   }
   close(told[1]);
   printf("the parent: %s\n", end_of(child));
+  tell(go[1], 'g');
   expect(told[0], 'r');
   siginfo_t info = {0};
   must(waitid(P_ALL, 0, &info, WEXITED), "waitid");

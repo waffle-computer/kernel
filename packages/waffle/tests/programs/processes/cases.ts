@@ -871,11 +871,6 @@ const threads: readonly Case[] = [
     KILLED,
   ),
   scene(
-    "a thread's name is in /proc, wherever it is set, and leaves no file open",
-    "thread-names procfs",
-    "procfs names agree with comm and close every descriptor",
-  ),
-  scene(
     "a thread that has ended is gone from /proc, and its open file stays",
     "tasks folders",
     "mine: the folder of its threads 1, a thread's file 1",

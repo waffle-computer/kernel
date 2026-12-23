@@ -105,7 +105,7 @@ const SCENES = [
       ...[0, 9, 15, 19, 11].map((signal) => `a child sends ${signal}: ok`),
       "and to all: ok",
       "the one that sent: exited with 0",
-      "the other: ended by 15",
+      "the other: ended by 10, and number 1 heard nothing: 1",
       "itself: ok",
       "raise: 0",
     ],
