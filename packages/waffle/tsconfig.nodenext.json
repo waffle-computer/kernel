@@ -26,14 +26,8 @@
     "link/**/*.ts",
     "programs/**/*.ts",
     "testing/interrupt-browser-runner-control.ts",
-    "tests/core-import-boundaries.test.ts",
-    "tests/wasi-libc.test.ts",
     "tests/wasm-start-section.test.ts",
-    "tests/preopen-placement.test.ts",
     "tests/libc-tooling.test.ts",
-    "tests/fixtures/preopen-node-host.ts",
-    "tests/fixtures/start-failure-public.ts",
-    "tests/fixtures/public-vfs-consumer.ts",
-    "tests/fixtures/diagnostic-public.ts"
+    "tests/fixtures/public-vfs-consumer.ts"
   ]
 }

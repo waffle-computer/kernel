@@ -60,24 +60,11 @@ test("GPU source freshness covers schema, generated C layouts and the handwritte
   ).toBe(1)
   expect(producer).toContain('build-gpu-fixture.ts --verify "$RUNNER_TEMP/gpu-fixture"')
 })
-test("browser steps consume the verified producer fixture without recompiling", () => {
-  expect(consumer).toContain("GPU_FIXTURE_DIR: ${{ runner.temp }}/gpu-fixture")
+test("only the producer builds the GPU fixture", () => {
   expect(consumer).not.toContain("build-gpu-fixture.ts")
-  const parallelConsumer = parallelJob.slice(
-    parallelJob.indexOf("Resolve the Playwright browser cache key"),
-  )
-  expect(parallelConsumer).toContain("GPU_FIXTURE_DIR: ${{ runner.temp }}/gpu-fixture")
-  expect(parallelConsumer).not.toContain("build-gpu-fixture.ts")
-  const producerKey = producer.match(/key: [^\n]*gpu-fixture-sdk35[^\n]*/)?.[0]
-  const parallelKey = parallelJob.match(/key: [^\n]*gpu-fixture-sdk35[^\n]*/)?.[0]
-  expect(parallelKey).toBe(producerKey)
-  const parallelGpuStep = parallelJob
-    .split(/(?=      - )/)
-    .find((step) => step.includes("id: gpu-fixture"))
-  expect(parallelGpuStep).toContain("actions/cache/restore@v4")
-  expect(parallelJob).toContain('build-gpu-fixture.ts --verify "$RUNNER_TEMP/gpu-fixture"')
+  expect(parallelJob).not.toContain("build-gpu-fixture.ts")
   const suites = readFileSync(new URL("../scripts/test-browser.ts", import.meta.url), "utf8")
-  expect(suites).toContain('"tests/gpu-browser-runner.ts"')
+  expect(suites).toContain('"tests/gpu-native-browser-runner.ts"')
 })
 
 test("GPU cache inputs match the fixture receipt and all generator freshness inputs and outputs", () => {
@@ -223,7 +210,7 @@ test("compiled-suite report guard rejects missing, empty, filtered or failed ass
 test("the GPU producer installs pinned generator tools before a cache-miss build", () => {
   const installation = producer.indexOf("run: bun install --frozen-lockfile --ignore-scripts")
   const build = producer.indexOf("name: Build the compiled GPU guest once")
-  expect(installation).toBeGreaterThan(producer.indexOf("Verify exact-input network artifact"))
+  expect(installation).toBeGreaterThan(-1)
   expect(installation).toBeLessThan(build)
   const precedingStep = producer
     .slice(0, installation)

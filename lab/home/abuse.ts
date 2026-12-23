@@ -1,5 +1,5 @@
 /** Programs that fault, overflow, grow and never stop, and what their neighbours notice. */
-import { Signal } from "../abi/wire.ts"
+import { Signal } from "../../packages/waffle/kernel/core-ts/abi/wire.ts"
 import type { Kernel } from "./kernel.ts"
 import { ENV } from "./load.ts"
 import { Life, Tty } from "./proc.ts"

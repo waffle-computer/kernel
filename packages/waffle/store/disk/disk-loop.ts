@@ -17,7 +17,7 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
-import { setFileState } from "./disk-hold.ts"
+import { fileState, setFileState } from "./disk-hold.ts"
 import { Flag, NO_ERROR } from "./head-values.ts"
 
 /** Commit once programs have been quiet this long, as today. */
@@ -26,6 +26,10 @@ const QUIET_MS = 40
 const LATEST_MS = 5000
 /** Ask the browser this often, while something is saved, whether the file is still the site's. An answer takes about half a millisecond. */
 const ASK_EVERY_MS = 1000
+/** While the browser has not answered yet, look this often whether the file is to be given up. */
+const LOOK_MS = 5
+/** WebKit loses some wake-ups of `Atomics.waitAsync`, so look this often whether programs have changed something. */
+const LOOK_FOR_CHANGES_MS = 250
 /**
  * The sign of a clear can come before the files are gone, and Firefox does not go on with the clear while this Worker sleeps
  * with the file open. So after a sign, ask again after this long, then after twice as long, until the pause would be over the most.
@@ -57,6 +61,12 @@ export interface DiskJob {
   /** The volume's lock: take it, which can take as long as another tab lives, or give it back. */
   takeLock(): Promise<void>
   giveLockBack(): Promise<void>
+  /**
+   * Hears as soon as something stands in the way of saving what programs change: the error of a disk that does not take it, or 0
+   * for the first change after the file was given up. `undefined` says that nothing does any more. It hears the same error once more
+   * when the store has failed for good.
+   */
+  onUnsaved?(refusal: number | undefined): void
 }
 
 /** Why a mount is over, although this Worker is well. */
@@ -92,10 +102,28 @@ class DiskLoop {
   private askAgainAt = Infinity
   private pause = ASK_AGAIN_MS
   private losses = 0
+  /** What `onUnsaved` heard last, and whether the store had failed by then. */
+  private refusal: number | undefined
+  private hadFailed = false
   constructor(private readonly job: DiskJob) {
     const { w, disk } = job
     this.calm = new Calm(w, disk)
     this.sleep = job.sleep ?? ((wake, limitMs) => sleep(w, Head.DISK_WAKE, wake, limitMs))
+  }
+  private rest(wake: number, limitMs: number): void {
+    this.tellUnsaved()
+    this.sleep(wake, limitMs)
+  }
+  private tellUnsaved(): void {
+    const { w, onUnsaved } = this.job
+    const errno = Atomics.load(w, Head.SYNC_ERRNO)
+    const isLate = fileState(w) === FileState.CLOSED && isDirty(w)
+    const refusal = errno !== NO_ERROR || isLate ? errno : undefined
+    const hasFailed = Atomics.load(w, Head.FAILED) !== Flag.DOWN
+    if (refusal === this.refusal && hasFailed === this.hadFailed) return
+    this.refusal = refusal
+    this.hadFailed = hasFailed
+    onUnsaved?.(refusal)
   }
 
   async turn(): Promise<void> {
@@ -137,7 +165,7 @@ class DiskLoop {
     if (left > 0 && this.isCrowded()) return disk.putDown()
     if (left > 0) {
       if (!disk.step())
-        this.sleep(wake, Math.min(left, Math.max(0, this.askAgainAt - performance.now())))
+        this.rest(wake, Math.min(left, Math.max(0, this.askAgainAt - performance.now())))
       return
     }
     await this.commit()
@@ -174,8 +202,8 @@ class DiskLoop {
 
   /**
    * Save and answer. When it is time to ask about the file, that happens while the disk is at work, and the answer comes after it.
-   * Not when the file is given up: a page that is left waits for this answer, and WebKit answers a Worker only while its page
-   * is not busy.
+   * Not when the file is given up, also if that happens meanwhile: a page that is left waits for this answer, and WebKit answers
+   * a Worker only while its page is not busy. It then stops the Worker, which would keep the file.
    */
   private async commit(isLast = false): Promise<void> {
     const { w, disk, file } = this.job
@@ -185,18 +213,38 @@ class DiskLoop {
     // If saving throws, that is the error that counts.
     asking?.catch(() => undefined)
     disk.save(want !== Atomics.load(w, Head.SYNC_DONE))
-    await asking
+    // Before anything else: the page may end while the browser is asked.
+    this.tellUnsaved()
+    if (asking) await this.unlessGivenUp(asking)
     // When WebKit's network process has restarted, a Worker that slept meanwhile hears that the quota is used up. It has to
-    // go back to its event loop to hear the truth. So nobody is told of a full disk before that.
-    if (disk.isRefusing && !file.isLost) await this.ask()
-    if (file.isLost) return
+    // go back to its event loop to hear the truth. So no program is told of a full disk before that. If the file has to go
+    // first, whoever waits goes on waiting until it is back.
+    const isSure = !disk.isRefusing || file.isLost || (await this.unlessGivenUp(this.ask()))
+    if (file.isLost || (!isSure && w[Head.SYNC_ERRNO] !== NO_ERROR)) return
     disk.answer(want)
     this.calm.reset()
   }
 
-  /** Save, close the file, and wait until somebody wants it back. Then go on, but only if it is as it was. */
+  /** Wait for the browser, but not once the file is to be given up. False if it has not answered by then. */
+  private async unlessGivenUp(asking: Promise<void>): Promise<boolean> {
+    const { w } = this.job
+    const givenUp = Promise.withResolvers<boolean>()
+    const looks = setInterval(() => {
+      if (Atomics.load(w, Head.DISK_HOLD) === DiskHold.LET_GO) givenUp.resolve(false)
+    }, LOOK_MS)
+    try {
+      return await Promise.race([asking.then(() => true), givenUp.promise])
+    } finally {
+      clearInterval(looks)
+    }
+  }
+
+  /**
+   * Save, close the file, and wait until somebody wants it back. Then go on, but only if it is as it was. The file goes also when
+   * the disk did not take the last save: another tab may be the one in which somebody makes room.
+   */
   private async letGo(): Promise<void> {
-    const { w, file, giveLockBack, takeLock } = this.job
+    const { w, file, giveLockBack } = this.job
     await this.commit(true)
     if (file.isLost) return
     // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
@@ -207,10 +255,44 @@ class DiskLoop {
     for (;;) {
       const wake = Atomics.load(w, Head.DISK_WAKE)
       if (Atomics.load(w, Head.DISK_HOLD) !== DiskHold.LET_GO) break
-      this.sleep(wake, Infinity)
+      this.listenForChange()
+      this.rest(wake, Infinity)
     }
-    await takeLock()
-    await this.openAgain()
+    await this.takeFileBack()
+    Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
+    // What the disk did not take before is tried at once, not only when the next try would be due.
+    if (w[Head.SYNC_ERRNO] !== NO_ERROR) await this.commit()
+  }
+  /** The first change from here on wakes this Worker, because somebody has to hear of it. No later one does. */
+  private listenForChange(): void {
+    const { w } = this.job
+    Atomics.store(w, Head.DISK_IDLE, DiskState.IDLE)
+    if (isDirty(w)) Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
+  }
+  /** The lock can take as long as somebody looks at another tab. Meanwhile programs go on, and the page can end at any moment. */
+  private async takeFileBack(): Promise<void> {
+    const { w, takeLock, onUnsaved } = this.job
+    const isBack = takeLock()
+      .then(() => this.openAgain())
+      .then(() => true)
+    while (onUnsaved) {
+      const wake = Atomics.load(w, Head.DISK_WAKE)
+      this.listenForChange()
+      this.tellUnsaved()
+      if (this.refusal !== undefined) break
+      if (await Promise.race([isBack, this.wokenOrLate(wake)])) return
+    }
+    await isBack
+  }
+  /** Like a sleep, but the browser's answers and the page's messages reach this Worker. */
+  private async wokenOrLate(wake: number): Promise<false> {
+    const { w } = this.job
+    const late = new Promise((resolve) => setTimeout(resolve, LOOK_FOR_CHANGES_MS))
+    await Promise.race([
+      Atomics.waitAsync(w, Head.DISK_WAKE, wake, LOOK_FOR_CHANGES_MS).value,
+      late,
+    ])
+    return false
   }
 
   private async openAgain(): Promise<void> {

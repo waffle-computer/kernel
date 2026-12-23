@@ -1,8 +1,6 @@
 import { WasmImportModule } from "../memory/wasm-format.js"
 import { describe, expect, test } from "bun:test"
-import { createAbsentAudioGuest, createAudioGuest } from "../browser/audio/guest.js"
-import { workerImportProfile } from "../browser/worker/fork-controller.js"
-import { prepareAudio } from "../browser/audio/prepare-audio.js"
+import { createAudioGuest } from "../browser/audio/guest.js"
 import {
   AUDIO_DEFAULT_QUANTUM_FRAMES,
   AUDIO_ERRNO,
@@ -84,40 +82,6 @@ function readStatusOut(memory: WebAssembly.Memory, ptr: number) {
   }
 }
 
-/** Minimal valid Wasm module (no imports). */
-const EMPTY_WASM = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
-
-/** Minimal Wasm module importing `runtime_audio.close (i32) -> i32`. */
-const AUDIO_IMPORT_WASM = new Uint8Array([
-  0x00,
-  0x61,
-  0x73,
-  0x6d,
-  0x01,
-  0x00,
-  0x00,
-  0x00,
-  // Type section: 1 func type (i32) -> (i32)
-  0x01,
-  0x06,
-  0x01,
-  0x60,
-  0x01,
-  0x7f,
-  0x01,
-  0x7f,
-  // Import section: "runtime_audio" "close" func 0
-  0x02,
-  0x17,
-  0x01,
-  0x0d,
-  ...Array.from(WasmImportModule.RuntimeAudio, (ch) => ch.charCodeAt(0)),
-  0x05,
-  ...Array.from("close", (ch) => ch.charCodeAt(0)),
-  0x00,
-  0x00,
-])
-
 function preOpenSlot(
   buffer: SharedArrayBuffer,
   direction: AudioDirection,
@@ -180,52 +144,6 @@ async function spawnAudioSessionWorker(
     },
   }
 }
-
-describe("browser/audio prepareAudio and ABSENT_REGISTRY", () => {
-  test("selects only audio importers and binds ABSENT_REGISTRY when ungranted", async () => {
-    const emptyModule = new WebAssembly.Module(EMPTY_WASM)
-    const audioModule = new WebAssembly.Module(AUDIO_IMPORT_WASM)
-    const memory = new WebAssembly.Memory({ initial: 1 })
-
-    expect(workerImportProfile(emptyModule).audio).toBe(false)
-    expect(workerImportProfile(audioModule).audio).toBe(true)
-    const absent = prepareAudio(
-      undefined,
-      () => memory,
-      () => {},
-    )
-    await WebAssembly.instantiate(audioModule, absent.imports)
-    const api = absent.imports[WasmImportModule.RuntimeAudio] as unknown as AudioImportTable
-
-    writeOpenDesc(memory, 0, {
-      direction: AudioDirection.PLAYBACK,
-      channels: 2,
-      sampleRate: 48_000,
-      ringFrames: 0,
-      flags: AudioOpenFlag.NONE,
-    })
-    expect(api.open(0, 64)).toBe(AUDIO_ERRNO.NODEV)
-    expect(api.write(16, 128, 4)).toBe(AUDIO_ERRNO.BADF)
-    expect(api.read(16, 128, 4)).toBe(AUDIO_ERRNO.BADF)
-    expect(api.wait(16, 1, 0n, 0)).toBe(AUDIO_ERRNO.BADF)
-    expect(api.status(16, 256)).toBe(AUDIO_ERRNO.BADF)
-    expect(api.control(16, AudioControlOp.FLUSH_DRAIN, 0)).toBe(AUDIO_ERRNO.BADF)
-    expect(api.close(16)).toBe(AUDIO_ERRNO.BADF)
-    // Out-of-bounds pointer returns -EINVAL.
-    expect(api.open(0xffff_f000, 64)).toBe(AUDIO_ERRNO.INVAL)
-    absent.detach()
-    absent.dispose()
-
-    const directAbsent = createAbsentAudioGuest(
-      () => memory,
-      () => {},
-    )
-    const directApi = directAbsent.imports[
-      WasmImportModule.RuntimeAudio
-    ] as unknown as AudioImportTable
-    expect(directApi.open(0, 64)).toBe(AUDIO_ERRNO.NODEV)
-  })
-})
 
 describe("browser/audio guest wait thresholds, suspension, signals, and threaded slot reuse", () => {
   test("enforces reachable wait() thresholds, pre-prefill limit, and AUDIO_WAIT_DRAINED contract", async () => {

@@ -1,5 +1,5 @@
 import { RecordRing } from "../browser/gpu/ring.ts"
-import { atomicsWaitAsyncFor, timedWaitAsync } from "../proc/intrinsics.ts"
+import { atomicsWaitAsyncFor, timedWaitAsync } from "../proc/intrinsics/host.ts"
 
 // Contract cases for atomicsWaitAsyncFor, shared by the Bun unit test and the browser check.
 // Each returns what it observed; callers compare against the native Atomics.waitAsync contract.
@@ -127,14 +127,3 @@ export const waitAsyncContractExpected = {
     infinity: { pending: true, result: "ok", leftover: 0 },
   },
 } as const
-
-export async function waitAsyncContract() {
-  return {
-    abandoned: await abandonedPollsLeaveNoWaiter(),
-    retry: await retryIgnoresEarlierNotify(),
-    zero: zeroTimeoutPolls(),
-    notify: await notifyDuringWaitWakes(),
-    late: await lateNativeResult(),
-    long: await longTimeouts(),
-  }
-}
