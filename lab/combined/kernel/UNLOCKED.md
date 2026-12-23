@@ -22,12 +22,15 @@ So a new store without the lock needs a line here, and one of these reasons. Oth
 | The position of a file that only one process with one thread has | `readNext`, `seek`, `advance` in `files.ts` | the file stays open, `staysOpen` |
 | Where a directory is read on, `H.DIR_AT` | `readdir` | the file stays open. It is also only a hint |
 | A Wasm memory and how large it is, `M.Pages` | `setMemoryPages`, `growMemory` | `M.Lost` |
-| Its own row, and its bit in `G.Starving` | `W.*`, `starve` | its number isn't used again |
+| Its own row, also how long programs have run there (`W.Ran`), and its bit in `G.Starving` | `W.*`, `countRun`, `starve` | its number isn't used again |
 
 ## Harmless at any time
 
 - **Words that only count up and wake:** `P.Wake`, `W.Wake`, `W.Woken`, `G.Demand`, `Head.DISK_WAKE`, `Head.SYNC_WANT`,
-  `QUESTIONS`. Whoever wakes looks again at what it waits for, and one more round of saving changes nothing.
+  `QUESTIONS`, `G.OverWake`, `G.ScreenWake`. Whoever wakes looks again at what it waits for, and one more round of saving changes nothing.
+- **The size of a process for `/proc`,** `P.Pages`. Each thread writes it into the row of the first one, which isn't kept when only another
+  thread loses its Worker. A late store there makes `/proc` say a wrong size for whoever has the row by then, until that one
+  stops its clock. Nothing else reads the word.
 - **Hints:** `P.USED` of a page (which one is pushed out first), `G.Notes`, `G.Screens`.
 - **Stores inside the lock** that are atomic only for the order: `P.Pending`, `P.Waiters`, `P.Still`, `Y.Wanted`, `L.Shown`,
   `G.FileHint`, `G.PipeHint`, all sequence words. The bytes of a pipe are copied inside the lock.
