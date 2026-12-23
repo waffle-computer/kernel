@@ -613,11 +613,12 @@ export class SharedFilesystem {
       admit: (work) => this.admit(work),
       isClosed: () => this.sealed || this.ownershipLost || this.disposed,
     })
-    if (ownershipSignal)
+    const givenUp =
+      ownershipSignal !== undefined &&
       this.startupStep(() => this.abandonStartupOn(ownershipSignal), abortStartup)
     // An opening its owner has given up joins nothing: a hidden page would end it first, with the
     // page's reason in place of the owner's.
-    if (rootIsDiskfs && !ownershipSignal?.aborted)
+    if (rootIsDiskfs && !givenUp)
       this.startupStep(() => this.watchLifecycle(ownership?.park, lifecycle), abortStartup)
     this.authorityLanes = new AuthorityLanePool({
       allocator: this.allocator,
@@ -692,16 +693,20 @@ export class SharedFilesystem {
     })
   }
 
-  /** An aborted startup disposes the filesystem, cancelling a waiting workspace lock. */
-  private abandonStartupOn(signal: AbortSignal): void {
+  /**
+   * An aborted startup disposes the filesystem, cancelling a waiting workspace lock. Returns whether
+   * the signal was already aborted, which this reads once: only then is the abandon already queued.
+   */
+  private abandonStartupOn(signal: AbortSignal): boolean {
     const abandon = () => this.abandonOpening(signal.reason)
     if (signal.aborted) {
       queueMicrotask(abandon)
-      return
+      return true
     }
     signal.addEventListener("abort", abandon, { once: true })
     const detach = () => signal.removeEventListener("abort", abandon)
     this.readyPromise.then(detach, detach)
+    return false
   }
 
   /** Settle the opening startup with `reason` and dispose, unless disposal already began. */
