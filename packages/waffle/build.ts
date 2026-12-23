@@ -14,7 +14,6 @@ const BRACED_ESCAPE_OVERHEAD = 2
 const EMIT_BATCH_SIZE = 32
 const MIN_REGEX_KEYWORD_LENGTH = 2
 const MAX_REGEX_KEYWORD_LENGTH = 10
-const PREVIEW1_WORKER_REL = join("browser", "preview1-worker.ts")
 const FRAMEWORK_ENTRY_REL = join("testing", "page-runner", "framework.ts")
 const FRAMEWORK_PAGE_REL = join("testing", "page-runner", "framework-page.ts")
 
@@ -73,8 +72,8 @@ const REGEX_PREV_KEYWORDS = new Set([
 ])
 
 const IMPORT_META_URL_PARTS = ["import", ".", "meta", ".", "url"] as const
+/** What Node loads. The runtime itself needs a page until the new kernel runs under Node. */
 const EMIT_DIRECTORIES = [
-  "adapter",
   "core",
   "vfs",
   "proc",
@@ -83,20 +82,9 @@ const EMIT_DIRECTORIES = [
   "group",
   "link",
   "memory",
-  "programs",
   "preview",
-  "runtime",
 ] as const
-const EXPLICIT_FILES = [
-  "index.ts",
-  "runtime.ts",
-  "workspaces.ts",
-  "vite.ts",
-  "support.ts",
-  "testing/interrupt.ts",
-  "testing/filesystem.ts",
-  "testing/memory-disks.ts",
-] as const
+const EXPLICIT_FILES = ["vite.ts", "support.ts", "testing/interrupt.ts"] as const
 
 function buildAsciiClassTable(): Uint8Array {
   const table = new Uint8Array(ASCII_LIMIT)
@@ -490,16 +478,6 @@ export function rewriteNodeImports(
   return code
 }
 
-/** This entry owns a fresh realm. Avoid resolving its module graph again in each Worker. */
-async function buildPreview1Worker(source: string, output: string): Promise<void> {
-  const result = await Bun.build({ entrypoints: [source], target: "node", minify: true })
-  const [entry] = result.outputs
-  if (!result.success || !entry || result.outputs.length !== 1)
-    throw new AggregateError(result.logs, "Expected one self-contained Preview 1 Worker")
-  mkdirSync(dirname(output), { recursive: true })
-  await Bun.write(output, entry)
-}
-
 function isEmittableSource(path: string): boolean {
   return /\.(?:ts|js)$/.test(path) && !path.endsWith(".d.ts")
 }
@@ -507,7 +485,6 @@ function isEmittableSource(path: string): boolean {
 interface CollectedModules {
   readonly files: string[]
   readonly prefetched: Map<string, string>
-  hasPreview1: boolean
   hasProgramTools: boolean
   hasFramework: boolean
 }
@@ -527,10 +504,6 @@ function collectDirectoryModules(
       continue
     }
     if (!isEmittableSource(path)) continue
-    if (path === PREVIEW1_WORKER_REL) {
-      collected.hasPreview1 = true
-      continue
-    }
     if (seen.has(path)) continue
     seen.add(path)
     collected.files.push(path)
@@ -551,7 +524,7 @@ async function collectFrameworkClosure(
     visited.add(path)
     const source = join(root, path)
     const text = await Bun.file(source).text()
-    if (isEmittableSource(path) && path !== PREVIEW1_WORKER_REL && !seen.has(path)) {
+    if (isEmittableSource(path) && !seen.has(path)) {
       seen.add(path)
       collected.files.push(path)
       collected.prefetched.set(path, text)
@@ -572,7 +545,6 @@ async function collectNodeModules(
   const collected: CollectedModules = {
     files: [],
     prefetched: new Map(),
-    hasPreview1: false,
     hasProgramTools: existsSync(join(root, "tooling/program")),
     hasFramework: existsSync(join(root, FRAMEWORK_ENTRY_REL)),
   }
@@ -657,14 +629,6 @@ export async function buildNodeModules(
   const collected = await collectNodeModules(root, transpiler)
   ensureOutputDirectories(outdir, collected.files)
   const tasks: Promise<void>[] = []
-  if (collected.hasPreview1) {
-    tasks.push(
-      buildPreview1Worker(
-        join(root, PREVIEW1_WORKER_REL),
-        join(outdir, PREVIEW1_WORKER_REL.replace(/\.ts$/, ".js")),
-      ),
-    )
-  }
   if (collected.hasFramework) tasks.push(buildFrameworkBootstrap(root, outdir))
   tasks.push(emitAllModules(root, outdir, collected, transpiler))
   const failure = firstRejection(await Promise.allSettled(tasks))

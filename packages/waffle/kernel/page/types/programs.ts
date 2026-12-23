@@ -1,0 +1,179 @@
+/** Which programs there are, and where their bytes come from. */
+import type { PreparedReceipt } from "../../../core/wasi/prepared-receipt.ts"
+import type { ProgramLoadKind } from "../../../proc/types.ts"
+import type { Runtime } from "../../../runtime.ts"
+
+export type ProgramLoadState =
+  | {
+      readonly kind:
+        | typeof ProgramLoadKind.REGISTERED
+        | typeof ProgramLoadKind.PREPARING
+        | typeof ProgramLoadKind.LOADED
+    }
+  | { readonly kind: typeof ProgramLoadKind.ERROR; readonly error: unknown }
+
+export type ProgramDefinition = {
+  readonly onLoad?: (state: ProgramLoadState) => void
+} & (
+  | {
+      readonly adapter: string
+      readonly source: Uint8Array | (() => Uint8Array | Promise<Uint8Array>)
+      /** The receipt `wafflify process --receipt` wrote when the build prepared these bytes. The
+       * loader checks the bytes against it and compiles them without the interrupt rewrite. */
+      readonly prepared?: PreparedReceipt
+      readonly script?: never
+    }
+  | {
+      readonly adapter: string
+      readonly script: { readonly interpreter: string; readonly prepare: () => Promise<void> }
+      readonly source?: never
+      readonly prepared?: never
+    }
+)
+
+/** One program package: its WASI programs and the absolute paths they are installed at. */
+export interface ProgramPackage {
+  /** Package name, recorded in each marker file, for example "coreutils". */
+  readonly name: string
+  readonly programs: readonly PackageProgram[]
+  /** Aggregate membership retains the original families and their payload ownership. */
+  readonly packages?: readonly ProgramPackage[]
+  /** Release what the package prepared itself, such as a standard library on the filesystem.
+   * Runs once per installation, after its markers are gone and every process that loaded or
+   * launched one of its programs has physically stopped. */
+  readonly dispose?: () => Promise<void>
+}
+
+/** Answers the Worker that runs a program with an adapter of its own. */
+export type GuestLauncher = () => Worker | Promise<Worker>
+
+/** Answers the Worker for one program of a package. `fallback` is what the package would get without it. */
+export type ProgramLaunch = (fallback: GuestLauncher) => ReturnType<GuestLauncher>
+
+export type PackageProgram = {
+  /** Canonical absolute path, for example /usr/bin/ls. */
+  readonly path: string
+  /** More absolute paths that run the same program, for example /bin/ls. */
+  readonly aliases?: readonly string[]
+  /** Replaces only argv[0] at launch; the rest of argv, env, cwd and descriptors pass through. */
+  readonly argv0?: string
+} & (
+  | {
+      /** The program's WASI preview1 module, fetched on first exec. Write it as
+       * `new URL("./ls.wasm", import.meta.url)` so bundlers emit the asset. */
+      readonly launch?: ProgramLaunch
+      readonly wasm: URL
+      /** Maximum downloaded response bytes. Defaults to 256 MiB, checked before compilation. */
+      readonly maxDownloadBytes?: number
+      /** The receipt of a module the build already prepared with `wafflify process`. */
+      readonly prepared?: PreparedReceipt
+      readonly source?: never
+      readonly script?: never
+    }
+  | {
+      /** Called on first exec, not at install, and again only after a failure. It may prepare
+       * files the program needs before returning its Wasm bytes. */
+      readonly launch?: ProgramLaunch
+      readonly source: () => Promise<Uint8Array>
+      /** The receipt of a module the build already prepared with `wafflify process`. */
+      readonly prepared?: PreparedReceipt
+      readonly wasm?: never
+      readonly maxDownloadBytes?: never
+      readonly script?: never
+    }
+  | {
+      readonly launch?: ProgramLaunch
+      readonly script: { readonly interpreter: string; readonly source: () => Promise<string> }
+      readonly wasm?: never
+      readonly maxDownloadBytes?: never
+      readonly source?: never
+      readonly prepared?: never
+    }
+)
+
+export interface InstallProgramsOptions {
+  /** Cancels new loads and launches immediately, including while marker writes are pending. */
+  readonly signal?: AbortSignal
+  /** Answers the Worker for programs that bring no `launch`. */
+  readonly launcher?: GuestLauncher
+  readonly onLoad?: (program: PackageProgram, state: ProgramLoadState) => void
+  readonly launchInterpreter?: (interpreter: string) => ReturnType<GuestLauncher>
+}
+
+export interface ProgramInstallation {
+  /** Directories holding the installed programs, in manifest order. Put these on PATH. */
+  readonly path: readonly string[]
+  /** Every installed executable path, canonical paths and aliases. */
+  readonly executables: readonly string[]
+  /** Uninstall. New execs fail at once: markers are removed and new loads refused. It then waits
+   * for running processes of these programs to stop (it doesn't stop them), runs each package's
+   * dispose hook, and only then releases the paths, so a reinstall can't race the cleanup.
+   * Runtime.dispose stops the processes but doesn't run package hooks. */
+  dispose(): Promise<void>
+}
+
+export class ProgramConflictError extends Error {
+  constructor(
+    readonly path: string,
+    reason: string,
+  ) {
+    super(`Cannot install program at ${path}: ${reason}`)
+    this.name = "ProgramConflictError"
+  }
+}
+
+export class ProgramRollbackError extends AggregateError {
+  constructor(errors: Iterable<unknown>, message = "Program rollback failed") {
+    super(errors, message)
+    this.name = "ProgramRollbackError"
+  }
+}
+
+export type ProgramMode = "onDemand" | "preload"
+
+export type ProgramState = ProgramLoadState | { readonly kind: typeof ProgramLoadKind.REMOVED }
+
+export interface ProgramHandle {
+  readonly name: string
+  readonly path: string
+  readonly aliases: readonly string[]
+  readonly mode: ProgramMode
+  readonly state: ProgramState
+  preload(): Promise<void>
+  remove(): Promise<void>
+}
+
+export interface ProgramsOptions {
+  readonly preload?: readonly ProgramPackage[]
+  readonly onDemand?: readonly ProgramPackage[]
+  readonly launcher?: GuestLauncher
+}
+
+export interface RuntimePrograms extends Iterable<ProgramHandle> {
+  readonly ready: Promise<void>
+  readonly path: readonly string[]
+  onDemand(...packages: ProgramPackage[]): Promise<void>
+  preload(...targets: (ProgramPackage | string)[]): Promise<void>
+  get(name: string): ProgramHandle | undefined
+  status(): readonly ProgramHandle[]
+  forEach(callback: (program: ProgramHandle) => void): void
+}
+
+/** A package from which single programs can be picked. */
+export interface ProgramCatalog<
+  Programs extends readonly PackageProgram[] = readonly PackageProgram[],
+> extends ProgramPackage {
+  readonly programs: Programs
+  pick(...names: string[]): ProgramPackage
+}
+
+/** Installs packages after the runtime has started. */
+export type InstallPrograms = (
+  runtime: Runtime,
+  packages: readonly ProgramPackage[],
+  options?: InstallProgramsOptions,
+) => Promise<ProgramInstallation>
+
+export type DefineProgramPackage = <Package extends ProgramPackage>(
+  definition: Package,
+) => Package & ProgramCatalog<Package["programs"]>

@@ -66,7 +66,7 @@ const WAIT_SLICE_MS = 10
 const U32_BYTES = Uint32ArrayConstructor.BYTES_PER_ELEMENT
 const I32_BYTES = Int32ArrayConstructor.BYTES_PER_ELEMENT
 
-/** Optional signal-delivery hooks matching `browser/worker/process-bindings.ts`. */
+/** Optional signal hooks of the process whose guest image this is. */
 export interface MediaSignalHooks {
   readonly interruptPending?: () => boolean
   readonly signalDispatcher?: () => void

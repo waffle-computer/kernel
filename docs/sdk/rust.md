@@ -88,5 +88,6 @@ debug information. Cargo's `"debuginfo"` and `"none"` settings work as usual.
 - Remove guest linker, CC, AR, CFLAGS and build-std overrides. Clear `RUSTFLAGS`, `CARGO_ENCODED_RUSTFLAGS` and applicable Cargo rustflags, including flags under matching `cfg` tables. The SDK supplies the complete guest flags. Unrelated target settings and Cargo profiles can stay.
 - For an incompatible libc pin, update the dependency named in the error and regenerate the lockfile with Cargo.
 
-Run `bun run test:rust-sdk` from the checkout to check both targets and
-execute the [external projects](../../tools/rust-sdk/external.test.ts).
+Run `bun run test:rust-sdk` from the checkout to check both targets and build the
+[external projects](../../tools/rust-sdk/external.test.ts). It checks that the runtime has every import
+the commands ask for. It doesn't run them, because the runtime needs a page to start programs.

@@ -14,7 +14,7 @@ import {
   probeOperations,
   seeded,
 } from "./transport-fixtures.ts"
-import { seededMap, seededOwnershipMap, type ProbeWorkspace } from "./workspace.ts"
+import { PROBE_CHANGE, seededMap, seededOwnershipMap, type ProbeWorkspace } from "./workspace.ts"
 
 async function assertOwnersParity(
   label: string,
@@ -75,18 +75,29 @@ async function assertProjectionParity(
 async function fileMutationParityProbes(workspace: ProbeWorkspace): Promise<void> {
   const { kernelSeed } = workspace
   const map = await seededOwnershipMap(workspace)
-  await writeFile(kernelSeed, 'export type { ProcessTable } from "../../proc/table.js";\n')
-  await assertOwnersParity("same-path violation write", {}, 1, "imports proc/table.ts")
+  await writeFile(
+    kernelSeed,
+    'export type { MoreImport } from "../../kernel/calls/more-imports.js";\n',
+  )
+  await assertOwnersParity(
+    "same-path violation write",
+    {},
+    1,
+    "imports kernel/calls/more-imports.ts",
+  )
   await writeFile(kernelSeed, "export const clean = 1;\n")
   await assertOwnersParity("same-path overwrite to clean", ownersOptions(map), 0)
   await rm(kernelSeed)
   await assertOwnersParity("deleted file", ownersOptions(map), 0)
-  await writeFile(kernelSeed, 'export type { ProcessTable } from "../../proc/table.js";\n')
+  await writeFile(
+    kernelSeed,
+    'export type { MoreImport } from "../../kernel/calls/more-imports.js";\n',
+  )
   await assertOwnersParity(
     "recreated file with caller violation",
     ownersOptions(map),
     1,
-    "imports proc/table.ts",
+    "imports kernel/calls/more-imports.ts",
   )
 }
 
@@ -101,7 +112,7 @@ async function extensionlessResolutionParityProbes(
   await mkdir(extDir, { recursive: true })
   await writeFile(join(extDir, "index.ts"), "export type Target = string;\n")
   const extMap = await seededOwnershipMap(workspace, {
-    "Retired imports": `| \`vfs/worker/${extName}/index.ts\` | | \`tty-owner\` |`,
+    "Retired imports": `| \`vfs/worker/${extName}/index.ts\` | | \`${PROBE_CHANGE}\` |`,
   })
   await writeFile(extFile, "export type Target = number;\n")
   await writeFile(kernelSeed, bareImport)

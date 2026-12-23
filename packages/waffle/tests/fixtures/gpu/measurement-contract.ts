@@ -8,16 +8,12 @@ export interface MeasurementOptions {
   warmup: number
   extraWorkers: number
   timeoutMs: number
-  runtimeFixture: boolean
-  desktopFairnessPairs: number
 }
 export const defaultMeasurementOptions: MeasurementOptions = {
   trials: 5,
   warmup: 1,
   extraWorkers: 2,
   timeoutMs: 15_000,
-  runtimeFixture: false,
-  desktopFairnessPairs: 0,
 }
 export function measurementOptions(value: unknown): MeasurementOptions {
   const input = qualificationRecord(value)
@@ -27,14 +23,11 @@ export function measurementOptions(value: unknown): MeasurementOptions {
       throw new Error(`Measurement ${key} must be an integer in ${low}..${high}`)
     return item
   }
-  if (typeof input.runtimeFixture !== "boolean") throw new Error("Expected runtimeFixture boolean")
   return {
     trials: integer("trials", 1, 30),
     warmup: integer("warmup", 0, 5),
     extraWorkers: integer("extraWorkers", 1, 4),
     timeoutMs: integer("timeoutMs", 100, 30_000),
-    runtimeFixture: input.runtimeFixture,
-    desktopFairnessPairs: integer("desktopFairnessPairs", 0, 5),
   }
 }
 export function distribution(samples: readonly number[]) {

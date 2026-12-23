@@ -1,7 +1,6 @@
 import { fileURLToPath } from "node:url"
 import { resolve } from "node:path"
 import { describe, expect, setDefaultTimeout, test } from "bun:test"
-import { workerImportProfile } from "../browser/worker/fork-controller.js"
 import { prepareMedia } from "../browser/media/prepare-media.js"
 import { MEDIA_ERRNO } from "../browser/media/protocol.js"
 import { buildMediaImportingWasm } from "./helpers/media-wasm.js"
@@ -12,9 +11,6 @@ import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 const root = resolve(import.meta.dir, "..")
-
-/** Minimal valid Wasm module with zero imports. */
-const EMPTY_WASM = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00])
 
 describe("browser/media private authority and bundle isolation", () => {
   test(
@@ -90,12 +86,9 @@ describe("browser/media private authority and bundle isolation", () => {
     })
   }
 
-  test("selects only media importers and binds ABSENT_REGISTRY (-ENODEV) when ungranted", async () => {
-    const emptyModule = await WebAssembly.compile(EMPTY_WASM)
+  test("binds ABSENT_REGISTRY (-ENODEV) when ungranted", async () => {
     const mem = new WebAssembly.Memory({ initial: 1 })
     const mediaModule = await WebAssembly.compile(buildMediaImportingWasm())
-    expect(workerImportProfile(emptyModule).media).toBe(false)
-    expect(workerImportProfile(mediaModule).media).toBe(true)
     const absent = prepareMedia(
       undefined,
       () => mem,

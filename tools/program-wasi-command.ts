@@ -49,7 +49,7 @@ import {
   ENOTTY,
 } from "../packages/waffle/core/control/errno.ts"
 import { loadStockLocks, type StockLockPreview1, type StockLocks } from "./program-wasi-locks.ts"
-import { guestPathOf, runKernelCommand, type DirectoryGrant } from "./program-wasi-kernel.ts"
+import { guestPathOf, refuseKernelCommand, type DirectoryGrant } from "./program-wasi-kernel.ts"
 import { wasmImports } from "./wasm-function-imports.ts"
 import * as wasmFormat from "../packages/waffle/memory/wasm-format.ts"
 
@@ -711,7 +711,7 @@ if (process.argv[1] && pathToFileURL(realpathSync(process.argv[1])).href === imp
     const stockOnly = Object.values(StockOnlyFlag).filter((flag) => values[flag] !== undefined)
     if (stockOnly.length)
       throw new Error(`--${stockOnly.join(", --")} applies only to guests that define their memory`)
-    process.exitCode = await runKernelCommand({ program: path, args, cwd, env, directories })
+    refuseKernelCommand(path)
   } else {
     const options = {
       realtime: parseRealtime(values[ClockFlag.realtime]),
