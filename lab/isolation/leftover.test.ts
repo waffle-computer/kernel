@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import { NO_DEADLINE } from "../abi/placement.ts"
 import { Guest } from "../abi/wire.ts"
-import { forget, type Image, PAGE, Program, save, type Snapshot } from "../combined/program.ts"
+import { dropLarge, forget, type Image, PAGE, Program, save, type Snapshot, spareMemory } from "../combined/program.ts"
 import { Task } from "../combined/task.ts"
 import { NONE } from "../combined/kernel/layout.ts"
 
@@ -12,8 +12,8 @@ const ARENA = 1024
 const PAGES = 2
 
 /** An instance whose program says what we want about its memory. */
-function imageOf(pages: number, stackPointer: number, top: number): Image {
-  const memory = new WebAssembly.Memory({ initial: PAGES })
+function imageOf(pages: number, stackPointer: number, top: number, real = PAGES): Image {
+  const memory = new WebAssembly.Memory({ initial: real })
   const guest = new Guest()
   guest.bind(memory)
   guest.view.setUint32(ARENA + ContinuationAbi.header.top, top, true)
@@ -54,8 +54,29 @@ test("a program that tells the truth is saved whole", () => {
   expect(saved(imageOf(PAGES, 4096, ARENA + 64), false).length).toBe(PAGES * PAGE - 4096 + 128)
 })
 
-test("the buffer of a very large program is not kept", () => {
-  const LARGE = 1 << 24
-  forget({ proc: new Task(1, 1), bytes: new Uint8Array(LARGE), ranges: [], pages: 0, arena: 0, shared: false })
-  expect(save(imageOf(PAGES, 4096, ARENA + 64), new Task(2, 2), false).bytes.length).toBeLessThan(LARGE)
+const LARGE = 256
+const free = (bytes: Uint8Array): void => forget({ proc: new Task(1, 1), bytes, ranges: [], pages: 0, arena: 0, shared: false })
+const saveLarge = (pages: number): Snapshot => save(imageOf(pages, 4096, ARENA + 64, pages), new Task(2, 2), false)
+
+test("a small program does not get the buffer of a very large one", () => {
+  free(new Uint8Array(LARGE * PAGE))
+  expect(save(imageOf(PAGES, 4096, ARENA + 64), new Task(2, 2), false).bytes.length).toBeLessThan(LARGE * PAGE)
+})
+
+test("a large program that forks again gets its buffer back, which counts while it is kept", () => {
+  let kept = 0
+  dropLarge()
+  spareMemory.counts = (pages) => void (kept += pages)
+  const { bytes } = saveLarge(LARGE)
+  expect(kept).toBe(0)
+  free(bytes)
+  expect(kept).toBe(bytes.length / PAGE)
+  expect(saveLarge(LARGE + 1).bytes).toBe(bytes)
+  expect(kept).toBe(0)
+  free(bytes)
+  expect(saveLarge(LARGE * 2).bytes).not.toBe(bytes)
+  expect(kept).toBe(0)
+  free(bytes)
+  expect([dropLarge(), dropLarge()]).toEqual([true, false])
+  expect(kept).toBe(0)
 })

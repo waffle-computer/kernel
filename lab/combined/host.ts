@@ -20,7 +20,7 @@ import { Condemned, type JobRequest, Kernel, MaskChange } from "./kernel/kernel.
 import { exited, F, FD_PREOPEN, FileKind, Job, LEAVING, MAX_SIGNAL, NONE, P, Signal, signaled, THREAD_OVER, wasSignaled } from "./kernel/layout.ts"
 import {
   adopt, arenaOf, type Compiled, copyMemory, engine, fillMemory, forget, type Image, instantiate, heldBy, isCaptured, makeForkable, makePlace, PAGE, pagesOf, Program, restore, rewind, rootsOf, save,
-  type SharedMemory, type Snapshot, whole,
+  type SharedMemory, type Snapshot, spareMemory, whole,
 } from "./program.ts"
 import { MemoryBudget, type MemoryLimits } from "./memory-budget.ts"
 import { type SlotLimits, Slots } from "./slots.ts"
@@ -176,6 +176,7 @@ export abstract class Host implements Lifecycle {
     kernel.onStarving = () => this.slots.makeRoom()
     files.questions.tell = options.want
     engine.doing = (what) => kernel.doing(what)
+    spareMemory.counts = (pages) => kernel.countMemory(pages)
     const calls = new CombinedCalls(kernel, files, image, this, options.stepped ? stepped : undefined)
     this.calls = options.trace ? traced(calls, kernel.worker, options.trace) : calls
     this.calls.proc.refresh = (slot) => {

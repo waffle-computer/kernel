@@ -50,6 +50,16 @@ test("what programs had is given back, also after forks, traps and signals", asy
   expect(host.slots.held).toBeGreaterThan(0)
 }, 60_000)
 
+test("what a large program that forks leaves for its next fork counts, and goes when others need room", async () => {
+  const host = await withPrograms({})
+  const { kernel, slots } = host
+  const { out } = await sh(host, "y=$(head -c 16000000 /dev/zero | tr '\\0' x); for i in 1 2 3; do x=$(echo $i); done; echo $x ${#y}")
+  expect(out).toBe("3 16000000\n")
+  expect(kernel.memoryHeld()).toBeGreaterThan(slots.held)
+  slots.makeRoom()
+  isRight(host)
+}, 60_000)
+
 test("a program that takes all it gets leaves enough for a shell, and gives it back when it is killed", async () => {
   const host = await withPrograms({ hog: sleep, grow: growOnce(LIMITS.pages / 2) })
   const { kernel } = host

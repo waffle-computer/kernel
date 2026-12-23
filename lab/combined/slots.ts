@@ -4,7 +4,7 @@
  * its Worker has nothing else to do or at the latest when it is taken.
  */
 import { GLOBAL_PREFIX } from "./first-memory.ts"
-import { type Image, PAGE, type Program, sizeOf } from "./program.ts"
+import { dropLarge, type Image, PAGE, type Program, sizeOf } from "./program.ts"
 
 export interface SlotLimits {
   /** How many instances a Worker keeps, and how many pages they have together. */
@@ -83,6 +83,7 @@ export class Slots {
   /** The Worker has had nothing to do for `restMs`. */
   rest(): void {
     this.shrink(this.most.slots, this.most.rested ?? RESTED)
+    if (dropLarge()) this.dead++
     if (this.dead === 0) return
     this.dead = 0
     collect()
@@ -105,6 +106,7 @@ export class Slots {
   makeRoom(): void {
     for (const image of this.idle.splice(0)) this.drop(image)
     this.pages = 0
+    if (dropLarge()) this.dead++
     if (this.dead === 0) return
     this.dead = 0
     try {

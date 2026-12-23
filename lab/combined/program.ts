@@ -261,14 +261,42 @@ export const rootsOf = ({ exports }: Image): number[] =>
 export const pagesOf = ({ size }: Image): number => size.value
 
 const spareBytes: Uint8Array[] = []
-/** A larger one goes. Nobody would count it. */
+/** Up to this size nobody counts them. */
 const MOST_SPARE = 1 << 23
+/**
+ * One larger one, which counts as this Worker's memory. A program with 16 MB that forks in a loop would wait four times
+ * as long if each fork took new memory from the system.
+ */
+let largeSpare: Uint8Array | undefined
+/** Set by the host: this Worker keeps `pages` more, or fewer. */
+export const spareMemory = { counts: (_pages: number): void => {} }
+function keepLarge(bytes: Uint8Array): void {
+  dropLarge()
+  largeSpare = bytes
+  spareMemory.counts(bytes.length / PAGE)
+}
+/** Answers whether there was one. */
+export function dropLarge(): boolean {
+  if (!largeSpare) return false
+  spareMemory.counts(-largeSpare.length / PAGE)
+  largeSpare = undefined
+  return true
+}
+/** Only for a program of nearly its size, because what is saved in it counts as large as the program. */
+function largeRoom(length: number): Uint8Array {
+  const spare = largeSpare
+  dropLarge()
+  if (spare && spare.length >= length && spare.length <= length + (length >> 2)) return spare
+  return new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
+}
 function room(length: number): Uint8Array {
+  if (length > MOST_SPARE) return largeRoom(length)
   const spare = spareBytes.pop()
   return spare && spare.length >= length ? spare : new Uint8Array(Math.ceil(length / PAGE) * PAGE + PAGE)
 }
 export function forget({ bytes }: Snapshot): void {
-  if (spareBytes.length < 4 && bytes.length <= MOST_SPARE) spareBytes.push(bytes)
+  if (bytes.length > MOST_SPARE + PAGE) return keepLarge(bytes)
+  if (spareBytes.length < 4) spareBytes.push(bytes)
 }
 /** What a saved program takes, in pages. */
 export const heldBy = ({ ranges }: Snapshot): number => Math.ceil(ranges.reduce((sum, { from, end }) => sum + end - from, 0) / PAGE)

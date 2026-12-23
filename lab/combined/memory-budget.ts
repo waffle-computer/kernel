@@ -4,7 +4,7 @@
  * also when it is ended. A dropped instance counts no more, though the browser frees its memory only when it collects.
  */
 import type { Kernel } from "./kernel/kernel.ts"
-import { type Image, sizeOf } from "./program.ts"
+import { dropLarge, type Image, sizeOf } from "./program.ts"
 
 /** In pages of 64 KiB. */
 export interface MemoryLimits {
@@ -22,7 +22,7 @@ export class MemoryBudget {
 
   /** `make` an instance that begins with `pages`. Throws a `RangeError` when there are none left, like an engine. */
   made(pages: number, make: () => Image): Image {
-    if (!this.kernel.reserveMemory(pages, this.mostFor(pages))) throw new RangeError("the programs of this page have no memory left")
+    if (!this.reserve(pages, this.mostFor(pages))) throw new RangeError("the programs of this page have no memory left")
     try {
       return make()
     } catch (error) {
@@ -50,7 +50,7 @@ export class MemoryBudget {
     return pages > small ? all - spare : all
   }
   private add(image: Image, pages: number, most = this.mostFor(sizeOf(image) + pages)): boolean {
-    if (!this.kernel.reserveMemory(pages, most)) return false
+    if (!this.reserve(pages, most)) return false
     try {
       image.memory.grow(pages)
       return true
@@ -61,6 +61,11 @@ export class MemoryBudget {
   }
   /** Whether a program of this size can be saved when it forks. */
   hasRoom(pages: number): boolean {
-    return this.kernel.memoryHeld() + pages <= this.mostFor(pages)
+    const has = (): boolean => this.kernel.memoryHeld() + pages <= this.mostFor(pages)
+    return has() || (dropLarge() && has())
+  }
+  /** What this Worker only keeps for its next fork goes first. */
+  private reserve(pages: number, most: number): boolean {
+    return this.kernel.reserveMemory(pages, most) || (dropLarge() && this.kernel.reserveMemory(pages, most))
   }
 }
