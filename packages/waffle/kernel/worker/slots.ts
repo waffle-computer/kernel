@@ -17,7 +17,7 @@ export interface SlotLimits {
   readonly rested?: number
 }
 /** The small programs of a script, and two or three shells. */
-const LIMITS: SlotLimits = { slots: 12, pages: 480, grown: 32 }
+export const LIMITS: SlotLimits = { slots: 12, pages: 480, grown: 32 }
 /** A person reads what a command printed, and types the next one. `clear` and its like still find their instance. */
 const REST_MS = 10_000
 const RESTED = 64
