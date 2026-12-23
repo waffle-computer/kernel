@@ -152,7 +152,7 @@ test("a file that cannot grow takes what it can, says that it is full, and goes 
   const { store, file } = it
   put(store, "/saved", 1)
   expect(store.sync()).toBe(0)
-  file.limit = file.data.length
+  file.limit = file.getSize()
   const h = store.open(ROOT_INO, "/large", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
   let pages = 0
   let errno = 0
