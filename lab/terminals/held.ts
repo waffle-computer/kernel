@@ -17,7 +17,7 @@ export function gatewayThrough(kernel: Kernel, { endpoint, token }: Held): Promi
   const known = gateways.get(endpoint)
   if (known) return known
   const relay = createRelayConnect({ endpoint, getToken: () => token, carriers: ["websocket"] })
-  const made = Outside.start(kernel).then((outside) => outside.gateway(byName(relay.connect)))
+  const made = Outside.start(kernel).then((outside) => outside.gateway({ connect: byName(relay.connect) }))
   gateways.set(endpoint, made)
   return made
 }

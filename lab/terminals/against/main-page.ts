@@ -1,11 +1,13 @@
 /** A page of main with the calls of the prototype's page, so that the same cases and measurements run on both. */
-import { createRuntime, type PreparedReceipt, type Runtime } from "@waffle-os/runtime"
+import { createRuntime, type PreparedReceipt, type ProcessService, type Runtime } from "@waffle-os/runtime"
+import { programLauncher } from "@waffle-os/runtime/programs/preview1"
 import type { NetConnect } from "../../../packages/waffle/browser/net/outbound.ts"
 import { createRelayConnect } from "../../../packages/waffle-relay/src/tcp-client.ts"
 import { type Place, runCases } from "../cases.ts"
 import { ENV } from "../env.ts"
 import { byName } from "../far.ts"
 import { commands, frames, hold, type KeyPlan, keys, release } from "../measures.ts"
+import type { Limits, Ran } from "../remote/page.ts"
 import { type Glass, Talk } from "../talk.ts"
 
 export interface MainProgram {
@@ -15,6 +17,10 @@ export interface MainProgram {
   readonly prepared: PreparedReceipt
 }
 const DASH = "/usr/bin/dash"
+/** For all files, in bytes. */
+const USUAL_ROOM = 256 * 1024 * 1024
+/** Longer than any script should take. */
+const LONGEST_MS = 600_000
 const decoder = new TextDecoder()
 let runtime: Runtime
 
@@ -103,18 +109,42 @@ async function relayed(endpoint: string, token: string): Promise<void> {
     }))
   runtime.registerProgram(OUTSIDE, { adapter: "relayed", source: source as Uint8Array<ArrayBuffer>, prepared })
 }
+const BASH = "/usr/bin/bash"
+/** From here on what `bash` starts can reach what this relay reaches. */
+async function reach({ endpoint, token }: { endpoint: string; token: string }): Promise<void> {
+  const { connect, resolve } = createRelayConnect({ endpoint, getToken: () => token, carriers: ["websocket"] })
+  const source = await bytesOf("/main/bash.wasm")
+  const { prepared } = programs.find(({ path }) => path === BASH)!
+  // Main's own way to start a program, because a program that is started in another way may not fork.
+  const usual = programLauncher(runtime)
+  runtime.registerAdapter("reaching", (context, service) => usual(context, { launchWorker: (to, options) => service.launchWorker(to, { ...options, networkEgress: { connect, resolve } }) } as ProcessService))
+  runtime.registerProgram(BASH, { adapter: "reaching", source: source as Uint8Array<ArrayBuffer>, prepared })
+}
+/** The same as in `remote/page.ts`. */
+async function run(script: string, { withinMs = LONGEST_MS }: Limits = {}): Promise<Ran> {
+  const from = performance.now()
+  const { talk, ended, close } = await place.open([BASH, "-c", `${script}\necho; echo over`])
+  try {
+    await Promise.all([talk.see("\nover\r\n", withinMs), ended])
+    return { text: talk.text.slice(0, talk.text.lastIndexOf("over")).replaceAll("\r\n", "\n").trimEnd(), ms: performance.now() - from, threaded: 0, others: 0 }
+  } finally {
+    close()
+  }
+}
 const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
-  async boot() {
+  reach,
+  run,
+  async boot({ volume, room = USUAL_ROOM, warm = "echo | cat; /usr/bin/term size 0" }: { volume?: string; room?: number; warm?: string } = {}) {
     programs.push(...((await (await fetch("/main.json")).json()) as MainProgram[]))
     const started = performance.now()
-    runtime = createRuntime({ filesystem: { storage: "memory" }, filesystemBudget: { tmpfsBytes: 256 * 1024 * 1024 }, preparedReceipts: programs.map(({ prepared }) => prepared) })
+    runtime = createRuntime({ ...(volume ? { filesystem: { storage: "opfs", name: volume } } : { filesystem: { storage: "memory" }, filesystemBudget: { tmpfsBytes: room } }), preparedReceipts: programs.map(({ prepared }) => prepared) })
     for (const dir of ["/bin", "/usr/bin", "/tmp", "/home/user", "/work"]) await runtime.filesystem.mkdirp(dir)
     for (const { id, path, aliases } of programs) {
       const bytes = await bytesOf(`/main/${id}.wasm`)
       for (const each of [path].concat(aliases, id === "dash" ? ["/bin/sh"] : [])) await runtime.filesystem.writeFile(each, bytes, { mode: 0o755 })
     }
     // The first fork of a page loads and derives what later ones find.
-    for (let i = 0; i < 3; i++) await place.sh("echo | cat; /usr/bin/term size 0")
+    for (let i = 0; i < 3; i++) await place.sh(warm)
     return performance.now() - started
   },
   cases: (wanted: readonly string[] = []) => runCases(place, wanted),

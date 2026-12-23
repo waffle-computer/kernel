@@ -237,6 +237,28 @@ static void lines(void) {
   printf("%d lines torn\n", torn);
 }
 
+static double now_ns(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec * 1e9 + t.tv_nsec;
+}
+// What one write and the read of it cost, without anybody else, for a line in one piece and in two.
+static void cost(void) {
+  char line[40], got[64];
+  memset(line, 'a', sizeof line);
+  struct iovec pieces[] = {{line, 20}, {line + 20, sizeof line - 20}};
+  for (int count = 1; count <= 2; count++) {
+    if (count == 1) pieces[0].iov_len = sizeof line;
+    else pieces[0].iov_len = 20;
+    double from = now_ns();
+    for (int i = 0; i < 20000; i++) {
+      if (writev(slave, pieces, count) != sizeof line || read(master, got, sizeof got) != sizeof line) printf("wrong ");
+    }
+    printf("%.0f ", (now_ns() - from) / 20000);
+  }
+  printf("\n");
+}
+
 int main(int argc, char **argv) {
   struct termios raw = {0};
   cfmakeraw(&raw);
@@ -254,6 +276,7 @@ int main(int argc, char **argv) {
   else if (!strcmp(name, "handler-waits")) handler_waits();
   else if (!strcmp(name, "partial")) partial();
   else if (!strcmp(name, "lines")) lines();
+  else if (!strcmp(name, "cost")) cost();
   else return 2;
   return 0;
 }

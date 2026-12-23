@@ -15,7 +15,7 @@ const TRIPS = 300
 const ROUNDS_PER_RELAY = 4
 const lab = await openLab(engine, { entries: `${import.meta.dir}/..` })
 const main = await openMain(engine)
-const origins = [await lab.run(() => location.origin), await main.origin()]
+const origins = [await lab.run(() => location.origin), await main.run(() => location.origin)]
 const relays = await Promise.all(Array.from({ length: Math.ceil((Number(rounds) + 1) / ROUNDS_PER_RELAY) }, () => startRelay(relay, origins, Number(megabytes))))
 const SIDES = [
   { name: "page holds", call: lab.call, worker: undefined },
