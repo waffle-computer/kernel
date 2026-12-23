@@ -2,4 +2,4 @@
 "@waffle-os/runtime": patch
 ---
 
-A command that is stopped with `kill()`, `signal(9)` or `deadlineMs` now always reports `signaled`. When the program waited for a media, audio or graphics session or for its stdin, the stop ended that first, and now and then the program exited by itself before the kill reached it. The result then said `exited`.
+A command that is stopped with `kill()`, `signal(9)` or `deadlineMs` no longer loses its media, audio and graphics sessions or its stdin before the kill. A program that noticed the loss could exit by itself first, and the result then said `exited` instead of `signaled`. A terminal command that is stopped while it is still starting no longer gets its buffered stdin.

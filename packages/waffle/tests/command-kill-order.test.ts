@@ -101,6 +101,24 @@ class LeaderBroker extends BrowserProcessBroker {
   readonly leader = Promise.withResolvers<OutcomeCell>()
   /** Holds back the reply that tells the command its leader. */
   reply?: Promise<void>
+  /** Runs right after the page has written to a command's stdin. */
+  afterInput = () => {}
+
+  override commandPipeHost(...args: Parameters<BrowserProcessBroker["commandPipeHost"]>) {
+    const host = super.commandPipeHost(...args)
+    const createPipe = host.createPipe.bind(host)
+    host.createPipe = (...options) => {
+      const [reader, writer] = createPipe(...options)
+      const write = writer.tryWrite.bind(writer)
+      writer.tryWrite = (buffers) => {
+        const written = write(buffers)
+        this.afterInput()
+        return written
+      }
+      return [reader, writer]
+    }
+    return host
+  }
 
   override async commandSpawn(...args: Parameters<BrowserProcessBroker["commandSpawn"]>) {
     const pid = await super.commandSpawn(...args)
@@ -133,6 +151,7 @@ async function setup() {
   let mixer!: FakeAudioHarness
   let leader: OutcomeCell | undefined
   let revocations = 0
+  let inputs = 0
   /** Blocks the page, as a slow page does, until the program has a result. */
   const untilEnded = () => {
     const deadline = performance.now() + HANG_CAP_MS
@@ -171,6 +190,10 @@ async function setup() {
       processHost: (options) => {
         broker = new LeaderBroker(options)
         broker.reply = spawnReply
+        broker.afterInput = () => {
+          inputs++
+          untilEnded()
+        }
         return broker
       },
     },
@@ -253,10 +276,18 @@ async function setup() {
     stdin,
     start,
     untilEnded,
-    holdSpawnReply(reply: Promise<void>) {
-      spawnReply = reply
+    ended: () => ended(leader!),
+    /** Starts a terminal command that learns its program only after `release`. */
+    async startUnanswered(program: Promise<Uint8Array>, options: SpawnCommandOptions) {
+      const reply = Promise.withResolvers<void>()
+      spawnReply = reply.promise
+      const terminal = runtime.openTerminal()
+      cleanups.push(() => terminal.close())
+      const command = await start(program, { ...options, terminal })
+      return { command, terminal, release: reply.resolve }
     },
     revocations: () => revocations,
+    inputs: () => inputs,
   }
 }
 
@@ -291,13 +322,42 @@ test("a program that exits just before the kill keeps its own status", async () 
 test("a kill before a terminal command knows its program still wins over that program", async () => {
   const page = await setup()
   const { program, options } = await page.media()
-  const reply = Promise.withResolvers<void>()
-  page.holdSpawnReply(reply.promise)
-  const terminal = page.runtime.openTerminal()
-  cleanups.push(() => terminal.close())
-  const command = await page.start(program(), { ...options, terminal })
+  const { command, release } = await page.startUnanswered(program(), options)
   const killing = command.kill()
-  reply.resolve()
+  release()
   expect((await killing).exit).toMatchObject(killed)
   expect(page.revocations()).toBeGreaterThan(0)
+})
+
+test("a terminal command killed before it knows its program never writes its buffered input", async () => {
+  const page = await setup()
+  const { command, release } = await page.startUnanswered(waitingGuest("", readStdin), {
+    stdin: new Uint8Array([1]),
+  })
+  const killing = command.kill()
+  release()
+  expect((await killing).exit).toMatchObject(killed)
+  expect(page.inputs()).toBe(0)
+})
+
+test("closing the terminal after such a kill does not hang the program up first", async () => {
+  const page = await setup()
+  const { program, options } = await page.media()
+  const { command, terminal, release } = await page.startUnanswered(program(), options)
+  const killing = command.kill()
+  terminal.close()
+  await waitUntil(page.ended, SUBPROCESS_TEST_MS)
+  release()
+  expect((await killing).exit).toMatchObject(killed)
+})
+
+test("ending the session after such a kill does not let the program exit first", async () => {
+  const page = await setup()
+  const { program, options, session } = await page.media()
+  const { command, release } = await page.startUnanswered(program(), options)
+  await command.signal(Signal.SIGKILL)
+  session.dispose()
+  page.untilEnded()
+  release()
+  expect((await command.result).exit).toMatchObject(killed)
 })

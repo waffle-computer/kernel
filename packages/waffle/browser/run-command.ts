@@ -169,7 +169,17 @@ class Command {
     this.stopInput()
   }
 
-  /** False while a terminal's program may run but is not known yet: the command stops again then. */
+  private get stopping(): boolean {
+    return this.stopped.aborted || this.ioFailure !== undefined || this.jobStopped
+  }
+
+  /** The program can already run. A stop that came first can only end it from here. */
+  private readonly bindLeader = (pid: number): void => {
+    this.activeLeader = this.waiter!.bind(pid)
+    if (this.stopping) this.stop()
+  }
+
+  /** False while the owner has not named a terminal's program: `bindLeader` stops again then. */
   private killProcesses(): boolean {
     // Disposal has already ended every process.
     if (!this.root || this.runtime.disposed) return true
@@ -307,11 +317,9 @@ class Command {
         } catch (error) {
           this.failIO(error)
         }
-        this.activeLeader = leader
         this.leader.resolve(leader)
       }
       if (!leader) return null
-      if (this.stopped.aborted || this.ioFailure || this.jobStopped) this.stop()
       const result = await this.joinJob(lease.broker, lease.root, leader)
       if (this.runtime.disposed) return this.disposed()
       await this.input?.stop()
@@ -415,7 +423,6 @@ class Command {
     }
     const pipes = owner.commandPipeHost(root)
     const stdin = this.options.stdin
-    let pid: number
     try {
       if (stdin !== undefined && stdin !== "closed") {
         const [reader, input] = pipes.createPipe()
@@ -463,7 +470,7 @@ class Command {
       // The page is the command image's producer: it publishes on the image's own lane and
       // waits on its directory, as a guest does. No message carries the spawn.
       this.waiter = new CommandLeaderWaiter(root)
-      pid = await owner.commandSpawn(root, (processOwner) => {
+      await owner.commandSpawn(root, (processOwner) => {
         const client = new WorkerProcessClient({
           transport: root,
           descriptors: this.descriptors,
@@ -473,15 +480,23 @@ class Command {
           // The command image is its process's main image.
           signalClaim: SignalClaim.MAIN,
         })
-        return publishHostSpawn(client, root.pid, request, this.stopped)
+        return publishHostSpawn(client, root.pid, request, this.stopped, this.bindLeader)
       })
     } catch (error) {
       writer?.close()
       throw error
     }
-    if (writer && stdin !== undefined && stdin !== "closed")
+    if (writer && stdin !== undefined && stdin !== "closed") this.startInput(writer, stdin)
+    return this.activeLeader!
+  }
+
+  private startInput(writer: PipeEndpoint, stdin: Uint8Array | ReadableStream<Uint8Array>): void {
+    if (!this.stopping) {
       this.input = new CommandInput(writer, stdin, this.failIO)
-    return this.waiter.bind(pid)
+      return
+    }
+    writer.close()
+    if (stdin instanceof ReadableStream) void stdin.cancel().catch(() => {})
   }
 
   private openHostTerminalSlave(stdin: CommandOptions["stdin"]): Stream | undefined {
