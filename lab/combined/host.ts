@@ -544,10 +544,16 @@ export abstract class Host implements Lifecycle {
   }
   protected conclude(p: Task, error: unknown): void {
     if (p.over !== undefined || p.next || p.moved) return
-    const signal = this.kernel.proc(p.slot, P.Kill)
-    if (signal !== 0) p.over = signal === LEAVING ? this.kernel.exitOf(p.slot) : signaled(signal)
+    const told = this.toldStatus(p)
+    if (told !== undefined) p.over = told
     else if (error === undefined) p.over = p.slot === p.home ? exited(0) : THREAD_OVER
     else p.over = this.fault(p, error)
+  }
+  /** How it ends, when a signal or another thread has told it to. */
+  private toldStatus({ slot }: Task): number | undefined {
+    const why = this.kernel.proc(slot, P.Kill)
+    if (why === 0) return undefined
+    return why === LEAVING ? this.kernel.exitOf(slot) : signaled(why)
   }
   private fault(p: Task, error: unknown): number {
     if (error === LEAVE) return signaled(Signal.KILL)
@@ -601,7 +607,7 @@ export abstract class Host implements Lifecycle {
   /** It was killed while its child had its instance. */
   protected bury(lender: Snapshot): void {
     this.release(lender)
-    lender.proc.over ??= signaled(this.kernel.proc(lender.proc.slot, P.Kill) || Signal.KILL)
+    lender.proc.over ??= this.toldStatus(lender.proc) ?? signaled(Signal.KILL)
     this.finish(lender.proc)
   }
   /** What was saved is not needed any more. */
