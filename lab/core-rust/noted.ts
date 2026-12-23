@@ -10,6 +10,7 @@
 import { Hand } from "../combined/core/cases.ts"
 import type { PartResult } from "../combined/core/parts.ts"
 import { newWorker, OTHER, WORKER } from "../combined/core/world.ts"
+import { Condemned } from "../combined/kernel/kernel.ts"
 import { G, P } from "../combined/kernel/layout.ts"
 import { Task } from "../combined/task.ts"
 import { Head, LOCK_OWNER } from "../files/src/shared/layout.ts"
@@ -38,13 +39,17 @@ const CALLS: Readonly<Record<string, readonly [prepare: Prepare, call: (h: Hand)
   "wait in vain": [(h) => void child(h), (h) => wait(h)],
 }
 
-/** What became of the lock of somebody who took it from a Worker that was told to stop. */
+/**
+ * What became of the lock of somebody who took it from a Worker that was told to stop. It can take it only at a pause, so in a
+ * module without any the Worker gives the lock back and stops.
+ */
 function takenOver(): string[] {
   const { world: { kernel: { memory, words }, at, tasks }, task } = new Hand(false)
   const [lock, retired] = [at.base + Head.LOCK, at.base + Head.RETIRED + WORKER + 1]
   const other = OTHER + 1
+  let owner = 0
   const { kernel: { core, mutex } } = newWorker(memory, at, WORKER, tasks, () => {
-    if (words[lock] === WORKER + 1) words[lock] = other
+    if (words[lock] === WORKER + 1) words[lock] = owner = other
   })
   if (!core) return []
   words[retired] = 1
@@ -53,14 +58,14 @@ function takenOver(): string[] {
   const bad: string[] = []
   const tries = { fork: () => core.fork(task.slot), exit: () => core.end(task.slot, 0) }
   for (const [name, act] of Object.entries(tries)) {
-    words[lock] = 0
+    words[lock] = owner = 0
     try {
       act()
       bad.push(`${name}: a Worker that was told to stop still changes the tables`)
     } catch (error) {
-      if (!(error instanceof LockTaken)) throw error
+      if (!(error instanceof (owner === 0 ? Condemned : LockTaken))) throw error
     }
-    if ((words[lock]! & LOCK_OWNER) !== other) bad.push(`${name}: it freed a lock that was not its own: ${words[lock]}`)
+    if ((words[lock]! & LOCK_OWNER) !== owner) bad.push(`${name}: it freed a lock that was not its own: ${words[lock]}`)
   }
   return bad
 }

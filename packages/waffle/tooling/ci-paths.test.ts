@@ -21,6 +21,7 @@ import {
   NODE_HOST_LIBC_CASES,
   NODE_HOST_LIBC_FIXTURES,
 } from "../tests/node-host/cases.ts"
+import "../scripts/kernel-ci.test.ts"
 import "../scripts/wafflify-ci.test.ts"
 import { fullMarker, pushGate, pushWorkflow } from "../../../tools/ci-main-base.ts"
 import { RUST_SDK_SUITES } from "../../../tools/rust-sdk/install.ts"

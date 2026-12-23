@@ -123,6 +123,8 @@ function view({ five, guest, seat, tasks }: World): string {
 interface Tried { readonly steps: number; readonly old: number; readonly done: number; readonly bad: readonly string[] }
 
 /** `look` answers what else is wrong with the tables. */
+/** Who takes back what the lost Worker left. A test puts the Rust version here, see `packages/waffle/tests/kernel/core/second-module.ts`. */
+export const repair = { with: (judge: World): void => void judge.files.mend() }
 export function tryAll(name: string, { prepare, call, several = false, quiet = false, inPlace = false }: Stop, durable: boolean, look: (world: World) => readonly string[] = () => []): Tried {
   clock.now = THEN
   const hand = new Hand(durable)
@@ -171,7 +173,7 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
     const { lock } = judge.files
     if (lock.holder === WORKER + 1) {
       lock.takeOver()
-      judge.files.mend()
+      repair.with(judge)
       lock.drop()
     }
     const say = (text: string): void => void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)

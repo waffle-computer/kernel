@@ -4,12 +4,12 @@
 //! any other way calls an import that nobody offers. The compiler leaves that call out where it cannot happen, so it is only in
 //! the module when some path forgets the lock, and then the build refuses the module.
 use crate::area::Area;
+use crate::at;
 use crate::host;
 use crate::layout::{global, head, kernel, proc, store, worker};
 use crate::rows::{head, process_row, worker_row};
 use crate::table::*;
 use crate::undo::{Notes, undo};
-use crate::at;
 use core::marker::PhantomData;
 use core::mem::forget;
 
@@ -26,12 +26,19 @@ impl Held {
     /// told to stop. The call answers `Answer::BUSY` then: JavaScript waits, repairs or leaves.
     #[inline(always)]
     pub fn take(worker: u32) -> Option<Held> {
-        if take(worker) { Some(Held { worker }) } else { None }
+        if take(worker) {
+            Some(Held { worker })
+        } else {
+            None
+        }
     }
     /// What functions get that change something while the lock is taken. They cannot give it back.
     #[inline(always)]
     pub fn changes(&self) -> Locked<'_> {
-        Locked { worker: self.worker, held: PhantomData }
+        Locked {
+            worker: self.worker,
+            held: PhantomData,
+        }
     }
     /// The change is done, and what it leaves to do follows.
     #[inline(always)]
@@ -154,7 +161,10 @@ fn wake_now(own: u32, slot: i32) {
         return;
     }
     let there = worker_row(lives);
-    or(there + worker::WOKEN + (slot as u32 >> 5) * WORD, 1 << (slot & 31));
+    or(
+        there + worker::WOKEN + (slot as u32 >> 5) * WORD,
+        1 << (slot & 31),
+    );
     add(there + worker::WAKE, 1);
     notify(there + worker::WAKE, u32::MAX);
 }

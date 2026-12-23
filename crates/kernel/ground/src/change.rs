@@ -2,12 +2,12 @@
 //! marks them, and changes them. Nothing fails after the first mark, so only a call that was cut short is ever taken back.
 //!
 //! A longer change that goes from table to table uses [`Locked`] instead, which writes each word down when it changes.
+use crate::at;
 use crate::layout::{disk_state, head, inode};
 use crate::lock::{Held, Locked};
 use crate::rows::{head, inode_row};
 use crate::table::*;
 use crate::undo::Notes;
-use crate::at;
 
 pub struct Change {
     held: Held,
@@ -23,7 +23,13 @@ impl Change {
     #[inline(always)]
     pub fn begin(worker: u32) -> Option<Change> {
         let held = Held::take(worker)?;
-        Some(Change { held, notes: Notes::none(), made: 0, parent: 0, is_for_disk: false })
+        Some(Change {
+            held,
+            notes: Notes::none(),
+            made: 0,
+            parent: 0,
+            is_for_disk: false,
+        })
     }
     /// For parts of the change that are written down word by word. Not between `note` and `mark`.
     #[inline(always)]
@@ -64,7 +70,10 @@ impl Change {
     pub fn finish(self) {
         if self.is_for_disk {
             // While it can still be undone: one change too many does no harm, and one that was not counted would.
-            put(head(head::CHANGES), get(head(head::CHANGES)).wrapping_add(1));
+            put(
+                head(head::CHANGES),
+                get(head(head::CHANGES)).wrapping_add(1),
+            );
         }
         if self.made != 0 {
             self.let_readers_in();
@@ -92,7 +101,11 @@ impl Change {
 }
 #[inline(always)]
 fn sequences(made: i32, parent: i32) -> (At, At, At) {
-    (head(head::NAMES), inode_row(made) + inode::SEQ, inode_row(parent) + inode::SEQ)
+    (
+        head(head::NAMES),
+        inode_row(made) + inode::SEQ,
+        inode_row(parent) + inode::SEQ,
+    )
 }
 /// The disk Worker saves changes. Wake it if it sleeps, or if it waits for a quiet moment and too much has piled up.
 #[inline(never)]

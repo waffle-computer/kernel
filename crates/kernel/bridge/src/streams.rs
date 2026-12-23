@@ -22,7 +22,11 @@ fn spend(bytes: u32) {
 #[inline(always)]
 fn how(done: u32, total: u32) -> u32 {
     let later = if done > 0 { step::LATER } else { 0 };
-    let more = if total > area::STAGE_BYTES { step::MORE } else { 0 };
+    let more = if total > area::STAGE_BYTES {
+        step::MORE
+    } else {
+        0
+    };
     let whole = if total <= PIPE_BUF { step::WHOLE } else { 0 };
     later | more | whole
 }
@@ -48,9 +52,17 @@ unsafe fn let_go(total: u32) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> i32 {
-    let total = if has_turns(0) && holds(out, 4) { total(pieces, count).unwrap_or(0) } else { 0 };
+    let total = if has_turns(0) && holds(out, 4) {
+        total(pieces, count).unwrap_or(0)
+    } else {
+        0
+    };
     // With nothing to read there is still a descriptor to look at.
-    let moved = if total > 0 { read_pieces(fd, pieces, count, total) } else { Moved::with(0, Answer::NOT_HERE) };
+    let moved = if total > 0 {
+        read_pieces(fd, pieces, count, total)
+    } else {
+        Moved::with(0, Answer::NOT_HERE)
+    };
     let (done, end) = (moved.0.value(), moved.0.answer());
     if done == 0 && end == Answer::NOT_HERE {
         missed(Call::Read, 0, 0);
@@ -78,7 +90,11 @@ unsafe fn read_pieces(fd: i32, pieces: u32, count: u32, total: u32) -> Moved {
         }
         if answer == Answer::NOT_YET || answer == Answer::FROM_DISK {
             loads += (answer == Answer::FROM_DISK) as u32;
-            let errno = if loads > MOST_LOADS { break Answer::NOT_HERE } else { wait(done, reply.value()) };
+            let errno = if loads > MOST_LOADS {
+                break Answer::NOT_HERE;
+            } else {
+                wait(done, reply.value())
+            };
             if errno != 0 {
                 break Answer::error(errno);
             }
@@ -106,13 +122,25 @@ unsafe fn read_pieces(fd: i32, pieces: u32, count: u32, total: u32) -> Moved {
 }
 #[inline(always)]
 unsafe fn wait(done: u32, seen: u32) -> i32 {
-    if done > 0 { host::wait_for_rest(seen) } else { host::wait(seen) }
+    if done > 0 {
+        host::wait_for_rest(seen)
+    } else {
+        host::wait(seen)
+    }
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> i32 {
-    let total = if has_turns(0) && holds(out, 4) { total(pieces, count).unwrap_or(0) } else { 0 };
-    let moved = if total > 0 { write_pieces(fd, pieces, count, total) } else { Moved::with(0, Answer::NOT_HERE) };
+    let total = if has_turns(0) && holds(out, 4) {
+        total(pieces, count).unwrap_or(0)
+    } else {
+        0
+    };
+    let moved = if total > 0 {
+        write_pieces(fd, pieces, count, total)
+    } else {
+        Moved::with(0, Answer::NOT_HERE)
+    };
     let (done, end) = (moved.0.value(), moved.0.answer());
     if end == Answer::NOT_HERE {
         missed(Call::Write, 0, 0);
@@ -139,7 +167,11 @@ unsafe fn write_pieces(fd: i32, pieces: u32, count: u32, total: u32) -> Moved {
         let mut ahead = cursor;
         let staged = ahead.gather((total - done).min(area::STAGE_BYTES));
         if staged == 0 {
-            break if done == 0 { Answer::NOT_HERE } else { Answer::DONE };
+            break if done == 0 {
+                Answer::NOT_HERE
+            } else {
+                Answer::DONE
+            };
         }
         let reply = kernel::write(caller(), fd, staged, how(done, total));
         let answer = reply.answer();

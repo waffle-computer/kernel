@@ -718,6 +718,15 @@ jobs:
             packages/waffle/interrupt/wafflify.sha256
             packages/waffle/interrupt/wafflify.input-hash
           key: ${{ steps.wafflify-key.outputs.key }}
+      - name: Identify the inputs of the kernel's core
+        id: kernel-key
+        run: node packages/waffle/scripts/build-kernel.ts --cache-key >> "$GITHUB_OUTPUT"
+      - name: Cache the kernel's core by its exact inputs
+        uses: actions/cache@v4
+        id: kernel-artifact
+        with:
+          path: packages/waffle/kernel/core/modules
+          key: ${{ steps.kernel-key.outputs.key }}
       # The staged binary depends only on these inputs, so a change elsewhere restores it instead
       # of compiling, and a change with no relay consumers skips it even on a cache miss.
       - uses: actions/cache@v4
@@ -731,7 +740,7 @@ jobs:
         with:
           bun-version: ${{ env.BUN_VERSION }}
       - uses: dtolnay/rust-toolchain@stable
-        if: steps.wafflify-artifact.outputs.cache-hit != 'true'
+        if: steps.wafflify-artifact.outputs.cache-hit != 'true' || steps.kernel-artifact.outputs.cache-hit != 'true'
         with:
           toolchain: 1.98.1
           targets: wasm32-unknown-unknown
@@ -749,6 +758,18 @@ jobs:
             packages/waffle/interrupt/wafflify-prepare.wasm
             packages/waffle/interrupt/wafflify.sha256
             packages/waffle/interrupt/wafflify.input-hash
+          if-no-files-found: error
+          retention-days: 7
+      - name: Build the kernel's core on a cache miss
+        if: steps.kernel-artifact.outputs.cache-hit != 'true'
+        run: node packages/waffle/scripts/build-kernel.ts
+      - name: Verify the kernel's core before upload
+        run: node packages/waffle/scripts/build-kernel.ts --verify
+      - name: Upload the kernel's core
+        uses: actions/upload-artifact@v4
+        with:
+          name: waffle-kernel-wasm
+          path: packages/waffle/kernel/core/modules
           if-no-files-found: error
           retention-days: 7
       - uses: ./.github/actions/relay-cargo-cache
@@ -873,6 +894,7 @@ jobs:
         working-directory: site
         run: bun run test
       - uses: ./.github/actions/wafflify-wasm
+      - uses: ./.github/actions/kernel-wasm
       - name: Install workspace dependencies
         id: root-install
         run: bun install --frozen-lockfile --ignore-scripts
@@ -1137,6 +1159,7 @@ jobs:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - uses: ./.github/actions/wafflify-wasm
+      - uses: ./.github/actions/kernel-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run prepare:package
       - uses: actions/cache@v4
@@ -1210,6 +1233,7 @@ jobs:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - uses: ./.github/actions/wafflify-wasm
+      - uses: ./.github/actions/kernel-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       - name: Install native relay fixture
         if: needs.artifacts.outputs.browser == 'true'
@@ -1426,6 +1450,7 @@ jobs:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - uses: ./.github/actions/wafflify-wasm
+      - uses: ./.github/actions/kernel-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       # Both the libc and browser gates run the relay binary; the Python gates do not.
       - name: Install native relay fixture
@@ -1751,6 +1776,7 @@ jobs:
           path: ~/.bun/install/cache
           key: ${{ runner.os }}-${{ runner.arch }}-bun-pm-v2-${{ env.BUN_VERSION }}-${{ hashFiles('bun.lock', 'site/bun.lock') }}
       - uses: ./.github/actions/wafflify-wasm
+      - uses: ./.github/actions/kernel-wasm
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run prepare:package
       - uses: actions/cache/restore@v4
@@ -1916,6 +1942,18 @@ jobs:
           cargo test --locked -p wafflify --no-default-features --lib --test lazy
           cargo clippy --locked -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings
           cargo clippy --locked -p wafflify-wasm --features prepare --target wasm32-unknown-unknown -- -D warnings
+      # Its own workspace, so its own check. The modules for tests have a pause at every step.
+      - name: Format the kernel's core and test it as modules
+        env:
+          LAB_CORE_MODULES: ${{ runner.temp }}/kernel-modules
+        run: |
+          cargo fmt --manifest-path crates/kernel/Cargo.toml --all -- --check
+          bun packages/waffle/scripts/build-kernel.ts --tests "$LAB_CORE_MODULES"
+          for core in rust rust-checked; do
+            LAB_CORE=$core bun packages/waffle/tests/kernel/core/borders.ts
+          done
+          LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/second-module.ts
+          bun packages/waffle/tests/kernel/core/refused.ts
       - name: Compare the shared Wafflify module with the tested native CLI and test the companion check
         run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts tools/wafflify-companions.test.ts
       # A page's module leaves the check of a companion to the browser.

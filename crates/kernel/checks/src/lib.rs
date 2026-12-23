@@ -2,8 +2,8 @@
 //! kernel, such as `/proc`, can be a module like this one.
 #![no_std]
 
-use abi::{Answer, Reply};
 use abi::layout::{caller, kernel, proc, state};
+use abi::{Answer, Reply};
 use ground::lock::{Held, Locked};
 use ground::rows::*;
 use ground::say;

@@ -26,7 +26,9 @@ impl Notes {
     /// Behind those that are marked already.
     #[inline(always)]
     pub fn so_far() -> Notes {
-        Notes { count: get(head(head::UNDO)) as u32 }
+        Notes {
+            count: get(head(head::UNDO)) as u32,
+        }
     }
     #[inline(always)]
     pub fn note(&mut self, at: At) {
@@ -82,7 +84,11 @@ pub(crate) fn undo() {
 #[inline(never)]
 pub fn settle() -> i32 {
     let count = load(head(head::UNDO));
-    if count < 0 { close_sequences(-count as u32) } else { put_back(count as u32) }
+    if count < 0 {
+        close_sequences(-count as u32)
+    } else {
+        put_back(count as u32)
+    }
     store(head(head::UNDO), 0);
     count
 }
@@ -100,7 +106,14 @@ fn put_back(count: u32) {
     for index in (0..count).rev() {
         let at = get(entry(index)) as u32 * WORD;
         let old = get(entry(index) + WORD);
-        store(at, if is_sequence(at) { old.wrapping_add(2) } else { old });
+        store(
+            at,
+            if is_sequence(at) {
+                old.wrapping_add(2)
+            } else {
+                old
+            },
+        );
     }
 }
 /// Whether this is a word that is odd while something changes.

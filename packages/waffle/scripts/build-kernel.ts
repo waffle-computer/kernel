@@ -126,5 +126,5 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const tests = process.argv.indexOf("--tests")
   if (process.argv.includes("--cache-key")) console.log(`key=kernel-core-v1-${inputHash(resolve(root, "../.."))}`)
   else if (tests > 0) buildForTests(root, resolve(process.argv[tests + 1]!))
-  else buildKernel(root, process.argv.includes("--verify"))
+  else buildKernel(root, process.argv.includes("--verify") || process.env.WAFFLE_KERNEL_PREBUILT === "1")
 }

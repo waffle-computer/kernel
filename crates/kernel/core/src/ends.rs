@@ -5,7 +5,8 @@ use crate::pipes::{can_close, close_end};
 use crate::signals::*;
 use abi::Answer;
 use abi::layout::{
-    child_status, file, file_kind, futex, global, handle, job, kernel, kernel_errno as errno, memory, memory_state, news, over, proc, signal, state, store, terminal, wait_event, wait_for,
+    child_status, file, file_kind, futex, global, handle, job, kernel, kernel_errno as errno,
+    memory, memory_state, news, over, proc, signal, state, store, terminal, wait_event, wait_for,
 };
 use ground::at;
 use ground::lock::{Held, Locked};
@@ -41,12 +42,18 @@ pub extern "C" fn end(caller: u32, status: i32) -> Answer {
 /// a terminal's session, a write to a terminal that was cut off, and open files of kinds that JavaScript looks after.
 #[inline(always)]
 fn can_leave(me: Caller) -> bool {
-    let is_plain = get(me.process + proc::AFTER) == job::NONE && get(me.process + proc::HELD_BY) == 0 && get(me.thread + proc::HELD_BY) == 0;
-    let leads = get(me.process + proc::SESSION) == get(me.process + proc::PID) && get(me.process + proc::TERMINAL) != 0;
+    let is_plain = get(me.process + proc::AFTER) == job::NONE
+        && get(me.process + proc::HELD_BY) == 0
+        && get(me.thread + proc::HELD_BY) == 0;
+    let leads = get(me.process + proc::SESSION) == get(me.process + proc::PID)
+        && get(me.process + proc::TERMINAL) != 0;
     if !is_plain || leads || get(global::LOCKS) != 0 || is_watched() || is_anybody_writing() {
         return false;
     }
-    can_drop(get(me.thread + proc::USES)) && can_drop(get(me.thread + proc::USES_TOO)) && can_close_all(me.process) && can_others_end(me)
+    can_drop(get(me.thread + proc::USES))
+        && can_drop(get(me.thread + proc::USES_TOO))
+        && can_close_all(me.process)
+        && can_others_end(me)
 }
 /// A terminal goes on with others when its writer stops or leaves.
 #[inline(always)]
@@ -69,7 +76,10 @@ fn can_others_end(me: Caller) -> bool {
     }
     for slot in 0..proc_high() {
         let row = process_row(slot);
-        if get(row + proc::STATE) != state::FREE && get(row + proc::FIRST_LEFT) != 0 && !can_close_all(row) {
+        if get(row + proc::STATE) != state::FREE
+            && get(row + proc::FIRST_LEFT) != 0
+            && !can_close_all(row)
+        {
             return false;
         }
     }
@@ -191,7 +201,10 @@ fn drop_thread(me: Locked, slot: i32) {
     while next_thread(before) != slot {
         before = next_thread(before);
     }
-    me.set(process_row(before) + proc::NEXT_THREAD, get(row + proc::NEXT_THREAD));
+    me.set(
+        process_row(before) + proc::NEXT_THREAD,
+        get(row + proc::NEXT_THREAD),
+    );
     me.add(process + proc::THREADS, -1);
     unqueue(me, row);
     me.set(row + proc::JOB, job::NONE);
@@ -314,7 +327,8 @@ fn tell_parent_of_end(me: Locked, slot: i32) {
     me.set(above + proc::CHILD_PID, get(row + proc::PID));
     me.set(above + proc::CHILD_STATUS, get(row + proc::STATUS));
     me.set(row + proc::WORKER, NONE);
-    let is_unwanted = get(above + proc::NO_CHILD_WAIT) != 0 || get(above + proc::IGNORED) & bit_of(signal::CHLD) != 0;
+    let is_unwanted = get(above + proc::NO_CHILD_WAIT) != 0
+        || get(above + proc::IGNORED) & bit_of(signal::CHLD) != 0;
     if is_unwanted {
         vacate(me, slot);
     } else {
@@ -326,7 +340,11 @@ fn tell_parent_of_end(me: Locked, slot: i32) {
 /// Who gets the children of `slot`, which is over: process number 1, if it still runs.
 fn heir_of(slot: i32) -> i32 {
     let heir = get(global::FIRST) - 1;
-    if heir != slot && get(global::OVER) == over::NO { heir } else { NONE }
+    if heir != slot && get(global::OVER) == over::NO {
+        heir
+    } else {
+        NONE
+    }
 }
 /// Process number 1 has ended, and everybody else ends with it.
 fn end_system(me: Locked, status: i32) {
@@ -338,7 +356,11 @@ fn end_system(me: Locked, status: i32) {
     for slot in 0..proc_high() {
         let row = process_row(slot);
         let state = get(row + proc::STATE);
-        if state != state::FREE && state != state::ZOMBIE && get(row + proc::HOME) == slot && get(row + proc::IS_PAGE) == 0 {
+        if state != state::FREE
+            && state != state::ZOMBIE
+            && get(row + proc::HOME) == slot
+            && get(row + proc::IS_PAGE) == 0
+        {
             send(me, slot, signal::KILL);
             me.savepoint();
         }
@@ -354,7 +376,10 @@ fn unqueue(me: Locked, row: At) {
 fn free_memory(me: Locked, row: At) {
     let number = get(row + proc::MEMORY) - 1;
     if number != NONE {
-        me.set(MEMORIES + number as u32 * memory::WORDS + memory::STATE, memory_state::FREE);
+        me.set(
+            MEMORIES + number as u32 * memory::WORDS + memory::STATE,
+            memory_state::FREE,
+        );
         me.set(row + proc::MEMORY, 0);
     }
 }
@@ -407,7 +432,11 @@ pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> At {
         return says(out, Answer::NOT_HERE, 0, 0);
     }
     let home = get(me.thread + proc::HOME);
-    let group = if id == 0 { get(me.process + proc::GROUP) } else { id };
+    let group = if id == 0 {
+        get(me.process + proc::GROUP)
+    } else {
+        id
+    };
     let events = how >> EVENTS;
     let mut children = 0;
     for other in 0..proc_high() {
@@ -431,7 +460,11 @@ pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> At {
             continue;
         }
         let pid = get(row + proc::PID);
-        let status = if is_over { get(row + proc::STATUS) } else { news_of(row) };
+        let status = if is_over {
+            get(row + proc::STATUS)
+        } else {
+            news_of(row)
+        };
         if how & KEEP == 0 {
             collect(held.changes(), other, me.process, is_over);
         }
@@ -461,12 +494,20 @@ fn says(out: At, answer: Answer, first: i32, second: i32) -> At {
 #[inline(always)]
 fn has_news(row: At, events: i32) -> bool {
     let news = get(row + proc::NEWS);
-    let asked = if news == news::STOPPED { wait_event::STOPPED } else { wait_event::CONTINUED };
+    let asked = if news == news::STOPPED {
+        wait_event::STOPPED
+    } else {
+        wait_event::CONTINUED
+    };
     news != news::NONE && events & asked != 0
 }
 #[inline(always)]
 fn news_of(row: At) -> i32 {
-    if get(row + proc::NEWS) == news::STOPPED { stopped_by(get(row + proc::NEWS_SIGNAL)) } else { child_status::CONTINUED }
+    if get(row + proc::NEWS) == news::STOPPED {
+        stopped_by(get(row + proc::NEWS_SIGNAL))
+    } else {
+        child_status::CONTINUED
+    }
 }
 /// The parent has been told.
 #[inline(always)]

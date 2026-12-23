@@ -14,7 +14,9 @@ core::arch::global_asm!(".globaltype known, i64", "known:");
 pub fn holds(at: u32, bytes: u32) -> bool {
     let end = at as u64 + bytes as u64;
     let known: u64;
-    unsafe { asm!("global.get known", "local.set {}", out(local) known, options(pure, readonly, nostack)) };
+    unsafe {
+        asm!("global.get known", "local.set {}", out(local) known, options(pure, readonly, nostack))
+    };
     end <= known || has_grown(end)
 }
 /// Asking for the size leaves Wasm in Firefox, so it is not done for every call.
@@ -178,7 +180,12 @@ impl Cursor {
     /// `total` has looked at this list.
     #[inline(always)]
     pub fn new(pieces: u32, count: u32) -> Cursor {
-        Cursor { next: pieces, left: count, at: 0, bytes: 0 }
+        Cursor {
+            next: pieces,
+            left: count,
+            at: 0,
+            bytes: 0,
+        }
     }
     /// The next bytes that are together, `most` of them or fewer, and none at the end.
     #[inline(always)]

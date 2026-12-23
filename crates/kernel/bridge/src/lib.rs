@@ -64,10 +64,18 @@ global_asm!(
     "local.set 5",
     "local.set 4",
     "local.set 3",
-    "local.get 2", "local.get 3", "v128.store 0:p2align=0",
-    "local.get 2", "local.get 4", "v128.store 16:p2align=0",
-    "local.get 2", "local.get 5", "v128.store 32:p2align=0",
-    "local.get 2", "local.get 6", "v128.store 48:p2align=0",
+    "local.get 2",
+    "local.get 3",
+    "v128.store 0:p2align=0",
+    "local.get 2",
+    "local.get 4",
+    "v128.store 16:p2align=0",
+    "local.get 2",
+    "local.get 5",
+    "v128.store 32:p2align=0",
+    "local.get 2",
+    "local.get 6",
+    "v128.store 48:p2align=0",
     "end_function",
 );
 unsafe extern "C" {
@@ -127,9 +135,37 @@ mod slow {
         pub fn fd_close(fd: i32) -> i32;
         pub fn dup(fd: i32) -> i32;
         pub fn fd_dup(fd: i32, target: i32, flags: i32) -> i32;
-        pub fn path_open(directory: i32, follow: i32, path: u32, bytes: u32, flags: i32, rights: u64, inheriting: u64, fd_flags: i32, out: u32) -> i32;
-        pub fn path_open_mode(directory: i32, follow: i32, path: u32, bytes: u32, flags: i32, rights: u64, inheriting: u64, fd_flags: i32, mode: i32, out: u32) -> i32;
-        pub fn path_filestat_ext(directory: i32, flags: i32, path: u32, bytes: u32, out: u32, size: u32) -> i32;
+        pub fn path_open(
+            directory: i32,
+            follow: i32,
+            path: u32,
+            bytes: u32,
+            flags: i32,
+            rights: u64,
+            inheriting: u64,
+            fd_flags: i32,
+            out: u32,
+        ) -> i32;
+        pub fn path_open_mode(
+            directory: i32,
+            follow: i32,
+            path: u32,
+            bytes: u32,
+            flags: i32,
+            rights: u64,
+            inheriting: u64,
+            fd_flags: i32,
+            mode: i32,
+            out: u32,
+        ) -> i32;
+        pub fn path_filestat_ext(
+            directory: i32,
+            flags: i32,
+            path: u32,
+            bytes: u32,
+            out: u32,
+            size: u32,
+        ) -> i32;
         pub fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> i32;
         pub fn fd_write(fd: i32, pieces: u32, count: u32, out: u32) -> i32;
         pub fn pipe2(out: u32, flags: i32) -> i32;
@@ -140,7 +176,9 @@ mod slow {
 #[inline(always)]
 fn caller() -> u32 {
     let value: u32;
-    unsafe { asm!("global.get current", "local.set {}", out(local) value, options(pure, readonly, nostack)) };
+    unsafe {
+        asm!("global.get current", "local.set {}", out(local) value, options(pure, readonly, nostack))
+    };
     value
 }
 macro_rules! global {
@@ -271,7 +309,16 @@ unsafe fn find(directory: i32, flags: i32, path: u32, bytes: u32) -> Found {
         size = out(local) size, accessed = out(local) accessed, modified = out(local) modified, changed = out(local) changed,
         options(nostack),
     );
-    Found { status: Answer(status), ids, owner, links, size, accessed, modified, changed }
+    Found {
+        status: Answer(status),
+        ids,
+        owner,
+        links,
+        size,
+        accessed,
+        modified,
+        changed,
+    }
 }
 const BLOCK_BYTES: u64 = 512;
 /// The fields of `filestat_ext` that are valid.
@@ -298,7 +345,14 @@ impl Found {
     }
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn path_filestat_ext(directory: i32, flags: i32, path: u32, bytes: u32, out: u32, size: u32) -> i32 {
+pub unsafe extern "C" fn path_filestat_ext(
+    directory: i32,
+    flags: i32,
+    path: u32,
+    bytes: u32,
+    out: u32,
+    size: u32,
+) -> i32 {
     if size == STAT_BYTES && has_turns(bytes) && holds(out, STAT_BYTES) && send_path(path, bytes) {
         let found = find(directory, flags, path, bytes);
         if found.status == Answer::DONE {
@@ -320,12 +374,29 @@ const PRIVATE: i32 = 0o600;
 
 /// The new descriptor, or what else the kernel answers. `BUSY` is over when it returns.
 #[inline(always)]
-unsafe fn open_path(directory: i32, follow: i32, path: u32, bytes: u32, flags: i32, rights: u64, fd_flags: i32, mode: i32) -> Answer {
+unsafe fn open_path(
+    directory: i32,
+    follow: i32,
+    path: u32,
+    bytes: u32,
+    flags: i32,
+    rights: u64,
+    fd_flags: i32,
+    mode: i32,
+) -> Answer {
     if !has_turns(bytes) || !holds(path, bytes) {
         return Answer::NOT_HERE;
     }
-    let read = if rights & RIGHT_READ != 0 { access::READ } else { 0 };
-    let write = if rights & RIGHT_WRITE != 0 || flags & open::WRITE_INTENT != 0 { access::WRITE } else { 0 };
+    let read = if rights & RIGHT_READ != 0 {
+        access::READ
+    } else {
+        0
+    };
+    let write = if rights & RIGHT_WRITE != 0 || flags & open::WRITE_INTENT != 0 {
+        access::WRITE
+    } else {
+        0
+    };
     let how = read | write | (follow & wire::FOLLOW) << 2 | fd_flags << 8;
     once_free!({
         // A walk under the lock writes over the path, so it goes each time.
@@ -336,7 +407,14 @@ unsafe fn open_path(directory: i32, follow: i32, path: u32, bytes: u32, flags: i
     })
 }
 #[inline(always)]
-unsafe fn ask_to_open(directory: i32, flags: i32, how: i32, mode: i32, bytes: u32, path: u32) -> Answer {
+unsafe fn ask_to_open(
+    directory: i32,
+    flags: i32,
+    how: i32,
+    mode: i32,
+    bytes: u32,
+    path: u32,
+) -> Answer {
     let result: i32;
     asm!(
         "local.get {caller}",
@@ -367,29 +445,68 @@ unsafe fn opened(call: Call, result: Answer, bytes: u32, out: u32) -> i32 {
     answer(call, 0, bytes)
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn path_open(directory: i32, follow: i32, path: u32, bytes: u32, flags: i32, rights: u64, inheriting: u64, fd_flags: i32, out: u32) -> i32 {
-    let result = if holds(out, 4) { open_path(directory, follow, path, bytes, flags, rights, fd_flags, PRIVATE) } else { Answer::NOT_HERE };
+pub unsafe extern "C" fn path_open(
+    directory: i32,
+    follow: i32,
+    path: u32,
+    bytes: u32,
+    flags: i32,
+    rights: u64,
+    inheriting: u64,
+    fd_flags: i32,
+    out: u32,
+) -> i32 {
+    let result = if holds(out, 4) {
+        open_path(
+            directory, follow, path, bytes, flags, rights, fd_flags, PRIVATE,
+        )
+    } else {
+        Answer::NOT_HERE
+    };
     if result == Answer::NOT_HERE {
         missed(Call::OpenPrivately, path, bytes);
-        return slow::path_open(directory, follow, path, bytes, flags, rights, inheriting, fd_flags, out);
+        return slow::path_open(
+            directory, follow, path, bytes, flags, rights, inheriting, fd_flags, out,
+        );
     }
     opened(Call::OpenPrivately, result, bytes, out)
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn path_open_mode(
-    directory: i32, follow: i32, path: u32, bytes: u32, flags: i32, rights: u64, inheriting: u64, fd_flags: i32, mode: i32, out: u32,
+    directory: i32,
+    follow: i32,
+    path: u32,
+    bytes: u32,
+    flags: i32,
+    rights: u64,
+    inheriting: u64,
+    fd_flags: i32,
+    mode: i32,
+    out: u32,
 ) -> i32 {
-    let result = if holds(out, 4) { open_path(directory, follow, path, bytes, flags, rights, fd_flags, mode) } else { Answer::NOT_HERE };
+    let result = if holds(out, 4) {
+        open_path(
+            directory, follow, path, bytes, flags, rights, fd_flags, mode,
+        )
+    } else {
+        Answer::NOT_HERE
+    };
     if result == Answer::NOT_HERE {
         missed(Call::Open, path, bytes);
-        return slow::path_open_mode(directory, follow, path, bytes, flags, rights, inheriting, fd_flags, mode, out);
+        return slow::path_open_mode(
+            directory, follow, path, bytes, flags, rights, inheriting, fd_flags, mode, out,
+        );
     }
     opened(Call::Open, result, bytes, out)
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fd_close(fd: i32) -> i32 {
-    let result = if has_turns(0) { once_free!(kernel::close(caller(), fd)) } else { Answer::NOT_HERE };
+    let result = if has_turns(0) {
+        once_free!(kernel::close(caller(), fd))
+    } else {
+        Answer::NOT_HERE
+    };
     if result == Answer::NOT_HERE {
         missed(Call::Close, 0, 0);
         return slow::fd_close(fd);
@@ -398,7 +515,11 @@ pub unsafe extern "C" fn fd_close(fd: i32) -> i32 {
 }
 #[unsafe(export_name = "dup")]
 pub unsafe extern "C" fn dup_lowest(fd: i32) -> i32 {
-    let result = if has_turns(0) { once_free!(kernel::dup(caller(), fd, 0, 0, 0)) } else { Answer::NOT_HERE };
+    let result = if has_turns(0) {
+        once_free!(kernel::dup(caller(), fd, 0, 0, 0))
+    } else {
+        Answer::NOT_HERE
+    };
     if result == Answer::NOT_HERE {
         missed(Call::Dup, 0, 0);
         return slow::dup(fd);
@@ -407,7 +528,17 @@ pub unsafe extern "C" fn dup_lowest(fd: i32) -> i32 {
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn fd_dup(fd: i32, target: i32, flags: i32) -> i32 {
-    let result = if has_turns(0) { once_free!(kernel::dup(caller(), fd, target, flags & dup_flag::EXACT, flags & dup_flag::CLOEXEC)) } else { Answer::NOT_HERE };
+    let result = if has_turns(0) {
+        once_free!(kernel::dup(
+            caller(),
+            fd,
+            target,
+            flags & dup_flag::EXACT,
+            flags & dup_flag::CLOEXEC
+        ))
+    } else {
+        Answer::NOT_HERE
+    };
     if result == Answer::NOT_HERE {
         missed(Call::DupTo, 0, 0);
         return slow::fd_dup(fd, target, flags);
@@ -435,13 +566,21 @@ const MASKS_A_TURN: i32 = 256;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn signal_mask(how: i32, set: u32, old: u32) -> i32 {
-    let change = if set == 0 { READ_ONLY } else { how & !wire::NO_DISPATCH };
+    let change = if set == 0 {
+        READ_ONLY
+    } else {
+        how & !wire::NO_DISPATCH
+    };
     // libc sets that bit when no handler may run. None does here.
     let is_known = set == 0 || (mask_change::BLOCK..=mask_change::SET).contains(&change);
     let made = masks() + 1;
     set_masks(if made < MASKS_A_TURN { made } else { 0 });
     if made < MASKS_A_TURN && is_known && holds(set, MASK_BYTES) && holds(old, MASK_BYTES) {
-        let bits = if set == 0 { 0 } else { from_program(read_long(set)) };
+        let bits = if set == 0 {
+            0
+        } else {
+            from_program(read_long(set))
+        };
         let before = kernel::mask(caller(), change, bits);
         if before.answer() == Answer::DONE {
             if old != 0 {

@@ -5,7 +5,11 @@ use abi::layout::{child_code, child_status, signal, wait_event, wait_option};
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn pipe2(out: u32, flags: i32) -> i32 {
-    let ends = if has_turns(0) && holds(out, 8) { once_free!(kernel::pipe(caller(), flags)) } else { Answer::NOT_HERE };
+    let ends = if has_turns(0) && holds(out, 8) {
+        once_free!(kernel::pipe(caller(), flags))
+    } else {
+        Answer::NOT_HERE
+    };
     if ends == Answer::NOT_HERE {
         missed(Call::Pipe, 0, 0);
         return slow::pipe2(out, flags);
@@ -39,7 +43,11 @@ unsafe fn ask(kind: i32, id: i32, how: i32) -> Child {
         caller = in(local) caller(), kind = in(local) kind, id = in(local) id, how = in(local) how,
         status = out(local) status, pid = out(local) pid, answer = out(local) answer, options(nostack),
     );
-    Child { answer: Answer(answer), pid, status }
+    Child {
+        answer: Answer(answer),
+        pid,
+        status,
+    }
 }
 /// The code and the value of `siginfo` for a status.
 #[inline(always)]
@@ -54,19 +62,31 @@ fn told(status: i32) -> (i32, i32) {
     if signal == child_status::STOPPED {
         return (child_code::STOPPED, status >> 8 & 0xff);
     }
-    if signal != 0 { (child_code::KILLED, signal) } else { (child_code::EXITED, status >> 8 & 0xff) }
+    if signal != 0 {
+        (child_code::KILLED, signal)
+    } else {
+        (child_code::EXITED, status >> 8 & 0xff)
+    }
 }
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn waitid(kind: i32, id: i32, options: i32, out: u32) -> i32 {
-    let has_events = options & (wait_option::EXITED | wait_option::STOPPED | wait_option::CONTINUED) != 0;
-    let bytes = if options & wait_option::WUSAGE != 0 { LONG_INFO_BYTES } else { INFO_BYTES };
+    let has_events =
+        options & (wait_option::EXITED | wait_option::STOPPED | wait_option::CONTINUED) != 0;
+    let bytes = if options & wait_option::WUSAGE != 0 {
+        LONG_INFO_BYTES
+    } else {
+        INFO_BYTES
+    };
     if !has_turns(0) || !has_events || !holds(out, bytes) {
         missed(Call::Wait, 0, 0);
         return slow::waitid(kind, id, options, out);
     }
     let event = |option: i32, event: i32| if options & option != 0 { event } else { 0 };
-    let events = event(wait_option::EXITED, wait_event::ENDED) | event(wait_option::STOPPED, wait_event::STOPPED) | event(wait_option::CONTINUED, wait_event::CONTINUED);
-    let how = event(wait_option::NOHANG, NO_WAIT) | event(wait_option::NOWAIT, KEEP) | events << EVENTS;
+    let events = event(wait_option::EXITED, wait_event::ENDED)
+        | event(wait_option::STOPPED, wait_event::STOPPED)
+        | event(wait_option::CONTINUED, wait_event::CONTINUED);
+    let how =
+        event(wait_option::NOHANG, NO_WAIT) | event(wait_option::NOWAIT, KEEP) | events << EVENTS;
     loop {
         let child = ask(kind, id, how);
         if child.answer == Answer::BUSY {
@@ -87,7 +107,11 @@ pub unsafe extern "C" fn waitid(kind: i32, id: i32, options: i32, out: u32) -> i
         if child.answer.is_negative() {
             return answer(Call::Wait, child.answer.0, 0);
         }
-        let (code, value) = if child.pid == 0 { (0, 0) } else { told(child.status) };
+        let (code, value) = if child.pid == 0 {
+            (0, 0)
+        } else {
+            told(child.status)
+        };
         write(out, child.pid);
         write(out + 4, code);
         write(out + 8, value);

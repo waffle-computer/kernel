@@ -1,10 +1,13 @@
 //! A new file under a name: its inode and its entry in the directory. The lock is held, and every change goes to the list.
 //! Everything that takes `&mut Change` is inlined, so that the change stays in registers.
+use crate::path::*;
+use abi::layout::{
+    dentry, dentry_flag, disk_state, file_type, handle, head as header, inode, overflow, store,
+    store_errno as errno,
+};
 use ground::at;
 use ground::change::Change;
 use ground::rows::*;
-use abi::layout::{dentry, dentry_flag, disk_state, file_type, handle, head as header, inode, overflow, store, store_errno as errno};
-use crate::path::*;
 use ground::table::*;
 
 const INLINE_NAME_BYTES: u32 = dentry::WORDS - dentry::NAME;
@@ -24,15 +27,36 @@ struct Table {
 }
 #[inline(always)]
 fn inodes() -> Table {
-    Table { free: head(header::INODE_FREE), high: head(header::INODE_HIGH), rows: at::inodes(), row_bytes: inode::WORDS, count: at::inode_count(), link: inode::DIRTY }
+    Table {
+        free: head(header::INODE_FREE),
+        high: head(header::INODE_HIGH),
+        rows: at::inodes(),
+        row_bytes: inode::WORDS,
+        count: at::inode_count(),
+        link: inode::DIRTY,
+    }
 }
 #[inline(always)]
 fn dentries() -> Table {
-    Table { free: head(header::DENTRY_FREE), high: head(header::DENTRY_HIGH), rows: at::dentries(), row_bytes: dentry::WORDS, count: at::dentry_count(), link: dentry::NEXT }
+    Table {
+        free: head(header::DENTRY_FREE),
+        high: head(header::DENTRY_HIGH),
+        rows: at::dentries(),
+        row_bytes: dentry::WORDS,
+        count: at::dentry_count(),
+        link: dentry::NEXT,
+    }
 }
 #[inline(always)]
 fn handles() -> Table {
-    Table { free: free_handles(), high: head(header::HANDLE_HIGH), rows: at::handles(), row_bytes: handle::WORDS, count: at::handle_count(), link: handle::NEXT }
+    Table {
+        free: free_handles(),
+        high: head(header::HANDLE_HIGH),
+        rows: at::handles(),
+        row_bytes: handle::WORDS,
+        count: at::handle_count(),
+        link: handle::NEXT,
+    }
 }
 
 /// The next free row, and what taking it changes.
@@ -74,7 +98,21 @@ impl Table {
         let free = get(self.free);
         let number = if free != 0 { free } else { get(self.high) };
         let row = self.rows + number as u32 * self.row_bytes;
-        if free != 0 { Free { number, row, list: self.free, next: get(row + self.link) } } else { Free { number, row, list: self.high, next: number + 1 } }
+        if free != 0 {
+            Free {
+                number,
+                row,
+                list: self.free,
+                next: get(row + self.link),
+            }
+        } else {
+            Free {
+                number,
+                row,
+                list: self.high,
+                next: number + 1,
+            }
+        }
     }
 }
 #[inline(always)]
@@ -113,7 +151,10 @@ fn take_time(ms: f64) -> Times {
     // Many changes in one millisecond keep their order in what programs see. A clock that was put back shows.
     let is_put_back = (last >> 32) - (clock >> 32) > 1;
     put_pair(head(header::LATEST), latest);
-    Times { now: if is_put_back { clock } else { latest }, latest }
+    Times {
+        now: if is_put_back { clock } else { latest },
+        latest,
+    }
 }
 
 /// What a new file gets from whoever makes it. `ms` is what the clock said just before.
@@ -135,11 +176,19 @@ fn next_number(volume: i32) -> Number {
     if volume == store::FIRST_VOLUME {
         let list = head(header::NEXT_FILE);
         let file = get(list);
-        return Number { list, next: file.wrapping_add(1), file };
+        return Number {
+            list,
+            next: file.wrapping_add(1),
+            file,
+        };
     }
     let list = head(header::NEXT_MEMORY_FILE);
     let file = (get(list) as u32 % store::LAST_FILE as u32) as i32 + 1;
-    Number { list, next: file, file }
+    Number {
+        list,
+        next: file,
+        file,
+    }
 }
 /// A program can choose names for one bucket, and every lookup there would take long under the lock.
 #[inline(always)]
@@ -171,15 +220,24 @@ pub fn add_file(change: &mut Change, parent: i32, name: Name, maker: Maker) -> i
     if has_zero(name) {
         return NOT_HERE;
     }
-    if !maker.who.may(directory, get(directory + inode::MODE), MAY_CHANGE) {
+    if !maker
+        .who
+        .may(directory, get(directory + inode::MODE), MAY_CHANGE)
+    {
         return -errno::ACCES;
     }
     let bucket = name.bucket(parent);
     let volume = get(directory + inode::VOLUME);
     let number = next_number(volume);
     let cookie = get(directory + inode::COOKIE);
-    let has_numbers = number.file > 0 && number.file <= store::LAST_FILE && cookie <= store::LAST_COOKIE;
-    if load(head(header::FULL)) != 0 || !has_numbers || !inodes().has(1) || !dentries().has(1 + slots(name.bytes)) || is_crowded(bucket) {
+    let has_numbers =
+        number.file > 0 && number.file <= store::LAST_FILE && cookie <= store::LAST_COOKIE;
+    if load(head(header::FULL)) != 0
+        || !has_numbers
+        || !inodes().has(1)
+        || !dentries().has(1 + slots(name.bytes))
+        || is_crowded(bucket)
+    {
         return NOT_HERE;
     }
     let times = take_time(maker.ms);
@@ -187,7 +245,11 @@ pub fn add_file(change: &mut Change, parent: i32, name: Name, maker: Maker) -> i
     let new = inodes().next();
     let entry = dentries().next();
     let last = get(directory + inode::LAST);
-    let link = if last == 0 { directory + inode::FIRST } else { dentry_row(last) + dentry::NEXT };
+    let link = if last == 0 {
+        directory + inode::FIRST
+    } else {
+        dentry_row(last) + dentry::NEXT
+    };
     // Of a free row, only the words that say it is free, or lead to the next one.
     change.note(number.list);
     new.note(change);
@@ -255,7 +317,11 @@ fn fill(row: At, maker: Maker, times: Times, volume: i32, file: i32) {
 /// How many rows of their own the bytes of a name take.
 #[inline(always)]
 fn slots(bytes: u32) -> u32 {
-    if bytes <= INLINE_NAME_BYTES { 0 } else { bytes.div_ceil(OVERFLOW_BYTES) }
+    if bytes <= INLINE_NAME_BYTES {
+        0
+    } else {
+        bytes.div_ceil(OVERFLOW_BYTES)
+    }
 }
 #[inline(always)]
 fn put_name(change: &mut Change, row: At, name: Name) {
@@ -275,7 +341,11 @@ fn put_name(change: &mut Change, row: At, name: Name) {
         put(link, part.number);
         link = part.row + overflow::NEXT;
         put(link, 0);
-        put_bytes(name.at + done, part.row + overflow::NAME, (name.bytes - done).min(OVERFLOW_BYTES));
+        put_bytes(
+            name.at + done,
+            part.row + overflow::NAME,
+            (name.bytes - done).min(OVERFLOW_BYTES),
+        );
         done += OVERFLOW_BYTES;
     }
 }
@@ -296,13 +366,23 @@ fn put_bytes(from: At, to: At, bytes: u32) {
 #[inline(always)]
 fn dirty_inode(change: &mut Change, is_kept: bool, ino: i32) {
     if is_kept {
-        dirty(change, inode_row(ino) + inode::DIRTY, head(header::DIRTY_INODES), ino);
+        dirty(
+            change,
+            inode_row(ino) + inode::DIRTY,
+            head(header::DIRTY_INODES),
+            ino,
+        );
     }
 }
 #[inline(always)]
 fn dirty_dentry(change: &mut Change, is_kept: bool, entry: i32) {
     if is_kept {
-        dirty(change, dentry_row(entry) + dentry::DIRTY, head(header::DIRTY_DENTRIES), entry);
+        dirty(
+            change,
+            dentry_row(entry) + dentry::DIRTY,
+            head(header::DIRTY_DENTRIES),
+            entry,
+        );
     }
 }
 #[inline(always)]

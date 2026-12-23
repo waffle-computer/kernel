@@ -64,7 +64,11 @@ impl Area {
     #[inline(always)]
     pub fn other_path(self, at: At) -> At {
         let first = self.path();
-        if at < first + area::PATH_ROOM { first + area::PATH_ROOM } else { first }
+        if at < first + area::PATH_ROOM {
+            first + area::PATH_ROOM
+        } else {
+            first
+        }
     }
     /// Room for one name.
     #[inline(always)]

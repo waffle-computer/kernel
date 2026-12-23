@@ -337,7 +337,8 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     }
     case 5: case 6: case 7: {
       const [which, id] = dice.of([[WaitId.ALL, 0], [WaitId.ALL, 0], [WaitId.PID, pidOf(dice.of(Array.from(side.runners.values())))], [WaitId.PGID, dice.rarely(2) ? 0 : task.pid]] as const)
-      const events = dice.of([WaitOption.EXITED, WaitOption.EXITED, WaitOption.EXITED | WaitOption.STOPPED | WaitOption.CONTINUED, WaitOption.STOPPED, 0])
+      // Always for ended children too. Without them the TypeScript core waits when all have ended, where Rust says so.
+      const events = dice.of([WaitOption.EXITED, WaitOption.EXITED, WaitOption.EXITED | WaitOption.STOPPED | WaitOption.CONTINUED, WaitOption.EXITED | WaitOption.STOPPED, 0])
       return call("wait", which, id, events | (dice.rarely(2) ? WaitOption.NOHANG : 0) | (dice.rarely(6) ? WaitOption.NOWAIT : 0) | (dice.rarely(4) ? WaitOption.WUSAGE : 0), dice.rarely(60) ? GUEST_PAGES * PAGE - 8 : OUT)
     }
     case 8: case 9: return call("pipe", dice.rarely(60) ? GUEST_PAGES * PAGE - 4 : OUT, dice.below(2))

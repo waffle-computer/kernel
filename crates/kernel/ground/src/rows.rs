@@ -52,5 +52,6 @@ pub fn handle_row(number: i32) -> At {
 /// The bytes of a data block.
 #[inline(always)]
 pub fn block_at(block: i32) -> At {
-    at::block_bytes() + (block as u32 & (kernel::MOST_BLOCKS as u32 - 1)) * kernel::BLOCK_BYTES as u32
+    at::block_bytes()
+        + (block as u32 & (kernel::MOST_BLOCKS as u32 - 1)) * kernel::BLOCK_BYTES as u32
 }
