@@ -410,9 +410,9 @@ export const KNOWN_WORDS = Knows.KINDS * PROGRAM_WORDS
 /** What each process runs, see `late/commands.ts`. This and the tables behind it hold numbers of 64 bits, which need an even place. */
 export const COMMAND_BASE = Math.ceil((KNOWN_BASE + MAX_WORKERS * KNOWN_WORDS) / 16) * 16
 export const COMMAND_WORDS = 64
-/** Tables of modules beside the kernel. */
+/** Tables of modules beside the kernel, and room for those of features to come, see `regions.ts`. */
 export const MODULE_BASE = COMMAND_BASE + MOST_PROCS * COMMAND_WORDS
-export const MODULE_WORDS = 36 << 12
+export const MODULE_WORDS = 50 << 12
 /** On a cache line of its own, as each row is. */
 export const PROC_BASE = Math.ceil((MODULE_BASE + MODULE_WORDS) / 16) * 16
 /** The small rings of all pipes, in bytes. The system gives memory to those that were ever used. */

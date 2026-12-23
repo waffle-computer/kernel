@@ -34,6 +34,7 @@ import {
 } from "../kernel/core-ts/combined/kernel/kernel.ts"
 import * as kernel from "../kernel/core-ts/combined/kernel/layout.ts"
 import { FIRST_PROCESS_LOAD } from "../kernel/core-ts/combined/kernel/memory.ts"
+import * as regions from "../kernel/core-ts/combined/kernel/regions.ts"
 import * as store from "../kernel/core-ts/files/src/shared/layout.ts"
 import { May } from "../kernel/core-ts/files/src/shared/lookup.ts"
 import { Mix } from "../kernel/core-ts/files/src/shared/name-hash.ts"
@@ -190,6 +191,7 @@ const features: readonly Numbers[] = [
   values("lock_errno", LockErrno),
   values("inotify_state", InotifyState),
   values("feature", constantsOf(rows)),
+  values("region", constantsOf(regions)),
   values("device", Device),
   values("file_system", FileSystem),
 ]
