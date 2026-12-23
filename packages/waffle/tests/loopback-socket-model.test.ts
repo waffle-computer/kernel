@@ -12,7 +12,7 @@ const NESTED_STEPS = 60
 const WINDOW = 1 << 20
 const LARGE = 1 << 16
 const PERIOD = 251
-/** What a stream carries: each byte tells its place, so lost or reordered bytes show. */
+/** What writes are cut from, each at its own place, so lost or reordered bytes show. */
 const PATTERN = Uint8Array.from({ length: LARGE + PERIOD }, (_, at) => at % PERIOD)
 
 /** The mulberry32 generator: `random(n)` is a whole number below `n`. */
@@ -24,6 +24,12 @@ function randomFrom(seed: number): (below: number) => number {
     mixed ^= mixed + Math.imul(mixed ^ (mixed >>> 7), mixed | 61)
     return ((mixed ^ (mixed >>> 14)) >>> 0) % below
   }
+}
+
+interface Write {
+  taken: number
+  /** What the stream has not taken yet. */
+  left: Uint8Array
 }
 
 /** What the model knows of one end. "Sent" and "given" count the bytes that travel to it. */
@@ -41,6 +47,10 @@ class End {
   heardEnd = false
   heardClose: boolean | undefined
   reading = false
+  /** Its outermost write that found too little room for all of its bytes. */
+  partial: Write | undefined
+  /** The bytes that travel to it, in the order the stream took them. */
+  readonly coming: Uint8Array[] = []
 
   constructor(
     readonly name: string,
@@ -68,7 +78,7 @@ class Sequence {
     private readonly tcp: boolean,
   ) {
     this.random = randomFrom(seed)
-    // Every fourth sequence sends enough to fill the window.
+    // Every fourth sequence starts with a window that is full or nearly so.
     this.large = seed % 4 === 0
     const [client, server] = LoopbackSocket.pair(
       () => {},
@@ -78,6 +88,8 @@ class Sequence {
   }
 
   run(): void {
+    const filled = this.large ? WINDOW / LARGE : 0
+    for (let count = 0; count < filled; count++) this.write(this.ends[0])
     for (let step = 0; step < STEPS && !this.problem; step++) {
       const before = this.throws
       let thrown = 0
@@ -131,31 +143,72 @@ class Sequence {
     else if (kind < 10) this.consume(end)
     else if (kind < 13) this.attach(end)
     else if (kind === 13) this.shutdown(end)
-    else if (this.random(2) === 0) this.close(end, kind === 14)
+    else if (this.random(this.large ? 6 : 2) === 0) this.close(end, kind === 14)
   }
 
   private write(end: End): void {
     const length = this.large ? LARGE - this.random(3) : this.random(4)
     this.log.push(`${end.name} writes ${length}`)
-    const start = this.other(end).sent % PERIOD
+    const peer = this.other(end)
+    const start = peer.sent % PERIOD
     const bytes = PATTERN.subarray(start, start + length)
-    const expected = this.sending(end, length)
-    const { socket } = end
-    const written = this.tcp ? socket.writeTcp(bytes) : socket.write(bytes)
-    this.check(written === expected, `the write gave ${written}, not ${expected}`)
+    const write: Write = { taken: 0, left: bytes }
+    const refused = this.refusal(end, length)
+    if (refused === undefined) this.take(end, write)
+    const outer = end.partial
+    if (write.taken > 0 && write.left.length > 0) end.partial ??= write
+    try {
+      const { socket } = end
+      const written = this.tcp ? socket.writeTcp(bytes) : socket.write(bytes)
+      const expected = refused ?? (write.taken || AGAIN)
+      this.check(written === expected, `the write gave ${written}, not ${expected}`)
+      const stopped = refused !== undefined || this.room(end) === 0 || write.left.length === 0
+      this.check(stopped, "the write stopped with room left")
+    } finally {
+      end.partial = outer
+    }
   }
 
-  /** What a write of `length` bytes returns, which its connection's state alone decides. */
-  private sending(end: End, length: number): number {
+  /** How many bytes the stream has room for from `end`. */
+  private room(end: End): number {
+    const peer = this.other(end)
+    return end.closed || end.fin || peer.closed ? 0 : WINDOW - peer.inFlight
+  }
+
+  /** The stream takes what it has room for. A write goes on when its reader makes room during it. */
+  private take(end: End, write: Write): void {
+    const peer = this.other(end)
+    const bytes = write.left.subarray(0, this.room(end))
+    if (bytes.length === 0) return
+    peer.coming.push(bytes)
+    peer.sent += bytes.length
+    write.taken += bytes.length
+    write.left = write.left.subarray(bytes.length)
+  }
+
+  /** Whether `bytes` are the next ones that travel to `end`. */
+  private arrives(end: End, bytes: Uint8Array): boolean {
+    let left = bytes
+    while (left.length > 0) {
+      const [next] = end.coming
+      if (!next) return false
+      const count = Math.min(next.length, left.length)
+      if (Buffer.compare(next.subarray(0, count), left.subarray(0, count)) !== 0) return false
+      if (count === next.length) end.coming.shift()
+      else end.coming[0] = next.subarray(count)
+      left = left.subarray(count)
+    }
+    return true
+  }
+
+  /** What a write returns that no byte of it is taken from; the connection's state alone decides. */
+  private refusal(end: End, length: number): number | undefined {
     const peer = this.other(end)
     if (end.closed) return TCP_PIPE
     if (length === 0) return 0
     // An endpoint reports a pending reset before it writes, so here the shutdown comes first.
     if (end.fin) return TCP_PIPE
-    if (peer.closed) return this.sendingLate(end, peer, length)
-    const count = Math.min(length, WINDOW - peer.inFlight)
-    peer.sent += count
-    return count || AGAIN
+    return peer.closed ? this.sendingLate(end, peer, length) : undefined
   }
 
   private sendingLate(end: End, peer: End, length: number): number {
@@ -211,12 +264,10 @@ class Sequence {
     const early = () => end.given < end.sent || end.heardClose !== undefined
     return {
       data: (bytes) => {
-        const start = end.given % PERIOD
-        const expected = PATTERN.subarray(start, start + bytes.length)
-        this.check(Buffer.compare(bytes, expected) === 0, `${name} got the wrong bytes`)
         this.check(!end.heardEnd && end.heardClose === undefined, `${name} got bytes after the end`)
         end.given += bytes.length
-        this.check(end.given <= end.sent, `${name} got bytes nobody sent`)
+        if (end.given > end.sent && peer.partial) this.take(peer, peer.partial)
+        this.check(this.arrives(end, bytes), `${name} got the wrong bytes`)
         this.callback(end, "data")
       },
       end: () => {
