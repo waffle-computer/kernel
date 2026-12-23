@@ -216,6 +216,12 @@ export class LoopbackSocket {
     return own.length
   }
 
+  /** Why TCP sends fail since the peer's reset, until the reader hears of that reset; 0 otherwise. */
+  unheardReset(): number {
+    if (!this.reset || this.toldReset) return 0
+    return this.peer.finSent ? TCP_PIPE : TCP_RESET
+  }
+
   /**
    * Copies what the peer has credit for; returns that count, `AGAIN`, or why nothing was sent.
    * With credit but no memory for a copy it stops at the bytes already sent, or returns

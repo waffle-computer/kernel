@@ -1,7 +1,18 @@
 // Generated sequences of what both ends of a loopback stream can do, some from inside a reader's
 // callbacks and some of those throwing, checked against a small model of what Linux would do.
 import { expect, test } from "bun:test"
+import { ECONNRESET } from "../core/control/errno.js"
+import {
+  KernelSocketTable,
+  NetDomain,
+  NetProtocol,
+  NetShutdownHow,
+  NetType,
+  type KernelSocketEndpoint,
+} from "../browser/net/endpoints.js"
 import { LoopbackSocket, type SocketSink } from "../browser/net/loopback-socket.js"
+import { NetNamespace } from "../browser/net/namespace.js"
+import { SocketCallResult } from "../browser/net/net-constants.js"
 import { AGAIN } from "../browser/net/protocol.js"
 import { KEPT_FAILURES } from "../browser/net/run-all.js"
 import { TCP_PIPE, TCP_RESET } from "../browser/net/tcp-status.js"
@@ -325,5 +336,117 @@ test.each([
     sequence.run()
     if (sequence.problem)
       expect.unreachable(`seed ${seed}: ${sequence.problem}: ${sequence.log.join(", ")}`)
+  }
+})
+
+/** A TCP endpoint that reads at every change, and the raw end of its peer. */
+class EndpointSequence {
+  readonly log: string[] = []
+  problem: string | undefined
+  private readonly random: (below: number) => number
+  private accepted = 0
+  private received = 0
+  private nested = 0
+  private serverFin = false
+  private serverClosed = false
+  /** The server reset the connection without a FIN, which one `ECONNRESET` must report. */
+  private resetFirst = false
+  private reported = 0
+
+  constructor(
+    seed: number,
+    private readonly client: KernelSocketEndpoint,
+  ) {
+    this.random = randomFrom(seed)
+  }
+
+  run(): void {
+    const [own, server] = LoopbackSocket.pair(
+      () => {},
+      (length) => new Uint8Array(length),
+    )
+    server.receive({ data() {}, end() {} })
+    this.client.onStateChange(() => this.changed(server))
+    if (this.random(2) === 0) this.step(server)
+    this.client.attachLoopback(own, undefined, undefined)
+    for (let step = 0; step < STEPS && !this.problem; step++) this.step(server)
+    this.report(this.client.takeSoError())
+    if (this.received !== this.accepted) this.problem ??= "bytes were lost"
+    if (this.reported !== Number(this.resetFirst))
+      this.problem ??= `the reset was reported ${this.reported} times`
+  }
+
+  private step(server: LoopbackSocket): void {
+    const kind = this.random(16)
+    if (kind < 7) this.serve(server)
+    else if (kind < 13) this.send()
+    else if (kind === 13) this.shutdown(server)
+    else if (this.random(3) === 0) this.close(server, kind === 14)
+  }
+
+  private serve(server: LoopbackSocket): void {
+    const length = this.random(4)
+    this.log.push(`server writes ${length}`)
+    if (!this.serverFin && !this.serverClosed) this.accepted += length
+    server.write(new Uint8Array(length))
+  }
+
+  private send(): void {
+    const errno = this.random(2) === 0 ? this.client.takeSendError() : 0
+    this.log.push(`client sends, pending ${errno}`)
+    if (errno !== 0) return this.report(errno)
+    const sent = this.client.writeBytes(new Uint8Array(1))
+    if (sent.kind === SocketCallResult.Error) this.report(sent.errno)
+  }
+
+  private report(errno: number): void {
+    if (errno === ECONNRESET) this.reported++
+  }
+
+  private shutdown(server: LoopbackSocket): void {
+    const ours = this.random(2) === 0
+    this.log.push(`${ours ? "client" : "server"} shuts down writes`)
+    if (ours) return void this.client.shutdown(NetShutdownHow.WR)
+    if (!this.serverClosed) this.serverFin = true
+    server.shutdown()
+  }
+
+  private close(server: LoopbackSocket, reset: boolean): void {
+    this.log.push(`server ${reset ? "resets" : "closes"}`)
+    if (!this.serverClosed) this.resetFirst = reset && !this.serverFin
+    this.serverClosed = true
+    server.close(reset)
+  }
+
+  private changed(server: LoopbackSocket): void {
+    this.received += this.client.consumeBytes(WINDOW).length
+    const { hangup, rdhup } = this.client.readiness()
+    this.log.push(`(client has ${this.received}${hangup || rdhup ? " and the end" : ""}`)
+    if ((hangup || rdhup) && this.received !== this.accepted)
+      this.problem ??= "the end came before bytes"
+    for (let more = this.random(3); more > 0 && this.nested < NESTED_STEPS; more--) {
+      this.nested++
+      this.step(server)
+    }
+    this.log.push(")")
+  }
+}
+
+test("a TCP endpoint sees the end after every byte, and one error for a reset", async () => {
+  const namespace = await NetNamespace.create()
+  const table = new KernelSocketTable(namespace)
+  try {
+    for (let seed = 1; seed <= SEQUENCES; seed++) {
+      const client = table.createSocket(NetDomain.INET4, NetType.STREAM, NetProtocol.DEFAULT)
+      if ("error" in client) throw new Error(`socket: ${client.error}`)
+      const sequence = new EndpointSequence(seed, client)
+      sequence.run()
+      table.onLastRef(client.id)
+      if (sequence.problem)
+        expect.unreachable(`seed ${seed}: ${sequence.problem}: ${sequence.log.join(", ")}`)
+    }
+  } finally {
+    table.dispose()
+    namespace.dispose()
   }
 })

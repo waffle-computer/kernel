@@ -9,6 +9,7 @@ import {
   KernelSocketTable,
   NetDomain,
   NetProtocol,
+  NetShutdownHow,
   NetType,
   type ConnectResult,
   type KernelSocketEndpoint,
@@ -24,7 +25,6 @@ import {
 } from "../browser/net/net-constants.js"
 import { FETCH, FETCH_WINDOW, Kind, MAX_RECORD, OK } from "../browser/net/protocol.js"
 import { CAPACITY, createRing, RingReader, RingWriter } from "../browser/net/ring.js"
-import { KEPT_FAILURES } from "../browser/net/run-all.js"
 import { readSocketEpollSlot } from "../vfs/kernel/socket-epoll-slab.js"
 import { PathCleanup, type HelperPaths, type SocketScope } from "../browser/net/unix-paths.js"
 
@@ -852,43 +852,128 @@ test.each(lateWrites)(
     }),
 )
 
-test.each([
-  ["closed", false, [{ kind: SocketCallResult.Sent, count: 1 }, EPIPE]],
-  ["reset", true, [ECONNRESET, EPIPE]],
-] as const)(
-  "a socket whose observer sends to a peer that %s reports one error, and keeps the bytes",
-  (_name, reset, results) =>
+/** Reads at every change, as a program woken by it does: each byte, then once the end or hangup. */
+function readAtOnce(end: KernelSocketEndpoint, onByte: (byte: number) => void): unknown[] {
+  const seen: unknown[] = []
+  end.onStateChange(() => {
+    for (const byte of end.consumeBytes(8)) {
+      seen.push(byte)
+      onByte(byte)
+    }
+    const { hangup, rdhup } = end.readiness()
+    if ((hangup || rdhup) && !seen.includes("end")) seen.push("end")
+  })
+  return seen
+}
+
+/** What a send gives: a bare one, or as the socket router makes it, a pending error first. */
+function sending(end: KernelSocketEndpoint, routed: boolean): number {
+  const pending = routed ? end.takeSendError() : 0
+  if (pending !== 0) return -pending
+  const sent = end.writeBytes(new Uint8Array([9]))
+  if (sent.kind === SocketCallResult.Again) throw new Error("no room")
+  return sent.kind === SocketCallResult.Error ? -sent.errno : sent.count
+}
+
+/** A client endpoint of `table` whose peer is the raw end that `accept` gets. */
+function rawPeer(
+  own: (close: () => void) => void,
+  namespace: NetNamespace,
+  accept: (server: LoopbackSocket) => void,
+) {
+  own(() => namespace.dispose())
+  const table = new KernelSocketTable(namespace)
+  own(() => table.dispose())
+  listenRaw(namespace, accept)
+  const client = socket(table, NetDomain.INET4)
+  const connect = () =>
+    expect(table.connectTcp(client, TCP_ADDRESS)).toEqual({ kind: SocketState.Connected })
+  return { client, connect }
+}
+
+const failedSends = [
+  ["queued bytes and a clean close", true, false, true, [1, -EPIPE]],
+  ["queued bytes and a reset", true, true, true, [-ECONNRESET, -EPIPE]],
+  ["a clean close", false, false, true, [1, -EPIPE]],
+  ["a reset", false, true, true, [-ECONNRESET, -EPIPE]],
+  ["a clean close, with no look at SO_ERROR first", false, false, false, [1, -EPIPE]],
+  ["a reset, with no look at SO_ERROR first", false, true, false, [-ECONNRESET, -EPIPE]],
+] as const
+
+test.each(failedSends)(
+  "sends that fail after %s report it once and leave the bytes before the end",
+  (_name, queued, reset, routed, results) =>
     scope(async (own) => {
-      const namespace = await NetNamespace.create()
-      own(() => namespace.dispose())
-      const table = new KernelSocketTable(namespace)
-      own(() => table.dispose())
-      listenRaw(namespace, (server) => {
-        server.write(new Uint8Array([1]))
+      let server: LoopbackSocket
+      const leave = () => {
         server.write(new Uint8Array([2]))
         server.close(reset)
-      })
-      const client = socket(table, NetDomain.INET4)
-      const seen: unknown[] = []
-      const send = () => {
-        const sent = client.writeBytes(new Uint8Array([9]))
-        seen.push(sent.kind === SocketCallResult.Error ? sent.errno : sent)
       }
-      let answered = false
-      client.onStateChange(() => {
-        if (answered || client.queuedBytes === 0) return
-        // A send that fails notifies this observer again.
-        answered = true
-        send()
-        send()
+      const { client, connect } = rawPeer(own, await NetNamespace.create(), (end) => {
+        server = end
+        if (!queued) return
+        end.write(new Uint8Array([1]))
+        leave()
       })
-      expect(table.connectTcp(client, TCP_ADDRESS)).toEqual({ kind: SocketState.Connected })
-      expect(seen).toEqual(results.slice())
+      const sent: number[] = []
+      const seen = readAtOnce(client, (byte) => {
+        if (byte !== 1) return
+        if (!queued) leave()
+        sent.push(sending(client, routed), sending(client, routed))
+      })
+      connect()
+      if (!queued) server!.write(new Uint8Array([1]))
+      expect(sent).toEqual(results.slice())
+      expect(seen).toEqual([1, 2, "end"])
       expect(client.takeSoError()).toBe(0)
-      expect(Array.from(client.consumeBytes(8))).toEqual([1, 2])
       expect(client.peerEnded).toBe(!reset)
+      expect(sending(client, true)).toBe(-EPIPE)
     }),
 )
+
+test("a socket that shut its writes still reports a reset its reader has yet to hear of, once", () =>
+  scope(async (own) => {
+    let server: LoopbackSocket
+    const { client, connect } = rawPeer(own, await NetNamespace.create(), (end) => {
+      server = end
+    })
+    const sent: number[] = []
+    const seen = readAtOnce(client, (byte) => {
+      if (byte !== 1) return
+      server.write(new Uint8Array([2]))
+      expect(client.shutdown(NetShutdownHow.WR)).toBe(0)
+      server.close(true)
+      expect(client.peekSendError()).toBe(ECONNRESET)
+      sent.push(sending(client, true), sending(client, true))
+    })
+    connect()
+    server!.write(new Uint8Array([1]))
+    expect(sent).toEqual([-ECONNRESET, -EPIPE])
+    expect(seen).toEqual([1, 2, "end"])
+    expect(client.takeSoError()).toBe(0)
+  }))
+
+test("a send whose bytes shut the socket's own writes fails, and receives go on", () =>
+  scope(async (own) => {
+    let server: LoopbackSocket
+    const { client, connect } = rawPeer(own, await NetNamespace.create(), (end) => {
+      server = end
+    })
+    const seen = readAtOnce(client, () => {})
+    connect()
+    class Shutting extends Uint8Array {
+      override get byteLength() {
+        client.shutdown(NetShutdownHow.WR)
+        return super.byteLength
+      }
+    }
+    const sent = client.writeBytes(new Shutting([9]))
+    expect(sent).toEqual({ kind: SocketCallResult.Error, errno: EPIPE })
+    expect(client.readiness()).toMatchObject({ readable: false, hangup: false, rdhup: false })
+    expect(server!.write(new Uint8Array([7]))).toBe(1)
+    expect(seen).toEqual([7])
+    expect(client.takeSoError()).toBe(0)
+  }))
 
 test("readers that answer each other and throw keep only the first errors", () =>
   scope(async (own) => {
@@ -914,8 +999,8 @@ test("readers that answer each other and throw keep only the first errors", () =
     expect(calls).toBe(1000)
     expect(thrown).toBeInstanceOf(AggregateError)
     const { errors, message } = thrown as AggregateError
-    expect(errors).toHaveLength(KEPT_FAILURES)
-    expect(message).toContain(`and ${500 - KEPT_FAILURES} more errors`)
+    expect(errors).toHaveLength(16)
+    expect(message).toContain("and 484 more errors")
   }))
 
 test.each(rawConnects)(

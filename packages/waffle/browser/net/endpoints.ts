@@ -58,7 +58,6 @@ import {
   TCP_NO_BUFFERS,
   TCP_PIPE,
   TCP_REFUSED,
-  TCP_RESET,
   type PathListener,
   type SocketKey,
   type SocketSink,
@@ -437,6 +436,8 @@ export class KernelSocketEndpoint {
    */
   connectShut = false
   peerReset = false
+  /** A send reported the peer's reset before this end's reader heard of it. */
+  private resetTaken = false
   /** A Unix stream peer's close shuts both directions even without a reset. */
   private unixPeerClosed = false
   /**
@@ -552,11 +553,30 @@ export class KernelSocketEndpoint {
    */
   takeSendError(): number {
     if (this.domain === NetDomain.UNIX) return 0
-    return this.takeSoError()
+    return this.takeSoError() || this.takeReset()
   }
 
   peekSendError(): number {
-    return this.domain === NetDomain.UNIX ? 0 : this.soError
+    return this.domain === NetDomain.UNIX ? 0 : this.soError || this.unheardReset()
+  }
+
+  /**
+   * Take the error of a reset that this end's reader has yet to hear of. Only the send fails:
+   * receives end when `peerClosed` arrives, after the bytes sent before it.
+   */
+  private takeReset(): number {
+    const errno = this.unheardReset()
+    if (errno !== 0) this.resetTaken = true
+    return errno
+  }
+
+  private unheardReset(): number {
+    const { transport } = this
+    if (this.resetTaken || this.domain === NetDomain.UNIX || transport?.kind !== "loopback")
+      return 0
+    const status = transport.socket.unheardReset()
+    if (status === 0) return 0
+    return status === TCP_PIPE ? EPIPE : ECONNRESET
   }
 
   peekSoError(): number {
@@ -907,10 +927,9 @@ export class KernelSocketEndpoint {
    */
   private resetByPeer(): void {
     const tcp = this.domain !== NetDomain.UNIX
-    // A send that failed on this reset has already reported it.
     if (this.peerReset || (tcp && this.peerEnded && this.shutWr)) return
     this.peerReset = true
-    this.setSoError(tcp && this.peerEnded ? EPIPE : ECONNRESET)
+    if (!this.resetTaken) this.setSoError(tcp && this.peerEnded ? EPIPE : ECONNRESET)
   }
 
   /** Create an `OutboundSink` wired to this endpoint's shared receive queue and `SO_ERROR`. */
@@ -1205,13 +1224,7 @@ export class KernelSocketEndpoint {
       return { kind: SocketCallResult.Again }
     }
     if (written === TCP_NO_BUFFERS) return { kind: SocketCallResult.Error, errno: ENOBUFS }
-    const errno = written === TCP_PIPE ? EPIPE : ECONNRESET
-    // This send takes the reset's error, even if the reader has yet to hear of the reset.
-    if (written === TCP_RESET || (tcp && written === TCP_PIPE)) {
-      this.peerReset = true
-      this.notifyChange(SocketEpollBump.ALL)
-    }
-    if (written < 0) return { kind: SocketCallResult.Error, errno }
+    if (written < 0) return { kind: SocketCallResult.Error, errno: this.takeReset() || EPIPE }
     this.refreshEpollSlot()
     return { kind: SocketCallResult.Sent, count: written }
   }
