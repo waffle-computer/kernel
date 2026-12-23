@@ -190,7 +190,11 @@ function synthesizeCompanionModule(
 
 /** Throws a `RuntimeFileError` when the file is some other module. */
 export function checkCompanionDriver(file: DriverFile): void {
-  const memory = new WebAssembly.Memory({ initial: WAFFLIFY_INITIAL_PAGES })
+  // The driver takes no memory without a maximum. To begin it needs no more than this.
+  const memory = new WebAssembly.Memory({
+    initial: WAFFLIFY_INITIAL_PAGES,
+    maximum: WAFFLIFY_INITIAL_PAGES,
+  })
   instantiateDriver(file, memory, COMPANION_FUNCTIONS)
 }
 
