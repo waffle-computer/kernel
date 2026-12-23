@@ -26,8 +26,10 @@ export interface ClockQuestion {
 const STAY_MS = 1
 /** Questions while the page waits. */
 const ROUNDS = 16
-/** How often a Worker comes back to a page, or a computer, that had no time for it. */
-const VISITS = 4
+/** How often a Worker comes back to a page, or a computer, that had no time for it. On a busy one up to 37 were needed. */
+const VISITS = 64
+/** So long the page waits for one Worker in all. After that it still answers, but doesn't stay. */
+const PATIENCE_MS = 200
 /** Near enough: one step of the coarsest clock that a browser has. */
 const CLOSE_MS = 0.025
 
@@ -62,17 +64,19 @@ export function takePageClock(post: (question: ClockQuestion) => void): void {
     }
   }
   Atomics.store(turn, TURN, Turn.Done)
-  setShared(least, most)
+  // The way there takes about as long as the way back.
+  setShared((least + most) / 2)
 }
 
-/** Answers until the Worker knows enough, or doesn't come for a moment. A program may ask too, and gets no more than that. */
-function tellTime({ clock }: ClockQuestion): boolean {
+/** Answers until the Worker knows enough, or doesn't come for a moment. Whether it knows enough. */
+function tellTime({ clock }: ClockQuestion, mayStay: boolean): boolean {
   const turn = new Int32Array(clock)
   const time = new Float64Array(clock)
   for (let answers = 0; answers <= ROUNDS; answers++) {
     time[TIME] = sharedNow()
-    Atomics.store(turn, TURN, Turn.Answered)
+    Atomics.store(turn, TURN, mayStay ? Turn.Answered : Turn.Left)
     Atomics.notify(turn, TURN)
+    if (!mayStay) return false
     const end = now() + STAY_MS
     while (Atomics.load(turn, TURN) === (Turn.Answered as number) && now() < end);
     const seen = Atomics.compareExchange(turn, TURN, Turn.Answered, Turn.Left)
@@ -84,15 +88,17 @@ const isQuestion = (data: unknown): data is ClockQuestion =>
   (data as Partial<ClockQuestion> | undefined)?.clock instanceof SharedArrayBuffer
 
 /**
- * For a page that starts a Worker, before it listens to it itself. It hears no more of the Worker once that knows the
- * time, because there may be a program in it that nobody trusts.
+ * For a page that starts a Worker, before it listens to it itself. A program that nobody trusts can ask as well, and
+ * takes no more of the page's time than there is patience.
  */
 export function tellClock(worker: Worker): void {
-  let visits = VISITS
+  let patience = PATIENCE_MS
   const answer = (event: MessageEvent<unknown>): void => {
     if (!isQuestion(event.data)) return
     event.stopImmediatePropagation()
-    if (tellTime(event.data) || --visits === 0) worker.removeEventListener("message", answer)
+    const came = now()
+    if (tellTime(event.data, patience > 0)) worker.removeEventListener("message", answer)
+    patience -= now() - came
   }
   worker.addEventListener("message", answer)
 }

@@ -36,10 +36,10 @@ export const ofShared = (moment: number): number => moment - origin
 /** A moment of `now` on the shared clock. */
 export const toShared = (moment: number): number => moment + origin
 
-/** The shared clock said something from `least` to `most` when this agent began. */
-export function setShared(least: number, most: number): void {
-  origin = within(origin, least, most)
-  wallOrigin = origin
+/** What the shared clock said when this agent began. What the browser says about that may be wrong, so it counts for nothing here. */
+export function setShared(began: number): void {
+  origin = began
+  wallOrigin = began
   nextLook = -Infinity
 }
 

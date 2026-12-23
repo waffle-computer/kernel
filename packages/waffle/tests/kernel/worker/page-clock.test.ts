@@ -27,9 +27,9 @@ test("a Worker whose clock is wrong gets the page's", async () => {
   expect(told.wall).toBeGreaterThan(from.wall - DATE_MS)
   expect(told.wall).toBeLessThan(Date.now() + DATE_MS)
 })
-test("a program that asks without an end does not hold the page up", async () => {
-  const answers = await new Promise<number>((resolve) => {
+test("a program that asks without an end is not waited for any more after a while", async () => {
+  const answersToLast = await new Promise<number>((resolve) => {
     start(new URL("./greedy-clock.ts", import.meta.url)).onmessage = ({ data }) => resolve(data)
   })
-  expect(answers).toBeGreaterThan(0)
+  expect(answersToLast).toBe(1)
 })
