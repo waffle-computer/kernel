@@ -121,11 +121,11 @@ test("a command ends by kill, by a signal and by its deadline", async () => {
   const third = await runtime.run("/bin/sleep", [], { deadlineMs: 20 })
   expect(third.stopRequested).toBe("deadline")
 })
-test("a kill also ends a child that was born after it", async () => {
+test("nobody is left after a kill in the middle of a fork", async () => {
   const { runtime, started } = make()
   const running = runtime.spawn("/bin/fork")
   while (started.length === 0) await Bun.sleep(1)
-  // The child holds the output open, so the result comes only when it is gone too.
+  // A child would hold the output open, and then the result would never come.
   expect(await running.kill()).toMatchObject({ exit: { code: KILL }, stopRequested: "kill" })
 })
 test("a command that is killed at once has started nothing", async () => {

@@ -23,7 +23,6 @@ import {
   P,
   PROC_BASE,
   ROOT_INO,
-  Signal,
   Task,
   USER,
   WaitFor,
@@ -45,9 +44,6 @@ const WASM = [0, 0x61, 0x73, 0x6d]
 const EMPTY = new Uint8Array(0)
 /** Whoever has the lock for longer never gives it back. */
 const LOCK_LIMIT_MS = 1_000
-/** How soon to look whether killed programs are gone, and how seldom at last. */
-const FIRST_LOOK_MS = 1
-const LAST_LOOK_MS = 250
 
 export class KernelError extends Error {
   constructor(
@@ -266,14 +262,6 @@ export class PageProcess {
   signalGroup(pid: number, signal: number): Promise<number> {
     return this.change(() => this.kernel.killGroup(pid, signal))
   }
-  /**
-   * Kills them, and looks until nobody is left. A program that was just killed can still finish a fork, and its child knows
-   * nothing of the signal. Then somebody would go on for ever, with the command's output open.
-   */
-  async endGroup(pid: number): Promise<void> {
-    for (let ms = FIRST_LOOK_MS; (await this.signalGroup(pid, Signal.KILL)) >= 0; ms = next(ms))
-      await new Promise((resolve) => setTimeout(resolve, ms))
-  }
   /** Kills all programs of the system, whoever started them. */
   async endPrograms(): Promise<void> {
     const { kernel } = this
@@ -390,7 +378,6 @@ export class PageProcess {
   }
 }
 
-const next = (ms: number): number => Math.min(LAST_LOOK_MS, 2 * ms)
 const rowOf = (slot: number): number => PROC_BASE + slot * P.WORDS
 /** A result that isn't an errno. */
 function must(result: number, what: string): number {

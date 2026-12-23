@@ -41,7 +41,7 @@ export interface FakeProgram {
   isClosed(fd: number): boolean
   /** Never settles. Only a signal ends the program. */
   sleep(): Promise<never>
-  /** Does the same, but has a child once it was killed, which sleeps too. A real program can be in the middle of a fork then. */
+  /** Does the same, but tries to have a child once it was killed, which would sleep too. A real program can be in the middle of a fork then. */
   sleepAndFork(): Promise<never>
 }
 /** Answers its exit code. */
@@ -135,7 +135,7 @@ class FakeWorker {
           return await this.sleep(slot)
         } finally {
           const child = kernel.fork(slot)
-          void this.play(child, () => this.sleep(child))
+          if (child >= 0) void this.play(child, () => this.sleep(child))
         }
       },
     }
