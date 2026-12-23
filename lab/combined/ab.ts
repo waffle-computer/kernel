@@ -3,10 +3,11 @@
  * Usage: bun ab.ts ENGINE OUT.jsonl SECONDS NAME=DIRECTORY... where `freeze.ts` has built each directory. All versions run
  * in the same browser with the same settings. AB_CASES names some of the cases, AB_BOOT gives boot options, and a version
  * that AB_PLAYWRIGHT names keeps the settings of Playwright's Firefox. The last two cases need the page of `terminals` and
- * its programs, see `freeze.ts`, and run only when AB_CASES names them.
+ * its programs, see `freeze.ts`, and run only when AB_CASES names them. A side called `typescript` or `rust` takes that core.
  */
 import { appendFileSync } from "node:fs"
 import { loadavg } from "node:os"
+import { Core } from "../core-rust/core.ts"
 import { type Engine, type Lab, openLab } from "./browsers.ts"
 import { ADDED_GUESTS } from "./places.ts"
 import { PROMPT } from "../terminals/talk.ts"
@@ -15,6 +16,7 @@ const [engine, out, seconds, ...named] = process.argv.slice(2) as [Engine, strin
 interface Result { readonly out: string; readonly err: string; readonly ms: number }
 interface Side { readonly name: string; readonly lab: Lab; readonly commit: string; readonly samples: Map<string, number[]> }
 
+const CORES: ReadonlySet<string> = new Set(["typescript", Core.RUST])
 /** Prompts without a rest, before anything counts. */
 const WARMING = 150
 const LOOP_SAMPLES = 3
@@ -112,7 +114,7 @@ async function open(argument: string): Promise<Side> {
   process.env.LAB_FIREFOX = process.env.AB_PLAYWRIGHT === name ? "playwright" : ""
   const lab = await openLab(engine, { dist: `${directory}/dist`, programs: `${directory}/programs` })
   // Without the lab's test programs, which older versions lack.
-  await lab.call("boot", { guests: ADDED_GUESTS, ...JSON.parse(process.env.AB_BOOT ?? `{"host":{"spread":"none"}}`) })
+  await lab.call("boot", { guests: ADDED_GUESTS, core: CORES.has(name) ? name : undefined, ...JSON.parse(process.env.AB_BOOT ?? `{"host":{"spread":"none"}}`) })
   await lab.call("preload", ["dash", "clear", "cat", "wc", "echo", "cp", "rm", "ls", "head"])
   const side = { name, lab, commit: (await Bun.file(`${directory}/commit.txt`).text()).trim(), samples: new Map<string, number[]>() }
   await script(side, `mkdir /tmp/many; i=0; while [ $i -lt ${COPIED} ]; do echo hello >/tmp/many/$i; i=$((i+1)); done; echo $i`, `${COPIED}\n`)
