@@ -19,6 +19,8 @@ import {
   PIPE_BASE,
   PROC_BASE,
   WOULD_BLOCK,
+  type Settled,
+  type UnderLock,
   Ctl,
   EpollBit,
   type Epolls,
@@ -133,11 +135,9 @@ export class Outside {
   }
   static async start(kernel: Kernel): Promise<Outside> {
     const { sockets, epolls } = addedTo(kernel)
-    await kernel.lockAsync()
-    const slot = kernel.createHost(kernel.worker)
+    const slot = await kernel.whenTaken(() => kernel.createHost(kernel.worker))
     if (slot === NONE) throw new SocketError(Errno.AGAIN)
-    await kernel.lockAsync()
-    const epoll = epolls.create(slot, true)
+    const epoll = await kernel.whenTaken(() => epolls.create(slot, true))
     if (epoll < 0) throw new SocketError(-epoll)
     return new Outside(kernel, sockets, epolls, slot, epoll)
   }
@@ -148,7 +148,7 @@ export class Outside {
     this.lookout.stop()
     const all = Array.from(this.open.values())
     this.open.clear()
-    await this.locked(() => this.kernel.end(this.slot, 0))
+    await this.kernel.whenTaken(() => this.kernel.end(this.slot, 0))
     for (const connection of all) connection.tell()
     this.goOn()
   }
@@ -156,24 +156,14 @@ export class Outside {
   // The tables. The page may not sleep, so it waits for the lock in its own way.
 
   /** `work` uses the tables, usually to make one change, and is done with them when it returns. */
-  call<T>(work: () => T): Promise<T> {
-    return this.locked(() => {
+  call<T>(work: UnderLock<T>): Promise<T> {
+    return this.kernel.whenTaken(() => {
       if (this.isStopped) throw new SocketError(Errno.BADF)
       return work()
     })
   }
-  private async locked<T>(work: () => T): Promise<T> {
-    const { mutex } = this.kernel
-    if (!mutex.tryTake()) await this.kernel.lockAsync()
-    try {
-      return work()
-    } finally {
-      // Each change gives the lock back. There may have been none.
-      if (mutex.held()) this.kernel.commit()
-    }
-  }
   /** The same for the open file of a connection, as long as it has one. Its descriptor may belong to another one later. */
-  on<T>(connection: Connection, work: (file: number) => T): Promise<T> {
+  on<T>(connection: Connection, work: (file: number) => Settled<T>): Promise<T> {
     return this.call(() => {
       if (this.open.get(connection.fd) !== connection) throw new SocketError(Errno.BADF)
       return work(this.kernel.file(this.slot, connection.fd))

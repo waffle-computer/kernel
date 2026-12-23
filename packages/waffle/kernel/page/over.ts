@@ -54,9 +54,8 @@ function outcomeOf(kernel: Kernel): Outcome {
 }
 /** Ends a system whose process number 1 does not do it. */
 export async function stopByForce(kernel: Kernel): Promise<void> {
-  if (!(await kernel.mutex.takeAsync(LOCK_LIMIT_MS))) throw new Error("the lock stays taken")
-  // The update takes the lock as it is.
-  kernel.update(() => forceStop(kernel))
+  const isStopped = await kernel.whenTaken(() => (forceStop(kernel), true), LOCK_LIMIT_MS)
+  if (!isStopped) throw new Error("the lock stays taken")
 }
 async function change(kernel: Kernel, seen: number): Promise<void> {
   await changeOrLook(kernel.words, G.OverWake, seen, LOOK_MS)
@@ -79,6 +78,6 @@ export async function whenOver(kernel: Kernel, patienceMs = PATIENCE_MS): Promis
     await change(kernel, seen)
     if (Atomics.load(words, G.OverWake) !== seen) continue
     // Nobody left for a while. Perhaps the Worker that ended everybody was ended itself before it was through.
-    if (await kernel.mutex.takeAsync(LOCK_LIMIT_MS)) kernel.update(() => endEverybody(kernel))
+    await kernel.whenTaken(() => endEverybody(kernel), LOCK_LIMIT_MS)
   }
 }

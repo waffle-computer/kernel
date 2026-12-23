@@ -3,6 +3,7 @@ import { dlopen, FFIType } from "bun:ffi"
 import { open, readdir } from "node:fs/promises"
 import { basename, join } from "node:path"
 import type { BrowserContext, Page } from "playwright"
+import { CHECKED, noteMisuse } from "./checked.ts"
 
 const BROWSERS = process.env.PLAYWRIGHT_BROWSERS_PATH ?? "/work/cache/ms-playwright"
 /** A list made by `tree-list.ts`. */
@@ -21,7 +22,7 @@ async function bundle(page: string): Promise<Map<string, Uint8Array>> {
   const bench = join(import.meta.dir, "src/bench")
   const wanted = (f: string): boolean => f === `${page}-page.ts` || (f.endsWith("-worker.ts") && (f.startsWith(`${page}-`) || f.startsWith("lab-")))
   const entrypoints = (await readdir(bench)).filter(wanted).map((f) => join(bench, f))
-  const built = await Bun.build({ entrypoints, target: "browser", format: "esm", minify: true })
+  const built = await Bun.build({ entrypoints, target: "browser", format: "esm", minify: true, define: CHECKED })
   if (!built.success) throw new AggregateError(built.logs, "bundle")
   return new Map(await Promise.all(built.outputs.map(async (o) => [`/${basename(o.path)}`, new Uint8Array(await o.arrayBuffer())] as const)))
 }
@@ -148,7 +149,10 @@ export async function limitChromium(context: BrowserContext, tab: Page, origin: 
 export async function openLab(context: BrowserContext, url: string, log: string[]): Promise<Page> {
   const tab = context.pages()[0] ?? (await context.newPage())
   tab.on("console", (m) => { if (log.length < 50) log.push(m.text().slice(0, 500)) })
-  tab.on("pageerror", (e) => log.push(`pageerror ${e.message}`))
+  tab.on("pageerror", (e) => {
+    noteMisuse(e.message)
+    log.push(`pageerror ${e.message}`)
+  })
   await tab.goto(url)
   await tab.waitForFunction("typeof lab === 'function'", undefined, { timeout: 20_000 })
   return tab

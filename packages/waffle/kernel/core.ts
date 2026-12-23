@@ -99,7 +99,7 @@ export {
   PAGE_WORDS,
   ROOM_TRIES,
 } from "../../../lab/files/src/shared/layout.ts"
-export { SharedLock } from "../../../lab/files/src/shared/lock.ts"
+export { type Settled, SharedLock, type UnderLock } from "../../../lab/files/src/shared/lock.ts"
 export { MemoryPages } from "../../../lab/files/src/shared/memory-pages.ts"
 export { MemoryPlaces } from "../../../lab/files/src/shared/memory-places.ts"
 export { mountRow } from "../../../lab/files/src/shared/mounts.ts"

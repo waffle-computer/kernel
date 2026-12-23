@@ -39,13 +39,16 @@ export class Undertaker {
     const started = performance.now()
     let gone = false
     void target.gone.then(() => (gone = true))
-    if (!(await kernel.mutex.takeAsync(LOCK_LIMIT_MS, () => gone))) {
+    const overMs = await kernel.whenTaken(
+      () => (kernel.condemn(number), performance.now() - started),
+      LOCK_LIMIT_MS,
+      () => gone,
+    )
+    if (overMs === undefined) {
       // Perhaps this very Worker has the lock, and stands still or has just ended by itself. Then its end is the way to get it.
       target.worker.terminate()
       return this.find(target)
     }
-    kernel.condemn(number)
-    const overMs = performance.now() - started
     target.worker.terminate()
     while (!gone) {
       if (this.isOver) return { held: false, undone: 0, overMs, goneMs: Infinity }
@@ -65,16 +68,12 @@ export class Undertaker {
     const { kernel, files } = this
     const { heldLock, undone } = await kernel.recover(number)
     for (const handle of files.orphansOf(number)) {
-      await this.lock()
-      files.close(handle)
+      const errno = await kernel.whenTaken(() => files.close(handle), LOCK_LIMIT_MS)
+      if (errno === undefined) throw new Error("the lock stays taken")
     }
     const over = overMs ?? performance.now() - started
     await kernel.revive(number)
     return { held: heldLock, undone, overMs: over, goneMs: performance.now() - started }
-  }
-  /** The next update of the page takes the lock as it is. */
-  private async lock(): Promise<void> {
-    if (!(await this.kernel.mutex.takeAsync(LOCK_LIMIT_MS))) throw new Error("the lock stays taken")
   }
 
   /** The disk Worker is gone. Nothing is saved any more, and whoever waits for it is told so. */

@@ -3,6 +3,7 @@ import { mkdir, mkdtemp, readdir, readFile, rm } from "node:fs/promises"
 import { resolve } from "node:path"
 import type { BunPlugin } from "bun"
 import type { BrowserContext, CDPSession, Page } from "playwright"
+import { CHECKED, noteMisuse } from "../files/checked.ts"
 import { ENGINES, type Engine, type LaunchOptions, PLAYWRIGHT, settingsOf, WHOLE_CHROMIUM } from "../home/browsers.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import { ADDED_GUESTS, BUN_SOURCE, GUESTS, PROGRAMS, SCRATCH, WAFFLIFY } from "./places.ts"
@@ -54,10 +55,11 @@ async function ownOf(entries: string, name: string): Promise<string | undefined>
   const path = `${entries}/${name}.ts`
   return (await Bun.file(path).exists()) ? path : undefined
 }
-export async function buildInto(out: string, guests: readonly string[] = GUEST_NAMES.concat(ADDED_GUESTS), entries = HERE): Promise<void> {
-  for (const [name, path] of Object.entries(ENTRIES)) await buildOne(`${entries}/${path}`, out, name)
-  for (const [name, path] of Object.entries(SHARED_ENTRIES)) await buildOne(await ownOf(entries, name) ?? `${HERE}/${path}`, out, name)
-  if (guests.includes(BUN)) await buildOne(`${HERE}/../threads/lane/bun/adapter.ts`, out, BUN_ADAPTER)
+/** `define` is `CHECKED` for a test, and nothing for a timing. */
+export async function buildInto(out: string, guests: readonly string[] = GUEST_NAMES.concat(ADDED_GUESTS), entries = HERE, define: Record<string, string> = {}): Promise<void> {
+  for (const [name, path] of Object.entries(ENTRIES)) await buildOne(`${entries}/${path}`, out, name, define)
+  for (const [name, path] of Object.entries(SHARED_ENTRIES)) await buildOne(await ownOf(entries, name) ?? `${HERE}/${path}`, out, name, define)
+  if (guests.includes(BUN)) await buildOne(`${HERE}/../threads/lane/bun/adapter.ts`, out, BUN_ADAPTER, define)
   await Bun.write(`${out}/wafflify.wasm`, Bun.file(WAFFLIFY))
   for (const name of guests) await Bun.write(`${out}/${name}.wasm`, Bun.file(`${GUESTS}/${name}.wasm`))
 }
@@ -71,8 +73,8 @@ const bunSource: BunPlugin = {
     build.onResolve({ filter: /^waffle\/adapter\/worker$/ }, () => ({ path: resolve(HERE, "../../packages/waffle/core/memory-views.ts") }))
   },
 }
-async function buildOne(path: string, out: string, name: string): Promise<void> {
-  const built = await Bun.build({ entrypoints: [path], plugins: [bunSource], outdir: out, naming: `${name}.[ext]`, target: "browser", format: "esm" })
+async function buildOne(path: string, out: string, name: string, define: Record<string, string>): Promise<void> {
+  const built = await Bun.build({ entrypoints: [path], define, plugins: [bunSource], outdir: out, naming: `${name}.[ext]`, target: "browser", format: "esm" })
   if (!built.success) throw new Error(built.logs.join("\n"))
 }
 
@@ -81,7 +83,7 @@ export async function openLab(engine: Engine, { whole = false, dist: made = proc
   const scratch = await mkdtemp(`${SCRATCH}/wc-`)
   const dist = made ?? `${scratch}/dist`
   const guests = GUEST_NAMES.concat(ADDED_GUESTS, added)
-  if (!made) await buildInto(dist, guests, entries)
+  if (!made) await buildInto(dist, guests, entries, CHECKED)
   const files = new Set(Object.keys(ENTRIES).concat(Object.keys(SHARED_ENTRIES)).map((name) => `${name}.js`).concat("wafflify.wasm", `${BUN_ADAPTER}.js`, guests.map((name) => `${name}.wasm`)))
   const server = Bun.serve({
     port: 0,
@@ -109,7 +111,10 @@ export async function openLab(engine: Engine, { whole = false, dist: made = proc
   const launch = (): Promise<BrowserContext> => playwright[engine].launchPersistentContext(profile, { headless: true, executablePath: ENGINES[engine], ...settingsOf(engine), ...options, ...command })
   const open = async (): Promise<Page> => {
     const opened = await context.newPage()
-    opened.on("pageerror", (error: Error) => console.error(engine, "page error", error.message))
+    opened.on("pageerror", (error: Error) => {
+      noteMisuse(error.message)
+      console.error(engine, "page error", error.message)
+    })
     opened.on("console", (message: { text(): string }) => console.error(engine, "console", message.text()))
     return opened
   }

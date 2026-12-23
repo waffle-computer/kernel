@@ -143,6 +143,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
    * the lock second, so one of the two sees the other. That needs an atomic load here.
    */
   function drop(): void {
+    kernel.mutex.mustHold()
     if ((Atomics.exchange(words, HEAD + Head.LOCK, 0) & LOCK_WAITERS) !== 0) Atomics.notify(words, HEAD + Head.LOCK, 1)
     if (Atomics.load(words, G.Notes) !== 0) kernel.mutex.onDropped?.()
   }

@@ -8,7 +8,7 @@ import {
   OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
 import { isSaved } from "./disk-state.ts"
-import { SharedLock } from "./lock.ts"
+import { SharedLock, type UnderLock } from "./lock.ts"
 import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
 import { mountRow } from "./mounts.ts"
 import { sleep } from "./sleep.ts"
@@ -204,6 +204,21 @@ export class SharedStore implements Store {
   /** Take the lock. A change that a throw of this Worker left open is undone or finished first. */
   protected enter(): void {
     if (this.lock.take()) this.repair()
+  }
+  /**
+   * For a page, which may not sleep: runs `work` as soon as the lock is free, in the same step, see `SharedLock.whenTaken`.
+   * Afterwards the lock is free, whatever `work` did.
+   */
+  whenTaken<T>(work: UnderLock<T>): Promise<T>
+  whenTaken<T>(work: UnderLock<T>, limitMs?: number): Promise<T | undefined>
+  whenTaken<T>(work: UnderLock<T>, limitMs?: number): Promise<T | undefined> {
+    return this.lock.whenTaken(() => {
+      try {
+        return work()
+      } finally {
+        this.rollback()
+      }
+    }, limitMs)
   }
   /** How often a call that threw left a change open. */
   repairs = 0
@@ -1174,13 +1189,10 @@ export class SharedStore implements Store {
     }
   }
   async reapLater(): Promise<void> {
-    while (this.mayReap) {
-      await this.lock.takeAsync()
-      this.reapLocked()
-    }
+    while (this.mayReap) await this.lock.whenTaken(() => this.reapLocked())
   }
   /** One step of it by a caller that has the lock already, and gives it back. */
-  reapLocked(): void {
+  private reapLocked(): void {
     this.reapStep()
     this.tellIfChanged()
     this.lock.drop()
