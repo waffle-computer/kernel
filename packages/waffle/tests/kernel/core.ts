@@ -31,6 +31,7 @@ export {
   stayBit,
   stayWord,
 } from "../../../../lab/files/src/shared/layout.ts"
+export { LockTaken } from "../../../../lab/files/src/shared/lock.ts"
 export { MORE } from "../../../../lab/files/src/shared/shared-store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
 export { STARTED_FIELDS } from "../../../../lab/late/commands.ts"

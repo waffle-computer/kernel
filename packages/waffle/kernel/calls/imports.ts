@@ -3,7 +3,7 @@
  * pipe in several pieces is one write, directories are listed straight into the guest, and files can be synced.
  * Five calls come from `core/`.
  */
-import { BLOCK, GONE } from "../abi/calls.ts"
+import { BLOCK, type Calls, GONE } from "../abi/calls.ts"
 import { follow, SLOW } from "../abi/gate.ts"
 import { GOES_ON, type GuestImport, makeImports } from "../abi/imports.ts"
 import { MOST_AT_ONCE } from "../abi/results.ts"
@@ -20,6 +20,7 @@ import {
   EINTR,
   EINVAL,
   type Guest,
+  type GuestMemory,
   MOST_PIECES,
   Whence,
   writeByteString,
@@ -54,25 +55,26 @@ function bound(
 /** Only a program that asks for it can have more than one thread. */
 const SPAWNS = "thread-spawn"
 
-const IOVEC_BYTES = 8
 const DIRENT_BYTES = 24
 /** Listing so many bytes takes as long as a short call. */
 const LISTED_PER_CALL = 128
 /** Reused for writes in pieces. Nothing in it outlives the call, and nobody gets more of it than the call has put there. */
 const joined = new Uint8Array(PIPE_BUF)
-/** A list of pieces as a call has read it: the address and the length of each. */
-const pieces = new DataView(new ArrayBuffer(MOST_PIECES * IOVEC_BYTES))
 
+/** `raw` is for the calls of the core only. All others see its memory as a `GuestMemory`. */
 export function makeGuestImports(
   wanted: readonly GuestImport[],
   seat: Seat<Task>,
-  guest: Guest,
+  raw: Guest,
   calls: CombinedCalls,
   given: Placement<Task>,
 ): WebAssembly.Imports {
+  const guest: GuestMemory = raw
+  /** The two calls that memory of the program is lent to. */
+  const io: Pick<Calls<Task>, "read" | "write"> = calls
   seat.notes.push(calls.noteOf(seat))
   const placement = wanted.some(({ name }) => name === SPAWNS) ? holding(given, seat, calls) : given
-  const five = fiveCalls(calls, seat, guest)
+  const five = fiveCalls(calls, seat, raw)
   const imports = makeImports(wanted, seat, guest, calls, placement) as Record<
     string,
     Record<string, WebAssembly.ImportValue>
@@ -80,44 +82,35 @@ export function makeGuestImports(
   const code = (result: number): number =>
     result < 0 && result !== BLOCK && result !== GONE ? -result : result
 
-  /** Copies a list that is looked at more than once, see `Guest`. */
-  function keepPieces(iovs: number, count: number): void {
-    const { view } = guest
-    for (let at = 0; at < count * IOVEC_BYTES; at += 4)
-      pieces.setUint32(at, view.getUint32(iovs + at, true), true)
-  }
   /** Whether a pipe must take these pieces as one write. */
-  function isShort(count: number): boolean {
+  function isShort(pieces: Uint32Array, count: number): boolean {
     let total = 0
     let used = 0
     for (let i = 0; i < count; i++) {
-      const length = pieces.getUint32(i * IOVEC_BYTES + 4, true)
+      const length = pieces[i * 2 + 1]!
       total += length
       if (length > 0) used++
     }
     return used > 1 && total <= PIPE_BUF
   }
   /** Copies the pieces to `joined`, and answers how many bytes that were, or -1 when one is not in memory. */
-  function gather(count: number): number {
-    const { bytes } = guest
+  function gather(pieces: Uint32Array, count: number): number {
     let at = 0
     for (let i = 0; i < count; i++) {
-      const from = pieces.getUint32(i * IOVEC_BYTES, true)
-      const length = pieces.getUint32(i * IOVEC_BYTES + 4, true)
-      if (!guest.holds(from, length)) return -1
-      joined.set(bytes.subarray(from, from + length), at)
+      const length = pieces[i * 2 + 1]!
+      if (!guest.copyTo(joined, at, pieces[i * 2]!, length)) return -1
       at += length
     }
     return at
   }
   function write(fd: number, iovs: number, count: number, out: number): number {
-    iovs >>>= 0
     if (count >>> 0 > MOST_PIECES) return EINVAL
-    if (!guest.holds(iovs, count * IOVEC_BYTES)) return endWrite(out, EFAULT)
-    if (count < 2 || seat.progress > 0) return scattered(fd, guest.view, iovs, count, out)
-    keepPieces(iovs, count)
-    if (!isShort(count) || !calls.isPipe(seat.proc, fd)) return scattered(fd, pieces, 0, count, out)
-    const total = gather(count)
+    const pieces = guest.pieces(iovs >>> 0, count)
+    if (!pieces) return endWrite(out, EFAULT)
+    if (count < 2 || seat.progress > 0) return scattered(fd, pieces, count, out)
+    if (!isShort(pieces, count) || !calls.isPipe(seat.proc, fd))
+      return scattered(fd, pieces, count, out)
+    const total = gather(pieces, count)
     if (total < 0) return EFAULT
     const n = calls.write(seat.proc, fd, joined.subarray(0, total))
     if (n < 0) return code(n)
@@ -125,14 +118,14 @@ export function makeGuestImports(
     return 0
   }
   /**
-   * As in `abi/imports.ts`: each piece until it is all written, with what was moved kept on the seat. The list is at `iovs`
-   * in `list`, and each word of it is read once. After a wait it can be another one, also a shorter one than what was moved.
+   * As in `abi/imports.ts`: each piece until it is all written, with what was moved kept on the seat. After a wait the list can
+   * be another one, also a shorter one than what was moved.
    */
-  function scattered(fd: number, list: DataView, iovs: number, count: number, out: number): number {
+  function scattered(fd: number, pieces: Uint32Array, count: number, out: number): number {
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
-      const from = list.getUint32(iovs + i * IOVEC_BYTES, true)
-      const length = list.getUint32(iovs + i * IOVEC_BYTES + 4, true)
+      const from = pieces[i * 2]!
+      const length = pieces[i * 2 + 1]!
       if (skip >= length && (skip > 0 || count > 1)) {
         skip -= length
         continue
@@ -147,7 +140,7 @@ export function makeGuestImports(
   }
   function writeAll(fd: number, from: number, length: number, goesOn: boolean): number {
     for (let since = 0; ;) {
-      const n = calls.write(
+      const n = io.write(
         seat.proc,
         fd,
         guest.bytes.subarray(from, from + Math.min(length, MOST_AT_ONCE)),
@@ -225,7 +218,7 @@ export function makeGuestImports(
   const toOpen: SeldomWaits = { restart: Restart.SYS, interrupted: never }
   const added = Object.assign(
     {},
-    ...modules.imports.map((make) => make(seat, guest, calls)),
+    ...modules.imports.map((make) => make(seat, raw, calls)),
   ) as Readonly<Record<string, AddedImport>>
   /** An `open` that waits for another program does so in a second import, so all others cost a plain call. */
   function opening(
@@ -278,9 +271,9 @@ export function makeGuestImports(
         waits(0, () => calls.sync(seat.proc), Restart.NOINTR, never),
       ),
     "wasi_snapshot_preview1.fd_pread": () =>
-      placement.blocking(seat, movesAtPlace(seat, guest, calls).read),
+      placement.blocking(seat, movesAtPlace(seat, raw, calls).read),
     "wasi_snapshot_preview1.fd_pwrite": () =>
-      placement.blocking(seat, movesAtPlace(seat, guest, calls).write),
+      placement.blocking(seat, movesAtPlace(seat, raw, calls).write),
     "wasi_snapshot_preview1.fd_tell": () => plain("ii", tell),
     "wasi_snapshot_preview1.fd_readdir": () =>
       plain("iiiIi", readdir as WebAssembly.ImportValue, GOES_ON),

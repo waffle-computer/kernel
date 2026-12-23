@@ -138,6 +138,50 @@
           ]
         }
       },
+      // Calls see a program's memory as a `GuestMemory`, which has no way to look at a place twice by accident.
+      {
+        "files": ["packages/waffle/kernel/{abi,calls,lane,threads,worker}/**/*.ts"],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "regex": "^(\\.\\./)+lab/",
+                  "message": "Import the kernel's core from kernel/core.ts, and in tests from tests/kernel/core.ts."
+                },
+                {
+                  "regex": "/(guest|wire)\\.ts$",
+                  "importNames": ["Guest"],
+                  "message": "Take a GuestMemory. Only what moves whole memories, or hands them to the core, needs a Guest."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      // They make the memory's object, bind it, copy whole memories, or hand it to the core.
+      {
+        "files": [
+          "packages/waffle/kernel/abi/wire.ts",
+          "packages/waffle/kernel/calls/imports.ts",
+          "packages/waffle/kernel/lane/runner.ts",
+          "packages/waffle/kernel/worker/program.ts"
+        ],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "regex": "^(\\.\\./)+lab/",
+                  "message": "Import the kernel's core from kernel/core.ts, and in tests from tests/kernel/core.ts."
+                }
+              ]
+            }
+          ]
+        }
+      },
       {
         "files": [
           "packages/waffle/kernel/core.ts",
