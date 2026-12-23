@@ -86,7 +86,11 @@ static void writes(void) {
   open_pair();
   make_raw(slave, 1, 0);
   set_nonblocking(slave, 1);
-  int all = fill_up();
+  /* More than there is room for. */
+  static char many[1 << 18];
+  ssize_t first = write(slave, many, sizeof many);
+  printf("a part of it: %d\n", first > 0 && first < (ssize_t)sizeof many);
+  int all = (int)first + fill_up();
   const char *full = put(slave, "y");
   printf("full: %s, poll %s\n", full, events_of(slave, POLLOUT, 0));
   int read_back = 0;
