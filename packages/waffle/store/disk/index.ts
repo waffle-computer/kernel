@@ -47,6 +47,11 @@ export class Index implements Changes {
     return this.nextFile++
   }
 
+  /** Give files that come from now on numbers from `file` on. */
+  skipTo(file: number): void {
+    this.nextFile = file
+  }
+
   /** Make the records of a commit true, in this order. */
   apply(words: Int32Array, blocks: BlockChanges): void {
     this.blocks = blocks

@@ -115,7 +115,7 @@ test("a commit that a mount left out does not come back when the same contents a
   }
 })
 
-test("a damaged piece in the middle of the log is reported, not taken for its end", () => {
+test("a damaged piece in the middle of the log is not taken for its end: the volume opens and says what is missing", () => {
   const file = new MemoryFile()
   const { store, disk } = volume(file)
   const starts: number[] = []
@@ -127,9 +127,13 @@ test("a damaged piece in the middle of the log is reported, not taken for its en
   for (const [i, start] of starts.entries()) {
     const damaged = file.crashed(() => true)
     damaged.data[start + 40]! ^= 1
+    const opened = volume(damaged)
+    expect([1, 2, 3, 4, 5].map((n) => valueOf(opened.store, `/f${n}`))).toEqual(
+      [1, 2, 3, 4, 5].map((n) => (n <= i ? n : "none")),
+    )
     // Damage in the last commit looks like one that never arrived. Nobody can tell the two apart.
-    if (i === 4) expect(valueOf(volume(damaged).store, "/f5")).toBe("none")
-    else expect(() => volume(damaged)).toThrow("damaged")
+    if (i === 4) expect(opened.disk.loss).toBeUndefined()
+    else expect([opened.disk.loss?.place.group, opened.disk.loss?.seen]).toEqual([i, 5])
   }
 })
 

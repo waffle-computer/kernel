@@ -1,7 +1,11 @@
 /** What the test script can do in a tab. */
 import { GUEST_NAMES } from "../combined/guest-names.ts"
+import { MAX_WORKERS } from "../combined/kernel/layout.ts"
+import { Head } from "../files/src/shared/layout.ts"
 import { Tab, type TabOptions, TabState } from "./tab.ts"
 
+/** The number in the lock of a Worker that no tab ever starts, so nobody takes it for its own. */
+const LAST_WORKER = MAX_WORKERS
 let tab: Tab | undefined
 const began: Promise<string>[] = []
 const openedAt = Date.now()
@@ -45,6 +49,12 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** End the disk Worker in the middle of whatever it does. */
   async killDisk() {
     tab!.system!.disk!.terminate()
+  },
+  /** As if a program's Worker stood still for good in the middle of a change. */
+  async standStill() {
+    const { kernel, files } = tab!.system!
+    await kernel.mutex.takeAsync()
+    Atomics.store(files.w, Head.LOCK, LAST_WORKER)
   },
   async numbers() {
     return tab!.system!.diskNumbers()

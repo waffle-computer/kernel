@@ -241,7 +241,7 @@ export function checkDisk(store: SharedStore, disk: SharedDisk, others = 0): str
   })
   for (const block of disk.ownBlocks()) own(block, "names or metadata")
   if (disk.space.contents !== owners.size + ROOT_BLOCKS + others) say(`${disk.space.contents} blocks in use, want ${owners.size + ROOT_BLOCKS + others}`)
-  const logs = new Set(disk.log.segments)
+  const logs = disk.ownSegments()
   for (const block of owners.keys()) if (logs.has(Math.floor(block / SEGMENT_BLOCKS))) say(`block ${block} lies in a log`)
   if (disk.space.logs !== logs.size) say(`${disk.space.logs} segments with logs, want ${logs.size}`)
   for (const problem of disk.index.problems()) say(problem)

@@ -1,4 +1,5 @@
-import { DiskHold, type FileState, Head } from "../../kernel/core.ts"
+import { msAt } from "../time.ts"
+import { DiskHold, type FileState, Head, LossState } from "../../kernel/core.ts"
 
 /**
  * A tab that is hidden has to let go of the volume's file, so that another one can have it. Its programs live on. For
@@ -18,6 +19,16 @@ function tell(w: Int32Array, hold: number): void {
 /** Something happened that can mean that the site's data was cleared. The disk Worker finds out at once. */
 export function doubtFile(w: Int32Array): void {
   Atomics.add(w, Head.FILE_DOUBTS, 1)
+  wake(w)
+}
+/** Since when changes that were saved are missing, in ms since 1970, or undefined when none are. 0 when nothing is left. See `Loss`. */
+export function lostSince(w: Int32Array): number | undefined {
+  if (Atomics.load(w, Head.LOSS) === LossState.NONE) return undefined
+  return msAt(w, Head.LOSS_SINCE)
+}
+/** A person knows about that, and what was saved after the gap may go away. */
+export function forgetLoss(w: Int32Array): void {
+  Atomics.compareExchange(w, Head.LOSS, LossState.FOUND, LossState.SEEN)
   wake(w)
 }
 function wake(w: Int32Array): void {

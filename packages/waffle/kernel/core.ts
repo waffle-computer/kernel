@@ -90,6 +90,7 @@ export {
   type Layout,
   LoadField,
   LoadState,
+  LossState,
   MEMORY_PLACES,
   MountField,
   NO_CUT,
@@ -124,6 +125,7 @@ export {
   OpenFlag,
   ROOT_INO,
   SOURCE_WORDS,
+  type Stat as StoreStat,
   Time,
   newStat,
 } from "../../../lab/files/src/store.ts"

@@ -171,6 +171,23 @@ const CASES: Readonly<Record<string, (volume: string) => Promise<void>>> = {
     check("the first tab follows, and starts over on what the other wrote", right, { before, kept, between: between.state, story })
     await first.page.close()
   },
+  /** The same, and a Worker of the first tab never gives back the lock that its disk Worker wants. */
+  async "another tab wrote, and a Worker stands still"(volume) {
+    const [first, other] = [await open(volume), await open(volume)]
+    await record(first)
+    await first.call("hidden", true)
+    await until(other, "leading")
+    await sh(other, "echo from the other tab >other")
+    // The program waits for the disk by now, so the disk Worker wants to wake it.
+    await first.call("standStill")
+    await other.page.close()
+    await first.call("hidden", false)
+    await until(first, "leading")
+    const { out } = await sh(first, "cat other")
+    const { story } = await state(first)
+    check("a tab starts over although a Worker of its old system has the lock for good", out.startsWith("from") && story.length === 2, { out, story })
+    await first.page.close()
+  },
   /** Both tabs come back once. The second one only looked before, so what it has in memory is older than the first one's file. */
   async "a tab that only looked comes back later"(volume) {
     const [first, saw] = [await open(volume), await open(volume)]

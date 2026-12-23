@@ -1,6 +1,6 @@
 /** One case for each thing the five calls must get right, with the answer written down. */
 import { EACCES, EBADF, EFAULT, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_CHAR, FT_DIR, Open, Signal } from "../../abi/wire.ts"
-import { Head } from "../../files/src/shared/layout.ts"
+import { HandleField as H, Head, InodeField as I } from "../../files/src/shared/layout.ts"
 import { Errno as StoreErrno, FileType, ROOT_INO } from "../../files/src/store.ts"
 import { GONE } from "../../abi/calls.ts"
 import { Volumes } from "../../late/volumes.ts"
@@ -10,7 +10,7 @@ import { Disposition } from "../kernel/kernel.ts"
 import { Errno, F, FD_CLOEXEC, FileKind, Kept, MAX_FDS, MAX_FILES, P } from "../kernel/layout.ts"
 import { DEVICE_LINKS } from "../system-image.ts"
 import { DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES, StatHas } from "./five.ts"
-import { AT_CWD, broken, LONG, makeWorld, maskIn, newTask, newWorker, OTHER, TOOL, USERS, type World } from "./world.ts"
+import { allWritten, AT_CWD, broken, LONG, makeWorld, maskIn, newTask, newWorker, OTHER, TOOL, USERS, type World } from "./world.ts"
 
 const PATH_AT = 4096
 const OUT_AT = 512
@@ -462,6 +462,18 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     h.equal("close", five.close(write), 0)
     h.equal("close", five.close(20), 0)
     h.equal("the pipe is gone", kernel.counts().pipes, 0)
+  },
+  // The disk Worker takes its inode back, which has to be on the list of what the disk lacks for that.
+  "close the last of a file whose name has left memory"(h) {
+    const { at, five, files: { w } } = h.world
+    allWritten(h.world)
+    h.equal("open", h.open("/open/a"), 0)
+    const inode = at.inode + w[at.handle + h.row(0, F.Object) * H.WORDS + H.INODE]! * I.WORDS
+    const named = w[inode + I.NAMED]!
+    w[inode + I.NAMED] = 0
+    h.equal("close", five.close(0), 0)
+    h.equal("is on the list", w[inode + I.DIRTY] !== 0, h.durable)
+    w[inode + I.NAMED] = named
   },
   "close, and the last of an unlinked file"(h) {
     const { five, files, kernel } = h.world

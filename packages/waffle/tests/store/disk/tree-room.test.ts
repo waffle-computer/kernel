@@ -169,3 +169,31 @@ test("a full volume takes changes without end, also when every opening lives for
   for (let turn = 0; turn < 3000; turn++) renameAndSave(mounted(file), turn)
   expectWhole(file)
 }, 60_000)
+
+/** Nothing here crashes, so what was saved need not be copied with every flush. */
+class PlainFile extends MemoryFile {
+  override flush(): void {
+    this.flushes++
+  }
+}
+test("the log does not grow without end when every opening ends after two commits", () => {
+  const file = new PlainFile()
+  const names = Array.from({ length: 2000 }, (_, i) => `/${i}`)
+  const change = ({ store, disk }: ReturnType<typeof mounted>, mode: number): void => {
+    for (const name of names) expect(store.chmod(ROOT_INO, name, mode)).toBe(0)
+    expect(disk.commit()).toBe(0)
+  }
+  const { store, disk } = mounted(file)
+  for (const name of names) store.close(store.open(ROOT_INO, name, NEW, 0o644))
+  expect(disk.commit()).toBe(0)
+  let longest = 0
+  for (let opening = 0; opening < 150; opening++) {
+    const volume = mounted(file)
+    change(volume, 0o600)
+    while (volume.disk.step());
+    change(volume, 0o644)
+    longest = Math.max(longest, volume.disk.log.segments.length)
+  }
+  // More than 25 MiB were written.
+  expect([longest > 16, longest < 24]).toEqual([true, true])
+}, 60_000)

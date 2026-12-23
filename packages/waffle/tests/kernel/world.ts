@@ -5,6 +5,7 @@ import { Guest } from "../../kernel/abi/wire.ts"
 import {
   check,
   DentryField as D,
+  END,
   HandleField as H,
   Head,
   InodeField as I,
@@ -527,4 +528,18 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
 }
 export function broken({ kernel, files }: World): string[] {
   return kernel.audit().concat(auditFiles(kernel, files), check(files))
+}
+/** As right after a commit: nothing is on the lists of what the disk lacks. Only where nothing was removed before. */
+export function allWritten({ words, at }: World): void {
+  const w = words.subarray(at.base)
+  const empty = (head: number, table: number, size: number, next: number): void => {
+    for (let row = w[head]!; row !== END;) {
+      const word = table + row * size + next
+      row = w[word]!
+      w[word] = 0
+    }
+    w[head] = END
+  }
+  empty(Head.DIRTY_INODES, at.inode, I.WORDS, I.DIRTY)
+  empty(Head.DIRTY_DENTRIES, at.dentry, D.WORDS, D.DIRTY)
 }

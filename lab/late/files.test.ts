@@ -94,3 +94,56 @@ test("a program that gets another version is the old one or the new one, whereve
   expect(seen[0]).toBeGreaterThan(5)
   expect(seen[1]).toBeGreaterThan(0)
 })
+
+const PROGRAM = "/program"
+const NEWER = SOURCE.map((word) => word + 100)
+const NEWER_SIZE = 77
+/** As after a revert to main's kernel, which brings a program's contents into the volume when it is first read. */
+function readBefore(): ReturnType<typeof fresh> {
+  const made = fresh()
+  expect(made.next.imageFile(PROGRAM, SOURCE, LENGTH)).toBe(0)
+  const found = newStat()
+  made.next.stat(ROOT_INO, PROGRAM, false, found)
+  expect(made.next.fillContents(found.row, SOURCE, BYTES)).toBe(0)
+  expect(made.next.isElsewhere(found.row)).toBe(false)
+  return { ...made, ino: found.row }
+}
+test("a program whose contents are here gets another version too, and is never a part of the old one", () => {
+  const free = fresh().next.w[Head.PAGES_LEFT]!
+  let old = 0
+  let isOver = false
+  for (let stop = 0; !isOver; stop += stop < 60 ? 1 : 97) {
+    const { dead, next, ino } = readBefore()
+    dead.stopAt = stop
+    try {
+      isOver = dead.imageFile(PROGRAM, NEWER, NEWER_SIZE) === 0
+    } catch (error) {
+      if (!(error instanceof Stopped)) throw error
+      next.recover(DEAD)
+    }
+    expect(check(next)).toEqual([])
+    const found = newStat()
+    next.stat(ROOT_INO, PROGRAM, false, found)
+    old += Number(!next.isElsewhere(ino))
+    if (next.isElsewhere(ino)) expect(next.sourceOf(ino)).toEqual(NEWER)
+    else expect(found.size).toBe(LENGTH)
+    expect(next.imageFile(PROGRAM, NEWER, NEWER_SIZE)).toBe(0)
+    next.stat(ROOT_INO, PROGRAM, false, found)
+    expect([found.size, next.sourceOf(ino)]).toEqual([NEWER_SIZE, NEWER])
+    // The hash of `/program` has a place of its own.
+    expect(free - next.w[Head.PAGES_LEFT]!).toBeLessThan(2)
+  }
+  expect(old).toBeGreaterThan(5)
+})
+
+test("a program that somebody has written to stays, whichever kernel brought its contents", () => {
+  const { next, ino } = readBefore()
+  const handle = next.open(ROOT_INO, PROGRAM, OpenFlag.WRITE, 0)
+  expect(next.write(handle, new Uint8Array([1]), 5)).toBe(1)
+  next.close(handle)
+  expect(next.imageFile(PROGRAM, NEWER, NEWER_SIZE)).toBe(0)
+  expect(next.isElsewhere(ino)).toBe(false)
+  const found = newStat()
+  next.stat(ROOT_INO, PROGRAM, false, found)
+  expect(found.size).toBe(LENGTH)
+})

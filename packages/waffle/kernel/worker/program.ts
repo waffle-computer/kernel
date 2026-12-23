@@ -188,13 +188,15 @@ export function adopt(
   program.module = module
 }
 
+/** The memories of programs. A test may give them one that changes while a call reads it. */
+export const guests = { make: (): Guest => new Guest() }
 export function makePlace(
   program: Pick<Program, "wanted">,
   calls: CombinedCalls,
   placement: Placement<Task>,
 ): Place {
   const seat = newSeat(undefined as unknown as Task)
-  const guest = new Guest()
+  const guest = guests.make()
   // The start function wakes the threads that wait for it. When the kernel calls it there are none, and no process yet.
   const wake = (address: number, count: number, offset: number): number =>
     host.calling ? 0 : calls.wakeAt(seat.proc, (address >>> 0) + (offset >>> 0), count >>> 0)

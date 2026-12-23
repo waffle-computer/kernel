@@ -80,6 +80,8 @@ export enum Head {
   NEXT_MEMORY_FILE = 329,
   /** Places of pages in the disk Worker's own memory that no file names any more, about. It looks for them now and then. */
   PLACES_LOST = 330,
+  /** A `LossState`, and the time of the latest change that is left, two words. */
+  LOSS = 331, LOSS_SINCE = 332,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 336,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
@@ -133,6 +135,14 @@ export const ROOM_TRIES = 64
 export const PLACES_LOST_LEAST = 256
 export const PLACES_LOST_SHARE = 1 / 8
 
+/** Whether the volume has lost commits that were saved. */
+export enum LossState {
+  NONE = 0,
+  /** The commits after them are kept until somebody says `SEEN`. */
+  FOUND = 1,
+  /** A person knows. The disk Worker gives up what it kept, and says `NONE`. */
+  SEEN = 2,
+}
 /** What a disk Worker is asked to do with the volume's file. */
 export enum DiskHold { KEEP = 0, LET_GO = 1 }
 export enum FileState {
@@ -217,7 +227,7 @@ export enum ModeFlag {
   NAMES_COME = 0x8000,
   /** On a directory: what is not here may be computed. Only the root of such a volume is an inode. */
   NAMES_COMPUTED = 0x4000,
-  /** On a file: the page made it for a program of its own. As long as the contents are not here, the page may change it or take it away. */
+  /** On a file: the page made it for a program of its own, and nobody has written to it since. So the page may change it, whether its contents are here or not. */
   OF_IMAGE = 0x2000,
 }
 /** From this number on a file is computed and has no inode. */

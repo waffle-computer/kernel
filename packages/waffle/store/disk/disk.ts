@@ -11,6 +11,7 @@ import {
   LOAD_ROOM,
   LoadField,
   LoadState,
+  LossState,
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
@@ -28,9 +29,10 @@ import { Damaged } from "./damage.ts"
 import { HandleLost } from "./disk-file.ts"
 import { Flag, NO_ERROR } from "./head-values.ts"
 import type { Index } from "./index.ts"
+import { type Kept, type Loss, writeLoss } from "./loss.ts"
 import { R, type Root } from "./root.ts"
 import type { LogPlace, SegmentLog } from "./segment-log.ts"
-import { NotWritten, SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
+import { NotWritten, reserveFor, SEGMENT, SEGMENT_BLOCKS, type Space } from "./space.ts"
 
 /** Bring the tree on disk up to date once the log has grown by this much. A mount reads at most about this much of it. */
 const CHECKPOINT_BYTES = 4 << 20
@@ -56,6 +58,12 @@ export interface Volume {
   /** Records that go with the first commit: what a crash left behind. */
   readonly leftovers: Int32Array
   readonly isNew: boolean
+  /** What is missing, and what is kept of the commits after that. */
+  readonly loss: Loss | undefined
+  readonly kept: Kept
+  /** This mount has found the gap, so the log cannot go on where it ends. The highest group that the file tells of. */
+  readonly hasGap: boolean
+  readonly highest: number
   /**
    * Write the root record and the last commit again, as they are in the file, and wipe the place of the next one. Then
    * write the contents again that these records name, which are not in the log yet.
@@ -68,6 +76,9 @@ export interface Volume {
  * went between two commits costs nothing. Contents go to free blocks and stay there; the log only gets names, metadata
  * and the places of contents with their checksums. Both are in one file, so one flush saves both, in any order: a
  * mount that finds the last group without its contents leaves that group out.
+ *
+ * Some systems do not keep the order of flushes in a power cut. When a commit in the middle is missing, the mount goes
+ * back to the one before it, and this goes on in a new place of the log.
  *
  * Names and metadata also are in a tree. It is changed in memory with every commit, and written now and then.
  */
@@ -111,6 +122,8 @@ export class SharedDisk {
     this.root = volume.root
     this.mapBlocks = volume.mapBlocks
     this.isOurs = volume.isNew
+    this.loss = volume.loss
+    this.mustStartOver = volume.hasGap
     this.leftovers = volume.leftovers
     this.names = new NameCache(
       this.w,
@@ -124,6 +137,52 @@ export class SharedDisk {
     this.cache = new PageCache(this.w, at, this.locked, this.space.file, this.index, this.memory)
     this.refuse(this.makeSure())
     this.tellClean()
+    this.tellLoss()
+  }
+
+  // ---- What the disk has lost ----
+
+  /** Commits that were saved are missing, and nobody has said yet that they know. */
+  loss: Loss | undefined
+  private mustStartOver: boolean
+  private tellLoss(): void {
+    this.w.set(this.loss?.since ?? [0, 0], Head.LOSS_SINCE)
+    Atomics.store(this.w, Head.LOSS, this.loss ? LossState.FOUND : LossState.NONE)
+  }
+
+  /**
+   * A person knows what is missing and does not want the commits after the gap. Their room is free from now on. The next
+   * commit takes the note out of the root record. Without one, the next mount asks again.
+   */
+  forgetLoss(): void {
+    if (this.root.isOnItsWay) return
+    if (this.loss) {
+      this.loss = undefined
+      this.volume.kept.drop(this.log.segments)
+      this.root.change((words) => writeLoss(words, undefined))
+    }
+    this.tellLoss()
+  }
+
+  /**
+   * After a gap a new commit cannot follow the last one that is left. The commits behind the gap are still there, and the
+   * next mount would find the gap again. So the log goes on in a segment of its own, and a new tree leads there.
+   * Until the root record names that tree, a mount finds everything as this one did.
+   */
+  private startOver(): boolean {
+    if (!this.mustStartOver || !(isDirty(this.w) || this.leftovers.length > 0)) return true
+    this.claim()
+    this.log.startOver(this.volume.highest)
+    const tree = this.beginTree()
+    try {
+      while (!tree.mapPlace) tree.step()
+    } catch (error) {
+      this.dropTree()
+      throw error
+    }
+    if (!this.flush()) return false
+    this.mustStartOver = false
+    return true
   }
 
   // ---- A commit ----
@@ -186,7 +245,13 @@ export class SharedDisk {
   }
   /** What a flush would have to do first, or too much would hang on the next one. The mount reads all contents of the last group. */
   private mustFlush(): boolean {
-    if (!this.isProven || this.isRefusing || this.space.empty < this.space.reserve) return true
+    if (
+      !this.isProven ||
+      this.mustStartOver ||
+      this.isRefusing ||
+      this.space.empty < this.space.reserve
+    )
+      return true
     return (
       this.gatheredBlocks > GATHERED_BLOCKS ||
       this.unlogged.reduce((sum, { length }) => sum + length, 0) > GATHERED_WORDS
@@ -224,7 +289,7 @@ export class SharedDisk {
   }
 
   private saveAll(): void {
-    if (!this.prove() || !this.hurryTree()) return
+    if (!this.prove() || !this.startOver() || !this.hurryTree()) return
     const copies = this.takeChanges()
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
     else Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
@@ -271,7 +336,7 @@ export class SharedDisk {
   private append(): void {
     const started = performance.now()
     const { length } = this.log
-    this.root.write(this.savedGroup)
+    this.root.write(this.savedGroup, this.isShort)
     this.log.append(this.unlogged)
     this.unlogged = []
     this.gatheredBlocks = 0
@@ -295,8 +360,7 @@ export class SharedDisk {
 
   /** Room for everything that programs could write until the next commit, and for a new tree and more log. 0, or why not. */
   private makeSure(): number {
-    const forTree = this.index.tree.nodes + this.mapBlocks.length + 1
-    this.space.keepBack(2 + Math.ceil(forTree / SEGMENT_BLOCKS))
+    this.space.keepBack(reserveFor(this.index.tree.nodes + this.mapBlocks.length))
     return this.space.ensure(this.at.pages)
   }
 
@@ -387,8 +451,8 @@ export class SharedDisk {
     }
     this.flushes++
     this.savedGroup = this.log.group
-    this.root.flushed()
-    if (this.next?.mapPlace) this.nameTree(this.next)
+    this.root.flushed(this.isShort)
+    if (this.next?.mapPlace && this.canNameTree) this.nameTree(this.next)
     // Only now would no mount look for contents in these. With records that are not in the log yet, it still would.
     if (this.unlogged.length === 0 && this.freed.length > 0) {
       for (const block of this.freed.splice(0)) this.space.release(block)
@@ -614,7 +678,7 @@ export class SharedDisk {
    * False when a flush has failed.
    */
   private hurryTree(): boolean {
-    if (this.space.empty >= this.space.reserve) return true
+    if (!this.hasLittleRoom) return true
     if (isDirty(this.w)) this.claim()
     if (!this.next && !this.begin()) return true
     while (this.next && this.w[Head.FAILED] === 0) this.stepTree(this.next)
@@ -632,23 +696,45 @@ export class SharedDisk {
     this.base = this.baseBefore
   }
 
+  private get hasLittleRoom(): boolean {
+    return this.space.empty < this.space.reserve
+  }
+  /** What an old tree and its log still have is needed now, not some commits later. Little room is no reason yet: the file may grow. */
+  private get isShort(): boolean {
+    return this.isRefusing || this.log.isLong
+  }
+
   private begin(): boolean {
     const limit = this.isRefusing
       ? Math.min(this.checkpointAt, CHECKPOINT_BYTES_WHEN_FULL)
       : this.checkpointAt
     // The tree must be as some commit left it, and nothing goes to the file before our mark.
-    if (!this.isOurs || this.unlogged.length > 0 || this.log.length - this.base <= limit)
-      return false
-    this.next = new Checkpoint(
-      this.space,
-      this.index,
-      this.log,
-      this.mapBlocks,
-      this.outdated?.blocks ?? [],
+    if (
+      !this.isOurs ||
+      this.mustStartOver ||
+      this.unlogged.length > 0 ||
+      this.log.length - this.base <= limit
     )
+      return false
+    // One tree after the other, or the old ones would never be given up when each commit makes the log grow a lot.
+    if (this.outdated && !this.isShort) return false
+    this.beginTree()
+    return true
+  }
+  private beginTree(): Checkpoint {
+    const unnamed = (this.outdated?.blocks ?? []).concat(this.volume.kept.own)
+    this.next = new Checkpoint(this.space, this.index, this.log, this.mapBlocks, unnamed)
     this.baseBefore = this.base
     this.base = this.log.length
-    return true
+    return this.next
+  }
+
+  /**
+   * Both root records can be younger than the last few flushes, as in a new volume. If the tree and the record that does
+   * not lead to it were missing, nothing could be opened. Some more flushes, and one of the two is old enough.
+   */
+  private get canNameTree(): boolean {
+    return this.root.isReady || this.mustStartOver || this.isShort
   }
 
   /** The new tree is on disk. From now on the root record leads to it, and a mount reads the log from where it began. */
@@ -679,6 +765,7 @@ export class SharedDisk {
         )
         words[R.NEXT_FILE] = nextFile
         words.set(latest, R.LATEST)
+        writeLoss(words, this.loss)
       },
       () => this.forgetOutdated(),
     )
@@ -692,10 +779,14 @@ export class SharedDisk {
     if (!this.outdated) return
     const { blocks, place } = this.outdated
     for (const block of blocks) this.space.release(block)
-    this.log.dropBefore(place)
+    this.log.dropBefore(place, this.volume.kept.segments)
     this.outdated = undefined
   }
 
+  /** For the checks: the segments of this log, and of the one behind a gap. */
+  ownSegments(): ReadonlySet<number> {
+    return new Set(this.log.segments.concat(Array.from(this.volume.kept.segments)))
+  }
   /** For the checks: every block in use that holds no contents. */
   ownBlocks(): number[] {
     const { tree } = this.index
@@ -705,6 +796,7 @@ export class SharedDisk {
       tree.dead,
       this.freed,
       this.mapBlocks,
+      this.volume.kept.own,
       this.outdated?.blocks ?? [],
       this.next?.dead.slice(0, this.next.dead.length - this.mapBlocks.length) ?? [],
       this.next?.mapBlocks ?? [],

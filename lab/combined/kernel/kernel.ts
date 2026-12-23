@@ -575,8 +575,8 @@ export class Kernel {
 
   /**
    * For a page that gives up the whole system. Every Worker is marked and woken, so that none sleeps
-   * when terminate() comes: Chromium would keep a sleeping one for two seconds. No lock is needed,
-   * because an update that is under way is finished first and nobody uses the tables afterwards.
+   * when terminate() comes: Chromium would keep a sleeping one for two seconds. Called with the lock,
+   * so no change is under way, and nobody uses the tables afterwards.
    */
   dismissAll(): void {
     for (let worker = 0; worker < MAX_WORKERS; worker++) this.mutex.retire(worker + 1)

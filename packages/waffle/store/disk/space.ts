@@ -11,6 +11,8 @@ export const BIT_WORDS = SEGMENT_BLOCKS / 32
 const WORTH_FILLING = 64
 /** Runs shorter than this are only taken when the file cannot grow, or when no more is wanted. */
 const SHORT_RUN = 8
+/** Empty segments to keep for a new tree of so many blocks with its map, and for more log. */
+export const reserveFor = (blocks: number): number => 2 + Math.ceil((blocks + 1) / SEGMENT_BLOCKS)
 
 export const SegmentUse = { EMPTY: 0, CONTENTS: 1, LOG: 2 } as const
 
@@ -66,6 +68,8 @@ export class Space {
   /** A bit for each block that was freed since the tree that is being written began. Not for that tree, see `Checkpoint`. */
   private late = new Int32Array(0)
   private isTreeOnItsWay = false
+  /** Blocks that a commit after a gap has too. Whoever gives one up first leaves it to the other. */
+  private readonly shared = new Set<number>()
 
   constructor(readonly file: DiskFile) {
     this.resize(Math.floor(file.getSize() / SEGMENT))
@@ -171,6 +175,30 @@ export class Space {
     if (segment >= this.segments) this.resize(segment + 1)
   }
 
+  /**
+   * Keep a block that a commit after a gap names, also when something else has it: what that wrote there is gone, or never
+   * arrived. False when it is not kept.
+   */
+  keep(block: number): boolean {
+    const segment = Math.floor(block / SEGMENT_BLOCKS)
+    if ((block + 1) * PAGE > this.file.getSize()) return false
+    this.cover(segment)
+    if (this.uses[segment] === SegmentUse.LOG) return false
+    if (this.isUsed(block)) this.shared.add(block)
+    else this.mark(block, 1)
+    return true
+  }
+  isShared(block: number): boolean {
+    return this.shared.has(block)
+  }
+  /** The same for a segment of their log. */
+  keepLog(segment: number): boolean {
+    this.cover(segment)
+    if (this.uses[segment] !== SegmentUse.EMPTY) return false
+    this.markLog(segment)
+    return true
+  }
+
   /** The bits of every segment that has no log, as they are now. */
   picture(): Int32Array {
     return this.used.slice(0, this.segments * BIT_WORDS)
@@ -194,6 +222,7 @@ export class Space {
   }
 
   release(block: number): void {
+    if (this.shared.delete(block)) return
     const segment = Math.floor(block / SEGMENT_BLOCKS)
     if (block < ROOT_BLOCKS || !this.isUsed(block)) throw new Error(`block ${block} was not in use`)
     this.used[block >> 5]! &= ~(1 << (block & 31))

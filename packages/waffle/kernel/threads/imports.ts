@@ -8,7 +8,7 @@ import {
   type Seat,
   type SystemCall,
 } from "../abi/placement.ts"
-import { byteString, EFAULT, EINVAL, type Guest, writeNs, writeU64 } from "../abi/wire.ts"
+import { EFAULT, EINVAL, type Guest, writeNs, writeU64 } from "../abi/wire.ts"
 import { type CombinedCalls, WaitResult, type Task } from "../core.ts"
 
 /** The program stops with a trap, as the engine's own instruction would. */
@@ -45,7 +45,6 @@ export function threadImports(
   calls: CombinedCalls,
   placement: Placement<Task>,
 ): Readonly<Record<string, Make>> {
-  const path = (ptr: number, len: number): string => byteString(guest.bytes, ptr >>> 0, len >>> 0)
   const plain =
     (call: (...args: never[]) => unknown, signature = "i".repeat(call.length)): Make =>
     () =>
@@ -105,7 +104,7 @@ export function threadImports(
     if (bytes !== STATFS_BYTES) return EINVAL
     out >>>= 0
     if (!guest.holds(out, bytes)) return EFAULT
-    const missing = calls.access(seat.proc, dir, path(ptr, len), 0, (flags & FOLLOW) !== 0)
+    const missing = calls.access(seat.proc, dir, guest.path(ptr, len), 0, (flags & FOLLOW) !== 0)
     if (missing < 0) return -missing
     const { view } = guest
     guest.bytes.fill(0, out, out + bytes)

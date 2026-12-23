@@ -14,7 +14,7 @@
 import { GONE } from "../../abi/calls.ts"
 import { resultOf } from "../../abi/imports.ts"
 import type { Seat } from "../../abi/placement.ts"
-import { byteString, type Guest } from "../../abi/wire.ts"
+import type { Guest } from "../../abi/wire.ts"
 import { isUnfinished } from "../../files/src/shared/shared-store.ts"
 import type { CombinedCalls } from "../calls.ts"
 import type { Task } from "../task.ts"
@@ -66,12 +66,12 @@ export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest):
     return errno
   }
   const open = (dirfd: number, dirflags: number, path: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number =>
-    over(length >>> 0, fast.open(seat.proc.slot, guest.view, guest.bytes.length, dirfd, held(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
+    over(length >>> 0, fast.open(seat.proc.slot, guest.view, guest.bytes.length, guest.isShared, dirfd, held(dirfd), dirflags, path >>> 0, length >>> 0, oflags, rights, fdflags, mode, out >>> 0))
   // Apart from the quick ones, so that only a call that is made in the general way makes a function or a string.
   const openWaiting: typeof open = (dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) =>
     resultOf(calls.openWaiting(seat.proc, () => 0 - open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out)))
   const statWaiting = (dirfd: number, flags: number, path: number, length: number, out: number): number =>
-    resultOf(calls.statTo(seat.proc, dirfd, byteString(guest.bytes, path, length), (flags & FOLLOW) !== 0, guest.view, out))
+    resultOf(calls.statTo(seat.proc, dirfd, guest.path(path, length), (flags & FOLLOW) !== 0, guest.view, out))
   return {
     open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out) {
       const errno = open(dirfd, dirflags, path, length, oflags, rights, fdflags, mode, out)
@@ -80,7 +80,7 @@ export function fiveCalls(calls: CombinedCalls, seat: Seat<Task>, guest: Guest):
     dup: (fd, target, flags) => fast.dup(seat.proc.home, fd, target, flags),
     close: (fd) => fast.close(seat.proc.home, fd),
     stat(dirfd, flags, path, length, out, size) {
-      const errno = over(length >>> 0, fast.stat(seat.proc.slot, guest.view, guest.bytes.length, dirfd, held(dirfd), flags, path >>> 0, length >>> 0, out >>> 0, size))
+      const errno = over(length >>> 0, fast.stat(seat.proc.slot, guest.view, guest.bytes.length, guest.isShared, dirfd, held(dirfd), flags, path >>> 0, length >>> 0, out >>> 0, size))
       return isElsewhere(errno) ? statWaiting(dirfd, flags, path >>> 0, length >>> 0, out >>> 0) : errno
     },
     mask(how, set, old) {
