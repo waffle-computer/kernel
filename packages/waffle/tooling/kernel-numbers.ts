@@ -11,7 +11,14 @@
  */
 import { AREA, KEPT } from "../../../lab/core-rust/area.ts"
 import { LIBC_CANCEL } from "../../../lab/combined/calls.ts"
-import { DupFlag, FOLLOW, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas } from "../../../lab/combined/core/five.ts"
+import {
+  DupFlag,
+  FOLLOW,
+  MASK_BYTES,
+  NO_DISPATCH,
+  STAT_BYTES,
+  StatHas,
+} from "../../../lab/combined/core/five.ts"
 import { Device, FileSystem } from "../../../lab/combined/devices.ts"
 import { CONTINUED, SENT, STOPPED } from "../../../lab/combined/kernel/child-status.ts"
 import { INIT_PID, Over } from "../../../lab/combined/kernel/first.ts"

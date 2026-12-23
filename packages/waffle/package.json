@@ -276,6 +276,7 @@
     "pack": "bun tooling/check-package-metadata.ts && bun scripts/pack-runtime.ts --destination .build/pack",
     "pack:check": "bun tooling/tarball-smoke.ts",
     "check:gpu-stream": "bun tooling/gpu-stream.ts --check",
+    "check:kernel-tables": "bun tooling/kernel-tables.ts --check",
     "size:gpu": "bun tooling/gpu-size.ts",
     "size:network": "bun tooling/network-size.ts",
     "build:gpu-fixture": "bun tooling/build-gpu-fixture.ts",
