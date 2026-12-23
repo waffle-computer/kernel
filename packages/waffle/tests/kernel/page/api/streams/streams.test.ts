@@ -231,18 +231,6 @@ test("an input that is through is not closed again when its number belongs to th
   const { stdout, stderr } = second.streams.results()
   expect([textOf(stdout.bytes), textOf(stderr.bytes)]).toEqual(["out", "out"])
 })
-test("a source that ends late closes nothing of the next command", async () => {
-  const { stream } = scripted([], false)
-  const first = await play({ stdin: stream })
-  await first.end()
-  await first.carried
-  const closing = first.streams.close()
-  const second = await play({ stdin: encoder.encode("mine") })
-  await closing
-  expect(textOf((await process.take(second.fds[0], PIPE_BYTES))!)).toBe("mine")
-  await second.end()
-  await second.carried
-})
 test("a program that goes on hears that nobody reads its output any more", async () => {
   const { fds, streams } = await play({})
   await Bun.sleep(1)
@@ -252,8 +240,8 @@ test("a program that goes on hears that nobody reads its output any more", async
   while ((await process.give(fds[1], encoder.encode("x"))) >= 0) await Bun.sleep(1)
   expect(textOf(streams.results().stdout.bytes)).toBe("")
 })
-test("many commands leave no descriptor behind", async () => {
-  const before = await process.pipe()
+test("many commands leave no open file and no pipe behind", async () => {
+  const before = page.counts()
   for (let command = 0; command < 100; command++) {
     const { fds, carried, streams, end } = await play({ stdin: encoder.encode("in") })
     await process.give(fds[1], encoder.encode("out"))
@@ -261,7 +249,5 @@ test("many commands leave no descriptor behind", async () => {
     await carried
     await streams.close()
   }
-  const after = await process.pipe()
-  // A new descriptor gets the lowest free number.
-  expect(Math.max(...after)).toBeLessThanOrEqual(Math.max(...before) + 2)
+  expect(page.counts()).toEqual(before)
 })

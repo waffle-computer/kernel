@@ -8,6 +8,8 @@ const SIZES = { pages: 512, processes: 32 }
 
 export interface OwnPage {
   readonly process: PageProcess
+  /** Processes, open files, pipes and blocks in use. */
+  counts(): ReturnType<Kernel["counts"]>
   stop(): Promise<void>
 }
 export async function openPage(): Promise<OwnPage> {
@@ -22,6 +24,7 @@ export async function openPage(): Promise<OwnPage> {
   const process = await PageProcess.open(kernel, files, image, notices)
   return {
     process,
+    counts: () => kernel.counts(),
     async stop() {
       await process.stop()
       notices.stop()
