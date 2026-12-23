@@ -28,6 +28,7 @@ import type { FromLaneWorker, ToLaneWorker } from "../lane/worker.ts"
 import { type KnownMemory, makeMemory, MOST_PAGES } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
+import { ForkTool } from "./fork-tool.ts"
 import type { DiskSetup, FromDisk } from "./disk-worker.ts"
 import type { HostOptions } from "../worker/options.ts"
 import { tellClock } from "../worker/page-clock.ts"
@@ -75,6 +76,10 @@ export interface SystemOptions extends Sizes {
   readonly supplier?: Supplier
   /** The page's Web Locks. A test takes them away as a browser may. */
   readonly locks?: Locks
+  /** How long a `fork` waits for its tool at the most, for tests. */
+  readonly forkToolMs?: number
+  /** What no call can answer with. `console.error` when nobody listens. */
+  readonly onError?: (error: unknown) => void
   /** No Worker can be started any more, see `NeedsReload`. Programs go on in those that there are. */
   readonly onNeedsReload?: (error: NeedsReload) => void
 }
@@ -155,6 +160,7 @@ export class System {
   private readonly compiled: Compiled[] = []
   private readonly memories: KnownMemory[] = []
   readonly runners: Runners | undefined
+  private readonly forkTool: ForkTool
   private readonly waiting = new Map<number, Waiting>()
   private nextId = 0
   private generation = 0
@@ -176,6 +182,11 @@ export class System {
     addFeatures()
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
+    this.forkTool = new ForkTool({
+      url: new URL("/wafflify.wasm", location.href),
+      onError: options.onError ?? console.error,
+      limitMs: options.forkToolMs,
+    })
     this.files = new Files(memory, at, PAGE_OWNER + 1)
     this.files.lock.mayPark = this.kernel.mutex.mayPark = false
     this.undertaker = new Undertaker(this.kernel, this.files)
@@ -276,6 +287,7 @@ export class System {
       type: "module",
     })
     tellClock(worker)
+    this.forkTool.serve(worker)
     const birth = ++this.generation
     const lockName = `${pageLock.name}-${number}-${birth}`
     let settle = (_: boolean): void => {}
@@ -344,6 +356,7 @@ export class System {
   /** It runs nothing and never will. */
   private drop(remote: Remote): void {
     remote.worker.terminate()
+    this.forkTool.forget(remote.worker)
     if (this.remotes.get(remote.number) === remote) this.remotes.delete(remote.number)
   }
   private send({ worker }: Remote, message: ToWorker): void {
@@ -381,6 +394,7 @@ export class System {
     const remote = this.remotes.get(number)!
     const { worker, lockName } = remote
     this.remotes.delete(number)
+    this.forkTool.forget(worker)
     this.sayRoom()
     this.fail(new Error(`Worker ${number} was ended`), number)
     this.burying.add(number)
@@ -578,6 +592,7 @@ export class System {
     this.isCutShort = !isWhole
     for (const { worker, number } of remotes.values()) {
       worker.terminate()
+      this.forkTool.forget(worker)
       this.fail(new Error(GIVEN_UP), number)
     }
     this.runners?.stop()

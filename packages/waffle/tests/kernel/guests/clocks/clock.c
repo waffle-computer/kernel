@@ -74,6 +74,17 @@ static int sleeps(clockid_t clock, int ms) {
   printf("%lld\n", (long long)((ns(clock) - due) / 1000));
   return 0;
 }
+/* What one look at each clock costs, in ns. */
+static int costs(int times) {
+  clockid_t clocks[] = {CLOCK_MONOTONIC, CLOCK_REALTIME};
+  for (int i = 0; i < 2; i++) {
+    int64_t began = ns(CLOCK_MONOTONIC);
+    struct timespec t;
+    for (int n = 0; n < times; n++) clock_gettime(clocks[i], &t);
+    printf("%lld ", (long long)((ns(CLOCK_MONOTONIC) - began) / times));
+  }
+  return 0;
+}
 /* Sets its alarm and becomes another program, which does nothing until that. */
 static int alarms(int ms, const char *program) {
   struct itimerval when = {.it_value = {ms / 1000, ms % 1000 * 1000}};
@@ -91,6 +102,7 @@ int main(int argc, char **argv) {
   if (IS_ASKED("sets", 6)) return sets(atoi(argv[2]) ? CLOCK_MONOTONIC : CLOCK_REALTIME, atoi(argv[3]) ? TFD_TIMER_ABSTIME : 0, atoi(argv[4]), argv[5]);
   if (IS_ASKED("ends", 5)) return ends(atoi(argv[2]) ? CLOCK_MONOTONIC : CLOCK_REALTIME, atoi(argv[3]), atoll(argv[4]));
   if (IS_ASKED("sleeps", 4)) return sleeps(atoi(argv[2]) ? CLOCK_MONOTONIC : CLOCK_REALTIME, atoi(argv[3]));
+  if (IS_ASKED("costs", 3)) return costs(atoi(argv[2]));
   if (IS_ASKED("alarms", 4)) return alarms(atoi(argv[2]), argv[3]);
   if (IS_ASKED("rests", 2)) rest(60000);
   return 2;

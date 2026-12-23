@@ -10,7 +10,7 @@ const NAME = "waffle"
 export const startMachine: StartMachine = async ({ filesystem = {} }, onError) => {
   const { storage, name = NAME } = filesystem
   const volume = storage === SAVED ? name : undefined
-  const system = await System.boot({ volume, onNeedsReload: onError })
+  const system = await System.boot({ volume, onError, onNeedsReload: onError })
   const { kernel, files } = system
   // Worker 1 compiles it and tells the others. A failure isn't kept, so the next start asks again.
   const prepared = new Map<number, Promise<unknown>>()

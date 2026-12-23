@@ -5,6 +5,7 @@ import clocks from "../suites/clocks.ts"
 import contract from "../suites/contract.ts"
 import crash from "../suites/crash.ts"
 import faults from "../suites/faults.ts"
+import forkTool from "../suites/fork-tool.ts"
 import forks from "../suites/forks.ts"
 import hostile from "../suites/hostile.ts"
 import kills from "../suites/kills.ts"
@@ -13,6 +14,7 @@ import late from "../suites/late.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
 import scripts from "../suites/scripts.ts"
+import sleepers from "../suites/sleepers.ts"
 import speed from "../suites/speed.ts"
 import tabs from "../suites/tabs.ts"
 import takeover from "../suites/takeover.ts"
@@ -36,8 +38,10 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   hostile,
   faults,
   forks,
+  "fork-tool": forkTool,
   clocks,
   contract,
+  sleepers,
   speed,
   "runner-check": runnerCheck,
 }

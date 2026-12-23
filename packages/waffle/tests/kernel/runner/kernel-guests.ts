@@ -20,6 +20,7 @@ const GUESTS: readonly Guest[] = ["files", "proc", "memory", "execs", "vforks", 
     ["threads", "jsguest", "costs"].map((name) => from("threads", name)),
     // The same program under a name that runs behind a lane.
     { name: "costs-lane", source: join(SOURCES, "threads/costs.c") },
+    from("forks", "forker"),
     from("clocks", "clock"),
     { name: "clock-lane", source: join(SOURCES, "clocks/clock.c") },
     ["late", "held"].map((name) => from("late", name)),

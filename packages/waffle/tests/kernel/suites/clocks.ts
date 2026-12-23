@@ -216,12 +216,26 @@ const CASES: Readonly<Record<string, (clocks: Clocks) => Promise<string | undefi
   "an alarm that moves": alarms,
 }
 const JUMP = "the computer's clock is set while programs run"
+const LOOKS = 1_000_000
+/** Never wrong. It says how long a program needs for one look at a clock. */
+const costs =
+  (run: TestRun) =>
+  async (clocks: Clocks): Promise<undefined> => {
+    for (const place of [Place.First, Place.Lane]) {
+      // The engine compiles the loop well only after a while.
+      const program = `${programIn(place)} costs ${LOOKS}`
+      await clocks.output(program)
+      const [monotonic, real] = (await clocks.output(program)).split(" ")
+      run.note(`one look in ${place}: CLOCK_MONOTONIC ${monotonic} ns, CLOCK_REALTIME ${real} ns`)
+    }
+  }
 
 async function clocks(run: TestRun): Promise<void> {
   const { part, folder } = run.plan
   const skews = SKEWS[part]!
   const all: Record<string, (clocks: Clocks) => Promise<string | undefined>> = { ...CASES }
-  if (part === Object.keys(SKEWS)[0]) all[JUMP] = wallClockSet
+  if (part === Object.keys(SKEWS)[0])
+    Object.assign(all, { [JUMP]: wallClockSet, "what a look at a clock costs": costs(run) })
   const chosen = run.choose(Object.keys(all).map((name) => ({ name: `${part}: ${name}`, work: all[name]! })))
   if (chosen.length === 0) return
   const asked = new Map<string, number>()
