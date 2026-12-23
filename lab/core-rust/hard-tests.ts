@@ -4,7 +4,7 @@ import { coreFile } from "./files.ts"
 import { stopClock } from "../combined/core/world.ts"
 import { noted } from "./noted.ts"
 import { stopped } from "./stopped.ts"
-import { checkStores, strayStores } from "./store-check.ts"
+import { checkStores, saveReached, strayStores } from "./store-check.ts"
 import { together } from "./together.ts"
 import { chooseCore } from "./version.ts"
 import { Core } from "../../packages/waffle/kernel/core/core.ts"
@@ -20,6 +20,7 @@ if (kind === "stopped" && process.env.LAB_CORE === Core.CHECKED) await checkStor
 const run = { between, noted, stopped: () => stopped(a ?? 0, b ?? 1, rest[2]), together: () => together(a ?? 1, b ?? 10, c ?? 3000, choose, true) }[kind]
 if (!run) throw new Error("between, noted, stopped or together?")
 const { text, bad: found } = await run()
+await saveReached()
 const bad = found.concat(Array.from(strayStores))
 console.log(bad.length === 0 ? `ok: ${text}` : `WRONG\n${bad.slice(0, 60).join("\n")}\n${text}`)
 process.exit(bad.length === 0 ? 0 : 1)

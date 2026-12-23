@@ -74,12 +74,14 @@ function stoppable({ tables }: CoreModules, calls: CombinedCalls, step: () => vo
   }
   /** A Worker may also end when a part of the bytes is there. The module then moves all of them, those too. */
   const bytes = new Uint8Array(tables.buffer)
-  const copy = (_site: number, to: number, from: number, length: number): void => {
+  const copy = (site: number, to: number, from: number, length: number): void => {
+    look?.(site, to)
     step()
     bytes.copyWithin(to, from, from + (length >>> 1))
     step()
   }
-  const fill = (_site: number, to: number, value: number, length: number): void => {
+  const fill = (site: number, to: number, value: number, length: number): void => {
+    look?.(site, to)
     step()
     bytes.fill(value, to, to + (length >>> 1))
     step()

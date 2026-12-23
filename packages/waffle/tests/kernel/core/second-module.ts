@@ -5,7 +5,7 @@
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair, STOPS, stopEverywhere } from "../../../../../lab/combined/core/stops.ts"
 import { transparent } from "../../../../../lab/core-rust/sim.ts"
-import { checkStores, strayStores } from "../../../../../lab/core-rust/store-check.ts"
+import { checkStores, saveReached, strayStores } from "../../../../../lab/core-rust/store-check.ts"
 import { chooseCore, memories } from "../../../../../lab/core-rust/version.ts"
 import { IS_RETIRED, LOCK_WAITERS, ownerWord } from "../../../../../lab/files/src/shared/layout.ts"
 import { AREA } from "../../../kernel/core/area.ts"
@@ -18,10 +18,10 @@ import { broken, OTHER, stopClock, WORKER, type World } from "../world.ts"
 interface Checks {
   /** Repairs what the Worker `gone` left, and gives its lock back. How many words it put back, minus the number of a finished change, or `NOT_THEIRS`. */
   take_over(worker: number, gone: number): number
-  stop_half_way(worker: number, at: number, value: number): void
+  /** Changes `G.Demand`, and stops with the lock. */
+  stop_half_way(worker: number, value: number): number
   processes(caller: number): bigint
 }
-const WORD_BYTES = 4
 const ANSWER_SHIFT = 32n
 /** The lock is somebody else's by now. */
 const NOT_THEIRS = -(2 ** 31)
@@ -87,7 +87,7 @@ if (undone === 0 || finished === 0)
   const before = words[G.Demand]
   let hasTrapped = false
   try {
-    checksOf(h.world).stop_half_way(OTHER, G.Demand * WORD_BYTES, 77)
+    checksOf(h.world).stop_half_way(OTHER, 77)
   } catch (error) {
     hasTrapped = error instanceof WebAssembly.RuntimeError
   }
@@ -115,7 +115,7 @@ const demandOf = ({ world }: Hand): number => world.words[G.Demand]!
 /** The Worker ends in the middle of a change, with the lock. */
 function leaveHalfWay({ world }: Hand): void {
   try {
-    checksOf(world).stop_half_way(WORKER, G.Demand * WORD_BYTES, CHANGED)
+    checksOf(world).stop_half_way(WORKER, CHANGED)
   } catch (error) {
     if (!(error instanceof WebAssembly.RuntimeError)) throw error
   }
@@ -201,7 +201,7 @@ for (const times of met) equal("they were in time", times, 2)
   equal("the word", demandOf(h), before)
   equal("the lock", words[lock], 0)
   words[retired] = life | IS_RETIRED
-  checksOf(h.world).stop_half_way(WORKER, G.Demand * WORD_BYTES, CHANGED)
+  checksOf(h.world).stop_half_way(WORKER, CHANGED)
   equal("a change of one that was told to stop", demandOf(h), before)
   equal("the lock that it has won once more", words[lock], 0)
 }
@@ -216,14 +216,16 @@ for (const times of met) equal("they were in time", times, 2)
     AREA.STAGE,
     AREA.STAGE + bytes,
   )
-  const parentOf = (slot: number): number => kernel.proc(slot, P.Parent) >>> 0
-  const lines = tasks.map(
-    ({ slot, pid }) => `process ${pid} of the parent in row ${parentOf(slot)}\n`,
-  )
+  const parentOf = (slot: number): string => {
+    const parent = kernel.proc(slot, P.Parent)
+    return parent < 0 ? "" : ` of the parent in row ${parent}`
+  }
+  const lines = tasks.map(({ slot, pid }) => `process ${pid}${parentOf(slot)}\n`)
   equal("the text", new TextDecoder().decode(stage), lines.join(""))
   equal("the lock", words[at.base + Head.LOCK], 0)
 }
 wrong.push(...strayStores)
+await saveReached()
 console.log(
   wrong.length === 0
     ? `ok: stopped ${steps} times, undid ${undone} changes and finished ${finished}, met ${met.join(" and ")} times`

@@ -1,48 +1,93 @@
 /**
- * Whether the module changes the tables only while its Worker has the lock. The build for tests pauses before each store, and
- * says there which place in the module it is. A test calls `checkStores` before it makes a world, and asks for `strayStores`.
+ * Whether the module changes the tables only while its Worker has the lock, and only what it has written down before. The build
+ * for tests pauses before each store, copy and fill, and says there which line of the source it is. A test calls `checkStores`
+ * before it makes a world, and asks for `strayStores` at its end. `saveReached` says which lines it came to, so that `listed.ts`
+ * can name those that no test has come to.
  */
-import { Head, LOCK_NUMBER } from "../files/src/shared/layout.ts"
+import { Head, LOCK_NUMBER, UNDO_PAIRS } from "../files/src/shared/layout.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
 import { addressesOf } from "../../packages/waffle/kernel/core/tables.ts"
 import { coreFile } from "./files.ts"
 import { watch } from "./version.ts"
 
-interface Site {
+/** Where the module changes something. */
+export interface Site {
+  /** Its name in the module, which has other functions in it. */
   readonly function: string
-  readonly kind: string
+  readonly kind: "load" | "store" | "atomic" | "bulk"
   readonly op: string
+  /** The file and the line that ask for it. */
+  readonly line: string
+  /** The functions of the source around it, the innermost first. */
+  readonly within: readonly string[]
 }
-/** These may, each for the reason that stands at the function. */
-const MAY: ReadonlySet<string> = new Set([
-  // The mask of the calling thread, which only it changes.
-  "mask",
-  // The position in a file that no other process has.
-  "read",
-  // The count of a wake word, which only ever grows.
-  "wake_all",
-])
-/** What stores without the lock and may not. */
-export const strayStores = new Set<string>()
+type Reasons = Readonly<Record<string, string>>
+/** Functions of the source that change something without the lock. */
+const WITHOUT_LOCK: Reasons = {
+  "calls::mask": "the mask of the calling thread, which only it changes",
+  "reads::Reader::step_alone": "the position in a file that no other process has",
+  "reads::mark_used": "a hint for the disk Worker",
+  "reads::ask_and_wait": "the question for the disk Worker, which is the process's own",
+  "reads::file_over": "the same",
+  "lock::Held::release": "the lock itself, and wake words, which only ever grow",
+  "lock::take": "the lock itself",
+  "lock::release_for": "the lock itself",
+  "change::tell_disk": "the word on which the disk Worker sleeps",
+}
+/** Functions that store under the lock what is in no list. */
+const NOT_WRITTEN_DOWN: Reasons = {
+  "undo::undo": "puts back what the list says",
+  "undo::settle": "the same for somebody who is gone",
+  "change::let_readers_in": "sequence words, once the change is done",
+  "lock::with": "to be found out",
+}
+const isIn = (reasons: Reasons, { within }: Site): boolean => within.some((name) => name in reasons)
 
-/** The last part of a mangled name, which has its length before it. What the module offers has its plain name. */
-const nameOf = (mangled: string): string => mangled.replace(/^_R.*\d([a-z_]+)$/, "$1")
-const isStore = ({ kind, op }: Site): boolean => kind === "store" || (kind === "atomic" && !/Load|Fence/.test(op))
+/** What stores and may not. */
+export const strayStores = new Set<string>()
+const reached = new Set<number>()
+
+export const isStore = ({ kind, op }: Site): boolean =>
+  kind === "store" || kind === "bulk" || (kind === "atomic" && !/Load|Fence|Notify|Wait/.test(op))
+export const readSites = async (): Promise<readonly Site[]> =>
+  JSON.parse(new TextDecoder().decode(await coreFile("checked/kernel-sites.json"))) as readonly Site[]
 
 export async function checkStores(): Promise<void> {
-  const sites = JSON.parse(new TextDecoder().decode(await coreFile("checked/kernel-sites.json"))) as readonly Site[]
+  const sites = await readSites()
   watch.stores = (tables: WebAssembly.Memory, { kernel }: CombinedCalls) => {
     const { at } = kernel
     const words = new Int32Array(tables.buffer)
-    const lock = at.base + Head.LOCK
-    const { areas } = addressesOf(tables, at) as unknown as Record<string, number>
+    const [lock, count] = [at.base + Head.LOCK, at.base + Head.UNDO]
+    const { areas, undo } = addressesOf(tables, at) as unknown as Record<string, number>
+    const list = undo! >> 2
+    const isMine = (): boolean => (words[lock]! & LOCK_NUMBER) === kernel.worker + 1
+    const isWrittenDown = (word: number): boolean => {
+      const entries = Math.abs(words[count]!)
+      for (let entry = 0; entry < entries; entry++) if (words[list + entry * 2] === word) return true
+      return false
+    }
+    /** The lock, and the list itself. */
+    const isOwn = (word: number): boolean =>
+      word === lock || word === count || (word >= list && word < list + UNDO_PAIRS * 2)
     return (index, address) => {
       const site = sites[index]!
+      reached.add(index)
       // The Worker's own area lies behind the tables.
-      if (!isStore(site) || address >= areas! || address >> 2 === lock) return
-      const name = nameOf(site.function)
-      if ((words[lock]! & LOCK_NUMBER) === kernel.worker + 1 || MAY.has(name)) return
-      strayStores.add(`${name} (${site.function}) stores ${address >> 2} without the lock`)
+      if (!isStore(site) || address >= areas!) return
+      const word = address >> 2
+      const say = (what: string): void =>
+        void strayStores.add(`${site.line} stores ${what}, in ${site.within.join(" < ")}`)
+      if (!isMine()) {
+        if (!isIn(WITHOUT_LOCK, site)) say("without the lock")
+        return
+      }
+      if (isOwn(word) || isWrittenDown(word) || isIn(NOT_WRITTEN_DOWN, site)) return
+      say("something that is not written down")
     }
   }
+}
+/** For `listed.ts`, when it asks for that. Each process has a file of its own there. */
+export async function saveReached(): Promise<void> {
+  const directory = process.env.LAB_REACHED
+  if (directory) await Bun.write(`${directory}/${process.pid}.json`, JSON.stringify(Array.from(reached)))
 }
