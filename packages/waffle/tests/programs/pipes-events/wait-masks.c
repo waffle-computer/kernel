@@ -3,6 +3,7 @@
 #include <setjmp.h>
 #include <signal.h>
 #include <sys/epoll.h>
+#include <sys/select.h>
 #include <sys/time.h>
 
 enum way { PPOLL, EPOLL_PWAIT, SIGSUSPEND, WAYS };
@@ -207,11 +208,45 @@ static void from_outside(void) {
   during(0);
 }
 
+/*
+ * A signal that nobody handles, and that only the wait kept out, ends the process before the wait has told anything. What
+ * it does afterwards would be seen: it needs no other wait for it.
+ */
+static int wait_by(int way, const sigset_t *mask) {
+  if (way < SIGSUSPEND) return wait_with(way, mask, PATIENCE_MS);
+  fd_set set;
+  struct timespec time = {PATIENCE_MS / 1000, 0};
+  FD_ZERO(&set);
+  FD_SET(ends[0], &set);
+  return pselect(ends[0] + 1, &set, NULL, NULL, &time, mask);
+}
+static void deadly(void) {
+  int up[2];
+  sure(pipe(up), "pipe");
+  open_ends();
+  for (int way = 0; way <= SIGSUSPEND; way++) {
+    pid_t child = checked(fork());
+    if (child == 0) {
+      const sigset_t mask = set_of(SIGUSR1);
+      tell(up[1], 'r');
+      printf("it goes on with %s\n", found(wait_by(way, &mask)));
+      _exit(0);
+    }
+    hear(up[0]);
+    rest(AT_REST_MS);
+    send_to(child, SIGUSR1);
+    rest(AT_REST_MS);
+    put(ends[1], "x");
+    printf("%s: %s\n", way < SIGSUSPEND ? names[way] : "pselect", news_of(child));
+    take(ends[0]);
+  }
+}
+
 int main(int count_, char **args) {
   static const struct scene scenes[] = {
       {"jump", jump},         {"ready-first", ready_first},         {"no-mask", no_mask},
       {"failures", failures}, {"nothing-happens", nothing_happens},
-      {"no-time", no_time},   {"from-outside", from_outside},
+      {"no-time", no_time},   {"from-outside", from_outside},       {"deadly", deadly},
   };
   begin();
   return PLAY(scenes, args[1]);

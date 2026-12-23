@@ -143,6 +143,8 @@ static void directory_goes(void) {
     int writer = open("there/fifo", O_RDWR);
     put(writer, "text");
     pthread_join(thread, NULL);
+    /* Or the next turn finds this text too. */
+    if (reader < 0) close(writer);
   }
   printf("%s\n", reader < 0 ? "no reader" : take(reader));
 }

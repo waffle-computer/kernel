@@ -88,6 +88,29 @@ static void new_masks(void) {
   printf("with the old one: %d\n", sees());
 }
 
+/* The second thread waits already for a signal that the mask doesn't have yet. */
+static int volatile is_by_poll;
+static int waits_and_takes(void) {
+  tell(done[1], 'r');
+  if (is_by_poll) ready(file, POLLIN, -1);
+  return took();
+}
+static void mask_wakes(void) {
+  const sigset_t mask = set_of(SIGUSR1), other = set_of(SIGUSR2);
+  alarm(PATIENCE_MS / 1000);
+  for (is_by_poll = 0; is_by_poll < 2; is_by_poll++) {
+    file = sure(signalfd(-1, &other, 0), "signalfd");
+    send_to(getpid(), SIGUSR1);
+    work = waits_and_takes;
+    tell(go[1], 'g');
+    hear(done[0]);
+    rest(AT_REST_MS);
+    sure(signalfd(file, &mask, 0), "signalfd");
+    hear(done[0]);
+    printf("%s: %d\n", is_by_poll ? "poll" : "read", result == SIGUSR1);
+  }
+}
+
 static int events, inner;
 static int wait_events(void) {
   struct epoll_event event;
@@ -196,7 +219,7 @@ static void let_in(void) {
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"who-sees", who_sees}, {"new-masks", new_masks}, {"once", once}, {"added-late", added_late}, {"own-mask", own_mask},
-      {"let-in", let_in},
+      {"let-in", let_in}, {"mask-wakes", mask_wakes},
   };
   begin();
   const sigset_t mask = both_of(SIGUSR1, SIGUSR2);
