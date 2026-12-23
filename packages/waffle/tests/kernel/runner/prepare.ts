@@ -25,7 +25,7 @@ export async function prepare(
     guestsOf(onKernels, wanted),
   ])
   await Promise.all([
-    ...Array.from(sites, (site) => buildSite(site, planned.site(folder, site))),
+    ...Array.from(sites, (site) => buildSite(site, planned.site(folder, site), true)),
     buildLinux(forLinux, planned.linux(folder)),
     buildPrograms(forKernels, folder),
     ...Array.from(new Set(jobs.map(({ suite }) => suite)), (suite) =>
