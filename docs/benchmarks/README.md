@@ -7,7 +7,6 @@ After [setup](../development.md#set-up), run the following commands at the repos
 ```sh
 bun run size
 bun run size:gpu
-bun run size:network
 ```
 
 Bun 1.4.4 produced these gzip byte counts on 2026-12-14 at
@@ -142,12 +141,10 @@ the fork transform:
 These times come from one run on a shared machine and moved by up to half between runs. The
 peaks did not move.
 
-`tests/large-module-browser-runner.ts` runs a 150 MB program in a real browser. For the
-TypeScript rewriter and for the tool in turn, it installs the program into the filesystem,
-launches it twice, then reloads the page and launches it from the admitted store. CI runs it
-on Chromium. In `packages/waffle`, run
-`bun tests/large-module-browser-runner.ts chromium firefox --rounds 3`, and set
-`LARGE_MODULE_REPORT` to a path to keep the stage timings as JSON.
+A 150 MB program was also measured in real browsers on 2026-12-16, under the previous kernel. For
+the TypeScript rewriter and for the tool in turn, a page installed the program into the filesystem,
+launched it twice, then reloaded and launched it from the admitted store. The new kernel has no such
+measurement yet.
 
 | 151.6 MB program            | Chromium 159 | Firefox 159 |
 | --------------------------- | ------------ | ----------- |

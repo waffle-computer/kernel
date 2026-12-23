@@ -475,8 +475,9 @@ test("isolateReportDir hides STANDARDS_REPORT_DIR from isolated probes", async (
 })
 
 /**
- * Code that no program can reach until the kernel opens windows and the graphics card, plays sound,
- * or links modules into one memory group. A file leaves this list in the change that calls it.
+ * Code that nothing can reach until the kernel opens windows and the graphics card, plays sound, links
+ * modules into one memory group, or lets the page copy files out of a volume into an archive. A file
+ * leaves this list in the change that calls it.
  */
 const WAITING_FOR_THE_KERNEL = [
   "browser/audio/{audio-guest,owner,prepare-audio}.ts",
@@ -486,6 +487,8 @@ const WAITING_FOR_THE_KERNEL = [
   "group/protocol.ts",
   "tests/fixtures/gpu/desktop-arm-contract.ts",
   "tests/gpu-{admission,disposal,fairness,grant-quota,malformed,ownership,payload-pressure,regrant,service-failure}-browser.ts",
+  "vfs/archive/{export,format-chars,format,import,index,paged-map}.ts",
+  "vfs/{types,diskfs/crc32}.ts",
 ] as const
 
 test("standards.json knip ignoreIssues covers exactly the manifest type targets and the code that waits for the kernel", () => {

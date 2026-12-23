@@ -50,9 +50,5 @@ Full family build, oracle, browser, and publication qualification runs in
 `programs` cases of the kernel's tests (`packages/waffle/tests/kernel/`), in Chromium, Firefox,
 WebKit and Bun.
 
-`tools/program-release-smoke.ts` (`bun run smoke:programs`) starts five released programs through
-`createRuntime()` in Bun. That needs a runtime outside a browser, which the new kernel doesn't have
-yet, so CI doesn't run it.
-
 See [Program builds](contributor/program-builds.md) for the kernel-owned staging and preparation
 contract exported by `@waffle-os/runtime/tooling`.

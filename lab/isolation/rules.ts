@@ -2,18 +2,18 @@
  * Rules of the shared tables that no other check covers. Each line it answers begins with the rule's number. Together with
  * `Kernel.audit`, `auditFiles` and the store's `check` this is all we know that must hold.
  */
-import { auditFiles } from "../combined/audit.ts"
-import type { Files } from "../combined/files.ts"
-import type { Kernel } from "../combined/kernel/kernel.ts"
+import { auditFiles } from "../../packages/waffle/kernel/core-ts/combined/audit.ts"
+import type { Files } from "../../packages/waffle/kernel/core-ts/combined/files.ts"
+import type { Kernel } from "../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
 import {
   Access, BLOCK_BASE, BLOCK_BYTES, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_PATH_ONLY, FileKind, FIRST_PID, G, I, isStored, Job, LAST_PID, LEAVING, MAX_FDS, MAX_FILES,
   MAX_SIGNAL, MAX_TERMINALS, MAX_WORKERS, NONE, P, PIPE_BASE, PROC_BASE, ProcState, Signal, SMALL_PIPE_BYTES, T, TERMINAL_BASE, W, WORKER_BASE, WorkerState,
-} from "../combined/kernel/layout.ts"
+} from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import { check } from "../files/src/shared/check.ts"
 import {
   BUCKET_NAMES, DentryField as D, DIRECT_PAGES, HandleField as H, Head, InodeField as N, LoadField, LoadState, LONGEST_NAME, LONGEST_PATH, MapPage, NAME_LENGTH, PAGE, PAGE_WORDS, PageField as Q, UNDO_PAIRS,
-} from "../files/src/shared/layout.ts"
-import { FileType, LockKind, OpenFlag } from "../files/src/store.ts"
+} from "../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
+import { FileType, LockKind, OpenFlag } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
 
 /** What the page map of an inode can hold. */
 export const LARGEST_FILE = (DIRECT_PAGES + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) * PAGE
@@ -100,8 +100,8 @@ function fileRules(kernel: Kernel, say: Say): void {
     if (FileKind[kind] === undefined) say("F1", `file row ${file} is of kind ${kind}`)
     if (at(F.Refs) < 1) say("F2", `file row ${file} (${FileKind[kind]}) is open and nothing refers to it`)
     const isPipe = kind === FileKind.PipeRead || kind === FileKind.PipeWrite
-    if (isPipe && !(within(at(F.Object), sizes.pipes) && words[PIPE_BASE + at(F.Object) * I.WORDS + I.State] === 1)) say("F3", `file row ${file} is an end of pipe ${at(F.Object)}, which is free`)
-    if (kind === FileKind.Terminal && !isTerminal(words, at(F.Object))) say("F3", `file row ${file} is terminal ${at(F.Object)}, which is free`)
+    if (isPipe && !(within(at(F.Target), sizes.pipes) && words[PIPE_BASE + at(F.Target) * I.WORDS + I.State] === 1)) say("F3", `file row ${file} is an end of pipe ${at(F.Target)}, which is free`)
+    if (kind === FileKind.Terminal && !isTerminal(words, at(F.Target))) say("F3", `file row ${file} is terminal ${at(F.Target)}, which is free`)
   }
 }
 
@@ -148,7 +148,7 @@ function togetherRules(kernel: Kernel, { w, at }: Files, quiet: boolean, say: Sa
   for (let row = 0; row < MAX_FILES; row++) {
     const kind: FileKind = kernel.fileWord(row, F.Kind)
     if (!isStored(kind)) continue
-    const handle = kernel.fileWord(row, F.Object)
+    const handle = kernel.fileWord(row, F.Target)
     const h = at.handle + handle * H.WORDS
     if (!within(handle - 1, at.handles - 1) || w[h + H.INODE] === 0 || w[h + H.OWNER] !== row + 1) {
       say("X1", `file row ${row} has handle ${handle}, which is not its own`)

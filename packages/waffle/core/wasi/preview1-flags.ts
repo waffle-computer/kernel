@@ -18,5 +18,3 @@ export const FT_UNKNOWN = 0
 export const FT_CHAR = 2
 export const FT_DIR = 3
 export const FT_FILE = 4
-/** `SYMBOLIC_LINK`. */
-export const FT_SYMLINK = 7

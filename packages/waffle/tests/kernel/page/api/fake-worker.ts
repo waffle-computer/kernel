@@ -96,7 +96,7 @@ class FakeWorker {
     const { kernel } = this
     const pipeOf = (fd: number): number => {
       const file = kernel.file(slot, fd)
-      return file < 0 ? NONE : kernel.fileWord(file, F.Object)
+      return file < 0 ? NONE : kernel.fileWord(file, F.Target)
     }
     const until = async (work: () => number): Promise<number> => {
       for (;;) {

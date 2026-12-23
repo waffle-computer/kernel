@@ -255,7 +255,8 @@ export enum F {
   Kind = 0,
   Refs = 1,
   Flags = 2,
-  Object = 3,
+  /** What it is open on: a pipe, a terminal, or a handle of the file store. */
+  Target = 3,
   /** A device number, or the number of a program in the system image plus one. */
   Aux = 4,
   /** How many lasting watches there are on it. */
@@ -271,7 +272,7 @@ export enum FileKind {
   PipeRead = 1,
   PipeWrite = 2,
   Terminal = 4,
-  /** From here on, `Object` is a handle of the file store. */
+  /** From here on, `Target` is a handle of the file store. */
   Regular = 5,
   Directory = 6,
   Device = 7,

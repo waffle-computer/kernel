@@ -175,7 +175,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     if (file === 0) return -Errno.BADF
     const at = FILES + (file - 1) * F.WORDS
     if (!isStored(w[at + F.Kind]!)) return -ENOTDIR
-    return w[HANDLES + w[at + F.Object]! * H.WORDS + H.INODE]!
+    return w[HANDLES + w[at + F.Target]! * H.WORDS + H.INODE]!
   }
 
   function open(slot: number, view: DataView, limit: number, dirfd: number, held: number, dirflags: number, at: number, length: number, oflags: number, rights: number, fdflags: number, mode: number, out: number): number {
@@ -333,7 +333,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     w[opensAt] = w[opensAt]! + 1
     w[f + F.Refs] = 1
     w[f + F.Flags] = fileFlags
-    w[f + F.Object] = handle
+    w[f + F.Target] = handle
     w[f + F.Aux] = aux
     w[f + F.Mark] = 0
     w[f + F.Kind] = kind
@@ -442,7 +442,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     }
     const kind = w[f + F.Kind]!
     if (!isStored(kind) || w[f + F.Watches] !== 0 || files.hears(Change.CLOSED_WRITER | Change.CLOSED_READER)) return closeThere(home, fd)
-    const handle = w[f + F.Object]!
+    const handle = w[f + F.Target]!
     const h = HANDLES + handle * H.WORDS
     const ino = w[h + H.INODE]!
     // A file of `/proc` has no inode to count in.

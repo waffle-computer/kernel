@@ -657,7 +657,6 @@ for (const name of ["browser", "libc"]) {
     for (const path of [
       "packages/waffle/kernel/abi/imports.ts",
       "packages/waffle/store/log.ts",
-      "lab/fs/kernel.ts",
       "packages/waffle/core/memory-views.ts",
       "packages/waffle/vfs/errno.ts",
       "packages/waffle/proc/signals.ts",
@@ -686,6 +685,13 @@ for (const name of ["browser", "libc"]) {
       expect(selected(name, path), path).toBe(false)
   })
 }
+
+test("only the browser jobs start the kernel's older test pages", () => {
+  const path = "lab/terminals/page.ts"
+  expect(["browser", "libc", "program_sdk"].filter((name) => selected(name, path))).toEqual([
+    "browser",
+  ])
+})
 
 test("Core downloads one executable relay fixture before the relay checks", () => {
   const downloaded = coreSteps.findIndex((step) => step.name === "Install native relay fixture")

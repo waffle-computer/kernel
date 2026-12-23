@@ -1,1 +1,1 @@
-export * from "../../../packages/waffle/kernel/lane/layout.ts"
+export * from "../../../lane/layout.ts"

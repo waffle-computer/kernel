@@ -27,7 +27,7 @@ export class Fifos implements FileType {
     return this.kernel.fileWord(file, F.Flags) >> FILE_ACCESS
   }
   pipeOf(file: number): number {
-    return this.get(this.kernel.fileWord(file, F.Object), Fifo.Pipe)
+    return this.get(this.kernel.fileWord(file, F.Target), Fifo.Pipe)
   }
   handleOf(file: number): number {
     return this.kernel.fileWord(file, F.Aux)
@@ -77,13 +77,13 @@ export class Fifos implements FileType {
   /** Whether somebody has had the other end open since this one was opened, or had it then. */
   private hasMet(file: number): boolean {
     const others = this.accessOf(file) === Access.Read ? Fifo.WriterOpens : Fifo.ReaderOpens
-    return this.get(this.kernel.fileWord(file, F.Object), others) !== this.kernel.fileWord(file, F.Own)
+    return this.get(this.kernel.fileWord(file, F.Target), others) !== this.kernel.fileWord(file, F.Own)
   }
   /** The second step, made again after each wait. */
   meet(slot: number, file: number): number {
     const { kernel } = this
     return kernel.update(() => {
-      const row = rowOf(kernel.fileWord(file, F.Object))
+      const row = rowOf(kernel.fileWord(file, F.Target))
       const access = this.accessOf(file)
       if (access & Access.Read) kernel.wakeWaiters(row + Fifo.WantReader)
       if (access & Access.Write) kernel.wakeWaiters(row + Fifo.WantWriter)
@@ -93,7 +93,7 @@ export class Fifos implements FileType {
   }
 
   closed(file: number): void {
-    const fifo = this.kernel.fileWord(file, F.Object)
+    const fifo = this.kernel.fileWord(file, F.Target)
     const pipe = this.get(fifo, Fifo.Pipe)
     const access = this.accessOf(file)
     if (access & Access.Read) this.kernel.closeEnd(pipe, FileKind.PipeRead)
@@ -135,7 +135,7 @@ export class Fifos implements FileType {
   audit(): string[] {
     const wrong: string[] = []
     const used = new Set<number>()
-    this.eachOpen((file) => void used.add(this.kernel.fileWord(file, F.Object)))
+    this.eachOpen((file) => void used.add(this.kernel.fileWord(file, F.Target)))
     for (let fifo = 0; fifo < MAX_FIFOS; fifo++) {
       const isTaken = this.get(fifo, Fifo.Inode) !== 0
       if (isTaken !== used.has(fifo)) wrong.push(`FIFO ${fifo} is ${isTaken ? "kept" : "free"}, but ${used.has(fifo) ? "somebody" : "nobody"} has it open`)

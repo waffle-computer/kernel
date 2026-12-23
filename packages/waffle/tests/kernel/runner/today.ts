@@ -12,7 +12,7 @@ import { checkOut } from "./commits.ts"
 import type { Built, Guest } from "./guests.ts"
 import { BUILT } from "./places.ts"
 
-const COMMIT = "e5446ea54e15d8c41db42466c3a06c789c035868"
+const COMMIT = "8785489ea0e06bc01b681cf6b40f097cbb0f7e24"
 const LEFT = new RegExp(`^${COMMIT}[.](\\d+)$`)
 const PACKAGE_IN = "packages/waffle"
 const RUNNER_IN = `${PACKAGE_IN}/tests/kernel`

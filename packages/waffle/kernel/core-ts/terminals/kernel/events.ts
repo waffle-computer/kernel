@@ -34,7 +34,7 @@ export class Events implements FileType {
     kernel.types[Kind.EVENT] = this
   }
   private row(file: number): number {
-    return EVENT_BASE + this.kernel.fileWord(file, F.Object) * V.WORDS
+    return EVENT_BASE + this.kernel.fileWord(file, F.Target) * V.WORDS
   }
   create(slot: number, value: number, semaphore: boolean, nonblock: boolean, cloexec: boolean): number {
     const { kernel } = this
@@ -121,7 +121,7 @@ export class Timers implements FileType {
     this.doubles = new Float64Array(kernel.memory)
   }
   private row(file: number): number {
-    return TIMER_BASE + this.kernel.fileWord(file, F.Object) * M.WORDS
+    return TIMER_BASE + this.kernel.fileWord(file, F.Target) * M.WORDS
   }
   private double(at: number): number {
     return this.doubles[at >> 1]!
@@ -239,7 +239,7 @@ export class SignalFiles implements FileType {
     kernel.types[Kind.SIGNAL] = this
   }
   private row(file: number): number {
-    return SIGNAL_BASE + this.kernel.fileWord(file, F.Object) * S.WORDS
+    return SIGNAL_BASE + this.kernel.fileWord(file, F.Target) * S.WORDS
   }
   create(slot: number, mask: number, nonblock: boolean, cloexec: boolean): number {
     const { kernel } = this

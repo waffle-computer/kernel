@@ -35,7 +35,6 @@ export {
   Uint32ArrayConstructor,
   objectCreate,
   objectKeys,
-  typedArrayByteLength,
   typedArraySet,
   typedArrayFill,
   typedArrayCopy,

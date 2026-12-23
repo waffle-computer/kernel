@@ -1,8 +1,3 @@
-import {
-  COMPANION_DOWNLOAD_LIMIT_MS,
-  COMPANION_PREPARE_DEADLINE_MS,
-} from "../core/control/companion-transfer.js"
-import { RuntimeFileError } from "../core/control/runtime-file-error.js"
 import { pages, type WasmPages } from "../memory/platform.js"
 import {
   WAFFLIFY_INITIAL_PAGES,
@@ -10,16 +5,9 @@ import {
   WAFFLIFY_MAXIMUM_INPUT_BYTES,
   wafflifyCompanionMemoryBytes,
 } from "../memory/wafflify-limits.js"
-import { withWafflifyMemory, type WafflifyReservations } from "../memory/wafflify.js"
+import type { WafflifyReservations } from "../memory/wafflify.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
-import {
-  compileDriver,
-  DownloadTimeout,
-  instantiateDriver,
-  type DriverFile,
-  type DriverRequest,
-} from "./compile-driver.js"
-import { BoundedPendingSlot, type PendingWaitOptions } from "./pending-work.js"
+import { compileDriver, instantiateDriver, type DriverFile } from "./compile-driver.js"
 
 export interface Driver extends WebAssembly.Exports {
   allocate(length: number): number
@@ -50,27 +38,9 @@ export interface CompanionSynthesisRun {
   readonly memoryBytes: number
 }
 
-export type CompanionDriverLoader = (
-  url?: URL,
-  request?: DriverRequest,
-) => ReturnType<typeof loadWafflifyCompanion>
-
-/** Calls `expire` after `ms` and returns what cancels that: a timer, unless a test picks the moment. */
-export type StartTimer = (expire: () => void, ms: number) => () => void
-
-const startHostTimer: StartTimer = (expire, ms) => {
-  const timer = setTimeout(expire, ms)
-  return () => clearTimeout(timer)
-}
-
 export interface WafflifyPage {
   readonly reservations: WafflifyReservations
   readonly url?: URL
-  readonly driverTimeoutMs?: number
-  readonly loadCompanion?: CompanionDriverLoader
-  readonly startDownloadLimit?: StartTimer
-  /** Hears once about each download that failed, however many forks waited for it. */
-  readonly report?: (error: RuntimeFileError) => void
 }
 
 const REFUSED = 0
@@ -189,93 +159,8 @@ function synthesizeCompanionModule(
 }
 
 /** Load the companion build, the only one a page needs, for on-demand synthesis. */
-export async function loadWafflifyCompanion(
-  url = new URL("./wafflify.wasm", import.meta.url),
-  request?: DriverRequest,
-) {
-  const file = await compileDriver(url, request)
+export async function loadWafflifyCompanion(url = new URL("./wafflify.wasm", import.meta.url)) {
+  const file = await compileDriver(url)
   return (source: Uint8Array, maximumPages: WasmPages = wafflifyCompanionPages(source)) =>
     synthesizeCompanionModule(file, source, maximumPages)
-}
-
-export interface PageCompanionSynthesizer {
-  synthesize(source: Uint8Array, options?: PendingWaitOptions): Promise<CompanionSynthesisRun>
-  dispose(): void
-}
-
-/** Lazy page-side whole-closure companion synthesizer backed by `withWafflifyMemory`. */
-export function pageCompanionSynthesizer({
-  reservations,
-  url,
-  driverTimeoutMs,
-  loadCompanion = loadWafflifyCompanion,
-  startDownloadLimit = startHostTimer,
-  report,
-}: WafflifyPage): PageCompanionSynthesizer {
-  const defaultLifetimeMs = driverTimeoutMs ?? COMPANION_PREPARE_DEADLINE_MS
-  const driverSlot = new BoundedPendingSlot<Awaited<ReturnType<typeof loadWafflifyCompanion>>>()
-  let resolved: Awaited<ReturnType<typeof loadWafflifyCompanion>> | undefined
-  let bypassCache = false
-  const failed = (error: RuntimeFileError) => {
-    bypassCache = true
-    report?.(error)
-  }
-  /** `waiters` aborts once nobody waits for the driver any more, which is no failure. */
-  const load = async (waiters: AbortSignal) => {
-    waiters.throwIfAborted()
-    const download = new AbortController()
-    waiters.addEventListener("abort", () => download.abort(waiters.reason), { once: true })
-    const stopLimit = startDownloadLimit(
-      () => download.abort(new DownloadTimeout(COMPANION_DOWNLOAD_LIMIT_MS)),
-      COMPANION_DOWNLOAD_LIMIT_MS,
-    )
-    try {
-      return await loadCompanion(url, { signal: download.signal, bypassCache })
-    } catch (error) {
-      if (error instanceof RuntimeFileError) failed(error)
-      throw error
-    } finally {
-      stopLimit()
-    }
-  }
-  /** Needs no program, so whoever asks first can start the download. */
-  const driver = async (options?: PendingWaitOptions) =>
-    resolved ??
-    driverSlot.run(
-      load,
-      {
-        signal: options?.signal,
-        deadlineMs: options?.deadlineMs,
-        defaultLifetimeMs,
-        label: "companion driver load",
-      },
-      (loaded) => {
-        resolved ??= loaded
-      },
-    )
-  return {
-    async synthesize(
-      source: Uint8Array,
-      options?: PendingWaitOptions,
-    ): Promise<CompanionSynthesisRun> {
-      const synthesize = await driver(options)
-      if (options?.signal?.aborted) throw new Error("companion synthesis cancelled")
-      const maximumPages = wafflifyCompanionPages(source)
-      const run = () => synthesize(source, maximumPages)
-      try {
-        return withWafflifyMemory(reservations, maximumPages, run)
-      } catch (error) {
-        // Its first use showed that the file is not the driver. Forks that waited for the same
-        // download all fail here, and only the first finds it still kept.
-        if (error instanceof RuntimeFileError && resolved === synthesize) {
-          resolved = undefined
-          failed(error)
-        }
-        throw error
-      }
-    },
-    dispose() {
-      driverSlot.dispose("companion driver load")
-    },
-  }
 }

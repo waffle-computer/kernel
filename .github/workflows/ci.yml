@@ -242,7 +242,6 @@ jobs:
               - "packages/waffle/{build,index,prepare,runtime,support,workspaces}.ts"
               - "packages/waffle/package.json"
               - "packages/waffle/{browser,cmake,core,group,interrupt,kernel,link,memory,proc,programs,store,vfs}/**"
-              - "lab/**"
               - "packages/waffle/scripts/{wasi-libc.json,build-wasi-libc.sh,owned-command.ts,build-wafflify.ts,pack-runtime.ts,runtime-archive.ts}"
               - "packages/waffle/scripts/packed-source/**"
               - "packages/waffle/tests/fixtures/n1-wasm-programs.ts"
@@ -416,7 +415,6 @@ jobs:
               - "packages/waffle/browser/**"
               - "packages/waffle/kernel/**"
               - "packages/waffle/store/**"
-              - "lab/**"
               - "packages/waffle/runtime.ts"
               - "packages/waffle/index.ts"
               - "package.json"
@@ -1366,7 +1364,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           toolchain: "1.98.1"
-      - name: Run mixed C and Rust Unix commands on both Waffle memory profiles
+      - name: Build mixed C and Rust Unix commands for both Waffle memory profiles
         # A backstop above the sum of the caps in tools/rust-sdk/caps.ts, which report a hang
         # themselves; caps.test.ts checks it. Either way the step ends inside the job's timeout with
         # its log.
