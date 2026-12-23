@@ -29,7 +29,11 @@ function scene(...answers: readonly (() => Response | Promise<Response>)[]) {
   })
   const told: unknown[] = []
   const url = new URL("/wafflify.wasm", server.url)
-  const tool = new ForkTool({ url, onError: (error) => told.push(error), limitMs: LIMIT_MS })
+  const tool = new ForkTool({
+    url: () => url,
+    onError: (error) => told.push(error),
+    limitMs: LIMIT_MS,
+  })
   /** One that can only ask, and that hears of its last request. */
   let last = 0
   const ask = (): Asked => {

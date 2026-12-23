@@ -13,7 +13,8 @@ import type { ToolAnswer, ToolReply, ToolRequest } from "../worker/fork-tool.ts"
 const LIMIT_MS = 45_000
 
 export interface ForkToolOptions {
-  readonly url: URL
+  /** Read only when a program forks, because a test makes a system where there is no page. */
+  readonly url: () => URL
   /** Hears once why the file can't be used, before any `fork` fails because of that. */
   readonly onError: (error: unknown) => void
   readonly limitMs?: number | undefined
@@ -59,7 +60,7 @@ export class ForkTool {
   }
   private async download(signal: AbortSignal): Promise<DriverFile> {
     const { bypassCache } = this
-    const file = await compileDriver(this.options.url, { signal, bypassCache })
+    const file = await compileDriver(this.options.url(), { signal, bypassCache })
     checkCompanionDriver(file)
     return file
   }
