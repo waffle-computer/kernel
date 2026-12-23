@@ -6,7 +6,7 @@ import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair, STOPS, stopEverywhere } from "../../../../../lab/combined/core/stops.ts"
 import { transparent } from "../../../../../lab/core-rust/sim.ts"
 import { chooseCore, memories } from "../../../../../lab/core-rust/version.ts"
-import { LOCK_WAITERS } from "../../../../../lab/files/src/shared/layout.ts"
+import { IS_RETIRED, LOCK_WAITERS, ownerWord } from "../../../../../lab/files/src/shared/layout.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { Answer, Caller } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, areaOf } from "../../../kernel/core/tables.ts"
@@ -97,7 +97,7 @@ if (undone === 0 || finished === 0) wrong.push(`it undid ${undone} changes and f
 /** What others may do to the lock of a Worker that is gone, while somebody takes it over. */
 interface Meeting {
   /** How the Worker ends, with the lock. */
-  leave(h: Hand, demandAt: number): void
+  leave(h: Hand): void
   /** What somebody else does then. */
   meet(h: Hand): void
   /** What has to be true if they were in time. */
@@ -105,6 +105,14 @@ interface Meeting {
 }
 const CHANGED = 77
 const demandOf = ({ world }: Hand): number => world.words[G.Demand]!
+/** The Worker ends in the middle of a change, with the lock. */
+function leaveHalfWay({ world }: Hand): void {
+  try {
+    checksOf(world).stop_half_way(WORKER, G.Demand * WORD_BYTES, CHANGED)
+  } catch (error) {
+    if (!(error instanceof WebAssembly.RuntimeError)) throw error
+  }
+}
 const MEETINGS: Readonly<Record<string, Meeting>> = {
   "one who waited takes the lock from a Worker that was told to stop, and begins a change": {
     leave({ world: { words, at } }) {
@@ -126,13 +134,7 @@ const MEETINGS: Readonly<Record<string, Meeting>> = {
     },
   },
   "one who waits says so in the word of the lock": {
-    leave(h, demandAt) {
-      try {
-        checksOf(h.world).stop_half_way(WORKER, demandAt, CHANGED)
-      } catch (error) {
-        if (!(error instanceof WebAssembly.RuntimeError)) throw error
-      }
-    },
+    leave: leaveHalfWay,
     meet: ({ world: { words, at } }) => void Atomics.or(words, at.base + Head.LOCK, LOCK_WAITERS),
     after(h, answer, before) {
       equal("words put back", answer, 1)
@@ -148,7 +150,7 @@ function meetEverywhere(name: string, { leave, meet, after }: Meeting): number {
     const h = new Hand(false)
     const { mutex } = h.world.kernel
     const before = demandOf(h)
-    leave(h, G.Demand * WORD_BYTES)
+    leave(h)
     let left = at
     let hasMet = false
     const { take_over } = instanceOf(h.world, paused, () => {
@@ -172,6 +174,26 @@ const met = Object.entries(MEETINGS).map(([name, meeting]) => meetEverywhere(nam
 // Before the look at the lock, and between that and the swap.
 for (const times of met) equal("they were in time", times, 2)
 
+/** The number belonged to others before. Whoever looked at the lock when one of those had it must not take it from this one. */
+{
+  const h = new Hand(false)
+  const { words, at } = h.world
+  const [lock, retired] = [at.base + Head.LOCK, at.base + Head.RETIRED + WORKER + 1]
+  const [earlier, life] = [10, 12]
+  const before = demandOf(h)
+  words[retired] = life
+  leaveHalfWay(h)
+  equal("the lock of the one that has the number now", words[lock], ownerWord(WORKER + 1, life))
+  const seen = ownerWord(WORKER + 1, earlier)
+  equal("a swap for the one before", Atomics.compareExchange(words, lock, seen, OTHER + 1) === seen, false)
+  equal("words put back", checksOf(h.world).take_over(TAKER, WORKER), 1)
+  equal("the word", demandOf(h), before)
+  equal("the lock", words[lock], 0)
+  words[retired] = life | IS_RETIRED
+  checksOf(h.world).stop_half_way(WORKER, G.Demand * WORD_BYTES, CHANGED)
+  equal("a change of one that was told to stop", demandOf(h), before)
+  equal("the lock that it has won once more", words[lock], 0)
+}
 /** All processes as lines, from one moment. */
 {
   const h = new Hand(false)
