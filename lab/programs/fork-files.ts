@@ -48,12 +48,16 @@ function say(isRight: boolean, what: string, more: unknown = ""): void {
   if (!isRight) bad++
   console.log(engine, lab.version, isRight ? "right" : "WRONG", what, typeof more === "string" ? more : JSON.stringify(more))
 }
+/** Firefox gives old pages back late, and has room for the compiled programs of about 80. */
+const PAGES_BEFORE_COLLECTING = 10
+let pages = 0
 /** A new page with these files. */
 async function begin(files: Partial<Record<Program, string>>, options: object = {}): Promise<void> {
   for (const program of ["dash", "bash"] as const) serving.set(program, files[program] ?? "usual")
   answers = { usual: give, rest: give }
   asked = { usual: 0, rest: 0 }
   await lab.reload()
+  if (++pages % PAGES_BEFORE_COLLECTING === 0) await lab.collect()
   await lab.call("boot", options)
 }
 const sh = (script: string, program: Program = "dash"): Promise<Result> => lab.call("sh", script, { argv: [`/usr/bin/${program}`, "-c", script] })
@@ -143,8 +147,8 @@ const WAITS = (program: Program): string => `${program} -c 'x=$(echo a); echo go
 async function signalled(program: Program, signal: string, status: number, isLate: boolean): Promise<void> {
   await begin({ [program]: FOR_SUBSTITUTION[program], [OTHER[program]]: "whole" }, { host: { foresees: !isLate } })
   const { open } = hold()
-  // `bash` blocks this signal around a fork, so it ends once the file is there.
-  if (program === "bash" && signal === "TERM") setTimeout(open, 2000)
+  // The C library holds signals back while it forks, as musl does, and `bash` blocks this one even before. So it ends once the file is there.
+  if ((isLate || program === "bash") && signal === "TERM") setTimeout(open, 2000)
   const { out, ms } = await sh(`${WAITS(program)} sleep 0.5; kill -${signal} $!; wait $!; echo status $?`, OTHER[program])
   say(out === `status ${status}\n` && asked.rest === 1, `${program}: ${signal} while it waits for the second file${isLate ? ", found after the fork" : ""}`, { out, ms: Math.round(ms), asked: asked.rest })
   open()

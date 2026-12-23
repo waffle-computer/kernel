@@ -57,8 +57,8 @@ test("copies that come from another Worker just before the program unwinds are u
   const reserve = host.forkReserve.bind(host)
   host.forkReserve = (p) => {
     const answer = reserve(p)
-    const { id, module, first, again, shared, fork } = p.image!.program
-    if (answer === 0) host.learn({ id, module: module!, first, again, shared, fork, companions: all })
+    const { id, module, first, again, shared, long, fork } = p.image!.program
+    if (answer === 0) host.learn({ id, module: module!, first, again, shared, long, fork, companions: all })
     return answer
   }
   expect((await run("x=$(echo b); echo got $x")).out).toBe("got b\n")
