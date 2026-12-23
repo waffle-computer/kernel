@@ -1739,6 +1739,18 @@ test("wafflify checks both targets and compares the shared module with the nativ
     for (const step of steps) expect(stringField(step.run), label).not.toContain("-p wafflify")
 })
 
+test("the kernel's tests have the programs that they start", () => {
+  const get = 'bun packages/waffle/tests/kernel/fetch-programs.ts >> "$GITHUB_ENV"'
+  const rust = coreSteps.findIndex((step) => step.uses === "dtolnay/rust-toolchain@stable")
+  const programs = coreSteps.findIndex((step) => step.run === get)
+  // One of them is a tool that is built with cargo.
+  expect(rust).toBeGreaterThan(-1)
+  expect(programs).toBeGreaterThan(rust)
+  expect(coreSteps.findIndex((step) => step.name === packageTestsStepName)).toBeGreaterThan(
+    programs,
+  )
+})
+
 const packCheckCommand = 'bun run pack:check "$RUNTIME_ARCHIVE"'
 
 /** Package scripts that start BrowserRunnerLifecycle runners, keyed by package directory. */
