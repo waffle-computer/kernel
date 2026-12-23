@@ -48,6 +48,19 @@ async function press(talk: Talk, key: string): Promise<void> {
   await sleep(NOTED_WITHIN_MS)
   talk.type(key)
 }
+/** What `guests/writers.c` prints on Linux, about programs that write to one terminal at the same time. */
+const WRITERS = {
+  short: "200000 a, 1 b\n",
+  long: "200000 a, 200000 b\n",
+  pieces: "200000 a, 1 b\n",
+  nonblocking: "EAGAIN, poll says 0\n",
+  killed: "the second one went on\n",
+  stopped: "stopped, the second one went on, and the first one too\n",
+  handler: "200001 bytes, 1 from the handler\n",
+  "handler-waits": "both are through\n",
+  partial: "a part, the second one went on\n",
+  lines: "0 lines torn\n",
+}
 const ENDS_WITHIN_MS = 1000
 /** A case for both shells. */
 const inShells = (name: string, run: (talk: Talk, place: Place) => Promise<void>, shells = { dash: DASH, bash: BASH }): Record<string, Case> =>
@@ -323,6 +336,8 @@ export const CASES: Record<string, Case> = {
   "locks on files, and FIFOs": async (place) => {
     same(await place.sh("file"), "file: right\n")
   },
+  ...Object.fromEntries(Object.entries(WRITERS).map(([name, wanted]): [string, Case] => [`two who write: ${name}`, async (place) => same(await place.sh(`writers ${name}; writers-threaded ${name}`), wanted + wanted)])),
+  "two who write: threads": async (place) => same(await place.sh("writers-threaded threads"), WRITERS.short),
   ...NETWORK_CASES,
   "a long paste comes whole": async (place) => {
     const { talk } = await place.open(DASH)

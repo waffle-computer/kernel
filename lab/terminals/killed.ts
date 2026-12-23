@@ -251,7 +251,23 @@ const CASES: Record<string, Case> = {
   "a line that a program prints": (world) => {
     const { terminal, file } = world.terminal()
     const { terminals } = addedTo(world.victim)
-    return { act: () => void terminals.write(world.lives, file, true, encoder.encode("hello\n")), after: () => wanted("the screen", world.shown(terminal), "", "hello\r\n") }
+    return { act: () => void terminals.write(world.lives, file, true, encoder.encode("hello\n"), false), after: () => wanted("the screen", world.shown(terminal), "", "hello\r\n") }
+  },
+  "a long write": (world) => {
+    const { terminal, file } = world.terminal()
+    const { terminals } = addedTo(world.victim)
+    const long = new Uint8Array(100_000).fill(97)
+    return {
+      act() {
+        const count = terminals.write(world.dies, file, false, long, false)
+        terminals.write(world.dies, file, false, long.subarray(count), false)
+      },
+      // Nobody is left who could finish it.
+      after() {
+        while (world.shown(terminal).length > 0);
+        return wanted("another one writes", addedTo(world.survivor).terminals.write(world.lives, file, true, encoder.encode("x"), false), 1)
+      },
+    }
   },
   "news for an epoll": (world) => {
     const { survivor, lives, victim } = world

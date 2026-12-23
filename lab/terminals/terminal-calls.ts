@@ -61,7 +61,13 @@ export function addTerminalCalls(calls: CombinedCalls, terminals: Terminals): vo
       p.deadline = state.until
       return BLOCK
     },
-    write: (p, file, from, nonblocking) => terminals.write(p.slot, file, nonblocking, from),
+    write(p, file, from, nonblocking, goesOn) {
+      const count = terminals.write(p.slot, file, nonblocking, from, goesOn)
+      const terminal = kernel.fileWord(file, F.Object)
+      if (terminals.isWriting(p.slot, terminal)) p.endWrite ??= () => terminals.endWrite(p.slot, terminal)
+      else p.endWrite = undefined
+      return count
+    },
     ioctl,
   }
   calls.added[Kind.MASTER] = {
@@ -85,8 +91,11 @@ export function addTerminalCalls(calls: CombinedCalls, terminals: Terminals): vo
 
 export function terminalImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls, terminals: Terminals): Record<string, AddedImport> {
   const { kernel } = calls
-  const forget = (): void => void reads.delete(seat.proc)
-  // A read that is made again after a handler has its whole time limit again, as on Linux.
+  const forget = (): void => {
+    reads.delete(seat.proc)
+    seat.proc.writeEnds()
+  }
+  // As on Linux, a read that is made again after a handler has its whole time limit again, and others may write meanwhile.
   seat.notes.push({
     putAside() {
       forget()

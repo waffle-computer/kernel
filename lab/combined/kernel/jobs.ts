@@ -40,6 +40,7 @@ export function stop(kernel: Kernel, slot: number, signal: number): void {
   if (signal !== Signal.STOP && isOrphaned(kernel, words[row + P.Group]!, words[row + P.Session]!, NONE)) return
   kernel.set(row + P.Stopped, signal)
   kernel.set(G.Stopped, words[G.Stopped]! + 1)
+  for (let thread = slot; thread !== NONE; thread = kernel.nextThread(thread)) kernel.onAway?.(thread)
   tellParent(kernel, row, ChildNews.STOPPED, signal)
 }
 /** SIGCONT continues a process even if it blocks or ignores the signal. */

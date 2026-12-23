@@ -234,6 +234,8 @@ export class Kernel {
   onAudit: ((readers: Int32Array, writers: Int32Array) => void) | undefined
   /** An update of an ended Worker was taken back. What follows from the tables has to be worked out again. The lock is held. */
   onRecovered: (() => void) | undefined
+  /** This thread doesn't go on with the call that it is in: it has left, or its process is stopped. The lock is held. */
+  onAway: ((slot: number) => void) | undefined
   /** The first process of a session ends. The lock is held. */
   onLeaderEnd: ((slot: number) => void) | undefined
   /** Test hook, called after each noted store and at the lock's edges. */
@@ -1644,7 +1646,7 @@ export class Kernel {
     return this.proc(slot, P.Home)
   }
   /** The thread after `slot` in its process, or NONE. The first is the row of the process itself. */
-  private nextThread(slot: number): number {
+  nextThread(slot: number): number {
     return this.words[rowOf(slot) + P.NextThread]! - 1
   }
   wakeThreads(home: number): void {
@@ -1728,6 +1730,7 @@ export class Kernel {
     const home = words[row + P.Home]!
     const process = rowOf(home)
     this.releaseLocked(row)
+    this.onAway?.(slot)
     // Its next program may have to wait for the Worker of this thread, so with one it is written down that this thread has left.
     const isOver = slot === home && words[row + P.Threads] === 0 && words[row + P.After] === Job.None
     if (isOver) return this.finishLocked(home, words[row + P.Exit] ? words[row + P.Exit]! - 1 : status)

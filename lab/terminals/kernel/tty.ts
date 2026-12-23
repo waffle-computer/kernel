@@ -6,7 +6,7 @@
 import { signalGroup, isGroupIn, isOrphaned } from "../../combined/kernel/jobs.ts"
 import { type FileType, type Kernel, MODULE_TAG, Ready } from "../../combined/kernel/kernel.ts"
 import {
-  Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FILE_BASE, G, Kept, LIST_WORDS, MAX_TERMINALS, NONE, P, PROC_BASE, ProcState, Signal, T, TERMINAL_BASE,
+  Access, Errno, F, FD_CLOEXEC, FILE_ACCESS, FILE_BASE, G, Kept, LIST_WORDS, MAX_FILES, MAX_TERMINALS, NONE, P, PROC_BASE, ProcState, Signal, T, TERMINAL_BASE,
 } from "../../combined/kernel/layout.ts"
 import { Kind } from "./kinds.ts"
 import { L, Line, NOTHING, RINGS } from "./line.ts"
@@ -40,7 +40,12 @@ enum Y {
   MasterWait = RoomWait + LIST_WORDS,
   /** The user who made it. */
   Owner = MasterWait + LIST_WORDS,
-  END = Owner + 1,
+  /**
+   * The thread whose `write` has begun and isn't through, as a row number plus one, or 0. Others wait in `RoomWait`, or a
+   * short text would land in the middle of a long one. Linux has a lock for that, `tty->atomic_write_lock`.
+   */
+  Writer = Owner + 1,
+  END = Writer + 1,
 }
 if ((Y.END as number) > T.WORDS) throw new RangeError("a terminal's row is too small")
 export enum Master {
@@ -84,6 +89,7 @@ export class Terminals implements FileType {
     kernel.mutex.onDropped = () => this.serveNotes()
     kernel.onRecovered = () => this.noteAll()
     kernel.onLeaderEnd = (slot) => this.leaderEnds(slot)
+    kernel.onAway = (slot) => this.writerLeft(slot)
   }
 
   // Rows
@@ -295,23 +301,50 @@ export class Terminals implements FileType {
     else if (line.key(Cc.MIN) > 0) state.until = line.readable === 0 ? Infinity : isFresh ? performance.now() + time * TENTH_MS : state.until
     else if (state.until === Infinity) state.until = performance.now() + time * TENTH_MS
   }
-  write(slot: number, file: number, nonblocking: boolean, from: Uint8Array): number {
+  /** One step of a program's `write`. Until its last one, nobody else can write there. `goesOn` says that `from` isn't all of it. */
+  write(slot: number, file: number, nonblocking: boolean, from: Uint8Array, goesOn: boolean): number {
     return this.kernel.update(() => {
-      const terminal = this.kernel.fileWord(file, F.Object)
+      const { kernel } = this
+      const terminal = kernel.fileWord(file, F.Object)
       if (this.get(terminal, Y.Master) === Master.NOBODY) return -Errno.IO
+      // Another one may have its turn meanwhile, so this one must not begin again before it goes on.
+      if (kernel.isStopped(slot)) return kernel.block(slot)
       const row = rowOf(terminal)
-      if (this.kernel.words[row + T.Termios + TermiosWord.LFLAG]! & Lflag.TOSTOP) {
+      if (kernel.words[row + T.Termios + TermiosWord.LFLAG]! & Lflag.TOSTOP) {
         const held = this.background(slot, terminal, Signal.TTOU, 0)
         if (held !== 0) return held
       }
       if (from.length === 0) return 0
+      const writer = this.get(terminal, Y.Writer)
+      if (writer !== 0 && writer !== slot + 1) return nonblocking ? -Errno.AGAIN : kernel.waitOn(slot, row + Y.RoomWait)
       const count = this.line(terminal).write(from) || (nonblocking ? 0 : this.writeLate(terminal, from, Math.min(from.length * 2, WRITER_ROOM)))
+      if (count === from.length && !goesOn) this.passOn(terminal)
+      else if (count > 0 || !nonblocking) this.put(terminal, Y.Writer, slot + 1)
       if (count > 0) {
         this.show(terminal)
         return count
       }
-      return nonblocking ? -Errno.AGAIN : this.kernel.waitOn(slot, row + Y.RoomWait)
+      return nonblocking ? -Errno.AGAIN : kernel.waitOn(slot, row + Y.RoomWait)
     })
+  }
+  /** Whether a `write` of this thread is not through. Only the thread itself may ask without the lock. */
+  isWriting(slot: number, terminal: number): boolean {
+    return this.get(terminal, Y.Writer) === slot + 1
+  }
+  /** Its `write` ends here, with whatever it has written. */
+  endWrite(slot: number, terminal: number): void {
+    this.kernel.update(() => {
+      if (this.isWriting(slot, terminal)) this.passOn(terminal)
+    })
+  }
+  /** The thread doesn't go on with its call: it has left, or its process is stopped. On Linux that ends the `write` too. */
+  private writerLeft(slot: number): void {
+    for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) if (this.isWriting(slot, terminal)) this.passOn(terminal)
+  }
+  private passOn(terminal: number): void {
+    if (this.get(terminal, Y.Writer) === 0) return
+    this.put(terminal, Y.Writer, 0)
+    this.kernel.wakeWaiters(rowOf(terminal) + Y.RoomWait)
   }
   /** The page makes room without the lock, so say that somebody waits, and then look again. */
   private writeLate(terminal: number, from: Uint8Array, room: number): number {
@@ -330,7 +363,11 @@ export class Terminals implements FileType {
     const [read, write] = [want & Access.Read ? Ready.In : 0, want & Access.Write ? Ready.Out : 0]
     if (this.get(terminal, Y.Master) === Master.NOBODY) return read | write | Ready.Hup | Ready.Err
     const line = this.line(terminal)
-    return (line.hasInput ? read : 0) | (line.canWrite ? write : 0)
+    return (line.hasInput ? read : 0) | (this.takesMore(terminal, line) ? write : 0)
+  }
+  /** As on Linux, nobody can write while somebody else does, whatever room there is. */
+  private takesMore(terminal: number, line: Line): boolean {
+    return line.canWrite && this.get(terminal, Y.Writer) === 0
   }
   watch(file: number, want: number, on: (list: number) => void): void {
     const terminal = this.kernel.fileWord(file, F.Object)
@@ -340,7 +377,7 @@ export class Terminals implements FileType {
     this.want(terminal, 2)
     on(row + Y.RoomWait)
     // The page may have made room before it could see the wish. Whoever waits then looks again at once.
-    if (this.line(terminal).canWrite) this.kernel.wakeWaiters(row + Y.RoomWait)
+    if (this.takesMore(terminal, this.line(terminal))) this.kernel.wakeWaiters(row + Y.RoomWait)
   }
 
   // After a change
@@ -613,13 +650,15 @@ export class Terminals implements FileType {
     const { words } = this.kernel
     const wrong: string[] = []
     const open = new Int32Array(MAX_TERMINALS)
-    for (let row = FILE_BASE; row < FILE_BASE + 1024 * F.WORDS; row += F.WORDS) if (words[row + F.Kind] === (Kind.TERMINAL as number)) open[words[row + F.Object]!]!++
+    for (let row = FILE_BASE; row < FILE_BASE + MAX_FILES * F.WORDS; row += F.WORDS) if (words[row + F.Kind] === (Kind.TERMINAL as number)) open[words[row + F.Object]!]!++
     for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
       if (!this.isOpen(terminal)) {
         if (open[terminal]) wrong.push(`terminal ${terminal} is free, but ${open[terminal]} files name it`)
         continue
       }
       if (this.get(terminal, Y.Slaves) !== open[terminal]) wrong.push(`terminal ${terminal}: ${this.get(terminal, Y.Slaves)} files noted, ${open[terminal]} open`)
+      const writer = this.get(terminal, Y.Writer) - 1
+      if (writer >= 0 && (words[procRow(writer) + P.State] !== ProcState.Running || this.kernel.isStopped(writer))) wrong.push(`terminal ${terminal}: row ${writer} holds up all others who write`)
       const line = this.line(terminal)
       if (line.waiting < 0 || line.visible < 0 || line.room < 0 || line.readable < 0) wrong.push(`terminal ${terminal}: waiting ${line.waiting}, visible ${line.visible}, room ${line.room}, readable ${line.readable}`)
     }

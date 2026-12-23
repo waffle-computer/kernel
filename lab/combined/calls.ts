@@ -85,7 +85,8 @@ export interface FileCalls {
   /** The Preview 1 file type. */
   readonly type: number
   read(p: Task, file: number, into: Uint8Array, nonblocking: boolean): number
-  write(p: Task, file: number, from: Uint8Array, nonblocking: boolean): number
+  /** `goesOn` when the program's call has more to write than `from`. */
+  write(p: Task, file: number, from: Uint8Array, nonblocking: boolean, goesOn: boolean): number
   ioctl?(p: Task, file: number, request: number, arg: number, view: DataView): number
   /** How many bytes wait to be read, for a kind that does not answer `ioctl` itself. */
   unread?(file: number): number
@@ -457,12 +458,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
     }
     return this.added[kernel.fileWord(file, F.Kind)]?.read(p, file, into, nonblocking) ?? -EBADF
   }
-  write(p: Task, fd: number, from: Uint8Array): number {
+  write(p: Task, fd: number, from: Uint8Array, goesOn = false): number {
     this.moves(from.length)
     const file = this.row(p, fd, Access.WRITE)
-    return file < 0 ? file : this.writeFile(p, file, from)
+    return file < 0 ? file : this.writeFile(p, file, from, goesOn)
   }
-  private writeFile(p: Task, file: number, from: Uint8Array): number {
+  private writeFile(p: Task, file: number, from: Uint8Array, goesOn: boolean): number {
     const { kernel, files } = this
     const object = kernel.fileWord(file, F.Object)
     switch (kernel.fileWord(file, F.Kind) as FileKind) {
@@ -479,7 +480,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
       case FileKind.Computed:
         return this.proc.write(p.home, object, from)
     }
-    return this.added[kernel.fileWord(file, F.Kind)]?.write(p, file, from, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0) ?? -EBADF
+    return this.added[kernel.fileWord(file, F.Kind)]?.write(p, file, from, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0, goesOn) ?? -EBADF
   }
   private writePipe(p: Task, pipe: number, file: number, from: Uint8Array): number {
     const { kernel } = this
