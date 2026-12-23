@@ -66,14 +66,18 @@ static int shares(void) {
 }
 /* The parent does not go on while the child waits, but does while what the child became runs. */
 static int waits(void) {
+  int told[2];
+  if (pipe(told)) return 1;
   pid_t pid = vfork();
   if (pid == 0) {
     nap(NAP_MS);
     say("child\n");
-    become("late");
+    dup2(told[0], STDIN_FILENO);
+    become("told");
     _exit(MISSING);
   }
   say("parent\n");
+  if (write(told[1], "x", 1) != 1) return 1;
   printf("status %d\n", ended(pid));
   return 0;
 }
@@ -190,6 +194,12 @@ static int many(void) {
 int main(int argc, char **argv) {
   const char *what = argc > 1 ? argv[1] : "";
   self = getenv("VFORKS_SELF") ? getenv("VFORKS_SELF") : "/usr/bin/vforks";
+  if (!strcmp(what, "told")) {
+    char byte;
+    if (read(STDIN_FILENO, &byte, 1) != 1) return 1;
+    say("late\n");
+    return 2;
+  }
   if (!strcmp(what, "late")) {
     nap(NAP_MS);
     say("late\n");
