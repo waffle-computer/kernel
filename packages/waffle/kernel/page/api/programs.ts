@@ -7,6 +7,7 @@ import {
   type ProcessSignal,
   Signal,
 } from "../../../proc/types.ts"
+import { Errno } from "../../core.ts"
 import { exitOf, startFailure } from "../own/exits.ts"
 import { KernelError, type PageProcess, type Program } from "../own/process.ts"
 import { unless } from "../own/unless.ts"
@@ -44,6 +45,8 @@ class Command implements RunningCommand {
   private stopRequested: StopRequest | undefined
   /** The program once it runs, or nothing when it never will. */
   private readonly begun = Promise.withResolvers<Program | undefined>()
+  /** Settled when every signal so far was sent. */
+  private signaled: Promise<unknown> = Promise.resolve()
   private isSettled = false
 
   constructor(
@@ -72,12 +75,20 @@ class Command implements RunningCommand {
     this.result.catch(() => {})
   }
 
-  /** Settled when the program has it. One that hasn't begun gets it when it does. */
+  /**
+   * Settled when the program has it. One that hasn't begun gets it when it does. Signals keep their order, also when nobody
+   * waits for each: a stop that came after its continue would leave the program stopped.
+   */
   readonly signal = async (signal: ProcessSignal): Promise<void> => {
     const number = checkedSignal(signal)
     if (number === Signal.SIGKILL) return this.stop(StopRequest.KILL)
+    const sent = this.signaled.then(() => this.send(number))
+    this.signaled = sent.catch(() => {})
+    await sent
+  }
+  private async send(signal: number): Promise<void> {
     const program = await this.begun.promise
-    if (!this.isSettled) await program?.signal(number)
+    if (!this.isSettled) await program?.signal(signal)
   }
   readonly kill = (): Promise<CommandResult> => {
     this.stop(StopRequest.KILL)
@@ -94,7 +105,12 @@ class Command implements RunningCommand {
     const { signal } = this.stopping
     const started = await unless(signal, this.page.started)
     if (!started) return this.answer(null, nothingSaid())
-    const streams = await this.open(started.process, this.input)
+    let streams: Streams
+    try {
+      streams = await this.open(started.process, this.input)
+    } catch (error) {
+      return this.answer(withoutPipes(error), nothingSaid())
+    }
     try {
       const exit = await this.live(started.process, streams)
       return this.answer(exit, streams.results())
@@ -150,6 +166,13 @@ class Command implements RunningCommand {
   }
 }
 
+/** Too many commands run at once. That has one name, whichever of the kernel's tables is full. */
+function withoutPipes(error: unknown): ProcessExit {
+  const isFull =
+    error instanceof KernelError && (error.errno === Errno.MFILE || error.errno === Errno.NFILE)
+  if (!isFull) throw error
+  return startFailure(Errno.AGAIN)
+}
 const silence = (): CommandOutput => ({ bytes: new Uint8Array(0), truncated: false })
 const nothingSaid = (): Outputs => ({ stdout: silence(), stderr: silence() })
 
