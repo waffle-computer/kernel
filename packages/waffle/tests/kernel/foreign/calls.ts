@@ -60,6 +60,8 @@ export enum From {
 }
 /** Calls of one program. One that has to wait does so until the timer comes, so not too many. */
 const TURNS = 300
+/** All threads may have to take turns in one Worker, and a call that waits then takes a round of all of them. */
+const TURNS_WITH_THREADS = 100
 const PAGE = 65536
 const PAGES = 2
 const MOST_PAGES = 48
@@ -267,7 +269,12 @@ export function tries(tried: Import, from: From): Uint8Array<ArrayBuffer> {
       {
         locals: [I32],
         export: "_start",
-        code: prepares.concat(spawns(CALLS), spawns(CHANGES), times(TURNS, 0, call(turn)), ends),
+        code: prepares.concat(
+          spawns(CALLS),
+          spawns(CHANGES),
+          times(TURNS_WITH_THREADS, 0, call(turn)),
+          ends,
+        ),
       },
       {
         params: [I32, I32],
@@ -299,7 +306,7 @@ export const ALL_CALLS: readonly Import[] = signatures
     Array.from(all, ([name, { params, results }]): Import => ({ module, name, params, results })),
   )
   .filter((each) => !isForFork(each))
-/** They end their program or wait for good, or another process of the same user ends it. So nobody can say what comes of them. */
+/** They may end their program or wait for good, or let another process of the same user end it. So nobody can say what comes of them. */
 const ANYHOW: ReadonlySet<string> = new Set([
   "proc_exit",
   "proc_raise",
@@ -318,6 +325,9 @@ const ANYHOW: ReadonlySet<string> = new Set([
   "sigsuspend",
   "ppoll",
   "epoll_pwait",
+  // The kernel's core writes their result without a look at its address, and so a bad one ends the program.
+  "tty_openpt",
+  "tty_open_peer",
 ])
 const AT_ONCE = 6
 export const fileOf = ({ module, name }: Import): string => `${module.split("_").at(-1)}.${name}`

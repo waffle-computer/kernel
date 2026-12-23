@@ -103,7 +103,7 @@ export default cases
 ## In CI
 
 - **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. Chromium and Firefox run in one browser job and take 7 to 8 minutes there, WebKit and Bun in the other and take 5.
-- **Not in CI yet:** `night`, which is `late`, `takeover`, `contract` and `forks`, and `change` with `--times 3`.
+- **Not in CI yet:** `night`, which is `late`, `takeover`, `contract`, `forks` and `foreign-long`, and `change` with `--times 3`.
 - **Never on `today`.** Linux says what is right.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.
 
