@@ -30,7 +30,7 @@ const PENDING: unique symbol = Symbol("pending")
 
 /** It holds text in its memory, moves it through pipes, and has files. No program from outside may see or change any of it. */
 const PREPARE =
-  "mkdir -p /neighbour; chmod 700 /neighbour; for i in 1 2 3; do seq 1 ${i}000 >/neighbour/$i; done"
+  "umask 077; mkdir -p /neighbour; for i in 1 2 3; do seq 1 ${i}000 >/neighbour/$i; done"
 const NEIGHBOUR =
   's=not; x=$(seq -s "${s}yours" 1 3000); echo "$x" | cat | sha256sum; echo "$x" >/neighbour/x; cat /neighbour/* | sha256sum; ls -l /neighbour | wc -l'
 
@@ -97,7 +97,7 @@ const suite: Suite = {
     )
     const chosen = run.choose(all.filter((_, at) => at % SHARES === Number(share) - 1))
     if (chosen.length === 0) return
-    const page = await KernelPage.open(run, { isWhole: true })
+    const page = await KernelPage.open(run)
     await page.boot(WAYS[way])
     for (const { name, attempt } of chosen)
       await page.test(name, async () => (await meet(page, attempt)) || undefined, LIMIT_MS)

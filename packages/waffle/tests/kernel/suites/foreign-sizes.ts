@@ -77,7 +77,7 @@ const suite: Suite = {
       const [mb, round] = path.slice(PATH.length).split("/").map(Number) as [number, number]
       return new Response(sized(mb * 1e6, round))
     }
-    const page = await KernelPage.open(run, { isWhole: true, respond })
+    const page = await KernelPage.open(run, { respond })
     await page.boot()
     await page.call("echoStart")
     for (const { name, mb } of run.choose(
