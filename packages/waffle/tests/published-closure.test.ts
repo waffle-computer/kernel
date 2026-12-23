@@ -56,10 +56,10 @@ test(
         source,
       ).not.toEqual([])
     const allowed = [
-      'new URL("worker.ts", import.meta.url)',
+      'new URL("grant-handoff.ts", import.meta.url)',
       'new URL("https://example.com/x", import.meta.url)',
-      'resolve(import.meta.dir, "worker.ts")',
-      'import("./worker.js")',
+      'resolve(import.meta.dir, "grant-handoff.ts")',
+      'import("./grant-handoff.js")',
     ]
     for (const source of allowed)
       expect(
@@ -102,7 +102,8 @@ test("the bundle entry check parses wrapped calls and fails closed", () => {
   ])
   const stale = 'new Worker(new URL("./missing-worker.js", import.meta.url), { type: "module" })'
   expect(staleBundleEntries("tests/example.ts", stale)).toEqual(["tests/missing-worker.js"])
-  const present = 'browserBundle(resolve(import.meta.dir, "../testing/storage-browser.ts"))'
+  const present =
+    'browserBundle(resolve(import.meta.dir, "../testing/page-runner/storage-page.ts"))'
   expect(staleBundleEntries("tests/example.ts", present)).toEqual([])
   const rooted = 'browserBundle("tests/missing-browser.ts")'
   expect(staleBundleEntries("tests/example.ts", rooted)).toEqual(["tests/missing-browser.ts"])
@@ -110,7 +111,7 @@ test("the bundle entry check parses wrapped calls and fails closed", () => {
   expect(staleBundleEntries("tests/example.ts", wrappedRooted)).toEqual([
     "tests/missing-browser.ts",
   ])
-  const real = 'browserBundle("tests/interrupt-browser.ts")'
+  const real = 'browserBundle("tests/audio-browser-runner.ts")'
   expect(staleBundleEntries("tests/example.ts", real)).toEqual([])
   expect(() => trackedTypeScript(() => ({ exitCode: 128, stdout: "" }))).toThrow("failed")
   expect(() => trackedTypeScript(() => ({ exitCode: 0, stdout: "" }))).toThrow("no package files")
@@ -130,9 +131,11 @@ test(
     const published = await isPublished()
     const read = (source: string) =>
       referencedPaths("browser/example.ts", source, published).filter(Boolean)
-    expect(read('new URL("worker.js", import.meta.url)')).toEqual(["browser/worker.js"])
-    expect(read('new URL("worker.ts", import.meta.url)')).toEqual([])
-    expect(read('import("./worker.js")')).toEqual([])
+    expect(read('new URL("grant-handoff.js", import.meta.url)')).toEqual([
+      "browser/grant-handoff.js",
+    ])
+    expect(read('new URL("grant-handoff.ts", import.meta.url)')).toEqual([])
+    expect(read('import("./grant-handoff.js")')).toEqual([])
   },
   LISTING_CAP_MS,
 )

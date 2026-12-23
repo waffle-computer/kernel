@@ -1,5 +1,3 @@
-import { execFileSync } from "node:child_process"
-import { fileURLToPath } from "node:url"
 import { beforeEach, expect, test } from "bun:test"
 import {
   ADMITTED_STORE_LIMITS,
@@ -19,15 +17,14 @@ import {
   tickWasm,
 } from "./interrupt-admitted-fixture.js"
 import { MemoryCacheStorage, StuckCacheStorage } from "./interrupt-cache-storage-fixture.js"
-import { SUBPROCESS_TEST_MS } from "./subprocess-caps.js"
+
+beforeEach(() => performance.clearMeasures())
 
 const MIB = 1024 * 1024
 const never = () => new Promise<never>(() => {})
 const measures = (stage: string) => performance.getEntriesByName(`waffle:program:${stage}`)
 const lookups = () =>
   measures("store-open").map((entry) => entry instanceof PerformanceMeasure && entry.detail.result)
-
-beforeEach(() => performance.clearMeasures())
 
 /** Deadlines that pass only when the test says so. */
 class ManualTimer {
@@ -230,9 +227,4 @@ test("a write under way does not hold back a start, and a finished one allows th
   await store.put(source, rewriteInterrupts(emptyWasm()))
   expect(opens).toBe(2)
   expect(await store.open(source)).toBeDefined()
-})
-
-test("programs run and disposal ends while the browser's cache never answers", () => {
-  const fixture = fileURLToPath(new URL("./fixtures/stuck-store-realm.ts", import.meta.url))
-  execFileSync(process.execPath, [fixture], { timeout: SUBPROCESS_TEST_MS, stdio: "pipe" })
 })

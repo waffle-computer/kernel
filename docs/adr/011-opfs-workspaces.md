@@ -18,13 +18,13 @@ for persistent ones. The only persistent disk format is `waffle-diskfs-v1`.
 If OPFS or Web Locks are unavailable, a persistent open fails.
 
 The filesystem kernel owns the mount table. Each workspace writer takes
-an [exclusive Web Lock](../../packages/waffle/vfs/diskfs/workspace-lock.ts)
+an exclusive Web Lock
 before opening the disk. A competing open fails by default or waits with
-`onBusy: "wait"`. The page owns the [elastic OPFS I/O pool](../../packages/waffle/vfs/diskfs/opfs-io-host.ts).
+`onBusy: "wait"`. The page owns the elastic OPFS I/O pool.
 It starts I/O Workers, budgets synchronous access handles across volumes
 and trims allocations to make room for other volumes and catalog writes.
 
-Keep the [workspace catalog](../../packages/waffle/vfs/diskfs/workspace-catalog.ts)
+Keep the workspace catalog
 in two OPFS slots. A writer updates and flushes the inactive slot under a
 catalog lock. Readers take no lock. They check the checksums and select the
 newest valid sequence. A writer can make healthy slots look damaged to a reader
@@ -42,7 +42,7 @@ draft until the new volume has synced.
 
 The volumes and the catalog live in two sibling directories, `waffle-disks-<suffix>` and
 `waffle-workspace-catalog-<suffix>`, that share one random suffix. The
-[storage root](../../packages/waffle/vfs/diskfs/opfs-layout.ts) is the only code that turns the suffix
+storage root is the only code that turns the suffix
 into a path.
 
 The suffix exists because of a clear. Chromium can keep the lock of a sync access handle that was

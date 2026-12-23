@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
 import { validateServiceFailureResult } from "./gpu-service-failure-browser.js"
 import { RecordRing } from "../browser/gpu/ring.js"
 
@@ -828,30 +827,6 @@ test("an already pending retired submission may legitimately settle later", () =
   value.recovery.state.audit = structuredClone(value.auditControl)
   value.recovery.after.audit = structuredClone(value.auditControl)
   expect(validateServiceFailureResult(value).hardwareQualified).toBe(false)
-})
-
-test("the real Worker throw is outside the observer catch and the ordinary compiled gate discovers this proof", () => {
-  const worker = readFileSync(
-    new URL("./fixtures/gpu/ownership-service-worker.ts", import.meta.url),
-    "utf8",
-  )
-  const page = readFileSync(new URL("./fixtures/gpu/integration-page.ts", import.meta.url), "utf8")
-  const runner = readFileSync(new URL("./gpu-browser-runner.ts", import.meta.url), "utf8")
-  const handler = worker.slice(worker.indexOf("host.onmessage ="))
-  expect(handler.indexOf("throw new Error(`GPU_SERVICE_FAILURE")).toBeLessThan(
-    handler.indexOf("command(data)"),
-  )
-  expect(handler.slice(0, handler.indexOf("throw new Error(`GPU_SERVICE_FAILURE"))).not.toContain(
-    "try {",
-  )
-  expect(page).toContain("trusted: event.isTrusted")
-  expect(page).toContain('entry.worker.postMessage({ test: "service-failure", id })')
-  expect(page).not.toContain("dispatchEvent(")
-  expect(page).not.toContain(".onerror(")
-  expect(runner).toContain("await serviceFailureCases(page, url, available)")
-  expect(runner.indexOf("await serviceFailureCases")).toBeLessThan(
-    runner.indexOf("if (serviceFailureOnly)"),
-  )
 })
 
 test("the original peer may first observe global closure in its next append", () => {

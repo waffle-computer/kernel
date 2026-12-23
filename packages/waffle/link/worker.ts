@@ -1,20 +1,27 @@
-import type { RuntimeWorkerRequest, WorkerExecutor } from "../browser/worker.js"
 import {
   instantiateLinkPlan,
   adoptLinkPlan,
   type SharedLinkPlan,
+  type LinkCalls,
   type LinkedGroup,
 } from "./plan.js"
 
-export interface LinkedWorkerRequest extends RuntimeWorkerRequest {
-  readonly linkPlan: SharedLinkPlan
+/** What the Worker of a linked program gives the hooks while it starts. */
+export interface LinkedWorkerContext {
+  readonly request: { readonly linkPlan: SharedLinkPlan }
+  readonly wasi: LinkCalls
+  checkActive(): void
+  enterGuest?(): void
+  bindMemory(memory: WebAssembly.Memory): void
+}
+export interface LinkedWorkerHooks {
+  instantiate(imports: WebAssembly.Imports, context: LinkedWorkerContext): WebAssembly.Instance
+  initialize(context: Pick<LinkedWorkerContext, "checkActive">): void
+  beforeFinish(): void
 }
 
-/** Compose these hooks into the ordinary executor. Its beforeFinish must call ours. */
-export function linkedWorkerHooks(): Pick<
-  WorkerExecutor<LinkedWorkerRequest>,
-  "instantiate" | "initialize" | "beforeFinish"
-> {
+/** For the Worker that starts a linked program. Its own `beforeFinish` must call ours. */
+export function linkedWorkerHooks(): LinkedWorkerHooks {
   let group: LinkedGroup | undefined
   let finished = false
   return {

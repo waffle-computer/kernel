@@ -10,14 +10,6 @@ const publicExports = [
   "./programs",
   "./preview",
   "./vite",
-  "./adapter/host",
-  "./adapter/worker",
-  "./adapter/net",
-  "./adapter/node",
-  "./workers/fs",
-  "./workers/preview1",
-  "./workers/notification",
-  "./workers/process-owner",
   "./workers/display",
   "./workers/media",
   "./workers/audio-worklet",
@@ -31,8 +23,6 @@ const testingExports = [
   "./testing/page-runner/framework-page",
   "./testing/interrupt",
   "./testing/interrupt-browser-runner-control",
-  "./testing/storage-runner",
-  "./testing/filesystem",
 ]
 
 const root = resolve(import.meta.dir, "..")

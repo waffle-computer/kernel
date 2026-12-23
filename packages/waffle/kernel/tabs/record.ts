@@ -20,6 +20,9 @@ const finished = (transaction: IDBTransaction): Promise<void> =>
     transaction.onabort = () => reject(transaction.error)
   })
 
+/** What a tab and its disk Worker need of the records. */
+export type RecordBook = Pick<Records, "find" | "findOrMake" | "forget" | "close">
+
 export class Records {
   private constructor(private readonly db: IDBDatabase) {}
 
@@ -32,10 +35,10 @@ export class Records {
     return new Records(db)
   }
 
-  find(volume: string): Promise<VolumeRecord | undefined> {
-    return done(this.db.transaction(STORE).objectStore(STORE).get(volume)) as Promise<
-      VolumeRecord | undefined
-    >
+  /** Fails, and does not throw, when the browser has ended the connection. */
+  async find(volume: string): Promise<VolumeRecord | undefined> {
+    const known: unknown = await done(this.db.transaction(STORE).objectStore(STORE).get(volume))
+    return known as VolumeRecord | undefined
   }
   /** The volume's record. If two tabs make it at once, both get the same one. */
   async findOrMake(volume: string): Promise<VolumeRecord> {

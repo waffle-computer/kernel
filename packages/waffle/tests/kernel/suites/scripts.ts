@@ -9,11 +9,10 @@ import { CASES } from "../cases/shell-cases.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { type BootOptions, KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
-import { newLibrary } from "../runner/places.ts"
 import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
-import { named, runInPage } from "./script-cases.ts"
+import { named, runInPage, withNewLibrary } from "./script-cases.ts"
 
 const FOUR = { workers: 4, warm: 4 }
 const WAYS: Readonly<Record<string, BootOptions>> = {
@@ -29,15 +28,13 @@ const WAYS: Readonly<Record<string, BootOptions>> = {
   "stages-opfs": { ...FOUR, volume: "scripts", host: { spread: "stages" } },
 }
 const GROUPS = { shell: CASES, files: FILE_CASES, proc: PROC_CASES }
-/** Today's C library changes arguments that are not text, sorts the environment and has no `vfork`. */
 const NEEDS_NEW_LIBRARY = { exec: EXEC_CASES, vfork: VFORK_CASES, starter: STARTER_CASES }
 /** So many at least, or the comparison did not take place. */
 const COMPARED = 100
 
 async function scripts(run: TestRun): Promise<void> {
   const { part, wanted, done } = run.plan
-  const groups = newLibrary() ? { ...GROUPS, ...NEEDS_NEW_LIBRARY } : GROUPS
-  if (!newLibrary()) run.note("exec, vfork and starter not run: they need the new C library")
+  const groups = withNewLibrary(run, GROUPS, NEEDS_NEW_LIBRARY)
   const page = await runInPage(run, named(part, groups), async () => {
     const opened = await KernelPage.open(run)
     await opened.boot(WAYS[part])

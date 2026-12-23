@@ -1,6 +1,6 @@
 # Static Wayland clients
 
-Run `bun tools/wayland-sdk/build.ts` with WASI SDK 34, a native C compiler, pkg-config and Expat development headers. Run `bun run test:wayland-sdk` to build and exercise both targets in Waffle.
+Run `bun tools/wayland-sdk/build.ts` with WASI SDK 34, a native C compiler, pkg-config and Expat development headers. Run `bun run test:wayland-sdk` to build and check both targets. No test runs the clients on the new kernel yet.
 
 Select `wasm32-wasip1` or `wasm32-wasip1-threads` for the consuming build. The cursor package pulls in the client and libffi for static links.
 

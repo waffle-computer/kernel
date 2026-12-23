@@ -1,5 +1,4 @@
 import { Sha256Hasher } from "../diskfs/crc32.js"
-import type { ArchiveLimits } from "../public/types.js"
 import {
   BLOCK_SIZE,
   ROOT_CALLER,
@@ -27,6 +26,7 @@ import {
   encodeSymlinkFrame,
   resolveArchiveLimits,
   type ArchiveMetadata,
+  type ArchiveLimits,
 } from "./format.js"
 import { NodeKinds } from "../../core/node-kinds.js"
 

@@ -1,9 +1,6 @@
 import {
-  atomicsCompareExchange,
   atomicsLoad,
   descriptor,
-  isInstance,
-  objectFreeze,
   reflectApply as apply,
   objectGetPrototypeOf,
   Int32ArrayConstructor,
@@ -16,63 +13,9 @@ import {
 } from "./core.ts"
 import { pageWaits, type WaitAsyncResult } from "./page-waits.ts"
 export { MessageChannelConstructor } from "./channels.ts"
-export const objectGetOwnPropertyDescriptor = descriptor
 
 const noArguments: readonly unknown[] = []
-const hostRealm = globalThis
-const nativeClone = hostRealm.structuredClone
-export function cloneStructured<T>(value: T): T {
-  return apply(nativeClone<T>, hostRealm, [value])
-}
-const portPrototype = globalThis.MessagePort?.prototype
-const nativePortPostMessage = portPrototype?.postMessage
-const nativePortClose = portPrototype?.close
-const nativePortOnmessageSet = portPrototype && descriptor(portPrototype, "onmessage")?.set
-
-export function postPortMessage(receiver: MessagePort, message: unknown): void {
-  apply(nativePortPostMessage!, receiver, [message])
-}
-
-export function setPortMessageHandler(
-  receiver: MessagePort,
-  handler: ((event: MessageEvent) => void) | null,
-): void {
-  apply(nativePortOnmessageSet!, receiver, [handler])
-}
-
-/** The kick-armed words (`WORD_KICK_ARMED`, `WORD_REPLY_KICK_ARMED`, `WORD_WATCH_KICK_ARMED`,
- * the owner doorbell): armed while their owner waits to be kicked. */
-export const KickFlag = objectFreeze({ DISARMED: 0, ARMED: 1 } as const)
-
-export function postCoalescedPortKick(
-  words: Int32Array,
-  armedIndex: number,
-  port?: MessagePort,
-): void {
-  if (
-    !port ||
-    atomicsCompareExchange(words, armedIndex, KickFlag.ARMED, KickFlag.DISARMED) !== KickFlag.ARMED
-  )
-    return
-  try {
-    postPortMessage(port, 0)
-  } catch (error) {
-    rethrowStackExhaustion(error)
-    /* Port closed during teardown; owner retirement or lane loss rescans live lanes. */
-  }
-}
-
-export function closePort(receiver: MessagePort): void {
-  apply(nativePortClose!, receiver, [])
-}
-
-export const mathClz32 = Math.clz32
-export const mathCeil = Math.ceil
-export const mathFloor = Math.floor
-export const mathAbs = Math.abs
-export { min as mathMin, max as mathMax }
-export const atomicsOr = Atomics.or
-export type { WaitAsyncResult }
+export { min as mathMin }
 const nativeWaitAsync = pageWaits(
   (Atomics as unknown as { waitAsync: Parameters<typeof pageWaits>[0] }).waitAsync,
 )
@@ -82,78 +25,16 @@ export const atomicsWaitAsync: (
   value: number,
   timeout?: number,
 ) => WaitAsyncResult = nativeWaitAsync
-export const hasAtomicsWaitAsync = typeof atomicsWaitAsync === "function"
-export function tryAtomicsWaitAsync(
-  array: Int32Array,
-  index: number,
-  value: number,
-  timeout?: number,
-): WaitAsyncResult | null {
-  return hasAtomicsWaitAsync ? atomicsWaitAsync(array, index, value, timeout) : null
-}
 
 export const Uint32ArrayConstructor = Uint32Array
 export const objectCreate = Object.create
-export const objectEntries = Object.entries
-export const objectValues = Object.values
 export const objectKeys = Object.keys
-export const arrayFrom = Array.from
-export const reflectGet = Reflect.get
-export const reflectSet = Reflect.set
-export const ProxyConstructor = Proxy
-export const StringConstructor = String
-const stringSliceMethod = String.prototype.slice
-const stringIncludesMethod = String.prototype.includes
-export function stringIncludes(value: string, search: string): boolean {
-  return apply(stringIncludesMethod, value, [search])
-}
-const utf8Encoder = new TextEncoder()
-const utf8Encode = TextEncoder.prototype.encode
-export function encodeUtf8Text(value: string): Uint8Array {
-  return apply(utf8Encode, utf8Encoder, [value])
-}
-const utf8EncodeInto = TextEncoder.prototype.encodeInto
-const utf8Decoder = new TextDecoder()
-const utf8DecodeMethod = TextDecoder.prototype.decode
-export function stringSlice(value: string, start: number, end: number): string {
-  return apply(stringSliceMethod, value, [start, end])
-}
-export function encodeUtf8Prefix(text: string, capacity: number): Uint8Array {
-  const bytes = new Uint8ArrayConstructor(capacity)
-  const result = apply(utf8EncodeInto, utf8Encoder, [text, bytes]) as ReturnType<
-    TextEncoder["encodeInto"]
-  >
-  return new Uint8ArrayConstructor(typedArrayBuffer(bytes), 0, result.written)
-}
-export function decodeUtf8(bytes: Uint8Array): string {
-  return apply(utf8DecodeMethod, utf8Decoder, [bytes])
-}
-const strictUtf8Decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
-/** Throws a TypeError on ill-formed UTF-8 instead of substituting U+FFFD. */
-export function decodeUtf8Strict(bytes: Uint8Array): string {
-  return apply(utf8DecodeMethod, strictUtf8Decoder, [bytes])
-}
-const stringIsWellFormedMethod = (String.prototype as unknown as { isWellFormed(): boolean })
-  .isWellFormed
-/** False for a string holding a lone surrogate, which has no UTF-8 encoding. */
-export function stringIsWellFormed(value: string): boolean {
-  return apply(stringIsWellFormedMethod, value, noArguments)
-}
-export const arrayIsArray = Array.isArray
 
 const prototype = objectGetPrototypeOf(Int32ArrayConstructor.prototype)
 type TypedArray = Parameters<typeof typedArrayBuffer>[0]
-const byteLengthGetter = descriptor(prototype, "byteLength")!.get!
 const tagGetter = descriptor(prototype, Symbol.toStringTag)!.get!
 const setMethod = prototype.set
 const fillMethod = prototype.fill
-export function typedArrayByteLength(view: TypedArray): number {
-  return apply(byteLengthGetter, view, noArguments)
-}
-/** Whether `value` is a `Uint8Array` of any realm; an object that only looks like one is not. */
-export function isUint8Array(value: unknown): value is Uint8Array {
-  return apply(tagGetter, value, noArguments) === "Uint8Array"
-}
 export function typedArrayFill(
   view: Uint8Array,
   value: number,
@@ -178,7 +59,7 @@ function clampSubarrayIndex(index: number, length: number): number {
 /** Native subarray still consults the mutable .constructor/@@species chain.
  * These private views instead use their captured intrinsic constructor directly.
  * All callers supply integer bounds on one of these three internal view types. */
-export function typedArraySubarray<T extends Int32Array | Uint8Array | BigInt64Array>(
+function typedArraySubarray<T extends Int32Array | Uint8Array | BigInt64Array>(
   view: T,
   begin = 0,
   end = typedArrayLength(view),
@@ -207,9 +88,6 @@ export function typedArraySubarray<T extends Int32Array | Uint8Array | BigInt64A
       throw new TypeError("unsupported internal typed array")
   }
 }
-/** A named step boundary in pipe code. A no-op in production; the pipe interleaving harness
- * (tests/fixtures/pipe-interleave.ts) replaces it to run another party at that point. */
-export function pipePause(_point: string): void {}
 /** Copy source[begin, end) into target at offset. Short copies use indexed element access,
  * which never consults a prototype, so small pipe writes avoid creating a subarray view. */
 export function typedArrayCopy(
@@ -240,67 +118,25 @@ export function typedArrayCopy(
       : typedArraySubarray(source, begin, end)
   apply(setMethod, target, [slice, offset])
 }
-
-const mapClearMethod = Map.prototype.clear
-export function mapClear<K, V>(map: Map<K, V>): void {
-  apply(mapClearMethod, map, noArguments)
-}
 export function isInt32Array(value: unknown): value is Int32Array {
   return apply(tagGetter, value, noArguments) === "Int32Array"
-}
-export function isUint32Array(value: unknown): value is Uint32Array {
-  return apply(tagGetter, value, noArguments) === "Uint32Array"
-}
-export function isBigInt64Array(value: unknown): value is BigInt64Array {
-  return apply(tagGetter, value, noArguments) === "BigInt64Array"
-}
-
-const bigintToStringMethod = BigInt.prototype.toString
-export function bigintToString(value: bigint, radix = 10): string {
-  return apply(bigintToStringMethod, value, [radix])
 }
 
 export const DataViewConstructor = DataView
 // Importing the core is supported without cross-origin isolation. The captured
 // constructor is unavailable there; only actual shared-state allocation needs it.
 export const SharedArrayBufferConstructor = globalThis.SharedArrayBuffer
-const construct = Reflect.construct
-export function createGrowableSharedArrayBuffer(bytes: number, maximum: number): SharedArrayBuffer {
-  const buffer: unknown = construct(SharedArrayBufferConstructor, [
-    bytes,
-    { __proto__: null, maxByteLength: maximum },
-  ])
-  if (!isSharedArrayBuffer(buffer)) throw new TypeError("native shared buffer construction failed")
-  return buffer
-}
 
 const sharedPrototype = SharedArrayBufferConstructor?.prototype
 const sharedLength = sharedPrototype && descriptor(sharedPrototype, "byteLength")!.get!
-const sharedMaxLength = sharedPrototype && descriptor(sharedPrototype, "maxByteLength")?.get
 const sharedGrowable = sharedPrototype && descriptor(sharedPrototype, "growable")?.get
-const sharedGrow =
-  sharedPrototype && (sharedPrototype as SharedArrayBuffer & { grow(length: number): void }).grow
 export function sharedArrayBufferByteLength(buffer: SharedArrayBuffer): number {
   return apply(sharedLength!, buffer, noArguments)
-}
-export function sharedArrayBufferMaxByteLength(buffer: SharedArrayBuffer): number {
-  return apply(sharedMaxLength!, buffer, noArguments)
-}
-export function sharedArrayBufferGrowable(buffer: SharedArrayBuffer): boolean {
-  return sharedGrowable ? Boolean(apply(sharedGrowable, buffer, noArguments)) : false
-}
-export function sharedArrayBufferGrow(buffer: SharedArrayBuffer, length: number): void {
-  apply(sharedGrow!, buffer, [length])
 }
 
 const getUint32 = DataView.prototype.getUint32
 const setUint32 = DataView.prototype.setUint32
-const getInt32 = DataView.prototype.getInt32
-const setInt32 = DataView.prototype.setInt32
-const getBigUint64 = DataView.prototype.getBigUint64
 const setBigUint64 = DataView.prototype.setBigUint64
-const getBigInt64 = DataView.prototype.getBigInt64
-const setBigInt64 = DataView.prototype.setBigInt64
 export function dataViewGetUint32(view: DataView, offset: number, littleEndian = false): number {
   return apply(getUint32, view, [offset, littleEndian])
 }
@@ -312,44 +148,6 @@ export function dataViewSetUint32(
 ): void {
   apply(setUint32, view, [offset, value, littleEndian])
 }
-export function dataViewGetInt32(view: DataView, offset: number, littleEndian = false): number {
-  return apply(getInt32, view, [offset, littleEndian])
-}
-export function dataViewSetInt32(
-  view: DataView,
-  offset: number,
-  value: number,
-  littleEndian = false,
-): void {
-  apply(setInt32, view, [offset, value, littleEndian])
-}
-export function dataViewGetBigInt64(view: DataView, offset: number, littleEndian = false): bigint {
-  return apply(getBigInt64, view, [offset, littleEndian])
-}
-export function dataViewSetBigInt64(
-  view: DataView,
-  offset: number,
-  value: bigint,
-  littleEndian = false,
-): void {
-  apply(setBigInt64, view, [offset, value, littleEndian])
-}
-const getFloat64 = DataView.prototype.getFloat64
-const setFloat64 = DataView.prototype.setFloat64
-export function dataViewGetFloat64(view: DataView, offset: number, littleEndian = false): number {
-  return apply(getFloat64, view, [offset, littleEndian])
-}
-export function dataViewSetFloat64(
-  view: DataView,
-  offset: number,
-  value: number,
-  littleEndian = false,
-): void {
-  apply(setFloat64, view, [offset, value, littleEndian])
-}
-export function dataViewGetBigUint64(view: DataView, offset: number, littleEndian = false): bigint {
-  return apply(getBigUint64, view, [offset, littleEndian])
-}
 export function dataViewSetBigUint64(
   view: DataView,
   offset: number,
@@ -358,44 +156,11 @@ export function dataViewSetBigUint64(
 ): void {
   apply(setBigUint64, view, [offset, value, littleEndian])
 }
-
-const nativeCrypto = crypto
-export const cryptoGetRandomValues = nativeCrypto.getRandomValues.bind(nativeCrypto)
-// Core imports also work outside secure contexts, where UUID allocation is absent.
-// Capture without binding; only identity allocation needs this capability.
-const randomUUID = nativeCrypto.randomUUID
-export function cryptoRandomUUID(): string {
-  return apply(randomUUID, nativeCrypto, noArguments)
-}
 /** Host time in milliseconds. An executor may replace the global clock with a guest's. */
 export const performanceNow = performance.now.bind(performance)
 // Relay scheduling passes a closure over private pipe state to the native timer.
 export const scheduleTimeout = globalThis.setTimeout.bind(globalThis)
 export const cancelTimeout = globalThis.clearTimeout.bind(globalThis)
-/** Only Node and Bun have it. */
-export const scheduleImmediate = (
-  globalThis as { setImmediate?: (callback: () => void) => unknown }
-).setImmediate?.bind(globalThis)
-export const scheduleInterval = globalThis.setInterval.bind(globalThis)
-export const cancelInterval = globalThis.clearInterval.bind(globalThis)
-
-export const SetConstructor = Set
-const setHasMethod = Set.prototype.has,
-  setAddMethod = Set.prototype.add
-const setDeleteMethod = Set.prototype.delete,
-  setForEachMethod = Set.prototype.forEach
-export function setHas<T>(set: ReadonlySet<T>, value: T): boolean {
-  return apply(setHasMethod, set, [value])
-}
-export function setAdd<T>(set: Set<T>, value: T): void {
-  apply(setAddMethod, set, [value])
-}
-export function setDelete<T>(set: Set<T>, value: T): boolean {
-  return apply(setDeleteMethod, set, [value])
-}
-export function setForEach<T>(set: ReadonlySet<T>, callback: (value: T) => void): void {
-  apply(setForEachMethod, set, [callback])
-}
 
 export function isSharedArrayBuffer(value: unknown): value is SharedArrayBuffer {
   if (!sharedLength) return false
@@ -412,7 +177,6 @@ const wasmMemoryBufferGetter = descriptor(WebAssembly.Memory.prototype, "buffer"
 const arrayBufferByteLengthGetter = descriptor(ArrayBuffer.prototype, "byteLength")!.get!
 const arrayBufferResizable = descriptor(ArrayBuffer.prototype, "resizable")?.get
 const arrayBufferPrototype: object = ArrayBuffer.prototype
-export const ArrayBufferConstructor = ArrayBuffer
 export const RangeErrorConstructor = RangeError
 const rangeErrorPrototype = RangeError.prototype
 /** What Firefox throws, as a plain string, when an allocation runs out of memory. */
@@ -430,15 +194,6 @@ export function isFailedAllocation(error: unknown): boolean {
     rethrowStackExhaustion(refusal)
     // A revoked proxy refuses even this read. It is no failed allocation.
     return false
-  }
-}
-/** The native byte length of a genuine non-shared ArrayBuffer, or undefined for anything else. */
-export function arrayBufferLength(value: unknown): number | undefined {
-  try {
-    return apply(arrayBufferByteLengthGetter, value, noArguments)
-  } catch (error) {
-    rethrowStackExhaustion(error)
-    return undefined
   }
 }
 /** The memory's current buffer through the captured native getter. */
@@ -478,106 +233,9 @@ function memoryBufferKind(buffer: ArrayBuffer | SharedArrayBuffer): MemoryBuffer
   if (objectGetPrototypeOf(buffer) === arrayBufferPrototype) return privateKind
   return isSharedArrayBuffer(buffer) ? sharedKind : privateKind
 }
-/** All of a guest memory as it is now. Growth does not extend the view. */
-export function wasmMemoryBytes(memory: WebAssembly.Memory): Uint8Array {
-  // Another thread can grow the memory between two reads of its buffer, and the length of the new
-  // buffer does not fit the old one.
-  const buffer = wasmMemoryBuffer(memory)
-  return new Uint8ArrayConstructor(buffer, 0, memoryBufferKind(buffer).byteLength(buffer))
-}
-/** A repeated {@link wasmMemoryByteLength} that asks only for what can have changed. */
-export function wasmMemoryByteLengthReader(memory: WebAssembly.Memory): () => number {
-  let buffer = wasmMemoryBuffer(memory)
-  const kind = memoryBufferKind(buffer)
-  let growsInPlace = kind.growsInPlace(buffer)
-  let length = kind.byteLength(buffer)
-  return () => {
-    // A growable shared buffer has the current length, whichever thread grew the memory.
-    if (kind.shared && growsInPlace) return kind.byteLength(buffer)
-    const current = wasmMemoryBuffer(memory)
-    // Growth replaces a fixed-length buffer, so the same one still has the same length.
-    if (current === buffer) return growsInPlace ? kind.byteLength(buffer) : length
-    buffer = current
-    growsInPlace = kind.growsInPlace(current)
-    return (length = kind.byteLength(current))
-  }
-}
 
-// Build-tool consumers without DOM types have no declaration for the optional EH constructor.
-const wasm: typeof WebAssembly & { Exception?: abstract new (...args: never[]) => object } =
-  WebAssembly
-export const WasmExceptionConstructor = wasm.Exception
-export const WasmModuleConstructor = WebAssembly.Module
-export const WasmInstanceConstructor = WebAssembly.Instance
-export const wasmModuleImports = WebAssembly.Module.imports
-const wasmModuleExportsMethod = WebAssembly.Module.exports
-export function wasmModuleExports(module: WebAssembly.Module) {
-  return apply(wasmModuleExportsMethod, WasmModuleConstructor, [module])
-}
-function prototypeGetter(target: object | null, name: string): (() => unknown) | undefined {
-  for (let current = target; current; current = objectGetPrototypeOf(current)) {
-    const found = descriptor(current, name)?.get
-    if (found) return found
-  }
-  return undefined
-}
-const wasmInstanceExportsGetter = prototypeGetter(WebAssembly.Instance.prototype, "exports")
-export function wasmInstanceExports(
-  instance: WebAssembly.Instance,
-): WebAssembly.Instance["exports"] {
-  if (wasmInstanceExportsGetter && isInstance(instance, WasmInstanceConstructor)) {
-    return apply(
-      wasmInstanceExportsGetter,
-      instance,
-      noArguments,
-    ) as WebAssembly.Instance["exports"]
-  }
-  return instance.exports
-}
-const wasmTableSetMethod = WebAssembly.Table.prototype.set
-const wasmTableLengthGetter = prototypeGetter(WebAssembly.Table.prototype, "length")!
-export function wasmTableSet(table: WebAssembly.Table, index: number, value: unknown): void {
-  apply(wasmTableSetMethod, table, [index, value])
-}
-export function wasmTableLength(table: WebAssembly.Table): number {
-  return apply(wasmTableLengthGetter, table, noArguments)
-}
-
-export const PromiseConstructor = Promise
-const abortedGetter = descriptor(AbortSignal.prototype, "aborted")!.get!
-const reasonGetter = descriptor(AbortSignal.prototype, "reason")!.get!
-const messageEventDataGetter =
-  typeof MessageEvent === "function" ? descriptor(MessageEvent.prototype, "data")?.get : undefined
-const eventAdd = EventTarget.prototype.addEventListener
-const eventRemove = EventTarget.prototype.removeEventListener
-export function abortSignalAborted(signal: AbortSignal): boolean {
-  return apply(abortedGetter, signal, noArguments)
-}
-export function abortSignalReason(signal: AbortSignal): unknown {
-  return apply(reasonGetter, signal, noArguments)
-}
-export function messageEventData(event: MessageEvent): unknown {
-  return messageEventDataGetter ? apply(messageEventDataGetter, event, noArguments) : undefined
-}
-export function listenAbort(signal: AbortSignal, listener: () => void): void {
-  apply(eventAdd, signal, ["abort", listener])
-}
-export function unlistenAbort(signal: AbortSignal, listener: () => void): void {
-  apply(eventRemove, signal, ["abort", listener])
-}
-
+const PromiseConstructor = Promise
 const promiseThenMethod = Promise.prototype.then
-export function observeRejectedPromise(promise: Promise<unknown>): void {
-  // Both reactions are empty, so the derived promise always fulfills.
-  void apply(promiseThenMethod, promise, [() => {}, () => {}])
-}
-
-export const atomicsWaitAsyncBigInt: (
-  array: BigInt64Array,
-  index: number,
-  value: bigint,
-  timeout?: number,
-) => WaitAsyncResult = nativeWaitAsync
 
 const LONGEST_TIMER_MS = 0x7fffffff
 // The backstop fires just after the native deadline, so the native timeout normally wins.
@@ -635,41 +293,10 @@ function backstopped(
   })
 }
 
-export function afterNativePromise<T>(
+function afterNativePromise<T>(
   promise: Promise<T>,
   fulfilled: (value: T) => void,
   rejected: (cause: unknown) => void,
 ): void {
   apply(promiseThenMethod, promise, [fulfilled, rejected])
-}
-
-/** Deferred void promise built from the captured Promise constructor without live Promise.withResolvers. */
-export function createDeferredVoid(): {
-  readonly promise: Promise<void>
-  readonly resolve: () => void
-} {
-  let resolve!: () => void
-  const promise = new PromiseConstructor<void>((res) => {
-    resolve = res
-  })
-  return { promise, resolve }
-}
-
-/** Race two native promises without consulting live Promise.race or Promise.prototype.then. */
-export function raceNativePromises<T>(a: Promise<T>, b: Promise<T>): Promise<T> {
-  return new PromiseConstructor<T>((resolve, reject) => {
-    let settled = false
-    const onResolve = (value: T) => {
-      if (settled) return
-      settled = true
-      resolve(value)
-    }
-    const onReject = (reason: unknown) => {
-      if (settled) return
-      settled = true
-      reject(reason)
-    }
-    afterNativePromise(a, onResolve, onReject)
-    afterNativePromise(b, onResolve, onReject)
-  })
 }

@@ -742,9 +742,9 @@ export function separateWasmNames(bytes: Uint8Array) {
   return { stripped, nameOffset }
 }
 
-// Resolve beside the selected runtime entry (Bun source or Node dist) only on demand.
+// Resolve beside an entry of the runtime that both have, Bun as source and Node in dist, only on demand.
 function runtimeRequire() {
-  return createRequire(import.meta.resolve("@waffle-os/runtime"))
+  return createRequire(import.meta.resolve("@waffle-os/runtime/vite"))
 }
 
 let installedRuntime: PreparationRuntime | undefined

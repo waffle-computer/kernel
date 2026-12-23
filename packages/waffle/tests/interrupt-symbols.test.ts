@@ -1,7 +1,6 @@
 import { afterEach, expect, setDefaultTimeout, spyOn, test } from "bun:test"
 import { execFileSync } from "node:child_process"
 import { relative, resolve } from "node:path"
-import { describeWorkerError } from "../browser/worker.js"
 import { sha256Hex } from "../interrupt/admitted-store.js"
 import { admittedModuleDiagnostics, InterruptModuleCache } from "../interrupt/loader.js"
 import {
@@ -196,7 +195,7 @@ test("disabled diagnostics emit no name section, record no facts, and never bund
   expect(annotated.error).toBe(trap)
   expect(annotated.annotatedFrames).toBe(0)
 
-  for (const entry of ["core/index.ts", "vfs/index.ts", "proc/index.ts", "interrupt/loader.ts"]) {
+  for (const entry of ["index.ts", "kernel/worker/worker.ts", "interrupt/loader.ts"]) {
     const built = await Bun.build({
       entrypoints: [resolve(packageRoot, entry)],
       target: "browser",
@@ -211,7 +210,7 @@ test("disabled diagnostics emit no name section, record no facts, and never bund
   }
 })
 
-test("Node imports of runtime and interrupt loader never eagerly load dist/interrupt/symbols.js", () => {
+test("a Node import of the interrupt loader never eagerly loads dist/interrupt/symbols.js", () => {
   const script = `
     import assert from "node:assert/strict";
     import { registerHooks } from "node:module";
@@ -222,7 +221,6 @@ test("Node imports of runtime and interrupt loader never eagerly load dist/inter
         return nextLoad(url, context);
       },
     });
-    await import("@waffle-os/runtime");
     await import("@waffle-os/runtime/testing/interrupt");
     assert.ok(!loaded.some((url) => url.endsWith("/dist/interrupt/symbols.js")), loaded.join("\\n"));
   `
@@ -739,45 +737,6 @@ test("annotateError preserves original error reference on success and failure an
     stack: "",
     annotatedFrames: 0,
   })
-})
-
-test("describeWorkerError strips only the leading error header and preserves frames containing err.message", () => {
-  const trap = new WebAssembly.RuntimeError("unreachable")
-  trap.stack = [
-    "RuntimeError: unreachable",
-    "    at w_0123456789abcdef01234567.panic_unreachable (wasm://wasm/w_0123456789abcdef01234567-12345678:wasm-function[5]:0x128)",
-    "    at w_0123456789abcdef01234567._start (wasm://wasm/w_0123456789abcdef01234567-12345678:wasm-function[3]:0xeb)",
-  ].join("\n")
-  expect(describeWorkerError(trap)).toBe(trap.stack)
-
-  // Empty message must not drop all frames
-  const emptyMessage = new Error("")
-  emptyMessage.stack = "Error\n    at frameOne (file.js:1:1)\n    at frameTwo (file.js:2:2)"
-  expect(describeWorkerError(emptyMessage)).toBe(
-    "Error: \n    at frameOne (file.js:1:1)\n    at frameTwo (file.js:2:2)",
-  )
-
-  // Multiline error message strips header cleanly without dropping frames
-  const multi = new Error("first line\nsecond line")
-  multi.stack =
-    "Error: first line\nsecond line\n    at keep_second_line_fn (file.js:3:1)\n    at caller (file.js:4:1)"
-  expect(describeWorkerError(multi)).toBe(
-    "Error: first line\nsecond line\n    at keep_second_line_fn (file.js:3:1)\n    at caller (file.js:4:1)",
-  )
-
-  // Firefox/WebKit stacks without leading header preserve every frame (up to 15)
-  const firefoxTrap = new WebAssembly.RuntimeError("unreachable executed")
-  firefoxTrap.stack = [
-    "panic_unreachable_executed@http://127.0.0.1/worker.js:1:1",
-    "w_0123456789abcdef01234567.@:wasm-function[3]:0xeb",
-  ].join("\n")
-  expect(describeWorkerError(firefoxTrap)).toBe(
-    [
-      "RuntimeError: unreachable executed",
-      "    panic_unreachable_executed@http://127.0.0.1/worker.js:1:1",
-      "    w_0123456789abcdef01234567.@:wasm-function[3]:0xeb",
-    ].join("\n"),
-  )
 })
 
 test("gzip-encoded HTTP response with compressed Content-Length succeeds and enforces decoded size bounds", async () => {
