@@ -1,1 +1,1 @@
-export * from "../../../../packages/waffle/store/disk/disk-file.ts"
+export * from "../../../../../store/disk/disk-file.ts"

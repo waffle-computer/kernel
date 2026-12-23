@@ -1,1 +1,1 @@
-export * from "../../packages/waffle/kernel/abi/wire.ts"
+export * from "../../abi/wire.ts"

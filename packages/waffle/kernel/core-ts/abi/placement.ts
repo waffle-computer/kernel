@@ -1,1 +1,1 @@
-export * from "../../packages/waffle/kernel/abi/placement.ts"
+export * from "../../abi/placement.ts"

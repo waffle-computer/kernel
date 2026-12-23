@@ -1,1 +1,1 @@
-export * from "../../packages/waffle/kernel/worker/fork-stack.ts"
+export * from "../../worker/fork-stack.ts"

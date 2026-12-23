@@ -2,7 +2,7 @@
  * Process number 1 and the end of a whole system, as main has them. A page that only runs programs has no process number 1,
  * and then nothing here changes anything. All but `programsLeft` and `parentPid` runs with the kernel's lock held.
  */
-import { RebootCommand } from "../../../packages/waffle/core/control/boot-types.ts"
+import { RebootCommand } from "../../../../core/control/boot-types.ts"
 import type { Kernel } from "./kernel.ts"
 import { Errno, G, NONE, P, PROC_BASE, ProcState, Signal } from "./layout.ts"
 

@@ -43,9 +43,17 @@ class NameServer implements KnownNames {
     const { outside } = this
     const { sockets } = outside
     const [datagrams, listener] = [await outside.socket(SocketType.DGRAM), await outside.socket()]
-    for (const socket of [datagrams, listener])
-      await outside.must(socket, (file) => sockets.bind(file, { ...newAddress(), port: DNS_PORT }))
-    await outside.must(listener, (file) => sockets.listen(file, MOST_STREAMS))
+    try {
+      for (const socket of [datagrams, listener])
+        await outside.must(socket, (file) =>
+          sockets.bind(file, { ...newAddress(), port: DNS_PORT }),
+        )
+      await outside.must(listener, (file) => sockets.listen(file, MOST_STREAMS))
+    } catch (error) {
+      // The next gateway tries again.
+      await Promise.all([datagrams.close(), listener.close()])
+      throw error
+    }
     void this.serveDatagrams(datagrams).catch(ignore)
     void this.serveStreams(listener).catch(ignore)
     return this

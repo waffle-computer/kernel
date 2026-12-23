@@ -36,9 +36,6 @@ const byteLengthGetter = descriptor(prototype, "byteLength")!.get!
 const tagGetter = descriptor(prototype, Symbol.toStringTag)!.get!
 const setMethod = prototype.set
 const fillMethod = prototype.fill
-export function typedArrayByteLength(view: TypedArray): number {
-  return apply(byteLengthGetter, view, noArguments)
-}
 export function typedArrayFill(
   view: Uint8Array,
   value: number,

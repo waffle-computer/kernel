@@ -934,7 +934,7 @@ Original Waffle code:
 
 - `libc-bottom-half/headers/private/wasi/waffle_posix.h` declares the `__WAFFLE_EVENTRWFLAGS_*` bits and optional hooks. `libc-bottom-half/sources/waffle-fs-hooks.c` supplies the poll and pause hooks together.
 
-The host side is original Waffle code: `core/wasi/poll-state.ts` computes each event's state, `core/wasi/poll-locks.ts` marks every fd event, and `proc/tty/table.ts` sets a pseudoterminal end's state. The `poll-hangups` and `fifo-peers` cases of `packages/waffle/tests/fixtures/posix-modes-guest.c` and the pipe poll case of `packages/waffle/tests/fixtures/libc-process.c` compare the reported bits with Linux.
+The host side is original Waffle code: the kernel's `kernel/core-ts/` computes each event's state. The `poll-hangups` and `fifo-peers` cases of `packages/waffle/tests/fixtures/posix-modes-guest.c` and the pipe poll case of `packages/waffle/tests/fixtures/libc-process.c` compare the reported bits with Linux.
 
 ## Emulated mman controls in shared libc
 

@@ -16,7 +16,7 @@ const boundaries: Readonly<Record<string, string>> = {
   "group/state.ts":
     "Runtime groups use GroupMemorySource; standalone low-level tests retain the growable-memory constructor.",
   "interrupt/wafflify.ts":
-    "The driver's private memory: pageCompanionSynthesizer and pageWafflify charge it through withWafflifyMemory before construction; loadWafflify is the standalone build tool.",
+    "The driver's private memory: pageWafflify charges it through withWafflifyMemory before construction; loadWafflify is the standalone build tool.",
 }
 const roots = ["memory", "core", "vfs", "proc", "browser", "group", "link", "interrupt"]
 const nativeConstruction =

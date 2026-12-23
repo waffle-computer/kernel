@@ -3,7 +3,7 @@
  * middle of its own garbage collection holds up every other Worker that has to collect, or makes an instance, until it
  * wakes. Main's steps wake it now and then to allocate, which lets the collection end.
  */
-import { isJavaScriptCore, sleepInSteps } from "../../../../packages/waffle/proc/intrinsics/core.ts"
+import { isJavaScriptCore, sleepInSteps } from "../../../../../proc/intrinsics/core.ts"
 
 /** Longest step. A page can stand still for that long, so main's 10 s are too much. In main this would be a parameter. */
 const LONGEST_MS = 1000
