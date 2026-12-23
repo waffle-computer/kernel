@@ -88,8 +88,8 @@ export class SegmentLog {
   readonly segments: number[]
   /** Where the last group began. */
   private before: LogPlace
-  /** The mount has found a commit that does not count, or that one was wiped just before. */
-  private readonly hadLeftOver: boolean
+  /** The mount has found a commit that does not count, or that one was wiped just before. Nothing has gone over it yet. */
+  private hadLeftOver: boolean
 
   constructor(
     private readonly space: Space,
@@ -151,6 +151,7 @@ export class SegmentLog {
     try {
       this.write(parts, here.group + 1)
       this.before = place
+      this.hadLeftOver = false
     } catch (error) {
       for (const segment of this.segments.splice(segments)) this.space.freeSegment(segment)
       this.here = here
