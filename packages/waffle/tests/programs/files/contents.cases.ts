@@ -252,6 +252,16 @@ const cases: readonly ScriptCase[] = [
     ),
   },
   {
+    name: "a program in Python writes 8 MiB at once, and all of it is there",
+    script: `python3 -c '
+import os
+block = bytes(range(256)) * 32768
+fd = os.open("block", os.O_RDWR | os.O_CREAT)
+print(os.write(fd, block), os.pread(fd, len(block) + 1, 0) == block)'`,
+    out: lines("8388608 True"),
+    python: true,
+  },
+  {
     name: "a byte after five gigabytes takes no room",
     script: "sizes sparse",
     out: lines(

@@ -44,7 +44,10 @@ import { VFORK_CASES } from "./cases/vfork-cases.ts"
 
 /** A disk may be slow, and that is no hang. */
 const HANG_MS = 60_000
-type Options = Partial<HostOptions & Pick<Admission, "away">>
+type Options = Partial<HostOptions & Pick<Admission, "away">> & {
+  /** How many pages of 4 KiB the files may take. */
+  readonly pages?: number
+}
 
 export async function boot(
   trace?: (line: string) => void,
@@ -82,14 +85,14 @@ export async function bootWith(
   rows: readonly ProgramRow[],
   fileOf: (id: string) => string,
   trace?: (line: string) => void,
-  { away, ...more }: Options = {},
+  { away, pages, ...more }: Options = {},
 ): Promise<SuspendHost> {
   const openStore = process.env.LAB_DISK ? openNear : openInMemory
   const image = new SystemImage(
     await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))),
   )
   const at = kernelLayout({
-    pages: chosen("LAB_PAGES"),
+    pages: chosen("LAB_PAGES") ?? pages,
     rows: chosen("LAB_ROWS"),
     processes: chosen("LAB_PROCESSES"),
   })
