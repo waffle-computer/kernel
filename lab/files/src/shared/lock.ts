@@ -8,8 +8,20 @@ const ASIDE_SPINS = 2000
 const PARK_MS = 50
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
 
+/** Test builds set this (`browsers.ts`), and under Bun there are only tests. Other builds have none of these looks. */
+declare const LOCK_CHECKS: boolean | undefined
+const isChecked = typeof LOCK_CHECKS === "undefined" ? "Bun" in globalThis : LOCK_CHECKS
+
 /** A page found the lock taken, and may not wait for it. It has changed nothing yet, so it can do all of it again later. */
 export class LockTaken extends Error {}
+/** Every message of the next one begins so. A test in a browser gets no more than the message. */
+export const LOCK_MISUSED = "lock misused"
+/** Somebody has changed the tables without the lock, or a page has kept it. Only test builds look for it. */
+export class LockMisused extends Error {}
+
+/** Work under the lock. It is over when it returns, so it can't be a promise: the lock would be given back before the work is done. */
+export type UnderLock<T> = () => Settled<T>
+export type Settled<T> = T extends PromiseLike<unknown> ? never : T
 
 /**
  * One lock for every change to the shared memory, held for about a microsecond. Its word is the holder's number, so
@@ -43,12 +55,14 @@ export class SharedLock {
       this.win()
     }
     if (this.words[Head.RETIRED + this.owner] !== 0) this.leave()
+    if (isChecked) this.watchPage()
     return false
   }
 
   /** Takes the lock if it is free this moment. Never waits, so a page may use it at any time. */
   tryTake(): boolean {
     if (Atomics.compareExchange(this.words, Head.LOCK, 0, this.owner) !== 0) return false
+    if (isChecked) this.watchPage()
     if (this.words[Head.RETIRED + this.owner] === 0) return true
     this.releaseFor(this.owner)
     return false
@@ -82,6 +96,24 @@ export class SharedLock {
   }
   held(): boolean {
     return this.holder === this.owner
+  }
+
+  /** Whoever ends a change must still have the lock. Otherwise the change was made beside somebody else's. */
+  mustHold(): void {
+    if (isChecked && !this.held()) this.onMisused(`${this.owner} gives the lock back, and ${this.holder} has it`)
+  }
+  /** A page has given the lock back before anything else runs there. This comes right after the code that took it. */
+  private watchPage(): void {
+    if (this.mayPark || this.isWatched) return
+    this.isWatched = true
+    queueMicrotask(() => {
+      this.isWatched = false
+      if (this.held()) this.onMisused("the page still has the lock at the end of a turn")
+    })
+  }
+  private isWatched = false
+  onMisused = (what: string): void => {
+    throw new LockMisused(`${LOCK_MISUSED}: ${what}`)
   }
 
   private win(): void {
@@ -127,15 +159,24 @@ export class SharedLock {
     if (w[Head.RETIRED + this.owner] !== 0) this.onRetired()
   }
 
-  /** For a page, which may not wait. The next operation takes the lock as it is. False after `limitMs`, or once it `isPointless` to go on. */
-  async takeAsync(limitMs = Infinity, isPointless = (): boolean => false): Promise<boolean> {
+  /**
+   * For a page, which may not wait: runs `change` as soon as the lock is free, in the same step. Nobody gets the lock through
+   * a promise. Whoever waits for one goes on later, and by then another call of the page may have used the lock and given it back.
+   * `change` gives the lock back. Undefined when it did not run: after `limitMs`, or once it `isPointless` to go on.
+   */
+  whenTaken<T>(change: UnderLock<T>): Promise<T>
+  whenTaken<T>(change: UnderLock<T>, limitMs?: number, isPointless?: () => boolean): Promise<T | undefined>
+  async whenTaken<T>(change: UnderLock<T>, limitMs = Infinity, isPointless = (): boolean => false): Promise<T | undefined> {
     const end = performance.now() + limitMs
     while (!this.tryAsWaiter()) {
-      if (performance.now() > end || isPointless()) return false
+      if (performance.now() > end || isPointless()) return undefined
       this.noteWaiter()
       await new Promise((resolve) => setTimeout(resolve))
+      // This is a new turn. If the lock is still ours, an earlier change threw and could not be undone. `change` finds that out like any other.
+      if (this.held()) break
     }
-    return true
+    if (isChecked) this.watchPage()
+    return change()
   }
   /** `gone` is proven stopped and held the lock. Its half-made change comes with it. */
   takeOver(): void {
@@ -143,6 +184,7 @@ export class SharedLock {
   }
 
   drop(): void {
+    this.mustHold()
     this.hadWaiters = (Atomics.exchange(this.words, Head.LOCK, 0) & LOCK_WAITERS) !== 0
     if (this.hadWaiters) Atomics.notify(this.words, Head.LOCK, 1)
     this.onDropped?.()

@@ -2,7 +2,7 @@
 // words. One lock guards all of it, and the file store too. Every change to a live word is first noted in the
 // undo log, so a Worker that dies or throws halfway leaves enough behind to undo its update.
 import { Head, UNDO_PAIRS } from "../../files/src/shared/layout.ts"
-import { SharedLock } from "../../files/src/shared/lock.ts"
+import { SharedLock, type UnderLock } from "../../files/src/shared/lock.ts"
 import { sleep } from "../../files/src/shared/sleep.ts"
 import { settle } from "../../files/src/shared/undo.ts"
 import { Commands } from "../../late/commands.ts"
@@ -176,8 +176,8 @@ export interface Handles {
   readonly mayReap: boolean
   /** Free it in steps that take the lock one by one. */
   reap(): void
-  /** One such step for a page, which has the lock already. It gives it back. */
-  reapLocked(): void
+  /** The same for a page, which may not sleep. */
+  reapLater(): Promise<void>
   /** Undo or finish what the holder of the lock left half done, in any table. Returns how many words, or minus those of a finished change. */
   mend(): number
 }
@@ -299,9 +299,30 @@ export class Kernel {
     return this.handles ? this.handles.mend() : settle(this.words, this.at)
   }
 
-  /** For the page, which may not sleep. The next update takes the lock as it is. */
-  async lockAsync(): Promise<void> {
-    await this.mutex.takeAsync()
+  /**
+   * For the page, which may not sleep: makes `change` as soon as the lock is free, in the same step, see `SharedLock.whenTaken`.
+   * `change` is one update, or calls that make one each. Afterwards the lock is free. Undefined when nothing was done:
+   * after `limitMs`, or once it `isPointless` to go on.
+   */
+  whenTaken<T>(change: UnderLock<T>): Promise<T>
+  whenTaken<T>(change: UnderLock<T>, limitMs?: number, isPointless?: () => boolean): Promise<T | undefined>
+  whenTaken<T>(change: UnderLock<T>, limitMs?: number, isPointless?: () => boolean): Promise<T | undefined> {
+    return this.mutex.whenTaken(() => {
+      this.take()
+      return this.whole(change)
+    }, limitMs, isPointless)
+  }
+  /** The lock is ours. */
+  private whole<T>(change: () => T): T {
+    try {
+      const result = change()
+      // A call in `change` that is an update of its own has given it back already.
+      if (this.mutex.held()) this.commit()
+      return result
+    } catch (error) {
+      this.abandon()
+      throw error
+    }
   }
   /** Runs an update if the lock is free this moment. Never waits, so the page may use it. */
   tryUpdate(change: () => void): boolean {
@@ -336,6 +357,7 @@ export class Kernel {
   private unplaced = false
   /** The update is complete once the count is zero. Wakes follow the unlock. */
   commit(): void {
+    this.mutex.mustHold()
     Atomics.store(this.words, this.count, 0)
     this.chaos?.()
     this.handles?.settle()
@@ -509,10 +531,16 @@ export class Kernel {
    * change and not told anyone.
    */
   async recover(worker: number): Promise<{ heldLock: boolean; undone: number }> {
-    const { words } = this
     const heldLock = this.inheritLock(worker + 1)
     const undone = heldLock ? this.mend() : 0
-    if (!heldLock) await this.lockAsync()
+    if (heldLock) this.whole(() => this.clearAfter(worker, undone))
+    else await this.whenTaken(() => this.clearAfter(worker, undone))
+    this.wakeEveryone()
+    if (this.handles?.mayReap) await this.handles.reapLater()
+    return { heldLock, undone }
+  }
+  private clearAfter(worker: number, undone: number): void {
+    const { words } = this
     this.finishClosed()
     this.onRecovered?.()
     const row = WORKER_BASE + worker * W.WORDS
@@ -530,21 +558,14 @@ export class Kernel {
     this.set(row + W.Pages, 0)
     this.set(row + W.Dropped, 0)
     words[G.Deaths]!++
-    if (heldLock) words[G.LocksRecovered]!++
     if (undone > 0) words[G.UpdatesUndone]!++
     words[G.WordsUndone]! += Math.max(0, undone)
-    this.commit()
-    this.wakeEveryone()
-    while (this.handles?.mayReap) {
-      await this.lockAsync()
-      this.handles.reapLocked()
-    }
-    return { heldLock, undone }
   }
   /** Whether the ended `owner` still held the lock, which is ours now. */
   private inheritLock(owner: number): boolean {
     if (this.mutex.holder !== owner) return false
     this.mutex.takeOver()
+    this.words[G.LocksRecovered]!++
     return true
   }
 
@@ -572,9 +593,7 @@ export class Kernel {
    * else: it may have taken some from the list and ended before it woke them.
    */
   async endDiskWaits(): Promise<void> {
-    await this.lockAsync()
-    this.wakeWaiters(G.DiskWait)
-    this.commit()
+    await this.whenTaken(() => this.wakeWaiters(G.DiskWait))
     this.wakeEveryone()
   }
 
@@ -2783,11 +2802,8 @@ export class Kernel {
   // Checks for the tests
 
   /** Checks the tables while others keep working: under the lock no update is half done. */
-  async auditLive(): Promise<string[]> {
-    await this.lockAsync()
-    const wrong = this.audit(true)
-    this.mutex.drop()
-    return wrong
+  auditLive(): Promise<string[]> {
+    return this.whenTaken(() => this.audit(true))
   }
 
   /** The same for an agent that may sleep. */
@@ -2799,13 +2815,13 @@ export class Kernel {
   }
 
   /** Makes a dead Worker's number usable again. */
-  async revive(worker: number): Promise<void> {
-    await this.lockAsync()
-    const row = WORKER_BASE + worker * W.WORDS
-    this.set(row + W.State, WorkerState.Off)
-    for (let at = KNOWN_BASE + worker * KNOWN_WORDS, end = at + KNOWN_WORDS; at < end; at++) if (this.words[at] !== 0) this.set(at, 0)
-    this.mutex.admit(worker + 1)
-    this.commit()
+  revive(worker: number): Promise<void> {
+    return this.whenTaken(() => {
+      const row = WORKER_BASE + worker * W.WORDS
+      this.set(row + W.State, WorkerState.Off)
+      for (let at = KNOWN_BASE + worker * KNOWN_WORDS, end = at + KNOWN_WORDS; at < end; at++) if (this.words[at] !== 0) this.set(at, 0)
+      this.mutex.admit(worker + 1)
+    })
   }
 
   /** Every count recomputed from what refers to it. Unlocked, call it only on a quiet kernel. */

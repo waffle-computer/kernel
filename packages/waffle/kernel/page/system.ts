@@ -230,11 +230,8 @@ export class System {
     }
     const most = this.options.host?.mostPages ?? MOST_PAGES
     for (let count = this.options.memories ?? 1; count > 0; count--) {
-      await this.kernel.lockAsync()
-      this.memories.push({
-        number: this.kernel.addMemory(NONE, most),
-        memory: makeMemory(FIRST_PAGES, most),
-      })
+      const number = await this.kernel.whenTaken(() => this.kernel.addMemory(NONE, most))
+      this.memories.push({ number, memory: makeMemory(FIRST_PAGES, most) })
     }
     await installImage(this.files, new SystemImage(this.image))
     await this.start(HOME)
@@ -487,9 +484,12 @@ export class System {
   private async endIfResting(remote: Remote): Promise<void> {
     const { number, rest } = remote
     remote.rest = NEVER_RESTED
-    if (!(await this.kernel.mutex.takeAsync(LOOK_MS))) return
-    if (this.remotes.get(number) !== remote) return this.kernel.mutex.drop()
-    if (this.kernel.retire(number, rest.stamp)) await this.kill(number)
+    const isThere = (): boolean => this.remotes.get(number) === remote
+    const isRetired = await this.kernel.whenTaken(
+      () => isThere() && this.kernel.retire(number, rest.stamp),
+      LOOK_MS,
+    )
+    if (isRetired && isThere()) await this.kill(number)
   }
 
   // Calls to a Worker
@@ -570,13 +570,10 @@ export class System {
     this.pending.stop()
     this.ended.abort()
     // Whoever has the lock finishes its change first. If it never does, what is in memory is not fit to be saved.
-    const isWhole = await kernel.mutex.takeAsync(LAST_SAVE_MS)
+    const isWhole =
+      (await kernel.whenTaken(() => (kernel.dismissAll(), true), LAST_SAVE_MS)) ?? false
     // Without the lock nobody is marked. Whoever waits for it would take it from a marked Worker in the middle of its change.
     this.isCutShort = !isWhole
-    if (isWhole) {
-      kernel.dismissAll()
-      kernel.mutex.drop()
-    }
     for (const { worker, number } of remotes.values()) {
       worker.terminate()
       this.fail(new Error(GIVEN_UP), number)

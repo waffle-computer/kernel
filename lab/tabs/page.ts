@@ -53,8 +53,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** As if a program's Worker stood still for good in the middle of a change. */
   async standStill() {
     const { kernel, files } = tab!.system!
-    await kernel.mutex.takeAsync()
-    Atomics.store(files.w, Head.LOCK, LAST_WORKER)
+    await kernel.whenTaken(() => Atomics.store(files.w, Head.LOCK, LAST_WORKER))
   },
   async numbers() {
     return tab!.system!.diskNumbers()

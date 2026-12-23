@@ -15,8 +15,7 @@ test("a page that waits for the lock tells the holder", async () => {
     const page = new SharedLock(words, 1)
     page.mayPark = false
     expect(() => page.take()).toThrow(LockTaken)
-    await page.takeAsync()
-    page.drop()
+    await page.whenTaken(() => page.drop())
     expect(await isNoted).toBe(true)
   } finally {
     holder.terminate()

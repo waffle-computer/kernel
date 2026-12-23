@@ -3,6 +3,7 @@ import { mkdtemp, readdir, readFile, readlink, rm } from "node:fs/promises"
 import type { BrowserContext, Page } from "playwright"
 import { ENGINES, type Engine, PLAYWRIGHT } from "../home/browsers.ts"
 import { SCRATCH } from "../combined/places.ts"
+import { noteMisuse } from "../files/checked.ts"
 
 export type { Engine }
 export const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" }
@@ -42,7 +43,10 @@ export async function openTabs(engine: Engine, answer: Answer): Promise<Tabs> {
     profile: `${scratch}/profile`,
     async tab(path = "") {
       const page = await context.newPage()
-      page.on("pageerror", (error: Error) => console.error(engine, "page error", error.message))
+      page.on("pageerror", (error: Error) => {
+        noteMisuse(error.message)
+        console.error(engine, "page error", error.message)
+      })
       page.on("console", (message) => console.error(engine, "console", message.text()))
       await page.goto(origin + path)
       return page
