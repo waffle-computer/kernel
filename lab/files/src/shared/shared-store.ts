@@ -1921,27 +1921,6 @@ export class SharedStore implements Store {
     return 0
   }
 
-  /**
-   * Say that the contents of a file are not in the store, what they are, and how long. Without a `hash`, that they are
-   * now, and whatever pages the file has count again. An empty file, or one that had a hash before.
-   */
-  setSource(handle: number, hash: Int32Array | undefined, size: number): number {
-    const ino = this.handleInode(handle)
-    if (ino === 0 || ino >= COMPUTED || this.typeAt(ino) !== FileType.FILE) return -Errno.BADF
-    return this.withRoom(0, this.setSourceStep, ino, hash, size)
-  }
-  private setSourceStep(ino: number, hash: Int32Array | undefined, size: number): number {
-    const r = this.inode(ino)
-    this.begin()
-    if (this.w[r + I.AUX] === 0 && this.f[(r + I.SIZE) >> 1] !== 0) return this.abort(-Errno.INVAL)
-    this.openInode(r)
-    if (hash === undefined) this.dropSource(ino)
-    else if (!this.putSource(ino, hash)) return this.abort(-Errno.NOSPC)
-    this.setFloat(r + I.SIZE, size)
-    this.takeTime()
-    this.touch(ino)
-    return this.end()
-  }
   /** Inside a change, with the inode open. False when there is no slot for it. One that the file has already is noted, and filled again. */
   protected putSource(ino: number, hash: Int32Array): boolean {
     const link = this.inode(ino) + I.AUX
