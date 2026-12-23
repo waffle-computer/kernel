@@ -615,7 +615,9 @@ export class SharedFilesystem {
     })
     if (ownershipSignal)
       this.startupStep(() => this.abandonStartupOn(ownershipSignal), abortStartup)
-    if (rootIsDiskfs)
+    // An opening its owner has given up joins nothing: a hidden page would end it first, with the
+    // page's reason in place of the owner's.
+    if (rootIsDiskfs && !ownershipSignal?.aborted)
       this.startupStep(() => this.watchLifecycle(ownership?.park, lifecycle), abortStartup)
     this.authorityLanes = new AuthorityLanePool({
       allocator: this.allocator,
@@ -737,7 +739,6 @@ export class SharedFilesystem {
       check: () => this.admit(() => this.checkStorage()),
       stopped: this.kernelRetirement.promise,
     }
-    // An aborted ownership signal can end the filesystem before it joins.
     if (this.leftLifecycle || this.shuttingDown || this.disposal) return
     const leave = lifecycle.watch(participant)
     // Joining a hidden page can abandon the opening before `leave` is kept.

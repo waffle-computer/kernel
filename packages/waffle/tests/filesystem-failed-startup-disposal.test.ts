@@ -15,6 +15,7 @@ import {
 import { createBrowserWorkspacesApi } from "../workspaces.js"
 import { catalogMountHarness, diskMount, rejection } from "./fixtures/catalog-mount-harness.js"
 import { keptPageStartupPath, secondMountFails } from "./fixtures/kept-page-startup.js"
+import { replaceGlobal } from "./fixtures/display/mock-display.js"
 import { testOpfsWorker } from "./fixtures/opfs-worker.js"
 import { pageReport } from "./fixtures/page-process.js"
 import { kernelWorkerClass } from "./fixtures/runtime-kernel-worker.js"
@@ -623,6 +624,32 @@ test.each(
     cleanup.push(() => runtime.dispose().catch(() => {}))
     // However fast the kernel answers its init, an abandoned startup never reports ready.
     await expectAbandonedWith(runtime, signal, stages)
+  },
+)
+
+test.each(["before creation", "in the opening callback"])(
+  "an ownership signal aborted %s keeps its reason on a hidden page that parks",
+  async (moment) => {
+    withBrowserStorage()
+    replaceGlobal(cleanup, "document", { visibilityState: "hidden", addEventListener() {} })
+    const Kernel = kernelWorkerClass()
+    const controller = new AbortController()
+    const abort = () => controller.abort({ kind: "route changed" })
+    if (moment === "before creation") abort()
+    const stages: string[] = []
+    const runtime = createRuntime({
+      filesystem: { storage: "opfs", name: "abandoned-hidden" },
+      workers: { fs: () => new Kernel() as unknown as Worker, opfsIo: testOpfsWorker },
+      workspaceOwnership: { signal: controller.signal, park: "hidden" },
+      onStartupStage: (stage) => {
+        stages.push(stage)
+        if (stage === "opening" && !controller.signal.aborted) abort()
+      },
+    })
+    cleanup.push(() => runtime.dispose().catch(() => {}))
+    await expectAbandonedWith(runtime, controller.signal, stages)
+    await runtime.dispose()
+    expect(runtimeAvailability().state).toBe(RuntimeAvailabilityState.Free)
   },
 )
 
