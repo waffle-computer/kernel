@@ -14,21 +14,47 @@ export const newTables = (at: KernelLayout): WebAssembly.Memory => {
   return new WebAssembly.Memory({ initial: pages, maximum: pages, shared: true })
 }
 /** The bytes that belong to one Worker's module. */
-export const areaOf = (tables: WebAssembly.Memory, at: KernelLayout, worker: number): Uint8Array => new Uint8Array(tables.buffer, areasOf(at) + worker * AREA.BYTES, AREA.BYTES)
+export const areaOf = (tables: WebAssembly.Memory, at: KernelLayout, worker: number): Uint8Array =>
+  new Uint8Array(tables.buffer, areasOf(at) + worker * AREA.BYTES, AREA.BYTES)
 
 /** The bits that a row's number has at most. A torn number is cut down to them, and may then name a row behind its table. */
 const maskOf = (rows: number): number => 2 ** Math.ceil(Math.log2(rows)) - 1
 /** What the module is told with its instance, see `kernel/src/at.rs`. */
 export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Record<string, number> {
   const bytes = (words: number): number => (at.base + words) * WORD_BYTES
-  const rows = [[at.inode, at.inodes, InodeField.WORDS], [at.dentry, at.dentries, DentryField.WORDS], [at.handle, at.handles, HandleField.WORDS]] as const
-  const isInside = rows.every(([first, count, words]) => bytes(first + (maskOf(count) + 1) * words) <= tables.buffer.byteLength)
+  const rows = [
+    [at.inode, at.inodes, InodeField.WORDS],
+    [at.dentry, at.dentries, DentryField.WORDS],
+    [at.handle, at.handles, HandleField.WORDS],
+  ] as const
+  const isInside = rows.every(
+    ([first, count, words]) =>
+      bytes(first + (maskOf(count) + 1) * words) <= tables.buffer.byteLength,
+  )
   if (!isInside) throw new RangeError("a torn number of a row could lead out of the tables")
   return {
-    head: bytes(0), undo: bytes(at.undo), buckets: bytes(at.buckets), inodes: bytes(at.inode), dentries: bytes(at.dentry), handles: bytes(at.handle), areas: areasOf(at),
-    bucket_mask: at.bucketMask, inode_mask: maskOf(at.inodes), dentry_mask: maskOf(at.dentries), handle_mask: maskOf(at.handles),
-    inode_count: at.inodes, dentry_count: at.dentries, handle_count: at.handles, page_count: at.pages,
-    processes: at.processes, pipes: at.pipes, blocks: at.blocks, mask_words: at.maskWords, rings: at.ringBytes, block_bytes: at.blockBytes,
-    page_table: bytes(at.pageTable), page_area: bytes(at.page),
+    head: bytes(0),
+    undo: bytes(at.undo),
+    buckets: bytes(at.buckets),
+    inodes: bytes(at.inode),
+    dentries: bytes(at.dentry),
+    handles: bytes(at.handle),
+    areas: areasOf(at),
+    bucket_mask: at.bucketMask,
+    inode_mask: maskOf(at.inodes),
+    dentry_mask: maskOf(at.dentries),
+    handle_mask: maskOf(at.handles),
+    inode_count: at.inodes,
+    dentry_count: at.dentries,
+    handle_count: at.handles,
+    page_count: at.pages,
+    processes: at.processes,
+    pipes: at.pipes,
+    blocks: at.blocks,
+    mask_words: at.maskWords,
+    rings: at.ringBytes,
+    block_bytes: at.blockBytes,
+    page_table: bytes(at.pageTable),
+    page_area: bytes(at.page),
   }
 }

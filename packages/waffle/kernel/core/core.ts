@@ -30,7 +30,10 @@ export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
 
 /** The part beside one instance of a program. */
 export class Beside {
-  constructor(private readonly current: WebAssembly.Global<"i32">, private readonly core: RustCore) {}
+  constructor(
+    private readonly current: WebAssembly.Global<"i32">,
+    private readonly core: RustCore,
+  ) {}
   /** From now on this process calls. Nothing that a program can reach sets it. */
   enter(slot: number): void {
     this.current.value = this.core.caller(slot)
@@ -82,17 +85,31 @@ export class RustCore {
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
   private readonly stage: Uint8Array
   /** `sim` is what the build for tests imports too. */
-  constructor(private readonly modules: CoreModules, public around: Around, sim: Imports = {}) {
+  constructor(
+    private readonly modules: CoreModules,
+    public around: Around,
+    sim: Imports = {},
+  ) {
     const { at, worker } = around
     this.worker = worker
     this.offered = offeredBy(modules.bridge)
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules.tables, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
-    const host = { now: () => this.now(), woken: (slot: number) => this.woken(slot), notes: () => this.notes() }
-    this.kernel = new WebAssembly.Instance(modules.kernel, { kernel: { memory: modules.tables }, at: addressesOf(modules.tables, at), host, ...sim }).exports
+    const host = {
+      now: () => this.now(),
+      woken: (slot: number) => this.woken(slot),
+      notes: () => this.notes(),
+    }
+    this.kernel = new WebAssembly.Instance(modules.kernel, {
+      kernel: { memory: modules.tables },
+      at: addressesOf(modules.tables, at),
+      host,
+      ...sim,
+    }).exports
     // One from another build, such as an old one in a cache, would write into the wrong words.
-    if (this.calls.version() !== TABLES_VERSION) throw new Error("the kernel's module was built for other tables")
+    if (this.calls.version() !== TABLES_VERSION)
+      throw new Error("the kernel's module was built for other tables")
   }
   protected now(): number {
     return Date.now()
@@ -124,7 +141,9 @@ export class RustCore {
   }
   /** The child's row or a negative errno, or `undefined` when TypeScript has to do it. */
   fork(caller: number): number | undefined {
-    return this.onceFree(() => this.calls.fork(this.caller(caller), performance.timeOrigin + performance.now()))
+    return this.onceFree(() =>
+      this.calls.fork(this.caller(caller), performance.timeOrigin + performance.now()),
+    )
   }
   /** False when TypeScript has to do it. */
   end(slot: number, status: number): boolean {
@@ -143,8 +162,10 @@ export class RustCore {
       if (from + bytes > program.length) program = new Uint8Array(memory.buffer)
       return program.subarray(from, from + bytes)
     }
-    const fill = (from: number, offset: number, bytes: number): void => stage.set(bytesAt(from, bytes), offset)
-    const empty = (offset: number, to: number, bytes: number): void => bytesAt(to, bytes).set(stage.subarray(offset, offset + bytes))
+    const fill = (from: number, offset: number, bytes: number): void =>
+      stage.set(bytesAt(from, bytes), offset)
+    const empty = (offset: number, to: number, bytes: number): void =>
+      bytesAt(to, bytes).set(stage.subarray(offset, offset + bytes))
     return { fill: fill as WebAssembly.ImportValue, empty: empty as WebAssembly.ImportValue }
   }
   /** What the part beside a program imports for a test. */
@@ -155,20 +176,34 @@ export class RustCore {
    * Put the fast calls into the imports of a program with this memory. The ones that were there take over when a call cannot be
    * fast, and when `budget` says that it is time to look at the clock. `waits` is how the program waits.
    */
-  beside(memory: WebAssembly.Memory, imports: WebAssembly.Imports, budget: WebAssembly.Global, waits: Waits): Beside {
+  beside(
+    memory: WebAssembly.Memory,
+    imports: WebAssembly.Imports,
+    budget: WebAssembly.Global,
+    waits: Waits,
+  ): Beside {
     const own = imports as Imports
-    const wanted = this.offered.map(({ whole, module, name }) => ({ whole, from: own[module], name }))
-    const slow = Object.fromEntries(wanted.map(({ whole, from, name }) => [whole, from?.[name] ?? missing]))
+    const wanted = this.offered.map(({ whole, module, name }) => ({
+      whole,
+      from: own[module],
+      name,
+    }))
+    const slow = Object.fromEntries(
+      wanted.map(({ whole, from, name }) => [whole, from?.[name] ?? missing]),
+    )
     const isShared = memory.buffer instanceof SharedArrayBuffer
-    const { exports } = new WebAssembly.Instance(isShared ? this.modules.sharedBridge : this.modules.bridge, {
-      program: { memory },
-      kernel: this.kernel,
-      stage: this.copies(memory),
-      host: waits,
-      slow,
-      turns: { budget },
-      ...this.test(memory),
-    })
+    const { exports } = new WebAssembly.Instance(
+      isShared ? this.modules.sharedBridge : this.modules.bridge,
+      {
+        program: { memory },
+        kernel: this.kernel,
+        stage: this.copies(memory),
+        host: waits,
+        slow,
+        turns: { budget },
+        ...this.test(memory),
+      },
+    )
     for (const { whole, from, name } of wanted) if (from?.[name]) from[name] = exports[whole]!
     const { current } = exports as unknown as BridgeExports
     return new Beside(current, this)

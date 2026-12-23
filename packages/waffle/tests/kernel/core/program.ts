@@ -4,7 +4,7 @@ import { parkPlacement } from "../../../kernel/abi/placement.ts"
 import { Whence } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { makePlace, type Place } from "../../../../../lab/combined/program.ts"
+import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Task } from "../../../../../lab/combined/task.ts"
 
 const WASI = "wasi_snapshot_preview1"
@@ -77,7 +77,9 @@ export class Program {
     this.place.seat.proc = this.h.task
     this.place.beside?.enter(this.h.task.slot)
     this.view.setUint32(OUT, COUNT_UNTOUCHED, true)
-    const call = this.place.imports[module]![name] as unknown as (...args: (number | bigint)[]) => number
+    const call = this.place.imports[module]![name] as unknown as (
+      ...args: (number | bigint)[]
+    ) => number
     try {
       return call(...args)
     } catch (error) {

@@ -22,7 +22,19 @@ const KEPT_AT = PATHS + 2 * PATH_ROOM
 /** Paths a Worker remembers. */
 const KEPT_BITS = 9
 /** One remembered path, in words. The path itself has 64 bytes, and then comes what `stat` answers for `SEQ` of its inode. */
-export const KEPT = { VERSION: 0, START: 1, LENGTH: 2, HOLDS: 3, INO: 4, UID: 5, GID: 6, SEQ: 7, PATH: 8, FOUND: 24, WORDS: 40 } as const
+export const KEPT = {
+  VERSION: 0,
+  START: 1,
+  LENGTH: 2,
+  HOLDS: 3,
+  INO: 4,
+  UID: 5,
+  GID: 6,
+  SEQ: 7,
+  PATH: 8,
+  FOUND: 24,
+  WORDS: 40,
+} as const
 const KEPT_BYTES = KEPT.WORDS * 4
 /** Processes to wake once the lock is given back, a bit each, and a word for whoever waits for the end of the system. */
 const WAKES = Math.ceil((KEPT_AT + (KEPT_BYTES << KEPT_BITS)) / ALIGNED) * ALIGNED
@@ -35,5 +47,25 @@ const POSITION = Math.ceil((ANY_WAKES + 4) / 8) * 8
 const TEXT_END = POSITION + 8
 const BYTES = Math.ceil((TEXT_END + 4) / ALIGNED) * ALIGNED
 
-export const AREA = { STAGE: PATHS, STAGE_BYTES, WAKES, WAKES_SYSTEM, ANY_WAKES, POSITION, TEXT_END, COUNT, PATH_BYTES, LONGEST_PATH, PATH_ROOM, OUT, FENCE, NAME, PATHS, KEPT: KEPT_AT, KEPT_BITS, KEPT_BYTES, BYTES } as const
+export const AREA = {
+  STAGE: PATHS,
+  STAGE_BYTES,
+  WAKES,
+  WAKES_SYSTEM,
+  ANY_WAKES,
+  POSITION,
+  TEXT_END,
+  COUNT,
+  PATH_BYTES,
+  LONGEST_PATH,
+  PATH_ROOM,
+  OUT,
+  FENCE,
+  NAME,
+  PATHS,
+  KEPT: KEPT_AT,
+  KEPT_BITS,
+  KEPT_BYTES,
+  BYTES,
+} as const
 export const AREAS_BYTES = COUNT * BYTES

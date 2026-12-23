@@ -21,12 +21,17 @@ export function kernelChecksums(root: string): string {
   return sums.join("")
 }
 export function verifyKernel(root: string): void {
-  const expected = readFileSync(join(root, KERNEL_ASSETS.directory, KERNEL_ASSETS.checksums), "utf8")
-  if (kernelChecksums(root) !== expected) throw new Error("the modules of the kernel's core are not those that were built")
+  const expected = readFileSync(
+    join(root, KERNEL_ASSETS.directory, KERNEL_ASSETS.checksums),
+    "utf8",
+  )
+  if (kernelChecksums(root) !== expected)
+    throw new Error("the modules of the kernel's core are not those that were built")
 }
 /** Only in this repository. The package that others install does not have the kernel yet, see `files` in `package.json`. */
 export function prepareKernel(root: string): void {
   const repository = resolve(root, "../..")
-  if (resolve(root) !== join(repository, "packages/waffle") || !canonicalRepository(repository)) return
+  if (resolve(root) !== join(repository, "packages/waffle") || !canonicalRepository(repository))
+    return
   execFileSync(process.execPath, [join(root, "scripts/build-kernel.ts")], { stdio: "inherit" })
 }
