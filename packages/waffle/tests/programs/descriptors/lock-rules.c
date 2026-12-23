@@ -5,7 +5,7 @@
 static const long long END = INT64_MAX;
 static long long try_at(int fd, int how, int type, int whence, long long start, long long length) {
   struct flock lock = {.l_type = type, .l_whence = whence, .l_start = start, .l_len = length};
-  return fcntl(fd, how, &lock);
+  return lock_call(fd, how, &lock);
 }
 static void copies(void) {
   begin_peers(8);

@@ -134,9 +134,13 @@ static void ring(int count, int is_leaving) {
   for (int step = 1; step <= count; step++) {
     int who = B + (told + count - step + 1) % count;
     if (step > 1) printf("the next one: %s\n", word_of(answer_of(who)));
-    if (is_leaving) leave(who);
-    else ask(who, part(F_UNLCK, 0, 0, 0));
-    if (!is_leaving) answer_of(who);
+    if (is_leaving) {
+      ask(who, (struct order){.act = LEAVE});
+      printf("it leaves: %s\n", news_of(peers[who].pid, 0));
+      continue;
+    }
+    ask(who, part(F_UNLCK, 0, 0, 0));
+    answer_of(who);
   }
   int whole = set_record(own_file, F_SETLK, F_WRLCK, 0, 0);
   say("afterwards A gets all", whole);

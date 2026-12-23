@@ -1,5 +1,6 @@
 /* A second thread uses a number after the first one put something else there, or while it does. */
 #include "helper.h"
+#include <pthread.h>
 #include <signal.h>
 #include <stdint.h>
 #include <sys/epoll.h>

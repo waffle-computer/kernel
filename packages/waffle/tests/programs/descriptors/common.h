@@ -1,4 +1,7 @@
-/* What the programs of this folder have in common. */
+/* What the programs of this folder have in common. It comes first in each of them. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>

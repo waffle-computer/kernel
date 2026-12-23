@@ -3,6 +3,7 @@
  * call may ever find nothing.
  */
 #include "helper.h"
+#include <pthread.h>
 #include <poll.h>
 #include <signal.h>
 

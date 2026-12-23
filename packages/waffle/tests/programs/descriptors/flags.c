@@ -39,7 +39,8 @@ static void processes(void) {
   write(fd, "XY", 2);
   printf("the file: %s\n", text_of("f"));
   tell(to[1], 'g');
-  printf("%s, and the parent sees: %s\n", news_of(child, 0), flags_of(fd));
+  printf("%s\n", news_of(child, 0));
+  printf("the parent sees: %s\n", flags_of(fd));
 }
 static void copies(void) {
   int fd = need(open("f", O_RDWR | O_CREAT, 0644), "f"), copy = dup(fd);

@@ -49,14 +49,17 @@ const ERRORS: Readonly<Record<number, string>> = {
   44: "ENOENT",
   64: "EPIPE",
 }
+/** The same for `readRects`, whose errors have the numbers of Linux. */
+const FILE_ERRORS: Readonly<Record<number, string>> = { 9: "EBADF", 22: "EINVAL" }
 /** The name of the error that a call fails with, or `ok`. */
 async function codeOf(work: Promise<unknown>): Promise<string> {
   try {
     await work
     return "ok"
   } catch (error) {
-    const { errno } = error as { readonly errno?: number }
-    return ERRORS[errno ?? -1] ?? String(error)
+    const { errno = -1, name } = error as { readonly errno?: number; readonly name?: string }
+    const names = name === "VfsErrnoError" ? FILE_ERRORS : ERRORS
+    return names[errno] ?? String(error)
   }
 }
 const patternOf = (size: number): Uint8Array =>

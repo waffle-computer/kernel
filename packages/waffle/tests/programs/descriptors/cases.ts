@@ -112,7 +112,8 @@ const first: readonly Case[] = [
       "the file: abcdEF",
       "the parent sees: both",
       "the file: XYcdEF",
-      "exited with 0, and the parent sees: both",
+      "exited with 0",
+      "the parent sees: both append",
     ),
   },
   {
@@ -222,6 +223,7 @@ const first: readonly Case[] = [
       "4294967296.000000005: ok, read 4294967296.000000005, changed 4294967296.000000005",
       "15032385535.000000000: ok, read 15032385535.000000000, changed 15032385535.000000000",
     ),
+    fails: { new: "`utimensat` refuses times before 1970" },
   },
   {
     name: "a new descriptor gets the lowest free number",
@@ -278,7 +280,10 @@ const first: readonly Case[] = [
       "unlink: ok",
       "then open: ENOENT",
     ),
-    fails: { linux: "the test's container makes it with another mode" },
+    fails: {
+      linux: "the test's container makes it with another mode",
+      new: "there is no `/dev/shm` yet",
+    },
   },
   {
     name: "a spawn swaps two descriptors",
@@ -307,6 +312,7 @@ const first: readonly Case[] = [
       "a folder without search, for reading: ok",
       "the same, for searching: EACCES",
     ),
+    fails: { new: "it asks for no permission" },
   },
   {
     name: "the name of a path-only descriptor opens its file",
@@ -320,10 +326,14 @@ const first: readonly Case[] = [
       "a file: path only 1, nonblock 0, read EBADF",
       "a link that isn't followed: a link 1, to plain",
       "a file in the folder: inner",
-      "exited with 0, and the file has: plain",
+      "exited with 0",
+      "the file has: plain",
       "O_CREAT makes nothing: ENOENT, ENOENT",
       "O_DIRECTORY for a file: ENOTDIR",
     ),
+    fails: {
+      new: "a spawn follows the link, and makes and empties files, as if `O_PATH` were not there",
+    },
   },
   {
     name: "a child uses the path-only descriptors of its parent",
@@ -337,6 +347,7 @@ const first: readonly Case[] = [
       "exited with 0",
       "the parent still has it: ok",
     ),
+    fails: { new: "a link that was opened path-only can not be read" },
   },
 ]
 const cases: readonly Case[] = first.concat(
@@ -376,11 +387,8 @@ const cases: readonly Case[] = first.concat(
     {
       name: "a pipe has no end while its writer is on its way",
       script: "rights writer",
-      out: lines(
-        "send the writer: ok",
-        "the pipe has no end yet: 1",
-        "it gives x, then the end: 1",
-      ),
+      out: lines("the pipe has no end yet: 1", "it gives x, then the end: 1"),
+      fails: { new: "a message can't carry pipe ends yet" },
     },
     {
       name: "either end of a pipe can be sent many times",
@@ -389,6 +397,7 @@ const cases: readonly Case[] = first.concat(
         "the end for reading, bytes 20, then the end: 1",
         "the end for writing, bytes 20, then the end: 1",
       ),
+      fails: { new: "a message can't carry pipe ends yet" },
     },
     {
       name: "an end that was sent on works when the processes before are gone",
@@ -398,11 +407,13 @@ const cases: readonly Case[] = first.concat(
         "it gives z, then the end: 1",
         "the last one exited with 0",
       ),
+      fails: { new: "a message can't carry pipe ends yet" },
     },
     {
       name: "a message with a closed descriptor or too many sends nothing",
       script: "rights refused",
       out: lines("one of two is closed: EBADF", "more than fit: EINVAL", "nothing was sent: 1"),
+      fails: { new: "a message can't carry pipe ends yet" },
     },
     {
       name: "with too little room the rest is closed, and a plain read closes all",
@@ -413,16 +424,19 @@ const cases: readonly Case[] = first.concat(
         "a plain read: r, and nobody can write any more: 1",
         "the next message: n, got 0, cut 0",
       ),
+      fails: { new: "a message can't carry pipe ends yet" },
     },
     {
       name: "253 descriptors arrive in one message",
       script: "rights most",
-      out: lines("send as many as fit: ok", "got 253, cut 0, each another number: 1, working 253"),
+      out: lines("got 253, cut 0, each another number: 1, working 253"),
+      fails: { new: "a message can't carry pipe ends yet" },
     },
     {
       name: "what one sender has on its way is limited, for all its sockets together",
       script: "rights quota",
       out: lines("sent more than 3 times: 1, then refused: 1", "after all were received: ok"),
+      fails: { new: "a message can't carry pipe ends yet" },
     },
     {
       name: "`recvmsg` for all bytes ends with EINTR",
@@ -447,6 +461,7 @@ const cases: readonly Case[] = first.concat(
         "mapped again: later",
         "without its descriptor: Later",
       ),
+      fails: { new: "`memfd_create` is not there yet" },
     },
     {
       name: "and when it starts another program",
@@ -459,6 +474,7 @@ const cases: readonly Case[] = first.concat(
         "mapped again: later",
         "without its descriptor: Later",
       ),
+      fails: { new: "`memfd_create` is not there yet" },
     },
     {
       name: "the same for a file of `shm_open`",
@@ -471,6 +487,7 @@ const cases: readonly Case[] = first.concat(
         "mapped again: later",
         "without its descriptor: Later",
       ),
+      fails: { new: "there is no `/dev/shm` yet" },
     },
   ],
 )

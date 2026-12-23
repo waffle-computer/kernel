@@ -68,16 +68,20 @@ static void spawned(void) {
   char *args[] = {"path-only", "started-with", NULL};
   pid_t child;
   started(posix_spawn(&child, "/tests/descriptors/path-only", &actions, NULL, args, environ));
-  printf("%s, and the file has: %s\n", news_of(child, 0), text_of("plain"));
+  printf("%s\n", news_of(child, 0));
+  printf("the file has: %s\n", text_of("plain"));
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_addopen(&actions, 20, "missing", O_PATH | O_CREAT, 0644);
-  errno = posix_spawn(&child, "/tests/descriptors/path-only", &actions, NULL, args, environ);
-  printf("O_CREAT makes nothing: %s, ", error_name(errno));
+  args[1] = "nothing";
+  int error = posix_spawn(&child, "/tests/descriptors/path-only", &actions, NULL, args, environ);
+  if (error == 0) news_of(child, 0);
+  printf("O_CREAT makes nothing: %s, ", error ? error_name(error) : "ok");
   printf("%s\n", said(access("missing", F_OK)));
   posix_spawn_file_actions_init(&actions);
   posix_spawn_file_actions_addopen(&actions, 20, "plain", O_PATH | O_DIRECTORY, 0);
-  errno = posix_spawn(&child, "/tests/descriptors/path-only", &actions, NULL, args, environ);
-  printf("O_DIRECTORY for a file: %s\n", error_name(errno));
+  error = posix_spawn(&child, "/tests/descriptors/path-only", &actions, NULL, args, environ);
+  if (error == 0) news_of(child, 0);
+  printf("O_DIRECTORY for a file: %s\n", error ? error_name(error) : "ok");
 }
 static void inherited(void) {
   need(mkdir("folder", 0755), "folder");
@@ -92,16 +96,21 @@ static void inherited(void) {
     say("and makes a file there", openat(folder, "new", O_WRONLY | O_CREAT, 0644));
     say("the link", readlinkat(link, "", target, sizeof target - 1));
     printf("it leads to %s\n", target);
-    printf("a list of the folder: %s\n", fdopendir(folder) ? "ok" : error_name(errno));
-    close(folder);
+    /* One C library refuses here, and the other at the first name. */
+    errno = 0;
+    DIR *list = fdopendir(folder);
+    if (list) readdir(list);
+    printf("a list of the folder: %s\n", errno ? error_name(errno) : "ok");
     _exit(0);
   }
   printf("%s\n", news_of(child, 0));
   say("the parent still has it", faccessat(folder, "new", F_OK, 0));
 }
 
+static void nothing(void) {}
+
 static const struct scene SCENES[] = {
     {"access", access_by_name}, {"open", open_by_name}, {"spawned", spawned},
-    {"started-with", started_with}, {"inherited", inherited},
+    {"started-with", started_with}, {"inherited", inherited}, {"nothing", nothing},
 };
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }

@@ -5,6 +5,33 @@
 #include "common.h"
 #include <sys/file.h>
 
+/* The C library has no locks of a description yet, so they go straight to the call in docs/host-abi.md. */
+#ifndef F_OFD_SETLK
+enum { F_OFD_GETLK = 36, F_OFD_SETLK, F_OFD_SETLKW, FIRST_OF_CALL = 3 };
+struct found {
+  int32_t type, pid;
+  int64_t start, length;
+};
+__attribute__((import_module("runtime_fs"), import_name("fd_lock"))) extern int32_t fd_lock(
+    uint32_t, uint32_t, uint32_t, uint32_t, int64_t, int64_t, void *);
+static int lock_call(int fd, int how, struct flock *lock) {
+  if (how < F_OFD_GETLK || how > F_OFD_SETLKW) return fcntl(fd, how, lock);
+  struct found found = {0};
+  errno = fd_lock(fd, how - F_OFD_GETLK + FIRST_OF_CALL, lock->l_type, lock->l_whence, lock->l_start, lock->l_len, &found);
+  if (errno != 0) return -1;
+  if (how != F_OFD_GETLK) return 0;
+  lock->l_type = found.type;
+  if (found.type == F_UNLCK) return 0;
+  lock->l_whence = SEEK_SET;
+  lock->l_pid = found.pid;
+  lock->l_start = found.start;
+  lock->l_len = found.length;
+  return 0;
+}
+#else
+static int lock_call(int fd, int how, struct flock *lock) { return fcntl(fd, how, lock); }
+#endif
+
 enum { A, B, C, D, PEERS };
 enum act { FLOCK, RECORD, PROBE, OPEN, CLOSE, STORM, LEAVE };
 /* Which descriptor: a number that they share, or one of their own. */
@@ -86,7 +113,7 @@ static int number_of(int fd) {
 }
 static int set_record(int fd, int how, int type, long long start, long long length) {
   struct flock lock = {.l_type = type, .l_whence = SEEK_SET, .l_start = start, .l_len = length};
-  return fcntl(fd, how, &lock);
+  return lock_call(fd, how, &lock);
 }
 /* What another process can still get, and gives back at once. */
 static void probe(int fd, char *text, size_t size) {
@@ -128,7 +155,7 @@ static struct answer carry_out(const struct order *order) {
   switch (order->act) {
     case FLOCK: result = flock(fd, order->how); break;
     case RECORD:
-      result = fcntl(fd, order->how, &lock);
+      result = lock_call(fd, order->how, &lock);
       break;
     case PROBE: probe(fd, answer.text, sizeof answer.text); break;
     case OPEN: result = answer.fd = open("f", O_RDWR); break;

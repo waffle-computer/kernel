@@ -7,6 +7,11 @@
 
 /* The most that one message carries, on Linux as here. */
 enum { MOST = 253 };
+#ifdef ETOOMANYREFS
+enum { TOO_MANY = ETOOMANYREFS };
+#else
+enum { TOO_MANY = ENOBUFS };
+#endif
 static union {
   char bytes[CMSG_SPACE((MOST + 1) * sizeof(int))];
   struct cmsghdr header;
@@ -63,7 +68,7 @@ static void writer(void) {
   int sockets[2], ends[2];
   pair(sockets);
   need(pipe(ends), "pipe");
-  say("send the writer", send_one(sockets[0], ends[1], 'w'));
+  need(send_one(sockets[0], ends[1], 'w'), "sendmsg");
   close(ends[1]);
   printf("the pipe has no end yet: %d\n", !comes(ends[0], AT_REST_MS));
   int copy = receive_one(sockets[1]);
@@ -97,6 +102,7 @@ static void forwarded(void) {
   need(pipe(ends), "pipe");
   pid_t middle = checked(fork());
   if (middle == 0) {
+    close(first[0]);
     close(ends[0]);
     close(ends[1]);
     int copy = receive_one(first[1]);
@@ -106,6 +112,7 @@ static void forwarded(void) {
   printf("the one between %s\n", news_of(middle, 0));
   pid_t last = checked(fork());
   if (last == 0) {
+    close(second[0]);
     close(ends[0]);
     close(ends[1]);
     int copy = receive_one(second[1]);
@@ -159,7 +166,7 @@ static void most(void) {
   pair(sockets);
   need(pipe(ends), "pipe");
   for (int each = 0; each < MOST; each++) many[each] = ends[1];
-  say("send as many as fit", send_all(sockets[0], many, MOST, 'm'));
+  need(send_all(sockets[0], many, MOST, 'm'), "sendmsg");
   need(receive(sockets[1], MOST, &got), "recvmsg");
   int is_rising = 1, works = 0;
   for (int each = 1; each < got.count; each++) is_rising &= got.fds[each] > got.fds[each - 1];
@@ -183,7 +190,7 @@ static void quota(void) {
   for (int each = 0; each < MOST; each++) many[each] = ends[1];
   while (sent < 20 && send_all(sockets[sent % 2][0], many, MOST, 'q') == 1) sent++;
   /* Linux says ETOOMANYREFS, and docs/host-abi.md ENOBUFS. */
-  int is_refused = sent < 20 && (errno == ETOOMANYREFS || errno == ENOBUFS);
+  int is_refused = sent < 20 && (errno == TOO_MANY || errno == ENOBUFS);
   printf("sent more than 3 times: %d, then refused: %d\n", sent > 3, is_refused);
   for (int each = 0; each < sent; each++) {
     need(receive(sockets[each % 2][1], MOST, &got), "recvmsg");
