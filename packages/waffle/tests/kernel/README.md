@@ -23,7 +23,12 @@ It needs the WASI SDK as the program builds do (`WASI_SDK_PATH`), `bwrap` for `l
 
 Some suites test what today's C library can't ask for, such as `vfork`. They leave those cases out and say so, unless `WAFFLE_TEST_NEW_LIBRARY` names a folder with `programs-all/` and `sysroot/` of the new one.
 
-The unit tests in the folders beside this file run with `bun test`. A few of them start real programs. They are left out until variables name the programs, see `places.ts`.
+The unit tests in the folders beside this file run with `bun test`. Some of them start real programs. They are left out until variables name the programs, and in CI that is an error. This gets the programs, for which it needs the network and `cargo`:
+
+```sh
+export $(bun tests/kernel/fetch-programs.ts)
+bun test tests/kernel
+```
 
 ## A new case
 
