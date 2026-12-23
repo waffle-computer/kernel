@@ -18,7 +18,7 @@ import {
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { setFileState } from "./disk-hold.ts"
-import { Flag, NO_ERROR } from "./head-values.ts"
+import { Flag } from "./head-values.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
@@ -148,10 +148,7 @@ class DiskLoop {
   /** So many pages are changed that programs would soon find none. What the disk did not take waits for the next try. */
   private isCrowded(): boolean {
     const { w, disk } = this.job
-    return (
-      Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR &&
-      w[Head.DIRTY_PAGE_COUNT]! > disk.at.pages >> 2
-    )
+    return !disk.isRefused && w[Head.DIRTY_PAGE_COUNT]! > disk.at.pages >> 2
   }
 
   private async settleDoubt(): Promise<void> {
@@ -254,7 +251,7 @@ class Calm {
     const retry = this.disk.isRefusing ? this.disk.retryAt - now : Infinity
     if (!dirty) this.first = 0
     // What the disk did not take waits for the next try, and everything after it too.
-    if (!dirty || this.w[Head.SYNC_ERRNO] !== 0) return retry
+    if (!dirty || this.disk.isRefused) return retry
     const changes = Atomics.load(this.w, Head.CHANGES)
     if (this.first === 0 || changes !== this.changes) this.since = now
     if (this.first === 0) this.first = now

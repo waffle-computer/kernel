@@ -248,8 +248,53 @@ test("while the mark of a sync is refused, no later save says that all is well",
     two.file.refuses = undefined
     // The disk Worker tries again by itself before the program has read its answer.
     two.disk.save()
+    two.disk.answer(ticket)
     expect(two.store.waitSync(ticket)).toBe(0)
     expect(one.disk.isStillMine()).toBe(false)
     for (const after of cuts(memory)) expect(valueOf(after, "/new-0")).toBe(7)
   }
+})
+
+/** A tab whose sync went well, although the program that asked for it has not read that yet, and a later change. */
+function savedAndNotRead(): { one: Tab; ticket: number } {
+  const one = tab(new MemoryFile())
+  put(one, "/a", 1)
+  const ticket = one.store.askSync()
+  expect(one.disk.commit()).toBe(0)
+  put(one, "/b", 2)
+  return { one, ticket }
+}
+
+test("a sync that went well says so, also when a save that nobody asked for is refused before the program has read it", () => {
+  const { one, ticket } = savedAndNotRead()
+  one.file.refuses = full
+  one.disk.save()
+  expect(one.store.waitSync(ticket)).toBe(0)
+  one.disk.answer(ticket)
+  expect(one.store.waitSync(ticket)).toBe(0)
+  // What is not saved is not called saved.
+  expect(one.store.isClean()).toBe(false)
+  expect(one.store.sync()).toBe(-Errno.NOSPC)
+  one.file.refuses = undefined
+  expect(one.store.sync()).toBe(0)
+})
+
+test("a write that is refused because the file has ended is no full disk for anybody", () => {
+  const { one, ticket } = savedAndNotRead()
+  // The browser says that there is no room, and only then that the file has ended. So nobody is answered.
+  one.file.refuses = full
+  const later = one.store.askSync()
+  one.disk.save(true)
+  expect(one.store.waitSync(ticket)).toBe(0)
+  expect(one.store.isClean()).toBe(false)
+  one.file.refuses = undefined
+  // A call that finds the disk full asks again, and does not take that for an answer.
+  let asked = 0
+  one.store.onSync = () => {
+    asked++
+    return one.disk.commit()
+  }
+  put(one, "/c", 3)
+  expect(asked).toBeGreaterThan(0)
+  expect(one.store.waitSync(later)).toBe(0)
 })

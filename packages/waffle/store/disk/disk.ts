@@ -285,9 +285,21 @@ export class SharedDisk {
   }
   private gatheredBlocks = 0
 
-  /** With nothing changed, a sync answers by itself, unless it is told here that something is still on its way. */
+  /** Why the last save did not succeed, or 0. */
+  private errno: number = NO_ERROR
+  /** The browser may only have ended the file. Until it was asked, `answer` has not said that a write was refused. */
+  private isUntold = false
+  /** The disk did not take the last save, so nothing is written before the next try. */
+  get isRefused(): boolean {
+    return this.errno !== NO_ERROR
+  }
+
+  /**
+   * With nothing changed, a sync answers by itself, unless it is told here that something is still on its way. A call that
+   * finds the disk full does the same.
+   */
   private tellClean(): void {
-    const isClean = this.isProven && this.unlogged.length === 0
+    const isClean = this.isProven && this.unlogged.length === 0 && !this.isUntold
     Atomics.store(this.w, Head.COMMITTING, isClean ? Flag.DOWN : Flag.UP)
   }
 
@@ -303,7 +315,8 @@ export class SharedDisk {
       }
       if (error instanceof NotWritten) {
         // Nothing that was saved has changed, and all the rest stays in memory for another try. Until one succeeds, every sync says why.
-        Atomics.store(this.w, Head.SYNC_ERRNO, error.errno)
+        this.errno = error.errno
+        this.isUntold = true
         this.refuse(error.errno)
         return
       }
@@ -331,7 +344,7 @@ export class SharedDisk {
     if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return
     const copies = hasChanges ? this.takeChanges() : []
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
-    else if (!this.wasAsked || this.vouch()) Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
+    else if (!this.wasAsked || this.vouch()) this.errno = NO_ERROR
     this.flushForRoom(() => this.held.count <= HELD_MOST)
     if (this.isRefusing) this.refuse(needsRoom ? this.findRoom() : this.makeSure())
   }
@@ -414,7 +427,7 @@ export class SharedDisk {
     if (!isCommit || !this.flush()) return
     this.commits++
     Atomics.add(this.w, Head.COMMITS, 1)
-    Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
+    this.errno = NO_ERROR
   }
 
   private apply(): void {
@@ -591,12 +604,19 @@ export class SharedDisk {
     return this.isProven
   }
 
-  /** Tell every sync up to number `want` how the last save went. */
+  /** Tell every sync up to number `want` how the last save went. Before it says that a write was refused, the browser was asked. */
   answer(want: number): number {
-    Atomics.store(this.w, Head.SYNC_DONE, want)
-    Atomics.notify(this.w, Head.SYNC_DONE)
+    const { w, errno } = this
+    const isWaitedFor = want !== Atomics.load(w, Head.SYNC_DONE)
+    // A program may not have read yet that its own sync went well. It must not hear of a later save that no sync asked for.
+    if (w[Head.FAILED] === 0 && (isWaitedFor || errno === NO_ERROR))
+      Atomics.store(w, Head.SYNC_ERRNO, errno)
+    this.isUntold = false
+    this.tellClean()
+    Atomics.store(w, Head.SYNC_DONE, want)
+    Atomics.notify(w, Head.SYNC_DONE)
     this.onAnswered()
-    return 0 - this.w[Head.SYNC_ERRNO]!
+    return 0 - (w[Head.FAILED] === 0 ? errno : w[Head.SYNC_ERRNO]!)
   }
 
   private note(): void {
@@ -738,8 +758,7 @@ export class SharedDisk {
     const w = this.w
     this.cache.makeRoom()
     if (this.memory.step()) return true
-    if (w[Head.FAILED] !== 0 || w[Head.SYNC_ERRNO] !== 0 || performance.now() < this.pausedUntil)
-      return false
+    if (w[Head.FAILED] !== 0 || this.isRefused || performance.now() < this.pausedUntil) return false
     if (this.isProven) return this.advance()
     this.guarded(() => void this.prove())
     this.tellClean()
