@@ -1,11 +1,11 @@
 /**
  * What a service of the page does with descriptors: files in memory, pipe ends, and the pixels of a file that it keeps.
- * `docs/unix-sockets.md` and `docs/guides/shared-memory-files.md` say what is right. The new kernel has no network for
+ * `docs/unix-sockets.md` and `docs/guides/shared-memory-files.md` say what is right. The kernel has no network for
  * the page yet, so each test is marked as failing, and the run says so once one passes.
  */
 import { afterEach, expect, test } from "bun:test"
 import type { RuntimeLocalListener } from "../../../index.ts"
-import type { KernelRuntime } from "../../../kernel/page/api/page.ts"
+import type { Runtime } from "../../../runtime.ts"
 import { type Made, makeRuntime } from "../../kernel/page/api/fake-worker.ts"
 
 const FOLDER = "/tmp"
@@ -22,12 +22,12 @@ const made: Made[] = []
 afterEach(async () => {
   for (const { runtime } of made.splice(0)) await runtime.dispose().catch(() => {})
 })
-function start(): KernelRuntime {
+function start(): Runtime {
   const all = makeRuntime({})
   made.push(all)
   return all.runtime
 }
-async function listen(runtime: KernelRuntime, name = NAME): Promise<RuntimeLocalListener> {
+async function listen(runtime: Runtime, name = NAME): Promise<RuntimeLocalListener> {
   const network = await runtime.network()
   const directory = await runtime.filesystem.directoryHandle(FOLDER)
   try {
