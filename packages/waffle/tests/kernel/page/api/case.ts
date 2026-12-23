@@ -1,0 +1,73 @@
+/**
+ * A case for the page's calls, as a product would write it. It runs in a real browser, with a runtime of its own on the real
+ * programs. The suite `page-calls` finds it through `browser.ts`.
+ */
+import { startMachine } from "../../../../kernel/page/own/machine.ts"
+import type { KernelRuntime } from "../../../../kernel/page/api/page.ts"
+import { createRuntime } from "../../../../kernel/page/api/start.ts"
+import type { RuntimeOptions } from "../../../../runtime.ts"
+import type { Kernel } from "../../core.ts"
+
+export const DASH = "/usr/bin/dash"
+export const ENV = { PATH: "/usr/bin:/bin" }
+const SETTLE_LOOKS = 200
+const LOOK_MS = 10
+const decoder = new TextDecoder()
+
+type Counts = ReturnType<Kernel["counts"]>
+export interface PageCase {
+  readonly name: string
+  /** It is right when both are equal. */
+  readonly right: unknown
+  got(place: Place): Promise<unknown>
+}
+/** One runtime, and what it holds. */
+export class Place {
+  private kernel: Kernel | undefined
+  readonly runtime: KernelRuntime
+  constructor(options: RuntimeOptions = {}) {
+    this.runtime = createRuntime(options, async (...given) => {
+      const machine = await startMachine(...given)
+      this.kernel = machine.kernel
+      return machine
+    })
+  }
+  /** Its output as text and how it ended. */
+  async sh(script: string, options = {}): Promise<{ out: string; err: string; exit: unknown }> {
+    const { exit, stdout, stderr } = await this.runtime.run(DASH, ["-c", script], {
+      env: ENV,
+      ...options,
+    })
+    return { out: textOf(stdout.bytes), err: textOf(stderr.bytes), exit }
+  }
+  /** Processes, open files, pipes and blocks in use. */
+  counts(): Counts {
+    return this.kernel!.counts()
+  }
+  /** What is still there of what `work` has used, after a moment. Nothing is right. */
+  async left(work: () => Promise<unknown>): Promise<Partial<Counts>> {
+    // The first command makes some things that stay.
+    await this.sh("true")
+    const before = await this.steady()
+    await work()
+    for (let i = 0; i < SETTLE_LOOKS && isMore(this.counts(), before); i++) await sleep(LOOK_MS)
+    const after = this.counts()
+    return isMore(after, before) ? after : {}
+  }
+  private async steady(): Promise<Counts> {
+    let last = this.counts()
+    for (let same = 0; same < 3;) {
+      await sleep(LOOK_MS)
+      const now = this.counts()
+      same = isMore(now, last) || isMore(last, now) ? 0 : same + 1
+      last = now
+    }
+    return last
+  }
+}
+const isMore = (now: Counts, before: Counts): boolean =>
+  (Object.keys(now) as (keyof Counts)[]).some((what) => now[what] > before[what])
+
+export const textOf = (bytes: Uint8Array): string => decoder.decode(bytes)
+export const sleep = (ms: number): Promise<void> =>
+  new Promise((resolve) => setTimeout(resolve, ms))
