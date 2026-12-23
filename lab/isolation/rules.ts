@@ -6,7 +6,7 @@ import { auditFiles } from "../combined/audit.ts"
 import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
 import {
-  Access, BLOCK_BASE, BLOCK_BYTES, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_PATH_ONLY, FileKind, FIRST_PID, G, I, isStored, Job, LAST_PID, MAX_FDS, MAX_FILES,
+  Access, BLOCK_BASE, BLOCK_BYTES, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_PATH_ONLY, FileKind, FIRST_PID, G, I, isStored, Job, LAST_PID, LEAVING, MAX_FDS, MAX_FILES,
   MAX_SIGNAL, MAX_TERMINALS, MAX_WORKERS, NONE, P, PIPE_BASE, PROC_BASE, ProcState, Signal, SMALL_PIPE_BYTES, T, TERMINAL_BASE, W, WORKER_BASE, WorkerState,
 } from "../combined/kernel/layout.ts"
 import { check } from "../files/src/shared/check.ts"
@@ -59,7 +59,7 @@ function processRules(kernel: Kernel, say: Say): void {
     for (let fd = 0; fd < MAX_FDS; fd++) if ((at(P.Fds + fd) & ~FD_BITS) !== 0) say("P8", `${who} descriptor ${fd} is ${at(P.Fds + fd)}`)
     if (((at(P.Blocked) | at(P.Ignored) | at(P.Caught)) & UNCATCHABLE) !== 0) say("P9", `${who} holds off a signal that nobody can`)
     if ((at(P.Caught) & at(P.Ignored)) !== 0) say("P9", `${who} catches and ignores the same signal`)
-    if (!within(at(P.Kill), MAX_SIGNAL + 1) || at(P.Critical) < 0) say("P9", `${who} is to end by ${at(P.Kill)}, depth ${at(P.Critical)}`)
+    if ((at(P.Kill) !== LEAVING && !within(at(P.Kill), MAX_SIGNAL + 1)) || at(P.Critical) < 0) say("P9", `${who} is to end by ${at(P.Kill)}, depth ${at(P.Critical)}`)
     const terminal = at(P.Terminal) - 1
     if (terminal !== NONE && !within(terminal, MAX_TERMINALS)) say("T1", `${who} has terminal ${terminal}`)
   }

@@ -229,6 +229,56 @@ for (const kind of [LockKind.FLOCK, LockKind.PROCESS]) test(`a lock (${LockKind[
   expect(faults()).toEqual([])
 })
 
+/** Another program has the same open file, and goes on after the first one was ended. Then it closes the file or ends too. */
+const LAST: Readonly<Record<string, (scene: Scene, slot: number, fd: number) => void>> = {
+  "closes the file": ({ there }, slot, fd) => expect(there.kernel.close(slot, fd)).toBe(0),
+  "ends": ({ there }, slot) => there.kernel.end(slot, 0),
+}
+/** A lock of an open file, which the shell wants to have for its own one. */
+function withLock(all: Scene, owner: Task, fd: number, kind: LockKind) {
+  const { here, there, page, shell, open } = all
+  const [mine, theirs] = [new Locks(here.kernel), new Locks(there.kernel)]
+  expect(new Locks(page).kernel).toBe(page)
+  const other = open(there, shell, FILE)
+  const inode = here.files.inoOf(page.fileWord(page.file(owner.slot, fd), F.Object))
+  const request: LockRequest = { kind, inode, mode: LockMode.WRITE, start: 0, end: NO_END }
+  expect(mine.change(owner.slot, page.file(owner.slot, fd), request, false)).toBe(0)
+  return (): number => theirs.change(shell.slot, page.file(shell.slot, other), request, false)
+}
+for (const kind of [LockKind.FLOCK, LockKind.FILE]) for (const [what, close] of Object.entries(LAST)) test(`a lock (${LockKind[kind]}) of an open file is free when the last living program ${what}, although a Worker that was told to stop still keeps the file`, async () => {
+  const all = scene()
+  const { here, there, page, shell, program, open, faults } = all
+  const fd = open(here, program, FILE)
+  const living = here.kernel.fork(program.slot)
+  there.kernel.setProc(living, P.Worker, OTHER)
+  const ask = withLock(all, program, fd, kind)
+  page.condemn(WORKER)
+  expect(ask()).toBeLessThan(0)
+  close(all, living, fd)
+  expect(ask()).toBe(0)
+  await page.recover(WORKER)
+  expect(ask()).toBe(0)
+  expect(there.kernel.kill(shell.pid, 0)).toBe(0)
+  expect(faults()).toEqual([])
+})
+for (const kind of [LockKind.FLOCK, LockKind.FILE]) test(`a lock (${LockKind[kind]}) of a program that was ended is free at once, also when a thread was in the middle of a call on the file`, async () => {
+  const all = scene()
+  const { here, there, page, shell, open, faults } = all
+  const parent = there.kernel.fork(shell.slot)
+  const task = new Task(parent, page.proc(parent, P.Pid))
+  expect(there.kernel.spawnThread(parent, MODULE, 0)).toBeGreaterThan(0)
+  const thread = here.kernel.nextJob()
+  here.kernel.finishJob(thread)
+  const fd = open(there, task, FILE)
+  const ask = withLock(all, task, fd, kind)
+  expect(here.kernel.useFile(thread, fd)).toBe(page.file(parent, fd))
+  page.condemn(WORKER)
+  there.kernel.end(parent, there.kernel.exitOf(parent))
+  expect(ask()).toBe(0)
+  await page.recover(WORKER)
+  expect(faults()).toEqual([])
+})
+
 // ---- Everything is held back ----
 
 test("all rows of processes are held back: a fork answers that there is none, and the page can still start a program", async () => {

@@ -647,7 +647,9 @@ export class Kernel {
     let others = this.fileWord(file, F.Refs)
     for (let slot = 0; slot < this.at.processes; slot++) {
       const row = rowOf(slot)
-      if (words[row + P.HeldBy] === 0 || (slot !== ending && words[row + P.State] === ProcState.Running)) continue
+      if (words[row + P.HeldBy] === 0) continue
+      for (const use of [P.Uses, P.UsesToo]) if (words[row + use] === file + 1) others--
+      if (slot !== ending && words[row + P.State] === ProcState.Running) continue
       const end = row + P.Fds + words[row + P.FdHigh]!
       for (let at = row + P.Fds; at < end; at++) if ((words[at]! & FD_FILE) === file + 1) others--
     }
@@ -2399,7 +2401,9 @@ export class Kernel {
     const at = FILE_BASE + file * F.WORDS + F.Refs
     const refs = this.words[at]! - 1
     this.set(at, refs)
-    if (refs === 0) this.closeFile(file)
+    if (refs === 0) return this.closeFile(file)
+    // Perhaps only ended programs still have it, whose Worker isn't gone yet. Its locks don't wait for that.
+    if (this.words[G.Locks] !== 0 && this.isOnlyKept(NONE, file)) this.locks!.closed(file, this.inodeOf(file))
   }
   /** What has long work here may take it in steps, with a `savepoint` after each: `finishClosed` does the rest. */
   private closeFile(file: number): void {
