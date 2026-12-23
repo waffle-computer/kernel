@@ -627,7 +627,9 @@ export class System {
       performance.now() < end
     )
       await new Promise((resolve) => setTimeout(resolve, SAVE_LOOK_MS))
-    return fileState(w) === FileState.CLOSED && isSaved(w)
+    // While it is still closing the file, everything that could be saved is flushed. Ending the Worker loses nothing then.
+    const state = fileState(w)
+    return (state === FileState.CLOSED || state === FileState.CLOSING) && isSaved(w)
   }
   diskNumbers(): Record<string, number> {
     const w = this.files.w
