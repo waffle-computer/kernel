@@ -43,10 +43,11 @@ interface Raw {
   readonly scene: string
   readonly about: string
   readonly out: readonly string[]
-  /** What the new kernel lacks. */
-  readonly missing?: string
 }
-/** The call of WASI below `poll`, and those for the clocks. Main's kernel gives 28, which is EINVAL, for what isn't there. */
+/**
+ * The call of WASI below `poll`, and those for the clocks. The kernel before this one gave 28, which is EINVAL, for what
+ * isn't there, and 21, which is EFAULT, for memory that isn't.
+ */
 const RAW: readonly Raw[] = [
   {
     scene: "ready-one",
@@ -57,15 +58,30 @@ const RAW: readonly Raw[] = [
     scene: "type",
     about: "refuses a type that isn't there",
     out: ["no such type: 0, 0 is 28"],
-    missing: "it waits for ever",
   },
   {
     scene: "clocks",
     about: "refuses clocks that wake nobody",
-    missing: "it takes every clock for the time of day or the one since the start",
     out: ["times", "absolute times"].map(
       (what) => `${what} of 6 clocks: 0, 0 is 0, 1 is 0, 2 is 28, 3 is 28, 4 is 28, 5 is 28`,
     ),
+  },
+  {
+    scene: "two-times",
+    about: "tells only of the time that is over",
+    out: [
+      "a month and 5 ms: 0, 1 is 0",
+      "5 ms and the day in a month: 0, 0 is 0",
+      "a month and no such clock: 0, 1 is 28",
+    ],
+  },
+  {
+    scene: "mixed",
+    about: "tells of an error and of what is ready beside it",
+    out: [
+      "an empty pipe and no such clock: 0, 1 is 28",
+      "a byte and no such type: 0, 0 is 0, 1 is 28",
+    ],
   },
   {
     scene: "counts",
@@ -85,7 +101,6 @@ const RAW: readonly Raw[] = [
     scene: "place-of-count",
     about: "refuses a count that has no place",
     out: ["the count across the end: refused 1"],
-    missing: "it waits first, and then the program ends",
   },
 ]
 const CLOCKS: readonly Raw[] = [
@@ -95,13 +110,11 @@ const CLOCKS: readonly Raw[] = [
     out: [0, 1, 2, 3]
       .map((clock) => `clock ${clock}: 0 0, told 1 1`)
       .concat([4, 5].map((clock) => `clock ${clock}: 28 28, told 0 0`)),
-    missing: "a clock that isn't there tells a time",
   },
   {
     scene: "clock-places",
     about: "write only where there is memory",
     out: ["into new memory: 0, told 1", "across the end: 21, behind it: 21"],
-    missing: "the program ends",
   },
   {
     scene: "clock-kinds",
@@ -109,15 +122,39 @@ const CLOCKS: readonly Raw[] = [
     out: [1, 1, 0, 0].map((goes, clock) => `clock ${clock} went on meanwhile: ${goes}`),
   },
 ]
+const PLACES: readonly Raw[] = [
+  {
+    scene: "other-places",
+    about: "do nothing when their answer has no place",
+    out: [
+      "sizes: 21 21",
+      "write: 21, then the pipe has EAGAIN",
+      "read: 21, then the pipe has y",
+      "seek: 21, then it is at 0, tell: 21",
+      "state: 21, root: 21, its name: 21",
+      "link: 21, its length: 21",
+      "umask: 21, then it is 22",
+      "pipe: -21, then the next number is free: 1",
+      "limits: -21 -21",
+      "mask: -21",
+      "sleep: -21",
+    ],
+  },
+  {
+    scene: "advice",
+    about: "refuse advice that nobody knows",
+    out: ["advice -1: 28, 0: 0, 5: 0, 6: 28"],
+  },
+]
 const named = (what: string, all: readonly Raw[]): readonly Raw[] =>
   all.map((raw) => ({ ...raw, about: `${what} ${raw.about}` }))
 const raw = named("poll_oneoff", RAW)
-  .concat(named("the clocks of WASI", CLOCKS))
-  .map(({ scene, about, out, missing }): Case => ({
+  .concat(named("the clocks of WASI", CLOCKS), named("calls below the C library", PLACES))
+  .map(({ scene, about, out }): Case => ({
     name: about,
     script: `poll-oneoff ${scene}`,
     out: lines(...out),
-    fails: missing ? { linux: NOT_ON_LINUX, new: missing } : { linux: NOT_ON_LINUX },
+    fails: { linux: NOT_ON_LINUX },
   }))
 
 const cases: readonly Case[] = sent.concat([
@@ -659,8 +696,7 @@ const cases: readonly Case[] = sent.concat([
   {
     name: "who asks poll for bytes and for the end gets both",
     script: "event-files bytes-and-end",
-    out: lines("open: bytes, then bytes and the end"),
-    fails: { new: "with POLLIN beside it, poll doesn't tell POLLRDHUP" },
+    out: lines("open: bytes, then bytes and the end, or only the bytes that it asks for"),
   },
   {
     name: "what epoll refuses besides",

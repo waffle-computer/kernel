@@ -21,6 +21,24 @@ __attribute__((import_module("wasi_snapshot_preview1"), import_name("clock_time_
     uint32_t clock, uint64_t precision, uint32_t out);
 __attribute__((import_module("wasi_snapshot_preview1"), import_name("clock_res_get"))) int raw_precision(
     uint32_t clock, uint32_t out);
+/* More calls that write where the program says. The C library would pass only places of its own to most of them. */
+#define RAW(module, name) __attribute__((import_module(module), import_name(name)))
+RAW("wasi_snapshot_preview1", "args_sizes_get") int raw_args(uint32_t count, uint32_t size);
+RAW("wasi_snapshot_preview1", "fd_read") int raw_read(int fd, uint32_t pieces, uint32_t count, uint32_t moved);
+RAW("wasi_snapshot_preview1", "fd_write") int raw_write(int fd, uint32_t pieces, uint32_t count, uint32_t moved);
+RAW("wasi_snapshot_preview1", "fd_seek") int raw_seek(int fd, uint64_t offset, int whence, uint32_t out);
+RAW("wasi_snapshot_preview1", "fd_tell") int raw_tell(int fd, uint32_t out);
+RAW("wasi_snapshot_preview1", "fd_fdstat_get") int raw_state(int fd, uint32_t out);
+RAW("wasi_snapshot_preview1", "fd_prestat_get") int raw_root(int fd, uint32_t out);
+RAW("wasi_snapshot_preview1", "fd_prestat_dir_name") int raw_root_name(int fd, uint32_t out, uint32_t length);
+RAW("wasi_snapshot_preview1", "path_readlink") int raw_link(int fd, uint32_t path, uint32_t length, uint32_t out,
+                                                            uint32_t size, uint32_t used);
+RAW("wasi_snapshot_preview1", "fd_advise") int raw_advise(int fd, uint64_t from, uint64_t length, int advice);
+RAW("runtime_fs", "umask") int raw_umask(int mask, uint32_t out);
+RAW("runtime_proc", "pipe2") int raw_pipe(uint32_t out, int flags);
+RAW("runtime_proc", "prlimit") int raw_limit(int pid, int which, uint32_t next, uint32_t old);
+RAW("runtime_proc", "sigsuspend") int raw_suspend(uint32_t mask, uint32_t length);
+RAW("runtime_proc", "clock_nanosleep") int raw_sleep(int clock, int flags, uint32_t time, uint32_t left);
 
 static void ask_clock(int at, uint32_t clock, uint64_t timeout, int is_absolute) {
   asked[at] = (__wasi_subscription_t){.userdata = at, .u.tag = __WASI_EVENTTYPE_CLOCK};
@@ -66,6 +84,30 @@ static void clocks(void) {
     run(is_absolute ? "absolute times of 6 clocks" : "times of 6 clocks", 6);
   }
 }
+/* What isn't over isn't told, beside another time and beside a clock that isn't there. */
+static void two_times(void) {
+  const uint64_t month = 30ull * 24 * 3600 * 1000 * MS_NS;
+  ask_clock(0, 1, month, 0);
+  ask_clock(1, 1, 5 * MS_NS, 0);
+  run("a month and 5 ms", 2);
+  ask_clock(0, 1, 5 * MS_NS, 0);
+  ask_clock(1, 0, (uint64_t)time(NULL) * 1000 * MS_NS + month, 1);
+  run("5 ms and the day in a month", 2);
+  ask_clock(0, 1, month, 0);
+  ask_clock(1, 7, 0, 0);
+  run("a month and no such clock", 2);
+}
+/* An error in one question is told at once, with what is ready beside it. */
+static void mixed(void) {
+  int ends[2];
+  sure(pipe(ends), "pipe");
+  ask_fd(0, ends[0]);
+  ask_clock(1, 9, 0, 0);
+  run("an empty pipe and no such clock", 2);
+  put(ends[1], "x");
+  asked[1].u.tag = 200;
+  run("a byte and no such type", 2);
+}
 static void counts(void) {
   uint32_t done = 0;
   ask_month();
@@ -108,6 +150,45 @@ static void clock_places(void) {
   printf("across the end: %d", raw_time(1, 1, end - 4));
   printf(", behind it: %d\n", raw_precision(1, end));
 }
+/* Calls that would write or read behind the end say so, and have done nothing. */
+static void other_places(void) {
+  static uint32_t piece[2];
+  static uint64_t kept;
+  char byte = 'x';
+  const uint32_t end = (uint32_t)__builtin_wasm_memory_size(0) * SPACE_BYTES, across = end - 2;
+  int ends[2], root = 3, file = sure(open("file", O_CREAT | O_RDWR, 0600), "open");
+  sure(pipe(ends), "pipe");
+  waits(ends[0], 0);
+  piece[0] = at(&byte);
+  piece[1] = 1;
+  printf("sizes: %d %d\n", raw_args(across, at(&kept)), raw_args(at(&kept), across));
+  printf("write: %d", raw_write(ends[1], at(piece), 1, across));
+  printf(", then the pipe has %s\n", take(ends[0]));
+  put(ends[1], "y");
+  printf("read: %d", raw_read(ends[0], at(piece), 1, across));
+  printf(", then the pipe has %s\n", take(ends[0]));
+  printf("seek: %d", raw_seek(file, 5, SEEK_SET, across));
+  printf(", then it is at %d, tell: %d\n", (int)lseek(file, 0, SEEK_CUR), raw_tell(file, across));
+  printf("state: %d, root: %d, its name: %d\n", raw_state(file, across), raw_root(root, across), raw_root_name(root, end, 1));
+  sure(symlink("a-long-enough-name", "link"), "symlink");
+  printf("link: %d", raw_link(AT_FDCWD, at("link"), 4, across, 18, at(&kept)));
+  printf(", its length: %d\n", raw_link(AT_FDCWD, at("link"), 4, at(told), 18, across));
+  umask(022);
+  printf("umask: %d", raw_umask(077, across));
+  printf(", then it is %o\n", umask(022));
+  const int next = sure(dup(0), "dup");
+  close(next);
+  printf("pipe: %d", raw_pipe(across, 0));
+  printf(", then the next number is free: %d\n", dup(0) == next);
+  printf("limits: %d %d\n", raw_limit(0, 7, across, 0), raw_limit(0, 7, 0, across));
+  printf("mask: %d\n", raw_suspend(across, 8));
+  printf("sleep: %d\n", raw_sleep(1, 0, across, 0));
+}
+static void advice(void) {
+  const int file = sure(open("file", O_CREAT | O_RDWR, 0600), "open");
+  printf("advice -1: %d, 0: %d", raw_advise(file, 0, 0, -1), raw_advise(file, 0, 0, 0));
+  printf(", 5: %d, 6: %d\n", raw_advise(file, 0, 0, 5), raw_advise(file, 0, 0, 6));
+}
 /* A process that sleeps uses no time of the processor. */
 static void clock_kinds(void) {
   enum { SLEEP_MS = 300 };
@@ -124,6 +205,8 @@ int main(int count, char **args) {
       {"ready-one", ready_one}, {"type", no_such_type}, {"clocks", clocks},
       {"counts", counts},       {"places", places},     {"place-of-count", place_of_count},
       {"clock-ids", clock_ids}, {"clock-places", clock_places}, {"clock-kinds", clock_kinds},
+      {"two-times", two_times}, {"mixed", mixed},       {"other-places", other_places},
+      {"advice", advice},
   };
   begin();
   /* So that a wait which should have been an error ends. */

@@ -3,6 +3,7 @@ import { GOES_ON } from "../abi/imports.ts"
 import { resultOf as code } from "../abi/results.ts"
 import type { Seat, SeldomWaits } from "../abi/placement.ts"
 import {
+  clockErrno,
   EBADF,
   EFAULT,
   EINVAL,
@@ -149,14 +150,15 @@ export function moreImports(
       "iIIi",
       (fd: number, _from: bigint, _length: bigint, advice: number) => {
         if (calls.kernel.file(seat.proc.home, fd) < 0) return EBADF
-        return advice > MAX_ADVICE ? EINVAL : 0
+        return advice >>> 0 > MAX_ADVICE ? EINVAL : 0
       },
     ],
     "wasi_snapshot_preview1.path_filestat_set_times": ["iiiiIIi", setTimes, GOES_ON],
     "wasi_snapshot_preview1.clock_res_get": [
       "ii",
-      (_clock: number, out: number) => {
-        if (!guest.holds(out >>> 0, 8)) return EFAULT
+      (clock: number, out: number) => {
+        const errno = clockErrno(guest, clock, out)
+        if (errno !== 0) return errno
         writeU64(guest.view, out >>> 0, RESOLUTION_NS)
         return 0
       },

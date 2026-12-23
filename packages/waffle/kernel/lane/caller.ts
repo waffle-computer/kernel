@@ -2,7 +2,17 @@
 import type { StringBlock } from "../abi/calls.ts"
 import type { GuestImport } from "../abi/imports.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { E2BIG, EFAULT, EINVAL, ENOSYS, type Guest, MOST_PIECES, writeNs } from "../abi/wire.ts"
+import {
+  Clock,
+  clockErrno,
+  E2BIG,
+  EFAULT,
+  EINVAL,
+  ENOSYS,
+  type Guest,
+  MOST_PIECES,
+  writeNs,
+} from "../abi/wire.ts"
 import { sleep } from "../core.ts"
 import { moveRequest } from "./exec-move.ts"
 import { Flag, L, type LaneBuffers, Reply, ring, Special, Turn, WINDOW_START } from "./layout.ts"
@@ -36,8 +46,6 @@ const FDSTAT_BYTES = 24
 const REGULAR_FILE = 4
 const FDSTAT = "wasi_snapshot_preview1.fd_fdstat_get"
 const RANDOM_CHUNK = 65536
-/** Clocks with this number and the next one count CPU time. */
-const CPU_CLOCKS = 2
 const WORDS_PER_ARGUMENT = 2
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
 type Args = readonly (number | bigint)[]
@@ -244,7 +252,9 @@ export class Caller implements LaneCalls {
       // Its Worker runs nothing else, so the time since it began is near enough to its CPU time.
       "wasi_snapshot_preview1.clock_time_get":
         () => (clock: number, _precision: bigint, out: number) => {
-          writeNs(guest.view, out >>> 0, clock < CPU_CLOCKS ? wallTime() : now())
+          const errno = clockErrno(guest, clock, out)
+          if (errno !== 0) return errno
+          writeNs(guest.view, out >>> 0, clock < Clock.PROCESS_CPU ? wallTime() : now())
           return 0
         },
       "wasi_snapshot_preview1.random_get": () => (ptr: number, length: number) =>
@@ -365,6 +375,7 @@ export class Caller implements LaneCalls {
     out: number,
     place?: Place,
   ): number {
+    if (!this.guest.holds(out, 4)) return EFAULT
     const list = this.buffers(iovs, count)
     if (typeof list === "number") return list
     const total = roomOf(list)
@@ -398,6 +409,7 @@ function sizes(
   countAt: number,
   sizeAt: number,
 ): number {
+  if (!guest.holds(countAt >>> 0, 4) || !guest.holds(sizeAt >>> 0, 4)) return EFAULT
   guest.view.setUint32(countAt >>> 0, count, true)
   guest.view.setUint32(sizeAt >>> 0, bytes.length, true)
   return 0

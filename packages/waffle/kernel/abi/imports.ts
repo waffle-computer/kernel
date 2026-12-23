@@ -29,6 +29,8 @@ import { LEAVE } from "./trap.ts"
 import {
   Access,
   accessOfRights,
+  Clock,
+  clockErrno,
   EFAULT,
   EINTR,
   EINVAL,
@@ -54,18 +56,18 @@ import {
 
 const FOLLOW = 1
 const IOVEC_BYTES = 8
+const FDSTAT_BYTES = 24
 const FILESTAT_BYTES = 64
 const FILESTAT_EXT_BYTES = 96
 const DIRENT_BYTES = 24
 const WAIT_BYTES = 20
 const SIGINFO_BYTES = 24
+const RLIMIT_BYTES = 16
 const KERNEL_CWD = 1
 const NO_DISPATCH = 0x100
-enum Clock {
-  REALTIME = 0,
-  MONOTONIC = 1,
-}
 const TIMER_ABSTIME = 1
+/** The seconds and the nanoseconds of `clock_nanosleep`, without the padding behind them. */
+const TIMESPEC_BYTES = 12
 const nothing = (): void => undefined
 /** `poll_oneoff` tags, record sizes and the poll-state marks of docs/host-abi.md. */
 enum Sub {
@@ -91,8 +93,15 @@ export enum PollBit {
 }
 /** The bits that a mark has at their place in `poll`, moved up. */
 const MOVED = PollBit.IN | PollBit.OUT | PollBit.ERR | PollBit.HUP | PollBit.NVAL
-/** What a subscription waits for, by its tag. `FD_STATE` waits for errors only. */
-const WANTED: readonly number[] = [0, Access.READ, Access.WRITE, 0, WANT_END]
+/**
+ * What a subscription waits for, by its tag. `FD_STATE` waits for errors only. A read is over at the end too, so it asks
+ * whether there is one, for a program that wants to hear of both.
+ */
+const WANTED: readonly number[] = [0, Access.READ | WANT_END, Access.WRITE, 0, WANT_END]
+/** When a subscription is due that has a type or a clock that nobody knows: before all others, and also beside what is ready. */
+const REFUSED = -Infinity
+/** Whether a subscription with this tag is about a descriptor. */
+const isWatched = (tag: number): boolean => tag > Sub.CLOCK && tag <= Sub.FD_RDHUP
 const marksOf = (revents: number): number =>
   REVENTS_MARK |
   ((revents & MOVED) << REVENTS_SHIFT) |
@@ -186,6 +195,7 @@ export function makeImports<P>(
   const path = (ptr: number, len: number): string => guest.path(ptr, len)
   const store = (ptr: number, result: number): number => {
     if (result < 0) return -result
+    if (!guest.holds(ptr >>> 0, 4)) return EFAULT
     guest.view.setUint32(ptr >>> 0, result, true)
     return 0
   }
@@ -198,6 +208,7 @@ export function makeImports<P>(
   /** What a call has done so far stays on the seat while it waits, or while others have their turn. */
   function read(fd: number, iovs: number, count: number, out: number): number {
     if (count >>> 0 > MOST_PIECES) return EINVAL
+    if (!guest.holds(out >>> 0, 4)) return EFAULT
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
       const at = (iovs >>> 0) + i * IOVEC_BYTES
@@ -236,6 +247,7 @@ export function makeImports<P>(
   /** A blocking write moves everything. */
   function write(fd: number, iovs: number, count: number, out: number): number {
     if (count >>> 0 > MOST_PIECES) return EINVAL
+    if (!guest.holds(out >>> 0, 4)) return EFAULT
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
       const at = (iovs >>> 0) + i * IOVEC_BYTES
@@ -349,7 +361,7 @@ export function makeImports<P>(
   function readdir(fd: number, buf: number, len: number, cookie: bigint, used: number): number {
     buf >>>= 0
     len >>>= 0
-    if (!guest.holds(buf, len)) return EFAULT
+    if (!guest.holds(buf, len) || !guest.holds(used >>> 0, 4)) return EFAULT
     const { bytes, view } = guest
     const header = new Uint8Array(DIRENT_BYTES)
     const fields = new DataView(header.buffer)
@@ -390,6 +402,7 @@ export function makeImports<P>(
   }
   function sleep(clock: number, flags: number, request: number): number {
     if (clock !== Clock.REALTIME && clock !== Clock.MONOTONIC) return -EINVAL
+    if (!guest.holds(request >>> 0, TIMESPEC_BYTES)) return -EFAULT
     if (seat.deadline === NO_DEADLINE) seat.deadline = sleepDeadline(clock, flags, request)
     const result = calls.sleep(seat.proc, seat.deadline)
     if (result !== BLOCK) seat.deadline = NO_DEADLINE
@@ -404,6 +417,7 @@ export function makeImports<P>(
     const left = Math.max(0, seat.deadline - performance.now())
     seat.deadline = NO_DEADLINE
     if (remaining && !(flags & TIMER_ABSTIME)) {
+      if (!guest.holds(remaining >>> 0, TIMESPEC_BYTES)) return -EFAULT
       const view = guest.view
       writeU64(view, remaining >>> 0, Math.floor(left / 1000))
       view.setUint32((remaining >>> 0) + 8, Math.floor((left % 1000) * 1e6), true)
@@ -411,35 +425,50 @@ export function makeImports<P>(
     return -EINTR
   }
 
-  /** `tags` says what each of the `count` things is, for the answer. */
+  /**
+   * `tags` says what each of the `count` things is, for the answer. `dues` says when those are due that are no
+   * descriptors. Their times count from when the call began, and only a call that has such times asks what time that is.
+   */
   function pollEntries(
     ptr: number,
     count: number,
-  ): { entries: PollEntry[]; tags: Uint8Array; timeout: number } {
+  ): { entries: PollEntry[]; tags: number[]; dues: number[]; timeout: number; since: number } {
     const view = guest.view
     const entries: PollEntry[] = []
-    const tags = new Uint8Array(count)
+    const tags: number[] = []
+    const dues: number[] = []
     let timeout = Infinity
+    let since = seat.deadline
     for (let i = 0; i < count; i++) {
       const at = ptr + i * Sub.BYTES
       const tag = view.getUint8(at + 8)
-      tags[i] = tag
-      if (tag !== Sub.CLOCK) {
+      tags.push(tag)
+      if (isWatched(tag)) {
         entries.push({
           fd: view.getUint32(at + 16, true),
-          want: WANTED[tag] ?? 0,
+          want: WANTED[tag]!,
           revents: 0,
           bytes: 0,
           errno: 0,
         })
         continue
       }
-      const ms = msOfNs(view.getBigUint64(at + 24, true))
-      const absolute = (view.getUint16(at + 40, true) & 1) !== 0
-      timeout = Math.min(timeout, absolute ? ms - performance.timeOrigin : performance.now() + ms)
+      if (since === NO_DEADLINE) since = performance.now()
+      const due = tag === Sub.CLOCK ? dueAt(view, at, since) : REFUSED
+      dues.push(due)
+      timeout = Math.min(timeout, due)
     }
-    return { entries, tags, timeout }
+    return { entries, tags, dues, timeout, since }
   }
+  function dueAt(view: DataView, subscription: number, since: number): number {
+    if (view.getUint32(subscription + 16, true) > Clock.MONOTONIC) return REFUSED
+    const ms = msOfNs(view.getBigUint64(subscription + 24, true))
+    const absolute = (view.getUint16(subscription + 40, true) & 1) !== 0
+    return absolute ? ms - performance.timeOrigin : since + ms
+  }
+  /** Up to when all clocks are due, once the first of them is. */
+  const timeOver = (dues: readonly number[], first: number): number =>
+    dues.length > 1 ? performance.now() : first
   const poll = (inPtr: number, outPtr: number, count: number, eventsPtr: number): number =>
     pollUnder(false, inPtr, outPtr, count, eventsPtr)
   function pollUnder(
@@ -454,22 +483,27 @@ export function makeImports<P>(
     if (count === 0 || count >>> 0 > MOST_PIECES) return EINVAL
     if (!guest.holds(inPtr, count * Sub.BYTES) || !guest.holds(outPtr, count * Sub.EVENT_BYTES))
       return EFAULT
-    const { entries, tags, timeout } = pollEntries(inPtr, count)
-    if (seat.deadline === NO_DEADLINE) seat.deadline = timeout
-    const ready = calls.poll(seat.proc, entries, seat.deadline, isMasked)
+    if (!guest.holds(eventsPtr >>> 0, 4)) return EFAULT
+    const { entries, tags, dues, timeout, since } = pollEntries(inPtr, count)
+    const ready = calls.poll(seat.proc, entries, timeout, isMasked)
+    // Each clock has a time of its own, so what stays on the seat is when the call began.
+    seat.deadline = ready === BLOCK ? since : NO_DEADLINE
     if (ready === BLOCK) return BLOCK
-    seat.deadline = NO_DEADLINE
+    const over = ready > 0 ? REFUSED : timeOver(dues, timeout)
     const view = guest.view
     let events = 0
     let nextEntry = 0
+    let nextDue = 0
     for (let i = 0; i < count; i++) {
       const at = inPtr + i * Sub.BYTES
       const tag = tags[i]!
-      const watched = tag === Sub.CLOCK ? undefined : entries[nextEntry++]!
-      if (watched ? watched.revents === 0 : ready > 0) continue
+      const watched = isWatched(tag) ? entries[nextEntry++]! : undefined
+      const due = watched ? 0 : dues[nextDue++]!
+      if (watched ? watched.revents === 0 : due > over) continue
+      const refusal = due === REFUSED ? EINVAL : 0
       const to = outPtr + events++ * Sub.EVENT_BYTES
       view.setBigUint64(to, view.getBigUint64(at, true), true)
-      view.setUint16(to + 8, watched?.errno ?? 0, true)
+      view.setUint16(to + 8, watched ? watched.errno : refusal, true)
       view.setUint8(to + 10, tag)
       writeU64(view, to + 16, watched?.bytes ?? 0)
       view.setUint16(to + 24, watched ? marksOf(watched.revents) : 0, true)
@@ -528,6 +562,7 @@ export function makeImports<P>(
   const isPreopen = (fd: number): boolean => calls.preopen(seat.proc, fd) !== undefined
   function signalMask(how: number, set: number, old: number): number {
     const { proc } = seat
+    if (!guest.holds(old >>> 0, 8) || !guest.holds(set >>> 0, 8)) return -EFAULT
     if (old) guest.view.setBigUint64(old >>> 0, calls.signalMask(proc), true)
     if (!set) return 0
     return calls.setSignalMask(proc, how & ~NO_DISPATCH, guest.view.getBigUint64(set >>> 0, true))
@@ -546,6 +581,8 @@ export function makeImports<P>(
   function prlimit(pid: number, resource: number, next: number, old: number): number {
     if (pid !== 0 && pid !== calls.pid(seat.proc)) return -ENOTSUP
     if (resource < 0 || resource > 15) return -EINVAL
+    if (!guest.holds(next >>> 0, RLIMIT_BYTES) || !guest.holds(old >>> 0, RLIMIT_BYTES))
+      return -EFAULT
     const view = guest.view
     const infinite = 0xffffffffffffffffn
     const wire = (value: number): bigint => (value === Infinity ? infinite : BigInt(value))
@@ -632,11 +669,13 @@ export function makeImports<P>(
     "runtime_proc.signal_mask": waits(3, signalMask, Restart.NOINTR),
     "runtime_proc.sigsuspend": waits(
       2,
-      (mask, len) =>
-        calls.suspendSignals(
+      (mask, len) => {
+        if (len && !guest.holds(mask >>> 0, 8)) return -EFAULT
+        return calls.suspendSignals(
           seat.proc,
           len ? guest.view.getBigUint64(mask >>> 0, true) : undefined,
-        ),
+        )
+      },
       Restart.NOHAND,
       () => alive(calls.endSuspend(seat.proc)),
     ),
@@ -651,7 +690,9 @@ export function makeImports<P>(
       sizes(calls.environ(seat.proc), count, size),
     "wasi_snapshot_preview1.environ_get": (pointers: number, at: number) =>
       writeStrings(guest, calls.environ(seat.proc), pointers >>> 0, at >>> 0),
-    "wasi_snapshot_preview1.clock_time_get": (_clock: number, _precision: bigint, out: number) => {
+    "wasi_snapshot_preview1.clock_time_get": (clock: number, _precision: bigint, out: number) => {
+      const errno = clockErrno(guest, clock, out)
+      if (errno !== 0) return errno
       writeNs(guest.view, out >>> 0, performance.timeOrigin + performance.now())
       return 0
     },
@@ -662,6 +703,7 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.fd_close": (fd: number) => code(calls.close(seat.proc, fd)),
     "wasi_snapshot_preview1.fd_fdstat_get": (fd: number, out: number) => {
       out >>>= 0
+      if (!guest.holds(out, FDSTAT_BYTES)) return EFAULT
       const result = calls.fdstat(seat.proc, fd, fdstat)
       if (result < 0) return -result
       const view = guest.view
@@ -694,17 +736,21 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.fd_prestat_get": (fd: number, out: number) => {
       const name = calls.preopen(seat.proc, fd)
       if (name === undefined) return 8
+      if (!guest.holds(out >>> 0, 8)) return EFAULT
       writeU64(guest.view, out >>> 0, name.length * 0x100000000)
       return 0
     },
     "wasi_snapshot_preview1.fd_prestat_dir_name": (fd: number, ptr: number, len: number) => {
       const name = calls.preopen(seat.proc, fd)
       if (name === undefined) return 8
-      writeByteString(name, guest.bytes, ptr >>> 0, Math.min(len >>> 0, name.length))
+      const length = Math.min(len >>> 0, name.length)
+      if (!guest.holds(ptr >>> 0, length)) return EFAULT
+      writeByteString(name, guest.bytes, ptr >>> 0, length)
       return 0
     },
     "wasi_snapshot_preview1.fd_readdir": readdir,
     "wasi_snapshot_preview1.fd_seek": (fd: number, offset: bigint, whence: number, out: number) => {
+      if (!guest.holds(out >>> 0, 8)) return EFAULT
       const result = calls.seek(seat.proc, fd, Number(offset), whence)
       if (result < 0) return -result
       writeU64(guest.view, out >>> 0, result)
@@ -760,6 +806,7 @@ export function makeImports<P>(
       const target = calls.readlink(seat.proc, fd, path(ptr, len))
       if (typeof target === "number") return code(target)
       const n = Math.min(size >>> 0, target.length)
+      if (!guest.holds(buf >>> 0, n)) return EFAULT
       writeByteString(target, guest.bytes, buf >>> 0, n)
       return store(used, n)
     },
@@ -796,7 +843,7 @@ export function makeImports<P>(
       return 0
     },
     "runtime_fs.umask": (mask: number, out: number) =>
-      store(out, calls.umask(seat.proc, mask & 0o777)),
+      guest.holds(out >>> 0, 4) ? store(out, calls.umask(seat.proc, mask & 0o777)) : EFAULT,
     "runtime_fs.nprocessors": (out: number) => store(out, processors()),
     "runtime_fs.fd_filestat_ext": (fd: number, out: number, len: number) =>
       len === FILESTAT_EXT_BYTES ? fdStat(fd, out, true) : EINVAL,
@@ -852,6 +899,7 @@ export function makeImports<P>(
     "runtime_proc.fd_dup": (fd: number, target: number, flags: number) =>
       calls.dup(seat.proc, fd, target, (flags & 2) !== 0, (flags & 1) !== 0),
     "runtime_proc.pipe2": (out: number, flags: number) => {
+      if (!guest.holds(out >>> 0, 8)) return -EFAULT
       const pair = calls.pipe(seat.proc, flags)
       if (pair < 0) return pair
       guest.view.setUint32(out >>> 0, pair & 0xffff, true)
@@ -864,6 +912,7 @@ export function makeImports<P>(
   }
 
   function sizes(block: StringBlock, count: number, size: number): number {
+    if (!guest.holds(count >>> 0, 4) || !guest.holds(size >>> 0, 4)) return EFAULT
     guest.view.setUint32(count >>> 0, block.count, true)
     guest.view.setUint32(size >>> 0, block.bytes.length, true)
     return 0

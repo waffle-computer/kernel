@@ -154,7 +154,8 @@ static void bytes_and_end(void) {
   put(ends[1], "text");
   printf("open: %s", half(ready(ends[0], POLLIN | POLLRDHUP, 0)));
   shutdown(ends[1], SHUT_WR);
-  printf(", then %s\n", half(ready(ends[0], POLLIN | POLLRDHUP, 0)));
+  printf(", then %s", half(ready(ends[0], POLLIN | POLLRDHUP, 0)));
+  printf(", or only the %s that it asks for\n", half(ready(ends[0], POLLIN, 0)));
 }
 
 static void refusals(void) {

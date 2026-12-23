@@ -8,17 +8,13 @@ import {
   type Seat,
   type SystemCall,
 } from "../abi/placement.ts"
-import { EFAULT, EINVAL, type Guest, writeNs, writeU64 } from "../abi/wire.ts"
+import { Clock, clockErrno, EFAULT, EINVAL, type Guest, writeNs, writeU64 } from "../abi/wire.ts"
 import { type CombinedCalls, WaitResult, type Task } from "../core.ts"
 
 /** The program stops with a trap, as the engine's own instruction would. */
 const TRAP = -1
 const STATFS_BYTES = 88
 const FOLLOW = 1
-enum Clock {
-  PROCESS_CPU = 2,
-  THREAD_CPU = 3,
-}
 /** `struct statfs`, and what a file system in memory says there. */
 enum Statfs {
   BLOCK_SIZE = 4,
@@ -83,6 +79,8 @@ export function threadImports(
   }
 
   function clock(which: number, _precision: bigint, out: number): number {
+    const errno = clockErrno(guest, which, out)
+    if (errno !== 0) return errno
     const cpu = which === Clock.PROCESS_CPU || which === Clock.THREAD_CPU
     writeNs(
       guest.view,

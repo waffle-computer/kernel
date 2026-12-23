@@ -113,6 +113,7 @@ export function makeGuestImports(
   function write(fd: number, iovs: number, count: number, out: number): number {
     iovs >>>= 0
     if (count >>> 0 > MOST_PIECES) return EINVAL
+    if (!guest.holds(out >>> 0, 4)) return EFAULT
     if (!guest.holds(iovs, count * IOVEC_BYTES)) return endWrite(out, EFAULT)
     if (count < 2 || seat.progress > 0) return scattered(fd, guest.view, iovs, count, out)
     keepPieces(iovs, count)
@@ -180,7 +181,7 @@ export function makeGuestImports(
   function readdir(fd: number, buf: number, len: number, cookie: bigint, used: number): number {
     buf >>>= 0
     len >>>= 0
-    if (!guest.holds(buf, len)) return EFAULT
+    if (!guest.holds(buf, len) || !guest.holds(used >>> 0, 4)) return EFAULT
     const { bytes, view } = guest
     let at = 0
     const found = calls.list(seat.proc, fd, Number(cookie), (name, ino, type, next) => {
@@ -202,6 +203,7 @@ export function makeGuestImports(
   }
 
   function tell(fd: number, out: number): number {
+    if (!guest.holds(out >>> 0, 8)) return EFAULT
     const position = calls.seek(seat.proc, fd, 0, Whence.CUR)
     if (position < 0) return -position
     writeU64(guest.view, out >>> 0, position)
