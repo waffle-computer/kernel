@@ -269,7 +269,6 @@ jobs:
               - "docs/getting-started.md"
               - "docs/guides/bundlers.md"
               - "docs/guides/display-and-gpu.md"
-              - "docs/guides/node-host.md"
               - "docs/guides/persist-the-filesystem.md"
               - "docs/guides/terminals.md"
               - "docs/host-abi.md"
