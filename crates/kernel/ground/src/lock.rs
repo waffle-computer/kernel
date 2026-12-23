@@ -43,6 +43,8 @@ impl Held {
         if !replace(store::LOCK_NUMBER, number(gone), mine) {
             return None;
         }
+        // For tests TypeScript notes who changes something under the lock. The Worker that is gone doesn't any more.
+        store(head(head::AT_WORK), 0);
         Some((Held { worker }, settle()))
     }
     /// What functions get that change something while the lock is taken. They cannot give it back.
