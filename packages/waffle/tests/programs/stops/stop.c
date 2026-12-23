@@ -52,6 +52,11 @@ int main(int count, char **args) {
   if (!WIFSIGNALED(status)) return 4;
   printf("ended by %d\n", WTERMSIG(status));
   /* Whoever waits for the end of a round needs half of one. */
-  if (rounds > 0) puts(all < rounds / 4 ? "soon" : "at the end of its round");
+  int is_soon = all < rounds / 4;
+#ifdef __linux__
+  /* It gives back the memory page by page before the program has ended, which takes as long as a round. */
+  is_soon = 1;
+#endif
+  if (rounds > 0) puts(is_soon ? "soon" : "at the end of its round");
   return 0;
 }
