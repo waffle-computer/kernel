@@ -214,6 +214,8 @@ export enum P {
   CpuChildren = 65,
   /** The size of its memory when it last waited or its slice was over, in Wasm pages. */
   Pages = 66,
+  /** The signal mask of the program that it goes on with. `Blocked` stays that of the first thread, which may still change it until it has left. */
+  AfterMask = 67,
   /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
   Fds = 80,
   WORDS = Fds + MAX_FDS,

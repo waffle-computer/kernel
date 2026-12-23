@@ -1,5 +1,6 @@
 /** The kernel's core for tests: all that `kernel/core.ts` has, and what only tests need. */
 export * from "../../kernel/core.ts"
+export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { type FiveCalls } from "../../kernel/core-ts/combined/core/five.ts"
 export {
   COMMAND_BASE,
