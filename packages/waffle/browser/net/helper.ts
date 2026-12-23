@@ -66,6 +66,7 @@ import {
   type NetNamespace,
   type LoopbackSocket,
   type SocketKey,
+  type SocketSink,
   BACKLOG_FULL,
   BacklogWaitQueue,
   tcpReply,
@@ -586,34 +587,39 @@ export class NetHelper {
     const end = () => {
       if (state === PreviewState.Open) sink.end()
     }
-    const connected = this.namespace.connect(
-      port,
-      {
-        data: (bytes) => {
-          const receipt = state === PreviewState.Open ? sink.data(bytes) : undefined
-          if (!receipt) socket?.consumed(bytes.length)
-          else
-            void receipt.then(
-              () => socket?.consumed(bytes.length),
-              (error: unknown) => fail(String(error)),
-            )
-        },
-        end,
-        // A server that resets sends no end: the request fails in its place.
-        peerClosed: (reset) => {
-          if (reset) fail("the server reset the connection")
-        },
-      },
-      host,
-    )
+    const connected = this.namespace.connect(port, undefined, host)
     if (typeof connected === "number") return null
-    if (state !== PreviewState.Open || this.disposed) {
+    if (this.disposed) {
       connected.socket.close(true)
       return null
     }
     socket = connected.socket
     // The preview client has one owner. Disposal withdraws its sink through fail().
     this.connections.set(id, { data: () => {}, end, error: fail })
+    const reader: SocketSink = {
+      data: (bytes) => {
+        const receipt = state === PreviewState.Open ? sink.data(bytes) : undefined
+        if (!receipt) socket?.consumed(bytes.length)
+        else
+          void receipt.then(
+            () => socket?.consumed(bytes.length),
+            (error: unknown) => fail(String(error)),
+          )
+      },
+      end,
+      // A server that resets sends no end: the request fails in its place.
+      peerClosed: (reset) => {
+        if (reset) fail("the server reset the connection")
+      },
+    }
+    try {
+      // Only now, so that what the server sent already is consumed on `socket` as it is read.
+      connected.socket.receive(reader)
+    } catch (error) {
+      close(true)
+      throw error
+    }
+    if (state !== PreviewState.Open) return null
     const live = () => state !== PreviewState.Closed && !this.disposed
     const write = (bytes: Uint8Array) => {
       if (state !== PreviewState.Open || this.disposed) return
@@ -1101,7 +1107,8 @@ export class NetHelper {
         await response.body?.cancel()
         return
       }
-      await this.ring.write(req.id, Kind.Head, json(response.head))
+      const dropped = () => !this.fetches.has(req.id)
+      await this.ring.write(req.id, Kind.Head, json(response.head), { dropped })
       await this.pumpBody(req.id, job, decodedBody(response))
     } catch (err) {
       await this.failFetch(req.id, err)
@@ -1196,15 +1203,16 @@ export class NetHelper {
   }
 
   private async pumpChunk(id: number, job: FetchJob, value: Uint8Array): Promise<void> {
+    const dropped = () => !this.fetches.has(id)
     for (let at = 0; at < value.length; at += MAX_RECORD) {
       const piece = value.subarray(at, at + MAX_RECORD)
       await this.waitForWindow(id, job)
-      if (!this.fetches.has(id)) return
+      if (dropped()) return
       // Counted as the guest gets it: it can acknowledge this piece from then on, and not before.
       const publishing = () => {
         job.inFlight += piece.length
       }
-      await this.ring.write(id, Kind.Data, piece, { publishing })
+      await this.ring.write(id, Kind.Data, piece, { dropped, publishing })
     }
   }
 

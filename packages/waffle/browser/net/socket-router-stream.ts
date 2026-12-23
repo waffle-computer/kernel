@@ -238,7 +238,7 @@ export async function opRecv(
         wait: () => waitForProgress(lane, control, ep, timed, resolved.deadline),
       })
     }
-    return await recvLoop(
+    const reply = await recvLoop(
       lane,
       control,
       ep,
@@ -249,6 +249,8 @@ export async function opRecv(
       timed,
       resolved.deadline,
     )
+    if (resolved.next && reply.val0) resolved.next.moved = true
+    return reply
   })
 }
 
@@ -461,7 +463,9 @@ async function runRecvLoop(
     ) {
       return commit(cap, false, terminal)
     }
-    if (ep.queuedBytes === 0 && terminal) return recvTerminalReply(ep, eofStopAfter)
+    if (ep.queuedBytes === 0 && terminal) {
+      return recvTerminalReply(ep, eofStopAfter, lane.recvCallDeadline?.moved)
+    }
     if (nonBlock) return doneReply(EAGAIN)
     tracker.record()
     const waitRes = await waitForProgress(lane, control, ep, timed, deadline)

@@ -11,6 +11,7 @@ import {
   NetProtocol,
   NetShutdownHow,
   NetType,
+  SOCKET_RECEIVE_WINDOW,
   type ConnectResult,
   type KernelSocketEndpoint,
 } from "../browser/net/endpoints.js"
@@ -287,6 +288,70 @@ test("a reader on the helper's own thread may acknowledge a fetch record as soon
     }
     expect(received).toBe(total)
     expect(ended).toBe(true)
+  }))
+
+test.each([
+  ["head", true, []],
+  ["body", false, [Kind.Head]],
+] as const)(
+  "a fetch cancelled while its %s waits for room in the ring never sends it",
+  (_name, full, sent) =>
+    scope(async (own) => {
+      const namespace = await NetNamespace.create()
+      own(() => namespace.dispose())
+      const ring = createRing()
+      const body = new ReadableStream<Uint8Array>({
+        start: (controller) => controller.enqueue(new Uint8Array(MAX_RECORD)),
+      })
+      const fetch = async () => new Response(body)
+      const helper = new NetHelper(ring, fetch, undefined, namespace)
+      own(() => helper.dispose())
+      // Leaves room for the response's head and not for a whole record of its body.
+      const filler = new RingWriter(ring)
+      const records = CAPACITY / MAX_RECORD - 1
+      for (let record = 0; record < records; record++)
+        await filler.write(9, Kind.Data, new Uint8Array(MAX_RECORD))
+      // A record adds 12 bytes to its payload; this one leaves no room at all.
+      const rest = CAPACITY - records * (MAX_RECORD + 12) - 12
+      if (full) await filler.write(9, Kind.Data, new Uint8Array(rest))
+      const reader = new RingReader(ring)
+      const request = { method: "GET", url: "https://example.test/", headers: [], body: null }
+      helper.handle({ type: FETCH, id: 1, redirect: "follow", ...request })
+      await Bun.sleep(20)
+      helper.handle({ type: "close", id: 1 })
+      const kinds: number[] = []
+      for (let turn = 0; turn < 50; turn++) {
+        for (const { handle, kind } of reader.drain()) if (handle === 1) kinds.push(kind)
+        await Bun.sleep(1)
+      }
+      expect(kinds).toEqual(sent.slice())
+    }),
+)
+
+test("a preview that reads what its server sent during the connect gives the room back", () =>
+  scope(async (own) => {
+    const namespace = await NetNamespace.create()
+    own(() => namespace.dispose())
+    const { helper } = helperIn(namespace)
+    own(() => helper.dispose())
+    let server: LoopbackSocket
+    listenRaw(namespace, (end) => {
+      server = end
+      end.write(new Uint8Array(SOCKET_RECEIVE_WINDOW))
+    })
+    let received = 0
+    const connection = helper.connect(PORT, {
+      data: (bytes) => {
+        received += bytes.length
+      },
+      end() {},
+      error() {},
+    })
+    expect(connection).not.toBeNull()
+    expect(received).toBe(SOCKET_RECEIVE_WINDOW)
+    // Nothing is unread, so the server can go on.
+    expect(server!.write(new Uint8Array(1))).toBe(1)
+    expect(received).toBe(SOCKET_RECEIVE_WINDOW + 1)
   }))
 
 test("a guest's write that is not bytes never reaches the page's connection", () =>
