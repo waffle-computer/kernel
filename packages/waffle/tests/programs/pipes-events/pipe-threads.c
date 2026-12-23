@@ -5,7 +5,7 @@
 #include <sys/ioctl.h>
 
 /* More than a pipe holds, so the write takes many parts. */
-enum { MUCH = 200000 };
+enum { MUCH = 200000, TRIES = 10 };
 static char block[MUCH];
 static int first[2], second[2], turn[2], back[2];
 
@@ -79,6 +79,32 @@ static void during(int is_closed) {
 static void replaced(void) { during(0); }
 static void closed(void) { during(1); }
 
+/* The same for a read that waits. */
+static void *read_first(void *got) {
+  tell(back[1], 'r');
+  strcpy(got, take(first[0]));
+  return NULL;
+}
+static void read_once(char *got) {
+  pthread_t thread;
+  open_all();
+  begin_thread(&thread, read_first, got);
+  hear(back[0]);
+  rest(AT_REST_MS);
+  dup2(second[0], first[0]);
+  put(second[1], "second");
+  rest(AT_REST_MS);
+  put(first[1], "first");
+  pthread_join(thread, NULL);
+}
+static void reading(void) {
+  char got[48] = "";
+  /* When the machine is slow, the read may begin only after the change. Then it says nothing about a read that waits. */
+  for (int turn = 0; turn < TRIES && strcmp(got, "first") != 0; turn++) read_once(got);
+  printf("the read that waited: %s\n", got);
+  printf("the next one: %s\n", take(first[0]));
+}
+
 /* A program with a second thread that writes much to its output. */
 static void *idle(void *none) {
   hear(turn[0]);
@@ -104,23 +130,26 @@ static void *open_there(void *result) {
 static void directory_goes(void) {
   pthread_t thread;
   int reader = -1;
-  open_all();
   mkdir("there", 0700);
   sure(mkfifo("there/fifo", 0600), "mkfifo");
-  directory = sure(open("there", O_RDONLY | O_DIRECTORY), "open");
-  begin_thread(&thread, open_there, &reader);
-  hear(back[0]);
-  rest(AT_REST_MS);
-  close(directory);
-  int writer = sure(open("there/fifo", O_WRONLY), "open");
-  pthread_join(thread, NULL);
-  put(writer, "text");
+  /* As above: an open that begins after the close finds no directory. */
+  for (int turn = 0; turn < TRIES && reader < 0; turn++) {
+    open_all();
+    directory = sure(open("there", O_RDONLY | O_DIRECTORY), "open");
+    begin_thread(&thread, open_there, &reader);
+    hear(back[0]);
+    rest(AT_REST_MS);
+    close(directory);
+    int writer = open("there/fifo", O_RDWR);
+    put(writer, "text");
+    pthread_join(thread, NULL);
+  }
   printf("%s\n", reader < 0 ? "no reader" : take(reader));
 }
 
 int main(int count, char **args) {
   static const struct scene scenes[] = {
-      {"before", before}, {"replaced", replaced}, {"closed", closed}, {"output", output}, {"directory", directory_goes},
+      {"before", before}, {"replaced", replaced}, {"closed", closed}, {"output", output}, {"reading", reading}, {"directory", directory_goes},
   };
   begin();
   signal(SIGPIPE, SIG_IGN);

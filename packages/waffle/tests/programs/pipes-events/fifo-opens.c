@@ -282,6 +282,32 @@ static void stop(void) {
   _exit(0);
 }
 
+/* An open for both directions never waits, and is the other side for everybody. Cutting a FIFO opens nothing. */
+static void both_ways(void) {
+  fresh();
+  printf("cut: %s\n", truncate("fifo", 0) == 0 ? "done" : error_name(errno));
+  printf("no reader yet: %s\n", open_fifo(O_WRONLY | O_NONBLOCK) < 0 ? error_name(errno) : "opened");
+  int fd = sure(open_fifo(O_RDWR), "open for both");
+  put(fd, "own");
+  printf("it reads what it wrote: %s\n", take(fd));
+  close(fd);
+  for (int flags = O_RDONLY, turn = 0; turn < 2; flags = other(flags), turn++) {
+    pid_t child = checked(fork());
+    if (child == 0) {
+      tell(up[1], 'r');
+      int end = sure(open_fifo(flags), "open");
+      printf("%s: %s\n", side(flags), flags == O_RDONLY ? take(end) : put(end, "text"));
+      _exit(0);
+    }
+    hear(up[0]);
+    rest(AT_REST_MS);
+    fd = sure(open_fifo(O_RDWR), "open for both");
+    const char *got = flags == O_RDONLY ? put(fd, "text") : take(fd);
+    printf("%s, and here it was %s\n", news_of(child), got);
+    close(fd);
+  }
+}
+
 /* An open file keeps its pipe when its name changes, and the old name can get another one. */
 static void renamed(void) {
   fresh();
@@ -318,6 +344,7 @@ int main(int count, char **args) {
       {"next-reader", next_reader},   {"next-writers", next_writers},     {"writer-returns", writer_returns},
       {"eintr", eintr},               {"restart", restart},               {"stop", stop},
       {"renamed", renamed},           {"close-on-exec", close_on_exec},
+      {"both-ways", both_ways},
   };
   begin();
   sure(pipe(up), "pipe");

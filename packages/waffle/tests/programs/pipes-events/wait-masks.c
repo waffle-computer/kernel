@@ -85,6 +85,17 @@ static void ready_first(void) {
   }
 }
 
+/* A wait without any time lets the signal in too. */
+static void no_time(void) {
+  open_ends();
+  handle(SIGUSR1, count, 0);
+  const sigset_t mask = set_of(0);
+  block_only(SIGUSR1);
+  raise(SIGUSR1);
+  printf("ppoll: %s", found(wait_with(PPOLL, &mask, 0)));
+  printf(", handled %d, blocked %d\n", runs, is_blocked(SIGUSR1));
+}
+
 /* Without a mask, both happen: the wait tells what is ready, and the handler has run. */
 static void no_mask(void) {
   open_ends();
@@ -154,6 +165,7 @@ int main(int count_, char **args) {
   static const struct scene scenes[] = {
       {"jump", jump},         {"ready-first", ready_first},         {"no-mask", no_mask},
       {"failures", failures}, {"nothing-happens", nothing_happens},
+      {"no-time", no_time},
   };
   begin();
   return PLAY(scenes, args[1]);

@@ -199,6 +199,19 @@ const cases: readonly Case[] = sent.concat([
     script: "fifo-opens close-on-exec",
     out: lines("reader 0, writer 1"),
   },
+  {
+    name: "a FIFO that is opened for both directions never waits",
+    script: "fifo-opens both-ways",
+    out: lines(
+      "cut: EINVAL",
+      "no reader yet: ENXIO",
+      "it reads what it wrote: own",
+      "reader: text",
+      "exited with 0, and here it was 4",
+      "writer: 4",
+      "exited with 0, and here it was text",
+    ),
+  },
   // O_NONBLOCK
   {
     name: "O_NONBLOCK of a pipe is the same in parent and child",
@@ -381,7 +394,17 @@ const cases: readonly Case[] = sent.concat([
     script: "pipe-threads directory",
     out: lines("text"),
   },
+  {
+    name: "a read that waits stays with its pipe when another thread replaces the descriptor",
+    script: "pipe-threads reading",
+    out: lines("the read that waited: first", "the next one: second"),
+  },
   // Waits
+  {
+    name: "a wait without time lets a signal in",
+    script: "wait-masks no-time",
+    out: lines("ppoll: EINTR, handled 1, blocked 1"),
+  },
   {
     name: "a jump out of a handler keeps the mask of the wait",
     script: "wait-masks jump",
