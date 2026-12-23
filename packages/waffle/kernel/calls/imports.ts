@@ -305,6 +305,7 @@ export function makeGuestImports(
       placement.blocking(seat, {
         ...waits(3, five.mask, Restart.NOINTR, never),
         quick: five.quickMask,
+        holdsBack: () => calls.deliverable(seat.proc),
       }),
   }
   let more: ReturnType<typeof moreImports> | undefined

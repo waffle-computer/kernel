@@ -1615,6 +1615,12 @@ export class Kernel {
     if (how === MaskChange.Unblock) next = old & ~set
     this.set(row + P.Blocked, next & ~UNCATCHABLE)
     this.settle(row)
+    this.passOn(row, next & ~old)
+  }
+  /** As on Linux: what waits for the process and what this thread does not take any more is for another one, which may sleep. */
+  private passOn(row: number, held: number): void {
+    const home = this.words[row + P.Home]!
+    if (this.words[rowOf(home) + P.Shared]! & held) this.wakeThreads(home)
   }
 
   /** Puts `set` in place of the mask until `endSuspend`, and answers WOULD_BLOCK. */
@@ -1626,9 +1632,11 @@ export class Kernel {
     const { words } = this
     if (words[row + P.Suspended]) return this.block(slot)
     this.set(row + P.Suspended, 1)
-    this.set(row + P.SavedMask, words[row + P.Blocked]!)
+    const old = words[row + P.Blocked]!
+    this.set(row + P.SavedMask, old)
     if (set !== undefined) this.set(row + P.Blocked, set & ~UNCATCHABLE)
     this.settle(row)
+    if (set !== undefined) this.passOn(row, set & ~old)
     return this.block(slot)
   }
 
@@ -1653,13 +1661,22 @@ export class Kernel {
     this.settle(row)
   }
 
-  /** A handler is due. */
-  deliverable(slot: number): boolean {
+  /** The signals whose handlers are due. */
+  private due(slot: number): number {
     const { words } = this
     const row = PROC_BASE + slot * P.WORDS
     const home = rowOf(words[row + P.Home]!)
     const pending = Atomics.load(words, row + P.Pending) | words[home + P.Shared]!
-    return pending !== 0 && (pending & words[home + P.Caught]! & ~words[row + P.Blocked]!) !== 0 && words[row + P.Critical] === 0 && words[home + P.Stopped] === 0
+    if (pending === 0 || words[row + P.Critical] !== 0 || words[home + P.Stopped] !== 0) return 0
+    return pending & words[home + P.Caught]! & ~words[row + P.Blocked]!
+  }
+  deliverable(slot: number): boolean {
+    return this.due(slot) !== 0
+  }
+  /** Handlers are due, and `mask` lets none of their signals through. */
+  wouldHoldBack(slot: number, mask: number): boolean {
+    const due = this.due(slot)
+    return due !== 0 && (due & ~mask) === 0
   }
   /** Signals are deferred, and one waits that would run a handler, or stop or end the process. */
   isPutOff(slot: number): boolean {
@@ -1760,6 +1777,7 @@ export class Kernel {
   }
   private hideThreadLocked(slot: number): void {
     const row = rowOf(slot)
+    this.passOn(row, ~this.words[row + P.Blocked]!)
     this.set(row + P.Thread, 0)
     this.set(row + P.Blocked, ALL_SIGNALS)
     this.set(row + P.Pending, 0)
@@ -1797,6 +1815,7 @@ export class Kernel {
     if (status !== THREAD_OVER) this.dismiss(home, status, LEAVING)
     this.stopWaiting(slot)
     this.set(row + P.Active, 0)
+    this.passOn(row, ~words[row + P.Blocked]!)
     if (slot === home) this.leaveFirst(row, status)
     else this.dropThread(slot)
     // A `fork` may be waiting until this one runs no more.

@@ -525,6 +525,17 @@ export function makeImports<P>(
       return result
     }
   }
+  /** Whether a wait with the mask at `mask` would hold back what has come before it. Most calls find that nothing has. */
+  const holdsBack = (mask: number): boolean =>
+    calls.deliverable(seat.proc) &&
+    mask !== 0 &&
+    guest.holds(mask >>> 0, 8) &&
+    calls.wouldHoldBack?.(seat.proc, guest.view.getBigUint64(mask >>> 0, true)) === true
+  /** From here on the C library puts signals off, also for good when its thread is about to end. */
+  const putsOff = (signal: number, mode: number): boolean =>
+    signal === 0 &&
+    (mode & SignalMode.MASK) === (SignalMode.CRITICAL_ENTER as number) &&
+    calls.deliverable(seat.proc)
   const isPreopen = (fd: number): boolean => calls.preopen(seat.proc, fd) !== undefined
   function signalMask(how: number, set: number, old: number): number {
     const { proc } = seat
@@ -583,10 +594,13 @@ export function makeImports<P>(
       seat.deadline = NO_DEADLINE
       return EINTR
     }),
-    "runtime_proc.ppoll": waits(5, maskedPoll, Restart.NOHAND, () => {
-      seat.deadline = NO_DEADLINE
-      return alive(calls.endSuspend(seat.proc))
-    }),
+    "runtime_proc.ppoll": {
+      ...waits(5, maskedPoll, Restart.NOHAND, () => {
+        seat.deadline = NO_DEADLINE
+        return alive(calls.endSuspend(seat.proc))
+      }),
+      holdsBack: (_in, _out, _count, _events, mask) => holdsBack(mask),
+    },
     "wasi_snapshot_preview1.sched_yield": waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
     "runtime_proc.__waffle_fatal": {
       ...waits(0, () => calls.tick(seat.proc), Restart.NOINTR),
@@ -624,22 +638,29 @@ export function makeImports<P>(
     ),
     "runtime_proc.signal": {
       ...waits(2, (signal, mode) => calls.signal(seat.proc, signal, mode), Restart.NOINTR),
+      holdsBack: putsOff,
       settled: (result, restarts, signal, mode) =>
         signal === 0 && mode === (SignalMode.CRITICAL_EXIT_DISPATCH as number) && !restarts
           ? 0
           : result,
     },
-    "runtime_proc.signal_mask": waits(3, signalMask, Restart.NOINTR),
-    "runtime_proc.sigsuspend": waits(
-      2,
-      (mask, len) =>
-        calls.suspendSignals(
-          seat.proc,
-          len ? guest.view.getBigUint64(mask >>> 0, true) : undefined,
-        ),
-      Restart.NOHAND,
-      () => alive(calls.endSuspend(seat.proc)),
-    ),
+    "runtime_proc.signal_mask": {
+      ...waits(3, signalMask, Restart.NOINTR),
+      holdsBack: () => calls.deliverable(seat.proc),
+    },
+    "runtime_proc.sigsuspend": {
+      ...waits(
+        2,
+        (mask, len) =>
+          calls.suspendSignals(
+            seat.proc,
+            len ? guest.view.getBigUint64(mask >>> 0, true) : undefined,
+          ),
+        Restart.NOHAND,
+        () => alive(calls.endSuspend(seat.proc)),
+      ),
+      holdsBack: (mask, len) => len !== 0 && holdsBack(mask),
+    },
   }
 
   const plain: Record<string, AnyImport> = {
