@@ -306,7 +306,8 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     const clearMs = Date.now() - from
     await t.until(first, "cleared")
     await t.until(second, "cleared")
-    const { story } = await t.state(first)
+    // The second one waited in line, and has nothing else to say either.
+    const [{ story }, { story: other }] = [await t.state(first), await t.state(second)]
     const fresh = await t.open(volume)
     const empty = await t.sh(fresh, "ls /work")
     await t.sh(fresh, "echo new >/work/new")
@@ -320,8 +321,11 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     const kept = await t.sh(fresh, "cat /work/new")
     t.check(
       "a clear ends both tabs, and the new one keeps its files",
-      empty.out === "" && kept.out === "new\n" && story.length === 1,
-      { clearMs, freshMs, kept: kept.out, err: kept.err, story },
+      empty.out === "" &&
+        kept.out === "new\n" &&
+        story.length === 1 &&
+        other.join() === story.join(),
+      { clearMs, freshMs, kept: kept.out, err: kept.err, story, other },
     )
     await fresh.page.close()
     await page.close()
@@ -374,10 +378,12 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     }
     await first.page.close()
     await t.until(second, "leading")
+    // Its connection to the records ended with the process, which is no failure of this tab.
+    const { story } = await t.state(second)
     t.check(
       "and the other tab still takes over",
-      (await t.verify(second)) > 0,
-      await second.call("times"),
+      (await t.verify(second)) > 0 && story.length === 0,
+      { story, times: await second.call("times") },
     )
     await second.page.close()
   },

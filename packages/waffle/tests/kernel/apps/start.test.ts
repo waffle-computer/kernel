@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
-import { I32 } from "../../../kernel/worker/wasm-code.ts"
+import { HEADER_BYTES, I32, Kind, name, Section, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { bootWith } from "../check.ts"
 import {
   appCount,
@@ -46,7 +46,14 @@ const COUNT = program(
   [EXIT, SIZES],
   constant(0).concat(constant(4), call(1), DROP, constant(0), I32_LOAD, 2, 0, call(0)),
 )
-const LACKING = program([{ module: "nobody", name: "has_this", params: [], results: [] }], call(0))
+/** Asks for a number that nobody has. A function that nobody has would not do: each gets one that says so. */
+function lacking(): Uint8Array {
+  const whole = Array.from(program([], []))
+  const afterTypes = HEADER_BYTES + 2 + whole[HEADER_BYTES + 1]!
+  const wanted = [1].concat(name("nobody"), name("has_this"), Kind.GLOBAL, I32, 0)
+  const section = [Section.IMPORT].concat(u32(wanted.length), wanted)
+  return new Uint8Array(whole.slice(0, afterTypes).concat(section, whole.slice(afterTypes)))
+}
 const EXEC: Import = { module: "runtime_proc", name: "exec", params: [I32, I32], results: [I32] }
 /** Goes on as `/work/lacking`: a record with the addresses of its path, its arguments and its environment. */
 const GOES_ON = build({
@@ -83,7 +90,7 @@ async function open(options: Partial<HostOptions> = {}): Promise<Page> {
   const put = (path: string, bytes: Uint8Array, mode = RUNNABLE): void =>
     files.putNow(path, bytes, mode)
   put("/work/seven", SEVEN)
-  put("/work/lacking", LACKING)
+  put("/work/lacking", lacking())
   put("/work/goes-on", GOES_ON)
   put("/work/broken", SEVEN.slice(0, SEVEN.length - 3))
   put("/work/text", text("just words\n"))
@@ -141,8 +148,16 @@ test.each<[string, string, Partial<StartRequest>, number]>([
   HANG_MS,
 )
 
+// Files only: a small program of the image is compiled at once, and without this.
 const failing = (error: Error): Partial<HostOptions> => ({ compile: () => Promise.reject(error) })
-test.each<[string, string, number, Partial<StartRequest>?, Partial<HostOptions>?]>([
+type Failing = [
+  what: string,
+  path: string,
+  errno: number,
+  more?: Partial<StartRequest>,
+  options?: Partial<HostOptions>,
+]
+test.each<Failing>([
   ["no such file", "/work/missing", Errno.NOENT],
   ["a file in the place of a folder", "/work/text/x", Errno.NOTDIR],
   ["links that lead to themselves", "/work/loop", Errno.LOOP],
@@ -154,11 +169,12 @@ test.each<[string, string, number, Partial<StartRequest>?, Partial<HostOptions>?
   ["no such folder to work in", "/work/seven", Errno.NOENT, { cwd: "/work/missing" }],
   ["a program that is cut off", "/work/broken", Errno.NOEXEC],
   ["an import that nobody has", "/work/lacking", Errno.NOEXEC],
-  ["a download that failed", "/usr/bin/count", Errno.IO, {}, failing(new TypeError("no network"))],
-  ["no memory to compile it", "/usr/bin/count", Errno.NOMEM, {}, failing(new RangeError("full"))],
+  ["a download that failed", "/work/seven", Errno.IO, {}, failing(new TypeError("no network"))],
+  ["no memory to compile it", "/work/seven", Errno.NOMEM, {}, failing(new RangeError("full"))],
 ])(
   "why it can't begin: %s",
-  async (_, path, errno, more, options) => {
+  // Not as five parameters: for a row that has fewer, Bun would give the next one its `done`, and wait for that.
+  async (...[, path, errno, more, options]) => {
     const { start, ended, kernel } = await open(options)
     const pid = start(path, more)
     const [over, status] = await ended()
@@ -178,7 +194,7 @@ test(
     const { promise: isAsked, resolve } = Promise.withResolvers<void>()
     const compile = (): Promise<never> => (resolve(), new Promise(() => {}))
     const { start, ended, kernel } = await open({ compile })
-    const pid = start("/usr/bin/count")
+    const pid = start("/work/seven")
     await isAsked
     expect(endApp(kernel, pid, Signal.KILL)).toBe(0)
     expect(await ended()).toEqual([pid, Signal.KILL])

@@ -1,5 +1,5 @@
 /** How a command begins and ends, on real tables and with a Worker that this thread plays. */
-import { afterEach, expect, test } from "bun:test"
+import { afterEach, expect, spyOn, test } from "bun:test"
 import type { SpawnCommandOptions } from "../../../../../proc/start-command.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { Kernel, PAGE_OWNER } from "../../../core.ts"
@@ -7,6 +7,7 @@ import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
 
 const encoder = new TextEncoder()
 const TERM = 15
+const DEADLINE_MS = 98_765
 const KILLED = { kind: "signaled", code: 9, status: 137 }
 /** A start takes fewer turns of the page than this. */
 const TURNS = 60
@@ -68,12 +69,16 @@ test.each([
   start.reject(new Error("no system"))
   await runtime.dispose()
 })
-test("the first request to stop is the one that counts", async () => {
+test.each([["kill"], ["deadline"]])("when both come, a %s counts if it is first", async (first) => {
   const { runtime } = make()
-  const command = runtime.spawn("/bin/sleep", [], { deadlineMs: 50 })
-  void command.kill()
-  await Bun.sleep(60)
-  expect((await command.kill()).stopRequested).toBe("kill")
+  const set = spyOn(globalThis, "setTimeout")
+  const command = runtime.spawn("/bin/sleep", [], { deadlineMs: DEADLINE_MS })
+  const [expire] = set.mock.calls.find(([, ms]) => ms === DEADLINE_MS)!
+  set.mockRestore()
+  const requests = [command.kill, expire as () => void]
+  if (first === "deadline") requests.reverse()
+  for (const request of requests) void request()
+  expect(await command.result).toMatchObject({ stopRequested: first })
 })
 test("a signal sent before the program begins reaches it", async () => {
   const { runtime } = make()
@@ -177,4 +182,19 @@ test("a result that nobody reads makes no noise when the runtime ends, and its i
   expect(unhandled).toEqual([])
   expect(cancels()).toBe(1)
   await expect(read.result).rejects.toThrow("disposed")
+})
+test("a command that ends before its deadline leaves no timer", async () => {
+  const { runtime } = make()
+  const set = spyOn(globalThis, "setTimeout")
+  const clear = spyOn(globalThis, "clearTimeout")
+  try {
+    await runtime.run("/bin/true", [], { deadlineMs: DEADLINE_MS })
+    const at = set.mock.calls.findIndex(([, ms]) => ms === DEADLINE_MS)
+    expect(at).not.toBe(-1)
+    const timer: unknown = set.mock.results[at]!.value
+    expect(clear.mock.calls.some(([cleared]) => cleared === timer)).toBe(true)
+  } finally {
+    set.mockRestore()
+    clear.mockRestore()
+  }
 })
