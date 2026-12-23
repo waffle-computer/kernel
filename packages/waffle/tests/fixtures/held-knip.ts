@@ -4,3 +4,5 @@ const HOUR_MS = 3_600_000
 
 if (process.argv.some((arg) => arg.endsWith(HELD_CONFIG)))
   await new Promise(() => setInterval(() => {}, HOUR_MS))
+
+export {}

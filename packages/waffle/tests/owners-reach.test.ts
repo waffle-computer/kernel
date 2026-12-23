@@ -582,7 +582,7 @@ async function waitUntil<T>(
  * this process busy for longer, so otherwise it could come and go before anybody has looked.
  */
 function spawnUnownedKnipCli(scratchRoot: string) {
-  const held = `--preload=${join(import.meta.dir, "fixtures", "held-knip.ts")}`
+  const held = `--preload=${Bun.fileURLToPath(new URL("./fixtures/held-knip.ts", import.meta.url))}`
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     WAFFLE_SCRATCH_ROOT: scratchRoot,
