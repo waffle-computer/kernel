@@ -188,6 +188,8 @@ const FOR_ADAPTERS: Readonly<Record<string, readonly string[]>> = {
   runtime_proc: [
     "claim_signal",
     "exec",
+    "fd_cloexec",
+    "fd_dup",
     "getpgid",
     "kill_group",
     "pipe2",
