@@ -492,14 +492,15 @@ export abstract class Host implements Lifecycle {
   }
   cpuTime(p: Task, all: boolean): number {
     this.stopClock(p)
-    this.startClock(p)
     return this.kernel.timeOf(p.slot, all) / TIME_UNITS
   }
   protected startClock(p: Task): void {
     p.since = performance.now()
   }
   protected stopClock(p: Task): void {
-    p.ran += performance.now() - p.since
+    const now = performance.now()
+    p.ran += now - p.since
+    p.since = now
     this.kernel.setTime(p.slot, Math.floor(p.ran * TIME_UNITS))
   }
   private startThread(p: Task, program: Program, { from, arena, value }: JobRequest): Image | undefined {
@@ -570,7 +571,7 @@ export abstract class Host implements Lifecycle {
     const { seat } = image.place
     const p = seat.proc
     clearSeat(seat)
-    this.stopClock(p)
+    if (!p.moved) this.stopClock(p)
     p.image = undefined
     if (p.over !== undefined && image.lenders.length > 0) this.returnMemory(image, p)
     const lender = this.nextLender(image.lenders)
@@ -901,6 +902,7 @@ export abstract class Host implements Lifecycle {
   private giveAway(p: Task, program: Program, job: JobRequest): void {
     const { kernel } = this
     const only = this.onlyIn(program)
+    this.stopClock(p)
     if (only === NONE) kernel.dispatchJob(p.slot, job, true)
     else kernel.giveJob(p.slot, only, job)
     if (kernel.queued > 0) this.missed()
@@ -986,6 +988,8 @@ export abstract class Host implements Lifecycle {
   }
   /** Let another Worker start the program of `p`. False when it stays here. */
   private send(p: Task, program: Program): boolean {
+    // Afterwards its row may only be written where it is then.
+    this.stopClock(p)
     p.moved = this.handOver(p, program, this.mayQueue(p, program, Job.Exec), START, pack(p.argv, p.environ))
     if (p.moved) this.counters.sent++
     return p.moved

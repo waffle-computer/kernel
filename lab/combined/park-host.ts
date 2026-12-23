@@ -221,6 +221,7 @@ export class ParkHost extends Host {
   private runOne(image: Image): unknown {
     const p = image.place.seat.proc
     if (p.threaded) this.waitToRun(p)
+    this.startClock(p)
     try {
       image.start()
       return undefined
@@ -239,6 +240,7 @@ export class ParkHost extends Host {
   }
   private left(image: Image, error: unknown): Image | undefined {
     if (error === undefined && this.captured(image)) {
+      this.stopClock(image.place.seat.proc)
       if (this.kernel.hasThreads(image.place.seat.proc.slot)) this.forkApart(image)
       else this.lend(image)
       return image

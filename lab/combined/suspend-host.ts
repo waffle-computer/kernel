@@ -434,6 +434,7 @@ export class SuspendHost extends Host {
     if (proc.isAway) this.comeBack(proc)
     this.stopsComputing(proc)
     if (error === undefined && this.captured(image)) {
+      this.stopClock(proc)
       if (this.lacksCopies(image)) {
         void this.waitForCopies(image)
         return undefined
