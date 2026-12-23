@@ -67,12 +67,25 @@ function stoppable({ tables }: CoreModules, { files, kernel }: CombinedCalls, st
     step()
     if (address >> 2 === lock && words[lock] === 0 && files instanceof SteppedFiles) files.beforeLock()
   }
-  return { ...transparent(tables, step), pause }
+  /** A Worker may also end when a part of the bytes is there. The module then moves all of them, those too. */
+  const bytes = new Uint8Array(tables.buffer)
+  const copy = (_site: number, to: number, from: number, length: number): void => {
+    step()
+    bytes.copyWithin(to, from, from + (length >>> 1))
+    step()
+  }
+  const fill = (_site: number, to: number, value: number, length: number): void => {
+    step()
+    bytes.fill(value, to, to + (length >>> 1))
+    step()
+  }
+  return { ...transparent(tables, step), pause, copy, fill }
 }
 function besideWorld(modules: CoreModules, isChecked: boolean, calls: CombinedCalls, seat: Seat<Task>, guest: Guest, step: () => void = () => {}): FiveCalls {
   const { kernel } = calls
   const core = isChecked ? new CheckedCore(modules, kernel, step, stoppable(modules, calls, step)) : new RustCore(modules, kernel)
   if (core instanceof CheckedCore) tallies.push(core.tally)
+  kernel.core = core
   const others = fiveCalls(calls, seat, guest)
   // As in a program, where the quick way comes first and the other one is behind the same gate.
   const slow: Record<Name, unknown> = { ...others, mask: others.quickMask }

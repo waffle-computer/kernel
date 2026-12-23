@@ -102,14 +102,14 @@ export class SteppedFiles extends Files {
   }
 }
 /** What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change. */
-export function newWorker(memory: SharedArrayBuffer, at: KernelLayout, worker: number, tasks: Task[], step?: () => void): World {
+export function newWorker(memory: SharedArrayBuffer, at: KernelLayout, worker: number, tasks: Task[], step?: () => void, lifecycle: Lifecycle = idle): World {
   const kernel = new Kernel(memory, at, worker)
   const files = new SteppedFiles(memory, at, worker + 1)
   if (step) {
     files.step = step
     kernel.chaos = step
   }
-  const calls = new CombinedCalls(kernel, files, image, idle, step)
+  const calls = new CombinedCalls(kernel, files, image, lifecycle, step)
   const guest = new Guest()
   guest.bind(new WebAssembly.Memory({ initial: GUEST_PAGES }))
   const seat = newSeat(tasks[0]!)
@@ -231,6 +231,8 @@ function freeNames({ at, store }: Tables): Set<number> {
   for (let d = store[Head.DENTRY_HIGH]!; d < at.dentries; d++) free.add(at.dentry + d * D.WORDS)
   return free
 }
+/** Whoever gets the row of a process next writes what `/proc` tells about it anew. */
+const hasNoProcess = (table: Int32Array, row: number): boolean => table[PROC_BASE + ((row - COMMAND_BASE) / COMMAND_WORDS) * P.WORDS + P.State] === ProcState.Free
 /** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
 function isVersion(at: Layout, word: number): boolean {
   if (word === Head.NAMES || word === Head.MOVED) return true
@@ -254,7 +256,7 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
     { name: "workers and blocks", of: "kernel", from: WORKER_BASE, rows: 1, words: TERMINAL_BASE - WORKER_BASE },
     { name: "terminal", of: "kernel", from: TERMINAL_BASE, rows: MAX_TERMINALS, words: T.WORDS, idle: upTo(T.WORDS), isFree: (table, row) => table[row + T.State] === 0 },
     { name: "memories", of: "kernel", from: AFTER_TERMINALS, rows: 1, words: COMMAND_BASE - AFTER_TERMINALS },
-    { name: "command", of: "kernel", from: COMMAND_BASE, rows: MOST_PROCS, words: COMMAND_WORDS, times: STARTED_FIELDS },
+    { name: "command", of: "kernel", from: COMMAND_BASE, rows: MOST_PROCS, words: COMMAND_WORDS, times: STARTED_FIELDS, idle: upTo(COMMAND_WORDS), isFree: hasNoProcess },
     { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: PROC_BASE - MODULE_BASE },
     { name: "store head", of: "store", from: 0, rows: 1, words: at.undo, idle: [Head.CHANGES, Head.DISK_WAKE, Head.LATEST, Head.LATEST + 1], isFree: () => true },
     { name: "bucket", of: "store", from: at.buckets, rows: at.bucketMask + 1, words: 1 },
