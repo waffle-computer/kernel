@@ -87,9 +87,9 @@ static void rules(void) {
 }
 
 static void elsewhere(void) {
-  int ends[2], named = shm_open("/sealed", O_RDWR | O_CREAT | O_EXCL, 0600);
+  int ends[2], named = named_file("/sealed");
   int stored = open("/work/stored", O_RDWR | O_CREAT, 0600);
-  MUST(pipe(ends) == 0 && named >= 0 && stored >= 0);
+  MUST(pipe(ends) == 0 && stored >= 0);
   /* Linux says that a file with a name in memory is sealed against seals. */
   printf("a file in /dev/shm: %d, ", fcntl(named, F_GET_SEALS) == F_SEAL_SEAL);
   printf("%s\n", seal(named, F_SEAL_GROW));

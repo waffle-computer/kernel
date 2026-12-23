@@ -78,9 +78,9 @@ static void shrinks(void) {
 }
 
 static void keeps(void) {
-  int fd = shm_open("/keeps", O_RDWR | O_CREAT | O_EXCL, 0600);
+  int fd = named_file("/keeps");
   int reader = shm_open("/keeps", O_RDONLY, 0);
-  MUST(fd >= 0 && reader >= 0 && ftruncate(fd, (off_t)PIECE(1)) == 0);
+  MUST(reader >= 0 && ftruncate(fd, (off_t)PIECE(1)) == 0);
   char *mapped = SHARED(fd, 1);
   MUST(close(fd) == 0);
   strcpy(mapped, "closed");
@@ -94,9 +94,9 @@ static void keeps(void) {
 }
 
 static void refused(void) {
-  int fd = shm_open("/refused", O_RDWR | O_CREAT | O_EXCL, 0600), ends[2];
+  int fd = named_file("/refused"), ends[2];
   int reader = shm_open("/refused", O_RDONLY, 0), folder = open("/dev/shm", O_RDONLY);
-  MUST(fd >= 0 && reader >= 0 && folder >= 0 && pipe(ends) == 0);
+  MUST(reader >= 0 && folder >= 0 && pipe(ends) == 0);
   MUST(ftruncate(fd, (off_t)PIECE(1)) == 0 && shm_unlink("/refused") == 0);
   size_t page = page_bytes();
   printf("to write, with one for reading: %s\n", try_map(page, BOTH, MAP_SHARED, reader, 0));
@@ -161,8 +161,8 @@ static void private_copy(void) {
 
 /* Only to read, and through a descriptor that can do no more. It is no copy. */
 static void read_only(void) {
-  int fd = shm_open("/read", O_RDWR | O_CREAT | O_EXCL, 0600), reader = shm_open("/read", O_RDONLY, 0);
-  MUST(fd >= 0 && reader >= 0 && ftruncate(fd, (off_t)PIECE(1)) == 0 && shm_unlink("/read") == 0);
+  int fd = named_file("/read"), reader = shm_open("/read", O_RDONLY, 0);
+  MUST(reader >= 0 && ftruncate(fd, (off_t)PIECE(1)) == 0 && shm_unlink("/read") == 0);
   const char *seen = MAP(PIECE(1), PROT_READ, MAP_SHARED, reader, 0);
   MUST(pwrite(fd, "written", 7, 0) == 7);
   printf("a write: %s\n", seen);

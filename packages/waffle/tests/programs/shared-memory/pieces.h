@@ -54,6 +54,13 @@ static inline const char *outcome(int worked) { return error_name(worked ? 0 : e
   })
 #define SHARED(fd, pages) MAP(PIECE(pages), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0)
 
+/* A new one with this name. A case that failed may have left one, because nobody empties the folder between cases. */
+static inline int named_file(const char *name) {
+  shm_unlink(name);
+  int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
+  MUST(fd >= 0);
+  return fd;
+}
 /* A memory file with room for so many pages. */
 static inline int memory_file(size_t pages) {
   int fd = memfd_create("case", MFD_CLOEXEC | MFD_ALLOW_SEALING);

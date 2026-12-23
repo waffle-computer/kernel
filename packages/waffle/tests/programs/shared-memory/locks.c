@@ -45,6 +45,36 @@ static struct timespec in_ms(int ms) {
   return at;
 }
 
+/* A mutex that knows its owner takes nobody else for it, also if both are the first thread of their process. */
+static int holds(struct other me, void *with) {
+  pthread_mutex_t *mutex = with;
+  MUST(pthread_mutex_lock(mutex) == 0 && pthread_mutex_lock(mutex) == 0);
+  tell(me.out);
+  hear(me.in);
+  MUST(pthread_mutex_unlock(mutex) == 0);
+  tell(me.out);
+  hear(me.in);
+  return pthread_mutex_unlock(mutex);
+}
+static void recursive(void) {
+  pthread_mutex_t *mutex = (pthread_mutex_t *)SHARED(memory_file(1), 1);
+  pthread_mutexattr_t about;
+  MUST(pthread_mutexattr_init(&about) == 0);
+  MUST(pthread_mutexattr_setpshared(&about, PTHREAD_PROCESS_SHARED) == 0);
+  MUST(pthread_mutexattr_settype(&about, PTHREAD_MUTEX_RECURSIVE) == 0);
+  MUST(pthread_mutex_init(mutex, &about) == 0);
+  struct other child = start(holds, mutex);
+  hear(child.in);
+  printf("while the other one has it twice: %s\n", error_name(pthread_mutex_trylock(mutex)));
+  tell(child.out);
+  hear(child.in);
+  printf("once: %s\n", error_name(pthread_mutex_trylock(mutex)));
+  printf("give back what the other one has: %s\n", error_name(pthread_mutex_unlock(mutex)));
+  tell(child.out);
+  printf("child: %s\n", ending(&child));
+  printf("no more: %s\n", error_name(pthread_mutex_trylock(mutex)));
+}
+
 /* A plain sum, which only the lock keeps right. */
 static int adds(struct other me, void *with) {
   struct shared *all = with;
@@ -163,7 +193,7 @@ static void robust_exits(void) { robust(1); }
 
 int main(int argc, char **argv) {
   static const struct scene scenes[] = {
-      {"mutex", mutex},         {"semaphore", semaphore},     {"limits", limits},
+      {"recursive", recursive}, {"mutex", mutex},         {"semaphore", semaphore},     {"limits", limits},
       {"condition", condition}, {"robust", robust_killed},    {"robust-exit", robust_exits},
   };
   return PLAY(scenes, argc, argv);

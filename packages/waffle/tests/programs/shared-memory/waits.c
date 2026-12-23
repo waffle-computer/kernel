@@ -15,8 +15,8 @@ enum word { DOOR, OTHER_DOOR, READY, WORDS };
 
 static int *memory_of(int fd) { return (int *)SHARED(fd, 1); }
 static int named(void) {
-  int fd = shm_open(NAME, O_RDWR | O_CREAT | O_EXCL, 0600);
-  MUST(fd >= 0 && ftruncate(fd, (off_t)PIECE(1)) == 0);
+  int fd = named_file(NAME);
+  MUST(ftruncate(fd, (off_t)PIECE(1)) == 0);
   return fd;
 }
 /* Wakes until somebody was there. So the waiter slept, and nobody has to guess how long it needs to get there. */

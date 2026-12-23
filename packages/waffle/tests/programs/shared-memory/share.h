@@ -11,8 +11,8 @@
 #define PROCESSES 3
 
 static int named(size_t pages) {
-  int fd = shm_open(NAME, O_RDWR | O_CREAT | O_EXCL, 0600);
-  MUST(fd >= 0 && ftruncate(fd, (off_t)PIECE(pages)) == 0);
+  int fd = named_file(NAME);
+  MUST(ftruncate(fd, (off_t)PIECE(pages)) == 0);
   return fd;
 }
 /* The process opens it by itself and has nothing from its parent. */

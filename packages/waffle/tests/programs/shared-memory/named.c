@@ -6,11 +6,6 @@
 
 #include "pieces.h"
 
-static int make(const char *name) {
-  int fd = shm_open(name, O_RDWR | O_CREAT | O_EXCL, 0600);
-  MUST(fd >= 0);
-  return fd;
-}
 static const char *open_as(const char *name, int flags) {
   int fd = shm_open(name, flags, 0600);
   const char *text = outcome(fd >= 0);
@@ -19,8 +14,8 @@ static const char *open_as(const char *name, int flags) {
 }
 
 static void flags(void) {
-  printf("one that is not there: %s\n", open_as("/piece", O_RDWR));
-  int fd = make("/piece");
+  printf("one that is not there: %s\n", open_as("/nobody", O_RDWR));
+  int fd = named_file("/piece");
   printf("closes at exec: %d\n", (fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
   printf("a new one where one is: %s\n", open_as("/piece", O_RDWR | O_CREAT | O_EXCL));
   printf("that one or a new one: %s\n", open_as("/piece", O_RDWR | O_CREAT));
@@ -49,13 +44,13 @@ static void names(void) {
 }
 
 static void removed(void) {
-  int old = make("/piece");
+  int old = named_file("/piece");
   MUST(ftruncate(old, (off_t)PIECE(1)) == 0);
   char *mapped = SHARED(old, 1);
   strcpy(mapped, "old");
   MUST(shm_unlink("/piece") == 0);
   printf("the name is gone: %s\n", open_as("/piece", O_RDWR));
-  int fresh = make("/piece");
+  int fresh = named_file("/piece");
   MUST(ftruncate(fresh, (off_t)PIECE(1)) == 0);
   printf("a new one is empty: %s\n", bytes_at(fresh, 0, 3));
   MUST(pwrite(fresh, "new", 3, 0) == 3);
@@ -65,6 +60,7 @@ static void removed(void) {
 
 static void may(void) {
   umask(022);
+  shm_unlink("/piece");
   int fd = shm_open("/piece", O_RDWR | O_CREAT | O_EXCL, 0666);
   struct stat about;
   MUST(fd >= 0 && fstat(fd, &about) == 0);
