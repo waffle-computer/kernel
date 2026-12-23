@@ -13,12 +13,12 @@ import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
-const LIMIT_MS = 120_000
+const LIMIT_MS = 60_000
 /** A Worker sleeps for a second at the most before it looks again. The rest is for a slow computer. */
 const LONGEST_PAUSE_MS = 5000
 const ASLEEP_MS = 30_000
 /** Only in some rounds a Worker falls asleep at the wrong moment. */
-const ROUNDS = 8
+const ROUNDS = 16
 const SLEEPERS = 3
 const JAVASCRIPT = "text/javascript"
 

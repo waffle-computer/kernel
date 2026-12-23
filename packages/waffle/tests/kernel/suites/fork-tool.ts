@@ -66,15 +66,16 @@ class ToolPage {
   requests = 0
   /** The server doesn't have this one. */
   missing: string | undefined
-  private constructor(readonly page: KernelPage) {}
+  page!: KernelPage
   static async open(run: TestRun): Promise<ToolPage> {
+    const opened = new ToolPage()
     const respond = (path: string): Response | Promise<Response> | undefined => {
       if (path === opened.missing) return new Response("", { status: NOT_FOUND })
       if (path !== TOOL) return undefined
       opened.requests++
       return opened.answers.shift()?.()
     }
-    const opened: ToolPage = new ToolPage(await KernelPage.open(run, { respond }))
+    opened.page = await KernelPage.open(run, { respond })
     return opened
   }
   /** A fresh page, which gets these answers before it gets the tool. */

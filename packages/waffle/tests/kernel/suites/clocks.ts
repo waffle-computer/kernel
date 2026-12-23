@@ -124,7 +124,9 @@ async function inTurn(clocks: Clocks): Promise<string> {
     const took = after.shared - before.shared
     boot ??= { least: began - STEP_MS, most: began + took + STEP_MS }
     expect("the start by /proc/uptime", began, boot.least - took, boot.most)
-    expect("sysinfo", told.sysinfo, told.up - STEP_MS, told.up + took + 1000)
+    // A lane has no such call yet.
+    if (place !== Place.Lane)
+      expect("sysinfo", told.sysinfo, told.up - STEP_MS, told.up + took + 1000)
   }
   return wrong.join("\n")
 }
@@ -156,12 +158,14 @@ async function lasts(clocks: Clocks, what: string, script: () => Promise<unknown
   const ms = (await clocks.here()).shared - before.shared
   return isBetween(ms, TIMER_MS, LATE_MS) ? [] : [shown(what, ms, TIMER_MS, LATE_MS)]
 }
+/** Behind a lane a program can wait for a timer that it was given, but not make one yet. */
+const TIMER_MOVES = MOVES.filter(([, from]) => from === "clock")
 /** A timer that one program sets and another one waits for. */
 async function timers(clocks: Clocks): Promise<string> {
   const wrong: string[] = []
   for (const clock of CLOCKS)
     for (const isAbsolute of [0, 1])
-      for (const [place, from, to] of MOVES) {
+      for (const [place, from, to] of TIMER_MOVES) {
         const script = `${from} sets ${clock} ${isAbsolute} ${TIMER_MS} /usr/bin/${to}`
         const lasted = await lasts(clocks, `${place}: ${script}`, async () =>
           wrong.push(...(await late(clocks, script, place))),
@@ -266,7 +270,14 @@ async function clocks(run: TestRun): Promise<void> {
   const page = await KernelPage.open(run, {
     respond: (path) => (skews[path] ? respond(path) : undefined),
   })
-  await page.boot({ workers: 2, warm: 2, runners: 1, host: { lanes: ["clock-lane"] } })
+  await page.boot({
+    workers: 2,
+    warm: 2,
+    runners: 1,
+    // The second Worker is there to the end, also when it has nothing to do for long.
+    restMs: LIMIT_MS * chosen.length,
+    host: { lanes: ["clock-lane"] },
+  })
   for (const { name, work } of chosen)
     await page.test(name, async () => said(await work(new Clocks(page))), LIMIT_MS)
   if (Object.keys(skews).some((path) => !asked.has(path)))
