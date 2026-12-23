@@ -5,13 +5,17 @@ import {
   type SiteStorage,
   VolumeFile,
 } from "../../store/disk/disk-file.ts"
-import { holdVolume } from "../../store/disk/disk-watch.ts"
+import { MountOver } from "../../store/disk/disk-loop.ts"
+import { holdVolume, isVolumeTaken } from "../../store/disk/disk-watch.ts"
 import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
 import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
 import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
+import { FileState } from "../core.ts"
 import { Busy, type Patience, type TellStage } from "./disk-messages.ts"
 import { DiskRefusal, detailOf } from "./disk-trouble.ts"
 
+/** A page that comes back waits so long for one that is hidden in the same moment and lets go. */
+const RETURN_MS = 1000
 const HANDOFF_LOOK_MS = 20
 /** What browsers say of a file that another handle has open. WebKit has only the second one for that. */
 const HELD: readonly string[] = ["NoModificationAllowedError", "InvalidStateError"]
@@ -23,21 +27,25 @@ const nameOf = (error: unknown): string => String((error as Partial<Error> | und
 export interface VolumeLock {
   /** Until this Worker has it. The signal ends the wait. */
   take(signal: AbortSignal): Promise<GiveBack>
+  /** Whether anybody has it. */
+  isTaken(): Promise<boolean>
   /** Something that the browser answers after it has given out what was free. */
   answered(): Promise<unknown>
 }
 /** The browser answers questions about locks in their order. So nobody else has the lock, or this comes first. */
 export const lockOf = (name: string): VolumeLock => ({
   take: (signal) => holdVolume(name, signal),
+  isTaken: () => isVolumeTaken(name),
   answered: () => isTaken(navigator.locks, `asked-${crypto.randomUUID()}`),
 })
 
 /** Waits for the volume as long as `patience` says. */
 export async function takeVolume(
   lock: VolumeLock,
-  { onBusy, reloadGraceMs }: Omit<Patience, "handoffTimeoutMs">,
+  patience: Omit<Patience, "handoffTimeoutMs">,
   tellStage: TellStage,
 ): Promise<GiveBack> {
+  const { onBusy, reloadGraceMs } = patience
   const late = new AbortController()
   const taking = lock.take(late.signal)
   // It counts once it is waited for.
@@ -51,12 +59,31 @@ export async function takeVolume(
     return await taking
   } catch (error) {
     if (!late.signal.aborted) throw error
-    throw new DiskRefusal({
-      code: Code.WorkspaceBusy,
-      message: "Workspace is open in another owner",
-    })
   } finally {
     clearTimeout(timer)
+  }
+  // The time is also over when the browser had stopped this page for a while.
+  if (!(await lock.isTaken())) return takeVolume(lock, patience, tellStage)
+  throw new DiskRefusal({
+    code: Code.WorkspaceBusy,
+    message: "Workspace is open in another owner",
+  })
+}
+
+/**
+ * Who has the volume now may keep it for as long as a person looks at it. This page's programs would stand still all that time,
+ * so the volume is lost for them, as on today's kernel.
+ */
+export async function takeAgain(name: string): Promise<GiveBack> {
+  try {
+    return await takeVolume(
+      lockOf(name),
+      { onBusy: Busy.Error, reloadGraceMs: RETURN_MS },
+      () => {},
+    )
+  } catch (error) {
+    if (!(error instanceof DiskRefusal)) throw error
+    throw new MountOver(FileState.CHANGED, "another owner has the volume")
   }
 }
 

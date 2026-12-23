@@ -1,0 +1,156 @@
+/** How a disk Worker comes by a volume that somebody else may still have. */
+import { expect, test } from "bun:test"
+import {
+  HandoffStorage,
+  openOwn,
+  takeVolume,
+  type VolumeLock,
+} from "../../../../kernel/page/disk-open.ts"
+import { DiskRefusal } from "../../../../kernel/page/disk-trouble.ts"
+import type { DiskFile, Directory, SiteStorage } from "../../../../store/disk/disk-file.ts"
+import { MemoryFile } from "../../../store/memory-file.ts"
+
+const NEVER = 60_000
+const SOON = 5
+const giveBack = (): Promise<void> => Promise.resolve()
+const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
+  work.then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+const codeOf = async (work: Promise<unknown>): Promise<unknown> => {
+  const reason = await reasonOf(work)
+  return reason instanceof DiskRefusal ? reason.trouble.code : reason
+}
+
+/** Somebody has it until `release`. */
+function lockThatIsTaken(isTaken = true): VolumeLock & { release(): void } {
+  const free = Promise.withResolvers<() => Promise<void>>()
+  if (!isTaken) free.resolve(giveBack)
+  return {
+    take(signal) {
+      signal.addEventListener("abort", () => free.reject(signal.reason))
+      return free.promise
+    },
+    isTaken: () => Promise.resolve(isTaken),
+    answered: () => Bun.sleep(0),
+    release: () => free.resolve(giveBack),
+  }
+}
+function toldStages(): { readonly told: string[]; readonly tell: (stage: string) => void } {
+  const told: string[] = []
+  return { told, tell: (stage) => told.push(stage) }
+}
+
+test("a free volume is taken, and nobody is told of a wait", async () => {
+  const { told, tell } = toldStages()
+  const patience = { onBusy: "error", reloadGraceMs: NEVER } as const
+  expect(await takeVolume(lockThatIsTaken(false), patience, tell)).toBe(giveBack)
+  expect(told).toEqual([])
+})
+test("one that somebody has is refused at once, or after the time that a reload takes", async () => {
+  const { told, tell } = toldStages()
+  const refuse = (reloadGraceMs: number): Promise<unknown> =>
+    codeOf(takeVolume(lockThatIsTaken(), { onBusy: "error", reloadGraceMs }, tell))
+  expect(await refuse(0)).toBe("WORKSPACE_BUSY")
+  expect(told).toEqual([])
+  expect(await refuse(SOON)).toBe("WORKSPACE_BUSY")
+  expect(told).toEqual(["lock-waiting"])
+})
+test.each([
+  { onBusy: "wait", reloadGraceMs: 0 },
+  { onBusy: "error", reloadGraceMs: NEVER },
+] as const)("%p waits until its owner is gone", async (patience) => {
+  const { told, tell } = toldStages()
+  const lock = lockThatIsTaken()
+  const taking = takeVolume(lock, patience, tell)
+  await Bun.sleep(SOON)
+  expect(told).toEqual(["lock-waiting"])
+  lock.release()
+  expect(await taking).toBe(giveBack)
+})
+
+test("a volume that became free while the page stood still is not refused", async () => {
+  // The browser runs the timer first, and only then gives out the lock.
+  const taken = lockThatIsTaken()
+  const free = lockThatIsTaken(false)
+  let asked = 0
+  const lock: VolumeLock = {
+    take: (signal) => (asked++ === 0 ? taken : free).take(signal),
+    isTaken: () => Promise.resolve(false),
+    answered: taken.answered,
+  }
+  const patience = { onBusy: "error", reloadGraceMs: SOON } as const
+  expect(await takeVolume(lock, patience, () => {})).toBe(giveBack)
+})
+
+class Named extends Error {
+  constructor(override readonly name: string) {
+    super(`browser says ${name}`)
+  }
+}
+/** The browser's storage, with one folder. `refusals` are what it says before it opens a file. */
+class Site implements SiteStorage, Directory {
+  readonly names: string[] = []
+  opened = 0
+  listingFails: Error | undefined
+  constructor(readonly refusals: string[] = []) {}
+
+  getDirectory(): Promise<Directory> {
+    return Promise.resolve(this)
+  }
+  isSameEntry(other: Directory): Promise<boolean> {
+    return Promise.resolve(other === this)
+  }
+  async *keys(): AsyncIterable<string> {
+    if (this.listingFails) throw this.listingFails
+    yield* this.names
+  }
+  getFileHandle(name: string): Promise<{ createSyncAccessHandle(): Promise<DiskFile> }> {
+    if (!this.names.includes(name)) this.names.push(name)
+    return Promise.resolve({ createSyncAccessHandle: () => this.openFile() })
+  }
+  private openFile(): Promise<DiskFile> {
+    const refusal = this.refusals.shift()
+    if (refusal !== undefined) return Promise.reject(new Named(refusal))
+    this.opened++
+    return Promise.resolve(new MemoryFile())
+  }
+}
+const HELD = "NoModificationAllowedError"
+const patient = (handoffTimeoutMs: number) =>
+  ({ onBusy: "error", reloadGraceMs: 0, handoffTimeoutMs }) as const
+const openIn = (site: SiteStorage, handoffMs: number, tell: (stage: string) => void) =>
+  openOwn("one", patient(handoffMs), tell, lockThatIsTaken(false), site)
+
+test("a file that its last owner has for a moment longer is waited for, and that is told once", async () => {
+  const { told, tell } = toldStages()
+  // WebKit has only the second word for it.
+  const site = new Site([HELD, HELD, "InvalidStateError"])
+  const { file } = await openIn(site, NEVER, tell)
+  expect(told).toEqual(["lock-acquired", "storage-handoff"])
+  expect(site.opened).toBe(1)
+  expect(file.getSize()).toBe(0)
+})
+test("a file that stays taken ends the start, with the browser's own word", async () => {
+  const site = new Site(Array.from({ length: 1000 }, () => HELD))
+  const reason = await reasonOf(openIn(site, SOON, () => {}))
+  expect(reason).toBeInstanceOf(DiskRefusal)
+  const { code, detail } = (reason as DiskRefusal).trouble
+  expect(code).toBe("STORAGE_HANDOFF_TIMEOUT")
+  expect(detail).toEqual({ name: HELD, message: `browser says ${HELD}`, file: site.names[0]! })
+})
+test("once the volume is open, a file that is taken is an error like any other", async () => {
+  const site = new Site([HELD])
+  const storage = new HandoffStorage(site, 0, () => {})
+  storage.started()
+  const entry = await (await storage.getDirectory()).getFileHandle("one")
+  expect((await reasonOf(entry.createSyncAccessHandle())) as Error).toMatchObject({ name: HELD })
+})
+test("a browser without this storage, and one that lost track of it, are told apart", async () => {
+  const none: SiteStorage = { getDirectory: () => Promise.reject(new Named("SecurityError")) }
+  expect(await codeOf(openIn(none, 0, () => {}))).toBe("STORAGE_UNAVAILABLE")
+  const lost = new Site()
+  lost.listingFails = new Named("InvalidStateError")
+  expect(await codeOf(openIn(lost, 0, () => {}))).toBe("STORAGE_RESTART_REQUIRED")
+})

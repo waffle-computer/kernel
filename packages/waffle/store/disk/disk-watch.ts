@@ -1,6 +1,6 @@
 import { doubtFile } from "./disk-hold.ts"
 import { loseDisk, type Layout } from "../../kernel/core.ts"
-import { type GiveBack, holdLock, whenReleased } from "./web-locks.ts"
+import { type GiveBack, holdLock, isTaken, whenReleased } from "./web-locks.ts"
 
 const volumeLock = (volume: string): string => `volume:${volume}`
 /** The Web Lock that a disk Worker holds as long as it lives. `life` is a random text that the page has given it. */
@@ -16,6 +16,8 @@ export const holdLife = async (life: string): Promise<void> =>
 /** Whoever has a volume's file open holds this. It keeps a second owner out. */
 export const holdVolume = (volume: string, signal?: AbortSignal): Promise<GiveBack> =>
   holdLock(navigator.locks, volumeLock(volume), signal)
+export const isVolumeTaken = (volume: string): Promise<boolean> =>
+  isTaken(navigator.locks, volumeLock(volume))
 
 /**
  * For the page, or any Worker that never blocks: wait in line behind disk Worker `disk`. Start it once that Worker is
