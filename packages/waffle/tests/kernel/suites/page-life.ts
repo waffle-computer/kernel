@@ -8,7 +8,8 @@ import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun, Work } from "../runner/test-run.ts"
 
 const READY = "life"
-const LIMIT_MS = 60_000
+/** Chromium with a broken storage takes many seconds for each answer. */
+const LIMIT_MS = 2 * MINUTE_MS
 const PROGRAMS = "/worker.js"
 const DISK = "/disk-worker.js"
 const MANIFEST = "/programs/manifest.json"
@@ -165,21 +166,32 @@ async function otherGoes({ run, tab }: Bench): Promise<void> {
     return tab.evaluate(isOtherGone, undefined)
   }, "a closed page that the browser has forgotten")
 }
-/** Chromium before 161 can lose the storage of a site when somebody still uses a folder from before a clear. */
-async function storageIsBroken({ run, tab }: Bench): Promise<string | undefined> {
-  await tab.evaluate(clearWithLateFile, `/${CLEAR}`)
-  await tab.reload()
-  const isBroken = (await tab.evaluate(trouble, undefined)) !== undefined
-  if (!isBroken) run.note(`${run.version} keeps its storage after a clear`)
-  const first = await tab.evaluate(begin, SAVED)
-  await tab.evaluate(end, undefined)
-  if (isBroken) {
-    await tab.evaluate((path: string) => fetch(path).then(() => {}), `/${CLEAR}`)
+/** The browser may take seconds to say that a site's storage is broken. The start itself must not wait for anybody then. */
+const AFTER_CLEAR = { ...SAVED, workspaceOwnership: { handoffTimeoutMs: 10 * MINUTE_MS } }
+const clear = (path: string): Promise<void> => fetch(path).then(() => {})
+/** Chromium before 161 can lose the storage of a site when somebody still uses it during a clear. */
+const storageMayBreak =
+  (clearIt: (tab: TestPage) => Promise<unknown>) =>
+  async ({ run, tab }: Bench): Promise<string | undefined> => {
+    await clearIt(tab)
     await tab.reload()
+    const first = await tab.evaluate(begin, AFTER_CLEAR)
+    await tab.evaluate(end, undefined)
+    const isBroken = first !== undefined && (await tab.evaluate(trouble, undefined)) !== undefined
+    if (!isBroken) return unlike(first, undefined)
+    run.note(`${run.version} lost the site's storage in a clear`)
+    await tab.evaluate(clear, `/${CLEAR}`)
+    await tab.reload()
+    const second = await tab.evaluate(begin, AFTER_CLEAR)
+    await tab.evaluate(end, undefined)
+    return unlike([first, second], [RESTART, undefined])
   }
-  const second = await tab.evaluate(begin, SAVED)
-  await tab.evaluate(end, undefined)
-  return unlike([first, second], [isBroken ? RESTART : undefined, undefined])
+const clearWithOldFolder = (tab: TestPage): Promise<unknown> =>
+  tab.evaluate(clearWithLateFile, `/${CLEAR}`)
+async function clearWhileOpen(tab: TestPage): Promise<void> {
+  await tab.evaluate(begin, SAVED)
+  await tab.evaluate(say, "echo old >/work/file; sync")
+  await tab.evaluate(clear, `/${CLEAR}`)
 }
 
 interface LifeCase {
@@ -199,7 +211,14 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
     { name: "a program is killed while the second Worker doesn't come", work: secondIsHeld },
     { name: "a second Worker that fails once is asked for again", work: secondFailsOnce },
     { name: "a closed page goes from memory, with a program that slept", work: otherGoes },
-    { name: "the browser's storage is broken after a clear", work: storageIsBroken },
+    {
+      name: "a start after a clear in which somebody used an old folder",
+      work: storageMayBreak(clearWithOldFolder),
+    },
+    {
+      name: "a start after a clear while the volume was open",
+      work: storageMayBreak(clearWhileOpen),
+    },
   )
 
 async function pageLife(run: TestRun): Promise<void> {
