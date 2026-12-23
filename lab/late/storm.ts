@@ -1,9 +1,9 @@
 /** Programs in many Workers read files that come late, while files are replaced, downloads fail and Workers are ended. */
 import type { Result } from "../combined/driver.ts"
-import { HOME } from "../combined/kernel/layout.ts"
+import { HOME } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import type { System } from "../combined/page.ts"
 import { auditStore } from "./audit-store.ts"
-import { Errno } from "../files/src/store.ts"
+import { Errno } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
 import { pause, type Shelf } from "./cases.ts"
 
 const PATHS = 6

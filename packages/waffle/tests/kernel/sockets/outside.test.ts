@@ -146,3 +146,36 @@ test("a connection leaves through the way that its program was given, and throug
   expect(used.toSorted()).toEqual(["first to 192.0.2.7", "second to 192.0.2.7"])
   await outside.stop()
 })
+
+test("a gateway whose name server could not be loaded fails, and the next one loads it", async () => {
+  const outcomes = [new TypeError("Failed to fetch dynamically imported module"), undefined]
+  let loads = 0
+  const outside = await Outside.start(world().page, async () => {
+    const failure = outcomes[loads++]
+    if (failure) throw failure
+    return import("../../../kernel/sockets/names.ts")
+  })
+  const way = { resolve: () => Promise.reject(new Error("nobody asks")) }
+  await expect(outside.gateway(way)).rejects.toThrow("Failed to fetch")
+  expect(await outside.gateway(way)).toBeGreaterThan(0)
+  expect(await outside.gateway(way)).toBeGreaterThan(0)
+  expect(loads).toBe(2)
+  await outside.stop()
+})
+
+test("a name server that finds its port taken gives its sockets back, and the next gateway has it", async () => {
+  const { page, one } = world()
+  const { sockets } = addedTo(one)
+  const program = one.createHost(0)
+  const taken = one.file(
+    program,
+    sockets.open(program, Domain.INET4, SocketType.STREAM, true, true),
+  )
+  expect(sockets.bind(taken, { ...newAddress(), port: DNS_PORT })).toBe(0)
+  const outside = await Outside.start(page)
+  const way = { resolve: () => Promise.reject(new Error("nobody asks")) }
+  await expect(outside.gateway(way)).rejects.toThrow(`errno ${NetErrno.ADDRINUSE}`)
+  one.end(program, 0)
+  expect(await outside.gateway(way)).toBeGreaterThan(0)
+  await outside.stop()
+})

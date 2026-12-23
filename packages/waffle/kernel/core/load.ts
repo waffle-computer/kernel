@@ -1,5 +1,5 @@
 /** Gets the modules of the core ready for a kernel of a certain size. */
-import type { KernelLayout } from "../../../../lab/combined/kernel/memory.ts"
+import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { type CoreModules, MODULES } from "./core.ts"
 import { newTables } from "./tables.ts"
 

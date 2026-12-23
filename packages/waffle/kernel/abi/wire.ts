@@ -1,7 +1,10 @@
 /** Preview 1 and `runtime_*` numbers, and the few encoders every kernel shares. See docs/host-abi.md. */
 import { TIME_NOW } from "../../store/time.ts"
 export * from "../../core/control/errno.ts"
-export { FT_CHAR, FT_DIR, FT_FILE, FT_SYMLINK, FT_UNKNOWN } from "../../core/wasi/preview1-flags.ts"
+export { FT_CHAR, FT_DIR, FT_FILE, FT_UNKNOWN } from "../../core/wasi/preview1-flags.ts"
+
+/** Preview 1's file type `symbolic_link`. */
+export const FT_SYMLINK = 7
 
 /** `path_open_mode` oflags: Preview 1's four, then the private ones. */
 export enum Open {

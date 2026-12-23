@@ -4,7 +4,7 @@
  * share what every case compiles. `RUSTFLAGS_ADDED` tries another option of the compiler on all of them.
  */
 import { appendFileSync, cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
-import { join, resolve } from "node:path"
+import { basename, join, resolve } from "node:path"
 import { compile, KERNEL } from "../../../scripts/build-kernel.ts"
 import { finishModule } from "../../../scripts/kernel-module.ts"
 import { SCRATCH } from "../places.ts"
@@ -67,7 +67,7 @@ process.on("exit", () => rmSync(scratch, { recursive: true }))
 process.env.CARGO_TARGET_DIR ??= join(scratch, "target")
 cpSync(join(repository, CRATES), join(scratch, CRATES), {
   recursive: true,
-  filter: (path) => !path.startsWith(join(repository, CRATES, "target")),
+  filter: (path) => basename(path) !== "target",
 })
 cpSync(join(repository, "rust-toolchain.toml"), join(scratch, "rust-toolchain.toml"))
 const added = process.env.RUSTFLAGS_ADDED

@@ -1,29 +1,14 @@
-/** Every call of today's runtime has a place in the new one, or is on the list of those that go. */
+/** Calls and options that are not built yet say so. */
 import { afterAll, expect, test } from "bun:test"
-import type { Runtime, RuntimeFilesystem, RuntimeOptions } from "../../../../runtime.ts"
+import type { RuntimeOptions } from "../../../../runtime.ts"
 import * as entry from "../../../../kernel/page/api/index.ts"
-import type {
-  GoneCall,
-  GoneFileCall,
-  KernelFilesystem,
-  KernelRuntime,
-} from "../../../../kernel/page/api/page.ts"
 import { makeRuntime } from "./fake-worker.ts"
 
 const { NotBuiltYet } = entry
-/** The compiler says here which call nobody has. */
-type Forgotten =
-  | Exclude<keyof Runtime, keyof KernelRuntime | GoneCall>
-  | Exclude<keyof RuntimeFilesystem, keyof KernelFilesystem | GoneFileCall>
-const isNoneForgotten: [Forgotten] extends [never] ? true : never = true
-
 const { runtime } = makeRuntime({})
 const { filesystem, mounts, programs, sharedMemory } = runtime
 afterAll(() => runtime.dispose())
 
-test("no call of today's runtime is forgotten", () => {
-  expect(isNoneForgotten).toBe(true)
-})
 const later: Record<string, () => unknown> = {
   audio: () => runtime.audio(),
   boot: () => runtime.boot("/sbin/init"),

@@ -1,5 +1,5 @@
 /** The Rust module in one Worker, and the small module beside each program that calls it. */
-import type { KernelLayout } from "../../../../lab/combined/kernel/memory.ts"
+import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { TABLES_VERSION } from "../tables-version.ts"
 import { AREA } from "./area.ts"
 import { Answer, Caller } from "./shared-numbers.ts"

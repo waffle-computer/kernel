@@ -1,11 +1,11 @@
 /** A long random run of calls, through the kernel and the model. Results, the program's memory and what the tables say must be the same. */
-import { GONE } from "../../abi/calls.ts"
-import { EFAULT, EINVAL, Open } from "../../abi/wire.ts"
-import { FileType, ROOT_INO } from "../../files/src/store.ts"
-import { FileSystem } from "../devices.ts"
-import { P } from "../kernel/layout.ts"
+import { GONE } from "../../../packages/waffle/kernel/core-ts/abi/calls.ts"
+import { EFAULT, EINVAL, Open } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
+import { FileType, ROOT_INO } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
+import { FileSystem } from "../../../packages/waffle/kernel/core-ts/combined/devices.ts"
+import { P } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import { Match } from "./compare.ts"
-import { FOLLOW, MASK_BYTES, STAT_BYTES, StatHas } from "./five.ts"
+import { FOLLOW, MASK_BYTES, STAT_BYTES, StatHas } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
 import { Model, type Node, type Process } from "./model.ts"
 import { AT_CWD, broken, clock, type Furnished, furnish, LONG, makeWorld, maskIn, newTask, USERS, type World } from "./world.ts"
 

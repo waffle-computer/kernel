@@ -3,9 +3,8 @@ import { unpack, unpackState } from "../../../../kernel/worker/hand-over.ts"
 import type { StringBlock } from "../../../../kernel/abi/calls.ts"
 import { addedTo } from "../../../../kernel/core-install.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
-import type { KernelRuntime } from "../../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../../kernel/page/api/start.ts"
-import type { RuntimeOptions } from "../../../../runtime.ts"
+import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import {
   exited,
   F,
@@ -157,7 +156,7 @@ function linesOf({ bytes, count }: StringBlock): string[] {
 }
 
 export interface Made {
-  readonly runtime: KernelRuntime
+  readonly runtime: Runtime
   readonly files: Files
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]

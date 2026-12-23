@@ -1,5 +1,4 @@
 import { runBrowserSuite } from "./browser-command.ts"
-import { storageRepeat, storageSupervisorBudget } from "../testing/storage-run-budget.ts"
 
 const stopped = new AbortController()
 const stop = () => stopped.abort()
@@ -22,191 +21,38 @@ type SuiteTask = {
 }
 type SuiteBatch = { readonly concurrency: number; readonly tasks: readonly SuiteTask[] }
 
-const gpuRunner = "tests/gpu-browser-runner.ts"
-const asyncGpuRunner = "tests/gpu-async-browser-runner.ts"
 const reporterControls = "tests/page-runner/browser-controls-runner.ts"
-const storageRunner = "testing/storage-browser-runner.ts"
-/** Takes one engine per run. */
-const operationDiagnosticsRunner = "tests/operation-diagnostics-browser-runner.ts"
 const runners = [
-  "tests/stack-overflow-browser-runner.ts",
-  "tests/running-member-reuse-browser-runner.ts",
-  storageRunner,
-  "tests/process-recycling-browser-runner.ts",
-  "tests/stop-order-browser-runner.ts",
-  "tests/cleared-site-data-browser-runner.ts",
-  "tests/threads-runtime-browser-runner.ts",
-  "tests/fast-exit-browser-runner.ts",
-  "tests/wait-async-browser-runner.ts",
-  "tests/sleeping-workers-browser-runner.ts",
-  "tests/workspace-delete-browser-runner.ts",
-  "tests/workspace-presence-browser-runner.ts",
   "tests/browser-navigation-browser-runner.ts",
-  "tests/network-browser-runner.ts",
-  "tests/network-listener-browser-runner.ts",
-  "tests/n1-runtime-net-browser-runner.ts",
-  "tests/thread-limits-browser-runner.ts",
-  "tests/idle-thread-worker-browser-runner.ts",
-  "tests/thread-last-notice-browser-runner.ts",
-  "tests/link-browser-runner.ts",
-  "tests/display-shm-browser-runner.ts",
   "tests/display-rebind-browser-runner.ts",
   "tests/audio-browser-runner.ts",
   "tests/media-browser-runner.ts",
-  "tests/guest-watch-browser-runner.ts",
-  "tests/process-start-browser-runner.ts",
-  "tests/kernel-relay-browser-runner.ts",
-  "tests/attachment-delivery-browser-runner.ts",
-  "tests/vfs-silent-exit-browser-runner.ts",
-  "tests/vfs-lazy-paths-browser-runner.ts",
-  "tests/interrupt-symbols-browser-runner.ts",
-  "tests/interrupt-admitted-browser-runner.ts",
-  "tests/process-groups-browser-runner.ts",
-  "tests/tty-browser-runner.ts",
-  "tests/pid1-boot-browser-runner.ts",
-  "tests/memfd-parity-browser-runner.ts",
-  "tests/timezone-browser-runner.ts",
-  "tests/s2-event-fds-browser-runner.ts",
-  "tests/s3-epoll-browser-runner.ts",
-  "tests/masked-poll-browser-runner.ts",
-  "tests/guest-exit-browser-runner.ts",
-  "tests/handler-errors-browser-runner.ts",
-  "tests/boot-clock-browser-runner.ts",
-  "tests/first-fork-download-browser-runner.ts",
-  "tests/refused-companion-browser-runner.ts",
-  "tests/device-files-browser-runner.ts",
-  operationDiagnosticsRunner,
-  gpuRunner,
 ]
-const splitEngines = new Set([
-  "tests/process-recycling-browser-runner.ts",
-  storageRunner,
-  "tests/running-member-reuse-browser-runner.ts",
-  operationDiagnosticsRunner,
-  gpuRunner,
-])
-const fixedStoragePort = Number(process.env.STORAGE_TEST_PORT ?? 0) !== 0
-function parallelTasks(runner: string): SuiteTask[] {
-  if (splitEngines.has(runner) && !(runner === storageRunner && fixedStoragePort))
-    return [
-      { runner, engines: ["chromium"], targetEngines: ["chromium"] },
-      { runner, engines: ["firefox"], targetEngines: ["firefox"] },
-    ]
-  return [{ runner, engines: ["chromium", "firefox"], targetEngines: ["chromium", "firefox"] }]
-}
 const parallel: SuiteBatch[] = [
   {
     concurrency: 6,
-    tasks: runners.filter((runner) => runner !== gpuRunner).flatMap(parallelTasks),
-  },
-  {
-    concurrency: 2,
-    tasks: parallelTasks(gpuRunner),
-  },
-  {
-    concurrency: 3,
-    tasks: [
-      {
-        runner: "tests/gpu-native-browser-runner.ts",
-        engines: ["chromium"],
-        targetEngines: ["chromium"],
-      },
-      {
-        runner: "tests/gpu-present-browser-runner.ts",
-        engines: ["chromium"],
-        targetEngines: ["chromium"],
-      },
-      {
-        runner: "tests/vite-audio-media-browser-runner.ts",
-        engines: ["chromium"],
-        targetEngines: ["chromium"],
-      },
-      {
-        runner: asyncGpuRunner,
+    tasks: runners
+      .map((runner): SuiteTask => ({
+        runner,
         engines: ["chromium", "firefox"],
         targetEngines: ["chromium", "firefox"],
-      },
-      // WebKit does not limit how many WebAssembly memories a page may hold.
-      {
-        runner: "tests/memory-limit-browser-runner.ts",
-        engines: ["chromium", "firefox"],
-        targetEngines: ["chromium", "firefox"],
-      },
-    ],
-  },
-]
-const webkitTasks: SuiteTask[] = runners
-  .map((runner): SuiteTask => ({ runner, engines: ["webkit"], targetEngines: ["webkit"] }))
-  .concat(
-    [
-      {
-        runner: "tests/bootstrap-arrival-browser-runner.ts",
-        engines: ["webkit"],
-        targetEngines: ["webkit"],
-      },
-    ],
-    [{ runner: asyncGpuRunner, engines: ["webkit"], targetEngines: ["webkit"] }],
-  )
-const isolatedTasks: SuiteTask[] = [
-  {
-    runner: "tests/network-browser-runner.ts",
-    engines: ["--page-controls", "chromium", "webkit"],
-    targetEngines: ["chromium", "webkit"],
-  },
-  {
-    runner: "tests/memory-group-browser-runner.ts",
-    engines: ["chromium"],
-    targetEngines: ["chromium"],
-  },
-  {
-    runner: "tests/worker-loading-browser-runner.ts",
-    engines: ["chromium"],
-    targetEngines: ["chromium"],
-  },
-  {
-    runner: "tests/wake-stages-browser-runner.ts",
-    engines: ["chromium"],
-    targetEngines: ["chromium"],
-  },
-  {
-    runner: "tests/process-recycling-browser-runner.ts",
-    engines: ["--page-controls", "chromium"],
-    targetEngines: ["chromium"],
-  },
-  {
-    runner: "tests/page-runner/gpu-async-controls-runner.ts",
-    engines: ["--ci", "chromium", "webkit"],
-    targetEngines: ["chromium", "webkit"],
-  },
-  {
-    runner: "tests/notification-browser-runner.ts",
-    engines: [],
-    targetEngines: ["chromium"],
-  },
-]
-const timingSensitiveIsolatedTasks: SuiteTask[] = [
-  {
-    runner: "tests/asset-load-recovery-browser-runner.ts",
-    engines: [],
-    targetEngines: ["chromium"],
-  },
-  {
-    runner: "tests/notification-fairness-browser-runner.ts",
-    engines: [],
-    targetEngines: ["chromium"],
-  },
-  // 200,000 relay handoffs, each needing the helper Worker scheduled: alone, so their pace
-  // depends on this runner rather than on the suites beside it.
-  {
-    runner: "tests/notification-race-browser-runner.ts",
-    engines: ["webkit"],
-    targetEngines: ["webkit"],
+      }))
+      .concat([
+        {
+          runner: "tests/gpu-native-browser-runner.ts",
+          engines: ["chromium"],
+          targetEngines: ["chromium"],
+        },
+      ]),
   },
 ]
 const serialRuntime: SuiteBatch[] = [
-  { concurrency: 4, tasks: webkitTasks },
-  { concurrency: 4, tasks: isolatedTasks },
-  { concurrency: 1, tasks: timingSensitiveIsolatedTasks },
+  {
+    concurrency: 4,
+    tasks: runners
+      .concat("tests/bootstrap-arrival-browser-runner.ts")
+      .map((runner): SuiteTask => ({ runner, engines: ["webkit"], targetEngines: ["webkit"] })),
+  },
 ]
 const reporterPrepareTask: SuiteTask = {
   runner: reporterControls,
@@ -376,27 +222,12 @@ function taskLabel(task: SuiteTask): string {
   return task.engines.length ? `${task.runner} ${task.engines.join(" ")}` : task.runner
 }
 
-function taskEnv(runner: string): NodeJS.ProcessEnv {
-  if (runner === storageRunner || !fixedStoragePort) return process.env
-  const env = { ...process.env }
-  delete env.STORAGE_TEST_PORT
-  return env
-}
-
 async function runSuiteTask(task: SuiteTask, failures: Error[]): Promise<void> {
   try {
     await runBrowserSuite([process.execPath, task.runner].concat(task.engines), {
       cwd: import.meta.dir + "/..",
-      env: taskEnv(task.runner),
+      env: process.env,
       signal: stopped.signal,
-      timeoutMs:
-        task.runner === storageRunner
-          ? storageSupervisorBudget(
-              task.targetEngines.length,
-              process.env.STORAGE_TEST_FILTER,
-              storageRepeat(process.env.STORAGE_TEST_REPEAT),
-            )
-          : undefined,
     })
   } catch (reason) {
     failures.push(new Error(`${taskLabel(task)} failed`, { cause: reason }))

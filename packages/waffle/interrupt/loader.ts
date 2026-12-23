@@ -6,7 +6,7 @@ import {
   type InterruptCompileOptions,
 } from "./loader-internal.js"
 
-export { admittedModuleDiagnostics, InterruptModuleCache, type InterruptCompileOptions }
+export { admittedModuleDiagnostics, InterruptModuleCache }
 
 /** Called through the existing lazy loader import, not on the synchronous spawn path. */
 export function compileInterruptible(

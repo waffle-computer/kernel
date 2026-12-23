@@ -11,7 +11,7 @@
  */
 import { AREA, KEPT } from "../kernel/core/area.ts"
 import { Answer, Caller, Step } from "../kernel/core/shared-numbers.ts"
-import { LIBC_CANCEL } from "../../../lab/combined/calls.ts"
+import { LIBC_CANCEL } from "../kernel/core-ts/combined/calls.ts"
 import {
   DupFlag,
   FOLLOW,
@@ -19,10 +19,10 @@ import {
   NO_DISPATCH,
   STAT_BYTES,
   StatHas,
-} from "../../../lab/combined/core/five.ts"
-import { Device, FileSystem } from "../../../lab/combined/devices.ts"
-import { CONTINUED, SENT, STOPPED } from "../../../lab/combined/kernel/child-status.ts"
-import { INIT_PID, Over } from "../../../lab/combined/kernel/first.ts"
+} from "../kernel/core-ts/combined/core/five.ts"
+import { Device, FileSystem } from "../kernel/core-ts/combined/devices.ts"
+import { CONTINUED, SENT, STOPPED } from "../kernel/core-ts/combined/kernel/child-status.ts"
+import { INIT_PID, Over } from "../kernel/core-ts/combined/kernel/first.ts"
 import {
   Disposition,
   MaskChange,
@@ -31,22 +31,32 @@ import {
   WaitEvent,
   WaitFor,
   WaitResult,
-} from "../../../lab/combined/kernel/kernel.ts"
-import * as kernel from "../../../lab/combined/kernel/layout.ts"
-import { FIRST_PROCESS_LOAD } from "../../../lab/combined/kernel/memory.ts"
-import * as store from "../../../lab/files/src/shared/layout.ts"
-import { May } from "../../../lab/files/src/shared/lookup.ts"
-import { Mix } from "../../../lab/files/src/shared/name-hash.ts"
-import { Change } from "../../../lab/files/src/shared/witness.ts"
-import { FileType, OpenFlag, ROOT_INO, Errno as StoreErrno } from "../../../lab/files/src/store.ts"
-import { C as Command } from "../../../lab/late/commands.ts"
-import { L as Line } from "../../../lab/terminals/kernel/line.ts"
-import { LockErrno, LockKind, LockMode } from "../../../lab/terminals/kernel/locks.ts"
-import * as rows from "../../../lab/terminals/kernel/rows.ts"
-import { NetErrno, Shut, SocketState, SocketType } from "../../../lab/terminals/kernel/sockets.ts"
-import { Cc, Ioctl, TermiosWord } from "../../../lab/terminals/kernel/termios.ts"
-import { Master, Y as TerminalMore } from "../../../lab/terminals/kernel/tty.ts"
-import { InotifyState } from "../../../lab/terminals/kernel/watches.ts"
+} from "../kernel/core-ts/combined/kernel/kernel.ts"
+import * as kernel from "../kernel/core-ts/combined/kernel/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../kernel/core-ts/combined/kernel/memory.ts"
+import * as store from "../kernel/core-ts/files/src/shared/layout.ts"
+import { May } from "../kernel/core-ts/files/src/shared/lookup.ts"
+import { Mix } from "../kernel/core-ts/files/src/shared/name-hash.ts"
+import { Change } from "../kernel/core-ts/files/src/shared/witness.ts"
+import {
+  FileType,
+  OpenFlag,
+  ROOT_INO,
+  Errno as StoreErrno,
+} from "../kernel/core-ts/files/src/store.ts"
+import { C as Command } from "../kernel/core-ts/late/commands.ts"
+import { L as Line } from "../kernel/core-ts/terminals/kernel/line.ts"
+import { LockErrno, LockKind, LockMode } from "../kernel/core-ts/terminals/kernel/locks.ts"
+import * as rows from "../kernel/core-ts/terminals/kernel/rows.ts"
+import {
+  NetErrno,
+  Shut,
+  SocketState,
+  SocketType,
+} from "../kernel/core-ts/terminals/kernel/sockets.ts"
+import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termios.ts"
+import { Master, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
+import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import * as wire from "../kernel/abi/wire.ts"
 
 /** The type that the constants have in Rust. */

@@ -1,6 +1,6 @@
 /** What a test lets happen to a Worker in the middle of a call. */
 import { raise } from "../../abi/trap.ts"
-import { Doing, W, WORKER_BASE } from "../kernel/layout.ts"
+import { Doing, W, WORKER_BASE } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 
 export const Mishap = { TRAP: "trap", STUCK: "stuck" } as const
 export type Mishap = (typeof Mishap)[keyof typeof Mishap]

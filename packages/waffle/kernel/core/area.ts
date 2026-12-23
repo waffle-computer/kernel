@@ -1,5 +1,5 @@
 /** What each Worker's instance of the Rust module has to itself in the shared memory, in bytes. No program can reach it. */
-import { MASK_WORDS } from "../../../../lab/combined/kernel/layout.ts"
+import { MASK_WORDS } from "../core-ts/combined/kernel/layout.ts"
 
 const ALIGNED = 64
 /** Workers that run programs. The page and the disk Worker have no instance. */

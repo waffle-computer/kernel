@@ -1,8 +1,8 @@
 // Name resolution through musl's resolver in waffle-sockets.o: it reads /etc/hosts,
 // /etc/services and /etc/resolv.conf, which the kernel synthesizes unless a physical file
 // replaces them, and speaks DNS over UDP and TCP to the kernel forwarder at 127.0.0.1:53, which
-// forwards to the `resolve` egress of the process's record. The test's lab
-// zone (tests/dns-lab.ts) serves a.test, v4.test, who.test, mx.test, big.test, medium.test,
+// forwards to the `resolve` egress of the process's record. The lab
+// zone of its test serves a.test, v4.test, who.test, mx.test, big.test, medium.test,
 // mismatch.test, slow.test and the PTR of 192.0.2.10; every other name is NXDOMAIN.
 #define _GNU_SOURCE
 #include <arpa/inet.h>
@@ -345,7 +345,7 @@ static int address_family(int family) {
 }
 
 /* One row per NAME FAMILY FLAGS triple, FAMILY being 0, 4 or 6 and FLAGS getaddrinfo's ai_flags,
- * for tests/lookup-parity-libc.test.ts to compare with RuntimeNetwork.lookup. */
+ * to compare with RuntimeNetwork.lookup. No test does so on the new kernel yet. */
 static int run_gai(int count, char **triples) {
   for (int i = 0; i + 2 < count; i += 3) {
     int af = address_family(atoi(triples[i + 1]));

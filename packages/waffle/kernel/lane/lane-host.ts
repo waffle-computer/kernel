@@ -32,7 +32,7 @@ import { makePlace, type Program } from "../worker/program.ts"
 import type { SystemImage } from "../late/system-image.ts"
 import { Turns } from "../worker/turns.ts"
 import { Bell, Flag, L, type LaneBuffers, makeLane, Reply, Special, Turn } from "./layout.ts"
-import type { RunnerInit } from "./runner.ts"
+import type { RunnerInit } from "./messages.ts"
 import { ALWAYS, Kind, type Part, SHAPES } from "./shapes.ts"
 
 /** Longest sleep without a break, and the one while a program is being compiled here. */
