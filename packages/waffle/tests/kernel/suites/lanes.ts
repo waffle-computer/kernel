@@ -10,6 +10,7 @@ import {
   CALL_CASES,
   LANE_CASES,
 } from "../../../../../lab/threads/lane/cases.ts"
+import { measureCosts } from "../lane/costs.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
@@ -22,6 +23,10 @@ import { named, runInPage, type Script } from "./script-cases.ts"
 const PLAIN =
   "cat clear cp echo env find grep head ls mkdir rm seq sha256sum sort wc which rg".split(" ")
 const ATTACKS = 20
+/** Files with the same bytes are one program for the kernel, and `costs` has no lane. */
+const OTHER_BYTES = ["-Wl,-z,stack-size=1114112"]
+/** This part runs only when somebody asks for it. */
+const COSTS = "costs"
 /** After each attack the kernel must still work. */
 const ALIVE: Script = ["echo still here; ls /usr/bin | wc -l > /dev/null", "still here\n"]
 interface Part {
@@ -55,13 +60,17 @@ const suite: Suite = {
   engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
-  parts: Object.keys(PARTS),
+  parts: Object.keys(PARTS).concat(COSTS),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
-  guests: () => kernelGuests(...USUAL, "jsguest", "costs", "costs-lane"),
+  guests: () =>
+    kernelGuests(...USUAL, "jsguest", "costs").concat(
+      kernelGuests("costs-lane").map((guest) => ({ ...guest, flags: OTHER_BYTES })),
+    ),
   async run(run: TestRun): Promise<void> {
     const { part } = run.plan
+    if (part === COSTS) return run.plan.wanted.includes(COSTS) ? measureCosts(run) : undefined
     const { lanes, groups } = PARTS[part]!
     await runInPage(run, named(part, groups), async () => {
       const page = await KernelPage.open(run)
