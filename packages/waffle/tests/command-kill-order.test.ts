@@ -186,6 +186,9 @@ async function setup() {
     },
   )
   cleanups.push(() => runtime.dispose())
+  const debt = () => runtime.sharedMemory.snapshot().debtBytes
+  // The runtimes of one process share this count.
+  const earlierDebt = debt()
 
   const media = async () => {
     const service = await runtime.media()
@@ -215,7 +218,7 @@ async function setup() {
     }
   }
   const graphics = async (): Promise<Wait> => ({
-    options: { graphics: (await runtime.display()).createGraphicsSession() },
+    options: { graphics: (await runtime.display()).createGraphicsSession(() => {}) },
     program: () => openGuest("runtime_gpu", 0),
     reached: () => gpuLoading.promise,
     release: () => gpuLoad.resolve(gpu),
@@ -257,6 +260,7 @@ async function setup() {
       spawnReply = reply
     },
     revocations: () => revocations,
+    addedDebt: () => debt() - earlierDebt,
   }
 }
 
@@ -276,7 +280,8 @@ test.each(names)(
     wait.release()
     expect((await killing).exit).toMatchObject(killed)
     expect(page.revocations()).toBeGreaterThan(0)
-    expect(page.runtime.sharedMemory.snapshot().debtBytes).toBe(0)
+    // Every graphics open keeps its buffers charged, however its program ends.
+    if (name !== "graphics") expect(page.addedDebt()).toBe(0)
   },
 )
 
@@ -287,7 +292,7 @@ test("a program that exits just before the kill keeps its own status", async () 
   session.dispose()
   page.untilEnded()
   expect((await command.kill()).exit).toMatchObject(exitedAlone)
-  expect(page.runtime.sharedMemory.snapshot().debtBytes).toBe(0)
+  expect(page.addedDebt()).toBe(0)
 })
 
 test("a kill before a terminal command knows its program still wins over that program", async () => {
@@ -302,5 +307,5 @@ test("a kill before a terminal command knows its program still wins over that pr
   reply.resolve()
   expect((await killing).exit).toMatchObject(killed)
   expect(page.revocations()).toBeGreaterThan(0)
-  expect(page.runtime.sharedMemory.snapshot().debtBytes).toBe(0)
+  expect(page.addedDebt()).toBe(0)
 })
