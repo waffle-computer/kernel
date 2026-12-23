@@ -219,7 +219,7 @@ const cases: readonly Case[] = first.concat(ofEachKind, [
   },
   {
     name: "`dup2` over a descriptor of the file does the same",
-    script: "lock-ends replaced",
+    script: "lock-ends dup2-over",
     out: lines(
       "at first: flock held, records held",
       "after dup2 onto itself: flock held, records held",

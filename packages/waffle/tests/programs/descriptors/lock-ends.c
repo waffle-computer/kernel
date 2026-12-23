@@ -124,7 +124,7 @@ static void stopped(void) {
 }
 
 static const struct scene SCENES[] = {
-    {"closes-copy", closes_copy}, {"replaced", replaced}, {"unlinked", unlinked}, {"truncated", truncated},
+    {"closes-copy", closes_copy}, {"dup2-over", replaced}, {"unlinked", unlinked}, {"truncated", truncated},
     {"sealed", sealed},           {"killed", killed},     {"stopped", stopped},
 };
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }
