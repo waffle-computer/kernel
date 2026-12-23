@@ -1,7 +1,7 @@
 /** `runtime.filesystem.watch`: what the page hears of changes, by itself and by programs. The tables are real ones. */
 import { afterEach, expect, test } from "bun:test"
 import type { WatchBatch } from "../../../kernel/page/page-watch.ts"
-import { FileWatches } from "../../../../../lab/terminals/kernel/watches.ts"
+import { FileWatches } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
 import { Files, Kernel } from "../../kernel/core.ts"
 import { type Made, makeRuntime } from "../../kernel/page/api/fake-worker.ts"
 
