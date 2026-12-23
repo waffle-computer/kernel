@@ -56,6 +56,8 @@ row! {
         job: Word<Job> = JOB;
         /// What it goes on with when all of its threads have left.
         after: Word<Job> = AFTER;
+        /// The signals that the program after it blocks.
+        after_mask: Word<SignalSet> = AFTER_MASK;
         /// Moves with everything that this thread may wait for.
         wake: Word<i32> = WAKE;
         /// The row of its process.

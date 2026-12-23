@@ -377,6 +377,18 @@ const ends: Readonly<Record<string, End>> = {
     },
     slot: () => 0,
   },
+  "exit of the first process while another goes on with a program": {
+    prepare: (h) => {
+      const other = child(h)
+      let left: number = NONE
+      going(h, () => (left = thread(h, true)), other)
+      const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
+      h.world.kernel.replace(left, job)
+      h.world.kernel.end(left, 0)
+      h.world.kernel.setProc(0, P.Worker, WORKER)
+    },
+    slot: () => 0,
+  },
   "exit after the first process": { prepare: (h) => void h.world.kernel.end(0, 0) },
   "end of a thread that waits": {
     prepare: (h) => {

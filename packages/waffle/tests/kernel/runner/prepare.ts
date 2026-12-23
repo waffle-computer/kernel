@@ -26,7 +26,9 @@ export async function prepare(
   }))
   const modules = modulesForPages()
   await Promise.all([
-    ...Array.from(sites, (site) => buildSite(site, planned.site(folder, site), { isChecked: true, modules })),
+    ...Array.from(sites, (site) =>
+      buildSite(site, planned.site(folder, site), { isChecked: true, modules }),
+    ),
     buildLinux(neededBy(onLinux, guests), planned.linux(folder)),
     ...onKernels
       .filter(({ own }) => own.length > 0)

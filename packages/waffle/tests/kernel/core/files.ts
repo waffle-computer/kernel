@@ -8,9 +8,7 @@ export const coreFile = async (path: string): Promise<Uint8Array<ArrayBuffer>> =
   Bun.file(`${CORE_MODULES}/${path}`).bytes()
 /** All builds, so that a page can choose one. `from` is a folder that `scripts/build-kernel.ts` has made. */
 export async function copyCore(out: string, from = CORE_MODULES): Promise<void> {
-  await Promise.all(
-    FILES.map((path) => Bun.write(join(out, path), Bun.file(join(from, path)))),
-  )
+  await Promise.all(FILES.map((path) => Bun.write(join(out, path), Bun.file(join(from, path)))))
 }
 /** The folder for pages that get the core in Rust, which `LAB_CORE=rust` asks for. A page can't have the other builds. */
 export function modulesForPages(): string | undefined {

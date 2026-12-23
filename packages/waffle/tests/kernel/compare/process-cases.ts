@@ -1,6 +1,6 @@
 /** Calls on pipes, signals and processes. */
 import { Signal, SignalMode, WaitOption } from "../../../kernel/abi/wire.ts"
-import { G, MaskChange, THREAD_OVER } from "../core.ts"
+import { G, Job, MaskChange, THREAD_OVER } from "../core.ts"
 import {
   as,
   type Cases,
@@ -31,6 +31,14 @@ const childOf = (p: Program): Exclude<ReturnType<Program["fork"]>, number> => {
   const child = p.fork()
   if (typeof child === "number") throw new Error(`no child: ${child}`)
   return child
+}
+/** Another thread of the caller has started a program, and has left. The first one has still to leave. */
+function goesOn(p: Program): void {
+  const { kernel } = p
+  const slot = thread(p)
+  const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
+  kernel.replace(slot, job)
+  kernel.end(slot, 0)
 }
 const forked = (p: Program): unknown => {
   const child = p.fork()
@@ -297,6 +305,34 @@ const ENDS: Cases = {
   "exit whose parent waits": {
     isLost: true,
     prepare: (p) => as(p, ROOT, () => wait(p)),
+    call: (p) => end(p),
+  },
+  "exit whose parent goes on with another program": {
+    isLost: true,
+    prepare: (p) =>
+      as(p, ROOT, () => {
+        isOwn(p, Signal.CHLD, SignalMode.HANDLE)
+        goesOn(p)
+      }),
+    call: (p) => end(p),
+  },
+  "exit whose parent goes on with a program that is told later": {
+    isLost: true,
+    prepare: (p) =>
+      as(p, ROOT, () => {
+        mask(p, MaskChange.Block, Signal.CHLD)
+        goesOn(p)
+      }),
+    call: (p) => end(p),
+  },
+  "exit that ends a stopped one before its next program": {
+    isLost: true,
+    prepare: (p) => {
+      const child = childOf(p)
+      p.call("setpgid", child.pid, child.pid)
+      p.kernel.kill(child.pid, Signal.STOP)
+      as(p, child, () => goesOn(p))
+    },
     call: (p) => end(p),
   },
   "exit with threads": {

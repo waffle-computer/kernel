@@ -10,6 +10,7 @@ use ground::word::Word;
 
 const STOPS: SignalSet =
     SignalSet::all_of(&[Signal::STOP, Signal::TSTP, Signal::TTIN, Signal::TTOU]);
+const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
 /// Signals without effect unless handled.
 const DISCARDED: SignalSet = SignalSet::all_of(&[
     Signal::CHLD,
@@ -58,6 +59,9 @@ pub fn send(me: Locked, home: Slot, signal: Signal) {
         return;
     }
     replaces(me, home, signal);
+    if !row.after().is(Job::None) {
+        return send_to_next(me, home, signal);
+    }
     // As on Linux: the first thread takes it unless it blocks it, and then any other. If all do, it waits for one.
     let taker = threads_of(me.quiet(), home).find(|slot| !slot.row().blocked().get().has(signal));
     let is_alone = row.threads().is(0) && !row.first_left().get();
@@ -67,6 +71,18 @@ pub fn send(me: Locked, home: Slot, signal: Signal) {
         row.shared()
     };
     send_to(me, taker.unwrap_or(home), signal, keeps);
+}
+/// The threads of the process are leaving for its next program, and take no more signals. As on Linux: what the mask of that
+/// program holds back waits for it, and all else does what it does without a handler.
+fn send_to_next(me: Locked, home: Slot, signal: Signal) {
+    let row = home.row();
+    let sent = SignalSet::of(signal);
+    if row.after_mask().get().without(UNCATCHABLE).has(signal) {
+        return me.set(row.shared(), row.shared().get().and(sent));
+    }
+    if !row.ignored().get().and(DISCARDED).has(signal) {
+        act(me, home, sent);
+    }
 }
 /// Going on takes back what would stop a process, and the other way round. Going on works even if the signal is blocked.
 fn replaces(me: Locked, home: Slot, signal: Signal) {
@@ -136,7 +152,9 @@ fn act(me: Locked, home: Slot, signals: SignalSet) {
 /// A signal ends the whole process. The first one counts, and of those that find it stopped the one it would take first.
 fn kill(me: Locked, home: Slot, signal: Signal) {
     let row = home.row();
-    if !row.threads().is(0) || row.first_left().get() {
+    // Its first thread may be the last that leaves for the next program. Then that one must not begin.
+    let goes_on = !row.after().is(Job::None);
+    if !row.threads().is(0) || row.first_left().get() || goes_on {
         dismiss(me, home, Status::ended_by(signal), Reason::Signal(signal));
         return finish_when_left(me, home);
     }
@@ -159,6 +177,10 @@ pub fn comes_first(row: &Process, first: Signal, signal: Signal) -> bool {
 fn settle(me: Locked, row: &Process) {
     let home = row.home().get();
     let process = home.row();
+    // What waits now is for the next program, which has a mask of its own.
+    if !process.after().is(Job::None) {
+        return;
+    }
     let held_back = row.blocked().load().and(process.caught().get());
     let free = row
         .pending()
