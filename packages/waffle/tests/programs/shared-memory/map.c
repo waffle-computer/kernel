@@ -96,12 +96,14 @@ static void keeps(void) {
 static void refused(void) {
   int fd = named_file("/refused"), ends[2];
   int reader = shm_open("/refused", O_RDONLY, 0), folder = open("/dev/shm", O_RDONLY);
-  MUST(reader >= 0 && folder >= 0 && pipe(ends) == 0);
+  int writer = open("/dev/shm/refused", O_WRONLY);
+  MUST(reader >= 0 && writer >= 0 && folder >= 0 && pipe(ends) == 0);
   MUST(ftruncate(fd, (off_t)PIECE(1)) == 0 && shm_unlink("/refused") == 0);
   size_t page = page_bytes();
   printf("to write, with one for reading: %s\n", try_map(page, BOTH, MAP_SHARED, reader, 0));
   printf("to read, with the same: %s\n", try_map(page, PROT_READ, MAP_SHARED, reader, 0));
   printf("a private copy: %s\n", try_map(page, BOTH, MAP_PRIVATE, reader, 0));
+  printf("with one that can only write: %s\n", try_map(page, PROT_WRITE, MAP_SHARED, writer, 0));
   printf("no length: %s\n", try_map(0, BOTH, MAP_SHARED, fd, 0));
   printf("an odd place: %s\n", try_map(page, BOTH, MAP_SHARED, fd, 100));
   printf("neither shared nor private: %s\n", try_map(page, BOTH, 0, fd, 0));

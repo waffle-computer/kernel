@@ -66,6 +66,7 @@ const cases: readonly Case[] = [
       "to write, with one for reading: EACCES",
       "to read, with the same: ok",
       "a private copy: ok",
+      "with one that can only write: EACCES",
       "no length: EINVAL",
       "an odd place: EINVAL",
       "neither shared nor private: EINVAL",

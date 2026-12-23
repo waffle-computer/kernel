@@ -5,7 +5,7 @@ import { notYet } from "./not-yet.ts"
 const cases: readonly Case[] = [
   {
     name: "/dev/shm: a script makes, renames and removes a file there",
-    script: `cd /dev/shm; rm -f a b
+    script: `cd /dev/shm || exit; rm -f a b
       echo one > a && cat a
       mv a b && ls a b 2> /dev/null
       rm b && [ ! -e b ] && echo gone`,
