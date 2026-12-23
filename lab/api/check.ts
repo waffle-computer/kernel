@@ -1,0 +1,41 @@
+/** The page's calls in real engines. Usage: check.ts [ENGINE...] */
+import { type Engine, openLab } from "../combined/browsers.ts"
+
+const HANG_MS = 20_000
+const HANGS = "it hangs"
+const MIB = 1024 * 1024
+/** What each case of `page.ts` has to answer. */
+const RIGHT: Readonly<Record<string, unknown>> = {
+  "output": [{ kind: "exited", code: 3, status: 3 }, "out\n", "bad\n"],
+  "pipeline": "5",
+  "failures": { kind: "start-failed", code: 2, error: "ENOENT", status: null },
+  "kill of a pipeline": [{ kind: "signaled", code: 9, status: 137 }, "kill"],
+  "kills at any moment": 40,
+  "a callback that throws": "enough",
+  "files both ways": ["from the page", "from a program\n"],
+  "watching": "watched",
+  "many at once": true,
+  "much through the page": [16 * MIB, true],
+  "twice": ["Runtime was disposed while running a command", ["before", "in a hook"]],
+}
+const engines = (process.argv.length > 2 ? process.argv.slice(2) : ["chromium", "firefox", "webkit"]) as Engine[]
+let bad = 0
+async function tryCase(lab: Awaited<ReturnType<typeof openLab>>, name: string, right: unknown): Promise<void> {
+  const started = performance.now()
+  const got = await Promise.race([lab.call(name), Bun.sleep(HANG_MS).then(() => HANGS)]).catch((error: Error) => error.message)
+  const isRight = Bun.deepEquals(got, right)
+  if (!isRight) bad++
+  if (got === HANGS) console.log(await lab.call("tables"))
+  console.log(lab.engine, isRight ? "good" : "BAD ", name, `${Math.round(performance.now() - started)} ms`, isRight ? "" : JSON.stringify(got))
+}
+for (const engine of engines) {
+  const lab = await openLab(engine, { entries: import.meta.dir })
+  try {
+    console.log(engine, lab.version, "times", JSON.stringify(await lab.call("times")))
+    for (const [name, right] of Object.entries(RIGHT)) await tryCase(lab, name, right)
+  } finally {
+    await lab.close()
+  }
+}
+console.log(bad === 0 ? "all right" : `${bad} wrong`)
+process.exit(bad)
