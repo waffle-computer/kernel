@@ -71,6 +71,12 @@ static void modes(void) {
   none_left();
   printf("it still has: %s\n", rest_of(again(source, O_RDONLY)));
 }
+static void other_way(void) {
+  int ends[2];
+  need(pipe(ends), "pipe");
+  say("the end for writing, opened for reading", again(ends[1], O_RDONLY));
+  say("the end for reading, opened for writing", again(ends[0], O_WRONLY));
+}
 static void pipes(void) {
   int ends[2];
   need(pipe(ends), "pipe");
@@ -166,7 +172,7 @@ static void standard(void) {
 
 static const struct scene SCENES[] = {
     {"offsets", offsets}, {"truncates", truncates}, {"flags", flags},   {"unlinked", unlinked},   {"modes", modes},
-    {"pipes", pipes},     {"errors", errors},       {"lowest", lowest}, {"spellings", spellings}, {"standard", standard},
+    {"pipes", pipes}, {"other-way", other_way},     {"errors", errors},       {"lowest", lowest}, {"spellings", spellings}, {"standard", standard},
 };
 int main(int argc, char **argv) {
   if (argc > 2) spelling = argv[2];

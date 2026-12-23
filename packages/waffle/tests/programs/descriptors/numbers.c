@@ -1,5 +1,6 @@
 /* Which number a new descriptor gets. All are told from the first free one, because a shell may leave more open. */
 #include "common.h"
+#include <sys/socket.h>
 #include <signal.h>
 #include <sys/resource.h>
 
@@ -58,6 +59,8 @@ static void full(void) {
   while ((fd = open("f", O_RDONLY)) >= 0) last = fd;
   say("at the limit, open", fd);
   printf("the last one is %d\n", last);
+  say("dup", dup(last));
+  say("socket", socket(AF_UNIX, SOCK_STREAM, 0));
   int ends[2] = {-7, -7};
   say("pipe with none free", pipe(ends));
   close(20);

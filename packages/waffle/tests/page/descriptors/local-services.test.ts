@@ -5,7 +5,7 @@
  */
 import { afterEach, expect, test } from "bun:test"
 import type { RuntimeLocalListener } from "../../../index.ts"
-import type { Runtime } from "../../../runtime.ts"
+import type { KernelRuntime } from "../../../kernel/page/api/page.ts"
 import { type Made, makeRuntime } from "../../kernel/page/api/fake-worker.ts"
 
 const FOLDER = "/tmp"
@@ -22,12 +22,12 @@ const made: Made[] = []
 afterEach(async () => {
   for (const { runtime } of made.splice(0)) await runtime.dispose().catch(() => {})
 })
-function start(): Runtime {
+function start(): KernelRuntime {
   const all = makeRuntime({})
   made.push(all)
   return all.runtime
 }
-async function listen(runtime: Runtime, name = NAME): Promise<RuntimeLocalListener> {
+async function listen(runtime: KernelRuntime, name = NAME): Promise<RuntimeLocalListener> {
   const network = await runtime.network()
   const directory = await runtime.filesystem.directoryHandle(FOLDER)
   try {
@@ -62,7 +62,7 @@ async function codeOf(work: Promise<unknown>): Promise<string> {
     return names[errno] ?? String(error)
   }
 }
-const patternOf = (size: number): Uint8Array =>
+const patternOf = (size: number): Uint8Array<ArrayBuffer> =>
   new Uint8Array(size).map((_, at) => (at * 31 + (at >> 8)) & 0xff)
 
 /** An image of four bytes a pixel in a file, with four more at the end of each row. */

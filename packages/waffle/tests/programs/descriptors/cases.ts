@@ -256,11 +256,13 @@ const first: readonly Case[] = [
     ),
   },
   {
-    name: "a pipe that finds one free number takes none",
+    name: "at the limit nothing can be opened, and a pipe that finds one free number takes none",
     script: "numbers full",
     out: lines(
       "at the limit, open: EMFILE",
       "the last one is 31",
+      "dup: EMFILE",
+      "socket: EMFILE",
       "pipe with none free: EMFILE",
       "pipe with one free: EMFILE",
       "both are untouched: 1",
@@ -366,6 +368,16 @@ const cases: readonly Case[] = first.concat(
         "the same below /work: ENOENT",
         "and when it is there: ordinary",
       ),
+    },
+    {
+      // docs/host-abi.md: what is asked for must fit the rights of the source, else EACCES.
+      name: "an end of a pipe can not be opened for the other direction",
+      script: "reopen other-way",
+      out: lines(
+        "the end for writing, opened for reading: EACCES",
+        "the end for reading, opened for writing: EACCES",
+      ),
+      fails: { linux: "it opens the end that is asked for" },
     },
     {
       name: "`/dev/stdin` and its like are the descriptors 0, 1 and 2",
