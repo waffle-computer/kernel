@@ -147,6 +147,7 @@ export class SharedDisk {
     this.memory = new MemoryPages(this.w, at, this.locked, new MemoryPlaces(places))
     this.cache = new PageCache(this.w, at, this.locked, this.space.file, this.index, this.memory)
     this.refuse(this.makeSure())
+    if (this.isTight) this.growAhead()
     this.tellClean()
     this.tellLoss()
   }
@@ -239,9 +240,13 @@ export class SharedDisk {
     return this.answer(want)
   }
 
-  /** Write everything that changed and flush once. `answer` can say afterwards how it went. `isSync`: somebody waits for it. */
-  save(isSync = false): void {
+  /**
+   * Write everything that changed and flush once. `answer` can say afterwards how it went. `isSync`: somebody waits for it.
+   * `isLast`: the file is closed right after, so it does not grow for what programs could write later.
+   */
+  save(isSync = false, isLast = false): void {
     if (this.w[Head.FAILED] !== 0) return
+    this.space.mayGrow = !isLast
     this.guarded(() => this.saveAll(isSync))
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
     if (this.canHaveRoom && this.hasToSave(isSync))
@@ -448,8 +453,24 @@ export class SharedDisk {
 
   /** Room for everything that programs could write until the next commit, and for a new tree and more log. 0, or why not. */
   private makeSure(): number {
-    this.space.keepBack(reserveFor(this.index.tree.nodes + this.mapBlocks.length))
-    return this.space.ensure(this.at.pages)
+    const { space, at } = this
+    space.keepBack(reserveFor(this.index.tree.nodes + this.mapBlocks.length))
+    // With the file closed nothing is written. Once it is back, the next save sees to it.
+    if (!space.mayGrow && !space.hasRoom(at.pages)) return this.w[Head.FULL]!
+    return space.ensure(at.pages)
+  }
+
+  /** The next save could make the file grow. */
+  get isTight(): boolean {
+    if (performance.now() < this.growAt) return false
+    return !this.space.isEnough(this.at.pages, this.w[Head.DIRTY_PAGE_COUNT]!)
+  }
+  /** Before this the disk is not asked again to let the file grow for later saves. One that needs it asks all the same. */
+  private growAt = 0
+  /** Let the file grow now, so that the next saves don't have to. */
+  growAhead(): void {
+    const errno = this.space.growAhead(this.at.pages, this.w[Head.DIRTY_PAGE_COUNT]!)
+    if (errno !== 0) this.growAt = performance.now() + RETRY_MS
   }
 
   /** Let calls that add something fail with `errno`, or go on. */
