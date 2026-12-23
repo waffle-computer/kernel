@@ -1,11 +1,14 @@
 //! Interrupt instrumentation (S4 §8): the crate's port of the TypeScript interrupt rewriter
 //! (`packages/waffle/interrupt/rewriter-internal.ts`) at [`REWRITER_REVISION`].
 //!
-//! Every defined-function entry and loop header consumes one tick of a module-wide countdown.
-//! The host's `runtime_proc.__waffle_fatal` is called only when the countdown reaches zero, and
-//! the countdown is reset before that call, so a synchronous reentry is safe. A nonzero host
-//! result traps. The supervised profile replaces each `memory.atomic.wait` with a call to a
+//! Every loop header consumes one tick of a module-wide countdown, and so do the entries of the
+//! functions that [`entries`] picks: one on every circle of calls, and those that a large tree of
+//! calls hangs under. An instruction that moves many bytes takes them off the countdown too
+//! ([`bulk`]). The host's `runtime_proc.__waffle_fatal` is called only when the countdown is used
+//! up, and the countdown is reset before that call, so a synchronous reentry is safe. A nonzero
+//! host result traps. The supervised profile replaces each `memory.atomic.wait` with a call to a
 //! wrapper around a tracked host wait. A start function is wrapped so a fatal check runs first.
+//! [`verify`] then looks for a loop or a circle that was left without a check.
 //!
 //! The pass splices: it copies the input's bytes and inserts or re-encodes only what it must, so
 //! its output is byte-identical to the TypeScript rewriter's on every module both accept. A
@@ -14,14 +17,22 @@
 //! moves to their instructions' new offsets. Linking metadata is refused, so an object file or a
 //! shared library is never turned into an executable module.
 
+mod bulk;
+mod calls;
 mod code;
+mod entries;
 mod growth;
 mod sections;
 pub mod signatures;
 mod types;
+mod verify;
 
 pub(crate) use growth::Growth;
 pub(crate) use sections::{FinalizeMap, finalize_map, finalize_uninstrumented};
+pub use verify::{Place, Unchecked, verify};
+
+use calls::Calls;
+use sections::{Choose, Entries};
 
 use crate::MAX_INPUT_BYTES;
 use crate::check;
@@ -34,7 +45,7 @@ use wasmparser::{BinaryReaderError, WasmFeatures};
 
 /// The TypeScript rewriter revision this pass is equivalent to. A behavior change on either side
 /// is a new revision on both.
-pub const REWRITER_REVISION: u32 = 59;
+pub const REWRITER_REVISION: u32 = 60;
 
 /// The production countdown interval.
 pub const INTERVAL: u32 = 4096;
@@ -175,12 +186,18 @@ impl core::fmt::Display for InterruptError {
 pub struct InterruptStats {
     pub input_bytes: usize,
     pub output_bytes: usize,
-    /// Defined functions, each with an entry checkpoint.
+    /// Defined functions of the input.
     pub functions: u32,
+    /// Those with a check at their entry.
+    pub entries: u32,
     /// Loop headers, each with a countdown checkpoint.
     pub loops: u32,
     /// `memory.atomic.wait` instructions routed to the supervised wrappers.
     pub waits: u32,
+    /// Instructions that take what they move off the countdown.
+    pub moves: u32,
+    /// Functions the pass put before the input's.
+    pub helpers: u32,
     /// Branch hints carried to the output.
     pub branch_hints: u32,
 }
@@ -189,7 +206,7 @@ pub struct InterruptStats {
 pub struct Instrumented {
     pub bytes: Vec<u8>,
     pub stats: InterruptStats,
-    /// The input's defined functions, moved past the added imports.
+    /// The input's defined functions, moved past the added ones.
     pub functions: FunctionMap,
 }
 
@@ -206,7 +223,8 @@ pub fn instrument(
             bytes.len()
         )));
     }
-    checked(rewrite(bytes, options, hints, None, check::module)?)
+    let instrumented = rewrite(bytes, options, hints, None, Some(choose), check::module)?;
+    checked(instrumented, bytes, options)
 }
 
 /// [`instrument`] on a module this crate wrote, which is not held to the input limit: the
@@ -219,7 +237,15 @@ pub(crate) fn instrument_transformed(
     hints: &[FunctionHints],
     finalize: Option<&FinalizeMap<'_>>,
 ) -> Result<Instrumented, InterruptError> {
-    checked(rewrite(bytes, options, hints, finalize, check::written)?)
+    let instrumented = rewrite(
+        bytes,
+        options,
+        hints,
+        finalize,
+        Some(choose),
+        check::written,
+    )?;
+    checked(instrumented, bytes, options)
 }
 
 /// [`instrument`] on a companion, whose function names come last. The caller checks it once those
@@ -228,15 +254,27 @@ pub(crate) fn instrument_companion(
     bytes: &[u8],
     options: &InterruptOptions,
 ) -> Result<Instrumented, InterruptError> {
-    rewrite(bytes, options, &[], None, check::written)
+    rewrite(bytes, options, &[], None, None, check::written)
 }
 
-fn checked(instrumented: Instrumented) -> Result<Instrumented, InterruptError> {
+fn choose(bytes: &[u8], kept: &[u32]) -> Result<Entries, InterruptError> {
+    Ok(Entries::Some(entries::choose(&Calls::read(bytes)?, kept)))
+}
+
+fn checked(
+    instrumented: Instrumented,
+    source: &[u8],
+    options: &InterruptOptions,
+) -> Result<Instrumented, InterruptError> {
     check::written(&instrumented.bytes).map_err(|reason| {
         InterruptError::new(alloc::format!(
             "rewritten module failed validation: {reason}"
         ))
     })?;
+    if let Some(unchecked) = verify(&instrumented.bytes, options)? {
+        let function = instrumented.functions.source(unchecked.function);
+        return Err(unchecked.refusal(source, function.unwrap_or(unchecked.function)));
+    }
     Ok(instrumented)
 }
 
@@ -245,6 +283,7 @@ fn rewrite(
     options: &InterruptOptions,
     hints: &[FunctionHints],
     finalize: Option<&FinalizeMap<'_>>,
+    choose: Option<Choose>,
     check_input: fn(&[u8]) -> Result<(), ScanError>,
 ) -> Result<Instrumented, InterruptError> {
     if options.interval == 0 || options.interval > MAX_INTERVAL {
@@ -255,7 +294,8 @@ fn rewrite(
             "original module is not valid WebAssembly: {reason}"
         ))
     })?;
-    let (output, mut stats, functions) = sections::rewrite(bytes, options, hints, finalize)?;
+    let (output, mut stats, functions) =
+        sections::rewrite(bytes, options, hints, finalize, choose)?;
     stats.input_bytes = bytes.len();
     stats.output_bytes = output.len();
     Ok(Instrumented {

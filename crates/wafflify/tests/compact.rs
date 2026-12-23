@@ -196,8 +196,12 @@ fn process_counts_what_instrumentation_adds() {
     let size = body_bytes(&transformed(&input, &up_to(u32::MAX)).bytes, START - 1) as u32;
     let interrupt = InterruptOptions::default();
     let instrumented = interrupt::instrument(&input, &interrupt, &[]).expect("instrument");
-    let growth = (body_bytes(&instrumented.bytes, START + 1) - body_bytes(&input, START)) as u32;
-    assert!(growth > 0, "a loop header and the entry gain checkpoints");
+    let added = 1 + instrumented.stats.helpers;
+    let checkpoint =
+        (body_bytes(&instrumented.bytes, START + added) - body_bytes(&input, START)) as u32;
+    assert!(checkpoint > 0, "a loop header gains a checkpoint");
+    // The fork transform needs one more at the entry.
+    let growth = 2 * checkpoint;
     let processed = |limit: u32| {
         let options = ProcessOptions {
             transform: up_to(limit),
@@ -227,7 +231,7 @@ fn limits_met(input: &[u8]) -> u32 {
         };
         let processed = process(input, &options).expect("process");
         let transformed = fork_transform(input, &options).expect("transform");
-        let targets = oracle::check_targets(&transformed, &processed.bytes)
+        let targets = oracle::check_targets(&transformed, &processed, &options.interrupt)
             .unwrap_or_else(|error| panic!("{policy:?}: {error}"));
         assert!(targets.over.is_empty(), "{policy:?}: {targets:?}");
         assert_eq!(processed.functions_over_target, 0);
@@ -275,9 +279,9 @@ fn compact_bodies_meet_the_limit_when_the_countdown_index_widens() {
 }
 
 /// `_start` calls `$target` `calls` times after a fork site and `pad` `nop`s. `$target` is
-/// function 128 in the input and 127 once the suspend import is gone, a one-byte index; the
-/// interrupt pass's import makes it 128 again, two bytes, so instrumentation widens every call
-/// by a byte.
+/// function 128 in the input and 127 once the suspend import is gone, a one-byte index; what the
+/// interrupt pass puts before it makes that two bytes, so instrumentation widens every call by a
+/// byte.
 fn crossing_call(calls: usize, pad: usize) -> Vec<u8> {
     // Two imports, `$fork`, `_start` and 124 fillers put `$target` at index 128.
     let fillers = "(func)\n".repeat(124);

@@ -1,6 +1,7 @@
 //! The module: each section copied, or rewritten in the TypeScript rewriter's encoding, in the
 //! standard section order.
 
+use super::bulk::{self, Places};
 use super::code::{self, Context, Prologue, op};
 use super::{
     FATAL_IMPORT, HOST_MODULE, InterruptError, InterruptOptions, InterruptStats, Policy, Profile,
@@ -10,7 +11,9 @@ use super::{signatures, types};
 use crate::abi;
 use crate::functions::FunctionMap;
 use crate::hints::{self, FunctionHints};
-use crate::rewind_map::{FinalizeParams, MapPolicy, MapProfile, RewindMapDraft, non_hole_runs};
+use crate::rewind_map::{
+    ClosureKind, FinalizeParams, MapPolicy, MapProfile, RewindMapDraft, non_hole_runs,
+};
 use alloc::borrow::Cow;
 use alloc::format;
 use alloc::string::String;
@@ -252,27 +255,37 @@ fn signatures(input: &Input<'_>) -> Result<Vec<Signature>, InterruptError> {
     Ok(types)
 }
 
-/// The type section with the fatal check's type, the supervised waits' and, for an imported
-/// start function, the wrapper's.
+/// The type section with the fatal check's type, the supervised waits', the two of the helpers
+/// and, for an imported start function, the wrapper's.
 fn type_section(
     input: &Input<'_>,
     profile: Profile,
+    helpers: u32,
     start_wrapper: bool,
 ) -> Result<Vec<u8>, InterruptError> {
     let supervised = profile == Profile::Supervised;
     let mut reader = input.reader(id::TYPE);
     let count = reader.read_var_u32()?;
-    let extra = profile.added_imports() + u32::from(start_wrapper);
+    let extra = profile.added_imports() + helper_types(helpers) + u32::from(start_wrapper);
     let mut out = recount(&reader, count + extra)?;
     out.extend([FUNC_TYPE, 0, 1, I32]);
     if supervised {
         out.extend([FUNC_TYPE, 4, I32, I32, I64, I32, 1, I32]);
         out.extend([FUNC_TYPE, 4, I32, I64, I64, I32, 1, I32]);
     }
+    if helpers > 0 {
+        out.extend([FUNC_TYPE, 1, I32, 1, I32]);
+        out.extend([FUNC_TYPE, 3, I32, I32, I32, 0]);
+    }
     if start_wrapper {
         out.extend([FUNC_TYPE, 0, 0]);
     }
     Ok(out)
+}
+
+/// The types of the helpers: of those that count, and of those that move.
+fn helper_types(helpers: u32) -> u32 {
+    if helpers == 0 { 0 } else { 2 }
 }
 
 /// What the import section declares.
@@ -364,6 +377,9 @@ pub(crate) struct MapParts {
     exports: Vec<(String, u32)>,
     /// The functions `__wafflify_funcs` holds.
     runs: Vec<Range<u32>>,
+    /// Functions of the input that need the check at their entry: the companion takes each copy
+    /// from its function in the program, and expects it there.
+    kept: Vec<u32>,
     encoded: Vec<u8>,
 }
 
@@ -383,6 +399,12 @@ pub(crate) fn finalize_map(
     MapParts {
         exports,
         runs: non_hole_runs(total_functions, &map.func_holes()),
+        kept: draft
+            .closures
+            .iter()
+            .filter(|closure| closure.kind == ClosureKind::Lazy)
+            .map(|closure| closure.final_func_idx)
+            .collect(),
         encoded: map.encode(),
     }
 }
@@ -464,20 +486,26 @@ fn import_section(
     Ok(out)
 }
 
-/// The function section with the wait wrappers' and start wrapper's types appended, and the
-/// number of defined functions.
+/// The function section with the helpers' types before the defined functions and the wrappers'
+/// after them, and the number of defined functions.
 fn function_section(
     input: &Input<'_>,
     output: &mut Output,
-    added_types: &[u32],
+    before: &[u32],
+    after: &[u32],
 ) -> Result<u32, InterruptError> {
     let mut reader = input.reader(id::FUNCTION);
     let count = reader.read_var_u32()?;
-    if added_types.is_empty() {
+    if before.is_empty() && after.is_empty() {
         return Ok(count);
     }
-    let mut out = recount(&reader, count + added_types.len() as u32)?;
-    for ty in added_types {
+    let mut out = Vec::new();
+    (count + (before.len() + after.len()) as u32).encode(&mut out);
+    for ty in before {
+        ty.encode(&mut out);
+    }
+    out.extend_from_slice(reader.read_bytes(reader.bytes_remaining())?);
+    for ty in after {
         ty.encode(&mut out);
     }
     output.set(id::FUNCTION, out);
@@ -699,6 +727,10 @@ fn start_wrapper(fatal: u32, target: u32) -> Vec<u8> {
 
 struct CodeInput<'c> {
     function_count: u32,
+    /// The bodies that come before the module's own.
+    helpers: &'c [Vec<u8>],
+    /// Which defined functions check in at their entry.
+    entries: Entries,
     defined_start: Option<u32>,
     imported_start: Option<u32>,
     policy: Policy,
@@ -727,7 +759,8 @@ fn code_section(
     stats: &mut InterruptStats,
 ) -> Result<Option<Code>, InterruptError> {
     let supervised = context.waits.is_some();
-    let added = u32::from(supervised) * 2 + u32::from(code_input.imported_start.is_some());
+    let wrappers = u32::from(supervised) * 2 + u32::from(code_input.imported_start.is_some());
+    let added = wrappers + code_input.helpers.len() as u32;
     if input.range(id::CODE).is_none() && added == 0 {
         return match code_input.hints.first() {
             Some(hint) => Err(bodiless(hint)),
@@ -750,6 +783,9 @@ fn code_section(
     let length = input.length(id::CODE);
     let mut out = Vec::with_capacity(length + length / CODE_GROWTH_HEADROOM);
     (bodies + added).encode(&mut out);
+    for helper in code_input.helpers {
+        push_body(&mut out, helper);
+    }
     let mut body = Vec::new();
     for index in 0..bodies {
         let size = reader.read_var_u32()? as usize;
@@ -760,8 +796,9 @@ fn code_section(
         let hints = take_hints(&mut pending, input_index);
         let prologue = Prologue {
             start_gate: (code_input.defined_start == Some(index)).then_some(start_gate.as_slice()),
-            entry: &entry,
+            entry: code_input.entries.has(index).then_some(entry.as_slice()),
         };
+        stats.entries += u32::from(prologue.entry.is_some());
         body.clear();
         let function_hints = code::body(
             input.bytes,
@@ -805,6 +842,26 @@ fn bodiless(hint: &FunctionHints) -> InterruptError {
     ))
 }
 
+/// Which defined functions check in at their entry.
+pub(super) enum Entries {
+    All,
+    /// By their place among the defined functions.
+    Some(Vec<bool>),
+}
+
+impl Entries {
+    fn has(&self, function: u32) -> bool {
+        match self {
+            Entries::All => true,
+            Entries::Some(checks) => checks[function as usize],
+        }
+    }
+}
+
+/// Chooses the entries of a module, given its bytes and the functions that need theirs in any
+/// case.
+pub(super) type Choose = fn(&[u8], &[u32]) -> Result<Entries, InterruptError>;
+
 /// The hints for `function`, if the next ones are for it. Hints must come in function order.
 fn take_hints<'h>(pending: &mut &'h [FunctionHints], function: u32) -> Option<&'h FunctionHints> {
     let (first, rest) = pending.split_first()?;
@@ -815,12 +872,15 @@ fn take_hints<'h>(pending: &mut &'h [FunctionHints], function: u32) -> Option<&'
     Some(first)
 }
 
-/// Rewrites the module, and returns it with what the pass did.
+/// Rewrites the module, and returns it with what the pass did. Without `choose` every function
+/// checks in at its entry and nothing counts what an instruction moves, which is what a companion
+/// needs: the copies of functions call the program's own helpers.
 pub(super) fn rewrite(
     bytes: &[u8],
     options: &InterruptOptions,
     hints: &[FunctionHints],
     finalize: Option<&FinalizeMap<'_>>,
+    choose: Option<Choose>,
 ) -> Result<(Vec<u8>, InterruptStats, FunctionMap), InterruptError> {
     let supervised = options.profile == Profile::Supervised;
     let added_imports = options.profile.added_imports();
@@ -837,33 +897,45 @@ pub(super) fn rewrite(
     let defined_start = start
         .filter(|index| *index >= imports.functions)
         .map(|index| index - imports.functions);
-    let types_out = type_section(&input, options.profile, imported_start.is_some())?;
+    let defined_memories = input.reader(id::MEMORY).read_var_u32()?;
+    let helpers = match choose {
+        Some(_) => bulk::helpers(imports.memories + defined_memories > 0),
+        None => 0,
+    };
+    let types_out = type_section(&input, options.profile, helpers, imported_start.is_some())?;
     output.set(id::TYPE, types_out);
     let imports_out = import_section(&input, &imports, type_count, options.profile)?;
     output.set(id::IMPORT, imports_out);
-    // The added types follow the input's, one per added import, then the start wrapper's.
-    let void_type = type_count + added_imports;
-    let mut added_types = Vec::new();
+    // The added types follow the input's, one per added import, then the helpers', then the start
+    // wrapper's.
+    let helper_type = type_count + added_imports;
+    let helper_functions: Vec<u32> = bulk::counts(helpers)
+        .map(|counts| helper_type + u32::from(!counts))
+        .collect();
+    let mut wrapper_types = Vec::new();
     if supervised {
-        added_types.extend([type_count + 1, type_count + 2]);
+        wrapper_types.extend([type_count + 1, type_count + 2]);
     }
     if imported_start.is_some() {
-        added_types.push(void_type);
+        wrapper_types.push(helper_type + helper_types(helpers));
     }
-    let function_count = function_section(&input, &mut output, &added_types)?;
+    let function_count = function_section(&input, &mut output, &helper_functions, &wrapper_types)?;
     let defined_tables = tables(&input)?;
     memories(&input, &imports, supervised)?;
     let defined_globals = input.reader(id::GLOBAL).read_var_u32()?;
-    // The added functions follow the defined ones: the wait wrappers, then the start wrapper.
-    let first_added = imports.functions + added_imports + function_count;
+    // The helpers come before the defined functions. The wrappers follow them: the waits', then
+    // the start function's.
+    let added_functions = added_imports + helpers;
+    let first_added = imports.functions + added_functions + function_count;
     let waits = supervised.then_some([first_added, first_added + 1]);
     let start_wrapper = imported_start.map(|_| first_added + 2 * u32::from(supervised));
-    let total_functions = first_added + added_types.len() as u32;
+    let total_functions = first_added + wrapper_types.len() as u32;
     let countdown_global = imports.globals + defined_globals;
     let fatal_fidx = imports.functions;
     let context = Context {
         imported_functions: imports.functions,
-        added_imports,
+        added_functions,
+        helpers: (helpers > 0).then_some(imports.functions + added_imports),
         waits,
         checkpoint: code::checkpoint(countdown_global, fatal_fidx, options.interval),
     };
@@ -914,8 +986,26 @@ pub(super) fn rewrite(
     if let Some(elements) = element_section(&input, &context, &mut stats, funcs_runs)? {
         output.set(id::ELEMENT, elements);
     }
+    let kept = map.map_or(&[][..], |map| map.kept.as_slice());
+    let entries = match (choose, options.policy) {
+        (Some(choose), Policy::Countdown) => choose(bytes, kept)?,
+        _ => Entries::All,
+    };
+    let places = Places {
+        first: imports.functions + added_imports,
+        countdown: countdown_global,
+        fatal: fatal_fidx,
+        interval: options.interval,
+    };
+    let helper_bodies = match helpers {
+        0 => Vec::new(),
+        _ => places.bodies(&context.checkpoint, helpers),
+    };
+    stats.helpers = helpers;
     let code_input = CodeInput {
         function_count,
+        helpers: &helper_bodies,
+        entries,
         defined_start,
         imported_start,
         policy: options.policy,
@@ -930,7 +1020,7 @@ pub(super) fn rewrite(
         output.set(id::DATA, data);
     }
     stats.branch_hints = hints::count(&moved);
-    let functions = FunctionMap::shifted(imports.functions, function_count, added_imports);
+    let functions = FunctionMap::shifted(imports.functions, function_count, added_functions);
     Ok((
         output.finish(&input, &moved, map.map(|map| map.encoded.as_slice())),
         stats,
@@ -988,7 +1078,8 @@ pub(crate) fn finalize_uninstrumented(
     );
     let identity_context = Context {
         imported_functions: draft.imported_functions,
-        added_imports: 0,
+        added_functions: 0,
+        helpers: None,
         waits: None,
         checkpoint: Vec::new(),
     };
