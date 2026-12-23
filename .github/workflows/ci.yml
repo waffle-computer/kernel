@@ -482,21 +482,18 @@ jobs:
               - "bun.lock"
               - "rust-toolchain.toml"
               - "crates/kernel/**"
-              # The core in TypeScript, which has to do the same, and what both suites need to try them.
-              - "packages/waffle/kernel/**"
+              # The tool that prepares a test's programs for fork.
+              - "crates/wafflify/**"
+              - "crates/Cargo.{toml,lock}"
+              - ".github/actions/wafflify-wasm/**"
+              # The core in TypeScript, which has to do the same, and what the tests of both need.
+              - "packages/waffle/{core,interrupt,kernel,memory,proc,store}/**"
               - "packages/waffle/tests/kernel/**"
               - "lab/**"
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
               - "packages/waffle/tooling/{kernel-numbers,kernel-tables}.ts"
-              - "packages/waffle/memory/wasm-format.ts"
-              - "packages/waffle/store/time.ts"
-              - "packages/waffle/store/disk/{disk-file,items,space}.ts"
-              - "packages/waffle/interrupt/{arena-walk,continuation-abi,rewind-map}.ts"
-              - "packages/waffle/core/interrupt-profile.ts"
-              - "packages/waffle/core/control/{boot-types,errno,errno-name}.ts"
-              - "packages/waffle/core/wasi/{prepared-receipt,preview1-flags}.ts"
-              - "packages/waffle/proc/{intrinsics,start-diagnostic,start-errno,start-failure}.ts"
-              - "packages/waffle/proc/intrinsics/**"
+              - "packages/waffle/tooling/test-stall/**"
+              - "tools/program-release.ts"
       - name: Select CI checks and shared artifacts
         id: select
         env:

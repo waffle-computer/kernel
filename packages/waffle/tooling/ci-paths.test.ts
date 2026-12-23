@@ -1810,7 +1810,9 @@ test("a change of the kernel's core or of what its tests need starts the job tha
     crates.map((path) => `crates/kernel/${path}`),
     "lab/programs/fork-modules/Cargo.toml",
     "crates/wafflify/src/lib.rs",
+    "crates/Cargo.lock",
     "rust-toolchain.toml",
+    "packages/waffle/tooling/test-stall/reporter.ts",
     "packages/waffle/tooling/kernel-tables.ts",
     "packages/waffle/tooling/kernel-numbers.ts",
   )
