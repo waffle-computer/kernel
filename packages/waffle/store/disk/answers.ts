@@ -20,9 +20,13 @@ export class Answers {
   get isRefusing(): boolean {
     return this.w[Head.FULL] !== 0 && this.w[Head.FAILED] === 0
   }
+  /** Why the last save did not succeed, or why none will any more. 0 when nothing is wrong. Programs hear of it from `tell`. */
+  get refusal(): number {
+    return this.w[Head.FAILED] === 0 ? this.errno : this.w[Head.SYNC_ERRNO]!
+  }
   /** The disk did not take the last save, so nothing is written before the next try. */
   get isRefused(): boolean {
-    return this.errno !== NO_ERROR
+    return this.refusal !== NO_ERROR
   }
 
   saved(): void {
@@ -72,6 +76,6 @@ export class Answers {
     this.tellClean(isWritten)
     Atomics.store(w, Head.SYNC_DONE, want)
     Atomics.notify(w, Head.SYNC_DONE)
-    return 0 - (w[Head.FAILED] === 0 ? errno : w[Head.SYNC_ERRNO]!)
+    return 0 - this.refusal
   }
 }

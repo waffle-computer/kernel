@@ -10,6 +10,7 @@ import {
   LoadState,
   layoutOf,
   PAGE,
+  failForGood,
   type StoreSizes as Sizes,
   SharedStore,
   StoreErrno as Errno,
@@ -21,7 +22,7 @@ import {
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
-import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
+import { type DiskJob, type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { readRoot } from "../../../store/disk/root.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -48,6 +49,8 @@ class EndingFile implements OpenFile {
   unreadableTimes = Infinity
   /** The browser's storage has restarted, and until this thread has been back in its event loop, that looks like a full disk. */
   saysFull = false
+  /** The device answers every write with an error. */
+  isBroken = false
   /** What happens while the file is closed. */
   onReopen: () => void = () => {}
   /** The call at which it ends still reaches the file. */
@@ -78,6 +81,7 @@ class EndingFile implements OpenFile {
     return this.call(() => this.memory.read(into, options))
   }
   write(from: Uint8Array, options: { at: number }): number {
+    if (this.isBroken) throw new Error("the device failed")
     return this.call(() => this.memory.write(from, options))
   }
   flush(): void {
@@ -132,7 +136,12 @@ function opened(file: OpenFile): { disk: SharedDisk; memory: SharedArrayBuffer }
   return { disk, memory }
 }
 /** Run a program and the disk Worker's loop by turns, until one of them ends. Tells how. */
-async function run(file: OpenFile, program: Program, checkpointAt = 1 << 30): Promise<string> {
+async function run(
+  file: OpenFile,
+  program: Program,
+  checkpointAt = 1 << 30,
+  more: Partial<Pick<DiskJob, "onUnsaved" | "takeLock">> = {},
+): Promise<string> {
   const at = layoutOf(SIZES)
   const { disk, memory } = opened(file)
   disk.checkpointAt = checkpointAt
@@ -152,6 +161,7 @@ async function run(file: OpenFile, program: Program, checkpointAt = 1 << 30): Pr
     },
     takeLock: async () => void locks.push("taken"),
     giveLockBack: async () => void locks.push("given"),
+    ...more,
   })
   const how = await loop.catch((error: Error) => error.message)
   if (how === FINISHED) return how
@@ -582,6 +592,214 @@ test("the last save before the file is given up does not wait for the browser, w
   })
   expect(await Promise.race([how, Bun.sleep(2000).then(() => "it waits")])).toBe(FINISHED)
 })
+
+test("a save that already waits for the browser does so no longer when the file is given up", async () => {
+  const file = new EndingFile(new MemoryFile())
+  let leave = (): void => {}
+  file.isCurrent = () => {
+    setTimeout(leave, 20)
+    return new Promise(() => {})
+  }
+  const how = run(file, function* ({ store, w }) {
+    leave = () => letGo(w)
+    put(store, "/a", 1)
+    // Now it is time to ask about the file again.
+    Bun.sleepSync(1001)
+    const want = store.askSync()
+    while (fileState(w) !== FileState.CLOSED) yield
+    expect(w[Head.SYNC_DONE]).toBe(want)
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+  })
+  expect(await Promise.race([how, Bun.sleep(2000).then(() => "it waits")])).toBe(FINISHED)
+})
+
+test("a full disk does not keep the file open when the browser cannot answer, and nobody is told that it is full", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = run(file, function* (system) {
+    const { store, w } = system
+    put(store, "/a", 1)
+    yield* sync(system)
+    file.isCurrent = () => new Promise(() => {})
+    file.memory.isDiskFull = true
+    put(store, "/a", 2)
+    const want = store.askSync()
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+    // Whoever ends the page can see why nothing more was saved.
+    expect(w[Head.FULL]).toBe(Errno.NOSPC)
+    expect(w[Head.SYNC_ERRNO]).toBe(0)
+    expect(w[Head.SYNC_DONE]! - want).toBeLessThan(0)
+  })
+  expect(await Promise.race([how, Bun.sleep(2000).then(() => "it waits")])).toBe(FINISHED)
+})
+
+test("what a full disk did not take before the file was given up is saved as soon as it is back", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    put(store, "/a", 1)
+    yield* sync(system)
+    file.memory.isDiskFull = true
+    put(store, "/a", 2)
+    yield* sync(system, -Errno.NOSPC)
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+    expect(w[Head.SYNC_ERRNO]).toBe(Errno.NOSPC)
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
+    file.memory.isDiskFull = false
+    takeBack(w)
+    while (fileState(w) !== FileState.OPEN) yield
+    expect(w[Head.SYNC_ERRNO]).toBe(0)
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(2)
+  })
+  expect(how).toBe(FINISHED)
+})
+
+test("the first change after the file was given up is told, and no other one", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const told: (number | undefined)[] = []
+  const program: Program = function* ({ store, w, naps }) {
+    put(store, "/before", 1)
+    // The Worker now gathers changes, and a further one does not wake it.
+    yield
+    const gathering = w[Head.DISK_WAKE]!
+    put(store, "/before", 2)
+    expect(w[Head.DISK_WAKE]).toBe(gathering)
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+    yield
+    expect(told).toEqual([])
+    const asleep = w[Head.DISK_WAKE]!
+    put(store, "/first", 2)
+    expect(w[Head.DISK_WAKE]).not.toBe(asleep)
+    yield
+    expect(told).toEqual([0])
+    // It sleeps on. Whatever changes now does not wake it.
+    const before = naps.length
+    const wakes = w[Head.DISK_WAKE]
+    put(store, "/second", 3)
+    expect(w[Head.DISK_WAKE]).toBe(wakes!)
+    expect(naps).toHaveLength(before)
+    takeBack(w)
+    while (fileState(w) !== FileState.OPEN) yield
+    yield
+    expect(told).toEqual([0, undefined])
+    yield* sync({ store } as System)
+    expect(valueOf(afterCrash(file.memory), "/second")).toBe(3)
+  }
+  const onUnsaved = (refusal: number | undefined): void => void told.push(refusal)
+  expect(await run(file, program, undefined, { onUnsaved })).toBe(FINISHED)
+})
+
+test("a save that the disk refuses is told before the browser has answered, and also when it works again", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const told: (number | undefined)[] = []
+  const heard = Promise.withResolvers<void>()
+  file.isCurrent = async () => {
+    // The browser is asked only after that.
+    expect(told).toEqual([Errno.NOSPC])
+    await heard.promise
+    return true
+  }
+  const how = run(
+    file,
+    function* (system) {
+      const { store } = system
+      put(store, "/a", 1)
+      yield* sync(system)
+      file.memory.isDiskFull = true
+      put(store, "/a", 2)
+      yield* sync(system, -Errno.NOSPC)
+      file.memory.isDiskFull = false
+      while (told.length < 2) yield
+      expect(told).toEqual([Errno.NOSPC, undefined])
+    },
+    undefined,
+    {
+      onUnsaved: (refusal) => {
+        told.push(refusal)
+        heard.resolve()
+      },
+    },
+  )
+  expect(await how).toBe(FINISHED)
+})
+
+test("a store that has failed for good is told, and its Worker goes on", async () => {
+  const told: (number | undefined)[] = []
+  const program: Program = function* ({ store, w }) {
+    put(store, "/a", 1)
+    failForGood(w)
+    for (let i = 0; i < 10; i++) yield
+    expect(told).toEqual([Errno.IO])
+    expect(valueOf(store, "/a")).toBe(1)
+    letGo(w)
+    while (fileState(w) !== FileState.CLOSED) yield
+  }
+  const file = new EndingFile(new MemoryFile())
+  const onUnsaved = (refusal: number | undefined): void => void told.push(refusal)
+  expect(await run(file, program, undefined, { onUnsaved })).toBe(FINISHED)
+})
+
+test("a store that fails for good after the disk has refused a save is told once more", async () => {
+  const file = new EndingFile(new MemoryFile())
+  const told: (number | undefined)[] = []
+  const program: Program = function* (system) {
+    const { store, w } = system
+    // It may work again.
+    file.isBroken = true
+    put(store, "/a", 1)
+    yield* sync(system, -Errno.IO)
+    expect(told).toEqual([Errno.IO])
+    failForGood(w)
+    for (let i = 0; i < 3; i++) yield
+    expect(told).toEqual([Errno.IO, Errno.IO])
+  }
+  const onUnsaved = (refusal: number | undefined): void => void told.push(refusal)
+  expect(await run(file, program, undefined, { onUnsaved })).toBe(FINISHED)
+})
+
+test.each([false, true])(
+  "the first change while another tab still has the lock is told. The tab is hidden once more: %p",
+  async (isHiddenAgain) => {
+    const file = new EndingFile(new MemoryFile())
+    const told: (number | undefined)[] = []
+    const lock = Promise.withResolvers<void>()
+    const waits = Promise.withResolvers<System>()
+    const how = run(
+      file,
+      function* (system) {
+        const { store, w } = system
+        put(store, "/before", 1)
+        letGo(w)
+        while (fileState(w) !== FileState.CLOSED) yield
+        waits.resolve(system)
+        takeBack(w)
+        yield* sync(system)
+        expect(told).toEqual([0, undefined])
+        expect(valueOf(afterCrash(file.memory), "/while")).toBe(2)
+      },
+      undefined,
+      { onUnsaved: (refusal) => void told.push(refusal), takeLock: () => lock.promise },
+    )
+    const { store, w } = await waits.promise
+    if (isHiddenAgain) letGo(w)
+    await Bun.sleep(20)
+    expect(told).toEqual([])
+    const asleep = w[Head.DISK_WAKE]!
+    put(store, "/while", 2)
+    expect(w[Head.DISK_WAKE]).not.toBe(asleep)
+    for (let i = 0; told.length === 0 && i < 100; i++) await Bun.sleep(10)
+    expect(told).toEqual([0])
+    // Nobody has to hear of another one.
+    const wakes = w[Head.DISK_WAKE]
+    put(store, "/later", 3)
+    expect(w[Head.DISK_WAKE]).toBe(wakes!)
+    if (isHiddenAgain) takeBack(w)
+    lock.resolve()
+    expect(await how).toBe(FINISHED)
+  },
+)
 
 test("a volume that was let go is taken back, with what programs did meanwhile", async () => {
   const file = new EndingFile(new MemoryFile())

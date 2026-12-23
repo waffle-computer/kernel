@@ -1,0 +1,205 @@
+/**
+ * Two may never have the lock at once, also when a Worker is ended while it has it. One thread plays the page and all Workers.
+ * The lock's `chaos` runs after a look at who has it and before what follows from that look, so each test has exactly one order.
+ */
+import { expect, test } from "bun:test"
+import {
+  DISK_OWNER,
+  Files,
+  G,
+  Head,
+  Kernel,
+  LOCK_WAITERS,
+  PAGE_OWNER,
+  SharedStore,
+  kernelLayout,
+  loseDisk,
+  newMemory,
+} from "../core.ts"
+import { Care } from "../../../kernel/page/care.ts"
+
+/** Numbers of Workers. In the lock they are one more. */
+const [OTHER, GONE] = [2, 3] as const
+/** In the lock, as the two before are not. */
+const DISK = DISK_OWNER + 1
+const HALF_MADE = 77
+
+class Ended extends Error {}
+
+function scene() {
+  const at = kernelLayout({ pages: 512, processes: 64 })
+  const memory = newMemory(at)
+  SharedStore.format(memory, at, false)
+  const page = new Kernel(memory, at, PAGE_OWNER)
+  const files = new Files(memory, at, PAGE_OWNER + 1)
+  files.lock.mayPark = page.mutex.mayPark = false
+  page.handles = files
+  const start = (number: number): Kernel => {
+    const worker = new Kernel(memory, at, number)
+    worker.begin()
+    return worker
+  }
+  return { page, files, start, other: start(OTHER), gone: start(GONE) }
+}
+/** What happens the next time that somebody has looked at `kernel`'s lock and has not yet acted on it. */
+function meanwhile({ mutex }: Kernel | { mutex: Files["lock"] }, happens: () => void): void {
+  mutex.chaos = () => {
+    mutex.chaos = undefined
+    happens()
+  }
+}
+/** The page tells the Worker to stop, which wins the lock once more and is ended before it gives it back. */
+function endWithTheLock(page: Kernel, gone: Kernel): void {
+  page.condemn(gone.worker)
+  meanwhile(gone, () => {
+    throw new Ended()
+  })
+  expect(() => gone.lock()).toThrow(Ended)
+  expect(page.mutex.holder).toBe(gone.worker + 1)
+}
+/** It has the lock and is in the middle of a change. */
+function beginChange(worker: Kernel): number {
+  worker.lock()
+  const before = worker.words[G.Blocks]!
+  worker.set(G.Blocks, HALF_MADE)
+  return before
+}
+function endChange(worker: Kernel, before: number): void {
+  expect(worker.mutex.held()).toBe(true)
+  expect(worker.words[G.Blocks]).toBe(HALF_MADE)
+  worker.set(G.Blocks, before)
+  worker.commit()
+}
+
+test("the page buries a Worker, and somebody else takes the lock over just before the page does", async () => {
+  const { page, other, gone } = scene()
+  endWithTheLock(page, gone)
+  let before = 0
+  meanwhile(page, () => (before = beginChange(other)))
+  const recovered = page.recover(GONE)
+  endChange(other, before)
+  expect(await recovered).toEqual({ heldLock: false, undone: 0 })
+  expect(page.mutex.holder).toBe(0)
+  expect(page.audit()).toEqual([])
+})
+
+test("the same with the file store alone: the change of the one who is alive is not undone", () => {
+  const { page, files, other, gone } = scene()
+  endWithTheLock(page, gone)
+  let before = 0
+  meanwhile({ mutex: files.lock }, () => (before = beginChange(other)))
+  // The page may not wait, so it hears that the lock is taken.
+  expect(() => files.recover(GONE + 1)).toThrow("the lock is with 3")
+  endChange(other, before)
+  expect(files.recover(GONE + 1)).toBe(0)
+  expect(page.mutex.holder).toBe(0)
+})
+
+test("a Worker waits for the lock of one that is gone, and the number belongs to a new one before it takes it", async () => {
+  const { page, start, other, gone } = scene()
+  endWithTheLock(page, gone)
+  let next: Kernel | undefined
+  let before = 0
+  meanwhile(other, () => {
+    // Both are over when they return, because the lock is free.
+    void page.recover(GONE)
+    void page.revive(GONE)
+    next = start(GONE)
+    before = beginChange(next)
+  })
+  const seen = other.whenTaken(() => other.words[G.Blocks])
+  endChange(next!, before)
+  expect(await seen).toBe(before)
+  expect(page.mutex.holder).toBe(0)
+  expect(page.audit()).toEqual([])
+})
+
+test("a number can be used again and again, and each Worker that has it is told apart", async () => {
+  const { page, start, gone } = scene()
+  let before: Kernel = gone
+  const words = new Set([before.mutex.mine])
+  for (let turn = 1; turn <= 5; turn++) {
+    // Every second one ends by itself, in the middle of a change.
+    const isAsked = turn % 2 === 0
+    if (isAsked) endWithTheLock(page, before)
+    else beginChange(before)
+    expect(await page.recover(GONE)).toEqual({ heldLock: true, undone: isAsked ? 0 : 1 })
+    await page.revive(GONE)
+    before = start(GONE)
+    before.update(() => before.set(G.Blocks, before.words[G.Blocks]!))
+    words.add(before.mutex.mine)
+    expect(words.size).toBe(turn + 1)
+  }
+  expect(page.audit()).toEqual([])
+})
+
+test("somebody notes that they wait just before the lock is taken over: they are woken afterwards", async () => {
+  const { page, files, gone } = scene()
+  endWithTheLock(page, gone)
+  meanwhile(page, () => {
+    Atomics.or(files.w, Head.LOCK, LOCK_WAITERS)
+  })
+  expect(await page.recover(GONE)).toEqual({ heldLock: true, undone: 0 })
+  expect(page.mutex.holder).toBe(0)
+})
+
+test("the disk Worker is gone with the lock, and somebody notes that they wait: the lock is free", () => {
+  const { files, page } = scene()
+  const disk = new SharedStore(page.memory, page.at, DISK)
+  disk.begin()
+  loseDisk(files.w, files.at, DISK)
+  expect(page.mutex.holder).toBe(0)
+  page.update(() => page.set(G.Blocks, page.words[G.Blocks]!))
+})
+
+test("nobody is told to stop in the middle of a change when the page gives everything up", async () => {
+  const { page, files, other } = scene()
+  const care = new Care({
+    memory: page.memory,
+    at: page.at,
+    run: "",
+    options: {},
+    more: new Map(),
+    starting: 0,
+    tables: () => page,
+    startMore() {},
+  })
+  const before = beginChange(other)
+  const mark = Head.RETIRED + OTHER + 1
+  const stopped = care.stop()
+  expect(files.w[mark]).toBe(other.mutex.alive)
+  endChange(other, before)
+  await stopped
+  expect(files.w[mark]).not.toBe(other.mutex.alive)
+  expect(other.mutex.tryTake()).toBe(false)
+})
+
+// What the checks of the lock find. Each fault is made by hand, as it was before the lock compared.
+const pretend = ({ files }: ReturnType<typeof scene>, owner: number): void => {
+  Atomics.store(files.w, Head.LOCK, owner)
+}
+
+test("two at work: the second one is found as soon as it begins", () => {
+  const all = scene()
+  const { files, other, gone } = all
+  beginChange(other)
+  pretend(all, 0)
+  expect(() => gone.lock()).toThrow("4 has the lock, and 3 is at work under it")
+  expect(files.w[Head.UNDO]).toBe(1)
+})
+
+test("a lock that was taken from somebody at work is found when that one gives it back, also when it has it again by then", () => {
+  const all = scene()
+  const { files, other } = all
+  beginChange(other)
+  const word = files.w[Head.LOCK]!
+  Atomics.store(files.w, Head.AT_WORK, 0)
+  pretend(all, word)
+  expect(() => other.commit()).toThrow("3 gives the lock back, and 0 is at work under it")
+})
+
+test("whoever tells a Worker to stop must have the lock", () => {
+  const { page, other } = scene()
+  beginChange(other)
+  expect(() => page.dismissAll()).toThrow("tells 1 to stop, and 3 has the lock")
+})

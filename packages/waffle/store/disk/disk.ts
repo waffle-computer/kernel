@@ -221,6 +221,9 @@ export class SharedDisk {
   get isRefused(): boolean {
     return this.answers.isRefused
   }
+  get refusal(): number {
+    return this.answers.refusal
+  }
   get retryAt(): number {
     return this.answers.retryAt
   }
