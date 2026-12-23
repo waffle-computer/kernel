@@ -23,6 +23,8 @@ export interface DiskSetup {
   /** A random text. This Worker holds the Web Lock of that name as long as it lives, and the page waits for it. */
   readonly life: string
   readonly checkpointAt?: number
+  /** Pages of volumes in memory that this Worker keeps when the cache has no room. */
+  readonly places: number
   readonly bell?: BellOf | undefined
 }
 
@@ -31,7 +33,7 @@ export type FromDisk = { readonly ready: number } | { readonly error: string } |
 const post = (message: FromDisk): void => postMessage(message)
 
 addEventListener("message", async ({ data }: MessageEvent<DiskSetup>) => {
-  const { memory, at, name, life, pageLock, checkpointAt } = data
+  const { memory, at, name, life, pageLock, checkpointAt, places } = data
   let kernel: Kernel | undefined
   try {
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
@@ -43,7 +45,7 @@ addEventListener("message", async ({ data }: MessageEvent<DiskSetup>) => {
     let giveBack = await holdVolume(name)
     const file = await VolumeFile.open(name, root)
     const started = performance.now()
-    const disk = openVolume(memory, at, STORE_OWNER, file)
+    const disk = openVolume(memory, at, STORE_OWNER, file, places)
     if (checkpointAt) disk.checkpointAt = checkpointAt
     disk.onAnswered = () => tables.wakeDiskWaiters()
     disk.lock.onDropped = tables.mutex.onDropped

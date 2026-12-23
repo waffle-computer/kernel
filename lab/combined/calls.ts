@@ -318,17 +318,15 @@ export class CombinedCalls implements Calls<Task>, Beside {
   withRoom(change: () => number): number {
     return this.files.withRoom(0, change, undefined)
   }
-  /** 0 when a file with a mark has its contents. `BLOCK` while they come from the page, or while the disk makes room for them. */
+  /** 0 when a file has its contents. `BLOCK` while they come from the page, or while the disk makes room for them. `EIO` when nobody knows them. */
   bringContents(ino: number): number {
     const { files, image } = this
-    const mark = files.auxOf(ino)
+    const source = files.sourceOf(ino)
     // Somebody else was faster.
-    if (mark === 0) return 0
-    const program = image.programOf(mark)
-    if (program !== NONE) return files.fillMarked(ino, mark, image.bytesOf(program))
-    // A program that the image no longer has.
-    if (mark > 0) return -Errno.IO
-    return files.waiter < 0 ? -Errno.IO : files.askContents(files.waiter, ino, mark)
+    if (!source) return 0
+    const program = image.find(source)
+    if (program !== NONE) return files.fillContents(ino, source, image.bytesOf(program))
+    return files.waiter < 0 ? -Errno.IO : files.askContents(files.waiter, ino, source)
   }
   close(p: Task, fd: number): number {
     return this.kernel.close(p.home, fd)

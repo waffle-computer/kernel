@@ -1,5 +1,5 @@
 /** A page that brings files late, for the checks in browsers. */
-import { check } from "../files/src/shared/check.ts"
+import { auditStore } from "./audit-store.ts"
 import type { Result } from "../combined/driver.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { Wait } from "../combined/host.ts"
@@ -16,21 +16,15 @@ const shelf = new Shelf()
 function machineOf(running: System): Machine {
   return {
     sh: (script) => running.call<Result>("sh", [script]),
-    pend: (path, id, size, mode) => running.call("pend", [path, id, size, mode]),
+    pend: (path, source, size, mode) => running.call("pend", [path, source, size, mode]),
     put: (path, bytes) => running.call("put", [path, bytes]),
     program: async (name) => new Uint8Array(await (await fetch(`/programs/${name}.wasm`)).arrayBuffer()),
     look: () => running.pending.look(),
     running: () => running.pending.running,
     mount: (path, options) => running.call("mount", [path, options]),
     unmount: (path) => running.call("unmount", [path]),
-    audit: async () => (await running.audit()).concat(await tree(running)),
+    audit: async () => (await running.audit()).concat(await auditStore(running.files)),
   }
-}
-/** What is wrong with the store itself. */
-export async function tree({ files }: System): Promise<string[]> {
-  if (!(await files.lock.takeAsync(1000))) return ["the lock stays taken"]
-  files.lock.drop()
-  return check(files)
 }
 async function whereItHangs(running: System): Promise<string[]> {
   const told = await Promise.race([running.call<string>("describe", []), new Promise<string>((resolve) => setTimeout(() => resolve("the Worker does not answer"), 1000))])
@@ -63,6 +57,8 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     return each(chosen.map((one) => [one[0], () => runCase(shelf.machine, shelf, one)]))
   },
   volumes: async (word = "") => each(VOLUME_CASES.filter(([name]) => name.includes(word)).map((one) => [one[0], () => runVolumeCase(shelf.machine, one)])),
+  numbers: async () => system!.diskNumbers(),
+  audit: async () => (await system!.audit()).concat(await auditStore(system!.files)),
   storm: async (seconds: number) => lateStorm(system!, shelf, seconds),
 }
 Object.assign(globalThis, {

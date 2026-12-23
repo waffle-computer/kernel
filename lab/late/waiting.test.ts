@@ -11,7 +11,7 @@ import type { SharedDisk } from "../files/src/shared/disk.ts"
 import { loseDisk } from "../files/src/shared/disk-state.ts"
 import { Head, PAGE } from "../files/src/shared/layout.ts"
 import { SharedLock } from "../files/src/shared/lock.ts"
-import { SharedStore } from "../files/src/shared/shared-store.ts"
+import { SharedStore, stepPages } from "../files/src/shared/shared-store.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
 import { MemoryFile } from "../files/test/memory-file.ts"
@@ -47,13 +47,15 @@ async function served<T>({ disk, page }: Tab, work: Promise<T>): Promise<T> {
   return work.finally(() => clearInterval(timer))
 }
 const pause = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms))
-const entry = (name: string, version: string, size: number): ImageEntry => ({ name, version, size, at: 0, paths: [`/usr/bin/${name}`] })
+/** As good as a hash here. */
+const sourceFor = (text: string): Int32Array => new Int32Array(new Bun.CryptoHasher("sha256").update(text).digest().buffer.slice(0))
+const entry = (name: string, version: string, size: number): ImageEntry => ({ name, source: sourceFor(`${name} ${version}`), size, at: 0, paths: [`/usr/bin/${name}`] })
 const imageOf = (...entries: ImageEntry[]): SystemImage => new SystemImage({ entries, bytes: new SharedArrayBuffer(1 << 16) })
-function look(files: Files, path: string): { errno: number; size: number; ino: number; row: number; aux: number } {
+function look(files: Files, path: string): { errno: number; size: number; ino: number; row: number; aux: number; source: Int32Array } {
   const out = newStat()
   files.actFor(0, 0)
   const errno = files.stat(ROOT_INO, path, true, out)
-  return { errno, size: out.size, ino: out.ino, row: out.row, aux: out.aux }
+  return { errno, size: out.size, ino: out.ino, row: out.row, aux: out.aux, source: out.source }
 }
 
 test("the page starts on a full volume, also with a program that the volume does not have", async () => {
@@ -95,13 +97,70 @@ test("a program of another version changes in its own row, and what somebody els
   await served(first, installImage(first.page, image))
   const after = look(first.page, "/usr/bin/one")
   expect([after.ino, after.row]).toEqual([before.ino, before.row])
-  expect(after.aux).not.toBe(before.aux)
-  expect(image.entries[image.programOf(after.aux)]!.version).toBe("2")
+  expect(after.source).toEqual(sourceFor("one 2"))
   expect(look(first.page, "/usr/bin/two")).toEqual(two)
   expect(look(first.page, "/usr/bin/three").size).toBe(5)
   expect(look(first.page, "/usr/bin/three").aux).toBe(0)
   first.files.close(open)
   expect(check(first.files)).toEqual([])
+})
+
+test("a program that the image no longer has goes away, and nothing else does", async () => {
+  const whole = tab(new MemoryFile())
+  const { page, files } = whole
+  const one = entry("one", "1", 100)
+  await served(whole, installImage(page, imageOf(one, entry("old", "1", 200), entry("mine", "1", 300))))
+  const root = (work: () => number): Promise<number> => served(whole, files.patient(() => (files.actFor(0, 0), work())))
+  // Another name of a program that stays, a file that comes from somewhere else, and one that a program has written to.
+  expect(await root(() => files.link(ROOT_INO, "/usr/bin/one", ROOT_INO, "/usr/bin/again"))).toBe(0)
+  expect(await root(() => files.pend("/usr/bin/later", sourceFor("later"), 400, 0o755))).toBe(0)
+  await served(whole, files.put("/usr/bin/mine", new Uint8Array(5).fill(3)))
+  await served(whole, installImage(page, imageOf(one)))
+  const names = files.namesIn("/usr/bin")
+  expect(names).toBeArray()
+  expect((names as string[]).filter((name) => !name.startsWith(".")).toSorted()).toEqual(["again", "later", "mine", "one"])
+  expect(look(page, "/usr/bin/later").source).toEqual(sourceFor("later"))
+  expect(check(files)).toEqual([])
+})
+
+test("a link that stands where a program was does not turn its target into that program", async () => {
+  const whole = tab(new MemoryFile())
+  const { page, files } = whole
+  await served(whole, installImage(page, imageOf(entry("one", "1", 100), entry("two", "1", 200))))
+  files.actFor(0, 0)
+  expect(await served(whole, files.patient(() => files.unlink(ROOT_INO, "/usr/bin/one")))).toBe(0)
+  expect(await served(whole, files.patient(() => files.symlink("two", ROOT_INO, "/usr/bin/one")))).toBe(0)
+  await served(whole, installImage(page, imageOf(entry("two", "2", 220), entry("one", "2", 120))))
+  for (const name of ["one", "two"]) expect([look(page, `/usr/bin/${name}`).size, look(page, `/usr/bin/${name}`).source]).toEqual([220, sourceFor("two 2")])
+})
+
+test("an update of a program that was copied in halfway leaves nothing of the old one", async () => {
+  const whole = tab(new MemoryFile())
+  const { page, files, disk } = whole
+  const old = new Uint8Array(3 * stepPages(files.at) * PAGE).fill(7)
+  await served(whole, installImage(page, imageOf(entry("one", "1", old.length))))
+  const { row, source } = look(page, "/usr/bin/one")
+  // One step of it, and then the Worker that copies is gone.
+  const before = files.w[Head.PAGES_LEFT]!
+  let steps = 0
+  const lock = files.lock.take.bind(files.lock)
+  files.lock.take = () => {
+    if (steps++ === 1) throw new Error("ended")
+    return lock()
+  }
+  expect(() => files.fillContents(row, source, old)).toThrow("ended")
+  files.lock.take = lock
+  expect(files.w[Head.PAGES_LEFT]!).toBeLessThan(before)
+  await served(whole, installImage(page, imageOf(entry("one", "2", 10))))
+  disk.commit()
+  expect(files.w[Head.PAGES_LEFT]!).toBe(before)
+  expect(look(page, "/usr/bin/one").size).toBe(10)
+  expect(await served(whole, page.patient(() => page.fillContents(row, sourceFor("one 2"), new Uint8Array(10).fill(1))))).toBe(0)
+  const handle = page.open(ROOT_INO, "/usr/bin/one", OpenFlag.READ, 0)
+  expect(page.read(handle, new Uint8Array(100), 0)).toBe(10)
+  page.close(handle)
+  disk.commit()
+  expect(check(files)).toEqual([])
 })
 
 test("a full table of something else than files is no reason to save", () => {
@@ -184,13 +243,13 @@ test("contents that are larger than the cache go on where they were after each w
   const whole = tab(new MemoryFile())
   const { files } = whole
   const bytes = Uint8Array.from({ length: 3 * PAGES * PAGE + 123 }, (_, i) => (i >> 12) & 0xff)
-  await served(whole, files.patient(() => files.giveDir("/work") || files.pend("/work/a", 1, bytes.length)))
-  const { row, aux } = look(files, "/work/a")
+  await served(whole, files.patient(() => files.giveDir("/work") || files.pend("/work/a", sourceFor("a"), bytes.length)))
+  const { row, source } = look(files, "/work/a")
   let steps = 0
-  expect(await served(whole, files.patient(() => (steps++, files.fillMarked(row, aux, bytes))))).toBe(0)
+  expect(await served(whole, files.patient(() => (steps++, files.fillContents(row, source, bytes))))).toBe(0)
   expect(steps).toBeGreaterThan(3)
-  const { errno, aux: mark } = look(files, "/work/a")
-  expect([errno, mark]).toEqual([0, 0])
+  const { errno, aux } = look(files, "/work/a")
+  expect([errno, aux]).toEqual([0, 0])
   files.actFor(USER, USER)
   const handle = files.open(ROOT_INO, "/work/a", OpenFlag.READ, 0)
   const into = new Uint8Array(1 << 16)

@@ -10,7 +10,7 @@ import { Errno as StoreErrno, FileType } from "../../files/src/store.ts"
 import { Device } from "../devices.ts"
 import { Disposition, MaskChange } from "../kernel/kernel.ts"
 import { Errno, MAX_FDS, MAX_SIGNAL, Signal } from "../kernel/layout.ts"
-import { LONGEST_PATH } from "../../files/src/shared/layout.ts"
+import { LONGEST_PATH, ModeFlag } from "../../files/src/shared/layout.ts"
 import { DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES } from "./five.ts"
 import { GONE } from "../../abi/calls.ts"
 
@@ -39,10 +39,13 @@ export interface Node {
   /** Of a directory. */
   readonly names: Map<string, Node>
   parent: Node | undefined
-  /** What a link says, a device's number, or whether a file is a program of the system image. */
+  /** What a link says, or a device's number. */
   readonly text: string
   readonly rdev: number
-  isImage: boolean
+  /** What stands for the contents of a program of the system image, until it gets some of its own. */
+  source: Int32Array | undefined
+  /** A `ModeFlag`, or 0. */
+  readonly flag: number
 }
 export interface Description { readonly node: Node; readonly access: number; readonly isPathOnly: boolean; readonly appends: boolean; position: number }
 export interface Person { readonly uid: number; readonly gid: number }
@@ -85,7 +88,7 @@ export class Model {
   }
   private node(type: number, mode: number, { uid, gid }: Person, more: Partial<Node> = {}): Node {
     const { time } = this
-    return { type, mode, uid, gid, nlink: type === FileType.DIR ? 2 : 1, size: 0, atime: time, mtime: time, ctime: time, names: new Map(), parent: undefined, text: "", rdev: 0, isImage: false, ...more }
+    return { type, mode, uid, gid, nlink: type === FileType.DIR ? 2 : 1, size: 0, atime: time, mtime: time, ctime: time, names: new Map(), parent: undefined, text: "", rdev: 0, source: undefined, flag: 0, ...more }
   }
   private touch(node: Node): void {
     node.mtime = node.ctime = this.time
@@ -182,7 +185,7 @@ export class Model {
     const want = ((access & Access.READ) !== 0 ? May.READ : 0) | (changes ? May.WRITE : 0)
     if (!isNew && !isPathOnly && !this.may(person, found, want)) return -EACCES
     // The contents of such a file come before the first change, and that they come is none.
-    if (changes) found.isImage = false
+    if (changes) found.source = undefined
     if ((flags & Open.TRUNC) !== 0 && found.size > 0) {
       this.change()
       found.size = 0
@@ -467,8 +470,8 @@ export class Model {
     return this.addAt(SYSTEM, this.root, path, () => this.node(FileType.CHAR, 0o666, SYSTEM, { rdev }))
   }
   /** The file is there with its size in one change. */
-  imageFile(path: string, _mark: number, size: number): number {
-    return this.addAt(SYSTEM, this.root, path, () => this.node(FileType.FILE, 0o755, SYSTEM, { isImage: true, size }))
+  imageFile(path: string, source: Int32Array, size: number): number {
+    return this.addAt(SYSTEM, this.root, path, () => this.node(FileType.FILE, 0o755, SYSTEM, { source, flag: ModeFlag.OF_IMAGE, size }))
   }
   /** Each directory is made for the owner of the one above, and what follows is done for the owner of the last one. */
   makeDirs(path: string): number {

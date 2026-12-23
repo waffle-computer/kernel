@@ -3,7 +3,7 @@
  * in one of them cannot hide behind the same mistake in another.
  */
 import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PageField, PageState } from "../../files/src/shared/layout.ts"
-import { FileType, ROOT_INO } from "../../files/src/store.ts"
+import { FileType, ROOT_INO, SOURCE_WORDS } from "../../files/src/store.ts"
 import { F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, isStored, MAX_FDS, P } from "../kernel/layout.ts"
 import { FdFlag } from "../../abi/wire.ts"
 import { type Description, type Model, type Node, NS_PER_MS, type Process } from "./model.ts"
@@ -132,7 +132,7 @@ export class Match {
     for (const [node, ino] of found) {
       const r = at.inode + ino * I.WORDS
       const file = (field: string): string => `file ${ino}: ${field}`
-      equal(file("mode"), w[r + I.MODE], (node.type << 16) | node.mode)
+      equal(file("mode"), w[r + I.MODE], (node.type << 16) | node.flag | node.mode)
       equal(file("user"), w[r + I.UID], node.uid)
       equal(file("group"), w[r + I.GID], node.gid)
       equal(file("links"), w[r + I.NLINK], node.nlink)
@@ -144,7 +144,7 @@ export class Match {
       equal(file("volume"), w[r + I.VOLUME], 0)
       if (node.type !== FileType.DIR) equal(file("names in memory"), w[r + I.NAMED], node.nlink)
       if (node.type === FileType.CHAR) equal(file("device"), w[r + I.AUX], node.rdev)
-      if (node.type === FileType.FILE) equal(file("is a program of the image"), w[r + I.AUX] !== 0, node.isImage)
+      if (node.type === FileType.FILE) equal(file("what stands for its contents"), String(sourceAt(w, at, w[r + I.AUX]!)), String(node.source))
       if (node.type === FileType.LINK) equal(file("says"), textAt(w, at, w[r + I.DIRECT]!, node.size), node.text)
     }
     const inOrder = Array.from(met).sort((a, b) => Number(a - b)).map((time) => this.times.get(time) ?? time)
@@ -161,6 +161,10 @@ function unnoted(w: Int32Array, at: Layout): string[] {
     missing("name", at.dentry, D.WORDS, Head.DENTRY_HIGH, (r) => w[r + D.PARENT] !== 0 && w[r + D.DIRTY] === 0),
     missing("page", at.pageTable, PageField.WORDS, Head.PAGE_HIGH, (r) => w[r + PageField.INODE] !== 0 && w[r + PageField.INDEX]! >= 0 && (w[r + PageField.STATE]! & (PageState.DIRTY | PageState.DROPPED)) === 0),
   )
+}
+function sourceAt(w: Int32Array, at: Layout, slot: number): Int32Array | undefined {
+  const from = at.dentry + slot * D.WORDS + O.NAME
+  return slot === 0 ? undefined : w.slice(from, from + SOURCE_WORDS)
 }
 /** What a link says: each slot has a part of it, and the number of the next one. */
 function textAt(w: Int32Array, at: Layout, first: number, length: number): string {

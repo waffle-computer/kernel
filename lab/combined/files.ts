@@ -4,15 +4,15 @@
  */
 import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
-import { Errno, FileType, newStat, OpenFlag, ROOT_INO } from "../files/src/store.ts"
+import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS } from "../files/src/store.ts"
 import { Change } from "../files/src/shared/witness.ts"
 import {
-  COMPUTED, DentryField as D, DentryFlag, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LoadField, LoadState, ModeFlag, MountField, PAGE,
+  COMPUTED, DentryField as D, DentryFlag, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField, PAGE,
 } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { LockTaken } from "../files/src/shared/lock.ts"
 import { UNKNOWN, Who } from "../files/src/shared/lookup.ts"
-import { cutToFit, isUnfinished, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
+import { cutToFit, isUnfinished, MORE, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
 import { Askings, Waiter } from "../late/askings.ts"
 import { OPEN_FILE } from "../late/open-file.ts"
 import { Questions } from "../late/questions.ts"
@@ -42,6 +42,13 @@ const LONGEST_READ = 1 << 20
 /** The owner of a handle is a row plus one. Those that a Worker has for itself name rows that do not exist. */
 const rowless = (worker: number): number => MAX_FILES + worker
 
+/** What a new file has besides its mode. `source` stands for contents that are not in the store. */
+interface More {
+  readonly device?: number
+  readonly source?: Int32Array
+  readonly size?: number
+}
+
 export class Files extends SharedStore implements Handles {
   /** The process whose call may wait for the disk, or a `Waiter`. */
   waiter: number = Waiter.NOBODY
@@ -58,6 +65,7 @@ export class Files extends SharedStore implements Handles {
     this.loader = {
       load: (ino, first, count) => this.askPages(ino, first, count),
       names: (directory) => this.askPages(directory, LOAD_NAMES, 0),
+      room: (pages) => this.askPages(0, LOAD_ROOM, pages),
     }
     this.onSync = () => this.askRoom()
     // The store would put a Worker that is being stopped to sleep, where Chromium needs two seconds to end it.
@@ -94,6 +102,7 @@ export class Files extends SharedStore implements Handles {
       if (ours && w[at + LoadField.ERRNO] !== 0) return w[at + LoadField.ERRNO]!
     }
     if (first === LOAD_NAMES && ++this.asking.names[this.who]! > NAME_TRIES) return -Errno.NOMEM
+    if (first === LOAD_ROOM && ++this.asking.room[this.who]! > ROOM_TRIES) return -Errno.NOSPC
     w[at + LoadField.INODE] = ino
     w[at + LoadField.FIRST] = first
     w[at + LoadField.COUNT] = count
@@ -252,13 +261,13 @@ export class Files extends SharedStore implements Handles {
     Atomics.compareExchange(this.w, this.loadRow(waiter) + LoadField.STATE, LoadState.DONE, LoadState.NONE)
   }
   private askName(slot: number): number {
-    const { unknownIn, paths: { name, who } } = this
-    const text = String.fromCharCode(...new Uint8Array(name.buffer, 0, who[Who.NAME_LENGTH]))
-    return this.questions.ask(slot, unknownIn, this.identityOf(unknownIn), who[Who.NAME_HASH]!, text) || -Errno.NOENT
+    const { unknownIn, paths } = this
+    const name = String.fromCharCode(...new Uint8Array(paths.name.buffer, 0, paths.who[Who.NAME_LENGTH]))
+    return this.questions.ask(slot, unknownIn, this.identityOf(unknownIn), paths.who[Who.NAME_HASH]!, { name }) || -Errno.NOENT
   }
-  /** `BLOCK` until the page has brought the contents of a file whose `AUX` is `mark`, or why it could not. */
-  askContents(slot: number, ino: number, mark: number): number {
-    return this.questions.ask(slot, ino, mark) || -Errno.IO
+  /** `BLOCK` until the page has brought these contents of a file, or why it could not. */
+  askContents(slot: number, ino: number, source: Int32Array): number {
+    return this.questions.ask(slot, ino, this.identityOf(ino), source[0]!, { source }) || -Errno.IO
   }
   /** The disk Worker is gone, so nothing can be saved any more. */
   get isLost(): boolean {
@@ -435,9 +444,24 @@ export class Files extends SharedStore implements Handles {
     const file = fileAt(this.w, this.at, ino)
     return this.volumeOf(ino) === FIRST_VOLUME ? file : -file
   }
-  /** Not for a directory. */
-  auxOf(ino: number): number {
-    return ino >= COMPUTED ? 0 : this.w[this.inode(ino) + I.AUX]!
+  /** Whether this is a file whose contents are not in the store. */
+  isElsewhere(ino: number): boolean {
+    return ino < COMPUTED && this.typeOf(ino) === FileType.FILE && this.w[this.inode(ino) + I.AUX] !== 0
+  }
+  /** Inside a change: what stands for the contents of such a file. */
+  sourceAt(ino: number): Int32Array | undefined {
+    if (!this.isElsewhere(ino)) return undefined
+    const source = new Int32Array(SOURCE_WORDS)
+    this.readSource(ino, source)
+    return source
+  }
+  /** The same at any other time. */
+  sourceOf(ino: number): Int32Array | undefined {
+    if (!this.isElsewhere(ino)) return undefined
+    this.begin()
+    const source = this.sourceAt(ino)
+    this.abort(0)
+    return source
   }
   typeOf(ino: number): number {
     return this.typeAt(ino)
@@ -475,32 +499,53 @@ export class Files extends SharedStore implements Handles {
   }
   /** A device. When something has that name already, it stays. */
   device(path: string, rdev: number): number {
-    const errno = this.marked(path, FileType.CHAR, rdev, 0, 0o666)
+    const errno = this.make(path, FileType.CHAR, 0o666, { device: rdev })
     return errno === -Errno.EXIST ? 0 : errno
   }
   /**
-   * The file of a program of the system image, whose `mark` says which. Only its size and mode are in the store. One of
-   * another version changes in the row that it has, in one step. What somebody else has put there stays.
+   * The file of a program of the system image. Only what stands for its contents is in the store, with its size and mode.
+   * One of another version changes in the row that it has, in one step. What somebody else has put there stays, also a link.
    */
-  imageFile(path: string, mark: number, size: number): number {
-    return this.withRoom(0, this.imageFileStep, path, mark, size)
+  imageFile(path: string, source: Int32Array, size: number): number {
+    return this.withRoom(0, this.imageFileStep, path, source, size)
   }
-  private imageFileStep(path: string, mark: number, size: number): number {
-    const { w } = this
+  private imageFileStep(path: string, source: Int32Array, size: number): number {
     this.actForSystem()
     this.begin()
-    const ino = this.find(ROOT_INO, path, true)
-    if (ino === -Errno.NOENT) return this.newMarked(path, FileType.FILE, mark, size, 0o755)
+    const ino = this.find(ROOT_INO, path, false)
+    if (ino === -Errno.NOENT) return this.newFile(path, FileType.FILE, 0o755 | ModeFlag.OF_IMAGE, { source, size })
     if (ino < 0) return this.abort(ino)
-    const r = this.inode(ino)
-    const isOurs = ino < COMPUTED && w[r + I.MODE]! >>> 16 === FileType.FILE && w[r + I.AUX]! > 0
-    if (!isOurs) return this.abort(0)
-    this.openInode(r)
-    this.set(r + I.AUX, mark)
-    this.setFloat(r + I.SIZE, size)
-    this.takeTime()
-    this.touch(ino)
+    if (!this.isOfImage(ino)) return this.abort(0)
+    // Somebody may have begun to copy the old contents in.
+    const errno = this.shorten(ino, 0)
+    if (errno === MORE) return this.pauseStep()
+    if (errno < 0) return this.abort(errno)
+    this.putSource(ino, source)
+    this.setFloat(this.inode(ino) + I.SIZE, size)
     return this.end()
+  }
+  /** Take a name away, when it is a program of the system image and `isKnown` does not know its contents any more. */
+  dropImageFile(path: string, isKnown: (source: Int32Array) => boolean): number {
+    this.actForSystem()
+    this.begin()
+    const ino = this.find(ROOT_INO, path, false)
+    const isOld = ino >= 0 && this.isOfImage(ino) && !isKnown(this.sourceAt(ino)!)
+    this.abort(0)
+    return isOld ? this.unlink(ROOT_INO, path) : Math.min(0, ino)
+  }
+  /** All names in a directory, or -errno. */
+  namesIn(path: string): string[] | number {
+    this.actForSystem()
+    const handle = this.open(ROOT_INO, path, OpenFlag.DIRECTORY, 0)
+    if (handle < 0) return handle
+    const names: string[] = []
+    const errno = this.readdir(handle, 0, (name) => names.push(name) > 0)
+    this.close(handle)
+    return errno < 0 ? errno : names
+  }
+  /** Inside a change. Not one that a program has written to since. */
+  private isOfImage(ino: number): boolean {
+    return ino < COMPUTED && (this.w[this.inode(ino) + I.MODE]! & ModeFlag.OF_IMAGE) !== 0 && this.isElsewhere(ino)
   }
   /** `work` needs no pages, so a full disk is no reason to refuse it. */
   withoutRoom(work: () => number): number {
@@ -512,19 +557,20 @@ export class Files extends SharedStore implements Handles {
     }
   }
   /** A file whose contents the page brings when they are first wanted. All else about it is right from the start. */
-  pend(path: string, id: number, size: number, mode = 0o644): number {
-    return this.marked(path, FileType.FILE, size > 0 ? -id : 0, size, mode)
+  pend(path: string, source: Int32Array, size: number, mode = 0o644): number {
+    return this.make(path, FileType.FILE, mode, size > 0 ? { source, size } : {})
   }
-  /** A new file that is there at once with its size and its mark: a device number, a program of the system image, or minus the number of a pending file. */
-  private marked(path: string, type: number, mark: number, size: number, mode: number): number {
-    return this.withRoom(0, () => {
-      this.actForSystem()
-      this.begin()
-      return this.newMarked(path, type, mark, size, mode)
-    }, undefined)
+  /** A new file that is whole at once. */
+  private make(path: string, type: number, mode: number, more: More): number {
+    return this.withRoom(0, this.makeStep, path, type, mode, more)
+  }
+  private makeStep(path: string, type: number, mode: number, more: More): number {
+    this.actForSystem()
+    this.begin()
+    return this.newFile(path, type, mode, more)
   }
   /** Inside a change, which it ends. */
-  private newMarked(path: string, type: number, mark: number, size: number, mode: number): number {
+  private newFile(path: string, type: number, mode: number, { device = 0, source, size = 0 }: More): number {
     const parent = this.placeFor(ROOT_INO, path)
     if (parent < 0) return this.abort(parent)
     // As with `makeDirs`, it belongs to whoever has the directory.
@@ -533,7 +579,8 @@ export class Files extends SharedStore implements Handles {
     if (ino < 0) return this.abort(ino)
     const r = this.inode(ino)
     this.setFloat(r + I.SIZE, size)
-    this.set(r + I.AUX, mark)
+    if (device !== 0) this.set(r + I.AUX, device)
+    if (source && !this.putSource(ino, source)) return this.abort(-Errno.NOSPC)
     return this.end()
   }
   private actForOwner(ino: number): void {
@@ -541,10 +588,10 @@ export class Files extends SharedStore implements Handles {
     this.actFor(this.w[r + I.UID]!, this.w[r + I.GID]!)
   }
   /**
-   * Give a file the contents that it has a `mark` for. Only the last step takes the mark away, so nobody sees a part of
-   * them. `BLOCK` when the disk has to make room. The same call then goes on where it was.
+   * Give a file the contents that `source` stands for. Only with the last step they count, so nobody sees a part of them.
+   * `BLOCK` when the disk has to make room. The same call then goes on where it was.
    */
-  fillMarked(ino: number, mark: number, bytes: Uint8Array): number {
+  fillContents(ino: number, source: Int32Array, bytes: Uint8Array): number {
     const { who, asking } = this
     const file = this.identityOf(ino)
     if (asking.file[who] !== file) asking.filled[who] = 0
@@ -553,7 +600,7 @@ export class Files extends SharedStore implements Handles {
     for (;;) {
       const from = asking.filled[who]!
       const isLast = from + step >= bytes.length
-      const fill = (): number => this.fillStep(ino, mark, bytes.subarray(from, from + step), from, isLast ? bytes.length : -1)
+      const fill = (): number => this.fillStep(ino, source, bytes.subarray(from, from + step), from, isLast ? bytes.length : -1)
       const errno = this.withRoom(ino, fill, undefined)
       if (errno === BLOCK) return BLOCK
       asking.filled[who] = isLast || errno !== 0 ? 0 : from + step
@@ -561,38 +608,30 @@ export class Files extends SharedStore implements Handles {
     }
   }
   /** `total` is how many bytes there were when these are the last ones. */
-  private fillStep(ino: number, mark: number, from: Uint8Array, at: number, total: number): number {
-    const { w } = this
+  private fillStep(ino: number, source: Int32Array, from: Uint8Array, at: number, total: number): number {
     this.begin()
     const r = this.inode(ino)
     // It was removed or emptied meanwhile, or has them already. Whoever waits looks again.
-    if (w[r + I.MODE]! >>> 16 !== FileType.FILE || w[r + I.AUX] !== mark) return this.abort(0)
+    if (!this.hasSource(ino, source)) return this.abort(0)
     const size = this.f[(r + I.SIZE) >> 1]!
-    // A program can have another size by now than when its file got the mark.
-    const isPending = mark < 0
-    if (isPending && (at + from.length > size || (total >= 0 && total !== size))) return this.abort(-Errno.IO)
+    if (at + from.length > size || (total >= 0 && total !== size)) return this.abort(-Errno.IO)
     if (this.lacksRoom(ino)) return this.abort(-Errno.NOSPC)
     this.plan(Math.ceil(from.length / PAGE))
     this.openInode(r)
     const errno = this.copyIn(ino, from, at, size)
     if (errno !== 0) return this.abort(errno)
     this.freeReplaced()
-    if (total >= 0) {
-      this.set(r + I.AUX, 0)
-      this.setFloat(r + I.SIZE, total)
-    }
+    if (total >= 0) this.dropSource(ino)
     this.dirtyInode(ino)
     return this.end()
   }
   /**
-   * Keep a pending file in memory while its contents are on the way, or `fillMarked` would no longer find it. A handle, or
-   * 0 when the row has something else by now or the file has its contents.
+   * Keep a pending file in memory while its contents are on the way, or `fillContents` would no longer find it. A handle, or 0
+   * when the row has something else by now or the file has its contents.
    */
-  hold(ino: number, mark: number): number {
-    const { w } = this
+  hold(ino: number, source: Int32Array): number {
     this.begin()
-    const r = this.inode(ino)
-    if (w[r + I.MODE]! >>> 16 !== FileType.FILE || w[r + I.AUX] !== mark) return this.abort(0)
+    if (!this.hasSource(ino, source)) return this.abort(0)
     const handle = this.newHandle(ino, OpenFlag.PATH, this.owner)
     if (handle === 0) return this.abort(-Errno.NFILE)
     this.end()

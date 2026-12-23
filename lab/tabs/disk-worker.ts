@@ -96,7 +96,7 @@ async function mount(setup: DiskSetup): Promise<void> {
   const kernel = new Kernel(setup.memory, setup.at, DISK_OWNER, setup.bell)
   const w = new Int32Array(setup.memory, setup.at.base * Int32Array.BYTES_PER_ELEMENT)
   const started = performance.now()
-  const disk = openVolume(setup.memory, setup.at, STORE_OWNER, file)
+  const disk = openVolume(setup.memory, setup.at, STORE_OWNER, file, setup.places)
   if (setup.checkpointAt) disk.checkpointAt = setup.checkpointAt
   disk.onAnswered = () => kernel.wakeDiskWaiters()
   disk.lock.onDropped = kernel.mutex.onDropped

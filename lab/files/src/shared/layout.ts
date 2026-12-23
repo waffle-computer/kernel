@@ -78,6 +78,8 @@ export enum Head {
   QUESTIONS = 328,
   /** As `NEXT_FILE`, for the files of all volumes in memory. */
   NEXT_MEMORY_FILE = 329,
+  /** Places of pages in the disk Worker's own memory that no file names any more, about. It looks for them now and then. */
+  PLACES_LOST = 330,
   /** A row per volume beside the first one, see `MountField`. A volume's number is that of its row. The first row counts the pages of all others. */
   MOUNTS = 336,
   /** Last, because `Sizes.loads` says how many there are: one request for pages or names that are only on disk for each who can wait for them. */
@@ -90,15 +92,17 @@ export enum LoadState { NONE = 0, ASKED = 1, DONE = 2 }
 export enum AskField {
   /** The number of the question while there is no answer. Then 0, or the errno below 0 until the process has seen it. */
   STATE = 5,
-  /** A pending file's `AUX`, or the directory in which the name is missing. */
+  /** The number of the file whose contents are missing, or of the directory in which the name is. */
   WHAT = 6,
   /** The hash of the name, or 0. */
   NAME = 7,
 }
 
 export const MAX_VOLUMES = 16
-/** The part of all pages that volumes in memory may have together. The disk cannot take theirs, so nothing can ever make room. */
+/** The part of all pages that volumes in memory may have together, beside what the disk Worker keeps for them. Nothing else can make room for theirs. */
 export const MEMORY_SHARE = 0.5
+/** So many pages the disk Worker usually keeps for them: 512 MB, as today. */
+export const MEMORY_PLACES = 131_072
 /** The volume that a disk can save. Every inode is in it that says nothing else. */
 export const FIRST_VOLUME = 0
 export enum MountField {
@@ -109,7 +113,9 @@ export enum MountField {
   /** The name that leads to `ROOT` instead of `COVERED`. */
   NAME = 3,
   /** Pages in use, and how many there may be. */
-  PAGES = 4, LIMIT = 5, WORDS = 8,
+  PAGES = 4, LIMIT = 5,
+  /** Only in the first row: how many of the pages are maps. They cannot leave the cache. */
+  MAPS = 6, WORDS = 8,
 }
 export enum MountState {
   FREE = 0,
@@ -119,6 +125,11 @@ export enum MountState {
 }
 /** In place of the first page: what is needed are the names of this directory. */
 export const LOAD_NAMES = -1
+/** In place of the first page: what is needed are that many free pages, as `COUNT`, for a file in memory. */
+export const LOAD_ROOM = -2
+/** So many lost places are worth a look through all of them, when they are also this part of those in use. */
+export const PLACES_LOST_LEAST = 256
+export const PLACES_LOST_SHARE = 1 / 8
 
 /** What a disk Worker is asked to do with the volume's file. */
 export enum DiskHold { KEEP = 0, LET_GO = 1 }
@@ -157,8 +168,8 @@ export enum InodeField {
   /** The number of the volume that it is in. A new file has its directory's. It is never saved. */
   VOLUME = 16,
   /**
-   * Of anything but a directory: a device number, or a system image's program plus one. Below 0 on a file its contents
-   * are still to come, and the page knows from where. Its size is right already.
+   * Of a device: its number. Of a file: 0, or the slot with the hash of its contents, which are not in the volume. As long
+   * as it has that, pages that it has already do not count.
    */
   AUX = 17,
   /** Of anything but a directory: how many of its names are in memory. */
@@ -192,6 +203,8 @@ export const LAST_FILE = 0x7ffffffe
 export const LAST_COOKIE = 0x7ffffffe
 /** The first two places in a directory are `.` and `..`. */
 export const FIRST_COOKIE = 3
+/** In `Stat.aux` and on disk: the contents of this file are not in the volume, and there is a hash of them. */
+export const HAS_SOURCE = 1
 /** The number of the file that has this row. */
 export const fileAt = (w: Int32Array, at: Layout, row: number): number => w[at.inode + row * InodeField.WORDS + InodeField.FILE]! & ~ON_DISK
 export const DIRECT_PAGES = 7
@@ -202,6 +215,8 @@ export enum ModeFlag {
   NAMES_COME = 0x8000,
   /** On a directory: what is not here may be computed. Only the root of such a volume is an inode. */
   NAMES_COMPUTED = 0x4000,
+  /** On a file: the page made it for a program of its own. As long as the contents are not here, the page may change it or take it away. */
+  OF_IMAGE = 0x2000,
 }
 /** From this number on a file is computed and has no inode. */
 export const COMPUTED = 2 ** 30
@@ -251,7 +266,7 @@ export enum PageField {
   NEXT = 0, STATE = 1, INODE = 2, INDEX = 3,
   /**
    * The block of the volume's file that has these bytes, or 0. Such a page can leave memory: its block, negated,
-   * then stands in the file's page map.
+   * then stands in the file's page map. A page of a volume in memory has 0 here, and can go to the disk Worker's own memory.
    */
   PLACE = 4,
   /** Above 0 when it was used again after it came: then it stays once when others leave memory. Only a hint, set without the lock. */

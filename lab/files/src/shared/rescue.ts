@@ -4,7 +4,7 @@ import { Damaged, VolumeError } from "./damage.ts"
 import { SharedDisk } from "./disk.ts"
 import type { DiskFile } from "./disk-file.ts"
 import { failForGood } from "./disk-state.ts"
-import { firstPageOf, Index, Item } from "./index.ts"
+import { eachPlace, firstPageOf, Index, Item } from "./index.ts"
 import { Head, type Layout, PAGE } from "./layout.ts"
 import { NameCache } from "./names.ts"
 import { N, NODE_WORDS, TreeNode } from "./node.ts"
@@ -58,8 +58,8 @@ export function rescueVolume(memory: SharedArrayBuffer, at: Layout, owner: numbe
   if (words[R.TREE] !== 0) startIndex(index, words)
   if (words[R.TREE] !== 0) copyNode(fixed, index.tree, [words[R.TREE]!, words[R.TREE_SUM]!], { from: START, to: END }, holes)
   missing.nodes = holes.length
-  for (const hole of holes) markLost(index.tree, hole)
   readLog(fixed, words, index, missing)
+  markLost(index.tree, holes, words[R.NEXT_FILE]!)
   mend(index, missing)
   NameCache.mount(index, memory, at)
   const space = new Space(fixed)
@@ -95,25 +95,50 @@ function copyNode(file: DiskFile, to: Tree, [block, sum]: readonly [number, numb
 }
 
 /**
- * One file can have its inode before a hole and the places of its contents in it. Without this, those would read as
- * zeros. All other files with items in a hole have lost their inode too.
+ * A file can still have its inode while the places of its contents were in a hole: its items lie on both sides of the
+ * edge, or the log has the inode because of a later change. What the log does not bring either would read as zeros, so
+ * reading it becomes an error. That is also so for pages that were never written, because nobody can tell them apart. A
+ * link without its text goes away, and so does a file whose contents are elsewhere when nothing says what they are.
+ * Files from number `firstNew` on are newer than the tree, and never had anything there.
  */
-function markLost(tree: Tree, { from, to }: Hole): void {
-  const [file] = from
-  if (!tree.find(file, Item.INODE, 0)) return
-  const inode = new Int32Array(Saved.WORDS)
-  inode.set(tree.words.subarray(tree.at, tree.at + tree.length))
-  const type = inode[Saved.MODE]! >>> TYPE_SHIFT
-  const isLost = (kind: number, arg: number): boolean => !isBelow([file, kind, arg], from) && isBelow([file, kind, arg], to)
-  if (type === FileType.LINK && isLost(Item.TEXT, 0)) tree.remove(file, Item.INODE, 0)
-  if (type !== FileType.FILE) return
-  const pages = Math.ceil((inode[Saved.SIZE_HIGH]! * 2 ** 32 + (inode[Saved.SIZE]! >>> 0)) / PAGE)
-  for (let stretch = 0; firstPageOf(stretch) < pages; stretch++) {
-    if (!isLost(Item.BLOCKS, stretch)) continue
-    const count = Math.min(firstPageOf(1), pages - firstPageOf(stretch))
-    tree.put(file, Item.BLOCKS, stretch, count * 2)
-    for (let i = 0; i < count; i++) tree.words.set([UNREADABLE, 0], tree.at + i * 2)
+function markLost(tree: Tree, holes: readonly Hole[], firstNew: number): void {
+  const isLost = (key: Key): boolean => holes.some(({ from, to }) => !isBelow(key, from) && isBelow(key, to))
+  for (const { file, type, pages, hasText } of filesBelow(tree, firstNew)) {
+    if (hasText && !tree.find(file, Item.TEXT, 0)) {
+      tree.remove(file, Item.INODE, 0)
+      continue
+    }
+    // Where its contents have not arrived, nobody looks at its pages.
+    if (type !== FileType.FILE || hasText) continue
+    for (let stretch = 0; firstPageOf(stretch) < pages; stretch++) {
+      if (isLost([file, Item.BLOCKS, stretch])) markPlaces(tree, file, stretch, Math.min(firstPageOf(1), pages - firstPageOf(stretch)))
+    }
   }
+}
+interface Known { readonly file: number; readonly type: number; readonly pages: number; readonly hasText: boolean }
+function filesBelow(tree: Tree, firstNew: number): Known[] {
+  const files: Known[] = []
+  tree.scan(ROOT_INO, Item.INODE, 0, (file, kind, _arg, words, at, length) => {
+    if (kind !== Item.INODE || file >= firstNew) return true
+    const inode = new Int32Array(Saved.WORDS)
+    inode.set(words.subarray(at, at + length))
+    const size = inode[Saved.SIZE_HIGH]! * 2 ** 32 + (inode[Saved.SIZE]! >>> 0)
+    const type = inode[Saved.MODE]! >>> TYPE_SHIFT
+    files.push({ file, type, pages: Math.ceil(size / PAGE), hasText: type === FileType.LINK || (type === FileType.FILE && inode[Saved.AUX] !== 0) })
+    return true
+  })
+  return files
+}
+/** Every one of the first `count` pages of a stretch that has no place gets one that cannot be read. */
+function markPlaces(tree: Tree, file: number, stretch: number, count: number): void {
+  const places = new Int32Array(count * 2)
+  for (let i = 0; i < count; i++) places[i * 2] = UNREADABLE
+  const use = (i: number, block: number, sum: number): void => {
+    if (i < count) places.set([block, sum], i * 2)
+  }
+  if (tree.find(file, Item.BLOCKS, stretch)) eachPlace(tree.words, tree.at, tree.length, use)
+  tree.put(file, Item.BLOCKS, stretch, places.length)
+  tree.words.set(places, tree.at)
 }
 
 function readLog(file: DiskFile, root: Int32Array, index: Index, missing: Missing): void {

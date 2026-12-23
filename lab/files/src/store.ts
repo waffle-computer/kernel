@@ -29,8 +29,10 @@ export interface Stat {
   mode: number
   uid: number
   gid: number
-  /** What a store keeps beside a file: here a device number, or a program of the system image plus one. */
+  /** Of a device, its number. Of a file, 1 when its contents are not in the store, and then `source` says what they are. */
   aux: number
+  /** A SHA-256, its bytes in their order. Only right when `aux` says so. */
+  readonly source: Int32Array
   nlink: number
   size: number
   /** Two words for each `Time`, as in `time.ts`. */
@@ -47,7 +49,8 @@ export enum Time {
   WORDS = 8,
 }
 
-export const newStat = (): Stat => ({ ino: 0, row: 0, volume: 0, type: 0, mode: 0, uid: 0, gid: 0, aux: 0, nlink: 0, size: 0, times: new Int32Array(Time.WORDS) })
+export const SOURCE_WORDS = 8
+export const newStat = (): Stat => ({ ino: 0, row: 0, volume: 0, type: 0, mode: 0, uid: 0, gid: 0, aux: 0, source: new Int32Array(SOURCE_WORDS), nlink: 0, size: 0, times: new Int32Array(Time.WORDS) })
 
 /** Receives directory entries. Returns false when it is full: that entry is offered again. */
 export type DirSink = (name: string, ino: number, type: number, cookie: number) => boolean

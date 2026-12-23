@@ -79,7 +79,8 @@ export function truncatePath(calls: CombinedCalls, p: Task, dirfd: number, path:
   return through(calls, p, dirfd, path, OpenFlag.WRITE, (handle) => {
     const ino = files.inoOf(handle)
     if (files.typeOf(ino) !== FileType.FILE) return -EINVAL
-    const errno = files.auxOf(ino) !== 0 && size > 0 ? calls.bringContents(ino) : 0
+    // Nobody needs the bytes of a file that will be empty.
+    const errno = files.isElsewhere(ino) && size > 0 ? calls.bringContents(ino) : 0
     return errno < 0 ? errno : files.truncate(handle, size)
   })
 }

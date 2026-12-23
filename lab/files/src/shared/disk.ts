@@ -6,8 +6,10 @@ import { Damaged } from "./damage.ts"
 import { HandleLost } from "./disk-file.ts"
 import { failForGood, isDirty } from "./disk-state.ts"
 import type { Index } from "./index.ts"
-import { Head, type Layout, LOAD_NAMES, LoadField, LoadState, PAGE, PAGE_WORDS } from "./layout.ts"
+import { Head, type Layout, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, PAGE, PAGE_WORDS } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
+import { MemoryPages } from "./memory-pages.ts"
+import { MemoryPlaces } from "./memory-places.ts"
 import { NameCache } from "./names.ts"
 import { PageCache } from "./page-cache.ts"
 import { PlacedRun, Words } from "./records.ts"
@@ -57,6 +59,8 @@ export class SharedDisk {
   private readonly bytes: Uint8Array
   readonly lock: SharedLock
   private readonly cache: PageCache
+  /** The pages of volumes in memory that are not in the cache. */
+  readonly memory: MemoryPages
   readonly names: NameCache
   private readonly changes: Changes
   readonly space: Space
@@ -73,7 +77,7 @@ export class SharedDisk {
   checkpoints = 0
   checkpointAt = CHECKPOINT_BYTES
 
-  constructor(memory: SharedArrayBuffer, readonly at: Layout, owner: number, private readonly volume: Volume) {
+  constructor(memory: SharedArrayBuffer, readonly at: Layout, owner: number, private readonly volume: Volume, places = 0) {
     this.w = new Int32Array(memory, at.base * 4)
     this.bytes = new Uint8Array(memory, at.base * 4)
     this.lock = new SharedLock(this.w, owner)
@@ -86,7 +90,8 @@ export class SharedDisk {
     this.leftovers = volume.leftovers
     this.names = new NameCache(this.w, at, this.locked, this.index, () => this.applied === this.unlogged.length)
     this.changes = new Changes(this.w, at, this.locked, this.names)
-    this.cache = new PageCache(this.w, at, this.locked, this.space.file, this.index)
+    this.memory = new MemoryPages(this.w, at, this.locked, new MemoryPlaces(places))
+    this.cache = new PageCache(this.w, at, this.locked, this.space.file, this.index, this.memory)
     this.refuse(this.makeSure())
     this.tellClean()
   }
@@ -388,9 +393,11 @@ export class SharedDisk {
   /** The same for a store in this Worker, as the tests have it. */
   readonly loader: PageLoader = {
     load: (ino, first, count) => this.load(ino, first, count),
-    names: (directory) => this.bringWithRoom(directory, LOAD_NAMES, 0),
+    names: (directory) => this.withRoom(LOAD_NAMES, () => this.bring(directory, LOAD_NAMES, 0)),
+    room: (pages) => this.withRoom(LOAD_ROOM, () => this.bring(0, LOAD_ROOM, pages)),
   }
   private bring(ino: number, first: number, count: number): number {
+    if (first === LOAD_ROOM) return this.cache.hasRoom(count) ? 0 : -Errno.NOSPC
     const errno = first === LOAD_NAMES ? this.names.bring(ino) : this.load(ino, first, count)
     // Looking around in a large volume leads through most of the tree.
     this.index.tree.trim(NODES_KEPT)
@@ -398,11 +405,11 @@ export class SharedDisk {
   }
 
   /** What is not saved yet cannot leave memory. When all is like that, save it first: a read must not fail for lack of room. */
-  private bringWithRoom(ino: number, first: number, count: number): number {
-    const errno = this.bring(ino, first, count)
+  private withRoom(first: number, bring: () => number): number {
+    const errno = bring()
     if (errno !== -Errno.NOSPC) return errno
     this.save()
-    const again = this.bring(ino, first, count)
+    const again = bring()
     return again === -Errno.NOSPC && first === LOAD_NAMES ? -Errno.NOMEM : again
   }
 
@@ -432,11 +439,17 @@ export class SharedDisk {
   /** The request at which the file ended last. */
   private endedAt: readonly number[] = []
   private loadFor(at: number, mayCommit: boolean): number {
+    const bring = (): number => this.bringFor(at)
+    return mayCommit ? this.withRoom(this.w[at + LoadField.FIRST]!, bring) : bring()
+  }
+  private bringFor(at: number): number {
     const w = this.w
     const [ino, first, count] = [w[at + LoadField.INODE]!, w[at + LoadField.FIRST]!, w[at + LoadField.COUNT]!]
     const isAgain = [at, ino, first].every((word, i) => word === this.endedAt[i])
+    // Throws when the file has ended before, as by the commit that was to make room. That says nothing about this place.
+    this.space.file.getSize()
     try {
-      const errno = mayCommit ? this.bringWithRoom(ino, first, count) : this.bring(ino, first, count)
+      const errno = this.bring(ino, first, count)
       // This place can be read. If the file ends here once more, that is another story.
       if (isAgain) this.endedAt = []
       return errno
@@ -463,6 +476,8 @@ export class SharedDisk {
   /** One short piece of work that nobody waits for, if any is due. False when there is nothing to do. */
   step(): boolean {
     const w = this.w
+    this.cache.makeRoom()
+    if (this.memory.step()) return true
     if (w[Head.FAILED] !== 0 || w[Head.SYNC_ERRNO] !== 0 || performance.now() < this.pausedUntil) return false
     if (this.isProven) return this.advance()
     this.guarded(() => void this.prove())

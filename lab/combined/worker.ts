@@ -136,8 +136,8 @@ export const ops = {
   grow: (mib: number) => grow(host, mib),
   put: async (path: string, bytes: ArrayLike<number>, mode?: number) => files.put(path, Uint8Array.from(bytes), mode),
   /** A file whose contents the page brings when somebody wants them, and then these contents. */
-  pend: (path: string, id: number, size: number, mode?: number) => files.patient(() => files.pend(path, id, size, mode)),
-  fillPending: (ino: number, mark: number, bytes: Uint8Array) => files.patient(() => files.fillMarked(ino, mark, bytes)),
+  pend: (path: string, source: Int32Array, size: number, mode?: number) => files.patient(() => files.pend(path, source, size, mode)),
+  fillPending: (ino: number, source: Int32Array, bytes: Uint8Array) => files.patient(() => files.fillContents(ino, source, bytes)),
   awaitNames: (path: string) => files.patient(() => files.awaitNames(path)),
   /** Put an empty volume in memory on a directory, and take it away with all that is in it. */
   mount: (path: string, options?: MountOptions) => files.patient(() => new Volumes(files).mount(path, options)),

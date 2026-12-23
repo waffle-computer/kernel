@@ -16,14 +16,14 @@
  */
 import { SLOW } from "../../abi/gate.ts"
 import { Access, accessOf, EFAULT, EINVAL, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, FdFlag, FT_UNKNOWN, Open } from "../../abi/wire.ts"
-import { COMPUTED, HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, PERMISSIONS } from "../../files/src/shared/layout.ts"
+import { COMPUTED, DentryField as D, HandleField as H, Head, InodeField as I, LOCK_WAITERS, LONGEST_PATH, ON_DISK, OverflowField as O, PERMISSIONS } from "../../files/src/shared/layout.ts"
 import { NAMELESS, UNKNOWN, Who } from "../../files/src/shared/lookup.ts"
 import { MORE } from "../../files/src/shared/shared-store.ts"
 import { Change, OF_OPEN_FILES } from "../../files/src/shared/witness.ts"
 import { FileType, OpenFlag, ROOT_INO } from "../../files/src/store.ts"
 import { OPEN_FILE } from "../../late/open-file.ts"
 import { type Kernel, MaskChange } from "../kernel/kernel.ts"
-import { Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, Kept, MAX_FDS, MAX_FILES, P, PROC_BASE, Signal } from "../kernel/layout.ts"
+import { Errno, F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, G, isStored, Kept, MAX_FDS, MAX_FILES, NONE, P, PROC_BASE, Signal } from "../kernel/layout.ts"
 import { Device, FileSystem } from "../devices.ts"
 import type { Files } from "../files.ts"
 import { DupFlag, FOLLOW, MASK_BYTES, NO_DISPATCH, STAT_BYTES, StatHas } from "./five.ts"
@@ -64,10 +64,10 @@ enum Record {
 const RECORDS = 512
 
 /** What a descriptor for a file of this type is. */
-function kindOf(type: number, aux: number): FileKind {
+function kindOf(type: number, hasSource: boolean): FileKind {
   if (type === FileType.DIR) return FileKind.Directory
   if (type === FileType.CHAR) return FileKind.Device
-  return aux > 0 ? FileKind.Image : FileKind.Regular
+  return hasSource ? FileKind.Image : FileKind.Regular
 }
 
 /** The calls on a kind of file that has a name in the store and is something else when it is open, such as a FIFO. */
@@ -86,8 +86,8 @@ export interface Beside {
   readonly deviceStats: ReadonlyMap<number, unknown>
   /** By the type of the file in the store. */
   readonly nodes: readonly (NodeCalls | undefined)[]
-  /** The programs of the system image, by the marks of their files. */
-  readonly image: { programOf(mark: number): number }
+  /** The programs of the system image. The words from `from` on say what the contents of a file are. */
+  readonly image: { findAt(words: Int32Array, from: number): number }
   /** The descriptor plus one, when a node was opened and its module may have to wait for somebody. */
   halfOpen: number
   /** The file whose contents an `open` needs. */
@@ -105,6 +105,8 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
   const INODES = HEAD + at.inode
   const HANDLES = HEAD + at.handle
   const HANDLES_END = at.handles
+  /** Where the slot of a file says what its contents are, which are not in the store. */
+  const SOURCES = HEAD + at.dentry + O.NAME
   const PROCS = PROC_BASE
   const FILES = FILE_BASE
   const w = step ? stepped(words, step) : words
@@ -221,8 +223,10 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     const type = w[r + I.MODE]! >>> 16
     const aux = type === FileType.DIR ? 0 : w[r + I.AUX]!
     const isPathOnly = (oflags & Open.PATH) !== 0
-    // A file of the system image gets bytes of its own when somebody wants to write.
-    if (type === FileType.FILE && !isPathOnly && (aux < 0 || (aux > 0 && (access & Access.WRITE) !== 0))) {
+    const hasSource = type === FileType.FILE && aux !== 0
+    const program = hasSource ? beside.image.findAt(words, SOURCES + aux * D.WORDS) : NONE
+    // A program of the system image is read where it is. It gets bytes of its own when somebody wants to write.
+    if (hasSource && !isPathOnly && (program === NONE || (access & Access.WRITE) !== 0)) {
       beside.wanted = ino
       return files.abort(NOT_THERE)
     }
@@ -242,14 +246,11 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
         return fd
       }
     }
-    const kind = kindOf(type, aux)
-    const program = kind === FileKind.Image ? beside.image.programOf(aux) + 1 : aux
-    // The image has another version by now, or none.
-    if (kind === FileKind.Image && program === 0 && !isPathOnly) return files.abort(-Errno.IO)
+    const kind = kindOf(type, hasSource)
     const noted = w[HEAD + Head.UNDO]!
     noteOpening(noted, row, fd, file, handle, r + I.OPENS)
     mark(noted + OPENING)
-    fillOpening(row, fd, fdBits, file, kind, fileFlags, program, handle, flags, ino, r + I.OPENS)
+    fillOpening(row, fd, fdBits, file, kind, fileFlags, kind === FileKind.Device ? aux : program + 1, handle, flags, ino, r + I.OPENS)
     files.tellOpened(handle, isNew, view, limit, dir, at, length)
     if (noted === 0 && !files.hears(OF_OPEN_FILES)) end()
     else files.end()
@@ -277,7 +278,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
   function changesFile(ino: number, flags: number): boolean {
     if ((flags & (OpenFlag.CREAT | OpenFlag.TRUNC)) === 0) return false
     if ((flags & (OpenFlag.EXCL | OpenFlag.DIRECTORY)) !== 0 || w[INODES + ino * I.WORDS + I.MODE]! >>> 16 === FileType.DIR) return true
-    return (flags & OpenFlag.TRUNC) !== 0 && f[(INODES + ino * I.WORDS + I.SIZE) >> 1] !== 0
+    return (flags & OpenFlag.TRUNC) !== 0 && files.hasContents(ino)
   }
   /** Note what a new description changes, from entry `n` of the log on. The other words of a free row mean nothing. */
   function noteOpening(n: number, row: number, fd: number, file: number, handle: number, opensAt: number): void {

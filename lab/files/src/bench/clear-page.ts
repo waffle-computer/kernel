@@ -30,6 +30,8 @@ let endedMs: number | undefined
 let w: Int32Array
 let disk: Worker
 let program: Worker
+/** Kept, because it keeps the connection to the database. */
+const life = new AbortController()
 interface Mount { neverAsks?: boolean; listens?: boolean }
 async function mount(name: string, { neverAsks = false, listens = false }: Mount = {}): Promise<object> {
   const memory = new SharedArrayBuffer(AT.bytes)
@@ -45,7 +47,7 @@ async function mount(name: string, { neverAsks = false, listens = false }: Mount
   }
   await hear(program, "done", { memory, at: AT, owner: PROGRAM })
   const started = performance.now()
-  if (listens) await watchSite(w, new AbortController().signal)
+  if (listens) await watchSite(w, life.signal)
   return { listenMs: performance.now() - started }
 }
 const nameOf = (state: FileState): string => Object.entries(FileState).find(([, value]) => value === state)![0]
@@ -88,6 +90,11 @@ Object.assign(globalThis, {
   save: (value: number, times = 1) => hear(program, "done", { value, times } satisfies SaveOrder),
   read: () => hear(program, "done", { read: true }),
   state,
+  /** Who holds the volume's lock and who waits for it. */
+  async locks() {
+    const { held = [], pending = [] } = await navigator.locks.query()
+    return { held: held.map(({ name }) => name), pending: pending.map(({ name }) => name) }
+  },
   async letGo() {
     const started = performance.now()
     letGo(w)

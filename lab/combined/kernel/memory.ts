@@ -15,6 +15,8 @@ export interface Sizes {
   readonly blocks?: number
   /** Pages of 4 KiB for the bytes of files. */
   readonly pages?: number
+  /** Files in memory at the same time, with room for twice as many names. Others leave it and come back. */
+  readonly rows?: number
 }
 /** The numbers that were chosen, and what they move. */
 export interface KernelLayout extends Layout {
@@ -35,13 +37,13 @@ const FEWEST_PROCS = 32
 const isBetween = (value: number, least: number, most: number): boolean => Number.isInteger(value) && value >= least && value <= most
 const upTo = (value: number, unit: number): number => Math.ceil(value / unit) * unit
 
-export function kernelLayout({ processes = 128, pipes = 1024, blocks = 96, pages = LAB_SIZES.pages }: Sizes = {}): KernelLayout {
+export function kernelLayout({ processes = 128, pipes = 1024, blocks = 96, pages = LAB_SIZES.pages, rows = LAB_SIZES.inodes }: Sizes = {}): KernelLayout {
   if (!isBetween(processes, FEWEST_PROCS, MOST_PROCS)) throw new RangeError(`${processes} processes: from ${FEWEST_PROCS} to ${MOST_PROCS} are possible`)
   if (!isBetween(pipes, 16, MOST_PIPES)) throw new RangeError(`${pipes} pipes: from 16 to ${MOST_PIPES} are possible`)
   if (!isBetween(blocks, 32, MOST_BLOCKS)) throw new RangeError(`${blocks} blocks: from 32 to ${MOST_BLOCKS} are possible`)
   const ringBytes = upTo((PROC_BASE + processes * P.WORDS) * WORD_BYTES, SMALL_PIPE_BYTES)
   const blockBytes = upTo(ringBytes + pipes * SMALL_PIPE_BYTES, BLOCK_BYTES)
-  const store = layoutOf({ ...LAB_SIZES, pages, loads: FIRST_PROCESS_LOAD + processes }, (blockBytes + blocks * BLOCK_BYTES) / WORD_BYTES)
+  const store = layoutOf({ ...LAB_SIZES, pages, inodes: rows, dentries: rows * 2, loads: FIRST_PROCESS_LOAD + processes }, (blockBytes + blocks * BLOCK_BYTES) / WORD_BYTES)
   return { ...store, processes, pipes, blocks, maskWords: Math.min(MASK_WORDS, Math.ceil(processes / BITS)), ringBytes, blockBytes }
 }
 export const newMemory = (at: KernelLayout): SharedArrayBuffer => new SharedArrayBuffer(at.base * WORD_BYTES + at.bytes)

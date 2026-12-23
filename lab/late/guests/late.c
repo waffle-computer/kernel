@@ -5,6 +5,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <spawn.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -102,6 +103,99 @@ static int target(const char *path) {
   return 0;
 }
 
+static double now_ms(void) {
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return now.tv_sec * 1e3 + now.tv_nsec / 1e6;
+}
+// What an editor or a build does with small files of its own, for `ms`, or until `stop` exists: how often, how long the
+// slowest call of each kind took, and what was wrong.
+static int busy(const char *dir, int ms, const char *stop) {
+  enum { CREATE, WRITE, CLOSE, STAT, RENAME, OPEN, READ, LIST, REMOVE, KINDS };
+  static const char *const kinds[] = {"create", "write", "close", "stat", "rename", "open", "read", "list", "remove"};
+  double most[KINDS] = {0}, end = now_ms() + ms;
+  long turns = 0, wrong = 0, over[3] = {0};
+  char a[600], b[600], text[2000], back[2000];
+  if (mkdir(dir, 0755) && errno != EEXIST) return result(1);
+#define TIMED(kind, call) do { \
+    double before = now_ms(); \
+    if (!(call)) wrong++; \
+    double took = now_ms() - before; \
+    if (took > most[kind]) most[kind] = took; \
+    over[0] += took > 10; over[1] += took > 50; over[2] += took > 200; \
+  } while (0)
+  struct stat st;
+  while (now_ms() < end && (!*stop || access(stop, F_OK))) {
+    int fd, n = turns++ % 40, seen = 0;
+    snprintf(a, sizeof a, "%s/new-%d", dir, n);
+    snprintf(b, sizeof b, "%s/a longer name for file number %d", dir, n);
+    memset(text, 'a' + turns % 26, sizeof text);
+    TIMED(CREATE, (fd = open(a, O_CREAT | O_WRONLY | O_TRUNC, 0644)) >= 0);
+    TIMED(WRITE, write(fd, text, sizeof text) == sizeof text);
+    TIMED(CLOSE, !close(fd));
+    TIMED(STAT, !stat(a, &st) && st.st_size == sizeof text);
+    TIMED(RENAME, !rename(a, b));
+    TIMED(OPEN, (fd = open(b, O_RDONLY)) >= 0);
+    TIMED(READ, read(fd, back, sizeof back) == sizeof back && !memcmp(text, back, sizeof back));
+    close(fd);
+    if (turns % 40) continue;
+    DIR *names = 0;
+    TIMED(LIST, (names = opendir(dir)) != 0);
+    while (names && readdir(names)) seen++;
+    if (names) closedir(names);
+    if (seen != 42) wrong++;
+    for (int i = 0; i < 40; i++) {
+      snprintf(b, sizeof b, "%s/a longer name for file number %d", dir, i);
+      TIMED(REMOVE, !unlink(b));
+    }
+  }
+#undef TIMED
+  printf("{\"turns\":%ld,\"wrong\":%ld,\"over10\":%ld,\"over50\":%ld,\"over200\":%ld", turns, wrong, over[0], over[1], over[2]);
+  for (int kind = 0; kind < KINDS; kind++) printf(",\"%s\":%.1f", kinds[kind], most[kind]);
+  puts("}");
+  return wrong != 0;
+}
+
+// Write a file of `mib` MiB, read it from beginning to end and then a page here and there. `rounds` times. Prints the
+// time in those calls, the slowest one in ms, and how many blocks were wrong.
+enum { BLOCK = 1 << 16, PAGE = 4096, PAGES_READ = 2000 };
+static void fill(uint32_t *words, uint32_t block, uint32_t round) {
+  for (uint32_t i = 0; i < BLOCK / 4; i++) words[i] = (block * 0x9e3779b1u) ^ (i * 0x85ebca6bu) ^ round;
+}
+static int big(const char *path, int mib, int rounds) {
+  static uint32_t expected[BLOCK / 4], got[BLOCK / 4];
+  long wrong = 0, blocks = (long)mib * ((1 << 20) / BLOCK);
+  int fd = open(path, O_CREAT | O_RDWR, 0644);
+  if (fd < 0) return result(1);
+  for (int round = 0; round < rounds; round++) {
+    double took[3] = {0}, most[3] = {0}, before, ms;
+#define TIMED(kind, call) (before = now_ms(), (call) ? 0 : wrong++, ms = now_ms() - before, took[kind] += ms, most[kind] = ms > most[kind] ? ms : most[kind])
+    for (long block = 0; block < blocks; block++) {
+      fill(expected, block, round);
+      TIMED(0, pwrite(fd, expected, BLOCK, block * (off_t)BLOCK) == BLOCK);
+      if (wrong) return perror(path), 1;
+    }
+    for (long block = 0; block < blocks; block++) {
+      TIMED(1, pread(fd, got, BLOCK, block * (off_t)BLOCK) == BLOCK);
+      fill(expected, block, round);
+      if (memcmp(expected, got, BLOCK)) wrong++;
+    }
+    uint32_t random = 1;
+    for (int i = 0; i < PAGES_READ; i++) {
+      random = random * 1103515245u + 12345u;
+      long page = (random >> 4) % (blocks * (BLOCK / PAGE)), block = page / (BLOCK / PAGE), within = page % (BLOCK / PAGE) * PAGE;
+      TIMED(2, pread(fd, got, PAGE, page * (off_t)PAGE) == PAGE);
+      fill(expected, block, round);
+      if (memcmp((char *)expected + within, got, PAGE)) wrong++;
+    }
+#undef TIMED
+    printf("{\"mib\":%d,\"round\":%d,\"wrong\":%ld,\"writeMs\":%.1f,\"readMs\":%.1f,\"pageMs\":%.1f,\"slowest\":[%.1f,%.1f,%.1f]}\n", mib, round, wrong, took[0], took[1], took[2], most[0], most[1], most[2]);
+    fflush(stdout);
+  }
+  close(fd);
+  return wrong != 0;
+}
+
 static int one(int argc, char **argv) {
   const char *what = argv[0], *a = argc > 1 ? argv[1] : "", *b = argc > 2 ? argv[2] : "";
   if (!strcmp(what, "nap")) return nap(atoi(a)), 0;
@@ -123,6 +217,8 @@ static int one(int argc, char **argv) {
   if (!strcmp(what, "where")) return where(a);
   if (!strcmp(what, "target")) return target(a);
   if (!strcmp(what, "cd")) return result(chdir(a));
+  if (!strcmp(what, "busy")) return busy(a, atoi(b), argc > 3 ? argv[3] : "");
+  if (!strcmp(what, "big")) return big(a, atoi(b), argc > 3 ? atoi(argv[3]) : 1);
   if (!strcmp(what, "save")) {
     int fd = open(a, O_RDONLY);
     return result(fd < 0 || fsync(fd) || close(fd));

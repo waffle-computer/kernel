@@ -1,17 +1,23 @@
 import { ALONE, Change, OF_OPEN_FILES, type Witness } from "./witness.ts"
-import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, Stat, Store, Time } from "../store.ts"
+import { DirSink, Errno, FileType, LockKind, OpenFlag, ROOT_INO, SOURCE_WORDS, Stat, Store, Time } from "../store.ts"
 import { highOf, lowOf, putNs, TIME_NOW } from "../time.ts"
 import type { ComputedFiles } from "./computed.ts"
 import {
   BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
-  fileAt, FIRST_COOKIE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, OVERFLOW_WORDS,
-  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
+  fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, OVERFLOW_WORDS,
+  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
 import { mountRow } from "./mounts.ts"
 import { sleep } from "./sleep.ts"
 import { settle, undoAll } from "./undo.ts"
+
+/** What programs and others hear of `AUX`. The number of a slot means nothing outside. */
+function auxOf(type: number, aux: number): number {
+  if (type === FileType.DIR) return 0
+  return type === FileType.FILE && aux !== 0 ? HAS_SOURCE : aux
+}
 
 /** A reader met a half-made change: read again. Never an errno. */
 const TORN = -100_000
@@ -39,6 +45,8 @@ export const SIZE_MOST = (DIRECT_PAGES + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) *
 export const cutToFit = (from: Uint8Array, start: number): Uint8Array =>
   start + from.length <= SIZE_MOST ? from : from.subarray(0, Math.max(0, SIZE_MOST - start))
 const TRIES_BEFORE_LOCK = 64
+/** How many maps the files in memory have. */
+const ALL_MAPS = mountRow(FIRST_VOLUME) + MountField.MAPS
 const load = Atomics.load
 const store = Atomics.store
 
@@ -58,6 +66,8 @@ const setAside = (at: Layout): number => at.pages >> 4
 const modest = (at: Layout): number => Math.max(4, at.pages >> 6)
 /** More version words than one change opens. */
 const OPENED_MOST = 16
+/** Free pages that let one step of a long write go on, with its maps. */
+const roomForStep = (at: Layout): number => keptForLoads(at) + setAside(at) + stepPages(at) + 3
 
 /** First page whose number stands in the same map page as that of page `index`. */
 function firstOfMap(index: number): number {
@@ -85,6 +95,8 @@ export interface PageLoader {
   load(ino: number, firstPage: number, count: number): number
   /** Bring the names of a directory into memory, with the inodes they lead to. 0, or -errno. */
   names(directory: number): number
+  /** Let so many pages be free, for a file of a volume in memory. 0, or -errno. Without it, only a commit makes room. */
+  room?(pages: number): number
 }
 
 /**
@@ -119,6 +131,8 @@ export class SharedStore implements Store {
   private oddCount = 0
   /** The disk has to hear of what was changed since the lock was taken. */
   private isForDisk = false
+  /** The disk Worker should make room, or has places to give back, for files in memory. */
+  private isForRoom = false
   /** There may be files to free once the lock is given back. */
   mayReap = false
   private readonly pair = new Int32Array(2)
@@ -204,7 +218,9 @@ export class SharedStore implements Store {
   begin(): void {
     this.enter()
     this.isForDisk = false
+    this.isForRoom = false
     this.isVolumeFull = false
+    this.isShortOfPages = false
     this.fresh()
   }
   private fresh(): void {
@@ -258,6 +274,7 @@ export class SharedStore implements Store {
     undoAll(this.all, this.at, this.w[Head.UNDO]!)
     store(this.w, Head.UNDO, 0)
     this.isForDisk = false
+    this.isForRoom = false
     this.isTold = false
     this.fresh()
     this.lock.drop()
@@ -328,14 +345,20 @@ export class SharedStore implements Store {
 
   protected tellIfChanged(): void {
     if (this.isForDisk) this.tellDisk()
+    if (this.isForRoom) this.wakeFor(load(this.w, Head.DISK_IDLE))
     this.isForDisk = false
+    this.isForRoom = false
   }
   private tellDisk(): void {
     const w = this.w
     const disk = load(w, Head.DISK_IDLE)
     const full = w[Head.DIRTY_PAGE_COUNT]! > this.at.pages >> 2
-    if (disk !== DiskState.IDLE && !(disk === DiskState.GATHERING && full)) return
-    if (Atomics.compareExchange(w, Head.DISK_IDLE, disk, DiskState.AWAKE) !== disk) return
+    if (disk === DiskState.IDLE || (disk === DiskState.GATHERING && full)) this.wakeFor(disk)
+  }
+  /** Wake the disk Worker, if it is still in this state, a sleeping one. */
+  private wakeFor(disk: DiskState): void {
+    const w = this.w
+    if (disk === DiskState.AWAKE || Atomics.compareExchange(w, Head.DISK_IDLE, disk, DiskState.AWAKE) !== disk) return
     Atomics.add(w, Head.DISK_WAKE, 1)
     Atomics.notify(w, Head.DISK_WAKE)
   }
@@ -456,7 +479,8 @@ export class SharedStore implements Store {
     out.mode = mode & PERMISSIONS
     out.uid = w[r + I.UID]!
     out.gid = w[r + I.GID]!
-    out.aux = out.type === FileType.DIR ? 0 : w[r + I.AUX]!
+    out.aux = auxOf(out.type, w[r + I.AUX]!)
+    if (out.type === FileType.FILE && out.aux !== 0) this.readSource(ino, out.source)
     out.nlink = w[r + I.NLINK]!
     out.size = this.readFloat(r + I.SIZE)
     const { times } = out
@@ -663,14 +687,14 @@ export class SharedStore implements Store {
     this.takenSince = commits
     this.spared = this.taken + count > modest(this.at) ? setAside(this.at) : 0
   }
-  /** A page for contents, or for a map when `index` is one of `MapPage`. */
-  private newPage(ino: number, index: number): number {
+  /** A page for contents, or for a map when `index` is one of `MapPage`. `replaced` is what stood in its place in the file's map. */
+  private newPage(ino: number, index: number, replaced = 0): number {
     const volume = this.volumeOf(ino)
-    if (volume !== FIRST_VOLUME && this.isFull(volume)) return 0
+    if (volume !== FIRST_VOLUME && replaced === 0 && this.isFull(volume, index < 0)) return 0
     // One to take again is on the list for the disk.
     const page = (index < 0 || volume !== FIRST_VOLUME ? 0 : this.pageAgain()) || this.freshPage()
     if (page === 0) return 0
-    if (volume !== FIRST_VOLUME) this.countPages(volume, 1)
+    if (volume !== FIRST_VOLUME) this.countNew(volume, index < 0)
     const r = this.at.pageTable + page * P.WORDS
     this.set(r + P.INODE, ino)
     this.set(r + P.INDEX, index)
@@ -680,9 +704,27 @@ export class SharedStore implements Store {
   }
   /** What a change needed, a volume in memory did not have. No disk can help. */
   private isVolumeFull = false
-  private isFull(volume: number): boolean {
-    this.isVolumeFull = [volume, FIRST_VOLUME].some((each) => this.w[mountRow(each) + MountField.PAGES]! >= this.w[mountRow(each) + MountField.LIMIT]!)
+  private isFull(volume: number, isMap: boolean): boolean {
+    const { w, at } = this
+    this.isVolumeFull =
+      [volume, FIRST_VOLUME].some((each) => w[mountRow(each) + MountField.PAGES]! >= w[mountRow(each) + MountField.LIMIT]!) ||
+      (isMap && w[ALL_MAPS]! >= Math.floor(at.pages * MEMORY_SHARE))
     return this.isVolumeFull
+  }
+  private countNew(volume: number, isMap: boolean): void {
+    this.countPages(volume, 1)
+    if (isMap) this.set(ALL_MAPS, this.w[ALL_MAPS]! + 1)
+    // Before the cache is full, so that whoever writes need not wait.
+    if (this.w[Head.PAGES_LEFT]! < this.at.pages >> 2) this.isForRoom = true
+  }
+  /** No map names this page any more, and it is not in the cache. Of a volume in memory the disk Worker has it. */
+  private losePlace(ino: number): void {
+    const volume = this.volumeOf(ino)
+    if (volume === FIRST_VOLUME) return
+    this.countPages(volume, -1)
+    const lost = this.w[Head.PLACES_LOST]! + 1
+    this.set(Head.PLACES_LOST, lost)
+    if (lost >= PLACES_LOST_LEAST) this.isForRoom = true
   }
   private countPages(volume: number, change: number): void {
     for (const each of [volume, FIRST_VOLUME]) {
@@ -690,8 +732,11 @@ export class SharedStore implements Store {
       this.set(at, this.w[at]! + change)
     }
   }
+  /** What a change needed were pages of the cache. */
+  private isShortOfPages = false
   private freshPage(): number {
-    if (this.durable && this.w[Head.PAGES_LEFT]! <= keptForLoads(this.at) + this.spared) return 0
+    this.isShortOfPages = this.durable && this.w[Head.PAGES_LEFT]! <= keptForLoads(this.at) + this.spared
+    if (this.isShortOfPages) return 0
     const page = this.take(Head.PAGE_FREE, Head.PAGE_HIGH, this.at.pageTable, P.WORDS, this.at.pages, P.NEXT)
     if (page === 0) return 0
     this.set(Head.PAGES_LEFT, this.w[Head.PAGES_LEFT]! - 1)
@@ -743,6 +788,7 @@ export class SharedStore implements Store {
     if (state !== 0) return
     const volume = this.volumeOf(w[r + P.INODE]!)
     if (volume !== FIRST_VOLUME) this.countPages(volume, -1)
+    if (volume !== FIRST_VOLUME && w[r + P.INDEX]! < 0) this.set(ALL_MAPS, w[ALL_MAPS]! - 1)
     this.set(r + P.PLACE, 0)
     this.set(r + P.NEXT, w[Head.PAGE_FREE]!)
     this.set(Head.PAGE_FREE, page)
@@ -808,8 +854,13 @@ export class SharedStore implements Store {
     if (ino < 0 || this.created) return ino
     const refused = this.refusal(ino, flags)
     if (refused !== 0 || ino >= COMPUTED) return refused || ino
-    if ((flags & OpenFlag.TRUNC) !== 0 && this.f[(this.inode(ino) + I.SIZE) >> 1]! > 0 && this.cut(ino, 0) === MORE) return MORE
+    if ((flags & OpenFlag.TRUNC) !== 0 && this.hasContents(ino) && this.cut(ino, 0) === MORE) return MORE
     return ino
+  }
+  /** One without a byte can still say that its contents are somewhere else. */
+  hasContents(ino: number): boolean {
+    const r = this.inode(ino)
+    return this.f[(r + I.SIZE) >> 1]! > 0 || (this.w[r + I.MODE]! >>> 16 === FileType.FILE && this.w[r + I.AUX] !== 0)
   }
   /** 0 when this file may be opened like this, or -errno. */
   refusal(ino: number, flags: number): number {
@@ -1298,10 +1349,14 @@ export class SharedStore implements Store {
       if (!crowded) return result
       if (++tries > ROOM_TRIES) return -Errno.NOSPC
       fetched = 0
-      if (this.isStillFull()) return 0 - load(this.w, Head.FULL)
-      const errno = this.onSync()
+      const errno = this.askForRoom(ino)
       if (errno < 0) return errno
     }
+  }
+  /** Pages for a file in memory come free without a commit. Everything else that is missing waits for one. */
+  private askForRoom(ino: number): number {
+    if (this.isShortOfPages && this.loader?.room && this.volumeOf(ino) !== FIRST_VOLUME) return this.loader.room(roomForStep(this.at))
+    return this.isStillFull() ? 0 - load(this.w, Head.FULL) : this.onSync()
   }
 
   /**
@@ -1428,8 +1483,9 @@ export class SharedStore implements Store {
       this.use(old, 1)
       return old
     }
-    const page = this.newPage(ino, index)
+    const page = this.newPage(ino, index, old)
     if (page === 0) return 0
+    if (old < 0) this.losePlace(ino)
     if (!whole) {
       const to = this.at.page + page * PAGE_WORDS
       if (old > 0) this.w.copyWithin(to, this.at.page + old * PAGE_WORDS, this.at.page + (old + 1) * PAGE_WORDS)
@@ -1480,8 +1536,18 @@ export class SharedStore implements Store {
     return this.end()
   }
 
-  /** Set the size of a file. One with many pages past it only gets shorter by a step, which leaves it whole, and the result is `MORE`. */
+  /**
+   * Set the size of a file. One with many pages past it only gets shorter by a step, which leaves it whole, and the result
+   * is `MORE`. When its contents are not here, they still are not until the last step.
+   */
   private cut(ino: number, size: number): number {
+    const errno = this.shorten(ino, size)
+    // Nobody needs contents any more that are still to come, or that are somewhere else.
+    if (errno === 0 && size === 0 && this.typeAt(ino) === FileType.FILE) this.dropSource(ino)
+    return errno
+  }
+  /** The same, and it still says what its contents were. */
+  protected shorten(ino: number, size: number): number {
     const r = this.inode(ino)
     const old = this.f[(r + I.SIZE) >> 1]!
     this.openInode(r)
@@ -1493,8 +1559,6 @@ export class SharedStore implements Store {
     if (errno !== 0) return errno
     this.freeReplaced()
     this.setFloat(r + I.SIZE, keep > wanted ? keep * PAGE : size)
-    // Nobody needs contents any more that are still to come, or that are somewhere else.
-    if (size === 0 && this.w[r + I.AUX] !== 0) this.set(r + I.AUX, 0)
     this.takeTime()
     this.touch(ino)
     return keep > wanted ? MORE : 0
@@ -1520,6 +1584,7 @@ export class SharedStore implements Store {
       if (page === 0) continue
       this.set(slot, 0)
       if (page > 0) this.freePage(page)
+      else this.losePlace(ino)
       freed++
     }
     // A file that grows has nothing past its end.
@@ -1852,6 +1917,64 @@ export class SharedStore implements Store {
     if (typeof text === "number") return text
     this.said = text
     return 0
+  }
+
+  /**
+   * Say that the contents of a file are not in the store, what they are, and how long. Without a `hash`, that they are
+   * now, and whatever pages the file has count again. An empty file, or one that had a hash before.
+   */
+  setSource(handle: number, hash: Int32Array | undefined, size: number): number {
+    const ino = this.handleInode(handle)
+    if (ino === 0 || ino >= COMPUTED || this.typeAt(ino) !== FileType.FILE) return -Errno.BADF
+    return this.withRoom(0, this.setSourceStep, ino, hash, size)
+  }
+  private setSourceStep(ino: number, hash: Int32Array | undefined, size: number): number {
+    const r = this.inode(ino)
+    this.begin()
+    if (this.w[r + I.AUX] === 0 && this.f[(r + I.SIZE) >> 1] !== 0) return this.abort(-Errno.INVAL)
+    this.openInode(r)
+    if (hash === undefined) this.dropSource(ino)
+    else if (!this.putSource(ino, hash)) return this.abort(-Errno.NOSPC)
+    this.setFloat(r + I.SIZE, size)
+    this.takeTime()
+    this.touch(ino)
+    return this.end()
+  }
+  /** Inside a change, with the inode open. False when there is no slot for it. One that the file has already is noted, and filled again. */
+  protected putSource(ino: number, hash: Int32Array): boolean {
+    const link = this.inode(ino) + I.AUX
+    const slot = this.w[link]!
+    if (slot === 0) {
+      // `putSlots` notes this only for what is new.
+      this.set(link, 0)
+      return this.putSlots(link, hash, SOURCE_WORDS)
+    }
+    const to = this.sourceIn(slot)
+    for (let i = 0; i < SOURCE_WORDS; i++) this.set(to + i, hash[i]!)
+    return true
+  }
+  /** The same. The file must be one, and need not have a source. */
+  protected dropSource(ino: number): void {
+    const link = this.inode(ino) + I.AUX
+    if (this.w[link] === 0) return
+    this.releaseSlots(this.w[link]!)
+    this.set(link, 0)
+  }
+  /** Inside a change: whether this is a file whose contents are not here, but are these. */
+  protected hasSource(ino: number, hash: Int32Array): boolean {
+    const r = this.inode(ino)
+    if (this.w[r + I.MODE]! >>> 16 !== FileType.FILE || this.w[r + I.AUX] === 0) return false
+    const from = this.sourceIn(this.w[r + I.AUX]!)
+    return hash.every((word, i) => word === this.w[from + i])
+  }
+  /** For a file that has one. Inside a change, or as part of `stat`. */
+  protected readSource(ino: number, into: Int32Array): void {
+    const from = this.sourceIn(this.w[this.inode(ino) + I.AUX]!)
+    for (let i = 0; i < SOURCE_WORDS; i++) into[i] = this.w[from + i]!
+  }
+  /** Where a slot has it. It fits into one. */
+  private sourceIn(slot: number): number {
+    return this.at.dentry + slot * D.WORDS + O.NAME
   }
 
   /** As `utimensat` on Linux: only the owner may set any time, and whoever may write a file may set both to now. */

@@ -2,7 +2,7 @@
  * Putting volumes into the tree and taking them out. All volumes share the store's tables. A mounted one is found through
  * the name of the directory that it hides, so a lookup never asks whether something is mounted.
  */
-import { COMPUTED, DentryField as D, FIRST_VOLUME, HandleField as H, Head, InodeField as I, MAX_VOLUMES, ModeFlag, MountField as M, MountState } from "../files/src/shared/layout.ts"
+import { COMPUTED, DentryField as D, FIRST_VOLUME, HandleField as H, Head, InodeField as I, MAX_VOLUMES, MEMORY_SHARE, ModeFlag, MountField as M, MountState } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import type { SharedStore } from "../files/src/shared/shared-store.ts"
 import { Errno, FileType, ROOT_INO } from "../files/src/store.ts"
@@ -52,7 +52,7 @@ export class Volumes {
   private mountStep(path: string, { pages, mode = DIRECTORY_MODE, computed = false }: MountOptions): number {
     const { inside, store } = this
     const { w, at } = store
-    const limit = computed ? 0 : (pages ?? Math.floor(at.pages * DEFAULT_SHARE))
+    const limit = computed ? 0 : (pages ?? this.usualLimit())
     inside.begin()
     const covered = this.directory(path)
     if (covered < 0) return inside.abort(covered)
@@ -79,6 +79,13 @@ export class Volumes {
     inside.set(row + M.STATE, MountState.MOUNTED)
     this.lead(name, root)
     return inside.end() || volume
+  }
+
+  /** What the disk Worker can keep, or a part of the cache when it keeps nothing. */
+  private usualLimit(): number {
+    const { w, at } = this.store
+    const places = w[mountRow(FIRST_VOLUME) + M.LIMIT]! - Math.floor(at.pages * MEMORY_SHARE)
+    return places > 0 ? places : Math.floor(at.pages * DEFAULT_SHARE)
   }
 
   /** Take a volume away, with all that is in it. `EBUSY` while anybody uses it. */

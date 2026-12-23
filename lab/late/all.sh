@@ -11,7 +11,7 @@ types() { ! node_modules/.bin/tsc -p lab/late --noEmit | grep -v ^lab/home/score
 if [[ $engine == unit ]]; then
   ways=(types cases tests)
 else
-  ways=(usual opfs stages park)
+  ways=(usual opfs stages tight park)
 fi
 check() {
   case $1 in

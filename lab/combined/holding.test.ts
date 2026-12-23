@@ -86,7 +86,7 @@ test("a rare wait that ends without a handler leaves nothing behind for the next
     expect(calls.base(p, fd, "a")).toBeGreaterThan(0)
     expect(usesOf({ kernel, p })[0]).not.toBe(0)
     p.ticket = 5
-    return questions.ask(p.slot, 1, -1)
+    return questions.ask(p.slot, 1, -1, 0, {})
   }
   const open = holding(parked, seat, calls).plain(seat, waits as unknown as WebAssembly.ImportValue, "", { restart: Restart.SYS, interrupted: () => EINTR })
   expect((open as () => number)()).toBe(EINTR)

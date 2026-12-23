@@ -2,6 +2,7 @@
  * A disk in the same thread as the programs, for tests under Bun. Nobody can sleep until it answers, because it only gets
  * its turn when the event loop does. It forgets as much as it can again and again, so programs always have to wait.
  */
+import { execFileSync } from "node:child_process"
 import { closeSync, fsyncSync, ftruncateSync, mkdtempSync, openSync, readSync, rmSync, fstatSync, writeSync } from "node:fs"
 import { Kernel } from "../combined/kernel/kernel.ts"
 import { DISK_OWNER } from "../combined/kernel/layout.ts"
@@ -9,19 +10,25 @@ import type { KernelLayout } from "../combined/kernel/memory.ts"
 import type { SharedDisk } from "../files/src/shared/disk.ts"
 import type { DiskFile } from "../files/src/shared/disk-file.ts"
 import { isDirty } from "../files/src/shared/disk-state.ts"
-import { Head } from "../files/src/shared/layout.ts"
+import { Head, MEMORY_PLACES } from "../files/src/shared/layout.ts"
 import { openVolume } from "../files/src/shared/volume.ts"
 
 /** It forgets after this many answers, or a number between the two, so that every call gets on. */
 const FORGETS_AFTER = [12, 60] as const
 /** And after this many milliseconds without a question. */
 const QUIET_MS = 4
+/** `LAB_DISK` for one that forgets only what it must. */
+const CALM = "calm"
 const SCRATCH = process.env.TMPDIR ?? "/work/tmp"
 
 class RealFile implements DiskFile {
   private readonly directory = mkdtempSync(`${SCRATCH}/redesign-late-disk-`)
-  private readonly fd = openSync(`${this.directory}/volume`, "w+")
-  constructor() {
+  private readonly fd: number
+  /** Empty, or a copy of the volume at `from`. */
+  constructor(from?: string) {
+    const path = `${this.directory}/volume`
+    if (from) execFileSync("cp", ["--reflink=auto", "--sparse=always", from, path])
+    this.fd = openSync(path, from ? "r+" : "w+")
     process.on("exit", () => this.close())
   }
   close(): void {
@@ -60,7 +67,7 @@ export class NearDisk {
   forgot = 0
   constructor(memory: SharedArrayBuffer, private readonly at: KernelLayout, private readonly forgets = true) {
     this.w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-    this.disk = openVolume(memory, at, DISK_OWNER + 1, new RealFile())
+    this.disk = openVolume(memory, at, DISK_OWNER + 1, new RealFile(process.env.LAB_VOLUME), MEMORY_PLACES)
     const kernel = new Kernel(memory, at, DISK_OWNER)
     this.disk.onAnswered = () => kernel.wakeDiskWaiters()
     this.disk.lock.onDropped = kernel.mutex.onDropped
@@ -104,5 +111,5 @@ export class NearDisk {
 /** The one that programs run on when `LAB_DISK` is set. */
 export let nearDisk: NearDisk | undefined
 export async function openNear(memory: SharedArrayBuffer, at: KernelLayout): Promise<void> {
-  nearDisk = new NearDisk(memory, at)
+  nearDisk = new NearDisk(memory, at, process.env.LAB_DISK !== CALM)
 }
