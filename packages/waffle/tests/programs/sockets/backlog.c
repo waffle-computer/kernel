@@ -2,7 +2,7 @@
 #include "common.h"
 #include <signal.h>
 
-enum { SURELY_AT_REST_MS = 1500 };
+enum { SURELY_AT_REST_MS = 1500, WAKE_MS = 5000, ROUNDS = 3 };
 static const char *const PATH = "s";
 static int line;
 
@@ -37,12 +37,13 @@ static pid_t comer(int server, const char *path, char letter) {
   _exit(0);
 }
 static int still_waits(void) { return !comes(line, AT_REST_MS); }
-/* One that waits for ever is killed, so that the case ends. */
-static char ends_with(pid_t child) {
-  if (comes(line, PATIENCE_MS)) return hear(line);
+/* One that waits for longer is killed, so that the case ends. */
+static char ends_within(pid_t child, int ms) {
+  if (comes(line, ms)) return hear(line);
   send_to(child, SIGKILL);
   return '-';
 }
+static char ends_with(pid_t child) { return ends_within(child, PATIENCE_MS); }
 static void take(int server) { must(accept(server, NULL, NULL), "accept"); }
 
 static void size(void) {
@@ -64,15 +65,25 @@ static void taken(void) {
   for (int at = 1; at < most; at++) take(server);
   printf("it is the last one: %c\n", hear(must(accept(server, NULL, NULL), "accept")));
 }
-/* Whoever comes after the second `listen` finds room, so here the wait has to have begun. */
-static void longer(void) {
+/*
+ * Whoever comes after the second `listen` finds room, and so does one that something else wakes. So the wait has to have
+ * begun here, and the wake has to come soon, each time.
+ */
+static int is_let_in(void) {
   int server = listening(at_path(PATH), 1);
   fill_queue();
   pid_t child = comer(server, PATH, 'x');
   printf("it waits: %d, ", !comes(line, SURELY_AT_REST_MS));
   must(listen(server, 8), "listen");
-  printf("until the queue is longer: %c, ", ends_with(child));
-  puts(end_of(child));
+  char how = ends_within(child, WAKE_MS);
+  printf("until the queue is longer: %c, %s\n", how, end_of(child));
+  close(server);
+  unlink(PATH);
+  return how == 'c';
+}
+static void longer(void) {
+  for (int round = 0; round < ROUNDS; round++)
+    if (!is_let_in()) return;
 }
 static void shorter(void) {
   int server = listening(at_path(PATH), 2);

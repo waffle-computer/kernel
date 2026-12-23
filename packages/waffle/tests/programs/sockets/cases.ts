@@ -364,7 +364,7 @@ const alone: readonly Case[] = [
   {
     name: "a second listen with more room lets one in that waits",
     script: "backlog longer",
-    out: lines("it waits: 1, until the queue is longer: c, exited with 0"),
+    out: "it waits: 1, until the queue is longer: c, exited with 0\n".repeat(3),
     fails: { new: "nobody wakes those that wait" },
   },
   {
