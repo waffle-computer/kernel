@@ -1,9 +1,9 @@
-import { FileType, ROOT_INO } from "../store.ts"
-import { DentryField as D, DentryFlag, DIRECT_PAGES, END, fileAt, FIRST_VOLUME, isStaying, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, MountField, MountState, OVERFLOW_WORDS, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "./layout.ts"
+import { FileType, ROOT_INO } from "../../../../packages/waffle/kernel/core-ts/files/src/store.ts"
+import { DentryField as D, DentryFlag, DIRECT_PAGES, END, fileAt, FIRST_VOLUME, isStaying, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, MountField, MountState, OVERFLOW_WORDS, OverflowField, PAGE, PAGE_WORDS, PageField as P, PageState } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import type { SharedDisk } from "./disk.ts"
-import { mountRow, volumeIn, volumesOf } from "./mounts.ts"
-import { slotOf } from "./page-cache.ts"
-import type { SharedStore } from "./shared-store.ts"
+import { mountRow, volumeIn, volumesOf } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/mounts.ts"
+import { slotOf } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/page-cache.ts"
+import type { SharedStore } from "../../../../packages/waffle/kernel/core-ts/files/src/shared/shared-store.ts"
 import { ROOT_BLOCKS, SEGMENT_BLOCKS } from "./space.ts"
 
 /** Every broken rule in the shared state. Holds the lock, so other Workers may go on running. */

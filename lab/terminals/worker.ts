@@ -1,6 +1,6 @@
 /// <reference lib="webworker" />
 /** A Worker of the prototype whose programs have terminals. */
-import { auditAdded, terminalsOf } from "./install.ts"
+import { auditAdded, terminalsOf } from "../../packages/waffle/kernel/core-ts/terminals/install.ts"
 import { ops, running } from "../combined/worker.ts"
 import type { SuspendHost } from "../combined/suspend-host.ts"
 import type { ExitStatus } from "../combined/driver.ts"

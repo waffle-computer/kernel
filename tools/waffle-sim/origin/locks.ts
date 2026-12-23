@@ -40,7 +40,7 @@ interface Options {
 }
 
 /** The client id requests carry unless made inside `as`. */
-export const PAGE_CLIENT = "page"
+const PAGE_CLIENT = "page"
 
 const abortError = (message: string) => new DOMException(message, "AbortError")
 

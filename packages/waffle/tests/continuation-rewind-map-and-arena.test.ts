@@ -29,7 +29,7 @@ import {
 import { PAGE_BYTES, WASM32_MAX_PAGES } from "../memory/wasm-pages.js"
 import { ExecutableFormatError } from "../proc/start-failure.js"
 import { uleb } from "./fixtures/n1-wasm-programs.js"
-import { compileWat } from "./fixtures/preview1-runtime.js"
+import { compileWat } from "./fixtures/compile-wat.js"
 import { threadedForkSource } from "./fixtures/wafflify-threaded.js"
 
 const prepare = await loadWafflify()

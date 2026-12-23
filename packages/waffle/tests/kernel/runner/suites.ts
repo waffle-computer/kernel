@@ -11,6 +11,7 @@ import hostile from "../suites/hostile.ts"
 import kills from "../suites/kills.ts"
 import lanes from "../suites/lanes.ts"
 import late from "../suites/late.ts"
+import packaged from "../suites/package.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
 import scripts from "../suites/scripts.ts"
@@ -23,6 +24,7 @@ import threads from "../suites/threads.ts"
 import type { Suite } from "./suite.ts"
 
 export const SUITES: Readonly<Record<string, Suite>> = {
+  package: packaged,
   programs,
   "c-programs": cPrograms,
   scripts,

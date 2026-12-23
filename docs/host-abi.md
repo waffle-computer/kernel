@@ -19,13 +19,27 @@ Waffle exposes browser-side capabilities to WebAssembly guests without requiring
 ## Import index
 
 `bun run check:owners` compares the `runtime_proc`, `runtime_fs`, `runtime_shm`
-and `runtime_net` lists with their handler tables. The graphics, audio and media imports below
+and `runtime_net` lists with the imports that the kernel answers. The graphics, audio and media imports below
 are documented separately from those four checked sets.
 
-- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `exec_access`, `spawn`, `spawn_error`, `exec`, `fork_begin`, `fork_restore`, `fork_exit`, `fork_reserve`, `fork_resume`, `sleep_read`, `sleep_ppoll`, `sleep_reserve`, `sleep_resume`, `job_of`, `pipe`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `waitid`, `wait_job`, `children_cpu_time`, `kill`, `sigqueue`, `kill_job`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `poll`, `interrupted`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `default_signal`, `prlimit`, `itimer_get`, `itimer_set`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `inherited_fd`, `__waffle_fatal`
-- `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `fd_statfs`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `memfd_create`, `fd_get_seals`, `fd_add_seals`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `sync`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`, `fd_flock`, `fd_lock`
-- `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
+- `runtime_proc`: `getpid`, `process_id`, `thread_id`, `thread_id_of`, `thread_kill`, `thread_exit`, `parent_process_id`, `spawn`, `exec`, `fork_reserve`, `fork_resume`, `pipe2`, `tty_openpt`, `tty_open_peer`, `tty_ioctl`, `dup`, `fd_dup`, `fd_cloexec`, `waitid`, `kill`, `kill_group`, `setpgid`, `setsid`, `getpgid`, `getsid`, `probe_process`, `start_status`, `release_start_status`, `signal`, `signal_mask`, `signal_pending`, `claim_signal`, `sigsuspend`, `sigtimedwait`, `prlimit`, `itimer_get`, `itimer_set`, `clock_nanosleep`, `reboot`, `eventfd`, `timerfd_create`, `timerfd_settime`, `timerfd_gettime`, `signalfd`, `epoll_create1`, `epoll_ctl`, `epoll_pwait`, `ppoll`, `__waffle_fatal`, `__waffle_wait32`, `__waffle_wait64`, `exec_access`, `job_of`, `pipe`, `wait_job`, `kill_job`, `poll`, `interrupted`, `inherited_fd`
+- `runtime_fs`: `path_filestat_set_mode`, `fd_filestat_set_mode`, `path_filestat_ext`, `fd_filestat_ext`, `path_access`, `path_open_mode`, `path_create_directory_mode`, `path_mkfifo`, `path_truncate`, `nprocessors`, `uname_release`, `path_statfs`, `sysinfo`, `umask`, `chdir`, `fchdir`, `getcwd`, `cwd_route`, `fd_get_seals`, `fd_add_seals`, `sync`, `fd_flock`, `fd_lock`, `inotify_add_watch`, `inotify_init1`, `inotify_rm_watch`
+- `runtime_shm`: none yet
 - `runtime_net`: `socket`, `socketpair`, `bind`, `listen`, `connect`, `accept4`, `getsockname`, `getpeername`, `getsockopt`, `setsockopt`, `send`, `recv`, `sendto`, `recvfrom`, `sendmsg`, `recvmsg`, `shutdown`
+
+The last eight of `runtime_proc`, from `exec_access` on, are there only for the `env` and `xargs` of the
+published program release. `poll` takes one subscription, for a job or for the start of a child, and
+answers anything else with `-ENOSYS`. New programs use `posix_spawn` and `waitid`.
+
+The kernel does not have these imports yet. A call of one answers `ENOSYS`, negative in `runtime_proc`,
+and the sections below that describe them say how they will behave.
+
+- Not built yet in `runtime_proc`: `spawn_error`, `fork_begin`, `fork_restore`, `fork_exit`, `sleep_read`, `sleep_ppoll`, `sleep_reserve`, `sleep_resume`, `fill_stdio`, `fd_kind`, `fd_reopen`, `read`, `write`, `children_cpu_time`, `sigqueue`, `default_signal`, `timer_create`, `timer_settime`, `timer_gettime`, `timer_getoverrun`, `timer_delete`
+- Not built yet in `runtime_fs`: `path_open_cooperative`, `fd_reopen_alias`, `path_permissions_get`, `fd_statfs`, `memfd_create`, `mmap_shared_attach`, `mmap_shared_detach`, `sem_attach`, `sem_detach`, `sem_wait`, `sem_post`, `sem_getvalue`, `path_realpath`, `path_probe`, `watch_open`, `watch_ready`, `watch_read`, `watch_next`, `watch_close`
+- Not built yet in `runtime_shm`: `group_grow`, `shm_create`, `shm_attach`, `shm_detach`, `shm_pin`, `shm_route`, `shm_route_group`, `shm_accept`, `shm_unpin`, `shm_publish`, `shm_publication_open`, `shm_withdraw`, `futex_wait32`, `futex_wait64`, `futex_wake`, `futex_watch`, `futex_unwatch`, `parallelism`
+
+`__waffle_wait32` and `__waffle_wait64` stand in a prepared program for the instructions
+`memory.atomic.wait32` and `memory.atomic.wait64`.
 
 - `runtime_audio`: `open`, `write`, `read`, `wait`, `status`, `control`, `close`
 - `runtime_media`: `open`, `append`, `completions`, `arena_write`, `arena_read`, `close`
@@ -610,7 +624,7 @@ with memory or Workers.
 ## Process groups and sessions
 
 Every process belongs to a process group (`pgid`) and a session (`sid`) stored in the shared
-process directory and serialized by the process owner Worker (`proc/owner/groups.ts`). All
+process directory and serialized by the process owner Worker. All
 members of a logical process (main image and threads) share one `(pgid, sid)` pair and move
 together.
 
@@ -1885,7 +1899,7 @@ use the same lock.
 ### Logical process stop and continue
 
 Job-control stop and continue state is owned per logical process by the process owner
-(`proc/owner/stop.ts`) and coordinated with live execution rows via each row's shared `Int32`
+and coordinated with live execution rows via each row's shared `Int32`
 `jobStop` control word, a stop acknowledgement word for each image, and a root-level doorbell
 word. An image the owner launched acknowledges in its own park lane, so every thread of a process
 answers for itself; a page-held command or embedder channel, which has no park lane, acknowledges
@@ -2355,11 +2369,9 @@ was. It ends by `SIGSEGV` from the moment it may run; before that, an overflow f
 `fork`.
 
 Every `catch` in the code that a guest Worker loads has to let the overflow out, usually with
-`rethrowStackExhaustion` as its first line. `tests/overflow-catches.test.ts` reads each of them and
-fails for one that could turn the error into an errno, collect it or drop it. A `catch` that may
-keep it, for example one that runs only after the guest has left, needs an entry with the reason in
-`tests/overflow-catches/waivers.ts`. The test reads `catch` clauses only. Check by hand that a
-`finally` block, a promise's `.catch(…)` or the second argument of its `then` keeps no overflow.
+`rethrowStackExhaustion` as its first line. It must not turn the error into an errno,
+collect it or drop it, and neither may a `finally` block, a promise's `.catch(…)` or the second
+argument of its `then`. No test reads the new kernel's code for this yet, so check it by hand.
 
 ### Kernel-internal waits are killable only
 
@@ -3242,8 +3254,8 @@ guest as an unknown import, or fails to link that module import. A family's requ
 changes only when it is released or rebound for a runtime with a new integer. A removed export,
 changed signature, or incompatible result, error, readiness, authority, or lifetime rule does
 when a family can depend on it: a guest import any family calls, or a module export a family
-imports. Published program releases are built in `waffle-computer/build-recipes` and smoke-tested
-against the local runtime (`bun run smoke:programs`), so a changed export that no family imports
+imports. Published program releases are built in `waffle-computer/build-recipes`, and the kernel's
+tests run them on the local kernel, so a changed export that no family imports
 does not require a bump, provided every existing guest call keeps its meaning. Replacing `FileSystem.setMtime` with `setTimes` and adding
 times to `FileStat` was such a change, and the Preview 1 time calls now do what their arguments
 always asked for.

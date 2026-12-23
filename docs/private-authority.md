@@ -65,9 +65,7 @@ command also reports the broader authority rules in reachable dependencies.
 
 Enforcement is intentionally an explicit process boundary, not a claim that all
 filesystem and WASI code is hardened. `enforcedModules` covers the guest-facing
-process modules, `browser/worker.ts`, guarded streams, terminal provenance, Session/input
-transport and terminal lifetime helpers, and
-`core/descriptors.ts`. New `proc/*.ts` implementations must be classified as
+process modules, guarded streams and terminal provenance. New `proc/*.ts` implementations must be classified as
 checked or trusted; they do not silently escape an old file list.
 
 The default scan checks transport calls in every module reachable from the guest
@@ -94,20 +92,6 @@ The TypeScript source check also rejects direct construction through the live
 `MessageChannel` and `BroadcastChannel` globals in runtime code. The dedicated
 VFS, display/GPU and preview service workers run in their own realms and are exempt.
 
-| Enforced module              | Authority role                                                                                                                                                  |
-| ---------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `browser/preview1-socket.ts` | Socket descriptions retain their handle, captured request-port hooks and descriptor flags in the guest worker. Payload copies use captured typed-array helpers. |
-
-`proc/observation.ts` is checked alongside `proc/outcome.ts` and `proc/directory.ts`.
-Its source variants, tokens, views, branded unwinds, and acquisition callbacks use captured
-constructors, atomics, and WeakMap operations. Token expiry grants no producer authority.
-
-`core/control/guest-exit.ts` keeps the helper trap and the map from a raised trap to its exit reason
-private. It captures the WeakMap operations and `WebAssembly.RuntimeError` at load and compiles the
-helper before guest code runs. Code in the guest realm can read a reason with `exitReason` but cannot
-add one or replace the one a trap stands for. The reason itself is an ordinary object: its fields,
-such as the `code` of a `WasiExit`, are public and writable, and grant no authority.
-
 The installed command entry and its owner map stay on the page. Guest transports carry only
 their command's shared rollback report. It identifies the producing image and exact spawn
 intent or staged exec generation, with a bounded copy of the error text. The guest writes it
@@ -128,12 +112,12 @@ aliases, Function call/apply/bind exposure, private iteration/species paths,
 live identity/timer/host-send globals, and prototyped literal arguments to native
 conversion. It accepts captured helpers, indexed traversal, ordinary payload arrays and
 runtime-owned methods. The deliberately unsafe examples in
-`tests/fixtures/private-authority-cases.ts` are parsed, never executed.
+`tests/fixtures/private-authority-examples.ts` are parsed, never executed.
 
 Run the focused guard with:
 
 ```sh
-bun test ./tests/intrinsics-boundary.test.ts
+bun test ./tests/private-authority-examples.test.ts ./tests/private-authority-compiler.test.ts
 bun tooling/private-authority.ts
 ```
 
@@ -186,12 +170,6 @@ The checker tracks source-level references and types. Manual review still covers
 Keep transparent browser observers as the end-to-end proof. Replace native entry
 points with wrappers that delegate to the originals, confirm the wrappers detect
 known calls, and check that real process lifecycles expose zero private values.
-
-## Trusted page commands
-
-`proc/command-runner.ts` and `proc/command-stdio.ts` run only on the page and are lazy-loaded for host commands. Their trusted-module classification does not extend to guest bootstrap. The command context borrows asynchronous stdio and copied root-local process data. It never receives the descriptor table, filesystem connection, process service, or raw supervisor. Host commands remain trusted JavaScript in the page realm, not a sandbox.
-
-Delegated command signals are broker-created closures bound to the actual admitted holder, its root record, the root controller's captured package grant, and the target found at delivery. No command field supplies an anchor or a caller PID. Installation alone grants nothing. Root-local copied queries and a `send` method are the only process operations in the command context. The existing guest authority checks are unchanged.
 
 ## Error delivery at guest exit
 
@@ -270,7 +248,7 @@ For audio, `browser/audio/protocol.ts`, `browser/audio/ring.ts`, `browser/audio/
 
 For media, `browser/media/protocol.ts`, `browser/media/arena.ts`, `browser/media/guest.ts`, and `browser/media/prepare-media.ts` are enforced guest-reachable modules. `browser/media/owner.ts` runs only on the page, and the WebCodecs service (`browser/media/service-worker.ts`, `browser/media/worker-entry.ts`, `browser/media/service-bootstrap.ts`, `browser/media/service.ts`, `browser/media/codecs.ts`, `browser/media/slots.ts`, `browser/media/credit.ts`, and `browser/media/wire.ts`) runs only inside the dedicated media service Worker behind a `ServiceReaderFence`. Guest bundle-graph tests reject paths from guest modules into page owners, the worklet, or the dedicated media Worker.
 
-`browser/gpu/gpu-guest.ts`, `browser/audio/audio-guest.ts` and `browser/media/media-guest.ts` are the entries that a program Worker loads for an image with that device. A `waffle()` build makes each one a file with its own copy of the modules it shares with the Worker, so it captures its intrinsics when it loads, not when the Worker starts. That is as early as it needs to be: a program Worker runs only WebAssembly, and no guest code can replace a global before or after the load. A Worker with a custom executor is one file and captures everything at the start. `browser/worker/realm-state.ts` hands each copy the Worker's allocator and its write and wait observers, and takes them back when the image ends. New module state in one of these files needs the same review; `tests/device-files.test.ts` lists what is there.
+`browser/gpu/gpu-guest.ts`, `browser/audio/audio-guest.ts` and `browser/media/media-guest.ts` are the entries that a program Worker loads for an image with that device. A `waffle()` build makes each one a file with its own copy of the modules it shares with the Worker, so it captures its intrinsics when it loads, not when the Worker starts. That is as early as it needs to be: a program Worker runs only WebAssembly, and no guest code can replace a global before or after the load. A Worker with a custom executor is one file and captures everything at the start. `browser/worker/realm-state.ts` hands each copy the Worker's allocator and its write and wait observers, and takes them back when the image ends. New module state in one of these files needs the same review.
 
 ## Private network state
 

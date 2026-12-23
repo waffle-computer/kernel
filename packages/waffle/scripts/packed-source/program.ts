@@ -4,17 +4,17 @@ import ts from "typescript-api"
 
 /** Runtime source that is rewritten. Everything else in the package ships as it is in Git. */
 export const REWRITTEN = [
-  "adapter",
   "browser",
   "core",
   "group",
   "interrupt",
+  "kernel",
   "link",
   "memory",
   "preview",
   "proc",
   "programs",
-  "runtime",
+  "store",
   "vfs",
 ] as const
 const REWRITTEN_FILES: ReadonlySet<string> = new Set([
