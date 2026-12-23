@@ -29,9 +29,8 @@ import {
 import type { SystemImage } from "../../late/system-image.ts"
 import type { Notices } from "./notices.ts"
 
-/** Descriptors 0 to 2 are free for programs, 3 is the root directory, and the page has its own ones from here on. */
+/** Input, output and errors. The root directory comes after them. */
 const STANDARD = 3
-const FIRST_OWN = 8
 const EMPTY = new Uint8Array(0)
 /** Whoever has the lock for longer never gives it back. */
 const LOCK_LIMIT_MS = 1_000
@@ -199,17 +198,7 @@ export class PageProcess {
     const { kernel, slot } = this
     const pair = await this.change(() => kernel.pipe(slot, true))
     if (typeof pair === "number") throw new KernelError(-pair, "no pipe")
-    return [await this.moveUp(pair[0]), await this.moveUp(pair[1])]
-  }
-  private async moveUp(fd: number): Promise<number> {
-    const { kernel, slot } = this
-    if (fd >= FIRST_OWN) return fd
-    const own = must(
-      await this.change(() => kernel.dup(slot, fd, FIRST_OWN, false, true)),
-      "no pipe",
-    )
-    await this.close(fd)
-    return own
+    return pair
   }
   /** The next bytes of a pipe, at most `most`. Nothing when nobody can write to it any more. */
   async take(fd: number, most: number): Promise<Uint8Array<ArrayBuffer> | undefined> {
