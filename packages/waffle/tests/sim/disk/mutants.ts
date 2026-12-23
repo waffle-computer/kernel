@@ -1,0 +1,441 @@
+import { DiskCheck, OrderCheck } from "./checks.ts"
+import type { CaseName } from "./cases.ts"
+import { type SuiteMutant } from "../engine.ts"
+import { coreFile, diskFile, tableFile } from "./sources.ts"
+
+const DISK = diskFile("disk.ts")
+const FILES = coreFile("combined", "files.ts")
+const VOLUME = diskFile("volume.ts")
+/** What an owner writes again before its first commit. */
+const REPEATED = "contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])"
+
+export interface DiskDefect extends SuiteMutant {
+  /** A directed case that shows it. */
+  readonly foundIn: CaseName
+}
+
+/** Defects that the suite has to find. Each breaks one step that keeps saved data safe. */
+export const mutants: readonly DiskDefect[] = [
+  {
+    name: "last-commit-unchecked",
+    file: diskFile("segment-log.ts"),
+    find: "    const isHurt = !isWhole(last)\n",
+    replace: "    const isHurt = !isWhole(last) && false\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "rejected-commit-comes-back",
+  },
+  {
+    name: "block-reused-too-early",
+    file: DISK,
+    find: "freed: (block: number) => void this.freed.push(block) }",
+    replace: "freed: (block: number) => this.space.release(block) }",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "refused-commit-frees-nothing",
+  },
+  {
+    // The log goes on from where it is when the tree is done, not from where it was when the tree was begun.
+    name: "commit-missing-from-new-tree",
+    file: DISK,
+    find: `          [place.segment * SEGMENT_BLOCKS + place.at / PAGE, place.group, place.sum],
+          R.LOG_BLOCK,
+`,
+    replace: `          [
+            this.log.place.segment * SEGMENT_BLOCKS + this.log.place.at / PAGE,
+            this.log.place.group,
+            this.log.place.sum,
+          ],
+          R.LOG_BLOCK,
+`,
+    caughtBy: DiskCheck.STATE,
+    foundIn: "tree-takes-a-block-just-freed",
+  },
+  {
+    name: "failed-flush-counts-as-done",
+    file: DISK,
+    find: `      failForGood(this.w)
+      console.error("flush failed", error)
+      return false
+`,
+    replace: "",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "tree-forgotten-by-failed-flush",
+  },
+  {
+    name: "next-place-not-wiped",
+    file: VOLUME,
+    find: "  log.clearNext()\n",
+    replace: "",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "wipe-is-lost",
+  },
+  {
+    name: "built-on-unsaved-commit",
+    file: DISK,
+    find: "  private isProven = false\n",
+    replace: "  private isProven = true\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "contents-behind-the-last-commit-are-lost",
+  },
+  {
+    name: "last-commit-not-written-again",
+    file: VOLUME,
+    find: REPEATED,
+    replace: "contentsLeft(unlogged)",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "sync-after-failed-flush",
+  },
+  {
+    // Those of a commit that was cut short, when the file is opened again.
+    name: "contents-not-written-again",
+    file: VOLUME,
+    find: REPEATED,
+    replace: "(last ? contentsLeft([last]) : [])",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "ends-between-contents-and-log",
+  },
+  {
+    // Contents of files that the last group deletes or cuts itself. Their blocks may have been used again.
+    name: "given-up-contents-checked",
+    file: diskFile("index.ts"),
+    find: "  for (const words of groups) index.apply(words, nobody)\n",
+    replace: `  Object.assign(index, { drop: () => {}, inode: () => {} })
+  for (const words of groups) index.apply(words, nobody)
+`,
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "last-commit-names-a-block-in-use-again",
+  },
+  {
+    name: "tree-kept-after-opening",
+    file: DISK,
+    find: "    this.dropTree()\n    return this.root.isStill()\n",
+    replace: "    return this.root.isStill()\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "ends-while-a-tree-is-written",
+  },
+  {
+    name: "mark-kept-after-opening",
+    file: DISK,
+    find: "    this.isOurs = false\n",
+    replace: "",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "owner-returns-to-an-old-mark",
+  },
+  {
+    name: "contents-before-the-mark",
+    file: DISK,
+    find: `      this.claim()
+      while (done < copies.length) {
+        const run = this.space.take(copies.length - done)
+        for (let i = 0; i < run.count; i++) blocks[done + i] = run.block + i
+        this.writeRun(copies, done, run.count, run.block, list)
+        done += run.count
+        // Whoever needs a page from disk should not have to wait for all of a large commit.
+        this.serveLoads(false)
+      }
+`,
+    replace: `      while (done < copies.length) {
+        const run = this.space.take(copies.length - done)
+        for (let i = 0; i < run.count; i++) blocks[done + i] = run.block + i
+        this.writeRun(copies, done, run.count, run.block, list)
+        done += run.count
+        this.serveLoads(false)
+      }
+      this.claim()
+`,
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "ends-before-its-mark-over-a-tree",
+  },
+  {
+    name: "tree-before-the-mark",
+    file: DISK,
+    find: "      !this.isOurs ||\n      this.mustStartOver ||\n",
+    replace: "      this.mustStartOver ||\n",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "visitor-writes-over-a-new-tree",
+  },
+  {
+    // Which the log behind the place of the tree frees once more at a mount.
+    name: "tree-takes-freed-blocks",
+    file: diskFile("space.ts"),
+    find: "      const isLate = isForTree && ",
+    replace: "      const isLate = false && ",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "tree-takes-a-block-held-back-before",
+  },
+  {
+    // The number that comes after all files so far is not saved with a new tree.
+    name: "file-numbers-come-back",
+    file: DISK,
+    find: "      words[R.NEXT_FILE] = nextFile\n",
+    replace: "",
+    caughtBy: DiskCheck.GIVES,
+    foundIn: "number-of-a-deleted-file",
+  },
+  {
+    // A directory leaves memory although the disk still has a name that was taken away.
+    name: "unsaved-names-leave",
+    file: tableFile("names.ts"),
+    find: "    if (w[p + I.DIRTY] !== 0) return\n",
+    replace: "",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "name-goes-during-a-commit",
+  },
+  {
+    name: "harmed-node-unnoticed",
+    file: diskFile("node-reader.ts"),
+    find: "    if (!fits(words, block, sum)) throw new Damaged(`names and metadata in block ${block}`)\n",
+    replace: "",
+    caughtBy: DiskCheck.HARM,
+    foundIn: "every-block-is-harmed",
+  },
+  {
+    // Nodes are read many at once, and what is not used then can be old when it is.
+    name: "old-node-unnoticed",
+    file: diskFile("node-reader.ts"),
+    find: "    if (near && fits(near, block, sum)) return near\n",
+    replace: "    if (near) return near\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "nodes-leave-memory",
+  },
+  {
+    name: "harmed-contents-unnoticed",
+    file: tableFile("page-cache.ts"),
+    find: "block + i) !== this.sums[i]) return false\n",
+    replace: "block + i) === undefined) return false\n",
+    caughtBy: DiskCheck.HARM,
+    foundIn: "every-block-is-harmed",
+  },
+  {
+    name: "harmed-map-unnoticed",
+    file: diskFile("space-map.ts"),
+    find: "    if (words[M.MAGIC] !== MAP_MAGIC || checksum(words, 0, PAGE_WORDS, next.block) !== next.sum)\n",
+    replace: "    if (words[M.MAGIC] === undefined)\n",
+    caughtBy: DiskCheck.HARM,
+    foundIn: "every-block-is-harmed",
+  },
+  {
+    name: "harmed-commit-ends-the-log",
+    file: diskFile("segment-log.ts"),
+    find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
+    replace: "    reader.hasGap = saved > group\n",
+    caughtBy: DiskCheck.HARM,
+    foundIn: "every-block-is-harmed",
+  },
+  {
+    name: "harmed-root-unnoticed",
+    file: diskFile("root.ts"),
+    find: "  if (words[R.SUM] !== checksum(words, 0, R.SUM, SUM_SEED)) return Slot.TORN\n",
+    replace: "",
+    caughtBy: DiskCheck.HARM,
+    foundIn: "every-block-is-harmed",
+  },
+  {
+    // Whoever wrote over the page while the disk read the old one loses that.
+    name: "old-page-takes-the-place-of-a-new-one",
+    file: tableFile("page-cache.ts"),
+    find: "if (slot <= 0 || w[slot] !== -block) return 0",
+    replace: "if (slot <= 0) return 0",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "page-changes-while-it-comes",
+  },
+  {
+    name: "old-map-takes-the-place-of-a-new-one",
+    file: tableFile("page-cache.ts"),
+    find: "if (pointer <= 0 || w[pointer] !== COLD_MAP) return true",
+    replace: "if (pointer <= 0) return true",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "file-gets-a-new-map-while-the-old-one-comes",
+  },
+  {
+    name: "cut-places-come-back",
+    file: tableFile("page-cache.ts"),
+    find: "if (firstOf(map, i) >= cut) w[to + i] = 0",
+    replace: "if (firstOf(map, i) >= Infinity) w[to + i] = 0",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "file-is-cut-while-its-map-comes",
+  },
+  {
+    name: "file-does-not-say-what-its-contents-are",
+    file: tableFile("changes.ts"),
+    find: "    if (type === FileType.FILE && this.w[r + I.AUX] !== 0) putSource(this.named, this.w, this.at, ino)\n",
+    replace: "",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "file-says-what-its-contents-are",
+  },
+  {
+    name: "arrived-contents-still-have-a-hash",
+    file: diskFile("index.ts"),
+    find: `    if (count <= Saved.AUX && words[at + Saved.MODE]! >>> TYPE_SHIFT === FileType.FILE)
+      this.tree.remove(file, Item.TEXT, 0)
+`,
+    replace: "",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "contents-arrive-in-steps",
+  },
+  {
+    // As if the pages that a file has already were its contents.
+    name: "elsewhere-is-not-saved",
+    file: tableFile("records.ts"),
+    find: "  inode[Saved.AUX] = aux !== 0 && w[r + I.MODE]! >>> TYPE_SHIFT === FileType.FILE ? HAS_SOURCE : aux\n",
+    replace: "  inode[Saved.AUX] = w[r + I.MODE]! >>> TYPE_SHIFT === FileType.FILE ? 0 : aux\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "file-says-what-its-contents-are",
+  },
+  {
+    name: "emptied-file-keeps-its-hash",
+    file: tableFile("shared-store.ts"),
+    find: "    if (isElsewhere && (errno === 0 || errno === MORE)) this.dropSource(ino)\n",
+    replace: "",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "file-with-other-contents-is-emptied",
+  },
+  {
+    // In between, the size is not that of the contents any more.
+    name: "hash-stays-until-the-file-is-empty",
+    file: tableFile("shared-store.ts"),
+    find: "    if (isElsewhere && (errno === 0 || errno === MORE)) this.dropSource(ino)\n",
+    replace: "    if (isElsewhere && errno === 0) this.dropSource(ino)\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "emptying-ends-between-two-steps",
+  },
+  {
+    // Everything is written, but no commit names it yet.
+    name: "sync-does-not-wait-for-the-commit",
+    file: DISK,
+    find: "    const isClean = this.isProven && this.unlogged.length === 0\n",
+    replace: "    const isClean = this.isProven\n",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "sync-comes-after-room-was-made",
+  },
+  {
+    // The new contents then have the old ones behind them.
+    name: "update-keeps-old-pages",
+    file: FILES,
+    find: "    const errno = this.shorten(ino, 0)\n",
+    replace: "    const errno: number = 0\n",
+    caughtBy: DiskCheck.GIVES,
+    foundIn: "old-contents-had-begun-to-arrive",
+  },
+  {
+    name: "first-step-counts-as-all",
+    file: FILES,
+    find: "    if (total >= 0) this.dropSource(ino)\n",
+    replace: "    this.dropSource(ino)\n",
+    caughtBy: DiskCheck.REPLIES,
+    foundIn: "contents-arrive-in-steps",
+  },
+  {
+    // As if what somebody has said about a file of their own were the system image's.
+    name: "update-takes-any-file",
+    file: FILES,
+    find: "this.typeOf(ino) === FileType.FILE && (this.w[this.inode(ino) + I.MODE]! & ModeFlag.OF_IMAGE) !== 0",
+    replace: "this.isElsewhere(ino)",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "programs-take-no-names-from-others",
+  },
+  {
+    name: "mark-goes-with-a-new-mode",
+    file: tableFile("shared-store.ts"),
+    find: "(old & ~PERMISSIONS) | (mode & PERMISSIONS)",
+    replace: "((old >>> 16) << 16) | (mode & PERMISSIONS)",
+    caughtBy: DiskCheck.STATE,
+    foundIn: "file-says-what-its-contents-are",
+  },
+  {
+    // A rescue then has a file that does not say so, and its pages are taken for its contents.
+    name: "rescue-forgets-lost-places",
+    file: diskFile("rescue.ts"),
+    find: "      if (isLost([file, Item.BLOCKS, stretch]))\n        markPlaces(",
+    replace: "      if (file < 0)\n        markPlaces(",
+    caughtBy: DiskCheck.HARM,
+    foundIn: "rescue-knows-half-of-a-file",
+  },
+]
+
+/** The same for a disk that does not keep the order of its last flushes. Many seeds show each of them. */
+export const orderMutants: readonly SuiteMutant[] = [
+  {
+    name: "gap-not-told",
+    file: diskFile("segment-log.ts"),
+    find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
+    replace: "    reader.hasGap = saved > group\n",
+    caughtBy: OrderCheck.TELLS,
+  },
+  {
+    // The old tree is given up while the new one can still be missing.
+    name: "second-record-at-once",
+    file: diskFile("root.ts"),
+    find: "export const APART = 4\n",
+    replace: "export const APART = 1\n",
+    caughtBy: OrderCheck.OPENS,
+  },
+  {
+    // While the older root record on the disk still leads to it.
+    name: "old-tree-freed-too-early",
+    file: DISK,
+    find: "      () => this.forgetOutdated(),\n    )\n",
+    replace: "    )\n    this.forgetOutdated()\n",
+    caughtBy: OrderCheck.OPENS,
+  },
+  {
+    name: "newest-tree-taken-for-whole",
+    file: VOLUME,
+    find: "  if (!older || leadsToSame(newest!, older)) return",
+    replace: "  if (newest) return",
+    caughtBy: OrderCheck.OPENS,
+  },
+  {
+    // New commits are written over the later ones.
+    name: "log-goes-on-in-the-gap",
+    file: DISK,
+    find: "    this.mustStartOver = volume.hasGap\n",
+    replace: "    this.mustStartOver = false\n",
+    caughtBy: OrderCheck.LATER,
+  },
+  {
+    name: "later-commits-given-up",
+    file: diskFile("loss.ts"),
+    find: "    if (!later) return\n",
+    replace: "    if (!later || later.seen > 0) return\n",
+    caughtBy: OrderCheck.LATER,
+  },
+  {
+    // A file of the older state gives up a block that a later commit has written to.
+    name: "shared-block-given-away",
+    file: diskFile("space.ts"),
+    find: "    if (this.shared.delete(block)) return\n",
+    replace: "    this.shared.delete(block)\n",
+    caughtBy: OrderCheck.LATER,
+  },
+]
+
+const ROOT = diskFile("root.ts")
+/**
+ * Each takes one thing away that keeps a volume whole when a root record arrives only in part. Random tabs with a whole
+ * volume find only the last one. For the others a tab has to write over the older record while the newest one counts as old,
+ * which only the search with the two records alone reaches often enough: it finds all three.
+ */
+export const tornMutants: readonly SuiteMutant[] = [
+  {
+    name: "torn-place-counts-as-good",
+    file: ROOT,
+    find: "    this.safeFrom[place] = NEVER\n    this.put(next)\n",
+    replace: "    this.put(next)\n",
+    caughtBy: DiskCheck.OPENS,
+  },
+  {
+    name: "goes-on-with-a-torn-record",
+    file: ROOT,
+    find: "if (!now.every((words, place) => isSame(words, known[place]!))) return false\n",
+    replace:
+      "if (!now.every((words, place) => judge(words) !== Slot.WHOLE || isSame(words, known[place]!))) return false\n",
+    caughtBy: DiskCheck.OPENS,
+  },
+  {
+    name: "strange-record-in-the-older-place-unnoticed",
+    file: ROOT,
+    find: "if (!now.every((words, place) => isSame(words, known[place]!))) return false\n",
+    replace: "if (!hasLanded && !isSame(now[this.place]!, known[this.place]!)) return false\n",
+    caughtBy: DiskCheck.STATE,
+  },
+]

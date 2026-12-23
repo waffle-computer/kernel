@@ -1,0 +1,220 @@
+import { History } from "./history.ts"
+import { audit } from "./audit.ts"
+import { DiskWitness } from "./checks.ts"
+import { harmEach } from "./harm.ts"
+import type { Engine, FaultKind } from "./device.ts"
+import { Medium, Survival, type Survivors } from "./medium.ts"
+import { Model, OpKind, type Op } from "./model.ts"
+import { type World } from "../engine.ts"
+import { End, Tab, type Session, type Turn, type VolumeProgram } from "./tab.ts"
+
+export interface DiskInput {
+  /** Size of the page cache. */
+  readonly pages: number
+  readonly engine: Engine
+  /** Blocks that a file takes from the start. With few left, those that are given up are soon used again. */
+  readonly filled: number
+  /** Empty files that are there from the start. */
+  readonly names: number
+  /** Always take the first free blocks, so that those that are given up are used again at once. */
+  readonly isPacked: boolean
+  /** Names leave memory after every commit, as they do when there are too many. */
+  readonly isForgetful: boolean
+  /** In the end, harm so many saved blocks, one at a time, and look what a mount says. */
+  readonly harms: number
+  /** Only these requests, next to those that every input has, and only these faults. All of them without a list. */
+  readonly calls: readonly OpKind[] | null
+  readonly faultKinds: readonly FaultKind[] | null
+  /** At most so many tabs. */
+  readonly tabs: number
+  /** The tabs take turns, and a turn's own tab counts from the one that would be next. */
+  readonly inTurns: boolean
+  /** Only these ends of a turn, the first one instead of any other. All of them without a list. */
+  readonly ends: readonly End[] | null
+  /** The disk does not promise anything about so many of the last flushes, and all probes try that. 0 for one that does. */
+  readonly loose: number
+  /** What the tabs do, one after the other. */
+  readonly turns: readonly Turn[]
+}
+
+const PLAIN_OP: Op = {
+  kind: OpKind.SYNC,
+  path: "/a",
+  to: "/b",
+  at: 0,
+  length: 0,
+  fill: 0,
+  ms: 0,
+  busy: false,
+  skip: 0,
+  isCutOff: false,
+}
+export function op(kind: OpKind, part: Partial<Op> = {}): Op {
+  return { ...PLAIN_OP, kind, ...part }
+}
+
+export const NOTHING_SURVIVES: Survivors = { kind: Survival.NONE, at: 0, lengthsLost: 0 }
+/** So large that no new tree is written. */
+export const ONE_LOG = 1 << 22
+const PLAIN_TURN: Turn = {
+  tab: 0,
+  checkpointAt: ONE_LOG,
+  repeats: null,
+  ahead: 0,
+  ops: [],
+  beside: [],
+  hidden: [],
+  hideAt: null,
+  stop: null,
+  sectors: 0,
+  refusals: 0,
+  end: End.KILL,
+  survivors: NOTHING_SURVIVES,
+  faults: [],
+  probes: 0,
+}
+export function turn(ops: Turn["ops"], part: Partial<Turn> = {}): Turn {
+  return { ...PLAIN_TURN, ops, ...part }
+}
+
+export const BLOCK = 4096
+const BLOCKS_AT_ONCE = 16
+
+/** The file that makes a volume crowded. */
+export const FILLED = "/filled"
+function filling({ filled: blocks, names }: DiskInput): readonly Turn[] {
+  if (blocks + names === 0) return []
+  const made = Array.from({ length: names }, (_, index) =>
+    op(OpKind.WRITE, { path: `/file-${index}` }),
+  )
+  const writes = Array.from({ length: Math.ceil(blocks / BLOCKS_AT_ONCE) }, (_, index) =>
+    op(OpKind.WRITE, {
+      path: FILLED,
+      at: index * BLOCKS_AT_ONCE * BLOCK,
+      length: Math.min(BLOCKS_AT_ONCE, blocks - index * BLOCKS_AT_ONCE) * BLOCK,
+    }),
+  )
+  return [turn(made.concat(writes, op(OpKind.SYNC)))]
+}
+
+/** Tabs that no input knows. */
+const LAST_TABS = [100, 101] as const
+const LAST_PATH = "/z"
+/** After every crash the volume has to go on: it takes a change, saves it, and keeps it. */
+function closing({ harms }: DiskInput): readonly Turn[] {
+  const sync = op(OpKind.SYNC)
+  const change = [op(OpKind.WRITE, { path: LAST_PATH, length: BLOCK }), sync]
+  // The root records say that the first of these commits is saved. Of the others only the log knows.
+  const more =
+    harms === 0 ? [] : [0, 1].flatMap(() => [op(OpKind.CHMOD, { path: LAST_PATH }), sync])
+  return [
+    turn(change.concat(more), { tab: LAST_TABS[0], end: End.POWER }),
+    turn([], { tab: LAST_TABS[1] }),
+  ]
+}
+
+/** Requests that every input has. */
+export const ALWAYS_ON: readonly OpKind[] = [OpKind.WRITE, OpKind.SYNC, OpKind.REST]
+
+/** The turns without what this input leaves out. */
+function chosen({ turns, tabs, inTurns, calls, faultKinds, ends }: DiskInput): readonly Turn[] {
+  const isAsked = ({ kind }: Op): boolean =>
+    calls === null || calls.includes(kind) || ALWAYS_ON.includes(kind)
+  return turns.map((turn, index) => ({
+    ...turn,
+    tab: (inTurns ? turn.tab + index : turn.tab) % tabs,
+    end: ends === null || ends.includes(turn.end) ? turn.end : ends[0]!,
+    ops: turn.ops.flat().filter(isAsked),
+    beside: turn.beside.filter(isAsked),
+    hidden: turn.hidden.filter(isAsked),
+    faults: turn.faults.filter(({ kind }) => faultKinds === null || faultKinds.includes(kind)),
+  }))
+}
+
+/** One incarnation of a tab's Workers. */
+export interface TabWorker {
+  call(label: string, task: (program: VolumeProgram) => Promise<void>): Promise<void>
+  end(): void
+}
+interface OpenTab {
+  readonly worker: TabWorker
+  tab?: Tab
+}
+
+/** Let one tab have its turn, and first look at what the file shows. */
+async function take(
+  program: VolumeProgram,
+  open: OpenTab,
+  turn: Turn,
+  session: Session,
+  unsaved: readonly Op[],
+): Promise<void> {
+  const { world, medium, past } = session
+  const shown = audit(world, program, medium, session)
+  if (shown === undefined) return
+  world.note(`shows state ${shown}, fsync covers ${past.confirmed}, latest was ${past.latest}`)
+  if (open.tab) {
+    await open.tab.comeBack(turn, past.pictureAt(shown))
+    return
+  }
+  if (shown < past.latest) world.sometimes(DiskWitness.ROLLED_BACK)
+  if (shown > past.confirmed && !medium.isSaved) world.sometimes(DiskWitness.ADOPTED)
+  session.past = past.fork()
+  session.past.goBackTo(shown)
+  const found = past.stateAt(shown)
+  if (medium.isSaved) found.keepNumbers(found)
+  found.mayBe(past.oldestLike(shown))
+  open.tab = new Tab(session, program, turn)
+  // A program that is started again mostly goes on where it was cut off.
+  const again = turn.repeats === null ? [] : unsaved.slice(turn.repeats)
+  await open.tab.open(again.concat(turn.ops.flat()))
+}
+
+export async function runScenario(
+  world: World,
+  start: (name: string) => TabWorker,
+  input: DiskInput,
+): Promise<void> {
+  const { pages, engine } = input
+  const model = new Model()
+  const past = new History(model.picture(), model)
+  const session: Session = {
+    world,
+    medium: new Medium(input.loose),
+    loose: input.loose,
+    pages,
+    engine,
+    clock: { now: 0, ahead: 0 },
+    past,
+    changes: 0,
+    roots: 0,
+    tears: 0,
+  }
+  const tabs = new Map<number, OpenTab>()
+  let unsaved: readonly Op[] = []
+  for (const turn of filling(input).concat(chosen(input), closing(input))) {
+    const name = `tab ${turn.tab}`
+    const open = tabs.get(turn.tab) ?? { worker: start(name) }
+    tabs.set(turn.tab, open)
+    session.clock.ahead = turn.ahead
+    await open.worker.call(name, (program) => take(program, open, turn, session, unsaved))
+    if (open.tab && !open.tab.isOver) continue
+    unsaved = open.tab?.unsaved ?? []
+    const gone = turn.end === End.POWER ? Array.from(tabs) : [[turn.tab, open] as const]
+    for (const [number, { worker }] of gone) {
+      worker.end()
+      tabs.delete(number)
+    }
+  }
+  if (input.harms === 0) return
+  const worker = start("harm")
+  await worker.call("harm", async (program) => {
+    // One call is all that the last commit has.
+    harmEach(world, program, session.medium, {
+      ...session,
+      least: session.past.latest - 1,
+      most: input.harms,
+    })
+  })
+  worker.end()
+}

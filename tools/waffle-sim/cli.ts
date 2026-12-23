@@ -56,7 +56,7 @@ function describeUsage({ usages, runs }: CampaignReport): string {
   ].join(", ")
 }
 
-function printCampaign(title: string, report: CampaignReport): void {
+export function printCampaign(title: string, report: CampaignReport): void {
   const events = report.runs.reduce((total, run) => total + run.events, 0)
   console.log(`${title}: ${report.runs.length} seeds, ${events} events, hash ${report.hash}`)
   console.log(`  ${describeUsage(report)}`)

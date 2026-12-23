@@ -1,0 +1,116 @@
+import { join } from "node:path"
+import { DiskCheck, DiskWitness, OrderCheck, OrderWitness, TornWitness } from "./checks.ts"
+import type { VolumeProgram } from "./tab.ts"
+import { mutants, orderMutants, tornMutants } from "./mutants.ts"
+import { diskInput, orderInput, TORN_LOOSE_MOST, tornInput } from "./inputs.ts"
+import { runScenario, type DiskInput } from "./scenario.ts"
+import { buildProgram, type Mutant, type Suite } from "../engine.ts"
+import { diskFile, tableFile } from "./sources.ts"
+
+const PROGRAM = join(import.meta.dir, "volume-program.ts")
+
+/**
+ * Another way to choose among free blocks. Nothing may depend on which one a write gets, and this one uses blocks again
+ * at once that would otherwise wait until the rest of the segment is full.
+ */
+const FIRST_FIT: Mutant = {
+  name: "first-fit",
+  file: diskFile("space.ts"),
+  find: "    this.hand = run.block + run.count\n",
+  replace: "    this.hand = ROOT_BLOCKS\n",
+}
+
+/** Let every directory and every node of the tree leave memory after a commit if it can. Only time may depend on what is there. */
+const FORGETFUL: readonly Mutant[] = [
+  {
+    name: "forgets-names",
+    file: tableFile("names.ts"),
+    find: "    this.makeRoom(this.at.inodes >> 3, this.at.dentries >> 3, 0)\n",
+    replace: "    this.makeRoom(this.at.inodes, this.at.dentries, 0)\n",
+  },
+  {
+    name: "forgets-nodes",
+    file: diskFile("disk.ts"),
+    find: "const NODES_KEPT = 1024\n",
+    replace: "const NODES_KEPT = 0\n",
+  },
+]
+
+/** The checks of how the lock is used, which are only in builds for tests. */
+export const LOCK_CHECKS: Mutant = {
+  name: "lock-checks",
+  file: tableFile("lock.ts"),
+  find: 'const isChecked = typeof LOCK_CHECKS !== "undefined" && LOCK_CHECKS\n',
+  replace: "const isChecked = true\n",
+}
+
+/** The volume of the shared storage under one writer, with crashes and a failing disk. */
+export function diskSuiteWith(name: string, ...changes: readonly Mutant[]): Suite<DiskInput> {
+  return {
+    name,
+    input: diskInput,
+    always: Object.values(DiskCheck),
+    sometimes: Object.values(DiskWitness),
+    delays: [0],
+    mutants,
+    async prepare(mutant) {
+      const variants = [[], [FIRST_FIT], FORGETFUL, [FIRST_FIT].concat(FORGETFUL)]
+      const programs = await Promise.all(
+        variants.map((variant) =>
+          buildProgram<VolumeProgram>(PROGRAM, LOCK_CHECKS, ...changes, ...variant, mutant),
+        ),
+      )
+      return {
+        fingerprint: programs.map(({ fingerprint }) => fingerprint).join(" "),
+        run: (world, input) =>
+          runScenario(
+            world,
+            (name) => {
+              const program = programs[(input.isPacked ? 1 : 0) + (input.isForgetful ? 2 : 0)]!
+              const worker = world.spawn(name, program)
+              return {
+                call: (label, task) => world.call(worker, label, task),
+                end: () => world.kill(worker),
+              }
+            },
+            input,
+          ),
+      }
+    },
+  }
+}
+
+export const diskSuite = diskSuiteWith("disk")
+/** The same with every step of a new root record in the next commit. Few seeds live long enough for more than the first one otherwise. */
+export const promptSuite = diskSuiteWith("disk-prompt", {
+  name: "steps-at-once",
+  file: diskFile("root.ts"),
+  find: "export const APART = 4\n",
+  replace: "export const APART = 1\n",
+})
+
+/** The same volume on a disk that promises nothing about the order of its last flushes. */
+export const orderSuiteWith = (name: string, looseMost?: number): Suite<DiskInput> => ({
+  ...diskSuiteWith(name),
+  input: orderInput(looseMost),
+  always: Object.values(OrderCheck),
+  sometimes: Object.values(OrderWitness),
+  mutants: orderMutants,
+})
+export const orderSuite = orderSuiteWith("disk-order")
+/** With more flushes at risk than the format is made for. What it finds is known, see `rates.ts`. */
+export const looseSuites: readonly Suite<DiskInput>[] = [8, 16].map((most) =>
+  orderSuiteWith(`disk-order-${most}`, most),
+)
+
+/** Root records arrive in part, while two or three tabs hand the volume over. */
+const tornSuiteWith = (name: string, looseMost: number): Suite<DiskInput> => ({
+  ...diskSuiteWith(name),
+  input: tornInput(looseMost),
+  sometimes: Object.values(TornWitness),
+  mutants: tornMutants,
+})
+export const tornSuites: readonly Suite<DiskInput>[] = [
+  tornSuiteWith("disk-torn", 0),
+  tornSuiteWith("disk-torn-order", TORN_LOOSE_MOST),
+]

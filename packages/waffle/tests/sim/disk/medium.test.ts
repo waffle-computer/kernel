@@ -1,0 +1,123 @@
+import { expect, test } from "bun:test"
+import { AfterFailure, Medium, SECTOR, Survival, type Survivors } from "./medium.ts"
+
+const BLOCK = 4096
+const plain = (): number => 0
+const survive = (kind: Survival, at = 0, lengthsLost = 0): Survivors => ({ kind, at, lengthsLost })
+
+function filled(value: number, length = SECTOR): Uint8Array {
+  return new Uint8Array(length).fill(value)
+}
+function byteAt(medium: Medium, at: number): number {
+  const byte = new Uint8Array(1)
+  medium.read(byte, at)
+  return byte[0]!
+}
+function savedMedium(blocks: number): Medium {
+  const medium = new Medium()
+  medium.resize(blocks * BLOCK)
+  medium.write(filled(1, blocks * BLOCK), 0)
+  medium.flush()
+  return medium
+}
+
+test("a power cut takes what no flush has saved, and a length with it", () => {
+  const medium = savedMedium(1)
+  medium.resize(2 * BLOCK)
+  medium.write(filled(2), 0)
+  expect(byteAt(medium, 0)).toBe(2)
+  medium.cutPower(survive(Survival.NONE), plain)
+  expect(byteAt(medium, 0)).toBe(1)
+  expect(medium.size).toBe(BLOCK)
+})
+
+test("a flush makes writes and lengths stay", () => {
+  const medium = savedMedium(1)
+  medium.resize(2 * BLOCK)
+  medium.write(filled(2), BLOCK)
+  medium.flush()
+  medium.cutPower(survive(Survival.NONE), plain)
+  expect(byteAt(medium, BLOCK)).toBe(2)
+  expect(medium.size).toBe(2 * BLOCK)
+})
+
+test("an older version of a sector can be the one that survives", () => {
+  const medium = savedMedium(1)
+  medium.write(filled(2), 0)
+  medium.write(filled(3), 0)
+  medium.cutPower(survive(Survival.FIRST, 1), plain)
+  expect(byteAt(medium, 0)).toBe(2)
+})
+
+test("one write can survive alone, or be lost alone", () => {
+  for (const [kind, expected] of [
+    [Survival.ONLY, [1, 3]],
+    [Survival.EXCEPT, [2, 1]],
+  ] as const) {
+    const medium = savedMedium(2)
+    medium.write(filled(2), 0)
+    medium.write(filled(3), BLOCK)
+    medium.cutPower(survive(kind), plain)
+    expect([byteAt(medium, 0), byteAt(medium, BLOCK)]).toEqual(expected.slice())
+  }
+})
+
+test("a write past a length that was lost makes the file long enough for itself", () => {
+  const medium = savedMedium(1)
+  medium.resize(2 * BLOCK)
+  medium.write(filled(2), BLOCK)
+  medium.cutPower(survive(Survival.ALL, 0, 1), plain)
+  expect(medium.size).toBe(BLOCK + SECTOR)
+  expect(byteAt(medium, BLOCK)).toBe(2)
+})
+
+test("bytes that a failed flush forgot are read until the power goes, and no later flush saves them", () => {
+  const medium = savedMedium(2)
+  medium.write(filled(2), 0)
+  medium.failFlush(survive(Survival.NONE), AfterFailure.FORGOTTEN, plain)
+  expect(byteAt(medium, 0)).toBe(2)
+  medium.write(filled(3), BLOCK)
+  medium.flush()
+  expect(medium.isSaved).toBe(false)
+  medium.cutPower(survive(Survival.ALL), plain)
+  expect([byteAt(medium, 0), byteAt(medium, BLOCK)]).toEqual([1, 3])
+})
+
+test("a write to the same page saves what was forgotten there", () => {
+  const medium = savedMedium(1)
+  medium.write(filled(2), 0)
+  medium.failFlush(survive(Survival.NONE), AfterFailure.FORGOTTEN, plain)
+  medium.write(filled(3), SECTOR)
+  medium.flush()
+  medium.cutPower(survive(Survival.NONE), plain)
+  expect([byteAt(medium, 0), byteAt(medium, SECTOR)]).toEqual([2, 3])
+})
+
+test("where a failed flush leaves its writes waiting, a later one saves them", () => {
+  const medium = savedMedium(1)
+  medium.write(filled(2), 0)
+  medium.failFlush(survive(Survival.NONE), AfterFailure.WAITING, plain)
+  medium.flush()
+  medium.cutPower(survive(Survival.NONE), plain)
+  expect(byteAt(medium, 0)).toBe(2)
+})
+
+test("a copy goes its own way", () => {
+  const medium = savedMedium(1)
+  medium.write(filled(2), 0)
+  medium.copy().cutPower(survive(Survival.NONE), plain)
+  expect(byteAt(medium, 0)).toBe(2)
+})
+
+test("a disk without an order never shows a length that the file did not have", () => {
+  const medium = new Medium(2)
+  medium.resize(8 * SECTOR)
+  medium.write(filled(1), 0)
+  medium.flush()
+  medium.resize(16 * SECTOR)
+  medium.write(filled(2), 9 * SECTOR)
+  const [lengthLost, allLost] = [medium.copy(), medium.copy()]
+  lengthLost.cutLoosely([survive(Survival.ALL), survive(Survival.ALL, 0, 1)], () => 0)
+  allLost.cutLoosely([survive(Survival.ALL), survive(Survival.NONE)], () => 0)
+  expect([lengthLost.size, allLost.size]).toEqual([16 * SECTOR, 8 * SECTOR])
+})
