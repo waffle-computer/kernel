@@ -82,7 +82,12 @@ const NO_WAITS: Waits = {
 }
 
 /** A test may look at every pause, see `store-check.ts`. */
-export const watch: { stores?: (tables: WebAssembly.Memory, calls: CombinedCalls) => (site: number, address: number) => void } = {}
+export const watch: {
+  stores?: (
+    tables: WebAssembly.Memory,
+    calls: CombinedCalls,
+  ) => (site: number, address: number) => void
+} = {}
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
 function stoppable({ tables }: CoreModules, calls: CombinedCalls, step: () => void): Sim {
   const { files, kernel } = calls

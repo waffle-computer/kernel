@@ -30,7 +30,8 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
   ] as const
   const ends = rows.map(([first, count, words]) => bytes(first + (maskOf(count) + 1) * words))
   const processes = (PROC_BASE + MOST_PROCS * P.WORDS) * WORD_BYTES
-  if (Math.max(processes, ...ends) > tables.buffer.byteLength) throw new RangeError("a torn number of a row could lead out of the tables")
+  if (Math.max(processes, ...ends) > tables.buffer.byteLength)
+    throw new RangeError("a torn number of a row could lead out of the tables")
   return {
     head: bytes(0),
     undo: bytes(at.undo),

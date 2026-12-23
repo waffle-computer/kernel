@@ -8,7 +8,7 @@ publish = false
 [workspace]
 
 [dependencies]
-addr2line = { version = "0.27.1", default-features = false, features = ["rustc-demangle", "std"] }
+addr2line = { version = "0.27.1", default-features = false, features = ["std"] }
 gimli = { version = "0.34.0", default-features = false, features = ["read", "std"] }
 wasm-encoder = { version = "0.264.0", features = ["wasmparser"] }
 wasmparser = "0.264.0"

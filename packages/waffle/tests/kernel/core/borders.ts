@@ -4,6 +4,13 @@
  */
 import { Worker } from "node:worker_threads"
 import { FdFlag, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { FIRST_PROCESS_LOAD } from "../../../kernel/core-ts/combined/kernel/memory.ts"
+import {
+  COLD_MAP,
+  InodeField,
+  LoadField,
+  LoadState,
+} from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import {
   Disposition,
@@ -19,7 +26,7 @@ import {
   THREAD_OVER,
   WOULD_BLOCK,
 } from "../core.ts"
-import { answering, OTHER, stopClock, WORKER } from "../world.ts"
+import { answering, newWorker, OTHER, stopClock, WORKER } from "../world.ts"
 import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
@@ -587,6 +594,63 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the pipe behind 2", reader.read(2), undefined)
     f.isWhole(h)
   },
+  "stat sees what somebody else has changed in a file"(f) {
+    const h = new Hand(false)
+    const MODES = 0o777
+    const before = h.look("/open/a").mode & MODES
+    h.chmod("/open/a", before ^ 0o100)
+    f.equal("its permissions", h.look("/open/a").mode & MODES, before ^ 0o100)
+    f.equal("once more", h.look("/open/a").mode & MODES, before ^ 0o100)
+    f.isWhole(h)
+  },
+  "a read asks the disk for a page that is not here"(f) {
+    const h = new Hand(true)
+    const { words, at, files } = h.world
+    const reader = new Program(h)
+    const fd = h.open("/etc/passwd")
+    const { ino } = h.look("/etc/passwd")
+    const w = words.subarray(at.base)
+    const page = at.inode + ino * InodeField.WORDS + InodeField.DIRECT
+    const question = Head.LOADS + (FIRST_PROCESS_LOAD + h.task.slot) * LoadField.WORDS
+    const kept = w[page]!
+    w[page] = COLD_MAP
+    let parks = 0
+    reader.onPark = () => {
+      parks++
+      f.equal("the question", w[question + LoadField.STATE], LoadState.ASKED)
+      f.equal("its first page", w[question + LoadField.FIRST], 0)
+      f.equal("the lock meanwhile", files.lock.holder, 0)
+      w[page] = kept
+      w[question + LoadField.STATE] = LoadState.DONE
+    }
+    reader.list([BUFFER, PIPE_BUF])
+    f.equal("read", reader.read(fd), 0)
+    f.equal("its bytes", reader.moved, 100)
+    f.equal("waits", parks, 1)
+    f.equal("the question afterwards", w[question + LoadField.STATE], LoadState.NONE)
+    f.isWhole(h)
+  },
+  "somebody may be sending a signal while a program blocks it"(f) {
+    const h = new Hand(false)
+    const { kernel, tasks } = h.world
+    const { words, at } = h.world
+    const lock = at.base + Head.LOCK
+    const INT = 1n << BigInt(Signal.INT)
+    const { slot } = h.task
+    let looks = 0
+    // Somebody takes the lock when the module has stored the new mask and is about to look, and gives it back right after.
+    const doomed = newWorker(kernel.memory, at, WORKER, tasks, () => {
+      if (kernel.proc(slot, P.Blocked) === 0) return
+      looks++
+      if (looks === 1) words[lock] = OTHER + 1
+      if (looks === 2) words[lock] = 0
+    })
+    h.with(doomed)
+    f.equal("the old mask", h.mask(0, INT), 0n)
+    f.isTrue("nobody came in between", looks > 1)
+    f.equal("the mask", h.mask(0, 0n), INT)
+    f.isWhole(h)
+  },
 }
 
 /** What the TypeScript core does wrong too. It is a copy that goes when the last call is in Rust, so it stays as it is. */
@@ -597,11 +661,13 @@ const NOT_IN_TYPESCRIPT: ReadonlySet<string> = new Set([
 ])
 /** These look between two steps of the module, which only the build for tests lets them do. */
 const NEEDS_STEPS: ReadonlySet<string> = new Set([
+  "somebody may be sending a signal while a program blocks it",
   "somebody has the lock when a long read goes on",
   "a SIGPIPE handler of a process with threads writes much to another pipe",
   "another thread changes the descriptor between two steps",
 ])
 const NEEDS_RUST: ReadonlySet<string> = new Set([
+  "somebody may be sending a signal while a program blocks it",
   "somebody has the lock when a long read goes on",
   "a long write that threw leaves a file, and the next one goes to another pipe",
   "a SIGPIPE handler of a process with threads writes much to another pipe",

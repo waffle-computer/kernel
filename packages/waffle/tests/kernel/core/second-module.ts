@@ -29,7 +29,7 @@ const TAKER = OTHER + 1
 
 stopClock()
 await chooseCore(process.env.LAB_CORE, coreFile)
-await checkStores()
+await checkStores(process.env.LAB_CORE)
 const module = await WebAssembly.compile(await coreFile("plain/checks.wasm"))
 /** The same with a pause before each access that others could notice. */
 const paused = await WebAssembly.compile(await coreFile("checked/checks.wasm"))

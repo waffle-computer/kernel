@@ -2,6 +2,7 @@
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Head, Job, P, Task } from "../core.ts"
 import { broken } from "../world.ts"
+import { checkStores, saveReached, strayStores } from "./store-check.ts"
 
 /** What a case found. */
 export class Findings {
@@ -42,6 +43,7 @@ export function thread(h: Hand, task: Task, runs: boolean): number {
 /** Runs the cases whose name has one of the words on the command line, or all, and ends the process. */
 export async function runCases(cases: Cases, isLeftOut: (name: string) => boolean): Promise<never> {
   const asked = process.argv.slice(2)
+  await checkStores(process.env.LAB_CORE)
   let failed = 0
   for (const [name, run] of Object.entries(cases)) {
     if (asked.length > 0 && !asked.some((part) => name.includes(part))) continue
@@ -57,9 +59,9 @@ export async function runCases(cases: Cases, isLeftOut: (name: string) => boolea
     }
     const { wrong } = findings
     if (wrong.length > 0) failed++
-    console.log(
-      wrong.length === 0 ? `ok: ${name}` : `WRONG: ${name}\n   ${wrong.join("\n   ")}`,
-    )
+    console.log(wrong.length === 0 ? `ok: ${name}` : `WRONG: ${name}\n   ${wrong.join("\n   ")}`)
   }
-  process.exit(failed === 0 ? 0 : 1)
+  await saveReached()
+  for (const line of strayStores) console.log(`WRONG: ${line}`)
+  process.exit(failed === 0 && strayStores.size === 0 ? 0 : 1)
 }

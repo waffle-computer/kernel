@@ -2,18 +2,24 @@
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
-import { Signal, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Open, WaitOption } from "../../../kernel/abi/wire.ts"
+import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
 import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
 import {
+  BLOCK_BYTES,
   Disposition,
   G,
+  Head,
   Job,
+  KEPT_BLOCKS,
   NONE,
   P,
   PROC_BASE,
   ProcState,
+  Signal,
   Task,
   THREAD_OVER,
   W,
@@ -31,7 +37,7 @@ import {
   tablesOf,
   WORKER,
 } from "../world.ts"
-import { pipe, read, wait, write } from "./programs.ts"
+import { pipe, read, wait, waits, write } from "./programs.ts"
 
 class Stopped extends Error {}
 
@@ -68,6 +74,15 @@ function going(h: Hand, act: (task: Task) => void, task: Task): void {
   h.world.seat.proc = proc
 }
 
+/** Somebody else takes all blocks that are to be had. What comes back gives them back. */
+function takeBlocks(h: Hand): () => void {
+  const { kernel, at, words } = h.world
+  const bytes = (at.blocks - KEPT_BLOCKS - words[G.Blocks]!) * BLOCK_BYTES
+  const first = kernel.reserve(child(h).slot, bytes)
+  if (first === NONE) throw new Error("the blocks are not free")
+  return () => kernel.releaseBlocks(first, bytes)
+}
+
 /** The thread that a case has made. */
 const LAST = { at: NONE }
 /** What is made in one step. */
@@ -99,7 +114,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "fork with the last number": {
     prepare: (h) => {
-      h.world.words[G.NextPid] = 32_767
+      h.world.words[G.NextPid] = LAST_PID
     },
     call: (h) => h.world.kernel.fork(h.task.slot),
   },
@@ -111,6 +126,17 @@ const single: Readonly<Record<string, Stop>> = {
   },
   pipe: { call: (h) => pipe(h) },
   "pipe that closes at exec": { prepare: (h) => void h.open("/etc"), call: (h) => pipe(h, 1) },
+  // One descriptor is free, so the second end takes back what the first has changed.
+  "pipe that gets only one descriptor": {
+    prepare: (h) => h.world.kernel.setProc(h.task.slot, P.FileLimit, 1),
+    call: (h) => pipe(h),
+    quiet: true,
+  },
+  "make a file while the disk Worker sleeps": {
+    prepare: ({ world: { words, at } }) => void (words[at.base + Head.DISK_IDLE] = DiskState.IDLE),
+    call: (h) => h.open("/open/new-one", { flags: Open.CREAT, write: true }),
+    several: true,
+  },
   "write a little": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100) },
   "write several pieces": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100, 0, 3000) },
   "write more than the small ring holds": {
@@ -121,9 +147,69 @@ const single: Readonly<Record<string, Stop>> = {
     call: (h) => write(h, 1, 3000),
   },
   "write much": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 5000) },
-  "write of several steps in a thread": { prepare: (h) => { pipe(h); thread(h, true) }, call: (h) => write(h, 1, 16_384), several: true },
-  "read of several steps in a thread": { prepare: (h) => { pipe(h); write(h, 1, 16_384); thread(h, true) }, call: (h) => read(h, 0, 16_384), several: true },
+  "write of several steps in a thread": {
+    prepare: (h) => {
+      pipe(h)
+      thread(h, true)
+    },
+    call: (h) => write(h, 1, 16_384),
+    several: true,
+  },
+  "write that has to wait": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, BLOCK_BYTES)
+    },
+    call: (h) => waits(() => write(h, 1, 100)),
+  },
+  "write into a pipe that grows for somebody who waits": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, 4000)
+      const giveBack = takeBlocks(h)
+      going(h, () => waits(() => write(h, 1, 500)), child(h))
+      giveBack()
+    },
+    call: (h) => write(h, 1, 1000),
+    wakes: true,
+  },
+  "write that takes the block of an empty pipe": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, 5000)
+      read(h, 0, 5000)
+      pipe(h)
+      takeBlocks(h)
+    },
+    call: (h) => write(h, 3, 5000),
+  },
+  "read that makes room for somebody who waits": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, BLOCK_BYTES)
+      going(h, () => waits(() => write(h, 1, 100)), child(h))
+    },
+    call: (h) => read(h, 0, 5000),
+    wakes: true,
+  },
+  "read of several steps in a thread": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, 16_384)
+      thread(h, true)
+    },
+    call: (h) => read(h, 0, 16_384),
+    several: true,
+  },
   "read a file": { prepare: (h) => void h.open("/etc/passwd"), call: (h) => read(h, 0, 5000) },
+  "read a hole": {
+    prepare: (h) => {
+      const fd = h.open("/open/a", { write: true })
+      h.world.calls.truncate(h.task, fd, 9000)
+    },
+    call: (h) => read(h, 0, 9000),
+    several: true,
+  },
   "read a file that another process has too": {
     prepare: (h) => {
       h.open("/etc/passwd")
@@ -195,6 +281,20 @@ interface End {
   readonly status?: number
 }
 const STATUS = 5 << 8
+/** Of a child that has `signal` still to take, in a group of its own. */
+function grandchild(h: Hand, signal: Signal, hasThreads = false): number {
+  const { kernel } = h.world
+  const parent = child(h)
+  kernel.setpgid(h.task.slot, parent.slot, parent.pid)
+  kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
+  kernel.setProc(parent.slot, P.Blocked, -1)
+  kernel.kill(parent.pid, signal)
+  kernel.setProc(parent.slot, P.Blocked, 0)
+  let slot: number = NONE
+  going(h, () => (slot = child(h, WORKER).slot), parent)
+  if (hasThreads) going(h, () => thread(h, true), parent)
+  return slot
+}
 const ends: Readonly<Record<string, End>> = {
   exit: {},
   "exit with open files": {
@@ -240,6 +340,52 @@ const ends: Readonly<Record<string, End>> = {
   "exit whose parent is told": {
     prepare: (h) => void h.world.kernel.dispose(0, Signal.CHLD, Disposition.Handle, false),
   },
+  // Its parent handles SIGCHLD, and has just let in what was held back. It hasn't looked yet.
+  "exit whose parent is stopped by it": {
+    prepare: (h) => {
+      LAST.at = grandchild(h, Signal.TSTP)
+    },
+    slot: () => LAST.at,
+  },
+  "exit whose parent is ended by it": {
+    prepare: (h) => {
+      LAST.at = grandchild(h, Signal.INT)
+    },
+    slot: () => LAST.at,
+  },
+  "exit whose parent with threads is ended by it": {
+    prepare: (h) => {
+      LAST.at = grandchild(h, Signal.INT, true)
+    },
+    slot: () => LAST.at,
+  },
+  "exit with all that a program needs that never starts": {
+    prepare: (h) => {
+      const { kernel } = h.world
+      const { slot } = h.task
+      kernel.addMemory(slot, 100)
+      if (kernel.reserve(slot, 3 * BLOCK_BYTES) === NONE) throw new Error("no blocks")
+      const program = kernel.file(slot, h.open("/etc/passwd"))
+      kernel.setProc(slot, P.Program, program + 1)
+      kernel.setProc(slot, P.Fds, 0)
+    },
+  },
+  "exit of the first process": {
+    prepare: (h) => {
+      child(h)
+      h.world.kernel.setProc(0, P.Worker, WORKER)
+    },
+    slot: () => 0,
+  },
+  "exit after the first process": { prepare: (h) => void h.world.kernel.end(0, 0) },
+  "end of a thread that waits": {
+    prepare: (h) => {
+      LAST.at = thread(h, true)
+      h.world.kernel.waitAt(LAST.at, 64, () => true, false)
+    },
+    slot: () => LAST.at,
+    status: THREAD_OVER,
+  },
   "exit with threads": {
     prepare: (h) => {
       thread(h, true)
@@ -271,7 +417,10 @@ export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys
 function comparable(live: Tables): Tables {
   const copy = copyOf(live)
   const { kernel: words, at } = copy
-  for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
+  // Once the first process has ended, the page ends whoever hasn't been told.
+  const unasked = words[G.Over] === 0 ? [P.Wake] : [P.Wake, P.Kill]
+  for (let slot = 0; slot < at.processes; slot++)
+    for (const field of unasked) words[PROC_BASE + slot * P.WORDS + field] = 0
   for (const worker of [WORKER, OTHER])
     for (const field of [W.Wake, W.Woken, W.Woken + 1])
       words[WORKER_BASE + worker * W.WORDS + field] = 0

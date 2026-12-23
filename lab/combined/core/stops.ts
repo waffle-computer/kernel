@@ -6,6 +6,7 @@ import { Open, Signal } from "../../../packages/waffle/kernel/core-ts/abi/wire.t
 import { Head } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { Disposition } from "../../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
 import { DupFlag, FOLLOW, STAT_BYTES } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
+import { P, W } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import { Hand } from "./cases.ts"
 import { allWritten, AT_CWD, broken, clock, copyOf, differences, LONG, newWorker, OTHER, restore, type Tables, tablesOf, WORKER, type World } from "./world.ts"
 
@@ -25,8 +26,13 @@ export interface Stop {
   readonly quiet?: boolean
   /** Within one page a write changes the bytes in place, so of a write that was cut short some bytes may be there. */
   readonly inPlace?: boolean
+  /** It wakes somebody when the change is done. Of a Worker that is lost before that, whoever buries it wakes everybody, and nobody buries it here. */
+  readonly wakes?: boolean
 }
 const isPage = (text: string): boolean => /^page \d/.test(text)
+const WAKE_WORDS = [W.Wake, W.Woken, W.Woken + 1].map((field) => OTHER * W.WORDS + field)
+const WAKES = new RegExp(`^(process \\d+, word ${P.Wake}|workers and blocks 0, word (${WAKE_WORDS.join("|")})): `)
+const isWake = (text: string): boolean => WAKES.test(text)
 /** First the change, then the file that nobody has any more is freed, in steps. */
 const AND_FREED = true
 const stops: Readonly<Record<string, Stop>> = {
@@ -131,7 +137,7 @@ export const repair = {
   },
 }
 /** `look` answers what else is wrong with the tables. */
-export function tryAll(name: string, { prepare, call, several = false, quiet = false, inPlace = false }: Stop, durable: boolean, look: (world: World) => readonly string[] = () => []): Tried {
+export function tryAll(name: string, { prepare, call, several = false, quiet = false, inPlace = false, wakes = false }: Stop, durable: boolean, look: (world: World) => readonly string[] = () => []): Tried {
   clock.now = THEN
   const hand = new Hand(durable)
   const { kernel: { memory }, at, tasks } = hand.world
@@ -180,7 +186,7 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
     const say = (text: string): void => void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
     for (const text of broken(judge).concat(look(judge))) say(text)
     const notOld = differences(live, before, true).filter((text) => !inPlace || !isPage(text))
-    const notDone = differences(live, after, true)
+    const notDone = differences(live, after, true).filter((text) => !wakes || !isWake(text))
     const isOld = notOld.length === 0
     const isDone = notDone.length === 0
     if (isOld) count.old++

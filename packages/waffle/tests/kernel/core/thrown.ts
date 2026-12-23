@@ -45,7 +45,9 @@ function isThrown(act: () => void): boolean {
   }
 }
 const countOf = (program: Program, byte: number): number =>
-  program.bytes.subarray(BUFFER, BUFFER + LONG).reduce((sum, one) => sum + (one === byte ? 1 : 0), 0)
+  program.bytes
+    .subarray(BUFFER, BUFFER + LONG)
+    .reduce((sum, one) => sum + (one === byte ? 1 : 0), 0)
 const kept = ({ task, world }: Hand): number => world.kernel.proc(task.slot, P.Uses)
 /** A process with two threads and the pipe 0 and 1. Answers the row of the other thread. */
 function begin(h: Hand, program: Program): number {
@@ -76,14 +78,24 @@ function throwAfterWait(f: Findings, h: Hand, writer: Program, reader: Program):
     reader.read(0)
     cutCopy(1)
   }
-  f.equal("the write threw", isThrown(() => void writer.write(1)), true)
+  f.equal(
+    "the write threw",
+    isThrown(() => void writer.write(1)),
+    true,
+  )
   writer.onPark = () => {
     throw new Error("it waits")
   }
   f.equal("a file that the thread still keeps", kept(h), 0)
 }
 /** What a write of `LONG` new bytes to `fd` says, and how many of them come out of `from`. */
-function writesOn(f: Findings, h: Hand, writer: Program, reader: Program, [from, fd]: readonly [number, number]): void {
+function writesOn(
+  f: Findings,
+  h: Hand,
+  writer: Program,
+  reader: Program,
+  [from, fd]: readonly [number, number],
+): void {
   writer.fill(THIRD)
   writer.list([BUFFER, LONG])
   f.equal("the next write", writer.write(fd), 0)
@@ -108,7 +120,11 @@ const cases: Readonly<Record<string, Case>> = {
     const fd = fileOf(h, program, OWN)
     program.list([BUFFER, LONG])
     cutCopy(2)
-    f.equal("the read threw", isThrown(() => void program.read(0)), true)
+    f.equal(
+      "the read threw",
+      isThrown(() => void program.read(0)),
+      true,
+    )
     h.world.kernel.end(other, THREAD_OVER)
     f.equal("threads are left", h.world.kernel.hasThreads(h.task.slot), false)
     program.fill(0)
@@ -125,7 +141,11 @@ const cases: Readonly<Record<string, Case>> = {
     const fd = fileOf(h, program, OWN)
     program.list([BUFFER, LONG])
     cutCopy(2)
-    f.equal("the write threw", isThrown(() => void program.write(1)), true)
+    f.equal(
+      "the write threw",
+      isThrown(() => void program.write(1)),
+      true,
+    )
     h.world.kernel.end(other, THREAD_OVER)
     program.fill(0)
     f.equal("the read of the file", program.read(fd), 0)
@@ -144,7 +164,11 @@ const cases: Readonly<Record<string, Case>> = {
     program.list([BUFFER, LONG])
     program.write(3)
     cutCopy(2)
-    f.equal("the read threw", isThrown(() => void program.read(0)), true)
+    f.equal(
+      "the read threw",
+      isThrown(() => void program.read(0)),
+      true,
+    )
     program.fill(0)
     f.equal("the read of the other pipe", program.read(2), 0)
     f.equal("its count", program.moved, LONG)
@@ -158,7 +182,11 @@ const cases: Readonly<Record<string, Case>> = {
     begin(h, program)
     program.list([BUFFER, LONG])
     cutCopy(2)
-    f.equal("the write threw", isThrown(() => void program.write(1)), true)
+    f.equal(
+      "the write threw",
+      isThrown(() => void program.write(1)),
+      true,
+    )
     h.world.calls.actFor(h.task.slot)
     f.equal("the program opens", h.world.calls.openProgram(h.task.slot, ROOT_INO, "/bin/tool"), 0)
     f.isWhole(h)
@@ -235,12 +263,13 @@ const cases: Readonly<Record<string, Case>> = {
   },
 }
 
-/** TypeScript copies in another way, so nothing is cut there. */
+/** TypeScript copies in another way, so nothing is cut there. And its new pipe takes the free row before anybody else can. */
 const NEEDS_RUST: ReadonlySet<string> = new Set([
   "a read of a pipe threw, the other thread ended, and a read of a file follows",
   "a write to a pipe threw, the other thread ended, and a read of a file follows",
   "a read of a pipe threw, and a read of another pipe follows",
   "a write threw, and the thread starts a program from a file",
+  "a write threw after it had waited, and another process gets the row of its open file",
 ])
 stopClock()
 await chooseCore(chosen, coreFile)

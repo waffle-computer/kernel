@@ -1,7 +1,7 @@
 /**
- * What a change of the core's Rust costs: the calls that programs make most, each timed in two builds by turns, in one process. The
- * builds are directories as `build-kernel.ts` makes them, for the same tables.
- * `bun packages/waffle/tests/kernel/core/two-builds.ts BEFORE AFTER [ROUNDS]`
+ * What a change of the core's Rust costs: the calls that programs make most, each timed in two builds by turns. The builds are
+ * directories as `build-kernel.ts` makes them, for the same tables.
+ * `bun packages/waffle/tests/kernel/core/two-builds.ts BEFORE AFTER [PAIRS]`
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
@@ -64,7 +64,7 @@ function thingsOf(): Readonly<Record<string, Once>> {
     "stat, five names": () => must("stat", h.stat(`${DEEP}/file`)),
     "open and close": () => mustBeDone("close", five.close(h.open("/open/file"))),
     "dup and close": () => mustBeDone("close", five.close(five.dup(file, 20, 0))),
-    "signal mask": () => must("mask", Number(h.mask(BLOCK, 1n << BigInt(Signal.HUP)))),
+    "signal mask": () => must("mask", Number(h.mask(BLOCK, 1n << BigInt(Signal.URG)))),
     "read 64 bytes of a file": readFile(64),
     "read 4 KiB of a file": readFile(4 * KIB),
     "pipe, 1 byte there and back": throughPipe(1),
@@ -91,34 +91,60 @@ function timed(once: Once): number {
 }
 const median = (all: readonly number[]): number => all.toSorted((a, b) => a - b)[all.length >> 1]!
 
-/** A table of both. The builds take turns, and who begins changes. */
-export async function twoBuilds(builds: readonly [BytesOf, BytesOf], rounds: number): Promise<string> {
+/** What one build takes, in nanoseconds, by the name of the thing: its fastest round, because other work of the machine only adds. */
+async function timesOf(bytesOf: BytesOf, rounds: number): Promise<Times> {
   stopClock()
-  const sides: { things: Readonly<Record<string, Once>>; seen: Map<string, number[]> }[] = []
-  for (const bytesOf of builds) {
-    await chooseCore(Core.RUST, bytesOf)
-    sides.push({ things: thingsOf(), seen: new Map() })
-  }
-  const names = Object.keys(sides[0]!.things)
-  for (let round = 0; round < rounds; round++) {
-    for (const name of names) {
-      for (const { things, seen } of round % 2 === 0 ? sides : sides.toReversed()) {
-        const all = seen.get(name) ?? []
-        all.push(timed(things[name]!))
-        seen.set(name, all)
-      }
-    }
-  }
-  const lines = names.map((name) => {
-    const [before, after] = sides.map(({ seen }) => median(seen.get(name)!)) as [number, number]
-    return `| ${name} | ${before.toFixed(0)} | ${after.toFixed(0)} | ${(after / before).toFixed(3)} |`
+  await chooseCore(Core.RUST, bytesOf)
+  const things = Object.entries(thingsOf())
+  const seen = new Map(things.map(([name]) => [name, [] as number[]]))
+  for (let round = 0; round < rounds; round++)
+    for (const [name, once] of things) seen.get(name)!.push(timed(once))
+  return Object.fromEntries(Array.from(seen, ([name, all]) => [name, Math.min(...all)]))
+}
+type Times = Readonly<Record<string, number>>
+const ROUNDS = 15
+/** Whoever comes second in a process finds code that the first one has shaped, and is up to a quarter slower. So each gets its own. */
+async function inItsOwnProcess(directory: string): Promise<Times> {
+  const child = Bun.spawn([process.execPath, import.meta.path, ONE, directory], {
+    stderr: "inherit",
   })
-  return ["| ns | before | after | after by before |", "| --- | ---: | ---: | ---: |"].concat(lines).join("\n")
+  const said = await new Response(child.stdout).text()
+  if ((await child.exited) !== 0) throw new Error(`${directory}: ${said}`)
+  return JSON.parse(said) as Times
 }
-if (import.meta.main) {
-  const [before, after, rounds = "31"] = process.argv.slice(2)
-  if (!before || !after) throw new Error("two directories, please: BEFORE AFTER [ROUNDS]")
-  const from = (directory: string): BytesOf => async (path) => Bun.file(`${directory}/${path}`).bytes()
-  console.log(await twoBuilds([from(before), from(after)], Number(rounds)))
-  process.exit(0)
+const ONE = "--one"
+const quarter = (all: readonly number[], of: number): number =>
+  all.toSorted((a, b) => a - b)[Math.floor((all.length * of) / 4)]!
+
+/** A table of both, in processes by turns. Who begins changes. */
+async function twoBuilds(before: string, after: string, pairs: number): Promise<string> {
+  const all: (readonly [Times, Times])[] = []
+  for (let pair = 0; pair < pairs; pair++) {
+    if (pair % 2 === 0) {
+      const first = await inItsOwnProcess(before)
+      all.push([first, await inItsOwnProcess(after)])
+      continue
+    }
+    const first = await inItsOwnProcess(after)
+    all.push([await inItsOwnProcess(before), first])
+  }
+  const lines = Object.keys(all[0]![0]).map((name) => {
+    const ratios = all.map(([old, now]) => now[name]! / old[name]!)
+    const times = [0, 1].map((side) => median(all.map((pair) => pair[side]![name]!)).toFixed(0))
+    const [low, middle, high] = [1, 2, 3].map((of) => quarter(ratios, of).toFixed(3))
+    return `| ${name} | ${times.join(" | ")} | ${middle} | ${low} to ${high} |`
+  })
+  return [
+    "| ns | before | after | after by before | half of all pairs |",
+    "| --- | ---: | ---: | ---: | ---: |",
+  ]
+    .concat(lines)
+    .join("\n")
 }
+const [first, second, third = "20"] = process.argv.slice(2)
+if (!first || !second) throw new Error("two directories, please: BEFORE AFTER [PAIRS]")
+if (first === ONE) {
+  const times = await timesOf(async (path) => Bun.file(`${second}/${path}`).bytes(), ROUNDS)
+  console.log(JSON.stringify(times))
+} else console.log(await twoBuilds(first, second, Number(third)))
+process.exit(0)

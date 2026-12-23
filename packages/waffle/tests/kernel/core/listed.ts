@@ -2,14 +2,15 @@
  * Every function that the kernel's module offers has a stop test, or a reason why it needs none. A function that somebody adds
  * isn't in the lists, and this says so. `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/listed.ts`.
  *
- * `LAB_REACHED` names an empty folder in which `second-module.ts` and `hard-tests.ts stopped` have left which places they came
- * to. Then this also names each line that changes the tables and that neither came to, with its function.
+ * `LAB_REACHED` names an empty folder in which the other scripts have left which places they came to. Then this also names each
+ * line that changes the tables and that none of them came to, with its function. No test has seen that such a line has the lock
+ * and has written down what it changes.
  */
 import { readdirSync } from "node:fs"
 import { STOPS } from "../../../../../lab/combined/core/stops.ts"
 import { coreFile } from "./files.ts"
 import { STOPPED } from "./stopped.ts"
-import { isStore, readSites, type Site } from "./store-check.ts"
+import { isStore, ownerOf, readSites } from "./store-check.ts"
 
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
@@ -39,22 +40,24 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   file_over: "the row for questions to the disk, which is the process's own",
 }
 
-/** Functions of the source with a line that no stop test comes to, and why that is so. */
+/** Functions of the source with a line that no test comes to, and why that is so. */
 const NOT_REACHED: Readonly<Record<string, string>> = {}
-/** The function that has the line, and not the one of `ground` that stores for it. */
-const ownerOf = ({ within }: Site): string =>
-  within.find((name) => !/^(word|bytes|undo::(Notes|Marked)|lock::Locked)\b/.test(name)) ?? ""
 /** The lines that no test came to, by their functions. The compiler copies lines, and one of the copies is enough. */
 async function missedLines(directory: string): Promise<ReadonlyMap<string, readonly string[]>> {
   const sites = await readSites()
   const files = readdirSync(directory)
-  const read = files.map(async (file) => (await Bun.file(`${directory}/${file}`).json()) as number[])
+  const read = files.map(
+    async (file) => (await Bun.file(`${directory}/${file}`).json()) as number[],
+  )
   const reached = new Set((await Promise.all(read)).flat())
   const cameTo = new Set(sites.filter((_, index) => reached.has(index)).map(({ line }) => line))
   const missed = sites.filter((site) => isStore(site) && !cameTo.has(site.line))
   const byFunction = Map.groupBy(missed, ownerOf)
   return new Map(
-    Array.from(byFunction, ([name, all]) => [name, Array.from(new Set(all.map(({ line }) => line)))]),
+    Array.from(byFunction, ([name, all]) => [
+      name,
+      Array.from(new Set(all.map(({ line }) => line))),
+    ]),
   )
 }
 
@@ -77,9 +80,9 @@ if (directory) {
   const missed = await missedLines(directory)
   for (const [name, lines] of missed)
     if (!(name in NOT_REACHED))
-      wrong.push(`${name}: no stop test comes to ${lines.toSorted().join(", ")}`)
+      wrong.push(`${name}: no test comes to ${lines.toSorted().join(", ")}`)
   for (const name of Object.keys(NOT_REACHED))
-    if (!missed.has(name)) wrong.push(`${name}: the stop tests come to all of it by now`)
+    if (!missed.has(name)) wrong.push(`${name}: the tests come to all of it by now`)
 }
 for (const line of wrong) console.log(`WRONG: ${line}`)
 if (wrong.length === 0) console.log(`ok: ${offered.length} functions`)

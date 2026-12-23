@@ -19,12 +19,15 @@ const WANTED = [
   [PROC, "waitid"],
 ] as const
 
+/** What comes out of a call that would wait. */
+class Waits extends Error {}
+
 const places = new WeakMap<World, Place>()
 function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
   const placement = parkPlacement(world.calls as Calls<Task>, () => {
-    throw new Error("nothing has to wait here")
+    throw new Waits("nothing has to wait here")
   })
   const place = makePlace(
     {
@@ -69,3 +72,13 @@ export const write = (h: Hand, fd: number, ...lengths: number[]): number =>
   moves(h, "fd_write", fd, ...lengths)
 export const wait = (h: Hand, events: number = WaitOption.EXITED, options = 0): number =>
   made(h, PROC, "waitid", WaitId.ALL, 0, events | options | WaitOption.NOHANG, OUT)
+/** Makes a call that has to wait, and leaves it there. */
+export function waits(call: () => number): void {
+  try {
+    call()
+  } catch (error) {
+    if (error instanceof Waits) return
+    throw error
+  }
+  throw new Error("it didn't have to wait")
+}

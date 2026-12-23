@@ -38,12 +38,22 @@ import * as store from "../kernel/core-ts/files/src/shared/layout.ts"
 import { May } from "../kernel/core-ts/files/src/shared/lookup.ts"
 import { Mix } from "../kernel/core-ts/files/src/shared/name-hash.ts"
 import { Change } from "../kernel/core-ts/files/src/shared/witness.ts"
-import { Errno as StoreErrno, FileType, OpenFlag, ROOT_INO } from "../kernel/core-ts/files/src/store.ts"
+import {
+  Errno as StoreErrno,
+  FileType,
+  OpenFlag,
+  ROOT_INO,
+} from "../kernel/core-ts/files/src/store.ts"
 import { C as Command } from "../kernel/core-ts/late/commands.ts"
 import { L as Line } from "../kernel/core-ts/terminals/kernel/line.ts"
 import { LockErrno, LockKind, LockMode } from "../kernel/core-ts/terminals/kernel/locks.ts"
 import * as rows from "../kernel/core-ts/terminals/kernel/rows.ts"
-import { NetErrno, Shut, SocketState, SocketType } from "../kernel/core-ts/terminals/kernel/sockets.ts"
+import {
+  NetErrno,
+  Shut,
+  SocketState,
+  SocketType,
+} from "../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
@@ -111,7 +121,9 @@ function errnos(): Readonly<Record<string, unknown>> {
   const sorted = Array.from(byNumber).toSorted(([a], [b]) => a - b)
   return Object.fromEntries(sorted.map(([value, name]) => [name, value]))
 }
-const withoutErrnos = (all: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> => {
+const withoutErrnos = (
+  all: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> => {
   const names = errnos()
   return Object.fromEntries(Object.entries(all).filter(([name]) => !(name in names)))
 }

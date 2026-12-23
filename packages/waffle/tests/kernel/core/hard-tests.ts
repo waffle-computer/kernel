@@ -1,11 +1,10 @@
 /**
  * One of the long parts of the suite `contract` in a process, with other sizes than there. `LAB_CORE_MODULES` names the modules.
  * `LAB_CORE=rust-checked bun tests/kernel/core/hard-tests.ts noted | stopped [SHARE OF [NAME]] | together [FIRST_SEED COUNT STEPS]`,
- * and `between` with `rust-loads`.
+ * and `between` with `rust-loads`. All but `between` also look at each store of `rust-checked`, see `store-check.ts`.
  */
 import { stopClock } from "../world.ts"
 import { between } from "./between.ts"
-import { Core } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { noted } from "./noted.ts"
 import { stopped } from "./stopped.ts"
@@ -18,7 +17,7 @@ const [a, b, c] = rest.map(Number)
 const choose = (): Promise<void> => chooseCore(process.env.LAB_CORE, coreFile)
 stopClock()
 if (kind !== "together") await choose()
-if (kind === "stopped" && process.env.LAB_CORE === Core.CHECKED) await checkStores()
+if (kind !== "between") await checkStores(process.env.LAB_CORE)
 const run = {
   between,
   noted,

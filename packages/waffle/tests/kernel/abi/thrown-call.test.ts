@@ -1,6 +1,7 @@
 /** A program can catch an exception that comes out of a call. What the call has noted for itself ends with it. */
 import { expect, test } from "bun:test"
 import { BLOCK, type Calls } from "../../../kernel/abi/calls.ts"
+import { gate, SLOW } from "../../../kernel/abi/gate.ts"
 import {
   Jspi,
   jspiPlacement,
@@ -33,7 +34,8 @@ const WAYS: Readonly<Record<string, Way>> = {
   },
   "a stack that is put aside, without a gate": {
     placement: jspiPlacement(calls, async () => {}, false),
-    run: (call) => Jspi.promising(call)(),
+    // The gate stands in for the program: only WebAssembly can call what may put its stack aside.
+    run: (call) => Jspi.promising(gate("", () => SLOW, call))(),
   },
   "a Worker that stops": {
     placement: parkPlacement(calls, () => {}),

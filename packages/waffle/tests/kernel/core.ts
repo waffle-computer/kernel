@@ -8,9 +8,11 @@ export {
 } from "../../kernel/core-ts/combined/core/five.ts"
 export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
+  BLOCK_BYTES,
   COMMAND_BASE,
   COMMAND_WORDS,
   FILE_BASE,
+  KEPT_BLOCKS,
   MAX_FILES,
   MODULE_BASE,
   MOST_PROCS,

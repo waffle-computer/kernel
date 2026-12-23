@@ -19,7 +19,7 @@ const GROUND: &str = "ground/";
 pub struct Place {
     /// The file and the line that ask for it, outside of `ground` where there is one.
     pub line: String,
-    /// The functions around it, the innermost first.
+    /// The functions around it, the innermost first, each with its file: `reads::step_alone`.
     pub within: Vec<String>,
 }
 pub struct Lines<'a>(Context<Bytes<'a>>);
@@ -36,9 +36,6 @@ impl<'a> Lines<'a> {
         let mut frames = self.0.find_frames(offset).skip_all_loads()?;
         let mut place = Place::default();
         while let Some(frame) = frames.next()? {
-            if let Some(name) = frame.function {
-                place.within.push(plain(&name.demangle()?));
-            }
             let Some(location) = frame.location else {
                 continue;
             };
@@ -48,58 +45,47 @@ impl<'a> Lines<'a> {
             if place.line.is_empty() || place.line.starts_with(GROUND) {
                 place.line = format!("{file}:{}", location.line.unwrap_or_default());
             }
+            let Some(function) = frame.function else {
+                continue;
+            };
+            if let Some(name) = plain(&function.raw_name()?) {
+                place.within.push(format!("{}::{name}", module_of(file)));
+            }
         }
         Ok(place)
     }
 }
-/// How the crates of the core are called in names. The one with the calls is only `kernel`.
-fn is_crate(part: &str) -> bool {
-    part.starts_with("waffle_kernel_") || part == "kernel"
-}
-/// A name without its crate, its types and the closures in it: `<kernel::reads::Reader>::copy::{closure#0}` is
-/// `reads::Reader::copy`.
-fn plain(name: &str) -> String {
-    let mut depth = 0;
-    let mut text = String::new();
-    for letter in name.strip_prefix('<').unwrap_or(name).chars() {
-        match letter {
-            '<' => depth += 1,
-            '>' if depth > 0 => depth -= 1,
-            '>' => {}
-            _ if depth == 0 => text.push(letter),
-            _ => {}
-        }
+/// The line tables have only the last part of a function's name, with its types. A closure has none, and counts as the function
+/// around it.
+fn plain(name: &str) -> Option<&str> {
+    let name = name.split('<').next()?;
+    if name.is_empty() || name.starts_with('{') {
+        None
+    } else {
+        Some(name)
     }
-    let parts = text.split("::").filter(|part| !part.is_empty());
-    parts
-        .filter(|part| !part.starts_with('{') && !is_crate(part))
-        .collect::<Vec<_>>()
-        .join("::")
+}
+/// `ground/src/tables/files.rs` is `tables::files`, and `core/src/bells/mod.rs` is `bells`.
+fn module_of(file: &str) -> String {
+    let path = file.split_once("/src/").map_or(file, |(_, path)| path);
+    let path = path.strip_suffix(".rs").unwrap_or(path);
+    path.strip_suffix("/mod").unwrap_or(path).replace('/', "::")
 }
 
 #[cfg(test)]
 mod tests {
-    use super::plain;
+    use super::{module_of, plain};
 
     #[test]
-    fn a_name_is_the_one_in_the_source() {
-        for (name, said) in [
-            ("kernel::calls::mask", "calls::mask"),
-            (
-                "<kernel::reads::Reader>::copy::{closure#0}",
-                "reads::Reader::copy",
-            ),
-            (
-                "<waffle_kernel_ground::word::Word<i32>>::add_one",
-                "word::Word::add_one",
-            ),
-            (
-                "waffle_kernel_ground::lock::with::<u32, waffle_kernel_abi::Stop>",
-                "lock::with",
-            ),
-            ("mask", "mask"),
-        ] {
-            assert_eq!(plain(name), said);
-        }
+    fn a_name_has_no_types() {
+        assert_eq!(plain("mask"), Some("mask"));
+        assert_eq!(plain("with<u32, waffle_kernel_abi::Stop>"), Some("with"));
+        assert_eq!(plain("{closure#0}<i32>"), None);
+    }
+    #[test]
+    fn a_file_is_its_module() {
+        assert_eq!(module_of("core/src/reads.rs"), "reads");
+        assert_eq!(module_of("core/src/bells/mod.rs"), "bells");
+        assert_eq!(module_of("ground/src/tables/files.rs"), "tables::files");
     }
 }
