@@ -2,8 +2,8 @@
 
 /** One round with something else on the machine must not decide, so this share of the rounds is cut off at each end. */
 const CUT = 0.1
-/** Fewer say nothing about their own scatter. */
-export const FEWEST_ROUNDS = 8
+/** Fewer often look alike by accident, and then seem to be known well. */
+export const FEWEST_ROUNDS = 12
 /** The normal distribution is this many standard errors or more from its middle three times in a thousand. */
 const RARE = 2.97
 

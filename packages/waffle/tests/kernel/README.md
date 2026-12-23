@@ -97,40 +97,46 @@ A suite is a file in `suites/` and a line in `runner/suites.ts`. `suites/threads
 
 ## How fast it is
 
-The suite `speed` compares two commits. A change on the path of a command or of a file call needs it, before and after.
+The suite `speed` compares two commits. A change on the path of a command or of a file call needs it.
 
 ```sh
-bun tests/kernel/run.ts speed chromium new before=$(git rev-parse origin/main)       # a commit, and this checkout as it is
-bun tests/kernel/run.ts speed chromium new before=COMMIT after=COMMIT                # two commits
-bun tests/kernel/run.ts speed chromium new before=COMMIT long --minutes 60           # finds smaller losses
-bun tests/kernel/run.ts speed chromium new before=COMMIT clear stat                  # only rows with these words
-bun tests/kernel/run.ts speed chromium new before=today                              # is no row slower than today's kernel?
+bun tests/kernel/run.ts speed chromium new before=COMMIT                    # a commit, and this checkout as it is
+bun tests/kernel/run.ts speed chromium new before=COMMIT after=COMMIT       # two commits
+bun tests/kernel/run.ts speed chromium new before=COMMIT clear stat         # only rows with one of these words
+bun tests/kernel/run.ts speed chromium new before=COMMIT long --minutes 60  # finds smaller losses
+bun tests/kernel/run.ts speed chromium new before=today                     # is a row slower than on today's kernel?
 ```
 
-TIMES
+| Form  | Finds a loss of | Ends within                                     |
+| ----- | --------------- | ----------------------------------------------- |
+| short | 10%             | 5 minutes for each engine                       |
+| long  | 3%              | LONGTIME |
 
-**What it does.** It builds both kernels, each with the `runner/sites.ts` of its commit, and gives both the same programs. Then come rounds. In each round both open a new page, in two browsers, and measure each row at the same moment. So other work on the machine meets both. After each round the browsers change sides. A row is left out as soon as it is known well enough, which doesn't depend on who is faster.
+It prints this. Here a commit is compared with the same one in which every program takes 10% longer:
 
-**What it prints.**
-
+```
 TABLE
+```
 
-- **before, after**: CPU time of all Workers for one turn, such as one `clear` or one `stat`. The first prompt is the time from the address of the page to the prompt.
-- **CPU time**: how many times as long as before, with its standard error. 1.100 is a loss of 10%.
-- **time**: the same for the time that passes. It scatters more, but it also has the waiting in it.
-- **The word**: `slower`, `faster` or `no difference seen`. It says `slower` when one of the two ratios is surely above 1. With equal kernels a row says so about once in 200 runs.
-- **would see**: the smallest loss that these rounds would have found nine times out of ten. If that is more than you need to know, use `long`, or name the row.
+- **before, after:** the CPU time that all Workers use for one turn, such as one `clear` or one `stat`. The first prompt is the time from the page's address to the prompt.
+- **CPU time:** how many times as long as before, with the standard error. 1.100 is a loss of 10%.
+- **time:** the same for the time that passes. It scatters more, but waiting is in it too.
+- **The word:** `slower`, `faster` or `no difference seen`. It is `slower` when one of the two ratios is surely above 1.
+- **would see:** the smallest loss that these rounds find nine times out of ten.
 
-The run ends with 1 if a row is slower.
+The run ends with 1 if a row is slower. With equal kernels, one row in about 300 is called slower, so one run in about 30 has such a row. If a row surprises you, run it once more alone.
 
-**How to use it.**
+**How it works.** Both kernels are built from their commits and get the same programs. In each round both open a new page, in two browsers, and measure the same row at the same moment. So other work on the machine meets both. After each round the browsers change sides. A row is left out of further rounds once it is known well enough, and who is faster has no part in that.
 
-- The rows are in `speed/rows.ts`. The first two after the prompt run on a page that has just started, where the browser has not compiled the kernel well yet. A visitor meets those. The others come after 1,200 commands.
-- Compare on one machine and in one run. Never compare numbers of two runs, only ratios.
-- Say which engine. The three differ, so a change on a hot path needs all three.
-- A commit must be there: `git archive` gets it. Its checkout needs this runner.
+**To know before you use it**
+
+- Compare ratios of one run. Never compare the times of two runs.
+- The rows are in `speed/rows.ts`. Those with "new page" are the first commands of a page, before the browser has compiled the kernel well. The others come after 1,200 commands.
+- The three engines differ. A change on a hot path needs all three.
+- A machine with other work is fine, but every row then needs more rounds. If the time is over first, the last line names the rows that are not known well enough.
+- The commit must be in this clone and must have this runner. A branch that exists only on your computer has no name in a copy of the checkout elsewhere, so give the hash.
+- With `before=today` all rows count the time that passes, and today's kernel gets fewer turns.
 - `raw=FILE` keeps the times of every round.
-- If one row is slower and you don't know why, run that row alone once more.
 
 ## What it leaves behind
 
