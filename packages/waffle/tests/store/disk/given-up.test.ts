@@ -12,14 +12,15 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
+import { APART } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"
 
 /**
  * A commit that did not get into the log goes into the next group together with later changes. That group can name a
- * block and give it up itself. The block is free once the group is saved, although the last group in the log still
- * names it.
+ * block and give it up itself. The block is free some flushes after the group is saved, although the last group in the
+ * log can still name it then.
  */
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 1024 }
 /** Pages of `/a` and `/b`. With `/fill`, they take the whole first segment. What `/b` gives up is worth filling again. */
@@ -134,9 +135,15 @@ function gaveUp(
 }
 /** Which of the blocks hold only this value. */
 const holding = (file: MemoryFile, blocks: number[], value: number): number[] =>
-  blocks.filter((block) =>
-    file.data.subarray(block * PAGE, (block + 1) * PAGE).every((b) => b === value),
-  )
+  blocks.filter((block) => file.bytesAt(block * PAGE, PAGE).every((b) => b === value))
+
+/** So many flushes without a new commit that nothing is held back any more. */
+function flushes({ disk }: Volume): void {
+  for (let i = 0; i <= APART; i++) {
+    expect(disk.isStillMine()).toBe(true)
+    disk.save()
+  }
+}
 
 /** The next owner writes `/c`, and the power goes before that is saved. */
 function crashesOf({ store, disk, file }: Volume): MemoryFile[] {
@@ -168,7 +175,9 @@ for (const { trouble, way, giveUp, left } of CASES) {
   test(`the next owner may use a block that the last group gives up itself: ${trouble}, then ${way}`, () => {
     const { file, blocks } = gaveUp(trouble, giveUp)
     expect(blocks.length).toBeGreaterThan(0)
-    const crashes = crashesOf(volume(file))
+    const next = volume(file)
+    flushes(next)
+    const crashes = crashesOf(next)
     expect(crashes.some((after) => holding(after, blocks, 4).length === blocks.length)).toBe(true)
     for (const after of crashes) {
       const { store, disk } = volume(after)
@@ -182,8 +191,10 @@ for (const { trouble, way, giveUp, left } of CASES) {
   })
 
   test(`the same owner too, and it writes nothing old there when its file ends: ${trouble}, then ${way}`, () => {
-    const { store, disk, file, blocks } = gaveUp(trouble, giveUp)
+    const it = gaveUp(trouble, giveUp)
+    const { store, disk, file, blocks } = it
     expect(blocks.length).toBeGreaterThan(0)
+    flushes(it)
     const chunkAt = logAt(disk)
     put(store, "/c", 4, C)
     file.write = (from, options) => {
@@ -228,6 +239,7 @@ test.each(Object.values(Trouble))(
     expect(next.store.unlink(ROOT_INO, "/fill")).toBe(0)
     put(next.store, "/d", 6, C)
     expect(next.store.sync()).toBe(0)
+    flushes(next)
     put(next.store, "/e", 7, C)
     expect(next.store.sync()).toBe(0)
     expect(holding(file, before, 6).length + holding(file, before, 7).length).toBeGreaterThan(0)
