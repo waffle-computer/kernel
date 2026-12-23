@@ -243,7 +243,7 @@ export class SharedDisk {
     if (this.w[Head.FAILED] !== 0) return
     this.guarded(() => this.saveAll(isSync))
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
-    if (this.canHaveRoom)
+    if (this.canHaveRoom && this.hasToSave(isSync))
       this.guarded(() => {
         this.freeHeld()
         this.saveAll(isSync)
@@ -321,19 +321,24 @@ export class SharedDisk {
     }
   }
 
+  /** Somebody waits, or something has changed. Whoever only reads needs no room, and flushes for none. */
+  private hasToSave(isSync: boolean): boolean {
+    return isSync || isDirty(this.w) || this.unlogged.length > 0
+  }
   /** A program has asked for a sync since this volume was opened. */
   private wasAsked = false
   private saveAll(isSync: boolean): void {
     // Also when it is the next save that succeeds, because a program may read only then how its sync went.
     this.wasAsked ||= isSync
     if (!this.prove() || !this.startOver()) return
-    if (this.isRefusing || this.hasLittleRoom) this.findRoom()
+    const needsRoom = this.hasToSave(isSync)
+    if (needsRoom && (this.isRefusing || this.hasLittleRoom)) this.findRoom()
     if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return
     const copies = this.takeChanges()
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
     else if (!this.wasAsked || this.vouch()) Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
     while (this.held.count > HELD_MOST && this.flushAgain());
-    if (this.isRefusing) this.refuse(this.findRoom())
+    if (this.isRefusing) this.refuse(needsRoom ? this.findRoom() : this.makeSure())
   }
 
   private get held(): Held {
