@@ -39,8 +39,6 @@ export interface Wanted {
   readonly options?: RuntimeOptions
   /** The contents of `/bin/tool`, a program of the system image. */
   readonly tool?: Uint8Array<ArrayBuffer>
-  /** Everything is there, and the page has not made a call yet. */
-  readonly beside?: (memory: SharedArrayBuffer, at: KernelLayout) => Promise<void>
 }
 export interface FileRuntime {
   readonly runtime: KernelRuntime
@@ -49,7 +47,10 @@ export interface FileRuntime {
   readonly files: Files
   /** As a program has them. */
   readonly others: Files
-  /** Rows of files that are open now. */
+  readonly image: SystemImage
+  readonly memory: SharedArrayBuffer
+  readonly at: KernelLayout
+  /** How many files are open now. */
   readonly open: () => number
 }
 
@@ -63,7 +64,6 @@ export async function fileRuntime({
   pages = SIZES.pages,
   options = {},
   tool,
-  beside,
 }: Wanted = {}): Promise<FileRuntime> {
   const at = kernelLayout({ ...SIZES, pages })
   const memory = newMemory(at)
@@ -76,24 +76,32 @@ export async function fileRuntime({
   await installImage(files, image)
   const others = new Files(memory, at, PAGE_OWNER + 2)
   others.lock.mayPark = false
-  const runtime = createRuntime(options, async () => {
-    await beside?.(memory, at)
-    return {
+  const runtime = createRuntime(options, () =>
+    Promise.resolve({
       kernel,
       files,
       image,
       watches: () => addedTo(kernel).watches,
       prepare: () => Promise.resolve(),
-      stop: () => Promise.resolve(!isDirty(files.w)),
-    }
-  })
+      stop: () => (files.isDurable ? saved(files) : Promise.resolve(true)),
+    }),
+  )
   return {
     runtime,
     filesystem: runtime.filesystem,
     files,
     others,
+    image,
+    memory,
+    at,
     open: () => files.handles().length,
   }
+}
+/** As the disk Worker does at the end. */
+async function saved(files: Files): Promise<boolean> {
+  files.askSync()
+  while (isDirty(files.w) && !files.isLost) await Bun.sleep(1)
+  return !isDirty(files.w)
 }
 /** The Linux number of the error that `work` ends with, or what it is instead. */
 export async function errnoOf(work: Promise<unknown>): Promise<unknown> {

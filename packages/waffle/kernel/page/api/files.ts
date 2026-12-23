@@ -10,7 +10,7 @@ import {
   writeOrder,
 } from "./files/options.ts"
 import { FilesState } from "./files/state.ts"
-import { directoryOf, metadataOf, resolvedOf, statOf, syncResults } from "./files/views.ts"
+import { entryOf, resolvedOf, statOf, syncResults } from "./files/views.ts"
 import { notBuilt } from "./not-built.ts"
 import type { KernelFilesystem, Page, Started } from "./page.ts"
 
@@ -98,13 +98,8 @@ export function filesOf(page: Page): FilesApi {
       return found && statOf(found)
     },
     lookup: async (path) => {
-      const { tree } = (await running()).store
-      const found = await tree.find(path, false)
-      if (!found) return undefined
-      const metadata = metadataOf(found)
-      if (metadata.kind !== "dir") return metadata
-      const children = await tree.children(path)
-      return children && directoryOf(found, children)
+      const found = await (await running()).store.tree.lookup(path)
+      return found && entryOf(found)
     },
     resolvePath: async (path) => {
       const found = await (await running()).store.tree.resolve(path)

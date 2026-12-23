@@ -1,7 +1,7 @@
 /** Listing, looking up, moving and removing files. */
 import { afterEach, expect, test } from "bun:test"
 import { Errno } from "../../../../../vfs/errno.ts"
-import { FileSystem, newStat, ROOT_INO, Volumes } from "../../../core.ts"
+import { type Files, FileSystem, newStat, ROOT_INO, Volumes } from "../../../core.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
 
 let made: FileRuntime | undefined
@@ -52,6 +52,63 @@ test("a lookup tells what a directory has, as a lookup of each does", async () =
   expect(await filesystem.lookup("/dev/null")).toMatchObject({ kind: "file" })
   const devices = await filesystem.lookup("/dev")
   expect(devices?.kind === "dir" && devices.children.get("null")).toMatchObject({ kind: "file" })
+})
+/** Does something once, right after the page has read the names of a directory. */
+function afterListing(files: Files, work: () => void): void {
+  const readdir = files.readdir.bind(files)
+  files.readdir = (...args) => {
+    const errno = readdir(...args)
+    files.readdir = readdir
+    work()
+    return errno
+  }
+}
+test("a lookup is of one directory, whatever happens to its names meanwhile", async () => {
+  const { filesystem, files, others } = await start()
+  await filesystem.writeFile("/work/dir/gone", "x")
+  await filesystem.writeFile("/work/dir/kept", "x")
+  await filesystem.writeFile("/work/dir/replaced", "x")
+  others.actFor(0, 0)
+  afterListing(files, () => {
+    expect(others.unlink(ROOT_INO, "/work/dir/gone")).toBe(0)
+    expect(others.unlink(ROOT_INO, "/work/dir/replaced")).toBe(0)
+    others.putNow("/work/dir/replaced", new Uint8Array(1))
+    expect(others.rename(ROOT_INO, "/work/dir", ROOT_INO, "/work/moved")).toBe(0)
+    expect(others.symlink("/work", ROOT_INO, "/work/dir")).toBe(0)
+  })
+  const found = await filesystem.lookup("/work/dir")
+  if (found?.kind !== "dir") throw new Error("not a directory")
+  expect(Array.from(found.children.keys())).toEqual(["kept"])
+  expect(found.children.get("kept")).toEqual((await filesystem.lookup("/work/moved/kept"))!)
+  expect(await filesystem.lookup("/work/dir")).toMatchObject({ kind: "symlink", target: "/work" })
+})
+test("a directory that becomes a link between two steps is looked up as that link", async () => {
+  const { filesystem, files, others } = await start()
+  await filesystem.mkdirp("/work/dir")
+  others.actFor(0, 0)
+  const open = files.open.bind(files)
+  files.open = (...args) => {
+    files.open = open
+    expect(others.rmdir(ROOT_INO, "/work/dir")).toBe(0)
+    expect(others.symlink("/work", ROOT_INO, "/work/dir")).toBe(0)
+    return open(...args)
+  }
+  expect(await filesystem.lookup("/work/dir")).toMatchObject({ kind: "symlink", target: "/work" })
+})
+test("long directories and long paths", async () => {
+  const { filesystem } = await start({ pages: 4096 })
+  const count = 1000
+  await Promise.all(
+    Array.from({ length: count }, (_, at) => filesystem.writeFile(`/work/many/${at}`, "")),
+  )
+  const found = await filesystem.lookup("/work/many")
+  expect(found?.kind === "dir" && found.children.size).toBe(count)
+  expect(await filesystem.listFiles("/work/many")).toHaveLength(count)
+  const longest = `/${"n".repeat(255)}`.repeat(15)
+  await filesystem.writeFile(`${longest}/file`, "x")
+  expect((await filesystem.resolvePath(`${longest}/file`))?.path).toBe(`${longest}/file`)
+  expect(await filesystem.listFiles(`/${"n".repeat(255)}`)).toEqual([`${longest}/file`])
+  expect(await errnoOf(filesystem.stat(longest.repeat(2)))).toBe(Errno.ENAMETOOLONG)
 })
 test("stat says what a program sees", async () => {
   const { filesystem, files } = await start()
@@ -119,7 +176,7 @@ test("what cannot go away says why, and nothing of it goes", async () => {
     ["/work/tree", Errno.EBUSY],
     ["/work/tree/mount", Errno.EBUSY],
     ["/work/tree/.", Errno.EINVAL],
-    ["/work/tree/mount/..", Errno.EBUSY],
+    ["/work/tree/mount/..", Errno.ENOTEMPTY],
     ["/work/tree/file/", Errno.ENOTDIR],
     ["/work/link/", Errno.ENOTDIR],
   ]

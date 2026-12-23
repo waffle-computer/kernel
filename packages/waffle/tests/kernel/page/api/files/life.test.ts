@@ -4,6 +4,7 @@ import { DurableWriteError } from "../../../../../vfs/runtime-bridge.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
+import { installImage } from "../../../../../kernel/late/system-image.ts"
 import { setFileState } from "../../../../../store/disk/disk-hold.ts"
 import { FileState, isDirty, type KernelLayout, loseDisk, Volumes } from "../../../core.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
@@ -35,10 +36,10 @@ test("the state goes from opening over ready to disposed", async () => {
 test("a start that fails is a state too, with its reason", async () => {
   const reason = new Error("no memory")
   const { filesystem, dispose } = createRuntime({}, () => Promise.reject(reason))
-  expect(filesystem.ready()).rejects.toBe(reason)
+  await expect(filesystem.ready()).rejects.toBe(reason)
   await Promise.allSettled([filesystem.ready()])
   expect(filesystem.state).toEqual({ status: "failed", error: reason })
-  expect(filesystem.readFile("/x")).rejects.toBe(reason)
+  await expect(filesystem.readFile("/x")).rejects.toBe(reason)
   await dispose()
   expect(filesystem.state).toEqual({ status: "disposed" })
 })
@@ -91,7 +92,7 @@ test("nothing is written when the disk could not keep it", async () => {
   }
   expect(await filesystem.listFiles("/work/memory")).toEqual([])
   const wrong = { mode: -1 }
-  expect(filesystem.writeFileDurable("/work/x", "x", wrong)).rejects.toMatchObject({
+  await expect(filesystem.writeFileDurable("/work/x", "x", wrong)).rejects.toMatchObject({
     name: "DurableWriteError",
     cause: { name: "RangeError" },
   })
@@ -109,7 +110,7 @@ test("a call that waits for the disk hears that it is gone", async () => {
   const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
   await filesystem.writeFile("/work/file", "x")
   const saved = errnoOf(filesystem.sync())
-  loseDisk(files.w)
+  loseDisk(files.w, files.at)
   expect(await saved).toBe(Errno.EIO)
   expect(await errnoOf(filesystem.sync())).toBe(Errno.EIO)
   await runtime.dispose().catch(() => {})
@@ -129,18 +130,22 @@ test("the end waits for calls that run, and refuses later ones", async () => {
   })
   expect(size).toBe("in a hook".length)
   for (const call of [
-    filesystem.readFile("/work/a"),
-    filesystem.writeFile("/work/a", "x"),
-    filesystem.remove("/work/a"),
-    filesystem.sync(),
+    () => filesystem.readFile("/work/a"),
+    () => filesystem.writeFile("/work/a", "x"),
+    () => filesystem.remove("/work/a"),
+    () => filesystem.sync(),
   ])
-    expect(call).rejects.toThrow("Runtime is disposed")
+    await expect(call()).rejects.toThrow("Runtime is disposed")
 })
 test("a call that nobody will answer any more ends with the runtime", async () => {
   const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
   await filesystem.writeFile("/work/file", "x")
   // The disk hears of nothing, as while another tab has it.
-  files.askSync = () => Atomics.load(files.w, 0) + 1_000_000
+  const ask = files.askSync.bind(files)
+  files.askSync = () => {
+    files.askSync = ask
+    return ask() + 1_000_000
+  }
   const waiting = filesystem.sync().catch((reason: unknown) => reason)
   await runtime.dispose()
   const error = await waiting
@@ -150,25 +155,49 @@ test("a call that nobody will answer any more ends with the runtime", async () =
 
 const rival = new Worker(new URL("../lock-rival.ts", import.meta.url))
 afterAll(() => rival.terminate())
-test("no file stays open when others take the lock between any two steps", async () => {
+/** Somebody else takes the lock all the time while `work` runs. */
+async function disturbed(
+  memory: SharedArrayBuffer,
+  at: KernelLayout,
+  work: () => Promise<void>,
+): Promise<void> {
   const state = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
-  const beside = async (memory: SharedArrayBuffer, at: KernelLayout): Promise<void> => {
-    rival.postMessage({ memory, at, state } satisfies Rivalry)
-    while (Atomics.load(state, 0) === Turn.NOT_YET) await Bun.sleep(0)
+  rival.postMessage({ memory, at, state } satisfies Rivalry)
+  while (Atomics.load(state, 0) === Turn.NOT_YET) await Bun.sleep(0)
+  try {
+    await work()
+  } finally {
+    Atomics.store(state, 0, Turn.OVER)
   }
-  const { runtime, filesystem, files, open } = await fileRuntime({ beside })
+}
+test("no file stays open when others take the lock between any two steps", async () => {
+  const { runtime, filesystem, memory, at, open } = await fileRuntime()
   await filesystem.ready()
-  const before = files.handles().length
-  for (let round = 0; round < 15; round++) {
-    const ifContent = encoder.encode(String(round))
-    await filesystem.writeFile(`/work/${round}/deep/file`, String(round))
-    expect(await filesystem.readText(`/work/${round}/deep/file`)).toBe(String(round))
-    await filesystem.writeFile(`/work/${round}/deep/file`, "next", { ifContent })
-    expect((await filesystem.lookup(`/work/${round}`))?.kind).toBe("dir")
-    expect(await filesystem.listFiles(`/work/${round}`)).toHaveLength(1)
-    expect(await filesystem.remove(`/work/${round}`)).toBe(true)
-  }
+  const before = open()
+  await disturbed(memory, at, async () => {
+    for (let round = 0; round < 15; round++) {
+      const directory = `/work/${round}`
+      const path = `${directory}/deep/file`
+      const ifContent = encoder.encode(String(round))
+      await filesystem.writeFile(path, String(round))
+      expect(await filesystem.readText(path)).toBe(String(round))
+      await filesystem.writeFile(path, "next", { ifContent })
+      expect((await filesystem.lookup(directory))?.kind).toBe("dir")
+      expect(await filesystem.listFiles(directory)).toHaveLength(1)
+      expect(await filesystem.remove(directory)).toBe(true)
+    }
+  })
   expect(open()).toBe(before)
   await runtime.dispose()
-  Atomics.store(state, 0, Turn.OVER)
+}, 60_000)
+test("a start leaves no directory open when others take the lock", async () => {
+  const tool = encoder.encode("a program")
+  const { runtime, filesystem, files, image, memory, at, open } = await fileRuntime({ tool })
+  await filesystem.ready()
+  const before = open()
+  await disturbed(memory, at, async () => {
+    for (let round = 0; round < 4; round++) await installImage(files, image)
+  })
+  expect(open()).toBe(before)
+  await runtime.dispose()
 }, 60_000)

@@ -5,7 +5,7 @@ import type { PathStat } from "../../../../vfs/worker/shared-fs-helpers.ts"
 import type { SyncResult } from "../../../../vfs/types.ts"
 import { FileSystem, FileType, FIRST_VOLUME, type StoreStat, Time } from "../../../core.ts"
 import { msAt } from "../../../../store/time.ts"
-import type { Resolved } from "../../own/files/tree.ts"
+import type { Looked, Resolved } from "../../own/files/tree.ts"
 import type { Saved } from "../../own/files/saving.ts"
 import type { Found } from "../../own/files/steps.ts"
 
@@ -34,15 +34,20 @@ export function statOf({ stat, target }: Found): PathStat {
     ...(target !== undefined && { target }),
   }
 }
-export function metadataOf({ stat, target = "" }: Found): EntryMetadata {
+function metadataOf({ stat, target = "" }: Found): EntryMetadata {
   const { ino, times } = stat
   const shared = { ino, mtime: msAt(times, Time.MODIFIED), ctime: msAt(times, Time.CHANGED) }
   const kind = kindOf(stat)
   return kind === "symlink" ? { ...shared, kind, target } : { ...shared, kind }
 }
-export function directoryOf(found: Found, children: ReadonlyMap<string, Found>): Entry {
-  const all = Array.from(children, ([name, child]) => [name, metadataOf(child)] as const)
-  return { ...metadataOf(found), kind: "dir", children: new Map(all) }
+export function entryOf(found: Looked): Entry {
+  const metadata = metadataOf(found)
+  if (metadata.kind !== "dir") return metadata
+  const all = Array.from(
+    found.children ?? [],
+    ([name, child]) => [name, metadataOf(child)] as const,
+  )
+  return { ...metadata, children: new Map(all) }
 }
 export function resolvedOf({ path, stat, target = "" }: Resolved): ResolvedEntry {
   const kind = kindOf(stat)

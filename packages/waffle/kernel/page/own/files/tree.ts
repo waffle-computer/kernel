@@ -25,6 +25,10 @@ interface Listed {
   readonly ino: number
   readonly type: number
 }
+export interface Looked extends Found {
+  /** Only of a directory. */
+  readonly children?: ReadonlyMap<string, Found>
+}
 /** Where a path really is. */
 export interface Resolved extends Found {
   readonly path: string
@@ -74,13 +78,31 @@ export class Tree {
   find(path: string, follow: boolean): Promise<Found | undefined> {
     return this.steps.admit(async () => this.steps.find(ROOT_INO, toStore(path), follow))
   }
-  /** Whatever a directory has in it, with each one's own properties. Nothing when there is no such directory. */
-  children(path: string): Promise<Map<string, Found> | undefined> {
-    return this.steps.admit(() => {
+  /** The same without following a link, and a directory with all that is in it. */
+  lookup(path: string): Promise<Looked | undefined> {
+    return this.steps.admit(async () => {
       const name = toStore(path)
-      const list = (handle: number): Promise<Map<string, Found>> => this.childrenOf(handle, name)
-      return orMissing(this.steps.usingDirectory(ROOT_INO, name, list))
+      for (let tries = 1; ; tries++) {
+        const found = await this.steps.find(ROOT_INO, name, false)
+        if (found?.stat.type !== FileType.DIR) return found
+        const directory = await this.openedWithChildren(name, tries === TRIES)
+        if (directory) return directory
+      }
     })
+  }
+  /** What is there now may be another directory than before, so all is of the one that was opened. Nothing when it is none any more. */
+  private async openedWithChildren(name: string, isLast: boolean): Promise<Looked | undefined> {
+    const { steps } = this
+    const look = async (handle: number): Promise<Looked> => ({
+      stat: await steps.statOpen(handle, name),
+      children: await this.childrenOf(handle, name),
+    })
+    try {
+      return await steps.usingDirectory(ROOT_INO, name, look)
+    } catch (error) {
+      if (isLast || !isErrno(error, Errno.ENOENT, Errno.ENOTDIR, Errno.ELOOP)) throw error
+      return undefined
+    }
   }
   private async childrenOf(handle: number, name: string): Promise<Map<string, Found>> {
     const row = this.files.inoOf(handle)
@@ -202,10 +224,10 @@ export class Tree {
   }
   private async removeDirectory(name: string, { row }: StoreStat): Promise<void> {
     const { files, steps } = this
-    // Known before the first file in it goes away.
-    if (name === TOP || this.hasMounts(row)) throw failure(StoreErrno.BUSY, name)
+    // It fails with these names. That has to be known before the first file in it goes away.
     if (lastOf(name) === "." || lastOf(name) === "..")
       await steps.step(name, () => files.rmdir(ROOT_INO, name))
+    if (name === TOP || this.hasMounts(row)) throw failure(StoreErrno.BUSY, name)
     await this.removeAll(ROOT_INO, name)
   }
   /** Whether another volume begins in a directory or below it. */
