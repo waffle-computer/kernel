@@ -106,6 +106,18 @@ const cases: readonly Case[] = [
     fails: { linux: "Linux says ENOTTY there, and docs/host-abi.md says EIO, as POSIX does" },
   },
   {
+    name: "nothing but SIGSTOP stops an orphan",
+    script: "background orphan-goes-on; echo status $?",
+    out: lines(
+      "exited with 0",
+      "SIGTSTP: goes on",
+      "SIGTTIN: goes on",
+      "SIGTTOU: goes on",
+      'the stop key: "^Z"',
+      "status 0",
+    ),
+  },
+  {
     name: "a terminal of nobody's session asks for no job control",
     script: "background foreign; echo status $?",
     out: lines(

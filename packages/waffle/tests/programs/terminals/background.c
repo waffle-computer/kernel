@@ -122,6 +122,31 @@ static void taking_orphan(void) {
   write(orphan_word[1], "g", 1);
   printf("%s\n", line_within(orphan_line[0], PATIENCE_MS));
 }
+/* Nobody could continue an orphan, so no key and no signal of the terminal stops it. */
+static void isnt_stopped(void) {
+  up = orphan_line[1];
+  close(orphan_word[1]);
+  char what;
+  read(orphan_word[0], &what, 1);
+  static const int stops[] = {SIGTSTP, SIGTTIN, SIGTTOU};
+  for (int at = 0; at < 3; at++) {
+    raise(stops[at]);
+    say("goes on");
+  }
+}
+static void unstoppable(void) {
+  orphans_work = isnt_stopped;
+  if (pipe(orphan_line) != 0 || pipe(orphan_word) != 0) give_up("pipe");
+  struct job parent = start(has_an_orphan, OWN_GROUP);
+  puts(end_of(parent));
+  close(orphan_line[1]);
+  write(orphan_word[1], "g", 1);
+  static const char *const names[] = {"SIGTSTP", "SIGTTIN", "SIGTTOU"};
+  for (int at = 0; at < 3; at++) printf("%s: %s\n", names[at], line_within(orphan_line[0], PATIENCE_MS));
+  /* The leader of this session is one, too. */
+  put(master, "\032");
+  printf("the stop key: %s\n", exactly(master, 2));
+}
 static void orphaned(void) {
   local_modes(slave, TOSTOP, 0);
   if (pipe(orphan_line) != 0 || pipe(orphan_word) != 0) give_up("pipe");
@@ -342,6 +367,7 @@ SESSION(restarted, read_restarted)
 SESSION(deaf, read_deaf)
 SESSION(orphans, orphaned)
 SESSION(orphan_takes, taking_orphan)
+SESSION(orphan_goes_on, unstoppable)
 SESSION(poll_there, polled)
 SESSION(group, whole_group)
 SESSION(changes_there, output)
@@ -353,7 +379,7 @@ SESSION(size, new_size)
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"read", stops},     {"handled", handled}, {"restarted", restarted},  {"deaf", deaf},       {"orphan", orphans},
-      {"poll", poll_there}, {"group", group},     {"output", changes_there}, {"foreign", foreign}, {"stop-key", stop_key}, {"cont", cont}, {"size", size}, {"orphan-takes", orphan_takes}, {0},
+      {"poll", poll_there}, {"group", group},     {"output", changes_there}, {"foreign", foreign}, {"stop-key", stop_key}, {"cont", cont}, {"size", size}, {"orphan-takes", orphan_takes}, {"orphan-goes-on", orphan_goes_on}, {0},
   };
   return play(count, args, scenes);
 }
