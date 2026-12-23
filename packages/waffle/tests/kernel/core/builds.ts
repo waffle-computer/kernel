@@ -15,8 +15,8 @@ export const Core = {
 } as const
 export type Core = (typeof Core)[keyof typeof Core]
 /** Without a name it is the core that everybody gets. */
-export function coreNamed(name: string | undefined): Core {
-  const core = Object.values(Core).find((core) => core === (name || Core.TYPESCRIPT))
+export function coreNamed(name: string = Core.TYPESCRIPT): Core {
+  const core = Object.values(Core).find((core) => core === name)
   if (!core) throw new Error(`no core is called ${name}`)
   return core
 }

@@ -57,7 +57,6 @@ const PAGE = 65536
 /** More than a pipe holds. */
 const GUEST_PAGES = 4
 const [IOVS, OUT, PATH, BUFFER] = [0, 256, 512, 4096] as const
-const MOST_BYTES = GUEST_PAGES * PAGE - BUFFER
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
 /** What the programs here import, with the types of the arguments as in `gate.ts`. */
@@ -239,7 +238,7 @@ class Side {
     for (let turn = 0; runner.busy && !this.waiting.has(runner.task.slot); turn++) {
       if (turn > MOST_TURNS)
         return void this.wrong.push(`${runner.task.slot} neither waits nor ends`)
-      await null
+      await Promise.resolve()
     }
   }
   /** Everybody who was woken goes on, one after the other, until nobody can. */
@@ -248,7 +247,7 @@ class Side {
       for (const { kernel } of this.workers) kernel.takeWoken((slot) => void this.woken.add(slot))
       const slot = Array.from(this.waiting.keys())
         .filter((slot) => this.woken.has(slot))
-        .sort((a, b) => a - b)[0]
+        .toSorted((a, b) => a - b)[0]
       if (slot === undefined && !this.bury()) return
       if (slot === undefined) continue
       const resume = this.waiting.get(slot)!
@@ -390,7 +389,9 @@ class Side {
 
 // ---- What the programs do ----
 
-type Act = (side: Side) => unknown
+/** What a kernel answers at once. A program gets its own answer later. */
+type Answer = number | void
+type Act = (side: Side) => Answer | Promise<Answer>
 interface Step {
   readonly text: string
   readonly run: Act
@@ -483,6 +484,22 @@ function piecesToWrite(dice: Dice, { hasThreads, hasHandlers }: Habits): Pieces 
 }
 /** After a piece that it could fill, the TypeScript core looks for more, and stays on the list of those who wait. */
 const piecesToRead = (dice: Dice): Pieces => piecesFrom(dice, [dice.of(LENGTHS)])
+/** One that stops somebody who waits becomes one that lets it go on, but for a reader whose pipe stays as it is. */
+function signalFor(
+  dice: Dice,
+  others: readonly Runner[],
+  { changesFlags }: Habits,
+): { readonly target: number; readonly isForGroup: boolean; readonly signal: number } {
+  const wanted = dice.of(SIGNALS)
+  const target = dice.of(others).task.pid
+  const isForGroup = dice.rarely(3)
+  const isReached = ({ task: { slot, pid }, worker: { kernel } }: Runner): boolean =>
+    (isForGroup ? kernel.proc(kernel.homeOf(slot), P.Group) : pid) === target
+  const mayNotStop = others.some(
+    (other) => other.busy && (other.doing !== "read" || changesFlags) && isReached(other),
+  )
+  return { target, isForGroup, signal: STOPS.has(wanted) && mayNotStop ? Signal.CONT : wanted }
+}
 /** `slot` calls. */
 function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   const runner = side.runners.get(slot)!
@@ -496,7 +513,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     text: `${name}(${args.join()})`,
     run: (at) => at.call(slot, name, args),
   })
-  const through = (text: string, act: (world: World, task: Task) => unknown): Step => ({
+  const through = (text: string, act: (world: World, task: Task) => Answer): Step => ({
     text,
     run: (at) => {
       const { worker, task } = at.runners.get(slot)!
@@ -599,20 +616,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     case 20:
     case 21: {
       if (others.length === 0) return call("close", fd)
-      const wanted = dice.of(SIGNALS)
-      const target = pidOf(dice.of(others))
-      const isForGroup = dice.rarely(3)
-      const { kernel } = runner.worker
-      const reached = others.filter((other) =>
-        isForGroup
-          ? kernel.proc(other.worker.kernel.homeOf(other.task.slot), P.Group) === target
-          : pidOf(other) === target,
-      )
-      const signal =
-        STOPS.has(wanted) &&
-        reached.some(({ busy, doing }) => busy && (doing !== "read" || side.habits.changesFlags))
-          ? Signal.CONT
-          : wanted
+      const { target, isForGroup, signal } = signalFor(dice, others, side.habits)
       if (isForGroup)
         return through(`kill group ${target} ${signal}`, ({ calls }, task) =>
           calls.killGroup(task, target, signal),
@@ -686,7 +690,7 @@ function compareSteps(
       side.runners,
       ([slot, { busy, said, handled }]) => `${slot} ${busy ? "waits" : said} ${handled.join()}`,
     )
-      .sort()
+      .toSorted()
       .join("\n"),
   ) as [string, string]
   if (a !== b) wrong.push(`the answers differ:\n${a}\nand\n${b}`)
@@ -754,7 +758,7 @@ async function run(
       Array.from(side.runners.values())
         .filter(({ busy, task, worker: { kernel } }) => !busy && !kernel.isStopped(task.slot))
         .map(({ task }) => task.slot)
-        .sort((a, b) => a - b),
+        .toSorted((a, b) => a - b),
     ) as [number[], number[]]
     if (free.join() !== freeToo.join())
       return result(i, [`free are ${free.join()} and ${freeToo.join()}`])
@@ -766,7 +770,7 @@ async function run(
     } else {
       const slot = dice.of(free)
       const step = stepOf(dice, typescript, slot, i)
-      const answers: unknown[] = []
+      const answers: Answer[] = []
       for (const side of sides) answers.push(await step.run(side))
       said.push(
         `${i}: ${slot} ${step.text} = ${sides.map((side, j) => `${String(answers[j] ?? "")} ${side.runners.get(slot)?.busy ? "waits" : (side.runners.get(slot)?.said ?? "gone")}`).join(" and ")}`,
@@ -812,7 +816,7 @@ export async function together(
     ;({ inRust } = tried)
   }
   const most = Object.entries(kinds)
-    .sort(([, a], [, b]) => b - a)
+    .toSorted(([, a], [, b]) => b - a)
     .slice(0, MOST_KINDS)
     .map(([kind, times]) => `${kind}: ${times}`)
   return {

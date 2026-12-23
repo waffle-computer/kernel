@@ -53,7 +53,7 @@ export class Tally {
   report(): string {
     const calls = Object.entries(this.calls).filter(([, { taken, missed }]) => taken + missed > 0)
     const paths = Array.from(this.paths)
-      .sort(([, a], [, b]) => b - a)
+      .toSorted(([, a], [, b]) => b - a)
       .slice(0, 40)
     return calls
       .map(([name, { taken, missed }]) => `${name}: ${taken} in Rust, ${missed} in TypeScript`)
