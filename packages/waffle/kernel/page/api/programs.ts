@@ -76,7 +76,12 @@ class Command implements RunningCommand {
   private stop(request: StopRequest): void {
     if (this.isSettled || this.stopRequested) return
     this.stopRequested = request
-    void this.send(Signal.SIGKILL)
+    void this.end()
+  }
+  /** Kills all that is left of it, and is settled when nothing is. */
+  private async end(): Promise<void> {
+    const running = await this.running?.catch(() => undefined)
+    await running?.process.endGroup(running.pid).catch(() => {})
   }
   /** To the program and all that it has started, but for those that made a group of their own. A program that didn't start gets none. */
   private async send(signal: number): Promise<void> {
@@ -101,12 +106,12 @@ class Command implements RunningCommand {
     try {
       const { over } = await this.running
       if (this.input.onLeaderExit === CommandLeaderExit.STOP)
-        void over.then(() => this.send(Signal.SIGKILL))
+        void over.then(() => this.end())
       await streams.carry(over)
       return exitOf(await over)
     } catch (error) {
       if (error instanceof KernelError) return startFailure(error.errno)
-      await this.send(Signal.SIGKILL)
+      await this.end()
       throw error
     }
   }

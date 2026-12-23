@@ -11,6 +11,7 @@ const RIGHT: Readonly<Record<string, unknown>> = {
   "failures": { kind: "start-failed", code: 2, error: "ENOENT", status: null },
   "kill of a pipeline": [{ kind: "signaled", code: 9, status: 137 }, "kill"],
   "kills at any moment": 40,
+  "a first start beside a busy one": "1\n2\n3\n",
   "a callback that throws": "enough",
   "files both ways": ["from the page", "from a program\n"],
   "watching": "watched",

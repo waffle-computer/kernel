@@ -55,6 +55,15 @@ const cases: Record<string, () => Promise<unknown>> = {
     }
     return KILLS
   },
+  /** The first start of a program while another one computes without a pause. */
+  async "a first start beside a busy one"() {
+    const busy = runtime.spawn(SH, ["-c", "echo on; while :; do :; done"], { env: { PATH: "/usr/bin:/bin" } })
+    const from = performance.now()
+    const { stdout } = await runtime.run("/usr/bin/seq", ["3"])
+    console.log(`seq started and ended after ${Math.round(performance.now() - from)} ms`)
+    await busy.kill()
+    return textOf(stdout.bytes)
+  },
   async "a callback that throws"() {
     let left = 10
     const onChunk = (): undefined => {

@@ -22,6 +22,7 @@ const programs: Record<string, Behaviour> = {
   },
   "/bin/closed": async ({ isClosed }) => [0, 1, 2].filter(isClosed).length,
   "/bin/sleep": ({ sleep }) => sleep(),
+  "/bin/fork": ({ sleepAndFork }) => sleepAndFork(),
   "/bin/many": async ({ write }) => {
     const isWhole = await write(1, new Uint8Array(MANY_BYTES).fill(7))
     return isWhole ? 0 : 1
@@ -119,6 +120,13 @@ test("a command ends by kill, by a signal and by its deadline", async () => {
   expect(stopRequested).toBeUndefined()
   const third = await runtime.run("/bin/sleep", [], { deadlineMs: 20 })
   expect(third.stopRequested).toBe("deadline")
+})
+test("a kill also ends a child that was born after it", async () => {
+  const { runtime, started } = make()
+  const running = runtime.spawn("/bin/fork")
+  while (started.length === 0) await Bun.sleep(1)
+  // The child holds the output open, so the result comes only when it is gone too.
+  expect(await running.kill()).toMatchObject({ exit: { code: KILL }, stopRequested: "kill" })
 })
 test("a command that is killed at once has started nothing", async () => {
   const { runtime, started } = make()

@@ -41,6 +41,8 @@ export interface FakeProgram {
   isClosed(fd: number): boolean
   /** Never settles. Only a signal ends the program. */
   sleep(): Promise<never>
+  /** Does the same, but has a child once it was killed, which sleeps too. A real program can be in the middle of a fork then. */
+  sleepAndFork(): Promise<never>
 }
 /** Answers its exit code. */
 export type Behaviour = (program: FakeProgram) => Promise<number>
@@ -79,9 +81,12 @@ class FakeWorker {
     const program = this.programOf(slot, linesOf(argv), linesOf(environ))
     const path = program.argv[0]!
     this.started.push(path)
+    await this.play(slot, () => this.programs[path]!(program))
+  }
+  private async play(slot: number, behaviour: () => Promise<number>): Promise<void> {
+    const { kernel } = this
     try {
-      const code = await this.programs[path]!(program)
-      kernel.end(slot, exited(code))
+      kernel.end(slot, exited(await behaviour()))
     } catch (error) {
       if (!(error instanceof Killed)) throw error
       if (!this.isOver) kernel.end(slot, signaled(kernel.proc(slot, P.Kill)))
@@ -124,10 +129,21 @@ class FakeWorker {
         }
         return true
       },
-      sleep: async () => {
-        await until(() => WOULD_BLOCK)
-        throw new Error("nothing ends this sleep but a signal")
+      sleep: () => this.sleep(slot),
+      sleepAndFork: async () => {
+        try {
+          return await this.sleep(slot)
+        } finally {
+          const child = kernel.fork(slot)
+          void this.play(child, () => this.sleep(child))
+        }
       },
+    }
+  }
+  private async sleep(slot: number): Promise<never> {
+    for (;;) {
+      this.checkKilled(slot)
+      await Bun.sleep(1)
     }
   }
   /** These programs handle no signals, so each one ends them. */
