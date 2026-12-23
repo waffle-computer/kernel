@@ -5,7 +5,6 @@ const python = (...source: readonly string[]): Readonly<Record<string, string>> 
   "net.py": lines(...source),
 })
 const RUN = "python3 net.py"
-const NO_HOSTS = { new: "there is no /etc/hosts yet" }
 const NO_UNIX = { new: "the released Python is built without AF_UNIX" }
 
 const cases: readonly ScriptCase[] = [
@@ -26,7 +25,7 @@ const cases: readonly ScriptCase[] = [
       "numeric: ('192.0.2.1', 80)",
       "services: 80 domain",
     ),
-    fails: NO_HOSTS,
+    fails: { new: "there are no /etc/hosts and /etc/services yet" },
   },
   {
     name: "Python's UDP in both families",
@@ -52,8 +51,7 @@ const cases: readonly ScriptCase[] = [
     files: python(
       "import http.client, socket",
       "with socket.create_server(('127.0.0.1', 0)) as server:",
-      "    # `localhost` is ::1 first, where nobody listens.",
-      "    client = http.client.HTTPConnection('localhost', server.getsockname()[1], timeout=30)",
+      "    client = http.client.HTTPConnection(*server.getsockname(), timeout=30)",
       "    client.request('GET', '/hello')",
       "    served, _ = server.accept()",
       "    with served:",
@@ -68,7 +66,6 @@ const cases: readonly ScriptCase[] = [
     ),
     script: RUN,
     out: lines("GET /hello HTTP/1.1", "200 hi"),
-    fails: NO_HOSTS,
   },
   {
     name: "Python's asyncio with a server on a path",

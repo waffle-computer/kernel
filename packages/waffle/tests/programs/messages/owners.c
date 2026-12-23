@@ -222,18 +222,25 @@ static void not_accepted(void) {
   printf("a listener in a connection that waits for it: %s\n", is_soon(pipe));
 }
 
-/* More circles than any table has rows. */
-enum { ROUNDS = 6000 };
+/* More circles than any table has rows. Linux closes them a tick later, so many of them share one pipe and one wait. */
+enum { ROUNDS = 120, IN_A_ROUND = 50 };
+static void add_circle(int writer) {
+  pair_of(SOCK_STREAM, over);
+  int files[] = {over[1], writer};
+  must(send_files(over[0], "x", files, 2), "sendmsg");
+  close(over[0]);
+  close(over[1]);
+}
 static void rounds(void) {
   int whole = 0;
   for (; whole < ROUNDS; whole++) {
-    struct witness pipe = circle_of_one();
-    close(over[0]);
-    close(over[1]);
-    if (!(waits_for(pipe.reader, POLLIN, PATIENCE_MS) & POLLHUP)) break;
+    struct witness pipe = witness();
+    for (int at = 0; at < IN_A_ROUND; at++) add_circle(pipe.writer);
+    close(pipe.writer);
+    if (strcmp(is_soon(pipe), "closed") != 0) break;
     close(pipe.reader);
   }
-  printf("circles that went: %d of %d\n", whole, ROUNDS);
+  printf("circles that went: %d of %d\n", whole * IN_A_ROUND, ROUNDS * IN_A_ROUND);
 }
 
 int main(int count, char **args) {
