@@ -142,7 +142,14 @@ test.each<[string, string, Partial<StartRequest>, number]>([
 )
 
 const failing = (error: Error): Partial<HostOptions> => ({ compile: () => Promise.reject(error) })
-test.each<[string, string, number, Partial<StartRequest>?, Partial<HostOptions>?]>([
+type Failing = [
+  what: string,
+  path: string,
+  errno: number,
+  more?: Partial<StartRequest>,
+  options?: Partial<HostOptions>,
+]
+test.each<Failing>([
   ["no such file", "/work/missing", Errno.NOENT],
   ["a file in the place of a folder", "/work/text/x", Errno.NOTDIR],
   ["links that lead to themselves", "/work/loop", Errno.LOOP],
@@ -158,7 +165,8 @@ test.each<[string, string, number, Partial<StartRequest>?, Partial<HostOptions>?
   ["no memory to compile it", "/usr/bin/count", Errno.NOMEM, {}, failing(new RangeError("full"))],
 ])(
   "why it can't begin: %s",
-  async (_, path, errno, more, options) => {
+  // Not as five parameters: for a row that has fewer, Bun would give the next one its `done`, and wait for that.
+  async (...[, path, errno, more, options]) => {
     const { start, ended, kernel } = await open(options)
     const pid = start(path, more)
     const [over, status] = await ended()
