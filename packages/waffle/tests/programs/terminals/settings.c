@@ -40,9 +40,11 @@ static void became_readable(void) {
   put(master, "ab");
   exactly(master, 2);
   rest(AT_REST_MS);
-  printf("a part of a line: %d, holds %d\n", edges(epoll), count_in(slave));
+  printf("a part of a line: %d", edges(epoll));
+  printf(", holds %d\n", count_in(slave));
   local_modes(slave, 0, ICANON);
-  printf("without lines: %d, holds %d\n", edges(epoll), count_in(slave));
+  printf("without lines: %d", edges(epoll));
+  printf(", holds %d\n", count_in(slave));
   printf("%s\n", got(slave));
   struct termios modes;
   put(master, "cd");
@@ -51,7 +53,8 @@ static void became_readable(void) {
   printf("more: %d\n", edges(epoll));
   tcgetattr(slave, &modes);
   tcsetattr(slave, TCSAFLUSH, &modes);
-  printf("thrown away: %d, %s\n", edges(epoll), events_of(slave, POLLIN, 0));
+  printf("thrown away: %d", edges(epoll));
+  printf(", %s\n", events_of(slave, POLLIN, 0));
 }
 /* A read that waits for a line gets the part of it, too. */
 static void reads(void) {

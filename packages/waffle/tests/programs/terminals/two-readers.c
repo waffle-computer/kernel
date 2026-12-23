@@ -139,7 +139,8 @@ static void beside_a_writer(void) {
     if (count <= 0) break;
     left -= (int)count;
   }
-  printf("the writer: %s, the reader: %s\n", said(writer), murmur(reader));
+  printf("the writer: %s", said(writer));
+  printf(", the reader: %s\n", murmur(reader));
   put(master, "line\n");
   printf("the reader: %s\n", said(reader));
   end_of(reader);

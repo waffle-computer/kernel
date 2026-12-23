@@ -23,7 +23,8 @@ static void shared(void) {
   struct job child = start(reads_twice, SAME_GROUP);
   set_nonblocking(same, 1);
   printf("the first: %s, its copy: %s, another open: %s\n", is_nonblocking(slave), is_nonblocking(same), is_nonblocking(other));
-  printf("the first: %s, its copy: %s\n", got(slave), got(same));
+  printf("the first: %s", got(slave));
+  printf(", its copy: %s\n", got(same));
   tell(child);
   printf("a child: %s\n", said(child));
   set_nonblocking(slave, 0);

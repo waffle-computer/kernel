@@ -414,7 +414,8 @@ static void ends(void) {
   open_pair();
   put(master, "line1\n\004line2\n");
   until_holds(slave, 12);
-  printf("holds %d, %s", count_in(slave), got(slave));
+  printf("holds %d", count_in(slave));
+  printf(", %s", got(slave));
   printf(", now %d", count_in(slave));
   printf(", poll %s", events_of(slave, POLLIN, 0));
   printf(", a read of nothing %zd", read(slave, none, 0));

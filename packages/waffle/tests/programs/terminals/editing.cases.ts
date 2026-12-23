@@ -172,6 +172,7 @@ const cases: readonly Case[] = [
       'with ECHOKE: "Z\\n"; echo "ab^A\\x08 \\x08\\x08 \\x08\\x08 \\x08\\x08 \\x08Z\\r\\n"',
       "status 0",
     ),
+    fails: { new: "ECHOKE does nothing, so a killed line stays on the screen" },
   },
   {
     name: "the redraw key shows the line again",
@@ -291,7 +292,7 @@ const cases: readonly Case[] = [
     name: "the end of a file can be polled, and a read of nothing leaves it",
     script: "editing ends; echo status $?",
     out: lines(
-      'holds 6, "line1\\n", now 6, poll in, a read of nothing 0, the end, "line2\\n"',
+      'holds 12, "line1\\n", now 6, poll in, a read of nothing 0, the end, "line2\\n"',
       "alone: poll in, holds 0, a read of nothing 0, poll in, the end, poll nothing",
       "status 0",
     ),

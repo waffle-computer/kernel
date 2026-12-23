@@ -13,7 +13,8 @@ static void in_thread(void *(*work)(void *)) {
 }
 
 static void *uses(void *none) {
-  printf("isatty %d, poll %s", isatty(slave), events_of(slave, POLLIN, PATIENCE_MS));
+  printf("isatty %d", isatty(slave));
+  printf(", poll %s", events_of(slave, POLLIN, PATIENCE_MS));
   printf(", read %s\n", got(slave));
   printf("write %s", put(slave, "out\n"));
   printf(", %s\n", exactly(master, 5));
@@ -40,7 +41,8 @@ static void *opens_tty(void *none) {
   struct stat there;
   int fd = open("/dev/tty", O_RDWR);
   printf("in a thread: %s", did(fd));
-  printf(", the same %d, write %s\n", fstat(fd, &there) == 0 && there.st_rdev == number && S_ISCHR(there.st_mode), put(fd, "x"));
+  printf(", the same %d", fstat(fd, &there) == 0 && there.st_rdev == number && S_ISCHR(there.st_mode));
+  printf(", write %s\n", put(fd, "x"));
   close(fd);
   return NULL;
 }
@@ -50,7 +52,8 @@ static void tty_there(void) {
   fstat(fd, &there);
   number = there.st_rdev;
   in_thread(opens_tty);
-  printf("%s, still open: %s\n", exactly(master, 1), put(fd, "y"));
+  printf("%s", exactly(master, 1));
+  printf(", still open: %s\n", put(fd, "y"));
 }
 static void tty(void) { in_session(tty_there); }
 
@@ -97,7 +100,8 @@ static void closed(void) {
   pthread_create(&thread, NULL, opens_one, NULL);
   while (!is_opened) rest(1);
   close(master);
-  printf("the first thread closes what the second one opened: %s, read %s\n", events_of(slave, POLLOUT, 0), got(slave));
+  printf("the first thread closes what the second one opened: %s", events_of(slave, POLLOUT, 0));
+  printf(", read %s\n", got(slave));
   is_seen = 1;
   pthread_join(thread, NULL);
   close(slave);

@@ -30,7 +30,9 @@ static void goes_on(const char *name, void (*let_go)(void)) {
   struct job job = start(writes, SAME_GROUP);
   until_in(job, "writes");
   int own = another_slave(O_RDWR | O_NONBLOCK);
-  printf("%s: before %s, write %s, it says %s\n", name, events_of(master, POLLIN, 0), put(own, "x"), murmur(job));
+  printf("%s: before %s", name, events_of(master, POLLIN, 0));
+  printf(", write %s", put(own, "x"));
+  printf(", it says %s\n", murmur(job));
   let_go();
   printf("after: it says %s", said(job));
   printf(", %s", exactly(master, 5));

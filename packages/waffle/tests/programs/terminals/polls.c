@@ -24,7 +24,8 @@ static void whole_line(void) {
 static void nothing_there(void) {
   open_pair();
   make_raw(slave, 0, 0);
-  printf("read: %s, poll: %s\n", got(slave), events_of(slave, POLLIN, 0));
+  printf("read: %s", got(slave));
+  printf(", poll: %s\n", events_of(slave, POLLIN, 0));
   struct job job = start(polls_for_input, SAME_GROUP);
   until_in(job, "polls");
   printf("it says %s\n", murmur(job));
@@ -98,7 +99,8 @@ static void master_side(void) {
   printf("with output: %s\n", events_of(master, POLLIN | POLLOUT, PATIENCE_MS));
   printf("which is %s\n", got(master));
   close(slave);
-  printf("nobody there: %s, read %s\n", events_of(master, POLLIN, PATIENCE_MS), got(master));
+  printf("nobody there: %s", events_of(master, POLLIN, PATIENCE_MS));
+  printf(", read %s\n", got(master));
   slave = another_slave(O_RDWR);
   printf("open again: %s\n", events_of(master, POLLIN | POLLOUT, 0));
 }
