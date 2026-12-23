@@ -5,6 +5,8 @@ const python = (...source: readonly string[]): Readonly<Record<string, string>> 
   "net.py": lines(...source),
 })
 const RUN = "python3 net.py"
+const NO_HOSTS = { new: "there is no /etc/hosts yet" }
+const NO_UNIX = { new: "the released Python is built without AF_UNIX" }
 
 const cases: readonly ScriptCase[] = [
   {
@@ -24,6 +26,7 @@ const cases: readonly ScriptCase[] = [
       "numeric: ('192.0.2.1', 80)",
       "services: 80 domain",
     ),
+    fails: NO_HOSTS,
   },
   {
     name: "Python's UDP in both families",
@@ -65,6 +68,7 @@ const cases: readonly ScriptCase[] = [
     ),
     script: RUN,
     out: lines("GET /hello HTTP/1.1", "200 hi"),
+    fails: NO_HOSTS,
   },
   {
     name: "Python's asyncio with a server on a path",
@@ -89,6 +93,7 @@ const cases: readonly ScriptCase[] = [
     ),
     script: RUN,
     out: lines("['ONE', 'TWO', 'THREE']"),
+    fails: NO_UNIX,
   },
   {
     name: "Python sends an open file",
@@ -104,7 +109,7 @@ const cases: readonly ScriptCase[] = [
     ),
     script: RUN,
     out: lines("here 1 through the other number"),
-    fails: { new: "SCM_RIGHTS isn't there yet" },
+    fails: NO_UNIX,
   },
   {
     name: "Python's log handler writes to a datagram socket",
@@ -121,7 +126,7 @@ const cases: readonly ScriptCase[] = [
     ),
     script: RUN,
     out: lines("b'<12>disk is 90% full\\x00'"),
-    fails: { new: "no Unix datagrams yet" },
+    fails: NO_UNIX,
   },
 ]
 export default cases

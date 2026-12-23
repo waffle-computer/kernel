@@ -55,7 +55,46 @@ static void both_families(void) {
   printf("IPv4 where only ::1 listens: %s\n", answer(connect_to(stranger, address("127.0.0.1", port_of(six)))));
 }
 
+/* The same port is another one in each family. The socket for both can't have it then. */
+static void same_port(void) {
+  static const int types[] = {SOCK_STREAM, SOCK_DGRAM};
+  for (int at = 0; at < 2; at++) {
+    int four = bound(types[at], address("127.0.0.1", 0));
+    int port = port_of(four), six = socket_of(AF_INET6, types[at]), all = socket_of(AF_INET6, types[at]);
+    printf("%s: beside 127.0.0.1, ::1: %s", at == 0 ? "TCP" : "UDP", answer(bind_to(six, address("::1", port))));
+    printf(", all: %s\n", answer(bind_to(all, address("::", port))));
+  }
+}
+static const char *next_of(int fd) {
+  static char texts[4][INET6_ADDRSTRLEN + 8];
+  static int next;
+  char byte, *text = texts[next++ % 4];
+  struct address from = room_for_name();
+  must(recvfrom(fd, &byte, 1, 0, &from.any, &from.length), "recvfrom");
+  snprintf(text, sizeof *texts, "%c from %s", byte, host_of(from));
+  return text;
+}
+static void datagrams_of_both(void) {
+  int all = bound(SOCK_DGRAM, address("::", 0)), six = bound(SOCK_DGRAM, address("::1", 0));
+  int port = port_of(all);
+  int from_four = bound(SOCK_DGRAM, address("127.0.0.1", 0)), from_six = bound(SOCK_DGRAM, address("::1", 0));
+  must(send_to(from_four, "4", address("127.0.0.1", port)), "sendto");
+  must(send_to(from_six, "6", address("::1", port)), "sendto");
+  printf("a socket for all gets %s", next_of(all));
+  printf(", and %s\n", next_of(all));
+  must(send_to(all, "x", address("::ffff:127.0.0.1", port_of(from_four))), "sendto");
+  printf("its answer by IPv4: %s\n", next_of(from_four));
+  must(send_to(from_four, "4", address("127.0.0.1", port_of(six))), "sendto");
+  must(send_to(from_six, "6", address("::1", port_of(six))), "sendto");
+  printf("a socket for ::1 gets %s\n", next_of(six));
+}
+
 int main(int count, char **args) {
-  static const struct scene scenes[] = {{"no-way-out", no_way_out}, {"both-families", both_families}};
+  static const struct scene scenes[] = {
+      {"no-way-out", no_way_out},
+      {"both-families", both_families},
+      {"same-port", same_port},
+      {"datagrams", datagrams_of_both},
+  };
   return count == 2 ? play(scenes, sizeof scenes / sizeof *scenes, args) : 2;
 }
