@@ -272,7 +272,7 @@ const cases: readonly Case[] = [
     out: lines(
       'with a new line as interrupt: "p\\n"; echo "p\\r\\n\\r\\nZ"',
       'the same with NOFLSH: "p\\n", "\\n"; echo "p\\r\\n\\r\\nZ"',
-      'with a return as interrupt: "Z\\n"; echo "a^MZ\\r\\n"; SIGINT 1',
+      'with a return as interrupt: "Z\\n"; echo "^MZ\\r\\n"; SIGINT 1',
       "status 0",
     ),
     fails: { new: "signal keys are looked for after a return has become a new line" },

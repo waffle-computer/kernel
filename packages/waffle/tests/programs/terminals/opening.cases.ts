@@ -117,7 +117,10 @@ const cases: readonly Case[] = [
     name: "/dev/ptmx and /dev/tty belong to the group tty",
     script: "modes device-groups; echo status $?",
     out: lines("/dev/ptmx: group 5", "/dev/tty: group 5", "status 0"),
-    fails: { linux: "the devices in the sandbox have other groups" },
+    fails: {
+      linux: "the devices in the sandbox have other groups",
+      new: "devices belong to the group of root",
+    },
   },
   {
     name: "chmod of a terminal by path and by descriptor",
