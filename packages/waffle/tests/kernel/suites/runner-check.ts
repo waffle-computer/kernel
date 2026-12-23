@@ -1,4 +1,5 @@
 /** Cases that go wrong in every way, for the test of the runner itself. The list of suites leaves it out. */
+import { writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { LOCK_MISUSED } from "../core.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
@@ -17,11 +18,14 @@ interface Check {
   /** What the page says before the case begins. */
   readonly before?: string
 }
-/** Nobody waits for it, and its name shows whose it is. */
+/** A file of the run. The process that a case leaves when it never ends has its path as an argument. */
+export const LEFT_OPEN = "left-open"
+/** Nobody waits for it, and its arguments show whose it is. */
 function leaveProcess(run: TestRun): void {
-  const link = join(run.plan.folder, "sleeper")
-  Bun.spawnSync(["ln", "-sf", Bun.which("sleep")!, link])
-  Bun.spawn(["setsid", link, "300"], { stdio: ["ignore", "ignore", "ignore"] }).unref()
+  const file = join(run.plan.folder, LEFT_OPEN)
+  writeFileSync(file, "")
+  const command = ["setsid", "timeout", "300", "tail", "-f", file]
+  Bun.spawn(command, { stdio: ["ignore", "ignore", "ignore"] }).unref()
 }
 /** What the page says last hides what it said first. */
 function sayMisuse(run: TestRun): void {

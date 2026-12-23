@@ -6,6 +6,7 @@ import { join } from "node:path"
 import { scratchTemplate, SUPERVISED_TMPDIR_LAYOUT } from "../../testing/browser-tmpdir.ts"
 import { processesOf } from "./runner/folder.ts"
 import type { JobResult } from "./runner/report.ts"
+import { LEFT_OPEN } from "./suites/runner-check.ts"
 
 const HANG_MS = 60_000
 const LOOK_MS = 50
@@ -21,13 +22,13 @@ const start = (...args: readonly string[]) =>
     stdout: "pipe",
     stderr: "inherit",
   })
-/** Starts cases of which the last never ends, and answers once there is a process of it, not of an earlier run. */
+/** Starts cases of which the last never ends, and answers once that one hangs, and not the one of an earlier run. */
 async function hangingIn(cases: readonly string[], ...args: readonly string[]) {
   const before = await readdir(root)
   const child = start(...cases, ...args)
   await until(async () => {
     const own = (await readdir(root)).find((name) => !before.includes(name))
-    return own !== undefined && (await processesOf(join(root, own))).length > 0
+    return own !== undefined && (await processesOf(join(root, own, LEFT_OPEN))).length > 0
   })
   return child
 }
@@ -127,7 +128,7 @@ for (const { when, wanted, says } of MISUSES)
 
 const STOPS = [
   { by: "a signal", args: [], signal: "SIGTERM" },
-  { by: "the time", args: ["--minutes", "0.05"], signal: undefined },
+  { by: "the time", args: ["--minutes", "0.1"], signal: undefined },
 ] as const
 for (const { by, args, signal } of STOPS)
   test(
@@ -161,7 +162,7 @@ for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
 test(
   "nothing is left when the time is over",
   async () => {
-    const child = await hanging("--minutes", "0.05")
+    const child = await hanging("--minutes", "0.1")
     expect(await child.exited).toBe(1)
     await expectClean()
   },
