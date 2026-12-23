@@ -35,7 +35,9 @@ addEventListener("message", (event: MessageEvent<LostOrder>) => {
     // What is still in memory can be read. What is not is an error, never something else.
     const last = new Uint8Array(PAGE)
     const readWarm = store.read(warm, last, (written % 40) * bytes.length)
-    const isRight = readWarm === -Errno.IO || (readWarm === PAGE && last.every((b) => b === (written & 255)))
+    // On a busy machine the disk can be gone before the first write is done. The file is still empty then.
+    const length = written === 0 ? 0 : PAGE
+    const isRight = readWarm === -Errno.IO || (readWarm === length && last.subarray(0, length).every((b) => b === (written & 255)))
     const readCold = store.read(cold, new Uint8Array(PAGES * PAGE), 0)
     // Each of these takes the lock, so they also show that the disk Worker did not keep it.
     const [syncAgain, writeAgain, makeAgain] = [store.sync(), store.write(warm, bytes, 0), store.mkdir(ROOT_INO, "/no", 0o755)]
