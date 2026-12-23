@@ -1,9 +1,9 @@
 /** Gets the modules of a core ready for a kernel of a certain size, in a page or in Bun. */
-import type { KernelLayout } from "../combined/kernel/memory.ts"
+import type { KernelLayout } from "../../../../lab/combined/kernel/memory.ts"
 import { buildOf, type CoreModules, MODULES, Core } from "./core.ts"
 import { newTables } from "./tables.ts"
 
-/** Who answers the five calls. */
+/** Who answers the calls that programs make most. */
 export const TYPESCRIPT = "typescript"
 export type Chosen = Core | typeof TYPESCRIPT
 export type BytesOf = (path: string) => Promise<BufferSource>

@@ -1,10 +1,11 @@
 //! A new file under a name: its inode and its entry in the directory. The lock is held, and every change goes to the list.
 //! Everything that takes `&mut Change` is inlined, so that the change stays in registers.
-use crate::at;
-use crate::change::{Change, head};
-use crate::layout::{dentry, dentry_flag, disk_state, file_type, handle, head as header, inode, overflow, store, store_errno as errno};
+use ground::at;
+use ground::change::Change;
+use ground::rows::*;
+use abi::layout::{dentry, dentry_flag, disk_state, file_type, handle, head as header, inode, overflow, store, store_errno as errno};
 use crate::path::*;
-use crate::table::*;
+use ground::table::*;
 
 const INLINE_NAME_BYTES: u32 = dentry::WORDS - dentry::NAME;
 const OVERFLOW_BYTES: u32 = dentry::WORDS - overflow::NAME;
@@ -170,7 +171,7 @@ pub fn add_file(change: &mut Change, parent: i32, name: Name, maker: Maker) -> i
     if has_zero(name) {
         return NOT_HERE;
     }
-    if !maker.who.may(directory, get(directory + inode::MODE), May::CHANGE) {
+    if !maker.who.may(directory, get(directory + inode::MODE), MAY_CHANGE) {
         return -errno::ACCES;
     }
     let bucket = name.bucket(parent);

@@ -14,7 +14,7 @@ import { NUMBERS, type Numbers, type RustType } from "./kernel-numbers.ts"
 const REPOSITORY = join(import.meta.dir, "../../..")
 const CRATES = join(REPOSITORY, "crates/kernel")
 /** Where the Rust is. */
-export const RUST = join(CRATES, "ground/src/layout.rs")
+export const RUST = join(CRATES, "abi/src/layout.rs")
 const TYPESCRIPT = join(REPOSITORY, "packages/waffle/kernel/tables-version.ts")
 const MADE = "// Made by packages/waffle/tooling/kernel-tables.ts. Do not edit."
 const LIMITS: Readonly<Record<RustType, readonly [number, number]>> = {

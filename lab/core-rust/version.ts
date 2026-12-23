@@ -8,11 +8,11 @@ import { answering, SteppedFiles } from "../combined/core/world.ts"
 import type { Task } from "../combined/task.ts"
 import { Head } from "../files/src/shared/layout.ts"
 import { CheckedCore, type Tally } from "./checked.ts"
-import { Core, type CoreModules, type Imports, RustCore } from "./core.ts"
-import { type BytesOf, compileCore } from "./load.ts"
+import { Core, type CoreModules, type Imports, RustCore } from "../../packages/waffle/kernel/core/core.ts"
+import { type BytesOf, compileCore } from "../../packages/waffle/kernel/core/load.ts"
 import { type Sim, transparent } from "./sim.ts"
-import { newTables } from "./tables.ts"
-import type { Waits } from "./waits.ts"
+import { newTables } from "../../packages/waffle/kernel/core/tables.ts"
+import type { Waits } from "../../packages/waffle/kernel/core/waits.ts"
 
 /** The imports that a program would have, by the names of the contract. */
 const IMPORTS = {
@@ -57,7 +57,7 @@ export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): 
 const never = (): never => {
   throw new Error("nothing here waits")
 }
-const NO_WAITS: Waits = { wait: never, wait_for_child: never, broken_pipe: never, progress: never }
+const NO_WAITS: Waits = { wait: never, wait_for_rest: never, wait_for_child: never, wait_for_lock: never, let_go: never, broken_pipe: never, progress: never }
 
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
 function stoppable({ tables }: CoreModules, { files, kernel }: CombinedCalls, step: () => void): Sim {
@@ -92,7 +92,7 @@ function besideWorld(modules: CoreModules, isChecked: boolean, calls: CombinedCa
   const imports: Imports = { runtime_fs: {}, runtime_proc: {}, wasi_snapshot_preview1: {} }
   const names = Object.keys(IMPORTS) as Name[]
   for (const name of names) imports[IMPORTS[name][0]]![IMPORTS[name][1]] = narrow(SIGNATURES[name], slow[name] as WebAssembly.ImportValue)
-  const beside = core.beside(guest.memory, imports, new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS), NO_WAITS)
+  const beside = core.beside(guest.memory, imports, new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS), { ...NO_WAITS, wait_for_lock: (() => core.waitForLock()) as WebAssembly.ImportValue })
   const through = (name: Name): Call => {
     const call = imports[IMPORTS[name][0]]![IMPORTS[name][1]] as unknown as Call
     return (...args) => {

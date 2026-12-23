@@ -10,7 +10,7 @@ import { loadavg } from "node:os"
 import { ENGINES, type Engine, PLAYWRIGHT, settingsOf } from "../../../home/browsers.ts"
 import { SCRATCH } from "../../places.ts"
 import { CORE_FILES } from "../../../core-rust/files.ts"
-import { TYPESCRIPT } from "../../../core-rust/load.ts"
+import { TYPESCRIPT } from "../../../../packages/waffle/kernel/core/load.ts"
 import { buildInto } from "./build.ts"
 import { NAMES, type Played, play } from "./play.ts"
 

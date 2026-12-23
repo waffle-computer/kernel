@@ -1,14 +1,14 @@
 /** The built modules on this machine. `LAB_CORE_MODULES` names another build. */
 import { CORE_MODULES } from "../combined/places.ts"
-import { buildOf, Core, MODULES } from "./core.ts"
+import { buildOf, Core, MODULES } from "../../packages/waffle/kernel/core/core.ts"
 import { layoutSource } from "./layout.ts"
 
-/** What `build.ts` leaves beside the modules: the tables as they were then. */
+/** What `build-kernel.ts --tests` leaves beside the modules: the tables as they were then. */
 export const LAYOUT = "layout.rs"
 let isSame: Promise<void> | undefined
 async function compared(): Promise<void> {
   const built = await Bun.file(`${CORE_MODULES}/${LAYOUT}`).text()
-  if (built !== layoutSource()) throw new Error(`the Rust core in ${CORE_MODULES} was built for other tables: run lab/core-rust/build.ts`)
+  if (built !== layoutSource()) throw new Error(`the Rust core in ${CORE_MODULES} was built for other tables: run node packages/waffle/scripts/build-kernel.ts --tests`)
 }
 /** The bytes of a module by its path below the build, unless the tables have changed since. */
 export async function coreFile(path: string): Promise<Uint8Array<ArrayBuffer>> {

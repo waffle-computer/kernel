@@ -12,7 +12,8 @@ import type { PartResult } from "../combined/core/parts.ts"
 import { newWorker, OTHER, WORKER } from "../combined/core/world.ts"
 import { G, P } from "../combined/kernel/layout.ts"
 import { Task } from "../combined/task.ts"
-import { Head } from "../files/src/shared/layout.ts"
+import { Head, LOCK_OWNER } from "../files/src/shared/layout.ts"
+import { LockTaken } from "../files/src/shared/lock.ts"
 import { pipe, read, wait, write } from "./programs.ts"
 
 type Prepare = (h: Hand) => void
@@ -42,14 +43,26 @@ function takenOver(): string[] {
   const { world: { kernel: { memory, words }, at, tasks }, task } = new Hand(false)
   const [lock, retired] = [at.base + Head.LOCK, at.base + Head.RETIRED + WORKER + 1]
   const other = OTHER + 1
-  const { kernel: { core } } = newWorker(memory, at, WORKER, tasks, () => {
+  const { kernel: { core, mutex } } = newWorker(memory, at, WORKER, tasks, () => {
     if (words[lock] === WORKER + 1) words[lock] = other
   })
   if (!core) return []
   words[retired] = 1
-  const hasDone = [core.fork(task.slot) !== undefined, core.end(task.slot, 0)]
-  const bad = hasDone.includes(true) ? ["a Worker that was told to stop still changes the tables"] : []
-  return words[lock] === other ? bad : bad.concat(`it freed a lock that was not its own: ${words[lock]}`)
+  // Where it would wait for the lock, which the other one never gives back here, it throws.
+  mutex.mayPark = false
+  const bad: string[] = []
+  const tries = { fork: () => core.fork(task.slot), exit: () => core.end(task.slot, 0) }
+  for (const [name, act] of Object.entries(tries)) {
+    words[lock] = 0
+    try {
+      act()
+      bad.push(`${name}: a Worker that was told to stop still changes the tables`)
+    } catch (error) {
+      if (!(error instanceof LockTaken)) throw error
+    }
+    if ((words[lock]! & LOCK_OWNER) !== other) bad.push(`${name}: it freed a lock that was not its own: ${words[lock]}`)
+  }
+  return bad
 }
 
 export function noted(): PartResult {

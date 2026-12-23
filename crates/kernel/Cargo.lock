@@ -3,9 +3,35 @@
 version = 4
 
 [[package]]
-name = "waffle-lab-bridge"
+name = "waffle-kernel-abi"
 version = "0.0.0"
 
 [[package]]
-name = "waffle-lab-kernel"
+name = "waffle-kernel-bridge"
 version = "0.0.0"
+dependencies = [
+ "waffle-kernel-abi",
+]
+
+[[package]]
+name = "waffle-kernel-checks"
+version = "0.0.0"
+dependencies = [
+ "waffle-kernel-abi",
+ "waffle-kernel-ground",
+]
+
+[[package]]
+name = "waffle-kernel-core"
+version = "0.0.0"
+dependencies = [
+ "waffle-kernel-abi",
+ "waffle-kernel-ground",
+]
+
+[[package]]
+name = "waffle-kernel-ground"
+version = "0.0.0"
+dependencies = [
+ "waffle-kernel-abi",
+]

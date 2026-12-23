@@ -6,7 +6,7 @@ import type { Hand } from "../combined/core/cases.ts"
 import type { World } from "../combined/core/world.ts"
 import { makePlace, type Place } from "../combined/program.ts"
 import type { Task } from "../combined/task.ts"
-import type { RustCore } from "./core.ts"
+import type { RustCore } from "../../packages/waffle/kernel/core/core.ts"
 
 const GUEST_PAGES = 2
 const [IOVS, OUT, BUFFER] = [0, 256, 4096] as const

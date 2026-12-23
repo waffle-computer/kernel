@@ -8,7 +8,7 @@
  */
 import { appendFileSync } from "node:fs"
 import { loadavg } from "node:os"
-import { Core } from "../core-rust/core.ts"
+import { Core } from "../../packages/waffle/kernel/core/core.ts"
 import { type Engine, type Lab, openLab } from "./browsers.ts"
 import { ADDED_GUESTS } from "./places.ts"
 import { PROMPT } from "../terminals/talk.ts"

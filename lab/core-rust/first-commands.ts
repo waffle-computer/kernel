@@ -9,8 +9,8 @@ import { appendFileSync } from "node:fs"
 import { loadavg } from "node:os"
 import { type Engine, openLab } from "../combined/browsers.ts"
 import { children, workerTime } from "../programs/thread-time.ts"
-import { Core } from "./core.ts"
-import { TYPESCRIPT } from "./load.ts"
+import { Core } from "../../packages/waffle/kernel/core/core.ts"
+import { TYPESCRIPT } from "../../packages/waffle/kernel/core/load.ts"
 
 const [engine, out, pages, directory, how] = process.argv.slice(2) as [Engine, string, string, string, string?]
 const HOWS: Readonly<Record<string, readonly string[]>> = { ready: ["dash", "clear", "echo", "cat", "wc", "cp"], threads: ["dash", "git"] }

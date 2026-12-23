@@ -1,47 +1,42 @@
 //! `fork`: a row for the child, with what it has from its parent. Its memory and its instance are JavaScript's to copy.
-use crate::at;
-use crate::calls::{FD_BYTES, SLOT, SLOT_BITS, file_row, process_row};
-use crate::layout::{command, file, global, kept_rows, kernel, kernel_errno as errno, over, proc, state, terminal};
-use crate::locked::Locked;
-use crate::path::NOT_HERE;
+use crate::calls::{Caller, FD_BYTES};
 use crate::signals::proc_high;
-use crate::table::*;
+use abi::Answer;
+use abi::layout::{command, file, global, kept_rows, kernel, kernel_errno as errno, over, proc, state, terminal};
+use ground::at;
+use ground::lock::{Held, Locked};
+use ground::rows::*;
+use ground::table::*;
 
 const NONE: i32 = kernel::NONE;
 const WORD: u32 = 4;
 const COMMANDS: At = kernel::COMMAND_BASE as u32 * WORD;
-const TERMINALS: At = kernel::TERMINAL_BASE as u32 * WORD;
-/// What a child has from the process that it is a child of. All other fields begin as zero, or are set below.
-const FROM_PROCESS: [u32; 14] = [
-    proc::UMASK, proc::LAST_THREAD, proc::CAUGHT, proc::IGNORED, proc::NO_CHILD_WAIT, proc::NO_CHILD_STOP, proc::SESSION, proc::TERMINAL, proc::FILE_LIMIT,
-    proc::FILE_LIMIT_HARD, proc::UID, proc::GID, proc::GATEWAY, proc::PAGES,
-];
-
 /// The child's row, or a negative errno. It runs in the caller's own Worker until JavaScript moves it. `now` is when it begins.
 #[unsafe(no_mangle)]
-pub extern "C" fn fork(caller: u32, now: f64) -> i32 {
-    let Some(me) = Locked::begin(caller >> SLOT_BITS) else {
-        return NOT_HERE;
+pub extern "C" fn fork(caller: u32, now: f64) -> Answer {
+    let me = Caller::of(caller);
+    let Some(held) = Held::take(me.worker) else {
+        return Answer::BUSY;
     };
-    let slot = make_child(me, (caller & SLOT) as i32, now);
+    let slot = make_child(held.changes(), me, now);
     if slot < 0 {
-        me.give_up();
+        held.give_up();
     } else {
-        me.finish();
+        held.finish();
     }
-    slot
+    Answer(slot)
 }
 #[inline(always)]
-fn make_child(me: Locked, caller: i32, now: f64) -> i32 {
-    let own = process_row(caller as u32);
+fn make_child(me: Locked, caller: Caller, now: f64) -> i32 {
+    let (own, from) = (caller.thread, caller.process);
     let parent = get(own + proc::HOME);
-    let from = process_row(parent as u32);
     let slot = free_slot(get(from + proc::IS_PAGE) != 0);
-    if slot == NONE || is_at_limit() {
+    // Whoever is told to end gets no child any more, as on Linux. A child would outlive the signal that was for its parent.
+    if slot == NONE || get(own + proc::KILL) != 0 || is_at_limit() {
         return -errno::AGAIN;
     }
     // Nobody reads a free row until its state changes, so only that is written down for an undo.
-    let row = process_row(slot as u32);
+    let row = process_row(slot);
     let pid = new_pid(me);
     clear(row + WORD, row + proc::WAKE);
     clear(row + proc::WAKE + WORD, row + proc::FDS + get(row + proc::FD_HIGH) as u32 * FD_BYTES);
@@ -75,12 +70,15 @@ fn make_child(me: Locked, caller: i32, now: f64) -> i32 {
     be_born(parent, slot, now);
     slot
 }
+/// What a child has from the process that it is a child of. All other fields begin as zero, or are set in `make_child`.
 #[inline(always)]
 fn copy_fields(from: At, to: At) {
-    macro_rules! each {
-        ($($at:literal)+) => { $(put(to + const { FROM_PROCESS[$at] }, get(from + const { FROM_PROCESS[$at] }));)+ };
+    macro_rules! copy {
+        ($($field:ident)+) => { $(put(to + proc::$field, get(from + proc::$field));)+ };
     }
-    each!(0 1 2 3 4 5 6 7 8 9 10 11 12 13);
+    copy! {
+        UMASK LAST_THREAD CAUGHT IGNORED NO_CHILD_WAIT NO_CHILD_STOP SESSION TERMINAL FILE_LIMIT FILE_LIMIT_HARD UID GID GATEWAY PAGES
+    }
 }
 /// One more has an open file, as its number plus one, or 0 for none.
 #[inline(always)]
@@ -94,7 +92,7 @@ fn refer(me: Locked, file: i32) {
 fn free_slot(is_for_page: bool) -> i32 {
     let end = at::processes() as i32 - if is_for_page { 0 } else { kept_rows::PROCS };
     let is_free = |slot: &i32| {
-        let row = process_row(*slot as u32);
+        let row = process_row(*slot);
         get(row + proc::STATE) == state::FREE && get(row + proc::HELD_BY) == 0
     };
     (0..end).find(is_free).unwrap_or(NONE)
@@ -105,7 +103,7 @@ fn is_at_limit() -> bool {
         return true;
     }
     let limit = get(global::PROCESS_LIMIT);
-    limit != 0 && (0..proc_high()).filter(|&slot| is_program(process_row(slot as u32))).count() as i32 >= limit
+    limit != 0 && (0..proc_high()).filter(|&slot| is_program(process_row(slot))).count() as i32 >= limit
 }
 fn is_program(row: At) -> bool {
     let state = get(row + proc::STATE);
@@ -133,7 +131,7 @@ fn after(pid: i32) -> i32 {
 }
 #[inline(never)]
 fn is_pid_taken(pid: i32) -> bool {
-    (0..proc_high()).any(|slot| has_number(process_row(slot as u32), pid)) || is_in_foreground(pid)
+    (0..proc_high()).any(|slot| has_number(process_row(slot), pid)) || is_in_foreground(pid)
 }
 fn has_number(row: At, pid: i32) -> bool {
     // The leader of a session that lost its terminal still ends the group that was in its foreground.
@@ -142,7 +140,7 @@ fn has_number(row: At, pid: i32) -> bool {
 }
 /// A terminal keeps the group in its foreground also when all of that group have ended, until its session names another.
 fn is_in_foreground(group: i32) -> bool {
-    (0..kernel::MAX_TERMINALS as u32).map(|number| TERMINALS + number * terminal::WORDS).any(|row| get(row + terminal::STATE) != 0 && get(row + terminal::FOREGROUND) == group)
+    (0..kernel::MAX_TERMINALS).map(terminal_row).any(|row| get(row + terminal::STATE) != 0 && get(row + terminal::FOREGROUND) == group)
 }
 
 /// What `/proc` tells about it: a new process runs what its parent does, until `exec`. Readers take no lock, and the

@@ -11,7 +11,7 @@ export const GUESTS = process.env.LAB_GUESTS ?? `${CACHE}/joined-guests`
 /** Names of more test programs there, separated by commas. */
 export const ADDED_GUESTS = (process.env.LAB_ADDED_GUESTS ?? "").split(",").filter(Boolean)
 export const PROGRAMS = process.env.LAB_PROGRAMS ?? `${BUILT}/programs-all`
-/** The Rust core, as `core-rust/build.ts` made it. After a change to it or to the tables, `lab/core-rust/out` has the new one. */
+/** The Rust core, as `build-kernel.ts --tests` made it. */
 export const CORE_MODULES = process.env.LAB_CORE_MODULES ?? `${CACHE}/core-rust-ground`
 /** The modules of Python, from the release. */
 export const PYTHON_MODULES = process.env.LAB_PYTHON_MODULES ?? `${CACHE}/python-stdlib.tgz`

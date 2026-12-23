@@ -1,38 +1,28 @@
-//! Pipes: `pipe`, `read` and `write`, and closing an end. Bytes go through registers, 64 at a time, because this module does
-//! not see the memory of programs. So a read or a write has three parts: `*_begin` says where the bytes are, the part beside
-//! the program moves them, and `*_end` lets others see it. The lock stays taken in between, and no JavaScript runs there.
-use crate::area::Area;
-use crate::at;
-use crate::calls::{Caller, FD_BYTES, SLOT, file_row, process_row, uncovers};
+//! Pipes: `pipe`, `read` and `write`, and closing an end. Bytes go over the Worker's stage: `write` finds them there, and `read`
+//! leaves them there. They get from there into the ring and back while the lock is taken, in one step with the count that says
+//! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
+use crate::calls::{Caller, FD_BYTES, is_called};
 use crate::files::{FILE_HINT, fd_limit, free_row};
-use crate::layout::{access, file, file_kind, global, kept_rows, kernel, kernel_errno as errno, pipe, proc, store};
-use crate::locked::Locked;
-use crate::path::NOT_HERE;
-use crate::table::*;
-use core::arch::wasm32::v128;
+use crate::held::{Opened, opened};
+use abi::layout::{access, area, fd_flag, file, file_kind, global, kept_rows, kernel, kernel_errno as errno, pipe, proc, step, store};
+use abi::{Answer, Reply};
+use ground::at;
+use ground::lock::{Held, Locked};
+use ground::rows::*;
+use ground::table::*;
 
 const NONE: i32 = kernel::NONE;
 const WORD: u32 = 4;
-const PIPES: At = kernel::PIPE_BASE as u32 * WORD;
-const BLOCKS: At = kernel::BLOCK_BASE as u32 * WORD;
-const NONBLOCK: i32 = 4;
 /// Block tags: 0 is free, then one per process, one per pipe.
 const PIPE_TAG: i32 = kernel::MOST_PROCS + 1;
 /// Lasting watches on a list, whose owner is JavaScript.
 const WATCHED: u32 = kernel::MASK_WORDS as u32 * WORD;
 const _: () = assert!(store::UNDO_PAIRS > 4 * kernel::MOST_PIPES);
+const _: () = assert!(area::STAGE_BYTES >= kernel::PIPE_BUF as u32);
 
-#[inline(always)]
-fn pipe_row(number: i32) -> At {
-    PIPES + (number as u32 & (kernel::MOST_PIPES as u32 - 1)) * pipe::WORDS
-}
 #[inline(always)]
 fn held(row: At) -> i32 {
     get(row + pipe::HEAD).wrapping_sub(get(row + pipe::TAIL))
-}
-#[inline(always)]
-pub fn block_row(block: i32) -> At {
-    BLOCKS + block as u32 * WORD
 }
 /// Where the bytes of a pipe begin.
 #[inline(always)]
@@ -42,11 +32,7 @@ fn ring(number: i32) -> At {
 }
 #[inline(always)]
 fn small_ring(number: i32) -> At {
-    at::rings() + number as u32 * kernel::SMALL_PIPE_BYTES as u32
-}
-#[inline(always)]
-fn block_at(block: i32) -> At {
-    at::block_bytes() + block as u32 * kernel::BLOCK_BYTES as u32
+    at::rings() + (number as u32 & (kernel::MOST_PIPES as u32 - 1)) * kernel::SMALL_PIPE_BYTES as u32
 }
 /// Whether something outside this module wants to hear of a list.
 #[inline(always)]
@@ -69,193 +55,142 @@ pub fn wake_waiters(me: Locked, list: At) {
         }
     }
 }
-/// Put the caller on a list, and answer its wake word as it is now. Whoever wakes it from here on changes that.
+/// Puts the caller on a list, and answers its wake word as it is now. Whoever wakes it from here on changes that.
 #[inline(always)]
-pub fn wait_on(me: Locked, slot: i32, list: At) -> i32 {
+pub fn wait_on(me: Locked, slot: i32, list: At) -> u32 {
     let word = list + (slot as u32 >> 5) * WORD;
     me.set(word, get(word) | 1 << (slot & 31));
-    load(process_row(slot as u32) + proc::WAKE)
+    load(process_row(slot) + proc::WAKE) as u32
+}
+/// Another thread may close the descriptor while this one waits. TypeScript holds the open file for that.
+#[inline(always)]
+pub fn may_wait(me: Caller) -> bool {
+    !me.has_threads() && me.thread == me.process
 }
 
 // Reading and writing
 
-/// What a part of a read or a write begins with. The first two are results of every call that can wait.
-pub struct Out(At);
-impl Out {
-    #[inline(always)]
-    pub fn of(me: Caller) -> Out {
-        Out(Area::of(me.worker).out())
-    }
-    /// How many bytes, or a negative answer. After `WOULD_BLOCK`, `seen` is the wake word to wait for.
-    #[inline(always)]
-    pub fn says(self, answer: i32, seen: i32) -> At {
-        put(self.0, answer);
-        put(self.0 + WORD, seen);
-        self.0
-    }
-    /// `count` bytes from `position` on: where they are, how many come before the ring ends, and where it begins.
-    #[inline(always)]
-    fn bytes(self, number: i32, position: i32, count: i32) -> At {
-        let size = get(pipe_row(number) + pipe::BYTES);
-        let from = position & (size - 1);
-        let base = ring(number);
-        put(self.0 + 2 * WORD, count.min(size - from));
-        put(self.0 + 3 * WORD, base as i32);
-        self.says(count, base as i32 + from)
-    }
-}
-/// The pipe behind a descriptor that is this end of one, open for this.
-#[derive(Clone, Copy)]
-struct End {
-    number: i32,
-    row: At,
-    is_nonblocking: bool,
+/// The pipe behind an open file that is this end of one, open for this. Anything else is not for here.
+#[inline(always)]
+fn end_of(open: Opened, kind: i32, access: i32) -> Option<i32> {
+    let is_end = get(open.row + file::KIND) == kind && open.flags & kernel::FILE_PATH_ONLY == 0 && open.flags >> kernel::FILE_ACCESS & access != 0;
+    let number = get(open.row + file::OBJECT);
+    if is_end && !is_watched(pipe_row(number)) { Some(number) } else { None }
 }
 #[inline(always)]
-fn end_of(me: Caller, fd: i32, kind: i32, access: i32) -> Option<End> {
-    let word = me.descriptor(fd);
-    if word == 0 {
-        return None;
-    }
-    let row = file_row((word & kernel::FD_FILE) - 1);
-    let flags = get(row + file::FLAGS);
-    if get(row + file::KIND) != kind || flags & kernel::FILE_PATH_ONLY != 0 || flags >> kernel::FILE_ACCESS & access == 0 {
-        return None;
-    }
-    let number = get(row + file::OBJECT);
-    let is_nonblocking = flags & NONBLOCK != 0;
-    Some(End { number, row: pipe_row(number), is_nonblocking })
+fn is_nonblocking(open: Opened) -> bool {
+    open.flags & fd_flag::NONBLOCK != 0
 }
-/// A signal is due, and its handler comes first. Or the process has other threads: one may close the descriptor while this one
-/// waits, and TypeScript holds the open file for that.
+/// `count` bytes at `position` of the stream, from the ring to `stage` or the other way.
 #[inline(always)]
-pub fn is_for_typescript(me: Caller) -> bool {
-    uncovers(me, get(me.thread + proc::BLOCKED))
-}
-#[inline(always)]
-pub fn may_wait(me: Caller) -> bool {
-    get(me.process + proc::THREADS) == 0 && me.thread == me.process
+fn carry_ring(number: i32, position: i32, count: u32, stage: At, is_out: bool) {
+    let from = position as u32 & (get(pipe_row(number) + pipe::BYTES) as u32 - 1);
+    let first = count.min(get(pipe_row(number) + pipe::BYTES) as u32 - from);
+    let ring = ring(number);
+    if is_out {
+        carry(ring + from, stage, first);
+        carry(ring, stage + first, count - first);
+    } else {
+        carry(stage, ring + from, first);
+        carry(stage + first, ring, count - first);
+    }
 }
 
-#[unsafe(no_mangle)]
-pub extern "C" fn read_begin(caller: u32, fd: i32, bytes: i32) -> At {
-    let me = Caller::of(caller);
-    let out = Out::of(me);
-    if let Some(answer) = crate::reads::kind(me, fd) {
-        return out.says(answer, 0);
-    }
-    let Some(locked) = Locked::begin(me.worker) else {
-        return out.says(NOT_HERE, 0);
+/// Up to `bytes` onto the stage. They are out of the pipe then, and belong to the caller. A call that has some already does not
+/// wait for more.
+#[inline(always)]
+pub fn read(me: Caller, fd: i32, bytes: u32, how: u32) -> Reply {
+    let Some(held) = Held::take(me.worker) else {
+        return Reply::only(Answer::BUSY);
     };
-    let Some(end) = end_of(me, fd, file_kind::PIPE_READ, access::READ).filter(|end| !is_for_typescript(me) && !is_watched(end.row)) else {
-        locked.give_up();
-        return out.says(NOT_HERE, 0);
-    };
-    let held = held(end.row);
-    if held > 0 {
-        return out.bytes(end.number, get(end.row + pipe::TAIL), held.min(bytes));
-    }
-    if get(end.row + pipe::WRITERS) == 0 || end.is_nonblocking || !may_wait(me) {
-        let is_over = get(end.row + pipe::WRITERS) == 0;
-        locked.give_up();
-        let cannot = if end.is_nonblocking { -errno::AGAIN } else { NOT_HERE };
-        return out.says(if is_over { 0 } else { cannot }, 0);
-    }
-    let seen = wait_on(locked, (caller & SLOT) as i32, end.row + pipe::READ_WAIT);
-    locked.finish();
-    out.says(kernel::WOULD_BLOCK, seen)
+    let reply = read_locked(held.changes(), me, fd, bytes, how);
+    held.finish();
+    reply
 }
-/// The bytes are out. `fd` and the lock are as they were.
-#[unsafe(no_mangle)]
-pub extern "C" fn read_end(caller: u32, fd: i32, count: i32) {
-    let me = Caller::of(caller);
-    let locked = Locked { worker: me.worker };
-    let Some(end) = end_of(me, fd, file_kind::PIPE_READ, access::READ) else {
-        return locked.give_up();
+#[inline(always)]
+fn read_locked(locked: Locked, me: Caller, fd: i32, bytes: u32, how: u32) -> Reply {
+    let open = opened(me, fd, how);
+    let Some(number) = end_of(open, file_kind::PIPE_READ, access::READ).filter(|_| !is_called(me)) else {
+        return Reply::only(Answer::NOT_HERE);
     };
-    let before = held(end.row);
-    let size = get(end.row + pipe::BYTES);
-    locked.add(end.row + pipe::TAIL, count);
-    let need = get(end.row + pipe::NEED);
+    let row = pipe_row(number);
+    let there = held(row) as u32;
+    if there == 0 {
+        let is_over = get(row + pipe::WRITERS) == 0 || how & step::LATER != 0;
+        return if is_over { Reply::count(0) } else { wait_or_not(locked, me, open, row + pipe::READ_WAIT) };
+    }
+    let count = there.min(bytes).min(area::STAGE_BYTES);
+    carry_ring(number, get(row + pipe::TAIL), count, me.area().stage(), true);
+    open.keep(locked, me, how);
+    locked.add(row + pipe::TAIL, count as i32);
+    let room = get(row + pipe::BYTES) - there as i32;
+    let need = get(row + pipe::NEED);
     // Only when it was too little before. Whoever watches for changes hears of each one once.
-    if need != 0 && size - before < need && size - before + count >= need {
-        locked.set(end.row + pipe::NEED, 0);
-        wake_waiters(locked, end.row + pipe::WRITE_WAIT);
+    if need != 0 && room < need && room + count as i32 >= need {
+        locked.set(row + pipe::NEED, 0);
+        wake_waiters(locked, row + pipe::WRITE_WAIT);
     }
-    locked.finish();
+    Reply::count(count)
+}
+#[inline(always)]
+fn wait_or_not(locked: Locked, me: Caller, open: Opened, list: At) -> Reply {
+    if is_nonblocking(open) {
+        return Reply::error(errno::AGAIN);
+    }
+    if !may_wait(me) {
+        return Reply::only(Answer::NOT_HERE);
+    }
+    Reply::with(Answer::NOT_YET, wait_on(locked, me.slot, list))
 }
 
-/// `bytes` is not 0. A write of up to `PIPE_BUF` goes in whole or not at all.
+/// The first `bytes` of the stage go into the pipe, or as many as there is room for. `WHOLE` says that it has to be all or none.
 #[unsafe(no_mangle)]
-pub extern "C" fn write_begin(caller: u32, fd: i32, bytes: i32) -> At {
+pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
     let me = Caller::of(caller);
-    let out = Out::of(me);
-    let Some(locked) = Locked::begin(me.worker) else {
-        return out.says(NOT_HERE, 0);
+    let Some(held) = Held::take(me.worker) else {
+        return Reply::only(Answer::BUSY);
     };
-    let Some(end) = end_of(me, fd, file_kind::PIPE_WRITE, access::WRITE).filter(|end| !is_for_typescript(me) && !is_watched(end.row)) else {
-        locked.give_up();
-        return out.says(NOT_HERE, 0);
+    let reply = write_locked(held.changes(), me, fd, bytes.min(area::STAGE_BYTES), how);
+    held.finish();
+    reply
+}
+#[inline(always)]
+fn write_locked(locked: Locked, me: Caller, fd: i32, bytes: u32, how: u32) -> Reply {
+    let open = opened(me, fd, how);
+    let Some(number) = end_of(open, file_kind::PIPE_WRITE, access::WRITE).filter(|_| !is_called(me)) else {
+        return Reply::only(Answer::NOT_HERE);
     };
-    if get(end.row + pipe::READERS) == 0 {
-        locked.give_up();
-        return out.says(-errno::PIPE, 0);
+    let row = pipe_row(number);
+    if get(row + pipe::READERS) == 0 {
+        return Reply::error(errno::PIPE);
     }
-    let held = held(end.row);
-    if bytes > get(end.row + pipe::BYTES) - held {
-        grow(locked, end.number);
+    let there = held(row);
+    if bytes as i32 > get(row + pipe::BYTES) - there {
+        grow(locked, number);
     }
-    let room = get(end.row + pipe::BYTES) - held;
-    if room > 0 && (bytes > kernel::PIPE_BUF || room >= bytes) {
-        return out.bytes(end.number, get(end.row + pipe::HEAD), room.min(bytes));
+    let room = (get(row + pipe::BYTES) - there) as u32;
+    let least = if how & step::WHOLE != 0 { bytes } else { 1 };
+    if room < least {
+        let reply = wait_or_not(locked, me, open, row + pipe::WRITE_WAIT);
+        if reply.answer() == Answer::NOT_YET {
+            ask_for_room(locked, row, bytes.min(kernel::PIPE_BUF as u32) as i32);
+        }
+        return reply;
     }
-    if end.is_nonblocking || !may_wait(me) {
-        locked.finish();
-        return out.says(if end.is_nonblocking { -errno::AGAIN } else { NOT_HERE }, 0);
-    }
-    let least = bytes.min(kernel::PIPE_BUF);
-    let need = get(end.row + pipe::NEED);
+    let count = room.min(bytes);
+    carry_ring(number, get(row + pipe::HEAD), count, me.area().stage(), false);
+    open.keep(locked, me, how);
+    locked.add(row + pipe::HEAD, count as i32);
+    wake_waiters(locked, row + pipe::READ_WAIT);
+    Reply::count(count)
+}
+/// Readers wake the writers once there is so much room.
+#[inline(always)]
+fn ask_for_room(locked: Locked, row: At, least: i32) {
+    let need = get(row + pipe::NEED);
     if need == 0 || least < need {
-        locked.set(end.row + pipe::NEED, least);
+        locked.set(row + pipe::NEED, least);
     }
-    let seen = wait_on(locked, (caller & SLOT) as i32, end.row + pipe::WRITE_WAIT);
-    locked.finish();
-    out.says(kernel::WOULD_BLOCK, seen)
-}
-/// The bytes are in, behind what others can read yet.
-#[unsafe(no_mangle)]
-pub extern "C" fn write_end(caller: u32, fd: i32, count: i32) {
-    let me = Caller::of(caller);
-    let locked = Locked { worker: me.worker };
-    let Some(end) = end_of(me, fd, file_kind::PIPE_WRITE, access::WRITE) else {
-        return locked.give_up();
-    };
-    locked.add(end.row + pipe::HEAD, count);
-    wake_waiters(locked, end.row + pipe::READ_WAIT);
-    locked.finish();
-}
-/// 64 bytes into a ring. The part beside a program asks only for places that `write` has told it.
-#[unsafe(no_mangle)]
-pub extern "C" fn store_bytes(to: At, a: v128, b: v128, c: v128, d: v128) {
-    put_vector(to, a);
-    put_vector(to + 16, b);
-    put_vector(to + 32, c);
-    put_vector(to + 48, d);
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn store_long(to: At, value: u64) {
-    put_long(to, value);
-}
-/// Fewer than 8 bytes, and not one more: what follows may not have been read yet.
-#[unsafe(no_mangle)]
-pub extern "C" fn store_part(to: At, bytes: u32, value: u64) {
-    for index in 0..bytes & 7 {
-        put_byte(to + index, (value >> (index * 8)) as u8);
-    }
-}
-#[unsafe(no_mangle)]
-pub extern "C" fn take_long(from: At) -> u64 {
-    get_long(from)
 }
 
 // Room
@@ -331,19 +266,18 @@ fn take_back(me: Locked) -> bool {
 const CLOSES_WITH_EXEC: i32 = 1;
 /// The reading descriptor, and the writing one above it, or a negative answer.
 #[unsafe(no_mangle)]
-pub extern "C" fn pipe(caller: u32, flags: i32) -> i32 {
+pub extern "C" fn pipe(caller: u32, flags: i32) -> Answer {
     let me = Caller::of(caller);
-    let Some(locked) = Locked::begin(me.worker) else {
-        return NOT_HERE;
+    let Some(held) = Held::take(me.worker) else {
+        return Answer::BUSY;
     };
-    let answer = make(locked, me, if flags & CLOSES_WITH_EXEC != 0 { kernel::FD_CLOEXEC } else { 0 });
+    let answer = make(held.changes(), me, if flags & CLOSES_WITH_EXEC != 0 { kernel::FD_CLOEXEC } else { 0 });
     if answer < 0 {
-        locked.undo();
-        locked.give_up();
+        held.give_up();
     } else {
-        locked.finish();
+        held.finish();
     }
-    answer
+    Answer(answer)
 }
 #[inline(always)]
 fn make(me: Locked, caller: Caller, flags: i32) -> i32 {

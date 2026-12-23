@@ -1,5 +1,8 @@
 /** The Rust module in one Worker, and the small module beside each program that calls it. */
-import type { KernelLayout } from "../combined/kernel/memory.ts"
+import type { KernelLayout } from "../../../../lab/combined/kernel/memory.ts"
+import { TABLES_VERSION } from "../tables-version.ts"
+import { AREA } from "./area.ts"
+import { Answer, Caller } from "./shared-numbers.ts"
 import { addressesOf, areaOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
@@ -27,14 +30,13 @@ export type Imports = Record<string, Record<string, WebAssembly.ImportValue>>
 
 /** The part beside one instance of a program. */
 export class Beside {
-  constructor(private readonly current: WebAssembly.Global<"i32">, private readonly worker: number) {}
+  constructor(private readonly current: WebAssembly.Global<"i32">, private readonly core: RustCore) {}
   /** From now on this process calls. Nothing that a program can reach sets it. */
   enter(slot: number): void {
-    this.current.value = slot | (this.worker << WORKER_SHIFT)
+    this.current.value = this.core.caller(slot)
   }
 }
-const WORKER_SHIFT = 16
-/** What programs import, by module, and what the part beside them answers. */
+/** Only what the part beside programs offers is put in place of an import, by the module that programs get it from. */
 const CALLS: Readonly<Record<string, readonly string[]>> = {
   wasi_snapshot_preview1: ["path_open", "fd_close", "fd_read", "fd_write"],
   runtime_fs: ["path_open_mode", "path_filestat_ext"],
@@ -52,26 +54,36 @@ export interface Around {
   readonly onWake?: ((slot: number) => void) | undefined
   /** The page has left something for whoever has the lock next. */
   readonly mutex: { readonly onDropped?: (() => void) | undefined; readonly holder?: number }
+  /**
+   * Takes the lock as TypeScript does and gives it back: it waits for the lock, undoes what an earlier call of this Worker left
+   * half done, and throws in a Worker that was told to stop.
+   */
+  update(change: () => void): void
 }
 interface KernelExports {
   fork(caller: number, now: number): number
   end(caller: number, status: number): number
+  version(): number
 }
-/** What the module answers when TypeScript has to do it, with nothing changed. */
-export const NOT_HERE = -(2 ** 31)
+const nothing = (): void => {}
 
 export class RustCore {
   /** What the module offers. Programs reach only what the part beside them passes on. */
   readonly kernel: WebAssembly.Exports
   readonly worker: number
+  /** Where this Worker's calls put bytes on their way between a program and the tables. */
+  private readonly stage: Uint8Array
   /** `sim` is what the build for tests imports too. */
   constructor(private readonly modules: CoreModules, public around: Around, sim: Imports = {}) {
     const { at, worker } = around
     this.worker = worker
     // An earlier Worker with this number may have been ended while it wrote down a path.
-    areaOf(modules.tables, at, worker).fill(0)
+    const area = areaOf(modules.tables, at, worker).fill(0)
+    this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
     const host = { now: () => this.now(), woken: (slot: number) => this.woken(slot), notes: () => this.notes() }
     this.kernel = new WebAssembly.Instance(modules.kernel, { kernel: { memory: modules.tables }, at: addressesOf(modules.tables, at), host, ...sim }).exports
+    // One from another build, such as an old one in a cache, would write into the wrong words.
+    if (this.calls.version() !== TABLES_VERSION) throw new Error("the kernel's module was built for other tables")
   }
   protected now(): number {
     return Date.now()
@@ -86,16 +98,45 @@ export class RustCore {
     return this.kernel as unknown as KernelExports
   }
   caller(slot: number): number {
-    return slot | (this.worker << WORKER_SHIFT)
+    return slot | (this.worker << Caller.SLOT_BITS)
+  }
+  /** Waits until the lock was free once. */
+  waitForLock(): void {
+    this.around.update(nothing)
+  }
+  /** Makes a call again until it has got the lock. `undefined` when TypeScript has to do it, with nothing changed. */
+  private onceFree(call: () => number): number | undefined {
+    for (;;) {
+      const answer = call()
+      if (answer === Answer.NOT_HERE) return undefined
+      if (answer !== Answer.BUSY) return answer
+      this.waitForLock()
+    }
   }
   /** The child's row or a negative errno, or `undefined` when TypeScript has to do it. */
   fork(caller: number): number | undefined {
-    const slot = this.calls.fork(this.caller(caller), performance.timeOrigin + performance.now())
-    return slot === NOT_HERE ? undefined : slot
+    return this.onceFree(() => this.calls.fork(this.caller(caller), performance.timeOrigin + performance.now()))
   }
   /** False when TypeScript has to do it. */
   end(slot: number, status: number): boolean {
-    return this.calls.end(this.caller(slot), status) !== NOT_HERE
+    return this.onceFree(() => this.calls.end(this.caller(slot), status)) !== undefined
+  }
+  /**
+   * Copies between the stage and a program's memory, for calls that move much. Nobody has the lock then. The part beside the
+   * program has looked that the bytes are in the memory, and the stage ends where it ends.
+   */
+  private copies(memory: WebAssembly.Memory): Imports[string] {
+    const { stage } = this
+    let program = new Uint8Array(memory.buffer)
+    // A memory that has grown has another buffer. The old one is empty then, or when threads share it, shorter.
+    const bytesAt = (at: number, bytes: number): Uint8Array => {
+      const from = at >>> 0
+      if (from + bytes > program.length) program = new Uint8Array(memory.buffer)
+      return program.subarray(from, from + bytes)
+    }
+    const fill = (from: number, offset: number, bytes: number): void => stage.set(bytesAt(from, bytes), offset)
+    const empty = (offset: number, to: number, bytes: number): void => bytesAt(to, bytes).set(stage.subarray(offset, offset + bytes))
+    return { fill: fill as WebAssembly.ImportValue, empty: empty as WebAssembly.ImportValue }
   }
   /** What the part beside a program imports for a test. */
   protected test(_memory: WebAssembly.Memory): Imports {
@@ -108,12 +149,20 @@ export class RustCore {
   beside(memory: WebAssembly.Memory, imports: WebAssembly.Imports, budget: WebAssembly.Global, waits: Waits): Beside {
     const own = imports as Imports
     const wanted = Object.entries(CALLS).flatMap(([module, names]) => names.map((name) => ({ from: own[module], name })))
-    const slow: Record<string, WebAssembly.ImportValue> = { ...waits }
+    const slow: Record<string, WebAssembly.ImportValue> = {}
     for (const { from, name } of wanted) slow[name] = from?.[name] ?? missing
     const isShared = memory.buffer instanceof SharedArrayBuffer
-    const { exports } = new WebAssembly.Instance(isShared ? this.modules.sharedBridge : this.modules.bridge, { program: { memory }, kernel: this.kernel, slow, turns: { budget }, ...this.test(memory) })
+    const { exports } = new WebAssembly.Instance(isShared ? this.modules.sharedBridge : this.modules.bridge, {
+      program: { memory },
+      kernel: this.kernel,
+      stage: this.copies(memory),
+      host: waits,
+      slow,
+      turns: { budget },
+      ...this.test(memory),
+    })
     for (const { from, name } of wanted) if (from?.[name]) from[name] = exports[name]!
     const { current } = exports as unknown as BridgeExports
-    return new Beside(current, this.worker)
+    return new Beside(current, this)
   }
 }

@@ -14,8 +14,7 @@ pub mod area;
 pub mod at;
 pub mod change;
 pub mod host;
-#[allow(dead_code)]
-pub mod layout;
+
 pub mod lock;
 pub mod rows;
 pub mod table;
@@ -23,3 +22,4 @@ pub mod text;
 pub mod undo;
 
 pub use waffle_kernel_abi as abi;
+pub use waffle_kernel_abi::layout;

@@ -9,7 +9,8 @@
  *
  * A number that only the core uses, such as how often it tries something, stays in Rust.
  */
-import { AREA, KEPT } from "../../../lab/core-rust/area.ts"
+import { AREA, KEPT } from "../kernel/core/area.ts"
+import { Answer, Caller, Step } from "../kernel/core/shared-numbers.ts"
 import { LIBC_CANCEL } from "../../../lab/combined/calls.ts"
 import {
   DupFlag,
@@ -203,6 +204,12 @@ const program: readonly Numbers[] = [
     LIBC_CANCEL,
   }),
 ]
-const core: readonly Numbers[] = [unsigned("area", AREA), fields("kept", KEPT)]
+const core: readonly Numbers[] = [
+  values("answer", Answer),
+  unsigned("caller", Caller),
+  unsigned("step", Step),
+  unsigned("area", AREA),
+  fields("kept", KEPT),
+]
 
 export const NUMBERS: readonly Numbers[] = processes.concat(files, features, program, core)

@@ -1,0 +1,108 @@
+/** A program without code: a test makes its calls and looks into its memory. */
+import type { Calls } from "../../../kernel/abi/calls.ts"
+import { parkPlacement } from "../../../kernel/abi/placement.ts"
+import { Whence } from "../../../kernel/abi/wire.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
+import type { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { makePlace, type Place } from "../../../../../lab/combined/program.ts"
+import type { Task } from "../../../../../lab/combined/task.ts"
+
+const WASI = "wasi_snapshot_preview1"
+const PROC = "runtime_proc"
+const WANTED = [
+  [WASI, "fd_read"],
+  [WASI, "fd_write"],
+  [WASI, "fd_seek"],
+  [PROC, "pipe2"],
+  [PROC, "waitid"],
+] as const
+const PAGE = 65536
+/** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
+const LIST = 0
+const OUT = 256
+const SEEK_OUT = 264
+const COUNT_UNTOUCHED = 0xdead
+export const BUFFER = 4096
+const PIECE_BYTES = 8
+/** An address and a length. */
+export type Piece = readonly [at: number, bytes: number]
+
+/** What a test throws where a program would sleep. Nothing else may come out of a call. */
+export class Asleep extends Error {}
+
+export class Program {
+  readonly place: Place
+  /** Runs where the program would sleep. The call goes on when it returns. */
+  onPark: () => void = () => {
+    throw new Asleep("it waits")
+  }
+  constructor(
+    readonly h: Hand,
+    pages = 4,
+    shared?: WebAssembly.Memory,
+  ) {
+    const { world } = h
+    const placement = parkPlacement(world.calls as Calls<Task>, () => this.onPark())
+    const wanted = WANTED.map(([module, name]) => ({ module, name }))
+    const outside = { initial: pages, maximum: pages }
+    const core = world.kernel.core as RustCore | undefined
+    this.place = makePlace({ wanted, outside }, world.calls, placement, core, shared)
+    this.place.guest.bind(this.place.memory!)
+  }
+  get view(): DataView {
+    return new DataView(this.place.memory!.buffer)
+  }
+  get bytes(): Uint8Array {
+    return new Uint8Array(this.place.memory!.buffer)
+  }
+  fill(byte: number, bytes = PAGE): void {
+    this.bytes.fill(byte, BUFFER, BUFFER + bytes)
+  }
+  /** The list that the next `read` and `write` get. */
+  list(...pieces: readonly Piece[]): void {
+    pieces.forEach(([at, bytes], index) => {
+      this.view.setUint32(LIST + index * PIECE_BYTES, at, true)
+      this.view.setUint32(LIST + index * PIECE_BYTES + 4, bytes, true)
+    })
+    this.pieces = pieces.length
+  }
+  private pieces = 0
+  /** How many bytes the last call moved, or `undefined` when it did not say. */
+  get moved(): number | undefined {
+    const count = this.view.getUint32(OUT, true)
+    return count === COUNT_UNTOUCHED ? undefined : count
+  }
+  /** `undefined` when the program would sleep. */
+  private call(module: string, name: string, ...args: (number | bigint)[]): number | undefined {
+    this.place.seat.proc = this.h.task
+    this.place.beside?.enter(this.h.task.slot)
+    this.view.setUint32(OUT, COUNT_UNTOUCHED, true)
+    const call = this.place.imports[module]![name] as unknown as (...args: (number | bigint)[]) => number
+    try {
+      return call(...args)
+    } catch (error) {
+      if (error instanceof Asleep) return undefined
+      throw error
+    }
+  }
+  pipe(flags = 0): number | undefined {
+    return this.call(PROC, "pipe2", OUT, flags)
+  }
+  read(fd: number): number | undefined {
+    return this.call(WASI, "fd_read", fd, LIST, this.pieces, OUT)
+  }
+  write(fd: number): number | undefined {
+    return this.call(WASI, "fd_write", fd, LIST, this.pieces, OUT)
+  }
+  /** Sets the position of a file. A function of its own, for loops that are timed. */
+  readonly seekTo = (fd: number, position: number): number | undefined =>
+    this.call(WASI, "fd_seek", fd, BigInt(position), Whence.SET, SEEK_OUT)
+  /** The same without a net around it, for a stack that is full. The task is the one that called last. */
+  get rawWrite(): (fd: number) => number {
+    const write = this.place.imports[WASI]!.fd_write as unknown as (...args: number[]) => number
+    return (fd) => write(fd, LIST, this.pieces, OUT)
+  }
+  waitid(kind: number, id: number, options: number): number | undefined {
+    return this.call(PROC, "waitid", kind, id, options, OUT)
+  }
+}

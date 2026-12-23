@@ -2,18 +2,18 @@
 import { BLOCK, GONE } from "../abi/calls.ts"
 import { type Placement, Restart, type Seat } from "../abi/placement.ts"
 import { EINTR } from "../abi/wire.ts"
-import type { CombinedCalls } from "../combined/calls.ts"
-import type { Task } from "../combined/task.ts"
+import type { CombinedCalls } from "../../../../lab/combined/calls.ts"
+import type { Task } from "../../../../lab/combined/task.ts"
 
-/** Imports of the module beside a program, see `slow` in `bridge/src/lib.rs`. A type and no interface, because it is spread into a record. */
-export type Waits = Readonly<Record<"wait" | "wait_for_child" | "broken_pipe" | "progress", WebAssembly.ImportValue>>
+/** Imports of the module beside a program, see `host` in `crates/kernel/bridge/src/lib.rs`. */
+export type Waits = Readonly<Record<"wait" | "wait_for_rest" | "wait_for_child" | "wait_for_lock" | "let_go" | "broken_pipe" | "progress", WebAssembly.ImportValue>>
 
 const HAS_WAITED = 1
 export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Placement<Task>): Waits {
-  const wait = (forChild: boolean): WebAssembly.ImportValue =>
+  const wait = (forChild: boolean, restart: Restart): WebAssembly.ImportValue =>
     placement.blocking(seat, {
       arity: 1,
-      restart: Restart.SYS,
+      restart,
       interrupted: () => EINTR,
       // Asked first, it has to wait. Asked again, the wait is over, and the program makes its call once more.
       call: (seen) => {
@@ -30,8 +30,12 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     return result === GONE ? GONE : -result
   }
   return {
-    wait: wait(false),
-    wait_for_child: wait(true),
+    wait: wait(false, Restart.SYS),
+    // Once a part is done, the call ends with that part when a handler has run, whatever SA_RESTART says.
+    wait_for_rest: wait(false, Restart.NOHAND),
+    wait_for_child: wait(true, Restart.SYS),
+    wait_for_lock: (() => calls.kernel.update(() => {})) as WebAssembly.ImportValue,
+    let_go: (() => calls.kernel.releaseFiles(seat.proc.slot)) as WebAssembly.ImportValue,
     broken_pipe: placement.blocking(seat, { arity: 0, restart: Restart.NOINTR, interrupted: () => EINTR, call: brokenPipe }),
     progress: ((bytes: number) => void (seat.progress = bytes)) as WebAssembly.ImportValue,
   }
