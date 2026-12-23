@@ -356,8 +356,7 @@ export class SharedDisk {
   /** As `makeSure`, but nothing is refused as long as something only waits to be free. It flushes no more often than it has to. */
   private findRoom(): number {
     let errno = this.makeSure()
-    while (errno !== 0 && this.isWaitingForRoom && this.flushAgain())
-      errno = this.makeSure()
+    while (errno !== 0 && this.isWaitingForRoom && this.flushAgain()) errno = this.makeSure()
     return errno
   }
   /** Flush until every block that is held back can be used again. */
