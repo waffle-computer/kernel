@@ -511,8 +511,7 @@ async function tryEnd(
     await judge.kernel.recover(WORKER)
     // Once the first process has ended, the page ends whoever hasn't been told, again and again. From the second time on nothing changes.
     const times = live.kernel[G.Over] === 0 ? 0 : 2
-    for (let time = 0; time < times; time++)
-      judge.kernel.update(() => endEverybody(judge.kernel))
+    for (let time = 0; time < times; time++) judge.kernel.update(() => endEverybody(judge.kernel))
     return comparable(live)
   }
   restore(live, before)

@@ -18,7 +18,7 @@
 /* The first thread leaves only between two of these. */
 #define BUSY_BYTES (1 << 26)
 /* For what must come. Only a wrong answer takes this long. */
-#define PATIENCE_MS 4000
+#define PATIENCE_MS 2000
 #define NOTHING 0
 #define LOST 90
 #define FAILED 91
@@ -105,7 +105,7 @@ static void *call_exec(void *number) {
     pthread_kill(pthread_self(), check->own);
   }
   write(STDOUT_FILENO, "x", 1);
-  execl(self, self, "next", (char *)number, (char *)NULL);
+  execlp(self, self, "next", (char *)number, (char *)NULL);
   _exit(FAILED);
 }
 static void wait_with_another_mask(void) {
@@ -148,7 +148,7 @@ static int run_once(int round, char *number) {
     dup2(ends[1], STDOUT_FILENO);
     close(ends[0]);
     close(ends[1]);
-    execl(self, self, "old", number, (char *)NULL);
+    execlp(self, self, "old", number, (char *)NULL);
     _exit(FAILED);
   }
   close(ends[1]);
@@ -184,6 +184,7 @@ int main(int count, char **arguments) {
       if (round) printf(", in round %d ", round);
       tell(result);
       first = result;
+      if (result == LOST) break;
     }
     printf("\n");
   }
