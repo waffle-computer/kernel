@@ -1,6 +1,6 @@
 import { BLOCK } from "./calls.ts"
 
-/** What the plain half of an import answers when the other half, which may wait, has to go on. */
+/** What the plain part of an import answers when the part that may wait has to go on. */
 export const SLOW = -0x10002
 
 const I32 = 0x7f
@@ -9,6 +9,7 @@ const LOCAL_TEE = 0x22
 const CALL = 0x10
 const PLAIN = 0
 const SUSPENDING = 1
+const KEEP = 2
 
 function signed(value: number): number[] {
   const bytes: number[] = []
@@ -53,6 +54,59 @@ const argumentsOf = (signature: string): number[] =>
   Array.from(signature).flatMap((letter, i) =>
     ARGUMENTS[letter]!.inner.length === 0 ? [] : [LOCAL_GET, i].concat(ARGUMENTS[letter]!.change),
   )
+
+function gateModule(signature: string): WebAssembly.Module {
+  const params = typesOf(signature)
+  const inner = innerOf(signature)
+  const result = params.length
+  const args = argumentsOf(signature)
+  const code = [1, 1, I32].concat(
+    args,
+    [CALL, PLAIN, LOCAL_TEE, result, 0x41],
+    signed(SLOW),
+    [0x47, 0x04, 0x40, LOCAL_GET, result, 0x0f, 0x0b],
+    args,
+    [CALL, KEEP, CALL, SUSPENDING, 0x0b],
+  )
+  const types = [4, 0x60, params.length].concat(
+    params,
+    [1, I32, 0x60, inner.length],
+    inner,
+    [1, I32, 0x60, 0, 1, I32, 0x60, inner.length],
+    inner,
+    [0],
+  )
+  return new WebAssembly.Module(
+    new Uint8Array(
+      [0, 0x61, 0x73, 0x6d, 1, 0, 0, 0].concat(
+        section(1, types),
+        section(2, [3, 1, 0x67, 1, 0x70, 0, 1, 1, 0x67, 1, 0x73, 0, 2, 1, 0x67, 1, 0x6b, 0, 3]),
+        section(3, [1, 0]),
+        section(7, [1, 1, 0x66, 0, 3]),
+        section(10, [1, code.length].concat(code)),
+      ),
+    ),
+  )
+}
+const gates = new Map<string, WebAssembly.Module>()
+type Call = (a: number, b: number, c: number, d: number, e: number) => number
+/**
+ * In front of a waiting import: `plain` is called first. Only when it answers `SLOW` does `keep` get the same arguments, and
+ * the result is that of `wait`, which has none. Every call goes through `plain`, so nothing for the wait belongs into it: an
+ * engine makes the function slower for it, also in calls that never wait.
+ */
+export function gate(
+  signature: string,
+  plain: Call,
+  keep: (...args: Parameters<Call>) => void,
+  wait: WebAssembly.ImportValue,
+): WebAssembly.ImportValue {
+  let module = gates.get(signature)
+  if (!module) gates.set(signature, (module = gateModule(signature)))
+  return new WebAssembly.Instance(module, {
+    g: { p: plain as WebAssembly.ImportValue, s: wait, k: keep as WebAssembly.ImportValue },
+  }).exports.f as WebAssembly.ImportValue
+}
 
 const REST = 1
 const IS_OVER = 2

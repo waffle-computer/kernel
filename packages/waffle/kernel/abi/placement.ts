@@ -1,5 +1,5 @@
 import { BLOCK, type Calls, type ExecRequest, GONE } from "./calls.ts"
-import { entrance, follow, meter, narrow, SLOW, wide, wrapped } from "./gate.ts"
+import { entrance, follow, gate, meter, narrow, SLOW, wide, wrapped } from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
 /** What to do with a call that a handled signal interrupted, as docs/host-abi.md names them. */
@@ -308,8 +308,8 @@ type Work = () => number | Promise<number>
 interface Waiter {
   /** A Wasm function without arguments. It does what was handed over last, and may suspend the program meanwhile. */
   readonly wait: WebAssembly.ImportValue
-  /** Leaves the rest of a call to `wait`, which has to be called as soon as the answer is there. */
-  handOver(work: Work): typeof SLOW
+  /** Leaves the rest of a call to `wait`, which has to be called next. */
+  handOver(work: Work): void
 }
 /**
  * The one suspending function of a Worker. Firefox takes 0.1 to 0.2 ms for each instance that imports one, also when it is
@@ -325,9 +325,8 @@ function newWaiter(): Waiter {
     handed = nothing
     return work()
   })
-  const handOver = (work: Work): typeof SLOW => {
+  const handOver = (work: Work): void => {
     handed = work
-    return SLOW
   }
   return { wait: wrapped("", suspending), handOver }
 }
@@ -355,7 +354,10 @@ export function jspiPlacement<P>(
     return made
   }
   function newRest(seat: Seat<P>, waits: SeldomWaits | undefined): WebAssembly.ImportValue {
-    const first = (result: number): number => waiter.handOver(() => leave(seat, waits, result))
+    const first = (result: number): number => {
+      waiter.handOver(() => leave(seat, waits, result))
+      return SLOW
+    }
     return follow("i", first, waiter.wait)
   }
   function leave(seat: Seat<P>, waits: SeldomWaits | undefined, result: number): Promise<number> {
@@ -393,34 +395,29 @@ export function jspiPlacement<P>(
       ),
     blocking(seat, spec) {
       const { call, quick } = spec
-      // Functions of their own, because an engine makes an object for the arguments that an inner function keeps, and would do
-      // so in each call that is done at once.
-      const finishLater = (
-        result: number,
-        a: number,
-        b: number,
-        c: number,
-        d: number,
-        e: number,
-      ): number => waiter.handOver(() => finish(seat, spec, result, a, b, c, d, e))
-      const wholeLater: SystemCall = (a, b, c, d, e) =>
-        waiter.handOver(() => whole(seat, spec, a, b, c, d, e))
+      const signature = signatureOf(spec)
+      if (quick)
+        return gate(
+          signature,
+          quick,
+          (a, b, c, d, e) => waiter.handOver(() => whole(seat, spec, a, b, c, d, e)),
+          waiter.wait,
+        )
+      // Nothing else runs in this Worker before what is left of the call takes it.
+      let first = 0
       const once: SystemCall = (a, b, c, d, e) => {
         const result = call(a, b, c, d, e)
         if (result === GONE) throw LEAVE
-        const { proc } = seat
-        if (result !== BLOCK && !calls.deliverable(proc) && !calls.spent(proc)) return result
-        return finishLater(result, a, b, c, d, e)
+        if (result !== BLOCK && !calls.deliverable(seat.proc) && !calls.spent(seat.proc))
+          return result
+        first = result
+        return SLOW
       }
-      const quickly =
-        (quick: SystemCall): SystemCall =>
-        (a, b, c, d, e) => {
-          const result = quick(a, b, c, d, e)
-          if (result !== SLOW) return result
-          return wholeLater(a, b, c, d, e)
-        }
-      const signature = signatureOf(spec)
-      return follow(signature, narrow(signature, quick ? quickly(quick) : once), waiter.wait)
+      const keep = (a: number, b: number, c: number, d: number, e: number): void => {
+        const result = first
+        waiter.handOver(() => finish(seat, spec, result, a, b, c, d, e))
+      }
+      return gate(signature, once, keep, waiter.wait)
     },
   }
 }
