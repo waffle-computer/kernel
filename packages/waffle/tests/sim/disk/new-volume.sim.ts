@@ -69,8 +69,7 @@ test(
   HANG_MS,
 )
 
-// This one is not in `known.ts`: no run goes on past it. When it fails because the text is not there any more, the volume is
-// repaired, and `repair.ts` says what to do.
+// This one is not in `known.ts`: no run goes on past it. When it fails, the volume is repaired, and `repair.ts` says what to do.
 test(
   "a new volume whose first root record had no flush when its tab ended opens only with the repair",
   async () => {
