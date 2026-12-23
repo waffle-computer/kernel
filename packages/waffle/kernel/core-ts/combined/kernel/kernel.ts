@@ -2020,6 +2020,17 @@ export class Kernel {
   ranIn(worker: number): number {
     return this.words[WORKER_BASE + worker * W.WORDS + W.Ran]!
   }
+  /**
+   * What to tell as the machine's idle time, in ticks. Programs run by the clock on the wall, so with more Workers than
+   * processors they can use more time than there was. Linux's idle time never goes back, and so this one stands still then.
+   */
+  idleTime(ticks: number): number {
+    for (;;) {
+      const told = Atomics.load(this.words, G.Idle)
+      if (told >>> 0 >= ticks) return told >>> 0
+      if (Atomics.compareExchange(this.words, G.Idle, told, ticks) === told) return ticks
+    }
+  }
   /** Says whether a thread runs code of its program. No lock: only the thread's own Worker writes it. */
   setRunning(slot: number, runs: boolean): void {
     Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)

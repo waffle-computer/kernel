@@ -102,6 +102,8 @@ export enum G {
   Marks = 67,
   /** Who cannot get a Wasm memory at the moment, a bit each: `OWNER_WORDS` words. */
   Starving = 68,
+  /** The longest idle time that `/proc` has told anybody, in ticks. */
+  Idle = 71,
   /** Who waits for the disk Worker. */
   DiskWait = 72,
   WORDS = DiskWait + LIST_WORDS,
