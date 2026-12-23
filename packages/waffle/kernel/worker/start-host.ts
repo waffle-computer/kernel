@@ -114,9 +114,13 @@ class Modules {
     private readonly programs: readonly PackedProgram[],
     private readonly urlOf: UrlOf,
   ) {}
+  /** One that failed is forgotten, so that whoever asks next tries again. */
   get(id: number): Promise<Compiled> {
-    let coming = this.coming.get(id)
-    if (!coming) this.coming.set(id, (coming = this.fetch(id)))
+    const known = this.coming.get(id)
+    if (known) return known
+    const coming = this.fetch(id)
+    this.coming.set(id, coming)
+    coming.catch(() => this.coming.delete(id))
     return coming
   }
   expect(id: number): (module: WebAssembly.Module) => void {
