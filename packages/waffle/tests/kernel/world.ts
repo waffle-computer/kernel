@@ -1,0 +1,545 @@
+/** A small kernel without programs, on which the five calls can be tried. */
+import { SLOW } from "../../kernel/abi/gate.ts"
+import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
+import { Guest } from "../../kernel/abi/wire.ts"
+import {
+  check,
+  DentryField as D,
+  END,
+  HandleField as H,
+  Head,
+  InodeField as I,
+  type Layout,
+  PAGE_WORDS,
+  PageField,
+  SharedStore,
+  ROOT_INO,
+  SOURCE_WORDS,
+  auditFiles,
+  CombinedCalls,
+  type Lifecycle,
+  Device,
+  Files,
+  Kernel,
+  COMMAND_BASE,
+  COMMAND_WORDS,
+  F,
+  FILE_BASE,
+  FileKind,
+  G,
+  I as Pipe,
+  MAX_FILES,
+  MAX_TERMINALS,
+  MODULE_BASE,
+  MOST_PROCS,
+  P,
+  PIPE_BASE,
+  PROC_BASE,
+  ProcState,
+  T,
+  TERMINAL_BASE,
+  WORD_BYTES,
+  WORKER_BASE,
+  STARTED_FIELDS,
+  type KernelLayout,
+  kernelLayout,
+  newMemory,
+  Task,
+  fiveCalls,
+  type FiveCalls,
+} from "./core.ts"
+import { SystemImage } from "../../kernel/late/system-image.ts"
+
+export const AT_CWD = -2
+/** The Worker whose calls are tried, and one that recovers what it leaves. */
+export const WORKER = 1
+export const OTHER = 2
+export interface User {
+  readonly uid: number
+  readonly gid: number
+}
+/** Root, the owner of `/home/u`, one of the same group, and a stranger. */
+export const USERS: readonly User[] = [
+  { uid: 0, gid: 0 },
+  { uid: 1000, gid: 100 },
+  { uid: 1001, gid: 100 },
+  { uid: 1002, gid: 200 },
+]
+export const LONG = "a-long-name-of-sixty-bytes-that-needs-more-than-one-slot-----"
+export const TOOL = new Uint8Array(5000).fill(7)
+const TOOL_ENTRY = {
+  name: "tool",
+  source: new Int32Array(SOURCE_WORDS).fill(1),
+  paths: ["/bin/tool"],
+  at: 0,
+  size: TOOL.length,
+}
+const CHAIN = 45
+const GUEST_PAGES = 1
+const CACHE_PAGES = 256
+/** So that comparing all tables takes less time. */
+const FEW_PROCESSES = 64
+
+export interface World {
+  readonly seat: Seat<Task>
+  readonly guest: Guest
+  readonly calls: CombinedCalls
+  readonly words: Int32Array
+  readonly at: KernelLayout
+  readonly kernel: Kernel
+  readonly files: SteppedFiles
+  readonly tasks: Task[]
+  readonly five: FiveCalls
+}
+
+/** Times are part of the tables, so the tests set the clock. */
+export const clock = { now: 1_700_000_000_000 }
+export function stopClock(): void {
+  Date.now = () => clock.now
+}
+
+export const idle: Lifecycle = {
+  exec: () => 0,
+  spawn: () => 0,
+  forkReserve: () => 0,
+  willFork: () => {},
+  spawnThread: () => 0,
+  cpuTime: () => 0,
+  tick: () => 0,
+  meteredCalls: 0,
+}
+function toolImage(): SystemImage {
+  const bytes = new SharedArrayBuffer(TOOL.length)
+  new Uint8Array(bytes).set(TOOL)
+  return new SystemImage({ entries: [TOOL_ENTRY], bytes })
+}
+
+const image = toolImage()
+
+/** Its store runs `step` around every change of a word, and `meanwhile` once before it takes the lock. */
+export class SteppedFiles extends Files {
+  step: () => void = () => {}
+  meanwhile: (() => void) | undefined
+  override begin(): void {
+    const { meanwhile } = this
+    this.meanwhile = undefined
+    meanwhile?.()
+    super.begin()
+  }
+  protected override set(address: number, value: number): void {
+    this.step()
+    super.set(address, value)
+    this.step()
+  }
+  protected override mark(count: number): void {
+    this.step()
+    super.mark(count)
+    this.step()
+  }
+  protected override letReadersInto(version: number): void {
+    this.step()
+    super.letReadersInto(version)
+    this.step()
+  }
+}
+/** What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change. */
+export function newWorker(
+  memory: SharedArrayBuffer,
+  at: KernelLayout,
+  worker: number,
+  tasks: Task[],
+  step?: () => void,
+): World {
+  const kernel = new Kernel(memory, at, worker)
+  const files = new SteppedFiles(memory, at, worker + 1)
+  if (step) {
+    files.step = step
+    kernel.chaos = step
+  }
+  const calls = new CombinedCalls(kernel, files, image, idle, step)
+  const guest = new Guest()
+  guest.bind(new WebAssembly.Memory({ initial: GUEST_PAGES }))
+  const seat = newSeat(tasks[0]!)
+  return {
+    seat,
+    guest,
+    calls,
+    at,
+    words: kernel.words,
+    kernel,
+    files,
+    tasks,
+    five: fiveCalls(calls, seat, guest),
+  }
+}
+/** `durable`: changes are noted for a disk Worker, though there is none. */
+export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
+  const at = kernelLayout({ pages, processes })
+  const memory = newMemory(at)
+  SharedStore.format(memory, at, durable)
+  const tasks: Task[] = []
+  const world = newWorker(memory, at, WORKER, tasks)
+  furnish(world.files)
+  for (const user of USERS) tasks.push(newTask(world.calls, user))
+  world.seat.proc = tasks[0]!
+  return world
+}
+
+export function newTask(calls: CombinedCalls, { uid, gid }: User): Task {
+  const { kernel } = calls
+  const slot = kernel.createHost(WORKER)
+  // The steps before may have moved or removed it.
+  if (calls.enter(slot, ROOT_INO, "/open") !== 0 && calls.enter(slot, ROOT_INO, "/") !== 0)
+    throw new Error("no directory to work in")
+  kernel.setProc(slot, P.Uid, uid)
+  // It stands for a program, which gets no more than one.
+  kernel.setProc(slot, P.IsPage, 0)
+  kernel.setProc(slot, P.Gid, gid)
+  return new Task(slot, kernel.proc(slot, P.Pid))
+}
+
+/** The mask as a program gets it: the quick way first. */
+export function maskIn(
+  { five, calls, seat, kernel }: World,
+  how: number,
+  set: number,
+  old: number,
+): number {
+  const first = five.quickMask(how, set, old)
+  if (first === SLOW) return five.mask(how, set, old)
+  if (calls.gone(seat.proc) || kernel.deliverable(seat.proc.slot))
+    throw new Error("the quick answer was not all there was to do")
+  return first
+}
+
+/** What furnishes a store, and also the model of one. */
+export type Furnished = Pick<
+  Files,
+  "actFor" | "makeDirs" | "device" | "imageFile" | "putNow" | "symlink" | "chown" | "chmod"
+>
+export function furnish(files: Furnished): void {
+  for (const path of [
+    "/bin",
+    "/dev",
+    "/etc",
+    "/home/u/pub/deep/er",
+    "/home/v",
+    "/open/d",
+    "/open/e",
+    "/search",
+    "/list",
+  ])
+    files.makeDirs(path)
+  files.device("/dev/null", Device.NULL)
+  files.device("/dev/tty", Device.TTY)
+  files.imageFile("/bin/tool", TOOL_ENTRY.source, TOOL.length)
+  const put = (path: string, mode: number, size: number): void =>
+    files.putNow(path, new Uint8Array(size).fill(size), mode)
+  put("/etc/passwd", 0o644, 100)
+  put("/etc/shadow", 0o600, 10)
+  put("/home/u/file", 0o644, 9000)
+  put("/home/u/ro", 0o444, 20)
+  put("/home/u/group", 0o640, 30)
+  put("/home/v/secret", 0o644, 5)
+  put("/open/a", 0o666, 4096)
+  put("/open/b", 0o666, 1)
+  put(`/open/${LONG}`, 0o666, 3)
+  put("/search/known", 0o644, 2)
+  put("/list/seen", 0o644, 2)
+  const links: Readonly<Record<string, string>> = {
+    "/l1": "/etc/passwd",
+    "/l2": "l1",
+    "/loop1": "loop2",
+    "/loop2": "/loop1",
+    "/homel": "/home/u",
+    "/up": "../home/./u/../v",
+    "/nowhere": "/not/there",
+    "/open/new": "made-through-a-link",
+    "/open/slash": "/home/u/",
+    "/open/self": "self/x",
+  }
+  for (const [path, target] of Object.entries(links)) files.symlink(target, ROOT_INO, path)
+  for (let i = 0; i < CHAIN; i++)
+    files.symlink(i === 0 ? "/etc/passwd" : `/chain${i - 1}`, ROOT_INO, `/chain${i}`)
+  for (const path of [
+    "/home/u",
+    "/home/u/pub",
+    "/home/u/pub/deep",
+    "/home/u/file",
+    "/home/u/ro",
+    "/home/u/group",
+  ])
+    files.chown(ROOT_INO, path, 1000, 100)
+  for (const path of ["/home/v", "/home/v/secret"]) files.chown(ROOT_INO, path, 1001, 100)
+  const modes: Readonly<Record<string, number>> = {
+    "/home/u": 0o750,
+    "/home/v": 0o700,
+    "/open": 0o777,
+    "/open/d": 0o777,
+    "/open/e": 0o755,
+    "/search": 0o711,
+    "/list": 0o744,
+  }
+  for (const [path, mode] of Object.entries(modes)) files.chmod(ROOT_INO, path, mode)
+}
+
+// ---- Comparing ----
+
+const MOST = 12
+const AFTER_TERMINALS = TERMINAL_BASE + MAX_TERMINALS * T.WORDS
+const upTo = (count: number): number[] => Array.from({ length: count }, (_, i) => i)
+/** All tables, without the data blocks of the kernel. */
+export interface Tables {
+  readonly at: KernelLayout
+  readonly kernel: Int32Array
+  readonly store: Int32Array
+}
+export function tablesOf({ words, at }: World): Tables {
+  return {
+    at,
+    kernel: words.subarray(0, at.ringBytes / WORD_BYTES),
+    store: words.subarray(at.base, at.base + at.page + at.pages * PAGE_WORDS),
+  }
+}
+export function copyOf({ at, kernel, store }: Tables): Tables {
+  return { at, kernel: kernel.slice(), store: store.slice() }
+}
+let restored = 0
+/** Put the tables back. Version words go on, so that nobody takes what it remembers from in between for right. */
+export function restore(into: Tables, { kernel, store }: Tables): void {
+  into.kernel.set(kernel)
+  into.store.set(store)
+  restored += 2
+  const { at } = into
+  into.store[Head.NAMES]! += restored
+  into.store[Head.MOVED]! += restored
+  for (let ino = 0; ino < store[Head.INODE_HIGH]!; ino++)
+    into.store[at.inode + ino * I.WORDS + I.SEQ]! += restored
+}
+
+interface Table {
+  readonly name: string
+  readonly of: "kernel" | "store"
+  readonly from: number
+  readonly rows: number
+  readonly words: number
+  /** Fields that mean nothing in a row which is free, as `isFree` says. */
+  readonly idle?: readonly number[]
+  /** Fields that mean nothing in one that is not. */
+  readonly busy?: readonly number[]
+  readonly isFree?: (table: Int32Array, row: number) => boolean
+  /** Fields that hold a time of day. */
+  readonly times?: readonly number[]
+}
+/** What a new file fills in. The other fields are as they have to be in a free inode already. */
+const IDLE_INODE = [
+  I.UID,
+  I.GID,
+  I.NLINK,
+  I.SIZE,
+  I.SIZE + 1,
+  I.ATIME,
+  I.ATIME + 1,
+  I.MTIME,
+  I.MTIME + 1,
+  I.CTIME,
+  I.CTIME + 1,
+  I.CONTENTS,
+  I.CONTENTS + 1,
+  I.VOLUME,
+  I.AUX,
+  I.NAMED,
+  I.FILE,
+  I.ABOVE,
+  I.COOKIE,
+]
+const IDLE_NAME = Array.from({ length: D.WORDS }, (_, field) => field).filter(
+  (field) => field !== D.PARENT && field !== D.NEXT,
+)
+/** Slots for names that nobody has. Those that hold the rest of a long name have no parent either, so only the list tells. */
+function freeNames({ at, store }: Tables): Set<number> {
+  const free = new Set<number>()
+  for (let d = store[Head.DENTRY_FREE]!; d !== 0; d = store[at.dentry + d * D.WORDS + D.NEXT]!)
+    free.add(at.dentry + d * D.WORDS)
+  for (let d = store[Head.DENTRY_HIGH]!; d < at.dentries; d++) free.add(at.dentry + d * D.WORDS)
+  return free
+}
+/** Of the head: how often something changed on names, and where. It only has to be even while nothing changes. */
+function isVersion(at: Layout, word: number): boolean {
+  if (word === Head.NAMES || word === Head.MOVED) return true
+  return word >= at.inode && word < at.dentry && (word - at.inode) % I.WORDS === I.SEQ
+}
+
+/**
+ * Every word that differs, by table, row and place. `undone`: one of them is what an undo left. Then words that nobody
+ * looks at may differ, because a change need not note those: fields of free rows, where to look for one, how often
+ * the disk was told, and a time that was taken and not used.
+ */
+export function differences(a: Tables, b: Tables, undone = false): string[] {
+  const { at } = a
+  const [freeA, freeB] = undone
+    ? [freeNames(a), freeNames(b)]
+    : [new Set<number>(), new Set<number>()]
+  const tables: readonly Table[] = [
+    {
+      name: "globals",
+      of: "kernel",
+      from: 0,
+      rows: 1,
+      words: G.WORDS,
+      idle: [G.FileHint, G.PipeHint],
+      isFree: () => true,
+    },
+    // Who gets the row next clears its descriptors up to the highest one that was used.
+    {
+      name: "process",
+      of: "kernel",
+      from: PROC_BASE,
+      rows: at.processes,
+      words: P.WORDS,
+      idle: upTo(P.WORDS),
+      isFree: (table, row) => table[row + P.State] === ProcState.Free,
+    },
+    {
+      name: "file",
+      of: "kernel",
+      from: FILE_BASE,
+      rows: MAX_FILES,
+      words: F.WORDS,
+      idle: [F.Refs, F.Flags, F.Object, F.Aux],
+      isFree: (table, row) => table[row + F.Kind] === FileKind.Free,
+    },
+    {
+      name: "pipe",
+      of: "kernel",
+      from: PIPE_BASE,
+      rows: at.pipes,
+      words: Pipe.WORDS,
+      idle: upTo(Pipe.WORDS),
+      isFree: (table, row) => table[row + Pipe.State] === 0,
+    },
+    {
+      name: "workers and blocks",
+      of: "kernel",
+      from: WORKER_BASE,
+      rows: 1,
+      words: TERMINAL_BASE - WORKER_BASE,
+    },
+    {
+      name: "terminal",
+      of: "kernel",
+      from: TERMINAL_BASE,
+      rows: MAX_TERMINALS,
+      words: T.WORDS,
+      idle: upTo(T.WORDS),
+      isFree: (table, row) => table[row + T.State] === 0,
+    },
+    {
+      name: "memories",
+      of: "kernel",
+      from: AFTER_TERMINALS,
+      rows: 1,
+      words: COMMAND_BASE - AFTER_TERMINALS,
+    },
+    {
+      name: "command",
+      of: "kernel",
+      from: COMMAND_BASE,
+      rows: MOST_PROCS,
+      words: COMMAND_WORDS,
+      times: STARTED_FIELDS,
+    },
+    { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: PROC_BASE - MODULE_BASE },
+    {
+      name: "store head",
+      of: "store",
+      from: 0,
+      rows: 1,
+      words: at.undo,
+      idle: [Head.CHANGES, Head.DISK_WAKE, Head.LATEST, Head.LATEST + 1],
+      isFree: () => true,
+    },
+    { name: "bucket", of: "store", from: at.buckets, rows: at.bucketMask + 1, words: 1 },
+    {
+      name: "inode",
+      of: "store",
+      from: at.inode,
+      rows: at.inodes,
+      words: I.WORDS,
+      idle: IDLE_INODE,
+      isFree: (table, row) => table[row + I.MODE] === 0,
+    },
+    {
+      name: "dentry",
+      of: "store",
+      from: at.dentry,
+      rows: at.dentries,
+      words: D.WORDS,
+      idle: IDLE_NAME,
+      isFree: (table, row) => (table === a.store ? freeA : freeB).has(row),
+    },
+    {
+      name: "handle",
+      of: "store",
+      from: at.handle,
+      rows: at.handles,
+      words: H.WORDS,
+      idle: [H.FLAGS, H.OWNER, H.FLOCK, H.DIR_AT, H.POSITION, H.POSITION + 1],
+      busy: [H.NEXT],
+      isFree: (table, row) => table[row + H.INODE] === 0,
+    },
+    {
+      name: "page entry",
+      of: "store",
+      from: at.pageTable,
+      rows: at.pages,
+      words: PageField.WORDS,
+      idle: [PageField.USED],
+      isFree: () => true,
+    },
+    {
+      name: "page",
+      of: "store",
+      from: at.page,
+      rows: Math.max(a.store[Head.PAGE_HIGH]!, b.store[Head.PAGE_HIGH]!),
+      words: PAGE_WORDS,
+    },
+  ]
+  const bad: string[] = []
+  for (const { name, of, from, rows, words, idle, busy, isFree, times } of tables) {
+    const [one, two] = [a[of], b[of]]
+    for (let word = from; word < from + rows * words && bad.length < MOST; word++) {
+      if (one[word] === two[word]) continue
+      if (of === "store" && isVersion(at, word) && ((one[word]! | two[word]!) & 1) === 0) continue
+      const field = (word - from) % words
+      const row = word - field
+      if (times?.includes(field)) continue
+      if (
+        undone &&
+        isFree &&
+        isFree(one, row) === isFree(two, row) &&
+        (isFree(one, row) ? idle : busy)?.includes(field)
+      )
+        continue
+      bad.push(`${name} ${(row - from) / words}, word ${field}: ${one[word]} and ${two[word]}`)
+    }
+  }
+  return bad
+}
+export function broken({ kernel, files }: World): string[] {
+  return kernel.audit().concat(auditFiles(kernel, files), check(files))
+}
+/** As right after a commit: nothing is on the lists of what the disk lacks. Only where nothing was removed before. */
+export function allWritten({ words, at }: World): void {
+  const w = words.subarray(at.base)
+  const empty = (head: number, table: number, size: number, next: number): void => {
+    for (let row = w[head]!; row !== END;) {
+      const word = table + row * size + next
+      row = w[word]!
+      w[word] = 0
+    }
+    w[head] = END
+  }
+  empty(Head.DIRTY_INODES, at.inode, I.WORDS, I.DIRTY)
+  empty(Head.DIRTY_DENTRIES, at.dentry, D.WORDS, D.DIRTY)
+}

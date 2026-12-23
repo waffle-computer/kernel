@@ -1,0 +1,272 @@
+import {
+  ROOT_INO,
+  checksum,
+  FIRST_VOLUME,
+  Head,
+  type Layout,
+  MountField,
+  NO_CUT,
+  PAGE,
+  PAGE_WORDS,
+  mountRow,
+  NameCache,
+  putInode,
+  Record,
+  TIME_WORDS,
+  Words,
+  SharedStore,
+} from "../../kernel/core.ts"
+import { Damaged, VolumeError } from "./damage.ts"
+import { SharedDisk, type Volume } from "./disk.ts"
+import type { DiskFile } from "./disk-file.ts"
+import { contentsLeft, Index, type Run } from "./index.ts"
+import { Item } from "./items.ts"
+import { Kept, type Loss, lossIn, lostAll, writeLoss } from "./loss.ts"
+import { TreeNode } from "./node.ts"
+import { nodeReader } from "./node-reader.ts"
+import { firstRoot, hasRemains, leadsToSame, R, readRoots, Root } from "./root.ts"
+import {
+  type Group,
+  type LogId,
+  type LogPlace,
+  NUMBERS_LEFT_OUT,
+  type Reader,
+  SegmentLog,
+} from "./segment-log.ts"
+import { Misfit, reserveFor, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
+import { readMap } from "./space-map.ts"
+import { Tree } from "./tree.ts"
+
+/**
+ * The disk Worker's part of opening a volume, which is one file: get `memory` ready for it, or make it new. Reads the log
+ * and what that changes in the tree, and of the contents only those that came with the last commit. Names come when a
+ * program needs them. May make the file longer, but writes nothing. When saved commits are missing it goes back to the
+ * last one before them, and `loss` tells. Throws a `VolumeError` for a file that is something else, or of a version it
+ * does not know, or in which no root record leads to a tree. For volumes in memory it keeps `places` pages that the
+ * cache has no room for.
+ */
+export function openVolume(
+  memory: SharedArrayBuffer,
+  at: Layout,
+  owner: number,
+  file: DiskFile,
+  places = 0,
+): SharedDisk {
+  SharedStore.format(memory, at, false)
+  const base = at.base * Int32Array.BYTES_PER_ELEMENT
+  const w = new Int32Array(memory, base)
+  const roots = readRoots(file)
+  const found = roots.length > 0 ? open(file, roots) : create(file)
+  const leftovers = new Words()
+  NameCache.mount(found.index, memory, at)
+  if (!found.index.tree.find(ROOT_INO, Item.INODE, 0))
+    putInode(leftovers, w, new Float64Array(memory, base), at, ROOT_INO, NO_CUT)
+  for (const file of found.index.orphans()) leftovers.push(Record.DROP, file)
+  w[Head.DURABLE] = 1
+  w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += places
+  return new SharedDisk(memory, at, owner, { ...found, leftovers: leftovers.taken() }, places)
+}
+
+type Found = Omit<Volume, "leftovers">
+/** Where a mount begins to read the log. */
+export const logPlace = (root: Int32Array): LogPlace => ({
+  segment: Math.floor(root[R.LOG_BLOCK]! / SEGMENT_BLOCKS),
+  at: (root[R.LOG_BLOCK]! % SEGMENT_BLOCKS) * PAGE,
+  group: root[R.LOG_GROUP]!,
+  sum: root[R.LOG_SUM]!,
+})
+/** The tree that a root record names does not say itself which numbers files had that are gone. */
+export const startIndex = (index: Index, root: Int32Array): void =>
+  index.startFrom(root[R.NEXT_FILE]!, root.subarray(R.LATEST, R.LATEST + TIME_WORDS))
+export const idOf = (root: Int32Array): LogId => [root[R.VOLUME]!, root[R.VOLUME + 1]!]
+
+function create(file: DiskFile): Found {
+  const space = new Space(file)
+  const segment = space.takeSegment()
+  space.freeSegment(segment)
+  const words = firstRoot(segment * SEGMENT_BLOCKS)
+  const place = { segment, at: 0, group: 0, sum: 0 }
+  const log = new SegmentLog(space, idOf(words), place)
+  const loss = hasRemains(file) ? lostAll(place) : undefined
+  writeLoss(words, loss)
+  const tree = new Tree(nodeReader(file), TreeNode.empty(0), 1)
+  const root = new Root(file, words)
+  const kept = new Kept(space, undefined, [])
+  return {
+    space,
+    log,
+    index: new Index(tree),
+    root,
+    mapBlocks: [],
+    isNew: true,
+    loss,
+    highest: 0,
+    hasGap: false,
+    kept,
+    repeat: (unlogged) => repeat(file, root, log, unlogged),
+  }
+}
+
+/**
+ * Both records can lead to different trees: a new tree is written, and flushed, before the first record names it, and only
+ * some commits later the second one does. Until then nothing of the old tree and of the log since is given up. So the
+ * older record leads to the same state, and what it needs has been on the disk for longer. Only when that way has a gap
+ * the newer record is tried, and then its tree must be whole: the log no longer says what is in it. Also when the old
+ * tree and its log have to go, because whoever goes on with the older record writes over the newer one.
+ */
+export function open(file: DiskFile, [newest, older]: readonly Int32Array[]): Found {
+  if (!older || leadsToSame(newest!, older)) return mount(file, newest!, newest!, older)
+  const before = attempt(() => mount(file, older, newest!, older))
+  if (before && !before.hasGap && !isShort(before)) return before
+  const now = attempt(() => {
+    const found = mount(file, newest!, newest!)
+    found.index.tree.scan(0, 0, 0, () => true)
+    return found
+  })
+  if (!now) return before ?? mount(file, newest!, newest!)
+  const leadsFurther = before && now.hasGap && (!before.hasGap || before.log.group > now.log.group)
+  return leadsFurther ? before : now
+}
+/** The same as in `SharedDisk`: a page that lives for a few commits only never finishes a new tree otherwise. */
+function isShort({ space, index, mapBlocks, log }: Found): boolean {
+  space.keepBack(reserveFor(index.tree.nodes + mapBlocks.length))
+  return log.isLong || space.ensure(0) !== 0
+}
+function attempt(work: () => Found): Found | undefined {
+  try {
+    return work()
+  } catch (error) {
+    if (error instanceof VolumeError) return undefined
+    throw error
+  }
+}
+
+/**
+ * `words` is the root record to open. `older` is the older one of the two, unless this mount is because of what that lacks.
+ *
+ * A mount that went on with the older record took the blocks of the newer one's tree for free. When the flush is missing
+ * that wrote over the newer record, that record is still there, and the log after it uses blocks which its map has too.
+ */
+function mount(file: DiskFile, words: Int32Array, newest: Int32Array, older?: Int32Array): Found {
+  try {
+    return mountFrom(file, words, newest, older)
+  } catch (error) {
+    if (error instanceof Misfit) throw new Damaged(error.message)
+    throw error
+  }
+}
+function mountFrom(
+  file: DiskFile,
+  words: Int32Array,
+  newest: Int32Array,
+  older?: Int32Array,
+): Found {
+  const space = new Space(file)
+  const mapBlocks = readMap(file, space, { block: words[R.MAP]!, sum: words[R.MAP_SUM]! })
+  const read = nodeReader(file)
+  const top =
+    words[R.TREE] === 0
+      ? TreeNode.empty(0)
+      : Tree.root(read, words[R.TREE]!, words[R.TREE_SUM]!, words[R.TREE_LEVEL]!)
+  const index = new Index(new Tree(read, top, Math.max(1, words[R.TREE_NODES]!)))
+  if (words[R.TREE] !== 0) startIndex(index, words)
+  const place = logPlace(words)
+  const blocks = {
+    placed: (block: number, count: number) => space.markRun(block, count),
+    freed: (block: number) => space.release(block),
+  }
+  const saved = Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!)
+  const id = idOf(words)
+  const isWhole = (group: Int32Array): boolean =>
+    contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
+  const found = SegmentLog.read(
+    file,
+    id,
+    place,
+    saved,
+    (group) => index.apply(group, blocks),
+    isWhole,
+  )
+  const log = new SegmentLog(space, id, place, found)
+  const known = lossIn(file, id, newest)
+  // The record that tells of a gap comes before the tree that leads away from it. Without that tree the log still ends there.
+  found.hasGap ||= known !== undefined && found.here.group <= known.seen
+  const highest = Math.max(saved, found.later.seen, found.here.group, known?.seen ?? 0)
+  const loss = lossOf(found, highest, index, known)
+  if (found.hasGap)
+    index.skipTo(numberAfterGap(index, found.later.groups.concat(loss?.later.groups ?? [])))
+  const kept = new Kept(space, loss?.later, log.segments)
+  space.fit()
+  const { hasGap } = found
+  const root = new Root(file, words, newest, older)
+  writeLoss(root.words, loss)
+  // With a gap, something after the last commit proves that a flush has returned for it.
+  const again = (unlogged: readonly Int32Array[]): void =>
+    log.group === found.here.group && hasGap ? root.repeat() : repeat(file, root, log, unlogged)
+  return {
+    space,
+    log,
+    index,
+    root,
+    mapBlocks,
+    isNew: false,
+    loss,
+    highest,
+    hasGap,
+    kept,
+    repeat: again,
+  }
+}
+
+/**
+ * Files that were made in the commits after a gap, or in the missing ones, have numbers that nothing here knows of. A new
+ * file must not get one of them, or a rescue could give one file the contents of another.
+ */
+function numberAfterGap(index: Index, groups: readonly Group[]): number {
+  const later = new Index(Tree.inMemory())
+  for (const { words } of groups) later.apply(words, { placed: () => {}, freed: () => {} })
+  return Math.max(index.nextFile, later.nextFile) + NUMBERS_LEFT_OUT
+}
+
+/** What to tell the page: of this gap or, when nothing after it can be read, of one that nobody has seen yet. */
+function lossOf(
+  { hasGap, later, here }: Reader,
+  seen: number,
+  index: Index,
+  known: Loss | undefined,
+): Loss | undefined {
+  if (!hasGap || (known && later.groups.length === 0)) return known
+  return { place: here, seen, since: index.latest.slice(), later }
+}
+
+function repeat(
+  file: DiskFile,
+  root: Root,
+  log: SegmentLog,
+  unlogged: readonly Int32Array[],
+): void {
+  root.repeat()
+  log.clearNext()
+  const last = log.repeat()
+  // Each on its own: what the last group has in use is untouched, even when records that are not in the log yet give it up.
+  const runs = contentsLeft(unlogged).concat(last ? contentsLeft([last]) : [])
+  for (const run of runs) writeAgain(file, run)
+}
+
+function writeAgain(file: DiskFile, run: Run): void {
+  const bytes = contentsAt(file, run)
+  if (!bytes) throw new Damaged("contents of the last commit")
+  writeAll(file, bytes, run.block * PAGE)
+}
+
+/** What blocks hold, if it is what their commit wrote. */
+function contentsAt(file: DiskFile, { block, sums }: Run): Uint8Array | undefined {
+  const bytes = new Uint8Array(sums.length * PAGE)
+  const words = new Int32Array(bytes.buffer)
+  if (file.read(bytes, { at: block * PAGE }) !== bytes.length) return undefined
+  return sums.every(
+    (sum, i) => checksum(words, i * PAGE_WORDS, (i + 1) * PAGE_WORDS, block + i) === sum,
+  )
+    ? bytes
+    : undefined
+}

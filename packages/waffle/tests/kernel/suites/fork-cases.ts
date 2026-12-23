@@ -1,0 +1,234 @@
+/** What can happen to the second file with copies for `fork`: it is missing, cut off, late or from another build. */
+import { type Answer, Copies, Files, type ForkPage, give, Program } from "./fork-page.ts"
+
+export interface ForkCase {
+  readonly name: string
+  readonly work: (forks: ForkPage) => Promise<string | undefined>
+}
+/** These functions are on the stack for `x=$(...)`, and not for `(...)`. */
+const FOR_SUBSTITUTION: Readonly<Record<Program, string>> = { dash: "14", bash: "596" }
+const OTHER: Readonly<Record<Program, Program>> = { dash: Program.Bash, bash: Program.Dash }
+const SAYS_SO: Readonly<Record<Program, string>> = {
+  dash: "Cannot fork",
+  bash: "Resource temporarily unavailable",
+}
+const Killed = { Term: 143, Kill: 137 } as const
+const LATER_MS = 300
+const TERM_MS = 2000
+const ENDED_MS = 10_000
+const LOOK_MS = 20
+const NOT_FOUND = 404
+
+const nothing: Answer = () => new Response("", { status: NOT_FOUND })
+const cut: Answer = async (file) => new Response((await file.arrayBuffer()).slice(0, 9999))
+
+/** Answers the ones that aren't right. */
+const wrongs = (all: Readonly<Record<string, readonly [isRight: boolean, got: unknown]>>) =>
+  Object.entries(all)
+    .filter(([, [isRight]]) => !isRight)
+    .map(([what, [, got]]) => `${what}: ${JSON.stringify(got)}`)
+    .join("\n") || undefined
+
+/** All ordinary commands, with one function only in the second file. */
+function taken(program: Program, what: string, isLate: boolean): ForkCase["work"] {
+  return async (forks) => {
+    const expected = await forks.usually(program)
+    await forks.begin({ [program]: what }, { isLate })
+    const got = await forks.outputs(program)
+    const { unforeseen } = await forks.page.call<{ unforeseen: number }>("counters")
+    const { rest } = forks.asked
+    const wrong = got.filter((line, at) => line !== expected[at])
+    return wrongs({
+      outputs: [wrong.length === 0, wrong.slice(0, 3)],
+      // Whoever looks before the fork never finds something new after it.
+      "found after the fork": [unforeseen === (isLate ? rest : 0), unforeseen],
+      "the second file": [what !== Files.Usual || rest === 0, rest],
+    })
+  }
+}
+
+/**
+ * A shell with a prompt goes on after a command that failed. The other shell runs it, and has all of its own copies. The
+ * lines come one by one, because `dash` forgets what it has already read when a command fails.
+ */
+const talk = (forks: ForkPage, program: Program) => {
+  const lines = [
+    "x=$(echo first)",
+    "echo got $x",
+    "(echo below)",
+    "x=$(echo second)",
+    "echo then $x",
+    "echo end",
+  ]
+  const typed = lines.map((line) => `echo '${line}'; sleep 0.2`).join("; ")
+  return forks.sh(`{ ${typed}; } | ${program} -i; echo "status $?"`, OTHER[program])
+}
+const onlySecond = (program: Program): Partial<Record<Program, string>> => ({
+  [program]: FOR_SUBSTITUTION[program],
+  [OTHER[program]]: Files.Whole,
+})
+
+function refused(program: Program, answer: Answer, isLate: boolean): ForkCase["work"] {
+  return async (forks) => {
+    await forks.begin(onlySecond(program), { isLate })
+    forks.answers.rest = answer
+    const { out, err } = await talk(forks, program)
+    const expected = isLate ? `status ${Killed.Kill}\n` : "got\nbelow\nthen\nend\nstatus 0\n"
+    const asked = forks.asked.rest
+    forks.answers.rest = give
+    const again = await talk(forks, program)
+    return wrongs({
+      "without it": [out === expected, out],
+      "what it says": [isLate || err.includes(SAYS_SO[program]), err.slice(0, 300)],
+      "asked again": [asked > 1, asked],
+      "once it comes": [again.out === "got first\nbelow\nthen second\nend\nstatus 0\n", again.out],
+      tables: await sound(forks),
+    })
+  }
+}
+/** The kernel says one thing about a file that did not come, and nothing else. */
+async function sound(forks: ForkPage): Promise<readonly [boolean, string]> {
+  const wrong = await forks.page.call<readonly string[]>("pageAudit")
+  return [wrong.length === 0, wrong.join("\n")]
+}
+function old(program: Program, which: Copies, isLate: boolean): ForkCase["work"] {
+  return async (forks) => {
+    await forks.begin(onlySecond(program), { isLate })
+    forks.answers[which] = () => forks.file(program, "other.wasm")
+    const { out } = await talk(forks, program)
+    const said = await forks.page.call<string>("diagnostics")
+    const below = which === Copies.Usual ? "" : "below\n"
+    const isKilled = isLate && which === Copies.Rest
+    const expected = isKilled ? `status ${Killed.Kill}\n` : `got\n${below}then\nend\nstatus 0\n`
+    return wrongs({
+      output: [out === expected, out],
+      "what the kernel says": [said.includes("from another build"), said],
+    })
+  }
+}
+
+/** The second file takes for ever. `open` lets it come. */
+function hold(forks: ForkPage): { readonly isAsked: Promise<void>; readonly open: () => void } {
+  const { promise: isOpen, resolve: open } = Promise.withResolvers<void>()
+  const { promise: isAsked, resolve: ask } = Promise.withResolvers<void>()
+  forks.answers.rest = async (file) => {
+    ask()
+    await isOpen
+    return file
+  }
+  return { isAsked, open }
+}
+const waits = (program: Program): string => `${program} -c 'x=$(echo a); echo got $x; :' & `
+async function next(forks: ForkPage, program: Program): Promise<readonly [boolean, string]> {
+  const script = `${program} -c 'x=$(echo a); echo got $x; :'`
+  const { out } = await forks.sh(script, OTHER[program])
+  return [out === "got a\n", out]
+}
+function signalled(program: Program, name: "TERM" | "KILL", isLate: boolean): ForkCase["work"] {
+  const status = name === "TERM" ? Killed.Term : Killed.Kill
+  return async (forks) => {
+    await forks.begin(onlySecond(program), { isLate })
+    const { open } = hold(forks)
+    // The C library holds signals back while it forks, as musl does, and `bash` blocks this one even before. So it ends
+    // once the file is there.
+    if ((isLate || program === Program.Bash) && name === "TERM") setTimeout(open, TERM_MS)
+    const script = `${waits(program)} sleep 0.5; kill -${name} $!; wait $!; echo status $?`
+    const { out } = await forks.sh(script, OTHER[program])
+    const asked = forks.asked.rest
+    open()
+    return wrongs({
+      output: [out === `status ${status}\n`, out],
+      asked: [asked === 1, asked],
+      "the next one": await next(forks, program),
+      tables: await sound(forks),
+    })
+  }
+}
+function ended(program: Program, isMarked: boolean, isLate: boolean): ForkCase["work"] {
+  return async (forks) => {
+    const { page } = forks
+    const busy = { workers: 3, warm: 3, host: { spread: "busy" }, isLate }
+    await forks.begin(onlySecond(program), busy)
+    const { isAsked, open } = hold(forks)
+    // So that the other Workers know the program, and the shell in the background goes to one of them.
+    const many = `for i in 1 2 3 4 5 6; do ${program} -c 'sleep 0.1; :' & done; wait`
+    await forks.sh(many, OTHER[program])
+    const script = `${waits(program)} wait $!; echo ended with $?; ${program} -c '(echo b); :'`
+    await page.call("begin", script)
+    await isAsked
+    await Bun.sleep(100)
+    await Promise.all([1, 2].map((number) => page.call("kill", number, isMarked)))
+    const text = await printed(forks)
+    open()
+    return wrongs({
+      output: [text.startsWith(`ended with ${Killed.Kill}\nb\nstatus 0`), text],
+      "the next one": await next(forks, program),
+      tables: await sound(forks),
+    })
+  }
+}
+async function printed({ page }: ForkPage): Promise<string> {
+  const until = performance.now() + ENDED_MS
+  for (;;) {
+    const text = await page.call<string>("printed")
+    if (text.includes("status 0") || performance.now() > until) return text
+    await Bun.sleep(LOOK_MS)
+  }
+}
+/** Processes move between Workers, and the second file takes a while, so some Workers have it and others don't. */
+function spread(program: Program, what: string, isLate: boolean): ForkCase["work"] {
+  return async (forks) => {
+    const expected = await forks.usually(program)
+    await forks.begin(
+      { [program]: what },
+      { workers: 5, warm: 5, host: { spread: "stages" }, isLate },
+    )
+    forks.answers.rest = async (file) => {
+      await Bun.sleep(LATER_MS)
+      return file
+    }
+    // The first ones all wait for the same file.
+    const one = `${program} -c 'x=$(echo a | cat); echo $x | cat; :'`
+    const many = await forks.sh(`for i in 1 2 3 4 5 6; do ${one} & done; wait`)
+    const got = await forks.outputs(program)
+    const wrong = got.filter((line, at) => line !== expected[at])
+    return wrongs({
+      "six at once": [many.out === "a\n".repeat(6), many.out],
+      outputs: [wrong.length === 0, wrong.slice(0, 3)],
+      tables: await sound(forks),
+    })
+  }
+}
+
+/** All that can happen to one of the shells. When `isLate`, the kernel doesn't look at the stack before a fork. */
+export function forkCases(
+  program: Program,
+  functions: readonly number[],
+  isLate: boolean,
+): ForkCase[] {
+  const works: Readonly<Record<string, ForkCase["work"]>> = {
+    "the second file is not there": refused(program, nothing, isLate),
+    "the second file is cut off": refused(program, cut, isLate),
+    "the first file is from another build": old(program, Copies.Usual, isLate),
+    "the second file is from another build": old(program, Copies.Rest, isLate),
+    "TERM while it waits for the second file": signalled(program, "TERM", isLate),
+    "KILL while it waits for the second file": signalled(program, "KILL", isLate),
+    "its Worker ends while it waits for the second file": ended(program, true, isLate),
+    "its Worker ends without a word while it waits": ended(program, false, isLate),
+  }
+  const late = isLate ? ", found after the fork" : ""
+  const named = (what: string, work: ForkCase["work"]): ForkCase => ({
+    name: `${program}: ${what}${late}`,
+    work,
+  })
+  const spreadOut = [FOR_SUBSTITUTION[program], "0", String(functions.at(-1))]
+  return [Files.Usual as string]
+    .concat(functions.map(String))
+    .map((what) => named(`without ${what}`, taken(program, what, isLate)))
+    .concat(
+      spreadOut.map((what) =>
+        named(`without ${what} in five Workers`, spread(program, what, isLate)),
+      ),
+      Object.entries(works).map(([what, work]) => named(what, work)),
+    )
+}

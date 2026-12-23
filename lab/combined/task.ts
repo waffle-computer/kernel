@@ -1,0 +1,122 @@
+/** What a Worker keeps about a process that lives in it. Everything others may need is in the shared tables. */
+import type { SpawnRequest, StringBlock } from "../abi/calls.ts"
+import { MAIN_THREAD } from "./kernel/layout.ts"
+import type { Callers } from "./fork-stack.ts"
+import type { Image, Program } from "./program.ts"
+
+export const NO_STRINGS: StringBlock = { bytes: new Uint8Array(0), count: 0 }
+
+/** A child that `posix_spawn` has made, while its program is not running yet. */
+export interface Preparing {
+  readonly request: SpawnRequest
+  readonly child: Task
+  /** How many of the file actions are done. */
+  done: number
+}
+
+/** A program's file that is being read, a part at a time. */
+export interface Reading {
+  /** Which file, and which contents of it. */
+  readonly key: string
+  readonly bytes: Uint8Array
+  /** How much of it is there. */
+  at: number
+}
+
+export interface ThreadEntry {
+  readonly number: number
+  readonly argument: number
+}
+
+export class Task {
+  argv = NO_STRINGS
+  environ = NO_STRINGS
+  /** The image that runs this process, or would if it were not lent to a child. */
+  image: Image | undefined
+  /** Set by a successful `exec`, until the old image has left. */
+  next: Program | undefined
+  /** Its exit status, once it has ended. The tables learn it when its memory is free again. */
+  over: number | undefined
+  /** It goes on in another Worker. */
+  moved = false
+  /** Its next fork is a `vfork`: the child borrows its memory. */
+  borrowed = false
+  /** The turn of its Worker in which it last lent its instance to a child. */
+  lentIn = 0
+  /** A call of its was cut short by a signal that the C library had put off, and may be made again. */
+  restarts = false
+  /** The functions on its stack when it asked to fork, until that is answered. `undefined` when nobody has looked, see `Callers`. */
+  callers: { readonly functions: Callers } | undefined
+  /** What `fork` returns in this process. */
+  forkResult = 0
+
+  /** How to resume it. */
+  resume: (() => void) | undefined
+  /** It waits, and its Worker does not count it among those that could run. */
+  isAway = false
+  /** Its wake word when it began to wait. */
+  seen = 0
+  timer: ReturnType<typeof setTimeout> | undefined
+  /** When its wait ends by itself, on the `performance.now()` clock. */
+  deadline = Infinity
+  /** When its alarm rings, on the same clock, and how long after that it rings again, or 0. */
+  alarm = Infinity
+  alarmEvery = 0
+  /** The descriptors its program began with, for one that asks. */
+  inherited: readonly number[] = []
+  /** It gave way at a loop check, and goes on after a turn of the event loop. */
+  yielding = false
+  /** Lets its parent go on, which waits until this one has waited, ended or used up two turns. */
+  heldParent: (() => void) | undefined
+  /** It waits for one of its children, so it starts nothing before that ends. */
+  forChild = false
+  /** Signal handlers that are running on stacks of their own. */
+  handlers = 0
+  /** The process of the code around the kernel, which runs no program. */
+  outside = false
+  /** The child of the `posix_spawn` that it waits in. */
+  preparing: Preparing | undefined
+  /** What its `exec` or `posix_spawn` has read of a program while it waits for the rest. */
+  reading: Reading | undefined
+  /** It has an event loop, so it also hears of the descriptors that it only looked at. */
+  hears = false
+  /** Lets others write where its `write` has begun and isn't through. */
+  endWrite: (() => void) | undefined
+  /** The `sync` it waits for, or 0. */
+  ticket = 0
+  /** Its process has or had more than one thread. */
+  threaded = false
+  /** Others can look at its memory during a call, see `Guest.isShared`. So nothing is copied there that may turn out to be wrong. */
+  isWatched = false
+  /**
+   * The descriptors that its call has looked up, and the open files that they were then. Those stay open until the call is
+   * over. The tables know them too, as `P.Uses`. Empty when the process has one thread.
+   */
+  readonly uses: { readonly fd: number; readonly file: number }[] = []
+  /** The program that it waited for last. */
+  awaited: Program | undefined
+  /** What a second or later thread began with. A child that it forks has it too. */
+  entry: ThreadEntry | undefined
+  /** How long it has run, in milliseconds, and since when it runs now. */
+  ran = 0
+  since = 0
+  readonly limits = new Map<number, readonly [number, number]>()
+
+  /** When it has to look again, for either. */
+  get until(): number {
+    return Math.min(this.deadline, this.alarm)
+  }
+  /**
+   * `slot` is the row of this thread and `home` the one of its process. They are the same for a process's first thread,
+   * which has the number `thread` = 1.
+   */
+  constructor(readonly slot: number, readonly pid: number, readonly home = slot, readonly thread = MAIN_THREAD) {}
+
+  /** For a call that takes no more steps, whatever ended it. */
+  writeEnds(): void {
+    const { endWrite } = this
+    if (!endWrite) return
+    this.endWrite = undefined
+    endWrite()
+  }
+}
