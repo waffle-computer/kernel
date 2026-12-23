@@ -2,7 +2,9 @@
 import { lines, type ScriptCase } from "../case.ts"
 
 const NO_ZONES = "no time zones are there"
-const NO_ETC = "nothing is in /etc"
+const NO_NUMBER = "the computer has no number"
+/** The new kernel's page puts `/etc/hosts` where it belongs. The tests in Bun have a kernel without that file. */
+const ONLY_IN_A_PAGE = true
 
 const cases: readonly ScriptCase[] = [
   {
@@ -88,7 +90,7 @@ const cases: readonly ScriptCase[] = [
       "shut/link: EACCES",
       "it knows itself",
     ),
-    fails: { new: NO_ETC },
+    threads: ONLY_IN_A_PAGE,
   },
   {
     name: "a file in /etc is opened once more by the name of its descriptor",
@@ -100,7 +102,8 @@ const cases: readonly ScriptCase[] = [
       "test -r /etc/hosts && ! test -w /etc/hosts && ! test -x /etc/hosts && echo only to read",
     ].join("\n"),
     out: lines("from the beginning", "the same file", "only to read"),
-    fails: { new: NO_ETC },
+    threads: ONLY_IN_A_PAGE,
+    fails: { new: "access asks for no modes but for running a file" },
   },
   {
     name: "the computer has a number of its own that stays",
@@ -111,7 +114,7 @@ const cases: readonly ScriptCase[] = [
       "cat /etc/machine-ID 2>/dev/null || echo not in capitals",
     ].join("\n"),
     out: lines(1, 33, "the same", "not in capitals"),
-    fails: { new: NO_ETC },
+    fails: { new: NO_NUMBER },
   },
 ]
 export default cases
