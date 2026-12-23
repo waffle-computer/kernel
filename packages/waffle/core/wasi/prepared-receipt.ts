@@ -28,12 +28,6 @@ export interface PreparedReceipt {
   readonly functions: readonly FunctionRun[]
 }
 
-/** The page's immutable selection policy for one runtime. */
-export interface PreparedReceipts {
-  readonly scope: number
-  readonly lookup: (hash: string) => PreparedReceipt | undefined
-}
-
 const SHA256_HEX = /^[a-f0-9]{64}$/
 const RECEIPT_KEYS = ["fork", "functions", "output", "profile", "revision", "source"] as const
 const IDENTITY_KEYS = ["bytes", "sha256"] as const

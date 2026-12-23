@@ -9,7 +9,6 @@ export const interruptShapes = [
   "direct-tail",
   "indirect-tail",
 ] as const
-export type InterruptShape = (typeof interruptShapes)[number]
 export const InterruptWord = {
   heartbeat: 0,
   interrupt: 1,

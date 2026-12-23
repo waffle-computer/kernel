@@ -5,14 +5,14 @@
  */
 import {
   Access, accessOf, EACCES, EBADF, EINVAL, EISDIR, ENAMETOOLONG, ENOENT, ENOTDIR, ENXIO, EPERM, FdFlag, Open,
-} from "../../abi/wire.ts"
-import { Errno as StoreErrno, FileType } from "../../files/src/store.ts"
-import { Device } from "../devices.ts"
-import { Disposition, MaskChange } from "../kernel/kernel.ts"
-import { Errno, MAX_FDS, MAX_SIGNAL, Signal } from "../kernel/layout.ts"
-import { LONGEST_PATH, ModeFlag } from "../../files/src/shared/layout.ts"
-import { DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES } from "./five.ts"
-import { GONE } from "../../abi/calls.ts"
+} from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
+import { Errno as StoreErrno, FileType } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
+import { Device } from "../../../packages/waffle/kernel/core-ts/combined/devices.ts"
+import { Disposition, MaskChange } from "../../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
+import { Errno, MAX_FDS, MAX_SIGNAL, Signal } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { LONGEST_PATH, ModeFlag } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
+import { DupFlag, FOLLOW, NO_DISPATCH, STAT_BYTES } from "../../../packages/waffle/kernel/core-ts/combined/core/five.ts"
+import { GONE } from "../../../packages/waffle/kernel/core-ts/abi/calls.ts"
 
 const { BUSY, EXIST, LOOP, NOTEMPTY } = StoreErrno
 const { MFILE } = Errno

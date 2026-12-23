@@ -1,7 +1,7 @@
 /** What a suite gets: the plan, a browser when it wants one, and somebody to tell the results. */
 import { appendFileSync } from "node:fs"
-import { LOCK_MISUSED } from "../../../../../lab/files/src/shared/lock.ts"
 import type { BrowserRunnerLifecycle } from "../../../testing/browser-runner-lifecycle.ts"
+import { LOCK_MISUSED } from "../core.ts"
 import { type Plan, type Row, RowKind } from "./plan.ts"
 
 /** How long somebody may look for what hangs. */

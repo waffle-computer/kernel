@@ -1,0 +1,27 @@
+the lowest signal ends it
+stopped by 19, it ends while it is stopped: 0, ended by 15
+stopped by 19, it ends while it is stopped: 0, ended by 15
+a signal for a fault goes before SIGHUP
+stopped by 19, ended by 4
+stopped by 19, ended by 5
+stopped by 19, ended by 7
+stopped by 19, ended by 8
+stopped by 19, ended by 11
+stopped by 19, ended by 31
+SIGKILL doesn't wait
+stopped by 19, ended by 9
+stopped by 19, ended by 9
+a group whose members have their own masks
+stopped by 19, stopped by 19, ended by 15, the other continued, p, ended by 15
+a stop drops SIGCONT, and SIGCONT drops the stops
+after 18: CONT 1, TSTP 0, TTIN 0, USR1 1
+after 20: CONT 0, TSTP 1, TTIN 0, USR1 1
+after 21: CONT 0, TSTP 1, TTIN 1, USR1 1
+after 18: CONT 1, TSTP 0, TTIN 0, USR1 1
+what a stopped process keeps
+stopped by 19, pending CONT 1, CHLD 1, TSTP 0, TTOU 0, USR1 0, USR2 0, WINCH 0, USR2 handled 1, exited with 7
+no handler runs while it is stopped, in a wait and in a loop without calls
+stopped by 19, ends while it is stopped: 0, exited with 5
+stopped by 19, ends while it is stopped: 0, exited with 5
+a loop without calls
+it holds still 1, it goes on 1, it holds still 1, it goes on 1, stopped by 19, continued, stopped by 19, ended by 9

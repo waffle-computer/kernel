@@ -1,30 +1,21 @@
-import { opfsStorageTests } from "../../testing/storage-browser.js"
-import type { StorageEntry } from "../../testing/storage-allocation.js"
-async function createOpfsDirectory(name: string): Promise<void> {
-  const root = await navigator.storage.getDirectory()
-  await root.getDirectoryHandle(name, { create: true })
-}
-self.onmessage = async (event: MessageEvent<{ name: string }>) => {
-  const name = event.data.name
-  if (typeof name !== "string") return
-  let allocations = 0
-  const hooks = {
-    name: () => name,
-    async allocate(entry: StorageEntry) {
-      allocations++
-      globalThis.postMessage({ allocation: entry })
-      await new Promise<void>((resolve) =>
-        globalThis.addEventListener("message", () => resolve(), { once: true }),
-      )
-      if (allocations < 2) return
-      await createOpfsDirectory(entry.name)
-      globalThis.postMessage({ interrupted: entry.name })
-      await new Promise(() => {})
-    },
-  }
-  const fixture = opfsStorageTests("/fs-worker.js", hooks).find(
-    (test) => test.label === "OPFS independent workspaces never observe each other's files",
+import { encodeOpfsDirectory, type StorageEntry } from "../../testing/storage-allocation.js"
+
+/** Reports a directory and waits until the runner has written it down. */
+async function report(entry: StorageEntry): Promise<void> {
+  globalThis.postMessage({ allocation: entry })
+  await new Promise<void>((resolve) =>
+    globalThis.addEventListener("message", () => resolve(), { once: true }),
   )
-  if (!fixture) throw new Error("Missing actual two-workspace factory case")
-  await fixture.run()
+}
+
+/** A case that is stopped between two directories: both are reported, and only the second one exists. */
+self.onmessage = async (event: MessageEvent<{ name: string }>) => {
+  const { name } = event.data
+  if (typeof name !== "string") return
+  const directories = [name, `${name}-1`].map(encodeOpfsDirectory)
+  for (const directory of directories) await report({ kind: "opfs-directory", name: directory })
+  const second = directories.at(-1)!
+  const root = await navigator.storage.getDirectory()
+  await root.getDirectoryHandle(second, { create: true })
+  globalThis.postMessage({ interrupted: second })
 }

@@ -2,8 +2,7 @@
  * Canonical built-in Preview 1 default-launcher Wasm ABI inventory and static binary validator.
  * Imports only the pure wasm-format constants (no runtime/worker/linker code). The interrupt
  * loader inspects each compiled module and records the verdict in
- * `core/wasi/preview1-abi-summary.ts`, which `proc/registry.ts` reads before irreversible exec/fork
- * commits of raw VFS `\0asm` modules, so the inspector loads with the loader rather than at the
+ * `core/wasi/preview1-abi-summary.ts`, so the inspector loads with the loader rather than at the
  * first spawn.
  */
 
@@ -62,6 +61,7 @@ export interface WasmFunctionSignature {
 const fn = (params: readonly number[], results: readonly number[] = [I32]): WasmFunctionSignature =>
   Object.freeze({ params, results })
 
+/** @public The program build tools read it. */
 export const WASI_PREVIEW1_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> = new Map([
   ["args_sizes_get", fn([I32, I32])],
   ["args_get", fn([I32, I32])],
@@ -111,7 +111,7 @@ export const WASI_PREVIEW1_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature
   ["sock_shutdown", fn([I32, I32])],
 ])
 
-/** Base `runtime_fs` plus lazy libc-profile extension imports (`core/wasi.ts`, `core/wasi/libc-profile.ts`). */
+/** @public Base `runtime_fs` plus the extensions the C library uses. */
 export const RUNTIME_FS_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> = new Map([
   ["path_open_cooperative", fn([I32, I32, I32, I32, I32, I64, I64, I32, I64, I32])],
   ["fd_reopen_alias", fn([I32, I32, I32, I64, I32])],
@@ -127,7 +127,7 @@ export const RUNTIME_FS_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> =
   ["watch_close", fn([I32])],
   ["fd_flock", fn([I32, I32])],
   ["fd_lock", fn([I32, I32, I32, I32, I64, I64, I32])],
-  // Lazy libc-profile extensions (`core/wasi/libc-profile.ts`):
+  // The extensions the C library uses:
   ["path_filestat_ext", fn([I32, I32, I32, I32, I32, I32])],
   ["fd_filestat_ext", fn([I32, I32, I32])],
   ["path_access", fn([I32, I32, I32, I32, I32])],
@@ -238,7 +238,7 @@ export const RUNTIME_PROC_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature>
   ["ppoll", fn([I32, I32, I32, I32, I32])],
 ])
 
-/** Kernel socket imports supplied by `browser/worker/socket-abi.ts` via `process-bindings.ts`. */
+/** @public The socket imports of `runtime_net`. */
 export const RUNTIME_NET_SIGNATURES: ReadonlyMap<string, WasmFunctionSignature> = new Map([
   ["socket", fn([I32, I32, I32, I32])],
   ["socketpair", fn([I32, I32, I32, I32])],

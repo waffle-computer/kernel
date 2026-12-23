@@ -15,7 +15,7 @@ import {
   OPFS_TEST_PREFIX,
 } from "../../testing/storage-allocation.js"
 import { storageAdapter, storageInventory } from "../../testing/page-runner/storage-host.js"
-import { listStorageTests, opfsStorageTests } from "../../testing/storage-browser.js"
+import { listStorageTests, opfsStorageTests } from "../../testing/page-runner/storage-cases.js"
 const first = "opfs: first",
   second = "opfs: second"
 function fixture() {
@@ -47,14 +47,11 @@ function passed() {
   return f
 }
 test("inventory includes each case reported by the OPFS storage factory", () => {
-  const worker = "/fs-worker.js"
-  const opfs = opfsStorageTests(worker).map(({ label }) => label)
+  const opfs = opfsStorageTests().map(({ label }) => label)
   expect(opfs.length).toBeGreaterThan(0)
-  expect(opfs).toContain(
-    "OPFS root starts through native channels after MessageChannel is replaced",
-  )
+  expect(opfs).toContain("OPFS a saved file is read back")
 
-  const listed = listStorageTests(opfsStorageTests(worker))
+  const listed = listStorageTests(opfsStorageTests())
   expect(listed.profileOnDisk.length).toBeGreaterThan(0)
   expect(listed.profileOnDisk.every((label) => opfs.includes(label))).toBe(true)
   const required = listIds(listed)

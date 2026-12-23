@@ -4,16 +4,16 @@ Use the sysroot that matches your runtime and target. This checkout pins
 [Waffle libc 0.4.34](https://github.com/waffle-computer/wasi-libc/tree/4a1268711447eee4ab1a4bf2f9ce8bb04fa2f342)
 with WASI SDK 35.0 in `packages/waffle/scripts/wasi-libc.json`.
 
-| Target or link choice | What it enables |
-| --- | --- |
-| `wasm32-wasip1` | Single-threaded Preview 1 commands |
-| `wasm32-wasip1-threads` with `-pthread` | Shared linear memory, pthreads and the libc profile |
-| `waffle-process.o` | Kernel working directory, [file modes](permissions.md), descriptor inheritance, jobs, terminals, signals and timers |
-| `waffle-main-envp.o` | Add at the final command link only for a three-argument `main(argc, argv, envp)` |
-| `waffle-locks.o` | Advisory byte-range locks |
-| `waffle-sockets.o` | TCP, UDP and [Unix sockets](unix-sockets.md) with descriptor passing |
-| `waffle-idle-sleep.o` | Lets a shell, or another program that calls `fork`, give up its Worker and memory while it waits for terminal input. Link it with `idleSleep: true` and the continuation fork profile on `wasm32-wasip1`; the default link leaves it out. |
-| `libwasi-emulated-mman.a` | Mapping operations including bounded [shared files](vfs.md#shared-memory-files) |
+| Target or link choice                   | What it enables                                                                                                                                                                                                                           |
+| --------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wasm32-wasip1`                         | Single-threaded Preview 1 commands                                                                                                                                                                                                        |
+| `wasm32-wasip1-threads` with `-pthread` | Shared linear memory, pthreads and the libc profile                                                                                                                                                                                       |
+| `waffle-process.o`                      | Kernel working directory, [file modes](permissions.md), descriptor inheritance, jobs, terminals, signals and timers                                                                                                                       |
+| `waffle-main-envp.o`                    | Add at the final command link only for a three-argument `main(argc, argv, envp)`                                                                                                                                                          |
+| `waffle-locks.o`                        | Advisory byte-range locks                                                                                                                                                                                                                 |
+| `waffle-sockets.o`                      | TCP, UDP and [Unix sockets](unix-sockets.md) with descriptor passing                                                                                                                                                                      |
+| `waffle-idle-sleep.o`                   | Lets a shell, or another program that calls `fork`, give up its Worker and memory while it waits for terminal input. Link it with `idleSleep: true` and the continuation fork profile on `wasm32-wasip1`; the default link leaves it out. |
+| `libwasi-emulated-mman.a`               | Mapping operations including bounded [shared files](vfs.md#shared-memory-files)                                                                                                                                                           |
 
 Start with [build and link](#build-and-link). See [process calls](#process-calls)
 for search paths, waits and descriptor flags.
@@ -221,10 +221,9 @@ bash "$WAFFLE_PACKAGE/scripts/build-wasi-libc.sh" --cpp "$CPP_SYSROOT"
   "$PATCHED_SYSROOT/lib/wasm32-wasip1/waffle-process.o" -o command.wasm
 ```
 
-For local qualification, put each built sysroot under its target name in one directory.
-Run `WAFFLE_DEV_SYSROOT="$directory" bun run test:libc`. Both `wasm32-wasip1` and
-`wasm32-wasip1-threads` are required. Local receipts identify each tree. The run bypasses
-reads and writes of `WASI_LIBC_FIXTURE_CACHE`.
+To build with a local library, put each built sysroot under its target name in one directory and
+set `WAFFLE_DEV_SYSROOT` to it. Both `wasm32-wasip1` and `wasm32-wasip1-threads` are required.
+Local receipts identify each tree.
 
 A `main(int argc, char *argv[])` defined in a static archive is linked, as on Linux. A long double
 conversion (`%Lf` and the rest) in the default `printf` or `scanf` family writes a message naming
@@ -242,15 +241,10 @@ For Clang links, `tools/waffle-process.cfg` places the object before Rust's expl
 
 ## Regression gate
 
-Run `bun run test:libc` with the pinned SDK, Wasmtime 49.0.3 and Binaryen 133.
-The fixtures under `packages/waffle/tests/fixtures/` exercise preopen scanning,
-signals, groups, fork, descriptor passing and shared mappings. Compare
+The kernel's tests run C programs that are built with this library, and compare what they
+print with Linux. In `packages/waffle`, run `bun tests/kernel/run.ts c-programs browsers new`.
+The C fixtures for signals and pthreads in `packages/waffle/tests/` have no runner on the new
+kernel yet. Compare
 [guest imports](host-abi.md#libc-profile-imports) when rebuilding a program
 against a different sysroot. See [program staging](contributor/program-builds.md)
 for the checks on optimized output.
-
-On Linux, run `bun packages/waffle/tests/pthread-conformance/runner.ts` to compare
-pthreads in Bun, Chromium, Firefox and WebKit with native Linux. The runner builds
-`scripts/signal-locks.c` from the pinned libc source archive. On both the main
-thread and a worker it checks nested handlers, `close`, `dup2`, `dup3`, `errno`
-and a jump out of a handler. The worker also checks cancellation after `close`.

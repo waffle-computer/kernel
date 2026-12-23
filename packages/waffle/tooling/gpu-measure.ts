@@ -11,44 +11,23 @@ import { qualificationRecord } from "../tests/fixtures/gpu/qualification-contrac
 import {
   defaultMeasurementOptions,
   measurementOptions,
-  measure,
   type MeasurementOptions,
 } from "../tests/fixtures/gpu/measurement-contract.js"
-import { verifiedGpuFixture, verifiedGpuSceneFixture } from "./build-gpu-fixture.js"
-
-import { runDesktopMeasurements, type MeasurementController } from "./gpu/desktop-measure.js"
 import { navigateTestPage } from "../testing/browser-navigation.js"
 import { sampleProcessMemory } from "./gpu/measure-host.js"
 
-type Controller = MeasurementController
-const fixtures = new URL("../tests/fixtures/gpu/", import.meta.url)
-const runtimeMethods = [
-  "startMeasuredTriangle",
-  "stopMeasuredTriangle",
-  "pressureMeasuredTriangle",
-  "closeMeasuredTriangle",
-  "observeTriangleScreenshot",
-]
-const pageMethods = ["runGpuMeasurement", "measurementResources"]
-const desktopMethods = [
-  "openDesktopArm",
-  "armDesktopWorkload",
-  "runDesktopWorkload",
-  "retireDesktopArm",
-  "closeDesktopArm",
-  "observeDesktopPixels",
-]
-function measurementMethods(module: Parameters<Controller["call"]>[0]): readonly string[] {
-  if (module === "page") return pageMethods
-  return module === "runtime" ? runtimeMethods : desktopMethods
+interface Controller {
+  /** Calls a function of the measurement page. */
+  readonly call: (method: string, args?: readonly unknown[]) => Promise<unknown>
 }
+const fixtures = new URL("../tests/fixtures/gpu/", import.meta.url)
+const pageMethods: readonly string[] = ["runGpuMeasurement", "measurementResources"]
 
 /** The same prepared routes work in Playwright and actual desktop Safari. */
 export async function gpuMeasurementRoutes(
   options: MeasurementOptions,
-  fixtureDirectory?: string,
 ): Promise<Record<string, Blob | string>> {
-  const routes: Record<string, Blob | string> = {
+  return {
     "/": "<!doctype html><title>GPU measurements, not G0.3 qualification</title>",
     "/measurement-page.js": await browserBundle(
       fileURLToPath(new URL("measurement-page.ts", fixtures)),
@@ -58,95 +37,15 @@ export async function gpuMeasurementRoutes(
     ),
     "/measurement-options.json": JSON.stringify(options),
   }
-  if (!options.runtimeFixture && !options.desktopFairnessPairs) return routes
-  if (!fixtureDirectory)
-    throw new Error(
-      "Runtime measurement requires GPU_FIXTURE_DIR with the existing compiled triangle",
-    )
-  routes["/triangle.wasm"] = new Blob([verifiedGpuFixture(resolve(fixtureDirectory))], {
-    type: "application/wasm",
-  })
-  routes["/scene.wasm"] = new Blob([verifiedGpuSceneFixture(resolve(fixtureDirectory))], {
-    type: "application/wasm",
-  })
-  if (options.desktopFairnessPairs)
-    routes["/measurement-desktop.js"] = await browserBundle(
-      fileURLToPath(new URL("measurement-desktop.ts", fixtures)),
-    )
-  routes["/measurement-runtime.js"] = await browserBundle(
-    fileURLToPath(new URL("measurement-runtime.ts", fixtures)),
-  )
-  routes["/gpu-guest.js"] = await browserBundle(
-    fileURLToPath(new URL("integration-guest.ts", fixtures)),
-  )
-  routes["/display/service-worker.ts"] = await browserBundle(
-    fileURLToPath(new URL("integration-service-worker.ts", fixtures)),
-  )
-  routes["/fs-worker.js"] = await browserBundle(
-    fileURLToPath(new URL("../browser/fs-worker.ts", import.meta.url)),
-  )
-  return routes
-}
-function nativeDevice(report: Record<string, unknown>): boolean {
-  const native = qualificationRecord(report.native)
-  if (native.kind !== "measured") return false
-  return qualificationRecord(qualificationRecord(native.value).device).kind === "measured"
-}
-async function runtimeMeasurements(controller: Controller, options: MeasurementOptions) {
-  try {
-    const startup = await controller.call("runtime", "startMeasuredTriangle", [options.timeoutMs])
-    // The marker precedes a browser rendering update. Pixels, not the marker, prove display.
-    await Bun.sleep(100)
-    const initialPixels = await controller.call("runtime", "observeTriangleScreenshot", [
-      await controller.screenshot(),
-    ])
-    const stoppedAt = performance.now()
-    const stopped = await controller.call("runtime", "stopMeasuredTriangle")
-    const retention = []
-    for (const targetMs of [500, 3000, 10_000]) {
-      await Bun.sleep(Math.max(0, targetMs - (performance.now() - stoppedAt)))
-      const pressure = await controller.call("runtime", "pressureMeasuredTriangle")
-      const pixels = await controller.call("runtime", "observeTriangleScreenshot", [
-        await controller.screenshot(),
-      ])
-      retention.push({ targetMs, elapsedMs: performance.now() - stoppedAt, pixels, pressure })
-    }
-    return {
-      startup,
-      initialPixels,
-      stopped,
-      retention,
-      scope:
-        "Existing compiled C triangle, real runtime startup and bitmap retention after SIGKILL. No high-draw fairness claim.",
-    }
-  } finally {
-    await controller.call("runtime", "closeMeasuredTriangle")
-  }
 }
 async function collectReport(
   controller: Controller,
   options: MeasurementOptions,
 ): Promise<Record<string, unknown>> {
-  const report = qualificationRecord(await controller.call("page", "runGpuMeasurement", [options]))
-  const runtime =
-    options.runtimeFixture && nativeDevice(report)
-      ? await measure(() => runtimeMeasurements(controller, options))
-      : {
-          kind: "unmet",
-          reason: options.runtimeFixture
-            ? "No working native worker device; compiled triangle not run"
-            : "Pass --runtime with GPU_FIXTURE_DIR to reuse the compiled triangle",
-        }
-  const desktopFairness =
-    options.desktopFairnessPairs && nativeDevice(report)
-      ? await runDesktopMeasurements(controller, options.desktopFairnessPairs)
-      : {
-          kind: "unmet",
-          reason: "Desktop fairness not requested or native worker device unavailable",
-        }
-  const cleanup = qualificationRecord(await controller.call("page", "measurementResources"))
+  const report = qualificationRecord(await controller.call("runGpuMeasurement", [options]))
+  const cleanup = qualificationRecord(await controller.call("measurementResources"))
   if (cleanup.workersLive !== 0) throw new Error("Measurement workers remain live")
-  return { ...report, runtime, desktopFairness, cleanup }
+  return { ...report, cleanup }
 }
 async function collect(
   controller: Controller,
@@ -189,19 +88,15 @@ export async function runGpuMeasurementBrowser(
   try {
     await navigateTestPage(page, url)
     const controller: Controller = {
-      reset: async (token) => {
-        await navigateTestPage(page, `${url}?arm=${token}`)
-      },
-      call: (module, method, args = []) =>
+      call: (method, args = []) =>
         page.evaluate(
-          async ({ module, method, args }) => {
-            const path = `/measurement-${module}.js`
+          async ({ method, args }) => {
+            const path = "/measurement-page.js"
             const api = await import(path)
             return api[method](...args)
           },
-          { module, method, args },
+          { method, args },
         ),
-      screenshot: async () => (await page.screenshot()).toString("base64"),
     }
     const report = await collect(controller, options)
     if (errors.length) throw new Error(`Measurement page errors: ${errors.join("; ")}`)
@@ -312,25 +207,16 @@ export async function runGpuMeasurementSafari(
     await webdriver(driver, `${path}/timeouts`, { script: 120_000 })
     await webdriver(driver, `${path}/url`, { url })
     const controller: Controller = {
-      reset: async (token) => {
-        await webdriver(driver, `${path}/url`, { url: `${url}?arm=${token}` })
-      },
-      call: async (module, method, args = []) => {
-        if (!measurementMethods(module).includes(method))
-          throw new Error("Unknown measurement method")
+      call: async (method, args = []) => {
+        if (!pageMethods.includes(method)) throw new Error("Unknown measurement method")
         const value = qualificationRecord(
           await webdriver(driver, `${path}/execute/async`, {
-            script: `const done = arguments[arguments.length - 1]; import('/measurement-${module}.js').then(api => api[${JSON.stringify(method)}](...arguments[0])).then(value => done({value}), error => done({error: String(error)}));`,
+            script: `const done = arguments[arguments.length - 1]; import('/measurement-page.js').then(api => api[${JSON.stringify(method)}](...arguments[0])).then(value => done({value}), error => done({error: String(error)}));`,
             args: [args],
           }),
         )
         if ("error" in value) throw new Error(String(value.error))
         return value.value
-      },
-      screenshot: async () => {
-        const image = await webdriver(driver, `${path}/screenshot`, undefined, "GET")
-        if (typeof image !== "string") throw new Error("WebDriver screenshot missing")
-        return image
       },
     }
     return { engine: "desktop-safari", capabilities, report: await collect(controller, options) }
@@ -340,12 +226,8 @@ export async function runGpuMeasurementSafari(
 }
 /** Prepare a dependency-free Safari packet. BrowserRunnerLifecycle still owns server/scratch/signals.
  * The portable driver cannot launch Playwright; those unused engine imports are explicit stubs. */
-export async function prepareGpuMeasurement(
-  directory: string,
-  options: MeasurementOptions,
-  fixtureDirectory?: string,
-) {
-  const routes = await gpuMeasurementRoutes(options, fixtureDirectory)
+export async function prepareGpuMeasurement(directory: string, options: MeasurementOptions) {
+  const routes = await gpuMeasurementRoutes(options)
   await mkdir(directory, { recursive: true })
   const manifest: Record<string, string> = {}
   for (const [path, body] of Object.entries(routes)) {
@@ -398,16 +280,8 @@ function argument(args: readonly string[], flag: string): string | undefined {
   return value
 }
 function validateArguments(args: readonly string[]) {
-  const values = [
-    "--prepare",
-    "--packet",
-    "--safari",
-    "--trials",
-    "--extra-workers",
-    "--engine",
-    "--desktop-fairness-pairs",
-  ]
-  const switches = ["--runtime", "--software"]
+  const values = ["--prepare", "--packet", "--safari", "--trials", "--extra-workers", "--engine"]
+  const switches = ["--software"]
   const seen = new Set<string>()
   for (let index = 0; index < args.length; index++) {
     const flag = args[index]!
@@ -434,13 +308,11 @@ async function main() {
     ...defaultMeasurementOptions,
     trials: Number(argument(args, "--trials") ?? 5),
     extraWorkers: Number(argument(args, "--extra-workers") ?? 2),
-    runtimeFixture: args.includes("--runtime"),
-    desktopFairnessPairs: Number(argument(args, "--desktop-fairness-pairs") ?? 0),
   })
   if (prepare && (packet || safari || args.includes("--software")))
     throw new Error("--prepare cannot also run a browser")
   if (prepare) {
-    await prepareGpuMeasurement(resolve(prepare), options, process.env.GPU_FIXTURE_DIR)
+    await prepareGpuMeasurement(resolve(prepare), options)
     return
   }
   if (packet && !safari)
@@ -454,7 +326,7 @@ async function main() {
     await runner.init(process.env.GPU_MEASURE_SCRATCH_ROOT)
     const routes = packet
       ? await packetRoutes(resolve(packet))
-      : await gpuMeasurementRoutes(options, process.env.GPU_FIXTURE_DIR)
+      : await gpuMeasurementRoutes(options)
     const activeOptions = packet
       ? measurementOptions(
           JSON.parse(String(await new Response(routes["/measurement-options.json"]).text())),

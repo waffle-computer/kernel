@@ -5,15 +5,5 @@
     "types": [],
     "skipLibCheck": false
   },
-  "include": [
-    "index.ts",
-    "workspaces.ts",
-    "adapter/host.ts",
-    "adapter/worker.ts",
-    "adapter/net.ts",
-    "browser/fs-worker.ts",
-    "vfs/index.ts",
-    "tests/fixtures/interrupt-dom-consumer.ts",
-    "support.ts"
-  ]
+  "include": ["index.ts", "workspaces.ts", "tests/fixtures/interrupt-dom-consumer.ts", "support.ts"]
 }

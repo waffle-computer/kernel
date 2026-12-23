@@ -17,7 +17,7 @@ const imp = (module: string, name: string, descriptor: number[]) =>
 const exp = (name: string, kind: number, index: number) => text(name).concat([kind], u32(index))
 const body = (ops: number[]) => u32(ops.length + 2).concat([0], ops, [0x0b])
 
-export function coreSource(
+function coreSource(
   writeSentinel: boolean,
   passive = false,
   bounds = false,
@@ -95,7 +95,7 @@ export function coreSource(
   )
 }
 
-export function sideSource(relocation = false): Uint8Array<ArrayBuffer> {
+function sideSource(relocation = false): Uint8Array<ArrayBuffer> {
   return binary(
     section(0, text("dylink.0").concat([1, 4, 16, 4, 1, 0])),
     section(1, vector([type([]), type([0x7f]), type([], [0x7f])])),

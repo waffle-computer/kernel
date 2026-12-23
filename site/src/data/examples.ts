@@ -2,7 +2,6 @@ import gettingStarted from "../../../docs/getting-started.md?raw"
 import cpp from "../../../docs/cpp.md?raw"
 import rust from "../../../docs/sdk/rust.md?raw"
 import wayland from "../../../docs/sdk/wayland.md?raw"
-import node from "../../../docs/guides/node-host.md?raw"
 import { DOCS, START } from "../home"
 
 function block(source: string, marker: string): string {
@@ -86,16 +85,6 @@ try {
   await runtime.dispose();
 }`
 
-const mount = block(node, "const mount")
-  .split("\n")
-  .map((line) => `  ${line}`)
-  .join("\n")
-const host = block(node, "nodeWorkers()").replace(
-  /^  await runtime.filesystem.writeFile.*$/m,
-  mount,
-)
-if (!host.includes(mount)) throw new Error("Node host mount is missing")
-
 export interface Example {
   id: string
   label: string
@@ -132,13 +121,6 @@ export const embedding: readonly Example[] = [
     file: "terminal.ts",
     code: terminal,
     guide: `${DOCS}/guides/terminals.md`,
-  },
-  {
-    id: "node",
-    label: "Node 26",
-    file: "linux.ts",
-    code: host,
-    guide: `${DOCS}/guides/node-host.md`,
   },
 ]
 export const native: readonly Example[] = [
