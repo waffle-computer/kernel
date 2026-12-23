@@ -182,8 +182,8 @@ export class SharedDisk {
    */
   private startOver(): boolean {
     if (!this.mustStartOver || !(isDirty(this.w) || this.leftovers.length > 0)) return true
+    if (!this.replaceNewest()) return false
     this.freeHeld()
-    this.claim()
     this.log.startOver(this.volume.highest)
     const tree = this.beginTree()
     try {
@@ -194,6 +194,20 @@ export class SharedDisk {
     }
     if (!this.flush()) return false
     this.mustStartOver = false
+    return true
+  }
+
+  /**
+   * The newest record can lead to commits that this mount leaves out, because their tree is missing. The next tree can be
+   * the same one, in the same blocks, and then that record would count again. So ours goes over it, and nothing else is
+   * written until the older one cannot come back.
+   */
+  private replaceNewest(): boolean {
+    this.claim()
+    while (!this.root.isNewestSafe) {
+      this.root.repeat()
+      if (!this.flush()) return false
+    }
     return true
   }
 
@@ -549,8 +563,8 @@ export class SharedDisk {
   /**
    * Whoever had this volume before may have written its last commit without flushing it, or its flush may have failed.
    * Everything from now on builds on that commit, so it is written again and flushed first. A commit that the mount left
-   * out is wiped with the same flush. When that one or a gap shows that a power cut may have been here, all of it gets
-   * as old as anything has to be that later writes rely on.
+   * out is wiped with the same flush. When that one shows that a power cut may have been here, all of it gets as old as
+   * anything has to be that later writes rely on. After a gap, `startOver` sees to that.
    */
   private prove(): boolean {
     if (this.isProven) return true
@@ -558,7 +572,7 @@ export class SharedDisk {
     if (this.root.isBlank) this.root.write(0)
     else this.volume.repeat(this.unlogged)
     if (!this.flush()) return false
-    while (this.volume.isYoung && this.flushes <= APART) {
+    while (this.volume.isYoung && !this.mustStartOver && this.flushes <= APART) {
       this.root.repeat()
       if (!this.flush()) return false
     }

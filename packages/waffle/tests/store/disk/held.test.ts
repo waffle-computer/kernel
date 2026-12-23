@@ -12,7 +12,7 @@ import {
   type StoreSizes as Sizes,
 } from "../../kernel/core.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
-import { APART } from "../../../store/disk/root.ts"
+import { APART, R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Mounted as Opened } from "../mounted.ts"
@@ -353,6 +353,103 @@ test("a volume that was closed as usual costs one flush before its first commit,
   expect(flushesOf(left) - usual).toBe(APART)
   // The commit has gone over the mark.
   expect(flushesOf(left)).toBe(usual)
+})
+
+/** The contents of a saved commit are missing, so the first mount begins a new tree. Of its last flushes only that tree is missing. */
+function withoutNewTree(): { file: MemoryFile; tree: number } {
+  const first = new Recorder()
+  const { store } = volume(first)
+  save(store, "/old", 1)
+  for (let i = 0; i <= 2 * APART; i++) save(store, "/new", 10 + i)
+  const from = first.steps.length - 1
+  save(store, "/new", 20)
+  // The next owner's first record says that all of it was saved.
+  expect(volume(first).store.sync()).toBe(0)
+  const second = new Recorder(first.after((step, write) => step < from || !isContents(write)))
+  save(volume(second).store, "/old", 2)
+  const tree = readRoot(second)![R.TREE]! * PAGE
+  expect(tree).toBeGreaterThan(0)
+  const last = second.steps.length - 1 - APART
+  return { file: second.after((step, write) => step < last || write.at !== tree), tree }
+}
+
+test("what a mount has left out stays out when it writes the tree that was missing to the same place", () => {
+  const { file, tree } = withoutNewTree()
+  const third = new Recorder(file)
+  const { store } = volume(third)
+  const old = look(store, "/old")
+  save(store, "/new", 30)
+  for (let end = 0; end < third.steps.length; end++) {
+    for (let missing = 0; missing <= APART; missing++) {
+      // Of the last flushes only the tree has arrived.
+      const file = third.after(
+        (step, write) => step < end - missing || (step <= end && write.at === tree),
+      )
+      const after = volume(file)
+      expect([end, missing, look(after.store, "/old")]).toEqual([end, missing, old])
+      allRight(after)
+    }
+  }
+})
+
+const Moment = {
+  FLUSH: "a flush",
+  LOST: "a write that is gone",
+  THERE: "a write that is there",
+} as const
+const ENDS = [0, 1, 2, 3, 4, 5, 6, 7, 8].flatMap((flushes) =>
+  Object.values(Moment).map((moment) => [flushes, moment] as const),
+)
+test.each(ENDS)(
+  "a file that ends soon after a mount has left something out goes on when it is open again: after %i flushes, in %s",
+  (flushes, moment) => {
+    const file = new Recorder(withoutNewTree().file)
+    const { store, disk } = volume(file)
+    const old = look(store, "/old")
+    let left = flushes
+    let isEnded = false
+    const end = (): never => {
+      left = Infinity
+      isEnded = true
+      throw new HandleLost("ended")
+    }
+    file.write = (from, options) => {
+      const isLast = left === 0 && moment !== Moment.FLUSH
+      if (!isLast || moment === Moment.THERE) Recorder.prototype.write.call(file, from, options)
+      return isLast ? end() : from.length
+    }
+    file.flush = () => {
+      if (left === 0 && moment === Moment.FLUSH) end()
+      left--
+      Recorder.prototype.flush.call(file)
+    }
+    for (const [path, value] of [
+      ["/c", 7],
+      ["/d", 8],
+    ] as const) {
+      put(store, path, value)
+      disk.save(true)
+      if (!isEnded) continue
+      isEnded = false
+      expect(disk.isStillMine()).toBe(true)
+      disk.save(true)
+    }
+    const after = volume(file)
+    expect(["/old", "/c", "/d"].map((path) => look(after.store, path))).toEqual([old, 7, 8])
+    allRight(after)
+  },
+)
+
+test("a tab that only reads flushes once after a gap, and leaves the root records alone", () => {
+  const file = new Recorder(withoutNewTree().file)
+  const before = readRoots(file)
+  const { disk } = volume(file)
+  const flushes = file.steps.length
+  for (let turn = 0; turn < 8; turn++) {
+    disk.save()
+    disk.step()
+  }
+  expect([file.steps.length - flushes, readRoots(file)]).toEqual([1, before])
 })
 
 test("a commit whose contents are missing stays, and is told of, when the one after it is left out", () => {

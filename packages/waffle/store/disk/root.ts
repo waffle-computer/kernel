@@ -199,6 +199,10 @@ export class Root {
   get isBlank(): boolean {
     return this.record === undefined
   }
+  /** The newest record leads to what this goes by, and what it went over does not come back any more. */
+  get isNewestSafe(): boolean {
+    return this.isSafe(this.place)
+  }
   /** A record that leads to something new can be written, and the other one is good enough if that does not arrive. */
   get isReady(): boolean {
     return this.isSafe(0) || this.isSafe(1)
