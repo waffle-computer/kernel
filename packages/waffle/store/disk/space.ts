@@ -150,7 +150,7 @@ export class Space {
     }
   }
 
-  private isUsed(block: number): boolean {
+  isUsed(block: number): boolean {
     return (this.used[block >> 5]! & (1 << (block & 31))) !== 0
   }
 

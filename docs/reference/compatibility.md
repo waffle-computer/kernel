@@ -6,15 +6,15 @@ different guest imports.
 
 ## Version matrix
 
-The published column was checked on 2026-12-22. The source column
+The published column was checked on 2026-12-23. The source column
 describes this checkout.
 
 | Component                     | Published                                                                                                                                                                                           | Kernel source                                                                                               |
 | ----------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
-| Runtime                       | [`@waffle-os/runtime@0.0.211`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.211) at [d34545b2](https://github.com/waffle-computer/kernel/commit/d34545b2c1c6a24ef1f04ce3de5457ab25f0d152) | [Workspace package](../../packages/waffle/package.json) with unreleased changes                             |
+| Runtime                       | [`@waffle-os/runtime@0.0.212`](https://www.npmjs.com/package/@waffle-os/runtime/v/0.0.212) at [2003ca2f](https://github.com/waffle-computer/kernel/commit/2003ca2f38c56e6e0f3bc68a986ec91b77ebefa0) | [Workspace package](../../packages/waffle/package.json) with unreleased changes                             |
 | Runtime `waffleHostInterface` | 10                                                                                                                                                                                                  | 10                                                                                                          |
 | Program set                   | [`programs-v0.0.43`](https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/catalog.json), interface 10, built for runtime 0.0.209                                                      | Built and released from [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) |
-| Program packages on npm       | [`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands. Don't use them with runtime 0.0.211.                                                  | None                                                                                                        |
+| Program packages on npm       | [`@waffle-os/base@0.0.25`](https://www.npmjs.com/package/@waffle-os/base/v/0.0.25), interface 4, 35 commands. Don't use them with runtime 0.0.212.                                                  | None                                                                                                        |
 | Waffle wasi-libc              | `waffle-v0.4.34`                                                                                                                                                                                    | [`waffle-v0.4.34`](../../packages/waffle/scripts/wasi-libc.json)                                            |
 | Filesystem storage            | `memory` by default, `opfs` for persistence                                                                                                                                                         | `memory` by default, `opfs` for persistence                                                                 |
 

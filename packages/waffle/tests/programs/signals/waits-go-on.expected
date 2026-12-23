@@ -1,0 +1,8 @@
+read is ready while it is stopped: stopped by 19, too early 0, 1
+read goes on after it: stopped by 19, too early 0, 1
+poll is ready while it is stopped: stopped by 19, too early 0, 1
+poll goes on after it: stopped by 19, too early 0, 1
+waitpid is ready while it is stopped: stopped by 19, too early 0, 3
+waitpid goes on after it: stopped by 19, too early 0, 3
+nanosleep is ready while it is stopped: stopped by 19, too early 0, 0
+nanosleep goes on after it: stopped by 19, too early 0, 0

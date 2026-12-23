@@ -1,0 +1,8 @@
+after a stop and SIGCONT: nothing, continued, then nothing
+ended by 9
+a wrong option: EINVAL
+the handler finds the child: 30 of 30 times
+waitid: SIGCHLD waits 30 of 30 times
+waitpid: SIGCHLD waits 30 of 30 times
+no child is left: SIGCHLD waits 30 of 30 times
+its number is gone: SIGCHLD waits 30 of 30 times
