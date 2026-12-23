@@ -577,7 +577,7 @@ export class Kernel {
    * Its programs end now for everybody: their exit status, pipes, locks and wake-ups. But until it has
    * stopped, it may still store what takes no lock. So whatever it may write that way stays out of use
    * until `recover`: blocks (`QUARANTINE_TAG`), the rows of its processes and threads (`P.HeldBy`), and
-   * what these have open in the file store (`staysOpen`). UNLOCKED.md lists all such stores.
+   * what these have open in the file store (`staysOpen`).
    */
   condemn(worker: number): void {
     this.take()
