@@ -4,7 +4,7 @@
 #include <signal.h>
 #include <spawn.h>
 
-enum { LINE = 3, THREADS = 3, QUIET_MS = 100 };
+enum { LINE = 3, THREADS = 3, QUIET_MS = 100, MANY = 100 };
 static char *program;
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t changed = PTHREAD_COND_INITIALIZER;
@@ -76,6 +76,19 @@ static int hears_all(int line) {
   }
   return heard == ALL;
 }
+/* Its parent hears of a stop when the last thread has stopped, so nothing is still on its way then. */
+static int late_ones(pid_t child, int line) {
+  int late = 0;
+  for (int round = 0; round < MANY; round++) {
+    send_to(child, SIGSTOP);
+    stop_of(child);
+    while (comes(line, 0)) hear(line);
+    late += comes(line, 2);
+    send_to(child, SIGCONT);
+    hears_all(line);
+  }
+  return late;
+}
 static void all_of_them(char *scene) {
   int line;
   pid_t child = start(scene, &line);
@@ -88,6 +101,7 @@ static void all_of_them(char *scene) {
     send_to(child, SIGCONT);
     printf("all write again %d, ", hears_all(line));
   }
+  printf("late in %d of %d stops, ", late_ones(child, line), MANY);
   send_to(child, SIGSTOP);
   stop_of(child);
   send_to(child, SIGKILL);
