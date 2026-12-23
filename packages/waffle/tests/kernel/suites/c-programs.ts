@@ -5,27 +5,37 @@ import { machineFor } from "../runner/machines.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
 import { siteOf } from "../runner/sites.ts"
-import { PAGES, MINUTE_MS, shareOf, shares, type Suite, withThreads } from "../runner/suite.ts"
+import {
+  longestFor,
+  PAGES,
+  MINUTE_MS,
+  shareOf,
+  shares,
+  type Suite,
+  withThreads,
+} from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
-
-const LIMIT_MS = 30_000
 
 async function cPrograms(run: TestRun): Promise<void> {
   const chosen = run.choose(withThreads(run, shareOf(run, await mainPrograms())))
   if (chosen.length === 0) return
   const machine = await machineFor(run)
   await machine.boot()
-  for (const each of chosen)
-    await run.test(each.name, () => check(machine, each), {
-      known: knownFor(run.plan, each.name),
-    })
+  for (const each of chosen) {
+    const known = knownFor(run.plan, each.name)
+    await run.test(each.name, () => check(machine, each, longestFor(known)), { known })
+  }
   await machine.dispose()
 }
-async function check(machine: Machine, program: MainProgram): Promise<string | undefined> {
+async function check(
+  machine: Machine,
+  program: MainProgram,
+  limitMs: number,
+): Promise<string | undefined> {
   const { guest, argv, env, cwd, asRoot, expected, match, status } = program
   await machine.begin({})
   const command = [`/usr/bin/${guest.name}`].concat(argv)
-  const ran = await machine.run({ argv: command, env, cwd, asRoot, limitMs: LIMIT_MS })
+  const ran = await machine.run({ argv: command, env, cwd, asRoot, limitMs })
   const wanted = expected === undefined ? undefined : await Bun.file(expected).text()
   const isRight =
     ran.status === status &&

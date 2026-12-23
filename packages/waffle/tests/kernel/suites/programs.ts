@@ -5,10 +5,9 @@ import { cPrograms, findCases, type FoundCase } from "../runner/areas.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
 import { machineFor } from "../runner/machines.ts"
 import { siteOf } from "../runner/sites.ts"
-import { MINUTE_MS, shareOf, shares, type Suite, withThreads } from "../runner/suite.ts"
+import { longestFor, MINUTE_MS, shareOf, shares, type Suite, withThreads } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
-const LIMIT_MS = 30_000
 /** What a program left behind needs a moment to end. */
 const SETTLED_MS = 5000
 const LOOK_MS = 20
@@ -22,7 +21,7 @@ async function programs(run: TestRun): Promise<void> {
   for (const found of chosen) {
     const { name, each } = found
     const known = each.fails?.[run.plan.engine === Engine.Linux ? Engine.Linux : run.plan.kernel]
-    await run.test(name, () => check(machine, found), { known })
+    await run.test(name, () => check(machine, found, longestFor(known)), { known })
   }
   const wrong = await machine.audit()
   if (wrong.length > 0)
@@ -33,10 +32,11 @@ async function programs(run: TestRun): Promise<void> {
 async function check(
   machine: Machine,
   { area, shell, each }: FoundCase,
+  limitMs: number,
 ): Promise<string | undefined> {
   // The programs of its own folder come first.
   const env = { ...each.env, PATH: `${programsOf(area)}:${each.env?.PATH ?? ENV.PATH}` }
-  const own = { ...each, env }
+  const own = { limitMs, ...each, env }
   const problem =
     "script" in own ? await runScript(machine, shell, own) : await runTerminal(machine, own)
   return problem ?? (await leftOver(machine))
@@ -44,9 +44,9 @@ async function check(
 async function runScript(
   machine: Machine,
   shell: string,
-  each: ScriptCase,
+  each: ScriptCase & { readonly limitMs: number },
 ): Promise<string | undefined> {
-  const { script, env, input, status = 0, out, files = {}, limitMs = LIMIT_MS } = each
+  const { script, env, input, status = 0, out, files = {}, limitMs } = each
   await machine.begin(files)
   const ran = await machine.run({ argv: [`/usr/bin/${shell}`, "-c", script], env, input, limitMs })
   return ran.out === out && ran.status === status ? undefined : difference(each, status, ran)

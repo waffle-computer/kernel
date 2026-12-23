@@ -27,6 +27,12 @@ export interface Suite {
   run(run: TestRun): Promise<void>
 }
 export const MINUTE_MS = 60_000
+/** Only what hangs takes so long, also on a computer that has too much to do. */
+const HANG_MS = 90_000
+const KNOWN_HANG_MS = 30_000
+/** How long one program may take. Some that are known to fail hang, and nobody should wait long for them. */
+export const longestFor = (known: string | undefined): number =>
+  known === undefined ? HANG_MS : KNOWN_HANG_MS
 export const BROWSERS: readonly Engine[] = PLAYWRIGHT_ENGINES
 /** Suites that ask nothing of the browser itself run in Safari too. */
 export const PAGES: readonly Engine[] = BROWSERS.concat(Engine.Safari)

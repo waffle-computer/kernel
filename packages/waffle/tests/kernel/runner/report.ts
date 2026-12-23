@@ -70,7 +70,7 @@ export function printSurprise({ job, name, problem, known }: JobResult): void {
 const SECOND_MS = 1000
 export const seconds = (ms: number): string => `${(ms / SECOND_MS).toFixed(1)} s`
 
-/** One line for each suite, engine and kernel. */
+/** One line for each suite, engine and kernel, with the time that its parts took together. */
 export function printSummary(
   results: readonly JobResult[],
   times: ReadonlyMap<string, number>,

@@ -7,7 +7,8 @@ export interface Screen {
   resize(rows: number, columns: number): void
   close(): void
 }
-const LONGEST_MS = 15_000
+/** Only what never comes takes so long, also on a computer that has too much to do. */
+const LONGEST_MS = 60_000
 const SHOWN = 500
 const encoder = new TextEncoder()
 

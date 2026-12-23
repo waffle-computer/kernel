@@ -36,9 +36,8 @@ const GRACE_MS = 15_000
 class Run {
   private readonly stopped = new AbortController()
   private readonly results: JobResult[] = []
-  /** Seconds from the first start of a suite to its last end, by title. */
+  /** How long the parts of a suite took together, by title. */
   private readonly times = new Map<string, number>()
-  private readonly starts = new Map<string, number>()
   private parts = 0
   private reason = ""
   constructor(
@@ -55,8 +54,8 @@ class Run {
   async everything(): Promise<number> {
     const { jobs, limitMs, sideBySide, json } = this.command
     const timer = setTimeout(() => this.stop("the time is over"), limitMs)
+    const started = performance.now()
     try {
-      const started = performance.now()
       await prepare(jobs, this.command.wanted, this.folder)
       console.log(
         `Built in ${seconds(performance.now() - started)}. ${jobs.length} parts, ${sideBySide} at a time.`,
@@ -73,6 +72,7 @@ class Run {
       clearTimeout(timer)
     }
     printSummary(this.results, this.times)
+    console.log(`All of it took ${seconds(performance.now() - started)}.`)
     if (json) await Bun.write(json, `${JSON.stringify(this.results, null, 1)}\n`)
     if (this.reason) return EXIT.Wrong
     if (this.results.length === 0) console.log("No case has such a name")
@@ -81,13 +81,12 @@ class Run {
   }
   private async part(job: Job): Promise<void> {
     const title = titleOf(job)
-    const started = this.starts.get(title) ?? performance.now()
-    this.starts.set(title, started)
+    const started = performance.now()
     const done: string[] = []
     for (let browsers = 0; browsers < MOST_BROWSERS; browsers++) {
       if (await this.browser(job, done)) break
     }
-    this.times.set(title, performance.now() - started)
+    this.times.set(title, (this.times.get(title) ?? 0) + performance.now() - started)
   }
   /** Answers whether the part is through, or whether another browser has to go on. */
   private async browser(job: Job, done: string[]): Promise<boolean> {
