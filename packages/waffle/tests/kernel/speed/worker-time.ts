@@ -40,16 +40,3 @@ export function workerTime(processes: readonly number[]): number {
   }
   return ms
 }
-const TICK_MS = 10
-/** After the name, which may have spaces: state is the first. */
-const USER = 11
-/** The same for whole processes, with threads that have ended. */
-export function processTime(processes: readonly number[]): number {
-  let ms = 0
-  for (const pid of processes) {
-    const fields = textOf(`/proc/${pid}/stat`).split(") ").at(-1)!.split(" ")
-    ms += (Number(fields[USER] ?? 0) + Number(fields[USER + 1] ?? 0)) * TICK_MS
-    ms += processTime(childrenOf(pid))
-  }
-  return ms
-}

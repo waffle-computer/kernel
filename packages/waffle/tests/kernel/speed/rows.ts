@@ -32,7 +32,7 @@ export function scriptOf({ body }: Pick<Row, "body">, turns: number): string {
 const loop = (turns: number, body: string): string =>
   `i=0; while [ $i -lt ${turns} ]; do ${body}; i=$((i+1)); done; echo $i`
 
-export const FILES = 200
+const FILES = 200
 const FOLDERS = 10
 const TREE = "/tmp/tree"
 const REPOSITORY = "/tmp/repository"
