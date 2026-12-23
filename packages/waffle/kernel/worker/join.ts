@@ -5,6 +5,7 @@ import type { KnownMemory } from "./shared-images.ts"
 import type { HostOptions } from "./options.ts"
 import type { Compiled } from "./program.ts"
 import type { ImageData } from "../late/system-image.ts"
+import { addFeatures } from "../features.ts"
 
 export interface WorkerSetup {
   readonly memory: SharedArrayBuffer
@@ -46,6 +47,7 @@ export async function join({
     holdLock(navigator.locks, lockName),
   ])
   if (!seesPage) return Refusal.OtherLocks
+  addFeatures()
   const kernel = new Kernel(memory, at, number, bell)
   if (!kernel.isAllowed(birth)) return Refusal.Ended
   return { kernel, files: new Files(memory, at, number + 1) }

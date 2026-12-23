@@ -4,6 +4,7 @@ import { SharedStore, Files, Condemned, Kernel, HOME, type KernelLayout } from "
 import { DASH, ENV, run } from "./driver.ts"
 import type { Spread } from "./options.ts"
 import { installNow, SystemImage } from "../late/system-image.ts"
+import { addFeatures } from "../features.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import { StartHost } from "./start-host.ts"
 import { addMarks, mark, type Mark, marks } from "./marks.ts"
@@ -118,6 +119,7 @@ async function start({
   if (!seesPage) throw new Error("this page has to be loaded again")
   mark("worker: files are there")
   files = new Files(memory, at, number + 1)
+  addFeatures()
   host = new StartHost(new Kernel(memory, at, number), files, programs, (file) => base + file, {
     spread,
     checked,
