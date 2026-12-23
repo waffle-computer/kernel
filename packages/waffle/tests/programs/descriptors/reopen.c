@@ -80,7 +80,8 @@ static void other_way(void) {
 static void pipes(void) {
   int ends[2];
   need(pipe(ends), "pipe");
-  int reader = again(ends[0], O_RDONLY), writer = again(ends[1], O_WRONLY);
+  int reader = need(again(ends[0], O_RDONLY), "the end for reading");
+  int writer = need(again(ends[1], O_WRONLY), "the end for writing");
   write(writer, "pipe", 4);
   char two[3] = {0};
   read(reader, two, 2);
