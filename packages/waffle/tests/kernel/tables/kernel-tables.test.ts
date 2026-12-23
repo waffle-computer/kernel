@@ -1,0 +1,59 @@
+/** Whether a number of the kernel's tables can differ between Rust and TypeScript without anybody noticing. */
+import { expect, test } from "bun:test"
+import {
+  kernelTables,
+  RUST,
+  staleKernelTables,
+  writtenTwice,
+} from "../../../tooling/kernel-tables.ts"
+import { NUMBERS, type Numbers, RustType } from "../../../tooling/kernel-numbers.ts"
+
+const table = (
+  values: Readonly<Record<string, unknown>>,
+  more: Partial<Numbers> = {},
+): Numbers => ({
+  name: "proc",
+  type: RustType.I32,
+  scale: 1,
+  values,
+  ...more,
+})
+const versionOf = (numbers: readonly Numbers[]): string | undefined =>
+  /VERSION: i32 = (-?\d+)/.exec(kernelTables(numbers).get(RUST)!)?.[1]
+
+test("Rust has the numbers of TypeScript", async () => {
+  expect(await staleKernelTables()).toEqual([])
+})
+test("every changed number changes the version of the tables", () => {
+  const [first, ...rest] = NUMBERS as [Numbers, ...Numbers[]]
+  const [name, value] = Object.entries(first.values).find(
+    (entry): entry is [string, number] => typeof entry[1] === "number",
+  )!
+  const changed = { ...first, values: { ...first.values, [name]: value + 1 } }
+  expect(versionOf([changed as Numbers].concat(rest))).not.toBe(versionOf(NUMBERS))
+})
+test("fields of a row become bytes, and names become Rust's", () => {
+  const rust = kernelTables([table({ JobValue: 15 }, { type: RustType.U32, scale: 4 })]).get(RUST)
+  expect(rust).toContain("pub mod proc {\n    pub const JOB_VALUE: u32 = 60;\n}")
+})
+test("a number that Rust could not hold, or two with one name, stop the build", () => {
+  expect(() => kernelTables([table({ Half: 0.5 })])).toThrow("HALF is 0.5")
+  expect(() => kernelTables([table({ Large: 2 ** 31 })])).toThrow("LARGE is 2147483648")
+  expect(() => kernelTables([table({ FileHint: 1, FILE_HINT: 2 })])).toThrow("two numbers")
+  // An enum that takes a number from a file which a bundler has not read yet.
+  expect(() => kernelTables([table({ Next: undefined })])).toThrow("Next is no number")
+})
+test("a number that Rust writes down once more is found", () => {
+  const rust = [
+    "const WOULD_BLOCK: i32 = -0x1_0000;",
+    "    pub const NO_HANG: i32 = 1;",
+    "const PIPE_BUF: u32 = 4096;",
+    "const TRIES: u32 = 64;",
+    "const NONE: i32 = kernel::NONE;",
+  ].join("\n")
+  expect(writtenTwice(rust)).toEqual([
+    "WOULD_BLOCK is kernel::WOULD_BLOCK",
+    "NO_HANG is wait_option::NOHANG",
+    "PIPE_BUF is kernel::PIPE_BUF",
+  ])
+})

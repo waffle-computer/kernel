@@ -2,14 +2,19 @@
  * Writes down in Rust the numbers that it shares with TypeScript, see `kernel-numbers.ts`. The build of the core does it before
  * it compiles, and `--check` only looks whether the files are as they would be written.
  *
+ * The check also finds a number that Rust has by hand although the list has it, by its name and value.
+ *
  * Both files also have a checksum of all these numbers. The page compares its own with that of the module when it starts it,
  * so a module from another build is refused.
  */
-import { join } from "node:path"
+import { join, relative } from "node:path"
+import { Glob } from "bun"
 import { NUMBERS, type Numbers, type RustType } from "./kernel-numbers.ts"
 
 const REPOSITORY = join(import.meta.dir, "../../..")
-const RUST = join(REPOSITORY, "lab/core-rust/kernel/src/layout.rs")
+const CRATES = join(REPOSITORY, "crates/kernel")
+/** Where the Rust is. */
+export const RUST = join(CRATES, "ground/src/layout.rs")
 const TYPESCRIPT = join(REPOSITORY, "packages/waffle/kernel/tables-version.ts")
 const MADE = "// Made by packages/waffle/tooling/kernel-tables.ts. Do not edit."
 const LIMITS: Readonly<Record<RustType, readonly [number, number]>> = {
@@ -50,7 +55,8 @@ function moduleOf(numbers: Numbers): string {
 export function kernelTables(numbers: readonly Numbers[] = NUMBERS): ReadonlyMap<string, string> {
   const modules = numbers.map(moduleOf).join("\n")
   const checksum = Bun.hash.crc32(modules) | 0
-  const about = "Of all numbers that the core shares with TypeScript. The module has to say the same one."
+  const about =
+    "Of all numbers that the core shares with TypeScript. The module has to say the same one."
   return new Map([
     [RUST, `${MADE}\n/// ${about}\npub const VERSION: i32 = ${checksum};\n${modules}\n`],
     [TYPESCRIPT, `${MADE}\n/** ${about} */\nexport const TABLES_VERSION = ${checksum}\n`],
@@ -67,13 +73,54 @@ export async function staleKernelTables(): Promise<readonly string[]> {
   return Array.from(kernelTables().keys()).filter((_, i) => !isFresh[i])
 }
 
+/** `const NAME: i32 = -0x1_0000;`, but not one that is worked out from others. */
+const BY_HAND = /\bconst ([A-Z][A-Z\d_]*): [iu](?:32|64) = (-?)(\d\w*);/g
+/** `NO_HANG` is `NOHANG`. */
+const plain = (name: string): string => name.replaceAll("_", "")
+/** The constants of the list that this Rust file writes down once more. */
+export function writtenTwice(
+  rust: string,
+  numbers: readonly Numbers[] = NUMBERS,
+): readonly string[] {
+  const known = numbers.flatMap((all) =>
+    namedNumbers(all).map(([field, value]) => {
+      const name = rustName(field)
+      return { short: plain(name), value: value * all.scale, path: `${all.name}::${name}` }
+    }),
+  )
+  return Array.from(rust.matchAll(BY_HAND)).flatMap(([, name = "", sign = "", digits = ""]) => {
+    const value = Number(digits.replaceAll("_", "")) * (sign ? -1 : 1)
+    const same = known.filter((one) => one.short === plain(name) && one.value === value)
+    return same.length > 0 ? [`${name} is ${same.map(({ path }) => path).join(" or ")}`] : []
+  })
+}
+async function writtenTwiceInCrates(): Promise<readonly string[]> {
+  const paths = await Array.fromAsync(
+    new Glob("*/src/**/*.rs").scan({ cwd: CRATES, absolute: true }),
+  )
+  const found = await Promise.all(
+    paths
+      .filter((path) => path !== RUST)
+      .toSorted()
+      .map(async (path) =>
+        writtenTwice(await Bun.file(path).text()).map(
+          (line) => `${relative(REPOSITORY, path)}: ${line}`,
+        ),
+      ),
+  )
+  return found.flat()
+}
+
 async function main(): Promise<void> {
   if (process.argv[2] !== "--check") return writeKernelTables()
   const stale = await staleKernelTables()
-  if (stale.length === 0) return
-  console.error(
-    `These numbers are not those of TypeScript any more:\n${stale.join("\n")}\nRun bun packages/waffle/tooling/kernel-tables.ts and build the core.`,
-  )
-  process.exit(1)
+  if (stale.length > 0)
+    console.error(
+      `These numbers are not those of TypeScript any more:\n${stale.join("\n")}\nRun bun packages/waffle/tooling/kernel-tables.ts and build the core.`,
+    )
+  const twice = await writtenTwiceInCrates()
+  if (twice.length > 0)
+    console.error(`These numbers are written by hand, but layout.rs has them:\n${twice.join("\n")}`)
+  if (stale.length + twice.length > 0) process.exit(1)
 }
 if (import.meta.main) await main()
