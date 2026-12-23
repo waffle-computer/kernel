@@ -38,16 +38,16 @@ export class Undertaker {
     const { kernel } = this
     const { number } = target
     const started = performance.now()
-    if (!(await kernel.mutex.takeAsync(LOCK_LIMIT_MS))) {
-      // Perhaps this very Worker has the lock and stands still. Then its end is the way to get it.
+    let gone = false
+    void target.gone.then(() => (gone = true))
+    if (!(await kernel.mutex.takeAsync(LOCK_LIMIT_MS, () => gone))) {
+      // Perhaps this very Worker has the lock, and stands still or has just ended by itself. Then its end is the way to get it.
       target.worker.terminate()
       return this.find(target)
     }
     kernel.condemn(number)
     const overMs = performance.now() - started
     target.worker.terminate()
-    let gone = false
-    void target.gone.then(() => (gone = true))
     while (!gone) {
       if (this.isOver) return { held: false, undone: 0, overMs, goneMs: Infinity }
       kernel.mutex.releaseFor(number + 1)

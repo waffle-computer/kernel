@@ -34,17 +34,21 @@ export function copiesIn(companion: WebAssembly.Module): readonly number[] {
 }
 
 /** The program's functions under this call. `roots` are those that the kernel calls. Every stack ends in one of them. */
-export function callersNow(roots: readonly number[]): Callers {
-  const text = traceNow()
+export const callersNow = (roots: readonly number[]): Callers => callersIn(traceNow(), roots)
+/**
+ * The same in a trace. Below the first root there can be another program: this one started while that one was about to wait.
+ */
+export function callersIn(trace: string, roots: readonly number[]): Callers {
   const callers = new Set<number>()
-  for (const line of text.split("\n")) {
+  for (const line of trace.split("\n")) {
     const number = WASM_FRAME.exec(line)?.[1]
     if (number === undefined || line.includes(COPY_NAME)) continue
     // Some engines give a function's name instead, if it has one.
     if (!/^\d+$/.test(number)) return undefined
     callers.add(Number(number))
+    if (roots.includes(Number(number))) return callers
   }
-  return roots.some((root) => callers.has(root)) ? callers : undefined
+  return undefined
 }
 function traceNow(): string {
   const limits = Error as { stackTraceLimit?: number }
