@@ -8,7 +8,7 @@ import { addressesOf, areaOf } from "../../../kernel/core/tables.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { repair, stopEverywhere, STOPS } from "../../../../../lab/combined/core/stops.ts"
 import { G, Head, IS_RETIRED, LOCK_WAITERS, ownerWord, P } from "../core.ts"
-import { broken, OTHER, stopClock, WORKER, type World } from "../world.ts"
+import { broken, newWorker, OTHER, stopClock, WORKER, type World } from "../world.ts"
 import { coreFile } from "./files.ts"
 import { transparent } from "./sim.ts"
 import { chooseCore, memories } from "./version.ts"
@@ -168,9 +168,9 @@ function meetEverywhere(name: string, { leave, meet, after }: Meeting): number {
     if (hasMet) times++
     else equal("without them", answer === NOT_THEIRS, false)
     equal(`${name}, at access ${at}: the lock is with`, mutex.holder, 0)
-    // Its number can be used again, and here it looks at the tables.
-    mutex.admit(WORKER + 1)
-    equal(`${name}, at access ${at}: the tables`, broken(h.world).join(), "")
+    // The Worker that is gone may not take the lock any more, so another one looks at the tables.
+    const judge = newWorker(h.world.kernel.memory, h.world.at, OTHER, h.world.tasks)
+    equal(`${name}, at access ${at}: the tables`, broken(judge).join(), "")
   }
   return times
 }
