@@ -150,7 +150,7 @@ export {
   newAddress,
   newReceived,
 } from "../../../lab/terminals/kernel/sockets.ts"
-export { type Terminals } from "../../../lab/terminals/kernel/tty.ts"
+export { Master, type Terminals } from "../../../lab/terminals/kernel/tty.ts"
 export {
   Bit,
   EVENT_BYTES,

@@ -130,15 +130,21 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
     Atomics.store(words, address, value)
     step?.()
   }
-  /** The lock, if nobody has it. */
+  /** The lock, if nobody has it. A Worker that was told to stop gives it back, unless somebody has taken it over already. */
   function take(): boolean {
     if (Atomics.compareExchange(words, HEAD + Head.LOCK, 0, owner) !== 0) return false
     if (w[HEAD + Head.RETIRED + owner] === 0) return true
-    drop()
+    step?.()
+    kernel.mutex.releaseFor(owner)
     return false
   }
+  /**
+   * Afterwards it does what the page has noted while the lock was taken, as `Lock.drop` does. The page notes first and tries
+   * the lock second, so one of the two sees the other. That needs an atomic load here.
+   */
   function drop(): void {
     if ((Atomics.exchange(words, HEAD + Head.LOCK, 0) & LOCK_WAITERS) !== 0) Atomics.notify(words, HEAD + Head.LOCK, 1)
+    if (Atomics.load(words, G.Notes) !== 0) kernel.mutex.onDropped?.()
   }
   /**
    * The change is done. The load looks useless, but without one between `mark` and here a compiler may leave out what
