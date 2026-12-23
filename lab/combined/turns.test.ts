@@ -1,6 +1,7 @@
 /** Who runs first when several programs of one Worker could go on. */
 import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
 import { boot } from "./check.ts"
+import { computedMs } from "./computed.ts"
 import { sh } from "./driver.ts"
 import { Spread } from "./host.ts"
 import { ProcState, P } from "./kernel/layout.ts"
@@ -12,13 +13,8 @@ const SLICE_MS = 200
 const LENT_SLICE_MS = SLICE_MS * 1.25
 const ENDLESS = "(while :; do :; done) &"
 
-/** The time that this process has computed. While it waits for a core on a busy computer, no slice is used up. */
-const computed = (): number => {
-  const { user, system } = process.cpuUsage()
-  return (user + system) / 1000
-}
 const clock = spyOn(performance, "now")
-beforeAll(() => void clock.mockImplementation(computed))
+beforeAll(() => void clock.mockImplementation(computedMs))
 afterAll(() => clock.mockRestore())
 
 /** How long each background program has run, whenever the script writes something. */

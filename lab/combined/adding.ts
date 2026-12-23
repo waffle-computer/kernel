@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url"
 import { auditFiles } from "./audit.ts"
 import { boot } from "./check.ts"
 import { companionOf, compile } from "./compile.ts"
+import { computedMs } from "./computed.ts"
 import { sh } from "./driver.ts"
 import { Files } from "./files.ts"
 import { Spread } from "./host.ts"
@@ -21,6 +22,8 @@ const LOOP = "i=0; while [ $i -lt 150000 ]; do i=$((i+1)); done"
 const LOOPS = (count: number): string => `for j in ${Array.from({ length: count }, (_, j) => j).join(" ")}; do (${LOOP}; echo $i) & done; wait`
 const LINES = (count: number): string => "150000\n".repeat(count)
 const results: Record<string, boolean> = {}
+// A turn is as long as on a computer that has nothing else to do.
+performance.now = computedMs
 const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
 
 /** The first Worker, and what the page does: start others when it is asked. */
@@ -139,7 +142,9 @@ const taken = (hosts: readonly SuspendHost[]): string => hosts.map(({ counters }
 {
   const { hosts, run, stop } = await start({ limit: 4 })
   const right = await run(`ulimit -c 7; (${LOOP}) & (ulimit -c; ${LOOP}) & wait`, "7\n")
-  results["a process keeps its limits in another Worker"] = right && taken(hosts) === "0,1"
+  // A Worker more may be kept ready here too.
+  results["a process keeps its limits in another Worker"] = right && /^0,1(,0)?$/.test(taken(hosts))
+  console.log("with limits:", taken(hosts))
   stop()
 }
 {
