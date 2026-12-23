@@ -70,7 +70,7 @@ async function start({ limit, warm = 1, comes = true, sliceMs }: { limit: number
     clearInterval(page)
     for (const host of hosts) host.stop()
   }
-  return { home, hosts, kernel, run, stop, asked: () => asked }
+  return { home, hosts, kernel, run, stop, asked: () => kernel.words[G.Demand]! }
 }
 const taken = (hosts: readonly SuspendHost[]): string => hosts.map(({ counters }) => counters.taken).join()
 
@@ -87,7 +87,8 @@ const taken = (hosts: readonly SuspendHost[]): string => hosts.map(({ counters }
   const right = await run(`(${LOOP}) & for j in 1 2 3 4 5; do seq 1 1; done; kill $!; wait`, "1\n".repeat(5))
   // On a busy computer one may use up its turn before it has become the command, and then it queues. Without the rule all five do.
   results["a command beside a program in the background waits for no Worker"] = right && home.counters.taken < 3 && home.counters.starved === 0
-  results["but one is asked for, so that a longer one can have it"] = asked() === 1
+  // One that queues for a whole slice is a reason to ask again.
+  results["but one is asked for, so that a longer one can have it"] = asked() >= 1 && asked() <= 1 + home.counters.taken
   stop()
 }
 {
