@@ -10,7 +10,10 @@ export const PROGRAMS = process.env.LAB_PROGRAMS ?? ""
 export const GUESTS = process.env.LAB_GUESTS ?? ""
 /** Names of more test programs there, separated by commas. */
 export const ADDED_GUESTS = (process.env.LAB_ADDED_GUESTS ?? "").split(",").filter(Boolean)
-/** The programs of the pinned release, as they are, for tests of what unmodified programs need. */
+/**
+ * The programs of the pinned release, as they are, for tests of what unmodified programs need. `run.ts` downloads them into
+ * `.build/test-programs` at the root of the repository.
+ */
 export const RELEASE = process.env.WAFFLE_TEST_PROGRAMS ?? ""
 /** `guests/move/long-wait.c`, built and prepared, in a folder. */
 export const FIXTURES = process.env.LAB_FIXTURES ?? ""
