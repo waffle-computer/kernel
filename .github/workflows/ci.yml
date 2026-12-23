@@ -1031,13 +1031,12 @@ jobs:
         with:
           browsers: chromium firefox
       # The kernel's programs, threads, terminals, sockets and file store. Linux says what is right.
+      # Its scratch stays in /tmp: a browser's own folders below the runner's temp get too long a path.
       - name: Test the kernel in Chromium and Firefox
         if: needs.artifacts.outputs.browser == 'true'
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-          STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
-          LAB_SCRATCH: ${{ runner.temp }}
         run: bun tests/kernel/run.ts change chromium,firefox new --side-by-side 2
       - name: Run Chromium and Firefox browser matrix
         id: browser-tests
@@ -1270,13 +1269,12 @@ jobs:
           fi
           bun run test:wayland-sdk
       # The kernel's programs, threads, terminals, sockets and file store. Linux says what is right.
+      # Its scratch stays in /tmp: a browser's own folders below the runner's temp get too long a path.
       - name: Test the kernel in WebKit and Bun
         if: needs.artifacts.outputs.browser == 'true'
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-          STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
-          LAB_SCRATCH: ${{ runner.temp }}
         run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2
       - name: Escalate hung browser closes in the installed engines
         if: needs.artifacts.outputs.browser == 'true'

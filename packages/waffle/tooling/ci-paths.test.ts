@@ -1067,6 +1067,8 @@ test("the two browser jobs run the kernel's tests in every engine and in Bun", (
     const before = steps.slice(0, at)
     const sdk = record(before.find((item) => item.id === "sdk"))
     expect(record(step.env).WASI_SDK_PATH, label).toBe(record(sdk.with).path)
+    // The runner's temp directory leaves too little room for the paths of a browser's folders.
+    expect(record(step.env).STORAGE_SCRATCH_ROOT, label).toBeUndefined()
     for (const action of ["wafflify-wasm", "wasi-libc-cache", "playwright-browsers"])
       expect(
         before.some((item) => item.uses === `./.github/actions/${action}`),
