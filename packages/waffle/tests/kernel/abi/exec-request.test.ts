@@ -174,8 +174,15 @@ test("spawn reads the actions in order, the search path and the signal sets", ()
     readSpawn(
       memory.guest,
       memory.words(
-        ...[memory.string("prog"), memory.list("prog"), 0, search, actions],
-        ...[mask, defaults, flags, group],
+        memory.string("prog"),
+        memory.list("prog"),
+        0,
+        search,
+        actions,
+        mask,
+        defaults,
+        flags,
+        group,
       ),
       SPAWN_BYTES,
     )
