@@ -5,7 +5,7 @@ import type { ComputedFiles } from "./computed.ts"
 import {
   BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
   fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_NAME, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, OVERFLOW_WORDS,
-  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
+  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { mountRow } from "./mounts.ts"
@@ -33,8 +33,6 @@ export const UNKNOWN = -100_003
 const NAME_TRIES = 4096
 /** A step of a longer change is done, and the lock is free. Go on with the next one. Never an errno. */
 export const MORE = -100_005
-/** How often a write that finds no free page asks the disk for some. */
-const ROOM_TRIES = 6
 /** A change needs at most three cold pages. When they do not come together, unsaved pages leave them no room. */
 const COLD_TRIES = 8
 const LOOP_MAX = 40

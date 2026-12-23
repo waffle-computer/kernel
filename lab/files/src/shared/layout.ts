@@ -128,6 +128,8 @@ export enum MountState {
 export const LOAD_NAMES = -1
 /** In place of the first page: what is needed are that many free pages, as `COUNT`, for a file in memory. */
 export const LOAD_ROOM = -2
+/** Room in memory is made this many times for one call, because others may take it first. After that it counts as full. */
+export const ROOM_TRIES = 64
 /** So many lost places are worth a look through all of them, when they are also this part of those in use. */
 export const PLACES_LOST_LEAST = 256
 export const PLACES_LOST_SHARE = 1 / 8

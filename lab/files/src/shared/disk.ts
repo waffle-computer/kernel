@@ -6,7 +6,7 @@ import { Damaged } from "./damage.ts"
 import { HandleLost } from "./disk-file.ts"
 import { failForGood, isDirty } from "./disk-state.ts"
 import type { Index } from "./index.ts"
-import { Head, type Layout, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, PAGE, PAGE_WORDS } from "./layout.ts"
+import { Head, type Layout, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, PAGE, PAGE_WORDS, ROOM_TRIES } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { MemoryPages } from "./memory-pages.ts"
 import { MemoryPlaces } from "./memory-places.ts"
@@ -442,15 +442,21 @@ export class SharedDisk {
     return errno
   }
 
-  /** What is not written yet cannot leave memory. When all is like that, write it first: a read must not fail for lack of room. */
+  /**
+   * What is not written yet cannot leave memory. When all is like that, write it first: a read must not fail for lack of
+   * room. Programs go on meanwhile and may take what came free, so once is not always enough.
+   */
   private withRoom(first: number, bring: () => number, count = 0): number {
-    const errno = bring()
-    if (errno !== -Errno.NOSPC) return errno
-    this.putDown()
-    // Whoever needs rows and no pages looks for itself.
-    if (first === LOAD_ROOM && count === 0) return 0
-    const again = bring()
-    return again === -Errno.NOSPC && first === LOAD_NAMES ? -Errno.NOMEM : again
+    let errno = bring()
+    for (let tries = 0; errno === -Errno.NOSPC && tries < ROOM_TRIES; tries++) {
+      const mayHelp = isDirty(this.w)
+      this.putDown()
+      // Whoever needs rows and no pages looks for itself.
+      if (first === LOAD_ROOM && count === 0) return 0
+      errno = bring()
+      if (!mayHelp || this.isRefusing || this.w[Head.FAILED] !== 0) break
+    }
+    return errno === -Errno.NOSPC && first === LOAD_NAMES ? -Errno.NOMEM : errno
   }
 
   /** Answer the programs that wait for pages or names. In the middle of a commit, those for whom there is no room have to wait. */

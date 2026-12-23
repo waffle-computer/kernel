@@ -149,3 +149,50 @@ test("a file that cannot grow takes what it can, says that it is full, and goes 
     isWhole(after)
   }
 })
+
+test("a directory gets its place in memory although another program takes everything that comes free, a few times in a row", () => {
+  const it = volume(new MemoryFile())
+  const { store, file } = it
+  expect(store.mkdir(ROOT_INO, "/far", 0o755)).toBe(0)
+  for (let i = 0; i < 8; i++) put(store, `/far/${i}`, i)
+  expect(store.sync()).toBe(0)
+  // The next page has only the names of `/` in memory.
+  const next = volume(file.crashed(() => false))
+  const busy = new SharedStore(next.store.w.buffer as SharedArrayBuffer, next.store.at, 2)
+  let takes = 0
+  const takeAll = (): void => {
+    if (takes === 0) return
+    takes--
+    // So that the disk has something to write next time.
+    put(busy, "/page", takes)
+    for (let i = 0; ; i++) {
+      const h = busy.open(ROOT_INO, `/busy-${takes}-${i}`, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+      if (h < 0) return
+      busy.close(h)
+      busy.unlink(ROOT_INO, `/busy-${takes}-${i}`)
+    }
+  }
+  put(next.store, "/mine", 1)
+  expect(next.store.sync()).toBe(0)
+  // One page is written each time, after what has changed was taken note of and before anybody looks for room again.
+  const { write } = MemoryFile.prototype
+  next.file.write = (from, options) => {
+    takeAll()
+    return write.call(next.file, from, options)
+  }
+  takes = 1
+  takeAll()
+  takes = 5
+  expect(values(next.store, "/far/3")).toEqual([3])
+  expect(takes).toBe(0)
+  // The same for whoever makes a file, also when no directory can leave.
+  const held = next.store.open(ROOT_INO, "/far/3", OpenFlag.READ, 0)
+  takes = 1
+  takeAll()
+  takes = 12
+  put(next.store, "/new", 4)
+  expect(takes).toBe(0)
+  expect(values(next.store, "/new")).toEqual([4])
+  next.store.close(held)
+  isWhole(next)
+})

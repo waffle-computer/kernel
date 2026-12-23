@@ -6,7 +6,7 @@ import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
 import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat } from "../files/src/store.ts"
 import { Change } from "../files/src/shared/witness.ts"
-import { COMPUTED, DentryField as D, DentryFlag, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField, PAGE } from "../files/src/shared/layout.ts"
+import { COMPUTED, DentryField as D, DentryFlag, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, type Layout, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField, PAGE, ROOM_TRIES } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { LockTaken } from "../files/src/shared/lock.ts"
 import { cutToFit, MORE, SharedStore, SIZE_MOST, stepPages, UNKNOWN } from "../files/src/shared/shared-store.ts"
@@ -18,8 +18,6 @@ import { MAX_FILES, MAX_PROCS, USER } from "./kernel/layout.ts"
 
 /** Write at the handle's position, and move it. */
 const AT_POSITION = -2
-/** One call asks the disk for room this often. */
-const ROOM_TRIES = 6
 /** One call asks for the names of this many directories. More means that they don't fit in memory together. */
 const NAME_TRIES = 4096
 /** One read waits this often before it answers with the part that is there. */
