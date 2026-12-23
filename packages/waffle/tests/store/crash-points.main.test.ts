@@ -17,6 +17,8 @@ import { MemoryFile, SECTOR } from "./memory-file.ts"
 import { type Mounted, mounted } from "./mounted.ts"
 
 const PAGES = 3
+/** What is given up may stay for some more saves, because a power cut can take the last few back. It is free after this many. */
+const SAVES_MOST = 8
 /** Which sectors of a save made it. */
 const LEFT: readonly ((sector: number) => boolean)[] = [
   () => false,
@@ -89,8 +91,10 @@ test("a file that was deleted while a program had it open costs no room after a 
     SIZES,
   )
   // With no room for more, the next page can still open it and make room of what they had.
-  expect(put(next.store, "/after", 3)).toBe(PAGE)
-  expect(next.store.sync()).toBe(0)
+  for (let save = 0; save < SAVES_MOST; save++) {
+    expect(put(next.store, "/after", 3 + save)).toBe(PAGE)
+    expect(next.store.sync()).toBe(0)
+  }
   expect(next.disk.space.contents).toBeLessThan(before + 20 * PAGES)
   expect(valueOf(next.store, "/stays")).toBe(1)
 })
