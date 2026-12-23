@@ -191,8 +191,8 @@ test("a command that ends before its deadline leaves no timer", async () => {
     await runtime.run("/bin/true", [], { deadlineMs: DEADLINE_MS })
     const at = set.mock.calls.findIndex(([, ms]) => ms === DEADLINE_MS)
     expect(at).not.toBe(-1)
-    const timer = set.mock.results[at]!.value as Timer
-    expect(clear.mock.calls).toContainEqual([timer])
+    const timer: unknown = set.mock.results[at]!.value
+    expect(clear.mock.calls.some(([cleared]) => cleared === timer)).toBe(true)
   } finally {
     set.mockRestore()
     clear.mockRestore()
