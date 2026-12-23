@@ -6,7 +6,7 @@ import { companionOf } from "../../../kernel/worker/compile.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import { type ForkList, packed, type PackedProgram, usualAndRest } from "../packed.ts"
-import { PROGRAMS, WAFFLIFY } from "../places.ts"
+import { RELEASE, WAFFLIFY } from "../places.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 
 const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
@@ -14,7 +14,7 @@ const make = {
   all: (source: Uint8Array) => companionOf(source, (whole) => synthesize(whole).bytes),
   parts: usualAndRest,
 }
-const source = await Bun.file(`${PROGRAMS}/bash.wasm`).bytes()
+const source = await Bun.file(`${RELEASE}/bash.wasm`).bytes()
 const usual = (await Bun.file(`${import.meta.dir}/fork-lists/bash.json`).json()) as ForkList
 /** On the stack for `x=$(...)`, and not for `(...)`. */
 const FOR_SUBSTITUTION = 596
@@ -111,7 +111,7 @@ test("a stack that nobody can read before the fork needs all copies", async () =
   expect(host.counters.unforeseen).toBe(0)
 })
 test("copies for another build are refused, and the program goes on", async () => {
-  const dash = await Bun.file(`${PROGRAMS}/dash.wasm`).bytes()
+  const dash = await Bun.file(`${RELEASE}/dash.wasm`).bytes()
   // One more section, with the name "x".
   const other = new Uint8Array(Buffer.concat([dash, new Uint8Array([0, 2, 1, 120])]))
   const [ours, theirs] = (await Promise.all(

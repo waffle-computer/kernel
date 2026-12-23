@@ -62,9 +62,9 @@ export async function boot(
     more,
   )
 }
-export async function releasedPrograms(): Promise<ProgramRow[]> {
+export async function releasedPrograms(folder = PROGRAMS): Promise<ProgramRow[]> {
   return (
-    JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
+    JSON.parse(await readFile(`${folder}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
   ).programs
 }
 /** A number from outside, for runs with other sizes. */

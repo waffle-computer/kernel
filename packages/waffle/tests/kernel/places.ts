@@ -11,6 +11,8 @@ export const GUESTS = process.env.LAB_GUESTS ?? `${CACHE}/joined-guests`
 /** Names of more test programs there, separated by commas. */
 export const ADDED_GUESTS = (process.env.LAB_ADDED_GUESTS ?? "").split(",").filter(Boolean)
 export const PROGRAMS = process.env.LAB_PROGRAMS ?? `${BUILT}/programs-all`
+/** The programs of the pinned release, as they are, for tests of what unmodified programs need. */
+export const RELEASE = process.env.LAB_RELEASE ?? `${CACHE}/release-43`
 /** The modules of Python, from the release. */
 export const PYTHON_MODULES = process.env.LAB_PYTHON_MODULES ?? `${CACHE}/python-stdlib.tgz`
 export const WAFFLIFY =
