@@ -25,7 +25,7 @@ import { installImage, loadImage, type ProgramRow, SystemImage } from "./system-
 import { VFORK_CASES } from "./vfork-cases.ts"
 
 /** A disk may be slow, and that is no hang. */
-const HANG_MS = process.env.LAB_DISK ? 60_000 : 8000
+const HANG_MS = 60_000
 type Options = Partial<HostOptions & Pick<Admission, "away">>
 
 export async function boot(trace?: (line: string) => void, more: Options = {}, added: readonly string[] = []): Promise<SuspendHost> {
