@@ -233,15 +233,7 @@ async function verifyRgTarJqSmoke(runtime: Runtime): Promise<void> {
 export async function runProgramReleaseSmoke(fetchImpl: typeof fetch = fetch): Promise<void> {
   const catalog = await fetchPinnedCatalog({ fetchImpl })
   const { programs, pythonStdlib, pythonStdlibCount } = await fetchSmokePayloads(catalog, fetchImpl)
-  const runtimeRoot = new URL("../packages/waffle/", import.meta.url)
-  const runtime = createRuntime({
-    workers: {
-      fs: new URL("browser/fs-worker.ts", runtimeRoot),
-      notification: new URL("browser/notification-worker.ts", runtimeRoot),
-      processOwner: new URL("browser/process-owner-worker.ts", runtimeRoot),
-    },
-    filesystem: { storage: "memory" },
-  })
+  const runtime = createRuntime({ filesystem: { storage: "memory" } })
   try {
     const packages: ProgramPackage[] = programs.map(({ family, program, wasmBytes }) => {
       const descriptor: PackageProgram = {

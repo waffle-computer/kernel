@@ -5,7 +5,6 @@ import { ownersMustFail, ownersOptions, realMap } from "./harness.ts"
 import { importProbes } from "./import-table-probes.ts"
 import { messageProbes } from "./message-probes.ts"
 import { opcodeProbes } from "./opcode-probes.ts"
-import { runtimeImportProbes } from "./runtime-import-probes.ts"
 import { seededMap, type ProbeWorkspace } from "./workspace.ts"
 
 export async function operationProbes(workspace: ProbeWorkspace): Promise<void> {
@@ -13,7 +12,6 @@ export async function operationProbes(workspace: ProbeWorkspace): Promise<void> 
   await opcodeProbes(workspace)
   await messageProbes(workspace)
   await importProbes(workspace)
-  await runtimeImportProbes()
   await rm(transportSeed, { recursive: true })
   const added = await seededMap(workspace, {
     "Operation violations": "| `VfsOpcode.PROBE has no production sender` | `tty-owner` |",

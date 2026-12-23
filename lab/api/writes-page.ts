@@ -1,5 +1,5 @@
 /** How long the page takes to write a small file, alone and while four programs copy a tree again and again. */
-import type { KernelRuntime } from "../../packages/waffle/kernel/page/api/page.ts"
+import type { Runtime } from "../../packages/waffle/runtime.ts"
 import { createRuntime } from "../../packages/waffle/kernel/page/api/start.ts"
 import { clearTally, tally } from "./trace.ts"
 
@@ -28,7 +28,7 @@ interface Took {
   readonly againForLock: number
   readonly goesMost: number
 }
-async function measure({ filesystem }: KernelRuntime): Promise<Took> {
+async function measure({ filesystem }: Runtime): Promise<Took> {
   const bytes = new Uint8Array(FILE_BYTES).fill(7)
   const all: number[] = []
   clearTally()

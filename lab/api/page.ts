@@ -1,5 +1,5 @@
 /** An application's page: it makes a runtime on the new kernel and uses nothing but its calls. */
-import type { KernelRuntime } from "../../packages/waffle/kernel/page/api/page.ts"
+import type { Runtime } from "../../packages/waffle/runtime.ts"
 import { createRuntime } from "../../packages/waffle/kernel/page/api/start.ts"
 import { forget, step, whereabouts } from "./trace.ts"
 import { writes } from "./writes-page.ts"
@@ -13,7 +13,7 @@ const decoder = new TextDecoder()
 const textOf = (bytes: Uint8Array): string => decoder.decode(bytes)
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-let runtime: KernelRuntime
+let runtime: Runtime
 const KILLS = 40
 const sh = (script: string, options = {}) => runtime.run(SH, ["-c", script], { env: { PATH: "/usr/bin:/bin" }, ...options })
 

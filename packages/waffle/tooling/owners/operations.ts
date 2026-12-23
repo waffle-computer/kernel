@@ -15,9 +15,9 @@
 //   the resolved entry dispatch method; senders are
 //   arguments whose resolved type flows into one of the resolved outbound method declarations
 //   typed as `M` in a reachable sender file;
-// - a guest import module documented in a Markdown index: handlers are the actual keys linked at
-//   runtime through the real Worker bootstrap / Wasi registration paths (runtime-imports.ts), plus
-//   a static check for duplicate conditional tables in one file.
+// - a guest import module documented in a Markdown index: handlers are the actual keys that
+//   the handler modules register (runtime-imports.ts), plus a static check for duplicate
+//   conditional tables in one file.
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join, relative, resolve } from "node:path"
 import ts from "typescript-api"
@@ -954,12 +954,7 @@ async function importViolations(row: OperationSet): Promise<Map<string, string>>
       ],
     ])
   }
-  const handlers = await runtimeImportHandlers(
-    row.declaredSymbol,
-    row.handlers,
-    row.handlerSymbols,
-    documented,
-  )
+  const handlers = await runtimeImportHandlers(row.handlers, row.handlerSymbols)
   const violations = compare(row, documented, guestImports(row), handlers, true)
   for (const [key, message] of conditionalTableDuplicates(row)) violations.set(key, message)
   return violations

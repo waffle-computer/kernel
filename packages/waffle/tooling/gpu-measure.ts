@@ -82,9 +82,6 @@ export async function gpuMeasurementRoutes(
   routes["/display/service-worker.ts"] = await browserBundle(
     fileURLToPath(new URL("integration-service-worker.ts", fixtures)),
   )
-  routes["/fs-worker.js"] = await browserBundle(
-    fileURLToPath(new URL("../browser/fs-worker.ts", import.meta.url)),
-  )
   return routes
 }
 function nativeDevice(report: Record<string, unknown>): boolean {

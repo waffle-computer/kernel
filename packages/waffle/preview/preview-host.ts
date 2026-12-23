@@ -1,4 +1,4 @@
-import type { ConnectionSink, PreviewConnection, PreviewSink } from "../browser/net/helper.js"
+import type { ConnectionSink, PreviewConnection, PreviewSink } from "./connection.js"
 import {
   isBodylessHttpResponse,
   serializeUpgrade,

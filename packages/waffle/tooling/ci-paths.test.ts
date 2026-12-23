@@ -15,16 +15,9 @@ import {
 import { tmpdir } from "node:os"
 import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
-import {
-  HostCwd,
-  NODE_HOST_CASES,
-  NODE_HOST_LIBC_CASES,
-  NODE_HOST_LIBC_FIXTURES,
-} from "../tests/node-host/cases.ts"
 import "../scripts/wafflify-ci.test.ts"
 import { fullMarker, pushGate, pushWorkflow } from "../../../tools/ci-main-base.ts"
 import { RUST_SDK_SUITES } from "../../../tools/rust-sdk/install.ts"
-import { workerOracleFixtureArgs } from "./test-wasi-libc.ts"
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value)
@@ -2932,69 +2925,6 @@ test("publish-report derives verdict from Complete CI gate and guards PR comment
   }
 })
 
-test("the Core job runs the Node host conformance cases against its packed archive when runtime inputs change", () => {
-  expect(NODE_HOST_CASES).toEqual([
-    "worker-scope",
-    "first-spawn-loads-process-code",
-    "program-output",
-    "host-mount",
-    "process-groups",
-    "tty",
-    "independent-runtimes",
-    "missing-worker-source",
-    "boot-clock",
-    "worker-release",
-  ])
-  const packageScripts = record(
-    record(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))).scripts,
-  )
-  expect(String(packageScripts.pack)).toContain("--destination .build/pack")
-  const download = coreSteps.findIndex(isArchiveDownload)
-  const node = coreSteps.findIndex((step) => step.uses === "./.github/actions/setup-tools")
-  const packCheck = coreSteps.findIndex((step) => step.run === packCheckCommand)
-  const authority = coreSteps.findIndex((step) =>
-    stringField(step.run).includes("packages/waffle/scripts/test-installed.ts"),
-  )
-  const conformance = coreSteps.findIndex((step) =>
-    stringField(step.run).includes(
-      'bun run --cwd packages/waffle test:node-host --archive "$RUNTIME_ARCHIVE"',
-    ),
-  )
-  expect(node).toBeGreaterThanOrEqual(0)
-  expect(record(coreSteps[node]?.with)["node-version"]).toBe("${{ env.NODE_VERSION }}")
-  expect(record(workflow.env).NODE_VERSION).toBe("26.14.0")
-  expect(download).toBeGreaterThanOrEqual(0)
-  expect(packCheck).toBeGreaterThan(download)
-  expect(authority).toBeGreaterThan(download)
-  expect(conformance).toBeGreaterThan(packCheck)
-  // Every check of the installed package reads the one downloaded archive.
-  for (const step of [packCheck, authority, conformance])
-    expect(record(coreSteps[step]?.env).RUNTIME_ARCHIVE).toBe(runtimeArchive)
-  expect(coreSteps[conformance]?.if).toBe("needs.artifacts.outputs.node_host == 'true'")
-  for (const path of [
-    "packages/waffle/adapter/node-workers.ts",
-    "packages/waffle/support.ts",
-    "packages/waffle/core/worker-post.ts",
-    "packages/waffle/browser/fs-worker.ts",
-    "packages/waffle/proc/owner/service.ts",
-    "packages/waffle/vfs/worker/kernel-worker.ts",
-    "packages/waffle/adapter/node-fs-worker.ts",
-    "packages/waffle/adapter/node-host-mounts.ts",
-    "packages/waffle/tests/node-host/host-directory.ts",
-    "packages/waffle/tests/node-host/runner.ts",
-    "packages/waffle/tests/fixtures/tty-e2e.ts",
-    "packages/waffle/tests/fixtures/process-groups-guests.ts",
-    "packages/waffle/package.json",
-    "packages/waffle/build.ts",
-  ])
-    expect(selected("node_host", path), path).toBe(true)
-  for (const path of ["README.md", "docs/architecture.md", "packages/waffle/tests/vfs.test.ts"])
-    expect(selected("node_host", path), path).toBe(false)
-  expect(runCentralSelect({ P_NODE_HOST: "false" }).node_host).toBe("false")
-  expect(runCentralSelect({ P_NODE_HOST: "true" }).node_host).toBe("true")
-  expect(runCentralSelect({ PATHS_OUTCOME: "failure", P_NODE_HOST: "" }).node_host).toBe("true")
-})
-
 const repositoryRoot = fileURLToPath(new URL("../../../", import.meta.url))
 
 /**
@@ -3054,84 +2984,6 @@ test("one composite action owns the patched libc cache for every job that restor
   expect(libcAction).toContain("'packages/waffle/cmake/**'")
   expect(libcAction).toContain("'tools/wasi-cxx-sysroot-outputs.txt'")
   expect(selected("program_sdk", ".github/actions/wasi-libc-cache/action.yml")).toBe(true)
-})
-
-test("test:libc runs the pinned libc oracle fixtures under Node after the browser engines", () => {
-  expect(NODE_HOST_LIBC_FIXTURES).toEqual([
-    "libc-process",
-    "libc-posix-spawn-exec",
-    "libc-posix-wiring",
-    "libc-proc",
-    "libc-pipe-fstat",
-    "libc-fifo-reopen",
-    "libc-descriptor-io",
-    "libc-pipe-writable",
-    "libc-pipe-handoff",
-    "libc-socket-poll",
-    "libc-socket-unconnected",
-    "libc-socket-refused-connect",
-    "libc-poll-fd-state",
-    "libc-memfd-seals",
-    "libc-linux-events",
-    "libc-opath-parity",
-    "libc-statfs-parity",
-    "libc-signals-parity",
-    "libc-clock-parity",
-    "libc-resource-limits",
-    "libc-ppoll",
-    "libc-sched-parity",
-    "libc-sjlj",
-    "s1b-signal-dispatch",
-    "s2a-sigchld-waitid",
-    "s2b-sigpipe",
-    "s3-timers-sleep",
-    "sigtimedwait-guest",
-  ])
-  const hostOnly: Array<(typeof HostCwd)[keyof typeof HostCwd]> = [
-    "host-posix-wiring",
-    "host-descriptor-io",
-    "host-pipe",
-    "host-fifo",
-  ]
-  expect(Object.values(HostCwd)).toEqual(hostOnly)
-  const expected: typeof NODE_HOST_LIBC_CASES = Array.from(NODE_HOST_LIBC_FIXTURES)
-  expect(NODE_HOST_LIBC_CASES).toEqual(
-    expected.concat(process.platform === "linux" ? hostOnly : [], "worker-release"),
-  )
-  // The job that runs test:libc installs the pinned Node line the Node leg requires.
-  const node = browserWebkitSteps.findIndex((step) => step.uses === "./.github/actions/setup-tools")
-  const libc = browserWebkitSteps.findIndex((step) => step.run === "bun run test:libc")
-  expect(node).toBeGreaterThanOrEqual(0)
-  expect(record(browserWebkitSteps[node]?.with)["node-version"]).toBe("${{ env.NODE_VERSION }}")
-  expect(libc).toBeGreaterThan(node)
-  // The Node leg's inputs select the libc gate, so a Node host change reruns it.
-  for (const path of [
-    "packages/waffle/adapter/node-workers.ts",
-    "packages/waffle/build.ts",
-    "packages/waffle/adapter/node-fs-worker.ts",
-    "packages/waffle/adapter/node-host-mounts.ts",
-    "packages/waffle/tests/node-host/host-directory.ts",
-    "packages/waffle/tests/node-host/runner.ts",
-    "packages/waffle/tests/node-host/cases.ts",
-    "packages/waffle/tests/fixtures/libc-pipe-fstat.c",
-    "packages/waffle/tests/fixtures/libc-pipe-fstat.expected",
-    "packages/waffle/tests/fixtures/libc-pipe-handoff.c",
-    "packages/waffle/tests/fixtures/libc-pipe-handoff.expected",
-    "packages/waffle/tests/linux-parity-devpts.ts",
-    "packages/waffle/tests/linux-parity-libc-build.ts",
-    "packages/waffle/tests/linux-parity-libc.test.ts",
-    "packages/waffle/tests/linux-parity-libc-browser-runner.ts",
-    "packages/waffle/tests/popen-libc-build.ts",
-    "packages/waffle/tests/popen-libc.test.ts",
-    "packages/waffle/tests/popen-libc-browser-runner.ts",
-    "packages/waffle/tests/fixtures/libc-popen.c",
-    "packages/waffle/tests/fixtures/libc-popen.expected",
-  ])
-    expect(selected("libc", path), path).toBe(true)
-  // test:libc passes the browser engines and Node the same list, and the Node run refuses any other.
-  expect(workerOracleFixtureArgs()).toEqual(
-    NODE_HOST_LIBC_FIXTURES.flatMap((name) => ["--fixture", name]),
-  )
 })
 
 test("the browser models that tests share with the simulator are checked and used on every change", () => {

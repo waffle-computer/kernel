@@ -8,18 +8,16 @@ import { findUnnamedPublicTypes } from "../tooling/public-types.js"
 const PACKAGE_ROOT = resolve(import.meta.dir, "..")
 const root = manifest.exports["."].types
 const workspaces = manifest.exports["./workspaces"].types
-const testingFilesystem = manifest.exports["./testing/filesystem"].types
 /** Compiling the package twice takes seconds; this only bounds a hang. */
 const HANG_CAP_MS = 120_000
 
 describe("public type closure", () => {
   test(
-    "root VFS, workspaces and testing filesystem signatures name only exported types",
+    "the signatures of the main entry and of workspaces name only exported types",
     () => {
       const unnamed = findUnnamedPublicTypes(PACKAGE_ROOT, [
-        { source: root, namedFrom: [root], declaredUnder: "vfs" },
+        { source: root, namedFrom: [root], declaredUnder: "kernel/page/types" },
         { source: workspaces, namedFrom: [workspaces, root] },
-        { source: testingFilesystem, namedFrom: [testingFilesystem, root] },
       ])
       expect(unnamed).toEqual([])
     },

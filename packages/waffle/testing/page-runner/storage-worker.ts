@@ -1,7 +1,7 @@
 import type { StorageEntry } from "../storage-allocation.js"
 export type Backend = "opfs"
 export type WorkerRequest =
-  | { kind: "list"; canClear?: boolean }
+  | { kind: "list" }
   | { kind: "run"; backend: Backend; label: string; allocationPrefix?: string }
 export type TestList = Record<Backend, string[]>
 /** The cases a browser lists, and the labels of those that need a browser profile on disk. */
@@ -10,29 +10,6 @@ export interface ListedTests {
   readonly profileOnDisk: readonly string[]
 }
 export const storageWorkerTimeoutMs = 180_000
-
-/**
- * What a case asks the runner for, each the name of the page binding that does it. The page calls
- * the binding and answers with its result, or with undefined when the runner exposes none.
- */
-export const RunnerRequest = Object.freeze({
-  /** Clear the origin's storage, as the browser's Clear site data does; answers true. */
-  CLEAR_SITE_DATA: "waffleClearSiteData",
-  /** Create a directory in OPFS from a new page; answers the browser's error, if any. */
-  FRESH_PAGE_OPFS: "waffleFreshPageOpfs",
-  /** Elect a root and save a file in a new page. Returns the elected directory name. */
-  SAVE_WORKSPACE: "waffleSaveWorkspace",
-} as const)
-export type RunnerRequest = (typeof RunnerRequest)[keyof typeof RunnerRequest]
-
-/** What a case asks the runner to clear, as `Storage.clearDataForOrigin` names it. */
-export const ClearStorageTypes = Object.freeze({
-  /** OPFS only. */
-  FileSystems: "file_systems",
-  /** Every storage type, as a browser's Clear site data does. */
-  All: "all",
-} as const)
-export type ClearStorageTypes = (typeof ClearStorageTypes)[keyof typeof ClearStorageTypes]
 
 // Bun strips the types before toString(): the worker has TypeScript source, not handwritten JS.
 export function storageWorker(): void {
@@ -66,17 +43,10 @@ export function storageWorker(): void {
     return `${error.name}: ${error.message.slice(0, 1024)}\nCauses, primary first:\n${causes.join("\n")}`
   }
   async function runStorageRequest(request: WorkerRequest): Promise<void> {
-    const modulePath = "/storage-browser.js"
-    const tests = (await import(modulePath)) as typeof import("../storage-browser")
-    // The runner owns this route; imported backend suites do not assume one exists.
-    const hooks = allocationHooks(request)
-    const suites = {
-      opfs: tests.opfsStorageTests(
-        "/fs-worker.js",
-        hooks,
-        request.kind === "run" || request.canClear,
-      ),
-    }
+    // The runner owns this route.
+    const modulePath = "/storage-cases.js"
+    const tests = (await import(modulePath)) as typeof import("./storage-cases.js")
+    const suites = { opfs: tests.opfsStorageTests(allocationHooks(request)) }
     if (request.kind === "list") {
       globalThis.postMessage({ result: tests.listStorageTests(suites.opfs) })
       return
@@ -116,7 +86,6 @@ export function storageWorker(): void {
 
 type StorageReply<T> = {
   allocation?: StorageEntry
-  runnerRequest?: { id: number; binding: RunnerRequest; argument?: string }
   error?: string
   result: T
 }
@@ -137,16 +106,6 @@ export function storageCase<T>(
     const failed = (error: unknown) => {
       finish()
       reject(error)
-    }
-    if (data.runnerRequest) {
-      const { id, binding, argument } = data.runnerRequest
-      const serve: unknown = Reflect.get(globalThis, binding)
-      const action = typeof serve === "function" ? serve(argument) : undefined
-      void Promise.resolve(action).then(
-        (value) => worker.postMessage({ runnerReply: id, value }),
-        (error) => worker.postMessage({ runnerReply: id, error: String(error) }),
-      )
-      return
     }
     if (data.allocation && allocate) {
       void allocate(data.allocation).then(acknowledged, failed)

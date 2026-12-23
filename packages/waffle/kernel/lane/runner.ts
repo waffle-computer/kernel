@@ -6,19 +6,15 @@ import { LEAVE } from "../abi/trap.ts"
 import { Guest } from "../abi/wire.ts"
 import { Ask } from "../worker/first-memory.ts"
 import { type Adapter, adapterOf } from "./adapters.ts"
-import { Caller, type CallerOptions } from "./caller.ts"
+import { Caller } from "./caller.ts"
 import type { RunnerStart } from "./lane-host.ts"
-import type { LaneBuffers } from "./layout.ts"
+import type { RunnerInit } from "./messages.ts"
 import { report } from "./realm.ts"
 import { ALWAYS } from "./shapes.ts"
 
 const SIGSEGV = 11
 const FAULT = 1
 
-export interface RunnerInit extends CallerOptions {
-  readonly lane: LaneBuffers
-  readonly port: MessagePort
-}
 interface Exports {
   readonly memory: WebAssembly.Memory
   readonly _start: () => void

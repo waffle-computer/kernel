@@ -1,15 +1,10 @@
 import { appendFile, mkdtemp, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
 import { gpuSize } from "./gpu-size.js"
-import { networkSize } from "./network-size.js"
 import { runtimeSize } from "./runtime-size.js"
 
 async function measure(root: string) {
-  const [runtime, network, gpu] = await Promise.all([
-    runtimeSize(root),
-    networkSize(root),
-    gpuSize(root),
-  ])
+  const [runtime, gpu] = await Promise.all([runtimeSize(root), gpuSize(root)])
   const { kernelWorkerFlowsGzip: flows, ...bundles } = runtime
   return {
     ...bundles,
@@ -18,8 +13,6 @@ async function measure(root: string) {
     "kernel OPFS first guest gzip": flows.opfs.firstGuest,
     "kernel OPFS install gzip": flows.opfs.installUnion,
     "kernel emitted chunks gzip": flows.totalEmitted,
-    "network activation gzip": network.activation,
-    "network emitted chunks gzip": network.totalEmitted,
     "GPU display gzip": gpu.display,
     "Display service gzip": gpu.displayService,
     "GPU guest gzip": gpu.guest,

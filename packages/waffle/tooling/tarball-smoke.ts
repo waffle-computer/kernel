@@ -3,7 +3,6 @@ import { existsSync } from "node:fs"
 import { cp, mkdir, mkdtemp, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
-import { networkConsumerGuest } from "./network-consumer-guest.ts"
 import {
   assertGpuSdkBuildInputs,
   assertWasiLibcBuildInputs,
@@ -290,7 +289,6 @@ async function packedConsumerSuite(
   assertGpuSdkBuildInputs(installedRuntime)
   assertWaylandSdkBuildInputs(installedRuntime)
   await pageRunnerConsumer(consumerDirectory, signal)
-  await networkConsumer(consumerDirectory, signal)
   await frameworkConsumer(consumerDirectory, "packed", signal)
   const nodeScript = `
     for (const specifier of ${JSON.stringify(nodeSpecifiers)}) await import(specifier);
@@ -692,38 +690,6 @@ async function pageRunnerConsumer(directory: string, signal: AbortSignal): Promi
     ["node_modules/typescript/bin/tsc", "-p", "tsconfig.json"],
     signal,
   )
-}
-
-/** An installed app type-checks the published network types and moves DNS and UDP through them. */
-async function networkConsumer(directory: string, signal: AbortSignal): Promise<void> {
-  const fixture = join(import.meta.dir, "fixtures/network-consumer.ts")
-  await cp(fixture, join(directory, "network-consumer.ts"))
-  await writeFile(join(directory, "network-guest.wasm"), await networkConsumerGuest())
-  await writeFile(
-    join(directory, "network-tsconfig.json"),
-    JSON.stringify({
-      compilerOptions: {
-        strict: true,
-        noEmit: true,
-        skipLibCheck: true,
-        target: "ESNext",
-        module: "ESNext",
-        moduleResolution: "bundler",
-        // The published types are the TypeScript sources, which import each other by .ts name.
-        allowImportingTsExtensions: true,
-        types: ["bun"],
-        lib: ["ESNext", "DOM", "DOM.Iterable"],
-      },
-      files: ["network-consumer.ts"],
-    }),
-  )
-  await consumerCommand(
-    directory,
-    "bun",
-    ["node_modules/typescript/bin/tsc", "-p", "network-tsconfig.json"],
-    signal,
-  )
-  await consumerCommand(directory, "node", ["network-consumer.ts"], signal)
 }
 
 async function frameworkConsumer(

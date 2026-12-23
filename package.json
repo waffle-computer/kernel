@@ -17,12 +17,9 @@
     "codequality": "standards codequality",
     "codequality:json": "standards codequality --json",
     "size": "bun run --cwd packages/waffle size",
-    "bench:vfs": "bun run --cwd packages/waffle bench:vfs",
     "bench:large-module": "bun run --cwd packages/waffle bench:large-module",
-    "bench:watch": "bun run --cwd packages/waffle bench:watch",
     "pack": "bun run --cwd packages/waffle pack",
     "test:rust-sdk": "bun tools/rust-sdk/install.ts",
-    "test:wayland-sdk": "bun test tools/wayland-sdk/weston-simple-shm.test.ts",
     "test:tools": "bun test scripts/runtime-release.test.ts scripts/npm-release-archive.test.ts tools/linked-artifacts.test.ts tools/node-scripts.test.ts tools/program-build-tools.test.ts tools/program-build-tools-verifier.test.ts tools/wafflify-measure.test.ts tools/program-release.test.ts tools/rust-sdk/install.test.ts tools/rust-sdk/caps.test.ts",
     "test:sim": "bun run sim:install && bun test tools/waffle-sim/tests/campaign.test.ts tools/waffle-sim/tests/isolation.test.ts tools/waffle-sim/tests/ports.test.ts tools/waffle-sim/tests/replay.test.ts tools/waffle-sim/tests/run.test.ts tools/waffle-sim/tests/turns.test.ts tools/waffle-sim/tests/waits.test.ts ./packages/waffle/tests/sim/suites.sim.ts",
     "test:program-sdk": "bun test --timeout 120000 tools/program-optimize.test.ts tools/program-name-section.test.ts tools/program-derivation.test.ts tools/program-wafflify.test.ts tools/program-wasi-command.test.ts tools/program-wasi-kernel.test.ts",
@@ -31,7 +28,6 @@
     "sim:install": "bun install --cwd tools/waffle-sim --frozen-lockfile --ignore-scripts --silent",
     "check:tools": "bun run --cwd packages/waffle tsc -p ../../tools/tsconfig.kernel-tools.json",
     "smoke:programs": "bun tools/program-release-smoke.ts",
-    "test:libc": "bun run --cwd packages/waffle test:libc",
     "test:browser": "bun run --cwd packages/waffle test:browser",
     "check:nodenext": "bun run --cwd packages/waffle check:nodenext",
     "check:dom-consumer": "bun run --cwd packages/waffle check:dom-consumer",
@@ -48,8 +44,7 @@
     "prepare:package": "bun run --cwd packages/waffle prepare",
     "release:version": "standards release prepare",
     "relay:check": "bun run --cwd packages/waffle-relay build && bun run --cwd packages/waffle-relay typecheck && bun run --cwd packages/waffle-relay test && bun run --cwd packages/waffle-relay test:install",
-    "size:gpu": "bun run --cwd packages/waffle size:gpu",
-    "size:network": "bun run --cwd packages/waffle size:network"
+    "size:gpu": "bun run --cwd packages/waffle size:gpu"
   },
   "devDependencies": {
     "@changesets/cli": "^3.2.0",

@@ -1,5 +1,5 @@
 import { Errno, VfsErrnoError, isVfsErrnoError, type ErrnoCode } from "../errno.js"
-import type { ReadRectsRequest } from "../shared/read-rects.js"
+import type { ReadRectsRequest } from "../../kernel/page/types/files.js"
 
 const ReadRectsPortMessageKind = Object.freeze({
   REQUEST: "readRects",

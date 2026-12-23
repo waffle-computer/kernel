@@ -18,9 +18,5 @@ export const FT_UNKNOWN = 0
 export const FT_CHAR = 2
 export const FT_DIR = 3
 export const FT_FILE = 4
-/** `SOCKET_DGRAM`: a datagram socket. */
-export const FT_SOCKET_DGRAM = 5
-/** `SOCKET_STREAM`: a stream socket, and the type of every socket that does not say otherwise. */
-export const FT_SOCKET = 6
 /** `SYMBOLIC_LINK`. */
 export const FT_SYMLINK = 7

@@ -43,7 +43,7 @@ test("host keeps filtered full inventory distinct and tolerates unowned service 
   const { result } = await control("pass")
   expect(result.exit).toBe(4)
   const required = storageInventory().map(({ id }) => id)
-  const selected = "opfs: OPFS diskfs commit survives a full kernel Worker restart"
+  const selected = "opfs: OPFS a saved file is read back"
   expect(result.required).toEqual(required)
   expect(result.selected).toEqual([selected])
   expect(result.omitted).toEqual(required.filter((id) => id !== selected))
