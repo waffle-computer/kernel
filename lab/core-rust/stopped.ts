@@ -71,6 +71,8 @@ const single: Readonly<Record<string, Stop>> = {
   "write several pieces": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100, 0, 3000) },
   "write more than the small ring holds": { prepare: (h) => { pipe(h); write(h, 1, 3000) }, call: (h) => write(h, 1, 3000) },
   "write much": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 5000) },
+  "read a file": { prepare: (h) => void h.open("/etc/passwd"), call: (h) => read(h, 0, 5000) },
+  "read a file that another process has too": { prepare: (h) => { h.open("/etc/passwd"); child(h) }, call: (h) => read(h, 0, 5000) },
   "read a part": { prepare: (h) => { pipe(h); write(h, 1, 3000) }, call: (h) => read(h, 0, 100) },
   "read everything": { prepare: (h) => { pipe(h); write(h, 1, 3000) }, call: (h) => read(h, 0, 5000) },
   "read everything of a large ring": { prepare: (h) => { pipe(h); write(h, 1, 60_000) }, call: (h) => read(h, 0, 5000, 60_000), several: true },

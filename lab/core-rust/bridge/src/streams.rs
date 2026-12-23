@@ -4,6 +4,12 @@
 use crate::*;
 
 const WOULD_BLOCK: i32 = -0x1_0000;
+/// The descriptor is a file, which is read in another way.
+const IS_FILE: i32 = WOULD_BLOCK - 1;
+/// A read of a file asks the disk this often. More means that its pages push each other out of memory.
+const MOST_WAITS: u32 = 32;
+/// So often a file may change during a read, before TypeScript takes the lock for it.
+const MOST_CHANGES: u32 = 64;
 const PIPE: i32 = 64;
 const PIECE_BYTES: u32 = 8;
 const MOST_PIECES: u32 = 1024;
@@ -74,13 +80,24 @@ pub unsafe extern "C" fn fd_read(fd: i32, pieces: u32, count: u32, out: u32) -> 
 unsafe fn read_pieces(fd: i32, pieces: u32, count: u32) -> i32 {
     // With nothing to read there is still a descriptor to look at.
     let mut total = NOT_HERE;
+    let mut is_file = false;
     for index in 0..count {
         let (to, bytes) = piece(pieces, index);
         if bytes == 0 {
             continue;
         }
         let is_first = total == NOT_HERE;
-        let came = if holds(to, bytes) { read_piece(fd, to, bytes, is_first) } else { NOT_HERE };
+        let mut came = if !holds(to, bytes) {
+            NOT_HERE
+        } else if is_file {
+            IS_FILE
+        } else {
+            read_piece(fd, to, bytes, is_first)
+        };
+        if came == IS_FILE {
+            is_file = true;
+            came = read_file(fd, to, bytes);
+        }
         if came < 0 {
             return if is_first { came } else { total };
         }
@@ -91,7 +108,7 @@ unsafe fn read_pieces(fd: i32, pieces: u32, count: u32) -> i32 {
     }
     total
 }
-/// Only the first piece waits.
+/// Only the first piece waits. For a file it answers `IS_FILE`.
 #[inline(always)]
 unsafe fn read_piece(fd: i32, to: u32, bytes: u32, waits: bool) -> i32 {
     loop {
@@ -108,6 +125,52 @@ unsafe fn read_piece(fd: i32, to: u32, bytes: u32, waits: bool) -> i32 {
             read_end(caller(), fd, part.count);
         }
         return part.count;
+    }
+}
+/// Programs seldom expect fewer bytes of a file than there are, so every piece waits for the disk.
+#[inline(never)]
+unsafe fn read_file(fd: i32, to: u32, bytes: u32) -> i32 {
+    let mut waits = 0;
+    let mut changes = 0;
+    let result = loop {
+        let part = part!("read_file", fd, bytes);
+        if part.count == WOULD_BLOCK {
+            waits += 1;
+            let errno = if waits > MOST_WAITS { return NOT_HERE } else { slow::wait(part.at as i32) };
+            if errno != 0 {
+                break -errno;
+            }
+            continue;
+        }
+        if part.count <= 0 {
+            break part.count;
+        }
+        copy_file(fd, to, part.count as u32);
+        if file_end(caller(), fd, part.at as i32, part.count) != 0 {
+            break part.count;
+        }
+        changes += 1;
+        if changes > MOST_CHANGES {
+            return NOT_HERE;
+        }
+    };
+    if waits > 0 && result != NOT_HERE {
+        file_over(caller());
+    }
+    result
+}
+#[inline(always)]
+unsafe fn copy_file(fd: i32, to: u32, bytes: u32) {
+    let mut done = 0;
+    while done < bytes {
+        let part = file_part(caller(), fd, done as i32);
+        let (from, count) = (part as u32, ((part >> 32) as u32).min(bytes - done));
+        if from == 0 {
+            asm!("local.get {}", "i32.const 0", "local.get {}", "memory.fill 0", in(local) to + done, in(local) count, options(nostack));
+        } else {
+            out_of(from, to + done, count);
+        }
+        done += count;
     }
 }
 #[inline(always)]

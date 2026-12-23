@@ -10,12 +10,19 @@ import { NOT_HERE, type RustCore } from "./core.ts"
 
 const LONG = 8
 const EVENTS_SHIFT = 8
+/** What `read` answers for a file, see `kernel/src/reads.rs`. */
+const IS_FILE = WOULD_BLOCK - 1
+const PLACE_BITS = 32
 enum How { NoWait = 1, Keep = 2 }
 type Moved = readonly [answer: number, at: number, first: number, ring: number]
 interface Exports {
   read(caller: number, fd: number, bytes: number): Moved
   write(caller: number, fd: number, bytes: number): Moved
   read_end(caller: number, fd: number, count: number): void
+  read_file(caller: number, fd: number, bytes: number): Moved
+  file_part(caller: number, fd: number, done: number): bigint
+  file_end(caller: number, fd: number, seen: number, count: number): number
+  file_over(caller: number): void
   write_end(caller: number, fd: number, count: number): void
   take_long(from: number): bigint
   store_long(to: number, value: bigint): void
@@ -57,15 +64,45 @@ export class Direct {
     this.kernel.parkedAt = seen
     return BLOCK
   }
+  /** Those whose read has asked the disk. */
+  private readonly asking = new Set<number>()
+  private readFile(slot: number, fd: number, into: Uint8Array): number | undefined {
+    const { core, exports } = this
+    const caller = core.caller(slot)
+    for (;;) {
+      const [count, seen] = exports.read_file(caller, fd, into.length)
+      if (count === WOULD_BLOCK) this.asking.add(slot)
+      else if (count <= 0 || this.copied(caller, fd, seen, into.subarray(0, count))) {
+        if (this.asking.delete(slot)) exports.file_over(caller)
+        return this.said(count, 0)
+      }
+      if (count === WOULD_BLOCK) return this.said(count, seen)
+    }
+  }
+  /** False when the file has changed meanwhile. */
+  private copied(caller: number, fd: number, seen: number, into: Uint8Array): boolean {
+    const { exports } = this
+    for (let done = 0; done < into.length; ) {
+      const part = exports.file_part(caller, fd, done)
+      const [from, there] = [Number(BigInt.asUintN(PLACE_BITS, part)), Number(part >> BigInt(PLACE_BITS))]
+      const length = Math.min(there, into.length - done)
+      if (from === 0) into.fill(0, done, done + length)
+      else for (const [at, to, bytes] of runs(length, from, length, 0)) this.take(at, into, done + to, bytes)
+      done += length
+    }
+    return exports.file_end(caller, fd, seen, into.length) !== 0
+  }
+  private take(from: number, into: Uint8Array, to: number, length: number): void {
+    const value = this.exports.take_long(from)
+    for (let i = 0; i < length; i++) into[to + i] = Number((value >> BigInt(i * LONG)) & 0xffn)
+  }
   private read(slot: number, fd: number, into: Uint8Array): number | undefined {
     if (into.length === 0) return undefined
     const { core, exports } = this
     const [count, at, first, ring] = exports.read(core.caller(slot), fd, into.length)
+    if (count === IS_FILE) return this.readFile(slot, fd, into)
     if (count <= 0) return this.said(count, at)
-    for (const [from, to, length] of runs(count, at, first, ring)) {
-      const value = exports.take_long(from)
-      for (let i = 0; i < length; i++) into[to + i] = Number((value >> BigInt(i * LONG)) & 0xffn)
-    }
+    for (const [from, to, length] of runs(count, at, first, ring)) this.take(from, into, to, length)
     exports.read_end(core.caller(slot), fd, count)
     return this.said(count, 0)
   }

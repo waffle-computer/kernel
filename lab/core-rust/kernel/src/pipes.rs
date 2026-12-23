@@ -71,7 +71,7 @@ pub fn wake_waiters(me: Locked, list: At) {
 }
 /// Put the caller on a list, and answer its wake word as it is now. Whoever wakes it from here on changes that.
 #[inline(always)]
-fn wait_on(me: Locked, slot: i32, list: At) -> i32 {
+pub fn wait_on(me: Locked, slot: i32, list: At) -> i32 {
     let word = list + (slot as u32 >> 5) * WORD;
     me.set(word, get(word) | 1 << (slot & 31));
     load(process_row(slot as u32) + proc::WAKE)
@@ -80,15 +80,15 @@ fn wait_on(me: Locked, slot: i32, list: At) -> i32 {
 // Reading and writing
 
 /// What a part of a read or a write begins with. The first two are results of every call that can wait.
-struct Out(At);
+pub struct Out(At);
 impl Out {
     #[inline(always)]
-    fn of(me: Caller) -> Out {
+    pub fn of(me: Caller) -> Out {
         Out(Area::of(me.worker).out())
     }
     /// How many bytes, or a negative answer. After `WOULD_BLOCK`, `seen` is the wake word to wait for.
     #[inline(always)]
-    fn says(self, answer: i32, seen: i32) -> At {
+    pub fn says(self, answer: i32, seen: i32) -> At {
         put(self.0, answer);
         put(self.0 + WORD, seen);
         self.0
@@ -129,11 +129,11 @@ fn end_of(me: Caller, fd: i32, kind: i32, access: i32) -> Option<End> {
 /// A signal is due, and its handler comes first. Or the process has other threads: one may close the descriptor while this one
 /// waits, and TypeScript holds the open file for that.
 #[inline(always)]
-fn is_for_typescript(me: Caller) -> bool {
+pub fn is_for_typescript(me: Caller) -> bool {
     uncovers(me, get(me.thread + proc::BLOCKED))
 }
 #[inline(always)]
-fn may_wait(me: Caller) -> bool {
+pub fn may_wait(me: Caller) -> bool {
     get(me.process + proc::THREADS) == 0 && me.thread == me.process
 }
 
@@ -141,6 +141,9 @@ fn may_wait(me: Caller) -> bool {
 pub extern "C" fn read_begin(caller: u32, fd: i32, bytes: i32) -> At {
     let me = Caller::of(caller);
     let out = Out::of(me);
+    if let Some(answer) = crate::reads::kind(me, fd) {
+        return out.says(answer, 0);
+    }
     let Some(locked) = Locked::begin(me.worker) else {
         return out.says(NOT_HERE, 0);
     };

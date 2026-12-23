@@ -38,15 +38,21 @@ function hasData(bytes: Uint8Array): boolean {
   }
   return false
 }
+const NAMELESS = /\(global \(;\d+;\) \(mut /
 /**
  * Neither module has a stack of its own in memory, because everything stays in registers. So it cannot overflow, and
- * Workers cannot write into each other's. The linker's map would say so too, but the code itself is the proof.
+ * Workers cannot write into each other's. The compiler decides that, not the source, so every build is looked at. That works
+ * only while the module still has its names: without them the stack pointer is one global among others.
  */
+function checkStack(name: string, bytes: Uint8Array): void {
+  const text = tools(["print", "-"], bytes).toString()
+  if (NAMELESS.test(text)) throw new Error(`${name} does not say what its globals are, so a stack could be among them`)
+  if (/global\.[gs]et \$__stack_pointer/.test(text)) throw new Error(`${name} uses a stack in memory`)
+}
 function check(name: string, bytes: Uint8Array): void {
   if (hasData(bytes)) throw new Error(`${name} has data of its own`)
   const text = tools(["print", "-"], bytes).toString()
   if (!text.includes("(module")) throw new Error(`${name} could not be printed`)
-  if (/global\.[gs]et \$?__stack_pointer/.test(text)) throw new Error(`${name} uses a stack in memory`)
   if (/\b(try|catch|catch_all|try_table)\b/.test(text)) throw new Error(`${name} could catch what ends a Worker`)
 }
 
@@ -65,7 +71,9 @@ async function save(out: string, build: string, name: string, bytes: Uint8Array)
 }
 async function plain(out: string, name: string, path: string): Promise<void> {
   // Names of functions help a test that failed. What a page loads has none.
-  await save(out, "plain", name, tools(["strip", "--all", "-"], await Bun.file(path).bytes()))
+  const bytes = await Bun.file(path).bytes()
+  checkStack(name, bytes)
+  await save(out, "plain", name, tools(["strip", "--all", "-"], bytes))
 }
 const SHARED_BRIDGE = "bridge-shared"
 const OWN_MEMORY = /(\(import "program" "memory" \(memory \(;0;\) \d+)(\)\))/
@@ -92,6 +100,7 @@ async function buildAll(out: string): Promise<void> {
     console.log(build, pause(tool, `${made}/${file("kernel")}`, `${out}/${build}`, options))
     check(`${build} kernel`, await Bun.file(`${out}/${build}/kernel.wasm`).bytes())
     const bridge = await Bun.file(`${counting}/${file("bridge")}`).bytes()
+    checkStack(`${build} bridge`, bridge)
     await save(out, build, "bridge", bridge)
     await save(out, build, SHARED_BRIDGE, withShared(bridge))
   }

@@ -22,4 +22,5 @@ told! {
     bucket_mask inode_mask dentry_mask handle_mask
     inode_count dentry_count handle_count page_count
     processes pipes blocks mask_words rings block_bytes
+    page_table page_area
 }

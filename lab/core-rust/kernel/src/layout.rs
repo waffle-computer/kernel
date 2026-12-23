@@ -470,6 +470,33 @@ pub mod page {
     pub const AGAIN: u32 = 24;
     pub const WORDS: u32 = 32;
 }
+pub mod load {
+    pub const STATE: u32 = 0;
+    pub const INODE: u32 = 4;
+    pub const FIRST: u32 = 8;
+    pub const COUNT: u32 = 12;
+    pub const ERRNO: u32 = 16;
+    pub const WORDS: u32 = 32;
+}
+pub mod load_state {
+    pub const NONE: i32 = 0;
+    pub const ASKED: i32 = 1;
+    pub const DONE: i32 = 2;
+}
+pub mod told {
+    pub const READ: i32 = 1;
+    pub const WRITTEN: i32 = 2;
+    pub const ATTRIBUTES: i32 = 4;
+    pub const CLOSED_WRITER: i32 = 8;
+    pub const CLOSED_READER: i32 = 16;
+    pub const OPENED: i32 = 32;
+    pub const MOVED_FROM: i32 = 64;
+    pub const MOVED_TO: i32 = 128;
+    pub const CREATED: i32 = 256;
+    pub const DELETED: i32 = 512;
+    pub const GONE: i32 = 1024;
+    pub const MOVED: i32 = 2048;
+}
 pub mod dentry_flag {
     pub const SAVED: i32 = 65536;
     pub const GONE: i32 = 131072;
@@ -588,4 +615,7 @@ pub mod store {
     pub const PERMISSIONS: i32 = 4095;
     pub const FIRST_VOLUME: i32 = 0;
     pub const ROOT_INO: i32 = 1;
+    pub const DIRECT_PAGES: i32 = 7;
+    pub const PAGE_BYTES: i32 = 4096;
+    pub const FIRST_PROCESS_LOAD: i32 = 128;
 }

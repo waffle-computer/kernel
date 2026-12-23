@@ -9,6 +9,8 @@ import { Device, FileSystem } from "../combined/devices.ts"
 import { Over } from "../combined/kernel/first.ts"
 import { WaitEvent, WaitFor } from "../combined/kernel/kernel.ts"
 import * as kernel from "../combined/kernel/layout.ts"
+import { FIRST_PROCESS_LOAD } from "../combined/kernel/memory.ts"
+import { Change } from "../files/src/shared/witness.ts"
 import { C } from "../late/commands.ts"
 import { Y } from "../terminals/kernel/tty.ts"
 import { AREA, KEPT } from "./area.ts"
@@ -58,6 +60,9 @@ export function layoutSource(): string {
     fields("overflow", store.OverflowField),
     fields("handle", store.HandleField),
     fields("page", store.PageField),
+    fields("load", store.LoadField as unknown as Numbers),
+    values("load_state", store.LoadState as unknown as Numbers),
+    values("told", Change as unknown as Numbers),
     values("dentry_flag", store.DentryFlag),
     values("disk_state", store.DiskState),
     values("file_type", FileType as unknown as Numbers),
@@ -72,6 +77,7 @@ export function layoutSource(): string {
     values("store", {
       LOCK_OWNER: store.LOCK_OWNER, LOCK_WAITERS: store.LOCK_WAITERS, COMPUTED: store.COMPUTED, ON_DISK: store.ON_DISK, LAST_FILE: store.LAST_FILE, LAST_COOKIE: store.LAST_COOKIE,
       BUCKET_NAMES: store.BUCKET_NAMES, UNDO_PAIRS: store.UNDO_PAIRS, PERMISSIONS: store.PERMISSIONS, FIRST_VOLUME: store.FIRST_VOLUME, ROOT_INO,
+      DIRECT_PAGES: store.DIRECT_PAGES, PAGE_BYTES: store.PAGE, FIRST_PROCESS_LOAD,
     }),
   ].join("\n") + "\n"
 }

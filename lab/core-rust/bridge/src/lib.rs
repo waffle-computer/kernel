@@ -44,6 +44,9 @@ global_asm!(
     ".functype read (i32, i32, i32) -> (i32, i32, i32, i32)",
     ".import_module read, kernel",
     ".import_name read, read",
+    ".functype read_file (i32, i32, i32) -> (i32, i32, i32, i32)",
+    ".import_module read_file, kernel",
+    ".import_name read_file, read_file",
     ".functype write (i32, i32, i32) -> (i32, i32, i32, i32)",
     ".import_module write, kernel",
     ".import_name write, write",
@@ -83,6 +86,9 @@ unsafe extern "C" {
     fn dup(caller: u32, fd: i32, target: i32, exact: i32, cloexec: i32) -> i32;
     fn pipe(caller: u32, flags: i32) -> i32;
     fn read_end(caller: u32, fd: i32, count: i32);
+    fn file_part(caller: u32, fd: i32, done: i32) -> i64;
+    fn file_end(caller: u32, fd: i32, seen: i32, count: i32) -> i32;
+    fn file_over(caller: u32);
     fn write_end(caller: u32, fd: i32, count: i32);
     fn take_long(from: u32) -> u64;
     fn store_long(to: u32, value: u64);

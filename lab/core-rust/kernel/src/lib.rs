@@ -17,6 +17,7 @@ mod locked;
 mod path;
 mod pipes;
 mod processes;
+mod reads;
 mod signals;
 mod stat;
 mod table;
@@ -100,6 +101,7 @@ macro_rules! several {
 }
 several!("read", "read_begin", "i32, i32, i32, i32", "4", "8", "12");
 several!("write", "write_begin", "i32, i32, i32, i32", "4", "8", "12");
+several!("read_file", "file_begin", "i32, i32, i32, i32", "4", "8", "12");
 
 // 64 bytes of a ring. The part beside a program asks only for places that `read` has told it.
 core::arch::global_asm!(
