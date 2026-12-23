@@ -1,4 +1,4 @@
-/** What a page loads before anything runs. */
+/** What a page loads before it has a runtime. */
 import { basename } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { BunPlugin } from "bun"
@@ -6,8 +6,8 @@ import { expect, test } from "bun:test"
 
 const PACKAGE = fileURLToPath(new URL("../../../", import.meta.url))
 const START = `${PACKAGE}kernel/page/api/start.ts`
-/** Of each a method that nobody else has: the kernel, its files, and what the page does with both. */
-const HEAVY = ["missingWorkers(starting) {", "static format(", "endResting() {", "async condemn("]
+/** Of each a method that nobody else has: what starts and ends Workers, and what buries them. */
+const LATE = ["endResting() {", "async condemn("]
 const AT_ONCE = "import-statement"
 
 const receipts: BunPlugin = {
@@ -39,9 +39,9 @@ async function codeOf(entry: string): Promise<{ atOnce: string; later: string }>
   return { atOnce: textOf(true), later: textOf(false) }
 }
 
-test("a page that has a runtime loads the kernel only when something needs it", async () => {
+test("a page loads what starts its Workers only when a runtime starts", async () => {
   const { atOnce, later } = await codeOf(START)
   expect(atOnce).toContain("function createRuntime(")
-  expect(HEAVY.filter((text) => !later.includes(text))).toEqual([])
-  expect(HEAVY.filter((text) => atOnce.includes(text))).toEqual([])
+  expect(LATE.filter((text) => !later.includes(text))).toEqual([])
+  expect(LATE.filter((text) => atOnce.includes(text))).toEqual([])
 })

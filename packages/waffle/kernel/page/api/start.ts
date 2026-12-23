@@ -33,7 +33,7 @@ const FILE_OPTIONS = ["onStateChange"] as const
 /** One of the options on that list is read here, see `stagesOf`. */
 const UNREAD_OPTIONS = OBSERVE_OPTIONS.filter((name) => name !== "onStartupStage")
 
-/** The page loads the kernel's code only now. */
+/** The page loads what starts its Workers only now. */
 const startInPage: StartMachine = async (options, onError, life) =>
   (await import("../own/machine.ts")).startMachine(options, onError, life)
 const startLater: StartMachine = (options, onError, life) =>
