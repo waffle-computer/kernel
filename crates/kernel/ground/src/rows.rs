@@ -1,57 +1,96 @@
-//! Where the rows of the tables are. A number may come from a word that somebody else is changing, so each is cut to the size of
-//! its table: a wrong one leads to a wrong row, and never out of the tables.
-use crate::at;
-use crate::layout::{dentry, file, handle, inode, kernel, pipe, proc, terminal, worker};
-use crate::table::*;
+//! How a row of a table becomes a type with a function for each field. The tables themselves are in `tables/`.
+use crate::abi::stored::Stored;
+use crate::bytes::Bytes;
+use crate::word::{Own, Word};
 
-const WORD: u32 = 4;
-const PROCS: At = kernel::PROC_BASE as u32 * WORD;
-const FILES: At = kernel::FILE_BASE as u32 * WORD;
-const PIPES: At = kernel::PIPE_BASE as u32 * WORD;
-const BLOCKS: At = kernel::BLOCK_BASE as u32 * WORD;
-const WORKERS: At = kernel::WORKER_BASE as u32 * WORD;
-const TERMINALS: At = kernel::TERMINAL_BASE as u32 * WORD;
+/// What a field of a row can be: something that any bits are a value of, and that is reached only through cells.
+///
+/// # Safety
+///
+/// Implementors must ensure that every pattern of bits is a valid value of the type, and that all of its bytes are in an
+/// `UnsafeCell` which is only accessed as [`Word`] does it.
+pub unsafe trait Field {}
+// SAFETY: a word is one `UnsafeCell` of a number.
+unsafe impl<T: Stored> Field for Word<T> {}
+// SAFETY: the same word, which only one Worker uses.
+unsafe impl<T: Stored> Field for Own<T> {}
+// SAFETY: nothing but fields, without anything between them.
+unsafe impl<T: Field, const COUNT: usize> Field for [T; COUNT] {}
 
-macro_rules! rows {
-    ($($(#[$about:meta])* $name:ident: $first:expr, $most:expr, $bytes:expr;)+) => {$(
+/// Makes the type of a row. `$at` is the module of `layout` with the places of the fields. Two fields may share a place, when a
+/// row of one kind has the first and a row of another kind the second.
+macro_rules! row {
+    ($(#[$about:meta])* $Row:ident at $at:ident, $bytes:expr, aligned $align:literal {
+        $($(#[$what:meta])* $field:ident: $Type:ty = $PLACE:ident;)+
+    }) => {
         $(#[$about])*
-        #[inline(always)]
-        pub fn $name(number: i32) -> At {
-            const { assert!(($most as u32).is_power_of_two()) };
-            $first + (number as u32 & ($most as u32 - 1)) * $bytes
-        }
-    )+};
+        #[repr(C, align($align))]
+        pub struct $Row([core::cell::UnsafeCell<u8>; $bytes as usize]);
+        impl $Row {$(
+            $(#[$what])*
+            #[inline(always)]
+            pub fn $field(&self) -> &$Type {
+                const {
+                    assert!($at::$PLACE as usize + size_of::<$Type>() <= size_of::<$Row>());
+                    assert!($at::$PLACE as usize % align_of::<$Type>() == 0 && align_of::<$Type>() <= $align);
+                };
+                // SAFETY: both are checked above, and a row is aligned at least as well as each of its fields.
+                unsafe { $crate::rows::field(&self.0, $at::$PLACE) }
+            }
+        )+}
+        // SAFETY: a row is nothing but cells of bytes.
+        unsafe impl $crate::rows::Field for $Row {}
+    };
 }
-rows! {
-    process_row: PROCS, kernel::MOST_PROCS, proc::WORDS;
-    file_row: FILES, kernel::MAX_FILES, file::WORDS;
-    pipe_row: PIPES, kernel::MOST_PIPES, pipe::WORDS;
-    worker_row: WORKERS, kernel::MAX_WORKERS, worker::WORDS;
-    terminal_row: TERMINALS, kernel::MAX_TERMINALS, terminal::WORDS;
-    /// The word that says who has a data block.
-    block_row: BLOCKS, kernel::MOST_BLOCKS, WORD;
-}
-/// A word of the store's head. The sum never goes round, and knowing that lets the engine add the offset for nothing.
+pub(crate) use row;
+
+/// The field at `place`, for [`row!`].
+///
+/// # Safety
+///
+/// The caller must ensure that all of a `T` at `place` is inside the row, and aligned.
 #[inline(always)]
-pub fn head(field: u32) -> At {
-    unsafe { at::head().unchecked_add(field) }
+pub(crate) unsafe fn field<T: Field, const BYTES: usize>(
+    row: &[core::cell::UnsafeCell<u8>; BYTES],
+    place: u32,
+) -> &T {
+    // SAFETY: by the contract of this function the field is inside the row and aligned. By the contract of `Field`, any bits are
+    // a value, and all of them are in cells, as the row's own are. It lives as long as the row.
+    unsafe { &*row.as_ptr().add(place as usize).cast::<T>() }
 }
-// A page chooses the sizes of these when it starts, and makes sure that a cut number stays inside the memory.
+
+/// The row of a table that begins at `first`.
+///
+/// # Safety
+///
+/// The caller must ensure that `first` is not 0 and aligned for `T`, and that the tables have at least `index + 1` rows of this
+/// type from there on.
 #[inline(always)]
-pub fn inode_row(ino: i32) -> At {
-    at::inodes() + (ino as u32 & at::inode_mask()) * inode::WORDS
+pub(crate) unsafe fn row_at<T: Field>(first: u32, index: u32) -> &'static T {
+    // SAFETY: by the contract of this function the row is in the memory, which never shrinks. By the contract of `Field` any
+    // bits are a value, and others may change them.
+    unsafe { &*(first as *const T).add(index as usize) }
 }
-#[inline(always)]
-pub fn dentry_row(entry: i32) -> At {
-    at::dentries() + (entry as u32 & at::dentry_mask()) * dentry::WORDS
+
+/// One of several fields that follow each other. The number is cut to how many there are.
+pub trait Cut<T> {
+    fn at(&self, index: u32) -> &T;
 }
-#[inline(always)]
-pub fn handle_row(number: i32) -> At {
-    at::handles() + (number as u32 & at::handle_mask()) * handle::WORDS
+impl<T, const COUNT: usize> Cut<T> for [T; COUNT] {
+    #[inline(always)]
+    fn at(&self, index: u32) -> &T {
+        const { assert!(COUNT.is_power_of_two()) };
+        // SAFETY: a number that is cut with `COUNT - 1` is below `COUNT`.
+        unsafe { self.get_unchecked(index as usize & (COUNT - 1)) }
+    }
 }
-/// The bytes of a data block.
+/// The bytes of a row from `from` on.
 #[inline(always)]
-pub fn block_at(block: i32) -> At {
-    at::block_bytes()
-        + (block as u32 & (kernel::MOST_BLOCKS as u32 - 1)) * kernel::BLOCK_BYTES as u32
+pub(crate) fn piece<T: Field>(row: &T, from: u32, bytes: u32) -> &Bytes {
+    if from as usize + bytes as usize > size_of::<T>() {
+        crate::trap();
+    }
+    // SAFETY: these bytes are in the row, which is in the memory. Behind the last table are the areas of the Workers, so more
+    // than enough follow. A reference is never at 0, and `from` does not go around.
+    unsafe { Bytes::at(core::ptr::from_ref(row) as u32 + from, bytes) }
 }

@@ -2,7 +2,8 @@
 //! call, and everything else is in the tables that all Workers share.
 //!
 //! A feature has a folder here with its calls, and its name is in this list. Its calls are the functions with
-//! `#[unsafe(no_mangle)]` in it, and there is no other list of them.
+//! `#[unsafe(no_mangle)]` in it, and there is no other list of them. Nothing here touches the memory, so nothing else here is
+//! unsafe: `ground` has all of that.
 #![no_std]
 #![feature(asm_experimental_arch)]
 

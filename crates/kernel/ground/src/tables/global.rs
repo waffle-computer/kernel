@@ -1,0 +1,62 @@
+//! The words that there is one of for the whole page. They are at the start of the memory.
+use super::files::WaitList;
+use super::processes::{Pid, Status};
+use crate::ids::{FileId, PipeId, Slot};
+use crate::layout::{Over, global};
+use crate::rows::Field;
+use crate::word::{OrZero, Word};
+
+macro_rules! globals {
+    ($($(#[$about:meta])* $name:ident: $Type:ty = $PLACE:ident;)+) => {$(
+        $(#[$about])*
+        #[inline(always)]
+        pub fn $name() -> &'static $Type {
+            const {
+                assert!(global::$PLACE != 0 && global::$PLACE as usize % align_of::<$Type>() == 0);
+                assert!(global::$PLACE as usize + size_of::<$Type>() <= global::WORDS as usize);
+            };
+            // SAFETY: the checks above say that it is aligned, not at 0, and among these words, which are in every memory.
+            unsafe { fixed(global::$PLACE) }
+        }
+    )+};
+}
+/// # Safety
+///
+/// The caller must ensure that `place` is not 0, aligned for `T`, and that all of a `T` is in the memory there.
+#[inline(always)]
+unsafe fn fixed<T: Field>(place: u32) -> &'static T {
+    // SAFETY: by the contract of this function the place is right. By that of `Field`, any bits are a value, in cells.
+    unsafe { &*(place as *const T) }
+}
+globals! {
+    /// The number that the next process gets, or 0 before the first.
+    next_pid: Word<Pid> = NEXT_PID;
+    /// The numbers have begun again, so each has to be looked for.
+    pids_again: Word<bool> = PIDS_AGAIN;
+    /// Where to look first for a free row. Only hints, so they change without a note.
+    file_hint: Word<FileId> = FILE_HINT;
+    pipe_hint: Word<PipeId> = PIPE_HINT;
+    /// How many blocks somebody has.
+    blocks: Word<u32> = BLOCKS;
+    /// How much memory programs have asked for. Nothing here uses it.
+    demand: Word<i32> = DEMAND;
+    /// Process number 1.
+    first: Word<OrZero<Slot>> = FIRST;
+    over: Word<Over> = OVER;
+    over_status: Word<Status> = OVER_STATUS;
+    over_wake: Word<i32> = OVER_WAKE;
+    /// 0 for no limit.
+    process_limit: Word<u32> = PROCESS_LIMIT;
+    /// How many programs wait for a Worker.
+    queued: Word<u32> = QUEUED;
+    /// How many processes are stopped.
+    stopped: Word<u32> = STOPPED;
+    /// The page has left something to do.
+    notes: Word<bool> = NOTES;
+    /// Whether any process has a lock on a file.
+    locks: Word<bool> = LOCKS;
+    /// All rows from here on are free.
+    proc_high: Word<u32> = PROC_HIGH;
+    /// Who waits for the disk Worker.
+    disk_wait: WaitList = DISK_WAIT;
+}

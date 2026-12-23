@@ -1,380 +1,385 @@
 //! From a path to an inode, on the store's tables. The path is in this Worker's area of the shared memory, where the calls put
 //! it from registers. Without the lock another Worker may change names meanwhile, so a caller compares the sequence words after.
-use abi::Answer;
-use abi::layout::{
-    dentry, file_type, inode, may, mode_flag, name_hash, overflow, proc, store,
-    store_errno as errno,
-};
+use abi::Refusal;
+use abi::layout::{Errno, FileType, may, mode_flag, store};
 use core::arch::wasm32::{i8x16_bitmask, i8x16_eq, u8x16_splat};
-use ground::area::{self, Area};
-use ground::at;
-use ground::rows::*;
-use ground::table::*;
+use core::num::NonZeroU32;
+use ground::bytes::Bytes;
+use ground::ids::{EntryId, InodeId};
+use ground::tables::area::{Area, LONGEST_PATH, Side};
+use ground::tables::processes::{Gid, Process, Uid};
+use ground::tables::store::{Entry, Inode, Mode, NamePiece, bucket, entry_count};
 
-/// A number that cannot be right, because somebody was changing it. Read again.
-pub const TORN: i32 = -100_000;
-/// Where a number is an inode, a descriptor or a negative answer, these are the two of `Answer`.
-pub const NOT_HERE: i32 = Answer::NOT_HERE.0;
-pub const BUSY: i32 = Answer::BUSY.0;
 pub const SLASH: u8 = b'/';
 const DOT: u8 = b'.';
 pub const LOOP_MAX: u32 = 40;
 /// What links on the way may say together. More counts as several calls, and TypeScript does the counting.
 pub const MOST_LINK_TEXT: u32 = 128;
 pub const LONGEST_NAME: u32 = store::LONGEST_NAME as u32;
-const VECTOR_BYTES: u32 = 16;
-const INLINE_NAME_BYTES: u32 = dentry::WORDS - dentry::NAME;
-const OVERFLOW_BYTES: u32 = dentry::WORDS - overflow::NAME;
-const NAME_LENGTH: u32 = store::NAME_LENGTH as u32;
-const EVERYBODY_MAY_SEARCH: i32 = 0o111;
+const VECTOR: u32 = 16;
+const LONG: u32 = 8;
+const WORD: u32 = 4;
 
-#[inline(always)]
-pub fn type_of(mode: i32) -> i32 {
-    (mode as u32 >> 16) as i32
+/// Why a path leads nowhere.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Miss {
+    Refused(Refusal),
+    /// What was read cannot be right, because somebody was changing it. Read again.
+    Torn,
+}
+impl From<Refusal> for Miss {
+    #[inline(always)]
+    fn from(refusal: Refusal) -> Miss {
+        Miss::Refused(refusal)
+    }
+}
+impl From<Errno> for Miss {
+    #[inline(always)]
+    fn from(errno: Errno) -> Miss {
+        Miss::Refused(Refusal::Errno(errno))
+    }
 }
 
 /// Who asks, for the permission to search a directory.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Who {
-    pub uid: i32,
-    pub gid: i32,
+    pub uid: Uid,
+    pub gid: Gid,
 }
 impl Who {
     #[inline(always)]
-    pub fn of(process: At) -> Who {
+    pub fn of(process: &Process) -> Who {
         Who {
-            uid: get(process + proc::UID),
-            gid: get(process + proc::GID),
+            uid: process.uid().get(),
+            gid: process.gid().get(),
         }
     }
     #[inline(always)]
-    fn may_search(self, row: At, mode: i32) -> bool {
-        mode & EVERYBODY_MAY_SEARCH == EVERYBODY_MAY_SEARCH || self.may(row, mode, may::SEARCH)
+    fn may_search(self, row: &Inode, mode: Mode) -> bool {
+        const EVERYBODY: u32 = 0o111;
+        mode.bits() & EVERYBODY == EVERYBODY || self.may(row, mode, may::SEARCH)
     }
-    /// Whether this user has all of `want` on the inode at `row`. Root has everything.
+    /// Whether this user has all of `want`, which is of the bits in `layout::may`. Root has everything.
     #[inline(always)]
-    pub fn may(self, row: At, mode: i32, want: i32) -> bool {
-        self.uid == 0 || is_allowed(self.uid, self.gid, row, mode, want)
+    pub fn may(self, row: &Inode, mode: Mode, want: i32) -> bool {
+        self.uid == Uid::ROOT || is_allowed(self.uid, self.gid, row, mode, want as u32)
     }
 }
-/// To add names to a directory and take them away.
-pub const MAY_CHANGE: i32 = may::WRITE | may::SEARCH;
 #[inline(never)]
-fn is_allowed(uid: i32, gid: i32, row: At, mode: i32, want: i32) -> bool {
-    let bits = if get(row + inode::UID) == uid {
-        mode >> 6
-    } else if get(row + inode::GID) == gid {
-        mode >> 3
+fn is_allowed(uid: Uid, gid: Gid, row: &Inode, mode: Mode, want: u32) -> bool {
+    const OWNER: u32 = 6;
+    const GROUP: u32 = 3;
+    let bits = if row.uid().is(uid) {
+        mode.bits() >> OWNER
+    } else if row.gid().is(gid) {
+        mode.bits() >> GROUP
     } else {
-        mode
+        mode.bits()
     };
     bits & want == want
 }
 
 /// A name in the path, with the hash that the tables use.
 #[derive(Clone, Copy)]
-pub struct Name {
-    pub at: At,
-    pub bytes: u32,
+pub struct Name<'path> {
+    pub text: &'path Bytes,
     pub hash: u32,
 }
-impl Name {
+impl<'path> Name<'path> {
     #[inline(always)]
-    pub fn new(at: At, bytes: u32) -> Name {
+    pub fn new(text: &'path Bytes) -> Name<'path> {
         let mut hash = 0u32;
         let mut done = 0;
-        while done + 4 <= bytes {
-            hash = mix(hash ^ get_unaligned(at + done));
-            done += 4;
+        while done + WORD <= text.len() {
+            hash = mix(hash ^ text.word(done));
+            done += WORD;
         }
-        if done < bytes {
-            hash = mix(hash ^ last_word(at + done, bytes - done));
+        if done < text.len() {
+            hash = mix(hash ^ text.last_word(done));
         }
         Name {
-            at,
-            bytes,
-            hash: hash ^ bytes,
+            text,
+            hash: hash ^ text.len(),
         }
     }
+    /// The entry with this name in `parent`.
     #[inline(always)]
-    pub fn bucket(self, parent: i32) -> At {
-        let mixed = (self.hash ^ (parent as u32).wrapping_mul(name_hash::WORD))
-            .wrapping_mul(name_hash::BUCKET);
-        at::buckets() + ((mixed ^ (mixed >> 15)) & at::bucket_mask()) * 4
-    }
-    /// The entry with this name in `parent`, or 0.
-    #[inline(always)]
-    pub fn find(self, parent: i32) -> i32 {
-        let mut entry = get(self.bucket(parent));
-        let mut left = at::dentry_count();
-        while entry > 0 {
-            let row = dentry_row(entry);
-            if get(row + dentry::HASH) as u32 == self.hash
-                && get(row + dentry::PARENT) == parent
-                && self.is_in(row)
-            {
-                return entry;
+    pub fn find(self, parent: InodeId) -> Result<Option<EntryId>, Miss> {
+        let mut next = bucket(parent, self.hash).get();
+        let mut left = entry_count();
+        while let Some(entry) = next {
+            let row = entry.row();
+            if row.hash().is(self.hash) && row.parent().is(Some(parent)) && self.is_in(row) {
+                return Ok(Some(entry));
             }
-            entry = get(row + dentry::BUCKET_NEXT);
+            next = row.bucket_next().get();
             left -= 1;
             if left == 0 {
-                return TORN;
+                return Err(Miss::Torn);
             }
         }
-        0
+        Ok(None)
     }
     #[inline(always)]
-    fn is_in(self, row: At) -> bool {
-        if get(row + dentry::LENGTH) as u32 & NAME_LENGTH != self.bytes {
+    fn is_in(self, row: &Entry) -> bool {
+        let bytes = self.text.len();
+        if row.name_bytes() != bytes {
             return false;
         }
-        if self.bytes <= INLINE_NAME_BYTES {
-            same(row + dentry::NAME, self.at, self.bytes)
+        if bytes <= Entry::NAME_BYTES {
+            same(row.name().part(0, bytes), self.text)
         } else {
-            is_long_name(row, self.at, self.bytes)
+            is_long_name(row, self.text)
         }
     }
 }
-/// Whether a name of over 28 bytes, which is in slots of its own, has these bytes.
+/// Whether a name of over 28 bytes, which is in rows of its own, has these bytes.
 #[inline(never)]
-fn is_long_name(row: At, at: At, bytes: u32) -> bool {
-    let mut slot = get(row + dentry::NAME);
+fn is_long_name(row: &Entry, text: &Bytes) -> bool {
+    let mut next = row.pieces().get();
     let mut done = 0;
-    while done < bytes {
-        let part = dentry_row(slot);
-        if !same(
-            part + overflow::NAME,
-            at + done,
-            (bytes - done).min(OVERFLOW_BYTES),
-        ) {
+    while done < text.len() {
+        let Some(piece) = next.map(EntryId::piece) else {
+            return false;
+        };
+        let bytes = (text.len() - done).min(NamePiece::BYTES);
+        if !same(piece.bytes().part(0, bytes), text.part(done, bytes)) {
             return false;
         }
-        slot = get(part + overflow::NEXT);
-        done += OVERFLOW_BYTES;
+        next = piece.next().get();
+        done += NamePiece::BYTES;
     }
     true
 }
 #[inline(always)]
 fn mix(x: u32) -> u32 {
-    let mixed = x.wrapping_mul(name_hash::WORD);
+    let mixed = x.wrapping_mul(abi::layout::name_hash::WORD);
     mixed ^ (mixed >> 15)
 }
-/// One to three bytes, with zeros above them.
+/// Whether two pieces of the same length have the same bytes.
 #[inline(always)]
-pub fn last_word(at: At, bytes: u32) -> u32 {
-    get_unaligned(at) & ((1 << (8 * bytes)) - 1)
-}
-#[inline(always)]
-fn same(a: At, b: At, bytes: u32) -> bool {
-    if bytes < 4 {
-        return last_word(a, bytes) == last_word(b, bytes);
+fn same(a: &Bytes, b: &Bytes) -> bool {
+    let bytes = a.len();
+    if bytes < WORD {
+        return a.last_word(0) == b.last_word(0);
     }
-    if bytes < 8 {
-        return get_unaligned(a) == get_unaligned(b)
-            && get_unaligned(a + bytes - 4) == get_unaligned(b + bytes - 4);
+    if bytes < LONG {
+        return a.word(0) == b.word(0) && a.word(bytes - WORD) == b.word(bytes - WORD);
     }
-    let last = bytes - 8;
+    let last = bytes - LONG;
     let mut done = 0;
     while done < last {
-        if get_long(a + done) != get_long(b + done) {
+        if a.long(done) != b.long(done) {
             return false;
         }
-        done += 8;
+        done += LONG;
     }
-    get_long(a + last) == get_long(b + last)
+    a.long(last) == b.long(last)
 }
+
+/// Why a name is missing. The directory may be one whose names are on disk, still come, or are computed. TypeScript knows them.
 #[inline(always)]
-fn next_slash(mut at: At) -> At {
-    let slashes = u8x16_splat(SLASH);
-    loop {
-        let found = i8x16_bitmask(i8x16_eq(get_vector(at), slashes));
-        if found != 0 {
-            return at + found.trailing_zeros();
-        }
-        at += VECTOR_BYTES;
+pub fn missing(directory: &Inode, mode: Mode) -> Refusal {
+    let is_elsewhere =
+        mode.has(mode_flag::NAMES_COME | mode_flag::NAMES_COMPUTED) || directory.is_absent().get();
+    if is_elsewhere {
+        Refusal::NotHere
+    } else {
+        Errno::ENOENT.into()
     }
 }
 
-/// Where a walk ended: the inode or a negative answer, and whether the last name is a link, so that following links matters.
-#[derive(Clone, Copy)]
-pub struct Walked {
-    pub ino: i32,
+/// Follows a path that is in the Worker's area.
+pub struct Walk {
+    area: &'static Area,
+    who: Who,
+    /// Where the path is now. A link on the way is put together with the rest in the other one, and the two take turns.
+    side: Side,
+    /// All links on the way count, not only nested ones: links that name each other branch without end.
+    links: u32,
+    linked: u32,
+    /// Whether the last name is a link, so that following links matters.
     pub ends_in_link: bool,
 }
-/// Why a name is missing. The directory may be one whose names are on disk, still come, or are computed. TypeScript knows them.
-#[inline(always)]
-pub fn missing(directory: At, mode: i32) -> i32 {
-    let is_elsewhere = mode & (mode_flag::NAMES_COME | mode_flag::NAMES_COMPUTED) != 0
-        || get(directory + inode::ABSENT) != 0;
-    if is_elsewhere {
-        NOT_HERE
-    } else {
-        -errno::NOENT
+impl Walk {
+    #[inline(always)]
+    pub fn new(area: &'static Area, who: Who) -> Walk {
+        Walk {
+            area,
+            who,
+            side: Side::First,
+            links: 0,
+            linked: 0,
+            ends_in_link: false,
+        }
     }
-}
-/// Follow `bytes` bytes at `at` from `start`. There is at least one byte. What is behind them may be read and overwritten.
-#[inline(always)]
-pub fn walk(area: Area, who: Who, start: i32, at: At, bytes: u32, follow: bool) -> Walked {
-    let mut walked = Walked {
-        ino: start,
-        ends_in_link: false,
-    };
-    // All links on the way count, not only nested ones: links that name each other branch without end.
-    let mut links = 0;
-    let mut linked = 0;
-    let mut p = at;
-    let mut end = at + bytes;
-    if byte(p) == SLASH {
-        walked.ino = store::ROOT_INO;
-    }
-    put_byte(end, SLASH);
-    loop {
-        let row = inode_row(walked.ino);
-        let mode = get(row + inode::MODE);
-        let is_directory = type_of(mode) == file_type::DIR;
-        let from = skip_slashes(p, end);
-        if from == end {
-            if from > p && !is_directory {
-                walked.ino = -errno::NOTDIR;
+    /// Follows the first `bytes` bytes from `start`. There is at least one. What is behind them may be read and written over.
+    #[inline(always)]
+    pub fn follow(&mut self, start: InodeId, bytes: u32, follow: bool) -> Result<InodeId, Miss> {
+        let mut path = self.area.path(self.side);
+        let mut at = if path.byte(0) == SLASH {
+            InodeId::ROOT
+        } else {
+            start
+        };
+        let mut place = 0;
+        let mut end = bytes;
+        path.put_byte(end, SLASH);
+        loop {
+            let row = at.row();
+            let mode = row.mode().get();
+            let is_directory = mode.is(FileType::Dir);
+            let from = skip_slashes(path, place, end);
+            if from == end && (from == place || is_directory) {
+                return Ok(at);
             }
-            return walked;
-        }
-        if !is_directory {
-            walked.ino = -errno::NOTDIR;
-            return walked;
-        }
-        if !who.may_search(row, mode) {
-            walked.ino = -errno::ACCES;
-            return walked;
-        }
-        p = next_slash(from);
-        match dots(from, p - from) {
-            1 => continue,
-            2 => {
+            if !is_directory {
+                return Err(Errno::ENOTDIR.into());
+            }
+            if !self.who.may_search(row, mode) {
+                return Err(Errno::EACCES.into());
+            }
+            place = next_slash(path, from);
+            let name = path.part(from, place - from);
+            match Dots::of(name) {
+                Dots::Here => continue,
                 // What was above a removed directory may be gone too, or in another row by now.
-                if get(row + inode::NLINK) == 0 {
-                    walked.ino = NOT_HERE;
-                    return walked;
+                Dots::Above if row.links().is(0) => return Err(Refusal::NotHere.into()),
+                Dots::Above => {
+                    at = row.parent().get().ok_or(Miss::Torn)?;
+                    continue;
                 }
-                walked.ino = get(row + inode::PARENT);
+                Dots::Neither => {}
+            }
+            if name.len() > LONGEST_NAME {
+                return Err(Errno::ENAMETOOLONG.into());
+            }
+            let entry = Name::new(name).find(at)?;
+            let entry = entry.ok_or_else(|| missing(row, mode))?.row();
+            let child = entry.child().get().ok_or(Miss::Torn)?;
+            if !child.row().mode().get().is(FileType::Link) {
+                at = child;
                 continue;
             }
-            _ => {}
-        }
-        if p - from > LONGEST_NAME {
-            walked.ino = -errno::NAMETOOLONG;
-            return walked;
-        }
-        let entry = Name::new(from, p - from).find(walked.ino);
-        if entry <= 0 {
-            walked.ino = if entry == 0 {
-                missing(row, mode)
-            } else {
-                entry
-            };
-            return walked;
-        }
-        let child = get(dentry_row(entry) + dentry::CHILD);
-        if type_of(get(inode_row(child) + inode::MODE)) != file_type::LINK {
-            walked.ino = child;
-            continue;
-        }
-        walked.ends_in_link |= p == end;
-        if p == end && !follow {
-            walked.ino = child;
-            return walked;
-        }
-        links += 1;
-        let next = if links > LOOP_MAX {
-            -errno::LOOP as i64
-        } else {
-            through(area, child, p, end, &mut linked)
-        };
-        if next < 0 {
-            walked.ino = next as i32;
-            return walked;
-        }
-        p = next as u32;
-        end = p + (next >> 32) as u32;
-        if byte(p) == SLASH {
-            walked.ino = store::ROOT_INO;
+            let is_last = place == end;
+            self.ends_in_link |= is_last;
+            if is_last && !follow {
+                return Ok(child);
+            }
+            end = self.go_through(child, path.part(place, end - place))?;
+            path = self.area.path(self.side);
+            place = 0;
+            if path.byte(0) == SLASH {
+                at = InodeId::ROOT;
+            }
         }
     }
-}
-#[inline(always)]
-fn skip_slashes(mut at: At, end: At) -> At {
-    while at < end && byte(at) == SLASH {
-        at += 1;
+    /// Puts together what a link says and what is left of the path. Answers how long that is.
+    #[inline(always)]
+    fn go_through(&mut self, link: InodeId, rest: &Bytes) -> Result<u32, Refusal> {
+        self.links += 1;
+        if self.links > LOOP_MAX {
+            return Err(Errno::ELOOP.into());
+        }
+        let bytes = size_of_link(link).ok_or(Refusal::NotHere)?;
+        self.linked += bytes;
+        if self.linked > MOST_LINK_TEXT {
+            return Err(Refusal::NotHere);
+        }
+        self.side = self.side.other();
+        put_together(self.area, self.side, link, bytes, rest)
+            .map(NonZeroU32::get)
+            .ok_or(Refusal::NotHere)
     }
-    at
 }
-/// What a link says, followed by what is left of the path, in the buffer that is free. The two take turns. Answers its place, and
-/// its length above that.
-#[inline(always)]
-fn through(area: Area, link: i32, rest: At, end: At, linked: &mut u32) -> i64 {
-    let bytes = size_of_link(link);
-    *linked += bytes;
-    if bytes == 0 || *linked > MOST_LINK_TEXT {
-        return NOT_HERE as i64;
-    }
-    put_together(area, link, bytes, rest, end)
-}
+/// Nothing when it is too long.
 #[inline(never)]
-fn put_together(area: Area, link: i32, bytes: u32, rest: At, end: At) -> i64 {
-    let to = area.other_path(rest);
+fn put_together(
+    area: &Area,
+    side: Side,
+    link: InodeId,
+    bytes: u32,
+    rest: &Bytes,
+) -> Option<NonZeroU32> {
+    let to = area.path(side);
     link_text(link, bytes, to);
-    let left = end - rest;
-    let all = bytes + left;
-    if all > area::LONGEST_PATH {
-        return NOT_HERE as i64;
+    let all = bytes + rest.len();
+    if all > LONGEST_PATH {
+        return None;
     }
-    copy(rest, to + bytes, left);
-    put_byte(to + all, SLASH);
-    (all as i64) << 32 | to as i64
+    to.part(bytes, rest.len()).take_quietly(rest);
+    to.put_byte(all, SLASH);
+    NonZeroU32::new(all)
 }
 #[inline(always)]
-pub fn dots(at: At, bytes: u32) -> u32 {
-    if bytes > 2 || byte(at) != DOT || (bytes == 2 && byte(at + 1) != DOT) {
-        0
-    } else {
-        bytes
+fn skip_slashes(path: &Bytes, mut place: u32, end: u32) -> u32 {
+    while place < end && path.byte(place) == SLASH {
+        place += 1;
+    }
+    place
+}
+/// There is one behind each path.
+#[inline(always)]
+fn next_slash(path: &Bytes, mut place: u32) -> u32 {
+    let slashes = u8x16_splat(SLASH);
+    loop {
+        let found = i8x16_bitmask(i8x16_eq(path.vector(place), slashes));
+        if found != 0 {
+            return place + found.trailing_zeros();
+        }
+        place += VECTOR;
     }
 }
-/// How long the text of a link is, or 0 when it is longer than what is taken here.
+/// The two names that are no names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Dots {
+    Here,
+    Above,
+    Neither,
+}
+impl Dots {
+    #[inline(always)]
+    pub fn of(name: &Bytes) -> Dots {
+        if name.len() > 2 || name.byte(0) != DOT {
+            return Dots::Neither;
+        }
+        if name.len() == 1 {
+            return Dots::Here;
+        }
+        if name.byte(1) == DOT {
+            Dots::Above
+        } else {
+            Dots::Neither
+        }
+    }
+}
+
+/// How long the text of a link is. Nothing when it is longer than what is taken here.
 #[inline(always)]
-pub fn size_of_link(link: i32) -> u32 {
-    let size = get_float(inode_row(link) + inode::SIZE);
-    // Never a trap: another Worker may be writing it.
+pub fn size_of_link(link: InodeId) -> Option<u32> {
+    let size = link.row().size().get();
     if size > 0.0 && size <= MOST_LINK_TEXT as f64 {
-        size as u32
+        Some(size as u32)
     } else {
-        0
+        None
     }
 }
-/// Copy the text of a link to `to`, where there is room for whole slots. It is in slots of names, one after another.
+/// Copies the text of a link to `to`, where there is room for whole pieces.
 #[inline(always)]
-pub fn link_text(link: i32, bytes: u32, to: At) {
-    let mut slot = get(inode_row(link) + inode::DIRECT);
+pub fn link_text(link: InodeId, bytes: u32, to: &Bytes) {
+    let mut next = link.row().text().get();
     let mut done = 0;
-    while done < bytes {
-        let part = dentry_row(slot);
-        copy_slot(part + overflow::NAME, to + done);
-        slot = get(part + overflow::NEXT);
-        done += OVERFLOW_BYTES;
+    while let Some(piece) = next.filter(|_| done < bytes).map(EntryId::piece) {
+        copy_piece(piece.bytes(), to.part(done, NamePiece::BYTES));
+        next = piece.next().get();
+        done += NamePiece::BYTES;
     }
 }
 #[inline(always)]
-fn copy_slot(from: At, to: At) {
-    for vector in 0..OVERFLOW_BYTES / VECTOR_BYTES {
-        put_vector(
-            to + vector * VECTOR_BYTES,
-            get_vector(from + vector * VECTOR_BYTES),
-        );
+fn copy_piece(from: &Bytes, to: &Bytes) {
+    const { assert!(NamePiece::BYTES % VECTOR == LONG) };
+    for vector in 0..NamePiece::BYTES / VECTOR {
+        to.put_vector(vector * VECTOR, from.vector(vector * VECTOR));
     }
-    put_long(to + OVERFLOW_BYTES - 8, get_long(from + OVERFLOW_BYTES - 8));
-}
-const _: () = assert!(OVERFLOW_BYTES % VECTOR_BYTES == 8);
-#[inline(always)]
-pub fn copy(from: At, to: At, bytes: u32) {
-    unsafe { core::ptr::copy_nonoverlapping(from as *const u8, to as *mut u8, bytes as usize) };
+    to.put_long(NamePiece::BYTES - LONG, from.long(NamePiece::BYTES - LONG));
 }

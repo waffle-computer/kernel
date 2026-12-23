@@ -21,6 +21,15 @@ overflow-checks = false
 debug = false
 
 [workspace.lints.rust]
-unsafe_op_in_unsafe_fn = "allow"
+unsafe_op_in_unsafe_fn = "deny"
 improper_ctypes = "allow"
 improper_ctypes_definitions = "allow"
+
+# Nobody has to believe a block: what it relies on stands above it.
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
+# These build, and then trap with the lock taken, or leave it taken.
+unwrap_used = "deny"
+expect_used = "deny"
+indexing_slicing = "deny"
+mem_forget = "deny"

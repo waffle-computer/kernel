@@ -1,0 +1,239 @@
+//! Open files, pipes and terminals, and the lists of who waits for them.
+use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal};
+use crate::at;
+use crate::bytes::Bytes;
+use crate::ids::{BlockId, FileId, HandleId, PipeId, Slot, TerminalId};
+use crate::rows::{Field, piece, row, row_at};
+use crate::tables::processes::Pid;
+use crate::word::{Named, OrMinusOne, OrZero, Word};
+use core::num::NonZeroU32;
+
+const WORD: u32 = 4;
+
+row! {
+    /// An open file. Several descriptors may share it, also of several processes.
+    File at file, file::WORDS, aligned 4 {
+        /// Nothing for a kind of file that only TypeScript knows.
+        kind: Word<FileKind> = KIND;
+        refs: Word<u32> = REFS;
+        flags: Word<FileFlags> = FLAGS;
+        /// What is behind it: a handle of the store, or a pipe.
+        handle: Word<OrZero<HandleId>> = OBJECT;
+        pipe: Word<PipeId> = OBJECT;
+        /// A device number, or 0.
+        aux: Word<i32> = AUX;
+        /// How many want to hear of it as long as it is open.
+        watches: Word<u32> = WATCHES;
+        mark: Word<i32> = MARK;
+    }
+}
+impl FileId {
+    #[inline(always)]
+    pub fn row(self) -> &'static File {
+        // SAFETY: every memory has `MAX_FILES` rows there, and the number of an open file is below that.
+        unsafe { row_at(kernel::FILE_BASE as u32 * WORD, self.index()) }
+    }
+    /// The one after it, and the first after the last.
+    #[inline(always)]
+    pub fn next(self) -> FileId {
+        FileId::at(self.index() + 1)
+    }
+}
+/// How a file was opened: what the program may do with it, and flags that `fcntl` changes.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct FileFlags(u32);
+crate::abi::stored_as! { FileFlags: i32, |bits: i32| FileFlags(bits as u32), |flags: FileFlags| flags.0 as i32; }
+impl FileFlags {
+    /// It is only a name. Nothing can be read or written.
+    pub const PATH_ONLY: FileFlags = FileFlags(kernel::FILE_PATH_ONLY as u32);
+    /// `access` is of the numbers in `layout::access`.
+    #[inline(always)]
+    pub fn new(flags: i32, access: i32, is_path_only: bool) -> FileFlags {
+        let path_only = if is_path_only {
+            kernel::FILE_PATH_ONLY
+        } else {
+            0
+        };
+        FileFlags((flags & kernel::FILE_FLAGS | access << kernel::FILE_ACCESS | path_only) as u32)
+    }
+    #[inline(always)]
+    fn allows(self, wanted: i32) -> bool {
+        self.0 & kernel::FILE_PATH_ONLY as u32 == 0
+            && self.0 >> kernel::FILE_ACCESS & wanted as u32 != 0
+    }
+    #[inline(always)]
+    pub fn may_read(self) -> bool {
+        self.allows(access::READ)
+    }
+    #[inline(always)]
+    pub fn may_write(self) -> bool {
+        self.allows(access::WRITE)
+    }
+    #[inline(always)]
+    pub fn is_nonblocking(self) -> bool {
+        self.0 & fd_flag::NONBLOCK as u32 != 0
+    }
+}
+/// What a descriptor says: which open file, and whether `exec` closes it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Descriptor(NonZeroU32);
+impl Descriptor {
+    #[inline(always)]
+    pub fn new(file: FileId, closes_with_exec: bool) -> Descriptor {
+        let flags = if closes_with_exec {
+            kernel::FD_CLOEXEC
+        } else {
+            0
+        };
+        Descriptor(NonZeroU32::MIN.saturating_add(file.index()) | flags as u32)
+    }
+    #[inline(always)]
+    pub fn file(self) -> FileId {
+        FileId::at((self.0.get() & kernel::FD_FILE as u32).wrapping_sub(1))
+    }
+}
+impl Named for Descriptor {
+    #[inline(always)]
+    fn from_word(word: i32) -> Option<Descriptor> {
+        NonZeroU32::new(word as u32).map(Descriptor)
+    }
+    #[inline(always)]
+    fn word(self) -> i32 {
+        self.0.get() as i32
+    }
+}
+
+/// Who waits for something: a bit for each process.
+#[repr(C)]
+pub struct WaitList {
+    pub waiting: [Word<u32>; kernel::MASK_WORDS as usize],
+    /// JavaScript, or a list of `epoll`, wants to hear of every change.
+    pub is_watched: Word<bool>,
+}
+const _: () = assert!(size_of::<WaitList>() == kernel::LIST_WORDS as usize * WORD as usize);
+// SAFETY: words, without anything between them.
+unsafe impl Field for WaitList {}
+/// How many words of a list this page uses.
+#[inline(always)]
+pub fn mask_words() -> u32 {
+    at::mask_words()
+}
+
+row! {
+    Pipe at pipe, pipe::WORDS, aligned 4 {
+        is_used: Word<bool> = STATE;
+        readers: Word<u32> = READERS;
+        writers: Word<u32> = WRITERS;
+        /// How many bytes were ever written, and how many read. Both go around.
+        head: Word<u32> = HEAD;
+        tail: Word<u32> = TAIL;
+        /// Where its bytes are. Without a block they are in its small ring.
+        block: Word<OrMinusOne<BlockId>> = BLOCK;
+        /// How many bytes it can hold. A power of two.
+        bytes: Word<u32> = BYTES;
+        /// The least room that a waiting writer needs, or 0 when none waits.
+        need: Word<u32> = NEED;
+        read_wait: WaitList = READ_WAIT;
+        write_wait: WaitList = WRITE_WAIT;
+    }
+}
+impl PipeId {
+    #[inline(always)]
+    pub fn row(self) -> &'static Pipe {
+        // SAFETY: every memory has `MOST_PIPES` rows there, and the number of a pipe is below that.
+        unsafe { row_at(kernel::PIPE_BASE as u32 * WORD, self.index()) }
+    }
+    /// How many pipes this page can have.
+    #[inline(always)]
+    pub fn count() -> u32 {
+        at::pipes()
+    }
+    /// Room that each pipe has without asking.
+    #[inline(always)]
+    pub fn small_ring(self) -> &'static Bytes {
+        const BYTES: u32 = kernel::SMALL_PIPE_BYTES as u32;
+        if self.index() >= PipeId::count() {
+            crate::trap();
+        }
+        // SAFETY: a page tells where it has put one for each of its pipes. The areas of the Workers follow behind all tables.
+        unsafe { Bytes::at(at::rings() + self.index() * BYTES, BYTES) }
+    }
+}
+impl Pipe {
+    /// Everything but the first word, which says whether anybody has it.
+    #[inline(always)]
+    pub fn all_but_used(&self) -> &Bytes {
+        piece(self, WORD, pipe::WORDS - WORD)
+    }
+}
+impl BlockId {
+    pub const BYTES: u32 = kernel::BLOCK_BYTES as u32;
+    #[inline(always)]
+    pub fn count() -> u32 {
+        at::blocks()
+    }
+    /// Who has it, or 0.
+    #[inline(always)]
+    pub fn owner(self) -> &'static Word<OrZero<BlockOwner>> {
+        // SAFETY: every memory has a word for each of `MOST_BLOCKS` there, and the number of a block is below that.
+        unsafe { row_at(kernel::BLOCK_BASE as u32 * WORD, self.index()) }
+    }
+    #[inline(always)]
+    pub fn bytes(self) -> &'static Bytes {
+        if self.index() >= BlockId::count() {
+            crate::trap();
+        }
+        // SAFETY: a page tells where it has put its blocks. The areas of the Workers follow behind all tables.
+        unsafe {
+            Bytes::at(
+                at::block_bytes() + self.index() * BlockId::BYTES,
+                BlockId::BYTES,
+            )
+        }
+    }
+}
+/// One number for each process and for each pipe.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct BlockOwner(NonZeroU32);
+impl From<Slot> for BlockOwner {
+    #[inline(always)]
+    fn from(slot: Slot) -> BlockOwner {
+        BlockOwner(NonZeroU32::MIN.saturating_add(slot.index()))
+    }
+}
+impl From<PipeId> for BlockOwner {
+    #[inline(always)]
+    fn from(pipe: PipeId) -> BlockOwner {
+        BlockOwner(NonZeroU32::MIN.saturating_add(kernel::MOST_PROCS as u32 + pipe.index()))
+    }
+}
+impl Named for BlockOwner {
+    #[inline(always)]
+    fn from_word(word: i32) -> Option<BlockOwner> {
+        NonZeroU32::new(word as u32).map(BlockOwner)
+    }
+    #[inline(always)]
+    fn word(self) -> i32 {
+        self.0.get() as i32
+    }
+}
+
+row! {
+    Terminal at terminal, terminal::WORDS, aligned 4 {
+        is_used: Word<bool> = STATE;
+        /// The group that may read from it.
+        foreground: Word<Pid> = FOREGROUND;
+        /// Who is in the middle of a write, or 0.
+        writer: Word<i32> = WRITER;
+    }
+}
+impl TerminalId {
+    #[inline(always)]
+    pub fn row(self) -> &'static Terminal {
+        // SAFETY: every memory has `MAX_TERMINALS` rows there, and the number of a terminal is below that.
+        unsafe { row_at(kernel::TERMINAL_BASE as u32 * WORD, self.index()) }
+    }
+}

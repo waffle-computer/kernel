@@ -3,23 +3,39 @@
 //! modules can work side by side, and one that is ended leaves nothing behind but what its lock and its undo list say.
 //!
 //! Three rules keep it so, and the build looks at each:
-//! - A value of more than one register only goes through functions that are inlined. Everything else gets the address of its
-//!   place in the Worker's [`area`], or several values packed into one.
-//! - No `static`, and no literal text outside [`text::literal`].
-//! - Who takes the lock gives it back, on every path, see [`lock::Held`].
+//! - A value of more than one register only goes through functions that are inlined. The others return one register: an enum
+//!   whose variants fit into it, or a [`Packed`](packed::Packed) result.
+//! - No `static`, no literal text outside [`say!`], and no `panic!`, whose message would be data. [`trap`] ends a call instead.
+//! - Who takes the lock gives it back, on every path, see [`lock::with`].
+//!
+//! Only this crate touches the memory. What it gives to others is safe for every input: an id leads to a row that exists, a
+//! row has its fields, and a piece of bytes knows its end.
 #![no_std]
-#![feature(asm_experimental_arch, stdarch_wasm_atomic_wait)]
+#![feature(asm_experimental_arch, core_intrinsics, stdarch_wasm_atomic_wait)]
+// For loads and stores of bytes that need no alignment and are volatile. Only `bytes` uses them.
+#![allow(internal_features)]
 
-pub mod area;
-pub mod at;
+mod at;
+pub mod bytes;
 pub mod change;
+pub mod free;
 pub mod host;
-
+pub mod ids;
 pub mod lock;
-pub mod rows;
-pub mod table;
+pub mod packed;
+mod rows;
+pub mod tables;
 pub mod text;
 pub mod undo;
+pub mod word;
 
+pub use rows::Cut;
 pub use waffle_kernel_abi as abi;
 pub use waffle_kernel_abi::layout;
+
+/// Ends the call in the middle, for what cannot happen. The next call of this Worker takes its change back.
+#[cold]
+#[inline(never)]
+pub fn trap() -> ! {
+    core::arch::wasm32::unreachable()
+}

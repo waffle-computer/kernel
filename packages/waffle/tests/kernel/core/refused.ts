@@ -9,7 +9,10 @@ import { compile, KERNEL } from "../../../scripts/build-kernel.ts"
 import { finishModule } from "../../../scripts/kernel-module.ts"
 import { SCRATCH } from "../places.ts"
 
+const [CALLS, LOCK] = ["core/src/calls.rs", "ground/src/lock.rs"]
 interface Planted {
+  /** Where it goes, at the end. The calls if this is left out. */
+  readonly file?: string
   readonly rust: string
   readonly isRefused: boolean
 }
@@ -35,19 +38,28 @@ const cases: Readonly<Record<string, Planted>> = {
   },
   "an array on a stack": {
     rust: call(
-      "let mut a = [0u32; 64]; for k in 0..64 { a[k] = get(k as u32 * 4) as u32; } a[(i & 63) as usize]",
+      "let words = Slot::at(i).row().after_wake(0); let mut a = [0u32; 64]; for k in 0..64 { a[k] = words.word(k as u32 * 4); } a[(i & 63) as usize]",
+    ),
+    isRefused: true,
+  },
+  // Outside of `ground` that is all there is of a lock, and it is over with the closure.
+  "a proof of the lock that outlives it": {
+    rust: call(
+      "let kept = lock::with(WorkerId::at(i), |locked| Ok::<_, Refusal>(locked)); kept.is_ok() as u32",
     ),
     isRefused: true,
   },
   "a path that forgets the lock": {
+    file: LOCK,
     rust: call(
-      "let Some(held) = lock::Held::take(i) else { return 0 }; if get(8) == 7 { return 1 } held.finish(); 2",
+      "let Some(held) = Held::take(WorkerId::at(i)) else { return 0 }; if head().undo().is(7) { return 1 } held.finish(); 2",
     ),
     isRefused: true,
   },
   "a lock that is given back on every path": {
+    file: LOCK,
     rust: call(
-      "let Some(held) = lock::Held::take(i) else { return 0 }; if get(8) == 7 { held.give_up(); return 1 } held.finish(); 2",
+      "let Some(held) = Held::take(WorkerId::at(i)) else { return 0 }; if head().undo().is(7) { held.give_up(); return 1 } held.finish(); 2",
     ),
     isRefused: false,
   },
@@ -79,16 +91,18 @@ if (added) {
     readFileSync(config, "utf8").replace("rustflags = [", `rustflags = [${flags.join(", ")}, `),
   )
 }
-/** Cargo looks at the time of a file, so what is planted goes into one that every case writes anew. */
-const file = join(scratch, CRATES, "core/src/calls.rs")
-const original = readFileSync(file, "utf8")
+/** Cargo looks at the time of a file, so every case writes both anew. */
+const originals = [CALLS, LOCK].map((name) => {
+  const file = join(scratch, CRATES, name)
+  return [file, readFileSync(file, "utf8")] as const
+})
 
 const asked = process.argv.slice(2)
 let failed = 0
-for (const [name, { rust, isRefused }] of Object.entries(cases)) {
+for (const [name, { file = CALLS, rust, isRefused }] of Object.entries(cases)) {
   if (asked.length > 0 && !asked.some((part) => name.includes(part))) continue
-  writeFileSync(file, original)
-  appendFileSync(file, rust)
+  for (const [path, original] of originals) writeFileSync(path, original)
+  appendFileSync(join(scratch, CRATES, file), rust)
   let why: string | undefined
   let bytes = 0
   try {

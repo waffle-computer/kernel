@@ -9,7 +9,7 @@
  */
 import { join, relative } from "node:path"
 import { Glob } from "bun"
-import { NUMBERS, type Numbers, type RustType } from "./kernel-numbers.ts"
+import { NUMBERS, type Numbers, RustType } from "./kernel-numbers.ts"
 
 const REPOSITORY = join(import.meta.dir, "../../..")
 const CRATES = join(REPOSITORY, "crates/kernel")
@@ -20,12 +20,22 @@ const MADE = "// Made by packages/waffle/tooling/kernel-tables.ts. Do not edit."
 const LIMITS: Readonly<Record<RustType, readonly [number, number]>> = {
   i32: [-(2 ** 31), 2 ** 31 - 1],
   u32: [0, 2 ** 32 - 1],
+  enum: [-(2 ** 31), 2 ** 31 - 1],
 }
 
 /** `BucketNext` and `BUCKET_NEXT` both become `BUCKET_NEXT`. */
 function rustName(name: string): string {
   if (!/[a-z]/.test(name)) return name
   return name.replace(/(?<=[a-z0-9])(?=[A-Z])/g, "_").toUpperCase()
+}
+/** `PIPE_READ` becomes `PipeRead`. */
+function variantName(name: string): string {
+  if (/[a-z]/.test(name)) return name
+  return name.toLowerCase().replace(/(?:^|_)([a-z])/g, (_, first: string) => first.toUpperCase())
+}
+function nameIn(numbers: Numbers, field: string): string {
+  if (numbers.hasNamesOfC) return field
+  return numbers.type === RustType.ENUM ? variantName(field) : rustName(field)
 }
 /** The numbers with a name. An enum has its names once more, by number. */
 function namedNumbers({ name, values }: Numbers): readonly (readonly [string, number])[] {
@@ -38,16 +48,20 @@ function namedNumbers({ name, values }: Numbers): readonly (readonly [string, nu
 function moduleOf(numbers: Numbers): string {
   const { name, type, scale } = numbers
   const [least, most] = LIMITS[type]
+  const isEnum = type === RustType.ENUM
   const taken = new Set<string>()
   const lines = namedNumbers(numbers).map(([field, value]) => {
-    const constant = rustName(field)
+    const constant = nameIn(numbers, field)
     const scaled = value * scale
     if (taken.has(constant)) throw new Error(`${name} has two numbers called ${constant}`)
     if (!Number.isInteger(scaled) || scaled < least || scaled > most)
       throw new Error(`${name}: ${constant} is ${scaled}, and that is no ${type}`)
     taken.add(constant)
-    return `    pub const ${constant}: ${type} = ${scaled};`
+    return isEnum
+      ? `    ${constant} = ${scaled},`
+      : `    pub const ${constant}: ${type} = ${scaled};`
   })
+  if (isEnum) return [`crate::numbered! { ${name}`, ...lines, "}"].join("\n")
   return [`pub mod ${name} {`, ...lines, "}"].join("\n")
 }
 

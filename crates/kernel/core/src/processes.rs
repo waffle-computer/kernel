@@ -1,180 +1,175 @@
 //! `fork`: a row for the child, with what it has from its parent. Its memory and its instance are JavaScript's to copy.
-use crate::calls::{Caller, FD_BYTES};
-use crate::signals::proc_high;
-use abi::Answer;
-use abi::layout::{
-    command, file, global, kept_rows, kernel, kernel_errno as errno, over, proc, state, terminal,
-};
-use ground::at;
-use ground::lock::{Held, Locked};
-use ground::rows::*;
-use ground::table::*;
+use crate::calls::Caller;
+use crate::signals::rows_in_use;
+use abi::layout::{Errno, Over, ProcessState, kept_rows, kernel};
+use abi::{Answer, Refusal};
+use ground::Cut;
+use ground::ids::{FileId, Slot, TerminalId, WorkerId};
+use ground::lock::{self, Locked, Quiet};
+use ground::tables::global;
+use ground::tables::processes::{Controls, Lives, Pid, Process};
 
-const NONE: i32 = kernel::NONE;
-const WORD: u32 = 4;
-const COMMANDS: At = kernel::COMMAND_BASE as u32 * WORD;
 /// The child's row, or a negative errno. It runs in the caller's own Worker until JavaScript moves it. `now` is when it begins.
 #[unsafe(no_mangle)]
 pub extern "C" fn fork(caller: u32, now: f64) -> Answer {
     let me = Caller::of(caller);
-    let Some(held) = Held::take(me.worker) else {
-        return Answer::BUSY;
-    };
-    let slot = make_child(held.changes(), me, now);
-    if slot < 0 {
-        held.give_up();
-    } else {
-        held.finish();
-    }
-    Answer(slot)
+    lock::with(me.worker, |locked| {
+        let slot = make_child(locked, me)?;
+        be_born(me.thread.home().get(), slot, now);
+        Ok::<Slot, Refusal>(slot)
+    })
+    .into()
 }
 #[inline(always)]
-fn make_child(me: Locked, caller: Caller, now: f64) -> i32 {
+fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
     let (own, from) = (caller.thread, caller.process);
-    let parent = get(own + proc::HOME);
-    let slot = free_slot(get(from + proc::IS_PAGE) != 0);
+    let slot = free_slot(me.quiet(), from.is_page().get()).ok_or(Errno::EAGAIN)?;
     // Whoever is told to end gets no child any more, as on Linux. A child would outlive the signal that was for its parent.
-    if slot == NONE || get(own + proc::KILL) != 0 || is_at_limit() {
-        return -errno::AGAIN;
+    if !own.kill().is(None) || is_at_limit(me.quiet()) {
+        return Err(Errno::EAGAIN);
     }
     // Nobody reads a free row until its state changes, so only that is written down for an undo.
-    let row = process_row(slot);
+    let row = slot.row();
     let pid = new_pid(me);
-    clear(row + WORD, row + proc::WAKE);
-    clear(
-        row + proc::WAKE + WORD,
-        row + proc::FDS + get(row + proc::FD_HIGH) as u32 * FD_BYTES,
-    );
-    put(row + proc::PID, pid);
-    put(row + proc::PARENT, parent);
-    put(row + proc::GROUP, get(from + proc::GROUP));
-    put(row + proc::HOME, slot);
-    put(row + proc::THREAD, kernel::MAIN_THREAD);
-    put(row + proc::WORKER, get(own + proc::WORKER));
+    row.before_wake().clear();
+    row.after_wake(row.fd_high().get()).clear();
+    me.fill(row.pid(), pid);
+    me.fill(row.parent(), Some(own.home().get()));
+    me.fill_from(row.group(), from.group());
+    me.fill(row.home(), slot);
+    me.fill(row.thread(), kernel::MAIN_THREAD);
+    me.fill_from(row.worker(), own.worker());
+    fill_as_parent(me, row, from);
     // The thread that called is the first one of the child, and libc names it so. But its locks still know it by the number
     // that it had, so no other thread of the child gets that.
-    copy_fields(from, row);
-    put(row + proc::BLOCKED, get(own + proc::BLOCKED));
-    put(row + proc::CRITICAL, get(own + proc::CRITICAL));
-    me.set(row + proc::STATE, state::RUNNING);
-    if slot >= proc_high() {
-        me.set(global::PROC_HIGH, slot + 1);
+    me.fill_from(row.blocked(), own.blocked());
+    me.fill_from(row.critical(), own.critical());
+    me.set(row.state(), ProcessState::Running);
+    if slot.index() >= global::proc_high().get() {
+        me.set(global::proc_high(), slot.index() + 1);
     }
-    let directory = get(from + proc::CWD);
-    put(row + proc::CWD, directory);
+    let directory = from.cwd().get();
+    me.fill(row.cwd(), directory);
     refer(me, directory);
-    let high = get(from + proc::FD_HIGH);
-    put(row + proc::FD_HIGH, high);
-    for fd in 0..high as u32 {
-        let word = get(from + proc::FDS + fd * FD_BYTES);
-        if word != 0 {
-            put(row + proc::FDS + fd * FD_BYTES, word);
-            refer(me, word & kernel::FD_FILE);
+    let high = from.fd_high().get();
+    me.fill(row.fd_high(), high);
+    for fd in 0..high {
+        let descriptor = from.fds().at(fd).get();
+        if let Some(open) = descriptor {
+            me.fill(row.fds().at(fd), descriptor);
+            refer(me, Some(open.file()));
         }
     }
-    be_born(parent, slot, now);
-    slot
+    Ok(slot)
 }
 /// What a child has from the process that it is a child of. All other fields begin as zero, or are set in `make_child`.
 #[inline(always)]
-fn copy_fields(from: At, to: At) {
-    macro_rules! copy {
-        ($($field:ident)+) => { $(put(to + proc::$field, get(from + proc::$field));)+ };
+fn fill_as_parent(me: Locked, to: &Process, from: &Process) {
+    macro_rules! fill {
+        ($($field:ident)+) => { $(me.fill_from(to.$field(), from.$field());)+ };
     }
-    copy! {
-        UMASK LAST_THREAD CAUGHT IGNORED NO_CHILD_WAIT NO_CHILD_STOP SESSION TERMINAL FILE_LIMIT FILE_LIMIT_HARD UID GID GATEWAY PAGES
+    fill! {
+        umask last_thread caught ignored no_child_wait no_child_stop session terminal file_limit file_limit_hard uid gid gateway pages
     }
 }
-/// One more has an open file, as its number plus one, or 0 for none.
+/// One more has an open file.
 #[inline(always)]
-fn refer(me: Locked, file: i32) {
-    if file != 0 {
-        me.add(file_row(file - 1) + file::REFS, 1);
+fn refer(me: Locked, file: Option<FileId>) {
+    if let Some(file) = file {
+        me.add(file.row().refs(), 1);
     }
 }
 
+/// The last rows are for the page.
 #[inline(always)]
-fn free_slot(is_for_page: bool) -> i32 {
-    let end = at::processes() as i32 - if is_for_page { 0 } else { kept_rows::PROCS };
-    let is_free = |slot: &i32| {
-        let row = process_row(*slot);
-        get(row + proc::STATE) == state::FREE && get(row + proc::HELD_BY) == 0
+fn free_slot(_: Quiet, is_for_page: bool) -> Option<Slot> {
+    let kept = if is_for_page {
+        0
+    } else {
+        kept_rows::PROCS as u32
     };
-    (0..end).find(is_free).unwrap_or(NONE)
+    Slot::first(Slot::count() - kept).find(|slot| {
+        let row = slot.row();
+        row.state().is(ProcessState::Free) && row.held_by().is(None)
+    })
 }
 #[inline(always)]
-fn is_at_limit() -> bool {
-    if get(global::OVER) != over::NO {
+fn is_at_limit(quiet: Quiet) -> bool {
+    if !global::over().is(Over::No) {
         return true;
     }
-    let limit = get(global::PROCESS_LIMIT);
-    limit != 0
-        && (0..proc_high())
-            .filter(|&slot| is_program(process_row(slot)))
-            .count() as i32
-            >= limit
+    let limit = global::process_limit().get();
+    let programs = || {
+        rows_in_use(quiet)
+            .filter(|slot| is_program(slot.row()))
+            .count() as u32
+    };
+    limit != 0 && programs() >= limit
 }
-fn is_program(row: At) -> bool {
-    let state = get(row + proc::STATE);
-    state == state::RUNNING && get(row + proc::WORKER) != 0 || state == state::READY
+/// Worker 0 is the page's own.
+fn is_program(row: &Process) -> bool {
+    let is_running = row.state().is(ProcessState::Running);
+    is_running && !row.worker().is(Lives::In(WorkerId::at(0)))
+        || row.state().is(ProcessState::Ready)
 }
 
 /// As on Linux, the numbers begin again after the last one, and those that a process, a group, a session or a terminal still
 /// has are left out.
 #[inline(always)]
-fn new_pid(me: Locked) -> i32 {
-    let next = get(global::NEXT_PID);
-    let mut pid = if next == 0 { kernel::FIRST_PID } else { next };
-    while get(global::PIDS_AGAIN) != 0 && is_pid_taken(pid) {
+fn new_pid(me: Locked) -> Pid {
+    let next = global::next_pid();
+    let mut pid = if next.is(Pid(0)) {
+        FIRST_PID
+    } else {
+        next.get()
+    };
+    while global::pids_again().get() && is_pid_taken(pid) {
         pid = after(pid);
     }
-    if pid == kernel::LAST_PID {
-        me.set(global::PIDS_AGAIN, 1);
+    if pid == LAST_PID {
+        me.set(global::pids_again(), true);
     }
-    me.set(global::NEXT_PID, after(pid));
+    me.set(next, after(pid));
     pid
 }
+const FIRST_PID: Pid = Pid(kernel::FIRST_PID);
+const LAST_PID: Pid = Pid(kernel::LAST_PID);
 #[inline(always)]
-fn after(pid: i32) -> i32 {
-    if pid == kernel::LAST_PID {
-        kernel::FIRST_PID
+fn after(pid: Pid) -> Pid {
+    if pid == LAST_PID {
+        FIRST_PID
     } else {
-        pid + 1
+        Pid(pid.0 + 1)
     }
 }
 #[inline(never)]
-fn is_pid_taken(pid: i32) -> bool {
-    (0..proc_high()).any(|slot| has_number(process_row(slot), pid)) || is_in_foreground(pid)
+fn is_pid_taken(pid: Pid) -> bool {
+    Slot::first(global::proc_high().get()).any(|slot| has_number(slot.row(), pid))
+        || is_in_foreground(pid)
 }
-fn has_number(row: At, pid: i32) -> bool {
+fn has_number(row: &Process, pid: Pid) -> bool {
     // The leader of a session that lost its terminal still ends the group that was in its foreground.
-    let is_kept = get(row + proc::PID) == pid
-        || get(row + proc::GROUP) == pid
-        || get(row + proc::SESSION) == pid
-        || get(row + proc::TERMINAL) == -pid;
-    is_kept && get(row + proc::STATE) != state::FREE
+    let is_kept = row.pid().is(pid)
+        || row.group().is(pid)
+        || row.session().is(pid)
+        || row.terminal().is(Controls::Lost(pid));
+    is_kept && !row.state().is(ProcessState::Free)
 }
 /// A terminal keeps the group in its foreground also when all of that group have ended, until its session names another.
-fn is_in_foreground(group: i32) -> bool {
-    (0..kernel::MAX_TERMINALS)
-        .map(terminal_row)
-        .any(|row| get(row + terminal::STATE) != 0 && get(row + terminal::FOREGROUND) == group)
+fn is_in_foreground(group: Pid) -> bool {
+    TerminalId::first(TerminalId::MOST)
+        .map(TerminalId::row)
+        .any(|row| row.is_used().get() && row.foreground().is(group))
 }
 
 /// What `/proc` tells about it: a new process runs what its parent does, until `exec`. Readers take no lock, and the
-/// sequence word is odd while the row changes.
+/// sequence word is odd while the row changes. Nobody else writes the row, because the child has not begun.
 #[inline(always)]
-fn be_born(parent: i32, slot: i32, now: f64) {
-    let row = COMMANDS + slot as u32 * kernel::COMMAND_WORDS as u32 * WORD;
-    let from = COMMANDS + parent as u32 * kernel::COMMAND_WORDS as u32 * WORD;
-    store(row + command::SEQ, get(row + command::SEQ) | 1);
-    put_float(row + command::STARTED, now);
-    let text = (get(from + command::PATH_BYTES) + get(from + command::ARGUMENT_BYTES)) as u32;
-    let used = command::TEXT + text.next_multiple_of(WORD);
-    carry(
-        from + command::NAME,
-        row + command::NAME,
-        used - command::NAME,
-    );
-    add(row + command::SEQ, 1);
+fn be_born(parent: Slot, slot: Slot, now: f64) {
+    let (row, from) = (slot.command(), parent.command());
+    let seq = row.seq().without_lock();
+    seq.store(row.seq().get() | 1);
+    row.started().without_lock().put(now);
+    row.named(from.used().len()).take(from.used());
+    seq.add_one();
 }

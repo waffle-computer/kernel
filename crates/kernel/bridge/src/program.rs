@@ -1,19 +1,20 @@
-//! The memory of the program. Every look into it is in this file: other threads may write it at any moment, so what is read
-//! once is used once, and each address is checked right before it is used.
+//! The memory of the program. Every look into it is in this file or in `registers`: other threads may write it at any moment, so
+//! what is read once is used once, and only a [`Span`] leads there.
+use crate::registers::{put_whole, take_into};
+use crate::turns::caller;
 use abi::REGISTERS;
 use abi::layout::{area, wire};
 use core::arch::{asm, global_asm, wasm32::memory_size};
-
-use crate::caller;
 
 // How large the memory was when that last mattered. It only ever grows.
 global_asm!(".globaltype known, i64", "known:");
 
 /// Whether so many bytes from `at` on are in the memory. It never says yes for bytes that go around its end.
 #[inline(always)]
-pub fn holds(at: u32, bytes: u32) -> bool {
+fn holds(at: u32, bytes: u32) -> bool {
     let end = at as u64 + bytes as u64;
     let known: u64;
+    // SAFETY: the global is made above with this type. This leaves the operand stack as it was.
     unsafe {
         asm!("global.get known", "local.set {}", out(local) known, options(pure, readonly, nostack))
     };
@@ -22,177 +23,240 @@ pub fn holds(at: u32, bytes: u32) -> bool {
 /// Asking for the size leaves Wasm in Firefox, so it is not done for every call.
 #[inline(never)]
 fn has_grown(end: u64) -> bool {
-    let size = (memory_size(0) as u64) << 16;
+    const PAGE_BITS: u32 = 16;
+    let size = (memory_size(0) as u64) << PAGE_BITS;
+    // SAFETY: as in `holds`, and it can be changed.
     unsafe { asm!("local.get {}", "global.set known", in(local) size, options(nostack)) };
     end <= size
 }
-/// The caller has asked `holds`.
-#[inline(always)]
-pub unsafe fn write<T>(at: u32, value: T) {
-    (at as *mut T).write_unaligned(value);
+
+/// Some bytes that the program has named. They are in its memory, which never shrinks, so this holds for good. A place in it is a
+/// distance from its start, and one outside is a mistake of this module, which ends the program as a trap does.
+#[derive(Clone, Copy)]
+// Safety invariant: `bytes` bytes from `at` on are in the memory of the program.
+pub struct Span {
+    at: u32,
+    bytes: u32,
 }
-/// The caller has asked `holds`. Volatile, so that the compiler does not read it a second time.
-#[inline(always)]
-pub unsafe fn read(at: u32) -> u32 {
-    let value;
-    asm!("local.get {}", "i32.load 0:p2align=0", "local.set {}", in(local) at, out(local) value, options(readonly, nostack));
-    value
+impl Span {
+    const NONE: Span = Span { at: 0, bytes: 0 };
+    /// Nothing when they are not all in the memory.
+    #[inline(always)]
+    pub fn of(at: u32, bytes: u32) -> Option<Span> {
+        if holds(at, bytes) {
+            Some(Span { at, bytes })
+        } else {
+            None
+        }
+    }
+    #[inline(always)]
+    fn is_empty(self) -> bool {
+        self.bytes == 0
+    }
+    /// The address, for something that takes `bytes` bytes from there.
+    ///
+    /// # Safety-usable invariant
+    ///
+    /// So many bytes from the address on are in the memory of the program.
+    #[inline(always)]
+    pub fn place(self, bytes: u32) -> u32 {
+        if bytes > self.bytes {
+            core::arch::wasm32::unreachable();
+        }
+        self.at
+    }
+    /// The first `bytes` of them. This one goes on behind those.
+    #[inline(always)]
+    fn split_off(&mut self, bytes: u32) -> Span {
+        let first = Span {
+            at: self.place(bytes),
+            bytes,
+        };
+        *self = Span {
+            at: self.at.wrapping_add(bytes),
+            bytes: self.bytes - bytes,
+        };
+        first
+    }
 }
-#[inline(always)]
-pub unsafe fn read_long(at: u32) -> u64 {
-    let value;
-    asm!("local.get {}", "i64.load 0:p2align=0", "local.set {}", in(local) at, out(local) value, options(readonly, nostack));
-    value
+// Loads and stores at a fixed distance from the start. Each load is made once, whatever becomes of its value: the compiler could
+// read plain memory twice, and find something else there. None needs an alignment.
+macro_rules! loads {
+    ($($name:ident: $Type:ty, $Loaded:ty = $code:literal;)+) => {
+        impl Span {$(
+            #[inline(always)]
+            pub fn $name<const FROM: u32>(self) -> $Loaded {
+                let at = self.place(FROM + size_of::<$Type>() as u32);
+                let value: $Loaded;
+                // SAFETY: `place` says that these bytes are in the memory. This leaves the operand stack as it was.
+                unsafe {
+                    asm!(
+                        "local.get {at}", concat!($code, " {from}:p2align=0"), "local.set {value}",
+                        at = in(local) at, from = const FROM, value = out(local) value, options(readonly, nostack),
+                    )
+                };
+                value
+            }
+        )+}
+    };
 }
-#[inline(always)]
-unsafe fn read_byte(at: u32) -> u32 {
-    let value;
-    asm!("local.get {}", "i32.load8_u 0", "local.set {}", in(local) at, out(local) value, options(readonly, nostack));
-    value
+loads! {
+    byte: u8, u32 = "i32.load8_u";
+    word: u32, u32 = "i32.load";
+    long: u64, u64 = "i64.load";
+}
+macro_rules! stores {
+    ($($name:ident: $Type:ty, $Stored:ty = $code:literal;)+) => {
+        impl Span {$(
+            #[inline(always)]
+            pub fn $name<const TO: u32>(self, value: $Stored) {
+                let at = self.place(TO + size_of::<$Type>() as u32);
+                // SAFETY: as for a load. The program has named these bytes to have something written there.
+                unsafe {
+                    asm!(
+                        "local.get {at}", "local.get {value}", concat!($code, " {to}:p2align=0"),
+                        at = in(local) at, value = in(local) value, to = const TO, options(nostack),
+                    )
+                };
+            }
+        )+}
+    };
+}
+stores! {
+    put_byte: u8, u32 = "i32.store8";
+    put_word: u32, u32 = "i32.store";
+    put_long: u64, u64 = "i64.store";
 }
 
 // Between the program and the stage
 
-global_asm!(
-    ".functype put (i32, i32, v128, v128, v128, v128) -> ()",
-    ".import_module put, kernel",
-    ".import_name put, put",
-    ".functype take (i32, i32) -> (v128, v128, v128, v128)",
-    ".import_module take, kernel",
-    ".import_name take, take",
-    // 64 bytes from the stage into the program's memory. Rust's inline assembly has no operands of this size.
-    ".globl take_whole",
-    ".type take_whole, @function",
-    "take_whole:",
-    ".functype take_whole (i32, i32, i32) -> ()",
-    ".local v128, v128, v128, v128",
-    "local.get 0",
-    "local.get 1",
-    "call take",
-    "local.set 6",
-    "local.set 5",
-    "local.set 4",
-    "local.set 3",
-    "local.get 2",
-    "local.get 3",
-    "v128.store 0:p2align=0",
-    "local.get 2",
-    "local.get 4",
-    "v128.store 16:p2align=0",
-    "local.get 2",
-    "local.get 5",
-    "v128.store 32:p2align=0",
-    "local.get 2",
-    "local.get 6",
-    "v128.store 48:p2align=0",
-    "end_function",
-);
-unsafe extern "C" {
-    fn take_whole(caller: u32, offset: u32, to: u32);
-}
 /// JavaScript copies many bytes at once faster than registers do. It does so while nobody has the lock.
 mod stage {
+    // SAFETY: JavaScript offers functions with these types. The callers have looked that the addresses are in the memory.
     #[link(wasm_import_module = "stage")]
     unsafe extern "C" {
-        pub fn fill(from: u32, offset: u32, bytes: u32);
-        pub fn empty(offset: u32, to: u32, bytes: u32);
+        pub safe fn fill(from: u32, offset: u32, bytes: u32);
+        pub safe fn empty(offset: u32, to: u32, bytes: u32);
     }
 }
 mod kernel {
+    // SAFETY: the kernel's module offers functions with these types. They take numbers, and cut an offset to the stage.
     #[link(wasm_import_module = "kernel")]
     unsafe extern "C" {
-        pub fn put_long(caller: u32, offset: u32, value: u64);
-        pub fn take_long(caller: u32, offset: u32) -> u64;
+        pub safe fn put_long(caller: u32, offset: u32, value: u64);
+        pub safe fn take_long(caller: u32, offset: u32) -> u64;
     }
 }
 
-const LONG: u32 = 8;
+const LONG: u32 = size_of::<u64>() as u32;
 /// From so many bytes on, JavaScript copies them faster than registers do.
 const FOR_JAVASCRIPT: u32 = 2048;
 
-/// 64 bytes of the program onto the stage. The caller has asked `holds`.
-#[inline(always)]
-unsafe fn put_whole(offset: u32, from: u32) {
-    asm!(
-        "local.get {caller}",
-        "local.get {offset}",
-        "local.get {from}", "v128.load 0:p2align=0",
-        "local.get {from}", "v128.load 16:p2align=0",
-        "local.get {from}", "v128.load 32:p2align=0",
-        "local.get {from}", "v128.load 48:p2align=0",
-        "call put",
-        caller = in(local) caller(), offset = in(local) offset, from = in(local) from,
-        options(nostack),
-    );
-}
-/// Bytes of the program onto the stage. The caller has asked `holds`.
+/// Bytes of the program onto the stage.
 #[inline(never)]
-unsafe fn put(mut offset: u32, mut from: u32, mut bytes: u32) {
-    if bytes >= FOR_JAVASCRIPT {
-        return stage::fill(from, offset, bytes);
+fn put(mut offset: u32, mut from: Span) {
+    if from.bytes >= FOR_JAVASCRIPT {
+        return stage::fill(from.at, offset, from.bytes);
     }
-    while bytes >= REGISTERS {
-        put_whole(offset, from);
-        (offset, from, bytes) = (offset + REGISTERS, from + REGISTERS, bytes - REGISTERS);
+    while from.bytes >= REGISTERS {
+        put_whole(offset, from.split_off(REGISTERS));
+        offset += REGISTERS;
     }
-    while bytes >= LONG {
-        kernel::put_long(caller(), offset, read_long(from));
-        (offset, from, bytes) = (offset + LONG, from + LONG, bytes - LONG);
+    while from.bytes >= LONG {
+        kernel::put_long(caller(), offset, from.split_off(LONG).long::<0>());
+        offset += LONG;
     }
-    if bytes == 0 {
+    if from.is_empty() {
         return;
     }
     let mut rest = 0;
-    for index in 0..bytes {
-        rest |= (read_byte(from + index) as u64) << (index * 8);
+    for index in 0..from.bytes {
+        rest |= (from.split_off(1).byte::<0>() as u64) << (index * u8::BITS);
     }
     kernel::put_long(caller(), offset, rest);
 }
-/// Bytes from the stage into the program. The caller has asked `holds`.
+/// Bytes from the stage into the program.
 #[inline(never)]
-unsafe fn take(mut offset: u32, mut to: u32, mut bytes: u32) {
-    if bytes >= FOR_JAVASCRIPT {
-        return stage::empty(offset, to, bytes);
+fn take(mut offset: u32, mut to: Span) {
+    if to.bytes >= FOR_JAVASCRIPT {
+        return stage::empty(offset, to.at, to.bytes);
     }
-    while bytes >= REGISTERS {
-        take_whole(caller(), offset, to);
-        (offset, to, bytes) = (offset + REGISTERS, to + REGISTERS, bytes - REGISTERS);
+    while to.bytes >= REGISTERS {
+        take_into(offset, to.split_off(REGISTERS));
+        offset += REGISTERS;
     }
-    while bytes >= LONG {
-        write(to, kernel::take_long(caller(), offset));
-        (offset, to, bytes) = (offset + LONG, to + LONG, bytes - LONG);
+    while to.bytes >= LONG {
+        to.split_off(LONG)
+            .put_long::<0>(kernel::take_long(caller(), offset));
+        offset += LONG;
     }
-    if bytes == 0 {
+    if to.is_empty() {
         return;
     }
     // Not one more: what follows is the program's.
     let mut rest = kernel::take_long(caller(), offset);
-    for index in 0..bytes {
-        write(to + index, rest as u8);
-        rest >>= 8;
+    while !to.is_empty() {
+        to.split_off(1).put_byte::<0>(rest as u32);
+        rest >>= u8::BITS;
     }
 }
 
 // Paths
 
-/// Whether the path can go to the kernel: its first 64 bytes in registers, and one that is longer over the stage before that. One
-/// so close to the end of the memory that a whole piece cannot be read is left to JavaScript.
-#[inline(always)]
-pub unsafe fn send_path(at: u32, bytes: u32) -> bool {
-    if bytes > REGISTERS {
-        return send_long_path(at, bytes);
+/// A path of the program that can go to the kernel: its first 64 bytes in registers, and one that is longer over the stage before
+/// that. The bytes behind it may be anything, but they are in the memory.
+#[derive(Clone, Copy)]
+// Safety invariant: `room` has at least 64 bytes.
+pub struct Path {
+    room: Span,
+    bytes: u32,
+}
+impl Path {
+    /// Nothing for one that is too long, or so close to the end of the memory that a whole piece cannot be read. JavaScript looks
+    /// after those.
+    #[inline(always)]
+    pub fn of(at: u32, bytes: u32) -> Option<Path> {
+        if bytes > area::LONGEST_PATH {
+            return None;
+        }
+        let whole = if bytes <= REGISTERS {
+            REGISTERS
+        } else {
+            bytes.next_multiple_of(REGISTERS)
+        };
+        Some(Path {
+            room: Span::of(at, whole)?,
+            bytes,
+        })
     }
-    holds(at, REGISTERS)
+    #[inline(always)]
+    pub fn bytes(self) -> u32 {
+        self.bytes
+    }
+    /// Where it begins.
+    ///
+    /// # Safety-usable invariant
+    ///
+    /// 64 bytes from there on are in the memory of the program.
+    #[inline(always)]
+    pub fn start(self) -> u32 {
+        self.room.at
+    }
+    /// Puts a long one onto the stage. A walk under the lock writes over it there, so it goes before each call of the kernel.
+    #[inline(always)]
+    pub fn send(self) {
+        if self.bytes > REGISTERS {
+            send_whole(self.room);
+        }
+    }
 }
 #[inline(never)]
-unsafe fn send_long_path(at: u32, bytes: u32) -> bool {
-    if bytes > area::LONGEST_PATH || !holds(at, bytes.next_multiple_of(REGISTERS)) {
-        return false;
+fn send_whole(mut path: Span) {
+    let mut offset = 0;
+    while !path.is_empty() {
+        put_whole(offset, path.split_off(REGISTERS));
+        offset += REGISTERS;
     }
-    for index in 0..bytes.div_ceil(REGISTERS) {
-        put_whole(index * REGISTERS, at + index * REGISTERS);
-    }
-    true
 }
 
 // Lists of pieces, as `readv` and `writev` have them
@@ -202,104 +266,83 @@ const PIECE_BYTES: u32 = 8;
 /// One call moves no more, as on Linux: the largest count that ends with a page.
 const LONGEST_CALL: u32 = 0x7fff_f000;
 
-/// How many bytes all pieces have together, cut to what one call moves. Nothing when the list or a piece is not in the memory.
-#[inline(always)]
-pub unsafe fn total(pieces: u32, count: u32) -> Option<u32> {
-    if count > wire::MOST_PIECES as u32 || !holds(pieces, count * PIECE_BYTES) {
-        return None;
-    }
-    let mut total = 0;
-    for index in 0..count {
-        let at = read(pieces + index * PIECE_BYTES);
-        let bytes = read(pieces + index * PIECE_BYTES + 4);
-        if !holds(at, bytes) {
+/// The list of a call, and how far the call has come in it. It reads each piece once, when it gets there, and keeps it.
+#[derive(Clone, Copy)]
+pub struct Pieces {
+    list: Span,
+    current: Span,
+}
+impl Pieces {
+    /// The list, and how many bytes all pieces have together, cut to what one call moves. Nothing when the list or a piece is not
+    /// in the memory.
+    #[inline(always)]
+    pub fn of(at: u32, count: u32) -> Option<(Pieces, u32)> {
+        if count > wire::MOST_PIECES as u32 {
             return None;
         }
-        // Neither is over 4 GiB, so the sum of two is right in 64 bits.
-        total = (total as u64 + bytes as u64).min(LONGEST_CALL as u64) as u32;
-    }
-    Some(total)
-}
-/// How far a call has come in its list. It reads each piece once, when it gets there, and keeps it. A piece that another thread
-/// has put outside the memory since `total` looked ends the list.
-#[derive(Clone, Copy)]
-pub struct Cursor {
-    next: u32,
-    left: u32,
-    at: u32,
-    bytes: u32,
-}
-impl Cursor {
-    /// `total` has looked at this list.
-    #[inline(always)]
-    pub fn new(pieces: u32, count: u32) -> Cursor {
-        Cursor {
-            next: pieces,
-            left: count,
-            at: 0,
-            bytes: 0,
+        let list = Span::of(at, count * PIECE_BYTES)?;
+        let mut left = list;
+        let mut total = 0;
+        while !left.is_empty() {
+            let bytes = piece(left.split_off(PIECE_BYTES))?.bytes;
+            // Neither is over 4 GiB, so the sum of two is right in 64 bits.
+            total = (total as u64 + bytes as u64).min(LONGEST_CALL as u64) as u32;
         }
+        Some((
+            Pieces {
+                list,
+                current: Span::NONE,
+            },
+            total,
+        ))
     }
-    /// The next bytes that are together, `most` of them or fewer, and none at the end.
+    /// The next bytes that are together, `most` of them or fewer, and none at the end. A piece that another thread has put outside
+    /// the memory since `of` looked ends the list.
     #[inline(always)]
-    unsafe fn run(&mut self, most: u32) -> (u32, u32) {
-        while self.bytes == 0 {
-            if self.left == 0 {
-                return (0, 0);
+    fn next(&mut self, most: u32) -> Span {
+        while self.current.is_empty() {
+            if self.list.is_empty() {
+                return Span::NONE;
             }
-            self.at = read(self.next);
-            self.bytes = read(self.next + 4);
-            self.next += PIECE_BYTES;
-            self.left -= 1;
+            let Some(next) = piece(self.list.split_off(PIECE_BYTES)) else {
+                self.list = Span::NONE;
+                return Span::NONE;
+            };
+            self.current = next;
         }
-        let bytes = self.bytes.min(most);
-        let at = self.at;
-        if !holds(at, bytes) {
-            (self.left, self.bytes) = (0, 0);
-            return (0, 0);
+        self.current.split_off(self.current.bytes.min(most))
+    }
+    /// Goes on by `most` bytes and does something with each part. Answers how many bytes there were.
+    #[inline(always)]
+    fn walk(&mut self, most: u32, mut each: impl FnMut(u32, Span)) -> u32 {
+        let mut done = 0;
+        while done < most {
+            let part = self.next(most - done);
+            if part.is_empty() {
+                break;
+            }
+            each(done, part);
+            done += part.bytes;
         }
-        self.at += bytes;
-        self.bytes -= bytes;
-        (at, bytes)
+        done
     }
     /// Puts the next `most` bytes onto the stage. Answers how many there were.
     #[inline(always)]
-    pub unsafe fn gather(&mut self, most: u32) -> u32 {
-        let mut done = 0;
-        while done < most {
-            let (from, bytes) = self.run(most - done);
-            if bytes == 0 {
-                break;
-            }
-            put(done, from, bytes);
-            done += bytes;
-        }
-        done
+    pub fn gather(&mut self, most: u32) -> u32 {
+        self.walk(most, put)
     }
     /// Puts the first `most` bytes of the stage where the list says. Answers how many had a place.
     #[inline(always)]
-    pub unsafe fn scatter(&mut self, most: u32) -> u32 {
-        let mut done = 0;
-        while done < most {
-            let (to, bytes) = self.run(most - done);
-            if bytes == 0 {
-                break;
-            }
-            take(done, to, bytes);
-            done += bytes;
-        }
-        done
+    pub fn scatter(&mut self, most: u32) -> u32 {
+        self.walk(most, take)
     }
     /// Goes on by so many bytes and moves none.
     #[inline(always)]
-    pub unsafe fn skip(&mut self, most: u32) {
-        let mut done = 0;
-        while done < most {
-            let (_, bytes) = self.run(most - done);
-            if bytes == 0 {
-                return;
-            }
-            done += bytes;
-        }
+    pub fn skip(&mut self, most: u32) {
+        self.walk(most, |_, _| {});
     }
+}
+#[inline(always)]
+fn piece(entry: Span) -> Option<Span> {
+    Span::of(entry.word::<0>(), entry.word::<4>())
 }

@@ -1,16 +1,19 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
-use crate::path::*;
-use abi::layout::{area, file_system, file_type, head as header, inode, kept, store};
+use crate::path::{Miss, Walk, Who};
+use abi::Refusal;
+use abi::layout::{FileType, area, file_system, store};
 use core::arch::wasm32::*;
-use ground::area::Area;
-use ground::rows::*;
-use ground::table::*;
+use ground::bytes::Bytes;
+use ground::ids::InodeId;
+use ground::tables::area::{Area, Found, Kept, Led, Side};
+use ground::tables::processes::{Gid, Uid};
+use ground::tables::store::head;
 
 const TRIES: u32 = 64;
-const PIECE_BYTES: u32 = 64;
-const VECTOR_BYTES: u32 = 16;
+const PIECE_BYTES: u32 = abi::REGISTERS;
+const VECTOR: u32 = 16;
 /// Answers that hold with links followed, and not followed.
-const HOLDS_EITHER: i32 = 0b11;
+const HOLDS_EITHER: u32 = 0b11;
 
 /// Up to 64 bytes of a path, as they came in registers. What is past its end is zero.
 #[derive(Clone, Copy)]
@@ -26,31 +29,26 @@ impl Head64 {
         )
     }
     #[inline(always)]
-    pub fn put(self, at: At) {
-        put_vector(at, self.0);
-        put_vector(at + VECTOR_BYTES, self.1);
-        put_vector(at + 2 * VECTOR_BYTES, self.2);
-        put_vector(at + 3 * VECTOR_BYTES, self.3);
+    pub fn put(self, to: &Bytes) {
+        to.put_vector(0, self.0);
+        to.put_vector(VECTOR, self.1);
+        to.put_vector(2 * VECTOR, self.2);
+        to.put_vector(3 * VECTOR, self.3);
     }
     #[inline(always)]
-    pub fn at(at: At) -> Head64 {
+    fn at(from: &Bytes) -> Head64 {
         Head64(
-            get_vector(at),
-            get_vector(at + VECTOR_BYTES),
-            get_vector(at + 2 * VECTOR_BYTES),
-            get_vector(at + 3 * VECTOR_BYTES),
+            from.vector(0),
+            from.vector(VECTOR),
+            from.vector(2 * VECTOR),
+            from.vector(3 * VECTOR),
         )
     }
     #[inline(always)]
-    fn is_at(self, at: At) -> bool {
-        let first = v128_or(
-            v128_xor(get_vector(at), self.0),
-            v128_xor(get_vector(at + VECTOR_BYTES), self.1),
-        );
-        let second = v128_or(
-            v128_xor(get_vector(at + 2 * VECTOR_BYTES), self.2),
-            v128_xor(get_vector(at + 3 * VECTOR_BYTES), self.3),
-        );
+    fn is_at(self, from: &Bytes) -> bool {
+        let there = Head64::at(from);
+        let first = v128_or(v128_xor(there.0, self.0), v128_xor(there.1, self.1));
+        let second = v128_or(v128_xor(there.2, self.2), v128_xor(there.3, self.3));
         !v128_any_true(v128_or(first, second))
     }
     #[inline(always)]
@@ -61,7 +59,7 @@ impl Head64 {
 /// The `index`th vector of a path with zeros from its end on.
 #[inline(always)]
 fn kept_bytes(value: v128, bytes: u32, index: u32) -> v128 {
-    let left = bytes as i32 - (index * VECTOR_BYTES) as i32;
+    let left = bytes as i32 - (index * VECTOR) as i32;
     let places = i8x16(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
     v128_and(value, i8x16_gt(i8x16_splat(left as i8), places))
 }
@@ -74,9 +72,9 @@ fn fold(value: v128, turn: u32) -> u64 {
 /// One question about a path. Its first 64 bytes are in registers, and longer ones in the area already.
 #[derive(Clone, Copy)]
 pub struct Question {
-    pub area: Area,
+    pub area: &'static Area,
     pub who: Who,
-    pub start: i32,
+    pub start: InodeId,
     pub bytes: u32,
     pub follow: bool,
     pub path: Head64,
@@ -84,60 +82,70 @@ pub struct Question {
 impl Question {
     /// Where this Worker remembers the answer, if it does.
     #[inline(always)]
-    pub fn entry(self) -> At {
-        let mixed = (self.path.fold() ^ ((self.start as u64) << 32 | self.bytes as u64))
-            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    fn entry(self) -> &'static Kept {
+        const MIX: u64 = 0x9E37_79B9_7F4A_7C15;
+        let asked = (self.start.number() as u64) << 32 | self.bytes as u64;
+        let mixed = (self.path.fold() ^ asked).wrapping_mul(MIX);
         self.area
-            .remembered((mixed >> (64 - area::KEPT_BITS)) as u32)
+            .kept((mixed >> (u64::BITS - area::KEPT_BITS)) as u32)
     }
-    /// The remembered inode or errno, or 0. It is right as long as `is_current` says so.
+    /// Where the path led when this Worker last followed it. It is right as long as `is_current` says so.
     #[inline(always)]
-    pub fn recall(self, entry: At) -> i32 {
-        let same = self.bytes <= PIECE_BYTES
-            && get(entry + kept::LENGTH) == self.bytes as i32
-            && get(entry + kept::START) == self.start
-            && get(entry + kept::UID) == self.who.uid
-            && get(entry + kept::GID) == self.who.gid
-            && get(entry + kept::HOLDS) >> self.follow as i32 & 1 != 0
-            && self.path.is_at(entry + kept::PATH);
-        if same { get(entry + kept::INO) } else { 0 }
+    fn recall(self, entry: &Kept) -> Option<Led> {
+        let is_same = self.bytes <= PIECE_BYTES
+            && entry.length().is(self.bytes)
+            && entry.start().is(Some(self.start))
+            && entry.uid().is(self.who.uid)
+            && entry.gid().is(self.who.gid)
+            && entry.holds().get() >> self.follow as u32 & 1 != 0
+            && self.path.is_at(entry.path());
+        if is_same { entry.led().get() } else { None }
     }
-    /// Put the path where `walk` reads it.
+    /// Where the path leads, when that is remembered and still so.
+    #[inline(always)]
+    pub fn known(self) -> Option<Led> {
+        let entry = self.entry();
+        self.recall(entry).filter(|&led| is_current(entry, led))
+    }
+    /// Put the path where a walk reads it.
     #[inline(always)]
     pub fn lay_out(self) {
         if self.bytes <= PIECE_BYTES {
-            self.path.put(self.area.path());
+            self.path.put(self.area.path(Side::First));
         }
     }
 }
 /// A path that led somewhere still does while nothing moved. One that led nowhere may do so once there is a new name, or once
 /// somebody may search a directory. Both numbers only grow, so their sum stays the same only when both do.
 #[inline(always)]
-fn version(moved: i32, names: i32, ino: i32) -> i32 {
-    if ino > 0 {
-        moved
-    } else {
-        moved.wrapping_add(names)
+fn version(moved: i32, names: i32, led: Led) -> i32 {
+    match led {
+        Led::To(_) => moved,
+        Led::Nowhere(_) => moved.wrapping_add(names),
     }
 }
 /// Plain loads are enough for a yes: what is remembered held together once, and each half held until its own look. So both held
 /// until the first of the two looks, whichever that was. WebKit made atomic loads as cheap as these only in October 2026.
 #[inline(always)]
-pub fn is_current(entry: At, ino: i32) -> bool {
-    let names = if ino > 0 { 0 } else { get(head(header::NAMES)) };
-    version(get(head(header::MOVED)), names, ino) == get(entry + kept::VERSION)
+fn is_current(entry: &Kept, led: Led) -> bool {
+    let names = match led {
+        Led::To(_) => 0,
+        Led::Nowhere(_) => head().names().get(),
+    };
+    entry
+        .version()
+        .is(version(head().moved().get(), names, led))
 }
 
-/// What `stat` tells, in the area. Answers where, or a negative answer.
+/// What `stat` tells, in the area.
 #[inline(always)]
-pub fn stat(question: Question) -> i32 {
+pub fn stat(question: Question) -> Result<&'static Found, Refusal> {
     let entry = question.entry();
-    let ino = question.recall(entry);
-    if ino != 0 {
-        let answer = recalled(question.area, entry, ino);
-        if answer != TORN {
-            return answer;
-        }
+    let remembered = question.recall(entry).ok_or(Miss::Torn);
+    match remembered.and_then(|led| recalled(question.area, entry, led)) {
+        Ok(found) => return Ok(found),
+        Err(Miss::Refused(refusal)) => return Err(refusal),
+        Err(Miss::Torn) => {}
     }
     let Question {
         area,
@@ -149,146 +157,153 @@ pub fn stat(question: Question) -> i32 {
     } = question;
     for _ in 0..TRIES {
         question.lay_out();
-        let answer = stat_by_name(area, who.uid, who.gid, start, bytes, follow, entry);
-        if answer != TORN {
-            return answer;
-        }
-        if bytes > PIECE_BYTES {
-            // The walk wrote over the path, and only the program has it.
-            break;
+        match stat_by_name(area, who.uid, who.gid, start, bytes, follow, entry) {
+            Told::Kept => return Ok(entry.found()),
+            Told::Out => return Ok(area.out()),
+            Told::Missed(Miss::Refused(refusal)) => return Err(refusal),
+            // The walk wrote over a longer path, and only the program has it.
+            Told::Missed(Miss::Torn) if bytes > PIECE_BYTES => break,
+            Told::Missed(Miss::Torn) => {}
         }
     }
     // Names keep changing. TypeScript takes the lock.
-    NOT_HERE
+    Err(Refusal::NotHere)
 }
 #[inline(always)]
-fn recalled(area: Area, entry: At, ino: i32) -> i32 {
-    if !is_current(entry, ino) {
-        return TORN;
+fn recalled(area: &Area, entry: &'static Kept, led: Led) -> Result<&'static Found, Miss> {
+    if !is_current(entry, led) {
+        return Err(Miss::Torn);
     }
-    if ino < 0 {
-        return ino;
+    let inode = match led {
+        Led::To(inode) => inode,
+        Led::Nowhere(errno) => return Err(errno.into()),
+    };
+    let is_same = entry.seq().is(inode.row().seq().get());
+    if is_same || read_again(area, entry, inode) {
+        Ok(entry.found())
+    } else {
+        Err(Miss::Torn)
     }
-    if get(inode_row(ino) + inode::SEQ) != get(entry + kept::SEQ) {
-        return read_again(area.fence(), entry, ino);
-    }
-    (entry + kept::FOUND) as i32
 }
-/// The path still leads there, but the inode has changed.
+/// The path still leads there, but the inode has changed. Whether it could be read.
 #[inline(never)]
-fn read_again(fence: At, entry: At, ino: i32) -> i32 {
-    // Here the order counts. The path must still lead there after the first look at the sequence of what is read now.
-    let before = load(inode_row(ino) + inode::SEQ);
-    if load(head(header::MOVED)) != get(entry + kept::VERSION) {
-        return TORN;
-    }
+fn read_again(area: &Area, entry: &Kept, inode: InodeId) -> bool {
     // Odd, so that nobody takes half of it for an answer.
-    put(entry + kept::SEQ, -1);
-    if !read_row(fence, entry + kept::FOUND, ino, before) {
-        return TORN;
+    const NOTHING: i32 = -1;
+    // Here the order counts. The path must still lead there after the first look at the sequence of what is read now.
+    let before = inode.row().seq().load();
+    if !entry.version().is(head().moved().load()) {
+        return false;
     }
-    put(entry + kept::SEQ, before);
-    (entry + kept::FOUND) as i32
+    entry.seq().put(NOTHING);
+    let is_whole = read_row(area, entry.found(), inode, before);
+    if is_whole {
+        entry.seq().put(before);
+    }
+    is_whole
+}
+/// Where the answer is.
+#[derive(Clone, Copy)]
+enum Told {
+    Kept,
+    Out,
+    Missed(Miss),
 }
 #[inline(never)]
 fn stat_by_name(
-    area: Area,
-    uid: i32,
-    gid: i32,
-    start: i32,
+    area: &'static Area,
+    uid: Uid,
+    gid: Gid,
+    start: InodeId,
     bytes: u32,
     follow: bool,
-    entry: At,
-) -> i32 {
-    let moved = load(head(header::MOVED));
-    let names = load(head(header::NAMES));
+    entry: &Kept,
+) -> Told {
+    let moved = head().moved().load();
+    let names = head().names().load();
     if names & 1 != 0 {
-        return TORN;
+        return Told::Missed(Miss::Torn);
     }
-    let who = Who { uid, gid };
-    let at = area.path();
-    let path = Head64::at(at);
-    let Walked { ino, ends_in_link } = walk(area, who, start, at, bytes, follow);
-    let is_kept = bytes <= PIECE_BYTES && moved & 1 == 0 && ino > TORN;
-    let to = if is_kept {
-        entry + kept::FOUND
-    } else {
-        area.out()
-    };
-    if is_kept {
+    let can_keep = bytes <= PIECE_BYTES && moved & 1 == 0;
+    let path = Head64::at(area.path(Side::First));
+    let mut walk = Walk::new(area, Who { uid, gid });
+    let walked = walk.follow(start, bytes, follow);
+    if can_keep {
         // What was here is written over.
-        put(entry + kept::LENGTH, 0);
+        entry.length().put(0);
     }
-    let before = if ino > 0 {
-        load(inode_row(ino) + inode::SEQ)
-    } else {
-        0
+    let mut before = 0;
+    if let Ok(inode) = walked {
+        before = inode.row().seq().load();
+        if is_unusual(inode) {
+            return Told::Missed(Refusal::NotHere.into());
+        }
+        let to = if can_keep { entry.found() } else { area.out() };
+        if !read_row(area, to, inode, before) {
+            return Told::Missed(Miss::Torn);
+        }
+    }
+    area.fence().settle_loads();
+    if head().names().load() != names || head().moved().load() != moved {
+        return Told::Missed(Miss::Torn);
+    }
+    let led = match walked {
+        Ok(inode) => Led::To(inode),
+        Err(Miss::Refused(Refusal::Errno(errno))) => Led::Nowhere(errno),
+        Err(miss) => return Told::Missed(miss),
     };
-    if ino > 0 {
-        if is_unusual(ino) {
-            return NOT_HERE;
-        }
-        if !read_row(area.fence(), to, ino, before) {
-            return TORN;
-        }
+    if can_keep {
+        entry.version().put(version(moved, names, led));
+        entry.start().put(Some(start));
+        entry.holds().put(if walk.ends_in_link {
+            1 << follow as u32
+        } else {
+            HOLDS_EITHER
+        });
+        entry.led().put(led);
+        entry.uid().put(uid);
+        entry.gid().put(gid);
+        entry.seq().put(before);
+        path.put(entry.path());
+        entry.length().put(bytes);
     }
-    area.settle_loads();
-    if load(head(header::NAMES)) != names || load(head(header::MOVED)) != moved {
-        return TORN;
+    match led {
+        Led::To(_) if can_keep => Told::Kept,
+        Led::To(_) => Told::Out,
+        Led::Nowhere(errno) => Told::Missed(errno.into()),
     }
-    if is_kept {
-        put(entry + kept::VERSION, version(moved, names, ino));
-        put(entry + kept::START, start);
-        put(
-            entry + kept::HOLDS,
-            if ends_in_link {
-                1 << follow as i32
-            } else {
-                HOLDS_EITHER
-            },
-        );
-        put(entry + kept::INO, ino);
-        put(entry + kept::UID, uid);
-        put(entry + kept::GID, gid);
-        put(entry + kept::SEQ, before);
-        path.put(entry + kept::PATH);
-        put(entry + kept::LENGTH, bytes as i32);
-    }
-    if ino > 0 { to as i32 } else { ino }
 }
 /// What a program is told about a device or a pipe is not all in the tables. TypeScript also answers for a row that is just
 /// being freed.
 #[inline(always)]
-fn is_unusual(ino: i32) -> bool {
-    let kind = type_of(get(inode_row(ino) + inode::MODE));
-    kind != file_type::FILE && kind != file_type::DIR && kind != file_type::LINK
+fn is_unusual(inode: InodeId) -> bool {
+    let mode = inode.row().mode().get();
+    !mode.is(FileType::File) && !mode.is(FileType::Dir) && !mode.is(FileType::Link)
 }
-/// The number of the file system and the mode: the volume, the type and the permissions, from the top.
-const VOLUME_SHIFT: i32 = 24;
-const SHOWN_MODE: i32 = 0xff << 16 | store::PERMISSIONS;
-/// Copy what the inode at `ino` says, as programs want it and in the order of `area::OUT`. False if it was changing.
+/// Copies what an inode says, as programs want it. False if it was changing.
 #[inline(always)]
-fn read_row(fence: At, out: At, ino: i32, before: i32) -> bool {
-    let row = inode_row(ino);
-    let mode = get(row + inode::MODE);
+fn read_row(area: &Area, to: &Found, inode: InodeId, before: i32) -> bool {
+    /// The number of the file system and the mode: the volume, the type and the permissions, from the top.
+    const VOLUME: u32 = 24;
+    const SHOWN: u32 = 0xff << 16 | store::PERMISSIONS as u32;
+    let row = inode.row();
+    let mode = row.mode().get().bits();
     if before & 1 != 0 || mode == 0 {
         return false;
     }
-    put(out, get(row + inode::FILE) & !store::ON_DISK);
-    put(
-        out + 4,
-        mode & SHOWN_MODE | (file_system::FILES + get(row + inode::VOLUME)) << VOLUME_SHIFT,
-    );
-    put(out + 8, get(row + inode::UID));
-    put(out + 12, get(row + inode::GID));
-    put(out + 16, get(row + inode::NLINK));
-    put(out + 20, 0);
+    let volume = (file_system::FILES + row.volume().get()) as u32;
+    to.file().put(row.file().get() & !store::ON_DISK);
+    to.mode().put(mode & SHOWN | volume << VOLUME);
+    to.uid().put(row.uid().get());
+    to.gid().put(row.gid().get());
+    to.links().put(row.links().get());
+    to.device().put(0);
     // Never a trap: torn halves may be anything, and then the answer is thrown away.
-    put_pair(out + 24, get_float(row + inode::SIZE) as i64);
-    put_pair(out + 32, get_pair(row + inode::ATIME));
-    put_pair(out + 40, get_pair(row + inode::MTIME));
-    put_pair(out + 48, get_pair(row + inode::CTIME));
+    to.size().put(row.size().get() as i64);
+    to.accessed().put(row.accessed().get());
+    to.modified().put(row.modified().get());
+    to.changed().put(row.changed().get());
     // Cheaper than atomic loads of all fields, which JavaScriptCore makes slow.
-    ground::table::store(fence, 0);
-    load(row + inode::SEQ) == before
+    area.fence().settle_loads();
+    row.seq().load() == before
 }

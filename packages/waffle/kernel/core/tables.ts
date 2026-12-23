@@ -1,4 +1,5 @@
 /** The kernel's tables in a Wasm memory, for a core that is a Wasm module. The page and the disk Worker see the same bytes. */
+import { MOST_PROCS, P, PROC_BASE } from "../../../../lab/combined/kernel/layout.ts"
 import type { KernelLayout } from "../../../../lab/combined/kernel/memory.ts"
 import { DentryField, HandleField, InodeField } from "../../../../lab/files/src/shared/layout.ts"
 import { AREA } from "./area.ts"
@@ -19,7 +20,7 @@ export const areaOf = (tables: WebAssembly.Memory, at: KernelLayout, worker: num
 
 /** The bits that a row's number has at most. A torn number is cut down to them, and may then name a row behind its table. */
 const maskOf = (rows: number): number => 2 ** Math.ceil(Math.log2(rows)) - 1
-/** What the module is told with its instance, see `kernel/src/at.rs`. */
+/** What the module is told with its instance, see `crates/kernel/ground/src/at.rs`. */
 export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Record<string, number> {
   const bytes = (words: number): number => (at.base + words) * WORD_BYTES
   const rows = [
@@ -27,11 +28,9 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
     [at.dentry, at.dentries, DentryField.WORDS],
     [at.handle, at.handles, HandleField.WORDS],
   ] as const
-  const isInside = rows.every(
-    ([first, count, words]) =>
-      bytes(first + (maskOf(count) + 1) * words) <= tables.buffer.byteLength,
-  )
-  if (!isInside) throw new RangeError("a torn number of a row could lead out of the tables")
+  const ends = rows.map(([first, count, words]) => bytes(first + (maskOf(count) + 1) * words))
+  const processes = (PROC_BASE + MOST_PROCS * P.WORDS) * WORD_BYTES
+  if (Math.max(processes, ...ends) > tables.buffer.byteLength) throw new RangeError("a torn number of a row could lead out of the tables")
   return {
     head: bytes(0),
     undo: bytes(at.undo),

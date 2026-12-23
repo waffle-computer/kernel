@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1685042848;
+pub const VERSION: i32 = -946900778;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -159,24 +159,24 @@ pub mod command {
     pub const ARGUMENT_BYTES: u32 = 36;
     pub const TEXT: u32 = 40;
 }
-pub mod job {
-    pub const NONE: i32 = 0;
-    pub const EXEC: i32 = 1;
-    pub const RESUME: i32 = 2;
-    pub const THREAD: i32 = 3;
-    pub const RESUME_WHOLE: i32 = 4;
+crate::numbered! { Job
+    None = 0,
+    Exec = 1,
+    Resume = 2,
+    Thread = 3,
+    ResumeWhole = 4,
 }
-pub mod state {
-    pub const FREE: i32 = 0;
-    pub const READY: i32 = 1;
-    pub const RUNNING: i32 = 2;
-    pub const ZOMBIE: i32 = 3;
+crate::numbered! { ProcessState
+    Free = 0,
+    Ready = 1,
+    Running = 2,
+    Zombie = 3,
 }
-pub mod worker_state {
-    pub const OFF: i32 = 0;
-    pub const IDLE: i32 = 1;
-    pub const BUSY: i32 = 2;
-    pub const DEAD: i32 = 3;
+crate::numbered! { WorkerState
+    Off = 0,
+    Idle = 1,
+    Busy = 2,
+    Dead = 3,
 }
 pub mod knows {
     pub const START: i32 = 0;
@@ -184,30 +184,30 @@ pub mod knows {
     pub const ALL_FORKS: i32 = 2;
     pub const KINDS: i32 = 3;
 }
-pub mod futex {
-    pub const NONE: i32 = 0;
-    pub const WAITING: i32 = 1;
-    pub const WOKEN: i32 = 2;
+crate::numbered! { Futex
+    None = 0,
+    Waiting = 1,
+    Woken = 2,
 }
-pub mod wait_result {
-    pub const WOKEN: i32 = 0;
-    pub const CHANGED: i32 = 1;
-    pub const LATE: i32 = 2;
+crate::numbered! { WaitResult
+    Woken = 0,
+    Changed = 1,
+    Late = 2,
 }
-pub mod news {
-    pub const NONE: i32 = 0;
-    pub const STOPPED: i32 = 1;
-    pub const CONTINUED: i32 = 2;
+crate::numbered! { ChildNews
+    None = 0,
+    Stopped = 1,
+    Continued = 2,
 }
-pub mod memory_state {
-    pub const NONE: i32 = 0;
-    pub const FREE: i32 = 1;
-    pub const USED: i32 = 2;
+crate::numbered! { MemoryState
+    None = 0,
+    Free = 1,
+    Used = 2,
 }
-pub mod wait_for {
-    pub const ANY: i32 = 0;
-    pub const PID: i32 = 1;
-    pub const GROUP: i32 = 2;
+crate::numbered! { WaitFor
+    Any = 0,
+    Pid = 1,
+    Group = 2,
 }
 pub mod wait_event {
     pub const ENDED: i32 = 1;
@@ -219,34 +219,34 @@ pub mod child_status {
     pub const CONTINUED: i32 = 65535;
     pub const SENT: i32 = 65536;
 }
-pub mod mask_change {
-    pub const BLOCK: i32 = 0;
-    pub const UNBLOCK: i32 = 1;
-    pub const SET: i32 = 2;
+crate::numbered! { MaskChange
+    Block = 0,
+    Unblock = 1,
+    Set = 2,
 }
-pub mod disposition {
-    pub const DEFAULT: i32 = 0;
-    pub const IGNORE: i32 = 1;
-    pub const HANDLE: i32 = 2;
+crate::numbered! { Disposition
+    Default = 0,
+    Ignore = 1,
+    Handle = 2,
 }
-pub mod over {
-    pub const NO: i32 = 0;
-    pub const RESTART: i32 = 1;
-    pub const OFF: i32 = 2;
-    pub const HALT: i32 = 3;
-    pub const INIT: i32 = 4;
-    pub const STOPPED: i32 = 5;
+crate::numbered! { Over
+    No = 0,
+    Restart = 1,
+    Off = 2,
+    Halt = 3,
+    Init = 4,
+    Stopped = 5,
 }
-pub mod file_kind {
-    pub const FREE: i32 = 0;
-    pub const PIPE_READ: i32 = 1;
-    pub const PIPE_WRITE: i32 = 2;
-    pub const TERMINAL: i32 = 4;
-    pub const REGULAR: i32 = 5;
-    pub const DIRECTORY: i32 = 6;
-    pub const DEVICE: i32 = 7;
-    pub const IMAGE: i32 = 8;
-    pub const COMPUTED: i32 = 9;
+crate::numbered! { FileKind
+    Free = 0,
+    PipeRead = 1,
+    PipeWrite = 2,
+    Terminal = 4,
+    Regular = 5,
+    Directory = 6,
+    Device = 7,
+    Image = 8,
+    Computed = 9,
 }
 pub mod access {
     pub const READ: i32 = 1;
@@ -259,34 +259,6 @@ pub mod ready {
     pub const HUP: i32 = 16;
     pub const INVALID: i32 = 32;
     pub const END: i32 = 8192;
-}
-pub mod kernel_errno {
-    pub const ACCES: i32 = 2;
-    pub const AGAIN: i32 = 6;
-    pub const BADF: i32 = 8;
-    pub const BUSY: i32 = 10;
-    pub const CHILD: i32 = 12;
-    pub const EXIST: i32 = 20;
-    pub const FAULT: i32 = 21;
-    pub const INTR: i32 = 27;
-    pub const INVAL: i32 = 28;
-    pub const IO: i32 = 29;
-    pub const ISDIR: i32 = 31;
-    pub const LOOP: i32 = 32;
-    pub const MFILE: i32 = 33;
-    pub const NFILE: i32 = 41;
-    pub const NOENT: i32 = 44;
-    pub const NOMEM: i32 = 48;
-    pub const NOSPC: i32 = 51;
-    pub const NOEXEC: i32 = 45;
-    pub const NOSYS: i32 = 52;
-    pub const NOTDIR: i32 = 54;
-    pub const NOTTY: i32 = 59;
-    pub const PERM: i32 = 63;
-    pub const PIPE: i32 = 64;
-    pub const ROFS: i32 = 69;
-    pub const SPIPE: i32 = 70;
-    pub const SRCH: i32 = 71;
 }
 pub mod signal {
     pub const HUP: i32 = 1;
@@ -527,15 +499,15 @@ pub mod mount {
     pub const MAPS: u32 = 24;
     pub const WORDS: u32 = 32;
 }
-pub mod load_state {
-    pub const NONE: i32 = 0;
-    pub const ASKED: i32 = 1;
-    pub const DONE: i32 = 2;
+crate::numbered! { LoadState
+    None = 0,
+    Asked = 1,
+    Done = 2,
 }
-pub mod mount_state {
-    pub const FREE: i32 = 0;
-    pub const MOUNTED: i32 = 1;
-    pub const ENDING: i32 = 2;
+crate::numbered! { MountState
+    Free = 0,
+    Mounted = 1,
+    Ending = 2,
 }
 pub mod page_state {
     pub const DIRTY: i32 = 1;
@@ -551,18 +523,18 @@ pub mod dentry_flag {
     pub const SAVED: i32 = 65536;
     pub const GONE: i32 = 131072;
 }
-pub mod disk_state {
-    pub const AWAKE: i32 = 0;
-    pub const IDLE: i32 = 1;
-    pub const GATHERING: i32 = 2;
+crate::numbered! { DiskState
+    Awake = 0,
+    Idle = 1,
+    Gathering = 2,
 }
-pub mod file_type {
-    pub const UNKNOWN: i32 = 0;
-    pub const FIFO: i32 = 1;
-    pub const CHAR: i32 = 2;
-    pub const DIR: i32 = 3;
-    pub const FILE: i32 = 4;
-    pub const LINK: i32 = 7;
+crate::numbered! { FileType
+    Unknown = 0,
+    Fifo = 1,
+    Char = 2,
+    Dir = 3,
+    File = 4,
+    Link = 7,
 }
 pub mod open_flag {
     pub const CREAT: i32 = 1;
@@ -575,29 +547,6 @@ pub mod open_flag {
     pub const NOFOLLOW: i32 = 512;
     pub const READ: i32 = 1024;
     pub const QUIET: i32 = 2048;
-}
-pub mod store_errno {
-    pub const ACCES: i32 = 2;
-    pub const AGAIN: i32 = 6;
-    pub const BADF: i32 = 8;
-    pub const BUSY: i32 = 10;
-    pub const EXIST: i32 = 20;
-    pub const FBIG: i32 = 22;
-    pub const INVAL: i32 = 28;
-    pub const IO: i32 = 29;
-    pub const ISDIR: i32 = 31;
-    pub const LOOP: i32 = 32;
-    pub const NAMETOOLONG: i32 = 37;
-    pub const NFILE: i32 = 41;
-    pub const NOENT: i32 = 44;
-    pub const NOMEM: i32 = 48;
-    pub const NOSPC: i32 = 51;
-    pub const NOSYS: i32 = 52;
-    pub const NOTDIR: i32 = 54;
-    pub const NOTEMPTY: i32 = 55;
-    pub const NOTSUP: i32 = 58;
-    pub const PERM: i32 = 63;
-    pub const XDEV: i32 = 75;
 }
 pub mod mode_flag {
     pub const NAMES_COME: i32 = 32768;
@@ -768,10 +717,10 @@ pub mod ioctl {
     pub const TIOCGPTLCK: u32 = 2147767353;
     pub const TIOCGPTPEER: u32 = 21569;
 }
-pub mod master {
-    pub const NOBODY: i32 = 0;
-    pub const PAGE: i32 = 1;
-    pub const PROGRAM: i32 = 2;
+crate::numbered! { Master
+    Nobody = 0,
+    Page = 1,
+    Program = 2,
 }
 pub mod event {
     pub const STATE: u32 = 0;
@@ -910,62 +859,38 @@ pub mod watching {
     pub const BLOCKS: u32 = 12;
     pub const WORDS: u32 = 44;
 }
-pub mod socket_state {
-    pub const FREE: i32 = 0;
-    pub const NEW: i32 = 1;
-    pub const LISTENING: i32 = 2;
-    pub const CONNECTED: i32 = 3;
-    pub const REFUSED: i32 = 4;
-    pub const DEAD: i32 = 5;
-    pub const CONNECTING: i32 = 6;
+crate::numbered! { SocketState
+    Free = 0,
+    New = 1,
+    Listening = 2,
+    Connected = 3,
+    Refused = 4,
+    Dead = 5,
+    Connecting = 6,
 }
-pub mod socket_type {
-    pub const STREAM: i32 = 1;
-    pub const DGRAM: i32 = 2;
+crate::numbered! { SocketType
+    Stream = 1,
+    Dgram = 2,
 }
 pub mod shut {
     pub const READ: i32 = 1;
     pub const WRITE: i32 = 2;
     pub const BOTH: i32 = 3;
 }
-pub mod net_errno {
-    pub const ADDRINUSE: i32 = 3;
-    pub const ADDRNOTAVAIL: i32 = 4;
-    pub const AFNOSUPPORT: i32 = 5;
-    pub const ALREADY: i32 = 7;
-    pub const CONNABORTED: i32 = 13;
-    pub const CONNREFUSED: i32 = 14;
-    pub const CONNRESET: i32 = 15;
-    pub const DESTADDRREQ: i32 = 17;
-    pub const INPROGRESS: i32 = 26;
-    pub const ISCONN: i32 = 30;
-    pub const MSGSIZE: i32 = 35;
-    pub const NETUNREACH: i32 = 40;
-    pub const NOTCONN: i32 = 53;
-    pub const NOTSOCK: i32 = 57;
-    pub const OPNOTSUPP: i32 = 58;
-    pub const PROTONOSUPPORT: i32 = 66;
-    pub const PROTOTYPE: i32 = 67;
+crate::numbered! { LockKind
+    Flock = 1,
+    Process = 2,
+    File = 3,
 }
-pub mod lock_kind {
-    pub const FLOCK: i32 = 1;
-    pub const PROCESS: i32 = 2;
-    pub const FILE: i32 = 3;
+crate::numbered! { LockMode
+    Read = 0,
+    Write = 1,
+    None = 2,
 }
-pub mod lock_mode {
-    pub const READ: i32 = 0;
-    pub const WRITE: i32 = 1;
-    pub const NONE: i32 = 2;
-}
-pub mod lock_errno {
-    pub const AGAIN: i32 = 6;
-    pub const DEADLK: i32 = 16;
-    pub const NOLCK: i32 = 46;
-}
-pub mod inotify_state {
-    pub const FREE: i32 = 0;
-    pub const DESCRIPTOR: i32 = 1;
-    pub const PAGE: i32 = 2;
+crate::numbered! { InotifyState
+    Free = 0,
+    Descriptor = 1,
+    Page = 2,
 }
 pub mod feature {
     pub const EPOLL_BASE: i32 = 201520;
@@ -995,19 +920,85 @@ pub mod feature {
     pub const WATCH_LISTS: i32 = 256;
     pub const WATCH_LIST_BASE: i32 = 329091;
 }
-pub mod device {
-    pub const NULL: i32 = 259;
-    pub const ZERO: i32 = 261;
-    pub const FULL: i32 = 263;
-    pub const RANDOM: i32 = 264;
-    pub const URANDOM: i32 = 265;
-    pub const TTY: i32 = 1280;
+crate::numbered! { Device
+    Null = 259,
+    Zero = 261,
+    Full = 263,
+    Random = 264,
+    Urandom = 265,
+    Tty = 1280,
 }
 pub mod file_system {
     pub const PIPES: i32 = 1;
     pub const TERMINALS: i32 = 2;
     pub const OTHERS: i32 = 3;
     pub const FILES: i32 = 4;
+}
+crate::numbered! { Errno
+    E2BIG = 1,
+    EACCES = 2,
+    EADDRINUSE = 3,
+    EADDRNOTAVAIL = 4,
+    EAFNOSUPPORT = 5,
+    EAGAIN = 6,
+    EALREADY = 7,
+    EBADF = 8,
+    EBUSY = 10,
+    ECANCELED = 11,
+    ECHILD = 12,
+    ECONNABORTED = 13,
+    ECONNREFUSED = 14,
+    ECONNRESET = 15,
+    EDEADLK = 16,
+    EDESTADDRREQ = 17,
+    EEXIST = 20,
+    EFAULT = 21,
+    EFBIG = 22,
+    EHOSTUNREACH = 23,
+    EINPROGRESS = 26,
+    EINTR = 27,
+    EINVAL = 28,
+    EIO = 29,
+    EISCONN = 30,
+    EISDIR = 31,
+    ELOOP = 32,
+    EMFILE = 33,
+    EMLINK = 34,
+    EMSGSIZE = 35,
+    ENAMETOOLONG = 37,
+    ENETDOWN = 38,
+    ENETUNREACH = 40,
+    ENFILE = 41,
+    ENOBUFS = 42,
+    ENODEV = 43,
+    ENOENT = 44,
+    ENOEXEC = 45,
+    ENOLCK = 46,
+    ENOMEM = 48,
+    ENOPROTOOPT = 50,
+    ENOSPC = 51,
+    ENOSYS = 52,
+    ENOTCAPABLE = 76,
+    ENOTCONN = 53,
+    ENOTDIR = 54,
+    ENOTEMPTY = 55,
+    ENOTSOCK = 57,
+    ENOTSUP = 58,
+    ENOTTY = 59,
+    ENXIO = 60,
+    EOVERFLOW = 61,
+    EPERM = 63,
+    EPIPE = 64,
+    EPROTONOSUPPORT = 66,
+    EPROTOTYPE = 67,
+    ERANGE = 68,
+    EROFS = 69,
+    ESPIPE = 70,
+    ESRCH = 71,
+    ESTALE = 72,
+    ETIMEDOUT = 73,
+    ETXTBSY = 74,
+    EXDEV = 75,
 }
 pub mod open {
     pub const CREAT: i32 = 1;
@@ -1042,22 +1033,22 @@ pub mod wait_option {
     pub const NOWAIT: i32 = 16777216;
     pub const WUSAGE: i32 = 33554432;
 }
-pub mod wait_id {
-    pub const ALL: i32 = 0;
-    pub const PID: i32 = 1;
-    pub const PGID: i32 = 2;
+crate::numbered! { WaitId
+    All = 0,
+    Pid = 1,
+    Pgid = 2,
 }
-pub mod child_code {
-    pub const SENT: i32 = 0;
-    pub const EXITED: i32 = 1;
-    pub const KILLED: i32 = 2;
-    pub const STOPPED: i32 = 5;
-    pub const CONTINUED: i32 = 6;
+crate::numbered! { ChildCode
+    Sent = 0,
+    Exited = 1,
+    Killed = 2,
+    Stopped = 5,
+    Continued = 6,
 }
-pub mod whence {
-    pub const SET: i32 = 0;
-    pub const CUR: i32 = 1;
-    pub const END: i32 = 2;
+crate::numbered! { Whence
+    Set = 0,
+    Cur = 1,
+    End = 2,
 }
 pub mod set_time {
     pub const ATIME: i32 = 1;
@@ -1079,70 +1070,6 @@ pub mod signal_mode {
     pub const MASK: i32 = 255;
 }
 pub mod wire {
-    pub const E2BIG: i32 = 1;
-    pub const EACCES: i32 = 2;
-    pub const EADDRINUSE: i32 = 3;
-    pub const EADDRNOTAVAIL: i32 = 4;
-    pub const EAFNOSUPPORT: i32 = 5;
-    pub const EAGAIN: i32 = 6;
-    pub const EALREADY: i32 = 7;
-    pub const EBADF: i32 = 8;
-    pub const EBUSY: i32 = 10;
-    pub const ECANCELED: i32 = 11;
-    pub const ECHILD: i32 = 12;
-    pub const ECONNABORTED: i32 = 13;
-    pub const ECONNREFUSED: i32 = 14;
-    pub const ECONNRESET: i32 = 15;
-    pub const EDEADLK: i32 = 16;
-    pub const EDESTADDRREQ: i32 = 17;
-    pub const EEXIST: i32 = 20;
-    pub const EFAULT: i32 = 21;
-    pub const EFBIG: i32 = 22;
-    pub const EHOSTUNREACH: i32 = 23;
-    pub const EINPROGRESS: i32 = 26;
-    pub const EINTR: i32 = 27;
-    pub const EINVAL: i32 = 28;
-    pub const EIO: i32 = 29;
-    pub const EISCONN: i32 = 30;
-    pub const EISDIR: i32 = 31;
-    pub const ELOOP: i32 = 32;
-    pub const EMFILE: i32 = 33;
-    pub const EMLINK: i32 = 34;
-    pub const EMSGSIZE: i32 = 35;
-    pub const ENAMETOOLONG: i32 = 37;
-    pub const ENETDOWN: i32 = 38;
-    pub const ENETUNREACH: i32 = 40;
-    pub const ENFILE: i32 = 41;
-    pub const ENOBUFS: i32 = 42;
-    pub const ENODEV: i32 = 43;
-    pub const ENOENT: i32 = 44;
-    pub const ENOEXEC: i32 = 45;
-    pub const ENOLCK: i32 = 46;
-    pub const ENOMEM: i32 = 48;
-    pub const ENOPROTOOPT: i32 = 50;
-    pub const ENOSPC: i32 = 51;
-    pub const ENOSYS: i32 = 52;
-    pub const ENOTCAPABLE: i32 = 76;
-    pub const ENOTCONN: i32 = 53;
-    pub const ENOTDIR: i32 = 54;
-    pub const ENOTEMPTY: i32 = 55;
-    pub const ENOTSOCK: i32 = 57;
-    pub const ENOTSUP: i32 = 58;
-    pub const ENOTTY: i32 = 59;
-    pub const ENXIO: i32 = 60;
-    pub const EOVERFLOW: i32 = 61;
-    pub const EPERM: i32 = 63;
-    pub const EPIPE: i32 = 64;
-    pub const EPROTONOSUPPORT: i32 = 66;
-    pub const EPROTOTYPE: i32 = 67;
-    pub const ERANGE: i32 = 68;
-    pub const EROFS: i32 = 69;
-    pub const ESPIPE: i32 = 70;
-    pub const ESRCH: i32 = 71;
-    pub const ESTALE: i32 = 72;
-    pub const ETIMEDOUT: i32 = 73;
-    pub const ETXTBSY: i32 = 74;
-    pub const EXDEV: i32 = 75;
     pub const FT_CHAR: i32 = 2;
     pub const FT_DIR: i32 = 3;
     pub const FT_FILE: i32 = 4;

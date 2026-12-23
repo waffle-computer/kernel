@@ -36,6 +36,14 @@ test("fields of a row become bytes, and names become Rust's", () => {
   const rust = kernelTables([table({ JobValue: 15 }, { type: RustType.U32, scale: 4 })]).get(RUST)
   expect(rust).toContain("pub mod proc {\n    pub const JOB_VALUE: u32 = 60;\n}")
 })
+test("states become an enum with Rust's names, and errnos keep those of C", () => {
+  const states = table({ FREE: 0, PipeRead: 3 }, { name: "FileKind", type: RustType.ENUM })
+  expect(kernelTables([states]).get(RUST)).toContain(
+    "crate::numbered! { FileKind\n    Free = 0,\n    PipeRead = 3,\n}",
+  )
+  const errnos = table({ ENOENT: 44 }, { name: "Errno", type: RustType.ENUM, hasNamesOfC: true })
+  expect(kernelTables([errnos]).get(RUST)).toContain("    ENOENT = 44,\n")
+})
 test("a number that Rust could not hold, or two with one name, stop the build", () => {
   expect(() => kernelTables([table({ Half: 0.5 })])).toThrow("HALF is 0.5")
   expect(() => kernelTables([table({ Large: 2 ** 31 })])).toThrow("LARGE is 2147483648")

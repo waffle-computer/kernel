@@ -38,12 +38,12 @@ import * as store from "../../../lab/files/src/shared/layout.ts"
 import { May } from "../../../lab/files/src/shared/lookup.ts"
 import { Mix } from "../../../lab/files/src/shared/name-hash.ts"
 import { Change } from "../../../lab/files/src/shared/witness.ts"
-import { FileType, OpenFlag, ROOT_INO, Errno as StoreErrno } from "../../../lab/files/src/store.ts"
+import { FileType, OpenFlag, ROOT_INO } from "../../../lab/files/src/store.ts"
 import { C as Command } from "../../../lab/late/commands.ts"
 import { L as Line } from "../../../lab/terminals/kernel/line.ts"
-import { LockErrno, LockKind, LockMode } from "../../../lab/terminals/kernel/locks.ts"
+import { LockKind, LockMode } from "../../../lab/terminals/kernel/locks.ts"
 import * as rows from "../../../lab/terminals/kernel/rows.ts"
-import { NetErrno, Shut, SocketState, SocketType } from "../../../lab/terminals/kernel/sockets.ts"
+import { Shut, SocketState, SocketType } from "../../../lab/terminals/kernel/sockets.ts"
 import { Cc, Ioctl, TermiosWord } from "../../../lab/terminals/kernel/termios.ts"
 import { Master, Y as TerminalMore } from "../../../lab/terminals/kernel/tty.ts"
 import { InotifyState } from "../../../lab/terminals/kernel/watches.ts"
@@ -55,14 +55,18 @@ export enum RustType {
   U32 = "u32",
   /** What stands in a word. */
   I32 = "i32",
+  /** One of several, and never two at once. It becomes an enum, so that a `match` in Rust has to name each. */
+  ENUM = "enum",
 }
-/** One module of constants in Rust. */
+/** One module of constants in Rust, or one enum. */
 export interface Numbers {
   readonly name: string
   readonly type: RustType
   /** What each number is multiplied with. */
   readonly scale: number
   readonly values: Readonly<Record<string, unknown>>
+  /** They keep the names that C has for them, such as `ENOENT`. */
+  readonly hasNamesOfC?: boolean
 }
 const WORD_BYTES = 4
 
@@ -86,6 +90,20 @@ const unsigned = (name: string, all: object): Numbers => ({
   scale: 1,
   values: { ...all },
 })
+/** The states or kinds of something. Flags that can be there together are `values`. */
+const states = (name: string, all: object): Numbers => ({
+  name,
+  type: RustType.ENUM,
+  scale: 1,
+  values: { ...all },
+})
+/** Every errno that a program can get, with the names that C has for them. */
+const errnos = (): Readonly<Record<string, unknown>> =>
+  Object.fromEntries(Object.entries(wire).filter(([name]) => /^E[A-Z\d]+$/.test(name)))
+const withoutErrnos = (all: Readonly<Record<string, unknown>>): Readonly<Record<string, unknown>> => {
+  const names = errnos()
+  return Object.fromEntries(Object.entries(all).filter(([name]) => !(name in names)))
+}
 /** The whole numbers of a file. Its enums have modules of their own, and shares of a size stay with whoever chooses the sizes. */
 const constantsOf = (file: object): Readonly<Record<string, unknown>> =>
   Object.fromEntries(Object.entries(file).filter(([, value]) => Number.isInteger(value)))
@@ -98,24 +116,23 @@ const processes: readonly Numbers[] = [
   fields("worker", kernel.W),
   fields("memory", kernel.M),
   fields("command", Command),
-  values("job", kernel.Job),
-  values("state", kernel.ProcState),
-  values("worker_state", kernel.WorkerState),
+  states("Job", kernel.Job),
+  states("ProcessState", kernel.ProcState),
+  states("WorkerState", kernel.WorkerState),
   values("knows", kernel.Knows),
-  values("futex", kernel.Futex),
-  values("wait_result", WaitResult),
-  values("news", kernel.ChildNews),
-  values("memory_state", kernel.MemoryState),
-  values("wait_for", WaitFor),
+  states("Futex", kernel.Futex),
+  states("WaitResult", WaitResult),
+  states("ChildNews", kernel.ChildNews),
+  states("MemoryState", kernel.MemoryState),
+  states("WaitFor", WaitFor),
   values("wait_event", WaitEvent),
   values("child_status", { STOPPED, CONTINUED, SENT }),
-  values("mask_change", MaskChange),
-  values("disposition", Disposition),
-  values("over", Over),
-  values("file_kind", kernel.FileKind),
+  states("MaskChange", MaskChange),
+  states("Disposition", Disposition),
+  states("Over", Over),
+  states("FileKind", kernel.FileKind),
   values("access", kernel.Access),
   values("ready", Ready),
-  values("kernel_errno", kernel.Errno),
   values("signal", kernel.Signal),
   values("kept_rows", kernel.Kept),
   values("kernel", { ...constantsOf(kernel), INIT_PID, MODULE_TAG }),
@@ -129,15 +146,14 @@ const files: readonly Numbers[] = [
   fields("page", store.PageField),
   fields("load", store.LoadField),
   fields("mount", store.MountField),
-  values("load_state", store.LoadState),
-  values("mount_state", store.MountState),
+  states("LoadState", store.LoadState),
+  states("MountState", store.MountState),
   values("page_state", store.PageState),
   values("map_page", store.MapPage),
   values("dentry_flag", store.DentryFlag),
-  values("disk_state", store.DiskState),
-  values("file_type", FileType),
+  states("DiskState", store.DiskState),
+  states("FileType", FileType),
   values("open_flag", OpenFlag),
-  values("store_errno", StoreErrno),
   values("mode_flag", store.ModeFlag),
   values("may", May),
   values("told", Change),
@@ -156,7 +172,7 @@ const features: readonly Numbers[] = [
   fields("termios", TermiosWord),
   values("control_character", Cc),
   unsigned("ioctl", Ioctl),
-  values("master", Master),
+  states("Master", Master),
   fields("event", rows.Event),
   fields("timer", rows.Timer),
   fields("signal_file", rows.SignalFile),
@@ -171,32 +187,31 @@ const features: readonly Numbers[] = [
   fields("inotify", rows.Inotify),
   fields("file_watch", rows.FileWatch),
   fields("watching", rows.Watching),
-  values("socket_state", SocketState),
-  values("socket_type", SocketType),
+  states("SocketState", SocketState),
+  states("SocketType", SocketType),
   values("shut", Shut),
-  values("net_errno", NetErrno),
-  values("lock_kind", LockKind),
-  values("lock_mode", LockMode),
-  values("lock_errno", LockErrno),
-  values("inotify_state", InotifyState),
+  states("LockKind", LockKind),
+  states("LockMode", LockMode),
+  states("InotifyState", InotifyState),
   values("feature", constantsOf(rows)),
-  values("device", Device),
+  states("Device", Device),
   values("file_system", FileSystem),
 ]
 /** What programs say, and what they are told. */
 const program: readonly Numbers[] = [
+  { ...states("Errno", errnos()), hasNamesOfC: true },
   values("open", wire.Open),
   values("fd_flag", wire.FdFlag),
   values("dup_flag", DupFlag),
   values("stat_has", StatHas),
   values("wait_option", wire.WaitOption),
-  values("wait_id", wire.WaitId),
-  values("child_code", wire.ChildCode),
-  values("whence", wire.Whence),
+  states("WaitId", wire.WaitId),
+  states("ChildCode", wire.ChildCode),
+  states("Whence", wire.Whence),
   values("set_time", wire.SetTime),
   values("signal_mode", wire.SignalMode),
   values("wire", {
-    ...constantsOf(wire),
+    ...withoutErrnos(constantsOf(wire)),
     FOLLOW,
     STAT_BYTES,
     MASK_BYTES,

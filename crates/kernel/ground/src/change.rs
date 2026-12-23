@@ -1,123 +1,143 @@
-//! A short change that is made as a whole. A call looks at everything first. Then it writes down every word that others rely on,
-//! marks them, and changes them. Nothing fails after the first mark, so only a call that was cut short is ever taken back.
+//! A short change that is made as a whole. A call looks at everything first and says what it is going to do. Then it writes down
+//! every word that others rely on, marks them, and changes them. Nothing can refuse after the look, so only a call that was cut
+//! short is ever taken back.
 //!
-//! A longer change that goes from table to table uses [`Locked`] instead, which writes each word down when it changes.
-use crate::at;
-use crate::layout::{disk_state, head, inode};
-use crate::lock::{Held, Locked};
-use crate::rows::{head, inode_row};
-use crate::table::*;
-use crate::undo::Notes;
+//! A longer change that goes from table to table uses [`crate::lock::with`] instead, which writes each word down when it changes.
+use crate::abi::Refusal;
+use crate::abi::stored::Stored;
+use crate::ids::{InodeId, WorkerId};
+use crate::layout::DiskState;
+use crate::lock::{Held, Quiet};
+use crate::tables::store::{Inode, head, page_count};
+use crate::undo::{Marked, Notes};
+use crate::word::Word;
 
-pub struct Change {
-    held: Held,
-    pub notes: Notes,
+pub struct Change<'held> {
+    notes: Notes<'held>,
     /// The new inode and its directory, while readers wait for them.
-    made: i32,
-    parent: i32,
-    /// Whether the disk Worker has something to save.
-    pub is_for_disk: bool,
+    opened: Option<(InodeId, InodeId)>,
+    is_for_disk: bool,
 }
-impl Change {
-    /// Takes the lock, or answers nothing as `Held::take` does.
-    #[inline(always)]
-    pub fn begin(worker: u32) -> Option<Change> {
-        let held = Held::take(worker)?;
-        Some(Change {
-            held,
-            notes: Notes::none(),
-            made: 0,
-            parent: 0,
-            is_for_disk: false,
-        })
+/// Makes a change. `look` finds out what to do, or refuses, and changes nothing. `make` does it, and cannot fail.
+///
+/// `Refusal::Busy` as in [`crate::lock::with`].
+#[inline(always)]
+pub fn commit<P, T>(
+    worker: WorkerId,
+    look: impl FnOnce(Quiet<'_>) -> Result<P, Refusal>,
+    make: impl FnOnce(&mut Change<'_>, P) -> T,
+) -> Result<T, Refusal> {
+    let Some(held) = Held::take(worker) else {
+        return Err(Refusal::Busy);
+    };
+    let plan = match look(held.quiet()) {
+        Ok(plan) => plan,
+        Err(refusal) => {
+            held.release();
+            return Err(refusal);
+        }
+    };
+    let mut change = Change {
+        notes: Notes::none(held.quiet()),
+        opened: None,
+        is_for_disk: false,
+    };
+    let made = make(&mut change, plan);
+    let Change {
+        notes,
+        opened,
+        is_for_disk,
+    } = change;
+    if is_for_disk {
+        // While it can still be undone: one change too many does no harm, and one that was not counted would.
+        bump(head().changes());
     }
-    /// For parts of the change that are written down word by word. Not between `note` and `mark`.
+    if let Some((made, parent)) = opened {
+        let_readers_in(&notes, made.row(), parent.row());
+    }
+    held.savepoint();
+    if is_for_disk {
+        tell_disk();
+    }
+    held.release();
+    Ok(made)
+}
+impl<'held> Change<'held> {
+    /// Writes down what a word says.
     #[inline(always)]
-    pub fn changes(&self) -> Locked<'_> {
-        self.held.changes()
+    pub fn note<T: Stored>(&mut self, word: &Word<T>) {
+        self.notes.note(word);
+    }
+    /// The list itself, for a part of the change that is also made without this.
+    #[inline(always)]
+    pub fn notes(&mut self) -> &mut Notes<'held> {
+        &mut self.notes
     }
     #[inline(always)]
-    pub fn note(&mut self, at: At) {
-        self.notes.note(at);
+    pub fn quiet(&self) -> Quiet<'held> {
+        self.notes.quiet()
     }
+    /// Fills in a word that nobody relies on yet. No undo puts it back.
     #[inline(always)]
-    pub fn note_long(&mut self, at: At) {
-        self.notes.note_long(at);
+    pub fn fill<T: Stored>(&self, word: &Word<T>, value: T::Written) {
+        word.put(value);
     }
+    /// From here on what was noted may change.
     #[inline(always)]
-    pub fn mark(&self) {
-        self.notes.mark();
+    pub fn mark(&mut self) -> Marked<'_> {
+        self.notes.mark()
     }
-    /// Lets readers of names, of a new inode and of its directory wait from here on. This marks all notes.
+    /// The disk Worker has something to save.
     #[inline(always)]
-    pub fn open(&mut self, made: i32, parent: i32) {
-        self.made = made;
-        self.parent = parent;
-        let (names, own, directory) = sequences(made, parent);
+    pub fn is_for_disk(&mut self) {
+        self.is_for_disk = true;
+    }
+    /// Lets readers of names, of a new inode and of its directory wait from here on. This marks all notes. Only once in a change:
+    /// a second pair would be let in at the end, and the readers of the first would wait for ever.
+    #[inline(always)]
+    pub fn open(&mut self, made: InodeId, parent: InodeId) -> Marked<'_> {
+        if self.opened.is_some() {
+            crate::trap();
+        }
+        self.opened = Some((made, parent));
+        let (names, own, directory) = (head().names(), made.row().seq(), parent.row().seq());
         self.note(names);
         self.note(own);
         self.note(directory);
-        self.mark();
-        put(own, get(own).wrapping_add(1));
-        put(directory, get(directory).wrapping_add(1));
+        let marked = self.mark();
+        bump(own);
+        bump(directory);
         // On ARM a plain store may move above an atomic one, but not above the atomic load behind it.
-        store(names, get(names).wrapping_add(1));
-        load(names);
-    }
-
-    /// The change is done, and readers may see it.
-    #[inline(always)]
-    pub fn finish(self) {
-        if self.is_for_disk {
-            // While it can still be undone: one change too many does no harm, and one that was not counted would.
-            put(
-                head(head::CHANGES),
-                get(head(head::CHANGES)).wrapping_add(1),
-            );
-        }
-        if self.made != 0 {
-            self.let_readers_in();
-        }
-        self.held.changes().savepoint();
-        if self.is_for_disk {
-            tell_disk();
-        }
-        self.held.release();
-    }
-    #[inline(always)]
-    fn let_readers_in(&self) {
-        let (names, own, directory) = sequences(self.made, self.parent);
-        // The mark comes before the first reader can see the change: whoever finds it from here on finishes it.
-        self.notes.mark_done();
-        put(own, get(own).wrapping_add(1));
-        put(directory, get(directory).wrapping_add(1));
-        store(names, get(names).wrapping_add(1));
-    }
-    /// It cannot be made, and nothing has changed.
-    #[inline(always)]
-    pub fn give_up(self) {
-        self.held.give_up();
+        names.store(names.get().wrapping_add(1));
+        names.load();
+        marked
     }
 }
 #[inline(always)]
-fn sequences(made: i32, parent: i32) -> (At, At, At) {
-    (
-        head(head::NAMES),
-        inode_row(made) + inode::SEQ,
-        inode_row(parent) + inode::SEQ,
-    )
+fn let_readers_in(notes: &Notes, own: &Inode, directory: &Inode) {
+    // The mark comes before the first reader can see the change: whoever finds it from here on finishes it.
+    notes.mark_done();
+    bump(own.seq());
+    bump(directory.seq());
+    head().names().store(head().names().get().wrapping_add(1));
+}
+#[inline(always)]
+fn bump(word: &Word<i32>) {
+    word.put(word.get().wrapping_add(1));
 }
 /// The disk Worker saves changes. Wake it if it sleeps, or if it waits for a quiet moment and too much has piled up.
 #[inline(never)]
 fn tell_disk() {
-    let state = load(head(head::DISK_IDLE));
-    let full = get(head(head::DIRTY_PAGE_COUNT)) > (at::page_count() / 4) as i32;
-    if state != disk_state::IDLE && !(state == disk_state::GATHERING && full) {
+    let word = head().disk_state();
+    let Some(state) = word.load() else {
         return;
+    };
+    let is_asleep = match state {
+        DiskState::Idle => true,
+        DiskState::Gathering => head().dirty_page_count().get() > page_count() / 4,
+        DiskState::Awake => false,
+    };
+    if is_asleep && word.exchange(state, DiskState::Awake) {
+        head().disk_wake().wake();
     }
-    if exchange(head(head::DISK_IDLE), state, disk_state::AWAKE) != state {
-        return;
-    }
-    add(head(head::DISK_WAKE), 1);
-    notify(head(head::DISK_WAKE), u32::MAX);
 }

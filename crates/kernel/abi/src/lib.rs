@@ -1,38 +1,187 @@
 //! What the kernel's module, the module beside each program and the TypeScript around them say to each other: the numbers in
 //! [`layout`], which are made from TypeScript, and what a call answers.
+//!
+//! Inside a module a call gives a `Result`. [`Answer`] and [`Reply`] are what becomes of it between two modules.
 #![no_std]
 
 #[allow(dead_code)]
 pub mod layout;
-use layout::answer;
+pub mod stored;
+use layout::{Errno, answer};
 
-/// What a call answers, in one register: its result from 0 on, a negative errno, or one of the four below, which say that the
-/// call is not over. Nothing has changed then, so it can be made again as it was.
-///
-/// It is a number and no enum with fields, because the compiler returns those through a stack in memory.
+/// One of several states or kinds, which has a number between the modules and in the tables.
+pub trait Numbered: Copy {
+    /// Nothing for a number that no state has. A word of the tables can say anything.
+    fn from_number(number: i32) -> Option<Self>;
+    fn number(self) -> i32;
+}
+/// Makes an enum of the names and numbers in [`layout`].
+macro_rules! numbered {
+    ($Name:ident $($Variant:ident = $number:literal,)+) => {
+        #[derive(Clone, Copy, PartialEq, Eq)]
+        #[repr(i32)]
+        pub enum $Name { $($Variant = $number,)+ }
+        impl $crate::Numbered for $Name {
+            #[inline(always)]
+            fn from_number(number: i32) -> Option<$Name> {
+                match number {
+                    $($number => Some($Name::$Variant),)+
+                    _ => None,
+                }
+            }
+            #[inline(always)]
+            fn number(self) -> i32 {
+                self as i32
+            }
+        }
+    };
+}
+use numbered;
+
+/// Why a call ends without its result. With an [`Errno`] this is one register: the last two are numbers that no errno has.
 #[derive(Clone, Copy, PartialEq, Eq)]
-#[repr(transparent)]
-pub struct Answer(pub i32);
-impl Answer {
-    pub const DONE: Answer = Answer(answer::DONE);
-    /// The caller has to wait until its wake word is no longer the one that comes with this. It is on the list of whoever will
-    /// change that word.
-    pub const NOT_YET: Answer = Answer(answer::NOT_YET);
-    /// The same, and the disk Worker is what it waits for.
-    pub const FROM_DISK: Answer = Answer(answer::FROM_DISK);
+pub enum RefusalOf<E> {
+    /// The program is told so.
+    Errno(E),
+    /// This call is not made in Rust, or not for this case. It exists as long as the TypeScript core stands beside this one.
+    NotHere,
     /// Somebody else has the lock for longer than it takes to look a few times, or this Worker has a change open that a trap cut
     /// short, or it was told to stop. JavaScript waits, repairs or leaves, and then the call is made again.
-    pub const BUSY: Answer = Answer(answer::BUSY);
-    /// This call is not made in Rust, or not for this case. It exists as long as the TypeScript core stands beside this one.
-    pub const NOT_HERE: Answer = Answer(answer::NOT_HERE);
-
+    Busy,
+}
+pub type Refusal = RefusalOf<Errno>;
+impl From<Errno> for Refusal {
     #[inline(always)]
-    pub const fn error(errno: i32) -> Answer {
-        Answer(-errno)
+    fn from(errno: Errno) -> Refusal {
+        Refusal::Errno(errno)
+    }
+}
+impl Refusal {
+    #[inline(always)]
+    const fn number(self) -> i32 {
+        match self {
+            Refusal::Errno(errno) => -(errno as i32),
+            Refusal::NotHere => answer::NOT_HERE,
+            Refusal::Busy => answer::BUSY,
+        }
+    }
+}
+/// What a wake word said when somebody began to wait. They may go on once it says something else.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Seen(pub u32);
+
+/// Why a step of a call that can wait has no result, or none yet.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum StopOf<E> {
+    Refused(RefusalOf<E>),
+    /// The caller is on the list of whoever will change its wake word. Otherwise nothing has changed, so the step can be made again
+    /// as it was.
+    NotYet(Seen),
+    /// The same, and the disk Worker is what it waits for.
+    FromDisk(Seen),
+}
+pub type Stop = StopOf<Errno>;
+impl From<Refusal> for Stop {
+    #[inline(always)]
+    fn from(refusal: Refusal) -> Stop {
+        Stop::Refused(refusal)
+    }
+}
+impl From<Errno> for Stop {
+    #[inline(always)]
+    fn from(errno: Errno) -> Stop {
+        Stop::Refused(Refusal::Errno(errno))
+    }
+}
+
+/// What a call says to another module, in one register: its result from 0 on, a negative errno, or one of the numbers in
+/// `layout::answer`, which say that the call is not over.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+#[must_use]
+pub struct Answer(i32);
+impl Answer {
+    pub const DONE: Answer = Answer(answer::DONE);
+    #[inline(always)]
+    pub const fn from_number(number: i32) -> Answer {
+        Answer(number)
     }
     #[inline(always)]
-    pub const fn is_negative(self) -> bool {
-        self.0 < 0
+    pub const fn number(self) -> i32 {
+        self.0
+    }
+    /// As whoever made the call takes it. A call that can wait says so in a [`Reply`].
+    #[inline(always)]
+    pub const fn result(self) -> Result<u32, RefusalOf<Failure>> {
+        match self.0 {
+            0.. => Ok(self.0 as u32),
+            answer::BUSY => Err(RefusalOf::Busy),
+            answer::NOT_HERE => Err(RefusalOf::NotHere),
+            _ => Err(RefusalOf::Errno(Failure(self.0.wrapping_neg()))),
+        }
+    }
+}
+impl From<Refusal> for Answer {
+    #[inline(always)]
+    fn from(refusal: Refusal) -> Answer {
+        Answer(refusal.number())
+    }
+}
+impl From<Stop> for Answer {
+    #[inline(always)]
+    fn from(stop: Stop) -> Answer {
+        match stop {
+            Stop::Refused(refusal) => refusal.into(),
+            Stop::NotYet(_) => Answer(answer::NOT_YET),
+            Stop::FromDisk(_) => Answer(answer::FROM_DISK),
+        }
+    }
+}
+impl<T: Small> From<Result<T, Refusal>> for Answer {
+    #[inline(always)]
+    fn from(result: Result<T, Refusal>) -> Answer {
+        result.map_or_else(Answer::from, |value| Answer(value.small() as i32))
+    }
+}
+/// A result that fits beside the errors: a number below 2³¹, or none.
+pub trait Small {
+    fn small(self) -> u32;
+}
+impl Small for () {
+    #[inline(always)]
+    fn small(self) -> u32 {
+        answer::DONE as u32
+    }
+}
+
+/// An errno on its way to the program. Nobody there has to know which it is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct Failure(i32);
+impl Failure {
+    #[inline(always)]
+    pub const fn number(self) -> i32 {
+        self.0
+    }
+    /// What JavaScript answers for a wait: 0 to go on, or the errno with which the call ends.
+    #[inline(always)]
+    pub const fn from_wait(errno: i32) -> Result<(), Failure> {
+        if errno == 0 {
+            Ok(())
+        } else {
+            Err(Failure(errno))
+        }
+    }
+    #[inline(always)]
+    pub fn is(self, errno: Errno) -> bool {
+        self.0 == errno as i32
+    }
+}
+impl From<Errno> for Failure {
+    #[inline(always)]
+    fn from(errno: Errno) -> Failure {
+        Failure(errno as i32)
     }
 }
 
@@ -40,31 +189,44 @@ impl Answer {
 /// however large, can look like an error.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct Reply(pub u64);
+#[must_use]
+pub struct Reply(u64);
 impl Reply {
     #[inline(always)]
     pub const fn with(answer: Answer, value: u32) -> Reply {
         Reply((answer.0 as u32 as u64) << 32 | value as u64)
     }
+    /// As whoever made the call takes it.
     #[inline(always)]
-    pub const fn count(count: u32) -> Reply {
-        Reply::with(Answer::DONE, count)
+    pub const fn result(self) -> Result<u32, StopOf<Failure>> {
+        let value = self.0 as u32;
+        let answer = Answer((self.0 >> 32) as i32);
+        match answer.0 {
+            answer::NOT_YET => return Err(StopOf::NotYet(Seen(value))),
+            answer::FROM_DISK => return Err(StopOf::FromDisk(Seen(value))),
+            _ => {}
+        }
+        match answer.result() {
+            Ok(_) => Ok(value),
+            Err(refusal) => Err(StopOf::Refused(refusal)),
+        }
     }
+}
+impl From<Result<u32, Stop>> for Reply {
     #[inline(always)]
-    pub const fn only(answer: Answer) -> Reply {
-        Reply::with(answer, 0)
+    fn from(result: Result<u32, Stop>) -> Reply {
+        match result {
+            Ok(count) => Reply::with(Answer::DONE, count),
+            Err(Stop::NotYet(seen)) => Reply::with(Answer(answer::NOT_YET), seen.0),
+            Err(Stop::FromDisk(seen)) => Reply::with(Answer(answer::FROM_DISK), seen.0),
+            Err(Stop::Refused(refusal)) => Reply::with(refusal.into(), 0),
+        }
     }
+}
+impl From<Result<u32, Refusal>> for Reply {
     #[inline(always)]
-    pub const fn error(errno: i32) -> Reply {
-        Reply::only(Answer::error(errno))
-    }
-    #[inline(always)]
-    pub const fn answer(self) -> Answer {
-        Answer((self.0 >> 32) as i32)
-    }
-    #[inline(always)]
-    pub const fn value(self) -> u32 {
-        self.0 as u32
+    fn from(result: Result<u32, Refusal>) -> Reply {
+        result.map_err(Stop::Refused).into()
     }
 }
 
