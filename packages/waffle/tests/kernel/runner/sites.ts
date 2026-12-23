@@ -18,6 +18,8 @@ export const Site = {
   Faults: "faults",
   /** Several of these share a workspace. */
   Tabs: "tabs",
+  /** What an app gets: `createRuntime()`, and the Workers that the package ships instead of those for tests. */
+  Package: "package",
 } as const
 export type Site = (typeof Site)[keyof typeof Site]
 
@@ -40,6 +42,12 @@ const newEntries = (more: Entries): Entries => ({
 /** A part of the kernel's tests that has its own page and some Workers. */
 const entriesIn = (folder: string, names: readonly string[]): Entries =>
   Object.fromEntries(names.map((name) => [`${name}.js`, join(LAB, folder, `${name}.ts`)]))
+const SHIPPED: Entries = {
+  "page.js": join(HOSTS, "package-page.ts"),
+  "worker.js": join(PACKAGE, "kernel/worker/worker.ts"),
+  "disk-worker.js": join(PACKAGE, "kernel/page/disk-worker.ts"),
+  "admission-worker.js": join(PACKAGE, "kernel/worker/admission-worker.ts"),
+}
 const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>> = {
   [Site.New]: () => newEntries({}),
   [Site.Late]: () => newEntries(entriesIn("late", ["page", "worker", "disk-worker"])),
@@ -48,6 +56,7 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
       entriesIn("faults", ["page", "worker", "disk-worker", "admission-worker", "lane-worker"]),
     ),
   [Site.Tabs]: () => newEntries(entriesIn("tabs", ["page", "disk-worker"])),
+  [Site.Package]: () => SHIPPED,
 }
 
 export async function buildSite(site: Site, out: string): Promise<void> {

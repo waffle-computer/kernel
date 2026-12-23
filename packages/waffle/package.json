@@ -52,6 +52,8 @@
     "./browser/media/service-worker.ts",
     "./browser/media/worker-entry.ts",
     "./browser/audio/worklet.ts",
+    "./kernel/core-install.ts",
+    "./kernel/core-ts/terminals/install.ts",
     "./kernel/lane/runner.ts",
     "./kernel/lane/worker.ts",
     "./kernel/page/disk-worker.ts",
