@@ -193,7 +193,7 @@ fn hash_output(digest: &mut u64, processed: &wafflify::Processed) {
 }
 
 #[test]
-fn threaded_continuations_have_a_separate_revision_seven_digest() {
+fn threaded_continuations_have_a_separate_digest() {
     let mut options = ProcessOptions::default();
     options.interrupt.profile = Profile::Supervised;
     let source = common::module(include_str!("fixtures/threaded.wat"));

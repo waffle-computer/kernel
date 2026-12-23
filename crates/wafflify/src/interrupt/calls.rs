@@ -25,8 +25,13 @@ pub(super) struct Calls {
 }
 
 impl Calls {
-    pub fn read(bytes: &[u8]) -> Result<Calls, InterruptError> {
-        let mut scan = Scan::default();
+    /// With `finished`, the module is one that the pass has added the fork transform's tables to.
+    /// Calls through those only reach copies of functions, which all have a check.
+    pub fn read(bytes: &[u8], finished: bool) -> Result<Calls, InterruptError> {
+        let mut scan = Scan {
+            finished,
+            ..Scan::default()
+        };
         for payload in Parser::new(0).parse_all(bytes) {
             scan.payload(payload?)?;
         }
@@ -62,8 +67,8 @@ struct Scan {
     exported: Vec<u32>,
     /// Whether the host can reach a table of the program.
     open: bool,
-    /// The fork transform's own tables. Calls through them only reach copies of functions, which
-    /// all have a check.
+    finished: bool,
+    /// The tables of the fork transform.
     own_tables: Vec<u32>,
     starts: Vec<u32>,
     callees: Vec<u32>,
@@ -149,15 +154,18 @@ impl Scan {
     fn export(&mut self, name: &str, kind: ExternalKind, index: u32) {
         match kind {
             ExternalKind::Func | ExternalKind::FuncExact => self.exported.push(index),
-            ExternalKind::Table if name.starts_with(abi::GUEST_TABLE_EXPORT_PREFIX) => {}
-            ExternalKind::Table
-                if name == abi::COPIES_TABLE_EXPORT || name == abi::FUNCS_TABLE_EXPORT =>
-            {
-                self.own_tables.push(index);
-            }
-            ExternalKind::Table => self.open = true,
+            ExternalKind::Table => self.export_table(name, index),
             _ => {}
         }
+    }
+
+    /// The pass exports the program's own tables only for the copies of its functions.
+    fn export_table(&mut self, name: &str, index: u32) {
+        if self.finished && [abi::COPIES_TABLE_EXPORT, abi::FUNCS_TABLE_EXPORT].contains(&name) {
+            self.own_tables.push(index);
+            return;
+        }
+        self.open |= !(self.finished && name.starts_with(abi::GUEST_TABLE_EXPORT_PREFIX));
     }
 
     fn element(

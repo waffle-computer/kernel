@@ -775,7 +775,7 @@ fn code_section(
     let fatal = context.imported_functions;
     let entry = match code_input.policy {
         Policy::Entry => code::host_check(fatal),
-        Policy::Countdown => context.checkpoint.clone(),
+        Policy::Circles | Policy::Countdown => context.checkpoint.clone(),
     };
     let start_gate = code::host_check(fatal);
     let mut pending = code_input.hints;
@@ -988,7 +988,7 @@ pub(super) fn rewrite(
     }
     let kept = map.map_or(&[][..], |map| map.kept.as_slice());
     let entries = match (choose, options.policy) {
-        (Some(choose), Policy::Countdown) => choose(bytes, kept)?,
+        (Some(choose), Policy::Circles) => choose(bytes, kept)?,
         _ => Entries::All,
     };
     let places = Places {

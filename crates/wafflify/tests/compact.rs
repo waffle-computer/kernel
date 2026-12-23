@@ -216,12 +216,12 @@ fn process_counts_what_instrumentation_adds() {
 }
 
 /// Under each entry policy, every body `process` sized comes to the size the transform gave it
-/// and meets its limit ([`oracle::check_targets`]). The countdown policy's entry is a checkpoint
+/// and meets its limit ([`oracle::check_targets`]). The default policy's entry is a checkpoint
 /// and the entry policy's a host check, so each sizes the entry differently. Returns how many
 /// bodies landed exactly on their limits.
 fn limits_met(input: &[u8]) -> u32 {
     let mut on_limit = 0;
-    for policy in [Policy::Countdown, Policy::Entry] {
+    for policy in [Policy::Circles, Policy::Entry] {
         let options = ProcessOptions {
             interrupt: InterruptOptions {
                 policy,

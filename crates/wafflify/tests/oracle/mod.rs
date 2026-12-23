@@ -1708,7 +1708,7 @@ fn missing_checks(processed: &[u8], options: &InterruptOptions) -> Vec<usize> {
     bodies
         .iter()
         .map(|body| match options.policy {
-            Policy::Countdown if !has_check(body) => check,
+            Policy::Circles if !has_check(body) => check,
             _ => 0,
         })
         .collect()

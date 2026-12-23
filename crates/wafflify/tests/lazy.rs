@@ -24,7 +24,7 @@ fn check_processed(body: &str, expected_forks: u32) {
         "reference ended with {:?}",
         expected.end
     );
-    for policy in [Policy::Countdown, Policy::Entry] {
+    for policy in [Policy::Circles, Policy::Entry] {
         let options = ProcessOptions {
             interrupt: InterruptOptions {
                 policy,

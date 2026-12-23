@@ -110,19 +110,24 @@ impl Profile {
 /// When a defined function's entry checks in.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Policy {
-    /// On the countdown, like loop headers.
+    /// On the countdown, and only where a program could otherwise run on for long
+    /// ([`entries`]).
     #[default]
+    Circles,
+    /// On the countdown in every function. The TypeScript rewriter does this for programs that
+    /// nobody has prepared, and so do the copies of functions in a companion.
     Countdown,
     /// On every entry, unconditionally: a benchmark baseline. Loop headers keep the countdown.
     Entry,
 }
 
 impl Policy {
-    pub const ALL: [Policy; 2] = [Policy::Countdown, Policy::Entry];
+    pub const ALL: [Policy; 3] = [Policy::Circles, Policy::Countdown, Policy::Entry];
 
-    /// The name the TypeScript rewriter's `policy` option uses.
+    /// The name the TypeScript rewriter's `policy` option uses, which has no circles.
     pub fn name(self) -> &'static str {
         match self {
+            Policy::Circles => "circles",
             Policy::Countdown => "countdown",
             Policy::Entry => "entry",
         }
@@ -146,7 +151,7 @@ impl Default for InterruptOptions {
         InterruptOptions {
             profile: Profile::Ordinary,
             interval: INTERVAL,
-            policy: Policy::Countdown,
+            policy: Policy::default(),
         }
     }
 }
@@ -258,7 +263,10 @@ pub(crate) fn instrument_companion(
 }
 
 fn choose(bytes: &[u8], kept: &[u32]) -> Result<Entries, InterruptError> {
-    Ok(Entries::Some(entries::choose(&Calls::read(bytes)?, kept)))
+    Ok(Entries::Some(entries::choose(
+        &Calls::read(bytes, false)?,
+        kept,
+    )))
 }
 
 fn checked(

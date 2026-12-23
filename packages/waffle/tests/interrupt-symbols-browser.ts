@@ -400,8 +400,8 @@ export async function runInterruptSymbolsBrowser(
     )
 
     const lines = trapMiss.rawStack.split("\n")
-    const targetIdx = lines.findIndex((line) => line.includes("wasm-function[5]"))
-    check(targetIdx >= 0, "missing wasm-function[5] in raw stack")
+    const targetIdx = lines.findIndex((line) => line.includes("wasm-function[11]"))
+    check(targetIdx >= 0, "missing wasm-function[11] in raw stack")
     const midTruncatedLine = `${lines[targetIdx]!.slice(0, -4)}... [truncated]`
     lines[targetIdx] = midTruncatedLine
     const midRes = annotateStack(lines.join("\n"), [tableA])

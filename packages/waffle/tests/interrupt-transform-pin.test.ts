@@ -3,6 +3,8 @@ import { INTERRUPT_REWRITER_REVISION } from "../interrupt/rewriter-internal.js"
 
 const PINNED_SOURCES = [
   "interrupt/rewriter-internal.ts",
+  "interrupt/binary.ts",
+  "interrupt/bulk.ts",
   "memory/limits.ts",
   "core/preview1-abi.ts",
   "memory/wasm-format.ts",
@@ -22,10 +24,12 @@ test("the persistent interrupt revision pins the exact admission implementation"
     { revision: INTERRUPT_REWRITER_REVISION, hashes },
     "Bump INTERRUPT_REWRITER_REVISION and update its pinned hashes after any rewriter or limits-decoder edit",
   ).toEqual({
-    revision: 59,
+    revision: 60,
     hashes: {
       "interrupt/rewriter-internal.ts":
-        "6d6aa1407d7b1bb2f544e8d4d5821bd5d9b6e3fb4ff90bcb9ee3891ffa8fc0e4",
+        "cdc4710b7f55ffc7cff3f628523dfd03c578e96d1110749dcf90e1d6a76b7507",
+      "interrupt/binary.ts": "86ea8f219bb33e48a667a51a47be128666ca2e2ca47b634f8d7322300e602496",
+      "interrupt/bulk.ts": "884a365018756a2ccb9fe5b6364347562406fba2fd942c475d44062f2327d19c",
       "memory/limits.ts": "efe9b6b4f1d38b71b3399ef71ab2297d4e91c95ec6db7df514664ba4bc9ceb90",
       "core/preview1-abi.ts": "3f7ea85cb8c2de0b9ae99ff5c219cdb1e5c125bf27fbebd3122410d4ba384fa8",
       "core/interrupt-profile.ts":

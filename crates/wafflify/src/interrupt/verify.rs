@@ -5,6 +5,7 @@
 
 use super::calls::Calls;
 use super::{FATAL_IMPORT, HOST_MODULE, InterruptError, InterruptOptions, Policy, code};
+use crate::abi;
 use alloc::format;
 use alloc::string::String;
 use alloc::vec;
@@ -63,7 +64,7 @@ pub fn verify(
     bytes: &[u8],
     options: &InterruptOptions,
 ) -> Result<Option<Unchecked>, InterruptError> {
-    let calls = Calls::read(bytes)?;
+    let calls = Calls::read(bytes, has_map(bytes)?)?;
     let checks = checks(bytes, options)?;
     let mut checked = Vec::with_capacity(calls.functions as usize);
     for payload in Parser::new(0).parse_all(bytes) {
@@ -88,6 +89,19 @@ pub fn verify(
         function: calls.imported + function,
         place: Place::Circle,
     }))
+}
+
+/// Whether the pass finished the fork transform's work on the module. It drops a map that the
+/// program brought itself.
+fn has_map(bytes: &[u8]) -> Result<bool, InterruptError> {
+    for payload in Parser::new(0).parse_all(bytes) {
+        if let Payload::CustomSection(reader) = payload?
+            && reader.name() == abi::REWIND_MAP_SECTION
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 fn after(bytes: &[u8], position: u64) -> &[u8] {

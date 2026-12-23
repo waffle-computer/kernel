@@ -132,10 +132,10 @@ test("supervised diagnostic reload preserves the receipt's exact function runs",
   const { bytes, receipt } = process(source, supervised)
   // Split the same five definitions into two equivalent runs. Reconstructing
   // a constant shift from the imports would lose this distinction.
-  expect(receipt.functions).toEqual([[4, 1, 5]])
+  expect(receipt.functions).toEqual([[10, 1, 5]])
   const functions = [
-    [4, 1, 2],
-    [6, 3, 3],
+    [10, 1, 2],
+    [12, 3, 3],
   ] as const
   await store.put({ hash: receipt.source.sha256, profile: supervised, wafflify: true }, bytes, {
     ...receipt,

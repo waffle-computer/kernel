@@ -8,7 +8,7 @@ export const CONTINUATION_PROFILE = "continuation"
 export type FunctionRun = readonly [output: number, source: number, count: number]
 
 /** Revision of the tool's output this runtime loads (`wafflify::REVISION`). */
-export const WAFFLIFY_REVISION = 7
+export const WAFFLIFY_REVISION = 8
 
 /** Size and SHA-256 of a module's bytes. */
 interface PreparedIdentity {

@@ -54,10 +54,10 @@ pub struct Processed {
     /// ([`OPTIMIZING_TIER_MAX_BODY_BYTES`](crate::OPTIMIZING_TIER_MAX_BODY_BYTES)) that the
     /// transform's rules allow none to be: the fork transform's breaches, and every body that
     /// instrumentation pushes over the cutoff. Instrumentation keeps the bodies it reads in their
-    /// order, between its helpers and its wrappers, so each body it read keeps the verdict it had: a body already over the cutoff, such as a
-    /// non-fork module's input body, stays allowed. The transform's exemption for functions with
-    /// too many values to outline is not carried: such a body that instrumentation pushes over
-    /// the cutoff counts as a breach.
+    /// order, between its helpers and its wrappers, so each body it read keeps the verdict it had:
+    /// a body already over the cutoff, such as a non-fork module's input body, stays allowed. The
+    /// transform's exemption for functions with too many values to outline is not carried: such a
+    /// body that instrumentation pushes over the cutoff counts as a breach.
     pub cutoff_breaches: u32,
     /// Input functions with a body the transform sized ([`Transformed::targets`]) over its
     /// limit in the output: one the transform could not cut under it, such as a body whose code

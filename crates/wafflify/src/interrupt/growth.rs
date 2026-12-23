@@ -35,7 +35,7 @@ impl Growth {
         let checkpoint = code::checkpoint(globals, imported_functions, options.interval).len();
         let start_gate = code::host_check(imported_functions).len() as u32;
         let entry = match options.policy {
-            Policy::Countdown => checkpoint as u32,
+            Policy::Circles | Policy::Countdown => checkpoint as u32,
             Policy::Entry => start_gate,
         };
         Growth {
