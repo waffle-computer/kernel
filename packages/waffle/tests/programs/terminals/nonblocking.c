@@ -37,6 +37,20 @@ static void shared(void) {
   puts(end_of(child));
 }
 
+/* The same on devices that never make anybody wait. */
+static void devices(void) {
+  static const char *const paths[] = {"/dev/null", "/dev/zero", "/dev/urandom"};
+  for (size_t at = 0; at < sizeof paths / sizeof *paths; at++) {
+    int fd = open(paths[at], O_RDWR), same = dup(fd), other = open(paths[at], O_RDWR);
+    set_nonblocking(same, 1);
+    printf("%s: %s, its copy: %s, another open: %s", paths[at], is_nonblocking(fd), is_nonblocking(same), is_nonblocking(other));
+    char byte;
+    printf(", read %d", (int)read(fd, &byte, 1));
+    set_nonblocking(fd, 0);
+    printf(", cleared, the copy: %s\n", is_nonblocking(same));
+  }
+}
+
 /* Setting the flag doesn't end a wait that has begun. */
 static void waits_with_it(void) {
   say("reads");
@@ -110,6 +124,6 @@ static void writes(void) {
 }
 
 int main(int count, char **args) {
-  static const struct scene scenes[] = {{"shared", shared}, {"set-late", set_late}, {"table", table}, {"writes", writes}, {0}};
+  static const struct scene scenes[] = {{"shared", shared}, {"devices", devices}, {"set-late", set_late}, {"table", table}, {"writes", writes}, {0}};
   return play(count, args, scenes);
 }

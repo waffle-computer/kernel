@@ -26,9 +26,10 @@
 
 /*
  * `AT_REST_MS`: a wait has begun by then, as a rule, where nobody can see it. `QUIET_MS`: something that shouldn't come
- * would have come by then, as a rule. No case may be wrong when it takes longer.
+ * would have come by then, as a rule. No case may be wrong when it takes longer. `TAKING_MS`: a read that takes bytes as
+ * they come has them by then, also on a busy machine.
  */
-enum { PATIENCE_MS = 10000, AT_REST_MS = 50, QUIET_MS = 100, MS_NS = 1000000 };
+enum { PATIENCE_MS = 10000, TAKING_MS = 2000, AT_REST_MS = 50, QUIET_MS = 100, MS_NS = 1000000 };
 enum { TEXT_BYTES = 1024, TEXTS = 16, LONG_TEXT = 200 };
 
 /* Each program says itself how it forks, because the build looks for that in its own text. */
@@ -286,11 +287,14 @@ static inline const char *exactly(int fd, size_t wanted) {
   return quoted(bytes, (ssize_t)count);
 }
 
-/* Types into a terminal that echoes, and goes on when a reader has had time to take it. */
+/*
+ * Types into a terminal that echoes, and goes on when a read that waits has taken it. A kernel may also leave the bytes
+ * where they are until the read has enough, so this ends after a while.
+ */
 static inline void type_echoed(const char *bytes) {
   put(master, bytes);
   exactly(master, strlen(bytes));
-  rest(AT_REST_MS);
+  for (int end = now_ms() + TAKING_MS; count_in(slave) > 0 && now_ms() < end;) rest(1);
 }
 
 /* A job reports to whoever started it in lines, and hears single bytes from there. */

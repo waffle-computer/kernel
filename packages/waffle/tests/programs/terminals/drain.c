@@ -60,11 +60,11 @@ static void sets(void) {
   say("sets");
   say(did(tcsetattr(by_master ? master : slave, how, &modes)));
 }
-/* Until the other side has nothing more. */
+/* All that the writer has for it, and whatever comes after that. */
 static void read_all(int *returns, int *ends) {
   static char bytes[4096];
   *returns = *ends = 0;
-  while (poll(&(struct pollfd){master, POLLIN, 0}, 1, QUIET_MS) > 0) {
+  while (poll(&(struct pollfd){master, POLLIN, 0}, 1, *ends < MANY ? PATIENCE_MS : QUIET_MS) > 0) {
     ssize_t count = read(master, bytes, sizeof bytes);
     if (count <= 0) break;
     for (ssize_t at = 0; at < count; at++) *(bytes[at] == '\r' ? returns : ends) += 1;

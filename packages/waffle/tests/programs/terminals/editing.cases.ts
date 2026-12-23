@@ -267,17 +267,15 @@ const cases: readonly Case[] = [
     ),
   },
   {
-    name: "a return that becomes the interrupt key",
+    name: "a return and a new line as the interrupt key",
     script: "editing mapped-interrupt; echo status $?",
     out: lines(
-      'with a new line as interrupt: "Z"; echo "^JZ"; SIGINT 1',
-      'the same with NOFLSH: "p\\n", "Z"; echo "p\\r\\n^JZ"; SIGINT 1',
+      'with a new line as interrupt: "p\\n"; echo "p\\r\\n\\r\\nZ"',
+      'the same with NOFLSH: "p\\n", "\\n"; echo "p\\r\\n\\r\\nZ"',
+      'with a return as interrupt: "Z\\n"; echo "a^MZ\\r\\n"; SIGINT 1',
       "status 0",
     ),
-    fails: {
-      linux:
-        "Linux looks for signal keys before a return becomes a new line, and docs/host-abi.md says after",
-    },
+    fails: { new: "signal keys are looked for after a return has become a new line" },
   },
   {
     name: "a quote ends when the terminal has no lines any more",

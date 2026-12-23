@@ -41,6 +41,11 @@ const cases: readonly Case[] = [
     ),
   },
   {
+    name: "a stopped writer keeps nobody else from the terminal",
+    script: "cut-write stopped-writer; echo status $?",
+    out: lines("stopped by 19", "the second one: ok", "exited with 0", "status 0"),
+  },
+  {
     name: "a stopped writer goes on after the start key and without flow keys",
     script: "stopped-output let-go; echo status $?",
     out: lines(

@@ -102,8 +102,8 @@ const cases: readonly Case[] = [
   {
     name: "an orphan can't take the foreground",
     script: "background orphan-takes; echo status $?",
-    out: lines("exited with 0", "EIO", "status 0"),
-    fails: { linux: "Linux says ENOTTY there, and docs/host-abi.md says EIO, as POSIX does" },
+    out: lines("exited with 0", "ENOTTY", "status 0"),
+    fails: { new: "tcsetpgrp of an orphan in the background says EIO" },
   },
   {
     name: "nothing but SIGSTOP stops an orphan",
@@ -296,6 +296,16 @@ const cases: readonly Case[] = [
       "the leader: /dev/tty ENXIO",
       "another terminal: ok",
       "when the leader has ended the job hears: nothing",
+      "status 0",
+    ),
+  },
+  {
+    name: "a foreground group without members stays, and a key reaches nobody",
+    script: "controlling emptied-front; echo status $?",
+    out: lines(
+      "exited with 0",
+      "still that group: 1",
+      'the key: "^C", the leader hears 0',
       "status 0",
     ),
   },

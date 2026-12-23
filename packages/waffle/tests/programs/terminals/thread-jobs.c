@@ -8,8 +8,7 @@
 
 static pid_t copy(void) { return fork(); }
 
-static atomic_int ttins, conts, goes_on;
-static pthread_t first;
+static atomic_int ttins, conts, goes_on, reading;
 static void on_ttin(int signal) { ttins++; }
 static void on_cont(int signal) { conts++; }
 static pthread_t begun(void *(*work)(void *)) {
@@ -82,15 +81,24 @@ static void stopped(void) { in_session(stopped_there); }
 /* Both read. A handler that runs in one of them ends only the read of that one. */
 static void *reads(void *none) {
   hold_in_thread(SIGCONT, SIG_UNBLOCK);
-  goes_on = 1;
+  reading = gettid();
   say(got(slave));
   return NULL;
 }
 static int other_end;
 static void *reads_other(void *none) {
-  goes_on = 1;
+  reading = gettid();
   say(got(other_end));
   return NULL;
+}
+static pthread_t begun_to_read(void *(*work)(void *)) {
+  reading = 0;
+  pthread_t thread = begun(work);
+  while (!reading) rest(1);
+  char stat[64];
+  snprintf(stat, sizeof stat, "/proc/self/task/%d/stat", (int)reading);
+  until_asleep(stat);
+  return thread;
 }
 static void two_reads(void) {
   open_pair();
@@ -102,12 +110,7 @@ static void two_reads(void) {
   open_pair();
   handle(SIGCONT, on_cont, 0);
   hold_in_thread(SIGCONT, SIG_BLOCK);
-  pthread_t one = begun(reads);
-  while (!goes_on) rest(1);
-  goes_on = 0;
-  pthread_t two = begun(reads_other);
-  while (!goes_on) rest(1);
-  rest(AT_REST_MS);
+  pthread_t one = begun_to_read(reads), two = begun_to_read(reads_other);
   pthread_kill(one, SIGCONT);
   printf("the one that takes it: %s", line_within(line[0], PATIENCE_MS));
   printf(", handler %d\n", conts);
@@ -141,6 +144,5 @@ static void parked(void) { in_session(parked_there); }
 
 int main(int count, char **args) {
   static const struct scene scenes[] = {{"deaf", deaf_thread}, {"stopped", stopped}, {"two-reads", two_reads}, {"parked", parked}, {0}};
-  first = pthread_self();
   return play(count, args, scenes);
 }

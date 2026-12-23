@@ -217,7 +217,11 @@ static void hang_up(int another) {
   open_pair();
   struct job lead = start(hears_all, SAME_GROUP), job = {0, outside[0], word[1]};
   printf("the job is %s\n", said(job));
-  rest(AT_REST_MS);
+  /* The leader gives the foreground to the job after it has started it. */
+  for (int end = now_ms() + PATIENCE_MS; now_ms() < end; rest(1)) {
+    pid_t front = tcgetpgrp(master);
+    if (front > 0 && front != lead.pid) break;
+  }
   close(master);
   master = -1;
   printf("the leader hears: %s\n", heard(lead));
@@ -233,6 +237,22 @@ static void hang_up(int another) {
 static void master_closes(void) { hang_up(0); }
 static void forgets(void) { hang_up(1); }
 
+/* The last one of the foreground group ends. The group stays in the foreground, and a key reaches nobody. */
+static volatile sig_atomic_t interrupts;
+static void on_int(int signal) { interrupts++; }
+static void leaves_at_once(void) {}
+static void emptied_there(void) {
+  handle(SIGINT, on_int, SA_RESTART);
+  struct job job = start_in_front(leaves_at_once);
+  puts(end_of(job));
+  printf("still that group: %d\n", tcgetpgrp(slave) == job.pid);
+  put(master, "\003");
+  printf("the key: %s", exactly(master, 2));
+  rest(QUIET_MS);
+  printf(", the leader hears %d\n", (int)interrupts);
+}
+static void emptied(void) { in_session(emptied_there); }
+
 /* A terminal that has hung up can't be had. */
 static void after_hang_up(void) {
   open_pair();
@@ -245,6 +265,7 @@ static void after_hang_up(void) {
 
 /* A new size is told to the foreground, once, and the same size to nobody. */
 static void size_there(void) {
+  enum { SAME = 1 };
   hold(SIGTTOU);
   struct job front = start(listens, OWN_GROUP), back = start(listens, OWN_GROUP);
   said(front);
@@ -264,7 +285,7 @@ static void size_there(void) {
     ioctl(at % 2 ? slave : master, TIOCSWINSZ, &sizes[at].size);
     ioctl(at % 2 ? master : slave, TIOCGWINSZ, &seen);
     printf("%s: %d %d %d %d", sizes[at].what, seen.ws_row, seen.ws_col, seen.ws_xpixel, seen.ws_ypixel);
-    printf(", the foreground hears %s\n", heard_within(front, QUIET_MS));
+    printf(", the foreground hears %s\n", heard_within(front, at == SAME ? QUIET_MS : PATIENCE_MS));
   }
   printf("the background hears %s\n", murmur(back));
   tell(front);
@@ -306,7 +327,7 @@ int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"acquired", acquired},       {"refused", refused}, {"of-master", of_master}, {"session-of-master", session_of_master}, {"no-group", no_group},         {"member", member},
       {"leader", leader},           {"leader-ends", leader_ends}, {"master-closes", master_closes}, {"forgets", forgets},
-      {"after-hang-up", after_hang_up}, {"size", size},   {"other-session", other_session}, {0},
+      {"emptied-front", emptied}, {"after-hang-up", after_hang_up}, {"size", size},   {"other-session", other_session}, {0},
   };
   return play(count, args, scenes);
 }

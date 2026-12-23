@@ -114,6 +114,12 @@ const cases: readonly Case[] = [
     fails: { linux: "the folder of terminals in the sandbox has another group" },
   },
   {
+    name: "/dev/ptmx and /dev/tty belong to the group tty",
+    script: "modes device-groups; echo status $?",
+    out: lines("/dev/ptmx: group 5", "/dev/tty: group 5", "status 0"),
+    fails: { linux: "the devices in the sandbox have other groups" },
+  },
+  {
     name: "chmod of a terminal by path and by descriptor",
     script: "modes changed; echo status $?",
     out: lines(

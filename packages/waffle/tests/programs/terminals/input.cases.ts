@@ -19,6 +19,16 @@ const cases: readonly Case[] = [
     ),
   },
   {
+    name: "O_NONBLOCK of a device belongs to the open file",
+    script: "nonblocking devices; echo status $?",
+    out: lines(
+      "/dev/null: nonblocking, its copy: nonblocking, another open: waits, read 0, cleared, the copy: waits",
+      "/dev/zero: nonblocking, its copy: nonblocking, another open: waits, read 1, cleared, the copy: waits",
+      "/dev/urandom: nonblocking, its copy: nonblocking, another open: waits, read 1, cleared, the copy: waits",
+      "status 0",
+    ),
+  },
+  {
     name: "a read that waits goes on waiting when O_NONBLOCK is set",
     script: "nonblocking set-late; echo status $?",
     out: lines(

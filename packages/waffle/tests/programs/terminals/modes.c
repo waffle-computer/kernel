@@ -34,6 +34,11 @@ static void group(void) {
   stat(slave_name, &there);
   printf("group %d\n", (int)there.st_gid);
 }
+static void device_groups(void) {
+  struct stat there;
+  static const char *const paths[] = {"/dev/ptmx", "/dev/tty"};
+  for (int at = 0; at < 2; at++) printf("%s: group %d\n", paths[at], stat(paths[at], &there) == 0 ? (int)there.st_gid : -1);
+}
 static void changed(void) {
   open_pair();
   show("chmod 600", did(chmod(slave_name, 0600)));
@@ -68,7 +73,7 @@ static void inner_ptmx(void) {
 
 int main(int count, char **args) {
   static const struct scene scenes[] = {
-      {"new", new_one}, {"group", group}, {"changed", changed}, {"closed", closed}, {"dev-tty", dev_tty}, {"inner-ptmx", inner_ptmx}, {0},
+      {"new", new_one}, {"group", group}, {"device-groups", device_groups}, {"changed", changed}, {"closed", closed}, {"dev-tty", dev_tty}, {"inner-ptmx", inner_ptmx}, {0},
   };
   return play(count, args, scenes);
 }

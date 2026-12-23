@@ -376,10 +376,11 @@ TABLE(flow,
   {"thrown away output keeps the echo", .modes = {.in_on = IXON}, .first = "\023a\n", .holds = 2, .flush = TCOFLUSH + 1, .typed = "\021"},
   {"a tab after the interrupt", .modes = {.in_on = IXON}, .before = "ppp", .typed = "\023abc\003\t\177Z\n"})
 
-/* A return is a new line before anybody asks for the signal keys, so it interrupts and nothing else (docs/host-abi.md). */
+/* The signal keys are looked for before a return becomes a new line, so a key that is a new line doesn't mean a return. */
 TABLE(mapped_interrupt,
   {"with a new line as interrupt", .modes = {.in_on = IXON}, .first = "\023p\n", .holds = 2, .later = {.in_on = IXANY, .keys = {KEY(VINTR, '\n')}}, .typed = "\rZ\004"},
-  {"the same with NOFLSH", .modes = {.in_on = IXON, .on = NOFLSH}, .first = "\023p\n", .holds = 2, .later = {.in_on = IXANY, .keys = {KEY(VINTR, '\n')}}, .typed = "\rZ\004", .reads = 2})
+  {"the same with NOFLSH", .modes = {.in_on = IXON, .on = NOFLSH}, .first = "\023p\n", .holds = 2, .later = {.in_on = IXANY, .keys = {KEY(VINTR, '\n')}}, .typed = "\rZ\004", .reads = 2},
+  {"with a return as interrupt", .modes = {.keys = {KEY(VINTR, '\r')}}, .typed = "a\rZ\n"})
 
 /* Leaving the lines forgets a quote, and the line comes before what is typed later. */
 static void leaves_lines(void) {
