@@ -6,6 +6,14 @@ import type { Script } from "../suites/script-cases.ts"
 
 /** These of `tests/programs/lane/ends.c` wait without another program. */
 const WAITS = ["accept", "accept-by-path", "epoll", "eventfd", "inotify"]
+/**
+ * A shell, whose kernel is in another Worker, kills all of them but one. The page ends the lanes when a killed program stays,
+ * and then that one would end with 137 too.
+ */
+export const KILLED_FROM_OUTSIDE: Script = [
+  `ends wait epoll & kept=$!; for what in ${WAITS.join(" ")}; do ends wait $what & all="$all $!"; done; sleep 0.5; kill -9 $all; for one in $all $kept; do [ $one = $kept ] && kill $one; wait $one; echo $?; done; rm socket`,
+  "137\n".repeat(WAITS.length).concat("143\n"),
+]
 /** Long enough for all of them to wait. Those that don't yet are ended too. */
 const REST_MS = 500
 const OVER_WITHIN_MS = 10_000

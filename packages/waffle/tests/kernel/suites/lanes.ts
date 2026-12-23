@@ -13,7 +13,7 @@ import {
 import type { ScriptCase } from "../../programs/case.ts"
 import { programsOf } from "../hosts/machine.ts"
 import { measureCosts } from "../lane/costs.ts"
-import { endWorkers } from "../lane/worker-ends.ts"
+import { endWorkers, KILLED_FROM_OUTSIDE } from "../lane/worker-ends.ts"
 import { cPrograms, findCases } from "../runner/areas.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
@@ -67,11 +67,19 @@ const PARTS: Readonly<Record<string, Part>> = {
 /** The cases of `AREA`, where every program has a lane, and so has whatever it starts. */
 async function programsPart(): Promise<Part> {
   const cases = await findCases([`${AREA}/`])
-  const scripts = cases.map(({ each }): Script => {
+  const withPath = ([script, out, status]: Script): Script => [
+    `PATH=${programsOf(AREA)}:$PATH; ${script}`,
+    out,
+    status,
+  ]
+  const scripts = cases.map(({ each }) => {
     const { script, out, status } = each as ScriptCase
-    return [`PATH=${programsOf(AREA)}:$PATH; ${script}`, out, status]
+    return withPath([script, out, status])
   })
-  return { lanes: cPrograms(cases).map(({ name }) => name), groups: { [AREA]: scripts } }
+  return {
+    lanes: cPrograms(cases).map(({ name }) => name),
+    groups: { [AREA]: scripts, killed: [withPath(KILLED_FROM_OUTSIDE)] },
+  }
 }
 
 const suite: Suite = {
