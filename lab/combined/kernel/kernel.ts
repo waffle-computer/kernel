@@ -1328,7 +1328,10 @@ export class Kernel {
     this.set(pending, words[pending]! | bit)
     // A process changes its own mask without the lock, and then looks at what waits. One of us sees the other.
     Atomics.or(words, pending, 0)
-    this.settle(row)
+    if (pending !== home + P.Shared) return this.settle(row)
+    // Any thread may have let it in just now. While all hold it back, one may still wait for it, as in `sigwait`.
+    for (let thread = words[row + P.Home]!; thread !== NONE; thread = this.nextThread(thread)) this.settle(rowOf(thread))
+    if (Atomics.load(words, row + P.Blocked) & bit) this.wakeThreads(words[row + P.Home]!)
   }
   /** What the system does with signals that nobody handles: they end the process, or stop it. */
   private actLocked(home: number, signals: number): void {
