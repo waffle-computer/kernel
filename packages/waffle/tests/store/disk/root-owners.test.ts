@@ -88,7 +88,7 @@ class Turns {
 
   private root(from: Uint8Array, options: { at: number }): number {
     const { file } = this
-    const old = file.data.slice(options.at, options.at + from.length)
+    const old = file.bytesAt(options.at, from.length)
     const isTorn = this.tears > 0 && this.wellBefore-- <= 0
     const length = isTorn ? this.end() : from.length
     if (from.subarray(0, length).some((byte, i) => byte !== old[i])) this.changes++
@@ -101,7 +101,7 @@ class Turns {
   }
 
   private note(at: number, wanted: Uint8Array, before: Uint8Array): void {
-    const now = this.file.data.subarray(at, at + wanted.length)
+    const now = this.file.bytesAt(at, wanted.length)
     if (now.every((byte, i) => byte === wanted[i])) this.parts.delete(at)
     else if (now.some((byte, i) => byte !== before[i])) this.parts.add(at)
   }

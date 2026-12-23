@@ -450,12 +450,18 @@ function busyWithTrees(start?: MemoryFile): Recorder {
   }
   return file
 }
-/** The disk after a power cut at every flush, with each choice of the last ones that did not arrive. */
+/** The disk after a power cut at every flush, with each choice of the last ones that did not arrive. Each only once. */
 function* cutsOf(file: Recorder): Generator<MemoryFile> {
+  const seen = new Set<string>()
   for (let last = 0; last < file.steps.length; last++) {
     for (let missing = 0; missing < 1 << (APART + 1); missing++) {
       if (missing >> (last + 1) !== 0) break
-      yield file.after((step) => step <= last && (missing & (1 << (last - step))) === 0)
+      const arrives = (step: number): boolean =>
+        step <= last && (missing & (1 << (last - step))) === 0
+      const arrived = file.steps.flatMap((writes, i) => (writes.length > 0 && arrives(i) ? i : []))
+      if (seen.has(arrived.join())) continue
+      seen.add(arrived.join())
+      yield file.after(arrives)
     }
   }
 }

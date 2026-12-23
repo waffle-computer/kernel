@@ -1,4 +1,4 @@
-/** Every call of main has a place in the new runtime, or is on the list of those that go. */
+/** Every call of today's runtime has a place in the new one, or is on the list of those that go. */
 import { afterAll, expect, test } from "bun:test"
 import type { Runtime, RuntimeFilesystem, RuntimeOptions } from "../../../../runtime.ts"
 import * as entry from "../../../../kernel/page/api/index.ts"
@@ -21,7 +21,7 @@ const { runtime } = makeRuntime({})
 const { filesystem, mounts, programs, sharedMemory } = runtime
 afterAll(() => runtime.dispose())
 
-test("no call of main is forgotten", () => {
+test("no call of today's runtime is forgotten", () => {
   expect(isNoneForgotten).toBe(true)
 })
 const later: Record<string, () => unknown> = {

@@ -11,8 +11,7 @@ export class Recorder extends MemoryFile {
   /** The writes of each flush, and at the end those that no flush has covered. */
   readonly steps: Write[][] = [[]]
   constructor(readonly start = new MemoryFile()) {
-    super()
-    this.data = start.data.slice()
+    super(start)
   }
   override write(from: Uint8Array, options: { at: number }): number {
     this.steps.at(-1)!.push({ at: options.at, bytes: from.slice() })
@@ -24,14 +23,13 @@ export class Recorder extends MemoryFile {
   }
   /** The disk after a power cut, with the writes that `arrives` says. The file's length is always there. */
   after(arrives: (step: number, write: Write) => boolean): MemoryFile {
-    const file = new MemoryFile()
-    file.data = new Uint8Array(this.data.length)
-    file.data.set(this.start.data.subarray(0, file.data.length))
+    const file = new MemoryFile(this.start)
+    file.truncate(this.getSize())
     for (const [step, writes] of this.steps.entries()) {
       for (const write of writes)
-        if (arrives(step, write) && write.at < file.data.length)
-          file.data.set(write.bytes, write.at)
+        if (arrives(step, write) && write.at < file.getSize()) file.write(write.bytes, write)
     }
+    file.flush()
     return file
   }
 }

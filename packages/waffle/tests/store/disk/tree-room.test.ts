@@ -63,7 +63,7 @@ test.each([1, 2, 3])(
     expect(disk.commit()).toBe(0)
     while (disk.step());
     // From here on the file may not grow by more than this.
-    file.limit = file.data.length + SEGMENT
+    file.limit = file.getSize() + SEGMENT
     const trees = disk.checkpoints
     let refused = 0
     let growing = FILES
@@ -149,7 +149,7 @@ function fullVolume(): { file: MemoryFile } & ReturnType<typeof mounted> {
   const h = store.open(ROOT_INO, "/a", NEW, 0o644)
   expect(store.write(h, new Uint8Array(PAGE).fill(7), 0)).toBe(PAGE)
   expect(disk.commit()).toBe(0)
-  file.limit = file.data.length
+  file.limit = file.getSize()
   return { file, store, disk }
 }
 function renameAndSave({ store, disk }: ReturnType<typeof mounted>, turn: number): void {
@@ -158,7 +158,7 @@ function renameAndSave({ store, disk }: ReturnType<typeof mounted>, turn: number
 }
 /** After an even number of renames, whatever a crash loses of what was not flushed. */
 function expectWhole(file: MemoryFile): void {
-  expect(file.data.length).toBe(file.limit)
+  expect(file.getSize()).toBe(file.limit)
   const after = mounted(file.crashed(() => false))
   expect(checkDisk(after.store, after.disk)).toEqual([])
   const again = after.store.open(ROOT_INO, "/a", OpenFlag.READ, 0)

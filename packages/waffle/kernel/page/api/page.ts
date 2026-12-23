@@ -34,7 +34,7 @@ export interface Page {
   readonly ending: Ending
 }
 
-/** Calls of main's runtime that go with the old kernel, or that the owner may let go. See "What goes" in the design. */
+/** Calls of today's runtime that this one doesn't have. */
 export type GoneCall =
   | "createViewPort"
   | "hostIdentity"

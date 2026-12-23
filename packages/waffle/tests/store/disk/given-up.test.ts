@@ -135,9 +135,7 @@ function gaveUp(
 }
 /** Which of the blocks hold only this value. */
 const holding = (file: MemoryFile, blocks: number[], value: number): number[] =>
-  blocks.filter((block) =>
-    file.data.subarray(block * PAGE, (block + 1) * PAGE).every((b) => b === value),
-  )
+  blocks.filter((block) => file.bytesAt(block * PAGE, PAGE).every((b) => b === value))
 
 /** So many flushes without a new commit that nothing is held back any more. */
 function flushes({ disk }: Volume): void {

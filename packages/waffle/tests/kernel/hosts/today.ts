@@ -1,4 +1,4 @@
-/** Main's runtime of today. It is the same in Bun and in a page, but for where its Workers and the programs come from. */
+/** Today's runtime. It is the same in Bun and in a page, but for where its Workers and the programs come from. */
 import {
   createRuntime,
   type PreparedReceipt,
