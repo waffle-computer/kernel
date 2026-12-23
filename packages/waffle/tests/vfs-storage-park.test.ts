@@ -1312,7 +1312,7 @@ const moments = Object.values(Moment)
 /** A kernel Worker that opens its volume and runs `act` around its answer to `init`. */
 function interruptedKernel(
   moment: Moment,
-  act: (kernel: InstanceType<typeof defaultKernel>) => void,
+  act: (kernel: InstanceType<typeof defaultKernel>) => unknown,
 ) {
   return class extends defaultKernel {
     private init: number | undefined
@@ -1332,11 +1332,12 @@ function interruptedKernel(
   }
 }
 
-test.each(moments)("a kernel that dies %s fails the open", async (moment) => {
+const dies = (kernel: InstanceType<typeof defaultKernel>) =>
+  kernel.onerror?.(new ErrorEvent("error", { message: "kernel died" }))
+
+test("a kernel that dies before its answer fails the open", async () => {
   const storage = withBrowserStorage()
-  const Kernel = interruptedKernel(moment, (kernel) =>
-    kernel.onerror?.(new ErrorEvent("error", { message: "kernel died" })),
-  )
+  const Kernel = interruptedKernel(Moment.BEFORE, dies)
   const { fs, stages, states } = openObserved("park-dead-kernel", Kernel)
   const losses: OwnerLoss[] = []
   fs.onOwnershipLost = (loss) => losses.push(loss)
@@ -1349,6 +1350,33 @@ test.each(moments)("a kernel that dies %s fails the open", async (moment) => {
   expect(stages).not.toContain(RuntimeStartupStage.Ready)
   expect(losses.map(({ reason }) => reason)).toEqual([OwnerLossReason.Fault])
   await fs.dispose().catch(() => {})
+  expect(diskLocksHeld(storage)).toEqual([])
+})
+
+// The page takes a few microtasks from the kernel's answer to `ready`. A death in any of them has
+// to fail the open; one after them loses storage that did open.
+test("a kernel that dies behind its answer never reports ready once it has failed", async () => {
+  const storage = withBrowserStorage()
+  const outcomes: string[] = []
+  for (let hops = 0; hops < 12; hops++) {
+    const Kernel = interruptedKernel(Moment.BEHIND, async (kernel) => {
+      for (let hop = 0; hop < hops; hop++) await undefined
+      dies(kernel)
+    })
+    const { fs, states } = openObserved(`park-dead-behind-${hops}`, Kernel)
+    const opened = await fs.ready().then(
+      () => true,
+      () => false,
+    )
+    await settle()
+    expect(fs.state.status).toBe("failed")
+    expect(states[0], `death after ${hops} microtasks`).toBe(opened ? "ready" : "failed")
+    expect(states.lastIndexOf("ready")).toBe(opened ? 0 : -1)
+    outcomes.push(states[0]!)
+    await fs.dispose().catch(() => {})
+  }
+  // Deaths on both sides of `ready`, so the ones between them were tried too.
+  expect(new Set(outcomes)).toEqual(new Set(["failed", "ready"]))
   expect(diskLocksHeld(storage)).toEqual([])
 })
 
