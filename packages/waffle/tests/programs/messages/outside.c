@@ -109,20 +109,22 @@ static void never_bound(void) {
     printf(", %s\n", next_of(client));
   }
 }
-/* The same number in both families: two sockets that have nothing to do with each other. */
-static int bound_beside(const char *host, int port) {
-  int fd = socket_of(address(host, port).any.sa_family, SOCK_DGRAM);
-  if (bind_to(fd, address(host, port)) == 0) return fd;
-  if (errno != EADDRINUSE) give_up("bind");
-  close(fd);
-  return -1;
+/* Two sockets with the same number, one in each family. Somebody else may have it in one of them, so it takes a few tries. */
+enum { TRIES = 20 };
+static void with_one_number(int *four, int *six) {
+  for (int at = 0; at < TRIES; at++) {
+    *four = bound(SOCK_DGRAM, address("127.0.0.1", 0));
+    *six = socket_of(AF_INET6, SOCK_DGRAM);
+    if (bind_to(*six, address("::1", port_of(*four))) == 0) return;
+    if (errno != EADDRINUSE) break;
+    close(*four);
+    close(*six);
+  }
+  give_up("one port in both families");
 }
 static void only_the_peer(void) {
   int four, six;
-  do {
-    four = bound(SOCK_DGRAM, address("127.0.0.1", 0));
-    six = bound_beside("::1", port_of(four));
-  } while (six < 0);
+  with_one_number(&four, &six);
   int all = bound(SOCK_DGRAM, address("::", 0));
   must(connect_to(all, address("::ffff:127.0.0.1", port_of(four))), "connect");
   must(send_to(six, "6", address("::1", port_of(all))), "sendto");
