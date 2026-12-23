@@ -4,6 +4,7 @@
  * Worker wakes. So everything here that sleeps does it with a large heap, just after it has made a lot of garbage.
  */
 import { join } from "node:path"
+import { untilObserved } from "../../../testing/page-wait.ts"
 import { kernelGuests } from "../runner/kernel-guests.ts"
 import { KernelPage } from "../runner/kernel-page.ts"
 import { When } from "../runner/names.ts"
@@ -15,16 +16,23 @@ import type { TestRun } from "../runner/test-run.ts"
 const LIMIT_MS = 120_000
 /** A Worker sleeps for a second at the most before it looks again. The rest is for a slow computer. */
 const LONGEST_PAUSE_MS = 5000
+const ASLEEP_MS = 30_000
 /** Only in some rounds a Worker falls asleep at the wrong moment. */
 const ROUNDS = 8
 const SLEEPERS = 3
 const JAVASCRIPT = "text/javascript"
 
-/** Goes before the script of a Worker, so that what sleeps there finds this `Atomics.wait`. */
+/** Says that a Worker has made its garbage and now goes to sleep. */
+const ASLEEP = "asleep"
+/**
+ * Goes before the script of a Worker, so that what sleeps there finds this `Atomics.wait`. One that has nothing to do
+ * for a moment makes its garbage, and then sleeps for as long as it wanted.
+ */
 const HEAVY = `
 {
-  const LIVE = 1_000_000, AT_ONCE = 200_000, LEAST_MS = 50, RANDOM_MS = 400, AGAIN_MS = 1000
+  const LIVE = 1_000_000, AT_ONCE = 200_000, LEAST_MS = 50, RANDOM_MS = 400, AGAIN_MS = 1000, IDLE_MS = 40
   const { wait } = Atomics
+  const asleep = new BroadcastChannel(${JSON.stringify(ASLEEP)})
   let live, due = 0
   // One long list, because a collector can't share the marking of it among threads.
   const makeGarbage = () => {
@@ -36,8 +44,14 @@ const HEAVY = `
       if (garbage.length > AT_ONCE) garbage = []
     }
     due = performance.now() + AGAIN_MS
+    asleep.postMessage(0)
   }
-  Atomics.wait = (...args) => (makeGarbage(), wait.apply(Atomics, args))
+  Atomics.wait = (words, at, expected, ms = Infinity) => {
+    const result = wait.call(Atomics, words, at, expected, Math.min(ms, IDLE_MS))
+    if (result !== "timed-out" || !(ms > IDLE_MS)) return result
+    makeGarbage()
+    return wait.call(Atomics, words, at, expected, ms - IDLE_MS)
+  }
   WAITS_FOR_EVENTS
 }
 `
@@ -53,6 +67,8 @@ interface Sleeper {
   readonly script: string
   /** What wakes them in each round, so that they fall asleep again. */
   readonly wakes: string
+  /** How many Workers do. */
+  readonly count: number
   readonly isAsleepInEvents?: boolean
 }
 /** Some of these programs, in place of those of the last round. */
@@ -64,23 +80,33 @@ const CASES: Readonly<Record<string, Sleeper>> = {
     scripts: ["/worker.js"],
     script: many("clock"),
     wakes: ":",
+    count: 1,
     isAsleepInEvents: true,
   },
   "programs behind lanes": {
     scripts: ["/runner.js"],
     script: many("clock-lane"),
     wakes: many("clock-lane"),
+    count: SLEEPERS,
   },
   "the Worker that answers lanes": {
     scripts: ["/lane-worker.js"],
     script: ":",
     wakes: "clock-lane says > /dev/null",
+    count: 1,
   },
   "the disk Worker": {
     scripts: ["/disk-worker.js"],
     script: ":",
     wakes: "echo more >> /work/file; sync",
+    count: 1,
   },
+}
+/** Runs in the page: counts from now on how many Workers fell asleep. */
+function count(channel: string): void {
+  const page = globalThis as { asleep?: number }
+  if (page.asleep === undefined) new BroadcastChannel(channel).onmessage = () => void page.asleep!++
+  page.asleep = 0
 }
 interface Measured {
   readonly longest: number
@@ -130,7 +156,14 @@ async function sleepers(run: TestRun): Promise<void> {
       })
       await page.sh(sleeper.script)
       for (let round = 0; round < ROUNDS; round++) {
+        await page.tab.evaluate(count, ASLEEP)
         await page.sh(sleeper.wakes)
+        const isAsleep = (): Promise<boolean> =>
+          page.tab.evaluate(
+            (least) => (globalThis as { asleep?: number }).asleep! >= least,
+            sleeper.count,
+          )
+        await untilObserved(isAsleep, "all to fall asleep", ASLEEP_MS)
         const measured = await page.tab.evaluate(collect, undefined)
         longest = Math.max(longest, measured.longest)
       }

@@ -28,8 +28,8 @@ test("a Worker whose clock is wrong gets the page's", async () => {
   expect(told.wall).toBeLessThan(Date.now() + DATE_MS)
 })
 test("a program that asks without an end does not hold the page up", async () => {
-  const greedy = start("./greedy-clock.ts")
-  // The page answers this message for as long as it means to, and gets to the timer only after that.
-  await new Promise((resolve) => greedy.addEventListener("message", resolve, { once: true }))
-  await new Promise((resolve) => setTimeout(resolve, 1))
+  const answers = await new Promise<number>((resolve) => {
+    start("./greedy-clock.ts").onmessage = ({ data }) => resolve(data)
+  })
+  expect(answers).toBeGreaterThan(0)
 })

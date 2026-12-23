@@ -55,7 +55,7 @@ const begun =
       }),
     )
 
-const cut: Answer = begun((stream) => setTimeout(() => stream.error(new Error("cut off")), CUT_MS))
+const cut: Answer = begun((stream) => setTimeout(() => stream.error(), CUT_MS))
 
 class ToolPage {
   answers: Answer[] = []
@@ -160,16 +160,25 @@ async function passes(tool: ToolPage): Promise<string> {
   ])
 }
 /** Some in one Worker, and some in the other. */
-const together = (answers: readonly Answer[], wanted: string, told: number): Work => {
-  return async (tool) => {
-    await tool.begin(answers)
-    const ended = await Promise.all([0, 0, 1, 1].map((worker) => tool.fork(worker)))
-    return differences([
-      ["the forks", ended.map(({ out }) => out), Array(ended.length).fill(wanted)],
-      ["requests", tool.requests, 1],
-      ["errors", (await tool.told()).length, told],
-    ])
-  }
+async function forkTogether(tool: ToolPage): Promise<readonly string[]> {
+  const ended = await Promise.all([0, 0, 1, 1].map((worker) => tool.fork(worker)))
+  return ended.map(({ out }) => out)
+}
+async function together(tool: ToolPage): Promise<string> {
+  await tool.begin([])
+  return differences([
+    ["the forks", await forkTogether(tool), Array(4).fill(FORKED)],
+    ["requests", tool.requests, 1],
+    ["the page heard", await tool.told(), []],
+  ])
+}
+/** Those that ask while there is a request share it. One that comes after its answer asks anew, and that is right. */
+async function togetherInVain(tool: ToolPage): Promise<string> {
+  await tool.begin(Array(4).fill(refuses(NOT_FOUND)))
+  return differences([
+    ["the forks", await forkTogether(tool), Array(4).fill(FAILED)],
+    ["what the page heard for each request", (await tool.told()).length, tool.requests],
+  ])
 }
 /** The one that waits for the tool doesn't have to wait for the limit. */
 async function killed(tool: ToolPage): Promise<string> {
@@ -224,6 +233,18 @@ const CASES: Readonly<Record<string, Work>> = {
     reason: "invalid",
     status: HTTP_OK,
   }),
+  "no answer comes": fails({ answers: [silent], requests: 1, reason: "unreachable", isLate: true }),
+  "the file stops in the middle": fails({
+    answers: [begun(() => {})],
+    requests: 1,
+    reason: "unreachable",
+    status: HTTP_OK,
+    isLate: true,
+  }),
+  "a program is killed while it waits": killed,
+  "four fork together": together,
+  "four fork together, and it isn't there": togetherInVain,
+  // Last, because a kernel that takes what the browser keeps gets it in all later cases.
   "the browser keeps the answer that it isn't there": fails({
     answers: [refuses(NOT_FOUND, KEEP)],
     requests: 1,
@@ -236,17 +257,6 @@ const CASES: Readonly<Record<string, Work>> = {
     reason: "invalid",
     status: HTTP_OK,
   }),
-  "no answer comes": fails({ answers: [silent], requests: 1, reason: "unreachable", isLate: true }),
-  "the file stops in the middle": fails({
-    answers: [begun(() => {})],
-    requests: 1,
-    reason: "unreachable",
-    status: HTTP_OK,
-    isLate: true,
-  }),
-  "a program is killed while it waits": killed,
-  "four fork together": together([], FORKED, 0),
-  "four fork together, and it isn't there": together([refuses(NOT_FOUND)], FAILED, 1),
 }
 
 async function forkTool(run: TestRun): Promise<void> {

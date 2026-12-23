@@ -128,19 +128,19 @@ async function inTurn(clocks: Clocks): Promise<string> {
   }
   return wrong.join("\n")
 }
+/** The Worker that a program begins in, that program, and the one that it becomes in another Worker. */
+const MOVES = [Place.First, Place.Second].flatMap((place) => [
+  [place, "clock", "clock-lane"] as const,
+  [place, "clock-lane", "clock"] as const,
+])
 /** A time that goes through a pipe from one Worker to the other. */
 async function handed(clocks: Clocks): Promise<string> {
   const wrong: string[] = []
-  const pairs = [
-    ["clock", "clock-lane"],
-    ["clock-lane", "clock"],
-  ] as const
-  for (const place of [Place.First, Place.Second])
-    for (const [from, to] of pairs) {
-      const least = Number(await clocks.output(`${from} sends ${SENT} | ${to} receives`, place))
-      if (!isBetween(least / 1000, -CLOSE_MS, 4))
-        wrong.push(shown(`${place}: ${from} to ${to}`, least / 1000, -CLOSE_MS, 4))
-    }
+  for (const [place, from, to] of MOVES) {
+    const least = Number(await clocks.output(`${from} sends ${SENT} | ${to} receives`, place))
+    if (!isBetween(least / 1000, -CLOSE_MS, 4))
+      wrong.push(shown(`${place}: ${from} to ${to}`, least / 1000, -CLOSE_MS, 4))
+  }
   return wrong.join("\n")
 }
 /** Asks for some lateness in microseconds, and says so when it isn't one. */
@@ -156,19 +156,15 @@ async function lasts(clocks: Clocks, what: string, script: () => Promise<unknown
   const ms = (await clocks.here()).shared - before.shared
   return isBetween(ms, TIMER_MS, LATE_MS) ? [] : [shown(what, ms, TIMER_MS, LATE_MS)]
 }
-/** A timer that one program sets and another one waits for, which runs in another Worker. */
+/** A timer that one program sets and another one waits for. */
 async function timers(clocks: Clocks): Promise<string> {
   const wrong: string[] = []
-  const pairs = [
-    ["clock", "clock-lane"],
-    ["clock-lane", "clock"],
-  ] as const
   for (const clock of CLOCKS)
     for (const isAbsolute of [0, 1])
-      for (const [from, to] of pairs) {
+      for (const [place, from, to] of MOVES) {
         const script = `${from} sets ${clock} ${isAbsolute} ${TIMER_MS} /usr/bin/${to}`
-        const lasted = await lasts(clocks, script, async () =>
-          wrong.push(...(await late(clocks, script))),
+        const lasted = await lasts(clocks, `${place}: ${script}`, async () =>
+          wrong.push(...(await late(clocks, script, place))),
         )
         wrong.push(...lasted)
       }
@@ -184,10 +180,15 @@ async function sleeps(clocks: Clocks): Promise<string> {
 }
 /** An alarm goes on when its program becomes another one, also in another Worker. */
 async function alarms(clocks: Clocks): Promise<string> {
-  const wrong = await lasts(clocks, "ms until the alarm", async () => {
-    const { status } = await clocks.sh(`clock alarms ${TIMER_MS} /usr/bin/clock-lane`)
-    if (status !== ALARMED) throw new Error(`status ${status}`)
-  })
+  const wrong: string[] = []
+  for (const [place, from, to] of MOVES) {
+    const script = `${from} alarms ${TIMER_MS} /usr/bin/${to}`
+    const lasted = await lasts(clocks, `${place}: ${script}`, async () => {
+      const { status } = await clocks.sh(script, place)
+      if (status !== ALARMED) wrong.push(`${place}: ${script}: status ${status}`)
+    })
+    wrong.push(...lasted)
+  }
   return wrong.join("\n")
 }
 /** Somebody sets the computer's clock. `date` follows it, and nothing else does. */
