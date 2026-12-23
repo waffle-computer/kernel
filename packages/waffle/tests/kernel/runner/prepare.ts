@@ -17,14 +17,16 @@ export async function prepare(
   folder: string,
 ): Promise<void> {
   const inBrowsers = jobs.filter(({ engine }) => isBrowser(engine))
-  const sites = new Set(inBrowsers.map(({ suite, kernel }) => SUITES[suite]!.site(kernel)))
+  const sites = new Set(
+    inBrowsers.flatMap(({ suite, kernel }) => SUITES[suite]!.site?.(kernel) ?? []),
+  )
   const guests = await guestsOf(jobs, wanted)
   const onLinux = jobs.filter(({ engine }) => engine === Engine.Linux)
   const onKernels = Object.values(Kernel).map((kernel) => ({
     kernel,
     own: jobs.filter((job) => job.engine !== Engine.Linux && job.kernel === kernel),
   }))
-  const modules = modulesForPages()
+  const modules = sites.size > 0 ? modulesForPages() : undefined
   await Promise.all([
     ...Array.from(sites, (site) =>
       buildSite(site, planned.site(folder, site), { isChecked: true, modules }),
