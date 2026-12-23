@@ -30,25 +30,25 @@ import { ProcessErrno, ProcessError, Signal, checkedSignal } from "./types.ts"
  * which returns any default action it claims; only SIGKILL and the explicit `default_signal`
  * import end a process without it. Every other change goes through `updateCell`, which claims
  * nothing. */
-export const SignalDisposition = objectFreeze({ DEFAULT: 0, IGNORE: 1, HANDLE: 2 })
-export const SIGNAL_PENDING = 4
-export const SIGNAL_BLOCKED = 8
+const SignalDisposition = objectFreeze({ DEFAULT: 0, IGNORE: 1, HANDLE: 2 })
+const SIGNAL_PENDING = 4
+const SIGNAL_BLOCKED = 8
 /** Set by `confirmDirectoryProcess` before `confirmed = 1` so no publication CAS can match after exit confirmation or collection. */
-export const SIGNAL_SEALED = 16
+const SIGNAL_SEALED = 16
 /** The process owner holds this pending signal's siginfo, for the process or its main thread alone
  * (distinct from `SIGNAL_PENDING`, whose siginfo the cell itself implies). Only the owner's store
  * writes it (`PendingSignals`): a change that delivers or discards the signal reports it, and the
  * bit goes once the owner has dropped the records. */
-export const SIGNAL_QUEUED_PENDING = 32
+const SIGNAL_QUEUED_PENDING = 32
 /** Exec bars handler claims without closing the cell to new publications. */
 const SIGNAL_CLAIM_FENCED = 64
 /** ProcessOwner bars consuming a pre-published exit `SIGCHLD` before `confirmed = 1`. */
 const SIGNAL_CONFIRM_FENCED = 128
 const SIGNAL_DISPOSITION_PRESERVED =
   SIGNAL_BLOCKED | SIGNAL_QUEUED_PENDING | SIGNAL_CLAIM_FENCED | SIGNAL_CONFIRM_FENCED
-export const SIGNAL_ANY_PENDING = SIGNAL_PENDING | SIGNAL_QUEUED_PENDING
+const SIGNAL_ANY_PENDING = SIGNAL_PENDING | SIGNAL_QUEUED_PENDING
 const DISPOSITION_MASK = 3
-export function stopsByDefault(signal: number): boolean {
+function stopsByDefault(signal: number): boolean {
   return (
     signal === Signal.SIGSTOP ||
     signal === Signal.SIGTSTP ||
@@ -57,7 +57,7 @@ export function stopsByDefault(signal: number): boolean {
   )
 }
 /** For a validated signal number, only KILL and STOP bypass the action table. */
-export function isCatchableSignal(signal: number): boolean {
+function isCatchableSignal(signal: number): boolean {
   return signal !== Signal.SIGKILL && signal !== Signal.SIGSTOP
 }
 /** 32 and 33 own no signal; mask scans skip them. */
@@ -65,11 +65,11 @@ function signalCell(signal: number): boolean {
   return signal !== 32 && signal !== 33
 }
 /** The bit `signal` takes in a 64-bit signal set (bit `signal - 1`). */
-export function signalBit(signal: number): bigint {
+function signalBit(signal: number): bigint {
   return 1n << BigIntConstructor(signal - 1)
 }
 /** The signal a set's lowest bit names, or 0 for the empty set. */
-export function lowestSignal(set: bigint): number {
+function lowestSignal(set: bigint): number {
   if (set === 0n) return 0
   let signal = 1
   while ((set & signalBit(signal)) === 0n) signal++
@@ -86,7 +86,7 @@ const SYNCHRONOUS_MASK =
   signalBit(Signal.SIGSYS)
 
 /** Linux takes the lowest synchronous signal if present, otherwise the lowest signal. */
-export function nextDefaultSignal(set: bigint): number {
+function nextDefaultSignal(set: bigint): number {
   if (set === 0n) return 0
   return lowestSignal(set & SYNCHRONOUS_MASK || set)
 }
@@ -107,7 +107,7 @@ export function createSignalState(source?: ControlCells | SharedArrayBuffer): Co
     throw new TypeError(`signal state must be ${SIGNAL_STATE_WORDS} shared int32 cells`)
   return state
 }
-export function checkedSignalNumber(signal: number): number {
+function checkedSignalNumber(signal: number): number {
   return checkedSignal(signal)
 }
 /** Unchecked: `signal` names a cell. Ignore-default and stop-default signals never terminate. */
@@ -200,7 +200,7 @@ const SCANNING = -1
 const REPUBLISHED = -2
 
 /** Arm a vacant hint, or tell a concurrent scan it can no longer clear the word. */
-export function armSignalHint(interrupt: ControlCells, signal: number): void {
+function armSignalHint(interrupt: ControlCells, signal: number): void {
   while (controlCas(interrupt, 0, NO_SIGNAL, signal) === SCANNING) {
     if (controlCas(interrupt, 0, SCANNING, REPUBLISHED) === SCANNING) return
   }
@@ -217,7 +217,7 @@ function releaseHint(state: ControlCells, signal: number, interrupt: ControlCell
 }
 
 /** Only a nonempty hint calls for a second look at the pending cells and the fatal outcome. */
-export function retireSignalHint(state: ControlCells, interrupt: ControlCells): boolean {
+function retireSignalHint(state: ControlCells, interrupt: ControlCells): boolean {
   const hint = controlLoad(interrupt, 0)
   if (hint === NO_SIGNAL) return false
   if (hint > NO_SIGNAL) releaseHint(state, hint, interrupt)
@@ -428,7 +428,7 @@ export function takeSignal(state: ControlCells, interrupt?: ControlCells): numbe
   return takeSignalWithInfo(state, interrupt).signal
 }
 /** Where to finish a claim: in the cell, or on the owner when a queued delivery may take priority. */
-export const PendingSource = objectFreeze({ STANDARD: "standard", QUEUED: "queued" } as const)
+const PendingSource = objectFreeze({ STANDARD: "standard", QUEUED: "queued" } as const)
 export type PendingSource = (typeof PendingSource)[keyof typeof PendingSource]
 export interface ClaimedSignal {
   readonly signal: number
@@ -442,7 +442,7 @@ export interface ClaimedSignal {
  * A managed main image defers a collision to the owner. Only the owner knows whether a
  * queued record belongs to the main thread and must precede the standard delivery.
  */
-export function takeSignalWithInfo(
+function takeSignalWithInfo(
   state: ControlCells,
   interrupt?: ControlCells,
   sigchldInfo?: BigInt64Array,
@@ -464,20 +464,20 @@ const WAITABLE_EXCLUDED_MASK = SIGNAL_SEALED | SIGNAL_CLAIM_FENCED | SIGNAL_CONF
 const TAGGED_DELIVERABLE_STATE_MASK = BigInt(DELIVERABLE_STATE_MASK)
 const TAGGED_HANDLE = BigInt(SignalDisposition.HANDLE)
 const TAGGED_ANY_PENDING = BigInt(SIGNAL_ANY_PENDING)
-export function isDeliverableCell(cell: number): boolean {
+function isDeliverableCell(cell: number): boolean {
   return (
     (cell & DELIVERABLE_STATE_MASK) === SignalDisposition.HANDLE &&
     (cell & SIGNAL_ANY_PENDING) !== 0
   )
 }
 /** Whether one signal state cell holds a waitable pending signal (standard or queued). */
-export function isWaitablePendingCell(cell: number): boolean {
+function isWaitablePendingCell(cell: number): boolean {
   return (cell & WAITABLE_EXCLUDED_MASK) === 0 && (cell & SIGNAL_ANY_PENDING) !== 0
 }
 /** The checked scans' predicate, without per-cell validity and identity decoding. Loads are
  * full-width atomics like every writer's CAS. Validity is checked again after the pass, so a
  * collection during it fails as the checked read would instead of reading as "none". */
-export function mayHoldPendingSignal(state: ControlCells): boolean {
+function mayHoldPendingSignal(state: ControlCells): boolean {
   if (isInstance(state, TaggedCells)) return mayHoldTaggedPendingSignal(state)
   for (let signal = 1; signal <= 64; signal++)
     if (isDeliverableCell(atomicsLoad(state, signal))) return true
@@ -535,7 +535,7 @@ function takePendingSignalWithInfo(
  * Take one eligible signal. A managed main claim leaves both bits intact for the owner
  * when they collide. Shared-only claims take the standard bit before queued records.
  */
-export function takePendingSignalAt(
+function takePendingSignalAt(
   state: ControlCells,
   signal: number,
   interrupt: ControlCells | undefined,

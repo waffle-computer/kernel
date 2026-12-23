@@ -23,7 +23,7 @@ import {
   WasmImportModule,
   WasmValType,
 } from "../packages/waffle/memory/wasm-format.ts"
-import { guestModule } from "../packages/waffle/tests/threads-guest-module.ts"
+import { guestModule } from "./threads-guest-module.ts"
 import { cappedWasiFixture } from "./wasi-artifact-fixture.ts"
 import {
   loadWafflifyPreparation,

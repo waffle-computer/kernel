@@ -15,9 +15,10 @@
 //   the resolved entry dispatch method; senders are
 //   arguments whose resolved type flows into one of the resolved outbound method declarations
 //   typed as `M` in a reachable sender file;
-// - a guest import module documented in a Markdown index: handlers are the actual keys that
-//   the handler modules register (runtime-imports.ts), plus a static check for duplicate
-//   conditional tables in one file.
+// - a guest import module documented in a Markdown index: handlers are the keys of the import
+//   tables in the handler modules (runtime-imports.ts), plus a static check for duplicate
+//   conditional tables in one file. The index also names the imports that nothing answers yet, and
+//   an import leaves that list when it gets a handler.
 import { existsSync, readFileSync, readdirSync } from "node:fs"
 import { join, relative, resolve } from "node:path"
 import ts from "typescript-api"
@@ -784,13 +785,12 @@ function messageSenders(
 }
 
 /** Names listed for the module on its `- \`module\`: ...` line in the declaring document. */
-function documentedImports(row: OperationSet): string[] {
+/** The names in the index line that starts with `start`, or `undefined` without such a line. */
+function indexedImports(row: OperationSet, start: string): string[] | undefined {
   const text = readFileSync(join(packageRoot, row.declared), "utf8")
-  const line = text
-    .split("\n")
-    .find((candidate) => candidate.startsWith(`- \`${row.declaredSymbol}\`:`))
-  if (!line) return []
-  return Array.from(line.matchAll(/`([a-z_0-9]+)`/g), (match) => match[1]!).slice(1)
+  const line = text.split("\n").find((candidate) => candidate.startsWith(start))
+  if (!line) return undefined
+  return Array.from(line.slice(start.length).matchAll(/`([a-z_0-9]+)`/g), (match) => match[1]!)
 }
 
 function guestSources(directory: string): string[] {
@@ -944,9 +944,9 @@ function compare(
   return violations
 }
 
-async function importViolations(row: OperationSet): Promise<Map<string, string>> {
-  const documented = documentedImports(row)
-  if (documented.length === 0) {
+function importViolations(row: OperationSet): Map<string, string> {
+  const documented = indexedImports(row, `- \`${row.declaredSymbol}\`:`)
+  if (!documented) {
     return new Map([
       [
         `${row.declaredSymbol} declaration is missing`,
@@ -954,8 +954,15 @@ async function importViolations(row: OperationSet): Promise<Map<string, string>>
       ],
     ])
   }
-  const handlers = await runtimeImportHandlers(row.handlers, row.handlerSymbols)
-  const violations = compare(row, documented, guestImports(row), handlers, true)
+  const later = new Set(indexedImports(row, `- Not built yet in \`${row.declaredSymbol}\`:`))
+  const handlers = runtimeImportHandlers(row.handlers, row.declaredSymbol)
+  const senders = guestImports(row).filter((site) => !later.has(site.name))
+  const violations = compare(row, documented, senders, handlers, true)
+  for (const site of handlers.filter((site) => later.has(site.name)))
+    violations.set(
+      `${row.declaredSymbol}.${site.name} is built`,
+      `${row.operations}: ${site.at} handles ${row.declaredSymbol}.${site.name}, which ${row.declared} still lists as not built yet`,
+    )
   for (const [key, message] of conditionalTableDuplicates(row)) violations.set(key, message)
   return violations
 }
@@ -1198,7 +1205,7 @@ export async function operationViolations(
   const entries: [string, string][] = []
   for (const row of sets) {
     const found = row.declared.endsWith(".md")
-      ? await importViolations(row)
+      ? importViolations(row)
       : checkCodeSet(row, program!, checker!, allPaths, reachable)
     entries.push(...found)
   }

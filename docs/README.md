@@ -4,6 +4,9 @@
 starts a command and reads its output. [Waffle OS](https://github.com/waffle-computer/os)
 adds a workspace and shell on top of the kernel.
 
+These pages describe the release on npm. This checkout is moving to a new kernel, and
+[some of what they show isn't built there yet](status.md#this-checkout-is-between-two-kernels).
+
 ## Start here
 
 - [How Waffle works](concepts.md) explains what the page owns and what a guest can access.

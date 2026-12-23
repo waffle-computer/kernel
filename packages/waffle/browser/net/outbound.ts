@@ -45,7 +45,7 @@ export type NetConnect = (
 export type NetResolve = (query: Uint8Array, signal: AbortSignal) => Promise<Uint8Array>
 
 /** Numeric destination of one outbound datagram. */
-export interface NetDatagramTarget {
+interface NetDatagramTarget {
   /** The peer's IP literal. */
   readonly host: string
   readonly port: number
@@ -57,7 +57,7 @@ export interface NetDatagramTarget {
 }
 
 /** One outbound UDP association: datagrams to many peers, replies only from those peers. */
-export interface NetDatagramAssociation {
+interface NetDatagramAssociation {
   /** False when the carrier is over its buffered threshold; wait for `writable()`. */
   trySend(target: NetDatagramTarget, bytes: Uint8Array): boolean
   /** Settles when send capacity returns or the association closes. */
@@ -73,7 +73,7 @@ export interface NetDatagramAssociation {
  * Page-owned UDP egress capability. Honor abort during opening; Waffle closes an association
  * that opens after the abort.
  */
-export interface NetDatagramEgress {
+interface NetDatagramEgress {
   open(family: 4 | 6, signal: AbortSignal): Promise<NetDatagramAssociation>
 }
 

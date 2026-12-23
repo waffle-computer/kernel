@@ -61,7 +61,7 @@ export const ProcessExitKind = objectFreeze({
   START_FAILED: "start-failed",
 })
 /** The exit kinds that carry a status code the process itself produced. */
-export type ProcessCompletionKind = typeof ProcessExitKind.EXITED | typeof ProcessExitKind.SIGNALED
+type ProcessCompletionKind = typeof ProcessExitKind.EXITED | typeof ProcessExitKind.SIGNALED
 export type ProcessExit = Readonly<
   | {
       kind: ProcessCompletionKind

@@ -2,7 +2,7 @@
 // with path_open, following a final symbolic link as libc's open does, then copies it to fd 1 with
 // fd_read/fd_write. Later arguments are ignored, so a `#!` line's argument can name FILE ahead of
 // the script path. Exit 2 on usage, 1 on I/O errors.
-import { LOOKUP_SYMLINK_FOLLOW } from "../../core/wasi/preview1-flags.ts"
+import { LOOKUP_SYMLINK_FOLLOW } from "../packages/waffle/core/wasi/preview1-flags.ts"
 
 function uleb(value: number): number[] {
   const bytes: number[] = []

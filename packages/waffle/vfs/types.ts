@@ -2,8 +2,8 @@ import { objectFreeze } from "../proc/intrinsics/core.js"
 import type { CommitReceipt, NodeKind } from "../kernel/page/types/rooted.js"
 import type { FilesystemUsage } from "./kernel/statfs.js"
 export type InodeId = bigint
-export type VolumeId = string
-export type FileIdentity = string
+type VolumeId = string
+type FileIdentity = string
 /** @public A package entry exports it because public signatures name it. */
 export type ContentVersion = string
 /** @public A package entry exports it because public signatures name it. */
@@ -15,7 +15,7 @@ export const NAME_MAX = 255
 export const PATH_MAX = 4096
 export const BLOCK_SIZE = 4096
 
-export interface InodeVersion {
+interface InodeVersion {
   readonly file: FileIdentity
   readonly content: ContentVersion
   readonly metadata: MetadataVersion
@@ -25,7 +25,7 @@ export interface EntryVersion extends InodeVersion {
   readonly entry: NamespaceVersion
 }
 
-export interface PendingOptions {
+interface PendingOptions {
   readonly mode: number
   readonly size: bigint
   readonly sha256: string
@@ -42,18 +42,18 @@ export interface DirectoryCursor {
   readonly afterName?: Uint8Array
 }
 
-export interface DirectoryPage {
+interface DirectoryPage {
   readonly entries: readonly DirectoryEntry[]
   readonly nextCursor: DirectoryCursor | undefined
   readonly done: boolean
 }
 
-export interface VolatileBarrier {
+interface VolatileBarrier {
   readonly kind: "volatile"
   readonly throughMutation: bigint
 }
 
-export type SyncResult = CommitReceipt | VolatileBarrier
+type SyncResult = CommitReceipt | VolatileBarrier
 
 export interface CallerContext {
   /**
@@ -99,7 +99,7 @@ export interface ContentRoot {
 }
 
 /** How a new open file description may use its inode, fixed at the open. */
-export interface DescriptionAccess {
+interface DescriptionAccess {
   readonly read: boolean
   readonly write: boolean
   /** `O_APPEND` at the open; `fcntl(F_SETFL)` can change the description's flag later. */
@@ -141,12 +141,12 @@ export interface InodeRecord {
   readonly virtualKind?: "localtime" | "etc-parent"
 }
 
-export interface LookupResult {
+interface LookupResult {
   readonly inode: InodeRecord
   readonly entryVersion: NamespaceVersion
 }
 
-export interface ReadlinkResult {
+interface ReadlinkResult {
   readonly target: Uint8Array
   readonly magicLink: boolean
 }

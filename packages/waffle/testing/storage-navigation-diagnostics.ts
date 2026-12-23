@@ -8,7 +8,7 @@ export type NavigationServerEvent =
  * Any page that fetches this path clears its site's data, in every engine, with the site's pages
  * still open.
  */
-export const CLEAR_SITE_DATA_PATH = "/clear-site-data"
+const CLEAR_SITE_DATA_PATH = "/clear-site-data"
 
 export function storageNavigationResponse(
   request: Request,

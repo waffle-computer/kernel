@@ -17,7 +17,7 @@ export interface ConnectionSink {
 /** Streams a preview response back to whoever asked (the service worker, a test). */
 export type PreviewSink = ResponseSink
 
-/** What the caller of a preview request may add to it. */
+/** @public What the caller of a preview request may add to it. */
 export interface PreviewRequestOptions {
   /** Ends this one request: aborting it closes the guest's connection and silences the sink. */
   readonly signal?: AbortSignal

@@ -387,7 +387,7 @@ async function runControlPool(
   if (rejected?.status === "rejected") throw rejected.reason
 }
 
-export async function checkControl(
+async function checkControl(
   engine: string,
   control: string,
   run: () => Promise<void>,

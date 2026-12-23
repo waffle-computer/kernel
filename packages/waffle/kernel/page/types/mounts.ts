@@ -46,7 +46,7 @@ interface FilesystemBudget {
   readonly tmpfsBytes: number
 }
 
-interface WorkspaceOwnershipOptions {
+export interface WorkspaceOwnershipOptions {
   readonly onBusy?: "error" | "wait"
   readonly reloadGraceMs?: number
   /**

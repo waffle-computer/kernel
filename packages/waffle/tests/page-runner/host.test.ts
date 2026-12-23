@@ -23,7 +23,7 @@ async function control(mode: FakeMode, filtered = true) {
       {
         resultPath: join(root, "result.json"),
         assets: {},
-        filter: filtered ? "OPFS diskfs commit survives" : undefined,
+        filter: filtered ? "OPFS a saved file" : undefined,
         scratchRoot: root,
         // A hung storage delete holds cleanup open, so this short bound is what ends it.
         cleanupTimeoutMs: mode === "hang-delete" ? 30 : 2000,

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { mountedTerminal } from "./linux-parity-devpts.ts"
+import { mountedTerminal } from "./devpts.ts"
 
 const GROUP = 1000
 const devpts = (options: string, path = "/dev/pts") => `devpts ${path} devpts ${options} 0 0\n`

@@ -28,11 +28,15 @@ export {
   SharedFilesystemStatus,
   type DirectoryHandleLease,
   type DurableWriteReceipt,
+  type Entry,
+  type EntryMetadata,
+  type EntryStat,
   type FilesystemWatchHandle,
   type FilesystemWatchOptions,
   type LazyPathMaterializer,
   type LazyPathRegistration,
   type LazyPathSpec,
+  type LeafEntry,
   type PathStat,
   type ReadFileOptions,
   type ReadRect,
@@ -54,11 +58,13 @@ export {
 } from "./kernel/page/types/files.js"
 export { VfsReadRectsClient } from "./vfs/worker/read-rects-port.js"
 export type {
+  FilesystemRuntimeOptions,
   MountId,
   MountInfo,
   MountManager,
   MountSpec,
   MountType,
+  WorkspaceOwnershipOptions,
 } from "./kernel/page/types/mounts.js"
 export type {
   PendingFile,

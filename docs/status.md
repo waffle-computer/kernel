@@ -20,7 +20,26 @@ This checks one command. Release qualification requires
 command fails with `ENOEXEC`, because its binaries import `runtime_proc.cwd`, which the current
 runtime no longer has.
 
-## What the source tree supports
+## This checkout is between two kernels
+
+The process and file code of release 0.0.211 has been removed, and `createRuntime()` starts the
+kernel that replaces it. The other pages here still describe the release. Install it from npm to
+use what they show. A call that isn't built yet throws an error that names it, such as
+`mounts.mount is not built yet`.
+
+| Works now                                                                      | Not built yet                                                                                                  |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
+| `createRuntime()`, `dispose()` and `probeRuntimeSupport()`                     | Node and Bun hosts: `nodeWorkers()` is gone, and so are the `./adapter/*` and `./workers/*` entries            |
+| `run()` and commands with input, output and error streams                      | A command's `terminal` option and `openTerminal()`                                                             |
+| `filesystem.readFile`, `readText`, `writeFile`, `mkdirp`, `remove` and `watch` | The other `filesystem` calls, such as `stat`, `listFiles`, `move`, `chmod` and `sync`, and every `mounts` call |
+| Pipes, signals, `fork`, threads, terminals and sockets inside a program        | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS`                    |
+| Files in memory or OPFS                                                        | Sharing a workspace between tabs                                                                               |
+|                                                                                | `runtime.network()`, windows, graphics and sound                                                               |
+|                                                                                | Program catalogs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()` and loading on demand     |
+
+The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
+
+## What the release supports
 
 | Area                                       | Capability and limits                                                                                                                                              |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

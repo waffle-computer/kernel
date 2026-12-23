@@ -5,7 +5,7 @@ import { ownersMustFail, ownersOptions, realMap } from "./harness.ts"
 import { importProbes } from "./import-table-probes.ts"
 import { messageProbes } from "./message-probes.ts"
 import { opcodeProbes } from "./opcode-probes.ts"
-import { seededMap, type ProbeWorkspace } from "./workspace.ts"
+import { PROBE_CHANGE, seededMap, type ProbeWorkspace } from "./workspace.ts"
 
 export async function operationProbes(workspace: ProbeWorkspace): Promise<void> {
   const { directory, ownersMap, transportSeed } = workspace
@@ -14,12 +14,12 @@ export async function operationProbes(workspace: ProbeWorkspace): Promise<void> 
   await importProbes(workspace)
   await rm(transportSeed, { recursive: true })
   const added = await seededMap(workspace, {
-    "Operation violations": "| `VfsOpcode.PROBE has no production sender` | `tty-owner` |",
+    "Operation violations": `| \`ProbeOp.PROBE has no production sender\` | \`${PROBE_CHANGE}\` |`,
   })
   await ownersMustFail(
     "an operation violation recorded in the same change",
     ownersOptions(added, realMap),
-    "operation violations may only shrink; added: VfsOpcode.PROBE has no production sender",
+    "operation violations may only shrink; added: ProbeOp.PROBE has no production sender",
   )
   const lines = (await readFile(realMap, "utf8")).split("\n")
   const setsStart = lines.indexOf("## Operation sets")

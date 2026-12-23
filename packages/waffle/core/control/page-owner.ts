@@ -1,4 +1,4 @@
-/** Whether this global can construct a runtime right now. */
+/** @public Whether this global can construct a runtime right now. */
 export const RuntimeAvailabilityState = Object.freeze({
   Free: "free",
   Held: "held",

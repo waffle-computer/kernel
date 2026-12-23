@@ -22,9 +22,9 @@ const OUTCOME_STOP_SIG_MASK = 0x7fn << OUTCOME_STOP_SIG_SHIFT
 const OUTCOME_CONT_EVENT = 1n << 42n
 const LIVE_EVENT_MASK = OUTCOME_STOP_SIG_MASK | OUTCOME_CONT_EVENT
 /** Bitmask of all non-PID live flags in a tag-0 outcome word (STARTED | stop signal | continued). */
-export const OUTCOME_LIVE_FLAGS_MASK = STARTED | LIVE_EVENT_MASK
+const OUTCOME_LIVE_FLAGS_MASK = STARTED | LIVE_EVENT_MASK
 /** An outcome's running sentinel and record identity are captured, never readopted. */
-export class OutcomeCell {
+class OutcomeCell {
   readonly running: bigint
   readonly cells: BigInt64Array
   readonly pid: number
@@ -67,8 +67,8 @@ export class OutcomeCell {
 }
 export type OutcomeWord = BigInt64Array | OutcomeCell
 /** A program that signal `n` ended has the status `SIGNAL_STATUS_BASE + n`. */
-export const SIGNAL_STATUS_BASE = 128
-export function processOutcome(result: Pick<ProcessExit, "kind" | "code">): ProcessExit {
+const SIGNAL_STATUS_BASE = 128
+function processOutcome(result: Pick<ProcessExit, "kind" | "code">): ProcessExit {
   const { kind, code } = result
   if (kind === ProcessExitKind.START_FAILED)
     return objectFreeze({ kind, code, error: startFailureName(code), status: null })
@@ -78,7 +78,7 @@ export function processOutcome(result: Pick<ProcessExit, "kind" | "code">): Proc
     status: kind === ProcessExitKind.SIGNALED ? SIGNAL_STATUS_BASE + code : code,
   })
 }
-export function decodeOutcome(encoded: bigint): ProcessExit {
+function decodeOutcome(encoded: bigint): ProcessExit {
   const tag = encoded & OUTCOME_TAG_MASK
   if (tag === 0n) throw new ProcessError(ProcessErrno.SRCH, "outcome incarnation changed")
   if (tag === 2n) {

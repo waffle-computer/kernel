@@ -44,11 +44,11 @@ export interface LifetimeArm {
 /** Anchors the owner holds at once, so that one stolen anchor never leaves it without a proof. */
 const ANCHORS = 2
 /** Pace of the backstop re-check. It only re-reads the proof; time alone never reports an exit. */
-export const RECHECK_MS = 2000
+const RECHECK_MS = 2000
 /** Consecutive `query()` rejections that end a wait as unprovable. Each retry is a later check. */
 const QUERY_ATTEMPTS = 3
 
-export interface LifetimeRecheckClock {
+interface LifetimeRecheckClock {
   /** `arm` names the incarnation whose proof `run` re-reads. */
   schedule(run: () => Promise<void>, ms: number, arm: LifetimeArm): () => void
 }

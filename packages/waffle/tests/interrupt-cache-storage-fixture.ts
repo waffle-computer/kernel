@@ -60,17 +60,3 @@ export class MemoryCacheStorage implements CacheStorage {
     return undefined
   }
 }
-
-/** A browser whose storage never answers, as on a disk that has stopped. */
-export class StuckCacheStorage implements CacheStorage {
-  readonly calls: string[] = []
-  private stuck(call: string): Promise<never> {
-    this.calls.push(call)
-    return new Promise(() => {})
-  }
-  open = () => this.stuck("open")
-  keys = () => this.stuck("keys")
-  match = () => this.stuck("match")
-  has = () => this.stuck("has")
-  delete = () => this.stuck("delete")
-}

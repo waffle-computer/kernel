@@ -70,11 +70,11 @@ new globalThis
 new (self["MessageChannel"])();
 new MessageChannelConstructor();
 const example = "new MessageChannel()";`
-  expect(liveTransportConstructorLines(source, "packages/waffle/browser/shared-fs.ts")).toEqual([
+  expect(liveTransportConstructorLines(source, "packages/waffle/kernel/page/system.ts")).toEqual([
     1, 2, 4,
   ])
   expect(
-    liveTransportConstructorLines(source, "packages/waffle/vfs/worker/kernel-worker.ts"),
+    liveTransportConstructorLines(source, "packages/waffle/browser/display/service.ts"),
   ).toEqual([])
   expect(
     liveTransportConstructorLines(

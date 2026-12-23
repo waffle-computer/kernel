@@ -22,23 +22,3 @@ export class FakeFinalizer {
     return entries.length
   }
 }
-
-/** Runs `fn` with an isolated page `SharedMemoryLedger` backed by a `FakeFinalizer`. */
-export async function withIsolatedLedger<T>(
-  platform: SharedMemoryPlatform,
-  fn: (controls: {
-    readonly ledger: SharedMemoryLedger
-    readonly fireAllReceipts: () => number
-  }) => Promise<T>,
-): Promise<T> {
-  const previous = LEDGER_HOST[PAGE_LEDGER_KEY]
-  const finalizer = new FakeFinalizer()
-  const ledger = new SharedMemoryLedger(platform, undefined, finalizer.factory)
-  LEDGER_HOST[PAGE_LEDGER_KEY] = ledger
-  try {
-    return await fn({ ledger, fireAllReceipts: () => finalizer.fireAll() })
-  } finally {
-    if (previous === undefined) delete LEDGER_HOST[PAGE_LEDGER_KEY]
-    else LEDGER_HOST[PAGE_LEDGER_KEY] = previous
-  }
-}

@@ -18,3 +18,13 @@ export const HttpMethod = {
   Head: "HEAD",
 } as const
 export type HttpMethod = (typeof HttpMethod)[keyof typeof HttpMethod]
+
+/** States of a page-owned outbound TCP socket. */
+export const OutboundState = {
+  Connecting: "connecting",
+  Opening: "opening",
+  Open: "open",
+  Closing: "closing",
+  Failed: "failed",
+  Closed: "closed",
+} as const

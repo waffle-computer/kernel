@@ -119,13 +119,13 @@ export interface PathStat {
 /** @public Storage engine selector for the runtime filesystem root. */
 export type StorageKind = "opfs" | "memory"
 
-interface EntryStat {
+export interface EntryStat {
   ino: number
   mtime: number
   ctime: number
 }
 
-type LeafEntry = EntryStat &
+export type LeafEntry = EntryStat &
   ({ kind: "file" } | { kind: "socket" } | { kind: "fifo" } | { kind: "symlink"; target: string })
 
 export type EntryMetadata = LeafEntry | (EntryStat & { kind: "dir" })

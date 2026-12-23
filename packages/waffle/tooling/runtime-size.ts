@@ -121,151 +121,42 @@ function checkIndependentBundle(entrypoint: string, metadata: Bun.BuildOutput["m
   if (!metadata) throw new Error(`Missing build metadata for ${entrypoint}`)
   const dependencies = Object.keys(metadata.inputs)
   const runtime = dependencies.filter((path) =>
-    /(^|\/)(runtime\.ts|browser\/(process-broker|shared-fs)\.ts)$/.test(path),
+    /(^|\/)(runtime|kernel\/page\/system)\.ts$/.test(path),
   )
   if (runtime.length) throw new Error(`${entrypoint} loaded runtime owners: ${runtime.join(", ")}`)
 }
 
-// The modules each kernel-worker request passes to `import()`. A row is the static closure of the
-// worker entry plus those dynamic entries (see `SplitGraph.flowChunks`). A module the worker
-// still bundles eagerly adds nothing, so making it lazy moves its bytes into the rows that load
-// it without editing this table. If a module here stops being an `import()` target, the tool
-// throws until the table names the new target.
-const KERNEL_WORKER = "browser/fs-worker.ts"
-const KERNEL_WORKER_RUNTIME = "vfs/worker/kernel-worker.ts"
-const OPFS_DISK = "vfs/diskfs/opfs-disk.ts"
-// The `rootOpen` request: `openPublicRoot` and `PublicRootedHandle`. Scoped views
-// (`RuntimeViewHost`) belong to the separate `viewPort` request and are not in any row.
-const FIRST_ROOT = ["vfs/public/handles.ts"]
-// The guest syscall service, loaded once a process runs.
-const FIRST_GUEST = [
-  "vfs/kernel/process-table.ts",
-  "vfs/transport/kernel-dispatcher.ts",
-  "vfs/worker/socket-scopes.ts",
-]
-
-interface KernelWorkerBackendFlows {
-  /** Kernel worker for a page that opens storage and runs no process. */
-  readonly pageOnly: number
-  readonly firstRoot: number
-  readonly firstGuest: number
-  /** First-guest worker + `browser/shared-fs.ts` page code + guest adapter, each built alone. */
-  readonly installUnion: number
-}
-
-export interface KernelWorkerFlows {
-  readonly opfs: KernelWorkerBackendFlows
-  /** Every chunk the kernel-worker split build emits. */
-  readonly totalEmitted: number
-}
-
-/** Flow rows from the kernel-worker split build and the single-file page and adapter sizes. */
-export function kernelWorkerFlows(
-  worker: SplitGraph,
-  singleFile: { readonly pageGzip: number; readonly guestAdapterGzip: number },
-): KernelWorkerFlows {
-  const row = (dynamicImports: readonly string[]) =>
-    worker.gzip(worker.flowChunks([KERNEL_WORKER_RUNTIME].concat(dynamicImports)))
-  const firstGuest = row(FIRST_GUEST.concat(OPFS_DISK))
-  return {
-    opfs: {
-      pageOnly: row([OPFS_DISK]),
-      firstRoot: row(FIRST_ROOT.concat(OPFS_DISK)),
-      firstGuest,
-      installUnion: firstGuest + singleFile.pageGzip + singleFile.guestAdapterGzip,
-    },
-    totalEmitted: worker.totalGzip,
-  }
-}
-
-export async function runtimeSize(root = PACKAGE_ROOT): Promise<{
-  coreGzip: number
-  fsGzip: number
-  opfsWorkerGzip: number
-  kernelWorkerGzip: number
-  kernelWorkerFlowsGzip: KernelWorkerFlows
-  persistentRuntimeUnionGzip: number
-  procGzip: number
-  /** The runtime entry plus the process implementation a page loads at its first spawn. */
-  firstSpawnGzip: number
-  /** The first spawn's flow plus the thread launcher a page loads at its first thread spawn. */
-  firstThreadSpawnGzip: number
-  workspacesEagerGzip: number
-  workspacesOpenGzip: number
-  workspacesExportImportGzip: number
-  workspacesGzip: number
-  previewGzip: number
-  mediaWorkerGzip: number
-  audioWorkletGzip: number
-}> {
+export async function runtimeSize(root = PACKAGE_ROOT) {
   const [
-    coreGzip,
-    fsGzip,
-    opfsWorkerGzip,
-    kernelWorkerGzip,
-    kernelWorkerGraph,
-    pageGzip,
-    persistentUnion,
-    procGzip,
     runtimeGraph,
-    workspacesGraph,
+    programWorkerGzip,
+    laneWorkerGzip,
+    diskWorkerGzip,
+    admissionWorkerGzip,
     workspacesGzip,
     previewGzip,
     mediaWorkerGzip,
     audioWorkletGzip,
   ] = await Promise.all([
-    bundle(resolve(root, "core/index.ts")),
-    bundle(resolve(root, "vfs/wasi/adapter.ts")),
-    // The OPFS I/O Worker entry a page starts when it passes no filesystem Worker.
-    bundle(resolve(root, "browser/opfs-io-worker.ts")),
-    bundle(resolve(root, KERNEL_WORKER)),
-    splitGraph([KERNEL_WORKER], root),
-    bundle(resolve(root, "browser/shared-fs.ts")),
-    splitGraph(
-      [KERNEL_WORKER, "browser/shared-fs.ts", "vfs/wasi/adapter.ts", "browser/opfs-io-worker.ts"],
-      root,
-    ),
-    bundle(resolve(root, "proc/index.ts")),
     splitGraph(["runtime.ts"], root),
-    splitGraph(["workspaces.ts"], root),
+    bundle(resolve(root, "kernel/worker/worker.ts")),
+    bundle(resolve(root, "kernel/lane/worker.ts")),
+    bundle(resolve(root, "kernel/page/disk-worker.ts")),
+    bundle(resolve(root, "kernel/worker/admission-worker.ts")),
     bundle(resolve(root, "workspaces.ts"), true),
     bundle(resolve(root, "preview/index.ts"), true),
     bundle(resolve(root, "browser/media/worker-entry.ts"), true),
     bundle(resolve(root, "browser/audio/worklet.ts"), true),
   ])
-  const kernelWorkerFlowsGzip = kernelWorkerFlows(kernelWorkerGraph, {
-    pageGzip,
-    guestAdapterGzip: fsGzip,
-  })
-  const persistentRuntimeUnionGzip = persistentUnion.totalGzip
-  const firstSpawnGzip = runtimeGraph.gzip(runtimeGraph.flowChunks(["browser/process-broker.ts"]))
-  const firstThreadSpawnGzip = runtimeGraph.gzip(
-    runtimeGraph.flowChunks([
-      "browser/process-broker.ts",
-      "browser/process-broker/threads/launch.ts",
-    ]),
-  )
-  const workspacesEagerGzip = workspacesGraph.gzip(workspacesGraph.flowChunks([]))
-  const workspacesOpenGzip = workspacesGraph.gzip(
-    workspacesGraph.flowChunks([
-      "vfs/public/browser-workspace-disk.ts",
-      "vfs/public/workspace-session.ts",
-    ]),
-  )
-  const workspacesExportImportGzip = workspacesGraph.totalGzip
   return {
-    coreGzip,
-    fsGzip,
-    opfsWorkerGzip,
-    kernelWorkerGzip,
-    kernelWorkerFlowsGzip,
-    persistentRuntimeUnionGzip,
-    procGzip,
-    firstSpawnGzip,
-    firstThreadSpawnGzip,
-    workspacesEagerGzip,
-    workspacesOpenGzip,
-    workspacesExportImportGzip,
+    /** What a page loads before it starts a runtime. */
+    runtimeEagerGzip: runtimeGraph.gzip(runtimeGraph.flowChunks([])),
+    /** The same, with everything it can load later. */
+    runtimeGzip: runtimeGraph.totalGzip,
+    programWorkerGzip,
+    laneWorkerGzip,
+    diskWorkerGzip,
+    admissionWorkerGzip,
     workspacesGzip,
     previewGzip,
     mediaWorkerGzip,

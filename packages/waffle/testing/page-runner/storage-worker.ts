@@ -1,9 +1,9 @@
 import type { StorageEntry } from "../storage-allocation.js"
-export type Backend = "opfs"
+type Backend = "opfs"
 export type WorkerRequest =
   | { kind: "list" }
   | { kind: "run"; backend: Backend; label: string; allocationPrefix?: string }
-export type TestList = Record<Backend, string[]>
+type TestList = Record<Backend, string[]>
 /** The cases a browser lists, and the labels of those that need a browser profile on disk. */
 export interface ListedTests {
   readonly tests: TestList

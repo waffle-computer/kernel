@@ -5,14 +5,8 @@ import { runtimeSize } from "./runtime-size.js"
 
 async function measure(root: string) {
   const [runtime, gpu] = await Promise.all([runtimeSize(root), gpuSize(root)])
-  const { kernelWorkerFlowsGzip: flows, ...bundles } = runtime
   return {
-    ...bundles,
-    "kernel OPFS page gzip": flows.opfs.pageOnly,
-    "kernel OPFS first root gzip": flows.opfs.firstRoot,
-    "kernel OPFS first guest gzip": flows.opfs.firstGuest,
-    "kernel OPFS install gzip": flows.opfs.installUnion,
-    "kernel emitted chunks gzip": flows.totalEmitted,
+    ...runtime,
     "GPU display gzip": gpu.display,
     "Display service gzip": gpu.displayService,
     "GPU guest gzip": gpu.guest,

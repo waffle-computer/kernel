@@ -201,26 +201,21 @@ async function prepareArchive(
     "LICENSE",
     "LICENSES/Apache-2.0.txt",
     "index.ts",
-    "dist/index.js",
+    "runtime.ts",
+    "workspaces.ts",
+    "programs/index.ts",
+    "kernel/page/system.ts",
+    "kernel/worker/worker.ts",
+    "store/disk/volume.ts",
     "link/relay.ts",
     "dist/link/relay.js",
     "group/state.ts",
     "dist/group/state.js",
-    "vfs/index.ts",
-    "dist/vfs/index.js",
-    "adapter/node-fs-worker.ts",
-    "dist/adapter/node-fs-worker.js",
-    "adapter/node-host-mounts.ts",
-    "dist/adapter/node-host-mounts.js",
-    "vfs/hostfs/driver.ts",
-    "dist/vfs/hostfs/driver.js",
-    "browser/worker.ts",
-    "browser/worker/memory.ts",
-    "dist/browser/worker/memory.js",
-    "browser/worker/process-bindings.ts",
-    "dist/browser/worker/process-bindings.js",
-    "browser/worker/stdio.ts",
-    "dist/browser/worker/stdio.js",
+    "dist/preview/index.js",
+    "dist/vite.js",
+    "dist/browser/display/worker-entry.js",
+    "dist/browser/media/worker-entry.js",
+    "dist/browser/audio/worklet.js",
   ].concat(wasiLibcBuildInputs, gpuSdkBuildInputs, waylandSdkBuildInputs)
   for (const path of required) {
     if (!existsSync(join(packedRoot, path))) throw new Error(`archive is missing ${path}`)
@@ -256,9 +251,7 @@ async function prepareArchive(
   for (const [key, target] of Object.entries(exports)) {
     const entry = record(target)
     verifyExportTargets(packedRoot, entry)
-    // A Worker entry runs in a Worker thread (adapter/node-workers.ts); importing it is no check.
-    if (typeof entry.node === "string" && !key.startsWith("./workers/"))
-      nodeSpecifiers.push(key === "." ? "@waffle-os/runtime" : `@waffle-os/runtime${key.slice(1)}`)
+    if (typeof entry.node === "string") nodeSpecifiers.push(`@waffle-os/runtime${key.slice(1)}`)
   }
   return { archive, packedRoot, nodeSpecifiers }
 }
@@ -292,11 +285,7 @@ async function packedConsumerSuite(
   await frameworkConsumer(consumerDirectory, "packed", signal)
   const nodeScript = `
     for (const specifier of ${JSON.stringify(nodeSpecifiers)}) await import(specifier);
-    const { createRuntime, RuntimeStartupStage, VfsErrorCode } = await import("@waffle-os/runtime");
-    if (typeof createRuntime !== "function") throw new Error("packed runtime entry failed");
-    if (RuntimeStartupStage?.Ready !== "ready" || VfsErrorCode?.CorruptDisk !== "CORRUPT_DISK")
-      throw new Error("packed runtime entry lacks its startup stages or VFS error codes");
-    for (const removed of ["runtime", "fs", "command", "browser/shared-fs", "preview/sw"]) {
+    for (const removed of ["runtime", "fs", "adapter/host", "adapter/worker", "workers/fs", "preview/sw"]) {
       try {
         await import("@waffle-os/runtime/" + removed);
         throw new Error("packed package exposes removed subpath " + removed);
@@ -304,13 +293,6 @@ async function packedConsumerSuite(
         if (error.code !== "ERR_PACKAGE_PATH_NOT_EXPORTED") throw error;
       }
     }
-    const link = await import("@waffle-os/runtime/adapter/host");
-    if (link.adoptLinkPlan !== link.PreparedLinkPlan.adopt || link.prepareLinkPlan !== link.PreparedLinkPlan.prepare)
-      throw new Error("packed link exports changed");
-    if ("toSource" in link.PreparedLinkPlan.prototype) throw new Error("legacy link transport remains");
-    const protocol = await import("@waffle-os/runtime/adapter/net");
-    for (const name of ["OK", "TCP_PENDING", "AGAIN", "BADF", "ERROR", "UNSUPPORTED", "CONN_BASE", "FETCH_WINDOW", "MAX_RECORD"])
-      if (typeof protocol[name] !== "number") throw new Error("missing packed network protocol constant " + name);
   `
   await runCommand("node", ["--input-type=module", "--eval", nodeScript], {
     cwd: consumerDirectory,
@@ -320,7 +302,10 @@ async function packedConsumerSuite(
     "bun",
     [
       "-e",
-      'await import("@waffle-os/runtime"); await import("@waffle-os/runtime/adapter/worker");',
+      `const { createRuntime, RuntimeStartupStage, VfsErrorCode } = await import("@waffle-os/runtime");
+      if (typeof createRuntime !== "function") throw new Error("packed runtime entry failed");
+      if (RuntimeStartupStage?.Ready !== "ready" || VfsErrorCode?.CorruptDisk !== "CORRUPT_DISK")
+        throw new Error("packed runtime entry lacks its startup stages or VFS error codes");`,
     ],
     { cwd: consumerDirectory, signal },
   )
