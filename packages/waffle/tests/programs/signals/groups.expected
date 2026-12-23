@@ -1,0 +1,10 @@
+stopped by 19
+ended by 9
+SIGTSTP to the group: sent, the next one handles it: t
+SIGSTOP to the group: sent, stopped by 19
+SIGKILL to the group: sent, ended by 9
+a group without members: ESRCH
+SIGTERM to a group with a dead one: sent, ended by 15
+only the dead one is left: sent
+ended by 9
+exited with 0
