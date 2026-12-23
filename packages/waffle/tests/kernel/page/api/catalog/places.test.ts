@@ -2,7 +2,7 @@
 import { afterEach, expect, test } from "bun:test"
 import { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import { type PlaceFiles, Places } from "../../../../../kernel/page/api/catalog/places.ts"
-import { ProgramConflictError } from "../../../../../programs/index.ts"
+import { ProgramConflictError } from "../../../../../kernel/page/types/programs.ts"
 import { type Files, ROOT_INO } from "../../../core.ts"
 import { endWorlds, failureOf, World } from "./world.ts"
 

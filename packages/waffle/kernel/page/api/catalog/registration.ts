@@ -1,5 +1,5 @@
 /** `runtime.registerProgram`: one program without a package. */
-import type { PackageProgram, ProgramDefinition } from "../../../../programs/index.ts"
+import type { PackageProgram, ProgramDefinition } from "../../types/programs.ts"
 import { NotBuiltYet } from "../not-built.ts"
 import type { Page } from "../page.ts"
 import type { Installer } from "./installer.ts"

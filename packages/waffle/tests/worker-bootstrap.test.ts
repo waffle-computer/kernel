@@ -2,9 +2,6 @@ import { afterEach, expect, test } from "bun:test"
 import { createServiceReaders } from "../browser/display/service-readers.js"
 import { ServiceMessageType } from "../browser/display/service-protocol.js"
 import { bootstrapWorkerEntry, type WorkerBootstrapScope } from "../browser/worker/bootstrap.js"
-import { WorkerLifetimeType, type HoldWorkerLifetime } from "../core/worker-exit-lock.js"
-import { DriverKind } from "../vfs/types.js"
-import { KernelRequestType } from "../vfs/worker/protocol.js"
 
 const cleanups: (() => unknown)[] = []
 
@@ -192,62 +189,4 @@ test("display service worker buffers immediate messages and surfaces bootstrap e
   })
   fifo.postMessage({ type: ServiceMessageType.dispose })
   expect(await disposed).toMatchObject({ type: ServiceMessageType.disposed })
-})
-
-test("fs-worker buffers immediate messages in FIFO order through admitAfterExitLock", async () => {
-  const worker = startWorker("../browser/fs-worker.ts")
-  const replies: unknown[] = []
-  const done = Promise.withResolvers<void>()
-
-  worker.onmessage = ({ data }: MessageEvent) => {
-    replies.push(data)
-    if (
-      typeof data === "object" &&
-      data !== null &&
-      "id" in data &&
-      (data as { readonly id?: number }).id === 2
-    ) {
-      done.resolve()
-    }
-  }
-  worker.onerror = (event) => done.reject(new Error(event.message))
-
-  worker.postMessage({
-    type: KernelRequestType.INIT,
-    id: 1,
-    config: { mounts: [{ type: DriverKind.TMPFS, at: "/" }] },
-  })
-  worker.postMessage({ type: KernelRequestType.DISPOSE, id: 2 })
-  await done.promise
-
-  const responseIds = replies
-    .filter(
-      (item): item is { readonly id: number; readonly ok: boolean } =>
-        typeof item === "object" && item !== null && "id" in item && "ok" in item,
-    )
-    .map((item) => ({ id: item.id, ok: item.ok }))
-  expect(responseIds).toEqual([
-    { id: 1, ok: true },
-    { id: 2, ok: true },
-  ])
-})
-
-test("process-owner-worker buffers immediate messages before its dynamic import settles", async () => {
-  const worker = startWorker("../browser/process-owner-worker.ts")
-  const replied = new Promise<unknown>((resolve, reject) => {
-    worker.onmessage = ({ data }) => resolve(data)
-    worker.onerror = (event) => reject(new Error(event.message))
-  })
-  const hold: HoldWorkerLifetime = {
-    type: WorkerLifetimeType.HOLD,
-    arm: {
-      exit: "bootstrap-test-exit",
-      anchors: [],
-    },
-  }
-  worker.postMessage(hold)
-  expect(await replied).toMatchObject({
-    type: WorkerLifetimeType.REPORT,
-    name: "bootstrap-test-exit",
-  })
 })

@@ -1,17 +1,16 @@
 /** Programs that the page starts. Each command is one child of the page's process, with what that one starts in turn. */
 import type { Runtime } from "../../../runtime.ts"
-import { snapshotCommand } from "../../../proc/command-options.ts"
-import type { CommandOptions, CommandResult, RunningCommand } from "../../../proc/start-command.ts"
 import {
   checkedSignal,
   CommandLeaderExit,
-  CommandPrograms,
   type ProcessExit,
   type ProcessSignal,
   Signal,
 } from "../../../proc/types.ts"
 import { exitOf, startFailure } from "../own/exits.ts"
 import { KernelError, type PageProcess, type Program } from "../own/process.ts"
+import type { CommandOptions, CommandResult, RunningCommand } from "../types/commands.ts"
+import { snapshotCommand } from "./command-options.ts"
 import { NotBuiltYet, refuse } from "./not-built.ts"
 import type { Page } from "./page.ts"
 import type { OpenStreams, Streams } from "./streams.ts"
@@ -30,7 +29,6 @@ export function programsOf(page: Page, open: OpenStreams): ProgramsApi {
     const input = snapshotCommand(executable, { ...options, args, filesystem: "runtime-root" })
     refuse(input, ["graphics", "audio", "media"])
     if (input.terminal) throw new NotBuiltYet("option terminal")
-    if (input.programs !== CommandPrograms.BYTE_BACKED) throw new NotBuiltYet("option programs")
     return new Command(page, open, executable, input)
   }
   return { spawn, run: async (...given) => spawn(...given).result }

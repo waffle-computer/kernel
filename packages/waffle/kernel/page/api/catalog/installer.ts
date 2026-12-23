@@ -6,7 +6,7 @@ import {
   type ProgramInstallation,
   type ProgramPackage,
   ProgramRollbackError,
-} from "../../../../programs/index.ts"
+} from "../../types/programs.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { tell } from "../../own/callbacks.ts"
 import { refuse } from "../not-built.ts"

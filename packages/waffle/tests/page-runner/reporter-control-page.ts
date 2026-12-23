@@ -1,5 +1,5 @@
 import { Reporter } from "../../testing/page-runner/reporter.js"
-import { listStorageTests, opfsStorageTests } from "../../testing/storage-browser.js"
+import { listStorageTests, opfsStorageTests } from "../../testing/page-runner/storage-cases.js"
 import { validateWorkerLabel } from "../../testing/page-runner/protocol.js"
 import { storageCase, type WorkerRequest } from "../../testing/page-runner/storage-worker.js"
 import type { Configuration } from "../../testing/page-runner/page-main.js"
@@ -35,7 +35,7 @@ async function list(): Promise<void> {
     await reporter.send({ kind: "error", message: "List page failure" })
     return
   }
-  await reporter.send({ kind: "list", cases: listStorageTests(opfsStorageTests("/fs-worker.js")) })
+  await reporter.send({ kind: "list", cases: listStorageTests(opfsStorageTests()) })
 }
 function unresponsiveDuringProbe(): Promise<never> {
   // The case-start ACK can arrive while the driver still waits for navigation.

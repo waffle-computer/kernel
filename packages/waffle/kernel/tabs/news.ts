@@ -1,4 +1,4 @@
-import type { DiskSetup } from "../page/disk-worker.ts"
+import type { DiskSetup } from "../page/disk-messages.ts"
 
 /** Get in line for the volume. Its file has a random name, which no tab from before a clear knows. */
 export interface LineUp {

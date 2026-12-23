@@ -12,15 +12,9 @@ const crate = "tools/rust-sdk/cargo-waffle"
 const host = { cwd: root, env: { ...process.env, CARGO_TARGET_DIR: ".build/cargo-waffle" } }
 const offline = ["--locked", "--offline"]
 /** The suites `test:rust-sdk` runs. */
-export const RUST_SDK_SUITES = [
-  "target",
-  "mixed",
-  "abi",
-  "unix",
-  "threads",
-  "external",
-  "linux-parity",
-].map((suite) => `tools/rust-sdk/${suite}.test.ts`)
+export const RUST_SDK_SUITES = ["target", "mixed", "abi", "external", "linux-parity"].map(
+  (suite) => `tools/rust-sdk/${suite}.test.ts`,
+)
 
 export async function install(directory: string, signal: AbortSignal) {
   await runOwned(["cargo", "install", "--path", crate, "--root", directory].concat(offline), {

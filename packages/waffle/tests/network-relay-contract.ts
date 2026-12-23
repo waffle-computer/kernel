@@ -1,4 +1,4 @@
-export type RelayMode = "selected" | "websocket" | "bad-certificate"
+type RelayMode = "selected" | "websocket" | "bad-certificate"
 export interface RelayBrowserConfig {
   readonly endpoint: string
   readonly token: string
@@ -7,7 +7,7 @@ export interface RelayBrowserConfig {
     Record<"echo" | "ssl" | "refused" | "denied", { host: string; port: number }>
   >
 }
-export interface RelayProbe {
+interface RelayProbe {
   constructed: number
   ready: number
   streams: number
@@ -22,14 +22,4 @@ export interface RelayModeResult {
   readonly helperBytes: number
   readonly preview1: { echo: number; denied: number; reset: number }
   readonly fallbackMs: number
-}
-
-export function requireCertificateRejection(probe: Readonly<RelayProbe>): void {
-  if (
-    probe.constructed !== 1 ||
-    probe.ready !== 0 ||
-    probe.streams !== 0 ||
-    probe.failures.length !== 1
-  )
-    throw new Error("Bad certificate did not reject before target header submission")
 }

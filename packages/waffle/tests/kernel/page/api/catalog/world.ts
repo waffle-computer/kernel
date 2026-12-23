@@ -1,7 +1,6 @@
 /** What the tests of installed programs share: a runtime with nothing in it, and packages whose loads they can count and hold. */
 import { FileType, newStat, ROOT_INO, type Files } from "../../../core.ts"
-import type { KernelRuntime } from "../../../../../kernel/page/api/page.ts"
-import type { ProgramPackage } from "../../../../../programs/index.ts"
+import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { type Behaviour, makeRuntime } from "../fake-worker.ts"
 
@@ -11,7 +10,7 @@ export const WASM = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
 const EXEC = 0o111
 
 export class World {
-  readonly runtime: KernelRuntime
+  readonly runtime: Runtime
   readonly files: Files
   readonly started: readonly string[]
   constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
@@ -21,10 +20,6 @@ export class World {
     this.files = files
     this.started = started
     worlds.push(this)
-  }
-  /** `installPrograms` asks for a runtime with all of today's calls. */
-  get whole(): Runtime {
-    return this.runtime as unknown as Runtime
   }
   exit = async (path: string, args: readonly string[] = []) =>
     (await this.runtime.run(path, args)).exit

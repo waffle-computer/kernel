@@ -1,5 +1,5 @@
 /** What a package is, before anybody installs it. */
-import type { PackageProgram, ProgramCatalog, ProgramPackage } from "../../../../programs/index.ts"
+import type { PackageProgram, ProgramCatalog, ProgramPackage } from "../../types/programs.ts"
 
 /** Two copies of this code, such as one in a package's own bundle, have to agree on it. */
 const IDENTITY = Symbol.for("waffle.programPackage.identity")

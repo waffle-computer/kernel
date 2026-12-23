@@ -5,7 +5,7 @@ import {
   ProgramConflictError,
   type ProgramPackage,
   ProgramRollbackError,
-} from "../../../../../programs/index.ts"
+} from "../../../../../kernel/page/types/programs.ts"
 import {
   endWorlds,
   bytesOf,
@@ -28,7 +28,7 @@ const NOT_THERE = { kind: "start-failed", error: "ENOENT" }
 test("an installed program is there at once, and nothing is loaded until it runs", async () => {
   const world = new World(toolBehaviours(tell))
   const tool = new Tool()
-  const { path, executables } = await installPrograms(world.whole, [tool.pkg])
+  const { path, executables } = await installPrograms(world.runtime, [tool.pkg])
   expect(path).toEqual(["/usr/bin", "/bin"])
   expect(executables).toEqual(TOOL_PATHS)
   for (const each of TOOL_PATHS) expect(await world.mode(each)).toBe(0o755)
@@ -40,7 +40,7 @@ test("an installed program is there at once, and nothing is loaded until it runs
 test("programs that start together share one load, also under other names", async () => {
   const world = new World(toolBehaviours(tell))
   const tool = new Tool()
-  await installPrograms(world.whole, [tool.pkg])
+  await installPrograms(world.runtime, [tool.pkg])
   const paths = TOOL_PATHS.concat(TOOL_PATHS)
   expect(await Promise.all(paths.map((path) => world.print(path)))).toEqual(paths)
   expect(await world.print("/bin/tool")).toBe("/bin/tool")
@@ -49,7 +49,7 @@ test("programs that start together share one load, also under other names", asyn
 test("a load that fails ends only that start, and the next one tries again", async () => {
   const world = new World(toolBehaviours(tell))
   const tool = new Tool({ failures: 2 })
-  await installPrograms(world.whole, [tool.pkg])
+  await installPrograms(world.runtime, [tool.pkg])
   const failed = { kind: "start-failed", error: "EIO" }
   expect(await world.exit("/usr/bin/tool")).toMatchObject(failed)
   expect(await world.exit("/bin/tool")).toMatchObject(failed)
@@ -59,7 +59,7 @@ test("a load that fails ends only that start, and the next one tries again", asy
 test("bytes that are no program are refused each time, and never stay in the file", async () => {
   const world = new World(toolBehaviours(tell))
   const tool = new Tool({ bytes: bytesOf("<!doctype html>") })
-  await installPrograms(world.whole, [tool.pkg])
+  await installPrograms(world.runtime, [tool.pkg])
   const refused = { kind: "start-failed", error: "ENOEXEC" }
   expect(await world.exit("/usr/bin/tool")).toMatchObject(refused)
   expect(await world.exit("/usr/bin/tool")).toMatchObject(refused)
@@ -68,16 +68,16 @@ test("bytes that are no program are refused each time, and never stay in the fil
 test("two programs of one call with the same path change nothing", async () => {
   const world = new World()
   const packages = [new Tool().pkg, one("tool")]
-  const error = await failureOf(installPrograms(world.whole, packages))
+  const error = await failureOf(installPrograms(world.runtime, packages))
   expect(error).toBeInstanceOf(ProgramConflictError)
   expect(await world.runtime.filesystem.readFile("/usr/bin/tool")).toBeUndefined()
-  await installPrograms(world.whole, [new Tool().pkg])
+  await installPrograms(world.runtime, [new Tool().pkg])
 })
 test("a path that somebody has takes back all of the call, and every package releases what it has", async () => {
   const world = new World()
   await world.runtime.filesystem.writeFile("/bin/tool", "mine")
   const tool = new Tool()
-  const error = await failureOf(installPrograms(world.whole, [one("first"), tool.pkg]))
+  const error = await failureOf(installPrograms(world.runtime, [one("first"), tool.pkg]))
   expect(error).toBeInstanceOf(ProgramConflictError)
   expect(await world.mode("/bin/first")).toBeUndefined()
   expect(await world.mode("/usr/bin/tool")).toBeUndefined()
@@ -85,21 +85,21 @@ test("a path that somebody has takes back all of the call, and every package rel
   expect([tool.loads, tool.disposals]).toEqual([0, 1])
   expect(world.runtime.programs.path).toEqual([])
   await world.runtime.filesystem.remove("/bin/tool")
-  await installPrograms(world.whole, [tool.pkg])
+  await installPrograms(world.runtime, [tool.pkg])
 })
 test("a failure while it is taken back is not lost", async () => {
   const world = new World()
   await world.runtime.filesystem.writeFile("/bin/tool", "mine")
   const dispose = (): Promise<void> => Promise.reject(new Error("cannot release"))
-  const error = await failureOf(installPrograms(world.whole, [{ ...new Tool().pkg, dispose }]))
+  const error = await failureOf(installPrograms(world.runtime, [{ ...new Tool().pkg, dispose }]))
   expect(error).toBeInstanceOf(ProgramRollbackError)
   expect((error as ProgramRollbackError).errors).toHaveLength(2)
 })
 test("a second installation of the same path is refused, and harms nothing", async () => {
   const world = new World(toolBehaviours(tell))
   const tool = new Tool()
-  await installPrograms(world.whole, [tool.pkg])
-  const again = await failureOf(installPrograms(world.whole, [tool.pkg]))
+  await installPrograms(world.runtime, [tool.pkg])
+  const again = await failureOf(installPrograms(world.runtime, [tool.pkg]))
   expect(tool.disposals).toBe(0)
   expect(String(again)).toContain("already registered")
   expect(await world.print("/bin/tool")).toBe("/bin/tool")
@@ -116,7 +116,7 @@ test("a wrong path, a wrong limit and a program without bytes fail before anythi
   ]
   for (const [more, kind] of wrong) {
     const packages = [one("good"), one("bad", more)]
-    expect(await failureOf(installPrograms(world.whole, packages))).toBeInstanceOf(kind)
+    expect(await failureOf(installPrograms(world.runtime, packages))).toBeInstanceOf(kind)
     expect(await world.mode("/bin/good")).toBeUndefined()
   }
 })
@@ -127,11 +127,11 @@ test("what needs a Worker of its own is refused by name", async () => {
   }
   const programs = [{ launch }, { argv0: "/python" }]
   for (const more of programs)
-    expect(String(await failureOf(installPrograms(world.whole, [one("tool", more)])))).toContain(
+    expect(String(await failureOf(installPrograms(world.runtime, [one("tool", more)])))).toContain(
       Object.keys(more)[0]!,
     )
   const launcher = await failureOf(
-    installPrograms(world.whole, [one("tool")], { launcher: launch }),
+    installPrograms(world.runtime, [one("tool")], { launcher: launch }),
   )
   expect(String(launcher)).toContain("launcher")
 })
@@ -139,24 +139,24 @@ test("what needs a Worker of its own is refused by name", async () => {
 test("after its removal a program is gone, once, and can be installed again", async () => {
   const world = new World(toolBehaviours(tell))
   const tool = new Tool()
-  const installation = await installPrograms(world.whole, [tool.pkg])
+  const installation = await installPrograms(world.runtime, [tool.pkg])
   await world.exit("/bin/tool")
   const gone = installation.dispose()
   expect(installation.dispose()).toBe(gone)
-  const early = await failureOf(installPrograms(world.whole, [tool.pkg]))
+  const early = await failureOf(installPrograms(world.runtime, [tool.pkg]))
   expect(String(early)).toContain("already registered")
   await gone
   for (const path of TOOL_PATHS) expect(await world.mode(path)).toBeUndefined()
   expect(await world.exit("/bin/tool")).toMatchObject(NOT_THERE)
   expect(tool.disposals).toBe(1)
-  await installPrograms(world.whole, [tool.pkg])
+  await installPrograms(world.runtime, [tool.pkg])
   expect(await world.print("/bin/tool")).toBe("/bin/tool")
   expect(tool.loads).toBe(2)
 })
 test("a file that somebody has put in its place stays", async () => {
   const world = new World(toolBehaviours(tell))
   const tool = new Tool()
-  const installation = await installPrograms(world.whole, [tool.pkg])
+  const installation = await installPrograms(world.runtime, [tool.pkg])
   await world.replace("/usr/bin/tool", "mine")
   // The other name still works.
   expect(await world.print("/bin/tool")).toBe("/bin/tool")
@@ -175,7 +175,7 @@ test("what an earlier page has left is taken over with its mode, and stays witho
   await files.patient(() => files.imageFile("/bin/tool", left, 123))
   await files.patient(() => (files.actFor(0, 0), files.chmod(1, "/bin/tool", 0o711)))
   const tool = new Tool()
-  const installation = await installPrograms(world.whole, [tool.pkg])
+  const installation = await installPrograms(world.runtime, [tool.pkg])
   expect(await world.mode("/bin/tool")).toBe(0o711)
   // Both files have their contents now.
   for (const path of TOOL_PATHS) expect(await world.exit(path)).toMatchObject({ code: 0 })
@@ -187,7 +187,7 @@ test("what an earlier page has left is taken over with its mode, and stays witho
 test("a package keeps what it has until its running programs are over", async () => {
   const world = new World(toolBehaviours(({ sleep }) => sleep()))
   const tool = new Tool()
-  const installation = await installPrograms(world.whole, [tool.pkg])
+  const installation = await installPrograms(world.runtime, [tool.pkg])
   const running = world.runtime.spawn("/bin/tool")
   await until(() => world.started.length > 0)
   let isGone = false
@@ -205,7 +205,7 @@ test("a removal waits for a load that goes on, and then nothing starts", async (
   const gate = Promise.withResolvers<void>()
   const tool = new Tool({ gate: gate.promise })
   const heard: string[] = []
-  const installation = await installPrograms(world.whole, [tool.pkg], {
+  const installation = await installPrograms(world.runtime, [tool.pkg], {
     onLoad: (_, { kind }) => void heard.push(kind),
   })
   const exit = world.exit("/bin/tool")
@@ -223,17 +223,17 @@ test("a removal waits for a load that goes on, and then nothing starts", async (
 test("a signal stops an installation, and later its loads", async () => {
   const world = new World(toolBehaviours(tell))
   const early = AbortSignal.abort()
-  const refused = await failureOf(installPrograms(world.whole, [one("a")], { signal: early }))
+  const refused = await failureOf(installPrograms(world.runtime, [one("a")], { signal: early }))
   expect(String(refused)).toContain("cancelled")
   const stop = new AbortController()
   const { signal } = stop
-  const half = failureOf(installPrograms(world.whole, [one("a"), one("b")], { signal }))
+  const half = failureOf(installPrograms(world.runtime, [one("a"), one("b")], { signal }))
   stop.abort()
   expect(await half).toBeInstanceOf(Error)
   expect(await world.mode("/bin/a")).toBeUndefined()
   const later = new AbortController()
   const tool = new Tool()
-  await installPrograms(world.whole, [tool.pkg], { signal: later.signal })
+  await installPrograms(world.runtime, [tool.pkg], { signal: later.signal })
   later.abort()
   expect((await world.exit("/bin/tool"))?.kind).toBe("start-failed")
   expect(tool.loads).toBe(0)
@@ -243,16 +243,16 @@ test("the end of the runtime stops an installation, a load and later calls", asy
   const never = new Promise<void>(() => {})
   const gate = Promise.withResolvers<void>()
   const tool = new Tool({ gate: gate.promise })
-  await installPrograms(world.whole, [tool.pkg])
+  await installPrograms(world.runtime, [tool.pkg])
   const run = failureOf(world.exit("/bin/tool"))
   await until(() => tool.loads > 0)
-  const half = failureOf(installPrograms(world.whole, [one("a"), one("b")]))
+  const half = failureOf(installPrograms(world.runtime, [one("a"), one("b")]))
   const end = world.runtime.dispose()
   gate.resolve()
   expect(await half).toBeInstanceOf(Error)
   expect(await run).toBeInstanceOf(Error)
   await end
-  expect(String(await failureOf(installPrograms(world.whole, [one("c")])))).toContain("disposed")
+  expect(String(await failureOf(installPrograms(world.runtime, [one("c")])))).toContain("disposed")
   // An installation of its own belongs to whoever made it, so nobody releases it now.
   expect(tool.disposals).toBe(0)
   void never
@@ -263,7 +263,7 @@ test("a program is told about, and a listener that throws changes nothing", asyn
   const { reportError } = globalThis
   globalThis.reportError = () => {}
   try {
-    await installPrograms(world.whole, [new Tool({ failures: 1 }).pkg], {
+    await installPrograms(world.runtime, [new Tool({ failures: 1 }).pkg], {
       onLoad: ({ path }, { kind }) => {
         heard.push(`${path} ${kind}`)
         throw new Error("a bad listener")
@@ -283,7 +283,7 @@ test("each program of a package has its own bytes", async () => {
     name: "both",
     programs: [one("one").programs[0]!, { path: "/bin/two", source: async () => bytesOf("no") }],
   }
-  await installPrograms(world.whole, [pkg])
+  await installPrograms(world.runtime, [pkg])
   expect(await world.exit("/bin/one")).toMatchObject({ code: 0 })
   expect(await world.exit("/bin/two")).toMatchObject({ error: "ENOEXEC" })
   expect(WASM).toHaveLength(8)

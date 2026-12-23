@@ -3,7 +3,7 @@ import {
   readPreparedReceipt,
   type PreparedReceipt,
 } from "../../../../core/wasi/prepared-receipt.ts"
-import type { PackageProgram } from "../../../../programs/index.ts"
+import type { PackageProgram } from "../../types/programs.ts"
 import { hexOf } from "../../../late/source.ts"
 import { downloadOf } from "./download.ts"
 import type { Contents } from "./places.ts"

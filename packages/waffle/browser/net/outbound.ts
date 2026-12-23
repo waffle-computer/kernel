@@ -6,7 +6,6 @@ import {
   ENETUNREACH,
   ETIMEDOUT,
 } from "../../core/control/errno.js"
-import { objectFreeze } from "../../proc/intrinsics/core.js"
 import type { PeerAddr } from "./protocol.js"
 
 export interface NetOutboundTarget {
@@ -46,7 +45,7 @@ export type NetConnect = (
 export type NetResolve = (query: Uint8Array, signal: AbortSignal) => Promise<Uint8Array>
 
 /** Numeric destination of one outbound datagram. */
-export interface NetDatagramTarget {
+interface NetDatagramTarget {
   /** The peer's IP literal. */
   readonly host: string
   readonly port: number
@@ -58,7 +57,7 @@ export interface NetDatagramTarget {
 }
 
 /** One outbound UDP association: datagrams to many peers, replies only from those peers. */
-export interface NetDatagramAssociation {
+interface NetDatagramAssociation {
   /** False when the carrier is over its buffered threshold; wait for `writable()`. */
   trySend(target: NetDatagramTarget, bytes: Uint8Array): boolean
   /** Settles when send capacity returns or the association closes. */
@@ -74,7 +73,7 @@ export interface NetDatagramAssociation {
  * Page-owned UDP egress capability. Honor abort during opening; Waffle closes an association
  * that opens after the abort.
  */
-export interface NetDatagramEgress {
+interface NetDatagramEgress {
   open(family: 4 | 6, signal: AbortSignal): Promise<NetDatagramAssociation>
 }
 
@@ -89,20 +88,6 @@ export interface NetworkEgress {
   readonly datagram?: NetDatagramEgress
   /** DNS exchange for queries the process sends to the kernel forwarder at 127.0.0.1:53. */
   readonly resolve?: NetResolve
-}
-
-/** A frozen copy of `egress`, each capability read once. */
-export function snapshotEgress(egress: NetworkEgress): NetworkEgress {
-  const { connect, datagram, resolve } = egress
-  if (connect !== undefined && typeof connect !== "function")
-    throw new TypeError("Network connect policy must be a function")
-  if (resolve !== undefined && typeof resolve !== "function")
-    throw new TypeError("Network resolve policy must be a function")
-  return objectFreeze({
-    ...(connect === undefined ? {} : { connect }),
-    ...(datagram === undefined ? {} : { datagram }),
-    ...(resolve === undefined ? {} : { resolve }),
-  })
 }
 
 export type NetConnectErrorCode =

@@ -6,7 +6,7 @@ import {
   ProgramConflictError,
   type ProgramHandle,
   type ProgramPackage,
-} from "../../../../../programs/index.ts"
+} from "../../../../../kernel/page/types/programs.ts"
 import {
   endWorlds,
   bytesOf,
@@ -222,7 +222,7 @@ test("the end of the runtime removes its programs, and packages release files th
 })
 test("a runtime in another object has the same programs", async () => {
   const world = new World()
-  const wrapped = Object.create(world.whole) as typeof world.whole
+  const wrapped = Object.create(world.runtime) as typeof world.runtime
   await installPrograms(wrapped, [one("tool")])
   expect(await world.isRunnable("/bin/tool")).toBe(true)
 })
@@ -305,7 +305,7 @@ test("a script is in use while its interpreter runs it", async () => {
 })
 test("each path of a program keeps the mode that somebody gives it", async () => {
   const world = new World(toolBehaviours(tell))
-  await installPrograms(world.whole, [new Tool().pkg])
+  await installPrograms(world.runtime, [new Tool().pkg])
   const { files } = world
   const change = (path: string, mode: number): Promise<number> =>
     files.patient(() => (files.actFor(0, 0), files.chmod(1, path, mode)))
@@ -371,7 +371,7 @@ test("a receipt has to fit the bytes, as it was when the program was installed",
     more: { ...good, more: true },
     self: Object.assign(structuredClone(good), { self: good }),
   }
-  await installPrograms(world.whole, [
+  await installPrograms(world.runtime, [
     one("good", { prepared: good }),
     one("changed", { prepared: changed }),
   ])
@@ -379,9 +379,9 @@ test("a receipt has to fit the bytes, as it was when the program was installed",
   expect(await world.exit("/bin/good")).toMatchObject({ code: 0 })
   expect(await world.exit("/bin/changed")).toMatchObject({ code: 0 })
   for (const [name, prepared] of Object.entries(wrong)) {
-    await installPrograms(world.whole, [one(name, { prepared })])
+    await installPrograms(world.runtime, [one(name, { prepared })])
     expect(await world.exit(`/bin/${name}`)).toMatchObject({ error: "ENOEXEC" })
   }
-  const code = failureOf(installPrograms(world.whole, [one("code", { prepared: () => 1 })]))
+  const code = failureOf(installPrograms(world.runtime, [one("code", { prepared: () => 1 })]))
   expect(await code).toBeInstanceOf(TypeError)
 })

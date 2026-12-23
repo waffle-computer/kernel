@@ -8,8 +8,8 @@ import type {
   ProgramsOptions,
   ProgramState,
   RuntimePrograms,
-} from "../../../../programs/index.ts"
-import { ProgramConflictError, ProgramRollbackError } from "../../../../programs/index.ts"
+} from "../../types/programs.ts"
+import { ProgramConflictError, ProgramRollbackError } from "../../types/programs.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import type { Page } from "../page.ts"
 import { bareName, identityOf, isCalled, pathsOf } from "./definition.ts"

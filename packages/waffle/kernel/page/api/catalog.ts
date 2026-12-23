@@ -1,14 +1,11 @@
 /** Which programs there are, and where their bytes come from. */
-import type {
-  defineProgramPackage as DefineProgramPackage,
-  installPrograms as InstallPrograms,
-} from "../../../programs/index.ts"
 import type { Runtime } from "../../../runtime.ts"
+import type { DefineProgramPackage, InstallPrograms } from "../types/programs.ts"
 import { Collection } from "./catalog/collection.ts"
 import { definePackage } from "./catalog/definition.ts"
 import { Installer } from "./catalog/installer.ts"
 import { registering } from "./catalog/registration.ts"
-import { notBuilt, NotBuiltYet, refuse } from "./not-built.ts"
+import { notBuilt, refuse } from "./not-built.ts"
 import type { Page } from "./page.ts"
 
 export type CatalogApi = Pick<Runtime, "programs" | "registerProgram" | "registerAdapter">
@@ -37,10 +34,10 @@ export function catalogOf(page: Page): CatalogApi {
     registerAdapter: notBuilt("registerAdapter"),
   }
 }
-export const installPrograms: typeof InstallPrograms = async (runtime, packages, options) => {
+export const installPrograms: InstallPrograms = async (runtime, packages, options) => {
   if (runtime.disposed) throw new Error("Runtime is disposed")
   const installer = installers.get(runtime.programs)
-  if (!installer) throw new NotBuiltYet("installPrograms for a runtime of the old kernel")
+  if (!installer) throw new TypeError("installPrograms needs a runtime of createRuntime()")
   return installer.install(packages, options)
 }
-export const defineProgramPackage: typeof DefineProgramPackage = definePackage
+export const defineProgramPackage: DefineProgramPackage = definePackage

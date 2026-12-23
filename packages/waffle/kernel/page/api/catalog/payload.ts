@@ -2,9 +2,8 @@
  * The bytes of one program, for all of its paths. Nobody knows what they are before they are loaded, so each file first awaits
  * a source that stands for nothing. Whoever wants the program asks for that one, and the load gives the files the right one.
  */
-import { ProgramConflictError } from "../../../../programs/index.ts"
+import { ProgramConflictError, type ProgramLoadState } from "../../types/programs.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
-import type { ProgramLoadState } from "../../../../runtime.ts"
 import { Errno, NONE, SOURCE_WORDS } from "../../../core.ts"
 import { CannotBring } from "../../../late/pending.ts"
 import { isSameSource, sourceOf } from "../../../late/source.ts"

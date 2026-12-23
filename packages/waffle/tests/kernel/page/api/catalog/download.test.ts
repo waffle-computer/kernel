@@ -1,7 +1,7 @@
 /** Programs that come from a URL, from a server that answers as badly as servers do. */
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
-import type { ProgramPackage } from "../../../../../programs/index.ts"
+import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import { endWorlds, failureOf, one, settle, tell, until, WASM, World } from "./world.ts"
 
 const URL_OF_TOOL = new URL("http://programs.test/tool.wasm")
@@ -41,7 +41,7 @@ afterEach(async () => {
 
 const tool = (more: object = {}): ProgramPackage =>
   one("tool", { source: undefined, wasm: URL_OF_TOOL, ...more })
-const install = (world: World, more?: object) => installPrograms(world.whole, [tool(more)])
+const install = (world: World, more?: object) => installPrograms(world.runtime, [tool(more)])
 const make = (): World => new World({ "/bin/tool": tell })
 const lengthOf = (bytes: number): ResponseInit => ({ headers: { "Content-Length": `${bytes}` } })
 
@@ -88,7 +88,7 @@ test("a limit counts the bytes that come, whatever the response says", async () 
     )
     const world = make()
     const errors: string[] = []
-    await installPrograms(world.whole, [tool({ maxDownloadBytes })], {
+    await installPrograms(world.runtime, [tool({ maxDownloadBytes })], {
       onLoad: (_, state) => void (state.kind === "error" && errors.push(String(state.error))),
     })
     expect(await world.exit("/bin/tool")).toMatchObject(works ? { code: 0 } : FAILED)

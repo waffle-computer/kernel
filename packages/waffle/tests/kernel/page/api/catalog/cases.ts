@@ -1,18 +1,22 @@
 /** Installed programs in a real browser: real Workers fetch, prepare and start them. */
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
-import type { ProgramInstallation, ProgramPackage } from "../../../../../programs/index.ts"
-import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import type {
+  ProgramInstallation,
+  ProgramPackage,
+} from "../../../../../kernel/page/types/programs.ts"
+import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 
 const TOOL_URL = "/tool.wasm"
 const LOOK_MS = 5
 const SETTLE_MS = 100
+/** The system's last look at its tables ends by itself, at most 250 ms after the end. */
+const LAST_LOOK_MS = 500
 /** So many starts at once, from several Workers. */
 const MANY = 12
 /** More than any program that we know. */
 const LARGE_BYTES = 100 * 1024 * 1024
 const encoder = new TextEncoder()
-const whole = ({ runtime }: Place): Runtime => runtime as unknown as Runtime
 
 /** A package whose program the page loads, and how often it did. */
 function toolPackage(isBroken = false) {
@@ -72,6 +76,56 @@ async function withOptions<T>(
   }
 }
 
+/** Which Workers and timers of the page are still there. */
+class Watch {
+  readonly workers = new Set<Worker>()
+  readonly timers = new Set<unknown>()
+  private readonly before = { Worker, setTimeout, clearTimeout, setInterval, clearInterval }
+
+  constructor() {
+    const { workers, timers } = this
+    // Called on another object, a browser refuses them.
+    const { setTimeout, clearTimeout, setInterval } = this.before
+    class Counted extends this.before.Worker {
+      constructor(...given: ConstructorParameters<typeof Worker>) {
+        super(...given)
+        workers.add(this)
+      }
+      override terminate(): void {
+        workers.delete(this)
+        super.terminate()
+      }
+    }
+    const once = (work: () => void, ms?: number): unknown => {
+      const id: unknown = setTimeout(() => {
+        timers.delete(id)
+        work()
+      }, ms)
+      timers.add(id)
+      return id
+    }
+    const often = (work: () => void, ms?: number): unknown => {
+      const id: unknown = setInterval(work, ms)
+      timers.add(id)
+      return id
+    }
+    const stop = (id: unknown): void => {
+      timers.delete(id)
+      clearTimeout(id as number)
+    }
+    Object.assign(globalThis, {
+      Worker: Counted,
+      setTimeout: once,
+      setInterval: often,
+      clearTimeout: stop,
+      clearInterval: stop,
+    })
+  }
+  stop(): void {
+    Object.assign(globalThis, this.before)
+  }
+}
+
 export const catalogCases: readonly PageCase[] = [
   {
     name: "a program from the page's options runs, and is loaded once for all of its names",
@@ -91,7 +145,7 @@ export const catalogCases: readonly PageCase[] = [
     right: [MANY, 1],
     async got(place) {
       const { pkg, seen } = toolPackage()
-      await installPrograms(whole(place), [pkg])
+      await installPrograms(place.runtime, [pkg])
       const all = Array.from({ length: MANY }, () => "tool x").join(" | cat & ")
       const { out } = await place.sh(`{ ${all} & wait; } | grep -c '^tool x$'`)
       return [Number(out), seen.loads]
@@ -101,7 +155,7 @@ export const catalogCases: readonly PageCase[] = [
     name: "a download comes from its URL, within its limit",
     right: ["/usr/bin/linked\n", "start-failed", true],
     async got(place) {
-      const first = await installPrograms(whole(place), [linked({ maxDownloadBytes: 100 })])
+      const first = await installPrograms(place.runtime, [linked({ maxDownloadBytes: 100 })])
       const { exit } = await place.runtime.run("/usr/bin/linked")
       await first.dispose()
       await place.runtime.programs.preload(linked())
@@ -114,7 +168,7 @@ export const catalogCases: readonly PageCase[] = [
     right: ["failed\n/usr/bin/tool\n", 2],
     async got(place) {
       const { pkg, seen } = toolPackage(true)
-      await installPrograms(whole(place), [pkg])
+      await installPrograms(place.runtime, [pkg])
       const { out } = await place.sh("/usr/bin/tool 2>/dev/null || echo failed; /usr/bin/tool")
       return [out, seen.loads]
     },
@@ -129,7 +183,7 @@ export const catalogCases: readonly PageCase[] = [
         return encoder.encode("<!doctype html>")
       }
       const programs = [{ path: "/usr/bin/page", source }]
-      await installPrograms(whole(place), [{ name: "page", programs }])
+      await installPrograms(place.runtime, [{ name: "page", programs }])
       const first = await place.runtime.run("/usr/bin/page")
       const second = await place.runtime.run("/usr/bin/page")
       return [first.exit?.kind, second.exit?.kind, loads]
@@ -140,7 +194,7 @@ export const catalogCases: readonly PageCase[] = [
     right: ["dash a\n", "/usr/bin/tool /usr/bin/two b\n", "#!/usr/bin/tool\nnothing\n"],
     async got(place) {
       const { pkg } = toolPackage()
-      await installPrograms(whole(place), [
+      await installPrograms(place.runtime, [
         pkg,
         script("/usr/bin/one", "/usr/bin/dash", 'echo dash "$1"\n'),
         script("/usr/bin/two", "/usr/bin/tool", "nothing\n"),
@@ -155,7 +209,7 @@ export const catalogCases: readonly PageCase[] = [
     right: ["ProgramConflictError", "still\n"],
     async got(place) {
       const taken = { path: "/usr/bin/echo", source: () => Promise.reject(new Error("unused")) }
-      const install = installPrograms(whole(place), [{ name: "echo", programs: [taken] }])
+      const install = installPrograms(place.runtime, [{ name: "echo", programs: [taken] }])
       const name = await install.then(String, (error: Error) => error.name)
       return [name, (await place.sh("/usr/bin/echo still")).out]
     },
@@ -166,7 +220,7 @@ export const catalogCases: readonly PageCase[] = [
     async got(place) {
       const source = async (): Promise<Uint8Array> =>
         new Uint8Array(await (await fetch("/programs/dash.wasm")).arrayBuffer())
-      await installPrograms(whole(place), [
+      await installPrograms(place.runtime, [
         { name: "copy", programs: [{ path: "/opt/dash", source }] },
       ])
       return [(await place.sh("/opt/dash -c 'echo $(( $(echo 1) + 1 ))'")).out]
@@ -181,7 +235,7 @@ export const catalogCases: readonly PageCase[] = [
       let early: readonly unknown[] = []
       let after = ""
       const left = await place.left(async () => {
-        const installation = await installPrograms(whole(place), [pkg])
+        const installation = await installPrograms(place.runtime, [pkg])
         let said = ""
         const stdout = { onChunk: (bytes: Uint8Array) => void (said += textOf(bytes)) }
         const running = place.runtime.spawn("/usr/bin/dash", ["-c", "tool wait; true"], {
@@ -210,7 +264,7 @@ export const catalogCases: readonly PageCase[] = [
           return largeTool()
         }
         const programs = [{ path: "/usr/bin/large", source }]
-        await installPrograms(whole(own), [{ name: "large", programs }])
+        await installPrograms(own.runtime, [{ name: "large", programs }])
         const { stdout } = await own.runtime.run("/usr/bin/large", ["a"])
         const { out } = await own.sh("large b")
         return [textOf(stdout.bytes), out, loads]
@@ -224,7 +278,7 @@ export const catalogCases: readonly PageCase[] = [
       const options = saved("catalog-cases")
       const outputs: string[] = []
       const run = async (own: Place): Promise<ProgramInstallation> => {
-        const installation = await installPrograms(whole(own), [pkg])
+        const installation = await installPrograms(own.runtime, [pkg])
         outputs.push((await own.sh("tool")).out)
         return installation
       }
@@ -235,6 +289,35 @@ export const catalogCases: readonly PageCase[] = [
         return (await own.sh("tool 2>/dev/null || echo gone")).out
       })
       return [outputs[0], outputs[1], seen.loads, after]
+    },
+  },
+  {
+    name: "the end of a runtime leaves no Worker and no timer, with a program, a load and a removal under way",
+    right: [true, 0, 0],
+    async got(place) {
+      await place.runtime.dispose()
+      const watch = new Watch()
+      try {
+        const own = new Place()
+        const { pkg } = toolPackage()
+        const late = Promise.withResolvers<Uint8Array>()
+        const programs = [{ path: "/usr/bin/late", source: () => late.promise }]
+        const installation = await installPrograms(own.runtime, [pkg])
+        await installPrograms(own.runtime, [{ name: "late", programs }])
+        const ended = [own.sh("tool wait"), own.sh("late"), installation.dispose()]
+        const settled = Promise.allSettled(ended)
+        await sleep(SETTLE_MS)
+        const hasStarted = watch.workers.size > 0
+        const end = own.runtime.dispose()
+        // The end waits for a loader of the page's, which nobody can stop.
+        late.resolve(new Uint8Array(0))
+        await end
+        await settled
+        await sleep(LAST_LOOK_MS)
+        return [hasStarted, watch.workers.size, watch.timers.size]
+      } finally {
+        watch.stop()
+      }
     },
   },
   {
@@ -252,7 +335,7 @@ export const catalogCases: readonly PageCase[] = [
       }
       globalThis.fetch = played as typeof fetch
       try {
-        await installPrograms(whole(place), [linked()])
+        await installPrograms(place.runtime, [linked()])
         const run = place.sh("/usr/bin/linked").then(
           () => "over",
           () => "stopped",

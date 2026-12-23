@@ -1,5 +1,5 @@
 /** What the groups of calls share: the parts of a runtime once it has started, and what it was asked for. */
-import type { Runtime, RuntimeFilesystem, RuntimeOptions } from "../../../runtime.ts"
+import type { RuntimeOptions } from "../../../runtime.ts"
 import type { Files, FileWatches, Kernel } from "../../core.ts"
 import type { Supplier } from "../../late/pending.ts"
 import type { SystemImage } from "../../late/system-image.ts"
@@ -41,28 +41,3 @@ export interface Page {
   /** Settled when the programs that the options name can be found. The first command waits for it. */
   installed: Promise<unknown>
 }
-
-/** Calls of today's runtime that this one doesn't have. */
-export type GoneCall =
-  | "createViewPort"
-  | "hostIdentity"
-  | "identities"
-  | "operationDiagnostics"
-  | "processes"
-  | "registerHostAdapter"
-  | "retainConsumer"
-export type GoneFileCall =
-  | "connect"
-  | "createIdentity"
-  | "drain"
-  | "flush"
-  | "fork"
-  | "quiesce"
-  | "reap"
-  | "revoke"
-export type GoneOption = "hostIdentity" | "observeOperations" | "onProcessAdmission" | "processHost"
-
-export type KernelRuntime = Omit<Runtime, GoneCall | "filesystem"> & {
-  readonly filesystem: KernelFilesystem
-}
-export type KernelFilesystem = Omit<RuntimeFilesystem, GoneFileCall>
