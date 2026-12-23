@@ -1,7 +1,7 @@
 //! The open file of a call that needs several steps. Another thread of the process may close the descriptor between two of them,
 //! and put another file there. So the thread keeps the file for the time of the call, as `fdget` does on Linux. TypeScript has
 //! the same two words for it, and the end of a thread lets go of both.
-use crate::calls::Caller;
+use crate::calls::{Caller, begin};
 use crate::ends::{can_drop, drop_file};
 use abi::layout::step;
 use abi::{Answer, Refusal};
@@ -55,11 +55,11 @@ pub fn keep(locked: Locked, me: Caller, file: FileId, step: Step) {
 /// The call is over. `NOT_HERE` when nobody else has the file any more and its end is for TypeScript.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {
-    let me = Caller::of(caller);
+    let (me, mut outside) = begin(caller);
     let Some(kept) = me.thread.uses().get() else {
         return Answer::DONE;
     };
-    lock::with(me.worker, |locked| {
+    lock::with(&mut outside, me.worker, |locked| {
         if !can_drop(locked.quiet(), Some(kept)) {
             return Err(Refusal::NotHere);
         }

@@ -3,6 +3,7 @@
  * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
 import { Open, WaitOption } from "../../../kernel/abi/wire.ts"
+import { endEverybody } from "../../../kernel/core-ts/combined/kernel/first.ts"
 import { LAST_PID } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { DiskState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
@@ -295,8 +296,25 @@ function grandchild(h: Hand, signal: Signal, hasThreads = false): number {
   if (hasThreads) going(h, () => thread(h, true), parent)
   return slot
 }
+/** Another thread of this process has started a program, and has left. The first one has still to leave. */
+function goesOn(h: Hand, task: Task): void {
+  const { kernel } = h.world
+  let left: number = NONE
+  going(h, () => (left = thread(h, true)), task)
+  const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
+  kernel.replace(left, job)
+  kernel.end(left, 0)
+}
 const ends: Readonly<Record<string, End>> = {
   exit: {},
+  "exit of the last that has a pipe": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, 3000)
+      pipe(h)
+      write(h, 3, 60_000)
+    },
+  },
   "exit with open files": {
     prepare: (h) => {
       h.open("/etc")
@@ -359,6 +377,15 @@ const ends: Readonly<Record<string, End>> = {
     },
     slot: () => LAST.at,
   },
+  "exit whose parent goes on with a program that is told later": {
+    prepare: (h) => {
+      const parent = child(h)
+      going(h, () => (LAST.at = child(h, WORKER).slot), parent)
+      h.world.kernel.setProc(parent.slot, P.Blocked, 1 << Signal.CHLD)
+      goesOn(h, parent)
+    },
+    slot: () => LAST.at,
+  },
   "exit with all that a program needs that never starts": {
     prepare: (h) => {
       const { kernel } = h.world
@@ -379,12 +406,7 @@ const ends: Readonly<Record<string, End>> = {
   },
   "exit of the first process while another goes on with a program": {
     prepare: (h) => {
-      const other = child(h)
-      let left: number = NONE
-      going(h, () => (left = thread(h, true)), other)
-      const job = { kind: Job.Exec, module: 0, block: 0, value: 0, bytes: 0, arena: 0, from: 0 }
-      h.world.kernel.replace(left, job)
-      h.world.kernel.end(left, 0)
+      goesOn(h, child(h))
       h.world.kernel.setProc(0, P.Worker, WORKER)
     },
     slot: () => 0,
@@ -429,10 +451,7 @@ export const STOPPED: readonly string[] = Object.keys(single).concat(Object.keys
 function comparable(live: Tables): Tables {
   const copy = copyOf(live)
   const { kernel: words, at } = copy
-  // Once the first process has ended, the page ends whoever hasn't been told.
-  const unasked = words[G.Over] === 0 ? [P.Wake] : [P.Wake, P.Kill]
-  for (let slot = 0; slot < at.processes; slot++)
-    for (const field of unasked) words[PROC_BASE + slot * P.WORDS + field] = 0
+  for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
   for (const worker of [WORKER, OTHER])
     for (const field of [W.Wake, W.Woken, W.Woken + 1])
       words[WORKER_BASE + worker * W.WORDS + field] = 0
@@ -490,6 +509,10 @@ async function tryEnd(
   }
   const lost = async (): Promise<Tables> => {
     await judge.kernel.recover(WORKER)
+    // Once the first process has ended, the page ends whoever hasn't been told, again and again. From the second time on nothing changes.
+    const times = live.kernel[G.Over] === 0 ? 0 : 2
+    for (let time = 0; time < times; time++)
+      judge.kernel.update(() => endEverybody(judge.kernel))
     return comparable(live)
   }
   restore(live, before)

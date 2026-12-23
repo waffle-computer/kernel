@@ -1,5 +1,5 @@
 //! `exit` and `wait`: a thread leaves, its process ends with the last one, and the parent collects it.
-use crate::calls::{Caller, is_called, is_stored};
+use crate::calls::{Caller, begin, is_called, is_stored};
 use crate::files::{Dropped, is_leaving, is_watched};
 use crate::pipes::{End, can_close, close_end};
 use crate::signals::{
@@ -11,7 +11,7 @@ use abi::layout::{
 use abi::{Answer, Numbered, Refusal, Seen, Stop};
 use ground::Cut;
 use ground::ids::{BlockId, FileId, Slot, TerminalId};
-use ground::lock::{self, Locked, Quiet};
+use ground::lock::{self, Locked, Outside, Quiet};
 use ground::tables::area::Loaded;
 use ground::tables::files::{BlockOwner, Descriptor};
 use ground::tables::global;
@@ -22,8 +22,8 @@ use ground::word::{OrZero, Word};
 /// in it is for TypeScript, and then nothing has changed.
 #[unsafe(no_mangle)]
 pub extern "C" fn end(caller: u32, status: i32) -> Answer {
-    let me = Caller::of(caller);
-    lock::with(me.worker, |locked| {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
         if !can_leave(locked.quiet(), me) {
             return Err(Refusal::NotHere);
         }
@@ -131,9 +131,7 @@ fn drop_stored(me: Locked, file: FileId) {
     let Ok(dropped) = Dropped::of(me.quiet(), file) else {
         ground::trap();
     };
-    let mut notes = me.notes();
-    dropped.note(&mut notes);
-    dropped.go(notes.mark());
+    dropped.go(&mut me.notes());
 }
 
 // Leaving
@@ -451,8 +449,9 @@ struct Child {
 /// word to wait for.
 #[unsafe(no_mangle)]
 pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loaded {
-    let me = Caller::of(caller);
+    let (me, mut outside) = begin(caller);
     let result = wait_for(
+        &mut outside,
         me,
         WaitFor::from_number(which),
         Pid(id),
@@ -477,6 +476,7 @@ pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> Loade
 /// Nothing when no child has anything to tell and the caller does not wait.
 #[inline(always)]
 fn wait_for(
+    outside: &mut Outside,
     me: Caller,
     which: Option<WaitFor>,
     id: Pid,
@@ -488,7 +488,7 @@ fn wait_for(
         WaitFor::Group => Which::OfGroup(id),
         WaitFor::Any => Which::Any,
     };
-    lock::with(me.worker, |locked| {
+    lock::with(outside, me.worker, |locked| {
         if is_called(me) {
             return Err(Refusal::NotHere.into());
         }

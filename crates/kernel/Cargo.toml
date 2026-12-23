@@ -21,6 +21,10 @@ overflow-checks = false
 # So that a test can say which line a store comes from. `build-kernel.ts` leaves it out of what a page loads.
 debug = "line-tables-only"
 
+# With 3, `open` and `stat` have the loop around their call four times, and are no faster for it.
+[profile.release.package.waffle-kernel-bridge]
+opt-level = 2
+
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
 improper_ctypes = "allow"

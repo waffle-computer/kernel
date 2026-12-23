@@ -20,6 +20,8 @@ interface Checks {
   /** Changes `G.Demand`, and stops with the lock. */
   stop_half_way(worker: number, value: number): number
   processes(caller: number): bigint
+  /** A text with parts of these lengths. How long it is then. */
+  endless_text(worker: number, first: number, second: number): number
 }
 const ANSWER_SHIFT = 32n
 /** The lock is somebody else's by now. */
@@ -222,6 +224,21 @@ for (const times of met) equal("they were in time", times, 2)
   const lines = tasks.map(({ slot, pid }) => `process ${pid}${parentOf(slot)}\n`)
   equal("the text", new TextDecoder().decode(stage), lines.join(""))
   equal("the lock", words[at.base + Head.LOCK], 0)
+}
+/** The second part would bring the end of the text around, and its bytes onto the lock. */
+{
+  const h = new Hand(false)
+  const { kernel, words, at } = h.world
+  const area = areaOf(memories.get(kernel.memory)!, at, WORKER)
+  const lock = at.base + Head.LOCK
+  const first = (lock * Int32Array.BYTES_PER_ELEMENT - area.byteOffset - AREA.STAGE) >>> 0
+  const kept = area.slice(AREA.KEPT, AREA.WAKES)
+  const length = checksOf(h.world).endless_text(WORKER, first, -first)
+  equal("the length of a text without an end", length >>> 0, 2 ** 32 - 1)
+  equal("the lock", words[lock], 0)
+  equal("the tables", broken(h.world).join(), "")
+  const paths = area.subarray(AREA.KEPT, AREA.WAKES)
+  equal("what lies behind the stage", Buffer.compare(kept, paths), 0)
 }
 wrong.push(...strayStores)
 await saveReached()

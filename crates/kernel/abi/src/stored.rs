@@ -15,7 +15,7 @@ mod sealed {
 
 /// What a word stands for. Others write the tables too, so reading one gives `Read`, which has a place for what nobody should
 /// have written.
-pub trait Stored {
+pub trait Stored: 'static {
     type Bits: Bits;
     type Read;
     type Written;

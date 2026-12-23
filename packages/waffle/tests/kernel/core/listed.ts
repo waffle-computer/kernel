@@ -27,7 +27,7 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
   let_go: ["read of several steps in a thread", "write of several steps in a thread"],
   wait: ["wait for one that has ended"],
   wait_into: ["wait for one that has ended"],
-  end: ["exit", "end of a thread"],
+  end: ["exit", "exit of the last that has a pipe", "end of a thread"],
 }
 /** These change nothing that another Worker relies on. */
 const CHANGE_NOTHING: Readonly<Record<string, string>> = {
@@ -41,7 +41,10 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
 }
 
 /** Functions of the source with a line that no test comes to, and why that is so. */
-const NOT_REACHED: Readonly<Record<string, string>> = {}
+const NOT_REACHED: Readonly<Record<string, string>> = {
+  "signals::stop":
+    "what stops a process between two programs waits for the second. Only `kill` sends that, and it is still in TypeScript",
+}
 /** The lines that no test came to, by their functions. The compiler copies lines, and one of the copies is enough. */
 async function missedLines(directory: string): Promise<ReadonlyMap<string, readonly string[]>> {
   const sites = await readSites()

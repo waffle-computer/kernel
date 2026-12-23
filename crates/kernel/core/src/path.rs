@@ -266,7 +266,7 @@ impl Walk {
             if is_last && !follow {
                 return Ok(child);
             }
-            end = self.go_through(child, path.part(place, end - place))?;
+            end = self.go_through(child, place, end - place)?;
             path = self.area.path(self.side);
             place = 0;
             if path.byte(0) == SLASH {
@@ -274,9 +274,9 @@ impl Walk {
             }
         }
     }
-    /// Puts together what a link says and what is left of the path. Answers how long that is.
+    /// Puts together what a link says and the `left` bytes that are left of the path. Answers how long that is.
     #[inline(always)]
-    fn go_through(&mut self, link: InodeId, rest: &Bytes) -> Result<u32, Refusal> {
+    fn go_through(&mut self, link: InodeId, from: u32, left: u32) -> Result<u32, Refusal> {
         self.links += 1;
         if self.links > LOOP_MAX {
             return Err(Errno::ELOOP.into());
@@ -287,7 +287,7 @@ impl Walk {
             return Err(Refusal::NotHere);
         }
         self.side = self.side.other();
-        put_together(self.area, self.side, link, bytes, rest)
+        put_together(self.area, self.side, link, bytes, from, left)
             .map(NonZeroU32::get)
             .ok_or(Refusal::NotHere)
     }
@@ -299,15 +299,16 @@ fn put_together(
     side: Side,
     link: InodeId,
     bytes: u32,
-    rest: &Bytes,
+    from: u32,
+    left: u32,
 ) -> Option<NonZeroU32> {
     let to = area.path(side);
     link_text(link, bytes, to);
-    let all = bytes + rest.len();
+    let all = bytes + left;
     if all > LONGEST_PATH {
         return None;
     }
-    to.part(bytes, rest.len()).take_quietly(rest);
+    area.take_rest(side, bytes, from, left);
     to.put_byte(all, SLASH);
     NonZeroU32::new(all)
 }

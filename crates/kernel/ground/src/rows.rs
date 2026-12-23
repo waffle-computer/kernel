@@ -1,7 +1,7 @@
 //! How a row of a table becomes a type with a function for each field. The tables themselves are in `tables/`.
 use crate::abi::stored::Stored;
 use crate::bytes::Bytes;
-use crate::word::{Own, Word};
+use crate::word::{Hint, Own, Word};
 
 /// What a field of a row can be: something that any bits are a value of, and that is reached only through cells.
 ///
@@ -14,6 +14,8 @@ pub unsafe trait Field {}
 unsafe impl<T: Stored> Field for Word<T> {}
 // SAFETY: the same word, which only one Worker uses.
 unsafe impl<T: Stored> Field for Own<T> {}
+// SAFETY: the same word, which is right whatever it says.
+unsafe impl<T: Stored> Field for Hint<T> {}
 // SAFETY: nothing but fields, without anything between them.
 unsafe impl<T: Field, const COUNT: usize> Field for [T; COUNT] {}
 
@@ -87,10 +89,11 @@ impl<T, const COUNT: usize> Cut<T> for [T; COUNT] {
 /// The bytes of a row from `from` on.
 #[inline(always)]
 pub(crate) fn piece<T: Field>(row: &T, from: u32, bytes: u32) -> &Bytes {
-    if from as usize + bytes as usize > size_of::<T>() {
+    let size = size_of::<T>() as u32;
+    if from > size || bytes > size - from {
         crate::trap();
     }
-    // SAFETY: these bytes are in the row, which is in the memory. Behind the last table are the areas of the Workers, so more
-    // than enough follow. A reference is never at 0, and `from` does not go around.
+    // SAFETY: by the check these bytes are in the row, which is in the memory, so the sum stays below its end. A reference is
+    // never at 0. Behind the last table are the areas of the Workers, so more than enough follow.
     unsafe { Bytes::at(core::ptr::from_ref(row) as u32 + from, bytes) }
 }

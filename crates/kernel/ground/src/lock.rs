@@ -13,11 +13,23 @@ use crate::tables::global;
 use crate::tables::processes::Lives;
 use crate::tables::store::head;
 use crate::undo::{Notes, settle, undo};
-use crate::word::{Count, Named, Word};
+use crate::word::{Count, Named, Unnoted, Word};
 use core::marker::PhantomData;
 use core::mem::ManuallyDrop;
 
 const SPINS: u32 = 200;
+
+/// Proof that this Worker does not have the lock. Whoever takes it borrows this until it is given back. So in between nobody takes
+/// it once more, which would wait for itself, and nobody calls JavaScript, which would run while all others wait.
+pub struct Outside(());
+impl Outside {
+    /// For the start of a call, because this Worker doesn't have the lock then. A second one under the lock would hide that it is
+    /// taken, so `clippy.toml` has this on its list.
+    #[inline(always)]
+    pub fn at_the_start() -> Outside {
+        Outside(())
+    }
+}
 
 /// How a closure under the lock ends without its result.
 pub trait Ending: From<Refusal> + Copy {
@@ -47,10 +59,11 @@ impl Ending for Stop {
 /// stop. JavaScript waits, repairs or leaves then.
 #[inline(always)]
 pub fn with<T, E: Ending>(
+    outside: &mut Outside,
     worker: WorkerId,
     work: impl FnOnce(Locked<'_>) -> Result<T, E>,
 ) -> Result<T, E> {
-    let Some(held) = Held::take(worker) else {
+    let Some(held) = Held::take(outside, worker) else {
         return Err(Refusal::Busy.into());
     };
     let result = work(held.changes());
@@ -60,12 +73,15 @@ pub fn with<T, E: Ending>(
     }
     result
 }
-/// Takes the lock from the Worker `gone`, which is proven stopped, puts right what it left half done, and gives the lock back.
-/// Answers what `settle` did. Nothing when that Worker doesn't have the lock, or no longer: one that was told to stop may have
+/// Takes the lock from the Worker `gone`, puts right what it left half done, and gives the lock back. Answers what `settle` did. Nothing when that Worker doesn't have the lock, or no longer: one that was told to stop may have
 /// won it once more, and whoever waits may take it from there at any moment. What the list says is theirs then. So the swap comes
 /// first, and only who wins it gets to the list. There is no other way to `settle`.
+///
+/// # Safety
+///
+/// The caller must ensure that the Worker `gone` has stopped for good, and that `worker` doesn't have the lock.
 #[inline(always)]
-pub fn take_over(worker: WorkerId, gone: WorkerId) -> Option<i32> {
+pub unsafe fn take_over(_: &mut Outside, worker: WorkerId, gone: WorkerId) -> Option<i32> {
     // Somebody may be asleep on the lock, and this makes sure that they are woken.
     let mine = owner_word(worker, life(worker)) | store::LOCK_WAITERS;
     if !replace(store::LOCK_NUMBER, gone.word(), mine) {
@@ -88,7 +104,7 @@ pub(crate) struct Held {
 }
 impl Held {
     #[inline(always)]
-    pub(crate) fn take(worker: WorkerId) -> Option<Held> {
+    pub(crate) fn take(_: &mut Outside, worker: WorkerId) -> Option<Held> {
         if take(worker) {
             Some(Held { worker })
         } else {
@@ -169,23 +185,23 @@ impl<'held> Locked<'held> {
     /// Change a word that others may already rely on.
     #[inline(always)]
     pub fn set<T: Stored>(self, word: &Word<T>, value: T::Written) {
-        let mut notes = self.notes();
-        notes.note(word);
-        notes.mark().put(word, value);
+        let mut notes = Notes::so_far(self.quiet);
+        let word = notes.note(word);
+        notes.mark_alone().put(word, value);
     }
     #[inline(always)]
     pub fn add<T: Count>(self, word: &Word<T>, more: i32) {
         self.set(word.raw(), word.raw().get().wrapping_add(more));
     }
-    /// Fill in a word that nobody relies on yet, such as one of a row that is free, or a hint. No undo puts it back.
+    /// Fill in a word that nobody relies on yet, see [`Unnoted`]. No undo puts it back.
     #[inline(always)]
-    pub fn fill<T: Stored>(self, word: &Word<T>, value: T::Written) {
-        word.put(value);
+    pub fn fill<W: Unnoted>(self, word: W, value: <W::What as Stored>::Written) {
+        word.word().put(value);
     }
     /// The same, with whatever another word says.
     #[inline(always)]
-    pub fn fill_from<T: Stored>(self, word: &Word<T>, from: &Word<T>) {
-        word.put_from(from);
+    pub fn fill_from<W: Unnoted>(self, word: W, from: &Word<W::What>) {
+        word.word().put_from(from);
     }
     /// Stores once more what a word says, in the one order that all Workers agree on. So of two that each change a word and then
     /// look at that of the other, one sees the other, also when the other has no lock.
@@ -193,7 +209,7 @@ impl<'held> Locked<'held> {
     pub fn confirm<T: Stored<Bits = i32>>(self, word: &Word<T>) {
         word.confirm();
     }
-    /// For several words that are written down before the first of them changes.
+    /// For several words that are written down before the first of them changes. That is less work than one by one.
     #[inline(always)]
     pub fn notes(self) -> Notes<'held> {
         Notes::so_far(self.quiet)

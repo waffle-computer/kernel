@@ -3,14 +3,14 @@
 //! short is ever taken back.
 //!
 //! A longer change that goes from table to table uses [`crate::lock::with`] instead, which writes each word down when it changes.
-use crate::abi::Refusal;
 use crate::abi::stored::Stored;
+use crate::abi::{Refusal, Small};
 use crate::ids::{InodeId, WorkerId};
 use crate::layout::DiskState;
-use crate::lock::{Held, Quiet};
+use crate::lock::{Held, Outside, Quiet};
 use crate::tables::store::{Inode, head, page_count};
-use crate::undo::{Marked, Notes};
-use crate::word::Word;
+use crate::undo::{Marked, Noted, Notes};
+use crate::word::{Unnoted, Word};
 
 pub struct Change<'held> {
     notes: Notes<'held>,
@@ -18,16 +18,18 @@ pub struct Change<'held> {
     opened: Option<(InodeId, InodeId)>,
     is_for_disk: bool,
 }
-/// Makes a change. `look` finds out what to do, or refuses, and changes nothing. `make` does it, and cannot fail.
+/// Makes a change. `look` finds out what to do, or refuses, and changes nothing. `make` does it, and cannot fail: what it gives is
+/// an answer, which an error is not.
 ///
 /// `Refusal::Busy` as in [`crate::lock::with`].
 #[inline(always)]
-pub fn commit<P, T>(
+pub fn commit<P, T: Small>(
+    outside: &mut Outside,
     worker: WorkerId,
     look: impl FnOnce(Quiet<'_>) -> Result<P, Refusal>,
     make: impl FnOnce(&mut Change<'_>, P) -> T,
 ) -> Result<T, Refusal> {
-    let Some(held) = Held::take(worker) else {
+    let Some(held) = Held::take(outside, worker) else {
         return Err(Refusal::Busy);
     };
     let plan = match look(held.quiet()) {
@@ -64,8 +66,8 @@ pub fn commit<P, T>(
 impl<'held> Change<'held> {
     /// Writes down what a word says.
     #[inline(always)]
-    pub fn note<T: Stored>(&mut self, word: &Word<T>) {
-        self.notes.note(word);
+    pub fn note<'word, T: Stored>(&mut self, word: &'word Word<T>) -> Noted<'word, T> {
+        self.notes.note(word)
     }
     /// The list itself, for a part of the change that is also made without this.
     #[inline(always)]
@@ -76,15 +78,15 @@ impl<'held> Change<'held> {
     pub fn quiet(&self) -> Quiet<'held> {
         self.notes.quiet()
     }
-    /// Fills in a word that nobody relies on yet. No undo puts it back.
+    /// Fills in a word that nobody relies on yet, see [`Unnoted`]. No undo puts it back.
     #[inline(always)]
-    pub fn fill<T: Stored>(&self, word: &Word<T>, value: T::Written) {
-        word.put(value);
+    pub fn fill<W: Unnoted>(&self, word: W, value: <W::What as Stored>::Written) {
+        word.word().put(value);
     }
     /// From here on what was noted may change.
     #[inline(always)]
     pub fn mark(&mut self) -> Marked<'_> {
-        self.notes.mark()
+        self.notes.mark_alone()
     }
     /// The disk Worker has something to save.
     #[inline(always)]

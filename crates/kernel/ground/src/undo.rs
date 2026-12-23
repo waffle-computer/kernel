@@ -10,8 +10,9 @@ use crate::layout::{inode, store};
 use crate::lock::Quiet;
 use crate::rows::{Cut, Field, row_at};
 use crate::tables::store::head;
-use crate::word::Word;
+use crate::word::{Unnoted, Word};
 use core::marker::PhantomData;
+use core::ops::Deref;
 
 const WORD: u32 = 4;
 const MOST: u32 = store::UNDO_PAIRS as u32;
@@ -44,25 +45,33 @@ impl Entry {
 /// Words that are written down, and how many. `mark` makes the count known, and from then on they are put back.
 pub struct Notes<'held> {
     count: u32,
+    /// How many of them are known.
+    marked: u32,
     quiet: Quiet<'held>,
 }
 impl<'held> Notes<'held> {
     /// None yet. The list is empty whenever somebody takes the lock.
     #[inline(always)]
     pub(crate) fn none(quiet: Quiet<'held>) -> Notes<'held> {
-        Notes { count: 0, quiet }
+        Notes {
+            count: 0,
+            marked: 0,
+            quiet,
+        }
     }
     /// Behind those that are marked already.
     #[inline(always)]
     pub(crate) fn so_far(quiet: Quiet<'held>) -> Notes<'held> {
+        let count = head().undo().get() as u32;
         Notes {
-            count: head().undo().get() as u32,
+            count,
+            marked: count,
             quiet,
         }
     }
     /// Writes down what a word says, or both words of a time.
     #[inline(always)]
-    pub fn note<T: Stored>(&mut self, word: &Word<T>) {
+    pub fn note<'word, T: Stored>(&mut self, word: &'word Word<T>) -> Noted<'word, T> {
         let first = word.place() / WORD;
         for place in first..first + size_of::<Word<T>>() as u32 / WORD {
             if self.count >= MOST {
@@ -73,10 +82,21 @@ impl<'held> Notes<'held> {
             entry.before.put(entry.word().get());
             self.count += 1;
         }
+        Noted(word)
     }
     /// From here on all of them are put back when the change is cut short, so they may change.
     #[inline(always)]
     pub fn mark(&mut self) -> Marked<'_> {
+        // Somebody has used `Locked::set` meanwhile, and that went onto the list over what was written down here.
+        if !head().undo().is(self.marked as i32) {
+            crate::trap();
+        }
+        self.mark_alone()
+    }
+    /// The same, where nobody else can write anything down.
+    #[inline(always)]
+    pub(crate) fn mark_alone(&mut self) -> Marked<'_> {
+        self.marked = self.count;
         head().undo().put(self.count as i32);
         Marked(PhantomData)
     }
@@ -91,19 +111,34 @@ impl<'held> Notes<'held> {
         self.quiet
     }
 }
+/// A word that is written down. Nothing else can change with a [`Marked`].
+pub struct Noted<'word, T: Stored>(&'word Word<T>);
+impl<T: Stored> Clone for Noted<'_, T> {
+    #[inline(always)]
+    fn clone(&self) -> Self {
+        *self
+    }
+}
+impl<T: Stored> Copy for Noted<'_, T> {}
+impl<T: Stored> Deref for Noted<'_, T> {
+    type Target = Word<T>;
+    #[inline(always)]
+    fn deref(&self) -> &Word<T> {
+        self.0
+    }
+}
 /// What was noted may change now. As long as this is there, nothing more is noted.
 #[derive(Clone, Copy)]
 pub struct Marked<'notes>(PhantomData<&'notes ()>);
 impl Marked<'_> {
-    /// Changes a word that is written down.
     #[inline(always)]
-    pub fn put<T: Stored>(self, word: &Word<T>, value: T::Written) {
-        word.put(value);
+    pub fn put<T: Stored>(self, word: Noted<T>, value: T::Written) {
+        word.0.put(value);
     }
-    /// Fills in a word that nobody relies on yet, such as one of a row that is free. No undo puts it back.
+    /// Fills in a word that nobody relies on yet, see [`Unnoted`]. No undo puts it back.
     #[inline(always)]
-    pub fn fill<T: Stored>(self, word: &Word<T>, value: T::Written) {
-        word.put(value);
+    pub fn fill<W: Unnoted>(self, word: W, value: <W::What as Stored>::Written) {
+        word.word().put(value);
     }
 }
 

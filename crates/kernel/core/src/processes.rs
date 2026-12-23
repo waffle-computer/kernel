@@ -1,9 +1,10 @@
 //! `fork`: a row for the child, with what it has from its parent. Its memory and its instance are JavaScript's to copy.
-use crate::calls::Caller;
+use crate::calls::{Caller, begin};
 use crate::signals::rows_in_use;
 use abi::layout::{Errno, Over, ProcessState, kept_rows, kernel};
 use abi::{Answer, Refusal};
 use ground::Cut;
+use ground::free::Fresh;
 use ground::ids::{FileId, Slot, TerminalId, WorkerId};
 use ground::lock::{self, Locked, Quiet};
 use ground::tables::global;
@@ -12,8 +13,8 @@ use ground::tables::processes::{Controls, Lives, Pid, Process};
 /// The child's row, or a negative errno. It runs in the caller's own Worker until JavaScript moves it. `now` is when it begins.
 #[unsafe(no_mangle)]
 pub extern "C" fn fork(caller: u32, now: f64) -> Answer {
-    let me = Caller::of(caller);
-    lock::with(me.worker, |locked| {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
         let slot = make_child(locked, me)?;
         be_born(me.thread.home().get(), slot, now);
         Ok::<Slot, Refusal>(slot)
@@ -23,40 +24,38 @@ pub extern "C" fn fork(caller: u32, now: f64) -> Answer {
 #[inline(always)]
 fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
     let (own, from) = (caller.thread, caller.process);
-    let slot = free_slot(me.quiet(), from.is_page().get()).ok_or(Errno::EAGAIN)?;
+    let new = free_slot(me.quiet(), from.is_page().get()).ok_or(Errno::EAGAIN)?;
     // Whoever is told to end gets no child any more, as on Linux. A child would outlive the signal that was for its parent.
     if !own.kill().is(None) || is_at_limit(me.quiet()) {
         return Err(Errno::EAGAIN);
     }
-    // Nobody reads a free row until its state changes, so only that is written down for an undo.
-    let row = slot.row();
+    let slot = new.id();
     let pid = new_pid(me);
-    row.before_wake().clear();
-    row.after_wake(row.fd_high().get()).clear();
-    me.fill(row.pid(), pid);
-    me.fill(row.parent(), Some(own.home().get()));
-    me.fill_from(row.group(), from.group());
-    me.fill(row.home(), slot);
-    me.fill(row.thread(), kernel::MAIN_THREAD);
-    me.fill_from(row.worker(), own.worker());
-    fill_as_parent(me, row, from);
+    new.clear(me.quiet());
+    me.fill(new.field(Process::pid), pid);
+    me.fill(new.field(Process::parent), Some(own.home().get()));
+    me.fill_from(new.field(Process::group), from.group());
+    me.fill(new.field(Process::home), slot);
+    me.fill(new.field(Process::thread), kernel::MAIN_THREAD);
+    me.fill_from(new.field(Process::worker), own.worker());
+    fill_as_parent(me, new, from);
     // The thread that called is the first one of the child, and libc names it so. But its locks still know it by the number
     // that it had, so no other thread of the child gets that.
-    me.fill_from(row.blocked(), own.blocked());
-    me.fill_from(row.critical(), own.critical());
-    me.set(row.state(), ProcessState::Running);
+    me.fill_from(new.field(Process::blocked), own.blocked());
+    me.fill_from(new.field(Process::critical), own.critical());
+    me.set(slot.row().state(), ProcessState::Running);
     if slot.index() >= global::proc_high().get() {
         me.set(global::proc_high(), slot.index() + 1);
     }
     let directory = from.cwd().get();
-    me.fill(row.cwd(), directory);
+    me.fill(new.field(Process::cwd), directory);
     refer(me, directory);
     let high = from.fd_high().get();
-    me.fill(row.fd_high(), high);
+    me.fill(new.field(Process::fd_high), high);
     for fd in 0..high {
         let descriptor = from.fds().at(fd).get();
         if let Some(open) = descriptor {
-            me.fill(row.fds().at(fd), descriptor);
+            me.fill(new.field(|row| row.fds().at(fd)), descriptor);
             refer(me, Some(open.file()));
         }
     }
@@ -64,9 +63,9 @@ fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
 }
 /// What a child has from the process that it is a child of. All other fields begin as zero, or are set in `make_child`.
 #[inline(always)]
-fn fill_as_parent(me: Locked, to: &Process, from: &Process) {
+fn fill_as_parent(me: Locked, to: Fresh<Slot>, from: &Process) {
     macro_rules! fill {
-        ($($field:ident)+) => { $(me.fill_from(to.$field(), from.$field());)+ };
+        ($($field:ident)+) => { $(me.fill_from(to.field(Process::$field), from.$field());)+ };
     }
     fill! {
         umask last_thread caught ignored no_child_wait no_child_stop session terminal file_limit file_limit_hard uid gid gateway pages
@@ -82,16 +81,13 @@ fn refer(me: Locked, file: Option<FileId>) {
 
 /// The last rows are for the page.
 #[inline(always)]
-fn free_slot(_: Quiet, is_for_page: bool) -> Option<Slot> {
+fn free_slot(quiet: Quiet, is_for_page: bool) -> Option<Fresh<Slot>> {
     let kept = if is_for_page {
         0
     } else {
         kept_rows::PROCS as u32
     };
-    Slot::first(Slot::count() - kept).find(|slot| {
-        let row = slot.row();
-        row.state().is(ProcessState::Free) && row.held_by().is(None)
-    })
+    Slot::first(Slot::count() - kept).find_map(|slot| Fresh::of(quiet, slot))
 }
 #[inline(always)]
 fn is_at_limit(quiet: Quiet) -> bool {

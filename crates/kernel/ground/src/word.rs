@@ -67,7 +67,7 @@ impl<T: Stored<Bits = i32>> Word<T> {
     }
     #[inline(always)]
     fn atomic(&self) -> &AtomicI32 {
-        // SAFETY: the reference is aligned and lives as long as this one. Plain accesses of the same word are volatile, see `Sync`.
+        // SAFETY: the reference is aligned and lives as long as this one. Plain accesses of the same word are volatile.
         unsafe { AtomicI32::from_ptr(self.0.get()) }
     }
     #[inline(always)]
@@ -119,6 +119,33 @@ pub trait Count: Stored<Bits = i32> {}
 impl Count for i32 {}
 impl Count for u32 {}
 
+/// A word that may change without being written down first, because nobody relies on what it says: a [`Hint`], or a field of a row
+/// that is free, see [`Fresh`](crate::free::Fresh). After an undo it says something else than before.
+pub trait Unnoted: sealed::Sealed + Copy {
+    type What: Stored;
+    fn word(self) -> &'static Word<Self::What>;
+}
+pub(crate) mod sealed {
+    pub trait Sealed {}
+}
+/// A word that is right whatever it says, such as the place where a search begins.
+#[repr(transparent)]
+pub struct Hint<T: Stored>(Word<T>);
+impl<T: Stored> Hint<T> {
+    #[inline(always)]
+    pub fn get(&self) -> T::Read {
+        self.0.get()
+    }
+}
+impl<T: Stored> sealed::Sealed for &'static Hint<T> {}
+impl<T: Stored> Unnoted for &'static Hint<T> {
+    type What = T;
+    #[inline(always)]
+    fn word(self) -> &'static Word<T> {
+        &self.0
+    }
+}
+
 /// A word that its caller changes without having the lock.
 #[derive(Clone, Copy)]
 pub struct WithoutLock<'word, T: Stored>(&'word Word<T>);
@@ -150,7 +177,7 @@ impl WithoutLock<'_, i32> {
     }
 }
 
-/// A word that only this Worker reads and writes, in its [`Area`](crate::area::Area).
+/// A word that only this Worker reads and writes, in its [`Area`](crate::tables::area::Area).
 #[repr(transparent)]
 pub struct Own<T: Stored>(Word<T>);
 impl<T: Stored> Own<T> {
@@ -177,7 +204,7 @@ impl Own<i32> {
 }
 
 /// Something that a word names with a number above 0.
-pub trait Named: Copy {
+pub trait Named: Copy + 'static {
     fn from_word(word: i32) -> Option<Self>;
     fn word(self) -> i32;
 }

@@ -5,11 +5,11 @@ use abi::Refusal;
 use abi::layout::{Errno, FileType, may, store};
 use ground::bytes::Bytes;
 use ground::change::Change;
-use ground::free::{Free, has_free};
+use ground::free::{Free, Fresh, has_free};
 use ground::ids::{EntryId, InodeId};
 use ground::lock::Quiet;
 use ground::tables::store::{Entry, Inode, Mode, NamePiece, bucket, head};
-use ground::undo::Marked;
+use ground::undo::{Marked, Noted};
 use ground::word::{Named, OrZero, Word};
 
 /// To add names to a directory and take them away.
@@ -145,25 +145,35 @@ impl NewFile {
         let link = last.map_or(directory.first(), |last| last.row().next());
         let (row, name_row) = (inode.id.row(), entry.id.row());
         // Of a free row, only the words that say it is free, or lead to the next one.
-        change.note(number.from);
-        inode.note(change);
-        change.note(row.mode());
-        change.note(row.dirty());
-        entry.note(change);
-        change.note(name_row.parent());
-        change.note(name_row.next());
-        change.note(bucket);
-        change.note(link);
-        change.note(directory.last());
-        change.note(directory.cookie());
-        change.note(directory.count());
-        change.note(directory.modified());
-        change.note(directory.changed());
+        let next_file = change.note(number.from);
+        let taking_inode = inode.note(change);
+        let says = Says {
+            mode: change.note(row.mode()),
+            dirty: change.note(row.dirty()),
+        };
+        let taking_entry = entry.note(change);
+        let above = change.note(name_row.parent());
+        let next = change.note(name_row.next());
+        let bucket = change.note(bucket);
+        let link = change.note(link);
+        let last_name = change.note(directory.last());
+        let next_cookie = change.note(directory.cookie());
+        let count = change.note(directory.count());
+        let modified = change.note(directory.modified());
+        let changed = change.note(directory.changed());
         let marked = change.open(inode.id, parent);
 
-        marked.put(number.from, number.next);
-        inode.take(marked);
-        fill(marked, row, maker, times, volume, number.file);
+        marked.put(next_file, number.next);
+        taking_inode.take(marked);
+        fill(
+            marked,
+            inode.fresh(),
+            says,
+            maker,
+            times,
+            volume,
+            number.file,
+        );
         dirty(
             change,
             is_kept,
@@ -172,18 +182,19 @@ impl NewFile {
             inode.id,
         );
 
-        entry.take(change.mark());
-        put_name(change, name_row, name.text);
+        taking_entry.take(change.mark());
+        let new = entry.fresh();
+        put_name(change, new, name.text);
         let marked = change.mark();
-        marked.put(name_row.parent(), Some(parent));
-        marked.fill(name_row.child(), Some(inode.id));
-        marked.fill(name_row.hash(), name.hash);
-        marked.fill(name_row.length(), name.text.len());
-        marked.fill(name_row.cookie(), cookie);
-        marked.put(name_row.next(), None);
-        marked.fill(name_row.previous(), last);
-        marked.fill(name_row.dirty(), 0);
-        marked.fill(name_row.bucket_next(), bucket.get());
+        marked.put(above, Some(parent));
+        marked.fill(new.field(Entry::child), Some(inode.id));
+        marked.fill(new.field(Entry::hash), name.hash);
+        marked.fill(new.field(Entry::length), name.text.len());
+        marked.fill(new.field(Entry::cookie), cookie);
+        marked.put(next, None);
+        marked.fill(new.field(Entry::previous), last);
+        marked.fill(new.field(Entry::dirty), 0);
+        marked.fill(new.field(Entry::bucket_next), bucket.get());
         marked.put(bucket, Some(entry.id));
         marked.put(link, Some(entry.id));
         dirty(
@@ -195,11 +206,11 @@ impl NewFile {
         );
 
         let marked = change.mark();
-        marked.put(directory.last(), Some(entry.id));
-        marked.put(directory.cookie(), cookie + 1);
-        marked.put(directory.count(), directory.count().get() + 1);
-        marked.put(directory.modified(), times.now);
-        marked.put(directory.changed(), times.latest);
+        marked.put(last_name, Some(entry.id));
+        marked.put(next_cookie, cookie + 1);
+        marked.put(count, count.get() + 1);
+        marked.put(modified, times.now);
+        marked.put(changed, times.latest);
         dirty(
             change,
             is_kept,
@@ -229,24 +240,38 @@ fn is_crowded(bucket: &Word<OrZero<EntryId>>) -> bool {
 fn has_zero(name: &Bytes) -> bool {
     (0..name.len()).any(|place| name.byte(place) == 0)
 }
+/// The words of a free inode that others look at.
+#[derive(Clone, Copy)]
+struct Says {
+    mode: Noted<'static, Mode>,
+    dirty: Noted<'static, i32>,
+}
 #[inline(always)]
-fn fill(marked: Marked, row: &Inode, maker: Maker, times: Times, volume: i32, file: i32) {
-    marked.put(row.mode(), Mode::new(FileType::File, maker.permissions));
-    marked.fill(row.uid(), maker.who.uid);
-    marked.fill(row.gid(), maker.who.gid);
-    marked.fill(row.links(), 1);
-    marked.fill(row.size(), 0.0);
-    marked.fill(row.accessed(), times.now);
-    marked.fill(row.modified(), times.now);
-    marked.fill(row.changed(), times.latest);
-    marked.fill(row.contents(), times.latest);
-    marked.fill(row.volume(), volume);
-    marked.fill(row.aux(), 0);
-    marked.fill(row.is_named(), true);
-    marked.put(row.dirty(), 0);
-    marked.fill(row.file(), file);
-    marked.fill(row.above(), 0);
-    marked.fill(row.cookie(), 0);
+fn fill(
+    marked: Marked,
+    new: Fresh<InodeId>,
+    says: Says,
+    maker: Maker,
+    times: Times,
+    volume: i32,
+    file: i32,
+) {
+    marked.put(says.mode, Mode::new(FileType::File, maker.permissions));
+    marked.fill(new.field(Inode::uid), maker.who.uid);
+    marked.fill(new.field(Inode::gid), maker.who.gid);
+    marked.fill(new.field(Inode::links), 1);
+    marked.fill(new.field(Inode::size), 0.0);
+    marked.fill(new.field(Inode::accessed), times.now);
+    marked.fill(new.field(Inode::modified), times.now);
+    marked.fill(new.field(Inode::changed), times.latest);
+    marked.fill(new.field(Inode::contents), times.latest);
+    marked.fill(new.field(Inode::volume), volume);
+    marked.fill(new.field(Inode::aux), 0);
+    marked.fill(new.field(Inode::is_named), true);
+    marked.put(says.dirty, 0);
+    marked.fill(new.field(Inode::file), file);
+    marked.fill(new.field(Inode::above), 0);
+    marked.fill(new.field(Inode::cookie), 0);
 }
 /// How many rows of their own the bytes of a name take.
 #[inline(always)]
@@ -258,25 +283,25 @@ fn pieces(bytes: u32) -> u32 {
     }
 }
 #[inline(always)]
-fn put_name(change: &mut Change, row: &Entry, name: &Bytes) {
+fn put_name(change: &mut Change, new: Fresh<EntryId>, name: &Bytes) {
     if name.len() <= Entry::NAME_BYTES {
-        put_words(row.name(), name);
+        put_words(new.id().row().name(), name);
         return;
     }
-    let mut link = row.pieces();
+    let mut link = new.field(Entry::pieces);
     let mut done = 0;
     while done < name.len() {
         // `NewFile::plan` has looked that there are enough.
         let Some(piece) = Free::<EntryId>::find(change.quiet()) else {
             ground::trap();
         };
-        piece.note(change);
+        let taking = piece.note(change);
         // A part of the name goes over this one.
         change.note(piece.id.row().next());
         let marked = change.mark();
-        piece.take(marked);
+        taking.take(marked);
         marked.fill(link, Some(piece.id));
-        link = piece.id.piece().next();
+        link = piece.fresh().field(|row| row.as_piece().next());
         marked.fill(link, None);
         let bytes = (name.len() - done).min(NamePiece::BYTES);
         put_words(piece.id.piece().bytes(), name.part(done, bytes));
@@ -310,8 +335,8 @@ fn dirty<Id: Named>(
     }
     change.is_for_disk();
     if link.is(0) {
-        change.note(link);
-        change.note(list);
+        let link = change.note(link);
+        let list = change.note(list);
         let marked = change.mark();
         marked.put(link, list.get());
         marked.put(list, id.word());

@@ -10,16 +10,16 @@ use abi::layout::{
 };
 use ground::bytes::Bytes;
 use ground::change::{self, Change};
-use ground::free::Free;
+use ground::free::{Free, Fresh};
 use ground::host;
 use ground::ids::{Fd, FileId, HandleId, InodeId};
-use ground::lock::Quiet;
+use ground::lock::{Outside, Quiet};
 use ground::packed::Packed;
 use ground::tables::area::{Area, Led, Side};
-use ground::tables::files::{Descriptor, FileFlags};
+use ground::tables::files::{Descriptor, File, FileFlags};
 use ground::tables::global;
 use ground::tables::processes::{Gid, Uid};
-use ground::tables::store::{Inode, head};
+use ground::tables::store::{Handle, Inode, head};
 use ground::undo::{Marked, Notes};
 
 /// What a program asks for.
@@ -89,15 +89,20 @@ impl Wanted {
 
 /// The new descriptor.
 #[inline(always)]
-pub fn open(me: Caller, question: Question, wanted: Wanted) -> Result<Fd, Refusal> {
+pub fn open(
+    outside: &mut Outside,
+    me: Caller,
+    question: Question,
+    wanted: Wanted,
+) -> Result<Fd, Refusal> {
     let wanted = wanted.sane();
-    // The clock is JavaScript, so it is read before the lock is taken.
     let ms = if wanted.has(flag::CREAT) {
-        host::now()
+        host::now(outside)
     } else {
         0.0
     };
     change::commit(
+        outside,
         me.worker,
         |quiet| Opening::plan(quiet, me, question, wanted),
         |change, opening| opening.make(change, me, question, wanted, ms),
@@ -112,7 +117,7 @@ pub fn is_watched() -> bool {
 #[derive(Clone, Copy)]
 struct Opening {
     fd: Fd,
-    file: FileId,
+    file: Fresh<FileId>,
     handle: Free<HandleId>,
     target: Target,
 }
@@ -181,46 +186,45 @@ impl Opening {
                 )
             }
         };
-        let (row, to, behind) = (inode.row(), file.row(), handle.id.row());
+        let (row, to, behind) = (inode.row(), file.id(), handle.id.row());
         let kind = row.mode().get().kind();
         let aux = if kind == Some(FileType::Dir) {
             0
         } else {
             row.aux().get()
         };
-        let (descriptor, high) = (me.place(fd), me.process.fd_high());
-        handle.note(change);
-        change.note(behind.inode());
-        change.note(row.opens());
-        change.note(to.kind());
-        change.note(descriptor);
-        change.note(high);
+        let taking = handle.note(change);
+        let opened = change.note(behind.inode());
+        let opens = change.note(row.opens());
+        let file_kind = change.note(to.row().kind());
+        let descriptor = change.note(me.place(fd));
+        let high = change.note(me.process.fd_high());
         let marked = change.mark();
-        handle.take(marked);
-        // Nobody reads the rest of a row that is free, so an undo only has to make it free again.
-        marked.fill(behind.flags(), wanted.for_store(question.follow));
-        marked.fill(behind.owner(), Some(file));
-        marked.fill(behind.flock(), 0);
-        marked.fill(behind.dir_at(), 0);
-        marked.fill(behind.position(), 0.0);
-        marked.put(behind.inode(), Some(inode));
-        marked.put(row.opens(), row.opens().get() + 1);
+        taking.take(marked);
+        let new = handle.fresh();
+        marked.fill(new.field(Handle::flags), wanted.for_store(question.follow));
+        marked.fill(new.field(Handle::owner), Some(to));
+        marked.fill(new.field(Handle::flock), 0);
+        marked.fill(new.field(Handle::dir_at), 0);
+        marked.fill(new.field(Handle::position), 0.0);
+        marked.put(opened, Some(inode));
+        marked.put(opens, opens.get() + 1);
 
         let flags = FileFlags::new(wanted.fd_flags, wanted.access, wanted.has(flag::PATH));
-        marked.fill(to.refs(), 1);
-        marked.fill(to.flags(), flags);
-        marked.fill(to.handle(), Some(handle.id));
-        marked.fill(to.aux(), aux);
-        marked.fill(to.mark(), 0);
-        marked.put(to.kind(), kind_of(kind));
+        marked.fill(file.field(File::refs), 1);
+        marked.fill(file.field(File::flags), flags);
+        marked.fill(file.field(File::handle), Some(handle.id));
+        marked.fill(file.field(File::aux), aux);
+        marked.fill(file.field(File::mark), 0);
+        marked.put(file_kind, kind_of(kind));
         marked.put(
             descriptor,
-            Some(Descriptor::new(file, wanted.has(open::CLOEXEC))),
+            Some(Descriptor::new(to, wanted.has(open::CLOEXEC))),
         );
         if fd.index() >= high.get() {
             marked.put(high, fd.index() + 1);
         }
-        marked.fill(global::file_hint(), file.next());
+        marked.fill(global::file_hint(), to.next());
         fd
     }
 }
@@ -343,10 +347,9 @@ fn find_or_plan(quiet: Quiet, question: Question, wanted: Wanted) -> Result<Targ
         let end = without_slashes(path, bytes);
         let from = last_name(path, end);
         // The walk uses both path buffers, so the last name is kept apart.
-        let text = path.part(from, end - from);
-        let name = area.name().part(0, text.len().min(LONGEST_NAME));
-        name.take_quietly(text.part(0, name.len()));
-        let is_too_long = text.len() > name.len();
+        let length = end - from;
+        let is_too_long = length > LONGEST_NAME;
+        let name = area.keep_name(Side::First, from, length.min(LONGEST_NAME));
         let parent = parent_of(area, who, start, from)?;
         if is_too_long {
             return Err(Errno::ENAMETOOLONG.into());
@@ -436,7 +439,7 @@ fn last_name(path: &Bytes, end: u32) -> u32 {
 
 /// A free row for an open file. The last ones are for the page, and TypeScript gives those out.
 #[inline(always)]
-pub fn free_file(_: Quiet, me: Caller) -> Option<FileId> {
+pub fn free_file(quiet: Quiet, me: Caller) -> Option<Fresh<FileId>> {
     let kept = if me.process.is_page().get() {
         0
     } else {
@@ -444,9 +447,9 @@ pub fn free_file(_: Quiet, me: Caller) -> Option<FileId> {
     };
     let end = FileId::MOST - kept;
     let first = global::file_hint().get().index();
-    let is_free = |file: &FileId| file.row().kind().is(FileKind::Free);
-    let behind = (first..end).map(FileId::at).find(is_free);
-    behind.or_else(|| FileId::first(first.min(end)).find(is_free))
+    let if_free = |file: FileId| Fresh::of(quiet, file);
+    let behind = (first..end).map(FileId::at).find_map(if_free);
+    behind.or_else(|| FileId::first(first.min(end)).find_map(if_free))
 }
 /// How many descriptors the process may have.
 #[inline(always)]
@@ -467,6 +470,7 @@ pub fn free_descriptor(_: Quiet, me: Caller, from: u32) -> Option<Fd> {
 /// `exact` puts the copy at `target`, and otherwise that is where the search for a free descriptor begins.
 #[inline(always)]
 pub fn dup(
+    outside: &mut Outside,
     me: Caller,
     fd: i32,
     target: i32,
@@ -474,6 +478,7 @@ pub fn dup(
     closes_with_exec: bool,
 ) -> Result<Fd, Refusal> {
     change::commit(
+        outside,
         me.worker,
         |quiet| {
             let file = me.descriptor(fd).ok_or(Refusal::NotHere)?.file();
@@ -491,20 +496,15 @@ pub fn dup(
             Ok((file, place, dropped))
         },
         |change, (file, place, dropped)| {
-            let (descriptor, high) = (me.place(place), me.process.fd_high());
-            let refs = file.row().refs();
-            change.note(refs);
-            change.note(descriptor);
-            change.note(high);
-            if let Some(dropped) = dropped {
-                dropped.note(change.notes());
-            }
-            let marked = change.mark();
+            let refs = change.note(file.row().refs());
+            let descriptor = change.note(me.place(place));
+            let high = change.note(me.process.fd_high());
+            let marked = match dropped {
+                Some(dropped) => dropped.go(change.notes()),
+                None => change.mark(),
+            };
             // Both may be the same file.
             marked.put(refs, refs.get() + 1);
-            if let Some(dropped) = dropped {
-                dropped.go(marked);
-            }
             marked.put(descriptor, Some(Descriptor::new(file, closes_with_exec)));
             if place.index() >= high.get() {
                 marked.put(high, place.index() + 1);
@@ -515,17 +515,15 @@ pub fn dup(
 }
 
 #[inline(always)]
-pub fn close(me: Caller, fd: i32) -> Result<(), Refusal> {
+pub fn close(outside: &mut Outside, me: Caller, fd: i32) -> Result<(), Refusal> {
     let place = me.place(Fd::from_program(fd).ok_or(Errno::EBADF)?);
     change::commit(
+        outside,
         me.worker,
         |quiet| Dropped::of(quiet, place.get().ok_or(Errno::EBADF)?.file()),
         |change, dropped| {
-            change.note(place);
-            dropped.note(change.notes());
-            let marked = change.mark();
-            marked.put(place, None);
-            dropped.go(marked);
+            let place = change.note(place);
+            dropped.go(change.notes()).put(place, None);
         },
     )
 }
@@ -566,29 +564,30 @@ impl Dropped {
             last: Some((handle, inode)),
         })
     }
+    /// Lets go of it. What goes with it is written down behind what `notes` has already, and then all of that may change.
     #[inline(always)]
-    pub fn note(self, notes: &mut Notes) {
+    pub fn go<'notes>(self, notes: &'notes mut Notes) -> Marked<'notes> {
         let row = self.file.row();
-        notes.note(row.refs());
-        if let Some((handle, inode)) = self.last {
-            notes.note(row.kind());
-            notes.note(handle.row().inode());
-            notes.note(head().handle_free());
-            notes.note(inode.row().opens());
-        }
-    }
-    #[inline(always)]
-    pub fn go(self, marked: Marked) {
-        let row = self.file.row();
-        marked.put(row.refs(), row.refs().get() - 1);
-        if let Some((handle, inode)) = self.last {
-            marked.put(row.kind(), FileKind::Free);
-            marked.put(handle.row().inode(), None);
-            marked.fill(handle.row().next(), head().handle_free().get());
-            marked.put(head().handle_free(), Some(handle));
-            marked.put(inode.row().opens(), inode.row().opens().get() - 1);
-            marked.fill(global::file_hint(), self.file);
-        }
+        let refs = notes.note(row.refs());
+        let Some((handle, inode)) = self.last else {
+            let marked = notes.mark();
+            marked.put(refs, refs.get() - 1);
+            return marked;
+        };
+        let kind = notes.note(row.kind());
+        let opened = notes.note(handle.row().inode());
+        let next = notes.note(handle.row().next());
+        let free = notes.note(head().handle_free());
+        let opens = notes.note(inode.row().opens());
+        let marked = notes.mark();
+        marked.put(refs, refs.get() - 1);
+        marked.put(kind, FileKind::Free);
+        marked.put(opened, None);
+        marked.put(next, free.get());
+        marked.put(free, Some(handle));
+        marked.put(opens, opens.get() - 1);
+        marked.fill(global::file_hint(), self.file);
+        marked
     }
 }
 

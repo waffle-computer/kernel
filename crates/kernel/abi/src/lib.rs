@@ -10,7 +10,7 @@ pub mod stored;
 use layout::{Errno, answer};
 
 /// One of several states or kinds, which has a number between the modules and in the tables.
-pub trait Numbered: Copy {
+pub trait Numbered: Copy + 'static {
     /// Nothing for a number that no state has. A word of the tables can say anything.
     fn from_number(number: i32) -> Option<Self>;
     fn number(self) -> i32;

@@ -38,8 +38,13 @@ fn taken_first(signals: SignalSet) -> Option<Signal> {
 
 /// The threads of a process. The first is the row of the process itself.
 #[inline(always)]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "`take` ends it, whatever the rows say"
+)]
 pub fn threads_of(_: Quiet, home: Slot) -> impl Iterator<Item = Slot> {
     core::iter::successors(Some(home), |slot| slot.row().next_thread().get())
+        .take(Slot::MOST as usize)
 }
 pub fn wake_threads(me: Locked, home: Slot) {
     for slot in threads_of(me.quiet(), home) {

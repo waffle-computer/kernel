@@ -5,8 +5,9 @@
 //! Every exported function has the signature of the import it stands in for. What the kernel answers with `NotHere`, and anything
 //! unusual, goes on to the import that was there before, as if this module did not exist.
 //!
-//! Only `program`, `registers` and `turns` have anything unsafe: they touch the program's memory, pass more to a call than Rust
-//! can, and have this module's globals.
+//! `program`, `registers`, `turns` and `host` have what is unsafe: they touch the program's memory, pass more to a call than Rust
+//! can, have this module's globals, and know what JavaScript offers. In the files of the features only the names and types of
+//! imports and exports are.
 #![no_std]
 #![feature(asm_experimental_arch)]
 

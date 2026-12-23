@@ -1,15 +1,16 @@
 //! Pipes: `pipe`, `read` and `write`, and closing an end. Bytes go over the Worker's stage: `write` finds them there, and `read`
 //! leaves them there. They get from there into the ring and back while the lock is taken, in one step with the count that says
 //! so. So nobody reads a byte that is announced and not there yet, and a write of up to `PIPE_BUF` goes in whole or not at all.
-use crate::calls::{Caller, is_called};
+use crate::calls::{Caller, begin, is_called};
 use crate::files::{free_descriptor, free_file};
 use crate::held::{Step, keep, opened};
 use abi::layout::{Errno, FileKind, access, kept_rows, kernel, store};
 use abi::{Answer, Refusal, Reply, Seen, Small, Stop};
 use ground::Cut;
 use ground::bytes::Bytes;
+use ground::free::Fresh;
 use ground::ids::{BlockId, Fd, FileId, PipeId, Slot};
-use ground::lock::{self, Locked, Quiet, bit_of};
+use ground::lock::{self, Locked, Outside, Quiet, bit_of};
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::files::{BlockOwner, Descriptor, File, FileFlags, Pipe, WaitList, mask_words};
 use ground::tables::global;
@@ -88,8 +89,14 @@ fn parts(pipe: PipeId, position: u32, count: u32) -> (&'static Bytes, &'static B
 /// Up to `bytes` onto the stage. They are out of the pipe then, and belong to the caller. A call that has some already does not
 /// wait for more.
 #[inline(always)]
-pub fn read(me: Caller, fd: i32, bytes: u32, step: Step) -> Result<u32, Stop> {
-    lock::with(me.worker, |locked| {
+pub fn read(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Stop> {
+    lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let flags = file.row().flags().get();
         let pipe = end_of(file.row(), FileKind::PipeRead, flags.may_read())?;
@@ -139,11 +146,18 @@ fn wait(locked: Locked, me: Caller, flags: FileFlags, list: &WaitList) -> Stop {
 /// The first `bytes` of the stage go into the pipe, or as many as there is room for. `WHOLE` says that it has to be all or none.
 #[unsafe(no_mangle)]
 pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
-    write_from_stage(Caller::of(caller), fd, bytes.min(STAGE_BYTES), Step(how)).into()
+    let (me, mut outside) = begin(caller);
+    write_from_stage(&mut outside, me, fd, bytes.min(STAGE_BYTES), Step(how)).into()
 }
 #[inline(always)]
-fn write_from_stage(me: Caller, fd: i32, bytes: u32, step: Step) -> Result<u32, Stop> {
-    lock::with(me.worker, |locked| {
+fn write_from_stage(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Stop> {
+    lock::with(outside, me.worker, |locked| {
         let file = opened(me, fd, step)?;
         let flags = file.row().flags().get();
         let pipe = end_of(file.row(), FileKind::PipeWrite, flags.may_write())?;
@@ -267,8 +281,8 @@ fn take_back(me: Locked) -> bool {
 #[unsafe(no_mangle)]
 pub extern "C" fn pipe(caller: u32, flags: i32) -> Answer {
     const CLOSES_WITH_EXEC: i32 = 1;
-    let me = Caller::of(caller);
-    lock::with(me.worker, |locked| {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
         make(locked, me, flags & CLOSES_WITH_EXEC != 0)
     })
     .into()
@@ -286,15 +300,14 @@ impl Small for Ends {
 }
 #[inline(always)]
 fn make(me: Locked, caller: Caller, closes_with_exec: bool) -> Result<Ends, Refusal> {
-    let pipe = free_pipe(me.quiet(), caller).ok_or(Errno::ENFILE)?;
-    let row = pipe.row();
-    // Nobody looks at a free row, so an undo only has to make it free again.
-    row.all_but_used().clear();
-    me.fill(row.block(), None);
-    me.fill(row.bytes(), SMALL_BYTES);
-    me.fill(row.readers(), 1);
-    me.fill(row.writers(), 1);
-    me.set(row.is_used(), true);
+    let new = free_pipe(me.quiet(), caller).ok_or(Errno::ENFILE)?;
+    let pipe = new.id();
+    new.clear(me.quiet());
+    me.fill(new.field(Pipe::block), None);
+    me.fill(new.field(Pipe::bytes), SMALL_BYTES);
+    me.fill(new.field(Pipe::readers), 1);
+    me.fill(new.field(Pipe::writers), 1);
+    me.set(pipe.row().is_used(), true);
     me.fill(
         global::pipe_hint(),
         PipeId::at((pipe.index() + 1) % PipeId::count()),
@@ -308,7 +321,7 @@ fn make(me: Locked, caller: Caller, closes_with_exec: bool) -> Result<Ends, Refu
 }
 /// The last ones are for the page.
 #[inline(always)]
-fn free_pipe(_: Quiet, me: Caller) -> Option<PipeId> {
+fn free_pipe(quiet: Quiet, me: Caller) -> Option<Fresh<PipeId>> {
     let kept = if me.process.is_page().get() {
         0
     } else {
@@ -318,7 +331,7 @@ fn free_pipe(_: Quiet, me: Caller) -> Option<PipeId> {
     let hint = global::pipe_hint().get().index();
     (0..count)
         .map(|index| PipeId::at((hint + index) % count))
-        .find(|pipe| !pipe.row().is_used().get())
+        .find_map(|pipe| Fresh::of(quiet, pipe))
 }
 #[inline(always)]
 fn new_file(
@@ -328,14 +341,14 @@ fn new_file(
     pipe: PipeId,
     access: i32,
 ) -> Result<FileId, Errno> {
-    let file = free_file(me.quiet(), caller).ok_or(Errno::ENFILE)?;
-    let row = file.row();
-    me.fill(row.refs(), 0);
-    me.fill(row.flags(), FileFlags::new(0, access, false));
-    me.fill(row.pipe(), pipe);
-    me.fill(row.aux(), 0);
-    me.fill(row.mark(), 0);
-    me.set(row.kind(), end);
+    let new = free_file(me.quiet(), caller).ok_or(Errno::ENFILE)?;
+    let file = new.id();
+    me.fill(new.field(File::refs), 0);
+    me.fill(new.field(File::flags), FileFlags::new(0, access, false));
+    me.fill(new.field(File::pipe), pipe);
+    me.fill(new.field(File::aux), 0);
+    me.fill(new.field(File::mark), 0);
+    me.set(file.row().kind(), end);
     me.fill(global::file_hint(), file.next());
     Ok(file)
 }

@@ -67,10 +67,18 @@ impl Area {
         };
         piece(self, first, area::PATH_ROOM)
     }
-    /// Room for one name.
+    /// Keeps `bytes` bytes of a path apart as a name, because a walk uses both paths.
     #[inline(always)]
-    pub fn name(&self) -> &Bytes {
-        piece(self, area::NAME, area::PATHS - area::NAME)
+    pub fn keep_name(&self, side: Side, from: u32, bytes: u32) -> &Bytes {
+        let name = piece(self, area::NAME, area::PATHS - area::NAME).part(0, bytes);
+        name.take_quietly(self.path(side).part(from, bytes));
+        name
+    }
+    /// Copies `bytes` bytes of the other path to `to` in the one of `side`.
+    #[inline(always)]
+    pub fn take_rest(&self, side: Side, to: u32, from: u32, bytes: u32) {
+        let rest = self.path(side.other()).part(from, bytes);
+        self.path(side).part(to, bytes).take_quietly(rest);
     }
     /// A path that this Worker remembers. The number is cut to how many there are.
     #[inline(always)]

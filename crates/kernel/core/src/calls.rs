@@ -8,7 +8,7 @@ use abi::{Answer, Numbered, Refusal, Reply};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
 use ground::ids::{Fd, InodeId, Slot, WorkerId};
-use ground::lock;
+use ground::lock::{self, Outside};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::Descriptor;
 use ground::tables::processes::{Process, Signal, SignalSet};
@@ -21,6 +21,13 @@ const UNCATCHABLE: SignalSet = SignalSet::all_of(&[Signal::KILL, Signal::STOP]);
 #[unsafe(no_mangle)]
 pub extern "C" fn version() -> i32 {
     VERSION
+}
+
+/// The start of a call that takes the lock.
+#[inline(always)]
+#[expect(clippy::disallowed_methods, reason = "this is the start of the call")]
+pub fn begin(caller: u32) -> (Caller, Outside) {
+    (Caller::of(caller), Outside::at_the_start())
 }
 
 /// Who makes a call.
@@ -201,7 +208,7 @@ pub extern "C" fn open(
     const ACCESS: i32 = 3;
     const FOLLOW: i32 = 4;
     const FD_FLAGS_SHIFT: i32 = 8;
-    let me = Caller::of(caller);
+    let (me, mut outside) = begin(caller);
     let wanted = Wanted {
         flags,
         access: how & ACCESS,
@@ -210,17 +217,19 @@ pub extern "C" fn open(
     };
     let path = Head64(a, b, c, d);
     question(me, directory, how & FOLLOW != 0, bytes, path)
-        .and_then(|asked| files::open(me, asked, wanted))
+        .and_then(|asked| files::open(&mut outside, me, asked, wanted))
         .into()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn close(caller: u32, fd: i32) -> Answer {
-    files::close(Caller::of(caller), fd).into()
+    let (me, mut outside) = begin(caller);
+    files::close(&mut outside, me, fd).into()
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dup(caller: u32, fd: i32, target: i32, exact: i32, cloexec: i32) -> Answer {
-    files::dup(Caller::of(caller), fd, target, exact != 0, cloexec != 0).into()
+    let (me, mut outside) = begin(caller);
+    files::dup(&mut outside, me, fd, target, exact != 0, cloexec != 0).into()
 }
 
 // The signal mask

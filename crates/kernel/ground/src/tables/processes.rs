@@ -113,11 +113,11 @@ impl Process {
     /// Everything between the state and the wake word, and between that and the descriptors from `fds` on: what a new process
     /// begins with as zeros.
     #[inline(always)]
-    pub fn before_wake(&self) -> &Bytes {
+    pub(crate) fn before_wake(&self) -> &Bytes {
         piece(self, WORD, proc::WAKE - WORD)
     }
     #[inline(always)]
-    pub fn after_wake(&self, fds: u32) -> &Bytes {
+    pub(crate) fn after_wake(&self, fds: u32) -> &Bytes {
         piece(
             self,
             proc::WAKE + WORD,

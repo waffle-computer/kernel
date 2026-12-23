@@ -11,7 +11,7 @@ use crate::bytes::Bytes;
 use crate::ids::{EntryId, FileId, HandleId, InodeId, PageId, Slot};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
-use crate::word::{Named, OrZero, Word};
+use crate::word::{Hint, Named, OrZero, Word};
 
 const WORD: u32 = 4;
 pub const PAGE_BYTES: u32 = store::PAGE_BYTES as u32;
@@ -139,11 +139,17 @@ impl EntryId {
     }
     #[inline(always)]
     pub fn piece(self) -> &'static NamePiece {
-        // SAFETY: as in `row`. This is another view of the same row, of the same size.
-        unsafe { row_at(at::dentries(), self.number() & at::dentry_mask()) }
+        self.row().as_piece()
     }
 }
 impl Entry {
+    #[inline(always)]
+    pub fn as_piece(&self) -> &NamePiece {
+        const { assert!(size_of::<Entry>() == size_of::<NamePiece>()) };
+        const { assert!(align_of::<Entry>() == align_of::<NamePiece>()) };
+        // SAFETY: both are nothing but cells of bytes, and the checks above say that they are as large and aligned the same.
+        unsafe { &*core::ptr::from_ref(self).cast() }
+    }
     /// Longer names are in pieces.
     pub const NAME_BYTES: u32 = dentry::WORDS - dentry::NAME;
     #[inline(always)]
@@ -267,7 +273,8 @@ row! {
         /// What somebody wants to hear of, as bits of `layout::told`.
         watched: Word<i32> = WATCHED;
         /// The time of the last change. Each one is later than all before it.
-        latest: Word<i64> = LATEST;
+        /// None is missing when one goes unused.
+        latest: Hint<i64> = LATEST;
     }
 }
 #[inline(always)]

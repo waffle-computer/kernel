@@ -47,25 +47,12 @@ const NOT_WRITTEN_DOWN: Reasons = {
 }
 /** What goes through these is always written down. */
 const WRITTEN = /^(lock::set|undo::put)$/
+/** These take only a field of a row that is free, or a hint, or store once more what is there. The compiler sees to that. */
+const NEEDS_NO_NOTE = /^((lock|undo|change)::fill|lock::fill_from|free::clear|lock::confirm)$/
 /** Whoever stores in another way under the lock says here why no undo has to put that back. */
 const FILLS: Reasons = {
-  "create::make": "rows that are free until their last word",
-  "create::fill": "the same",
-  "create::put_name": "the same",
-  "create::take_time": "the last time that was given out, which only grows",
-  "ends::drop_file": "a hint where a free row may be",
-  "ends::stop_waiting": "stores once more what is there",
-  "files::go": "the list of free handles, and a hint",
-  "files::make": "rows that are free until their last word, and a hint",
-  "pipes::close_end": "a hint where a free row may be",
-  "pipes::make": "a row that is free until its last word, and a hint",
-  "pipes::new_file": "the same",
   "processes::be_born": "what `/proc` tells about a process that has not begun",
-  "processes::fill_as_parent": "a row that is free until its last word",
-  "processes::make_child": "the same",
   "reads::mark_used": "a hint for the disk Worker",
-  "reads::step_shared": "the position in a file, in one store",
-  "signals::send_to": "stores once more what is there",
 }
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
@@ -80,6 +67,7 @@ export const ownerOf = ({ within }: Site): string =>
 const isIn = (reasons: Reasons, { within }: Site): boolean => within.some((name) => name in reasons)
 function isFill(site: Site): boolean {
   if (site.within.some((name) => WRITTEN.test(name))) return false
+  if (site.within.some((name) => NEEDS_NO_NOTE.test(name))) return true
   const owner = ownerOf(site)
   return owner in FILLS || (owner in FILLS_BYTES && site.within[0]!.startsWith("bytes::"))
 }

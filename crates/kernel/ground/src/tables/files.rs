@@ -164,7 +164,7 @@ impl PipeId {
 impl Pipe {
     /// Everything but the first word, which says whether anybody has it.
     #[inline(always)]
-    pub fn all_but_used(&self) -> &Bytes {
+    pub(crate) fn all_but_used(&self) -> &Bytes {
         piece(self, WORD, pipe::WORDS - WORD)
     }
 }

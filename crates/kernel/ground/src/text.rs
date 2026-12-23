@@ -27,12 +27,13 @@ impl Text {
         self.0.text_end().get()
     }
     /// Moves the end, and answers where there is room for so many bytes. At the end of the stage that is where all goes that
-    /// nobody will read.
+    /// nobody will read. The end never goes around, so it doesn't come back to the stage from there.
     #[inline(always)]
     fn room(self, bytes: u32) -> &'static Bytes {
         let end = self.bytes();
-        self.0.text_end().put(end + bytes);
-        self.0.behind_stage(if end + bytes <= STAGE_BYTES {
+        let after = end.saturating_add(bytes);
+        self.0.text_end().put(after);
+        self.0.behind_stage(if after <= STAGE_BYTES {
             end
         } else {
             STAGE_BYTES
@@ -69,7 +70,7 @@ impl Text {
     /// Bytes that are in the tables, such as a name.
     #[inline(never)]
     pub fn copy(self, from: &Bytes) {
-        let fits = self.bytes() + from.len() <= STAGE_BYTES;
+        let fits = self.bytes().saturating_add(from.len()) <= STAGE_BYTES;
         let room = self.room(from.len());
         if fits {
             room.take(from);

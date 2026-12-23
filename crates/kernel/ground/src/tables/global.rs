@@ -4,7 +4,7 @@ use super::processes::{Pid, Status};
 use crate::ids::{FileId, PipeId, Slot};
 use crate::layout::{Over, global};
 use crate::rows::Field;
-use crate::word::{OrZero, Word};
+use crate::word::{Hint, OrZero, Word};
 
 macro_rules! globals {
     ($($(#[$about:meta])* $name:ident: $Type:ty = $PLACE:ident;)+) => {$(
@@ -33,9 +33,9 @@ globals! {
     next_pid: Word<Pid> = NEXT_PID;
     /// The numbers have begun again, so each has to be looked for.
     pids_again: Word<bool> = PIDS_AGAIN;
-    /// Where to look first for a free row. Only hints, so they change without a note.
-    file_hint: Word<FileId> = FILE_HINT;
-    pipe_hint: Word<PipeId> = PIPE_HINT;
+    /// Where to look first for a free row.
+    file_hint: Hint<FileId> = FILE_HINT;
+    pipe_hint: Hint<PipeId> = PIPE_HINT;
     /// How many blocks somebody has.
     blocks: Word<u32> = BLOCKS;
     /// How much memory programs have asked for. Nothing here uses it.

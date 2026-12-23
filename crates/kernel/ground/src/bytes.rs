@@ -143,9 +143,10 @@ impl Bytes {
             core::arch::asm!("local.get {}", "local.get {}", "local.get {}", "memory.copy 0, 0", in(local) to, in(local) from, in(local) bytes, options(nostack))
         };
     }
-    /// The same for a few bytes that no other Worker looks at. The compiler may make it a loop, or put it elsewhere.
+    /// The same for a few bytes that no other Worker looks at. The compiler may make it a loop, or put it elsewhere. Only for
+    /// `area`, because nobody else has such bytes.
     #[inline(always)]
-    pub fn take_quietly(&self, from: &Bytes) {
+    pub(crate) fn take_quietly(&self, from: &Bytes) {
         let to = self.inside(0, from.len());
         // SAFETY: both pieces are in the memory with all of their bytes. `copy` allows that they overlap.
         unsafe { core::ptr::copy(from.start(), to, from.len() as usize) };

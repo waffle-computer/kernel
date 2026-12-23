@@ -7,7 +7,7 @@
 //!
 //! A page that is only on disk is asked for as TypeScript does it, in the row that each process has for that. The disk Worker
 //! answers and wakes whoever waits.
-use crate::calls::{Caller, is_called};
+use crate::calls::{Caller, begin, is_called};
 use crate::held::{Step, opened};
 use crate::pipes::{self, wait_on};
 use abi::layout::{FileKind, FileType, LoadState, store, told};
@@ -15,7 +15,7 @@ use abi::{Refusal, Reply, Stop};
 use ground::Cut;
 use ground::bytes::Bytes;
 use ground::ids::{FileId, InodeId, PageId, Slot, WorkerId};
-use ground::lock::{self, Ending, Locked};
+use ground::lock::{self, Ending, Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::global;
@@ -28,13 +28,20 @@ const TRIES: u32 = 64;
 /// Up to `bytes` onto the stage, and how many. `bytes` is all that the call still wants, which may be more than one step brings.
 #[unsafe(no_mangle)]
 pub extern "C" fn read(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
-    read_to_stage(Caller::of(caller), fd, bytes, Step(how)).into()
+    let (me, mut outside) = begin(caller);
+    read_to_stage(&mut outside, me, fd, bytes, Step(how)).into()
 }
 #[inline(always)]
-fn read_to_stage(me: Caller, fd: i32, bytes: u32, step: Step) -> Result<u32, Stop> {
+fn read_to_stage(
+    outside: &mut Outside,
+    me: Caller,
+    fd: i32,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Stop> {
     let file = opened(me, fd, step)?;
     if !file.row().kind().is(FileKind::Regular) {
-        return pipes::read(me, fd, bytes, step);
+        return pipes::read(outside, me, fd, bytes, step);
     }
     // Another thread could close it meanwhile, and whoever watches files wants to hear of reads.
     let is_usual = file.row().flags().get().may_read()
@@ -43,7 +50,7 @@ fn read_to_stage(me: Caller, fd: i32, bytes: u32, step: Step) -> Result<u32, Sto
     if !is_usual || is_called(me) {
         return Err(Refusal::NotHere.into());
     }
-    read_file(me, file, bytes, step)
+    read_file(outside, me, file, bytes, step)
 }
 
 /// Why a step has brought nothing.
@@ -68,12 +75,18 @@ impl Ending for Halt {
     }
 }
 #[inline(always)]
-fn read_file(me: Caller, file: FileId, bytes: u32, step: Step) -> Result<u32, Stop> {
+fn read_file(
+    outside: &mut Outside,
+    me: Caller,
+    file: FileId,
+    bytes: u32,
+    step: Step,
+) -> Result<u32, Stop> {
     let reader = Reader::of(file)?;
     let is_shared = file.row().refs().get() > 1;
     for _ in 0..TRIES {
         let copied = if is_shared {
-            reader.step_shared(me, bytes, step)
+            reader.step_shared(outside, me, bytes, step)
         } else {
             reader.step_alone(me, bytes)
         };
@@ -81,7 +94,7 @@ fn read_file(me: Caller, file: FileId, bytes: u32, step: Step) -> Result<u32, St
             Ok(count) => return Ok(count),
             Err(Halt::Refused(refusal)) => return Err(refusal.into()),
             Err(Halt::Torn) => {}
-            Err(Halt::Cold(page)) => ask(me, reader, page, bytes)?,
+            Err(Halt::Cold(page)) => ask(outside, me, reader, page, bytes)?,
         }
     }
     Err(Refusal::NotHere.into())
@@ -131,8 +144,14 @@ impl Reader {
     }
     /// Nobody writes a file or moves its position while the lock is taken.
     #[inline(always)]
-    fn step_shared(self, me: Caller, bytes: u32, step: Step) -> Result<u32, Halt> {
-        lock::with(me.worker, |locked: Locked| {
+    fn step_shared(
+        self,
+        outside: &mut Outside,
+        me: Caller,
+        bytes: u32,
+        step: Step,
+    ) -> Result<u32, Halt> {
+        lock::with(outside, me.worker, |locked: Locked| {
             let last = me.area().position();
             if !self.is_file() {
                 return Err(Halt::Refused(Refusal::NotHere));
@@ -143,7 +162,7 @@ impl Reader {
             }
             let count = self.copy(me.area().stage(), bytes)?;
             let position = self.position.get() + count as f64;
-            locked.fill(self.position, position);
+            locked.set(self.position, position);
             last.put(position);
             Ok(count)
         })
@@ -226,25 +245,33 @@ fn mark_used(page: PageId) {
 
 /// Has the disk Worker bring the page `first` of a file, and what the read wants after it. Then the file has to be looked at again.
 #[inline(always)]
-fn ask(me: Caller, reader: Reader, first: u32, bytes: u32) -> Result<(), Stop> {
+fn ask(
+    outside: &mut Outside,
+    me: Caller,
+    reader: Reader,
+    first: u32,
+    bytes: u32,
+) -> Result<(), Stop> {
     /// It is asked for so much of a file at once. The pages of more might not fit in memory together.
     const LONGEST: u32 = 1 << 20;
     let last = page_index(reader.position.get() + (bytes.min(LONGEST) - 1) as f64);
     let count = last.saturating_sub(first) + 1;
-    ask_for(me.worker, me.slot, reader.inode, first, count).unpack()
+    ask_for(outside, me.worker, me.slot, reader.inode, first, count).unpack()
 }
 #[inline(never)]
 fn ask_for(
+    outside: &mut Outside,
     worker: WorkerId,
     slot: Slot,
     inode: InodeId,
     first: u32,
     count: u32,
 ) -> Packed<Result<(), Stop>> {
-    Packed::new(ask_and_wait(worker, slot, inode, first, count))
+    Packed::new(ask_and_wait(outside, worker, slot, inode, first, count))
 }
 #[inline(always)]
 fn ask_and_wait(
+    outside: &mut Outside,
     worker: WorkerId,
     slot: Slot,
     inode: InodeId,
@@ -267,7 +294,7 @@ fn ask_and_wait(
         }
         head().disk_wake().without_lock().wake();
     }
-    let seen = lock::with(worker, |locked| {
+    let seen = lock::with(outside, worker, |locked| {
         Ok::<_, Refusal>(wait_on(locked, slot, global::disk_wait()))
     })?;
     // It may have answered before it could see who waits, and then it wakes nobody.
