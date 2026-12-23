@@ -30,7 +30,7 @@ const NO_PROGRAMS = { processes: 32, pipes: 16, blocks: 32 }
 const GROWTH = 1024 * 1024
 
 /** The bytes of a volume, which go with the page. Nothing here can fail or get lost. */
-export class MemoryFile implements DiskFile {
+class MemoryFile implements DiskFile {
   private bytes = new Uint8Array(0)
   private size = 0
 
