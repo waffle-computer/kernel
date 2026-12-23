@@ -1,0 +1,240 @@
+/** Directories and names: making, listing, removing and moving them. */
+import { Errno } from "../../../../vfs/errno.ts"
+import {
+  type Files,
+  FileType,
+  MountField,
+  mountRow,
+  newStat,
+  ROOT_INO,
+  StoreErrno,
+  type StoreStat,
+  volumesOf,
+} from "../../../core.ts"
+import { above, bare, fromStore, lastOf, toStore, within } from "./paths.ts"
+import { failure, type Found, isErrno, orMissing, ROOT, type Steps } from "./steps.ts"
+
+const NEW_DIRECTORY = 0o755
+const TOP = "/"
+/** Somebody who fills a directory all the time cannot keep the page busy forever. */
+const TRIES = 5
+const Special = { ID_BITS: 0o6000, STICKY: 0o1000 } as const
+
+interface Listed {
+  readonly name: string
+  readonly ino: number
+  readonly type: number
+}
+/** Where a path really is. */
+export interface Resolved extends Found {
+  readonly path: string
+}
+
+export class Tree {
+  constructor(
+    private readonly files: Files,
+    private readonly steps: Steps,
+  ) {}
+
+  /** A directory with all that it is in. */
+  makeDirs(path: string): Promise<void> {
+    return this.steps.admit(() => this.makeAll(toStore(path)))
+  }
+  /** The directories that a new file needs. A name that ends like that of a directory is none for a file. */
+  async makeWay(name: string): Promise<void> {
+    if (/\/\.{0,2}$/.test(name)) throw failure(StoreErrno.NOENT, name)
+    await this.makeAll(above(name))
+  }
+  private async makeAll(name: string): Promise<void> {
+    const { steps } = this
+    const there = await steps.look(name, true)
+    if (there?.type === FileType.DIR) return
+    if (there) throw failure(StoreErrno.EXIST, name)
+    const parts = name.split("/").filter((part) => part !== "" && part !== ".")
+    const paths = parts.map((_, at) => `/${parts.slice(0, at + 1).join("/")}`)
+    let first = 0
+    while (first < paths.length && (await steps.look(paths[first]!, true))) first++
+    // Nobody can go up from a directory that is not there.
+    if (parts.includes("..", first)) throw failure(StoreErrno.NOENT, name)
+    for (const next of paths.slice(first)) await this.makeOne(next)
+  }
+  private async makeOne(name: string): Promise<void> {
+    const { files, steps } = this
+    try {
+      await steps.asOwner(name, () => files.mkdir(ROOT_INO, name, NEW_DIRECTORY))
+    } catch (error) {
+      // Somebody else has made it meanwhile.
+      if (isErrno(error, Errno.EEXIST)) return
+      throw error
+    }
+    if ((await steps.look(name, false))?.uid === ROOT) await steps.giveAway(name)
+  }
+
+  /** Nothing when there is no such file. */
+  find(path: string, follow: boolean): Promise<Found | undefined> {
+    return this.steps.admit(async () => this.steps.find(ROOT_INO, toStore(path), follow))
+  }
+  /** Whatever a directory has in it, with each one's own properties. Nothing when there is no such directory. */
+  children(path: string): Promise<Map<string, Found> | undefined> {
+    return this.steps.admit(() => {
+      const name = toStore(path)
+      const list = (handle: number): Promise<Map<string, Found>> => this.childrenOf(handle, name)
+      return orMissing(this.steps.usingDirectory(ROOT_INO, name, list))
+    })
+  }
+  private async childrenOf(handle: number, name: string): Promise<Map<string, Found>> {
+    const row = this.files.inoOf(handle)
+    const all = new Map<string, Found>()
+    for (const { name: child, ino } of await this.listOpen(handle, name)) {
+      const found = await this.steps.find(row, child, false)
+      // Otherwise it is gone, or another one has its name by now.
+      if (found?.stat.ino === ino) all.set(fromStore(child), found)
+    }
+    return all
+  }
+  /** The names in a directory, in the order in which they were made. */
+  private async listOpen(handle: number, name: string): Promise<Listed[]> {
+    let all: Listed[] = []
+    await this.steps.step(name, () => {
+      all = []
+      return this.files.readdir(handle, 0, (each, ino, type) => {
+        if (each !== "." && each !== "..") all.push({ name: each, ino, type })
+        return true
+      })
+    })
+    return all
+  }
+  /** The paths of all that is below a directory and is no directory. Links in it are not followed. */
+  paths(path: string): Promise<string[]> {
+    return this.steps.admit(async () => {
+      const all: string[] = []
+      const top = bare(toStore(path))
+      const directories = [top]
+      for (const directory of directories)
+        for (const { name, type } of await this.namesNow(directory, directory === top)) {
+          const child = within(directory, name)
+          if (type === FileType.DIR) directories.push(child)
+          else all.push(fromStore(child))
+        }
+      return all
+    })
+  }
+  /** None when somebody has removed or replaced it meanwhile. */
+  private async namesNow(name: string, isTop: boolean): Promise<Listed[]> {
+    const list = (handle: number): Promise<Listed[]> => this.listOpen(handle, name)
+    try {
+      return await this.steps.usingDirectory(ROOT_INO, name, list, isTop)
+    } catch (error) {
+      const isGone = isErrno(error, Errno.ENOENT)
+      if (isGone || (!isTop && isErrno(error, Errno.ENOTDIR, Errno.ELOOP))) return []
+      throw error
+    }
+  }
+  /** Where a path leads, with every link on the way followed, but not one at its end. */
+  resolve(path: string): Promise<Resolved | undefined> {
+    return this.steps.admit(async () => {
+      if (!path.startsWith(TOP)) throw failure(StoreErrno.INVAL, path)
+      const name = toStore(path)
+      const found = await this.steps.find(ROOT_INO, name, false)
+      if (!found) return undefined
+      if (found.stat.type === FileType.DIR) {
+        const own = await this.nameOfDirectory(name)
+        return own === undefined ? undefined : { ...found, path: fromStore(own) }
+      }
+      const parent = await this.nameOfDirectory(above(name))
+      if (parent === undefined) return undefined
+      return { ...found, path: fromStore(within(parent, lastOf(name))) }
+    })
+  }
+  private async nameOfDirectory(name: string): Promise<string | undefined> {
+    const { files } = this
+    const stat = newStat()
+    let own = ""
+    const work = (): number => {
+      const errno = files.stat(ROOT_INO, name, true, stat)
+      const path = errno < 0 ? errno : files.pathOf(stat.row)
+      if (typeof path === "number") return path
+      own = path
+      return 0
+    }
+    const errno = await orMissing(this.steps.step(name, work))
+    return errno === undefined ? undefined : own
+  }
+
+  chmod(path: string, mode: number): Promise<void> {
+    return this.steps.admit(async () => {
+      const { files, steps } = this
+      const name = toStore(path)
+      if ((mode & Special.ID_BITS) !== 0) throw failure(StoreErrno.NOTSUP, name)
+      const isSticky = (mode & Special.STICKY) !== 0
+      const there = isSticky ? await steps.look(name, true) : undefined
+      if (there && there.type !== FileType.DIR) throw failure(StoreErrno.NOTSUP, name)
+      await steps.step(name, () => files.chmod(ROOT_INO, name, mode))
+    })
+  }
+  /** Makes the directory for the new name. */
+  move(from: string, to: string): Promise<void> {
+    return this.steps.admit(async () => {
+      const { files, steps } = this
+      const [old, name] = [toStore(from), toStore(to)]
+      if (!(await steps.look(bare(old), false))) throw failure(StoreErrno.NOENT, old)
+      await this.makeAll(above(name))
+      await steps.step(old, () => files.rename(ROOT_INO, old, ROOT_INO, name))
+    })
+  }
+
+  /** A file or link, or a directory with all that is in it. False when there is none. */
+  remove(path: string): Promise<boolean> {
+    return this.steps.admit(async () => {
+      const { files, steps } = this
+      const name = toStore(path)
+      const own = bare(name)
+      const there = await steps.look(own, false)
+      if (!there) return false
+      if (there.type === FileType.DIR) {
+        await this.removeDirectory(own, there)
+        return true
+      }
+      if (own !== name) throw failure(StoreErrno.NOTDIR, name)
+      const isGone = await orMissing(steps.step(own, () => files.unlink(ROOT_INO, own)))
+      return isGone !== undefined
+    })
+  }
+  private async removeDirectory(name: string, { row }: StoreStat): Promise<void> {
+    const { files, steps } = this
+    // Known before the first file in it goes away.
+    if (name === TOP || this.hasMounts(row)) throw failure(StoreErrno.BUSY, name)
+    if (lastOf(name) === "." || lastOf(name) === "..")
+      await steps.step(name, () => files.rmdir(ROOT_INO, name))
+    await this.removeAll(ROOT_INO, name)
+  }
+  /** Whether another volume begins in a directory or below it. */
+  private hasMounts(directory: number): boolean {
+    const { files } = this
+    const path = files.pathOf(directory)
+    if (typeof path === "number") return false
+    const roots = volumesOf(files.w).map((volume) => files.w[mountRow(volume) + MountField.ROOT]!)
+    return roots.some((root) => `${files.pathOf(root)}/`.startsWith(`${path}/`))
+  }
+  private async removeAll(from: number, name: string): Promise<void> {
+    const { files, steps } = this
+    const empty = (handle: number): Promise<void> => this.removeIn(handle, name)
+    for (let tries = 0; ; tries++) {
+      const errno = await steps.attempt(() => files.rmdir(from, name))
+      if (errno === 0 || errno === -StoreErrno.NOENT) return
+      // Somebody can have put something into it since it was emptied.
+      if (errno !== -StoreErrno.NOTEMPTY || tries === TRIES) throw failure(-errno, name)
+      await orMissing(steps.usingDirectory(from, name, empty))
+    }
+  }
+  private async removeIn(handle: number, name: string): Promise<void> {
+    const { files, steps } = this
+    const row = files.inoOf(handle)
+    for (const { name: child, type } of await this.listOpen(handle, name)) {
+      const isDirectory = type === FileType.DIR
+      const errno = isDirectory ? 0 : await steps.attempt(() => files.unlink(row, child))
+      if (isDirectory || errno === -StoreErrno.ISDIR) await this.removeAll(row, child)
+      else if (errno < 0 && errno !== -StoreErrno.NOENT) throw failure(-errno, child)
+    }
+  }
+}
