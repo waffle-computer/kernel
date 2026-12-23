@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test"
 import { InterruptModuleCache } from "../interrupt/loader"
+import { ExecutableFormatError, outOfMemory } from "../proc/start-failure.js"
 
 const empty = () => new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0])
 
@@ -68,13 +69,12 @@ test("cache limits must be positive integers", () => {
     expect(() => new InterruptModuleCache(capacity)).toThrow()
 })
 
-test("rewrite defects are ENOEXEC, but digest failures retain their own cause", async () => {
-  const { startFailure } = await import("../proc/start-failure.js")
+test("rewrite defects are format errors, but digest failures retain their own cause", async () => {
   try {
     await new InterruptModuleCache().compile(new Uint8Array([0, 1, 2]))
     throw new Error("expected invalid module")
   } catch (error) {
-    expect(startFailure(error)).toMatchObject({ error: "ENOEXEC", code: 8 })
+    expect(error).toBeInstanceOf(ExecutableFormatError)
   }
   const digest = crypto.subtle.digest
   try {
@@ -84,15 +84,15 @@ test("rewrite defects are ENOEXEC, but digest failures retain their own cause", 
       await new InterruptModuleCache().compile(empty())
       throw new Error("expected digest rejection")
     } catch (error) {
-      expect(startFailure(error)).toMatchObject({ error: "EIO", code: 5 })
+      expect(error).not.toBeInstanceOf(ExecutableFormatError)
+      expect(String(error)).toContain("digest unavailable")
     }
   } finally {
     crypto.subtle.digest = digest
   }
 })
 
-test("allocation while decoding a Wasm name stays ENOMEM rather than ENOEXEC", async () => {
-  const { startFailure } = await import("../proc/start-failure.js")
+test("allocation while decoding a Wasm name stays a failed allocation, not a wrong program", async () => {
   const decode = TextDecoder.prototype.decode
   const cache = new InterruptModuleCache()
   try {
@@ -103,7 +103,7 @@ test("allocation while decoding a Wasm name stays ENOMEM rather than ENOEXEC", a
       await cache.compile(new Uint8Array(Array.from(empty()).concat([0, 2, 1, 120])))
       throw new Error("expected allocation failure")
     } catch (error) {
-      expect(startFailure(error)).toMatchObject({ error: "ENOMEM", code: 12 })
+      expect(outOfMemory(error)).toBe(true)
     }
   } finally {
     TextDecoder.prototype.decode = decode

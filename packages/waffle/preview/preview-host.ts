@@ -1,4 +1,4 @@
-import type { ConnectionSink, PreviewConnection, PreviewSink } from "../browser/net/helper.js"
+import type { ConnectionSink, PreviewConnection, PreviewSink } from "./connection.js"
 import {
   isBodylessHttpResponse,
   serializeUpgrade,
@@ -19,7 +19,7 @@ export interface PreviewHostOptions {
   headTimeoutMs?: number
 }
 
-/** Private control-plane grant. Never send this to the preview application. */
+/** @public Private control-plane grant. Never send this to the preview application. */
 export interface PreviewHostAuthorization {
   readonly owner: string
   readonly port: number
@@ -27,7 +27,7 @@ export interface PreviewHostAuthorization {
   readonly capability: string
 }
 
-/** Waffle serializes this head before forwarding later socket data. */
+/** @public Waffle serializes this head before forwarding later socket data. */
 export interface PreviewSocketRequest {
   url: string
   method: string
@@ -49,7 +49,7 @@ export interface PreviewHostRelay extends PreviewHostDispatcher {
   close(): void
 }
 
-/** One request on an authenticated host-owner session; body buffers are transferable. */
+/** @public One request on an authenticated host-owner session; body buffers are transferable. */
 export type PreviewHostOpen =
   | {
       type: "http"
@@ -61,7 +61,7 @@ export type PreviewHostOpen =
     }
   | ({ type: "socket"; authorization: PreviewHostAuthorization } & PreviewSocketRequest)
 
-/** One pull acknowledges one HTTP body chunk. Socket data carries trailing upgrade bytes and later TCP bytes. */
+/** @public One pull acknowledges one HTTP body chunk. Socket data carries trailing upgrade bytes and later TCP bytes. */
 export type PreviewHostInput =
   | { type: typeof PreviewFrame.Pull }
   | { type: typeof PreviewFrame.Data; chunk: Uint8Array<ArrayBuffer> }
@@ -86,7 +86,7 @@ export interface PreviewHostExchange {
   close(): void
 }
 
-/** One exchange per HTTP request or raw upgraded connection. */
+/** @public One exchange per HTTP request or raw upgraded connection. */
 export interface PreviewHostDispatcher {
   dispatch(open: PreviewHostOpen, exchange: PreviewHostExchange): Promise<void>
 }

@@ -474,11 +474,26 @@ test("isolateReportDir hides STANDARDS_REPORT_DIR from isolated probes", async (
   }
 })
 
-test("standards.json knip ignoreIssues covers exactly the 27 manifest type targets", () => {
+/**
+ * Code that nothing can reach until the kernel opens windows and the graphics card, plays sound, links
+ * modules into one memory group, or lets the page copy files out of a volume into an archive. A file
+ * leaves this list in the change that calls it.
+ */
+const WAITING_FOR_THE_KERNEL = [
+  "browser/audio/{audio-guest,owner,prepare-audio}.ts",
+  "browser/display/{eligibility,gpu-imports,launch-retention,owner,prepare-graphics,protocol,threaded-grant}.ts",
+  "browser/gpu/{gpu-guest,guest}.ts",
+  "browser/media/media-guest.ts",
+  "group/protocol.ts",
+  "tests/gpu-{admission,disposal,fairness,grant-quota,malformed,ownership,payload-pressure,regrant,service-failure}-browser.ts",
+  "vfs/archive/{export,format-chars,format,import,index,paged-map}.ts",
+  "vfs/{types,diskfs/crc32}.ts",
+] as const
+
+test("standards.json knip ignoreIssues covers exactly the manifest type targets and the code that waits for the kernel", () => {
   const manifestTargets = Array.from(
     new Set(Object.values(manifest.exports).map((entry) => entry.types.replace(/^\.\//, ""))),
   ).toSorted()
-  expect(manifestTargets).toHaveLength(26)
 
   const repoRoot = join(packageRoot, "..", "..")
   const standards = Bun.JSONC.parse(readFileSync(join(repoRoot, "standards.json"), "utf8")) as {
@@ -491,10 +506,10 @@ test("standards.json knip ignoreIssues covers exactly the 27 manifest type targe
   const covered = new Set(
     apiPatterns.flatMap((pattern) => Array.from(new Glob(pattern).scanSync(repoRoot))),
   )
-  const nonManifestApi = ["core/index.ts"]
-  const expected = manifestTargets
-    .concat(nonManifestApi)
-    .map((target) => `packages/waffle/${target}`)
+  const waiting = WAITING_FOR_THE_KERNEL.flatMap((pattern) =>
+    Array.from(new Glob(pattern).scanSync(packageRoot)),
+  )
+  const expected = manifestTargets.concat(waiting).map((target) => `packages/waffle/${target}`)
   expect(Array.from(covered).toSorted()).toEqual(expected.toSorted())
 })
 

@@ -64,3 +64,12 @@ test("a program that forks keeps the time before the fork", () => {
   expect(host.left(image, undefined)).toBe(image)
   expect(counted()).toBeGreaterThanOrEqual(RAN_MS * UNITS_PER_MS)
 })
+
+test("the machine's idle time never goes back, whichever Worker tells it", () => {
+  const { kernel, at, tasks } = makeWorld()
+  const there = newWorker(kernel.words.buffer as SharedArrayBuffer, at, OTHER, tasks).kernel
+  expect(kernel.idleTime(500)).toBe(500)
+  expect(there.idleTime(480)).toBe(500)
+  expect(there.idleTime(510)).toBe(510)
+  expect(kernel.idleTime(500)).toBe(510)
+})

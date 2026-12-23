@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
 import { quotaImports, validateGrantQuotaResult } from "./gpu-grant-quota-browser.js"
 
 const limit = 67108864,
@@ -375,24 +374,6 @@ test("legitimate pending settlement after the earliest retired snapshot stays va
   const value = result()
   pendingSettlement(value)
   expect(validateGrantQuotaResult(value).hardwareQualified).toBe(false)
-})
-test("default compiled runner discovers quota and retains every earlier case", () => {
-  const source = readFileSync(new URL("./gpu-browser-runner.ts", import.meta.url), "utf8")
-  for (const name of [
-    "grantQuotaCases",
-    "serviceFailureCases",
-    "disposalCases",
-    "regrantCases",
-    "admissionCases",
-    "malformedCases",
-    "ownershipCases",
-    "fairnessCases",
-    "sceneCases",
-    "frameModes",
-    "forgedCase",
-  ])
-    expect(source).toContain(`await ${name}(`)
-  expect(source).toContain('"--grant-quota-only"')
 })
 
 test("a later same-guest import cannot backfill an earlier C checkpoint", () => {

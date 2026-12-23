@@ -1,235 +1,212 @@
+export { BootOutcomeKind, PowerAction } from "./core/control/boot-types.js"
+export { RuntimeAvailabilityState, type RuntimeAvailability } from "./core/control/page-owner.js"
+export { RuntimeFileError, RuntimeFileFailure } from "./core/control/runtime-file-error.js"
 export {
+  createRuntime,
+  images,
+  NotBuiltYet,
+  probeRuntimeSupport,
   runtimeAvailability,
-  RuntimeAvailabilityState,
-  type RuntimeAvailability,
-} from "./core/control/page-owner.js"
-export { BootOutcomeKind, createRuntime, PowerAction } from "./runtime.js"
-export { connectRuntimeView } from "./vfs/public/view.js"
+} from "./kernel/page/api/index.js"
+export type { Runtime, RuntimeOptions } from "./runtime.js"
+export type { RuntimeSupport, RuntimeSupportOptions } from "./support.js"
+export type { WorkerSource } from "./browser/worker/source.js"
+
 export { Errno, VfsErrnoError, type ErrnoCode } from "./vfs/errno.js"
-export type { ReadRect, ReadRectsRequest } from "./vfs/shared/read-rects.js"
+export {
+  OwnerLossReason,
+  UnsupportedFormatError,
+  VfsError,
+  VfsErrorCode,
+  type OwnerLoss,
+  type StorageErrorDetail,
+} from "./vfs/runtime-error.js"
+export { RuntimeStartupStage } from "./vfs/shared/startup-stage.js"
+export {
+  DurableWriteError,
+  FileSizeLimitError,
+  SharedFilesystemStatus,
+  type DirectoryHandleLease,
+  type DurableWriteReceipt,
+  type Entry,
+  type EntryMetadata,
+  type EntryStat,
+  type FilesystemWatchHandle,
+  type FilesystemWatchOptions,
+  type LazyPathMaterializer,
+  type LazyPathRegistration,
+  type LazyPathSpec,
+  type LeafEntry,
+  type PathStat,
+  type ReadFileOptions,
+  type ReadRect,
+  type ReadRectsRequest,
+  type RemoveCondition,
+  type ResolvedEntry,
+  type RuntimeFilesystem,
+  type RuntimeStartupObserver,
+  type SharedFilesystemOptions,
+  type SharedFilesystemState,
+  type SharedFilesystemStateObserver,
+  type StatOptions,
+  type StorageKind,
+  type VfsDescriptor,
+  // `runtime.filesystem.watch` batches; `WatchBatch` is `RootedFilesystem.watch`'s.
+  type WatchBatch as FilesystemWatchBatch,
+  type WatchEvent as FilesystemWatchEvent,
+  type WriteFileOptions,
+} from "./kernel/page/types/files.js"
 export { VfsReadRectsClient } from "./vfs/worker/read-rects-port.js"
-export { MAX_BATCH_STAT_PATHS } from "./vfs/public/types.js"
 export type {
-  CompletePublishOptions,
-  Durability,
-  DurableReceipt,
-  EntryCondition,
-  FileStage,
-  JsonValue,
+  FilesystemRuntimeOptions,
+  MountId,
+  MountInfo,
   MountManager,
   MountSpec,
-  OpenFile,
-  OperationId,
-  OperationReceipt,
-  Publication,
-  PublishOptions,
-  ReconcileResult,
-  RemoteTerminal,
-  ReplaceContentOptions,
-  RetirementReceipt,
-  RevisionReader,
-  RootedFilesystem,
-  RuntimeView,
-  RuntimeViewGrants,
-  SealedTree,
-  SharedTerminal,
-  SharedTerminalLocal,
-  StatManyOutcome,
-  SurfaceCapability,
-  SurfaceView,
-  SymlinkPublishOptions,
-  TerminalGrant,
-  TreePublishOptions,
-  TreeStage,
-  WorkspaceId,
-} from "./vfs/public/types.js"
+  MountType,
+  WorkspaceOwnershipOptions,
+} from "./kernel/page/types/mounts.js"
+export type {
+  PendingFile,
+  PendingHandler,
+  PendingIdentity,
+  PendingOptions,
+} from "./kernel/page/types/pending.js"
 export type {
   BytePath,
   CommitReceipt,
+  CompletePublishOptions,
   ContentVersion,
-  DescriptionAccess,
   DirectoryEntry,
+  Durability,
+  DurableReceipt,
+  EntryCondition,
   EntryVersion,
   FileIdentity,
+  FileStage,
   InodeId,
   InodeStat,
   InodeVersion,
   LockRequest,
   MetadataVersion,
-  MountId,
-  MountInfo,
-  MountType,
   NamespaceVersion,
   NodeKind,
+  OpenFile,
   OpenOptions,
+  OperationId,
+  OperationReceipt,
   // What `RootedFilesystem.stat` returns; the root `PathStat` is `runtime.filesystem.stat`'s.
   PathStat as VfsPathStat,
-  PendingIdentity,
-  PendingOptions,
-  PendingFile,
-  PendingHandler,
+  Publication,
+  PublishOptions,
+  ReconcileResult,
+  ReplaceContentOptions,
+  RevisionReader,
+  RootedFilesystem,
   RootOptions,
+  SymlinkPublishOptions,
   SyncResult,
   UnlinkOptions,
   VolatileBarrier,
   VolumeId,
   WatchBatch,
   WatchChange,
-} from "./vfs/types.js"
-// `runtime.filesystem.watch` batches; `WatchBatch` is `RootedFilesystem.watch`'s.
+} from "./kernel/page/types/rooted.js"
+
+export type { BootedSystem, BootOptions, BootOutcome } from "./kernel/page/types/boot.js"
 export type {
-  WatchBatch as FilesystemWatchBatch,
-  WatchEvent as FilesystemWatchEvent,
-} from "./core/filesystem.js"
-export { probeRuntimeSupport, type RuntimeSupport, type RuntimeSupportOptions } from "./support.js"
-export { RuntimeFileError, RuntimeFileFailure, RuntimeNetworkLookupError } from "./runtime.js"
-export {
-  DurableWriteError,
-  FileSizeLimitError,
-  UnsupportedFormatError,
-  getVfsDescriptor,
-  OwnerLossReason,
-  RuntimeStartupStage,
-  VfsError,
-  VfsErrorCode,
-  type DurableWriteReceipt,
-  type FilesystemWatchHandle,
-  type FilesystemWatchOptions,
-  type OwnerLoss,
-  type ReadFileOptions,
-  type StorageErrorDetail,
-  type VfsDescriptor,
-  type WriteFileOptions,
-} from "./vfs/runtime-bridge.js"
+  CommandOutput,
+  CommandOutputOptions,
+  CommandResult,
+  RunningCommand,
+  SpawnCommandOptions,
+} from "./kernel/page/types/commands.js"
+export type { CommandLeaderExit } from "./proc/types.js"
 export type {
-  SharedFilesystemOptions,
-  SharedFilesystemState,
-  SharedFilesystemStatus,
-  SharedFilesystemStateObserver,
-  StorageKind,
-  RemoveCondition,
-  StatOptions,
-  PathStat,
-  LazyPathSpec,
-  LazyPathRegistration,
-  LazyPathMaterializer,
-} from "./browser/shared-fs.js"
+  ProgramHandle,
+  ProgramLoadState,
+  ProgramMode,
+  ProgramsOptions,
+  ProgramState,
+  RuntimePrograms,
+} from "./kernel/page/types/programs.js"
+export type { PreparedReceipt } from "./core/wasi/prepared-receipt.js"
+export type { MemoryGroupPolicyOptions } from "./group/state.js"
 export type {
-  RuntimeNetworkListener,
-  RuntimeNetworkListenerHandle,
-  RuntimeNetworkListenerOwner,
-  RuntimeNetworkListenerRoute,
-  RuntimeNetworkProcessOwner,
-} from "./browser/net/listeners.js"
-export { DisplayShmError, DisplayShmErrorCode } from "./browser/display/protocol.js"
-export type {
-  RuntimeLocalListener,
-  LocalSocketRequest,
-  LocalSocketEvent,
-} from "./browser/net/local-listener.js"
-export type {
-  Runtime,
-  RuntimeTerminal,
   BootedTerminal,
   BootedTerminalReady,
-  BootOptions,
-  BootOutcome,
-  BootedSystem,
   OpenTerminalOptions,
-  RuntimeDisplay,
-  GraphicsSession,
+  RuntimeTerminal,
+} from "./kernel/page/types/terminals.js"
+export {
+  RuntimeNetworkLookupError,
+  type LocalSocketEvent,
+  type LocalSocketRequest,
+  type RuntimeLocalListener,
+  type RuntimeNetwork,
+  type RuntimeNetworkListener,
+  type RuntimeNetworkListenerHandle,
+  type RuntimeNetworkListenerOwner,
+  type RuntimeNetworkListenerRoute,
+  type RuntimeNetworkLookupErrorCode,
+  type RuntimeNetworkLookupOptions,
+  type RuntimeNetworkLookupResult,
+} from "./kernel/page/types/network.js"
+export type {
+  JsonValue,
+  RemoteTerminal,
+  RuntimeView,
+  SharedTerminal,
+  SharedTerminalLocal,
+  SurfaceView,
+  TerminalGrant,
+} from "./kernel/page/types/tabs.js"
+
+export { DisplayShmError, DisplayShmErrorCode } from "./browser/display/protocol.js"
+export type {
   DisplayGpuBinding,
-  DisplayGraphicsGrant,
   DisplayGpuClient,
+  DisplayGraphicsGrant,
+  DisplayGroupSurfaceUpdate,
+  DisplayPackedRect,
+  DisplayPixelFormat,
+  DisplayRect,
+  DisplayRevisionCommit,
+  DisplayShmFrame,
   DisplaySinkRebindResult,
   DisplaySurface,
   DisplaySurfaceOptions,
-  DisplayGroupSurfaceUpdate,
-  DisplayRevisionCommit,
-  DisplayPixelFormat,
-  DisplayShmFrame,
-  DisplayRect,
-  DisplayPackedRect,
+  GraphicsSession,
+  RuntimeDisplay,
   ShmBatch,
   ShmChange,
   ShmImage,
   ShmOutput,
   ShmPlacement,
   ShmTarget,
-  RuntimeAudio,
+} from "./browser/display/owner.js"
+export type {
   AudioContextStateName,
-  AudioSession,
   AudioGrant,
   AudioGrantOptions,
   AudioResumeOptions,
-  RuntimeMedia,
-  MediaSession,
+  AudioSession,
+  RuntimeAudio,
+} from "./browser/audio/protocol.js"
+export type {
   MediaGrant,
   MediaGrantOptions,
-  PreparedReceipt,
-  RuntimeOptions,
-  RuntimeNetwork,
-  RuntimeNetworkHelper,
-  RuntimeNetworkPathScope,
-  RuntimeNetworkLookupErrorCode,
-  RuntimeNetworkLookupOptions,
-  RuntimeNetworkLookupResult,
-  RuntimeFilesystem,
-  ProcessService,
-  WorkerMemoryObservation,
-  ProcessStartState,
-  ProcessStartStep,
-  OperationDiagnostics,
-  OperationImage,
-  OperationPhase,
-  OperationResult,
-  OperationSummary,
-  ProgramLoadState,
-  RuntimeHostIdentity,
-  RuntimeProcessIdentity,
-  ProcessAdmissionEvent,
-  ProcessAdmissionObserver,
-  RuntimeStartupObserver,
-  MemoryGroupPolicyOptions,
-  WorkerSource,
-  SpawnCommandOptions,
-  RunningCommand,
-  CommandResult,
-} from "./runtime.js"
-
-export type {
-  RuntimePrograms,
-  ProgramHandle,
-  ProgramState,
-  ProgramMode,
-  ProgramsOptions,
-} from "./programs/collection.js"
-
-export type { CommandOutputOptions } from "./proc/start-command.js"
-export type { CommandLeaderExit } from "./proc/types.js"
-export { CommandStdioError } from "./proc/command.js"
-export type {
-  HostCommand,
-  HostCommandDefinition,
-  HostCommandContext,
-  CommandInput,
-  CommandOutput,
-  ProcessQuery,
-  CommandProcessRow,
-  SignalSend,
-  DelegatedSignals,
-} from "./proc/command.js"
-export type { CommandProcessContext } from "./proc/types.js"
-
-export type { SignalDelegation } from "./programs/index.js"
+  MediaSession,
+  RuntimeMedia,
+} from "./browser/media/owner.js"
 
 export {
   bytes,
   pages,
   declareSharedMemoryPlatform,
   SharedMemoryAdmissionError,
-  declareModuleMemory,
-} from "./memory/index.js"
+} from "./memory/reservations.js"
+export { declareModuleMemory, type MemoryDeclaration } from "./memory/declarations.js"
 export type {
   ReservedBytes,
   WasmPages,
@@ -238,7 +215,6 @@ export type {
   SharedMemoryDeclaration,
   SharedMemorySnapshot,
   SharedMemoryRefusal,
-  MemoryDeclaration,
   ProcessPlan,
   ProcessGuestPlan,
-} from "./memory/index.js"
+} from "./memory/reservations.js"

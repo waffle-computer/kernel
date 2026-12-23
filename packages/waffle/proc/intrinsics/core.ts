@@ -6,7 +6,6 @@ export const atomicsLoad = Atomics.load
 export const atomicsStore = Atomics.store
 export const atomicsCompareExchange = Atomics.compareExchange
 export const atomicsAdd = Atomics.add
-export const atomicsAnd = Atomics.and
 export const atomicsExchange = Atomics.exchange
 export const atomicsNotify = Atomics.notify
 /*
@@ -30,7 +29,7 @@ const min = Math.min
 export const FIRST_SLEEP_MS = 16
 export const LONGEST_SLEEP_MS = 10_000
 /** One tick of the coarsest page clock. */
-export const CLOCK_TICK_MS = 1
+const CLOCK_TICK_MS = 1
 /** More than JavaScriptCore serves from a free list. */
 const GARBAGE_BYTES = 1024
 
@@ -136,20 +135,6 @@ export function observeWorkerParks(observer: ParkObserver | undefined): void {
     followers[index]!.observeWorkerParks(observer)
 }
 
-/** Give `copy` the observers of this module, now and after every change, until the result runs. */
-export function followWorkerObservers(copy: ObserverCopy): () => void {
-  const at = followers.length
-  arrayAppend(followers, copy)
-  copy.observeWorkerWrites(workerWrites)
-  copy.observeWorkerParks(parks)
-  return () => {
-    // Every follower belongs to the Worker's one image, so they all leave together.
-    if (followers.length > at) followers.length = at
-    copy.observeWorkerWrites(undefined)
-    copy.observeWorkerParks(undefined)
-  }
-}
-
 /** Whether the word holds another value. Native waits convert `expected` the same way. */
 function valueDiffers(
   view: Int32Array | BigInt64Array,
@@ -182,10 +167,8 @@ export const atomicsWait: Wait = (view, index, expected, timeout, interrupted) =
 export const BigInt64ArrayConstructor = BigInt64Array
 export const BigIntConstructor = BigInt
 export const bigIntAsIntN = BigInt.asIntN
-export const bigIntAsUintN = BigInt.asUintN
 export const NumberConstructor = Number
 export const numberIsInteger = Number.isInteger
-export const numberIsSafeInteger = Number.isSafeInteger
 export const Int32ArrayConstructor = Int32Array
 export const Uint8ArrayConstructor = Uint8Array
 export const objectFreeze = Object.freeze
@@ -193,7 +176,6 @@ export const objectGetPrototypeOf = Object.getPrototypeOf
 export const reflectApply = Reflect.apply
 const apply = reflectApply
 export const descriptor = Object.getOwnPropertyDescriptor
-export const objectHasOwn = Object.hasOwn
 const prototype = objectGetPrototypeOf(Int32Array.prototype)
 const bufferGetter = descriptor(prototype, "buffer")!.get!
 const offsetGetter = descriptor(prototype, "byteOffset")!.get!
@@ -214,27 +196,14 @@ export function typedArrayLength(view: TypedArray): number {
 export const MapConstructor = Map
 const mapGetMethod = Map.prototype.get,
   mapSetMethod = Map.prototype.set
-const mapHasMethod = Map.prototype.has,
-  mapDeleteMethod = Map.prototype.delete
+const mapDeleteMethod = Map.prototype.delete
 const mapForEachMethod = Map.prototype.forEach
-const mapValuesMethod = Map.prototype.values
-const mapIteratorNext = objectGetPrototypeOf(new MapConstructor().values()).next as (
-  this: MapIterator<unknown>,
-) => IteratorResult<unknown>
 const mapSizeGetter = descriptor(Map.prototype, "size")!.get!
-export function mapFirst<V>(map: ReadonlyMap<unknown, V>): V | undefined {
-  return apply(mapIteratorNext, apply(mapValuesMethod, map, noArguments), noArguments).value as
-    | V
-    | undefined
-}
 export function mapGet<K, V>(map: ReadonlyMap<K, V>, key: K): V | undefined {
   return apply(mapGetMethod, map, [key])
 }
 export function mapSet<K, V>(map: Map<K, V>, key: K, value: V): void {
   apply(mapSetMethod, map, [key, value])
-}
-export function mapHas<K, V>(map: ReadonlyMap<K, V>, key: K): boolean {
-  return apply(mapHasMethod, map, [key])
 }
 export function mapDelete<K, V>(map: Map<K, V>, key: K): boolean {
   return apply(mapDeleteMethod, map, [key])
@@ -248,71 +217,13 @@ export function mapForEach<K, V>(
 ): void {
   apply(mapForEachMethod, map, [callback])
 }
-export const WeakMapConstructor = WeakMap
-const weakMapGetMethod = WeakMap.prototype.get,
-  weakMapSetMethod = WeakMap.prototype.set,
-  weakMapHasMethod = WeakMap.prototype.has,
-  weakMapDeleteMethod = WeakMap.prototype.delete
-export function weakMapGet<K extends object, V>(map: WeakMap<K, V>, key: K): V | undefined {
-  return apply(weakMapGetMethod, map, [key])
-}
-export function weakMapSet<K extends object, V>(map: WeakMap<K, V>, key: K, value: V): void {
-  apply(weakMapSetMethod, map, [key, value])
-}
-export function weakMapHas<K extends object, V>(map: WeakMap<K, V>, key: K): boolean {
-  return apply(weakMapHasMethod, map, [key])
-}
-export function weakMapDelete<K extends object, V>(map: WeakMap<K, V>, key: K): boolean {
-  return apply(weakMapDeleteMethod, map, [key])
-}
-export const objectDefineProperty = Object.defineProperty
 export const ErrorConstructor = Error
-const AggregateErrorConstructor = AggregateError
-export const symbolIterator: typeof Symbol.iterator = Symbol.iterator
 const functionHasInstance = Function.prototype[Symbol.hasInstance]
 export function isInstance<T>(
   value: unknown,
   constructor: abstract new (...args: never[]) => T,
 ): value is T {
   return reflectApply(functionHasInstance, constructor, [value])
-}
-const arraySortMethod = Array.prototype.sort
-/** Sort an array in place through the captured intrinsic without consulting `Array.prototype.sort`. */
-export function arraySort<T>(array: T[], compare: (a: T, b: T) => number): T[] {
-  return apply(arraySortMethod, array, [compare]) as T[]
-}
-/** Define an own array entry without dispatching an inherited indexed setter. */
-export function arrayAppend<T>(array: T[], value: T): void {
-  const descriptor = {
-    __proto__: null,
-    value,
-    writable: true,
-    enumerable: true,
-    configurable: true,
-  }
-  objectDefineProperty(array, array.length, descriptor)
-}
-function errorIterator(errors: readonly unknown[], length: number) {
-  let index = 0
-  return {
-    __proto__: null,
-    next() {
-      if (index >= length) return { __proto__: null, done: true as const, value: undefined }
-      return { __proto__: null, done: false as const, value: errors[index++] }
-    },
-  }
-}
-/** Construct an AggregateError without consulting mutable error globals,
- * Array.prototype[Symbol.iterator], or Object.prototype iteration properties. */
-export function createAggregateError(errors: readonly unknown[], message: string): AggregateError {
-  const length = errors.length
-  const iterable = {
-    __proto__: null,
-    [symbolIterator]() {
-      return errorIterator(errors, length)
-    },
-  }
-  return new AggregateErrorConstructor(iterable, message)
 }
 
 /**

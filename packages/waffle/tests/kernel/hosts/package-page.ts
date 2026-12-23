@@ -1,0 +1,43 @@
+/** A page that uses the package as an app does. The Workers beside it are those that the package ships. */
+import { createRuntime, type Runtime, type RuntimeOptions, VfsError } from "../../../index.ts"
+
+/** What a command has printed, and how it ended. */
+export interface Printed {
+  readonly out: string
+  readonly err: string
+  readonly status: number | null | undefined
+}
+const LIMIT_BYTES = 1 << 20
+const decoder = new TextDecoder()
+let runtime: Runtime | undefined
+const current = (): Runtime => runtime!
+
+const ops = {
+  /** A new runtime, once the last one has ended. Answers why it can't start, with the code of the error. */
+  async start(options: RuntimeOptions): Promise<string | undefined> {
+    await runtime?.dispose()
+    runtime = createRuntime(options)
+    try {
+      await runtime.filesystem.ready()
+    } catch (error) {
+      await runtime.dispose()
+      return error instanceof VfsError ? error.code : String(error)
+    }
+    return undefined
+  },
+  async run(path: string, ...args: readonly string[]): Promise<Printed> {
+    const output = { limitBytes: LIMIT_BYTES }
+    const options = { cwd: "/work", stdout: output, stderr: output, env: { PATH: "/usr/bin" } }
+    const { exit, stdout, stderr } = await current().run(path, args, options)
+    return {
+      out: decoder.decode(stdout.bytes),
+      err: decoder.decode(stderr.bytes),
+      status: exit?.status,
+    }
+  },
+  write: (path: string, text: string): Promise<void> => current().filesystem.writeFile(path, text),
+  read: (path: string): Promise<string | undefined> => current().filesystem.readText(path),
+  stop: (): Promise<void> => current().dispose(),
+}
+export type PackageOps = typeof ops
+Object.assign(globalThis, { app: ops })

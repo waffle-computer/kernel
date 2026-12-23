@@ -45,17 +45,6 @@ function dependencyNames(manifest: unknown, field: string): string[] {
 const DISPLAY_WORKER_ENTRY =
   /^(.+?)[\\/](?:dist[\\/])?browser[\\/]display[\\/]service-worker\.[jt]s$/
 
-/**
- * Where the runtime keeps the Worker that runs programs. Only the source build splits it: the
- * prepared Node build is one file already.
- */
-const PROGRAM_WORKER_ENTRY = /^(.+?)[\\/]browser[\\/]preview1-worker\.ts$/
-
-/** The files a program Worker loads for a program that has or imports a GPU, audio or media. */
-const DEVICE_FILE_ENTRY =
-  /^(.+?)[\\/]browser[\\/](?:gpu[\\/]gpu|audio[\\/]audio|media[\\/]media)-guest\.ts$/
-const DEVICE_FILE_IMPORT = /\bimport\(\s*["'](\.\.\/(gpu|audio|media)\/\2-guest)\.js["']\s*\)/g
-
 /** Where the runtime keeps the audio owner whose default worklet URL Vite compiles into JS. */
 const AUDIO_OWNER_ENTRY = /^(.+?)[\\/](?:dist[\\/])?browser[\\/]audio[\\/]owner\.([jt]s)$/
 const DEFAULT_AUDIO_WORKLET_FN =
@@ -88,42 +77,9 @@ function runtimeAudioOwnerExtension(id: string): string | undefined {
 }
 
 /**
- * Loads each device from a file of its own. As chunks of the program Worker they would import code
- * from its entry, which WebKit then evaluates twice. The imports go last so that lines keep their
- * numbers.
- */
-function loadDeviceFiles(code: string): string | undefined {
-  const urls: string[] = []
-  const loading = code.replace(DEVICE_FILE_IMPORT, (_import, path: string, device: string) => {
-    const url = `__waffle_${device}_file`
-    urls.push(`import ${url} from ${JSON.stringify(`${path}.ts?worker&url`)};`)
-    return `import(/* @vite-ignore */ ${url})`
-  })
-  return urls.length > 0 ? [loading].concat(urls).join("\n") : undefined
-}
-
-// As Vite matches them: apart, in either order.
-const WORKER_QUERY = /[?&]worker(?:&|$)/
-const INLINE_QUERY = /[?&]inline\b/
-
-/** An inlined Worker cannot load files beside it, so an app inlines the entry that needs none. */
-const inlineProgramWorker: Plugin["resolveId"] = {
-  order: "pre",
-  async handler(source, importer, options) {
-    if (!WORKER_QUERY.test(source) || !INLINE_QUERY.test(source)) return null
-    const resolved = await this.resolve(source, importer, { ...options, skipSelf: true })
-    if (!resolved) return null
-    const [file = "", query = ""] = resolved.id.split("?", 2)
-    if (!isRuntimeEntry(file, PROGRAM_WORKER_ENTRY)) return resolved
-    return `${join(dirname(file), "worker/inline-preview1-worker.ts")}?${query}`
-  },
-}
-
-/**
  * Emits a Worker as one file. Every command, fork child and thread starts a new Worker, and a split
  * one loads its chunks again in stages. The display service starts once per page and keeps its
- * chunks, so its WebGPU replay loads only when a guest opens the GPU. The program Worker has a file
- * for each device, which only the programs that use the device load.
+ * chunks, so its WebGPU replay loads only when a guest opens the GPU.
  *
  * Vite asks for fresh plugins for each Worker it bundles, so an instance sees one entry. It builds
  * each entry once and drops the query first, so this cannot tell an inlined Worker from a file. An
@@ -131,20 +87,11 @@ const inlineProgramWorker: Plugin["resolveId"] = {
  */
 function workerOutput(): Plugin {
   let split = false
-  let runsPrograms = false
   return {
     name: "waffle:worker-output",
     options(options) {
       split = isRuntimeEntry(options.input, DISPLAY_WORKER_ENTRY)
-      runsPrograms = isRuntimeEntry(options.input, PROGRAM_WORKER_ENTRY)
-      if (!isRuntimeEntry(options.input, DEVICE_FILE_ENTRY)) return null
-      // Vite drops the exports of what it builds as a Worker, and a program Worker imports this.
-      return { ...options, preserveEntrySignatures: "strict" }
-    },
-    resolveId: inlineProgramWorker,
-    transform(code) {
-      const loading = runsPrograms ? loadDeviceFiles(code) : undefined
-      return loading === undefined ? null : { code: loading, map: null }
+      return null
     },
     outputOptions(options) {
       if (split) return
@@ -178,7 +125,6 @@ export function waffle(options: WaffleViteOptions = {}): Plugin {
         worker: { format: "es", plugins: () => [workerOutput()] },
       }
     },
-    resolveId: inlineProgramWorker,
     transform(code, id) {
       const ext = runtimeAudioOwnerExtension(id)
       if (!ext || !DEFAULT_AUDIO_WORKLET_FN.test(code)) return null

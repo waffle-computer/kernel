@@ -62,7 +62,7 @@ const ZERO_NS = 0n
 /** Internal sentinel returned by `open`/`wait` so `signalDispatcher` runs outside errno try/catch. */
 const SIGNAL_DISPATCH_NEEDED = 1
 
-/** Optional guest signal hooks mirroring `browser/worker/process-bindings.ts`. */
+/** Optional signal hooks of the process whose guest image this is. */
 export interface AudioGuestSignals {
   readonly interruptPending?: () => boolean
   readonly signalDispatcher?: () => void

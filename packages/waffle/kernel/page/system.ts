@@ -24,11 +24,11 @@ import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
 import { LANES, Runners } from "../lane/runners.ts"
-import type { FromLaneWorker, ToLaneWorker } from "../lane/worker.ts"
+import type { FromLaneWorker, ToLaneWorker } from "../lane/messages.ts"
 import { type KnownMemory, makeMemory, MOST_PAGES } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
-import type { DiskSetup, FromDisk } from "./disk-worker.ts"
+import type { DiskSetup, FromDisk } from "./disk-messages.ts"
 import type { HostOptions } from "../worker/options.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import type { Compiled } from "../worker/program.ts"
@@ -39,7 +39,7 @@ import {
   type ProgramRow,
   SystemImage,
 } from "../late/system-image.ts"
-import type { ToWorker } from "../worker/worker.ts"
+import type { ToWorker } from "../worker/messages.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 
 export interface SystemOptions extends Sizes {
@@ -128,6 +128,24 @@ const GIVEN_UP = "this system was given up"
 const NO_BIRTH = 0
 
 const copiesOf = ({ companions = [] }: Compiled): number => companions.length
+const PROGRAM_LIST = "/programs/manifest.json"
+/** Many servers answer with a page for a file that they don't have. */
+async function programList(): Promise<readonly ProgramRow[]> {
+  const response = await fetch(PROGRAM_LIST)
+  try {
+    return ((await response.json()) as { programs: ProgramRow[] }).programs
+  } catch (cause) {
+    throw new Error(
+      `GET ${PROGRAM_LIST}: ${response.status}, and no list of programs. The app has to serve it.`,
+      { cause },
+    )
+  }
+}
+/** The browser gives no reason when it can't load a Worker's script. */
+const reasonOf = (script: string, { message }: Partial<ErrorEvent>): string =>
+  message === undefined || message === ""
+    ? `cannot load ${script}. The app has to serve it.`
+    : message
 async function bytesOf(url: string): Promise<Uint8Array> {
   const response = await fetch(url)
   if (!response.ok) throw new Error(`GET ${url}: ${response.status}`)
@@ -190,9 +208,7 @@ export class System {
   }
 
   static async boot(options: SystemOptions): Promise<System> {
-    const { programs } = (await (await fetch("/programs/manifest.json")).json()) as {
-      programs: ProgramRow[]
-    }
+    const programs = await programList()
     const guests = (options.guests ?? []).map((id): ProgramRow => ({
       id,
       path: `/usr/bin/${id}`,
@@ -284,9 +300,8 @@ export class System {
   private async tryStart(number: number): Promise<boolean> {
     const { pageLock } = this
     const { changes } = pageLock
-    const worker = new Worker(number === LANES ? "/lane-worker.js" : "/worker.js", {
-      type: "module",
-    })
+    const script = number === LANES ? "/lane-worker.js" : "/worker.js"
+    const worker = new Worker(script, { type: "module" })
     const birth = ++this.generation
     const lockName = `${pageLock.name}-${number}-${birth}`
     let settle = (_: boolean): void => {}
@@ -306,7 +321,7 @@ export class System {
     }
     this.remotes.set(number, remote)
     worker.onerror = (event) => {
-      const error = new Error(`Worker ${number}: ${event.message}`)
+      const error = new Error(`Worker ${number}: ${reasonOf(script, event)}`)
       // That changes nothing once it was ready.
       giveUp(error)
       if (this.remotes.get(number) === remote) this.fail(error, number)
@@ -659,10 +674,11 @@ async function openFiles(
 /** Undefined when it has to be tried again, because this page had just lost its lock. */
 async function startDisk(setup: DiskSetup, pageLock: KeptLock): Promise<Worker | undefined> {
   const { changes } = pageLock
-  const worker = new Worker("/disk-worker.js", { type: "module" })
+  const script = "/disk-worker.js"
+  const worker = new Worker(script, { type: "module" })
   const answer = await new Promise<FromDisk>((resolve, reject) => {
     worker.onmessage = ({ data }: MessageEvent<FromDisk>) => resolve(data)
-    worker.onerror = (event) => reject(new Error(event.message))
+    worker.onerror = (event) => reject(new Error(`disk Worker: ${reasonOf(script, event)}`))
     worker.postMessage(setup)
   })
   if ("ready" in answer) {
