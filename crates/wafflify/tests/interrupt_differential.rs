@@ -698,10 +698,11 @@ fn linking_metadata_is_refused() {
     module.push(0);
     wasm_encoder::Encode::encode(&section.len(), &mut module);
     module.extend(section);
-    let error = interrupt::instrument(&module, &InterruptOptions::default(), &[]).unwrap_err();
+    let options = options(Profile::Ordinary, interrupt::INTERVAL, Policy::Countdown);
+    let error = interrupt::instrument(&module, &options, &[]).unwrap_err();
     assert_eq!(error.reason, "linker metadata linking is unsupported");
     let mut rewriter = Rewriter::start();
-    let refused = rewriter.rewrite(&module, &InterruptOptions::default());
+    let refused = rewriter.rewrite(&module, &options);
     assert!(refused.unwrap_err().contains("linker metadata linking"));
 }
 

@@ -79,5 +79,6 @@ test("a stop comes between two pieces", () => {
   const { memory, move, asked } = start((times) => times === 2)
   expect(() => move("fill", 0, 1, SIZE)).toThrow(WebAssembly.RuntimeError)
   expect(asked()).toBe(2)
-  expect(memory.lastIndexOf(1) + 1).toBe(2 * PIECE)
+  // Each piece is counted before it is done.
+  expect(memory.lastIndexOf(1) + 1).toBe(PIECE)
 })

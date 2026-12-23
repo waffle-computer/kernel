@@ -277,7 +277,7 @@ fn call((store, instance): &mut (Store<Host>, Instance), name: &str, arguments: 
     function.call(&mut *store, &arguments, &mut []).is_ok()
 }
 
-fn bytes<'m>((store, instance): &'m mut (Store<Host>, Instance)) -> &'m mut [u8] {
+fn bytes((store, instance): &mut (Store<Host>, Instance)) -> &mut [u8] {
     let memory = instance.get_memory(&mut *store, "memory").expect("memory");
     memory.data_mut(store)
 }

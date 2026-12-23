@@ -379,8 +379,11 @@ fn interrupt_json(stats: &InterruptStats, options: &InterruptOptions) -> Value {
         "interval": options.interval,
         "policy": options.policy.name(),
         "functions": stats.functions,
+        "entries": stats.entries,
         "loops": stats.loops,
         "waits": stats.waits,
+        "moves": stats.moves,
+        "helpers": stats.helpers,
         "branchHints": stats.branch_hints,
     })
 }

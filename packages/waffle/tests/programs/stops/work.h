@@ -21,7 +21,10 @@ static int64_t now(void) {
 }
 static void say(int to, Said round) { write(to, &round, sizeof round); }
 
-static void turn_forever(int to) {
+/* Part of the function that forks, so that a forked child does the work in the copy that it goes on in. */
+#define INLINE static inline __attribute__((always_inline))
+
+INLINE void turn_forever(int to) {
   say(to, 0);
   for (volatile unsigned turns = 0;; turns++) {
   }
@@ -38,7 +41,7 @@ static void call_forever(int to) {
   call_twice(60);
 }
 
-static void move_forever(int to, int is_copy) {
+INLINE void move_forever(int to, int is_copy) {
   const size_t shift = 65536;
   char *memory = malloc(MOVED + shift);
   if (!memory) abort();
@@ -54,7 +57,7 @@ static void move_forever(int to, int is_copy) {
   }
 }
 
-static void work(const char *what, int to) {
+INLINE void work(const char *what, int to) {
   if (strcmp(what, "loop") == 0) turn_forever(to);
   if (strcmp(what, "calls") == 0) call_forever(to);
   move_forever(to, strcmp(what, "copy") == 0);
