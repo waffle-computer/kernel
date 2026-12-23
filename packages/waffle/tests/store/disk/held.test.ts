@@ -253,6 +253,22 @@ test("a tab that only reads flushes once, also when the last commits of a full v
   expect([put(next.store, "/new", 1, 1), next.store.sync()]).toEqual([0, 0])
 })
 
+test.each([0, 1, 20])(
+  "a full volume from which much was deleted last takes the first write of the next tab, after %i turns without one",
+  (turns) => {
+    const { store, file } = full(24)
+    for (let i = 0; i < ENOUGH; i++) store.unlink(ROOT_INO, `/f${i}`)
+    expect(store.sync()).toBe(0)
+    const next = volume(file)
+    for (let turn = 0; turn < turns; turn++) {
+      next.disk.step()
+      next.disk.save()
+    }
+    expect([put(next.store, "/new", 1), next.store.sync()]).toEqual([0, 0])
+    allRight(next)
+  },
+)
+
 test("after a flush that failed on a full volume, nothing more is written, and programs hear of an error and not of a full disk", () => {
   for (let which = 1; which <= 12; which++) {
     const { file } = full(24)
