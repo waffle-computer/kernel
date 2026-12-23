@@ -1,4 +1,4 @@
-/** The imports that a program with threads needs beside those of `lab/abi`, and a few that `git` calls. */
+/** The imports that a program with threads needs beside those of `abi/imports.ts`, and a few that `git` calls. */
 import { BLOCK } from "../abi/calls.ts"
 import {
   type BlockingImport,

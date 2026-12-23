@@ -1,7 +1,7 @@
 /** Where the runner finds the toolchain, and where it keeps the test programs. */
 const CACHE = "/work/cache/waffle-redesign"
 export const SDK = process.env.LAB_SDK ?? "/work/cache/wasi-sdk-35.0-x86_64-linux"
-/** The library of the programs in `lab/combined/places.ts`. */
+/** The library of the programs in `tests/kernel/places.ts`. */
 export const SYSROOT =
   process.env.LAB_SYSROOT ??
   `${CACHE}/libc-543e86e4b4c8a5a2be25f1c524b51611776c6343/sysroot/wasm32-wasip1`

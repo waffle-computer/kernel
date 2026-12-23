@@ -1,5 +1,5 @@
 /**
- * What the prototype adds to a program before it is compiled, so that one instance can run it again and again. In
+ * What the kernel adds to a program before it is compiled, so that one instance can run it again and again. In
  * production this belongs in Wafflify, which sees every instruction anyway. No index of the program changes: everything
  * new comes after what is there.
  *

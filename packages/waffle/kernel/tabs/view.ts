@@ -1,5 +1,5 @@
 /**
- * What a following tab sees of the leading one. In the prototype it can run a command there and gets what it prints. A real
+ * What a following tab sees of the leading one. For now it can run a command there and gets what it prints. A real
  * one shows the leader's terminals over the same channel. Nothing said here decides who leads.
  */
 import { BroadcastChannelConstructor } from "../../proc/intrinsics/channels.ts"

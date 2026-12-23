@@ -1,4 +1,4 @@
-/** Where the prototype finds what it does not build itself. */
+/** Where the tests find what this repository does not build. */
 const CACHE = "/work/cache/waffle-redesign"
 /**
  * Programs that were built with commit 543e86e4 of our wasi-libc. `bash`, `git`, `init`, `python` and `env` have its arguments, but

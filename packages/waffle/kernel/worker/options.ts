@@ -37,7 +37,7 @@ export interface HostOptions {
   readonly want?: (question: Question) => void
   readonly trace?: (line: string) => void
   readonly diagnostic?: (text: string) => void
-  /** Programs that run JavaScript in their Worker, see `lab/threads/lane`. */
+  /** Programs that run JavaScript in their Worker, see `kernel/lane`. */
   readonly lanes?: readonly string[]
   /** Print every call that comes over a lane. */
   readonly traceLanes?: boolean

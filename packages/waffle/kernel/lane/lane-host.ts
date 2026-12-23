@@ -557,7 +557,7 @@ function argumentsOf(
   }
   return args
 }
-/** What the letters of `lab/abi/gate.ts` do to an argument. There a Wasm function does it. */
+/** What the letters of `abi/gate.ts` do to an argument. There a Wasm function does it. */
 const CHANGES: Readonly<Record<string, (value: number | bigint) => readonly (number | bigint)[]>> =
   {
     i: (value) => [value],

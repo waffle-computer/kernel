@@ -31,7 +31,7 @@ export interface StartOptions {
   readonly second?: readonly string[]
   readonly spread?: Spread
   readonly checked?: boolean
-  /** Start one thing after the other, as `lab/combined` does. For comparison. */
+  /** Start one thing after the other, as `system.ts` does. For comparison. */
   readonly inTurn?: boolean
   /** Do not call the disk Worker back when the page is left. For comparison. */
   readonly stay?: boolean

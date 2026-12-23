@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the C test programs of this folder, beside copies of the prototype's own. Usage: build.sh
+# Build the C test programs of this folder, beside copies of the kernel's own. Usage: build.sh
 export PATH=$HOME/.local/share/mise/shims:$PATH
 set -e
 cd "$(dirname "$0")/../../../../../.."

@@ -1,6 +1,6 @@
 import { InodeField as I, MORE, type SharedStore, FileType } from "../kernel/core.ts"
 
-/** The steps of a change that `Files` in `lab/combined` makes such files with. */
+/** The steps of a change that `Files` makes such files with. */
 interface Steps {
   begin(): void
   end(): number

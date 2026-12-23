@@ -1,4 +1,4 @@
-/** Reads the parts of a Wasm module that the prototype changes: LEB numbers, sections, and the instructions of a body. */
+/** Reads the parts of a Wasm module that the kernel changes: LEB numbers, sections, and the instructions of a body. */
 
 export enum Section {
   CUSTOM = 0,

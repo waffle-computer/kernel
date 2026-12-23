@@ -1,5 +1,5 @@
 /**
- * The imports of `lab/abi` with the few that the joined kernel answers in another way: a short write to a
+ * The imports of `abi/imports.ts` with the few that the joined kernel answers in another way: a short write to a
  * pipe in several pieces is one write, directories are listed straight into the guest, and files can be synced.
  * Five calls come from `core/`.
  */
@@ -114,7 +114,7 @@ export function makeGuestImports(
     guest.view.setUint32(out >>> 0, n, true)
     return 0
   }
-  /** As in `lab/abi`: each piece until it is all written, with what was moved kept on the seat. */
+  /** As in `abi/imports.ts`: each piece until it is all written, with what was moved kept on the seat. */
   function scattered(fd: number, iovs: number, count: number, out: number): number {
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
