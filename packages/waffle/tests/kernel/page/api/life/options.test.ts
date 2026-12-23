@@ -3,7 +3,7 @@ import { expect, test } from "bun:test"
 import { readLife } from "../../../../../kernel/page/api/life/options.ts"
 import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
-import { Errno } from "../../../../../vfs/errno.ts"
+import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
 
 const ID = "0123456789abcdef0123456789abcdef"
 const saved = (filesystem: RuntimeOptions["filesystem"] = {}): RuntimeOptions => ({
@@ -26,7 +26,7 @@ test("without options the files are in memory, and nobody waits for anything for
   expect(timezone.length).toBeGreaterThan(0)
 })
 test("a volume has the name that it was given, and keeps the machine id that it has", () => {
-  expect(readLife(saved())).toMatchObject({ volume: "waffle", machineId: undefined })
+  expect(readLife(saved())).toMatchObject({ volume: "waffle-workspace", machineId: undefined })
   expect(readLife(saved({ name: "mine", machineId: ID }))).toMatchObject({
     volume: "mine",
     machineId: ID,
@@ -75,4 +75,23 @@ test("a machine id that is none, and a storage that is none, are refused", () =>
   expect(() => readLife({ filesystem: { storage } })).toThrow(
     expect.objectContaining({ code: "INVALID_VFS_SETTINGS" }),
   )
+})
+function errnoOf(work: () => unknown): number | undefined {
+  try {
+    work()
+  } catch (error) {
+    if (error instanceof VfsErrnoError) return error.errno
+    throw error
+  }
+  return undefined
+}
+test("a volume's file has a name that is possible, and that no other one begins with", () => {
+  const fileOf = (name: string): string | undefined => readLife(saved({ name })).volume
+  expect(fileOf("my.app/v1")).toBe("my%2Eapp%2Fv1")
+  expect(fileOf("my.app")!.startsWith(`${fileOf("my")}.`)).toBe(false)
+  expect(fileOf("6f9619ff-8b86-d011-b42d-00c04fc964ff")).toBe(
+    "6f9619ff-8b86-d011-b42d-00c04fc964ff",
+  )
+  expect(errnoOf(() => fileOf("x".repeat(201)))).toBe(Errno.ENAMETOOLONG)
+  expect(errnoOf(() => fileOf(""))).toBe(Errno.EINVAL)
 })

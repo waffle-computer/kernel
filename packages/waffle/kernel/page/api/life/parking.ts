@@ -1,0 +1,125 @@
+/**
+ * A page that nobody looks at gives its volume to others: a phone stops it at any moment, and then nobody could open the files.
+ * Its programs live on, and wait when they need the disk. It takes the volume back when somebody looks at it again.
+ *
+ * A hidden page that keeps its volume is not told to save. The disk Worker does that by itself, at most a few seconds after a
+ * change, and a browser that only hides a page lets its Workers go on.
+ */
+import { doubtFile, letGo, takeBack } from "../../../../store/disk/disk-hold.ts"
+import { leaveVolume } from "../../leave.ts"
+import { Park } from "./options.ts"
+
+export const Sight = Object.freeze({
+  Hidden: "hidden",
+  Visible: "visible",
+  /** The page is left. The browser may keep it for a person who goes back. */
+  Left: "left",
+  /** Somebody went back to a page that the browser had kept. */
+  Restored: "restored",
+  /** Its window is used again. The browser's own menus can have cleared the site's data meanwhile, and that hides no page. */
+  Focused: "focused",
+} as const)
+export type Sight = (typeof Sight)[keyof typeof Sight]
+
+/** What a page knows about who looks at it. A test plays one. */
+export interface PageView {
+  isHidden(): boolean
+  /** The browser stops pages that nobody looks at. */
+  isStoppedWhenHidden(): boolean
+  /** Answers how to end it. */
+  listen(listener: (sight: Sight) => void): () => void
+}
+const HIDDEN_START = "The page was hidden while its persistent filesystem was opening"
+
+export class Parking {
+  private readonly start = new AbortController()
+  private readonly stopListening: () => void
+  private readonly parksWhenHidden: boolean
+  private w: Int32Array | undefined
+  private isAway = false
+  private isEnding = false
+
+  constructor(
+    private readonly view: PageView,
+    park: Park,
+  ) {
+    this.parksWhenHidden =
+      park === Park.Hidden || (park === Park.Auto && this.view.isStoppedWhenHidden())
+    this.stopListening = view.listen((sight) => this.see(sight))
+    if (view.isHidden()) this.hide()
+  }
+  /** Aborted when the page is hidden before it has the volume. It would have to give it away at once. */
+  get gaveUp(): AbortSignal {
+    return this.start.signal
+  }
+  /** The page has the volume, and `w` are the words of its files. */
+  opened(w: Int32Array): void {
+    this.w = w
+  }
+  /** The runtime ends. Only a page that is left still hurries its disk Worker: to take the volume back now would keep the end from its own. */
+  end(): void {
+    this.isEnding = true
+  }
+  stop(): void {
+    this.stopListening()
+  }
+
+  private see(sight: Sight): void {
+    if (sight === Sight.Left) return this.leave()
+    if (this.isEnding) return
+    if (sight === Sight.Hidden) return this.hide()
+    if (sight === Sight.Focused) return this.doubt()
+    this.comeBack()
+  }
+  private hide(): void {
+    if (!this.parksWhenHidden) return
+    if (!this.w) return this.start.abort(new Error(HIDDEN_START))
+    this.isAway = true
+    letGo(this.w)
+  }
+  private leave(): void {
+    if (!this.w) return this.hide()
+    this.isAway = true
+    leaveVolume(this.w)
+  }
+  private comeBack(): void {
+    if (!this.w || !this.isAway) return
+    this.isAway = false
+    takeBack(this.w)
+  }
+  private doubt(): void {
+    if (this.w) doubtFile(this.w)
+  }
+}
+
+/** The browser had kept this page. */
+const isRestored = (event: Event): boolean =>
+  event instanceof PageTransitionEvent && event.persisted
+
+/** This page, or nothing where there is none. */
+export function pageView(): PageView | undefined {
+  const { document } = globalThis
+  if (!document) return undefined
+  return {
+    isHidden: () => document.visibilityState === "hidden",
+    isStoppedWhenHidden: () =>
+      CSS.supports("-webkit-touch-callout", "none") || matchMedia("(any-hover: none)").matches,
+    listen(listener) {
+      const over = new AbortController()
+      const options = { signal: over.signal }
+      document.addEventListener(
+        "visibilitychange",
+        () => listener(document.visibilityState === "hidden" ? Sight.Hidden : Sight.Visible),
+        options,
+      )
+      addEventListener("pagehide", () => listener(Sight.Left), options)
+      addEventListener(
+        "pageshow",
+        (event) => isRestored(event) && listener(Sight.Restored),
+        options,
+      )
+      addEventListener("focus", () => listener(Sight.Focused), options)
+      return () => over.abort()
+    },
+  }
+}

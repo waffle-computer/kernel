@@ -1,0 +1,151 @@
+/** A runtime's life: its start with all that can end it early, and its end. */
+import { defaultSharedMemoryPlatform, validateDeclaration } from "../../../../memory/platform.ts"
+import {
+  pageSharedMemoryLedger,
+  type RuntimeReservations,
+} from "../../../../memory/reservations.ts"
+import type { RuntimeOptions } from "../../../../runtime.ts"
+import { OPFS_VFS, VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
+import { RuntimeStartupStage as Stage } from "../../../../vfs/shared/startup-stage.ts"
+import { CountedMemory } from "../../counted-memory.ts"
+import { unlessAborted } from "../../own/aborts.ts"
+import { Ending } from "../../own/ending.ts"
+import { Notices } from "../../own/notices.ts"
+import { PageProcess } from "../../own/process.ts"
+import { PageStore } from "../../own/store.ts"
+import type { KernelRuntime, Life, Machine, Page, Started, StartMachine } from "../page.ts"
+import type { LifePlan } from "./options.ts"
+import { Ownership } from "./ownership.ts"
+import { type PageView, Parking } from "./parking.ts"
+import { stagesOf } from "./stages.ts"
+
+const NOT_SAVED = "The runtime ended before all files were saved"
+export type LifeApi = Pick<KernelRuntime, "disposed" | "dispose" | "onDispose">
+
+/** What a runtime needs of its page. */
+export interface Surroundings {
+  readonly start: StartMachine
+  /** Undefined where nobody looks at anything, as in a test. */
+  readonly view: PageView | undefined
+  /** Hears of what no call can answer with. */
+  readonly onError: (error: unknown) => void
+  /** Lets another runtime have the page. */
+  readonly leavePage: () => void
+}
+/** Starts it. What it answers is there at once, and `page.started` says how the start went. */
+export function live(
+  options: RuntimeOptions,
+  plan: LifePlan,
+  around: Surroundings,
+): { readonly page: Page; readonly api: LifeApi } {
+  const { view, leavePage } = around
+  const ending = new Ending()
+  // Files in memory are of no use to anybody else.
+  const parking = view && plan.volume !== undefined ? new Parking(view, plan.park) : undefined
+  const waited = waitedFor(ending.signal, plan.signal, parking?.gaveUp)
+  const life: Life = {
+    plan,
+    ownership: new Ownership(),
+    tellStage: stagesOf(options, ending.signal),
+    memory: new CountedMemory(openLedger(options)),
+    signal: waited.signal,
+  }
+  const started = begin(options, around, life, parking).finally(waited.leave)
+  // Each call tells of a failed start. Without one, nobody has to hear of it.
+  started.catch(() => {
+    parking?.stop()
+    life.memory.endUnused()
+  })
+  const page: Page = { options, ending, started, life }
+  return { page, api: apiOf(page, leavePage, parking) }
+}
+
+/** The page's list of all shared memory, which outlives a runtime. */
+function openLedger({ sharedMemory }: RuntimeOptions): RuntimeReservations {
+  const platform =
+    sharedMemory === undefined ? defaultSharedMemoryPlatform : validateDeclaration(sharedMemory)
+  return pageSharedMemoryLedger(platform).openRuntime(platform)
+}
+async function begin(
+  options: RuntimeOptions,
+  { start, onError }: Surroundings,
+  life: Life,
+  parking: Parking | undefined,
+): Promise<Started> {
+  try {
+    life.signal.throwIfAborted()
+    const machine = await start(options, onError, life)
+    parking?.opened(machine.files.w)
+    const started = await furnished(machine, life)
+    life.tellStage(Stage.Ready)
+    return started
+  } catch (error) {
+    life.tellStage(Stage.Failed, error)
+    throw error
+  }
+}
+/** The page becomes a process of the system. */
+async function furnished(machine: Machine, { signal }: Life): Promise<Started> {
+  const { kernel, files, image, prepare } = machine
+  const notices = new Notices(kernel.words)
+  try {
+    const opening = PageProcess.open(kernel, files, image, notices, prepare)
+    const process = await unlessAborted(opening, signal)
+    return { ...machine, notices, process, store: new PageStore(files) }
+  } catch (error) {
+    notices.stop()
+    await machine.stop()
+    throw error
+  }
+}
+/**
+ * One signal for the start out of those that end it. It listens only while the start goes on: WebKit keeps a page for good that
+ * listens to an `AbortSignal.any`, and the page's own signal may live longer than its runtime.
+ */
+function waitedFor(
+  ...signals: readonly (AbortSignal | undefined)[]
+): Pick<Life, "signal"> & { readonly leave: () => void } {
+  const all = signals.filter((signal) => signal !== undefined)
+  const waited = new AbortController()
+  const stop = (): void => waited.abort(all.find(({ aborted }) => aborted)?.reason)
+  for (const signal of all) signal.addEventListener("abort", stop)
+  if (all.some(({ aborted }) => aborted)) stop()
+  return {
+    signal: waited.signal,
+    leave: () => {
+      for (const signal of all) signal.removeEventListener("abort", stop)
+    },
+  }
+}
+
+function apiOf(
+  { ending, started, life }: Page,
+  leavePage: () => void,
+  parking: Parking | undefined,
+): LifeApi {
+  // A start that failed has left nothing to end.
+  const all = (): Promise<Started | undefined> => started.catch(() => undefined)
+  const kill = async (): Promise<void> => (await all())?.process.endPrograms()
+  const leave = (): void => {
+    parking?.stop()
+    life.memory.endUnused()
+    leavePage()
+  }
+  return {
+    get disposed() {
+      return ending.hasBegun
+    },
+    onDispose: (hook) => ending.onDispose(hook),
+    dispose: () => {
+      parking?.end()
+      return ending.end({ kill, save: async () => save(await all()), leave })
+    },
+  }
+}
+async function save(started: Started | undefined): Promise<void> {
+  if (!started) return
+  const { process, notices, stop } = started
+  await process.stop()
+  notices.stop()
+  if (!(await stop())) throw new VfsError(VfsErrorCode.OwnerLost, OPFS_VFS, NOT_SAVED)
+}

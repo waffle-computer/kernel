@@ -1,0 +1,157 @@
+/** What a page hears from its disk Worker, and how long it waits for it at the end. */
+import { expect, test } from "bun:test"
+import { getEventListeners } from "node:events"
+import { errorOf, SavesLost } from "../../../../kernel/page/disk-errors.ts"
+import { progressTeller } from "../../../../kernel/page/disk-progress.ts"
+import { DiskRefusal, troubleOf } from "../../../../kernel/page/disk-trouble.ts"
+import { lossOf, OTHER_LOCKS } from "../../../../kernel/page/own-disk.ts"
+import { Trouble, VolumeError } from "../../../../store/disk/damage.ts"
+import { SiteCleared } from "../../../../store/disk/disk-file.ts"
+import { letGo, setFileState, takeBack } from "../../../../store/disk/disk-hold.ts"
+import { UnsupportedFormatError, type VfsError } from "../../../../vfs/runtime-error.ts"
+import {
+  DiskHold,
+  Files,
+  FileState,
+  Head,
+  kernelLayout,
+  newMemory,
+  PAGE_OWNER,
+  SharedStore,
+} from "../../core.ts"
+import { mountedDisk, QuietWorker, startQuiet } from "./quiet-worker.ts"
+
+const NEVER = 60_000
+const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
+  work.then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+function words(): Int32Array {
+  const at = kernelLayout()
+  const memory = newMemory(at)
+  SharedStore.format(memory, at, false)
+  return new Files(memory, at, PAGE_OWNER + 1).w
+}
+
+test("why a volume can't be had reaches the page as today's errors", () => {
+  const seen = (error: unknown): Error => errorOf(troubleOf(error))
+  expect(seen(new VolumeError(Trouble.FOREIGN, "not mine"))).toBeInstanceOf(UnsupportedFormatError)
+  expect(seen(new VolumeError(Trouble.UNKNOWN_VERSION, "newer"))).toBeInstanceOf(
+    UnsupportedFormatError,
+  )
+  const codeOf = (error: unknown): string => (seen(error) as VfsError).code
+  expect(codeOf(new VolumeError(Trouble.DAMAGED, "torn"))).toBe("CORRUPT_DISK")
+  expect(codeOf(new SiteCleared())).toBe("OWNER_LOST")
+  expect(codeOf(new Error("nobody knows"))).toBe("IO_ERROR")
+  const detail = { name: "SecurityError", message: "no", file: "/" }
+  const refused = new DiskRefusal({ code: "STORAGE_UNAVAILABLE", message: "none", detail })
+  expect(seen(refused)).toMatchObject({ code: "STORAGE_UNAVAILABLE", message: "none", detail })
+})
+test("a start that fails ends its Worker, whatever was wrong", async () => {
+  const failed = async (fail: (worker: QuietWorker) => void): Promise<unknown> => {
+    const worker = new QuietWorker()
+    const starting = reasonOf(startQuiet(worker))
+    fail(worker)
+    const reason = await starting
+    expect(worker.isEnded).toBe(true)
+    return reason
+  }
+  const trouble = { code: "WORKSPACE_BUSY", message: "taken" } as const
+  expect(await failed((worker) => worker.say({ trouble }))).toMatchObject(trouble)
+  expect(await failed((worker) => worker.say({ otherLocks: true }))).toBe(OTHER_LOCKS)
+  const broken = await failed((worker) => worker.onerror!({ message: "no script" }))
+  expect(String(broken)).toBe("Error: disk Worker: no script")
+})
+test("whoever stops waiting ends the Worker, and leaves nothing at the signal", async () => {
+  const stop = new AbortController()
+  const worker = new QuietWorker()
+  const starting = reasonOf(startQuiet(worker, { signal: stop.signal }))
+  const reason = new Error("not now")
+  stop.abort(reason)
+  expect(await starting).toBe(reason)
+  expect(worker.isEnded).toBe(true)
+  expect(getEventListeners(stop.signal, "abort")).toHaveLength(0)
+  const never = new QuietWorker()
+  expect(await reasonOf(startQuiet(never, { signal: stop.signal }))).toBe(reason)
+  expect(never.told).toEqual([])
+})
+test("the stages of the Worker and what the disk has lost are told, and the start goes on", async () => {
+  const stages: unknown[] = []
+  const errors: Error[] = []
+  const worker = new QuietWorker()
+  const starting = startQuiet(worker, {
+    tellStage: (...all) => stages.push(all),
+    onError: (error) => errors.push(error),
+  })
+  worker.say({ stage: "lock-waiting" })
+  worker.say({ ready: 1, lostSince: Date.UTC(2026, 0, 2) })
+  await starting
+  expect(stages).toEqual([["lock-waiting", undefined]])
+  expect(errors).toEqual([new SavesLost(Date.UTC(2026, 0, 2))])
+  expect(errors[0]!.message).toContain("2026-01-02")
+})
+
+test("a disk that hangs at the end is given up, and what it did not save is said", async () => {
+  const w = words()
+  const disk = await mountedDisk()
+  expect(await disk.close(w, 20)).toBe(false)
+  expect(Atomics.load(w, Head.DISK_HOLD)).toBe(DiskHold.LET_GO)
+})
+test("a slow disk has longer than that, as long as it takes something", async () => {
+  const w = words()
+  const worker = new QuietWorker()
+  const disk = await mountedDisk(worker)
+  const limitMs = 600
+  const closing = disk.close(w, limitMs)
+  const started = performance.now()
+  while (performance.now() - started < 2 * limitMs) {
+    worker.say({ moved: true })
+    await Bun.sleep(20)
+  }
+  setFileState(w, FileState.CLOSED)
+  expect(await closing).toBe(true)
+})
+test("a disk that fails at the end is not waited for", async () => {
+  const w = words()
+  const worker = new QuietWorker()
+  const disk = await mountedDisk(worker)
+  const closing = disk.close(w, NEVER)
+  worker.say({ trouble: { code: "IO_ERROR", message: "device" } })
+  expect(await closing).toBe(false)
+})
+test("a page that had given its volume away ends without it", async () => {
+  const w = words()
+  const disk = await mountedDisk()
+  setFileState(w, FileState.CLOSED)
+  expect(await disk.close(w, NEVER)).toBe(true)
+  expect(Atomics.load(w, Head.DISK_HOLD)).not.toBe(DiskHold.LET_GO)
+})
+test("a Worker tells that the disk moves only while the page waits for it, and not for each piece", () => {
+  const w = words()
+  let told = 0
+  const moved = progressTeller(w, () => told++)
+  moved()
+  expect(told).toBe(0)
+  letGo(w)
+  for (let i = 0; i < 1000; i++) moved()
+  expect(told).toBeGreaterThan(0)
+  expect(told).toBeLessThan(500)
+  takeBack(w)
+  const before = told
+  moved()
+  expect(told).toBe(before)
+})
+test("a lost volume says how it was lost", () => {
+  const lossAt = (state: FileState): string => {
+    const w = words()
+    setFileState(w, state)
+    return lossOf(w, undefined).reason
+  }
+  expect(lossAt(FileState.CHANGED)).toBe("superseded")
+  expect(lossAt(FileState.CLEARED)).toBe("storage-lost")
+  expect(lossAt(FileState.BROKEN)).toBe("fault")
+  // The Worker ended without a word.
+  expect(lossAt(FileState.OPEN)).toBe("fault")
+  expect(lossOf(words(), { code: "IO_ERROR", message: "device" }).message).toBe("device")
+})

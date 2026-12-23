@@ -4,25 +4,18 @@ import { validateExplicitTimeZone } from "../../../../core/tz/lookup.ts"
 import type { RuntimeOptions } from "../../../../runtime.ts"
 import { Errno, VfsErrnoError } from "../../../../vfs/errno.ts"
 import { VfsError, VfsErrorCode } from "../../../../vfs/runtime-error.ts"
+import { Busy, type Patience } from "../../disk-messages.ts"
 
 type FileOptions = NonNullable<RuntimeOptions["filesystem"]>
 type Ownership = NonNullable<RuntimeOptions["workspaceOwnership"]>
 
-/** What to do when somebody else has the volume. */
-export const Busy = Object.freeze({ Error: "error", Wait: "wait" } as const)
-export type Busy = (typeof Busy)[keyof typeof Busy]
 /** When a hidden page lets go of its volume. */
 export const Park = Object.freeze({ Auto: "auto", Hidden: "hidden", Never: "never" } as const)
 export type Park = (typeof Park)[keyof typeof Park]
 
-export interface LifePlan {
+export interface LifePlan extends Patience {
   /** The volume that keeps the files. Without one they are only in memory. */
   readonly volume: string | undefined
-  readonly onBusy: Busy
-  /** How long a start waits for a volume that somebody has, when it does not wait for good. */
-  readonly reloadGraceMs: number
-  /** How long it waits for the last owner's file, once it has the volume. */
-  readonly handoffTimeoutMs: number
   readonly park: Park
   /** Ends a start that nobody waits for any more. */
   readonly signal: AbortSignal | undefined
@@ -34,7 +27,9 @@ export interface LifePlan {
 }
 
 const Storage = Object.freeze({ Saved: "opfs", Memory: "memory" } as const)
-const NAME = "waffle"
+const NAME = "waffle-workspace"
+/** File systems have names of at most 255 bytes. */
+const LONGEST_NAME = 200
 const HANDOFF_MS = 20_000
 const SHUTDOWN_MS = 10_000
 /** Browsers end a longer timer at once. */
@@ -56,7 +51,7 @@ export function readLife(options: RuntimeOptions): LifePlan {
   }
 }
 function volumeOf({ storage = Storage.Memory, name = NAME }: FileOptions): string | undefined {
-  if (storage === Storage.Saved) return name
+  if (storage === Storage.Saved) return fileNameOf(name)
   if (storage === Storage.Memory) return undefined
   throw new VfsError(
     VfsErrorCode.InvalidVfsSettings,
@@ -64,10 +59,16 @@ function volumeOf({ storage = Storage.Memory, name = NAME }: FileOptions): strin
     `Unsupported storage mode "${String(storage)}"; expected "opfs" or "memory"`,
   )
 }
-function busyOf(
-  files: FileOptions,
-  ownership: Ownership,
-): Pick<LifePlan, "handoffTimeoutMs" | "onBusy" | "reloadGraceMs"> {
+/** A volume is a file, whose name goes on with a dot and a random part. So `my` must not begin like the file of `my.app`. */
+function fileNameOf(name: string): string {
+  const file = encodeURIComponent(name).replaceAll(".", "%2E")
+  if (file.length > 0 && file.length <= LONGEST_NAME) return file
+  throw new VfsErrnoError(
+    file.length === 0 ? Errno.EINVAL : Errno.ENAMETOOLONG,
+    `filesystem.name must have 1 to ${LONGEST_NAME} characters, and more than one counts for some`,
+  )
+}
+function busyOf(files: FileOptions, ownership: Ownership): Patience {
   return {
     onBusy: ownership.onBusy ?? files.onBusy ?? Busy.Error,
     reloadGraceMs: msOf("reloadGraceMs", ownership.reloadGraceMs, 0),

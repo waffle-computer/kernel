@@ -2,6 +2,7 @@
 import type { Runtime, RuntimeFilesystem, RuntimeOptions } from "../../../runtime.ts"
 import type { Files, FileWatches, Kernel } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
+import type { CountedMemory } from "../counted-memory.ts"
 import type { Ending } from "../own/ending.ts"
 import type { Notices } from "../own/notices.ts"
 import type { PageProcess, Prepare } from "../own/process.ts"
@@ -25,6 +26,7 @@ export interface Life {
   readonly plan: LifePlan
   readonly ownership: Ownership
   readonly tellStage: TellStage
+  readonly memory: CountedMemory
   /** Aborted when nobody waits for the start any more. It then ends what it has begun, and rejects with the reason. */
   readonly signal: AbortSignal
 }

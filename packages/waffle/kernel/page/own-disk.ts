@@ -1,35 +1,13 @@
 /** The disk Worker that a page has for itself: how it starts, what it says, and how the page ends it once everything is saved. */
 import { fileState, letGo } from "../../store/disk/disk-hold.ts"
-import {
-  type OwnerLoss,
-  OwnerLossReason,
-  UnsupportedFormatError,
-  VfsError,
-} from "../../vfs/runtime-error.ts"
-import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
+import { type OwnerLoss, OwnerLossReason } from "../../vfs/runtime-error.ts"
 import { FileState, Head, isSaved } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
+import { errorOf, SavesLost } from "./disk-errors.ts"
 import type { DiskTrouble, FromDisk, OwnDiskSetup, TellStage } from "./disk-messages.ts"
 
-const VFS = "opfs"
 /** WebKit loses some wake-ups. */
 const LOOK_MS = 50
-
-export function errorOf({ code, message, detail }: DiskTrouble): Error {
-  if (code === Code.UnsupportedFormat) return new UnsupportedFormatError(message)
-  return new VfsError(code, VFS, message, { detail })
-}
-/** Changes that had been saved are not there any more. The volume goes on without them. */
-export class SavesLost extends Error {
-  /** `since`: in ms since 1970, or 0 when nothing at all is left. */
-  constructor(readonly since: number) {
-    super(
-      since === 0
-        ? "the disk has lost everything that was saved"
-        : `the disk has lost changes that were saved after ${new Date(since).toISOString()}`,
-    )
-  }
-}
 
 export interface DiskHooks {
   readonly startWorker: () => Worker
