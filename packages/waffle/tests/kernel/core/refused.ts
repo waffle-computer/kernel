@@ -28,19 +28,27 @@ const cases: Readonly<Record<string, Planted>> = {
     isRefused: true,
   },
   "a text": {
-    rust: call(`let text = b"a text that is long enough to be data"; unsafe { (text.as_ptr()).add((i & 31) as usize).read_volatile() as u32 }`),
+    rust: call(
+      `let text = b"a text that is long enough to be data"; unsafe { (text.as_ptr()).add((i & 31) as usize).read_volatile() as u32 }`,
+    ),
     isRefused: true,
   },
   "an array on a stack": {
-    rust: call("let mut a = [0u32; 64]; for k in 0..64 { a[k] = get(k as u32 * 4) as u32; } a[(i & 63) as usize]"),
+    rust: call(
+      "let mut a = [0u32; 64]; for k in 0..64 { a[k] = get(k as u32 * 4) as u32; } a[(i & 63) as usize]",
+    ),
     isRefused: true,
   },
   "a path that forgets the lock": {
-    rust: call("let Some(held) = lock::Held::take(i) else { return 0 }; if get(8) == 7 { return 1 } held.finish(); 2"),
+    rust: call(
+      "let Some(held) = lock::Held::take(i) else { return 0 }; if get(8) == 7 { return 1 } held.finish(); 2",
+    ),
     isRefused: true,
   },
   "a lock that is given back on every path": {
-    rust: call("let Some(held) = lock::Held::take(i) else { return 0 }; if get(8) == 7 { held.give_up(); return 1 } held.finish(); 2"),
+    rust: call(
+      "let Some(held) = lock::Held::take(i) else { return 0 }; if get(8) == 7 { held.give_up(); return 1 } held.finish(); 2",
+    ),
     isRefused: false,
   },
   // Ordinary Rust that a compiler likes to turn into a table.
@@ -66,7 +74,10 @@ const added = process.env.RUSTFLAGS_ADDED
 if (added) {
   const config = join(scratch, CRATES, ".cargo/config.toml")
   const flags = added.split(" ").map((flag) => `"${flag}"`)
-  writeFileSync(config, readFileSync(config, "utf8").replace("rustflags = [", `rustflags = [${flags.join(", ")}, `))
+  writeFileSync(
+    config,
+    readFileSync(config, "utf8").replace("rustflags = [", `rustflags = [${flags.join(", ")}, `),
+  )
 }
 /** Cargo looks at the time of a file, so what is planted goes into one that every case writes anew. */
 const file = join(scratch, CRATES, "core/src/calls.rs")

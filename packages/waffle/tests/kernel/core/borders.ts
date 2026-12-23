@@ -75,7 +75,10 @@ const as = <T>(h: Hand, task: Task, act: () => T): T => {
   return result
 }
 /** A pipe whose reader, another process of this Worker, sleeps on it. */
-function sleeping(h: Hand, count: number): { program: Program; readers: readonly Task[]; sleep(): void } {
+function sleeping(
+  h: Hand,
+  count: number,
+): { program: Program; readers: readonly Task[]; sleep(): void } {
   const program = new Program(h)
   program.pipe()
   const readers = Array.from({ length: count }, () => childOf(h, h.task, WORKER))
@@ -238,7 +241,11 @@ const cases: Readonly<Record<string, Case>> = {
         program.write(1)
       } catch {}
       program.write(1)
-      f.equal(`readers of ${readers} that heard of it`, all.filter(({ slot }) => heard.has(slot)).length, readers)
+      f.equal(
+        `readers of ${readers} that heard of it`,
+        all.filter(({ slot }) => heard.has(slot)).length,
+        readers,
+      )
       f.isWhole(h)
     }
   },
@@ -303,7 +310,10 @@ const cases: Readonly<Record<string, Case>> = {
       kernel.update(() => {})
       if (heard === 0) lost++
     }
-    f.isTrue(`no write of ${rounds} was cut off after it had taken the reader off the list`, cut > 0)
+    f.isTrue(
+      `no write of ${rounds} was cut off after it had taken the reader off the list`,
+      cut > 0,
+    )
     f.equal(`readers of ${cut} that nobody woke`, lost, 0)
     f.isWhole(h)
   },
@@ -316,7 +326,13 @@ const cases: Readonly<Record<string, Case>> = {
       const child = childOf(h, parent)
       thread(h, parent, true)
       kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
-      kernel.replace(parent.slot, { kind: Job.Exec, module: 0, from: 0, arena: 0, value: 0 } as never)
+      kernel.replace(parent.slot, {
+        kind: Job.Exec,
+        module: 0,
+        from: 0,
+        arena: 0,
+        value: 0,
+      } as never)
       kernel.kill(parent.pid, signal)
       kernel.end(child.slot, 0)
       f.isWhole(h)

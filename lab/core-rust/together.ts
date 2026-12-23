@@ -18,7 +18,7 @@ import { Task } from "../combined/task.ts"
 import { Disposition, MaskChange } from "../combined/kernel/kernel.ts"
 import { Job, NONE, P, PIPE_BUF, ProcState, signaled, THREAD_OVER, W, WORKER_BASE, G, PROC_BASE, QUEUE_BASE } from "../combined/kernel/layout.ts"
 import { kernelLayout } from "../combined/kernel/memory.ts"
-import { makePlace, type Place } from "../combined/program.ts"
+import { makePlace, type Place } from "../../packages/waffle/kernel/worker/program.ts"
 import type { RustCore } from "../../packages/waffle/kernel/core/core.ts"
 import { CheckedCore } from "./checked.ts"
 

@@ -10,7 +10,10 @@ const HAS_MAXIMUM = 1
 const SHARED = 2
 const MEMORY_IMPORT = [3, 0x65, 0x6e, 0x76, 6, 0x6d, 0x65, 0x6d, 0x6f, 0x72, 0x79, 2]
 
-export interface Limits { readonly initial: number; readonly maximum?: number }
+export interface Limits {
+  readonly initial: number
+  readonly maximum?: number
+}
 export interface Outside {
   readonly bytes: Uint8Array<ArrayBuffer>
   /** Undefined for a program that gets its memory from outside anyway. */
@@ -26,17 +29,22 @@ function varint(bytes: Uint8Array, at: number): readonly [value: number, next: n
 }
 function putVarint(value: number): number[] {
   const bytes: number[] = []
-  for (let left = value; ; ) {
+  for (let left = value; ;) {
     const low = left & 0x7f
     left >>>= 7
     bytes.push(left === 0 ? low : low | 0x80)
     if (left === 0) return bytes
   }
 }
-interface Section { readonly id: number; readonly start: number; readonly from: number; readonly end: number }
+interface Section {
+  readonly id: number
+  readonly start: number
+  readonly from: number
+  readonly end: number
+}
 function sectionsOf(bytes: Uint8Array): Section[] {
   const sections: Section[] = []
-  for (let start = HEADER_BYTES; start < bytes.length; ) {
+  for (let start = HEADER_BYTES; start < bytes.length;) {
     const [size, from] = varint(bytes, start + 1)
     sections.push({ id: bytes[start]!, start, from, end: from + size })
     start = from + size
@@ -57,8 +65,15 @@ export function memoryOutside(bytes: Uint8Array<ArrayBuffer>): Outside {
   const more = putVarint(imported + 1)
   const size = more.length + (imports.end - first) + MEMORY_IMPORT.length + (own.end - limits)
   const parts: ArrayLike<number>[] = [
-    bytes.subarray(0, imports.start), [IMPORTS], putVarint(size), more, bytes.subarray(first, imports.end), MEMORY_IMPORT, bytes.subarray(limits, own.end),
-    bytes.subarray(imports.end, own.start), bytes.subarray(own.end),
+    bytes.subarray(0, imports.start),
+    [IMPORTS],
+    putVarint(size),
+    more,
+    bytes.subarray(first, imports.end),
+    MEMORY_IMPORT,
+    bytes.subarray(limits, own.end),
+    bytes.subarray(imports.end, own.start),
+    bytes.subarray(own.end),
   ]
   const made = new Uint8Array(parts.reduce((sum, { length }) => sum + length, 0))
   let at = 0
@@ -66,5 +81,8 @@ export function memoryOutside(bytes: Uint8Array<ArrayBuffer>): Outside {
     made.set(part, at)
     at += part.length
   }
-  return { bytes: made, memory: flags & HAS_MAXIMUM ? { initial, maximum: varint(bytes, next)[0] } : { initial } }
+  return {
+    bytes: made,
+    memory: flags & HAS_MAXIMUM ? { initial, maximum: varint(bytes, next)[0] } : { initial },
+  }
 }

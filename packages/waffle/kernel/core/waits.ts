@@ -6,7 +6,18 @@ import type { CombinedCalls } from "../../../../lab/combined/calls.ts"
 import type { Task } from "../../../../lab/combined/task.ts"
 
 /** Imports of the module beside a program, see `host` in `crates/kernel/bridge/src/lib.rs`. */
-export type Waits = Readonly<Record<"wait" | "wait_for_rest" | "wait_for_child" | "wait_for_lock" | "let_go" | "broken_pipe" | "progress", WebAssembly.ImportValue>>
+export type Waits = Readonly<
+  Record<
+    | "wait"
+    | "wait_for_rest"
+    | "wait_for_child"
+    | "wait_for_lock"
+    | "let_go"
+    | "broken_pipe"
+    | "progress",
+    WebAssembly.ImportValue
+  >
+>
 
 const HAS_WAITED = 1
 export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Placement<Task>): Waits {
@@ -36,7 +47,12 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     wait_for_child: wait(true, Restart.SYS),
     wait_for_lock: (() => calls.kernel.update(() => {})) as WebAssembly.ImportValue,
     let_go: (() => calls.kernel.releaseFiles(seat.proc.slot)) as WebAssembly.ImportValue,
-    broken_pipe: placement.blocking(seat, { arity: 0, restart: Restart.NOINTR, interrupted: () => EINTR, call: brokenPipe }),
+    broken_pipe: placement.blocking(seat, {
+      arity: 0,
+      restart: Restart.NOINTR,
+      interrupted: () => EINTR,
+      call: brokenPipe,
+    }),
     progress: ((bytes: number) => void (seat.progress = bytes)) as WebAssembly.ImportValue,
   }
 }

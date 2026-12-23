@@ -4,7 +4,15 @@
  * instances would write over each other's. The compiler decides whether there is any and not the source, so each build is
  * looked at. What this does not know, it refuses.
  */
-import { WasmAtomic, WasmImportKind, WasmMisc, WasmMutability, WasmOp, WasmSection, WasmSimd } from "../memory/wasm-format.ts"
+import {
+  WasmAtomic,
+  WasmImportKind,
+  WasmMisc,
+  WasmMutability,
+  WasmOp,
+  WasmSection,
+  WasmSimd,
+} from "../memory/wasm-format.ts"
 
 /** What a module may have. */
 export interface Allowed {
@@ -19,7 +27,11 @@ const REFUSED = "refused"
 const STACK = "__stack_pointer"
 
 class Reader {
-  constructor(readonly bytes: Uint8Array, public at: number, readonly end: number) {}
+  constructor(
+    readonly bytes: Uint8Array,
+    public at: number,
+    readonly end: number,
+  ) {}
   get isOver(): boolean {
     return this.at >= this.end
   }
@@ -110,10 +122,16 @@ function namesOf(sections: readonly Section[]): Names {
       const kind = body.byte()
       const part = body.part()
       if (kind !== FUNCTION_NAMES && kind !== GLOBAL_NAMES) continue
-      named.set(kind, new Map(Array.from({ length: part.number() }, () => [part.number(), part.name()] as const)))
+      named.set(
+        kind,
+        new Map(Array.from({ length: part.number() }, () => [part.number(), part.name()] as const)),
+      )
     }
   }
-  return { functions: named.get(FUNCTION_NAMES) ?? new Map(), globals: named.get(GLOBAL_NAMES) ?? new Map() }
+  return {
+    functions: named.get(FUNCTION_NAMES) ?? new Map(),
+    globals: named.get(GLOBAL_NAMES) ?? new Map(),
+  }
 }
 
 /** Sections that no module of the kernel has, and what each would mean. */
@@ -135,11 +153,29 @@ function walk(code: Reader, uses: (global: number) => void): void {
   }
   while (!code.isOver) step(code, uses)
 }
-const PLAIN: ReadonlySet<number> = new Set([WasmOp.Unreachable, WasmOp.Nop, WasmOp.Else, WasmOp.End, WasmOp.Return, WasmOp.Drop, WasmOp.Select])
+const PLAIN: ReadonlySet<number> = new Set([
+  WasmOp.Unreachable,
+  WasmOp.Nop,
+  WasmOp.Else,
+  WasmOp.End,
+  WasmOp.Return,
+  WasmOp.Drop,
+  WasmOp.Select,
+])
 /** One number follows: a type, a label, a function, a local or a memory. */
 const ONE_NUMBER: ReadonlySet<number> = new Set([
-  WasmOp.Block, WasmOp.Loop, WasmOp.If, WasmOp.Br, WasmOp.BrIf, WasmOp.Call, WasmOp.LocalGet, WasmOp.LocalSet, WasmOp.LocalTee,
-  WasmOp.MemorySize, WasmOp.I32Const, WasmOp.I64Const,
+  WasmOp.Block,
+  WasmOp.Loop,
+  WasmOp.If,
+  WasmOp.Br,
+  WasmOp.BrIf,
+  WasmOp.Call,
+  WasmOp.LocalGet,
+  WasmOp.LocalSet,
+  WasmOp.LocalTee,
+  WasmOp.MemorySize,
+  WasmOp.I32Const,
+  WasmOp.I64Const,
 ])
 const LONG_BYTES = 8
 const VECTOR_BYTES = 16
@@ -155,7 +191,9 @@ function step(code: Reader, uses: (global: number) => void): void {
   if (op === WasmOp.PrefixMisc) return misc(code)
   if (op === WasmOp.PrefixSimd) return simd(code)
   if (op === WasmOp.PrefixAtomic) return atomic(code)
-  throw new Error(`the module has the instruction 0x${op.toString(16)}, which nobody has allowed. An exception that is caught would keep a Worker that has to end`)
+  throw new Error(
+    `the module has the instruction 0x${op.toString(16)}, which nobody has allowed. An exception that is caught would keep a Worker that has to end`,
+  )
 }
 /** How an address is aligned, and what is added to it. */
 function skipPlace(code: Reader): void {
@@ -174,25 +212,33 @@ function misc(code: Reader): void {
 }
 function simd(code: Reader): void {
   const op = code.number()
-  if (op <= WasmSimd.MemoryLast || op === WasmSimd.LoadZero32 || op === WasmSimd.LoadZero64) return skipPlace(code)
+  if (op <= WasmSimd.MemoryLast || op === WasmSimd.LoadZero32 || op === WasmSimd.LoadZero64)
+    return skipPlace(code)
   if (op === WasmSimd.V128Const || op === WasmSimd.Shuffle) return code.skip(VECTOR_BYTES)
   if (op >= WasmSimd.LaneFirst && op <= WasmSimd.LaneLast) return code.skip(1)
   if (op >= WasmSimd.LoadLaneFirst && op <= WasmSimd.LoadLaneLast) {
     skipPlace(code)
     return code.skip(1)
   }
-  if (op > WasmSimd.Last) throw new Error(`the module has the instruction 0xfd ${op}, which nobody has allowed`)
+  if (op > WasmSimd.Last)
+    throw new Error(`the module has the instruction 0xfd ${op}, which nobody has allowed`)
 }
 function atomic(code: Reader): void {
   const op = code.number()
-  if (op === WasmAtomic.Wait32 || op === WasmAtomic.Wait64) throw new Error("the module waits, and only JavaScript may do that")
+  if (op === WasmAtomic.Wait32 || op === WasmAtomic.Wait64)
+    throw new Error("the module waits, and only JavaScript may do that")
   if (op === WasmAtomic.Fence) return code.skip(1)
-  if (op > WasmAtomic.RmwLast) throw new Error(`the module has the instruction 0xfe ${op}, which nobody has allowed`)
+  if (op > WasmAtomic.RmwLast)
+    throw new Error(`the module has the instruction 0xfe ${op}, which nobody has allowed`)
   skipPlace(code)
 }
 
 /** The module as a page gets it. Throws when it has something that it must not have. */
-export function finishModule(name: string, bytes: Uint8Array, allowed: Allowed): Uint8Array<ArrayBuffer> {
+export function finishModule(
+  name: string,
+  bytes: Uint8Array,
+  allowed: Allowed,
+): Uint8Array<ArrayBuffer> {
   const sections = sectionsOf(bytes)
   const { functions, globals } = namesOf(sections)
   const refuse = (why: string): never => {
@@ -200,10 +246,12 @@ export function finishModule(name: string, bytes: Uint8Array, allowed: Allowed):
   }
   const find = (id: number): Section | undefined => sections.find((section) => section.id === id)
   for (const { id } of sections) if (FORBIDDEN[id]) refuse(FORBIDDEN[id])
-  if (functions.size === 0) refuse("no names, so nobody can say whether a stack is among its variables")
+  if (functions.size === 0)
+    refuse("no names, so nobody can say whether a stack is among its variables")
 
   const imports = listOf(find(WasmSection.Import), importOf)
-  const isAllowed = (one: string): boolean => allowed.imports.includes(one) || allowed.imports.includes(`${one.slice(0, one.indexOf("."))}.*`)
+  const isAllowed = (one: string): boolean =>
+    allowed.imports.includes(one) || allowed.imports.includes(`${one.slice(0, one.indexOf("."))}.*`)
   for (const { name: one } of imports) {
     if (one.startsWith(`${REFUSED}.`)) refuse(`a path on which ${one.slice(REFUSED.length + 1)}`)
     if (!isAllowed(one)) refuse(`the import ${one}, which nobody has allowed`)
@@ -217,7 +265,8 @@ export function finishModule(name: string, bytes: Uint8Array, allowed: Allowed):
   })
   isVariable.forEach((mutable, index) => {
     const variable = globals.get(first + index)
-    if (mutable && variable !== STACK && !allowed.variables.includes(variable ?? "")) refuse(`a variable of its own, ${variable ?? "without a name"}`)
+    if (mutable && variable !== STACK && !allowed.variables.includes(variable ?? ""))
+      refuse(`a variable of its own, ${variable ?? "without a name"}`)
   })
   const code = find(WasmSection.Code)
   const firstFunction = imports.filter(({ kind }) => kind === WasmImportKind.Function).length
@@ -229,10 +278,13 @@ export function finishModule(name: string, bytes: Uint8Array, allowed: Allowed):
       if (globals.get(global) === STACK) users.add(own)
     })
   })
-  if (users.size > 0) refuse(`functions that use a stack in memory: ${Array.from(users).join(", ")}`)
+  if (users.size > 0)
+    refuse(`functions that use a stack in memory: ${Array.from(users).join(", ")}`)
   return withoutCustom(bytes, sections)
 }
 function withoutCustom(bytes: Uint8Array, sections: readonly Section[]): Uint8Array<ArrayBuffer> {
-  const kept = sections.filter(({ id }) => id !== WasmSection.Custom).map(({ start, body }) => bytes.subarray(start, body.end))
+  const kept = sections
+    .filter(({ id }) => id !== WasmSection.Custom)
+    .map(({ start, body }) => bytes.subarray(start, body.end))
   return new Uint8Array(Buffer.concat([bytes.subarray(0, HEADER_BYTES), ...kept]))
 }

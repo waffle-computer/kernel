@@ -4,7 +4,7 @@ import { parkPlacement } from "../abi/placement.ts"
 import { WaitId, WaitOption } from "../abi/wire.ts"
 import type { Hand } from "../combined/core/cases.ts"
 import type { World } from "../combined/core/world.ts"
-import { makePlace, type Place } from "../combined/program.ts"
+import { makePlace, type Place } from "../../packages/waffle/kernel/worker/program.ts"
 import type { Task } from "../combined/task.ts"
 import type { RustCore } from "../../packages/waffle/kernel/core/core.ts"
 

@@ -33,7 +33,11 @@ const module = await WebAssembly.compile(await coreFile("plain/checks.wasm"))
 /** The same with a pause before each access that others could notice. */
 const paused = await WebAssembly.compile(await coreFile("checked/checks.wasm"))
 const nothing = (): void => {}
-function instanceOf({ kernel: { memory }, at }: World, code: WebAssembly.Module, before = nothing): Checks {
+function instanceOf(
+  { kernel: { memory }, at }: World,
+  code: WebAssembly.Module,
+  before = nothing,
+): Checks {
   const tables = memories.get(memory)!
   const { exports } = new WebAssembly.Instance(code, {
     kernel: { memory: tables },
@@ -71,7 +75,8 @@ repair.with = (judge) => {
 }
 const { steps, bad } = stopEverywhere(STOPS)
 wrong.push(...bad)
-if (undone === 0 || finished === 0) wrong.push(`it undid ${undone} changes and finished ${finished}`)
+if (undone === 0 || finished === 0)
+  wrong.push(`it undid ${undone} changes and finished ${finished}`)
 
 /** It ends with the lock and a change of its own, and TypeScript repairs that. */
 {
@@ -185,7 +190,11 @@ for (const times of met) equal("they were in time", times, 2)
   leaveHalfWay(h)
   equal("the lock of the one that has the number now", words[lock], ownerWord(WORKER + 1, life))
   const seen = ownerWord(WORKER + 1, earlier)
-  equal("a swap for the one before", Atomics.compareExchange(words, lock, seen, OTHER + 1) === seen, false)
+  equal(
+    "a swap for the one before",
+    Atomics.compareExchange(words, lock, seen, OTHER + 1) === seen,
+    false,
+  )
   equal("words put back", checksOf(h.world).take_over(TAKER, WORKER), 1)
   equal("the word", demandOf(h), before)
   equal("the lock", words[lock], 0)
@@ -201,9 +210,14 @@ for (const times of met) equal("they were in time", times, 2)
   const packed = checksOf(h.world).processes(h.task.slot | (WORKER << Caller.SLOT_BITS))
   const bytes = Number(BigInt.asUintN(32, packed))
   equal("the answer", Number(packed >> ANSWER_SHIFT), Answer.DONE)
-  const stage = areaOf(memories.get(kernel.memory)!, at, WORKER).slice(AREA.STAGE, AREA.STAGE + bytes)
+  const stage = areaOf(memories.get(kernel.memory)!, at, WORKER).slice(
+    AREA.STAGE,
+    AREA.STAGE + bytes,
+  )
   const parentOf = (slot: number): number => kernel.proc(slot, P.Parent) >>> 0
-  const lines = tasks.map(({ slot, pid }) => `process ${pid} of the parent in row ${parentOf(slot)}\n`)
+  const lines = tasks.map(
+    ({ slot, pid }) => `process ${pid} of the parent in row ${parentOf(slot)}\n`,
+  )
   equal("the text", new TextDecoder().decode(stage), lines.join(""))
   equal("the lock", words[at.base + Head.LOCK], 0)
 }

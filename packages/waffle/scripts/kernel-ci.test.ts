@@ -13,8 +13,7 @@ interface Step {
   with?: Record<string, unknown>
 }
 const repository = resolve(import.meta.dir, "../../..")
-const read = (path: string): unknown =>
-  YAML.parse(readFileSync(resolve(repository, path), "utf8"))
+const read = (path: string): unknown => YAML.parse(readFileSync(resolve(repository, path), "utf8"))
 const { jobs } = read(".github/workflows/ci.yml") as { jobs: Record<string, { steps: Step[] }> }
 const install = "./.github/actions/kernel-wasm"
 const artifact = "waffle-kernel-wasm"
