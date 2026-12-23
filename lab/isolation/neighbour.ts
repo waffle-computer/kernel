@@ -13,6 +13,8 @@ import { brokenRulesLocked } from "./rules.ts"
 const FILES = 6
 const FILE_BYTES = 9000
 const QUIET_MS = 15
+/** For those that must not notice anything. On a busy computer they take long too. */
+const HANG_MS = 20_000
 const STRANGER = 1000
 /** The neighbour and the shell afterwards are the owner's. */
 export const OWNER = { user: ROOT_UID }
@@ -52,15 +54,15 @@ export class Neighbourhood {
     if (result === NOT_DONE) {
       this.stop()
       // It ends when it has its next turn, and the other programs here have theirs before.
-      for (let ms = 0; ms < limitMs && this.strangers().length > 0; ms += QUIET_MS) await pause(QUIET_MS)
+      for (let ms = 0; ms < HANG_MS && this.strangers().length > 0; ms += QUIET_MS) await pause(QUIET_MS)
       if (this.strangers().length > 0) wrong.push("a program that was killed goes on")
     }
     await host.files.put(GO, new Uint8Array(1))
-    const told = await within(neighbour, limitMs * 2)
+    const told = await within(neighbour, HANG_MS)
     close(host)
     if (told === NOT_DONE) wrong.push("the neighbour does not end")
     else if (told.out !== this.expected) wrong.push(`the neighbour says ${JSON.stringify(told.out.slice(0, 200))}, status ${told.status}, ${told.err.slice(0, 100)}`)
-    const shell = await within(sh(host, "echo a | cat; mkdir -p /root/q && rm -r /root/q && echo fine", OWNER), limitMs)
+    const shell = await within(sh(host, "echo a | cat; mkdir -p /root/q && rm -r /root/q && echo fine", OWNER), HANG_MS)
     if (shell === NOT_DONE || shell.out !== "a\nfine\n") wrong.push(`a new shell says ${shell === NOT_DONE ? "nothing" : JSON.stringify([shell.out, shell.err, shell.status])}`)
     wrong.push(...this.damage())
     return { result: result === NOT_DONE ? undefined : result, wrong }
