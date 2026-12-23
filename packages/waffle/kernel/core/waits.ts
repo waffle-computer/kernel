@@ -5,7 +5,7 @@ import { EINTR } from "../abi/wire.ts"
 import type { CombinedCalls } from "../../../../lab/combined/calls.ts"
 import type { Task } from "../../../../lab/combined/task.ts"
 
-/** Imports of the module beside a program, see `host` in `crates/kernel/bridge/src/lib.rs`. */
+/** Imports of the module beside a program, see `host` in `crates/kernel/bridge/src/host.rs`. */
 export type Waits = Readonly<
   Record<
     | "wait"
@@ -54,8 +54,9 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
       call: brokenPipe,
     }),
     progress: ((bytes: number, fd: number) => {
-      seat.progress = bytes
       calls.goOnWith(seat.proc, fd)
+      // Last, so that an exception before it leaves no half of this.
+      seat.progress = bytes
     }) as WebAssembly.ImportValue,
   }
 }

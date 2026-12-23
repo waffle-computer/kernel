@@ -313,6 +313,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
    * right to execute it and not to read it, and no descriptor. Answers 0, or why it can't be.
    */
   openProgram(slot: number, dir: number, path: string): number {
+    this.letGoOfLeftover(slot)
     return this.untilThere(() => this.openProgramOnce(slot, dir, path))
   }
   private openProgramOnce(slot: number, dir: number, path: string): number {
@@ -374,11 +375,14 @@ export class CombinedCalls implements Calls<Task>, Beside {
   /** The same for a descriptor that this call has made itself. When another thread has closed the one that the call began with, it can have that number. */
   madeFile(p: Task, fd: number): number {
     if (!p.threaded || !this.kernel.hasThreads(p.slot)) return this.kernel.file(p.home, fd)
-    // A call in Rust that an exception ended has left its file.
-    if (p.uses.length === 0 && this.kernel.proc(p.slot, P.Uses) !== 0) this.kernel.releaseFiles(p.slot)
+    if (p.uses.length === 0) this.letGoOfLeftover(p.slot)
     const file = this.kernel.useFile(p.slot, fd)
     if (file >= 0) p.uses.push({ fd, file })
     return file
+  }
+  /** A call in Rust that an exception ended has left its file. */
+  private letGoOfLeftover(slot: number): void {
+    if (this.kernel.proc(slot, P.Uses) !== 0) this.kernel.releaseFiles(slot)
   }
   /** A call that has begun in Rust goes on here, in the open file that it keeps. What `fd` means by now doesn't matter. */
   goOnWith(p: Task, fd: number): void {

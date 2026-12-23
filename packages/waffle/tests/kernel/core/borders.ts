@@ -22,7 +22,8 @@ import {
   WOULD_BLOCK,
 } from "../core.ts"
 import { coreFile } from "./files.ts"
-import { answering, broken, OTHER, stopClock, WORKER } from "../world.ts"
+import { answering, OTHER, stopClock, WORKER } from "../world.ts"
+import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
 import { Asleep, BUFFER, type Piece, Program } from "./program.ts"
 
 const PIPE_BYTES = 65536
@@ -37,39 +38,6 @@ const RAN_AND_RESTARTS = 1 | 2
 const chosen = process.env.LAB_CORE
 const isRust = chosen === Core.RUST || chosen === Core.CHECKED
 
-/** What a case found. */
-class Findings {
-  readonly wrong: string[] = []
-  equal(what: string, got: unknown, want: unknown): void {
-    if (got !== want) this.wrong.push(`${what}: ${String(got)} instead of ${String(want)}`)
-  }
-  isTrue(what: string, holds: boolean): void {
-    if (!holds) this.wrong.push(what)
-  }
-  /** Nobody has the lock, and the tables agree with each other. */
-  isWhole(h: Hand): void {
-    this.equal("the lock", h.world.words[h.world.at.base + Head.LOCK], 0)
-    this.equal("the tables", broken(h.world).slice(0, 3).join("; "), "")
-  }
-}
-type Case = (f: Findings) => void | Promise<void>
-
-const childOf = (h: Hand, task: Task, worker?: number): Task => {
-  const { kernel } = h.world
-  const slot = kernel.fork(task.slot)
-  if (slot < 0) throw new Error(`fork: ${slot}`)
-  if (worker !== undefined) kernel.setProc(slot, P.Worker, worker)
-  return new Task(slot, kernel.proc(slot, P.Pid))
-}
-/** Another thread of a process, which has begun when it `runs`. */
-function thread(h: Hand, task: Task, runs: boolean): void {
-  const { kernel } = h.world
-  kernel.addModule(0, Job.Thread)
-  kernel.begin()
-  kernel.setIdle(false)
-  if (kernel.spawnThread(task.slot, 0, 0) < 0) throw new Error("no thread")
-  if (runs) kernel.finishJob(kernel.nextJob())
-}
 const as = <T>(h: Hand, task: Task, act: () => T): T => {
   const { proc } = h.world.seat
   h.world.seat.proc = task
@@ -646,22 +614,4 @@ await chooseCore(chosen, coreFile)
 const isLeftOut = (name: string): boolean =>
   (!isRust && (NOT_IN_TYPESCRIPT.has(name) || NEEDS_RUST.has(name))) ||
   (NEEDS_STEPS.has(name) && !answering.isStepped)
-const asked = process.argv.slice(2)
-let failed = 0
-for (const [name, run] of Object.entries(cases)) {
-  if (asked.length > 0 && !asked.some((part) => name.includes(part))) continue
-  if (isLeftOut(name)) {
-    console.log(`left out: ${name}`)
-    continue
-  }
-  const findings = new Findings()
-  try {
-    await run(findings)
-  } catch (error) {
-    findings.wrong.push(String((error as Error).stack))
-  }
-  const { wrong } = findings
-  if (wrong.length > 0) failed++
-  console.log(wrong.length === 0 ? `ok: ${name}` : `WRONG: ${name}\n   ${wrong.join("\n   ")}`)
-}
-process.exit(failed === 0 ? 0 : 1)
+await runCases(cases, isLeftOut)
