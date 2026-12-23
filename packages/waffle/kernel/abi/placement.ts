@@ -222,7 +222,7 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   }
   /**
    * A handler makes calls of its own on this seat, so the waiting call's progress is put aside. A program can say that it
-   * ran one and leave the signal where it is, so it is asked after each whether its turn is over.
+   * ran one, or none, and leave the signal where it is, so it is asked after each whether its turn is over.
    */
   async function handlers(seat: Seat<P>): Promise<number> {
     const { progress, deadline, request } = seat
@@ -231,11 +231,12 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     while (seat.dispatch && calls.deliverable(seat.proc)) {
       clearSeat(seat)
       const flags = await seat.dispatch()
-      if (!(flags & RAN)) break
-      first = join(first, flags)
+      // Also when it ran none: the signal is still there then, and the call that waits comes back here at once.
       const turn = calls.tick(seat.proc)
       if (turn === GONE) throw LEAVE
       if (turn === BLOCK) await rest(seat.proc)
+      if (!(flags & RAN)) break
+      first = join(first, flags)
     }
     seat.progress = progress
     seat.deadline = deadline
@@ -407,11 +408,12 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     while (seat.dispatch && calls.deliverable(seat.proc)) {
       clearSeat(seat)
       const flags = seat.dispatch() as number
-      if (!(flags & RAN)) break
-      first = join(first, flags)
+      // As above.
       const turn = calls.tick(seat.proc)
       if (turn === GONE) throw LEAVE
       if (turn === BLOCK) park(seat.proc)
+      if (!(flags & RAN)) break
+      first = join(first, flags)
     }
     seat.progress = progress
     seat.deadline = deadline
