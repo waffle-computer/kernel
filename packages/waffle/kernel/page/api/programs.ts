@@ -86,6 +86,7 @@ class Command implements RunningCommand {
   }
 
   private async go(): Promise<CommandResult> {
+    await this.page.installed
     const { process } = await this.page.started
     const streams = await this.open(process, this.input)
     try {

@@ -78,6 +78,8 @@ interface Runnable {
 }
 /** Has a Worker compile this program of the system image. Settled when all Workers can start it. */
 export type Prepare = (module: number) => Promise<unknown>
+/** Brings the contents of the file at this path, which are still to come. Throws a `KernelError` when that fails. */
+export type BringFile = (path: string) => Promise<void>
 
 /** The page runs no program, so nothing asks for these. */
 const NO_PROGRAM: Lifecycle = {
@@ -111,6 +113,7 @@ export class PageProcess {
     private readonly slot: number,
     private readonly notices: Notices,
     private readonly prepare: Prepare,
+    private readonly bring: BringFile,
   ) {
     this.calls = new CombinedCalls(kernel, files, image, NO_PROGRAM)
     this.words = kernel.words
@@ -124,10 +127,11 @@ export class PageProcess {
     image: SystemImage,
     notices: Notices,
     prepare: Prepare,
+    bring: BringFile,
   ): Promise<PageProcess> {
     const slot = await kernel.whenTaken(() => kernel.createHost(kernel.worker))
     if (slot < 0) throw new KernelError(-slot, "no room for the page's process")
-    const process = new PageProcess(kernel, files, image, slot, notices, prepare)
+    const process = new PageProcess(kernel, files, image, slot, notices, prepare, bring)
     await process.change(() => {
       kernel.set(rowOf(slot) + P.Uid, USER)
       kernel.set(rowOf(slot) + P.Gid, USER)
@@ -234,19 +238,24 @@ export class PageProcess {
     const { files, image } = this
     const stat = newStat()
     let module = NONE
+    let isThere = true
     const handle = await files.patient(() => {
       files.actFor(USER, USER)
       const errno = files.stat(ROOT_INO, path, true, stat)
       if (errno < 0) return errno
       if (!files.mayRun(stat.row)) return -Errno.ACCES
       module = stat.aux === 0 ? NONE : image.find(stat.source)
-      if (module !== NONE) return 0
+      isThere = stat.aux === 0
+      if (module !== NONE || !isThere) return 0
       // Whoever may run a file need not be allowed to read it.
       files.actFor(0, 0)
       return files.open(ROOT_INO, path, OpenFlag.READ | OpenFlag.QUIET, 0)
     })
     must(handle, path)
-    return module === NONE ? this.readHead(handle, path) : module
+    if (module !== NONE) return module
+    if (isThere) return this.readHead(handle, path)
+    await this.bring(path)
+    return this.headOf(path)
   }
   /** Reads and closes in a step of its own each. What comes after the open in one step would open the file again when it has to wait. */
   private async readHead(handle: number, path: string): Promise<Uint8Array> {

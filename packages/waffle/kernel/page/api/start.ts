@@ -5,6 +5,7 @@ import { Ending } from "../own/ending.ts"
 import { Notices } from "../own/notices.ts"
 import { PageProcess } from "../own/process.ts"
 import { PageStore } from "../own/store.ts"
+import { Supplies } from "../own/supplies.ts"
 import { bootOf } from "./boot.ts"
 import { CATALOG_OPTIONS, catalogOf } from "./catalog.ts"
 import { filesOf } from "./files.ts"
@@ -39,8 +40,8 @@ type OwnershipApi = Pick<
 >
 
 /** The page loads the kernel's code only now. */
-const startLater: StartMachine = async (options, onError) =>
-  (await import("../own/machine.ts")).startMachine(options, onError)
+const startLater: StartMachine = async (...given) =>
+  (await import("../own/machine.ts")).startMachine(...given)
 
 /** The runtime can be used at once. Its calls wait for the start, and reject when that fails. */
 export function createRuntime(
@@ -53,7 +54,9 @@ export function createRuntime(
   refuse(options, OBSERVE_OPTIONS)
   refuse(options.filesystem ?? {}, FILE_OPTIONS)
   refuse(options.filesystem ?? {}, MOUNT_OPTIONS)
-  const page: Page = { options, ending: new Ending(), started: begin(options, start) }
+  const supplies = new Supplies()
+  const started = begin(options, start, supplies)
+  const page: Page = { options, ending: new Ending(), started, supplies, installed: started }
   // Each call tells of a failed start. Without one, nobody has to hear of it.
   page.started.catch(() => {})
   return joined(
@@ -80,12 +83,17 @@ const filesystemOf = (page: Page): KernelFilesystem =>
     pixelsOf(page),
   )
 
-async function begin(options: RuntimeOptions, start: StartMachine): Promise<Started> {
-  const machine = await start(options, errorsOf(options))
+async function begin(
+  options: RuntimeOptions,
+  start: StartMachine,
+  supplies: Supplies,
+): Promise<Started> {
+  const machine = await start(options, errorsOf(options), supplies)
   const { kernel, files, image, prepare } = machine
   const notices = new Notices(kernel.words)
   try {
-    const process = await PageProcess.open(kernel, files, image, notices, prepare)
+    const bring = (path: string): Promise<void> => supplies.bring(machine, path)
+    const process = await PageProcess.open(kernel, files, image, notices, prepare, bring)
     return { ...machine, notices, process, store: new PageStore(files) }
   } catch (error) {
     notices.stop()

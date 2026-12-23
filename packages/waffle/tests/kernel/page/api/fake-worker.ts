@@ -2,6 +2,7 @@
 import { unpack, unpackState } from "../../../../kernel/worker/hand-over.ts"
 import type { StringBlock } from "../../../../kernel/abi/calls.ts"
 import { addedTo } from "../../../../kernel/core-install.ts"
+import { Pending } from "../../../../kernel/late/pending.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
 import type { KernelRuntime } from "../../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../../kernel/page/api/start.ts"
@@ -162,11 +163,12 @@ export interface Made {
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
 }
-/** `beside` is there before the page makes its first call. */
+/** `beside` is there before the page makes its first call. The page itself installs the programs in `later`. */
 export function makeRuntime(
   programs: Readonly<Record<string, Behaviour>>,
   options: RuntimeOptions = {},
   beside?: (memory: SharedArrayBuffer, at: KernelLayout) => Promise<void>,
+  later: Readonly<Record<string, Behaviour>> = {},
 ): Made {
   const at = kernelLayout(SIZES)
   const memory = newMemory(at)
@@ -180,15 +182,19 @@ export function makeRuntime(
   const own = new Kernel(memory, at, WORKER)
   // The file of a program is open while it runs, and its end closes it.
   own.handles = new Files(memory, at, WORKER + 1)
-  const worker = FakeWorker.start(own, programs)
-  const runtime = createRuntime(options, async () => {
+  const worker = FakeWorker.start(own, { ...programs, ...later })
+  const runtime = createRuntime(options, async (_options, _onError, supplier) => {
     await beside?.(memory, at)
+    const pending = new Pending(kernel, files, supplier, (ino, source, bytes) =>
+      files.patient(() => files.fillContents(ino, source, bytes)),
+    )
     return {
       kernel,
       files,
       image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
       watches: () => addedTo(kernel).watches,
       prepare: () => Promise.resolve(),
+      bring: (...file) => pending.bringContents(...file),
       stop: () => {
         worker.stop()
         return Promise.resolve(true)
