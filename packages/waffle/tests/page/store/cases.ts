@@ -17,6 +17,9 @@ const PROGRAM = "/tmp/sync-write"
 const AT_ONCE_MS = 3000
 /** Less than a start waits for a file, and more than its first tries take. */
 const HELD_MS = 1500
+/** So long the lock of a Worker that was ended may stay, and how often a case looks. */
+const FREE_MS = 10_000
+const LOOK_MS = 20
 
 const NO_CODES = "errors of the start have no codes yet: page-life"
 const NO_SYNC_FLAGS = "O_SYNC and O_DSYNC do nothing yet"
@@ -58,6 +61,17 @@ async function stopped({ call }: StorePage): Promise<void> {
 }
 const isKept = async ({ call }: StorePage): Promise<boolean> =>
   (await call("read", FILE)) === "kept"
+
+/** The browser frees the lock of a Worker that was ended a little later. */
+async function expectFree(t: Tabs, { call }: StorePage): Promise<void> {
+  const end = performance.now() + FREE_MS
+  let locks = await call("locks")
+  while (locks.length > 0 && performance.now() < end) {
+    await Bun.sleep(LOOK_MS)
+    locks = await call("locks")
+  }
+  t.check("nobody has or wants the volume's lock", locks.length === 0, locks)
+}
 
 /** What a volume can suffer, and how it is put right again if that is possible. */
 interface Ill {
@@ -115,7 +129,7 @@ const starts = CURABLE.concat(DAMAGED, NEWER).flatMap((ill): PageCase[] => [
       await stopped(page)
       await ill.after?.(page, volume)
       t.check("the start fails", failed !== null, failed)
-      t.check("nobody has or wants the volume's lock", (await call("locks")).length === 0, "locked")
+      await expectFree(t, page)
       const after = await call("order", Deed.SUM, volume)
       t.check("the volume has the same bytes", after === sum, { sum, after })
       if (!CURABLE.includes(ill)) return
@@ -182,7 +196,7 @@ async function denied(t: Tabs, volume: string, trouble: Trouble): Promise<Told |
   await call("write", FILE, "in memory")
   const read = await call("read", FILE)
   t.check("a runtime in memory works", inMemory === null && read === "in memory", inMemory)
-  t.check("nobody has or wants the volume's lock", (await call("locks")).length === 0, "locked")
+  await expectFree(t, page)
   return failed
 }
 const DENIALS = [
@@ -222,7 +236,7 @@ const refusals = CURABLE.concat(NEWER).map((ill): PageCase => ({
     t.check("the code", failed?.code === ill.code, failed)
     const after = await call("order", Deed.SUM, volume)
     t.check("the volume has the same bytes", after === sum, { sum, after })
-    t.check("nobody has or wants the volume's lock", (await call("locks")).length === 0, "locked")
+    await expectFree(t, page)
   },
 }))
 

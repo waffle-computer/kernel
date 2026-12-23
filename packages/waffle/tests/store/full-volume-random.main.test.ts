@@ -1,6 +1,14 @@
 /** Programs that go on while the disk refuses their changes, takes some, and refuses again. */
 import { expect, test } from "bun:test"
-import { check, checkDisk, OpenFlag, PAGE, ROOT_INO, type SharedStore, StoreErrno as Errno } from "../kernel/core.ts"
+import {
+  check,
+  checkDisk,
+  OpenFlag,
+  PAGE,
+  ROOT_INO,
+  type SharedStore,
+  StoreErrno as Errno,
+} from "../kernel/core.ts"
 import { afterPowerCut, put, SIZES, valueOf } from "./disk-day.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { mounted } from "./mounted.ts"

@@ -115,10 +115,10 @@ test.failing(
 )
 
 /** `workspaceOwnership` is not built yet. */
-test.failing.each([undefined, new Error("the page has changed its mind")])(
+test.failing.each([undefined, "the page has changed its mind"])(
   "a start whose signal is aborted already fails with the signal's reason: %p",
-  async (reason) => {
-    const signal = AbortSignal.abort(reason)
+  async (why) => {
+    const signal = AbortSignal.abort(why && new Error(why))
     const runtime = createRuntime({ filesystem: { workspaceOwnership: { signal } } }, failing)
     await expect(runtime.filesystem.ready()).rejects.toBe(signal.reason)
     expect(await runtime.dispose()).toBeUndefined()

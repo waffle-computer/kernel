@@ -3,6 +3,7 @@ import { join } from "node:path"
 import { guestsApart, USUAL } from "../../kernel/runner/kernel-guests.ts"
 import { guestOf } from "../../kernel/runner/guests.ts"
 import { When } from "../../kernel/runner/names.ts"
+import { newLibrary } from "../../kernel/runner/places.ts"
 import { planned } from "../../kernel/runner/plan.ts"
 import { Site } from "../../kernel/runner/sites.ts"
 import {
@@ -60,6 +61,7 @@ const suite: Suite = {
   guests: () =>
     guestsApart(...USUAL).concat({
       ...guestOf(join(import.meta.dir, `${SYNC_WRITE}.c`)),
+      sysroot: newLibrary()?.sysroot,
       isApart: true,
     }),
   build,
