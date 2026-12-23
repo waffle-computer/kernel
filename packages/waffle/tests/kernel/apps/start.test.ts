@@ -5,13 +5,23 @@ import type { StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import { HEADER_BYTES, I32, Kind, name, Section, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { bootWith } from "../check.ts"
-import { appCount, endApp, Errno, exited, ROOT_INO, Signal, startErrnoOf } from "../core.ts"
+import {
+  appCount,
+  endApp,
+  Errno,
+  exited,
+  OpenFlag,
+  ROOT_INO,
+  Signal,
+  startErrnoOf,
+} from "../core.ts"
 import { SCRATCH } from "../places.ts"
 import { type Page, pageOn } from "./page.ts"
 import { build, call, constant, DROP, type Import } from "../worker/module.ts"
 
 const HANG_MS = 20_000
 const RUNNABLE = 0o755
+const MORE_THAN_AN_ARRAY = 2 ** 32 + 1
 const I32_LOAD = 0x28
 const EXIT: Import = {
   module: "wasi_snapshot_preview1",
@@ -78,6 +88,10 @@ async function open(options: Partial<HostOptions> = {}): Promise<Page> {
   put("/work/script", text("#!/usr/bin/count one\n"))
   put("/work/round", text("#!/work/round\n"))
   put("/work/nobody", text("#!/work/missing\n"))
+  put("/work/huge", SEVEN)
+  const huge = files.open(ROOT_INO, "/work/huge", OpenFlag.WRITE, 0)
+  files.truncate(huge, MORE_THAN_AN_ARRAY)
+  files.close(huge)
   files.symlink("loop", ROOT_INO, "/work/loop")
   return pageOn(host)
 }
@@ -120,6 +134,7 @@ test.each<Failing>([
   ["a script without its interpreter", "/work/nobody", Errno.NOENT],
   ["a script that is its own interpreter", "/work/round", Errno.LOOP],
   ["no such folder to work in", "/work/seven", Errno.NOENT, { cwd: "/work/missing" }],
+  ["a program that fits into no array", "/work/huge", Errno.NOMEM],
   ["a program that is cut off", "/work/broken", Errno.NOEXEC],
   ["an import that nobody has", "/work/lacking", Errno.NOEXEC],
   ["a download that failed", "/work/seven", Errno.IO, {}, failing(new TypeError("no network"))],

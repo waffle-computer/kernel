@@ -1287,6 +1287,12 @@ export abstract class Host implements Lifecycle {
     this.finish(p)
     return undefined
   }
+  /** A call threw in the middle, and there is no program that would end by it. Answers what the call says instead. */
+  protected brokenOff(error: unknown): number {
+    this.files.waiter = -1
+    this.options.diagnostic?.(`cannot begin a command: ${String(error)}\n`)
+    return -reasonOf(error)
+  }
   private cannotStart(p: Task): undefined {
     p.over = exited(CANNOT_START)
     this.finish(p)
