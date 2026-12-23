@@ -29,7 +29,7 @@ The keyboard guest links all 50 core and 9 compose functions from [xkbcommon-dl]
 
 ## Threat model and non-goals
 
-Verify archive digests before extraction. Reject unsupported call descriptions and let Wasm enforce the target signature. The guest owns its pointers. The test peer accepts one known client and holds only a read handle while checking the submitted buffer. A general compositor, arbitrary C calls and server syscalls are outside this SDK. The private epoll declarations let the compiler parse unused server functions. Section collection must remove them.
+Verify archive digests before extraction. The three Wayland archives come from GitHub's [wayland-mirror](https://github.com/wayland-mirror), because GitLab can answer a commit's address with an archive packed for a branch. Its files are the same, but its top folder and digest differ. Reject unsupported call descriptions and let Wasm enforce the target signature. The guest owns its pointers. The test peer accepts one known client and holds only a read handle while checking the submitted buffer. A general compositor, arbitrary C calls and server syscalls are outside this SDK. The private epoll declarations let the compiler parse unused server functions. Section collection must remove them.
 
 ## Verification
 
