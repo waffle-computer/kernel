@@ -2,6 +2,7 @@
 /** A Worker that runs programs. */
 import { CASES } from "../home/cases.ts"
 import { tallyOf } from "../core-rust/checked.ts"
+import { firstMarks } from "../core-rust/marks.ts"
 import { delayOps } from "../isolation/delay-ops.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { admission } from "./admission-office.ts"
@@ -130,6 +131,7 @@ export const ops = {
   idleShells: (count: number) => idleShells(host, count),
   prompts: (line: string, count: number, restMs: number) => prompts(host, line, count, restMs),
   firstLine: (line: string, ahead: Ahead) => firstLine(host, line, ahead),
+  firstMarks: (line: string) => firstMarks(host, line),
   timeline: (command: string) => timeline(host, command),
   abuse: () => abuse(host),
   interrupt: (argv: readonly string[], restMs: number) => interrupt(host, argv, restMs),
