@@ -228,8 +228,8 @@ export class SharedStore implements Store {
     this.oddCount = 0
     this.released = 0
     this.spared = 0
-    // Left over when the last change was undone.
-    this.replaced.length = 0
+    // Left over when the last change was undone. Setting the length costs far more than reading it, and this runs with every change.
+    if (this.replaced.length !== 0) this.replaced.length = 0
   }
 
   /** The change is done. From here on it cannot be undone, and readers see it. The lock stays. */
