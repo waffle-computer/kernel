@@ -234,7 +234,6 @@ export class SuspendHost extends Host {
   }
   /** The same for one of several threads. It goes on only when no other one copies their memory. */
   private async stand(p: Task): Promise<void> {
-    this.standStill(p)
     await this.pause(p)
     while (!this.mayRun(p)) await this.pause(p)
   }
@@ -250,6 +249,8 @@ export class SuspendHost extends Host {
       this.split(image, yielding)
     }
     return new Promise((resolve) => {
+      // One that waits only for its turn still runs, unless it looks before it goes on, as one of several threads does.
+      if (!yielding || p.threaded) this.standStill(p)
       if (yielding) return this.giveWay(p, resolve)
       this.stopsComputing(p)
       p.resume = resolve
@@ -332,8 +333,9 @@ export class SuspendHost extends Host {
     const { resume } = p
     if (!resume) return
     p.seen = this.kernel.proc(p.slot, P.Wake)
+    this.kernel.setRunning(p.slot, true)
     // What it waited for can wait until it goes on. That is another wake-up.
-    if (this.kernel.isStopped(p.slot)) return
+    if (this.kernel.isStopped(p.slot)) return this.standStill(p)
     p.resume = undefined
     p.forChild = false
     this.waiting.delete(p.slot)
@@ -486,7 +488,7 @@ export class SuspendHost extends Host {
   }
   private runOne(image: Image): Image | undefined {
     const p = image.place.seat.proc
-    if (p.threaded && !this.mayRun(p)) {
+    if (!this.mayRun(p)) {
       void this.stand(p).then(() => this.enter(image))
       return undefined
     }
@@ -520,6 +522,7 @@ export class SuspendHost extends Host {
         void this.forkApart(image)
         return undefined
       }
+      this.standStill(proc)
       this.lend(image)
       return image
     }

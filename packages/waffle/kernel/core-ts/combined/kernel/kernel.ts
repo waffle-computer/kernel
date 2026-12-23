@@ -9,7 +9,7 @@ import { Commands } from "../../late/commands.ts"
 import { modules } from "../modules.ts"
 import { CONTINUED, SENT, stoppedBy } from "./child-status.ts"
 import { afterEnd, beFirst, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
-import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, stop } from "./jobs.ts"
+import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, standsStill, stop } from "./jobs.ts"
 import {
   Access,
   BLOCK_BASE,
@@ -1403,7 +1403,7 @@ export class Kernel {
   private tellNews(row: number, events: number, out: Int32Array, keep: boolean): boolean {
     const { words } = this
     const news: ChildNews = words[row + P.News]!
-    if (news === ChildNews.NONE || !(events & (news === ChildNews.STOPPED ? WaitEvent.Stopped : WaitEvent.Continued))) return false
+    if (news === ChildNews.NONE || news === ChildNews.STOPPING || !(events & (news === ChildNews.STOPPED ? WaitEvent.Stopped : WaitEvent.Continued))) return false
     out[0] = words[row + P.Pid]!
     out[1] = news === ChildNews.STOPPED ? stoppedBy(words[row + P.NewsSignal]!) : CONTINUED
     if (!keep) this.set(row + P.News, ChildNews.NONE)
@@ -1802,6 +1802,7 @@ export class Kernel {
     // A `fork` may be waiting until this one runs no more.
     if (words[process + P.Still] !== 0) this.wakeThreads(home)
     this.finishWhenLeft(home)
+    standsStill(this, home)
   }
   /** Whoever takes the last thread away ends the process, or lets it go on with its next program. */
   private finishWhenLeft(home: number): void {
@@ -2033,6 +2034,14 @@ export class Kernel {
   /** Says whether a thread runs code of its program. No lock: only the thread's own Worker writes it. */
   setRunning(slot: number, runs: boolean): void {
     Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)
+  }
+  /** After `setRunning(slot, false)`: its process may be one that was told to stop, and this the last thread that ran. */
+  stoodStill(slot: number): void {
+    const home = this.proc(slot, P.Home)
+    if (this.proc(home, P.News) === ChildNews.STOPPING) this.change(this, this.stoodStillLocked, home)
+  }
+  private stoodStillLocked(home: number): void {
+    standsStill(this, home)
   }
   /** Whether the threads of this process may not go on. */
   mustHold(home: number): boolean {

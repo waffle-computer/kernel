@@ -179,7 +179,7 @@ export enum P {
   Turns = 46,
   /** For a process: its threads may not go on, because one is copying its memory. */
   Still = 47,
-  /** The thread runs code of its program. Kept only for a process with several. */
+  /** The thread runs code of its program, or may begin to. Kept only by Workers in which a program can suspend. */
   Active = 48,
   /** How long its program has run, in units of 0.01 ms, and for a process the same of its threads that have left. */
   Cpu = 49,
@@ -233,6 +233,8 @@ export enum ChildNews {
   NONE = 0,
   STOPPED = 1,
   CONTINUED = 2,
+  /** It was told to stop, and one of its threads still runs. Its parent hears of it when none does. */
+  STOPPING = 3,
 }
 export enum ProcState {
   Free = 0,
