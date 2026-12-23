@@ -1540,15 +1540,18 @@ export class SharedStore implements Store {
 
   /**
    * Set the size of a file. One with many pages past it only gets shorter by a step, which leaves it whole, and the result
-   * is `MORE`. When its contents are not here, they still are not until the last step.
+   * is `MORE`. One whose contents are not here can only be emptied. Nobody needs them any more then, so from the first step
+   * on it is a file like any other: they arrive from the start on, and every page before the new end is there.
    */
   private cut(ino: number, size: number): number {
+    const isElsewhere = this.typeAt(ino) === FileType.FILE && this.w[this.inode(ino) + I.AUX] !== 0
+    // Whoever wants to keep a part has to bring the contents first.
+    if (isElsewhere && size !== 0) return -Errno.IO
     const errno = this.shorten(ino, size)
-    // Nobody needs contents any more that are still to come, or that are somewhere else.
-    if (errno === 0 && size === 0 && this.typeAt(ino) === FileType.FILE) this.dropSource(ino)
+    if (isElsewhere && (errno === 0 || errno === MORE)) this.dropSource(ino)
     return errno
   }
-  /** The same, and it still says what its contents were. */
+  /** The same, and it still says what its contents were. Until the last step they don't fit its size. */
   protected shorten(ino: number, size: number): number {
     const r = this.inode(ino)
     const old = this.f[(r + I.SIZE) >> 1]!
