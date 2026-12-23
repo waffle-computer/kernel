@@ -92,16 +92,10 @@ export enum G {
   ProcHigh = 66,
   /** The last `F.Mark` that was given. */
   Marks = 67,
-  /** How long all processes ran that are gone: units of 0.01 ms below `CPU_CARRY`, and how often there were that many. */
-  CpuGone = 68,
-  CpuGoneCarries = 69,
   /** Who waits for the disk Worker. */
   DiskWait = 72,
   WORDS = DiskWait + LIST_WORDS,
 }
-
-/** Under three hours, so that a sum of two still fits. */
-export const CPU_CARRY = 1 << 30
 
 /** One process. The wake word sits on its own cache line. */
 export enum P {
@@ -200,6 +194,8 @@ export enum P {
   CpuChildren = 61,
   /** The second open file of a call that uses two, as `rename` does with its directories. */
   UsesToo = 62,
+  /** The size of its memory when it last waited or its slice was over, in Wasm pages. */
+  Pages = 63,
   /** Last, so that a process that has few open files needs no more than the start of its row. */
   Fds = 64,
   WORDS = Fds + MAX_FDS,
@@ -340,7 +336,9 @@ export enum W {
   WholeHigh = 16,
   /** Processes there that other Workers have woken since it last looked, a bit each. */
   Woken = 17,
-  WORDS = Woken + MASK_WORDS + 1,
+  /** Milliseconds for which programs have run there, also before the last start of this number. */
+  Ran = Woken + MASK_WORDS + 1,
+  WORDS = Ran + 1,
 }
 /** A shared memory. */
 export enum M {

@@ -29,7 +29,6 @@ import {
   FileKind,
   FIRST_ADDED_KIND,
   Futex,
-  CPU_CARRY,
   G,
   I,
   isStored,
@@ -247,6 +246,8 @@ export class Kernel {
   readonly commands: Commands
   private readonly log: number
   private readonly count: number
+  /** Milliseconds for which programs have run in this Worker, or `NONE` before the first. */
+  private ran = NONE
   private readonly never = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT))
   /** Words that change by one after the unlock, and wake who sleeps on them. */
   readonly wakes: number[] = []
@@ -681,7 +682,6 @@ export class Kernel {
   /** Nobody has this row any more. */
   private vacate(slot: number): void {
     const { words } = this
-    if (words[rowOf(slot) + P.Home] === slot) this.countGone(this.timeOf(slot, true))
     this.set(rowOf(slot) + P.State, ProcState.Free)
     let high = words[G.ProcHigh]!
     if (slot + 1 !== high) return
@@ -790,6 +790,7 @@ export class Kernel {
     words[row + P.Uid] = words[from + P.Uid]!
     words[row + P.Gid] = words[from + P.Gid]!
     words[row + P.Gateway] = words[from + P.Gateway]!
+    words[row + P.Pages] = words[from + P.Pages]!
     words[row + P.Cwd] = words[from + P.Cwd]!
     if (words[row + P.Cwd]) this.addRef(words[row + P.Cwd]! - 1)
     const high = words[from + P.FdHigh]!
@@ -1845,6 +1846,10 @@ export class Kernel {
   setTime(slot: number, units: number): void {
     this.words[rowOf(slot) + P.Cpu] = units
   }
+  /** How large the memory of a process is, for `/proc`. No lock: whichever thread writes it last is right. */
+  setPages(home: number, pages: number): void {
+    this.words[rowOf(home) + P.Pages] = pages
+  }
   /** The time that a thread has run, or with `all` every thread of its process, in units of 0.01 ms. */
   timeOf(slot: number, all: boolean): number {
     if (!all) return this.proc(slot, P.Cpu)
@@ -1853,14 +1858,16 @@ export class Kernel {
     for (let at = home; at !== NONE; at = this.nextThread(at)) sum += this.proc(at, P.Cpu)
     return sum
   }
-  private countGone(units: number): void {
-    const sum = this.words[G.CpuGone]! + units
-    this.set(G.CpuGone, sum % CPU_CARRY)
-    if (sum >= CPU_CARRY) this.set(G.CpuGoneCarries, this.words[G.CpuGoneCarries]! + Math.floor(sum / CPU_CARRY))
+  /** Programs have run here for so many more milliseconds. No lock: only this Worker writes it. */
+  countRun(ms: number): void {
+    const at = WORKER_BASE + this.worker * W.WORDS + W.Ran
+    this.ran = (this.ran === NONE ? this.words[at]! : this.ran) + ms
+    // Rounded up, so that no process has run for longer than all Workers together.
+    this.words[at] = Math.ceil(this.ran)
   }
-  /** How long all processes ran that are gone, in units of 0.01 ms. */
-  get timeOfGone(): number {
-    return this.words[G.CpuGoneCarries]! * CPU_CARRY + this.words[G.CpuGone]!
+  /** Milliseconds for which programs have run in a Worker. */
+  ranIn(worker: number): number {
+    return this.words[WORKER_BASE + worker * W.WORDS + W.Ran]!
   }
   /** Says whether a thread runs code of its program. No lock: only the thread's own Worker writes it. */
   setRunning(slot: number, runs: boolean): void {

@@ -1,6 +1,7 @@
 /** What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them. Main has the same formats in `vfs/procfs-files.ts`. */
-import { P, T } from "../combined/kernel/layout.ts"
+import { MAX_WORKERS, P, T } from "../combined/kernel/layout.ts"
 import { type Entry as Entries, Entry, LAST_PID, type Proc } from "./proc.ts"
+import { processors } from "./processors.ts"
 
 const WASM_PAGE = 65536
 const RELEASE = "6.18.0-waffle"
@@ -11,7 +12,6 @@ const NICE_NORMAL = 20
 const NO_LIMIT = "18446744073709551615"
 const TICKS_PER_SECOND = 100
 const UNITS_PER_TICK = 1000
-const CPUS = 1
 const STATES = { R: "running", S: "sleeping", T: "stopped", Z: "zombie" } as const
 /** Columns of a CPU line after user, nice, system and idle. */
 const REST_OF_CPU = " 0 0 0 0 0 0"
@@ -27,11 +27,17 @@ const ticksOf = (units: number): number => Math.floor(units / UNITS_PER_TICK)
 const seconds = (ms: number): string => (Math.floor(ms / 10) / 100).toFixed(2)
 const upTime = (proc: Proc): number => Math.max(0, performance.timeOrigin + performance.now() - proc.booted)
 
-/** One that looks at itself runs. Of others the tables only say that they have not ended, and whether they are stopped. */
-function stateOf(proc: Proc, slot: number): keyof typeof STATES {
+/**
+ * One of several threads says in the tables whether it runs. A process with one thread doesn't, so of those only the one
+ * that looks is known to run.
+ */
+function stateOf(proc: Proc, row: number): keyof typeof STATES {
+  const { kernel } = proc
+  const slot = kernel.proc(row, P.Home)
   if (proc.isZombie(slot)) return "Z"
-  if (proc.kernel.proc(slot, P.Stopped) !== 0) return "T"
-  return slot === proc.running ? "R" : "S"
+  if (kernel.proc(slot, P.Stopped) !== 0) return "T"
+  const runs = kernel.proc(slot, P.Threads) > 0 ? kernel.proc(row, P.Active) !== 0 : slot === proc.running
+  return runs ? "R" : "S"
 }
 const threadsOf = (proc: Proc, slot: number): number => proc.kernel.proc(slot, P.Threads) + 1
 function parentOf(proc: Proc, slot: number): number {
@@ -42,7 +48,7 @@ function parentOf(proc: Proc, slot: number): number {
 function status(proc: Proc, row: number): string {
   const { kernel } = proc
   const slot = kernel.proc(row, P.Home)
-  const state = stateOf(proc, slot)
+  const state = stateOf(proc, row)
   const [pid, uid, gid, group] = [P.Pid, P.Uid, P.Gid, P.Group].map((field) => kernel.proc(slot, field)) as [number, number, number, number]
   const name = kernel.commands.of(slot).name.replaceAll("\\", "\\\\").replaceAll("\n", "\\n")
   const all = (id: number): string => Array(4).fill(id).join("\t")
@@ -53,7 +59,7 @@ function stat(proc: Proc, row: number, isWhole: boolean): string {
   const { kernel } = proc
   const slot = kernel.proc(row, P.Home)
   const { name, started } = kernel.commands.of(slot)
-  const state = stateOf(proc, slot)
+  const state = stateOf(proc, row)
   const group = kernel.proc(slot, P.Group)
   const terminal = kernel.proc(slot, P.Terminal) - 1
   const pages = proc.pagesOf(slot)
@@ -64,14 +70,23 @@ function stat(proc: Proc, row: number, isWhole: boolean): string {
   const memory = `${pages * WASM_PAGE} ${pages} ${NO_LIMIT}`
   return `${kernel.proc(row, P.Pid)} (${name}) ${state} ${who} ${when} ${memory} ${zeros(AFTER_LIMIT)} ${state === "R" ? 0 : 1} 0 0 ${SIGCHLD} 0 ${zeros(AFTER_PROCESSOR)}\n`
 }
-/** How long all programs ran together. */
-const busyOf = (proc: Proc): number => ticksOf(proc.slots().reduce((sum, slot) => sum + proc.kernel.timeOf(slot, true), proc.kernel.timeOfGone))
+/** Milliseconds for which programs ran on each processor. Every Worker is one, and when there are more of them, some share. */
+function ranOnEach({ kernel }: Proc): number[] {
+  const ran = new Array<number>(processors()).fill(0)
+  for (let worker = 0; worker < MAX_WORKERS; worker++) ran[worker % ran.length]! += kernel.ranIn(worker)
+  return ran
+}
+const sumOf = (numbers: readonly number[]): number => numbers.reduce((sum, number) => sum + number, 0)
 function machineStat(proc: Proc): string {
-  const busy = busyOf(proc)
-  // Programs run side by side in several Workers, and yet this shows one processor.
-  const idle = Math.max(0, ticks(upTime(proc)) - busy)
-  const cpus = Array.from({ length: CPUS }, (_, cpu) => `cpu${cpu} ${busy} 0 0 ${idle}${REST_OF_CPU}\n`).join("")
-  return `cpu  ${busy} 0 0 ${idle * CPUS}${REST_OF_CPU}\n${cpus}intr 0\nctxt 0\nbtime ${Math.floor(proc.booted / 1000)}\nprocesses ${lastPid(proc)}\nprocs_running 1\nprocs_blocked 0\nsoftirq ${zeros(SOFTIRQ_KINDS + 1)}\n`
+  const up = ticks(upTime(proc))
+  const ran = ranOnEach(proc)
+  const line = (name: string, busy: number, whole: number): string => `${name} ${busy} 0 0 ${Math.max(0, whole - busy)}${REST_OF_CPU}\n`
+  const cpus = ran.map((ms, processor) => line(`cpu${processor}`, ticks(ms), up)).join("")
+  return `${line("cpu ", ticks(sumOf(ran)), up * ran.length)}${cpus}intr 0\nctxt 0\nbtime ${Math.floor(proc.booted / 1000)}\nprocesses ${lastPid(proc)}\nprocs_running 1\nprocs_blocked 0\nsoftirq ${zeros(SOFTIRQ_KINDS + 1)}\n`
+}
+function idleOf(proc: Proc): number {
+  const ran = ranOnEach(proc)
+  return Math.max(0, upTime(proc) * ran.length - sumOf(ran))
 }
 const lastPid = (proc: Proc): number => Math.max(...proc.slots().map((slot) => proc.kernel.proc(slot, P.Pid)))
 
@@ -99,7 +114,7 @@ export function text(proc: Proc, entry: Entries, row: number): string {
     case Entry.TASK_STATUS:
       return status(proc, row)
     case Entry.CPUINFO:
-      return Array.from({ length: CPUS }, (_, cpu) => `processor\t: ${cpu}\n\n`).join("")
+      return Array.from({ length: processors() }, (_, cpu) => `processor\t: ${cpu}\n\n`).join("")
     case Entry.LOADAVG:
       return `0.00 0.00 0.00 1/${proc.slots().length} ${lastPid(proc)}\n`
     case Entry.MEMINFO:
@@ -107,7 +122,7 @@ export function text(proc: Proc, entry: Entries, row: number): string {
     case Entry.MACHINE_STAT:
       return machineStat(proc)
     case Entry.UPTIME:
-      return `${seconds(upTime(proc))} ${seconds(upTime(proc) * CPUS)}\n`
+      return `${seconds(upTime(proc))} ${seconds(idleOf(proc))}\n`
     case Entry.OSRELEASE:
       return `${RELEASE}\n`
     case Entry.PID_MAX:

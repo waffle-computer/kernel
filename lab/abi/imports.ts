@@ -1,3 +1,4 @@
+import { processors } from "../late/processors.ts"
 import { BLOCK, type Calls, ChildEvent, DirEntry, type ExecRequest, FdStat, GONE, type PollEntry, SignalInfo, Stat, type StringBlock } from "./calls.ts"
 import { PATH_MAX } from "./exec-request.ts"
 import { readAnyExec, readAnySpawn } from "./exec-json.ts"
@@ -573,7 +574,7 @@ export function makeImports<P>(
       return 0
     },
     "runtime_fs.umask": (mask: number, out: number) => store(out, calls.umask(seat.proc, mask & 0o777)),
-    "runtime_fs.nprocessors": (out: number) => store(out, Math.min(16, navigator.hardwareConcurrency || 1)),
+    "runtime_fs.nprocessors": (out: number) => store(out, processors()),
     "runtime_fs.fd_filestat_ext": (fd: number, out: number, len: number) => (len === FILESTAT_EXT_BYTES ? fdStat(fd, out, true) : EINVAL),
     "runtime_fs.path_filestat_ext": (fd: number, flags: number, ptr: number, len: number, out: number, size: number) =>
       size === FILESTAT_EXT_BYTES ? pathStat(fd, flags, ptr, len, out, true) : EINVAL,

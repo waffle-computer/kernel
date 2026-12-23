@@ -171,7 +171,6 @@ export abstract class Host implements Lifecycle {
       const p = this.tasks.get(slot)
       if (p) this.cpuTime(p, false)
     }
-    this.calls.proc.pagesOf = (slot) => (this.tasks.get(slot)?.image?.exports.memory.buffer.byteLength ?? 0) / PAGE
   }
 
   abstract tick(p: Task): number
@@ -451,8 +450,11 @@ export abstract class Host implements Lifecycle {
     p.since = performance.now()
   }
   protected stopClock(p: Task): void {
-    p.ran += performance.now() - p.since
+    const more = performance.now() - p.since
+    p.ran += more
+    this.kernel.countRun(more)
     this.kernel.setTime(p.slot, Math.floor(p.ran * TIME_UNITS))
+    if (p.image) this.kernel.setPages(p.home, pagesOf(p.image))
   }
   private startThread(p: Task, program: Program, { from, arena, value }: JobRequest): Image | undefined {
     this.kernel.finishJob(p.slot)

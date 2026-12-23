@@ -89,9 +89,7 @@ const nodeOf = (pid: number, entry: number): number => COMPUTED + pid * ENTRIES 
 const numberIn = (name: string): number => (/^(?:0|[1-9]\d{0,8})$/.test(name) ? Number(name) : -1)
 
 export class Proc implements ComputedFiles {
-  /** Pages of a process that lives in this Worker, or 0. */
-  pagesOf: (slot: number) => number = () => 0
-  /** Notes in the tables how long a thread of this Worker has run until now. Others are up to a slice behind. */
+  /** Notes in the tables how long a thread of this Worker has run until now, and its size. Others are up to a slice behind. */
   refresh: (slot: number) => void = () => {}
   /** What an open file is called that is no file of the store, or nothing. */
   nameOfOpen: (file: number) => string | undefined = () => undefined
@@ -132,6 +130,10 @@ export class Proc implements ComputedFiles {
   }
   isZombie(slot: number): boolean {
     return (this.kernel.proc(slot, P.State) as ProcState) === ProcState.Zombie
+  }
+  /** The size of its memory. One that has ended has none. */
+  pagesOf(slot: number): number {
+    return this.isZombie(slot) ? 0 : this.kernel.proc(slot, P.Pages)
   }
   /** 0 when the process still has this, or `ENOENT`. What is about the machine is always there. */
   private present(node: number): number {
