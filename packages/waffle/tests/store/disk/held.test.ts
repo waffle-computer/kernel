@@ -11,6 +11,7 @@ import {
   StoreErrno as Errno,
   type StoreSizes as Sizes,
 } from "../../kernel/core.ts"
+import { HandleLost } from "../../../store/disk/disk-file.ts"
 import { APART } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
@@ -309,6 +310,50 @@ test.each([1, 2, 3].flatMap((seed) => LAST.map((_, i) => [i + 1, seed] as const)
   },
   60_000,
 )
+
+test.each([1, 2, 3, 4, 5].flatMap((end) => [1, 2, 3].map((seed) => [end, seed] as const)))(
+  "the same when a tab wipes that commit and ends before its flush %i has returned, seed %i",
+  (end, seed) => {
+    const before = new Recorder()
+    const { store } = volume(before)
+    save(store, "/f0", 1)
+    save(store, "/f1", 2)
+    const saved = before.steps.length - 1
+    save(store, "/f0", 3)
+    const file = new Recorder(before.after((step, write) => step < saved || !isContents(write)))
+    let flushes = 0
+    file.flush = () => {
+      if (++flushes === end) throw new HandleLost("ended")
+      Recorder.prototype.flush.call(file)
+    }
+    const wipes = volume(file)
+    expect(seen(wipes.store)).toEqual([1, 2, -Errno.NOENT])
+    wipes.disk.save()
+    expect(flushes).toBe(end)
+    file.flush = Recorder.prototype.flush
+    // The system has gone on, so the next tab sees all that the first one wrote.
+    expectAlwaysSaved(busy(drawer(seed), file, 101, 3))
+  },
+  60_000,
+)
+
+test("a volume that was closed as usual costs one flush before its first commit, and the one after a power cut five", () => {
+  const flushesOf = (file: Recorder): number => {
+    const before = file.steps.length
+    save(volume(file).store, "/new", 9)
+    return file.steps.length - before
+  }
+  const file = new Recorder()
+  const { store } = volume(file)
+  save(store, "/f0", 1)
+  const saved = file.steps.length - 1
+  save(store, "/f0", 2)
+  const usual = flushesOf(new Recorder(file.after(() => true)))
+  const left = new Recorder(file.after((step, write) => step < saved || !isContents(write)))
+  expect(flushesOf(left) - usual).toBe(APART)
+  // The commit has gone over the mark.
+  expect(flushesOf(left)).toBe(usual)
+})
 
 test("a commit whose contents are missing stays, and is told of, when the one after it is left out", () => {
   const file = new Recorder()
