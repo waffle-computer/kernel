@@ -1,6 +1,6 @@
 /** What every disk Worker does once its volume is open. */
-import type { Disk } from "../../store/disk/disk.ts"
-import { type DiskSleep, runDisk } from "../../store/disk/disk-loop.ts"
+import type { SharedDisk } from "../../store/disk/disk.ts"
+import { type DiskSleep, type OpenFile, runDisk } from "../../store/disk/disk-loop.ts"
 import { holdVolume } from "../../store/disk/disk-watch.ts"
 import type { GiveBack } from "../../store/disk/web-locks.ts"
 import { DISK_OWNER, Doing, Head, type Kernel, type KernelLayout, sleep } from "../core.ts"
@@ -21,8 +21,8 @@ export interface OpenVolume {
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
   readonly kernel: Kernel
-  readonly disk: Disk
-  readonly file: Parameters<typeof runDisk>[0]["file"]
+  readonly disk: SharedDisk
+  readonly file: OpenFile
   /** Its name, and what gives its lock back to other tabs. */
   readonly name: string
   readonly giveBack: GiveBack
