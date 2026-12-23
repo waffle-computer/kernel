@@ -11,7 +11,7 @@ import {
   FD_PREOPEN,
   G,
   Job,
-  Kernel,
+  type Kernel,
   NONE,
   notStarted,
   P,
@@ -28,6 +28,7 @@ import {
   copyOf,
   differences,
   makeWorld,
+  newWorker,
   OTHER,
   restore,
   tablesOf,
@@ -36,11 +37,10 @@ import {
 
 const [FIRST_OWN, ROOT_FD] = [8, 3]
 const world = makeWorld()
-const { kernel: worker, words, at } = world
-const page = new Kernel(worker.memory, at, PAGE_OWNER)
+const { kernel: worker, words, at, tasks } = world
+const { kernel: page } = newWorker(worker.memory, at, PAGE_OWNER, tasks)
 /** Another Worker, which recovers what one has left. */
-const other = new Kernel(worker.memory, at, OTHER)
-for (const each of [page, other]) each.handles = world.files
+const { kernel: other } = newWorker(worker.memory, at, OTHER, tasks)
 const self = page.createHost(PAGE_OWNER)
 world.calls.enter(self, 0, "/")
 const [read, write] = page.pipe(self, true) as readonly [number, number]
