@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 /** The Worker of the browser runners: the kernel's own, and what only tests ask of it. */
 import { type Result, sh } from "../../packages/waffle/kernel/worker/driver.ts"
-import { ops, running } from "../../packages/waffle/kernel/worker/worker.ts"
+import { ops, running, type ToWorker } from "../../packages/waffle/kernel/worker/worker.ts"
 import { CASES } from "../../packages/waffle/tests/kernel/cases/shell-cases.ts"
 import { delayOps } from "../isolation/delay-ops.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
@@ -13,6 +13,17 @@ import { resetCost } from "./reset-cost.ts"
 import { timeline } from "./timeline.ts"
 
 export * from "../../packages/waffle/kernel/worker/worker.ts"
+
+/** What a test adds to the options of the programs' host: this Worker fails with that text while it starts. */
+interface Failing {
+  readonly failing?: string
+}
+const receive = globalThis.onmessage as (event: MessageEvent<ToWorker>) => Promise<void>
+globalThis.onmessage = (event: MessageEvent<ToWorker>) => {
+  const { failing } = "setup" in event.data ? (event.data.setup.options as Failing) : {}
+  if (failing) throw new Error(failing)
+  return receive(event)
+}
 
 /** The script that is running, for a hang report. */
 let now = ""
