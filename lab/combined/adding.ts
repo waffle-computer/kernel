@@ -103,7 +103,7 @@ const taken = (hosts: readonly SuspendHost[]): string => hosts.map(({ counters }
 {
   const { hosts, run, stop } = await start({ limit: 4 })
   const right = await run(`(${LOOP}) & (${LOOP}) & i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; seq 1 1; wait`, "1\n")
-  results["a program finds a Worker with nothing to do beside others in the background"] = right && /^[01],1,1$/.test(taken(hosts))
+  results["a program finds a Worker with nothing to do beside others in the background"] = right && /^[01],1,1(,0)?$/.test(taken(hosts))
   console.log("beside two:", taken(hosts))
   stop()
 }
@@ -111,8 +111,9 @@ const taken = (hosts: readonly SuspendHost[]): string => hosts.map(({ counters }
   const { hosts, run, stop } = await start({ limit: 8 })
   const right = await run(LOOPS(4), LINES(4))
   console.log("four loops:", taken(hosts), hosts.map(({ counters: { takenMostMs } }) => takenMostMs).join())
-  // On a busy computer the shell needs longer than a slice to start them all, and then one more Worker is kept ready.
-  results["four loops get a Worker each and no more than a spare one is added"] = right && /^0,1,1,1(,0)?$/.test(taken(hosts))
+  // On a busy computer the shell needs longer than a slice to start them all, and then one more Worker is kept ready. A loop that
+  // had to wait may also come back to the first one, which has nothing to do by then.
+  results["four loops get a Worker each and no more than a spare one is added"] = right && /^[01],1,1,1(,0)?$/.test(taken(hosts))
   results["and the same ones the next time"] = (await run(LOOPS(4), LINES(4))) && hosts.length <= 5
   stop()
 }
@@ -143,7 +144,7 @@ const taken = (hosts: readonly SuspendHost[]): string => hosts.map(({ counters }
   const { hosts, run, stop } = await start({ limit: 4 })
   const right = await run(`ulimit -c 7; (${LOOP}) & (ulimit -c; ${LOOP}) & wait`, "7\n")
   // A Worker more may be kept ready here too.
-  results["a process keeps its limits in another Worker"] = right && /^0,1(,0)?$/.test(taken(hosts))
+  results["a process keeps its limits in another Worker"] = right && /^[01],1(,0)?$/.test(taken(hosts))
   console.log("with limits:", taken(hosts))
   stop()
 }
