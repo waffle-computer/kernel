@@ -127,9 +127,13 @@ export class PageProcess {
     await kernel.lockAsync()
     const slot = kernel.createHost(kernel.worker)
     if (slot < 0) throw new KernelError(-slot, "no room for the page's process")
-    kernel.setProc(slot, P.Uid, USER)
-    kernel.setProc(slot, P.Gid, USER)
     const process = new PageProcess(kernel, files, image, slot, notices, prepare)
+    await process.change(() =>
+      kernel.update(() => {
+        kernel.set(rowOf(slot) + P.Uid, USER)
+        kernel.set(rowOf(slot) + P.Gid, USER)
+      }),
+    )
     await process.settleIn()
     return process
   }
@@ -355,16 +359,23 @@ export class PageProcess {
     this.goOn()
     if (this.programs.size === 0) return
     this.mustCollect = true
-    if (!this.isCollecting) void this.collect()
+    if (this.isCollecting) return
+    this.collect().catch((error: unknown) => {
+      // The end came while it waited for the lock.
+      if (!this.isStopped) throw error
+    })
   }
   /** Takes the programs that are over out of the tables. */
   private async collect(): Promise<void> {
     this.isCollecting = true
-    while (this.mustCollect && !this.isStopped) {
-      this.mustCollect = false
-      while (await this.collectOne());
+    try {
+      while (this.mustCollect && !this.isStopped) {
+        this.mustCollect = false
+        while (await this.collectOne());
+      }
+    } finally {
+      this.isCollecting = false
     }
-    this.isCollecting = false
   }
   private async collectOne(): Promise<boolean> {
     const { kernel, slot, ended, programs } = this

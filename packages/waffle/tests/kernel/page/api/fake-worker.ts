@@ -11,6 +11,7 @@ import {
   F,
   Files,
   Kernel,
+  type KernelLayout,
   kernelLayout,
   newMemory,
   NONE,
@@ -161,9 +162,11 @@ export interface Made {
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
 }
+/** `beside` is there before the page makes its first call. */
 export function makeRuntime(
   programs: Readonly<Record<string, Behaviour>>,
   options: RuntimeOptions = {},
+  beside?: (memory: SharedArrayBuffer, at: KernelLayout) => Promise<void>,
 ): Made {
   const at = kernelLayout(SIZES)
   const memory = newMemory(at)
@@ -172,12 +175,15 @@ export function makeRuntime(
   const files = new Files(memory, at, PAGE_OWNER + 1)
   for (const path of ["/bin", "/etc", "/tmp"]) files.makeDirs(path)
   for (const path of Object.keys(programs)) files.putNow(path, WASM, RUNNABLE)
+  // As in `System`: a page may not sleep.
+  files.lock.mayPark = kernel.mutex.mayPark = false
   const own = new Kernel(memory, at, WORKER)
   // The file of a program is open while it runs, and its end closes it.
   own.handles = new Files(memory, at, WORKER + 1)
   const worker = FakeWorker.start(own, programs)
-  const runtime = createRuntime(options, () =>
-    Promise.resolve({
+  const runtime = createRuntime(options, async () => {
+    await beside?.(memory, at)
+    return {
       kernel,
       files,
       image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
@@ -187,7 +193,7 @@ export function makeRuntime(
         worker.stop()
         return Promise.resolve(true)
       },
-    }),
-  )
+    }
+  })
   return { runtime, files, started: worker.started }
 }
