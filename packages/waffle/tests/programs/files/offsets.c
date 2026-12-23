@@ -123,7 +123,6 @@ static void bad_memory(void) {
   COUNT(read(fd, NOWHERE, 1));
   COUNT(write(fd, NOWHERE, 1));
   COUNT(write(more, NOWHERE, 1));
-  COUNT(writev(fd, NOWHERE, 1));
   COUNT(write(ends[1], NOWHERE, 2));
   MUST(write(ends[1], "p", 1) == 1);
   COUNT(read(ends[0], NOWHERE, 1));

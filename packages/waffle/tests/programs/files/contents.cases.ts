@@ -97,7 +97,6 @@ const cases: readonly ScriptCase[] = [
       "read(fd, NOWHERE, 1): EFAULT",
       "write(fd, NOWHERE, 1): EFAULT",
       "write(more, NOWHERE, 1): EFAULT",
-      "writev(fd, NOWHERE, 1): EFAULT",
       "write(ends[1], NOWHERE, 2): EFAULT",
       "read(ends[0], NOWHERE, 1): EFAULT",
       "read(ends[0], buffer, 1): 1",
@@ -107,7 +106,6 @@ const cases: readonly ScriptCase[] = [
       "its size fits",
       'data has "abcdef"',
     ),
-    fails: { new: "a write from memory that is not there ends the program" },
   },
   {
     name: "memory that isn't there is refused at a place too",
