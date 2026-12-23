@@ -290,11 +290,15 @@ export class SharedDisk {
     }
   }
 
+  /** A program has asked for a sync since this volume was opened. */
+  private wasAsked = false
   private saveAll(isSync: boolean): void {
+    // Also when it is the next save that succeeds, because a program may read only then how its sync went.
+    this.wasAsked ||= isSync
     if (!this.prove() || !this.startOver() || !this.hurryTree()) return
     const copies = this.takeChanges()
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
-    else if (!isSync || this.vouch()) Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
+    else if (!this.wasAsked || this.vouch()) Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
     if (this.isRefusing) this.refuse(this.makeSure())
   }
 
