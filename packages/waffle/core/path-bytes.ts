@@ -2,7 +2,7 @@ const utf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true })
 const loneSurrogate = /\p{Surrogate}/u
 const unsupportedSurrogate = /[\uD800-\uDC7F\uDD00-\uDFFF]/u
 
-export function snapshotPathBytes(bytes: Uint8Array): Uint8Array {
+function snapshotPathBytes(bytes: Uint8Array): Uint8Array {
   // Decode and scan the same fixed snapshot when guest memory can be shared or resized.
   const buffer = bytes.buffer
   if (buffer instanceof ArrayBuffer && !("resizable" in buffer && buffer.resizable)) return bytes
