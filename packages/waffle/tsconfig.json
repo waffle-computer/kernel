@@ -26,6 +26,8 @@
     "memory",
     "vfs",
     "proc",
+    "store",
+    "kernel",
     "interrupt",
     "group",
     "link",

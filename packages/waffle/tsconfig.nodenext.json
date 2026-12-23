@@ -19,6 +19,8 @@
     "memory/**/*.ts",
     "vfs/**/*.ts",
     "proc/**/*.ts",
+    "store/**/*.ts",
+    "kernel/**/*.ts",
     "interrupt/**/*.ts",
     "group/**/*.ts",
     "link/**/*.ts",
