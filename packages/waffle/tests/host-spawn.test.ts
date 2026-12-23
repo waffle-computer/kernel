@@ -3,7 +3,7 @@ import { DescriptorTable } from "../core/descriptors.js"
 import { claimOutcome } from "../proc/outcome.js"
 import { ownerLaneTurns } from "../proc/owner/client-lane.js"
 import { publishHostSpawn } from "../proc/owner/host-spawn.js"
-import { allocateOwnerRequestArea, OwnerLaneView } from "../proc/owner/lane.js"
+import { allocateOwnerRequestArea } from "../proc/owner/lane.js"
 import { SignalClaim } from "../proc/signals.js"
 import { ProcessErrno, type SpawnRequest } from "../proc/types.js"
 import {
@@ -52,7 +52,7 @@ function unservedClient() {
       return {}
     },
   })
-  return { client, counts, lane: ownerLaneTurns(owner).lane, owner, transport }
+  return { client, counts, lane: ownerLaneTurns(owner).lane, transport }
 }
 
 test("a signal aborted before the call rejects without reading the request", async () => {
@@ -79,22 +79,4 @@ test("a caller that exits while its spawn is pending gets SRCH and frees the own
   await expect(spawn).rejects.toMatchObject({ errno: ProcessErrno.SRCH })
   // The exit cancelled the pending ticket, so a later spawn on the lane can publish.
   expect(() => lane.checkIdle()).not.toThrow()
-})
-
-test("an abort reports the owner's answer before the wait for it resumes", async () => {
-  const { client, owner } = unservedClient()
-  const controller = new AbortController()
-  const answers: number[] = []
-  const spawn = publishHostSpawn(client, client.pid, request, controller.signal, (pid) =>
-    answers.push(pid),
-  )
-  await Promise.resolve()
-  const view = new OwnerLaneView(owner)
-  view.complete(view.claim()!.id, 7)
-  // The owner has not woken the page yet.
-  expect(answers).toEqual([])
-  controller.abort()
-  expect(answers).toEqual([7])
-  expect(await spawn).toBe(7)
-  expect(answers).toEqual([7])
 })

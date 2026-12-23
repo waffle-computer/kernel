@@ -276,7 +276,6 @@ async function setup() {
     stdin,
     start,
     untilEnded,
-    ended: () => ended(leader!),
     /** Starts a terminal command that learns its program only after `release`. */
     async startUnanswered(program: Promise<Uint8Array>, options: SpawnCommandOptions) {
       const reply = Promise.withResolvers<void>()
@@ -284,7 +283,7 @@ async function setup() {
       const terminal = runtime.openTerminal()
       cleanups.push(() => terminal.close())
       const command = await start(program, { ...options, terminal })
-      return { command, terminal, release: reply.resolve }
+      return { command, release: reply.resolve }
     },
     revocations: () => revocations,
     inputs: () => inputs,
@@ -340,24 +339,14 @@ test("a terminal command killed before it knows its program never writes its buf
   expect(page.inputs()).toBe(0)
 })
 
-test("closing the terminal after such a kill does not hang the program up first", async () => {
+test("a terminal command killed before it knows its program cancels its stream and keeps it locked", async () => {
   const page = await setup()
-  const { program, options } = await page.media()
-  const { command, terminal, release } = await page.startUnanswered(program(), options)
+  let cancelled = 0
+  const stdin = new ReadableStream<Uint8Array>({ cancel: () => void cancelled++ })
+  const { command, release } = await page.startUnanswered(waitingGuest("", readStdin), { stdin })
   const killing = command.kill()
-  terminal.close()
-  await waitUntil(page.ended, SUBPROCESS_TEST_MS)
   release()
   expect((await killing).exit).toMatchObject(killed)
-})
-
-test("ending the session after such a kill does not let the program exit first", async () => {
-  const page = await setup()
-  const { program, options, session } = await page.media()
-  const { command, release } = await page.startUnanswered(program(), options)
-  await command.signal(Signal.SIGKILL)
-  session.dispose()
-  page.untilEnded()
-  release()
-  expect((await command.result).exit).toMatchObject(killed)
+  expect(cancelled).toBe(1)
+  expect(stdin.locked).toBe(true)
 })

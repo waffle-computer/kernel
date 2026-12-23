@@ -43,7 +43,7 @@ import { publishHostSpawn } from "../proc/owner/host-spawn.js"
 import type { HostTerminalSpawnLease } from "./host-terminal.js"
 import type { BrowserProcessBroker } from "./process-broker.js"
 import { createRuntimeTerminalCodec, hostPipeDestination } from "./runtime-terminals.js"
-import { CommandInput } from "./command-input.js"
+import { CommandInput, discardInput } from "./command-input.js"
 import { waitTaskTurn, yieldTask } from "../proc/supervisor/task-turn.js"
 import { NodeKinds } from "../core/node-kinds.js"
 import { SignalClaim } from "../proc/signals.js"
@@ -169,17 +169,11 @@ class Command {
     this.stopInput()
   }
 
-  private get stopping(): boolean {
-    return this.stopped.aborted || this.ioFailure !== undefined || this.jobStopped
-  }
-
-  /** The program can already run. A stop that came first can only end it from here. */
-  private readonly bindLeader = (pid: number): void => {
-    this.activeLeader = this.waiter!.bind(pid)
-    if (this.stopping) this.stop()
-  }
-
-  /** False while the owner has not named a terminal's program: `bindLeader` stops again then. */
+  /**
+   * False while the page does not know a terminal's program yet: `begin` stops again once it does.
+   * The program keeps its sessions until then. A caller that also closes the terminal or disposes a
+   * session in that short time can still end the program first, and that result is then reported.
+   */
   private killProcesses(): boolean {
     // Disposal has already ended every process.
     if (!this.root || this.runtime.disposed) return true
@@ -241,6 +235,8 @@ class Command {
       this.graphics?.revoke()
       this.hardware?.revoke()
       this.settled = true
+      // The command owns its stream even when it ended before it could read from it.
+      if (!this.input) discardInput(this.options.stdin)
       this.waiter?.release()
       this.waiter = undefined
       this.leader.resolve(undefined)
@@ -423,6 +419,7 @@ class Command {
     }
     const pipes = owner.commandPipeHost(root)
     const stdin = this.options.stdin
+    let pid: number
     try {
       if (stdin !== undefined && stdin !== "closed") {
         const [reader, input] = pipes.createPipe()
@@ -470,7 +467,7 @@ class Command {
       // The page is the command image's producer: it publishes on the image's own lane and
       // waits on its directory, as a guest does. No message carries the spawn.
       this.waiter = new CommandLeaderWaiter(root)
-      await owner.commandSpawn(root, (processOwner) => {
+      pid = await owner.commandSpawn(root, (processOwner) => {
         const client = new WorkerProcessClient({
           transport: root,
           descriptors: this.descriptors,
@@ -480,23 +477,28 @@ class Command {
           // The command image is its process's main image.
           signalClaim: SignalClaim.MAIN,
         })
-        return publishHostSpawn(client, root.pid, request, this.stopped, this.bindLeader)
+        return publishHostSpawn(client, root.pid, request, this.stopped)
       })
     } catch (error) {
       writer?.close()
       throw error
     }
-    if (writer && stdin !== undefined && stdin !== "closed") this.startInput(writer, stdin)
-    return this.activeLeader!
+    const leader = this.waiter.bind(pid)
+    this.begin(leader, writer)
+    return leader
   }
 
-  private startInput(writer: PipeEndpoint, stdin: Uint8Array | ReadableStream<Uint8Array>): void {
-    if (!this.stopping) {
-      this.input = new CommandInput(writer, stdin, this.failIO)
+  /** The program can already run, so a stop that came during the spawn goes before its input. */
+  private begin(leader: Leader, writer: PipeEndpoint | undefined): void {
+    this.activeLeader = leader
+    if (this.stopped.aborted || this.ioFailure || this.jobStopped) {
+      this.stop()
+      writer?.close()
       return
     }
-    writer.close()
-    if (stdin instanceof ReadableStream) void stdin.cancel().catch(() => {})
+    const { stdin } = this.options
+    if (writer && stdin !== undefined && stdin !== "closed")
+      this.input = new CommandInput(writer, stdin, this.failIO)
   }
 
   private openHostTerminalSlave(stdin: CommandOptions["stdin"]): Stream | undefined {
