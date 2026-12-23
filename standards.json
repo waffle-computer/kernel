@@ -116,6 +116,32 @@
         ],
         "rules": { "no-restricted-properties": "off" }
       },
+      // The kernel's core stays under lab/ for now. These two files are its only door.
+      {
+        "files": [
+          "packages/waffle/kernel/**/*.ts",
+          "packages/waffle/store/**/*.ts",
+          "packages/waffle/tests/kernel/**/*.ts",
+          "packages/waffle/tests/store/**/*.ts"
+        ],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "group": ["**/lab/**"],
+                  "message": "Only kernel/core.ts, and tests/kernel/core.ts for tests, may import the kernel's core."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "files": ["packages/waffle/kernel/core.ts", "packages/waffle/tests/kernel/core.ts"],
+        "rules": { "no-restricted-imports": "off" }
+      },
       {
         "files": ["packages/waffle/tooling/quality-probes/*.ts"],
         "rules": {
@@ -255,6 +281,8 @@
         "exports",
         "types"
       ],
+      // The new kernel and its file store, until the runtime starts them.
+      "packages/waffle/{kernel,store,tests/kernel,tests/store}/**/*.ts": ["exports", "types"],
       // tooling/runtime-size.ts measures this aggregation as the core size entry.
       "packages/waffle/core/index.ts": ["exports", "types"],
       // Fixtures whose exports are reached by module name or served path: the routed GPU native
@@ -286,6 +314,8 @@
           "tests/sim/{main,suites.sim}.ts",
           "tests/sim/diskfs/{volume,kernel,page}-program.ts",
           "tests/sim/diskfs/sweep/main.ts",
+          // The new kernel and its file store, until the runtime starts them.
+          "{kernel,store,tests/kernel,tests/store}/**/*.ts",
           // vite.ts builds it by path when an app inlines the program Worker.
           "browser/worker/inline-preview1-worker.ts",
           // Browser scenario pages and their runners, Workers and pages bundled or started by path.
@@ -362,7 +392,7 @@
         ],
         "project": [
           "*.ts",
-          "{adapter,browser,core,vfs,group,proc,interrupt,preview,runtime,scripts,tooling,tests,testing}/**/*.{ts,js}"
+          "{adapter,browser,core,vfs,group,proc,interrupt,kernel,preview,runtime,scripts,store,tooling,tests,testing}/**/*.{ts,js}"
         ]
       }
     }
