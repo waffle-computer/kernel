@@ -331,6 +331,16 @@ function writeUntilTaken(file: Recorder, store: SharedStore, block: number): voi
   }
 }
 
+/** Each run of flushes from number `first` on that can be missing when the power goes after flush `end`. */
+function* runsOfMissing(
+  first: number,
+  steps: number,
+): Generator<{ end: number; from: number; to: number }> {
+  for (let end = first; end < steps; end++) {
+    for (let from = Math.max(first, end - APART + 1); from <= end; from++)
+      for (let to = from; to <= end; to++) yield { end, from, to }
+  }
+}
 /** A commit with so many KiB of log. What a link says is in there. */
 function saveLinks(store: SharedStore, name: string, kib: number): void {
   for (let i = 0; i < kib / 4; i++)
@@ -351,16 +361,15 @@ test.each([[[1500]], [[700, 700]], [[400, 400, 400]]])(
     expect(disk.checkpoints).toBe(0)
     const commits = file.steps.flatMap((writes, step) => (writes.some(isLog) ? step : []))
     let count = 0
-    for (let end = first; end < file.steps.length - 1; end++) {
-      for (let from = Math.max(first, end - APART + 1); from <= end; from++) {
-        for (let to = from; to <= end; to++) {
-          const isMissing = (step: number): boolean => step >= from && step <= to
-          if (!commits.some(isMissing) || !commits.some((step) => step > to && step <= end)) continue
-          const left = file.after((step) => step <= end && !isMissing(step))
-          expect([end, from, to, mounted(left, large).disk.loss !== undefined]).toEqual([end, from, to, true])
-          count++
-        }
-      }
+    for (const { end, from, to } of runsOfMissing(first, file.steps.length - 1)) {
+      const isMissing = (step: number): boolean => step >= from && step <= to
+      if (!commits.some(isMissing) || !commits.some((step) => step > to && step <= end)) continue
+      const { disk } = mounted(
+        file.after((step) => step <= end && !isMissing(step)),
+        large,
+      )
+      expect([end, from, to, disk.loss !== undefined]).toEqual([end, from, to, true])
+      count++
     }
     expect(count).toBeGreaterThan(APART)
   },

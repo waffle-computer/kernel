@@ -58,6 +58,10 @@ const LOSSES = [2, 40]
 /** What the power leaves behind for each seed when it goes at one of the flushes of a mount that builds on such a commit. */
 function cutsAfterKill(seeds: readonly number[]): MemoryFile[] {
   const file = new MemoryFile()
+  // The first two records of a volume are equally young, so its second owner flushes more often than any later one.
+  const start = volume(file)
+  put(start.store, "/a", 0)
+  expect(start.store.sync()).toBe(0)
   const first = volume(file)
   put(first.store, "/a", 1)
   expect(first.store.sync()).toBe(0)

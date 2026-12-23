@@ -216,7 +216,8 @@ test("the second tab of a volume can tear the newest record without harm, also w
   for (let end = commit + 1; end < file.steps.length; end++) {
     for (let missing = Math.max(0, end - APART); missing <= end; missing++) {
       const left = volume(file.after((step) => step <= end && step !== missing))
-      if (missing !== commit) expect([end, missing, valueOf(left.store, "/a")]).toEqual([end, missing, 1])
+      if (missing !== commit)
+        expect([end, missing, valueOf(left.store, "/a")]).toEqual([end, missing, 1])
     }
   }
 })
