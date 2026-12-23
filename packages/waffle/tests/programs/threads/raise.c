@@ -7,7 +7,7 @@
 #include <semaphore.h>
 #include <signal.h>
 
-enum { TIMES = 5000 };
+enum { TIMES = 30000 };
 static atomic_int outside, inside;
 static sem_t never;
 

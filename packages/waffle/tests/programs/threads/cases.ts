@@ -67,7 +67,8 @@ const cases: readonly Case[] = [
   {
     name: "a handler can call raise while the thread that sent its signal is not through",
     script: "raise",
-    out: lines("5000 signals, and 5000 of the handlers' own"),
+    out: lines("30000 signals, and 30000 of the handlers' own"),
+    fails: { new: "sooner or later the handler waits for the lock of its own thread for good" },
   },
   {
     name: "waits of 32 and 64 bits on one word are in one queue",
