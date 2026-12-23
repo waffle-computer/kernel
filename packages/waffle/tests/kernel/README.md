@@ -96,6 +96,8 @@ export default cases
 
 ## In CI
 
+CI runs only the unit tests beside this file so far. The suites are meant to run there like this:
+
 - **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. All of it took 8 minutes with four parts at a time. Chromium and Firefox fit into one job, WebKit into the other browser job, and Bun into the job with the unit tests.
 - **At night:** `night`, which is `late`, `takeover`, `contract` and `forks`, and `change` with `--times 3`.
 - **While both kernels exist,** `programs` and `c-programs` also run on `today`. That is 4 to 6 minutes of work for each engine.
