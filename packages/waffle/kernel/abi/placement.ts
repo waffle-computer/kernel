@@ -393,19 +393,31 @@ export function jspiPlacement<P>(
       ),
     blocking(seat, spec) {
       const { call, quick } = spec
+      // Functions of their own, because an engine makes an object for the arguments that an inner function keeps, and would do
+      // so in each call that is done at once.
+      const finishLater = (
+        result: number,
+        a: number,
+        b: number,
+        c: number,
+        d: number,
+        e: number,
+      ): number => waiter.handOver(() => finish(seat, spec, result, a, b, c, d, e))
+      const wholeLater: SystemCall = (a, b, c, d, e) =>
+        waiter.handOver(() => whole(seat, spec, a, b, c, d, e))
       const once: SystemCall = (a, b, c, d, e) => {
         const result = call(a, b, c, d, e)
         if (result === GONE) throw LEAVE
         const { proc } = seat
         if (result !== BLOCK && !calls.deliverable(proc) && !calls.spent(proc)) return result
-        return waiter.handOver(() => finish(seat, spec, result, a, b, c, d, e))
+        return finishLater(result, a, b, c, d, e)
       }
       const quickly =
         (quick: SystemCall): SystemCall =>
         (a, b, c, d, e) => {
           const result = quick(a, b, c, d, e)
           if (result !== SLOW) return result
-          return waiter.handOver(() => whole(seat, spec, a, b, c, d, e))
+          return wholeLater(a, b, c, d, e)
         }
       const signature = signatureOf(spec)
       return follow(signature, narrow(signature, quick ? quickly(quick) : once), waiter.wait)
