@@ -9,7 +9,8 @@ import { ObservedView } from "./observed-view.js"
 import type { FollowerView, GrantFollower, LeaderViews, ViewHost } from "./presence-views.js"
 import type { ViewRevokeReason } from "./view-revoke.js"
 
-const loadViews = () => import("./presence-views.js")
+type LoadViews = () => Promise<typeof import("./presence-views.js")>
+const importViews: LoadViews = () => import("./presence-views.js")
 
 /**
  * One leader lease's follower views. What the lease is asked before the code loads is kept and
@@ -24,7 +25,10 @@ export class LazyLeaderViews {
   private readonly waiting = new Set<string>()
   private ending: { readonly reason: ViewRevokeReason; readonly message: string } | undefined
 
-  constructor(private readonly host: ViewHost) {}
+  constructor(
+    private readonly host: ViewHost,
+    private readonly loadViews: LoadViews = importViews,
+  ) {}
 
   serve(grants: GrantFollower): void {
     if (this.ending) return
@@ -66,10 +70,12 @@ export class LazyLeaderViews {
     if (this.loading || this.ending) return
     this.loading = true
     // A page that cannot load the code serves no follower; they wait as for a lease that has not
-    // served yet.
-    loadViews().then(
+    // served yet. The next follower, grant or state loads it again.
+    this.loadViews().then(
       ({ LeaderViews }) => this.loaded(new LeaderViews(this.host)),
-      () => {},
+      () => {
+        this.loading = false
+      },
     )
   }
 
@@ -102,6 +108,7 @@ export class LazyFollowerView {
     private readonly host: ViewHost,
     /** Say `ready` for `viewerId` to the leader on the presence channel. */
     private readonly announce: (viewerId: string) => void,
+    private readonly loadViews: LoadViews = importViews,
   ) {
     this.view = new ObservedView(() => this.dispose())
   }
@@ -126,10 +133,13 @@ export class LazyFollowerView {
   private load(): void {
     if (this.loading) return
     this.loading = true
-    // A page that cannot load the code keeps a view with no terminals.
-    loadViews().then(
+    // A page that cannot load the code keeps a view with no terminals. The next attach loads it
+    // again.
+    this.loadViews().then(
       ({ FollowerView }) => this.loaded(new FollowerView(this.host, this.announce, this.view)),
-      () => {},
+      () => {
+        this.loading = false
+      },
     )
   }
 

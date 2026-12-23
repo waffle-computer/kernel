@@ -1,3 +1,4 @@
+import { memoizeLoad } from "../../core/control/memoize-load.js"
 import { HostPathRequests, appendPage } from "./host/path-requests.js"
 import { runtimeOpfsIoHost, type OpfsOwner } from "../diskfs/opfs-io-host.js"
 import { OwnerLossReason, VfsError, wireVfsError } from "../runtime-error.js"
@@ -211,8 +212,8 @@ export class VfsWorkerHostClient extends HostPathRequests {
   )
   private nextId = 1
   private disposed = false
-  /** The registry of port views, loading or loaded. */
-  private views: Promise<PortViews> | undefined
+  /** The registry of port views, once loaded. */
+  private views: PortViews | undefined
   /** Set once port views end: every later one is refused. */
   private viewsEnded: { readonly superseded: boolean } | undefined
   private initSent = false
@@ -1392,23 +1393,17 @@ export class VfsWorkerHostClient extends HostPathRequests {
   }
 
   /** The registry of this runtime's port views, loaded with the first one. */
-  private viewRegistry(): Promise<PortViews> {
-    this.views ??= import("../ownership/view-registry.js").then(({ PortViews }) => {
-      const views = new PortViews()
-      if (this.viewsEnded) views.end(this.viewsEnded.superseded)
-      return views
-    })
+  private readonly viewRegistry = memoizeLoad(async (): Promise<PortViews> => {
+    const { PortViews } = await import("../ownership/view-registry.js")
+    this.views = new PortViews()
+    if (this.viewsEnded) this.views.end(this.viewsEnded.superseded)
     return this.views
-  }
+  })
 
   /** End every port view, and refuse every later one: the runtime ended or was superseded. */
   private endViews(superseded: boolean): void {
     this.viewsEnded ??= { superseded }
-    const { viewsEnded } = this
-    this.views?.then(
-      (views) => views.end(viewsEnded.superseded),
-      () => {},
-    )
+    this.views?.end(this.viewsEnded.superseded)
   }
 
   /**

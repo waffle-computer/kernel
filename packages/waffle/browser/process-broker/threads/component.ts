@@ -52,11 +52,17 @@ export class PageThreads {
       if (this.#disposed) loaded.images.dispose()
       this.#ready = loaded
       return loaded
-    })
+    }, this.#unloaded)
     void this.#loaded.then(
       (loaded) => loaded.images.launch(payload),
       (error) => this.unavailable(payload.ticket, error),
     )
+  }
+
+  /** The launches that waited for this load fail; the next one loads again. */
+  readonly #unloaded = (error: unknown): never => {
+    this.#loaded = undefined
+    throw error
   }
 
   /** Thread image `key` announced its exit. Only a loaded component has images. */
@@ -80,16 +86,16 @@ export class PageThreads {
 
   /** Start the stop of every thread image of `main`'s process; none when it has none. */
   async stop(main: RuntimeChild): Promise<Promise<void>[]> {
-    if (!this.#loaded) return []
-    const loaded = await this.#loaded
+    const loaded = await this.#loaded?.catch(ignore)
+    if (!loaded) return []
     this.cancel(main)
     return loaded.stop(this.host(), main)
   }
 
   /** `exec` replaces `main`'s process image: stop every thread image but the caller's. */
   async stopSiblings(main: RuntimeChild, caller: number, stopMain: () => Promise<void>) {
-    if (!this.#loaded) return
-    const loaded = await this.#loaded
+    const loaded = await this.#loaded?.catch(ignore)
+    if (!loaded) return
     this.cancel(main)
     await loaded.stopSiblings(this.host(), main, caller, stopMain)
   }

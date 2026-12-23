@@ -958,9 +958,11 @@ test("spawn adapter data reaches the child and its spawned hook runs only after 
   expect(order).toEqual(["spawned:2"])
 })
 
-test("lazy activation failure releases transferred lifetimes before confirming EIO", async () => {
+test("lazy activation failure releases transferred lifetimes before confirming EIO, and the next spawn activates again", async () => {
+  let activations = 0
   const f = await fixture({
-    activate: async () => {
+    activate: async (supervisor) => {
+      if (++activations > 1) return supervisor
       throw new Error("chunk failed")
     },
   })
@@ -975,6 +977,11 @@ test("lazy activation failure releases transferred lifetimes before confirming E
     error: "EIO",
     status: null,
   })
+  const next = f.root.spawn(1, request())
+  await f.flush()
+  await f.supervisor.start(next)
+  expect(f.contexts.has(next)).toBe(true)
+  expect(activations).toBe(2)
 })
 
 test("an admitted independent child survives its parent's exit before lazy activation", async () => {

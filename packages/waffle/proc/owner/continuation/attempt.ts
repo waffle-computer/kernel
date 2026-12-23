@@ -1,5 +1,5 @@
 import type { ContextKey } from "../../../vfs/types.js"
-import { EAGAIN, EINTR, EINVAL, ENOMEM, ENOSYS } from "../../../core/control/errno.js"
+import { EAGAIN, EINTR, EINVAL, EIO, ENOMEM, ENOSYS } from "../../../core/control/errno.js"
 import { PARK_LANE_BYTES, ParkLaneWord, PermitState } from "../../../core/control/park-lane.js"
 import { NodeKinds } from "../../../core/node-kinds.js"
 import {
@@ -207,6 +207,14 @@ function refusal(error: unknown): number {
   return -EAGAIN
 }
 
+/**
+ * What a fork the page refused fails with. EIO means that the page could not load its own code.
+ * EAGAIN would say that a limit was reached, and shells answer it by waiting and forking again.
+ */
+function pageRefusal(error: unknown): number {
+  return error instanceof ProcessError && error.errno === EIO ? -EIO : refusal(error)
+}
+
 interface PreparedRestore {
   readonly transport: OwnerLaunchTransport
   readonly publishedRequest: SpawnRequest
@@ -271,7 +279,9 @@ class Attempt {
 
   private async stage(): Promise<void> {
     const { parent, prepared, host } = this
-    this.ticket = host.page.begin(this.reservation, (error) => this.abort(error))
+    this.ticket = host.page.begin(this.reservation, (error) =>
+      this.abort(error, pageRefusal(error)),
+    )
     if (this.phase !== Phase.STAGING) return
     if (this.reservation.threaded) {
       if (!this.ticket.shared) throw new Error("fork: missing shared admission")
@@ -542,7 +552,7 @@ class Attempt {
     return this.registration?.key === key
   }
 
-  abort(reason: unknown): void {
+  abort(reason: unknown, result = refusal(reason)): void {
     if (
       this.phase === Phase.CLOSED ||
       this.phase === Phase.RELEASING ||
@@ -553,7 +563,7 @@ class Attempt {
     this.cancel.abort(reason)
     this.disarm()
     if (this.registration) this.host.refuse(this.registration)
-    this.result = refusal(reason)
+    this.result = result
     void this.rollback(reason).catch((error: unknown) => this.host.fault(error))
   }
 

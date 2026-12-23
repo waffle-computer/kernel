@@ -3,7 +3,7 @@ import { bootEpochNs } from "../core/control/boot-clock.js"
 import { CompanionModuleCache } from "../interrupt/companion-store.js"
 import type { StartTimer } from "../interrupt/wafflify.js"
 import { continuationHooks, registerCompanionCache } from "./process-broker/continuation/hooks.js"
-import type { RestoreLauncher } from "./process-broker/continuation/launch.js"
+import { RestoreComponent } from "./process-broker/continuation/component.js"
 import { RestoreStep } from "../proc/owner/message-types.js"
 import type { RestorePageMessage } from "../proc/owner/service-messages.js"
 import type { WorkerSource } from "./worker/source.js"
@@ -165,6 +165,10 @@ export interface BrokerStrategies {
   readonly mainSpareLocks?: () => LockManager | undefined
   /** Times the download of `wafflify.wasm` in place of the host's timer. */
   readonly startDownloadLimit?: StartTimer
+  /** Loads the fork launcher's code in place of the runtime's own import. */
+  readonly importRestoreLauncher?: () => Promise<
+    typeof import("./process-broker/continuation/launch.js")
+  >
   /** Observes broker diagnostics without exposing the process service. */
   readonly onError?: (error: unknown) => void
   /** Wraps accepted launch handles in tests without exposing the process service. */
@@ -245,12 +249,30 @@ export class BrowserProcessBroker {
   private readonly pumpClock: BrokerPumpClock
   private readonly collectRuntimeProcess: CollectRuntimeProcess
   private readonly onErrorStrategy: ((error: unknown) => void) | undefined
+  private readonly importRestoreLauncher: BrokerStrategies["importRestoreLauncher"]
   private readonly onLaunchHandle:
     | ((context: ProcessContext, handle: ProcessHandle) => ProcessHandle)
     | undefined
   private readonly transport: WorkerProcessBroker
   private readonly owners: OwnerRoots
-  private restores?: Promise<RestoreLauncher>
+  private readonly restores = new RestoreComponent({
+    load: () =>
+      loadRestoreLauncher({
+        images: this.images,
+        receipts: this.owners.receipts,
+        companions: this.companions,
+        workers: this.workers,
+        hooks: () => continuationHooks(this),
+        disposed: () => this.suspended,
+        allocationCreated: (allocationId, physicalWorker, rootPid) =>
+          this.pipeReturns.allocationCreated(allocationId, physicalWorker, rootPid),
+        send: (event) => this.owners.host.restoreEvent(event),
+        report: (error) => this.report(error),
+        importLauncher: this.importRestoreLauncher,
+      }),
+    send: (event) => this.owners.host.restoreEvent(event),
+    report: (error) => this.report(error),
+  })
   private restoreDrain?: Promise<void>
 
   private restore(event: RestorePageMessage) {
@@ -259,21 +281,7 @@ export class BrowserProcessBroker {
       reportRestoreCleanupFailure(event, continuationHooks(this), (error) => this.report(error))
       return
     }
-    this.restores ??= loadRestoreLauncher({
-      images: this.images,
-      receipts: this.owners.receipts,
-      companions: this.companions,
-      workers: this.workers,
-      hooks: () => continuationHooks(this),
-      disposed: () => this.suspended,
-      allocationCreated: (allocationId, physicalWorker, rootPid) =>
-        this.pipeReturns.allocationCreated(allocationId, physicalWorker, rootPid),
-      send: (restoreEvent) => this.owners.host.restoreEvent(restoreEvent),
-      report: (error) => this.report(error),
-    })
-    void this.restores
-      .then((launcher) => launcher.receive(event))
-      .catch((error) => this.report(error))
+    this.restores.receive(event)
   }
 
   constructor(private readonly options: BrowserProcessBrokerOptions) {
@@ -283,6 +291,7 @@ export class BrowserProcessBroker {
     this.pumpClock = strategies?.pumpClock ?? hostPumpClock
     this.onErrorStrategy = strategies?.onError
     this.onLaunchHandle = strategies?.onLaunchHandle
+    this.importRestoreLauncher = strategies?.importRestoreLauncher
     this.workers = new ReadyWorkerPool({
       report: (error) => this.report(error),
       canSpeculateMain: () => options.canSpeculateMain?.() ?? options.processesPrivate?.() ?? true,
@@ -527,9 +536,7 @@ export class BrowserProcessBroker {
         suspended: () => this.suspended,
         continuationHooks: () => continuationHooks(this),
         sendSleep: (message) => this.owners.host.sleepEvent(message),
-        captured: (key, snapshot) => {
-          void this.restores?.then((launcher) => launcher.captured(key, snapshot))
-        },
+        captured: (key, snapshot) => this.restores.captured(key, snapshot),
         processOwnerImage: (t, fs, extra) => this.owners.image(t, fs, extra),
         threadReady: (key) => this.owners.threadReady(key),
         threadFailed: (ticket) => this.owners.threadFailed(ticket),
@@ -647,6 +654,9 @@ export class BrowserProcessBroker {
     const attachRoots = !this.suspended
     return (this.activation ??= activateBrokerSupervisor({
       activate: this.options.activate,
+      unavailable: () => {
+        this.activation = undefined
+      },
       createSupervisor: (proc, config) => new proc.ProcessSupervisor(config),
       attachRoots,
       suspended: () => this.suspended,
@@ -1448,9 +1458,9 @@ export class BrowserProcessBroker {
     this.terminalOutputs.dispose()
     const sleeping = this.images.sleep.dispose()
     const retiring = this.images.retireContinuationParents()
-    if (retiring || this.restores || sleeping) {
+    if (retiring || this.restores.active || sleeping) {
       this.restoreDrain = Promise.all([retiring, sleeping])
-        .then(() => this.restores?.then((launcher) => launcher.dispose()))
+        .then(() => this.restores.dispose())
         .finally(() => this.owners.host.dispose())
     } else this.owners.host.dispose()
     suspendBrokerProcesses({

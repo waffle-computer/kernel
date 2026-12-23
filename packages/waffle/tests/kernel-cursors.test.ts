@@ -174,3 +174,20 @@ test("a cell of the wrong kind fails closed and shutdown settles a pending flags
   page.stop()
   expect(await settled(pending)).toMatchObject({ errno: Errno.EIO })
 })
+
+test("a relay that fails to load once loads again for the next operation", async () => {
+  const failure = new TypeError("fetch failed")
+  let loads = 0
+  const cells = new KernelCells(
+    () => undefined,
+    new PageRequests(() => undefined),
+    async () => {
+      if (++loads === 1) throw failure
+      return import("../vfs/worker/cell-relay.js")
+    },
+  )
+  await expect(cells.server()).rejects.toBe(failure)
+  const relay = await cells.server()
+  expect(await cells.server()).toBe(relay)
+  expect(loads).toBe(2)
+})
