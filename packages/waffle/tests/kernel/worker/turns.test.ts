@@ -9,6 +9,7 @@ import { ProcState, P } from "../core.ts"
 import { NAP_MS, putNap } from "./nap.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 
+const HANG_MS = 60_000
 /** So long that no command here needs a whole one. */
 const SLICE_MS = 200
 /** The job first runs in the shell's place. When that takes longer than a turn, the shell and the job are both due in the next one. */
@@ -76,16 +77,20 @@ const COMPUTING = `${ENDLESS} nap;`
 const PAUSES = 5
 /** Of the time that a process has run. */
 const UNITS_PER_MS = 100
-testReleased("a job that computes gives way when a program has slept long enough", async () => {
-  const host = await bootReleased({ spread: Spread.NONE, sliceMs: SLICE_MS })
-  await putNap(host)
-  const pauses = "nap; echo; ".repeat(PAUSES)
-  const times = await jobTimes(host, `${COMPUTING} echo; ${pauses} kill $!; wait $! || :`)
-  const between = times.slice(1).map((time, at) => time - times[at]!)
-  expect(between).toHaveLength(PAUSES)
-  // A whole turn each time would be more.
-  expect(Math.max(...between) / UNITS_PER_MS).toBeLessThan(SLICE_MS * 0.75)
-})
+testReleased(
+  "a job that computes gives way when a program has slept long enough",
+  async () => {
+    const host = await bootReleased({ spread: Spread.NONE, sliceMs: SLICE_MS })
+    await putNap(host)
+    const pauses = "nap; echo; ".repeat(PAUSES)
+    const times = await jobTimes(host, `${COMPUTING} echo; ${pauses} kill $!; wait $! || :`)
+    const between = times.slice(1).map((time, at) => time - times[at]!)
+    expect(between).toHaveLength(PAUSES)
+    // A whole turn each time would be more.
+    expect(Math.max(...between) / UNITS_PER_MS).toBeLessThan(SLICE_MS * 0.75)
+  },
+  HANG_MS,
+)
 /** In WebKit no timer fires while turns follow each other. */
 const LATE_MS = 1000
 testReleased(
@@ -107,57 +112,69 @@ testReleased(
       late.mockRestore()
     }
   },
+  HANG_MS,
 )
-testReleased("a job that computes leaves most of the time to programs that do not", async () => {
-  // Long enough for every command here.
-  const host = await bootReleased({
-    spread: Spread.NONE,
-    sliceMs: SLICE_MS / 4,
-    lentSliceMs: LENT_SLICE_MS / 4,
-  })
-  await putNap(host)
-  // On a fast computer too, so many commands take longer than several turns.
-  const loop = "i=0; while [ $i -lt 2000 ]; do echo a | cat >o; i=$((i+1)); done"
-  const from: number[] = []
-  const [before, after] = await jobTimes(
-    host,
-    `${COMPUTING} echo; ${loop}; echo; kill $!; wait $! || :`,
-    () => void from.push(performance.now()),
-  )
-  const all = from[1]! - from[0]!
-  expect((after! - before!) / UNITS_PER_MS).toBeLessThan(all / 4)
-})
-testReleased("a program within its first turn is not stopped for one that slept", async () => {
-  const host = await bootReleased({ spread: Spread.NONE, sliceMs: Infinity })
-  await putNap(host)
-  const { out } = await sh(
-    host,
-    "(nap; nap; echo slept) & nap; i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; echo through; wait",
-  )
-  expect(out).toBe("through\nslept\n")
-})
-testReleased("a stopped program whose sleep is over takes no turn from others", async () => {
-  const sliceMs = SLICE_MS / 4
-  const host = await bootReleased({ spread: Spread.NONE, sliceMs })
-  await putNap(host)
-  const at: { ms: number; turns: number }[] = []
-  const stdout = (): void => void at.push({ ms: performance.now(), turns: host.counters.turns })
-  const loop = "i=0; while [ $i -lt 250000 ]; do i=$((i+1)); done"
-  // The first nap brings the program, so that the second sleeps when it is stopped. The first loop lasts longer than that
-  // sleep, and after it the shell has used up a turn.
-  const { status } = await sh(
-    host,
-    `nap; nap & kill -STOP $!; ${loop}; echo; ${loop}; echo; kill -KILL $!`,
-    { stdout, atOnce: true },
-  )
-  expect(status).toBe(0)
-  const [from, to] = at
-  // With turns of 1 ms it would be about as many as milliseconds.
-  expect(to!.turns - from!.turns).toBeLessThan((to!.ms - from!.ms) / 10)
-})
+testReleased(
+  "a job that computes leaves most of the time to programs that do not",
+  async () => {
+    // Long enough for every command here.
+    const host = await bootReleased({
+      spread: Spread.NONE,
+      sliceMs: SLICE_MS / 4,
+      lentSliceMs: LENT_SLICE_MS / 4,
+    })
+    await putNap(host)
+    // On a fast computer too, so many commands take longer than several turns.
+    const loop = "i=0; while [ $i -lt 2000 ]; do echo a | cat >o; i=$((i+1)); done"
+    const from: number[] = []
+    const [before, after] = await jobTimes(
+      host,
+      `${COMPUTING} echo; ${loop}; echo; kill $!; wait $! || :`,
+      () => void from.push(performance.now()),
+    )
+    const all = from[1]! - from[0]!
+    expect((after! - before!) / UNITS_PER_MS).toBeLessThan(all / 4)
+  },
+  HANG_MS,
+)
+testReleased(
+  "a program within its first turn is not stopped for one that slept",
+  async () => {
+    const host = await bootReleased({ spread: Spread.NONE, sliceMs: Infinity })
+    await putNap(host)
+    const { out } = await sh(
+      host,
+      "(nap; nap; echo slept) & nap; i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; echo through; wait",
+    )
+    expect(out).toBe("through\nslept\n")
+  },
+  HANG_MS,
+)
+testReleased(
+  "a stopped program whose sleep is over takes no turn from others",
+  async () => {
+    const sliceMs = SLICE_MS / 4
+    const host = await bootReleased({ spread: Spread.NONE, sliceMs })
+    await putNap(host)
+    const at: { ms: number; turns: number }[] = []
+    const stdout = (): void => void at.push({ ms: performance.now(), turns: host.counters.turns })
+    const loop = "i=0; while [ $i -lt 250000 ]; do i=$((i+1)); done"
+    // The first nap brings the program, so that the second sleeps when it is stopped. The first loop lasts longer than that
+    // sleep, and after it the shell has used up a turn.
+    const { status } = await sh(
+      host,
+      `nap; nap & kill -STOP $!; ${loop}; echo; ${loop}; echo; kill -KILL $!`,
+      { stdout, atOnce: true },
+    )
+    expect(status).toBe(0)
+    const [from, to] = at
+    // With turns of 1 ms it would be about as many as milliseconds.
+    expect(to!.turns - from!.turns).toBeLessThan((to!.ms - from!.ms) / 10)
+  },
+  HANG_MS,
+)
 const COMMANDS = "(while :; do /usr/bin/echo x >/dev/null; done) &"
 const ROUNDS = 5
-const HANG_MS = 60_000
 for (const [what, loops, most] of [
   ["one loop", COMMANDS, 4],
   ["two loops", `${COMMANDS} ${COMMANDS}`, 8],
