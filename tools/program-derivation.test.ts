@@ -6,6 +6,7 @@ import { brotliDecompressSync, gunzipSync } from "node:zlib"
 import {
   DEFAULT_OPTIMIZER_TIMEOUT_MS,
   MAX_OPTIMIZER_TIMEOUT_MS,
+  ProgramOptimizationLevel,
   stageProgram,
   stripWasmNames,
 } from "./program-build-tools.ts"
@@ -249,6 +250,31 @@ test("the old policy and flags cannot be relabeled as a current derivative", () 
       () => validateProgramDerivation(oldSource, bytes, producer),
       /Optimizer source changed/,
     )
+  })
+})
+
+test("a receipt records the optimization level and only accepts the known ones", () => {
+  symbolFixture((directory, source) => {
+    const output = resolve(directory, "fast.wasm")
+    const options = { optimizationLevel: ProgramOptimizationLevel.Speed }
+    const receipt = stageProgram(source, output, {}, undefined, options)
+    const bytes = readFileSync(output)
+    validateProgramDerivation(receipt, bytes)
+    const [optimization, strip] = receipt.operations
+    assert.ok(optimization && "optimizer" in optimization)
+    const { optimizer } = optimization
+    assert.deepEqual(
+      optimizer.flags.filter((flag) => flag.startsWith("-O")),
+      ["-O3"],
+    )
+    const at = (levels: readonly string[]) => {
+      const flags = optimizer.flags.flatMap((flag) => (flag === "-O3" ? levels : flag))
+      const operations = [{ ...optimization, optimizer: { ...optimizer, flags } }, strip]
+      return () => validateProgramDerivation({ ...receipt, operations }, bytes)
+    }
+    at(["-O3"])()
+    for (const levels of [["-O2"], [], ["-Oz", "-O3"], ["-O3", "-O3"]])
+      assert.throws(at(levels), /Unpinned optimizer policy/, levels.join(" "))
   })
 })
 
