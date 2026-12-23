@@ -63,7 +63,7 @@ static void two(void) {
 }
 
 /* The leader handles SIGHUP while it reads. The handler runs once, and the read still has its bytes. */
-static int hups;
+static volatile sig_atomic_t hups;
 static void on_hup(int signal) { hups++; }
 static void leader_reads(void) {
   setsid();
@@ -71,8 +71,10 @@ static void leader_reads(void) {
   handle(SIGHUP, on_hup, SA_RESTART);
   say("reads");
   say(got(slave));
+  /* The bytes may come before the signal. */
+  for (int waited = 0; !hups && waited < PATIENCE_MS; waited++) rest(1);
   char line[32];
-  snprintf(line, sizeof line, "SIGHUP %d", hups);
+  snprintf(line, sizeof line, "SIGHUP %d", (int)hups);
   say(line);
   hear();
   say(got(slave));

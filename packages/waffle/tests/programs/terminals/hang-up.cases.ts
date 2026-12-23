@@ -36,7 +36,7 @@ const cases: readonly Case[] = [
       "read the end, write EIO",
       "TCGETS EIO, TCSETS EIO, TIOCGWINSZ EIO, TIOCSWINSZ EIO",
       "TIOCGPGRP EIO, TIOCSPGRP ENOTTY, TCFLSH EIO, TCSBRK EIO",
-      "open EIO",
+      "open ENOENT",
       "status 0",
     ),
   },
