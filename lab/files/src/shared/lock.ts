@@ -8,9 +8,9 @@ const ASIDE_SPINS = 2000
 const PARK_MS = 50
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
 
-/** Test builds set this (`browsers.ts`), and under Bun there are only tests. Other builds have none of these looks. */
+/** Only tests set this: `bunfig.toml` for Bun, `checked.ts` for browsers. Without it there are none of these looks, whoever builds this. */
 declare const LOCK_CHECKS: boolean | undefined
-const isChecked = typeof LOCK_CHECKS === "undefined" ? "Bun" in globalThis : LOCK_CHECKS
+const isChecked = typeof LOCK_CHECKS !== "undefined" && LOCK_CHECKS
 
 /** A page found the lock taken, and may not wait for it. It has changed nothing yet, so it can do all of it again later. */
 export class LockTaken extends Error {}
