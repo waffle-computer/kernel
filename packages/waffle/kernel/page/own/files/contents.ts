@@ -168,19 +168,32 @@ export class Contents {
       await this.steps.using(handle, name, async () => {
         const seen = await this.seenWith(handle, name, expected)
         if (!seen) throw failure(StoreErrno.AGAIN, name)
-        if (bytes.length > 0) return this.replace(handle, name, bytes, seen)
-        // A long file loses its pages in steps, and after the first one it is no longer as it was seen. So this comes first.
-        await this.writeRange(
-          handle,
-          name,
-          expected.subarray(0, 1),
-          0,
-          Math.min(1, seen.size),
-          seen,
-        )
-        await this.replace(handle, name, bytes)
+        if (bytes.length < seen.size) await this.shrink(handle, name, bytes, expected, seen)
+        else if (bytes.length > 0) await this.replace(handle, name, bytes, seen)
       })
     })
+  }
+  /**
+   * New contents that are shorter than those `seen`. The cut decides, so what somebody appends after it stays. A long file
+   * loses its pages in steps, and after the first one it is no longer as it was seen. There a write has to decide.
+   */
+  private async shrink(
+    handle: number,
+    name: string,
+    bytes: Uint8Array,
+    old: Uint8Array,
+    seen: StoreStat,
+  ): Promise<void> {
+    const { files, steps } = this
+    const { length } = bytes
+    if (seen.size <= STEP) {
+      const cut = (): number => files.truncate(handle, length)
+      await steps.step(name, this.still(handle, seen, cut))
+      return this.writeRange(handle, name, bytes, 0, length)
+    }
+    if (length > 0) return this.replace(handle, name, bytes, seen)
+    await this.writeRange(handle, name, old, 0, 1, seen)
+    await this.replace(handle, name, bytes)
   }
   private async openToWrite(
     name: string,

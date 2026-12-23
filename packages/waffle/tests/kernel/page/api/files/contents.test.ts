@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, test } from "bun:test"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import { FileSizeLimitError } from "../../../../../vfs/runtime-bridge.ts"
-import { newStat, OpenFlag, ROOT_INO, USER } from "../../../core.ts"
+import { type Files, newStat, OpenFlag, ROOT_INO, USER } from "../../../core.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
 
 const MIB = 1024 * 1024
@@ -186,8 +186,8 @@ test("options that make no sense are refused before anything happens", async () 
     [[], TypeError],
   ]
   for (const [options, kind] of refused)
-    expect(filesystem.writeFile("/work/file", "x", options)).rejects.toBeInstanceOf(kind)
-  expect(filesystem.chmod("/work", 0o10000)).rejects.toBeInstanceOf(RangeError)
+    await expect(filesystem.writeFile("/work/file", "x", options)).rejects.toBeInstanceOf(kind)
+  await expect(filesystem.chmod("/work", 0o10000)).rejects.toBeInstanceOf(RangeError)
   expect(await filesystem.stat("/work/file")).toBeUndefined()
 })
 test("a limit stops a file that is too large before it is read", async () => {
@@ -200,26 +200,31 @@ test("a limit stops a file that is too large before it is read", async () => {
   expect(error).toBeInstanceOf(FileSizeLimitError)
   expect(error).toMatchObject({ path: "/work/file", size: 100, maxBytes: 99 })
   for (const maxBytes of [-1, 0.5, NaN])
-    expect(filesystem.readFile("/work/file", { maxBytes })).rejects.toBeInstanceOf(RangeError)
+    await expect(filesystem.readFile("/work/file", { maxBytes })).rejects.toBeInstanceOf(RangeError)
   expect(await filesystem.readFile("/work/missing", { maxBytes: 0 })).toBeUndefined()
 })
 test("a signal stops a read", async () => {
   const { filesystem } = await start()
   await filesystem.writeFile("/work/file", pattern(MIB))
   const reason = new Error("not needed")
-  expect(filesystem.readFile("/work/file", { signal: AbortSignal.abort(reason) })).rejects.toBe(
-    reason,
-  )
+  await expect(
+    filesystem.readFile("/work/file", { signal: AbortSignal.abort(reason) }),
+  ).rejects.toBe(reason)
   const stop = new AbortController()
   const read = filesystem.readFile("/work/file", { signal: stop.signal })
   stop.abort(reason)
-  expect(read).rejects.toBe(reason)
+  await expect(read).rejects.toBe(reason)
 })
 
 test("files that are made when somebody reads them, devices and programs", async () => {
   const tool = pattern(70_000)
   const { filesystem } = await start({ tool })
   expect(await filesystem.readText("/proc/meminfo")).toStartWith("MemTotal:")
+  const { length } = (await filesystem.readText("/proc/cpuinfo"))!
+  expect((await filesystem.readText("/proc/cpuinfo", { maxBytes: length }))?.length).toBe(length)
+  await expect(
+    filesystem.readFile("/proc/cpuinfo", { maxBytes: length - 1 }),
+  ).rejects.toBeInstanceOf(FileSizeLimitError)
   expect(await filesystem.readFile("/dev/null")).toEqual(new Uint8Array(0))
   expect(await filesystem.readFile("/dev/zero")).toEqual(new Uint8Array(0))
   expect(await errnoOf(filesystem.writeFile("/dev/null", "x"))).toBe(Errno.ENOTSUP)
@@ -309,6 +314,34 @@ test("a program that writes between the look and the change is not overwritten",
   Object.assign(files, { read })
   expect(await filesystem.readText("/work/file")).toBe("own")
 })
+test("what a program appends right after a conditional change stays", async () => {
+  const { filesystem, files, others } = await start()
+  const { write, truncate } = {
+    write: files.write.bind(files),
+    truncate: files.truncate.bind(files),
+  }
+  let isAppended = false
+  // Right after the first step that changes the file.
+  const append = (result: number): number => {
+    if (isAppended) return result
+    isAppended = true
+    const own = others.open(ROOT_INO, "/work/log", OpenFlag.WRITE, 0)
+    others.write(own, bytesOf("own"), -1)
+    others.close(own)
+    return result
+  }
+  for (const text of ["", "12"]) {
+    await filesystem.writeFile("/work/log", "12345")
+    isAppended = false
+    Object.assign(files, {
+      write: (...given: Parameters<Files["write"]>) => append(write(...given)),
+      truncate: (...given: Parameters<Files["truncate"]>) => append(truncate(...given)),
+    })
+    await filesystem.writeFile("/work/log", text, { ifContent: bytesOf("12345") })
+    Object.assign(files, { write, truncate })
+    expect(await filesystem.readText("/work/log")).toBe(`${text}own`)
+  }
+})
 test("a file goes away only when it has the expected contents", async () => {
   const { filesystem, files } = await start()
   await filesystem.writeFile("/work/file", "one")
@@ -322,5 +355,5 @@ test("a file goes away only when it has the expected contents", async () => {
   expect(await remove("/work/file", "one")).toBe(true)
   expect(await filesystem.lookup("/work/file")).toBeUndefined()
   const wrong = { ifContent: "one" } as unknown as { ifContent: Uint8Array }
-  expect(filesystem.remove("/work/link", wrong)).rejects.toBeInstanceOf(TypeError)
+  await expect(filesystem.remove("/work/link", wrong)).rejects.toBeInstanceOf(TypeError)
 })
