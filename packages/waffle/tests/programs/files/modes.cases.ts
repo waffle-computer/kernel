@@ -397,7 +397,7 @@ const cases: readonly ScriptCase[] = [
   {
     name: "a path begins in one folder while another thread goes elsewhere",
     script: "shared-by-threads moving",
-    out: lines("whole paths 200 of 200, relative ones wrong 0, both folders seen 1"),
+    out: lines("wrong with whole paths 0, with relative ones 0, both folders seen 1"),
   },
 ]
 export default cases
