@@ -1,0 +1,116 @@
+/** Threads that use a number while another one puts something else there. Every line is what Linux prints. */
+import { type Case, lines } from "../case.ts"
+
+const cases: readonly Case[] = [
+  {
+    name: "a number that always has a file is never found closed",
+    script: "swaps files",
+    out: lines(
+      "dup: wrong 0",
+      "F_DUPFD_CLOEXEC: wrong 0",
+      "dup2: wrong 0",
+      "F_SETFD: wrong 0",
+      "F_SETFL: wrong 0",
+      "F_GETFL: wrong 0",
+      "fstat: wrong 0",
+      "lseek: wrong 0",
+      "pread: wrong 0",
+      "poll: wrong 0",
+      "write: wrong 0",
+      "each byte is there once: 1",
+      "no descriptor is left over: 1",
+    ),
+  },
+  {
+    name: "what is made in a folder that changes is made once",
+    script: "swaps folders",
+    out: lines(
+      "openat: wrong 0",
+      "openat with O_EXCL: wrong 0",
+      "each file is there once: 1",
+      "mkdirat: wrong 0",
+      "each folder is there once: 1",
+      "no descriptor is left over: 1",
+    ),
+  },
+  {
+    name: "two threads never get the same number",
+    script: "swaps own-numbers",
+    out: lines("mistakes: 0 and 0", "no descriptor is left over: 1"),
+  },
+  {
+    name: "a write after the change has the position and flags of the new file",
+    script: "replaced first-write",
+    out: lines(
+      "the other thread writes: ok",
+      "the other thread writes: ok",
+      "the other thread writes: ok",
+      "a: 1aaa",
+      "b: bb2b3",
+      "the other thread writes: EBADF",
+    ),
+  },
+  {
+    name: "another thread sees the terminal that is there now",
+    script: "replaced terminals",
+    out: lines(
+      "two terminals 1, the other thread sees the first: 1",
+      "after dup2 the second: 1",
+      "after close: EBADF",
+    ),
+  },
+  {
+    name: "another thread sends through the socket that is there now",
+    script: "replaced sockets",
+    out: lines(
+      "a socket of the other thread works here: h",
+      "the other thread sends: ok",
+      "the first gets 1",
+      "the other thread sends: ok",
+      "the second gets 2, the first nothing: 1",
+      "the other thread sends: EBADF",
+    ),
+  },
+  {
+    name: "a read that waits keeps its eventfd",
+    script: "replaced waiting-read",
+    out: lines(
+      "a read of an eventfd stays with the old one: 1",
+      "the next read gets 777",
+      "a write goes to the new one, once: 5",
+    ),
+  },
+  {
+    name: "`poll` keeps the pipe that it began with",
+    script: "replaced waiting-poll",
+    out: lines("poll stays with the old one: 1", "the number has the new pipe: 2"),
+  },
+  {
+    name: "`epoll` knows the file and not the number",
+    script: "replaced epoll-member",
+    out: lines(
+      "a byte for the new pipe doesn't wake it: 1",
+      "one for the old pipe does: 1, for 1",
+      "a change for the number: ENOENT",
+      "its removal: ENOENT",
+      "adding it: ok",
+      "then the new pipe is there: 1, for 3",
+    ),
+  },
+  {
+    name: "`epoll_wait` keeps the one that it began with",
+    script: "replaced epoll-itself",
+    out: lines("epoll_wait stays with the old one: 1", "the next wait asks the new one: 1, for 2"),
+  },
+  {
+    name: "a thread uses the path-only descriptors of another",
+    script: "replaced path-only",
+    out: lines(
+      "the other thread opens in the folder: inner",
+      "and makes a folder there: ok",
+      "the link: ok",
+      "it leads to target",
+    ),
+  },
+]
+export default cases
