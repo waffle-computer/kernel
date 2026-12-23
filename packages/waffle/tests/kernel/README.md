@@ -16,7 +16,9 @@ bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one en
 - Without arguments the command lists all suites, with their engines.
 - It prints what was wrong and what was expected. It ends with 0 only if everything was right.
 
-It needs the WASI SDK as the program builds do (`WASI_SDK_PATH`), `bwrap` for `linux`, and Playwright's browsers. Programs of the pinned release are downloaded once.
+It needs the WASI SDK as the program builds do (`WASI_SDK_PATH`), `bwrap` for `linux`, and Playwright's browsers. Programs of the pinned release are downloaded once, so the first run needs the network.
+
+Some suites test what today's C library can't ask for, such as `vfork`. They leave those cases out and say so, unless `WAFFLE_TEST_NEW_LIBRARY` names a folder with `programs-all/` and `sysroot/` of the new one.
 
 ## A new case
 
@@ -58,6 +60,7 @@ export default cases
 
 - Every case begins with an empty `/work` and an empty `/tmp`, as an ordinary user.
 - Print facts, not times, process numbers or addresses.
+- In Bun the new kernel has one thread. Cases with threads run on it only in browsers. The runner sees that by the headers of a C program. For another program, such as Python, say `threads: true`.
 - One program may check many small things and print a line for each. That is faster than many programs.
 - All fields are in `tests/programs/case.ts`.
 
