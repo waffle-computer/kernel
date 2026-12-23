@@ -92,8 +92,8 @@ const gates = new Map<string, WebAssembly.Module>()
 type Call = (a: number, b: number, c: number, d: number, e: number) => number
 /**
  * In front of a waiting import: `plain` is called first. Only when it answers `SLOW` does `keep` get the same arguments, and
- * the result is that of `wait`, which has none. Every call goes through `plain`, so nothing for the wait belongs into it: an
- * engine makes the function slower for it, also in calls that never wait.
+ * the result is that of `wait`, which has none. `keep` is a function of its own because every call goes through `plain`: with an
+ * inner function there that keeps the arguments, small reads took 2% longer in Firefox, though they never wait.
  */
 export function gate(
   signature: string,
