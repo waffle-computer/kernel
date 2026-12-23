@@ -35,7 +35,7 @@ export const USAGE = `Usage: bun tests/kernel/run.ts SUITE ENGINE [KERNEL] [CASE
   SUITE    one of the suites below, several with commas, or all.
            change is those that CI runs on every change, night the others
   ENGINE   linux, bun, chromium, firefox, webkit, safari, several with commas, or browsers
-  KERNEL   new (when nothing is said), today, or both
+  KERNEL   new (when nothing is said), today for the one before it, or both
   CASE     words from the names of the wanted cases
   --times  runs all of it so often, each time in new browsers
 

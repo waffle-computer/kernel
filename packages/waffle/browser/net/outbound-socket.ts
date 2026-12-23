@@ -1,13 +1,10 @@
-import { Kind, AGAIN, MAX_RECORD, type NetError, type PeerAddr } from "./protocol.js"
+import { AGAIN, MAX_RECORD, type NetError, type PeerAddr } from "./protocol.js"
 import { TCP_PIPE, TCP_RESET } from "./tcp-status.js"
 import { isPeerAddr } from "./address.js"
-import { IpFamily, OutboundState, SocketState } from "./net-constants.js"
+import { IpFamily, OutboundState } from "./net-constants.js"
 import type { NetConnect, NetOutboundStream, NetOutboundTarget } from "./outbound.js"
-import type { RingWriter } from "./ring.js"
 
 const WINDOW = 1 << 20
-const encoder = new TextEncoder()
-const json = (value: unknown) => encoder.encode(JSON.stringify(value))
 const ignore = () => {}
 
 type OpenStream = {
@@ -16,13 +13,13 @@ type OpenStream = {
   finishWrite?: Promise<void>
 }
 type State =
-  | { kind: typeof SocketState.Connecting }
+  | { kind: typeof OutboundState.Connecting }
   | {
       kind: typeof OutboundState.Opening | typeof OutboundState.Open | typeof OutboundState.Closing
       io: OpenStream
     }
   | { kind: typeof OutboundState.Failed }
-  | { kind: typeof SocketState.Closed }
+  | { kind: typeof OutboundState.Closed }
 
 /** Sink receiving lifecycle and byte events from a Page-owned `OutboundSocket`. */
 export interface OutboundSink {
@@ -35,20 +32,9 @@ export interface OutboundSink {
   error(error: NetError): void | Promise<void>
 }
 
-/** Ring-backed `OutboundSink` adapter for `NetHelper` sockets. */
-export function ringOutboundSink(id: number, ring: RingWriter): OutboundSink {
-  return {
-    open: (local, peer) => ring.write(id, Kind.Open, json({ local, peer })),
-    data: (bytes) => ring.write(id, Kind.Data, bytes),
-    end: () => ring.write(id, Kind.End),
-    writable: () => ring.write(id, Kind.Writable),
-    error: (failure) => ring.write(id, Kind.Error, json(failure)),
-  }
-}
-
 /** Page-owned Web Streams adapter. Credit counts bytes until the consumer reads or the sink settles. */
 export class OutboundSocket {
-  private state: State = { kind: SocketState.Connecting }
+  private state: State = { kind: OutboundState.Connecting }
   private readonly controller = new AbortController()
   private inbound = 0
   private wake: (() => void) | undefined
@@ -74,11 +60,11 @@ export class OutboundSocket {
   private async open(connect: NetConnect): Promise<void> {
     // Publish the synchronous pending reply before invoking page code.
     await Promise.resolve()
-    if (this.state.kind !== SocketState.Connecting) return
+    if (this.state.kind !== OutboundState.Connecting) return
     const names = this.names?.()
     const target = Object.freeze({ ...this.target, ...(names ? { names } : {}) })
     const stream = await connect(target, this.controller.signal)
-    if (this.state.kind !== SocketState.Connecting) {
+    if (this.state.kind !== OutboundState.Connecting) {
       resetStream(stream)
       return
     }
@@ -152,7 +138,8 @@ export class OutboundSocket {
 
   write(bytes: Uint8Array): number {
     const state = this.state
-    if (state.kind === SocketState.Connecting || state.kind === OutboundState.Opening) return AGAIN
+    if (state.kind === OutboundState.Connecting || state.kind === OutboundState.Opening)
+      return AGAIN
     if (state.kind === OutboundState.Failed) return TCP_RESET
     if (state.kind !== OutboundState.Open || this.writeEnded) return TCP_PIPE
     const count = Math.min(bytes.length, WINDOW - this.queued)
@@ -194,9 +181,9 @@ export class OutboundSocket {
   /** Guest close drains accepted writes without aborting an established connector. */
   close(): void {
     const state = this.state
-    if (state.kind === SocketState.Closed || state.kind === OutboundState.Closing) return
+    if (state.kind === OutboundState.Closed || state.kind === OutboundState.Closing) return
     if (
-      state.kind === SocketState.Connecting ||
+      state.kind === OutboundState.Connecting ||
       state.kind === OutboundState.Opening ||
       state.kind === OutboundState.Failed
     )
@@ -210,20 +197,20 @@ export class OutboundSocket {
   private async drainClose(io: OpenStream): Promise<void> {
     await Promise.allSettled([this.finishWrite(io), io.reader.cancel()])
     if (this.state.kind !== OutboundState.Closing) return
-    this.state = { kind: SocketState.Closed }
+    this.state = { kind: OutboundState.Closed }
     this.release()
   }
 
   /** Worker exit resets immediately, including a guest close still draining. */
   reset(): void {
-    if (this.state.kind === SocketState.Closed) return
+    if (this.state.kind === OutboundState.Closed) return
     this.stopIO()
     this.release()
   }
 
   private stopIO(): void {
     const state = this.state
-    this.state = { kind: SocketState.Closed }
+    this.state = { kind: OutboundState.Closed }
     this.wakeReader()
     this.controller.abort()
     if (
@@ -244,7 +231,7 @@ export class OutboundSocket {
 
   private fail(error: unknown): void {
     if (
-      this.state.kind === SocketState.Closed ||
+      this.state.kind === OutboundState.Closed ||
       this.state.kind === OutboundState.Closing ||
       this.state.kind === OutboundState.Failed
     )

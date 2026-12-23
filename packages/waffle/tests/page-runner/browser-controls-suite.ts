@@ -10,11 +10,10 @@ import {
 import { peerControl, peerControlModes } from "./peer-controls.js"
 import { buildFrameworkBootstrap } from "../../build.js"
 import { frameworkDOMControl, frameworkControlModes } from "./framework-dom-controls.js"
-import { hostStorageControl, hostStorageControlModes } from "./host-storage-controls.js"
 import { hostControl, hostControlModes } from "./host-drive-controls.js"
 import { consumerControl, consumerControlModes } from "./consumer-controls.js"
 import { storagePolicy } from "../../testing/page-runner/storage-policy.js"
-import { commandControl, commandControlModes, storagePageLabelControl } from "./command-controls.js"
+import { storagePageLabelControl } from "./storage-label-controls.js"
 import { mkdir, mkdtemp, realpath, rm, stat } from "node:fs/promises"
 import { join, resolve, isAbsolute } from "node:path"
 import { Collector } from "../../testing/page-runner/collector.js"
@@ -85,11 +84,11 @@ async function reporterControl(
   const result = await runStorage((scratch) => new PlaywrightDriver(engine, scratch), {
     resultPath: join(root, `${mode}.json`),
     scratchRoot: defaultScratchRoot(RUNNER_TMP_PREFIX),
-    filter: "OPFS diskfs commit survives",
+    filter: "OPFS a saved file",
     assets: {
       "/page.js": page,
       "/worker.js": `(${(mode === "aggregate-error" ? storageWorker : hangWorker).toString()})();`,
-      "/storage-browser.js":
+      "/storage-cases.js":
         mode === "aggregate-error"
           ? await browserBundle(join(import.meta.dir, "aggregate-error-fixture.ts"))
           : "",
@@ -301,7 +300,6 @@ const slowControlPriority = new Map<string, number>(
     "worker-timeout",
     "peer-inactive-heartbeat",
     "worker-capability-verification-slow-native-close",
-    "host-storage-exhausted",
     "host-final-ack",
     "peer-ack-lost",
     "page-unresponsive",
@@ -415,10 +413,7 @@ function collectEngineControls(engine: string, root: string): ControlTask[] {
   if (engine !== "webkit")
     for (const mode of heldGuardModes)
       add(`key-press-held-guard-${mode}`, () => keyPressHeldGuardControl(engine, mode, root))
-  if (engine === "firefox") {
-    add("host-storage-pass", () => hostStorageControl(engine, "pass", root))
-    return tasks
-  }
+  if (engine === "firefox") return tasks
   for (const mode of fixtureControlModes)
     add(`fixture-capability-${mode}`, () => fixtureCapabilityControl(engine, mode, root))
   const workerModes =
@@ -430,14 +425,10 @@ function collectEngineControls(engine: string, root: string): ControlTask[] {
   for (const mode of frameworkControlModes)
     add(`framework-${mode}`, () => frameworkDOMControl(engine, mode, root), "framework")
   for (const mode of modes) add(mode, () => reporterControl(engine, mode, root))
-  for (const mode of commandControlModes)
-    add(`command-${mode}`, () => commandControl(engine, mode, root))
   for (const mode of consumerControlModes)
     add(`consumer-${mode}`, () => consumerControl(engine, mode, root))
   for (const mode of peerControlModes) add(mode, () => peerControl(engine, mode, root))
   for (const mode of hostControlModes) add(`host-${mode}`, () => hostControl(engine, mode, root))
-  for (const mode of hostStorageControlModes)
-    add(`host-storage-${mode}`, () => hostStorageControl(engine, mode, root))
   for (const label of ["wrong", "missing"] as const)
     add(`production-storage-${label}-label`, () => storagePageLabelControl(engine, label, root))
   add("canonical-ownership", () => malformedAllocationControl(engine, root))

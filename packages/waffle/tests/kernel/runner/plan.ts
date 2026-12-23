@@ -20,9 +20,10 @@ export interface Plan {
 export const planned = {
   site: (folder: string, site: string): string => `${folder}/sites/${site}`,
   /** Compiled programs. */
-  programs: (folder: string): string => `${folder}/programs`,
+  programs: (folder: string, kernel: Kernel): string => `${folder}/programs-${kernel}`,
   /** Lists of all programs that a suite has. */
-  lists: (folder: string, suite: string): string => `${folder}/lists/${suite}`,
+  lists: (folder: string, kernel: Kernel, suite: string): string =>
+    `${folder}/lists-${kernel}/${suite}`,
   linux: (folder: string): string => `${folder}/linux`,
 }
 
