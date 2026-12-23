@@ -4,26 +4,9 @@ import { admission } from "../worker/admission-office.ts"
 import { companion } from "../worker/companion.ts"
 import { compile } from "../worker/compile.ts"
 import { join, Refusal, type WorkerSetup } from "../worker/join.ts"
-import type { Compiled } from "../worker/program.ts"
 import { SystemImage } from "../late/system-image.ts"
-import type { FromWorker } from "../worker/worker.ts"
 import { LaneHost } from "./lane-host.ts"
-import type { RunnerInit } from "./runner.ts"
-
-export interface LaneSetup {
-  /** How many Workers wait for a program. */
-  readonly spare: number
-  readonly spins?: number
-}
-export type ToLaneWorker =
-  | { readonly setup: WorkerSetup; readonly lanes: LaneSetup }
-  | { readonly compiled: Compiled }
-  | { readonly shared: unknown }
-  | { readonly lost: number }
-export type FromLaneWorker =
-  | FromWorker
-  | { readonly wanted: number; readonly init: RunnerInit }
-  | { readonly spent: number }
+import type { FromLaneWorker, LaneSetup, ToLaneWorker } from "./messages.ts"
 
 const post = (message: FromLaneWorker, moved: Transferable[] = []): void =>
   postMessage(message, moved)

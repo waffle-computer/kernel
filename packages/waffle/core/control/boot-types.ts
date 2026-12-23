@@ -21,13 +21,3 @@ export const BootOutcomeKind = Object.freeze({
   STOPPED: "stopped",
 } as const)
 export type BootOutcomeKind = (typeof BootOutcomeKind)[keyof typeof BootOutcomeKind]
-
-/** Map a signed or unsigned 32-bit `reboot(2)` command to its canonical `PowerAction`. */
-export function powerActionForRebootCommand(cmd: number): PowerAction | undefined {
-  if (!Number.isInteger(cmd)) return undefined
-  const unsigned = cmd >>> 0
-  if (unsigned === RebootCommand.AUTOBOOT) return PowerAction.Reboot
-  if (unsigned === RebootCommand.POWER_OFF) return PowerAction.PowerOff
-  if (unsigned === RebootCommand.HALT_SYSTEM) return PowerAction.Halt
-  return undefined
-}

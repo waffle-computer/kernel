@@ -1,4 +1,4 @@
-import type { FromAdmission, ToAdmission } from "./admission-worker.ts"
+import type { FromAdmission, ToAdmission } from "./messages.ts"
 import type { Admission } from "./compile.ts"
 import type { Prepared } from "./first-memory.ts"
 

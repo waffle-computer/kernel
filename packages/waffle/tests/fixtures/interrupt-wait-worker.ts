@@ -1,13 +1,13 @@
 import { parentPort, workerData } from "node:worker_threads"
 import { createSupervisedWaitImports } from "../../interrupt/wait.js"
 import { terminalInterrupt } from "../../interrupt/check.js"
-import { claimOutcome, type OutcomeWord } from "../../proc/outcome.js"
+import { claimOutcome } from "./plain-outcome.js"
 
 export interface WaitWorkerInput {
   bytes: Uint8Array<ArrayBuffer>
   memory: WebAssembly.Memory
   registration: Int32Array
-  outcome: OutcomeWord
+  outcome: BigInt64Array
   gate: Int32Array
   address: number
   expected: number | bigint

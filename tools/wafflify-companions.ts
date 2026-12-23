@@ -11,6 +11,11 @@ import assert from "node:assert/strict"
 import { InterruptProfile } from "../packages/waffle/core/interrupt-profile.ts"
 import { loadWafflify } from "../packages/waffle/interrupt/wafflify-prepare.ts"
 import { loadWafflifyCompanion } from "../packages/waffle/interrupt/wafflify.ts"
+import {
+  fetchPinnedCatalog,
+  fetchVerifiedArtifact,
+  findRequiredProgram,
+} from "./program-release.ts"
 import { wafflifyExecutable } from "./program-wafflify.ts"
 import {
   CompanionCheck,
@@ -52,9 +57,6 @@ async function compareTests(check: CompanionCheck, directory: string): Promise<v
 }
 
 async function comparePrograms(check: CompanionCheck): Promise<void> {
-  // It imports the whole runtime, which the job that compares the tests' programs has no use for.
-  const release = await import("./program-release-smoke.ts")
-  const { fetchPinnedCatalog, fetchVerifiedArtifact, findRequiredProgram } = release
   const catalog = await fetchPinnedCatalog()
   const targets = [
     { family: "dash", id: "dash", changes: DASH_CHANGES },

@@ -1,34 +1,22 @@
-import { resolve } from "node:path"
 import ts from "typescript-api"
 import { createNativeReferences } from "./private-authority-references.ts"
 
 /** Function.prototype methods that invoke their receiver, so `postMessage.call(...)` is a send. */
 const reflectiveInvocationNames: ReadonlySet<string> = new Set(["call", "apply"])
 const portTypes = ["MessagePort", "Worker", "DedicatedWorkerGlobalScope"]
-const hostTypes = [["browser/worker.ts", "RuntimeWorkerHost"]] as const
 
-function resolveReceiverTypes(
-  program: ts.Program,
-  checker: ts.TypeChecker,
-  root: string,
-): ts.Type[] {
+function resolveReceiverTypes(checker: ts.TypeChecker): ts.Type[] {
   const types: ts.Type[] = []
   for (const name of portTypes) {
     const symbol = checker.resolveName(name, undefined, ts.SymbolFlags.Type, false)
     if (symbol) types.push(checker.getDeclaredTypeOfSymbol(symbol))
   }
-  for (const [path, name] of hostTypes) {
-    const source = program.getSourceFile(resolve(root, path))
-    const module = source && checker.getSymbolAtLocation(source)
-    const symbol = module && checker.getExportsOfModule(module).find((entry) => entry.name === name)
-    if (symbol) types.push(checker.getDeclaredTypeOfSymbol(symbol))
-  }
   return types
 }
 
-export function createTransportCheck(program: ts.Program, checker: ts.TypeChecker, root: string) {
+export function createTransportCheck(checker: ts.TypeChecker, root: string) {
   const references = createNativeReferences(checker, root)
-  const receiverTypes = resolveReceiverTypes(program, checker, root)
+  const receiverTypes = resolveReceiverTypes(checker)
 
   function isLiveReference(
     expression: ts.Node,

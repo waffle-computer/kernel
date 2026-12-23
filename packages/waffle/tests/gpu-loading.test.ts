@@ -7,9 +7,6 @@ setDefaultTimeout(SUBPROCESS_TEST_MS)
 
 for (const entry of [
   "runtime.ts",
-  "core/index.ts",
-  "vfs/index.ts",
-  "proc/index.ts",
   "browser/display/owner.ts",
   "browser/display/service-worker.ts",
 ]) {
@@ -45,7 +42,11 @@ for (const entry of [
       ).toEqual([])
   })
 }
-for (const entry of ["browser/worker.ts", "browser/gpu/guest.ts", "browser/display/guest.ts"]) {
+for (const entry of [
+  "kernel/worker/worker.ts",
+  "browser/gpu/guest.ts",
+  "browser/display/guest.ts",
+]) {
   test(`${entry} never reaches the page display owner or GPU service, including dynamic imports`, async () => {
     const result = await Bun.build({
       entrypoints: [fileURLToPath(new URL(`../${entry}`, import.meta.url))],

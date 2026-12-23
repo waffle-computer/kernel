@@ -4,6 +4,7 @@ import { boot } from "../check.ts"
 import { testPrograms } from "../program-tests.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { P, brokenRules } from "../core.ts"
+import { spareMemory } from "../../../kernel/worker/program.ts"
 import type { MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
@@ -108,18 +109,35 @@ testPrograms(
   60_000,
 )
 
+/** A shell with 16 MiB that forks three times. */
+const FORKS =
+  "y=0123456789abcdef; for i in $(seq 20); do y=$y$y; done; for i in 1 2 3; do x=$(echo $i); done; echo $x ${#y}"
 testPrograms(
   "what a large program that forks leaves for its next fork counts, and goes when others need room",
   async () => {
+    // All hosts of a process share the buffer that is left. One that has rested drops it, also when another host has it.
+    const older = await withPrograms({})
+    await sh(older, FORKS)
     const host = await withPrograms({})
+    expect(older.kernel.memoryHeld()).toBe(older.slots.held)
+
     const { kernel, slots } = host
-    const { out } = await sh(
-      host,
-      "y=0123456789abcdef; for i in $(seq 20); do y=$y$y; done; for i in 1 2 3; do x=$(echo $i); done; echo $x ${#y}",
-    )
-    expect(out).toBe("3 16777216\n")
-    expect(kernel.memoryHeld()).toBeGreaterThan(slots.held)
+    const { counts } = spareMemory
+    let [left, most] = [0, 0]
+    spareMemory.counts = (pages) => {
+      counts(pages)
+      left += pages
+      most = Math.max(most, left)
+    }
+    expect((await sh(host, FORKS)).out).toBe("3 16777216\n")
+    expect(most).toBeGreaterThan(0)
+    expect(kernel.memoryHeld()).toBe(slots.held + left)
+    older.slots.rest()
+    expect([left, kernel.memoryHeld()]).toEqual([0, slots.held])
+
+    await sh(host, FORKS)
     slots.makeRoom()
+    expect([left, kernel.memoryHeld()]).toEqual([0, 0])
     isRight(host)
   },
   60_000,
