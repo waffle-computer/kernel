@@ -5,6 +5,8 @@ import { SEGMENT, writeAll } from "./space.ts"
 
 /** "WaffleFS" as it stands in the file. */
 const MAGIC = [0x6666_6157, 0x5346_656c] as const
+/** What the first one, two or three bytes of a word are, as the file has them. */
+const BEGINNINGS = [0xff, 0xffff, 0xff_ffff] as const
 const VERSION = 3
 /** The same in every version. */
 const SUM_SEED = 1
@@ -129,8 +131,16 @@ function isBlank(file: DiskFile, segment: number): boolean {
   const words = new Int32Array(SEGMENT / 4)
   file.read(new Uint8Array(words.buffer), { at: segment * SEGMENT })
   const record = words.subarray(PAGE / 4, PAGE / 4 + ROOT_WORDS)
-  if (segment === 0 && words[PAGE / 4] === MAGIC[0]) record.fill(0)
+  if (segment === 0 && isBegun(record)) record.fill(0)
   return words.every((word) => word === 0)
+}
+
+/** Part of a record of ours, perhaps no more than the first letters of its name: a browser can stop after any byte. */
+function isBegun(record: Int32Array): boolean {
+  const [name] = MAGIC
+  if (record[0] === name) return true
+  const isCut = BEGINNINGS.some((bits) => record[0] === (name & bits))
+  return isCut && record.subarray(1).every((word) => word === 0)
 }
 
 /** Do two records lead to the same tree and the same place in the log? */

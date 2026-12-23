@@ -165,6 +165,35 @@ test.each(COMMITS)(
   },
 )
 
+/** The file without its older root record, and with only so many bytes of the one in the second place. */
+function cutRecord(from: MemoryFile, bytes: number): MemoryFile {
+  const file = new MemoryFile(from)
+  file.write(new Uint8Array(PAGE), { at: 0 })
+  file.write(from.bytesAt(PAGE, bytes), { at: PAGE })
+  file.write(new Uint8Array(PAGE - bytes), { at: PAGE + bytes })
+  return file
+}
+
+test("a new volume opens when its very first record was cut after any byte, and one with something in it stays as it is", () => {
+  const first = new MemoryFile()
+  volume(first).disk.save()
+  expect(readRoots(first).length).toBe(1)
+  const used = new MemoryFile(first)
+  const { store } = volume(used)
+  put(store, "/a", 1)
+  expect(store.sync()).toBe(0)
+  for (let bytes = 1; bytes < ROOT_BYTES; bytes++) {
+    const file = cutRecord(first, bytes)
+    const { store } = volume(file)
+    put(store, "/b", 2)
+    expect([bytes, store.sync(), valueOf(volume(file).store, "/b")]).toEqual([bytes, 0, 2])
+    const damaged = cutRecord(used, bytes)
+    const before = damaged.bytesAt(0, damaged.getSize())
+    expect(() => volume(damaged)).toThrow()
+    expect(damaged.bytesAt(0, damaged.getSize())).toEqual(before)
+  }
+})
+
 test("a record that was torn is written again in its own place, however many flushes have come since", () => {
   const file = new MemoryFile()
   file.truncate(PLACES)
