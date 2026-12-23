@@ -18,6 +18,7 @@ import {
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../../store/memory-file.ts"
 import { System } from "../../../kernel/page/system.ts"
+import { mountedDisk } from "./disk/quiet-worker.ts"
 
 test.each([0, Errno.NOSPC])(
   "a system that is given up says whether its last changes were saved. The last save answers %p",
@@ -38,6 +39,7 @@ test.each([0, Errno.NOSPC])(
       kernel: new Kernel(memory, at, PAGE_OWNER),
       files,
       options: { volume: "one" },
+      own: await mountedDisk(),
       undertaker: {},
       remotes: new Map(),
       pending: { stop: () => {} },

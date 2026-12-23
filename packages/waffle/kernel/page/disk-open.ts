@@ -1,0 +1,184 @@
+/** How the disk Worker comes by its volume while somebody else may still have it: first the lock, then the file. */
+import {
+  type Directory,
+  type DiskFile,
+  type SiteStorage,
+  VolumeFile,
+} from "../../store/disk/disk-file.ts"
+import { holdVolume } from "../../store/disk/disk-watch.ts"
+import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
+import { VfsErrorCode as Code } from "../../vfs/shared/error-code.ts"
+import { RuntimeStartupStage as Stage } from "../../vfs/shared/startup-stage.ts"
+import { Busy, type Patience, type TellStage } from "./disk-messages.ts"
+import { DiskRefusal, detailOf } from "./disk-trouble.ts"
+
+const HANDOFF_LOOK_MS = 20
+/** What browsers say of a file that another handle has open. WebKit has only the second one for that. */
+const HELD: readonly string[] = ["NoModificationAllowedError", "InvalidStateError"]
+/** The browser knows the site's folder, but not what is in it. */
+const RESTART = "InvalidStateError"
+const nameOf = (error: unknown): string => String((error as Partial<Error> | undefined)?.name)
+
+/** How to ask for the volume's lock. A test plays the browser. */
+export interface VolumeLock {
+  /** Until this Worker has it. The signal ends the wait. */
+  take(signal: AbortSignal): Promise<GiveBack>
+  /** Something that the browser answers after it has given out what was free. */
+  answered(): Promise<unknown>
+}
+/** The browser answers questions about locks in their order. So nobody else has the lock, or this comes first. */
+export const lockOf = (name: string): VolumeLock => ({
+  take: (signal) => holdVolume(name, signal),
+  answered: () => isTaken(navigator.locks, `asked-${crypto.randomUUID()}`),
+})
+
+/** Waits for the volume as long as `patience` says. */
+export async function takeVolume(
+  lock: VolumeLock,
+  { onBusy, reloadGraceMs }: Omit<Patience, "handoffTimeoutMs">,
+  tellStage: TellStage,
+): Promise<GiveBack> {
+  const late = new AbortController()
+  const taking = lock.take(late.signal)
+  // It counts once it is waited for.
+  taking.catch(() => {})
+  const isFree = await Promise.race([taking.then(() => true), lock.answered().then(() => false)])
+  if (isFree) return taking
+  if (onBusy === Busy.Wait || reloadGraceMs > 0) tellStage(Stage.LockWaiting)
+  if (onBusy === Busy.Wait) return taking
+  const timer = setTimeout(() => late.abort(), reloadGraceMs)
+  try {
+    return await taking
+  } catch (error) {
+    if (!late.signal.aborted) throw error
+    throw new DiskRefusal({
+      code: Code.WorkspaceBusy,
+      message: "Workspace is open in another owner",
+    })
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+interface Entry {
+  createSyncAccessHandle(): Promise<DiskFile>
+}
+/**
+ * The site's storage for a volume whose last owner may be ending just now. A browser frees that one's file a moment after its
+ * lock, so whoever opens the file tries again for a while.
+ */
+export class HandoffStorage implements SiteStorage {
+  /** Rejects when the file stays taken for too long. `VolumeFile` itself would go on trying. */
+  readonly refused: Promise<never>
+  private refuse!: (error: DiskRefusal) => void
+  private isStarting = true
+  private isTold = false
+  constructor(
+    private readonly storage: SiteStorage,
+    private readonly limitMs: number,
+    private readonly tellStage: TellStage,
+  ) {
+    this.refused = new Promise((_, reject) => (this.refuse = reject))
+    this.refused.catch(() => {})
+  }
+  async getDirectory(): Promise<HandoffDirectory> {
+    return new HandoffDirectory(await this.storage.getDirectory(), this)
+  }
+  /** From now on a file that stays taken is an error like any other. */
+  started(): void {
+    this.isStarting = false
+  }
+  async open(entry: Entry, file: string): Promise<DiskFile> {
+    const end = performance.now() + this.limitMs
+    for (;;) {
+      try {
+        return await entry.createSyncAccessHandle()
+      } catch (error) {
+        if (!HELD.includes(nameOf(error))) throw error
+        if (performance.now() >= end) return this.giveUp(error, file)
+        this.tellOnce(error, file)
+      }
+      await new Promise((resolve) => setTimeout(resolve, HANDOFF_LOOK_MS))
+    }
+  }
+  private tellOnce(error: unknown, file: string): void {
+    if (this.isTold) return
+    this.isTold = true
+    this.tellStage(Stage.StorageHandoff, detailOf(error, file))
+  }
+  private giveUp(error: unknown, file: string): Promise<never> {
+    if (!this.isStarting) throw error
+    const detail = detailOf(error, file)
+    this.refuse(
+      new DiskRefusal({
+        code: Code.StorageHandoffTimeout,
+        message: `OPFS file ${file} is still held by another handle after the handoff budget (${detail.name}: ${detail.message})`,
+        detail,
+      }),
+    )
+    return new Promise(() => {})
+  }
+}
+class HandoffDirectory implements Directory {
+  constructor(
+    private readonly directory: Directory,
+    private readonly storage: HandoffStorage,
+  ) {}
+  isSameEntry(other: Directory): Promise<boolean> {
+    return this.directory.isSameEntry(other instanceof HandoffDirectory ? other.directory : other)
+  }
+  keys(): AsyncIterable<string> {
+    return this.directory.keys()
+  }
+  async getFileHandle(name: string, options?: { create?: boolean }): Promise<Entry> {
+    const entry = (await this.directory.getFileHandle(name, options)) as Entry
+    return { createSyncAccessHandle: () => this.storage.open(entry, name) }
+  }
+}
+
+export interface OwnVolume {
+  readonly file: VolumeFile
+  readonly giveBack: GiveBack
+}
+const siteStorage = (): SiteStorage => navigator.storage as unknown as SiteStorage
+
+/** The volume's lock and its open file. Rejects with a `DiskRefusal` that says who or what is in the way. */
+export async function openOwn(
+  name: string,
+  patience: Patience,
+  tellStage: TellStage,
+  lock = lockOf(name),
+  site = siteStorage(),
+): Promise<OwnVolume> {
+  const storage = new HandoffStorage(site, patience.handoffTimeoutMs, tellStage)
+  // The root from before the wait for the lock: a clear meanwhile has made it another one.
+  const root = await rootOf(storage)
+  const giveBack = await takeVolume(lock, patience, tellStage)
+  tellStage(Stage.LockAcquired)
+  const opening = VolumeFile.open(name, root, storage)
+  const file = await Promise.race([opening, storage.refused]).catch((error: unknown) => {
+    throw isRestart(error) ? restartNeeded(error, name) : error
+  })
+  storage.started()
+  return { file, giveBack }
+}
+/** A browser without this storage, or a private window, says so here. */
+async function rootOf(storage: HandoffStorage): Promise<Directory> {
+  try {
+    return await VolumeFile.root(storage)
+  } catch (error) {
+    throw new DiskRefusal({
+      code: Code.StorageUnavailable,
+      message: `This browser does not give the site any storage for files (${String(error)})`,
+      detail: detailOf(error, "/"),
+    })
+  }
+}
+const isRestart = (error: unknown): boolean =>
+  !(error instanceof DiskRefusal) && nameOf(error) === RESTART
+const restartNeeded = (error: unknown, name: string): DiskRefusal =>
+  new DiskRefusal({
+    code: Code.StorageRestartRequired,
+    message: "The browser cannot list the site's files. Restart the browser if this happens again",
+    detail: detailOf(error, name),
+  })

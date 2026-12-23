@@ -76,7 +76,15 @@ async function start({
     ready.forEach((port, at) => port.postMessage(at === 0 ? marks : []))
     late?.attach(await opening)
     post({ opened: true })
-    await keepSaving({ memory, at, kernel: tables, disk, file, name, giveBack })
+    await keepSaving({
+      memory,
+      at,
+      kernel: tables,
+      disk,
+      file,
+      giveBack,
+      take: () => holdVolume(name),
+    })
   } catch (error) {
     kernel?.wakeDiskWaiters()
     post({ error: String((error as Error).stack ?? error) })

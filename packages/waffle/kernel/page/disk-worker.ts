@@ -1,58 +1,74 @@
 /// <reference lib="webworker" />
 /** The one Worker that touches OPFS. It mounts the volume, then saves changes and brings pages in for everybody. */
-import { VolumeFile } from "../../store/disk/disk-file.ts"
+import { MountOver } from "../../store/disk/disk-loop.ts"
 import { lostSince } from "../../store/disk/disk-hold.ts"
-import { holdLife, holdVolume } from "../../store/disk/disk-watch.ts"
-import { type KernelLayout, type BellOf, Kernel, DISK_OWNER } from "../core.ts"
+import { holdLife } from "../../store/disk/disk-watch.ts"
 import { openVolume } from "../../store/disk/volume.ts"
-import { isTaken } from "../../store/disk/web-locks.ts"
+import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
+import { DISK_OWNER, FileState, Kernel } from "../core.ts"
+import { Busy, type FromDisk, type OwnDiskSetup, type TellStage } from "./disk-messages.ts"
+import { lockOf, openOwn, takeVolume } from "./disk-open.ts"
+import { progressTeller, ToldFile } from "./disk-progress.ts"
 import { keepSaving, STORE_OWNER } from "./disk-sleep.ts"
+import { DiskRefusal, troubleOf } from "./disk-trouble.ts"
 
-export interface DiskSetup {
-  readonly memory: SharedArrayBuffer
-  readonly at: KernelLayout
-  /** A Web Lock that the page has. */
-  readonly pageLock: string
-  /** The volume, which is one file. */
-  readonly name: string
-  /** A random text. This Worker holds the Web Lock of that name as long as it lives, and the page waits for it. */
-  readonly life: string
-  readonly checkpointAt?: number
-  /** Pages of volumes in memory that this Worker keeps when the cache has no room. */
-  readonly places: number
-  readonly bell?: BellOf | undefined
+export type { DiskSetup } from "./disk-messages.ts"
+
+/** A page that comes back waits so long for one that is hidden in the same moment and lets go. */
+const RETURN_MS = 1000
+
+const post = (message: FromDisk): void => postMessage(message)
+const tellStage: TellStage = (stage, detail) => post({ stage, detail })
+
+/**
+ * Who has the volume now may keep it for as long as a person looks at it. This page's programs would stand still all that time,
+ * so the volume is lost for them, as on today's kernel.
+ */
+async function takeAgain(name: string): Promise<GiveBack> {
+  try {
+    return await takeVolume(
+      lockOf(name),
+      { onBusy: Busy.Error, reloadGraceMs: RETURN_MS },
+      () => {},
+    )
+  } catch (error) {
+    if (!(error instanceof DiskRefusal)) throw error
+    throw new MountOver(FileState.CHANGED, "another owner has the volume")
+  }
 }
 
-/** To the page. `lostSince`: commits that were saved after this time are missing, in ms since 1970. */
-export type FromDisk =
-  | { readonly ready: number; readonly lostSince: number | undefined }
-  | { readonly error: string }
-  | { readonly otherLocks: true }
-const post = (message: FromDisk): void => postMessage(message)
-
-addEventListener("message", ({ data }: MessageEvent<DiskSetup>) => void serve(data))
-async function serve(data: DiskSetup): Promise<void> {
-  const { memory, at, name, life, pageLock, checkpointAt, places } = data
+addEventListener("message", ({ data }: MessageEvent<OwnDiskSetup>) => void serve(data))
+async function serve(setup: OwnDiskSetup): Promise<void> {
+  const { memory, at, name, life, pageLock, checkpointAt, places, patience, bell } = setup
   let kernel: Kernel | undefined
   try {
     if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
-    const tables = new Kernel(memory, at, DISK_OWNER, data.bell)
+    const tables = new Kernel(memory, at, DISK_OWNER, bell)
     kernel = tables
     await holdLife(life)
-    // The root from before the wait for the lock: a clear meanwhile has made it another one.
-    const root = await VolumeFile.root()
-    const giveBack = await holdVolume(name)
-    const file = await VolumeFile.open(name, root)
+    const { file: opened, giveBack } = await openOwn(name, patience, tellStage)
+    const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+    const file = new ToldFile(
+      opened,
+      progressTeller(w, () => post({ moved: true })),
+    )
     const started = performance.now()
     const disk = openVolume(memory, at, STORE_OWNER, file, places)
     if (checkpointAt) disk.checkpointAt = checkpointAt
     disk.onAnswered = () => tables.wakeDiskWaiters()
     disk.lock.onDropped = tables.mutex.onDropped
-    const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
     post({ ready: performance.now() - started, lostSince: lostSince(w) })
-    await keepSaving({ memory, at, kernel: tables, disk, file, name, giveBack })
+    await keepSaving({
+      memory,
+      at,
+      kernel: tables,
+      disk,
+      file,
+      giveBack,
+      take: () => takeAgain(name),
+    })
   } catch (error) {
     kernel?.wakeDiskWaiters()
-    post({ error: String((error as Error).stack ?? error) })
+    post({ trouble: troubleOf(error) })
   }
 }
