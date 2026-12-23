@@ -46,6 +46,8 @@ const FRAMES_AHEAD = 256
 /** Throws at once when the stack is nearly full, and not in the middle of what follows. */
 const tryStack = (frames: number): number => (frames === 0 ? 0 : tryStack(frames - 1) + 1)
 
+/** How many slices one turn of the event loop has room for. After that a program that begins gives way at once. */
+const MOST_SLICES = 4
 /** How often a program that has unwound already asks for the copies that it needs. It can do nothing but end after that. */
 const COPY_TRIES = 5
 /** Its first pause between two tries. Each one after that is twice as long. */
@@ -217,7 +219,8 @@ export class SuspendHost extends Host {
       this.current = p
       this.sliceEnd = time + (p.image!.lenders.length > 0 ? this.lentSliceMs : this.sliceMs)
       this.wakeEnd = Math.min(this.sliceEnd, time + this.wakeSliceMs)
-      return 0
+      // Signal handlers that end at once can let two programs take turns in microtasks, and each would begin a new slice for ever.
+      return time - this.turnStart < MOST_SLICES * this.sliceMs ? 0 : this.giveTurn(p)
     }
     if (p.threaded && this.kernel.mustHold(p.home)) return this.giveTurn(p)
     if (time < (this.listener.called ? this.wakeEnd : this.sliceEnd)) return 0

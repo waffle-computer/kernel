@@ -219,9 +219,20 @@ const endless = (
     script: "/foreign/a",
     ends: Ends.NEVER,
   }))
+/** Each lets the other one run at once, in the middle of the Worker's turn. */
+const TAKING_TURNS: readonly Attempt[] = Object.entries({
+  "say they did nothing": handles({ says: 0, afterwards: forever() }),
+  "did nothing and say they did": handles({}),
+}).map(([what, bytes]) => ({
+  name: `two programs whose signal handlers ${what}`,
+  programs: { a: bytes, b: bytes },
+  script: "/foreign/a & /foreign/b",
+  ends: Ends.NEVER,
+}))
 export const LOOPS: readonly Attempt[] = endless("computes for ever", COMPUTING).concat(
   endless("moves bytes for ever", moving),
   endless("waits for ever", WAITING),
   endless("asks for ever", ASKING),
   endless("fills the memory of its threads", { "64 MiB": fills(64 * PAGES_PER_MIB) }),
+  TAKING_TURNS,
 )
