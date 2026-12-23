@@ -239,6 +239,7 @@ static void reader(void) {
 
 /* A process with a mapping goes, without giving it back. */
 enum way { EXITS, IS_KILLED, RUNS_ANOTHER, UNMAPS };
+static volatile int goes_on = 1;
 static int leaves(struct other me, void *with) {
   enum way way = *(enum way *)with;
   char *mapped = SHARED(by_name(), 1);
@@ -247,7 +248,7 @@ static int leaves(struct other me, void *with) {
   hear(me.in);
   /* The last store comes right before the end, and no call tells the kernel. */
   *(volatile char *)mapped = 'L';
-  while (way == IS_KILLED) {}
+  while (way == IS_KILLED && goes_on) {}
   if (way == UNMAPS) MUST(munmap(mapped, PIECE(1)) == 0);
   if (way == RUNS_ANOTHER) execl(SELF, "share", "nothing", (char *)NULL);
   return 0;

@@ -4,6 +4,13 @@
 
 #include "pieces.h"
 
+#ifdef _REENTRANT
+#include <pthread.h>
+/* A program with threads that forks can only be prepared if it can start one. Nobody calls this. */
+__attribute__((used)) static int (*const starts_a_thread)(
+    pthread_t *, const pthread_attr_t *, void *(*)(void *), void *) = pthread_create;
+#endif
+
 /* A second process, which hears from the first through one pipe and answers through another. */
 struct other {
   pid_t pid;

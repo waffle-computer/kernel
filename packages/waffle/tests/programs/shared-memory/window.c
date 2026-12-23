@@ -5,9 +5,8 @@
 #include <stdint.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
-#include <sys/wait.h>
 
-#include "pieces.h"
+#include "other.h"
 /* `<pthread.h>` is here only so that it gets a memory that others can map, and `fork(` because the runner looks for it. */
 #define FRAMES 60
 #define BUFFERS 2
