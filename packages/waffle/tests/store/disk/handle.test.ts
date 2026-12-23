@@ -371,10 +371,10 @@ test("a tab that only looked cannot come back once the other one came back too a
   expect(first.disk.commit()).toBe(0)
   const second = open()
   expect(second.disk.commit()).toBe(0)
-  expect(first.disk.isStillMine(readRoot(memory))).toBe(true)
+  expect(first.disk.isStillMine()).toBe(true)
   put(first.store, "/b", 2)
   expect(first.disk.commit()).toBe(0)
-  expect(second.disk.isStillMine(readRoot(memory))).toBe(false)
+  expect(second.disk.isStillMine()).toBe(false)
   expect(valueOf(afterCrash(memory), "/b")).toBe(2)
 })
 

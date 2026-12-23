@@ -481,7 +481,7 @@ test("the second root record waits for more flushes than can be missing, also wh
       expect(store.write(h, large.fill(++commits), 0)).toBe(large.length)
       store.close(h)
       expect(store.sync()).toBe(0)
-      if (commits === endsAfter) expect(disk.isStillMine(readRoot(file))).toBe(true)
+      if (commits === endsAfter) expect(disk.isStillMine()).toBe(true)
     } while (!leadToSame(file))
     expect(file.flushes - flushes).toBeGreaterThan(APART)
     expect(file.flushes - flushes).toBeLessThanOrEqual(2 * APART + 1)
@@ -534,24 +534,34 @@ test("a volume opens whichever of the last flushes are missing, a new one too, a
   expect(starts.length).toBeGreaterThan(5)
 }, 60_000)
 
-test("a volume that went on with the older record opens whichever of the last flushes are missing", () => {
-  const { file, store } = withUnnamedTree()
-  save(store, "/f1", 1)
-  const next = new Recorder(copyOf(file))
-  const [newest, older] = readRoots(next)
-  expect(leadsToSame(newest!, older!)).toBe(false)
-  const { store: goesOn, disk } = volume(next)
-  disk.checkpointAt = 0
-  for (let i = 1; i <= 12; i++) {
-    save(goesOn, `/g${i % 3}`, i)
-    while (disk.step());
-  }
-  expect(readRoots(next).map((root) => root[R.TREE])).not.toContain(newest![R.TREE])
-  for (const left of cutsOf(next)) {
-    const opened = volume(left)
-    expect(lookAll(opened.store, 200)).toEqual(Array.from({ length: 200 }, (_, i) => i + 1))
-  }
-}, 60_000)
+test.each([0, 1, 2, 3])(
+  "a volume that went on with the older record opens whichever of the last flushes are missing, with %i flushes before its second commit",
+  (flushes) => {
+    const { file, store } = withUnnamedTree()
+    save(store, "/f1", 1)
+    const next = new Recorder(copyOf(file))
+    const [newest, older] = readRoots(next)
+    expect(leadsToSame(newest!, older!)).toBe(false)
+    const { store: goesOn, disk } = volume(next)
+    disk.checkpointAt = 0
+    for (let i = 1; i <= 8; i++) {
+      save(goesOn, `/g${i % 3}`, i)
+      while (disk.step());
+      // Every time the file is open again, the last commit is written and flushed once more.
+      for (let again = 0; i === 1 && again < flushes; again++) {
+        expect(disk.isStillMine()).toBe(true)
+        expect(goesOn.sync()).toBe(0)
+      }
+    }
+    // The blocks of the tree that it passed over have something else by now, and a new tree has its name in a record.
+    expect(disk.checkpoints).toBeGreaterThan(0)
+    for (const left of cutsOf(next)) {
+      const opened = volume(left)
+      expect(lookAll(opened.store, 200)).toEqual(Array.from({ length: 200 }, (_, i) => i + 1))
+    }
+  },
+  60_000,
+)
 
 test("a file that is as short as it can be is no reason to give the old tree up", () => {
   const { file, store } = withUnnamedTree()

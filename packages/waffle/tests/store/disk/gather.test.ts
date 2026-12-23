@@ -12,7 +12,6 @@ import {
   ROOT_INO,
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { readRoot } from "../../../store/disk/root.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
 
@@ -139,7 +138,7 @@ test("what was written through an open file that ended is written again, also wh
   put(store, "/b", 60, 55)
   expect(disk.isGathering).toBe(true)
   file.forget()
-  expect(disk.isStillMine(readRoot(file))).toBe(true)
+  expect(disk.isStillMine()).toBe(true)
   expect(store.sync()).toBe(0)
   for (const after of crashes(it)) {
     expect(values(after.store, "/a")).toEqual(Array.from({ length: 50 }, (_, i) => 1 + i))

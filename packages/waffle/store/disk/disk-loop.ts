@@ -18,7 +18,6 @@ import {
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { setFileState } from "./disk-hold.ts"
-import { readRoot } from "./root.ts"
 
 /** Commit once programs have been quiet this long, as today. */
 const QUIET_MS = 40
@@ -212,8 +211,11 @@ class DiskLoop {
     const { w, disk, file } = this.job
     if (!(await file.reopen()))
       throw new MountOver(FileState.CLEARED, "the volume is not there any more")
-    if (!disk.isStillMine(readRoot(file)))
-      throw new MountOver(FileState.CHANGED, "somebody else has written to this volume")
+    if (!disk.isStillMine())
+      throw new MountOver(
+        FileState.CHANGED,
+        "somebody else has written to this volume, or a root record is there in part",
+      )
     // Here, because the file may have ended while it was taken back, and then the next turn opens it.
     setFileState(w, FileState.OPEN)
   }
