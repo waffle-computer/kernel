@@ -115,7 +115,7 @@ function without(missing: number, last: number, hasContents: boolean): Arrives {
     step > last || (last - step <= APART && (missing & (1 << (last - step))) !== 0)
   return (step, write) => !isMissing(step) || (hasContents && step <= last && isContents(write))
 }
-/** Cuts the power after each flush, with each choice of the last ones missing. */
+/** Cuts the power after each flush, with each choice of the last ones missing. What comes out the same is looked at once. */
 function expectAlwaysSaved({ file, states }: History): void {
   const isFullOf = (write: Write, value: number): boolean =>
     isContents(write) && write.bytes.every((byte) => byte === value)
@@ -124,10 +124,16 @@ function expectAlwaysSaved({ file, states }: History): void {
       writes.some((write) => arrives(step, write) && isFullOf(write, value)),
     )
   const written = new Set(states.flat(2).filter((value) => value > 0 && has(value, () => true)))
+  const tried = new Set<string>()
   for (let last = 1; last < file.steps.length; last++) {
     const possible = states.slice(Math.max(0, last - APART), last + 2).flat()
     for (let choice = 2; choice < 2 << (Math.min(APART, last) + 1); choice++) {
       const arrives = without(choice >> 1, last, (choice & 1) === 1)
+      const disk = file.steps
+        .flatMap((writes, step) => writes.map((write) => Number(arrives(step, write))))
+        .join("")
+      if (tried.has(disk)) continue
+      tried.add(disk)
       const found = seen(volume(file.after(arrives)).store)
       // Contents that did not arrive are an error, also when a tree that did names them. Those that did must be there.
       const fits = possible.some((state) =>
