@@ -3,6 +3,9 @@ import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { DASH, ENV, sleep, textOf } from "../case.ts"
 
+/** By then a program has its process, also when no Worker has room for it. */
+export const STARTED_MS = 300
+
 export async function sh(runtime: Runtime, script: string): Promise<string> {
   const { stdout, stderr } = await runtime.run(DASH, ["-c", script], { env: ENV })
   return textOf(stdout.bytes) + textOf(stderr.bytes)
@@ -59,9 +62,11 @@ const inPage = {
     return codeOf(runtime.filesystem.ready())
   },
   sh: (script: string): Promise<string> => sh(live(), script),
-  /** Kills it at once. */
+  /** Kills it once it has a process, whether a Worker has that yet or not. */
   async killed(script: string): Promise<unknown> {
-    return (await live().spawn(DASH, ["-c", script], { env: ENV }).kill()).stopRequested
+    const command = live().spawn(DASH, ["-c", script], { env: ENV })
+    await sleep(STARTED_MS)
+    return (await command.kill()).stopRequested
   },
   /** Goes on for good. */
   loop(): void {
@@ -77,7 +82,7 @@ const inPage = {
     const { life, close } = await openBeside()
     await life.begin({})
     void life.sh("sleep 1000")
-    await sleep(200)
+    await sleep(STARTED_MS)
     left = new WeakRef(life)
     close()
   },

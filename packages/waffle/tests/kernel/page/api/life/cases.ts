@@ -7,7 +7,7 @@ import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/a
 import { Runtime as QuickStart } from "../../../../../kernel/page/runtime.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { DASH, ENV, type PageCase, sleep, textOf } from "../case.ts"
-import { codeOf, heldLocks, openBeside, sh } from "./in-page.ts"
+import { codeOf, heldLocks, openBeside, sh, STARTED_MS } from "./in-page.ts"
 
 const LOOK_MS = 10
 const SETTLE_MS = 10_000
@@ -421,7 +421,8 @@ export const lifeCases: readonly PageCase[] = [
             runtime.spawn(DASH, LOOP, { env: ENV }),
           )
           await sleep(500)
-          const late = runtime.spawn(DASH, ["-c", "echo late"], { env: ENV })
+          const late = runtime.spawn(DASH, LOOP, { env: ENV })
+          await sleep(STARTED_MS)
           const second = await late.kill()
           for (const command of busy) void command.kill()
           const first = await busy[0]!.result
