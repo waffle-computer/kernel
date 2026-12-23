@@ -15,6 +15,7 @@ import {
 import { Damaged } from "./damage.ts"
 import { SharedDisk } from "./disk.ts"
 import type { DiskFile } from "./disk-file.ts"
+import { Held } from "./held.ts"
 import { firstPageOf, Index } from "./index.ts"
 import { eachPlace, Item } from "./items.ts"
 import { N, NODE_WORDS, TreeNode } from "./node.ts"
@@ -23,7 +24,7 @@ import { R, readRoot, readRoots, Root } from "./root.ts"
 import { type Group, type LogPlace, SegmentLog } from "./segment-log.ts"
 import { Space } from "./space.ts"
 import { Tree } from "./tree.ts"
-import { idOf, logPlace, open, startIndex } from "./volume.ts"
+import { idOf, logPlace, open, startIndex, toldBy } from "./volume.ts"
 
 /** What a rescued volume does not have any more. */
 export interface Missing {
@@ -85,7 +86,7 @@ export function rescueVolume(
     fixed,
     idOf(words),
     logPlace(words),
-    words[R.LOG_SAVED]!,
+    toldBy(words),
     (group) => index.apply(group, NOBODY),
     () => true,
   )
@@ -176,8 +177,10 @@ function show(
     mapBlocks: [],
     leftovers: new Int32Array(0),
     isNew: false,
+    isYoung: false,
     loss: undefined,
     kept: new Kept(space, undefined, []),
+    held: new Held(space),
     hasGap: false,
     highest: 0,
     repeat: readOnly,
