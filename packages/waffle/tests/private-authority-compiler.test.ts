@@ -37,11 +37,11 @@ const probes = [
   ],
   [
     "arrowBody",
-    "function arrowBody(stream: Stream) { const callback = () => stream; callback.bind(null); }",
+    "function arrowBody(ring: AudioPcmRing) { const callback = () => ring; callback.bind(null); }",
   ],
   [
     "parameterDefault",
-    "function parameterDefault(stream: Stream) { const callback = (value = stream) => 0; callback.bind(null); }",
+    "function parameterDefault(ring: AudioPcmRing) { const callback = (value = ring) => 0; callback.bind(null); }",
   ],
   [
     "reflectApplyAlias",
@@ -64,7 +64,7 @@ const probes = [
   ],
   [
     "namedDeclaration",
-    "function namedDeclaration(stream: Stream) { function callback() { return stream; } callback.bind(null); }",
+    "function namedDeclaration(ring: AudioPcmRing) { function callback() { return ring; } callback.bind(null); }",
   ],
   ["templateKey", "function templateKey() { self[`postMessage`](0); }"],
 ] as const
@@ -81,7 +81,7 @@ test(
   "compiler transport and capture regressions",
   async () => {
     const local =
-      "function safeNamedDeclaration() { function callback(stream: Stream) { return stream; } callback.bind(null); }"
+      "function safeNamedDeclaration() { function callback(ring: AudioPcmRing) { return ring; } callback.bind(null); }"
     const source = probes
       .map<string>(([, probe]) => probe)
       .concat(local)
@@ -127,14 +127,14 @@ test(
   "the transport scan resolves a const alias imported from another module",
   async () => {
     const path = resolve(root, fixture)
-    const alias = resolve(root, "tests/fixtures/intrinsics.ts")
+    const alias = resolve(root, "tests/fixtures/private-authority-bridge.ts")
     const original = await Bun.file(path).text()
     const aliasSource = await Bun.file(alias).text()
     const overlays = new Map([
       [
         path,
         original +
-          '\nimport { liveSend } from "./intrinsics.ts"; function importedLiveSend() { liveSend(0); }\n',
+          '\nimport { liveSend } from "./private-authority-bridge.ts"; function importedLiveSend() { liveSend(0); }\n',
       ],
       [alias, aliasSource + "\nexport const liveSend = globalThis.postMessage;\n"],
     ])
@@ -156,18 +156,18 @@ test(
   "the transport scan resolves a namespace member through a re-export",
   async () => {
     const path = resolve(root, fixture)
-    const reexport = resolve(root, "tests/fixtures/intrinsics.ts")
-    const origin = resolve(root, "tests/fixtures/shared-memory-platform.ts")
+    const reexport = resolve(root, "tests/fixtures/private-authority-bridge.ts")
+    const origin = resolve(root, "tests/fixtures/private-authority-origin.ts")
     const overlays = new Map([
       [
         path,
         (await Bun.file(path).text()) +
-          '\nimport * as bridge from "./intrinsics.ts"; function namespaceSend() { bridge.liveSend(0); } function nestedNamespaceSend() { bridge.nested.liveSend(0); }\n',
+          '\nimport * as bridge from "./private-authority-bridge.ts"; function namespaceSend() { bridge.liveSend(0); } function nestedNamespaceSend() { bridge.nested.liveSend(0); }\n',
       ],
       [
         reexport,
         (await Bun.file(reexport).text()) +
-          '\nexport { liveSend } from "./shared-memory-platform.ts"; export * as nested from "./shared-memory-platform.ts";\n',
+          '\nexport { liveSend } from "./private-authority-origin.ts"; export * as nested from "./private-authority-origin.ts";\n',
       ],
       [
         origin,
@@ -194,13 +194,13 @@ test("qualified MessageChannel construction uses the ambient constructor", () =>
   expect(
     liveTransportConstructorLines(
       "new globalThis.self.MessageChannel();",
-      "packages/waffle/browser/shared-fs.ts",
+      "packages/waffle/kernel/page/system.ts",
     ),
   ).toEqual([1])
   expect(
     liveTransportConstructorLines(
       "export {}; class MessageChannel {} new MessageChannel();",
-      "packages/waffle/browser/shared-fs.ts",
+      "packages/waffle/kernel/page/system.ts",
     ),
   ).toEqual([])
 })

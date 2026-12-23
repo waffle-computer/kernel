@@ -12,9 +12,9 @@ exit before using the output.
 ```ts
 const { exit, stdout } = await runtime.run("/usr/bin/wc", ["-l"], {
   stdin: new TextEncoder().encode("one\ntwo\nthree\n"),
-});
+})
 if (exit?.kind === "exited" && exit.code === 0 && !stdout.truncated) {
-  console.log(new TextDecoder().decode(stdout.bytes).trim());
+  console.log(new TextDecoder().decode(stdout.bytes).trim())
 }
 ```
 
@@ -55,12 +55,12 @@ The runner owns its task and asynchronous stdio until physical cleanup completes
 
 ## Wait for a child
 
-| `waitpid` selector | Eligible children |
-| --- | --- |
-| Positive PID | That child |
-| `-1` | Any child |
-| `0` | Children in the caller's group |
-| Less than `-1` | Children in group `-pid` |
+| `waitpid` selector | Eligible children              |
+| ------------------ | ------------------------------ |
+| Positive PID       | That child                     |
+| `-1`               | Any child                      |
+| `0`                | Children in the caller's group |
+| Less than `-1`     | Children in group `-pid`       |
 
 `waitid` selects `P_PID`, `P_ALL` or `P_PGID`. Request exits with `WEXITED`,
 stops with `WSTOPPED` and resumes with `WCONTINUED`. `WNOHANG` returns
@@ -69,7 +69,7 @@ See [libc process calls](wasi-libc.md#process-calls).
 
 ## Process groups
 
-Every process carries a POSIX process group ID (`pgid`) and session ID (`sid`) in the shared process directory, serialized by the process owner Worker (`proc/owner/groups.ts`). Process groups are orthogonal to Waffle jobs: moving a process between groups leaves its job unchanged, so `wait_job` and `kill_job` stay on the job.
+Every process carries a POSIX process group ID (`pgid`) and session ID (`sid`) in the shared process directory, serialized by the process owner Worker. Process groups are orthogonal to Waffle jobs: moving a process between groups leaves its job unchanged, so `wait_job` and `kill_job` stay on the job.
 
 - **Roots and host launches.** A runtime root leads its own session and group (`pgid = sid = root.pid`). By default, `runtime.run` and `runtime.spawn` inherit the runtime root's session and group, so the command may call `setsid()` or `setpgid(0, 0)`. A command attached to a [host PTY](guides/terminals.md) starts a new session and leads its foreground group. Separate runtime roots have isolated process directories and never see each other's groups.
 - **Spawn attributes.** `SpawnRequest` accepts `pgroup` (`0` for a new group led by the child, or an existing `pgid` in the parent's session) or `setsid: true` (a new session and group led by the child; `setsid: false` normalizes to unset). Combining both effective attributes returns `EPERM`, and either effective attribute on a thread returns `EINVAL`. Membership is published atomically in the directory reservation turn before the child's Worker launches, and re-validated after `SPAWN_FDS` so an emptied group rolls back cleanly. Unreaped exited or signaled zombies keep their group alive until reaped; `start-failed` rows never join a group.

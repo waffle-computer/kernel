@@ -44,26 +44,10 @@ function isSameEntry(handle: object, other: unknown): boolean {
   return handlePaths.get(other) === handlePaths.get(handle)
 }
 
-/** Each root handle given out, by its `cloneId`. */
-const roots: WeakRef<FakeOpfsDirectory>[] = []
-
 /** The client each view belongs to. No field of it, which a message would then have to clone. */
 const viewClients = new WeakMap<object, OpfsClient>()
 
-/**
- * What a browser makes of the root handle that `clone` was made from. A clone made by this realm's
- * message ports has only the handle's own data, so its receiver asks here.
- */
-export function receivedHandle(clone: unknown): FakeOpfsDirectory {
-  const handle = roots[(clone as FakeOpfsDirectory).cloneId]?.deref()
-  if (!handle) throw new Error("Not a clone of a fake directory handle")
-  return handle.received()
-}
-
-/**
- * What WebKit raises for a call through a handle from before its network process restarted, and for
- * a comparison through a clone of a handle from before a clear.
- */
+/** What WebKit raises for a call through a handle from before its network process restarted. */
 function invalidHandleError(): DOMException {
   return new DOMException("Handle is invalid", "InvalidStateError")
 }
@@ -96,8 +80,6 @@ export class FakeOpfsDirectory {
   private readonly root: FakeOpfsDirectory
   /** The directory itself, which a view of it inherits. */
   private readonly node: FakeOpfsDirectory = this
-  /** On a root handle: what its clone in a message names it by. */
-  cloneId = -1
   /** The root's current bucket; any other directory's, the bucket it was made in. */
   private bucket: number
   /** On the root: a stale handle broke the origin, and every directory create fails. */
@@ -108,8 +90,6 @@ export class FakeOpfsDirectory {
   private severs = false
   /** On the root: how often the browser's storage process restarted; on a root handle, until then. */
   private restarts = 0
-  /** Whether this handle came in a message. */
-  private isClone = false
   /** On the root: a clear has started and cannot end. */
   private stalled = false
 
@@ -191,7 +171,6 @@ export class FakeOpfsDirectory {
     const handle = this.root.view(client)
     handle.bucket = this.root.bucket
     handle.restarts = this.root.restarts
-    handle.cloneId = roots.push(new WeakRef(handle)) - 1
     return handle
   }
 
@@ -241,16 +220,8 @@ export class FakeOpfsDirectory {
     return file
   }
 
-  /** This handle as another realm has it from a message. */
-  received(): FakeOpfsDirectory {
-    const clone = Object.create(this) as FakeOpfsDirectory
-    clone.isClone = true
-    handlePaths.set(clone, this.prefix)
-    return clone
-  }
-
   async isSameEntry(other: unknown): Promise<boolean> {
-    if (this.outlived || (this.isClone && this.severed(this.bucket))) throw invalidHandleError()
+    if (this.outlived) throw invalidHandleError()
     return (
       other instanceof FakeOpfsDirectory && this.bucket === other.bucket && isSameEntry(this, other)
     )

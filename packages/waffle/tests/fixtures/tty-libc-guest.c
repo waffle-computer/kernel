@@ -1,6 +1,5 @@
 // POSIX TTY, PTY, termios, ioctl and devfs path conformance through Waffle's patched wasi-libc.
-// Built by tooling/test-wasi-libc.ts with -D_GNU_SOURCE, waffle-process.o,
-// and run by tests/tty-libc.test.ts through the real runtime, broker and Workers.
+// Build it with -D_GNU_SOURCE and waffle-process.o. No test runs it on the new kernel yet.
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>

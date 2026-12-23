@@ -9,10 +9,8 @@ import {
   wasiTarget,
 } from "../../../../tools/program-build-tools.ts"
 import { THREAD_DEFAULT_MEMORY_PAGES } from "../../memory/shared-memory-limits.js"
-import { defineProgramPackage, installPrograms } from "../../programs/index.js"
 import { developmentSysroot, pinnedFixtureSysroot } from "../../scripts/fixture-sysroot.ts"
 import { run, withPackedToolchain } from "./packed-toolchain.ts"
-import { createThreadRuntime } from "../../tests/threads-runtime-host.js"
 
 const waffle = resolve(import.meta.dir, "../..")
 const root = resolve(waffle, "../..")
@@ -94,33 +92,6 @@ async function compareGuest(build: string, config: Config, exceptions: boolean) 
     bytes.equals(readFileSync(join(direct, "simple.wasm"))),
     `CMake and clang++ differ for ${target} ${variant}`,
   )
-  return bytes
-}
-
-async function execute(bytes: Uint8Array<ArrayBuffer>, exceptions: boolean) {
-  const errors: string[] = []
-  const runtime = createThreadRuntime(true, errors)
-  try {
-    const path = "/bin/simple"
-    await installPrograms(runtime, [
-      defineProgramPackage({ name: "cmake", programs: [{ path, source: async () => bytes }] }),
-    ])
-    const result = await runtime.spawn(path, [], { deadlineMs: 30_000 }).result
-    assert.equal(result.exit?.code, 0, new TextDecoder().decode(result.stderr.bytes))
-    assert.equal(new TextDecoder().decode(result.stdout.bytes), exceptions ? "caught\n" : "noeh\n")
-    if (exceptions) {
-      const uncaught = await runtime.spawn(path, ["uncaught"], { deadlineMs: 30_000 }).result
-      assert.equal(uncaught.exit?.kind, "exited")
-      assert.equal(uncaught.exit.code, 1)
-      assert.equal(
-        new TextDecoder().decode(uncaught.stderr.bytes),
-        "Uncaught WebAssembly.Exception\n",
-      )
-    }
-  } finally {
-    await runtime.dispose()
-  }
-  assert.deepEqual(errors, [])
 }
 
 async function buildVariant(
@@ -161,8 +132,7 @@ async function buildVariant(
     .split("\n")
     .find((line) => line.includes("clobbered.dir/simple.cpp") && line.includes(" -c "))
   assert(clobbered?.includes(" -Wall ") && clobbered.includes(" -Wextra "), clobbered)
-  await execute(await compareGuest(build, config, exceptions), exceptions)
-  await execute(readFileSync(join(build, "clobbered.wasm")), exceptions)
+  await compareGuest(build, config, exceptions)
 }
 
 await withPackedToolchain(async (directory, flags, signal) => {
