@@ -54,6 +54,7 @@ import {
   arenaOf,
   type Compiled,
   copyMemory,
+  dropLarge,
   engine,
   fillMemory,
   forget,
@@ -164,6 +165,8 @@ export abstract class Host implements Lifecycle {
     kernel.onStarving = () => this.slots.makeRoom()
     files.questions.tell = options.want
     engine.doing = (what) => kernel.doing(what)
+    // The buffer of a host before this one, as tests have it, counts for the kernel of that one.
+    dropLarge()
     spareMemory.counts = (pages) => kernel.countMemory(pages)
     const calls = new CombinedCalls(
       kernel,
