@@ -2,7 +2,7 @@
 import { BLOCK } from "../abi/calls.ts"
 import { resultOf } from "../abi/imports.ts"
 import { Restart, type Seat } from "../abi/placement.ts"
-import { byteString, EBADF, EFAULT, EINTR, ENOENT, EPIPE, FT_UNKNOWN, type Guest } from "../abi/wire.ts"
+import { EBADF, EFAULT, EINTR, ENOENT, EPIPE, FT_UNKNOWN, type Guest } from "../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
 import { P } from "../combined/kernel/layout.ts"
 import { type AddedImport, FINISH_OPEN } from "../combined/modules.ts"
@@ -34,7 +34,7 @@ export function fifoImports(seat: Seat<Task>, guest: Guest, calls: CombinedCalls
     "runtime_fs.path_mkfifo": {
       seldom(dirfd: number, at: number, length: number, mode: number) {
         if (!guest.holds(at >>> 0, length >>> 0)) return EFAULT
-        const path = byteString(guest.bytes, at >>> 0, length >>> 0)
+        const path = guest.path(at, length)
         if (path.length === 0) return ENOENT
         const dir = calls.base(seat.proc, dirfd, path)
         const made = dir < 0 ? dir : files.node(dir, path, FileType.FIFO, mode & PERMISSIONS & ~kernel.proc(seat.proc.home, P.Umask), () => 0)

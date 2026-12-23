@@ -8,11 +8,11 @@ export interface DisplayRevisionCommit {
   readonly applied: boolean
 }
 
-const RevisionState = {
+const RevisionState = Object.freeze({
   preparing: "preparing",
   ready: "ready",
   latching: "latching",
-} as const
+} as const)
 type RevisionState = (typeof RevisionState)[keyof typeof RevisionState]
 
 interface PendingRevision {

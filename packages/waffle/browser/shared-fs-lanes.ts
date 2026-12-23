@@ -20,7 +20,6 @@ import {
   VfsBacking,
   beginLaneAttach,
   createIdentityAllocator,
-  createOwnerStatesBuffer,
   createProcessVfsIdentity,
   createSpawnedVfsIdentity,
   fsErrno,
@@ -34,8 +33,13 @@ import {
   type VfsIdentity,
   type VfsIdentityBackings,
 } from "../vfs/runtime-bridge.js"
-import { EVENT_NOTIFY_BYTES } from "../vfs/transport/lane-layout.js"
+import {
+  DEFAULT_BOUNDED_ADMITTED_LANES,
+  DEFAULT_DESKTOP_ADMITTED_LANES,
+  eventNotifyBytes,
+} from "../vfs/transport/lane-layout.js"
 import type { TaskBinding } from "../vfs/kernel/task-binding.js"
+import { SharedFsSleepLanes } from "./shared-fs-sleep.js"
 import { RollbackError } from "./rollback-error.js"
 
 interface SuccessorParkHold {
@@ -82,17 +86,26 @@ export interface ChargedLane {
   deferred?: boolean
 }
 
-/** A context's charged lanes and slot table, and the kernel's release of that context. */
+/** A primary lane id is unique across the filesystem, even when backing is recycled. */
+interface SlotTableAttachment {
+  readonly attachmentId: number
+  readonly slotTable: ChargedLane
+  readonly cells: readonly BufferCharge[]
+  ownerMappings: number
+  afterOwnerDrop?: () => void
+  exposed: boolean
+  retired: boolean
+  unproven: boolean
+}
+
+/** A context's current image. Outstanding proofs retain only their own attachment. */
 export interface ChargedLanes {
   readonly lanes: Map<number, ChargedLane>
-  /** The context's slot table charge alone, separate from its own section and revocation cells. */
-  slotTable?: ChargedLane
-  ownerMappings?: number
-  afterOwnerDrop?: () => void
-  /** Those cells' own charges: no kernel receives them, so exposure to one never holds them. */
-  cells?: readonly BufferCharge[]
+  currentAttachment?: SlotTableAttachment
   kernel?: Promise<void>
   kernelReleased?: boolean
+  /** Resolves when the kernel lets go of the context, for a refund that waits before it is asked to. */
+  releasing?: ReturnType<typeof Promise.withResolvers<void>>
   /** Survives disposal so a late positive exit proof still lifts the guest hold on exposed backings. */
   exposed?: boolean
 }
@@ -166,9 +179,8 @@ function ledgerBackings(
 }
 
 /**
- * The identity counter, owner-state table and runtime revocation one filesystem shares with
- * every identity, and their ledger charges. Without a ledger they come from the realm's
- * installed allocator, if any.
+ * The identity counter and runtime revocation one filesystem shares with every identity, and
+ * their ledger charges. Without a ledger they come from the realm's installed allocator, if any.
  */
 export class FilesystemBuffers {
   private readonly charges: BufferCharge[] = []
@@ -219,12 +231,12 @@ export class FilesystemBuffers {
     else publication.charge.release()
   }
 
-  allocator(label: "control" | "owner-states"): SharedBufferAllocator {
+  private controlAllocator(): SharedBufferAllocator {
     const reservations = this.reservations
     if (!reservations) return allocateSharedControl
     return (length) => {
-      const sab = reservations.buffer(label, { kind: "fixed-buffer", length: bytes(length) })
-      const charge = reservations.charge(label, sab)
+      const sab = reservations.buffer("control", { kind: "fixed-buffer", length: bytes(length) })
+      const charge = reservations.charge("control", sab)
       if (charge) this.charges.push(charge)
       return sab
     }
@@ -241,21 +253,21 @@ export class FilesystemBuffers {
     for (const charge of this.charges) charge.unproven()
   }
 
-  /** Allocate the four per-filesystem shared control backings under this buffer set's charges. */
+  /** Allocate the three per-filesystem shared control backings under this buffer set's charges. */
   createCoreBackings(): SharedFilesystemCoreBackings {
-    const control = this.allocator("control")
+    const control = this.controlAllocator()
+    const bounded = this.reservations && runtimeBudgetBytes(this.reservations) !== null
+    const capacity = bounded ? DEFAULT_BOUNDED_ADMITTED_LANES : DEFAULT_DESKTOP_ADMITTED_LANES
     return {
       allocator: createIdentityAllocator(control),
-      ownerStates: createOwnerStatesBuffer(this.allocator("owner-states")),
       rootRevocation: control(VFS_CELL_BYTES),
-      eventNotify: control(EVENT_NOTIFY_BYTES),
+      eventNotify: control(eventNotifyBytes(capacity)),
     }
   }
 }
 
 export interface SharedFilesystemCoreBackings {
   readonly allocator: SharedArrayBuffer
-  readonly ownerStates: SharedArrayBuffer
   readonly rootRevocation: SharedArrayBuffer
   readonly eventNotify: SharedArrayBuffer
 }
@@ -307,14 +319,22 @@ export class ContextLaneCharges {
     const charged: ChargedLanes = this.byContext.get(identity.contextKey) ?? { lanes: new Map() }
     pruneDetachedLanes(charged)
     if (charge) charged.lanes.set(identity.laneId, { charge, ref: new WeakRef(identity.sab) })
-    if (context && !charged.slotTable) {
-      charged.slotTable = { charge: context.charge, ref: new WeakRef(identity.slotTable) }
-      charged.cells = context.cells
+    if (context && !charged.currentAttachment) {
+      charged.currentAttachment = {
+        attachmentId: identity.laneId,
+        slotTable: { charge: context.charge, ref: new WeakRef(identity.slotTable) },
+        cells: context.cells,
+        ownerMappings: 0,
+        exposed: false,
+        retired: false,
+        unproven: false,
+      }
     }
     this.byContext.set(identity.contextKey, charged)
     if (this.lanesHandedOut || this.exposedContexts.has(identity.contextKey) || charged.exposed) {
       charged.exposed = true
       charge?.expose()
+      if (charged.currentAttachment) charged.currentAttachment.exposed = true
       context?.charge.expose()
       for (const cell of context?.cells ?? []) cell.expose()
     }
@@ -330,31 +350,33 @@ export class ContextLaneCharges {
   }
 
   /** Main and secondary registrations can outlive each other and the guest's own stop. */
-  retainSlots(context: ContextKey): (proven: boolean) => void {
-    const charged = this.byContext.get(context)
-    if (!charged?.slotTable) return () => {}
-    deferLane(charged.slotTable)
-    for (const cell of charged.cells ?? []) cell.defer()
-    charged.ownerMappings = (charged.ownerMappings ?? 0) + 1
+  retainSlots(context: ContextKey, core?: FilesystemBuffers): (proven: boolean) => void {
+    const attachment = this.byContext.get(context)?.currentAttachment
+    if (attachment) {
+      deferSlots(attachment)
+      attachment.ownerMappings++
+    }
+    let settled = false
     return (proven) => {
-      if (!proven) {
-        charged.slotTable?.charge.unproven()
-        for (const cell of charged.cells ?? []) cell.unproven()
-        return
-      }
-      if (--charged.ownerMappings! !== 0) return
-      const finish = charged.afterOwnerDrop
-      charged.afterOwnerDrop = undefined
+      if (settled) return
+      settled = true
+      if (!proven) core?.unproven()
+      if (!attachment) return
+      attachment.ownerMappings--
+      if (!proven) abandonSlots(attachment)
+      if (attachment.ownerMappings || attachment.unproven) return
+      const finish = attachment.afterOwnerDrop
+      attachment.afterOwnerDrop = undefined
       finish?.()
     }
   }
 
-  /** A guest Worker maps `identity`'s lane and slot table now: hold them until it is detached. */
+  /** A guest Worker maps this lane and its own attachment until physical stop. */
   deferGuest(identity: VfsIdentity): void {
     const charged = this.byContext.get(identity.contextKey)
-    deferLane(charged?.lanes.get(identity.laneId))
-    deferLane(charged?.slotTable)
-    for (const cell of charged?.cells ?? []) cell.defer()
+    if (!charged) return
+    deferLane(charged.lanes.get(identity.laneId))
+    if (charged.currentAttachment) deferSlots(charged.currentAttachment)
   }
 
   /**
@@ -376,7 +398,7 @@ export class ContextLaneCharges {
       entry.pinned = undefined
       if (guestStopped) this.finishUnpinnedLane(contextKey, laneId, charged, entry, recycleLane)
     }
-    if (charged.lanes.size === 0 && !charged.slotTable && !charged.kernel) {
+    if (charged.lanes.size === 0 && !charged.currentAttachment && !charged.kernel) {
       this.byContext.delete(contextKey)
     }
   }
@@ -404,13 +426,14 @@ export class ContextLaneCharges {
     const charged = this.byContext.get(identity.contextKey)
     const entry = charged?.lanes.get(identity.laneId)
     if (entry) entry.pinned = identity.sab
-    if (charged?.slotTable) charged.slotTable.pinned = identity.slotTable
+    if (charged?.currentAttachment) charged.currentAttachment.slotTable.pinned = identity.slotTable
   }
 
   /** `context`'s lane was posted to an embedder's kernel Worker, which keeps it. */
   postedToEmbedder(contextKey: ContextKey): void {
     const charged = this.byContext.get(contextKey)
     if (charged) charged.exposed = true
+    if (charged?.currentAttachment) charged.currentAttachment.exposed = true
     this.postedContexts.add(contextKey)
   }
 
@@ -432,8 +455,11 @@ export class ContextLaneCharges {
     if (!charged) return
     charged.exposed = true
     for (const lane of charged.lanes.values()) lane.charge.expose()
-    charged.slotTable?.charge.expose()
-    for (const cell of charged.cells ?? []) cell.expose()
+    const attachment = charged.currentAttachment
+    if (!attachment) return
+    attachment.exposed = true
+    attachment.slotTable.charge.expose()
+    for (const cell of attachment.cells) cell.expose()
   }
 
   /** Forget `context`'s charges and hand them back. */
@@ -468,8 +494,39 @@ export class ContextLaneCharges {
     this.byContext.delete(rootContext)
     for (const charged of this.byContext.values()) {
       for (const lane of charged.lanes.values()) lane.pinned = undefined
-      if (charged.slotTable) charged.slotTable.pinned = undefined
+      if (charged.currentAttachment) charged.currentAttachment.slotTable.pinned = undefined
     }
+  }
+
+  /** Both the kernel and the guest have settled this image. Keep context-wide exposure. */
+  settleSleepDetach(
+    contextKey: ContextKey,
+    attachmentId: number,
+    unmapped: boolean,
+    recycle?: ContextLaneRecycler,
+  ): void {
+    const charged = this.byContext.get(contextKey)
+    const attachment = charged?.currentAttachment
+    if (!charged || !attachment || attachment.attachmentId !== attachmentId || attachment.retired)
+      return
+    charged.currentAttachment = undefined
+    attachment.retired = true
+    attachment.slotTable.pinned = undefined
+    const lane = charged.lanes.get(attachmentId)
+    charged.lanes.delete(attachmentId)
+    if (lane) lane.pinned = undefined
+    // A retired sibling can still be awaiting its own physical stop.
+    if (!charged.lanes.size) {
+      this.byContext.delete(contextKey)
+      this.postedContexts.delete(contextKey)
+    }
+    if (!unmapped) {
+      lane?.charge.unproven()
+      abandonSlots(attachment)
+      return
+    }
+    if (lane) settleLane(lane, charged.exposed, recycle)
+    settleSlots(attachment, recycle)
   }
 
   /** Settle all lane and slot-table charges for a stopped context once its Workers exit. */
@@ -481,57 +538,62 @@ export class ContextLaneCharges {
     recycle?: ContextLaneRecycler,
   ): void {
     const { charged, leftRuntime } = this.take(contextKey)
+    const attachment = charged?.currentAttachment
     if (!unmapped) {
       for (const lane of charged?.lanes.values() ?? []) lane.charge.unproven()
-      charged?.slotTable?.charge.unproven()
-      for (const cell of charged?.cells ?? []) cell.unproven()
+      if (attachment) abandonSlots(attachment)
       filesystemBuffers.unproven()
       return
     }
     if (!charged) return
-    if (leftRuntime || charged.exposed) {
-      for (const lane of charged.lanes.values()) lane.charge.undefer()
-      afterSlotDrop(charged, () => {
-        charged.slotTable?.charge.undefer()
-        releaseCells(charged.cells)
-      })
-      return
+    const exposed = leftRuntime || charged.exposed
+    const settle = () => {
+      for (const lane of charged.lanes.values()) settleLane(lane, exposed, recycle)
+      if (attachment) settleSlots(attachment, recycle)
     }
-    releaseOnKernel(charged, () => {
-      settlePrivateLanes(charged, recycle)
-      afterSlotDrop(charged, () => settlePrivateSlotTable(charged, recycle))
-    })
+    if (!exposed) return releaseOnKernel(charged, settle)
+    if (attachment) attachment.exposed = true
+    settle()
   }
 }
 
-function releaseCells(cells: readonly BufferCharge[] | undefined): void {
-  for (const cell of cells ?? []) {
-    cell.undefer()
-    cell.release()
-  }
+function deferSlots(attachment: SlotTableAttachment): void {
+  deferLane(attachment.slotTable)
+  for (const cell of attachment.cells) cell.defer()
 }
 
-function settlePrivateLanes(charged: ChargedLanes, recycle: ContextLaneRecycler | undefined): void {
-  for (const lane of charged.lanes.values()) {
-    lane.charge.undefer()
-    if (recycle) recycle.lane(lane)
-    else lane.charge.release()
-  }
+function abandonSlots(attachment: SlotTableAttachment): void {
+  if (attachment.unproven) return
+  attachment.unproven = true
+  attachment.afterOwnerDrop = undefined
+  attachment.slotTable.charge.unproven()
+  for (const cell of attachment.cells) cell.unproven()
 }
 
-function settlePrivateSlotTable(
-  charged: ChargedLanes,
-  recycle: ContextLaneRecycler | undefined,
+function settleLane(
+  lane: ChargedLane,
+  exposed: boolean | undefined,
+  recycle?: ContextLaneRecycler,
 ): void {
-  releaseCells(charged.cells)
-  if (!charged.slotTable) return
-  charged.slotTable.charge.undefer()
-  if (recycle) recycle.slotTable(charged.slotTable)
-  else charged.slotTable.charge.release()
+  lane.charge.undefer()
+  if (exposed) return
+  if (recycle) recycle.lane(lane)
+  else lane.charge.release()
 }
 
-function afterSlotDrop(charged: ChargedLanes, finish: () => void): void {
-  if (charged.ownerMappings) charged.afterOwnerDrop = finish
+function settleSlots(attachment: SlotTableAttachment, recycle?: ContextLaneRecycler): void {
+  if (attachment.unproven) return
+  const finish = () => {
+    for (const cell of attachment.cells) {
+      cell.undefer()
+      cell.release()
+    }
+    attachment.slotTable.charge.undefer()
+    if (attachment.exposed) return
+    if (recycle) recycle.slotTable(attachment.slotTable)
+    else attachment.slotTable.charge.release()
+  }
+  if (attachment.ownerMappings) attachment.afterOwnerDrop = finish
   else finish()
 }
 
@@ -539,9 +601,8 @@ function pruneDetachedLanes(charged: ChargedLanes): void {
   for (const [laneId, lane] of charged.lanes) {
     if (!lane.pinned && !lane.charge.charged) charged.lanes.delete(laneId)
   }
-  if (charged.slotTable && !charged.slotTable.pinned && !charged.slotTable.charge.charged) {
-    charged.slotTable = undefined
-  }
+  const table = charged.currentAttachment?.slotTable
+  if (table && !table.pinned && !table.charge.charged) charged.currentAttachment = undefined
 }
 
 function deferLane(entry: ChargedLane | undefined): void {
@@ -680,6 +741,7 @@ export interface SharedFsSuccessorHost {
   isDisposed(): boolean
   isKernelStopped(): boolean
   isOwnershipLost(): boolean
+  unproven(): void
   rootOf(contextKey: ContextKey): number | undefined
   chargeLane(identity: VfsIdentity): VfsIdentity
   exposeProcess(contextKey: ContextKey): void
@@ -700,10 +762,16 @@ export interface SharedFsSuccessorHost {
  * `SharedFilesystem`.
  */
 export class SharedFsSuccessorLanes {
+  readonly sleep: SharedFsSleepLanes
+  readonly recycler: ContextLaneRecycler = {
+    lane: (entry) => this.recycleLane(entry),
+    slotTable: (entry) => this.recycleSlotTable(entry),
+  }
   private readonly lanePool: IdleSlabPool<SharedArrayBuffer>
   private readonly slotTablePool: IdleSlabPool<SharedArrayBuffer>
 
   constructor(private readonly fs: SharedFsSuccessorHost) {
+    this.sleep = new SharedFsSleepLanes(fs, () => this.mintBackings(), this.recycler)
     this.lanePool = new IdleSlabPool({
       capacity: SPARE_LANES,
       items: fs.spareLanes,
@@ -962,7 +1030,7 @@ export class SharedFsSuccessorLanes {
   private spareLane(identity: VfsIdentity): void {
     if (!this.fs.hasLaneAllocator || this.fs.isDisposed()) return
     if (
-      this.fs.charges.get(identity.contextKey)?.ownerMappings ||
+      this.fs.charges.get(identity.contextKey)?.currentAttachment?.ownerMappings ||
       !this.fs.charges.canRefund(identity.contextKey)
     ) {
       this.fs.releaseLanes(identity)
@@ -976,18 +1044,18 @@ export class SharedFsSuccessorLanes {
     const charged = this.fs.charges.takeCharges(identity.contextKey)
     const laneEntry = charged?.lanes.get(identity.laneId)
     const lanePosted = Boolean(laneEntry?.pinned)
-    const slotTablePosted = Boolean(charged?.slotTable?.pinned)
+    const slotTablePosted = Boolean(charged?.currentAttachment?.slotTable.pinned)
     this.recycleOrRelease(this.lanePool, identity.sab, laneEntry, lanePosted, charged, () => {
       for (const lane of charged?.lanes.values() ?? []) lane.charge.release()
     })
     this.recycleOrRelease(
       this.slotTablePool,
       identity.slotTable,
-      charged?.slotTable,
+      charged?.currentAttachment?.slotTable,
       slotTablePosted,
       charged,
       () => {
-        charged?.slotTable?.charge.release()
+        charged?.currentAttachment?.slotTable.charge.release()
       },
     )
   }

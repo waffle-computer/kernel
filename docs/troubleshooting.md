@@ -57,6 +57,18 @@ Inspect `exit.error`:
 
 See [Host ABI](host-abi.md) for all startup error codes and [Shared-memory reservations](shared-memory.md) for Safari sizing guidance.
 
+## `Cannot fork`, or `fork` fails with `EIO`
+
+The first `fork` in a page downloads `wafflify.wasm`, and the download failed. The console shows a `RuntimeFileError` with the address and the HTTP status, or [`onError`](runtime-startup.md#files-that-fail-to-load-later) receives it.
+
+1. For 404, publish `wafflify.wasm` where the error says. After an update, reload the page.
+2. For HTTP 200, the server sent another file, often the app page. Return an error for unknown addresses, and serve `.wasm` files as `application/wasm`.
+3. With no status, or with a cause named `DownloadTimeout`, check the connection and run the program again. `DownloadTimeout` means that the server stopped sending, or that the file took longer than 45 seconds.
+
+A `CompanionRefusedError` is not a download problem. The runtime built rewind code for the program, and the browser refused it. Trying again gives the same error. Report it as a bug, with the message and the program.
+
+`fork` fails with `EAGAIN` or `ENOMEM` for [other reasons](host-abi.md#continuation-fork).
+
 ## A spawn hangs during startup
 
 Call `(await runtime.processes()).startStates()` while it waits. Each row reports the `step` where startup paused and its timestamp. See [Process observation](process-observation.md#start-states).

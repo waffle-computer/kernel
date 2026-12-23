@@ -45,7 +45,10 @@ export interface ExtentDisk {
     items: readonly ExtentWriteBatchItem[],
     createExtents: readonly number[],
   ): Promise<void>
-  /** Zeros only for a slot never written; a damaged slot reads as invalid non-zero bytes. */
+  /**
+   * Zeros for both slots only when the volume's first format never finished; a damaged slot reads
+   * as invalid bytes, not all of them zero.
+   */
   readMeta(slot: 0 | 1, into: Uint8Array): Promise<void>
   publishRoot(expectedSequence: bigint, slot: 0 | 1, bytes: Uint8Array): Promise<void>
   truncateExtent(extent: number, blockCount: number): Promise<void>

@@ -1,0 +1,4 @@
+write without a reader: -1, Broken pipe
+the child ended with 3
+read what it wrote: 3
+read at the end: 0

@@ -96,13 +96,19 @@ export function decodeTtyRequest(
     case TtyOwnerRequestKind.TTY_READ: {
       const endpointId = reader.u32()
       const maxBytes = reader.u32()
-      const { wait, suppressed, handled } = decodeTtyIoFlags(reader.u8())
+      const { wait, suppressed, handled, resume, nonblocking, withdrawable } = decodeTtyIoFlags(
+        reader.u8(),
+        true,
+      )
+      const sleepId = resume ? reader.u32() : undefined
+      const wakeRead = resume || withdrawable ? { sleepId, nonblocking } : undefined
       reader.end()
       return {
         kind: TtyOwnerRequestKind.TTY_READ,
         endpointId,
         maxBytes,
         wait,
+        ...(wakeRead && { wakeRead }),
         sigttinSuppressed: suppressed,
         sigttinHandled: handled,
       }
@@ -169,6 +175,9 @@ export function decodeTtyRequest(
       reader.end()
       return { kind, endpointId }
     }
+    case TtyOwnerRequestKind.TTY_ABANDON_READ:
+      reader.end()
+      return { kind: TtyOwnerRequestKind.TTY_ABANDON_READ }
     case TtyOwnerRequestKind.TTY_OPEN_SLAVE: {
       const slot = reader.u32()
       const generation = reader.u32()

@@ -9,7 +9,7 @@ import {
 import { atomicsWaitAsync } from "../../proc/intrinsics/host.js"
 
 /** Whether a guarded callback ran, or the service had already closed its access. */
-export const ServiceRun = { ran: "ran", closed: "closed" } as const
+export const ServiceRun = Object.freeze({ ran: "ran", closed: "closed" } as const)
 export type ServiceRun = (typeof ServiceRun)[keyof typeof ServiceRun]
 export interface ServiceAccess {
   run(work: () => undefined): ServiceRun

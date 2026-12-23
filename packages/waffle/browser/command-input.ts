@@ -4,6 +4,17 @@ import { yieldTask } from "../proc/supervisor/task-turn.js"
 
 const BATCH = 32
 
+/** Cancels a stream that no command will read. It stays locked, as one that was read does. */
+export function discardInput(
+  source: Uint8Array | ReadableStream<Uint8Array> | "closed" | undefined,
+) {
+  if (!(source instanceof ReadableStream) || source.locked) return
+  void source
+    .getReader()
+    .cancel()
+    .catch(() => {})
+}
+
 export class CommandInput {
   private readonly reader?: ReadableStreamDefaultReader<Uint8Array>
   private closed = false

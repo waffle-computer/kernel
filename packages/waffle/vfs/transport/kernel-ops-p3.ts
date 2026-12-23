@@ -1,7 +1,7 @@
 import { withPendingContent } from "./pending-wait.js"
 import { bindMutationAuthority, releaseMutationAuthority } from "../mutation-authority.js"
 import { installFifo } from "../kernel/fifo-install.js"
-import { Errno, VfsErrnoError, isVfsErrnoError } from "../errno.js"
+import { Errno, VfsErrnoError } from "../errno.js"
 import { authorizeOpenGrant, type OpenGrantRequest, type SlotGrant } from "../kernel/grant.js"
 import {
   CanonicalOfd,
@@ -14,7 +14,7 @@ import type { ContextKey, OpenOptions } from "../types.js"
 import { openAtDir, readdirOpenDir, reopenOpenFile } from "../engine-wasi-ops.js"
 import { encodeDirectoryEntries } from "./codec.js"
 import { decodeOpenOptions } from "./dispatcher-state.js"
-import { resolveLogicalPathForDir, tryMaterializeOrShouldRetry } from "./kernel-lazy-paths.js"
+import { callLoading } from "./kernel-lazy-paths.js"
 import type { Phase2DispatchHost, Phase2OpRequest } from "./kernel-ops-p2.js"
 import { OpenFlagBit, READDIR_HAS_MORE_BIT, VfsOpcode } from "./lane-layout.js"
 import {
@@ -26,7 +26,7 @@ import {
 import { OpenAccess } from "../../core/open-access.js"
 import { OfdResourceKind, type FdSlotReservation } from "../kernel/ofd.js"
 import { openedResource } from "../kernel/canonical-ofd.js"
-import type { RetainedDirRef } from "../engine-helpers.js"
+import type { FollowedLink, RetainedDirRef } from "../engine-helpers.js"
 import type { VfsOpenFile } from "../ofd.js"
 
 /** Dispatch descriptor-relative opcodes (`OPENAT`, `READDIR_FD`). */
@@ -144,45 +144,48 @@ function openAuthorizer(
   }
 }
 
-async function openAtWithLazyRetry(
+async function openAtWithLazyPaths(
   host: Phase2DispatchHost,
   call: OpenAtCall,
   dirRef: RetainedDirRef | undefined,
   allowLazy: boolean,
-  openOnce: () => Promise<VfsOpenFile>,
+  openOnce: (followed?: FollowedLink[]) => Promise<VfsOpenFile>,
 ): Promise<VfsOpenFile | undefined> {
   const { req, authorize, bindMutation, signal } = call
-  if (bindMutation && authorize) bindMutationAuthority(req.caller, authorize)
-  const open = () =>
-    withPendingContent(host.engine, host.lazyPaths, signal, Errno.EINTR, openOnce, host.downloads)
-  const lazyPaths = allowLazy ? host.lazyPaths : undefined
-  if (!lazyPaths) return open()
-  const lazyEpochBefore = lazyPaths.epoch
-  try {
-    return await open()
-  } catch (err) {
-    if (!isVfsErrnoError(err) || err.errno !== Errno.ENOENT) throw err
-    // The rewalk left the pending file. A prefix wait has its own cancellation.
-    host.downloads?.endRequest()
-    releaseMutationAuthority(req.caller)
-    const logicalPath = lazyPaths.isEmpty
-      ? undefined
-      : await resolveLogicalPathForDir(host.engine, req.payload, dirRef, req.caller)
-    const retry = await tryMaterializeOrShouldRetry(
-      lazyPaths,
-      logicalPath,
-      lazyEpochBefore,
+  const { engine } = host
+  const open = async (followed?: FollowedLink[]) => {
+    if (!call.proc.alive) throw new VfsErrnoError(Errno.ESRCH, "Process exited during openat")
+    if (bindMutation && authorize) bindMutationAuthority(req.caller, authorize)
+    return withPendingContent(
+      engine,
+      host.lazyPaths,
       signal,
       Errno.EINTR,
+      () => openOnce(followed),
+      host.downloads,
     )
-    if (!retry) throw err
-    if (!host.canAdmit()) return undefined
-    if (!call.proc.alive) {
-      throw new VfsErrnoError(Errno.ESRCH, "Process exited during openat")
-    }
-    if (bindMutation && authorize) bindMutationAuthority(req.caller, authorize)
-    return open()
   }
+  const lazyPaths = allowLazy ? host.lazyPaths : undefined
+  if (!lazyPaths) return open()
+  return callLoading(
+    {
+      engine,
+      lazyPaths,
+      caller: req.caller,
+      path: req.payload,
+      cwd: dirRef,
+      confined: (req.flags & OpenFlagBit.ROOTED) === 0,
+      signal,
+      cancelErrno: Errno.EINTR,
+      canAdmit: () => host.canAdmit(),
+      beforeLoad() {
+        // The rewalk left the pending file. A prefix wait has its own cancellation.
+        host.downloads?.endRequest()
+        releaseMutationAuthority(req.caller)
+      },
+    },
+    open,
+  )
 }
 
 async function handleOpenAt(
@@ -298,7 +301,7 @@ async function handleOpenAtCwd(host: Phase2DispatchHost, call: OpenAtCall): Prom
   let committed = false
   try {
     const file = await host.processTable.withCwdRef(contextKey, (cwd) =>
-      openAtWithLazyRetry(host, call, cwd, true, () =>
+      openAtWithLazyPaths(host, call, cwd, true, (followed) =>
         openAtDir(
           host.engine,
           req.payload,
@@ -307,6 +310,7 @@ async function handleOpenAtCwd(host: Phase2DispatchHost, call: OpenAtCall): Prom
             caller: req.caller,
             cwd,
             rooted: (req.flags & OpenFlagBit.ROOTED) !== 0,
+            followed,
           },
         ),
       ),
@@ -346,6 +350,7 @@ async function openAtTargetFile(
   req: Phase2OpRequest,
   options: OpenOptions,
   emptyPath: boolean,
+  followed: FollowedLink[] | undefined,
 ) {
   if (emptyPath) {
     if (req.payload.byteLength !== 0) {
@@ -365,6 +370,7 @@ async function openAtTargetFile(
       caller: req.caller,
       cwd: { mountId: dirFile.mountId, dirIno: dirFile.inode },
       rooted: (req.flags & OpenFlagBit.ROOTED) !== 0,
+      followed,
     },
   )
 }
@@ -400,8 +406,8 @@ async function handleOpenAtVfsDir(
   let committed = false
   const dirRef: RetainedDirRef = { mountId: dirFile.mountId, dirIno: dirFile.inode }
   try {
-    const file = await openAtWithLazyRetry(host, call, dirRef, !emptyPath, () =>
-      openAtTargetFile(host, dirFile, dirRights, req, options, emptyPath),
+    const file = await openAtWithLazyPaths(host, call, dirRef, !emptyPath, (followed) =>
+      openAtTargetFile(host, dirFile, dirRights, req, options, emptyPath, followed),
     )
     // The name is resolved (or admission closed): drop the directory pin before parking/committing.
     try {

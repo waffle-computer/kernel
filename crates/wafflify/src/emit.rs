@@ -75,54 +75,34 @@
 //!
 //! The walk keeps its own stack, so deeply nested input can't exhaust the native stack.
 
+use crate::capture::Pair;
 use crate::hints::NOT_TAKEN;
 use crate::interrupt::Growth;
 use crate::ir::{FunctionIr, Item, Kind, Node, Site};
 use crate::module::Callee;
+use crate::order::sort_by_key;
 use crate::outline::{self, Exit, Frame, Measure, Outline};
+use crate::reencode::Remap;
 use crate::runtime::{self, RuntimeError, Shared, encode_type, zero};
 use alloc::borrow::Cow;
 use alloc::collections::BTreeMap;
 use alloc::vec;
 use alloc::vec::Vec;
 use core::ops::Range;
-use wasm_encoder::reencode::{Reencode, RoundtripReencoder};
+use wasm_encoder::reencode::Reencode;
 use wasm_encoder::{BlockType, BranchHint, Function, Instruction};
 use wasmparser::{Operator, ValType};
 
 mod region;
 mod restore;
+mod tracking;
 use region::Target;
 use restore::groups;
+use tracking::Tracking;
 
-/// Maps the input's function indices to the output's.
-#[derive(Clone, Copy)]
-pub struct Remap {
-    /// The suspend import's index in the input.
-    pub suspend: u32,
-    /// The leaf function's index in the output.
-    pub leaf: u32,
-}
-
-impl Remap {
-    pub fn function(&self, function: u32) -> u32 {
-        match function.cmp(&self.suspend) {
-            core::cmp::Ordering::Less => function,
-            core::cmp::Ordering::Equal => self.leaf,
-            core::cmp::Ordering::Greater => function - 1,
-        }
-    }
-}
-
-impl Reencode for Remap {
-    type Error = core::convert::Infallible;
-
-    fn function_index(
-        &mut self,
-        function: u32,
-    ) -> Result<u32, wasm_encoder::reencode::Error<Self::Error>> {
-        Ok(Remap::function(self, function))
-    }
+/// Canonical order of a saved local: its type's rank, then its index.
+fn saved_key((local, ty): &(u32, ValType)) -> u64 {
+    (u64::from(type_rank(*ty)) << 32) | u64::from(*local)
 }
 
 /// Rank of a saved value type, so layouts sort into a canonical order and functions share
@@ -158,13 +138,13 @@ pub(crate) struct NodeTemps {
 pub(crate) struct Temps {
     pub(crate) base: u32,
     pub(crate) types: Vec<ValType>,
-    free: BTreeMap<u8, Vec<u32>>,
+    /// Free temporaries by [`temp_key`].
+    free: [Vec<u32>; TEMP_KEYS],
 }
 
 impl Temps {
     fn alloc(&mut self, ty: ValType) -> u32 {
-        let key = temp_key(ty);
-        let reused = self.free.get_mut(&key).and_then(Vec::pop);
+        let reused = self.free[temp_key(ty)].pop();
         reused.unwrap_or_else(|| {
             self.types.push(ty);
             self.base + self.types.len() as u32 - 1
@@ -178,31 +158,38 @@ impl Temps {
     fn release(&mut self, locals: &[u32]) {
         for &local in locals.iter().rev() {
             let ty = self.types[(local - self.base) as usize];
-            self.free.entry(temp_key(ty)).or_default().push(local);
+            self.free[temp_key(ty)].push(local);
         }
     }
 }
 
+/// Pool keys of the reference types, after the numeric types' ranks.
+const FUNC_KEY: usize = 5;
+const EXTERN_KEY: usize = 6;
+const OTHER_REFERENCE_KEY: usize = 7;
+const TEMP_KEYS: usize = 8;
+
 /// Pool key: numeric types by rank; reference types by their heap type.
-fn temp_key(ty: ValType) -> u8 {
+fn temp_key(ty: ValType) -> usize {
     match ty {
         ValType::Ref(reference) => match reference.heap_type() {
             wasmparser::HeapType::Abstract {
                 ty: wasmparser::AbstractHeapType::Func,
                 ..
-            } => 10,
+            } => FUNC_KEY,
             wasmparser::HeapType::Abstract {
                 ty: wasmparser::AbstractHeapType::Extern,
                 ..
-            } => 11,
-            _ => 12,
+            } => EXTERN_KEY,
+            _ => OTHER_REFERENCE_KEY,
         },
-        other => type_rank(other),
+        other => usize::from(type_rank(other)),
     }
 }
 
 /// Route planning for one function.
 pub(crate) struct Plan {
+    tracking: Option<Tracking>,
     /// Per node: its body joins its parent arm's check.
     pub(crate) merged: Vec<bool>,
     /// Per node and arm: the arm hosts a routing check (the innermost arm of a chain with a site).
@@ -247,7 +234,7 @@ impl Plan {
     /// union is over [`COMPACT_LAYOUT_MAX_VALUES`].
     fn share(&mut self) -> bool {
         let mut union: Vec<(u32, ValType)> = self.site_saved.iter().flatten().copied().collect();
-        union.sort_by_key(|(local, ty)| (type_rank(*ty), *local));
+        sort_by_key(&mut union, saved_key);
         union.dedup();
         if union.len() > COMPACT_LAYOUT_MAX_VALUES {
             return false;
@@ -294,8 +281,19 @@ pub(crate) struct CompanionEnv {
     pub global_get: BTreeMap<u32, (u32, u32)>,
     /// `main` global index -> `(slot, companion_setter_fidx)`.
     pub global_set: BTreeMap<u32, (u32, u32)>,
-    /// `layout_key(&types)` -> `(save_main_fidx, restore_main_fidx)`.
-    pub layout_helpers: BTreeMap<Vec<u8>, (u32, u32)>,
+    /// `layout_key(&types)` -> index in `layouts`.
+    pub layout_index: BTreeMap<Vec<u8>, u32>,
+    /// `(save_main_fidx, restore_main_fidx)` of each layout.
+    pub layouts: Vec<(u32, u32)>,
+}
+
+impl CompanionEnv {
+    fn layout_helpers(&self, layout: &[ValType]) -> Result<(u32, u32), RuntimeError> {
+        self.layout_index
+            .get(&layout_key(layout))
+            .map(|&index| self.layouts[index as usize])
+            .ok_or(RuntimeError::UnencodableOperator(0))
+    }
 }
 
 /// Target environment shared by `main` and companion emission.
@@ -311,6 +309,8 @@ enum EmitEnv<'e> {
 
 /// Where the rewind copies are.
 pub struct Copies {
+    /// Counters shared by the normal bodies, eager copies and lazy companions.
+    pub capture: Option<Pair>,
     /// Ordinal of each defined closure function, by input function index.
     pub ordinal: BTreeMap<u32, u32>,
     /// The `__wafflify_copies` table, by ordinal.
@@ -510,7 +510,8 @@ struct Emitter<'e, 'a> {
     rewind_label: Vec<u32>,
     route_label: Vec<u32>,
     join_label: Vec<u32>,
-    trampoline_label: BTreeMap<(u32, u32), u32>,
+    /// Per node: the trampoline label of each arm of a routed `if`.
+    trampoline_label: Vec<[u32; 2]>,
     checks: u32,
     hints: Vec<BranchHint>,
     /// The resume body's regions; empty for every other body.
@@ -582,7 +583,7 @@ fn arm_range(ir: &FunctionIr<'_>, node: usize, arm: usize) -> (u32, u32) {
 
 /// Builds the structural route plan and temporary allocations without using `ir.site_live`.
 /// Returns the plan (with empty `site_saved`/`groups`/`group_of`) and each site's `site_outer`.
-pub(crate) fn plan_structural(ir: &FunctionIr<'_>) -> (Plan, Vec<Vec<u32>>) {
+pub(crate) fn plan_structural(ir: &FunctionIr<'_>, capture: Option<Pair>) -> (Plan, Vec<Vec<u32>>) {
     let count = ir.nodes.len();
     let mut merged = vec![false; count];
     let mut spilled_params = vec![false; count];
@@ -647,11 +648,12 @@ pub(crate) fn plan_structural(ir: &FunctionIr<'_>) -> (Plan, Vec<Vec<u32>>) {
     let mut temps = Temps {
         base: locals + 1 + u32::from(has_indirect),
         types: Vec::new(),
-        free: BTreeMap::new(),
+        free: Default::default(),
     };
     let mut site_temps: Vec<SiteTemps> = ir.sites.iter().map(|_| SiteTemps::default()).collect();
     let mut node_temps: Vec<NodeTemps> = ir.nodes.iter().map(|_| NodeTemps::default()).collect();
     let mut site_outer: Vec<Vec<u32>> = vec![Vec::new(); ir.sites.len()];
+    let tracking = capture.map(|globals| Tracking::plan(ir, globals, &mut temps));
     allocate_temps(
         ir,
         &merged,
@@ -661,7 +663,11 @@ pub(crate) fn plan_structural(ir: &FunctionIr<'_>) -> (Plan, Vec<Vec<u32>>) {
         &mut node_temps,
         &mut site_outer,
     );
+    if let Some(tracking) = &tracking {
+        tracking.save_locals(ir, &mut site_outer);
+    }
     let plan = Plan {
+        tracking,
         merged,
         host,
         head,
@@ -679,8 +685,8 @@ pub(crate) fn plan_structural(ir: &FunctionIr<'_>) -> (Plan, Vec<Vec<u32>>) {
     (plan, site_outer)
 }
 
-fn plan(ir: &FunctionIr<'_>) -> Plan {
-    let (mut plan, site_outer) = plan_structural(ir);
+fn plan(ir: &FunctionIr<'_>, capture: Option<Pair>) -> Plan {
+    let (mut plan, site_outer) = plan_structural(ir, capture);
     let site_saved: Vec<Vec<(u32, ValType)>> = (0..ir.sites.len())
         .map(|site| {
             let mut saved: Vec<(u32, ValType)> = ir.site_live[site]
@@ -694,7 +700,7 @@ fn plan(ir: &FunctionIr<'_>) -> Plan {
                     (*local, ty)
                 })
                 .collect();
-            saved.sort_by_key(|(local, ty)| (type_rank(*ty), *local));
+            sort_by_key(&mut saved, saved_key);
             saved.dedup();
             saved
         })
@@ -926,7 +932,7 @@ fn function_with(
     if ir.sites.is_empty() {
         return Ok(None);
     }
-    let mut plan = plan(ir);
+    let mut plan = plan(ir, copies.capture);
     let capture = match capture {
         Capture::Compact if plan.share() => Capture::Compact,
         _ => Capture::PerSite,
@@ -1159,7 +1165,7 @@ fn emit_body(
         rewind_label: vec![NONE; ir.sites.len()],
         route_label: vec![NONE; ir.nodes.len()],
         join_label: vec![NONE; ir.nodes.len()],
-        trampoline_label: BTreeMap::new(),
+        trampoline_label: vec![[NONE; 2]; ir.nodes.len()],
         checks: 0,
         hints: Vec::new(),
         outline,
@@ -1449,10 +1455,7 @@ impl Emitter<'_, '_> {
                 Ok(())
             }
             EmitEnv::Companion(env) => {
-                let &(save_main, _) = env
-                    .layout_helpers
-                    .get(&layout_key(layout))
-                    .ok_or(RuntimeError::UnencodableOperator(0))?;
+                let (save_main, _) = env.layout_helpers(layout)?;
                 let ty = self
                     .shared
                     .types
@@ -1477,10 +1480,7 @@ impl Emitter<'_, '_> {
                 Ok(())
             }
             EmitEnv::Companion(env) => {
-                let &(_, restore_main) = env
-                    .layout_helpers
-                    .get(&layout_key(layout))
-                    .ok_or(RuntimeError::UnencodableOperator(0))?;
+                let (_, restore_main) = env.layout_helpers(layout)?;
                 let ty = self
                     .shared
                     .types
@@ -1668,6 +1668,7 @@ impl Emitter<'_, '_> {
             return Ok(());
         }
         self.close();
+        self.close_catches(node, stack)?;
         if self.copy {
             self.catch_guard(node)?;
         }
@@ -1689,6 +1690,7 @@ impl Emitter<'_, '_> {
                 self.copy_outer(child);
             }
         }
+        self.open_catches(child, stack)?;
         self.open_node(child, stack)?;
         stack.push((child, 0, 0, false));
         Ok(())
@@ -1777,7 +1779,7 @@ impl Emitter<'_, '_> {
         let arms: Vec<u32> = self.routed_arms(child).map(|(arm, _, _)| arm).collect();
         for arm in arms.into_iter().rev() {
             let label = self.open(BlockType::Empty, Label::Trampoline);
-            self.trampoline_label.insert((child, arm), label);
+            self.trampoline_label[child as usize][arm as usize] = label;
         }
     }
 
@@ -1853,8 +1855,8 @@ impl Emitter<'_, '_> {
                     return;
                 }
                 for (arm, first_site, sites) in self.routed_arms(child) {
-                    let label = self.trampoline_label.get(&(child, arm));
-                    assign(first_site, sites, label.copied().unwrap_or(NONE));
+                    let label = self.trampoline_label[child as usize][arm as usize];
+                    assign(first_site, sites, label);
                 }
             }
             Item::Op(_) | Item::Node(_) => {}
@@ -1903,6 +1905,14 @@ impl Emitter<'_, '_> {
     /// site's record through its layout's save helper and return typed zeros. Compact form:
     /// branch to `$capture` with the site.
     fn post_check(&mut self, site: u32) -> Result<(), RuntimeError> {
+        self.capture_if_needed(site)?;
+        if let Some(tracking) = &self.plan.tracking {
+            self.track(tracking.globals.restore(tracking.previous))?;
+        }
+        Ok(())
+    }
+
+    fn capture_if_needed(&mut self, site: u32) -> Result<(), RuntimeError> {
         if self.capture_label != NONE {
             self.ins(Instruction::I32Const(site as i32));
             self.emit_mode()?;
@@ -1977,7 +1987,16 @@ impl Emitter<'_, '_> {
 
     /// Branch depth in the output for an input label at the current point.
     fn branch_depth(&self, relative: u32, stack: &[(u32, u32, usize, bool)]) -> u32 {
-        let target = match stack.len().checked_sub(1 + relative as usize) {
+        let target = self.branch_target(relative, stack);
+        self.exit_depth(if target == 0 {
+            Exit::Root
+        } else {
+            Exit::Node(target)
+        })
+    }
+
+    fn branch_target(&self, relative: u32, stack: &[(u32, u32, usize, bool)]) -> u32 {
+        match stack.len().checked_sub(1 + relative as usize) {
             Some(position) => stack[position].0,
             // Past the bottom of a region function's stack: a label around the region.
             None => {
@@ -1989,12 +2008,7 @@ impl Emitter<'_, '_> {
                 }
                 node
             }
-        };
-        self.exit_depth(if target == 0 {
-            Exit::Root
-        } else {
-            Exit::Node(target)
-        })
+        }
     }
 
     /// The depth of a branch target: an open construct's label, the function's label, or in a
@@ -2051,8 +2065,8 @@ impl Emitter<'_, '_> {
             unreachable!();
         };
         let instruction = remap
-            .instruction(operator.clone())
-            .map_err(|_| RuntimeError::UnencodableOperator(op))?;
+            .operator(operator)
+            .ok_or(RuntimeError::UnencodableOperator(op))?;
         self.put(&instruction);
         Ok(())
     }
@@ -2114,9 +2128,9 @@ impl Emitter<'_, '_> {
             | Operator::CallRef { .. }
             | Operator::ReturnCallRef { .. } => Err(RuntimeError::UnencodableOperator(op)),
             other => {
-                let instruction = RoundtripReencoder
-                    .instruction(other.clone())
-                    .map_err(|_| RuntimeError::UnencodableOperator(op))?;
+                let instruction = Remap::identity()
+                    .operator(other)
+                    .ok_or(RuntimeError::UnencodableOperator(op))?;
                 self.put(&instruction);
                 Ok(())
             }
@@ -2143,6 +2157,10 @@ impl Emitter<'_, '_> {
     }
 
     fn emit_normal_call(&mut self, site: u32) -> Result<(), RuntimeError> {
+        if let Some(tracking) = &self.plan.tracking {
+            let bytes = runtime::record_bytes(&types_of(&self.plan.site_saved[site as usize]))?;
+            self.track(tracking.globals.enter(tracking.previous, bytes))?;
+        }
         let callee = self.ir.sites[site as usize].callee;
         match &self.env {
             EmitEnv::Main { remap, .. } => {
@@ -2481,7 +2499,7 @@ impl Emitter<'_, '_> {
         } else if is_companion {
             self.block_type(&params, &results)?
         } else {
-            RoundtripReencoder
+            Remap::identity()
                 .block_type(blockty)
                 .unwrap_or(BlockType::Empty)
         };
@@ -2490,10 +2508,14 @@ impl Emitter<'_, '_> {
             Operator::Loop { .. } => Instruction::Loop(ty),
             Operator::If { .. } => Instruction::If(ty),
             Operator::TryTable { try_table } => {
-                let catches: Vec<wasm_encoder::Catch> = try_table
+                let tracked = self.tracked_try(node).is_some();
+                let catches: Vec<_> = try_table
                     .catches
                     .iter()
-                    .map(|catch| self.catch(*catch, stack))
+                    .enumerate()
+                    .map(|(index, &catch)| {
+                        self.catch(catch, stack, tracked.then_some(index as u32))
+                    })
                     .collect();
                 Instruction::TryTable(ty, Cow::Owned(catches))
             }
@@ -2509,22 +2531,16 @@ impl Emitter<'_, '_> {
         &self,
         catch: wasmparser::Catch,
         stack: &[(u32, u32, usize, bool)],
+        trampoline: Option<u32>,
     ) -> wasm_encoder::Catch {
+        use wasm_encoder::Catch;
+        let label =
+            trampoline.unwrap_or_else(|| self.branch_depth(crate::ir::catch_label(catch), stack));
         match catch {
-            wasmparser::Catch::One { tag, label } => wasm_encoder::Catch::One {
-                tag,
-                label: self.branch_depth(label, stack),
-            },
-            wasmparser::Catch::OneRef { tag, label } => wasm_encoder::Catch::OneRef {
-                tag,
-                label: self.branch_depth(label, stack),
-            },
-            wasmparser::Catch::All { label } => wasm_encoder::Catch::All {
-                label: self.branch_depth(label, stack),
-            },
-            wasmparser::Catch::AllRef { label } => wasm_encoder::Catch::AllRef {
-                label: self.branch_depth(label, stack),
-            },
+            wasmparser::Catch::One { tag, .. } => Catch::One { tag, label },
+            wasmparser::Catch::OneRef { tag, .. } => Catch::OneRef { tag, label },
+            wasmparser::Catch::All { .. } => Catch::All { label },
+            wasmparser::Catch::AllRef { .. } => Catch::AllRef { label },
         }
     }
 }

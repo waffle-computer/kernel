@@ -96,7 +96,7 @@ export const systems = [
   {
     diagram: "D",
     title: "Network and display",
-    text: "Previews reach guest servers through a service worker. The translated Rust stack loads on demand for TCP, UDP and DNS. Add @waffle-os/relay for outbound connections.",
+    text: "Previews reach guest servers through a service worker. The network loads on demand for TCP, UDP and DNS. Add @waffle-os/relay for outbound connections.",
     label: "TCP · WebGL2 · WebGPU",
     href: `${DOCS}/network.md`,
     display:

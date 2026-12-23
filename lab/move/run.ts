@@ -34,13 +34,14 @@ export interface Row {
 
 /** Where the lab's kernel has its imports. Those of `terminals` are there with `lab/terminals/main-c.ts` loaded first. */
 const SOURCES = [
-  "abi/imports.ts", "combined/imports.ts", "combined/more-imports.ts", "threads/imports.ts",
-  "terminals/event-calls.ts", "terminals/fifo-calls.ts", "terminals/lock-calls.ts", "terminals/socket-calls.ts", "terminals/terminal-calls.ts",
+  "packages/waffle/kernel/abi/imports.ts", "packages/waffle/kernel/calls/imports.ts", "packages/waffle/kernel/calls/more-imports.ts",
+  "packages/waffle/kernel/threads/imports.ts", "lab/terminals/event-calls.ts", "lab/terminals/fifo-calls.ts", "lab/terminals/lock-calls.ts",
+  "lab/terminals/socket-calls.ts", "lab/terminals/terminal-calls.ts",
 ]
 /** Every import that the lab's kernel has. The sources name each one once, as a key. */
 const known = new Set(
   SOURCES.flatMap((file) =>
-    Array.from(readFileSync(`${import.meta.dir}/../${file}`, "utf8").matchAll(/"((?:runtime_\w+|wasi_snapshot_preview1|wasi)\.[\w-]+)"/g), (match) => match[1]!),
+    Array.from(readFileSync(`${import.meta.dir}/../../${file}`, "utf8").matchAll(/"((?:runtime_\w+|wasi_snapshot_preview1|wasi)\.[\w-]+)"/g), (match) => match[1]!),
   ),
 )
 const missingOf = (module: WebAssembly.Module): string[] =>

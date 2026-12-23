@@ -1,0 +1,17 @@
+{
+  "extends": "../../packages/waffle/tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2024", "ESNext", "DOM", "DOM.Iterable"],
+    "types": ["bun"],
+    "typeRoots": ["../../packages/waffle/node_modules/@types"],
+    "resolveJsonModule": true,
+    "paths": {
+      "ghostty-webgpu": ["/work/worktrees/waffle-os/os-start/node_modules/ghostty-webgpu/dist/index.d.ts"],
+      "ghostty-webgpu/core": ["/work/worktrees/waffle-os/os-start/node_modules/ghostty-webgpu/dist/core-entry.d.ts"],
+      "waffle-os-appearance": ["/work/worktrees/waffle-os/os-start/src/terminal/appearance.ts"],
+      "waffle-os/*": ["/work/worktrees/waffle-os/os-start/src/*"],
+      "vite": ["/work/worktrees/waffle-os/os-start/node_modules/vite/dist/node/index.d.ts"]
+    }
+  },
+  "include": ["**/*.ts"]
+}

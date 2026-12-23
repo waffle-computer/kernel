@@ -6,7 +6,7 @@ import { appendFileSync } from "node:fs"
 import { loadavg } from "node:os"
 import { type Engine, openLab } from "./browsers.ts"
 
-const [engine = "chromium", out = "/dev/null", wanted = "one,busy,stages,park", rounds = "2"] = process.argv.slice(2) as [Engine, string?, string?, string?]
+const [engine = "chromium", out = "/dev/null", wanted = "one,busy,stages", rounds = "2"] = process.argv.slice(2) as [Engine, string?, string?, string?]
 const FOUR = { workers: 5, warm: 5 }
 const WAYS: Readonly<Record<string, object>> = {
   one: { host: { spread: "none" } },
@@ -14,8 +14,6 @@ const WAYS: Readonly<Record<string, object>> = {
   crowded: { ...FOUR, host: { spread: "crowded" } },
   busy: { ...FOUR, host: { spread: "busy" } },
   stages: { ...FOUR, host: { spread: "stages" } },
-  park: { workers: 24, warm: 8, wait: "park", host: { spread: "none" } },
-  "park-stages": { workers: 24, warm: 8, wait: "park", host: { spread: "stages" } },
 }
 /** Name, the body of a shell loop, what the whole loop prints, turns per batch and batches. */
 const LOOPS = [

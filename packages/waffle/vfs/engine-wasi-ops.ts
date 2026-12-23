@@ -14,6 +14,8 @@ import {
   type OpenTruncation,
   type ResolvePolicy,
   type RetainedDirRef,
+  type ExpandedNames,
+  type FollowedLink,
   type WalkStop,
   type WasiEngineHost,
 } from "./engine-helpers.js"
@@ -34,6 +36,7 @@ import {
   WatchChangeKind,
   MutationKind,
   ROOT_CALLER,
+  PATH_MAX,
   SYMLOOP_MAX,
   type CallerContext,
   type DirectoryPage,
@@ -48,6 +51,7 @@ import {
 import { NodeKinds } from "../core/node-kinds.js"
 import { OpenAccess } from "../core/open-access.js"
 import { isVirtualLocaltimeRecord } from "./shared/virtual-localtime.js"
+import { WalkTrail } from "./shared/walk-trail.js"
 
 const DOT_BYTES = new Uint8Array([0x2e])
 
@@ -177,6 +181,9 @@ export async function statAtWithCacheability(
     readonly cwd?: RetainedDirRef
     readonly rooted?: boolean
     readonly onMissing?: (stop: WalkStop) => void
+    /** Receives every link followed on the way. */
+    readonly followed?: FollowedLink[]
+    readonly expanded?: ExpandedNames
   } = {},
 ): Promise<StatAtResult> {
   const host = engine.wasiOpsHost()
@@ -190,6 +197,8 @@ export async function statAtWithCacheability(
     allowMissingLeaf: true,
     onMountVisit,
     onMissing: options.onMissing,
+    followed: options.followed,
+    expanded: options.expanded,
   }
   try {
     const target = await host.resolve(rawPath, policy)
@@ -224,6 +233,8 @@ export async function accessAt(
     readonly caller?: CallerContext
     readonly cwd?: RetainedDirRef
     readonly rooted?: boolean
+    /** Receives every link followed on the way. */
+    readonly followed?: FollowedLink[]
   } = {},
 ): Promise<AccessAtResult> {
   if (!Number.isInteger(amode) || (amode & ~7) !== 0) {
@@ -232,7 +243,8 @@ export async function accessAt(
   const host = engine.wasiOpsHost()
   const caller = options.caller ?? ROOT_CALLER
   const policy = host.policyFor(caller, options.follow ?? true, options.cwd, options.rooted ?? true)
-  const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false })
+  const { followed } = options
+  const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false, followed })
   if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
   if (amode !== 0) checkAccess(caller, target.inode, amode, target.mount.flags)
   return { isDirectory: target.inode.kind === NodeKinds.DIRECTORY }
@@ -261,11 +273,14 @@ export async function statfsAt(
     readonly caller: CallerContext
     readonly cwd: RetainedDirRef | undefined
     readonly rooted: boolean
+    /** Receives every link followed on the way. */
+    readonly followed?: FollowedLink[]
   },
 ): Promise<FilesystemStatus> {
   const host = engine.wasiOpsHost()
   const policy = host.policyFor(options.caller, options.follow, options.cwd, options.rooted)
-  const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false })
+  const { followed } = options
+  const target = await host.resolve(rawPath, { ...policy, allowMissingLeaf: false, followed })
   if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
   const statIno = isVirtualLocaltimeRecord(target.inode) ? target.mount.rootInode : target.inode.ino
   return mountStatfs(target.mount, statIno)
@@ -303,7 +318,21 @@ export interface ProbeAtResult {
   readonly cacheable: boolean
 }
 
-/** Batched path probe evaluating up to 64 candidate paths in one owner turn. */
+/** Most paths one probe takes. */
+export const MAX_PROBE_PATHS = 64
+
+/**
+ * Most names the walks of one probe may take, links expanded: what the paths themselves can hold.
+ * So one pass over paths without links stays below it, and one request costs little more than one
+ * path can. Links lead past it, and so do paths looked up again after a lazy path was fetched.
+ */
+const MAX_PROBE_NAMES = (MAX_PROBE_PATHS * PATH_MAX) / 2
+
+/**
+ * Batched path probe evaluating up to 64 candidate paths in one owner turn. Fails with `ELOOP`
+ * once the paths expand to too many names, counted in `expanded` across the calls that answer one
+ * request. That is checked before the next path: the one that goes over is finished and can match.
+ */
 export async function probeAt(
   engine: VfsEngine,
   paths: readonly Uint8Array[],
@@ -315,16 +344,23 @@ export async function probeAt(
     readonly rooted?: boolean
     /** The root has a machine ID, so it serves `/etc/machine-id` (core/synthetic-files.ts). */
     readonly hasMachineId?: boolean
+    readonly expanded?: ExpandedNames
+    /** Receives every link followed on the way to the last path walked. */
+    readonly followed?: FollowedLink[]
   } = {},
 ): Promise<ProbeAtResult> {
+  const expanded = options.expanded ?? { count: 0 }
   const statuses = new Uint8Array(paths.length)
   let allCacheable = true
   let matched = -1
   for (let i = 0; i < paths.length; i++) {
+    if (expanded.count > MAX_PROBE_NAMES) {
+      throw new VfsErrnoError(Errno.ELOOP, "The probed paths expand too far")
+    }
     const path = paths[i]!
     const scope =
       options.allowAbsolute && path[0] === SLASH ? { ...options, cwd: undefined } : options
-    const res = await probeSinglePath(engine, path, scope)
+    const res = await probeSinglePath(engine, path, scope, expanded)
     if (!res.cacheable) allCacheable = false
     statuses[i] = res.status
     const isHit =
@@ -347,7 +383,9 @@ async function probeSinglePath(
     readonly allowAbsolute?: boolean
     readonly rooted?: boolean
     readonly hasMachineId?: boolean
+    readonly followed?: FollowedLink[]
   },
+  expanded: ExpandedNames,
 ): Promise<{ readonly status: number; readonly cacheable: boolean }> {
   if (
     path.byteLength === 0 ||
@@ -360,9 +398,14 @@ async function probeSinglePath(
     missing = stop
   }
   try {
-    const res = await statAtWithCacheability(engine, path, { ...options, follow: true, onMissing })
+    const res = await statAtWithCacheability(engine, path, {
+      ...options,
+      follow: true,
+      onMissing,
+      expanded,
+    })
     if (res.kind === StatAtResultKind.ENOENT) {
-      const status = await missingPathStatus(engine, missing, options)
+      const status = await missingPathStatus(engine, missing, options, expanded)
       return { status, cacheable: res.cacheable }
     }
     if (res.stat.kind === NodeKinds.FILE)
@@ -384,11 +427,13 @@ async function missingPathStatus(
   engine: VfsEngine,
   stop: WalkStop | undefined,
   options: { readonly caller?: CallerContext; readonly hasMachineId?: boolean },
+  expanded: ExpandedNames,
 ): Promise<number> {
   if (!stop) return ProbeStatus.ENOENT
   const caller = options.caller ?? ROOT_CALLER
   const hasMachineId = options.hasMachineId === true
-  const served = await namesSyntheticFile(engine.wasiOpsHost(), stop, caller, hasMachineId)
+  const host = engine.wasiOpsHost()
+  const served = await namesSyntheticFile(host, stop, caller, hasMachineId, expanded)
   return served ? ProbeStatus.FILE : ProbeStatus.ENOENT
 }
 
@@ -401,12 +446,14 @@ export async function openAtDir(
     readonly caller?: CallerContext
     readonly cwd?: RetainedDirRef
     readonly rooted?: boolean
+    /** Receives every link followed on the way. */
+    readonly followed?: FollowedLink[]
   } = {},
 ): Promise<VfsOpenFile> {
   const host = engine.wasiOpsHost()
   const caller = context.caller ?? ROOT_CALLER
   const policy = host.policyFor(caller, !options.noFollow, context.cwd, context.rooted ?? true)
-  return host.openUnder(rawPath, options, policy)
+  return host.openUnder(rawPath, options, { ...policy, followed: context.followed })
 }
 
 /** What an ordinary open reached, and the truncation an `O_TRUNC` open still owes. */
@@ -538,11 +585,10 @@ export async function openPathOnly(
   return host.createOfd(target.mount, target.inode, options, policy.caller, undefined)
 }
 
-/** A link's text; a magic link's names an open file, not a path, and is never cached. */
+/** A link's text; a magic link's names an open file and is never cached. */
 export interface LinkTarget {
   readonly target: Uint8Array
   readonly cacheable: boolean
-  readonly magicLink: boolean
 }
 
 /** Read a symlink target relative to an optional directory ref with rooted/confined semantics. */
@@ -569,13 +615,12 @@ export async function readlinkAt(
   const target = await host.resolve(rawPath, policy)
   if (target.kind === "missing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
   if (isVirtualLocaltimeRecord(target.inode)) {
-    return { target: host.readVirtualLocaltime().target, cacheable: false, magicLink: false }
+    return { target: host.readVirtualLocaltime().target, cacheable: false }
   }
   const result = await target.mount.driver.readlink(caller, target.inode.ino)
   return {
     target: result.target,
     cacheable: cacheable && !result.magicLink,
-    magicLink: result.magicLink,
   }
 }
 
@@ -587,11 +632,11 @@ export async function readlinkOpenFile(
 ): Promise<LinkTarget> {
   const host = engine.wasiOpsHost()
   if (file.virtualInode) {
-    return { target: host.readVirtualLocaltime().target, cacheable: false, magicLink: false }
+    return { target: host.readVirtualLocaltime().target, cacheable: false }
   }
   const mount = requireMount(host, file.mountId)
   const result = await mount.driver.readlink(caller, file.inode)
-  return { target: result.target, cacheable: false, magicLink: result.magicLink }
+  return { target: result.target, cacheable: false }
 }
 
 /** Change mode bits on an open VFS file descriptor (works even after unlink). */
@@ -664,21 +709,26 @@ export async function fsetTimesOpenFile(
   })
 }
 
-async function mutateDirAt(
+async function mutateMetadataAt(
   engine: VfsEngine,
   rawPath: Uint8Array,
   caller: CallerContext,
   cwd: RetainedDirRef | undefined,
   rooted: boolean,
+  follow: boolean,
   apply: (target: {
     readonly mount: MountNode
     readonly inode: InodeRecord
   }) => Promise<{ readonly mutationSeq: bigint }>,
 ): Promise<void> {
+  if (rawPath.byteLength === 0) throw new VfsErrnoError(Errno.ENOENT, "Empty path")
   const host = engine.wasiOpsHost()
   await host.runMutation(async () => {
-    const target = await host.resolve(rawPath, host.policyFor(caller, true, cwd, rooted))
+    const target = await host.resolve(rawPath, host.policyFor(caller, follow, cwd, rooted))
     if (target.kind !== "existing") throw new VfsErrnoError(Errno.ENOENT, "Path does not exist")
+    if (isVirtualLocaltimeRecord(target.inode)) {
+      throw new VfsErrnoError(Errno.EROFS, "Cannot modify virtual /etc/localtime")
+    }
     assertWritableMount(target.mount.flags)
     assertOwnerOrRoot(caller, target.inode)
     authorizeMutation(caller)
@@ -695,8 +745,8 @@ async function mutateDirAt(
   })
 }
 
-/** Update mode on a directory resolved directly (`.` / `./` / `..` / `/`) without parent/leaf split. */
-export function chmodDirAt(
+/** Update the mode of what a followed path names. */
+export function chmodAt(
   engine: VfsEngine,
   rawPath: Uint8Array,
   mode: number,
@@ -704,7 +754,7 @@ export function chmodDirAt(
   cwd?: RetainedDirRef,
   rooted = false,
 ): Promise<void> {
-  return mutateDirAt(engine, rawPath, caller, cwd, rooted, (target) =>
+  return mutateMetadataAt(engine, rawPath, caller, cwd, rooted, true, (target) =>
     target.mount.driver.apply(caller, {
       kind: MutationKind.CHMOD,
       inode: target.inode.ino,
@@ -713,16 +763,17 @@ export function chmodDirAt(
   )
 }
 
-/** Update timestamps on a directory resolved directly (`.` / `./` / `..` / `/`) without parent/leaf split. */
-export function setTimesDirAt(
+/** Update the timestamps of what a path names, its final link followed or not. */
+export function setTimesAt(
   engine: VfsEngine,
   rawPath: Uint8Array,
   times: { readonly atimeNs?: bigint; readonly mtimeNs?: bigint },
   caller: CallerContext = ROOT_CALLER,
   cwd?: RetainedDirRef,
   rooted = false,
+  follow = true,
 ): Promise<void> {
-  return mutateDirAt(engine, rawPath, caller, cwd, rooted, (target) =>
+  return mutateMetadataAt(engine, rawPath, caller, cwd, rooted, follow, (target) =>
     target.mount.driver.apply(caller, {
       kind: MutationKind.SET_TIMES,
       inode: target.inode.ino,
@@ -782,6 +833,36 @@ export async function realpathAt(
   const canonical = await formatCanonicalTarget(target, caller)
   if (rooted || !options.cwd) return canonical
   return stripConfinedPrefix(host, options.cwd, canonical, caller)
+}
+
+/**
+ * A pathname without links for the place `rawPath` leads to, its last name missing or not, as the
+ * same caller can use from the same directory (shared/walk-trail.ts). Links can lead deeper than one
+ * pathname reaches: `ENAMETOOLONG`, though the place is there.
+ */
+export async function landingAt(
+  engine: VfsEngine,
+  rawPath: Uint8Array,
+  context: {
+    readonly caller: CallerContext
+    readonly cwd: RetainedDirRef | undefined
+    readonly rooted: boolean
+  },
+): Promise<{ readonly landing: Uint8Array; readonly cacheable: boolean }> {
+  const host = engine.wasiOpsHost()
+  const trail = new WalkTrail()
+  let cacheable = true
+  const target = await host.resolve(rawPath, {
+    ...host.policyFor(context.caller, true, context.cwd, context.rooted),
+    allowMissingLeaf: true,
+    onMountVisit: (kind) => {
+      if (kind !== DriverKind.TMPFS && kind !== DriverKind.DISKFS) cacheable = false
+    },
+    trail,
+  })
+  const landing = trail.spell(target.trailingSlash)
+  if (landing.byteLength <= PATH_MAX) return { landing, cacheable }
+  throw new VfsErrnoError(Errno.ENAMETOOLONG, "No single pathname reaches the landing")
 }
 
 interface RealpathTarget {

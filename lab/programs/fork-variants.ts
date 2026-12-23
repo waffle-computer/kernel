@@ -23,7 +23,7 @@ async function build(out: string, others: string): Promise<void> {
   }
   const jobs = VARIED.flatMap((id) => {
     const source = Bun.file(`${PROGRAMS}/${id}.wasm`).bytes()
-    const list = Bun.file(`${import.meta.dir}/fork-lists/${id}.json`).json() as Promise<ForkList>
+    const list = Bun.file(`${import.meta.dir}/../../packages/waffle/tests/kernel/worker/fork-lists/${id}.json`).json() as Promise<ForkList>
     const vary = async (what: string, functions: (all: readonly number[]) => readonly number[]): Promise<void> => {
       const { build: of, functions: all } = await list
       const { bytes, copies } = await packed(id, await source, make, { insideBytes: 0, list: { build: of, functions: functions(all) } })
@@ -44,7 +44,7 @@ async function build(out: string, others: string): Promise<void> {
     for (let job = jobs.pop(); job; job = jobs.pop()) await job()
   }))
 }
-export const ITEMS = Object.fromEntries(await Promise.all(VARIED.map(async (id) => [id, ((await Bun.file(`${import.meta.dir}/fork-lists/${id}.json`).json()) as ForkList).functions]))) as Readonly<Record<(typeof VARIED)[number], readonly number[]>>
+export const ITEMS = Object.fromEntries(await Promise.all(VARIED.map(async (id) => [id, ((await Bun.file(`${import.meta.dir}/../../packages/waffle/tests/kernel/worker/fork-lists/${id}.json`).json()) as ForkList).functions]))) as Readonly<Record<(typeof VARIED)[number], readonly number[]>>
 if (import.meta.main) {
   const [out, others] = process.argv.slice(2) as [string, string]
   await build(out, others)

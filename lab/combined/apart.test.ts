@@ -13,7 +13,7 @@ import { AT_CWD, makeWorld, newWorker, OTHER, USERS, WORKER, type World } from "
 import { Files } from "./files.ts"
 import { block, Host } from "./host.ts"
 import { type JobRequest, Kernel } from "./kernel/kernel.ts"
-import { F, FileKind, Job, NONE, P, PAGE_OWNER, ProcState, Signal, THREAD_OVER } from "./kernel/layout.ts"
+import { Errno, F, FileKind, Job, NONE, P, PAGE_OWNER, ProcState, Signal, THREAD_OVER } from "./kernel/layout.ts"
 import { Task } from "./task.ts"
 
 const MODULE = 0
@@ -157,9 +157,10 @@ test("a child that is forked meanwhile does not get the file", () => {
   const before = there.kernel.fork(other.slot)
   there.kernel.releaseFiles(other.slot)
   expect(exec(there, other, SECOND)).toBe(GONE)
-  const after = here.kernel.fork(task.slot)
-  expect([before, after].flatMap((child) => [P.Uses, P.UsesToo, P.Program].map((word) => here.kernel.proc(child, word)))).toEqual([0, 0, 0, 0, 0, 0])
-  for (const child of [before, after]) here.kernel.end(child, 0)
+  // The first thread has to leave now, so it gets no child any more.
+  expect(here.kernel.fork(task.slot)).toBe(-Errno.AGAIN)
+  expect([P.Uses, P.UsesToo, P.Program].map((word) => here.kernel.proc(before, word))).toEqual([0, 0, 0])
+  here.kernel.end(before, 0)
   expect([opens(FIRST), opens(SECOND), nextOf(task.slot)]).toEqual([0, 1, SECOND])
   expect(faults()).toEqual([])
 })

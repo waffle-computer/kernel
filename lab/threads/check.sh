@@ -4,10 +4,10 @@
 out=$(mktemp -d /work/tmp/redesign-threads-XXXXXX)
 trap 'rm -rf "$out"' EXIT
 mkdir "$out/guests"
-lab/threads/guests/build.sh "$out/guests"
+packages/waffle/tests/kernel/guests/threads/build.sh "$out/guests"
 export LAB_GUESTS=$out/guests
 node_modules/.bin/tsc --noEmit -p lab/threads/tsconfig.json 2>&1 | grep -v "^lab/home/scoreboard" > "$out/tsc" &
-bun lab/combined/check.ts > "$out/cases" 2>&1 &
+bun packages/waffle/tests/kernel/check.ts > "$out/cases" 2>&1 &
 bun lab/threads/check.ts git > "$out/git" 2>&1 &
 bun lab/threads/check.ts threads > "$out/threads" 2>&1 &
 wait

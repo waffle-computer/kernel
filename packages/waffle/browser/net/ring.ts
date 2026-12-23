@@ -64,6 +64,14 @@ class RingBase {
   }
 }
 
+/** What a producer may ask of one record. */
+interface RecordOptions {
+  /** Once true, a record that is not published yet never is, and stops waiting for space. */
+  readonly dropped?: () => boolean
+  /** Runs just before the consumer can see the record. It must not throw or write to the ring. */
+  readonly publishing?: () => void
+}
+
 export class RingWriter extends RingBase {
   private header = new Uint8Array(RECORD_HEADER)
   private headerView = new DataView(this.header.buffer)
@@ -73,18 +81,17 @@ export class RingWriter extends RingBase {
 
   /**
    * Appends one record, waiting while the ring is full. Records land in call order (writes are
-   * queued), so callers may fire and forget. A record whose `dropped()` turns true before it is
-   * published is never published, and stops waiting for space.
+   * queued), so callers may fire and forget.
    */
   write(
     handle: number,
     kind: number,
     payload: Uint8Array = new Uint8Array(),
-    dropped?: () => boolean,
+    options?: RecordOptions,
   ): Promise<void> {
     if (payload.length > MAX_RECORD)
       return Promise.reject(new RangeError(`ring record too large: ${payload.length}`))
-    this.queue = this.queue.then(() => this.append(handle, kind, payload, dropped))
+    this.queue = this.queue.then(() => this.append(handle, kind, payload, options))
     return this.queue
   }
 
@@ -99,10 +106,10 @@ export class RingWriter extends RingBase {
     handle: number,
     kind: number,
     payload: Uint8Array,
-    dropped?: () => boolean,
+    options?: RecordOptions,
   ): Promise<void> {
     const size = align4(RECORD_HEADER + payload.length)
-    const skip = () => this.disposed || dropped?.() === true
+    const skip = () => this.disposed || options?.dropped?.() === true
     while (!skip() && CAPACITY - this.used() < size) await this.waitForSpace(size)
     if (skip()) return
     this.headerView.setInt32(0, handle, true)
@@ -111,6 +118,7 @@ export class RingWriter extends RingBase {
     const at = Atomics.load(this.cells, WRITE) >>> 0
     this.copyIn(at, this.header)
     this.copyIn(at + RECORD_HEADER, payload)
+    options?.publishing?.()
     // The Atomics store publishes the plain byte writes above to the consumer.
     Atomics.store(this.cells, WRITE, (at + size) | 0)
     Atomics.add(this.cells, GEN, 1)

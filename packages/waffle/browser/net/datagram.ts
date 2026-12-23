@@ -9,7 +9,6 @@ import {
   EDESTADDRREQ,
   EINVAL,
   EMSGSIZE,
-  ENETDOWN,
   ENETUNREACH,
   EPIPE,
 } from "../../core/control/errno.js"
@@ -23,6 +22,7 @@ import type {
   KernelSocketState,
   NetDomainValue,
 } from "./endpoints.js"
+import { inetNtop, inetPton4, inetPton6 } from "./lookup/inet-text.js"
 import type { NetNamespace } from "./namespace.js"
 import { IpFamily, SocketState } from "./net-constants.js"
 import type { NetDatagramTarget, NetworkEgress } from "./outbound.js"
@@ -32,9 +32,6 @@ import {
   NET_DOMAIN_INET4,
   NET_DOMAIN_INET6,
   NET_DOMAIN_UNIX,
-  formatIpv6Bytes,
-  parseIpv4Bytes,
-  parseIpv6Bytes,
 } from "./socket-lane-layout.js"
 
 /** IPv4's 65,535-byte limit counts its own 20-byte header; IPv6's payload limit does not. */
@@ -104,7 +101,7 @@ function externalRoute(
 function seenFrom(domain: number, v6only: boolean, from: PeerAddr): PeerAddr | undefined {
   const port = from.port
   if (!Number.isInteger(port) || port < 1 || port > PORT_MAX) return undefined
-  const v4 = parseIpv4Bytes(from.address)
+  const v4 = inetPton4(from.address, true)
   if (domain === NET_DOMAIN_INET4) {
     return v4 ? { address: v4.join("."), family: IpFamily.V4, port } : undefined
   }
@@ -112,9 +109,9 @@ function seenFrom(domain: number, v6only: boolean, from: PeerAddr): PeerAddr | u
     if (v6only) return undefined
     return { address: `${MAPPED_PREFIX}${v4.join(".")}`, family: IpFamily.V6, port }
   }
-  const v6 = parseIpv6Bytes(from.address)
+  const v6 = inetPton6(from.address, true)
   if (!v6) return undefined
-  const address = formatIpv6Bytes(v6)
+  const address = inetNtop(v6)
   if (v6only && isIpv4MappedAddress(address)) return undefined
   return { address, family: IpFamily.V6, port }
 }
@@ -185,7 +182,7 @@ export function newSocketSource(
   const route = routeFrom({ domain, v6only: false, bound: undefined }, addr)
   if (typeof route === "number" || unreachable(route, egress)) return undefined
   const local = connectedSource(domain, route).address
-  return v4 ? parseIpv4Bytes(local) : parseIpv6Bytes(local)
+  return v4 ? inetPton4(local) : inetPton6(local)
 }
 
 /** What a datagram socket needs from its descriptor: options, shutdown, the pending error and
@@ -216,14 +213,11 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
   private connected: DatagramDestination | undefined
   /** The outbound association to external peers, opened by the first external send. */
   private link: DatagramEgressLink | undefined
-  private readonly unwatch: () => void
 
   constructor(
     private readonly endpoint: DatagramHost,
     private readonly namespace: NetNamespace,
-  ) {
-    this.unwatch = namespace.watchRetire(this)
-  }
+  ) {}
 
   readable(): void {
     this.endpoint.notifyChange(SocketEpollBump.IN)
@@ -256,19 +250,6 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
     this.link = undefined
     this.endpoint.setSoError(errno)
     this.endpoint.notifyChange(SocketEpollBump.ERR_HUP)
-  }
-
-  /** The namespace retired: queued records are gone and `down` holds from now on. */
-  reset(): void {
-    this.binding = undefined
-    this.releaseLink()
-    this.endpoint.setSoError(ENETDOWN)
-    this.endpoint.notifyChange(SocketEpollBump.ALL)
-  }
-
-  /** The namespace's module failed. Terminal, and independent of the one-shot `SO_ERROR`. */
-  get down(): boolean {
-    return this.namespace.failed() !== undefined
   }
 
   /** The source this socket sees for traffic of `family` from `port`, or undefined to refuse it. */
@@ -306,7 +287,7 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
     return this.bindTo(wildcard(this.endpoint.domain), 0)
   }
 
-  /** Receive buffer changed: the module enforces it for records not yet queued. */
+  /** Receive buffer changed: the port enforces it for records not yet queued. */
   limit(bytes: number): void {
     this.binding?.limit(bytes)
   }
@@ -464,7 +445,7 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
     // Linux's datagram_poll: readable for a queued datagram or shut receives, not for a pending
     // error, which reports ERR alone.
     return {
-      readable: queued || this.endpoint.shutRd || this.down,
+      readable: queued || this.endpoint.shutRd,
       writable: this.link?.room ?? true,
       hangup: this.endpoint.shutRd && this.endpoint.shutWr,
       error,
@@ -477,7 +458,6 @@ export class DatagramSocket implements DatagramReceiver, EgressLinkHost {
     this.binding = undefined
     this.connected = undefined
     this.releaseLink()
-    this.unwatch()
     binding?.close()
   }
 }

@@ -92,8 +92,8 @@ const FIRST_FREE_PORT = 32768
 const LAST_PORT = 65535
 /** With its head it fits in one block. */
 const LONGEST_DATAGRAM = 65507
-/** Before each datagram: its length, the domain and the port that it came from. */
-const RECORD_BYTES = 12
+/** Before each datagram: its length, the domain and the port that it came from, and the process that sent it. */
+const RECORD_BYTES = 16
 const EVEN = 3
 const LONGEST_NAME = 108
 
@@ -104,7 +104,11 @@ export interface Received {
   length: number
   domain: Domain
   port: number
+  /** Who sent it. A program is not told. */
+  pid: number
 }
+
+export const newReceived = (): Received => ({ length: 0, domain: Domain.INET4, port: 0, pid: 0 })
 
 export class Sockets implements FileType {
   /** Where a search for a free port begins. */
@@ -567,11 +571,11 @@ export class Sockets implements FileType {
         return from.length
       }
       const only = this.get(target, K.PeerPort)
-      if (!only || only === this.get(socket, K.Port)) this.record(target, socket, from)
+      if (!only || only === this.get(socket, K.Port)) this.record(target, socket, kernel.proc(kernel.homeOf(slot), P.Pid), from)
       return from.length
     })
   }
-  private record(target: number, source: number, from: Uint8Array): void {
+  private record(target: number, source: number, pid: number, from: Uint8Array): void {
     const { kernel } = this
     const { words } = kernel
     const pipe = this.get(target, K.In) - 1
@@ -585,6 +589,7 @@ export class Sockets implements FileType {
     record[0] = from.length
     record[1] = this.get(source, K.Domain)
     record[2] = this.get(source, K.Port)
+    record[3] = pid
     this.copyIn(pipe, head, new Uint8Array(record.buffer))
     this.copyIn(pipe, (head + RECORD_BYTES) | 0, from)
     kernel.set(row + I.Head, (head + bytes) | 0)
@@ -605,12 +610,13 @@ export class Sockets implements FileType {
       }
       const tail = kernel.words[row + I.Tail]!
       this.copyOut(pipe, tail, new Uint8Array(record.buffer))
-      const [length, domain, port] = record as unknown as readonly [number, Domain, number]
+      const [length, domain, port, pid] = record as unknown as readonly [number, Domain, number, number]
       const count = Math.min(length, into.length)
       this.copyOut(pipe, (tail + RECORD_BYTES) | 0, into.subarray(0, count))
       out.length = length
       out.domain = domain
       out.port = port
+      out.pid = pid
       if (!peek) kernel.set(row + I.Tail, (tail + RECORD_BYTES + ((length + EVEN) & ~EVEN)) | 0)
       return count
     })
@@ -675,4 +681,4 @@ export class Sockets implements FileType {
   }
 }
 const record = new Int32Array(RECORD_BYTES / 4)
-const unasked: Received = { length: 0, domain: Domain.INET4, port: 0 }
+const unasked = newReceived()

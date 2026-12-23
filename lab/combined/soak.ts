@@ -24,7 +24,6 @@ const WAYS: Readonly<Record<string, Way>> = {
   usual: { options: { restMs: 50 }, job: MIXED },
   busy: { options: { workers: 5, warm: 5, host: { spread: "busy" } }, job: MIXED },
   stages: { options: { workers: 5, warm: 5, host: { spread: "stages" } }, job: MIXED },
-  park: { options: { workers: 24, warm: 8, wait: "park", host: { spread: "stages" } }, job: MIXED },
   "copies-memory": { options: { host: { spread: "none" } }, job: COPIES },
   copies: { options: { volume: "soak", host: { spread: "none" } }, job: COPIES },
 }

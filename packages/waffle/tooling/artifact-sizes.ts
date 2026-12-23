@@ -1,6 +1,5 @@
-import { appendFile, copyFile, mkdtemp, rm } from "node:fs/promises"
+import { appendFile, mkdtemp, rm } from "node:fs/promises"
 import { join, resolve } from "node:path"
-import { NETWORK_ASSETS, networkInputHash } from "./build-network.js"
 import { gpuSize } from "./gpu-size.js"
 import { networkSize } from "./network-size.js"
 import { runtimeSize } from "./runtime-size.js"
@@ -19,13 +18,8 @@ async function measure(root: string) {
     "kernel OPFS first guest gzip": flows.opfs.firstGuest,
     "kernel OPFS install gzip": flows.opfs.installUnion,
     "kernel emitted chunks gzip": flows.totalEmitted,
-    "network.wasm raw": network.wasm,
-    "network.wasm gzip": network.wasmGzip,
-    "network Wasm loader gzip": network.loaderGzip,
-    "network.buffer.js raw": network.generatedRaw,
-    "network minified chunk raw": network.chunkRaw,
-    "network minified chunk gzip": network.chunkGzip,
-    "network buffer loader gzip": network.bufferLoaderGzip,
+    "network activation gzip": network.activation,
+    "network emitted chunks gzip": network.totalEmitted,
     "GPU display gzip": gpu.display,
     "Display service gzip": gpu.displayService,
     "GPU guest gzip": gpu.guest,
@@ -100,15 +94,6 @@ async function report(headPath: string, basePath?: string) {
   return sizeTable(head, basePath ? await readSizes(basePath) : undefined)
 }
 
-async function reuseNetwork(source: string, target: string): Promise<void> {
-  if ((await networkInputHash(source)) !== (await networkInputHash(target))) return
-  await Promise.all(
-    NETWORK_ASSETS.map((name) =>
-      copyFile(resolve(source, "browser/net", name), resolve(target, "browser/net", name)),
-    ),
-  )
-}
-
 /**
  * Core CI's size report (`ci`): this change's runtime artifact sizes against its merge base.
  *
@@ -129,8 +114,8 @@ export interface SizeReportOptions {
   readonly prHead?: string
 }
 
-async function run(command: string[], cwd: string, env = process.env): Promise<string> {
-  const child = Bun.spawn(command, { cwd, env, stdout: "pipe", stderr: "pipe" })
+async function run(command: string[], cwd: string): Promise<string> {
+  const child = Bun.spawn(command, { cwd, stdout: "pipe", stderr: "pipe" })
   const [stdout, stderr, code] = await Promise.all([
     new Response(child.stdout).text(),
     new Response(child.stderr).text(),
@@ -174,12 +159,6 @@ async function buildAndMeasure(workspace: string, checkout: string): Promise<str
   const reporter = join(workspace, "packages/waffle/tooling/artifact-sizes.ts")
   const target = join(checkout, "packages/waffle")
   await run(["bun", "install", "--frozen-lockfile", "--ignore-scripts"], checkout)
-  await run(
-    ["bun", reporter, "reuse-network", join(workspace, "packages/waffle"), target],
-    checkout,
-  )
-  const env = { ...process.env, WAFFLE_NETWORK_PREBUILT: undefined }
-  await run(["bun", "tooling/build-network.ts"], target, env)
   // Use the shared measurement recipe for commits before the reporter was introduced.
   const own = join(target, "tooling/artifact-sizes.ts")
   const source = (await Bun.file(own).exists()) ? own : reporter
@@ -261,13 +240,11 @@ if (import.meta.main) {
     console.log(JSON.stringify(await measure(root)))
   } else if (command === "report" && path) {
     console.log(await report(path, baseline))
-  } else if (command === "reuse-network" && path && baseline) {
-    await reuseNetwork(path, baseline)
   } else if (command === "ci") {
     await ci()
   } else {
     throw new Error(
-      "Use artifact-sizes.ts measure PACKAGE_ROOT, report HEAD_JSON [BASE_JSON], reuse-network SOURCE_PACKAGE TARGET_PACKAGE, or ci",
+      "Use artifact-sizes.ts measure PACKAGE_ROOT, report HEAD_JSON [BASE_JSON], or ci",
     )
   }
 }

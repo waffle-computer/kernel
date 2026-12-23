@@ -20,18 +20,18 @@ until they close or the helper is disposed. Networking does not activate process
 ## Launcher wiring
 
 ```ts
-import type { Runtime } from "@waffle-os/runtime";
-import { NetHost, createRing } from "@waffle-os/runtime/adapter/net";
+import type { Runtime } from "@waffle-os/runtime"
+import { NetHost, createRing } from "@waffle-os/runtime/adapter/net"
 
 // On the runtime owner's event-loop thread, for each admitted worker:
-const network = await runtime.network();
-const ring = createRing();
-const helper = network.createHelper({ ring, fetch: fetchPolicy, hooks: previewHooks });
+const network = await runtime.network()
+const ring = createRing()
+const helper = network.createHelper({ ring, fetch: fetchPolicy, hooks: previewHooks })
 // Forward this worker's NetRequests to helper.handle(request).
 // Give the ring to the worker through its normal startup message.
 
 // Inside that worker, with its existing outgoing request transport:
-const host = new NetHost(ring, sendNetRequest, writeGuestFile, { shared: true });
+const host = new NetHost(ring, sendNetRequest, writeGuestFile, { shared: true })
 ```
 
 The names `fetchPolicy`, `previewHooks`, `sendNetRequest` and `writeGuestFile` are
@@ -182,10 +182,8 @@ exit hook. Host disposal also stops its ring watcher.
 Low-level standalone users first await `NetNamespace.create()`, exported by
 `@waffle-os/runtime/adapter/net`, then pass that initialized namespace as the required
 fourth argument to `new NetHelper(ring, fetch, hooks, namespace)`. They dispose their
-helpers before disposing the namespace. Compilation is shared and starts only at
-this explicit async boundary; each namespace owns a separate module instance.
-Importing the helper or runtime network owner never waits for compilation. Runtime
-consumers must use `await runtime.network()` instead of creating a second namespace
+helpers before disposing the namespace. Each namespace is separate, with its own
+ports, listeners and connections. Runtime consumers must use `await runtime.network()` instead of creating a second namespace
 or a module-global runtime registry. Bun launcher attachment and its physical
 worker-exit hooks are separate consumer work.
 
@@ -213,10 +211,11 @@ The page can supply an `egress` record alongside its fetch policy. Its `connect`
 TCP and its `resolve` serves the helper's [name lookups](network-lookup.md):
 
 ```ts
-import type { NetConnect } from "@waffle-os/runtime/network";
+import type { NetConnect, NetResolve } from "@waffle-os/runtime/adapter/net"
 
-const connect: NetConnect = appConnect;
-const helper = network.createHelper({ ring, fetch: fetchPolicy, egress: { connect, resolve } });
+const connect: NetConnect = appConnect
+const resolve: NetResolve = appResolve
+const helper = network.createHelper({ ring, fetch: fetchPolicy, egress: { connect, resolve } })
 ```
 
 `appConnect` is trusted page code. It receives `{ host, port }` with the original unresolved
@@ -301,14 +300,14 @@ Only virtual HTTP bodies need content decoding. External `NetFetch` bodies are a
 
 Virtual decoding uses incremental platform `DecompressionStream` instances, with Fetch acknowledgement backpressure and cancellation propagated through each decoder. Gzip, x-gzip, deflate, br and zstd are recognized. Stacked encodings are decoded in reverse order. Identity is a pass-through. Brotli and zstd require support from the embedding platform; unavailable codecs and unknown encodings fail the body with `TypeError` after the response head. Malformed or truncated compressed input also fails the body instead of ending successfully. HEAD, 204 and 304 responses have no compressed body to decode.
 
-## Portable socket implementation
+## Where the state lives
 
-`runtime.network()` loads a JavaScript translation of the Rust module on demand. Each runtime namespace owns a private, nonshared ArrayBuffer. Rust owns virtual ports, endpoint metadata, byte queues, datagram records, credit, and half-close state. The TypeScript helper still owns rings, fetch, HTTP, preview callbacks, and cleanup ordering. The Rust module remains virtual-only in browsers; outbound streams bypass it through the page connector.
-
-Native embedders can load the same module explicitly and wire Waffle's native `socket2` adapter. IPv6-any listeners disable IPv6-only mode and fall back to IPv4 when IPv6 is unavailable. Bun retains its own JSON, handle table, JavaScript APIs, engine wiring, and policy. See [Network module ABI](network-module.md) and [ADR 005](adr/005-lazy-rust-wasm-network.md).
+`runtime.network()` loads its implementation on first use. The namespace owns virtual ports, listeners, connected pairs and quotas. Each connected socket owns its queued bytes, credit and half-close state, and each bound UDP socket owns its datagram records. The helper owns rings, fetch, HTTP, preview callbacks and cleanup order. Outbound streams bypass the namespace and go through the page's connector. See [ADR 005](adr/005-typescript-loopback-network.md).
 
 ## Virtual network capacity
 
-Runtime virtual TCP, pathname and abstract sockets share at most 256 live pairs (512 endpoint records). Both halves remain charged until both close. Each bound UDP socket takes one of the same 512 records, so stream pairs and datagram sockets exhaust one budget; the next bind returns `ENOBUFS`. A UDP receive queue holds at most 256 records. TCP can exhaust the shared budget before any pathname connection exists; pathname/abstract sockets also retain their 128-pair cap. There are at most 1,024 virtual TCP listeners. Native OS sockets are unchanged. Each direction holds at most 1 MiB of unconsumed bytes.
+Runtime virtual TCP, pathname and abstract sockets share 512 endpoint records. A pair takes two, which remain charged until both halves close, and each bound UDP socket takes one. The runtime's DNS service holds one, so at most 255 pairs are live at once. Stream pairs and datagram sockets exhaust one budget; the next bind returns `ENOBUFS`. A UDP receive queue holds at most 256 records. TCP can exhaust the shared budget before any pathname connection exists; pathname/abstract sockets also retain their 128-pair cap. There are at most 1,024 virtual TCP listeners, and DNS is one of them, which leaves 1,023. Each direction holds at most 1 MiB of unconsumed bytes.
 
-Queues lazily acquire reusable 4 MiB slabs. The first queued byte allocates one slab. Slabs remain until owner release. Quota refusal leaves existing traffic healthy and closing resources restores admission. A catchable translated allocation failure resets all loopback sockets and refuses new loopback work for that runtime. Lookups and external traffic keep working. See the [allocation contract](network-module.md#virtual-network-allocation) for the conditional 1 GiB envelope. These figures do not measure physical memory or qualify native/framework workloads.
+Memory for queued bytes is allocated as they are written and released as they are read. Quota refusal leaves existing traffic healthy, and closing resources restores admission.
+
+If the page has no memory for a write, the call returns the bytes accepted so far, or fails with `ENOBUFS` when none were. The connection stays open and the program can try again. A datagram the page has no memory for is dropped whole, as when the receive queue is full. Linux would make a TCP writer wait for memory; a page gets no signal when memory becomes free, so Waffle returns instead. These figures do not measure physical memory.

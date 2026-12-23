@@ -12,7 +12,6 @@ const WAYS: Readonly<Record<string, object>> = {
   usual: {},
   stages: { ...FOUR, host: { spread: "stages" } },
   opfs: { ...FOUR, volume: "init", host: { spread: "busy" } },
-  park: { workers: 24, warm: 6, wait: "park", host: { spread: "none" } },
 }
 const HANG_MS = 20_000
 const ROUNDS = 8
@@ -59,9 +58,8 @@ async function check(): Promise<void> {
     await Bun.sleep(300)
     await lab.call("kill", await lab.call<number>("workerOf", 1), true)
   })
-  // The end comes at another moment each time. Without JSPI a shell may get no turn while its children start programs, also in a
-  // system without a process number 1, so it could not ask for the end.
-  for (let round = 0; round < (way === "park" ? 0 : ROUNDS); round++) await until(`others start programs meanwhile, ${round}`, `(${STARTS}) & (${STARTS}) & (${STARTS} | cat) & i=0; while [ $i -lt ${round * 5} ]; do /usr/bin/echo >/dev/null; i=$((i+1)); done; ${POWER} halt`, powered("halt"))
+  // The end comes at another moment each time.
+  for (let round = 0; round < ROUNDS; round++) await until(`others start programs meanwhile, ${round}`, `(${STARTS}) & (${STARTS}) & (${STARTS} | cat) & i=0; while [ $i -lt ${round * 5} ]; do /usr/bin/echo >/dev/null; i=$((i+1)); done; ${POWER} halt`, powered("halt"))
   if (way !== "opfs") return
   await until("a file is written and the system starts again", `echo kept >/work/kept; ${POWER} reboot`, powered("reboot"))
   await lab.reload()

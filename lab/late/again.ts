@@ -5,7 +5,6 @@ const [engine = "chromium", way = "usual", seconds = "30", ...scripts] = process
 const WAYS: Readonly<Record<string, object>> = {
   usual: {},
   stages: { workers: 4, warm: 4, host: { spread: "stages" } },
-  park: { workers: 24, warm: 8, wait: "park", host: { spread: "stages" } },
 }
 interface Result { readonly out: string; readonly err: string; readonly status: number }
 const lab = await openLab(engine, { entries: import.meta.dir, guests: ["late"] })

@@ -117,8 +117,6 @@ const lookUntilStopped = async (shelf: Shelf): Promise<void> => {
  * The shell says "Killed" or "Terminated" only when `wait` itself hears of the end first. With a quick end the command before
  * it does, on Linux too. So the cases do not look at that word.
  */
-/** Not where programs park: there the prototype starts only programs of the system image with `posix_spawn`. */
-export const FROM_FILE = "posix_spawn of a program from a file"
 export const CASES: readonly Case[] = [
   ["open brings it", file, "cat a; cat a", { out: "hello\nhello\n", asked: ["1"] }],
   ["names, sizes and modes are there before", (s) => s.file("/work/a", HELLO, 0o640), "late stat a -- path a -- access a; [ -s a ] && echo yes", { out: "6 100640 1\nyes\n", asked: [] }],
@@ -156,7 +154,7 @@ export const CASES: readonly Case[] = [
   }, "./a one", { out: "script one\n", asked: ["1", "2"] }],
   ["a program that cannot be brought", (s) => s.file("/work/a", HELLO, 0o755, Errno.IO), "./a; echo $?", { out: "126\n", err: "/usr/bin/dash: 1: ./a: I/O error\n", asked: ["1"] }],
   ["a file for a child of posix_spawn", (s) => s.file("/work/in", HELLO), "late spawn /usr/bin/cat once in; ls", { out: "hello\nended 0\nin\nonce\n", asked: ["1"] }],
-  [FROM_FILE, async (s) => {
+  ["posix_spawn of a program from a file", async (s) => {
     await s.file("/work/a", await s.machine.program("cat"), 0o755)
     await s.file("/work/in", HELLO)
   }, "late spawn ./a once in; ls", { out: "hello\nended 0\na\nin\nonce\n", asked: ["1", "2"] }],

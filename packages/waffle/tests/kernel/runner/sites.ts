@@ -1,0 +1,94 @@
+/** The pages that suites open, and how each is built. A run builds each one once, before its first browser starts. */
+import { cp } from "node:fs/promises"
+import { join } from "node:path"
+import type { BunPlugin } from "bun"
+import { Kernel } from "./names.ts"
+import { LAB, PACKAGE } from "./places.ts"
+
+const HOSTS = join(import.meta.dir, "../hosts")
+export const Site = {
+  /** Cases for programs, on today's kernel. */
+  Today: "today",
+  /** The same on the new one, and everything else that a test can ask of its page. */
+  New: "new",
+  /** With files that come late. */
+  Late: "late",
+  /** With helpers that a test can silence. */
+  Faults: "faults",
+  /** Several of these share a workspace. */
+  Tabs: "tabs",
+} as const
+export type Site = (typeof Site)[keyof typeof Site]
+
+/** The page for cases that run on both kernels. */
+export const siteOf = (kernel: Kernel): Site => (kernel === Kernel.New ? Site.New : Site.Today)
+
+/** File names in the site, with their sources. */
+type Entries = Readonly<Record<string, string>>
+const TODAY_WORKERS = [
+  "fs-worker",
+  "opfs-io-worker",
+  "preview1-worker",
+  "notification-worker",
+  "process-owner-worker",
+]
+/** The runtime names its Workers by the place of their sources beside the page's script. */
+const todayEntries = (): Entries => ({
+  "page.js": join(HOSTS, "today-page.ts"),
+  ...Object.fromEntries(
+    TODAY_WORKERS.flatMap((name) =>
+      [`${name}.ts`, `browser/${name}.ts`].map((path) => [
+        path,
+        join(PACKAGE, "browser", `${name}.ts`),
+      ]),
+    ),
+  ),
+})
+const TERMINALS = join(LAB, "terminals")
+const newEntries = (more: Entries): Entries => ({
+  "page.js": join(HOSTS, "new-page.ts"),
+  "worker.js": join(TERMINALS, "worker.ts"),
+  "disk-worker.js": join(TERMINALS, "disk-worker.ts"),
+  "admission-worker.js": join(LAB, "combined/admission-worker.ts"),
+  "contract-worker.js": join(LAB, "combined/core/contract-worker.ts"),
+  "lane-worker.js": join(LAB, "threads/lane/worker.ts"),
+  "runner.js": join(LAB, "threads/lane/runner.ts"),
+  ...more,
+})
+/** A part of the kernel's tests that has its own page and some Workers. */
+const entriesIn = (folder: string, names: readonly string[]): Entries =>
+  Object.fromEntries(names.map((name) => [`${name}.js`, join(LAB, folder, `${name}.ts`)]))
+const ENTRIES: Readonly<Record<Site, () => Entries>> = {
+  [Site.Today]: todayEntries,
+  [Site.New]: () => newEntries({}),
+  [Site.Late]: () => newEntries(entriesIn("late", ["page", "worker", "disk-worker"])),
+  [Site.Faults]: () =>
+    newEntries(
+      entriesIn("faults", ["page", "worker", "disk-worker", "admission-worker", "lane-worker"]),
+    ),
+  [Site.Tabs]: () => newEntries(entriesIn("tabs", ["page", "disk-worker"])),
+}
+
+export async function buildSite(site: Site, out: string): Promise<void> {
+  const entries = Object.entries(ENTRIES[site]())
+  await Promise.all(entries.map(([name, source]) => bundle(source, join(out, name))))
+  await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))
+}
+
+const receipts: BunPlugin = {
+  name: "prepared receipt",
+  setup(build) {
+    const path = join(PACKAGE, "interrupt/prepared.ts")
+    build.onResolve({ filter: /^#prepared-receipt$/ }, () => ({ path }))
+  },
+}
+async function bundle(source: string, to: string): Promise<void> {
+  const built = await Bun.build({
+    entrypoints: [source],
+    target: "browser",
+    format: "esm",
+    plugins: [receipts],
+  })
+  if (!built.success) throw new AggregateError(built.logs, `cannot build ${source}`)
+  await Bun.write(to, built.outputs[0]!)
+}

@@ -5,6 +5,8 @@ import { Durability, MAX_BATCH_STAT_PATHS, type OperationId } from "./types.js"
 const LONE_SURROGATE = /\p{Surrogate}/u
 const MAX_OPERATION_ID_LENGTH = 256
 const MAX_FILE_MODE = 0o7777
+/** An operation receipt binds `ifSize` as an unsigned 64-bit number. */
+const MAX_IF_SIZE = 0xffff_ffff_ffff_ffffn
 
 interface RawPublishOptions {
   readonly operation?: unknown
@@ -153,8 +155,8 @@ function validateOptionalBoolean(value: unknown, field: string): boolean | undef
 
 function validateOptionalIfSize(value: unknown): bigint | undefined {
   if (value === undefined) return undefined
-  if (typeof value !== "bigint" || value < 0n) {
-    throw new VfsErrnoError(Errno.EINVAL, "ifSize must be a non-negative bigint")
+  if (typeof value !== "bigint" || value < 0n || value > MAX_IF_SIZE) {
+    throw new VfsErrnoError(Errno.EINVAL, "ifSize must be a bigint between 0 and 2^64 - 1")
   }
   return value
 }

@@ -15,8 +15,8 @@ Waffle reads and rewrites guest WebAssembly in three places:
 
 Admission and interrupt instrumentation are TypeScript today.
 `packages/waffle/interrupt/rewriter-internal.ts` carries its own Wasm decoder and encoder.
-`packages/waffle/interrupt/admitted-store.ts` caches rewritten modules in the page's Cache Storage,
-so repeat launches skip the rewrite.
+`packages/waffle/interrupt/admitted-store.ts` caches rewritten modules of 4 MiB or more in the page's
+Cache Storage, so repeat launches skip the rewrite unless the browser answers too slowly.
 
 Every program package this repository builds ([program release](../program-release.md)) pays that
 rewrite on its first launch in each browser, although the program is known when the package is
@@ -46,14 +46,30 @@ them regardless.
     runtime's module graph never names it, so no page downloads it.
   - The crate's `prepare` feature adds the second set of entry points. The companion entry point is
     always built, so no feature selection leaves a driver that does nothing.
-  - Both use the default release profile. Fat LTO takes another 33 KB off the companion build's gzip
-    size, but the first cold fork of dash in Chromium then took about 20 ms longer.
-- **Memory.** Unlike the network module (ADR 005), each Wasm build needs a real
+  - The companion build links the operator rules of the admitted proposals only, and refuses an
+    operator of any other proposal. Its message for such an operator can differ from the preparation
+    build's, which keeps `wasmparser`'s wording. The core's `full-checks` feature picks between the two.
+  - The companion build checks the program it reads, but not the companion it writes. The browser has
+    to validate every module it compiles, so checking the companion first did the same work twice.
+    That made the file larger and the first fork of a large program slower. Two things take the place
+    of that check:
+    - A page reports a companion the browser refuses as an error of its own, with the browser's
+      message. The program's `fork` fails with `EIO`, and nothing of the companion is kept.
+    - Browsers accept proposals that Wafflify does not admit, so a browser that compiles a companion
+      does not show that it uses only admitted ones. The preparation build still checks what it writes
+      against exactly those, as its last step. CI builds thousands of companions with the page's own
+      `wafflify.wasm`. The native tool validates each one on its own, and the preparation build has to
+      return the same bytes for the same program.
+  - The preparation build uses the default release profile. The companion build uses one codegen unit,
+    which makes it smaller and was no slower in Chromium, Firefox or WebKit. Settings that take
+    another 18 KB or more off it, such as fat LTO or optimizing for size, made the first fork of git
+    in Chromium 60 to 95 ms slower.
+- **Memory.** Each Wasm build needs a
   `WebAssembly.Memory` large enough for an input binary and its output. That memory is not shared,
   has a fixed declared maximum, and the page ledger records it at that maximum
   ([shared memory](../shared-memory.md)). The benchmark gate measures it on WebKit.
 - **Builds by place.**
-  - The Wasm form follows ADR 005's split. Source preparation builds it with the pinned Rust
+  - Source preparation builds the Wasm form with the pinned Rust
     toolchain. CI builds it once, and prepared archives carry it with its checksum. A consumer
     verifies it before installing and never runs Cargo.
   - The native binary is built only in this repository's program build and CI. No consumer install

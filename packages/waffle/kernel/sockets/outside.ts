@@ -1,0 +1,390 @@
+/**
+ * The way out of this system, and into it. Page code holds one end of these connections. Its sockets belong to a process
+ * without a program, in the page or in a Worker, so programs talk to it as to each other: nothing here has a table of its
+ * own, and when its Worker dies its sockets are closed like those of any process.
+ */
+import {
+  netErrorErrno,
+  type NetOutboundStream,
+  type NetworkEgress,
+} from "../../browser/net/outbound.ts"
+import {
+  type Kernel,
+  Ready,
+  Errno,
+  I,
+  NONE,
+  P,
+  PAGE_OWNER,
+  PIPE_BASE,
+  PROC_BASE,
+  WOULD_BLOCK,
+  type Settled,
+  type UnderLock,
+  Ctl,
+  EpollBit,
+  type Epolls,
+  Socket as K,
+  Domain,
+  NetErrno,
+  newAddress,
+  Shut,
+  type Sockets,
+  SocketType,
+} from "../core.ts"
+import { addedTo } from "../core-install.ts"
+import { Lookout } from "../events/lookout.ts"
+
+const CHUNK = 65536
+/** So much news is taken with the lock held once. */
+const MOST_NEWS = 64
+const ignore = (): void => {}
+
+export class SocketError extends Error {
+  constructor(readonly errno: number) {
+    super(`errno ${errno}`)
+  }
+}
+
+/** One end of a stream, for page code. */
+export class Connection {
+  private resume: (() => void) | undefined
+  private isNew = false
+  constructor(
+    private readonly outside: Outside,
+    readonly fd: number,
+  ) {}
+
+  /** Something happened to it. */
+  tell(): void {
+    const { resume } = this
+    this.resume = undefined
+    if (resume) resume()
+    else this.isNew = true
+  }
+  /** Until something has happened that nobody has looked at. */
+  async news(): Promise<void> {
+    if (!this.isNew) await new Promise<void>((resolve) => (this.resume = resolve))
+    this.isNew = false
+  }
+  /** The next bytes, or nothing when the other side has sent its last ones. */
+  async read(): Promise<Uint8Array<ArrayBuffer> | undefined> {
+    const { outside } = this
+    const { sockets, slot, buffer } = outside
+    for (;;) {
+      const [count, bytes] = await outside.on(this, (file) => {
+        const count = sockets.read(slot, file, false, buffer, false)
+        return [count, count > 0 ? buffer.slice(0, count) : undefined]
+      })
+      if (count >= 0) return bytes
+      if (count !== -Errno.AGAIN) throw new SocketError(-count)
+      await this.news()
+    }
+  }
+  /** Until all of it has found room. */
+  async write(bytes: Uint8Array): Promise<void> {
+    const { sockets, slot } = this.outside
+    for (let sent = 0; sent < bytes.length;)
+      sent += await this.outside.wait(this, (file) =>
+        sockets.write(slot, file, true, bytes.subarray(sent)),
+      )
+  }
+  /** The other side finds the end after what was written. */
+  async finish(): Promise<void> {
+    await this.outside.on(this, (file) => this.outside.sockets.shutdown(file, Shut.WRITE))
+  }
+  /** Until the other side has closed it. Everything it sent was read. */
+  async gone(): Promise<void> {
+    await this.outside.watch(this, Ctl.MOD, Ready.Out)
+    while (!(await this.outside.on(this, (file) => this.outside.isGone(file)))) await this.news()
+  }
+  async close(): Promise<void> {
+    await this.outside.close(this)
+  }
+}
+
+/** Where the addresses came from that programs connect to. */
+export interface KnownNames {
+  /** The names that `way` has heard this address for, the newest first. */
+  namesOf(way: NetworkEgress, host: string): readonly string[] | undefined
+}
+export class Outside {
+  readonly buffer = new Uint8Array(CHUNK)
+  private readonly open = new Map<number, Connection>()
+  /** Who waits for anything that wakes the process, as for room in a pipe. */
+  private woken: (() => void)[] = []
+  /** Who can reach other computers, by the numbers that programs have. */
+  private readonly ways = new Map<number, NetworkEgress>()
+  private names: Promise<KnownNames> | undefined
+  private readonly lookout: Lookout
+  private isLookingAgain = false
+  /** Its row may belong to another process from then on, so it leaves the tables alone. */
+  private isStopped = false
+  private constructor(
+    readonly kernel: Kernel,
+    readonly sockets: Sockets,
+    private readonly epolls: Epolls,
+    readonly slot: number,
+    private readonly epoll: number,
+  ) {
+    const isPage = kernel.worker === PAGE_OWNER
+    this.lookout = new Lookout(kernel.words, isPage ? this.wakeAt : kernel.workerWakeAt, () =>
+      this.look(),
+    )
+    const others = kernel.onWake
+    // A program in the same Worker has done something.
+    if (!isPage)
+      kernel.onWake = (woken) =>
+        woken === slot && !this.isStopped ? queueMicrotask(() => this.look()) : others?.(woken)
+  }
+  static async start(kernel: Kernel): Promise<Outside> {
+    const { sockets, epolls } = addedTo(kernel)
+    const slot = await kernel.whenTaken(() => kernel.createHost(kernel.worker))
+    if (slot === NONE) throw new SocketError(Errno.AGAIN)
+    const epoll = await kernel.whenTaken(() => epolls.create(slot, true))
+    if (epoll < 0) throw new SocketError(-epoll)
+    return new Outside(kernel, sockets, epolls, slot, epoll)
+  }
+  /** Every connection that it holds is lost. */
+  async stop(): Promise<void> {
+    if (this.isStopped) return
+    this.isStopped = true
+    this.lookout.stop()
+    const all = Array.from(this.open.values())
+    this.open.clear()
+    await this.kernel.whenTaken(() => this.kernel.end(this.slot, 0))
+    for (const connection of all) connection.tell()
+    this.goOn()
+  }
+
+  // The tables. The page may not sleep, so it waits for the lock in its own way.
+
+  /** `work` uses the tables, usually to make one change, and is done with them when it returns. */
+  call<T>(work: UnderLock<T>): Promise<T> {
+    return this.kernel.whenTaken(() => {
+      if (this.isStopped) throw new SocketError(Errno.BADF)
+      return work()
+    })
+  }
+  /** The same for the open file of a connection, as long as it has one. Its descriptor may belong to another one later. */
+  on<T>(connection: Connection, work: (file: number) => Settled<T>): Promise<T> {
+    return this.call(() => {
+      if (this.open.get(connection.fd) !== connection) throw new SocketError(Errno.BADF)
+      return work(this.kernel.file(this.slot, connection.fd))
+    })
+  }
+  /** The same for a call that may have to wait. Its errno is thrown. */
+  async wait(connection: Connection, work: (file: number) => number): Promise<number> {
+    for (;;) {
+      const [result, seen] = await this.on(connection, (file) => [work(file), this.kernel.parkedAt])
+      if (result >= 0) return result
+      if (result !== WOULD_BLOCK) throw new SocketError(-result)
+      if (Atomics.load(this.kernel.words, this.wakeAt) === seen)
+        await new Promise<void>((resolve) => this.woken.push(resolve))
+    }
+  }
+  private get wakeAt(): number {
+    return PROC_BASE + this.slot * P.WORDS + P.Wake
+  }
+  isGone(file: number): boolean {
+    const to = this.sockets.get(this.sockets.socketOf(file), K.Out) - 1
+    return to < 0 || this.kernel.words[PIPE_BASE + to * I.WORDS + I.Readers] === 0
+  }
+  private goOn(): void {
+    for (const go of this.woken.splice(0)) go()
+  }
+  private lookAgain(): void {
+    if (this.isLookingAgain) return
+    this.isLookingAgain = true
+    setTimeout(() => {
+      this.isLookingAgain = false
+      this.look()
+    }, 0)
+  }
+  /** Hands out what has happened. It never waits: with the lock taken, it comes again. */
+  private look(): void {
+    this.goOn()
+    if (this.isStopped) return
+    if (!this.kernel.mutex.tryTake()) return this.lookAgain()
+    const told: number[] = []
+    const count = this.epolls.wait(
+      this.slot,
+      this.epoll,
+      MOST_NEWS,
+      false,
+      (_, _events, fd) => told.push(fd),
+      true,
+    )
+    for (const fd of told) this.open.get(fd)?.tell()
+    if (count > 0) this.lookout.sooner()
+    if (count === MOST_NEWS) queueMicrotask(() => this.look())
+  }
+
+  // Connections
+
+  async watch(connection: Connection, how: Ctl, events: number): Promise<void> {
+    const { fd } = connection
+    await this.on(connection, () =>
+      this.epolls.control(this.slot, this.epoll, how, fd, events | EpollBit.ET, fd, 0),
+    )
+    this.look()
+  }
+  private async hold(fd: number): Promise<Connection> {
+    const connection = new Connection(this, fd)
+    this.open.set(fd, connection)
+    await this.watch(connection, Ctl.ADD, Ready.In | Ready.End)
+    return connection
+  }
+  async close(connection: Connection): Promise<void> {
+    if (this.open.get(connection.fd) !== connection) return
+    this.open.delete(connection.fd)
+    await this.call(() => this.kernel.close(this.slot, connection.fd))
+    connection.tell()
+  }
+  async socket(type = SocketType.STREAM): Promise<Connection> {
+    const fd = await this.call(() => this.sockets.open(this.slot, Domain.INET4, type, true, true))
+    if (fd < 0) throw new SocketError(-fd)
+    return this.hold(fd)
+  }
+  /** For a call that never waits. Its errno is thrown. */
+  async must(connection: Connection, work: (file: number) => number): Promise<number> {
+    const result = await this.on(connection, work)
+    if (result < 0) throw new SocketError(-result)
+    return result
+  }
+  /** The next connection that a listener has. */
+  async accept(listener: Connection): Promise<Connection> {
+    for (;;) {
+      const fd = await this.on(listener, (file) =>
+        this.sockets.accept(this.slot, file, false, true, true),
+      )
+      if (fd >= 0) return this.hold(fd)
+      if (fd !== -Errno.AGAIN) throw new SocketError(-fd)
+      await listener.news()
+    }
+  }
+
+  /** A connection to a server in here. */
+  async dial(port: number): Promise<Connection> {
+    const connection = await this.socket()
+    try {
+      await this.wait(connection, (file) =>
+        this.sockets.connect(this.slot, file, { ...newAddress(), port }, false),
+      )
+      return connection
+    } catch (error) {
+      await connection.close()
+      throw error
+    }
+  }
+
+  /**
+   * `way` makes the connections to other computers for every process that has the number this answers. If it can also
+   * answer questions for names, there is a name server from then on.
+   */
+  async gateway(way: NetworkEgress): Promise<number> {
+    if (way.resolve) this.names ??= import("./names.ts").then(({ serveNames }) => serveNames(this))
+    await this.names
+    const listener = await this.socket()
+    const number = await this.on(listener, (file) => this.sockets.openGateway(file))
+    this.ways.set(number, way)
+    void this.serve(listener, way).catch(ignore)
+    return number
+  }
+  /** The way of a process, if it has one and is still there. */
+  wayOf(pid: number): NetworkEgress | undefined {
+    const slot = this.kernel.find(pid)
+    return slot === NONE ? undefined : this.ways.get(this.kernel.proc(slot, P.Gateway))
+  }
+  private async serve(listener: Connection, way: NetworkEgress): Promise<void> {
+    for (;;) void this.carry(await this.accept(listener), way).catch(ignore)
+  }
+  /** One connection to another computer, from the program's `connect` to its end. Whatever breaks it is a reset for both sides. */
+  private async carry(inner: Connection, way: NetworkEgress): Promise<void> {
+    const abort = new AbortController()
+    // Before it is connected the program can send nothing, so all there may be to read is that it has given up.
+    const first = inner.read()
+    let isOpen = false
+    const givenUp = (): void => void (isOpen || abort.abort())
+    void first.then(givenUp, givenUp)
+    try {
+      const outer = await this.reach(inner, way, abort.signal)
+      isOpen = true
+      if (outer) await relay(inner, outer, first)
+    } finally {
+      await inner.close()
+      abort.abort()
+    }
+  }
+  /** Makes the connection and says so to the program, or why it can't. */
+  private async reach(
+    inner: Connection,
+    way: NetworkEgress,
+    signal: AbortSignal,
+  ): Promise<NetOutboundStream | undefined> {
+    const target = await this.on(inner, (file) => {
+      const socket = this.sockets.socketOf(file)
+      return {
+        host: hostText(this.sockets.nameOf(socket).slice()),
+        port: this.sockets.get(socket, K.Port),
+      }
+    })
+    const names = (await this.names)?.namesOf(way, target.host)
+    let outer: NetOutboundStream | undefined
+    let errno = way.connect ? 0 : NetErrno.NETUNREACH
+    try {
+      outer = await way.connect?.(names ? { ...target, names } : target, signal)
+    } catch (error) {
+      errno = netErrorErrno((error as { code?: string } | undefined)?.code)
+    }
+    const settled = await this.on(inner, (file) => this.sockets.settle(file, errno))
+    if (settled === 0) return outer
+    // The program has closed it meanwhile.
+    if (outer) letGo(outer)
+    return undefined
+  }
+}
+
+function letGo({ readable, writable }: NetOutboundStream): void {
+  void readable.cancel().catch(ignore)
+  void writable.abort().catch(ignore)
+}
+/** Carries bytes in both directions until both are over, or the program has closed its socket. Throws when either breaks. */
+async function relay(
+  inner: Connection,
+  { readable, writable }: NetOutboundStream,
+  first: Promise<Uint8Array | undefined>,
+): Promise<void> {
+  const [reader, writer] = [readable.getReader(), writable.getWriter()]
+  const send = async (): Promise<void> => {
+    for (let bytes = await first; bytes; bytes = await inner.read()) await writer.write(bytes)
+    await writer.close()
+  }
+  const receive = async (): Promise<void> => {
+    for (let next = await reader.read(); !next.done; next = await reader.read())
+      await inner.write(next.value)
+    await inner.finish()
+  }
+  const [sent, received] = [send(), receive()]
+  try {
+    await Promise.all([sent, Promise.race([received, sent.then(() => inner.gone())])])
+  } finally {
+    received.catch(ignore)
+    void reader.cancel().catch(ignore)
+    void writer.abort().catch(ignore)
+  }
+}
+/** An address in the way that people write it. One of the old kind stays one when a program wraps it into a new one. */
+export function hostText(host: Uint8Array): string {
+  const isMapped =
+    host.length === 16 &&
+    host.subarray(0, 10).every((byte) => byte === 0) &&
+    host[10] === 0xff &&
+    host[11] === 0xff
+  if (host.length === 4 || isMapped) return host.subarray(-4).join(".")
+  const view = new DataView(host.buffer, host.byteOffset, host.byteLength)
+  const groups = Array.from({ length: host.length / 2 }, (_, i) =>
+    view.getUint16(i * 2).toString(16),
+  )
+  return new URL(`http://[${groups.join(":")}]/`).hostname.slice(1, -1)
+}

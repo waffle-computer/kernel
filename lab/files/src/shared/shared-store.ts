@@ -8,7 +8,7 @@ import {
   OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
 import { isSaved } from "./disk-state.ts"
-import { SharedLock } from "./lock.ts"
+import { SharedLock, type UnderLock } from "./lock.ts"
 import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
 import { mountRow } from "./mounts.ts"
 import { sleep } from "./sleep.ts"
@@ -204,6 +204,21 @@ export class SharedStore implements Store {
   /** Take the lock. A change that a throw of this Worker left open is undone or finished first. */
   protected enter(): void {
     if (this.lock.take()) this.repair()
+  }
+  /**
+   * For a page, which may not sleep: runs `work` as soon as the lock is free, in the same step, see `SharedLock.whenTaken`.
+   * Afterwards the lock is free, whatever `work` did.
+   */
+  whenTaken<T>(work: UnderLock<T>): Promise<T>
+  whenTaken<T>(work: UnderLock<T>, limitMs?: number): Promise<T | undefined>
+  whenTaken<T>(work: UnderLock<T>, limitMs?: number): Promise<T | undefined> {
+    return this.lock.whenTaken(() => {
+      try {
+        return work()
+      } finally {
+        this.rollback()
+      }
+    }, limitMs)
   }
   /** How often a call that threw left a change open. */
   repairs = 0
@@ -439,6 +454,7 @@ export class SharedStore implements Store {
         const result = this.attempt(sequence, before, attempt, a, b as B, c as C)
         store(this.fence, 0, 0)
         if (load(w, sequence) === before && result !== TORN) return result
+        if ((attempt as unknown) === this.copyOut) this.takeBack(b as Uint8Array, result)
       }
       this.retries++
     }
@@ -992,7 +1008,9 @@ export class SharedStore implements Store {
     this.openInode(r)
     this.setTime(r + I.MTIME, this.now)
     this.setTime(r + I.CTIME, this.latest)
-    if (this.w[r + I.MODE]! >>> 16 !== FileType.DIR) this.setTime(r + I.CONTENTS, this.latest)
+    const mode = this.w[r + I.MODE]!
+    if (mode >>> 16 !== FileType.DIR) this.setTime(r + I.CONTENTS, this.latest)
+    if ((mode & ModeFlag.OF_IMAGE) !== 0) this.set(r + I.MODE, mode & ~ModeFlag.OF_IMAGE)
     this.dirtyInode(ino)
   }
 
@@ -1171,13 +1189,10 @@ export class SharedStore implements Store {
     }
   }
   async reapLater(): Promise<void> {
-    while (this.mayReap) {
-      await this.lock.takeAsync()
-      this.reapLocked()
-    }
+    while (this.mayReap) await this.lock.whenTaken(() => this.reapLocked())
   }
   /** One step of it by a caller that has the lock already, and gives it back. */
-  reapLocked(): void {
+  private reapLocked(): void {
     this.reapStep()
     this.tellIfChanged()
     this.lock.drop()
@@ -1232,6 +1247,16 @@ export class SharedStore implements Store {
     return this.w[this.at.handle + handle * H.WORDS]!
   }
 
+  /** `read` for when others can look at `into` meanwhile: it is copied under the lock, so nothing comes there that may turn out to be wrong. */
+  readWatched(handle: number, into: Uint8Array, position: number): number {
+    const mode = this.readMode
+    this.readMode = ReadMode.LOCK
+    try {
+      return this.read(handle, into, position)
+    } finally {
+      this.readMode = mode
+    }
+  }
   read(handle: number, into: Uint8Array, position: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
@@ -1256,12 +1281,21 @@ export class SharedStore implements Store {
       if (errno < 0) return this.cutShort(all, errno)
     }
   }
+  /**
+   * A try of `copyOut` that was disturbed may have copied from a page that another file has by now, and further than the next
+   * one will. So none of that stays. Where others can look at any moment, there is no such try, see `readWatched`.
+   */
+  private takeBack(into: Uint8Array, result: number): void {
+    into.fill(0, 0, result === TORN ? this.copied : result)
+  }
   /** What comes before the page that cannot be read is right. The next read gets the error. */
   protected cutShort(done: number, errno: number): number {
     return done > 0 ? done : errno
   }
   /** First page a read or a change found on disk only, or -1. */
   protected cold = -1
+  /** How far `copyOut` had come when it looked for a page. */
+  private copied = 0
 
   protected copyOut(ino: number, into: Uint8Array, position: number): number {
     this.cold = -1
@@ -1270,6 +1304,7 @@ export class SharedStore implements Store {
     if (length <= 0) return 0
     let done = 0
     while (done < length) {
+      this.copied = done
       const at = position + done
       const index = Math.floor(at / PAGE)
       const page = this.pageAt(this.slotOf(ino, index, false))

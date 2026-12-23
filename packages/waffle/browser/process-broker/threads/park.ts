@@ -36,6 +36,8 @@ export class ThreadParkHold {
   readonly sab: SharedArrayBuffer
   copyControl?: SharedArrayBuffer
   readonly view: Int32Array
+  /** The pre-attached filesystem lane this hold was last staged for. */
+  stagedLane: number | undefined
   private readonly charge: BufferCharge | undefined
   private readonly additional: BufferCharge[] = []
   private readonly holds = new Set<ThreadParkRecipient>()
@@ -217,14 +219,26 @@ export class ThreadParkManager {
     const exposed = this.allExposed || !this.processesPrivate() || this.exposedPids.has(pid)
     const hold = new ThreadParkHold(this.reservations, pid, exposed, (retired) => {
       this.live.delete(retired)
+      this.forgetRetired(retired)
     })
     this.live.add(hold)
     return hold
   }
 
-  /** Record a staged `ThreadParkHold` bound to a pre-attached VFS `laneId`. */
+  /**
+   * Record a staged `ThreadParkHold` bound to a pre-attached VFS `laneId`, until a launch claims it
+   * or the hold is released: a start refused before its launch never claims its park.
+   */
   stageForLane(laneId: number, hold: ThreadParkHold): void {
+    if (hold.isReleased) return
+    hold.stagedLane = laneId
     this.stagedByLane.set(laneId, hold)
+  }
+
+  private forgetRetired(hold: ThreadParkHold): void {
+    const lane = hold.stagedLane
+    if (lane === undefined || !hold.isReleased) return
+    if (this.stagedByLane.get(lane) === hold) this.stagedByLane.delete(lane)
   }
 
   /** Claim a staged `ThreadParkHold` for `laneId`, or allocate a fresh one if un-staged. */
@@ -233,17 +247,11 @@ export class ThreadParkManager {
     pid: number,
   ): { readonly hold: ThreadParkHold; readonly preAttachedVfs: boolean } {
     const staged = this.stagedByLane.get(laneId)
-    if (staged) {
-      this.stagedByLane.delete(laneId)
-      if (!staged.isReleased) {
-        staged.pid = pid
-        if (this.allExposed || !this.processesPrivate() || this.exposedPids.has(pid)) {
-          staged.expose()
-        }
-        return { hold: staged, preAttachedVfs: true }
-      }
-    }
-    return { hold: this.allocate(pid), preAttachedVfs: false }
+    if (!staged) return { hold: this.allocate(pid), preAttachedVfs: false }
+    this.stagedByLane.delete(laneId)
+    staged.pid = pid
+    if (this.allExposed || !this.processesPrivate() || this.exposedPids.has(pid)) staged.expose()
+    return { hold: staged, preAttachedVfs: true }
   }
 
   /** Forget a staged lane mapping when staging is rolled back before launch claims it. */
@@ -271,14 +279,16 @@ export class ThreadParkManager {
   }
 }
 
-/** Report a non-fatal broker diagnostic error without interrupting cleanup. */
+/** Report a broker diagnostic error without interrupting cleanup. */
 export function reportBrokerError(
   onError: ((error: unknown) => void) | undefined,
   error: unknown,
 ): void {
   try {
-    if (onError) onError(error)
-    else reportWithCauses("runtime: process controller failed", error)
+    if (!onError) return reportWithCauses("runtime: process controller failed", error)
+    // The type also admits an async function, whose rejection nothing else would handle.
+    const pending: unknown = onError(error)
+    void Promise.resolve(pending).catch(() => {})
   } catch {
     /* Diagnostics must not interrupt consumer fencing or cleanup. */
   }

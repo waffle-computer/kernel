@@ -41,6 +41,8 @@ export class Task {
   moved = false
   /** Its next fork is a `vfork`: the child borrows its memory. */
   borrowed = false
+  /** The turn of its Worker in which it last lent its instance to a child. */
+  lentIn = 0
   /** A call of its was cut short by a signal that the C library had put off, and may be made again. */
   restarts = false
   /** The functions on its stack when it asked to fork, until that is answered. `undefined` when nobody has looked, see `Callers`. */
@@ -64,6 +66,8 @@ export class Task {
   inherited: readonly number[] = []
   /** It gave way at a loop check, and goes on after a turn of the event loop. */
   yielding = false
+  /** Lets its parent go on, which waits until this one has waited, ended or used up two turns. */
+  heldParent: (() => void) | undefined
   /** It waits for one of its children, so it starts nothing before that ends. */
   forChild = false
   /** Signal handlers that are running on stacks of their own. */
@@ -82,6 +86,8 @@ export class Task {
   ticket = 0
   /** Its process has or had more than one thread. */
   threaded = false
+  /** Others can look at its memory during a call, see `Guest.isShared`. So nothing is copied there that may turn out to be wrong. */
+  isWatched = false
   /**
    * The descriptors that its call has looked up, and the open files that they were then. Those stay open until the call is
    * over. The tables know them too, as `P.Uses`. Empty when the process has one thread.

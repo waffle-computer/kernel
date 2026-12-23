@@ -13,7 +13,12 @@ export interface ImageEligibility {
 
 interface SessionOwner {
   readonly display: object
-  readonly signal: AbortSignal
+  /**
+   * The end of the display and the session's own revocation. They stay apart because a running
+   * command listens to them, and WebKit never frees a page with a listener on `AbortSignal.any`.
+   * See "A joined abort signal keeps its page" in plans/browser-workarounds.md.
+   */
+  readonly ends: readonly AbortSignal[]
   launch(image: ImageEligibility): GraphicsGrant
 }
 
@@ -31,10 +36,14 @@ export function primaryGrantLive(grant: GraphicsGrant | undefined): boolean {
   return live !== undefined && live()
 }
 
+export function sessionEnded(owner: SessionOwner): boolean {
+  return owner.ends.some((end) => end.aborted)
+}
+
 export function graphicsSessionOwner(session: GraphicsSession, display: object): SessionOwner {
   const owner = sessions.get(session)
   if (owner?.display !== display) throw new Error("Foreign graphics session")
-  if (owner.signal.aborted) throw new Error("Revoked graphics session")
+  if (sessionEnded(owner)) throw new Error("Revoked graphics session")
   return owner
 }
 
@@ -46,7 +55,6 @@ export function registerSession(
 ): GraphicsSession {
   const controller = new AbortController()
   const session = Object.freeze({ revoke: () => controller.abort() })
-  const signal = AbortSignal.any([lifetime, controller.signal])
-  sessions.set(session, { display, signal, launch })
+  sessions.set(session, { display, ends: [lifetime, controller.signal], launch })
   return session
 }

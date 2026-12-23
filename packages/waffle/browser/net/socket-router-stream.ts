@@ -5,7 +5,6 @@ import {
   EAGAIN,
   EBADF,
   ECANCELED,
-  ECONNRESET,
   EINVAL,
   EISCONN,
   ENOTCONN,
@@ -199,10 +198,7 @@ async function sendPart(
     if (res.kind === SocketCallResult.Error && res.errno === ECANCELED && !lane.detached)
       return restartReply(timed)
     if (res.kind === SocketCallResult.Sent) return doneReply(0, res.count)
-    if (res.kind === SocketCallResult.Error) {
-      if (moved && res.errno === ECONNRESET) ep.setSoError(ECONNRESET)
-      return doneReply(res.errno)
-    }
+    if (res.kind === SocketCallResult.Error) return doneReply(res.errno)
     if (nonBlock) return doneReply(EAGAIN)
     if (slots.length && ep.readiness().writable) continue
     const waitRes = await waitForProgress(lane, control, ep, timed, deadline)
@@ -242,7 +238,7 @@ export async function opRecv(
         wait: () => waitForProgress(lane, control, ep, timed, resolved.deadline),
       })
     }
-    return await recvLoop(
+    const reply = await recvLoop(
       lane,
       control,
       ep,
@@ -253,6 +249,8 @@ export async function opRecv(
       timed,
       resolved.deadline,
     )
+    if (resolved.next && reply.val0) resolved.next.moved = true
+    return reply
   })
 }
 
@@ -465,7 +463,9 @@ async function runRecvLoop(
     ) {
       return commit(cap, false, terminal)
     }
-    if (ep.queuedBytes === 0 && terminal) return recvTerminalReply(ep, eofStopAfter)
+    if (ep.queuedBytes === 0 && terminal) {
+      return recvTerminalReply(ep, eofStopAfter, lane.recvCallDeadline?.moved)
+    }
     if (nonBlock) return doneReply(EAGAIN)
     tracker.record()
     const waitRes = await waitForProgress(lane, control, ep, timed, deadline)

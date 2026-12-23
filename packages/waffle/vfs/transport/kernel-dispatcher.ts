@@ -1,3 +1,4 @@
+import type { FsContext } from "../kernel/process-table.js"
 import { requireDiagnosticWrite } from "./lane-descriptors.js"
 import { withPendingContent } from "./pending-wait.js"
 import { bindMutationAuthority, releaseMutationAuthority } from "../mutation-authority.js"
@@ -23,17 +24,21 @@ import { SharedSlotTableWriter, type PinWordRegistry } from "../kernel/slot-tabl
 import { DiagnosticBusy, FrameDelivery, type VfsOpenFile } from "../ofd.js"
 import { type ContextKey, ROOT_CALLER, type CallerContext } from "../types.js"
 import {
+  DoorbellWaits,
   ScratchByteBudget,
   callersEqual,
   cloneCaller,
   decodeWriteCount,
   idleLane,
+  guestLane,
+  type AttachLaneOptions,
   interruptRequest,
   isValidRequestIncarnation,
   resetLaneControlForAttach,
   registerLaneCancellation,
   snapshotArgs,
   type AttachedLaneState,
+  type DoorbellWaitOptions,
   type RequestSnapshot,
 } from "./dispatcher-state.js"
 import { ExecutionActivity } from "./execution-activity.js"
@@ -76,8 +81,8 @@ import {
   NAMESPACE_EPOCH_DISABLED,
   OWNER_EPOCH_NONE,
   ReplyFlagBit,
+  ROOT_MOUNT_NONE,
   VfsOpcode,
-  type CreatorLane,
   WORD_ATTACH_GENERATION,
   WORD_CANCEL,
   WORD_DOORBELL_SEQ,
@@ -100,14 +105,10 @@ import {
   WORD_STATE,
   WORD_WATCH_KICK_ARMED,
   compareAttachGeneration,
-  maxAttachGeneration,
-  nextAttachGeneration,
   storeI64,
   wakeLaneWaiters,
   wakeWatchWaiters,
-  nativeLaneWordWait,
   type LaneView,
-  type LaneWordWait,
 } from "./lane-layout.js"
 import type { LaneSupervisor } from "./supervisor.js"
 import { OfdResourceKind } from "../kernel/ofd.js"
@@ -116,27 +117,20 @@ import { ReleaseHandover, releasesSettled } from "./release-handover.js"
 import { SharedMappingManager, type SharedMappingHost } from "../shared/mappings.js"
 import type { LazyPathLookup } from "./kernel-lazy-paths.js"
 
-export interface KernelDispatcherOptions {
+export interface KernelDispatcherOptions extends DoorbellWaitOptions {
   readonly maxFusedReadBytes?: number
   readonly maxFramedWriteBytes?: number
   readonly processTable?: FsContextTable
   readonly pinRegistry?: PinWordRegistry
   /** Use Atomics.waitAsync on WORD_DOORBELL_STATE for low-latency Worker wakeups (with MessagePort fallback). */
   readonly useWaitAsyncDoorbell?: boolean
-  /** Backstop recheck interval for waitAsync doorbells; `null` disables the timer for tests. */
-  readonly doorbellRecheckMs?: number | null
-  /**
-   * Arms a waiter on `WORD_DOORBELL_STATE` while it is IDLE. The default is native
-   * `Atomics.waitAsync` with the `doorbellRecheckMs` backstop.
-   */
-  readonly doorbellWait?: LaneWordWait
   /** Called when a watch fires on a lane with `WORD_WATCH_KICK_ARMED` set (mixed-poll wake bridge). */
   readonly onWatchWake?: (laneId: number) => void
   /** The endpoint relay `ENDPOINT_IO` uses, loaded on first use; without it the opcode is refused. */
   readonly relayEndpoints?: () => Promise<EndpointRelayServer>
   /** Host bridge for acquiring and detaching guest shared `WebAssembly.Memory` for `MAP_SHARED`. */
   readonly sharedMappingHost?: SharedMappingHost
-  /** Fixed `EVENT_NOTIFY_BYTES` event-notify SAB allocated via `RuntimeReservations.buffer("control")`. */
+  /** Fixed event-notify table sized by the page declaration, allocated via `RuntimeReservations.buffer("control")`. */
   readonly eventNotify?: SharedArrayBuffer
   /** Optional injected clock/timer hooks for `timerfd` tests. */
   readonly timerfdClock?: TimerfdClockHooks
@@ -148,23 +142,8 @@ export interface KernelDispatcherOptions {
   readonly lazyPaths?: LazyPathLookup
 }
 
-export interface AttachLaneOptions {
-  readonly rootPid?: number | undefined
-  readonly creator?: CreatorLane | undefined
-  /** Kernel-owned authenticated caller credentials (including supplementary groups). */
-  readonly caller?: CallerContext
-  /** Monotonic attachment generation acknowledged in `WORD_ATTACH_GENERATION` once active. */
-  readonly generation?: number | undefined
-  /** Context shared descriptor slot table to attach and hydrate before acknowledging attach. */
-  readonly slotTable?: SharedArrayBuffer | undefined
-  /** The whole executing image park lane, or just a wake word for a non-guest lane. */
-  readonly park?: SharedArrayBuffer | undefined
-}
-
 /** No kernel record has this context, so a context exit never retires an authority lane. */
 const AUTHORITY_CONTEXT = -1
-/** Longest idle doorbell park before the kernel rechecks a lane, should a wake be lost. */
-export const DOORBELL_RECHECK_MS = 250
 
 /**
  * Event-driven kernel-side syscall dispatcher (Spec Section 10).
@@ -205,7 +184,7 @@ export class VfsKernelDispatcher {
   private readonly wasiExt: WasiExtRegistry
   private readonly pinRegistry: PinWordRegistry | undefined
   private readonly useWaitAsyncDoorbell: boolean
-  private readonly doorbellWait: LaneWordWait
+  private readonly doorbells: DoorbellWaits
   private readonly onWatchWake: ((laneId: number) => void) | undefined
   private readonly relayEndpoints: (() => Promise<EndpointRelayServer>) | undefined
   private readonly eventWaits: VfsEventNotifyManager
@@ -232,11 +211,7 @@ export class VfsKernelDispatcher {
     )
     if (options.eventNotify) this.setEventNotify(options.eventNotify)
     this.lazyPaths = options.lazyPaths
-    this.doorbellWait =
-      options.doorbellWait ??
-      nativeLaneWordWait(
-        options.doorbellRecheckMs === undefined ? DOORBELL_RECHECK_MS : options.doorbellRecheckMs,
-      )
+    this.doorbells = new DoorbellWaits(this.attached, (state) => this.onDoorbell(state), options)
     this.wasiExt = new WasiExtRegistry((ctrl) => this.handleWatchNotify(ctrl))
     this.sharedMappings = new SharedMappingManager(engine, options.sharedMappingHost)
     this.processTable =
@@ -271,6 +246,7 @@ export class VfsKernelDispatcher {
       Math.max(LANE_PAYLOAD_BYTES, options.maxFramedWriteBytes ?? MAX_FRAMED_WRITE_BYTES),
     )
     this.unsubNamespace = this.engine.onNamespaceChange(() => {
+      this.supervisor.publishRootMount(this.engine.rootMountKey ?? ROOT_MOUNT_NONE)
       this.supervisor.bumpNamespaceEpoch()
     })
     this.unsubTerminate = this.supervisor.onTerminate(() => {
@@ -372,29 +348,7 @@ export class VfsKernelDispatcher {
     if (previous) this.retireLaneState(previous, false, true)
     if (pending) this.retireLaneState(pending, false, true)
     this.releaseRetainedPin(view.laneId)
-    const attachGeneration =
-      options.generation !== undefined && (options.generation | 0) !== 0
-        ? options.generation | 0
-        : nextAttachGeneration(
-            maxAttachGeneration(
-              maxAttachGeneration(
-                Atomics.load(view.ctrl, WORD_ATTACH_GENERATION),
-                previous?.attachGeneration ?? 0,
-              ),
-              pending?.attachGeneration ?? 0,
-            ),
-          )
-    const park = options.park ? new Int32Array(options.park) : undefined
-    const state = idleLane(
-      view,
-      port,
-      undefined,
-      caller.contextKey,
-      proc.incarnation,
-      attachGeneration,
-      park,
-    )
-    state.rootPid = options.rootPid
+    const state = guestLane(view, port, proc, options, previous, pending)
     state.comm = comm
     const retiring = this.retiring.get(view.laneId)
     if (!retiring) {
@@ -403,6 +357,44 @@ export class VfsKernelDispatcher {
     }
     this.pendingAttach.set(view.laneId, state)
     return this.finishPendingAttach(state, retiring)
+  }
+
+  /** Recheck on detach so that a stale request cannot take a successor's publication table. */
+  requireSleepLane(contextKey: ContextKey, laneId?: number): FsContext {
+    const proc = this.processTable.requireProcess(contextKey)
+    if (
+      proc.staged ||
+      !proc.fds.canSleep() ||
+      this.wasiExt.hasProcessWatches(contextKey) ||
+      this.sharedMappings.hasProducer(contextKey)
+    ) {
+      throw new VfsErrnoError(Errno.EAGAIN, "Context has resources that prevent sleep")
+    }
+    for (const state of this.attached.values()) {
+      if (state.baseContextKey !== contextKey) continue
+      if (laneId !== undefined && state.view.laneId !== laneId) break
+      if (
+        state.activeContextKey !== contextKey ||
+        state.processGeneration !== proc.incarnation ||
+        state.active ||
+        this.hasOtherLaneForContext(contextKey, state.view.laneId)
+      )
+        break
+      return proc
+    }
+    throw new VfsErrnoError(Errno.EAGAIN, "Sleep requires the sole idle process lane")
+  }
+
+  /** Wake binds a fresh lane to an existing incarnation, without creating or updating a caller. */
+  attachWakeLaneSettled(
+    view: LaneView,
+    proc: FsContext,
+    port: MessagePort,
+    options: AttachLaneOptions,
+  ): Promise<boolean> {
+    const state = guestLane(view, port, proc, options)
+    this.pendingAttach.set(view.laneId, state)
+    return this.finishPendingAttach(state, this.retiring.get(view.laneId) ?? Promise.resolve())
   }
 
   private async finishPendingAttach(
@@ -459,7 +451,7 @@ export class VfsKernelDispatcher {
       if (Atomics.load(ctrl, WORD_STATE) === LaneState.REQUEST_READY) {
         Atomics.store(ctrl, WORD_KICK_ARMED, KickFlag.DISARMED)
         needsDrain = true
-      } else if (this.waitsAsync(state) && !this.armWaitAsyncDoorbell(state)) {
+      } else if (this.waitsAsync(state) && !this.doorbells.arm(state)) {
         // A retired waiter or concurrent ring left the doorbell non-IDLE; drain it once.
         Atomics.store(ctrl, WORD_KICK_ARMED, KickFlag.DISARMED)
         needsDrain = true
@@ -581,16 +573,15 @@ export class VfsKernelDispatcher {
     const ctrl = state.view.ctrl
     if (state.port) Atomics.store(ctrl, WORD_KICK_ARMED, KickFlag.ARMED)
     const published = Atomics.load(ctrl, WORD_STATE) === LaneState.REQUEST_READY
-    if (published || (this.waitsAsync(state) && !this.armWaitAsyncDoorbell(state))) {
+    if (published || (this.waitsAsync(state) && !this.doorbells.arm(state))) {
       Atomics.store(ctrl, WORD_KICK_ARMED, KickFlag.DISARMED)
       queueMicrotask(() => this.onDoorbell(state))
     }
   }
 
   private waitsAsync(state: AttachedLaneState): boolean {
-    return (
-      atomicsWaitAsync !== undefined && (state.authority !== undefined || this.useWaitAsyncDoorbell)
-    )
+    if (atomicsWaitAsync === undefined || !this.canAdmit(state)) return false
+    return state.authority !== undefined || this.useWaitAsyncDoorbell
   }
 
   get eventNotify(): SharedArrayBuffer {
@@ -794,6 +785,7 @@ export class VfsKernelDispatcher {
     if (!state.active) state.descriptors.release()
     state.stages?.close()
     if (this.attached.get(state.view.laneId) === state) this.attached.delete(state.view.laneId)
+    if (this.attached.size === 0) this.doorbells.stop()
     if (this.pendingAttach.get(state.view.laneId) === state) {
       this.pendingAttach.delete(state.view.laneId)
     }
@@ -815,7 +807,7 @@ export class VfsKernelDispatcher {
     interruptRequest(state)
     const ctrl = state.view.ctrl
     Atomics.store(ctrl, WORD_KICK_ARMED, KickFlag.DISARMED)
-    if (state.waitAsyncArmed) {
+    if (state.doorbellWait) {
       Atomics.store(ctrl, WORD_DOORBELL_STATE, DoorbellState.SCHEDULED)
       Atomics.notify(ctrl, WORD_DOORBELL_STATE, 1)
     }
@@ -887,29 +879,12 @@ export class VfsKernelDispatcher {
           continue
         }
       }
-      if (this.waitsAsync(state) && !this.armWaitAsyncDoorbell(state)) {
+      if (this.waitsAsync(state) && !this.doorbells.arm(state)) {
         Atomics.store(ctrl, WORD_KICK_ARMED, KickFlag.DISARMED)
         continue
       }
       return
     }
-  }
-
-  /**
-   * Arms one waiter on IDLE; returns false if the doorbell already changed. Coalesced port kicks
-   * (`WORD_KICK_ARMED`) carry wakeups even if WebKit drops a waitAsync notification; the optional
-   * recheck timer stays as a defense-in-depth backstop when non-null.
-   */
-  private armWaitAsyncDoorbell(state: AttachedLaneState): boolean {
-    if (state.waitAsyncArmed || !this.canAdmit(state)) return true
-    const res = this.doorbellWait(state.view.ctrl, WORD_DOORBELL_STATE, DoorbellState.IDLE)
-    if (!res.async) return false
-    state.waitAsyncArmed = true
-    void res.value.then(() => {
-      state.waitAsyncArmed = false
-      if (!state.detached) this.onDoorbell(state)
-    })
-    return true
   }
 
   private laneNeedsAnotherPass(state: AttachedLaneState): boolean {

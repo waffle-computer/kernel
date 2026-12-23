@@ -1,0 +1,22 @@
+{
+  "files": {
+    "etc/profile": "export HISTFILE=\"$HOME/.bash_history\"\nexport HISTSIZE=1000\nexport HISTFILESIZE=2000\nif [ -n \"${BASH_VERSION-}\" ]; then\n  if [ -r /etc/bashrc ]; then\n    . /etc/bashrc\n  fi\n  if [ -r \"$HOME/.bashrc\" ]; then\n    . \"$HOME/.bashrc\"\n  fi\nfi\n",
+    "etc/bashrc": "case \"$-\" in\n  *i*)\n    # OSC 133 marks where a prompt, its command and the output start, for jumping between prompts.\n    # redraw=0: bash redraws only the last line after a resize, so the terminal must clear nothing.\n    PS1='\\[\\e]133;P;k=i\\a\\e[36m\\]\\w\\[\\e[0m\\] \\[\\e[90m\\]\\$\\[\\e[0m\\] \\[\\e]133;B\\a\\]'\n    PS0='\\e]133;C\\a'\n    shopt -s histappend\n    # It is sent now for startup files that replace PROMPT_COMMAND, and at every prompt for programs\n    # that reset the terminal. `bash -lic COMMAND 2>FILE` must not put it in the file.\n    [ ! -t 2 ] || printf '\\e]133;A;redraw=0\\a\\e]133;C\\a' >&2\n    PROMPT_COMMAND=('history -a' 'printf \"\\e]133;A;redraw=0\\a\" >&2')\n    ;;\nesac\n",
+    "etc/inputrc": "# Enter held with a modifier runs the line, like Enter alone. Keys nothing uses are ignored.\nset keymap vi-insert\n\"\\e[\": skip-csi-sequence\n\"\\e\\C-m\": accept-line\n\"\\e[27;2;13~\": accept-line\n\"\\e[27;3;13~\": accept-line\n\"\\e[27;4;13~\": accept-line\n\"\\e[27;5;13~\": accept-line\n\"\\e[27;6;13~\": accept-line\n\"\\e[27;7;13~\": accept-line\n\"\\e[27;8;13~\": accept-line\n\"\\e[27;9;13~\": accept-line\n\"\\e[27;10;13~\": accept-line\n\"\\e[27;11;13~\": accept-line\n\"\\e[27;12;13~\": accept-line\n\"\\e[27;13;13~\": accept-line\n\"\\e[27;14;13~\": accept-line\n\"\\e[27;15;13~\": accept-line\n\"\\e[27;16;13~\": accept-line\nset keymap vi-command\n\"\\e[\": skip-csi-sequence\n\"\\e\\C-m\": accept-line\n\"\\e[27;2;13~\": accept-line\n\"\\e[27;3;13~\": accept-line\n\"\\e[27;4;13~\": accept-line\n\"\\e[27;5;13~\": accept-line\n\"\\e[27;6;13~\": accept-line\n\"\\e[27;7;13~\": accept-line\n\"\\e[27;8;13~\": accept-line\n\"\\e[27;9;13~\": accept-line\n\"\\e[27;10;13~\": accept-line\n\"\\e[27;11;13~\": accept-line\n\"\\e[27;12;13~\": accept-line\n\"\\e[27;13;13~\": accept-line\n\"\\e[27;14;13~\": accept-line\n\"\\e[27;15;13~\": accept-line\n\"\\e[27;16;13~\": accept-line\nset keymap emacs\n\"\\e[\": skip-csi-sequence\n\"\\e\\C-m\": accept-line\n\"\\e[27;2;13~\": accept-line\n\"\\e[27;3;13~\": accept-line\n\"\\e[27;4;13~\": accept-line\n\"\\e[27;5;13~\": accept-line\n\"\\e[27;6;13~\": accept-line\n\"\\e[27;7;13~\": accept-line\n\"\\e[27;8;13~\": accept-line\n\"\\e[27;9;13~\": accept-line\n\"\\e[27;10;13~\": accept-line\n\"\\e[27;11;13~\": accept-line\n\"\\e[27;12;13~\": accept-line\n\"\\e[27;13;13~\": accept-line\n\"\\e[27;14;13~\": accept-line\n\"\\e[27;15;13~\": accept-line\n\"\\e[27;16;13~\": accept-line\n$if mode=vi\nset keymap vi-insert\n$endif\n",
+    "etc/motd": "Waffle OS (wasm32-wasi)\nCommands: pkg list, pkg install NAME, pkg clean, status, save, sync, reboot, poweroff, reset\n",
+    "etc/passwd": "root:x:0:0:root:/root:/bin/sh\nuser:x:1000:1000:Waffle User:/home/user:/bin/bash\n",
+    "etc/group": "root:x:0:\nuser:x:1000:\n",
+    "etc/hostname": "waffle\n",
+    "etc/os-release": "NAME=\"Waffle OS\"\nID=waffle\nVERSION_ID=\"programs-v0.0.43\"\nPRETTY_NAME=\"Waffle OS (programs-v0.0.43)\"\n"
+  },
+  "env": {
+    "PATH": "/usr/bin:/bin:/sbin:/run/waffle-demos",
+    "HOME": "/home/user",
+    "SHELL": "/bin/bash",
+    "LANG": "C.UTF-8",
+    "TERM": "xterm-256color",
+    "TERMCAP": "xterm-256color|xterm:am:bs:km:mi:ms:xn:co#80:it#8:li#24:AL=\\E[%dL:DC=\\E[%dP:DL=\\E[%dM:DO=\\E[%dB:IC=\\E[%d@:K1=\\EOw:K2=\\EOu:K3=\\EOy:K4=\\EOq:K5=\\EOs:LE=\\E[%dD:RI=\\E[%dC:SF=\\E[%dS:SR=\\E[%dT:UP=\\E[%dA:ae=\\E(B:al=\\E[L:as=\\E(0:bl=^G:bt=\\E[Z:cd=\\E[J:ce=\\E[K:cl=\\E[H\\E[2J:cm=\\E[%i%d;%dH:cr=\\r:cs=\\E[%i%d;%dr:ct=\\E[3g:dc=\\E[P:dl=\\E[M:do=\\n:ec=\\E[%dX:ei=\\E[4l:ho=\\E[H:im=\\E[4h:is=\\E[!p\\E[?3;4l\\E[4l\\E>:k1=\\EOP:k2=\\EOQ:k3=\\EOR:k4=\\EOS:k5=\\E[15~:k6=\\E[17~:k7=\\E[18~:k8=\\E[19~:k9=\\E[20~:kD=\\E[3~:kI=\\E[2~:kN=\\E[6~:kP=\\E[5~:kb=\\177:kd=\\EOB:ke=\\E[?1l\\E>:kh=\\EOH:kl=\\EOD:kr=\\EOC:ks=\\E[?1h\\E=:ku=\\EOA:le=^H:mb=\\E[5m:md=\\E[1m:me=\\E[0m:mh=\\E[2m:mr=\\E[7m:nd=\\E[C:nw=\\EE:rc=\\E8:sc=\\E7:se=\\E[27m:sf=\\n:so=\\E[7m:sr=\\EM:st=\\EH:ta=^I:te=\\E[?1049l\\E[23;0;0t:ti=\\E[?1049h\\E[22;0;0t:ue=\\E[24m:up=\\E[A:us=\\E[4m:vb=\\E[?5h\\E[?5l:ve=\\E[?12l\\E[?25h:vi=\\E[?25l:vs=\\E[?12;25h:@7=\\EOF:E3=\\E[3J:",
+    "XDG_RUNTIME_DIR": "/run/user/1000",
+    "WAYLAND_DISPLAY": "wayland-0"
+  }
+}

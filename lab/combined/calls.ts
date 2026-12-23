@@ -438,7 +438,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     switch (kernel.fileWord(file, F.Kind) as FileKind) {
       case FileKind.Regular: {
         files.waiter = p.slot
-        return files.waited(files.readNext(object, into, this.isShared(p, file)))
+        return files.waited(files.readNext(object, into, p.isWatched || this.isShared(p, file)))
       }
       case FileKind.PipeRead:
         return kernel.readPipe(p.slot, object, nonblocking, into)

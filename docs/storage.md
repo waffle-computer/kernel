@@ -24,15 +24,15 @@ such as `VfsError` code `WORKSPACE_BUSY` or `UNSUPPORTED_FORMAT`. `@waffle-os/ru
 codes as `VfsErrorCode`, so `error.code === VfsErrorCode.WorkspaceBusy` needs no string copy.
 `runtime.filesystem.state.status` moves through `"opening"`, `"ready"`, `"failed"` and `"disposed"`.
 
-| Error                                             | Meaning                                                                                                                                                                                                                                            |
-| ------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `VfsError` code `WORKSPACE_BUSY`                  | Another owner holds the workspace's Web Lock. Only a refused lock reports this, at startup or from `runtime.mounts.mount()`. `workspaces.open()` fails `EBUSY`.                                                                                    |
-| `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff budget (`workspaceOwnership.handoffTimeoutMs`), usually a closing tab or worker. `detail` names the file and the browser's error. Retry.                |
-| `VfsError` code `STORAGE_RESTART_REQUIRED`        | The initial OPFS root listing failed with `InvalidStateError` and the root matched a newly acquired one. `detail` carries the path and browser error. Reopen the workspace and restart the browser if needed. Never clear site data automatically. |
-| `VfsError` code `CORRUPT_DISK`                    | The volume is damaged, or extent files remain with no `meta` file after a partial site clear. `workspaces.eraseCorrupt(name)` erases a named root so the next boot formats it fresh.                                                               |
-| `VfsError` code `IO_ERROR`                        | A page-side operation such as `workspaces.list()` encountered an invalid OPFS handle and could not confirm a failure of the current root. Retry the operation to acquire fresh handles.                                                            |
-| `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                                                                                   |
-| `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                                                                              |
+| Error                                             | Meaning                                                                                                                                                                                                                                                       |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `VfsError` code `WORKSPACE_BUSY`                  | Another owner holds the workspace's Web Lock. Only a refused lock reports this, at startup or from `runtime.mounts.mount()`. `workspaces.open()` fails `EBUSY`.                                                                                               |
+| `VfsError` code `STORAGE_HANDOFF_TIMEOUT`         | The lock was granted, but an OPFS file stayed held by another handle for the whole handoff budget (`workspaceOwnership.handoffTimeoutMs`), usually a closing tab or worker. `detail` names the file and the browser's error. Retry.                           |
+| `VfsError` code `STORAGE_RESTART_REQUIRED`        | The initial OPFS root listing failed with `InvalidStateError` and the root matched a newly acquired one. `detail` carries the path and browser error. Reopen the workspace and restart the browser if needed. Never clear site data automatically.            |
+| `VfsError` code `CORRUPT_DISK`                    | The volume is damaged, or extent files remain with no `meta` file after a partial site clear. `workspaces.eraseCorrupt(name)` erases a named root so the next boot formats it fresh. [A first start that stops](#a-first-start-that-stops) does not cause it. |
+| `VfsError` code `IO_ERROR`                        | A page-side operation such as `workspaces.list()` encountered an invalid OPFS handle and could not confirm a failure of the current root. Retry the operation to acquire fresh handles.                                                                       |
+| `VfsErrnoError` `EIO`                             | Any other storage failure. A failure opening an OPFS file names the file and the browser's error in the message.                                                                                                                                              |
+| `StorageUnavailableError` (`STORAGE_UNAVAILABLE`) | The browser denies OPFS or Web Locks.                                                                                                                                                                                                                         |
 
 If the kernel worker stops by an uncaught error or a silent `self.close()`, pending and later calls
 reject, the status becomes `"failed"`, and `dispose()` still completes. The page learns of a silent
@@ -91,11 +91,35 @@ itself, unless its `signal` aborted meanwhile.
 slots before modifying the catalog: a newer schema fails with `UNSUPPORTED_FORMAT` before anything
 changes. For an active or deleting workspace, empty or malformed `meta` bytes fail closed with
 `CORRUPT_DISK` without modifying the catalog or deleting storage; only abandoned `draft` cleanup
-permits missing, zero, or torn `meta`. A `meta` handle that a closed page's worker still holds
-fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after the 20-second handoff budget, again before anything
-changes. Once authorized across both catalog slots, `remove` closes
-`meta`, deletes the volume's OPFS directory recursively, and records the
-terminal `deleted` tombstone in both slots.
+permits missing, zero, or torn `meta`. A workspace whose OPFS directory does not exist at all has
+nothing to protect, so `remove` only records its removal. If that is interrupted and a directory of
+that name appears, the next attempt deletes it only after the same check of its `meta`. A `meta`
+handle that a closed page's worker still holds fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after
+the 20-second handoff budget, again before anything changes. Once authorized across both catalog
+slots, `remove` closes `meta`, deletes the volume's OPFS directory recursively, and records the
+terminal `deleted` tombstone in both slots. Once the first of them is written, the directory is never
+deleted again: if one of that name comes back, it stays and takes up space, and no later call or sweep
+removes it.
+
+## A first start that stops
+
+The first start of a named root formats its volume. A crash, or storage that is full, can stop that
+halfway. With full storage that start fails with `ENOSPC`, or with `EIO` if there is no room for its
+first record either. The next start formats the volume again, so the site works as soon as there is
+room. Nothing is lost, since the volume never held anything.
+
+A volume whose format finished is never formatted again, whatever happens to its superblocks. `meta`
+tells the two apart. A format first writes a marker there, and replaces it once the superblock is on
+disk, before the volume takes its first change (see [the volume format](vfs.md)). A start treats the
+volume as new only in these cases:
+
+| `meta` holds                                                                         | Extent files |
+| ------------------------------------------------------------------------------------ | ------------ |
+| The whole marker, an empty second slot, and a first slot that is no valid superblock | Any          |
+| Two empty slots, and nothing or only a part of the marker                            | None         |
+
+In every other case without a valid superblock it fails with `CORRUPT_DISK`. Only a start formats:
+`workspaces.list()`, `open()`, `remove()`, a read-only mount and `eraseCorrupt()` never do.
 
 ## Erase a corrupt named root
 
@@ -120,8 +144,9 @@ failure (`EIO`) or denied storage (`STORAGE_UNAVAILABLE`) propagates and nothing
 newer build's volume fails `UNSUPPORTED_FORMAT` and is never deleted. A volume that opens fails
 `EINVAL`; like any boot, the open first finishes the volume's crash recovery. A catalog id fails
 `EINVAL`: catalog workspaces are removed with `remove`, which never deletes a corrupt volume. A
-name with no volume resolves without doing anything. `createWorkspacesApi` without OPFS fails
-`ENOTSUP`.
+name with no volume resolves without doing anything. Before each attempt to delete, it checks the
+OPFS root: if the root has changed, the call fails with `OWNER_LOST`, and the page needs a reload.
+`createWorkspacesApi` without OPFS fails `ENOTSUP`.
 
 ## Dispose a runtime
 
@@ -149,8 +174,11 @@ delay a timer honors; anything else, `null` included, fails `EINVAL`.
 
 Storage calls that disposal does not wait for must not hide a stuck volume for ever. So once disposal
 begins, the filesystem of every runtime view is revoked, and a volume whose background save failed
-retries it once more. That retry does not wait for other volumes. Each volume's final sync still saves
-what is left, or `dispose()` reports it.
+retries it once more. A volume with unsaved writes starts saving at once, without the usual short
+delay. Neither waits for other volumes. Then every volume's final sync runs at once and saves what is
+left, or `dispose()` reports it. That includes a volume unmounted with `{ detach: true }` that
+something still holds open. So a stuck disk does not keep a file that was just written to another
+volume from being saved.
 
 After a volume's final commit, its OPFS handles go with its I/O Worker. The page stops that Worker
 and releases the workspace lock only once the Worker's exit is proven. Firefox can finish freeing
@@ -430,10 +458,17 @@ running processes are gone. A leader that parks lets a visible follower take ove
 and if nobody did, it resumes in place when shown. A leader whose runtime is `superseded` disposes
 that runtime and joins again, following whoever replaced it.
 
-When the site's data is cleared while pages are open, presence ends on all of them with an
-`OWNER_LOST` error that asks for a reload, and calling `joinWorkspace` again in such a page ends the
-same way. Show a reload button when `presence.state.error` has that code. A page opened after the clear
-is not affected: it starts once the old pages have let go. In Chromium, a page opened
+When the site's data is cleared while pages are open, presence ends with an `OWNER_LOST` error that
+asks for a reload on every page that finds its storage gone or knows that it was open before the
+clear. That includes a page whose runtime was still waiting for the storage, if the clear also gave
+the site a new OPFS root, as in Chromium and, if the site had files, in WebKit. In Chromium it
+includes one that was just opening the storage too. The
+same holds for a runtime without presence: a disk it mounts after such a clear fails with
+`OWNER_LOST`. Calling `joinWorkspace` again in such a page ends the same way. Show a reload button
+when `presence.state.error` has that code. An old page that never ran the workspace may not know. It
+can start on the new storage, or its start fails with that error. A page opened after the clear starts
+once the old pages have let go. In rare cases it asks for a reload it does not need, when an old page
+was busy during the clear. In Chromium, a page opened
 after the clear waits in `"joining"` with `wait: "old-page"` while a page from before it still holds
 the workspace's files, since the browser deletes every file written since the clear when that page
 closes them. Ask the user to close the site's other tabs. The new page starts on empty storage once
@@ -551,7 +586,12 @@ handle can leave OPFS unusable across tabs. Later calls can fail with `InvalidSt
 after a reload. A volume checks its storage before these calls and before each retry while waiting
 for another handle. The open stops if `meta` disappears. Before retrying a removal, `workspaces.remove`
 and `eraseCorrupt` look up the directory from a fresh OPFS root. A missing volume counts as removed.
-If a catalog slot disappears while a writer waits for it, the write fails with `OWNER_LOST`.
+Pages from before and after such a clear do not see each other's Web Locks, so a new page can make a
+volume while an old one erases a damaged volume of the same name. `eraseCorrupt` therefore notes the
+OPFS root before it takes the workspace lock, and compares it at every catalog read and before every
+attempt to delete. If the site has another root by then, it deletes nothing and fails with
+`OWNER_LOST`. If a catalog slot disappears while a writer waits for it, the write fails with
+`OWNER_LOST`.
 
 In Chromium 159 with a profile on disk, even a listing through a pre-clear root or closing an old
 sync handle can delete files saved **after** the clear. A clear can overtake an operation already
@@ -581,9 +621,10 @@ whether another owner holds the workspace's lock right now, such as a runtime in
 page's own runtime. Sessions and exports the same workspaces API object holds do not count. Waffle
 reads this with `navigator.locks.query()`, and in Chromium a query evicts every page of the origin
 that holds a Web Lock from the back/forward cache. That is why a plain `list()` or `inspect()` never
-touches Web Locks, and an empty catalog or a missing id never queries even when asked. A denied
-query fails with `EACCES`, any other failure with `EIO`. The answer is a snapshot for display: the
-owner may let go a moment later, and `open()` with its `EBUSY` decides who owns the workspace.
+queries them, and an empty catalog or a missing id never queries even when asked. A plain read takes
+the catalog's own lock only when the catalog looks damaged, to read it once more. A denied query
+fails with `EACCES`, any other failure with `EIO`. The answer is a snapshot for display: the owner
+may let go a moment later, and `open()` with its `EBUSY` decides who owns the workspace.
 
 ## App metadata
 

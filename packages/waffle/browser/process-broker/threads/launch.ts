@@ -308,7 +308,7 @@ async function buildThreadImage(
       publishThreadImage(host, main, record, posted, payload)
       if (!pool) return
       shared.releaseSpare ??= joinPool(main, shared, pool)
-      pool.fill(source, shared)
+      if (!host.workers.holdsFills) pool.fill(source, shared)
     },
     abort: () => abortThreadImage(host, main, record),
     started: record.started.promise,
@@ -669,6 +669,12 @@ function threadMessage(
     case WorkerMessageType.IMAGE_PRELOADED:
     case WorkerMessageType.DEFAULT_SIGNAL:
     case WorkerMessageType.PAUSE_FORK:
+    case WorkerMessageType.SLEEP_ELIGIBLE:
+    case WorkerMessageType.SLEEP_REFUSED:
+    case WorkerMessageType.SLEEP_CAPTURE:
+    case WorkerMessageType.SLEEP_EXITED:
+    case WorkerMessageType.WAKE_READY:
+    case WorkerMessageType.WAKE_FAILED:
     case WorkerMessageType.RESTORE_READY:
     case WorkerMessageType.RESTORE_FAILED:
     case WorkerMessageType.EXEC_UNWOUND:

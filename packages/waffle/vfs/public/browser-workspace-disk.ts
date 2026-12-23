@@ -9,8 +9,9 @@ import {
   type OpfsSource,
 } from "../diskfs/opfs-io-host.js"
 import { abortError, raceAbort } from "../diskfs/opfs-probe.js"
-import { findStorageRoot } from "../diskfs/opfs-layout.js"
+import { findStorageRoot, type RootAdmission } from "../diskfs/opfs-layout.js"
 import { domErrorName, storageErrorDetail } from "../diskfs/storage-availability.js"
+import { settled } from "../diskfs/storage-calls.js"
 import {
   acquireWorkspaceLock,
   assertNotStranded,
@@ -256,7 +257,8 @@ function checkRemovalSuperblockFormat(
  * Acquire exclusive physical `meta` SyncAccessHandle (`create: false`) under the caller's held
  * `workspace` Web Lock, verify v1 format via `selectSuperblock` (refusing `UNSUPPORTED_FORMAT`
  * without modifying anything, and failing closed on zero/torn `meta` unless `allowUnformatted`
- * is set for an unissued `draft`), and keep `meta` held until the returned callback runs.
+ * is set for an unissued `draft`), and keep `meta` held until the returned callback runs. A volume
+ * whose directory does not exist answers undefined.
  */
 export async function authorizeWorkspaceMeta(
   id: WorkspaceId,
@@ -266,7 +268,7 @@ export async function authorizeWorkspaceMeta(
     readonly host?: OpfsIoHost
     readonly source?: OpfsSource
   },
-): Promise<() => Promise<void>> {
+): Promise<(() => Promise<void>) | undefined> {
   let raw: RawOpfsLease
   try {
     raw = await openRawOpfsDisk(id, {
@@ -278,6 +280,7 @@ export async function authorizeWorkspaceMeta(
       source: options.source ?? {},
     })
   } catch (error) {
+    if (isMissing(error) && !(await hasVolumeDirectory(id))) return undefined
     if (options.allowUnformatted && (isMissing(error) || isCorrupt(error))) {
       return async () => {}
     }
@@ -307,9 +310,15 @@ function isCorrupt(error: unknown): boolean {
  * failure, a failed read among them, propagates, each leaving the volume in place. Only
  * `CorruptDiskError("CORRUPT_DISK")`, raised from what was read, erases. A volume that does not
  * exist is already erased.
+ *
+ * In Chromium, pages from after a clear of the site's data do not see this page's lock and may have
+ * made a volume `id`, even at the same path. So `admit` refuses every OPFS root but the one from
+ * before this page took its lock, and the deletion then fails with `VfsOwnerLostError`: the page needs
+ * a reload.
  */
 export async function eraseCorruptVolume(
   id: WorkspaceId,
+  admit: RootAdmission,
   options: { readonly host?: OpfsIoHost; readonly source?: OpfsSource },
 ): Promise<void> {
   let opened: OpenedWorkspaceDisk
@@ -324,7 +333,8 @@ export async function eraseCorruptVolume(
   } catch (error) {
     if (isMissing(error)) return
     if (!isCorrupt(error)) throw publicFormatError(error)
-    await removeOpfsVolumeDirectory(id, (options.host ?? runtimeOpfsIoHost).handoffMs)
+    const { handoffMs } = options.host ?? runtimeOpfsIoHost
+    await removeOpfsVolumeDirectory(id, handoffMs, admit)
     return
   }
   await opened.close()
@@ -338,25 +348,43 @@ function publicFormatError(error: unknown): unknown {
   return error
 }
 
+const STORAGE_UNAVAILABLE = "OPFS workspace storage is unavailable"
+
 /** The directory holding every volume and its path, looked up now from a fresh OPFS root. */
-async function currentDisks(): Promise<{
+async function currentDisks(admit?: RootAdmission): Promise<{
   readonly path: string
   readonly dir: FileSystemDirectoryHandle
 }> {
-  const root = await findStorageRoot("OPFS workspace storage is unavailable")
+  const root = await findStorageRoot(STORAGE_UNAVAILABLE, admit)
   if (!root) throw new DOMException("The site has no Waffle storage", "NotFoundError")
   return { path: root.disks, dir: await root.openDisks(false) }
+}
+
+async function hasVolumeDirectory(id: WorkspaceId): Promise<boolean> {
+  try {
+    const { dir } = await currentDisks()
+    await settled(dir.getDirectoryHandle(id))
+    return true
+  } catch (error) {
+    if (domErrorName(error) === "NotFoundError") return false
+    throw error
+  }
 }
 
 /**
  * Idempotently delete the volume directory of `id` (`NotFoundError` = ok). A handle still open
  * below it refuses the removal with `NoModificationAllowedError`: the removal waits it out for
- * `handoffMs`, as an open does, then fails `STORAGE_HANDOFF_TIMEOUT`.
+ * `handoffMs`, as an open does, then fails `STORAGE_HANDOFF_TIMEOUT`. `admit` checks the OPFS root
+ * before every attempt.
  */
-export async function removeOpfsVolumeDirectory(id: WorkspaceId, handoffMs: number): Promise<void> {
+export async function removeOpfsVolumeDirectory(
+  id: WorkspaceId,
+  handoffMs: number,
+  admit?: RootAdmission,
+): Promise<void> {
   assertNotStranded(id)
   try {
-    let disks = await currentDisks()
+    let disks = await currentDisks(admit)
     const remove = () =>
       disks.dir.removeEntry(id, { recursive: true }).then(
         () => ({ value: undefined }),
@@ -379,7 +407,7 @@ export async function removeOpfsVolumeDirectory(id: WorkspaceId, handoffMs: numb
       // Never retry through a handle Clear site data may have outdated. Cleared storage has no
       // such directory, which ends the removal as NotFoundError.
       beforeRetry: async () => {
-        disks = await currentDisks()
+        disks = await currentDisks(admit)
       },
     })
   } catch (error) {

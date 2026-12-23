@@ -600,6 +600,7 @@ test("Gate 2 (P2 #5): idle lane refuses ordinary publish at 0x7fffffff, and chil
     read: () => ({ result: 0, payload: new Uint8Array(0) }),
     write: () => 0,
     ioctl: () => ({ result: 0, payload: new Uint8Array(0) }),
+    abandonRead: () => {},
     close: () => {
       closeCalled++
     },

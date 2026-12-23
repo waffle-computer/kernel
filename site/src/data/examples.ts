@@ -43,9 +43,18 @@ try {
 }`
 
 const terminal = `import { createRuntime } from "@waffle-os/runtime";
-import { base } from "@waffle-os/base";
+import { defineProgramPackage } from "@waffle-os/runtime/programs";
 
-const runtime = createRuntime({ programs: { onDemand: [base] } });
+const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/";
+const catalog = await (await fetch(new URL("catalog.json", release))).json();
+const { programs } = catalog.families.find((f: { name: string }) => f.name === "coreutils");
+const { path, wasm, prepared } = programs.find((p: { id: string }) => p.id === "cat");
+const tools = defineProgramPackage({
+  name: "cat",
+  programs: [{ path, wasm: new URL(wasm, release), prepared }],
+});
+
+const runtime = createRuntime({ programs: { onDemand: [tools] } });
 try {
   const terminal = runtime.openTerminal({ cols: 80, rows: 24 });
   const cat = runtime.spawn("/usr/bin/cat", [], {

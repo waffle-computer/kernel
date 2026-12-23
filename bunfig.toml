@@ -1,0 +1,3 @@
+# Tests and scripts under Bun check how the lock is used (`lab/files/src/shared/lock.ts`). `Bun.build` doesn't take this over.
+[define]
+LOCK_CHECKS = "true"

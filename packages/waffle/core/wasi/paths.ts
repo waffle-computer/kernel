@@ -1224,15 +1224,15 @@ function openCreatedFile(
     }
     return result.error
   }
-  let createdStat: FileStat
+  let kind: FileStat["kind"]
   try {
-    createdStat = state.opts.fs.stat(result)
+    kind = state.opts.fs.openedKind?.(result) ?? state.opts.fs.stat(result).kind
   } catch (error) {
     // A failed stat leaves the created file's slot without a guest binding.
     state.opts.fs.release(result)
     throw error
   }
-  if (createdStat.kind === NodeKinds.DIRECTORY) {
+  if (kind === NodeKinds.DIRECTORY) {
     state.opts.fs.release(result)
     return EISDIR
   }
@@ -1244,7 +1244,7 @@ function openCreatedFile(
     oflags & ~O_TRUNC,
     fdflags,
     grant,
-    createdStat,
+    { kind },
   )
   if (opened < 0) state.opts.fs.release(result)
   return wasiWriteResult(state, opened, fdOut)

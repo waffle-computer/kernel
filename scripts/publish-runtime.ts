@@ -1,14 +1,6 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs"
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { parseArgs } from "node:util"
 import {
@@ -16,6 +8,7 @@ import {
   assertWaffleFamilyManifest,
   type HostInterface,
 } from "../packages/waffle/tooling/host-interface.ts"
+import { createStageScratch, stageRuntime } from "../packages/waffle/scripts/pack-runtime.ts"
 import {
   assertSamePackagePayload,
   extractPackage,
@@ -76,12 +69,9 @@ function sourceManifest(kind: PackageKind, ref = "HEAD") {
 }
 
 function preparePackages(): void {
-  const networkWasm = resolve(root, "packages/waffle/browser/net/network.wasm")
-  if (!existsSync(networkWasm)) run("bun", ["run", "build:network"])
-  const buildEnv = { ...process.env, WAFFLE_NETWORK_PREBUILT: "1" }
-  run("bun", ["run", "prepare:package"], buildEnv)
-  run("bun", ["run", "--cwd", "packages/waffle", "tooling/check-package-metadata.ts"], buildEnv)
-  run("bun", ["run", "--cwd", "packages/waffle-relay", "build"], buildEnv)
+  run("bun", ["run", "prepare:package"])
+  run("bun", ["run", "--cwd", "packages/waffle", "tooling/check-package-metadata.ts"])
+  run("bun", ["run", "--cwd", "packages/waffle-relay", "build"])
 }
 
 function inspectPackage(
@@ -122,18 +112,24 @@ function inspectPackage(
   }
 }
 
+/** The runtime's source is rewritten as it is packed. The relay ships its own build output. */
+function stagePackage(kind: PackageKind, scratch: string): string {
+  if (kind === "runtime") return stageRuntime(scratch).stage
+  const intermediate = join(scratch, "prepared.tgz")
+  execFileSync("bun", ["pm", "pack", "--ignore-scripts", "--quiet", "--filename", intermediate], {
+    cwd: join(root, packageDirectories[kind]),
+  })
+  return extractPackage(intermediate, join(scratch, "prepared"))
+}
+
 function packPackage(
   kind: PackageKind,
   directory: string,
   source: ReturnType<typeof sourceOptions>,
 ) {
-  const scratch = mkdtempSync(join(directory, ".package-"))
+  const scratch = createStageScratch()
   try {
-    const intermediate = join(scratch, "prepared.tgz")
-    execFileSync("bun", ["pm", "pack", "--ignore-scripts", "--quiet", "--filename", intermediate], {
-      cwd: join(root, packageDirectories[kind]),
-    })
-    const stage = extractPackage(intermediate, join(scratch, "prepared"))
+    const stage = stagePackage(kind, scratch)
     const manifestPath = join(stage, "package.json")
     const manifest = readObject(readFileSync(manifestPath, "utf8"), manifestPath)
     manifest.gitHead = source.sourceCommit
@@ -144,7 +140,8 @@ function packPackage(
     assertSamePackagePayload(stage, packed, kind)
     assert.deepEqual(readObject(readFileSync(join(packed, "package.json"), "utf8"), kind), manifest)
     mkdirSync(join(directory, kind))
-    renameSync(archive, join(directory, kind, filename))
+    // The stage and the destination can be on different disks.
+    copyFileSync(archive, join(directory, kind, filename))
   } finally {
     rmSync(scratch, { recursive: true, force: true })
   }

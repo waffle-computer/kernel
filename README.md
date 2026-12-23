@@ -27,7 +27,7 @@ Most "OS in the browser" runtimes take one of a few paths. Whole-machine emulato
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/waffle-overview.dark.svg">
-  <img alt="The page owns one runtime with a VFS kernel worker (OPFS or memory), a process table worker, a lazy Rust loopback network with optional relay egress, and a lazy WebGL2 and WebGPU display worker. Guest workers run WASI Preview 1 over a 68 KiB SharedArrayBuffer filesystem lane and communicate through pipes, AF_UNIX sockets, and PTYs." src="docs/assets/waffle-overview.light.svg">
+  <img alt="The page owns one runtime with a VFS kernel worker (OPFS or memory), a process table worker, a lazy loopback network with optional relay egress, and a lazy WebGL2 and WebGPU display worker. Guest workers run WASI Preview 1 over a 68 KiB SharedArrayBuffer filesystem lane and communicate through pipes, AF_UNIX sockets, and PTYs." src="docs/assets/waffle-overview.light.svg">
 </picture>
 
 ## Why native WebAssembly
@@ -44,7 +44,7 @@ Waffle skips hardware emulation completely. Guest code executes directly on V8, 
 
 ## Performance and footprint
 
-`createRuntime()` starts the filesystem worker immediately. Optional services (the process supervisor, the translated network module, and the display owner and service worker) load on first use, so a page that only opens the filesystem never downloads or parses them.
+`createRuntime()` starts the filesystem worker immediately. Optional services (the process supervisor, the loopback network, and the display owner and service worker) load on first use, so a page that only opens the filesystem never downloads or parses them.
 
 Standalone minified bundles measured on 2026-12-14 (Bun 1.4.4 at [`1b6e7970d`](https://github.com/waffle-computer/kernel/commit/1b6e7970dca136f00bb14b9014547d52762d479a), `bun run size`, `bun run size:gpu`, and `bun run size:network`). Split paths count reachable chunks and overlap, so rows are not additive, and figures exclude guest programs.
 
@@ -58,7 +58,7 @@ Standalone minified bundles measured on 2026-12-14 (Bun 1.4.4 at [`1b6e7970d`](h
 | Filesystem kernel (single file) | 209,465 B | One worker owns every volume |
 | Process implementation alone | 157,580 B | Loaded when the process service starts |
 | Runtime entry through first spawn | 261,948 B | Split entry plus first process path |
-| Network module (translated browser chunk) | 39,314 B | Loaded on `runtime.network()` (27,634 B standalone Wasm) |
+| Loopback network | 51,731 B | Loaded on `runtime.network()`; includes code the runtime entry already loaded (measured 2026-12-22) |
 | Display owner | 9,086 B | Loaded on `runtime.display()` |
 | Display service worker (split before replay / single-file with replay) | 12,467 B / 50,294 B | Alternative service builds, started when presenting a surface (such as `presentShm()`); guest bridge is 6,784 B |
 
@@ -66,10 +66,10 @@ See [docs/benchmarks/README.md](docs/benchmarks/README.md) for the full componen
 
 ## Quick start
 
-Install `@waffle-os/runtime` and `@waffle-os/base`:
+Install `@waffle-os/runtime`:
 
 ```sh
-bun add @waffle-os/runtime @waffle-os/base
+bun add @waffle-os/runtime
 ```
 
 Enable the Vite plugin in `vite.config.ts`. In dev and preview it sends the `COOP`, `COEP`, and `CORP` headers that `SharedArrayBuffer` needs (including on `304 Not Modified`), excludes Waffle packages from `optimizeDeps`, and bundles workers into single files for WebKit.
@@ -82,14 +82,22 @@ import { waffle } from "@waffle-os/runtime/vite";
 export default defineConfig({ plugins: [waffle()] });
 ```
 
-Create one runtime per page, write a file, and run an installed WASI command:
+Create one runtime per page, write a file, and run `grep` from a published [program release](docs/program-release.md):
 
 ```ts
 // app.ts
 import { createRuntime } from "@waffle-os/runtime";
-import { base } from "@waffle-os/base";
+import { defineProgramPackage } from "@waffle-os/runtime/programs";
 
-const runtime = createRuntime({ programs: { onDemand: [base] } });
+const release = "https://packages.waffleos.dev/v1/program-releases/programs-v0.0.43/";
+const catalog = await (await fetch(new URL("catalog.json", release))).json();
+const [grep] = catalog.families.find((family: { name: string }) => family.name === "grep").programs;
+const tools = defineProgramPackage({
+  name: "grep",
+  programs: [{ path: grep.path, wasm: new URL(grep.wasm, release), prepared: grep.prepared }],
+});
+
+const runtime = createRuntime({ programs: { onDemand: [tools] } });
 
 try {
   await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n");
@@ -100,7 +108,7 @@ try {
 }
 ```
 
-Every program in `base` installs as a lightweight marker and fetches or compiles on first run.
+The program installs as a lightweight marker, and Waffle downloads and compiles it on first run. Keep the `prepared` receipt: without it, Waffle rejects the released file with `ENOEXEC`.
 
 - **Bundlers that do not rewrite internal worker URLs (`Bun.build`, `esbuild`) and production headers:** Pass explicit worker URLs or factories for `fs`, `processOwner`, `preview1`, `notification`, and optional `display`, and serve cross-origin isolation headers. For OPFS, an `fs` URL reuses that URL with `#opfs-io`, while an `fs` factory requires a separate `opfsIo: () => Worker` factory. See [Bundlers and production headers](docs/guides/bundlers.md).
 - **Persistent storage:** Pass `filesystem: { storage: "opfs", name: "my-workspace" }` to persist files in OPFS across reloads. See [Persist the filesystem](docs/guides/persist-the-filesystem.md).
@@ -137,7 +145,7 @@ Read [Processes and IPC](docs/processes.md), [Threads and fork](docs/guides/thre
 
 ### Networking, previews, and display
 
-- **Virtual loopback TCP, UDP, and DNS:** `await runtime.network()` lazily loads a JavaScript translation of the Rust `wasm32-unknown-unknown` network module (a separate standalone Wasm loader build is also available). Guests bind and connect over virtual IPv4 and IPv6 TCP and UDP inside the tab with runtime-owned listener snapshots; external UDP and DNS forwarding require explicit host grants.
+- **Virtual loopback TCP, UDP, and DNS:** `await runtime.network()` loads the network on first use. Guests bind and connect over virtual IPv4 and IPv6 TCP and UDP inside the tab with runtime-owned listener snapshots; external UDP and DNS forwarding require explicit host grants.
 - **Browser preview router:** `@waffle-os/runtime/preview` routes HTTP requests and raw TCP upgrades from separate preview origins to a dev server listening inside a guest process.
 - **Authenticated outbound relay:** `@waffle-os/relay` provides a host-injected connector for the native relay server (TCP over WebSocket and optionally WebTransport; UDP over WebSocket) while keeping credentials on the page.
 - **Display, WebGPU, and Wayland clients:** `await runtime.display()` loads the display owner and starts its service worker on first surface presentation (`presentShm()`), supporting WebGL2 shared-pixel surfaces and WebGPU command replay. The static Wayland C SDK builds Wayland clients (such as `weston-simple-shm`); a desktop compositor lives in the OS layer.
@@ -156,15 +164,15 @@ Compile upstream or custom guests targeting Waffle's sysroot and host ABI:
 
 Upstream Unix tools are built to `wasm32-wasip1` in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes) and published as versioned `waffle-program-release/5` catalogs under `packages.waffleos.dev/v1/program-releases/` alongside runtime releases on npm ([Program releases](docs/program-release.md)). `@waffle-os/base` accepts permissive licenses (MIT, BSD, Apache, Unicode, Zlib, X11); copyleft and heavyweight runtimes stay opt-in.
 
-The table below reflects the **published program catalog** (36 base commands including threaded `dd`; see [Release status](docs/status.md) for the legacy npm snapshot):
+The table below reflects the **published program catalog** (38 base commands including threaded `dd`; see [Release status](docs/status.md) for the legacy npm snapshot):
 
 | Package | Commands / role | Upstream source | License |
 | --- | --- | --- | --- |
-| `@waffle-os/base` | 36 everyday commands (`coreutils`, `findutils`, `grep`, `ripgrep`, `sed`) | Permissive utility bundle | MIT (permissive dependencies) |
-| `@waffle-os/coreutils` | 31 utilities (`cat`, `cp`, `cut`, `date`, `dd`, `echo`, `env`, `head`, `ls`, `mkdir`, `mv`, `nl`, `rm`, `seq`, `sort`, `tail`, `touch`, `tr`, `uniq`, `wc`, `which`, `clear`, 9 checksum tools) | uutils coreutils, ncurses `clear`, Waffle `which` | `MIT AND X11-distribute-modifications-variant` |
+| `@waffle-os/base` | 38 everyday commands (`coreutils`, `findutils`, `grep`, `ripgrep`, `sed`) | Permissive utility bundle | MIT (permissive dependencies) |
+| `@waffle-os/coreutils` | 32 utilities (`cat`, `cp`, `cut`, `date`, `dd`, `echo`, `env`, `head`, `ls`, `mkdir`, `mv`, `nl`, `rm`, `seq`, `sleep`, `sort`, `tail`, `touch`, `tr`, `uniq`, `wc`, `which`, `clear`, 9 checksum tools) | uutils coreutils, ncurses `clear`, Waffle `which` | `MIT AND X11-distribute-modifications-variant` |
 | `@waffle-os/findutils` | `find`, `xargs` | uutils findutils | `MIT` |
 | `@waffle-os/grep` | `grep` | FreeBSD `grep` | `MIT AND BSD-2-Clause` |
-| `@waffle-os/ripgrep` | `rg` | ripgrep | `MIT` (plus upstream notices) |
+| `@waffle-os/ripgrep` | `rg`, `rg-threads` | ripgrep | `MIT` (plus upstream notices) |
 | `@waffle-os/sed` | `sed` | uutils sed | `MIT` |
 | `@waffle-os/git-wasi` | `git` (native WASI with fork-to-exec) | Upstream Git 2.56.0 (`NO_PTHREADS`) | `GPL-2.0-only` |
 | `@waffle-os/python` | `python` (single archive with stdlib and `os.fork()`) | CPython 3.15.2 | `MIT AND PSF-2.0` |

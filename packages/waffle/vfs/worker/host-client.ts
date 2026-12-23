@@ -7,7 +7,6 @@ import { objectFreeze } from "../../proc/intrinsics/core.js"
 import {
   bunWorkers,
   WorkerLifetimeType,
-  type HoldWorkerLifetime,
   type WorkerLifetimeReply,
 } from "../../core/worker-exit-lock.js"
 import { LifetimeAnchors, lifetimeLocks } from "../../core/lifetime.js"
@@ -26,6 +25,7 @@ import type {
   RuntimeViewGrants,
 } from "../public/types.js"
 import { isContextKey, type CreatorLane } from "../transport/lane-layout.js"
+import { DriverKind } from "../types.js"
 import type {
   ContextKey,
   BytePath,
@@ -77,6 +77,8 @@ import {
   type CellEvent,
   PipeRingEventType,
   type RemoteValue,
+  type WakeLaneKey,
+  type WakeLaneRequest,
 } from "./protocol.js"
 import { WatchBatchKind } from "../../core/watch-batch-kind.js"
 import { postSendsOrThrows } from "../../core/worker-post.js"
@@ -86,6 +88,7 @@ import {
   openReadRectsChannel,
   type ProducerMemoryHandler,
 } from "./host-client-shared.js"
+import type { HoldKernelLifetime } from "./exit-lock.js"
 import { decodeWorkerError } from "./host/error-codec.js"
 import { RemoteObjectClient } from "./remote-client.js"
 import type {
@@ -569,14 +572,14 @@ export class VfsWorkerHostClient extends HostPathRequests {
    * Caller-owned clients use a withdrawable loss notification. A browser facade owns the
    * Worker's backing and needs the stronger lifetime proof before it mints its first request.
    */
-  private watchExit(): void {
-    if (this.ownedLocks) return this.watchLifetime(this.ownedLocks)
+  private watchExit(mountsDisk: boolean): void {
+    if (this.ownedLocks) return this.watchLifetime(this.ownedLocks, mountsDisk)
     const locks = lifetimeLocks()
     if (!locks) return
     const name = `waffle-vfs-kernel-exit-${crypto.randomUUID()}`
     this.exitWatch = { name, withdraw: new AbortController() }
     // Sent before `init`; the Worker answers with an `exit-lock` notification naming it.
-    const hold: KernelExitLockMessage = { type: "holdExitLock", name }
+    const hold: KernelExitLockMessage = { type: "holdExitLock", name, mountsDisk }
     this.worker.postMessage(hold)
   }
 
@@ -591,7 +594,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
     void locks.request(name, { signal: watch.withdraw.signal }, exited).catch(() => {})
   }
 
-  private watchLifetime(locks: LockManager): void {
+  private watchLifetime(locks: LockManager, mountsDisk: boolean): void {
     const anchors = new LifetimeAnchors(locks, "waffle-vfs-kernel")
     const ready = Promise.withResolvers<void>()
     const exited = Promise.withResolvers<void>()
@@ -601,7 +604,8 @@ export class VfsWorkerHostClient extends HostPathRequests {
       this.worker.postMessage({
         type: WorkerLifetimeType.HOLD,
         arm: anchors.arm,
-      } satisfies HoldWorkerLifetime)
+        mountsDisk,
+      } satisfies HoldKernelLifetime)
     } catch (error) {
       anchors.release()
       throw error
@@ -824,7 +828,7 @@ export class VfsWorkerHostClient extends HostPathRequests {
   ): StartedKernelClient {
     const opfs = owner ?? runtimeOpfsIoHost.owner()
     const client = new VfsWorkerHostClient(worker, retainExitWatch, opfs, locks)
-    client.watchExit()
+    client.watchExit(mountsDisk(config))
     const transfer: MessagePort[] = []
     const init = async () => {
       // Option getters may throw. Reject ready while the unsent ports still belong to us.
@@ -1052,6 +1056,18 @@ export class VfsWorkerHostClient extends HostPathRequests {
       contextKey,
       laneId,
     }) as Promise<PopulatedExec>
+  }
+
+  detachSleepContext(contextKey: ContextKey, laneId: number): Promise<bigint> {
+    return this.callKernel({ type: KernelRequestType.DETACH_SLEEP_CONTEXT, contextKey, laneId })
+  }
+
+  attachWakeLane(req: WakeLaneRequest): Promise<{ readonly eventNotifySlot: number }> {
+    return this.callKernel({ ...req, type: KernelRequestType.ATTACH_WAKE_LANE }, [req.doorbellPort])
+  }
+
+  rollbackWakeLane(key: WakeLaneKey): Promise<void> {
+    return this.callKernel({ ...key, type: KernelRequestType.ROLLBACK_WAKE_LANE })
   }
 
   attachSpawnedLane(
@@ -1654,6 +1670,15 @@ function isolate(callback: () => void): void {
     callback()
   } catch {
     // The callback's owner reports its own failures; cleanup continues.
+  }
+}
+
+/** Whether `init` will mount a disk. An option that throws makes `init` fail, which reads it too. */
+function mountsDisk(config: KernelWorkerInitConfig): boolean {
+  try {
+    return config.mounts.some(({ type }) => type === DriverKind.DISKFS)
+  } catch {
+    return false
   }
 }
 

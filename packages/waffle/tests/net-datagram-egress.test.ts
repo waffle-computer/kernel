@@ -22,7 +22,8 @@ import {
   type NetworkEgress,
 } from "../browser/net/outbound.js"
 import type { PeerAddr } from "../browser/net/protocol.js"
-import { encodeWireSockAddr, NET_REPLY_DONE } from "../browser/net/socket-lane-layout.js"
+import { NET_REPLY_DONE } from "../browser/net/socket-lane-layout.js"
+import { encodeWireSockAddr } from "../browser/net/wire-sock-addr.js"
 import { sendDatagram, type DatagramWait } from "../browser/net/socket-router-datagram.js"
 import { sendTo, udp, v4, v6, withTable } from "./datagram-table.js"
 

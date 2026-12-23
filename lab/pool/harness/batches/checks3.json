@@ -1,6 +1,0 @@
-[
-  {"page": "dead", "out": "dead-collect", "limit": 100, "args": ["--engine", "chromium", "--timeout", "45"], "cases": [{"kind": "own", "collect": "impossible buffer"}, {"kind": "own", "collect": "one more memory"}, {"kind": "own", "collect": "many buffers"}]},
-  {"page": "soak", "out": "long-chromium", "limit": 200, "args": ["--engine", "chromium", "--timeout", "70"], "cases": [{"variant": "auto, given memory, naps", "seconds": 40}, {"variant": "home, naps", "seconds": 40}]},
-  {"page": "soak", "out": "long-chromium-2", "limit": 200, "args": ["--engine", "chromium", "--timeout", "70"], "cases": [{"variant": "home, given memory", "seconds": 40}, {"variant": "away, given memory", "seconds": 25}]},
-  {"page": "pipes", "out": "pipes-chromium-check", "limit": 110, "args": ["--engine", "chromium", "--timeout", "100"]}
-]

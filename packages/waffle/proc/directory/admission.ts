@@ -19,7 +19,7 @@ import { ProcessErrno, ProcessError } from "../types.ts"
 
 /* The directory is a header, then one row per process slot, then one row per job slot,
  * then the fixed secondary CPU pool, then the fixed 16-slot start-diagnostic tail pool. */
-export const HEADER_BYTES = 48
+export const HEADER_BYTES = 56
 /** Bytes of one BigInt64 word, in the header and in every row. */
 export const WORD_BYTES = 8
 /** BigInt64 words before the first row. */
@@ -42,6 +42,9 @@ const BOOT_REAPER_OFFSET = 32
 const SECONDARY_CPU_POOL_USED_OFFSET = 36
 /** Header Int32 word at byte 40: count of currently live `processKind: "thread"` rows in this directory. */
 const LIVE_TYPED_THREADS_OFFSET = 40
+/** Header BigInt64 word at byte 48: when `/proc` last read running time here, in microseconds since
+ * boot on the filesystem kernel's clock. */
+const CPU_READ_OFFSET = 48
 /** Int32 cells of one process's signal state, stored in `ProcessRow.SIGNAL_STATE`. */
 export const SIGNAL_STATE_WORDS = 65
 
@@ -170,7 +173,7 @@ export const NO_CONTEXT = 0
 export const PROCESS_MEMORY_PAGES = PROCESS_ID + 15
 /** One plus the controlling PTY slot. The zero value on publication means no terminal. */
 export const PROCESS_CTTY = PROCESS_MEMORY_PAGES + 1
-/** CPU time of this process, of its waited children, and of the thread that last called exec. */
+/** CPU time of this process, of its waited children, and what a thread left at an exec or sleep. */
 export const PROCESS_CPU = PROCESS_CTTY + 1
 export const PROCESS_CHILD_CPU = PROCESS_CPU + 1
 export const PROCESS_EXEC_THREAD_CPU = PROCESS_CHILD_CPU + 1
@@ -327,6 +330,11 @@ export function directorySecondaryCpuPoolUsed(directory: SharedArrayBuffer): Int
 /** Header Int32 view for `LIVE_TYPED_THREADS` (count of live `processKind: "thread"` rows). */
 export function directoryLiveTypedThreads(directory: SharedArrayBuffer): Int32Array {
   return new Int32ArrayConstructor(directory, LIVE_TYPED_THREADS_OFFSET, 1)
+}
+
+/** Header BigInt64 view of when `/proc` last read this directory's running time. */
+export function directoryCpuRead(directory: SharedArrayBuffer): BigInt64Array {
+  return new BigInt64ArrayConstructor(directory, CPU_READ_OFFSET, 1)
 }
 
 /** Directory-wide fixed 64-slot secondary thread CPU pool (8 BigInt64 words per slot). */

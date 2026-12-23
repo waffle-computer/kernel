@@ -99,10 +99,7 @@ export async function storm(system: System, { seconds, mark, restMs, side, insid
   const after = system.kernel.counts()
   if (JSON.stringify(after) !== JSON.stringify(before)) failures.push(`left behind ${JSON.stringify(after)}, before ${JSON.stringify(before)}`)
   failures.push(...(await system.audit()))
-  if (await system.files.lock.takeAsync(1000)) {
-    system.files.lock.drop()
-    failures.push(...check(system.files))
-  } else failures.push("the lock stays taken")
+  failures.push(...((await system.files.whenTaken(() => check(system.files), 1000)) ?? ["the lock stays taken"]))
   const at = (list: number[], share: number): number => Number((list.toSorted((a, b) => a - b)[Math.floor(list.length * share)] ?? NaN).toFixed(2))
   return { ...counts, overMs: [at(overMs, 0.5), at(overMs, 0.95), at(overMs, 1 - 1e-9)], goneMs: [at(goneMs, 0.5), at(goneMs, 0.95), at(goneMs, 1 - 1e-9)], failures: failures.slice(0, 12) }
 }

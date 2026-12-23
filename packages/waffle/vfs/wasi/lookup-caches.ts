@@ -30,6 +30,8 @@ export class LookupCaches {
   readonly stat = new ScopedCache<CachedStatAt>(MAX_STAT_CACHE)
   readonly realpath = new ScopedCache<string>(MAX_PATH_STR_CACHE)
   readonly readlink = new ScopedCache<string>(MAX_PATH_STR_CACHE)
+  /** Where a followed path lands, spelled without links. */
+  readonly landing = new ScopedCache<string>(MAX_PATH_STR_CACHE)
   readonly fileContent = new FileContentCache()
   private readonly probe = new ScopedCache<number>(MAX_STAT_CACHE)
   private readonly readdir = new Map<number, VfsDirectoryEntry[]>()
@@ -121,6 +123,7 @@ export class LookupCaches {
     this.probe.drop(scope)
     this.realpath.drop(scope)
     this.readlink.drop(scope)
+    this.landing.drop(scope)
     this.readdir.delete(scope)
   }
 
@@ -130,6 +133,7 @@ export class LookupCaches {
     this.readdir.clear()
     this.realpath.clear()
     this.readlink.clear()
+    this.landing.clear()
     this.fileContent.clear()
     this.epoch = epoch
   }

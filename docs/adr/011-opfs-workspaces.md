@@ -26,9 +26,17 @@ and trims allocations to make room for other volumes and catalog writes.
 
 Keep the [workspace catalog](../../packages/waffle/vfs/diskfs/workspace-catalog.ts)
 in two OPFS slots. A writer updates and flushes the inactive slot under a
-catalog lock. Readers check the checksums and select the newest valid
-sequence. A valid newer format stops an older reader from overwriting it.
-Imports stay in draft until the new volume has synced.
+catalog lock. Readers take no lock. They check the checksums and select the
+newest valid sequence. A writer can make healthy slots look damaged to a reader
+it overlaps, so a reader that finds damage reads again under the lock before it
+reports it. WebKit can take the lock back from a suspended page. Once that
+page knows that it lost the lock, it stops before its next write, but one it had
+already sent still lands. It replaces a whole slot, so it can overlap that second
+read, or undo a change that another page made meanwhile and was told is saved.
+After a clear of the site's data in Chromium, a page from before it has other Web
+Locks than new pages, so the write of a new page can overlap its second read too.
+A valid newer format stops an older reader from overwriting it. Imports stay in
+draft until the new volume has synced.
 
 ### Storage root
 
@@ -112,6 +120,13 @@ clear, and a page from before the clear wrote there since. Nothing is saved in a
 mark is made, and a root is marked once, so this directory can never be marked again. A page
 therefore leaves it alone, also while a file in it is open, and elects or uses another root. It
 stays until the next clear.
+
+The files of a workspace can stay the same way. If the site's data is cleared after `create` or
+`import` wrote its draft row and before it made the volume's directory, it fails with `ENOENT` and
+leaves that directory without a row. No list shows it and no sweep removes it. The page that made it
+cannot safely remove it either: a clear also splits the Web Locks, so a page from after the clear may
+have opened the directory as a named root and saved work there. It costs some disk space until the
+next clear.
 
 ## Consequences
 

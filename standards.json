@@ -116,6 +116,41 @@
         ],
         "rules": { "no-restricted-properties": "off" }
       },
+      // The kernel's core stays under lab/ for now. These files are its only door.
+      {
+        "files": [
+          "packages/waffle/kernel/**/*.ts",
+          "packages/waffle/store/**/*.ts",
+          "packages/waffle/tests/kernel/**/*.ts",
+          "packages/waffle/tests/store/**/*.ts"
+        ],
+        "rules": {
+          "no-restricted-imports": [
+            "error",
+            {
+              "patterns": [
+                {
+                  "regex": "^(\\.\\./)+lab/",
+                  "message": "Import the kernel's core from kernel/core.ts, and in tests from tests/kernel/core.ts."
+                }
+              ]
+            }
+          ]
+        }
+      },
+      {
+        "files": [
+          "packages/waffle/kernel/core.ts",
+          "packages/waffle/kernel/core-install.ts",
+          "packages/waffle/tests/kernel/core.ts"
+        ],
+        "rules": { "no-restricted-imports": "off" }
+      },
+      // The pages and cases of the kernel's older suites stay under lab/ until its core has moved.
+      {
+        "files": ["packages/waffle/tests/kernel/{hosts,runner,suites}/**/*.ts"],
+        "rules": { "no-restricted-imports": "off" }
+      },
       {
         "files": ["packages/waffle/tooling/quality-probes/*.ts"],
         "rules": {
@@ -243,7 +278,6 @@
         "exports",
         "types"
       ],
-      "packages/waffle/browser/net/module.ts": ["exports", "types"],
       "packages/waffle/browser/display/worker-entry.ts": ["exports", "types"],
       "packages/waffle/browser/media/worker-entry.ts": ["exports", "types"],
       "packages/waffle/browser/audio/worklet.ts": ["exports", "types"],
@@ -256,8 +290,12 @@
         "exports",
         "types"
       ],
-      // Generated factory declaration pairs with ignored JS; both tsc modes check its consumers.
-      "packages/waffle/browser/net/network.buffer.d.ts": ["exports", "types"],
+      // The new kernel and its file store, until the runtime starts them.
+      "packages/waffle/{kernel,store,tests/kernel,tests/store}/**/*.ts": [
+        "exports",
+        "types",
+        "enumMembers"
+      ],
       // tooling/runtime-size.ts measures this aggregation as the core size entry.
       "packages/waffle/core/index.ts": ["exports", "types"],
       // Fixtures whose exports are reached by module name or served path: the routed GPU native
@@ -266,26 +304,42 @@
       "packages/waffle/tests/gpu-async-browser-runner.ts": ["exports"],
       "packages/waffle/tests/fixtures/{spawn-latency,gpu/async-native,size-flows/entry}.ts": [
         "exports"
-      ]
+      ],
+      // The kernel's test runner finds the cases of each folder and imports them by path.
+      "packages/waffle/tests/programs/*/{,*.}cases.ts": ["exports"]
     },
     "tags": ["-@browserEntry", "-@compileFixture", "-@public"],
     // `standards` comes from @shaulavo/standards in the monorepo root package.json; the host
     // mount namespace test runs the system's `unshare` and skips where it cannot.
     "ignoreBinaries": ["mount", "standards", "umount", "unshare"],
     "workspaces": {
-      // The browser models that unit tests share with the simulator. The root's other tools are not
-      // checked for unused code, so what only they use is listed here.
-      ".": {
-        "entry": [],
-        "project": ["tools/waffle-sim/origin/**/*.ts"],
-        "ignoreDependencies": ["ajv", "oxc-parser"],
-        "ignoreBinaries": ["cmake", "flock", "readelf", "sha256sum"]
+      "tools/waffle-sim": {
+        "entry": [
+          "tests/*.test.ts",
+          // Started by path: the workers' programs, and three programs the build has to refuse.
+          "tests/suites/{main,bad-exit}.ts",
+          "tests/programs/{dynamic-import,host-import,unlisted-global}.ts"
+        ],
+        "project": ["**/*.ts"]
       },
       "packages/waffle": {
         "entry": [
           "**/*.test.ts",
+          // The simulator's suites, and the programs they build by path.
+          "tests/sim/{main,suites.sim}.ts",
+          "tests/sim/diskfs/{volume,kernel,page}-program.ts",
+          "tests/sim/diskfs/sweep/main.ts",
+          // The new kernel and its file store, until the runtime starts them.
+          "{kernel,store,tests/kernel,tests/store}/**/*.ts",
+          // vite.ts builds it by path when an app inlines the program Worker.
+          "browser/worker/inline-preview1-worker.ts",
           // Browser scenario pages and their runners, Workers and pages bundled or started by path.
           "tests/*-browser{,-runner}.ts",
+          // The kernel's test runner, the processes and pages that it starts, and the cases that it finds.
+          "tests/kernel/run.ts",
+          "tests/kernel/runner/{part,fork-copies}.ts",
+          "tests/kernel/hosts/{new,today}-page.ts",
+          "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.
           "tests/page-runner/*-page.ts",
@@ -305,7 +359,7 @@
           "tests/fixtures/{diagnostic,start-failure}-public.ts",
           "tests/fixtures/{interrupt-dom,public-vfs}-consumer.ts",
           "tests/storage-root-election-worker.ts",
-          "tests/network-{failure,growth,resource,signal}-control.ts",
+          "tests/network-signal-control.ts",
           "tests/network-{page,relay-page,control-page,browser-service-worker}.ts",
           // Scripts other tools run by path: the stall reporter CI preloads, its fixtures, the
           // quality probes run in an isolated subprocess, and the VFS benchmark's page and guest.
@@ -313,9 +367,9 @@
           "tooling/test-stall/{reporter,supervisor,progress-preload}.ts",
           "tooling/vfs-bench/{run,page,guest}.ts",
           "tooling/quality-probes/run.ts",
-          "tooling/{artifact-sizes,check-network-rust,network-source-smoke}.ts",
+          "tooling/artifact-sizes.ts",
           "tooling/libc/program-sdk-smoke.ts",
-          "scripts/browser-supervisor.ts",
+          "scripts/{browser-supervisor,test-installed}.ts",
           "testing/page-runner/{framework-bootstrap-main,storage-page}.ts",
           // Launched in a separate process: Bun, Node --expose-gc, or Node with a real kernel Worker.
           "tests/child-diagnostic-worker.ts",
@@ -358,7 +412,7 @@
         ],
         "project": [
           "*.ts",
-          "{adapter,browser,core,vfs,group,proc,interrupt,preview,runtime,scripts,tooling,tests,testing}/**/*.{ts,js}"
+          "{adapter,browser,core,vfs,group,proc,interrupt,kernel,preview,runtime,scripts,store,tooling,tests,testing}/**/*.{ts,js}"
         ]
       }
     }

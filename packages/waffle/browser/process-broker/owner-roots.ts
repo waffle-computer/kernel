@@ -51,7 +51,7 @@ import {
   type OwnerSignalResult,
   type ProcessOwnerChannel,
 } from "./process-owner.js"
-import { SpawnReceipts } from "./spawn-receipts.js"
+import { SpawnReceipts, type SpawnReceiptsHost } from "./spawn-receipts.js"
 import type { ThreadLaunchPayload } from "../../proc/owner/thread-spawns.ts"
 import type { OwnerSpawnLaunchPayload } from "../../proc/owner/spawn.js"
 import type { SpawnAttachment } from "../../proc/owner/attachment.js"
@@ -63,6 +63,7 @@ export type HostSpawn = (owner: HostOwnerChannel) => Promise<number>
 
 /** What the page broker lends the process owner's page half. */
 export interface OwnerRootsHost {
+  readonly admitBeforeAttach?: SpawnReceiptsHost["admitBeforeAttach"]
   readonly options: BrowserProcessBrokerOptions
   /** The boot epoch the owner Worker counts its timers from. */
   readonly bootEpochNs: bigint
@@ -103,6 +104,7 @@ export interface OwnerRootsHost {
   pipeRegistry(rootPid: number): PipePublicationRegistry | undefined
   /** The image's `settlePorts` step, by owner image key. */
   settlePorts(key: number): void
+  sleep?(message: import("../../proc/owner/service-messages.js").SleepPageMessage): void
   restore?(event: import("../../proc/owner/service-messages.js").RestorePageMessage): void
   /** Build the image of a reserved thread; see `ProcessOwnerHostOptions.launchThread`. */
   launchThread(payload: ThreadLaunchPayload): void
@@ -224,6 +226,7 @@ export class OwnerRoots {
     const { options } = broker
     this.receipts = new SpawnReceipts({
       filesystem: options.filesystem,
+      admitBeforeAttach: broker.admitBeforeAttach,
       template: (root) => this.templates.get(root),
       rootPid: (root) => this.rootKeyToPid.get(root),
       open: () => !broker.suspended() && this.failure === undefined,
@@ -316,6 +319,7 @@ export class OwnerRoots {
         broker.ownerPipesStopped?.(false)
       },
       launch: (payload) => this.receipts.receive(payload),
+      sleep: broker.sleep,
       restore: (event) => broker.restore?.(event),
       launchThread: (payload) => broker.launchThread(payload),
       threadExiting: (key) => broker.threadExiting(key),

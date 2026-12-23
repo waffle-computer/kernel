@@ -128,24 +128,18 @@ pub mod pipe {
 pub mod worker {
     pub const STATE: u32 = 0;
     pub const WAKE: u32 = 4;
-    pub const MODULES_LOW: u32 = 8;
-    pub const MODULES_HIGH: u32 = 12;
-    pub const USED: u32 = 16;
-    pub const BIRTH: u32 = 20;
-    pub const PAGES: u32 = 24;
-    pub const DROPPED: u32 = 28;
-    pub const MEMORIES: u32 = 32;
-    pub const LOAD: u32 = 36;
-    pub const DOING: u32 = 40;
-    pub const FORKS_LOW: u32 = 44;
-    pub const FORKS_HIGH: u32 = 48;
-    pub const ACTIVE: u32 = 52;
-    pub const SPARE: u32 = 56;
-    pub const WHOLE_LOW: u32 = 60;
-    pub const WHOLE_HIGH: u32 = 64;
-    pub const WOKEN: u32 = 68;
-    pub const RAN: u32 = 200;
-    pub const WORDS: u32 = 204;
+    pub const USED: u32 = 8;
+    pub const BIRTH: u32 = 12;
+    pub const PAGES: u32 = 16;
+    pub const DROPPED: u32 = 20;
+    pub const MEMORIES: u32 = 24;
+    pub const LOAD: u32 = 28;
+    pub const DOING: u32 = 32;
+    pub const ACTIVE: u32 = 36;
+    pub const SPARE: u32 = 40;
+    pub const WOKEN: u32 = 44;
+    pub const RAN: u32 = 176;
+    pub const WORDS: u32 = 180;
 }
 pub mod memory {
     pub const STATE: u32 = 0;
@@ -286,9 +280,9 @@ pub mod signal {
     pub const SYS: i32 = 31;
 }
 pub mod kernel {
-    pub const BLOCK_BASE: i32 = 111913;
+    pub const BLOCK_BASE: i32 = 111529;
     pub const BLOCK_BYTES: i32 = 65536;
-    pub const COMMAND_BASE: i32 = 119984;
+    pub const COMMAND_BASE: i32 = 125744;
     pub const COMMAND_WORDS: i32 = 64;
     pub const DISK_OWNER: i32 = 65;
     pub const FD_CLOEXEC: i32 = 65536;
@@ -302,6 +296,8 @@ pub mod kernel {
     pub const FIRST_PID: i32 = 2;
     pub const HOME: i32 = 0;
     pub const KEPT_BLOCKS: i32 = 24;
+    pub const KNOWN_BASE: i32 = 119593;
+    pub const KNOWN_WORDS: i32 = 96;
     pub const LAST_PID: i32 = 4194303;
     pub const LEAVING: i32 = 256;
     pub const LIST_WORDS: i32 = 33;
@@ -310,12 +306,13 @@ pub mod kernel {
     pub const MAX_FDS: i32 = 1024;
     pub const MAX_FILES: i32 = 4096;
     pub const MAX_MEMORIES: i32 = 32;
+    pub const MAX_PROGRAMS: i32 = 1024;
     pub const MAX_SIGNAL: i32 = 31;
     pub const MAX_TERMINALS: i32 = 32;
     pub const MAX_THREADS: i32 = 32;
     pub const MAX_WORKERS: i32 = 64;
-    pub const MEMORY_BASE: i32 = 118697;
-    pub const MODULE_BASE: i32 = 185520;
+    pub const MEMORY_BASE: i32 = 118313;
+    pub const MODULE_BASE: i32 = 191280;
     pub const MODULE_WORDS: i32 = 147456;
     pub const MOST_BLOCKS: i32 = 1024;
     pub const MOST_PIPES: i32 = 1024;
@@ -326,11 +323,12 @@ pub mod kernel {
     pub const PIPE_BASE: i32 = 32873;
     pub const PIPE_BUF: i32 = 4096;
     pub const PIPE_BYTES: i32 = 65536;
-    pub const PROC_BASE: i32 = 332976;
-    pub const QUEUE_BASE: i32 = 118953;
+    pub const PROC_BASE: i32 = 338736;
+    pub const PROGRAM_WORDS: i32 = 32;
+    pub const QUEUE_BASE: i32 = 118569;
     pub const ROOT_UID: i32 = 0;
     pub const SMALL_PIPE_BYTES: i32 = 4096;
-    pub const TERMINAL_BASE: i32 = 112937;
+    pub const TERMINAL_BASE: i32 = 112553;
     pub const TERMIOS_WORDS: i32 = 15;
     pub const THREAD_OVER: i32 = -1;
     pub const USER: i32 = 1000;
@@ -398,6 +396,8 @@ pub mod head {
     pub const QUESTIONS: u32 = 1312;
     pub const NEXT_MEMORY_FILE: u32 = 1316;
     pub const PLACES_LOST: u32 = 1320;
+    pub const LOSS: u32 = 1324;
+    pub const LOSS_SINCE: u32 = 1328;
     pub const MOUNTS: u32 = 1344;
     pub const LOADS: u32 = 1856;
 }

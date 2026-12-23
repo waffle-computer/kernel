@@ -1,9 +1,22 @@
+// The runtime's loopback network: listeners, connections, bound datagram ports and their quotas.
+//
+// Trust boundary: guests and their Workers are hostile, so nothing they send is believed unchecked.
+// Page code is trusted, but its callbacks and the objects it passes in may throw, dispose the
+// namespace or call back into it. The engine's own quotas hold when they do: listeners and
+// reserved slots, socket records, Unix pairs, ports, stream credit and datagram queues. So every
+// method that takes from one runs the caller's code first, then counts, then claims, with none of
+// the caller's code between the count and the claim.
+//
+// A backlog belongs to its listener. `pending()` says how many connections it holds, and the engine
+// asks right before each connect. A listener that connects to itself while it is handed a
+// connection, before it has queued that one, can go one over its own limit. Every listener here
+// queues the connection before it runs anyone else's code.
 import {
-  NetModuleError,
   TCP_IN_USE,
-  TCP_REFUSED,
-  TCP_PIPE,
   TCP_INVALID,
+  TCP_NO_BUFFERS,
+  TCP_PIPE,
+  TCP_REFUSED,
   TCP_RESET,
 } from "./tcp-status.js"
 import {
@@ -13,48 +26,31 @@ import {
   TcpReplyDone,
   type BacklogWake,
 } from "./net-constants.js"
-import { AGAIN, ERROR, UNSUPPORTED, type PeerAddr } from "./protocol.js"
-import {
-  loadBufferNetworkModule,
-  NetworkOwnerFailure,
-  type BufferNetworkModule as NetworkModule,
-} from "./buffer-module.js"
-import {
-  acceptedAddress,
-  loopbackAddress,
-  moduleAddress as address,
-  tcpAddress,
-} from "./address.js"
+import { ERROR, UNSUPPORTED, type PeerAddr } from "./protocol.js"
+import { acceptedAddress, loopbackAddress, tcpAddress } from "./address.js"
+import { LoopbackSocket, type AllocateBytes, type SocketSink } from "./loopback-socket.js"
 import { ECONNREFUSED, EADDRINUSE, ENOBUFS } from "./unix-status.js"
 import { EINVAL, ENETDOWN } from "../../core/control/errno.js"
 import { DatagramPort, type DatagramReceiver } from "./datagram-port.js"
+import type { KernelSocketEndpoint } from "./endpoints.js"
 import { NameHints } from "./name-hints.js"
 import type { NetworkEgress } from "./outbound.js"
+import { runAll, undoAfter } from "./run-all.js"
 
-export { TCP_IN_USE, TCP_REFUSED, TCP_PIPE, TCP_INVALID, TCP_RESET }
+export { LoopbackSocket, type SocketSink }
+export { TCP_IN_USE, TCP_REFUSED, TCP_PIPE, TCP_INVALID, TCP_RESET, TCP_NO_BUFFERS }
 /** Shared pre-allocation backlog exhaustion sentinel (distinct from TCP_REFUSED / ECONNREFUSED). */
 export const BACKLOG_FULL = -15
 
-// Keep module evaluation synchronous. A suspended network compile can expose uninitialized
-// class bindings to concurrent dynamic imports on affected module loaders.
-let compilation: ReturnType<typeof loadBufferNetworkModule> | undefined
-export interface SocketSink {
-  readonly unixEndpoint?: import("./endpoints.js").KernelSocketEndpoint
-  data(bytes: Uint8Array): void
-  end(): void
-  writable?(): void
-  /** The network module failed: bytes not yet delivered are lost. Called at most once. */
-  reset?(): void
-  /**
-   * The peer closed its socket, after the bytes it sent were delivered. Unlike the `end()` a
-   * write half-close also gives, nothing written back can be read any more. A peer that `reset`
-   * its end, by closing with received bytes unread or lingering zero seconds, delivers no `end()`:
-   * as with Linux's RST, the reset takes the FIN's place.
-   */
-  peerClosed?(reset: boolean): void
-}
-/** Runs a module operation; a terminal failure retires the namespace and yields `failed`. */
-type Guard = <T>(operation: () => T, failed: T) => T
+/** Live socket records: connected ends and bound datagram sockets share this budget. */
+const SOCKET_RECORDS = 512
+const PAIR_RECORDS = 2
+/** Live TCP listeners, the reserved DNS port included. */
+const TCP_LISTENERS = 1024
+const FIRST_EPHEMERAL = 49152
+const PORT_MAX = 65535
+const EPHEMERAL_PORTS = PORT_MAX - FIRST_EPHEMERAL + 1
+
 export interface TcpListener {
   owner: object
   handle: number
@@ -63,7 +59,7 @@ export interface TcpListener {
   pending?(): number
   /** Maximum pending queue depth enforced before allocating a loopback pair. */
   backlogLimit?: number
-  /** When true on a wildcard IPv6 bind (`::`), IPv4 connects are refused before `net_connect`. */
+  /** When true on a wildcard IPv6 bind (`::`), IPv4 connects are refused. */
   v6only?: boolean
   /** `egress` is the record of the process whose `connect` made the connection, if any. */
   accept(
@@ -111,12 +107,17 @@ export class BacklogWaitQueue {
   }
 
   private drain(outcome: BacklogWake, limit: number): void {
+    runAll("Waking backlog waiters failed", this.wakes(outcome, limit))
+  }
+
+  /** Takes each waiter as the one before it has run, so a waiter may still cancel a later one. */
+  private *wakes(outcome: BacklogWake, limit: number): Generator<() => void> {
     let woken = 0
     while (woken < limit && this.waiters.length > 0) {
       const entry = this.waiters.shift()!
       if (entry.settled) continue
       entry.settled = true
-      entry.wake(outcome)
+      yield () => entry.wake(outcome)
       woken++
     }
   }
@@ -131,9 +132,22 @@ export interface PathListener {
   backlogLimit?: number
   /** Connections announced to the guest and not accepted yet (including claimed-uncommitted). */
   pending(): number
-  accept(socket: LoopbackSocket, client?: SocketSink["unixEndpoint"]): void
+  accept(socket: LoopbackSocket, client?: KernelSocketEndpoint): void
   /** Subscribe to backlog space or listener close notifications (returns unsubscribe callback). */
   waitForBacklogSpace?(wake: (outcome: BacklogWake) => void): () => void
+}
+/**
+ * One bound path or name. Its owner and handle are read as it binds. Each connect reads the rest
+ * once and asks for the pending count last.
+ */
+interface PathBinding {
+  readonly owner: object
+  readonly handle: number
+  readonly listener: PathListener
+}
+const pathBinding = (listener: PathListener): PathBinding => {
+  const { owner, handle } = listener
+  return { owner, handle, listener }
 }
 /** The kernel DNS forwarder's port on 127.0.0.1, reserved for UDP and TCP at creation. */
 export const DNS_PORT = 53
@@ -171,182 +185,37 @@ const PATH_LISTENERS = 128
 const PATH_PAIRS = 128
 const PATH_BACKLOG = 64
 const bindingKey = (key: SocketKey) => `${key.rootIno}:${key.mountKey}:${key.ino}`
-function status(value: number): number {
-  switch (value) {
-    case NetModuleError.WouldBlock:
-      return AGAIN
-    case NetModuleError.InvalidInput:
-      return TCP_INVALID
-    case NetModuleError.AddrInUse:
-      return TCP_IN_USE
-    case NetModuleError.ConnectionRefused:
-      return TCP_REFUSED
-    case NetModuleError.BrokenPipe:
-      return TCP_PIPE
-    case NetModuleError.Unsupported:
-      return UNSUPPORTED
-    default:
-      return value < 0 ? ERROR : value
+/** The first ephemeral port from `start` on that is not `held`, or undefined when all are. */
+function freePort(start: number, held: (port: number) => boolean): number | undefined {
+  for (let offset = 0; offset < EPHEMERAL_PORTS; offset++) {
+    const port = FIRST_EPHEMERAL + ((start - FIRST_EPHEMERAL + offset) % EPHEMERAL_PORTS)
+    if (!held(port)) return port
   }
+  return undefined
 }
-function kind(local: Omit<PeerAddr, "port">): number {
-  if (local.family === IpFamily.V4) return local.address === "0.0.0.0" ? 40 : 4
-  return local.address === "::" ? 60 : 6
-}
-function target(host: string | undefined, local: PeerAddr): number {
-  if (host === undefined) return local.family === IpFamily.V4 ? 4 : 6
-  const address = tcpAddress(host)
-  if (!address) return 0
-  return address.family === IpFamily.V4 ? 4 : 6
-}
-/** Event/ring edge only. Rust owns bytes, credit, half-close and token validity. */
-export class LoopbackSocket {
-  private peer: LoopbackSocket | null = null
-  private sink: SocketSink | null = null
-  private closed = false
-  private ended = false
-  /** The peer closed with a reset, which takes the place of this end's `end()`. */
-  private resetByPeer = false
-  /** Set once by a terminal module failure. The socket then never calls the module. */
-  private failed = false
-  private writers = new Set<() => void>()
-  constructor(
-    private module: NetworkModule,
-    private id: number,
-    private release: () => void,
-    private guard: Guard,
-    private reset: (sink: SocketSink) => void,
-  ) {}
-  pair(peer: LoopbackSocket): void {
-    this.peer = peer
-  }
-  receive(sink: SocketSink): void {
-    if (this.failed) return this.reset(sink)
-    this.sink = sink
-    this.drain()
-  }
-  private take(): Uint8Array | number {
-    return this.guard(() => this.module.read("net_take", this.id, this.module.capacity), 0)
-  }
-  private drain(): void {
-    if (this.closed || this.failed || !this.sink) return
-    for (;;) {
-      const bytes = this.take()
-      if (typeof bytes === "number" || bytes.length === 0) break
-      this.sink.data(bytes)
-      if (this.closed || !this.sink) return
-    }
-    if (this.failed || this.ended || this.resetByPeer) return
-    if (!this.guard(() => this.module.call("net_ended", this.id), 0)) return
-    this.ended = true
-    this.sink.end()
-  }
-  /** Module failure: a reset, not an end. Unblocks writers so they observe TCP_RESET. */
-  fail(): SocketSink | null {
-    if (this.closed || this.failed) return null
-    this.failed = true
-    const sink = this.sink
-    this.sink = null
-    this.wakeWriters()
-    return sink
-  }
-  /** The first nonempty send after a clean TCP close succeeds and draws a reset.
-   * A half-closed peer still accepts data. Unix streams use write() directly. */
-  writeTcp(bytes: Uint8Array): number {
-    if (this.closed || this.failed || !this.peer?.closed || !bytes.length) return this.write(bytes)
-    if (this.resetByPeer) return this.ended ? TCP_PIPE : TCP_RESET
-    this.resetByPeer = true
-    this.closedByPeer(true)
-    return bytes.length
-  }
+const afterPort = (port: number) => (port === PORT_MAX ? FIRST_EPHEMERAL : port + 1)
+const validPort = (port: number) => Number.isInteger(port) && port >= 0 && port <= PORT_MAX
 
-  write(bytes: Uint8Array): number {
-    if (this.closed) return TCP_PIPE
-    if (this.failed) return TCP_RESET
-    let count = 0
-    while (count < bytes.length) {
-      if (this.failed) return count || TCP_RESET
-      const chunk = bytes.subarray(count, count + this.module.capacity)
-      const written = this.guard(
-        () => status(this.module.write("net_write", this.id, chunk)),
-        TCP_RESET,
-      )
-      if (written < 0) return count || written
-      count += written
-      this.peer?.drain()
-    }
-    return count
-  }
-  consumed(bytes: number): void {
-    if (this.closed || this.failed) return
-    if (!this.guard(() => this.module.call("net_consumed", this.id, bytes), 0)) return
-    this.peer?.wakeWriters()
-    this.peer?.sink?.writable?.()
-  }
-  /** A failed socket reports writable so its next write returns the sticky TCP_RESET. */
-  writableNow(): boolean {
-    if (this.closed) return false
-    return this.failed || Boolean(this.guard(() => this.module.call("net_writable", this.id), 1))
-  }
-  writable(): Promise<void> {
-    if (this.closed || this.writableNow()) return Promise.resolve()
-    return new Promise((resolve) => this.writers.add(resolve))
-  }
-  private wakeWriters(): void {
-    for (const resolve of this.writers) resolve()
-    this.writers.clear()
-  }
-  /** Unix SHUT_RD closes only the direction sending to this socket. */
-  shutdownRead(): void {
-    this.peer?.shutdown()
-  }
-  shutdown(): void {
-    if (this.closed || this.failed) return
-    this.guard(() => this.module.call("net_shutdown", this.id), 0)
-    this.peer?.drain()
-  }
-  /**
-   * Closes this end. `reset` resets the peer in place of ending it, as when the owner holds
-   * received bytes it never read.
-   */
-  close(reset = false): void {
-    if (this.closed) return
-    this.closed = true
-    this.release()
-    if (!this.failed) this.guard(() => this.module.call("net_close", this.id), 0)
-    if (reset && this.peer) this.peer.resetByPeer = true
-    try {
-      this.peer?.drain()
-    } finally {
-      this.sink = null
-      this.wakeWriters()
-      this.peer?.wakeWriters()
-    }
-    this.peer?.closedByPeer(reset)
-  }
-  private closedByPeer(reset: boolean): void {
-    if (this.closed || this.failed) return
-    this.sink?.peerClosed?.(reset)
-  }
-}
 export interface NetNamespaceOptions {
   /** The monotonic millisecond clock name hints expire on; defaults to `performance.now`. */
   readonly now?: () => number
-  /** Allow lazy promotion to a resizable ArrayBuffer on slab growth; defaults to true. */
-  readonly resizable?: boolean
+  /** Makes the buffers queued stream bytes and datagrams are held in. */
+  readonly allocate?: AllocateBytes
 }
 
-/** One module instance per namespace; JS retains only callbacks and owner identity. */
+const newBytes: AllocateBytes = (length) => new Uint8Array(length)
+
+/**
+ * The runtime's loopback network: listeners, connections and bound datagram ports. Once disposed
+ * it refuses new ones. Each method reads a caller's fields once, before its last checks.
+ */
 export class NetNamespace {
   static async create(
     assertActive: () => void = () => {},
     options: NetNamespaceOptions = {},
   ): Promise<NetNamespace> {
-    const compiled = await (compilation ??= loadBufferNetworkModule())
     assertActive()
-    const moduleOptions =
-      options.resizable === undefined ? undefined : { resizable: options.resizable }
-    const namespace = new NetNamespace(compiled.create(moduleOptions), new NameHints(options.now))
+    const namespace = new NetNamespace(new NameHints(options.now), options.allocate ?? newBytes)
     namespace.reserveDns()
     return namespace
   }
@@ -356,57 +225,10 @@ export class NetNamespace {
    * connects and external datagrams read them.
    */
   private constructor(
-    private readonly module: NetworkModule,
     readonly nameHints: NameHints,
+    private readonly allocate: AllocateBytes,
   ) {}
-  private failure: NetworkOwnerFailure | undefined
-  /** The terminal module failure, if any. The namespace is never revived or recreated. */
-  failed(): NetworkOwnerFailure | undefined {
-    return this.failure
-  }
-  private readonly guard: Guard = (operation, failed) => {
-    if (this.failure) return failed
-    try {
-      return operation()
-    } catch (error) {
-      if (!(error instanceof NetworkOwnerFailure)) throw error
-      this.retire(error)
-      return failed
-    }
-  }
-  /** Runs once. Resets every live socket and forgets every listener; calls no module code. */
-  private retire(failure: NetworkOwnerFailure): void {
-    if (this.failure) return
-    this.failure = failure
-    this.clearListeners()
-    this.serviceListeners.clear()
-    this.dns?.dispose()
-    this.bindings.clear()
-    this.abstract.clear()
-    const sinks = Array.from(this.sockets, (socket) => socket.fail())
-    for (const port of this.datagrams.values()) port.fail()
-    this.datagrams.clear()
-    for (const sink of sinks) if (sink) this.reset(sink)
-    for (const watcher of Array.from(this.retireWatchers)) this.reset(watcher)
-    this.retireWatchers.clear()
-  }
-  /**
-   * Tell `watcher` once when the namespace retires, bound or not, so state that does not live in
-   * the module (a parked receive, readiness) turns terminal. Returns the unsubscribe.
-   */
-  watchRetire(watcher: { reset(): void }): () => void {
-    if (this.failure) return () => {}
-    this.retireWatchers.add(watcher)
-    return () => this.retireWatchers.delete(watcher)
-  }
-  private retireWatchers = new Set<{ reset(): void }>()
-  private readonly reset = (sink: { reset?(): void }): void => {
-    try {
-      sink.reset?.()
-    } catch (error) {
-      this.failure?.callbackErrors.push(error)
-    }
-  }
+  private disposed = false
   private listeners = new Map<number, ListenerBinding>()
   /** Kernel services' TCP listeners: reachable, never in snapshots or previews. */
   private serviceListeners = new Map<number, ListenerBinding>()
@@ -426,11 +248,7 @@ export class NetNamespace {
     }
     const owner = {}
     const udp = this.bindDatagram(DNS_HOST, DNS_PORT, receiver)
-    const tcp = this.guard(
-      () => status(this.module.call("net_listen", kind(DNS_HOST), DNS_PORT)),
-      ERROR,
-    )
-    if (typeof udp === "number" || tcp !== DNS_PORT)
+    if (typeof udp === "number")
       throw new Error("The network namespace could not reserve the DNS port")
     this.serviceListeners.set(DNS_PORT, {
       owner,
@@ -443,8 +261,9 @@ export class NetNamespace {
       },
     })
   }
-  /** Install the forwarder that serves the reserved DNS port. Once per namespace. */
+  /** Install the forwarder that serves the reserved DNS port. Once per live namespace. */
   installDns(service: DnsService): void {
+    if (this.disposed) throw new Error("The network namespace is disposed")
     if (this.dns) throw new Error("The DNS forwarder is already installed")
     this.dns = service
   }
@@ -454,17 +273,23 @@ export class NetNamespace {
   private listenerEvents: EventTarget | undefined
   private listenerUpdateQueued = false
   private sockets = new Set<LoopbackSocket>()
-  /** Bound UDP records by module id. The module owns the port table. */
-  private datagrams = new Map<number, DatagramPort>()
-  private bindings = new Map<string, PathListener>()
+  /** Live records: a closed end stays counted until its peer closes too. */
+  private records = 0
+  /** Ephemeral ports held by dialing ends. */
+  private readonly dialing = new Set<number>()
+  private nextPort = FIRST_EPHEMERAL
+  /** Bound UDP sockets by port. */
+  private readonly datagrams = new Map<number, DatagramPort>()
+  private nextDatagramPort = FIRST_EPHEMERAL
+  private bindings = new Map<string, PathBinding>()
   /** Abstract names, keyed by the exact string with its leading NUL. */
-  private abstract = new Map<string, PathListener>()
+  private abstract = new Map<string, PathBinding>()
   /** Listener slots promised to binds still waiting on the filesystem. */
   private reservedListeners = 0
   private pathPairs = 0
   /** Take a listener slot before any FS work, so a refused bind creates nothing. */
   reservePathListener(): boolean {
-    if (this.failure || this.listenerSlots() >= PATH_LISTENERS) return false
+    if (this.disposed || this.listenerSlots() >= PATH_LISTENERS) return false
     this.reservedListeners++
     return true
   }
@@ -474,13 +299,23 @@ export class NetNamespace {
   releasePathListener(): void {
     this.reservedListeners--
   }
-  /** Consumes one reservation. The FS created the node exclusively, so a live key is a bug. */
+  /**
+   * Consumes one reservation, also when it fails or throws. The FS created the node exclusively,
+   * so a live key is a bug.
+   */
   listenPath(key: SocketKey, listener: PathListener): number {
-    this.reservedListeners--
-    if (this.failure) return ENOBUFS
-    const name = bindingKey(key)
+    let name: string
+    let binding: PathBinding
+    try {
+      name = bindingKey(key)
+      binding = pathBinding(listener)
+    } finally {
+      // Held until here, so that code run by those reads cannot take the slot.
+      this.reservedListeners--
+    }
+    if (this.disposed) return ENETDOWN
     if (this.bindings.has(name)) return EADDRINUSE
-    this.bindings.set(name, listener)
+    this.bindings.set(name, binding)
     return 0
   }
   unlistenPath(owner: object, handle: number): void {
@@ -489,10 +324,11 @@ export class NetNamespace {
   }
   /** Synchronous: no filesystem work, so no reservation. */
   listenAbstract(name: string, listener: PathListener): number {
-    if (this.failure) return ENOBUFS
+    const binding = pathBinding(listener)
+    if (this.disposed) return ENETDOWN
     if (this.abstract.has(name)) return EADDRINUSE
     if (this.listenerSlots() >= PATH_LISTENERS) return ENOBUFS
-    this.abstract.set(name, listener)
+    this.abstract.set(name, binding)
     return 0
   }
   /** The name is free again at once: abstract names leave nothing stale. */
@@ -500,111 +336,137 @@ export class NetNamespace {
     for (const [name, listener] of this.abstract)
       if (listener.owner === owner && listener.handle === handle) this.abstract.delete(name)
   }
-  connectPath(key: SocketKey, sink: SocketSink): LoopbackSocket | number {
-    return this.connectListener(this.bindings.get(bindingKey(key)), sink)
+  /** `sink` is attached as `connect` attaches it. `endpoint` is the connecting socket, if a guest's. */
+  connectPath(
+    key: SocketKey,
+    sink: SocketSink | undefined,
+    endpoint?: KernelSocketEndpoint,
+  ): LoopbackSocket | number {
+    const name = bindingKey(key)
+    return this.connectListener(() => this.bindings.get(name), sink, endpoint)
   }
-  connectAbstract(name: string, sink: SocketSink): LoopbackSocket | number {
-    return this.connectListener(this.abstract.get(name), sink)
+  connectAbstract(
+    name: string,
+    sink: SocketSink | undefined,
+    endpoint?: KernelSocketEndpoint,
+  ): LoopbackSocket | number {
+    return this.connectListener(() => this.abstract.get(name), sink, endpoint)
   }
   getPathListener(key: SocketKey): PathListener | undefined {
-    return this.bindings.get(bindingKey(key))
+    return this.bindings.get(bindingKey(key))?.listener
   }
   getAbstractListener(name: string): PathListener | undefined {
-    return this.abstract.get(name)
+    return this.abstract.get(name)?.listener
   }
   /** Allocate a connected loopback socket pair (used by POSIX `socketpair(AF_UNIX, SOCK_STREAM)`). */
   createPair(
     sinkA: SocketSink,
     sinkB: SocketSink,
   ): readonly [LoopbackSocket, LoopbackSocket] | number {
-    if (this.failure) return ENOBUFS
-    if (this.pathPairs >= PATH_PAIRS) return ENOBUFS
-    const ids = this.guard(() => this.open(() => this.module.call("net_pair")), ENOBUFS)
-    if (typeof ids === "number") return ENOBUFS
-    this.pathPairs++
-    let open = 2
-    const closed = () => {
-      if (--open === 0) this.pathPairs--
-    }
-    const [a, b] = this.pair(ids, closed)
+    if (this.disposed) return ENETDOWN
+    const pair = this.pathPair()
+    if (!pair) return ENOBUFS
+    const [a, b] = pair
     a.receive(sinkA)
     b.receive(sinkB)
-    return [a, b]
+    return pair
   }
   /** Atomic: refusals and exhaustion allocate nothing. */
   private connectListener(
-    listener: PathListener | undefined,
-    sink: SocketSink,
+    find: () => PathBinding | undefined,
+    sink: SocketSink | undefined,
+    endpoint: KernelSocketEndpoint | undefined,
   ): LoopbackSocket | number {
-    if (!listener || listener.accepting === false) return ECONNREFUSED
-    const limit = listener.backlogLimit ?? PATH_BACKLOG
-    if (listener.pending() >= limit) return BACKLOG_FULL
-    if (this.pathPairs >= PATH_PAIRS) return ENOBUFS
-    // A failed namespace refuses like one with no listener; a full one has no buffers.
-    const ids = this.guard(() => this.open(() => this.module.call("net_pair")), ECONNREFUSED)
-    if (typeof ids === "number") return ids === ECONNREFUSED ? ECONNREFUSED : ENOBUFS
-    this.pathPairs++
-    let open = 2
-    const closed = () => {
-      if (--open === 0) this.pathPairs--
+    const binding = find()
+    if (!binding) return ECONNREFUSED
+    const { listener } = binding
+    const { accepting, accept, backlogLimit = PATH_BACKLOG } = listener
+    const pending = listener.pending()
+    // That was the listener's own code, which may have closed it or this namespace.
+    if (this.disposed || find() !== binding || accepting === false) return ECONNREFUSED
+    if (pending >= backlogLimit) return BACKLOG_FULL
+    const pair = this.pathPair()
+    if (!pair) return ENOBUFS
+    const [client, server] = pair
+    const open = this.handOver(pair, sink, () => accept.call(listener, server, endpoint))
+    return open ? client : ECONNREFUSED
+  }
+  /**
+   * Give a listener its end of `pair`, and then `sink` the other: an attempt that fails tells it
+   * nothing. False when the listener's code disposed the namespace, which closed the pair. When
+   * either throws, nobody has the client's end, so both close and the error is reported with any
+   * that closing them raised.
+   */
+  private handOver(
+    pair: readonly [client: LoopbackSocket, server: LoopbackSocket],
+    sink: SocketSink | undefined,
+    accept: () => void,
+  ): boolean {
+    try {
+      accept()
+      if (sink && !this.disposed) pair[0].receive(sink)
+    } catch (error) {
+      const closes = pair.map((socket) => () => socket.close(true))
+      undoAfter(error, "Accepting a connection failed", closes)
     }
-    const [client, server] = this.pair(ids, closed)
-    client.receive(sink)
-    listener.accept(server, sink.unixEndpoint)
-    return client
+    return !this.disposed
   }
-  /** One guarded step: create a pair and learn its peer, or the refusal status. */
-  private open(create: () => number): [number, number] | number {
-    const id = status(create())
-    if (id < 0) return id
-    return [id, this.module.call("net_peer", id)]
+  /** An addressless pair, counted against the pathname and abstract sockets' own cap too. */
+  private pathPair(): readonly [LoopbackSocket, LoopbackSocket] | undefined {
+    if (this.pathPairs >= PATH_PAIRS) return undefined
+    const pair = this.pair(() => this.pathPairs--)
+    if (pair) this.pathPairs++
+    return pair
   }
-  private pair([id, peer]: [number, number], closed: () => void): [LoopbackSocket, LoopbackSocket] {
-    const client = new LoopbackSocket(
-      this.module,
-      id,
-      () => {
-        this.sockets.delete(client)
-        closed()
-      },
-      this.guard,
-      this.reset,
-    )
-    const server = new LoopbackSocket(
-      this.module,
-      peer,
-      () => {
-        this.sockets.delete(server)
-        closed()
-      },
-      this.guard,
-      this.reset,
-    )
-    client.pair(server)
-    server.pair(client)
-    this.sockets.add(client)
-    this.sockets.add(server)
-    return [client, server]
+  /** Two connected ends, or undefined with no records left. `closed` runs once both close. */
+  private pair(
+    closed: () => void = () => {},
+    port?: number,
+  ): readonly [LoopbackSocket, LoopbackSocket] | undefined {
+    if (this.records + PAIR_RECORDS > SOCKET_RECORDS) return undefined
+    this.records += PAIR_RECORDS
+    let open = PAIR_RECORDS
+    const pair = LoopbackSocket.pair((socket) => {
+      this.sockets.delete(socket)
+      if (port !== undefined && socket === pair[0]) this.dialing.delete(port)
+      if (--open > 0) return
+      this.records -= PAIR_RECORDS
+      closed()
+    }, this.allocate)
+    for (const socket of pair) this.sockets.add(socket)
+    return pair
+  }
+  /** The TCP listener a connection to `port` reaches, once it is listening. */
+  private tcpListener(port: number): ListenerBinding | undefined {
+    if (this.disposed) return undefined
+    const listener = this.listeners.get(port) ?? this.serviceListeners.get(port)
+    return listener?.generation === undefined ? undefined : listener
+  }
+  private tcpPortHeld(port: number): boolean {
+    return this.listeners.has(port) || this.serviceListeners.has(port) || this.dialing.has(port)
   }
   listen(port: number, listener: TcpListener): number {
-    if (!Number.isInteger(port) || port < 0 || port > 65535) return TCP_INVALID
-    const bound = this.guard(
-      () => status(this.module.call("net_listen", kind(listener.local), port)),
-      ERROR,
-    )
-    if (bound < 0) return bound
-    const local = Object.freeze({ ...listener.local, port: bound })
-    this.listeners.set(bound, { ...listener, local })
+    const { local: given, ...rest } = listener
+    const address = { ...given }
+    if (this.disposed) return ERROR
+    if (!validPort(port)) return TCP_INVALID
+    const bound = port || freePort(FIRST_EPHEMERAL, (free) => this.tcpPortHeld(free))
+    if (bound === undefined) return ERROR
+    if (this.tcpPortHeld(bound)) return TCP_IN_USE
+    if (this.listeners.size + this.serviceListeners.size >= TCP_LISTENERS) return ERROR
+    const local = Object.freeze({ ...address, port: bound })
+    this.listeners.set(bound, { ...rest, local })
     return bound
   }
   updateListener(
     local: PeerAddr,
     patch: { readonly backlogLimit?: number; readonly v6only?: boolean },
   ): boolean {
+    const { backlogLimit, v6only } = patch
     const listener = this.listeners.get(local.port)
     if (listener?.local !== local) return false
-    if (patch.backlogLimit !== undefined) listener.backlogLimit = patch.backlogLimit
-    if (patch.v6only !== undefined) listener.v6only = patch.v6only
+    if (backlogLimit !== undefined) listener.backlogLimit = backlogLimit
+    if (v6only !== undefined) listener.v6only = v6only
     return true
   }
   commitListener(local: PeerAddr): boolean {
@@ -654,7 +516,6 @@ export class NetNamespace {
     })
   }
   private removeListener(port: number, listener: ListenerBinding): void {
-    this.guard(() => this.module.call("net_unlisten", port), 0)
     if (this.listeners.delete(port) && listener.generation !== undefined) this.listenersChanged()
   }
   private clearListeners(): void {
@@ -684,80 +545,55 @@ export class NetNamespace {
   address(port: number): PeerAddr | undefined {
     return this.listeners.get(port)?.local
   }
-  private openBoundLoopbackPair(
-    listener: ListenerBinding,
-    targetKind: number,
-    port: number,
-    sourceLocal: PeerAddr,
-  ):
-    | {
-        readonly ids: [number, number]
-        readonly local: PeerAddr
-        readonly remote: PeerAddr
-        readonly accepted: PeerAddr
-        readonly peer: PeerAddr
-      }
-    | number {
-    if (this.listeners.get(sourceLocal.port)?.local !== sourceLocal) return TCP_INVALID
-    if (targetKind !== 4 && targetKind !== 6) return TCP_REFUSED
-    const targetAddr =
-      targetKind === 4
-        ? ({ address: "127.0.0.1", family: IpFamily.V4 } as const)
-        : ({ address: "::1", family: IpFamily.V6 } as const)
-    const acceptedIp = acceptedAddress(listener.local, targetAddr)
-    if (!acceptedIp) return TCP_REFUSED
-    const ids = this.guard(() => this.open(() => this.module.call("net_pair")), TCP_REFUSED)
-    if (typeof ids === "number") return ids
-    return {
-      ids,
-      local: { ...targetAddr, port: sourceLocal.port },
-      remote: { ...acceptedIp, port: sourceLocal.port },
-      accepted: { ...acceptedIp, port },
-      peer: { ...targetAddr, port },
-    }
-  }
-
-  /** `egress` is the connecting process's record, handed to the listener with the connection. */
+  /**
+   * `sink` is attached once the listener has its end; without one the caller attaches its own to
+   * the socket it gets. `egress` is the connecting process's record, handed to the listener with
+   * the connection.
+   */
   connect(
     port: number,
-    sink: SocketSink,
+    sink: SocketSink | undefined,
     host?: string,
     sourceLocal?: PeerAddr,
     egress?: NetworkEgress,
   ): { socket: LoopbackSocket; port: number; local: PeerAddr; peer: PeerAddr } | number {
-    const listener = this.listeners.get(port) ?? this.serviceListeners.get(port)
-    if (!listener || listener.generation === undefined) return TCP_REFUSED
-    const targetKind = target(host, listener.local)
-    if (listener.v6only && listener.local.address === "::" && targetKind === 4) {
+    const sourcePort = sourceLocal?.port
+    const listener = this.tcpListener(port)
+    if (!listener) return TCP_REFUSED
+    const pending = listener.backlogLimit === undefined ? 0 : (listener.pending?.() ?? 0)
+    // That was the listener's own code, which may have closed it or this namespace, or changed its
+    // backlog limit.
+    if (this.tcpListener(port) !== listener) return TCP_REFUSED
+    const dialed = host === undefined ? listener.local : tcpAddress(host)
+    if (listener.v6only && listener.local.address === "::" && dialed?.family === IpFamily.V4)
       return TCP_REFUSED
+    if (listener.backlogLimit !== undefined && pending >= listener.backlogLimit) return BACKLOG_FULL
+    if (sourcePort !== undefined && this.listeners.get(sourcePort)?.local !== sourceLocal)
+      return TCP_INVALID
+    // A host outside loopback: a socket bound here cannot reach it, and an unbound one may dial out.
+    if (!dialed) return sourceLocal ? TCP_REFUSED : UNSUPPORTED
+    const target = loopbackAddress(dialed)
+    const seen = acceptedAddress(listener.local, target)
+    if (!seen) return TCP_REFUSED
+    const from = sourcePort ?? freePort(this.nextPort, (free) => this.tcpPortHeld(free))
+    if (from === undefined) return ERROR
+    const pair = this.pair(undefined, sourceLocal ? undefined : from)
+    if (!pair) return ERROR
+    if (!sourceLocal) {
+      this.dialing.add(from)
+      this.nextPort = afterPort(from)
     }
-    if (
-      listener.pending &&
-      listener.backlogLimit !== undefined &&
-      listener.pending() >= listener.backlogLimit
-    ) {
-      return BACKLOG_FULL
+    const [client, server] = pair
+    const accepted = { ...seen, port }
+    const source = { ...seen, port: from }
+    if (!this.handOver(pair, sink, () => listener.accept(source, accepted, server, egress)))
+      return TCP_REFUSED
+    return {
+      socket: client,
+      port: from,
+      local: { ...target, port: from },
+      peer: sourceLocal ? { ...target, port } : accepted,
     }
-    const opened = sourceLocal
-      ? this.openBoundLoopbackPair(listener, targetKind, port, sourceLocal)
-      : this.guard(() => {
-          const ids = this.open(() => this.module.call("net_connect", targetKind, port))
-          if (typeof ids === "number") return ids
-          const [id, peer] = ids
-          const accepted = address(this.module.address(peer))
-          return {
-            ids,
-            local: address(this.module.address(id)),
-            remote: address(this.module.address(peer, true)),
-            accepted,
-            peer: accepted,
-          }
-        }, TCP_REFUSED)
-    if (typeof opened === "number") return opened
-    const [client, server] = this.pair(opened.ids, () => {})
-    client.receive(sink)
-    listener.accept(opened.remote, opened.accepted, server, egress)
-    return { socket: client, port: opened.local.port, local: opened.local, peer: opened.peer }
   }
   /**
    * Bind a UDP port, strict across loopback aliases, wildcards and families; port 0 picks an
@@ -768,51 +604,44 @@ export class NetNamespace {
     port: number,
     receiver: DatagramReceiver,
   ): DatagramPort | number {
-    if (this.failure) return ENETDOWN
-    if (!Number.isInteger(port) || port < 0 || port > 65535) return EINVAL
-    const id = this.guard(() => this.module.call("net_udp_bind", kind(local), port), ERROR)
-    if (this.failure) return ENETDOWN
-    if (id === NetModuleError.QuotaExceeded) return ENOBUFS
-    // AddrNotAvailable is ephemeral exhaustion, which Linux reports as EADDRINUSE too.
-    if (id === NetModuleError.AddrInUse || id === NetModuleError.AddrNotAvailable) return EADDRINUSE
-    if (id < 0) return EINVAL
-    const bound = this.guard(
-      () => address(this.module.addressOf("net_udp_local", id).bytes),
-      undefined,
-    )
-    if (!bound) return ENETDOWN
-    const datagram = new DatagramPort(
-      this.module,
-      id,
-      Object.freeze({ ...local, port: bound.port }),
-      receiver,
-      this.guard,
-      () => this.datagrams.delete(id),
-    )
-    this.datagrams.set(id, datagram)
+    const given = { ...local }
+    if (this.disposed) return ENETDOWN
+    if (!validPort(port)) return EINVAL
+    if (this.records >= SOCKET_RECORDS) return ENOBUFS
+    const bound = port || freePort(this.nextDatagramPort, (free) => this.datagrams.has(free))
+    // Linux reports ephemeral exhaustion as EADDRINUSE too.
+    if (bound === undefined || this.datagrams.has(bound)) return EADDRINUSE
+    if (!port) this.nextDatagramPort = afterPort(bound)
+    const release = () => {
+      this.datagrams.delete(bound)
+      this.records--
+    }
+    const address = Object.freeze({ ...given, port: bound })
+    const datagram = new DatagramPort(address, receiver, release, this.allocate)
+    this.records++
+    this.datagrams.set(bound, datagram)
     return datagram
   }
   /** The UDP binding that loopback traffic to `port` reaches, if any. */
   datagramTo(port: number): DatagramPort | undefined {
-    const id = this.guard(() => this.module.call("net_udp_receiver", port), ERROR)
-    if (id < 0) return undefined
-    return this.datagrams.get(id)
+    return this.datagrams.get(port)
   }
   dispose(): void {
-    try {
-      this.dns?.dispose()
-      for (const socket of this.sockets) socket.close()
-      for (const port of Array.from(this.datagrams.values())) port.close()
-    } finally {
-      this.sockets.clear()
-      this.datagrams.clear()
-      this.clearListeners()
-      this.serviceListeners.clear()
-      this.listenerEvents = undefined
-      this.bindings.clear()
-      this.abstract.clear()
-      this.module.dispose()
-    }
+    if (this.disposed) return
+    this.disposed = true
+    const sockets = Array.from(this.sockets, (socket) => () => socket.close())
+    const ports = Array.from(this.datagrams.values(), (port) => () => port.close())
+    runAll(
+      "Disposing the network namespace failed",
+      [() => this.dns?.dispose()].concat(sockets, ports, () => this.forgetListeners()),
+    )
+  }
+  private forgetListeners(): void {
+    this.clearListeners()
+    this.serviceListeners.clear()
+    this.listenerEvents = undefined
+    this.bindings.clear()
+    this.abstract.clear()
   }
 }
 

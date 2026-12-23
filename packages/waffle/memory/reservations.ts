@@ -20,6 +20,7 @@ import {
   type ProgramBufferRegistry,
 } from "./program-buffers.js"
 import { objectFreeze } from "../proc/intrinsics/core.js"
+import { isFailedAllocation } from "../proc/intrinsics/host.js"
 import { AliasAdmission, AliasPhase } from "./shared-guest-phases.js"
 import { SharedMemoryAdmissionError, SharedMemoryRefusalKind } from "./shared-memory-refusal.js"
 export { SharedMemoryAdmissionError, type SharedMemoryRefusal } from "./shared-memory-refusal.js"
@@ -231,6 +232,11 @@ export interface BufferCharge {
   /** Return the buffer's charge if still live and unexposed, even after collection. */
   release(): void
 }
+interface ReservationOrigin {
+  /** A failed wake must not wake its own retry or another failing wake. */
+  readonly selfRollback?: boolean
+}
+
 export interface RuntimeReservations {
   readonly sizing: ReservationSizing
   readonly groups: GroupMemorySource
@@ -240,9 +246,13 @@ export interface RuntimeReservations {
   /**
    * Reserves counted headroom for buffer shapes without constructing any SAB ahead of demand.
    * Consuming releases the headroom and runs `attach` in one ledger transfer; releasing returns
-   * unconsumed headroom immediately.
+   * unconsumed headroom immediately. Include a pending image plan to reserve the entire launch
+   * in one capacity decision before its first lane is created.
    */
-  reserveBuffers(shapes: readonly BufferShape[]): AttachHeadroom
+  reserveBuffers(
+    shapes: readonly BufferShape[],
+    options?: ReservationOrigin & { readonly plan?: ProcessPlan },
+  ): AttachHeadroom
   /** Admits the data segments a filesystem root may still build, as one promise charged at its
    * full amount on every platform, before any consumer starts. The owner builds each segment
    * later, in another agent, so nothing is constructed or charged again when one appears. The
@@ -271,7 +281,7 @@ export interface RuntimeReservations {
    * exposure still applies if collection happens before finalization runs.
    */
   charge(label: RuntimeBufferLabel, buffer: SharedArrayBuffer): BufferCharge | undefined
-  admit(plan: ProcessPlan): Ticket
+  admit(plan: ProcessPlan, origin?: ReservationOrigin): Ticket
   snapshot(): SharedMemorySnapshot
   check(
     plan: ProcessPlan,
@@ -309,6 +319,11 @@ function nativeSharedGuestMemory(plan: SharedGuestMemoryPlan): WebAssembly.Memor
     maximum: plan.actualMaximumPages,
     shared: true,
   })
+}
+/** Firefox throws a plain string for some failed allocations, which no caller could retry by. */
+function allocationError(error: unknown): unknown {
+  if (typeof error !== "string" || !isFailedAllocation(error)) return error
+  return new RangeError(error)
 }
 function declaredGuestBytes(guest: Extract<ProcessGuestPlan, { kind: "declared" }>): number {
   let total = 0
@@ -408,6 +423,7 @@ export class SharedMemoryLedger {
   private readonly runtimes = new Set<symbol>()
   private readonly runtimeProgramBuffers = new Map<symbol, ProgramBuffers>()
   private readonly weakReceipts = new Map<number, Holder>()
+  private readonly capacityListeners = new Map<() => void, symbol>()
   private readonly values = new WeakMap<object, Holder>()
   private readonly headrooms = new WeakMap<Headroom, Holder>()
   /** Indivisible idle slab-pool eviction groups keyed by their registered `evict` callback. */
@@ -453,6 +469,7 @@ export class SharedMemoryLedger {
       if (holder.receipts) return
       this.uncollected.delete(holder)
       this.prompt.collected()
+      this.releasedCapacity(holder.chargedBytes)
       return
     }
     if (holder.receipts || holder.state === ChargeState.Debt || holder.deferred || holder.unproven)
@@ -462,14 +479,21 @@ export class SharedMemoryLedger {
       holder.state !== ChargeState.AwaitingCollection
     )
       return
+    const charged = this.holders.has(holder.id)
     this.reclaimIdleGroup(holder)
     this.holders.delete(holder)
+    if (charged) this.releasedCapacity(holder.chargedBytes)
     if (holder.scope === HolderScope.SHARED_GUEST) {
       this.sharedGuests.forget(holder)
       this.prompt.collected()
       return
     }
     if (holder.scope === HolderScope.PROGRAM_BUFFER) this.prompt.collected()
+  }
+
+  private releasedCapacity(amount: number): void {
+    if (amount <= 0 || !this.capacityListeners.size) return
+    for (const notify of this.capacityListeners.keys()) notify()
   }
 
   openRuntime(platform: SharedMemoryPlatform): RuntimeReservations {
@@ -506,7 +530,7 @@ export class SharedMemoryLedger {
       programBuffers,
       buffer: (label, shape) =>
         this.construct(runtime, label, shape, () => this.allocations.buffer(shape)),
-      reserveBuffers: (shapes) => this.reserveBuffers(runtime, shapes),
+      reserveBuffers: (shapes, options) => this.reserveBuffers(runtime, shapes, options),
       dataCapacity: (root, amount) => this.promiseCapacity(runtime, root, amount),
       ownsBuffer: (label, buffer) => {
         const holder = this.values.get(buffer)
@@ -532,7 +556,7 @@ export class SharedMemoryLedger {
         this.registerReceipt(holder, alias)
         return true
       },
-      admit: (plan) => this.admit(runtime, plan),
+      admit: (plan, origin) => this.admit(runtime, plan, origin?.selfRollback),
       snapshot: () => this.snapshot(),
       check: (plan) => {
         try {
@@ -555,6 +579,12 @@ export class SharedMemoryLedger {
       (publish) => {
         if (!this.runtimes.has(runtime)) throw new Error("Reservation runtime is disposed")
         return this.holders.subscribe(runtime, publish)
+      },
+      (notify) => {
+        if (!this.runtimes.has(runtime)) throw new Error("Reservation runtime is disposed")
+        const listeners = this.capacityListeners
+        listeners.set(notify, runtime)
+        return () => listeners.delete(notify)
       },
       reservations,
     )
@@ -780,10 +810,15 @@ export class SharedMemoryLedger {
     }
     return () => this.holders.delete(holder)
   }
-  private reserveBuffers(runtime: symbol, shapes: readonly BufferShape[]): AttachHeadroom {
+  private reserveBuffers(
+    runtime: symbol,
+    shapes: readonly BufferShape[],
+    options?: ReservationOrigin & { readonly plan?: ProcessPlan },
+  ): AttachHeadroom {
+    const plan = options?.plan
     if (!this.runtimes.has(runtime)) throw new Error("Reservation runtime is disposed")
-    let declared = 0
-    let charged = 0
+    let charged = plan ? this.planBytes(plan, this.validateSharedAlias(runtime, plan)) : 0
+    let declared = charged
     for (const shape of shapes) {
       declared += shapeBytes(shape)
       charged += chargeBytes(this.platform, shape)
@@ -805,21 +840,23 @@ export class SharedMemoryLedger {
       HolderScope.TICKET,
     )
     let released = false
-    const release = (): void => {
+    const release = (transferring: boolean): void => {
       if (released) return
       released = true
+      if (!this.holders.has(holder.id)) return
       this.holders.delete(holder)
+      if (!transferring && !options?.selfRollback) this.releasedCapacity(charged)
     }
     return {
       bytes: bytes(charged),
       consume: <T>(attach: () => T): T => {
         if (released) return attach()
         return this.holders.transfer(() => {
-          release()
+          release(true)
           return attach()
         })
       },
-      release,
+      release: () => release(false),
     }
   }
   private headroom(runtime: symbol, shape: GroupMemoryShape): Headroom {
@@ -862,12 +899,13 @@ export class SharedMemoryLedger {
       if (!(buffer instanceof SharedArrayBuffer)) throw new TypeError("shared backing required")
       this.bindBacking(provisional, buffer, value instanceof WebAssembly.Memory ? value : undefined)
       return value
-    } catch (error) {
+    } catch (thrown) {
       if (constructed) {
         if (this.holders.has(provisional.id)) provisional.state = ChargeState.Debt
-        throw error
+        throw thrown
       }
       this.holders.delete(provisional)
+      const error = allocationError(thrown)
       if (!(error instanceof RangeError)) throw error
       if (charged === 0)
         throw new SharedMemoryAdmissionError({
@@ -954,10 +992,15 @@ export class SharedMemoryLedger {
   }
   /** An image joining its process's bounded quota adds no control headroom of its own. */
   private quotaHeadroom(plan: ProcessPlan, alias?: SharedGuestAliasRecord): number {
-    if (!plan.controls || (alias && this.processQuotas.has(alias.backing))) return 0
+    if (
+      !plan.controls ||
+      this.effectiveBudget() === null ||
+      (alias && this.processQuotas.has(alias.backing))
+    )
+      return 0
     return this.controlCharge(CONTROL_GRANT_BYTES + CONTROL_GRANT_STATE_BYTES)
   }
-  private admit(runtime: symbol, plan: ProcessPlan): Ticket {
+  private admit(runtime: symbol, plan: ProcessPlan, selfRollback?: boolean): Ticket {
     const alias = this.validateSharedAlias(runtime, plan)
     this.capacity(this.planBytes(plan, alias))
     const amount = guestBytes(this.platform, plan.guest)
@@ -1026,6 +1069,7 @@ export class SharedMemoryLedger {
       },
       abort: () => {
         if (phase !== AliasAdmission.Admitted) return
+        const before = this.holders.reservedBytes
         phase = AliasAdmission.Settled
         release()
         if (guest) this.holders.delete(guest)
@@ -1034,6 +1078,7 @@ export class SharedMemoryLedger {
           alias.admission = AliasAdmission.Settled
           alias.phase = AliasPhase.Aborted
         }
+        if (!selfRollback) this.releasedCapacity(before - this.holders.reservedBytes)
       },
       launched: () => {
         if (phase === AliasAdmission.Admitted) {
@@ -1264,6 +1309,9 @@ export class SharedMemoryLedger {
    */
   private disposeRuntime(runtime: symbol): void {
     this.runtimes.delete(runtime)
+    for (const [notify, owner] of this.capacityListeners) {
+      if (owner === runtime) this.capacityListeners.delete(notify)
+    }
     this.runtimeProgramBuffers.delete(runtime)
     this.holders.detach(runtime)
     this.sharedGuests.disposeRuntime(runtime)

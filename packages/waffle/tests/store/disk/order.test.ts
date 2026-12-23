@@ -1,0 +1,672 @@
+import { expect, test } from "bun:test"
+import {
+  check,
+  checkDisk,
+  Head,
+  layoutOf,
+  LossState,
+  PAGE,
+  type StoreSizes as Sizes,
+  SharedStore,
+  StoreErrno as Errno,
+  newStat,
+  OpenFlag,
+  ROOT_INO,
+} from "../../kernel/core.ts"
+import { forgetLoss, lostSince } from "../../../store/disk/disk-hold.ts"
+import { rescueLater } from "../../../store/disk/rescue.ts"
+import { APART, leadsToSame, R, readRoot, readRoots } from "../../../store/disk/root.ts"
+import { SEGMENT } from "../../../store/disk/space.ts"
+import { MemoryFile } from "../memory-file.ts"
+import { mounted, type Mounted } from "../mounted.ts"
+
+/** What a mount finds when flushes that had returned did not reach the disk, or not in their order. */
+
+const SIZES: Sizes = { inodes: 512, dentries: 1024, handles: 32, pages: 256 }
+const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
+const volume = (file: MemoryFile): Mounted => mounted(file, SIZES)
+function put(store: SharedStore, path: string, value: number): void {
+  const h = store.open(ROOT_INO, path, NEW, 0o644)
+  expect(h).toBeGreaterThan(0)
+  expect(store.write(h, new Uint8Array(PAGE).fill(value), 0)).toBe(PAGE)
+  store.close(h)
+}
+function save(store: SharedStore, path: string, value: number): void {
+  put(store, path, value)
+  expect(store.sync()).toBe(0)
+}
+/** What the page of a file is filled with, or the error. */
+function look(store: SharedStore, path: string): number {
+  const h = store.open(ROOT_INO, path, OpenFlag.READ, 0)
+  if (h < 0) return h
+  const into = new Uint8Array(PAGE)
+  const n = store.read(h, into, 0)
+  store.close(h)
+  if (n < 0) return n
+  expect([n, into.every((byte) => byte === into[0])]).toEqual([PAGE, true])
+  return into[0]!
+}
+const lookAll = (store: SharedStore, count: number): number[] =>
+  Array.from({ length: count }, (_, i) => look(store, `/f${i + 1}`))
+/** The commits after a gap by themselves, or undefined when there are none. */
+function laterIn(file: MemoryFile): SharedStore | undefined {
+  const at = layoutOf(SIZES)
+  const memory = new SharedArrayBuffer(at.bytes)
+  const rescued = rescueLater(memory, at, 9, file)
+  if (!rescued) return undefined
+  const store = new SharedStore(memory, at, 1)
+  store.loader = rescued.disk.loader
+  return store
+}
+const allRight = ({ store, disk }: Mounted): void =>
+  expect(check(store).concat(checkDisk(store, disk))).toEqual([])
+const copyOf = (file: MemoryFile): MemoryFile => file.crashed(() => true)
+
+/** One write as the disk has it, or not. */
+interface Write {
+  readonly at: number
+  readonly bytes: Uint8Array
+}
+/** Keeps what every flush brought, so that a test can choose which of them arrived. */
+class Recorder extends MemoryFile {
+  /** The writes of each flush, and at the end those that no flush has covered. */
+  readonly steps: Write[][] = [[]]
+  constructor(readonly start = new MemoryFile()) {
+    super()
+    this.data = start.data.slice()
+  }
+  override write(from: Uint8Array, options: { at: number }): number {
+    this.steps.at(-1)!.push({ at: options.at, bytes: from.slice() })
+    return super.write(from, options)
+  }
+  override flush(): void {
+    this.steps.push([])
+    super.flush()
+  }
+  /** The disk after a power cut, with the writes that `arrives` says. The file's length is always there. */
+  after(arrives: (step: number, write: Write) => boolean): MemoryFile {
+    const file = new MemoryFile()
+    file.data = new Uint8Array(this.data.length)
+    file.data.set(this.start.data.subarray(0, file.data.length))
+    for (const [step, writes] of this.steps.entries()) {
+      for (const write of writes)
+        if (arrives(step, write) && write.at < file.data.length)
+          file.data.set(write.bytes, write.at)
+    }
+    return file
+  }
+}
+const isRoot = ({ at }: Write): boolean => at < 2 * PAGE
+const isLog = ({ bytes }: Write): boolean => new Int32Array(bytes.buffer, 0, 2)[1] === 0x4b4e_4843
+const isContents = (write: Write): boolean => !isRoot(write) && !isLog(write)
+
+/** Six commits, each with one new file `/fN` full of `N`. `flushOf` says which flush brought a commit. */
+function sixCommits(): { file: Recorder; flushOf: number[]; times: number[] } {
+  const file = new Recorder()
+  const { store } = volume(file)
+  const flushOf = [0]
+  const times = [0]
+  for (let i = 1; i <= 6; i++) {
+    save(store, `/f${i}`, i)
+    flushOf.push(file.steps.length - 2)
+    times.push(Date.now())
+    while (Date.now() === times[i]);
+  }
+  return { file, flushOf, times }
+}
+
+test("a commit in the middle that is missing costs what came after it, and the page is told since when", () => {
+  const { file, flushOf, times } = sixCommits()
+  for (let missing = 1; missing <= 5; missing++) {
+    const opened = volume(file.after((step, write) => step !== flushOf[missing] || !isLog(write)))
+    const { store, disk } = opened
+    expect(lookAll(store, 6)).toEqual(
+      [1, 2, 3, 4, 5, 6].map((i) => (i < missing ? i : -Errno.NOENT)),
+    )
+    expect([disk.loss?.place.group, disk.loss?.seen]).toEqual([missing - 1, 6])
+    const since = lostSince(store.w)!
+    if (missing > 1)
+      expect([since > times[missing - 2]!, since <= times[missing - 1]!]).toEqual([true, true])
+    allRight(opened)
+  }
+})
+
+test("contents of a commit in the middle that are missing cost only that file", () => {
+  const { file, flushOf } = sixCommits()
+  for (let missing = 1; missing <= 5; missing++) {
+    const { store } = volume(
+      file.after((step, write) => step !== flushOf[missing] || !isContents(write)),
+    )
+    expect(lookAll(store, 6)).toEqual(
+      [1, 2, 3, 4, 5, 6].map((i) => (i === missing ? -Errno.IO : i)),
+    )
+  }
+})
+
+test("without the last commit, or its contents, the volume is as after the one before", () => {
+  const { file, flushOf } = sixCommits()
+  for (const isMissing of [isLog, isContents, () => true]) {
+    const { store, disk } = volume(
+      file.after((step, write) => step !== flushOf[6] || !isMissing(write)),
+    )
+    expect(lookAll(store, 6)).toEqual([1, 2, 3, 4, 5, -Errno.NOENT])
+    // Nobody can say whether that one was ever flushed.
+    expect(disk.loss).toBeUndefined()
+  }
+})
+
+test("a new volume whose first root records are both missing opens empty, and says that all is gone", () => {
+  const { file } = sixCommits()
+  for (const isMissing of [
+    isRoot,
+    (write: Write) => isRoot(write) || isLog(write),
+    (write: Write) => isRoot(write) || isContents(write),
+  ]) {
+    const left = file.after((_, write) => !isMissing(write))
+    const first = volume(left)
+    expect(lookAll(first.store, 6)).toEqual(Array(6).fill(-Errno.NOENT))
+    expect(lostSince(first.store.w)).toBe(0)
+    for (let i = 0; i < 9; i++) save(first.store, `/g${i % 4}`, i)
+    allRight(first)
+    const second = volume(left)
+    expect([
+      look(second.store, "/g0"),
+      look(second.store, "/f1"),
+      lostSince(second.store.w),
+    ]).toEqual([8, -Errno.NOENT, 0])
+    allRight(second)
+  }
+  expect(lostSince(volume(new MemoryFile()).store.w)).toBeUndefined()
+  // Something else that is not ours stays as it is.
+  const other = new MemoryFile()
+  other.write(new TextEncoder().encode("a letter"), { at: 3 * PAGE })
+  expect(() => volume(other)).toThrow("not a volume")
+  other.write(new TextEncoder().encode("a letter"), { at: 0 })
+  other.truncate(SEGMENT)
+  expect(() => volume(other)).toThrow("not a volume")
+})
+
+test("a root record that is ahead of the log opens the volume, and says that something is missing", () => {
+  const { file, flushOf } = sixCommits()
+  // The next owner writes a record with its first commit. It says that all before that is saved.
+  const second = new Recorder(copyOf(file))
+  save(volume(second).store, "/g", 7)
+  const left = second.after((_, write) => isRoot(write))
+  expect(lookAll(volume(left).store, 6)).toEqual([1, 2, 3, 4, 5, 6])
+  const last = file.steps[flushOf[6]!]!.find(isLog)!
+  left.data.fill(0, last.at, last.at + PAGE)
+  const { store, disk } = volume(left)
+  expect(lookAll(store, 6)).toEqual([1, 2, 3, 4, 5, -Errno.NOENT])
+  expect([disk.loss?.place.group, disk.loss?.seen]).toEqual([5, 6])
+})
+
+test("after a gap the volume goes on, no later mount finds it again, and the commits behind it are kept until a person has decided", () => {
+  const { file, flushOf } = sixCommits()
+  let left = file.after((step, write) => step !== flushOf[3] || !isLog(write))
+  const later = (): number[] | undefined => {
+    const store = laterIn(left)
+    return store && lookAll(store, 6)
+  }
+  const kept = [-Errno.NOENT, -Errno.NOENT, -Errno.NOENT, 4, 5, 6]
+  expect(later()).toEqual(kept)
+  let since: number | undefined
+  for (let mounts = 0; mounts < 4; mounts++) {
+    const opened = volume(left)
+    since ??= lostSince(opened.store.w)
+    expect(lostSince(opened.store.w)).toBe(since)
+    // Every block that is free gets something else.
+    for (let i = 0; i < 40; i++) save(opened.store, `/g${i % 30}`, 100 + ((mounts * 40 + i) % 100))
+    opened.disk.checkpointAt = 0
+    while (opened.disk.step());
+    opened.disk.checkpointAt = 1 << 30
+    save(opened.store, "/last", mounts + 1)
+    expect(lookAll(opened.store, 6)).toEqual([1, 2].concat(Array(4).fill(-Errno.NOENT)))
+    allRight(opened)
+    left = copyOf(left)
+    expect(look(volume(left).store, "/last")).toBe(mounts + 1)
+    expect(later()).toEqual(kept)
+  }
+  const { store, disk } = volume(left)
+  const before = disk.space.contents
+  forgetLoss(store.w)
+  expect(store.w[Head.LOSS]).toBe(LossState.SEEN)
+  disk.forgetLoss()
+  expect(before - disk.space.contents).toBe(3)
+  expect(lostSince(store.w)).toBeUndefined()
+  for (let i = 0; i < 3 * APART; i++) save(store, "/last", 50 + i)
+  allRight({ store, disk })
+  expect(lostSince(volume(left).store.w)).toBeUndefined()
+  expect(later()).toBeUndefined()
+})
+
+test("a power cut at any moment of the new beginning after a gap leads to the old state or the new one", () => {
+  const { file, flushOf } = sixCommits()
+  const second = new Recorder(file.after((step, write) => step !== flushOf[3] || !isLog(write)))
+  const { store } = volume(second)
+  save(store, "/g", 7)
+  const flushes = second.steps.length - 1
+  save(store, "/h", 8)
+  const seen = new Set<string>()
+  for (let whole = 0; whole <= flushes; whole++) {
+    for (const mix of [
+      () => false,
+      () => true,
+      isRoot,
+      isLog,
+      isContents,
+      (write: Write) => !isRoot(write),
+      (write: Write) => !isLog(write),
+    ]) {
+      const opened = volume(
+        second.after((step, write) => step < whole || (step === whole && mix(write))),
+      )
+      expect(lookAll(opened.store, 6)).toEqual([1, 2].concat(Array(4).fill(-Errno.NOENT)))
+      expect(lostSince(opened.store.w)).toBeDefined()
+      seen.add(`${whole === flushes} ${look(opened.store, "/g")}`)
+      allRight(opened)
+    }
+  }
+  // The new state can be there before the flush has returned, and has to be there after it.
+  expect(Array.from(seen).toSorted()).toEqual([`false ${-Errno.NOENT}`, "false 7", "true 7"])
+})
+
+test("a new beginning that did not arrive leaves nothing that a second one could take for its own", () => {
+  const { file, flushOf } = sixCommits()
+  const first = new Recorder(file.after((step, write) => step !== flushOf[3] || !isLog(write)))
+  const { store } = volume(first)
+  for (let i = 0; i < 3; i++) save(store, "/x", 10 + i)
+  // Its log is there, and nothing leads to it. The second one takes the same segment.
+  const second = new Recorder(first.after((_, write) => !isRoot(write)))
+  save(volume(second).store, "/y", 20)
+  const last = second.steps.length - 2
+  const { index } = volume(second.start).disk
+  for (const hasLog of [true, false]) {
+    const opened = volume(second.after((step, write) => step !== last || hasLog || !isLog(write)))
+    expect([look(opened.store, "/f2"), look(opened.store, "/x"), look(opened.store, "/y")]).toEqual(
+      [2, -Errno.NOENT, hasLog ? 20 : -Errno.NOENT],
+    )
+    expect([
+      opened.disk.loss?.place.group,
+      opened.disk.loss?.seen,
+      opened.disk.loss?.later.groups.length,
+    ]).toEqual([2, 6, 3])
+    allRight(opened)
+    // The log after the new tree says neither of these. Only the root record does.
+    if (hasLog) continue
+    expect([opened.disk.index.latest, opened.disk.index.nextFile]).toEqual([
+      index.latest,
+      index.nextFile,
+    ])
+  }
+})
+
+test("when only the record that tells of a gap has arrived, the next mount does not go on in the gap", () => {
+  const { file } = sixCommits()
+  const second = new Recorder(copyOf(file))
+  save(volume(second).store, "/g", 7)
+  // The record says that six commits were saved, and the last one is missing. Nothing else tells of it.
+  const ahead = second.after((_, write) => isRoot(write))
+  ahead.data.fill(0, SEGMENT + 5 * PAGE, SEGMENT + 6 * PAGE)
+  const third = new Recorder(ahead)
+  const first = volume(third)
+  expect([first.disk.loss?.place.group, first.disk.loss?.seen]).toEqual([5, 6])
+  save(first.store, "/x", 10)
+  // The first flush has the last commit once more, the second one the mark of the new owner with the note.
+  const left = third.after((step, write) => step === 1 && isRoot(write))
+  expect(readRoot(left)![R.LOST_SEEN]).toBe(6)
+  expect(readRoot(left)![R.LOG_SAVED]).toBe(5)
+  for (let i = 1; i <= 3; i++) {
+    const { store, disk } = volume(left)
+    expect([disk.loss?.place.group, disk.loss?.seen]).toEqual([5, 6])
+    save(store, `/y${i}`, i)
+    expect(disk.log.group).toBeGreaterThan(1000)
+    expect(laterIn(left)).toBeUndefined()
+  }
+  expect(["/f5", "/f6", "/x", "/y1", "/y3"].map((path) => look(volume(left).store, path))).toEqual([
+    5,
+    -Errno.NOENT,
+    -Errno.NOENT,
+    1,
+    3,
+  ])
+})
+
+test("commits behind a gap are found also when the segment before them has nothing but the way there", () => {
+  const file = new Recorder()
+  const { store, disk } = volume(file)
+  while (disk.log.place.at !== SEGMENT - PAGE) save(store, "/f1", 1)
+  save(store, "/f2", 2)
+  const missing = file.steps.length - 2
+  save(store, "/f3", 3)
+  let left = file.after((step) => step !== missing)
+  for (let mounts = 0; mounts < 3; mounts++) {
+    const opened = volume(left)
+    expect(opened.disk.loss?.later.groups.length).toBe(1)
+    for (let i = 0; i < 300; i++) save(opened.store, "/g", i % 251)
+    allRight(opened)
+    left = copyOf(left)
+    expect(look(laterIn(left)!, "/f3")).toBe(3)
+  }
+}, 60_000)
+
+const covers = ({ at, bytes }: Write, block: number): boolean =>
+  at <= block * PAGE && at + bytes.length > block * PAGE
+/** Write the same few files until one of them has got this block, which nothing has in use. */
+function writeUntilTaken(file: Recorder, store: SharedStore, block: number): void {
+  const from = file.steps.length - 1
+  for (
+    let i = 0;
+    !file.steps
+      .slice(from)
+      .flat()
+      .some((write) => covers(write, block));
+    i++
+  ) {
+    expect(i).toBeLessThan(3000)
+    save(store, `/c${i % 8}`, 9)
+  }
+}
+
+test("a block that the missing commit gave up and a later one took is an error for the old file, never wrong bytes", () => {
+  const file = new Recorder()
+  const { store } = volume(file)
+  save(store, "/a", 1)
+  save(store, "/b", 2)
+  save(store, "/a", 3)
+  const missing = file.steps.length - 2
+  const old = file.steps.flat().find((write) => isContents(write) && write.bytes[0] === 1)!
+  writeUntilTaken(file, store, old.at / PAGE)
+  const left = file.after((step) => step !== missing)
+  const opened = volume(left)
+  expect([look(opened.store, "/a"), look(opened.store, "/b"), look(opened.store, "/c0")]).toEqual([
+    -Errno.IO,
+    2,
+    -Errno.NOENT,
+  ])
+  allRight(opened)
+  save(opened.store, "/a", 4)
+  allRight(opened)
+  // The old file has given the block up. It still belongs to the later commit, and nobody else gets it.
+  for (let i = 0; i < 600; i++) save(opened.store, `/g${i % 8}`, 5)
+  allRight(opened)
+  const later = laterIn(left)!
+  expect(Array.from({ length: 8 }, (_, i) => look(later, `/c${i}`))).toEqual(Array(8).fill(9))
+  expect([look(volume(left).store, "/a"), look(later, "/a")]).toEqual([4, -Errno.NOENT])
+  opened.disk.forgetLoss()
+  allRight(opened)
+})
+
+/** Many files, then a new tree, then so many commits. Tells which flush brought the last change of them all, and which the tree. */
+function withNewTree(
+  commits: number,
+  files = 200,
+): { file: Recorder; changed: number; tree: number; state: number[] } {
+  const file = new Recorder()
+  const { store, disk } = volume(file)
+  const write = (): void => {
+    disk.checkpointAt = 0
+    const { checkpoints } = disk
+    while (disk.checkpoints === checkpoints) if (!disk.step()) save(store, "/f1", 1)
+    disk.checkpointAt = 1 << 30
+  }
+  for (let i = 1; i <= files; i++) put(store, `/f${i}`, i % 251)
+  expect(store.sync()).toBe(0)
+  write()
+  for (let i = 0; i < 3 * APART; i++) save(store, "/f1", 1)
+  for (let i = 1; i <= files; i += 2) put(store, `/f${i}`, (i + 7) % 251)
+  expect(store.sync()).toBe(0)
+  const changed = file.steps.length - 2
+  write()
+  const tree = file.steps.length - 2
+  for (let i = 0; i < commits; i++) save(store, "/f2", 60 + i)
+  return { file, changed, tree, state: lookAll(store, files) }
+}
+
+test("when a new tree is missing although the root record names it, the old one leads to the same state", () => {
+  const { file, tree, state } = withNewTree(APART)
+  const arrived = file.after(() => true)
+  const [newest, older] = readRoots(arrived)
+  expect(newest![R.TREE]).not.toBe(older![R.TREE])
+  for (let lost = 0; lost < 3; lost++) {
+    const opened = volume(
+      file.after(
+        (step, write) => step !== tree || (lost > 0 && write.at % (3 * PAGE) !== lost * PAGE),
+      ),
+    )
+    expect(lookAll(opened.store, state.length)).toEqual(state)
+    expect(opened.disk.loss).toBeUndefined()
+    allRight(opened)
+    save(opened.store, "/f3", 99)
+    allRight(opened)
+  }
+})
+
+/** 200 files and a tree with them that no root record names yet. */
+function withUnnamedTree(): Mounted & { file: MemoryFile } {
+  const file = new MemoryFile()
+  const { store, disk } = volume(file)
+  for (let i = 1; i <= 200; i++) put(store, `/f${i}`, i)
+  expect(store.sync()).toBe(0)
+  disk.checkpointAt = 0
+  while (disk.checkpoints === 0) disk.step()
+  disk.checkpointAt = 1 << 30
+  return { file, store, disk }
+}
+const leadToSame = (file: MemoryFile): boolean => {
+  const [newest, older] = readRoots(file)
+  return leadsToSame(newest!, older!)
+}
+
+test("the second root record waits for more flushes than can be missing, also when a commit needs new room or the open file has ended", () => {
+  const large = new Uint8Array(200 * PAGE).fill(7)
+  for (const endsAfter of [0, 1, 2, 3, 4]) {
+    const { file, store, disk } = withUnnamedTree()
+    const { flushes } = file
+    let commits = 0
+    do {
+      const h = store.open(ROOT_INO, "/large", NEW, 0o644)
+      expect(store.write(h, large.fill(++commits), 0)).toBe(large.length)
+      store.close(h)
+      expect(store.sync()).toBe(0)
+      if (commits === endsAfter) expect(disk.isStillMine()).toBe(true)
+    } while (!leadToSame(file))
+    expect(file.flushes - flushes).toBeGreaterThan(APART)
+    expect(file.flushes - flushes).toBeLessThanOrEqual(2 * APART + 1)
+    allRight({ store, disk })
+  }
+})
+
+/** Save a few files again and again, with a new tree whenever that is possible. */
+function busyWithTrees(start?: MemoryFile): Recorder {
+  const file = new Recorder(start)
+  const { store, disk } = volume(file)
+  disk.checkpointAt = 0
+  for (let i = 1; i <= 8; i++) {
+    save(store, `/f${1 + (i % 3)}`, i)
+    while (disk.step());
+  }
+  return file
+}
+/** The disk after a power cut at every flush, with each choice of the last ones that did not arrive. */
+function* cutsOf(file: Recorder): Generator<MemoryFile> {
+  for (let last = 0; last < file.steps.length; last++) {
+    for (let missing = 0; missing < 1 << (APART + 1); missing++) {
+      if (missing >> (last + 1) !== 0) break
+      yield file.after((step) => step <= last && (missing & (1 << (last - step))) === 0)
+    }
+  }
+}
+
+test("a volume opens whichever of the last flushes are missing, a new one too, and one that has gone on after that", () => {
+  const starts: (MemoryFile | undefined)[] = [undefined]
+  const kinds = new Set<string>()
+  for (const start of starts) {
+    for (const left of cutsOf(busyWithTrees(start))) {
+      const roots = readRoots(left)
+      const opened = volume(left)
+      for (const value of lookAll(opened.store, 3))
+        expect([1, 2, 3, 4, 5, 6, 7, 8, -Errno.IO, -Errno.NOENT]).toContain(value)
+      allRight(opened)
+      // Go on from one of each kind.
+      const kind = [
+        roots.length,
+        roots.length > 1 && leadsToSame(roots[0]!, roots[1]!),
+        opened.disk.loss === undefined,
+      ].join(" ")
+      if (starts.length > 6 || kinds.has(kind)) continue
+      kinds.add(kind)
+      starts.push(copyOf(left))
+    }
+  }
+  expect(starts.length).toBeGreaterThan(5)
+}, 60_000)
+
+test.each([0, 1, 2, 3])(
+  "a volume that went on with the older record opens whichever of the last flushes are missing, with %i flushes before its second commit",
+  (flushes) => {
+    const { file, store } = withUnnamedTree()
+    save(store, "/f1", 1)
+    const next = new Recorder(copyOf(file))
+    const [newest, older] = readRoots(next)
+    expect(leadsToSame(newest!, older!)).toBe(false)
+    const { store: goesOn, disk } = volume(next)
+    disk.checkpointAt = 0
+    for (let i = 1; i <= 8; i++) {
+      save(goesOn, `/g${i % 3}`, i)
+      while (disk.step());
+      // Every time the file is open again, the last commit is written and flushed once more.
+      for (let again = 0; i === 1 && again < flushes; again++) {
+        expect(disk.isStillMine()).toBe(true)
+        expect(goesOn.sync()).toBe(0)
+      }
+    }
+    // The blocks of the tree that it passed over have something else by now, and a new tree has its name in a record.
+    expect(disk.checkpoints).toBeGreaterThan(0)
+    for (const left of cutsOf(next)) {
+      const opened = volume(left)
+      expect(lookAll(opened.store, 200)).toEqual(Array.from({ length: 200 }, (_, i) => i + 1))
+    }
+  },
+  60_000,
+)
+
+test("a file that is as short as it can be is no reason to give the old tree up", () => {
+  const { file, store } = withUnnamedTree()
+  const before = readRoot(file)![R.TREE]!
+  save(store, "/f1", 1)
+  expect(readRoot(file)![R.TREE]).not.toBe(before)
+  const left = copyOf(file)
+  left.truncate(Math.ceil(left.data.findLastIndex((byte) => byte !== 0) / SEGMENT) * SEGMENT)
+  save(volume(left).store, "/f1", 1)
+  expect(readRoots(left).map((root) => root[R.TREE])).toEqual([before, before])
+})
+
+test("a newer root record that a mount has passed over is no use any more when commits have taken the blocks of its tree", () => {
+  const { file, store } = withUnnamedTree()
+  save(store, "/f1", 1)
+  const [newest, older] = readRoots(file)
+  expect(leadsToSame(newest!, older!)).toBe(false)
+  const next = new Recorder(copyOf(file))
+  const opened = volume(next)
+  // Both ways are whole, so it goes on with the older record.
+  writeUntilTaken(next, opened.store, newest![R.MAP]!)
+  const taken = next.steps.length - 2
+  save(opened.store, "/f2", 90)
+  save(opened.store, "/f3", 91)
+  const missing = next.steps.length - 3
+  // The newer record is still there, and so is its tree, as only the log has arrived. But that uses a block of the tree.
+  const left = volume(next.after((step, write) => isLog(write) && step !== missing))
+  expect(taken).toBeLessThan(missing)
+  expect(left.disk.loss).toBeDefined()
+  expect(lookAll(left.store, 200).slice(3)).toEqual(Array.from({ length: 197 }, (_, i) => i + 4))
+  allRight(left)
+  save(left.store, "/f2", 92)
+  allRight(left)
+})
+
+test("nothing that the old tree needs is written over as long as one of the last flushes can be missing", () => {
+  for (let commits = 0; commits <= 3 * APART; commits++) {
+    const { file, changed, state } = withNewTree(commits)
+    const flushes = file.steps.length - 1
+    for (let first = Math.max(0, flushes - APART); first < flushes; first++) {
+      // The one is missing, and so are the records in all after it.
+      const { store, disk } = volume(
+        file.after((step, write) => step !== first && (step < first || !isRoot(write))),
+      )
+      const found = lookAll(store, state.length)
+      // Without the change of them all, they are as they were before. Two of the files change all the time.
+      const want = first <= changed ? state.map((_, i) => (i + 1) % 251) : state
+      for (let i = 2; i < state.length; i++) expect([want[i]!, -Errno.IO]).toContain(found[i]!)
+      expect(found.filter((value) => value === -Errno.IO).length).toBeLessThanOrEqual(APART)
+      expect(disk.loss === undefined || disk.loss.seen > disk.loss.place.group).toBe(true)
+    }
+  }
+})
+
+test("a node of the old tree that a later commit wrote over is an error for the names in it, never wrong names", () => {
+  const file = new Recorder()
+  const { store, disk } = volume(file)
+  save(store, "/f1", 1)
+  for (const name of ["/a", "/b"]) {
+    expect(store.mkdir(ROOT_INO, name, 0o755)).toBe(0)
+    for (let i = 0; i < 200; i++) put(store, `${name}/${i}`, i)
+    expect(store.sync()).toBe(0)
+  }
+  const write = (): void => {
+    disk.checkpointAt = 0
+    const { checkpoints } = disk
+    while (disk.checkpoints === checkpoints) if (!disk.step()) save(store, "/f1", 1)
+    disk.checkpointAt = 1 << 30
+    for (let i = 0; i < 3 * APART; i++) save(store, "/f1", 1)
+  }
+  write()
+  const settled = file.steps.length - 1
+  const leaves: number[] = []
+  disk.index.tree.each(({ block, level }) => void (level === 0 && leaves.push(block)))
+  // The last ones have only files in the second directory. One of them gets another place with the next tree.
+  const leaf = leaves.at(-3)!
+  expect(leaf).toBeGreaterThan(0)
+  for (let i = 0; i < 200; i++) put(store, `/b/${i}`, i + 1)
+  expect(store.sync()).toBe(0)
+  write()
+  writeUntilTaken(file, store, leaf)
+  // Of all this only what was written there has arrived.
+  const left = volume(file.after((step, write) => step < settled || covers(write, leaf)))
+  const all = Array.from({ length: 200 }, (_, i) => i)
+  expect(all.map((i) => look(left.store, `/a/${i}`))).toEqual(all)
+  const found = all.map((i) => look(left.store, `/b/${i}`))
+  expect(found).toContain(-Errno.IO)
+  for (const [i, value] of found.entries()) expect([i, -Errno.IO]).toContain(value)
+})
+
+test.each([1, 3])(
+  "a new file after a gap gets no number that a file of the missing commits or of the later ones can have, without commit %i",
+  (missing) => {
+    const { file, flushOf } = sixCommits()
+    const left = file.after((step, write) => step !== flushOf[missing] || !isLog(write))
+    const numberOf = (store: SharedStore, path: string): number => {
+      const stat = newStat()
+      expect(store.stat(ROOT_INO, path, true, stat)).toBe(0)
+      return stat.ino
+    }
+    const last = numberOf(laterIn(left)!, "/f6")
+    for (let i = 1; i <= 3; i++) {
+      const { store } = volume(left)
+      save(store, `/g${i}`, i)
+      expect(numberOf(store, `/g${i}`)).toBeGreaterThan(last + 1000)
+      expect(numberOf(volume(left).store, `/g${i}`)).toBe(numberOf(store, `/g${i}`))
+    }
+  },
+)
+
+test("a segment that the lost log had chosen, but not used, does not mix the new log with it", () => {
+  const { file, flushOf } = sixCommits()
+  const left = file.after((step, write) => step !== flushOf[3] || !isLog(write))
+  const first = volume(left)
+  for (let i = 0; i < 3; i++) save(first.store, "/x", i)
+  const segments = new Set(first.disk.log.segments)
+  expect(segments.size).toBeGreaterThan(1)
+  const { disk } = volume(left)
+  expect(disk.loss?.later.groups.length).toBe(3)
+  expect(disk.log.segments.some((segment) => disk.loss!.later.segments.has(segment))).toBe(false)
+})

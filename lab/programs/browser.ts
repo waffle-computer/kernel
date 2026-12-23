@@ -10,12 +10,10 @@ import { type BootOptions, type Ran, type Script, Storage } from "./machine.ts"
 import { openSite, type System } from "./site.ts"
 
 const FOUR = { workers: 4, spread: "busy" }
-const PARK = { workers: 24, warm: 6, wait: "park" }
 const WAYS: Readonly<Record<string, BootOptions>> = {
   memory: { storage: Storage.MEMORY },
   opfs: { storage: Storage.OPFS },
   "busy-opfs": { storage: Storage.OPFS, ...FOUR },
-  "park-opfs": { storage: Storage.OPFS, ...PARK },
 }
 const [engine, system, way, out, shell, ids] = process.argv.slice(2) as [Engine, System, string, string, string?, string?]
 const answers = (await Bun.file(`${import.meta.dir}/expected.json`).json()) as Record<string, Answer>

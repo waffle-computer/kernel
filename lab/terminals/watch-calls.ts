@@ -1,6 +1,6 @@
 /** The system calls of `inotify`, as Linux has them, with one bit more: `IN_RECURSIVE` watches a whole tree. */
 import type { Seat } from "../abi/placement.ts"
-import { byteString, EBADF, EFAULT, EINVAL, ENOENT, FT_UNKNOWN, type Guest } from "../abi/wire.ts"
+import { EBADF, EFAULT, EINVAL, ENOENT, FT_UNKNOWN, type Guest } from "../abi/wire.ts"
 import type { CombinedCalls } from "../combined/calls.ts"
 import type { Files } from "../combined/files.ts"
 import type { Kernel } from "../combined/kernel/kernel.ts"
@@ -60,7 +60,7 @@ export function watchImports(seat: Seat<Task>, guest: Guest, calls: CombinedCall
         if (inotify === -EBADF) return inotify
         if ((mask & Bit.MASK_ADD && mask & Bit.MASK_CREATE) || inotify < 0) return -EINVAL
         if (!guest.holds(at >>> 0, length >>> 0)) return -EFAULT
-        const path = byteString(guest.bytes, at >>> 0, length >>> 0)
+        const path = guest.path(at, length)
         if (path.length === 0) return -ENOENT
         const dir = calls.base(seat.proc, AT_CWD, path)
         return files.waited(dir < 0 ? dir : files.withNames(() => kernel.update(() => watchPath(files, watches, inotify, dir, path, mask))))

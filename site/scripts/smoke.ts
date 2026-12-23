@@ -248,7 +248,7 @@ async function checkControls(page: Page, label: string) {
   await install.locator("button").click()
   assert.equal(
     await page.locator("body").getAttribute("data-clipboard"),
-    "bun add @waffle-os/runtime @waffle-os/base",
+    "bun add @waffle-os/runtime",
   )
   await page.locator("#panel-storage button").click()
   assert.equal(
@@ -365,7 +365,7 @@ async function checkContent(page: Page, label: string) {
     .filter({ has: page.getByText("@waffle-os/git-wasi", { exact: true }) })
   assert.equal(await git.locator(".license").textContent(), "GPL-2.0-only")
   assert.ok(await git.locator(".license").isVisible())
-  assert.match(await page.locator("#bom li").first().innerText(), /36 commands/)
+  assert.match(await page.locator("#bom li").first().innerText(), /38 commands/)
 }
 
 async function checkHome(browser: Browser, engine: string, viewport: Viewport) {

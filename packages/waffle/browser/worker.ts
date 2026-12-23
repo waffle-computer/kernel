@@ -1,9 +1,12 @@
+import { workerEntrypoints } from "./worker/image-lifetime.js"
+import type { HiddenWake } from "./worker/sleep/wake.js"
+import type { ContinuationCompletion, LiveBindings } from "./worker/continuation-types.js"
 import type { DiagnosticDeadline } from "../core/control/diagnostic.ts"
 import { terminalDiagnostic } from "../proc/owner/tty/codec.ts"
 import { deliverWorkerFailure } from "./worker/stderr.ts"
 import { reopenRoot } from "../core/wasi/constants.js"
 import { memoryPublisher } from "../proc/directory/memory-pages.js"
-import { preview1BootstrapExecutor, preview1Executor } from "./worker/preview1.js"
+import { preview1Executor } from "./worker/preview1.js"
 import {
   bindWorkerGuestInstance,
   createWorkerStdioWriters,
@@ -16,8 +19,6 @@ import { loadRelays } from "./worker/relays.js"
 import { imageSignalClaim, threadSpawnNamespace, withThreadSpawn } from "./worker/thread-entry.js"
 import {
   finishThreadImage as reportThreadImageFinished,
-  leaveExecWorkerIdle,
-  leaveWorkerIdle,
   settleThread,
 } from "./worker/thread-end.js"
 import { clearHeldGuest } from "./worker/held-guest.js"
@@ -41,7 +42,6 @@ import {
   bindingTargets,
   captureNetworkPort,
   captureOperations,
-  captureWorkerLaunch,
   createRaiseSigpipe,
   createWorkerTtyDevices,
   createWorkerWasi,
@@ -55,6 +55,7 @@ import {
   processBindingOptions,
   processPollWait,
   requestProcessObserver,
+  restoreRefusal,
   socketImporter,
   type WorkerDevices,
   workerSignalProbe,
@@ -139,7 +140,6 @@ import {
   isThreadedWorkerRequest,
   loadBootstrapModules,
   installSupervisedWaits,
-  takeLifetimeReady,
 } from "./worker/dependencies.js"
 
 import {
@@ -151,11 +151,10 @@ import {
   SetConstructor,
   rethrowStackExhaustion,
 } from "../proc/intrinsics.ts"
-import type { GuestOperationBinding, ObservedPreview1Bootstrap } from "./operations/protocol.js"
-import { claimBootstrap } from "../core/control/bootstrap-claim.ts"
+import type { GuestOperationBinding } from "./operations/protocol.js"
 
 import { awaitWorkerLifetime } from "../core/worker-exit-lock.js"
-import { WorkerMessageType } from "./worker/message-types.js"
+import { CompletionKind, WorkerMessageType } from "./worker/message-types.js"
 import {
   describeWorkerError,
   cleanupReport,
@@ -169,7 +168,7 @@ import {
 } from "./worker/completion.js"
 import {
   faultedResult,
-  ForkPausePoint,
+  type RestoreSource,
   RuntimeWorkerSignal,
   type HostProgramExecutor,
   type RuntimeWorkerHost,
@@ -210,69 +209,11 @@ function closeOptionalPort(port: MessagePort | undefined): void {
   if (port) closePort(port)
 }
 
-export { preloadImage, preloadMain, preloadThread } from "./worker/dependencies.js"
+export { preloadImage, preloadThread } from "./worker/dependencies.js"
 
-/** Instantiate one process using explicit capabilities; never creates a page runtime. */
-export function bootstrap<R extends RuntimeWorkerRequest>(
-  req: R,
-  executor: WorkerExecutor<R> | HostProgramExecutor<R>,
-  host: RuntimeWorkerHost = globalThis as unknown as RuntimeWorkerHost,
-  loads: WorkerBootstrapLoads = {},
-): Promise<void> {
-  return bootstrapWorker(req, executor, host, undefined, loads)
-}
+export const { bootstrap, bootstrapPreview1, bootstrapObservedPreview1 } =
+  workerEntrypoints(bootstrapAllocated)
 
-export async function bootstrapPreview1(request: RuntimeWorkerRequest): Promise<void> {
-  return bootstrap(request, await preview1BootstrapExecutor(request))
-}
-
-/** Internal entry point for the broker envelope. Executor requests never contain the binding. */
-export async function bootstrapObservedPreview1(
-  envelope: ObservedPreview1Bootstrap,
-): Promise<void> {
-  return bootstrapWorker(
-    envelope[0],
-    await preview1BootstrapExecutor(envelope[0]),
-    globalThis as unknown as RuntimeWorkerHost,
-    envelope[1],
-  )
-}
-
-async function bootstrapWorker<R extends RuntimeWorkerRequest>(
-  req: R,
-  executor: WorkerExecutor<R> | HostProgramExecutor<R>,
-  host: RuntimeWorkerHost,
-  operations?: GuestOperationBinding,
-  loads: WorkerBootstrapLoads = {},
-): Promise<void> {
-  // A Worker the broker already retired is being terminated: it must not report or enter.
-  if (!claimBootstrap(req.runtimeProcess)) return
-  const { request, devices, hooks, allocateShared, restoreAllocator } = captureWorkerLaunch(
-    req,
-    host,
-  )
-  let unwoundExecGeneration: number | undefined
-  try {
-    unwoundExecGeneration = await bootstrapAllocated(
-      request,
-      executor,
-      host,
-      hooks,
-      allocateShared,
-      operations,
-      loads,
-      devices,
-    )
-  } finally {
-    if (req.copyControl) observeWorkerWrites(undefined)
-    restoreAllocator()
-    devices.closeUnbound()
-  }
-  if (req.threadEntry) await leaveWorkerIdle(req.threadEntry.launch, host, hooks)
-  else if (unwoundExecGeneration !== undefined) {
-    await leaveExecWorkerIdle(unwoundExecGeneration, host, hooks)
-  }
-}
 function bindTerminalSignal(executor: {
   readonly terminalSignal?: (error: unknown) => number | undefined
 }): ((error: unknown) => number | undefined) | undefined {
@@ -289,12 +230,14 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   operations: GuestOperationBinding | undefined,
   loads: WorkerBootstrapLoads,
   devices: WorkerDevices,
+  wake: HiddenWake | undefined,
 ): Promise<number | undefined> {
   const restore = req.continuation?.restore
   const workerStarted = () =>
     postToHost({ type: WorkerMessageType.PHASE, name: "worker-start", duration: 0 })
   if (!restore) workerStarted()
-  const lifetimeReady = takeLifetimeReady(req.lifetime, postToHost)
+  const lifetimeReady = loads.named
+  let sleepCommitted = false
   let started = false
   let granted = false
   const recording = operations ? await captureOperations(operations) : undefined
@@ -306,7 +249,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   })
   const threaded = isThreadedWorkerRequest(req)
   // The relays load beside the rest of bootstrap and install before the first adoption.
-  const relays = loadRelays(fs, threaded)
+  const relays = loadRelays(fs, threaded || wake !== undefined)
   relays.catch(() => {})
   const background: (Promise<unknown> | undefined)[] = [lifetimeReady, relays]
   const { cancellation, notifications, startupCancelled, cancelStartup } = startupControl(
@@ -364,6 +307,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const checkFatal = () => {
     const retired = isRetired()
     const winner = observedOutcome()
+    if (wake?.hidden && winner) unwindRetired()
     if (winner?.kind === ProcessExitKind.SIGNALED) defaultSignal(winner.code)
     if (winner) throw new WasiExit(waitStatus(winner))
     if (retired) unwindRetired()
@@ -529,14 +473,17 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   let defaultTarget: ReturnType<typeof defaultDiagnosticTarget>
   let offerOutput: TerminalOutputWriter["tryWrite"] | undefined
   let pendingFinish: Promise<void> | undefined
-  const finish = (result: WorkerResult): void => {
-    if (done) return
+  const stopWorker = (): void => {
     done = true
     cpuClock?.stop()
     // Terminal output and descriptor teardown can still block after guest execution ends.
     if (req.copyControl) observeWorkerWrites(undefined)
     cancellation.abort()
     cancelStartup()
+  }
+  const finish = (result: WorkerResult): void => {
+    if (done) return
+    stopWorker()
     pendingFinish = finishOwned(result)
   }
   const finishingOutcome = (): ProcessExit | null => {
@@ -601,6 +548,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     }
   }
   const processTeardown = (): PosixTeardownMode => {
+    if (wake?.hidden || sleepCommitted) return { kind: PosixTeardownKind.SLEEP_DETACH }
     if (threaded || terminated) return { kind: PosixTeardownKind.THREADED_PROCESS }
     if (isThreadMember || hasSpawnedThread) return { kind: PosixTeardownKind.THREAD_MEMBER }
     return { kind: PosixTeardownKind.PROCESS_EXIT }
@@ -610,13 +558,14 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     attempt: (cleanup: () => void) => boolean,
   ) => {
     jobStop.clear()
+    const teardown = processTeardown()
     const descriptorsReleased = attempt(() => {
       if (!wasi) {
         const streams = ownedStreams(ownedStdio)
         closeDiscardedStdio(streams, new SetConstructor())
         return
       }
-      disposeProcessDescriptors(wasi, discardedStdio, processTeardown())
+      disposeProcessDescriptors(wasi, discardedStdio, teardown)
     })
     attempt(() => socketNetwork?.dispose())
     attempt(() => disposeKernelSockets(kernelSockets, releaseSocketLanePort))
@@ -629,7 +578,11 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     devices.dispose(settled?.kind === ProcessExitKind.SIGNALED, attempt)
     attempt(releaseNetworkPort)
     attempt(() => closeOptionalPort(req.processOwner?.kick))
-    const filesystemReleased = attempt(() => fs.dispose())
+    const filesystemReleased = attempt(() => {
+      // Closing the adapter also releases cached directory handles. Sleep keeps the table live.
+      if (teardown.kind === PosixTeardownKind.SLEEP_DETACH) return fs.client.close()
+      fs.dispose()
+    })
     wasi = null
     boundMemory = undefined
     process = undefined
@@ -646,6 +599,23 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
     clearHeldGuest()
     forgetHandlerError()
     return { descriptorsReleased, filesystemReleased }
+  }
+  // Neither a failed adoption nor a committed capture selects a logical exit.
+  const detachSleep = (): void => {
+    const { attempt, cleanupErrors } = cleanupReport(() => undefined)
+    attempt(stopWorker)
+    attempt(() => notifications?.dispose())
+    attempt(() => groupMember.dispose())
+    attempt(() => forkController?.dispose())
+    releaseWorkerResources(null, attempt)
+    runtimeProcess = null
+    if (cleanupErrors.length) throw new AggregateError(cleanupErrors, "sleep detach failed")
+    if (sleepCommitted) postToHost({ type: WorkerMessageType.SLEEP_EXITED })
+  }
+  const finishCommand = (completion: ContinuationCompletion): void => {
+    if (completion.kind === CompletionKind.EXIT) return finish({ code: completion.code ?? 0 })
+    sleepCommitted = true
+    detachSleep()
   }
   const publishCompletion = (
     result: WorkerResult,
@@ -822,7 +792,13 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
   const markTerminated = () => {
     terminated = true
   }
-  const finishError = (thrown: unknown): void =>
+  const finishError = (thrown: unknown): void => {
+    if (sleepCommitted) throw thrown
+    if (wake?.hidden) {
+      wake.poison(thrown)
+      detachSleep()
+      throw thrown
+    }
     finishWorkerError({
       error: endedBy(thrown),
       observer,
@@ -833,6 +809,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       },
       finish,
     })
+  }
   const onError = (event: WorkerTerminalEvent) =>
     handleWorkerTerminalEvent({
       event,
@@ -980,9 +957,22 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       isDone: () => done,
     })
   let continuation: import("./worker/continuation.js").CommandContinuation | undefined
+  const canSleep = () =>
+    !isThreadMember &&
+    !forkController?.inChildMode &&
+    !forkController?.hasPendingLanding &&
+    arbiter !== undefined &&
+    readArbiter(arbiter).kind === ArbiterState.RUNNING
+  const refusal = restoreRefusal(restore, postToHost)
   try {
     if (!restore) initializeObservation()
-    graphics = await prepareGraphics(req, () => boundMemory, checkActive)
+    wake?.validate(req)
+    graphics = await prepareGraphics(
+      req,
+      () => boundMemory,
+      checkActive,
+      (copy) => devices.share(copy),
+    )
     const modules = loadBootstrapModules(req, executor, loads, background)
     const runtime = modules.processModules ? await modules.processModules.client : null
     const setup = () => {
@@ -1080,6 +1070,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       runtime,
     )
     const waits = await modules.supervisedWaits
+    const sleep = await modules.sleep
     const installRelays = await relays.catch((error: unknown) => {
       // A hidden restore must fail before READY. Ordinary startup reports failure at
       // installation, after WASI has taken ownership of the launch descriptors.
@@ -1244,6 +1235,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         cpuClock: () => cpuClock,
       })
       defaultTarget = defaultDiagnosticTarget(wasi.descriptors, stdio)
+      wake?.restoreDescriptions(wasi)
       installRelays(
         wasi.descriptors,
         relayedPipeWait(runtimeState, allocateShared, checkActive, workerInterrupted, threaded),
@@ -1353,7 +1345,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         // The spawn bindings are the main image's: a thread image finds them in the kernel table,
         // and installing them again would replace the descriptors its siblings hold.
         if (req.threadEntry) secondaryTask = new SecondaryTask(runtimeProcess.pid)
-        else runtimeProcess.installBindings()
+        else if (!wake) runtimeProcess.installBindings()
         const inherited = req.threadEntry ?? restore?.snapshot
         if (inherited) inheritNamespace(wasi, inherited.rooted)
         startStep(memorySampler, "bindings-installed")
@@ -1364,6 +1356,9 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           checkActive,
         })
         process = new ProcessABI({
+          wasi,
+          sleep: continuation?.sleep,
+          sleepImports: sleep?.createSleepImports,
           reopenRoot: () => reopenRoot(wasi!.state),
           memory: () => {
             checkActive()
@@ -1413,59 +1408,69 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
         startClock,
         secondaryTask,
         snapshotInherited: () => {
-          inherited = wasi!.descriptors.inheritable()
+          inherited = wake ? wake.rebind(fs, wasi!) : wasi!.descriptors.inheritable()
         },
       }
     }
     if (modules.continuation) {
       const { CommandContinuation } = await modules.continuation
-      continuation = new CommandContinuation(req, postToHost)
+      continuation = new CommandContinuation(req, postToHost, sleep?.WorkerSleep)
     }
-    if (restore) {
+    const resume = async (restore: RestoreSource) => {
       if (!continuation) throw new ExecutableFormatError("restore requires a prepared command")
-      const [{ restoreCommand }, libcProfile] = await Promise.all([
+      const [{ restoreImage }, libcProfile] = await Promise.all([
         modules.restore!,
         modules.libcProfile,
       ])
       const command = continuation
-      const code = await restoreCommand(command, restore, (instance, checkControl) => {
-        const checkActivation = () => {
-          checkControl()
-          checkActive()
-        }
-        granted = true
-        initializeObservation()
-        workerStarted()
-        const state = setup()
-        command.pause(ForkPausePoint.AFTER_GRANT, restore.snapshot.id, checkActivation)
-        checkControl()
-        if (!permit.await(state.runtimeState, checkFatal)) return command.activationFailed()
-        checkActivation()
-        alignGuestClock(fs, checkFatal)
-        const binding = bind(state)
-        if (!binding) return command.activationFailed()
-        if (wasi!.needsFilesystemExtension(req.module))
-          libcProfile?.installLibcProfile(wasi!, restore.snapshot.rooted)
-        binding.snapshotInherited()
-        const imports = prepareGuestImports(
-          preview1Executor,
-          binding.bindingsContext,
-          binding.bindMemory,
-        )
-        if (!imports) return command.activationFailed()
-        bindGuestInstance(instance, state.context, binding.bindMemory, perfNow())
-        signalDispatcher!.enterCritical()
-        checkActivation()
-        binding.enter()
-        command.bind(instance, {
-          wasi: wasi!,
-          client: runtimeProcess!,
-          dispatcher: signalDispatcher!,
-          imports,
-          checkActive,
-        })
+      refusal.begin()
+      const completion = await restoreImage(command, restore, {
+        wake,
+        checkActive,
+        setup: () => {
+          initializeObservation()
+          workerStarted()
+          return setup()
+        },
+        awaitPermit: ({ runtimeState }) => permit.await(runtimeState, checkFatal),
+        granted: () => {
+          granted = true
+        },
+        adopted: () => {
+          permit.adoptWake()
+          granted = true
+          started = true
+        },
+        bind: (instance, state) => {
+          alignGuestClock(fs, checkFatal)
+          const binding = bind(state)
+          if (!binding) return command.activationFailed()
+          if (wasi!.needsFilesystemExtension(req.module))
+            libcProfile?.installLibcProfile(wasi!, restore.snapshot.rooted)
+          binding.snapshotInherited()
+          const imports = prepareGuestImports(
+            preview1Executor,
+            binding.bindingsContext,
+            binding.bindMemory,
+          )
+          if (!imports) return command.activationFailed()
+          bindGuestInstance(instance, state.context, binding.bindMemory, perfNow())
+          const live: LiveBindings = {
+            wasi: wasi!,
+            client: runtimeProcess!,
+            dispatcher: signalDispatcher!,
+            imports,
+            checkActive,
+            canSleep,
+            startWakeClock: binding.startClock,
+          }
+          return { live, enter: binding.enter }
+        },
       })
-      if (code !== undefined) finish({ code: code ?? 0 })
+      if (completion) finishCommand(completion)
+    }
+    if (restore) {
+      await resume(restore)
     } else {
       const startCommand = async () => {
         const { context, runtimeState } = initial!
@@ -1525,6 +1530,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           dispatcher: signalDispatcher!,
           imports: instanceImports,
           checkActive,
+          canSleep,
         })
         await runWorkerGuest({
           req,
@@ -1535,6 +1541,7 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
           enter,
           launchGuest: () => launchGuest(executor, executionContext, instance, enter),
           finish,
+          finishCommand,
           postToHost,
           checkActive,
           checkFatal,
@@ -1545,7 +1552,9 @@ async function bootstrapAllocated<R extends RuntimeWorkerRequest>(
       await startCommand()
     }
   } catch (error) {
-    finishError(continuation?.failure(error) ?? error)
+    const failure = continuation?.failure(error) ?? error
+    refusal.refuse(failure)
+    finishError(failure)
   } finally {
     try {
       await pendingFinish

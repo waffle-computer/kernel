@@ -272,13 +272,13 @@ export interface ViewPortRevoke {
  * The kernel Worker's exit lock (exit-lock.ts): `holdExitLock` is answered with an `exit-lock`
  * notification once the Worker holds `name` for its life; `releaseExitLock` lets it go when the
  * page disposes a Worker it keeps. Both name the lock, as every reply does, so a page sharing a
- * Worker with an earlier client acts only on its own lock.
+ * Worker with an earlier client acts only on its own lock. `mountsDisk` is as in `HoldKernelLifetime`.
  */
 /** The loss the page reports when the kernel Worker's exit lock is gone: exited or taken. */
 export const KERNEL_EXITED = "VFS Kernel Worker exited"
 
 export type KernelExitLockMessage =
-  | { readonly type: "holdExitLock"; readonly name: string }
+  | { readonly type: "holdExitLock"; readonly name: string; readonly mountsDisk: boolean }
   | { readonly type: "releaseExitLock"; readonly name: string }
 
 export interface SocketInstallSpec {
@@ -380,6 +380,9 @@ export const KernelRequestType = objectFreeze({
   INIT: "init",
   ADMIT_LANE: "admitLane",
   ATTACH_LANE: "attachLane",
+  DETACH_SLEEP_CONTEXT: "detachSleepContext",
+  ATTACH_WAKE_LANE: "attachWakeLane",
+  ROLLBACK_WAKE_LANE: "rollbackWakeLane",
   INIT_PROCESS_CWD: "initProcessCwd",
   COMMIT_PROCESS_CWD: "commitProcessCwd",
   ROLLBACK_PROCESS_CWD: "rollbackProcessCwd",
@@ -523,7 +526,37 @@ export interface SocketTransferBridge {
   closeTransferHandle(params: string): Promise<void>
 }
 
+export interface WakeLaneKey {
+  readonly contextKey: ContextKey
+  readonly expectedIncarnation: bigint
+  readonly wakeEpoch: number
+  readonly laneId: number
+}
+
+export interface WakeLaneRequest extends WakeLaneKey {
+  readonly sab: SharedArrayBuffer
+  readonly slotTable: SharedArrayBuffer
+  readonly doorbellPort: MessagePort
+  readonly park?: SharedArrayBuffer | undefined
+  readonly rootPid?: number | undefined
+  readonly generation: number
+}
+
 export type KernelWorkerRequest =
+  | {
+      readonly id: number
+      readonly type: typeof KernelRequestType.DETACH_SLEEP_CONTEXT
+      readonly contextKey: ContextKey
+      readonly laneId: number
+    }
+  | (WakeLaneRequest & {
+      readonly id: number
+      readonly type: typeof KernelRequestType.ATTACH_WAKE_LANE
+    })
+  | (WakeLaneKey & {
+      readonly id: number
+      readonly type: typeof KernelRequestType.ROLLBACK_WAKE_LANE
+    })
   | {
       readonly type: typeof KernelRequestType.RETAIN_TRANSFER_FILE
       readonly id: number

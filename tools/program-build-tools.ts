@@ -21,6 +21,7 @@ import {
   optimizeProgram,
   resolveOptimizerTimeout,
   verifyCommandTables,
+  type ProgramOptimizationLevel,
 } from "./program-optimize.ts"
 import {
   CWD_ROUTE_IMPORT,
@@ -90,6 +91,7 @@ export {
   programOptimizer,
   programOptimizationEnvironment,
   programOptimizationFlags,
+  ProgramOptimizationLevel,
   programOptimizationPolicy,
 } from "./program-optimize.ts"
 export {
@@ -160,6 +162,11 @@ export interface WasiBuildOptions {
   readonly forkProfile?: boolean | typeof ForkProfileMode.Continuation
   /** Link Waffle's opt-in POSIX sockets object (`waffle-sockets.o`) over `runtime_net`. */
   readonly sockets?: boolean
+  /**
+   * Link `waffle-idle-sleep.o`, which lets a shell give up its Worker while it waits for terminal
+   * input. The program must also call `fork`: verification expects the continuation fork imports.
+   */
+  readonly idleSleep?: boolean
   readonly locks?: boolean
   /** C++ exceptions default to enabled for C++ recipes. */
   readonly exceptions?: boolean
@@ -289,6 +296,10 @@ function commandFlags(
   }
   if (options.forkProfile === ForkProfileMode.Continuation)
     cFlags.push("-D_WAFFLE_CONTINUATION_FORK")
+  assert.ok(
+    !options.idleSleep || (!threaded && options.forkProfile === ForkProfileMode.Continuation),
+    "Idle sleep needs the continuation fork profile on an unthreaded target",
+  )
   // Keep the name section until verification. Clang otherwise runs wasm-opt from PATH.
   const cLinkFlags = objects.concat(wasiSjljLinkFlags, "--no-wasm-opt")
   // Section GC can discard the spawn import even when the archive member was extracted.
@@ -341,10 +352,12 @@ export function wasiBuildConfiguration(recipe: WasiBuildRecipe, options: WasiBui
       ? "waffle-continuation-fork.o"
       : "waffle-fork.o"
   const forkObject = resolve(sysroot, "lib", target, forkLibrary)
+  const idleSleepObject = resolve(sysroot, "lib", target, "waffle-idle-sleep.o")
   const socketsObject = resolve(sysroot, "lib", target, "waffle-sockets.o")
   const locksObject = resolve(sysroot, "lib", target, "waffle-locks.o")
   const objects = (options.profile || options.forkProfile ? [processObject] : [])
     .concat(options.forkProfile ? [forkObject] : [])
+    .concat(options.idleSleep ? [idleSleepObject] : [])
     .concat(options.sockets ? [socketsObject] : [])
     .concat(options.locks ? [locksObject] : [])
   const rustflags = [
@@ -377,6 +390,7 @@ export function wasiBuildConfiguration(recipe: WasiBuildRecipe, options: WasiBui
     linker,
     processObject,
     forkObject,
+    idleSleepObject,
     socketsObject,
     locksObject,
     cpp,
@@ -857,6 +871,8 @@ export function validatePreparedProgram(
 export interface StageProgramOptions {
   readonly optimizerExecutable?: string
   readonly optimizerTimeoutMs?: number
+  /** The level `wasm-opt` runs at for this program. `ProgramOptimizationLevel.Size` when omitted. */
+  readonly optimizationLevel?: ProgramOptimizationLevel
   /** Omit generated TypeScript reference modules for JSON-only publications when false. */
   readonly emitReferences?: boolean
   /** Also publish `<name>-symbols.json` and, by default, its TypeScript reference. */
@@ -926,6 +942,7 @@ export function stageProgram(
         source,
         destination: candidate,
         producerReceipt,
+        level: options.optimizationLevel,
         ...(continuation || verification.profile === VerificationMode.Shared
           ? { verifyInput: verify }
           : {}),

@@ -175,6 +175,8 @@ export interface CallDeadline {
   readonly callId: number
   readonly timed: boolean
   readonly deadline: number
+  /** An earlier frame of the call returned bytes. */
+  moved?: boolean
 }
 
 export interface ReplySpec {
@@ -219,10 +221,16 @@ export function isEndpointTerminal(ep: KernelSocketEndpoint): boolean {
 /**
  * A drained stream's read: a pending error once, then end of file. Linux's tcp_recvmsg reports a
  * received FIN before the error, which stays pending; a Unix stream read reports the error first.
+ * A read that `moved` some bytes returns their count: tcp_recvmsg leaves the error for the next
+ * call, and unix_stream_read_generic takes it unreported.
  */
-export function recvTerminalReply(ep: KernelSocketEndpoint, eofStopAfter: number): ReplySpec {
-  const finFirst = ep.peerEnded && ep.domain !== NetDomain.UNIX
-  if (!finFirst && ep.peekSoError() !== 0) return doneReply(ep.takeSoError())
+export function recvTerminalReply(
+  ep: KernelSocketEndpoint,
+  eofStopAfter: number,
+  moved = false,
+): ReplySpec {
+  const keepsError = ep.domain !== NetDomain.UNIX && (ep.peerEnded || moved)
+  if (!keepsError && ep.peekSoError() !== 0) return doneReply(ep.takeSoError())
   return doneReply(0, 0, eofStopAfter)
 }
 

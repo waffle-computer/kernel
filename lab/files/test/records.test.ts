@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test"
-import { contentsLeft } from "../src/shared/index.ts"
+import { contentsLeft } from "../../../packages/waffle/store/disk/index.ts"
 import { NO_CUT } from "../src/shared/layout.ts"
 import { PlacedRun, Record, Words } from "../src/shared/records.ts"
 

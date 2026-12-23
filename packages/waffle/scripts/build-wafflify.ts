@@ -13,9 +13,13 @@ import {
 
 const target = "wasm32-unknown-unknown"
 const stamp = join("interrupt", WAFFLIFY_ASSETS.inputHash)
-const builds: readonly { readonly module: string; readonly features: readonly string[] }[] = [
-  { module: WAFFLIFY_ASSETS.companion, features: [] },
-  { module: WAFFLIFY_ASSETS.prepare, features: ["--features", "prepare"] },
+const builds: readonly { readonly module: string; readonly options: readonly string[] }[] = [
+  // Pages download this one. One codegen unit makes it smaller without slowing the first fork.
+  {
+    module: WAFFLIFY_ASSETS.companion,
+    options: ["--config", "profile.release.codegen-units=1"],
+  },
+  { module: WAFFLIFY_ASSETS.prepare, options: ["--features", "prepare"] },
 ]
 
 function inputHash(root: string): string {
@@ -47,8 +51,8 @@ function inputHash(root: string): string {
   return hash.digest("hex")
 }
 
-/** Builds share dependencies and one output path, so copy each module out before the next build. */
-function compile(repository: string, features: readonly string[]): string {
+/** Builds share one output path, so copy each module out before the next build. */
+function compile(repository: string, options: readonly string[]): string {
   const cwd = join(repository, "crates")
   const output = resolve(cwd, process.env.CARGO_TARGET_DIR ?? "target")
   try {
@@ -64,7 +68,7 @@ function compile(repository: string, features: readonly string[]): string {
         target,
         "--target-dir",
         output,
-        ...features,
+        ...options,
         "--",
         "-C",
         "link-arg=--import-memory",
@@ -98,8 +102,8 @@ export function buildWafflify(root: string, prebuilt: boolean): void {
   } catch (error) {
     if (prebuilt) throw error
   }
-  for (const { module, features } of builds)
-    copyFileSync(compile(repository, features), join(root, "interrupt", module))
+  for (const { module, options } of builds)
+    copyFileSync(compile(repository, options), join(root, "interrupt", module))
   writeFileSync(join(root, "interrupt", WAFFLIFY_ASSETS.checksums), wafflifyChecksums(root))
   verifyWafflify(root)
   writeFileSync(input, digest)

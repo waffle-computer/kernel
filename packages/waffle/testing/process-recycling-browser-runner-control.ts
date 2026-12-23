@@ -5,6 +5,7 @@ import {
   type GroupExitRound,
   type Signalled,
 } from "./browser-processes.js"
+import { EXITING_MS, KILL_CONFIRM_MS } from "./process-exit.js"
 
 type ResourceCloseEvent =
   | { kind: "started"; resource: { close(): Promise<void> } }
@@ -21,8 +22,6 @@ export type BrowserResourceOwner = {
   stopping?: Promise<void>
 }
 
-/** How long a SIGKILLed browser's processes get to disappear before teardown fails. */
-const KILL_CONFIRM_MS = 5000
 /**
  * How long the processes left in a browser's group after its leader exited get to exit on their
  * own before teardown fails. They cannot be proven to be the browser's, so they are never
@@ -30,12 +29,6 @@ const KILL_CONFIRM_MS = 5000
  * leader by several seconds.
  */
 const ORPHAN_EXIT_MS = 15_000
-/**
- * How long, from the start of the wait, processes already in exit get to finish when the grace
- * ends. A WebKit helper writing a core dump has outlived the grace in CI. A caller's `deadline`,
- * such as the lifecycle's cleanup fence, caps it; a process still in exit then fails teardown.
- */
-const ORPHAN_EXITING_MS = 40_000
 /** How often the orphaned processes are read while teardown waits for them. */
 const ORPHAN_POLL_MS = 100
 
@@ -174,28 +167,47 @@ async function killStragglers(
   }
 }
 
-/** Fails teardown with the processes SIGKILL did not end and what they were doing. */
+/** Fails teardown with the processes left after SIGKILL and what they were doing. */
 async function outlivedKill(
   processes: BrowserProcessTree,
   left: readonly number[],
-  unsettled: Error,
-  signal: AbortSignal | undefined,
+  { outcome, unsettled, signal }: { outcome: string; unsettled: Error; signal?: AbortSignal },
 ): Promise<never> {
   const listing = await processListing(processes, left, signal)
-  throw new Error(`Process browser processes outlived SIGKILL: ${left.join(", ")}\n${listing}`, {
+  throw new Error(`Process browser processes ${outcome}: ${left.join(", ")}\n${listing}`, {
     cause: unsettled,
   })
 }
 
-/** Waits for every signalled process, and anything else left in the group, to disappear. */
+/**
+ * Waits for every signalled process, and anything else left in the group, to disappear. Past
+ * `killMs` a process still running fails teardown, while one already in exit, which SIGKILL did
+ * stop, gets until `exitingMs` from the start of the wait, capped by `deadline`.
+ */
 async function confirmKilled(
   processes: BrowserProcessTree,
   first: Signalled,
   unsettled: Error,
-  signal?: AbortSignal,
+  wait: ExitWait,
 ): Promise<readonly number[]> {
+  const { killMs = KILL_CONFIRM_MS, exitingMs = EXITING_MS, signal } = wait
   const rounds = [first]
-  const deadline = performance.now() + KILL_CONFIRM_MS
+  const started = performance.now()
+  const exitEnd = () => Math.min(started + exitingMs, wait.deadline ?? Infinity)
+  let extended = false
+  const checkOverdue = async (left: readonly number[]): Promise<void> => {
+    if (performance.now() < started + killMs) return
+    if (!(await allInExit(processes, left, exitEnd(), signal))) {
+      const late = performance.now() >= exitEnd()
+      const outcome = late ? "did not finish exiting after SIGKILL" : "outlived SIGKILL"
+      return outlivedKill(processes, left, { outcome, unsettled, signal })
+    }
+    if (extended) return
+    extended = true
+    console.error(
+      `Process browser processes ${left.join(", ")} are already exiting ${killMs} ms after SIGKILL; waiting until ${Math.round(exitEnd() - started)} ms`,
+    )
+  }
   const remaining = () =>
     readBounded(
       async () => (await Promise.all(rounds.map((round) => round.remaining()))).flat(),
@@ -204,8 +216,7 @@ async function confirmKilled(
     )
   try {
     for (let left = await remaining(); left.length; left = await remaining()) {
-      if (performance.now() >= deadline)
-        return await outlivedKill(processes, left, unsettled, signal)
+      await checkOverdue(left)
       await Bun.sleep(25)
       const round = await killStragglers(processes, unsettled)
       const signalled = new Set(rounds.flatMap((held) => held.pids))
@@ -225,13 +236,15 @@ async function confirmKilled(
  * the browser's, a read of them that does not finish, a failed signal and a process that
  * outlives SIGKILL still fail teardown.
  */
-/** How teardown waits for the processes left in a browser's group after its leader exited. */
-export type OrphanWait = {
-  /** How long they get to exit on their own; `ORPHAN_EXIT_MS` by default. */
+/** How teardown waits for a browser's processes to exit, once killed or left by their leader. */
+export type ExitWait = {
+  /** How long orphans get to exit on their own; `ORPHAN_EXIT_MS` by default. */
   readonly graceMs?: number
+  /** How long SIGKILLed processes get to stop running; `KILL_CONFIRM_MS` by default. */
+  readonly killMs?: number
   /**
-   * How long, from the start of the wait, they get when every one left at the end of the grace
-   * is already in exit; `ORPHAN_EXITING_MS` by default.
+   * How long, from the start of the wait, processes get when every one left at the end of
+   * `graceMs` or `killMs` is already in exit; `EXITING_MS` by default.
    */
   readonly exitingMs?: number
   /**
@@ -244,10 +257,10 @@ export type OrphanWait = {
 }
 
 /** `wait`, reading its deadline from `deadline()` each time the wait checks it. */
-export function fencedOrphanWait(
+export function fencedExitWait(
   deadline: () => number,
-  wait: Omit<OrphanWait, "deadline"> = {},
-): OrphanWait {
+  wait: Omit<ExitWait, "deadline"> = {},
+): ExitWait {
   return {
     ...wait,
     get deadline() {
@@ -350,9 +363,9 @@ async function awaitOrphans(
   processes: BrowserProcessTree,
   unproven: UnprovenGroupError,
   unsettled: Error,
-  wait: OrphanWait,
+  wait: ExitWait,
 ): Promise<void> {
-  const { graceMs = ORPHAN_EXIT_MS, exitingMs = ORPHAN_EXITING_MS, signal } = wait
+  const { graceMs = ORPHAN_EXIT_MS, exitingMs = EXITING_MS, signal } = wait
   const started = performance.now()
   const fence = () => wait.deadline ?? Infinity
   const graceEnd = () => Math.min(started + graceMs, fence())
@@ -427,7 +440,7 @@ function failureText(failure: unknown): string {
 async function killUnsettledBrowser(
   processes: BrowserProcessTree | undefined,
   unsettled: Error,
-  orphans: OrphanWait,
+  wait: ExitWait,
 ): Promise<void> {
   if (processes?.recordError !== undefined)
     console.error(
@@ -441,8 +454,8 @@ async function killUnsettledBrowser(
   }
   console.error(`${unsettled.message}; its processes:\n${await processListing(processes, members)}`)
   const first = await killBrowser(processes, unsettled)
-  if (first instanceof UnprovenGroupError) return awaitOrphans(processes, first, unsettled, orphans)
-  const killed = await confirmKilled(processes, first, unsettled, orphans.signal)
+  if (first instanceof UnprovenGroupError) return awaitOrphans(processes, first, unsettled, wait)
+  const killed = await confirmKilled(processes, first, unsettled, wait)
   const stopped = killed.length ? killed.join(", ") : "nothing; they exited during the listing"
   console.error(`Process browser resource closure recovered: SIGKILL stopped ${stopped}`)
 }
@@ -478,7 +491,7 @@ export function stopBrowserResource<T extends BrowserResourceOwner>(
   owners: Set<T>,
   owner: T,
   timeoutMs = 10_000,
-  orphans: OrphanWait = {},
+  wait: ExitWait = {},
 ): Promise<void> {
   return (owner.stopping ??= (async () => {
     const deadline = performance.now() + timeoutMs
@@ -502,7 +515,7 @@ export function stopBrowserResource<T extends BrowserResourceOwner>(
     await killUnsettledBrowser(
       owner.processes,
       new Error("Process browser resource closure did not settle during teardown"),
-      orphans,
+      wait,
     )
     owner.stopped = true
     owners.delete(owner)
@@ -514,23 +527,18 @@ export function stopBrowserResource<T extends BrowserResourceOwner>(
 export async function closeBrowserResources<
   C extends BrowserResourceOwner,
   B extends BrowserResourceOwner,
->(
-  contexts: Set<C>,
-  browsers: Set<B>,
-  timeoutMs = 10_000,
-  orphans: OrphanWait = {},
-): Promise<unknown[]> {
+>(contexts: Set<C>, browsers: Set<B>, timeoutMs = 10_000, wait: ExitWait = {}): Promise<unknown[]> {
   const errors: unknown[] = []
   for (const owner of contexts) {
     try {
-      await stopBrowserResource(contexts, owner, timeoutMs, orphans)
+      await stopBrowserResource(contexts, owner, timeoutMs, wait)
     } catch (error) {
       errors.push(error)
     }
   }
   for (const owner of browsers) {
     try {
-      await stopBrowserResource(browsers, owner, timeoutMs, orphans)
+      await stopBrowserResource(browsers, owner, timeoutMs, wait)
     } catch (error) {
       errors.push(error)
     }

@@ -280,6 +280,12 @@ const { calls, kernel } = host
   results["a file of a program stays that program when the page has others, and is none that the page does not have"] = before === "cat,cat,execs,execs" && after === `cat,cat,nobody's,${-Errno.NOENT}`
   results["and a program that comes back is there again"] = names() === before
 
+  // As after a release with main's kernel, which brings a program's contents into the volume when it first runs.
+  await sh(host, "cp /usr/bin/dash /tmp/my-dash")
+  const started = await sh(host, "echo from it", { argv: ["/tmp/my-dash", "-c", "echo from it"] }).catch((error: unknown) => ({ out: String(error) }))
+  results["the first program may have its contents in the volume"] = started.out === "from it\n" && programAt("/tmp/my-dash") === "its own"
+  files.unlink(ROOT_INO, "/tmp/my-dash")
+
   files.imageFile("/tmp/elsewhere", new Int32Array(SOURCE_WORDS).fill(7), 100)
   const read = await sh(host, "ls /tmp/elsewhere; cat /tmp/elsewhere; echo $?; echo more >>/tmp/elsewhere; echo $?; /tmp/elsewhere; echo $?")
   results["what the page does not know cannot be read, added to or run"] = read.out === "/tmp/elsewhere\n1\n2\n126\n" && read.err.includes("I/O error")

@@ -18,13 +18,15 @@
 use crate::abi;
 use crate::admit::{Admission, Profile, Rejection, Rule, Side};
 use crate::closure::{Closure, Refinement};
-use crate::emit::{self, Copies, Remap, Rewind};
+use crate::emit::{self, Copies, Rewind};
 use crate::functions::FunctionMap;
 use crate::hints::{self, BRANCH_HINT_SECTION, FunctionHints};
 use crate::interrupt::{Growth, InterruptOptions};
 use crate::ir;
 use crate::liveness::SolveBudget;
 use crate::module::{self, Module, ScanError};
+use crate::order::sort_by_key;
+use crate::reencode::Remap;
 use crate::rewind_map::{
     ClosureEntry, ClosureKind, GuestTable, LayoutEntry, NumericType, RewindMapDraft, TypeAccessors,
 };
@@ -329,11 +331,8 @@ impl Sizing {
 /// What the pass reads from the input besides [`Module`].
 #[derive(Default)]
 struct Facts<'a> {
-    imported_globals: u32,
     /// Imported and defined tables: the copies table comes after them.
     tables: u32,
-    /// Defined mutable numeric globals: the globals image, in index order.
-    saved_globals: Vec<(u32, ValType)>,
     /// Function types the pass may reuse: singleton, final, without a supertype.
     plain_types: Vec<(u32, Vec<ValType>, Vec<ValType>)>,
     module_name: Option<&'a str>,
@@ -348,8 +347,7 @@ fn facts(bytes: &[u8]) -> Result<Facts<'_>, TransformError> {
             Payload::ImportSection(reader) => import_facts(reader, &mut facts)?,
             Payload::TypeSection(reader) => type_facts(reader, &mut facts)?,
             Payload::TableSection(reader) => facts.tables += reader.count(),
-            Payload::GlobalSection(reader) => global_facts(reader, &mut facts)?,
-            Payload::CustomSection(reader) if reader.name() == "name" => {
+            Payload::CustomSection(reader) if reader.name() == abi::NAME_SECTION => {
                 let names = wasmparser::NameSectionReader::new(wasmparser::BinaryReader::new(
                     reader.data(),
                     reader.data_offset(),
@@ -362,30 +360,14 @@ fn facts(bytes: &[u8]) -> Result<Facts<'_>, TransformError> {
     Ok(facts)
 }
 
-/// Counts imported globals and tables: defined ones are numbered after them.
+/// Imported tables precede the defined ones.
 fn import_facts(
     reader: wasmparser::ImportSectionReader<'_>,
     facts: &mut Facts<'_>,
 ) -> Result<(), TransformError> {
     for import in reader.into_imports() {
-        match import?.ty {
-            TypeRef::Global(_) => facts.imported_globals += 1,
-            TypeRef::Table(_) => facts.tables += 1,
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-/// The globals image: defined mutable numeric globals, in index order.
-fn global_facts(
-    reader: wasmparser::GlobalSectionReader<'_>,
-    facts: &mut Facts<'_>,
-) -> Result<(), TransformError> {
-    for (index, global) in (facts.imported_globals..).zip(reader) {
-        let ty = global?.ty;
-        if ty.mutable && !crate::admit::is_reference(ty.content_type) {
-            facts.saved_globals.push((index, ty.content_type));
+        if matches!(import?.ty, TypeRef::Table(_)) {
+            facts.tables += 1;
         }
     }
     Ok(())
@@ -476,6 +458,10 @@ impl AccessorPlan {
         ] {
             i32_group.get_globals.push(global);
             i32_group.set_globals.push(global);
+        }
+        if let Some(pair) = module.capture {
+            i32_group.get_globals.extend(pair.indices());
+            i32_group.set_globals.extend(pair.indices());
         }
         let mut next = base;
         for kind in NumericType::ALL {
@@ -910,7 +896,7 @@ fn emit_code(
         (&mut copy_hints, &mut sized),
         &mut stats,
     );
-    copy_hints.sort_by_key(|(index, _)| *index);
+    sort_by_key(&mut copy_hints, |(index, _)| u64::from(*index));
     for (index, function_hints) in copy_hints {
         push_hints(&mut hints, index, function_hints);
     }
@@ -1106,11 +1092,16 @@ fn copies_of(module: &Module<'_>, closure: &Closure, table: u32) -> Copies {
         .enumerate()
         .map(|(ordinal, function)| (function, ordinal as u32))
         .collect();
-    Copies { ordinal, table }
+    Copies {
+        ordinal,
+        table,
+        capture: module.capture,
+    }
 }
 
 /// The generated functions, in index order, with their type indices.
 struct Generated {
+    prepare_sleep: Option<u32>,
     types: Vec<u32>,
     /// Encoded bodies.
     bodies: Vec<Vec<u8>>,
@@ -1171,17 +1162,18 @@ fn generate(
     accessors: &AccessorPlan,
     eager_copies: &[EagerCopy],
     resumes: Vec<Typed<Vec<u8>>>,
-    saved_globals: &[(u32, ValType)],
+    globals_image: &[ValType],
     stats: &mut TransformStats,
 ) -> Result<Generated, RuntimeError> {
     use ValType::I32;
     let mut generated = Generated {
+        prepare_sleep: None,
         types: Vec::new(),
         bodies: Vec::new(),
     };
-    let image: Vec<ValType> = saved_globals.iter().map(|(_, ty)| *ty).collect();
+    let saved_globals = &module.saved_globals;
     // Every layout exists by now, so the chunk class covers every record.
-    let largest = shared.largest_record(&image)?;
+    let largest = shared.largest_record(globals_image)?;
     let fixed = [
         (
             shared.types.index(&[I32, I32], &[I32])?,
@@ -1259,6 +1251,13 @@ fn generate(
     }
     for (ty, body) in resumes {
         generated.push_encoded(ty, body);
+    }
+    if let Some(pair) = module.capture {
+        generated.prepare_sleep = Some(shared.functions.leaf + generated.bodies.len() as u32);
+        let ty = shared.types.index(&[I32; 3], &[I32])?;
+        let body =
+            runtime::prepare_sleep(pair.need, pair.frames, largest, stats.globals_image_bytes);
+        stats.runtime_bytes += generated.push(ty, body);
     }
     Ok(generated)
 }
@@ -1370,10 +1369,10 @@ fn transform_before_with_budget(
     }
     let accessors = AccessorPlan::build(&module, &globals, functions.accessors_base);
     functions = functions.with_accessors(accessors.count);
-    // The output's last global is the pass's ABI revision.
     let growth = instrumentation.map_or(Growth::default(), |options| {
         let imported = module.imported_functions() - DROPPED_IMPORTS;
-        Growth::of(options, globals.abi + 1, imported)
+        let count = module.capture.map_or(globals.abi, |pair| pair.frames) + 1;
+        Growth::of(options, count, imported)
     });
     let types = TypeTable::new(module.type_count, facts.plain_types.iter().cloned())?;
     let mut shared = Shared::new(levers, globals, functions, types);
@@ -1398,7 +1397,7 @@ fn transform_before_with_budget(
             solve_work,
         },
     )?;
-    let globals_image: Vec<ValType> = facts.saved_globals.iter().map(|(_, ty)| *ty).collect();
+    let globals_image: Vec<ValType> = emit::types_of(&module.saved_globals);
     let image_bytes = runtime::record_bytes(&globals_image)?;
     let globals_payload_bytes = runtime::payload_bytes(&globals_image)?;
     let (Some(root), true) = (module.root, admission.is_admitted()) else {
@@ -1433,7 +1432,7 @@ fn transform_before_with_budget(
         &accessors,
         &code.eager_copies,
         core::mem::take(&mut code.placed.bodies),
-        &facts.saved_globals,
+        &globals_image,
         &mut code.stats,
     )?;
     for body in &generated.bodies {
@@ -1508,7 +1507,7 @@ fn transform_before_with_budget(
         arena_global: globals.arena,
         abi_global: globals.abi,
         globals_payload_bytes,
-        saved_globals: facts.saved_globals.clone(),
+        saved_globals: core::mem::take(&mut module.saved_globals),
         accessors: accessors.groups,
         leaf_fidx: functions.leaf,
         root_wrapper_fidx: functions.root,
@@ -1914,6 +1913,11 @@ impl Writer<'_, '_> {
             ..mutable
         };
         section.global(immutable, &ConstExpr::i32_const(abi::ABI_REVISION as i32));
+        if let Some(pair) = self.module.capture {
+            for _ in pair.indices() {
+                section.global(mutable, &ConstExpr::i32_const(0));
+            }
+        }
         self.out.section(&section);
         Ok(())
     }
@@ -1940,6 +1944,9 @@ impl Writer<'_, '_> {
             section.export(export.name, kind, index);
         }
         let functions = self.shared.functions;
+        if let Some(index) = self.generated.prepare_sleep {
+            section.export(abi::PREPARE_SLEEP_EXPORT, ExportKind::Func, index);
+        }
         section.export(abi::STATE_EXPORT, ExportKind::Func, functions.state);
         section.export(abi::ARENA_EXPORT, ExportKind::Func, functions.arena);
         section.export(abi::REWIND_EXPORT, ExportKind::Func, functions.rewind);
@@ -1971,7 +1978,7 @@ impl Writer<'_, '_> {
         if offsets || name == BRANCH_HINT_SECTION {
             return;
         }
-        if name == "name" {
+        if name == abi::NAME_SECTION {
             let section = self.names();
             self.out.section(&section);
             return;
@@ -1995,6 +2002,9 @@ impl Writer<'_, '_> {
             .filter(|(index, _)| **index != suspend)
             .map(|(index, name)| (self.remap.function(*index), String::from(*name)))
             .collect();
+        if let Some(index) = self.generated.prepare_sleep {
+            functions.push((index, String::from(abi::PREPARE_SLEEP_EXPORT)));
+        }
         let fixed = self.shared.functions;
         let named = fixed.names(&self.shared.levers);
         functions.extend(named.map(|(index, name)| (index, String::from(name))));
@@ -2028,7 +2038,7 @@ impl Writer<'_, '_> {
                 format!("{}{layout}", runtime::RESTORE_HELPER_PREFIX),
             ));
         }
-        functions.sort_by_key(|(index, _)| *index);
+        sort_by_key(&mut functions, |(index, _)| u64::from(*index));
         let mut map = NameMap::new();
         for (index, name) in &functions {
             map.append(*index, name);
@@ -2041,7 +2051,7 @@ impl Writer<'_, '_> {
             .filter(|(index, _)| *index != suspend)
             .map(|(index, names)| (self.remap.function(*index), names))
             .collect();
-        locals.sort_by_key(|(index, _)| *index);
+        sort_by_key(&mut locals, |(index, _)| u64::from(*index));
         let mut indirect = IndirectNameMap::new();
         for (index, names) in locals {
             let mut map = NameMap::new();
@@ -2056,7 +2066,11 @@ impl Writer<'_, '_> {
         for (offset, name) in runtime::GLOBAL_NAMES.iter().enumerate() {
             globals.push((first + offset as u32, name));
         }
-        globals.sort_by_key(|(index, _)| *index);
+        if let Some(pair) = self.module.capture {
+            globals.push((pair.need, "__wafflify_capture_need"));
+            globals.push((pair.frames, "__wafflify_capture_frames"));
+        }
+        sort_by_key(&mut globals, |(index, _)| u64::from(*index));
         let mut map = NameMap::new();
         for (index, name) in globals {
             map.append(index, name);
