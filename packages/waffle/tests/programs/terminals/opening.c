@@ -83,7 +83,8 @@ static void names(void) {
 static void own_name(void) {
   open_pair();
   const char *name = ttyname(slave);
-  printf("%s\n", name && strcmp(name, slave_name) == 0 ? "its name" : "another one");
+  if (!name) name = error_name(errno);
+  puts(strcmp(name, slave_name) == 0 ? "its name" : name);
 }
 
 /* What it was opened for is all it can do, and flags belong to the open file. */
