@@ -1,0 +1,5 @@
+the fork: handler 1, SIGTTIN ignored 1, blocked 1, pending 0
+its handler ran 0 times
+then 1 times
+the fork at last: handler 0, SIGTTIN ignored 0, blocked 0, pending 0
+the parent: handler 1, SIGTTIN ignored 1, blocked 1, pending 1

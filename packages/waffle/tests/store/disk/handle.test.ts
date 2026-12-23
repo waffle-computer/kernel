@@ -115,6 +115,51 @@ class EndingFile implements OpenFile {
   }
 }
 
+/**
+ * As in WebKit: the page has to answer when the file gets larger than its handle has asked for so far, and this Worker sleeps
+ * until then. While `isBusy`, it does not.
+ */
+class AskingFile extends EndingFile {
+  isBusy = false
+  /** The page was busy when it had to answer. In a browser this Worker would sleep now. */
+  stuck = 0
+  /** The file grew after a write, and not right after an answer. */
+  late = 0
+  grown = 0
+  /** Somebody waits for an answer that does not come. */
+  onAsked: () => void = () => {}
+  private capacity = 0
+  private isAnswered = true
+  override write(from: Uint8Array, options: { at: number }): number {
+    this.isAnswered = false
+    return super.write(from, options)
+  }
+  override truncate(size: number): void {
+    if (size > this.memory.getSize()) this.ask(size)
+    super.truncate(size)
+  }
+  private ask(size: number): void {
+    this.grown++
+    if (!this.isAnswered) this.late++
+    if (size <= this.capacity) return
+    if (this.isBusy) this.stuck++
+    this.capacity = 2 ** Math.ceil(Math.log2(size + 1))
+  }
+  override isCurrent(): Promise<boolean> {
+    if (this.isBusy) {
+      this.onAsked()
+      return new Promise(() => {})
+    }
+    this.isAnswered = true
+    return super.isCurrent()
+  }
+  override async reopen(): Promise<boolean> {
+    this.isAnswered = true
+    this.capacity = this.memory.getSize()
+    return super.reopen()
+  }
+}
+
 /** Where a program waits for the disk Worker, which has the same thread here. */
 type Program = (system: System) => Generator<void>
 interface System {
@@ -127,23 +172,35 @@ interface System {
 }
 const FINISHED = "the program has finished"
 
+/** Numbers below `end` that are the same in every run. */
+function randomFrom(seed: number): (end: number) => number {
+  let state = seed
+  return (end) => {
+    state = (Math.imul(state, 1103515245) + 12345) >>> 0
+    return (state >>> 8) % end
+  }
+}
+
 /** With all names in memory, because a program here cannot wait in the middle of a call. */
-function opened(file: OpenFile): { disk: SharedDisk; memory: SharedArrayBuffer } {
-  const at = layoutOf(SIZES)
+function opened(file: OpenFile, sizes = SIZES): { disk: SharedDisk; memory: SharedArrayBuffer } {
+  const at = layoutOf(sizes)
   const memory = new SharedArrayBuffer(at.bytes)
   const disk = openVolume(memory, at, DISK, file)
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   return { disk, memory }
+}
+interface RunOptions extends Partial<Pick<DiskJob, "onUnsaved" | "takeLock">> {
+  readonly sizes?: Sizes
 }
 /** Run a program and the disk Worker's loop by turns, until one of them ends. Tells how. */
 async function run(
   file: OpenFile,
   program: Program,
   checkpointAt = 1 << 30,
-  more: Partial<Pick<DiskJob, "onUnsaved" | "takeLock">> = {},
+  { sizes = SIZES, ...more }: RunOptions = {},
 ): Promise<string> {
-  const at = layoutOf(SIZES)
-  const { disk, memory } = opened(file)
+  const at = layoutOf(sizes)
+  const { disk, memory } = opened(file, sizes)
   disk.checkpointAt = checkpointAt
   const w = new Int32Array(memory)
   const locks: string[] = []
@@ -444,12 +501,12 @@ test("a full disk that is only a restart of the browser's storage is no error fo
     put(system.store, "/a", 1)
     yield* sync(system)
     file.saysFull = true
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 100; i++) {
       put(system.store, `/f${i}`, i + 1, 20)
       yield* sync(system)
     }
     expect(file.reopened).toBe(1)
-    expect(valueOf(afterCrash(file.memory), "/f39", 20)).toBe(40)
+    expect(valueOf(afterCrash(file.memory), "/f99", 20)).toBe(100)
   })
   expect(how).toBe(FINISHED)
 })
@@ -611,6 +668,113 @@ test("a save that already waits for the browser does so no longer when the file 
     expect(valueOf(afterCrash(file.memory), "/a")).toBe(1)
   })
   expect(await Promise.race([how, Bun.sleep(2000).then(() => "it waits")])).toBe(FINISHED)
+})
+
+test("a page that is busy when it is left loses nothing, however large its file has to be", async () => {
+  const file = new AskingFile(new MemoryFile())
+  let asked = 0
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    file.onAsked = () => {
+      asked++
+      setTimeout(() => letGo(w), 5)
+    }
+    for (let round = 1; round <= 110; round++) {
+      const pages = 1 + ((round * 7) % 20)
+      put(store, `/${round}`, round, 20)
+      yield* sync(system)
+      put(store, `/more ${round}`, round, pages)
+      file.isBusy = true
+      // Every other time the save has begun before the page is left.
+      if (round % 2 === 0) store.askSync()
+      else letGo(w)
+      while (Atomics.load(w, Head.SYNC_WANT) !== Atomics.load(w, Head.SYNC_DONE)) yield
+      letGo(w)
+      while (fileState(w) !== FileState.CLOSED) yield
+      expect(valueOf(afterCrash(file.memory), `/more ${round}`, pages)).toBe(round)
+      file.isBusy = false
+      takeBack(w)
+      while (fileState(w) !== FileState.OPEN) yield
+    }
+  })
+  expect(how).toBe(FINISHED)
+  expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
+  expect(asked).toBeGreaterThan(0)
+  expect(file.grown).toBeGreaterThan(10)
+})
+
+test("a page that is left with much to save is not asked for room that only later writes would need", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const sizes = { ...SIZES, pages: 1024 }
+  const how = await run(
+    file,
+    function* (system) {
+      const { store, disk, w } = system
+      store.loader = disk.loader
+      const page = new Uint8Array(20 * PAGE)
+      // Until the file is only just large enough.
+      for (let i = 0; disk.space.free > sizes.pages + 850; i++) {
+        put(store, `/${i}`, 1, 20)
+        yield* sync(system)
+      }
+      const h = store.open(ROOT_INO, "/last", NEW, 0o644)
+      for (let i = 0; i < 43; i++)
+        expect(store.write(h, page.fill(i), i * page.length)).toBe(page.length)
+      file.isBusy = true
+      letGo(w)
+      while (fileState(w) !== FileState.CLOSED) yield
+      expect(disk.space.free).toBeLessThan(sizes.pages)
+    },
+    undefined,
+    { sizes },
+  )
+  expect(how).toBe(FINISHED)
+  expect(file.stuck).toBe(0)
+})
+
+test("a page that is left with its last answer is not asked for more", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    file.isCurrent = async () => {
+      letGo(w)
+      file.isBusy = true
+      return true
+    }
+    let last = 0
+    while (fileState(w) !== FileState.CLOSED) {
+      if (!file.isBusy) put(store, `/${++last}`, last, 20)
+      if (!file.isBusy) store.askSync()
+      yield
+    }
+    expect(valueOf(afterCrash(file.memory), `/${last}`, 20)).toBe(last)
+  })
+  expect(how).toBe(FINISHED)
+  expect(file.stuck).toBe(0)
+})
+
+test("the file grows between two saves and not in one, also when what is free lies in pieces", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const random = randomFrom(7)
+  const how = await run(
+    file,
+    function* (system) {
+      const { store, disk } = system
+      store.loader = disk.loader
+      for (let round = 0; round < 600; round++) {
+        const h = store.open(ROOT_INO, `/${random(80)}`, NEW, 0o644)
+        const pages = new Uint8Array((1 + random(20)) * PAGE).fill(round)
+        expect(store.write(h, pages, random(60) * PAGE)).toBe(pages.length)
+        store.close(h)
+        if (random(4) === 0) store.unlink(ROOT_INO, `/${random(80)}`)
+        yield* sync(system)
+      }
+    },
+    1 << 18,
+  )
+  expect(how).toBe(FINISHED)
+  expect(file.late).toBe(0)
+  expect(file.grown).toBeGreaterThan(10)
 })
 
 test("a full disk does not keep the file open when the browser cannot answer, and nobody is told that it is full", async () => {

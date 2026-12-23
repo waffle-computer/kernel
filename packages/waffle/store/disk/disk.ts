@@ -40,6 +40,8 @@ const GATHERED_BLOCKS = 4096
 const GATHERED_WORDS = SEGMENT / 8
 /** Blocks that may wait to be free again: what the last few of the largest commits can have written over. After more, flush at once. */
 const HELD_MOST = APART * GATHERED_BLOCKS
+/** Wait this long after the disk did not let the file grow, unless a save needs it. */
+const GROW_PAUSE_MS = 1000
 
 /** What a mount found, or made. */
 export interface Volume {
@@ -144,6 +146,7 @@ export class SharedDisk {
     })
     this.loads.onAnswered = () => this.onAnswered()
     this.refuse(this.makeSure())
+    if (this.isTight) this.growAhead()
     this.tellClean()
     this.tellLoss()
   }
@@ -238,9 +241,13 @@ export class SharedDisk {
     return this.answer(want)
   }
 
-  /** Write everything that changed and flush once. `answer` can say afterwards how it went. `isSync`: somebody waits for it. */
-  save(isSync = false): void {
+  /**
+   * Write everything that changed and flush once. `answer` can say afterwards how it went. `isSync`: somebody waits for it.
+   * `isLast`: the file is closed right after, so it does not grow for what programs could write later.
+   */
+  save(isSync = false, isLast = false): void {
     if (this.w[Head.FAILED] !== 0) return
+    this.space.mayGrow = !isLast
     this.guarded(() => this.saveAll(isSync))
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
     if (this.canHaveRoom && (isSync || this.hasChanges))
@@ -465,8 +472,24 @@ export class SharedDisk {
 
   /** Room for everything that programs could write until the next commit, and for a new tree and more log. 0, or why not. */
   private makeSure(): number {
-    this.space.keepBack(reserveFor(this.trees.size))
-    return this.space.ensure(this.at.pages)
+    const { space, at } = this
+    space.keepBack(reserveFor(this.trees.size))
+    // With the file closed nothing is written. Once it is back, the next save sees to it.
+    if (!space.mayGrow && !space.hasRoom(at.pages)) return this.w[Head.FULL]!
+    return space.ensure(at.pages)
+  }
+
+  /** The next save could make the file grow. */
+  get isTight(): boolean {
+    if (performance.now() < this.growAt) return false
+    return !this.space.isEnough(this.at.pages, this.w[Head.DIRTY_PAGE_COUNT]!)
+  }
+  /** Before this the disk is not asked again to let the file grow for later saves. */
+  private growAt = 0
+  /** Let the file grow now, so that the next saves don't have to. */
+  growAhead(): void {
+    const errno = this.space.growAhead(this.at.pages, this.w[Head.DIRTY_PAGE_COUNT]!)
+    if (errno !== 0) this.growAt = performance.now() + GROW_PAUSE_MS
   }
 
   private refuse(errno: number): void {
