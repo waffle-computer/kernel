@@ -1,5 +1,5 @@
 /** The page of the suite `page-calls`. Each folder beside this file may have `cases.ts`, and needs a line here. */
-import { type PageCase, Place } from "./case.ts"
+import { type PageCase, Place, textOf } from "./case.ts"
 import { commandCases } from "./commands/cases.ts"
 import { streamCases } from "./streams/cases.ts"
 
@@ -27,6 +27,16 @@ const pageCases = {
       return answer === wanted ? undefined : `got ${answer}, not ${wanted}`
     } finally {
       await own.runtime.dispose()
+    }
+  },
+  /** What a program prints, and its status. */
+  async start(path: string): Promise<string> {
+    const { runtime } = (place = new Place())
+    try {
+      const { exit, stdout } = await runtime.run(path)
+      return JSON.stringify([textOf(stdout.bytes), exit?.status])
+    } finally {
+      await runtime.dispose()
     }
   },
   describe: (): string => JSON.stringify(place?.counts()),

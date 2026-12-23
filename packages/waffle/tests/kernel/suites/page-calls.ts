@@ -1,7 +1,8 @@
 /** What the page can ask for, as a product asks for it. The cases stand in `../page/api/GROUP/cases.ts`. */
 import { join } from "node:path"
 import type { PageCases } from "../page/api/browser.ts"
-import { guestOf } from "../runner/guests.ts"
+import { guestOf, pathOf } from "../runner/guests.ts"
+import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
 import { Site } from "../runner/sites.ts"
@@ -11,6 +12,23 @@ import type { TestRun } from "../runner/test-run.ts"
 const GUESTS = ["commands/tree", "streams/yes"].map((path) =>
   guestOf(join(import.meta.dir, "../page/api", `${path}.c`)),
 )
+/** Older C programs that a product's `run` starts here. The suite `c-programs` has all of them, and starts them in its own way. */
+const WITH_RUN = [
+  "libc-popen",
+  "libc-fork-proc",
+  "libc-fork-self",
+  "libc-fork-limits",
+  "libc-posix-spawn-exec",
+  "libc-ppoll",
+  "libc-ppoll-threads",
+  "libc-poll-fd-state",
+  "libc-socket-unconnected",
+  "libc-descriptor-io",
+  "s2a-sigchld-waitid",
+  "s2b-sigpipe",
+].map((name) => `linux/${name}`)
+const olderPrograms = async (): Promise<MainProgram[]> =>
+  (await mainPrograms()).filter(({ name }) => WITH_RUN.includes(name))
 /** The page's name for `PageCases`. */
 const READY = "pageCases"
 const HANG_MS = 60_000
@@ -24,18 +42,26 @@ async function pageCalls(run: TestRun): Promise<void> {
     () => (globalThis as unknown as InPage).pageCases.names(),
     undefined,
   )
-  const all = shareOf(
-    run,
-    names.map((name) => ({ name })),
-  )
-  for (const { name } of run.choose(all))
-    await run.test(name, () => tab.evaluate(runInPage, name), {
+  const inPage = names.map((name) => ({ name, work: () => tab.evaluate(runInPage, name) }))
+  const programs = (await olderPrograms()).map((program) => ({
+    name: `run: ${program.name}`,
+    work: () => check(tab, program),
+  }))
+  for (const { name, work } of run.choose(shareOf(run, inPage.concat(programs))))
+    await run.test(name, work, {
       limitMs: HANG_MS,
       describe: () => tab.evaluate(describeInPage, undefined),
       recover: () => tab.reload(),
     })
 }
+async function check(tab: TestPage, { guest, expected }: MainProgram): Promise<string | undefined> {
+  const got = await tab.evaluate(startInPage, pathOf(guest))
+  const wanted = JSON.stringify([await Bun.file(expected!).text(), 0])
+  return got === wanted ? undefined : `got ${got}, not ${wanted}`
+}
 // These run in the page.
+const startInPage = (path: string): Promise<string> =>
+  (globalThis as unknown as InPage).pageCases.start(path)
 const runInPage = (name: string): Promise<string | undefined> =>
   (globalThis as unknown as InPage).pageCases.run(name)
 const describeInPage = (): string => (globalThis as unknown as InPage).pageCases.describe()
@@ -48,7 +74,7 @@ const suite: Suite = {
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Calls,
-  guests: () => GUESTS,
+  guests: async () => GUESTS.concat((await olderPrograms()).map(({ guest }) => guest)),
   run: pageCalls,
 }
 export default suite

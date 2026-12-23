@@ -212,6 +212,8 @@ export enum P {
   CpuChildren = 65,
   /** The size of its memory when it last waited or its slice was over, in Wasm pages. */
   Pages = 66,
+  /** The command or app that it belongs to, as a row number plus one, or 0. Its children get the same. See `apps.ts`. */
+  App = 67,
   /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
   Fds = 80,
   WORDS = Fds + MAX_FDS,
@@ -248,6 +250,8 @@ export enum Job {
   Thread = 3,
   /** `Resume` for a stack that may need any copy of the program's functions, not only the usual ones. */
   ResumeWhole = 4,
+  /** Start what a request of the page names, see `startFor`. Whoever takes it looks the program up, as `exec` does. */
+  Begin = 5,
 }
 
 /** An open file description. */

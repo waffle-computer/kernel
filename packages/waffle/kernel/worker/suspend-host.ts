@@ -4,6 +4,7 @@
  */
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { EAGAIN } from "../abi/wire.ts"
+import type { StartedAs } from "./start-request.ts"
 import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import {
   type Files,
@@ -413,6 +414,26 @@ export class SuspendHost extends Host {
     const image = this.startCompiled(p, program)
     if (image) this.enter(image)
     else this.suspended()
+  }
+  protected startCommand(p: Task, given: StartedAs): void {
+    this.resumed()
+    void this.startCommandLater(p, given)
+  }
+  private async startCommandLater(p: Task, { cwd, request }: StartedAs): Promise<void> {
+    const errno = await this.repeat(p, () => this.calls.chdir(p, cwd))
+    const result = errno < 0 ? errno : await this.repeat(p, () => this.exec(p, request))
+    const image = this.launchCommand(p, result)
+    if (image) this.enter(image)
+    else this.suspended()
+  }
+  /** Makes a call of `p` again until it need not wait. `BLOCK` when somebody has ended `p` first. */
+  private async repeat(p: Task, call: () => number): Promise<number> {
+    while (!this.calls.gone(p)) {
+      const result = call()
+      if (result !== BLOCK) return result
+      await this.pause(p)
+    }
+    return BLOCK
   }
   protected awaitCompanion(p: Task, program: Program): number {
     this.loadCompanion(program)
