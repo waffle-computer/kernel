@@ -1,9 +1,9 @@
 /** `runtime.filesystem.watch`: what the page hears of changes, by itself and by programs. The tables are real ones. */
 import { afterEach, expect, test } from "bun:test"
 import type { WatchBatch } from "../../../kernel/page/page-watch.ts"
-import { FileWatches } from "../../../kernel/core-ts/terminals/kernel/watches.ts"
-import { Files, Kernel } from "../../kernel/core.ts"
+import type { Files } from "../../kernel/core.ts"
 import { type Made, makeRuntime } from "../../kernel/page/api/fake-worker.ts"
+import { newWorker } from "../../kernel/world.ts"
 
 /** The page and the Worker of `makeRuntime` have the numbers before it. */
 const PROGRAM_OWNER = 5
@@ -24,9 +24,7 @@ interface Page extends Made {
 async function start(): Promise<Page> {
   const own = Promise.withResolvers<Files>()
   const page = makeRuntime({}, {}, async (memory, at) => {
-    const files = new Files(memory, at, PROGRAM_OWNER + 1)
-    files.witness = new FileWatches(new Kernel(memory, at, PROGRAM_OWNER), files)
-    own.resolve(files)
+    own.resolve(newWorker(memory, at, PROGRAM_OWNER, []).files)
   })
   made.push(page)
   await page.runtime.filesystem.mkdirp("/tmp/in/below")
