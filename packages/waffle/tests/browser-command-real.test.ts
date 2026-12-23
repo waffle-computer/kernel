@@ -14,7 +14,6 @@ import { dirname, join, resolve } from "node:path"
 import { startOwned } from "../scripts/owned-command.ts"
 import { waitForPidFile } from "./pid-file.ts"
 import { SUPERVISOR_RETIRE_MS } from "../testing/process-exit.ts"
-import { installStorageBudget } from "./browser-matrix-fixture.ts"
 import { sourceClosure } from "./helpers/source-graph.ts"
 import { testCap } from "./subprocess-caps.ts"
 
@@ -87,10 +86,9 @@ async function stoppedChromiumCleanup({
   mkdirSync(join(root, "scripts"))
   mkdirSync(join(root, "tests"))
   mkdirSync(join(root, "supervisor"))
-  await installStorageBudget(root)
-  // The real command and supervisor, with every module they import; the budget is stubbed.
+  // The real command and supervisor, with every module they import.
   const entries = ["scripts/test-browser.ts", "scripts/browser-supervisor.ts"]
-  for (const path of sourceClosure(entries, ["testing/storage-run-budget.ts"])) {
+  for (const path of sourceClosure(entries)) {
     mkdirSync(dirname(join(root, path)), { recursive: true })
     copyFileSync(resolve(import.meta.dir, "..", path), join(root, path))
   }
@@ -99,12 +97,12 @@ async function stoppedChromiumCleanup({
   if (!command.includes('"65000"'))
     throw Error("browser-command.ts no longer passes a 65000 ms grace")
   writeFileSync(join(root, "scripts/browser-command.ts"), command.replace('"65000"', `"${grace}"`))
-  for (const runner of ["storage-lock", "process-recycling"])
+  for (const runner of ["browser-navigation", "display-rebind", "media", "gpu-native"])
     writeFileSync(
       join(root, "tests", `${runner}-browser-runner.ts`),
       'process.once("SIGTERM", () => process.exit(1)); setInterval(() => {}, 1000);',
     )
-  const suite = join(root, "testing/storage-browser-runner.ts")
+  const suite = join(root, "tests/audio-browser-runner.ts")
   const dependencies = resolve(import.meta.dir, "../node_modules/playwright/index.mjs")
   const control = resolve(import.meta.dir, "../testing/process-recycling-browser-runner-control.ts")
   writeFileSync(

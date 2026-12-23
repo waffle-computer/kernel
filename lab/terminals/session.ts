@@ -1,11 +1,11 @@
 /** Starts a program as the first of a new session on a new terminal. The page types at it and draws it. */
-import { ROOT_INO } from "../files/src/store.ts"
+import { ROOT_INO } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
 import { type ExitStatus, type Runner } from "../combined/driver.ts"
 import { block, environment } from "../combined/host.ts"
-import { WaitFor } from "../combined/kernel/kernel.ts"
-import { Access, FD_PREOPEN, FILE_ACCESS, P, USER } from "../combined/kernel/layout.ts"
-import { Task } from "../combined/task.ts"
-import { Master, type Terminals } from "./kernel/tty.ts"
+import { WaitFor } from "../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
+import { Access, FD_PREOPEN, FILE_ACCESS, P, USER } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { Task } from "../../packages/waffle/kernel/core-ts/combined/task.ts"
+import { Master, type Terminals } from "../../packages/waffle/kernel/core-ts/terminals/kernel/tty.ts"
 
 export interface SessionPlan {
   readonly argv: readonly string[]

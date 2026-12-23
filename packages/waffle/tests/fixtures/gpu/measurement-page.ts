@@ -325,11 +325,11 @@ export async function runGpuMeasurement(input: unknown = defaultMeasurementOptio
         lightGuestFairness: {
           kind: "unmet",
           reason:
-            "Requested desktop comparison is reported separately by the portable runner using real compiled 20,000 and 50,000-draw modes. No page-authored stream substitute.",
+            "Not measured: it needs two compiled programs that draw at the same time. No page-authored stream substitute.",
         },
         replayPerDraw: {
           kind: "unmet",
-          reason: "See the portable runner desktopFairness result when explicitly requested.",
+          reason: "Not measured: it needs a compiled program that draws.",
         },
         physicalIphoneDeviceCount: {
           kind: "unmet",

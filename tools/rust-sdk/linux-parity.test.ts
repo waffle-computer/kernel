@@ -5,16 +5,16 @@ import { join } from "node:path"
 import { expect, test } from "bun:test"
 import { defineProgramPackage, installPrograms } from "../../packages/waffle/programs/index.ts"
 import { runOwned, startOwned } from "../../packages/waffle/scripts/owned-command.ts"
+import { WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
+import { COMMAND_CAP_MS, MINUTE_MS, TEST_CAP_MS, testDeadline } from "./caps.ts"
+import { expectedOnThisHost } from "./devpts.ts"
+import { Profile } from "./link.ts"
 import {
+  POPEN_SHELL,
   RUST_PARITY_MODES,
   rustParityExpected,
   type RustParityMode,
-} from "../../packages/waffle/tests/linux-parity-libc-build.ts"
-import { expectedOnThisHost } from "../../packages/waffle/tests/linux-parity-devpts.ts"
-import { POPEN_SHELL } from "../../packages/waffle/tests/popen-libc-build.ts"
-import { WASI_THREADS_TARGET } from "../wasi-libc-install.ts"
-import { COMMAND_CAP_MS, MINUTE_MS, TEST_CAP_MS, testDeadline } from "./caps.ts"
-import { Profile } from "./link.ts"
+} from "./parity.ts"
 import { commandBytes, fixture } from "./std.ts"
 
 /** Prints the C parity fixtures' lines through the `libc` crate. */

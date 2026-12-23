@@ -5,7 +5,7 @@ import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
 import { checkOwners, createOwnersSession } from "./check.ts"
 import { resolveBaseRef } from "./git-base.ts"
-import { ownersPath, ownersRepositoryPath, parseOwners } from "./map.ts"
+import { ownersPath, ownersRepositoryPath } from "./map.ts"
 
 /** A hang cap for running the whole owners check, which parses every production file. */
 const CHECK_TIMEOUT_MS = 120_000
@@ -79,15 +79,15 @@ function commitFile(repo: string, path: string, content: string, message: string
   return revParse(repo, "HEAD")
 }
 
-/** The current map without its first operation violation: a base that shrank an allowance. */
-function shrunk(owners: string): { readonly map: string; readonly removed: string } {
-  const removed = parseOwners(owners, true).operationViolations?.[0]?.violation
-  if (!removed) throw new Error("the owners map has no operation violation for this test to remove")
-  const map = owners
-    .split("\n")
-    .filter((line) => !line.includes(`\`${removed}\``))
-    .join("\n")
-  return { map, removed }
+/** An import module that only the moved base declares. */
+const LATER = "runtime_later"
+
+/** The current map with one more operation set: a base that gained one. */
+function grown(owners: string): string {
+  const lines = owners.split("\n")
+  const last = lines.findLastIndex((line) => line.startsWith("| `runtime_net` imports"))
+  if (last < 0) throw new Error("the owners map has no operation set for this test to copy")
+  return lines.toSpliced(last, 0, lines[last]!.replaceAll("runtime_net", LATER)).join("\n")
 }
 
 /** A `pull_request` event payload naming `head` as the pull request's head. */
@@ -131,7 +131,7 @@ test("resolveBaseRef forwards the supplied Git environment", () => {
 })
 
 // CI merges the pull request into the base, then the base moves before the check reads it, and
-// the new base commit removes an allowance the pull request never touched.
+// the new base commit adds an operation set the pull request never saw.
 test(
   "a pull request's merge commit compares with the base it was merged into",
   async () => {
@@ -143,8 +143,7 @@ test(
     git(repo, ["merge", "--quiet", "--no-ff", "--no-edit", head])
     const merge = revParse(repo, "HEAD")
     git(repo, ["checkout", "--quiet", "main"])
-    const { map, removed } = shrunk(owners)
-    const tip = commitFile(repo, ownersRepositoryPath, map, "shrink")
+    const tip = commitFile(repo, ownersRepositoryPath, grown(owners), "grow")
     git(repo, ["update-ref", "refs/remotes/origin/main", tip])
     git(repo, ["checkout", "--quiet", "--detach", merge])
 
@@ -154,7 +153,7 @@ test(
     const checked = await checkOwners({ env, session })
     expect(checked.failures).toEqual([])
     const againstTip = await checkOwners({ env, session, baseRef: tip })
-    expect(againstTip.failures).toContain(`operation violations may only shrink; added: ${removed}`)
+    expect(againstTip.failures.filter((line) => line.includes(LATER))).toHaveLength(1)
   },
   CHECK_TIMEOUT_MS,
 )
@@ -167,7 +166,7 @@ test("a head that is not the pull request's merge compares with its merge base",
   git(repo, ["checkout", "--quiet", "-b", "topic"])
   const topic = commitFile(repo, "change.txt", "change\n", "change")
   git(repo, ["checkout", "--quiet", "main"])
-  const mergedBase = commitFile(repo, ownersRepositoryPath, shrunk(owners).map, "shrink")
+  const mergedBase = commitFile(repo, ownersRepositoryPath, grown(owners), "grow")
   git(repo, ["checkout", "--quiet", "topic"])
   git(repo, ["merge", "--quiet", "--no-edit", "main"])
   const head = revParse(repo, "HEAD")

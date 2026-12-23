@@ -4,9 +4,8 @@ import type { ExecRequest, StringBlock } from "../../../../kernel/abi/calls.ts"
 import { interpreterOf } from "../../../../kernel/abi/exec-request.ts"
 import { addedTo } from "../../../../kernel/core-install.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
-import type { KernelRuntime } from "../../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../../kernel/page/api/start.ts"
-import type { RuntimeOptions } from "../../../../runtime.ts"
+import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import {
   Errno,
   exited,
@@ -144,7 +143,7 @@ class FakeWorker {
     const { kernel } = this
     const pipeOf = (fd: number): number => {
       const file = kernel.file(slot, fd)
-      return file < 0 ? NONE : kernel.fileWord(file, F.Object)
+      return file < 0 ? NONE : kernel.fileWord(file, F.Target)
     }
     const until = async (work: () => number): Promise<number> => {
       for (;;) {
@@ -204,7 +203,7 @@ function linesOf({ bytes, count }: StringBlock): string[] {
 }
 
 export interface Made {
-  readonly runtime: KernelRuntime
+  readonly runtime: Runtime
   readonly files: Files
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
