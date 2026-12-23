@@ -1,5 +1,6 @@
 import { Errno, ROOT_INO } from "../store.ts"
-import { END, Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_OWNER } from "./layout.ts"
+import { END, Head, InodeField as I, type Layout, LoadField, LoadState, LOCK_NUMBER } from "./layout.ts"
+import { freeFor } from "./lock.ts"
 import { settle } from "./undo.ts"
 
 /** Programs have changed something since the last commit. */
@@ -29,11 +30,12 @@ export function failForGood(w: Int32Array): void {
 export function loseDisk(w: Int32Array, at: Layout, disk: number): void {
   failForGood(w)
   Atomics.store(w, Head.DISK_GONE, 1)
-  if ((Atomics.load(w, Head.LOCK) & LOCK_OWNER) === disk) {
+  // Nobody else takes the lock from it: it is never told to stop, and its number never belongs to another Worker.
+  if ((Atomics.load(w, Head.LOCK) & LOCK_NUMBER) === disk) {
     settle(new Int32Array(w.buffer), at)
     openToReaders(w, at)
-    Atomics.store(w, Head.LOCK, 0)
-    Atomics.notify(w, Head.LOCK, 1)
+    Atomics.store(w, Head.AT_WORK, 0)
+    freeFor(w, disk)
   }
   // The new value ends every wait that began before the mark above could be seen.
   Atomics.store(w, Head.SYNC_DONE, Atomics.load(w, Head.SYNC_WANT))
