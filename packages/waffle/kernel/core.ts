@@ -6,7 +6,7 @@ export { movesAtPlace } from "../../../lab/combined/at-place.ts"
 export { auditFiles } from "../../../lab/combined/audit.ts"
 export { CombinedCalls, type Lifecycle } from "../../../lab/combined/calls.ts"
 export { SIGNATURES, fiveCalls } from "../../../lab/combined/core/five.ts"
-export { Device } from "../../../lab/combined/devices.ts"
+export { Device, FileSystem } from "../../../lab/combined/devices.ts"
 export { Files } from "../../../lab/combined/files.ts"
 export { holding } from "../../../lab/combined/holding.ts"
 export { codeOf, valueOf } from "../../../lab/combined/kernel/child-status.ts"
@@ -102,7 +102,7 @@ export {
 export { type Settled, SharedLock, type UnderLock } from "../../../lab/files/src/shared/lock.ts"
 export { MemoryPages } from "../../../lab/files/src/shared/memory-pages.ts"
 export { MemoryPlaces } from "../../../lab/files/src/shared/memory-places.ts"
-export { mountRow } from "../../../lab/files/src/shared/mounts.ts"
+export { mountRow, volumesOf } from "../../../lab/files/src/shared/mounts.ts"
 export { NameCache } from "../../../lab/files/src/shared/names.ts"
 export { PageCache } from "../../../lab/files/src/shared/page-cache.ts"
 export {
@@ -130,6 +130,7 @@ export {
   Time,
   newStat,
 } from "../../../lab/files/src/store.ts"
+export { Proc } from "../../../lab/late/proc.ts"
 export { processors } from "../../../lab/late/processors.ts"
 export { type Question } from "../../../lab/late/questions.ts"
 export { type MountOptions, Volumes } from "../../../lab/late/volumes.ts"
