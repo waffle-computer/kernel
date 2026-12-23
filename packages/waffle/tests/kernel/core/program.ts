@@ -13,6 +13,7 @@ const WANTED = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
   [WASI, "fd_seek"],
+  [WASI, "path_rename"],
   [PROC, "pipe2"],
   [PROC, "waitid"],
   // A program that can have threads lets go of its files when a call is over, and before a handler.
@@ -26,6 +27,8 @@ const SEEK_OUT = 264
 const COUNT_UNTOUCHED = 0xdead
 export const BUFFER = 4096
 const PIECE_BYTES = 8
+/** Where the second path of a call begins. */
+const SECOND_PATH = BUFFER + 256
 /** An address and a length. */
 export type Piece = readonly [at: number, bytes: number]
 
@@ -107,6 +110,17 @@ export class Program {
   /** Sets the position of a file. A function of its own, for loops that are timed. */
   readonly seekTo = (fd: number, position: number): number | undefined =>
     this.call(WASI, "fd_seek", fd, BigInt(position), Whence.SET, SEEK_OUT)
+  /** The paths are below open directories. */
+  rename(fromDir: number, from: string, toDir: number, to: string): number | undefined {
+    const text = new TextEncoder()
+    this.bytes.set(text.encode(from), BUFFER)
+    this.bytes.set(text.encode(to), SECOND_PATH)
+    const [first, second] = [
+      [fromDir, BUFFER, from.length],
+      [toDir, SECOND_PATH, to.length],
+    ] as const
+    return this.call(WASI, "path_rename", ...first, ...second)
+  }
   /** The same without a net around it, for a stack that is full. The task is the one that called last. */
   get rawWrite(): (fd: number) => number {
     const write = this.place.imports[WASI]!.fd_write as unknown as (...args: number[]) => number
