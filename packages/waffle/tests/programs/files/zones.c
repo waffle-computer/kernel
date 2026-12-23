@@ -1,6 +1,7 @@
 /* A folder and a file of the time zones, which no file system of the page holds, in the hands of other processes. */
 #define _GNU_SOURCE 1
 #include "files.h"
+#include <limits.h>
 #include <sys/wait.h>
 
 static int is_zone(const char *path) {
@@ -90,4 +91,20 @@ static void to_etc(void) {
   MUST(chmod("shut", 0700) == 0);
 }
 
-SCENES({"walking", walking}, {"forked", forked}, {"started", started}, {"after", after}, {"to-etc", to_etc})
+/* They are for everybody to read, and for nobody here to change. */
+static void etc_kept(void) {
+  char whole[PATH_MAX];
+  OPEN("/etc/hosts", O_RDONLY);
+  OPEN("/etc/hosts", O_WRONLY);
+  OPEN("/etc/hosts", O_WRONLY | O_CREAT | O_EXCL);
+  OPEN("/etc/hosts", O_RDONLY | O_DIRECTORY);
+  OPEN("/etc/services", O_RDONLY);
+  OPEN("/etc/services", O_WRONLY);
+  OPEN("/etc/services", O_WRONLY | O_CREAT | O_EXCL);
+  OPEN("/etc/services", O_RDONLY | O_DIRECTORY);
+  printf("everybody reads: %d %d\n", (mode_of("/etc/hosts") & 0444) == 0444, (mode_of("/etc/services") & 0444) == 0444);
+  printf("nobody writes: %d %d\n", (mode_of("/etc/hosts") & 0022) == 0, (mode_of("/etc/services") & 0022) == 0);
+  printf("a real path: %s\n", realpath("/etc/../etc/hosts", whole) ? whole : error_name(errno));
+}
+
+SCENES({"walking", walking}, {"forked", forked}, {"started", started}, {"after", after}, {"to-etc", to_etc}, {"etc-kept", etc_kept})

@@ -88,6 +88,7 @@ static int type_of(mode_t mode) {
   if (S_ISDIR(mode)) return DT_DIR;
   if (S_ISLNK(mode)) return DT_LNK;
   if (S_ISREG(mode)) return DT_REG;
+  if (S_ISCHR(mode)) return DT_CHR;
   return S_ISFIFO(mode) ? DT_FIFO : DT_UNKNOWN;
 }
 static void inodes(void) {
@@ -159,5 +160,30 @@ static void gone(void) {
   printf("%d names in a folder that is gone\n", count);
 }
 
+/* Some names lead into another file system, and there the folder has another number for them. */
+static void each_leads_there(const char *folder) {
+  char path[300];
+  struct stat here = stat_of(folder);
+  int count = 0, right = 0;
+  DIR *dir = opendir(folder);
+  MUST(dir);
+  for (struct dirent *entry; (entry = readdir(dir));) {
+    if (entry->d_name[0] == '.') continue;
+    snprintf(path, sizeof path, "%s/%s", folder, entry->d_name);
+    struct stat found = link_of(path);
+    count++;
+    if (found.st_dev != here.st_dev) right++;
+    else right += type_of(found.st_mode) == entry->d_type && found.st_ino == entry->d_ino;
+  }
+  closedir(dir);
+  printf("%s: names %d, each leads to what is listed: %d\n", folder, count > 0, right == count);
+}
+static void devices(void) {
+  each_leads_there("/dev");
+  each_leads_there("/dev/pts");
+  printf("/dev/pts/.. is /dev: %d\n", is_same(stat_of("/dev/pts/.."), stat_of("/dev")));
+  lstats("/dev/pts/ptmx");
+}
+
 SCENES({"every-name", every_name}, {"places", places}, {"changing", changing}, {"inodes", inodes},
-       {"number-again", number_again}, {"moved", moved}, {"gone", gone})
+       {"number-again", number_again}, {"moved", moved}, {"gone", gone}, {"devices", devices})

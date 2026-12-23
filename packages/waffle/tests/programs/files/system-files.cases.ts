@@ -2,6 +2,7 @@
 import { lines, type ScriptCase } from "../case.ts"
 
 const NO_ZONES = "no time zones are there"
+const NO_SERVICES = "/etc/services is missing"
 const NO_NUMBER = "the computer has no number"
 /** The new kernel's page puts `/etc/hosts` where it belongs. The tests in Bun have a kernel without that file. */
 const ONLY_IN_A_PAGE = true
@@ -104,6 +105,46 @@ const cases: readonly ScriptCase[] = [
     out: lines("from the beginning", "the same file", "only to read"),
     threads: ONLY_IN_A_PAGE,
     fails: { new: "access asks for no modes but for running a file" },
+  },
+  {
+    name: "programs find the computer itself and its name server",
+    script: "cat /etc/hosts /etc/resolv.conf",
+    out: lines(
+      "127.0.0.1\tlocalhost",
+      "::1\tlocalhost ip6-localhost ip6-loopback",
+      "nameserver 127.0.0.1",
+      "options timeout:5 attempts:2",
+    ),
+    threads: ONLY_IN_A_PAGE,
+    // docs/vfs.md: both are the runtime's own.
+    fails: { linux: "each Linux has its own" },
+  },
+  {
+    name: "well-known services have their numbers",
+    script: [
+      "grep -cE '^(ssh[[:space:]]+22/tcp|domain[[:space:]]+53/(tcp|udp)|https[[:space:]]+443/tcp)' /etc/services",
+      "test -w /etc/services || echo only to read",
+    ].join("\n"),
+    out: lines(4, "only to read"),
+    fails: { new: NO_SERVICES },
+  },
+  {
+    name: "the files in /etc are for everybody to read and for nobody to change",
+    script: "zones etc-kept",
+    out: lines(
+      "open /etc/hosts O_RDONLY: ok",
+      "open /etc/hosts O_WRONLY: EACCES",
+      "open /etc/hosts O_WRONLY | O_CREAT | O_EXCL: EEXIST",
+      "open /etc/hosts O_RDONLY | O_DIRECTORY: ENOTDIR",
+      "open /etc/services O_RDONLY: ok",
+      "open /etc/services O_WRONLY: EACCES",
+      "open /etc/services O_WRONLY | O_CREAT | O_EXCL: EEXIST",
+      "open /etc/services O_RDONLY | O_DIRECTORY: ENOTDIR",
+      "everybody reads: 1 1",
+      "nobody writes: 1 1",
+      "a real path: /etc/hosts",
+    ),
+    fails: { new: NO_SERVICES },
   },
   {
     name: "the computer has a number of its own that stays",

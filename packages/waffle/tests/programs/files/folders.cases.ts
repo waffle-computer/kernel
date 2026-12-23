@@ -62,6 +62,17 @@ const cases: readonly ScriptCase[] = [
     fails: { new: "the dots stay in a folder that is gone" },
   },
   {
+    name: "the names in /dev and /dev/pts lead to what the folder says",
+    script: "listing devices",
+    out: lines(
+      "/dev: names 1, each leads to what is listed: 1",
+      "/dev/pts: names 1, each leads to what is listed: 1",
+      "/dev/pts/.. is /dev: 1",
+      "lstat /dev/pts/ptmx: device",
+    ),
+    fails: { new: "/dev/pts has no ptmx, and other numbers than stat" },
+  },
+  {
     name: "a rename replaces only its own kind, and never a folder with names in it",
     script: "renames kinds",
     out: lines(
