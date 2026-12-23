@@ -236,7 +236,7 @@ export class PageProcess {
   }
   private pipeOf(fd: number): number {
     const file = this.kernel.file(this.slot, fd)
-    return file < 0 ? NONE : this.kernel.fileWord(file, F.Object)
+    return file < 0 ? NONE : this.kernel.fileWord(file, F.Target)
   }
 
   // Waiting. The page may not sleep, so it waits for the lock and for everything else in its own way.

@@ -7,7 +7,6 @@ After [setup](../development.md#set-up), run the following commands at the repos
 ```sh
 bun run size
 bun run size:gpu
-bun run size:network
 ```
 
 Bun 1.4.4 produced these gzip byte counts on 2026-12-14 at
@@ -44,7 +43,7 @@ application, a program download, startup latency or memory use.
 ### Full Vite build
 
 Chromium downloaded **313,137 bytes (306 KiB) gzipped** to write and read one
-file in the [minimal filesystem app](../../packages/waffle/tests/shared-memory-browser-bundle.test.ts).
+file in the minimal filesystem app.
 That includes `index.html` (401 bytes), the page entry and its 17 static imports
 (109,092 bytes), and `fs-worker-*.js` (203,644 bytes). The app uses the default
 in-memory filesystem and runs no guest programs.
@@ -72,69 +71,6 @@ through `documentedStartup` and verify that the page reads `hello from Waffle`.
 This excludes HTTP headers. Compression settings, bundlers and app imports
 can change the result. The Bun component builds above overlap and cannot
 be added to this transfer.
-
-## VFS benchmark
-
-`bun run bench:vfs` measures the filesystem kernel alone. It bundles the real kernel Worker
-(`browser/fs-worker.ts`), opens it through `SharedFilesystem` on OPFS, and runs a
-stock preview1 guest (`tooling/vfs-guest.ts`) in a guest Worker over a real guest lane. Every
-session uses a fresh browser profile on the scratch disk, so storage writes reach the real disk.
-
-Each run executes six sessions, each in its own profile. `project` chains `install`,
-`vite`, `scan` and `reopen`, which build on each other. `edit`, `hot`, `save` and `dispose` each
-start on an empty volume. These isolated cells make up the headline and the comparison gate,
-because nothing one workload leaves in OPFS can move another. The sixth session, `mixed`, runs
-every workload but `dispose` back to back in one profile, the way a user session does, and is
-reported separately from the headline. `--session dispose,save` runs only the sessions named.
-
-| Workload  | What it does                                                                                                                                                      |
-| --------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `install` | A vite-react `bun install` as bun-wasm performs it: 476 files and 46.5 MB extracted into a `/tmp` cache, copied into `node_modules`, then cleaned (93 MB written) |
-| `vite`    | Dev-server startup over that tree: a resolver miss, a stat and a read for every file, then the pre-bundled dependency cache                                       |
-| `scan`    | A recursive listing with a stat of every entry                                                                                                                    |
-| `reopen`  | Dispose the kernel, start a new one on the same workspace, and read the lockfile and every package manifest                                                       |
-| `edit`    | 32 scattered 4 KiB writes to a 64 MiB file the reopened kernel has never read, then fsync                                                                         |
-| `hot`     | 2,000 stats and 1 KiB reads and 1,000 appends on files the kernel holds                                                                                           |
-| `save`    | 40 editor saves: write a 16 KiB temporary file, fsync it, rename it over the target, fsync the directory                                                          |
-| `dispose` | Write a 64 MiB file and make it durable, so the I/O Worker holds a handle on every extent, then dispose the kernel                                                |
-
-Times are the guest's view of each workload, except `reopen`, which the page times from kernel
-start, and `dispose`, which the page times until `dispose()` settles. `settle` is the time a following whole-runtime sync takes to make the workload durable, and
-`+settle` is the median of workload plus settle, so a commit that moves across the workload's end
-stays visible. Neither is part of the headline. `save` also reports its write, fsync, rename and
-directory-sync phases. The headline is the geometric mean of the isolated OPFS workload medians.
-An interrupted run (SIGINT, SIGTERM, SIGHUP or the run deadline) closes its browser and removes
-its profile and scratch directory before it exits.
-
-Compare two revisions in one session with `--base <checkout>`: the bench builds the kernel Worker
-and its page and guest code from each checkout, alternates their order run by run, checks that both
-made the same preview1 calls and moved the same bytes, and reports each workload's median of paired ratios, their range and
-their geometric mean. Options: `--runs`, `--warmup`, `--backend`, `--session`, `--browser`, `--port` and `--json`.
-
-## Filesystem watches
-
-`bun run bench:watch` creates folders one at a time on an in-memory volume while watches are open,
-and records the wall and CPU time spent in the creates alone. It asserts no times. `--runs` sets the
-number of rounds; each round runs every case once. Each watch opens its folder by path, as the page's
-watches do.
-
-A change visits the watches on its own folder and file, and every recursive watch on the volume. It
-also checks the open folders whose path it could have changed, and each newly opened folder once.
-So the cost of a create does not grow with watches on other folders, and grows with the number of
-recursive ones. Bun 1.4.4 on x86-64 Linux, 9 rounds on a shared machine:
-
-| Case                                 | Median | Range        | CPU median |
-| ------------------------------------ | ------ | ------------ | ---------- |
-| 750 folders, no watch                | 7.5 ms | 5.8–8.3 ms   | 8.6 ms     |
-| 750 folders, each watched            | 11 ms  | 8.1–17 ms    | 15 ms      |
-| 1,500 folders, no watch              | 15 ms  | 14–21 ms     | 21 ms      |
-| 1,500 folders, each watched          | 34 ms  | 21–45 ms     | 42 ms      |
-| 3,000 folders, no watch              | 33 ms  | 27–39 ms     | 41 ms      |
-| 3,000 folders, each watched          | 61 ms  | 43–79 ms     | 88 ms      |
-| 1,500 folders, one watch             | 21 ms  | 16–27 ms     | 23 ms      |
-| 1,500 folders, one recursive watch   | 20 ms  | 17–25 ms     | 22 ms      |
-| 1,500 folders, 300 recursive watches | 498 ms | 417–625 ms   | 510 ms     |
-| 1,500 folders, each recursive        | 992 ms | 788–1,138 ms | 1,011 ms   |
 
 ## Guest stack
 
@@ -205,12 +141,10 @@ the fork transform:
 These times come from one run on a shared machine and moved by up to half between runs. The
 peaks did not move.
 
-`tests/large-module-browser-runner.ts` runs a 150 MB program in a real browser. For the
-TypeScript rewriter and for the tool in turn, it installs the program into the filesystem,
-launches it twice, then reloads the page and launches it from the admitted store. CI runs it
-on Chromium. In `packages/waffle`, run
-`bun tests/large-module-browser-runner.ts chromium firefox --rounds 3`, and set
-`LARGE_MODULE_REPORT` to a path to keep the stage timings as JSON.
+A 150 MB program was also measured in real browsers on 2026-12-16, under the previous kernel. For
+the TypeScript rewriter and for the tool in turn, a page installed the program into the filesystem,
+launched it twice, then reloaded and launched it from the admitted store. The new kernel has no such
+measurement yet.
 
 | 151.6 MB program            | Chromium 159 | Firefox 159 |
 | --------------------------- | ------------ | ----------- |

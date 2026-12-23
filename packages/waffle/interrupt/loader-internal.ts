@@ -10,7 +10,6 @@ import { declareModuleMemory } from "../memory/declarations.js"
 import { ExecutableFormatError } from "../proc/start-failure.js"
 import { admittedModuleDiagnostics, recordAdmittedModuleDiagnostics } from "./diagnostics.js"
 import { InterruptProfile, type InterruptRewriteProfile } from "../core/interrupt-profile.js"
-import type { PreparedReceipts } from "../core/wasi/prepared-receipt.js"
 import { rewriteInterruptsOwned } from "./rewriter-internal.js"
 import type { WafflifyPage } from "./wafflify.js"
 import type { pageWafflify } from "./wafflify-prepare.js"
@@ -60,29 +59,6 @@ export interface InterruptModuleCacheOptions extends InterruptCompileOptions {
   readonly startTimer?: StartTimer
 }
 
-/** A VFS revision's compile options. */
-export interface RevisionCompileOptions extends InterruptCompileOptions {
-  /**
-   * `false` when the revision key does not prove the bytes (`ContentRoot.reusable`). Such a
-   * compile still joins one already in flight for the same key, but its result is never indexed
-   * under the key, so a later capture reads its bytes again. Absent means `true`.
-   *
-   * Joining is an accepted exposure: a same-size rewrite within one timestamp tick keeps the
-   * key, so a capture made while the first compile still reads shares that read and runs the
-   * bytes it read. Native exec has the same race against an in-place rebuild.
-   */
-  readonly reusable?: boolean
-  readonly receipts?: PreparedReceipts
-}
-
-type RevisionInspection =
-  | InterruptRewriteProfile
-  | { readonly profile: InterruptRewriteProfile; declare(module: WebAssembly.Module): void }
-
-type InspectRevision = (
-  bytes: Uint8Array<ArrayBuffer>,
-) => RevisionInspection | Promise<RevisionInspection>
-
 /** The owned compile's options. `prepared` is the program's receipt, as its definition gave it:
  * the bytes were processed at build time and compile without the rewrite. */
 export interface OwnedCompileOptions extends InterruptCompileOptions {
@@ -100,20 +76,18 @@ interface CacheLimits {
   readonly maxIdleMs: number
   readonly maxActiveEntries: number
   readonly maxActiveBytes: number
-  readonly maxRevisionIndexEntries: number
 }
 
 const DEFAULT_MODULE_CACHE_CAPACITY = 64
-export const BOUNDED_MAX_RETAINED_BYTES = 128 * 1024 * 1024
+const BOUNDED_MAX_RETAINED_BYTES = 128 * 1024 * 1024
 
-export const MAX_ACTIVE_REWRITE_BYTES = ADMITTED_STORE_LIMITS.maxTotalBytes
+const MAX_ACTIVE_REWRITE_BYTES = ADMITTED_STORE_LIMITS.maxTotalBytes
 
 const cacheLimits: CacheLimits = {
   maxRetainedBytes: ADMITTED_STORE_LIMITS.maxTotalBytes,
   maxIdleMs: 5 * 60 * 1000,
   maxActiveEntries: ADMITTED_STORE_LIMITS.maxEntries,
   maxActiveBytes: MAX_ACTIVE_REWRITE_BYTES,
-  maxRevisionIndexEntries: 64,
 }
 
 interface ActiveReservation {
@@ -146,10 +120,7 @@ interface RetainedModule {
  */
 export class InterruptModuleCache {
   private readonly active = new Map<string, ActiveCompilation>()
-  private readonly activeByRevision = new Map<string, Promise<WebAssembly.Module>>()
   private readonly completed = new Map<string, RetainedModule>()
-  private readonly revisionIndex = new Map<string, string>()
-  private readonly revisionsByHash = new Map<string, Set<string>>()
   private activeEntries = 0
   private activeBytes = 0
   private retainedBytes = 0
@@ -166,11 +137,7 @@ export class InterruptModuleCache {
   ) {
     if (!Number.isSafeInteger(capacity) || capacity < 1)
       throw new RangeError("interrupt module cache capacity must be a positive integer")
-    this.limits = {
-      ...cacheLimits,
-      maxRevisionIndexEntries: Math.max(capacity * 4, 64),
-      ...limits,
-    }
+    this.limits = { ...cacheLimits, ...limits }
     for (const value of Object.values(this.limits))
       if (!Number.isSafeInteger(value) || value < 1)
         throw new RangeError("interrupt module cache limits must be positive integers")
@@ -185,10 +152,6 @@ export class InterruptModuleCache {
     // A custom driver can emit different bytes at the same tool revision.
     if (this.wafflify?.url !== undefined) this.store = null
     if (this.store) this.lookup = new StoreLookup(this.store, options.startTimer)
-  }
-
-  get revisionIndexSize(): number {
-    return this.revisionIndex.size
   }
 
   get retainedByteLimit(): number {
@@ -238,136 +201,6 @@ export class InterruptModuleCache {
     } finally {
       reservation.release()
     }
-  }
-
-  /**
-   * O(1) warm revision lookup + deduplicated pre-read-budgeted cold compilation for VFS executables.
-   * Shares the single `activeEntries`/`activeBytes` ceiling and LRU eviction lifecycle with
-   * registered source compilation. Concurrent compiles of one key share one read and one
-   * reservation; a non-reusable revision (`options.reusable === false`) is never served from or
-   * linked into the revision index, so each later capture is read and reaches the content-hash cache.
-   */
-  async compileRevision(
-    revisionKey: string,
-    sourceBytes: number,
-    readOwned: () => Promise<Uint8Array<ArrayBuffer>>,
-    inspect: InspectRevision,
-    options?: RevisionCompileOptions,
-  ): Promise<WebAssembly.Module> {
-    const diagnostics = options?.symbolDiagnostics ?? this.symbolDiagnostics
-    const reusable = options?.reusable !== false
-    const start = programTime()
-    this.trim(programTime())
-    const receipts = options?.receipts
-    const fullRevKey = `${diagnostics ? "diag:" : ""}${receipts?.scope ?? ""}\0${revisionKey}`
-    const hit = reusable ? this.lookupRevisionHit(fullRevKey) : undefined
-    if (hit) {
-      this.observe("hit", start)
-      return hit
-    }
-    const pending = this.activeByRevision.get(fullRevKey)
-    if (pending) {
-      this.observe("join", start)
-      return pending
-    }
-    const reservation = this.reserveActive(sourceBytes, start)
-    const producer = Promise.resolve().then(async () => {
-      try {
-        const result = await this.readAndCompile(
-          readOwned,
-          inspect,
-          diagnostics,
-          reservation,
-          start,
-          receipts,
-        )
-        if (reusable && this.completed.has(result.hashKey)) {
-          this.linkRevisionIndex(fullRevKey, result.hashKey)
-        }
-        return result.module
-      } finally {
-        this.activeByRevision.delete(fullRevKey)
-        reservation.release()
-      }
-    })
-    this.activeByRevision.set(fullRevKey, producer)
-    return producer
-  }
-
-  /** Read a revision's bytes under `reservation` and compile them through the content-hash cache. */
-  private async readAndCompile(
-    readOwned: () => Promise<Uint8Array<ArrayBuffer>>,
-    inspect: InspectRevision,
-    diagnostics: boolean,
-    reservation: ActiveReservation,
-    start: number | undefined,
-    receipts?: PreparedReceipts,
-  ): Promise<{ readonly module: WebAssembly.Module; readonly hashKey: string }> {
-    const bytes = await readOwned()
-    reservation.adjust(bytes.byteLength)
-    const inspection = await inspect(bytes)
-    const profile = typeof inspection === "string" ? inspection : inspection.profile
-    const result = await this.compileWithReservation(
-      bytes,
-      profile,
-      diagnostics,
-      reservation,
-      start,
-      receipts?.lookup,
-    )
-    // Publish the declaration before any revision hit or joiner can see the module.
-    if (typeof inspection !== "string") inspection.declare(result.module)
-    return result
-  }
-
-  private lookupRevisionHit(fullRevKey: string): WebAssembly.Module | undefined {
-    const hashKey = this.revisionIndex.get(fullRevKey)
-    if (!hashKey) return undefined
-    const entry = this.completed.get(hashKey)
-    if (!entry) {
-      this.unlinkRevisionKey(fullRevKey, hashKey)
-      return undefined
-    }
-    entry.lastUsed = programTime() ?? entry.lastUsed
-    this.completed.delete(hashKey)
-    this.completed.set(hashKey, entry)
-    this.revisionIndex.delete(fullRevKey)
-    this.revisionIndex.set(fullRevKey, hashKey)
-    return entry.module
-  }
-
-  private linkRevisionIndex(fullRevKey: string, hashKey: string): void {
-    const prevHash = this.revisionIndex.get(fullRevKey)
-    if (prevHash !== undefined) {
-      this.unlinkRevisionKey(fullRevKey, prevHash)
-    }
-    while (this.revisionIndex.size >= this.limits.maxRevisionIndexEntries) {
-      const oldest = this.revisionIndex.entries().next().value as [string, string] | undefined
-      if (!oldest) break
-      this.unlinkRevisionKey(oldest[0], oldest[1])
-    }
-    this.revisionIndex.set(fullRevKey, hashKey)
-    let revSet = this.revisionsByHash.get(hashKey)
-    if (!revSet) {
-      revSet = new Set()
-      this.revisionsByHash.set(hashKey, revSet)
-    }
-    revSet.add(fullRevKey)
-  }
-
-  private unlinkRevisionKey(fullRevKey: string, hashKey: string): void {
-    this.revisionIndex.delete(fullRevKey)
-    const revSet = this.revisionsByHash.get(hashKey)
-    if (!revSet) return
-    revSet.delete(fullRevKey)
-    if (revSet.size === 0) this.revisionsByHash.delete(hashKey)
-  }
-
-  private pruneRevisionsForHash(hashKey: string): void {
-    const revSet = this.revisionsByHash.get(hashKey)
-    if (!revSet) return
-    for (const fullRevKey of revSet) this.revisionIndex.delete(fullRevKey)
-    this.revisionsByHash.delete(hashKey)
   }
 
   private reserveActive(bytes: number, start: number | undefined): ActiveReservation {
@@ -435,13 +268,12 @@ export class InterruptModuleCache {
     diagnostics: boolean,
     reservation: ActiveReservation,
     start: number | undefined,
-    receipt?: PreparedReceipt | PreparedReceipts["lookup"],
+    prepared?: PreparedReceipt,
   ): Promise<{ readonly module: WebAssembly.Module; readonly hashKey: string }> {
     const digestStart = programTime()
     const hash = await sha256Hex(bytes)
     programStage("digest", digestStart, { bytes: bytes.length })
     // A receipt is checked before the cache, so no receipt reaches a module it doesn't describe.
-    const prepared = typeof receipt === "function" ? receipt(hash) : receipt
     if (prepared) checkPrepared(prepared, hash, bytes, profile)
     const kind = prepared ? preparedKind(prepared, diagnostics) : profile
     const key = diagnostics ? `${kind}:diag:${hash}` : `${kind}:${hash}`
@@ -526,7 +358,6 @@ export class InterruptModuleCache {
       )
         break
       this.completed.delete(key)
-      this.pruneRevisionsForHash(key)
       this.retainedBytes -= entry.sourceBytes
     }
   }
@@ -831,14 +662,9 @@ async function finishPrepared(
   if (forked && !summary.valid) throw new ExecutableFormatError(summary.reason)
   declareModuleMemory(module, bytes)
   if (forked) {
-    const [{ validateContinuation }, { recordContinuationImage }] = await Promise.all([
-      import("./continuation-admission.js"),
-      import("./companion-store.js"),
-    ])
+    const { validateContinuation } = await import("./continuation-admission.js")
     try {
-      const { rewindMap, activeData } = await validateContinuation(module, bytes, profile)
-      const { sha256 } = receipt.output
-      recordContinuationImage(module, sha256, profile, bytes, rewindMap, activeData)
+      await validateContinuation(module, bytes, profile)
     } catch (error) {
       if (error instanceof WebAssembly.CompileError)
         throw new ExecutableFormatError(error.message, { cause: error })
@@ -938,7 +764,7 @@ let store: AdmittedModuleStore | null | undefined
 let modules: InterruptModuleCache | undefined
 
 /** Cache even an unavailable result. Every backend in this realm shares one store. */
-export function realmAdmittedStore(create = cacheStorageAdmittedStore): AdmittedModuleStore | null {
+function realmAdmittedStore(create = cacheStorageAdmittedStore): AdmittedModuleStore | null {
   if (store === undefined) store = create()
   return store
 }
@@ -986,17 +812,3 @@ export async function compileInterruptibleOwned(
 ): Promise<WebAssembly.Module> {
   return compiler(binding)[compileOwned](bytes, profileOrResolver, options)
 }
-
-/** Internal runtime path for a VFS executable revision with O(1) warm lookup and pre-read budget. */
-export async function compileInterruptibleRevision(
-  revisionKey: string,
-  sourceBytes: number,
-  readOwned: () => Promise<Uint8Array<ArrayBuffer>>,
-  inspect: InspectRevision,
-  options?: RevisionCompileOptions,
-  binding?: WafflifyBinding,
-): Promise<WebAssembly.Module> {
-  return compiler(binding).compileRevision(revisionKey, sourceBytes, readOwned, inspect, options)
-}
-
-export { programStage } from "./admitted-store.js"

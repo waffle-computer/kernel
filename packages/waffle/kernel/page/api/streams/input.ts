@@ -1,5 +1,5 @@
 /** The input of a command: bytes, or a stream that is read only as fast as the program takes it. */
-import type { CommandOptions } from "../../../../proc/start-command.ts"
+import type { CommandOptions } from "../../types/commands.ts"
 import type { TurnShare } from "../../own/turns.ts"
 import { PIPE_BYTES, type PipeEnd } from "./pipe-end.ts"
 

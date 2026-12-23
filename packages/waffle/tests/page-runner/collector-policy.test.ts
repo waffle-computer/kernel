@@ -1,12 +1,14 @@
 import { expect, test } from "bun:test"
 import { Collector, type CollectorPolicy, type Group } from "../../testing/page-runner/collector.js"
-import { commandAdapter, commands } from "./command-suites.js"
 import { encodeOpfsDirectory, OPFS_TEST_PREFIX } from "../../testing/storage-allocation.js"
 import { storageAdapter } from "../../testing/page-runner/storage-host.js"
 import { storagePolicy } from "../../testing/page-runner/storage-policy.js"
 import { resultByteLimit, type Body } from "../../testing/page-runner/protocol.js"
 
-function fixture(policy = commandAdapter("guest-watch").policy, role: Group["role"] = "case") {
+/** A suite whose cases return a result and may not leave storage behind. */
+const resultPolicy: CollectorPolicy = { listIds: () => [], requireResult: true, check: () => {} }
+
+function fixture(policy = resultPolicy, role: Group["role"] = "case") {
   let now = 0,
     seq = 0
   const id = "command",
@@ -36,7 +38,7 @@ function fixture(policy = commandAdapter("guest-watch").policy, role: Group["rol
 test("assertion failure stores its actual value and terminal retry never repeats policy", () => {
   let checks = 0
   const f = fixture({
-    ...commandAdapter("guest-watch").policy,
+    ...resultPolicy,
     check() {
       checks++
       throw new Error("ACTUAL_ASSERTION")
@@ -60,7 +62,7 @@ for (const id of ["unknown", "other"]) {
   test(`illegal terminal routing rejects ${id} before assertion or result insertion`, () => {
     let checks = 0
     const f = fixture({
-      ...commandAdapter("guest-watch").policy,
+      ...resultPolicy,
       check() {
         checks++
       },
@@ -91,7 +93,7 @@ test("list policies run only after role and sequence validation and retain docum
 test("old-document result policy cannot reach the new group before or after cutoff", () => {
   let checks = 0
   const f = fixture({
-    ...commandAdapter("guest-watch").policy,
+    ...resultPolicy,
     check() {
       checks++
       throw new Error("HOST_CHECK")
@@ -175,33 +177,22 @@ for (const logical of [
     expect(f.state.messages).toHaveLength(1)
   })
 }
-for (const command of commands) {
-  test(`${command.suite} keeps its case clock despite heartbeats and states its new total budget`, () => {
-    const adapter = commandAdapter(command.suite),
-      budgets = adapter.budgets(1)
-    const expected = {
-      notification: { case: 60_000, run: 450_000 },
-      "guest-watch": { case: 120_000, run: 510_000 },
-      "thread-limits": { case: 300_000, run: 690_000 },
-    }[command.suite]
-    expect(budgets.case).toBe(expected.case)
-    expect(budgets.run).toBe(expected.run)
-    expect(budgets.group).toBe(budgets.case + 30_000)
-    const f = fixture(adapter.policy)
-    f.send({ kind: "case-start", caseId: f.id })
-    for (const now of [budgets.case - 1, budgets.case]) {
-      f.clock(now)
-      f.collector.heartbeat({
-        run: "run",
-        doc: "doc",
-        kind: "heartbeat",
-        failure: null,
-        detail: null,
-      })
-      expect(f.collector.deadline(budgets, 0)).toBe(now === budgets.case ? "case-hang" : null)
-    }
-  })
-}
+test("heartbeats do not stop the clock of a case", () => {
+  const budgets = storageAdapter.budgets(1)
+  const f = fixture()
+  f.send({ kind: "case-start", caseId: f.id })
+  for (const now of [budgets.case - 1, budgets.case]) {
+    f.clock(now)
+    f.collector.heartbeat({
+      run: "run",
+      doc: "doc",
+      kind: "heartbeat",
+      failure: null,
+      detail: null,
+    })
+    expect(f.collector.deadline(budgets, 0)).toBe(now === budgets.case ? "case-hang" : null)
+  }
+})
 test("storage keeps the case/group and selected-count absolute budgets", () => {
   expect(storageAdapter.budgets(61)).toEqual({
     hello: 20_000,

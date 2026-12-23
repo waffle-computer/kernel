@@ -104,7 +104,7 @@ for (const [entry, target] of [
     if (target === "browser") expect(inputs.filter((path) => path.startsWith("node:"))).toEqual([])
   })
 }
-for (const entry of ["index.ts", "runtime.ts", "browser/worker.ts"]) {
+for (const entry of ["index.ts", "runtime.ts", "kernel/worker/worker.ts"]) {
   test(`${entry} never includes test delivery code`, async () => {
     const built = await Bun.build({
       entrypoints: [join(root, entry)],

@@ -1,5 +1,5 @@
 /** One output of a command on the page: its chunks go to a callback, and its beginning into the result. */
-import type { CommandOptions, CommandOutput } from "../../../../proc/start-command.ts"
+import type { CommandOptions, CommandOutput } from "../../types/commands.ts"
 import { takePart } from "../../own/callbacks.ts"
 
 const CLOSED = "closed"

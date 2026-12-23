@@ -1,6 +1,6 @@
 /** How a command begins and ends, on real tables and with a Worker that this thread plays. */
 import { afterEach, expect, spyOn, test } from "bun:test"
-import type { SpawnCommandOptions } from "../../../../../proc/start-command.ts"
+import type { SpawnCommandOptions } from "../../../../../kernel/page/types/commands.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { Kernel, PAGE_OWNER } from "../../../core.ts"
 import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
