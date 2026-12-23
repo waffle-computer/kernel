@@ -1,5 +1,4 @@
 /** Builds everything that the chosen jobs need, once, into the folder of the run. */
-import { existsSync } from "node:fs"
 import { mkdir, readdir, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import type { ProgramRow } from "../hosts/machine.ts"
@@ -64,7 +63,7 @@ async function buildPrograms(guests: GuestsOfSuites, folder: string): Promise<vo
   for (const [suite, all] of guests) {
     const listed = all.filter(({ isApart }) => !isApart)
     const own = listed.map((one): ProgramRow => ({ id: one.name, path: pathOf(one), aliases: [] }))
-    const programs = await sharedFirst((await theirs.rows()).concat(own), [out, released])
+    const programs = (await theirs.rows()).concat(own)
     const receipts = (await theirs.receipts()).concat(
       listed.map(({ name }) => built.get(name)!.receipt),
     )
@@ -73,27 +72,6 @@ async function buildPrograms(guests: GuestsOfSuites, folder: string): Promise<vo
     await Bun.write(join(lists, RECEIPTS), JSON.stringify(oneForEachOutput(receipts)))
     if (SUITES[suite]!.usesNewLibrary) await addNewPrograms(lists)
   }
-}
-/** The new kernel gives a fork or a thread to another Worker only if it is one of so many programs of its list. */
-const MOST_SHARED = 64
-const SHARED = ["fork_resume", "thread-spawn"]
-/** Puts the programs with forks and threads first, because those behind the first 64 would wait for ever. */
-async function sharedFirst(
-  rows: readonly ProgramRow[],
-  folders: readonly string[],
-): Promise<ProgramRow[]> {
-  const isShared = async ({ id }: ProgramRow): Promise<boolean> => {
-    const path = folders.map((folder) => join(folder, `${id}.wasm`)).find(existsSync)!
-    const bytes = Buffer.from(await Bun.file(path).arrayBuffer())
-    return SHARED.some((name) => bytes.includes(name))
-  }
-  const are = await Promise.all(rows.map(isShared))
-  const first = rows.filter((_, at) => are[at])
-  if (first.length > MOST_SHARED)
-    console.log(
-      `${first.length} programs fork or have threads. The new kernel can run ${MOST_SHARED} such programs.`,
-    )
-  return first.concat(rows.filter((_, at) => !are[at]))
 }
 interface Receipt {
   readonly output: { readonly sha256: string }

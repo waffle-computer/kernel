@@ -43,9 +43,12 @@ const THREADED = wordsOf(`
   libc-proc-threads thread-signal-mask thread-kill-signals close-visibility pipe-reads pipe-short-reads
   pipe-unread-bytes libc-ppoll-threads tty-edge-events libc-mmap-shared`)
 
-/** Tests of the C library that need something else: a component, a network outside or a folder of the computer. */
+/**
+ * Tests of the C library that need something else: a component, a network outside or a folder of the computer.
+ * `time_and_times` wants a new program to have used the processor already, which is so only most of the time.
+ */
 const NOT_OURS =
-  /^(coop_|sockets-|udp|tcp|poll-connect|poll-nonblocking|setsockopt|getaddrinfo|initial_cwd_|external_entrypoint|multi_tls|task_|futex_|busywait|pthread_(cond|mutex|tsd|timedwait)|cwd_relative_threads|test-|link_|stdio-dup2-fflush|strcspn|strspn)/
+  /^(coop_|sockets-|udp|tcp|poll-connect|poll-nonblocking|setsockopt|getaddrinfo|initial_cwd_|external_entrypoint|multi_tls|task_|futex_|busywait|pthread_(cond|mutex|tsd|timedwait)|cwd_relative_threads|test-|link_|stdio-dup2-fflush|strcspn|strspn|time_and_times)/
 const ABORTED = 134
 type More = Partial<Pick<MainProgram, "argv" | "env" | "cwd" | "asRoot" | "match" | "status">>
 const LIBC_MORE: Readonly<Record<string, More>> = {

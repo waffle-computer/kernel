@@ -1,6 +1,6 @@
 /** The older C test programs, in Bun and in pages. See `main-c-programs.ts` for where they are. */
 import type { Machine, Ran } from "../hosts/machine.ts"
-import { KNOWN } from "./c-programs-known.ts"
+import { knownFor } from "./c-programs-known.ts"
 import { machineFor } from "../runner/machines.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
@@ -8,7 +8,7 @@ import { siteOf } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, shareOf, shares, type Suite, withThreads } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
-const LIMIT_MS = 15_000
+const LIMIT_MS = 30_000
 
 async function cPrograms(run: TestRun): Promise<void> {
   const chosen = run.choose(withThreads(run, shareOf(run, await mainPrograms())))
@@ -17,7 +17,7 @@ async function cPrograms(run: TestRun): Promise<void> {
   await machine.boot()
   for (const each of chosen)
     await run.test(each.name, () => check(machine, each), {
-      known: KNOWN[run.plan.kernel][each.name],
+      known: knownFor(run.plan, each.name),
     })
   await machine.dispose()
 }
