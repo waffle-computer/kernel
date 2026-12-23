@@ -385,6 +385,13 @@ test("a volume that was closed as usual costs one flush before its first commit,
   expect(flushesOf(left) - usual).toBe(APART)
   // The commit has gone over the mark.
   expect(flushesOf(left)).toBe(usual)
+  // Also when the file was closed for a while after that commit.
+  const hidden = new Recorder(file.after((step, write) => step < saved || !isContents(write)))
+  const tab = volume(hidden)
+  save(tab.store, "/new", 9)
+  expect(tab.disk.isStillMine()).toBe(true)
+  tab.disk.save()
+  expect(flushesOf(hidden)).toBe(usual)
 })
 
 /** The contents of a saved commit are missing, so the first mount begins a new tree. Of its last flushes only that tree is missing. */
