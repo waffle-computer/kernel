@@ -4,11 +4,10 @@ import {
   checkDisk,
   fileAt,
   Head,
-  layoutOf,
   type StoreSizes as Sizes,
   stayBit,
   stayWord,
-  SharedStore,
+  type SharedStore,
   StoreErrno as Errno,
   FileType,
   newStat,
@@ -16,8 +15,8 @@ import {
   ROOT_INO,
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { mounted } from "../mounted.ts"
 
 /** A volume with more names than the tables in memory have room for. */
 
@@ -26,15 +25,6 @@ const FEW: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 const MANY: Sizes = { ...FEW, inodes: 16384, dentries: 32768 }
 const LONG = "a-name-that-does-not-fit-into-one-slot-of-the-table-".repeat(2)
 
-function mounted(file: MemoryFile, sizes: Sizes): { store: SharedStore; disk: SharedDisk } {
-  const at = layoutOf(sizes)
-  const memory = new SharedArrayBuffer(at.bytes)
-  const disk = openVolume(memory, at, 9, file)
-  const store = new SharedStore(memory, at, 1)
-  store.onSync = () => disk.commit()
-  store.loader = disk.loader
-  return { store, disk }
-}
 function put(store: SharedStore, path: string, value: number): void {
   const h = store.open(ROOT_INO, path, NEW, 0o644)
   expect(h).toBeGreaterThan(0)
