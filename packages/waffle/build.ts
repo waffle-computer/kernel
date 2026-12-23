@@ -631,7 +631,12 @@ export async function buildNodeModules(
   await prepareProgramTools(root)
   const outdir = join(root, "dist")
   rmSync(outdir, { recursive: true, force: true })
-  const transpiler = new Bun.Transpiler({ loader: "ts", target: "browser" })
+  // Node, unlike Bun, fails on an import of a type that isn't marked as one. So such imports go.
+  const transpiler = new Bun.Transpiler({
+    loader: "ts",
+    target: "browser",
+    trimUnusedImports: true,
+  })
   const collected = await collectNodeModules(root, transpiler)
   ensureOutputDirectories(outdir, collected.files)
   const tasks: Promise<void>[] = []
