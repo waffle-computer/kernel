@@ -14,15 +14,20 @@ const ONLY_IN: Readonly<Record<string, PlaywrightEngine>> = {
   "only the files deleted": Engine.Chromium,
   "network process restarted": Engine.WebKit,
 }
-/** Chromium 159 is known to have it, and 161 is free of it. */
+/** Chromium 159 has the fault below, and 161 is free of it. */
 const REPAIRED_CHROMIUM = 161
-const LOST_AFTER_CLEAR = "site data cleared"
-/** After a clear, the older Chromium never opens the new tab's file, and the tab waits for it for ever. */
-function knownFor(name: string, engine: Engine, version: string): string | undefined {
-  const isOld = engine === Engine.Chromium && Number.parseInt(version, 10) < REPAIRED_CHROMIUM
-  return isOld && name === LOST_AFTER_CLEAR
-    ? "InvalidStateError for the new tab's file, which is tried again without end"
-    : undefined
+const HANGS_AFTER_CLEAR = "site data cleared"
+/**
+ * After a clear, the older Chromium nearly always answers InvalidStateError for the new tab's file, and the tab tries again
+ * without end. It is not a known failure, because once in a while the case is right.
+ */
+function hangs(run: TestRun, name: string): boolean {
+  const isOld = Number.parseInt(run.version, 10) < REPAIRED_CHROMIUM
+  if (run.plan.engine !== Engine.Chromium || !isOld || name !== HANGS_AFTER_CLEAR) return false
+  run.note(
+    `"${name}" not run: Chromium ${run.version} mostly hangs in it, ${REPAIRED_CHROMIUM} doesn't`,
+  )
+  return true
 }
 async function tabs(run: TestRun): Promise<void> {
   const all = Object.entries(TAB_CASES)
@@ -32,10 +37,8 @@ async function tabs(run: TestRun): Promise<void> {
   if (chosen.length === 0) return
   const opened = await Tabs.open(run)
   for (const { name, work, volume } of chosen)
-    await run.test(name, () => opened.run(() => work(opened, volume)), {
-      limitMs: LIMIT_MS,
-      known: knownFor(name, run.plan.engine, run.version),
-    })
+    if (!hangs(run, name))
+      await run.test(name, () => opened.run(() => work(opened, volume)), { limitMs: LIMIT_MS })
 }
 const suite: Suite = {
   about: "Tabs that share a workspace, are hidden, closed and loaded again, and cleared site data",
