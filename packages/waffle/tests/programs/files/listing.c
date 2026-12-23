@@ -11,7 +11,9 @@ static void fill(const char *dir, int count) {
   must(mkdir(dir, 0755) == 0, dir);
   for (int at = 0; at < count; at++) {
     snprintf(path, sizeof path, "%s/entry-%04d", dir, at);
-    must(close(open(path, O_WRONLY | O_CREAT, 0644)) == 0, path);
+    int fd = open(path, O_WRONLY | O_CREAT, 0644);
+    must(fd >= 0, path);
+    close(fd);
   }
 }
 /* Reads up to `most` names and counts each. Answers how many it read. */
@@ -81,6 +83,13 @@ static void changing(void) {
   }
   printf("%d of 500 that stayed came once, %d came more often\n", once, more);
 }
+/* The C library for our kernel has other numbers for the kinds. */
+static int type_of(mode_t mode) {
+  if (S_ISDIR(mode)) return DT_DIR;
+  if (S_ISLNK(mode)) return DT_LNK;
+  if (S_ISREG(mode)) return DT_REG;
+  return S_ISFIFO(mode) ? DT_FIFO : DT_UNKNOWN;
+}
 static void inodes(void) {
   MUST(mkdir("dir", 0755) == 0 && mkdir("dir/sub", 0755) == 0 && symlink("file", "dir/link") == 0);
   MUST(mkfifo("dir/fifo", 0644) == 0);
@@ -92,7 +101,7 @@ static void inodes(void) {
     struct stat found;
     MUST(fstatat(dirfd(dir), entry->d_name, &found, AT_SYMLINK_NOFOLLOW) == 0);
     right += found.st_ino == entry->d_ino;
-    kinds += entry->d_type == DT_UNKNOWN || entry->d_type == IFTODT(found.st_mode);
+    kinds += entry->d_type == DT_UNKNOWN || entry->d_type == type_of(found.st_mode);
   }
   printf("%d of 6 have the number that stat has, %d the kind\n", right, kinds);
   printf("dir/.. is here: %d, dir/sub/.. is dir: %d, /.. is /: %d\n", is_same(stat_of("dir/.."), stat_of(".")),
@@ -137,13 +146,18 @@ static void moved(void) {
     must(unlink(name) == 0, name);
   }
   TRY(rmdir("/work/other"));
-  rewinddir(dir);
-  count = 0;
-  while (readdir(dir)) count++;
-  printf("%d names in a folder that is gone\n", count);
   OPEN("new", O_WRONLY | O_CREAT);
   stats(".");
 }
+static void gone(void) {
+  MUST(mkdir("dir", 0755) == 0);
+  DIR *dir = opendir("dir");
+  MUST(dir && rmdir("dir") == 0);
+  rewinddir(dir);
+  int count = 0;
+  while (readdir(dir)) count++;
+  printf("%d names in a folder that is gone\n", count);
+}
 
 SCENES({"every-name", every_name}, {"places", places}, {"changing", changing}, {"inodes", inodes},
-       {"number-again", number_again}, {"moved", moved})
+       {"number-again", number_again}, {"moved", moved}, {"gone", gone})

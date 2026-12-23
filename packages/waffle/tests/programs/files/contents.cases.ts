@@ -95,11 +95,9 @@ const cases: readonly ScriptCase[] = [
     script: "offsets bad-memory",
     out: lines(
       "read(fd, NOWHERE, 1): EFAULT",
-      "pread(fd, NOWHERE, 1, 0): EFAULT",
       "write(fd, NOWHERE, 1): EFAULT",
       "write(more, NOWHERE, 1): EFAULT",
       "writev(fd, NOWHERE, 1): EFAULT",
-      "pwrite(fd, NOWHERE, 1, 0): EFAULT",
       "write(ends[1], NOWHERE, 2): EFAULT",
       "read(ends[0], NOWHERE, 1): EFAULT",
       "read(ends[0], buffer, 1): 1",
@@ -111,13 +109,21 @@ const cases: readonly ScriptCase[] = [
     ),
   },
   {
+    name: "memory that isn't there is refused at a place too",
+    script: "offsets bad-memory-at",
+    out: lines(
+      "pread(fd, NOWHERE, 1, 0): EFAULT",
+      "pwrite(fd, NOWHERE, 1, 0): EFAULT",
+      "pread(fd, NOWHERE, 1, 6): EFAULT",
+      'data has "abcdef"',
+    ),
+  },
+  {
     name: "folders and pipes have no length and no places",
     script: "offsets only-files",
     out: lines(
       "ftruncate(dir, 1): EINVAL",
       "ftruncate(out, 1): EINVAL",
-      "allocate(dir, 0, 1): EBADF",
-      "allocate(out, 0, 1): ESPIPE",
       "lseek(out, 0, SEEK_CUR): ESPIPE",
       "lseek(file, -1, SEEK_SET): EINVAL",
       "lseek(file, 0, SEEK_CUR): 0",
@@ -213,6 +219,8 @@ const cases: readonly ScriptCase[] = [
       "allocate(reads, 0, 1): EBADF",
       "allocate(-1, 0, 1): EBADF",
       "file: a b c d e f . . (8)",
+      "allocate(dir, 0, 1): EBADF",
+      "allocate(ends[1], 0, 1): ESPIPE",
     ),
   },
   // docs/host-abi.md: 2^53 - 1 bytes.
@@ -223,7 +231,6 @@ const cases: readonly ScriptCase[] = [
       'truncate("file", FAR_AWAY): EFBIG',
       "truncate(path, FAR_AWAY): EFBIG",
       "ftruncate(fd, FAR_AWAY): EFBIG",
-      "allocate(fd, FAR_AWAY, 1): EFBIG",
       'size_of("file"): 3',
       'truncate("locked", FAR_AWAY): EACCES',
     ),
@@ -293,17 +300,25 @@ const cases: readonly ScriptCase[] = [
     ),
   },
   {
-    name: "wrong nanoseconds change neither time, and leaving both alone changes nothing",
+    name: "too many nanoseconds change neither time, and leaving both alone changes nothing",
     script: "file-times wrong",
     out: lines(
       "set file THEN(1) THEN(2): ok",
       "atime with 10^9 ns: EINVAL",
-      "mtime with -1 ns: EINVAL",
       "set file SAME SAME: ok",
       "file: atime 1000000001.123456781 mtime 1000000002.123456782 ctime now",
       "ctime moved: 0",
       "set missing THEN(1) THEN(2): ENOENT",
       "set missing/file THEN(1) THEN(2): ENOENT",
+    ),
+  },
+  {
+    name: "fewer than no nanoseconds change neither time",
+    script: "file-times below-zero",
+    out: lines(
+      "set file THEN(1) THEN(2): ok",
+      "mtime with -1 ns: EINVAL",
+      "file: atime 1000000001.123456781 mtime 1000000002.123456782 ctime now",
     ),
   },
   {

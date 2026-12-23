@@ -31,6 +31,8 @@ const cases: readonly ScriptCase[] = [
       'access("rw", R_OK | W_OK): ok',
       'access("rw", R_OK | X_OK): EACCES',
       'access("dir", R_OK | W_OK | X_OK): ok',
+      'access("dir", X_OK): EACCES',
+      'access("dir", R_OK | W_OK): ok',
     ),
   },
   {
@@ -41,7 +43,6 @@ const cases: readonly ScriptCase[] = [
       'access("dir/missing", F_OK): EACCES',
       'access("dir/../other", F_OK): EACCES',
       'access("link", F_OK): EACCES',
-      'access("dir", X_OK): EACCES',
       'access("dir", R_OK | W_OK): ok',
       "stat dir/file: EACCES",
       "stat dir: directory",
@@ -65,12 +66,19 @@ const cases: readonly ScriptCase[] = [
     script: "access links",
     out: lines(
       'access("link", R_OK): ok',
-      'access("link", W_OK): EACCES',
       'access("dangling", F_OK): ENOENT',
-      'faccessat(AT_FDCWD, "dangling", F_OK, AT_SYMLINK_NOFOLLOW): ok',
       "the link itself: 0777",
       "lstat dangling: link",
       "stat dangling: ENOENT",
+    ),
+  },
+  {
+    name: "asking for a link asks for the file, or for the link itself",
+    script: "access links-themselves",
+    out: lines(
+      'access("link", W_OK): EACCES',
+      'faccessat(AT_FDCWD, "link", W_OK, AT_SYMLINK_NOFOLLOW): ok',
+      'faccessat(AT_FDCWD, "dangling", F_OK, AT_SYMLINK_NOFOLLOW): ok',
     ),
   },
   {

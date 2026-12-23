@@ -150,12 +150,16 @@ static void hard(void) {
   put("target", "x");
   link_to("target", "link");
   TRY(linkat(AT_FDCWD, "link", AT_FDCWD, "of-link", 0));
-  TRY(linkat(AT_FDCWD, "link", AT_FDCWD, "of-target", AT_SYMLINK_FOLLOW));
-  lstats("of-link");
-  lstats("of-target");
-  printf("%d and %d\n", is_same(link_of("of-link"), link_of("link")), is_same(stat_of("of-target"), stat_of("target")));
+  printf("a second name of the link: %d\n", is_same(link_of("of-link"), link_of("link")));
   TRY(link("target", "/dev/target"));
-  TRY(rename("target", "/dev/shm/target"));
+  TRY(rename("target", "/dev/target"));
+}
+static void hard_through(void) {
+  put("target", "x");
+  link_to("target", "link");
+  TRY(linkat(AT_FDCWD, "link", AT_FDCWD, "of-target", AT_SYMLINK_FOLLOW));
+  lstats("of-target");
+  printf("a second name of the file: %d\n", is_same(link_of("of-target"), link_of("target")));
 }
 /* Names of our own that look like the system's. */
 static void look_alikes(void) {
@@ -166,7 +170,6 @@ static void look_alikes(void) {
   put("dev/null", "not empty");
   put("dev/fd", "not a folder");
   link_to("1", "proc/self");
-  link_to("/dev/stdout", "out");
   link_to("/dev/null", "nul");
   link_to("/dev/null/", "nul-slash");
   link_to("/dev/fd", "fds");
@@ -175,8 +178,6 @@ static void look_alikes(void) {
   show("dev/fd");
   show("nul");
   OPEN("nul-slash", O_RDONLY);
-  OPEN("out/child", O_RDONLY);
-  stats("out/child");
   int fd = open("dev/null", O_RDONLY);
   char path[32];
   snprintf(path, sizeof path, "fds/%d", fd);
@@ -194,6 +195,12 @@ static void look_alikes(void) {
   strcat(deep, "../../dev/null");
   printf("%d\n", is_same(stat_of(deep), stat_of("/dev/null")));
 }
+/* The output is a pipe or a file, and never a folder. */
+static void below_output(void) {
+  link_to("/dev/stdout", "out");
+  OPEN("out/child", O_RDONLY);
+  stats("out/child");
+}
 
 SCENES({"parents", parents}, {"through", through}, {"targets", targets}, {"dangling", dangling}, {"hard", hard},
-       {"look-alikes", look_alikes})
+       {"hard-through", hard_through}, {"below-output", below_output}, {"look-alikes", look_alikes})

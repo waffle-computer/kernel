@@ -6,22 +6,35 @@
 
 extern char **environ;
 
-/* `NAME0` leads to `NAME1`, and so on. The last of them leads to the target. */
+/* A path that Linux walks twice, because something changed on the way, has the links of both walks counted. So there the
+   paths that have to work stay far below the limit. */
+#ifdef __wasi__
+enum { ENOUGH = 40 };
+#else
+enum { ENOUGH = 20 };
+#endif
+enum { TOO_MANY = 41, HALF = ENOUGH / 2 };
+
+/* `NAME` leads to `NAME.1`, and so on. The last of these links leads to the target. */
 static void chain(const char *name, int count, const char *target) {
   char from[32], to[32];
-  for (int at = 0; at < count; at++) {
-    snprintf(from, sizeof from, "%s%d", name, at);
-    snprintf(to, sizeof to, "%s%d", name, at + 1);
-    must(symlink(at == count - 1 ? target : to, from) == 0, from);
+  snprintf(from, sizeof from, "%s", name);
+  for (int at = 1; at < count; at++) {
+    snprintf(to, sizeof to, "%s.%d", name, at);
+    must(symlink(to, from) == 0, from);
+    memcpy(from, to, sizeof from);
   }
+  must(symlink(target, from) == 0, from);
 }
 
 static void at_most(void) {
   put("file", "text");
   MUST(mkdir("dir", 0755) == 0);
   put("dir/file", "below");
-  chain("f", 41, "file");
-  chain("d", 41, "dir");
+  chain("f1", ENOUGH, "file");
+  chain("f0", TOO_MANY, "file");
+  chain("d1", ENOUGH, "dir");
+  chain("d0", TOO_MANY, "dir");
   show("f1");
   show("f0");
   show("d1/file");
@@ -44,17 +57,16 @@ static void together(void) {
   put("file", "text");
   MUST(mkdir("dir", 0755) == 0);
   put("dir/file", "below");
-  chain("a", 20, "dir");
-  chain("b", 21, "dir");
+  chain("a0", HALF, "dir");
+  chain("b1", ENOUGH - HALF, "dir");
+  chain("b0", TOO_MANY - HALF, "dir");
   show("a0/../b1/file");
   show("a0/../b0/file");
   int fd = open("dir", O_RDONLY | O_DIRECTORY);
   MUST(fchdir(fd) == 0);
-  chain("c", 40, "file");
-  char target[32];
+  chain("c0", ENOUGH, "file");
+  chain("one-more", TOO_MANY - ENOUGH, "/work/dir/c0");
   show("c0");
-  snprintf(target, sizeof target, "/work/dir/c0");
-  MUST(symlink(target, "one-more") == 0);
   show("one-more");
   show_at(fd, "c0");
   show_at(fd, "one-more");
@@ -80,15 +92,17 @@ static void circles(void) {
   TRY(unlink("b"));
   TRY(unlink("c"));
 }
-/* The same for the program that is started. */
+/* The same for the program that is started: `program`, a copy of this one. */
 static void starting(void) {
   static const char *const names[] = {"p1", "p0"};
-  MUST(mkdir("dir", 0755) == 0);
-  chain("p", 41, "/usr/bin/true");
+  chain("p1", ENOUGH, "program");
+  chain("p0", TOO_MANY, "program");
+  fflush(stdout);
   for (int at = 0; at < 2; at++) {
     pid_t child;
-    char *argv[] = {(char *)names[at], NULL};
+    char *argv[] = {(char *)names[at], "arrived", NULL};
     int status = 0;
+    fflush(stdout);
     int error = posix_spawn(&child, names[at], NULL, NULL, argv, environ);
     if (error == 0) MUST(waitpid(child, &status, 0) == child);
     printf("spawn %s: %s, status %d\n", names[at], error ? error_name(error) : "ok", status);
@@ -97,5 +111,6 @@ static void starting(void) {
   execv("p0", argv);
   printf("exec p0: %s\n", error_name(errno));
 }
+static void arrived(void) { puts("arrived"); }
 
-SCENES({"at-most", at_most}, {"together", together}, {"circles", circles}, {"starting", starting})
+SCENES({"at-most", at_most}, {"together", together}, {"circles", circles}, {"starting", starting}, {"arrived", arrived})

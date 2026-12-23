@@ -89,16 +89,18 @@ static void from_inside(void) {
   MUST(chmod("shut", 0755) == 0);
   stats("shut/open/made");
 }
-static void limits(void) {
+/* Together more than any path. Linux has room for forty of them. */
+static void many(void) {
   char from[16], to[16];
   put("file", "text");
-  for (int at = 0; at < 41; at++) {
+  for (int at = 0; at < 20; at++) {
     snprintf(from, sizeof from, "hop%d", at);
     snprintf(to, sizeof to, "hop%d", at + 1);
-    long_link(from, at == 40 ? "file" : to);
+    long_link(from, at == 19 ? "file" : to);
   }
-  show("hop1");
   show("hop0");
+}
+static void limits(void) {
   memset(text, 'n', NAME + 1);
   text[NAME + 1] = 0;
   printf("a name of 256 bytes: %s\n", access(text, F_OK) ? error_name(errno) : "ok");
@@ -116,4 +118,4 @@ static void limits(void) {
 }
 
 SCENES({"to-files", to_files}, {"to-folders", to_folders}, {"to-nothing", to_nothing}, {"too-deep", too_deep},
-       {"from-inside", from_inside}, {"limits", limits})
+       {"from-inside", from_inside}, {"many", many}, {"limits", limits})

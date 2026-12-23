@@ -48,7 +48,7 @@ static void results(void) {
   line("stat, 63 of 64 bytes", raw_path_filestat_get(ROOT, 1, at(data), sizeof data - 1, (int32_t)(last - 63)));
 }
 static void paths(void) {
-  static const char name[] = "work/data", link[] = "work/link";
+  static const char name[] = "work/data";
   put("data", "abcdef");
   uint32_t last = end(), length = sizeof name - 1, fd = 0;
   char *edge = (char *)(uintptr_t)(last - length);
@@ -60,21 +60,26 @@ static void paths(void) {
   int32_t outside = open_at((uint32_t)-1, 1, 0, at(&fd));
   int32_t after = open_at(last + 1, 0, 0, at(&fd));
   int32_t empty = open_at(last, 0, 0, at(&fd));
-  int32_t target = raw_path_symlink((int32_t)(last - length), (int32_t)length + 1, ROOT, at(link), sizeof link - 1);
   memcpy(edge, kept, length);
   line("a name that ends with the memory", whole);
   line("one byte more", beyond);
   line("far outside", outside);
   line("nothing, behind the end", after);
   line("nothing, at the end", empty);
-  line("a link to one byte more", target);
+}
+/* No byte of the text is made up. */
+static void targets(void) {
+  static const char link[] = "work/link";
+  uint32_t last = end();
+  line("a link to a text that ends too late", raw_path_symlink((int32_t)(last - 9), 10, ROOT, at(link), sizeof link - 1));
+  lstats("link");
+  line("a link to a text far outside", raw_path_symlink(-16, 10, ROOT, at(link), sizeof link - 1));
   lstats("link");
 }
 static void outputs(void) {
   static const char link[] = "work/link";
   static char text[8];
   uint32_t last = end(), count = 7;
-  put("data", "abcdef");
   MUST(symlink("target", "link") == 0);
   memset(text, '#', 7);
   line("readlink, no place for the length",
@@ -83,6 +88,11 @@ static void outputs(void) {
   line("readlink, no place for the text",
        raw_path_readlink(ROOT, at(link), sizeof link - 1, (int32_t)(last - 3), 7, at(&count)));
   printf("%u\n", (unsigned)count);
+}
+static void reads(void) {
+  static char text[8] = "#######";
+  uint32_t last = end(), count = 7;
+  put("data", "abcdef");
   int fd = open("data", O_RDONLY);
   struct {
     uint32_t at, length;
@@ -112,8 +122,10 @@ static void grown(void) {
 static void only_wasm(void) { puts("these are imports of WebAssembly"); }
 #define results only_wasm
 #define paths only_wasm
+#define targets only_wasm
 #define outputs only_wasm
+#define reads only_wasm
 #define grown only_wasm
 #endif
 
-SCENES({"results", results}, {"paths", paths}, {"outputs", outputs}, {"grown", grown})
+SCENES({"results", results}, {"paths", paths}, {"targets", targets}, {"outputs", outputs}, {"reads", reads}, {"grown", grown})

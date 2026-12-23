@@ -72,15 +72,22 @@ static void wrong(void) {
   SET("file", THEN(1), THEN(2));
   struct stat before = stat_of("file");
   tick();
-  struct timespec atime = {1, 1000000000}, minus = {1, -1};
+  struct timespec atime = {1, 1000000000};
   printf("atime with 10^9 ns: %s\n", set("file", atime, before.st_mtim) < 0 ? error_name(errno) : "ok");
-  printf("mtime with -1 ns: %s\n", set("file", before.st_atim, minus) < 0 ? error_name(errno) : "ok");
   SET("file", SAME, SAME);
   times("file");
   struct stat after = stat_of("file");
   printf("ctime moved: %d\n", is_later(after.st_ctim, before.st_ctim));
   SET("missing", THEN(1), THEN(2));
   SET("missing/file", THEN(1), THEN(2));
+}
+static void below_zero(void) {
+  put("file", "x");
+  SET("file", THEN(1), THEN(2));
+  struct stat before = stat_of("file");
+  struct timespec minus = {1, -1};
+  printf("mtime with -1 ns: %s\n", set("file", before.st_atim, minus) < 0 ? error_name(errno) : "ok");
+  times("file");
 }
 static void changes(void) {
   put("file", "x");
@@ -152,5 +159,5 @@ static void slashes(void) {
   printf("dir %04o, file %04o\n", mode_of("dir"), mode_of("file"));
 }
 
-SCENES({"setting", setting}, {"to-now", to_now}, {"wrong", wrong}, {"changes", changes}, {"read-only", read_only},
+SCENES({"setting", setting}, {"to-now", to_now}, {"wrong", wrong}, {"below-zero", below_zero}, {"changes", changes}, {"read-only", read_only},
        {"of-links", of_links}, {"slashes", slashes})

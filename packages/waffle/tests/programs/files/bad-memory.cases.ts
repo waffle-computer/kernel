@@ -26,19 +26,35 @@ const cases: readonly ScriptCase[] = [
       "far outside: EFAULT",
       "nothing, behind the end: EFAULT",
       "nothing, at the end: ENOENT",
-      "a link to one byte more: EFAULT",
+    ),
+    fails: { linux: "these are the imports of WebAssembly" },
+  },
+  {
+    name: "the text of a new link has to be in the memory too",
+    script: "bad-memory targets",
+    out: lines(
+      "a link to a text that ends too late: EFAULT",
+      "lstat link: ENOENT",
+      "a link to a text far outside: EFAULT",
       "lstat link: ENOENT",
     ),
     fails: { linux: "these are the imports of WebAssembly" },
   },
   {
-    name: "a refused read or link leaves the memory and the offset alone",
+    name: "a refused look at a link leaves the memory alone",
     script: "bad-memory outputs",
     out: lines(
       "readlink, no place for the length: EFAULT",
       "#######",
       "readlink, no place for the text: EFAULT",
       "7",
+    ),
+    fails: { linux: "these are the imports of WebAssembly" },
+  },
+  {
+    name: "a refused read leaves the memory and the offset alone",
+    script: "bad-memory reads",
+    out: lines(
       "read, no place for the length: EFAULT",
       "read, a list that isn't there: EFAULT",
       "#######, 7, at 0",

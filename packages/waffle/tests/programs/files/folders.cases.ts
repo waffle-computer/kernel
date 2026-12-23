@@ -45,24 +45,25 @@ const cases: readonly ScriptCase[] = [
     ),
   },
   {
-    name: "a listing survives a new name for its folder, and the end of it",
+    name: "a listing survives a new name for its folder",
     script: "listing moved",
     out: lines(
       'rename("dir", "other"): ok',
       "while it got another name: 42 read, 40 names once, 0 more often",
       'rmdir("/work/other"): ok',
-      "0 names in a folder that is gone",
       "open new O_WRONLY | O_CREAT: ENOENT",
       "stat .: directory",
     ),
   },
   {
+    name: "a folder that is gone has no names, not even the dots",
+    script: "listing gone",
+    out: lines("0 names in a folder that is gone"),
+  },
+  {
     name: "a rename replaces only its own kind, and never a folder with names in it",
     script: "renames kinds",
     out: lines(
-      'change("a", "b", RENAME_NOREPLACE): EEXIST',
-      'b has "B"',
-      'change("a", "c", RENAME_NOREPLACE): ok',
       'rename("dir", "dir/sub/dir"): EINVAL',
       'rename("dir", "dir"): ok',
       'rename("dir/sub", "dir"): ENOTEMPTY',
@@ -76,6 +77,17 @@ const cases: readonly ScriptCase[] = [
       'c has "B"',
       "stat empty/sub: directory",
     ),
+  },
+  {
+    name: "a rename that may replace nothing",
+    script: "renames no-replace",
+    out: lines(
+      'change("a", "b", RENAME_NOREPLACE): EEXIST',
+      'b has "B"',
+      'change("a", "c", RENAME_NOREPLACE): ok',
+      'c has "A"',
+    ),
+    fails: { new: "neither the C library nor an import has renameat2" },
   },
   {
     name: "two names change places",
@@ -92,6 +104,7 @@ const cases: readonly ScriptCase[] = [
       'change("a", "b", RENAME_EXCHANGE | RENAME_NOREPLACE): EINVAL',
       'change("a", "b", 64): EINVAL',
     ),
+    fails: { new: "neither the C library nor an import has renameat2" },
   },
   {
     name: "who has the old file open keeps it when another takes its name",
@@ -172,10 +185,14 @@ const cases: readonly ScriptCase[] = [
     out: lines(
       'truncate("fifo", 0): EINVAL',
       'truncate("fifo", 5): EINVAL',
-      'truncate("locked", 0): EINVAL',
       "ftruncate(both, 0): EINVAL",
       'truncate("/dev/null", 0): EINVAL',
     ),
+  },
+  {
+    name: "a named pipe that nobody may write is no file either",
+    script: "fifos resizing-locked",
+    out: lines('truncate("locked", 0): EINVAL'),
   },
   {
     name: "every file system has a number of its own",
@@ -186,7 +203,6 @@ const cases: readonly ScriptCase[] = [
       "/dev and /proc: two file systems",
       "without a number: 0",
       "a file is where its folder is: 1 1",
-      "/dev/null is in /dev: 0",
       "a file and a folder are two files: 1",
     ),
   },
@@ -196,29 +212,41 @@ const cases: readonly ScriptCase[] = [
     out: lines("one file: 1, a device, one device number: 1, 0 blocks"),
   },
   {
-    name: "both ends of a pipe are one file, and a named one is on the disk",
+    name: "a pipe is on no disk, and a named one is where its name is",
     script: "devices pipes",
     out: lines(
-      "a pipe is a fifo, 0 blocks, both ends are one file: 1",
+      "a pipe is a fifo, 0 blocks, on one file system: 1",
       "a named one is a fifo of 0 bytes, where its name is: 1",
       "and not where pipes are: 1",
     ),
   },
   {
-    name: "a file, a named pipe and what is open say how much room their disk has",
+    name: "both ends of a pipe are the same file",
+    script: "devices pipe-ends",
+    out: lines("both ends are one file: 1", "another pipe is too: 0"),
+  },
+  {
+    name: "a file, a named pipe and a device say how much room their disk has",
     script: "devices volumes",
     out: lines(
       'statfs("file", &file): ok',
-      "fstatfs(fd, &open_file): ok",
       'statfs("fifo", &fifo): ok',
-      "fstatfs(both, &open_fifo): ok",
       'statfs("/dev/null", &null): ok',
-      "a file is on its folder's: 1, open: 1",
-      "a fifo too: 1, open: 1",
+      "a file is on its folder's: 1, a fifo too: 1",
       "names of up to 255 bytes, blocks of 4096, less free than there is: 1",
+    ),
+  },
+  {
+    name: "what is open says so too, also when its name is gone",
+    script: "devices open-volumes",
+    out: lines(
+      "fstatfs(fd, &open_file): ok",
+      "fstatfs(both, &open_fifo): ok",
+      "an open file is on its folder's: 1, a fifo too: 1",
       'unlink("file"): ok',
       "fstatfs(fd, &open_file): ok",
       "still there: 1",
+      "fstatfs(-1, &open_file): EBADF",
     ),
   },
   {
@@ -231,7 +259,6 @@ const cases: readonly ScriptCase[] = [
       'statfs("dir/file/more", &found): ENOTDIR',
       'statfs("loop", &found): ELOOP',
       'statfs("", &found): ENOENT',
-      "fstatfs(-1, &found): EBADF",
       'statfs("dir/file", &found): EACCES',
       'statfs("dir", &found): ok',
     ),

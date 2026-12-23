@@ -43,13 +43,18 @@ static void opening(void) {
   COUNT(size_of("fifo"));
 }
 static void resizing(void) {
-  MUST(mkfifo("fifo", 0644) == 0 && mkfifo("locked", 0444) == 0);
+  MUST(mkfifo("fifo", 0644) == 0);
   TRY(truncate("fifo", 0));
   TRY(truncate("fifo", 5));
-  TRY(truncate("locked", 0));
   int both = open("fifo", O_RDWR);
   TRY(ftruncate(both, 0));
   TRY(truncate("/dev/null", 0));
 }
+/* Not a file, whoever may write it. */
+static void resizing_locked(void) {
+  MUST(mkfifo("locked", 0444) == 0);
+  TRY(truncate("locked", 0));
+}
 
-SCENES({"making", making}, {"opening", opening}, {"resizing", resizing})
+SCENES({"making", making}, {"opening", opening}, {"resizing", resizing},
+       {"resizing-locked", resizing_locked})

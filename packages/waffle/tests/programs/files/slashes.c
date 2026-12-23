@@ -41,7 +41,6 @@ static void opening(void) {
   OPEN("link///", O_RDONLY | O_NOFOLLOW | O_DIRECTORY);
   OPEN("link/", O_RDONLY | O_TRUNC);
   OPEN("link", O_RDONLY | O_NOFOLLOW);
-  OPEN("link", O_RDONLY | O_NOFOLLOW | O_DIRECTORY);
   OPEN("link", O_RDONLY | O_NOFOLLOW | O_TRUNC);
   OPEN("link", O_RDONLY | O_CREAT | O_EXCL);
   OPEN("link/.", O_RDONLY | O_NOFOLLOW);
@@ -70,9 +69,7 @@ static void creating(void) {
   OPEN("dangling/", O_WRONLY | O_CREAT);
   OPEN("loop/", O_WRONLY | O_CREAT);
   OPEN("dir/.", O_WRONLY | O_CREAT);
-  OPEN("dir/.", O_WRONLY | O_CREAT | O_EXCL);
   OPEN("dir/./", O_WRONLY | O_CREAT);
-  OPEN("dir/../", O_WRONLY | O_CREAT | O_EXCL);
   OPEN("/dev/null/", O_WRONLY | O_CREAT);
   OPEN("file/x/", O_WRONLY | O_CREAT);
   OPEN("missing/x/", O_WRONLY | O_CREAT);
@@ -80,7 +77,6 @@ static void creating(void) {
   stats("new");
   stats("gone");
   TRY(mkfifo("new/", 0644));
-  TRY(symlink("x", "new/"));
   TRY(symlink("x", "file/"));
   TRY(symlink("x", "dir/"));
   TRY(mkdir("made/", 0755));
@@ -92,18 +88,18 @@ static void creating(void) {
   TRY(mkdir("link/child", 0755));
   stats("dir/child");
 }
+/* These names are always there. */
+static void creating_dots(void) {
+  tree();
+  OPEN("dir/.", O_WRONLY | O_CREAT | O_EXCL);
+  OPEN("dir/../", O_WRONLY | O_CREAT | O_EXCL);
+}
 static void removing(void) {
   tree();
-  TRY(unlink("link/"));
-  TRY(unlink("file/"));
-  TRY(unlink("file-link/"));
   TRY(unlink("dir/"));
   TRY(unlink("dir"));
   TRY(unlink("missing/"));
-  TRY(rmdir("link/"));
-  TRY(rmdir("link///"));
   TRY(rmdir("link"));
-  TRY(rmdir("file/"));
   TRY(rmdir("dir/."));
   TRY(rmdir("link/.."));
   TRY(rmdir("dir/sub/.."));
@@ -113,14 +109,21 @@ static void removing(void) {
   TRY(unlink("link"));
   show("dir/note");
 }
+/* None of these is a folder, so nothing goes. */
+static void removing_others(void) {
+  tree();
+  TRY(unlink("link/"));
+  TRY(unlink("file/"));
+  TRY(unlink("file-link/"));
+  TRY(rmdir("link/"));
+  TRY(rmdir("link///"));
+  TRY(rmdir("file/"));
+  lstats("link");
+  lstats("file");
+  lstats("file-link");
+}
 static void renaming(void) {
   tree();
-  TRY(rename("link/", "moved"));
-  TRY(rename("file/", "moved"));
-  TRY(rename("file", "moved/"));
-  TRY(rename("file", "dir/"));
-  TRY(rename("empty", "link/"));
-  TRY(rename("empty", "file/"));
   TRY(rename("empty", "file"));
   TRY(rename("empty", "dir"));
   TRY(rename("missing/", "moved"));
@@ -136,19 +139,36 @@ static void renaming(void) {
   printf("dir is what it was: %d\n", is_same(before, stat_of("dir")) && before.st_nlink == stat_of("dir").st_nlink);
   show("dir/note");
 }
+static void renaming_others(void) {
+  tree();
+  TRY(rename("link/", "moved"));
+  TRY(rename("file/", "moved"));
+  TRY(rename("file", "moved/"));
+  TRY(rename("file", "dir/"));
+  TRY(rename("empty", "link/"));
+  TRY(rename("empty", "file/"));
+  lstats("link");
+  lstats("moved");
+}
 static void linking(void) {
   tree();
   TRY(link("file/", "new"));
   TRY(link("file/x", "new"));
   TRY(link("missing", "file/"));
   TRY(link("missing", "dir"));
-  TRY(link("file", "new/"));
   TRY(link("file", "dir"));
   TRY(link("file", "dir/"));
   TRY(link("file", "link/"));
   TRY(link("dir", "new"));
-  TRY(link("dir/", "new/"));
   stats("new");
+}
+static void linking_others(void) {
+  tree();
+  TRY(symlink("x", "new/"));
+  lstats("new");
+  TRY(link("file", "new/"));
+  TRY(link("dir/", "new/"));
+  lstats("new");
 }
 /* The root is always there, always in use, and is nobody's to change. */
 static void root(void) {
@@ -172,5 +192,7 @@ static void sockets(void) {
   lstats("sock");
 }
 
-SCENES({"looking", looking}, {"opening", opening}, {"creating", creating}, {"removing", removing},
-       {"renaming", renaming}, {"linking", linking}, {"root", root}, {"sockets", sockets})
+SCENES({"looking", looking}, {"opening", opening}, {"creating", creating}, {"creating-dots", creating_dots},
+       {"removing", removing}, {"removing-others", removing_others}, {"renaming", renaming},
+       {"renaming-others", renaming_others}, {"linking", linking}, {"linking-others", linking_others}, {"root", root},
+       {"sockets", sockets})

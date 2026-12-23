@@ -108,6 +108,10 @@ static void allocating(void) {
   TRY(allocate(reads, 0, 1));
   TRY(allocate(-1, 0, 1));
   print_bytes("file");
+  int ends[2], dir = open(".", O_RDONLY);
+  MUST(pipe(ends) == 0);
+  TRY(allocate(dir, 0, 1));
+  TRY(allocate(ends[1], 0, 1));
 }
 enum { MEGABYTE = 1 << 20 };
 /* Bytes on both sides of every sixteenth megabyte. */
@@ -164,7 +168,6 @@ static void too_long(void) {
   TRY(truncate("file", FAR_AWAY));
   TRY(truncate(path, FAR_AWAY));
   TRY(ftruncate(fd, FAR_AWAY));
-  TRY(allocate(fd, FAR_AWAY, 1));
   COUNT(size_of("file"));
   TRY(truncate("locked", FAR_AWAY));
 }

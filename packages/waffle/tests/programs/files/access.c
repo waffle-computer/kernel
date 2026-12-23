@@ -35,6 +35,9 @@ static void modes(void) {
   TRY(access("rw", R_OK | X_OK));
   MUST(mkdir("dir", 0755) == 0);
   TRY(access("dir", R_OK | W_OK | X_OK));
+  MUST(chmod("dir", 0600) == 0);
+  TRY(access("dir", X_OK));
+  TRY(access("dir", R_OK | W_OK));
 }
 /* Nothing below a folder that can't be searched, not even by way of `..`. */
 static void search(void) {
@@ -45,7 +48,6 @@ static void search(void) {
   TRY(access("dir/missing", F_OK));
   TRY(access("dir/../other", F_OK));
   TRY(access("link", F_OK));
-  TRY(access("dir", X_OK));
   TRY(access("dir", R_OK | W_OK));
   stats("dir/file");
   stats("dir");
@@ -68,12 +70,18 @@ static void links(void) {
   MUST(chmod("target", 0400) == 0);
   MUST(symlink("target", "link") == 0 && symlink("absent", "dangling") == 0);
   TRY(access("link", R_OK));
-  TRY(access("link", W_OK));
   TRY(access("dangling", F_OK));
-  TRY(faccessat(AT_FDCWD, "dangling", F_OK, AT_SYMLINK_NOFOLLOW));
   printf("the link itself: %04o\n", (unsigned)link_of("link").st_mode & 07777);
   lstats("dangling");
   stats("dangling");
+}
+
+static void links_themselves(void) {
+  put("target", "x");
+  MUST(chmod("target", 0400) == 0 && symlink("target", "link") == 0 && symlink("absent", "dangling") == 0);
+  TRY(access("link", W_OK));
+  TRY(faccessat(AT_FDCWD, "link", W_OK, AT_SYMLINK_NOFOLLOW));
+  TRY(faccessat(AT_FDCWD, "dangling", F_OK, AT_SYMLINK_NOFOLLOW));
 }
 
 /* Opening for writing, and emptying, with a mode that says no. */
@@ -144,5 +152,5 @@ static void made_as_folder(void) {
   stats("missing");
 }
 
-SCENES({"arguments", arguments}, {"modes", modes}, {"search", search}, {"links", links}, {"opening", opening},
+SCENES({"arguments", arguments}, {"modes", modes}, {"search", search}, {"links", links}, {"links-themselves", links_themselves}, {"opening", opening},
        {"folders", folders}, {"made-as-folder", made_as_folder})

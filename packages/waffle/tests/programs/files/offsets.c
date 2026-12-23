@@ -121,11 +121,9 @@ static void bad_memory(void) {
   struct iovec half[2] = {{"no", 2}, {NOWHERE, 4}};
   MUST(lseek(fd, 2, SEEK_SET) == 2 && pipe(ends) == 0);
   COUNT(read(fd, NOWHERE, 1));
-  COUNT(pread(fd, NOWHERE, 1, 0));
   COUNT(write(fd, NOWHERE, 1));
   COUNT(write(more, NOWHERE, 1));
   COUNT(writev(fd, NOWHERE, 1));
-  COUNT(pwrite(fd, NOWHERE, 1, 0));
   COUNT(write(ends[1], NOWHERE, 2));
   MUST(write(ends[1], "p", 1) == 1);
   COUNT(read(ends[0], NOWHERE, 1));
@@ -140,11 +138,13 @@ static void bad_memory(void) {
   show("data");
 }
 
-/* It answers its error instead of setting it. */
-static long allocate(int fd, off_t at, off_t length) {
-  int error = posix_fallocate(fd, at, length);
-  errno = error;
-  return error ? -1 : 0;
+static void bad_memory_at(void) {
+  put("data", "abcdef");
+  int fd = open("data", O_RDWR);
+  COUNT(pread(fd, NOWHERE, 1, 0));
+  COUNT(pwrite(fd, NOWHERE, 1, 0));
+  COUNT(pread(fd, NOWHERE, 1, 6));
+  show("data");
 }
 static void only_files(void) {
   int ends[2];
@@ -153,8 +153,6 @@ static void only_files(void) {
   int file = open("data", O_RDWR), dir = open("dir", O_RDONLY), out = ends[1];
   TRY(ftruncate(dir, 1));
   TRY(ftruncate(out, 1));
-  TRY(allocate(dir, 0, 1));
-  TRY(allocate(out, 0, 1));
   COUNT(lseek(out, 0, SEEK_CUR));
   COUNT(lseek(file, -1, SEEK_SET));
   COUNT(lseek(file, 0, SEEK_CUR));
@@ -196,5 +194,5 @@ static void locked(void) {
 }
 
 SCENES({"positioned", positioned}, {"appending", appending}, {"appending-at", appending_at}, {"refused", refused},
-       {"too-far", too_far}, {"nothing", nothing}, {"bad-memory", bad_memory}, {"only-files", only_files},
+       {"too-far", too_far}, {"nothing", nothing}, {"bad-memory", bad_memory}, {"bad-memory-at", bad_memory_at}, {"only-files", only_files},
        {"locked", locked})

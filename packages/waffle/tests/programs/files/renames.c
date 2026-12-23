@@ -7,6 +7,13 @@
 #define RENAME_EXCHANGE 2
 #endif
 
+#ifdef __wasi__
+/* Neither the C library nor an import has it. */
+int renameat2(int from_dir, const char *from, int to_dir, const char *to, unsigned flags) {
+  (void)from_dir, (void)from, (void)to_dir, (void)to, (void)flags;
+  return errno = ENOSYS, -1;
+}
+#endif
 static int change(const char *from, const char *to, unsigned flags) {
   return renameat2(AT_FDCWD, from, AT_FDCWD, to, flags);
 }
@@ -14,9 +21,6 @@ static void kinds(void) {
   put("a", "A");
   put("b", "B");
   MUST(mkdir("dir", 0755) == 0 && mkdir("dir/sub", 0755) == 0 && mkdir("empty", 0755) == 0);
-  TRY(change("a", "b", RENAME_NOREPLACE));
-  show("b");
-  TRY(change("a", "c", RENAME_NOREPLACE));
   TRY(rename("dir", "dir/sub/dir"));
   TRY(rename("dir", "dir"));
   TRY(rename("dir/sub", "dir"));
@@ -29,6 +33,14 @@ static void kinds(void) {
   TRY(rename("b", "c"));
   show("c");
   stats("empty/sub");
+}
+static void no_replace(void) {
+  put("a", "A");
+  put("b", "B");
+  TRY(change("a", "b", RENAME_NOREPLACE));
+  show("b");
+  TRY(change("a", "c", RENAME_NOREPLACE));
+  show("c");
 }
 static void exchange(void) {
   put("a", "A");
@@ -172,5 +184,5 @@ static void claim_race(void) {
   printf("%d of %d were made once\n", right, ROUNDS);
 }
 
-SCENES({"kinds", kinds}, {"exchange", exchange}, {"old-file", old_file}, {"file-race", file_race},
+SCENES({"kinds", kinds}, {"no-replace", no_replace}, {"exchange", exchange}, {"old-file", old_file}, {"file-race", file_race},
        {"link-race", link_race}, {"slash-race", slash_race}, {"claim-race", claim_race})

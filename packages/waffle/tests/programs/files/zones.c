@@ -14,7 +14,7 @@ static void where(const char *who) {
   printf("%s: in %s, Tokyo is there: %d\n", who, getcwd(path, sizeof path), is_zone("Tokyo"));
 }
 static void ended(pid_t child) {
-  int status;
+  int status = 0;
   MUST(child > 0 && waitpid(child, &status, 0) == child);
   printf("ended with %d\n", WIFEXITED(status) ? WEXITSTATUS(status) : -1);
 }
@@ -71,5 +71,23 @@ static void walking(void) {
   OPEN_AT(dir, "Asia/Tokyo", O_RDONLY);
   OPEN_AT(dir, "../zoneinfo/UTC", O_RDONLY);
 }
+/* The ways to a file in `/etc`, and what only looks like one. */
+static void to_etc(void) {
+  static const char *const ways[] = {"/etc/hosts", "whole", "short", "folder/hosts", "again", "//etc//hosts",
+                                     "/work/../etc/./hosts", "sub/../../etc/hosts", "sub/../whole", "folder/../etc/hosts"};
+  static const char *const others[] = {"etc/hosts", "/etc/hosts/", "slash", "folder/Hosts", "/etc/hosts/x", "shut/link"};
+  MUST(mkdir("sub", 0755) == 0 && mkdir("shut", 0755) == 0 && symlink("/etc/hosts", "shut/link") == 0);
+  MUST(symlink("/etc/hosts", "whole") == 0 && symlink("../etc/hosts", "short") == 0 && symlink("/etc", "folder") == 0);
+  MUST(symlink("whole", "again") == 0 && symlink("/etc/hosts/", "slash") == 0 && chmod("shut", 0) == 0);
+  struct stat hosts = stat_of("/etc/hosts");
+  int right = 0;
+  for (int at = 0; at < 10; at++) right += is_same(stat_of(ways[at]), hosts) && access(ways[at], R_OK) == 0;
+  printf("%d of 10 lead there\n", right);
+  for (int at = 0; at < 6; at++) {
+    int fd = open(others[at], O_RDONLY);
+    printf("%s: %s\n", others[at], fd < 0 ? error_name(errno) : "ok");
+  }
+  MUST(chmod("shut", 0700) == 0);
+}
 
-SCENES({"walking", walking}, {"forked", forked}, {"started", started}, {"after", after})
+SCENES({"walking", walking}, {"forked", forked}, {"started", started}, {"after", after}, {"to-etc", to_etc})

@@ -50,7 +50,7 @@ static void through_calls(void) {
   COUNT(readlink("\x81", target, 7));
   printf("the same byte: %d\n", strcmp(target, "\x80") == 0);
   COUNT(link_of("\x81").st_size);
-  TRY(linkat(AT_FDCWD, "\x81", AT_FDCWD, "\xef\xbf\xbd", AT_SYMLINK_FOLLOW));
+  TRY(link("\x80", "\xef\xbf\xbd"));
   TRY(rename("\xef\xbf\xbd", "\x82"));
   TRY(access("\xef\xbf\xbd", F_OK));
   printf("one file: %d\n", is_same(stat_of("\x80"), stat_of("\x82")));

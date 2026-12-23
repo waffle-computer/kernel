@@ -1,5 +1,5 @@
 /** Files that every Linux has: the time zones, and a few in `/etc`. */
-import { lines, type ScriptCase, Shell } from "../case.ts"
+import { lines, type ScriptCase } from "../case.ts"
 
 const cases: readonly ScriptCase[] = [
   {
@@ -58,43 +58,28 @@ const cases: readonly ScriptCase[] = [
     name: "the zone of the computer is a link to one of the time zones",
     script: [
       "test -L /etc/localtime && echo a link",
-      "case $(readlink -f /etc/localtime) in /usr/share/zoneinfo/?*) echo to a zone; esac",
-      "head -c 4 /etc/localtime; echo",
+      "for path in /etc/localtime /usr/../etc/./localtime; do head -c 4 $path; echo; done",
       "cd /etc && head -c 4 localtime; echo",
-      "head -c 4 /usr/../etc/./localtime; echo",
+      "case $(cd -P /etc && ls -l localtime) in *'/usr/share/zoneinfo/'?*) echo to a zone; esac",
       "cat /etc/localtime/ 2>/dev/null || echo not a folder",
       "rm -f /etc/localtime 2>/dev/null || echo it stays",
       "test -L /etc/localtime && echo a link",
     ].join("\n"),
-    out: lines("a link", "to a zone", "TZif", "TZif", "TZif", "not a folder", "it stays", "a link"),
+    out: lines("a link", "TZif", "TZif", "TZif", "to a zone", "not a folder", "it stays", "a link"),
   },
   {
     name: "links and dots lead to the files in /etc",
-    script: [
-      "mkdir sub shut",
-      "ln -s /etc/hosts whole; ln -s ../etc/hosts short; ln -s /etc folder; ln -s whole again",
-      "ln -s /etc/hosts/ slash; ln -s /etc/hosts shut/link",
-      "for path in /etc/hosts whole short folder/hosts again //etc//hosts /work/../etc/./hosts \\",
-      "  sub/../../etc/hosts sub/../whole folder/../etc/hosts; do",
-      "  cmp $path /etc/hosts && echo yes",
-      "done | uniq -c | tr -s ' '",
-      "for path in etc/hosts /etc/hosts/ slash folder/Hosts /etc/hosts/x; do",
-      "  cat $path 2>/dev/null || echo no $path",
-      "done",
-      "chmod 0 shut; cat shut/link 2>/dev/null || echo no shut/link; chmod 700 shut",
-      "grep -q '^127.0.0.1.*localhost' whole && echo it knows itself",
-    ].join("\n"),
+    script: "zones to-etc; grep -q '^127.0.0.1.*localhost' whole && echo it knows itself",
     out: lines(
-      " 10 yes",
-      "no etc/hosts",
-      "no /etc/hosts/",
-      "no slash",
-      "no folder/Hosts",
-      "no /etc/hosts/x",
-      "no shut/link",
+      "10 of 10 lead there",
+      "etc/hosts: ENOENT",
+      "/etc/hosts/: ENOTDIR",
+      "slash: ENOTDIR",
+      "folder/Hosts: ENOENT",
+      "/etc/hosts/x: ENOTDIR",
+      "shut/link: EACCES",
       "it knows itself",
     ),
-    shells: [Shell.Dash, Shell.Bash],
   },
   {
     name: "a file in /etc is opened once more by the name of its descriptor",
