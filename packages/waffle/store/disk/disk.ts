@@ -457,7 +457,9 @@ export class SharedDisk {
     const w = this.w
     // A disk that has failed for good says that, and not that it is full.
     if (w[Head.FAILED] !== 0) return
-    w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES)
+    // As long as something only waits to be free, whoever wants to write has to ask, and gets it flushed.
+    const canAsk = errno === Errno.NOSPC && this.held.count > 0
+    w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES) - (canAsk ? 1 : 0)
     Atomics.store(w, Head.FULL, errno)
   }
 
