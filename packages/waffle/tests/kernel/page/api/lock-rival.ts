@@ -10,21 +10,22 @@ export interface Rivalry {
 export const Turn = { NOT_YET: 0, ON: 1, OVER: 2 } as const
 /** No Worker of the test has this number. */
 const RIVAL = 7
-/** Tries of a loop that does nothing. That is about as long as a change of a program's tables. */
-const HELD = 300
-const FREE = 100
+/** The page finds the lock free for so long, and then taken for so long. A change of the tables takes about as long. */
+const FREE_MS = 0.02
+const HELD_MS = 0.05
 
-const pass = (count: number): void => {
-  for (let i = 0; i < count; i++) Atomics.pause()
+function pass(ms: number): void {
+  for (const end = performance.now() + ms; performance.now() < end;) Atomics.pause()
 }
 addEventListener("message", ({ data: { memory, at, state } }: MessageEvent<Rivalry>) => {
   const { mutex } = new Kernel(memory, at, RIVAL)
   Atomics.store(state, 0, Turn.ON)
   Atomics.notify(state, 0)
   while (Atomics.load(state, 0) === Turn.ON) {
-    mutex.take()
-    pass(HELD)
+    // Not `take`, which goes to sleep: it has to have the lock the moment that the page gives it back.
+    if (!mutex.tryTake()) continue
+    pass(HELD_MS)
     mutex.drop()
-    pass(FREE)
+    pass(FREE_MS)
   }
 })

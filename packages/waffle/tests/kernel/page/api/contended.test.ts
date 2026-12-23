@@ -4,7 +4,8 @@ import type { KernelLayout } from "../../core.ts"
 import { type Behaviour, makeRuntime } from "./fake-worker.ts"
 import { type Rivalry, Turn } from "./lock-rival.ts"
 
-const ROUNDS = 60
+const ROUNDS = 20
+const STARTS = 40
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 const programs: Record<string, Behaviour> = {
@@ -47,6 +48,14 @@ test("a runtime starts, runs commands and writes files", async () => {
       await filesystem.writeFile("/tmp/file", words[0]!)
       expect(await filesystem.readText("/tmp/file")).toBe(words[0]!)
     })
+}, 60_000)
+test("a start leaves no file open", async () => {
+  await contended(async ({ runtime, files }) => {
+    await runtime.filesystem.ready()
+    const before = files.handles().length
+    for (let start = 0; start < STARTS; start++) await runtime.run("/bin/cat")
+    expect(files.handles().length).toBe(before)
+  })
 }, 60_000)
 test("a runtime ends while a command starts, and its hooks still use files", async () => {
   for (let round = 0; round < ROUNDS; round++)

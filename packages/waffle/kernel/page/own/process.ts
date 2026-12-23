@@ -235,28 +235,30 @@ export class PageProcess {
   private async headOf(path: string): Promise<Uint8Array | number> {
     const { files, image } = this
     const stat = newStat()
-    const head = new Uint8Array(SCRIPT_LINE)
     let module = NONE
-    const count = await files.patient(() => {
+    const handle = await files.patient(() => {
       files.actFor(USER, USER)
       const errno = files.stat(ROOT_INO, path, true, stat)
       if (errno < 0) return errno
       if (!files.mayRun(stat.row)) return -Errno.ACCES
+      module = stat.aux === 0 ? NONE : image.find(stat.source)
+      if (module !== NONE) return 0
       // Whoever may run a file need not be allowed to read it.
       files.actFor(0, 0)
-      module = stat.aux === 0 ? NONE : image.find(stat.source)
-      return module === NONE ? this.readHead(path, head) : 0
+      return files.open(ROOT_INO, path, OpenFlag.READ | OpenFlag.QUIET, 0)
     })
-    must(count, path)
-    return module === NONE ? head.subarray(0, count) : module
+    must(handle, path)
+    return module === NONE ? this.readHead(handle, path) : module
   }
-  private readHead(path: string, head: Uint8Array): number {
+  /** Reads and closes in a step of its own each. What comes after the open in one step would open the file again when it has to wait. */
+  private async readHead(handle: number, path: string): Promise<Uint8Array> {
     const { files } = this
-    const handle = files.open(ROOT_INO, path, OpenFlag.READ | OpenFlag.QUIET, 0)
-    if (handle < 0) return handle
-    const count = files.read(handle, head, 0)
-    files.close(handle)
-    return count
+    const head = new Uint8Array(SCRIPT_LINE)
+    try {
+      return head.subarray(0, must(await files.patient(() => files.read(handle, head, 0)), path))
+    } finally {
+      await files.patient(() => files.close(handle))
+    }
   }
   /** 0, or why not. A program that is over already is none. */
   signal(pid: number, signal: number): Promise<number> {
