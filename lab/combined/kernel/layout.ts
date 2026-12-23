@@ -21,6 +21,8 @@ export const MAX_WORKERS = 64
 /** The page and the disk Worker take the lock too, as two more owners. */
 export const PAGE_OWNER = MAX_WORKERS
 export const DISK_OWNER = MAX_WORKERS + 1
+/** Words of a mask of all of them. */
+export const OWNER_WORDS = (DISK_OWNER >>> 5) + 1
 /** As many as Linux allows a process at first. */
 export const MAX_FDS = 1024
 export const MAX_FILES = 4096
@@ -63,12 +65,16 @@ export enum G {
   /** Where to look first for a free pipe. It may be wrong. */
   PipeHint = 26,
   Demand = 32,
-  /** How many Workers cannot get a Wasm memory at the moment. */
-  Starving = 33,
   Deaths = 48,
   LocksRecovered = 49,
   UpdatesUndone = 50,
   WordsUndone = 51,
+  /** Process number 1, as a row number plus one. A page that only runs programs has none. */
+  First = 52,
+  /** Why the system is over, an `Over`, how process number 1 ended, and the word that wakes the page then and whenever somebody leaves. */
+  Over = 53,
+  OverStatus = 54,
+  OverWake = 55,
   /** How many processes may exist outside Worker 0, or 0. Without JSPI each may need a Worker of its own. */
   ProcessLimit = 56,
   /** What the disk Worker is doing, see `Doing`. */
@@ -92,6 +98,8 @@ export enum G {
   ProcHigh = 66,
   /** The last `F.Mark` that was given. */
   Marks = 67,
+  /** Who cannot get a Wasm memory at the moment, a bit each: `OWNER_WORDS` words. */
+  Starving = 68,
   /** Who waits for the disk Worker. */
   DiskWait = 72,
   WORDS = DiskWait + LIST_WORDS,
@@ -190,14 +198,20 @@ export enum P {
   IsPage = 59,
   /** Who takes its connections to other computers: the number of a gateway, or 0. Its children get the same. */
   Gateway = 60,
-  /** How long the children that it has collected have run, and those that they had collected, in units of 0.01 ms. */
-  CpuChildren = 61,
+  /** The one Worker that may start the program it goes on with, plus one, or 0 for any that can. */
+  AfterIn = 61,
   /** The second open file of a call that uses two, as `rename` does with its directories. */
   UsesToo = 62,
+  /** The open file from which it starts its next program, as a row number plus one, until that is read. No descriptor leads to it. */
+  Program = 63,
+  /** The Worker in which it ran, plus one, while that one was told to stop and may still write here. Until then nobody gets this row, see `condemn`. */
+  HeldBy = 64,
+  /** How long the children that it has collected have run, and those that they had collected, in units of 0.01 ms. */
+  CpuChildren = 65,
   /** The size of its memory when it last waited or its slice was over, in Wasm pages. */
-  Pages = 63,
-  /** Last, so that a process that has few open files needs no more than the start of its row. */
-  Fds = 64,
+  Pages = 66,
+  /** Last, so that a process that has few open files needs no more than the start of its row. A multiple of 16, for the processor's cache. */
+  Fds = 80,
   WORDS = Fds + MAX_FDS,
 }
 /** The number of a process's first thread. */
@@ -224,7 +238,7 @@ export enum ProcState {
 }
 export enum Job {
   None = 0,
-  /** Start `JobModule` with the arguments in `JobBlock`. */
+  /** Start `JobModule` with the arguments in `JobBlock`. Without a module, the program is in the open file `P.Program`. */
   Exec = 1,
   /** Continue a captured image from the memory in `JobBlock`, with `JobValue` as fork's result. */
   Resume = 2,
@@ -427,6 +441,7 @@ export enum Errno {
   ACCES = 2,
   AGAIN = 6,
   BADF = 8,
+  BUSY = 10,
   CHILD = 12,
   EXIST = 20,
   FAULT = 21,

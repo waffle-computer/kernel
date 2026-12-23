@@ -11,6 +11,8 @@ import { LOAD_PORT, MEGABYTE, startRelay } from "./relay.ts"
 
 const [engine, relay, megabytes = "16"] = process.argv.slice(2) as [Engine, string, string?]
 const WITHIN_MS = 20_000
+/** Longer than a Worker may rest before the page ends it. */
+const REST_MS = 12_000
 
 let bad = 0
 const lab = await openLab(engine, { entries: import.meta.dir })
@@ -27,7 +29,8 @@ const wanted = (got: unknown, right: unknown): void => {
 try {
   await lab.call("boot", { workers: 3, warm: 3, guests: GUEST_NAMES.concat(ADDED_GUESTS) })
   const [endpoint, token] = [relayed.endpoint, relayed.token]
-  for (const where of ["page", "worker"] as const) {
+  // The Worker first, while it is sure to be there. From then on it stays, because it holds something.
+  for (const where of ["worker", "page"] as const) {
     const held: Held = { endpoint, token, worker: where === "page" ? undefined : 1 }
     await check(`connections through the relay, held by the ${where}`, async () => wanted(await lab.call("through", held, ["check", FAR_HOST, String(FAR_PORT)]), "outside: right\r\n"))
     await check(`${megabytes} MB, held by the ${where}`, async () => {
@@ -36,6 +39,12 @@ try {
       console.log(`     ${found.trim()}; ${(await lab.call<string>("through", held, ["trips", FAR_HOST, String(FAR_PORT), "200"])).trim()}`.replaceAll("\r\n", "; "))
     })
   }
+  await Bun.sleep(REST_MS)
+  // With one connection only: the relay allows 30 a minute, and the checks above made most of them.
+  await check("a Worker that holds connections stays when it runs nothing", async () => {
+    const found = await lab.call<string>("through", { endpoint, token, worker: 1 }, ["trips", FAR_HOST, String(FAR_PORT), "1"])
+    if (!found.startsWith("1 trips")) throw new Error(found)
+  })
   await check("the Worker that holds a connection ends", async () => wanted(await lab.call("lose", { endpoint, token, worker: 1 }, ["until", FAR_HOST, String(FAR_PORT)]), "-1 Connection reset by peer\r\n"))
   await check("the relay ends", async () => {
     const lost = lab.call("until", { endpoint, token }, ["until", FAR_HOST, String(FAR_PORT)])

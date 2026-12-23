@@ -1,4 +1,5 @@
 /** What the files of `/proc` say, byte by byte as Linux's `fs/proc` prints them. Main has the same formats in `vfs/procfs-files.ts`. */
+import { parentPid } from "../combined/kernel/first.ts"
 import { MAX_WORKERS, P, T } from "../combined/kernel/layout.ts"
 import { type Entry as Entries, Entry, LAST_PID, type Proc } from "./proc.ts"
 import { processors } from "./processors.ts"
@@ -40,10 +41,7 @@ function stateOf(proc: Proc, row: number): keyof typeof STATES {
   return runs ? "R" : "S"
 }
 const threadsOf = (proc: Proc, slot: number): number => proc.kernel.proc(slot, P.Threads) + 1
-function parentOf(proc: Proc, slot: number): number {
-  const parent = proc.kernel.proc(slot, P.Parent)
-  return parent < 0 ? 1 : proc.kernel.proc(parent, P.Pid)
-}
+const parentOf = (proc: Proc, slot: number): number => parentPid(proc.kernel, slot)
 /** `row` is that of a thread. */
 function status(proc: Proc, row: number): string {
   const { kernel } = proc

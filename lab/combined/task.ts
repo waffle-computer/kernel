@@ -76,6 +76,8 @@ export class Task {
   reading: Reading | undefined
   /** It has an event loop, so it also hears of the descriptors that it only looked at. */
   hears = false
+  /** Lets others write where its `write` has begun and isn't through. */
+  endWrite: (() => void) | undefined
   /** The `sync` it waits for, or 0. */
   ticket = 0
   /** Its process has or had more than one thread. */
@@ -85,6 +87,8 @@ export class Task {
    * over. The tables know them too, as `P.Uses`. Empty when the process has one thread.
    */
   readonly uses: { readonly fd: number; readonly file: number }[] = []
+  /** The program that it waited for last. */
+  awaited: Program | undefined
   /** What a second or later thread began with. A child that it forks has it too. */
   entry: ThreadEntry | undefined
   /** How long it has run, in milliseconds, and since when it runs now. */
@@ -101,4 +105,12 @@ export class Task {
    * which has the number `thread` = 1.
    */
   constructor(readonly slot: number, readonly pid: number, readonly home = slot, readonly thread = MAIN_THREAD) {}
+
+  /** For a call that takes no more steps, whatever ended it. */
+  writeEnds(): void {
+    const { endWrite } = this
+    if (!endWrite) return
+    this.endWrite = undefined
+    endWrite()
+  }
 }

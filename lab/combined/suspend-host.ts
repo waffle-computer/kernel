@@ -6,7 +6,7 @@ import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { EAGAIN } from "../abi/wire.ts"
 import { type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
 import type { Files } from "./files.ts"
-import { Host, type HostOptions, resumeJob, Spread } from "./host.ts"
+import { Host, type HostOptions, type ProgramFile, resumeJob, Spread } from "./host.ts"
 import { Condemned, type Kernel } from "./kernel/kernel.ts"
 import { HOME, Job, NONE, P, Signal, signaled } from "./kernel/layout.ts"
 import { arenaOf, type Compiled, host, type Image, makeForkable, type Program, rewind, type Snapshot } from "./program.ts"
@@ -49,6 +49,9 @@ export class SuspendHost extends Host {
   private readonly waiting = new Map<number, Task>()
   /** Programs that go on after a turn of the event loop. */
   private readonly nextTurn: (() => void)[] = []
+  /** The same for those that have used up a slice, and whether they let the others go first the last time. */
+  private readonly nextSlice: (() => void)[] = []
+  private heldBack = false
   /** Programs that have used up a slice, and have neither waited nor left their instance since. */
   private readonly computing = new Set<Task>()
   /** Since when a program computes in the background beside one that may start others. */
@@ -93,7 +96,7 @@ export class SuspendHost extends Host {
   }
 
   override describe(): string {
-    return `${super.describe()}\n${this.active} active, ${this.computing.size} compute, ${this.nextTurn.length} wait for a turn, ${this.waiting.size} for the tables`
+    return `${super.describe()}\n${this.active} active, ${this.computing.size} compute, ${this.nextTurn.length + this.nextSlice.length} wait for a turn, ${this.waiting.size} for the tables`
   }
 
   // Turns
@@ -104,16 +107,19 @@ export class SuspendHost extends Host {
     this.look()
     if (this.kernel.queued > 0) this.lookAtQueue()
     if (this.computing.size > 0) this.sayNeed()
+    // Whoever has used up a slice runs when the others wait or have used up theirs, but steps back only once.
+    this.heldBack = !this.heldBack && this.nextSlice.length > 0 && this.active > this.computing.size
     const due = this.nextTurn.splice(0)
-    for (const resume of due) resume()
+    if (this.heldBack) this.askTurn()
+    for (const resume of this.heldBack ? due : due.concat(this.nextSlice.splice(0))) resume()
   }
   /**
    * This may run on a program's stack, which can be full at any call. So ask first: a turn with nothing to do does no
    * harm, and an entry for which no turn comes would keep everybody waiting.
    */
-  private later(resume: () => void): void {
-    if (this.nextTurn.length === 0) this.askTurn()
-    this.nextTurn.push(resume)
+  private later(resume: () => void, list = this.nextTurn): void {
+    if (this.nextTurn.length + this.nextSlice.length === 0) this.askTurn()
+    list.push(resume)
   }
   private askTurn(): void {
     if (this.options.askTurn) return this.options.askTurn(() => this.turn())
@@ -226,7 +232,7 @@ export class SuspendHost extends Host {
     this.later(() => {
       this.startClock(p)
       resolve()
-    })
+    }, this.nextSlice)
   }
   /** One less can run here. Nothing can fail between the first two lines, so a full stack does not leave the count wrong. */
   private suspended(p?: Task): void {
@@ -325,18 +331,35 @@ export class SuspendHost extends Host {
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
     const source = bytes()
     // A promise comes back only after a turn of the event loop, which takes longer than a small program does. Those from files wait for the tool that checks them.
-    if (program.id !== NONE && source.length <= AT_ONCE_BYTES && !program.loading) {
+    if (program.id !== NONE && source.length <= AT_ONCE_BYTES && !program.work) {
       this.loadNow(program, source)
       return 0
     }
-    program.waiting.push(p.slot)
     this.load(program, source)
-    return this.kernel.blockUntil(p.slot)
+    return this.waitFor(p, program)
+  }
+  protected compileFor(p: Task, program: Program, file: ProgramFile): undefined {
+    this.resumed()
+    void this.startLater(p, program, file)
+  }
+  private async startLater(p: Task, program: Program, file: ProgramFile): Promise<void> {
+    let missing = this.bring(p, file)
+    while (missing === BLOCK && !this.calls.gone(p)) {
+      await this.pause(p)
+      missing = this.bring(p, file)
+    }
+    while (missing === 0 && !program.module && !program.failure && !this.calls.gone(p)) {
+      this.load(program, file.bytes)
+      this.waitFor(p, program)
+      await this.pause(p)
+    }
+    const image = this.startCompiled(p, program)
+    if (image) this.enter(image)
+    else this.suspended()
   }
   protected awaitCompanion(p: Task, program: Program): number {
-    program.waiting.push(p.slot)
     this.loadCompanion(program)
-    return this.kernel.blockUntil(p.slot)
+    return this.waitFor(p, program)
   }
 
   // Programs
@@ -417,6 +440,7 @@ export class SuspendHost extends Host {
     if (proc.isAway) this.comeBack(proc)
     this.stopsComputing(proc)
     if (error === undefined && this.captured(image)) {
+      this.stopClock(proc)
       if (this.lacksCopies(image)) {
         void this.waitForCopies(image)
         return undefined

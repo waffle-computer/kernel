@@ -25,11 +25,20 @@ export class Runners {
     const message: ToLaneWorker = { setup, lanes: { spare: this.spare, spins: this.spins } }
     worker.postMessage(message)
   }
-  start(number: number, init: RunnerInit): void {
-    const worker = new Worker("/runner.js", { type: "module" })
-    worker.onerror = (event) => console.error(`runner ${number}: ${event.message}`)
-    worker.postMessage(init, [init.port])
-    this.running.set(number, { worker, words: new Int32Array(init.lane.control) })
+  /** `onLost`: there is no such Worker, or it had an error, perhaps before it could take a program. */
+  start(number: number, init: RunnerInit, onLost: (number: number) => void): void {
+    const lose = (why: string): void => {
+      console.error(`runner ${number}: ${why}`)
+      onLost(number)
+    }
+    try {
+      const worker = new Worker("/runner.js", { type: "module" })
+      worker.onerror = (event) => lose(event.message)
+      worker.postMessage(init, [init.port])
+      this.running.set(number, { worker, words: new Int32Array(init.lane.control) })
+    } catch (error) {
+      lose(String(error))
+    }
   }
   /** The program of this one is gone. Its realm may be changed in any way, so nobody uses it again. */
   end(number: number): void {

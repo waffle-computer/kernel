@@ -415,7 +415,9 @@ export class Proc implements ComputedFiles {
     const target = this.slotOf(node)
     if (target === NONE) return ESRCH
     if (target !== slot) return EINVAL
-    this.kernel.commands.rename(slot, String.fromCharCode(...from.subarray(0, 16)).split("\0")[0]!)
+    const name = String.fromCharCode(...from.subarray(0, 16)).split("\0")[0]!
+    // Any thread of the process may do this, so its own Worker is not always the one.
+    this.kernel.update(() => this.kernel.commands.rename(slot, name))
     return from.length
   }
 }

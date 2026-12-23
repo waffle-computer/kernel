@@ -158,7 +158,7 @@ export class Tab {
       const system = await System.boot({ ...this.options, volume: `${this.volume}/${this.id}-${++this.mounts}`, startDisk: (setup) => this.mount(setup) })
       this.times.booted = Date.now()
       // The site may have been cleared meanwhile.
-      if (this.disk !== disk) return await system.stop()
+      if (this.disk !== disk) return void (await system.stop())
       this.system = system
       void this.watchFile(system)
       void system.diskLost!.then(() => this.lostDisk(system))

@@ -75,7 +75,6 @@ export class Program {
   /** Only for one with more than one file, and how often a stack was looked at because not all copies are here. */
   forkMap: ForkMap | undefined
   looks = 0
-  makingCompanion = false
   /** The last try to get more copies failed, and nobody was told yet. */
   companionFailed = false
   first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }
@@ -85,14 +84,16 @@ export class Program {
   shared = false
   /** Whether it has instructions that can take long, and so the table for `Place.pause`. A program could have an export of that name itself. */
   long = false
-  failed = false
-  loading = false
+  /** Why it cannot run, as an errno, or 0. `ENOEXEC` is for good, and after any other one the next `exec` tries again. */
+  failure = 0
+  /** Set while it is compiled, or while its companion is made. Ends that when nobody waits for it any more. */
+  work: AbortController | undefined
   /** The stack pointer of an instance that has not run. */
   stackTop = 0
   /** The program of the system image that this file is a copy of. */
   same: Program | undefined
-  /** Processes that wait until it is compiled. */
-  readonly waiting: number[] = []
+  /** Processes that wait until that is done. */
+  waiting: number[] = []
   /** It asks which descriptors it began with. */
   asksInherited = false
   /** Whether it has all of its copies. */

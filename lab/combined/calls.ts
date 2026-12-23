@@ -18,8 +18,9 @@ import { type Beside, type Fast, makeFast, type NodeCalls, NOT_THERE, type OpenD
 import { Device, FileSystem, readDevice } from "./devices.ts"
 import type { Files } from "./files.ts"
 import { codeOf, valueOf } from "./kernel/child-status.ts"
+import { INIT_PID, parentPid } from "./kernel/first.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
-import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "./kernel/layout.ts"
+import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "./kernel/layout.ts"
 import { ofShared } from "./kernel/clock.ts"
 import { modules } from "./modules.ts"
 import { fchdir } from "./more-calls.ts"
@@ -29,12 +30,13 @@ import type { Task } from "./task.ts"
 
 /** `AT_FDCWD` in Waffle's libc. */
 const AT_CWD = -2
+/** What `kill` calls all processes but the caller and number 1. */
+const EVERYBODY = -1
 const SLASH = 47
 /** Following a path of this many bytes takes as long as a short call. */
 const PATH_PER_CALL = 128
 /** So does asking after this many descriptors. */
 const POLLED_PER_CALL = 8
-const EXEC_BITS = 0o111
 const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
 /** Linux's limits have the numbers from 0 to 15. */
@@ -86,7 +88,8 @@ export interface FileCalls {
   /** The Preview 1 file type. */
   readonly type: number
   read(p: Task, file: number, into: Uint8Array, nonblocking: boolean): number
-  write(p: Task, file: number, from: Uint8Array, nonblocking: boolean): number
+  /** `goesOn` when the program's call has more to write than `from`. */
+  write(p: Task, file: number, from: Uint8Array, nonblocking: boolean, goesOn: boolean): number
   ioctl?(p: Task, file: number, request: number, arg: number, view: DataView): number
   /** How many bytes wait to be read, for a kind that does not answer `ioctl` itself. */
   unread?(file: number): number
@@ -305,6 +308,30 @@ export class CombinedCalls implements Calls<Task>, Beside {
     this.mayWait(p)
     return this.files.waited(this.untilThere(open))
   }
+  /**
+   * Opens the program at `path` for the call of the thread `slot`, see `Kernel.keepProgram`. As on Linux that takes the
+   * right to execute it and not to read it, and no descriptor. Answers 0, or why it can't be.
+   */
+  openProgram(slot: number, dir: number, path: string): number {
+    return this.untilThere(() => this.openProgramOnce(slot, dir, path))
+  }
+  private openProgramOnce(slot: number, dir: number, path: string): number {
+    const { files, kernel } = this
+    files.begin()
+    const file = kernel.freeFile(slot)
+    if (file < 0) return files.abort(-ENFILE)
+    const found = files.find(dir, path, true)
+    if (found < 0) return files.abort(found)
+    if (!files.mayRun(found)) return files.abort(-EACCES)
+    if (files.sourceAt(found)) {
+      this.wanted = found
+      return files.abort(NOT_THERE)
+    }
+    const handle = files.newHandle(found, OpenFlag.PATH, file + 1)
+    if (handle === 0) return files.abort(-ENFILE)
+    kernel.keepProgram(slot, file, handle)
+    return files.end()
+  }
   /** What `openPath` could not do because the contents of this file have to come first. */
   wanted = 0
   private untilThere(open: () => number): number {
@@ -385,9 +412,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
     if (flags & FILE_PATH_ONLY || !((flags >> FILE_ACCESS) & access)) return -EBADF
     return file
   }
-  /** Whether somebody else may move the position of `file` at the same time: another process or another thread. */
+  /**
+   * Whether somebody else may move the position of `file` at the same time: another process or another thread. For a thread
+   * that is not the first, that is always so: its Worker may be told to stop, and then nothing keeps the files of the process.
+   */
   private isShared(p: Task, file: number): boolean {
-    return this.kernel.fileWord(file, F.Refs) > 1 || this.kernel.hasThreads(p.slot)
+    return p.slot !== p.home || this.kernel.fileWord(file, F.Refs) > 1 || this.kernel.hasThreads(p.slot)
   }
   /** Whether a short write in several pieces has to arrive as one. */
   isPipe(p: Task, fd: number): boolean {
@@ -431,12 +461,12 @@ export class CombinedCalls implements Calls<Task>, Beside {
     }
     return this.added[kernel.fileWord(file, F.Kind)]?.read(p, file, into, nonblocking) ?? -EBADF
   }
-  write(p: Task, fd: number, from: Uint8Array): number {
+  write(p: Task, fd: number, from: Uint8Array, goesOn = false): number {
     this.moves(from.length)
     const file = this.row(p, fd, Access.WRITE)
-    return file < 0 ? file : this.writeFile(p, file, from)
+    return file < 0 ? file : this.writeFile(p, file, from, goesOn)
   }
-  private writeFile(p: Task, file: number, from: Uint8Array): number {
+  private writeFile(p: Task, file: number, from: Uint8Array, goesOn: boolean): number {
     const { kernel, files } = this
     const object = kernel.fileWord(file, F.Object)
     switch (kernel.fileWord(file, F.Kind) as FileKind) {
@@ -453,7 +483,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
       case FileKind.Computed:
         return this.proc.write(p.home, object, from)
     }
-    return this.added[kernel.fileWord(file, F.Kind)]?.write(p, file, from, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0) ?? -EBADF
+    return this.added[kernel.fileWord(file, F.Kind)]?.write(p, file, from, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0, goesOn) ?? -EBADF
   }
   private writePipe(p: Task, pipe: number, file: number, from: Uint8Array): number {
     const { kernel } = this
@@ -547,12 +577,15 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return 0
   }
   setFlags(p: Task, fd: number, flags: number): number {
-    const { kernel } = this
     const file = this.fileOf(p, fd)
     if (file < 0) return -EBADF
-    if (isStored(kernel.fileWord(file, F.Kind))) this.files.setAppend(kernel.fileWord(file, F.Object), (flags & FdFlag.APPEND) !== 0)
-    kernel.setFileWord(file, F.Flags, (kernel.fileWord(file, F.Flags) & ~FILE_FLAGS) | flags)
+    this.kernel.change(this, this.setFlagsLocked, file, flags)
     return 0
+  }
+  private setFlagsLocked(file: number, flags: number): void {
+    const { kernel, files } = this
+    if (isStored(kernel.fileWord(file, F.Kind))) files.setAppend(kernel.fileWord(file, F.Object), (flags & FdFlag.APPEND) !== 0)
+    kernel.set(FILE_BASE + file * F.WORDS + F.Flags, (kernel.fileWord(file, F.Flags) & ~FILE_FLAGS) | flags)
   }
   truncate(p: Task, fd: number, size: number): number {
     const file = this.row(p, fd, Access.WRITE)
@@ -698,7 +731,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const result = dir < 0 ? dir : this.files.stat(dir, path, follow, this.found)
     const errno = this.files.waited(result)
     if (errno < 0) return result === OPEN_FILE ? 0 : errno
-    return mode & 1 && this.found.type !== FileType.DIR && !(this.found.mode & EXEC_BITS) ? -EACCES : 0
+    return mode & 1 && this.found.type !== FileType.DIR && !this.files.mayRun(this.found.row) ? -EACCES : 0
   }
   mkdir(p: Task, dirfd: number, path: string, mode: number): number {
     const dir = this.base(p, dirfd, path)
@@ -765,8 +798,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return p.pid
   }
   ppid(p: Task): number {
-    const parent = this.kernel.proc(p.home, P.Parent)
-    return parent < 0 ? 1 : this.kernel.proc(parent, P.Pid)
+    return parentPid(this.kernel, p.home)
   }
   private slotOf(p: Task, pid: number): number {
     return pid === 0 || pid === p.pid ? p.home : this.kernel.find(pid)
@@ -789,13 +821,17 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   kill(p: Task, pid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
-    if (pid === 1) return signal === 0 ? 0 : -EPERM
-    const result = this.kernel.kill(pid || p.pid, signal, p.home)
+    if (pid === INIT_PID && this.kernel.find(pid) < 0) return signal === 0 ? 0 : -EPERM
+    const result = pid === EVERYBODY ? this.kernel.signalEverybody(signal, p.home) : this.kernel.kill(pid || p.pid, signal, p.home)
     return this.gone(p) ? GONE : result
   }
   killGroup(p: Task, pgid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
     const result = this.kernel.killGroup(pgid || this.kernel.proc(p.home, P.Group), signal, p.home)
+    return this.gone(p) ? GONE : result
+  }
+  reboot(p: Task, command: number): number {
+    const result = this.kernel.reboot(command)
     return this.gone(p) ? GONE : result
   }
   exit(p: Task, code: number): number {

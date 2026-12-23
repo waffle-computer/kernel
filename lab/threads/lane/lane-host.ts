@@ -24,7 +24,7 @@ const LOADING_NAP_MS = 1
 /** How often messages get a turn while there is always something to do. */
 const TURN_MS = 5
 const SPINS = 2000
-const NOT_FOUND = 127
+const CANNOT_START = 126
 const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?? (() => {})
 
 /** To the Worker of a program, once. */
@@ -150,6 +150,20 @@ export class LaneHost extends Host {
     }
   }
 
+  /** The page has no Worker for this one. When there is no other, whoever waits for one ends, and the next program makes the page try again. */
+  lose(number: number): void {
+    const lost = this.runners.find((runner) => runner.number === number)
+    if (!lost || lost.began) return
+    this.runners.splice(this.runners.indexOf(lost), 1)
+    const hasOther = this.runners.some(({ task }) => !task)
+    for (const p of (lost.task ? [lost.task] : []).concat(hasOther ? [] : this.starting.splice(0))) {
+      p.next = undefined
+      if (!this.calls.gone(p)) p.over = exited(CANNOT_START)
+      this.conclude(p, LEAVE)
+      this.finish(p)
+    }
+  }
+
   // The loop
 
   async open(): Promise<never> {
@@ -200,8 +214,8 @@ export class LaneHost extends Host {
    * the ring that announces it, and only a turn of the event loop lets it in.
    */
   private get isLoading(): boolean {
-    if (this.starting.some(({ next }) => !next!.module && !next!.failed)) return true
-    return this.waiting.size > 0 && Array.from(this.programs.values()).some(({ loading, module, failed }) => loading && !module && !failed)
+    if (this.starting.some(({ next }) => !next!.module && !next!.failure)) return true
+    return this.waiting.size > 0 && Array.from(this.programs.values()).some(({ work }) => work !== undefined)
   }
   private sleep(rings: number): void {
     const { bell, kernel } = this
@@ -307,14 +321,7 @@ export class LaneHost extends Host {
     this.runners.splice(this.runners.indexOf(runner), 1)
     this.own.onSpent(runner.number)
     if (p.over !== undefined) this.finish(p)
-    else this.goOn(p)
-  }
-  private goOn(p: Task): void {
-    const program = p.next
-    p.next = undefined
-    if (p.moved || (program && this.send(p, program, true))) return this.forgetTask(p)
-    p.over = exited(NOT_FOUND)
-    this.finish(p)
+    else this.forgetTask(p)
   }
 
   // Waiting
@@ -373,6 +380,7 @@ export class LaneHost extends Host {
       this.starting.push(p)
       found = true
     }
+    if (found) this.keepSpare()
     return found
   }
   /** Give processes that wait for one a Worker. */
@@ -412,21 +420,22 @@ export class LaneHost extends Host {
     this.keepSpare()
   }
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {
-    program.waiting.push(p.slot)
     this.load(program, bytes())
-    return this.kernel.blockUntil(p.slot)
+    return this.waitFor(p, program)
   }
   protected awaitCompanion(p: Task, program: Program): number {
-    program.waiting.push(p.slot)
     this.loadCompanion(program)
-    return this.kernel.blockUntil(p.slot)
+    return this.waitFor(p, program)
   }
   /** No program runs in this Worker. */
-  protected goesAway(): boolean {
+  protected override mustLeave(): boolean {
     return true
   }
-  protected started(child: Task): void {
-    this.goOn(child)
+  protected started(): never {
+    return this.enter()
+  }
+  protected compileFor(): never {
+    return this.enter()
   }
   protected enter(): never {
     throw new Error("no program runs here")

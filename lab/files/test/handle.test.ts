@@ -11,6 +11,9 @@ import { openVolume } from "../src/shared/volume.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO, type Stat } from "../src/store.ts"
 import { MemoryFile } from "./memory-file.ts"
 
+/** Only a limit for a test that hangs. A full machine needs a minute for what takes 19 s otherwise. */
+const HANG_MS = 200_000
+
 const DISK = 9
 const SIZES: Sizes = { inodes: 256, dentries: 512, handles: 32, pages: 256 }
 const NEW = OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ
@@ -189,7 +192,7 @@ test.each([false, true])("a handle that ends at any call is opened again, and ev
     expect(await run(file, busy(file.memory), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBe(1)
   }
-}, 60_000)
+}, HANG_MS)
 
 test("a handle that ends twice, soon after another, is no matter either", async () => {
   const [rounds, checkpointAt] = [4, 1 << 12]
@@ -208,7 +211,7 @@ test("a handle that ends twice, soon after another, is no matter either", async 
       expect([end, later, await run(file, busy(file.memory, rounds), checkpointAt)]).toEqual([end, later, FINISHED])
     }
   }
-}, 60_000)
+}, HANG_MS)
 
 test("a handle that ends again and again does not stop the volume", async () => {
   for (const every of [23, 29, 31]) {
@@ -262,7 +265,7 @@ test("a tab that only looks changes nothing for the one that comes back, wheneve
     expect(await run(file, busy(file.memory), 1 << 13)).toBe(FINISHED)
   }
   expect(visits).toBeGreaterThan(50)
-}, 60_000)
+}, HANG_MS)
 
 test("a tab that ends in its first commit is noticed, or has changed nothing", async () => {
   const whole = new EndingFile(new MemoryFile())
@@ -632,7 +635,7 @@ test("a sign that meant nothing does not keep the disk Worker awake for good", a
     while (naps.at(-1) !== Infinity) yield
   })
   expect(how).toBe(FINISHED)
-}, 60_000)
+}, HANG_MS)
 
 test("many changed pages are written without a flush. When the disk does not take them, its Worker sleeps until the next try", async () => {
   const memory = new MemoryFile()

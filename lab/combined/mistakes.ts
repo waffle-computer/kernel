@@ -139,10 +139,18 @@ class LateLocks implements Locks {
   const locks = new LateLocks()
   const kept = new KeptLock(locks, "page")
   await kept.held
-  results["a page that has its lock did not lose it"] = !(await kept.wasLost(0))
+  results["a page that has its lock did not lose it"] = !(await kept.wasAway(0))
   locks.suspend()
-  const isToldYet = kept.losses > 0
-  results["a page that lost its lock knows that before it is told"] = (await kept.wasLost(0)) && !isToldYet
+  const isToldYet = kept.changes > 0
+  results["a page that lost its lock knows that before it is told"] = (await kept.wasAway(0)) && !isToldYet
+  await kept.held
+  locks.suspend()
+  const count = kept.changes
+  while (kept.changes === count) await Bun.sleep(0)
+  // It asks for the lock again now. A Worker that starts here finds it free, and says so when the page has it again.
+  const before = kept.changes
+  await kept.held
+  results["a page that was without its lock when a Worker started knows that when it has it again"] = await kept.wasAway(before)
 }
 
 /** What `exec` reads when the program's path lies at `path`. The record begins with that address. */
@@ -228,7 +236,7 @@ const { calls, kernel } = host
 
   const handle = files.open(ROOT_INO, "/tmp/large", OpenFlag.CREAT | OpenFlag.WRITE | OpenFlag.READ, 0o644)
   files.truncate(handle, SIZE_MOST - 3)
-  files.setAppend(handle, true)
+  kernel.update(() => files.setAppend(handle, true))
   const written = [files.writeNext(handle, new Uint8Array(5)), files.writeNext(handle, new Uint8Array(5))]
   results["a write stops where the longest file ends, and the next one says so"] = written[0] === 3 && written[1] === -Errno.FBIG && files.size(handle) === SIZE_MOST
   files.close(handle)

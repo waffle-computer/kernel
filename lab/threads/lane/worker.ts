@@ -15,7 +15,7 @@ export interface LaneSetup {
   readonly spare: number
   readonly spins?: number
 }
-export type ToLaneWorker = { readonly setup: WorkerSetup; readonly lanes: LaneSetup } | { readonly compiled: Compiled } | { readonly shared: unknown }
+export type ToLaneWorker = { readonly setup: WorkerSetup; readonly lanes: LaneSetup } | { readonly compiled: Compiled } | { readonly shared: unknown } | { readonly lost: number }
 export type FromLaneWorker = FromWorker | { readonly wanted: number; readonly init: RunnerInit } | { readonly spent: number }
 
 const post = (message: FromLaneWorker, moved: Transferable[] = []): void => postMessage(message, moved)
@@ -30,7 +30,7 @@ async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<v
     ...setup.options,
     spare,
     spins,
-    compile: (id, source, checked) => compile(id, source, admission, checked),
+    compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
     companion,
     share: (compiled) => post({ compiled }),
     diagnostic: (text) => console.error(text),
@@ -44,6 +44,7 @@ async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<v
 }
 function take(message: ToLaneWorker): void {
   if ("compiled" in message) host!.learn(message.compiled)
+  if ("lost" in message) host!.lose(message.lost)
 }
 onmessage = ({ data }: MessageEvent<ToLaneWorker>) => {
   if ("setup" in data) return void start(data.setup, data.lanes)

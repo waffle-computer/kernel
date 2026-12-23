@@ -92,16 +92,16 @@ export function makeGuestImports(
         continue
       }
       if (!guest.holds(from, length)) return endWrite(out, EFAULT)
-      const errno = writeAll(fd, from + skip, length - skip)
+      const errno = writeAll(fd, from + skip, length - skip, i < count - 1)
       skip = 0
       if (errno === BLOCK || errno === GONE) return errno
       if (errno !== 0) return endWrite(out, errno)
     }
     return endWrite(out, 0)
   }
-  function writeAll(fd: number, from: number, length: number): number {
+  function writeAll(fd: number, from: number, length: number, goesOn: boolean): number {
     for (let since = 0; ; ) {
-      const n = calls.write(seat.proc, fd, guest.bytes.subarray(from, from + Math.min(length, MOST_AT_ONCE)))
+      const n = calls.write(seat.proc, fd, guest.bytes.subarray(from, from + Math.min(length, MOST_AT_ONCE)), goesOn || length > MOST_AT_ONCE)
       if (n < 0) return code(n)
       seat.progress += n
       if (n === length) return 0
@@ -118,6 +118,7 @@ export function makeGuestImports(
   function endWrite(out: number, errno: number): number {
     const total = seat.progress
     seat.progress = 0
+    seat.proc.writeEnds()
     if (errno !== 0 && total === 0) return errno
     guest.view.setUint32(out >>> 0, total, true)
     return 0

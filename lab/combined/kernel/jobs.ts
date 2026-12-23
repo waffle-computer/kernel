@@ -40,6 +40,7 @@ export function stop(kernel: Kernel, slot: number, signal: number): void {
   if (signal !== Signal.STOP && isOrphaned(kernel, words[row + P.Group]!, words[row + P.Session]!, NONE)) return
   kernel.set(row + P.Stopped, signal)
   kernel.set(G.Stopped, words[G.Stopped]! + 1)
+  for (let thread = slot; thread !== NONE; thread = kernel.nextThread(thread)) kernel.onAway?.(thread)
   tellParent(kernel, row, ChildNews.STOPPED, signal)
 }
 /** SIGCONT continues a process even if it blocks or ignores the signal. */
@@ -65,6 +66,8 @@ export function isOrphaned(kernel: Kernel, group: number, session: number, witho
     if (slot === without || !isAlive(kernel, row) || words[row + P.Group] !== group) continue
     const parent = words[row + P.Parent]!
     if (parent === NONE || parent === without || !isAlive(kernel, rowOf(parent))) continue
+    // As on Linux: process number 1 looks after nobody's jobs.
+    if (words[G.First] === parent + 1) continue
     if (words[rowOf(parent) + P.Session] === session && words[rowOf(parent) + P.Group] !== group) return false
   }
   return true

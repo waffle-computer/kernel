@@ -50,17 +50,17 @@ export const forkInside = (module: WebAssembly.Module): ArrayBuffer | undefined 
 export interface Admission {
   readonly admitter: () => Promise<Admit>
   /** The same in another Worker, which gets the bytes. */
-  readonly away?: ((source: Uint8Array<ArrayBuffer>, checked: boolean) => Promise<Prepared>) | undefined
+  readonly away?: ((source: Uint8Array<ArrayBuffer>, checked: boolean, signal?: AbortSignal) => Promise<Prepared>) | undefined
 }
 /** Preparing so many bytes of code takes an engine about as long as a program's turn. */
 const MOST_ADMITTED_HERE = 1 << 17
-async function letIn(source: Uint8Array<ArrayBuffer>, { admitter, away }: Admission, checked: boolean): Promise<Prepared> {
-  return away && source.length > MOST_ADMITTED_HERE ? away(source, checked) : admitted(source, await admitter(), checked)
+async function letIn(source: Uint8Array<ArrayBuffer>, { admitter, away }: Admission, checked: boolean, signal?: AbortSignal): Promise<Prepared> {
+  return away && source.length > MOST_ADMITTED_HERE ? away(source, checked, signal) : admitted(source, await admitter(), checked)
 }
 
-export async function compile(id: number, source: Uint8Array<ArrayBuffer>, admission: Admission, checked = false): Promise<Compiled> {
+export async function compile(id: number, source: Uint8Array<ArrayBuffer>, admission: Admission, checked = false, signal?: AbortSignal): Promise<Compiled> {
   if (id !== NONE && isPacked(source)) return unpack(id, await WebAssembly.compile(source))
-  const prepared = id === NONE ? await letIn(source, admission, checked) : prepare(source, checked)
+  const prepared = id === NONE ? await letIn(source, admission, checked, signal) : prepare(source, checked)
   return compiledFrom(id, await WebAssembly.compile(prepared.bytes), prepared, source)
 }
 /** The same without a turn of the event loop. */

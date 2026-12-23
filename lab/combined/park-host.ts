@@ -3,12 +3,12 @@
  * one program at a time, and a shell that waits behind its command moves to another Worker when the command
  * has to wait or runs long. Everything else, the tables included, is as in `suspend-host.ts`.
  */
-import { GONE, type StringBlock } from "../abi/calls.ts"
+import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { parkPlacement, type Placement } from "../abi/placement.ts"
 import { EAGAIN } from "../abi/wire.ts"
 import { grow } from "../threads/shared-images.ts"
 import type { Files } from "./files.ts"
-import { Host, type HostOptions } from "./host.ts"
+import { Host, type HostOptions, type ProgramFile } from "./host.ts"
 import { Condemned, type Kernel } from "./kernel/kernel.ts"
 import { exited, Job, P, Signal, signaled } from "./kernel/layout.ts"
 import { companionOf, forkInside, isPacked, type Synthesize } from "./compile.ts"
@@ -168,6 +168,19 @@ export class ParkHost extends Host {
     this.loadNow(program, bytes())
     return 0
   }
+  protected compileFor(p: Task, program: Program, file: ProgramFile): Image | undefined {
+    let missing = this.bring(p, file)
+    while (missing === BLOCK && !this.calls.gone(p)) {
+      this.pause(p)
+      missing = this.bring(p, file)
+    }
+    if (missing === 0) this.loadNow(program, file.bytes)
+    return this.startCompiled(p, program)
+  }
+  /** Also a child that has no program yet: its parent is in the middle of a call. */
+  protected override mustLeave(p: Task, program: Program): boolean {
+    return !p.image || super.mustLeave(p, program)
+  }
   protected awaitCompanion(_p: Task, program: Program): number {
     const source = this.sourceOf(program)
     try {
@@ -208,6 +221,7 @@ export class ParkHost extends Host {
   private runOne(image: Image): unknown {
     const p = image.place.seat.proc
     if (p.threaded) this.waitToRun(p)
+    this.startClock(p)
     try {
       image.start()
       return undefined
@@ -226,6 +240,7 @@ export class ParkHost extends Host {
   }
   private left(image: Image, error: unknown): Image | undefined {
     if (error === undefined && this.captured(image)) {
+      this.stopClock(image.place.seat.proc)
       if (this.kernel.hasThreads(image.place.seat.proc.slot)) this.forkApart(image)
       else this.lend(image)
       return image
@@ -286,7 +301,7 @@ export class ParkHost extends Host {
   protected started(child: Task): void {
     const program = child.next!
     child.next = undefined
-    if (this.send(child, program, true)) return this.forgetTask(child)
+    if (this.startElsewhere(child, program)) return this.forgetTask(child)
     child.over = exited(NOT_FOUND)
     this.finish(child)
   }

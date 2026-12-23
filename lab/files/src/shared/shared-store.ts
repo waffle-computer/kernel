@@ -7,6 +7,7 @@ import {
   fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, OVERFLOW_WORDS,
   OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
+import { isSaved } from "./disk-state.ts"
 import { SharedLock } from "./lock.ts"
 import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
 import { mountRow } from "./mounts.ts"
@@ -227,8 +228,8 @@ export class SharedStore implements Store {
     this.oddCount = 0
     this.released = 0
     this.spared = 0
-    // Left over when the last change was undone.
-    this.replaced.length = 0
+    // Left over when the last change was undone. Setting the length costs far more than reading it, and this runs with every change.
+    if (this.replaced.length !== 0) this.replaced.length = 0
   }
 
   /** The change is done. From here on it cannot be undone, and readers see it. The lock stays. */
@@ -2104,9 +2105,8 @@ export class SharedStore implements Store {
 
   /** True when every finished change is on the disk already. */
   isClean(): boolean {
-    const w = this.w
     this.enter()
-    const clean = w[Head.SYNC_ERRNO] === 0 && w[Head.COMMITTING] === 0 && w[Head.DIRTY_INODES] === END && w[Head.DIRTY_DENTRIES] === END && w[Head.DIRTY_PAGES] === END
+    const clean = isSaved(this.w)
     this.lock.drop()
     return clean
   }

@@ -22,6 +22,8 @@ export interface Launch {
   readonly atOnce?: boolean
   /** Whom it runs as, in the group with the same number. `USER` when nobody says. */
   readonly user?: number
+  /** It begins as process number 1. When it ends, or asks for it, the whole system does. See `whenOver`. */
+  readonly isFirst?: boolean
   /** A terminal instead of pipes: `stdout` gets all of its output. */
   readonly terminal?: { readonly rows: number; readonly columns: number; readonly onReady: (terminal: Terminal) => void }
 }
@@ -74,7 +76,7 @@ export class Terminal {
 export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
   const { calls } = runner
   const { kernel, files } = calls
-  const { argv, env, cwd = "/", stdin, stdout, stderr, terminal, atOnce, user = USER } = launch
+  const { argv, env, cwd = "/", stdin, stdout, stderr, terminal, atOnce, isFirst = false, user = USER } = launch
   const slot = kernel.createHost(kernel.worker)
   if (slot < 0) throw new Error("no room for another process")
   const me = new Task(slot, kernel.proc(slot, P.Pid))
@@ -118,6 +120,7 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
     calls.openIn(me, ROOT_INO, "/", true, 0, Access.Read, 0, 0, FD_PREOPEN)
     const child = kernel.fork(slot)
     if (child < 0) throw new Error("no room for another process")
+    if (isFirst && kernel.beFirst(child) < 0) throw new Error("this system has a process number 1 already")
     const pid = kernel.proc(child, P.Pid)
     kernel.setProc(child, P.Group, pid)
     if (terminal) {

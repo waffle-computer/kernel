@@ -2,8 +2,8 @@
  * What `/proc` tells about a process beyond the kernel's rows: which file it runs, with which arguments, under which name,
  * and since when. It is in shared memory, because each Worker computes `/proc` itself, also for processes of others.
  *
- * Only the Worker that a process lives in writes its row, and the one that makes the process. A reader takes no lock:
- * the sequence word is odd while the row changes.
+ * The one thread of a process writes its row without the lock, because nobody else does. Whoever makes a process has the lock,
+ * and so has each of several threads. A reader takes no lock: the sequence word is odd while the row changes.
  */
 import { COMMAND_BASE, COMMAND_WORDS, NONE } from "../combined/kernel/layout.ts"
 
