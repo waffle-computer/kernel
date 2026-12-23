@@ -65,12 +65,19 @@ function programCase(path: string): ScriptCase {
   const name = basename(path, ".expected")
   return { name, script: name, out: readFileSync(path, "utf8") }
 }
-/** Finds the names of the programs with threads in a script, or nothing in a folder that has none. */
+/** Where a command begins in a script, also behind a variable that is set only for it. */
+const BEGIN = String.raw`(?:^|[;|&({\n]|\b(?:do|then|else)\s)\s*(?:\w+=[^\s$]*\s+)*`
+/** Commands that start the program whose name follows, and their options. `watch` is one of `tests/programs/signals`. */
+const STARTERS = String.raw`(?:(?:command|exec|env|watch)\s+(?:-\w+\s+)*)*`
+/** Finds where a command starts one of these programs. An argument with the name of a program is none. */
+export const startsOneOf = (programs: readonly string[]): RegExp =>
+  new RegExp(String.raw`${BEGIN}${STARTERS}(?:[\w./-]*/)?(?:${programs.join("|")})(?![\w./-])`)
+/** Finds the programs with threads that a script starts, or nothing in a folder that has none. */
 function threadedPrograms(area: string): RegExp | undefined {
   const names = filesOf(area, ".c")
     .filter((source) => isThreaded(readFileSync(source, "utf8")))
     .map((source) => basename(source, ".c"))
-  return names.length > 0 ? new RegExp(`(?<![\\w-])(${names.join("|")})(?![\\w-])`) : undefined
+  return names.length > 0 ? startsOneOf(names) : undefined
 }
 function inShells(area: string, each: Case, threaded: RegExp | undefined): FoundCase[] {
   const command = "script" in each ? each.script : (each.argv ?? []).join(" ")
