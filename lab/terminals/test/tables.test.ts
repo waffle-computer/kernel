@@ -3,19 +3,19 @@ import { expect, test } from "bun:test"
 import { Worker } from "node:worker_threads"
 import { setpgid, setsid } from "../../combined/kernel/jobs.ts"
 import { Kernel, WaitFor } from "../../combined/kernel/kernel.ts"
-import { Access, Errno, F, FILE_ACCESS, G, Kept, MAX_PROCS, MAX_TERMINALS, P, PAGE_OWNER, ProcState, T } from "../../combined/kernel/layout.ts"
-import { bufferOf, newMemory, storeLayout } from "../../combined/kernel/memory.ts"
+import { Access, Errno, F, FILE_ACCESS, G, Kept, MAX_TERMINALS, P, PAGE_OWNER, ProcState, T } from "../../combined/kernel/layout.ts"
+import { kernelLayout, newMemory } from "../../combined/kernel/memory.ts"
 import { SharedStore } from "../../files/src/shared/shared-store.ts"
 import { Master, Terminals } from "../kernel/tty.ts"
 import type { SettingsPlan } from "./settings-worker.ts"
 
-const layout = storeLayout(64)
+const layout = kernelLayout({ pages: 64 })
 const LIMIT_MS = 60_000
 const ROWS = 24
 const COLUMNS = 80
-function world(): { memory: WebAssembly.Memory; kernel: Kernel; terminals: Terminals } {
+function world(): { memory: SharedArrayBuffer; kernel: Kernel; terminals: Terminals } {
   const memory = newMemory(layout)
-  SharedStore.format(bufferOf(memory), layout, false)
+  SharedStore.format(memory, layout, false)
   const kernel = new Kernel(memory, layout, PAGE_OWNER)
   return { memory, kernel, terminals: new Terminals(kernel) }
 }
@@ -85,7 +85,7 @@ test("programs that open all terminals leave the page some", () => {
   expect(open.at(-1)).toBe(-Errno.NOSPC)
   const own = Array.from({ length: Kept.Terminals + 1 }, () => newTerminal(made))
   expect(own.filter((terminal) => terminal >= 0)).toHaveLength(Kept.Terminals)
-  for (let slot = 0; slot < MAX_PROCS; slot++) if (kernel.proc(slot, P.State) !== ProcState.Free) kernel.end(slot, 0)
+  for (let slot = 0; slot < layout.processes; slot++) if (kernel.proc(slot, P.State) !== ProcState.Free) kernel.end(slot, 0)
   expect(terminals.audit()).toEqual([])
 })
 

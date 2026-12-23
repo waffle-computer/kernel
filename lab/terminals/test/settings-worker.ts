@@ -2,13 +2,13 @@
 import { parentPort, workerData } from "node:worker_threads"
 import { Kernel } from "../../combined/kernel/kernel.ts"
 import { TERMIOS_WORDS } from "../../combined/kernel/layout.ts"
-import type { Layout } from "../../files/src/shared/layout.ts"
+import type { KernelLayout } from "../../combined/kernel/memory.ts"
 import { Ioctl } from "../kernel/termios.ts"
 import { Terminals } from "../kernel/tty.ts"
 
 export interface SettingsPlan {
-  readonly memory: WebAssembly.Memory
-  readonly layout: Layout
+  readonly memory: SharedArrayBuffer
+  readonly layout: KernelLayout
   readonly worker: number
   readonly slot: number
   readonly terminal: number
