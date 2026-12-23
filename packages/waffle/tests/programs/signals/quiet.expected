@@ -1,0 +1,11 @@
+SIGCHLD: poll 0, nanosleep 0, read 1, waitpid the child
+SIGURG: poll 0, nanosleep 0, read 1, waitpid the child
+SIGWINCH: poll 0, nanosleep 0, read 1, waitpid the child
+SIGCONT: poll 0, nanosleep 0, read 1, waitpid the child
+SIGCHLD after a handler: poll 0, nanosleep 0, read 1, waitpid the child
+SIGURG after a handler: poll 0, nanosleep 0, read 1, waitpid the child
+SIGWINCH after a handler: poll 0, nanosleep 0, read 1, waitpid the child
+SIGCONT after a handler: poll 0, nanosleep 0, read 1, waitpid the child
+an ignored SIGUSR1: poll 0, nanosleep 0, read 1, waitpid the child
+a blocked SIGTERM: poll 0, nanosleep 0, read 1, waitpid the child
+exited with 0
