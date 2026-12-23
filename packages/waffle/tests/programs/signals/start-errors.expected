@@ -1,0 +1,4 @@
+nothing there: ENOENT
+a file that can't be run: EACCES
+a folder: EACCES
+children to wait for: ECHILD
