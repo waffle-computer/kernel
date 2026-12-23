@@ -8,8 +8,8 @@ guest C program's `getaddrinfo` does. Both read the same sources:
 3. DNS through the kernel forwarder, under the caller's egress record
 
 ```ts
-const network = await runtime.network();
-const records = await network.lookup("api.example", { family: 0, egress });
+const network = await runtime.network()
+const records = await network.lookup("api.example", { family: 0, egress })
 // [{ address: "2001:db8::10", family: 6 }, { address: "192.0.2.10", family: 4 }]
 ```
 
@@ -59,11 +59,11 @@ The steps are musl 1.2.6's `__lookup_name`, the code behind guest `getaddrinfo`:
 
 ## Options
 
-| Option   | Meaning                                                                                                |
-| -------- | ------------------------------------------------------------------------------------------------------ |
-| `family` | `0` (default) for both, `4` or `6` for one family                                                      |
-| `hints`  | getaddrinfo `ai_flags` with musl's values: `AI_PASSIVE` (1), `AI_CANONNAME` (2), `AI_NUMERICHOST` (4), `AI_V4MAPPED` (8), `AI_ALL` (16), `AI_ADDRCONFIG` (32), `AI_NUMERICSERV` (1024) |
-| `egress` | the outbound record whose `resolve` answers DNS; copied once                                           |
+| Option   | Meaning                                                                                                                                                                                                 |
+| -------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `family` | `0` (default) for both, `4` or `6` for one family                                                                                                                                                       |
+| `hints`  | getaddrinfo `ai_flags` with musl's values: `AI_PASSIVE` (1), `AI_CANONNAME` (2), `AI_NUMERICHOST` (4), `AI_V4MAPPED` (8), `AI_ALL` (16), `AI_ADDRCONFIG` (32), `AI_NUMERICSERV` (1024)                  |
+| `egress` | the outbound record whose `resolve` answers DNS; copied once                                                                                                                                            |
 | `signal` | aborting it while the returned promise is pending, or before the call, rejects that promise at once with its reason, whatever the lookup had found; it stops retries and aborts pending `resolve` calls |
 
 `AI_NUMERICHOST` stops after the literal step. `AI_V4MAPPED` with family `6` asks for both
@@ -78,13 +78,13 @@ A failed lookup rejects with the exported `RuntimeNetworkLookupError`: `name:
 "RuntimeNetworkLookupError"`, `code`, `syscall: "getaddrinfo"`, the original `hostname` and
 musl's `gai_strerror` text in `message`.
 
-| `code`         | When                                                                   |
-| -------------- | ---------------------------------------------------------------------- |
-| `EAI_NONAME`   | NXDOMAIN, an empty label, a name of 255 bytes or more, or a bad scope  |
-| `EAI_NODATA`   | the name exists but has no address in the requested family             |
+| `code`         | When                                                                                                                  |
+| -------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `EAI_NONAME`   | NXDOMAIN, an empty label, a name of 255 bytes or more, or a bad scope                                                 |
+| `EAI_NODATA`   | the name exists but has no address in the requested family                                                            |
 | `EAI_AGAIN`    | no accepted DNS reply in 5 s: no egress, a failed `resolve`, the 2 s deadline, `SERVFAIL` past its retries, `REFUSED` |
-| `EAI_BADFLAGS` | a `hints` bit outside the table above                                  |
-| `EAI_SYSTEM`   | `/etc/hosts` could not be read                                         |
+| `EAI_BADFLAGS` | a `hints` bit outside the table above                                                                                 |
+| `EAI_SYSTEM`   | `/etc/hosts` could not be read                                                                                        |
 
 A lookup never fails with `EAI_FAIL`, because musl's resolver never reports it for an answer it
 kept. A `NetHelper` with no name service is the exception below.
@@ -95,24 +95,23 @@ starts, new lookups reject with `Error("Runtime is disposed")`, pending ones rej
 once, whatever they had found, and their pending `resolve` calls are aborted. Adapters translate the codes to their own (Bun maps `EAI_NONAME` and
 `EAI_NODATA` to `ENOTFOUND`).
 
-The lookup code, `browser/net/lookup/name-lookup.ts`, rewrites the steps of musl 1.2.6's
-`src/network/lookup_name.c` and `lookup_ipliteral.c` in TypeScript; see
-[Runtime name lookup](bun-patches.md#runtime-name-lookup) for the differences.
+The lookup follows the steps of musl 1.2.6's `src/network/lookup_name.c` and
+`lookup_ipliteral.c`, written in TypeScript.
 
 ## Lookup from a blocked guest worker
 
 `NetHost` offers the same lookup through the existing network request channel and shared ring:
 
 ```ts
-const handle = host.lookupStart("localhost", { family: 4, hints: 0 });
-let head = host.lookupHead(handle);
+const handle = host.lookupStart("localhost", { family: 4, hints: 0 })
+let head = host.lookupHead(handle)
 while (head === AGAIN) {
-  host.poll(-1);
-  head = host.lookupHead(handle);
+  host.poll(-1)
+  head = host.lookupHead(handle)
 }
 // A ready head is UTF-8 JSON RuntimeNetworkLookupResult[].
 // ERROR uses host.error(handle); BADF means an unknown, closed or wrong-kind handle.
-host.close(handle);
+host.close(handle)
 ```
 
 `lookupStart(hostname, options?)` takes `family` and `hints` and allocates from the host's

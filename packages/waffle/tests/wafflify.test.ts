@@ -67,9 +67,9 @@ test.each([
 
 const pageEntries = [
   "index.ts",
-  "browser/fs-worker.ts",
-  "browser/preview1-worker.ts",
-  "browser/process-owner-worker.ts",
+  "kernel/page/disk-worker.ts",
+  "kernel/worker/admission-worker.ts",
+  "kernel/worker/worker.ts",
 ]
 
 test("the page and its Workers reach the companion build and never the prepare build", async () => {

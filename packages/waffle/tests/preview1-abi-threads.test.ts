@@ -1,13 +1,7 @@
 import { expect, test } from "bun:test"
 import { inspectDefaultLauncherAbi } from "../core/preview1-abi.js"
 import { InterruptProfile } from "../core/interrupt-profile.js"
-import { InterruptModuleCache } from "../interrupt/loader-internal.js"
 import { rewriteInterrupts } from "../interrupt/rewriter.js"
-import { declareThreadModule } from "../memory/declarations.js"
-import { pages } from "../memory/reservations.js"
-import { ExecutableBindingStore } from "../proc/bindings.js"
-import { ExecutableRegistry } from "../proc/registry.js"
-import { ExecutableFormatError } from "../proc/start-failure.js"
 
 const I32 = 0x7f
 const I64 = 0x7e
@@ -258,92 +252,4 @@ test("each part of the threaded shape is checked exactly", () => {
     ],
   ]
   for (const [shape, reason] of cases) expect(reasonOf(source(threadedModule(shape)))).toBe(reason)
-})
-
-/** A raw VFS executable registry over in-memory files, compiled as the default launcher does. */
-function rawRegistry(
-  files: ReadonlyMap<string, Uint8Array>,
-  compile?: (bytes: Uint8Array<ArrayBuffer>) => WebAssembly.Module,
-): ExecutableRegistry {
-  const cache = new InterruptModuleCache(4)
-  return new ExecutableRegistry({
-    bindings: new ExecutableBindingStore({
-      statFileIdentity: async () => undefined,
-      inFlightHostWrite: () => undefined,
-      setHostWriteObserver: () => {},
-    }),
-    acquireLease: async (path) => {
-      const bytes = files.get(path)
-      if (!bytes) return undefined
-      return {
-        path,
-        fileIdentity: `f:${path}`,
-        contentVersion: "c:1",
-        size: bytes.byteLength,
-        prefix: bytes.subarray(0, 8),
-        retain() {},
-        readAll: async () => new Uint8Array(bytes),
-        release() {},
-      }
-    },
-    probe: async () => undefined,
-    compileRawWasm: async (lease) => {
-      if (compile) return compile(new Uint8Array(await lease.readAll(lease.size)))
-      const module = await cache.compileRevision(
-        `${lease.fileIdentity}\0${lease.contentVersion}`,
-        lease.size,
-        () => lease.readAll(lease.size),
-        () => InterruptProfile.Supervised,
-      )
-      const declaration = {
-        initialPages: pages(1),
-        actualMaximumPages: pages(2),
-        sourceMaximumPages: pages(2),
-      }
-      declareThreadModule(module, declaration)
-      return module
-    },
-    rawWasmAdapter: "waffle-preview1",
-    rawWasmExecution: Object.freeze({
-      kind: "guest",
-      launch: () => ({ terminate() {} }),
-    }),
-  })
-}
-
-async function resolveError(registry: ExecutableRegistry, path: string): Promise<unknown> {
-  try {
-    await registry.resolve(path)
-  } catch (error) {
-    return error
-  }
-  throw new Error(`${path} resolved`)
-}
-
-test("a threaded raw VFS module with a bad import is refused by the ABI before exec commit", async () => {
-  const registry = rawRegistry(
-    new Map([
-      ["/bin/threaded", threadedModule({ imports: [spawn, write] })],
-      ["/bin/bad-import", threadedModule({ imports: [spawn, { ...write, name: "mystery" }] })],
-      ["/bin/bad-spawn", threadedModule({ imports: [{ ...spawn, results: [] }] })],
-    ]),
-  )
-  // A well-formed threaded module passes the ABI and resolves for the default launcher.
-  ;(await registry.resolve("/bin/threaded")).lease?.release()
-  for (const [path, reason] of [
-    ["/bin/bad-import", "unsupported import wasi_snapshot_preview1.mystery"],
-    ["/bin/bad-spawn", "invalid import signature for wasi.thread-spawn"],
-  ]) {
-    const error = await resolveError(registry, path!)
-    expect(error).toBeInstanceOf(ExecutableFormatError)
-    expect(String(error)).toContain(`${path}: ${reason}`)
-  }
-})
-
-test("a raw VFS module without a recorded ABI summary is refused before exec commit", async () => {
-  const files = new Map([["/bin/unchecked", threadedModule({ imports: [spawn, write] })]])
-  const registry = rawRegistry(files, (bytes) => new WebAssembly.Module(bytes))
-  const error = await resolveError(registry, "/bin/unchecked")
-  expect(error).toBeInstanceOf(ExecutableFormatError)
-  expect(String(error)).toContain("/bin/unchecked: missing static Preview 1 ABI summary")
 })

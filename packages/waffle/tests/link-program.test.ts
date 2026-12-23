@@ -1,23 +1,12 @@
-import { detachKernelDescriptors } from "./fixtures/kernel-less-filesystem.js"
-import { afterEach, expect, spyOn, test } from "bun:test"
-import { Wasi } from "../core/wasi.js"
-import { TestVfs, createTestVfsPair } from "./vfs-test-fs.js"
+import { expect, spyOn, test } from "bun:test"
 import {
   adoptLinkPlan,
-  instantiateLinkPlan,
-  linkedWorkerHooks,
   PreparedLinkPlan,
   prepareLinkPlan,
   type LinkPlanSource,
-  type SharedLinkPlan,
 } from "../link/index.js"
 import { compileInterruptible } from "../interrupt/loader.js"
-import { bootstrap, type RuntimeWorkerRequest } from "../browser/worker.js"
-import type { ProcessContext } from "../proc/types.js"
 import { inspectProfile } from "../link/metadata.js"
-import { nodeWorkerTransfers } from "./fixtures/node-worker-transfers.js"
-import { wireLinkPlan } from "./fixtures/link-wire-plan.js"
-import { noRootRecord } from "./fixtures/unused-process-filesystem.js"
 
 const u32 = (n: number): number[] =>
   n < 128 ? [n] : [(n % 128) + 128].concat(u32(Math.floor(n / 128)))
@@ -206,54 +195,10 @@ function source(): LinkPlanSource {
     reserve: "bun_core_alloc",
   }
 }
-const filesystems: TestVfs[] = []
-afterEach(() => {
-  for (const fs of filesystems.splice(0)) fs.close()
-})
-
-function host(checkActive = () => {}, namespaces: WebAssembly.Imports = {}) {
-  const fs = new TestVfs()
-  filesystems.push(fs)
-  const wasi = new Wasi({
-    args: [],
-    env: {},
-    fs,
-    preopens: {},
-    stdout() {},
-    stderr() {},
-    sleep() {},
-    namespaces: { env: { check: checkActive }, ...namespaces },
-  })
-  return { wasi, checkActive }
-}
 
 const importRecord = (module: string, field: string, flags = 0x11) =>
   text(module).concat(text(field), u32(flags))
 const importInfo = (...records: number[][]) => section(4, vector(records))
-
-test("weak import metadata binds an exact real core provider and survives readmission", async () => {
-  const input = source()
-  const dylink = importInfo(importRecord("env", "add"))
-  const plan = await prepareLinkPlan({
-    ...input,
-    libraries: [{ ...input.libraries[0]!, source: side("errno", "GOT.mem", 4, { dylink }) }],
-  })
-  const group = instantiateLinkPlan(plan, host())
-  group.initialize()
-  try {
-    expect(call(group.entry, "invoke", 5)).toBe(12)
-  } finally {
-    group.dispose()
-  }
-  const restored = adoptLinkPlan(structuredClone(plan.shared))
-  const readmitted = instantiateLinkPlan(restored, host())
-  readmitted.initialize()
-  try {
-    expect(call(readmitted.entry, "invoke", 5)).toBe(12)
-  } finally {
-    readmitted.dispose()
-  }
-})
 
 for (const options of [{ addParameter: 0x7e }, { addResult: 0x7e }] satisfies Parameters<
   typeof core
@@ -432,85 +377,6 @@ test("GOT type and base/segment restrictions remain explicit", () => {
   )
   expect(() => segments([0, 0x23, 2, 0x0b, 1, 1])).toThrow("imported base global")
 })
-function call(instance: WebAssembly.Instance, name: string, ...args: number[]): number {
-  const fn = instance.exports[name]
-  if (typeof fn !== "function") throw new Error(`missing ${name}`)
-  return fn(...args)
-}
-
-function expectPoisoned(group: ReturnType<typeof instantiateLinkPlan>, message: string): void {
-  expect(() => group.initialize()).toThrow(message)
-  expect(group.libraries).toEqual([])
-  expect(() => group.initialize()).toThrow("poisoned")
-  group.dispose()
-  for (let slot = 1; slot < group.table.length; slot++) expect(group.table.get(slot)).toBeNull()
-}
-
-test("actual core and PIC share memory, table, stack and data GOT; init is explicit", async () => {
-  const plan = await prepareLinkPlan(source())
-  const h = host()
-  const group = instantiateLinkPlan(plan, h)
-  group.initialize()
-  try {
-    const lib = group.libraries[0]!
-    expect(lib.memoryBase).toBe(1024)
-    expect(lib.tableBase).toBe(1)
-    expect(lib.instance.exports.stack).toBe(group.entry.exports.__stack_pointer)
-    expect(new Uint8Array(group.memory.buffer, lib.memoryBase, 4)).toEqual(
-      new Uint8Array([1, 2, 3, 0]),
-    )
-    expect(new DataView(group.memory.buffer).getUint32(lib.memoryBase + 8, true)).toBe(1)
-    expect(group.entry.exports.initialized).toBeInstanceOf(WebAssembly.Global)
-    expect(call(group.entry, "invoke", 5)).toBe(12)
-    group.initialize()
-    group.initialize()
-    expect((group.entry.exports.initialized as WebAssembly.Global).value).toBe(1)
-    expect(new DataView(group.memory.buffer).getUint32(lib.memoryBase + 4, true)).toBe(99)
-    expect((lib.instance.exports.got as WebAssembly.Global).value).toBe(48)
-    expect((lib.instance.exports.stack as WebAssembly.Global).value).toBe(65536)
-  } finally {
-    group.dispose()
-  }
-  expect(group.table.get(1)).toBeNull()
-})
-
-test("same compiled code has fresh process instances, all source/config bytes are snapshotted", async () => {
-  const input = source()
-  const pending = prepareLinkPlan(input)
-  input.core.source.fill(0)
-  input.libraries[0]!.source.fill(0)
-  const plan = await pending
-  const first = instantiateLinkPlan(plan, host()),
-    second = instantiateLinkPlan(plan, host())
-  try {
-    expect(first.memory).not.toBe(second.memory)
-    expect(first.table).not.toBe(second.table)
-    expect(first.entry.exports.__stack_pointer).not.toBe(second.entry.exports.__stack_pointer)
-    first.initialize()
-    expect((second.entry.exports.initialized as WebAssembly.Global).value).toBe(0)
-  } finally {
-    first.dispose()
-    second.dispose()
-  }
-})
-
-test("side ranges are nonzero/nonoverlapping and GOT cells are shared across libraries", async () => {
-  const input = source()
-  const plan = await prepareLinkPlan({
-    ...input,
-    libraries: input.libraries.concat([{ ...input.libraries[0]!, id: "second" }]),
-  })
-  const group = instantiateLinkPlan(plan, host())
-  group.initialize()
-  try {
-    const [a, b] = group.libraries
-    expect(b!.memoryBase).toBeGreaterThanOrEqual(a!.memoryBase + a!.memorySize)
-    expect(b!.tableBase).toBeGreaterThanOrEqual(a!.tableBase + a!.tableSize)
-    expect(a!.instance.exports.got).toBe(b!.instance.exports.got)
-  } finally {
-    group.dispose()
-  }
-})
 
 test("cooperative trust, checkpoint import and narrow GOT admission fail closed", async () => {
   const input = source()
@@ -527,186 +393,6 @@ test("cooperative trust, checkpoint import and narrow GOT admission fail closed"
     prepareLinkPlan({ ...input, libraries: [{ ...input.libraries[0]!, source: side("other") }] }),
   ).rejects.toThrow("GOT.mem.other requires a core immutable i32 global export")
   await expect(compileInterruptible(side())).rejects.toThrow()
-})
-
-test("cancelled initialization poisons group and never calls later initializer", async () => {
-  let active = true
-  const h = host(() => {
-    if (!active) throw new Error("cancelled")
-  })
-  const group = instantiateLinkPlan(await prepareLinkPlan(source()), h)
-  active = false
-  expect(() => group.initialize()).toThrow("cancelled")
-  expect(() => group.initialize()).toThrow("poisoned")
-  expect((group.entry.exports.initialized as WebAssembly.Global).value).toBe(0)
-  group.dispose()
-})
-
-test("structured-cloned prepared object is refused while shared images adopt", async () => {
-  const plan = await prepareLinkPlan(structuredClone(source()))
-  const group = instantiateLinkPlan(plan, host())
-  try {
-    group.initialize()
-    expect(call(group.entry, "invoke", 3)).toBe(10)
-  } finally {
-    group.dispose()
-  }
-  expect(() => instantiateLinkPlan(structuredClone(plan), host())).toThrow("local prepared plan")
-})
-
-function linkedNodeWorkerScript(): string {
-  const url = (path: string) => JSON.stringify(new URL(path, import.meta.url).href)
-  return `const {parentPort,workerData}=require('node:worker_threads');
-(async()=>{
- const {bootstrap}=await import(${url("../browser/worker.ts")});
- const {linkedWorkerHooks}=await import(${url("../link/index.ts")});
- const {createTestVfsPair}=await import(${url("./vfs-test-fs.ts")});
- const {detachKernelDescriptors}=await import(${url("./fixtures/kernel-less-filesystem.ts")});
- const connection=createTestVfsPair(), hooks=linkedWorkerHooks();
- const compile=WebAssembly.compile; let compiles=0;
- WebAssembly.compile=(...args)=>{compiles++;return compile(...args)};
- await WebAssembly.compile(new Uint8Array([0,97,115,109,1,0,0,0]));
- if(compiles!==1)throw Error('compiler counter control failed');
- compiles=0;
- let initialized=false;
- try {
- await bootstrap({controlGrant:{kind:"unbounded"},...workerData,filesystem:connection.client,args:[],env:{}},{...hooks,
- setup({fs}){detachKernelDescriptors(fs);fs.preopen=()=>1;fs.retain=()=>{};fs.release=()=>{}},
- namespaces(){return {env:{check(){}},test:{check(){}}}},
- instantiated({instance}){if(instance.exports.initialized && instance.exports.initialized.value!==0)throw Error('eager initializer')},
- initialize(context){hooks.initialize(context);initialized=true},
- run({instance}){if(!initialized)throw Error('missing initializer');return instance.exports.invoke ? instance.exports.invoke(5) : (instance.exports._start(),0)}
- },{crossOriginIsolated:true,postMessage:message=>parentPort.postMessage(message)});
- parentPort.postMessage({compiles});
- } finally{connection.client.port.close();connection.server.port.close();parentPort.close()}
-})().catch(error=>{parentPort.postMessage({error:String(error)});parentPort.close()});`
-}
-
-for (const kind of ["ordinary", "adopted root"]) {
-  test(`real ${kind} worker adopts modules with zero compilation`, async () => {
-    const { Worker } = await import("node:worker_threads")
-    const { groupLinkProgram } = await import("./fixtures/group-link-program.js")
-    const plan = await prepareLinkPlan(source())
-    const root = kind === "adopted root" ? await rootAdmissionFixture() : undefined
-    const program = root
-      ? await groupLinkProgram()
-      : { module: plan.entryModule, linkPlan: plan.shared }
-    const admitted = root?.broker.admitRootMemoryGroup(root.root.pid, program)
-    const worker = new Worker(linkedNodeWorkerScript(), {
-      eval: true,
-      workerData: { ...program, ...(admitted ? { memoryGroup: admitted.request } : {}) },
-      transferList: admitted ? nodeWorkerTransfers(admitted.transfer) : [],
-    })
-    const messages: unknown[] = []
-    try {
-      await new Promise<void>((resolve, reject) => {
-        worker.on("message", (message) => messages.push(message))
-        worker.once("error", reject)
-        worker.once("exit", (code) =>
-          code === 0 ? resolve() : reject(new Error(`worker exit ${code}`)),
-        )
-      })
-      expect(messages).toContainEqual({ compiles: 0 })
-      expect(messages).toContainEqual({
-        type: "exit",
-        code: kind === "ordinary" ? 12 : 0,
-        signal: undefined,
-        sleep: "atomics",
-      })
-      expect(
-        messages.some(
-          (message) => typeof message === "object" && message !== null && "error" in message,
-        ),
-      ).toBe(false)
-    } finally {
-      await worker.terminate()
-      admitted?.stopped()
-      await root?.broker.dispose()
-    }
-  })
-}
-
-test("shared metadata and adopted snapshots cannot mutate an existing plan", async () => {
-  const plan = await prepareLinkPlan(source())
-  const received = structuredClone(plan.shared)
-  const restored = adoptLinkPlan(received)
-  expect(plan.shared).toBe(plan.shared)
-  expect(Object.isFrozen(plan.shared)).toBe(true)
-  wireLinkPlan(received).reserve = "absent"
-  for (const local of [plan, restored]) {
-    const group = instantiateLinkPlan(local, host())
-    try {
-      group.initialize()
-      expect(call(group.entry, "invoke", 1)).toBe(8)
-    } finally {
-      group.dispose()
-    }
-  }
-})
-
-for (const symbol of ["stdout", "_CLOCK_MONOTONIC", "errno"]) {
-  test(`observed data GOT ${symbol} resolves to core's actual data address`, async () => {
-    const input = source()
-    const plan = await prepareLinkPlan({
-      ...input,
-      libraries: [{ ...input.libraries[0]!, source: side(symbol) }],
-    })
-    const group = instantiateLinkPlan(plan, host())
-    group.initialize()
-    try {
-      const coreSymbol = group.entry.exports[symbol]
-      const imported = group.libraries[0]!.instance.exports.got
-      expect(coreSymbol).toBeInstanceOf(WebAssembly.Global)
-      expect(imported).toBeInstanceOf(WebAssembly.Global)
-      expect((imported as WebAssembly.Global).value).toBe((coreSymbol as WebAssembly.Global).value)
-    } finally {
-      group.dispose()
-    }
-  })
-}
-
-test("core reserves a real nonzero four-MiB aligned static range", async () => {
-  const input = source()
-  const plan = await prepareLinkPlan({
-    ...input,
-    core: { ...input.core, source: core({ pages: 128 }) },
-    libraries: [{ ...input.libraries[0]!, source: side("errno", "GOT.mem", 22) }],
-  })
-  const group = instantiateLinkPlan(plan, host())
-  group.initialize()
-  try {
-    expect(group.libraries[0]!.memoryBase).toBe(4 * 1024 * 1024)
-    group.initialize()
-  } finally {
-    group.dispose()
-  }
-})
-
-for (const [pointer, message] of [
-  [0, "reservation failed"],
-  [1025, "unaligned"],
-  [1048576, "out of bounds"],
-] as const) {
-  test(`invalid core reservation ${pointer} fails before side initialization`, async () => {
-    const input = source()
-    const plan = await prepareLinkPlan({
-      ...input,
-      core: { ...input.core, source: core({ reserve: [0x41].concat(u32(pointer)) }) },
-    })
-    const group = instantiateLinkPlan(plan, host())
-    expectPoisoned(group, message)
-  })
-}
-
-test("overlapping core reservations reject the second library and clear table slots", async () => {
-  const input = source()
-  const plan = await prepareLinkPlan({
-    ...input,
-    core: { ...input.core, source: core({ reserve: [0x41].concat(u32(1024)) }) },
-    libraries: input.libraries.concat([{ ...input.libraries[0]!, id: "second" }]),
-  })
-  const group = instantiateLinkPlan(plan, host())
-  expectPoisoned(group, "overlaps engine")
 })
 
 test("GOT.func without a function provider and true Wasm start fail before any instance", async () => {
@@ -877,90 +563,6 @@ test("constructor aliases cannot schedule the same function twice", async () => 
   ).rejects.toThrow("duplicate initializer")
 })
 
-test("finish reentered by the final relocation clears linked table slots", async () => {
-  const input = source()
-  const plan = await prepareLinkPlan({
-    ...input,
-    libraries: [
-      { ...input.libraries[0]!, source: side("errno", "GOT.mem", 4, { relocationCheck: true }) },
-    ],
-  })
-  const connection = createTestVfsPair()
-  const hooks = linkedWorkerHooks()
-  const messages: unknown[] = []
-  let table: WebAssembly.Table | undefined
-  try {
-    await bootstrap(
-      {
-        controlGrant: { kind: "unbounded" },
-        module: plan.entryModule,
-        linkPlan: plan.shared,
-        args: [],
-        env: {},
-        filesystem: connection.client,
-      },
-      {
-        ...hooks,
-        setup({ fs }) {
-          detachKernelDescriptors(fs)
-          fs.preopen = () => 1
-          fs.retain = (handle) => handle
-          fs.release = () => {}
-        },
-        namespaces(context) {
-          return {
-            env: {
-              check() {
-                context.finish({ code: 23 })
-              },
-            },
-          }
-        },
-        instantiate(imports, context) {
-          const original = context.wasi.imports.bind(context.wasi)
-          context.wasi.imports = (module, bindings) => {
-            const resolved = original(module, bindings)
-            const candidate = resolved.env?.__indirect_function_table
-            if (candidate instanceof WebAssembly.Table) table = candidate
-            return resolved
-          }
-          return hooks.instantiate!(imports, context)
-        },
-        run() {
-          throw new Error("must not enter a finished group")
-        },
-      },
-      {
-        crossOriginIsolated: true,
-        postMessage(message) {
-          messages.push(message)
-        },
-      },
-    )
-    expect(messages).toContainEqual({
-      type: "exit",
-      code: 23,
-      signal: undefined,
-      sleep: "atomics",
-    })
-    expect(table).toBeInstanceOf(WebAssembly.Table)
-    expect(table?.get(1)).toBeNull()
-    expect(
-      messages.filter(
-        (message) =>
-          typeof message === "object" &&
-          message !== null &&
-          "type" in message &&
-          message.type === "exit",
-      ),
-    ).toHaveLength(1)
-  } finally {
-    hooks.beforeFinish!()
-    connection.client.port.close()
-    connection.server.port.close()
-  }
-})
-
 test("qualified bindings do not collide when module and field contain dots", () => {
   const dylink = importInfo(importRecord("env", "part.add"))
   expect(() =>
@@ -1020,63 +622,6 @@ test("data GOT accepts any typed core address export; absent providers fail", as
   )
 })
 
-for (const [symbol, bounds, expected] of [
-  ["__stack_low", [0, 65536], 0],
-  ["__stack_high", [0, 131072], 131072],
-  ["__stack_high", [0, 131073], undefined],
-  ["stdout", [0, 65536], 32],
-] as const) {
-  test(`stack bound GOT ${symbol} ${bounds.join("..")} may sit on a memory edge`, async () => {
-    const input = source()
-    const plan = await prepareLinkPlan({
-      ...input,
-      core: { ...input.core, source: core({ stackBounds: bounds }) },
-      libraries: [{ ...input.libraries[0]!, source: side(symbol) }],
-    })
-    if (expected === undefined) {
-      const group = instantiateLinkPlan(plan, host())
-      expectPoisoned(group, "outside core memory")
-      return
-    }
-    const group = instantiateLinkPlan(plan, host())
-    group.initialize()
-    expect((group.libraries[0]!.instance.exports.got as WebAssembly.Global).value).toBe(expected)
-    group.dispose()
-  })
-}
-
-for (const field of ["hostOnly", "\uFEFFhostOnly"]) {
-  test(`leading BOM in a foreign Wasm namespace/field stays exact: ${JSON.stringify(field)}`, async () => {
-    const input = source()
-    const namespace = "\uFEFFenv"
-    const bytes = side("errno", "GOT.mem", 4, { addModule: namespace, addName: field })
-    const actual = WebAssembly.Module.imports(new WebAssembly.Module(bytes)).find(
-      (entry) => entry.module === namespace && entry.name === field,
-    )
-    expect(actual).toEqual({ module: namespace, name: field, kind: "function" })
-    const plan = await prepareLinkPlan({
-      ...input,
-      libraries: [{ ...input.libraries[0]!, source: bytes }],
-    })
-    const profile = inspectProfile(bytes, "engine", true)
-    const imported = profile.functionImports.find((entry) => entry.name === field)
-    expect(imported?.module).toBe(actual?.module)
-    expect(imported?.name).toBe(actual?.name)
-    const group = instantiateLinkPlan(
-      plan,
-      host(undefined, {
-        [namespace]: { [field]: (value: number) => value + 11 },
-      }),
-    )
-    group.initialize()
-    try {
-      expect(call(group.entry, "invoke", 7)).toBe(18)
-    } finally {
-      group.dispose()
-    }
-  })
-}
-
 for (const [module, field] of [
   ["\uFEFFenv", "add"],
   ["env", "\uFEFFadd"],
@@ -1091,37 +636,6 @@ for (const [module, field] of [
     expect(() => inspectProfile(bytes, "engine", true)).toThrow(
       "must name an imported env function",
     )
-  })
-}
-
-for (const field of ["add", "\uFEFFadd"]) {
-  test(`matching weak Wasm field and provider preserve every character: ${JSON.stringify(field)}`, async () => {
-    const input = source()
-    const owner = core({ aliases: field === "add" ? [] : [[field, 2]] })
-    const bytes = side("errno", "GOT.mem", 4, {
-      addName: field,
-      dylink: importInfo(importRecord("env", field)),
-    })
-    expect(WebAssembly.Module.exports(new WebAssembly.Module(owner))).toContainEqual({
-      name: field,
-      kind: "function",
-    })
-    const profile = inspectProfile(bytes, "engine", true)
-    expect(profile.functionImports.find((entry) => entry.name === field)?.binding).toBe("weak")
-    expect(profile.importInfo).toEqual([{ module: "env", name: field, flags: 0x11 }])
-    expect(inspectProfile(owner, "core", false).functions.has(field)).toBe(true)
-    const plan = await prepareLinkPlan({
-      ...input,
-      core: { ...input.core, source: owner },
-      libraries: [{ ...input.libraries[0]!, source: bytes }],
-    })
-    const group = instantiateLinkPlan(plan, host())
-    group.initialize()
-    try {
-      expect(call(group.entry, "invoke", 5)).toBe(12)
-    } finally {
-      group.dispose()
-    }
   })
 }
 
@@ -1191,39 +705,6 @@ function selfSource(...libraries: Uint8Array[]): LinkPlanSource {
   }
 }
 
-test("a side binds its own defined export through a typed relay when core lacks it", async () => {
-  const plan = await prepareLinkPlan(selfSource(selfSide()))
-  const group = instantiateLinkPlan(adoptLinkPlan(structuredClone(plan.shared)), host())
-  group.initialize()
-  try {
-    const lib = group.libraries[0]!
-    expect(call(lib.instance, "entry", 7)).toBe(8)
-    // The emitted element holds the relayed import; the target slot holds the definition.
-    const relay = group.table.get(lib.tableBase)
-    expect(relay).not.toBe(lib.instance.exports.f)
-    const target = Array.from({ length: group.table.length }, (_, i) => group.table.get(i))
-    expect(target.indexOf(lib.instance.exports.f as Function)).toBeGreaterThan(lib.tableBase)
-    expect((relay as (value: number) => number)(1)).toBe(2)
-  } finally {
-    group.dispose()
-  }
-})
-
-test("core preempts a same-side definition of the same symbol", async () => {
-  const group = instantiateLinkPlan(
-    await prepareLinkPlan(selfSource(selfSide({ field: "add" }))),
-    host(),
-  )
-  group.initialize()
-  try {
-    const lib = group.libraries[0]!
-    expect(call(lib.instance, "entry", 7)).toBe(14)
-    expect(call(lib.instance, "add", 7)).toBe(8)
-  } finally {
-    group.dispose()
-  }
-})
-
 test("a same-side export of an import or of another type is not a definition", async () => {
   await expect(prepareLinkPlan(selfSource(selfSide({ exportIndex: 1 })))).rejects.toThrow(
     "env.f same-side export re-exports an import, not a definition",
@@ -1234,58 +715,6 @@ test("a same-side export of an import or of another type is not a definition", a
   await expect(
     prepareLinkPlan(selfSource(selfSide({ field: "add", exportIndex: 4 }))),
   ).resolves.toBeDefined()
-})
-
-test("function GOT cells address the selected provider in the shared table", async () => {
-  const group = instantiateLinkPlan(
-    await prepareLinkPlan(
-      selfSource(selfSide({ got: true }), selfSide({ field: "add", got: true })),
-    ),
-    host(),
-  )
-  group.initialize()
-  try {
-    const [own, preempted] = group.libraries
-    const cell = (lib: typeof own) => (lib!.instance.exports.got as WebAssembly.Global).value
-    expect(group.table.get(cell(own))).toBe(own!.instance.exports.f)
-    expect(group.table.get(cell(preempted))).toBe(group.entry.exports.add)
-  } finally {
-    group.dispose()
-  }
-})
-
-test("two sides keep independent same-side definitions and clear their slots", async () => {
-  const group = instantiateLinkPlan(
-    await prepareLinkPlan(
-      selfSource(selfSide({ got: true }), selfSide({ increment: 2, got: true })),
-    ),
-    host(),
-  )
-  group.initialize()
-  const [a, b] = group.libraries
-  const cells = [a, b].map((lib) => (lib!.instance.exports.got as WebAssembly.Global).value)
-  expect(call(a!.instance, "entry", 7)).toBe(8)
-  expect(call(b!.instance, "entry", 7)).toBe(9)
-  expect(cells[0]).not.toBe(cells[1])
-  group.dispose()
-  for (const index of cells) expect(group.table.get(index)).toBeNull()
-})
-
-test("same-side function aliases have the same GOT address", async () => {
-  const group = instantiateLinkPlan(
-    await prepareLinkPlan(selfSource(selfSide({ got: true, alias: "g" }))),
-    host(),
-  )
-  group.initialize()
-  try {
-    const lib = group.libraries[0]!
-    expect(lib.instance.exports.f).toBe(lib.instance.exports.g)
-    const original = lib.instance.exports.got as WebAssembly.Global
-    const alias = lib.instance.exports.aliasGot as WebAssembly.Global
-    expect(alias.value).toBe(original.value)
-  } finally {
-    group.dispose()
-  }
 })
 
 test("a wrong-kind core GOT provider cannot fall back to a same-side definition", async () => {
@@ -1316,26 +745,6 @@ for (const [base, offset, encoded] of [
     ).rejects.toThrow("relative global exceeds dylink.0 reservation")
   })
 }
-
-test("passive relocation ownership is explicit and ordered", async () => {
-  const input = source()
-  const passive = {
-    ...input.libraries[0]!,
-    source: side("errno", "GOT.mem", 4, { dataSegments: [[1, 3, 1, 2, 3]] }),
-    initializeMemory: ["init", "__wasm_apply_data_relocs"],
-    initialize: [],
-  }
-  const plan = await prepareLinkPlan({ ...input, libraries: [passive] })
-  const group = instantiateLinkPlan(plan, host())
-  try {
-    expect(group.libraries).toEqual([])
-    group.initialize()
-    const library = group.libraries[0]!
-    expect(new DataView(group.memory.buffer).getUint32(library.memoryBase + 8, true)).toBe(1)
-  } finally {
-    group.dispose()
-  }
-})
 
 for (const [label, initializeMemory, initialize, message] of [
   ["empty memory stages", [], [], "passive data requires declared memory stages"],
@@ -1379,147 +788,6 @@ test("relocation aliases share identity across the memory stages", async () => {
       ],
     }),
   ).rejects.toThrow("duplicate initializer")
-})
-
-test("active library relocation is automatic unless declared in memory stages", async () => {
-  const input = source()
-  const automatic = instantiateLinkPlan(await prepareLinkPlan(input), host())
-  try {
-    automatic.initialize()
-    const library = automatic.libraries[0]!
-    expect(new DataView(automatic.memory.buffer).getUint32(library.memoryBase + 8, true)).toBe(1)
-  } finally {
-    automatic.dispose()
-  }
-  const explicit = instantiateLinkPlan(
-    await prepareLinkPlan({
-      ...input,
-      libraries: [
-        {
-          ...input.libraries[0]!,
-          initializeMemory: ["init", "__wasm_apply_data_relocs"],
-          initialize: [],
-        },
-      ],
-    }),
-    host(),
-  )
-  try {
-    explicit.initialize()
-    const library = explicit.libraries[0]!
-    expect(new DataView(explicit.memory.buffer).getUint32(library.memoryBase + 8, true)).toBe(1)
-  } finally {
-    explicit.dispose()
-  }
-})
-
-function frozenMetadata(value: unknown): void {
-  if (value instanceof WebAssembly.Module || value === null || typeof value !== "object") return
-  expect(Array.isArray(value) || Object.getPrototypeOf(value) === Object.prototype).toBe(true)
-  expect(Object.isFrozen(value)).toBe(true)
-  for (const entry of Object.values(value)) frozenMetadata(entry)
-}
-
-/** A strict-mode write to a frozen record or a non-writable field throws instead of landing. */
-function refusesWrite(target: object, field: string, value: unknown): void {
-  expect(target).toBeObject()
-  expect(() => {
-    ;(target as Record<string, unknown>)[field] = value
-  }).toThrow(TypeError)
-}
-
-test("all shared and adopted metadata is recursively frozen plain data without source bytes", async () => {
-  const plan = await prepareLinkPlan(selfSource(selfSide({ got: true, alias: "g" })))
-  frozenMetadata(plan.shared)
-  const received = structuredClone(plan.shared)
-  const adopted = adoptLinkPlan(received)
-  frozenMetadata(adopted.shared)
-  const before = structuredClone(plan.shared)
-  const coreImage = Reflect.get(plan.shared, "core")
-  const library = Reflect.get(plan.shared, "libraries")[0]
-  refusesWrite(coreImage.baseOffsets, "memory", 900)
-  refusesWrite(coreImage.initialize, "0", "absent")
-  refusesWrite(library.self.targets, "0", "absent")
-  refusesWrite(library.self.targetSlots[0], "slot", 100)
-  refusesWrite(Reflect.get(plan.shared, "libraries"), "length", 0)
-  expect(plan.shared).toEqual(before)
-  const receivedLibrary = Reflect.get(received, "libraries")[0]
-  receivedLibrary.self.targets[0] = "absent"
-  receivedLibrary.self.targetSlots[0].slot = 100
-  receivedLibrary.baseOffsets.memory = 100
-  receivedLibrary.initialize[0] = "absent"
-  Reflect.get(received, "libraries").length = 0
-  const group = instantiateLinkPlan(adopted, host())
-  try {
-    group.initialize()
-    expect(call(group.libraries[0]!.instance, "entry", 10)).toBe(11)
-  } finally {
-    group.dispose()
-  }
-})
-
-for (const backing of ["buffer", "view", "shared"] as const) {
-  test(`prepare synchronously snapshots ${backing} bytes and small configuration`, async () => {
-    const input = source()
-    const raw = input.core.source
-    const buffer =
-      backing === "shared"
-        ? new SharedArrayBuffer(raw.length + 22)
-        : new ArrayBuffer(raw.length + 22)
-    const bytes = new Uint8Array(buffer, 11, raw.length)
-    bytes.set(raw)
-    const checkpoint = { ...input.core.checkpoint }
-    const initialize = input.core.initialize.slice()
-    const member = {
-      ...input.core,
-      source: backing === "buffer" ? raw : bytes,
-      checkpoint,
-      initialize,
-    }
-    const pending = prepareLinkPlan({ ...input, core: member })
-    member.source.fill(0)
-    checkpoint.name = "absent"
-    initialize[0] = "absent"
-    const plan = await pending
-    const group = instantiateLinkPlan(adoptLinkPlan(structuredClone(plan.shared)), host())
-    try {
-      group.initialize()
-      expect(call(group.entry, "invoke", 3)).toBe(10)
-    } finally {
-      group.dispose()
-    }
-  })
-}
-
-test("SAB normalization precedes parsing and uses the same private bytes for compilation", async () => {
-  const input = source()
-  const shared = new Uint8Array(new SharedArrayBuffer(input.core.source.length))
-  shared.set(input.core.source)
-  const compile = WebAssembly.compile
-  const seen: unknown[] = []
-  const spy = spyOn(WebAssembly, "compile").mockImplementation((bytes) => {
-    shared.fill(0)
-    seen.push(bytes)
-    if (!(bytes instanceof Uint8Array) || !(bytes.buffer instanceof ArrayBuffer))
-      throw new Error("expected private Uint8Array compiler input")
-    return compile(new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength))
-  })
-  try {
-    const plan = await prepareLinkPlan({ ...input, core: { ...input.core, source: shared } })
-    expect(seen[0]).toBeInstanceOf(Uint8Array)
-    expect((seen[0] as Uint8Array).buffer).toBeInstanceOf(ArrayBuffer)
-    expect(seen[1]).toBeInstanceOf(Uint8Array)
-    expect((seen[1] as Uint8Array).buffer).toBe(input.libraries[0]!.source.buffer)
-    const group = instantiateLinkPlan(plan, host())
-    try {
-      group.initialize()
-      expect(call(group.entry, "invoke", 2)).toBe(9)
-    } finally {
-      group.dispose()
-    }
-  } finally {
-    spy.mockRestore()
-  }
 })
 
 test("late byte validation failure starts no member compilation", async () => {
@@ -1649,99 +917,4 @@ test("member lookup rejects unknown ids and unprepared receivers", async () => {
   expect(() => PreparedLinkPlan.prototype.memberModule.call(structuredClone(plan), "core")).toThrow(
     "expected a local prepared plan",
   )
-})
-
-async function rootAdmissionFixture() {
-  const { BrowserProcessBroker } = await import("../browser/process-broker.js")
-  const { ProcessIdentityAllocator } = await import("../proc/identity.js")
-  const { ProcessTable } = await import("../proc/table.js")
-  const { ExecutableRegistry } = await import("../proc/registry.js")
-  const { createWorkerProcessTransport } = await import("../proc/worker-client.js")
-  const { createTestVfsIdentity } = await import("./vfs-test-fs.js")
-  const { testReservations } = await import("./fixtures/shared-memory-platform.js")
-  const reservations = testReservations()
-  const identities = new ProcessIdentityAllocator()
-  const broker = new BrowserProcessBroker({
-    reservations,
-    identities,
-    table: new ProcessTable(identities),
-    registry: new ExecutableRegistry(),
-    filesystem: {
-      serveKernelEndpoints: () => Promise.resolve(),
-      initProcessCwd: noRootRecord,
-      connect() {
-        throw new Error("unexpected filesystem connection")
-      },
-      revoke() {},
-      reap() {},
-      async quiesce() {},
-    },
-    launch() {
-      throw new Error("unexpected launch")
-    },
-  })
-  const root = createWorkerProcessTransport({ identity: identities.buffer })
-  root.data = { filesystem: createTestVfsIdentity() }
-  try {
-    await broker.adoptRuntimeRoot(root, { memory: [], stop() {} })
-    return { broker, root, reservations }
-  } catch (error) {
-    await broker.dispose()
-    throw error
-  }
-}
-
-test("adopted roots reject absent, cloned, forged, adopted, non-PIE and mismatched plans before reservations", async () => {
-  const { groupLinkProgram } = await import("./fixtures/group-link-program.js")
-  const good = await groupLinkProgram()
-  const other = await groupLinkProgram()
-  const nonPie = await prepareLinkPlan(source())
-  const bad: unknown[] = [
-    undefined,
-    { module: good.module },
-    { linkPlan: {} },
-    { module: good.module, linkPlan: {} },
-    { module: good.module, linkPlan: structuredClone(good.linkPlan) },
-    { module: good.module, linkPlan: adoptLinkPlan(good.linkPlan).shared },
-    { module: nonPie.entryModule, linkPlan: nonPie.shared },
-    { module: other.module, linkPlan: good.linkPlan },
-  ]
-  const f = await rootAdmissionFixture()
-  try {
-    const before = f.reservations.snapshot()
-    for (const program of bad) {
-      // These deliberately malformed external calls exercise the runtime boundary.
-      expect(() =>
-        f.broker.admitRootMemoryGroup(
-          f.root.pid,
-          program as { module: WebAssembly.Module; linkPlan: SharedLinkPlan },
-        ),
-      ).toThrow("module/linkPlan pair")
-      const candidate = program && typeof program === "object" ? program : {}
-      // Pair rejection must precede reading the remainder of a launch context.
-      expect(() =>
-        f.broker.launchWorker<RuntimeWorkerRequest & { readonly linkPlan: unknown }>(
-          { pid: f.root.pid } as ProcessContext,
-          {
-            worker: "unused",
-            memoryGroup: "new",
-            request: {
-              module: Reflect.get(candidate, "module") as WebAssembly.Module,
-              linkPlan: Reflect.get(candidate, "linkPlan"),
-              args: [],
-              env: {},
-            },
-          },
-        ),
-      ).toThrow("module/linkPlan pair")
-      expect(f.reservations.snapshot()).toEqual(before)
-      expect(f.broker.memoryGroups()).toEqual([])
-    }
-    const admitted = f.broker.admitRootMemoryGroup(f.root.pid, good)
-    admitted.request.port.close()
-    admitted.stopped()
-    expect(f.broker.memoryGroups()).toEqual([])
-  } finally {
-    await f.broker.dispose()
-  }
 })

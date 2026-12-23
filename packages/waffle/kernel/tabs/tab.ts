@@ -3,7 +3,7 @@
  * tab has a disk Worker that waits in line for the same lock, and shows what the leader shows. So there is one question,
  * "have I got the file?", and the browser answers it. Messages between tabs only carry the view.
  */
-import type { DiskSetup } from "../page/disk-worker.ts"
+import type { DiskSetup } from "../page/disk-messages.ts"
 import { System, type SystemOptions } from "../page/system.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../../store/disk/disk-hold.ts"
 import { lifeLock } from "../../store/disk/disk-watch.ts"

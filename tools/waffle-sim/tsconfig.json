@@ -5,5 +5,5 @@
     "lib": ["ES2024", "ESNext.Array", "ESNext.Collection", "DOM", "DOM.Iterable"],
     "typeRoots": ["../../packages/waffle/node_modules/@types"]
   },
-  "include": ["**/*.ts", "../../packages/waffle/tests/sim/**/*.ts"]
+  "include": ["**/*.ts"]
 }

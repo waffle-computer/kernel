@@ -1,8 +1,7 @@
 // Process groups and sessions through the patched libc (docs/processes.md, "Process groups").
-// Built by tooling/test-wasi-libc.ts with -D_GNU_SOURCE, waffle-process.o and the shared
-// cwd routing (for `mkfifo`), and run by
-// tests/process-groups-libc.test.ts as a host launch. Spawning has no libc wrapper yet, so
-// children come from runtime_proc.spawn directly.
+// Build it with -D_GNU_SOURCE, waffle-process.o and the shared cwd routing (for `mkfifo`).
+// Spawning has no libc wrapper yet, so children come from runtime_proc.spawn directly. No test
+// runs it on the new kernel yet.
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -20,9 +19,9 @@ IMPORT("job_of") extern int32_t process_job_of(int32_t pid);
 IMPORT("wait_job") extern int32_t process_wait_job(int32_t job, int32_t flags, uint32_t *status);
 
 // The pid every FIFO pipe's ends are held under in its root's pipe registry. The build passes
-// `KERNEL_FIFO_HOLDER_PID` (proc/identity.ts) in as `-DFIFO_HOLDER`. No process has it.
+// it in as `-DFIFO_HOLDER`. No process has it.
 #ifndef FIFO_HOLDER
-#error "build with -DFIFO_HOLDER=<KERNEL_FIFO_HOLDER_PID>"
+#error "build with -DFIFO_HOLDER=<pid>"
 #endif
 #define HOLDER_FIFO "/process-groups.fifo"
 

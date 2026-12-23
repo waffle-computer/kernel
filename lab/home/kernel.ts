@@ -5,14 +5,14 @@
  */
 import {
   BLOCK, type Calls, type ChildEvent, type DirEntry, type ExecRequest, type FdStat, type FileAction, FileActionKind, GONE, type PollEntry, type SignalInfo, type SpawnRequest, type Stat, type StringBlock,
-} from "../abi/calls.ts"
+} from "../../packages/waffle/kernel/core-ts/abi/calls.ts"
 import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { PollBit } from "../../packages/waffle/kernel/abi/imports.ts"
-import { clearSeat, type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../abi/placement.ts"
+import { clearSeat, type Entrance, jspiEntrance, jspiPlacement, type Placement } from "../../packages/waffle/kernel/core-ts/abi/placement.ts"
 import {
   Access, ChildCode, EACCES, EAGAIN, EBADF, ECHILD, EEXIST, EINTR, EINVAL, EISDIR, ELOOP, ENOENT, ENOEXEC, ENOSPC, ENOSYS, ENOTDIR, ENOTTY, EPERM, EPIPE,
   ESPIPE, ESRCH, FdFlag, FT_CHAR, FT_DIR, FT_FILE, FT_SYMLINK, FT_UNKNOWN, Open, Signal, SignalMode, WaitId, WaitOption, Whence,
-} from "../abi/wire.ts"
+} from "../../packages/waffle/kernel/core-ts/abi/wire.ts"
 import {
   canRead, canWrite, type ExitStatus, Life, OpenFile, Pipe, PIPE_ATOMIC, Proc, Queue, type Sink, SIGNAL_BIT, Tty,
 } from "./proc.ts"
@@ -21,7 +21,7 @@ import {
 } from "./program.ts"
 import { MemoryPool } from "./memories.ts"
 import { Phase, Phases } from "./phases.ts"
-import { nsOf, putNs, TIME_NOW } from "../files/src/time.ts"
+import { nsOf, putNs, TIME_NOW } from "../../packages/waffle/kernel/core-ts/files/src/time.ts"
 import { Inode, Kind, now, Tree } from "./tree.ts"
 
 /** `AT_FDCWD` in Waffle's libc. */

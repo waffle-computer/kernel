@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test"
 import { PreviewRouter, type PreviewServer } from "../preview/preview"
-import type { ConnectionSink } from "../browser/net/helper"
+import type { ConnectionSink } from "../preview/connection"
 import type {
   PreviewHostExchange,
   PreviewHostOutput,

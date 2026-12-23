@@ -13,7 +13,6 @@ import {
 } from "./image.js"
 import { issueGroupPlan } from "./issuance.js"
 export type { SharedLinkPlan } from "./image.js"
-import type { Wasi } from "../core/wasi.js"
 import {
   invalid,
   inspectProfile,
@@ -44,8 +43,13 @@ export interface LinkPlanSource {
   readonly libraries: readonly LinkMemberSource[]
   readonly reserve: string
 }
+/** What linking needs of a program's system calls. */
+export interface LinkCalls {
+  imports(module: WebAssembly.Module, namespaces?: WebAssembly.Imports): WebAssembly.Imports
+  bindMemory(memory: WebAssembly.Memory): void
+}
 export interface LinkHost {
-  readonly wasi: Wasi
+  readonly wasi: LinkCalls
   readonly coreImports?: WebAssembly.Imports
   checkActive(): void
   enterGuest?(): void

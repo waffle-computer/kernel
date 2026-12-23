@@ -19,18 +19,15 @@ await buildNodeModules(root)
 for (const asset of [WAFFLIFY_ASSETS.companion, WAFFLIFY_ASSETS.prepare, WAFFLIFY_ASSETS.checksums])
   copyFileSync(join(root, "interrupt", asset), join(root, "dist/interrupt", asset))
 const required = [
-  "dist/index.js",
   `dist/interrupt/${WAFFLIFY_ASSETS.companion}`,
   `dist/interrupt/${WAFFLIFY_ASSETS.prepare}`,
   "tooling/program/program-build-tools.ts",
   join(programToolsDestination, wasiCommandBundle),
   "dist/tooling/program/program-build-tools.js",
-  "dist/core/index.js",
-  "dist/core/memory-views.js",
-  "dist/vfs/index.js",
-  "dist/workspaces.js",
-  "dist/proc/index.js",
   "dist/link/index.js",
+  "dist/preview/index.js",
+  "dist/support.js",
+  "dist/vite.js",
 ]
 const missing = required.filter((path) => !existsSync(join(root, path)))
 if (missing.length)

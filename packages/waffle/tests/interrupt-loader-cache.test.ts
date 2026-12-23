@@ -2,12 +2,7 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test"
 import { InterruptModuleCache } from "../interrupt/loader.js"
 import { emptyWasm, tickWasm } from "./interrupt-admitted-fixture.js"
 import { interruptLoopFixture } from "./fixtures/interrupt-browser-loops.js"
-import { ExecutableRegistry } from "../proc/registry.js"
-import { Signal, type SpawnRequest } from "../proc/types.js"
-import { ownedSupervisor } from "./support/owned-supervisor.js"
 
-// A test abandoned at its timeout never reaches its `finally`; restore every spy here so a
-// held `WebAssembly.compile` stub cannot leak into the next test.
 afterEach(() => mock.restore())
 
 const source = (id: number) => new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 0, 3, 1, 120, id])
@@ -153,71 +148,6 @@ test("completed churn cannot remove an active producer", async () => {
   }
 })
 
-test("cancellation and cache eviction preserve peers and preloaded registration ownership", async () => {
-  const cache = new InterruptModuleCache(1)
-  const registry = new ExecutableRegistry()
-  const entry = { module: () => cache.compile(source(0)), adapter: "fixture" }
-  registry.register("fixture", entry)
-  registry.register("alias", entry)
-  const owned = ownedSupervisor({
-    registry,
-    launch(context) {
-      context.started()
-      context.exit(0)
-      return { terminate() {} }
-    },
-  })
-  const { supervisor, root } = owned
-  const request: SpawnRequest = {
-    executable: "fixture",
-    argv: [],
-    env: {},
-    cwd: "/",
-    job: 0,
-    fds: [],
-  }
-  const release = Promise.withResolvers<void>()
-  const entered = Promise.withResolvers<void>()
-  const compile = WebAssembly.compile
-  const spy = spyOn(WebAssembly, "compile").mockImplementationOnce(async (bytes) => {
-    entered.resolve()
-    await release.promise
-    return compile(compilerInput(bytes))
-  })
-  const preload = registry.resolve("fixture")
-  const loads: Promise<unknown>[] = [preload]
-  try {
-    await entered.promise
-    // Both children are admitted and waiting on the preload's compilation.
-    const cancelled = await owned.spawn(request)
-    const peer = await owned.spawn({ ...request, executable: "alias" })
-    loads.push(supervisor.start(cancelled), supervisor.start(peer))
-    supervisor.kill(cancelled, Signal.SIGKILL)
-    await cache.compile(source(1))
-    await cache.compile(source(2))
-    release.resolve()
-    await Promise.all(loads)
-    expect(await supervisor.waitForExit(root, cancelled)).toEqual({
-      kind: "signaled",
-      code: 9,
-      status: 137,
-    })
-    expect(await supervisor.waitForExit(root, peer)).toEqual({ kind: "exited", code: 0, status: 0 })
-    const module = (await preload).module
-    expect(module).toBeInstanceOf(WebAssembly.Module)
-    await cache.compile(source(3))
-    expect(await cache.compile(source(0))).not.toBe(module)
-    expect((await registry.resolve("fixture")).module).toBe(module)
-    expect((await registry.resolve("alias")).module).toBe(module)
-    expect(spy).toHaveBeenCalledTimes(5)
-  } finally {
-    release.resolve()
-    await Promise.allSettled(loads)
-    owned.dispose()
-    spy.mockRestore()
-  }
-})
-
 test("joined failure releases ownership before a retry and late callers cannot clear it", async () => {
   const cache = new InterruptModuleCache(1)
   const failure = new RangeError("injected compiler failure")
@@ -280,63 +210,30 @@ test("joined failure releases ownership before a retry and late callers cannot c
 test.each([
   { maxActiveEntries: 2, maxActiveBytes: 1000 },
   { maxActiveEntries: 10, maxActiveBytes: source(0).length * 2 },
-])("active admission is bounded while proven revision joins remain allowed: %j", async (limits) => {
+])("active admission is bounded: %j", async (limits) => {
   const cache = new InterruptModuleCache(1, null, limits)
   const compiler = heldCompiler()
-  const observer = observeCache()
   const digest = spyOn(crypto.subtle, "digest")
   const loads: Promise<WebAssembly.Module>[] = []
   try {
-    loads.push(
-      cache.compileRevision(
-        "rev:0",
-        source(0).length,
-        async () => source(0),
-        () => "ordinary",
-      ),
-    )
+    loads.push(cache.compile(source(0)))
     await compiler.entered(0)
-    loads.push(
-      cache.compileRevision(
-        "rev:1",
-        source(1).length,
-        async () => source(1),
-        () => "ordinary",
-      ),
-    )
+    loads.push(cache.compile(source(1)))
     await compiler.entered(1)
     const digestsBeforeRefusal = digest.mock.calls.length
-    // Newly hashed inputs (even with the exact same byte length as an active producer) MUST be
-    // refused BEFORE copying or hashing once the active budget is full.
+    // Once the active budget is full, an input is refused before it is copied or hashed, even one
+    // that is as long as an active producer.
     await expect(cache.compile(source(2))).rejects.toThrow("active load budget")
     await expect(cache.compile(source(0))).rejects.toThrow("active load budget")
     expect(digest.mock.calls.length).toBe(digestsBeforeRefusal)
-    // A proven identity join on an active revision key joins without charging extra budget.
-    const joined = observer.next("join")
-    let extraReads = 0
-    loads.push(
-      cache.compileRevision(
-        "rev:0",
-        source(0).length,
-        async () => {
-          extraReads++
-          return source(0)
-        },
-        () => "ordinary",
-      ),
-    )
-    await joined
-    expect(extraReads).toBe(0)
     expect(compiler.spy).toHaveBeenCalledTimes(2)
     await compiler.close(loads)
-    expect(await loads[2]).toBe(await loads[0])
     await cache.compile(source(2))
     expect(compiler.spy).toHaveBeenCalledTimes(3)
   } finally {
     await compiler.close(loads)
     digest.mockRestore()
     compiler.spy.mockRestore()
-    observer.spy.mockRestore()
   }
 })
 

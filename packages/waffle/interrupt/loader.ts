@@ -6,9 +6,9 @@ import {
   type InterruptCompileOptions,
 } from "./loader-internal.js"
 
-export { admittedModuleDiagnostics, InterruptModuleCache, type InterruptCompileOptions }
+export { admittedModuleDiagnostics, InterruptModuleCache }
 
-/** Called through the existing lazy loader import, not on the synchronous spawn path. */
+/** @public The package exports it as part of `./testing/interrupt`. */
 export function compileInterruptible(
   bytes: Uint8Array,
   profile: InterruptRewriteProfile = InterruptProfile.Ordinary,
