@@ -26,6 +26,8 @@ static void changing(void) {
   OPEN("target", O_RDWR);
   TRY(chmod("dir", 01777));
   MODE("dir");
+  TRY(mkdir("shared", 01777));
+  MODE("shared");
   put("dir/own", "x");
   TRY(unlink("dir/own"));
 }
@@ -82,6 +84,9 @@ static void once_more(void) {
   int writes = open(path, O_WRONLY);
   printf("for writing: %s\n", writes >= 0 ? "ok" : error_name(errno));
   if (writes >= 0) COUNT(write(writes, "ONE", 3));
+  int appends = open(path, O_WRONLY | O_APPEND | O_NONBLOCK), flags = O_APPEND | O_NONBLOCK;
+  printf("new flags on the new one: %d, on the first: %d\n", (fcntl(appends, F_GETFL) & flags) == flags,
+         (fcntl(fd, F_GETFL) & flags) != 0);
   TRY(chmod("file", 0400));
   printf("for writing, once it is read-only: %s\n", open(path, O_WRONLY) >= 0 ? "ok" : error_name(errno));
   TRY(unlink("file"));
