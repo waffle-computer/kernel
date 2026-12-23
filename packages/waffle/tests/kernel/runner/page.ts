@@ -2,7 +2,9 @@
 import { existsSync } from "node:fs"
 import { join } from "node:path"
 import type { BrowserContext, Page } from "playwright"
+import { navigateTestPage } from "../../../testing/browser-navigation.ts"
 import type { BrowserSettings } from "../../../testing/browser-runner-lifecycle.ts"
+import { untilObserved, waitForPageCondition } from "../../../testing/page-wait.ts"
 import { processesOf } from "./folder.ts"
 import { Engine, isPlaywright } from "./names.ts"
 import { ANSWER, type PageAnswer, safariPlace, SafariSession } from "./safari.ts"
@@ -132,12 +134,14 @@ export class TestPage {
   }
   /** A fresh page. */
   async reload(): Promise<void> {
-    await this.page.goto(this.url, { timeout: OPEN_MS })
+    await navigateTestPage(this.page, this.url, { timeout: OPEN_MS })
     await this.whenReady(this.page)
   }
   async whenReady(page: Page): Promise<void> {
-    const isReady = `globalThis.${this.options.ready} && globalThis.crossOriginIsolated`
-    await page.waitForFunction(isReady, undefined, { timeout: OPEN_MS })
+    const { ready } = this.options
+    if (this.safari)
+      return untilObserved(() => page.evaluate(isReady, ready), `the page's ${ready}`, OPEN_MS)
+    await waitForPageCondition(page, isReady, ready, { timeout: OPEN_MS })
   }
   evaluate = <T>(work: (argument: never) => T | Promise<T>, argument: unknown): Promise<T> =>
     this.page.evaluate(work as (argument: unknown) => T, argument)
@@ -146,7 +150,11 @@ export class TestPage {
   async crash(): Promise<number> {
     const processes = await processesOf(this.profile)
     if (processes.length === 0) throw new Error("found no browser process to kill")
+    // Playwright has to notice first. If it sends a close to a browser that is just ending, the close fails, and then the
+    // lifecycle starts no other browser.
+    const noticed = this.context.waitForEvent("close", { timeout: CLOSE_MS })
     for (const pid of processes) kill(pid)
+    await noticed.catch(() => undefined)
     await Promise.race([
       this.run.lifecycle.closeContext(this.context).catch(() => undefined),
       Bun.sleep(CLOSE_MS),
@@ -155,6 +163,11 @@ export class TestPage {
     return processes.length
   }
 }
+/** Runs in the page. */
+const isReady = (name: string): boolean =>
+  Boolean((globalThis as unknown as Record<string, unknown>)[name]) &&
+  globalThis.crossOriginIsolated
+
 /** Answers false for one that has ended by itself. */
 export function kill(pid: number): boolean {
   try {

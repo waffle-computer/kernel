@@ -1,4 +1,4 @@
-/* Sockets on one computer. Usage: net WHAT [ARGS]. The same program runs on main. */
+/* Sockets on one computer. Usage: net WHAT [ARGS]. The same program runs on both kernels. */
 #include "test.h"
 #include <netinet/in.h>
 #include <netinet/tcp.h>

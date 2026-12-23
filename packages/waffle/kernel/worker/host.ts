@@ -266,7 +266,7 @@ export abstract class Host implements Lifecycle {
     if (program === NONE) throw new Error(`no program ${path}: ${errno}`)
     return this.programFor(this.image.entries[program]!.name)
   }
-  /** The program of the image that this file is, also when main's kernel has brought its contents into the volume. */
+  /** The program of the image that this file is, also when its contents were brought into the volume. */
   private async programOfFile(path: string, { type, aux, source, size }: Stat): Promise<number> {
     if (type !== FileType.FILE) return NONE
     return aux !== 0

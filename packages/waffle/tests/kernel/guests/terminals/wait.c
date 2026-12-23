@@ -1,4 +1,4 @@
-/* Waiting for many things. Usage: wait WHAT [ARGS]. The same program runs on main. */
+/* Waiting for many things. Usage: wait WHAT [ARGS]. The same program runs on both kernels. */
 #include "test.h"
 #include <sys/epoll.h>
 #include <sys/eventfd.h>

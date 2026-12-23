@@ -268,6 +268,9 @@ The libc suite builds guest binaries with a pinned wasi-sdk and runs them under 
 | `packages/waffle/core/`                               | WASI adapter, descriptors, open-file state, memory helpers.                                              |
 | `packages/waffle/vfs/`                                | The VFS kernel, its drivers (tmpfs, diskfs, procfs, devfs), guest lanes and kernel Worker.               |
 | `packages/waffle/proc/`                               | Process ABI, supervisor, jobs, signals, pipes, worker transports.                                        |
+| `packages/waffle/kernel/`                             | The kernel that replaces `proc/` and `vfs/`. The runtime does not start it yet.                          |
+| `packages/waffle/store/`                              | How that kernel keeps files on the disk.                                                                 |
+| `lab/`                                                | The core of that kernel and pages for its tests, until the core is written in Rust.                      |
 | `packages/waffle/browser/`                            | `SharedFilesystem`, process broker, worker bootstrap. `browser/net/` has the network code.               |
 | `packages/waffle/interrupt/`                          | Interrupt admission, rewriting and supervised atomic waits.                                              |
 | `packages/waffle/runtime.ts`                          | `createRuntime()`: page ownership, startup, process activation and disposal.                             |

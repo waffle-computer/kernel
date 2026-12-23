@@ -5,6 +5,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import type { BrowserContext } from "playwright"
+import { Engine } from "./names.ts"
 
 const SESSION_FILE = "safari-session"
 const PAGE_MS = 60_000
@@ -78,6 +79,7 @@ class SafariTab {
   on(name: string, listener: Listener): void {
     if (name === "pageerror") this.onError = listener
   }
+  context = () => this.session
   async goto(url: string): Promise<void> {
     await this.session.at(this.handle, () => this.session.ask("POST", "/url", { url }))
     // Errors before this are missed: the protocol has no way to be there first.
@@ -90,16 +92,6 @@ class SafariTab {
       this.session.ask("POST", "/execute/sync", { script: SEND, args }),
     )
     return answer
-  }
-  async waitForFunction(source: string, _argument: unknown, { timeout }: { timeout: number }) {
-    const isThere = `(async () => {
-      const until = performance.now() + ${timeout}
-      while (!(${source})) {
-        if (performance.now() > until) throw new Error("the page did not get ready")
-        await new Promise((later) => setTimeout(later, 5))
-      }
-    })()`
-    await this.evaluate(isThere)
   }
   /** Only Playwright can ask for it. */
   async requestGC(): Promise<void> {}
@@ -173,7 +165,10 @@ export class SafariSession {
     else asker?.resolve(text === undefined ? undefined : JSON.parse(text))
   }
   on(): void {}
-  browser = () => ({ version: () => this.version })
+  browser = () => ({
+    version: () => this.version,
+    browserType: () => ({ name: () => Engine.Safari }),
+  })
   /** The first is the tab in front that a session begins with. A browser gives less time to those behind it. */
   async newPage(): Promise<SafariTab> {
     const handle =

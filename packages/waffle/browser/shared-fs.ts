@@ -97,7 +97,11 @@ import { DEFAULT_HANDOFF_TIMEOUT_MS } from "../vfs/diskfs/opfs-messages.js"
 import { StorageCallCounts } from "../vfs/shared/storage-call-counts.js"
 import { OwnerLossReason, type OwnerLoss } from "../vfs/runtime-error.js"
 import { VfsOwnerLostError } from "../vfs/shared/owner-lost.js"
-import type { PageLifecycle, StorageParkParticipant } from "../vfs/ownership/page-lifecycle.js"
+import {
+  pageLifecycle,
+  type PageLifecycle,
+  type StorageParkParticipant,
+} from "../vfs/ownership/page-lifecycle.js"
 import {
   kernelInitSent,
   VfsWorkerHostClient,
@@ -583,7 +587,10 @@ export class SharedFilesystem {
       if (rootBackend) this.descriptor = getVfsDescriptor(rootBackend)
       // An ownership signal that abandoned the startup just after the kernel answered still wins.
       if (this.abandonment) failed(this.abandonment.reason)
-      if (this.disposed) return
+      // A shutdown that began meanwhile goes on to `disposed`: this storage never opened.
+      if (this.shuttingDown) return
+      // A kernel that died right behind its answer opened nothing either.
+      if (this.ownershipLost) failed(this.fatal)
       // Only persistent workspaces take the cross-tab writer lock.
       this.transitionState(
         this.vfs.persistent
@@ -606,9 +613,12 @@ export class SharedFilesystem {
       admit: (work) => this.admit(work),
       isClosed: () => this.sealed || this.ownershipLost || this.disposed,
     })
-    if (ownershipSignal)
+    const givenUp =
+      ownershipSignal !== undefined &&
       this.startupStep(() => this.abandonStartupOn(ownershipSignal), abortStartup)
-    if (rootIsDiskfs)
+    // An opening its owner has given up joins nothing: a hidden page would end it first, with the
+    // page's reason in place of the owner's.
+    if (rootIsDiskfs && !givenUp)
       this.startupStep(() => this.watchLifecycle(ownership?.park, lifecycle), abortStartup)
     this.authorityLanes = new AuthorityLanePool({
       allocator: this.allocator,
@@ -683,16 +693,20 @@ export class SharedFilesystem {
     })
   }
 
-  /** An aborted startup disposes the filesystem, cancelling a waiting workspace lock. */
-  private abandonStartupOn(signal: AbortSignal): void {
+  /**
+   * An aborted startup disposes the filesystem, cancelling a waiting workspace lock. Returns whether
+   * the signal was already aborted, which this reads once: only then is the abandon already queued.
+   */
+  private abandonStartupOn(signal: AbortSignal): boolean {
     const abandon = () => this.abandonOpening(signal.reason)
     if (signal.aborted) {
       queueMicrotask(abandon)
-      return
+      return true
     }
     signal.addEventListener("abort", abandon, { once: true })
     const detach = () => signal.removeEventListener("abort", abandon)
     this.readyPromise.then(detach, detach)
+    return false
   }
 
   /** Settle the opening startup with `reason` and dispose, unless disposal already began. */
@@ -712,10 +726,13 @@ export class SharedFilesystem {
     )
   }
 
-  /** Register with the page lifecycle: park or sync on `hidden`, reattach on `visible`. */
+  /**
+   * Join the page lifecycle: park or sync on `hidden`, reattach on `visible`. It is part of the
+   * runtime's own code and joined before the kernel can answer, so no storage is open without it.
+   */
   private watchLifecycle(
     policy: StorageParkParticipant["policy"],
-    lifecycle: Pick<PageLifecycle, "watch"> | undefined,
+    lifecycle: Pick<PageLifecycle, "watch"> = pageLifecycle(),
   ): void {
     const participant: StorageParkParticipant = {
       policy,
@@ -727,19 +744,8 @@ export class SharedFilesystem {
       check: () => this.admit(() => this.checkStorage()),
       stopped: this.kernelRetirement.promise,
     }
-    if (lifecycle) {
-      this.enterLifecycle(() => lifecycle.watch(participant))
-      return
-    }
-    void import("../vfs/ownership/page-lifecycle.js").then(({ pageLifecycle }) =>
-      this.enterLifecycle(() => pageLifecycle().watch(participant)),
-    )
-  }
-
-  /** Join the page lifecycle, unless the filesystem already left it. */
-  private enterLifecycle(watch: () => (loss?: OwnerLoss) => void): void {
     if (this.leftLifecycle || this.shuttingDown || this.disposal) return
-    const leave = watch()
+    const leave = lifecycle.watch(participant)
     // Joining a hidden page can abandon the opening before `leave` is kept.
     if (this.leftLifecycle || this.shuttingDown) leave()
     else this.leaveLifecycle = leave

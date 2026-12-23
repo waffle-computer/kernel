@@ -9,7 +9,7 @@ import {
   type Runtime,
   type RuntimeOptions,
 } from "../index.js"
-import { createRuntimeWith } from "../runtime.js"
+import { createRuntimeWith, type RuntimeOwnerLoaders } from "../runtime.js"
 import {
   AUDIO_HEADER_BYTES,
   AUDIO_REVOCATION_BYTES,
@@ -19,7 +19,6 @@ import {
 import { GrantRevocation } from "../browser/display/protocol.js"
 import { claimAudioGrant } from "../browser/audio/owner.js"
 import { claimMediaGrant } from "../browser/media/owner.js"
-import type { HardwareOwnerLoaders } from "../runtime/audio-media.js"
 import { spawnSync } from "node:child_process"
 import { splitGraph } from "../tooling/runtime-size.js"
 import { collectGarbage } from "./collect-garbage.js"
@@ -80,7 +79,7 @@ function assertNoRawLedgerControls(grant: object): void {
   }
 }
 
-function withLoaders(loaders: HardwareOwnerLoaders): Runtime {
+function withLoaders(loaders: RuntimeOwnerLoaders): Runtime {
   const runtime = createRuntimeWith({ filesystem: { storage: "memory" } }, undefined, loaders)
   runtimes.push(runtime)
   return runtime
@@ -320,6 +319,49 @@ describe("Runtime lazy audio() and media() facades", () => {
       expect(successor.disposed).toBe(false)
       await successor.dispose()
     }
+  })
+
+  test("a display that fails to load once loads again, and its failure does not fail disposal", async () => {
+    const failure = new TypeError("fetch failed")
+    let loads = 0
+    const loadDisplay = async () => {
+      if (++loads === 1) throw failure
+      return import("../browser/display/owner.js")
+    }
+    const runtime = withLoaders({ loadDisplay })
+    await expect(runtime.display()).rejects.toBe(failure)
+    expect(await runtime.display()).toBeDefined()
+    expect(loads).toBe(2)
+    await runtime.dispose()
+
+    const failed = withLoaders({ loadDisplay: () => Promise.reject(failure) })
+    await expect(failed.display()).rejects.toBe(failure)
+    await failed.dispose()
+    expect(runtimeAvailability().state).toBe(RuntimeAvailabilityState.Free)
+  })
+
+  test("a display asked for again while its failure settles shares it, and loads once more after", async () => {
+    const failure = new TypeError("fetch failed")
+    const loads: PromiseWithResolvers<typeof import("../browser/display/owner.js")>[] = []
+    const runtime = withLoaders({
+      loadDisplay: () => {
+        const load = Promise.withResolvers<typeof import("../browser/display/owner.js")>()
+        loads.push(load)
+        return load.promise
+      },
+    })
+    const first = runtime.display()
+    loads[0]!.reject(failure)
+    await Promise.resolve()
+    expect(runtime.display()).toBe(first)
+    expect(loads).toHaveLength(1)
+    await expect(first).rejects.toBe(failure)
+
+    const retried = runtime.display()
+    expect(loads).toHaveLength(2)
+    loads[1]!.resolve(await import("../browser/display/owner.js"))
+    expect(await retried).toBeDefined()
+    await runtime.dispose()
   })
 
   test("delayed successful dynamic import resolving after runtime.dispose() starts leaks no owner and allows successor runtime", async () => {

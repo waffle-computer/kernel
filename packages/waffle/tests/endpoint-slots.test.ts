@@ -169,6 +169,21 @@ test("a host stream and a terminal-less stream are bound as host devices", () =>
   })
 })
 
+test("a FIFO table that fails to load once loads again for the next FIFO", async () => {
+  const failure = new TypeError("fetch failed")
+  let loads = 0
+  const table = new FsContextTable(new VfsEngine(), {
+    importFifos: async () => {
+      if (++loads === 1) throw failure
+      return import("../vfs/kernel/fifo.js")
+    },
+  })
+  await expect(table.fifos()).rejects.toBe(failure)
+  const fifos = await table.fifos()
+  expect(await table.fifos()).toBe(fifos)
+  expect(loads).toBe(2)
+})
+
 test("INSTALL_ENDPOINT refuses guest-chosen pipe ids, zero terminal ids, unknown devices and non-endpoint kinds", async () => {
   const engine = new VfsEngine()
   await engine.mount({ at: "/", driver: new TmpfsDriver({ rootMode: 0o777 }) })

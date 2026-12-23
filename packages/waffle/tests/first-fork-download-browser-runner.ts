@@ -7,6 +7,7 @@ import { buildFirstForkGuest } from "./fixtures/first-fork-guest.js"
 import {
   DRIVER,
   FORKED_CHILD_STATUS,
+  LAUNCHER_FAILURE,
   STALLED,
   StallEnd,
   type FileFailure,
@@ -53,6 +54,7 @@ interface Case {
   readonly stall?: StallEnd
   readonly codes: readonly number[]
   readonly failures: readonly Omit<FileFailure, "url">[]
+  readonly launcherFails?: boolean
 }
 
 const FORKED = FORKED_CHILD_STATUS
@@ -106,6 +108,14 @@ const cases: readonly Case[] = [
     batches: [[0], [0]],
     codes: [EIO, FORKED],
     failures: [dropped],
+  },
+  {
+    name: "a fork whose page code does not load fails, and a later fork works",
+    answers: [Answer.FILE],
+    batches: [[0], [0]],
+    codes: [EIO, FORKED],
+    failures: [],
+    launcherFails: true,
   },
   {
     name: "two forks at once share one download",
@@ -280,13 +290,15 @@ const runForks = (page: Page, forkPlan: ForkPlan) =>
 
 /** Runs one case, and describes what went wrong. */
 async function wrongIn(page: Page, url: string, expected: Case): Promise<string[]> {
-  const { name, batches, codes, failures } = expected
+  const { name, batches, codes, failures, launcherFails } = expected
   const partway = expected.answers[0] === Answer.STALL
   const stall = expected.stall && { end: expected.stall, partway }
   start(expected.answers)
-  const seen = { ...(await runForks(page, { batches, stall, observe: true })), requests }
+  const plan = { batches, stall, launcherFails, observe: true }
+  const seen = { ...(await runForks(page, plan)), requests }
   const reported = failures.map((failure) => ({ url: new URL(DRIVER, url).href, ...failure }))
-  const wanted = { codes, failures: reported, requests: expected.answers.length }
+  const errors = launcherFails ? [LAUNCHER_FAILURE] : []
+  const wanted = { codes, failures: reported, errors, requests: expected.answers.length }
   return isDeepStrictEqual(seen, wanted) ? [] : [`${name}: ${JSON.stringify(seen)}`]
 }
 

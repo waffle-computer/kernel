@@ -184,7 +184,7 @@ class DiskLoop {
       isLast || performance.now() - this.askedAt < ASK_EVERY_MS ? undefined : this.ask()
     // If saving throws, that is the error that counts.
     asking?.catch(() => undefined)
-    disk.save()
+    disk.save(want !== Atomics.load(w, Head.SYNC_DONE))
     await asking
     // When WebKit's network process has restarted, a Worker that slept meanwhile hears that the quota is used up. It has to
     // go back to its event loop to hear the truth. So nobody is told of a full disk before that.
@@ -199,6 +199,8 @@ class DiskLoop {
     const { w, file, giveLockBack, takeLock } = this.job
     await this.commit(true)
     if (file.isLost) return
+    // WebKit closes it only when the page has time, and a page that is left has none before it knows this.
+    setFileState(w, FileState.CLOSING)
     file.close()
     await giveLockBack()
     setFileState(w, FileState.CLOSED)

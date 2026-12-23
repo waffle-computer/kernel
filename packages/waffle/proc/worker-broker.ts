@@ -322,7 +322,12 @@ export class WorkerProcessBroker {
         }
       }
       return supervisor
-    }))
+    }, this.activationFailed))
+  }
+  /** Requests that waited for this activation fail. The next one activates again. */
+  private readonly activationFailed = (error: unknown): never => {
+    this.activation = undefined
+    throw error
   }
   private confirmDirectory(handle: DirectoryHandle, retire = false): Promise<boolean> | false {
     return confirmDirectoryWithOwner(handle, retire, this.options.confirmProcess, (entries) => {

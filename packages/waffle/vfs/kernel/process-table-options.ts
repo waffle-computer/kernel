@@ -24,6 +24,8 @@ export interface FsContextTableOptions {
   readonly endpointHolds?: EndpointHoldHooks
   /** Where FIFO pipes come from, once a page serves them. */
   readonly fifoPipes?: () => FifoPipes | undefined
+  /** Loads the FIFO table's code; the production import by default. */
+  readonly importFifos?: () => Promise<typeof import("./fifo.js")>
   /** Read a description's shared 4-byte flags word (e.g. live TTY fdflags cell). */
   readonly readFlagsCell?: (ofd: CanonicalOfd, flags: DescriptionCellBinding) => Promise<number>
   /** What stamps a new process's start time. Absent: the realm's boot clock. */

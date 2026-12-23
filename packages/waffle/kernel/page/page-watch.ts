@@ -1,4 +1,4 @@
-/** Watching files from the page, as `runtime.filesystem.watch` does on main. All watches of a page share one queue. */
+/** Watching files from the page, for `runtime.filesystem.watch`. All watches of a page share one queue. */
 import {
   type Files,
   type Kernel,

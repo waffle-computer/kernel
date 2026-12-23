@@ -22,6 +22,8 @@ It needs the WASI SDK as the program builds do (`WASI_SDK_PATH`), `bwrap` for `l
 
 Some suites test what today's C library can't ask for, such as `vfork`. They leave those cases out and say so, unless `WAFFLE_TEST_NEW_LIBRARY` names a folder with `programs-all/` and `sysroot/` of the new one.
 
+The unit tests in the folders beside this file run with `bun test`. A few of them start real programs. They are left out until variables name the programs, see `places.ts`.
+
 ## A new case
 
 Each folder in `tests/programs/` is found by itself. There is no list to add it to. Take a folder that only you write in.
@@ -123,6 +125,8 @@ When the TypeScript core goes, `compare/`, `hosts/compare*.ts`, `suites/compare.
 
 ## In CI
 
+CI runs only the unit tests beside this file so far. The suites are meant to run there like this:
+
 - **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. All of it took 8 minutes with four parts at a time. Chromium and Firefox fit into one job, WebKit into the other browser job, and Bun into the job with the unit tests.
 - **At night:** `night`, which is `late`, `takeover`, `contract`, `compare` and `forks`, and `change` with `--times 3`.
 - **While both kernels exist,** `programs` and `c-programs` also run on `today`. That is 4 to 6 minutes of work for each engine.
@@ -153,7 +157,7 @@ bun tests/kernel/run.ts speed chromium new before=today                     # is
 It prints this. Here an older commit is compared with a newer one:
 
 ```text
-speed in chromium, new kernel: 3129c1ec18 before, here after, in version 159.0.8154.6
+speed in chromium, new kernel: COMMIT before, here after, in version 159.0.8154.6
                         before    after       CPU time           time  rounds                      would see
 first prompt            290 ms   308 ms  1.057 ± 0.013  1.057 ± 0.013      12  slower                   6.8%
 clear, new page         845 µs   851 µs  1.033 ± 0.021  1.002 ± 0.017      22  no difference seen       9.9%

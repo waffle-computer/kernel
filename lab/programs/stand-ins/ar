@@ -1,2 +1,0 @@
-#!/bin/sh
-shift; out=$1; shift; cat "$@" >"$out"
