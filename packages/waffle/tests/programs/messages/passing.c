@@ -269,6 +269,63 @@ static void peeks(void) {
   printf(", with none: %s\n", is_now(pipe));
 }
 
+/* A peek that has too little room says so, and still takes nothing away. */
+static void cut_peeks(void) {
+  joined();
+  struct witness one = witness(), two = witness();
+  int files[] = {one.writer, two.writer};
+  must(send_files(over[0], "ab", files, 2), "sendmsg");
+  close(one.writer);
+  close(two.writer);
+  struct parcel got = take(over[1], ROOM, 1, MSG_PEEK);
+  show("a peek with room for one of two", got);
+  if (got.count == 1) close(got.files[0]);
+  show("a peek with room for none", take(over[1], ROOM, 0, MSG_PEEK));
+  printf("the pipes: %s, %s\n", is_now(one), is_now(two));
+  show("both are still there", take_all(over[1]));
+}
+
+/* A long message goes as far as there is room. Its files go with the first byte, or not at all. */
+enum { LONG = 1 << 20 };
+static ssize_t send_long(int file) {
+  static char big[LONG];
+  union control control;
+  memset(&control, 0, sizeof control);
+  control.first = (struct cmsghdr){.cmsg_len = CMSG_LEN(sizeof(int)), .cmsg_level = SOL_SOCKET, .cmsg_type = SCM_RIGHTS};
+  memcpy(CMSG_DATA(&control.first), &file, sizeof(int));
+  struct iovec part = {big, sizeof big};
+  struct msghdr message = {.msg_iov = &part, .msg_iovlen = 1};
+  message.msg_control = &control;
+  message.msg_controllen = CMSG_SPACE(sizeof(int));
+  return sendmsg(over[0], &message, MSG_DONTWAIT);
+}
+static void partly(void) {
+  joined();
+  struct witness pipe = witness(), late = witness();
+  ssize_t sent = send_long(pipe.writer);
+  close(pipe.writer);
+  printf("only a part of it went: %d", sent > 0 && sent < LONG);
+  while (send(over[0], "", 1, MSG_DONTWAIT) == 1) sent++;
+  must(fcntl(over[0], F_SETFL, O_NONBLOCK), "F_SETFL");
+  printf(", another one with a file: %s", answer(send_file(over[0], "x", late.writer)));
+  close(late.writer);
+  printf(", its pipe: %s\n", is_now(late));
+
+  struct parcel first = take_all(over[1]);
+  printf("files with the first bytes: %d", first.count);
+  ssize_t came = first.length;
+  int more = 0;
+  while (came < sent) {
+    struct parcel got = take_all(over[1]);
+    if (got.length <= 0) break;
+    came += got.length;
+    more += got.count;
+  }
+  printf(", with the others: %d, all bytes came: %d", more, came == sent);
+  if (first.count == 1) close(first.files[0]);
+  printf(", the pipe: %s\n", is_now(pipe));
+}
+
 static ssize_t in_two_headers(int first, int second) {
   union control control;
   memset(&control, 0, sizeof control);
@@ -396,6 +453,7 @@ int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"kinds", kinds}, {"shares", shares},   {"order", order}, {"cut", cut},           {"peeks", peeks},
       {"limits", limits}, {"crowded", crowded}, {"waits", waits}, {"elsewhere", elsewhere},
+      {"cut-peeks", cut_peeks}, {"partly", partly},
   };
   return count == 2 ? play(scenes, sizeof scenes / sizeof *scenes, args) : 2;
 }

@@ -8,6 +8,7 @@
 #include <poll.h>
 #include <signal.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -56,7 +57,7 @@ static inline const char *error_name(int error) {
       {ENOBUFS, "ENOBUFS"},
       {ENOENT, "ENOENT"},
       {ENOTCONN, "ENOTCONN"},
-      {ENOTSUP, "ENOTSUP"},
+      {EOPNOTSUPP, "EOPNOTSUPP"},
       {EPERM, "EPERM"},
       {EPIPE, "EPIPE"},
       {EPROTOTYPE, "EPROTOTYPE"},
@@ -65,7 +66,10 @@ static inline const char *error_name(int error) {
     if (known[at].error == error) return known[at].name;
   return strerror(error);
 }
-/* What a call answered: a number, or the name of its error. Up to four of them fit into one `printf`. */
+/*
+ * What a call answered: a number, or the name of its error. A `printf` has at most one call that changes something, because
+ * C doesn't say which argument comes first: gcc and clang differ.
+ */
 static inline const char *answer(long result) {
   static char texts[4][24];
   static int next;
@@ -185,6 +189,18 @@ static inline int waits_for(int fd, int events, int ms) {
   int count;
   while ((count = poll(&wait, 1, ms)) < 0 && errno == EINTR) continue;
   return count > 0 ? wait.revents : 0;
+}
+/* Whether it happens while somebody waits. A last look when the time is over doesn't count: nobody woke the one who waited. */
+static inline int64_t now_ms(void) {
+  struct timespec now;
+  must(clock_gettime(CLOCK_MONOTONIC, &now), "clock_gettime");
+  return now.tv_sec * 1000LL + now.tv_nsec / MS_NS;
+}
+static inline const char *is_woken(int fd, int events) {
+  int64_t begin = now_ms();
+  int seen = waits_for(fd, events, PATIENCE_MS);
+  if (now_ms() - begin >= PATIENCE_MS) return "nobody woke it";
+  return seen == events ? "woken" : "woken for something else";
 }
 /* All that `poll` has to say of it now. */
 static inline const char *state_of(int fd) {

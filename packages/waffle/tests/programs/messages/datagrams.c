@@ -1,6 +1,7 @@
 /* Datagrams between programs on one computer: Unix sockets with SOCK_DGRAM. */
 #include "messages.h"
 #include <signal.h>
+#include <sys/epoll.h>
 #include <sys/time.h>
 
 struct note {
@@ -34,7 +35,8 @@ static ssize_t says(int fd, const char *text) { return send(fd, text, strlen(tex
 static void pairs(void) {
   int ends[2];
   pair_of(SOCK_DGRAM, ends);
-  printf("nothing yet: %s, state: %s\n", at_once(ends[1]), state_of(ends[1]));
+  printf("nothing yet: %s", at_once(ends[1]));
+  printf(", state: %s\n", state_of(ends[1]));
   must(says(ends[0], "one"), "send");
   must(says(ends[0], ""), "send");
   must(says(ends[0], "three"), "send");
@@ -55,7 +57,8 @@ static void pairs(void) {
   close(ends[0]);
   printf("its peer is gone, state: %s\n", state_of(ends[1]));
   next("what it sent stays", ends[1]);
-  printf("then: %s, state: %s\n", at_once(ends[1]), state_of(ends[1]));
+  printf("then: %s", at_once(ends[1]));
+  printf(", state: %s\n", state_of(ends[1]));
   printf("to nobody: %s", answer(says(ends[1], "x")));
   printf(", again: %s\n", answer(says(ends[1], "x")));
 }
@@ -137,8 +140,8 @@ static void refused(void) {
   printf(", connect: %s\n", answer(connect_to(client, at_path("listener"))));
   int server = bound(SOCK_DGRAM, to);
   printf("a stream to a datagram socket: %s\n", answer(connect_to(stream, to)));
-  printf("listen: %s, accept: %s\n", listen(server, 1) < 0 && errno == EOPNOTSUPP ? "EOPNOTSUPP" : "?",
-         accept(server, NULL, NULL) < 0 && errno == EOPNOTSUPP ? "EOPNOTSUPP" : "?");
+  printf("listen: %s", answer(listen(server, 1)));
+  printf(", accept: %s\n", answer(accept(server, NULL, NULL)));
   must(chmod("server", 0400), "chmod");
   printf("no permission to write: %s", answer(send_to(client, "x", to)));
   printf(", connect: %s\n", answer(connect_to(client, to)));
@@ -175,7 +178,8 @@ static int empty(int fd, int from) {
 static void fills(const char *what, int from, int to) {
   int count = fill(from, 0);
   printf("%s, more than one fits: %d, state: %s\n", what, count > 1, state_of(from));
-  printf("all come: %d, state: %s\n", empty(to, 0) == count, state_of(from));
+  int came = empty(to, 0);
+  printf("all come: %d, state: %s\n", came == count, state_of(from));
 }
 enum { NUMBERS = 3000 };
 static void full(void) {
@@ -218,6 +222,69 @@ static void full_and_gone(void) {
   rest();
   close(server);
   printf("it %s\n", end_of(child));
+}
+
+/* `poll` says that there is room. Then the longest datagram has to go, however much lies there already. */
+enum { NEAR = 400 };
+static void promised(void) {
+  static char big[FIT];
+  int server = bound(SOCK_DGRAM, at_path("server")), client = connected(SOCK_DGRAM, at_path("server"));
+  int kept = 0, broken = 0;
+  for (int size = FIT - NEAR; size <= FIT; size++) {
+    must(send(client, big, size, 0), "send");
+    while (waits_for(client, POLLOUT, 0) & POLLOUT && send(client, big, FIT, MSG_DONTWAIT) == FIT) kept++;
+    broken += (waits_for(client, POLLOUT, 0) & POLLOUT) != 0;
+    while (recv(server, big, 1, MSG_DONTWAIT) >= 0) continue;
+  }
+  printf("poll says yes and the longest goes: %d, it doesn't go: %d\n", kept > 0, broken);
+}
+/*
+ * Until its peer has no room for `client`. On Linux a sender has a limit of its own too, and that isn't meant here, so others
+ * fill the queue.
+ */
+static void crowd(int client) {
+  int count = 0;
+  while (waits_for(client, POLLOUT, 0) & POLLOUT) {
+    int other = connected(SOCK_DGRAM, at_path("server")), before = count;
+    count = fill(other, before);
+    if (count == before) give_up("poll says yes, and nothing goes");
+    close(other);
+  }
+}
+/* Another process changes something while this one waits until it can send. The two of them have the same sockets. */
+static pid_t later(void (*change)(int client, int server), int client, int server) {
+  pid_t child = must(fork(), "fork");
+  if (child != 0) return child;
+  rest();
+  change(client, server);
+  _exit(0);
+}
+static void makes_room(int client, int server) {
+  (void)client;
+  empty(server, 0);
+}
+static void takes_another(int client, int server) {
+  (void)server;
+  must(connect_to(client, at_path("other")), "connect");
+}
+static void woken(const char *what, void (*change)(int client, int server), int is_watched) {
+  unlink("server"), unlink("other");
+  int server = bound(SOCK_DGRAM, at_path("server")), other = bound(SOCK_DGRAM, at_path("other"));
+  int client = connected(SOCK_DGRAM, at_path("server")), watch = must(epoll_create1(0), "epoll_create1");
+  struct epoll_event event = {.events = EPOLLOUT};
+  must(epoll_ctl(watch, EPOLL_CTL_ADD, client, &event), "epoll_ctl");
+  crowd(client);
+  printf("%s, %s: %s", what, is_watched ? "epoll" : "poll", state_of(client));
+  pid_t child = later(change, client, server);
+  printf(", then %s", is_watched ? is_woken(watch, POLLIN) : is_woken(client, POLLOUT));
+  printf(", it %s\n", end_of(child));
+  close(server), close(other), close(client), close(watch);
+}
+static void waits_for_room(void) {
+  for (int is_watched = 0; is_watched < 2; is_watched++) {
+    woken("the peer reads", makes_room, is_watched);
+    woken("another peer has room", takes_another, is_watched);
+  }
 }
 
 static void with_files(void) {
@@ -277,6 +344,7 @@ int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"pairs", pairs}, {"names", names},        {"peers", peers},      {"refused", refused},
       {"full", full},   {"gone", full_and_gone}, {"files", with_files}, {"shut", shut},
+      {"promised", promised}, {"woken", waits_for_room},
   };
   return count == 2 ? play(scenes, sizeof scenes / sizeof *scenes, args) : 2;
 }

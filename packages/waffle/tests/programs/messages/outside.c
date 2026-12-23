@@ -45,8 +45,13 @@ static void meets(const char *what, int listener, const char *host) {
   printf(", its own %s", host_of(name_of(served)));
   printf(", the same port: %d\n", ntohs(from.four.sin_port) == port_of(client));
 }
+/* The system may give both families the same number. While the first one has it, the next one gets another. */
+static int listening_apart(const char *host, int from) {
+  int fd = listening(address(host, 0));
+  return port_of(fd) == port_of(from) ? listening(address(host, 0)) : fd;
+}
 static void both_families(void) {
-  int six = listening(address("::1", 0)), all = listening(address("::", 0)), four = listening(address("127.0.0.1", 0));
+  int six = listening(address("::1", 0)), all = listening(address("::", 0)), four = listening_apart("127.0.0.1", six);
   meets("IPv6", six, "::1");
   meets("IPv6 to a socket for all", all, "::1");
   meets("IPv4 to a socket for all", all, "127.0.0.1");
@@ -89,12 +94,52 @@ static void datagrams_of_both(void) {
   printf("a socket for ::1 gets %s\n", next_of(six));
 }
 
+/* A client that never calls `bind` gets its port with its first datagram, and waits for an answer there. */
+static void never_bound(void) {
+  static const char *const hosts[][2] = {{"127.0.0.1", "127.0.0.1"}, {"::1", "::1"}, {"::ffff:127.0.0.1", "127.0.0.1"}};
+  for (int at = 0; at < 3; at++) {
+    int server = bound(SOCK_DGRAM, address(hosts[at][1], 0));
+    struct address to = address(hosts[at][0], port_of(server)), from = room_for_name();
+    int client = socket_of(to.any.sa_family, SOCK_DGRAM);
+    must(send_to(client, "q", to), "sendto");
+    char byte;
+    must(recvfrom(server, &byte, 1, 0, &from.any, &from.length), "recvfrom");
+    must(sendto(server, "a", 1, 0, &from.any, from.length), "sendto");
+    printf("a client of %s, the answer: %s", hosts[at][0], is_woken(client, POLLIN));
+    printf(", %s\n", next_of(client));
+  }
+}
+/* The same number in both families: two sockets that have nothing to do with each other. */
+static int bound_beside(const char *host, int port) {
+  int fd = socket_of(address(host, port).any.sa_family, SOCK_DGRAM);
+  if (bind_to(fd, address(host, port)) == 0) return fd;
+  if (errno != EADDRINUSE) give_up("bind");
+  close(fd);
+  return -1;
+}
+static void only_the_peer(void) {
+  int four, six;
+  do {
+    four = bound(SOCK_DGRAM, address("127.0.0.1", 0));
+    six = bound_beside("::1", port_of(four));
+  } while (six < 0);
+  int all = bound(SOCK_DGRAM, address("::", 0));
+  must(connect_to(all, address("::ffff:127.0.0.1", port_of(four))), "connect");
+  must(send_to(six, "6", address("::1", port_of(all))), "sendto");
+  must(send_to(four, "4", address("127.0.0.1", port_of(all))), "sendto");
+  printf("its peer has the same port in the other family: %s", next_of(all));
+  char byte;
+  printf(", then %s\n", answer(recv(all, &byte, 1, MSG_DONTWAIT)));
+}
+
 int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"no-way-out", no_way_out},
       {"both-families", both_families},
       {"same-port", same_port},
       {"datagrams", datagrams_of_both},
+      {"never-bound", never_bound},
+      {"only-the-peer", only_the_peer},
   };
   return count == 2 ? play(scenes, sizeof scenes / sizeof *scenes, args) : 2;
 }

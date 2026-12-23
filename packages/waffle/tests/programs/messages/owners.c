@@ -19,7 +19,8 @@ static void sender_gone(void) {
   }
   close(over[0]);
   close(pipe.writer);
-  printf("the sender %s, the pipe: %s\n", end_of(child), is_now(pipe));
+  printf("the sender %s", end_of(child));
+  printf(", the pipe: %s\n", is_now(pipe));
   int got = take_file(over[1]);
   must(write(got, "still", 5), "write");
   char text[ROOM + 1] = {0};
@@ -101,6 +102,8 @@ static void itself(void) {
   struct witness pipe = circle_of_one();
   close(over[1]);
   printf("only in its own queue: %s\n", is_soon(pipe));
+  /* Linux closes the files of one message one by one, and the pipe may be the first. */
+  waits_for(over[0], POLLIN, PATIENCE_MS);
   printf("the other end then: %s\n", send(over[0], "y", 1, 0) < 0 ? error_name(errno) : "sent");
   close(over[0]);
 
@@ -111,6 +114,57 @@ static void itself(void) {
   show("taken out of its own queue again", take_all(got.files[0]));
   close(got.files[1]);
   printf("the pipe: %s\n", is_now(pipe));
+}
+
+/* What takes the last number of a socket away is not always `close`. */
+static void last_by_dup2(void) {
+  struct witness pipe = circle_of_one();
+  printf("a number still leads to it: %s", is_now(pipe));
+  must(dup2(over[0], over[1]), "dup2");
+  printf(", dup2 puts another file there: %s\n", is_soon(pipe));
+}
+static void last_by_exec(void) {
+  struct witness pipe = circle_of_one(), go = witness();
+  must(fcntl(over[1], F_SETFD, FD_CLOEXEC), "F_SETFD");
+  pid_t child = must(fork(), "fork");
+  if (child == 0) {
+    hear(go.reader);
+    execlp("sleep", "sleep", "60", (char *)NULL);
+    give_up("sleep");
+  }
+  close(over[1]);
+  printf("only the child has it: %s", is_now(pipe));
+  tell(go.writer);
+  printf(", it runs another program: %s", is_soon(pipe));
+  end(child);
+  printf(", it %s\n", end_of(child));
+}
+static void last_by_end(int way) {
+  struct witness pipe = witness(), ready = witness(), go = witness();
+  pid_t child = must(fork(), "fork");
+  if (child == 0) {
+    pair_of(SOCK_STREAM, over);
+    int files[] = {over[1], pipe.writer};
+    must(send_files(over[0], "x", files, 2), "sendmsg");
+    close(pipe.writer);
+    tell(ready.writer);
+    hear(go.reader);
+    if (way == BY_EXIT) _exit(0);
+    for (;;) pause();
+  }
+  close(pipe.writer);
+  hear(ready.reader);
+  printf("only a child has it: %s", is_now(pipe));
+  tell(go.writer);
+  if (way == BY_SIGNAL) end(child);
+  printf(", it leaves by %s: %s", ENDS[way], is_soon(pipe));
+  printf(", it %s\n", end_of(child));
+}
+static void last(void) {
+  last_by_dup2();
+  last_by_exec();
+  last_by_end(BY_EXIT);
+  last_by_end(BY_SIGNAL);
 }
 
 /* Every queue holds the reading end of the next pair, the last one that of the first, and each the same pipe. */
@@ -247,7 +301,7 @@ int main(int count, char **args) {
   static const struct scene scenes[] = {
       {"sender", sender_gone}, {"reader", reader_gone}, {"kept", kept},     {"itself", itself},
       {"circles", circles},    {"held", held_circle},   {"nested", nested}, {"not-accepted", not_accepted},
-      {"rounds", rounds},
+      {"rounds", rounds},      {"last", last},
   };
   return count == 2 ? play(scenes, sizeof scenes / sizeof *scenes, args) : 2;
 }

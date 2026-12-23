@@ -82,6 +82,26 @@ const cases: readonly ScriptCase[] = [
     fails: NO_FILES,
   },
   {
+    name: "a peek without room for all files",
+    script: "passing cut-peeks",
+    out: lines(
+      'a peek with room for one of two: "ab" with 1, files cut',
+      'a peek with room for none: "ab" with 0, files cut',
+      "the pipes: open, open",
+      'both are still there: "ab" with 2',
+    ),
+    fails: NO_FILES,
+  },
+  {
+    name: "a long message goes in part, and its file with the first bytes",
+    script: "passing partly",
+    out: lines(
+      "only a part of it went: 1, another one with a file: EAGAIN, its pipe: closed",
+      "files with the first bytes: 1, with the others: 0, all bytes came: 1, the pipe: closed",
+    ),
+    fails: NO_FILES,
+  },
+  {
     name: "what a message with files may not have",
     script: "passing limits",
     out: lines(
@@ -157,6 +177,17 @@ const cases: readonly ScriptCase[] = [
       "the other end then: EPIPE",
       'taken out of its own queue again: "over" with 0',
       "the pipe: closed",
+    ),
+    fails: NO_FILES,
+  },
+  {
+    name: "the last number of a circle goes without a close",
+    script: "owners last",
+    out: lines(
+      "a number still leads to it: open, dup2 puts another file there: closed",
+      "only the child has it: open, it runs another program: closed, it ended by 9",
+      "only a child has it: open, it leaves by exit: closed, it exited with 0",
+      "only a child has it: open, it leaves by SIGKILL: closed, it ended by 9",
     ),
     fails: NO_FILES,
   },
@@ -275,11 +306,28 @@ const cases: readonly ScriptCase[] = [
     script: "datagrams full",
     out: lines(
       "a pair, more than one fits: 1, state: nothing",
-      "all come: 1, state: nothing",
+      "all come: 1, state: OUT",
       "a client, more than one fits: 1, state: nothing",
-      "all come: 1, state: nothing",
+      "all come: 1, state: OUT",
       "a sender that waits for room: 3000 of 3000 in order, it exited with 0",
       "with a time limit: EAGAIN",
+    ),
+    fails: NO_DATAGRAMS,
+  },
+  {
+    name: "when poll says yes, the longest datagram goes",
+    script: "datagrams promised",
+    out: lines("poll says yes and the longest goes: 1, it doesn't go: 0"),
+    fails: NO_DATAGRAMS,
+  },
+  {
+    name: "poll and epoll wait for room",
+    script: "datagrams woken",
+    out: lines(
+      "the peer reads, poll: nothing, then woken, it exited with 0",
+      "another peer has room, poll: nothing, then woken, it exited with 0",
+      "the peer reads, epoll: nothing, then woken, it exited with 0",
+      "another peer has room, epoll: nothing, then woken, it exited with 0",
     ),
     fails: NO_DATAGRAMS,
   },
@@ -326,7 +374,7 @@ const cases: readonly ScriptCase[] = [
       "after it has left: @hidden",
       "left before accept: short",
     ),
-    fails: { new: "the name of a client isn't kept yet" },
+    fails: { new: "the name of a client isn't kept yet, and a client isn't told the listener's" },
   },
   {
     name: "a client without a name",
@@ -349,7 +397,7 @@ const cases: readonly ScriptCase[] = [
       "it exited with 0",
       "and still does: its child, user 1000, group 1000",
     ),
-    fails: { new: "user and group are 0" },
+    fails: { new: "user and group are 0, and a client is told process 0" },
   },
   // Other computers, and both families on this one.
   {
@@ -392,6 +440,24 @@ const cases: readonly ScriptCase[] = [
       "a socket for all gets 4 from ::ffff:127.0.0.1, and 6 from ::1",
       "its answer by IPv4: x from 127.0.0.1",
       "a socket for ::1 gets 6 from ::1",
+    ),
+    fails: ONE_FAMILY,
+  },
+  {
+    name: "a client that never called bind gets its answer",
+    script: "outside never-bound",
+    out: lines(
+      "a client of 127.0.0.1, the answer: woken, a from 127.0.0.1",
+      "a client of ::1, the answer: woken, a from ::1",
+      "a client of ::ffff:127.0.0.1, the answer: woken, a from ::ffff:127.0.0.1",
+    ),
+    fails: ONE_FAMILY,
+  },
+  {
+    name: "a socket with a peer hears only that one, not its port in the other family",
+    script: "outside only-the-peer",
+    out: lines(
+      "its peer has the same port in the other family: 4 from ::ffff:127.0.0.1, then EAGAIN",
     ),
     fails: ONE_FAMILY,
   },
