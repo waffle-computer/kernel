@@ -396,9 +396,13 @@ export class Files extends SharedStore implements Handles {
     }
   }
 
-  /** Read at `from` and leave the position alone. `isWatched` as in `read`. */
-  readAt(handle: number, into: Uint8Array, from: number, isWatched = false): number {
-    return this.read(handle, into.length > LONGEST_READ ? into.subarray(0, LONGEST_READ) : into, from, isWatched)
+  /** Read at `from` and leave the position alone. */
+  readAt(handle: number, into: Uint8Array, from: number): number {
+    return this.read(handle, into.length > LONGEST_READ ? into.subarray(0, LONGEST_READ) : into, from)
+  }
+  /** `readAt` for when others can look at `into` meanwhile. */
+  readAtWatched(handle: number, into: Uint8Array, from: number): number {
+    return this.readWatched(handle, into.subarray(0, LONGEST_READ), from)
   }
 
   /** Write at the position, or at the end with `O_APPEND`, and move the position in the same change. With `to` it stays, and the bytes go there. */

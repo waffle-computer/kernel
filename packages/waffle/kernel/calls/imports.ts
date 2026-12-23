@@ -60,8 +60,8 @@ const DIRENT_BYTES = 24
 const LISTED_PER_CALL = 128
 /** Reused for writes in pieces. Nothing in it outlives the call, and nobody gets more of it than the call has put there. */
 const joined = new Uint8Array(PIPE_BUF)
-/** The address and the length of each piece of a write, as the call has read them. */
-const pieces = new Uint32Array(MOST_PIECES * 2)
+/** A list of pieces as a call has read it: the address and the length of each. */
+const pieces = new DataView(new ArrayBuffer(MOST_PIECES * IOVEC_BYTES))
 
 export function makeGuestImports(
   wanted: readonly GuestImport[],
@@ -80,20 +80,18 @@ export function makeGuestImports(
   const code = (result: number): number =>
     result < 0 && result !== BLOCK && result !== GONE ? -result : result
 
-  /** Reads the list of a write once, see `Guest`. False when it is not all in memory. */
-  function readPieces(iovs: number, count: number): boolean {
-    if (!guest.holds(iovs, count * IOVEC_BYTES)) return false
+  /** Copies a list that is looked at more than once, see `Guest`. */
+  function keepPieces(iovs: number, count: number): void {
     const { view } = guest
-    for (let word = 0; word < count * 2; word++)
-      pieces[word] = view.getUint32(iovs + word * 4, true)
-    return true
+    for (let at = 0; at < count * IOVEC_BYTES; at += 4)
+      pieces.setUint32(at, view.getUint32(iovs + at, true), true)
   }
   /** Whether a pipe must take these pieces as one write. */
   function isShort(count: number): boolean {
     let total = 0
     let used = 0
     for (let i = 0; i < count; i++) {
-      const length = pieces[i * 2 + 1]!
+      const length = pieces.getUint32(i * IOVEC_BYTES + 4, true)
       total += length
       if (length > 0) used++
     }
@@ -104,8 +102,8 @@ export function makeGuestImports(
     const { bytes } = guest
     let at = 0
     for (let i = 0; i < count; i++) {
-      const from = pieces[i * 2]!
-      const length = pieces[i * 2 + 1]!
+      const from = pieces.getUint32(i * IOVEC_BYTES, true)
+      const length = pieces.getUint32(i * IOVEC_BYTES + 4, true)
       if (!guest.holds(from, length)) return -1
       joined.set(bytes.subarray(from, from + length), at)
       at += length
@@ -113,10 +111,12 @@ export function makeGuestImports(
     return at
   }
   function write(fd: number, iovs: number, count: number, out: number): number {
+    iovs >>>= 0
     if (count >>> 0 > MOST_PIECES) return EINVAL
-    if (!readPieces(iovs >>> 0, count)) return endWrite(out, EFAULT)
-    if (count < 2 || seat.progress > 0 || !isShort(count) || !calls.isPipe(seat.proc, fd))
-      return scattered(fd, count, out)
+    if (!guest.holds(iovs, count * IOVEC_BYTES)) return endWrite(out, EFAULT)
+    if (count < 2 || seat.progress > 0) return scattered(fd, guest.view, iovs, count, out)
+    keepPieces(iovs, count)
+    if (!isShort(count) || !calls.isPipe(seat.proc, fd)) return scattered(fd, pieces, 0, count, out)
     const total = gather(count)
     if (total < 0) return EFAULT
     const n = calls.write(seat.proc, fd, joined.subarray(0, total))
@@ -125,14 +125,14 @@ export function makeGuestImports(
     return 0
   }
   /**
-   * As in `abi/imports.ts`: each piece until it is all written, with what was moved kept on the seat. After a wait the list
-   * can be another one, also a shorter one than what was moved.
+   * As in `abi/imports.ts`: each piece until it is all written, with what was moved kept on the seat. The list is at `iovs`
+   * in `list`, and each word of it is read once. After a wait it can be another one, also a shorter one than what was moved.
    */
-  function scattered(fd: number, count: number, out: number): number {
+  function scattered(fd: number, list: DataView, iovs: number, count: number, out: number): number {
     let skip = seat.progress
     for (let i = 0; i < count; i++) {
-      const from = pieces[i * 2]!
-      const length = pieces[i * 2 + 1]!
+      const from = list.getUint32(iovs + i * IOVEC_BYTES, true)
+      const length = list.getUint32(iovs + i * IOVEC_BYTES + 4, true)
       if (skip >= length && (skip > 0 || count > 1)) {
         skip -= length
         continue

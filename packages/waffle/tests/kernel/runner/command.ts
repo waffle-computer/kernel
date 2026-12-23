@@ -129,8 +129,10 @@ function jobsOf(
   if (jobs.length === 0 && !isGroup) throw new UsageError(`${name} doesn't run there`)
   return jobs
 }
-/** Linux has its own kernel. */
-const kernelsFor = (engine: Engine, kernels: readonly Kernel[]): readonly Kernel[] =>
-  engine === Engine.Linux ? kernels.slice(0, 1) : kernels
+/** Linux has its own kernel. Today's doesn't start in Safari's driver: "The object can not be cloned". */
+function kernelsFor(engine: Engine, kernels: readonly Kernel[]): readonly Kernel[] {
+  if (engine === Engine.Linux) return kernels.slice(0, 1)
+  return engine === Engine.Safari ? kernels.filter((kernel) => kernel === Kernel.New) : kernels
+}
 const partsOf = ({ parts }: Suite, job: Omit<Job, "part">): Job[] =>
   parts.map((part) => ({ ...job, part }))

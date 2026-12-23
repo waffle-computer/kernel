@@ -56,6 +56,8 @@ async function runTerminal(machine: Machine, each: TerminalCase): Promise<string
   const terminal = await machine.open(each.argv ?? DASH, each.env)
   try {
     await each.talk(terminal)
+  } catch (error) {
+    return `${String(error)}\n${await machine.describe()}`.trimEnd()
   } finally {
     await terminal.close()
   }

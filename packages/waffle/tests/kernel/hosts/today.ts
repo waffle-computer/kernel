@@ -115,6 +115,10 @@ export class TodayMachine implements Machine {
   async audit(): Promise<readonly string[]> {
     return []
   }
+  /** Nobody there knows. */
+  async describe(): Promise<string> {
+    return ""
+  }
   async dispose(): Promise<void> {
     await this.runtime.dispose()
   }

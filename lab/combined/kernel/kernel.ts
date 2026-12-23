@@ -845,9 +845,10 @@ export class Kernel {
   }
   private forkLocked(caller: number): number {
     const { words } = this
-    const slot = this.freeSlot(this.isPage(words[rowOf(caller) + P.Home]!))
-    if (slot === NONE || this.isAtLimit) return -Errno.AGAIN
     const own = rowOf(caller)
+    const slot = this.freeSlot(this.isPage(words[own + P.Home]!))
+    // A signal that ends the caller's group has not seen this child, so nobody would end it.
+    if (slot === NONE || words[own + P.Kill] !== 0 || this.isAtLimit) return -Errno.AGAIN
     const parent = words[own + P.Home]!
     const from = rowOf(parent)
     this.claim(slot, parent, words[from + P.Group]!, ProcState.Running)

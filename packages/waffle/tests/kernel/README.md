@@ -14,6 +14,7 @@ bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one en
 - `linux` runs a case on this computer's own Linux. It shows whether the case expects the right thing.
 - A case runs when its name has one of your words in it.
 - `--times 10` runs everything ten times, to find cases that are only right most of the time.
+- `change` instead of a suite stands for all that CI runs on every change, `night` for the longer ones, and `all` for both.
 - Without arguments the command lists all suites, with their engines.
 - It prints what was wrong and what was expected. It ends with 0 only if everything was right.
 
@@ -74,7 +75,7 @@ export default cases
 
 ## Safari
 
-`safari` as the engine runs the same suites in the real browser, one job at a time. Only the browser has to be on a Mac. The runner, the builds and the pages can stay on another computer, with a tunnel between them.
+`safari` as the engine runs the same suites in the real browser, one part at a time and only on the new kernel. Today's doesn't start there under WebDriver. `tabs`, `takeover`, `crash` and `faults` need Playwright and are left out. Only the browser has to be on a Mac. The runner, the builds and the pages can stay on another computer, with a tunnel between them.
 
 1. On the Mac, start `safaridriver -p 4444`. "Allow remote automation" must be on in Safari's developer settings.
 2. From the other computer: `ssh -L 4444:127.0.0.1:4444 -R 8123:127.0.0.1:8123 MAC`.
@@ -90,6 +91,14 @@ export default cases
   "safari:deviceUDID": "THE SIMULATOR'S"
 }
 ```
+
+## In CI
+
+- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 6 to 9 minutes of work, and half as long with two parts at a time. Chromium and Firefox fit into one job, WebKit into the other browser job, and Bun into the job with the unit tests.
+- **At night:** `night`, which is `late`, `takeover`, `contract` and `forks`, and `change` with `--times 3`.
+- **While both kernels exist,** `programs` and `c-programs` also run on `today`. That is 4 to 6 minutes of work for each engine.
+- These times are from computers with 16 and 28 processors, four and seven parts at a time. A smaller one needs longer.
+- A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.
 
 ## A new suite
 

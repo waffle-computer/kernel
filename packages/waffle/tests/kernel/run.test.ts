@@ -21,10 +21,14 @@ const start = (...args: readonly string[]) =>
     stdout: "pipe",
     stderr: "inherit",
   })
-/** Starts the case that never ends, and answers once it has left a process. */
+/** Starts the case that never ends, and answers once there is a process of it, not of an earlier run. */
 async function hanging(...args: readonly string[]) {
+  const before = await readdir(root)
   const child = start("never ends", ...args)
-  await until(async () => (await sleepers()).length > 0)
+  await until(async () => {
+    const own = (await readdir(root)).find((name) => !before.includes(name))
+    return own !== undefined && (await processesOf(join(root, own))).length > 0
+  })
   return child
 }
 const sleepers = (): Promise<number[]> => processesOf(join(root, "wk-"))

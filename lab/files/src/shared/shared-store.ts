@@ -439,6 +439,7 @@ export class SharedStore implements Store {
         const result = this.attempt(sequence, before, attempt, a, b as B, c as C)
         store(this.fence, 0, 0)
         if (load(w, sequence) === before && result !== TORN) return result
+        if ((attempt as unknown) === this.copyOut) this.takeBack(b as Uint8Array, result)
       }
       this.retries++
     }
@@ -1234,8 +1235,17 @@ export class SharedStore implements Store {
     return this.w[this.at.handle + handle * H.WORDS]!
   }
 
-  /** `isWatched`: others can look at `into` meanwhile. */
-  read(handle: number, into: Uint8Array, position: number, isWatched = false): number {
+  /** `read` for when others can look at `into` meanwhile: it is copied under the lock, so nothing comes there that may turn out to be wrong. */
+  readWatched(handle: number, into: Uint8Array, position: number): number {
+    const mode = this.readMode
+    this.readMode = ReadMode.LOCK
+    try {
+      return this.read(handle, into, position)
+    } finally {
+      this.readMode = mode
+    }
+  }
+  read(handle: number, into: Uint8Array, position: number): number {
     const ino = this.handleInode(handle)
     if (ino === 0) return -Errno.BADF
     const r = this.inode(ino)
@@ -1247,7 +1257,7 @@ export class SharedStore implements Store {
     let kept = 0
     let furthest = -1
     for (;;) {
-      const n = this.copyWhole(ino, kept === 0 ? into : into.subarray(kept), position + kept, isWatched)
+      const n = this.consistent(r + I.SEQ, this.copyOut, ino, kept === 0 ? into : into.subarray(kept), position + kept)
       const all = kept + n
       if (this.cold < 0) {
         if (this.hears(Change.READ) && all > 0) this.tellRead(handle, ino)
@@ -1260,16 +1270,11 @@ export class SharedStore implements Store {
     }
   }
   /**
-   * `copyOut` until nothing changed under it. A try that was disturbed may have copied from a page that another file has by
-   * now, and further than the last one, so none of that stays. Where others can look at any moment, it never gets there.
+   * A try of `copyOut` that was disturbed may have copied from a page that another file has by now, and further than the next
+   * one will. So none of that stays. Where others can look at any moment, there is no such try, see `readWatched`.
    */
-  private copyWhole(ino: number, into: Uint8Array, position: number, isWatched: boolean): number {
-    if (isWatched) return this.locked(this.copyOut, ino, into, position)
-    const { retries } = this
-    this.copied = 0
-    const n = this.consistent(this.inode(ino) + I.SEQ, this.copyOut, ino, into, position)
-    if (this.retries !== retries && this.copied > n) into.fill(0, n, this.copied)
-    return n
+  private takeBack(into: Uint8Array, result: number): void {
+    into.fill(0, 0, result === TORN ? this.copied : result)
   }
   /** What comes before the page that cannot be read is right. The next read gets the error. */
   protected cutShort(done: number, errno: number): number {
@@ -1277,7 +1282,7 @@ export class SharedStore implements Store {
   }
   /** First page a read or a change found on disk only, or -1. */
   protected cold = -1
-  /** How far the tries of a read have written. */
+  /** How far `copyOut` had come when it looked for a page. */
   private copied = 0
 
   protected copyOut(ino: number, into: Uint8Array, position: number): number {
@@ -1287,6 +1292,7 @@ export class SharedStore implements Store {
     if (length <= 0) return 0
     let done = 0
     while (done < length) {
+      this.copied = done
       const at = position + done
       const index = Math.floor(at / PAGE)
       const page = this.pageAt(this.slotOf(ino, index, false))
@@ -1298,7 +1304,6 @@ export class SharedStore implements Store {
       let span = PAGE - (at % PAGE)
       while (page !== 0 && done + span < length && this.follows(ino, index, page, span + (at % PAGE))) span += PAGE
       const n = Math.min(span, length - done)
-      if (done + n > this.copied) this.copied = done + n
       if (page === 0) into.fill(0, done, done + n)
       else {
         const from = (this.at.page + page * PAGE_WORDS) * 4 + (at % PAGE)

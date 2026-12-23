@@ -7,7 +7,8 @@ import { GUESTS, PROGRAMS } from "../combined/places.ts"
 import { randomProgram } from "./fuzz-program.ts"
 import { type Import, importsOf } from "./module.ts"
 import { Neighbourhood } from "./neighbour.ts"
-import { type Second, SecondThread } from "./second-thread.ts"
+import type { Second, SecondThread } from "./second-thread.ts"
+import { optionsFor, secondThread } from "./second-thread-bun.ts"
 
 const [first = 1, count = 200, seconds = 50] = process.argv.slice(2, 5).map(Number)
 const second = process.argv[5] as Second | undefined
@@ -45,8 +46,8 @@ const standstill = setInterval(() => {
 let thread: SecondThread | undefined
 async function open(seed: number): Promise<Neighbourhood> {
   thread?.end()
-  thread = second && new SecondThread(second, seed)
-  return Neighbourhood.open(thread?.options)
+  thread = second && secondThread(second, seed)
+  return Neighbourhood.open(thread && optionsFor(thread))
 }
 let n = await open(first)
 for (let seed = first; seed < first + count && performance.now() < end; seed++, done++) {
@@ -58,7 +59,7 @@ for (let seed = first; seed < first + count && performance.now() < end; seed++, 
   n.host.files.chmod(1, "/work", 0o755)
   n.host.files.unlink(1, "/work/r")
   await n.host.files.put("/work/r", randomProgram(seed, imports, thread && TURNS), 0o755)
-  await thread?.keepSecret(n)
+  await thread?.keepSecret(n.host)
   const { result, wrong } = await n.beside("/work/r", RUN_MS)
   if (thread) wrong.push(...thread.leaked(result?.out))
   const status = result ? String(result.status) : "stopped"
@@ -69,7 +70,7 @@ for (let seed = first; seed < first + count && performance.now() < end; seed++, 
   for (const line of wrong.slice(0, 8)) console.log("     ", line.slice(0, 260))
   n = await open(seed)
 }
-if (thread?.count === 0) throw new Error("no program had a memory that threads share")
+if (thread && !thread.hasTried) throw new Error("nothing changed a memory, so nothing was tried")
 thread?.end()
 clearInterval(standstill)
 console.log(`${done} programs from seed ${first}, ${imports.length} imports known, ${bad} did harm. How they ended:`, JSON.stringify(Object.fromEntries(statuses)))
