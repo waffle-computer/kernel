@@ -17,6 +17,7 @@ const CALLS = {
   child: 10,
 } as const
 const BATCHES = 5
+/** A multiple of the number of ways, so that each is equally often the first. */
 const ROUNDS = 6
 const BEFORE = /^before=(.+)$/
 const MICROSECONDS = 1000
@@ -56,11 +57,13 @@ async function open(run: TestRun, side: Side): Promise<KernelPage> {
   await page.sh(`head -c 1048576 /dev/zero > ${FILE}`)
   return page
 }
-/** The ways take turns, so other work on the computer meets all of them. */
+/** The ways take turns, so other work on the computer meets all of them. In a fixed order, the same code was up to a fifth slower when it always came second. */
 async function row(ways: readonly Way[], call: string, count: number): Promise<string> {
   const times = ways.map((): number[] => [])
   for (let round = 0; round < ROUNDS; round++)
-    for (const [at, { page, program }] of ways.entries()) {
+    for (let turn = 0; turn < ways.length; turn++) {
+      const at = (round + turn) % ways.length
+      const { page, program } = ways[at]!
       const { out, err, status } = await page.sh(`${program} ${call} ${count} ${BATCHES} ${FILE}`)
       if (status !== 0) throw new Error(`${program} ${call}: ${err}`)
       // The first batch is for the engine to compile it.
