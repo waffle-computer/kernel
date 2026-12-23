@@ -3,11 +3,11 @@
 import { SharedStore, Files, Condemned, Kernel, HOME, type KernelLayout } from "../core.ts"
 import { DASH, ENV, run } from "./driver.ts"
 import type { Spread } from "./options.ts"
-import { installNow, SystemImage } from "../page/system-image.ts"
+import { installNow, SystemImage } from "../late/system-image.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import { StartHost } from "./start-host.ts"
-import { addMarks, mark, type Mark, marks } from "../page/marks.ts"
-import { imageOf, type PackedProgram } from "../page/programs.ts"
+import { addMarks, mark, type Mark, marks } from "./marks.ts"
+import { imageOf, type PackedProgram } from "./programs.ts"
 
 mark("worker: script runs")
 /** Programs run as the ordinary user, who can write here and not in `/`. */

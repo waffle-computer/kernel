@@ -2,15 +2,15 @@
 /** The Worker that owns the volume's file. It opens it, puts the programs' names in, and says so to the first program Worker. */
 import { diskSleep } from "./disk-sleep.ts"
 import { Files, Kernel, DISK_OWNER, type KernelLayout, MEMORY_PLACES } from "../core.ts"
-import { installNow, SystemImage } from "./system-image.ts"
+import { installNow, SystemImage } from "../late/system-image.ts"
 import { VolumeFile } from "../../store/disk/disk-file.ts"
 import { runDisk } from "../../store/disk/disk-loop.ts"
 import { holdLife, holdVolume } from "../../store/disk/disk-watch.ts"
 import { openVolume } from "../../store/disk/volume.ts"
 import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
 import { LateFile } from "../../store/disk/late-file.ts"
-import { mark, marks } from "./marks.ts"
-import { imageOf, type PackedProgram } from "./programs.ts"
+import { mark, marks } from "../worker/marks.ts"
+import { imageOf, type PackedProgram } from "../worker/programs.ts"
 
 mark("disk: script runs")
 /** What else has to be in a volume before the first program. */

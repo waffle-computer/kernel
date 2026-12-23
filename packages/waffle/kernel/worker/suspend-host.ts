@@ -28,7 +28,7 @@ import {
   type Snapshot,
 } from "./program.ts"
 import { LEAVE } from "../abi/trap.ts"
-import type { SystemImage } from "../page/system-image.ts"
+import type { SystemImage } from "../late/system-image.ts"
 import { Turns } from "./turns.ts"
 import { WakeListener } from "./wake-listener.ts"
 

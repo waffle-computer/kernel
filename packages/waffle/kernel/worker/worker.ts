@@ -11,14 +11,14 @@ import {
   Volumes,
 } from "../core.ts"
 import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "./driver.ts"
-import type { KnownMemory } from "../threads/shared-images.ts"
+import type { KnownMemory } from "./shared-images.ts"
 import type { HostOptions } from "./options.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { companion } from "./companion.ts"
 import { compile } from "./compile.ts"
 import type { Compiled } from "./program.ts"
 import { SuspendHost } from "./suspend-host.ts"
-import { SystemImage } from "../page/system-image.ts"
+import { SystemImage } from "../late/system-image.ts"
 
 /** From the page. */
 export type ToWorker =

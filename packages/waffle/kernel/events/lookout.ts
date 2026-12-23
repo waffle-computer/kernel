@@ -1,5 +1,5 @@
 /** WebKit loses some wake-ups of `Atomics.waitAsync`, so the page also looks by itself, less and less often. */
-import { lookLater, waitOnPage } from "../page/page-waits.ts"
+import { lookLater, waitOnPage } from "./page-waits.ts"
 
 const FIRST_LOOK_MS = 4
 const LAST_LOOK_MS = 250

@@ -39,7 +39,7 @@ import {
   type ThreadEntry,
 } from "../core.ts"
 import { nsAt } from "../../store/time.ts"
-import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "../threads/shared-images.ts"
+import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "./shared-images.ts"
 import { compileNow, forkInside, isMadeFor } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
 import { stepped } from "./stepped.ts"
@@ -74,7 +74,7 @@ import { MemoryBudget } from "./memory-budget.ts"
 import { type Counters, type HostOptions, Spread } from "./options.ts"
 import { Slots } from "./slots.ts"
 import { traced } from "./traced.ts"
-import type { SystemImage } from "../page/system-image.ts"
+import type { SystemImage } from "../late/system-image.ts"
 
 const FAULT_STATUS = 1
 const CANNOT_START = 126

@@ -47,7 +47,7 @@ import {
   fiveCalls,
   type FiveCalls,
 } from "./core.ts"
-import { SystemImage } from "../../kernel/page/system-image.ts"
+import { SystemImage } from "../../kernel/late/system-image.ts"
 
 export const AT_CWD = -2
 /** The Worker whose calls are tried, and one that recovers what it leaves. */

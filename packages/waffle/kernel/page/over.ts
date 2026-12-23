@@ -12,7 +12,7 @@ import {
   type Kernel,
   G,
 } from "../core.ts"
-import { changeOrLook } from "./page-waits.ts"
+import { changeOrLook } from "../events/page-waits.ts"
 
 export type Outcome =
   | { readonly kind: typeof BootOutcomeKind.POWER_ACTION; readonly action: PowerAction }

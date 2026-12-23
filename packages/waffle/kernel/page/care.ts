@@ -1,12 +1,26 @@
 /** What the page does for a running kernel: more Workers when programs want them, and the news that the disk Worker is gone. */
 import { Undertaker } from "./burial.ts"
-import { Files, Kernel, DISK_OWNER, G, PAGE_OWNER } from "../core.ts"
-import { waitOnPage } from "./page-waits.ts"
+import { Files, Kernel, type KernelLayout, DISK_OWNER, G, PAGE_OWNER } from "../core.ts"
+import { waitOnPage } from "../events/page-waits.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { whenReleased } from "../../store/disk/web-locks.ts"
-import type { Runtime } from "./runtime.ts"
 
 const LOOK_MS = 250
+
+/** The kernel that it looks after, as the page holds it. */
+export interface Charge {
+  readonly memory: SharedArrayBuffer
+  readonly at: KernelLayout
+  /** Its name, for locks. */
+  readonly run: string
+  readonly options: { readonly volume?: string; readonly workers?: number }
+  /** The Workers for programs besides the first, by number. */
+  readonly more: ReadonlyMap<number, Worker>
+  /** Workers for programs that cannot take any yet. */
+  readonly starting: number
+  tables(make: () => Kernel): Kernel
+  startMore(): void
+}
 
 export class Care {
   readonly kernel: Kernel
@@ -15,7 +29,7 @@ export class Care {
   private stopped = false
   private readonly ended = new AbortController()
 
-  constructor(private readonly runtime: Runtime) {
+  constructor(private readonly runtime: Charge) {
     this.kernel = runtime.tables(() => new Kernel(runtime.memory, runtime.at, PAGE_OWNER))
     this.files = new Files(runtime.memory, runtime.at, PAGE_OWNER + 1)
     this.files.lock.onDropped = this.kernel.mutex.onDropped

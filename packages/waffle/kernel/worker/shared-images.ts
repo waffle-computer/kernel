@@ -6,7 +6,7 @@
  * time that the same program, or another thread of it, runs there.
  */
 import { type Kernel, NONE } from "../core.ts"
-import { type Image, PAGE, type Program, type SharedMemory } from "../worker/program.ts"
+import { type Image, PAGE, type Program, type SharedMemory } from "./program.ts"
 
 /** A shared memory as one Worker sends it to the others. */
 export interface KnownMemory {

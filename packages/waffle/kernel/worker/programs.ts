@@ -1,5 +1,5 @@
 /** Programs that were prepared ahead of time, as the kernel has to know them before they are fetched. Everything else travels in their files. */
-import type { ImageData } from "./system-image.ts"
+import type { ImageData } from "../late/system-image.ts"
 
 export interface PackedProgram {
   readonly id: string

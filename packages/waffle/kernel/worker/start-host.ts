@@ -4,8 +4,8 @@ import { type Files, type Kernel, NONE, type Task } from "../core.ts"
 import type { HostOptions } from "./options.ts"
 import type { Compiled, Program } from "./program.ts"
 import { SuspendHost } from "./suspend-host.ts"
-import { SystemImage } from "../page/system-image.ts"
-import { imageOf, type PackedProgram } from "../page/programs.ts"
+import { SystemImage } from "../late/system-image.ts"
+import { imageOf, type PackedProgram } from "./programs.ts"
 
 /** What `exec` looks at to see that a file is a program. */
 const HEADER = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
