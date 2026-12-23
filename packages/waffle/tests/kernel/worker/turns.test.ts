@@ -136,6 +136,24 @@ testPrograms("a program within its first turn is not stopped for one that slept"
   )
   expect(out).toBe("through\nslept\n")
 })
+testPrograms("a stopped program whose sleep is over takes no turn from others", async () => {
+  const sliceMs = SLICE_MS / 4
+  const host = await boot(undefined, { spread: Spread.NONE, sliceMs })
+  await putNap(host)
+  const at: { ms: number; turns: number }[] = []
+  const stdout = (): void => void at.push({ ms: performance.now(), turns: host.counters.turns })
+  const loop = "i=0; while [ $i -lt 250000 ]; do i=$((i+1)); done"
+  // The first loop lasts longer than the sleep. After it the shell has used up a turn.
+  const { status } = await sh(
+    host,
+    `nap & kill -STOP $!; ${loop}; echo; ${loop}; echo; kill -KILL $!`,
+    { stdout, atOnce: true },
+  )
+  expect(status).toBe(0)
+  const [from, to] = at
+  // With turns of 1 ms it would be about as many as milliseconds.
+  expect(to!.turns - from!.turns).toBeLessThan((to!.ms - from!.ms) / 10)
+})
 const COMMANDS = "(while :; do /usr/bin/echo x >/dev/null; done) &"
 const ROUNDS = 5
 const HANG_MS = 60_000

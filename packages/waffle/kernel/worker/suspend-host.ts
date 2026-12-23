@@ -238,8 +238,8 @@ export class SuspendHost extends Host {
     for (const { goesOnAt } of this.waiting.values()) this.dueAt = Math.min(this.dueAt, goesOnAt)
   }
   /**
-   * A program that is through within its first turn is never stopped, because each stop costs it a part of its cache. Several
-   * that compute share the Worker in long turns for the same reason.
+   * Only a program that has used up a turn gets shorter ones while others wait here, because each stop costs it a part of its
+   * cache. Several that compute share the Worker in long turns for the same reason.
    */
   private turnEnd(p: Task, time: number): number {
     if (this.listener.called) return this.wakeEnd
@@ -359,8 +359,11 @@ export class SuspendHost extends Host {
     const { resume } = p
     if (!resume) return
     p.seen = this.kernel.proc(p.slot, P.Wake)
-    // What it waited for can wait until it goes on. That is another wake-up.
-    if (this.kernel.isStopped(p.slot)) return
+    if (this.kernel.isStopped(p.slot)) {
+      // What it waited for can wait until it goes on. That is another wake-up, so nobody has to make room for it before.
+      p.goesOnAt = Infinity
+      return
+    }
     p.resume = undefined
     p.forChild = false
     this.waiting.delete(p.slot)
