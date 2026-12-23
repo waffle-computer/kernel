@@ -74,7 +74,9 @@ const scripts: readonly Case[] = firstLines.concat([
     name: "an argument that is too long for the first 256 bytes is cut",
     files: { script: `${longArgument}\n` },
     script: "try ./script",
-    out: lines(...twice(shown(SHOW, longArgument.slice(`#!${SHOW} `.length, HEAD - 1), "./script"))),
+    out: lines(
+      ...twice(shown(SHOW, longArgument.slice(`#!${SHOW} `.length, HEAD - 1), "./script")),
+    ),
     fails: { new: "it keeps one byte more" },
   },
   {
@@ -345,7 +347,10 @@ const failures: readonly Case[] = [
     name: "a forked process whose stack ends leaves its parent alone",
     script: "for each in plain asking writing; do stack $each fork; done",
     out: lines(
-      ...Array.from({ length: 3 }, () => ["it begins", "the child ended by 11, and its parent goes on"]).flat(),
+      ...Array.from({ length: 3 }, () => [
+        "it begins",
+        "the child ended by 11, and its parent goes on",
+      ]).flat(),
     ),
   },
 ]
@@ -512,27 +517,24 @@ const starts: readonly Case[] = [
   {
     name: "a spawn that doesn't wait opens a named pipe only for reading when nobody has it",
     script: "actions nobody-reads",
-    out: lines(
-      "a writer that doesn't wait: ENXIO",
-      "a reader that doesn't wait: ok",
-    ),
+    out: lines("a writer that doesn't wait: ENXIO", "a reader that doesn't wait: ok"),
     fails: { new: "a spawn opens such a pipe for writing although nobody reads" },
   },
-  ...["", " signals"].map(
-    (more): Case => ({
-      name: `a spawn waits for the other side of a named pipe${more && ", also when signals come"}`,
-      script: `actions meets${more}`,
-      out: lines(
-        "start: ok",
-        "0 reads x, and 3 is EBADF",
-        OK,
-        OK,
-        `the parent's 3 is still open: ok, handlers ran: ${more ? 1 : 0}`,
-      ),
-      limitMs: HANG_MS,
-      fails: { new: "a spawn doesn't wait for the other side, and then the other side waits for ever" },
-    }),
-  ),
+  ...["", " signals"].map((more): Case => ({
+    name: `a spawn waits for the other side of a named pipe${more && ", also when signals come"}`,
+    script: `actions meets${more}`,
+    out: lines(
+      "start: ok",
+      "0 reads x, and 3 is EBADF",
+      OK,
+      OK,
+      `the parent's 3 is still open: ok, handlers ran: ${more ? 1 : 0}`,
+    ),
+    limitMs: HANG_MS,
+    fails: {
+      new: "a spawn doesn't wait for the other side, and then the other side waits for ever",
+    },
+  })),
   ...[25, 340].map((count) =>
     scene(
       `programs start by short paths in a folder whose own path has ${count * 201} bytes`,
@@ -612,7 +614,12 @@ const spent: readonly Case[] = [
     "stopped by 19, nothing for the parent yet: 1",
     "at its end: right",
   ),
-  scene("sleeping takes no time of the processor", "spent asleep", OK, "sleep takes no time of the processor: 1"),
+  scene(
+    "sleeping takes no time of the processor",
+    "spent asleep",
+    OK,
+    "sleep takes no time of the processor: 1",
+  ),
 ]
 
 const PROC_FILES = "/tests/processes/proc-files"
@@ -784,9 +791,7 @@ const proc: readonly Case[] = [
   scene(
     "the files of /proc about the machine have no size, and nobody may write them",
     "machine modes",
-    ...MACHINE.map(
-      (name) => `${name}: mode 444, size 0, links 1, has text: 1, writing it: EACCES`,
-    ),
+    ...MACHINE.map((name) => `${name}: mode 444, size 0, links 1, has text: 1, writing it: EACCES`),
   ),
   {
     name: "the end of a file of /proc about the machine is where Linux has it",
@@ -887,13 +892,5 @@ const threads: readonly Case[] = [
   },
 ]
 
-const cases: readonly Case[] = scripts.concat(
-  paths,
-  failures,
-  shared,
-  starts,
-  spent,
-  proc,
-  threads,
-)
+const cases: readonly Case[] = scripts.concat(paths, failures, shared, starts, spent, proc, threads)
 export default cases

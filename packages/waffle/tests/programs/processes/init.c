@@ -63,6 +63,7 @@ static void orphans(char **args) {
     tell(told[1], 'r');
     _exit(77);
   }
+  close(told[1]);
   printf("the parent: %s\n", end_of(child));
   expect(told[0], 'r');
   siginfo_t info = {0};
