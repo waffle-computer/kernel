@@ -1,0 +1,295 @@
+/** Commands as trees: their start in one step, their end, and their numbers. The tables only, no program runs. */
+import { beforeEach, expect, test } from "bun:test"
+import { packStart, type StartRequest, unpackStart } from "../../../kernel/worker/start-request.ts"
+import { ChildCode, Signal } from "../../../kernel/abi/wire.ts"
+import {
+  appCount,
+  codeOf,
+  endApp,
+  Errno,
+  exited,
+  FD_PREOPEN,
+  G,
+  Job,
+  Kernel,
+  NONE,
+  notStarted,
+  P,
+  PAGE_OWNER,
+  PROC_BASE,
+  ProcState,
+  startErrnoOf,
+  startFor,
+  valueOf,
+  WaitFor,
+} from "../core.ts"
+import {
+  broken,
+  copyOf,
+  differences,
+  makeWorld,
+  OTHER,
+  restore,
+  tablesOf,
+  WORKER,
+} from "../world.ts"
+
+const [FIRST_OWN, ROOT_FD] = [8, 3]
+const world = makeWorld()
+const { kernel: worker, words, at } = world
+const page = new Kernel(worker.memory, at, PAGE_OWNER)
+/** Another Worker, which recovers what one has left. */
+const other = new Kernel(worker.memory, at, OTHER)
+for (const each of [page, other]) each.handles = world.files
+const self = page.createHost(PAGE_OWNER)
+world.calls.enter(self, 0, "/")
+const [read, write] = page.pipe(self, true) as readonly [number, number]
+const input = page.dup(self, read, FIRST_OWN, false, true)
+const output = page.dup(self, write, FIRST_OWN, false, true)
+page.close(self, read)
+page.close(self, write)
+page.dup(self, input, ROOT_FD, true, false)
+page.setCloexec(self, ROOT_FD, false)
+words[PROC_BASE + self * P.WORDS + P.Fds + ROOT_FD]! |= FD_PREOPEN
+
+const fresh = copyOf(tablesOf(world))
+beforeEach(() => {
+  restore(tablesOf(world), fresh)
+  for (const each of [page, worker, other]) each.chaos = undefined
+})
+
+const REQUEST: StartRequest = {
+  path: "bin/é",
+  argv: ["é", "", "two words"],
+  env: { A: "1", B: "" },
+  cwd: "/home/ü",
+  uid: 1000,
+  gid: 100,
+  descriptors: [input, output, NONE],
+}
+const start = (more: Partial<StartRequest> = {}): number =>
+  startFor(page, self, packStart({ ...REQUEST, ...more }))
+/** The process of a Worker that takes the next one from the queue. */
+function take(): number {
+  const slot = worker.nextJob()
+  worker.finishJob(slot)
+  return slot
+}
+function begin(more: Partial<StartRequest> = {}): { app: number; slot: number } {
+  worker.begin()
+  const app = start(more)
+  return { app, slot: take() }
+}
+const wakes = (): number => page.proc(self, P.Wake)
+const isOver = (slot: number): boolean =>
+  [ProcState.Zombie, ProcState.Free].includes(page.proc(slot, P.State))
+const text = (bytes: Uint8Array): string => Buffer.from(bytes).toString()
+
+test("a start gives the program all that it finds, in one step", () => {
+  let locks = 0
+  const { lock } = page
+  page.lock = () => (locks++, lock.call(page))
+  const pid = start()
+  page.lock = lock
+  expect(locks).toBe(1)
+  const slot = page.find(pid)
+  const fields = [P.Parent, P.Group, P.Session, P.Uid, P.Gid, P.Terminal, P.Job]
+  expect(fields.map((field) => page.proc(slot, field))).toEqual([
+    self,
+    pid,
+    pid,
+    1000,
+    100,
+    0,
+    Job.Begin,
+  ])
+  expect(page.proc(slot, P.State)).toBe(ProcState.Ready)
+  expect([0, 1, 2, ROOT_FD].map((fd) => page.file(slot, fd))).toEqual(
+    [input, output, NONE, ROOT_FD].map((fd) => page.file(self, fd)),
+  )
+  expect(page.fdWord(slot, ROOT_FD) & FD_PREOPEN).toBe(FD_PREOPEN)
+  expect(page.fdHigh(slot)).toBe(ROOT_FD + 1)
+  expect(appCount(page, pid)).toBe(1)
+  const { block, bytes } = page.takeJob(slot)
+  const { cwd, request } = unpackStart(page.data(block, bytes))
+  const { executable, argv, environ } = request
+  expect([cwd, executable].map((bytes) => text(Buffer.from(bytes, "latin1")))).toEqual([
+    "/home/ü",
+    "bin/é",
+  ])
+  expect([text(argv.bytes), argv.count]).toEqual(["é\0\0two words\0", 3])
+  expect([text(environ.bytes), environ.count]).toEqual(["A=1\0B=\0", 2])
+  expect(broken(world)).toEqual([])
+})
+
+const many = (count: number, more: () => number): number => {
+  let last = 0
+  for (let i = 0; i < count && last >= 0; i++) last = more()
+  return last
+}
+test.each<[string, () => number, number]>([
+  [
+    "a descriptor that the page doesn't have",
+    () => start({ descriptors: [99, NONE, NONE] }),
+    Errno.BADF,
+  ],
+  ["a terminal that nobody has made", () => start({ terminal: 2 }), Errno.NOTTY],
+  ["a request without a program", () => startFor(page, self, new Uint8Array(24)), Errno.INVAL],
+  ["no row for another process", () => many(100, () => start()), Errno.AGAIN],
+  [
+    "the system is over",
+    () => {
+      page.update(() => page.set(G.Over, 1))
+      return start()
+    },
+    Errno.AGAIN,
+  ],
+  [
+    "arguments that nothing has room for",
+    () => start({ argv: ["x".repeat(1 << 27)] }),
+    Errno.NOMEM,
+  ],
+])("no start: %s", (_, work, errno) => {
+  expect(work()).toBe(-errno)
+  expect(broken(world)).toEqual([])
+  const before = copyOf(tablesOf(world))
+  work()
+  expect(differences(before, tablesOf(world), true)).toEqual([])
+})
+
+test("a tree has all that its first process starts, wherever that goes and whoever ends first", () => {
+  const { app, slot } = begin()
+  const child = worker.fork(slot)
+  worker.setsid(child)
+  const grandchild = worker.fork(child)
+  const stranger = begin()
+  expect(appCount(page, app)).toBe(3)
+  worker.end(slot, exited(0))
+  worker.end(child, exited(0))
+  expect(appCount(page, app)).toBe(1)
+  expect(endApp(page, app, Signal.KILL)).toBe(0)
+  expect(page.proc(grandchild, P.Kill)).toBe(Signal.KILL)
+  expect(page.proc(stranger.slot, P.Kill)).toBe(0)
+  expect(broken(world)).toEqual([])
+})
+test("one that is being killed has no more children, and one that got another signal still can", () => {
+  const { app, slot } = begin()
+  worker.dispose(slot, Signal.TERM, 2, false)
+  expect(endApp(page, app, Signal.TERM)).toBe(0)
+  expect(worker.fork(slot)).toBeGreaterThan(0)
+  expect(endApp(page, app, Signal.KILL)).toBe(0)
+  expect(worker.fork(slot)).toBe(-Errno.AGAIN)
+  expect(appCount(page, app)).toBe(2)
+})
+test("a command that no Worker has taken yet can be killed", () => {
+  const app = start()
+  expect(endApp(page, app, Signal.KILL)).toBe(0)
+  expect(page.proc(page.find(app), P.Kill)).toBe(Signal.KILL)
+})
+test("the page is woken when the last one ends, also when that is nobody's child", () => {
+  const { app, slot } = begin()
+  const child = worker.fork(slot)
+  worker.end(slot, exited(3))
+  const status = new Int32Array(2)
+  expect(page.wait(self, WaitFor.Any, 0, true, status)).toBe(0)
+  expect(Array.from(status)).toEqual([app, exited(3)])
+  const before = wakes()
+  expect(appCount(page, app)).toBe(1)
+  worker.end(child, exited(0))
+  expect(isOver(child)).toBe(true)
+  expect(wakes()).toBe(before + 1)
+  expect(appCount(page, app)).toBe(0)
+  expect(endApp(page, app, 0)).toBe(-Errno.SRCH)
+  expect(broken(world)).toEqual([])
+})
+test("nobody gets the number of a tree that still has somebody", () => {
+  const { app, slot } = begin()
+  const child = worker.fork(slot)
+  worker.setsid(child)
+  worker.end(slot, exited(0))
+  page.wait(self, WaitFor.Any, 0, true, new Int32Array(2))
+  expect(page.find(app)).toBe(NONE)
+  // As after four million processes.
+  words[G.PidsAgain] = 1
+  words[G.NextPid] = app
+  expect(start()).not.toBe(app)
+  worker.end(child, exited(0))
+  words[G.NextPid] = app
+  expect(start()).toBe(app)
+  expect(appCount(page, app)).toBe(1)
+})
+
+/** What `work` does to the tables when it is cut short at its step `n`, by a throw or by the end of its Worker. */
+class Cut extends Error {}
+function cutAt(kernel: Kernel, n: number, work: () => unknown): boolean {
+  let steps = 0
+  kernel.chaos = () => {
+    if (steps++ === n) throw new Cut()
+  }
+  try {
+    work()
+    return false
+  } catch (error) {
+    if (!(error instanceof Cut)) throw error
+    return true
+  } finally {
+    kernel.chaos = undefined
+    // A throw right after the lock was taken leaves it so, and the next call finishes the job.
+    kernel.update(() => {})
+  }
+}
+const COUNTED: Record<string, () => () => unknown> = {
+  "a start": () => () => start(),
+  "a fork": () => {
+    const { slot } = begin()
+    return () => worker.fork(slot)
+  },
+  "the end of one of two": () => {
+    const { slot } = begin()
+    worker.fork(slot)
+    return () => worker.end(slot, exited(0))
+  },
+  "the end of the last": () => {
+    const { slot } = begin()
+    return () => worker.end(slot, exited(0))
+  },
+  "the kill of a tree": () => {
+    const { app, slot } = begin()
+    worker.fork(slot)
+    return () => endApp(page, app, Signal.KILL)
+  },
+}
+test.each(Object.entries(COUNTED))(
+  "cut short at any step, %s leaves right counts",
+  (name, make) => {
+    const kernel = name === "a start" || name === "the kill of a tree" ? page : worker
+    let n = 0
+    for (let isCut = true; isCut; n++) {
+      restore(tablesOf(world), fresh)
+      isCut = cutAt(kernel, n, make())
+      expect([n, broken(world)]).toEqual([n, []])
+    }
+    expect(n).toBeGreaterThan(5)
+  },
+)
+test("a Worker that ends takes its processes out of their trees", async () => {
+  const { app, slot } = begin()
+  worker.fork(slot)
+  const before = wakes()
+  page.condemn(WORKER)
+  expect(appCount(page, app)).toBe(0)
+  expect(wakes()).toBeGreaterThan(before)
+  await other.recover(WORKER)
+  expect(page.audit()).toEqual([])
+})
+
+test("why a program never began is in its status, and its parent sees the code of a shell", () => {
+  for (const errno of [Errno.ACCES, Errno.NOENT, Errno.NOTDIR]) {
+    const status = notStarted(errno)
+    expect(status).toBeGreaterThan(0)
+    expect(startErrnoOf(status)).toBe(errno)
+    expect([codeOf(status), valueOf(status)]).toEqual([ChildCode.EXITED, 126])
+  }
+  for (const status of [0, exited(126), exited(255), Signal.KILL, 0xffff])
+    expect(startErrnoOf(status)).toBe(0)
+})
