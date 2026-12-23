@@ -17,6 +17,7 @@ bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one en
 - `change` instead of a suite stands for all that CI runs on every change, `night` for the longer ones, and `all` for both.
 - Without arguments the command lists all suites, with their engines.
 - It prints what was wrong and what was expected. It ends with 0 only if everything was right.
+- In all suites but `speed` the kernel checks who has its lock. When a page says `lock misused`, the case that ran is wrong, whatever it answers. When none ran, the part of the suite is wrong, and the runner says between which cases it was.
 
 It needs the WASI SDK as the program builds do (`WASI_SDK_PATH`), `bwrap` for `linux`, and Playwright's browsers. Programs of the pinned release are downloaded once, so the first run needs the network.
 

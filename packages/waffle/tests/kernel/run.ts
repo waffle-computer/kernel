@@ -119,7 +119,7 @@ class Run {
       (error: Error) => error.message.split(":")[0]!,
     )
     if (this.stopped.signal.aborted) return true
-    const { results, notes, left, running, isOver } = readRows(plan.rows)
+    const { results, notes, outside, left, running, isOver } = readRows(plan.rows)
     const add = (result: Omit<JobResult, "job">): void => {
       const whole = { ...result, job }
       this.results.push(whole)
@@ -128,6 +128,8 @@ class Run {
     }
     for (const note of notes) console.log(`${titleOf(job)}: ${note}`)
     results.forEach(add)
+    for (const problem of outside)
+      add({ name: `part ${job.part}, while no case ran`, ms: 0, problem })
     if (isOver && !ended) return true
     const problem = `${ended ?? "It ended too early"}\n${lastOf(plan.log)}`
     add({ name: running ?? `part ${job.part}`, ms: 0, problem })

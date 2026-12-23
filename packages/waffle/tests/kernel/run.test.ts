@@ -81,6 +81,39 @@ test(
   HANG_MS,
 )
 
+const MISUSE = "lock misused: 1 gives the lock back, and 2 has it"
+const MISUSES = [
+  { when: "in a case that is wrong anyway", wanted: ["two faults"], says: "expected 3, got 4" },
+  {
+    when: "before the first case",
+    wanted: ["begins after a misuse"],
+    says: "before the first case: ",
+  },
+  {
+    when: "between two cases",
+    wanted: ["goes on", "begins after a misuse"],
+    says: 'after "goes on after that": ',
+  },
+  {
+    when: "after the last case",
+    wanted: ["misuse at the end"],
+    says: 'after "misuse at the end": ',
+  },
+]
+for (const { when, wanted, says } of MISUSES)
+  test(
+    `a misuse of the lock ${when} is shown, and the run is wrong`,
+    async () => {
+      const child = start(...wanted)
+      const text = await new Response(child.stdout).text()
+      expect(text).toContain(MISUSE)
+      expect(text).toContain(says)
+      expect(await child.exited).toBe(1)
+      await expectClean()
+    },
+    HANG_MS,
+  )
+
 for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const)
   test(
     `nothing is left after ${signal}`,

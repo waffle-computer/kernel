@@ -21,6 +21,8 @@ export class TestRun {
   readonly closers: (() => Promise<void>)[] = []
   /** What the page has said since the case began. */
   private said: string[] = []
+  /** Between which cases it is. Nothing while one runs, and nothing once a misuse of the lock was written down from here. */
+  private gap: string | undefined = "before the first case"
   constructor(
     readonly plan: Plan,
     readonly lifecycle: BrowserRunnerLifecycle,
@@ -46,6 +48,7 @@ export class TestRun {
   ): Promise<boolean> {
     this.write({ kind: RowKind.Begin, name })
     this.said = []
+    this.gap = undefined
     const started = performance.now()
     const ended = this.limited(work, limitMs, describe)
     const { problem: answer, isLate = false } = await ended.catch(
@@ -57,14 +60,17 @@ export class TestRun {
     const ms = Math.round(performance.now() - started)
     // A page can only say so in an error that nobody waits for. Whatever the case answers, it is wrong then.
     const misuse = this.said.find((line) => line.includes(LOCK_MISUSED))
-    const problem = [answer, misuse].find(Boolean)
+    const problem = [answer, misuse].filter(Boolean).join("\n")
+    // Nobody knew of a misuse, whatever else is known of this case.
+    const why = misuse ? undefined : known
     this.write({
       kind: RowKind.End,
       name,
       ms,
-      ...(problem && { problem: known ? problem : this.withSaid(problem) }),
-      ...(known && { known }),
+      ...(problem && { problem: why ? problem : this.withSaid(problem) }),
+      ...(why && { known: why }),
     })
+    this.gap = `after "${name}"`
     if (isLate) await recover?.()
     return !problem
   }
@@ -94,8 +100,14 @@ export class TestRun {
     return [problem, "The page said:"].concat(this.said.slice(-SAID_LINES)).join("\n")
   }
   log(text: string): void {
+    if (this.gap && text.includes(LOCK_MISUSED)) this.writeOutside(text)
     this.said.push(text)
     appendFileSync(this.plan.log, `${text}\n`)
+  }
+  /** No case is wrong for it, so it gets a row of its own. At once, because the browser may end next. */
+  private writeOutside(misuse: string): void {
+    this.write({ kind: RowKind.Outside, problem: this.withSaid(`${this.gap}: ${misuse}`) })
+    this.gap = undefined
   }
   over(): void {
     this.write({ kind: RowKind.Over, version: this.version })

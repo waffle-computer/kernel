@@ -8,6 +8,8 @@ const LOG_LINES = 30
 export interface PartReport {
   readonly results: Result[]
   readonly notes: string[]
+  /** What was wrong while no case ran. */
+  readonly outside: string[]
   /** Cases that it was to run and has not begun. */
   left: readonly string[]
   /** What ran when it ended too early. */
@@ -16,7 +18,14 @@ export interface PartReport {
   version: string
 }
 export function readRows(path: string): PartReport {
-  const report: PartReport = { results: [], notes: [], left: [], isOver: false, version: "" }
+  const report: PartReport = {
+    results: [],
+    notes: [],
+    outside: [],
+    left: [],
+    isOver: false,
+    version: "",
+  }
   const rows = existsSync(path) ? readFileSync(path, "utf8").split("\n").filter(Boolean) : []
   for (const row of rows) add(report, JSON.parse(row) as Row)
   const ended = new Set(report.results.map(({ name }) => name))
@@ -37,6 +46,9 @@ function add(report: PartReport, row: Row): void {
       return
     case RowKind.Note:
       report.notes.push(row.text)
+      return
+    case RowKind.Outside:
+      report.outside.push(row.problem)
       return
     case RowKind.Over:
       report.isOver = true
