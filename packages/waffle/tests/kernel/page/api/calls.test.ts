@@ -35,6 +35,7 @@ const later: Record<string, () => unknown> = {
   "filesystem.root": () => filesystem.root("/"),
   "filesystem.stat": () => filesystem.stat("/"),
   "filesystem.state": () => filesystem.state,
+  "filesystem.onStateChange": () => (filesystem.onStateChange = () => {}),
   "filesystem.directoryHandle": () => filesystem.directoryHandle("/"),
   "mounts.list": () => mounts.list(),
   "programs.status": () => programs.status(),

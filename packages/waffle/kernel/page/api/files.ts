@@ -69,7 +69,12 @@ export function filesOf(page: Page): FilesApi {
     stat: notBuiltLater("filesystem.stat"),
     sync: notBuiltLater("filesystem.sync"),
     writeFileDurable: notBuiltLater("filesystem.writeFileDurable"),
-    onStateChange: undefined,
+    get onStateChange() {
+      return undefined
+    },
+    set onStateChange(listener) {
+      if (listener) notBuilt("filesystem.onStateChange")()
+    },
     get state() {
       return notBuilt("filesystem.state")()
     },
