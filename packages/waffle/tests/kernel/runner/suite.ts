@@ -22,6 +22,8 @@ export interface Suite {
   site(kernel: Kernel): Site
   /** The C programs that it needs, when only cases with one of these words are wanted. */
   guests?(wanted: readonly string[]): readonly Guest[] | Promise<readonly Guest[]>
+  /** Makes more into the folder of the run, once and before all parts. */
+  build?(folder: string): Promise<void>
   run(run: TestRun): Promise<void>
 }
 export const MINUTE_MS = 60_000

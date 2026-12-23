@@ -28,6 +28,9 @@ export async function prepare(
     ...Array.from(sites, (site) => buildSite(site, planned.site(folder, site))),
     buildLinux(forLinux, planned.linux(folder)),
     buildPrograms(forKernels, folder),
+    ...Array.from(new Set(jobs.map(({ suite }) => suite)), (suite) =>
+      SUITES[suite]!.build?.(folder),
+    ),
   ])
 }
 type GuestsOfSuites = ReadonlyMap<string, readonly Guest[]>
