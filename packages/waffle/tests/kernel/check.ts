@@ -31,7 +31,7 @@ import { EXEC_CASES } from "./cases/exec-cases.ts"
 import { FILE_CASES } from "./cases/file-cases.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import { type HostOptions, Spread } from "../../kernel/worker/options.ts"
-import { ADDED_GUESTS, GUESTS, PROGRAMS, WAFFLIFY } from "./places.ts"
+import { ADDED_GUESTS, GUESTS, PROGRAMS, RELEASE, WAFFLIFY } from "./places.ts"
 import { PROC_CASES } from "./cases/proc-cases.ts"
 import { STARTER_CASES } from "./cases/starter-cases.ts"
 import { SuspendHost } from "../../kernel/worker/suspend-host.ts"
@@ -63,6 +63,9 @@ export async function boot(
     more,
   )
 }
+/** The same with the programs of the pinned release, and no others. */
+export const bootReleased = async (more?: Options): Promise<SuspendHost> =>
+  bootWith(await releasedPrograms(RELEASE), (id) => `${RELEASE}/${id}.wasm`, undefined, more)
 export async function releasedPrograms(folder = PROGRAMS): Promise<ProgramRow[]> {
   return (
     JSON.parse(await readFile(`${folder}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
