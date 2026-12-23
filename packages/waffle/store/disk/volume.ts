@@ -28,6 +28,7 @@ import { nodeReader } from "./node-reader.ts"
 import { firstRoot, hasRemains, leadsToSame, R, readRoots, Root } from "./root.ts"
 import {
   type Group,
+  isBeforeGap,
   type LogId,
   type LogPlace,
   NUMBERS_LEFT_OUT,
@@ -199,7 +200,7 @@ function mountFrom(
   // The record that tells of a gap comes before the tree that leads away from it. Without that tree the log still ends
   // there, also when somebody has seen the note already: no group with one of those numbers would count. A volume that
   // has lost everything has a note and no such numbers, so what is cut off there is no gap.
-  found.hasGap ||= told.seen > 0 && found.here.group <= told.seen
+  found.hasGap ||= isBeforeGap(found.here.group, told)
   const highest = Math.max(told.saved, found.later.seen, found.here.group, told.seen)
   const loss = lossOf(found, highest, index, known)
   if (found.hasGap)

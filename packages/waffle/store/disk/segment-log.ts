@@ -263,6 +263,8 @@ export interface Told {
   readonly after: number
   readonly seen: number
 }
+/** A root record tells of a gap after this group, and no other log has begun since. Nothing else in the file has to show it. */
+export const isBeforeGap = (group: number, { seen }: Told): boolean => seen > 0 && group <= seen
 
 interface Piece {
   readonly body: Int32Array

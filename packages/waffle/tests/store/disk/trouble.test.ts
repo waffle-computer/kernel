@@ -20,6 +20,7 @@ import { SEGMENT } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { setSource } from "../elsewhere.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { isContents, Recorder } from "../recorder.ts"
 
 /** What programs see when the disk goes wrong while they run. */
 
@@ -227,6 +228,36 @@ test("a log that is damaged in the middle can be read up to there", () => {
     -Errno.NOENT,
     -Errno.NOENT,
   ])
+})
+
+test("a rescue leaves out the commit that a mount has left out, and says that commits are missing", () => {
+  const first = new Recorder()
+  const { store } = volume(first)
+  put(store, "/a", 1)
+  expect(store.sync()).toBe(0)
+  const saved = first.steps.length - 1
+  put(store, "/b", 2)
+  expect(store.sync()).toBe(0)
+  put(store, "/a", 3)
+  expect(store.sync()).toBe(0)
+  const second = new Recorder(first.after((step, write) => step < saved || !isContents(write)))
+  const next = volume(second)
+  put(next.store, "/c", 4)
+  expect(next.store.sync()).toBe(0)
+  // Of the second tab only the record has arrived that says what it has left out.
+  const file = second.after((step) => step < 2)
+  expect(readRoots(file)[0]![R.LOST_SEEN]).toBeGreaterThan(0)
+  const at = layoutOf({ inodes: 1024, dentries: 2048, handles: 32, pages: PAGES })
+  const memory = new SharedArrayBuffer(at.bytes)
+  const { disk, missing } = rescueVolume(memory, at, 9, file)
+  const reader = new SharedStore(memory, at, 1)
+  reader.loader = disk.loader
+  expect(["/a", "/b", "/c"].map((path) => look(reader, path))).toEqual([
+    1,
+    -Errno.IO,
+    -Errno.NOENT,
+  ])
+  expect(missing.isLogCut).toBe(true)
 })
 
 test("a damaged node of the tree that a mount did not need hurts only what needs it, until a commit does", () => {
