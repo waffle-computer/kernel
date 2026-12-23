@@ -1,7 +1,7 @@
 /** The kernel's tables with files and nothing else, and a disk in the same thread. There is no Worker, so there are no programs. */
-import { SystemImage } from "../kernel/late/system-image.ts"
-import type { Machine } from "../kernel/page/api/page.ts"
-import { addedTo } from "../kernel/core-install.ts"
+import { SystemImage } from "../late/system-image.ts"
+import type { Machine } from "../page/api/page.ts"
+import { addedTo } from "../core-install.ts"
 import {
   DISK_OWNER,
   DiskState,
@@ -17,10 +17,10 @@ import {
   ROOT_INO,
   SharedStore,
   USER,
-} from "../kernel/core.ts"
-import type { SharedDisk } from "../store/disk/disk.ts"
-import type { DiskFile } from "../store/disk/disk-file.ts"
-import { openVolume } from "../store/disk/volume.ts"
+} from "../core.ts"
+import type { SharedDisk } from "../../store/disk/disk.ts"
+import type { DiskFile } from "../../store/disk/disk-file.ts"
+import { openVolume } from "../../store/disk/volume.ts"
 
 const FEWEST_PAGES = 512
 /** A file of some size has pages that say where its contents are. */

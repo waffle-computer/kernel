@@ -3,14 +3,14 @@
  * and the page's calls of a real runtime, so roots, handles, watches, disposal and errno codes behave as on
  * `runtime.filesystem`. Nothing in the runtime imports this module.
  */
-import { filesOf } from "../kernel/page/api/files.ts"
-import type { KernelFilesystem, Page, Started } from "../kernel/page/api/page.ts"
-import { rootedOf } from "../kernel/page/api/rooted.ts"
-import { Ending } from "../kernel/page/own/ending.ts"
-import { Notices } from "../kernel/page/own/notices.ts"
-import { PageProcess } from "../kernel/page/own/process.ts"
-import { PageStore } from "../kernel/page/own/store.ts"
-import { Errno, VfsErrnoError } from "../vfs/errno.ts"
+import { filesOf } from "../page/api/files.ts"
+import type { KernelFilesystem, Page, Started } from "../page/api/page.ts"
+import { rootedOf } from "../page/api/rooted.ts"
+import { Ending } from "../page/own/ending.ts"
+import { Notices } from "../page/own/notices.ts"
+import { PageProcess } from "../page/own/process.ts"
+import { PageStore } from "../page/own/store.ts"
+import { Errno, VfsErrnoError } from "../../vfs/errno.ts"
 import { memoryMachine } from "./memory-machine.ts"
 
 export interface TestFilesystemOptions {
