@@ -1,6 +1,6 @@
 /** Reading and writing whole files, as a product does it. */
 import { afterEach, describe, expect, test } from "bun:test"
-import { Errno, VfsErrnoError } from "../../../../../vfs/errno.ts"
+import { Errno, type ErrnoCode, VfsErrnoError } from "../../../../../vfs/errno.ts"
 import { FileSizeLimitError } from "../../../../../vfs/runtime-bridge.ts"
 import { type Files, newStat, OpenFlag, ROOT_INO, USER } from "../../../core.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
@@ -154,7 +154,7 @@ test("modes count for the page as for a program, but what the system has is the 
 test("a path that no file can have leaves nothing behind", async () => {
   const { filesystem } = await start()
   await filesystem.writeFile("/work/plain", "x")
-  const cases: readonly (readonly [string, number])[] = [
+  const cases: readonly (readonly [string, ErrnoCode])[] = [
     ["/work/new/", Errno.EISDIR],
     ["/work/fresh/file/", Errno.ENOENT],
     ["/work/new/.", Errno.ENOENT],

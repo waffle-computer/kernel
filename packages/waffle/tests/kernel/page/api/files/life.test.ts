@@ -6,7 +6,14 @@ import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
 import { installImage } from "../../../../../kernel/late/system-image.ts"
 import { setFileState } from "../../../../../store/disk/disk-hold.ts"
-import { FileState, isDirty, type KernelLayout, loseDisk, Volumes } from "../../../core.ts"
+import {
+  DISK_OWNER,
+  FileState,
+  isDirty,
+  type KernelLayout,
+  loseDisk,
+  Volumes,
+} from "../../../core.ts"
 import { type Rivalry, Turn } from "../lock-rival.ts"
 import { Disk, errnoOf, fileRuntime } from "./file-runtime.ts"
 
@@ -112,7 +119,7 @@ test("a call that waits for the disk hears that it is gone", async () => {
   const { runtime, filesystem, files } = await fileRuntime({ disk: Disk.CALM })
   await filesystem.writeFile("/work/file", "x")
   const saved = errnoOf(filesystem.sync())
-  loseDisk(files.w, files.at)
+  loseDisk(files.w, files.at, DISK_OWNER + 1)
   expect(await saved).toBe(Errno.EIO)
   // Nobody is there who could answer this one.
   const ask = files.askSync.bind(files)

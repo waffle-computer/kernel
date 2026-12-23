@@ -51,13 +51,13 @@ test("a budget is what files may take, about", async () => {
 test("one that has ended keeps no memory, although its owner has it still", async () => {
   const before = SharedArrayBuffer
   let table: WeakRef<SharedArrayBuffer> | undefined
-  class Seen extends before {
-    constructor(length: number) {
-      super(length)
-      if (length > MIB) table = new WeakRef(this)
-    }
-  }
-  globalThis.SharedArrayBuffer = Seen
+  globalThis.SharedArrayBuffer = new Proxy(before, {
+    construct(target, [length]: [number]) {
+      const buffer = new target(length)
+      if (length > MIB) table = new WeakRef(buffer)
+      return buffer
+    },
+  })
   const filesystem = await createTestFilesystem({ storage: "disk" }).finally(
     () => (globalThis.SharedArrayBuffer = before),
   )

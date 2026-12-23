@@ -27,8 +27,8 @@ const errnoOf = (work: Promise<unknown>): Promise<unknown> =>
     () => "none",
     (error: unknown) => (error instanceof VfsErrnoError ? error.errno : String(error)),
   )
-async function digest(bytes: Uint8Array<ArrayBuffer> | undefined): Promise<string> {
-  const hash = await crypto.subtle.digest("SHA-256", bytes ?? new Uint8Array(0))
+async function digest(bytes: Uint8Array | undefined): Promise<string> {
+  const hash = await crypto.subtle.digest("SHA-256", new Uint8Array(bytes ?? []))
   return Array.from(new Uint8Array(hash), (byte) => byte.toString(16).padStart(2, "0")).join("")
 }
 const random = (length: number): Uint8Array<ArrayBuffer> => {
@@ -123,7 +123,7 @@ export const filesCases: readonly PageCase[] = [
       )
       for (let turn = 0; turn < 30;) {
         const old = await filesystem.readFile("/work/log")
-        const next = new Blob([old!, encoder.encode("page\n")])
+        const next = new Blob([new Uint8Array(old!), encoder.encode("page\n")])
         const content = new Uint8Array(await next.arrayBuffer())
         const errno = await errnoOf(filesystem.writeFile("/work/log", content, { ifContent: old! }))
         if (errno === "none") turn++
