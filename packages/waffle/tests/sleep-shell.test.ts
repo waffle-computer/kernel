@@ -102,7 +102,7 @@ async function installWithEgress(
       // As the built-in launcher does: a program that can sleep first waits for its reservation.
       const room = launchRoom.get(error as object)
       if (!room) throw error
-      return room.then(launch)
+      return room.settled.then(launch)
     }
   }
   trustedLaunchers.add(launcher)

@@ -61,8 +61,47 @@ has two builds:
   or a diagnostic. Build tools and tests load it. Add `--features prepare` to
   build it.
 
+The companion build leaves out `wafflify`'s `full-checks` feature. Every
+operator of the program it reads still goes through `wasmparser`'s own rules, but
+[`check.rs`](../../crates/wafflify/src/check.rs) links them for the admitted
+proposals only. To admit another proposal, add it to `interrupt::FEATURES` and
+to `if_admitted!`; a unit test compares the two.
+
+Each build checks something different:
+
+| What                         | `wafflify.wasm`, in a page          | `wafflify-prepare.wasm` and the CLI           |
+| ---------------------------- | ----------------------------------- | --------------------------------------------- |
+| The module it reads          | Checked, up to the size limit       | Checked, up to the size limit                 |
+| The module it writes         | Not checked                         | Checked against the proposals Wafflify admits |
+| The companion before it runs | The browser checks it to compile it | The browser checks it to compile it           |
+
+A bug in Wafflify that produces an invalid companion therefore reaches a page as
+a `CompanionRefusedError` that carries the browser's message. A browser also accepts
+proposals that Wafflify refuses, so CI looks for those. It builds companions with the
+`wafflify.wasm` that pages load and checks each one in two ways:
+
+- `wafflify validate` runs `wasmparser` on the finished companion with only the proposals
+  Wafflify admits. It shares no code with the passes, so it also finds a fault that both
+  builds have.
+- The preparation build has to return the same bytes, and to refuse the same programs.
+
+To run the check:
+
+```sh
+mkdir /tmp/inputs
+WAFFLIFY_COMPANION_INPUTS=/tmp/inputs cargo test --manifest-path crates/Cargo.toml -p wafflify
+bun tools/wafflify-companions.ts tests /tmp/inputs
+bun tools/wafflify-companions.ts programs
+```
+
+The first command records every program that the crate's tests build a companion for.
+The second builds each of them whole, cut short and with changed bytes, and fails when
+too few of the whole ones get a companion. The third does the same for the released
+dash, Bash and git.
+
 `node packages/waffle/scripts/build-wafflify.ts` builds both into
-`packages/waffle/interrupt`. To compile one, use
+`packages/waffle/interrupt`, with one codegen unit for `wafflify.wasm`. To
+compile one, use
 `cargo build --manifest-path crates/Cargo.toml -p wafflify-wasm --target wasm32-unknown-unknown`.
 The native CLI stays out of the runtime package. See [ADR 009](../adr/009-rust-for-wasm-tooling.md).
 

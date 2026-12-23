@@ -208,6 +208,7 @@ test("CI runs core, program-smoke, browser shards, rust-sdk, relay-server and wa
     NEED_BROWSER_WASI_SDK: "false",
     PROGRAM_SDK: "false",
     SITE_SELECTED: "false",
+    SIMULATOR: "false",
   }
   const allTrueFlags = Object.fromEntries(Object.keys(allFalseFlags).map((key) => [key, "true"]))
   const runGate = (overrides: Record<string, string>, baseFlags = allTrueFlags) =>
@@ -469,6 +470,7 @@ function runCentralSelect(env: Record<string, string>): Record<string, string> {
         P_GIT_WASI: "false",
         P_PYTHON_BROWSER: "false",
         P_SITE: "false",
+        P_SIMULATOR: "false",
         ...env,
       },
     })
@@ -602,6 +604,7 @@ test("selection step resolves path filters, workflow dispatch and filter-failure
       "need_browser_wasi_sdk",
       "program_sdk",
       "site",
+      "simulator",
     ])
       expect(all[key], `${JSON.stringify(fallbackEnv)}: ${key}`).toBe("true")
   }
@@ -1487,7 +1490,6 @@ test("the site filter lists exactly the repository files the site reads or links
   expect(inputs).toContain("docs/host-abi.md")
   expect(inputs).toContain("docs/reference/compatibility.md")
   expect(inputs).toContain("packages/waffle-relay/package.json")
-  expect(inputs).toContain("packages/waffle/programs/index.ts")
   expect(inputs).toContain("packages/waffle/scripts/owned-command.ts")
   const patterns = filters.site
   if (!Array.isArray(patterns)) throw new Error("expected site path patterns")
@@ -1513,7 +1515,6 @@ test("site inputs select the Chromium smoke check against the build core already
   for (const path of [
     "docs/host-abi.md",
     "docs/getting-started.md",
-    "packages/waffle/programs/index.ts",
     "site/src/pages/404.astro",
     "site/src/home.ts",
     "docs/sdk/wayland.md",
@@ -1704,7 +1705,9 @@ test("program-smoke runs for SDK, runtime and live smoke inputs", () => {
   const sdkSuites = String(rootScripts["test:program-sdk"])
     .split(/\s+/)
     .filter((token) => token.endsWith(".test.ts"))
-  const sdkClosure = importClosure(sdkSuites.concat([smoke, "tools/program-release-smoke.ts"]))
+  const sdkClosure = importClosure(
+    sdkSuites.concat([smoke, "tools/program-release-smoke.ts", "tools/wafflify-companions.ts"]),
+  )
   for (const path of sdkClosure) expect(selected("program_sdk", path), path).toBe(true)
 
   const check = programSmokeSteps.find((step) => step.run === `bun ${smoke} --with-c-build`)
@@ -1712,10 +1715,13 @@ test("program-smoke runs for SDK, runtime and live smoke inputs", () => {
   expect(record(check?.env).WASI_SDK_PATH).toBe("${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux")
   const liveSmoke = programSmokeSteps.find((step) => step.run === "bun run smoke:programs")
   expect(liveSmoke).toBeDefined()
+  const companions = "bun tools/wafflify-companions.ts programs"
+  const companionStep = programSmokeSteps.findIndex((step) => step.run === companions)
   const sdkTests = programSmokeSteps.find((step) => step.run === "bun run test:program-sdk")
   expect(sdkTests).toBeDefined()
   const cli = programSmokeSteps.findIndex((step) => step.uses === "./.github/actions/wafflify-cli")
   expect(cli).toBeGreaterThan(0)
+  expect(companionStep).toBeGreaterThan(cli)
   expect(programSmokeSteps.indexOf(record(check))).toBeGreaterThan(cli)
   expect(programSmokeSteps.indexOf(record(sdkTests))).toBeGreaterThan(cli)
 
@@ -1775,11 +1781,18 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
   const coreToolTests = extractTestFiles(String(rootScripts["test:tools"]))
   expect(coreToolTests).toContain("tools/node-scripts.test.ts")
 
+  const simulatorStep = coreSteps.find((step) => step.run === "bun run test:sim")
+  expect(simulatorStep?.if).toBe("needs.artifacts.outputs.simulator == 'true'")
+  const simulatorTests = extractTestFiles(String(rootScripts["test:sim"]))
+
   const sdkStep = programSmokeSteps.find((step) => step.run === "bun run test:program-sdk")
   expect(sdkStep).toBeDefined()
   const programSdkTests = extractTestFiles(String(rootScripts["test:program-sdk"]))
   const wafflifyTests = extractStepTestFiles(wafflifySteps)
-  expect(wafflifyTests).toEqual(["tools/wafflify-wasm.test.ts"])
+  expect(wafflifyTests).toEqual([
+    "tools/wafflify-wasm.test.ts",
+    "tools/wafflify-companions.test.ts",
+  ])
 
   const rustSdkRuns = rustSdkSteps.map((step) => stringField(step.run)).join("\n")
   expect(rustSdkRuns).toContain("bun run test:rust-sdk")
@@ -1792,6 +1805,7 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
   const buckets: readonly [string, readonly string[]][] = [
     ["core:test:ci", coreCiImports],
     ["core:test:tools", coreToolTests],
+    ["core:test:sim", simulatorTests],
     ["program-smoke", programSdkTests],
     ["wafflify", wafflifyTests],
     ["rust-sdk:test:rust-sdk", RUST_SDK_SUITES],
@@ -1806,9 +1820,9 @@ test("tool and script test suites have disjoint, complete CI homes", () => {
       owners.set(file, bucket)
     }
   }
-  const trackedTests = ["tools", "scripts"].flatMap((dir) =>
-    Array.from(new Glob(`${dir}/**/*.test.ts`).scanSync({ cwd: repositoryRoot })),
-  )
+  const trackedTests = ["tools", "scripts"]
+    .flatMap((dir) => Array.from(new Glob(`${dir}/**/*.test.ts`).scanSync({ cwd: repositoryRoot })))
+    .filter((file) => !file.includes("/node_modules/"))
   expect(Array.from(owners.keys()).toSorted()).toEqual(trackedTests.toSorted())
 })
 
@@ -1844,6 +1858,10 @@ test("wafflify checks both targets and compares the shared module with the nativ
     "packages/waffle/prepare.ts",
     "packages/waffle/tests/wafflify.test.ts",
     "tools/wafflify-wasm.test.ts",
+    "tools/wafflify-companion-check.ts",
+    "tools/wafflify-companions.ts",
+    "tools/wafflify-companions.test.ts",
+    "tools/wafflify-fork-fixture.ts",
     "tools/program-wafflify.ts",
     "crates/Cargo.toml",
     "crates/Cargo.lock",
@@ -1895,13 +1913,19 @@ test("wafflify checks both targets and compares the shared module with the nativ
     "cargo fmt --all -- --check",
     "cargo clippy --locked -p wafflify -p wafflify-cli --all-targets -- -D warnings",
     "cargo test --locked -p wafflify -p wafflify-cli",
-    "cargo clippy --locked -p wafflify -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings",
+    "cargo test --locked -p wafflify --no-default-features --lib --test lazy",
+    "cargo clippy --locked -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings",
   ])
     expect(commands).toContain(command)
   expect(commands).not.toMatch(/cargo (?:rustc|build)\b/)
-  const parityCommand =
-    'WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts'
+  const tool = 'WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify"'
+  const parityCommand = `${tool} bun test tools/wafflify-wasm.test.ts tools/wafflify-companions.test.ts`
   expect(commands.indexOf(parityCommand)).toBeGreaterThan(commands.indexOf("cargo test"))
+  // The crate's tests record the programs, and the page's module builds their companions again.
+  const inputs = "wafflify-companion-inputs"
+  expect(record(cargoStep?.env).WAFFLIFY_COMPANION_INPUTS).toBe(`\${{ runner.temp }}/${inputs}`)
+  const companions = `${tool} bun tools/wafflify-companions.ts tests "$RUNNER_TEMP/${inputs}"`
+  expect(commands.indexOf(companions)).toBeGreaterThan(commands.indexOf("cargo test"))
   // The runtime consumers do not build Wafflify Wasm.
   for (const [label, steps] of [
     ["core", coreSteps],
@@ -2175,6 +2199,26 @@ test("browser suite steps keep their scratch under the runner's temp directory",
   expect(reads("bun run \\\n  test:browser")).toEqual(["STORAGE_SCRATCH_ROOT"])
   expect(reads("bun test:browser")).toEqual(["STORAGE_SCRATCH_ROOT"])
   expect(reads("bun install --frozen-lockfile && bun test tests/vfs.test.ts")).toEqual([])
+})
+
+test("the simulator runs in the Core job when it, or code it runs, changes", () => {
+  for (const path of [
+    "tools/waffle-sim/world.ts",
+    "tools/waffle-sim/bun.lock",
+    "packages/waffle/tests/sim/main.ts",
+    "packages/waffle/tests/sim/diskfs/oracle/checker.ts",
+    "packages/waffle/vfs/diskfs/engine.ts",
+    "packages/waffle/testing/memory-disks.ts",
+    "package.json",
+    ".github/workflows/ci.yml",
+  ])
+    expect(selected("simulator", path), path).toBe(true)
+  for (const path of ["README.md", "docs/storage.md", "site/package.json", "tools/tar-gz.ts"])
+    expect(selected("simulator", path), path).toBe(false)
+  expect(runCentralSelect({}).simulator).toBe("false")
+  expect(runCentralSelect({ P_SIMULATOR: "true" }).simulator).toBe("true")
+  expect(runCentralSelect({ P_SIMULATOR: "" }).simulator).toBe("true")
+  expect(record(sharedArtifacts.outputs).simulator).toBe("${{ steps.select.outputs.simulator }}")
 })
 
 test("every path filter is read by the CI selection", () => {

@@ -91,11 +91,15 @@ itself, unless its `signal` aborted meanwhile.
 slots before modifying the catalog: a newer schema fails with `UNSUPPORTED_FORMAT` before anything
 changes. For an active or deleting workspace, empty or malformed `meta` bytes fail closed with
 `CORRUPT_DISK` without modifying the catalog or deleting storage; only abandoned `draft` cleanup
-permits missing, zero, or torn `meta`. A `meta` handle that a closed page's worker still holds
-fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after the 20-second handoff budget, again before anything
-changes. Once authorized across both catalog slots, `remove` closes
-`meta`, deletes the volume's OPFS directory recursively, and records the
-terminal `deleted` tombstone in both slots.
+permits missing, zero, or torn `meta`. A workspace whose OPFS directory does not exist at all has
+nothing to protect, so `remove` only records its removal. If that is interrupted and a directory of
+that name appears, the next attempt deletes it only after the same check of its `meta`. A `meta`
+handle that a closed page's worker still holds fails `remove` with `STORAGE_HANDOFF_TIMEOUT` after
+the 20-second handoff budget, again before anything changes. Once authorized across both catalog
+slots, `remove` closes `meta`, deletes the volume's OPFS directory recursively, and records the
+terminal `deleted` tombstone in both slots. Once the first of them is written, the directory is never
+deleted again: if one of that name comes back, it stays and takes up space, and no later call or sweep
+removes it.
 
 ## A first start that stops
 
@@ -140,8 +144,8 @@ failure (`EIO`) or denied storage (`STORAGE_UNAVAILABLE`) propagates and nothing
 newer build's volume fails `UNSUPPORTED_FORMAT` and is never deleted. A volume that opens fails
 `EINVAL`; like any boot, the open first finishes the volume's crash recovery. A catalog id fails
 `EINVAL`: catalog workspaces are removed with `remove`, which never deletes a corrupt volume. A
-name with no volume resolves without doing anything. If the site's data is cleared while it runs, it
-fails with `OWNER_LOST` unless it finds the volume already gone: reload the page.
+name with no volume resolves without doing anything. Before each attempt to delete, it checks the
+OPFS root: if the root has changed, the call fails with `OWNER_LOST`, and the page needs a reload.
 `createWorkspacesApi` without OPFS fails `ENOTSUP`.
 
 ## Dispose a runtime
@@ -584,9 +588,10 @@ for another handle. The open stops if `meta` disappears. Before retrying a remov
 and `eraseCorrupt` look up the directory from a fresh OPFS root. A missing volume counts as removed.
 Pages from before and after such a clear do not see each other's Web Locks, so a new page can make a
 volume while an old one erases a damaged volume of the same name. `eraseCorrupt` therefore notes the
-OPFS root before it opens the volume and compares it before every attempt to delete. If the site has
-another root by then, it deletes nothing and fails with `OWNER_LOST`. If a catalog slot disappears
-while a writer waits for it, the write fails with `OWNER_LOST`.
+OPFS root before it takes the workspace lock, and compares it at every catalog read and before every
+attempt to delete. If the site has another root by then, it deletes nothing and fails with
+`OWNER_LOST`. If a catalog slot disappears while a writer waits for it, the write fails with
+`OWNER_LOST`.
 
 In Chromium 159 with a profile on disk, even a listing through a pre-clear root or closing an old
 sync handle can delete files saved **after** the clear. A clear can overtake an operation already
@@ -616,9 +621,10 @@ whether another owner holds the workspace's lock right now, such as a runtime in
 page's own runtime. Sessions and exports the same workspaces API object holds do not count. Waffle
 reads this with `navigator.locks.query()`, and in Chromium a query evicts every page of the origin
 that holds a Web Lock from the back/forward cache. That is why a plain `list()` or `inspect()` never
-touches Web Locks, and an empty catalog or a missing id never queries even when asked. A denied
-query fails with `EACCES`, any other failure with `EIO`. The answer is a snapshot for display: the
-owner may let go a moment later, and `open()` with its `EBUSY` decides who owns the workspace.
+queries them, and an empty catalog or a missing id never queries even when asked. A plain read takes
+the catalog's own lock only when the catalog looks damaged, to read it once more. A denied query
+fails with `EACCES`, any other failure with `EIO`. The answer is a snapshot for display: the owner
+may let go a moment later, and `open()` with its `EBUSY` decides who owns the workspace.
 
 ## App metadata
 

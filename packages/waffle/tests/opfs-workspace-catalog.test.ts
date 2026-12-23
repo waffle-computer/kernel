@@ -68,13 +68,13 @@ class FaultingOpfsCatalog implements OpfsCatalogStorage {
     ]
   }
 
-  async withCatalogLock<T>(body: () => Promise<T>): Promise<T> {
+  async withCatalogLock<T>(body: (assertHeld: () => void) => Promise<T>): Promise<T> {
     if (this.locked) {
       await new Promise<void>((resolve) => this.waiters.push(resolve))
     }
     this.locked = true
     try {
-      return await body()
+      return await body(() => {})
     } finally {
       const next = this.waiters.shift()
       if (next) next()

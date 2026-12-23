@@ -156,6 +156,7 @@ jobs:
       need_browser_wasi_sdk: ${{ steps.select.outputs.need_browser_wasi_sdk }}
       program_sdk: ${{ steps.select.outputs.program_sdk }}
       site: ${{ steps.select.outputs.site }}
+      simulator: ${{ steps.select.outputs.simulator }}
       runtime_archive: ${{ steps.pack.outputs.archive }}
     steps:
       - uses: actions/checkout@v4
@@ -170,6 +171,14 @@ jobs:
           base: ${{ needs.classify.outputs.push_base || github.sha }}
           ref: ${{ github.sha }}
           filters: |
+            simulator:
+              - "tools/waffle-sim/**"
+              - "packages/waffle/tests/sim/**"
+              - "packages/waffle/{core,memory,proc,testing,vfs}/**"
+              - "package.json"
+              - "bun.lock"
+              - ".github/workflows/ci.yml"
+              - ".github/workflows/ci-main.yml"
             relay:
               - "tools/wayland-sdk/**"
               - "tools/rust-sdk/**"
@@ -319,13 +328,13 @@ jobs:
               - "packages/waffle/{adapter,browser,cmake,core,group,interrupt,link,memory,proc,programs,runtime,vfs}/**"
               - "packages/waffle/scripts/{wasi-libc.json,build-wasi-libc.sh,owned-command.ts,build-wafflify.ts,pack-runtime.ts,runtime-archive.ts}"
               - "packages/waffle/scripts/packed-source/**"
-              - "packages/waffle/tests/{continuation-fork-probes,fixtures/preview1-runtime,threads-guest-module}.ts"
+              - "packages/waffle/tests/{continuation-fork-probes,fixtures/n1-wasm-programs,fixtures/preview1-runtime,threads-guest-module}.ts"
               - "packages/waffle/tooling/{ci-paths.test,host-interface,program-tools-package,libc/program-sdk-smoke,fixtures/program-sdk-consumer}.ts"
               - "packages/waffle/tooling/program/**"
               - "tools/ci-*.ts"
               - "tools/fixtures/{stock-locks,stock-process,threaded-fork-roots,threaded-generator}.c"
               - "tools/tsconfig.kernel-tools.json"
-              - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
+              - "tools/{cargo-about,runtime-source,stage-wafflify-release,tar-gz,wafflify-companion-check,wafflify-companions,wafflify-fork-fixture,wafflify-threaded-fixture,wasi-artifact-fixture,wasi-libc-install,wasi-sjlj-flags-fixture,wasm-format,wasm-function-imports}.ts"
               - "tools/program-{build-tools,derivation,derivation-fixture,derivation.test,fork-*,inline-fixture,name-section.test,optimize,optimize.test,preparation,release-smoke,release-smoke.test,symbols,symbols-fixture,wafflify,wafflify.test,wasi-*}.ts"
               - "tools/waffle-process.cfg"
               - "tools/wasi-cxx-sysroot-outputs.txt"
@@ -358,7 +367,6 @@ jobs:
               - "docs/unix-sockets.md"
               - "docs/vfs.md"
               - "packages/waffle-relay/package.json"
-              - "packages/waffle/programs/index.ts"
               - "packages/waffle/scripts/owned-command.ts"
             browser:
               - ".github/workflows/ci.yml"
@@ -629,7 +637,7 @@ jobs:
               - "packages/waffle/memory/wafflify-limits.ts"
               - "packages/waffle/memory/wafflify.ts"
               - "packages/waffle/tests/wafflify.test.ts"
-              - "tools/wafflify-wasm.test.ts"
+              - "tools/wafflify-{wasm.test,companion-check,companions,companions.test,fork-fixture}.ts"
               - "tools/program-wafflify.ts"
               - "packages/waffle/tests/fixtures/n1-wasm-programs.ts"
               - "packages/waffle/tests/fixtures/wasi-cat.ts"
@@ -662,6 +670,7 @@ jobs:
           P_NODE_HOST: ${{ steps.paths.outputs.node_host }}
           P_PROGRAM_SDK: ${{ steps.paths.outputs.program_sdk }}
           P_SITE: ${{ steps.paths.outputs.site }}
+          P_SIMULATOR: ${{ steps.paths.outputs.simulator }}
         run: |
           set -euo pipefail
           fallback=false
@@ -681,6 +690,7 @@ jobs:
           need_browser_wasi_sdk=$libc_or_browser
           program_sdk=$(pick "$P_PROGRAM_SDK")
           site=$(pick "$P_SITE")
+          simulator=$(pick "$P_SIMULATOR")
           {
             echo "selection_valid=true"
             echo "relay=$relay"
@@ -693,6 +703,7 @@ jobs:
             echo "need_browser_wasi_sdk=$need_browser_wasi_sdk"
             echo "program_sdk=$program_sdk"
             echo "site=$site"
+            echo "simulator=$simulator"
           } | tee -a "$GITHUB_OUTPUT"
       - name: Identify Wafflify Wasm inputs
         id: wafflify-key
@@ -1006,6 +1017,9 @@ jobs:
             )
           fi
           bun packages/waffle/tooling/test-stall/reporter.ts "${args[@]}" && bun run test:ci
+      - name: Simulate storage crashes from fixed seeds
+        if: needs.artifacts.outputs.simulator == 'true'
+        run: bun run test:sim
       - name: Type-check and test kernel tools and release scripts
         run: |
           bun run check:tools
@@ -1171,6 +1185,8 @@ jobs:
         run: bun packages/waffle/tooling/libc/program-sdk-smoke.ts --with-c-build
       - name: Run SHA-256-pinned live program release smoke
         run: bun run smoke:programs
+      - name: Check companions of the released shells and git built by the shared page module
+        run: bun tools/wafflify-companions.ts programs
       - uses: ./.github/actions/save-release-downloads
         if: success() && env.CI_RELEASE_CACHE_INITIAL != ''
 
@@ -1890,14 +1906,21 @@ jobs:
       # cargo test builds the native CLI used below. Shared CI artifacts built the Wasm module.
       - name: Format, lint and test wafflify natively and for wasm32-unknown-unknown
         working-directory: crates
+        env:
+          WAFFLIFY_COMPANION_INPUTS: ${{ runner.temp }}/wafflify-companion-inputs
         run: |
+          mkdir "$WAFFLIFY_COMPANION_INPUTS"
           cargo fmt --all -- --check
           cargo clippy --locked -p wafflify -p wafflify-cli --all-targets -- -D warnings
           cargo test --locked -p wafflify -p wafflify-cli
-          cargo clippy --locked -p wafflify -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings
+          cargo test --locked -p wafflify --no-default-features --lib --test lazy
+          cargo clippy --locked -p wafflify-wasm --target wasm32-unknown-unknown -- -D warnings
           cargo clippy --locked -p wafflify-wasm --features prepare --target wasm32-unknown-unknown -- -D warnings
-      - name: Compare the shared Wafflify module with the tested native CLI
-        run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts
+      - name: Compare the shared Wafflify module with the tested native CLI and test the companion check
+        run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun test tools/wafflify-wasm.test.ts tools/wafflify-companions.test.ts
+      # A page's module leaves the check of a companion to the browser.
+      - name: Check companions of the tests' programs built by the shared page module
+        run: WAFFLIFY_EXECUTABLE="$PWD/crates/target/debug/wafflify" bun tools/wafflify-companions.ts tests "$RUNNER_TEMP/wafflify-companion-inputs"
       - name: Verify the static Wafflify release archive
         run: |
           out=$(mktemp -d "$RUNNER_TEMP/wafflify-assets-XXXXXX")
@@ -1954,6 +1977,7 @@ jobs:
           NEED_BROWSER_WASI_SDK: ${{ needs.artifacts.outputs.need_browser_wasi_sdk }}
           PROGRAM_SDK: ${{ needs.artifacts.outputs.program_sdk }}
           SITE_SELECTED: ${{ needs.artifacts.outputs.site }}
+          SIMULATOR: ${{ needs.artifacts.outputs.simulator }}
           RUNTIME_ARCHIVE: ${{ needs.artifacts.outputs.runtime_archive }}
           CORE: ${{ needs.core.result }}
           PROGRAM_SMOKE: ${{ needs.program-smoke.result }}
@@ -2008,7 +2032,7 @@ jobs:
           }
           for flag in \
             RELAY RELAY_SERVER_SELECTED WAFFLIFY_SELECTED BROWSER_SELECTED LIBC NODE_HOST \
-            LIBC_OR_BROWSER NEED_BROWSER_WASI_SDK PROGRAM_SDK SITE_SELECTED; do
+            LIBC_OR_BROWSER NEED_BROWSER_WASI_SDK PROGRAM_SDK SITE_SELECTED SIMULATOR; do
             require_bool "$flag"
           done
           any() { for v in "$@"; do [[ "$v" == true ]] && { echo true; return; }; done; echo false; }

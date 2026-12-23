@@ -1,0 +1,205 @@
+import { ActorKilledError, fc, TICKS_PER_MS, type Actor, type World } from "../simulator.ts"
+import { DiskWitness, type CrashReport } from "./checked-steps.ts"
+import { CheckDepth } from "./oracle/checker.ts"
+import { DiskStepKind, FAULTS_OF_STEP, type DiskStep, type DiskSteps } from "./oracle/disk-steps.ts"
+import type { Violation } from "./oracle/properties.ts"
+import type { SurvivingWrites } from "./oracle/step-disk.ts"
+import type { CrashedDisk, DiskSetup } from "./simulated-disk.ts"
+import type { SweepSetup } from "./sweep/answer-sweep.ts"
+
+/** Checks a campaign has to have made. Each covers many promises, and a failure names the one. */
+export const DiskCheck = {
+  CRASH_IMAGE: "disk.crash-image",
+  RECOVERY: "disk.recovery",
+  LIVE_VOLUME: "disk.live-volume",
+} as const
+
+/** Rare states that every suite with a disk reaches. */
+export const DISK_WITNESSES: readonly string[] = [
+  DiskWitness.CHANGED_DURING_COMMIT,
+  DiskWitness.FLUSHED_UNDER_OLD_ROOT,
+]
+
+/** How long a message, a request to the disk or its reply may take. */
+export const DELAYS = [0, 1, 30].map((ms) => ms * TICKS_PER_MS)
+
+/** One in this many requests of a kind that a seed lets fail does. */
+const FAULT_ODDS = 15
+/** The same for a root after the first. There are far fewer of them than of blocks. */
+const ROOT_FAULT_ODDS = 3
+
+/** One in this many commands is followed by a sync. */
+const SYNC_ODDS = 4
+
+const MAX_COMMANDS = 24
+const MAX_NUMBERS = 8
+
+export interface Command {
+  /** Decide what is asked. Each command has its own, so leaving one out never changes another. */
+  readonly numbers: readonly number[]
+  /** Wait for everything under way before this one starts. */
+  readonly waits: boolean
+}
+
+export interface Life {
+  readonly commands: readonly Command[]
+  /** The disk request at which this life ends, unless its commands end first. */
+  readonly crashAt: number
+}
+
+const command: fc.Arbitrary<Command> = fc.record({
+  numbers: fc.array(fc.nat({ max: 999 }), { maxLength: MAX_NUMBERS, size: "max" }),
+  waits: fc.boolean(),
+})
+
+const life: fc.Arbitrary<Life> = fc.record({
+  commands: fc.array(command, { maxLength: MAX_COMMANDS, size: "max" }),
+  crashAt: fc.nat({ max: 400 }),
+})
+
+/** A few mounts of one disk, each ended by a crash. */
+export const lives: fc.Arbitrary<readonly Life[]> = fc.array(life, { minLength: 1, maxLength: 3 })
+
+export function reportViolations(world: World, violations: readonly Violation[]): void {
+  for (const { property, phase, detail } of violations) {
+    world.always(property, false, phase, detail)
+  }
+}
+
+/** What the actor that holds a disk exports. */
+interface DiskHolder {
+  crashDisk(survives: SurvivingWrites): Promise<CrashedDisk | undefined>
+}
+
+interface DiskLifeOptions {
+  readonly maxBlocks?: bigint
+  /** Undefined for a disk that neither fails nor crashes. */
+  readonly crashAt: number | undefined
+  /** Whoever else dies in the same crash, such as the page of a tab. */
+  readonly others?: readonly Actor[]
+  readonly sweep?: SweepSetup | undefined
+  /** Whether an earlier run already checked everything that this one has done until now. */
+  readonly isRepeating?: () => boolean
+}
+
+function chooseFault(world: World, step: DiskStep) {
+  const { kind } = step
+  const isLaterRoot = step.kind === DiskStepKind.PUBLISH && step.commitSequence > 1n
+  const odds = isLaterRoot ? ROOT_FAULT_ODDS : FAULT_ODDS
+  if (!world.buggify(`disk ${kind}`, odds)) return undefined
+  const kinds = FAULTS_OF_STEP[kind]
+  return kinds[world.pick(`fault ${kind}`, kinds.length)]
+}
+
+/** The disk of one incarnation of its holder, from the first request to the crash. */
+export class DiskLife<Program extends DiskHolder> {
+  private readonly crashed = Promise.withResolvers<CrashedDisk | undefined>()
+  private readonly survives: SurvivingWrites
+  private requests = 0
+
+  constructor(
+    private readonly world: World,
+    private readonly holder: Actor<Program>,
+    private readonly options: DiskLifeOptions,
+  ) {
+    this.survives = () => world.pick("survivor", 2) === 1
+  }
+
+  setup(left: CrashedDisk | undefined): DiskSetup {
+    const { maxBlocks, sweep } = this.options
+    return { steps: this.steps(), crashes: this.crashReport(), maxBlocks, left, sweep }
+  }
+
+  /** Run `work`, then crash. A crash in the middle of it ends the work without an answer. */
+  async liveUntilCrash(work: Promise<void>): Promise<CrashedDisk | undefined> {
+    await work.catch((error: unknown) => {
+      if (!(error instanceof ActorKilledError)) throw error
+    })
+    this.scheduleCrash()
+    return this.crashed.promise
+  }
+
+  /** The disk answers in order, but every request and every reply takes its own time. */
+  private steps(): DiskSteps {
+    const { world, options } = this
+    const isFaulty = options.crashAt !== undefined
+    return {
+      before: (step) => {
+        this.requests += 1
+        if (this.requests === options.crashAt) this.scheduleCrash()
+        return this.later("disk", step, isFaulty ? chooseFault(world, step) : undefined)
+      },
+      reply: (step) => this.later("disk reply", step, undefined),
+    }
+  }
+
+  private later<T>(kind: string, detail: DiskStep, value: T): Promise<T> {
+    const { world, holder } = this
+    const queue = `${kind} of ${holder.name}`
+    return new Promise((resolve) => {
+      holder.post({ kind, queue, detail, delay: world.transit(), run: () => resolve(value) })
+    })
+  }
+
+  private scheduleCrash(): void {
+    this.world.schedule("crash", 0, () => {
+      if (!this.holder.alive) return
+      this.crashed.resolve(this.holder.program.crashDisk(this.survives))
+      for (const actor of [this.holder as Actor].concat(this.options.others ?? [])) {
+        this.world.kill(actor)
+      }
+    })
+  }
+
+  private crashReport(): CrashReport {
+    const { world, holder, survives, options } = this
+    return {
+      survives,
+      isRepeating: options.isRepeating,
+      // The page may hear of a promise first, but only the holder can mount a copy of its disk.
+      later: (check) =>
+        new Promise((resolve) => {
+          const queue = `checks of ${holder.name}`
+          holder.post({ kind: "check", queue, run: () => resolve(check()) })
+        }),
+      checked: (at, depth, { violations, next }) => {
+        const claim = next?.durabilityClaim()
+        world.note({ crash: at, depth, commit: claim?.commit, change: claim?.throughMutation })
+        reportViolations(world, violations)
+        const check = depth === CheckDepth.RECOVER ? DiskCheck.RECOVERY : DiskCheck.CRASH_IMAGE
+        world.always(check, true, "")
+      },
+      reached: (state) => world.sometimes(state),
+    }
+  }
+}
+
+interface Work {
+  change(numbers: readonly number[]): Promise<unknown>
+  /** Save everything changed so far. */
+  sync(): Promise<unknown>
+}
+
+/**
+ * Start `commands` in order, letting them overlap unless one waits for those before it. Some are
+ * followed by a sync, which overlaps with the commands after it.
+ */
+export async function runCommands(
+  world: World,
+  commands: readonly Command[],
+  { change, sync }: Work,
+): Promise<void> {
+  const run = async (numbers: readonly number[]): Promise<void> => {
+    await change(numbers)
+    if (world.pick("sync after change", SYNC_ODDS) === 1) await sync()
+  }
+  let underWay: Promise<unknown>[] = []
+  for (const { numbers, waits } of commands) {
+    if (waits) {
+      await Promise.all(underWay)
+      underWay = []
+    }
+    underWay.push(run(numbers))
+  }
+  await Promise.all(underWay)
+}

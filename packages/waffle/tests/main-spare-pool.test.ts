@@ -90,6 +90,26 @@ test("isBuiltinPreview1Source requires strict identity against the built-in Prev
   )
 })
 
+test("no spare starts until every waiting launch has tried again", () => {
+  const { pool, created, installWorkers } = createPoolFixture()
+  const restore = installWorkers()
+  try {
+    const first = pool.holdFills()
+    const second = pool.holdFills()
+    pool.fillMain(builtinPreview1())
+    first()
+    // A second release of the same hold does not count for the other launch.
+    first()
+    expect(created).toHaveLength(0)
+    second()
+    expect(created).toHaveLength(1)
+    expect(pool.holdsFills).toBe(false)
+  } finally {
+    pool.dispose()
+    restore()
+  }
+})
+
 test("a clean spare selects no process modules, and an image's preload selects private ones", () => {
   const imageMessages: unknown[] = []
   const loadedModes: boolean[] = []
@@ -501,6 +521,66 @@ test("failed main spare terminate() suppresses refill and surfaces at pool.settl
     expect(errors.length).toBeGreaterThanOrEqual(2)
   } finally {
     for (const worker of created) worker.completePhysicalExit()
+    restore()
+  }
+})
+
+test("a request for a Worker slot stops the main spare, then the thread spare, and waits for neither", async () => {
+  const { created, pool, installWorkers } = createPoolFixture()
+  const threads = new ThreadWorkerPool(() => {}, { running: 0, workerLeaving() {} })
+  const leaveThreads = threads.join(() => true)
+  pool.threads = threads
+  const restore = installWorkers()
+  try {
+    pool.fillMain(builtinPreview1())
+    threads.fill("https://example.test/thread.js", {} as SharedGuestImages)
+    await flushMicrotasks()
+    const terminated = () => created.map((worker) => worker.terminated)
+    expect(terminated()).toEqual([false, false])
+    pool.stopOneIdle()
+    expect(terminated()).toEqual([true, false])
+    // The main spare has not exited, and the next request still reaches the thread spare.
+    pool.stopOneIdle()
+    expect(terminated()).toEqual([true, true])
+  } finally {
+    for (const worker of created) worker.completePhysicalExit()
+    void leaveThreads()
+    pool.dispose()
+    restore()
+  }
+})
+
+test("a request for a Worker slot tries again to stop spares that could not be stopped", async () => {
+  const { locks, created, pool, installWorkers } = createPoolFixture()
+  const threads = new ThreadWorkerPool(() => {}, { running: 0, workerLeaving() {} })
+  const leaveThreads = threads.join(() => true)
+  pool.threads = threads
+  let refuses = true
+  const restore = installWorkers(
+    (id) =>
+      new ControlledSpareWorker({
+        locks,
+        clientId: id,
+        onTerminate: () => {
+          if (refuses) throw new Error("terminate refused")
+        },
+      }),
+  )
+  try {
+    pool.fillMain(builtinPreview1())
+    threads.fill("https://example.test/thread.js", {} as SharedGuestImages)
+    await flushMicrotasks()
+    pool.stopOneIdle()
+    pool.stopOneIdle()
+    await flushMicrotasks()
+    expect(created.map((worker) => worker.terminated)).toEqual([false, false])
+    refuses = false
+    pool.stopOneIdle()
+    expect(created.map((worker) => worker.terminated)).toEqual([true, true])
+  } finally {
+    for (const worker of created) worker.completePhysicalExit()
+    void leaveThreads()
+    pool.dispose()
     restore()
   }
 })

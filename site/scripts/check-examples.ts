@@ -7,7 +7,6 @@ import { join, resolve } from "node:path"
 export async function checkExamples(sources: readonly string[]): Promise<void> {
   const root = resolve(import.meta.dir, "../..")
   const runtime = join(root, "packages/waffle")
-  const baseFixture = join(import.meta.dir, "base-package-fixture.ts")
   const temp = await mkdtemp(join(runtime, ".examples-"))
   try {
     const files = sources.map((_, index) => join(temp, `example-${index}.ts`))
@@ -25,11 +24,8 @@ export async function checkExamples(sources: readonly string[]): Promise<void> {
         resolveJsonModule: true,
         noEmit: true,
         skipLibCheck: true,
-        paths: {
-          "@waffle-os/base": [baseFixture],
-        },
       },
-      files: files.concat(baseFixture),
+      files,
       include: [],
     }
     await writeFile(join(temp, "tsconfig.json"), JSON.stringify(config))

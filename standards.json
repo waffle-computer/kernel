@@ -270,17 +270,22 @@
     // mount namespace test runs the system's `unshare` and skips where it cannot.
     "ignoreBinaries": ["mount", "standards", "umount", "unshare"],
     "workspaces": {
-      // The browser models that unit tests share with the simulator. The root's other tools are not
-      // checked for unused code, so what only they use is listed here.
-      ".": {
-        "entry": [],
-        "project": ["tools/waffle-sim/origin/**/*.ts"],
-        "ignoreDependencies": ["ajv", "oxc-parser"],
-        "ignoreBinaries": ["cmake", "flock", "readelf", "sha256sum"]
+      "tools/waffle-sim": {
+        "entry": [
+          "tests/*.test.ts",
+          // Started by path: the workers' programs, and three programs the build has to refuse.
+          "tests/suites/{main,bad-exit}.ts",
+          "tests/programs/{dynamic-import,host-import,unlisted-global}.ts"
+        ],
+        "project": ["**/*.ts"]
       },
       "packages/waffle": {
         "entry": [
           "**/*.test.ts",
+          // The simulator's suites, and the programs they build by path.
+          "tests/sim/{main,suites.sim}.ts",
+          "tests/sim/diskfs/{volume,kernel,page}-program.ts",
+          "tests/sim/diskfs/sweep/main.ts",
           // vite.ts builds it by path when an app inlines the program Worker.
           "browser/worker/inline-preview1-worker.ts",
           // Browser scenario pages and their runners, Workers and pages bundled or started by path.

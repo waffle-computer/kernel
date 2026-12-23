@@ -2,6 +2,8 @@
 
 Choose the programs your page installs. The collection lists registrations. Executable files can also run directly. Waffle never searches a remote catalog or creates an interpreter to satisfy a missing command.
 
+The program packages on npm [don't run on the current runtime](../status.md). Until newer ones are published, define a package from a program release, as the [quickstart](../getting-started.md) does.
+
 ```ts
 import { createRuntime } from "@waffle-os/runtime";
 import { coreutils } from "@waffle-os/coreutils";
