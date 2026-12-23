@@ -23,6 +23,8 @@ export type Verdict = (typeof Verdict)[keyof typeof Verdict]
 const LIKELY = 1.3
 /** A large difference doesn't have to be known as well as a small one. */
 const PART_OF_DIFFERENCE = 1 / 2
+/** Then come new browsers. Firefox keeps the code of old pages for a while, and has no room for more after some 80. */
+const ROUNDS_OF_BROWSER = 40
 /** Fewer rounds often look alike by accident, and then seem to be known well. */
 const FEWEST_ROUNDS = 12
 /** Of the logarithm. A difference by more than half is no accident, also after a few rounds. */
@@ -115,6 +117,8 @@ function verdictOf(mean: number, sure: number): Verdict {
 }
 
 export type Pair<T> = readonly [before: T, after: T]
+/** The same two sides in each of two browsers. */
+export type Browsers = Pair<Pair<Visitor>>
 /** What one round has measured, by the name of the row. */
 export type Round = ReadonlyMap<string, Pair<readonly Sample[]>>
 /** How often a page runs each row that wants a warm one. */
@@ -124,8 +128,7 @@ const NEW_PAGES = 3
 
 /** A row that is known well enough is left out of the rounds that follow. Who is faster has no part in that. */
 export async function compare(
-  /** The same two sides in each of the two browsers. */
-  browsers: Pair<Pair<Visitor>>,
+  openBrowsers: () => Promise<Browsers>,
   rows: readonly Row[],
   aim: Aim,
   passes: number,
@@ -136,7 +139,12 @@ export async function compare(
   const started = performance.now()
   const end = started + aim.minutes * MINUTE_MS
   let open = all
+  let browsers = await openBrowsers()
   for (let count = 0; open.length > 0 && performance.now() < end; count++) {
+    if (count > 0 && count % ROUNDS_OF_BROWSER === 0) {
+      await close(browsers)
+      browsers = await openBrowsers()
+    }
     const first = count % 2
     const pair = [browsers[first]![0], browsers[1 - first]![1]] as const
     const wanted = wantedIn(count, open)
@@ -150,6 +158,7 @@ export async function compare(
     loads.push(loadavg()[0]!)
     open = open.filter((series) => !series.isDone(aim.share))
   }
+  await close(browsers)
   return {
     rows: all.map((series) => series.result()),
     unknown: open
@@ -158,6 +167,9 @@ export async function compare(
     seconds: (performance.now() - started) / 1000,
     loads: [Math.min(...loads), Math.max(...loads)],
   }
+}
+async function close(browsers: Browsers): Promise<void> {
+  for (const [visitor] of browsers) await visitor.close()
 }
 /** Rounds with all rows, and between them some with those of a new page only. */
 function wantedIn(count: number, open: readonly RowSeries[]): readonly RowSeries[] {

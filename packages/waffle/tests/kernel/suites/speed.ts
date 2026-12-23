@@ -5,7 +5,14 @@ import { When } from "../runner/names.ts"
 import { siteOf } from "../runner/sites.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
-import { type Pair, type Round, compare, Passes, Verdict } from "../speed/comparison.ts"
+import {
+  type Browsers,
+  type Pair,
+  type Round,
+  compare,
+  Passes,
+  Verdict,
+} from "../speed/comparison.ts"
 import { type Request, requestFrom } from "../speed/request.ts"
 import { GUESTS, ROWS } from "../speed/rows.ts"
 import { buildSide, isToday, type Side } from "../speed/sides.ts"
@@ -51,9 +58,11 @@ async function compareSides(
     if (raw) appendFileSync(raw, `${JSON.stringify(Object.fromEntries(round))}\n`)
   }
   const passes = sides.some(isToday) ? Passes.WithToday : Passes.Usual
-  const browsers = [await openBoth(run, sides, 0), await openBoth(run, sides, 1)] as const
-  const comparison = await compare(browsers, rows, aim, passes, report)
-  for (const [visitor] of browsers) await visitor.close()
+  const open = async (): Promise<Browsers> => [
+    await openBoth(run, sides, 0),
+    await openBoth(run, sides, 1),
+  ]
+  const comparison = await compare(open, rows, aim, passes, report)
   run.note(tableOf(comparison, sides, run))
   const slower = comparison.rows.filter(({ verdict }) => verdict === Verdict.Slower)
   return slower.length === 0 ? undefined : slower.map(({ row }) => `slower: ${row.name}`).join("\n")
