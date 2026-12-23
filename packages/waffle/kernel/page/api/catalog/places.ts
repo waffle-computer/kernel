@@ -16,19 +16,26 @@ interface Found {
   /** 0, or why there is nothing. */
   readonly errno: number
   readonly row: number
+  /** Its own number. A new file can have the row of one that has just gone. */
+  readonly ino: number
   /** The page made it for a program, and nobody has written to it since. */
   readonly isOurs: boolean
   /** What its contents are to come from. Nothing when they are there. */
   readonly source: Int32Array | undefined
 }
 type Change = (found: Found) => number
+/** What this needs of the store. */
+export type PlaceFiles = Pick<
+  Files,
+  "actFor" | "imageFile" | "isImageFile" | "makeDirs" | "patient" | "stat" | "unlink"
+>
 const NOTHING = 0
 
 export class Places {
   /** The programs of the system are the page's own files too, but no package may take their names. */
   private readonly taken: ReadonlySet<string>
   constructor(
-    private readonly files: Files,
+    private readonly files: PlaceFiles,
     image: SystemImage,
   ) {
     this.taken = new Set(image.entries.flatMap(({ paths }) => paths))
@@ -57,8 +64,10 @@ export class Places {
     )
     const after = await this.at(path)
     // A program may have removed it between the two steps, and then the page has just made a new one.
-    if (isAwaiting(after, to) && after.row !== before.row) await this.leave(path)
-    return isAwaiting(after, to) && after.row === before.row ? after.row : undefined
+    if (!isAwaiting(after, to)) return undefined
+    if (after.ino === before.ino) return after.row
+    await this.leave(path)
+    return undefined
   }
   /** Whether the page has made this file, and nobody has changed it since. */
   async isOurs(path: string): Promise<boolean> {
@@ -85,15 +94,16 @@ export class Places {
   private async at(path: string, change: Change = () => NOTHING): Promise<Found> {
     const { files } = this
     const stat = newStat()
-    let found: Found = { errno: 0, row: 0, isOurs: false, source: undefined }
+    let found: Found = { errno: 0, row: 0, ino: 0, isOurs: false, source: undefined }
     await this.act(path, () => {
       const errno = files.stat(ROOT_INO, path, false, stat)
       if (errno < 0 && errno !== -Errno.NOENT) return errno
-      const { row, type, aux } = stat
+      const { row, ino, type, aux } = stat
       const isPending = errno === 0 && type === FileType.FILE && aux !== 0
       found = {
         errno,
         row,
+        ino,
         isOurs: errno === 0 && files.isImageFile(path),
         source: isPending ? stat.source.slice() : undefined,
       }

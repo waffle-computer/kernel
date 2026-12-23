@@ -170,14 +170,15 @@ test("what an earlier page has left is taken over with its mode, and stays witho
   const left = new Int32Array(8).fill(7)
   for (const dir of ["/usr/bin", "/bin"]) await files.patient(() => files.makeDirs(dir))
   await files.patient(() => files.imageFile("/bin/tool", left, 123))
-  await files.patient(() => (files.actFor(0, 0), files.chmod(1, "/bin/tool", 0o700)))
+  await files.patient(() => (files.actFor(0, 0), files.chmod(1, "/bin/tool", 0o711)))
   const tool = new Tool()
   const installation = await installPrograms(world.whole, [tool.pkg])
-  expect(await world.mode("/bin/tool")).toBe(0o700)
-  expect(await world.exit("/usr/bin/tool")).toMatchObject({ code: 0 })
+  expect(await world.mode("/bin/tool")).toBe(0o711)
+  // Both files have their contents now.
+  for (const path of TOOL_PATHS) expect(await world.exit(path)).toMatchObject({ code: 0 })
   await installation.dispose()
   expect(await world.mode("/usr/bin/tool")).toBeUndefined()
-  expect(await world.mode("/bin/tool")).toBe(0o700)
+  expect(await world.mode("/bin/tool")).toBe(0o711)
   expect((await world.exit("/bin/tool"))?.kind).toBe("start-failed")
 })
 test("a package keeps what it has until its running programs are over", async () => {
@@ -200,7 +201,10 @@ test("a removal waits for a load that goes on, and then nothing starts", async (
   const world = new World(toolBehaviours(tell))
   const gate = Promise.withResolvers<void>()
   const tool = new Tool({ gate: gate.promise })
-  const installation = await installPrograms(world.whole, [tool.pkg])
+  const heard: string[] = []
+  const installation = await installPrograms(world.whole, [tool.pkg], {
+    onLoad: (_, { kind }) => void heard.push(kind),
+  })
   const exit = world.exit("/bin/tool")
   await until(() => tool.loads > 0)
   const gone = installation.dispose()
@@ -210,6 +214,7 @@ test("a removal waits for a load that goes on, and then nothing starts", async (
   expect((await exit)?.kind).toBe("start-failed")
   await gone
   expect([tool.disposals, world.started.length]).toEqual([1, 0])
+  expect(heard).toEqual(["preparing"])
   expect(await world.mode("/usr/bin/tool")).toBeUndefined()
 })
 test("a signal stops an installation, and later its loads", async () => {
@@ -224,9 +229,11 @@ test("a signal stops an installation, and later its loads", async () => {
   expect(await half).toBeInstanceOf(Error)
   expect(await world.mode("/bin/a")).toBeUndefined()
   const later = new AbortController()
-  await installPrograms(world.whole, [new Tool().pkg], { signal: later.signal })
+  const tool = new Tool()
+  await installPrograms(world.whole, [tool.pkg], { signal: later.signal })
   later.abort()
   expect((await world.exit("/bin/tool"))?.kind).toBe("start-failed")
+  expect(tool.loads).toBe(0)
 })
 test("the end of the runtime stops an installation, a load and later calls", async () => {
   const world = new World(toolBehaviours(tell))

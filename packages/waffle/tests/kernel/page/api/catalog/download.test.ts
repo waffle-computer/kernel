@@ -84,8 +84,13 @@ test("a limit counts the bytes that come, whatever the response says", async () 
         new Response(site.body([WASM.subarray(0, 4), WASM.subarray(4)], works), lengthOf(1)),
     )
     const world = make()
-    await install(world, { maxDownloadBytes })
+    const errors: string[] = []
+    await installPrograms(world.whole, [tool({ maxDownloadBytes })], {
+      onLoad: (_, state) => void (state.kind === "error" && errors.push(String(state.error))),
+    })
     expect(await world.exit("/bin/tool")).toMatchObject(works ? { code: 0 } : FAILED)
+    const tooLong = `RangeError: Program download exceeds ${maxDownloadBytes} bytes: ${URL_OF_TOOL}`
+    expect(errors).toEqual(works ? [] : [tooLong])
     expect(site.cancelled).toBe(works ? 0 : 1)
     // A page has one runtime at a time.
     await world.runtime.dispose()

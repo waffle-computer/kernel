@@ -44,6 +44,23 @@ test("the first command finds the programs of the options without waiting for `r
   programs.forEach((each) => seen.push(each))
   expect(seen).toEqual([handle])
 })
+test("a command given at once waits until the last program of the options has its file", async () => {
+  const many = Array.from({ length: 50 }, (_, at) => one(`other-${at}`))
+  const onDemand = many.concat(new Tool().pkg)
+  const world = new World(toolBehaviours(tell), { programs: { onDemand } })
+  expect(await world.print("/bin/tool")).toBe("/bin/tool")
+})
+test("a file in the way takes back all programs of the call", async () => {
+  const world = new World()
+  const { programs, filesystem } = world.runtime
+  await filesystem.writeFile("/bin/tool", "mine")
+  const tool = new Tool()
+  const failure = await failureOf(programs.onDemand(one("first"), tool.pkg))
+  expect(failure).toBeInstanceOf(ProgramConflictError)
+  expect(programs.status()).toEqual([])
+  expect(await world.mode("/bin/first")).toBeUndefined()
+  expect(tool.disposals).toBe(1)
+})
 test("a handle tells what is wanted and what is", async () => {
   const tool = new Tool()
   const world = new World(toolBehaviours(tell), { programs: { onDemand: [tool.pkg] } })
@@ -160,7 +177,7 @@ test("nothing brings a program back that is removed while it loads", async () =>
   gate.resolve()
   expect(await loading).toBeInstanceOf(Error)
   await gone
-  expect(tool.disposals).toBe(1)
+  expect([old.state.kind, tool.disposals]).toEqual(["removed", 1])
   expect(await world.mode("/bin/tool")).toBeUndefined()
   await programs.onDemand(tool.pkg)
   expect(programs.get("tool")).not.toBe(old)
@@ -255,6 +272,14 @@ test("a preload tells when somebody has replaced the file, and leaves that one a
   expect(await failureOf(programs.preload("tool"))).toBeInstanceOf(ProgramConflictError)
   await programs.get("tool")!.remove()
   expect(await filesystem.readText("/bin/tool")).toBe("mine")
+})
+test("a preload tells of a replaced file also when another path of the program still works", async () => {
+  const world = new World(toolBehaviours(tell))
+  const { programs } = world.runtime
+  await programs.onDemand(new Tool().pkg)
+  await world.replace("/usr/bin/tool", "mine")
+  expect(await failureOf(programs.preload("tool"))).toBeInstanceOf(ProgramConflictError)
+  expect(await world.print("/bin/tool")).toBe("/bin/tool")
 })
 test("a script is in use while its interpreter runs it", async () => {
   const world = new World({ "/bin/echo": ({ sleep }) => sleep() })

@@ -1,6 +1,6 @@
 /** Installed programs in a real browser: real Workers fetch, prepare and start them. */
 import { installPrograms } from "../../../../../kernel/page/api/catalog.ts"
-import type { ProgramPackage } from "../../../../../programs/index.ts"
+import type { ProgramInstallation, ProgramPackage } from "../../../../../programs/index.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 
@@ -9,6 +9,8 @@ const LOOK_MS = 5
 const SETTLE_MS = 100
 /** So many starts at once, from several Workers. */
 const MANY = 12
+/** More than any program that we know. */
+const LARGE_BYTES = 100 * 1024 * 1024
 const encoder = new TextEncoder()
 const whole = ({ runtime }: Place): Runtime => runtime as unknown as Runtime
 
@@ -27,6 +29,22 @@ function toolPackage(isBroken = false) {
   }
   return { pkg, seen }
 }
+/** The program with so many bytes behind it that nobody reads, in a section of its own. */
+async function largeTool(): Promise<Uint8Array> {
+  const program = new Uint8Array(await (await fetch(TOOL_URL)).arrayBuffer())
+  const large = new Uint8Array(program.length + LARGE_BYTES)
+  large.set(program)
+  // Section 0, its size in five groups of seven bits, and a name of one byte.
+  const size = LARGE_BYTES - 6
+  const groups = Array.from({ length: 5 }, (_, at) => (size >>> (7 * at)) & 0x7f)
+  const header = [0].concat(
+    groups.map((group, at) => (at < 4 ? group | 0x80 : group)),
+    [1, 0x78],
+  )
+  large.set(header, program.length)
+  return large
+}
+const saved = (name: string): RuntimeOptions => ({ filesystem: { storage: "opfs", name } })
 /** It comes from its URL. */
 const linked = (more: object = {}): ProgramPackage => ({
   name: "linked",
@@ -179,6 +197,44 @@ export const catalogCases: readonly PageCase[] = [
         after = (await place.sh("command -v tool || echo gone")).out
       })
       return early.concat(seen.releases, after, left)
+    },
+  },
+  {
+    name: "a program of 100 MB is loaded once and runs again",
+    right: ["/usr/bin/large a\n", "large b\n", 1],
+    got: (place) =>
+      withOptions(place, saved("catalog-large"), async (own) => {
+        let loads = 0
+        const source = (): Promise<Uint8Array> => {
+          loads++
+          return largeTool()
+        }
+        const programs = [{ path: "/usr/bin/large", source }]
+        await installPrograms(whole(own), [{ name: "large", programs }])
+        const { stdout } = await own.runtime.run("/usr/bin/large", ["a"])
+        const { out } = await own.sh("large b")
+        return [textOf(stdout.bytes), out, loads]
+      }),
+  },
+  {
+    name: "the next page on a saved volume takes its programs over, and loads them again",
+    right: ["tool\n", "tool\n", 2, "gone\n"],
+    async got(place) {
+      const { pkg, seen } = toolPackage()
+      const options = saved("catalog-cases")
+      const outputs: string[] = []
+      const run = async (own: Place): Promise<ProgramInstallation> => {
+        const installation = await installPrograms(whole(own), [pkg])
+        outputs.push((await own.sh("tool")).out)
+        return installation
+      }
+      await withOptions(place, options, run)
+      const after = await withOptions(place, options, async (own) => {
+        await (await run(own)).dispose()
+        // The file stays, as an earlier page has made it, but it has no contents.
+        return (await own.sh("tool 2>/dev/null || echo gone")).out
+      })
+      return [outputs[0], outputs[1], seen.loads, after]
     },
   },
   {

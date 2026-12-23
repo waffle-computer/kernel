@@ -60,7 +60,6 @@ export class Installer {
     })
     // Whoever installs something hears of a failed start.
     this.parts.catch(() => {})
-    page.ending.signal.addEventListener("abort", () => this.stopLoads(), { once: true })
   }
 
   /** Directories with programs, those first that got one first. */
@@ -142,9 +141,6 @@ export class Installer {
     const forget = (): void => void this.changes.delete(work)
     work.then(forget, forget)
     return work
-  }
-  private stopLoads(): void {
-    for (const { payload } of this.owners.values()) payload.stop()
   }
 
   // Before anything changes
