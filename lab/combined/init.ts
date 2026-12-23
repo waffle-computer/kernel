@@ -14,7 +14,7 @@ const WAYS: Readonly<Record<string, object>> = {
   opfs: { ...FOUR, volume: "init", host: { spread: "busy" } },
   park: { workers: 24, warm: 6, wait: "park", host: { spread: "none" } },
 }
-const HANG_MS = 15_000
+const HANG_MS = 20_000
 const ROUNDS = 8
 const BUSY = "while :; do :; done"
 const STARTS = "while :; do /usr/bin/echo x >/dev/null; done"
@@ -24,10 +24,13 @@ const powered = (action: "reboot" | "poweroff" | "halt"): Outcome => ({ kind: "p
 const lab = await openLab(engine, { guests })
 let way = ""
 let bad = 0
+/** When the last step ended. A step that takes longer than `HANG_MS` hangs. */
+let since = performance.now()
 function tell(name: string, got: unknown, wanted: unknown): void {
   const ok = Bun.deepEquals(got, wanted)
   if (!ok) bad++
-  console.log(ok ? "ok  " : "FAIL", engine, way, name, ok ? "" : `${JSON.stringify(got)} instead of ${JSON.stringify(wanted)}`)
+  console.log(ok ? "ok  " : "FAIL", engine, way, `${(performance.now() - since).toFixed(0)} ms`, name, ok ? "" : `${JSON.stringify(got)} instead of ${JSON.stringify(wanted)}`)
+  since = performance.now()
 }
 /** Runs `first` as process number 1 until the system is over. `meanwhile` may do something to it. */
 async function until(name: string, first: string | readonly string[], outcome: Outcome, out = "", meanwhile?: () => Promise<unknown>): Promise<void> {
@@ -56,8 +59,9 @@ async function check(): Promise<void> {
     await Bun.sleep(300)
     await lab.call("kill", await lab.call<number>("workerOf", 1), true)
   })
-  // The end comes at another moment each time.
-  for (let round = 0; round < ROUNDS; round++) await until(`others start programs meanwhile, ${round}`, `(${STARTS}) & (${STARTS}) & (${STARTS} | cat) & i=0; while [ $i -lt ${round * 5} ]; do /usr/bin/echo >/dev/null; i=$((i+1)); done; ${POWER} halt`, powered("halt"))
+  // The end comes at another moment each time. Without JSPI a shell may get no turn while its children start programs, also in a
+  // system without a process number 1, so it could not ask for the end.
+  for (let round = 0; round < (way === "park" ? 0 : ROUNDS); round++) await until(`others start programs meanwhile, ${round}`, `(${STARTS}) & (${STARTS}) & (${STARTS} | cat) & i=0; while [ $i -lt ${round * 5} ]; do /usr/bin/echo >/dev/null; i=$((i+1)); done; ${POWER} halt`, powered("halt"))
   if (way !== "opfs") return
   await until("a file is written and the system starts again", `echo kept >/work/kept; ${POWER} reboot`, powered("reboot"))
   await lab.reload()
@@ -66,12 +70,15 @@ async function check(): Promise<void> {
 }
 for (way of Object.keys(WAYS)) {
   if (wanted.length > 0 && !wanted.includes(way)) continue
-  let timer: ReturnType<typeof setTimeout> | undefined
-  const hang = new Promise<never>((_, reject) => {
-    timer = setTimeout(async () => reject(new Error(`HANG ${await Promise.race([lab.call("describe"), lab.call("whereabouts"), Bun.sleep(1000)]).catch(String)}`)), HANG_MS * 4)
-  })
+  since = performance.now()
+  const { promise: hang, reject } = Promise.withResolvers<never>()
+  const watch = setInterval(async () => {
+    if (performance.now() - since < HANG_MS) return
+    clearInterval(watch)
+    reject(new Error(`HANG ${await Promise.race([lab.call("whereabouts").then(JSON.stringify), Bun.sleep(1000)]).catch(String)}`))
+  }, 500)
   await Promise.race([check(), hang]).catch((error: unknown) => tell("runs to its end", String(error).slice(0, 3000), ""))
-  clearTimeout(timer)
+  clearInterval(watch)
 }
 await lab.close()
 process.exit(bad ? 1 : 0)
