@@ -66,7 +66,7 @@ function programCase(path: string): ScriptCase {
   return { name, script: name, out: readFileSync(path, "utf8") }
 }
 /** Where a command begins in a script, also behind a variable that is set only for it. */
-const BEGIN = String.raw`(?:^|[;|&({\n]|\b(?:do|then|else)\s)\s*(?:\w+=[^\s$]*\s+)*`
+const BEGIN = String.raw`(?:^|[;|&({\n]|(?:!|\b(?:do|then|else|if|elif|while|until))\s)\s*(?:\w+=[^\s$]*\s+)*`
 /** Commands that start the program whose name follows, and their options. `watch` is one of `tests/programs/signals`. */
 const STARTERS = String.raw`(?:(?:command|exec|env|watch)\s+(?:-\w+\s+)*)*`
 /** Finds where a command starts one of these programs. An argument with the name of a program is none. */

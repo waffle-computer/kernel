@@ -9,6 +9,8 @@ test.each([
   "echo a | routing own",
   "pwd && MODE=1 routing own",
   "for each in 1 2; do routing $each; done",
+  "if routing own; then echo yes; fi",
+  "while ! routing own; do sleep 1; done",
   "watch -s routing alone",
   "watch exec-by-thread fatal",
   "program=$(command -v routing)\n$program own",
