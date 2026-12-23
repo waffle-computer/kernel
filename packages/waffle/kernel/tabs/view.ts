@@ -2,6 +2,8 @@
  * What a following tab sees of the leading one. In the prototype it can run a command there and gets what it prints. A real
  * one shows the leader's terminals over the same channel. Nothing said here decides who leads.
  */
+import { BroadcastChannelConstructor } from "../../proc/intrinsics/channels.ts"
+
 const Kind = { WHO: "who", LEADING: "leading", RUN: "run", RESULT: "result" } as const
 type Message =
   | { readonly kind: typeof Kind.WHO }
@@ -30,7 +32,7 @@ export class View {
     volume: string,
     private readonly tab: string,
   ) {
-    this.channel = new BroadcastChannel(`view:${volume}`)
+    this.channel = new BroadcastChannelConstructor(`view:${volume}`)
     this.channel.onmessage = ({ data }: MessageEvent<Message>) => this.receive(data)
     this.post({ kind: Kind.WHO })
   }

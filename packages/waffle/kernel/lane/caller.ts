@@ -253,10 +253,10 @@ export class Caller implements LaneCalls {
       "wasi_snapshot_preview1.fd_pread": (index) => this.reader(index, true),
       "wasi_snapshot_preview1.fd_write":
         (index) => (fd: number, iovs: number, count: number, out: number) =>
-          this.write(index, fd, iovs >>> 0, count, out >>> 0),
+          this.move(false, index, fd, iovs >>> 0, count, out >>> 0),
       "wasi_snapshot_preview1.fd_pwrite":
         (index) => (fd: number, iovs: number, count: number, offset: bigint, out: number) =>
-          this.write(index, fd, iovs >>> 0, count, out >>> 0, (moved, done) =>
+          this.move(false, index, fd, iovs >>> 0, count, out >>> 0, (moved, done) =>
             this.offset(offset, moved, done),
           ),
       "wasi_snapshot_preview1.poll_oneoff":
@@ -352,14 +352,15 @@ export class Caller implements LaneCalls {
   private reader(index: number, positioned: boolean): unknown {
     if (positioned)
       return (fd: number, iovs: number, count: number, offset: bigint, out: number) =>
-        this.read(index, fd, iovs >>> 0, count, out >>> 0, (moved, done) =>
+        this.move(true, index, fd, iovs >>> 0, count, out >>> 0, (moved, done) =>
           this.offset(offset, moved, done),
         )
     return (fd: number, iovs: number, count: number, out: number) =>
-      this.read(index, fd, iovs >>> 0, count, out >>> 0)
+      this.move(true, index, fd, iovs >>> 0, count, out >>> 0)
   }
   /** A read that is larger than the window goes on only for a regular file, because another read may wait. */
-  private read(
+  private move(
+    isRead: boolean,
     index: number,
     fd: number,
     iovs: number,
@@ -374,38 +375,14 @@ export class Caller implements LaneCalls {
       const bytes = Math.min(total - done, this.largest)
       const at = this.piece(fd, bytes)
       place?.(WINDOW_START, done)
+      if (!isRead) this.spread(iovs, done, bytes, at, false)
       const errno = this.ask(index)
       if (errno !== 0 && done === 0) return errno
       const moved = errno === 0 ? this.view.getUint32(WINDOW_START, true) : 0
-      this.spread(iovs, done, moved, at, true)
+      if (isRead) this.spread(iovs, done, moved, at, true)
       done += moved
       if (moved < bytes) break
-    } while (done < total && this.isRegular(fd))
-    this.guest.view.setUint32(out, done, true)
-    return 0
-  }
-  private write(
-    index: number,
-    fd: number,
-    iovs: number,
-    count: number,
-    out: number,
-    place?: Place,
-  ): number {
-    const total = this.total(iovs, count)
-    if (total < 0) return EFAULT
-    let done = 0
-    do {
-      const bytes = Math.min(total - done, this.largest)
-      const at = this.piece(fd, bytes)
-      place?.(WINDOW_START, done)
-      this.spread(iovs, done, bytes, at, false)
-      const errno = this.ask(index)
-      if (errno !== 0 && done === 0) return errno
-      const moved = errno === 0 ? this.view.getUint32(WINDOW_START, true) : 0
-      done += moved
-      if (moved < bytes) break
-    } while (done < total)
+    } while (done < total && (!isRead || this.isRegular(fd)))
     this.guest.view.setUint32(out, done, true)
     return 0
   }

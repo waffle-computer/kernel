@@ -3,6 +3,7 @@
  * both Workers at once and compiles the shell meanwhile. What the page needs later, to end Workers and to start more of them,
  * is in `care.ts` and comes after the first command.
  */
+import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import type { Spread } from "../worker/options.ts"
 import { type Kernel, type KernelLayout, kernelLayout, newMemory } from "../core.ts"
 import { takeBack } from "../../store/disk/disk-hold.ts"
@@ -97,7 +98,7 @@ export class Runtime {
     const { volume, second } = this.options
     const doors: MessagePort[] = []
     const door = (): MessagePort => {
-      const { port1, port2 } = new MessageChannel()
+      const { port1, port2 } = new MessageChannelConstructor()
       doors.push(port2)
       return port1
     }
@@ -110,7 +111,7 @@ export class Runtime {
   }
   private async startInTurn(): Promise<void> {
     const { volume } = this.options
-    const { port1, port2 } = new MessageChannel()
+    const { port1, port2 } = new MessageChannelConstructor()
     if (volume) {
       this.disk = this.startDisk(volume, [port2])
       await new Promise<void>((resolve) => {

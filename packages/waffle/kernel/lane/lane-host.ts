@@ -2,6 +2,7 @@
  * The kernel's end of all lanes. It is a host like the others and has the tables, but its programs run in Workers that
  * have only a lane. The imports are the same functions that other programs call: here the window is the memory they see.
  */
+import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
 import { BLOCK, GONE, type StringBlock } from "../abi/calls.ts"
 import { LEAVE } from "../abi/trap.ts"
 import {
@@ -181,7 +182,7 @@ export class LaneHost extends Host {
       missing > 0;
       missing--
     ) {
-      const { port1, port2 } = new MessageChannel()
+      const { port1, port2 } = new MessageChannelConstructor()
       const lane = makeLane(this.bell.buffer as SharedArrayBuffer)
       const number = this.nextRunner++
       this.runners.push(new Runner(number, lane, port1))

@@ -2,10 +2,12 @@
  * A turn of this Worker's event loop, sooner than a timer gives one. When WebKit's network process ends, every message
  * channel falls silent, also one inside a Worker, and no event says so. So a timer looks whether the turn came.
  */
+import { MessageChannelConstructor } from "../../proc/intrinsics/channels.ts"
+
 const LATE_MS = 50
 
 export class Turns {
-  private channel = new MessageChannel()
+  private channel = new MessageChannelConstructor()
   private watch: ReturnType<typeof setTimeout> | undefined
   /** Turns asked for, and how many of them had been asked for when the last one came. */
   private asked = 0
@@ -40,7 +42,7 @@ export class Turns {
       if (this.done === this.asked) return
       if (this.done >= asked) return this.lookLater()
       this.channel.port1.close()
-      this.channel = new MessageChannel()
+      this.channel = new MessageChannelConstructor()
       this.listen()
       this.turn()
     }, LATE_MS)

@@ -1,10 +1,9 @@
 /// <reference lib="webworker" />
 /** The Worker that owns the volume's file. It opens it, puts the programs' names in, and says so to the first program Worker. */
-import { diskSleep } from "./disk-sleep.ts"
+import { keepSaving, STORE_OWNER } from "./disk-sleep.ts"
 import { Files, Kernel, DISK_OWNER, type KernelLayout, MEMORY_PLACES } from "../core.ts"
 import { installNow, SystemImage } from "../late/system-image.ts"
 import { VolumeFile } from "../../store/disk/disk-file.ts"
-import { runDisk } from "../../store/disk/disk-loop.ts"
 import { holdLife, holdVolume } from "../../store/disk/disk-watch.ts"
 import { openVolume } from "../../store/disk/volume.ts"
 import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
@@ -15,7 +14,6 @@ import { imageOf, type PackedProgram } from "../worker/programs.ts"
 mark("disk: script runs")
 /** What else has to be in a volume before the first program. */
 export const furnishing: ((files: Files) => Promise<void>)[] = []
-const STORE_OWNER = DISK_OWNER + 1
 
 export interface DiskSetup {
   readonly memory: SharedArrayBuffer
@@ -78,17 +76,7 @@ async function start({
     ready.forEach((port, at) => port.postMessage(at === 0 ? marks : []))
     late?.attach(await opening)
     post({ opened: true })
-    const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
-    await runDisk({
-      w,
-      at,
-      owner: STORE_OWNER,
-      disk,
-      file,
-      sleep: diskSleep(w, tables),
-      takeLock: async () => void (giveBack = await holdVolume(name)),
-      giveLockBack: () => giveBack(),
-    })
+    await keepSaving({ memory, at, kernel: tables, disk, file, name, giveBack })
   } catch (error) {
     kernel?.wakeDiskWaiters()
     post({ error: String((error as Error).stack ?? error) })

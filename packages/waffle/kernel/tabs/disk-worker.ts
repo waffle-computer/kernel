@@ -3,7 +3,7 @@
  * The disk Worker of one tab. It gets in line for the volume, and the tab leads once it has both the lock and the open file.
  * From then on it saves for one system after the other, gives the file up and takes it back when the page says so.
  */
-import { diskSleep } from "../page/disk-sleep.ts"
+import { diskSleep, STORE_OWNER } from "../page/disk-sleep.ts"
 import type { DiskSetup } from "../page/disk-worker.ts"
 import { Kernel, DISK_OWNER } from "../core.ts"
 import { SiteCleared, VolumeFile } from "../../store/disk/disk-file.ts"
@@ -14,7 +14,6 @@ import { type GiveBack, isTaken } from "../../store/disk/web-locks.ts"
 import { DiskNews, type FromDisk, type LineUp, type ToDisk } from "./news.ts"
 import { Records } from "./record.ts"
 
-const STORE_OWNER = DISK_OWNER + 1
 /** After this long the page is told what it waits for. */
 const SAY_SO_MS = 1000
 /** Another handle has the file. WebKit has a name of its own for it. */
