@@ -117,7 +117,7 @@ export interface Lifecycle {
 /** `SI_TKILL`. */
 const FROM_THREAD = -6
 /** The number that libc gives the signal of `pthread_cancel`. */
-const LIBC_CANCEL = 34
+export const LIBC_CANCEL = 34
 const CANCEL_BIT = 1n << BigInt(LIBC_CANCEL - 1)
 /** The tables have signals 1 to 31, each at the bit of its number, and that one at bit 0. A guest's mask starts at bit 0. */
 const toBits = (set: bigint): number => (Number(set & 0x7fffffffn) << 1) | (set & CANCEL_BIT ? 1 : 0)

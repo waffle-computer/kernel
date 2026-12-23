@@ -31,8 +31,8 @@ export enum Whence {
   END = 2,
 }
 /** The two rights bits that carry an access mode, in the low word of `rights_base`. */
-const RIGHT_READ = 0x2
-const RIGHT_WRITE = 0x40
+export const RIGHT_READ = 0x2
+export const RIGHT_WRITE = 0x40
 const RIGHT_READDIR = 0x4000
 /** `fd_seek` and `fd_tell`. */
 const RIGHTS_OF_POSITION = 0x24

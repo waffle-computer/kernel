@@ -1,4 +1,6 @@
-// Made by layout.ts. Do not edit.
+// Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
+/// Of all numbers that the core shares with TypeScript. The module has to say the same one.
+pub const VERSION: i32 = -2025359779;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -149,18 +151,6 @@ pub mod memory {
     pub const LOST: u32 = 20;
     pub const WORDS: u32 = 32;
 }
-pub mod terminal {
-    pub const STATE: u32 = 0;
-    pub const INPUT: u32 = 4;
-    pub const OUTPUT: u32 = 8;
-    pub const FOREGROUND: u32 = 12;
-    pub const ROWS: u32 = 16;
-    pub const COLUMNS: u32 = 20;
-    pub const TERMIOS: u32 = 32;
-    pub const RULES: u32 = 128;
-    pub const WORDS: u32 = 720;
-    pub const WRITER: u32 = 648;
-}
 pub mod command {
     pub const SEQ: u32 = 0;
     pub const STARTED: u32 = 8;
@@ -182,10 +172,27 @@ pub mod state {
     pub const RUNNING: i32 = 2;
     pub const ZOMBIE: i32 = 3;
 }
+pub mod worker_state {
+    pub const OFF: i32 = 0;
+    pub const IDLE: i32 = 1;
+    pub const BUSY: i32 = 2;
+    pub const DEAD: i32 = 3;
+}
+pub mod knows {
+    pub const START: i32 = 0;
+    pub const FORKS: i32 = 1;
+    pub const ALL_FORKS: i32 = 2;
+    pub const KINDS: i32 = 3;
+}
 pub mod futex {
     pub const NONE: i32 = 0;
     pub const WAITING: i32 = 1;
     pub const WOKEN: i32 = 2;
+}
+pub mod wait_result {
+    pub const WOKEN: i32 = 0;
+    pub const CHANGED: i32 = 1;
+    pub const LATE: i32 = 2;
 }
 pub mod news {
     pub const NONE: i32 = 0;
@@ -206,6 +213,21 @@ pub mod wait_event {
     pub const ENDED: i32 = 1;
     pub const STOPPED: i32 = 2;
     pub const CONTINUED: i32 = 4;
+}
+pub mod child_status {
+    pub const STOPPED: i32 = 127;
+    pub const CONTINUED: i32 = 65535;
+    pub const SENT: i32 = 65536;
+}
+pub mod mask_change {
+    pub const BLOCK: i32 = 0;
+    pub const UNBLOCK: i32 = 1;
+    pub const SET: i32 = 2;
+}
+pub mod disposition {
+    pub const DEFAULT: i32 = 0;
+    pub const IGNORE: i32 = 1;
+    pub const HANDLE: i32 = 2;
 }
 pub mod over {
     pub const NO: i32 = 0;
@@ -229,6 +251,14 @@ pub mod file_kind {
 pub mod access {
     pub const READ: i32 = 1;
     pub const WRITE: i32 = 2;
+}
+pub mod ready {
+    pub const IN: i32 = 1;
+    pub const OUT: i32 = 4;
+    pub const ERR: i32 = 8;
+    pub const HUP: i32 = 16;
+    pub const INVALID: i32 = 32;
+    pub const END: i32 = 8192;
 }
 pub mod kernel_errno {
     pub const ACCES: i32 = 2;
@@ -278,6 +308,13 @@ pub mod signal {
     pub const WINCH: i32 = 28;
     pub const CANCEL: i32 = 32;
     pub const SYS: i32 = 31;
+}
+pub mod kept_rows {
+    pub const PROCS: i32 = 8;
+    pub const FILES: i32 = 32;
+    pub const PIPES: i32 = 8;
+    pub const BLOCKS: i32 = 8;
+    pub const TERMINALS: i32 = 4;
 }
 pub mod kernel {
     pub const BLOCK_BASE: i32 = 111529;
@@ -336,6 +373,8 @@ pub mod kernel {
     pub const WORD_BYTES: i32 = 4;
     pub const WORKER_BASE: i32 = 108649;
     pub const WOULD_BLOCK: i32 = -65536;
+    pub const INIT_PID: i32 = 1;
+    pub const MODULE_TAG: i32 = 2113;
 }
 pub mod head {
     pub const LOCK: u32 = 4;
@@ -478,24 +517,35 @@ pub mod load {
     pub const ERRNO: u32 = 16;
     pub const WORDS: u32 = 32;
 }
+pub mod mount {
+    pub const STATE: u32 = 0;
+    pub const ROOT: u32 = 4;
+    pub const COVERED: u32 = 8;
+    pub const NAME: u32 = 12;
+    pub const PAGES: u32 = 16;
+    pub const LIMIT: u32 = 20;
+    pub const MAPS: u32 = 24;
+    pub const WORDS: u32 = 32;
+}
 pub mod load_state {
     pub const NONE: i32 = 0;
     pub const ASKED: i32 = 1;
     pub const DONE: i32 = 2;
 }
-pub mod told {
-    pub const READ: i32 = 1;
-    pub const WRITTEN: i32 = 2;
-    pub const ATTRIBUTES: i32 = 4;
-    pub const CLOSED_WRITER: i32 = 8;
-    pub const CLOSED_READER: i32 = 16;
-    pub const OPENED: i32 = 32;
-    pub const MOVED_FROM: i32 = 64;
-    pub const MOVED_TO: i32 = 128;
-    pub const CREATED: i32 = 256;
-    pub const DELETED: i32 = 512;
-    pub const GONE: i32 = 1024;
-    pub const MOVED: i32 = 2048;
+pub mod mount_state {
+    pub const FREE: i32 = 0;
+    pub const MOUNTED: i32 = 1;
+    pub const ENDING: i32 = 2;
+}
+pub mod page_state {
+    pub const DIRTY: i32 = 1;
+    pub const FROZEN: i32 = 2;
+    pub const DROPPED: i32 = 4;
+}
+pub mod map_page {
+    pub const FIRST: i32 = -1;
+    pub const MAPS: i32 = -2;
+    pub const OTHERS: i32 = -3;
 }
 pub mod dentry_flag {
     pub const SAVED: i32 = 65536;
@@ -554,6 +604,397 @@ pub mod mode_flag {
     pub const NAMES_COMPUTED: i32 = 16384;
     pub const OF_IMAGE: i32 = 8192;
 }
+pub mod may {
+    pub const SEARCH: i32 = 1;
+    pub const WRITE: i32 = 2;
+    pub const READ: i32 = 4;
+}
+pub mod told {
+    pub const READ: i32 = 1;
+    pub const WRITTEN: i32 = 2;
+    pub const ATTRIBUTES: i32 = 4;
+    pub const CLOSED_WRITER: i32 = 8;
+    pub const CLOSED_READER: i32 = 16;
+    pub const OPENED: i32 = 32;
+    pub const MOVED_FROM: i32 = 64;
+    pub const MOVED_TO: i32 = 128;
+    pub const CREATED: i32 = 256;
+    pub const DELETED: i32 = 512;
+    pub const GONE: i32 = 1024;
+    pub const MOVED: i32 = 2048;
+}
+pub mod name_hash {
+    pub const WORD: u32 = 2654435761;
+    pub const BUCKET: u32 = 2246822519;
+}
+pub mod store {
+    pub const BUCKET_NAMES: i32 = 64;
+    pub const COLD_MAP: i32 = -1;
+    pub const COMPUTED: i32 = 1073741824;
+    pub const DIRECT_PAGES: i32 = 7;
+    pub const END: i32 = -1;
+    pub const FIRST_COOKIE: i32 = 3;
+    pub const FIRST_VOLUME: i32 = 0;
+    pub const HAS_SOURCE: i32 = 1;
+    pub const INLINE_NAME_WORDS: i32 = 7;
+    pub const LAST_COOKIE: i32 = 2147483646;
+    pub const LAST_FILE: i32 = 2147483646;
+    pub const LOAD_NAMES: i32 = -1;
+    pub const LOAD_ROOM: i32 = -2;
+    pub const LOCK_OWNER: i32 = 1073741823;
+    pub const LOCK_WAITERS: i32 = 1073741824;
+    pub const LONGEST_NAME: i32 = 255;
+    pub const LONGEST_PATH: i32 = 4095;
+    pub const LONG_COPY: i32 = 65536;
+    pub const MAX_VOLUMES: i32 = 16;
+    pub const MAX_WORKERS: i32 = 256;
+    pub const MEMORY_PLACES: i32 = 131072;
+    pub const MOST_LINK_TEXT: i32 = 16384;
+    pub const NAME_LENGTH: i32 = 65535;
+    pub const NO_CUT: i32 = 2147483647;
+    pub const ON_DISK: i32 = -2147483648;
+    pub const OVERFLOW_WORDS: i32 = 14;
+    pub const PAGE: i32 = 4096;
+    pub const PAGE_WORDS: i32 = 1024;
+    pub const PERMISSIONS: i32 = 4095;
+    pub const PLACES_LOST_LEAST: i32 = 256;
+    pub const ROOM_TRIES: i32 = 64;
+    pub const STEP_LOOKS: i32 = 16384;
+    pub const STEP_PAGES: i32 = 256;
+    pub const UNDO_PAIRS: i32 = 8192;
+    pub const WRITE_PAGES: i32 = 64;
+    pub const PAGE_BYTES: i32 = 4096;
+    pub const ROOT_INO: i32 = 1;
+    pub const FIRST_PROCESS_LOAD: i32 = 128;
+}
+pub mod terminal {
+    pub const STATE: u32 = 0;
+    pub const INPUT: u32 = 4;
+    pub const OUTPUT: u32 = 8;
+    pub const FOREGROUND: u32 = 12;
+    pub const ROWS: u32 = 16;
+    pub const COLUMNS: u32 = 20;
+    pub const TERMIOS: u32 = 32;
+    pub const RULES: u32 = 128;
+    pub const WORDS: u32 = 720;
+}
+pub mod terminal_line {
+    pub const RAW_TAIL: u32 = 0;
+    pub const OUT_HEAD: u32 = 4;
+    pub const READ_TAIL: u32 = 8;
+    pub const READ_HEAD: u32 = 12;
+    pub const EDIT_HEAD: u32 = 16;
+    pub const LINE_TAIL: u32 = 20;
+    pub const LINE_HEAD: u32 = 24;
+    pub const COLUMN: u32 = 28;
+    pub const ORIGIN: u32 = 32;
+    pub const FLOW: u32 = 36;
+    pub const STOP_AT: u32 = 40;
+    pub const MARK_AT: u32 = 44;
+    pub const MARK_COLUMN: u32 = 48;
+    pub const MARK_ORIGIN: u32 = 52;
+    pub const LITERAL: u32 = 56;
+    pub const ARRIVED: u32 = 60;
+    pub const STATE_WORDS: u32 = 64;
+    pub const RAW_HEAD: u32 = 64;
+    pub const OUT_TAIL: u32 = 68;
+    pub const SHOWN: u32 = 72;
+    pub const WORDS: u32 = 76;
+}
+pub mod terminal_more {
+    pub const BLOCK: u32 = 204;
+    pub const SESSION: u32 = 208;
+    pub const MASTER: u32 = 212;
+    pub const SLAVES: u32 = 216;
+    pub const HAD_SLAVE: u32 = 220;
+    pub const WIDTH_PIXELS: u32 = 224;
+    pub const HEIGHT_PIXELS: u32 = 228;
+    pub const LOCKED: u32 = 232;
+    pub const WANTED: u32 = 236;
+    pub const ASKED_SIZE: u32 = 240;
+    pub const ASKED_END: u32 = 244;
+    pub const READ_WAIT: u32 = 248;
+    pub const ROOM_WAIT: u32 = 380;
+    pub const MASTER_WAIT: u32 = 512;
+    pub const OWNER: u32 = 644;
+    pub const WRITER: u32 = 648;
+    pub const END: u32 = 652;
+}
+pub mod termios {
+    pub const IFLAG: u32 = 0;
+    pub const OFLAG: u32 = 4;
+    pub const CFLAG: u32 = 8;
+    pub const LFLAG: u32 = 12;
+    pub const LINE: u32 = 16;
+    pub const ISPEED: u32 = 52;
+    pub const OSPEED: u32 = 56;
+    pub const WORDS: u32 = 60;
+}
+pub mod control_character {
+    pub const INTR: i32 = 0;
+    pub const QUIT: i32 = 1;
+    pub const ERASE: i32 = 2;
+    pub const KILL: i32 = 3;
+    pub const EOF: i32 = 4;
+    pub const TIME: i32 = 5;
+    pub const MIN: i32 = 6;
+    pub const START: i32 = 8;
+    pub const STOP: i32 = 9;
+    pub const SUSP: i32 = 10;
+    pub const EOL: i32 = 11;
+    pub const REPRINT: i32 = 12;
+    pub const DISCARD: i32 = 13;
+    pub const WERASE: i32 = 14;
+    pub const LNEXT: i32 = 15;
+}
+pub mod ioctl {
+    pub const TCGETS: u32 = 21505;
+    pub const TCSETS: u32 = 21506;
+    pub const TCSETSW: u32 = 21507;
+    pub const TCSETSF: u32 = 21508;
+    pub const TCSBRK: u32 = 21513;
+    pub const TCXONC: u32 = 21514;
+    pub const TCFLSH: u32 = 21515;
+    pub const TIOCSCTTY: u32 = 21518;
+    pub const TIOCGPGRP: u32 = 21519;
+    pub const TIOCSPGRP: u32 = 21520;
+    pub const TIOCGWINSZ: u32 = 21523;
+    pub const TIOCSWINSZ: u32 = 21524;
+    pub const FIONREAD: u32 = 21531;
+    pub const TIOCNOTTY: u32 = 21538;
+    pub const TIOCGSID: u32 = 21545;
+    pub const TIOCGPTN: u32 = 2147767344;
+    pub const TIOCSPTLCK: u32 = 1074025521;
+    pub const TIOCGPTLCK: u32 = 2147767353;
+    pub const TIOCGPTPEER: u32 = 21569;
+}
+pub mod master {
+    pub const NOBODY: i32 = 0;
+    pub const PAGE: i32 = 1;
+    pub const PROGRAM: i32 = 2;
+}
+pub mod event {
+    pub const STATE: u32 = 0;
+    pub const LOW: u32 = 4;
+    pub const HIGH: u32 = 8;
+    pub const SEMAPHORE: u32 = 12;
+    pub const READ_WAIT: u32 = 16;
+    pub const WRITE_WAIT: u32 = 148;
+    pub const WORDS: u32 = 280;
+}
+pub mod timer {
+    pub const STATE: u32 = 0;
+    pub const CLOCK: u32 = 4;
+    pub const DUE: u32 = 8;
+    pub const PERIOD: u32 = 16;
+    pub const TICKS: u32 = 24;
+    pub const WAIT: u32 = 28;
+    pub const WORDS: u32 = 48;
+}
+pub mod signal_file {
+    pub const STATE: u32 = 0;
+    pub const MASK: u32 = 4;
+    pub const WAIT: u32 = 8;
+    pub const WORDS: u32 = 32;
+}
+pub mod epoll {
+    pub const STATE: u32 = 0;
+    pub const FIRST_READY: u32 = 4;
+    pub const LAST_READY: u32 = 8;
+    pub const LOOKED: u32 = 12;
+    pub const COUNT: u32 = 16;
+    pub const WAIT: u32 = 20;
+    pub const WORDS: u32 = 152;
+}
+pub mod watch {
+    pub const EPOLL: u32 = 0;
+    pub const FILE: u32 = 4;
+    pub const FD: u32 = 8;
+    pub const EVENTS: u32 = 12;
+    pub const DATA_LOW: u32 = 16;
+    pub const DATA_HIGH: u32 = 20;
+    pub const NEXT_READY: u32 = 24;
+    pub const PREVIOUS_READY: u32 = 28;
+    pub const IS_READY: u32 = 32;
+    pub const LINKS: u32 = 36;
+    pub const WORDS: u32 = 60;
+}
+pub mod link {
+    pub const HEAD: u32 = 0;
+    pub const NEXT: u32 = 4;
+    pub const PREVIOUS: u32 = 8;
+    pub const WORDS: u32 = 12;
+}
+pub mod socket {
+    pub const STATE: u32 = 0;
+    pub const DOMAIN: u32 = 4;
+    pub const TYPE: u32 = 8;
+    pub const IN: u32 = 12;
+    pub const OUT: u32 = 16;
+    pub const SHUT: u32 = 20;
+    pub const ERROR: u32 = 24;
+    pub const PORT: u32 = 28;
+    pub const PEER_PORT: u32 = 32;
+    pub const PEER_PID: u32 = 36;
+    pub const INODE: u32 = 40;
+    pub const OPTIONS: u32 = 44;
+    pub const NAME_LENGTH: u32 = 48;
+    pub const FIRST: u32 = 52;
+    pub const LAST: u32 = 56;
+    pub const NEXT: u32 = 60;
+    pub const QUEUED: u32 = 64;
+    pub const BACKLOG: u32 = 68;
+    pub const PEER: u32 = 72;
+    pub const RECEIVE_LIMIT: u32 = 76;
+    pub const SEND_LIMIT: u32 = 80;
+    pub const WAIT: u32 = 84;
+    pub const NAME: u32 = 216;
+    pub const WORDS: u32 = 324;
+}
+pub mod network {
+    pub const NUMBER: u32 = 0;
+    pub const LISTENERS: u32 = 4;
+    pub const WORDS: u32 = 8;
+}
+pub mod lock {
+    pub const KIND: u32 = 0;
+    pub const OWNER: u32 = 4;
+    pub const INODE: u32 = 8;
+    pub const MODE: u32 = 12;
+    pub const START: u32 = 16;
+    pub const END: u32 = 24;
+    pub const WORDS: u32 = 32;
+}
+pub mod lock_wait {
+    pub const PID: u32 = 0;
+    pub const BLOCKER: u32 = 4;
+    pub const WORDS: u32 = 8;
+}
+pub mod fifo {
+    pub const INODE: u32 = 0;
+    pub const PIPE: u32 = 4;
+    pub const READER_OPENS: u32 = 8;
+    pub const WRITER_OPENS: u32 = 12;
+    pub const WANT_READER: u32 = 16;
+    pub const WANT_WRITER: u32 = 148;
+    pub const WORDS: u32 = 280;
+}
+pub mod inotify {
+    pub const STATE: u32 = 0;
+    pub const FIRST: u32 = 4;
+    pub const READ_AT: u32 = 8;
+    pub const LAST: u32 = 12;
+    pub const WRITE_AT: u32 = 16;
+    pub const BLOCKS: u32 = 20;
+    pub const NEWEST: u32 = 24;
+    pub const LOST: u32 = 28;
+    pub const NUMBER: u32 = 32;
+    pub const WATCHES: u32 = 36;
+    pub const PAGE_WAKE: u32 = 40;
+    pub const WAIT: u32 = 44;
+    pub const WORDS: u32 = 176;
+}
+pub mod file_watch {
+    pub const OWNER: u32 = 0;
+    pub const NUMBER: u32 = 4;
+    pub const INODE: u32 = 8;
+    pub const MASK: u32 = 12;
+    pub const NEXT_HERE: u32 = 16;
+    pub const NEXT: u32 = 20;
+    pub const WORDS: u32 = 32;
+}
+pub mod watching {
+    pub const FREE: u32 = 0;
+    pub const HIGH: u32 = 4;
+    pub const COUNT: u32 = 8;
+    pub const BLOCKS: u32 = 12;
+    pub const WORDS: u32 = 44;
+}
+pub mod socket_state {
+    pub const FREE: i32 = 0;
+    pub const NEW: i32 = 1;
+    pub const LISTENING: i32 = 2;
+    pub const CONNECTED: i32 = 3;
+    pub const REFUSED: i32 = 4;
+    pub const DEAD: i32 = 5;
+    pub const CONNECTING: i32 = 6;
+}
+pub mod socket_type {
+    pub const STREAM: i32 = 1;
+    pub const DGRAM: i32 = 2;
+}
+pub mod shut {
+    pub const READ: i32 = 1;
+    pub const WRITE: i32 = 2;
+    pub const BOTH: i32 = 3;
+}
+pub mod net_errno {
+    pub const ADDRINUSE: i32 = 3;
+    pub const ADDRNOTAVAIL: i32 = 4;
+    pub const AFNOSUPPORT: i32 = 5;
+    pub const ALREADY: i32 = 7;
+    pub const CONNABORTED: i32 = 13;
+    pub const CONNREFUSED: i32 = 14;
+    pub const CONNRESET: i32 = 15;
+    pub const DESTADDRREQ: i32 = 17;
+    pub const INPROGRESS: i32 = 26;
+    pub const ISCONN: i32 = 30;
+    pub const MSGSIZE: i32 = 35;
+    pub const NETUNREACH: i32 = 40;
+    pub const NOTCONN: i32 = 53;
+    pub const NOTSOCK: i32 = 57;
+    pub const OPNOTSUPP: i32 = 58;
+    pub const PROTONOSUPPORT: i32 = 66;
+    pub const PROTOTYPE: i32 = 67;
+}
+pub mod lock_kind {
+    pub const FLOCK: i32 = 1;
+    pub const PROCESS: i32 = 2;
+    pub const FILE: i32 = 3;
+}
+pub mod lock_mode {
+    pub const READ: i32 = 0;
+    pub const WRITE: i32 = 1;
+    pub const NONE: i32 = 2;
+}
+pub mod lock_errno {
+    pub const AGAIN: i32 = 6;
+    pub const DEADLK: i32 = 16;
+    pub const NOLCK: i32 = 46;
+}
+pub mod inotify_state {
+    pub const FREE: i32 = 0;
+    pub const DESCRIPTOR: i32 = 1;
+    pub const PAGE: i32 = 2;
+}
+pub mod feature {
+    pub const EPOLL_BASE: i32 = 201520;
+    pub const EVENT_BASE: i32 = 191280;
+    pub const FIFO_BASE: i32 = 324024;
+    pub const INOTIFY_BASE: i32 = 326264;
+    pub const LINKS: i32 = 2;
+    pub const LOCK_BASE: i32 = 317616;
+    pub const LOCK_LISTS: i32 = 8;
+    pub const LOCK_WAIT_BASE: i32 = 321712;
+    pub const MAX_EPOLLS: i32 = 64;
+    pub const MAX_EVENTS: i32 = 128;
+    pub const MAX_FIFOS: i32 = 32;
+    pub const MAX_INOTIFY: i32 = 64;
+    pub const MAX_LOCKS: i32 = 512;
+    pub const MAX_SIGNAL_FILES: i32 = 64;
+    pub const MAX_SOCKETS: i32 = 1024;
+    pub const MAX_TIMERS: i32 = 64;
+    pub const MAX_WATCHES: i32 = 2048;
+    pub const MAX_WATCH_BLOCKS: i32 = 8;
+    pub const NETWORK_BASE: i32 = 329347;
+    pub const SIGNAL_BASE: i32 = 201008;
+    pub const SOCKET_BASE: i32 = 234672;
+    pub const TIMER_BASE: i32 = 200240;
+    pub const WATCHING_BASE: i32 = 329080;
+    pub const WATCH_BASE: i32 = 203952;
+    pub const WATCH_LISTS: i32 = 256;
+    pub const WATCH_LIST_BASE: i32 = 329091;
+}
 pub mod device {
     pub const NULL: i32 = 259;
     pub const ZERO: i32 = 261;
@@ -568,12 +1009,156 @@ pub mod file_system {
     pub const OTHERS: i32 = 3;
     pub const FILES: i32 = 4;
 }
-pub mod kept_rows {
-    pub const PROCS: i32 = 8;
-    pub const FILES: i32 = 32;
-    pub const PIPES: i32 = 8;
-    pub const BLOCKS: i32 = 8;
-    pub const TERMINALS: i32 = 4;
+pub mod open {
+    pub const CREAT: i32 = 1;
+    pub const DIRECTORY: i32 = 2;
+    pub const EXCL: i32 = 4;
+    pub const TRUNC: i32 = 8;
+    pub const NOCTTY: i32 = 16;
+    pub const WRITE_INTENT: i32 = 32;
+    pub const CLOEXEC: i32 = 64;
+    pub const PATH: i32 = 128;
+}
+pub mod fd_flag {
+    pub const APPEND: i32 = 1;
+    pub const NONBLOCK: i32 = 4;
+}
+pub mod dup_flag {
+    pub const CLOEXEC: i32 = 1;
+    pub const EXACT: i32 = 2;
+}
+pub mod stat_has {
+    pub const MODE: i32 = 1;
+    pub const OWNER: i32 = 2;
+    pub const BLOCKS: i32 = 4;
+    pub const FIFO: i32 = 8;
+    pub const RDEV: i32 = 16;
+}
+pub mod wait_option {
+    pub const NOHANG: i32 = 1;
+    pub const STOPPED: i32 = 2;
+    pub const EXITED: i32 = 4;
+    pub const CONTINUED: i32 = 8;
+    pub const NOWAIT: i32 = 16777216;
+    pub const WUSAGE: i32 = 33554432;
+}
+pub mod wait_id {
+    pub const ALL: i32 = 0;
+    pub const PID: i32 = 1;
+    pub const PGID: i32 = 2;
+}
+pub mod child_code {
+    pub const SENT: i32 = 0;
+    pub const EXITED: i32 = 1;
+    pub const KILLED: i32 = 2;
+    pub const STOPPED: i32 = 5;
+    pub const CONTINUED: i32 = 6;
+}
+pub mod whence {
+    pub const SET: i32 = 0;
+    pub const CUR: i32 = 1;
+    pub const END: i32 = 2;
+}
+pub mod set_time {
+    pub const ATIME: i32 = 1;
+    pub const ATIME_NOW: i32 = 2;
+    pub const MTIME: i32 = 4;
+    pub const MTIME_NOW: i32 = 8;
+}
+pub mod signal_mode {
+    pub const DEFAULT: i32 = 0;
+    pub const IGNORE: i32 = 1;
+    pub const HANDLE: i32 = 2;
+    pub const RAISE: i32 = 3;
+    pub const CHECK_FATAL: i32 = 4;
+    pub const QUERY: i32 = 5;
+    pub const CRITICAL_ENTER: i32 = 6;
+    pub const CRITICAL_EXIT: i32 = 7;
+    pub const CRITICAL_EXIT_DISPATCH: i32 = 8;
+    pub const ABORT: i32 = 9;
+    pub const MASK: i32 = 255;
+}
+pub mod wire {
+    pub const E2BIG: i32 = 1;
+    pub const EACCES: i32 = 2;
+    pub const EADDRINUSE: i32 = 3;
+    pub const EADDRNOTAVAIL: i32 = 4;
+    pub const EAFNOSUPPORT: i32 = 5;
+    pub const EAGAIN: i32 = 6;
+    pub const EALREADY: i32 = 7;
+    pub const EBADF: i32 = 8;
+    pub const EBUSY: i32 = 10;
+    pub const ECANCELED: i32 = 11;
+    pub const ECHILD: i32 = 12;
+    pub const ECONNABORTED: i32 = 13;
+    pub const ECONNREFUSED: i32 = 14;
+    pub const ECONNRESET: i32 = 15;
+    pub const EDEADLK: i32 = 16;
+    pub const EDESTADDRREQ: i32 = 17;
+    pub const EEXIST: i32 = 20;
+    pub const EFAULT: i32 = 21;
+    pub const EFBIG: i32 = 22;
+    pub const EHOSTUNREACH: i32 = 23;
+    pub const EINPROGRESS: i32 = 26;
+    pub const EINTR: i32 = 27;
+    pub const EINVAL: i32 = 28;
+    pub const EIO: i32 = 29;
+    pub const EISCONN: i32 = 30;
+    pub const EISDIR: i32 = 31;
+    pub const ELOOP: i32 = 32;
+    pub const EMFILE: i32 = 33;
+    pub const EMLINK: i32 = 34;
+    pub const EMSGSIZE: i32 = 35;
+    pub const ENAMETOOLONG: i32 = 37;
+    pub const ENETDOWN: i32 = 38;
+    pub const ENETUNREACH: i32 = 40;
+    pub const ENFILE: i32 = 41;
+    pub const ENOBUFS: i32 = 42;
+    pub const ENODEV: i32 = 43;
+    pub const ENOENT: i32 = 44;
+    pub const ENOEXEC: i32 = 45;
+    pub const ENOLCK: i32 = 46;
+    pub const ENOMEM: i32 = 48;
+    pub const ENOPROTOOPT: i32 = 50;
+    pub const ENOSPC: i32 = 51;
+    pub const ENOSYS: i32 = 52;
+    pub const ENOTCAPABLE: i32 = 76;
+    pub const ENOTCONN: i32 = 53;
+    pub const ENOTDIR: i32 = 54;
+    pub const ENOTEMPTY: i32 = 55;
+    pub const ENOTSOCK: i32 = 57;
+    pub const ENOTSUP: i32 = 58;
+    pub const ENOTTY: i32 = 59;
+    pub const ENXIO: i32 = 60;
+    pub const EOVERFLOW: i32 = 61;
+    pub const EPERM: i32 = 63;
+    pub const EPIPE: i32 = 64;
+    pub const EPROTONOSUPPORT: i32 = 66;
+    pub const EPROTOTYPE: i32 = 67;
+    pub const ERANGE: i32 = 68;
+    pub const EROFS: i32 = 69;
+    pub const ESPIPE: i32 = 70;
+    pub const ESRCH: i32 = 71;
+    pub const ESTALE: i32 = 72;
+    pub const ETIMEDOUT: i32 = 73;
+    pub const ETXTBSY: i32 = 74;
+    pub const EXDEV: i32 = 75;
+    pub const FT_CHAR: i32 = 2;
+    pub const FT_DIR: i32 = 3;
+    pub const FT_FILE: i32 = 4;
+    pub const FT_SYMLINK: i32 = 7;
+    pub const FT_UNKNOWN: i32 = 0;
+    pub const MOST_PIECES: i32 = 1024;
+    pub const PATH_MAX: i32 = 4096;
+    pub const RIGHT_READ: i32 = 2;
+    pub const RIGHT_WRITE: i32 = 64;
+    pub const SUCCESS: i32 = 0;
+    pub const WANT_END: i32 = 4;
+    pub const FOLLOW: i32 = 1;
+    pub const STAT_BYTES: i32 = 96;
+    pub const MASK_BYTES: i32 = 8;
+    pub const NO_DISPATCH: i32 = 256;
+    pub const LIBC_CANCEL: i32 = 34;
 }
 pub mod area {
     pub const WAKES: u32 = 90624;
@@ -602,20 +1187,4 @@ pub mod kept {
     pub const PATH: u32 = 32;
     pub const FOUND: u32 = 96;
     pub const WORDS: u32 = 160;
-}
-pub mod store {
-    pub const LOCK_OWNER: i32 = 1073741823;
-    pub const LOCK_WAITERS: i32 = 1073741824;
-    pub const COMPUTED: i32 = 1073741824;
-    pub const ON_DISK: i32 = -2147483648;
-    pub const LAST_FILE: i32 = 2147483646;
-    pub const LAST_COOKIE: i32 = 2147483646;
-    pub const BUCKET_NAMES: i32 = 64;
-    pub const UNDO_PAIRS: i32 = 8192;
-    pub const PERMISSIONS: i32 = 4095;
-    pub const FIRST_VOLUME: i32 = 0;
-    pub const ROOT_INO: i32 = 1;
-    pub const DIRECT_PAGES: i32 = 7;
-    pub const PAGE_BYTES: i32 = 4096;
-    pub const FIRST_PROCESS_LOAD: i32 = 128;
 }
