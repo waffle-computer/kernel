@@ -54,7 +54,7 @@ static void ended(pid_t pid) {
 }
 /* C libraries describe errors in words of their own. */
 static const struct { int number; const char *name; } ERRORS[] = {
-  {EAGAIN, "EAGAIN"}, {EBADF, "EBADF"}, {EEXIST, "EEXIST"}, {EINTR, "EINTR"}, {EINVAL, "EINVAL"},
+  {EADDRINUSE, "EADDRINUSE"}, {EAGAIN, "EAGAIN"}, {EBADF, "EBADF"}, {EEXIST, "EEXIST"}, {EINTR, "EINTR"}, {EINVAL, "EINVAL"},
   {EMSGSIZE, "EMSGSIZE"}, {ENOENT, "ENOENT"}, {ENOSYS, "ENOSYS"}, {ENOTSOCK, "ENOTSOCK"}, {ENXIO, "ENXIO"}, {EPIPE, "EPIPE"},
 };
 static const char *name_of(int error) {

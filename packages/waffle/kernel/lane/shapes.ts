@@ -173,10 +173,17 @@ const FOR_ADAPTERS: Readonly<Record<string, readonly string[]>> = {
     "fd_read",
     "fd_write",
     "path_filestat_get",
+    "path_open",
     "path_readlink",
     "poll_oneoff",
   ],
-  runtime_fs: ["inotify_add_watch", "inotify_init1", "inotify_rm_watch", "path_access"],
+  runtime_fs: [
+    "inotify_add_watch",
+    "inotify_init1",
+    "inotify_rm_watch",
+    "path_access",
+    "path_filestat_ext",
+  ],
   runtime_net: Object.keys(NET),
   runtime_proc: [
     "claim_signal",
