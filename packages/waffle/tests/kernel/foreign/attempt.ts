@@ -20,8 +20,8 @@ export interface Attempt {
 export const FOLDER = "/foreign"
 /** Where the programs start, and may do what they like. */
 export const PLAYGROUND = "/tmp/play"
-/** For the owner, since a program can also take the rights to a directory away. */
-export const NEW_PLAYGROUND = `rm -rf ${PLAYGROUND}; mkdir -p ${PLAYGROUND}; chmod 777 ${PLAYGROUND}`
+/** For the owner, since a program can also take the rights to a directory away. Everybody may write there. */
+export const NEW_PLAYGROUND = `rm -rf ${PLAYGROUND}; umask 0; mkdir -p ${PLAYGROUND}`
 
 /** The status after a trap. From `BY_SIGNAL` on, a status says that a signal has ended the program. */
 const TRAPPED = 1
