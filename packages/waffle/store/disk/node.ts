@@ -16,6 +16,9 @@ const KIND_SHIFT = 2 * PLACE_BITS
 /** Longest value. Four of them fit in a node, so that a split always makes room. */
 export const VALUE_WORDS = ((NODE_WORDS - N.SLOTS) >> 2) - SLOT_WORDS
 
+/** No slot, and not the one before the first either. */
+const NOWHERE = -2
+
 export class TreeNode {
   /** Which snapshot it belongs to. Only nodes of the newest one are changed in place. */
   epoch = 0
@@ -29,7 +32,7 @@ export class TreeNode {
   /** For choosing which nodes leave memory. */
   wasUsed = true
   /** Where the last item went in, to notice items that come in order. */
-  lastPut = -2
+  lastPut = NOWHERE
   constructor(
     readonly words: Int32Array,
     /** Children in memory, for an inner node. */
@@ -51,10 +54,37 @@ export class TreeNode {
       words[N.LEVEL]! > 0 ? Array.from<undefined>({ length: words[N.COUNT]! }) : undefined,
     )
   }
-  copy(): TreeNode {
+  /** A copy that may be changed in the snapshot `epoch`. */
+  copyFor(epoch: number): TreeNode {
     const copy = new TreeNode(this.words.slice(), this.kids?.slice())
     copy.lastPut = this.lastPut
+    copy.epoch = epoch
     return copy
+  }
+  joinSnapshot(epoch: number): void {
+    this.epoch = epoch
+  }
+  markReplaced(): void {
+    this.isReplaced = true
+  }
+  /** It was written to `block`, and no flush has returned since. */
+  settle(block: number, sum: number): void {
+    this.block = block
+    this.sum = sum
+    this.isOnItsWay = true
+  }
+  unsettle(): void {
+    this.block = 0
+    this.sum = 0
+    this.isOnItsWay = false
+  }
+  /** Items that follow slot `i` in order are expected next. */
+  putAt(i: number): void {
+    this.lastPut = i
+  }
+  /** Something else than such an item came. */
+  loseOrder(): void {
+    this.lastPut = NOWHERE
   }
 
   get level(): number {

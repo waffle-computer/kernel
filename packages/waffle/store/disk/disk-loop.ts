@@ -17,6 +17,7 @@ import {
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { setFileState } from "./disk-hold.ts"
+import { Flag, NO_ERROR } from "./head-values.ts"
 import { readRoot } from "./root.ts"
 
 /** Commit once programs have been quiet this long, as today. */
@@ -146,7 +147,10 @@ class DiskLoop {
   /** So many pages are changed that programs would soon find none. What the disk did not take waits for the next try. */
   private isCrowded(): boolean {
     const { w, disk } = this.job
-    return Atomics.load(w, Head.SYNC_ERRNO) === 0 && w[Head.DIRTY_PAGE_COUNT]! > disk.at.pages >> 2
+    return (
+      Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR &&
+      w[Head.DIRTY_PAGE_COUNT]! > disk.at.pages >> 2
+    )
   }
 
   private async settleDoubt(): Promise<void> {
@@ -302,7 +306,7 @@ function ask(
   w[at + LoadField.COUNT] = count
   Atomics.store(w, state, LoadState.ASKED)
   // Asked first, looked second. Whoever finds the disk Worker gone looks in the other order, so one of us sees the other.
-  if (Atomics.load(w, Head.DISK_GONE) !== 0) {
+  if (Atomics.load(w, Head.DISK_GONE) !== Flag.DOWN) {
     Atomics.store(w, state, LoadState.NONE)
     return -Errno.IO
   }

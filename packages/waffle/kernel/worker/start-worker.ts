@@ -6,7 +6,7 @@ import type { Spread } from "./options.ts"
 import { installNow, SystemImage } from "../page/system-image.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import { StartHost } from "./start-host.ts"
-import { mark, type Mark, marks } from "../page/marks.ts"
+import { addMarks, mark, type Mark, marks } from "../page/marks.ts"
 import { imageOf, type PackedProgram } from "../page/programs.ts"
 
 mark("worker: script runs")
@@ -105,7 +105,7 @@ async function start({
       ? undefined
       : new Promise<void>((resolve) => {
           from.onmessage = ({ data }: MessageEvent<Mark[]>) => {
-            marks.push(...data)
+            addMarks(data)
             resolve()
           }
         })

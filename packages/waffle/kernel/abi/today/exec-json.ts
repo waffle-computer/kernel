@@ -16,20 +16,29 @@ import { byteString, E2BIG, EFAULT, EINVAL, ENOENT, type Guest, writeByteString 
 const SPARE_FD = 40
 const LAST_FD = 64
 
+/** The names libc gives to file actions. */
+const WireKind = {
+  OPEN: "open",
+  CLOSE: "close",
+  DUP2: "dup2",
+  CHDIR: "chdir",
+  FCHDIR: "fchdir",
+  CLOSEFROM: "closefrom",
+} as const
 /** One file action as libc writes it. */
 type WireAction =
   | {
-      readonly kind: "open"
+      readonly kind: typeof WireKind.OPEN
       readonly fd: number
       readonly path: string
       readonly oflags: number
       readonly mode: number
     }
-  | { readonly kind: "close"; readonly fd: number }
-  | { readonly kind: "dup2"; readonly oldFd: number; readonly newFd: number }
-  | { readonly kind: "chdir"; readonly path: string }
-  | { readonly kind: "fchdir"; readonly fd: number }
-  | { readonly kind: "closefrom"; readonly lowFd: number }
+  | { readonly kind: typeof WireKind.CLOSE; readonly fd: number }
+  | { readonly kind: typeof WireKind.DUP2; readonly oldFd: number; readonly newFd: number }
+  | { readonly kind: typeof WireKind.CHDIR; readonly path: string }
+  | { readonly kind: typeof WireKind.FCHDIR; readonly fd: number }
+  | { readonly kind: typeof WireKind.CLOSEFROM; readonly lowFd: number }
 interface Binding {
   readonly child: number
   readonly parent: number
@@ -86,12 +95,12 @@ const maybe =
   (value) =>
     value === undefined || check(value)
 const ACTIONS: ReadonlyMap<unknown, Check> = new Map([
-  ["open", has({ fd: isInt, path: isText, oflags: isInt, mode: isInt })],
-  ["close", has({ fd: isInt })],
-  ["dup2", has({ oldFd: isInt, newFd: isInt })],
-  ["chdir", has({ path: isText })],
-  ["fchdir", has({ fd: isInt })],
-  ["closefrom", has({ lowFd: isInt })],
+  [WireKind.OPEN, has({ fd: isInt, path: isText, oflags: isInt, mode: isInt })],
+  [WireKind.CLOSE, has({ fd: isInt })],
+  [WireKind.DUP2, has({ oldFd: isInt, newFd: isInt })],
+  [WireKind.CHDIR, has({ path: isText })],
+  [WireKind.FCHDIR, has({ fd: isInt })],
+  [WireKind.CLOSEFROM, has({ lowFd: isInt })],
 ])
 const isAction: Check = (value) => ACTIONS.get((value as WireAction | null)?.kind)?.(value) ?? false
 const isWire = has({
@@ -176,7 +185,7 @@ function bind(fds: readonly Binding[], isPreopen: (fd: number) => boolean): File
 }
 function actionOf(action: WireAction): FileAction {
   switch (action.kind) {
-    case "open":
+    case WireKind.OPEN:
       return {
         kind: FileActionKind.OPEN,
         fd: action.fd,
@@ -184,15 +193,15 @@ function actionOf(action: WireAction): FileAction {
         oflags: action.oflags,
         mode: action.mode,
       }
-    case "close":
+    case WireKind.CLOSE:
       return { kind: FileActionKind.CLOSE, fd: action.fd }
-    case "dup2":
+    case WireKind.DUP2:
       return { kind: FileActionKind.DUP2, source: action.oldFd, fd: action.newFd }
-    case "chdir":
+    case WireKind.CHDIR:
       return { kind: FileActionKind.CHDIR, path: action.path }
-    case "fchdir":
+    case WireKind.FCHDIR:
       return { kind: FileActionKind.FCHDIR, fd: action.fd }
-    case "closefrom":
+    case WireKind.CLOSEFROM:
       return { kind: FileActionKind.CLOSEFROM, fd: action.lowFd }
   }
 }

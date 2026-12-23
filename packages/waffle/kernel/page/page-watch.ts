@@ -37,6 +37,8 @@ const RENAMES =
   Change.CREATED | Change.DELETED | Change.MOVED_FROM | Change.MOVED_TO | Change.GONE | Change.MOVED
 const WANTED = RENAMES | Change.WRITTEN | Change.ATTRIBUTES
 const CHUNK = 65536
+/** From the place of a byte to that of its word. */
+const WORD_SHIFT = 2
 const decoder = new TextDecoder()
 
 interface Watcher extends WatchOptions {
@@ -114,14 +116,14 @@ export class PageWatches {
   }
   private sort(count: number): void {
     const { buffer } = this
-    const words = new Int32Array(buffer.buffer, 0, count >> 2)
+    const words = new Int32Array(buffer.buffer, 0, count >> WORD_SHIFT)
     for (let at = 0; at < count;) {
-      const mask = words[(at >> 2) + Event.Mask]!
-      const bytes = words[(at >> 2) + Event.NameBytes]!
+      const mask = words[(at >> WORD_SHIFT) + Event.Mask]!
+      const bytes = words[(at >> WORD_SHIFT) + Event.NameBytes]!
       const from = at + EVENT_BYTES
       const name =
         bytes === 0 ? null : decoder.decode(buffer.subarray(from, from + bytes)).replace(/\0+$/, "")
-      this.note(words[at >> 2]!, mask, name)
+      this.note(words[at >> WORD_SHIFT]!, mask, name)
       at = from + bytes
     }
   }

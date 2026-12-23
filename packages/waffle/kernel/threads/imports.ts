@@ -36,6 +36,9 @@ const DISK_BLOCKS = 1 << 20
 
 type Make = () => WebAssembly.ImportValue
 
+/** From the place of a byte to that of its word. */
+const WORD_SHIFT = 2
+
 export function threadImports(
   seat: Seat<Task>,
   guest: Guest,
@@ -74,7 +77,7 @@ export function threadImports(
     return () => placement.blocking(seat, spec)
   }
   const isStill32 = (at: number, expected: number): boolean =>
-    Atomics.load(guest.words, at >>> 2) === expected
+    Atomics.load(guest.words, at >>> WORD_SHIFT) === expected
   const isStill64 = (at: number, expected: number): boolean => {
     const wide = new BigInt64Array(guest.words.buffer, at, 1)
     return Atomics.load(wide, 0) === (expected as unknown as bigint)

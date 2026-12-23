@@ -5,7 +5,7 @@ import { LEAVE } from "../abi/trap.ts"
 import { E2BIG, EFAULT, ENOSYS, type Guest, writeNs } from "../abi/wire.ts"
 import { sleep } from "../core.ts"
 import { moveRequest } from "./exec-move.ts"
-import { L, type LaneBuffers, Reply, ring, Special, Turn, WINDOW_START } from "./layout.ts"
+import { Flag, L, type LaneBuffers, Reply, ring, Special, Turn, WINDOW_START } from "./layout.ts"
 import { fillRandom, now, wallTime } from "./realm.ts"
 import { Kind, type Part, SHAPES } from "./shapes.ts"
 
@@ -128,9 +128,9 @@ export class Caller implements LaneCalls {
       if (Atomics.load(words, L.Turn) === Turn.Program) return
       pause()
     }
-    Atomics.store(words, L.Asleep, 1)
+    Atomics.store(words, L.Asleep, Flag.Up)
     while (Atomics.load(words, L.Turn) === Turn.Kernel) sleep(words, L.Turn, Turn.Kernel)
-    Atomics.store(words, L.Asleep, 0)
+    Atomics.store(words, L.Asleep, Flag.Down)
   }
   /** Signal handlers make calls of their own, so what the waiting call had in the window is put aside. */
   private handle(): number {
@@ -267,7 +267,7 @@ export class Caller implements LaneCalls {
       "runtime_proc.spawn": (index) => (ptr: number, length: number) =>
         this.start(index, ptr >>> 0, length >>> 0),
       "runtime_proc.__waffle_fatal": (index) => () =>
-        Atomics.load(this.words, L.Attention) === 0 ? 0 : this.ask(index),
+        Atomics.load(this.words, L.Attention) === Flag.Down ? 0 : this.ask(index),
     }
     return spec as Readonly<Record<string, (index: number) => Import>>
   }

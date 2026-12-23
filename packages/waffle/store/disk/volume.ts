@@ -44,12 +44,13 @@ export function openVolume(
   places = 0,
 ): SharedDisk {
   SharedStore.format(memory, at, false)
-  const w = new Int32Array(memory, at.base * 4)
+  const base = at.base * Int32Array.BYTES_PER_ELEMENT
+  const w = new Int32Array(memory, base)
   const words = readRoot(file)
   const found = words ? mount(file, words) : create(file)
   const leftovers = new Words()
   if (found.index.tree.find(ROOT_INO, Item.INODE, 0)) NameCache.mount(found.index, memory, at)
-  else putInode(leftovers, w, new Float64Array(memory, at.base * 4), at, ROOT_INO, NO_CUT)
+  else putInode(leftovers, w, new Float64Array(memory, base), at, ROOT_INO, NO_CUT)
   for (const file of found.index.orphans()) leftovers.push(Record.DROP, file)
   w[Head.DURABLE] = 1
   w[mountRow(FIRST_VOLUME) + MountField.LIMIT]! += places

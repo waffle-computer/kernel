@@ -42,6 +42,7 @@ export enum Op {
   TRY_TABLE = 0x1f,
   DROP = 0x1a,
   SELECT = 0x1b,
+  SELECT_TYPED = 0x1c,
   LOCAL_GET = 0x20,
   LOCAL_SET = 0x21,
   LOCAL_TEE = 0x22,
@@ -52,6 +53,8 @@ export enum Op {
   MEMORY_SIZE = 0x3f,
   MEMORY_GROW = 0x40,
   I32_CONST = 0x41,
+  F32_CONST = 0x43,
+  F64_CONST = 0x44,
   I32_EQZ = 0x45,
   I32_EQ = 0x46,
   I32_NE = 0x47,
@@ -63,6 +66,7 @@ export enum Op {
   I32_OR = 0x72,
   I32_SHL = 0x74,
   I32_SHR_U = 0x76,
+  REF_NULL = 0xd0,
   RETURN = 0x0f,
   NOP = 0x01,
   MISC = 0xfc,
@@ -127,6 +131,9 @@ export class Cursor {
       shift += 7
       if (byte < 0x80) return shift < 32 && byte & 0x40 ? value | (-1 << shift) : value
     }
+  }
+  pass(bytes: number): void {
+    this.at += bytes
   }
   /** Skip any LEB number. */
   skip(): void {
@@ -294,29 +301,29 @@ export function walk(
       continue
     }
     switch (op) {
-      case 0x02:
-      case 0x03:
-      case 0x04:
+      case Op.BLOCK:
+      case Op.LOOP:
+      case Op.IF:
         skipType(cursor)
         depth++
         break
-      case 0x1f:
+      case Op.TRY_TABLE:
         tryTable(cursor)
         depth++
         break
-      case 0x0e:
+      case Op.BR_TABLE:
         branchTable(cursor)
         break
-      case 0x1c:
+      case Op.SELECT_TYPED:
         for (let left = cursor.u32(); left > 0; left--) skipType(cursor)
         break
-      case 0x43:
+      case Op.F32_CONST:
         cursor.at += F32_BYTES
         break
-      case 0x44:
+      case Op.F64_CONST:
         cursor.at += F64_BYTES
         break
-      case 0xd0:
+      case Op.REF_NULL:
         cursor.skip()
         break
       case Op.MISC: {

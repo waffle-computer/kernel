@@ -3,6 +3,7 @@ import { G, MAX_TERMINALS, type Terminals } from "../core.ts"
 import { Lookout } from "../events/lookout.ts"
 
 const CHUNK = 65536
+const NO_SCREENS = 0
 /** So much output is handed over in one turn of the page, for each terminal. */
 const PER_TURN = 4 * CHUNK
 
@@ -85,7 +86,7 @@ export class Screens {
   }
   /** Hands over what was printed since the last look. */
   look(more = 0): void {
-    const shown = Atomics.exchange(this.words, G.Screens, 0) | more
+    const shown = Atomics.exchange(this.words, G.Screens, NO_SCREENS) | more
     let left = 0
     for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
       const screen = this.open.get(terminal)

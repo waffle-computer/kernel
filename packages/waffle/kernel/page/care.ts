@@ -16,7 +16,7 @@ export class Care {
   private readonly ended = new AbortController()
 
   constructor(private readonly runtime: Runtime) {
-    this.kernel = runtime.kernel ??= new Kernel(runtime.memory, runtime.at, PAGE_OWNER)
+    this.kernel = runtime.tables(() => new Kernel(runtime.memory, runtime.at, PAGE_OWNER))
     this.files = new Files(runtime.memory, runtime.at, PAGE_OWNER + 1)
     this.files.lock.onDropped = this.kernel.mutex.onDropped
     this.files.lock.mayPark = this.kernel.mutex.mayPark = false

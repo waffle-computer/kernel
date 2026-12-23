@@ -42,6 +42,11 @@ export class Index implements Changes {
     this.latest.set(latest)
   }
 
+  /** The number for a file that a mount makes. */
+  newFile(): number {
+    return this.nextFile++
+  }
+
   /** Make the records of a commit true, in this order. */
   apply(words: Int32Array, blocks: BlockChanges): void {
     this.blocks = blocks

@@ -10,7 +10,7 @@ import { KeptLock } from "../../store/disk/web-locks.ts"
 import { leaveVolume } from "./leave.ts"
 import type { Care } from "./care.ts"
 import type { DiskSetup, FromDisk } from "./start-disk.ts"
-import { mark, type Mark, marks } from "./marks.ts"
+import { addMarks, mark, type Mark, marks } from "./marks.ts"
 import type { PackedProgram } from "./programs.ts"
 import type { FromWorker, ToWorker, Warmth, WorkerSetup } from "../worker/start-worker.ts"
 
@@ -86,6 +86,10 @@ export class Runtime {
     if (options.inTurn) void this.startInTurn()
     else this.startTogether()
   }
+  /** Its tables. `make` is with whoever needs them first, so that a page loads the kernel's code only then. */
+  tables(make: () => Kernel): Kernel {
+    return (this.kernel ??= make())
+  }
   private get shell(): string {
     return this.options.shell ?? DASH
   }
@@ -109,10 +113,12 @@ export class Runtime {
     const { port1, port2 } = new MessageChannel()
     if (volume) {
       this.disk = this.startDisk(volume, [port2])
-      await new Promise(
-        (resolve) =>
-          (port1.onmessage = ({ data }: MessageEvent<Mark[]>) => resolve(marks.push(...data))),
-      )
+      await new Promise<void>((resolve) => {
+        port1.onmessage = ({ data }: MessageEvent<Mark[]>) => {
+          addMarks(data)
+          resolve()
+        }
+      })
     }
     this.first = this.startWorker(FIRST, volume ? "there" : "make")
     await this.sendProgram(this.first, this.shell)
@@ -241,7 +247,7 @@ export class Runtime {
     }
     this.waiting.delete(data.id)
     if ("error" in data) return waiting.reject(new Error(data.error))
-    marks.push(...data.marks)
+    addMarks(data.marks)
     this.care ??= this.takeCare()
     if ("value" in data) return this.answers.get(data.id)!(data.value)
     waiting.resolve({ out: waiting.text, err: data.err, status: data.status })

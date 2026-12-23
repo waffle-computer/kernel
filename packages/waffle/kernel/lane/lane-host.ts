@@ -28,7 +28,7 @@ import type { HostOptions } from "../worker/options.ts"
 import { makePlace, type Program } from "../worker/program.ts"
 import type { SystemImage } from "../page/system-image.ts"
 import { Turns } from "../worker/turns.ts"
-import { Bell, L, type LaneBuffers, makeLane, Reply, Special, Turn } from "./layout.ts"
+import { Bell, Flag, L, type LaneBuffers, makeLane, Reply, Special, Turn } from "./layout.ts"
 import type { RunnerInit } from "./runner.ts"
 import { ALWAYS, Kind, type Part, SHAPES } from "./shapes.ts"
 
@@ -271,9 +271,9 @@ export class LaneHost extends Host {
       limit = Math.min(limit, p.deadline - performance.now())
     kernel.helpStarving()
     const before = kernel.doing(Doing.Sleep)
-    Atomics.store(bell, Bell.Asleep, 1)
+    Atomics.store(bell, Bell.Asleep, Flag.Up)
     if (limit > 0) sleep(bell, Bell.Rings, rings, limit)
-    Atomics.store(bell, Bell.Asleep, 0)
+    Atomics.store(bell, Bell.Asleep, Flag.Down)
     kernel.doing(before)
   }
   private turn(): Promise<void> {
@@ -304,7 +304,8 @@ export class LaneHost extends Host {
   private attend(runner: Runner): void {
     const { words, task, heard } = runner
     if (!task) return
-    Atomics.store(words, L.Attention, this.calls.gone(task) || this.calls.deliverable(task) ? 1 : 0)
+    const isUp = this.calls.gone(task) || this.calls.deliverable(task)
+    Atomics.store(words, L.Attention, isUp ? Flag.Up : Flag.Down)
     runner.heard = this.kernel.proc(task.slot, P.Wake)
     if (runner.heard === heard) return
     Atomics.add(words, L.News, 1)
@@ -361,7 +362,7 @@ export class LaneHost extends Host {
     runner.busy = false
     runner.moving = false
     Atomics.store(words, L.Turn, Turn.Program)
-    if (Atomics.load(words, L.Asleep) !== 0) Atomics.notify(words, L.Turn)
+    if (Atomics.load(words, L.Asleep) !== Flag.Down) Atomics.notify(words, L.Turn)
   }
   private handled(runner: Runner, flags: number): void {
     const done = runner.handling.pop()

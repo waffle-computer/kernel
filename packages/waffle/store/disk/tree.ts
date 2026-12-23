@@ -58,7 +58,7 @@ export class Tree {
     this.loaded = 1
     if (root.block === 0) {
       this.dirty = 1
-      root.epoch = this.epoch
+      root.joinSnapshot(this.epoch)
     }
   }
 
@@ -153,7 +153,7 @@ export class Tree {
 
   private added(level: number): TreeNode {
     const node = TreeNode.empty(level)
-    node.epoch = this.epoch
+    node.joinSnapshot(this.epoch)
     this.loaded++
     this.dirty++
     this.nodes++
@@ -162,15 +162,14 @@ export class Tree {
   /** A node that may be changed in place. */
   private own(node: TreeNode): TreeNode {
     if (node.epoch === this.epoch) return node
-    const copy = node.copy()
-    copy.epoch = this.epoch
-    if (node.block === 0) node.isReplaced = true
+    const copy = node.copyFor(this.epoch)
+    if (node.block === 0) node.markReplaced()
     else this.replace(node)
     return copy
   }
   /** A node with a home gets a copy without one. */
   private replace(node: TreeNode): void {
-    node.isReplaced = true
+    node.markReplaced()
     this.dead.push(node.block)
     this.dirty++
   }
@@ -233,7 +232,7 @@ export class Tree {
     }
     const right = leaf.hasRoomFor(length) ? undefined : this.split(leaf, i, length)
     const target = right && !isBefore(right, file, kind, arg) ? right : leaf
-    target.lastPut = target.find(file, kind, arg)
+    target.putAt(target.find(file, kind, arg))
     this.found(target.words, target.insert(target.lastPut, file, kind, arg, length), length)
     return right
   }
@@ -279,7 +278,7 @@ export class Tree {
     if (node.level === 0) {
       const i = node.find(file, kind, arg)
       node.delete(i)
-      node.lastPut = -2
+      node.loseOrder()
       return
     }
     const i = node.childFor(file, kind, arg)
@@ -301,7 +300,7 @@ export class Tree {
     if (other.used + kid.used > JOINED) return
     const [a, b] = [this.ownKid(node, left), this.ownKid(node, left + 1)]
     b.moveTo(a, 0)
-    a.lastPut = -2
+    a.loseOrder()
     node.delete(left + 1)
     this.forget(b)
   }
@@ -338,9 +337,7 @@ export class Tree {
   }
   /** `node` has a home now. If the tree has changed it since, the block is free as soon as the next snapshot is on disk. */
   settled(node: TreeNode, block: number, sum: number): void {
-    node.block = block
-    node.sum = sum
-    node.isOnItsWay = true
+    node.settle(block, sum)
     if (node.isReplaced) this.dead.push(block)
     else this.dirty--
   }
@@ -349,9 +346,7 @@ export class Tree {
     const blocks = new Set(nodes.map((node) => node.block))
     this.dead = this.dead.filter((block) => !blocks.has(block))
     for (const node of nodes) {
-      node.block = 0
-      node.sum = 0
-      node.isOnItsWay = false
+      node.unsettle()
       if (!node.isReplaced) this.dirty++
     }
   }

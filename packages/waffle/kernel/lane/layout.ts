@@ -22,6 +22,11 @@ export enum L {
   Args = 8,
   WORDS = 32,
 }
+/** What `L.Asleep`, `L.Attention` and `Bell.Asleep` say. */
+export enum Flag {
+  Down = 0,
+  Up = 1,
+}
 export enum Turn {
   Program = 0,
   Kernel = 1,
@@ -70,5 +75,5 @@ export const makeBell = (): SharedArrayBuffer =>
 /** Say that there is something to do. Whoever only rings needs no answer. */
 export function ring(bell: Int32Array): void {
   Atomics.add(bell, Bell.Rings, 1)
-  if (Atomics.load(bell, Bell.Asleep) !== 0) Atomics.notify(bell, Bell.Rings)
+  if (Atomics.load(bell, Bell.Asleep) !== Flag.Down) Atomics.notify(bell, Bell.Rings)
 }

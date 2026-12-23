@@ -125,6 +125,10 @@ export class Space {
     return (inUse + Math.max(0, this.empty - this.reserve)) * SEGMENT_BLOCKS - this.contents
   }
 
+  /** Keep so many empty segments from now on. */
+  keepBack(segments: number): void {
+    this.reserve = segments
+  }
   /** Have `blocks` free ones and the whole reserve, if the file may grow. 0, or the errno that kept it from growing. */
   ensure(blocks: number): number {
     try {

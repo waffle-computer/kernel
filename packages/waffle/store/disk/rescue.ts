@@ -104,7 +104,7 @@ export function rescueVolume(
     isNew: false,
     repeat: readOnly,
   })
-  const w = new Int32Array(memory, at.base * 4)
+  const w = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
   w[Head.DURABLE] = 1
   failForGood(w)
   return { disk, missing }
@@ -270,7 +270,7 @@ function mend(index: Index, missing: Missing): void {
   const homeless = Array.from(inodes.keys()).filter((file) => file !== ROOT_INO && !named.has(file))
   missing.filesWithoutName = homeless.length
   if (homeless.length > 0) {
-    const shelter = index.nextFile++
+    const shelter = index.newFile()
     inodes.set(shelter, emptyDirectory())
     const add = (directory: number, child: number, name: string): void => {
       const cookie = Math.max(inodes.get(directory)![Saved.COOKIE]!, 2) + 1
@@ -308,7 +308,7 @@ function putName(
   new TextEncoder().encodeInto(name, bytes)
   const words = new Int32Array(bytes.buffer)
   tree.put(directory, Item.NAME, cookie, SavedName.NAME + words.length)
-  tree.words[tree.at + SavedName.CHILD] = child
-  tree.words[tree.at + SavedName.LENGTH] = (type << TYPE_SHIFT) | name.length
+  const head = [child, (type << TYPE_SHIFT) | name.length]
+  tree.words.set(head, tree.at + SavedName.CHILD)
   tree.words.set(words, tree.at + SavedName.NAME)
 }

@@ -26,6 +26,7 @@ import {
 import { Checkpoint } from "./checkpoint.ts"
 import { Damaged } from "./damage.ts"
 import { HandleLost } from "./disk-file.ts"
+import { Flag, NO_ERROR } from "./head-values.ts"
 import type { Index } from "./index.ts"
 import { R, type Root } from "./root.ts"
 import type { LogPlace, SegmentLog } from "./segment-log.ts"
@@ -100,8 +101,9 @@ export class SharedDisk {
     private readonly volume: Volume,
     places = 0,
   ) {
-    this.w = new Int32Array(memory, at.base * 4)
-    this.bytes = new Uint8Array(memory, at.base * 4)
+    const base = at.base * Int32Array.BYTES_PER_ELEMENT
+    this.w = new Int32Array(memory, base)
+    this.bytes = new Uint8Array(memory, base)
     this.lock = new SharedLock(this.w, owner)
     this.space = volume.space
     this.index = volume.index
@@ -194,7 +196,8 @@ export class SharedDisk {
 
   /** With nothing changed, a sync answers by itself, unless it is told here that something is still on its way. */
   private tellClean(): void {
-    Atomics.store(this.w, Head.COMMITTING, this.isProven && this.unlogged.length === 0 ? 0 : 1)
+    const isClean = this.isProven && this.unlogged.length === 0
+    Atomics.store(this.w, Head.COMMITTING, isClean ? Flag.DOWN : Flag.UP)
   }
 
   /** Run something that writes. Afterwards every sync gets the answer that fits how it went. */
@@ -224,7 +227,7 @@ export class SharedDisk {
     if (!this.prove() || !this.hurryTree()) return
     const copies = this.takeChanges()
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
-    else Atomics.store(this.w, Head.SYNC_ERRNO, 0)
+    else Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
     if (this.isRefusing) this.refuse(this.makeSure())
   }
 
@@ -255,7 +258,7 @@ export class SharedDisk {
     if (!isCommit || !this.flush()) return
     this.commits++
     Atomics.add(this.w, Head.COMMITS, 1)
-    Atomics.store(this.w, Head.SYNC_ERRNO, 0)
+    Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
   }
 
   private apply(): void {
@@ -292,8 +295,8 @@ export class SharedDisk {
 
   /** Room for everything that programs could write until the next commit, and for a new tree and more log. 0, or why not. */
   private makeSure(): number {
-    this.space.reserve =
-      2 + Math.ceil((this.index.tree.nodes + this.mapBlocks.length + 1) / SEGMENT_BLOCKS)
+    const forTree = this.index.tree.nodes + this.mapBlocks.length + 1
+    this.space.keepBack(2 + Math.ceil(forTree / SEGMENT_BLOCKS))
     return this.space.ensure(this.at.pages)
   }
 

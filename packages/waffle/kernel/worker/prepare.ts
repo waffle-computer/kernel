@@ -185,7 +185,7 @@ class Module {
 }
 function skipImport(cursor: Cursor, kind: Kind): void {
   if (kind === Kind.TAG || kind === Kind.TABLE) cursor.byte()
-  if (kind === Kind.GLOBAL) cursor.at += 2
+  if (kind === Kind.GLOBAL) cursor.pass(2)
   else if (kind === Kind.MEMORY || kind === Kind.TABLE) limits(cursor)
   else cursor.skip()
 }
@@ -547,7 +547,7 @@ function firstMemory(module: Module, pages: number): FirstMemory | undefined {
     const length = cursor.u32()
     if (flags !== PASSIVE)
       segments.push({ at, bytes: module.source.subarray(cursor.at, cursor.at + length) })
-    cursor.at += length
+    cursor.pass(length)
   }
   if (segments.length === 0) return { pages, from: 0, bytes: new Uint8Array(0), length: 0 }
   const from = Math.floor(Math.min(...segments.map(({ at }) => at)) / CLEAR_BLOCK) * CLEAR_BLOCK
@@ -728,7 +728,7 @@ function smallTables(module: Module): Uint8Array[] {
   for (let left = count; left > 0; left--) {
     const from = cursor.at
     const hasFirst = source[from] === WITH_FIRST_VALUE
-    cursor.at += hasFirst ? WITH_FIRST_VALUE_BYTES : 0
+    if (hasFirst) cursor.pass(WITH_FIRST_VALUE_BYTES)
     skipType(cursor)
     const type = source.subarray(from, cursor.at)
     const { flags, initial, most = MOST_ENTRIES } = limits(cursor)
