@@ -1,8 +1,12 @@
 /** The page of the suite `page-calls`. Each folder beside this file may have `cases.ts`, and needs a line here. */
 import { type PageCase, Place } from "./case.ts"
 import { commandCases } from "./commands/cases.ts"
+import { streamCases } from "./streams/cases.ts"
 
-const CASES: Readonly<Record<string, readonly PageCase[]>> = { commands: commandCases }
+const CASES: Readonly<Record<string, readonly PageCase[]>> = {
+  commands: commandCases,
+  streams: streamCases,
+}
 const all = new Map(
   Object.entries(CASES).flatMap(([part, cases]) =>
     cases.map((one) => [`${part}: ${one.name}`, one] as const),
