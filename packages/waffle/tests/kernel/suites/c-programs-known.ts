@@ -72,3 +72,11 @@ export function knownFor({ engine, kernel }: Plan, name: string): string | undef
   const known = KNOWN[kernel][name]
   return known ?? (engine === Engine.Bun && kernel === Kernel.New ? IN_BUN[name] : undefined)
 }
+
+/** Right only most of the time, so they are not run there. */
+const UNSTEADY_IN_BUN: Reasons = {
+  "linux/libc-proc":
+    "the idle time in `/proc/uptime` can go back, because a program's time is counted when its turn ends",
+}
+export const unsteadyFor = ({ engine, kernel }: Plan, name: string): string | undefined =>
+  engine === Engine.Bun && kernel === Kernel.New ? UNSTEADY_IN_BUN[name] : undefined
