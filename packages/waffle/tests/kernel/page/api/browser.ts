@@ -3,7 +3,7 @@ import { type PageCase, Place } from "./case.ts"
 import { filesCases } from "./files/cases.ts"
 
 const CASES: Readonly<Record<string, readonly PageCase[]>> = { files: filesCases }
-const all = new Map(
+const all = new Map<string, PageCase>(
   Object.entries(CASES).flatMap(([part, cases]) =>
     cases.map((one) => [`${part}: ${one.name}`, one] as const),
   ),
