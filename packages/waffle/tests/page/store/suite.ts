@@ -16,6 +16,7 @@ import {
 } from "../../kernel/runner/suite.ts"
 import { Tabs } from "../../kernel/runner/tabs.ts"
 import type { TestRun } from "../../kernel/runner/test-run.ts"
+import { CLEAR_CASES } from "./clear-cases.ts"
 import { PAGE_CASES, SYNC_WRITE } from "./cases.ts"
 
 const LIMIT_MS = 90_000
@@ -40,8 +41,9 @@ async function build(folder: string): Promise<void> {
   await Promise.all(Object.entries(ENTRIES).map(bundle))
 }
 async function pages(run: TestRun): Promise<void> {
-  const all = PAGE_CASES.map((each, at) => ({ ...each, volume: `store${at}` }))
-  const chosen = run.choose(shareOf(run, all))
+  const all = PAGE_CASES.concat(CLEAR_CASES).map((each, at) => ({ ...each, volume: `store${at}` }))
+  const here = all.filter(({ engines }) => engines?.includes(run.plan.engine) ?? true)
+  const chosen = run.choose(shareOf(run, here))
   if (chosen.length === 0) return
   const tabs = await Tabs.open(run)
   for (const { name, work, volume, known } of chosen)
@@ -49,11 +51,11 @@ async function pages(run: TestRun): Promise<void> {
 }
 const suite: Suite = {
   about:
-    "Volumes that the browser refuses, that are damaged or in use, and tabs that give theirs up",
+    "Volumes that the browser refuses, that are damaged in use or cleared, and tabs that give theirs up",
   engines: BROWSERS,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
-  parts: shares(3),
+  parts: shares(4),
   limitMs: 8 * MINUTE_MS,
   when: When.Change,
   site: () => Site.Tabs,
@@ -62,6 +64,8 @@ const suite: Suite = {
     guestsApart(...USUAL).concat({
       ...guestOf(join(import.meta.dir, `${SYNC_WRITE}.c`)),
       sysroot: newLibrary()?.sysroot,
+      // As a user brings it. The kernel prepares it itself, and refuses one that is prepared already.
+      isUnprepared: true,
       isApart: true,
     }),
   build,

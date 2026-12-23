@@ -4,16 +4,24 @@ import type { KernelRuntime, StartMachine } from "../../../kernel/page/api/page.
 import { createRuntime } from "../../../kernel/page/api/start.ts"
 import { startMachine } from "../../../kernel/page/own/machine.ts"
 import { type Files, ROOT_INO } from "../../kernel/core.ts"
-import type { Deed, Order, Told, Trouble } from "./trouble.ts"
+import type { Deed, Gate, Order, Told, Trouble } from "./trouble.ts"
 
 const DISK_WORKER = "/disk-worker.js"
 let trouble: Trouble | undefined
+/** To the disk Worker that was started last, see `Gate`. */
+let gate: MessagePort | undefined
+let hasStopped = Promise.withResolvers<void>()
 /** The runtime names its disk Worker by its address. Here it gets one of this test, because the page has another beside it. */
 class TestWorker extends Worker {
   constructor(address: string | URL, options?: WorkerOptions) {
     const isDisk = String(address) === DISK_WORKER
     const own = trouble ? "/store-denied-worker.js" : "/store-disk-worker.js"
     super(isDisk ? own : address, { ...options, name: isDisk ? trouble : undefined })
+    if (!isDisk || !trouble) return
+    const { port1, port2 } = new MessageChannel()
+    this.postMessage({ gate: port2 } satisfies Gate, [port2])
+    gate = port1
+    port1.onmessage = () => hasStopped.resolve()
   }
 }
 globalThis.Worker = TestWorker
@@ -54,10 +62,16 @@ const ops = {
   /** Without a volume, its files are in memory. */
   start(volume?: string, wrong?: Trouble): Promise<Told | null> {
     trouble = wrong
+    hasStopped = Promise.withResolvers()
     const filesystem = volume === undefined ? {} : ({ storage: "opfs", name: volume } as const)
     const started = createRuntime({ filesystem }, start)
     runtime = started
     return told(() => started.filesystem.ready())
+  },
+  /** Until the disk Worker has stopped where `start` was told. */
+  reached: (): Promise<void> => hasStopped.promise,
+  async go(): Promise<void> {
+    gate!.postMessage(undefined)
   },
   async stop(): Promise<Told | null> {
     return told(() => runtime!.dispose())

@@ -3,13 +3,20 @@
  * `docs/storage.md` and `docs/troubleshooting.md`.
  */
 import type { Tab, Tabs } from "../../kernel/runner/tabs.ts"
-import type { StoreOps } from "./page.ts"
-import { Deed, type Told, Trouble } from "./trouble.ts"
+import {
+  expectFree,
+  FILE,
+  isKept,
+  openPage,
+  type PageCase,
+  stopped,
+  type StorePage,
+  withVolume,
+} from "./store-page.ts"
+import { Deed, LAST_WORDS, type Told, Trouble } from "./trouble.ts"
 
 const EBUSY = 16
 const EINVAL = 22
-const EIO = 5
-const FILE = "/tmp/kept"
 /** `sync-write.c`, and where the page puts it. */
 export const SYNC_WRITE = "sync-write"
 const PROGRAM = "/tmp/sync-write"
@@ -17,61 +24,10 @@ const PROGRAM = "/tmp/sync-write"
 const AT_ONCE_MS = 3000
 /** Less than a start waits for a file, and more than its first tries take. */
 const HELD_MS = 1500
-/** So long the lock of a Worker that was ended may stay, and how often a case looks. */
-const FREE_MS = 10_000
-const LOOK_MS = 20
 
 const NO_CODES = "errors of the start have no codes yet: page-life"
 const NO_SYNC_FLAGS = "O_SYNC and O_DSYNC do nothing yet"
 const NO_ERASE = "eraseCorrupt is not built yet: page-images"
-
-type Call = <Op extends keyof StoreOps>(
-  op: Op,
-  ...args: Parameters<StoreOps[Op]>
-) => ReturnType<StoreOps[Op]>
-/** A tab with `page.ts` in it. */
-interface StorePage {
-  readonly call: Call
-  close(): Promise<void>
-}
-async function openPage(t: Tabs): Promise<StorePage> {
-  const { page } = await t.bare()
-  await page.evaluate("import('/store-page.js').then(() => undefined)")
-  const work = ([op, args]: [string, unknown[]]): unknown =>
-    (globalThis as unknown as { storePage(op: string, ...args: unknown[]): unknown }).storePage(
-      op,
-      ...args,
-    )
-  const call = (op: string, ...args: unknown[]) =>
-    t.inTime(op, page.evaluate<unknown, [string, unknown[]]>(work, [op, args]))
-  return { call: call as Call, close: () => page.close() }
-}
-/** A volume with one file in it, and nobody who has it open. */
-async function withVolume(t: Tabs, volume: string): Promise<StorePage> {
-  const page = await openPage(t)
-  const failed = await page.call("start", volume)
-  if (failed) throw new Error(`a healthy start failed: ${failed.message}`)
-  await page.call("write", FILE, "kept")
-  await stopped(page)
-  return page
-}
-async function stopped({ call }: StorePage): Promise<void> {
-  const failed = await call("stop")
-  if (failed) throw new Error(`the end of a runtime failed: ${failed.message}`)
-}
-const isKept = async ({ call }: StorePage): Promise<boolean> =>
-  (await call("read", FILE)) === "kept"
-
-/** The browser frees the lock of a Worker that was ended a little later. */
-async function expectFree(t: Tabs, { call }: StorePage): Promise<void> {
-  const end = performance.now() + FREE_MS
-  let locks = await call("locks")
-  while (locks.length > 0 && performance.now() < end) {
-    await Bun.sleep(LOOK_MS)
-    locks = await call("locks")
-  }
-  t.check("nobody has or wants the volume's lock", locks.length === 0, locks)
-}
 
 /** What a volume can suffer, and how it is put right again if that is possible. */
 interface Ill {
@@ -352,15 +308,16 @@ const hidden: readonly PageCase[] = [
       while (await isRefused(second.call("hidden", true))) await Bun.sleep(1)
       await t.until(second, "away")
       void opening.catch(() => undefined)
+      const before = await t.said(first)
+      const after = await t.more(first, before)
+      t.check("the first tab goes on", after > before, { before, after })
+      // By now its disk Worker, if it had one, would be in line.
       const locks = await second.page.evaluate(async () => {
         const { held = [], pending = [] } = await navigator.locks.query()
         return { held: held.length, pending: pending.map(({ name }) => name) }
       })
       const waiting = locks.pending.filter((name) => name?.startsWith("volume:"))
       t.check("it does not wait in line", waiting.length === 0, locks)
-      const before = await t.said(first)
-      const after = await t.more(first, before)
-      t.check("the first tab goes on", after > before, { before, after })
       await first.call("close")
       await Bun.sleep(500)
       t.check("nobody sees it, so it takes nothing", (await t.state(second)).state === "away", "")
@@ -371,25 +328,25 @@ const hidden: readonly PageCase[] = [
     },
   },
 ]
-/** On a disk that refuses every flush. Linux gives the error to whoever asked for a safe write. */
+/** On a disk that refuses every flush from this write on. Linux gives the error to whoever asked for a safe write. */
 const syncs = ["plain", "fsync", "O_SYNC", "O_DSYNC"].map((how): PageCase => {
-  const expected = how === "plain" ? 0 : EIO
-  const answer = expected === EIO ? "fails with EIO" : "succeeds"
+  const isSafe = how !== "plain"
+  const expected = isSafe ? "EIO\n" : "done\n"
   return {
-    name: `a write (${how}) on a disk that cannot flush ${answer}`,
+    name: `a write (${how}) on a disk that cannot flush ${isSafe ? "fails with EIO" : "succeeds"}`,
     known: how.startsWith("O_") ? NO_SYNC_FLAGS : undefined,
     async work(t, volume) {
       const page = await withVolume(t, volume)
       const { call } = page
       await call("start", volume)
       await call("install", SYNC_WRITE, PROGRAM)
-      const healthy = await call("run", PROGRAM, how)
+      const healthy = await call("run", PROGRAM, how, "all is well")
       await stopped(page)
-      t.check("a healthy disk takes it", healthy === "0\n", healthy)
+      t.check("a healthy disk takes it", healthy === "done\n", healthy)
       const failed = await call("start", volume, Trouble.NO_FLUSH)
-      t.check("the start needs no flush", failed === null, failed)
-      const told = await call("run", PROGRAM, how)
-      t.check("what the program hears", told === `${expected}\n`, told)
+      t.check("the disk is still well", failed === null, failed)
+      const told = await call("run", PROGRAM, how, LAST_WORDS)
+      t.check("what the program hears", told === expected, told)
     },
   }
 })

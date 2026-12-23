@@ -6,6 +6,7 @@ import { Deed, type Order } from "./trouble.ts"
 
 const SUM_SEED = 1
 let held: FileSystemSyncAccessHandle | undefined
+let stale: FileSystemDirectoryHandle | undefined
 
 async function namesOf(volume: string): Promise<string[]> {
   const names: string[] = []
@@ -63,6 +64,18 @@ const deeds: Readonly<Record<Deed, (volume: string) => Promise<unknown>>> = {
   [Deed.DELETE]: async (volume) => {
     const root = await navigator.storage.getDirectory()
     for (const name of await namesOf(volume)) await root.removeEntry(name)
+  },
+  [Deed.STALE]: async (volume) => {
+    const root = await navigator.storage.getDirectory()
+    stale = await root.getDirectoryHandle(`stale-${volume}`, { create: true })
+  },
+  [Deed.BREAK]: async (volume) => {
+    await stale!.getFileHandle("probe", { create: true }).catch(() => undefined)
+    const root = await navigator.storage.getDirectory()
+    return root.getFileHandle(`probe-${volume}`, { create: true }).then(
+      () => false,
+      (error: unknown) => (error as DOMException).name === "InvalidStateError",
+    )
   },
 }
 async function answer({ data, ports }: MessageEvent<Order>): Promise<void> {

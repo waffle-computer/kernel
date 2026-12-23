@@ -126,7 +126,13 @@ test.failing.each([undefined, "the page has changed its mind"])(
 )
 
 test("options that cannot be used leave nothing behind, and the page can start again", async () => {
+  let starts = 0
+  const counted: StartMachine = (...given) => {
+    starts++
+    return failing(...given)
+  }
   const timezone = "Nowhere/At_All"
-  expect(() => createRuntime({ filesystem: { timezone } }, failing)).toThrow()
+  expect(() => createRuntime({ filesystem: { timezone } }, counted)).toThrow()
+  expect(starts).toBe(0)
   await expectRetry()
 })

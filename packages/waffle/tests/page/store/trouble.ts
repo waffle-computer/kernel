@@ -11,10 +11,20 @@ export const Trouble = {
   LOOKUP_NO_ROOM: "the lookup has no room",
   /** The device fails at every read. Chromium says it like this. */
   UNREADABLE: "nothing can be read",
-  /** It takes what is written and never says that it is safe. */
-  NO_FLUSH: "every flush fails",
+  /** Every flush fails once a program has written `LAST_WORDS`. */
+  NO_FLUSH: "no flush from some moment on",
+  /** The disk Worker stops before a step of the start until the page says `go`. */
+  PAUSE_ROOT: "pause at the root",
+  PAUSE_LOCK: "pause at the lock",
+  PAUSE_COMPARE: "pause when the root is compared",
+  PAUSE_NAMES: "pause at the names of the files",
+  PAUSE_FILE: "pause at the file",
+  PAUSE_OPEN: "pause when the file is opened",
 } as const
 export type Trouble = (typeof Trouble)[keyof typeof Trouble]
+
+/** The file begins with them. */
+export const LAST_WORDS = "from now on"
 
 /** What a case knows of an error that the page got. */
 export interface Told {
@@ -22,6 +32,10 @@ export interface Told {
   readonly code: string | undefined
   readonly errno: number | undefined
   readonly message: string
+}
+/** The first message to a disk Worker that stops. It says with an empty message that it has stopped, and goes on after one. */
+export interface Gate {
+  readonly gate: MessagePort
 }
 /** What the Worker that looks after the files of a test can do. */
 export const Deed = {
@@ -37,6 +51,14 @@ export const Deed = {
   RELEASE: "release",
   /** Deletes the volume's file, as a person can in the browser's tools. */
   DELETE: "delete",
+  /** Remembers a directory, for `BREAK`. */
+  STALE: "stale",
+  /**
+   * After the site's data were cleared: makes a file in the directory from before. Chromium before 161 then answers every
+   * call that makes or opens a file with InvalidStateError, until the site is cleared again. A closing tab can do that.
+   * Says whether it is so now.
+   */
+  BREAK: "break",
 } as const
 export type Deed = (typeof Deed)[keyof typeof Deed]
 export interface Order {

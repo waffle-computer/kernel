@@ -1,0 +1,213 @@
+/**
+ * The site's data are cleared, by a header of a response as `Clear-Site-Data`, while the volume is open or opened. What
+ * has to hold is in `docs/storage.md`: a start ends, and what was saved after the clear stays.
+ */
+import { Engine } from "../../kernel/runner/names.ts"
+import { CLEAR } from "../../kernel/runner/page.ts"
+import type { Tab, Tabs } from "../../kernel/runner/tabs.ts"
+import {
+  FILE,
+  isKept,
+  openPage,
+  type PageCase,
+  stopped,
+  type StorePage,
+  withVolume,
+} from "./store-page.ts"
+import { Deed, type Told, Trouble } from "./trouble.ts"
+
+/** A start that waits for nobody is over by then. */
+const START_MS = 3000
+/** The page is busy so long, in tasks of this length. */
+const BUSY_MS = 4000
+const TASK_MS = 300
+const NEW = "from after the clear"
+
+async function clear(t: Tabs): Promise<void> {
+  const page = await t.visit(CLEAR)
+  await page.close()
+}
+/** Undefined when `work` isn't over yet. */
+const soon = <T>(work: Promise<T>): Promise<{ value: T } | undefined> =>
+  Promise.race([work.then((value) => ({ value })), Bun.sleep(START_MS).then(() => undefined)])
+
+/** A tab that has the volume. An older Chromium may need a second clear, see `Deed.BREAK`. */
+async function startedOrCleared(
+  t: Tabs,
+  page: StorePage,
+  volume: string,
+  starting = page.call("start", volume),
+): Promise<StorePage> {
+  const failed = await starting
+  if (failed === null) return page
+  t.check("only Chromium's storage breaks", t.engine === Engine.Chromium, failed)
+  await stopped(page)
+  await page.close()
+  await clear(t)
+  const next = await openPage(t)
+  const again = await next.call("start", volume)
+  t.check("a start after a second clear works", again === null, again)
+  return next
+}
+/** The volume is empty, and what is written now is there the next time. */
+async function expectUsable(t: Tabs, page: StorePage, volume: string): Promise<void> {
+  const { call } = page
+  const old = await call("read", FILE)
+  t.check("the old files are gone", old === null, old)
+  await call("write", FILE, NEW)
+  await stopped(page)
+  await expectNew(t, volume)
+}
+async function expectNew(t: Tabs, volume: string): Promise<void> {
+  const last = await openPage(t)
+  const failed = await last.call("start", volume)
+  const kept = failed ? failed.message : await last.call("read", FILE)
+  t.check("what was written after the clear stays", kept === NEW, kept)
+}
+
+/** A tab from before the clear breaks Chromium's storage, and another one starts. */
+async function startInBrokenSite(t: Tabs, volume: string): Promise<[Told | null, boolean]> {
+  const old = await withVolume(t, volume)
+  await old.call("order", Deed.STALE, volume)
+  await clear(t)
+  const isBroken = (await old.call("order", Deed.BREAK, volume)) as boolean
+  await old.close()
+  const page = await openPage(t)
+  const failed = await page.call("start", volume)
+  await stopped(page)
+  await page.close()
+  return [failed, isBroken]
+}
+const broken: readonly PageCase[] = [
+  {
+    name: "a start in a site whose storage broke in a clear ends, and works after a second clear",
+    async work(t, volume) {
+      const [failed, isBroken] = await startInBrokenSite(t, volume)
+      t.check("it fails only when the storage is broken", (failed !== null) === isBroken, failed)
+      await clear(t)
+      const page = await openPage(t)
+      const again = await page.call("start", volume)
+      t.check("after a second clear it works", again === null, again)
+      await expectUsable(t, page, volume)
+    },
+  },
+  {
+    name: "a start in a site whose storage broke in a clear says STORAGE_RESTART_REQUIRED",
+    known: "errors of the start have no codes yet: page-life",
+    engines: [Engine.Chromium],
+    async work(t, volume) {
+      const [failed, isBroken] = await startInBrokenSite(t, volume)
+      const code = isBroken ? "STORAGE_RESTART_REQUIRED" : undefined
+      t.check("the code", failed?.code === code, { failed, isBroken })
+    },
+  },
+]
+
+const live: PageCase = {
+  name: "a tab that starts after a clear gets an empty volume, although another one still has the old one open",
+  async work(t, volume) {
+    const old = await withVolume(t, volume)
+    await old.call("start", volume)
+    await clear(t)
+    // It still works with the old file, or knows already that this is gone.
+    const late = old.call("write", FILE, "too late").catch(() => undefined)
+    const page = await startedOrCleared(t, await openPage(t), volume)
+    await late
+    await old.close()
+    await expectUsable(t, page, volume)
+  },
+}
+
+/** Where a start may be when the site is cleared. */
+const PLACES = [
+  Trouble.PAUSE_ROOT,
+  Trouble.PAUSE_LOCK,
+  Trouble.PAUSE_COMPARE,
+  Trouble.PAUSE_NAMES,
+  Trouble.PAUSE_FILE,
+  Trouble.PAUSE_OPEN,
+]
+/** What is left when the start from before the clear goes on, beside a tab that opens after it. */
+async function clearedDuring(
+  t: Tabs,
+  volume: string,
+  place: Trouble,
+  clears: number,
+): Promise<void> {
+  await (await withVolume(t, volume)).close()
+  const old = await openPage(t)
+  const starting = old.call("start", volume, place)
+  await old.call("reached")
+  for (let i = 0; i < clears; i++) await clear(t)
+  const fresh = await openPage(t)
+  const opening = fresh.call("start", volume)
+  // The old one may have the lock. Otherwise the new tab is ready first, and has a file already when the old one goes on.
+  const isFirst = (await soon(opening)) !== undefined
+  const next = isFirst ? await startedOrCleared(t, fresh, volume, opening) : fresh
+  if (isFirst) await next.call("write", FILE, NEW)
+  await old.call("go")
+  // It may wait for the lock now.
+  const early = await soon(starting)
+  if (isFirst) await stopped(next)
+  const failed = early ? early.value : await starting
+  if (failed === null) t.check("it shows no old files", !(await isKept(old)), "kept")
+  await stopped(old)
+  await old.close()
+  if (isFirst) return expectNew(t, volume)
+  await expectUsable(t, await startedOrCleared(t, next, volume, opening), volume)
+}
+const during = PLACES.map((place): PageCase => ({
+  name: `a clear during a start (${place}) ends it or gives it an empty volume, and a new tab's files stay`,
+  work: (t, volume) => clearedDuring(t, volume, place, 1),
+})).concat({
+  name: "two clears during one start end it or give it an empty volume, and a new tab's files stay",
+  work: (t, volume) => clearedDuring(t, volume, Trouble.PAUSE_NAMES, 2),
+})
+
+/** The page answers late, in tasks that are long one by one. */
+const keepBusy = ({ page }: Tab): Promise<void> =>
+  page.evaluate(
+    ([total, task]) => {
+      const end = performance.now() + total
+      const step = (): void => {
+        const until = performance.now() + task
+        while (performance.now() < until);
+        if (until < end) setTimeout(step)
+      }
+      setTimeout(step)
+    },
+    [BUSY_MS, TASK_MS] as const,
+  )
+async function openAgain(t: Tabs, tab: Tab, volume: string): Promise<string> {
+  await tab.page.reload()
+  await t.ready(tab.page)
+  await t.inTime("open again", tab.call("open", volume))
+  return t.until(tab, "leading", "following")
+}
+const busy: PageCase = {
+  name: "a clear while the leading tab is busy brings no old files back, and one of the two tabs leads afterwards",
+  async work(t, volume) {
+    const [first, second] = [await t.open(volume), await t.open(volume)]
+    await t.record(first)
+    await keepBusy(first)
+    await clear(t)
+    await t.until(second, "cleared")
+    if (t.engine === Engine.Chromium) {
+      // An older one may be broken by the first tab until it is cleared again.
+      await t.until(first, "cleared")
+      await clear(t)
+    }
+    await openAgain(t, second, volume)
+    await t.until(second, "leading")
+    const { out } = await t.sh(second, "ls /work; echo new >/work/new; sync")
+    t.check("the volume is empty", out === "", out)
+    await t.until(first, "cleared")
+    const state = await openAgain(t, first, volume)
+    t.check("the first one follows", state === "following", state)
+    await second.page.close()
+    await t.until(first, "leading")
+    const kept = await t.sh(first, "ls /work; cat /work/new")
+    t.check("what was written after the clear stays", kept.out === "new\nnew\n", kept)
+  },
+}
+export const CLEAR_CASES: readonly PageCase[] = during.concat(broken, live, busy)
