@@ -1,0 +1,156 @@
+/* The three times of a file: who sets them, and who leaves them alone. */
+#define _GNU_SOURCE 1
+#include "files.h"
+#include <time.h>
+
+/* Years ago, so it is easily told from now. */
+#define THEN(more) {1000000000 + (more), 123456780 + (more)}
+#define NOW {0, UTIME_NOW}
+#define SAME {0, UTIME_OMIT}
+enum { MINUTE = 60 };
+
+static void print_time(const char *name, struct timespec at) {
+  long long ago = (long long)time(NULL) - at.tv_sec;
+  if (ago > -MINUTE && ago < MINUTE) printf(" %s now", name);
+  else printf(" %s %lld.%09ld", name, (long long)at.tv_sec, at.tv_nsec);
+}
+static void print_times(const char *path, struct stat found) {
+  printf("%s:", path);
+  print_time("atime", found.st_atim);
+  print_time("mtime", found.st_mtim);
+  print_time("ctime", found.st_ctim);
+  putchar('\n');
+}
+static void times(const char *path) { print_times(path, stat_of(path)); }
+static void link_times(const char *path) { print_times(path, link_of(path)); }
+
+static int set(const char *path, struct timespec atime, struct timespec mtime) {
+  struct timespec both[2] = {atime, mtime};
+  return utimensat(AT_FDCWD, path, both, 0);
+}
+#define SET(path, a, m) said("set " path " " #a " " #m, set(path, (struct timespec)a, (struct timespec)m), 0)
+static int is_later(struct timespec one, struct timespec other) {
+  return one.tv_sec > other.tv_sec || (one.tv_sec == other.tv_sec && one.tv_nsec > other.tv_nsec);
+}
+/* Longer than a tick of the clock that files are given. */
+static void tick(void) { usleep(20000); }
+
+static void setting(void) {
+  put("file", "x");
+  struct stat before = stat_of("file");
+  tick();
+  SET("file", THEN(1), THEN(2));
+  times("file");
+  printf("ctime moved: %d\n", is_later(stat_of("file").st_ctim, before.st_ctim));
+  SET("file", THEN(3), SAME);
+  times("file");
+  SET("file", SAME, THEN(4));
+  times("file");
+  int fd = open("file", O_RDONLY);
+  TRY(futimens(fd, ((struct timespec[2]){THEN(5), SAME})));
+  times("file");
+  TRY(futimens(fd, ((struct timespec[2]){SAME, THEN(6)})));
+  times("file");
+  MUST(mkdir("dir", 0755) == 0);
+  SET("dir", THEN(7), THEN(8));
+  times("dir");
+}
+static void to_now(void) {
+  put("file", "x");
+  SET("file", THEN(1), THEN(2));
+  SET("file", SAME, NOW);
+  times("file");
+  SET("file", THEN(1), THEN(2));
+  SET("file", NOW, SAME);
+  times("file");
+  SET("file", THEN(1), THEN(2));
+  TRY(utimensat(AT_FDCWD, "file", NULL, 0));
+  times("file");
+}
+static void wrong(void) {
+  put("file", "x");
+  SET("file", THEN(1), THEN(2));
+  struct stat before = stat_of("file");
+  tick();
+  struct timespec atime = {1, 1000000000}, minus = {1, -1};
+  printf("atime with 10^9 ns: %s\n", set("file", atime, before.st_mtim) < 0 ? error_name(errno) : "ok");
+  printf("mtime with -1 ns: %s\n", set("file", before.st_atim, minus) < 0 ? error_name(errno) : "ok");
+  SET("file", SAME, SAME);
+  times("file");
+  struct stat after = stat_of("file");
+  printf("ctime moved: %d\n", is_later(after.st_ctim, before.st_ctim));
+  SET("missing", THEN(1), THEN(2));
+  SET("missing/file", THEN(1), THEN(2));
+}
+static void changes(void) {
+  put("file", "x");
+  MUST(mkdir("dir", 0755) == 0);
+  SET("file", THEN(1), THEN(2));
+  int fd = open("file", O_WRONLY);
+  COUNT(write(fd, "y", 1));
+  times("file");
+  struct stat found = stat_of("file");
+  printf("mtime is ctime: %d\n", memcmp(&found.st_mtim, &found.st_ctim, sizeof found.st_mtim) == 0);
+  SET("file", THEN(1), THEN(2));
+  TRY(ftruncate(fd, 0));
+  times("file");
+  SET("file", THEN(1), THEN(2));
+  TRY(truncate("file", 3));
+  times("file");
+  found = stat_of("file");
+  printf("mtime is ctime: %d\n", memcmp(&found.st_mtim, &found.st_ctim, sizeof found.st_mtim) == 0);
+  SET("file", THEN(1), THEN(2));
+  SET("dir", THEN(3), THEN(4));
+  TRY(chmod("file", 0600));
+  times("file");
+  TRY(link("file", "dir/other"));
+  TRY(rename("file", "dir/file"));
+  times("dir/file");
+  times("dir");
+  SET("dir", THEN(3), THEN(4));
+  TRY(unlink("dir/file"));
+  times("dir/other");
+  times("dir");
+}
+static void read_only(void) {
+  put("file", "x");
+  TRY(chmod("file", 0400));
+  SET("file", THEN(1), THEN(2));
+  times("file");
+  TRY(chmod("file", 0));
+  SET("file", THEN(3), THEN(4));
+  times("file");
+}
+static void of_links(void) {
+  struct timespec link_time[2] = {THEN(5), THEN(6)};
+  put("target", "x");
+  SET("target", THEN(1), THEN(2));
+  MUST(symlink("target", "link") == 0);
+  TRY(utimensat(AT_FDCWD, "link", link_time, AT_SYMLINK_NOFOLLOW));
+  link_times("link");
+  times("target");
+  SET("link", THEN(3), THEN(4));
+  link_times("link");
+  times("link");
+  TRY(rename("link", "moved"));
+  link_times("moved");
+  times("target");
+  TRY(unlink("moved"));
+  times("target");
+}
+static void slashes(void) {
+  put("file", "x");
+  MUST(mkdir("dir", 0755) == 0 && symlink("dir", "link") == 0);
+  SET("file/", THEN(1), THEN(2));
+  TRY(chmod("file/", 0644));
+  SET("dir/", THEN(1), THEN(2));
+  TRY(chmod("dir/", 0700));
+  times("dir");
+  SET("link/", THEN(3), THEN(4));
+  TRY(chmod("link/", 0750));
+  times("dir");
+  printf("dir %04o, file %04o\n", mode_of("dir"), mode_of("file"));
+}
+
+SCENES({"setting", setting}, {"to-now", to_now}, {"wrong", wrong}, {"changes", changes}, {"read-only", read_only},
+       {"of-links", of_links}, {"slashes", slashes})
