@@ -66,7 +66,7 @@ function copyStrings(guest: GuestMemory, list: number, room: number): StringBloc
   if (list === 0) return NO_STRINGS
   const pointers = guest.pointers(list, MAX_STRINGS / POINTER_BYTES)
   if (typeof pointers === "number") return pointers
-  scratch.length = 0
+  scratch.empty()
   const left = room - pointers.length * POINTER_BYTES
   for (const pointer of pointers) {
     const errno = guest.addString(scratch, pointer, MAX_STRING)
@@ -80,7 +80,7 @@ const sizeOf = ({ bytes, count }: StringBlock): number => bytes.length + count *
 /** The string at `ptr` as a byte string of less than `limit` bytes, which is at most `MAX_STRING`. */
 function text(guest: GuestMemory, ptr: number, limit: number): string | number {
   if (ptr === 0) return -EFAULT
-  scratch.length = 0
+  scratch.empty()
   const errno = guest.addString(scratch, ptr, limit)
   if (errno === -E2BIG) return -ENAMETOOLONG
   return errno < 0 ? errno : byteString(scratch.bytes, 0, scratch.length - 1)

@@ -63,7 +63,7 @@ export function moveRequest(guest: GuestMemory, lane: Window, ptr: number, lengt
   }
   const text = (at: number): number => {
     if (at === 0) return 0
-    next.length = 0
+    next.empty()
     addString(at)
     return put(next.bytes.subarray(0, next.length))
   }

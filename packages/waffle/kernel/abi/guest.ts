@@ -34,6 +34,9 @@ export class Gathered {
   bytes = new Uint8Array(4096)
   length = 0
 
+  empty(): void {
+    this.length = 0
+  }
   grow(): Uint8Array<ArrayBuffer> {
     const larger = new Uint8Array(this.bytes.length * 2)
     larger.set(this.bytes)
