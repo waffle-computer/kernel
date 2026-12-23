@@ -497,11 +497,15 @@ export abstract class Host implements Lifecycle {
   }
   /** Says that a thread runs no code of its program, so that another one may copy their memory, and its parent hear of a stop. */
   protected standStill(p: Task): void {
+    this.kernel.setRunning(p.slot, false)
+    this.tellStill(p)
+  }
+  /** Whoever waits until the threads of `p` stand still looks again. */
+  protected tellStill(p: Task): void {
     const { kernel } = this
     const seen = kernel.parkedAt
-    kernel.setRunning(p.slot, false)
     if (kernel.mustHold(p.home)) kernel.tellHolder(p.home)
-    kernel.stoodStill(p.slot)
+    kernel.stoodStill(p.home)
     kernel.parkedAt = seen
   }
   /**

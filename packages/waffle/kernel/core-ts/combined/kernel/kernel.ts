@@ -2035,9 +2035,8 @@ export class Kernel {
   setRunning(slot: number, runs: boolean): void {
     Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)
   }
-  /** After `setRunning(slot, false)`: its process may be one that was told to stop, and this the last thread that ran. */
-  stoodStill(slot: number): void {
-    const home = this.proc(slot, P.Home)
+  /** After `setRunning(…, false)`: the process may be one that was told to stop, and this the last thread that ran. */
+  stoodStill(home: number): void {
     if (this.proc(home, P.News) === ChildNews.STOPPING) this.change(this, this.stoodStillLocked, home)
   }
   private stoodStillLocked(home: number): void {

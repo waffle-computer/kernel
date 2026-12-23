@@ -45,7 +45,15 @@ function scene() {
   const parent = starter.createHost(1)
   const slot = starter.fork(parent)
   const first = begin(2, Job.Exec)
-  starter.giveJob(slot, 2, { kind: Job.Exec, module: PROGRAM, block: 0, value: 0, bytes: 0, arena: 0, from: 0 } satisfies JobRequest)
+  starter.giveJob(slot, 2, {
+    kind: Job.Exec,
+    module: PROGRAM,
+    block: 0,
+    value: 0,
+    bytes: 0,
+    arena: 0,
+    from: 0,
+  } satisfies JobRequest)
   expect(first.nextJob()).toBe(slot)
   first.finishJob(slot)
   const shared = first.addMemory(slot, SOME_PAGES)
@@ -64,7 +72,7 @@ function scene() {
   }
   const pauses = (kernel: Kernel, at: number): void => {
     kernel.setRunning(at, false)
-    kernel.stoodStill(at)
+    kernel.stoodStill(slot)
   }
   return { page, first, second, slot, thread, news, signal, pauses }
 }

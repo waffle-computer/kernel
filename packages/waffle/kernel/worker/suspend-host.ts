@@ -333,9 +333,11 @@ export class SuspendHost extends Host {
     const { resume } = p
     if (!resume) return
     p.seen = this.kernel.proc(p.slot, P.Wake)
-    this.kernel.setRunning(p.slot, true)
     // What it waited for can wait until it goes on. That is another wake-up.
-    if (this.kernel.isStopped(p.slot)) return this.standStill(p)
+    if (this.kernel.isStopped(p.slot)) return
+    this.kernel.setRunning(p.slot, true)
+    // Another Worker stopped it just now, and may have seen that it runs.
+    if (this.kernel.isStopped(p.slot)) return this.staysStopped(p)
     p.resume = undefined
     p.forChild = false
     this.waiting.delete(p.slot)
@@ -346,6 +348,11 @@ export class SuspendHost extends Host {
     // Wake-ups run as microtasks, which would keep the page's messages out for as long as they last.
     if (performance.now() - this.turnStart > this.sliceMs) this.later(resume)
     else resume()
+  }
+  private staysStopped(p: Task): void {
+    this.kernel.setRunning(p.slot, false)
+    // The kernel may be waking a list of programs at this moment. Another change of the tables would begin that list again.
+    queueMicrotask(() => this.tellStill(p))
   }
   private woken(slot: number): void {
     const p = this.waiting.get(slot)
