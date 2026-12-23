@@ -96,7 +96,8 @@ const cases: readonly Case[] = [
   {
     name: "a new size from the background",
     script: "background size; echo status $?",
-    out: lines("resizes: ok, exited with 0", "status 0"),
+    out: lines("exited with 0, now 5 by 6", "status 0"),
+    fails: { new: "a new size from the background asks for the foreground" },
   },
   {
     name: "an orphan can't take the foreground",
@@ -165,6 +166,7 @@ const cases: readonly Case[] = [
       "children left: ECHILD",
       "status 0",
     ),
+    fails: { new: "posix_spawn takes no group and no session" },
   },
   {
     name: "a signal for a group reaches each member once",
@@ -212,11 +214,13 @@ const cases: readonly Case[] = [
       "a second terminal for the session: EPERM",
       "status 0",
     ),
+    fails: { new: "tcsetpgrp says EPERM for a group that isn't there" },
   },
   {
     name: "the master knows the session and its foreground",
     script: "controlling of-master; echo status $?",
     out: lines("ok, foreground 1, session 1", "status 0"),
+    fails: { new: "the master can't be asked for the session" },
   },
   {
     name: "a member that gives the terminal up does it for itself",

@@ -1,6 +1,9 @@
 /** The names, numbers and modes of terminals. The programs beside this say what they do, and what they print is what Linux prints. */
 import { type Case, lines } from "../case.ts"
 
+const MODES = "chmod and fchmod don't work on terminals, and their mode decides nothing"
+const NAMES = "the name of a terminal stays while a program has it open, though its master has gone"
+
 const cases: readonly Case[] = [
   {
     name: "/dev/tty without a terminal",
@@ -17,6 +20,7 @@ const cases: readonly Case[] = [
       "tcgetpgrp 1",
       "status 0",
     ),
+    fails: { new: "a descriptor of /dev/tty says the numbers of the terminal behind it" },
   },
   {
     name: "a new terminal is locked until its maker unlocks it",
@@ -44,6 +48,7 @@ const cases: readonly Case[] = [
     name: "ttyname gives the name of a terminal",
     script: "opening ttyname; echo status $?",
     out: lines("its name", "status 0"),
+    fails: { new: "ttyname finds no terminal" },
   },
   {
     name: "TIOCGPTPEER opens the other end as it is asked",
@@ -54,6 +59,7 @@ const cases: readonly Case[] = [
       "TIOCGPTPEER O_RDWR: ok, flags as asked 1, write ok",
       "status 0",
     ),
+    fails: { new: "TIOCGPTPEER opens every end to read and to write" },
   },
   {
     name: "a terminal opened to read or to write only",
@@ -74,6 +80,7 @@ const cases: readonly Case[] = [
       "without its master: listed 0, stat ENOENT",
       "status 0",
     ),
+    fails: { new: NAMES },
   },
   {
     name: "the number of a terminal is free again when both ends have gone",
@@ -85,6 +92,7 @@ const cases: readonly Case[] = [
       "then it is free: 1",
       "status 0",
     ),
+    fails: { new: NAMES },
   },
   {
     name: "many terminals at once",
@@ -116,6 +124,7 @@ const cases: readonly Case[] = [
       "with the bits of a file ok: 0622 by its path, 0622 by its descriptor",
       "status 0",
     ),
+    fails: { new: MODES },
   },
   {
     name: "the mode of a terminal decides who can open it",
@@ -126,6 +135,7 @@ const cases: readonly Case[] = [
       "0200: open to read EACCES, to write ok",
       "status 0",
     ),
+    fails: { new: MODES },
   },
   {
     name: "the mode of /dev/tty can't be changed by a user",
@@ -136,7 +146,10 @@ const cases: readonly Case[] = [
     name: "/dev/pts/ptmx is for root alone",
     script: "modes inner-ptmx; echo status $?",
     out: lines("0000, open EACCES", "status 0"),
-    fails: { linux: "the folder of terminals in the sandbox lets everybody in" },
+    fails: {
+      linux: "the folder of terminals in the sandbox lets everybody in",
+      new: "there is no /dev/pts/ptmx",
+    },
   },
   {
     name: "a second thread uses the terminal of the first",

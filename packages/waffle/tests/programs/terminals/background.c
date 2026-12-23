@@ -242,7 +242,17 @@ static void goes_through(void (*work)(void)) {
   printf(", %s\n", end_of(job));
 }
 /* A new size is no change that the background has to ask for. */
-static void new_size(void) { goes_through(resizes); }
+static void new_size(void) {
+  struct job job = start(resizes, OWN_GROUP);
+  until_in(job, "resizes");
+  const char *news = news_of(job.pid);
+  struct winsize size = {0};
+  ioctl(slave, TIOCGWINSZ, &size);
+  printf("%s, now %d by %d\n", news, size.ws_row, size.ws_col);
+  if (strncmp(news, "stopped", 7) != 0) return;
+  send_to(job.pid, SIGKILL);
+  end_of(job);
+}
 static void output(void) {
   goes_through(writes);
   local_modes(slave, TOSTOP, 0);

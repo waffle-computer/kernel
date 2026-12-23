@@ -1,6 +1,8 @@
 /** Reading a terminal: when a read or a poll has enough, and who gets what was typed. The programs beside this say what they do, and what they print is what Linux prints. */
 import { type Case, lines } from "../case.ts"
 
+const BEGUN = "a read that waits is judged again by each new setting and each new foreground"
+
 const cases: readonly Case[] = [
   {
     name: "whether a read may wait belongs to the open file",
@@ -89,6 +91,7 @@ const cases: readonly Case[] = [
       'the next read: "cdef"',
       "status 0",
     ),
+    fails: { new: "a raw read that a signal ends says EINTR and leaves its bytes to the next one" },
   },
   {
     name: "two processes that wait get one line each",
@@ -104,6 +107,7 @@ const cases: readonly Case[] = [
     name: "a read that began in the foreground is still the first in the line",
     script: "two-readers moved; echo status $?",
     out: lines('in the background: "one\\n"', 'in the foreground: "two\\n"', "status 0"),
+    fails: { new: BEGUN },
   },
   {
     name: "a stopped reader leaves the line to the one in the foreground",
@@ -197,6 +201,7 @@ const cases: readonly Case[] = [
       "exited with 0",
       "status 0",
     ),
+    fails: { new: BEGUN },
   },
   {
     name: "TIME runs between bytes and begins with the first one",

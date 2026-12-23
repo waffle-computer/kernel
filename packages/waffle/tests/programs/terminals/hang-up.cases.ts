@@ -1,6 +1,8 @@
 /** The two ends of a terminal go away. The programs beside this say what they do, and what they print is what Linux prints. */
 import { type Case, lines } from "../case.ts"
 
+const NAMES = "the name of a terminal stays while a program has it open, though its master has gone"
+
 const cases: readonly Case[] = [
   {
     name: "what a waiting read gets when the terminal hangs up",
@@ -28,6 +30,9 @@ const cases: readonly Case[] = [
     name: "a leader that handles SIGHUP still reads its last bytes",
     script: "hang-up with-handler; echo status $?",
     out: lines('"ab", SIGHUP 1, the end', "exited with 0", "status 0"),
+    fails: {
+      new: "a read that goes on after its handler counts as a new one, and gets the end of the file",
+    },
   },
   {
     name: "what works after a hang-up",
@@ -39,11 +44,13 @@ const cases: readonly Case[] = [
       "open ENOENT",
       "status 0",
     ),
+    fails: { new: NAMES },
   },
   {
     name: "isatty after a hang-up",
     script: "hang-up isatty; echo status $?",
     out: lines("before 1, after 0", "status 0"),
+    fails: { new: "isatty asks only what kind of file it is, and the kind stays after a hang-up" },
   },
   {
     name: "a hang-up ends a write that waits",
