@@ -71,7 +71,7 @@ test("a volume that may not grow refuses what it cannot save, saves all it accep
   const { store, disk, file } = volume()
   for (let i = 0; i < 60; i++) expect(put(store, `/old-${i}`, 32, 1)).toBe(32 * PAGE)
   expect(store.sync()).toBe(0)
-  file.limit = file.data.length
+  file.limit = file.getSize()
   const made = fill(store)
   // Nothing can be added, and names can still change.
   expect(store.mkdir(ROOT_INO, "/more", 0o755)).toBe(-Errno.NOSPC)
@@ -86,7 +86,7 @@ test("a volume that may not grow refuses what it cannot save, saves all it accep
   for (let i = 10; i < 60; i++) expect(store.unlink(ROOT_INO, `/old-${i}`)).toBe(0)
   expect(put(store, "/after", 8, 3)).toBe(8 * PAGE)
   expect(store.sync()).toBe(0)
-  expect(file.data.length).toBeLessThanOrEqual(file.limit)
+  expect(file.getSize()).toBeLessThanOrEqual(file.limit)
   expect(check(store)).toEqual([])
   expect(checkDisk(store, disk)).toEqual([])
   expect(holds(volume(file.crashed(() => false)).store, "/after", 8, 3)).toBe(true)
@@ -129,7 +129,7 @@ test("names can be saved and files deleted on a disk that is full to the last by
   let made = 0
   for (; made < 40; made++) expect(put(store, `/f${made}`, 32, 1)).toBe(32 * PAGE)
   expect(store.sync()).toBe(0)
-  file.limit = file.data.length
+  file.limit = file.getSize()
   // Many small commits without contents: the log grows, moves to new segments and starts again, all inside the file.
   for (let round = 0; round < 3000; round++) {
     expect(store.chmod(ROOT_INO, `/f${round % made}`, 0o600 + (round % 8))).toBe(0)
@@ -180,7 +180,7 @@ test("a commit that reached the log only at the second try stays when the next o
   file.write = MemoryFile.prototype.write
   expect(store.sync()).toBe(0)
   // Leave the next commit only the blocks of the file that is gone, if they are free.
-  file.limit = file.data.length
+  file.limit = file.getSize()
   const taken = takeAll(disk)
   const free = first.filter((block) => taken.includes(block))
   for (const block of free.length > 0 ? free : taken.slice(-3)) disk.space.release(block)
