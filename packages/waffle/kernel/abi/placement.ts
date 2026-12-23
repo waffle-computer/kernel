@@ -1,5 +1,5 @@
 import { BLOCK, type Calls, type ExecRequest, GONE } from "./calls.ts"
-import { entrance, gate, meter, narrow, SLOW, wide, wrapped } from "./gate.ts"
+import { entrance, follow, meter, narrow, SLOW, wide, wrapped } from "./gate.ts"
 import { LEAVE } from "./trap.ts"
 
 /** What to do with a call that a handled signal interrupted, as docs/host-abi.md names them. */
@@ -27,8 +27,6 @@ export interface Seat<P> {
   deadline: number
   /** What `exec` or `spawn` copied out of the program when it was first made. */
   request: ExecRequest | undefined
-  /** What the plain half of a gated call answered, for the half that waits. */
-  first: number
   /** What else calls note for themselves while they wait. */
   readonly notes: Note[]
 }
@@ -46,7 +44,6 @@ export const newSeat = <P>(proc: P): Seat<P> => ({
   progress: 0,
   deadline: NO_DEADLINE,
   request: undefined,
-  first: 0,
   notes: [],
 })
 /** So many calls before a placement that does not count them has to count anew. */
@@ -307,27 +304,59 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   return { rest, finish, whole, again }
 }
 
+type Work = () => number | Promise<number>
+interface Waiter {
+  /** A Wasm function without arguments. It does what was handed over last, and may suspend the program meanwhile. */
+  readonly wait: WebAssembly.ImportValue
+  /** Leaves the rest of a call to `wait`, which has to be called as soon as the answer is there. */
+  handOver(work: Work): typeof SLOW
+}
 /**
- * Suspend the guest's stack with JSPI. A call that is done at once returns a number and creates no
- * promise. `gated` puts a plain import in front of the suspending one.
+ * The one suspending function of a Worker. Firefox takes 0.1 to 0.2 ms for each instance that imports one, also when it is
+ * the same again. The Wasm function around this one costs its importers nothing.
+ */
+function newWaiter(): Waiter {
+  const nothing = (): never => {
+    throw new Error("nothing was handed over to wait for")
+  }
+  let handed: Work = nothing
+  const suspending = new Jspi.Suspending(() => {
+    const work = handed
+    handed = nothing
+    return work()
+  })
+  const handOver = (work: Work): typeof SLOW => {
+    handed = work
+    return SLOW
+  }
+  return { wait: wrapped("", suspending), handOver }
+}
+
+/**
+ * Suspend the guest's stack with JSPI. Each import tries its call as a plain one first, and only what is left of it goes to
+ * the Worker's suspending function. So a call that is done at once creates no promise, and a loop check may run where the
+ * engine allows no suspension, such as an export that the kernel calls directly.
  */
 export function jspiPlacement<P>(
   calls: Calls<P>,
   wait: (p: P) => Promise<void>,
-  gated = true,
   meteredCalls = 0,
 ): Placement<P> {
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, meteredCalls || ENDLESS)
   const { rest, finish, whole, again } = promisedWaits(calls, wait)
-  /** One for all calls of a seat that have the same `waits`, since Firefox takes its time to make one. */
+  const waiter = newWaiter()
+  /** One for all calls of a seat that have the same `waits`. */
   const rests = new WeakMap<Seat<P>, Map<SeldomWaits | undefined, WebAssembly.ImportValue>>()
   function restOf(seat: Seat<P>, waits: SeldomWaits | undefined): WebAssembly.ImportValue {
     let known = rests.get(seat)
     if (!known) rests.set(seat, (known = new Map()))
     let made = known.get(waits)
-    if (!made)
-      known.set(waits, (made = new Jspi.Suspending((result) => leave(seat, waits, result!))))
+    if (!made) known.set(waits, (made = newRest(seat, waits)))
     return made
+  }
+  function newRest(seat: Seat<P>, waits: SeldomWaits | undefined): WebAssembly.ImportValue {
+    const first = (result: number): number => waiter.handOver(() => leave(seat, waits, result))
+    return follow("i", first, waiter.wait)
   }
   function leave(seat: Seat<P>, waits: SeldomWaits | undefined, result: number): Promise<number> {
     if (waits && result === BLOCK) return again(seat, waits)
@@ -364,28 +393,22 @@ export function jspiPlacement<P>(
       ),
     blocking(seat, spec) {
       const { call, quick } = spec
-      const suspending = (): WebAssembly.ImportValue =>
-        new Jspi.Suspending((a, b, c, d, e) => whole(seat, spec, a!, b!, c!, d!, e!))
-      const signature = signatureOf(spec)
-      if (gated && quick) return gate(signature, quick, suspending())
-      if (gated || spec.fromHost || spec.signature) {
-        const once = (a: number, b: number, c: number, d: number, e: number): number => {
-          const result = call(a, b, c, d, e)
-          if (result === GONE) throw LEAVE
-          if (result !== BLOCK && !calls.deliverable(seat.proc) && !calls.spent(seat.proc))
-            return result
-          seat.first = result
-          return SLOW
-        }
-        return gate(
-          signature,
-          once,
-          new Jspi.Suspending((a, b, c, d, e) =>
-            finish(seat, spec, seat.first, a!, b!, c!, d!, e!),
-          ),
-        )
+      const once: SystemCall = (a, b, c, d, e) => {
+        const result = call(a, b, c, d, e)
+        if (result === GONE) throw LEAVE
+        const { proc } = seat
+        if (result !== BLOCK && !calls.deliverable(proc) && !calls.spent(proc)) return result
+        return waiter.handOver(() => finish(seat, spec, result, a, b, c, d, e))
       }
-      return suspending()
+      const quickly =
+        (quick: SystemCall): SystemCall =>
+        (a, b, c, d, e) => {
+          const result = quick(a, b, c, d, e)
+          if (result !== SLOW) return result
+          return waiter.handOver(() => whole(seat, spec, a, b, c, d, e))
+        }
+      const signature = signatureOf(spec)
+      return follow(signature, narrow(signature, quick ? quickly(quick) : once), waiter.wait)
     },
   }
 }
