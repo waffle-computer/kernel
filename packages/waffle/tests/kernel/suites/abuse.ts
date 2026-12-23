@@ -70,7 +70,7 @@ async function abuse(run: TestRun): Promise<void> {
     Object.entries(tests).map(([name, work]) => ({ name: `${part}: ${name}`, work })),
   )
   if (chosen.length === 0) return
-  const page = await KernelPage.open(run, { isWhole: true })
+  const page = await KernelPage.open(run)
   await page.boot(WAYS[part])
   for (const { name, work } of chosen) {
     const answer = async (): Promise<string | undefined> => {

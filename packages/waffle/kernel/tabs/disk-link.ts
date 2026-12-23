@@ -1,19 +1,11 @@
 import type { DiskSetup } from "../page/disk-worker.ts"
 import { DiskNews, type FromDisk, type LineUp, type ToDisk } from "./news.ts"
-
-/**
- * So long a disk Worker may take before it is there. That is loading its script, over a slow line too. It is counted in short
- * looks, because time also passes while the browser has stopped the page.
- */
-const START_LIMIT_MS = 20_000
-const LOOKS = 20
-/** Each start that fails gives the next one twice as long, up to this many times. A line that is slower than that has to get there too. */
-const MOST_DOUBLINGS = 4
+import { takesTooLong } from "./start-limit.ts"
 
 /** How the page starts a disk Worker and learns of its end. */
 export interface DiskStarter {
   startDisk(): Worker
-  /** Another limit than `START_LIMIT_MS`, for a test. */
+  /** Another limit than that of `takesTooLong`, for a test. */
   readonly startLimitMs?: number
   /** Settled when the disk Worker with this `LineUp.life` is gone, however that happened. It has said `HERE` before. */
   whenGone(life: string): Promise<void>
@@ -48,16 +40,13 @@ export class DiskLink {
     // Its script did not load, or an error came out of it.
     this.worker.onerror = ({ message = "its script did not load" }) => this.fail(message)
     this.tell({ lineUp: { ...line, life } })
-    const limitMs = starter.startLimitMs ?? START_LIMIT_MS
-    void this.watchStart(limitMs * 2 ** Math.min(failures, MOST_DOUBLINGS))
+    void this.watchStart(failures)
   }
   /** One that the browser ends before it is there ends without a word, and has no lock yet that would tell. */
-  private async watchStart(limitMs: number): Promise<void> {
-    for (let look = 0; look < LOOKS; look++) {
-      await new Promise((resolve) => setTimeout(resolve, limitMs / LOOKS))
-      if (this.isHere || this.isOver) return
-    }
-    this.fail("it does not start")
+  private async watchStart(failures: number): Promise<void> {
+    const isThere = (): boolean => this.isHere || this.isOver
+    if (await takesTooLong(isThere, failures, this.starter.startLimitMs))
+      this.fail("it does not start")
   }
   private async watch(life: string): Promise<void> {
     this.isHere = true
