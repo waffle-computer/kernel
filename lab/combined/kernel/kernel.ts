@@ -374,9 +374,9 @@ export class Kernel {
    * where it lives sleeps on one word for all its processes.
    */
   private flush(): void {
-    const { wakes, words } = this
-    for (let i = 0; i < wakes.length; i++) this.wakeOne(wakes[i]!)
-    wakes.length = 0
+    const { wakes } = this
+    // Whoever is woken here may make another update at once, and wake the next ones with it.
+    while (wakes.length > 0) this.wakeOne(wakes.shift()!)
     if (!this.unplaced) return
     this.unplaced = false
     this.demandWorker()

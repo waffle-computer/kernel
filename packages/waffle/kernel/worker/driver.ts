@@ -175,7 +175,12 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
         { pipe: pipe(2, 0).pipe, sink: stderr, open: true },
       )
     }
-    if (atOnce) calls.onOutput = handOver(kernel, slot, streams)
+    const take = taker(kernel, slot, streams)
+    if (atOnce) {
+      calls.atOnce.set(slot, take)
+      // From here on every write wakes this process, because each look ends with waiting for more.
+      take()
+    }
     for (const [from, target] of gifts) kernel.dup(slot, from, target, true, false)
     if (!terminal && !stdin) calls.openIn(me, ROOT_INO, "/dev/null", true, 0, Access.Read, 0, 0)
     calls.openIn(me, ROOT_INO, "/", true, 0, Access.Read, 0, 0, FD_PREOPEN)
@@ -194,23 +199,22 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
     for (let fd = 0; fd < GIVEN; fd++) if (kernel.fdWord(slot, fd)) kernel.close(slot, fd)
     for (const [from] of gifts) if (kernel.fdWord(slot, from)) kernel.close(slot, from)
     await runner.startFirst(child, argv[0]!, block(argv), block(environment(env)))
-    const status = await collect(runner, me, pid, streams, input)
+    const status = await collect(runner, me, pid, streams, take, input)
     if (terminalAt >= 0) kernel.freeTerminal(terminalAt)
     return { code: (status >> 8) & 0xff, signal: status & 0x7f }
   } finally {
-    if (atOnce) calls.onOutput = undefined
+    calls.atOnce.delete(slot)
     kernel.end(slot, 0)
   }
 }
-function handOver(
-  kernel: Kernel,
-  slot: number,
-  streams: readonly Stream[],
-): (pipe: number) => void {
+/** Hands over all that is in the pipes. It may do so within the call of a program, and leaves the word that this one waits for. */
+function taker(kernel: Kernel, slot: number, streams: readonly Stream[]): () => void {
   const buffer = new Uint8Array(CHUNK)
-  return (pipe) => {
-    const stream = streams.find((each) => each.pipe === pipe)
-    if (stream) drain(stream, () => kernel.readPipe(slot, pipe, false, buffer), buffer)
+  return () => {
+    const { parkedAt } = kernel
+    for (const stream of streams)
+      drain(stream, () => kernel.readPipe(slot, stream.pipe, false, buffer), buffer)
+    kernel.parkedAt = parkedAt
   }
 }
 
@@ -219,6 +223,7 @@ async function collect(
   me: Task,
   pid: number,
   streams: readonly Stream[],
+  take: () => void,
   input: { bytes: Uint8Array; pipe: number; end: number } | undefined,
 ): Promise<number> {
   const { kernel } = runner.calls
@@ -238,8 +243,7 @@ async function collect(
       kernel.close(slot, input.end)
       input = undefined
     }
-    for (const stream of streams)
-      drain(stream, () => kernel.readPipe(slot, stream.pipe, false, buffer), buffer)
+    take()
     if (status < 0 && kernel.wait(slot, WaitFor.Pid, pid, true, out) === 0) status = out[1]!
     if (status >= 0 && !streams.some(({ open }) => open)) {
       for (const stream of streams)

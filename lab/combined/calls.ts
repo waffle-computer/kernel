@@ -146,8 +146,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
   readonly nodes: (NodeCalls | undefined)[] = []
   /** The descriptor plus one, when the last `open` is only over after what `FINISH_OPEN` does, and 0 otherwise. */
   halfOpen = 0
-  /** Told about every write to a pipe or terminal here, as soon as it is done. For measuring: see `Launch.atOnce`. */
-  onOutput: ((pipe: number) => void) | undefined
+  /** Those who start programs from outside and take what these print within the write, by their process. See `Launch.atOnce`. */
+  readonly atOnce = new Map<number, () => void>()
 
   readonly fast: Fast
   constructor(
@@ -495,7 +495,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
   private writePipe(p: Task, pipe: number, file: number, from: Uint8Array): number {
     const { kernel } = this
     const n = kernel.writePipe(p.slot, pipe, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0, from)
-    this.onOutput?.(pipe)
     return n === -EPIPE ? this.brokenPipe(p) : n
   }
   /** Nobody can read what a program writes. */
