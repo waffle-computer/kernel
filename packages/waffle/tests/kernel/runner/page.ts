@@ -45,6 +45,10 @@ export interface PageOptions {
   /** For programs that do what they must not. */
   readonly isWhole?: boolean
   readonly firefoxUserPrefs?: BrowserSettings["firefoxUserPrefs"]
+  /** Has another build of the site than the run's folder, and gets the profile. */
+  readonly folder?: string
+  /** Takes the browser and the tab of this one, so that only one of the two is open at a time. */
+  readonly beside?: TestPage | undefined
 }
 
 const MESA = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
@@ -70,8 +74,10 @@ export class TestPage {
     const opened: TestPage = new TestPage(
       run,
       engine,
-      serve(planned.site(folder, site), run.plan, port, (request) => opened.respond(request)),
-      join(run.lifecycle.scratch, "profile"),
+      serve(planned.site(options.folder ?? folder, site), run.plan, port, (request) =>
+        opened.respond(request),
+      ),
+      join(options.folder ?? run.lifecycle.scratch, "profile"),
       options,
     )
     await opened.launch()
@@ -109,6 +115,12 @@ export class TestPage {
     )
   }
   private async launch(): Promise<void> {
+    const { beside } = this.options
+    if (beside) {
+      this.context = beside.context
+      this.page = beside.page
+      return
+    }
     this.context = await this.openContext()
     this.context.on("page", (page) => this.listen(page))
     this.page = await this.context.newPage()

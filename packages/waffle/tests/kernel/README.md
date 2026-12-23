@@ -95,6 +95,43 @@ export default cases
 
 A suite is a file in `suites/` and a line in `runner/suites.ts`. `suites/threads.ts` is a short one. A page of the new kernel does what `KernelPage` offers, and `call` reaches every operation of the test page.
 
+## How fast it is
+
+The suite `speed` compares two commits. A change on the path of a command or of a file call needs it, before and after.
+
+```sh
+bun tests/kernel/run.ts speed chromium new before=$(git rev-parse origin/main)       # a commit, and this checkout as it is
+bun tests/kernel/run.ts speed chromium new before=COMMIT after=COMMIT                # two commits
+bun tests/kernel/run.ts speed chromium new before=COMMIT long --minutes 60           # finds smaller losses
+bun tests/kernel/run.ts speed chromium new before=COMMIT clear stat                  # only rows with these words
+bun tests/kernel/run.ts speed chromium new before=today                              # is no row slower than today's kernel?
+```
+
+TIMES
+
+**What it does.** It builds both kernels, each with the `runner/sites.ts` of its commit, and gives both the same programs. Then come rounds. In each round both open a new page, in two browsers, and measure each row at the same moment. So other work on the machine meets both. After each round the browsers change sides. A row is left out as soon as it is known well enough, which doesn't depend on who is faster.
+
+**What it prints.**
+
+TABLE
+
+- **before, after**: CPU time of all Workers for one turn, such as one `clear` or one `stat`. The first prompt is the time from the address of the page to the prompt.
+- **CPU time**: how many times as long as before, with its standard error. 1.100 is a loss of 10%.
+- **time**: the same for the time that passes. It scatters more, but it also has the waiting in it.
+- **The word**: `slower`, `faster` or `no difference seen`. It says `slower` when one of the two ratios is surely above 1. With equal kernels a row says so about once in 200 runs.
+- **would see**: the smallest loss that these rounds would have found nine times out of ten. If that is more than you need to know, use `long`, or name the row.
+
+The run ends with 1 if a row is slower.
+
+**How to use it.**
+
+- The rows are in `speed/rows.ts`. The first two after the prompt run on a page that has just started, where the browser has not compiled the kernel well yet. A visitor meets those. The others come after 1,200 commands.
+- Compare on one machine and in one run. Never compare numbers of two runs, only ratios.
+- Say which engine. The three differ, so a change on a hot path needs all three.
+- A commit must be there: `git archive` gets it. Its checkout needs this runner.
+- `raw=FILE` keeps the times of every round.
+- If one row is slower and you don't know why, run that row alone once more.
+
 ## What it leaves behind
 
 Nothing. A run keeps everything in one folder, `wk-XXXXXX` in the temporary directory or in `STORAGE_SCRATCH_ROOT`. It ends its browsers and removes the folder when it is done, on an error, on a signal and when its time is over. After `kill -9` the next run does that. It knows its own dead folders by a lock in them, and touches no others. `run.test.ts` checks all this.

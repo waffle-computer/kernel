@@ -12,6 +12,7 @@ import late from "../suites/late.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
 import scripts from "../suites/scripts.ts"
+import speed from "../suites/speed.ts"
 import tabs from "../suites/tabs.ts"
 import takeover from "../suites/takeover.ts"
 import terminals from "../suites/terminals.ts"
@@ -35,6 +36,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   faults,
   forks,
   contract,
+  speed,
   "runner-check": runnerCheck,
 }
 /** Those that somebody may ask for. */
