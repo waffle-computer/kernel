@@ -179,22 +179,25 @@ function randomFrom(seed: number): (end: number) => number {
 }
 
 /** With all names in memory, because a program here cannot wait in the middle of a call. */
-function opened(file: OpenFile): { disk: SharedDisk; memory: SharedArrayBuffer } {
-  const at = layoutOf(SIZES)
+function opened(file: OpenFile, sizes = SIZES): { disk: SharedDisk; memory: SharedArrayBuffer } {
+  const at = layoutOf(sizes)
   const memory = new SharedArrayBuffer(at.bytes)
   const disk = openVolume(memory, at, DISK, file)
   expect(disk.loader.names(ROOT_INO)).toBe(0)
   return { disk, memory }
+}
+interface RunOptions extends Partial<Pick<DiskJob, "onUnsaved" | "takeLock">> {
+  readonly sizes?: Sizes
 }
 /** Run a program and the disk Worker's loop by turns, until one of them ends. Tells how. */
 async function run(
   file: OpenFile,
   program: Program,
   checkpointAt = 1 << 30,
-  more: Partial<Pick<DiskJob, "onUnsaved" | "takeLock">> = {},
+  { sizes = SIZES, ...more }: RunOptions = {},
 ): Promise<string> {
-  const at = layoutOf(SIZES)
-  const { disk, memory } = opened(file)
+  const at = layoutOf(sizes)
+  const { disk, memory } = opened(file, sizes)
   disk.checkpointAt = checkpointAt
   const w = new Int32Array(memory)
   const locks: string[] = []
@@ -695,6 +698,56 @@ test("a page that is busy when it is left loses nothing, however large its file 
   expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
   expect(asked).toBeGreaterThan(0)
   expect(file.grown).toBeGreaterThan(10)
+})
+
+test("a page that is left with much to save is not asked for room that only later writes would need", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const sizes = { ...SIZES, pages: 1024 }
+  const how = await run(
+    file,
+    function* (system) {
+      const { store, disk, w } = system
+      store.loader = disk.loader
+      const page = new Uint8Array(20 * PAGE)
+      // Until the file is only just large enough.
+      for (let i = 0; disk.space.free > sizes.pages + 850; i++) {
+        put(store, `/${i}`, 1, 20)
+        yield* sync(system)
+      }
+      const h = store.open(ROOT_INO, "/last", NEW, 0o644)
+      for (let i = 0; i < 43; i++)
+        expect(store.write(h, page.fill(i), i * page.length)).toBe(page.length)
+      file.isBusy = true
+      letGo(w)
+      while (fileState(w) !== FileState.CLOSED) yield
+      expect(disk.space.free).toBeLessThan(sizes.pages)
+    },
+    undefined,
+    { sizes },
+  )
+  expect(how).toBe(FINISHED)
+  expect(file.stuck).toBe(0)
+})
+
+test("a page that is left with its last answer is not asked for more", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    file.isCurrent = async () => {
+      letGo(w)
+      file.isBusy = true
+      return true
+    }
+    let last = 0
+    while (fileState(w) !== FileState.CLOSED) {
+      if (!file.isBusy) put(store, `/${++last}`, last, 20)
+      if (!file.isBusy) store.askSync()
+      yield
+    }
+    expect(valueOf(afterCrash(file.memory), `/${last}`, 20)).toBe(last)
+  })
+  expect(how).toBe(FINISHED)
+  expect(file.stuck).toBe(0)
 })
 
 test("the file grows between two saves and not in one, also when what is free lies in pieces", async () => {
