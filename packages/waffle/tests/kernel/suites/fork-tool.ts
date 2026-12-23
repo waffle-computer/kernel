@@ -15,8 +15,13 @@ import type { TestRun } from "../runner/test-run.ts"
 const TOOL = "/wafflify.wasm"
 /** Prepares large programs that somebody has brought along. */
 const ADMISSION = "/admission-worker.js"
-/** Adds an empty section to a copy of a program, because the kernel knows its own programs by their bytes. */
-const CHANGE = "printf '\\0\\2\\1x' >>/work/large"
+/** A copy of a program that nobody has prepared, with 128 KiB of zeros in a section of its own, which make it large. */
+const LARGE = [
+  "cp /usr/bin/plain /work/large",
+  "printf '\\0\\202\\200\\10\\1x' >>/work/large",
+  "head -c 131072 /dev/zero >>/work/large",
+  "/work/large ran",
+].join("; ")
 const FORKER = "/usr/bin/forker"
 const LIMIT_MS = 40_000
 /** How long the page waits for the tool here. */
@@ -213,8 +218,7 @@ async function killed(tool: ToolPage): Promise<string> {
 async function noAdmission(tool: ToolPage): Promise<string> {
   await tool.begin([])
   const { page } = tool
-  const run = (): Promise<Ended> =>
-    page.sh(`cp /usr/bin/dash /work/large; ${CHANGE}; /work/large -c 'echo ran'`)
+  const run = (): Promise<Ended> => page.sh(LARGE)
   tool.missing = ADMISSION
   const without = await run()
   tool.missing = undefined
@@ -224,7 +228,7 @@ async function noAdmission(tool: ToolPage): Promise<string> {
   return differences([
     ["without it", without.out, ""],
     ["the kernel names it", said.includes(reason) || said, true],
-    ["when it is there", again.out, "ran\n"],
+    ["when it is there", again.out, "plain ran\n"],
   ])
 }
 const CASES: Readonly<Record<string, Work>> = {
@@ -303,7 +307,7 @@ const suite: Suite = {
   limitMs: 8 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
-  guests: () => kernelGuests("forker"),
+  guests: () => kernelGuests("forker", "plain"),
   run: forkTool,
 }
 export default suite
