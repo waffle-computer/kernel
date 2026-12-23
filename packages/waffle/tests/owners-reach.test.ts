@@ -680,9 +680,7 @@ describe("production reachability discovery reports", () => {
     async () => {
       const entries = productionKnipConfig.entry
       expect(entries).toContain("index.ts!")
-      expect(entries).toContain("browser/opfs-io-worker.ts!")
       expect(entries).toContain("browser/worker/support.ts!")
-      expect(entries).toContain("browser/fs-worker.ts!")
       expect(entries.some((entry) => entry.startsWith("tests/"))).toBe(false)
       expect(entries.some((entry) => entry.startsWith("tooling/"))).toBe(false)
 
@@ -746,7 +744,7 @@ describe("production reachability discovery reports", () => {
   test.concurrent(
     "report:reach runs cleanly on the real package and tracks inherited interface dispatch",
     async () => {
-      const filters = ["group/", "browser/preview1-socket.ts"]
+      const filters = ["group/", "browser/gpu/frame-slot.ts"]
       const ran = await startOwned(
         // The tests take most of the memory, and no expectation here depends on them.
         [process.execPath, "run", "report:reach", "--no-tests", "--json"].concat(filters),
@@ -756,7 +754,7 @@ describe("production reachability discovery reports", () => {
       const report = JSON.parse(ran.stdout) as ReachReport
       expect(report.filters).toEqual(filters)
       expect(report.exportRoots).toContain("index.ts")
-      expect(report.workerEntries).toContain("browser/opfs-io-worker.ts")
+      expect(report.workerEntries).toContain("browser/worker/support.ts")
       expect(report.summary.productionFiles).toBeGreaterThan(0)
       expect(report.summary.declarationsChecked).toBeGreaterThan(0)
       expect(report.summary.liveDeclarations).toBeGreaterThan(0)
@@ -765,7 +763,7 @@ describe("production reachability discovery reports", () => {
           report.summary.testOnlyDeclarations +
           report.summary.unreferencedDeclarations,
       ).toBe(report.summary.declarationsChecked)
-      expect(report.unreferenced.map((item) => item.name)).not.toContain("ListenerStream.accept")
+      expect(report.unreferenced.map((item) => item.name)).not.toContain("FrameSlot.onFrameTick")
     },
     { timeout: SUBPROCESS_HANG_CAP_MS },
   )

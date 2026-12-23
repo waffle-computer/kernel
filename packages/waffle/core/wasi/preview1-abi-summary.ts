@@ -1,7 +1,7 @@
 /**
  * The verdict `core/preview1-abi.ts` recorded for each compiled default-launcher module. Kept apart
- * from the inspector so `proc/registry.ts` can read a verdict at exec/fork precommit without
- * loading the inspector and its signature tables before the interrupt loader does.
+ * from the inspector so reading a verdict does not load the inspector and its signature tables
+ * before the interrupt loader does.
  */
 
 export type DefaultLauncherAbiSummary =

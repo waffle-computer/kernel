@@ -1,9 +1,9 @@
 /** Files that the C library and programs look for: the names of terminals in `/dev`, and who answers for the names of computers. */
-import type { Files } from "../combined/files.ts"
-import { newStat, ROOT_INO } from "../files/src/store.ts"
-import { MAX_TERMINALS } from "../combined/kernel/layout.ts"
-import { PTY_MAJOR } from "./kernel/tty.ts"
-import { PTMX } from "./terminal-calls.ts"
+import type { Files } from "../../packages/waffle/kernel/core-ts/combined/files.ts"
+import { newStat, ROOT_INO } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
+import { MAX_TERMINALS } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { PTY_MAJOR } from "../../packages/waffle/kernel/core-ts/terminals/kernel/tty.ts"
+import { PTMX } from "../../packages/waffle/kernel/core-ts/terminals/terminal-calls.ts"
 
 export async function addDevices(files: Files): Promise<void> {
   const add = async (path: string, rdev: number): Promise<void> => {

@@ -1,6 +1,8 @@
 # @waffle-os/runtime
 
-Waffle is a POSIX and WASI kernel for WebAssembly programs in the browser and Node.js.
+Waffle is a POSIX and WASI kernel for WebAssembly programs in the browser.
+
+The source tree is between two kernels. The quick start needs program catalogs, which the new one doesn't have yet. [Release status](https://github.com/waffle-computer/kernel/blob/main/docs/status.md) lists what works now.
 
 ## Install
 
@@ -50,13 +52,13 @@ Keep the `prepared` receipt: without it, Waffle rejects the released file with `
 
 | Subpath | Purpose |
 | --- | --- |
-| `@waffle-os/runtime` | `createRuntime()`, `probeRuntimeSupport()`, filesystem, `spawn()` / `run()`, signals, memory budgets |
+| `@waffle-os/runtime` | `createRuntime()`, `probeRuntimeSupport()`, filesystem, `run()` and `spawn()` |
 | `@waffle-os/runtime/vite` | Vite plugin for isolation headers and worker bundling |
-| `@waffle-os/runtime/workspaces` | Create, list, open, remove, export and import OPFS workspaces without loading `runtime.ts` |
+| `@waffle-os/runtime/workspaces` | Erase a damaged workspace, and share one between tabs |
 | `@waffle-os/runtime/programs` | `installPrograms()`, `defineProgramPackage()`, custom program catalogs |
 | `@waffle-os/runtime/preview` | Separate-origin preview router, authenticated host relay, and service-worker activation helper |
-| `@waffle-os/runtime/workers/*` | Browser entries for `fs`, `process-owner`, `preview1`, `notification` and `display` |
-| `@waffle-os/runtime/adapter/node` | `nodeWorkers()` factories for Node.js |
+| `@waffle-os/runtime/workers/*` | Browser entries for `display`, `media` and `audio-worklet` |
+| `@waffle-os/runtime/tooling` | Prepare and package programs in a build |
 
 ## Links
 

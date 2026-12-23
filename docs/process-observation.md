@@ -14,7 +14,7 @@ See [compatibility](host-abi.md#compatibility) for the current host interface.
 type ProcessObservation =
   | { readonly kind: "pending" }
   | { readonly kind: "selected"; readonly result: ProcessExit }
-  | { readonly kind: "terminated" };
+  | { readonly kind: "terminated" }
 ```
 
 A selected result comes from the original canonical outcome word. Directory-backed
@@ -53,9 +53,9 @@ rollback can close only after its accepted preparation and exports are reconcile
 An external root captures its admitted transfer before asynchronous entry:
 
 ```ts
-const pid = processes.reserveRoot({ outcome }, controller);
-const observation = processes.rootObservation(pid);
-const stop = processes.captureRootStop(pid, () => worker.terminate());
+const pid = processes.reserveRoot({ outcome }, controller)
+const observation = processes.rootObservation(pid)
+const stop = processes.captureRootStop(pid, () => worker.terminate())
 ```
 
 The bootstrap request carries `observation` alongside the original outcome.
@@ -124,10 +124,7 @@ Startup diagnostics retain the [host ABI policy](host-abi.md#spawn-error-details
 An admitted `runtime_proc` child leaves stderr rendering to its parent; an
 embedder-controlled launch gets one inherited-stderr fallback unless its controller
 owns the diagnostic. Cleanup failure does not select another outcome or render
-that startup line again. The focused cases in
-`tests/browser-process-broker.test.ts` cover raw synchronous and asynchronous
-failure, caught startup/body failure with a returned handle, auxiliary-controller
-non-ownership, and controller-owned launch failure with independent cleanup fences.
+that startup line again.
 
 ## Collection and capacity
 
@@ -212,14 +209,14 @@ call returns fresh, authority-free snapshots:
 
 ```ts
 type ProcessStartState = {
-  readonly pid: number;
-  readonly parentPid: number;
-  readonly job: number;
-  readonly generation: number;
-  readonly executable: string;
-  readonly step: ProcessStartStep;
-  readonly at: Partial<Record<ProcessStartStep, number>>; // performance.now() ms
-};
+  readonly pid: number
+  readonly parentPid: number
+  readonly job: number
+  readonly generation: number
+  readonly executable: string
+  readonly step: ProcessStartStep
+  readonly at: Partial<Record<ProcessStartStep, number>> // performance.now() ms
+}
 ```
 
 The steps, in order:
@@ -231,7 +228,7 @@ The steps, in order:
 | `start-posted`        | The start request and its ports were posted to the Worker.                                                  |
 | `worker-started`      | The page received the Worker's first message. Bootstrap posts one on entry.                                 |
 | `runtime-loaded`      | Bootstrap loaded the process client modules.                                                                |
-| `group-joined`        | Bootstrap attached the memory group member and took its lifetime locks, or had no group.                         |
+| `group-joined`        | Bootstrap attached the memory group member and took its lifetime locks, or had no group.                    |
 | `modules-loaded`      | Bootstrap loaded the process host modules.                                                                  |
 | `installing-bindings` | The worker is entering installation of inherited descriptors.                                               |
 | `bindings-installed`  | The worker finished installing inherited descriptors.                                                       |
@@ -264,9 +261,9 @@ For the captured-intrinsic boundary, see [Private process authority](private-aut
 ## Worker memory samples
 
 ```ts
-const service = await runtime.processes();
+const service = await runtime.processes()
 for (const sample of service.workerMemory()) {
-  console.log(sample.directory, sample.rootPid, sample.pid, sample.bytes);
+  console.log(sample.directory, sample.rootPid, sample.pid, sample.bytes)
 }
 ```
 

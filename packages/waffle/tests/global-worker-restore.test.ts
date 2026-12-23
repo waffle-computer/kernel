@@ -349,14 +349,6 @@ type AstNode = Record<string, unknown>
 const testsRoot = import.meta.dir
 const workerOwnerPath = "helpers/global-worker.ts"
 const testHelperPath = "helpers/test-worker.ts"
-// These browser/subprocess entry modules are imported by test files only for pure constants or
-// script paths; their Worker swaps run exclusively in a browser page or standalone child process.
-const nonInProcessConstantModules = new Set([
-  "c-threads-runtime-browser.ts",
-  "fixtures/runtime-stop-control.ts",
-  "process-recycling-browser.ts",
-])
-
 function isNode(value: unknown): value is AstNode {
   return value !== null && typeof value === "object" && !Array.isArray(value)
 }
@@ -766,8 +758,6 @@ function auditTestFile(
     visited.add(current)
 
     const rel = relative(testsRoot, current)
-    if (nonInProcessConstantModules.has(rel)) continue
-
     const info = inspectFile(current)
     if (rel !== workerOwnerPath && info.directMutation) directMutationOffenders.add(rel)
     if (info.callsSwap) reachesSwap = true

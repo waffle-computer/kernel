@@ -1,66 +1,54 @@
 # Kernel architecture
 
-The page owns the runtime and its service lifetimes. Guest adapters receive
-descriptors, ports and shared control buffers for one launch. The
+The page owns the runtime. It starts every Worker and ends it. The
 [ownership map](architecture/owners.md) lists which modules can import each
 implementation. The [host ABI](host-abi.md#import-index) lists guest calls.
 
-## From the page to the kernel
+The kernel is being replaced. This page describes the new one, and [Status](status.md) says which
+calls of the public interface it answers already.
 
-| Owner               | State and work                                                         | Entry in `packages/waffle/`                         |
-| ------------------- | ---------------------------------------------------------------------- | --------------------------------------------------- |
-| Page                | Startup, runtime views, service loading and disposal                   | `runtime.ts`, `index.ts`                            |
-| Filesystem kernel   | Mounts, inodes, descriptor bindings, locks, watches and guest requests | `browser/fs-worker.ts`, `vfs/kernel/`               |
-| OPFS I/O            | Synchronous access handles and workspace I/O                           | `vfs/diskfs/opfs-io-host.ts`                        |
-| Process owner       | PID reservations, groups, sessions, signals, waits and terminal state  | `browser/process-owner-worker.ts`, `proc/owner/`    |
-| Page broker         | Launch, teardown and worker observations                               | `browser/process-broker.ts`                         |
-| Preview 1 guest     | Wasm execution, ABI adapters and interrupt checks                      | `browser/preview1-worker.ts`, `core/`               |
-| Notification worker | Readiness wakeups for blocked guests                                   | `browser/notification-worker.ts`                    |
-| Network namespace   | Virtual sockets, DNS and optional egress                               | `browser/net/namespace.ts`                          |
-| Display service     | Shared-memory presentation and WebGPU replay                           | `browser/display/service-worker.ts`, `browser/gpu/` |
+## Who does what
 
-[Manual builds](guides/bundlers.md) must emit the worker entries used by the app.
-[Node](getting-started.md#run-on-node) supplies factories through `nodeWorkers()`.
-The browser keys are `fs`, `processOwner`, `preview1`, `notification` and
-`display`. A custom `fs` factory needs `opfsIo` for persistent storage.
-Browser and Bun consumers use source exports. Node resolves the prepared JavaScript.
+The kernel has no Worker of its own. Its tables (processes, open files, pipes, terminals, sockets)
+and the file store lie in shared memory. Every Worker that runs programs works on them directly,
+under one lock, so most system calls send no message.
 
-## Open a filesystem
+| Part             | Work                                                                             | Entry in `packages/waffle/`         |
+| ---------------- | -------------------------------------------------------------------------------- | ----------------------------------- |
+| Page             | Makes the shared memory, starts Workers when they are wanted, and ends them      | `kernel/page/`, `runtime.ts`        |
+| Program Workers  | Compile, start and run programs, and answer their system calls                   | `kernel/worker/worker.ts`           |
+| Lane Worker      | Answers the system calls of programs that run JavaScript in their Worker's realm | `kernel/lane/worker.ts`             |
+| Disk Worker      | The only one that touches OPFS: opens the volume, saves changes, reads pages in  | `kernel/page/disk-worker.ts`        |
+| Admission Worker | Checks and rewrites large programs, so that no program waits for it              | `kernel/worker/admission-worker.ts` |
+| Core             | The tables, the file store in memory, and the calls that work on both            | `kernel/core.ts`                    |
+| Volume           | The file format on disk: a log, a tree of files, and a map of the space in use   | `store/disk/`                       |
+| Display service  | Presents shared pixels and replays WebGPU commands                               | `browser/display/`, `browser/gpu/`  |
 
-`SharedFilesystem` connects the page to the kernel. The default root has
-temporary mounts at `/tmp`, `/run` and `/dev/shm` plus `/proc` and `/dev`.
-Each guest filesystem connection has a 68 KiB shared buffer with a 4 KiB
-control area and a 64 KiB payload. Larger operations transfer in chunks.
-An OPFS root adds an I/O worker and an exclusive workspace lease.
-See [filesystem requests](vfs.md) and [workspace lifetime](storage.md).
+All other code reaches the core only through `kernel/core.ts` and `kernel/core-install.ts`.
+`kernel/abi/imports.ts` holds the imports a program can call. One that isn't built yet answers
+`ENOSYS`.
 
-## Start and collect processes
+## How a program waits
 
-A filesystem-only client need not load the process implementation. The first
-spawn or explicit `runtime.processes()` loads it. A reserved PID can exist
-before the worker starts. The broker connects the guest to the filesystem,
-process owner and notification service. A failed admission produces a
-[start failure](processes.md), distinct from an exit after entry.
+Programs share Workers. One that has to wait suspends its stack through JavaScript Promise
+Integration, and its Worker runs another one meanwhile.
 
-The adapter routes child waits through `runtime_proc.waitid`. The process
-owner serializes collection. [Observation](process-observation.md) reads
-outcomes without consuming a wait. Logical exit revokes authority before
-physical cleanup releases [memory reservations](shared-memory.md).
-Keep the page's service objects out of guest callbacks. See
-[private authority](private-authority.md).
+A program that runs JavaScript in its Worker's own realm could change whatever that Worker can
+reach. So it gets a Worker of its own, without the kernel's memory. It has two small buffers that no
+other process has, and the lane Worker reads its calls from them.
 
-## Load optional services
+## How a Worker ends
 
-- `runtime.network()` starts a runtime-local namespace.
-  [Unix sockets](unix-sockets.md) stay local. [Preview](preview.md) routes
-  browser requests to a virtual listener.
-- `runtime.display()` starts the display service. A surface can present shared
-  pixels through WebGL2 or Canvas 2D. The WebGPU bridge uses per-surface credit and tickets
-  to control outstanding presents. [Presentation](host-abi.md#webgpu-presentation)
-  describes the guest protocol.
-- [Memory groups](memory-groups.md) share one linear memory across participating
-  programs. [Dynamic linking](linking.md) resolves explicit libraries. Neither
-  mechanism grants another runtime owner.
+The page marks a Worker, ends its processes, stops it, and waits for proof that it is gone. Only
+then does it use the Worker's number again. The proof is a Web Lock, which the browser gives back
+when its holder ends, however that happens.
+
+## Files on disk
+
+A workspace is one file in the origin private file system. The disk Worker writes changes as groups
+into a log. A group counts only when all of it is there, so a crash leaves the volume as it was
+after an earlier group. From time to time the log goes into the tree of files. One tab at a time
+holds the volume's lock and its open file.
 
 ## GPU service reader lifetime
 
@@ -104,26 +92,3 @@ ordinary message handlers, and survives Runtime disposal. The default unbounded 
 original receipt holder as non-refundable debt. The bounded path retains its existing aggregate
 consumed debt. Page-created original controls and known service exposures stay rooted through page
 destruction. No guest connection contains the fence, ticket, retention token or join proof.
-
-## Registration leases
-
-`Runtime.registerAdapter(name, launcher)` and `Runtime.registerProgram(name, definition)`
-capture the exact launcher registration with each program. A later registration under the
-same adapter name does not replace a resolved or running program's launcher.
-
-`Runtime.registerHostAdapter(name, launcher)` is a trusted owner's promise that its own
-image runs host work only. Register a program with that adapter to make it eligible as
-the target of a sole-member shared caller's [exec](host-abi.md#process-image-replacement). Its borrowed
-`HostProcessService` omits `takeWorker`; image admission also rejects its own `launchWorker`
-and group requests, including the typed-thread path. Ordinary phase children remain
-available. The runtime cannot prevent arbitrary global host JavaScript from bypassing its
-own ownership promise. Do not give this registration capability or process context to guests.
-
-`Runtime.registerAdapter(name, launcher)` and `Runtime.registerProgram(name, definition)`
-return unregister functions. Call the function to remove that exact registration; repeated
-calls and calls after `Runtime.dispose()` do nothing. Active duplicate names still reject:
-release a registration before replacing it. An old lease never removes its replacement,
-even when the same launcher function is registered again. Removing a program prevents future
-lookups; removing an adapter prevents new programs from registering through that name. Neither operation
-stops running processes or changes a launcher already accepted for an in-flight process.
-Registration and removal do not activate the process service or load program sources.
