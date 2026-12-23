@@ -24,5 +24,3 @@ packages/waffle/tooling/program/
 /packages/waffle/interrupt/wafflify-prepare.wasm
 /packages/waffle/interrupt/wafflify.sha256
 /packages/waffle/interrupt/wafflify.input-hash
-/packages/waffle/kernel/core/modules/
-/crates/kernel/target/

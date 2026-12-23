@@ -17,7 +17,7 @@ export const ADDED_GUESTS = (process.env.LAB_ADDED_GUESTS ?? "").split(",").filt
 export const RELEASE = process.env.WAFFLE_TEST_PROGRAMS ?? ""
 /** `guests/move/long-wait.c`, built and prepared, in a folder. */
 export const FIXTURES = process.env.LAB_FIXTURES ?? ""
-/** The Rust core, as `build-kernel.ts --tests` made it. */
+/** The Rust core, as `scripts/build-kernel.ts` made it. */
 export const CORE_MODULES = process.env.LAB_CORE_MODULES ?? ""
 export const WAFFLIFY =
   process.env.LAB_WAFFLIFY ?? `${import.meta.dir}/../../interrupt/wafflify.wasm`

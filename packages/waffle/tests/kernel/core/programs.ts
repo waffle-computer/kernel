@@ -1,18 +1,23 @@
-/** The calls of a program, for the little kernels of `combined/core`, which have none. */
-import type { Calls } from "../abi/calls.ts"
-import { parkPlacement } from "../abi/placement.ts"
-import { WaitId, WaitOption } from "../abi/wire.ts"
-import type { Hand } from "../combined/core/cases.ts"
-import type { World } from "../combined/core/world.ts"
-import { makePlace, type Place } from "../../packages/waffle/kernel/worker/program.ts"
-import type { Task } from "../combined/task.ts"
-import type { RustCore } from "../../packages/waffle/kernel/core/core.ts"
+/** The calls of a program, for the small kernels of `../world.ts`, which have none. */
+import type { Calls } from "../../../kernel/abi/calls.ts"
+import { parkPlacement } from "../../../kernel/abi/placement.ts"
+import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
+import { makePlace, type Place } from "../../../kernel/worker/program.ts"
+import type { Hand } from "../../../../../lab/combined/core/cases.ts"
+import type { Task } from "../core.ts"
+import type { World } from "../world.ts"
 
 const GUEST_PAGES = 2
 const [IOVS, OUT, BUFFER] = [0, 256, 4096] as const
 const WASI = "wasi_snapshot_preview1"
 const PROC = "runtime_proc"
-const WANTED = [[WASI, "fd_read"], [WASI, "fd_write"], [PROC, "pipe2"], [PROC, "waitid"]] as const
+const WANTED = [
+  [WASI, "fd_read"],
+  [WASI, "fd_write"],
+  [PROC, "pipe2"],
+  [PROC, "waitid"],
+] as const
 
 const places = new WeakMap<World, Place>()
 function placeOf(world: World): Place {
@@ -21,7 +26,15 @@ function placeOf(world: World): Place {
   const placement = parkPlacement(world.calls as Calls<Task>, () => {
     throw new Error("nothing has to wait here")
   })
-  const place = makePlace({ wanted: WANTED.map(([module, name]) => ({ module, name })), outside: { initial: GUEST_PAGES, maximum: GUEST_PAGES } }, world.calls, placement, world.kernel.core as RustCore | undefined)
+  const place = makePlace(
+    {
+      wanted: WANTED.map(([module, name]) => ({ module, name })),
+      outside: { initial: GUEST_PAGES, maximum: GUEST_PAGES },
+    },
+    world.calls,
+    placement,
+    world.kernel.core as RustCore | undefined,
+  )
   place.guest.bind(place.memory!)
   places.set(world, place)
   return place
@@ -33,7 +46,9 @@ export function made(h: Hand, module: string, name: string, ...args: number[]): 
   return (place.imports[module]![name] as unknown as (...args: number[]) => number)(...args)
 }
 function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: number[]): number {
-  const { guest: { view } } = placeOf(h.world)
+  const {
+    guest: { view },
+  } = placeOf(h.world)
   lengths.forEach((length, i) => {
     view.setUint32(IOVS + i * 8, BUFFER, true)
     view.setUint32(IOVS + i * 8 + 4, length, true)
@@ -42,10 +57,15 @@ function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: nu
 }
 /** What the last read brought, of one piece. */
 export function bytesOf(h: Hand): Uint8Array {
-  const { guest: { view } } = placeOf(h.world)
+  const {
+    guest: { view },
+  } = placeOf(h.world)
   return new Uint8Array(view.buffer, BUFFER, view.getUint32(OUT, true)).slice()
 }
 export const pipe = (h: Hand, flags = 0): number => made(h, PROC, "pipe2", OUT, flags)
-export const read = (h: Hand, fd: number, ...lengths: number[]): number => moves(h, "fd_read", fd, ...lengths)
-export const write = (h: Hand, fd: number, ...lengths: number[]): number => moves(h, "fd_write", fd, ...lengths)
-export const wait = (h: Hand, events: number = WaitOption.EXITED, options = 0): number => made(h, PROC, "waitid", WaitId.ALL, 0, events | options | WaitOption.NOHANG, OUT)
+export const read = (h: Hand, fd: number, ...lengths: number[]): number =>
+  moves(h, "fd_read", fd, ...lengths)
+export const write = (h: Hand, fd: number, ...lengths: number[]): number =>
+  moves(h, "fd_write", fd, ...lengths)
+export const wait = (h: Hand, events: number = WaitOption.EXITED, options = 0): number =>
+  made(h, PROC, "waitid", WaitId.ALL, 0, events | options | WaitOption.NOHANG, OUT)

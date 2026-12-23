@@ -24,7 +24,6 @@
     "tooling/check-package-metadata.ts",
     "tooling/gpu-stream-model.ts",
     "tooling/host-interface.ts",
-    "tooling/kernel-assets.ts",
     "tooling/program",
     "tooling/program-tools-package.ts",
     "!**/*.test.ts",

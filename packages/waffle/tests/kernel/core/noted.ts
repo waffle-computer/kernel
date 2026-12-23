@@ -2,19 +2,15 @@
  * Two rules of the lock that nothing else here would notice.
  *
  * The page leaves a note when somebody else has the lock, and whoever gives the lock back next has to serve it. Each call of
- * the Rust core that takes the lock must do so, after it is free. In a process: `LAB_CORE=rust bun lab/core-rust/hard-tests.ts noted`.
+ * the Rust core that takes the lock must do so, after it is free.
  *
  * A Worker that was told to stop may win the lock once more, and anybody may take it from there. So before it gives the lock
  * back, it has to look whether that is still its own.
  */
-import { Hand } from "../combined/core/cases.ts"
-import type { PartResult } from "../combined/core/parts.ts"
-import { newWorker, OTHER, WORKER } from "../combined/core/world.ts"
-import { Condemned } from "../combined/kernel/kernel.ts"
-import { G, P } from "../combined/kernel/layout.ts"
-import { Task } from "../combined/task.ts"
-import { Head, LOCK_OWNER } from "../files/src/shared/layout.ts"
-import { LockTaken } from "../files/src/shared/lock.ts"
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
+import { Condemned, G, Head, LOCK_OWNER, LockTaken, P, Task } from "../core.ts"
+import { newWorker, OTHER, WORKER } from "../world.ts"
 import { pipe, read, wait, write } from "./programs.ts"
 
 type Prepare = (h: Hand) => void
@@ -25,17 +21,34 @@ const child = (h: Hand): Task => {
   return new Task(slot, kernel.proc(slot, P.Pid))
 }
 const CALLS: Readonly<Record<string, readonly [prepare: Prepare, call: (h: Hand) => unknown]>> = {
-  "open": [nothing, (h) => h.open("/etc")],
+  open: [nothing, (h) => h.open("/etc")],
   "make a file": [nothing, (h) => h.open("/open/new-one", { flags: 1, write: true })],
-  "dup": [(h) => void h.open("/etc"), (h) => h.world.five.dup(0, 5, 0)],
-  "close": [(h) => void h.open("/etc"), (h) => h.world.five.close(0)],
-  "pipe": [nothing, (h) => pipe(h)],
-  "write": [(h) => void pipe(h), (h) => write(h, 1, 100)],
-  "read": [(h) => { pipe(h); write(h, 1, 100) }, (h) => read(h, 0, 100)],
-  "read at the end": [(h) => { pipe(h); h.world.five.close(1) }, (h) => read(h, 0, 100)],
-  "fork": [nothing, (h) => h.world.kernel.fork(h.task.slot)],
-  "exit": [(h) => { h.world.seat.proc = child(h) }, (h) => h.world.kernel.end(h.task.slot, 0)],
-  "wait": [(h) => h.world.kernel.end(child(h).slot, 0), (h) => wait(h)],
+  dup: [(h) => void h.open("/etc"), (h) => h.world.five.dup(0, 5, 0)],
+  close: [(h) => void h.open("/etc"), (h) => h.world.five.close(0)],
+  pipe: [nothing, (h) => pipe(h)],
+  write: [(h) => void pipe(h), (h) => write(h, 1, 100)],
+  read: [
+    (h) => {
+      pipe(h)
+      write(h, 1, 100)
+    },
+    (h) => read(h, 0, 100),
+  ],
+  "read at the end": [
+    (h) => {
+      pipe(h)
+      h.world.five.close(1)
+    },
+    (h) => read(h, 0, 100),
+  ],
+  fork: [nothing, (h) => h.world.kernel.fork(h.task.slot)],
+  exit: [
+    (h) => {
+      h.world.seat.proc = child(h)
+    },
+    (h) => h.world.kernel.end(h.task.slot, 0),
+  ],
+  wait: [(h) => h.world.kernel.end(child(h).slot, 0), (h) => wait(h)],
   "wait in vain": [(h) => void child(h), (h) => wait(h)],
 }
 
@@ -44,11 +57,20 @@ const CALLS: Readonly<Record<string, readonly [prepare: Prepare, call: (h: Hand)
  * module without any the Worker gives the lock back and stops.
  */
 function takenOver(): string[] {
-  const { world: { kernel: { memory, words }, at, tasks }, task } = new Hand(false)
+  const {
+    world: {
+      kernel: { memory, words },
+      at,
+      tasks,
+    },
+    task,
+  } = new Hand(false)
   const [lock, retired] = [at.base + Head.LOCK, at.base + Head.RETIRED + WORKER + 1]
   const other = OTHER + 1
   let owner = 0
-  const { kernel: { core, mutex } } = newWorker(memory, at, WORKER, tasks, () => {
+  const {
+    kernel: { core, mutex },
+  } = newWorker(memory, at, WORKER, tasks, () => {
     if (words[lock] === WORKER + 1) words[lock] = owner = other
   })
   if (!core) return []
@@ -65,7 +87,8 @@ function takenOver(): string[] {
     } catch (error) {
       if (!(error instanceof (owner === 0 ? Condemned : LockTaken))) throw error
     }
-    if ((words[lock]! & LOCK_OWNER) !== owner) bad.push(`${name}: it freed a lock that was not its own: ${words[lock]}`)
+    if ((words[lock]! & LOCK_OWNER) !== owner)
+      bad.push(`${name}: it freed a lock that was not its own: ${words[lock]}`)
   }
   return bad
 }
@@ -84,7 +107,10 @@ export function noted(): PartResult {
     }
     kernel.words[G.Notes] = 1
     call(h)
-    if (served.join() !== "free") bad.push(`${name}: the note was served ${served.length} times, and the lock was ${served.join() || "-"}`)
+    if (served.join() !== "free")
+      bad.push(
+        `${name}: the note was served ${served.length} times, and the lock was ${served.join() || "-"}`,
+      )
   }
   return { text: `${Object.keys(CALLS).length} calls serve the page's notes`, bad }
 }

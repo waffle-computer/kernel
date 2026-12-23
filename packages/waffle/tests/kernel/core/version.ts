@@ -1,18 +1,23 @@
-/** The Rust module as the one that answers the five calls in the tests of `combined/core`, which have no programs. */
-import { ENDLESS, type Seat } from "../abi/placement.ts"
-import { narrow } from "../abi/gate.ts"
-import type { Guest } from "../abi/wire.ts"
-import type { CombinedCalls } from "../combined/calls.ts"
-import { fiveCalls, type FiveCalls, SIGNATURES } from "../combined/core/five.ts"
-import { answering, SteppedFiles } from "../combined/core/world.ts"
-import type { Task } from "../combined/task.ts"
-import { Head } from "../files/src/shared/layout.ts"
+/** Puts the Rust module in the place of TypeScript for the five calls of a small kernel without programs, see `../world.ts`. */
+import { narrow } from "../../../kernel/abi/gate.ts"
+import { ENDLESS, type Seat } from "../../../kernel/abi/placement.ts"
+import type { Guest } from "../../../kernel/abi/wire.ts"
+import { type CoreModules, type Imports, RustCore } from "../../../kernel/core/core.ts"
+import { type BytesOf, compileCore } from "../../../kernel/core/load.ts"
+import { newTables } from "../../../kernel/core/tables.ts"
+import type { Waits } from "../../../kernel/core/waits.ts"
+import {
+  type CombinedCalls,
+  fiveCalls,
+  type FiveCalls,
+  Head,
+  SIGNATURES,
+  type Task,
+} from "../core.ts"
+import { answering, SteppedFiles } from "../world.ts"
+import { buildOf, Core, coreNamed } from "./builds.ts"
 import { CheckedCore, type Tally } from "./checked.ts"
-import { Core, type CoreModules, type Imports, RustCore } from "../../packages/waffle/kernel/core/core.ts"
-import { type BytesOf, compileCore } from "../../packages/waffle/kernel/core/load.ts"
 import { type Sim, transparent } from "./sim.ts"
-import { newTables } from "../../packages/waffle/kernel/core/tables.ts"
-import type { Waits } from "../../packages/waffle/kernel/core/waits.ts"
 
 /** The imports that a program would have, by the names of the contract. */
 const IMPORTS = {
@@ -34,38 +39,60 @@ function asProgram(signature: string, args: readonly number[]): readonly unknown
     return type === "n" ? BigInt(value >>> 0) : value
   })
 }
-export const fromServer: BytesOf = async (path) => (await fetch(`/core/${path}`)).arrayBuffer()
-
 /** The Wasm memory of each set of tables. A Worker that gets both from another one adds them. */
 export const memories = new WeakMap<SharedArrayBuffer, WebAssembly.Memory>()
 /** What the calls needed, in the build for tests. */
 export const tallies: Tally[] = []
-/** From now on this core answers, or TypeScript when it is that. */
+const typescript = { ...answering }
+/** From now on this core answers. */
 export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
-  const modules = await compileCore(chosen, bytesOf)
-  if (!modules) return
-  answering.isStepped = chosen === Core.CHECKED
+  const core = coreNamed(chosen)
+  if (core === Core.TYPESCRIPT) return void Object.assign(answering, typescript)
+  const modules = await compileCore(buildOf(core, bytesOf))
+  const isStepped = core !== Core.RUST
+  answering.isStepped = isStepped
   answering.tables = (at) => {
     const tables = newTables(at)
     const words = tables.buffer as unknown as SharedArrayBuffer
     memories.set(words, tables)
     return words
   }
-  answering.five = (calls, seat, guest, step) => besideWorld({ ...modules, tables: memories.get(calls.kernel.memory)! }, chosen === Core.CHECKED, calls, seat, guest, step)
+  answering.five = (calls, seat, guest, step) =>
+    besideWorld(
+      { ...modules, tables: memories.get(calls.kernel.memory)! },
+      isStepped,
+      calls,
+      seat,
+      guest,
+      step,
+    )
 }
 /** The five calls never wait in Rust. */
 const never = (): never => {
   throw new Error("nothing here waits")
 }
-const NO_WAITS: Waits = { wait: never, wait_for_rest: never, wait_for_child: never, wait_for_lock: never, let_go: never, broken_pipe: never, progress: never }
+const NO_WAITS: Waits = {
+  wait: never,
+  wait_for_rest: never,
+  wait_for_child: never,
+  wait_for_lock: never,
+  let_go: never,
+  broken_pipe: never,
+  progress: never,
+}
 
 /** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
-function stoppable({ tables }: CoreModules, { files, kernel }: CombinedCalls, step: () => void): Sim {
+function stoppable(
+  { tables }: CoreModules,
+  { files, kernel }: CombinedCalls,
+  step: () => void,
+): Sim {
   const lock = kernel.at.base + Head.LOCK
   const words = new Int32Array(tables.buffer)
   const pause = (_site: number, address: number): void => {
     step()
-    if (address >> 2 === lock && words[lock] === 0 && files instanceof SteppedFiles) files.beforeLock()
+    if (address >> 2 === lock && words[lock] === 0 && files instanceof SteppedFiles)
+      files.beforeLock()
   }
   /** A Worker may also end when a part of the bytes is there. The module then moves all of them, those too. */
   const bytes = new Uint8Array(tables.buffer)
@@ -81,9 +108,18 @@ function stoppable({ tables }: CoreModules, { files, kernel }: CombinedCalls, st
   }
   return { ...transparent(tables, step), pause, copy, fill }
 }
-function besideWorld(modules: CoreModules, isChecked: boolean, calls: CombinedCalls, seat: Seat<Task>, guest: Guest, step: () => void = () => {}): FiveCalls {
+function besideWorld(
+  modules: CoreModules,
+  isChecked: boolean,
+  calls: CombinedCalls,
+  seat: Seat<Task>,
+  guest: Guest,
+  step: () => void = () => {},
+): FiveCalls {
   const { kernel } = calls
-  const core = isChecked ? new CheckedCore(modules, kernel, step, stoppable(modules, calls, step)) : new RustCore(modules, kernel)
+  const core = isChecked
+    ? new CheckedCore(modules, kernel, step, stoppable(modules, calls, step))
+    : new RustCore(modules, kernel)
   if (core instanceof CheckedCore) tallies.push(core.tally)
   kernel.core = core
   const others = fiveCalls(calls, seat, guest)
@@ -91,8 +127,17 @@ function besideWorld(modules: CoreModules, isChecked: boolean, calls: CombinedCa
   const slow: Record<Name, unknown> = { ...others, mask: others.quickMask }
   const imports: Imports = { runtime_fs: {}, runtime_proc: {}, wasi_snapshot_preview1: {} }
   const names = Object.keys(IMPORTS) as Name[]
-  for (const name of names) imports[IMPORTS[name][0]]![IMPORTS[name][1]] = narrow(SIGNATURES[name], slow[name] as WebAssembly.ImportValue)
-  const beside = core.beside(guest.memory, imports, new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS), { ...NO_WAITS, wait_for_lock: (() => core.waitForLock()) as WebAssembly.ImportValue })
+  for (const name of names)
+    imports[IMPORTS[name][0]]![IMPORTS[name][1]] = narrow(
+      SIGNATURES[name],
+      slow[name] as WebAssembly.ImportValue,
+    )
+  const beside = core.beside(
+    guest.memory,
+    imports,
+    new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
+    { ...NO_WAITS, wait_for_lock: (() => core.waitForLock()) as WebAssembly.ImportValue },
+  )
   const through = (name: Name): Call => {
     const call = imports[IMPORTS[name][0]]![IMPORTS[name][1]] as unknown as Call
     return (...args) => {
@@ -100,5 +145,12 @@ function besideWorld(modules: CoreModules, isChecked: boolean, calls: CombinedCa
       return call(...asProgram(SIGNATURES[name], args as number[]))
     }
   }
-  return { open: through("open"), dup: through("dup"), close: through("close"), stat: through("stat"), quickMask: through("mask"), mask: others.mask }
+  return {
+    open: through("open"),
+    dup: through("dup"),
+    close: through("close"),
+    stat: through("stat"),
+    quickMask: through("mask"),
+    mask: others.mask,
+  }
 }

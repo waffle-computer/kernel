@@ -98,7 +98,7 @@ export function stopClock(): void {
   Date.now = () => clock.now
 }
 
-/** Who answers the five calls, and which memory it needs for the tables. A core in another language puts itself here, see `lab/core-rust/version.ts`. */
+/** Who answers the five calls, and which memory it needs for the tables. The core in Rust puts itself here, see `core/version.ts`. */
 export interface Answering {
   tables: (at: KernelLayout) => SharedArrayBuffer
   five: (calls: CombinedCalls, seat: Seat<Task>, guest: Guest, step?: () => void) => FiveCalls

@@ -1,16 +1,36 @@
 /**
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
- * then undoes or finishes the change, and ends the programs of the lost one. In a process: `LAB_CORE=rust-checked bun
- * lab/core-rust/hard-tests.ts stopped [SHARE OF [NAME]]`. With `LAB_CORE=typescript` the same is asked of the TypeScript core.
+ * then undoes or finishes the change, and ends the programs of the lost one. The same is asked of both versions of the core.
  */
-import { Signal, WaitOption } from "../abi/wire.ts"
-import { Hand } from "../combined/core/cases.ts"
-import type { PartResult } from "../combined/core/parts.ts"
-import { type Stop, tryAll } from "../combined/core/stops.ts"
-import { broken, clock, copyOf, differences, newWorker, OTHER, restore, type Tables, tablesOf, WORKER } from "../combined/core/world.ts"
-import { Disposition } from "../combined/kernel/kernel.ts"
-import { G, Job, NONE, P, PROC_BASE, ProcState, THREAD_OVER, W, WORKER_BASE } from "../combined/kernel/layout.ts"
-import { Task } from "../combined/task.ts"
+import { Signal, WaitOption } from "../../../kernel/abi/wire.ts"
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import type { PartResult } from "../../../../../lab/combined/core/parts.ts"
+import { type Stop, tryAll } from "../../../../../lab/combined/core/stops.ts"
+import {
+  Disposition,
+  G,
+  Job,
+  NONE,
+  P,
+  PROC_BASE,
+  ProcState,
+  Task,
+  THREAD_OVER,
+  W,
+  WORKER_BASE,
+} from "../core.ts"
+import {
+  broken,
+  clock,
+  copyOf,
+  differences,
+  newWorker,
+  OTHER,
+  restore,
+  type Tables,
+  tablesOf,
+  WORKER,
+} from "../world.ts"
 import { pipe, read, wait, write } from "./programs.ts"
 
 class Stopped extends Error {}
@@ -52,35 +72,116 @@ function going(h: Hand, act: (task: Task) => void, task: Task): void {
 const LAST = { at: NONE }
 /** What is made in one step. */
 const single: Readonly<Record<string, Stop>> = {
-  "fork": { call: (h) => h.world.kernel.fork(h.task.slot) },
-  "fork with open files": { prepare: (h) => { pipe(h); h.open("/etc"); h.open("/open/a"); h.world.five.dup(0, 20, 0) }, call: (h) => h.world.kernel.fork(h.task.slot) },
+  fork: { call: (h) => h.world.kernel.fork(h.task.slot) },
+  "fork with open files": {
+    prepare: (h) => {
+      pipe(h)
+      h.open("/etc")
+      h.open("/open/a")
+      h.world.five.dup(0, 20, 0)
+    },
+    call: (h) => h.world.kernel.fork(h.task.slot),
+  },
   "fork into a row that was used": {
     prepare: (h) => {
       const one = child(h)
-      going(h, () => { for (let i = 0; i < 9; i++) h.open("/etc") }, one)
+      going(
+        h,
+        () => {
+          for (let i = 0; i < 9; i++) h.open("/etc")
+        },
+        one,
+      )
       h.world.kernel.end(one.slot, 0)
       wait(h)
     },
     call: (h) => h.world.kernel.fork(h.task.slot),
   },
-  "fork with the last number": { prepare: (h) => { h.world.words[G.NextPid] = 32_767 }, call: (h) => h.world.kernel.fork(h.task.slot) },
-  "fork in a thread": { prepare: (h) => { LAST.at = thread(h, true) }, call: (h) => h.world.kernel.fork(LAST.at) },
-  "pipe": { call: (h) => pipe(h) },
+  "fork with the last number": {
+    prepare: (h) => {
+      h.world.words[G.NextPid] = 32_767
+    },
+    call: (h) => h.world.kernel.fork(h.task.slot),
+  },
+  "fork in a thread": {
+    prepare: (h) => {
+      LAST.at = thread(h, true)
+    },
+    call: (h) => h.world.kernel.fork(LAST.at),
+  },
+  pipe: { call: (h) => pipe(h) },
   "pipe that closes at exec": { prepare: (h) => void h.open("/etc"), call: (h) => pipe(h, 1) },
   "write a little": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100) },
   "write several pieces": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 100, 0, 3000) },
-  "write more than the small ring holds": { prepare: (h) => { pipe(h); write(h, 1, 3000) }, call: (h) => write(h, 1, 3000) },
+  "write more than the small ring holds": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, 3000)
+    },
+    call: (h) => write(h, 1, 3000),
+  },
   "write much": { prepare: (h) => void pipe(h), call: (h) => write(h, 1, 5000) },
   "read a file": { prepare: (h) => void h.open("/etc/passwd"), call: (h) => read(h, 0, 5000) },
-  "read a file that another process has too": { prepare: (h) => { h.open("/etc/passwd"); child(h) }, call: (h) => read(h, 0, 5000) },
-  "read a part": { prepare: (h) => { pipe(h); write(h, 1, 3000) }, call: (h) => read(h, 0, 100) },
-  "read everything": { prepare: (h) => { pipe(h); write(h, 1, 3000) }, call: (h) => read(h, 0, 5000) },
-  "read everything of a large ring": { prepare: (h) => { pipe(h); write(h, 1, 60_000) }, call: (h) => read(h, 0, 5000, 60_000), several: true },
-  "read over the end of the ring": { prepare: (h) => { pipe(h); write(h, 1, 3000); read(h, 0, 2000); write(h, 1, 3000) }, call: (h) => read(h, 0, 4096), several: true },
-  "read at the end": { prepare: (h) => { pipe(h); h.world.five.close(1) }, call: (h) => read(h, 0, 100), quiet: true },
-  "wait for one that has ended": { prepare: (h) => h.world.kernel.end(child(h).slot, 3 << 8), call: (h) => wait(h) },
-  "wait, and let it be": { prepare: (h) => h.world.kernel.end(child(h).slot, 3 << 8), call: (h) => wait(h, WaitOption.EXITED, WaitOption.NOWAIT), quiet: true },
-  "wait for one that has stopped": { prepare: (h) => void h.world.kernel.kill(child(h).pid, Signal.STOP), call: (h) => wait(h, WaitOption.STOPPED) },
+  "read a file that another process has too": {
+    prepare: (h) => {
+      h.open("/etc/passwd")
+      child(h)
+    },
+    call: (h) => read(h, 0, 5000),
+  },
+  "read a part": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, 3000)
+    },
+    call: (h) => read(h, 0, 100),
+  },
+  "read everything": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, 3000)
+    },
+    call: (h) => read(h, 0, 5000),
+  },
+  "read everything of a large ring": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, 60_000)
+    },
+    call: (h) => read(h, 0, 5000, 60_000),
+    several: true,
+  },
+  "read over the end of the ring": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, 3000)
+      read(h, 0, 2000)
+      write(h, 1, 3000)
+    },
+    call: (h) => read(h, 0, 4096),
+    several: true,
+  },
+  "read at the end": {
+    prepare: (h) => {
+      pipe(h)
+      h.world.five.close(1)
+    },
+    call: (h) => read(h, 0, 100),
+    quiet: true,
+  },
+  "wait for one that has ended": {
+    prepare: (h) => h.world.kernel.end(child(h).slot, 3 << 8),
+    call: (h) => wait(h),
+  },
+  "wait, and let it be": {
+    prepare: (h) => h.world.kernel.end(child(h).slot, 3 << 8),
+    call: (h) => wait(h, WaitOption.EXITED, WaitOption.NOWAIT),
+    quiet: true,
+  },
+  "wait for one that has stopped": {
+    prepare: (h) => void h.world.kernel.kill(child(h).pid, Signal.STOP),
+    call: (h) => wait(h, WaitOption.STOPPED),
+  },
   "wait in vain": { prepare: (h) => void child(h), call: (h) => wait(h), quiet: true },
 }
 
@@ -93,9 +194,27 @@ interface End {
 }
 const STATUS = 5 << 8
 const ends: Readonly<Record<string, End>> = {
-  "exit": {},
-  "exit with open files": { prepare: (h) => { h.open("/etc"); h.open("/open/a"); h.unlink("/open/a"); h.open("/home/u/file"); h.world.five.dup(2, 9, 0) } },
-  "exit with pipes": { prepare: (h) => { pipe(h); write(h, 1, 3000); pipe(h); write(h, 3, 60_000); child(h); h.world.five.close(0); h.world.five.close(3) } },
+  exit: {},
+  "exit with open files": {
+    prepare: (h) => {
+      h.open("/etc")
+      h.open("/open/a")
+      h.unlink("/open/a")
+      h.open("/home/u/file")
+      h.world.five.dup(2, 9, 0)
+    },
+  },
+  "exit with pipes": {
+    prepare: (h) => {
+      pipe(h)
+      write(h, 1, 3000)
+      pipe(h)
+      write(h, 3, 60_000)
+      child(h)
+      h.world.five.close(0)
+      h.world.five.close(3)
+    },
+  },
   "exit with children": {
     prepare: (h) => {
       const [one, two] = [child(h), child(h)]
@@ -113,11 +232,33 @@ const ends: Readonly<Record<string, End>> = {
       kernel.kill(two.pid, Signal.STOP)
     },
   },
-  "exit whose parent does not ask": { prepare: (h) => void h.world.kernel.dispose(0, Signal.CHLD, Disposition.Ignore, false) },
-  "exit whose parent is told": { prepare: (h) => void h.world.kernel.dispose(0, Signal.CHLD, Disposition.Handle, false) },
-  "exit with threads": { prepare: (h) => { thread(h, true); thread(h, false) } },
-  "end of the last thread": { prepare: (h) => { const at = thread(h, true); h.world.kernel.end(h.task.slot, THREAD_OVER); LAST.at = at }, slot: () => LAST.at },
-  "end of a thread": { prepare: (h) => { LAST.at = thread(h, true) }, slot: () => LAST.at, status: THREAD_OVER },
+  "exit whose parent does not ask": {
+    prepare: (h) => void h.world.kernel.dispose(0, Signal.CHLD, Disposition.Ignore, false),
+  },
+  "exit whose parent is told": {
+    prepare: (h) => void h.world.kernel.dispose(0, Signal.CHLD, Disposition.Handle, false),
+  },
+  "exit with threads": {
+    prepare: (h) => {
+      thread(h, true)
+      thread(h, false)
+    },
+  },
+  "end of the last thread": {
+    prepare: (h) => {
+      const at = thread(h, true)
+      h.world.kernel.end(h.task.slot, THREAD_OVER)
+      LAST.at = at
+    },
+    slot: () => LAST.at,
+  },
+  "end of a thread": {
+    prepare: (h) => {
+      LAST.at = thread(h, true)
+    },
+    slot: () => LAST.at,
+    status: THREAD_OVER,
+  },
   "end of the first thread": { prepare: (h) => void thread(h, true), status: THREAD_OVER },
 }
 
@@ -126,15 +267,26 @@ function comparable(live: Tables): Tables {
   const copy = copyOf(live)
   const { kernel: words, at } = copy
   for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
-  for (const worker of [WORKER, OTHER]) for (const field of [W.Wake, W.Woken, W.Woken + 1]) words[WORKER_BASE + worker * W.WORDS + field] = 0
-  for (const word of [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]) words[word] = 0
+  for (const worker of [WORKER, OTHER])
+    for (const field of [W.Wake, W.Woken, W.Woken + 1])
+      words[WORKER_BASE + worker * W.WORDS + field] = 0
+  for (const word of [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone])
+    words[word] = 0
   return copy
 }
 /** What `recover` makes of a stop at any step is what it makes of the tables before the call, or after it. */
-async function tryEnd(name: string, { prepare, slot = (h) => h.task.slot, status = STATUS }: End): Promise<{ steps: number; bad: string[]; each: string }> {
+async function tryEnd(
+  name: string,
+  { prepare, slot = (h) => h.task.slot, status = STATUS }: End,
+): Promise<{ steps: number; bad: string[]; each: string }> {
   clock.now = 1_700_000_000_000
   const hand = new Hand(false)
-  const { kernel, kernel: { memory }, at, tasks } = hand.world
+  const {
+    kernel,
+    kernel: { memory },
+    at,
+    tasks,
+  } = hand.world
   kernel.beFirst(0)
   for (const { slot } of tasks) kernel.setProc(slot, P.Worker, OTHER)
   const me = child(hand, WORKER)
@@ -188,10 +340,15 @@ async function tryEnd(name: string, { prepare, slot = (h) => h.task.slot, status
     const [notOld, notDone] = [differences(now, old, true), differences(now, done, true)]
     if (notOld.length === 0) count.old++
     if (notDone.length === 0) count.done++
-    if (notOld.length > 0 && notDone.length > 0) for (const text of notOld.concat("or", notDone)) say(text)
+    if (notOld.length > 0 && notDone.length > 0)
+      for (const text of notOld.concat("or", notDone)) say(text)
     if (kernel.proc(me.slot, P.State) === ProcState.Running) say("it still runs")
   }
-  return { steps, bad, each: `${steps} steps, ${count.old} as if it had been killed, ${count.done} as if it had ended before` }
+  return {
+    steps,
+    bad,
+    each: `${steps} steps, ${count.old} as if it had been killed, ${count.done} as if it had ended before`,
+  }
 }
 
 /** Every `of`-th case, or the one that is named. */
@@ -200,12 +357,15 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
   const said: string[] = []
   const bad: string[] = []
   const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
-  for (const name of Object.keys(single).filter(isMine)) for (const durable of [false, true]) {
-    const tried = tryAll(name, single[name]!, durable)
-    said.push(`${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`)
-    total += tried.steps
-    bad.push(...tried.bad)
-  }
+  for (const name of Object.keys(single).filter(isMine))
+    for (const durable of [false, true]) {
+      const tried = tryAll(name, single[name]!, durable)
+      said.push(
+        `${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`,
+      )
+      total += tried.steps
+      bad.push(...tried.bad)
+    }
   for (const name of Object.keys(ends).filter(isMine)) {
     const tried = await tryEnd(name, ends[name]!)
     said.push(`${name}: ${tried.each}`)

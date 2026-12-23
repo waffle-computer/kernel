@@ -6,14 +6,8 @@ import { Answer, Caller } from "./shared-numbers.ts"
 import { addressesOf, areaOf } from "./tables.ts"
 import type { Waits } from "./waits.ts"
 
-/** Who answers the calls that programs make most, beside TypeScript. `CHECKED` is the same module with a call to JavaScript before every store and atomic access, see `checked.ts`. */
-export const Core = { RUST: "rust", CHECKED: "rust-checked" } as const
-export type Core = (typeof Core)[keyof typeof Core]
-/** The directory of a build below `out/`. */
-export const buildOf = (core: Core): string => (core === Core.CHECKED ? "checked" : "plain")
-
-/** The files of a build. */
-export const MODULES = ["kernel", "bridge", "bridge-shared"] as const
+/** The files that `scripts/build-kernel.ts` makes. */
+export const MODULES = ["kernel.wasm", "bridge.wasm", "bridge-shared.wasm"] as const
 
 /** Compiled once by the page and sent to every Worker, with the memory that has the tables. */
 export interface CoreModules {

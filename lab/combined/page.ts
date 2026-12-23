@@ -72,10 +72,6 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async whereabouts() {
     return system!.whereabouts()
   },
-  /** What the Rust core for tests has counted, a row per Worker. */
-  async tallies() {
-    return Promise.all(Array.from(system!.remotes.keys()).filter((number) => number !== LANES).map((number) => system!.call("tally", [], undefined, number)))
-  },
   async sharedMemories() {
     return system!.sharedMemories()
   },
@@ -99,7 +95,7 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** One part of the contract test for the calls in `core/`. */
   async contract(part: string) {
     const worker = new Worker("/contract-worker.js", { type: "module" })
-    const request: PartRequest = { part, core: (globalThis as { labCore?: string }).labCore }
+    const request: PartRequest = { part }
     const answer = await new Promise<PartAnswer>((resolve, reject) => {
       worker.onmessage = ({ data }: MessageEvent<PartAnswer>) => resolve(data)
       worker.onerror = (event) => reject(new Error(event.message))

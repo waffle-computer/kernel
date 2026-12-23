@@ -61,3 +61,4 @@ adds a workspace and shell on top of the kernel.
   - [011. Store persistent workspaces in OPFS](adr/011-opfs-workspaces.md)
   - [012. Build Waffle commands in the caller's Cargo project](adr/012-cargo-waffle-cli.md)
   - [013. Workspace presence and parking](adr/013-workspace-presence-and-parking.md)
+  - [014. Rust for the kernel's core](adr/014-rust-for-the-kernel-core.md)

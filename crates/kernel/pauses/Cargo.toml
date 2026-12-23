@@ -1,6 +1,6 @@
 # A tool for tests, for this machine and not for Wasm. A workspace of its own, so that its two libraries are not the kernel's.
 [package]
-name = "waffle-lab-pauses"
+name = "waffle-kernel-pauses"
 version = "0.0.0"
 edition = "2024"
 publish = false

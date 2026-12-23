@@ -17,8 +17,8 @@ export const Site = {
   Faults: "faults",
   /** Several of these share a workspace. */
   Tabs: "tabs",
-  /** Both versions of the core, without a system. */
-  Compare: "compare",
+  /** The kernel's core in both versions, without a system. */
+  Core: "core",
 } as const
 export type Site = (typeof Site)[keyof typeof Site]
 
@@ -52,7 +52,6 @@ const newEntries = (more: Entries): Entries => ({
   "worker.js": join(TERMINALS, "worker.ts"),
   "disk-worker.js": join(TERMINALS, "disk-worker.ts"),
   "admission-worker.js": join(LAB, "combined/admission-worker.ts"),
-  "contract-worker.js": join(LAB, "combined/core/contract-worker.ts"),
   "lane-worker.js": join(LAB, "threads/lane/worker.ts"),
   "runner.js": join(LAB, "threads/lane/runner.ts"),
   ...more,
@@ -69,9 +68,9 @@ const ENTRIES: Readonly<Record<Site, () => Entries>> = {
       entriesIn("faults", ["page", "worker", "disk-worker", "admission-worker", "lane-worker"]),
     ),
   [Site.Tabs]: () => newEntries(entriesIn("tabs", ["page", "disk-worker"])),
-  [Site.Compare]: () => ({
-    "page.js": join(HOSTS, "compare-page.ts"),
-    "compare-worker.js": join(HOSTS, "compare-worker.ts"),
+  [Site.Core]: () => ({
+    "page.js": join(HOSTS, "core-page.ts"),
+    "core-worker.js": join(HOSTS, "core-worker.ts"),
   }),
 }
 

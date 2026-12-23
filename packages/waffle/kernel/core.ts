@@ -130,9 +130,8 @@ export {
   Time,
   newStat,
 } from "../../../lab/files/src/store.ts"
-export { coreOf } from "../../../lab/core-rust/checked.ts"
-export type { Beside, CoreModules, RustCore } from "./core/core.ts"
-export { loadCore, wordsOf } from "./core/load.ts"
+export { type Around, type Beside, type CoreModules, RustCore } from "./core/core.ts"
+export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
 export { type Limits, memoryOutside } from "./core/memory-outside.ts"
 export { waitsOf } from "./core/waits.ts"
 export { processors } from "../../../lab/late/processors.ts"

@@ -279,7 +279,7 @@ The libc suite builds guest binaries with a pinned wasi-sdk and runs them under 
 | `packages/waffle/testing/`                            | The published `./testing/*` helpers and the files they need. `tests/` is never published.                |
 | `packages/waffle/tooling/`                            | Size gate, quality probes, benchmark and storage tooling.                                                |
 | `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build. |
-| `crates/kernel/`                                      | The kernel's core in Rust, made of the calls and of the small module beside each program.                |
+| `crates/kernel/`                                      | The kernel's core in Rust ([ADR 014](adr/014-rust-for-the-kernel-core.md)). Only tests load it so far.   |
 | `packages/waffle-relay/`                              | Relay client and native server.                                                                          |
 | `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                        |
 | `tools/rust-sdk/` and `tools/wayland-sdk/`            | Guest toolchains and conformance tests.                                                                  |
