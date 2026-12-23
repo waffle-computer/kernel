@@ -98,8 +98,12 @@ const MOVED = PollBit.IN | PollBit.OUT | PollBit.ERR | PollBit.HUP | PollBit.NVA
  * whether there is one, for a program that wants to hear of both.
  */
 const WANTED: readonly number[] = [0, Access.READ | WANT_END, Access.WRITE, 0, WANT_END]
-/** What `poll` has read of each question, of which there are at most this many. Nothing in them outlives the call. */
-const tags = new Uint8Array(MOST_PIECES)
+/**
+ * A copy of what a `poll` asks, at most `MOST_PIECES` questions, and when those are due that have a time. They are kept,
+ * because new ones would cost more than the rest of the call. Nothing in them outlives it.
+ */
+const asked = new DataView(new ArrayBuffer(MOST_PIECES * Sub.BYTES))
+const askedBytes = new Uint8Array(asked.buffer)
 const dues = new Float64Array(MOST_PIECES)
 /** When a subscription is due that has a type or a clock that nobody knows: before all others, and also beside what is ready. */
 const REFUSED = -Infinity
@@ -461,13 +465,15 @@ export function makeImports<P>(
   }
 
   /**
-   * `tags` says what each of the `count` things is, for the answer. `dues` says when those are due that are no
-   * descriptors. Their times count from when the call began, and only a call that has such times asks what time that is.
+   * Goes through the first `count` questions in `asked`. The first `timed` of `dues` say when those are due that are not
+   * about a descriptor. Their times count from when the call began, and only a call that has such times asks what time that is.
    */
-  function pollEntries(
-    asked: DataView,
-    count: number,
-  ): { entries: PollEntry[]; timed: number; timeout: number; since: number } {
+  function pollEntries(count: number): {
+    entries: PollEntry[]
+    timed: number
+    timeout: number
+    since: number
+  } {
     const entries: PollEntry[] = []
     let timed = 0
     let timeout = Infinity
@@ -475,7 +481,6 @@ export function makeImports<P>(
     for (let i = 0; i < count; i++) {
       const at = i * Sub.BYTES
       const tag = asked.getUint8(at + 8)
-      tags[i] = tag
       if (isWatched(tag)) {
         entries.push({
           fd: asked.getUint32(at + 16, true),
@@ -487,16 +492,16 @@ export function makeImports<P>(
         continue
       }
       if (since === NO_DEADLINE) since = performance.now()
-      const due = tag === Sub.CLOCK ? dueAt(asked, at, since) : REFUSED
+      const due = tag === Sub.CLOCK ? dueAt(at, since) : REFUSED
       dues[timed++] = due
       timeout = Math.min(timeout, due)
     }
     return { entries, timed, timeout, since }
   }
-  function dueAt(view: DataView, subscription: number, since: number): number {
-    if (view.getUint32(subscription + 16, true) > Clock.MONOTONIC) return REFUSED
-    const ms = msOfNs(view.getBigUint64(subscription + 24, true))
-    const absolute = (view.getUint16(subscription + 40, true) & 1) !== 0
+  function dueAt(subscription: number, since: number): number {
+    if (asked.getUint32(subscription + 16, true) > Clock.MONOTONIC) return REFUSED
+    const ms = msOfNs(asked.getBigUint64(subscription + 24, true))
+    const absolute = (asked.getUint16(subscription + 40, true) & 1) !== 0
     return absolute ? ms - performance.timeOrigin : since + ms
   }
   /** Up to when all clocks are due, once the first of them is. */
@@ -513,10 +518,10 @@ export function makeImports<P>(
     inPtr >>>= 0
     outPtr >>>= 0
     if (count === 0 || count >>> 0 > MOST_PIECES) return EINVAL
-    const asked = guest.take(inPtr, count * Sub.BYTES)
-    if (!asked || !guest.holds(outPtr, count * Sub.EVENT_BYTES)) return EFAULT
-    if (!guest.holds(eventsPtr >>> 0, 4)) return EFAULT
-    const { entries, timed, timeout, since } = pollEntries(asked, count)
+    if (!guest.holds(outPtr, count * Sub.EVENT_BYTES) || !guest.holds(eventsPtr >>> 0, 4))
+      return EFAULT
+    if (!guest.copyTo(askedBytes, 0, inPtr, count * Sub.BYTES)) return EFAULT
+    const { entries, timed, timeout, since } = pollEntries(count)
     const ready = calls.poll(seat.proc, entries, timeout, isMasked)
     // Each clock has a time of its own, so what stays on the seat is when the call began.
     seat.deadline = ready === BLOCK ? since : NO_DEADLINE
@@ -527,13 +532,14 @@ export function makeImports<P>(
     let nextEntry = 0
     let nextDue = 0
     for (let i = 0; i < count; i++) {
-      const tag = tags[i]!
+      const at = i * Sub.BYTES
+      const tag = asked.getUint8(at + 8)
       const watched = isWatched(tag) ? entries[nextEntry++]! : undefined
       const due = watched ? 0 : dues[nextDue++]!
       if (watched ? watched.revents === 0 : due > over) continue
       const refusal = due === REFUSED ? EINVAL : 0
       const to = outPtr + events++ * Sub.EVENT_BYTES
-      view.setBigUint64(to, asked.getBigUint64(i * Sub.BYTES, true), true)
+      view.setBigUint64(to, asked.getBigUint64(at, true), true)
       view.setUint16(to + 8, watched ? watched.errno : refusal, true)
       view.setUint8(to + 10, tag)
       writeU64(view, to + 16, watched?.bytes ?? 0)
