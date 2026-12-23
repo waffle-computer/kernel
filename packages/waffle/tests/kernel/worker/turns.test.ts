@@ -6,6 +6,7 @@ import { computedMs } from "../computed.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
 import { ProcState, P } from "../core.ts"
+import { NAP_MS, putNap } from "./nap.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 
 /** So long that no command here needs a whole one. */
@@ -19,10 +20,15 @@ beforeAll(() => void clock.mockImplementation(computedMs))
 afterAll(() => clock.mockRestore())
 
 /** How long each background program has run, whenever the script writes something. */
-async function jobTimes(host: SuspendHost, script: string): Promise<number[]> {
+async function jobTimes(
+  host: SuspendHost,
+  script: string,
+  onWrite: () => void = () => {},
+): Promise<number[]> {
   const { kernel } = host
   const times: number[] = []
   const stdout = (): void => {
+    onWrite()
     for (let slot = 0; slot < kernel.at.processes; slot++) {
       if (kernel.proc(slot, P.State) === ProcState.Running && kernel.isBackground(slot))
         times.push(kernel.proc(slot, P.Cpu))
@@ -63,6 +69,72 @@ testPrograms("a job that computes has its turns although others never stop", asy
     `${ENDLESS} echo; i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo; kill $!; wait $! || :`,
   )
   expect(after).toBeGreaterThan(before!)
+})
+
+/** Its first turn is a whole one, so that it computes from then on. */
+const COMPUTING = `${ENDLESS} nap;`
+const PAUSES = 5
+/** Of the time that a process has run. */
+const UNITS_PER_MS = 100
+testPrograms("a job that computes gives way when a program has slept long enough", async () => {
+  const host = await boot(undefined, { spread: Spread.NONE, sliceMs: SLICE_MS })
+  await putNap(host)
+  const pauses = "nap; echo; ".repeat(PAUSES)
+  const times = await jobTimes(host, `${COMPUTING} echo; ${pauses} kill $!; wait $! || :`)
+  const between = times.slice(1).map((time, at) => time - times[at]!)
+  expect(between).toHaveLength(PAUSES)
+  // A whole turn each time would be more.
+  expect(Math.max(...between) / UNITS_PER_MS).toBeLessThan(SLICE_MS * 0.75)
+})
+/** In WebKit no timer fires while turns follow each other. */
+const LATE_MS = 1000
+testPrograms(
+  "a program that has slept long enough goes on although its timer is late",
+  async () => {
+    const host = await boot(undefined, { spread: Spread.NONE, sliceMs: SLICE_MS })
+    await putNap(host)
+    const real = globalThis.setTimeout
+    const late = spyOn(globalThis, "setTimeout")
+    late.mockImplementation(((call: () => void, ms = 0) =>
+      real(call, ms > NAP_MS / 2 ? ms + LATE_MS : ms)) as typeof setTimeout)
+    try {
+      const [before, after] = await jobTimes(
+        host,
+        `${COMPUTING} echo; nap; echo; kill $!; wait $! || :`,
+      )
+      expect((after! - before!) / UNITS_PER_MS).toBeLessThan(SLICE_MS * 0.75)
+    } finally {
+      late.mockRestore()
+    }
+  },
+)
+testPrograms("a job that computes leaves most of the time to programs that do not", async () => {
+  // Long enough for every command here.
+  const host = await boot(undefined, {
+    spread: Spread.NONE,
+    sliceMs: SLICE_MS / 4,
+    lentSliceMs: LENT_SLICE_MS / 4,
+  })
+  await putNap(host)
+  // On a fast computer too, so many commands take longer than several turns.
+  const loop = "i=0; while [ $i -lt 2000 ]; do echo a | cat >o; i=$((i+1)); done"
+  const from: number[] = []
+  const [before, after] = await jobTimes(
+    host,
+    `${COMPUTING} echo; ${loop}; echo; kill $!; wait $! || :`,
+    () => void from.push(performance.now()),
+  )
+  const all = from[1]! - from[0]!
+  expect((after! - before!) / UNITS_PER_MS).toBeLessThan(all / 4)
+})
+testPrograms("a program within its first turn is not stopped for one that slept", async () => {
+  const host = await boot(undefined, { spread: Spread.NONE, sliceMs: Infinity })
+  await putNap(host)
+  const { out } = await sh(
+    host,
+    "(nap; nap; echo slept) & nap; i=0; while [ $i -lt 200000 ]; do i=$((i+1)); done; echo through; wait",
+  )
+  expect(out).toBe("through\nslept\n")
 })
 const COMMANDS = "(while :; do /usr/bin/echo x >/dev/null; done) &"
 const ROUNDS = 5
