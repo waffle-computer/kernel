@@ -1,8 +1,9 @@
 /**
  * The first commands of a page, typed at a prompt, each on its own: `clear`, a short pipeline, `cp -r` of 200 files. Every page
  * is a new browser with an empty disk, and has the settings that every page gets.
- * Usage: bun first-commands.ts ENGINE OUT.jsonl PAGES DIRECTORY [ready], where `../combined/freeze.ts` has built the directory.
- * With `ready` the programs are fetched and compiled before the first command, so that less of its time is the engine's.
+ * Usage: bun first-commands.ts ENGINE OUT.jsonl PAGES DIRECTORY [ready|threads], where `../combined/freeze.ts` has built the
+ * directory. With `ready` the programs are fetched and compiled before the first command, so that less of its time is the
+ * engine's. With `threads` the first command is one with threads, compiled before.
  */
 import { appendFileSync } from "node:fs"
 import { loadavg } from "node:os"
@@ -11,13 +12,19 @@ import { children, workerTime } from "../programs/thread-time.ts"
 import { Core } from "./core.ts"
 import { TYPESCRIPT } from "./load.ts"
 
-const [engine, out, pages, directory, ready] = process.argv.slice(2) as [Engine, string, string, string, string?]
-const USED = ["dash", "clear", "echo", "cat", "wc", "cp"]
-const SIDES = { typescript: TYPESCRIPT, rust: Core.RUST, control: TYPESCRIPT } as const
+const [engine, out, pages, directory, how] = process.argv.slice(2) as [Engine, string, string, string, string?]
+const HOWS: Readonly<Record<string, readonly string[]>> = { ready: ["dash", "clear", "echo", "cat", "wc", "cp"], threads: ["dash", "git"] }
+/** The page makes no memory for programs with threads until one of them starts. */
+const LATER = { memories: 0 } as const
+const SIDES = {
+  typescript: { core: TYPESCRIPT }, rust: { core: Core.RUST }, "rust-later": { core: Core.RUST, ...LATER },
+  "typescript-later": { core: TYPESCRIPT, ...LATER }, control: { core: TYPESCRIPT },
+} as const
 type Side = keyof typeof SIDES
 const FILES = 200
 const TEXT = Array.from(new TextEncoder().encode("hello\n"))
-const COMMANDS = { clear: "clear", pipeline: "echo hello | cat | cat | wc -c", copy: "cp -r /work/many /work/copy" } as const
+const COPY = "cp -r /work/many /work/copy"
+const COMMANDS: Readonly<Record<string, string>> = how === "threads" ? { git: "git --version", copy: COPY } : { clear: "clear", pipeline: "echo hello | cat | cat | wc -c", copy: COPY }
 /** Longer than the last work of the start, shorter than anybody types. */
 const REST_MS = 300
 const SETTLE_MS = 700
@@ -38,10 +45,12 @@ async function onePage(side: Side, page: number): Promise<void> {
       const got = await lab.call<Result>("sh", script)
       if (got.out !== printed || got.err) throw new Error(`${side}: ${script}: ${JSON.stringify(got).slice(0, 400)}`)
     }
-    const bootMs = await lab.call<number>("boot", { volume: "first", guests: [], core: SIDES[side] })
-    if (hasRust !== (side === "rust")) throw new Error(`${side} has the wrong core`)
+    const bootMs = await lab.call<number>("boot", { volume: "first", guests: [], ...SIDES[side] })
+    if (hasRust !== (SIDES[side].core === Core.RUST)) throw new Error(`${side} has the wrong core`)
+    const { length: ahead } = await lab.call<number[]>("sharedMemories")
+    if (ahead !== ("memories" in SIDES[side] ? 0 : 1)) throw new Error(`${side} has made ${ahead} memories ahead`)
     await sh("echo READY", "READY\n")
-    if (ready) await lab.call("preload", USED)
+    if (how) await lab.call("preload", HOWS[how])
     await Promise.all(Array.from({ length: FILES }, (_, i) => lab.call("put", `/work/many/${i}`, TEXT)))
     await Bun.sleep(SETTLE_MS)
     const ms: Record<string, number> = {}
