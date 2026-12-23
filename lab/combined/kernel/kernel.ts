@@ -1728,7 +1728,9 @@ export class Kernel {
     const home = words[row + P.Home]!
     const process = rowOf(home)
     this.releaseLocked(row)
-    if (slot === home && words[row + P.Threads] === 0) return this.finishLocked(home, words[row + P.Exit] ? words[row + P.Exit]! - 1 : status)
+    // Its next program may have to wait for the Worker of this thread, so with one it is written down that this thread has left.
+    const isOver = slot === home && words[row + P.Threads] === 0 && words[row + P.After] === Job.None
+    if (isOver) return this.finishLocked(home, words[row + P.Exit] ? words[row + P.Exit]! - 1 : status)
     if (status !== THREAD_OVER) this.dismiss(home, status, LEAVING)
     this.stopWaiting(slot)
     this.set(row + P.Active, 0)
@@ -1748,7 +1750,8 @@ export class Kernel {
   private leaveFirst(row: number, status: number): void {
     this.set(row + P.FirstLeft, 1)
     this.set(row + P.Worker, NONE)
-    if (status !== THREAD_OVER) return
+    // With a next program, the row has the mask of that one already.
+    if (status !== THREAD_OVER || this.words[row + P.After] !== Job.None) return
     this.set(row + P.Thread, 0)
     this.set(row + P.Blocked, ALL_SIGNALS)
   }

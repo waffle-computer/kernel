@@ -266,29 +266,52 @@ test("all open files are held back: an open answers that the table is full", asy
 
 // ---- The next program of a process with several threads ----
 
-/** The first thread in the Worker that is told to stop, and a second one that has asked for the next program. */
-function withNext() {
+const Leaves = { First: "the second thread leaves, then the Worker is told", Last: "the Worker is told, then the second thread leaves" } as const
+type Leaves = (typeof Leaves)[keyof typeof Leaves]
+const Asks = { First: "the first thread asked", Second: "the second thread asked" } as const
+type Asks = (typeof Asks)[keyof typeof Asks]
+const ORDERS = Object.values(Leaves).flatMap((leaves) => Object.values(Asks).map((asks) => [leaves, asks] as const))
+
+/** A process that is to run its next program, with two threads. The first one is in the Worker that is told to stop. */
+function withNext(leaves: Leaves = Leaves.Last, asks: Asks = Asks.Second) {
   const all = scene()
   const { here, there, page, program } = all
   expect(here.kernel.spawnThread(program.slot, MODULE, 0)).toBeGreaterThan(0)
   const second = there.kernel.nextJob()
   there.kernel.finishJob(second)
   const bytes = 10
-  there.kernel.replace(second, { kind: Job.Exec, module: MODULE, block: there.kernel.reserve(second, bytes), value: 0, bytes, arena: 0, from: NONE })
-  page.condemn(WORKER)
+  const [{ kernel }, caller] = asks === Asks.First ? [here, program.slot] : [there, second]
+  kernel.changeMask(caller, MaskChange.Block, INT)
+  kernel.replace(caller, { kind: Job.Exec, module: MODULE, block: kernel.reserve(caller, bytes), value: 0, bytes, arena: 0, from: NONE })
+  if (leaves === Leaves.Last) page.condemn(WORKER)
   there.kernel.end(second, THREAD_OVER)
+  if (leaves === Leaves.First) page.condemn(WORKER)
   return all
 }
-test("the next program begins only when the Worker of the first thread has stopped, because it has the same row", async () => {
-  const { page, program, faults } = withNext()
+for (const [leaves, asks] of ORDERS) test(`the next program begins only when the Worker of the first thread has stopped, because it has the same row: ${leaves}, ${asks}`, async () => {
+  const { page, program, faults } = withNext(leaves, asks)
   expect(page.proc(program.slot, P.Job)).toBe(Job.None)
   expect(page.proc(program.slot, P.State)).toBe(ProcState.Running)
   await page.recover(WORKER)
   expect(page.proc(program.slot, P.Job)).toBe(Job.Exec)
+  expect(page.proc(program.slot, P.Blocked)).toBe(INT)
   expect(faults()).toEqual([])
 })
-for (const signal of [Signal.KILL, Signal.INT]) test(`${Signal[signal]} ends the process that waits for that`, async () => {
-  const { page, program, faults } = withNext()
+test("the first thread ends by itself after the second one has asked for the next program: that one keeps its mask", () => {
+  const { here, there, page, program, faults } = scene()
+  expect(here.kernel.spawnThread(program.slot, MODULE, 0)).toBeGreaterThan(0)
+  const second = there.kernel.nextJob()
+  there.kernel.finishJob(second)
+  there.kernel.changeMask(second, MaskChange.Block, INT)
+  there.kernel.replace(second, { kind: Job.Exec, module: MODULE, block: there.kernel.reserve(second, 1), value: 0, bytes: 1, arena: 0, from: NONE })
+  here.kernel.end(program.slot, THREAD_OVER)
+  there.kernel.end(second, THREAD_OVER)
+  expect(page.proc(program.slot, P.Job)).toBe(Job.Exec)
+  expect(page.proc(program.slot, P.Blocked)).toBe(INT)
+  expect(faults()).toEqual([])
+})
+for (const leaves of Object.values(Leaves)) for (const signal of [Signal.KILL, Signal.HUP]) test(`${Signal[signal]} ends the process that waits for that: ${leaves}`, async () => {
+  const { page, program, faults } = withNext(leaves)
   expect(page.kill(program.pid, signal)).toBe(0)
   expect(page.proc(program.slot, P.State)).toBe(ProcState.Free)
   await page.recover(WORKER)
@@ -296,8 +319,7 @@ for (const signal of [Signal.KILL, Signal.INT]) test(`${Signal[signal]} ends the
   expect(faults()).toEqual([])
 })
 test("a signal that the next program holds back waits for it", async () => {
-  const { page, there, program, faults } = withNext()
-  there.kernel.changeMask(program.slot, MaskChange.Block, INT)
+  const { page, program, faults } = withNext()
   expect(page.kill(program.pid, Signal.INT)).toBe(0)
   await page.recover(WORKER)
   expect(page.proc(program.slot, P.Job)).toBe(Job.Exec)
