@@ -203,3 +203,13 @@ test("whoever tells a Worker to stop must have the lock", () => {
   beginChange(other)
   expect(() => page.dismissAll()).toThrow("tells 1 to stop, and 3 has the lock")
 })
+
+test("whoever gives a Worker's number free must have the lock", () => {
+  const { page, files, other } = scene()
+  page.condemn(GONE)
+  const mark = Head.RETIRED + GONE + 1
+  const before = files.w[mark]
+  beginChange(other)
+  expect(() => page.mutex.admit(GONE + 1)).toThrow("lets 4 begin again, and 3 has the lock")
+  expect(files.w[mark]).toBe(before)
+})
