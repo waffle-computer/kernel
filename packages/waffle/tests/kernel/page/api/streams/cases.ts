@@ -31,7 +31,7 @@ function busy(ms: number): void {
   while (performance.now() < end);
 }
 
-/** `yes` through a callback that takes its time. */
+/** `yes` through a callback that takes its time and keeps its chunks. */
 async function slowPage({ runtime }: Place): Promise<unknown> {
   let count = 0
   let isRight = true
@@ -44,6 +44,8 @@ async function slowPage({ runtime }: Place): Promise<unknown> {
     count += bytes.length
     inTurn += bytes.length
     busy(SLOW_MS)
+    // It may keep the chunk for itself, as `postMessage` does with what is transferred. Then the chunk is empty.
+    structuredClone(bytes, { transfer: [bytes.buffer as ArrayBuffer] })
   }
   const turns = (async (): Promise<void> => {
     while (!isOver) {
@@ -112,15 +114,20 @@ export const streamCases: readonly PageCase[] = [
     },
   },
   {
-    name: "a callback that answers with a promise ends its command",
-    right: ["Command output callbacks must return undefined synchronously", 1],
+    name: "a callback that answers with a promise ends its command, and its rejection is no error of the page",
+    right: ["Command output callbacks must return undefined synchronously", 1, 0],
     async got(place) {
       let calls = 0
+      let errors = 0
+      const count = (): void => void errors++
+      addEventListener("unhandledrejection", count)
       const message = await failing(place, () => {
         calls++
         return Promise.reject(new Error("nobody hears of this"))
       })
-      return [message, calls]
+      await sleep(SETTLE_MS)
+      removeEventListener("unhandledrejection", count)
+      return [message, calls, errors]
     },
   },
   {

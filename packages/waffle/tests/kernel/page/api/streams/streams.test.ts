@@ -3,9 +3,13 @@ import { afterEach, beforeEach, expect, test } from "bun:test"
 import type { StreamOptions, Streams } from "../../../../../kernel/page/api/streams.ts"
 import { openStreams } from "../../../../../kernel/page/api/streams.ts"
 import type { PageProcess } from "../../../../../kernel/page/own/process.ts"
+import { nextTurn } from "../../../../../kernel/page/own/turns.ts"
 import { type OwnPage, openPage } from "./page-process.ts"
 
 const PIPE_BYTES = 65_536
+/** So many small pieces fill a turn. A turn of the test can meet two, and the stream has one more ready. */
+const MOST_PIECES = 2 * 32 + 1
+const TURNS = 50
 const NEVER = new Promise<never>(() => {})
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -51,6 +55,16 @@ function scripted(chunks: readonly unknown[], isEnding: boolean) {
     cancel: () => void seen.cancels++,
   })
   return { stream: stream as ReadableStream<Uint8Array>, seen }
+}
+/** How much `count` grows between two turns of the test, at most. */
+async function mostInATurn(count: () => number): Promise<number> {
+  let most = 0
+  for (let turn = 0; turn < TURNS; turn++) {
+    const before = count()
+    await nextTurn()
+    most = Math.max(most, count() - before)
+  }
+  return most
 }
 
 // Input
@@ -103,14 +117,15 @@ test("a source that has nothing but empty chunks leaves the page its turns", asy
   let pulls = 0
   const stdin = new ReadableStream<Uint8Array>({
     pull(controller) {
-      // Without a turn in between, no timer would ever run, and the runner would hang.
+      // Without a turn in between, this would go on for ever.
       if (++pulls > 100_000) throw new Error("no turn came")
       controller.enqueue(new Uint8Array(0))
     },
   })
   const { streams, end } = await play({ stdin })
-  await Bun.sleep(5)
-  expect(pulls).toBeGreaterThan(1)
+  const most = await mostInATurn(() => pulls)
+  expect(most).toBeGreaterThan(1)
+  expect(most).toBeLessThanOrEqual(MOST_PIECES)
   await end()
   await streams.close()
 })
@@ -161,24 +176,6 @@ test("the last bytes come before the end", async () => {
   const { stdout, stderr } = streams.results()
   expect([textOf(stdout.bytes), textOf(stderr.bytes)]).toEqual(["last", "words"])
 })
-test("a callback that keeps its chunks for itself still leaves the page its turns", async () => {
-  let count = 0
-  const onChunk = (bytes: Uint8Array): undefined => {
-    count += bytes.length
-    // As `postMessage` does with what is transferred. The chunk is empty from here on.
-    structuredClone(bytes, { transfer: [bytes.buffer as ArrayBuffer] })
-    if (count > 1000 * PIPE_BYTES) throw new Error("no turn came")
-  }
-  const { fds, carried, streams, end } = await play({ stdout: { limitBytes: 0, onChunk } })
-  let isOver = false
-  const timer = setTimeout(() => (isOver = true), 5)
-  while (!isOver) if ((await process.give(fds[1], new Uint8Array(PIPE_BYTES))) < 0) break
-  clearTimeout(timer)
-  expect(isOver).toBe(true)
-  await end()
-  await carried
-  await streams.close()
-})
 test("no callback is called after one has thrown", async () => {
   const calls: string[] = []
   const { fds, carried, streams } = await play({
@@ -218,6 +215,21 @@ test("the streams of a command that failed take nothing from the next one", asyn
   const { stdout, stderr } = second.streams.results()
   expect([textOf(stdout.bytes), textOf(stderr.bytes)]).toEqual(["mine", "mine"])
   await first.end()
+})
+test("an input that is through is not closed again when its number belongs to the next command", async () => {
+  const first = await play({ stdin: encoder.encode("in") })
+  await process.take(first.fds[0], PIPE_BYTES)
+  expect(await process.take(first.fds[0], PIPE_BYTES)).toBeUndefined()
+  const second = await play({ stdin: encoder.encode("mine") })
+  await first.end()
+  await first.carried
+  await first.streams.close()
+  expect(textOf((await process.take(second.fds[0], PIPE_BYTES))!)).toBe("mine")
+  for (const fd of [second.fds[1], second.fds[2]]) await process.give(fd, encoder.encode("out"))
+  await second.end()
+  await second.carried
+  const { stdout, stderr } = second.streams.results()
+  expect([textOf(stdout.bytes), textOf(stderr.bytes)]).toEqual(["out", "out"])
 })
 test("a source that ends late closes nothing of the next command", async () => {
   const { stream } = scripted([], false)

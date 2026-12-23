@@ -18,15 +18,13 @@ export class PipeEnd {
     private readonly process: PageProcess,
     private readonly fd: number,
   ) {}
-  /** What is in the pipe, once there is something. Nothing when nobody writes any more, or when this end was closed. */
-  async read(): Promise<Uint8Array<ArrayBuffer> | undefined> {
-    const chunk = await this.use(undefined, () => this.process.take(this.fd, PIPE_BYTES))
-    return this.isClosed ? undefined : chunk
+  /** What is in the pipe, once there is something. Nothing when nobody writes any more, or when this end is closed. */
+  read(): Promise<Uint8Array<ArrayBuffer> | undefined> {
+    return this.use(undefined, () => this.process.take(this.fd, PIPE_BYTES))
   }
-  /** How many of these bytes found room, once some did. 0 when nobody reads any more, or when this end was closed. */
+  /** How many of these bytes found room, once some did. 0 when nobody reads any more, or when this end is closed. */
   async write(bytes: Uint8Array): Promise<number> {
-    const count = await this.use(0, () => this.process.give(this.fd, bytes))
-    return this.isClosed ? 0 : Math.max(count, 0)
+    return Math.max(await this.use(0, () => this.process.give(this.fd, bytes)), 0)
   }
   private async use<T>(nothing: T, call: () => Promise<T>): Promise<T> {
     if (this.isClosed) return nothing

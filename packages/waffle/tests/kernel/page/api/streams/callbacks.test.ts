@@ -11,16 +11,12 @@ const fail = (): never => {
   throw new Error("mine")
 }
 
-test("one that takes part fails the operation, also when it answers something", async () => {
+test("one that takes part fails the operation, also when it answers something", () => {
   const got: number[] = []
   takePart((one: number, other: number) => void got.push(one, other), "no", 1, 2)
   expect(got).toEqual([1, 2])
   expect(() => takePart(fail, "no")).toThrow("mine")
   expect(() => takePart(() => null, "no answers")).toThrow(new TypeError("no answers"))
-  // Its own error is heard of by nobody, and is no unhandled rejection either.
-  expect(() => takePart(() => Promise.reject(new Error("late")), "no")).toThrow(TypeError)
-  await nextTurn()
-  expect(reported).toEqual([])
 })
 test("what a listener throws is reported in a turn of its own", async () => {
   tell(fail)

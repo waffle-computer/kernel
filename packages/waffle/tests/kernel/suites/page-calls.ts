@@ -8,7 +8,7 @@ import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
-const GUESTS = ["commands/tree"].map((path) =>
+const GUESTS = ["commands/tree", "streams/yes"].map((path) =>
   guestOf(join(import.meta.dir, "../page/api", `${path}.c`)),
 )
 /** The page's name for `PageCases`. */

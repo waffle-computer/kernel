@@ -7,7 +7,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   commands: commandCases,
   streams: streamCases,
 }
-const all = new Map(
+const all = new Map<string, PageCase>(
   Object.entries(CASES).flatMap(([part, cases]) =>
     cases.map((one) => [`${part}: ${one.name}`, one] as const),
   ),
