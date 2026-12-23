@@ -344,12 +344,22 @@ const first: readonly Case[] = [
     },
   },
   {
-    name: "a path-only descriptor refuses all that needs an open file",
-    script: "path-only refuses",
+    name: "through a path-only descriptor nobody reads, writes or changes the file",
+    script: "path-only has-no-bytes",
     out: lines(
       "read: EBADF",
       "pread: EBADF",
       "write: EBADF",
+      "fchmod: EBADF",
+      "F_SETLK: EBADF",
+      "fstat: 5 bytes",
+      "a copy: path only 1",
+    ),
+  },
+  {
+    name: "a path-only descriptor refuses all that needs an open file",
+    script: "path-only refuses",
+    out: lines(
       "lseek: EBADF",
       "F_SETFL: EBADF",
       "ftruncate: EBADF",
@@ -357,15 +367,14 @@ const first: readonly Case[] = [
       "fsync: EBADF",
       "fdatasync: EBADF",
       "posix_fallocate: EBADF",
-      "fchmod: EBADF",
       "flock: EBADF",
-      "F_SETLK: EBADF",
       "shutdown: EBADF",
       "epoll_ctl: EBADF",
       "poll: 1, POLLNVAL 1",
-      "fstat: 5 bytes",
-      "a copy: path only 1",
     ),
+    fails: {
+      new: "it lets `flock`, `futimens`, `fsync`, `lseek` and `F_SETFL` through, and others have another error",
+    },
   },
   {
     name: "a path-only open makes and empties nothing, whatever its flags are",

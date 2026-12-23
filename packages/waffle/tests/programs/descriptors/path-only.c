@@ -112,36 +112,39 @@ static void inherited(void) {
 }
 
 /* All that needs an open file says EBADF. */
-static void refuses(void) {
+static void has_no_bytes(void) {
   char byte = 'x';
   make("plain", "plain");
-  int fd = path_only("plain", 0), error;
-  struct epoll_event event = {.events = EPOLLIN};
+  int fd = path_only("plain", 0);
   struct flock whole = {.l_type = F_RDLCK, .l_whence = SEEK_SET};
-  struct pollfd wait = {fd, POLLIN, 0};
   struct stat about;
   say("read", read(fd, &byte, 1));
   say("pread", pread(fd, &byte, 1, 0));
   say("write", write(fd, &byte, 1));
+  say("fchmod", fchmod(fd, 0600));
+  say("F_SETLK", fcntl(fd, F_SETLK, &whole));
+  need(fstat(fd, &about), "fstat");
+  printf("fstat: %d bytes\n", (int)about.st_size);
+  int copy = dup(fd);
+  printf("a copy: path only %d\n", (fcntl(copy, F_GETFL) & O_PATH) != 0);
+}
+static void refuses(void) {
+  make("plain", "plain");
+  int fd = path_only("plain", 0), error = posix_fallocate(fd, 0, 1);
+  struct epoll_event event = {.events = EPOLLIN};
+  struct pollfd wait = {fd, POLLIN, 0};
   say("lseek", lseek(fd, 0, SEEK_CUR));
   say("F_SETFL", fcntl(fd, F_SETFL, O_NONBLOCK));
   say("ftruncate", ftruncate(fd, 0));
   say("futimens", futimens(fd, NULL));
   say("fsync", fsync(fd));
   say("fdatasync", fdatasync(fd));
-  error = posix_fallocate(fd, 0, 1);
   printf("posix_fallocate: %s\n", error ? error_name(error) : "ok");
-  say("fchmod", fchmod(fd, 0600));
   say("flock", flock(fd, LOCK_SH | LOCK_NB));
-  say("F_SETLK", fcntl(fd, F_SETLK, &whole));
   say("shutdown", shutdown(fd, SHUT_WR));
   say("epoll_ctl", epoll_ctl(need(epoll_create1(0), "epoll_create1"), EPOLL_CTL_ADD, fd, &event));
   printf("poll: %d, ", poll(&wait, 1, 0));
   printf("POLLNVAL %d\n", (wait.revents & POLLNVAL) != 0);
-  need(fstat(fd, &about), "fstat");
-  printf("fstat: %d bytes\n", (int)about.st_size);
-  int copy = dup(fd);
-  printf("a copy: path only %d\n", (fcntl(copy, F_GETFL) & O_PATH) != 0);
 }
 /* The other flags of an open mean nothing here, except for those that say what the name may be. */
 static void drops_flags(void) {
@@ -162,6 +165,6 @@ static void nothing(void) {}
 
 static const struct scene SCENES[] = {
     {"access", access_by_name}, {"open", open_by_name}, {"spawned", spawned},
-    {"started-with", started_with}, {"inherited", inherited}, {"nothing", nothing}, {"refuses", refuses}, {"drops-flags", drops_flags},
+    {"started-with", started_with}, {"inherited", inherited}, {"nothing", nothing}, {"has-no-bytes", has_no_bytes}, {"refuses", refuses}, {"drops-flags", drops_flags},
 };
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }
