@@ -1,10 +1,7 @@
 import { expect, test } from "bun:test"
-import { check, checkDisk } from "../check.ts"
-import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { HandleLost } from "../../../store/disk/disk-file.ts"
-import { doubtFile, fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
-import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import {
+  check,
+  checkDisk,
   DiskHold,
   FileState,
   Head,
@@ -21,6 +18,10 @@ import {
   ROOT_INO,
   type StoreStat as Stat,
 } from "../../kernel/core.ts"
+import type { SharedDisk } from "../../../store/disk/disk.ts"
+import { HandleLost } from "../../../store/disk/disk-file.ts"
+import { doubtFile, fileState, letGo, takeBack } from "../../../store/disk/disk-hold.ts"
+import { type OpenFile, runDisk } from "../../../store/disk/disk-loop.ts"
 import { readRoot } from "../../../store/disk/root.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"

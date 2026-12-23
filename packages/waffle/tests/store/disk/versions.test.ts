@@ -1,8 +1,7 @@
 import { afterEach, expect, setSystemTime, test } from "bun:test"
-import { check, checkDisk } from "../check.ts"
-import type { SharedDisk } from "../../../store/disk/disk.ts"
-import { Item } from "../../../store/disk/items.ts"
 import {
+  check,
+  checkDisk,
   Head,
   InodeField,
   LAST_COOKIE,
@@ -19,6 +18,8 @@ import {
   type StoreStat as Stat,
   Time,
 } from "../../kernel/core.ts"
+import type { SharedDisk } from "../../../store/disk/disk.ts"
+import { Item } from "../../../store/disk/items.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { nsAt, TIME_NOW } from "../../../store/time.ts"
 import { MemoryFile } from "../memory-file.ts"

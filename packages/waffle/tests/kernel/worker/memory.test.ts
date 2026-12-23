@@ -2,13 +2,12 @@
 import { expect, test } from "bun:test"
 import { boot } from "../check.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import { P } from "../core.ts"
+import { P, brokenRules } from "../core.ts"
 import type { MemoryLimits } from "../../../kernel/worker/memory-budget.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
 import { build, call, constant, DROP, type Shape } from "./module.ts"
 import { liveIn } from "./neighbour.ts"
-import { brokenRules } from "./rules.ts"
 
 const LIMITS: MemoryLimits = { pages: 6144, spare: 2048, small: 256 }
 const STEP = 256

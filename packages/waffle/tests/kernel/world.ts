@@ -2,8 +2,8 @@
 import { SLOW } from "../../kernel/abi/gate.ts"
 import { newSeat, type Seat } from "../../kernel/abi/placement.ts"
 import { Guest } from "../../kernel/abi/wire.ts"
-import { check } from "../store/check.ts"
 import {
+  check,
   DentryField as D,
   HandleField as H,
   Head,

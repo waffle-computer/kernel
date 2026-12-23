@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
-import { check, checkDisk } from "../check.ts"
-import type { SharedDisk } from "../../../store/disk/disk.ts"
 import {
+  check,
+  checkDisk,
   loseDisk,
   Head,
   type Layout,
@@ -16,6 +16,7 @@ import {
   OpenFlag,
   ROOT_INO,
 } from "../../kernel/core.ts"
+import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { ROOT_BLOCKS, SEGMENT } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile, SECTOR } from "../memory-file.ts"
