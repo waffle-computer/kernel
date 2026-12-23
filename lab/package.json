@@ -237,8 +237,6 @@
     "./start/worker.ts",
     "./tabs/cases.ts",
     "./tabs/disk-worker.ts",
-    "./tabs/facts.ts",
-    "./tabs/faults.ts",
     "./tabs/handover.ts",
     "./tabs/main-page.ts",
     "./tabs/page.ts",
