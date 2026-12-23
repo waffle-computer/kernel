@@ -1,8 +1,7 @@
 /** What a suite gets: the plan, a browser when it wants one, and somebody to tell the results. */
 import { appendFileSync } from "node:fs"
 import type { BrowserRunnerLifecycle } from "../../../testing/browser-runner-lifecycle.ts"
-import { LOCK_MISUSED } from "../core.ts"
-import { type Plan, type Row, RowKind } from "./plan.ts"
+import { namesMisuse, type Plan, type Row, RowKind } from "./plan.ts"
 
 /** How long somebody may look for what hangs. */
 const LOOK_MS = 3000
@@ -21,6 +20,8 @@ export class TestRun {
   readonly closers: (() => Promise<void>)[] = []
   /** What the page has said since the case began. */
   private said: string[] = []
+  /** In which case it is, or between which two. Nothing once a misuse of the lock was written down from there. */
+  private place: string | undefined = "before the first case"
   constructor(
     readonly plan: Plan,
     readonly lifecycle: BrowserRunnerLifecycle,
@@ -46,6 +47,7 @@ export class TestRun {
   ): Promise<boolean> {
     this.write({ kind: RowKind.Begin, name })
     this.said = []
+    this.place = `in "${name}"`
     const started = performance.now()
     const ended = this.limited(work, limitMs, describe)
     const { problem: answer, isLate = false } = await ended.catch(
@@ -55,16 +57,19 @@ export class TestRun {
         }) as Ended,
     )
     const ms = Math.round(performance.now() - started)
-    // A page can only say so in an error that nobody waits for. Whatever the case answers, it is wrong then.
-    const misuse = this.said.find((line) => line.includes(LOCK_MISUSED))
-    const problem = [answer, misuse].find(Boolean)
+    // A Worker that serves a call answers so. Else the page says so, in an error that nobody waits for.
+    const misuse = namesMisuse(answer) ? undefined : this.said.find(namesMisuse)
+    const problem = [answer, misuse].filter(Boolean).join("\n")
+    // Nobody knew of a misuse, whatever else is known of this case.
+    const why = namesMisuse(problem) ? undefined : known
     this.write({
       kind: RowKind.End,
       name,
       ms,
-      ...(problem && { problem: known ? problem : this.withSaid(problem) }),
-      ...(known && { known }),
+      ...(problem && { problem: why ? problem : this.withSaid(problem) }),
+      ...(why && { known: why }),
     })
+    this.place = `after "${name}"`
     if (isLate) await recover?.()
     return !problem
   }
@@ -94,8 +99,14 @@ export class TestRun {
     return [problem, "The page said:"].concat(this.said.slice(-SAID_LINES)).join("\n")
   }
   log(text: string): void {
+    if (this.place && namesMisuse(text)) this.writeMisuse(text)
     this.said.push(text)
     appendFileSync(this.plan.log, `${text}\n`)
+  }
+  /** At once, because the browser may end next. The first one of each place: what follows it often comes from it. */
+  private writeMisuse(misuse: string): void {
+    this.write({ kind: RowKind.Misuse, problem: this.withSaid(`${this.place}: ${misuse}`) })
+    this.place = undefined
   }
   over(): void {
     this.write({ kind: RowKind.Over, version: this.version })

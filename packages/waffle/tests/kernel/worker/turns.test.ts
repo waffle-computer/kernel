@@ -1,7 +1,7 @@
 /** Who runs first when several programs of one Worker could go on. */
 import { afterAll, beforeAll, expect, spyOn } from "bun:test"
-import { boot } from "../check.ts"
-import { testPrograms } from "../program-tests.ts"
+import { bootReleased } from "../check.ts"
+import { testReleased } from "../program-tests.ts"
 import { computedMs } from "../computed.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
@@ -45,10 +45,10 @@ for (const [what, command] of [
   ["a subshell", "(clear) >o"],
   ["$(…)", "o=$(clear)"],
 ] as const) {
-  testPrograms(
+  testReleased(
     `${what} beside a job that computes is through before the job has its next turn`,
     async () => {
-      const host = await boot(undefined, {
+      const host = await bootReleased({
         spread: Spread.BUSY,
         sliceMs: SLICE_MS,
         lentSliceMs: LENT_SLICE_MS,
@@ -62,8 +62,8 @@ for (const [what, command] of [
     },
   )
 }
-testPrograms("a job that computes has its turns although others never stop", async () => {
-  const host = await boot(undefined, { spread: Spread.BUSY, sliceMs: 1 })
+testReleased("a job that computes has its turns although others never stop", async () => {
+  const host = await bootReleased({ spread: Spread.BUSY, sliceMs: 1 })
   const [before, after] = await jobTimes(
     host,
     `${ENDLESS} echo; i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; echo; kill $!; wait $! || :`,
@@ -76,8 +76,8 @@ const COMPUTING = `${ENDLESS} nap;`
 const PAUSES = 5
 /** Of the time that a process has run. */
 const UNITS_PER_MS = 100
-testPrograms("a job that computes gives way when a program has slept long enough", async () => {
-  const host = await boot(undefined, { spread: Spread.NONE, sliceMs: SLICE_MS })
+testReleased("a job that computes gives way when a program has slept long enough", async () => {
+  const host = await bootReleased({ spread: Spread.NONE, sliceMs: SLICE_MS })
   await putNap(host)
   const pauses = "nap; echo; ".repeat(PAUSES)
   const times = await jobTimes(host, `${COMPUTING} echo; ${pauses} kill $!; wait $! || :`)
@@ -88,10 +88,10 @@ testPrograms("a job that computes gives way when a program has slept long enough
 })
 /** In WebKit no timer fires while turns follow each other. */
 const LATE_MS = 1000
-testPrograms(
+testReleased(
   "a program that has slept long enough goes on although its timer is late",
   async () => {
-    const host = await boot(undefined, { spread: Spread.NONE, sliceMs: SLICE_MS })
+    const host = await bootReleased({ spread: Spread.NONE, sliceMs: SLICE_MS })
     await putNap(host)
     const real = globalThis.setTimeout
     const late = spyOn(globalThis, "setTimeout")
@@ -108,9 +108,9 @@ testPrograms(
     }
   },
 )
-testPrograms("a job that computes leaves most of the time to programs that do not", async () => {
+testReleased("a job that computes leaves most of the time to programs that do not", async () => {
   // Long enough for every command here.
-  const host = await boot(undefined, {
+  const host = await bootReleased({
     spread: Spread.NONE,
     sliceMs: SLICE_MS / 4,
     lentSliceMs: LENT_SLICE_MS / 4,
@@ -127,8 +127,8 @@ testPrograms("a job that computes leaves most of the time to programs that do no
   const all = from[1]! - from[0]!
   expect((after! - before!) / UNITS_PER_MS).toBeLessThan(all / 4)
 })
-testPrograms("a program within its first turn is not stopped for one that slept", async () => {
-  const host = await boot(undefined, { spread: Spread.NONE, sliceMs: Infinity })
+testReleased("a program within its first turn is not stopped for one that slept", async () => {
+  const host = await bootReleased({ spread: Spread.NONE, sliceMs: Infinity })
   await putNap(host)
   const { out } = await sh(
     host,
@@ -136,9 +136,9 @@ testPrograms("a program within its first turn is not stopped for one that slept"
   )
   expect(out).toBe("through\nslept\n")
 })
-testPrograms("a stopped program whose sleep is over takes no turn from others", async () => {
+testReleased("a stopped program whose sleep is over takes no turn from others", async () => {
   const sliceMs = SLICE_MS / 4
-  const host = await boot(undefined, { spread: Spread.NONE, sliceMs })
+  const host = await bootReleased({ spread: Spread.NONE, sliceMs })
   await putNap(host)
   const at: { ms: number; turns: number }[] = []
   const stdout = (): void => void at.push({ ms: performance.now(), turns: host.counters.turns })
@@ -162,13 +162,13 @@ for (const [what, loops, most] of [
   ["one loop", COMMANDS, 4],
   ["two loops", `${COMMANDS} ${COMMANDS}`, 8],
 ] as const) {
-  testPrograms(
+  testReleased(
     `${what} of short commands in the background leaves the shell its turns`,
     async () => {
       const turns: number[] = []
       for (let round = 0; round < ROUNDS; round++) {
         // Such a loop never waits. Here it never uses up a slice in the shell's place either.
-        const host = await boot(undefined, {
+        const host = await bootReleased({
           spread: Spread.BUSY,
           sliceMs: 1,
           lentSliceMs: Infinity,

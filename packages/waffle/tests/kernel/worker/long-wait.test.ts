@@ -1,18 +1,22 @@
 /** A wait of more than 24.8 days must not spin: `setTimeout` fires at once for a longer time. */
-import { expect } from "bun:test"
-import { boot, bootWith } from "../check.ts"
+import { expect, test } from "bun:test"
+import { bootReleased, bootWith } from "../check.ts"
 import { ENV, run, sh } from "../../../kernel/worker/driver.ts"
-import { NAP_MS, putNap } from "./nap.ts"
-import { FIXTURES } from "../places.ts"
-import { testFixture, testPrograms } from "../program-tests.ts"
+import { SCRATCH } from "../places.ts"
+import { testReleased } from "../program-tests.ts"
+import { NAP_MS, putNap, sleeper } from "./nap.ts"
 
 const LONGEST = 2 ** 31 - 1
+const YEARS = 300_000_000n
 
-testFixture("a sleep of years asks for no timer that JavaScript cannot keep", async () => {
+test("a sleep of years asks for no timer that JavaScript cannot keep", async () => {
+  const file = `${SCRATCH}/long-wait-${process.pid}.wasm`
+  await Bun.write(file, sleeper(YEARS))
   const host = await bootWith(
     [{ id: "long-wait", path: "/bin/long-wait", aliases: [] }],
-    (id) => `${FIXTURES}/${id}.wasm`,
+    () => file,
   )
+  await Bun.file(file).delete()
   const real = globalThis.setTimeout
   const waits: number[] = []
   globalThis.setTimeout = ((call: () => void, ms = 0) => {
@@ -32,8 +36,8 @@ testFixture("a sleep of years asks for no timer that JavaScript cannot keep", as
   // Shorter ones are not the sleep: a Worker that checks programs ends after some idle seconds, for example.
   expect(waits.filter((ms) => ms === LONGEST)).toHaveLength(1)
 })
-testPrograms("a sleep asks for no part of a millisecond, which a timer drops", async () => {
-  const host = await boot()
+testReleased("a sleep asks for no part of a millisecond, which a timer drops", async () => {
+  const host = await bootReleased()
   await putNap(host)
   await sh(host, "nap")
   const real = globalThis.setTimeout

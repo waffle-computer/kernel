@@ -19,6 +19,7 @@ import {
 import { Damaged, VolumeError } from "./damage.ts"
 import { SharedDisk, type Volume } from "./disk.ts"
 import type { DiskFile } from "./disk-file.ts"
+import { Held } from "./held.ts"
 import { contentsLeft, Index, type Run } from "./index.ts"
 import { Item } from "./items.ts"
 import { Kept, type Loss, lossIn, lostAll, writeLoss } from "./loss.ts"
@@ -32,8 +33,9 @@ import {
   NUMBERS_LEFT_OUT,
   type Reader,
   SegmentLog,
+  type Told,
 } from "./segment-log.ts"
-import { Misfit, reserveFor, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
+import { Misfit, SEGMENT_BLOCKS, Space, writeAll } from "./space.ts"
 import { readMap } from "./space-map.ts"
 import { Tree } from "./tree.ts"
 
@@ -75,6 +77,11 @@ export const logPlace = (root: Int32Array): LogPlace => ({
   group: root[R.LOG_GROUP]!,
   sum: root[R.LOG_SUM]!,
 })
+export const toldBy = (root: Int32Array): Told => ({
+  saved: root[R.LOG_SAVED]!,
+  after: root[R.LOST_AFTER]!,
+  seen: root[R.LOST_SEEN]!,
+})
 /** The tree that a root record names does not say itself which numbers files had that are gone. */
 export const startIndex = (index: Index, root: Int32Array): void =>
   index.startFrom(root[R.NEXT_FILE]!, root.subarray(R.LATEST, R.LATEST + TIME_WORDS))
@@ -99,25 +106,31 @@ function create(file: DiskFile): Found {
     root,
     mapBlocks: [],
     isNew: true,
+    isYoung: false,
     loss,
     highest: 0,
     hasGap: false,
     kept,
+    held: new Held(space),
     repeat: (unlogged) => repeat(file, root, log, unlogged),
   }
 }
 
 /**
  * Both records can lead to different trees: a new tree is written, and flushed, before the first record names it, and only
- * some commits later the second one does. Until then nothing of the old tree and of the log since is given up. So the
- * older record leads to the same state, and what it needs has been on the disk for longer. Only when that way has a gap
- * the newer record is tried, and then its tree must be whole: the log no longer says what is in it. Also when the old
- * tree and its log have to go, because whoever goes on with the older record writes over the newer one.
+ * some commits later the second one does. So the older record leads to the same state, and what it needs has been on the
+ * disk for longer. Only when that way has a gap the newer record is tried, and then its tree must be whole: the log no
+ * longer says what is in it.
+ *
+ * Blocks of the older tree can be in use again while the flushes with the second record may still be missing. That is safe
+ * only because a mount applies the whole log since that tree. This log changes each node that the newer tree has replaced,
+ * so all of them are read here, and one that was written over is a gap. Whoever puts that off, or leaves nodes out, loses
+ * files without noticing.
  */
 export function open(file: DiskFile, [newest, older]: readonly Int32Array[]): Found {
   if (!older || leadsToSame(newest!, older)) return mount(file, newest!, newest!, older)
   const before = attempt(() => mount(file, older, newest!, older))
-  if (before && !before.hasGap && !isShort(before)) return before
+  if (before && !before.hasGap) return before
   const now = attempt(() => {
     const found = mount(file, newest!, newest!)
     found.index.tree.scan(0, 0, 0, () => true)
@@ -125,12 +138,8 @@ export function open(file: DiskFile, [newest, older]: readonly Int32Array[]): Fo
   })
   if (!now) return before ?? mount(file, newest!, newest!)
   const leadsFurther = before && now.hasGap && (!before.hasGap || before.log.group > now.log.group)
-  return leadsFurther ? before : now
-}
-/** The same as in `SharedDisk`: a page that lives for a few commits only never finishes a new tree otherwise. */
-function isShort({ space, index, mapBlocks, log }: Found): boolean {
-  space.keepBack(reserveFor(index.tree.nodes + mapBlocks.length))
-  return log.isLong || space.ensure(0) !== 0
+  // The next record goes over the older one, and then nothing else leads to a volume if this tree is missing.
+  return leadsFurther ? before : { ...now, isYoung: true }
 }
 function attempt(work: () => Found): Found | undefined {
   try {
@@ -171,11 +180,11 @@ function mountFrom(
   const index = new Index(new Tree(read, top, Math.max(1, words[R.TREE_NODES]!)))
   if (words[R.TREE] !== 0) startIndex(index, words)
   const place = logPlace(words)
-  const blocks = {
-    placed: (block: number, count: number) => space.markRun(block, count),
-    freed: (block: number) => space.release(block),
+  const held = new Held(space)
+  const told = {
+    ...toldBy(newest),
+    saved: Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!),
   }
-  const saved = Math.max(words[R.LOG_SAVED]!, newest[R.LOG_SAVED]!)
   const id = idOf(words)
   const isWhole = (group: Int32Array): boolean =>
     contentsLeft([group]).every((run) => contentsAt(file, run) !== undefined)
@@ -183,19 +192,22 @@ function mountFrom(
     file,
     id,
     place,
-    saved,
-    (group) => index.apply(group, blocks),
+    told,
+    (group) => follow(group, index, space, held),
     isWhole,
   )
   const log = new SegmentLog(space, id, place, found)
   const known = lossIn(file, id, newest)
-  // The record that tells of a gap comes before the tree that leads away from it. Without that tree the log still ends there.
-  found.hasGap ||= known !== undefined && found.here.group <= known.seen
-  const highest = Math.max(saved, found.later.seen, found.here.group, known?.seen ?? 0)
+  // The record that tells of a gap comes before the tree that leads away from it. Without that tree the log still ends
+  // there, also when somebody has seen the note already: no group with one of those numbers would count. A volume that
+  // has lost everything has a note and no such numbers, so what is cut off there is no gap.
+  found.hasGap ||= told.seen > 0 && found.here.group <= told.seen
+  const highest = Math.max(told.saved, found.later.seen, found.here.group, told.seen)
   const loss = lossOf(found, highest, index, known)
   if (found.hasGap)
     index.skipTo(numberAfterGap(index, found.later.groups.concat(loss?.later.groups ?? [])))
   const kept = new Kept(space, loss?.later, log.segments)
+  held.fit()
   space.fit()
   const { hasGap } = found
   const root = new Root(file, words, newest, older)
@@ -210,12 +222,26 @@ function mountFrom(
     root,
     mapBlocks,
     isNew: false,
+    isYoung: hasGap || found.hasLeftOver,
     loss,
     highest,
     hasGap,
     kept,
+    held,
     repeat: again,
   }
+}
+
+/** One more group of the log. It was begun after the flush of the one before. */
+function follow(group: Int32Array, index: Index, space: Space, held: Held): void {
+  held.flushed()
+  const freed: number[] = []
+  const placed = (block: number, count: number): void => {
+    held.takenAgain(block, count)
+    space.markRun(block, count)
+  }
+  index.apply(group, { placed, freed: (block) => void freed.push(block) })
+  held.add(freed)
 }
 
 /**
