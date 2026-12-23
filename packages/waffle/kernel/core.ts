@@ -74,16 +74,19 @@ export { type Preparing, type Reading, Task, type ThreadEntry } from "../../../l
 export { Changes, type Copy } from "../../../lab/files/src/shared/changes.ts"
 export { checksum } from "../../../lab/files/src/shared/checksum.ts"
 export {
+  failForGood,
+  isDirty,
+  isSaved,
+  loseDisk,
+} from "../../../lab/files/src/shared/disk-state.ts"
+export {
   DiskHold,
   DiskState,
-  END,
   FIRST_VOLUME,
   FileState,
   Head,
-  InodeField,
   LOAD_NAMES,
   LOAD_ROOM,
-  LOCK_OWNER,
   type Layout,
   LoadField,
   LoadState,
@@ -114,7 +117,6 @@ export {
 } from "../../../lab/files/src/shared/records.ts"
 export { type PageLoader, SharedStore } from "../../../lab/files/src/shared/shared-store.ts"
 export { sleep } from "../../../lab/files/src/shared/sleep.ts"
-export { settle } from "../../../lab/files/src/shared/undo.ts"
 export { Change } from "../../../lab/files/src/shared/witness.ts"
 export {
   Errno as StoreErrno,

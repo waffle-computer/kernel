@@ -1,8 +1,8 @@
 /** Giving a system up, step by step, with its disk Worker's part done here. */
 import { expect, test } from "bun:test"
 import { setFileState } from "../../../store/disk/disk-hold.ts"
-import { isDirty } from "../../../store/disk/disk-state.ts"
 import {
+  isDirty,
   DiskHold,
   FileState,
   Head,

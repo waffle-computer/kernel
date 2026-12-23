@@ -1,6 +1,5 @@
 import { doubtFile } from "./disk-hold.ts"
-import { loseDisk } from "./disk-state.ts"
-import { type Layout } from "../../kernel/core.ts"
+import { loseDisk, type Layout } from "../../kernel/core.ts"
 import { type GiveBack, holdLock, whenReleased } from "./web-locks.ts"
 
 const volumeLock = (volume: string): string => `volume:${volume}`

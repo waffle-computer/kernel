@@ -14,10 +14,9 @@ import {
   fstatSync,
   writeSync,
 } from "node:fs"
-import { Kernel, DISK_OWNER, type KernelLayout, Head, MEMORY_PLACES } from "../core.ts"
+import { Kernel, DISK_OWNER, type KernelLayout, isDirty, Head, MEMORY_PLACES } from "../core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { DiskFile } from "../../../store/disk/disk-file.ts"
-import { isDirty } from "../../../store/disk/disk-state.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 
 /** It forgets after this many answers, or a number between the two, so that every call gets on. */

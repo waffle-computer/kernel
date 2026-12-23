@@ -1,5 +1,7 @@
 import {
   StoreErrno as Errno,
+  isDirty,
+  loseDisk,
   DiskHold,
   DiskState,
   FileState,
@@ -15,7 +17,6 @@ import {
 import type { SharedDisk } from "./disk.ts"
 import { type DiskFile, HandleLost } from "./disk-file.ts"
 import { setFileState } from "./disk-hold.ts"
-import { isDirty, loseDisk } from "./disk-state.ts"
 import { readRoot } from "./root.ts"
 
 /** Commit once programs have been quiet this long, as today. */
