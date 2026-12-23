@@ -422,6 +422,9 @@ pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> At {
         locked.finish();
         return says(out, 0, pid, status);
     }
+    // The end of a child moves the wake word also when nobody has said that they wait. So this word, read while the lock is
+    // held, is all there is to it.
+    let seen = seen(slot);
     locked.give_up();
     if children == 0 {
         return says(out, -errno::CHILD, 0, 0);
@@ -429,9 +432,7 @@ pub extern "C" fn wait_into(caller: u32, which: i32, id: i32, how: i32) -> At {
     if how & NO_WAIT != 0 {
         return says(out, 0, 0, 0);
     }
-    // The end of a child moves the wake word also when nobody has said that they wait. So this word, read while the lock was
-    // held, is all there is to it.
-    says(out, kernel::WOULD_BLOCK, seen(slot), 0)
+    says(out, kernel::WOULD_BLOCK, seen, 0)
 }
 #[inline(always)]
 fn says(out: At, answer: i32, first: i32, second: i32) -> At {
