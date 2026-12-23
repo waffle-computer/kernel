@@ -12,8 +12,10 @@ class Refused {
   }
 }
 Object.assign(ops, {
+  /** Neither the network answers any more nor the compiler: a Worker makes the second module of some programs itself. */
   async cutOff(): Promise<void> {
     globalThis.fetch = (() => new Promise(() => {})) as unknown as typeof download
+    WebAssembly.compile = () => new Promise(() => {})
   },
   async refuseWorkers(isRefused: boolean): Promise<void> {
     globalThis.Worker = isRefused ? (Refused as unknown as typeof Real) : Real

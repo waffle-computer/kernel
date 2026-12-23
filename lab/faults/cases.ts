@@ -211,7 +211,8 @@ export const CASES: readonly Case[] = [
   } },
   { fault: 2, name: "the module for forked processes never arrives", async run(place) {
     await place.start({ workers: 1 })
-    await prints(place, "echo a | cat", "a\n")
+    // All that the script needs is there before, except what bash needs to fork.
+    await prints(place, "faults nap 1; bash -c 'echo a'; echo b | cat", "a\nb\n")
     await place.silence(Helper.ForkModule)
     await prints(place, killed("bash -c '(echo inside); echo never'"), KILLED)
   } },
