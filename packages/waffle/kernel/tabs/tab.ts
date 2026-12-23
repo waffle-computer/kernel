@@ -10,7 +10,7 @@ import { FileState, Head } from "../core.ts"
 import { DiskNews, type FromDisk, type ToDisk } from "./news.ts"
 import { Records, type VolumeRecord } from "./record.ts"
 import { View } from "./view.ts"
-import { changeOrLook } from "../page/page-waits.ts"
+import { changeOrLook } from "../events/page-waits.ts"
 
 export const TabState = {
   /** Another tab leads, or is just ending. */

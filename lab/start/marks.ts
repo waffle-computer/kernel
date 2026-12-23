@@ -1,1 +1,1 @@
-export * from "../../packages/waffle/kernel/page/marks.ts"
+export * from "../../packages/waffle/kernel/worker/marks.ts"

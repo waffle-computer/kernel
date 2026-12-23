@@ -1,6 +1,6 @@
 /** A page that nobody sees looks by itself only rarely, so that no late timer holds up its messages. */
 import { expect, test } from "bun:test"
-import { changeOrLook, lookLater } from "../../../kernel/page/page-waits.ts"
+import { changeOrLook, lookLater } from "../../../kernel/events/page-waits.ts"
 
 const LOOK_MS = 5
 /** Many looks of a page that is seen. */

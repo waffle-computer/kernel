@@ -10,8 +10,8 @@ import { KeptLock } from "../../store/disk/web-locks.ts"
 import { leaveVolume } from "./leave.ts"
 import type { Care } from "./care.ts"
 import type { DiskSetup, FromDisk } from "./start-disk.ts"
-import { mark, type Mark, marks } from "./marks.ts"
-import type { PackedProgram } from "./programs.ts"
+import { mark, type Mark, marks } from "../worker/marks.ts"
+import type { PackedProgram } from "../worker/programs.ts"
 import type { FromWorker, ToWorker, Warmth, WorkerSetup } from "../worker/start-worker.ts"
 
 export interface StartOptions {

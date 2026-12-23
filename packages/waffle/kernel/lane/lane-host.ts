@@ -24,7 +24,7 @@ import {
 } from "../core.ts"
 import { Host, type HostOptions, unpack, unpackState } from "../worker/host.ts"
 import { makePlace, type Program } from "../worker/program.ts"
-import type { SystemImage } from "../page/system-image.ts"
+import type { SystemImage } from "../late/system-image.ts"
 import { Turns } from "../worker/turns.ts"
 import { Bell, L, type LaneBuffers, makeLane, Reply, Special, Turn } from "./layout.ts"
 import type { RunnerInit } from "./runner.ts"

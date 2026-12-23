@@ -1,7 +1,7 @@
 /** What the page does for a running kernel: more Workers when programs want them, and the news that the disk Worker is gone. */
 import { Undertaker } from "./burial.ts"
 import { Files, Kernel, DISK_OWNER, G, PAGE_OWNER } from "../core.ts"
-import { waitOnPage } from "./page-waits.ts"
+import { waitOnPage } from "../events/page-waits.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { whenReleased } from "../../store/disk/web-locks.ts"
 import type { Runtime } from "./runtime.ts"

@@ -1,1 +1,1 @@
-export * from "../../packages/waffle/kernel/threads/shared-images.ts"
+export * from "../../packages/waffle/kernel/worker/shared-images.ts"

@@ -25,7 +25,7 @@ import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { makeBell } from "../lane/layout.ts"
 import { LANES, Runners } from "../lane/runners.ts"
 import type { FromLaneWorker, ToLaneWorker } from "../lane/worker.ts"
-import { type KnownMemory, makeMemory, MOST_PAGES } from "../threads/shared-images.ts"
+import { type KnownMemory, makeMemory, MOST_PAGES } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
 import type { PartAnswer, PartRequest } from "../../../../lab/combined/core/contract-worker.ts"
@@ -44,10 +44,10 @@ import {
   loadImage,
   type ProgramRow,
   SystemImage,
-} from "./system-image.ts"
+} from "../late/system-image.ts"
 import type { ToWorker } from "../worker/worker.ts"
 import { whenOver } from "./over.ts"
-import { changeOrLook } from "./page-waits.ts"
+import { changeOrLook } from "../events/page-waits.ts"
 
 export interface SystemOptions extends Sizes {
   /** The name of an OPFS volume. Without one, files are only in memory. */

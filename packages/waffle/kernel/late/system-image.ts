@@ -11,7 +11,7 @@ import {
   NONE,
   type Files,
 } from "../core.ts"
-import { isSameSource, sourceOf } from "../late/source.ts"
+import { isSameSource, sourceOf } from "./source.ts"
 
 export interface ProgramRow {
   readonly id: string

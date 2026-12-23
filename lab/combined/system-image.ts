@@ -1,1 +1,1 @@
-export * from "../../packages/waffle/kernel/page/system-image.ts"
+export * from "../../packages/waffle/kernel/late/system-image.ts"

@@ -1,1 +1,1 @@
-export * from "../../packages/waffle/kernel/page/programs.ts"
+export * from "../../packages/waffle/kernel/worker/programs.ts"

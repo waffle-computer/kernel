@@ -17,7 +17,7 @@ import {
 import { arm, disarm } from "../../../../lab/combined/core/checked.ts"
 import type { Mishap } from "../../../../lab/combined/core/mishap.ts"
 import { DASH, ENV, type ExitStatus, type Launch, type Result, run, sh } from "./driver.ts"
-import type { KnownMemory } from "../threads/shared-images.ts"
+import type { KnownMemory } from "./shared-images.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { DriverHost, ParkHost } from "../../../../lab/combined/park-host.ts"
@@ -28,7 +28,7 @@ import { type Ahead, firstLine } from "../../../../lab/combined/first-line.ts"
 import { idleShells, prompts } from "../../../../lab/combined/prompt.ts"
 import { resetCost } from "../../../../lab/combined/reset-cost.ts"
 import { SuspendHost } from "./suspend-host.ts"
-import { SystemImage } from "../page/system-image.ts"
+import { SystemImage } from "../late/system-image.ts"
 import { timeline } from "../../../../lab/combined/timeline.ts"
 
 /** From the page. */
