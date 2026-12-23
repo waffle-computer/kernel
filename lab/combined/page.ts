@@ -77,8 +77,8 @@ export class NeedsReload extends Error {
   }
 }
 /** A Worker did not find the page's lock. Throws, unless the page had lost it for a moment and has it again. */
-async function excuse(lock: KeptLock, lossesBefore: number): Promise<void> {
-  if (!(await lock.wasLost(lossesBefore))) throw new NeedsReload()
+async function excuse(lock: KeptLock, changesBefore: number): Promise<void> {
+  if (!(await lock.wasAway(changesBefore))) throw new NeedsReload()
   await lock.held
 }
 interface Remote {
@@ -242,7 +242,7 @@ export class System {
   /** False when it has to be tried again, because this page had just lost its lock. */
   private async tryStart(number: number): Promise<boolean> {
     const { pageLock } = this
-    const { losses } = pageLock
+    const { changes } = pageLock
     const worker = new Worker(number === LANES ? "/lane-worker.js" : "/worker.js", { type: "module" })
     const birth = ++this.generation
     const lockName = `${pageLock.name}-${number}-${birth}`
@@ -282,7 +282,7 @@ export class System {
         this.sayRoom()
         return true
       }
-      await excuse(pageLock, losses)
+      await excuse(pageLock, changes)
       return this.remotes.get(number) !== remote
     } finally {
       if (!isReady) this.drop(remote)
@@ -531,7 +531,7 @@ async function openFiles(memory: SharedArrayBuffer, at: KernelLayout, options: S
 }
 /** Undefined when it has to be tried again, because this page had just lost its lock. */
 async function startDisk(setup: DiskSetup, pageLock: KeptLock): Promise<Worker | undefined> {
-  const { losses } = pageLock
+  const { changes } = pageLock
   const worker = new Worker("/disk-worker.js", { type: "module" })
   const answer = await new Promise<FromDisk>((resolve, reject) => {
     worker.onmessage = ({ data }: MessageEvent<FromDisk>) => resolve(data)
@@ -549,7 +549,7 @@ async function startDisk(setup: DiskSetup, pageLock: KeptLock): Promise<Worker |
   }
   worker.terminate()
   if ("error" in answer) throw new Error(answer.error)
-  await excuse(pageLock, losses)
+  await excuse(pageLock, changes)
   return undefined
 }
 
