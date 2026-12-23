@@ -66,6 +66,8 @@ export function isOrphaned(kernel: Kernel, group: number, session: number, witho
     if (slot === without || !isAlive(kernel, row) || words[row + P.Group] !== group) continue
     const parent = words[row + P.Parent]!
     if (parent === NONE || parent === without || !isAlive(kernel, rowOf(parent))) continue
+    // As on Linux: process number 1 looks after nobody's jobs.
+    if (words[G.First] === parent + 1) continue
     if (words[rowOf(parent) + P.Session] === session && words[rowOf(parent) + P.Group] !== group) return false
   }
   return true

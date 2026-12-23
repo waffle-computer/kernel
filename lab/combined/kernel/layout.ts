@@ -69,6 +69,12 @@ export enum G {
   LocksRecovered = 49,
   UpdatesUndone = 50,
   WordsUndone = 51,
+  /** Process number 1, as a row number plus one. A page that only runs programs has none. */
+  First = 52,
+  /** Why the system is over, an `Over`, how process number 1 ended, and the word that wakes the page then and whenever somebody leaves. */
+  Over = 53,
+  OverStatus = 54,
+  OverWake = 55,
   /** How many processes may exist outside Worker 0, or 0. Without JSPI each may need a Worker of its own. */
   ProcessLimit = 56,
   /** What the disk Worker is doing, see `Doing`. */
@@ -429,6 +435,7 @@ export enum Errno {
   ACCES = 2,
   AGAIN = 6,
   BADF = 8,
+  BUSY = 10,
   CHILD = 12,
   EXIST = 20,
   FAULT = 21,

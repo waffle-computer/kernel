@@ -18,6 +18,7 @@ import { type Beside, type Fast, makeFast, type NodeCalls, NOT_THERE, type OpenD
 import { Device, FileSystem, readDevice } from "./devices.ts"
 import type { Files } from "./files.ts"
 import { codeOf, valueOf } from "./kernel/child-status.ts"
+import { INIT_PID, parentPid } from "./kernel/first.ts"
 import { Disposition, type Kernel, MaskChange, WaitEvent, WaitFor } from "./kernel/kernel.ts"
 import { Errno as ProcErrno, exited, F, FD_CLOEXEC, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_FLAGS, FILE_PATH_ONLY, FileKind, isStored, MAX_FDS, MAX_SIGNAL, NONE, P, Signal as Sig, T, TERMIOS_WORDS } from "./kernel/layout.ts"
 import { ofShared } from "./kernel/clock.ts"
@@ -29,6 +30,8 @@ import type { Task } from "./task.ts"
 
 /** `AT_FDCWD` in Waffle's libc. */
 const AT_CWD = -2
+/** What `kill` calls all processes but the caller and number 1. */
+const EVERYBODY = -1
 const SLASH = 47
 /** Following a path of this many bytes takes as long as a short call. */
 const PATH_PER_CALL = 128
@@ -795,8 +798,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     return p.pid
   }
   ppid(p: Task): number {
-    const parent = this.kernel.proc(p.home, P.Parent)
-    return parent < 0 ? 1 : this.kernel.proc(parent, P.Pid)
+    return parentPid(this.kernel, p.home)
   }
   private slotOf(p: Task, pid: number): number {
     return pid === 0 || pid === p.pid ? p.home : this.kernel.find(pid)
@@ -819,13 +821,17 @@ export class CombinedCalls implements Calls<Task>, Beside {
   }
   kill(p: Task, pid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
-    if (pid === 1) return signal === 0 ? 0 : -EPERM
-    const result = this.kernel.kill(pid || p.pid, signal, p.home)
+    if (pid === INIT_PID && this.kernel.find(pid) < 0) return signal === 0 ? 0 : -EPERM
+    const result = pid === EVERYBODY ? this.kernel.signalEverybody(signal, p.home) : this.kernel.kill(pid || p.pid, signal, p.home)
     return this.gone(p) ? GONE : result
   }
   killGroup(p: Task, pgid: number, signal: number): number {
     if (signal < 0 || signal > MAX_SIGNAL) return -EINVAL
     const result = this.kernel.killGroup(pgid || this.kernel.proc(p.home, P.Group), signal, p.home)
+    return this.gone(p) ? GONE : result
+  }
+  reboot(p: Task, command: number): number {
+    const result = this.kernel.reboot(command)
     return this.gone(p) ? GONE : result
   }
   exit(p: Task, code: number): number {

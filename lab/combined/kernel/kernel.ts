@@ -8,6 +8,7 @@ import { settle } from "../../files/src/shared/undo.ts"
 import { Commands } from "../../late/commands.ts"
 import { modules } from "../modules.ts"
 import { CONTINUED, SENT, stoppedBy } from "./child-status.ts"
+import { afterEnd, beFirst, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
 import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, stop } from "./jobs.ts"
 import {
   Access,
@@ -754,6 +755,7 @@ export class Kernel {
   private vacate(slot: number): void {
     const { words } = this
     this.set(rowOf(slot) + P.State, ProcState.Free)
+    if (words[G.Over]) this.wakes.push(G.OverWake)
     let high = words[G.ProcHigh]!
     if (slot + 1 !== high) return
     while (high > 0 && words[rowOf(high - 1) + P.State] === ProcState.Free) high--
@@ -1239,6 +1241,7 @@ export class Kernel {
   }
   private get isAtLimit(): boolean {
     const { words } = this
+    if (words[G.Over]) return true
     const limit = words[G.ProcessLimit]!
     if (limit === 0) return false
     let programs = 0
@@ -1292,17 +1295,25 @@ export class Kernel {
     release(this, row)
     if (words[row + P.Session] === words[row + P.Pid]) this.onLeaderEnd?.(slot)
     this.savepoint()
+    const heir = heirOf(this, slot)
     for (let other = 0, end = this.procHigh; other < end; other++) {
       const at = PROC_BASE + other * P.WORDS
       if (words[at + P.State] === ProcState.Free || words[at + P.Parent] !== slot) continue
-      this.set(at + P.Parent, NONE)
-      if (words[at + P.State] === ProcState.Zombie) this.vacate(other)
+      this.set(at + P.Parent, other === heir ? NONE : heir)
+      if (words[at + P.State] === ProcState.Zombie) this.tellParentOfEnd(other)
+      this.savepoint()
     }
+    this.tellParentOfEnd(slot)
+    afterEnd(this, slot, status)
+  }
+  private tellParentOfEnd(slot: number): void {
+    const { words } = this
+    const row = rowOf(slot)
     const parent = words[row + P.Parent]!
     if (parent === NONE) return this.vacate(slot)
     const parentRow = PROC_BASE + parent * P.WORDS
     this.set(parentRow + P.ChildPid, words[row + P.Pid]!)
-    this.set(parentRow + P.ChildStatus, status)
+    this.set(parentRow + P.ChildStatus, words[row + P.Status]!)
     this.set(row + P.Worker, NONE)
     const unwanted = words[parentRow + P.NoChildWait] !== 0 || (words[parentRow + P.Ignored]! & bitOf(Signal.CHLD)) !== 0
     if (unwanted) this.vacate(slot)
@@ -1418,7 +1429,7 @@ export class Kernel {
     const dropped = ((words[home + P.Ignored]! | (caught ? 0 : DISCARDED)) & bit) !== 0
     if (dropped && !blocked) return
     this.wakes.push(row + P.Wake)
-    if (signal === Signal.KILL) return this.killLocked(words[row + P.Home]!, signal)
+    if (signal === Signal.KILL) return this.actLocked(words[row + P.Home]!, bit)
     if (!caught && !blocked && words[row + P.Critical] === 0) return this.actLocked(words[row + P.Home]!, bit)
     this.set(pending, words[pending]! | bit)
     // A process changes its own mask without the lock, and then looks at what waits. One of us sees the other.
@@ -1430,6 +1441,7 @@ export class Kernel {
   }
   /** What the system does with signals that nobody handles: they end the process, or stop it. */
   private actLocked(home: number, signals: number): void {
+    if (isSpared(this, home)) return
     if (signals & ~STOPS) this.killLocked(home, takenFirst(signals & ~STOPS))
     else if (signals) stop(this, home, lowest(signals))
   }
@@ -1490,6 +1502,16 @@ export class Kernel {
   }
   private killGroupLocked(group: number, signal: number, from: number): number {
     return signalGroup(this, group, signal, from)
+  }
+  /** `slot` begins as process number 1, see `first.ts`. */
+  beFirst(slot: number): number {
+    return this.change(this, beFirst, this, slot)
+  }
+  signalEverybody(signal: number, from: number): number {
+    return this.change(this, signalEverybody, this, signal, from)
+  }
+  reboot(command: number): number {
+    return this.change(this, reboot, this, command)
   }
   setsid(slot: number): number {
     return this.change(this, this.setsidLocked, slot)

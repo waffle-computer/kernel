@@ -17,7 +17,7 @@ import { Files } from "./files.ts"
 import { type HostOptions, Wait } from "./host.ts"
 import { pageKey } from "../isolation/page-key.ts"
 import { type BellOf, Kernel } from "./kernel/kernel.ts"
-import { DISK_OWNER, G, HOME, NONE, PAGE_OWNER } from "./kernel/layout.ts"
+import { DISK_OWNER, G, HOME, NONE, P, PAGE_OWNER } from "./kernel/layout.ts"
 import { type KernelLayout, kernelLayout, newMemory, type Sizes } from "./kernel/memory.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import { MEMORY_PLACES } from "../files/src/shared/layout.ts"
@@ -28,6 +28,7 @@ import { type StormPlan, storm } from "./storm.ts"
 import { SuspendableLocks } from "./suspendable-locks.ts"
 import { type ImageData, installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
 import type { ToWorker } from "./worker.ts"
+import { whenOver } from "./over.ts"
 import { waitOnPage } from "./page-waits.ts"
 
 export interface SystemOptions extends Sizes {
@@ -645,6 +646,15 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     worker.terminate()
     if ("error" in answer) throw new Error(answer.error)
     return answer
+  },
+  /** The Worker in which a process runs. */
+  async workerOf(pid: number) {
+    const { kernel } = system!
+    return kernel.proc(kernel.find(pid), P.Worker)
+  },
+  /** Settled when a system with a process number 1 is over. */
+  async over() {
+    return whenOver(system!.kernel)
   },
   /** End the disk Worker in the middle of whatever it does. */
   async killDisk() {

@@ -169,6 +169,8 @@ export interface Calls<P> {
   getsid?(p: P, pid: number): number
   kill(p: P, pid: number, signal: number): number
   killGroup(p: P, pgid: number, signal: number): number
+  /** Ends the whole system, if it has a process number 1. */
+  reboot?(p: P, command: number): number
   waitid(p: P, idtype: number, id: number, options: number, out: ChildEvent): number
   /** Absolute time on the `performance.now()` clock. */
   sleep(p: P, deadlineMs: number): number
