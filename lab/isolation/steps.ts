@@ -3,7 +3,7 @@
  * change, or after some changes of the same owner. Words that a Worker changes without the lock are left out.
  */
 import {
-  BLOCK_BASE, F, FILE_BASE, FileKind, I, MAX_FDS, MAX_FILES, MAX_WORKERS, MOST_PIPES, MOST_PROCS, NONE, P, PAGE_OWNER, PIPE_BASE, PROC_BASE, ProcState, W, WORKER_BASE,
+  BLOCK_BASE, F, FILE_BASE, FileKind, G, I, MAX_FDS, MAX_FILES, MAX_WORKERS, MOST_PIPES, MOST_PROCS, NONE, P, PAGE_OWNER, PIPE_BASE, PROC_BASE, ProcState, W, WORKER_BASE,
   WorkerState,
 } from "../combined/kernel/layout.ts"
 import type { KernelLayout } from "../combined/kernel/memory.ts"
@@ -54,7 +54,9 @@ function processSteps(step: Step, slot: number): void {
     return
   }
   if (from !== to && !isHome && !taken) say("C2", `process row ${slot} went from ${ProcState[from]} to ${ProcState[to]} by ${actor}, it was in Worker ${home}`)
-  if (after[row + P.Parent] !== parent && (after[row + P.Parent] !== NONE || !isParent)) say("C3", `process row ${slot} got parent ${after[row + P.Parent]} from ${actor}`)
+  // Whoever loses the parent belongs to process number 1 from then on, if there is one.
+  const isOrphan = after[row + P.Parent] === NONE || after[row + P.Parent] === after[G.First]! - 1
+  if (after[row + P.Parent] !== parent && !(isOrphan && isParent)) say("C3", `process row ${slot} got parent ${after[row + P.Parent]} from ${actor}`)
   if (after[row + P.Group] !== before[row + P.Group] && !isHome && !isParent) say("C3", `process row ${slot} got group ${after[row + P.Group]} from ${actor}`)
   if (isHome) return
   for (const field of OWN) if (before[row + field] !== after[row + field]) say("C4", `${P[field]} of process row ${slot} was changed by ${actor}, it is in Worker ${home}`)
