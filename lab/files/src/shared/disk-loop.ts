@@ -111,12 +111,13 @@ class DiskLoop {
   /** Do what is due, or sleep. */
   private async work(wake: number): Promise<void> {
     const { w, disk } = this.job
-    const unsaved = isDirty(w)
+    const unsaved = isDirty(w) || disk.isGathering
     // Before looking for work, so that a change after the look wakes us. With changes waiting, only a sync, a page that is
     // needed or too many changed pages should.
     Atomics.store(w, Head.DISK_IDLE, unsaved ? DiskState.GATHERING : DiskState.IDLE)
     disk.serveLoads()
     const left = timeLeft(w, unsaved, this.calm)
+    if (left > 0 && this.isCrowded()) return disk.putDown()
     if (left > 0) {
       if (!disk.step()) this.sleep(wake, Math.min(left, Math.max(0, this.askAgainAt - performance.now())))
       return
@@ -124,6 +125,12 @@ class DiskLoop {
     await this.commit()
     // One step for the tree on disk goes with every commit, or programs that sync without a pause would let the log grow.
     disk.step()
+  }
+
+  /** So many pages are changed that programs would soon find none. What the disk did not take waits for the next try. */
+  private isCrowded(): boolean {
+    const { w, disk } = this.job
+    return Atomics.load(w, Head.SYNC_ERRNO) === 0 && w[Head.DIRTY_PAGE_COUNT]! > disk.at.pages >> 2
   }
 
   private async settleDoubt(): Promise<void> {
@@ -215,13 +222,13 @@ class Calm {
     if (this.w[Head.FAILED] !== 0) return Infinity
     const now = performance.now()
     const retry = this.disk.isRefusing ? this.disk.retryAt - now : Infinity
+    if (!dirty) this.first = 0
     // What the disk did not take waits for the next try, and everything after it too.
     if (!dirty || this.w[Head.SYNC_ERRNO] !== 0) return retry
     const changes = Atomics.load(this.w, Head.CHANGES)
     if (this.first === 0 || changes !== this.changes) this.since = now
     if (this.first === 0) this.first = now
     this.changes = changes
-    if (this.w[Head.DIRTY_PAGE_COUNT]! > this.disk.at.pages >> 2) return 0
     return Math.min(retry, this.since + QUIET_MS - now, this.first + LATEST_MS - now)
   }
 }

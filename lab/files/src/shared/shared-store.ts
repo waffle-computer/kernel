@@ -5,7 +5,7 @@ import type { ComputedFiles } from "./computed.ts"
 import {
   BUCKET_NAMES, COLD_MAP, COMPUTED, DentryField as D, DentryFlag, DIRECT_PAGES, DiskState, END, FIRST_VOLUME, HandleField as H, Head, INLINE_NAME_WORDS, InodeField as I, Layout,
   fileAt, FIRST_COOKIE, HAS_SOURCE, LAST_COOKIE, LAST_FILE, LONG_COPY, LONGEST_PATH, MapPage, MEMORY_SHARE, ModeFlag, MOST_LINK_TEXT, MountField, OVERFLOW_WORDS,
-  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
+  OverflowField as O, PAGE, PAGE_WORDS, PageField as P, PageState, PERMISSIONS, PLACES_LOST_LEAST, ROOM_TRIES, STEP_LOOKS, STEP_PAGES, UNDO_PAIRS, WRITE_PAGES,
 } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { Last, type Lookup, makeLookup, May, NAMELESS, TEXT_LIMIT, Who } from "./lookup.ts"
@@ -32,8 +32,6 @@ const NAME_TRIES = 4096
 export const MORE = -100_005
 /** A change that has to be made again, as `withRoom` does: it needs names or room from the disk, or stopped at a step. */
 export const isUnfinished = (result: number): boolean => result === -Errno.NOSPC || result === NAMELESS || result === MORE
-/** How often a write that finds no free page asks the disk for some. */
-const ROOM_TRIES = 6
 /** A change needs at most three cold pages. When they do not come together, unsaved pages leave them no room. */
 const COLD_TRIES = 8
 /** Links that lead one to the next, on the way to a file that is made. */
@@ -66,8 +64,10 @@ const setAside = (at: Layout): number => at.pages >> 4
 const modest = (at: Layout): number => Math.max(4, at.pages >> 6)
 /** More version words than one change opens. */
 const OPENED_MOST = 16
+/** What the saved volume leaves to those in memory: one step of a write, with its maps. A disk that takes nothing must not stop them. */
+const keptForMemory = (at: Layout, volume: number): number => (volume === FIRST_VOLUME ? stepPages(at) + 3 : 0)
 /** Free pages that let one step of a long write go on, with its maps. */
-const roomForStep = (at: Layout): number => keptForLoads(at) + setAside(at) + stepPages(at) + 3
+const roomForStep = (at: Layout, volume: number): number => keptForLoads(at) + setAside(at) + stepPages(at) + 3 + keptForMemory(at, volume)
 
 /** First page whose number stands in the same map page as that of page `index`. */
 function firstOfMap(index: number): number {
@@ -692,7 +692,7 @@ export class SharedStore implements Store {
     const volume = this.volumeOf(ino)
     if (volume !== FIRST_VOLUME && replaced === 0 && this.isFull(volume, index < 0)) return 0
     // One to take again is on the list for the disk.
-    const page = (index < 0 || volume !== FIRST_VOLUME ? 0 : this.pageAgain()) || this.freshPage()
+    const page = (index < 0 || volume !== FIRST_VOLUME ? 0 : this.pageAgain()) || this.freshPage(volume)
     if (page === 0) return 0
     if (volume !== FIRST_VOLUME) this.countNew(volume, index < 0)
     const r = this.at.pageTable + page * P.WORDS
@@ -734,8 +734,8 @@ export class SharedStore implements Store {
   }
   /** What a change needed were pages of the cache. */
   private isShortOfPages = false
-  private freshPage(): number {
-    this.isShortOfPages = this.durable && this.w[Head.PAGES_LEFT]! <= keptForLoads(this.at) + this.spared
+  private freshPage(volume: number): number {
+    this.isShortOfPages = this.durable && this.w[Head.PAGES_LEFT]! <= keptForLoads(this.at) + this.spared + keptForMemory(this.at, volume)
     if (this.isShortOfPages) return 0
     const page = this.take(Head.PAGE_FREE, Head.PAGE_HIGH, this.at.pageTable, P.WORDS, this.at.pages, P.NEXT)
     if (page === 0) return 0
@@ -1353,9 +1353,11 @@ export class SharedStore implements Store {
       if (errno < 0) return errno
     }
   }
-  /** Pages for a file in memory come free without a commit. Everything else that is missing waits for one. */
+  /** What is missing in memory comes free without a commit. Only a full disk has to be asked with one. */
   private askForRoom(ino: number): number {
-    if (this.isShortOfPages && this.loader?.room && this.volumeOf(ino) !== FIRST_VOLUME) return this.loader.room(roomForStep(this.at))
+    const volume = this.volumeOf(ino)
+    const needsDisk = this.isDiskFull() && volume === FIRST_VOLUME
+    if (this.loader?.room && !needsDisk) return this.loader.room(this.isShortOfPages ? roomForStep(this.at, volume) : 0)
     return this.isStillFull() ? 0 - load(this.w, Head.FULL) : this.onSync()
   }
 

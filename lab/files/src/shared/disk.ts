@@ -6,7 +6,7 @@ import { Damaged } from "./damage.ts"
 import { HandleLost } from "./disk-file.ts"
 import { failForGood, isDirty } from "./disk-state.ts"
 import type { Index } from "./index.ts"
-import { Head, type Layout, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, PAGE, PAGE_WORDS } from "./layout.ts"
+import { Head, type Layout, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, PAGE, PAGE_WORDS, ROOM_TRIES } from "./layout.ts"
 import { SharedLock } from "./lock.ts"
 import { MemoryPages } from "./memory-pages.ts"
 import { MemoryPlaces } from "./memory-places.ts"
@@ -24,6 +24,9 @@ const CHECKPOINT_BYTES = 4 << 20
 const CHECKPOINT_BYTES_WHEN_FULL = SEGMENT / 2
 /** Nodes of the tree that stay in memory: 4 MiB. */
 const NODES_KEPT = 1024
+/** So much may wait for one commit: 16 MiB of contents, and records that fit into one segment of the log. */
+const GATHERED_BLOCKS = 4096
+const GATHERED_WORDS = SEGMENT / 8
 /** Wait this long before a disk that had no room is asked again, then twice as long, up to the most. */
 const RETRY_MS = 1000
 const RETRY_MOST_MS = 30_000
@@ -127,12 +130,39 @@ export class SharedDisk {
   save(): void {
     if (this.w[Head.FAILED] !== 0) return
     this.guarded(() => this.saveAll())
+    this.settle()
+  }
+  private settle(): void {
     this.planRetry()
     this.tellClean()
     this.cache.makeRoom()
     this.names.tidy()
     this.note()
   }
+
+  /**
+   * Make room in memory: write what has changed, so that it can leave. That needs no flush, and nobody can be served during
+   * one. Until the next `save` a crash still shows the volume as the last commit left it, because the log does not name
+   * any of this yet.
+   */
+  putDown(): void {
+    if (this.w[Head.FAILED] !== 0) return
+    if (this.mustFlush()) return this.save()
+    this.guarded(() => this.saveChanges(this.takeChanges(), false))
+    // A flush gives blocks back, and the answer to whoever finds the disk full has to be true.
+    if (this.isRefusing) return this.save()
+    this.settle()
+  }
+  /** Something is written that no commit names yet. */
+  get isGathering(): boolean {
+    return this.unlogged.length > 0
+  }
+  /** What a flush would have to do first, or too much would hang on the next one. The mount reads all contents of the last group. */
+  private mustFlush(): boolean {
+    if (!this.isProven || this.isRefusing || this.space.empty < this.space.reserve) return true
+    return this.gatheredBlocks > GATHERED_BLOCKS || this.unlogged.reduce((sum, { length }) => sum + length, 0) > GATHERED_WORDS
+  }
+  private gatheredBlocks = 0
 
   /** With nothing changed, a sync answers by itself, unless it is told here that something is still on its way. */
   private tellClean(): void {
@@ -164,20 +194,26 @@ export class SharedDisk {
 
   private saveAll(): void {
     if (!this.prove() || !this.hurryTree()) return
-    const { records, copies } = this.changes.take()
-    this.unlogged = this.unlogged.concat(records)
-    if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies)
+    const copies = this.takeChanges()
+    if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
     else Atomics.store(this.w, Head.SYNC_ERRNO, 0)
     if (this.isRefusing) this.refuse(this.makeSure())
   }
 
-  private saveChanges(copies: readonly Copy[]): void {
+  private takeChanges(): readonly Copy[] {
+    const { records, copies } = this.changes.take()
+    this.unlogged = this.unlogged.concat(records)
+    return copies
+  }
+
+  /** `isCommit`: put it into the log and flush. */
+  private saveChanges(copies: readonly Copy[], isCommit: boolean): void {
     const placed = new Words()
     const blocks = this.writeContents(copies, placed)
     if (placed.used > 0) this.unlogged.push(placed.taken())
     try {
       this.apply()
-      this.append()
+      if (isCommit) this.append()
       // Before any of these pages can be changed again: programs may fill all pages before the next commit, and what
       // they were told is written must fit on the disk. With less room than that, calls that add something fail from now on.
       this.refuse(this.makeSure())
@@ -187,7 +223,8 @@ export class SharedDisk {
     } finally {
       this.changes.thaw(copies, blocks)
     }
-    if (!this.flush()) return
+    if (!isCommit) this.gatheredBlocks += copies.length
+    if (!isCommit || !this.flush()) return
     this.commits++
     Atomics.add(this.w, Head.COMMITS, 1)
     Atomics.store(this.w, Head.SYNC_ERRNO, 0)
@@ -205,6 +242,7 @@ export class SharedDisk {
     this.root.write(this.savedGroup)
     this.log.append(this.unlogged)
     this.unlogged = []
+    this.gatheredBlocks = 0
     this.applied = 0
     this.written += this.log.length - length
     this.writeMs += performance.now() - started
@@ -394,23 +432,31 @@ export class SharedDisk {
   readonly loader: PageLoader = {
     load: (ino, first, count) => this.load(ino, first, count),
     names: (directory) => this.withRoom(LOAD_NAMES, () => this.bring(directory, LOAD_NAMES, 0)),
-    room: (pages) => this.withRoom(LOAD_ROOM, () => this.bring(0, LOAD_ROOM, pages)),
+    room: (pages) => this.withRoom(LOAD_ROOM, () => this.bring(0, LOAD_ROOM, pages), pages),
   }
   private bring(ino: number, first: number, count: number): number {
-    if (first === LOAD_ROOM) return this.cache.hasRoom(count) ? 0 : -Errno.NOSPC
+    if (first === LOAD_ROOM) return count > 0 && this.cache.hasRoom(count) ? 0 : -Errno.NOSPC
     const errno = first === LOAD_NAMES ? this.names.bring(ino) : this.load(ino, first, count)
     // Looking around in a large volume leads through most of the tree.
     this.index.tree.trim(NODES_KEPT)
     return errno
   }
 
-  /** What is not saved yet cannot leave memory. When all is like that, save it first: a read must not fail for lack of room. */
-  private withRoom(first: number, bring: () => number): number {
-    const errno = bring()
-    if (errno !== -Errno.NOSPC) return errno
-    this.save()
-    const again = bring()
-    return again === -Errno.NOSPC && first === LOAD_NAMES ? -Errno.NOMEM : again
+  /**
+   * What is not written yet cannot leave memory. When all is like that, write it first: a read must not fail for lack of
+   * room. Programs go on meanwhile and may take what came free, so once is not always enough.
+   */
+  private withRoom(first: number, bring: () => number, count = 0): number {
+    let errno = bring()
+    for (let tries = 0; errno === -Errno.NOSPC && tries < ROOM_TRIES; tries++) {
+      const mayHelp = isDirty(this.w)
+      this.putDown()
+      // Whoever needs rows and no pages looks for itself.
+      if (first === LOAD_ROOM && count === 0) return 0
+      errno = bring()
+      if (!mayHelp || this.isRefusing || this.w[Head.FAILED] !== 0) break
+    }
+    return errno === -Errno.NOSPC && first === LOAD_NAMES ? -Errno.NOMEM : errno
   }
 
   /** Answer the programs that wait for pages or names. In the middle of a commit, those for whom there is no room have to wait. */
@@ -440,7 +486,7 @@ export class SharedDisk {
   private endedAt: readonly number[] = []
   private loadFor(at: number, mayCommit: boolean): number {
     const bring = (): number => this.bringFor(at)
-    return mayCommit ? this.withRoom(this.w[at + LoadField.FIRST]!, bring) : bring()
+    return mayCommit ? this.withRoom(this.w[at + LoadField.FIRST]!, bring, this.w[at + LoadField.COUNT]!) : bring()
   }
   private bringFor(at: number): number {
     const w = this.w
@@ -487,6 +533,8 @@ export class SharedDisk {
   /** False when there is nothing to do for the tree on disk. */
   private advance(): boolean {
     if (!this.next && !this.begin()) return false
+    // It is written, and the commit that is due soon flushes it as well.
+    if (this.next!.mapPlace && (this.isGathering || isDirty(this.w))) return false
     try {
       this.stepTree(this.next!)
     } catch (error) {
