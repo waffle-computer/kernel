@@ -31,6 +31,7 @@ RAW("wasi_snapshot_preview1", "fd_tell") int raw_tell(int fd, uint32_t out);
 RAW("wasi_snapshot_preview1", "fd_fdstat_get") int raw_state(int fd, uint32_t out);
 RAW("wasi_snapshot_preview1", "fd_prestat_get") int raw_root(int fd, uint32_t out);
 RAW("wasi_snapshot_preview1", "fd_prestat_dir_name") int raw_root_name(int fd, uint32_t out, uint32_t length);
+RAW("wasi_snapshot_preview1", "fd_readdir") int raw_list(int fd, uint32_t out, uint32_t size, uint64_t from, uint32_t used);
 RAW("wasi_snapshot_preview1", "path_readlink") int raw_link(int fd, uint32_t path, uint32_t length, uint32_t out,
                                                             uint32_t size, uint32_t used);
 RAW("wasi_snapshot_preview1", "fd_advise") int raw_advise(int fd, uint64_t from, uint64_t length, int advice);
@@ -150,6 +151,7 @@ static void clock_places(void) {
   printf("across the end: %d", raw_time(1, 1, end - 4));
   printf(", behind it: %d\n", raw_precision(1, end));
 }
+static void on_alarm(int signal) { (void)signal; }
 /* Calls that would write or read behind the end say so, and have done nothing. */
 static void other_places(void) {
   static uint32_t piece[2];
@@ -182,7 +184,11 @@ static void other_places(void) {
   printf(", then the next number is free: %d\n", dup(0) == next);
   printf("limits: %d %d\n", raw_limit(0, 7, across, 0), raw_limit(0, 7, 0, across));
   printf("mask: %d\n", raw_suspend(across, 8));
-  printf("sleep: %d\n", raw_sleep(1, 0, across, 0));
+  printf("list: %d\n", raw_list(sure(open(".", O_RDONLY), "open"), at(told), sizeof told, 0, across));
+  const struct timespec long_time = {.tv_sec = 60};
+  signal(SIGALRM, on_alarm);
+  alarm(1);
+  printf("sleep: %d, what is left of it: %d\n", raw_sleep(1, 0, across, 0), raw_sleep(1, 0, at(&long_time), across));
 }
 static void advice(void) {
   const int file = sure(open("file", O_CREAT | O_RDWR, 0600), "open");

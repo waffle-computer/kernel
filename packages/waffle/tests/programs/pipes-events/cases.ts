@@ -137,7 +137,8 @@ const PLACES: readonly Raw[] = [
       "pipe: -21, then the next number is free: 1",
       "limits: -21 -21",
       "mask: -21",
-      "sleep: -21",
+      "list: 21",
+      "sleep: -21, what is left of it: -21",
     ],
   },
   {
