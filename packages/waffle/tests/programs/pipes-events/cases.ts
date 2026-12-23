@@ -91,16 +91,12 @@ const RAW: readonly Raw[] = [
   {
     scene: "places",
     about: "refuses memory that isn't there",
-    out: [
-      "questions across the end: refused 1",
-      "answers across the end: refused 1",
-      "nothing was written: 1",
-    ],
+    out: ["questions outside: refused 1", "answers outside: refused 1", "nothing was written: 1"],
   },
   {
     scene: "place-of-count",
     about: "refuses a count that has no place",
-    out: ["the count across the end: refused 1"],
+    out: ["the count outside: refused 1"],
   },
 ]
 const CLOCKS: readonly Raw[] = [
@@ -114,7 +110,7 @@ const CLOCKS: readonly Raw[] = [
   {
     scene: "clock-places",
     about: "write only where there is memory",
-    out: ["into new memory: 0, told 1", "across the end: 21, behind it: 21"],
+    out: ["into new memory: 0, told 1", "outside: 21, the precision: 21"],
   },
   {
     scene: "clock-kinds",
@@ -145,6 +141,32 @@ const PLACES: readonly Raw[] = [
     scene: "advice",
     about: "refuse advice that nobody knows",
     out: ["advice -1: 28, 0: 0, 5: 0, 6: 28"],
+  },
+  {
+    scene: "cut-paths",
+    about: "don't take the part of a path that is inside the memory for the path",
+    out: [
+      "make: 21 21, there: 0",
+      "open: 21, there: 0",
+      "enter: 21, remove: 21, there: 1",
+      "look: 21 21 21",
+      "link: 21, mode: 21",
+      "delete: 21 21, there: 1",
+      "the part alone: 0, there: 0",
+    ],
+  },
+  {
+    scene: "two-paths",
+    about: "change no name when one of two paths is not inside the memory",
+    out: [
+      "rename: 21, link: 21, symlink: 21, old: 1, new: 0",
+      "rename: 21, link: 21, symlink: 21, old: 1, new: 0",
+    ],
+  },
+  {
+    scene: "terminals",
+    about: "make no terminal when its number has no place",
+    out: ["a terminal: -21, its other side: -21, then the next number is free: 1"],
   },
 ]
 const named = (what: string, all: readonly Raw[]): readonly Raw[] =>
@@ -559,7 +581,6 @@ const cases: readonly Case[] = sent.concat([
     name: "a deadly signal that only the wait kept out ends the process when the wait is over",
     script: "wait-masks deadly",
     out: lines("ppoll: ended by 10", "epoll_pwait: ended by 10", "pselect: ended by 10"),
-    fails: { new: "the process goes on until its next wait" },
   },
   {
     name: "a signal ends the wait of the thread that lets it in",

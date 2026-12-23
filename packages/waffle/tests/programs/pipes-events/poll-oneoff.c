@@ -11,6 +11,8 @@ int main(void) {
 #include <wasi/api.h>
 
 enum { MOST = 8, SPACE_BYTES = 65536 };
+/* Never inside, also not in part. A memory can have more behind the end that `memory.size` tells, because it was used before. */
+static const uint32_t OUTSIDE = UINT32_MAX - 1;
 static __wasi_subscription_t asked[MOST];
 static __wasi_event_t told[MOST];
 
@@ -34,6 +36,25 @@ RAW("wasi_snapshot_preview1", "fd_prestat_dir_name") int raw_root_name(int fd, u
 RAW("wasi_snapshot_preview1", "fd_readdir") int raw_list(int fd, uint32_t out, uint32_t size, uint64_t from, uint32_t used);
 RAW("wasi_snapshot_preview1", "path_readlink") int raw_link(int fd, uint32_t path, uint32_t length, uint32_t out,
                                                             uint32_t size, uint32_t used);
+RAW("wasi_snapshot_preview1", "path_create_directory") int raw_mkdir(int fd, uint32_t path, uint32_t length);
+RAW("wasi_snapshot_preview1", "path_remove_directory") int raw_rmdir(int fd, uint32_t path, uint32_t length);
+RAW("wasi_snapshot_preview1", "path_unlink_file") int raw_unlink(int fd, uint32_t path, uint32_t length);
+RAW("wasi_snapshot_preview1", "path_filestat_get") int raw_stat(int fd, int flags, uint32_t path, uint32_t length, uint32_t out);
+RAW("wasi_snapshot_preview1", "path_open") int raw_open(int fd, int follow, uint32_t path, uint32_t length, int how,
+                                                        uint64_t rights, uint64_t handed_on, int flags, uint32_t out);
+RAW("wasi_snapshot_preview1", "path_rename") int raw_rename(int fd, uint32_t path, uint32_t length, int to, uint32_t next,
+                                                            uint32_t next_length);
+RAW("wasi_snapshot_preview1", "path_link") int raw_hard_link(int fd, int flags, uint32_t path, uint32_t length, int to,
+                                                             uint32_t next, uint32_t next_length);
+RAW("wasi_snapshot_preview1", "path_symlink") int raw_symlink(uint32_t target, uint32_t target_length, int fd,
+                                                              uint32_t path, uint32_t length);
+RAW("runtime_fs", "path_access") int raw_access(int fd, uint32_t path, uint32_t length, int mode, int flags);
+RAW("runtime_fs", "path_create_directory_mode") int raw_mkdir_mode(int fd, uint32_t path, uint32_t length, int mode);
+RAW("runtime_fs", "path_filestat_set_mode") int raw_chmod(int fd, uint32_t path, uint32_t length, int flags, int mode);
+RAW("runtime_fs", "path_statfs") int raw_disk(int fd, int flags, uint32_t path, uint32_t length, uint32_t out, uint32_t size);
+RAW("runtime_fs", "chdir") int raw_chdir(uint32_t path, uint32_t length);
+RAW("runtime_proc", "tty_openpt") int raw_terminal(int flags, uint32_t out);
+RAW("runtime_proc", "tty_open_peer") int raw_peer(int terminal, int flags, uint32_t out);
 RAW("wasi_snapshot_preview1", "fd_advise") int raw_advise(int fd, uint64_t from, uint64_t length, int advice);
 RAW("runtime_fs", "umask") int raw_umask(int mask, uint32_t out);
 RAW("runtime_proc", "pipe2") int raw_pipe(uint32_t out, int flags);
@@ -118,19 +139,18 @@ static void counts(void) {
 }
 /* Memory that isn't there is refused before the wait. */
 static void places(void) {
-  uint32_t end = (uint32_t)__builtin_wasm_memory_size(0) * SPACE_BYTES, done = 7;
+  uint32_t done = 7;
   int is_untouched = 1;
   ask_month();
   memset(told, 0xa5, sizeof told);
-  printf("questions across the end: refused %d\n", raw_poll(end - 8, at(told), 1, at(&done)) != 0);
-  printf("answers across the end: refused %d\n", raw_poll(at(asked), end - 8, 1, at(&done)) != 0);
+  printf("questions outside: refused %d\n", raw_poll(OUTSIDE, at(told), 1, at(&done)) != 0);
+  printf("answers outside: refused %d\n", raw_poll(at(asked), OUTSIDE, 1, at(&done)) != 0);
   for (size_t each = 0; each < sizeof told; each++) is_untouched &= ((unsigned char *)told)[each] == 0xa5;
   printf("nothing was written: %d\n", is_untouched && done == 7);
 }
 static void place_of_count(void) {
-  uint32_t end = (uint32_t)__builtin_wasm_memory_size(0) * SPACE_BYTES;
   ask_month();
-  printf("the count across the end: refused %d\n", raw_poll(at(asked), at(told), 1, end - 2) != 0);
+  printf("the count outside: refused %d\n", raw_poll(at(asked), at(told), 1, OUTSIDE) != 0);
 }
 /* What the four clocks tell. Others tell nothing. */
 static void clock_ids(void) {
@@ -147,48 +167,101 @@ static void clock_places(void) {
   if (__builtin_wasm_memory_grow(0, 1) == SIZE_MAX) give_up("memory.grow");
   printf("into new memory: %d", raw_time(1, 1, end));
   printf(", told %d\n", *(uint64_t *)(uintptr_t)end != 0);
-  end += SPACE_BYTES;
-  printf("across the end: %d", raw_time(1, 1, end - 4));
-  printf(", behind it: %d\n", raw_precision(1, end));
+  printf("outside: %d", raw_time(1, 1, OUTSIDE));
+  printf(", the precision: %d\n", raw_precision(1, OUTSIDE));
 }
 static void on_alarm(int signal) { (void)signal; }
-/* Calls that would write or read behind the end say so, and have done nothing. */
+/* Calls that would write or read outside the memory say so, and have done nothing. */
 static void other_places(void) {
   static uint32_t piece[2];
   static uint64_t kept;
   char byte = 'x';
-  const uint32_t end = (uint32_t)__builtin_wasm_memory_size(0) * SPACE_BYTES, across = end - 2;
   int ends[2], root = 3, file = sure(open("file", O_CREAT | O_RDWR, 0600), "open");
   sure(pipe(ends), "pipe");
   waits(ends[0], 0);
   piece[0] = at(&byte);
   piece[1] = 1;
-  printf("sizes: %d %d\n", raw_args(across, at(&kept)), raw_args(at(&kept), across));
-  printf("write: %d", raw_write(ends[1], at(piece), 1, across));
+  printf("sizes: %d %d\n", raw_args(OUTSIDE, at(&kept)), raw_args(at(&kept), OUTSIDE));
+  printf("write: %d", raw_write(ends[1], at(piece), 1, OUTSIDE));
   printf(", then the pipe has %s\n", take(ends[0]));
   put(ends[1], "y");
-  printf("read: %d", raw_read(ends[0], at(piece), 1, across));
+  printf("read: %d", raw_read(ends[0], at(piece), 1, OUTSIDE));
   printf(", then the pipe has %s\n", take(ends[0]));
-  printf("seek: %d", raw_seek(file, 5, SEEK_SET, across));
-  printf(", then it is at %d, tell: %d\n", (int)lseek(file, 0, SEEK_CUR), raw_tell(file, across));
-  printf("state: %d, root: %d, its name: %d\n", raw_state(file, across), raw_root(root, across), raw_root_name(root, end, 1));
+  printf("seek: %d", raw_seek(file, 5, SEEK_SET, OUTSIDE));
+  printf(", then it is at %d, tell: %d\n", (int)lseek(file, 0, SEEK_CUR), raw_tell(file, OUTSIDE));
+  printf("state: %d, root: %d, its name: %d\n", raw_state(file, OUTSIDE), raw_root(root, OUTSIDE), raw_root_name(root, OUTSIDE, 4));
   sure(symlink("a-long-enough-name", "link"), "symlink");
-  printf("link: %d", raw_link(AT_FDCWD, at("link"), 4, across, 18, at(&kept)));
-  printf(", its length: %d\n", raw_link(AT_FDCWD, at("link"), 4, at(told), 18, across));
+  printf("link: %d", raw_link(AT_FDCWD, at("link"), 4, OUTSIDE, 18, at(&kept)));
+  printf(", its length: %d\n", raw_link(AT_FDCWD, at("link"), 4, at(told), 18, OUTSIDE));
   umask(022);
-  printf("umask: %d", raw_umask(077, across));
+  printf("umask: %d", raw_umask(077, OUTSIDE));
   printf(", then it is %o\n", umask(022));
   const int next = sure(dup(0), "dup");
   close(next);
-  printf("pipe: %d", raw_pipe(across, 0));
+  printf("pipe: %d", raw_pipe(OUTSIDE, 0));
   printf(", then the next number is free: %d\n", dup(0) == next);
-  printf("limits: %d %d\n", raw_limit(0, 7, across, 0), raw_limit(0, 7, 0, across));
-  printf("mask: %d\n", raw_suspend(across, 8));
-  printf("list: %d\n", raw_list(sure(open(".", O_RDONLY), "open"), at(told), sizeof told, 0, across));
+  printf("limits: %d %d\n", raw_limit(0, 7, OUTSIDE, 0), raw_limit(0, 7, 0, OUTSIDE));
+  printf("mask: %d\n", raw_suspend(OUTSIDE, 8));
+  printf("list: %d\n", raw_list(sure(open(".", O_RDONLY), "open"), at(told), sizeof told, 0, OUTSIDE));
   const struct timespec long_time = {.tv_sec = 60};
   signal(SIGALRM, on_alarm);
   alarm(1);
-  printf("sleep: %d, what is left of it: %d\n", raw_sleep(1, 0, across, 0), raw_sleep(1, 0, at(&long_time), across));
+  printf("sleep: %d, what is left of it: %d\n", raw_sleep(1, 0, OUTSIDE, 0), raw_sleep(1, 0, at(&long_time), OUTSIDE));
+}
+/* A path that goes on far behind the end. The part in front of the end is a name too, and long enough to be read as one. */
+static const char part[] = "a-file-with-a-name-of-34-letters--";
+enum { PART = sizeof part - 1 };
+static uint32_t put_part_at_end(void) {
+  const uint32_t end = (uint32_t)__builtin_wasm_memory_size(0) * SPACE_BYTES;
+  if (__builtin_wasm_memory_grow(0, 1) == SIZE_MAX) give_up("memory.grow");
+  const uint32_t path = end + SPACE_BYTES - PART;
+  memcpy((void *)(uintptr_t)path, part, PART);
+  return path;
+}
+static int is_there(const char *name) {
+  struct stat state;
+  return lstat(name, &state) == 0;
+}
+static void cut_paths(void) {
+  static uint64_t out[16];
+  const uint32_t path = put_part_at_end(), whole = UINT32_MAX - path;
+  printf("make: %d %d, there: %d\n", raw_mkdir(AT_FDCWD, path, whole), raw_mkdir_mode(AT_FDCWD, path, whole, 0700), is_there(part));
+  printf("open: %d", raw_open(AT_FDCWD, 0, path, whole, __WASI_OFLAGS_CREAT, __WASI_RIGHTS_FD_WRITE, 0, 0, at(out)));
+  printf(", there: %d\n", is_there(part));
+  sure(mkdir(part, 0700), "mkdir");
+  printf("enter: %d, remove: %d", raw_chdir(path, whole), raw_rmdir(AT_FDCWD, path, whole));
+  printf(", there: %d\n", is_there(part));
+  sure(rmdir(part), "rmdir");
+  close(sure(open(part, O_CREAT | O_WRONLY, 0600), "open"));
+  printf("look: %d %d %d\n", raw_stat(AT_FDCWD, 0, path, whole, at(out)), raw_access(AT_FDCWD, path, whole, 0, 0),
+         raw_disk(AT_FDCWD, 0, path, whole, at(out), 88));
+  printf("link: %d, mode: %d\n", raw_link(AT_FDCWD, path, whole, at(out), 8, at(&out[1])), raw_chmod(AT_FDCWD, path, whole, 0, 0));
+  printf("delete: %d %d", raw_unlink(AT_FDCWD, path, whole), raw_unlink(AT_FDCWD, path, UINT32_MAX));
+  printf(", there: %d\n", is_there(part));
+  printf("the part alone: %d", raw_unlink(AT_FDCWD, path, PART));
+  printf(", there: %d\n", is_there(part));
+}
+/* The good one of the two paths comes first, and then second. */
+static void two_paths(void) {
+  const uint32_t path = put_part_at_end(), whole = UINT32_MAX - path, old = at("old"), next = at("new");
+  close(sure(open("old", O_CREAT | O_WRONLY, 0600), "open"));
+  printf("rename: %d", raw_rename(AT_FDCWD, old, 3, AT_FDCWD, path, whole));
+  printf(", link: %d", raw_hard_link(AT_FDCWD, 0, old, 3, AT_FDCWD, path, whole));
+  printf(", symlink: %d", raw_symlink(old, 3, AT_FDCWD, path, whole));
+  printf(", old: %d, new: %d\n", is_there("old"), is_there(part));
+  sure(rename("old", part), "rename");
+  printf("rename: %d", raw_rename(AT_FDCWD, path, whole, AT_FDCWD, next, 3));
+  printf(", link: %d", raw_hard_link(AT_FDCWD, 0, path, whole, AT_FDCWD, next, 3));
+  printf(", symlink: %d", raw_symlink(path, whole, AT_FDCWD, next, 3));
+  printf(", old: %d, new: %d\n", is_there(part), is_there("new"));
+}
+static void terminals(void) {
+  const int terminal = sure(posix_openpt(O_RDWR | O_NOCTTY), "posix_openpt");
+  sure(unlockpt(terminal), "unlockpt");
+  const int next = sure(dup(0), "dup");
+  close(next);
+  printf("a terminal: %d, its other side: %d", raw_terminal(0, OUTSIDE), raw_peer(terminal, 0, OUTSIDE));
+  printf(", then the next number is free: %d\n", dup(0) == next);
 }
 static void advice(void) {
   const int file = sure(open("file", O_CREAT | O_RDWR, 0600), "open");
@@ -212,7 +285,8 @@ int main(int count, char **args) {
       {"counts", counts},       {"places", places},     {"place-of-count", place_of_count},
       {"clock-ids", clock_ids}, {"clock-places", clock_places}, {"clock-kinds", clock_kinds},
       {"two-times", two_times}, {"mixed", mixed},       {"other-places", other_places},
-      {"advice", advice},
+      {"advice", advice},       {"cut-paths", cut_paths}, {"two-paths", two_paths},
+      {"terminals", terminals},
   };
   begin();
   /* So that a wait which should have been an error ends. */

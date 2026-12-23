@@ -101,7 +101,7 @@ export function threadImports(
   ): number {
     if (bytes !== STATFS_BYTES) return EINVAL
     out >>>= 0
-    if (!guest.holds(out, bytes)) return EFAULT
+    if (!guest.holds(out, bytes) || !guest.holds(ptr >>> 0, len >>> 0)) return EFAULT
     const missing = calls.access(seat.proc, dir, guest.path(ptr, len), 0, (flags & FOLLOW) !== 0)
     if (missing < 0) return -missing
     const { view } = guest
