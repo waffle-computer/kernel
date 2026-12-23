@@ -7,7 +7,7 @@
  */
 import { App, APP_BASE, MAX_APPS } from "../../terminals/kernel/rows.ts"
 import type { Kernel } from "./kernel.ts"
-import { BLOCK_BYTES, Errno, FD_CLOEXEC, FD_FILE, FD_PREOPEN, Job, NONE, P, PROC_BASE, ProcState } from "./layout.ts"
+import { BLOCK_BYTES, Errno, FD_CLOEXEC, FD_FILE, FD_PREOPEN, Job, MAX_SIGNAL, NONE, P, PROC_BASE, ProcState } from "./layout.ts"
 
 /** What a request of `startFor` begins with, in words. All behind it is for the Worker that starts the program. */
 export enum Start {
@@ -79,6 +79,7 @@ function start(kernel: Kernel, page: number, request: Uint8Array): number {
   kernel.commands.born(NONE, slot)
   kernel.setJob(slot, { kind: Job.Begin, module: NONE, block, value: 0, bytes, arena: 0, from: 0 })
   kernel.place(slot)
+  if (kernel.words[rowOf(slot) + P.State] === ProcState.Ready) kernel.unplaced = true
   return pid
 }
 /** Nobody reads the row of a new process yet, so only what is outside of it is noted for an undo. */
@@ -122,9 +123,10 @@ function find(kernel: Kernel, app: number): number {
   return NONE
 }
 function signalApp(kernel: Kernel, app: number, signal: number): number {
+  if (signal < 0 || signal > MAX_SIGNAL) return -Errno.INVAL
   const at = find(kernel, app)
   if (at === NONE) return -Errno.SRCH
-  if (signal <= 0) return 0
+  if (signal === 0) return 0
   for (let slot = 0, end = kernel.procHigh; slot < end; slot++) {
     if (rowFor(kernel, slot) !== at) continue
     kernel.sendLocked(slot, signal)
