@@ -1,5 +1,5 @@
 import type { BlockingImport, Placement, Seat, SystemCall } from "../abi/placement.ts"
-import { LEAVE } from "../abi/trap.ts"
+import { LEAVE } from "../../abi/trap.ts"
 import type { CombinedCalls } from "./calls.ts"
 import type { Task } from "./task.ts"
 

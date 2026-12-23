@@ -207,14 +207,24 @@ export async function run(runner: Runner, launch: Launch): Promise<ExitStatus> {
     kernel.end(slot, 0)
   }
 }
-/** Hands over all that is in the pipes. It may do so within the call of a program, and leaves the word that this one waits for. */
+/**
+ * Hands over all that is in the pipes. It may do so within the call of a program, and leaves the word that this one waits for. Its
+ * own reads may wake it once more, and the first one goes on then.
+ */
 function taker(kernel: Kernel, slot: number, streams: readonly Stream[]): () => void {
   const buffer = new Uint8Array(CHUNK)
+  let takes = false
   return () => {
+    if (takes) return
+    takes = true
     const { parkedAt } = kernel
-    for (const stream of streams)
-      drain(stream, () => kernel.readPipe(slot, stream.pipe, false, buffer), buffer)
-    kernel.parkedAt = parkedAt
+    try {
+      for (const stream of streams)
+        drain(stream, () => kernel.readPipe(slot, stream.pipe, false, buffer), buffer)
+    } finally {
+      kernel.parkedAt = parkedAt
+      takes = false
+    }
   }
 }
 

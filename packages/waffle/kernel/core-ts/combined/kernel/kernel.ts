@@ -375,8 +375,12 @@ export class Kernel {
    */
   private flush(): void {
     const { wakes } = this
-    // Whoever is woken here may make another update at once, and wake the next ones with it.
-    while (wakes.length > 0) this.wakeOne(wakes.shift()!)
+    // Whoever is woken here may make another update at once, and wake the next ones with it. Each stays on the list until its wake
+    // is through: a full stack may end it, and then the next update wakes that one again.
+    while (wakes.length > 0) {
+      this.wakeOne(wakes[0]!)
+      wakes.shift()
+    }
     if (!this.unplaced) return
     this.unplaced = false
     this.demandWorker()
