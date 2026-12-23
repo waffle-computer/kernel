@@ -20,7 +20,50 @@ This checks one command. Release qualification requires
 command fails with `ENOEXEC`, because its binaries import `runtime_proc.cwd`, which the current
 runtime no longer has.
 
-## What the source tree supports
+## This checkout is between two kernels
+
+The process and file code of release 0.0.211 has been removed, and `createRuntime()` starts the
+kernel that replaces it. [Kernel architecture](architecture.md) describes the new one. The other
+pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
+`mounts.mount is not built yet`.
+
+| Works now                                                               | Not built yet                                                                                              |
+| ----------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `createRuntime()`, `dispose()` and `probeRuntimeSupport()`              | A runtime in Node or Bun, see below                                                                        |
+| `run()` and commands with input, output and error streams               | A command's `terminal` option and `openTerminal()`                                                         |
+| Whole files by path: every `filesystem` call except those on the right  | `filesystem.root()`, `filesystem.reconcile()` and every `mounts` call                                      |
+| Pipes, signals, `fork`, threads, terminals and sockets inside a program | Shared memory, memory groups and linked modules in a program: these imports answer `ENOSYS`                |
+| Files in memory or OPFS                                                 | Sharing a workspace between tabs                                                                           |
+|                                                                         | `runtime.network()`, windows, graphics and sound                                                           |
+|                                                                         | Program catalogs: `registerProgram()`, `installPrograms()`, `defineProgramPackage()` and loading on demand |
+
+The [import index](host-abi.md#import-index) lists the guest imports that aren't built yet.
+
+These package entries are gone: `./adapter/*`, `./workers/fs`, `./workers/preview1`,
+`./workers/notification`, `./workers/process-owner` and `./testing/storage-runner`. `./workers/display`, `./workers/media` and `./workers/audio-worklet` stay.
+
+`./testing/filesystem` works in Bun and Node. Its `root()` and `reconcile()` aren't built yet either.
+
+In Bun, `createRuntime()` throws `NotBuiltYet`. In Node, importing `@waffle-os/runtime` already fails
+with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, because only the TypeScript source is exported.
+
+### Files the app has to serve
+
+`createRuntime()` loads these from the root of the site. No package entry has the Workers yet, and the
+Vite plugin doesn't build them. In a clone of this repository, bundle each source for the browser.
+
+| File                                                  | Made from                                                                                              |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `/worker.js`                                          | `packages/waffle/kernel/worker/worker.ts`                                                              |
+| `/disk-worker.js`                                     | `packages/waffle/kernel/page/disk-worker.ts`                                                           |
+| `/admission-worker.js`                                | `packages/waffle/kernel/worker/admission-worker.ts`, which checks large programs                       |
+| `/wafflify.wasm`                                      | `packages/waffle/interrupt/wafflify.wasm`, which programs need for `fork`                              |
+| `/programs/manifest.json` and `/programs/<name>.wasm` | The programs of the system: `{ "programs": [{ "id": "cat", "path": "/usr/bin/cat", "aliases": [] }] }` |
+
+The site of the test suite `package` in
+[`sites.ts`](../packages/waffle/tests/kernel/runner/sites.ts) serves them this way.
+
+## What the release supports
 
 | Area                                       | Capability and limits                                                                                                                                              |
 | ------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

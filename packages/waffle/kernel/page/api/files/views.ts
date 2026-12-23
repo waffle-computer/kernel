@@ -1,8 +1,6 @@
 /** What the store says of a file, in the words of the page's calls. */
-import type { ResolvedEntry } from "../../../../browser/shared-fs-state.ts"
-import type { Entry, EntryMetadata } from "../../../../vfs/worker/protocol.ts"
-import type { PathStat } from "../../../../vfs/worker/shared-fs-helpers.ts"
-import type { SyncResult } from "../../../../vfs/types.ts"
+import type { Entry, EntryMetadata, PathStat, ResolvedEntry } from "../../types/files.ts"
+import type { SyncResult } from "../../types/rooted.ts"
 import { FileSystem, FileType, FIRST_VOLUME, type StoreStat, Time } from "../../../core.ts"
 import { msAt } from "../../../../store/time.ts"
 import type { Looked, Resolved } from "../../own/files/tree.ts"

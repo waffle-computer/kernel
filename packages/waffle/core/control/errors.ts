@@ -46,18 +46,6 @@ export function isProcessError(error: unknown): error is ProcessError {
     return false
   }
 }
-/**
- * A process's revocation hook and its exit notice both failed. `errors` keeps both, revocation
- * first. A guest sees the notice's failure, which is what it saw before the hook was isolated.
- */
-export class ExitCompletionError extends AggregateError {
-  override readonly name = "ExitCompletionError"
-  readonly notice: unknown
-  constructor(revocation: unknown, notice: unknown) {
-    super([revocation, notice], "process revocation and exit notice both failed")
-    this.notice = notice
-  }
-}
 export const ProcessErrno = objectFreeze({
   TOOBIG: E2BIG,
   ACCES: EACCES,

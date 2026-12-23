@@ -1,6 +1,6 @@
 /** What the page says of its files from the start to the end, what the disk has of them, and calls that others disturb. */
 import { afterAll, expect, test } from "bun:test"
-import { DurableWriteError } from "../../../../../vfs/runtime-bridge.ts"
+import { DurableWriteError } from "../../../../../kernel/page/types/files.ts"
 import { Errno, isVfsErrnoError } from "../../../../../vfs/errno.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"

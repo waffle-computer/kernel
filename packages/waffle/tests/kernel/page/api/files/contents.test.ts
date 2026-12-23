@@ -1,7 +1,7 @@
 /** Reading and writing whole files, as a product does it. */
 import { afterEach, describe, expect, test } from "bun:test"
 import { Errno, type ErrnoCode, VfsErrnoError } from "../../../../../vfs/errno.ts"
-import { FileSizeLimitError } from "../../../../../vfs/runtime-bridge.ts"
+import { FileSizeLimitError } from "../../../../../kernel/page/types/files.ts"
 import { type Files, newStat, OpenFlag, ROOT_INO, USER } from "../../../core.ts"
 import { Disk, errnoOf, fileRuntime, type FileRuntime, type Wanted } from "./file-runtime.ts"
 

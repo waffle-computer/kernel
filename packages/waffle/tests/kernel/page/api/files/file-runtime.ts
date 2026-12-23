@@ -6,9 +6,8 @@ import {
   type ProgramRow,
   SystemImage,
 } from "../../../../../kernel/late/system-image.ts"
-import type { KernelRuntime } from "../../../../../kernel/page/api/page.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
-import type { RuntimeOptions } from "../../../../../runtime.ts"
+import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
   Files,
   isDirty,
@@ -41,8 +40,8 @@ export interface Wanted {
   readonly tool?: Uint8Array<ArrayBuffer>
 }
 export interface FileRuntime {
-  readonly runtime: KernelRuntime
-  readonly filesystem: KernelRuntime["filesystem"]
+  readonly runtime: Runtime
+  readonly filesystem: Runtime["filesystem"]
   /** The page's own, to look at. */
   readonly files: Files
   /** As a program has them. */

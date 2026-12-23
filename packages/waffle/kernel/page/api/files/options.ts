@@ -2,10 +2,10 @@
 import type {
   DurableWriteReceipt,
   ReadFileOptions,
+  RemoveCondition,
   WriteFileOptions,
-} from "../../../../vfs/runtime-bridge.ts"
-import type { RemoveCondition } from "../../../../browser/shared-fs-state.ts"
-import { DurableWriteError } from "../../../../vfs/runtime-bridge.ts"
+} from "../../types/files.ts"
+import { DurableWriteError } from "../../types/files.ts"
 import { absolute } from "../../own/files/paths.ts"
 
 const Most = { FILE_MODE: 0o777, MODE: 0o7777 } as const

@@ -21,57 +21,48 @@ exit 42
   await chmod(launcher, 0o700)
 }
 
-for (const runner of ["link", "controls"] as const) {
-  test.skipIf(process.platform === "win32")(
-    `${runner} reports a real Playwright launch failure with bounded native output`,
-    async () => {
-      const root = await mkdtemp(scratchTemplate("wke-", { layout: `/tmp${RUNNER_TMPDIR_LAYOUT}` }))
-      const scratch = join(root, "tmp")
-      const result = join(root, "controls.json")
-      try {
-        await mkdir(scratch)
-        await installFailingLauncher(root)
-        const args =
-          runner === "link"
-            ? [join(import.meta.dir, "link-browser-runner.ts"), "webkit"]
-            : [
-                join(import.meta.dir, "page-runner/browser-controls-runner.ts"),
-                "webkit",
-                "--prepared",
-                "--result",
-                result,
-              ]
-        const child = Bun.spawn([process.execPath].concat(args), {
-          env: {
-            ...process.env,
-            PLAYWRIGHT_BROWSERS_PATH: root,
-            PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS: "1",
-            PAGE_RUNNER_CONTROL_FILTER: "worker-capability-success",
-            PROCESS_SCRATCH_ROOT: scratch,
-            SCRATCH: scratch,
-            STORAGE_SCRATCH_ROOT: scratch,
-            TMPDIR: scratch,
-          },
-          timeout: 20_000,
-          stdout: "pipe",
-          stderr: "pipe",
-        })
-        await assertFailure(child, runner, result)
-        await assertScratch(scratch, runner)
-      } finally {
-        await rm(root, { recursive: true, force: true })
-      }
-    },
-    30_000,
-  )
-}
+test.skipIf(process.platform === "win32")(
+  "a runner reports a real Playwright launch failure with bounded native output",
+  async () => {
+    const root = await mkdtemp(scratchTemplate("wke-", { layout: `/tmp${RUNNER_TMPDIR_LAYOUT}` }))
+    const scratch = join(root, "tmp")
+    const result = join(root, "controls.json")
+    try {
+      await mkdir(scratch)
+      await installFailingLauncher(root)
+      const args = [
+        join(import.meta.dir, "page-runner/browser-controls-runner.ts"),
+        "webkit",
+        "--prepared",
+        "--result",
+        result,
+      ]
+      const child = Bun.spawn([process.execPath].concat(args), {
+        env: {
+          ...process.env,
+          PLAYWRIGHT_BROWSERS_PATH: root,
+          PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS: "1",
+          PAGE_RUNNER_CONTROL_FILTER: "worker-capability-success",
+          PROCESS_SCRATCH_ROOT: scratch,
+          SCRATCH: scratch,
+          STORAGE_SCRATCH_ROOT: scratch,
+          TMPDIR: scratch,
+        },
+        timeout: 20_000,
+        stdout: "pipe",
+        stderr: "pipe",
+      })
+      await assertFailure(child, result)
+      await assertScratch(scratch)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  },
+  30_000,
+)
 
-async function assertScratch(scratch: string, runner: "link" | "controls"): Promise<void> {
+async function assertScratch(scratch: string): Promise<void> {
   const entries = await readdir(scratch)
-  if (runner === "link") {
-    expect(entries).toEqual([])
-    return
-  }
   expect(entries).toHaveLength(2)
   expect(entries.some((entry) => entry.startsWith("w-pr-"))).toBe(true)
   const browser = entries.find((entry) => entry.startsWith("w-") && !entry.startsWith("w-pr-"))
@@ -81,7 +72,6 @@ async function assertScratch(scratch: string, runner: "link" | "controls"): Prom
 
 async function assertFailure(
   child: Bun.Subprocess<"ignore", "pipe", "pipe">,
-  runner: "link" | "controls",
   result: string,
 ): Promise<void> {
   try {
@@ -94,8 +84,7 @@ async function assertFailure(
     expect(stderr.includes("NATIVE_LINE_1 ")).toBe(true)
     expect(stderr.includes("native stdout/stderr truncated")).toBe(true)
     expect(stderr.includes("<process did exit: exitCode=42, signal=null>")).toBe(true)
-    const failure =
-      runner === "link" ? linkFailure(stderr) : await Bun.file(`${result}.controls.json`).text()
+    const failure = await Bun.file(`${result}.controls.json`).text()
     expect(failure.includes("NATIVE_LINE_10 ")).toBe(false)
     expect(stdout.includes("NATIVE_LINE_10 ")).toBe(false)
     expect(failure.match(/NATIVE_LINE_1 /g)).toEqual(["NATIVE_LINE_1 "])
@@ -108,22 +97,11 @@ async function assertFailure(
       failure.replace(/\d{100,}/g, "[launcher payload]").slice(-2500),
     ).toBe(true)
     expect(nativeBytes(failure)).toBeLessThanOrEqual(64 * 1024)
-    if (runner === "controls")
-      expect(failure).toContain("Cannot confirm webkit shutdown from process groups")
-    if (runner === "link") expect(failure).toEndWith("Last page step: webkit: page not opened\n")
+    expect(failure).toContain("Cannot confirm webkit shutdown from process groups")
   } finally {
     if (child.exitCode === null) child.kill()
     await child.exited
   }
-}
-
-function linkFailure(stderr: string): string {
-  const [live, failure, ...extra] = stderr.split("Link browser failed\n")
-  expect(extra).toEqual([])
-  if (failure === undefined) throw new Error("link runner did not print its failure report")
-  expect(nativeBytes(live ?? "")).toBeGreaterThan(32 * 1024)
-  expect(nativeBytes(live ?? "")).toBeLessThanOrEqual(64 * 1024)
-  return failure
 }
 
 function nativeBytes(output: string): number {

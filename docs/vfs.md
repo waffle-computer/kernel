@@ -238,7 +238,7 @@ Later cookies identify the last name returned in that descriptor scope.
 The next page starts after that name, so inserting or removing an earlier
 entry does not shift the scan. A scan does not freeze the directory.
 
-`vfs/wasi/directory-reader.ts` requests enough entries to fill the caller's
+A directory reader requests enough entries to fill the caller's
 buffer, at most 256 per kernel request. It caches whole listings separately
 for lookup. Closing the descriptor scope discards its cursor. An unknown
 cookie beyond the two dot entries fails with `EINVAL`.
@@ -482,7 +482,7 @@ references. The child's reads and writes each take an `ENDPOINT_IO` round trip, 
 end does not. Pipes a guest creates inside its own realm, which no page serves, hand the kernel no
 ring: their ends release themselves on close as before.
 
-A FIFO's ends are pipe ends the kernel itself holds. The kernel opens them in `vfs/kernel/fifo.ts`:
+A FIFO's ends are pipe ends the kernel itself holds. The kernel opens them:
 the first open of a FIFO with no ends asks the page for a new pipe, charged to the opener's root,
 and every end of every process reserves on that pipe under one holder pid,
 `KERNEL_FIFO_HOLDER_PID` (`0x7fffffff`), which the process table never issues. The pipe's
@@ -570,9 +570,10 @@ served, so their rings go with them.
 
 ## Unit tests without a browser
 
-`@waffle-os/runtime/testing/filesystem` runs the production kernel host and page client in the
-test process, joined by a `MessageChannel`, so Bun and Node unit tests get the same rooted
-filesystems, handles, watches and errno codes as a runtime, with no browser or Worker.
+`@waffle-os/runtime/testing/filesystem` runs the kernel's tables, its file store and the page's calls
+in the test process, so Bun and Node unit tests get the same rooted filesystems, handles, watches and
+errno codes as a runtime, with no browser or Worker. `root` and `reconcile` are
+[not built yet](status.md).
 
 ```ts
 import { Errno } from "@waffle-os/runtime"
@@ -585,11 +586,11 @@ await project.mkdir("src").catch((error) => error.errno === Errno.EEXIST) // tru
 await fs.dispose()
 ```
 
-`root`, `sync` and `reconcile` match `runtime.filesystem`. `storage: "memory"`, the default, mounts
-tmpfs at `/` with a 64 MiB budget you can change with `maxBytes`. `storage: "disk"` mounts diskfs
-over an in-memory disk, the format OPFS workspaces use, so `durability: "durable"`
-publications return receipts. `dispose()` tears the kernel down as `runtime.dispose()` does. The
-runtime and the kernel worker never import this module.
+`root`, `sync` and `reconcile` match `runtime.filesystem`. `storage: "memory"`, the default, keeps
+files in memory with a 64 MiB budget you can change with `maxBytes`. `storage: "disk"` keeps them in
+the format of saved workspaces, on a disk in memory, so `durability: "durable"` publications return
+receipts. `dispose()` ends it as `runtime.dispose()` ends a runtime. The runtime and its Workers never
+import this module.
 
 ## Synthetic `/etc` files
 

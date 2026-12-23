@@ -1,3 +1,5 @@
+import { swapGlobalWorker } from "../../../../helpers/global-worker.ts"
+
 /** Counts the Workers and timers that a page has. */
 export interface Counting {
   /** Those that nobody has ended, and timers that are still to come. */
@@ -34,13 +36,15 @@ export function count(): Counting {
     timers.delete(timer)
     clearTimeout(timer)
   }
-  const start = (): void =>
-    void Object.assign(globalThis, {
-      Worker: CountedWorker,
-      setTimeout: setCounted,
-      clearTimeout: clearCounted,
-    })
-  const stop = (): void => void Object.assign(globalThis, { Worker, setTimeout, clearTimeout })
+  let restoreWorker = (): void => {}
+  const start = (): void => {
+    restoreWorker = swapGlobalWorker(CountedWorker)
+    Object.assign(globalThis, { setTimeout: setCounted, clearTimeout: clearCounted })
+  }
+  const stop = (): void => {
+    restoreWorker()
+    Object.assign(globalThis, { setTimeout, clearTimeout })
+  }
   start()
   return {
     get left() {

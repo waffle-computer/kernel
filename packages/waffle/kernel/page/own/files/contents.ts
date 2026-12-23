@@ -1,6 +1,6 @@
 /** Whole files: reading and writing them, and changes that ask for the contents first. */
 import { Errno } from "../../../../vfs/errno.ts"
-import { FileSizeLimitError } from "../../../../vfs/runtime-bridge.ts"
+import { FileSizeLimitError } from "../../types/files.ts"
 import { BLOCK } from "../../../abi/calls.ts"
 import {
   type Files,

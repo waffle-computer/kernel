@@ -19,6 +19,8 @@
     "link",
     "memory",
     "proc",
+    "kernel",
+    "store",
     "programs",
     "testing",
     "tooling/check-package-metadata.ts",
@@ -31,14 +33,12 @@
     "!browser/gpu/method-coverage.json",
     "index.ts",
     "runtime.ts",
-    "runtime",
     "build.ts",
     "prepare.ts",
     "package.json",
     "README.md",
     "LICENSE",
     "LICENSES",
-    "adapter",
     "preview",
     "workspaces.ts",
     "vite.ts",
@@ -46,18 +46,14 @@
   ],
   "type": "module",
   "sideEffects": [
-    "./browser/fs-worker.ts",
-    "./adapter/node-fs-worker.ts",
-    "./dist/adapter/node-fs-worker.js",
-    "./browser/preview1-worker.ts",
-    "./browser/notification-worker.ts",
-    "./browser/process-owner-worker.ts",
     "./browser/worker/support.ts",
     "./browser/display/service-worker.ts",
     "./browser/display/worker-entry.ts",
     "./browser/media/service-worker.ts",
     "./browser/media/worker-entry.ts",
     "./browser/audio/worklet.ts",
+    "./kernel/core-install.ts",
+    "./kernel/core-ts/terminals/install.ts",
     "./kernel/lane/runner.ts",
     "./kernel/lane/worker.ts",
     "./kernel/page/disk-worker.ts",
@@ -67,7 +63,6 @@
     "./kernel/worker/start-worker.ts",
     "./kernel/worker/worker.ts",
     "./testing/page-runner/framework-bootstrap-main.ts",
-    "./testing/storage-browser-runner.ts",
     "./tests/**",
     "./tooling/check-package-metadata.ts",
     "./tooling/program/program-build-tools.ts",
@@ -75,10 +70,6 @@
     "./tooling/program/wasi-libc-install.ts",
     "./build.ts",
     "./prepare.ts",
-    "./dist/browser/fs-worker.js",
-    "./dist/browser/preview1-worker.js",
-    "./dist/browser/notification-worker.js",
-    "./dist/browser/process-owner-worker.js",
     "./dist/browser/worker/support.js",
     "./dist/browser/display/service-worker.js",
     "./dist/browser/media/service-worker.js",
@@ -97,21 +88,18 @@
     ".": {
       "types": "./index.ts",
       "bun": "./index.ts",
-      "node": "./dist/index.js",
       "browser": "./index.ts",
       "default": "./index.ts"
     },
     "./workspaces": {
       "types": "./workspaces.ts",
       "bun": "./workspaces.ts",
-      "node": "./dist/workspaces.js",
       "browser": "./workspaces.ts",
       "default": "./workspaces.ts"
     },
     "./programs": {
       "types": "./programs/index.ts",
       "bun": "./programs/index.ts",
-      "node": "./dist/programs/index.js",
       "browser": "./programs/index.ts",
       "default": "./programs/index.ts"
     },
@@ -127,56 +115,6 @@
       "bun": "./vite.ts",
       "node": "./dist/vite.js",
       "default": "./dist/vite.js"
-    },
-    "./adapter/host": {
-      "types": "./adapter/host.ts",
-      "bun": "./adapter/host.ts",
-      "node": "./dist/adapter/host.js",
-      "browser": "./adapter/host.ts",
-      "default": "./adapter/host.ts"
-    },
-    "./adapter/worker": {
-      "types": "./adapter/worker.ts",
-      "bun": "./adapter/worker.ts",
-      "node": "./dist/adapter/worker.js",
-      "browser": "./adapter/worker.ts",
-      "default": "./adapter/worker.ts"
-    },
-    "./adapter/net": {
-      "types": "./adapter/net.ts",
-      "bun": "./adapter/net.ts",
-      "node": "./dist/adapter/net.js",
-      "browser": "./adapter/net.ts",
-      "default": "./adapter/net.ts"
-    },
-    "./adapter/node": {
-      "types": "./adapter/node.ts",
-      "bun": "./adapter/node.ts",
-      "node": "./dist/adapter/node.js"
-    },
-    "./workers/fs": {
-      "types": "./browser/fs-worker.ts",
-      "bun": "./browser/fs-worker.ts",
-      "node": "./dist/browser/fs-worker.js",
-      "browser": "./browser/fs-worker.ts"
-    },
-    "./workers/preview1": {
-      "types": "./browser/preview1-worker.ts",
-      "bun": "./browser/preview1-worker.ts",
-      "node": "./dist/browser/preview1-worker.js",
-      "browser": "./browser/preview1-worker.ts"
-    },
-    "./workers/notification": {
-      "types": "./browser/notification-worker.ts",
-      "bun": "./browser/notification-worker.ts",
-      "node": "./dist/browser/notification-worker.js",
-      "browser": "./browser/notification-worker.ts"
-    },
-    "./workers/process-owner": {
-      "types": "./browser/process-owner-worker.ts",
-      "bun": "./browser/process-owner-worker.ts",
-      "node": "./dist/browser/process-owner-worker.js",
-      "browser": "./browser/process-owner-worker.ts"
     },
     "./workers/display": {
       "types": "./browser/display/worker-entry.ts",
@@ -233,10 +171,6 @@
       "bun": "./testing/interrupt-browser-runner-control.ts",
       "browser": "./testing/interrupt-browser-runner-control.ts"
     },
-    "./testing/storage-runner": {
-      "types": "./testing/storage-browser-runner.ts",
-      "bun": "./testing/storage-browser-runner.ts"
-    },
     "./testing/filesystem": {
       "types": "./testing/filesystem.ts",
       "bun": "./testing/filesystem.ts",
@@ -252,15 +186,11 @@
     "prepare": "bun prepare.ts",
     "test": "bun scripts/test-unit.ts",
     "test:ci": "bun test ./tooling/ci-paths.test.ts",
-    "test:node-host": "bun tests/node-host/conformance.ts",
     "test:cmake": "bun tooling/libc/test-cmake.ts",
-    "test:libc": "bun tooling/test-wasi-libc.ts",
     "test:browser": "bun scripts/test-browser.ts",
     "check": "tsc -p .",
     "size": "bun tooling/runtime-size.ts",
-    "bench:vfs": "bun tooling/vfs-bench/run.ts",
     "bench:large-module": "bun tooling/large-module-bench.ts",
-    "bench:watch": "bun tooling/vfs-bench/watch.ts",
     "check:nodenext": "tsc -p tsconfig.nodenext.json",
     "check:dom-consumer": "tsc -p tsconfig.dom-consumer.json",
     "lint": "standards oxlint .",
@@ -277,7 +207,6 @@
     "pack:check": "bun tooling/tarball-smoke.ts",
     "check:gpu-stream": "bun tooling/gpu-stream.ts --check",
     "size:gpu": "bun tooling/gpu-size.ts",
-    "size:network": "bun tooling/network-size.ts",
     "build:gpu-fixture": "bun tooling/build-gpu-fixture.ts",
     "check:exports": "bun tooling/check-exports.ts",
     "check:owners": "bun tooling/owners/check.ts",

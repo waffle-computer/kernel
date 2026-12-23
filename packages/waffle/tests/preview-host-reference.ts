@@ -1,4 +1,4 @@
-import type { PreviewConnection } from "../browser/net/helper.js"
+import type { PreviewConnection } from "../preview/connection.js"
 import { ResponseParser, serializeRequest } from "../browser/net/http1.js"
 import { HttpMethod } from "../browser/net/net-constants.js"
 import type { PreviewRouter, PreviewServer } from "../preview/preview.js"

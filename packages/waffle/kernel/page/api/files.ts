@@ -12,10 +12,11 @@ import {
 import { FilesState } from "./files/state.ts"
 import { entryOf, resolvedOf, statOf, syncResults } from "./files/views.ts"
 import { notBuilt } from "./not-built.ts"
-import type { KernelFilesystem, Page, Started } from "./page.ts"
+import type { RuntimeFilesystem } from "../types/files.ts"
+import type { Page, Started } from "./page.ts"
 
 export type FilesApi = Pick<
-  KernelFilesystem,
+  RuntimeFilesystem,
   | "chmod"
   | "listFiles"
   | "lookup"

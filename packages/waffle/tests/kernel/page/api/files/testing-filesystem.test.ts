@@ -1,7 +1,7 @@
 /** The filesystem for unit tests of products: what works without `root`. */
 import { expect, test } from "bun:test"
-import { createTestFilesystem } from "../../../../../kernel/testing/filesystem.ts"
-import { memoryMachine } from "../../../../../kernel/testing/memory-machine.ts"
+import { createTestFilesystem } from "../../../../../testing/filesystem.ts"
+import { memoryMachine } from "../../../../../testing/memory-machine.ts"
 import { Errno } from "../../../../../vfs/errno.ts"
 import { newStat, ROOT_INO, USER } from "../../../core.ts"
 import { collectGarbage } from "../../../../collect-garbage.ts"

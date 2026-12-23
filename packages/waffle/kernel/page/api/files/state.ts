@@ -3,7 +3,7 @@ import {
   type SharedFilesystemState,
   type SharedFilesystemStateObserver,
   SharedFilesystemStatus,
-} from "../../../../browser/shared-fs-state.ts"
+} from "../../types/files.ts"
 import type { Page, Started } from "../page.ts"
 
 const asError = (reason: unknown): Error =>

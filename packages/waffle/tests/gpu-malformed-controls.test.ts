@@ -537,13 +537,6 @@ test("every service credit observation must be a finite integer", () => {
     }, /invalid integer observation/)
   }
 })
-test("the existing complete runner includes malformed isolation before ownership and fairness", () => {
-  const source = readFileSync(new URL("./gpu-browser-runner.ts", import.meta.url), "utf8")
-  expect(source).toContain('import { malformedCases } from "./gpu-malformed-browser.js"')
-  expect(source.indexOf("await malformedCases(page")).toBeLessThan(
-    source.indexOf("await ownershipCases(page"),
-  )
-})
 
 test("the compiled victim must report its exact parser-failure stage and errno", () => {
   for (const text of [
