@@ -2,7 +2,7 @@
  * The same random programs on two systems at once, one with the TypeScript core and one with the Rust core. After each step
  * the answers, the programs' memories, who waits, whose wake word moved and all tables must be the same. Each system has two
  * Workers with programs, and a call that has to wait really suspends its program.
- * In a process: `LAB_CORE=rust bun lab/core-rust/together.ts FIRST_SEED COUNT [STEPS]`.
+ * In a process: `LAB_CORE=rust bun lab/core-rust/hard-tests.ts together FIRST_SEED COUNT [STEPS]`.
  */
 import { BLOCK, GONE, type Calls } from "../abi/calls.ts"
 import { Jspi, jspiPlacement } from "../abi/placement.ts"
@@ -11,17 +11,16 @@ import { LEAVE } from "../abi/trap.ts"
 import { FdFlag, Open, Signal, WaitId, WaitOption } from "../abi/wire.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import type { Lifecycle } from "../combined/calls.ts"
-import { answering, AT_CWD, broken, clock, copyOf, differences, furnish, idle, newTask, newWorker, stopClock, type Tables, tablesOf, USERS, type World } from "../combined/core/world.ts"
+import { answering, AT_CWD, broken, clock, copyOf, differences, furnish, idle, newTask, newWorker, type Tables, tablesOf, USERS, type World } from "../combined/core/world.ts"
 import { FOLLOW } from "../combined/core/five.ts"
+import type { PartResult } from "../combined/core/parts.ts"
 import { Task } from "../combined/task.ts"
 import { Disposition, MaskChange } from "../combined/kernel/kernel.ts"
 import { Job, NONE, P, ProcState, signaled, THREAD_OVER, W, WORKER_BASE, G, PROC_BASE, QUEUE_BASE } from "../combined/kernel/layout.ts"
 import { kernelLayout } from "../combined/kernel/memory.ts"
 import { makePlace, type Place } from "../combined/program.ts"
-import { Core, type RustCore } from "./core.ts"
+import type { RustCore } from "./core.ts"
 import { CheckedCore } from "./checked.ts"
-import { coreFile } from "./files.ts"
-import { chooseCore } from "./version.ts"
 
 const WORKERS = [1, 2] as const
 const PROCESSES = 64
@@ -43,6 +42,7 @@ const THREADS = { module: "wasi", name: "thread-spawn" }
 type Name = keyof typeof IMPORTS
 const NAMES = Object.keys(IMPORTS) as Name[]
 const COMPARE_EVERY = 16
+const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
 const MOST_TURNS = 400
 
@@ -366,6 +366,11 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   }
 }
 
+function isSame(one: Place, two: Place): boolean {
+  const [a, b] = [one, two].map(({ memory }) => new BigInt64Array(memory!.buffer)) as [BigInt64Array, BigInt64Array]
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false
+  return true
+}
 function compareSteps(sides: readonly [Side, Side], before: readonly (readonly number[])[], tables: boolean): string[] {
   const [one, two] = sides
   const wrong = sides.flatMap(({ name, wrong }) => wrong.map((text) => `${name}: ${text}`))
@@ -375,18 +380,18 @@ function compareSteps(sides: readonly [Side, Side], before: readonly (readonly n
   if (moved !== movedToo) wrong.push(`woken were ${moved || "none"} and ${movedToo || "none"}`)
   for (const [slot, { place }] of one.runners) {
     const other = two.runners.get(slot)?.place
-    if (other && Buffer.compare(new Uint8Array(place.memory!.buffer), new Uint8Array(other.memory!.buffer)) !== 0) wrong.push(`the memory of ${slot} differs`)
+    if (other && !isSame(place, other)) wrong.push(`the memory of ${slot} differs`)
   }
   if (!tables) return wrong
   return wrong.concat(differences(one.comparable(), two.comparable()), sides.flatMap((side) => broken(side.workers[0]!).map((text) => `${side.name}: ${text}`)))
 }
 
 interface Result { readonly steps: number; readonly kinds: Readonly<Record<string, number>>; readonly bad: readonly string[]; readonly inRust: string }
-async function run(seed: number, steps: number, every: number, from: number): Promise<Result> {
+async function run(seed: number, steps: number, every: number, from: number, choose: () => Promise<void>, tells: boolean): Promise<Result> {
   const dice = new Dice(seed)
   const usual = { ...answering }
   const typescript = new Side("TypeScript")
-  await chooseCore(process.env.LAB_CORE ?? Core.CHECKED, coreFile)
+  await choose()
   const rust = new Side("Rust")
   Object.assign(answering, usual)
   const sides = [typescript, rust] as const
@@ -417,32 +422,28 @@ async function run(seed: number, steps: number, every: number, from: number): Pr
     }
     for (const side of sides) await side.goOn()
     const wrong = compareSteps(sides, before, i >= from && (i % every === 0 || i === steps - 1))
-    if (wrong.length > 0) return result(i, process.env.TELL ? wrong.concat(typescript.workers[0]!.kernel.describe(), typescript.rows()) : wrong)
+    if (wrong.length > 0) return result(i, tells ? wrong.concat(typescript.workers[0]!.kernel.describe(), typescript.rows()) : wrong)
     // The first process has ended, and everything with it.
     if (typescript.runners.size === 0) break
   }
   return result(steps, [])
 }
 
-if (import.meta.main) {
-  stopClock()
-  const [first = 1, count = 10, steps = 3000] = process.argv.slice(2).map(Number)
+/** So many seeds from `first` on. `choose` puts the Rust core in the place of the one in TypeScript. */
+export async function together(first: number, count: number, steps: number, choose: () => Promise<void>, tells = false): Promise<PartResult> {
   const kinds: Record<string, number> = {}
-  let bad = 0
+  const bad: string[] = []
   let inRust = ""
   for (let seed = first; seed < first + count; seed++) {
-    let tried = await run(seed, steps, COMPARE_EVERY, 0)
+    let tried = await run(seed, steps, COMPARE_EVERY, 0, choose, tells)
     if (tried.bad.length > 0) {
-      const again = await run(seed, tried.steps + 1, 1, tried.steps - COMPARE_EVERY)
+      const again = await run(seed, tried.steps + 1, 1, tried.steps - COMPARE_EVERY, choose, tells)
       if (again.bad.length > 0) tried = again
-      console.log(tried.bad.join("\n"))
-      bad++
+      bad.push(...tried.bad)
     }
     for (const [kind, times] of Object.entries(tried.kinds)) kinds[kind] = (kinds[kind] ?? 0) + times
     ;({ inRust } = tried)
   }
-  console.log(Object.entries(kinds).sort(([, a], [, b]) => b - a).slice(0, 70).map(([kind, times]) => `${kind}: ${times}`).join(", "))
-  if (inRust) console.log(`the last run:\n${inRust}`)
-  console.log(`${count - bad} of ${count} runs with ${steps} steps right`)
-  process.exit(bad === 0 ? 0 : 1)
+  const most = Object.entries(kinds).sort(([, a], [, b]) => b - a).slice(0, MOST_KINDS).map(([kind, times]) => `${kind}: ${times}`)
+  return { text: `${count} random programs with ${steps} steps on both. Answers: ${most.join(", ")}${tells ? `\nthe last one:\n${inRust}` : ""}`, bad }
 }

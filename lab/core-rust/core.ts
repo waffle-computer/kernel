@@ -51,7 +51,7 @@ export interface Around {
   /** A process of this Worker may go on. */
   readonly onWake?: ((slot: number) => void) | undefined
   /** The page has left something for whoever has the lock next. */
-  readonly mutex: { readonly onDropped?: (() => void) | undefined }
+  readonly mutex: { readonly onDropped?: (() => void) | undefined; readonly holder?: number }
 }
 interface KernelExports {
   fork(caller: number, now: number): number
@@ -70,8 +70,11 @@ export class RustCore {
     this.worker = worker
     // An earlier Worker with this number may have been ended while it wrote down a path.
     areaOf(modules.tables, at, worker).fill(0)
-    const host = { now: () => Date.now(), woken: (slot: number) => this.woken(slot), notes: () => this.notes() }
+    const host = { now: () => this.now(), woken: (slot: number) => this.woken(slot), notes: () => this.notes() }
     this.kernel = new WebAssembly.Instance(modules.kernel, { kernel: { memory: modules.tables }, at: addressesOf(modules.tables, at), host, ...sim }).exports
+  }
+  protected now(): number {
+    return Date.now()
   }
   protected woken(slot: number): void {
     this.around.onWake?.(slot)

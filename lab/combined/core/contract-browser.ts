@@ -1,11 +1,12 @@
 /** The contract test in one engine. Usage: bun contract-browser.ts ENGINE */
 import { type Engine, openLab } from "../browsers.ts"
+import { HARD_PARTS } from "../../core-rust/hard.ts"
 import { PARTS, type PartResult, show } from "./parts.ts"
 
 const [engine = "chromium"] = process.argv.slice(2) as [Engine]
 const AT_ONCE = 4
 const lab = await openLab(engine)
-const left = PARTS.slice()
+const left = PARTS.concat(HARD_PARTS)
 let bad = 0
 async function work(): Promise<void> {
   for (let part = left.shift(); part; part = left.shift()) {

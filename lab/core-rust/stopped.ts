@@ -1,62 +1,19 @@
 /**
  * A Worker that ends in the middle of `fork`, `exit`, `wait`, `pipe`, `read` or `write`, tried at every step. Another Worker
  * then undoes or finishes the change, and ends the programs of the lost one. In a process: `LAB_CORE=rust-checked bun
- * lab/core-rust/stopped.ts [SHARE OF]`. With `LAB_CORE=typescript` the same is asked of the TypeScript core.
+ * lab/core-rust/hard-tests.ts stopped [SHARE OF [NAME]]`. With `LAB_CORE=typescript` the same is asked of the TypeScript core.
  */
-import { parkPlacement } from "../abi/placement.ts"
-import type { Calls } from "../abi/calls.ts"
-import { Signal, WaitId, WaitOption } from "../abi/wire.ts"
+import { Signal, WaitOption } from "../abi/wire.ts"
 import { Hand } from "../combined/core/cases.ts"
+import type { PartResult } from "../combined/core/parts.ts"
 import { type Stop, tryAll } from "../combined/core/stops.ts"
-import { broken, clock, copyOf, differences, newWorker, OTHER, restore, stopClock, type Tables, tablesOf, WORKER, type World } from "../combined/core/world.ts"
+import { broken, clock, copyOf, differences, newWorker, OTHER, restore, type Tables, tablesOf, WORKER } from "../combined/core/world.ts"
 import { Disposition } from "../combined/kernel/kernel.ts"
 import { G, Job, NONE, P, PROC_BASE, ProcState, THREAD_OVER, W, WORKER_BASE } from "../combined/kernel/layout.ts"
-import { makePlace, type Place } from "../combined/program.ts"
 import { Task } from "../combined/task.ts"
-import type { RustCore } from "./core.ts"
-import { coreFile } from "./files.ts"
-import { chooseCore } from "./version.ts"
+import { pipe, read, wait, write } from "./programs.ts"
 
-const PAGE = 65536
-const GUEST_PAGES = 2
-const [IOVS, OUT, BUFFER] = [0, 256, 4096] as const
-const WASI = "wasi_snapshot_preview1"
-const PROC = "runtime_proc"
-const WANTED = [[WASI, "fd_read"], [WASI, "fd_write"], [PROC, "pipe2"], [PROC, "waitid"]] as const
 class Stopped extends Error {}
-
-// ---- A program for each of the kernel's little worlds ----
-
-const places = new WeakMap<World, Place>()
-function placeOf(world: World): Place {
-  const known = places.get(world)
-  if (known) return known
-  const placement = parkPlacement(world.calls as Calls<Task>, () => {
-    throw new Error("nothing has to wait here")
-  })
-  const place = makePlace({ wanted: WANTED.map(([module, name]) => ({ module, name })), outside: { initial: GUEST_PAGES, maximum: GUEST_PAGES } }, world.calls, placement, world.kernel.core as RustCore | undefined)
-  place.guest.bind(place.memory!)
-  places.set(world, place)
-  return place
-}
-function made(h: Hand, module: string, name: string, ...args: number[]): number {
-  const place = placeOf(h.world)
-  place.seat.proc = h.task
-  place.beside?.enter(h.task.slot)
-  return (place.imports[module]![name] as unknown as (...args: number[]) => number)(...args)
-}
-function moves(h: Hand, name: "fd_read" | "fd_write", fd: number, ...lengths: number[]): number {
-  const { guest: { view } } = placeOf(h.world)
-  lengths.forEach((length, i) => {
-    view.setUint32(IOVS + i * 8, BUFFER, true)
-    view.setUint32(IOVS + i * 8 + 4, length, true)
-  })
-  return made(h, WASI, name, fd, IOVS, lengths.length, OUT)
-}
-const pipe = (h: Hand, flags = 0): number => made(h, PROC, "pipe2", OUT, flags)
-const read = (h: Hand, fd: number, ...lengths: number[]): number => moves(h, "fd_read", fd, ...lengths)
-const write = (h: Hand, fd: number, ...lengths: number[]): number => moves(h, "fd_write", fd, ...lengths)
-const wait = (h: Hand, events: number = WaitOption.EXITED, options = 0): number => made(h, PROC, "waitid", WaitId.ALL, 0, events | options | WaitOption.NOHANG, OUT)
 
 // ---- Processes ----
 
@@ -235,27 +192,23 @@ async function tryEnd(name: string, { prepare, slot = (h) => h.task.slot, status
   return { steps, bad, each: `${steps} steps, ${count.old} as if it had been killed, ${count.done} as if it had ended before` }
 }
 
-stopClock()
-const [share = 0, of = 1] = process.argv.slice(2).map(Number)
-await chooseCore(process.env.LAB_CORE, coreFile)
-let total = 0
-const bad: string[] = []
-const only = process.env.LAB_STOP
-const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
-/** Say it at once, in case the rest takes too long. */
-function tell(line: string, wrong: readonly string[]): void {
-  console.log(wrong.length === 0 ? line : `${line}\n${wrong.slice(0, 20).join("\n")}`)
-  bad.push(...wrong)
+/** Every `of`-th case, or the one that is named. */
+export async function stopped(share: number, of: number, only = ""): Promise<PartResult> {
+  let total = 0
+  const said: string[] = []
+  const bad: string[] = []
+  const isMine = (name: string, i: number): boolean => (only ? name === only : i % of === share)
+  for (const name of Object.keys(single).filter(isMine)) for (const durable of [false, true]) {
+    const tried = tryAll(name, single[name]!, durable)
+    said.push(`${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`)
+    total += tried.steps
+    bad.push(...tried.bad)
+  }
+  for (const name of Object.keys(ends).filter(isMine)) {
+    const tried = await tryEnd(name, ends[name]!)
+    said.push(`${name}: ${tried.each}`)
+    total += tried.steps
+    bad.push(...tried.bad)
+  }
+  return { text: `stopped ${total} times\n${said.join("\n")}`, bad }
 }
-for (const name of Object.keys(single).filter(isMine)) for (const durable of [false, true]) {
-  const tried = tryAll(name, single[name]!, durable)
-  tell(`${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`, tried.bad)
-  total += tried.steps
-}
-for (const name of Object.keys(ends).filter(isMine)) {
-  const tried = await tryEnd(name, ends[name]!)
-  tell(`${name}: ${tried.each}`, tried.bad)
-  total += tried.steps
-}
-console.log(bad.length === 0 ? `ok: stopped ${total} times` : `WRONG: ${bad.length} lines above`)
-process.exit(bad.length === 0 ? 0 : 1)

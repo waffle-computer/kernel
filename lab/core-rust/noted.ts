@@ -1,0 +1,50 @@
+/**
+ * The page leaves a note when somebody else has the lock, and whoever gives the lock back next has to serve it. Each call of
+ * the Rust core that takes the lock must do so, after it is free. In a process: `LAB_CORE=rust bun lab/core-rust/hard-tests.ts noted`.
+ */
+import { Hand } from "../combined/core/cases.ts"
+import type { PartResult } from "../combined/core/parts.ts"
+import { G, P } from "../combined/kernel/layout.ts"
+import { Task } from "../combined/task.ts"
+import { pipe, read, wait, write } from "./programs.ts"
+
+type Prepare = (h: Hand) => void
+const nothing: Prepare = () => {}
+const child = (h: Hand): Task => {
+  const { kernel } = h.world
+  const slot = kernel.fork(h.task.slot)
+  return new Task(slot, kernel.proc(slot, P.Pid))
+}
+const CALLS: Readonly<Record<string, readonly [prepare: Prepare, call: (h: Hand) => unknown]>> = {
+  "open": [nothing, (h) => h.open("/etc")],
+  "make a file": [nothing, (h) => h.open("/open/new-one", { flags: 1, write: true })],
+  "dup": [(h) => void h.open("/etc"), (h) => h.world.five.dup(0, 5, 0)],
+  "close": [(h) => void h.open("/etc"), (h) => h.world.five.close(0)],
+  "pipe": [nothing, (h) => pipe(h)],
+  "write": [(h) => void pipe(h), (h) => write(h, 1, 100)],
+  "read": [(h) => { pipe(h); write(h, 1, 100) }, (h) => read(h, 0, 100)],
+  "read at the end": [(h) => { pipe(h); h.world.five.close(1) }, (h) => read(h, 0, 100)],
+  "fork": [nothing, (h) => h.world.kernel.fork(h.task.slot)],
+  "exit": [(h) => { h.world.seat.proc = child(h) }, (h) => h.world.kernel.end(h.task.slot, 0)],
+  "wait": [(h) => h.world.kernel.end(child(h).slot, 0), (h) => wait(h)],
+  "wait in vain": [(h) => void child(h), (h) => wait(h)],
+}
+
+export function noted(): PartResult {
+  const bad: string[] = []
+  for (const [name, [prepare, call]] of Object.entries(CALLS)) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    prepare(h)
+    const served: string[] = []
+    kernel.mutex.onDropped = () => {
+      if (kernel.words[G.Notes] === 0) return
+      served.push(kernel.mutex.holder === 0 ? "free" : `held by ${kernel.mutex.holder}`)
+      kernel.words[G.Notes] = 0
+    }
+    kernel.words[G.Notes] = 1
+    call(h)
+    if (served.join() !== "free") bad.push(`${name}: the note was served ${served.length} times, and the lock was ${served.join() || "-"}`)
+  }
+  return { text: `${Object.keys(CALLS).length} calls serve the page's notes`, bad }
+}

@@ -5,6 +5,8 @@ import { type Sim, transparent } from "./sim.ts"
 
 /** The calls of a program, by the numbers that `bridge` tells. */
 export const CALLS = ["path_open_mode", "path_open", "fd_close", "dup", "fd_dup", "path_filestat_ext", "signal_mask", "fd_read", "fd_write", "pipe2", "waitid"] as const
+/** What the hosts ask for. */
+const HOST_CALLS = ["fork", "end"] as const
 export interface Counted {
   /** Answered without JavaScript. */
   taken: number
@@ -13,7 +15,7 @@ export interface Counted {
 }
 /** What the calls of one Worker needed. */
 export class Tally {
-  readonly calls: Record<string, Counted> = Object.fromEntries(CALLS.map((name) => [name, { taken: 0, missed: 0 }]))
+  readonly calls: Record<string, Counted> = Object.fromEntries((CALLS as readonly string[]).concat(HOST_CALLS).map((name) => [name, { taken: 0, missed: 0 }]))
   /** The paths of those that went on. */
   readonly paths = new Map<string, number>()
   tell(memory: WebAssembly.Memory, call: number, isMissed: boolean, at: number, bytes: number): void {
@@ -22,6 +24,9 @@ export class Tally {
     if (!isMissed || bytes === 0) return
     const path = `${name} ${String.fromCharCode(...new Uint8Array(memory.buffer).slice(at >>> 0, (at >>> 0) + Math.min(bytes, 200)))}`
     this.paths.set(path, (this.paths.get(path) ?? 0) + 1)
+  }
+  count(name: string, isTaken: boolean): void {
+    this.calls[name]![isTaken ? "taken" : "missed"]++
   }
   /** One line per call, and the paths that went on most. */
   report(): string {
@@ -45,7 +50,39 @@ export class CheckedCore extends RustCore {
     super(modules, around, { sim: sim as unknown as Record<string, WebAssembly.ImportValue> })
   }
   protected override test(memory: WebAssembly.Memory): Imports {
-    return { test: { tell: (call: number, missed: number, at: number, bytes: number) => this.tally.tell(memory, call, missed !== 0, at, bytes) } }
+    const tell = (call: number, missed: number, at: number, bytes: number): void => {
+      this.mustBeFree(CALLS[call]!)
+      this.tally.tell(memory, call, missed !== 0, at, bytes)
+    }
+    return { test: { tell } }
+  }
+  /** No JavaScript runs while the module has the lock. */
+  private mustBeFree(what: string): void {
+    if (this.around.mutex.holder === this.worker + 1) throw new Error(`${what} calls JavaScript with the lock held`)
+  }
+  protected override now(): number {
+    this.mustBeFree("now")
+    return super.now()
+  }
+  protected override woken(slot: number): void {
+    this.mustBeFree("woken")
+    super.woken(slot)
+  }
+  protected override notes(): void {
+    this.mustBeFree("notes")
+    super.notes()
+  }
+  override fork(caller: number): number | undefined {
+    const slot = super.fork(caller)
+    this.mustBeFree("fork")
+    this.tally.count("fork", slot !== undefined)
+    return slot
+  }
+  override end(slot: number, status: number): boolean {
+    const isDone = super.end(slot, status)
+    this.mustBeFree("end")
+    this.tally.count("end", isDone)
+    return isDone
   }
 }
 const isChecked = ({ kernel }: CoreModules): boolean => WebAssembly.Module.imports(kernel).some(({ module }) => module === "sim")

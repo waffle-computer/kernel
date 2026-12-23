@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** One part of the contract test in a Worker of its own. */
+import { runHard } from "../../core-rust/hard.ts"
 import { chooseCore, fromServer } from "../../core-rust/version.ts"
 import { type PartResult, runPart } from "./parts.ts"
 
@@ -8,7 +9,10 @@ export type PartAnswer = PartResult | { readonly error: string }
 
 async function answer({ part, core }: PartRequest): Promise<PartAnswer> {
   try {
-    await chooseCore(core, fromServer)
+    const choose = (): Promise<void> => chooseCore(core, fromServer)
+    const hard = await runHard(part, choose)
+    if (hard) return hard
+    await choose()
     return runPart(part)
   } catch (error) {
     return { error: String((error as Error).stack ?? error) }
