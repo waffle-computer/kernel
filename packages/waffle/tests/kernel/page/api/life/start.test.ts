@@ -1,0 +1,135 @@
+/** How a runtime starts: its stages, who waits for it, and what ends it before it is there. */
+import { afterEach, expect, spyOn, test } from "bun:test"
+import { getEventListeners } from "node:events"
+import type { Life, Machine } from "../../../../../kernel/page/api/page.ts"
+import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
+import type { RuntimeOptions } from "../../../../../runtime.ts"
+import { OwnerLossReason } from "../../../../../vfs/runtime-error.ts"
+import { makeRuntime } from "../fake-worker.ts"
+import { machineOf } from "./machine.ts"
+
+const ends: (() => Promise<void>)[] = []
+afterEach(async () => {
+  for (const end of ends.splice(0)) await end().catch(() => {})
+})
+const reasonOf = (work: Promise<unknown>): Promise<unknown> =>
+  work.then(
+    () => undefined,
+    (error: unknown) => error,
+  )
+function make(options?: RuntimeOptions): ReturnType<typeof makeRuntime> {
+  const made = makeRuntime({}, options)
+  ends.push(() => made.runtime.dispose())
+  return made
+}
+/** A runtime whose system only starts when the test says so. */
+function startLater(options: RuntimeOptions = {}) {
+  const { promise, resolve, reject } = Promise.withResolvers<Machine>()
+  let life: Life | undefined
+  const runtime = createRuntime(options, (_options, _onError, given) => {
+    life = given
+    given.signal.addEventListener("abort", () => reject(given.signal.reason))
+    return promise
+  })
+  ends.push(() => runtime.dispose())
+  return { runtime, life: life!, resolve, reject }
+}
+
+test("files in memory open and are ready, and that is told before the first call is answered", async () => {
+  const stages: unknown[] = []
+  const { runtime } = make({ onStartupStage: (stage) => stages.push(stage) })
+  expect(stages).toEqual(["opening"])
+  await runtime.filesystem.ready()
+  expect(stages).toEqual(["opening", "ready"])
+})
+test("a start that fails says why, to each call and as its last stage", async () => {
+  const stages: unknown[][] = []
+  const { runtime, life, reject } = startLater({ onStartupStage: (...all) => stages.push(all) })
+  life.tellStage("lock-waiting")
+  const reason = new Error("no room")
+  reject(reason)
+  expect(await reasonOf(runtime.filesystem.ready())).toBe(reason)
+  expect(await reasonOf(runtime.filesystem.readFile("/x"))).toBe(reason)
+  life.tellStage("ready")
+  expect(stages).toEqual([
+    ["opening", undefined],
+    ["lock-waiting", undefined],
+    ["failed", reason],
+  ])
+  // The page knows about it, so the end has nothing to tell.
+  await runtime.dispose()
+  expect(runtimeAvailability().state).toBe("free")
+})
+test("an observer that throws stops no start", async () => {
+  const report = spyOn(globalThis, "reportError").mockImplementation(() => {})
+  const { runtime } = make({
+    onStartupStage: () => {
+      throw new Error("mine")
+    },
+  })
+  await runtime.filesystem.ready()
+  await Bun.sleep(0)
+  expect(report.mock.calls.map(String)).toEqual(["Error: mine", "Error: mine"])
+  report.mockRestore()
+})
+test("whoever stops waiting for the files gets their own reason, and the start goes on", async () => {
+  const { runtime, resolve } = startLater()
+  const stop = new AbortController()
+  const waiting = reasonOf(runtime.filesystem.ready(stop.signal))
+  const reason = new Error("closed the window")
+  stop.abort(reason)
+  expect(await waiting).toBe(reason)
+  expect(await reasonOf(runtime.filesystem.ready(stop.signal))).toBe(reason)
+  expect(getEventListeners(stop.signal, "abort")).toHaveLength(0)
+  resolve(machineOf())
+  await runtime.filesystem.ready()
+})
+test("the page's signal ends a start with its own reason, and nothing after it", async () => {
+  const stop = new AbortController()
+  const { runtime } = startLater({ workspaceOwnership: { signal: stop.signal } })
+  const reason = new Error("not now")
+  stop.abort(reason)
+  expect(await reasonOf(runtime.filesystem.ready())).toBe(reason)
+  await runtime.dispose()
+  const second = new AbortController()
+  const { runtime: next } = make({ workspaceOwnership: { signal: second.signal } })
+  await next.filesystem.ready()
+  expect(getEventListeners(second.signal, "abort")).toHaveLength(0)
+  second.abort(reason)
+  await next.filesystem.writeFile("/tmp/x", "still here")
+})
+test("a start with a signal that is over already begins nothing that lasts", async () => {
+  const reason = new Error("too late")
+  const { runtime, life } = startLater({
+    workspaceOwnership: { signal: AbortSignal.abort(reason) },
+  })
+  expect(life).toBeUndefined()
+  expect(await reasonOf(runtime.filesystem.ready())).toBe(reason)
+})
+test("the end of a runtime ends its start, and tells no more stages", async () => {
+  const stages: unknown[] = []
+  const { runtime } = startLater({ onStartupStage: (stage) => stages.push(stage) })
+  const waiting = reasonOf(runtime.filesystem.ready())
+  await runtime.dispose()
+  expect(String(await waiting)).toBe("Error: Runtime is disposed")
+  expect(stages).toEqual(["opening"])
+  expect(String(await reasonOf(runtime.filesystem.ready()))).toBe("Error: Runtime is disposed")
+})
+test("a loss of the volume is told once, and before the start that it ends is rejected", async () => {
+  const { runtime, life, reject } = startLater()
+  const order: unknown[] = []
+  runtime.filesystem.onOwnershipLost = ({ reason }) => order.push(reason)
+  const waiting = runtime.filesystem.ready().catch(() => order.push("rejected"))
+  expect(runtime.filesystem.ownershipLost).toBe(false)
+  life.ownership.lose({ reason: OwnerLossReason.StorageLost, message: "cleared" })
+  life.ownership.lose({ reason: OwnerLossReason.Fault, message: "and then this" })
+  reject(new Error("cleared"))
+  await waiting
+  expect(order).toEqual(["storage-lost", "rejected"])
+  expect(runtime.filesystem.ownershipLost).toBe(true)
+})
+test("a runtime tells its time zone and its machine id at once", () => {
+  const machineId = "0123456789abcdef0123456789abcdef"
+  const { runtime } = startLater({ timezone: "Asia/Tokyo", filesystem: { machineId } })
+  expect(runtime.filesystem).toMatchObject({ timezone: "Asia/Tokyo", machineId })
+})

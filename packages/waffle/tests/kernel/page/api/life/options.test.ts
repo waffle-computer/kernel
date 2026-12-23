@@ -1,0 +1,78 @@
+/** What a wrong option does, and what a missing one means. */
+import { expect, test } from "bun:test"
+import { readLife } from "../../../../../kernel/page/api/life/options.ts"
+import { createRuntime, runtimeAvailability } from "../../../../../kernel/page/api/start.ts"
+import type { RuntimeOptions } from "../../../../../runtime.ts"
+import { Errno } from "../../../../../vfs/errno.ts"
+
+const ID = "0123456789abcdef0123456789abcdef"
+const saved = (filesystem: RuntimeOptions["filesystem"] = {}): RuntimeOptions => ({
+  filesystem: { storage: "opfs", ...filesystem },
+})
+
+test("without options the files are in memory, and nobody waits for anything for long", () => {
+  const { machineId, timezone, ...plan } = readLife({})
+  expect(plan).toEqual({
+    volume: undefined,
+    onBusy: "error",
+    reloadGraceMs: 0,
+    handoffTimeoutMs: 20_000,
+    park: "auto",
+    signal: undefined,
+    shutdownTimeoutMs: 10_000,
+  })
+  expect(machineId).toMatch(/^[0-9a-f]{32}$/)
+  expect(readLife({}).machineId).not.toBe(machineId)
+  expect(timezone.length).toBeGreaterThan(0)
+})
+test("a volume has the name that it was given, and keeps the machine id that it has", () => {
+  expect(readLife(saved())).toMatchObject({ volume: "waffle", machineId: undefined })
+  expect(readLife(saved({ name: "mine", machineId: ID }))).toMatchObject({
+    volume: "mine",
+    machineId: ID,
+  })
+  // A name alone keeps nothing.
+  expect(readLife({ filesystem: { name: "mine" } }).volume).toBeUndefined()
+})
+test("what is said about owners comes before the short option, and what is said at the top before both", () => {
+  const { signal } = new AbortController()
+  expect(readLife(saved({ onBusy: "wait" })).onBusy).toBe("wait")
+  const inner = { onBusy: "error", reloadGraceMs: 5, park: "never" } as const
+  expect(readLife(saved({ onBusy: "wait", workspaceOwnership: inner }))).toMatchObject(inner)
+  const outer = { onBusy: "wait", handoffTimeoutMs: 7, signal } as const
+  const both = { ...saved({ workspaceOwnership: inner }), workspaceOwnership: outer }
+  expect(readLife(both)).toMatchObject({ ...outer, reloadGraceMs: 0, park: "auto" })
+})
+test("a time zone at the top comes first, and one that nobody knows is refused", () => {
+  const filesystem = { timezone: "Asia/Tokyo" }
+  expect(readLife({ filesystem }).timezone).toBe("Asia/Tokyo")
+  expect(readLife({ filesystem, timezone: "Europe/Berlin" }).timezone).toBe("Europe/Berlin")
+  for (const timezone of ["", "Mars/Base", "europe/berlin", "../etc/passwd", "+02:00"])
+    expect(() => readLife({ timezone })).toThrow(RangeError)
+})
+
+const times = ["shutdownTimeoutMs", "reloadGraceMs", "handoffTimeoutMs"] as const
+/** An option as plain JavaScript may give it. */
+function given(name: (typeof times)[number], value: unknown): RuntimeOptions {
+  const option = { [name]: value }
+  return name === "shutdownTimeoutMs" ? { filesystem: option } : { workspaceOwnership: option }
+}
+test.each(times)("%s takes every time that a timer can keep, and nothing else", (name) => {
+  for (const ms of [0, 0.5, 2 ** 31 - 1]) expect(readLife(given(name, ms))[name]).toBe(ms)
+  for (const wrong of [-1, NaN, Infinity, 2 ** 31, null, "1000"])
+    expect(() => createRuntime(given(name, wrong))).toThrow(
+      expect.objectContaining({
+        errno: Errno.EINVAL,
+        message: `${name} must be a number of milliseconds from 0 to 2147483647`,
+      }),
+    )
+  expect(runtimeAvailability().state).toBe("free")
+})
+test("a machine id that is none, and a storage that is none, are refused", () => {
+  for (const machineId of ["", ID.toUpperCase(), ID.slice(1), `${ID}\n`])
+    expect(() => readLife({ filesystem: { machineId } })).toThrow(TypeError)
+  const storage = "indexeddb" as "opfs"
+  expect(() => readLife({ filesystem: { storage } })).toThrow(
+    expect.objectContaining({ code: "INVALID_VFS_SETTINGS" }),
+  )
+})
