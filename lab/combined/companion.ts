@@ -1,6 +1,9 @@
 /** Where a Worker gets the second module of a program, which its forked processes go on in. */
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
-import { companionOf, forkInside, isPacked, packedOf, type Synthesize } from "./compile.ts"
+import { companionOf, forkFile, forkInside, isPacked, packedOf, type Synthesize } from "./compile.ts"
+
+/** A program waits for this, and a connection that has died without a word would keep it for minutes. */
+const FETCH_MS = 60_000
 
 let synthesizer: Promise<Synthesize> | undefined
 async function loadSynthesizer(): Promise<Synthesize> {
@@ -14,9 +17,9 @@ export const synthesized = (): Promise<Synthesize> => (synthesizer ??= loadSynth
   throw error
 }))
 /** It comes with a program that the build has prepared, and is made here for any other one. */
-export async function companion(source: Uint8Array<ArrayBuffer>, module: WebAssembly.Module): Promise<WebAssembly.Module> {
+export async function companion(source: Uint8Array<ArrayBuffer>, module: WebAssembly.Module, file: number): Promise<WebAssembly.Module> {
   const inside = forkInside(module)
   if (inside) return WebAssembly.compile(inside)
-  if (isPacked(source)) return WebAssembly.compileStreaming(fetch(`/programs/${packedOf(module).id}.fork.wasm`))
+  if (isPacked(source)) return WebAssembly.compileStreaming(fetch(`/programs/${forkFile(packedOf(module).id, file)}`, { signal: AbortSignal.timeout(FETCH_MS) }))
   return WebAssembly.compile(companionOf(source, await synthesized()))
 }

@@ -1,4 +1,6 @@
 /** WebKit loses some wake-ups of `Atomics.waitAsync`, so the page also looks by itself, less and less often. */
+import { waitOnPage } from "../combined/page-waits.ts"
+
 const FIRST_LOOK_MS = 4
 const LAST_LOOK_MS = 250
 const LOOK_GROWTH = 4
@@ -29,7 +31,7 @@ export class Lookout {
     if (this.isStopped) return
     const seen = Atomics.load(this.words, this.word)
     this.look()
-    const waiting = Atomics.waitAsync(this.words, this.word, seen)
+    const waiting = waitOnPage(this.words, this.word, seen)
     if (waiting.async) void waiting.value.then(() => this.listen())
     else queueMicrotask(() => this.listen())
   }

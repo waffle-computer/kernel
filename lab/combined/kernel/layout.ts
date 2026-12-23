@@ -226,6 +226,8 @@ export enum Job {
   Resume = 2,
   /** Start a thread with the argument `JobValue`, in the memory `JobFrom`. */
   Thread = 3,
+  /** `Resume` for a stack that may need any copy of the program's functions, not only the usual ones. */
+  ResumeWhole = 4,
 }
 
 /** An open file description. */
@@ -325,8 +327,11 @@ export enum W {
   Active = 13,
   /** 1 while a program computes there in the background beside one that may start others. */
   Spare = 14,
+  /** Those of which it has every copy that a forked process can need. */
+  WholeLow = 15,
+  WholeHigh = 16,
   /** Processes there that other Workers have woken since it last looked, a bit each. */
-  Woken = 15,
+  Woken = 17,
   WORDS = Woken + MASK_WORDS + 1,
 }
 /** A shared memory. */

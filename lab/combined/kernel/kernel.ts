@@ -89,6 +89,7 @@ const NONBLOCK = 4
 /** The word of a Worker that says whether it has what a job of `kind` needs from the module. */
 function modulesFor(kind: Job, module: number): W {
   if (kind === Job.Resume) return module < LOW_BITS ? W.ForksLow : W.ForksHigh
+  if (kind === Job.ResumeWhole) return module < LOW_BITS ? W.WholeLow : W.WholeHigh
   return module < LOW_BITS ? W.ModulesLow : W.ModulesHigh
 }
 /** A process in the queue goes to a busy Worker after this time. It is longer than the start of a Worker takes. */
@@ -1014,7 +1015,7 @@ export class Kernel {
   private memoryOfJob(row: number): number {
     const { words } = this
     if (words[row + P.Job] === Job.Thread) return words[row + P.JobFrom]!
-    return words[row + P.Job] === Job.Resume ? words[row + P.Memory]! - 1 : NONE
+    return words[row + P.Job] === Job.Resume || words[row + P.Job] === Job.ResumeWhole ? words[row + P.Memory]! - 1 : NONE
   }
   private findJob(wanted: (row: number) => boolean): number {
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
@@ -1327,7 +1328,10 @@ export class Kernel {
     this.set(pending, words[pending]! | bit)
     // A process changes its own mask without the lock, and then looks at what waits. One of us sees the other.
     Atomics.or(words, pending, 0)
-    this.settle(row)
+    if (pending !== home + P.Shared) return this.settle(row)
+    // Any thread may have let it in just now. While all hold it back, one may still wait for it, as in `sigwait`.
+    for (let thread = words[row + P.Home]!; thread !== NONE; thread = this.nextThread(thread)) this.settle(rowOf(thread))
+    if (Atomics.load(words, row + P.Blocked) & bit) this.wakeThreads(words[row + P.Home]!)
   }
   /** What the system does with signals that nobody handles: they end the process, or stop it. */
   private actLocked(home: number, signals: number): void {
@@ -2631,6 +2635,8 @@ export class Kernel {
     this.set(row + W.ModulesHigh, 0)
     this.set(row + W.ForksLow, 0)
     this.set(row + W.ForksHigh, 0)
+    this.set(row + W.WholeLow, 0)
+    this.set(row + W.WholeHigh, 0)
     this.mutex.admit(worker + 1)
     this.commit()
   }

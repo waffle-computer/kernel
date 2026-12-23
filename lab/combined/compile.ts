@@ -6,7 +6,7 @@
  * Nobody vouches for such a program, which has the number `NONE`, whatever it says about itself.
  */
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
-import { extractRewindMap, lazyOrdinalsOf } from "../../packages/waffle/interrupt/rewind-map.ts"
+import { extractRewindMap } from "../../packages/waffle/interrupt/rewind-map.ts"
 import { type Admit, admitted } from "./admission.ts"
 import { type FirstMemory, MAIN } from "./first-memory.ts"
 import { NONE } from "./kernel/layout.ts"
@@ -23,6 +23,8 @@ export interface Packed {
   readonly shared: boolean
   readonly long: boolean
   readonly fork: ForkParts | undefined
+  /** Names the program that its files of copies were made for. The same functions have other numbers in another build. */
+  readonly build: string
 }
 const SECTION = "waffle.start"
 const LAST = `"waffle":"prepared"}`
@@ -32,6 +34,16 @@ export const packedOf = (module: WebAssembly.Module): Packed => JSON.parse(new T
 export const sectionOf = (packed: Packed): readonly [string, string] => [SECTION, `${JSON.stringify(packed).slice(0, -1)},${LAST}`]
 /** A small second module is part of the packed program. A large one is a file of its own. */
 export const FORK_SECTION = "waffle.fork"
+/** The names of the files of copies: the usual ones or all, and the rest. */
+export const forkFile = (id: string, file: number): string => `${id}.${file === 0 ? "fork" : "fork-rest"}.wasm`
+/** Every file of copies says which program it is for. */
+export const BUILD_SECTION = "waffle.build"
+/** Whether these copies are for exactly this program. They are when they were made here. */
+export function isMadeFor(module: WebAssembly.Module, companion: WebAssembly.Module): boolean {
+  if (WebAssembly.Module.customSections(module, SECTION).length === 0) return true
+  const [build] = WebAssembly.Module.customSections(companion, BUILD_SECTION)
+  return new TextDecoder().decode(build) === packedOf(module).build
+}
 export const forkInside = (module: WebAssembly.Module): ArrayBuffer | undefined => WebAssembly.Module.customSections(module, FORK_SECTION)[0]
 
 /** For programs from outside. Each tool is loaded with the first program that needs it. */
@@ -76,7 +88,7 @@ export function forkPartsOf(module: WebAssembly.Module, source: Uint8Array<Array
   const map = extractRewindMap(source)
   const { getGlobals, setGlobals } = map.accessors[0]!
   return {
-    ordinals: lazyOrdinalsOf(map),
+    files: 1,
     stackPointer: getGlobals.indexOf(map.savedGlobals[0]!.index),
     started: getGlobals.indexOf(map.startedGlobal!),
     setMode: setGlobals.indexOf(map.modeGlobal!),

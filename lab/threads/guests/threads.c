@@ -267,6 +267,28 @@ static int pending_signal(void) {
   printf("handled %d, then %d\n", before, atomic_load(&handled));
   return 0;
 }
+// The usual way to take signals: all threads hold them back, and one of them waits for them.
+static void *takes_signals(void *argument) {
+  (void)argument;
+  sigset_t set;
+  sigemptyset(&set);
+  sigaddset(&set, SIGUSR1);
+  sigaddset(&set, SIGTERM);
+  printf("%d\n", getpid());
+  for (int signal = 0; signal != SIGTERM;) {
+    fflush(stdout);
+    sigwait(&set, &signal);
+    printf("took %d\n", signal);
+  }
+  return NULL;
+}
+static int signal_thread(void) {
+  block(SIGUSR1, SIG_BLOCK);
+  block(SIGTERM, SIG_BLOCK);
+  pthread_join(begin(takes_signals, NULL), NULL);
+  puts("both threads are done");
+  return 0;
+}
 static int thread_signal(void) {
   pipe(never);
   handle(SIGUSR1, 0);
@@ -1167,7 +1189,7 @@ static const struct {
 } cases[] = {
   {"join", join}, {"mutex", mutex}, {"late", late}, {"leave", leave}, {"leave-first", leave_first}, {"replace", replace},
   {"first-leaves", first_leaves}, {"wait-for-kill", wait_for_kill}, {"process-signal", process_signal}, {"pending-signal", pending_signal},
-  {"thread-signal", thread_signal}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow}, {"stopped", stopped}, {"seeks", seeks}, {"closes", closes}, {"closes-socket", closes_socket}, {"others", others},
+  {"thread-signal", thread_signal}, {"signal-thread", signal_thread}, {"signal-in-wait", signal_in_wait}, {"fork-exec", fork_exec}, {"fork-twice", fork_twice}, {"fork-together", fork_together}, {"masked-poll", masked_poll}, {"cpu", cpu}, {"limit", limit}, {"grow", grow}, {"stopped", stopped}, {"seeks", seeks}, {"closes", closes}, {"closes-socket", closes_socket}, {"others", others},
   {"waits-closed", waits_closed}, {"writes-closed", writes_closed}, {"waits-handled", waits_handled}, {"moves-cut", moves_cut}, {"notes", notes}, {"numbers", numbers}, {"numbers-of-child", numbers_of_child},
 };
 int main(int argc, char **argv) {

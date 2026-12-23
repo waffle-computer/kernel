@@ -25,6 +25,7 @@ export const THREAD_CASES: Cases = [
   own("process-signal", "handled 1 time, in the second thread\n"),
   own("pending-signal", "handled 0, then 1\n"),
   own("thread-signal | sort", "in the second thread\nread: Interrupted system call\nsent: 0\n"),
+  ["threads signal-thread | (read pid; sleep 0.05; kill -USR1 $pid; read got; echo $got; sleep 0.05; kill -TERM $pid; cat)", "took 10\ntook 15\nboth threads are done\n"],
   own("signal-in-wait", "handled 3\ngot the lock\n"),
   own("fork", "0 wrong children\nthe others went on\n"),
   own("fork-first", "0 wrong children\nthe others went on\n"),

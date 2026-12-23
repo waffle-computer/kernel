@@ -26,6 +26,7 @@ import { type StormPlan, storm } from "./storm.ts"
 import { SuspendableLocks } from "./suspendable-locks.ts"
 import { type ImageData, installImage, loadImage, type ProgramRow, SystemImage } from "./system-image.ts"
 import type { ToWorker } from "./worker.ts"
+import { waitOnPage } from "./page-waits.ts"
 
 export interface SystemOptions extends Sizes {
   /** The name of an OPFS volume. Without one, files are only in memory. */
@@ -108,6 +109,7 @@ const FIRST_PAGES = 33
 /** No start of a Worker, see `W.Birth`. */
 const NO_BIRTH = 0
 
+const copiesOf = ({ companions = [] }: Compiled): number => companions.length
 async function bytesOf(url: string): Promise<Uint8Array> {
   const response = await fetch(url)
   if (!response.ok) throw new Error(`GET ${url}: ${response.status}`)
@@ -285,8 +287,8 @@ export class System {
   }
   private share(compiled: Compiled, from: number): void {
     const at = this.compiled.findIndex(({ id }) => id === compiled.id)
-    // It comes a second time when it has forked, with what others need to go on with a child.
-    if (at >= 0 && (this.compiled[at]!.companion || !compiled.companion)) return
+    // It comes again when it has forked, with what others need to go on with a child.
+    if (at >= 0 && copiesOf(this.compiled[at]!) >= copiesOf(compiled)) return
     this.compiled.splice(at < 0 ? this.compiled.length : at, 1, compiled)
     for (const remote of this.remotes.values()) {
       if (remote.number === from) continue
@@ -340,7 +342,7 @@ export class System {
       this.startMissing()
       this.endResting()
       this.pending.look()
-      const waiting = Atomics.waitAsync(words, G.Demand, now, LOOK_MS)
+      const waiting = waitOnPage(words, G.Demand, now, LOOK_MS)
       // WebKit loses some wake-ups.
       if (waiting.async) await Promise.race([waiting.value, new Promise((resolve) => setTimeout(resolve, LOOK_MS))])
     }

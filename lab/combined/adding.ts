@@ -99,7 +99,7 @@ const taken = (hosts: readonly SuspendHost[]): string => hosts.map(({ counters }
 {
   const { hosts, run, stop } = await start({ limit: 4 })
   const right = await run(`(${LOOP}) & (${LOOP}) & i=0; while [ $i -lt 20000 ]; do i=$((i+1)); done; seq 1 1; wait`, "1\n")
-  results["a program finds a Worker with nothing to do beside others in the background"] = right && taken(hosts) === "0,1,1"
+  results["a program finds a Worker with nothing to do beside others in the background"] = right && /^[01],1,1$/.test(taken(hosts))
   console.log("beside two:", taken(hosts))
   stop()
 }

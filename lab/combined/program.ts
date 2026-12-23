@@ -7,6 +7,7 @@ import type { CombinedCalls } from "./calls.ts"
 import { makeGuestImports } from "./imports.ts"
 import { Doing, NONE } from "./kernel/layout.ts"
 import { Ask, type FirstMemory, RESET, SIZE_CALLS, SizeCall } from "./first-memory.ts"
+import { copiesIn, type ForkMap } from "./fork-stack.ts"
 import type { Task, ThreadEntry } from "./task.ts"
 
 const abi = ContinuationAbi.exports
@@ -41,9 +42,10 @@ export interface Exports {
   readonly __wafflify_copies?: WebAssembly.Table
 }
 
-/** Where a program keeps what a fork needs to know. The copies of its functions come later, as `Program.companion`. */
+/** Where a program keeps what a fork needs to know. The copies of its functions come later, as `Program.companions`. */
 export interface ForkParts {
-  readonly ordinals: readonly number[]
+  /** In how many files those come: all in one, or the ones that forks usually need in the first and all others in the second. */
+  readonly files: number
   /** Slots of the `__wafflify_get_i32` and `__wafflify_set_i32` accessors. */
   readonly stackPointer: number
   readonly started: number
@@ -66,10 +68,15 @@ export class Program {
   module: WebAssembly.Module | undefined
   wanted: readonly GuestImport[] = []
   fork: ForkParts | undefined
-  /** The copies of its functions that a forked process goes on in. Made when it first forks. */
-  companion: WebAssembly.Module | undefined
+  /** The copies of its functions that a forked process goes on in. The first come when it first forks. */
+  companions: readonly WebAssembly.Module[] = []
+  /** The numbers of those that are here. */
+  copies: ReadonlySet<number> = new Set()
+  /** Only for one with more than one file, and how often a stack was looked at because not all copies are here. */
+  forkMap: ForkMap | undefined
+  looks = 0
   makingCompanion = false
-  /** The last try to make the companion failed, and nobody was told yet. */
+  /** The last try to get more copies failed, and nobody was told yet. */
   companionFailed = false
   first: FirstMemory = { pages: 0, from: 0, bytes: new Uint8Array(0), length: 0 }
   /** Whether an instance can run it more than once. */
@@ -88,6 +95,10 @@ export class Program {
   readonly waiting: number[] = []
   /** It asks which descriptors it began with. */
   asksInherited = false
+  /** Whether it has all of its copies. */
+  get isWhole(): boolean {
+    return this.companions.length >= (this.fork?.files ?? 1)
+  }
   /** `id` is its number in the system image, or `NONE` for a file that a user made. */
   constructor(readonly name: string, readonly id: number) {}
 }
@@ -135,9 +146,8 @@ export interface Image {
   readonly main: () => unknown
   /** Processes that wait for the current one to give the instance back, the nearest last. */
   lenders: Snapshot[]
-  forkable: boolean
-  /** Gives the copies that a fork continues in their first state. */
-  resetCopies: (() => void) | undefined
+  /** One for each of the program's `companions` that it has, which gives those copies their first state. */
+  readonly resetCopies: (() => void)[]
   /** Its program was cut off or broke down, so nobody else gets it. */
   spoiled: boolean
   /** Its program has ended, and what it left is still there. */
@@ -156,8 +166,8 @@ export interface Compiled {
   readonly shared: boolean
   readonly long: boolean
   readonly fork: ForkParts | undefined
-  /** Only once a process of it has forked. */
-  readonly companion?: WebAssembly.Module
+  /** Only once a process of it has forked, and it may come again with more. */
+  readonly companions?: readonly WebAssembly.Module[]
 }
 export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
@@ -200,7 +210,7 @@ export function instantiate(program: Program, place: Place, entrance: Entrance |
   const main = entrance ? entrance.start(entry) : entry
   const image: Image = {
     program, place, exports, memory, size: shared?.size ?? exports.__waffle_pages!, number: shared?.number ?? NONE,
-    start: main, main, lenders: [], forkable: false, resetCopies: undefined, spoiled: false, used: false,
+    start: main, main, lenders: [], resetCopies: [], spoiled: false, used: false,
   }
   if (typeof given !== "function") return image
   if (program.long) exports.__waffle_ask!.set(Ask.PAUSE, place.pause())
@@ -215,15 +225,17 @@ function connect(exports: Exports, place: Place, { size, grow }: SharedMemory): 
 /** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. */
 export const fillMemory = ({ exports }: Image): void => direct(() => exports.__waffle_start?.())
 
-/** Fork copies of a program's functions live in a second module, made only when it first forks. */
+/** Fork copies of a program's functions live in modules of their own. This adds those that `image` does not have yet. */
 export function makeForkable(image: Image): void {
-  if (image.forkable) return
-  const { companion, fork } = image.program
+  const { program: { companions }, resetCopies } = image
+  while (resetCopies.length < companions.length) addCopies(image, companions[resetCopies.length]!)
+}
+function addCopies(image: Image, companion: WebAssembly.Module): void {
   const main = image.exports as unknown as Record<string, WebAssembly.ImportValue>
   const own: Record<string, WebAssembly.ImportValue> = {}
   for (const name in main) if (name.startsWith(COMPANION.reserved_export_prefix)) own[name] = main[name]!
   engine.doing(Doing.NewCompanion)
-  const copies = new WebAssembly.Instance(companion!, {
+  const copies = new WebAssembly.Instance(companion, {
     env: { memory: image.memory },
     runtime_proc: image.place.imports.runtime_proc!,
     [COMPANION.main_module]: own,
@@ -234,13 +246,16 @@ export function makeForkable(image: Image): void {
   calls.set(SizeCall.GROW, image.exports.__waffle_grow)
   if (image.exports.__waffle_size_calls) calls.set(SizeCall.WAKE, image.exports.__waffle_size_calls.get(SizeCall.WAKE))
   const table = image.exports.__wafflify_copies!
-  for (const ordinal of fork!.ordinals) table.set(ordinal, copies[`${COMPANION.copy_export_prefix}${ordinal}`])
-  image.resetCopies = copies[RESET] as () => void
-  image.forkable = true
+  for (const copy of copiesIn(companion)) table.set(copy, copies[`${COMPANION.copy_export_prefix}${copy}`])
+  image.resetCopies.push(copies[RESET] as () => void)
 }
 
 /** The size of its memory, in pages. */
 export const sizeOf = ({ place }: Image): number => place.guest.bytes.length / PAGE
+/** The numbers of the program's functions that the kernel calls when a process or a thread starts or goes on. */
+export const rootsOf = ({ exports }: Image): number[] =>
+  [exports._start, exports.wasi_thread_start, exports.__wafflify_rewind_thread].flatMap((root) => (root ? [Number(root.name)] : []))
+
 /** The size of the program that runs in it, in pages. Its memory may be larger. */
 export const pagesOf = ({ size }: Image): number => size.value
 

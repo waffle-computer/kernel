@@ -138,7 +138,7 @@ function collect(): void {
 function putBack({ exports, place: { guest }, program: { first }, resetCopies }: Image): void {
   const all = guest.bytes.length
   const used = exports.__waffle_reset() * PAGE
-  resetCopies?.()
+  for (const reset of resetCopies) reset()
   exports.__waffle_clear(0, first.from)
   guest.bytes.set(first.bytes, first.from)
   exports.__waffle_clear(first.from + first.bytes.length, used)

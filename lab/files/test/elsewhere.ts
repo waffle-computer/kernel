@@ -29,7 +29,7 @@ export function setSource(store: SharedStore, handle: number, hash: Int32Array |
   if (store.w[r + I.MODE]! >>> 16 !== FileType.FILE) throw new Error("not a file")
   return steps.withRoom(ino, () => {
     steps.begin()
-    // Some of the contents before may have come already. `cut` would give back the slot that `putSource` fills in the same change.
+    // Some of the contents before may have come already.
     const errno = hash === undefined ? 0 : steps.shorten(ino, 0)
     if (errno === MORE) return steps.pauseStep()
     if (errno < 0) return steps.abort(errno)
