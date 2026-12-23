@@ -3,7 +3,10 @@
 use crate::files::{self, Wanted};
 use crate::path::{NOT_HERE, SLASH, Who};
 use crate::stat::{Head64, Question, stat};
-use abi::layout::{VERSION, caller, file, file_kind, handle, kernel, kernel_errno as errno, mask_change, proc, signal, store, store_errno};
+use abi::layout::{
+    VERSION, caller, file, file_kind, handle, kernel, kernel_errno as errno, mask_change, proc,
+    signal, store, store_errno,
+};
 use abi::{Answer, Reply};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::area::{Area, LONGEST_PATH};
@@ -35,7 +38,12 @@ impl Caller {
     pub fn of(caller: u32) -> Caller {
         let slot = (caller & caller::SLOT) as i32;
         let thread = process_row(slot);
-        Caller { slot, process: process_row(get(thread + proc::HOME)), thread, worker: caller >> caller::SLOT_BITS }
+        Caller {
+            slot,
+            process: process_row(get(thread + proc::HOME)),
+            thread,
+            worker: caller >> caller::SLOT_BITS,
+        }
     }
     #[inline(always)]
     pub fn area(self) -> Area {
@@ -44,7 +52,11 @@ impl Caller {
     /// The descriptor's word, or 0.
     #[inline(always)]
     pub fn descriptor(self, fd: i32) -> i32 {
-        if fd as u32 >= kernel::MAX_FDS as u32 { 0 } else { get(self.process + proc::FDS + fd as u32 * FD_BYTES) }
+        if fd as u32 >= kernel::MAX_FDS as u32 {
+            0
+        } else {
+            get(self.process + proc::FDS + fd as u32 * FD_BYTES)
+        }
     }
     #[inline(always)]
     pub fn has_threads(self) -> bool {
@@ -57,7 +69,11 @@ impl Caller {
         if directory != AT_CWD && self.has_threads() {
             return NOT_HERE;
         }
-        let number = if directory == AT_CWD { get(self.process + proc::CWD) } else { self.descriptor(directory) & kernel::FD_FILE };
+        let number = if directory == AT_CWD {
+            get(self.process + proc::CWD)
+        } else {
+            self.descriptor(directory) & kernel::FD_FILE
+        };
         if number == 0 {
             return -errno::BADF;
         }
@@ -67,7 +83,11 @@ impl Caller {
         }
         let ino = get(handle_row(get(row + file::OBJECT)) + handle::INODE);
         // In `/proc`.
-        if ino >= store::COMPUTED { NOT_HERE } else { ino }
+        if ino >= store::COMPUTED {
+            NOT_HERE
+        } else {
+            ino
+        }
     }
 }
 #[inline(always)]
@@ -112,30 +132,75 @@ fn question(me: Caller, directory: i32, follow: bool, bytes: u32, path: Head64) 
     } else {
         me.start(directory)
     };
-    Question { area: me.area(), who: Who::of(me.process), start, bytes, follow, path: path.cut(bytes) }
+    Question {
+        area: me.area(),
+        who: Who::of(me.process),
+        start,
+        bytes,
+        follow,
+        path: path.cut(bytes),
+    }
 }
 
 /// Where the fields are, or a negative answer.
 #[unsafe(no_mangle)]
-pub extern "C" fn stat_into(caller: u32, directory: i32, follow: i32, bytes: u32, a: v128, b: v128, c: v128, d: v128) -> i32 {
-    let asked = question(Caller::of(caller), directory, follow != 0, bytes, Head64(a, b, c, d));
-    if asked.start < 0 { asked.start } else { stat(asked) }
+pub extern "C" fn stat_into(
+    caller: u32,
+    directory: i32,
+    follow: i32,
+    bytes: u32,
+    a: v128,
+    b: v128,
+    c: v128,
+    d: v128,
+) -> i32 {
+    let asked = question(
+        Caller::of(caller),
+        directory,
+        follow != 0,
+        bytes,
+        Head64(a, b, c, d),
+    );
+    if asked.start < 0 {
+        asked.start
+    } else {
+        stat(asked)
+    }
 }
 
 /// `how` has the access in its lowest two bits, then whether to follow links, then from bit 8 on the flags of the descriptor.
 #[unsafe(no_mangle)]
-pub extern "C" fn open(caller: u32, directory: i32, flags: i32, how: i32, mode: i32, bytes: u32, a: v128, b: v128, c: v128, d: v128) -> Answer {
+pub extern "C" fn open(
+    caller: u32,
+    directory: i32,
+    flags: i32,
+    how: i32,
+    mode: i32,
+    bytes: u32,
+    a: v128,
+    b: v128,
+    c: v128,
+    d: v128,
+) -> Answer {
     let me = Caller::of(caller);
     let asked = question(me, directory, how & FOLLOW != 0, bytes, Head64(a, b, c, d));
     if asked.start < 0 {
         return Answer(asked.start);
     }
-    Answer(files::open(me, asked, Wanted { flags, access: how & ACCESS, fd_flags: how >> FD_FLAGS_SHIFT, mode }))
+    Answer(files::open(
+        me,
+        asked,
+        Wanted {
+            flags,
+            access: how & ACCESS,
+            fd_flags: how >> FD_FLAGS_SHIFT,
+            mode,
+        },
+    ))
 }
 const ACCESS: i32 = 3;
 const FOLLOW: i32 = 4;
 const FD_FLAGS_SHIFT: i32 = 8;
-
 
 #[unsafe(no_mangle)]
 pub extern "C" fn close(caller: u32, fd: i32) -> Answer {
@@ -143,7 +208,13 @@ pub extern "C" fn close(caller: u32, fd: i32) -> Answer {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn dup(caller: u32, fd: i32, target: i32, exact: i32, cloexec: i32) -> Answer {
-    Answer(files::dup(Caller::of(caller), fd, target, exact != 0, cloexec != 0))
+    Answer(files::dup(
+        Caller::of(caller),
+        fd,
+        target,
+        exact != 0,
+        cloexec != 0,
+    ))
 }
 
 // The signal mask
@@ -185,7 +256,8 @@ pub extern "C" fn mask(caller: u32, change: i32, bits: i32) -> Reply {
 /// Whether something is there that this mask does not hold back, for the thread or for its process.
 #[inline(always)]
 pub fn uncovers(me: Caller, mask: i32) -> bool {
-    has_to_stop(me) || (load(me.thread + proc::PENDING) | load(me.process + proc::SHARED)) & !mask != 0
+    has_to_stop(me)
+        || (load(me.thread + proc::PENDING) | load(me.process + proc::SHARED)) & !mask != 0
 }
 /// The same with the mask that it has: a handler comes before the call.
 #[inline(always)]

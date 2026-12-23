@@ -1,6 +1,6 @@
 /** Runs one of the tests of `hard.ts` in a process, see there. */
 import { between } from "./between.ts"
-import { coreFile } from "../../packages/waffle/tests/kernel/built-core.ts"
+import { coreFile } from "./files.ts"
 import { stopClock } from "../combined/core/world.ts"
 import { noted } from "./noted.ts"
 import { stopped } from "./stopped.ts"

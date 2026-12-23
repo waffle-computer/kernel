@@ -2,7 +2,7 @@
  * Whether the calls in `core/` do what they must, and leave whole tables wherever their Worker ends. In a process:
  * `bun lab/combined/core/contract.ts [PART...]`, in an engine: `bun lab/combined/core/contract-browser.ts ENGINE`.
  */
-import { coreFile } from "../../../packages/waffle/tests/kernel/built-core.ts"
+import { coreFile } from "../../core-rust/files.ts"
 import { chooseCore } from "../../core-rust/version.ts"
 import { PARTS, runPart, show } from "./parts.ts"
 

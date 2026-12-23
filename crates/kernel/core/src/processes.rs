@@ -2,7 +2,9 @@
 use crate::calls::{Caller, FD_BYTES};
 use crate::signals::proc_high;
 use abi::Answer;
-use abi::layout::{command, file, global, kept_rows, kernel, kernel_errno as errno, over, proc, state, terminal};
+use abi::layout::{
+    command, file, global, kept_rows, kernel, kernel_errno as errno, over, proc, state, terminal,
+};
 use ground::at;
 use ground::lock::{Held, Locked};
 use ground::rows::*;
@@ -39,7 +41,10 @@ fn make_child(me: Locked, caller: Caller, now: f64) -> i32 {
     let row = process_row(slot);
     let pid = new_pid(me);
     clear(row + WORD, row + proc::WAKE);
-    clear(row + proc::WAKE + WORD, row + proc::FDS + get(row + proc::FD_HIGH) as u32 * FD_BYTES);
+    clear(
+        row + proc::WAKE + WORD,
+        row + proc::FDS + get(row + proc::FD_HIGH) as u32 * FD_BYTES,
+    );
     put(row + proc::PID, pid);
     put(row + proc::PARENT, parent);
     put(row + proc::GROUP, get(from + proc::GROUP));
@@ -103,7 +108,11 @@ fn is_at_limit() -> bool {
         return true;
     }
     let limit = get(global::PROCESS_LIMIT);
-    limit != 0 && (0..proc_high()).filter(|&slot| is_program(process_row(slot))).count() as i32 >= limit
+    limit != 0
+        && (0..proc_high())
+            .filter(|&slot| is_program(process_row(slot)))
+            .count() as i32
+            >= limit
 }
 fn is_program(row: At) -> bool {
     let state = get(row + proc::STATE);
@@ -127,7 +136,11 @@ fn new_pid(me: Locked) -> i32 {
 }
 #[inline(always)]
 fn after(pid: i32) -> i32 {
-    if pid == kernel::LAST_PID { kernel::FIRST_PID } else { pid + 1 }
+    if pid == kernel::LAST_PID {
+        kernel::FIRST_PID
+    } else {
+        pid + 1
+    }
 }
 #[inline(never)]
 fn is_pid_taken(pid: i32) -> bool {
@@ -135,12 +148,17 @@ fn is_pid_taken(pid: i32) -> bool {
 }
 fn has_number(row: At, pid: i32) -> bool {
     // The leader of a session that lost its terminal still ends the group that was in its foreground.
-    let is_kept = get(row + proc::PID) == pid || get(row + proc::GROUP) == pid || get(row + proc::SESSION) == pid || get(row + proc::TERMINAL) == -pid;
+    let is_kept = get(row + proc::PID) == pid
+        || get(row + proc::GROUP) == pid
+        || get(row + proc::SESSION) == pid
+        || get(row + proc::TERMINAL) == -pid;
     is_kept && get(row + proc::STATE) != state::FREE
 }
 /// A terminal keeps the group in its foreground also when all of that group have ended, until its session names another.
 fn is_in_foreground(group: i32) -> bool {
-    (0..kernel::MAX_TERMINALS).map(terminal_row).any(|row| get(row + terminal::STATE) != 0 && get(row + terminal::FOREGROUND) == group)
+    (0..kernel::MAX_TERMINALS)
+        .map(terminal_row)
+        .any(|row| get(row + terminal::STATE) != 0 && get(row + terminal::FOREGROUND) == group)
 }
 
 /// What `/proc` tells about it: a new process runs what its parent does, until `exec`. Readers take no lock, and the
@@ -153,6 +171,10 @@ fn be_born(parent: i32, slot: i32, now: f64) {
     put_float(row + command::STARTED, now);
     let text = (get(from + command::PATH_BYTES) + get(from + command::ARGUMENT_BYTES)) as u32;
     let used = command::TEXT + text.next_multiple_of(WORD);
-    carry(from + command::NAME, row + command::NAME, used - command::NAME);
+    carry(
+        from + command::NAME,
+        row + command::NAME,
+        used - command::NAME,
+    );
     add(row + command::SEQ, 1);
 }

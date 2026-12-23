@@ -1,5 +1,5 @@
 /** The page and the Worker as one file each. */
-import { copyCore } from "../../../../packages/waffle/tests/kernel/built-core.ts"
+import { copyCore } from "../../../core-rust/files.ts"
 
 const HERE = import.meta.dir
 export async function buildInto(out: string, target: "browser" | "bun" = "browser", names: readonly string[] = ["page", "worker"]): Promise<void> {

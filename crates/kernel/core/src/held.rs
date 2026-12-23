@@ -19,14 +19,26 @@ pub struct Opened {
 /// What `fd` stands for, or for a later step of a call what it stood for at the first.
 #[inline(always)]
 pub fn opened(me: Caller, fd: i32, how: u32) -> Opened {
-    let kept = if how & step::LATER != 0 { get(me.thread + proc::USES) } else { 0 };
+    let kept = if how & step::LATER != 0 {
+        get(me.thread + proc::USES)
+    } else {
+        0
+    };
     let word = if kept != 0 { kept } else { me.descriptor(fd) };
     let number = (word & kernel::FD_FILE) - 1;
     if number < 0 {
-        return Opened { row: 0, flags: kernel::FILE_PATH_ONLY, number };
+        return Opened {
+            row: 0,
+            flags: kernel::FILE_PATH_ONLY,
+            number,
+        };
     }
     let row = file_row(number);
-    Opened { row, flags: get(row + file::FLAGS), number }
+    Opened {
+        row,
+        flags: get(row + file::FLAGS),
+        number,
+    }
 }
 impl Opened {
     /// The first step of several keeps the file, if there is anybody who could close it.

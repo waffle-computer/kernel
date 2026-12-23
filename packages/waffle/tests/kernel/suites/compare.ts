@@ -1,6 +1,6 @@
 /** The same calls on the TypeScript and on the Rust core. This suite and all that it needs go with the TypeScript core. */
 import { join } from "node:path"
-import { copyCore, coreFile } from "../built-core.ts"
+import { copyCore, coreFile } from "../../../../../lab/core-rust/files.ts"
 import { CASES } from "../compare/cases.ts"
 import type { Compared } from "../compare/compare.ts"
 import { compareBoth } from "../hosts/compare.ts"

@@ -3,10 +3,9 @@
  * the answers between them. In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts [CASE...]`.
  */
 import { Worker } from "node:worker_threads"
-import { Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { Disposition } from "../../../../../lab/combined/kernel/kernel.ts"
-import { coreFile } from "../built-core.ts"
 import { chooseCore } from "../../../../../lab/core-rust/version.ts"
 import { Core } from "../../../kernel/core/core.ts"
 import {
@@ -17,10 +16,12 @@ import {
   I as Pipe,
   PIPE_BASE,
   ProcState,
+  Signal,
   Task,
   THREAD_OVER,
   WOULD_BLOCK,
 } from "../core.ts"
+import { coreFile } from "./files.ts"
 import { answering, broken, OTHER, stopClock, WORKER } from "../world.ts"
 import { BUFFER, type Piece, Program } from "./program.ts"
 

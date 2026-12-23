@@ -95,7 +95,7 @@ function look(scene: Scene, number: number, { memory, tables, at, slot, pid, tur
 }
 
 /** In Bun the modules come from the disk. */
-const bytesOf = async (path: string): Promise<BufferSource> => ("Bun" in globalThis ? (await import("../../../../packages/waffle/tests/kernel/built-core.ts")).coreFile(path) : fromServer(path))
+const bytesOf = async (path: string): Promise<BufferSource> => ("Bun" in globalThis ? (await import("../../../core-rust/files.ts")).coreFile(path) : fromServer(path))
 async function take(data: Order): Promise<void> {
   const scene = SCENES[data.scene]!
   try {

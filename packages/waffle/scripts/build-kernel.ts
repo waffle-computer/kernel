@@ -46,7 +46,7 @@ function inputHash(repository: string): string {
     "packages/waffle/scripts/build-kernel.ts",
     "packages/waffle/scripts/kernel-module.ts",
     "packages/waffle/tooling/kernel-assets.ts",
-  ).sort()
+  ).toSorted()
   const hash = createHash("sha256")
   // Names and digests are framed, so moving bytes between neighbours changes the key.
   for (const file of inputs) {
@@ -108,15 +108,23 @@ function buildForTests(root: string, out: string): void {
   save("plain", "checks.wasm", finishModule("checks.wasm", compile(repository, "checks", []), KERNEL))
   const tool = join(repository, PAUSES)
   execFileSync("cargo", ["build", "--release", "--locked"], { cwd: tool, stdio: "inherit" })
-  // With names, so that a pause can say where it is.
-  const named = join(out, "named.wasm")
-  writeFileSync(named, compile(repository, "core", []))
+  /** With names, so that a pause can say where it is. */
+  const named = (crate: string): string => {
+    const file = join(out, `named-${crate}.wasm`)
+    writeFileSync(file, compile(repository, crate, []))
+    return file
+  }
+  const [core, checks] = [named("core"), named("checks")]
+  const pause = (input: string, build: string, name: string, options: readonly string[]): void => {
+    const made = [input, join(out, build, `${name}.wasm`), join(out, build, `${name}-sites.json`)]
+    execFileSync(join(process.env.CARGO_TARGET_DIR ?? join(tool, MADE), "release/waffle-lab-pauses"), made.concat(options), { stdio: "inherit" })
+  }
   const counting = [["bridge.wasm", ["checked"]], ["bridge-shared.wasm", ["checked", "shared"]]] as const
   const bridges = counting.map(([name, features]) => [name, finishModule(name, compile(repository, "bridge", features), COUNTING)] as const)
   for (const [build, options] of Object.entries(PAUSED)) {
     for (const [name, bytes] of bridges) save(build, name, bytes)
-    const made = [named, join(out, build, "kernel.wasm"), join(out, build, "sites.json")]
-    execFileSync(join(process.env.CARGO_TARGET_DIR ?? join(tool, MADE), "release/waffle-lab-pauses"), made.concat(options), { stdio: "inherit" })
+    pause(core, build, "kernel", options)
+    pause(checks, build, "checks", options)
   }
 }
 
@@ -126,5 +134,5 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   const tests = process.argv.indexOf("--tests")
   if (process.argv.includes("--cache-key")) console.log(`key=kernel-core-v1-${inputHash(resolve(root, "../.."))}`)
   else if (tests > 0) buildForTests(root, resolve(process.argv[tests + 1]!))
-  else buildKernel(root, process.argv.includes("--verify"))
+  else buildKernel(root, process.argv.includes("--verify") || process.env.WAFFLE_KERNEL_PREBUILT === "1")
 }

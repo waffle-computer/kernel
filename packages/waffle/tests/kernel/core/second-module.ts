@@ -1,0 +1,193 @@
+/**
+ * A second module of the kernel on the same tables, `crates/kernel/checks`: it repairs what the first one and TypeScript left
+ * half done, takes the lock from somebody who is gone, and writes a text. In a process: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/second-module.ts`.
+ */
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { repair, STOPS, stopEverywhere } from "../../../../../lab/combined/core/stops.ts"
+import { transparent } from "../../../../../lab/core-rust/sim.ts"
+import { chooseCore, memories } from "../../../../../lab/core-rust/version.ts"
+import { LOCK_WAITERS } from "../../../../../lab/files/src/shared/layout.ts"
+import { AREA } from "../../../kernel/core/area.ts"
+import { Answer, Caller } from "../../../kernel/core/shared-numbers.ts"
+import { addressesOf, areaOf } from "../../../kernel/core/tables.ts"
+import { G, Head, P } from "../core.ts"
+import { coreFile } from "./files.ts"
+import { broken, OTHER, stopClock, WORKER, type World } from "../world.ts"
+
+interface Checks {
+  /** Repairs what the Worker `gone` left, and gives its lock back. How many words it put back, minus the number of a finished change, or `NOT_THEIRS`. */
+  take_over(worker: number, gone: number): number
+  stop_half_way(worker: number, at: number, value: number): void
+  processes(caller: number): bigint
+}
+const WORD_BYTES = 4
+const ANSWER_SHIFT = 32n
+/** The lock is somebody else's by now. */
+const NOT_THEIRS = -(2 ** 31)
+/** Whoever looks after a Worker that is gone. */
+const TAKER = OTHER + 1
+
+stopClock()
+await chooseCore(process.env.LAB_CORE, coreFile)
+const module = await WebAssembly.compile(await coreFile("plain/checks.wasm"))
+/** The same with a pause before each access that others could notice. */
+const paused = await WebAssembly.compile(await coreFile("checked/checks.wasm"))
+const nothing = (): void => {}
+function instanceOf({ kernel: { memory }, at }: World, code: WebAssembly.Module, before = nothing): Checks {
+  const tables = memories.get(memory)!
+  const { exports } = new WebAssembly.Instance(code, {
+    kernel: { memory: tables },
+    at: addressesOf(tables, at),
+    host: { now: () => Date.now(), woken: nothing, notes: nothing },
+    sim: { ...transparent(tables, before) },
+  })
+  return exports as unknown as Checks
+}
+const known = new WeakMap<SharedArrayBuffer, Checks>()
+function checksOf(world: World): Checks {
+  const { memory } = world.kernel
+  const made = known.get(memory)
+  if (made) return made
+  const checks = instanceOf(world, module)
+  known.set(memory, checks)
+  return checks
+}
+
+const wrong: string[] = []
+const equal = (what: string, got: unknown, want: unknown): void => {
+  if (got !== want) wrong.push(`${what}: ${String(got)} instead of ${String(want)}`)
+}
+
+/** Wherever a Worker stops in the middle of a call, this module repairs the tables, and nobody else had to. */
+let [undone, finished] = [0, 0]
+repair.with = (judge) => {
+  const count = checksOf(judge).take_over(OTHER, WORKER)
+  equal("somebody else has the lock", count === NOT_THEIRS, false)
+  if (count > 0) undone++
+  if (count < 0) finished++
+  judge.files.lock.take()
+  equal("words that are left to undo", judge.files.mend(), 0)
+  judge.files.lock.drop()
+}
+const { steps, bad } = stopEverywhere(STOPS)
+wrong.push(...bad)
+if (undone === 0 || finished === 0) wrong.push(`it undid ${undone} changes and finished ${finished}`)
+
+/** It ends with the lock and a change of its own, and TypeScript repairs that. */
+{
+  const h = new Hand(false)
+  const { kernel, words, at } = h.world
+  const before = words[G.Demand]
+  let hasTrapped = false
+  try {
+    checksOf(h.world).stop_half_way(OTHER, G.Demand * WORD_BYTES, 77)
+  } catch (error) {
+    hasTrapped = error instanceof WebAssembly.RuntimeError
+  }
+  equal("a trap", hasTrapped, true)
+  equal("the lock is with", words[at.base + Head.LOCK], OTHER + 1)
+  equal("the word meanwhile", words[G.Demand], 77)
+  h.world.files.lock.takeOver()
+  h.world.files.mend()
+  h.world.files.lock.drop()
+  equal("the word after the repair", words[G.Demand], before)
+  kernel.update(() => {})
+  equal("the tables", broken(h.world).join(), "")
+}
+/** What others may do to the lock of a Worker that is gone, while somebody takes it over. */
+interface Meeting {
+  /** How the Worker ends, with the lock. */
+  leave(h: Hand, demandAt: number): void
+  /** What somebody else does then. */
+  meet(h: Hand): void
+  /** What has to be true if they were in time. */
+  after(h: Hand, answer: number, before: number): void
+}
+const CHANGED = 77
+const demandOf = ({ world }: Hand): number => world.words[G.Demand]!
+const MEETINGS: Readonly<Record<string, Meeting>> = {
+  "one who waited takes the lock from a Worker that was told to stop, and begins a change": {
+    leave({ world: { words, at } }) {
+      words[at.base + Head.RETIRED + WORKER + 1] = 1
+      words[at.base + Head.LOCK] = WORKER + 1
+    },
+    meet({ other: { kernel } }) {
+      kernel.mutex.take()
+      kernel.set(G.Demand, CHANGED)
+    },
+    after(h, answer) {
+      const { kernel } = h.other
+      equal("the answer", answer, NOT_THEIRS)
+      equal("the one who waited has the lock", kernel.mutex.held(), true)
+      equal("its half-made change", demandOf(h), CHANGED)
+      equal("words that it can take back", h.world.words[h.world.at.base + Head.UNDO], 1)
+      if (kernel.mutex.held()) kernel.commit()
+      equal("its change", demandOf(h), CHANGED)
+    },
+  },
+  "one who waits says so in the word of the lock": {
+    leave(h, demandAt) {
+      try {
+        checksOf(h.world).stop_half_way(WORKER, demandAt, CHANGED)
+      } catch (error) {
+        if (!(error instanceof WebAssembly.RuntimeError)) throw error
+      }
+    },
+    meet: ({ world: { words, at } }) => void Atomics.or(words, at.base + Head.LOCK, LOCK_WAITERS),
+    after(h, answer, before) {
+      equal("words put back", answer, 1)
+      equal("the word", demandOf(h), before)
+    },
+  },
+}
+/** Lets them meet right before one access after the other. Answers how often they were in time. */
+function meetEverywhere(name: string, { leave, meet, after }: Meeting): number {
+  let times = 0
+  let isOver = false
+  for (let at = 0; !isOver; at++) {
+    const h = new Hand(false)
+    const { mutex } = h.world.kernel
+    const before = demandOf(h)
+    leave(h, G.Demand * WORD_BYTES)
+    let left = at
+    let hasMet = false
+    const { take_over } = instanceOf(h.world, paused, () => {
+      if (left-- !== 0 || mutex.holder !== WORKER + 1) return
+      meet(h)
+      hasMet = true
+    })
+    const answer = take_over(TAKER, WORKER)
+    isOver = left >= 0
+    if (hasMet) after(h, answer, before)
+    if (hasMet) times++
+    else equal("without them", answer === NOT_THEIRS, false)
+    equal(`${name}, at access ${at}: the lock is with`, mutex.holder, 0)
+    // Its number can be used again, and here it looks at the tables.
+    mutex.admit(WORKER + 1)
+    equal(`${name}, at access ${at}: the tables`, broken(h.world).join(), "")
+  }
+  return times
+}
+const met = Object.entries(MEETINGS).map(([name, meeting]) => meetEverywhere(name, meeting))
+// Before the look at the lock, and between that and the swap.
+for (const times of met) equal("they were in time", times, 2)
+
+/** All processes as lines, from one moment. */
+{
+  const h = new Hand(false)
+  const { kernel, tasks, words, at } = h.world
+  const packed = checksOf(h.world).processes(h.task.slot | (WORKER << Caller.SLOT_BITS))
+  const bytes = Number(BigInt.asUintN(32, packed))
+  equal("the answer", Number(packed >> ANSWER_SHIFT), Answer.DONE)
+  const stage = areaOf(memories.get(kernel.memory)!, at, WORKER).slice(AREA.STAGE, AREA.STAGE + bytes)
+  const parentOf = (slot: number): number => kernel.proc(slot, P.Parent) >>> 0
+  const lines = tasks.map(({ slot, pid }) => `process ${pid} of the parent in row ${parentOf(slot)}\n`)
+  equal("the text", new TextDecoder().decode(stage), lines.join(""))
+  equal("the lock", words[at.base + Head.LOCK], 0)
+}
+console.log(
+  wrong.length === 0
+    ? `ok: stopped ${steps} times, undid ${undone} changes and finished ${finished}, met ${met.join(" and ")} times`
+    : `WRONG\n${wrong.slice(0, 40).join("\n")}`,
+)
+process.exit(wrong.length === 0 ? 0 : 1)

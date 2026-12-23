@@ -2,24 +2,29 @@
 //! kernel, such as `/proc`, can be a module like this one.
 #![no_std]
 
-use abi::{Answer, Reply};
 use abi::layout::{caller, kernel, proc, state};
+use abi::{Answer, Reply};
 use ground::lock::{Held, Locked};
 use ground::rows::*;
 use ground::say;
 use ground::table::*;
 use ground::text::Text;
-use ground::undo;
 
 #[panic_handler]
 fn panic(_: &core::panic::PanicInfo) -> ! {
     core::arch::wasm32::unreachable()
 }
 
-/// Repairs what somebody left half done. The one who calls has the lock.
+/// What `take_over` answers when the lock is somebody else's.
+const NOT_THEIRS: i32 = i32::MIN;
+/// Repairs what the Worker `gone` left half done, and gives its lock back.
 #[unsafe(no_mangle)]
-pub extern "C" fn settle() -> i32 {
-    undo::settle()
+pub extern "C" fn take_over(worker: u32, gone: u32) -> i32 {
+    let Some((held, undone)) = Held::take_over(worker, gone) else {
+        return NOT_THEIRS;
+    };
+    held.finish();
+    undone
 }
 /// Changes a word and stops before it is finished, with the lock taken: what a Worker leaves that is ended there.
 #[unsafe(no_mangle)]

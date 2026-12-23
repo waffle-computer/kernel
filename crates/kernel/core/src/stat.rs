@@ -1,10 +1,10 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
+use crate::path::*;
+use abi::layout::{area, file_system, file_type, head as header, inode, kept, store};
+use core::arch::wasm32::*;
 use ground::area::Area;
 use ground::rows::*;
-use abi::layout::{area, file_system, file_type, head as header, inode, kept, store};
-use crate::path::*;
 use ground::table::*;
-use core::arch::wasm32::*;
 
 const TRIES: u32 = 64;
 const PIECE_BYTES: u32 = 64;
@@ -18,7 +18,12 @@ pub struct Head64(pub v128, pub v128, pub v128, pub v128);
 impl Head64 {
     #[inline(always)]
     pub fn cut(self, bytes: u32) -> Head64 {
-        Head64(kept_bytes(self.0, bytes, 0), kept_bytes(self.1, bytes, 1), kept_bytes(self.2, bytes, 2), kept_bytes(self.3, bytes, 3))
+        Head64(
+            kept_bytes(self.0, bytes, 0),
+            kept_bytes(self.1, bytes, 1),
+            kept_bytes(self.2, bytes, 2),
+            kept_bytes(self.3, bytes, 3),
+        )
     }
     #[inline(always)]
     pub fn put(self, at: At) {
@@ -29,12 +34,23 @@ impl Head64 {
     }
     #[inline(always)]
     pub fn at(at: At) -> Head64 {
-        Head64(get_vector(at), get_vector(at + VECTOR_BYTES), get_vector(at + 2 * VECTOR_BYTES), get_vector(at + 3 * VECTOR_BYTES))
+        Head64(
+            get_vector(at),
+            get_vector(at + VECTOR_BYTES),
+            get_vector(at + 2 * VECTOR_BYTES),
+            get_vector(at + 3 * VECTOR_BYTES),
+        )
     }
     #[inline(always)]
     fn is_at(self, at: At) -> bool {
-        let first = v128_or(v128_xor(get_vector(at), self.0), v128_xor(get_vector(at + VECTOR_BYTES), self.1));
-        let second = v128_or(v128_xor(get_vector(at + 2 * VECTOR_BYTES), self.2), v128_xor(get_vector(at + 3 * VECTOR_BYTES), self.3));
+        let first = v128_or(
+            v128_xor(get_vector(at), self.0),
+            v128_xor(get_vector(at + VECTOR_BYTES), self.1),
+        );
+        let second = v128_or(
+            v128_xor(get_vector(at + 2 * VECTOR_BYTES), self.2),
+            v128_xor(get_vector(at + 3 * VECTOR_BYTES), self.3),
+        );
         !v128_any_true(v128_or(first, second))
     }
     #[inline(always)]
@@ -51,7 +67,8 @@ fn kept_bytes(value: v128, bytes: u32, index: u32) -> v128 {
 }
 #[inline(always)]
 fn fold(value: v128, turn: u32) -> u64 {
-    u64x2_extract_lane::<0>(value).rotate_left(turn) ^ u64x2_extract_lane::<1>(value).rotate_left(turn + 13)
+    u64x2_extract_lane::<0>(value).rotate_left(turn)
+        ^ u64x2_extract_lane::<1>(value).rotate_left(turn + 13)
 }
 
 /// One question about a path. Its first 64 bytes are in registers, and longer ones in the area already.
@@ -68,8 +85,10 @@ impl Question {
     /// Where this Worker remembers the answer, if it does.
     #[inline(always)]
     pub fn entry(self) -> At {
-        let mixed = (self.path.fold() ^ ((self.start as u64) << 32 | self.bytes as u64)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-        self.area.remembered((mixed >> (64 - area::KEPT_BITS)) as u32)
+        let mixed = (self.path.fold() ^ ((self.start as u64) << 32 | self.bytes as u64))
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        self.area
+            .remembered((mixed >> (64 - area::KEPT_BITS)) as u32)
     }
     /// The remembered inode or errno, or 0. It is right as long as `is_current` says so.
     #[inline(always)]
@@ -95,7 +114,11 @@ impl Question {
 /// somebody may search a directory. Both numbers only grow, so their sum stays the same only when both do.
 #[inline(always)]
 fn version(moved: i32, names: i32, ino: i32) -> i32 {
-    if ino > 0 { moved } else { moved.wrapping_add(names) }
+    if ino > 0 {
+        moved
+    } else {
+        moved.wrapping_add(names)
+    }
 }
 /// Plain loads are enough for a yes: what is remembered held together once, and each half held until its own look. So both held
 /// until the first of the two looks, whichever that was. WebKit made atomic loads as cheap as these only in October 2026.
@@ -116,7 +139,14 @@ pub fn stat(question: Question) -> i32 {
             return answer;
         }
     }
-    let Question { area, who, start, bytes, follow, path: _ } = question;
+    let Question {
+        area,
+        who,
+        start,
+        bytes,
+        follow,
+        path: _,
+    } = question;
     for _ in 0..TRIES {
         question.lay_out();
         let answer = stat_by_name(area, who.uid, who.gid, start, bytes, follow, entry);
@@ -161,7 +191,15 @@ fn read_again(fence: At, entry: At, ino: i32) -> i32 {
     (entry + kept::FOUND) as i32
 }
 #[inline(never)]
-fn stat_by_name(area: Area, uid: i32, gid: i32, start: i32, bytes: u32, follow: bool, entry: At) -> i32 {
+fn stat_by_name(
+    area: Area,
+    uid: i32,
+    gid: i32,
+    start: i32,
+    bytes: u32,
+    follow: bool,
+    entry: At,
+) -> i32 {
     let moved = load(head(header::MOVED));
     let names = load(head(header::NAMES));
     if names & 1 != 0 {
@@ -172,12 +210,20 @@ fn stat_by_name(area: Area, uid: i32, gid: i32, start: i32, bytes: u32, follow: 
     let path = Head64::at(at);
     let Walked { ino, ends_in_link } = walk(area, who, start, at, bytes, follow);
     let is_kept = bytes <= PIECE_BYTES && moved & 1 == 0 && ino > TORN;
-    let to = if is_kept { entry + kept::FOUND } else { area.out() };
+    let to = if is_kept {
+        entry + kept::FOUND
+    } else {
+        area.out()
+    };
     if is_kept {
         // What was here is written over.
         put(entry + kept::LENGTH, 0);
     }
-    let before = if ino > 0 { load(inode_row(ino) + inode::SEQ) } else { 0 };
+    let before = if ino > 0 {
+        load(inode_row(ino) + inode::SEQ)
+    } else {
+        0
+    };
     if ino > 0 {
         if is_unusual(ino) {
             return NOT_HERE;
@@ -193,7 +239,14 @@ fn stat_by_name(area: Area, uid: i32, gid: i32, start: i32, bytes: u32, follow: 
     if is_kept {
         put(entry + kept::VERSION, version(moved, names, ino));
         put(entry + kept::START, start);
-        put(entry + kept::HOLDS, if ends_in_link { 1 << follow as i32 } else { HOLDS_EITHER });
+        put(
+            entry + kept::HOLDS,
+            if ends_in_link {
+                1 << follow as i32
+            } else {
+                HOLDS_EITHER
+            },
+        );
         put(entry + kept::INO, ino);
         put(entry + kept::UID, uid);
         put(entry + kept::GID, gid);
@@ -222,7 +275,10 @@ fn read_row(fence: At, out: At, ino: i32, before: i32) -> bool {
         return false;
     }
     put(out, get(row + inode::FILE) & !store::ON_DISK);
-    put(out + 4, mode & SHOWN_MODE | (file_system::FILES + get(row + inode::VOLUME)) << VOLUME_SHIFT);
+    put(
+        out + 4,
+        mode & SHOWN_MODE | (file_system::FILES + get(row + inode::VOLUME)) << VOLUME_SHIFT,
+    );
     put(out + 8, get(row + inode::UID));
     put(out + 12, get(row + inode::GID));
     put(out + 16, get(row + inode::NLINK));

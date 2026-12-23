@@ -4,12 +4,12 @@
 //! any other way calls an import that nobody offers. The compiler leaves that call out where it cannot happen, so it is only in
 //! the module when some path forgets the lock, and then the build refuses the module.
 use crate::area::Area;
+use crate::at;
 use crate::host;
 use crate::layout::{global, head, kernel, proc, store, worker};
 use crate::rows::{head, process_row, worker_row};
 use crate::table::*;
-use crate::undo::{Notes, undo};
-use crate::at;
+use crate::undo::{Notes, settle, undo};
 use core::marker::PhantomData;
 use core::mem::forget;
 
@@ -26,12 +26,31 @@ impl Held {
     /// told to stop. The call answers `Answer::BUSY` then: JavaScript waits, repairs or leaves.
     #[inline(always)]
     pub fn take(worker: u32) -> Option<Held> {
-        if take(worker) { Some(Held { worker }) } else { None }
+        if take(worker) {
+            Some(Held { worker })
+        } else {
+            None
+        }
+    }
+    /// Takes the lock from the Worker `gone`, which is proven stopped, and puts right what it left half done. Also answers what
+    /// `settle` did. Nothing when that Worker doesn't have the lock, or no longer: one that was told to stop may have won it
+    /// once more, and whoever waits may take it from there at any moment. What the list says is theirs then. So the swap comes
+    /// first, and only who wins it gets to the list. There is no other way to `settle`.
+    #[inline(always)]
+    pub fn take_over(worker: u32, gone: u32) -> Option<(Held, i32)> {
+        // Somebody may be asleep on the lock, and this makes sure that they are woken.
+        if !replace(gone as i32 + 1, (worker as i32 + 1) | store::LOCK_WAITERS) {
+            return None;
+        }
+        Some((Held { worker }, settle()))
     }
     /// What functions get that change something while the lock is taken. They cannot give it back.
     #[inline(always)]
     pub fn changes(&self) -> Locked<'_> {
-        Locked { worker: self.worker, held: PhantomData }
+        Locked {
+            worker: self.worker,
+            held: PhantomData,
+        }
     }
     /// The change is done, and what it leaves to do follows.
     #[inline(always)]
@@ -154,7 +173,10 @@ fn wake_now(own: u32, slot: i32) {
         return;
     }
     let there = worker_row(lives);
-    or(there + worker::WOKEN + (slot as u32 >> 5) * WORD, 1 << (slot & 31));
+    or(
+        there + worker::WOKEN + (slot as u32 >> 5) * WORD,
+        1 << (slot & 31),
+    );
     add(there + worker::WAKE, 1);
     notify(there + worker::WAKE, u32::MAX);
 }
@@ -189,17 +211,23 @@ fn spin(owner: i32) -> bool {
 #[cold]
 #[inline(never)]
 fn release_for(owner: i32) {
+    if replace(owner, 0) {
+        notify(head(head::LOCK), 1);
+    }
+}
+/// Puts `word` in place of whatever says that the lock is `owner`'s, unless it is somebody else's by then.
+#[inline(always)]
+fn replace(owner: i32, word: i32) -> bool {
     loop {
         let seen = load(head(head::LOCK));
         if seen & store::LOCK_OWNER != owner {
-            return;
+            return false;
         }
-        // It fails when somebody has just noted in the same word that they wait. The lock is still this Worker's then.
-        if exchange(head(head::LOCK), seen, 0) == seen {
-            break;
+        // It fails when somebody has just noted in the same word that they wait. The lock is still the owner's then.
+        if exchange(head(head::LOCK), seen, word) == seen {
+            return true;
         }
     }
-    notify(head(head::LOCK), 1);
 }
 /// The page leaves a note when it finds the lock taken, and whoever had it looks after giving it back.
 #[inline(always)]

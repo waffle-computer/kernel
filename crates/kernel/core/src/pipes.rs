@@ -4,7 +4,10 @@
 use crate::calls::{Caller, FD_BYTES, is_called};
 use crate::files::{FILE_HINT, fd_limit, free_row};
 use crate::held::{Opened, opened};
-use abi::layout::{access, area, fd_flag, file, file_kind, global, kept_rows, kernel, kernel_errno as errno, pipe, proc, step, store};
+use abi::layout::{
+    access, area, fd_flag, file, file_kind, global, kept_rows, kernel, kernel_errno as errno, pipe,
+    proc, step, store,
+};
 use abi::{Answer, Reply};
 use ground::at;
 use ground::lock::{Held, Locked};
@@ -28,11 +31,16 @@ fn held(row: At) -> i32 {
 #[inline(always)]
 fn ring(number: i32) -> At {
     let block = get(pipe_row(number) + pipe::BLOCK);
-    if block == NONE { small_ring(number) } else { block_at(block) }
+    if block == NONE {
+        small_ring(number)
+    } else {
+        block_at(block)
+    }
 }
 #[inline(always)]
 fn small_ring(number: i32) -> At {
-    at::rings() + (number as u32 & (kernel::MOST_PIPES as u32 - 1)) * kernel::SMALL_PIPE_BYTES as u32
+    at::rings()
+        + (number as u32 & (kernel::MOST_PIPES as u32 - 1)) * kernel::SMALL_PIPE_BYTES as u32
 }
 /// Whether something outside this module wants to hear of a list.
 #[inline(always)]
@@ -73,9 +81,15 @@ pub fn may_wait(me: Caller) -> bool {
 /// The pipe behind an open file that is this end of one, open for this. Anything else is not for here.
 #[inline(always)]
 fn end_of(open: Opened, kind: i32, access: i32) -> Option<i32> {
-    let is_end = get(open.row + file::KIND) == kind && open.flags & kernel::FILE_PATH_ONLY == 0 && open.flags >> kernel::FILE_ACCESS & access != 0;
+    let is_end = get(open.row + file::KIND) == kind
+        && open.flags & kernel::FILE_PATH_ONLY == 0
+        && open.flags >> kernel::FILE_ACCESS & access != 0;
     let number = get(open.row + file::OBJECT);
-    if is_end && !is_watched(pipe_row(number)) { Some(number) } else { None }
+    if is_end && !is_watched(pipe_row(number)) {
+        Some(number)
+    } else {
+        None
+    }
 }
 #[inline(always)]
 fn is_nonblocking(open: Opened) -> bool {
@@ -110,17 +124,28 @@ pub fn read(me: Caller, fd: i32, bytes: u32, how: u32) -> Reply {
 #[inline(always)]
 fn read_locked(locked: Locked, me: Caller, fd: i32, bytes: u32, how: u32) -> Reply {
     let open = opened(me, fd, how);
-    let Some(number) = end_of(open, file_kind::PIPE_READ, access::READ).filter(|_| !is_called(me)) else {
+    let Some(number) = end_of(open, file_kind::PIPE_READ, access::READ).filter(|_| !is_called(me))
+    else {
         return Reply::only(Answer::NOT_HERE);
     };
     let row = pipe_row(number);
     let there = held(row) as u32;
     if there == 0 {
         let is_over = get(row + pipe::WRITERS) == 0 || how & step::LATER != 0;
-        return if is_over { Reply::count(0) } else { wait_or_not(locked, me, open, row + pipe::READ_WAIT) };
+        return if is_over {
+            Reply::count(0)
+        } else {
+            wait_or_not(locked, me, open, row + pipe::READ_WAIT)
+        };
     }
     let count = there.min(bytes).min(area::STAGE_BYTES);
-    carry_ring(number, get(row + pipe::TAIL), count, me.area().stage(), true);
+    carry_ring(
+        number,
+        get(row + pipe::TAIL),
+        count,
+        me.area().stage(),
+        true,
+    );
     open.keep(locked, me, how);
     locked.add(row + pipe::TAIL, count as i32);
     let room = get(row + pipe::BYTES) - there as i32;
@@ -157,7 +182,9 @@ pub extern "C" fn write(caller: u32, fd: i32, bytes: u32, how: u32) -> Reply {
 #[inline(always)]
 fn write_locked(locked: Locked, me: Caller, fd: i32, bytes: u32, how: u32) -> Reply {
     let open = opened(me, fd, how);
-    let Some(number) = end_of(open, file_kind::PIPE_WRITE, access::WRITE).filter(|_| !is_called(me)) else {
+    let Some(number) =
+        end_of(open, file_kind::PIPE_WRITE, access::WRITE).filter(|_| !is_called(me))
+    else {
         return Reply::only(Answer::NOT_HERE);
     };
     let row = pipe_row(number);
@@ -178,7 +205,13 @@ fn write_locked(locked: Locked, me: Caller, fd: i32, bytes: u32, how: u32) -> Re
         return reply;
     }
     let count = room.min(bytes);
-    carry_ring(number, get(row + pipe::HEAD), count, me.area().stage(), false);
+    carry_ring(
+        number,
+        get(row + pipe::HEAD),
+        count,
+        me.area().stage(),
+        false,
+    );
     open.keep(locked, me, how);
     locked.add(row + pipe::HEAD, count as i32);
     wake_waiters(locked, row + pipe::READ_WAIT);
@@ -202,7 +235,11 @@ fn grow(me: Locked, number: i32) {
     if get(row + pipe::BLOCK) != NONE || !has_spare_block(me) {
         return;
     }
-    let block = allocate(me, PIPE_TAG + number, at::blocks() as i32 - kept_rows::BLOCKS);
+    let block = allocate(
+        me,
+        PIPE_TAG + number,
+        at::blocks() as i32 - kept_rows::BLOCKS,
+    );
     if block == NONE {
         return;
     }
@@ -212,8 +249,14 @@ fn grow(me: Locked, number: i32) {
     let mut position = get(row + pipe::TAIL);
     while position != head {
         let in_small = position & (kernel::SMALL_PIPE_BYTES - 1);
-        let count = head.wrapping_sub(position).min(kernel::SMALL_PIPE_BYTES - in_small);
-        carry(from + in_small as u32, to + (position & (kernel::BLOCK_BYTES - 1)) as u32, count as u32);
+        let count = head
+            .wrapping_sub(position)
+            .min(kernel::SMALL_PIPE_BYTES - in_small);
+        carry(
+            from + in_small as u32,
+            to + (position & (kernel::BLOCK_BYTES - 1)) as u32,
+            count as u32,
+        );
         position = position.wrapping_add(count);
     }
     me.set(row + pipe::BLOCK, block);
@@ -231,7 +274,11 @@ fn has_spare_block(me: Locked) -> bool {
 /// One block below `end`, or `NONE`.
 fn allocate(me: Locked, tag: i32, end: i32) -> i32 {
     let first = free_block(end);
-    let block = if first == NONE && take_back(me) { free_block(end) } else { first };
+    let block = if first == NONE && take_back(me) {
+        free_block(end)
+    } else {
+        first
+    };
     if block != NONE {
         me.set(block_row(block), tag);
         me.add(global::BLOCKS, 1);
@@ -239,7 +286,9 @@ fn allocate(me: Locked, tag: i32, end: i32) -> i32 {
     block
 }
 fn free_block(end: i32) -> i32 {
-    (0..end).find(|&block| get(block_row(block)) == 0).unwrap_or(NONE)
+    (0..end)
+        .find(|&block| get(block_row(block)) == 0)
+        .unwrap_or(NONE)
 }
 fn free(me: Locked, block: i32) {
     me.set(block_row(block), 0);
@@ -271,7 +320,15 @@ pub extern "C" fn pipe(caller: u32, flags: i32) -> Answer {
     let Some(held) = Held::take(me.worker) else {
         return Answer::BUSY;
     };
-    let answer = make(held.changes(), me, if flags & CLOSES_WITH_EXEC != 0 { kernel::FD_CLOEXEC } else { 0 });
+    let answer = make(
+        held.changes(),
+        me,
+        if flags & CLOSES_WITH_EXEC != 0 {
+            kernel::FD_CLOEXEC
+        } else {
+            0
+        },
+    );
     if answer < 0 {
         held.give_up();
     } else {
@@ -300,14 +357,30 @@ fn make(me: Locked, caller: Caller, flags: i32) -> i32 {
         return -errno::NFILE;
     }
     let first = bind(me, caller, reads, flags);
-    let second = if first < 0 { first } else { bind(me, caller, writes, flags) };
-    if second < 0 { second } else { first | second << 16 }
+    let second = if first < 0 {
+        first
+    } else {
+        bind(me, caller, writes, flags)
+    };
+    if second < 0 {
+        second
+    } else {
+        first | second << 16
+    }
 }
 #[inline(always)]
 fn free_pipe(me: Caller) -> i32 {
-    let end = at::pipes() as i32 - if get(me.process + proc::IS_PAGE) == 0 { kept_rows::PIPES } else { 0 };
+    let end = at::pipes() as i32
+        - if get(me.process + proc::IS_PAGE) == 0 {
+            kept_rows::PIPES
+        } else {
+            0
+        };
     let hint = get(global::PIPE_HINT);
-    (0..end).map(|i| (hint + i) % end).find(|&number| get(pipe_row(number) + pipe::STATE) == 0).unwrap_or(NONE)
+    (0..end)
+        .map(|i| (hint + i) % end)
+        .find(|&number| get(pipe_row(number) + pipe::STATE) == 0)
+        .unwrap_or(NONE)
 }
 #[inline(always)]
 fn new_file(me: Locked, caller: Caller, kind: i32, object: i32, access: i32) -> i32 {
@@ -348,12 +421,24 @@ pub fn can_close(number: i32) -> bool {
 pub fn close_end(me: Locked, number: i32, kind: i32) {
     let row = pipe_row(number);
     let is_read = kind == file_kind::PIPE_READ;
-    let end = row + if is_read { pipe::READERS } else { pipe::WRITERS };
+    let end = row
+        + if is_read {
+            pipe::READERS
+        } else {
+            pipe::WRITERS
+        };
     me.add(end, -1);
     if get(end) > 0 {
         return;
     }
-    wake_waiters(me, row + if is_read { pipe::WRITE_WAIT } else { pipe::READ_WAIT });
+    wake_waiters(
+        me,
+        row + if is_read {
+            pipe::WRITE_WAIT
+        } else {
+            pipe::READ_WAIT
+        },
+    );
     if get(row + pipe::READERS) + get(row + pipe::WRITERS) > 0 {
         return;
     }

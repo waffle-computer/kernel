@@ -142,13 +142,14 @@
         "files": [
           "packages/waffle/kernel/core.ts",
           "packages/waffle/kernel/core-install.ts",
+          "packages/waffle/kernel/core/*.ts",
           "packages/waffle/tests/kernel/core.ts"
         ],
         "rules": { "no-restricted-imports": "off" }
       },
       // The pages and cases of the kernel's older suites stay under lab/ until its core has moved.
       {
-        "files": ["packages/waffle/tests/kernel/{hosts,runner,suites}/**/*.ts"],
+        "files": ["packages/waffle/tests/kernel/{core,hosts,runner,suites}/**/*.ts"],
         "rules": { "no-restricted-imports": "off" }
       },
       {

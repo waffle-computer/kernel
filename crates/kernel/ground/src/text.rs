@@ -31,7 +31,12 @@ impl Text {
     fn room(self, bytes: u32) -> At {
         let end = self.bytes();
         put(self.0.text_end(), (end + bytes) as i32);
-        self.0.stage() + if end + bytes <= STAGE_BYTES { end } else { STAGE_BYTES }
+        self.0.stage()
+            + if end + bytes <= STAGE_BYTES {
+                end
+            } else {
+                STAGE_BYTES
+            }
     }
     /// The first bytes of a number.
     #[inline(never)]
@@ -84,7 +89,11 @@ pub const fn pack(text: &[u8], index: usize) -> u64 {
 /// How many bytes `pack` finds there.
 pub const fn count(text: &[u8], index: usize) -> u32 {
     let left = text.len().saturating_sub(index);
-    if left < WORD as usize { left as u32 } else { WORD }
+    if left < WORD as usize {
+        left as u32
+    } else {
+        WORD
+    }
 }
 /// Writes a literal of up to 64 bytes.
 #[macro_export]

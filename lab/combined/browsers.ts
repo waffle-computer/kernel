@@ -7,7 +7,7 @@ import { CHECKED, noteMisuse } from "../files/checked.ts"
 import { ENGINES, type Engine, type LaunchOptions, PLAYWRIGHT, settingsOf, WHOLE_CHROMIUM } from "../home/browsers.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import { ADDED_GUESTS, BUN_SOURCE, GUESTS, PROGRAMS, SCRATCH, WAFFLIFY } from "./places.ts"
-import { CORE_FILES, copyCore } from "../../packages/waffle/tests/kernel/built-core.ts"
+import { CORE_FILES, copyCore } from "../core-rust/files.ts"
 
 const HERE = import.meta.dir
 const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" }

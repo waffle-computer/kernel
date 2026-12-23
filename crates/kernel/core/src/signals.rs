@@ -10,11 +10,21 @@ const NONE: i32 = kernel::NONE;
 pub const fn bit_of(signal: i32) -> i32 {
     1 << signal
 }
-const STOPS: i32 = bit_of(signal::STOP) | bit_of(signal::TSTP) | bit_of(signal::TTIN) | bit_of(signal::TTOU);
+const STOPS: i32 =
+    bit_of(signal::STOP) | bit_of(signal::TSTP) | bit_of(signal::TTIN) | bit_of(signal::TTOU);
 /// Signals without effect unless handled.
-const DISCARDED: i32 = bit_of(signal::CHLD) | bit_of(signal::CONT) | bit_of(signal::URG) | bit_of(signal::WINCH) | bit_of(signal::CANCEL);
+const DISCARDED: i32 = bit_of(signal::CHLD)
+    | bit_of(signal::CONT)
+    | bit_of(signal::URG)
+    | bit_of(signal::WINCH)
+    | bit_of(signal::CANCEL);
 /// Mistakes of the program itself.
-const FAULTS: i32 = bit_of(signal::ILL) | bit_of(signal::TRAP) | bit_of(signal::BUS) | bit_of(signal::FPE) | bit_of(signal::SEGV) | bit_of(signal::SYS);
+const FAULTS: i32 = bit_of(signal::ILL)
+    | bit_of(signal::TRAP)
+    | bit_of(signal::BUS)
+    | bit_of(signal::FPE)
+    | bit_of(signal::SEGV)
+    | bit_of(signal::SYS);
 /// Of several signals that would end a process, the one it takes first, as on Linux.
 fn taken_first(mask: i32) -> i32 {
     let kill = mask & bit_of(signal::KILL);
@@ -60,7 +70,16 @@ pub fn send(me: Locked, home: i32, signal: i32) {
         slot = next_thread(slot);
     }
     let is_alone = get(row + proc::THREADS) == 0 && get(row + proc::FIRST_LEFT) == 0;
-    send_to(me, taker, signal, row + if is_alone { proc::PENDING } else { proc::SHARED });
+    send_to(
+        me,
+        taker,
+        signal,
+        row + if is_alone {
+            proc::PENDING
+        } else {
+            proc::SHARED
+        },
+    );
 }
 /// Going on takes back what would stop a process, and the other way round. Going on works even if the signal is blocked.
 fn replaces(me: Locked, home: i32, signal: i32) {
@@ -146,7 +165,8 @@ fn kill(me: Locked, home: i32, signal: i32) {
     }
 }
 pub fn comes_first(row: At, first: i32, signal: i32) -> bool {
-    signal == signal::KILL || get(row + proc::STOPPED) != 0 && taken_first(bit_of(first) | bit_of(signal)) == signal
+    signal == signal::KILL
+        || get(row + proc::STOPPED) != 0 && taken_first(bit_of(first) | bit_of(signal)) == signal
 }
 /// A pending signal may now be fatal.
 fn settle(me: Locked, row: At) {
@@ -183,7 +203,8 @@ fn stop(me: Locked, home: i32, signal: i32) {
         return;
     }
     // Nobody could continue it, so only SIGSTOP itself does it.
-    if signal != signal::STOP && is_orphaned(get(row + proc::GROUP), get(row + proc::SESSION), NONE) {
+    if signal != signal::STOP && is_orphaned(get(row + proc::GROUP), get(row + proc::SESSION), NONE)
+    {
         return;
     }
     me.set(row + proc::STOPPED, signal);
@@ -222,7 +243,14 @@ fn tell_parent(me: Locked, row: At, news: i32, signal: i32) {
         return;
     }
     me.set(to + proc::CHILD_PID, get(row + proc::PID));
-    me.set(to + proc::CHILD_STATUS, if news == news::STOPPED { stopped_by(signal) } else { child_status::CONTINUED });
+    me.set(
+        to + proc::CHILD_STATUS,
+        if news == news::STOPPED {
+            stopped_by(signal)
+        } else {
+            child_status::CONTINUED
+        },
+    );
     send(me, parent, signal::CHLD);
 }
 /// The status of a child that this signal has stopped.
@@ -259,7 +287,9 @@ fn is_looked_after(slot: i32, group: i32, session: i32, without: i32) -> bool {
     get(above + proc::SESSION) == session && get(above + proc::GROUP) != group
 }
 fn has_stopped(group: i32) -> bool {
-    (0..proc_high()).map(|slot| process_row(slot)).any(|row| get(row + proc::GROUP) == group && get(row + proc::STOPPED) != 0)
+    (0..proc_high())
+        .map(|slot| process_row(slot))
+        .any(|row| get(row + proc::GROUP) == group && get(row + proc::STOPPED) != 0)
 }
 /// `slot` ends. Groups that it looked after, or that it was the last link of, may hold stopped processes that nobody would
 /// continue. A group that comes twice has nobody stopped the second time.
@@ -277,7 +307,11 @@ pub fn leave_groups(me: Locked, slot: i32) {
     }
     for child in 0..proc_high() {
         let at = process_row(child);
-        if is_alive(at) && get(at + proc::PARENT) == slot && get(at + proc::SESSION) == session && get(at + proc::GROUP) != own {
+        if is_alive(at)
+            && get(at + proc::PARENT) == slot
+            && get(at + proc::SESSION) == session
+            && get(at + proc::GROUP) != own
+        {
             let_go(me, get(at + proc::GROUP), session, slot);
         }
     }

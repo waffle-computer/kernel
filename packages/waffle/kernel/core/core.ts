@@ -36,11 +36,18 @@ export class Beside {
     this.current.value = this.core.caller(slot)
   }
 }
-/** Only what the part beside programs offers is put in place of an import, by the module that programs get it from. */
-const CALLS: Readonly<Record<string, readonly string[]>> = {
-  wasi_snapshot_preview1: ["path_open", "fd_close", "fd_read", "fd_write"],
-  runtime_fs: ["path_open_mode", "path_filestat_ext"],
-  runtime_proc: ["dup", "fd_dup", "signal_mask", "pipe2", "waitid"],
+/** A call that the part beside programs offers. It exports it as `MODULE.NAME`, by the names of the import that it stands in for. */
+interface Offered {
+  readonly whole: string
+  readonly module: string
+  readonly name: string
+}
+function offeredBy(bridge: WebAssembly.Module): readonly Offered[] {
+  const functions = WebAssembly.Module.exports(bridge).filter(({ kind }) => kind === "function")
+  return functions.map(({ name: whole }) => {
+    const dot = whole.indexOf(".")
+    return { whole, module: whole.slice(0, dot), name: whole.slice(dot + 1) }
+  })
 }
 const missing = (): never => {
   throw new Error("the program does not import this")
@@ -71,12 +78,14 @@ export class RustCore {
   /** What the module offers. Programs reach only what the part beside them passes on. */
   readonly kernel: WebAssembly.Exports
   readonly worker: number
+  private readonly offered: readonly Offered[]
   /** Where this Worker's calls put bytes on their way between a program and the tables. */
   private readonly stage: Uint8Array
   /** `sim` is what the build for tests imports too. */
   constructor(private readonly modules: CoreModules, public around: Around, sim: Imports = {}) {
     const { at, worker } = around
     this.worker = worker
+    this.offered = offeredBy(modules.bridge)
     // An earlier Worker with this number may have been ended while it wrote down a path.
     const area = areaOf(modules.tables, at, worker).fill(0)
     this.stage = area.subarray(AREA.STAGE, AREA.STAGE + AREA.STAGE_BYTES)
@@ -148,9 +157,8 @@ export class RustCore {
    */
   beside(memory: WebAssembly.Memory, imports: WebAssembly.Imports, budget: WebAssembly.Global, waits: Waits): Beside {
     const own = imports as Imports
-    const wanted = Object.entries(CALLS).flatMap(([module, names]) => names.map((name) => ({ from: own[module], name })))
-    const slow: Record<string, WebAssembly.ImportValue> = {}
-    for (const { from, name } of wanted) slow[name] = from?.[name] ?? missing
+    const wanted = this.offered.map(({ whole, module, name }) => ({ whole, from: own[module], name }))
+    const slow = Object.fromEntries(wanted.map(({ whole, from, name }) => [whole, from?.[name] ?? missing]))
     const isShared = memory.buffer instanceof SharedArrayBuffer
     const { exports } = new WebAssembly.Instance(isShared ? this.modules.sharedBridge : this.modules.bridge, {
       program: { memory },
@@ -161,7 +169,7 @@ export class RustCore {
       turns: { budget },
       ...this.test(memory),
     })
-    for (const { from, name } of wanted) if (from?.[name]) from[name] = exports[name]!
+    for (const { whole, from, name } of wanted) if (from?.[name]) from[name] = exports[whole]!
     const { current } = exports as unknown as BridgeExports
     return new Beside(current, this)
   }

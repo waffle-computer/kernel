@@ -1,6 +1,6 @@
 /** What the build with pauses calls. `pauses/` puts these calls into the finished module; a page loads it without them. */
 
-/** Every address is a byte offset into the shared memory. `site` is an index into `out/checked/sites.json`. */
+/** Every address is a byte offset into the shared memory. `site` is an index into `out/checked/kernel-sites.json`. */
 export interface Sim {
   /** Before a store, an atomic access or a fence, and before a plain load in the build `loads`. */
   pause(site: number, address: number): void

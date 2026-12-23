@@ -98,7 +98,9 @@ pub fn notify(at: At, count: u32) {
 /// Zero everything between two places.
 #[inline(always)]
 pub fn clear(from: At, to: At) {
-    unsafe { core::arch::asm!("local.get {}", "i32.const 0", "local.get {}", "memory.fill 0", in(local) from, in(local) to - from, options(nostack)) };
+    unsafe {
+        core::arch::asm!("local.get {}", "i32.const 0", "local.get {}", "memory.fill 0", in(local) from, in(local) to - from, options(nostack))
+    };
 }
 /// Zero bytes.
 #[inline(always)]
@@ -108,5 +110,7 @@ pub fn clear_bytes(at: At, bytes: u32) {
 /// Copy bytes to a place that does not overlap. Not moved past any other access, as a copy that the compiler sees could be.
 #[inline(always)]
 pub fn carry(from: At, to: At, bytes: u32) {
-    unsafe { core::arch::asm!("local.get {}", "local.get {}", "local.get {}", "memory.copy 0, 0", in(local) to, in(local) from, in(local) bytes, options(nostack)) };
+    unsafe {
+        core::arch::asm!("local.get {}", "local.get {}", "local.get {}", "memory.copy 0, 0", in(local) to, in(local) from, in(local) bytes, options(nostack))
+    };
 }
