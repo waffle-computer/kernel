@@ -33,14 +33,19 @@ export class Direct {
   }
   /** From now on these calls come here first. */
   putBefore(calls: CombinedCalls): void {
-    const { kernel } = this
-    const [read, write, wait, pipe] = [calls.read.bind(calls), calls.write.bind(calls), kernel.wait.bind(kernel), calls.pipe.bind(calls)]
+    const [read, write, pipe] = [calls.read.bind(calls), calls.write.bind(calls), calls.pipe.bind(calls)]
     calls.read = (p, fd, into) => this.read(p.slot, fd, into) ?? read(p, fd, into)
     calls.write = (p, fd, from, goesOn) => {
       const answer = this.write(p.slot, fd, from)
       return answer === -Errno.PIPE ? calls.brokenPipe(p) : answer ?? write(p, fd, from, goesOn)
     }
     calls.pipe = (p, flags) => this.pipe(p.slot, flags) ?? pipe(p, flags)
+    this.waitFirst()
+  }
+  /** Only the one that a kernel without files has too. */
+  waitFirst(): void {
+    const { kernel } = this
+    const wait = kernel.wait.bind(kernel)
     kernel.wait = (slot, which, id, hang, out, keep = false, events = 1) => this.wait(slot, which, id, (hang ? 0 : How.NoWait) | (keep ? How.Keep : 0) | (events << EVENTS_SHIFT), out) ?? wait(slot, which, id, hang, out, keep, events)
   }
   /** Undefined when TypeScript has to do it. */
