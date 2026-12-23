@@ -399,6 +399,14 @@ const cases: readonly Case[] = sent.concat([
     script: "pipe-threads reading",
     out: lines("the read that waited: first", "the next one: second"),
   },
+  {
+    name: "a program that a second thread starts goes on with the time of that thread",
+    script: "exec-time",
+    out: lines(
+      "the time of the thread is there: 1, and none of the first one: 1",
+      "the process has both: 1",
+    ),
+  },
   // Waits
   {
     name: "a wait without time lets a signal in",
