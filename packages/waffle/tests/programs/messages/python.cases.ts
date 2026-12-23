@@ -25,7 +25,7 @@ const cases: readonly ScriptCase[] = [
       "numeric: ('192.0.2.1', 80)",
       "services: 80 domain",
     ),
-    fails: { new: "there are no /etc/hosts and /etc/services yet" },
+    fails: { new: "there is no /etc/services yet, and in Bun no /etc/hosts either" },
   },
   {
     name: "Python's UDP in both families",
