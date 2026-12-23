@@ -247,6 +247,23 @@ test("a tab that only reads flushes once, also when the last commits of a full v
   expect([put(next.store, "/new", 1, 1), next.store.sync()]).toEqual([0, 0])
 })
 
+test("after a flush that failed on a full volume, nothing more is written, and programs hear of an error and not of a full disk", () => {
+  for (let which = 1; which <= 12; which++) {
+    const { file } = full(24)
+    const { store } = volume(file)
+    let flushes = 0
+    file.flush = () => {
+      if (++flushes === which) throw new DOMException("I/O error", "InvalidStateError")
+      MemoryFile.prototype.flush.call(file)
+    }
+    for (let i = 1; i < 12 && store.w[Head.FAILED] === 0; i++) {
+      store.unlink(ROOT_INO, `/f${i}`)
+      store.sync()
+    }
+    expect([store.w[Head.FAILED], flushes, put(store, "/new", 1)]).toEqual([1, which, -Errno.IO])
+  }
+})
+
 test("a file that is written and deleted again and again leaves no more than a few of it behind", () => {
   const file = new MemoryFile()
   const { store, disk } = volume(file, { ...SIZES, pages: 8 * MIB })
