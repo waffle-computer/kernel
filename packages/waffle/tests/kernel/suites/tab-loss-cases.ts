@@ -2,7 +2,7 @@
 import { waitForPageCondition } from "../../../testing/page-wait.ts"
 import type { State, Tab, Tabs } from "../runner/tabs.ts"
 
-/** A tab gives its disk Worker 20 seconds to start. */
+/** A tab gives its disk Worker 20 seconds to start, and then its programs' Workers as long. */
 const START_MS = 40_000
 /** The disk Worker asks the browser about its file once a second. */
 const BUSY_MS = 1300
@@ -181,7 +181,7 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
       )
       await tab.page.close()
     },
-    /** The start waits for it for ever, so whoever gives that start up must not wait for its end. */
+    /** The start waits for it for 20 seconds. Whoever gives that start up earlier must not wait for its end. */
     async "a program Worker that never starts"(t, volume) {
       const [first, closing] = [await t.bare(), await t.bare()]
       for (const [tab, name] of [
@@ -205,6 +205,48 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
         { before, other, isClosed },
       )
       for (const { page } of [first, second, closing]) await page.close()
+    },
+    /** Nobody hides it or closes it, so it has to notice by itself. */
+    async "a program Worker that never starts in a tab that stays visible"(t, volume) {
+      const tab = await t.bare()
+      await silenceFirst(tab, PROGRAM_WORKER)
+      const from = Date.now()
+      await t.inTime("open", tab.call("open", volume), START_MS)
+      const { state, story } = await t.state(tab)
+      const { out } = await t.sh(tab, "echo works")
+      t.check(
+        "a start whose program Worker never answers begins anew, and the tab says so",
+        state === "leading" &&
+          out === "works\n" &&
+          story.length === 1 &&
+          story[0]!.includes("took too long"),
+        { state, out, story, ms: Date.now() - from },
+      )
+      await tab.page.close()
+    },
+    /** The last save can't get the lock that it needs, so the disk Worker ends before it. */
+    async "left while it closes without a disk Worker"(t, volume) {
+      const tab = await t.open(volume)
+      await t.sh(tab, "echo saved >saved; sync; echo late >late")
+      await tab.call("standStill")
+      const closing = tab.call<boolean>("close")
+      await tab.call("killDisk")
+      await t.until(tab, "away", "closed")
+      const left = await t.inTime("leave", tab.call<Left>("leaveBusy", 0))
+      const note = await t.note(tab)
+      const isClosed = await t.inTime("close", closing)
+      const { story } = await loadAgain(t, tab, volume)
+      const { out } = await t.sh(tab, "cat saved")
+      t.check(
+        "a page that is left while its tab closes says what went with the disk Worker",
+        !left.isSaved &&
+          !isClosed &&
+          note.includes("lost") &&
+          tellsLoss(story) &&
+          out === "saved\n",
+        { ...left, isClosed, note, story, out },
+      )
+      await tab.page.close()
     },
     /** One of its Workers never gives the lock back that the disk Worker needs for the last save, so that takes too long. */
     async "left while the disk takes too long"(t, volume) {

@@ -2,8 +2,9 @@
 import { mkdir } from "node:fs/promises"
 import { join } from "node:path"
 import type { ForkList } from "../packed.ts"
+import { buildForkTool, ran } from "../runner/fork-tool.ts"
 import { When } from "../runner/names.ts"
-import { FORK_LISTS, LAB, PACKAGE, REPOSITORY } from "../runner/places.ts"
+import { FORK_LISTS, PACKAGE } from "../runner/places.ts"
 import { Site } from "../runner/sites.ts"
 import { PAGES, MINUTE_MS, ONLY_NEW, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
@@ -13,29 +14,15 @@ import { ForkPage, Program } from "./fork-page.ts"
 const LIMIT_MS = 120_000
 const filesIn = (folder: string): string => join(folder, "fork-copies")
 
-/** The tool that splits the copies is written in Rust. */
 async function build(folder: string): Promise<void> {
-  const target = join(REPOSITORY, ".build/fork-modules")
-  const manifest = join(LAB, "programs/fork-modules/Cargo.toml")
-  await ran(["cargo", "build", "--release", "--locked", "--manifest-path", manifest], {
-    CARGO_TARGET_DIR: target,
-  })
+  const tool = await buildForkTool()
   const scratch = join(folder, "fork-scratch")
   await mkdir(scratch)
   const script = join(PACKAGE, "tests/kernel/runner/fork-copies.ts")
   await ran([process.execPath, script, filesIn(folder)], {
-    LAB_FORK_TOOL: join(target, "release/fork-modules"),
+    LAB_FORK_TOOL: tool,
     LAB_SCRATCH: scratch,
   })
-}
-async function ran(command: readonly string[], env: Readonly<Record<string, string>>) {
-  const child = Bun.spawn(Array.from(command), {
-    env: { ...process.env, ...env },
-    stdout: "ignore",
-    stderr: "pipe",
-  })
-  const errors = await new Response(child.stderr).text()
-  if ((await child.exited) !== 0) throw new Error(`${command.join(" ")}\n${errors}`)
 }
 
 async function allCases(): Promise<ForkCase[]> {
