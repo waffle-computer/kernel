@@ -7,6 +7,7 @@ import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { Errno, NONE, SOURCE_WORDS } from "../../../core.ts"
 import { CannotBring } from "../../../late/pending.ts"
 import { isSameSource, sourceOf } from "../../../late/source.ts"
+import type { SystemImage } from "../../../late/system-image.ts"
 import { tell } from "../../own/callbacks.ts"
 import { KernelError } from "../../own/process.ts"
 import type { PageStore } from "../../own/store.ts"
@@ -99,13 +100,17 @@ export class Payload {
   }
   private async put(bytes: Uint8Array): Promise<void> {
     const contents = { source: await sourceOf(bytes), size: bytes.length }
-    const [path] = this.plan.paths
-    check(path, bytes, contents, this.plan.receipt)
+    const { receipt, paths } = this.plan
+    const [path] = paths
+    check(path, bytes, contents, receipt)
+    const { image, bring } = await this.parts
+    // Every Worker has the system's own programs already, and vouches for them.
+    const isOfSystem = image.find(contents.source) !== NONE
+    // Before a file has the bytes, or a Worker could take them for those of a stranger.
+    if (receipt !== undefined && !isOfSystem) vouchFor(image, path, contents)
     const row = await this.give(contents)
     this.bytes = bytes
-    const { image, bring } = await this.parts
-    // Every Worker has the system's own programs already.
-    if (image.find(contents.source) !== NONE) return
+    if (isOfSystem) return
     const errno = await bring(row, contents.source, this.closing.signal)
     if (errno < 0) throw new KernelError(-errno, path)
   }
@@ -134,7 +139,9 @@ export class Payload {
   }
   private readonly bring = async (source: Int32Array): Promise<Uint8Array> => {
     try {
-      return isSameSource(source, this.unknown.source) ? await this.first() : await this.again()
+      return isSameSource(source, this.unknown.source)
+        ? await this.first()
+        : await this.again(source)
     } catch (error) {
       if (error instanceof NotRunnable) throw new CannotBring(Errno.NOEXEC)
       throw error instanceof KernelError ? new CannotBring(error.errno) : error
@@ -146,22 +153,32 @@ export class Payload {
     return NOTHING
   }
   /** The bytes for another path, or for a file that did not get them because a load failed near its end. */
-  private async again(): Promise<Uint8Array> {
-    const bytes = this.bytes ?? (await this.read())
+  private async again(source: Int32Array): Promise<Uint8Array> {
+    const bytes = this.bytes ?? (await this.read(source))
     if (bytes) return bytes
     if (this.isLoaded) this.loading = undefined
     await this.load()
-    return (await this.read()) ?? NOTHING
+    return (await this.read(source)) ?? NOTHING
   }
-  private async read(): Promise<Uint8Array | undefined> {
+  /** From one of the files. Programs can write to those, also while the page reads, so only the hash says that these are the bytes. */
+  private async read(source: Int32Array): Promise<Uint8Array | undefined> {
     const { places, store } = await this.parts
-    for (const path of this.plan.paths) if (await places.isFilled(path)) return store.read(path)
+    for (const path of this.plan.paths) {
+      if (!(await places.isFilled(path))) continue
+      const bytes = await store.read(path)
+      if (isSameSource(await sourceOf(bytes), source)) return bytes
+    }
     return undefined
   }
   private tell(state: ProgramLoadState): void {
     if (this.closing.signal.aborted || !this.plan.onLoad) return
     tell(this.plan.onLoad, Object.freeze(state))
   }
+}
+/** Then every Worker runs it as it is, also if it forks or has threads. */
+function vouchFor({ vouched }: SystemImage, path: string, { source, size }: Contents): void {
+  if (!vouched.add(source, size))
+    throw new NotRunnable(path, "is one more than the kernel can know")
 }
 const uninstalled = (): Error => new Error("Program is being uninstalled")
 const replaced = (path: string): ProgramConflictError =>

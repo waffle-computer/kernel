@@ -13,7 +13,12 @@ export type Load = (signal: AbortSignal) => Promise<Uint8Array>
 type Script = NonNullable<PackageProgram["script"]>
 const encoder = new TextEncoder()
 const WASM = [0, 0x61, 0x73, 0x6d]
+const WASM_HEADER_BYTES = 8
 const SCRIPT = [0x23, 0x21]
+/** How WebAssembly writes a size: seven bits in each byte, and one that says whether more follow. */
+const SIZE_BITS = 7
+const SIZE_MORE = 1 << SIZE_BITS
+const SIZE_BYTES = 5
 
 export function loadOf({ path, wasm, source, script, maxDownloadBytes }: PackageProgram): Load {
   if (script) return scriptOf(path, script)
@@ -47,8 +52,28 @@ export class NotRunnable extends Error {
 }
 export function check(path: string, bytes: Uint8Array, is: Contents, receipt: unknown): void {
   if (receipt !== undefined) compare(path, is, receipt)
-  const isKnown = [WASM, SCRIPT].some((magic) => magic.every((byte, at) => bytes[at] === byte))
-  if (!isKnown) throw new NotRunnable(path, "is neither WebAssembly nor a script")
+  if (startsWith(bytes, SCRIPT)) return
+  if (!startsWith(bytes, WASM)) throw new NotRunnable(path, "is neither WebAssembly nor a script")
+  if (!isWhole(bytes)) throw new NotRunnable(path, "is cut off")
+}
+const startsWith = (bytes: Uint8Array, magic: readonly number[]): boolean =>
+  magic.every((byte, at) => bytes[at] === byte)
+/** Whether the last section ends where the file does. A server that gives a part of a file need not say so. */
+function isWhole(bytes: Uint8Array): boolean {
+  let at = WASM_HEADER_BYTES
+  while (at < bytes.length) at = endOfSection(bytes, at)
+  return at === bytes.length
+}
+/** Behind the file when the section has no whole header. */
+function endOfSection(bytes: Uint8Array, from: number): number {
+  let size = 0
+  for (let i = 0; i < SIZE_BYTES; i++) {
+    const at = from + 1 + i
+    const byte = bytes[at] ?? SIZE_MORE
+    size += (byte % SIZE_MORE) * 2 ** (SIZE_BITS * i)
+    if (byte < SIZE_MORE) return at + 1 + size
+  }
+  return Infinity
 }
 function compare(path: string, { source, size }: Contents, receipt: unknown): void {
   const { output } = readReceipt(path, receipt)

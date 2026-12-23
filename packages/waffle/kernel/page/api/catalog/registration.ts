@@ -5,14 +5,10 @@ import type { Page } from "../page.ts"
 import type { Installer } from "./installer.ts"
 import { bytesFrom } from "./loads.ts"
 
-type Without<Definition> = Definition extends unknown ? Omit<Definition, "adapter"> : never
-/** Without an adapter it is a program like any other. */
-export type LaterProgram = Without<ProgramDefinition> & { readonly adapter?: string }
-
 /** The file is there as soon as a command looks for it, and gets its contents when it is first run. Its release takes the file away again. */
 export const registering =
   (page: Page, installer: Installer) =>
-  (path: string, definition: LaterProgram): (() => void) => {
+  (path: string, definition: ProgramDefinition): (() => void) => {
     const { adapter, script, source, prepared, onLoad } = definition
     if (adapter !== undefined) throw new NotBuiltYet("registerProgram with an adapter")
     if (script || !source) throw new NotBuiltYet("registerProgram with a script")

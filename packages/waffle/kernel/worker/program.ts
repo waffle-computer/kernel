@@ -88,8 +88,10 @@ export class Program {
   work: AbortController | undefined
   /** The stack pointer of an instance that has not run. */
   stackTop = 0
-  /** The program of the system image that this file is a copy of. */
+  /** The program with a number that this file is a copy of. */
   same: Program | undefined
+  /** Its bytes, as long as copies of its functions may have to be made of them and nobody else has them. */
+  source: Uint8Array | undefined
   /** Processes that wait until that is done. */
   waiting: number[] = []
   /** It asks which descriptors it began with. */
@@ -98,7 +100,7 @@ export class Program {
   get isWhole(): boolean {
     return this.companions.length >= (this.fork?.files ?? 1)
   }
-  /** `id` is its number in the system image, or `NONE` for a file that a user made. */
+  /** `id` is its number in the system image or among those that the page vouches for, or `NONE` for any other file. */
   constructor(
     readonly name: string,
     readonly id: number,
@@ -170,13 +172,15 @@ export interface Compiled {
   readonly fork: ForkParts | undefined
   /** Only once a process of it has forked, and it may come again with more. */
   readonly companions?: readonly WebAssembly.Module[]
+  /** See `Program`. The Workers share these. */
+  readonly source?: Uint8Array
 }
 export const wantedBy = (module: WebAssembly.Module): GuestImport[] =>
   WebAssembly.Module.imports(module).map(({ module: space, name }) => ({ module: space, name }))
 
 export function adopt(
   program: Program,
-  { module, first, again, shared, long, fork }: Compiled,
+  { module, first, again, shared, long, fork, source }: Compiled,
 ): void {
   program.wanted = wantedBy(module)
   program.asksInherited = program.wanted.some(({ name }) => name === "inherited_fd")
@@ -185,6 +189,7 @@ export function adopt(
   program.shared = shared
   program.long = long
   program.fork = fork
+  program.source = source
   program.module = module
 }
 

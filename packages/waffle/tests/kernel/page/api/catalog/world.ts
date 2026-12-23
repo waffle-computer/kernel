@@ -1,5 +1,11 @@
 /** What the tests of installed programs share: a runtime with nothing in it, and packages whose loads they can count and hold. */
 import { FileType, newStat, ROOT_INO, type Files } from "../../../core.ts"
+import { InterruptProfile } from "../../../../../core/interrupt-profile.ts"
+import {
+  type PreparedReceipt,
+  WAFFLIFY_REVISION,
+} from "../../../../../core/wasi/prepared-receipt.ts"
+import type { SystemImage } from "../../../../../kernel/late/system-image.ts"
 import type { ProgramPackage } from "../../../../../kernel/page/types/programs.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import { type Behaviour, makeRuntime } from "../fake-worker.ts"
@@ -8,16 +14,34 @@ const encoder = new TextEncoder()
 const decoder = new TextDecoder()
 export const WASM = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
 const EXEC = 0o111
+const LARGEST_SHORT_SIZE = 0x7f
+/** The same with a section behind it that nobody reads. It has one value in all of its bytes. */
+export function wasmOf(size: number, value = 0): Uint8Array {
+  const room = size - WASM.length - 6
+  const sizes = Array.from({ length: 5 }, (_, at) => (room >>> (7 * at)) & LARGEST_SHORT_SIZE)
+  const bytes = new Uint8Array(size).fill(value)
+  bytes.set(WASM)
+  bytes.set([0].concat(sizes.map((one, at) => (at < 4 ? one | 0x80 : one))), WASM.length)
+  return bytes
+}
+/** What the build says about a program that it has prepared. */
+export async function receiptFor(bytes: Uint8Array): Promise<PreparedReceipt> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice()))
+  const identity = { bytes: bytes.length, sha256: digest.toHex() }
+  const what = { source: identity, output: identity, profile: InterruptProfile.Ordinary }
+  return { revision: WAFFLIFY_REVISION, ...what, fork: null, functions: [] }
+}
 
 export class World {
   readonly runtime: Runtime
   readonly files: Files
+  readonly image: SystemImage
   readonly started: readonly string[]
   constructor(later: Readonly<Record<string, Behaviour>> = {}, options: RuntimeOptions = {}) {
-    const { runtime, files, started } = makeRuntime({}, options, undefined, later)
-    Object.assign(this, { runtime, files, started })
+    const { runtime, files, image, started } = makeRuntime({}, options, undefined, later)
     this.runtime = runtime
     this.files = files
+    this.image = image
     this.started = started
     worlds.push(this)
   }

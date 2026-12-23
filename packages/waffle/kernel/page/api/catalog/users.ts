@@ -1,12 +1,18 @@
 /** Who runs a program. An uninstalled one may still be running, and what it needs has to stay as long. */
-import { newStat, P, ProcState, ROOT_INO } from "../../../core.ts"
+import { type Files, type Kernel, newStat, P, ProcState, ROOT_INO } from "../../../core.ts"
 import { lookLater } from "../../../events/page-waits.ts"
-import type { Started } from "../page.ts"
 
 /** An installed program: the files that it runs from, and the program that runs it in the end if it is a script. */
 export interface Used {
   readonly paths: readonly string[]
   readonly interpreter: string | undefined
+}
+/** What this needs of the tables. */
+export interface UserTables {
+  readonly kernel: Pick<Kernel, "procHigh" | "proc"> & {
+    readonly commands: Pick<Kernel["commands"], "of">
+  }
+  readonly files: Pick<Files, "actFor" | "identityOf" | "patient" | "stat">
 }
 interface Running {
   readonly path: string
@@ -14,6 +20,8 @@ interface Running {
 }
 const FIRST_LOOK_MS = 4
 const LAST_LOOK_MS = 250
+/** So many looks in a row have to find nobody. A program that opened its file just before that went is seen only some moments later. */
+const EMPTY_LOOKS = 2
 /** An interpreter gets its script among the first of its arguments. Before it are what the first lines say, and scripts that name each other. */
 const FIRST_ARGUMENTS = 10
 
@@ -21,7 +29,7 @@ export class Users {
   /** Nothing runs any more, whatever the tables say. */
   private isOver = false
 
-  constructor(private readonly started: Pick<Started, "kernel" | "files">) {}
+  constructor(private readonly started: UserTables) {}
 
   /** More paths that programs were started by and that lead to one of `paths` through links. Asked while the files are still there. */
   async otherPaths(paths: readonly string[]): Promise<readonly string[]> {
@@ -33,15 +41,21 @@ export class Users {
   }
   /** Settles when nobody runs it. */
   async areGone(used: Used): Promise<void> {
-    for (let ms = FIRST_LOOK_MS; this.isUsed(used); ms = Math.min(LAST_LOOK_MS, 2 * ms))
-      await new Promise<void>((resolve) => lookLater(resolve, ms))
+    let ms = FIRST_LOOK_MS
+    let empty = 0
+    while (!this.isOver) {
+      empty = this.isUsed(used) ? 0 : empty + 1
+      if (empty === EMPTY_LOOKS) return
+      const wait = empty > 0 ? FIRST_LOOK_MS : ms
+      await new Promise<void>((resolve) => lookLater(resolve, wait))
+      ms = Math.min(LAST_LOOK_MS, 2 * ms)
+    }
   }
   stop(): void {
     this.isOver = true
   }
 
   private isUsed({ paths, interpreter }: Used): boolean {
-    if (this.isOver) return false
     return this.running().some(({ path, args }) => {
       if (interpreter === undefined) return paths.includes(path)
       if (path !== interpreter) return false

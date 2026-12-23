@@ -1,9 +1,9 @@
 /** `runtime.programs`, the option of the same name, and single programs. */
 import { afterEach, expect, test } from "bun:test"
 import { defineProgramPackage, installPrograms } from "../../../../../kernel/page/api/catalog.ts"
-import type { LaterProgram } from "../../../../../kernel/page/api/catalog/registration.ts"
 import {
   ProgramConflictError,
+  type ProgramDefinition,
   type ProgramHandle,
   type ProgramPackage,
 } from "../../../../../kernel/page/types/programs.ts"
@@ -12,6 +12,7 @@ import {
   bytesOf,
   failureOf,
   one,
+  receiptFor,
   settle,
   tell,
   Tool,
@@ -19,8 +20,10 @@ import {
   toolBehaviours,
   until,
   WASM,
+  wasmOf,
   World,
 } from "./world.ts"
+import { NONE } from "../../../core.ts"
 
 afterEach(endWorlds)
 
@@ -318,8 +321,8 @@ test("each path of a program keeps the mode that somebody gives it", async () =>
 
 // Single programs
 
-const register = (world: World, path: string, program: LaterProgram): (() => void) =>
-  world.runtime.registerProgram(path, program as never)
+const register = (world: World, path: string, program: ProgramDefinition): (() => void) =>
+  world.runtime.registerProgram(path, program)
 
 test("a registered program is there for the next command, until it is released", async () => {
   const world = new World({ "/bin/tool": tell })
@@ -355,18 +358,12 @@ test("an adapter is refused by name", () => {
 
 // Receipts
 
-const receipt = async (bytes: Uint8Array): Promise<Record<string, unknown>> => {
-  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.slice()))
-  const identity = { bytes: bytes.length, sha256: digest.toHex() }
-  const what = { source: identity, output: identity, profile: "ordinary" }
-  return { revision: 7, ...what, fork: null, functions: [] }
-}
 test("a receipt has to fit the bytes, as it was when the program was installed", async () => {
   const world = new World({ "/bin/good": tell, "/bin/changed": tell, "/bin/other": tell })
-  const good = await receipt(WASM)
+  const good = await receiptFor(WASM)
   const changed = structuredClone(good)
   const wrong: Record<string, unknown> = {
-    other: await receipt(bytesOf("others")),
+    other: await receiptFor(bytesOf("others")),
     old: { ...good, revision: 6 },
     more: { ...good, more: true },
     self: Object.assign(structuredClone(good), { self: good }),
@@ -375,7 +372,7 @@ test("a receipt has to fit the bytes, as it was when the program was installed",
     one("good", { prepared: good }),
     one("changed", { prepared: changed }),
   ])
-  changed.revision = 6
+  Object.assign(changed, { revision: 6 })
   expect(await world.exit("/bin/good")).toMatchObject({ code: 0 })
   expect(await world.exit("/bin/changed")).toMatchObject({ code: 0 })
   for (const [name, prepared] of Object.entries(wrong)) {
@@ -384,4 +381,26 @@ test("a receipt has to fit the bytes, as it was when the program was installed",
   }
   const code = failureOf(installPrograms(world.runtime, [one("code", { prepared: () => 1 })]))
   expect(await code).toBeInstanceOf(TypeError)
+})
+test("the page vouches for a program with a receipt before its file has the bytes, and for no other one", async () => {
+  const world = new World({ "/bin/good": tell, "/bin/plain": tell, "/bin/wrong": tell })
+  const [good, plain, wrong] = [wasmOf(100), wasmOf(200), wasmOf(300)] as const
+  const { files, image } = world
+  const seen: Promise<number>[] = []
+  const { imageFile } = files
+  files.imageFile = (path, source, size) => {
+    // The first time it awaits bytes that nobody knows.
+    if (size === good.length) seen.push(image.vouched.numberOf(good))
+    return imageFile.call(files, path, source, size)
+  }
+  await installPrograms(world.runtime, [
+    one("good", { source: async () => good, prepared: await receiptFor(good) }),
+    one("plain", { source: async () => plain }),
+    one("wrong", { source: async () => wrong, prepared: await receiptFor(plain) }),
+  ])
+  expect(await image.vouched.numberOf(good)).toBe(NONE)
+  for (const name of ["good", "plain", "wrong"]) await world.exit(`/bin/${name}`)
+  expect(await Promise.all(seen)).toEqual([0])
+  expect(await image.vouched.numberOf(plain)).toBe(NONE)
+  expect(await image.vouched.numberOf(wrong)).toBe(NONE)
 })

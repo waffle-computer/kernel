@@ -4,6 +4,7 @@ import type {
   ProgramInstallation,
   ProgramPackage,
 } from "../../../../../kernel/page/types/programs.ts"
+import type { PreparedReceipt } from "../../../../../core/wasi/prepared-receipt.ts"
 import type { RuntimeOptions } from "../../../../../runtime.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
 
@@ -76,6 +77,46 @@ async function withOptions<T>(
   }
 }
 
+// Released programs, which are all prepared
+
+const PROGRAMS_URL = "/programs/"
+const LIST_URL = `${PROGRAMS_URL}manifest.json`
+interface Row {
+  readonly id: string
+  readonly path: string
+}
+const jsonOf = async <T>(url: string): Promise<T> => (await (await fetch(url)).json()) as T
+const digestOf = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> =>
+  new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)).toHex()
+
+/** The same program as in the release, with the receipt of its build, as the quickstart has it. */
+async function released(id: string, more: object = {}): Promise<ProgramPackage> {
+  const url = new URL(`${PROGRAMS_URL}${id}.wasm`, location.href)
+  const bytes = new Uint8Array(await (await fetch(url)).arrayBuffer())
+  const receipts = await jsonOf<readonly PreparedReceipt[]>(`${PROGRAMS_URL}receipts.json`)
+  const sha256 = await digestOf(bytes)
+  const prepared = receipts.find(({ output }) => output.sha256 === sha256)!
+  return { name: id, programs: [{ path: `/usr/bin/${id}`, wasm: url, prepared, ...more }] }
+}
+/** A page whose system lacks one program, so that a package can bring it. */
+async function without<T>(id: string, place: Place, work: (own: Place) => Promise<T>): Promise<T> {
+  const { fetch } = globalThis
+  const played = async (what: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    if (what !== LIST_URL) return fetch(what, init)
+    const { programs } = (await (await fetch(what, init)).json()) as { programs: readonly Row[] }
+    return Response.json({ programs: programs.filter((row) => row.id !== id) })
+  }
+  globalThis.fetch = played as typeof fetch
+  try {
+    return await withOptions(place, {}, work)
+  } finally {
+    globalThis.fetch = fetch
+  }
+}
+/** Starts as many programs side by side as several Workers have. */
+const inMany = (command: string): string =>
+  `for i in 1 2 3 4 5 6 7 8; do ${command} & done | sort | uniq -c | tr -s ' '; wait`
+
 /** Which Workers and timers of the page are still there. */
 class Watch {
   readonly workers = new Set<Worker>()
@@ -126,7 +167,86 @@ class Watch {
   }
 }
 
-export const catalogCases: readonly PageCase[] = [
+const preparedCases: readonly PageCase[] = [
+  {
+    name: "a released program runs with its receipt, as in the quickstart",
+    right: [
+      "hello from waffle\n",
+      { kind: "exited", code: 0, status: 0 },
+      " 8 hello from waffle\n",
+    ],
+    got: (place) =>
+      without("grep", place, async (own) => {
+        const { runtime } = own
+        await installPrograms(runtime, [await released("grep")])
+        await runtime.filesystem.writeFile("/hello.txt", "alpha\nhello from waffle\n")
+        const { stdout, exit } = await runtime.run("/usr/bin/grep", ["waffle", "/hello.txt"])
+        const { out } = await own.sh(inMany("grep waffle /hello.txt"))
+        return [textOf(stdout.bytes), exit, out]
+      }),
+  },
+  {
+    name: "a released shell forks, also in several Workers at once",
+    right: ["3 2\n", "start 1\n", " 8 a b\n"],
+    got: (place) =>
+      without("dash", place, async (own) => {
+        const pkg = await released("dash", { aliases: ["/bin/sh"] })
+        await installPrograms(own.runtime, [pkg])
+        const first = await own.sh("(exit 3); echo $? $(( $(echo 1) + 1 ))")
+        const other = await own.sh('/bin/sh -c "echo start; exit 1" | tr "\n" " "; echo 1')
+        const many = await own.sh(inMany("(echo $(echo a) $(echo b))"))
+        return [first.out, other.out, many.out]
+      }),
+  },
+  {
+    name: "a released program with threads searches with them",
+    right: ["40\n"],
+    got: (place) =>
+      without("rg-threads", place, async (own) => {
+        await installPrograms(own.runtime, [await released("rg-threads")])
+        const fill = "mkdir /tmp/t; for i in 1 2 3 4; do seq 100 199 >/tmp/t/$i; done"
+        const { out } = await own.sh(`${fill}; rg-threads --threads 4 '^1.7' /tmp/t | wc -l`)
+        return [out]
+      }),
+  },
+  {
+    name: "a copy of a program with a receipt runs, and one with a changed byte is a stranger",
+    right: ["alpha\n", "refused\n", "refused\n"],
+    got: (place) =>
+      without("grep", place, async (own) => {
+        const { filesystem } = own.runtime
+        const search = (file: string): Promise<string> =>
+          own.sh(`echo alpha | ${file} alpha 2>/dev/null || echo refused`).then(({ out }) => out)
+        await installPrograms(own.runtime, [await released("grep")])
+        await own.sh("grep a /dev/null; cp /usr/bin/grep /tmp/copy; chmod 755 /tmp/copy")
+        const copy = await search("/tmp/copy")
+        const bytes = (await filesystem.readFile("/usr/bin/grep"))!
+        // The last byte belongs to a section that no engine reads.
+        bytes[bytes.length - 1]! ^= 1
+        await filesystem.writeFile("/tmp/changed", bytes, { mode: 0o755 })
+        const changed = await search("/tmp/changed")
+        await filesystem.writeFile("/usr/bin/grep", bytes, { mode: 0o755 })
+        return [copy, changed, await search("/usr/bin/grep")]
+      }),
+  },
+  {
+    name: "a prepared program without its receipt is refused, and a wrong receipt too",
+    right: ["refused\n", "refused\n"],
+    got: (place) =>
+      without("grep", place, async (own) => {
+        const { prepared: other } = (await released("sed")).programs[0]!
+        const seen: string[] = []
+        for (const prepared of [undefined, other]) {
+          const pkg = await released("grep", { prepared })
+          const installation = await installPrograms(own.runtime, [pkg])
+          seen.push((await own.sh("echo a | grep a 2>/dev/null || echo refused")).out)
+          await installation.dispose()
+        }
+        return seen
+      }),
+  },
+]
+const loadedCases: readonly PageCase[] = [
   {
     name: "a program from the page's options runs, and is loaded once for all of its names",
     right: ["/usr/bin/tool a\n", "/usr/bin/tool b\n/opt/tools/other c\n", 1, "loaded"],
@@ -349,3 +469,4 @@ export const catalogCases: readonly PageCase[] = [
     },
   },
 ]
+export const catalogCases = preparedCases.concat(loadedCases)

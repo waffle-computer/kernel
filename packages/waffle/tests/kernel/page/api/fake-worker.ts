@@ -159,6 +159,8 @@ function linesOf({ bytes, count }: StringBlock): string[] {
 export interface Made {
   readonly runtime: Runtime
   readonly files: Files
+  /** What the Workers would know about programs. */
+  readonly image: SystemImage
   /** Paths of the programs that have begun. */
   readonly started: readonly string[]
 }
@@ -182,6 +184,7 @@ export function makeRuntime(
   // The file of a program is open while it runs, and its end closes it.
   own.handles = new Files(memory, at, WORKER + 1)
   const worker = FakeWorker.start(own, { ...programs, ...later })
+  const image = new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) })
   const runtime = createRuntime(options, async (_options, _onError, supplier) => {
     await beside?.(memory, at)
     const pending = new Pending(kernel, files, supplier, (ino, source, bytes) =>
@@ -190,7 +193,7 @@ export function makeRuntime(
     return {
       kernel,
       files,
-      image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
+      image,
       watches: () => addedTo(kernel).watches,
       prepare: () => Promise.resolve(),
       bring: (...file) => pending.bringContents(...file),
@@ -200,5 +203,5 @@ export function makeRuntime(
       },
     }
   })
-  return { runtime, files, started: worker.started }
+  return { runtime, files, image, started: worker.started }
 }

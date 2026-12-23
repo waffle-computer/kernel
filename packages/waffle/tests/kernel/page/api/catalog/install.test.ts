@@ -17,12 +17,15 @@ import {
   TOOL_PATHS,
   toolBehaviours,
   until,
+  wasmOf,
   WASM,
   World,
 } from "./world.ts"
 
 afterEach(endWorlds)
 
+/** The page reads so much in more than one piece. */
+const LARGE = 600 * 1024
 const NOT_THERE = { kind: "start-failed", error: "ENOENT" }
 
 test("an installed program is there at once, and nothing is loaded until it runs", async () => {
@@ -63,6 +66,43 @@ test("bytes that are no program are refused each time, and never stay in the fil
   const refused = { kind: "start-failed", error: "ENOEXEC" }
   expect(await world.exit("/usr/bin/tool")).toMatchObject(refused)
   expect(await world.exit("/usr/bin/tool")).toMatchObject(refused)
+  expect(tool.loads).toBe(2)
+})
+test("a program that arrives cut off is refused, and loaded again by the next start", async () => {
+  const world = new World(toolBehaviours(tell))
+  const whole = wasmOf(1000)
+  // In the contents of a section, in its size, and before that.
+  const parts = [999, 12, 9].map((size) => whole.slice(0, size))
+  let loads = 0
+  const source = async (): Promise<Uint8Array> => parts[loads++] ?? whole
+  await installPrograms(world.runtime, [one("tool", { source })])
+  for (const _ of parts)
+    expect(await world.exit("/bin/tool")).toMatchObject({ kind: "start-failed", error: "ENOEXEC" })
+  expect(await world.exit("/bin/tool")).toMatchObject({ kind: "exited", code: 0 })
+  expect(await world.runtime.filesystem.readFile("/bin/tool")).toEqual(whole)
+  expect(loads).toBe(4)
+})
+test("another name never gets what somebody writes to the first one meanwhile", async () => {
+  const world = new World(toolBehaviours(tell))
+  const [right, wrong] = [wasmOf(LARGE, 1), wasmOf(LARGE, 2)] as const
+  const tool = new Tool({ bytes: right })
+  await installPrograms(world.runtime, [tool.pkg])
+  await world.exit("/usr/bin/tool")
+  const { files } = world
+  const { read } = files
+  let isWritten = false
+  files.read = (handle, into, at) => {
+    // The page has read one piece of the file.
+    if (at > 0 && !isWritten) {
+      isWritten = true
+      files.putNow("/usr/bin/tool", wrong, 0o755)
+    }
+    return read.call(files, handle, into, at)
+  }
+  expect(await world.exit("/bin/tool")).toMatchObject({ kind: "exited", code: 0 })
+  files.read = read
+  expect(isWritten).toBe(true)
+  expect(await world.runtime.filesystem.readFile("/bin/tool")).toEqual(right)
   expect(tool.loads).toBe(2)
 })
 test("two programs of one call with the same path change nothing", async () => {

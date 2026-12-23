@@ -405,7 +405,8 @@ export class SuspendHost extends Host {
       await this.pause(p)
       missing = this.bring(p, file)
     }
-    while (missing === 0 && !program.module && !program.failure && !this.calls.gone(p)) {
+    const isMissing = (): boolean => !(program.same ?? program).module && !program.failure
+    while (missing === 0 && isMissing() && !this.calls.gone(p)) {
       this.load(program, file.bytes)
       this.waitFor(p, program)
       await this.pause(p)
