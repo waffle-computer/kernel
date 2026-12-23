@@ -64,7 +64,7 @@ const cases: Readonly<Record<string, (side: Side) => Promise<readonly number[]>>
     return samples
   },
 }
-const GIT = "git init -q && git config user.name b && git config user.email b@example.com && git add . && git commit -q -m init && git status --short >../o && git log -1 --oneline >../o1"
+const GIT = "git init -q --template= && git config user.name b && git config user.email b@example.com && git add . && git commit -q -m init && git status --short >../o && git log -1 --oneline >../o1"
 const BESIDE: typeof cases = {
   "git, init to log": async (side) => {
     if (!side.samples.has(TREE)) await tree(side)
