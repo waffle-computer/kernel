@@ -27,6 +27,19 @@ export async function releasedPrograms(): Promise<string> {
   return folder
 }
 
+/** Programs and a sysroot of a C library that has no release yet. */
+export interface NewLibrary {
+  /** Those that were built with it. The others are the released ones. */
+  readonly programs: string
+  readonly sysroot: string
+}
+/** The new kernel can do more than programs of today's C library ask for. `WAFFLE_TEST_NEW_LIBRARY` names a folder. */
+export function newLibrary(): NewLibrary | undefined {
+  const folder = process.env.WAFFLE_TEST_NEW_LIBRARY
+  if (!folder) return undefined
+  return { programs: join(folder, "programs-all"), sysroot: join(folder, "sysroot") }
+}
+
 async function download(folder: string): Promise<void> {
   const early = `${folder}.${process.pid}`
   await mkdir(early, { recursive: true })
@@ -81,9 +94,26 @@ export async function fetchedSource({ url, sha256 }: Remote): Promise<string> {
   return path
 }
 
-/** Finds a file of a program: a list of this suite, a program made for the tests, or a released one. */
+/** The files of a repository on GitHub at one commit, downloaded once for a checkout. */
+export async function fetchedArchive(repository: string, commit: string): Promise<string> {
+  const folder = join(BUILT, "test-sources", `${basename(repository)}-${commit.slice(0, 12)}`)
+  if (existsSync(folder)) return folder
+  const url = `https://github.com/${repository}/archive/${commit}.tar.gz`
+  const response = await fetch(url)
+  if (!response.ok) throw new Error(`GET ${url}: ${response.status}`)
+  const early = `${folder}.${process.pid}`
+  await mkdir(early, { recursive: true })
+  await Bun.write(`${early}.tar.gz`, await response.bytes())
+  await Bun.$`tar -xzf ${early}.tar.gz --strip-components=1 -C ${early}`.quiet()
+  await rm(`${early}.tar.gz`)
+  await rename(early, folder)
+  return folder
+}
+
+/** Finds a file of a program: one that only this suite has, one made for the tests, or a released one. */
 export async function programFile({ folder, suite }: Plan, name: string): Promise<string> {
-  if (name === MANIFEST || name === RECEIPTS) return join(planned.lists(folder, suite), name)
+  const own = join(planned.lists(folder, suite), name)
+  if (name === MANIFEST || name === RECEIPTS || existsSync(own)) return own
   const made = join(planned.programs(folder), name)
   return existsSync(made) ? made : join(await releasedPrograms(), name)
 }

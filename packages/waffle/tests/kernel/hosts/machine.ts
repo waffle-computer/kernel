@@ -11,6 +11,8 @@ export interface Run {
   readonly argv: readonly string[]
   readonly env?: Readonly<Record<string, string>>
   readonly input?: string
+  /** `/work` when nothing is said. */
+  readonly cwd?: string | undefined
   readonly limitMs: number
 }
 export interface Ran {

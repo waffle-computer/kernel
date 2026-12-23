@@ -1,0 +1,65 @@
+/** The older C test programs, in Bun and in pages. See `main-c-programs.ts` for where they are. */
+import type { Machine, Ran } from "../hosts/machine.ts"
+import { KNOWN } from "./c-programs-known.ts"
+import { machineFor } from "../runner/machines.ts"
+import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
+import { Engine, Kernel, When } from "../runner/names.ts"
+import { siteOf } from "../runner/sites.ts"
+import { BROWSERS, MINUTE_MS, shareOf, shares, type Suite, withThreads } from "../runner/suite.ts"
+import type { TestRun } from "../runner/test-run.ts"
+
+const LIMIT_MS = 15_000
+
+async function cPrograms(run: TestRun): Promise<void> {
+  const chosen = run.choose(withThreads(run, shareOf(run, await mainPrograms())))
+  if (chosen.length === 0) return
+  const machine = await machineFor(run)
+  await machine.boot()
+  for (const each of chosen)
+    await run.test(each.name, () => check(machine, each), {
+      known: KNOWN[run.plan.kernel][each.name],
+    })
+  await machine.dispose()
+}
+async function check(machine: Machine, program: MainProgram): Promise<string | undefined> {
+  const { guest, argv, env, cwd, expected, match, status } = program
+  await machine.begin({})
+  const command = [`/usr/bin/${guest.name}`].concat(argv)
+  const ran = await machine.run({ argv: command, env, cwd, limitMs: LIMIT_MS })
+  const wanted = expected === undefined ? undefined : await Bun.file(expected).text()
+  const isRight =
+    ran.status === status &&
+    (wanted === undefined || ran.out === wanted) &&
+    (match === undefined || ran.out.includes(match))
+  return isRight ? undefined : difference(ran, status, wanted ?? match)
+}
+/** The first line that is not as it should be. */
+function difference({ out, err, status }: Ran, wantedStatus: number, wanted = ""): string {
+  const got = out.split("\n")
+  const lines = wanted.split("\n")
+  const at = lines.findIndex((line, i) => line !== got[i])
+  const parts = [`status ${status}, expected ${wantedStatus}`]
+  if (at >= 0)
+    parts.push(
+      `line ${at + 1} of ${lines.length}`,
+      `expected: ${JSON.stringify(lines[at])}`,
+      `got:      ${JSON.stringify(got[at] ?? "")}`,
+    )
+  if (err) parts.push(`errors:   ${JSON.stringify(err.slice(0, 600))}`)
+  return parts.join("\n")
+}
+const suite: Suite = {
+  about: "Main's C test programs for the C library, POSIX and threads",
+  engines: [Engine.Bun, ...BROWSERS],
+  kernels: Object.values(Kernel),
+  parts: shares(4),
+  limitMs: 10 * MINUTE_MS,
+  when: When.Change,
+  site: siteOf,
+  guests: async (wanted) =>
+    (await mainPrograms())
+      .filter(({ name }) => wanted.length === 0 || wanted.some((word) => name.includes(word)))
+      .map(({ guest }) => guest),
+  run: cPrograms,
+}
+export default suite

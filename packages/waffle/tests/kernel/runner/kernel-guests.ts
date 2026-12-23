@@ -1,7 +1,7 @@
 /** The C programs that the kernel's own suites use. */
 import { join } from "node:path"
 import { type Guest, guestOf } from "./guests.ts"
-import { LAB } from "./places.ts"
+import { LAB, newLibrary } from "./places.ts"
 
 const inLab = (folder: string, name: string): Guest =>
   guestOf(join(LAB, folder, "guests", `${name}.c`))
@@ -12,9 +12,10 @@ const GUESTS: readonly Guest[] = ["files", "proc", "memory", "execs", "vforks", 
   .map((name) => inLab("combined", name))
   .concat(
     inLab("home", "guest"),
-    ["file", "many", "net", "outside", "term", "wait", "watch", "writers"].map((name) =>
+    ["file", "many", "net", "outside", "term", "wait", "watch"].map((name) =>
       inLab("terminals", name),
     ),
+    { ...inLab("terminals", "writers"), isThreaded: false },
     { name: "writers-threaded", source: join(TERMINALS, "writers.c"), isThreaded: true },
     ["threads", "jsguest", "costs"].map((name) => inLab("threads", name)),
     // The same program under a name that runs behind a lane.
@@ -42,7 +43,7 @@ const GUESTS: readonly Guest[] = ["files", "proc", "memory", "execs", "vforks", 
 const byName = new Map(GUESTS.map((guest) => [guest.name, guest]))
 
 export const kernelGuests = (...names: readonly string[]): readonly Guest[] =>
-  names.map((name) => byName.get(name)!)
+  names.map((name) => ({ ...byName.get(name)!, sysroot: newLibrary()?.sysroot }))
 /** For a page that asks for each of them itself. */
 export const guestsApart = (...names: readonly string[]): readonly Guest[] =>
   kernelGuests(...names).map((guest) => ({ ...guest, isApart: true }))

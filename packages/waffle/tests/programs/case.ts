@@ -9,6 +9,11 @@ interface Known {
    * passes, so that the note goes.
    */
   readonly fails?: { readonly today?: string; readonly new?: string; readonly linux?: string }
+  /**
+   * It needs threads, which the new kernel has only in a page. Nobody has to say so when a C program of its folder
+   * includes the headers for them.
+   */
+  readonly threads?: boolean
   /** It needs Python's modules. */
   readonly python?: boolean
   readonly env?: Readonly<Record<string, string>>

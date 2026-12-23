@@ -1,12 +1,12 @@
 /** Builds everything that the chosen jobs need, once, into the folder of the run. */
-import { mkdir } from "node:fs/promises"
+import { mkdir, readdir, symlink } from "node:fs/promises"
 import { join } from "node:path"
 import type { ProgramRow } from "../hosts/machine.ts"
 import { MANIFEST, programsFrom, RECEIPTS } from "../hosts/programs.ts"
 import type { Job } from "./command.ts"
 import { type Built, buildForKernels, buildForLinux, type Guest, pathOf } from "./guests.ts"
 import { Engine, isBrowser } from "./names.ts"
-import { releasedPrograms } from "./places.ts"
+import { newLibrary, releasedPrograms } from "./places.ts"
 import { planned } from "./plan.ts"
 import { buildSite } from "./sites.ts"
 import { SUITES } from "./suites.ts"
@@ -67,5 +67,13 @@ async function buildPrograms(guests: GuestsOfSuites, folder: string): Promise<vo
     const lists = planned.lists(folder, suite)
     await Bun.write(join(lists, MANIFEST), JSON.stringify({ programs }))
     await Bun.write(join(lists, RECEIPTS), JSON.stringify(receipts))
+    if (SUITES[suite]!.usesNewLibrary) await addNewPrograms(lists)
   }
+}
+/** Then this suite finds them before the released ones. */
+async function addNewPrograms(lists: string): Promise<void> {
+  const library = newLibrary()
+  if (!library) return
+  for (const name of await readdir(library.programs))
+    if (name.endsWith(".wasm")) await symlink(join(library.programs, name), join(lists, name))
 }

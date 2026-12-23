@@ -54,6 +54,7 @@ const suite: Suite = {
   about: "Programs in Workers without the kernel's tables, and attacks from there",
   engines: BROWSERS,
   kernels: ONLY_NEW,
+  usesNewLibrary: true,
   parts: Object.keys(PARTS),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,

@@ -73,12 +73,12 @@ export class LinuxMachine implements Machine {
       await chmod(at, modeOf(text))
     }
   }
-  private command([program, ...args]: readonly string[]): string[] {
+  private command([program, ...args]: readonly string[], cwd = WORK): string[] {
     const folders = BOUND.flatMap((place) => ["--bind", join(this.folder, place), place])
     return SYSTEM.concat(
       links(),
       folders,
-      ["--ro-bind", this.programs, MADE, "--chdir", WORK],
+      ["--ro-bind", this.programs, MADE, "--chdir", cwd],
       program === DASH && !this.hasDash ? LIKE_DASH : [program!],
       args,
     )
@@ -86,8 +86,8 @@ export class LinuxMachine implements Machine {
   private env(more: Readonly<Record<string, string>> = {}): Record<string, string> {
     return { ...ENV, PYTHONPATH: "", ...more, PATH: `${more.PATH ?? ENV.PATH}:${MADE}/${STAND_IN}` }
   }
-  async run({ argv, env, input, limitMs }: Run): Promise<Ran> {
-    const child = Bun.spawn(this.command(argv), {
+  async run({ argv, env, input, cwd, limitMs }: Run): Promise<Ran> {
+    const child = Bun.spawn(this.command(argv, cwd), {
       env: this.env(env),
       stdin: input === undefined ? "ignore" : new Blob([input]),
       stdout: "pipe",

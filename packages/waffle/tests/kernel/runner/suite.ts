@@ -1,6 +1,6 @@
 /** What a suite is. Each has a file in `../suites/`, and a line in `suites.ts`. */
 import type { Guest } from "./guests.ts"
-import { type Engine, Kernel, PLAYWRIGHT_ENGINES, type When } from "./names.ts"
+import { Engine, Kernel, PLAYWRIGHT_ENGINES, type When } from "./names.ts"
 import type { Site } from "./sites.ts"
 import type { TestRun } from "./test-run.ts"
 
@@ -16,6 +16,8 @@ export interface Suite {
   readonly when: When
   /** Neither in the list of suites nor in `all`. */
   readonly isHidden?: boolean
+  /** It is about the new kernel, and uses the programs of the new C library when somebody has them. */
+  readonly usesNewLibrary?: boolean
   /** The page that it opens, if it runs in browsers. */
   site(kernel: Kernel): Site
   /** The C programs that it needs, when only cases with one of these words are wanted. */
@@ -25,6 +27,20 @@ export interface Suite {
 export const MINUTE_MS = 60_000
 export const BROWSERS: readonly Engine[] = PLAYWRIGHT_ENGINES
 export const ONLY_NEW: readonly Kernel[] = [Kernel.New]
+
+/** Leaves out what needs threads where the new kernel has only one, and says so. */
+export function withThreads<T extends { readonly needsThreads: boolean }>(
+  run: TestRun,
+  all: readonly T[],
+): readonly T[] {
+  const { engine, kernel } = run.plan
+  if (engine !== Engine.Bun || kernel !== Kernel.New) return all
+  const able = all.filter(({ needsThreads }) => !needsThreads)
+  const left = all.length - able.length
+  if (left > 0)
+    run.note(`${left} not run: they need threads, which the new kernel has only in a page`)
+  return able
+}
 
 /** `1/4` to `4/4`, for a suite whose cases can be shared out in any way. */
 export const shares = (count: number): string[] =>

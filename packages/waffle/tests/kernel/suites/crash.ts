@@ -55,6 +55,7 @@ const suite: Suite = {
   about: "The whole browser is killed while programs write, and what was saved is still there",
   engines: BROWSERS,
   kernels: ONLY_NEW,
+  usesNewLibrary: true,
   parts: Object.keys(WAYS),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,

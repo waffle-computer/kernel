@@ -23,6 +23,7 @@ const suite: Suite = {
   about: "Programs with threads, git and rg",
   engines: BROWSERS,
   kernels: ONLY_NEW,
+  usesNewLibrary: true,
   parts: Object.keys(WAYS),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,

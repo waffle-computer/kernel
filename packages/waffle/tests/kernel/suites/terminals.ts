@@ -32,6 +32,7 @@ const suite: Suite = {
   about: "Terminals, events, pipes, locks and sockets, and a person at a shell",
   engines: BROWSERS,
   kernels: ONLY_NEW,
+  usesNewLibrary: true,
   parts: Object.keys(WAYS),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,

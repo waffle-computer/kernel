@@ -1,4 +1,5 @@
 /** One browser with a page of a kernel in it, and the server that the page comes from. */
+import { existsSync } from "node:fs"
 import { join } from "node:path"
 import type { BrowserContext, Page } from "playwright"
 import type { BrowserSettings } from "../../../testing/browser-runner-lifecycle.ts"
@@ -45,6 +46,10 @@ export interface PageOptions {
   readonly firefoxUserPrefs?: BrowserSettings["firefoxUserPrefs"]
 }
 
+const MESA = "/usr/share/glvnd/egl_vendor.d/50_mesa.json"
+/** WebKit crashes in NVIDIA's driver when several of its browsers are open. These pages draw nothing. */
+const DRAWN_BY_MESA = { __EGL_VENDOR_LIBRARY_FILENAMES: MESA, LIBGL_ALWAYS_SOFTWARE: "1" }
+
 export class TestPage {
   context!: BrowserContext
   page!: Page
@@ -79,7 +84,7 @@ export class TestPage {
       this.engine,
       this.profile,
       undefined,
-      undefined,
+      this.engine === Engine.WebKit && existsSync(MESA) ? DRAWN_BY_MESA : undefined,
       this.settings(),
     )
     this.context.on("page", (page) => this.listen(page))
@@ -92,7 +97,7 @@ export class TestPage {
   }
   /** A fresh page. */
   async reload(): Promise<void> {
-    await this.page.goto(this.url)
+    await this.page.goto(this.url, { timeout: OPEN_MS })
     await this.whenReady(this.page)
   }
   async whenReady(page: Page): Promise<void> {

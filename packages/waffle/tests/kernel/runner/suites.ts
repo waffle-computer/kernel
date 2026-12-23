@@ -1,24 +1,38 @@
 /** All suites. A new one needs a line here and a file in `../suites/`. */
 import abuse from "../suites/abuse.ts"
+import cPrograms from "../suites/c-programs.ts"
+import contract from "../suites/contract.ts"
 import crash from "../suites/crash.ts"
+import faults from "../suites/faults.ts"
+import hostile from "../suites/hostile.ts"
 import kills from "../suites/kills.ts"
 import lanes from "../suites/lanes.ts"
+import late from "../suites/late.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
 import scripts from "../suites/scripts.ts"
+import tabs from "../suites/tabs.ts"
+import takeover from "../suites/takeover.ts"
 import terminals from "../suites/terminals.ts"
 import threads from "../suites/threads.ts"
 import type { Suite } from "./suite.ts"
 
 export const SUITES: Readonly<Record<string, Suite>> = {
   programs,
+  "c-programs": cPrograms,
   scripts,
   terminals,
   threads,
   lanes,
+  late,
+  tabs,
+  takeover,
   kills,
   crash,
   abuse,
+  hostile,
+  faults,
+  contract,
   "runner-check": runnerCheck,
 }
 /** Those that somebody may ask for. */

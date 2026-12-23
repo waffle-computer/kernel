@@ -3,7 +3,7 @@ import { readdirSync, readFileSync } from "node:fs"
 import { basename, join } from "node:path"
 import { type Case, type ScriptCase, Shell } from "../../programs/case.ts"
 import { programsOf } from "../hosts/machine.ts"
-import type { Guest } from "./guests.ts"
+import { type Guest, isThreaded } from "./guests.ts"
 import { PROGRAM_CASES } from "./places.ts"
 
 export interface FoundCase {
@@ -12,6 +12,7 @@ export interface FoundCase {
   readonly area: string
   readonly shell: Shell
   readonly each: Case
+  readonly needsThreads: boolean
 }
 
 const areas = (): string[] =>
@@ -42,7 +43,8 @@ export async function findCases(wanted: readonly string[]): Promise<FoundCase[]>
   const found: FoundCase[] = []
   for (const area of areas()) {
     if (wanted.length > 0 && !wanted.some((word) => mayHave(area, word))) continue
-    for (const each of await casesOf(area)) found.push(...inShells(area, each))
+    const threaded = threadedPrograms(area)
+    for (const each of await casesOf(area)) found.push(...inShells(area, each, threaded))
   }
   const names = new Set<string>()
   for (const { name } of found) {
@@ -63,10 +65,19 @@ function programCase(path: string): ScriptCase {
   const name = basename(path, ".expected")
   return { name, script: name, out: readFileSync(path, "utf8") }
 }
-function inShells(area: string, each: Case): FoundCase[] {
+/** Finds the names of the programs with threads in a script, or nothing in a folder that has none. */
+function threadedPrograms(area: string): RegExp | undefined {
+  const names = filesOf(area, ".c")
+    .filter((source) => isThreaded(readFileSync(source, "utf8")))
+    .map((source) => basename(source, ".c"))
+  return names.length > 0 ? new RegExp(`(?<![\\w-])(${names.join("|")})(?![\\w-])`) : undefined
+}
+function inShells(area: string, each: Case, threaded: RegExp | undefined): FoundCase[] {
+  const command = "script" in each ? each.script : (each.argv ?? []).join(" ")
+  const needsThreads = each.threads ?? threaded?.test(command) ?? false
   const shells = "script" in each ? (each.shells ?? [Shell.Dash]) : [Shell.Dash]
   return shells.map((shell) => {
     const more = shell === Shell.Dash ? "" : ` (${shell})`
-    return { name: `${area}/${each.name}${more}`, area, shell, each }
+    return { name: `${area}/${each.name}${more}`, area, shell, each, needsThreads }
   })
 }

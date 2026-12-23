@@ -78,6 +78,7 @@ const suite: Suite = {
   about: "Workers that end at any moment, and the disk's Worker",
   engines: BROWSERS,
   kernels: ONLY_NEW,
+  usesNewLibrary: true,
   parts: Object.keys(WAYS),
   limitMs: 4 * MINUTE_MS,
   when: When.Change,

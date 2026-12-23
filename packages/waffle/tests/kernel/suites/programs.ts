@@ -5,7 +5,7 @@ import { cPrograms, findCases, type FoundCase } from "../runner/areas.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
 import { machineFor } from "../runner/machines.ts"
 import { siteOf } from "../runner/sites.ts"
-import { MINUTE_MS, shareOf, shares, type Suite } from "../runner/suite.ts"
+import { MINUTE_MS, shareOf, shares, type Suite, withThreads } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 const LIMIT_MS = 30_000
@@ -14,7 +14,7 @@ const SETTLED_MS = 5000
 const LOOK_MS = 20
 
 async function programs(run: TestRun): Promise<void> {
-  const chosen = run.choose(shareOf(run, await findCases(run.plan.wanted)))
+  const chosen = run.choose(withThreads(run, shareOf(run, await findCases(run.plan.wanted))))
   if (chosen.length === 0) return
   const machine = await machineFor(run)
   await machine.boot()

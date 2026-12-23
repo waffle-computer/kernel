@@ -24,8 +24,10 @@ export interface Guest {
   /** More files that belong to it. */
   readonly support?: readonly string[]
   readonly flags?: readonly string[]
-  /** Also when nothing in its source says so. */
+  /** When its source includes the headers for threads and yet has none, or the other way round. */
   readonly isThreaded?: boolean
+  /** Another sysroot than the pinned one, for a program without threads. */
+  readonly sysroot?: string | undefined
   /** Nobody has prepared it for the kernel, as when a user brings it. */
   readonly isUnprepared?: boolean
   /** The page gets it as `/NAME.wasm`, and it isn't among the installed programs. */
@@ -65,7 +67,9 @@ const NEEDS: readonly Need[] = [
     flags: "-mllvm -wasm-enable-sjlj -mllvm -wasm-use-legacy-eh=false -lsetjmp".split(" "),
   },
 ]
-const isThreaded = (text: string): boolean => /<pthread\.h>|<threads\.h>|<semaphore\.h>/.test(text)
+/** Whether the source of a program says that it uses threads. */
+export const isThreaded = (text: string): boolean =>
+  /<pthread\.h>|<threads\.h>|<semaphore\.h>/.test(text)
 
 export interface Built {
   readonly guest: Guest
@@ -88,8 +92,9 @@ export async function buildForKernels(guests: readonly Guest[], out: string): Pr
   return onAll(guests, async (guest) => {
     const source = await placeOf(guest)
     const text = await Bun.file(source).text()
-    const target = guest.isThreaded || isThreaded(text) ? THREADS : PLAIN
-    const sysroot = await sysrootFor(target)
+    const target = (guest.isThreaded ?? isThreaded(text)) ? THREADS : PLAIN
+    const isOther = guest.sysroot !== undefined && target === PLAIN
+    const sysroot = isOther ? join(guest.sysroot, target) : await sysrootFor(target)
     const needs = NEEDS.filter(({ when }) => when.test(text))
     const objects = needs
       .flatMap((need) => need.objects ?? [])

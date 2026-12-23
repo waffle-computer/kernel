@@ -52,12 +52,16 @@ class NewMachine implements Machine {
     await current().call("put", [path, bytes, mode])
   }
   async begin(files: TextFiles): Promise<void> {
-    const { err } = await this.run({ argv: ["/usr/bin/dash", "-c", EMPTY], limitMs: EMPTY_MS }, "/")
+    const { err } = await this.run({
+      argv: ["/usr/bin/dash", "-c", EMPTY],
+      cwd: "/",
+      limitMs: EMPTY_MS,
+    })
     if (err) throw new Error(`cannot empty ${WORK}: ${err}`)
     for (const [path, text] of Object.entries(files))
       await this.put(placeOf(path), encoder.encode(text), modeOf(text))
   }
-  async run({ argv, env, input, limitMs }: Run, cwd: string = WORK): Promise<Ran> {
+  async run({ argv, env, input, cwd = WORK, limitMs }: Run): Promise<Ran> {
     const launch: Partial<Launch> = {
       argv,
       cwd,

@@ -57,12 +57,16 @@ export class NewInBun implements Machine {
       await this.host.files.put(path, bytes)
   }
   async begin(files: TextFiles): Promise<void> {
-    const { err } = await this.run({ argv: ["/usr/bin/dash", "-c", EMPTY], limitMs: EMPTY_MS }, "/")
+    const { err } = await this.run({
+      argv: ["/usr/bin/dash", "-c", EMPTY],
+      cwd: "/",
+      limitMs: EMPTY_MS,
+    })
     if (err) throw new Error(`cannot empty ${WORK}: ${err}`)
     for (const [path, text] of Object.entries(files))
       await this.host.files.put(placeOf(path), encoder.encode(text), modeOf(text))
   }
-  async run({ argv, env, input, limitMs }: Run, cwd: string = WORK): Promise<Ran> {
+  async run({ argv, env, input, cwd = WORK, limitMs }: Run): Promise<Ran> {
     const { host } = this
     const ended = sh(host, "", {
       argv,
