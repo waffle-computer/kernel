@@ -6,6 +6,11 @@ import type { FromWorker, ToWorker } from "../../../kernel/worker/start-worker.t
 
 const OVER = { status: 0, err: "", marks: [] }
 
+/** What these tests use of a runtime. The first Worker's messages come from the test. */
+interface PlayedRuntime extends Pick<Runtime, "sh" | "stop"> {
+  receive(message: FromWorker): void
+}
+
 /** A runtime whose Worker is played here, so none is started. */
 function runtimeWith(load: () => Promise<{ Care: new () => Pick<Care, "stop"> }>) {
   const sent: ToWorker[] = []
@@ -20,7 +25,7 @@ function runtimeWith(load: () => Promise<{ Care: new () => Pick<Care, "stop"> }>
     answers: new Map(),
     nextId: 0,
     pageLock: { release: () => {} },
-  }) as unknown as Runtime & { receive(message: FromWorker): void }
+  }) as unknown as PlayedRuntime
   const command = async (id: number): Promise<number> => {
     const result = runtime.sh([])
     runtime.receive({ id, ...OVER })

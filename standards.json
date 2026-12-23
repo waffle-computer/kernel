@@ -199,6 +199,9 @@
         "types",
         "enumMembers"
       ],
+      // Two pairs of numbers that are equal by definition: the owner after the last Worker is the
+      // page, and a pipe is one block long.
+      "packages/waffle/kernel/core-ts/combined/kernel/layout.ts": ["duplicates"],
       // Windows, the graphics card and sound. No program can open them until the kernel has their
       // imports, so nothing calls these yet. Each file is named, and goes when its caller comes.
       // scripts/quality.test.ts has the same list.

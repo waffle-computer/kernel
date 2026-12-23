@@ -631,7 +631,7 @@ with memory or Workers.
 ## Process groups and sessions
 
 Every process belongs to a process group (`pgid`) and a session (`sid`) stored in the shared
-process directory and serialized by the process owner Worker (`proc/owner/groups.ts`). All
+process directory and serialized by the process owner Worker. All
 members of a logical process (main image and threads) share one `(pgid, sid)` pair and move
 together.
 
@@ -1906,7 +1906,7 @@ use the same lock.
 ### Logical process stop and continue
 
 Job-control stop and continue state is owned per logical process by the process owner
-(`proc/owner/stop.ts`) and coordinated with live execution rows via each row's shared `Int32`
+and coordinated with live execution rows via each row's shared `Int32`
 `jobStop` control word, a stop acknowledgement word for each image, and a root-level doorbell
 word. An image the owner launched acknowledges in its own park lane, so every thread of a process
 answers for itself; a page-held command or embedder channel, which has no park lane, acknowledges
@@ -2376,11 +2376,9 @@ was. It ends by `SIGSEGV` from the moment it may run; before that, an overflow f
 `fork`.
 
 Every `catch` in the code that a guest Worker loads has to let the overflow out, usually with
-`rethrowStackExhaustion` as its first line. `tests/overflow-catches.test.ts` reads each of them and
-fails for one that could turn the error into an errno, collect it or drop it. A `catch` that may
-keep it, for example one that runs only after the guest has left, needs an entry with the reason in
-`tests/overflow-catches/waivers.ts`. The test reads `catch` clauses only. Check by hand that a
-`finally` block, a promise's `.catch(…)` or the second argument of its `then` keeps no overflow.
+`rethrowStackExhaustion` as its first line. It must not turn the error into an errno,
+collect it or drop it, and neither may a `finally` block, a promise's `.catch(…)` or the second
+argument of its `then`. No test reads the new kernel's code for this yet, so check it by hand.
 
 ### Kernel-internal waits are killable only
 
