@@ -3,6 +3,7 @@
 #include <setjmp.h>
 #include <signal.h>
 #include <sys/epoll.h>
+#include <sys/time.h>
 
 enum way { PPOLL, EPOLL_PWAIT, SIGSUSPEND, WAYS };
 static const char *const names[WAYS] = {"ppoll", "epoll_pwait", "sigsuspend"};
@@ -98,17 +99,23 @@ static void no_time(void) {
 
 /* Without a mask, both happen: the wait tells what is ready, and the handler has run. */
 static void no_mask(void) {
+  enum { TURNS = 30, MUCH = 32 << 20 };
+  static char block[MUCH];
+  const struct itimerval soon = {.it_value = {0, 1000}};
+  int right[SIGSUSPEND] = {0};
   open_ends();
-  handle(SIGUSR1, count, 0);
+  handle(SIGALRM, count, SA_RESTART);
   put(ends[1], "x");
-  for (int ms = 0; ms <= PATIENCE_MS; ms += PATIENCE_MS) {
-    for (enum way way = 0; way < SIGSUSPEND; way++) {
-      runs = 0;
-      raise(SIGUSR1);
-      const char *result = found(wait_with(way, NULL, ms));
-      printf("%s: %s, handled %d\n", names[way], result, runs);
-    }
+  runs = 0;
+  for (int turn = 0; turn < TURNS * SIGSUSPEND; turn++) {
+    /* The alarm rings meanwhile. This is neither a call nor a loop, so where handlers run only there, it waits when the wait begins. */
+    setitimer(ITIMER_REAL, &soon, NULL);
+    memset(block, turn, sizeof block);
+    right[turn % SIGSUSPEND] += wait_with(turn % SIGSUSPEND, NULL, turn % 4 < 2 ? 0 : PATIENCE_MS) == 1;
+    for (int each = 0; runs <= turn && each < PATIENCE_MS; each++) rest(1);
   }
+  for (enum way way = 0; way < SIGSUSPEND; way++) printf("%s: ready %d of %d\n", names[way], right[way], TURNS);
+  printf("handled: %d, and all was written: %d\n", runs, block[MUCH - 1] == TURNS * SIGSUSPEND - 1);
 }
 
 /* A wait that fails gives the mask back, and lets nothing in. */

@@ -438,10 +438,9 @@ const cases: readonly Case[] = sent.concat([
     name: "without a mask the wait answers and the handler runs",
     script: "wait-masks no-mask",
     out: lines(
-      "ppoll: 1, handled 1",
-      "epoll_pwait: 1, handled 1",
-      "ppoll: 1, handled 1",
-      "epoll_pwait: 1, handled 1",
+      "ppoll: ready 30 of 30",
+      "epoll_pwait: ready 30 of 30",
+      "handled: 60, and all was written: 1",
     ),
   },
   {
