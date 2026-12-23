@@ -1,6 +1,6 @@
 import type { FromAdmission, ToAdmission } from "./admission-worker.ts"
 import type { Admission } from "./compile.ts"
-import type { Prepared } from "./prepare.ts"
+import type { Prepared } from "./first-memory.ts"
 
 /** The Worker is ended when nobody asked it for this long. */
 const IDLE_MS = 5000

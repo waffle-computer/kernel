@@ -9,3 +9,8 @@ export async function sourceOf(bytes: Uint8Array): Promise<Int32Array> {
 }
 export const isSameSource = (one: Int32Array, other: Int32Array): boolean =>
   one.every((word, i) => word === other[i])
+
+/** The last bytes of a file that was prepared when it was built. Anybody can write them, so they say nothing about who made it. */
+export const PREPARED_END = `"waffle":"prepared"}`
+export const endsAsPrepared = (source: Uint8Array): boolean =>
+  new TextDecoder().decode(source.slice(-PREPARED_END.length)) === PREPARED_END

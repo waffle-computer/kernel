@@ -11,6 +11,8 @@ export enum SizeCall {
   GROW = 1,
   /** Wake threads that wait for an address: the address, how many, and the offset of the instruction. */
   WAKE = 2,
+  /** The same as `Ask.PAUSE`. Only a program from outside has a place for it. */
+  PAUSE = 3,
 }
 /** Fills the memory of a program with a shared one, if it is all zero. The engine does not call it, the kernel does. */
 export const START = "__waffle_start"
@@ -23,6 +25,9 @@ export const CLEAR_BLOCK = 128
 export const ENTRY = "_start"
 /** Of a program with a start function: calls that, and then `ENTRY`. */
 export const MAIN = "__waffle_main"
+/** Where a thread begins, and the same for a program from outside with a start function. */
+export const THREAD_ENTRY = "wasi_thread_start"
+export const THREAD = "__waffle_thread"
 /** With a number after it, a function that answers one global. Only for checks. */
 export const GLOBAL_PREFIX = "__waffle_global_"
 
@@ -44,4 +49,16 @@ export interface FirstMemory {
   readonly bytes: Uint8Array
   /** How many those are. For a program that was prepared ahead they come from its first instance. */
   readonly length: number
+}
+
+/** A program that is ready to be compiled. */
+export interface Prepared {
+  readonly bytes: Uint8Array<ArrayBuffer>
+  readonly first: FirstMemory
+  /** False when a run changes something that the new functions do not put back, so an instance can run it only once. */
+  readonly again: boolean
+  /** Its memory is shared, and does not belong to its instance. */
+  readonly shared: boolean
+  /** Whether it asks if its turn is over, beside its loop checks. */
+  readonly long: boolean
 }

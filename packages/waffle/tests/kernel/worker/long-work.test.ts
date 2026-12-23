@@ -1,6 +1,7 @@
 /** One instruction or one call that moves very much must let others have their turn, and still do what it says. */
 import { readdir, readFile } from "node:fs/promises"
 import { afterEach, expect, test } from "bun:test"
+import { InterruptProfile } from "../../../core/interrupt-profile.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { boot } from "../check.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
@@ -10,6 +11,7 @@ import { MOST_ENTRIES, MOST_UNCOUNTED, STEP } from "../../../kernel/worker/long-
 import { PROGRAMS } from "../places.ts"
 import { testPrograms } from "../program-tests.ts"
 import { prepare } from "../../../kernel/worker/prepare.ts"
+import { sharesMemory } from "../../../kernel/worker/prepare-shared.ts"
 import { get, I32, Misc, Op } from "../../../kernel/worker/wasm-code.ts"
 import { OpenFlag } from "../core.ts"
 import { build, call, constant, type Func, I64, type Import, type Shape, wide } from "./module.ts"
@@ -176,7 +178,7 @@ test("the entries of a table count, and there is a limit to them", () => {
 })
 
 testPrograms(
-  "a copy of any program without threads can be prepared as one that nobody vouches for",
+  "a copy of any program can be prepared as one that nobody vouches for, also with threads",
   async () => {
     const names = (await readdir(PROGRAMS)).filter((name) => name.endsWith(".wasm"))
     expect(names.length).toBeGreaterThan(5)
@@ -185,13 +187,6 @@ testPrograms(
       const known = tryPrepare(source, false)
       if (typeof known === "string") continue
       const strict = tryPrepare(withChecks(source), true)
-      if (hasSharedMemory(source)) {
-        expect([name, strict]).toEqual([
-          name,
-          expect.stringContaining("a memory that threads share"),
-        ])
-        continue
-      }
       if (typeof strict === "string") throw new Error(`${name}: ${strict}`)
       expect([name, WebAssembly.validate(strict)]).toEqual([name, true])
       console.log(
@@ -210,13 +205,9 @@ function withChecks(source: Uint8Array): Uint8Array {
     )
   )
     return source
-  return rewriteInterruptsOwned(new Uint8Array(source))
+  const profile = sharesMemory(source) ? InterruptProfile.Supervised : InterruptProfile.Ordinary
+  return rewriteInterruptsOwned(new Uint8Array(source), { profile })
 }
-/** Only a program with threads imports its memory. */
-const hasSharedMemory = (source: Uint8Array): boolean =>
-  WebAssembly.Module.imports(new WebAssembly.Module(source as Uint8Array<ArrayBuffer>)).some(
-    ({ kind }) => kind === "memory",
-  )
 function tryPrepare(source: Uint8Array, isStrict: boolean): Uint8Array<ArrayBuffer> | string {
   try {
     return prepare(source, false, isStrict).bytes

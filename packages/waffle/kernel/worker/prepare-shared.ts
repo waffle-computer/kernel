@@ -1,0 +1,133 @@
+/** What `prepare.ts` does for a program with threads, whose memory is not its own. */
+import {
+  Additions,
+  afterStart,
+  CLEAR_TYPE,
+  clearBody,
+  counter,
+  FIRST_ENTRY,
+  gettersOf,
+  GROW_TYPE,
+  LATER_ENTRY,
+  longWork,
+  NO_LOCALS,
+  resetBody,
+  SIZE_TYPE,
+  throughTable,
+  WAKE_TYPE,
+} from "./added-functions.ts"
+import {
+  CLEAR,
+  GROW,
+  type Prepared,
+  RESET,
+  SIZE,
+  SIZE_CALLS,
+  SizeCall,
+  START,
+} from "./first-memory.ts"
+import { rewriteCode, shares } from "./rewrite-code.ts"
+import { body, Cursor, fail, FUNCREF, get, Kind, name, Op, Section, u32 } from "./wasm-code.ts"
+import {
+  changeable,
+  exportedFunction,
+  firstMemory,
+  HAS_MAXIMUM,
+  type Imported,
+  importedMemory,
+  Module,
+  SHARED,
+  smallTables,
+  takeAnyMemory,
+} from "./wasm-module.ts"
+
+export const SIZE_CALL_COUNT = 3
+/** With `SizeCall.PAUSE`. */
+const ALL_SIZE_CALLS = 4
+/** Whether the program imports a memory that its threads share. */
+export const sharesMemory = (source: Uint8Array): boolean =>
+  ((importedMemory(new Module(source))?.flags ?? 0) & SHARED) !== 0
+/**
+ * Every thread has an instance of its own, and an engine calls the start function in each. In programs of ours that only
+ * fills the memory, so the kernel calls it for the first one. What it does in a program from outside nobody knows. There
+ * it runs as a part of each thread, before anything else, where it can be stopped.
+ */
+export function prepareShared(
+  module: Module,
+  imported: Imported,
+  checked: boolean,
+  strict: boolean,
+): Prepared {
+  const { source } = module
+  const code = module.part(Section.CODE)
+  if (!code || module.part(Section.MEMORY)) fail("it needs one memory")
+  if (!(imported.flags & SHARED)) fail("an imported memory that is not shared")
+  // The kernel would call it outside of any process.
+  if (strict && exportedFunction(module, START) !== undefined) fail(`an export named ${START}`)
+  const table = module.count(Section.TABLE, Kind.TABLE)
+  const type = module.count(Section.TYPE)
+  const size = module.count(Section.FUNCTION, Kind.FUNCTION)
+  const [grow, reset, clear, wake, next] = [size + 1, size + 2, size + 3, size + 4, size + 5]
+  const [growType, clearType, wakeType, nextType] = [type + 1, type + 2, type + 3, type + 4]
+  const call = (func: number): number[] => [Op.CALL].concat(u32(func))
+  const functions = rewriteCode(module, code, {
+    replace: shares(call(size), call(grow), call(wake)),
+    ...(strict && { work: next, strict }),
+  })
+  const left = module.count(Section.GLOBAL, Kind.GLOBAL)
+  const extra = functions.long
+    ? longWork({ work: next, left, unary: growType, table, pause: SizeCall.PAUSE }, nextType)
+    : undefined
+  const globals = changeable(module).concat(extra?.globals ?? [])
+  const start = module.part(Section.START)
+  const added = new Additions(type, size)
+  added.add({
+    types: [SIZE_TYPE, GROW_TYPE, CLEAR_TYPE, WAKE_TYPE],
+    functions: [type, growType, type, clearType, wakeType].map((each) => u32(each)),
+    exports: [
+      name(SIZE_CALLS).concat(Kind.TABLE, u32(table)),
+      name(SIZE).concat(Kind.FUNCTION, u32(size)),
+      name(GROW).concat(Kind.FUNCTION, u32(grow)),
+      name(RESET).concat(Kind.FUNCTION, u32(reset)),
+      name(CLEAR).concat(Kind.FUNCTION, u32(clear)),
+    ].concat(
+      start && !strict
+        ? [name(START).concat(Kind.FUNCTION, u32(new Cursor(source, start.from).u32()))]
+        : [],
+    ),
+    bodies: [
+      asks([], throughTable(SizeCall.SIZE, type, table)),
+      asks([0], throughTable(SizeCall.GROW, growType, table)),
+      resetBody(globals, [Op.I32_CONST, 0]),
+      clearBody(),
+      asks([0, 1, 2], throughTable(SizeCall.WAKE, wakeType, table)),
+    ],
+  })
+  if (extra) added.add(extra)
+  added.add(gettersOf(checked ? globals : [], added.type, added.func))
+  if (strict)
+    for (const entry of [FIRST_ENTRY, LATER_ENTRY])
+      added.add(afterStart(module, entry, added.type, added.func))
+  added.putInto(module, functions)
+  takeAnyMemory(module, imported)
+  // It wakes threads, and the table that this goes through is still empty while the instance is made.
+  if (start) module.replace(Section.START, [])
+  const places = strict ? ALL_SIZE_CALLS : SIZE_CALL_COUNT
+  const calls = [FUNCREF, HAS_MAXIMUM, places, places]
+  if (strict) module.replace(Section.TABLE, smallTables(module).concat(new Uint8Array(calls)))
+  else module.append(Section.TABLE, calls)
+  if (extra) module.append(Section.GLOBAL, ...extra.globals.map(({ first }) => counter(first)))
+  const first = firstMemory(module, imported.initial)
+  // Bytes that the engine itself puts into the memory would be missing in the next run.
+  const again = !functions.lasting && first !== undefined && first.bytes.length === 0
+  return {
+    bytes: module.bytes,
+    first: { pages: imported.initial, from: 0, bytes: new Uint8Array(0), length: 0 },
+    again,
+    shared: true,
+    long: functions.long,
+  }
+}
+/** Gives its arguments to a function of the kernel. */
+const asks = (args: readonly number[], through: readonly number[]): Uint8Array =>
+  body([NO_LOCALS].concat(args.flatMap(get), through, Op.END))

@@ -8,10 +8,11 @@
 import { ContinuationAbi } from "../../interrupt/continuation-abi.ts"
 import { extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { type Admit, admitted } from "./admission.ts"
-import { type FirstMemory, MAIN } from "./first-memory.ts"
+import { type FirstMemory, MAIN, type Prepared } from "./first-memory.ts"
 import { NONE } from "../core.ts"
-import { prepare, prepareCompanion, type Prepared } from "./prepare.ts"
-import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
+import { PREPARED_END } from "../late/source.ts"
+import { prepare, prepareCompanion } from "./prepare.ts"
+import { type Compiled, type ForkParts, type Program, wantedBy } from "./program.ts"
 
 export type Synthesize = (source: Uint8Array) => Uint8Array
 
@@ -27,9 +28,6 @@ export interface Packed {
   readonly build: string
 }
 const SECTION = "waffle.start"
-const LAST = `"waffle":"prepared"}`
-export const isPacked = (source: Uint8Array): boolean =>
-  new TextDecoder().decode(source.slice(-LAST.length)) === LAST
 export const packedOf = (module: WebAssembly.Module): Packed =>
   JSON.parse(
     new TextDecoder().decode(WebAssembly.Module.customSections(module, SECTION)[0]),
@@ -37,7 +35,7 @@ export const packedOf = (module: WebAssembly.Module): Packed =>
 /** The name and the content of that section. */
 export const sectionOf = (packed: Packed): readonly [string, string] => [
   SECTION,
-  `${JSON.stringify(packed).slice(0, -1)},${LAST}`,
+  `${JSON.stringify(packed).slice(0, -1)},${PREPARED_END}`,
 ]
 /** A small second module is part of the packed program. A large one is a file of its own. */
 export const FORK_SECTION = "waffle.fork"
@@ -80,26 +78,27 @@ async function letIn(
     : admitted(source, await admitter(), checked)
 }
 
+type Origin = Pick<Program, "id" | "isPrepared">
 export async function compile(
-  id: number,
+  { id, isPrepared }: Origin,
   source: Uint8Array<ArrayBuffer>,
   admission: Admission,
   checked = false,
   signal?: AbortSignal,
 ): Promise<Compiled> {
-  if (id !== NONE && isPacked(source)) return unpack(id, await WebAssembly.compile(source))
+  if (isPrepared) return unpack(id, await WebAssembly.compile(source))
   const prepared =
     id === NONE ? await letIn(source, admission, checked, signal) : prepare(source, checked)
   return compiledFrom(id, await WebAssembly.compile(prepared.bytes), prepared, source)
 }
 /** The same without a turn of the event loop. */
 export function compileNow(
-  id: number,
+  { id, isPrepared }: Origin,
   source: Uint8Array<ArrayBuffer>,
   admit: Admit | undefined,
   checked = false,
 ): Compiled {
-  if (id !== NONE && isPacked(source)) return unpack(id, new WebAssembly.Module(source))
+  if (isPrepared) return unpack(id, new WebAssembly.Module(source))
   if (id === NONE && !admit) throw new Error("nothing here can check a program from outside")
   const prepared = id === NONE ? admitted(source, admit!, checked) : prepare(source, checked)
   return compiledFrom(id, new WebAssembly.Module(prepared.bytes), prepared, source)

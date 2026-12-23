@@ -12,7 +12,7 @@ import {
   NONE,
   type Files,
 } from "../core.ts"
-import { isSameSource, sourceOf } from "./source.ts"
+import { endsAsPrepared, isSameSource, sourceOf } from "./source.ts"
 
 export interface ProgramRow {
   readonly id: string
@@ -26,11 +26,16 @@ export interface ImageEntry {
   readonly paths: readonly string[]
   readonly at: number
   readonly size: number
+  /** Whether its file was prepared when it was built. Only the list says that, since anybody can make a file that looks so. */
+  readonly isPrepared: boolean
 }
 export interface ImageData {
   readonly entries: readonly ImageEntry[]
   readonly bytes: SharedArrayBuffer
 }
+
+/** Stands for every program that is not in the image, where the tables want a number: any Worker can start a thread of one. */
+export const FOREIGN = MAX_PROGRAMS - 1
 
 export class SystemImage {
   readonly entries: readonly ImageEntry[]
@@ -38,9 +43,9 @@ export class SystemImage {
   /** What stands for the bytes of each, one after another. */
   private readonly sources: Int32Array
   constructor({ entries, bytes }: ImageData) {
-    if (entries.length > MAX_PROGRAMS)
+    if (entries.length > FOREIGN)
       throw new RangeError(
-        `the system has ${entries.length} programs, and at most ${MAX_PROGRAMS} are possible`,
+        `the system has ${entries.length} programs, and at most ${FOREIGN} are possible`,
       )
     this.entries = entries
     this.bytes = new Uint8Array(bytes)
@@ -65,20 +70,20 @@ export class SystemImage {
     const { at, size } = this.entries[index]!
     return this.bytes.subarray(at, at + size)
   }
-  /** The program that has exactly these bytes, or -1. */
-  indexOf(bytes: Uint8Array): number {
-    return this.entries.findIndex(
-      ({ size }, index) => size === bytes.length && same(this.bytesOf(index), bytes),
-    )
+  /**
+   * The program that has exactly these bytes, or `NONE`. Their hash says so, since the bytes of the program itself may not
+   * be here. A file of another size than all programs has is not looked at.
+   */
+  async copiedIn(bytes: Uint8Array): Promise<number> {
+    if (!this.entries.some(({ size }) => size === bytes.length)) return NONE
+    return this.find(await sourceOf(bytes))
   }
 }
 
-function same(one: Uint8Array, other: Uint8Array): boolean {
-  for (let i = 0; i < one.length; i++) if (one[i] !== other[i]) return false
-  return true
-}
-
-/** A page would take the hashes from its build. Here the programs are often others than the build says. */
+/**
+ * A page would take the hashes from its build. Here the programs are often others than the build says. Whoever calls this
+ * vouches for all of them, so here a file may say itself whether it was prepared.
+ */
 export async function loadImage(
   rows: readonly ProgramRow[],
   bytesOf: (id: string) => Promise<Uint8Array>,
@@ -95,6 +100,7 @@ export async function loadImage(
       paths: [path].concat(aliases, id === "dash" ? "/bin/sh" : []),
       at,
       size: all[i]!.length,
+      isPrepared: endsAsPrepared(all[i]!),
     }
     view.set(all[i]!, at)
     at += entry.size

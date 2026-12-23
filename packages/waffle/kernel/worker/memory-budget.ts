@@ -13,13 +13,25 @@ export interface MemoryLimits {
   readonly spare: number
   /** The most that a small program has. */
   readonly small: number
+  /**
+   * For all memories that threads share, together. An engine may never give one back, so the kernel keeps them for later
+   * programs, and what one program made it grow to is gone for programs with a memory of their own.
+   */
+  readonly shared: number
 }
 /** 8 GiB, and 256 MiB of it for programs of up to 16 MiB. */
-export const MEMORY: MemoryLimits = { pages: 1 << 17, spare: 1 << 12, small: 1 << 8 }
+export const MEMORY: MemoryLimits = {
+  pages: 1 << 17,
+  spare: 1 << 12,
+  small: 1 << 8,
+  shared: 1 << 16,
+}
 
 export class MemoryBudget {
+  /** `shared` answers how many pages the memories have that threads share. They belong to no Worker, so none counts them. */
   constructor(
     private readonly kernel: Kernel,
+    private readonly shared: () => number,
     private readonly limits: MemoryLimits = MEMORY,
   ) {}
 
@@ -43,6 +55,18 @@ export class MemoryBudget {
     const ahead = (sizeOf(image) + missing - image.program.first.pages) >> 1
     return this.add(image, missing + ahead) || this.add(image, missing)
   }
+  /** `make` a shared memory larger by `missing` pages, up to `pages`. Throws a `RangeError` when it may not be. */
+  share<Made>(missing: number, pages: number, make: () => Made): Made {
+    const isIn =
+      this.shared() + missing <= this.limits.shared && this.reserve(missing, this.mostFor(pages))
+    if (!isIn) throw new RangeError("the programs with threads have no memory left")
+    try {
+      return make()
+    } finally {
+      // From here on `shared` has them, or nobody.
+      this.kernel.countMemory(-missing)
+    }
+  }
   /** Make it `pages` large, for a saved program that comes in. That was let in before, so it may have everything. */
   fit(image: Image, pages: number): boolean {
     const missing = pages - sizeOf(image)
@@ -65,14 +89,16 @@ export class MemoryBudget {
   }
   /** Whether a program of this size can be saved when it forks. */
   hasRoom(pages: number): boolean {
-    const has = (): boolean => this.kernel.memoryHeld() + pages <= this.mostFor(pages)
+    const has = (): boolean =>
+      this.kernel.memoryHeld() + this.shared() + pages <= this.mostFor(pages)
     return has() || (dropLarge() && has())
   }
   /** What this Worker only keeps for its next fork goes first. */
   private reserve(pages: number, most: number): boolean {
+    const own = most - this.shared()
     return (
-      this.kernel.reserveMemory(pages, most) ||
-      (dropLarge() && this.kernel.reserveMemory(pages, most))
+      this.kernel.reserveMemory(pages, own) ||
+      (dropLarge() && this.kernel.reserveMemory(pages, own))
     )
   }
 }

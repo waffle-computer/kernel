@@ -20,10 +20,10 @@ import {
   compile,
   forkFile,
   forkInside,
-  isPacked,
   packedOf,
 } from "../../kernel/worker/compile.ts"
 import { sh } from "../../kernel/worker/driver.ts"
+import { endsAsPrepared } from "../../kernel/late/source.ts"
 import { addFeatures } from "../../kernel/features.ts"
 import { nearDisk, openNear } from "./late/near-disk.ts"
 import { EXEC_CASES } from "./cases/exec-cases.ts"
@@ -79,12 +79,17 @@ export async function bootWith(
   rows: readonly ProgramRow[],
   fileOf: (id: string) => string,
   trace?: (line: string) => void,
+  more: Options = {},
+): Promise<SuspendHost> {
+  const load = async (id: string): Promise<Uint8Array> => new Uint8Array(await readFile(fileOf(id)))
+  return bootImage(new SystemImage(await loadImage(rows, load)), trace, more)
+}
+export async function bootImage(
+  image: SystemImage,
+  trace?: (line: string) => void,
   { away, ...more }: Options = {},
 ): Promise<SuspendHost> {
   const openStore = process.env.LAB_DISK ? openNear : openInMemory
-  const image = new SystemImage(
-    await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))),
-  )
   const at = kernelLayout({
     pages: chosen("LAB_PAGES"),
     rows: chosen("LAB_ROWS"),
@@ -101,12 +106,12 @@ export async function bootWith(
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),
-    compile: (id, source, checked, signal) =>
-      compile(id, source, { admitter, away }, checked, signal),
+    compile: (program, source, checked, signal) =>
+      compile(program, source, { admitter, away }, checked, signal),
     companion: async (source, module, file) =>
       WebAssembly.compile(
         forkInside(module) ??
-          (isPacked(source)
+          (endsAsPrepared(source)
             ? await readFile(`${PROGRAMS}/${forkFile(packedOf(module).id, file)}`)
             : companionOf(source, (from) => synthesize(from).bytes)),
       ),

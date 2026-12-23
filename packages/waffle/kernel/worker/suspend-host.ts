@@ -10,6 +10,7 @@ import {
   Condemned,
   type Kernel,
   HOME,
+  Job,
   NONE,
   P,
   Signal,
@@ -28,7 +29,7 @@ import {
   type Snapshot,
 } from "./program.ts"
 import { LEAVE } from "../abi/trap.ts"
-import type { SystemImage } from "../late/system-image.ts"
+import { FOREIGN, type SystemImage } from "../late/system-image.ts"
 import { Turns } from "./turns.ts"
 import { WakeListener } from "./wake-listener.ts"
 
@@ -102,6 +103,7 @@ export class SuspendHost extends Host {
   /** Take part: other Workers may give this one programs from now on. */
   open(): void {
     this.kernel.begin()
+    this.kernel.addModule(FOREIGN, Job.Thread)
     this.listener.open()
     // Whoever this Worker was started for waits in the queue.
     this.look()
@@ -345,9 +347,11 @@ export class SuspendHost extends Host {
     if (performance.now() - this.turnStart > this.sliceMs) this.later(resume)
     else resume()
   }
+  /** This Worker has woken a process of its own, or given itself a job. */
   private woken(slot: number): void {
     const p = this.waiting.get(slot)
     if (p) this.wake(p)
+    else if (this.kernel.proc(slot, P.Job) !== Job.None) this.later(() => this.takeJobs())
   }
 
   /** Look whether other Workers have woken a program that waits here, or sent one. With nothing to do here, also take one that waits for a Worker. */
@@ -395,11 +399,22 @@ export class SuspendHost extends Host {
     this.load(program, source)
     return this.waitFor(p, program)
   }
-  protected compileFor(p: Task, program: Program, file: ProgramFile): undefined {
+  protected compileFor(
+    p: Task,
+    program: Program,
+    file: ProgramFile,
+    start: (program: Program) => Image | undefined,
+  ): undefined {
     this.resumed()
-    void this.startLater(p, program, file)
+    void this.startLater(p, program, file, start)
   }
-  private async startLater(p: Task, program: Program, file: ProgramFile): Promise<void> {
+  private async startLater(
+    p: Task,
+    wanted: Program,
+    file: ProgramFile,
+    start: (program: Program) => Image | undefined,
+  ): Promise<void> {
+    let program = wanted
     let missing = this.bring(p, file)
     while (missing === BLOCK && !this.calls.gone(p)) {
       await this.pause(p)
@@ -409,8 +424,9 @@ export class SuspendHost extends Host {
       this.load(program, file.bytes)
       this.waitFor(p, program)
       await this.pause(p)
+      program = program.same ?? program
     }
-    const image = this.startCompiled(p, program)
+    const image = start(program)
     if (image) this.enter(image)
     else this.suspended()
   }

@@ -38,15 +38,11 @@ class Contents extends SystemImage {
 }
 /** The programs as `exec` sees them. Their bytes stay with the engine. */
 class Headers extends SystemImage {
-  constructor(private readonly contents: Contents) {
-    super({ entries: contents.entries, bytes: new SharedArrayBuffer(0) })
+  constructor({ entries }: SystemImage) {
+    super({ entries, bytes: new SharedArrayBuffer(0) })
   }
   override bytesOf(): Uint8Array {
     return HEADER
-  }
-  /** Whether a file is a copy of a program shows only in all of its bytes. */
-  override indexOf(bytes: Uint8Array): number {
-    return this.contents.indexOf(bytes)
   }
 }
 
@@ -63,8 +59,10 @@ export class StartHost extends SuspendHost {
     const contents = new Contents(programs, urlOf)
     super(kernel, files, new Headers(contents), {
       ...options,
-      compile: (id, source, checked) =>
-        id === NONE ? compileOther(source, checked) : modules.get(id),
+      compile: (program, source, checked, signal) =>
+        program.id === NONE
+          ? compileOther(program, source, checked, signal)
+          : modules.get(program.id),
       companion: (_, module, file) => copiesFor(module, file, urlOf),
     })
     Object.assign(this.calls, { image: contents })
@@ -100,11 +98,13 @@ async function copiesFor(
 }
 /** A program that a user made or brought along. What it needs comes with the first of them. */
 async function compileOther(
+  program: Program,
   source: Uint8Array<ArrayBuffer>,
   checked: boolean | undefined,
+  signal: AbortSignal,
 ): Promise<Compiled> {
   const { admission }: { admission: Admission } = await import("./admission-office.ts")
-  return compile(NONE, source, admission, checked)
+  return compile(program, source, admission, checked, signal)
 }
 
 /** One request for each program, however many wait for it. */

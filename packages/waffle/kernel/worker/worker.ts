@@ -44,7 +44,8 @@ export type FromWorker =
 
 /** How this Worker compiles. A test may put something around it before the setup comes. */
 export const own: { compile: HostOptions["compile"] } = {
-  compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
+  compile: (program, source, checked, signal) =>
+    compile(program, source, admission, checked, signal),
 }
 let host: SuspendHost
 let kernel: Kernel

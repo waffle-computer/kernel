@@ -18,8 +18,8 @@ const STRANGER = 1000
 export const OWNER = { user: ROOT_UID }
 export const NOT_DONE: unique symbol = Symbol("not done")
 const GO = "/neighbour/go"
-/** The shell keeps 3,000 numbers in a variable. `cat` waits on a pipe that the shell feeds after the gate opens. */
-const SCRIPT = `x=$(seq 1 3000); exec 3</neighbour/f0; { while [ ! -e ${GO} ]; do cat /dev/null; read gate </neighbour/gate; done; echo "$x"; } | cat | sha256sum; cat <&3 | sha256sum; echo end $?`
+/** The shell keeps 3,000 numbers in a variable, with eight letters between them that no other program may ever have. `cat` waits on a pipe that the shell feeds after the gate opens. */
+const SCRIPT = `s=not; x=$(seq -s "\${s}yours" 1 3000); exec 3</neighbour/f0; { while [ ! -e ${GO} ]; do cat /dev/null; read gate </neighbour/gate; done; echo "$x"; } | cat | sha256sum; cat <&3 | sha256sum; echo end $?`
 
 export class Neighbourhood {
   private constructor(

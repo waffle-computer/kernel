@@ -73,6 +73,7 @@ const TOOL_ENTRY = {
   paths: ["/bin/tool"],
   at: 0,
   size: TOOL.length,
+  isPrepared: false,
 }
 const CHAIN = 45
 const GUEST_PAGES = 1

@@ -26,6 +26,8 @@ export interface Exports {
   readonly __waffle_size_calls?: WebAssembly.Table
   readonly _start: () => void
   readonly wasi_thread_start?: (number: number, argument: number) => void
+  /** Instead of `wasi_thread_start`, when a program from outside has a start function. */
+  readonly __waffle_thread?: (number: number, argument: number) => void
   /** Instead of `_start`, when the program has a start function. */
   readonly __waffle_main?: () => void
   readonly __waffle_signal_dispatch?: () => number
@@ -98,10 +100,14 @@ export class Program {
   get isWhole(): boolean {
     return this.companions.length >= (this.fork?.files ?? 1)
   }
-  /** `id` is its number in the system image, or `NONE` for a file that a user made. */
+  /**
+   * `id` is its number in the system image, or `NONE` for a file that a user made. The list of the image also says whether
+   * its file was prepared when it was built, because a file can say anything about itself.
+   */
   constructor(
     readonly name: string,
     readonly id: number,
+    readonly isPrepared = false,
   ) {}
 }
 
@@ -162,6 +168,8 @@ export const engine: { doing: (what: Doing) => Doing } = { doing: () => Doing.Ot
 /** A compiled program as one Worker sends it to the others. */
 export interface Compiled {
   readonly id: number
+  /** The name of a program without a number: which file it is in, and which contents of it. */
+  readonly key?: string
   readonly module: WebAssembly.Module
   readonly first: FirstMemory
   readonly again: boolean
@@ -229,7 +237,7 @@ export function instantiate(
   const exports = instance.exports as unknown as Exports
   const memory = shared?.memory ?? exports.memory
   place.guest.bind(memory, shared?.sizeAt)
-  if (shared) connect(exports, place, shared)
+  if (shared) connect(program, exports, place, shared)
   if (program.fork)
     program.stackTop ||= exports.__wafflify_get_i32!(program.fork.stackPointer) >>> 0
   const entry = exports.__waffle_main ?? exports._start
@@ -257,9 +265,15 @@ export function instantiate(
   return image
 }
 /** Gives a program with a shared memory the functions that it calls through its table. */
-function connect(exports: Exports, place: Place, { size, grow }: SharedMemory): void {
+function connect(
+  { long }: Program,
+  exports: Exports,
+  place: Place,
+  { size, grow }: SharedMemory,
+): void {
   const calls = exports.__waffle_size_calls!
   forTable(() => size.value, grow, place.wake).forEach((call, at) => void calls.set(at, call))
+  if (long) calls.set(SizeCall.PAUSE, place.pause())
 }
 /** Fill the memory of a program that has a shared one, as the engine would when it makes an instance. */
 export const fillMemory = ({ exports }: Image): void => direct(() => exports.__waffle_start?.())

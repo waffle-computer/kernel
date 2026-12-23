@@ -20,6 +20,7 @@ export function imageOf(programs: readonly PackedProgram[]): ImageData {
     paths: [path].concat(aliases, id === "dash" ? "/bin/sh" : []),
     at: 0,
     size,
+    isPrepared: true,
   }))
   return { bytes: new SharedArrayBuffer(0), entries }
 }

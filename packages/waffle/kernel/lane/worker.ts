@@ -38,7 +38,8 @@ async function start(setup: WorkerSetup, { spare, spins }: LaneSetup): Promise<v
     ...setup.options,
     spare,
     spins,
-    compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
+    compile: (program, source, checked, signal) =>
+      compile(program, source, admission, checked, signal),
     companion,
     share: (compiled) => post({ compiled }),
     diagnostic: (text) => console.error(text),

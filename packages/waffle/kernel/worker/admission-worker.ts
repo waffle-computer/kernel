@@ -2,7 +2,7 @@
 /** Does what `admitted` does for a large program, which can take half a second. Others would wait for it in a Worker that runs programs. */
 import { rewriteInterruptsOwned } from "../../interrupt/rewriter-internal.ts"
 import { admitted } from "./admission.ts"
-import type { Prepared } from "./prepare.ts"
+import type { Prepared } from "./first-memory.ts"
 
 export interface ToAdmission {
   readonly source: Uint8Array<ArrayBuffer>

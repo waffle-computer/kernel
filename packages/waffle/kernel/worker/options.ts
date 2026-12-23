@@ -3,7 +3,7 @@ import type { Question } from "../core.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { Admit } from "./admission.ts"
 import type { MemoryLimits } from "./memory-budget.ts"
-import type { Compiled } from "./program.ts"
+import type { Compiled, Program } from "./program.ts"
 import type { SlotLimits } from "./slots.ts"
 
 /** When a program goes to another Worker instead of the one its parent is in. */
@@ -53,7 +53,7 @@ export interface HostOptions {
    * waits for it any more. A `CompileError` says that the program is wrong, and any other error that it could not be done now.
    */
   readonly compile: (
-    id: number,
+    program: Program,
     source: Uint8Array<ArrayBuffer>,
     checked: boolean | undefined,
     signal: AbortSignal,

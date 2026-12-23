@@ -6,6 +6,7 @@
  * time that the same program, or another thread of it, runs there.
  */
 import { type Kernel, NONE } from "../core.ts"
+import type { MemoryBudget } from "./memory-budget.ts"
 import { type Image, PAGE, type Program, type SharedMemory } from "./program.ts"
 
 /** A shared memory as one Worker sends it to the others. */
@@ -30,8 +31,16 @@ export class SharedImages {
   constructor(
     private readonly kernel: Kernel,
     private readonly maximum: number,
+    private readonly budget: Pick<MemoryBudget, "share">,
     private readonly share: (known: KnownMemory) => void,
   ) {}
+
+  /** What all of them take, in pages, also those that no program has now. */
+  get held(): number {
+    let pages = 0
+    for (const { memory } of this.memories.values()) pages += memory.buffer.byteLength / PAGE
+    return pages
+  }
 
   /** Another Worker, or the page, has made this memory. */
   learn({ number, memory }: KnownMemory): void {
@@ -40,7 +49,7 @@ export class SharedImages {
   }
   private add(number: number, memory: WebAssembly.Memory): SharedMemory {
     const { kernel } = this
-    const reserve = (pages: number): void => grow(memory, pages)
+    const reserve = (pages: number): void => this.grow(memory, pages)
     const known: SharedMemory = {
       number,
       memory,
@@ -70,7 +79,9 @@ export class SharedImages {
       this.idle.some((image) => image.number === number && image.program === program),
     )
     if (free !== NONE) return this.get(free)
-    const memory = makeMemory(program.first.pages, this.maximum)
+    const { pages } = program.first
+    if (pages > this.maximum) throw new Error(`a shared memory of ${pages} pages`)
+    const memory = this.budget.share(pages, pages, () => makeMemory(pages, this.maximum))
     const number = kernel.addMemory(home, this.maximum)
     if (number === NONE) throw new Error("too many programs with threads")
     this.counts.memories++
@@ -94,15 +105,17 @@ export class SharedImages {
     this.idle.push(image)
     if (this.idle.length > KEPT_IMAGES) this.idle.shift()
   }
+  /** Makes room for `pages`. Throws a `RangeError` when the engine has none, or the programs may have no more. */
+  grow(memory: WebAssembly.Memory, pages: number): void {
+    if (missing(memory, pages) <= 0) return
+    // Another Worker may have done it, and this one has not been told yet.
+    memory.grow(0)
+    const more = missing(memory, pages)
+    if (more > 0) this.budget.share(more, pages, () => enlarge(memory, more, pages))
+  }
 }
 
-/** Makes room for `pages`. Throws a `RangeError` when the engine has none. */
-export function grow(memory: WebAssembly.Memory, pages: number): void {
-  if (missing(memory, pages) <= 0) return
-  // Another Worker may have done it, and this one has not been told yet.
-  memory.grow(0)
-  const more = missing(memory, pages)
-  if (more <= 0) return
+function enlarge(memory: WebAssembly.Memory, more: number, pages: number): void {
   try {
     memory.grow(more)
   } catch (error) {
