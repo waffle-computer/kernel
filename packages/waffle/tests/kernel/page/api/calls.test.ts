@@ -39,7 +39,6 @@ const later: Record<string, () => unknown> = {
   "mounts.list": () => mounts.list(),
   "programs.status": () => programs.status(),
   "sharedMemory.snapshot": () => sharedMemory.snapshot(),
-  runtimeAvailability: () => entry.runtimeAvailability(),
   eraseCorrupt: () => entry.images.eraseCorrupt("x"),
   joinWorkspace: () => entry.joinWorkspace("x", { start: () => Promise.reject(new Error()) }),
 }
@@ -50,13 +49,10 @@ test.each(Object.entries(later))("%s says that it is not built yet", async (name
   expect(error).toBeInstanceOf(NotBuiltYet)
   expect(String(error)).toBe(`Error: ${name} is not built yet`)
 })
-test("an option that would do nothing is refused at once", () => {
-  const refused: readonly RuntimeOptions[] = [
-    { workers: {} },
-    { programs: {} },
-    { timezone: "UTC" },
-    { filesystem: { onBusy: "wait" } },
-  ]
-  for (const options of refused) expect(() => entry.createRuntime(options)).toThrow(NotBuiltYet)
+test("an option that would do nothing is refused at once", async () => {
   expect(() => runtime.spawn("/bin/x", [], { terminal: true })).toThrow(NotBuiltYet)
+  // A page has one runtime at a time.
+  await runtime.dispose()
+  const refused: readonly RuntimeOptions[] = [{ workers: {} }, { programs: {} }]
+  for (const options of refused) expect(() => entry.createRuntime(options)).toThrow(NotBuiltYet)
 })
