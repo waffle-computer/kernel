@@ -5,7 +5,6 @@ import {
   EAGAIN,
   EBADF,
   ECANCELED,
-  ECONNRESET,
   EINVAL,
   EISCONN,
   ENOTCONN,
@@ -199,10 +198,7 @@ async function sendPart(
     if (res.kind === SocketCallResult.Error && res.errno === ECANCELED && !lane.detached)
       return restartReply(timed)
     if (res.kind === SocketCallResult.Sent) return doneReply(0, res.count)
-    if (res.kind === SocketCallResult.Error) {
-      if (moved && res.errno === ECONNRESET) ep.setSoError(ECONNRESET)
-      return doneReply(res.errno)
-    }
+    if (res.kind === SocketCallResult.Error) return doneReply(res.errno)
     if (nonBlock) return doneReply(EAGAIN)
     if (slots.length && ep.readiness().writable) continue
     const waitRes = await waitForProgress(lane, control, ep, timed, deadline)

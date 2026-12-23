@@ -150,6 +150,10 @@ const fillMethod = prototype.fill
 export function typedArrayByteLength(view: TypedArray): number {
   return apply(byteLengthGetter, view, noArguments)
 }
+/** Whether `value` is a `Uint8Array` of any realm; an object that only looks like one is not. */
+export function isUint8Array(value: unknown): value is Uint8Array {
+  return apply(tagGetter, value, noArguments) === "Uint8Array"
+}
 export function typedArrayFill(
   view: Uint8Array,
   value: number,

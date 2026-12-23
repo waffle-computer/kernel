@@ -32,6 +32,7 @@ import { LoopbackSocket, type AllocateBytes, type SocketSink } from "./loopback-
 import { ECONNREFUSED, EADDRINUSE, ENOBUFS } from "./unix-status.js"
 import { EINVAL, ENETDOWN } from "../../core/control/errno.js"
 import { DatagramPort, type DatagramReceiver } from "./datagram-port.js"
+import type { KernelSocketEndpoint } from "./endpoints.js"
 import { NameHints } from "./name-hints.js"
 import type { NetworkEgress } from "./outbound.js"
 import { runAll, undoAfter } from "./run-all.js"
@@ -131,7 +132,7 @@ export interface PathListener {
   backlogLimit?: number
   /** Connections announced to the guest and not accepted yet (including claimed-uncommitted). */
   pending(): number
-  accept(socket: LoopbackSocket, client?: SocketSink["unixEndpoint"]): void
+  accept(socket: LoopbackSocket, client?: KernelSocketEndpoint): void
   /** Subscribe to backlog space or listener close notifications (returns unsubscribe callback). */
   waitForBacklogSpace?(wake: (outcome: BacklogWake) => void): () => void
 }
@@ -335,12 +336,21 @@ export class NetNamespace {
     for (const [name, listener] of this.abstract)
       if (listener.owner === owner && listener.handle === handle) this.abstract.delete(name)
   }
-  connectPath(key: SocketKey, sink: SocketSink): LoopbackSocket | number {
+  /** `sink` is attached as `connect` attaches it. `endpoint` is the connecting socket, if a guest's. */
+  connectPath(
+    key: SocketKey,
+    sink: SocketSink | undefined,
+    endpoint?: KernelSocketEndpoint,
+  ): LoopbackSocket | number {
     const name = bindingKey(key)
-    return this.connectListener(() => this.bindings.get(name), sink)
+    return this.connectListener(() => this.bindings.get(name), sink, endpoint)
   }
-  connectAbstract(name: string, sink: SocketSink): LoopbackSocket | number {
-    return this.connectListener(() => this.abstract.get(name), sink)
+  connectAbstract(
+    name: string,
+    sink: SocketSink | undefined,
+    endpoint?: KernelSocketEndpoint,
+  ): LoopbackSocket | number {
+    return this.connectListener(() => this.abstract.get(name), sink, endpoint)
   }
   getPathListener(key: SocketKey): PathListener | undefined {
     return this.bindings.get(bindingKey(key))?.listener
@@ -364,9 +374,9 @@ export class NetNamespace {
   /** Atomic: refusals and exhaustion allocate nothing. */
   private connectListener(
     find: () => PathBinding | undefined,
-    sink: SocketSink,
+    sink: SocketSink | undefined,
+    endpoint: KernelSocketEndpoint | undefined,
   ): LoopbackSocket | number {
-    const { unixEndpoint } = sink
     const binding = find()
     if (!binding) return ECONNREFUSED
     const { listener } = binding
@@ -378,18 +388,23 @@ export class NetNamespace {
     const pair = this.pathPair()
     if (!pair) return ENOBUFS
     const [client, server] = pair
-    client.receive(sink)
-    const open = this.handOver(pair, () => accept.call(listener, server, unixEndpoint))
+    const open = this.handOver(pair, sink, () => accept.call(listener, server, endpoint))
     return open ? client : ECONNREFUSED
   }
   /**
-   * Give a listener its end of `pair`. False when its code disposed the namespace, which closed
-   * the pair. When it throws, nobody has the other end, so both close and its error is reported
-   * with any that closing them raised.
+   * Give a listener its end of `pair`, and then `sink` the other: an attempt that fails tells it
+   * nothing. False when the listener's code disposed the namespace, which closed the pair. When
+   * either throws, nobody has the client's end, so both close and the error is reported with any
+   * that closing them raised.
    */
-  private handOver(pair: readonly LoopbackSocket[], accept: () => void): boolean {
+  private handOver(
+    pair: readonly [client: LoopbackSocket, server: LoopbackSocket],
+    sink: SocketSink | undefined,
+    accept: () => void,
+  ): boolean {
     try {
       accept()
+      if (sink && !this.disposed) pair[0].receive(sink)
     } catch (error) {
       const closes = pair.map((socket) => () => socket.close(true))
       undoAfter(error, "Accepting a connection failed", closes)
@@ -530,10 +545,14 @@ export class NetNamespace {
   address(port: number): PeerAddr | undefined {
     return this.listeners.get(port)?.local
   }
-  /** `egress` is the connecting process's record, handed to the listener with the connection. */
+  /**
+   * `sink` is attached once the listener has its end; without one the caller attaches its own to
+   * the socket it gets. `egress` is the connecting process's record, handed to the listener with
+   * the connection.
+   */
   connect(
     port: number,
-    sink: SocketSink,
+    sink: SocketSink | undefined,
     host?: string,
     sourceLocal?: PeerAddr,
     egress?: NetworkEgress,
@@ -566,9 +585,8 @@ export class NetNamespace {
     }
     const [client, server] = pair
     const accepted = { ...seen, port }
-    client.receive(sink)
     const source = { ...seen, port: from }
-    if (!this.handOver(pair, () => listener.accept(source, accepted, server, egress)))
+    if (!this.handOver(pair, sink, () => listener.accept(source, accepted, server, egress)))
       return TCP_REFUSED
     return {
       socket: client,

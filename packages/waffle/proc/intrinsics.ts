@@ -100,6 +100,7 @@ export {
   dataViewGetFloat64,
   dataViewSetFloat64,
   typedArrayByteLength,
+  isUint8Array,
   typedArraySet,
   typedArrayFill,
   typedArraySubarray,
