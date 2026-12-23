@@ -2,8 +2,8 @@
 
 Add Waffle to a Vite app, write a file to its shared filesystem, and run a WASI command from a published program release.
 
-On 2026-12-22 this example ran in Chromium, Firefox and WebKit with
-`@waffle-os/runtime@0.0.211` and the `programs-v0.0.43` release. Later sections describe this
+On 2026-12-23 this example ran in Chromium, Firefox and WebKit with
+`@waffle-os/runtime@0.0.212` and the `programs-v0.0.43` release. Later sections describe this
 checkout. See [release status](status.md) before mixing published commands and source builds.
 
 ## 1. Install
