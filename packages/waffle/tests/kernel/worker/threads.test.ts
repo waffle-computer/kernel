@@ -1,6 +1,6 @@
 /** Programs that users bring may have threads. Here they all take turns in one Worker, `suites/foreign.ts` gives them more. */
 import { expect } from "bun:test"
-import { testPrograms } from "../program-tests.ts"
+import { testReleased } from "../program-tests.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { build } from "./module.ts"
 import { Neighbourhood } from "./neighbour.ts"
@@ -38,30 +38,30 @@ async function beside(
   return { out: result?.out, host: n.host }
 }
 
-testPrograms("threads begin, each after the start function, and wait for each other", async () => {
+testReleased("threads begin, each after the start function, and wait for each other", async () => {
   const { out } = await beside({ a: joins }, "/work/a; echo $?; /work/a; echo $?")
   expect(out).toBe(`${JOINED}\n${JOINED}\n`)
 })
-testPrograms("a program ends while its thread computes", async () => {
+testReleased("a program ends while its thread computes", async () => {
   expect((await beside({ a: leaves(7) })).out).toBe("7\n")
 })
-testPrograms("threads that compute are ended", async () => {
+testReleased("threads that compute are ended", async () => {
   expect((await beside({ a: computes() })).out).toBeUndefined()
 })
-testPrograms("threads that fill their memory for good are ended", async () => {
+testReleased("threads that fill their memory for good are ended", async () => {
   expect((await beside({ a: fills(64 * PAGES_PER_MIB) })).out).toBeUndefined()
 })
-testPrograms(
+testReleased(
   "a start function that never ends is a part of its program, also in a thread",
   async () => {
     expect((await beside({ a: startsForever })).out).toBeUndefined()
     expect((await beside({ a: threadStartsForever })).out).toBe("9\n")
   },
 )
-testPrograms("a program cannot have a function that the kernel calls by itself", async () => {
+testReleased("a program cannot have a function that the kernel calls by itself", async () => {
   expect((await beside({ a: takesName }, ASKS)).out).toBe(REFUSED)
 })
-testPrograms("a program with threads cannot fork", async () => {
+testReleased("a program with threads cannot fork", async () => {
   const forks = build({
     shared: true,
     imports: [{ module: "runtime_proc", name: "fork_reserve", params: [], results: [0x7f] }],
@@ -69,7 +69,7 @@ testPrograms("a program with threads cannot fork", async () => {
   })
   expect((await beside({ a: forks }, ASKS)).out).toBe(REFUSED)
 })
-testPrograms(
+testReleased(
   "one program with threads after the other in one process, and one without",
   async () => {
     const { out } = await beside(
@@ -79,7 +79,7 @@ testPrograms(
     expect(out).toBe(`${JOINED}\n3\nc\n`)
   },
 )
-testPrograms("a program whose file is written again gets no more threads", async () => {
+testReleased("a program whose file is written again gets no more threads", async () => {
   const programs = { a: spawnsLater, other: joins }
   const script = (into: string): string =>
     `cd /work; : >begun; { until [ -s begun ]; do cat /dev/null; done; cat other >${into}; echo; } | ./a >begun; echo $?`

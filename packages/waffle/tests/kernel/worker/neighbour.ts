@@ -2,7 +2,7 @@
  * A system with one program that has done nothing wrong: it holds text in its memory, reads from a pipe, has a file open and
  * waits. Whatever another program does beside it, this one must end as if it had been alone.
  */
-import { boot } from "../check.ts"
+import { bootReleased } from "../check.ts"
 import { type Result, sh } from "../../../kernel/worker/driver.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
 import { type Kernel, P, ProcState, ROOT_UID, brokenRulesLocked } from "../core.ts"
@@ -29,7 +29,7 @@ export class Neighbourhood {
   ) {}
 
   static async open(more: Partial<HostOptions> = {}): Promise<Neighbourhood> {
-    const host = await boot(undefined, { diagnostic: () => {}, ...more })
+    const host = await bootReleased({ diagnostic: () => {}, ...more })
     const patterns = Array.from({ length: FILES }, (_, i) =>
       new Uint8Array(FILE_BYTES + i).fill(i + 1),
     )

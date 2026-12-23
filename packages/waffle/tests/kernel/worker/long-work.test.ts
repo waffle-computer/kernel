@@ -3,13 +3,13 @@ import { readdir, readFile } from "node:fs/promises"
 import { afterEach, expect, test } from "bun:test"
 import { InterruptProfile } from "../../../core/interrupt-profile.ts"
 import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
-import { boot } from "../check.ts"
+import { bootReleased } from "../check.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Ask } from "../../../kernel/worker/first-memory.ts"
 import { MOST_LOCALS } from "../../../kernel/worker/long-code.ts"
 import { MOST_ENTRIES, MOST_UNCOUNTED, STEP } from "../../../kernel/worker/long-work.ts"
-import { PROGRAMS } from "../places.ts"
-import { testPrograms } from "../program-tests.ts"
+import { RELEASE } from "../places.ts"
+import { testReleased } from "../program-tests.ts"
 import { prepare } from "../../../kernel/worker/prepare.ts"
 import { sharesMemory } from "../../../kernel/worker/prepare-shared.ts"
 import { get, I32, Misc, Op } from "../../../kernel/worker/wasm-code.ts"
@@ -177,13 +177,13 @@ test("the entries of a table count, and there is a limit to them", () => {
   expect(() => prepare(withTable(MOST_ENTRIES + 1))).toThrow("too large")
 })
 
-testPrograms(
+testReleased(
   "a copy of any program can be prepared as one that nobody vouches for, also with threads",
   async () => {
-    const names = (await readdir(PROGRAMS)).filter((name) => name.endsWith(".wasm"))
+    const names = (await readdir(RELEASE)).filter((name) => name.endsWith(".wasm"))
     expect(names.length).toBeGreaterThan(5)
     for (const name of names) {
-      const source = new Uint8Array(await readFile(`${PROGRAMS}/${name}`))
+      const source = new Uint8Array(await readFile(`${RELEASE}/${name}`))
       const known = tryPrepare(source, false)
       if (typeof known === "string") continue
       const strict = tryPrepare(withChecks(source), true)
@@ -379,10 +379,10 @@ async function turnsDuring<T>(
 // A memory of 1 GiB is gone only once it is collected.
 afterEach(() => Bun.gc(true))
 for (const { name, shape, script = "/work/h" } of LONG)
-  testPrograms(
+  testReleased(
     `${name} is whole, and others have their turns`,
     async () => {
-      const host = await boot()
+      const host = await bootReleased()
       host.files.makeDirs("/work")
       await host.files.put(
         "/work/h",
@@ -403,10 +403,10 @@ for (const { name, shape, script = "/work/h" } of LONG)
     30_000,
   )
 
-testPrograms(
+testReleased(
   "a write whose second piece is outside the memory says what it wrote, and the next one is whole",
   async () => {
-    const host = await boot()
+    const host = await bootReleased()
     host.files.makeDirs("/work")
     const write = (at: number, count: number): number[] =>
       constant(1).concat(constant(at), constant(count), constant(COUNT), call(0))

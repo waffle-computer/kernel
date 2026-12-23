@@ -8,8 +8,8 @@ import { sh } from "../../../kernel/worker/driver.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootImage } from "../check.ts"
 import { NONE } from "../core.ts"
-import { PROGRAMS } from "../places.ts"
-import { testPrograms } from "../program-tests.ts"
+import { RELEASE } from "../places.ts"
+import { testReleased } from "../program-tests.ts"
 import { spin } from "./hog-programs.ts"
 import { build } from "./module.ts"
 
@@ -58,7 +58,7 @@ test("a file that says it was prepared is prepared, unless the list of our progr
 /** The image of a page, which has only the hashes: whoever looks at the bytes of a program here gets none. */
 async function hashesOnly(): Promise<SystemImage> {
   const files = new Map([
-    [DASH.id, new Uint8Array(await readFile(`${PROGRAMS}/dash.wasm`))],
+    [DASH.id, new Uint8Array(await readFile(`${RELEASE}/dash.wasm`))],
     [TOOL.id, OURS],
   ])
   const data = await loadImage([DASH, TOOL], async (id) => files.get(id)!)
@@ -83,7 +83,7 @@ async function bootCounting(): Promise<{ host: SuspendHost; prepared: number[] }
   return { host, prepared }
 }
 
-testPrograms(
+testReleased(
   "a copy of one of our programs is that program, and another file of its size is not",
   async () => {
     const { host, prepared } = await bootCounting()
@@ -98,11 +98,11 @@ testPrograms(
   },
 )
 
-testPrograms(
+testReleased(
   "a program that is changed by one byte is not ours any more, and its fork is refused",
   async () => {
     const { host, prepared } = await bootCounting()
-    const dash = new Uint8Array(await readFile(`${PROGRAMS}/dash.wasm`))
+    const dash = new Uint8Array(await readFile(`${RELEASE}/dash.wasm`))
     await host.files.put("/work/same", dash, 0o755)
     const last = dash.length - 1
     await host.files.put("/work/changed", dash.with(last, dash[last]! ^ 1), 0o755)
