@@ -22,7 +22,7 @@ runtime no longer has.
 
 ## This checkout is between two kernels
 
-The process and file code of release 0.0.211 has been removed, and `createRuntime()` starts the
+The process and file code of release 0.0.212 has been removed, and `createRuntime()` starts the
 kernel that replaces it. [Kernel architecture](architecture.md) describes the new one. The other
 pages here still describe the release. Install it from npm to use what they show. A call that isn't built yet throws an error that names it, such as
 `mounts.mount is not built yet`.
@@ -43,7 +43,8 @@ These package entries are gone: `./adapter/*`, `./workers/fs`, `./workers/previe
 `./workers/notification`, `./workers/process-owner`, `./testing/storage-runner` and
 `./testing/filesystem`. `./workers/display`, `./workers/media` and `./workers/audio-worklet` stay.
 
-In Bun, `createRuntime()` throws `NotBuiltYet`. In Node, importing `@waffle-os/runtime` already fails
+In Bun, `createRuntime()` returns a runtime, but its calls reject with
+`a runtime without a page is not built yet`. In Node, importing `@waffle-os/runtime` already fails
 with `ERR_UNSUPPORTED_NODE_MODULES_TYPE_STRIPPING`, because only the TypeScript source is exported.
 
 ### Files the app has to serve
