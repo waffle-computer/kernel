@@ -9,28 +9,24 @@ import { Screens } from "../../../kernel/terminals/screen.ts"
 import { openSession } from "../../../../../lab/terminals/session.ts"
 import type { Terminal } from "../../programs/case.ts"
 import {
+  beginWith,
   COLUMNS,
-  EMPTY,
-  EMPTY_MS,
   ENV,
   HUNG,
+  inTime,
+  launchOf,
   type Machine,
-  modeOf,
-  placeOf,
   type ProgramRow,
   type Ran,
-  ROOT,
   ROWS,
   type Run,
   SIGNALLED,
   type TextFiles,
-  WORK,
 } from "./machine.ts"
 import type { Programs } from "./programs.ts"
 import { pythonModules } from "./python.ts"
 import { Talk } from "./talk.ts"
 
-const encoder = new TextEncoder()
 const statusOf = ({ code, signal }: ExitStatus): number => (signal ? SIGNALLED + signal : code)
 
 export class NewInBun implements Machine {
@@ -55,34 +51,18 @@ export class NewInBun implements Machine {
     for (const [path, bytes] of await pythonModules(await this.programs.python()))
       await this.host.files.put(path, bytes)
   }
-  async begin(files: TextFiles): Promise<void> {
-    const { err } = await this.run({
-      argv: ["/usr/bin/dash", "-c", EMPTY],
-      cwd: "/",
-      limitMs: EMPTY_MS,
-    })
-    if (err) throw new Error(`cannot empty ${WORK}: ${err}`)
-    for (const [path, text] of Object.entries(files))
-      await this.host.files.put(placeOf(path), encoder.encode(text), modeOf(text))
-  }
-  async run({ argv, env, input, cwd = WORK, asRoot, limitMs }: Run): Promise<Ran> {
+  begin = (files: TextFiles): Promise<void> =>
+    beginWith(
+      (run) => this.run(run),
+      (path, bytes, mode) => this.host.files.put(path, bytes, mode),
+      files,
+    )
+  async run(run: Run): Promise<Ran> {
     const { host } = this
-    const ended = sh(host, "", {
-      argv,
-      cwd,
-      env: { ...ENV, ...env },
-      ...(input !== undefined && { stdin: encoder.encode(input) }),
-      ...(asRoot && { user: ROOT }),
-    })
-    let timer: ReturnType<typeof setTimeout> | undefined
-    const late = new Promise<undefined>((resolve) => {
-      timer = setTimeout(() => resolve(undefined), limitMs)
-    })
-    const ran = await Promise.race([ended, late])
-    clearTimeout(timer)
+    const ran = await inTime(sh(host, "", launchOf(run)), run.limitMs)
     if (ran) return ran
     await this.boot()
-    return { out: "", err: `it did not end in ${limitMs} ms: ${host.describe()}`, status: HUNG }
+    return { out: "", err: `it did not end in ${run.limitMs} ms: ${host.describe()}`, status: HUNG }
   }
   async open(argv: readonly string[], env?: Readonly<Record<string, string>>): Promise<Terminal> {
     const { host, screens } = this

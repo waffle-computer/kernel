@@ -7,15 +7,12 @@ import {
 } from "../../../index.ts"
 import type { Terminal } from "../../programs/case.ts"
 import {
+  beginWith,
   COLUMNS,
   DIRECTORY,
-  EMPTY,
-  EMPTY_MS,
   ENV,
   HUNG,
   type Machine,
-  modeOf,
-  placeOf,
   type Ran,
   ROWS,
   type Run,
@@ -63,16 +60,12 @@ export class TodayMachine implements Machine {
     await this.runtime.filesystem.mkdirp(path.replace(DIRECTORY, "") || "/")
     await this.runtime.filesystem.writeFile(path, bytes.slice(), { mode })
   }
-  async begin(files: TextFiles): Promise<void> {
-    const { err } = await this.run({
-      argv: ["/usr/bin/dash", "-c", EMPTY],
-      cwd: "/",
-      limitMs: EMPTY_MS,
-    })
-    if (err) throw new Error(`cannot empty ${WORK}: ${err}`)
-    for (const [path, text] of Object.entries(files))
-      await this.put(placeOf(path), encoder.encode(text), modeOf(text))
-  }
+  begin = (files: TextFiles): Promise<void> =>
+    beginWith(
+      (run) => this.run(run),
+      (path, bytes, mode) => this.put(path, bytes, mode),
+      files,
+    )
   async run({ argv, env, input, cwd = WORK, limitMs }: Run): Promise<Ran> {
     const texts = { out: "", err: "" }
     const to = (name: "out" | "err") => {

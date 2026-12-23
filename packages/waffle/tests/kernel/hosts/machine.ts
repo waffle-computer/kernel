@@ -67,3 +67,33 @@ export const HUNG = -1
 export const DIRECTORY = /\/[^/]*$/
 export const ROWS = 24
 export const COLUMNS = 80
+
+type Put = (path: string, bytes: Uint8Array, mode: number) => Promise<unknown>
+/** `begin` for a kernel of ours, which empties its folders with its own shell. */
+export async function beginWith(run: Machine["run"], put: Put, files: TextFiles): Promise<void> {
+  const { err } = await run({ argv: ["/usr/bin/dash", "-c", EMPTY], cwd: "/", limitMs: EMPTY_MS })
+  if (err) throw new Error(`cannot empty ${WORK}: ${err}`)
+  const encoder = new TextEncoder()
+  for (const [path, text] of Object.entries(files))
+    await put(placeOf(path), encoder.encode(text), modeOf(text))
+}
+/** What the new kernel starts for `run`. */
+export const launchOf = ({ argv, env, input, cwd = WORK, asRoot }: Run) => ({
+  argv,
+  cwd,
+  env: { ...ENV, ...env },
+  ...(input !== undefined && { stdin: new TextEncoder().encode(input) }),
+  ...(asRoot && { user: ROOT }),
+})
+/** Nothing, if it takes longer. */
+export async function inTime<T>(work: Promise<T>, limitMs: number): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), limitMs)
+  })
+  try {
+    return await Promise.race([work, late])
+  } finally {
+    clearTimeout(timer)
+  }
+}

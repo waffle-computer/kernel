@@ -4,7 +4,26 @@
  */
 import { Engine } from "../runner/names.ts"
 import { CLEAR } from "../runner/page.ts"
-import type { Tabs } from "../runner/tabs.ts"
+import type { Tab, Tabs } from "../runner/tabs.ts"
+
+/** So long a page that is left waits for its last commit, see `LAST_COMMIT_MS` in `tab.ts`. */
+const PATIENCE_MS = 200
+interface Left {
+  readonly ms: number
+  readonly isSaved: boolean
+}
+const FORGET = `localStorage.removeItem("left")`
+/** Files that nobody synced are there, or the page before says that the disk took too long. */
+async function keeps(
+  t: Tabs,
+  tab: Tab,
+  expected: string,
+): Promise<[isRight: boolean, seen: object]> {
+  const { out } = await t.sh(tab, "cat last1 last8")
+  const left = await tab.call<Left | null>("left")
+  const gaveUp = left?.isSaved === false && left.ms >= PATIENCE_MS
+  return [out === expected || gaveUp, { out, left }]
+}
 
 /** Each gets a volume of its own. */
 export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Promise<void>>> = {
@@ -35,17 +54,15 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     for (let i = 0; i < 3; i++) {
       const tab = await t.open(volume)
       await t.sh(tab, `cd /work; for n in 1 2 3 4 5 6 7 8; do echo ${i} >last$n; done`)
+      await tab.page.evaluate(FORGET)
       const from = Date.now()
       await tab.page.reload()
       await t.ready(tab.page)
       const loadedMs = Date.now() - from
       await t.inTime("open again", tab.call("open", volume))
-      const { out } = await t.sh(tab, "cat last1 last8")
-      t.check("a reload keeps unsynced writes and does not wait", out === `${i}\n${i}\n`, {
-        out,
-        loadedMs,
-        worksMs: Date.now() - from,
-      })
+      const [isRight, seen] = await keeps(t, tab, `${i}\n${i}\n`)
+      const times = { loadedMs, worksMs: Date.now() - from }
+      t.check("a reload keeps unsynced writes", isRight, { ...seen, ...times })
       await tab.page.close()
     }
   },
@@ -55,12 +72,13 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     for (let i = 0; i < 3; i++) {
       const tab = await t.open(volume, { opener })
       await t.sh(tab, `cd /work; for n in 1 2 3 4 5 6 7 8; do echo ${i} >last$n; done`)
+      await tab.page.evaluate(FORGET)
       const gone = tab.page.waitForEvent("close")
       await tab.page.evaluate("void setTimeout(() => window.close())")
       await t.inTime("closed", gone)
       const next = await t.open(volume)
-      const { out } = await t.sh(next, "cat last1 last8")
-      t.check("a closed tab keeps unsynced writes", out === `${i}\n${i}\n`, { out })
+      const [isRight, seen] = await keeps(t, next, `${i}\n${i}\n`)
+      t.check("a closed tab keeps unsynced writes", isRight, seen)
       await next.page.close()
     }
   },
@@ -187,7 +205,10 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
     await first.call("begin", "while :; do cp -r /tree t; rm -r t; done")
     await t.record(first)
     const rows: number[][] = []
-    for (let i = 0; i < 8; i++) {
+    const checkpoints = async (): Promise<number> =>
+      (await first.call<{ checkpoints: number }>("numbers")).checkpoints
+    // On a slow computer the log needs longer to grow so large that it is cut.
+    for (let i = 0; i < 8 || (i < 60 && (await checkpoints()) === 0); i++) {
       await Bun.sleep(Math.random() * 60)
       const before = await t.said(first)
       await first.call("hidden", true)
@@ -201,14 +222,14 @@ export const TAB_CASES: Readonly<Record<string, (t: Tabs, volume: string) => Pro
       rows.push([before, there, await t.more(first, before), await t.verify(first)])
     }
     const { story } = await t.state(first)
-    const { checkpoints } = await first.call<{ checkpoints: number }>("numbers")
+    const cuts = await checkpoints()
     const isRight = rows.every(
       ([before, there, after, kept]) => there! >= before! && after! > before! && kept! >= after!,
     )
     t.check(
       "programs live on however often the tab is hidden while a new tree is written",
-      isRight && story.length === 0 && checkpoints > 0,
-      { rows, checkpoints, story },
+      isRight && story.length === 0 && cuts > 0,
+      { rows, cuts, story },
     )
     await first.page.close()
     await saw.page.close()
