@@ -143,10 +143,9 @@ static void datagrams(void) {
   close(fd);
 }
 static void unixes(void) {
-  const char *path = "/tmp/lane-socket";
+  const char *path = "socket";
   struct sockaddr_un address = named(path);
   int listening = socket(AF_UNIX, SOCK_STREAM, 0);
-  unlink(path);
   say("bind to a path", bind(listening, (Any *)&address, sizeof address));
   listen(listening, 1);
   pid_t other = start("by_name", path);
@@ -212,10 +211,12 @@ int main(int count, char **arguments) {
     if (!strcmp(role, "signal")) return send_signal(word);
     return 2;
   }
+  enter_folder();
   stream();
   addresses();
   datagrams();
   unixes();
   interrupted();
+  leave_folder();
   return 0;
 }

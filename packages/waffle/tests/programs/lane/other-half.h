@@ -27,6 +27,15 @@ extern char **environ;
 static const char *self;
 static char large[LARGE], copy[LARGE];
 
+/* Every run keeps its names in a folder of its own, because two may run at once. The other half starts there too. */
+static char folder[] = "/tmp/lane-XXXXXX";
+static void enter_folder(void) {
+  if (!mkdtemp(folder) || chdir(folder)) perror(folder), exit(1);
+}
+/* It has to be empty by then. */
+static void leave_folder(void) {
+  if (chdir("/") || rmdir(folder)) perror(folder), exit(1);
+}
 static void rest(int ms) {
   struct timespec left = {ms / 1000, (ms % 1000) * 1000000L};
   while (nanosleep(&left, &left) && errno == EINTR) {}

@@ -5,7 +5,7 @@
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 
-static const char *const LOCKED = "/tmp/lane-locked", *const FIFO = "/tmp/lane-fifo";
+static const char *const LOCKED = "locked", *const FIFO = "fifo";
 
 /* The kinds of lock that this one takes, holds for a while and gives back. */
 static int hold(const char *kind) {
@@ -64,7 +64,6 @@ static int fifo_end(const char *path) {
 static void fifos(void) {
   char word[16] = "";
   struct stat info;
-  unlink(FIFO);
   say("mkfifo", mkfifo(FIFO, 0600));
   say("once more", mkfifo(FIFO, 0600));
   say("open for writing, not now", open(FIFO, O_WRONLY | O_NONBLOCK));
@@ -103,8 +102,10 @@ int main(int count, char **arguments) {
   if (count == 3 && !strcmp(arguments[1], "hold")) return hold(arguments[2]);
   if (count == 3 && !strcmp(arguments[1], "fifo_end")) return fifo_end(arguments[2]);
   if (count == 3) return send_signal(arguments[2]);
+  enter_folder();
   locks();
   fifos();
   terminals();
+  leave_folder();
   return 0;
 }

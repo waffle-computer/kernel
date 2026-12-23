@@ -28,8 +28,7 @@ int main(int count, char **arguments) {
   self = arguments[0];
   setvbuf(stdout, NULL, _IOLBF, 0);
   if (count == 3) return change(arguments[2]);
-  char folder[] = "/tmp/watched-XXXXXX";
-  if (!mkdtemp(folder)) return 1;
+  enter_folder();
   int fd = inotify_init1(0);
   int watch = inotify_add_watch(fd, folder, IN_CREATE | IN_DELETE);
   say("inotify_add_watch", watch);
@@ -62,5 +61,6 @@ int main(int count, char **arguments) {
   close(fd);
   fd = inotify_init1(IN_NONBLOCK);
   print(read(fd, buffer, sizeof buffer));
-  return rmdir(folder);
+  leave_folder();
+  return 0;
 }

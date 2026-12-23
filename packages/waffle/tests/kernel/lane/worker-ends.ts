@@ -10,7 +10,9 @@ const WAITS = ["accept", "accept-by-path", "epoll", "eventfd", "inotify"]
 const REST_MS = 500
 const OVER_WITHIN_MS = 10_000
 const LOOK_MS = 20
-const STORM_SECONDS = 5
+const STORM_SECONDS = 10
+/** Longest rest between two ends. The programs take about a second, and are to be ended at their later steps too. */
+const STORM_REST_MS = 1000
 /** The share of Workers that are told before they are ended. */
 const MARKS = [1, 0]
 const LIMIT_MS = 50_000
@@ -21,7 +23,6 @@ const NEVER_WATCHED =
 
 interface Storm {
   readonly failures: readonly string[]
-  readonly right: number
   readonly hit: number
 }
 /** `path` leads to the programs, all of which run behind a lane. `scripts` are cases of theirs. */
@@ -62,10 +63,10 @@ async function waitersEnd(
   page: KernelPage,
   path: string,
   isTold: boolean,
-  [script, out]: Script,
+  script: Script,
 ): Promise<string | undefined> {
   const waits = WAITS.map((what) => `${path}/ends wait ${what} &`).join(" ")
-  await page.call("begin", `rm -f /tmp/ends-socket; ${waits} wait; echo all over`)
+  await page.call("begin", `${waits} wait; rm socket; echo all over`)
   await Bun.sleep(REST_MS)
   const early = await page.call<string>("printed")
   if (early !== "") return `they did not wait: ${early}`
@@ -78,12 +79,12 @@ async function waitersEnd(
   }
   if (!text.startsWith("all over\nstatus 0")) return `the shell printed ${JSON.stringify(text)}`
   await page.call("start", LANES)
+  return wrongAfter(page, script)
+}
+/** What is wrong once there are new lanes: with the output of a program behind one, or with the tables of the kernel, sockets, events and locks. */
+async function wrongAfter(page: KernelPage, [script, out]: Script): Promise<string | undefined> {
   const again = await page.sh(script)
   if (again.out !== out) return `afterwards a program prints ${JSON.stringify(again)}`
-  return wrongIn(page)
-}
-/** What is wrong with the tables of the kernel, and with those of sockets, events and locks. */
-async function wrongIn(page: KernelPage): Promise<string | undefined> {
   const [tables, added] = await Promise.all([
     page.call<string[]>("pageAudit"),
     page.call<string[]>("terminalAudit"),
@@ -96,10 +97,10 @@ async function storm(
   mark: number,
   work: readonly Script[],
 ): Promise<string | undefined> {
-  const plan = { seconds: STORM_SECONDS, mark, restMs: 300, side: 2, inside: 0, work }
+  const plan = { seconds: STORM_SECONDS, mark, restMs: STORM_REST_MS, side: 2, inside: 0, work }
   const result = await page.call<Storm>("storm", plan)
   run.log(JSON.stringify(result))
   if (result.failures.length > 0) return result.failures.join("\n")
-  if (result.right === 0 || result.hit === 0) return `it proved nothing: ${JSON.stringify(result)}`
-  return wrongIn(page)
+  if (result.hit === 0) return `no program was ended: ${JSON.stringify(result)}`
+  return wrongAfter(page, work[0]!)
 }

@@ -13,10 +13,10 @@
 /* Where the other half finds its end of a connection, and where it says that it is about to wait. */
 #define ITS_END 10
 #define READY 11
-#define HELD "/tmp/ends-held"
-#define WANTED "/tmp/ends-wanted"
-#define FIFO "/tmp/ends-fifo"
-#define NAME "/tmp/ends-socket"
+#define HELD "held"
+#define WANTED "wanted"
+#define FIFO "fifo"
+#define NAME "socket"
 
 static int listener(void) {
   struct sockaddr_un name = {.sun_family = AF_UNIX, .sun_path = NAME};
@@ -111,7 +111,7 @@ int main(int count, char **arguments) {
   self = arguments[0];
   setvbuf(stdout, NULL, _IOLBF, 0);
   if (count == 3) return wait_for(arguments[2]) != 0;
-  unlink(NAME), unlink(HELD), unlink(WANTED), unlink(FIFO);
+  enter_folder();
 
   int port = killed("accept");
   int fd = bound(port);
@@ -149,5 +149,6 @@ int main(int count, char **arguments) {
   killed("open");
   say("nobody reads", open(FIFO, O_WRONLY | O_NONBLOCK));
   unlink(NAME), unlink(HELD), unlink(WANTED), unlink(FIFO);
+  leave_folder();
   return 0;
 }
