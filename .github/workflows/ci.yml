@@ -445,13 +445,6 @@ jobs:
               - "tools/ci-*.ts"
               - ".github/workflows/release.yml"
               - ".github/actions/wafflify-wasm/**"
-              # The kernel's core in Rust has its tests in the same job. They run it inside the TypeScript kernel.
-              - "packages/waffle/kernel/core/**"
-              - "packages/waffle/tests/kernel/core/**"
-              - "packages/waffle/scripts/build-kernel.ts"
-              - "packages/waffle/scripts/kernel-module.ts"
-              - "packages/waffle/tooling/kernel-assets.ts"
-              - "lab/**"
               - "packages/waffle/scripts/build-wafflify.ts"
               - "packages/waffle/tooling/program-tools-package.ts"
               - "packages/waffle/prepare.ts"
@@ -1603,11 +1596,27 @@ jobs:
         run: bun packages/waffle/scripts/build-kernel.ts "$LAB_CORE_MODULES"
       - name: Check that the build refuses a module with data of its own
         run: bun packages/waffle/tests/kernel/core/refused.ts
-      - name: Test the borders of the core, and a second module on the same tables
+      - name: Test the borders of the core, and calls that an exception cuts off
+        env:
+          LAB_CORE: rust
         run: |
-          LAB_CORE=rust bun packages/waffle/tests/kernel/core/borders.ts
-          LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/borders.ts
-          LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/second-module.ts
+          bun packages/waffle/tests/kernel/core/borders.ts
+          bun packages/waffle/tests/kernel/core/thrown.ts
+      # Each test leaves in a folder which lines of the core it came to. The last one names every line that changes the tables
+      # and that none of them came to.
+      - name: Test the same on the build with checks, stop it at each store, and name the stores without a test
+        env:
+          LAB_CORE: rust-checked
+          LAB_REACHED: ${{ runner.temp }}/reached
+        run: |
+          mkdir "$LAB_REACHED"
+          bun packages/waffle/tests/kernel/core/borders.ts
+          bun packages/waffle/tests/kernel/core/thrown.ts
+          bun packages/waffle/tests/kernel/core/second-module.ts
+          bun packages/waffle/tests/kernel/core/readers.ts
+          bun packages/waffle/tests/kernel/core/hard-tests.ts noted
+          bun packages/waffle/tests/kernel/core/hard-tests.ts stopped
+          bun packages/waffle/tests/kernel/core/listed.ts
       # Bun has the engine of Safari. Every browser has these suites too, for whoever changes the core.
       - name: Try both versions of the core, also stopped at each step
         working-directory: packages/waffle
