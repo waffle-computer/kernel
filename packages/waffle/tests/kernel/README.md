@@ -116,37 +116,37 @@ bun tests/kernel/run.ts speed chromium new before=COMMIT long --minutes 60  # fi
 bun tests/kernel/run.ts speed chromium new before=today                     # is a row slower than on today's kernel?
 ```
 
-| Form  | Finds a loss of | Ends within                                       |
-| ----- | --------------- | ------------------------------------------------- |
-| short | 10%             | 5 minutes for each engine                         |
-| long  | 3%              | an hour for each engine. Chromium took 35 minutes |
+| Form  | Finds a loss of | Ends within                                  |
+| ----- | --------------- | -------------------------------------------- |
+| short | 10%             | 5 minutes for each engine                    |
+| long  | 3%              | an hour for each engine, often in 35 minutes |
 
-It prints this. Here a commit is compared with the same one in which every program takes 10% longer:
+It prints this. Here an older commit is compared with a newer one:
 
 ```text
 speed in chromium, new kernel: 3129c1ec18 before, here after, in version 159.0.8154.6
-                        before    after       CPU time           time  rounds          would see
-first prompt            399 ms   423 ms  1.105 ± 0.020  1.105 ± 0.020      13  slower       9.9%
-clear, new page        1.10 ms  1.29 ms  1.135 ± 0.021  1.038 ± 0.027      15  slower       9.9%
-cat, new page           712 µs   779 µs  1.117 ± 0.017  1.129 ± 0.039      11  slower       8.9%
-clear                   167 µs   183 µs  1.100 ± 0.017  1.079 ± 0.013      10  slower       9.2%
-pipeline of four       1.13 ms  1.25 ms  1.107 ± 0.016  1.090 ± 0.017       8  slower       8.3%
-cp -r, 200 files       7.00 ms  7.62 ms  1.105 ± 0.020  1.116 ± 0.019      15  slower       9.3%
-grep -r, 200 files     1.97 ms  2.06 ms  1.101 ± 0.023  1.094 ± 0.021      29  slower       9.9%
-stat                    191 ns   215 ns  1.079 ± 0.018  1.071 ± 0.014      12  slower       9.3%
-small read              373 ns   423 ns  1.097 ± 0.022  1.094 ± 0.021      25  slower      10.0%
-git status, 200 files  2.13 ms  2.37 ms  1.102 ± 0.010  1.103 ± 0.024      10  slower       5.4%
-shell loop             4.14 µs  4.50 µs  1.108 ± 0.020  1.107 ± 0.020      12  slower      10.0%
-189 s, load 14 to 29
+                        before    after       CPU time           time  rounds                      would see
+first prompt            290 ms   308 ms  1.057 ± 0.013  1.057 ± 0.013      12  slower                   6.8%
+clear, new page         845 µs   851 µs  1.033 ± 0.021  1.002 ± 0.017      22  no difference seen       9.9%
+cat, new page           670 µs   653 µs  1.045 ± 0.022  1.030 ± 0.021      38  no difference seen       9.8%
+clear                  98.1 µs   110 µs  1.135 ± 0.021  1.145 ± 0.022      19  slower                   9.5%
+pipeline of four        755 µs   817 µs  1.068 ± 0.020  1.067 ± 0.021      16  no difference seen       9.6%
+cp -r, 200 files       5.31 ms  5.53 ms  1.026 ± 0.012  1.021 ± 0.016      12  no difference seen       6.5%
+grep -r, 200 files     1.54 ms  1.51 ms  0.994 ± 0.020  0.997 ± 0.020      27  no difference seen       9.8%
+stat                    156 ns   158 ns  1.016 ± 0.013  1.026 ± 0.012      12  no difference seen       7.0%
+small read              295 ns   290 ns  1.029 ± 0.020  1.029 ± 0.020      21  no difference seen      10.0%
+git status, 200 files  1.58 ms  1.64 ms  1.049 ± 0.011  1.052 ± 0.020      12  slower                   5.6%
+shell loop             3.07 µs  2.93 µs  1.001 ± 0.014  1.001 ± 0.013      12  no difference seen       7.6%
+154 s, load 9 to 18
 ```
 
 - **before, after:** the CPU time that all Workers use for one turn, such as one `clear` or one `stat`. The first prompt is the time from the page's address to the prompt.
 - **CPU time:** how many times as long as before, with the standard error. 1.100 is a loss of 10%.
 - **time:** the same for the time that passes. It scatters more, but waiting is in it too.
 - **The word:** `slower`, `faster` or `no difference seen`. It is `slower` when one of the two ratios is surely above 1.
-- **would see:** the smallest loss that these rounds find nine times out of ten.
+- **would see:** the smallest loss that these rounds find nine times out of ten. A smaller one can still be there.
 
-The run ends with 1 if a row is slower. With equal kernels, one row in about 400 is called slower, so one run in about 40 has such a row. If a row surprises you, run it once more alone.
+The run ends with 1 if a row is slower. With equal kernels, one row in about 400 is called slower, so one run in about 40 has such a row. If a row surprises you, run it once more alone, with its name after the commit.
 
 **How it works.** Both kernels are built from their commits and get the same programs. In each round both open a new page, in two browsers, and measure the same row at the same moment. So other work on the machine meets both. After each round the browsers change sides. A row is left out of further rounds once it is known well enough, whichever side is faster.
 
