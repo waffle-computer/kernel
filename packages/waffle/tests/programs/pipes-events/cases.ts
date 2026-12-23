@@ -675,9 +675,15 @@ const cases: readonly Case[] = sent.concat([
     fails: { new: "in /proc an epoll has the name of a pipe" },
   },
   {
-    name: "events that can't be written aren't told",
+    name: "what can't be written is neither read nor told",
     script: "event-files no-room",
-    out: lines("events for nowhere: EFAULT", "both are told: 2, then 0"),
+    out: lines(
+      "a count for nowhere: EFAULT, then 9",
+      "a timer for nowhere: EFAULT, then 1",
+      "a signal for nowhere: EFAULT, then it is there: 1",
+      "events for nowhere: EFAULT",
+      "both are told: 2, then 0",
+    ),
   },
   {
     name: "an epoll in an epoll in an epoll",

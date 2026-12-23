@@ -186,9 +186,22 @@ static void its_name(void) {
   puts(name);
 }
 
-/* Room that isn't there: nothing counts as told. */
+/* Room that isn't there: nothing counts as read or told. */
+static const char *read_nowhere(int fd, size_t size) { return refused(read(fd, nowhere, size)); }
 static void no_room(void) {
   enum { ROOM = 5000 };
+  struct itimerspec soon = {.it_value = {0, MS_NS}};
+  int counter = sure(eventfd(9, 0), "eventfd"), timer = sure(timerfd_create(CLOCK_MONOTONIC, 0), "timerfd_create");
+  printf("a count for nowhere: %s", read_nowhere(counter, 8));
+  printf(", then %s\n", number(counter));
+  sure(timerfd_settime(timer, 0, &soon, NULL), "timerfd_settime");
+  comes(timer, PATIENCE_MS);
+  printf("a timer for nowhere: %s", read_nowhere(timer, 8));
+  printf(", then %s\n", number(timer));
+  int file = new_file(SIGUSR1);
+  raise(SIGUSR1);
+  printf("a signal for nowhere: %s", read_nowhere(file, sizeof(struct signalfd_siginfo)));
+  printf(", then it is there: %d\n", took(file) == SIGUSR1);
   static struct epoll_event all[ROOM];
   int events = new_watch(sure(eventfd(1, 0), "eventfd"), EPOLLIN | EPOLLONESHOT);
   sure(watch(events, sure(eventfd(1, 0), "eventfd"), EPOLLIN | EPOLLONESHOT), "epoll_ctl");
