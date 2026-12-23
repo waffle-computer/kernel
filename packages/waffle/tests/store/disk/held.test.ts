@@ -578,3 +578,37 @@ test("a commit that a mount has left out stays out, also in a volume whose first
     allRight(after)
   }
 })
+
+test("after a gap, a flush that fails while blocks are held back is the last thing that happens to the file", () => {
+  const before = new Recorder()
+  const { store } = volume(before)
+  save(store, "/a", 1)
+  // Gives up a block, and is the last commit that the next mount can go by.
+  save(store, "/a", 2)
+  const missing = before.steps.length - 1
+  save(store, "/b", 3)
+  save(store, "/c", 4)
+  const file = new Recorder(before.after((step) => step !== missing))
+  const next = volume(file)
+  expect(Atomics.load(next.store.w, Head.LOSS)).toBe(LossState.FOUND)
+  // Its file ends again and again before it has anything to save. Then its records are old enough, and the blocks are not.
+  for (let i = 0; i < APART - 1; i++) {
+    next.disk.save()
+    expect(next.disk.isStillMine()).toBe(true)
+  }
+  next.disk.save()
+  expect([next.disk.volume.hasGap, next.disk.volume.held.count]).toEqual([true, 1])
+  let isBroken = false
+  file.flush = () => {
+    isBroken = true
+    throw new DOMException("I/O error", "InvalidStateError")
+  }
+  const late: number[] = []
+  file.write = (bytes, options) => {
+    if (isBroken) late.push(options.at)
+    return Recorder.prototype.write.call(file, bytes, options)
+  }
+  put(next.store, "/d", 5)
+  expect(next.store.sync()).toBe(-Errno.IO)
+  expect([next.store.w[Head.FAILED], late]).toEqual([1, []])
+})
