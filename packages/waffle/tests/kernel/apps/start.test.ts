@@ -1,26 +1,13 @@
 /** The first program of a command, started by a real Worker: what it finds, and why it could not begin. */
 import { afterAll, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
-import { packStart, type StartRequest } from "../../../kernel/worker/start-request.ts"
+import type { StartRequest } from "../../../kernel/worker/start-request.ts"
 import type { HostOptions } from "../../../kernel/worker/options.ts"
-import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { HEADER_BYTES, I32, Kind, name, Section, u32 } from "../../../kernel/worker/wasm-code.ts"
 import { bootWith } from "../check.ts"
-import {
-  appCount,
-  endApp,
-  Errno,
-  exited,
-  Kernel,
-  NONE,
-  PAGE_OWNER,
-  ROOT_INO,
-  Signal,
-  startErrnoOf,
-  startFor,
-  WaitFor,
-} from "../core.ts"
+import { appCount, endApp, Errno, exited, ROOT_INO, Signal, startErrnoOf } from "../core.ts"
 import { SCRATCH } from "../places.ts"
+import { type Page, pageOn } from "./page.ts"
 import { build, call, constant, DROP, type Import } from "../worker/module.ts"
 
 const HANG_MS = 20_000
@@ -71,13 +58,6 @@ const folder = await mkdtemp(`${SCRATCH}/kernel-apps-`)
 afterAll(() => rm(folder, { recursive: true }))
 await Bun.write(`${folder}/count.wasm`, COUNT)
 
-interface Page {
-  readonly host: SuspendHost
-  readonly kernel: Kernel
-  start(path: string, more?: Partial<StartRequest>): number
-  /** The status of the next program that is over. */
-  ended(): Promise<readonly [pid: number, status: number]>
-}
 async function open(options: Partial<HostOptions> = {}): Promise<Page> {
   const host = await bootWith(
     [{ id: "count", path: "/usr/bin/count", aliases: [] }],
@@ -85,7 +65,7 @@ async function open(options: Partial<HostOptions> = {}): Promise<Page> {
     undefined,
     { diagnostic: () => {}, ...options },
   )
-  const { files, calls } = host
+  const { files } = host
   files.makeDirs("/work/deep")
   const put = (path: string, bytes: Uint8Array, mode = RUNNABLE): void =>
     files.putNow(path, bytes, mode)
@@ -99,34 +79,7 @@ async function open(options: Partial<HostOptions> = {}): Promise<Page> {
   put("/work/round", text("#!/work/round\n"))
   put("/work/nobody", text("#!/work/missing\n"))
   files.symlink("loop", ROOT_INO, "/work/loop")
-  const kernel = new Kernel(host.kernel.memory, host.kernel.at, PAGE_OWNER)
-  const self = kernel.createHost(PAGE_OWNER)
-  calls.enter(self, ROOT_INO, "/")
-  const status = new Int32Array(2)
-  return {
-    host,
-    kernel,
-    start: (path, more = {}) =>
-      startFor(
-        kernel,
-        self,
-        packStart({
-          path,
-          argv: [path],
-          env: {},
-          cwd: "/",
-          uid: 1000,
-          gid: 1000,
-          descriptors: [NONE, NONE, NONE],
-          ...more,
-        }),
-      ),
-    ended: async () => {
-      while (kernel.wait(self, WaitFor.Any, 0, true, status) !== 0 || status[0] === 0)
-        await Bun.sleep(1)
-      return [status[0]!, status[1]!]
-    },
-  }
+  return pageOn(host)
 }
 
 test.each<[string, string, Partial<StartRequest>, number]>([

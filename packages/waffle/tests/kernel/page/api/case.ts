@@ -3,9 +3,8 @@
  * programs. The suite `page-calls` finds it through `browser.ts`.
  */
 import { startMachine } from "../../../../kernel/page/own/machine.ts"
-import type { Runtime } from "../../../../runtime.ts"
 import { createRuntime } from "../../../../kernel/page/api/start.ts"
-import type { RuntimeOptions } from "../../../../runtime.ts"
+import type { Runtime, RuntimeOptions } from "../../../../runtime.ts"
 import type { Kernel } from "../../core.ts"
 
 export const DASH = "/usr/bin/dash"
