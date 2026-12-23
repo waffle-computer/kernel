@@ -45,7 +45,7 @@ async function check(page: KernelPage, script: Script): Promise<string | undefin
     `errors:   ${JSON.stringify(err)} ${diagnostics.slice(-600)}`,
   ].join("\n")
 }
-export async function runScripts(page: KernelPage, scripts: readonly NamedScript[]): Promise<void> {
+async function runScripts(page: KernelPage, scripts: readonly NamedScript[]): Promise<void> {
   for (const { name, script } of scripts) await page.test(name, () => check(page, script), LIMIT_MS)
 }
 /** Opens a page in this way and runs those of the scripts that are wanted. Answers the page if there were any. */

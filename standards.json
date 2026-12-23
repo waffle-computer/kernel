@@ -299,7 +299,9 @@
       "packages/waffle/tests/gpu-async-browser-runner.ts": ["exports"],
       "packages/waffle/tests/fixtures/{spawn-latency,gpu/async-native,size-flows/entry}.ts": [
         "exports"
-      ]
+      ],
+      // The kernel's test runner finds the cases of each folder and imports them by path.
+      "packages/waffle/tests/programs/*/{,*.}cases.ts": ["exports"]
     },
     "tags": ["-@browserEntry", "-@compileFixture", "-@public"],
     // `standards` comes from @shaulavo/standards in the monorepo root package.json; the host
@@ -328,6 +330,11 @@
           "browser/worker/inline-preview1-worker.ts",
           // Browser scenario pages and their runners, Workers and pages bundled or started by path.
           "tests/*-browser{,-runner}.ts",
+          // The kernel's test runner, the processes and pages that it starts, and the cases that it finds.
+          "tests/kernel/run.ts",
+          "tests/kernel/runner/{part,fork-copies}.ts",
+          "tests/kernel/hosts/{new,today}-page.ts",
+          "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.
           "tests/page-runner/*-page.ts",

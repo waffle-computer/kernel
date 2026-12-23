@@ -30,7 +30,7 @@ const wrongs = (all: Readonly<Record<string, readonly [isRight: boolean, got: un
     .join("\n") || undefined
 
 /** All ordinary commands, with one function only in the second file. */
-export function taken(program: Program, what: string, isLate: boolean): ForkCase["work"] {
+function taken(program: Program, what: string, isLate: boolean): ForkCase["work"] {
   return async (forks) => {
     const expected = await forks.usually(program)
     await forks.begin({ [program]: what }, { isLate })

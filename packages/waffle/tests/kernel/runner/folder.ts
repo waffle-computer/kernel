@@ -69,7 +69,7 @@ export async function makeRunFolder(): Promise<RunFolder> {
 export const sharedMemoryNote = (run: string): string => join(run, SHARED)
 
 /** Removes what killed runs have left, and ends their browsers. Answers the folders that were removed. */
-export async function removeDead(root: string): Promise<string[]> {
+async function removeDead(root: string): Promise<string[]> {
   const removed: string[] = []
   for (const name of await readdir(root)) {
     if (NAME.test(name) && (await removeIfDead(join(root, name)))) removed.push(join(root, name))

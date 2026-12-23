@@ -23,7 +23,7 @@ export interface MainProgram {
   /** It ends itself with this. */
   readonly status: number
 }
-export const Group = { Linux: "linux", Libc: "libc", Posix: "posix" } as const
+const Group = { Linux: "linux", Libc: "libc", Posix: "posix" } as const
 type Group = (typeof Group)[keyof typeof Group]
 
 const FIXTURES = join(PACKAGE, "tests/fixtures")
