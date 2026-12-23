@@ -49,6 +49,9 @@ export class SuspendHost extends Host {
   private readonly waiting = new Map<number, Task>()
   /** Programs that go on after a turn of the event loop. */
   private readonly nextTurn: (() => void)[] = []
+  /** The same for those that have used up a slice, and whether they let the others go first the last time. */
+  private readonly nextSlice: (() => void)[] = []
+  private heldBack = false
   /** Programs that have used up a slice, and have neither waited nor left their instance since. */
   private readonly computing = new Set<Task>()
   /** Since when a program computes in the background beside one that may start others. */
@@ -93,7 +96,7 @@ export class SuspendHost extends Host {
   }
 
   override describe(): string {
-    return `${super.describe()}\n${this.active} active, ${this.computing.size} compute, ${this.nextTurn.length} wait for a turn, ${this.waiting.size} for the tables`
+    return `${super.describe()}\n${this.active} active, ${this.computing.size} compute, ${this.nextTurn.length + this.nextSlice.length} wait for a turn, ${this.waiting.size} for the tables`
   }
 
   // Turns
@@ -104,16 +107,19 @@ export class SuspendHost extends Host {
     this.look()
     if (this.kernel.queued > 0) this.lookAtQueue()
     if (this.computing.size > 0) this.sayNeed()
+    // Whoever has used up a slice runs when the others wait or have used up theirs, but steps back only once.
+    this.heldBack = !this.heldBack && this.nextSlice.length > 0 && this.active > this.computing.size
     const due = this.nextTurn.splice(0)
-    for (const resume of due) resume()
+    if (this.heldBack) this.askTurn()
+    for (const resume of this.heldBack ? due : due.concat(this.nextSlice.splice(0))) resume()
   }
   /**
    * This may run on a program's stack, which can be full at any call. So ask first: a turn with nothing to do does no
    * harm, and an entry for which no turn comes would keep everybody waiting.
    */
-  private later(resume: () => void): void {
-    if (this.nextTurn.length === 0) this.askTurn()
-    this.nextTurn.push(resume)
+  private later(resume: () => void, list = this.nextTurn): void {
+    if (this.nextTurn.length + this.nextSlice.length === 0) this.askTurn()
+    list.push(resume)
   }
   private askTurn(): void {
     if (this.options.askTurn) return this.options.askTurn(() => this.turn())
@@ -226,7 +232,7 @@ export class SuspendHost extends Host {
     this.later(() => {
       this.startClock(p)
       resolve()
-    })
+    }, this.nextSlice)
   }
   /** One less can run here. Nothing can fail between the first two lines, so a full stack does not leave the count wrong. */
   private suspended(p?: Task): void {
