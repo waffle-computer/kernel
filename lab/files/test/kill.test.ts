@@ -3,6 +3,7 @@ import { check } from "../src/shared/check.ts"
 import { Head, layoutOf } from "../src/shared/layout.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
 import { newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, Store } from "../src/store.ts"
+import { setSource } from "./elsewhere.ts"
 
 class Stopped extends Error {}
 const DEAD = 2
@@ -41,7 +42,7 @@ function stopAt(store: DoomedStore, at: number, change: (store: Store) => void):
 const LONG = "a-long-name-".repeat(9)
 function change(s: Store, path: string, hash: number | undefined, size: number): void {
   const h = s.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-  ;(s as SharedStore).setSource(h, hash === undefined ? undefined : new Int32Array(SOURCE_WORDS).fill(hash), size)
+  setSource(s as SharedStore, h, hash === undefined ? undefined : new Int32Array(SOURCE_WORDS).fill(hash), size)
 }
 const changes: Record<string, (s: Store) => void> = {
   create: (s) => void s.open(ROOT_INO, "/d/new", OpenFlag.CREAT | OpenFlag.WRITE, 0o644),
@@ -90,7 +91,7 @@ function fresh(pages = 256): { dead: DoomedStore; next: SharedStore } {
   }
   for (const path of ["/d/elsewhere", "/d/empty"]) next.close(next.open(ROOT_INO, path, OpenFlag.CREAT | OpenFlag.WRITE, 0o644))
   const h = next.open(ROOT_INO, "/d/elsewhere", OpenFlag.WRITE, 0)
-  next.setSource(h, new Int32Array(SOURCE_WORDS).fill(1), 33)
+  setSource(next, h, new Int32Array(SOURCE_WORDS).fill(1), 33)
   next.close(h)
   return { dead: new DoomedStore(memory, at, DEAD), next }
 }

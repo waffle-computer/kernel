@@ -7,6 +7,7 @@ import { rescueVolume } from "../src/shared/rescue.ts"
 import { SharedStore } from "../src/shared/shared-store.ts"
 import { openVolume } from "../src/shared/volume.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat } from "../src/store.ts"
+import { setSource } from "./elsewhere.ts"
 import { MemoryFile } from "./memory-file.ts"
 
 /** Files whose contents are not in the volume, only what they are. */
@@ -46,7 +47,7 @@ const hashOf = (seed: number): Int32Array => Int32Array.from({ length: SOURCE_WO
 function change(store: SharedStore, path: string, hash: Int32Array | undefined, size: number): number {
   const h = store.open(ROOT_INO, path, NEW, 0o755)
   if (h < 0) return h
-  const errno = store.setSource(h, hash, size)
+  const errno = setSource(store, h, hash, size)
   store.close(h)
   return errno
 }
@@ -118,16 +119,6 @@ for (const inTree of [false, true]) {
   })
 }
 
-test("only an empty file can get contents from elsewhere, or one that has them from there already", () => {
-  const { store } = volume()
-  put(store, "/own", 3, 100)
-  expect(change(store, "/own", hashOf(1), 5)).toBe(-Errno.INVAL)
-  expect(look(store, "/own")).toBe(3)
-  expect(change(store, "/other", hashOf(1), 5)).toBe(0)
-  expect(change(store, "/other", hashOf(2), 6)).toBe(0)
-  expectSource(store, "/other", hashOf(2), 6)
-})
-
 test("a file that is emptied has its contents here from the same change on", () => {
   const { store } = volume()
   const emptied: Record<string, (path: string) => number> = {
@@ -192,4 +183,25 @@ test("a file that does not say what its contents are is damage, and one that say
   expect(left.stat(ROOT_INO, "/bad/tool", true, newStat())).toBe(-Errno.NOENT)
   expect(look(left, "/bad/other")).toBe(3)
   expectSource(left, "/good/tool", hashOf(9), 50)
+})
+
+test("a file that gets other contents, or is emptied, does not show what had come of the ones before when it grows", () => {
+  const { store } = volume()
+  for (const path of ["/other", "/emptied"]) {
+    expect(change(store, path, hashOf(1), 9000)).toBe(0)
+    // Some of them have come.
+    put(store, path, 5, 8192)
+  }
+  expect(change(store, "/other", hashOf(2), 100)).toBe(0)
+  expect(change(store, "/other", undefined, 100)).toBe(0)
+  store.close(store.open(ROOT_INO, "/emptied", OpenFlag.WRITE | OpenFlag.TRUNC, 0))
+  for (const path of ["/other", "/emptied"]) {
+    const h = store.open(ROOT_INO, path, NEW, 0)
+    expect(store.truncate(h, 9000)).toBe(0)
+    const into = new Uint8Array(9000).fill(1)
+    expect(store.read(h, into, 0)).toBe(9000)
+    expect([path, into.every((byte) => byte === 0)]).toEqual([path, true])
+    store.close(h)
+  }
+  expect(check(store)).toEqual([])
 })

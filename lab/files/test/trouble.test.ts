@@ -7,6 +7,7 @@ import { SharedStore } from "../src/shared/shared-store.ts"
 import { SEGMENT } from "../src/shared/space.ts"
 import { openVolume } from "../src/shared/volume.ts"
 import { Errno, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS } from "../src/store.ts"
+import { setSource } from "./elsewhere.ts"
 import { MemoryFile } from "./memory-file.ts"
 
 /** What programs see when the disk goes wrong while they run. */
@@ -71,7 +72,7 @@ function withTree(pieces = 4): { file: MemoryFile; nodes: TreeNode[] } {
   const { store, disk } = volume(file)
   expect(store.symlink("file-1", ROOT_INO, "/link")).toBe(0)
   const h = store.open(ROOT_INO, "/elsewhere", NEW, 0o644)
-  expect(store.setSource(h, ELSEWHERE, 12_345)).toBe(0)
+  expect(setSource(store, h, ELSEWHERE, 12_345)).toBe(0)
   store.close(h)
   for (let i = 0; i < 500; i++) {
     expect(put(store, `/file-${i}`, i & 0xff)).toBe(PAGE)
