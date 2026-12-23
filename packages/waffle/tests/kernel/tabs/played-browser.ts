@@ -1,0 +1,204 @@
+/** A browser for one tab, in which a test says when each thing happens. */
+import { setFileState } from "../../../store/disk/disk-hold.ts"
+import { END, FileState, Head } from "../core.ts"
+import type { DiskSetup } from "../../../kernel/page/disk-worker.ts"
+import type { SystemOptions } from "../../../kernel/page/system.ts"
+import { DiskNews, type FromDisk, type ToDisk } from "../../../kernel/tabs/news.ts"
+import type { RecordBook, VolumeRecord } from "../../../kernel/tabs/record.ts"
+import { Tab, type TabBrowser, type TabOptions, type TabSystem } from "../../../kernel/tabs/tab.ts"
+
+const RECORD: VolumeRecord = { file: "volume-1" }
+/** Of the store, only its first words are looked at here. */
+const WORDS = Head.LOADS
+/** The played system looks at none of it. */
+const SETUP = {} as DiskSetup
+
+/** Lets everything run that does not wait for a timer. */
+export const settle = (): Promise<void> => Bun.sleep(1)
+
+export class PlayedDisk {
+  onmessage: ((event: MessageEvent<FromDisk>) => void) | null = null
+  onerror: ((event: Partial<ErrorEvent>) => void) | null = null
+  isEnded = false
+  /** The mount is answered at once, unless a test wants to do it. */
+  mountsItself = true
+  readonly heard: ToDisk[] = []
+  postMessage(message: ToDisk): void {
+    this.heard.push(message)
+    if ("mount" in message && this.mountsItself) this.says(DiskNews.MOUNTED)
+  }
+  terminate(): void {
+    this.isEnded = true
+  }
+  says(news: DiskNews, more: Omit<FromDisk, "news"> = {}): void {
+    // As the browser does it: later, and in order.
+    queueMicrotask(() => this.onmessage?.({ data: { news, ...more } } as MessageEvent<FromDisk>))
+  }
+  /** It has the lock and the file. */
+  isFirst(): void {
+    this.says(DiskNews.HERE)
+    this.says(DiskNews.MINE, { lockAt: 0, openAt: 0 })
+  }
+  get life(): string {
+    return this.heard.flatMap((message) => ("lineUp" in message ? [message.lineUp.life] : []))[0]!
+  }
+  count(kind: "mount" | "withdraw" | "back"): number {
+    return this.heard.filter((message) => kind in message).length
+  }
+}
+
+/** Nothing in it has changed. */
+function emptyStore(): Int32Array {
+  const w = new Int32Array(new SharedArrayBuffer(WORDS * Int32Array.BYTES_PER_ELEMENT))
+  for (const list of [Head.DIRTY_INODES, Head.DIRTY_DENTRIES, Head.DIRTY_PAGES]) w[list] = END
+  return w
+}
+
+export class PlayedSystem implements TabSystem {
+  isCutShort = false
+  isStopped = false
+  readonly files: { readonly w: Int32Array }
+  private readonly end = Promise.withResolvers<void>()
+  constructor(
+    endsAtOnce: boolean,
+    readonly w = emptyStore(),
+  ) {
+    this.files = { w }
+    if (endsAtOnce) this.end.resolve()
+  }
+  async call<T>(_: string, args: readonly unknown[]): Promise<T> {
+    return args as T
+  }
+  stop(): Promise<void> {
+    this.isStopped = true
+    return this.end.promise
+  }
+  /** Whatever held up its end is over. */
+  ends(): void {
+    this.end.resolve()
+  }
+  /** A program changes something that is not saved yet. */
+  writes(): void {
+    this.w[Head.DIRTY_PAGES] = 1
+  }
+  is(state: FileState): Promise<void> {
+    setFileState(this.w, state)
+    return settle()
+  }
+}
+
+export class PlayedBrowser implements TabBrowser<PlayedSystem> {
+  readonly disks: PlayedDisk[] = []
+  readonly systems: PlayedSystem[] = []
+  /** So many times the browser's storage does not answer. */
+  failures = 0
+  /** So many times it answers, but the record can't be read. */
+  findFailures = 0
+  systemsEndAtOnce = true
+  startLimitMs: number | undefined
+  /** The words of a real store for the next system. */
+  store: Int32Array | undefined
+  /** A start waits for this before it asks for its disk Worker, as a real one waits for the programs. */
+  beforeMount: Promise<void> = Promise.resolve()
+  /** And for this afterwards. */
+  afterMount: Promise<void> = Promise.resolve()
+  /** Ends the connection to the records, as a clear and a restart do. */
+  loseRecords = (): void => {}
+  /** What the records say, or nothing after a clear. */
+  record: VolumeRecord | undefined = RECORD
+  /** How often the records were asked for, and how many connections are open. */
+  opens = 0
+  connections = 0
+  hasRoomForNotes = true
+  private readonly kept = new Map<string, string>()
+  private readonly lives = new Map<string, PromiseWithResolvers<void>>()
+  private readonly tabs: Tab<PlayedSystem>[] = []
+
+  readonly notes = {
+    getItem: (key: string) => this.kept.get(key) ?? null,
+    setItem: (key: string, value: string) => {
+      if (!this.hasRoomForNotes) throw new DOMException("no more room", "QuotaExceededError")
+      this.kept.set(key, value)
+    },
+    removeItem: (key: string) => void this.kept.delete(key),
+  }
+  get note(): string {
+    return Array.from(this.kept.values()).join()
+  }
+  /** The disk Worker that was started last. */
+  get disk(): PlayedDisk {
+    return this.disks.at(-1)!
+  }
+  get system(): PlayedSystem {
+    return this.systems.at(-1)!
+  }
+
+  async openRecords(onLost: () => void): Promise<RecordBook> {
+    this.opens++
+    if (this.failures-- > 0) throw new DOMException("the storage is gone", "UnknownError")
+    this.connections++
+    let isOpen = true
+    const end = (): void => {
+      if (isOpen) this.connections--
+      isOpen = false
+    }
+    this.loseRecords = () => {
+      end()
+      onLost()
+    }
+    return {
+      find: async () => {
+        if (this.findFailures-- > 0) throw new DOMException("not now", "UnknownError")
+        return this.record
+      },
+      findOrMake: async () => RECORD,
+      forget: async () => {},
+      close: end,
+    }
+  }
+  async root(): Promise<FileSystemDirectoryHandle> {
+    return {} as FileSystemDirectoryHandle
+  }
+  startDisk(): Worker {
+    this.disks.push(new PlayedDisk())
+    return this.disk as unknown as Worker
+  }
+  whenGone(life: string): Promise<void> {
+    const gone = Promise.withResolvers<void>()
+    this.lives.set(life, gone)
+    return gone.promise
+  }
+  /** The disk Worker ends by itself, and the browser gives its locks back. */
+  async loses(disk: PlayedDisk): Promise<void> {
+    this.lives.get(disk.life)!.resolve()
+    await settle()
+  }
+  async boot(options: SystemOptions): Promise<PlayedSystem> {
+    await this.beforeMount
+    await options.startDisk!(SETUP)
+    await this.afterMount
+    this.systems.push(new PlayedSystem(this.systemsEndAtOnce, this.store))
+    return this.system
+  }
+
+  async open(options: TabOptions = {}): Promise<Tab<PlayedSystem>> {
+    const tab = await Tab.openIn(this, "v", options)
+    this.tabs.push(tab)
+    return tab
+  }
+  /** A tab that leads. */
+  async lead(options?: TabOptions): Promise<Tab<PlayedSystem>> {
+    const tab = await this.open(options)
+    this.disk.isFirst()
+    await settle()
+    return tab
+  }
+  async close(): Promise<void> {
+    for (const system of this.systems) system.ends()
+    for (const tab of this.tabs) {
+      // Its disk Worker would close the file now.
+      if (tab.system) setFileState(tab.system.w, FileState.CLOSED)
+      await tab.close()
+    }
+  }
+}
