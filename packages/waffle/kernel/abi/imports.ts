@@ -53,6 +53,7 @@ import {
 } from "./wire.ts"
 
 const FOLLOW = 1
+const FDSTAT_BYTES = 24
 const FILESTAT_BYTES = 64
 const FILESTAT_EXT_BYTES = 96
 const DIRENT_BYTES = 24
@@ -194,7 +195,15 @@ export function makeImports<P>(
   const path = (ptr: number, len: number): string => guest.path(ptr, len)
   const store = (ptr: number, result: number): number => {
     if (result < 0) return -result
+    if (!guest.holds(ptr >>> 0, 4)) return EFAULT
     guest.view.setUint32(ptr >>> 0, result, true)
+    return 0
+  }
+  /** The same for a result of 8 bytes. */
+  const storeLong = (ptr: number, result: number): number => {
+    if (result < 0) return -result
+    if (!guest.holds(ptr >>> 0, LONG_BYTES)) return EFAULT
+    writeU64(guest.view, ptr >>> 0, result)
     return 0
   }
   /** Leave the guest if the call ended the process. */
@@ -357,7 +366,7 @@ export function makeImports<P>(
   function readdir(fd: number, buf: number, len: number, cookie: bigint, used: number): number {
     buf >>>= 0
     len >>>= 0
-    if (!guest.holds(buf, len)) return EFAULT
+    if (!guest.holds(buf, len) || !guest.holds(used >>> 0, 4)) return EFAULT
     const { bytes, view } = guest
     const header = new Uint8Array(DIRENT_BYTES)
     const fields = new DataView(header.buffer)
@@ -414,6 +423,7 @@ export function makeImports<P>(
     const left = Math.max(0, seat.deadline - performance.now())
     seat.deadline = NO_DEADLINE
     if (remaining && !(flags & TIMER_ABSTIME)) {
+      if (!guest.holds(remaining >>> 0, TIMESPEC_BYTES)) return -EFAULT
       const view = guest.view
       writeU64(view, remaining >>> 0, Math.floor(left / 1000))
       view.setUint32((remaining >>> 0) + 8, Math.floor((left % 1000) * 1e6), true)
@@ -463,6 +473,7 @@ export function makeImports<P>(
     if (count === 0 || count >>> 0 > MOST_PIECES) return EINVAL
     const asked = guest.take(inPtr, count * Sub.BYTES)
     if (!asked || !guest.holds(outPtr, count * Sub.EVENT_BYTES)) return EFAULT
+    if (!guest.holds(eventsPtr >>> 0, 4)) return EFAULT
     const { entries, tags, timeout } = pollEntries(asked, count)
     if (seat.deadline === NO_DEADLINE) seat.deadline = timeout
     const ready = calls.poll(seat.proc, entries, seat.deadline, isMasked)
@@ -664,6 +675,7 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.environ_get": (pointers: number, at: number) =>
       writeStrings(guest, calls.environ(seat.proc), pointers >>> 0, at >>> 0),
     "wasi_snapshot_preview1.clock_time_get": (_clock: number, _precision: bigint, out: number) => {
+      if (!guest.holds(out >>> 0, LONG_BYTES)) return EFAULT
       writeNs(guest.view, out >>> 0, performance.timeOrigin + performance.now())
       return 0
     },
@@ -676,6 +688,7 @@ export function makeImports<P>(
       out >>>= 0
       const result = calls.fdstat(seat.proc, fd, fdstat)
       if (result < 0) return -result
+      if (!guest.holds(out, FDSTAT_BYTES)) return EFAULT
       const view = guest.view
       const rights = rightsOfAccess(fdstat.access, fdstat.hasPosition)
       writeU64(view, out, fdstat.type | (fdstat.flags << 16))
@@ -706,22 +719,19 @@ export function makeImports<P>(
     "wasi_snapshot_preview1.fd_prestat_get": (fd: number, out: number) => {
       const name = calls.preopen(seat.proc, fd)
       if (name === undefined) return 8
-      writeU64(guest.view, out >>> 0, name.length * 0x100000000)
-      return 0
+      return storeLong(out, name.length * 0x100000000)
     },
     "wasi_snapshot_preview1.fd_prestat_dir_name": (fd: number, ptr: number, len: number) => {
       const name = calls.preopen(seat.proc, fd)
       if (name === undefined) return 8
-      writeByteString(name, guest.bytes, ptr >>> 0, Math.min(len >>> 0, name.length))
+      const n = Math.min(len >>> 0, name.length)
+      if (!guest.holds(ptr >>> 0, n)) return EFAULT
+      writeByteString(name, guest.bytes, ptr >>> 0, n)
       return 0
     },
     "wasi_snapshot_preview1.fd_readdir": readdir,
-    "wasi_snapshot_preview1.fd_seek": (fd: number, offset: bigint, whence: number, out: number) => {
-      const result = calls.seek(seat.proc, fd, Number(offset), whence)
-      if (result < 0) return -result
-      writeU64(guest.view, out >>> 0, result)
-      return 0
-    },
+    "wasi_snapshot_preview1.fd_seek": (fd: number, offset: bigint, whence: number, out: number) =>
+      storeLong(out, calls.seek(seat.proc, fd, Number(offset), whence)),
     "wasi_snapshot_preview1.path_create_directory": (fd: number, ptr: number, len: number) =>
       code(calls.mkdir(seat.proc, fd, path(ptr, len), 0o700)),
     "wasi_snapshot_preview1.path_filestat_get": (
@@ -772,6 +782,7 @@ export function makeImports<P>(
       const target = calls.readlink(seat.proc, fd, path(ptr, len))
       if (typeof target === "number") return code(target)
       const n = Math.min(size >>> 0, target.length)
+      if (!guest.holds(buf >>> 0, n)) return EFAULT
       writeByteString(target, guest.bytes, buf >>> 0, n)
       return store(used, n)
     },
@@ -864,6 +875,7 @@ export function makeImports<P>(
     "runtime_proc.fd_dup": (fd: number, target: number, flags: number) =>
       calls.dup(seat.proc, fd, target, (flags & 2) !== 0, (flags & 1) !== 0),
     "runtime_proc.pipe2": (out: number, flags: number) => {
+      if (!guest.holds(out >>> 0, 8)) return -EFAULT
       const pair = calls.pipe(seat.proc, flags)
       if (pair < 0) return pair
       guest.view.setUint32(out >>> 0, pair & 0xffff, true)
@@ -876,9 +888,7 @@ export function makeImports<P>(
   }
 
   function sizes(block: StringBlock, count: number, size: number): number {
-    guest.view.setUint32(count >>> 0, block.count, true)
-    guest.view.setUint32(size >>> 0, block.bytes.length, true)
-    return 0
+    return store(count, block.count) || store(size, block.bytes.length)
   }
 
   const metered = (name: string, call: WebAssembly.ImportValue): WebAssembly.ImportValue => {

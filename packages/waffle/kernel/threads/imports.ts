@@ -77,6 +77,7 @@ export function threadImports(
     guest.isStill64(at, expected as unknown as bigint)
 
   function clock(which: number, _precision: bigint, out: number): number {
+    if (!guest.holds(out >>> 0, 8)) return EFAULT
     const cpu = which === Clock.PROCESS_CPU || which === Clock.THREAD_CPU
     writeNs(
       guest.view,

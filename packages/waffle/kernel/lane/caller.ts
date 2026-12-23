@@ -373,6 +373,7 @@ export class Caller implements LaneCalls {
   ): number {
     const list = this.buffers(iovs, count)
     if (typeof list === "number") return list
+    if (!this.guest.holds(out, 4)) return EFAULT
     const total = roomOf(list)
     let done = 0
     do {
@@ -404,6 +405,7 @@ function sizes(
   countAt: number,
   sizeAt: number,
 ): number {
+  if (!guest.holds(countAt >>> 0, 4) || !guest.holds(sizeAt >>> 0, 4)) return EFAULT
   guest.view.setUint32(countAt >>> 0, count, true)
   guest.view.setUint32(sizeAt >>> 0, bytes.length, true)
   return 0
