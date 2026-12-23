@@ -4,6 +4,8 @@ import cPrograms from "../suites/c-programs.ts"
 import contract from "../suites/contract.ts"
 import crash from "../suites/crash.ts"
 import faults from "../suites/faults.ts"
+import foreign from "../suites/foreign.ts"
+import foreignSizes from "../suites/foreign-sizes.ts"
 import forks from "../suites/forks.ts"
 import hostile from "../suites/hostile.ts"
 import kills from "../suites/kills.ts"
@@ -34,6 +36,8 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   abuse,
   hostile,
   faults,
+  foreign,
+  "foreign-sizes": foreignSizes,
   forks,
   contract,
   speed,
