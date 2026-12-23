@@ -243,6 +243,9 @@ const BROKEN = {
 /** Catches everything around `proc_exit(7)`, and then would exit with 99. */
 const CATCHING =
   "AGFzbQEAAAABCAJgAX8AYAAAAiQBFndhc2lfc25hcHNob3RfcHJldmlldzEJcHJvY19leGl0AAADAgEBBQMBAAEHEwIGbWVtb3J5AgAGX3N0YXJ0AAEKFwEVAAJAH0ABAgBBBxAACw8LQeMAEAALABsEbmFtZQEHAQAEZXhpdAMLAQEBAAZjYXVnaHQ="
+/** Its shared memory has 1 GiB and may have 3.75. It grows to more than 2, and writes a line from there. */
+export const LARGE =
+  "AGFzbQEAAAABEANgAX8AYAR/f39/AX9gAAACWQMWd2FzaV9zbmFwc2hvdF9wcmV2aWV3MQlwcm9jX2V4aXQAABZ3YXNpX3NuYXBzaG90X3ByZXZpZXcxCGZkX3dyaXRlAAEDZW52Bm1lbW9yeQIDgIABgOADAwIBAgcKAQZfc3RhcnQAAgwBAQpjAWEAQYCCAUAAQX9GBEBBBRAAC0GQoICAeEEAQQz8CAAAQYCggIB4QZCggIB4NgIAQYSggIB4QQw2AgBBAUGAoICAeEEBQYiggIB4EAEEQEEGEAALQYiggIB4KAIAQQxHEAALCw8BAQxhYm92ZSAyIEdpQgo="
 const NO_WASM = "it runs no WebAssembly"
 /** `docs/host-abi.md`: a trap ends a program with status 1 and one message. On Linux it is a signal without one. */
 const NO_MESSAGE = "a signal ends it, and nobody writes a message"
@@ -268,6 +271,13 @@ const failures: readonly Case[] = [
     name: "a program that catches everything still exits",
     script: `nodes program catches ${CATCHING}; try ./catches`,
     out: lines(...refused("exited with 7")),
+    fails: { linux: NO_WASM },
+  },
+  {
+    name: "a program whose memory may have 3.75 GiB runs, and writes from above 2 GiB",
+    script: `nodes program large ${LARGE}; ./large; echo status $?`,
+    out: lines("above 2 GiB", "status 0"),
+    threads: true,
     fails: { linux: NO_WASM },
   },
   {
