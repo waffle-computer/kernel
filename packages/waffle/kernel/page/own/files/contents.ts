@@ -72,8 +72,8 @@ export class Contents {
   ) {}
 
   /**
-   * The whole file, as it was in one moment, unless others write to it all the time. Nothing when there is none, or when it is
-   * a directory. What is no file for data is empty.
+   * The whole file, as it was in one moment, unless others write to it all the time. Nothing only when there is none: a
+   * directory is `EISDIR`. What is no file for data is empty.
    */
   read(path: string, most = Infinity): Promise<Uint8Array<ArrayBuffer> | Elsewhere | undefined> {
     return this.whole(async () => {
@@ -91,7 +91,7 @@ export class Contents {
   ): Promise<Uint8Array<ArrayBuffer> | Elsewhere | undefined> {
     for (let tries = 1; ; tries++) {
       const before = await this.steps.statOpen(handle, name)
-      if (before.type === FileType.DIR) return undefined
+      if (before.type === FileType.DIR) throw failure(StoreErrno.ISDIR, name)
       if (before.type !== FileType.FILE) return new Uint8Array(0)
       const isComputed = this.files.paths.isComputed(before.row)
       const bytes = isComputed ? await this.readComputed(handle, name) : undefined

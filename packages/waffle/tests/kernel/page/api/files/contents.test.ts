@@ -227,6 +227,32 @@ test("a limit stops a file that is too large before it is read", async () => {
     await expect(filesystem.readFile("/work/file", { maxBytes })).rejects.toBeInstanceOf(RangeError)
   expect(await filesystem.readFile("/work/missing", { maxBytes: 0 })).toBeUndefined()
 })
+test("a directory has no contents, which is not the same as no file", async () => {
+  const { filesystem } = await start()
+  await filesystem.mkdirp("/work/full/deep")
+  for (const path of ["/", "/work", "/work/full", "/work/full/"]) {
+    expect([path, await errnoOf(filesystem.readFile(path))]).toEqual([path, Errno.EISDIR])
+    expect([path, await errnoOf(filesystem.readText(path, { maxBytes: 0 }))]).toEqual([
+      path,
+      Errno.EISDIR,
+    ])
+  }
+  expect(await filesystem.readFile("/work/missing")).toBeUndefined()
+})
+test("a name has one spelling, and with another one nothing is made", async () => {
+  const { filesystem } = await start()
+  const wrong = ["\udcc3\udca9", "\udcef\udcbf\udcbd", "\udc41", "\ud800"]
+  for (const name of wrong) {
+    for (const call of [
+      filesystem.writeFile(`/work/on-the-way/${name}`, "x"),
+      filesystem.mkdirp(`/work/on-the-way/${name}`),
+      filesystem.readFile(`/work/${name}`),
+      filesystem.move("/work", `/${name}`),
+    ].map(errnoOf))
+      expect(await call).toBe(Errno.EINVAL)
+  }
+  expect(await filesystem.lookup("/work/on-the-way")).toBeUndefined()
+})
 test("a signal stops a read", async () => {
   const { filesystem, files } = await start()
   await filesystem.writeFile("/work/file", pattern(MIB))
@@ -263,7 +289,6 @@ test("files that are made when somebody reads them, devices and programs", async
   expect(await filesystem.readFile("/dev/zero")).toEqual(new Uint8Array(0))
   expect(await errnoOf(filesystem.writeFile("/dev/null", "x"))).toBe(Errno.ENOTSUP)
   expect(await filesystem.readFile("/bin/tool")).toEqual(tool)
-  expect(await filesystem.readFile("/work")).toBeUndefined()
   await filesystem.writeFile("/bin/tool", "mine")
   expect(await filesystem.readText("/bin/tool")).toBe("mine")
 })

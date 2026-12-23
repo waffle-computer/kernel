@@ -84,6 +84,19 @@ it removes an empty directory the caller cannot read, as `rmdir` would. Another 
 `EACCES` on a nonempty directory the caller cannot read, stops it partway and leaves what it had
 not reached yet.
 
+## Whole files from the page
+
+`runtime.filesystem` reads and writes whole files by their absolute paths:
+
+- `readFile` and `readText` answer `undefined` only when nothing has that name. For a directory they fail with
+  `EISDIR`. Earlier versions answered `undefined` there too.
+- `writeFile` makes the directories on the way. `remove` takes a directory away with everything in it.
+- With `ifContent`, `writeFile` and `remove` act only on a file that has exactly these bytes. Otherwise `writeFile` fails
+  with `EAGAIN`, and `remove` answers `false`.
+- `writeFileDurable` is done when the disk has the file. In memory, where nothing lasts, it fails before anything changes.
+- Every name has one spelling. A path with another one, such as an escape for a letter that UTF-8 can say, is `EINVAL`,
+  and nothing is made.
+
 ## Replacing a file
 
 `rename` over an existing file replaces it atomically on every root, as POSIX `rename(2)` does. A
