@@ -10,8 +10,8 @@ const DATE_MS = 3
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
 
-const start = (name: string): Worker => {
-  worker = new Worker(new URL(name, import.meta.url).href)
+const start = (script: URL): Worker => {
+  worker = new Worker(script)
   tellClock(worker)
   return worker
 }
@@ -19,7 +19,7 @@ const start = (name: string): Worker => {
 test("a Worker whose clock is wrong gets the page's", async () => {
   const from = { shared: sharedNow(), wall: Date.now() }
   const told = await new Promise<{ before: number; shared: number; wall: number }>((resolve) => {
-    start("./skewed-clock.ts").onmessage = ({ data }) => resolve(data)
+    start(new URL("./skewed-clock.ts", import.meta.url)).onmessage = ({ data }) => resolve(data)
   })
   expect(told.before).toBeGreaterThan(from.shared + SKEW_MS - CLOSE_MS)
   expect(told.shared).toBeGreaterThan(from.shared - CLOSE_MS)
@@ -29,7 +29,7 @@ test("a Worker whose clock is wrong gets the page's", async () => {
 })
 test("a program that asks without an end does not hold the page up", async () => {
   const answers = await new Promise<number>((resolve) => {
-    start("./greedy-clock.ts").onmessage = ({ data }) => resolve(data)
+    start(new URL("./greedy-clock.ts", import.meta.url)).onmessage = ({ data }) => resolve(data)
   })
   expect(answers).toBeGreaterThan(0)
 })
