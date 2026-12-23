@@ -26,7 +26,7 @@ async function tryCase(lab: Awaited<ReturnType<typeof openLab>>, name: string, r
   const got = await Promise.race([lab.call(name), Bun.sleep(HANG_MS).then(() => HANGS)]).catch((error: Error) => error.message)
   const isRight = Bun.deepEquals(got, right)
   if (!isRight) bad++
-  if (got === HANGS) console.log(await lab.call("tables"))
+  if (got === HANGS) console.log(JSON.stringify(await lab.call("tables"), null, 1))
   console.log(lab.engine, isRight ? "good" : "BAD ", name, `${Math.round(performance.now() - started)} ms`, isRight ? "" : JSON.stringify(got))
 }
 for (const engine of engines) {

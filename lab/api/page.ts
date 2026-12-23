@@ -12,12 +12,21 @@ const textOf = (bytes: Uint8Array): string => decoder.decode(bytes)
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 let runtime: KernelRuntime
-/** For a look at the tables when something hangs. */
-let machine: Machine | undefined
+/** For a look at the tables when something hangs: the last two, as one case has two runtimes one after the other. */
+const machines: Machine[] = []
 const start: StartMachine = async (options, onError) => {
   const { startMachine } = await import("../../packages/waffle/kernel/page/own/machine.ts")
-  return (machine = await startMachine(options, onError))
+  step("start")
+  const machine = await startMachine(options, onError)
+  step("started")
+  machines.splice(0, machines.length - 1)
+  machines.push(machine)
+  return machine
 }
+/** How far a case has got, and when, in ms. */
+const steps: string[] = []
+const step = (name: string): void => void steps.push(`${name} ${Math.round(performance.now())}`)
+const whereabouts = (): unknown => ({ now: Math.round(performance.now()), steps, tables: machines.map(({ kernel }) => kernel.describe()) })
 const KILLS = 40
 const sh = (script: string, options = {}) => runtime.run(SH, ["-c", script], { env: { PATH: "/usr/bin:/bin" }, ...options })
 
@@ -120,14 +129,23 @@ const cases: Record<string, () => Promise<unknown>> = {
 async function twice(): Promise<unknown> {
   const name = `api-${Math.random()}`
   const options = { filesystem: { storage: "opfs", name } } as const
-  const first = createRuntime(options)
+  steps.length = 0
+  const first = createRuntime(options, start)
   await first.filesystem.writeFile("/kept", "before")
-  first.onDispose(() => first.filesystem.writeFile("/last", "in a hook"))
+  step("written")
+  first.onDispose(async () => {
+    step("hook")
+    await first.filesystem.writeFile("/last", "in a hook")
+    step("hook over")
+  })
   const endless = first.run(SH, ["-c", "while :; do :; done"]).then(() => "it ended", messageOf)
   await first.dispose()
-  const second = createRuntime(options)
+  step("first over")
+  const second = createRuntime(options, start)
   const kept = [await second.filesystem.readText("/kept"), await second.filesystem.readText("/last")]
+  step("read")
   await second.dispose()
+  step("second over")
   return [await endless, kept]
 }
 /** How long a page's first command takes, and the next ones: milliseconds. */
@@ -146,7 +164,7 @@ async function times(): Promise<unknown> {
 }
 Object.assign(globalThis, {
   lab: (name: string): Promise<unknown> => {
-    if (name === "tables") return Promise.resolve(machine?.kernel.describe())
+    if (name === "tables") return Promise.resolve(whereabouts())
     if (name === "times") return times()
     return name === "twice" ? twice() : cases[name]!()
   },
