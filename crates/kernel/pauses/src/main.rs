@@ -11,7 +11,10 @@
 //!   instructions, because the simulator keeps its own list of who sleeps. `wait64` has an `i64` for `expected`.
 use std::{collections::HashMap, env, error::Error, fs};
 use wasm_encoder::reencode::{Error as Failed, Reencode, utils};
-use wasm_encoder::{CodeSection, EntityType, Function, ImportSection, Instruction, NameSection, TypeSection, ValType};
+use wasm_encoder::{
+    CodeSection, EntityType, Function, ImportSection, Instruction, NameSection, TypeSection,
+    ValType,
+};
 use wasmparser::{MemArg, Name, Operator, Parser, Payload};
 
 /// Imports of the simulator, in the order in which they are added.
@@ -111,7 +114,10 @@ impl Spare {
         self.first
     }
     fn operand(&self, ty: ValType, index: usize) -> u32 {
-        let kind = SPARE.iter().position(|spare| *spare == ty).expect("a type that is stored") as u32;
+        let kind = SPARE
+            .iter()
+            .position(|spare| *spare == ty)
+            .expect("a type that is stored") as u32;
         self.first + 1 + kind * 2 + index as u32
     }
 }
@@ -122,11 +128,23 @@ impl Pauses {
     }
     fn site(&mut self, op: &Operator, kind: &'static str, offset: u64) -> i32 {
         let text = format!("{op:?}");
-        self.sites.push(Site { function: self.function, offset, kind, op: text.split([' ', '{']).next().unwrap_or_default().to_owned() });
+        self.sites.push(Site {
+            function: self.function,
+            offset,
+            kind,
+            op: text.split([' ', '{']).next().unwrap_or_default().to_owned(),
+        });
         self.sites.len() as i32 - 1
     }
     /// Ask before `op`, or instead of it. Answers whether `op` itself still has to come.
-    fn ask(&mut self, f: &mut Function, spare: &Spare, op: &Operator, access: &Access, offset: u64) -> bool {
+    fn ask(
+        &mut self,
+        f: &mut Function,
+        spare: &Spare,
+        op: &Operator,
+        access: &Access,
+        offset: u64,
+    ) -> bool {
         let site = self.site(op, access.kind, offset);
         for (index, ty) in access.operands.iter().enumerate().rev() {
             f.instruction(&Instruction::LocalSet(spare.operand(*ty, index)));
@@ -163,7 +181,11 @@ impl Pauses {
             f.instruction(&self.call(Import::Pause));
             return;
         };
-        let operands = [spare.address(), spare.operand(I32, 0), spare.operand(I32, 1)];
+        let operands = [
+            spare.address(),
+            spare.operand(I32, 0),
+            spare.operand(I32, 1),
+        ];
         for local in operands.iter().rev() {
             f.instruction(&Instruction::LocalSet(*local));
         }
@@ -180,8 +202,14 @@ impl Pauses {
 /// Nothing in the core may catch what the simulator throws.
 fn refuse(op: &Operator) -> Outcome<()> {
     let text = format!("{op:?}");
-    if text.starts_with("Try") || text.starts_with("Catch") || text.starts_with("Throw") || text.starts_with("Rethrow") {
-        return Err(Failed::UserError(format!("{text} could catch the end of a Worker")));
+    if text.starts_with("Try")
+        || text.starts_with("Catch")
+        || text.starts_with("Throw")
+        || text.starts_with("Rethrow")
+    {
+        return Err(Failed::UserError(format!(
+            "{text} could catch the end of a Worker"
+        )));
     }
     if text.contains("memarg") || text.starts_with("Memory") && !text.starts_with("MemorySize") {
         return Err(Failed::UserError(format!("no pause is known for {text}")));
@@ -193,28 +221,54 @@ impl Reencode for Pauses {
     type Error = String;
 
     fn function_index(&mut self, func: u32) -> Outcome<u32> {
-        Ok(if func < self.imported { func } else { func + ADDED })
+        Ok(if func < self.imported {
+            func
+        } else {
+            func + ADDED
+        })
     }
-    fn parse_type_section(&mut self, types: &mut TypeSection, section: wasmparser::TypeSectionReader<'_>) -> Outcome<()> {
+    fn parse_type_section(
+        &mut self,
+        types: &mut TypeSection,
+        section: wasmparser::TypeSectionReader<'_>,
+    ) -> Outcome<()> {
         utils::parse_type_section(self, types, section)?;
         self.types = types.len();
         for (_, parameters, results) in IMPORTS {
-            types.ty().function(parameters.iter().copied(), results.iter().copied());
+            types
+                .ty()
+                .function(parameters.iter().copied(), results.iter().copied());
         }
         Ok(())
     }
-    fn parse_import_section(&mut self, imports: &mut ImportSection, section: wasmparser::ImportSectionReader<'_>) -> Outcome<()> {
+    fn parse_import_section(
+        &mut self,
+        imports: &mut ImportSection,
+        section: wasmparser::ImportSectionReader<'_>,
+    ) -> Outcome<()> {
         utils::parse_import_section(self, imports, section)?;
         for (index, (name, _, _)) in IMPORTS.iter().enumerate() {
             imports.import("sim", name, EntityType::Function(self.types + index as u32));
         }
         Ok(())
     }
-    fn parse_custom_name_subsection(&mut self, names: &mut NameSection, section: Name<'_>) -> Outcome<()> {
+    fn parse_custom_name_subsection(
+        &mut self,
+        names: &mut NameSection,
+        section: Name<'_>,
+    ) -> Outcome<()> {
         // The new imports have names already. Only those of functions help here.
-        if matches!(section, Name::Function(_)) { utils::parse_custom_name_subsection(self, names, section) } else { Ok(()) }
+        if matches!(section, Name::Function(_)) {
+            utils::parse_custom_name_subsection(self, names, section)
+        } else {
+            Ok(())
+        }
     }
-    fn parse_function_body(&mut self, code: &mut CodeSection, body: wasmparser::FunctionBody<'_>) -> Outcome<()> {
+    fn parse_function_body(
+        &mut self,
+        code: &mut CodeSection,
+        body: wasmparser::FunctionBody<'_>,
+    ) -> Outcome<()> {
         let mut locals = Vec::new();
         let mut first = self.parameters[(self.function - self.imported) as usize];
         for group in body.get_locals_reader()? {
@@ -250,7 +304,15 @@ impl Reencode for Pauses {
 
 /// What has to be known before the first function is written again.
 fn look(wasm: &[u8], loads: bool) -> Result<(Pauses, HashMap<u32, String>), Box<dyn Error>> {
-    let mut found = Pauses { loads, types: 0, imported: 0, parameters: Vec::new(), function: 0, code_start: 0, sites: Vec::new() };
+    let mut found = Pauses {
+        loads,
+        types: 0,
+        imported: 0,
+        parameters: Vec::new(),
+        function: 0,
+        code_start: 0,
+        sites: Vec::new(),
+    };
     let mut types = Vec::new();
     let mut names = HashMap::new();
     for payload in Parser::new(0).parse_all(wasm) {
@@ -270,9 +332,13 @@ fn look(wasm: &[u8], loads: bool) -> Result<(Pauses, HashMap<u32, String>), Box<
                     found.parameters.push(types[ty? as usize]);
                 }
             }
-            Payload::CodeSectionStart { unchecked_range, .. } => found.code_start = unchecked_range.start,
+            Payload::CodeSectionStart {
+                unchecked_range, ..
+            } => found.code_start = unchecked_range.start,
             Payload::CustomSection(section) => {
-                let wasmparser::KnownCustom::Name(section) = section.as_known() else { continue };
+                let wasmparser::KnownCustom::Name(section) = section.as_known() else {
+                    continue;
+                };
                 for name in section {
                     let Name::Function(all) = name? else { continue };
                     for name in all {
@@ -296,7 +362,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     let wasm = fs::read(input)?;
     let (mut pauses, names) = look(&wasm, rest.iter().any(|word| word == "loads"))?;
     let mut module = wasm_encoder::Module::new();
-    pauses.parse_core_module(&mut module, Parser::new(0), &wasm).map_err(|error| format!("{error:?}"))?;
+    pauses
+        .parse_core_module(&mut module, Parser::new(0), &wasm)
+        .map_err(|error| format!("{error:?}"))?;
     fs::write(output, module.finish())?;
     let lines: Vec<String> = pauses.sites.iter().map(|site| line(site, &names)).collect();
     fs::write(sites, format!("[\n{}\n]\n", lines.join(",\n")))?;
@@ -305,5 +373,8 @@ fn main() -> Result<(), Box<dyn Error>> {
 }
 fn line(site: &Site, names: &HashMap<u32, String>) -> String {
     let name = names.get(&site.function).map_or("", String::as_str);
-    format!(r#"{{"function":"{name}","index":{},"offset":{},"kind":"{}","op":"{}"}}"#, site.function, site.offset, site.kind, site.op)
+    format!(
+        r#"{{"function":"{name}","index":{},"offset":{},"kind":"{}","op":"{}"}}"#,
+        site.function, site.offset, site.kind, site.op
+    )
 }

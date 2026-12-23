@@ -490,6 +490,12 @@ jobs:
               - "packages/waffle/scripts/{build-kernel,kernel-module}.ts"
               - "packages/waffle/tooling/{kernel-numbers,kernel-tables}.ts"
               - "packages/waffle/memory/wasm-format.ts"
+              - "packages/waffle/store/time.ts"
+              - "packages/waffle/store/disk/{disk-file,items,space}.ts"
+              - "packages/waffle/interrupt/{arena-walk,continuation-abi,rewind-map}.ts"
+              - "packages/waffle/core/control/{boot-types,errno}.ts"
+              - "packages/waffle/core/wasi/preview1-flags.ts"
+              - "packages/waffle/proc/intrinsics/core.ts"
       - name: Select CI checks and shared artifacts
         id: select
         env:

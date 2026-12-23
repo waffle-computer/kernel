@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1685042848;
+pub const VERSION: i32 = 731761583;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -437,6 +437,7 @@ pub mod head {
     pub const PLACES_LOST: u32 = 1320;
     pub const LOSS: u32 = 1324;
     pub const LOSS_SINCE: u32 = 1328;
+    pub const MARKED: u32 = 1336;
     pub const MOUNTS: u32 = 1344;
     pub const LOADS: u32 = 1856;
 }
@@ -1082,7 +1083,6 @@ pub mod wire {
     pub const E2BIG: i32 = 1;
     pub const EACCES: i32 = 2;
     pub const EADDRINUSE: i32 = 3;
-    pub const EADDRNOTAVAIL: i32 = 4;
     pub const EAFNOSUPPORT: i32 = 5;
     pub const EAGAIN: i32 = 6;
     pub const EALREADY: i32 = 7;
@@ -1090,11 +1090,9 @@ pub mod wire {
     pub const EBUSY: i32 = 10;
     pub const ECANCELED: i32 = 11;
     pub const ECHILD: i32 = 12;
-    pub const ECONNABORTED: i32 = 13;
     pub const ECONNREFUSED: i32 = 14;
     pub const ECONNRESET: i32 = 15;
     pub const EDEADLK: i32 = 16;
-    pub const EDESTADDRREQ: i32 = 17;
     pub const EEXIST: i32 = 20;
     pub const EFAULT: i32 = 21;
     pub const EFBIG: i32 = 22;
@@ -1103,14 +1101,10 @@ pub mod wire {
     pub const EINTR: i32 = 27;
     pub const EINVAL: i32 = 28;
     pub const EIO: i32 = 29;
-    pub const EISCONN: i32 = 30;
     pub const EISDIR: i32 = 31;
     pub const ELOOP: i32 = 32;
     pub const EMFILE: i32 = 33;
-    pub const EMLINK: i32 = 34;
-    pub const EMSGSIZE: i32 = 35;
     pub const ENAMETOOLONG: i32 = 37;
-    pub const ENETDOWN: i32 = 38;
     pub const ENETUNREACH: i32 = 40;
     pub const ENFILE: i32 = 41;
     pub const ENOBUFS: i32 = 42;
@@ -1122,7 +1116,6 @@ pub mod wire {
     pub const ENOPROTOOPT: i32 = 50;
     pub const ENOSPC: i32 = 51;
     pub const ENOSYS: i32 = 52;
-    pub const ENOTCAPABLE: i32 = 76;
     pub const ENOTCONN: i32 = 53;
     pub const ENOTDIR: i32 = 54;
     pub const ENOTEMPTY: i32 = 55;
@@ -1134,15 +1127,10 @@ pub mod wire {
     pub const EPERM: i32 = 63;
     pub const EPIPE: i32 = 64;
     pub const EPROTONOSUPPORT: i32 = 66;
-    pub const EPROTOTYPE: i32 = 67;
     pub const ERANGE: i32 = 68;
-    pub const EROFS: i32 = 69;
     pub const ESPIPE: i32 = 70;
     pub const ESRCH: i32 = 71;
-    pub const ESTALE: i32 = 72;
     pub const ETIMEDOUT: i32 = 73;
-    pub const ETXTBSY: i32 = 74;
-    pub const EXDEV: i32 = 75;
     pub const FT_CHAR: i32 = 2;
     pub const FT_DIR: i32 = 3;
     pub const FT_FILE: i32 = 4;

@@ -1765,11 +1765,14 @@ test("a change of the kernel's core or of what its tests need starts the job tha
   const commands = kernelCoreSteps.map((step) => stringField(step.run)).join("\n")
   const entries = Array.from(commands.matchAll(/bun (packages\/waffle\/\S+\.ts)/g), (m) => m[1]!)
   expect(entries).toContain("packages/waffle/scripts/build-kernel.ts")
-  const suites = ["contract", "compare"].map(
-    (name) => `packages/waffle/tests/kernel/suites/${name}.ts`,
+  // What the two suites run. The runner around them has its own tests, and the browser jobs use it on every change.
+  const tried = importClosure(
+    entries.concat(
+      ["contract", "compare"].map((name) => `packages/waffle/tests/kernel/hosts/${name}.ts`),
+    ),
+    { dynamic: false },
   )
   expect(commands).toContain("bun tests/kernel/run.ts contract,compare bun")
-  const tried = importClosure(entries.concat(suites), { dynamic: false })
   const crates = [
     "core/src/lib.rs",
     "abi/src/layout.rs",
