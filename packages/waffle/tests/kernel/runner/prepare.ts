@@ -1,13 +1,12 @@
 /** Builds everything that the chosen jobs need, once, into the folder of the run. */
 import { mkdir, readdir, symlink } from "node:fs/promises"
 import { join } from "node:path"
-import type { ProgramRow } from "../hosts/machine.ts"
-import { MANIFEST, programsFrom, RECEIPTS } from "../hosts/programs.ts"
 import type { Job } from "./command.ts"
-import { type Built, buildForKernels, buildForLinux, type Guest, pathOf } from "./guests.ts"
-import { Engine, isBrowser } from "./names.ts"
-import { newLibrary, releasedPrograms } from "./places.ts"
+import { buildForLinux, type Guest } from "./guests.ts"
+import { Engine, isBrowser, Kernel } from "./names.ts"
+import { newLibrary } from "./places.ts"
 import { planned } from "./plan.ts"
+import { buildPrograms, eachOnce, type GuestsOfSuites } from "./programs.ts"
 import { buildSite } from "./sites.ts"
 import { SUITES } from "./suites.ts"
 
@@ -18,70 +17,41 @@ export async function prepare(
 ): Promise<void> {
   const inBrowsers = jobs.filter(({ engine }) => isBrowser(engine))
   const sites = new Set(inBrowsers.map(({ suite, kernel }) => SUITES[suite]!.site(kernel)))
+  const guests = await guestsOf(jobs, wanted)
   const onLinux = jobs.filter(({ engine }) => engine === Engine.Linux)
-  const onKernels = jobs.filter(({ engine }) => engine !== Engine.Linux)
-  const [forLinux, forKernels] = await Promise.all([
-    guestsOf(onLinux, wanted),
-    guestsOf(onKernels, wanted),
-  ])
+  const onKernels = Object.values(Kernel).map((kernel) => ({
+    kernel,
+    own: jobs.filter((job) => job.engine !== Engine.Linux && job.kernel === kernel),
+  }))
   await Promise.all([
     ...Array.from(sites, (site) => buildSite(site, planned.site(folder, site), true)),
-    buildLinux(forLinux, planned.linux(folder)),
-    buildPrograms(forKernels, folder),
+    buildLinux(neededBy(onLinux, guests), planned.linux(folder)),
+    ...onKernels
+      .filter(({ own }) => own.length > 0)
+      .map(({ kernel, own }) => buildFor(kernel, neededBy(own, guests), folder)),
     ...Array.from(new Set(jobs.map(({ suite }) => suite)), (suite) =>
       SUITES[suite]!.build?.(folder),
     ),
   ])
 }
-type GuestsOfSuites = ReadonlyMap<string, readonly Guest[]>
 async function guestsOf(jobs: readonly Job[], wanted: readonly string[]): Promise<GuestsOfSuites> {
   const guests = new Map<string, readonly Guest[]>()
   for (const suite of new Set(jobs.map((job) => job.suite)))
     guests.set(suite, (await SUITES[suite]!.guests?.(wanted)) ?? [])
   return guests
 }
-/** Suites may share some. */
-const eachOnce = (guests: GuestsOfSuites): Guest[] =>
-  Array.from(
-    new Map(
-      Array.from(guests.values()).flatMap((all) => all.map((one) => [one.name, one])),
-    ).values(),
-  )
+const neededBy = (jobs: readonly Job[], guests: GuestsOfSuites): GuestsOfSuites =>
+  new Map(jobs.map(({ suite }) => [suite, guests.get(suite)!]))
 
 async function buildLinux(guests: GuestsOfSuites, out: string): Promise<void> {
   await mkdir(out, { recursive: true })
   await buildForLinux(eachOnce(guests), out)
 }
-/** The compiled programs, and for each suite the lists of all programs that it has. */
-async function buildPrograms(guests: GuestsOfSuites, folder: string): Promise<void> {
-  const out = planned.programs(folder)
-  await mkdir(out, { recursive: true })
-  const released = await releasedPrograms()
-  const theirs = programsFrom((name) => Bun.file(join(released, name)).arrayBuffer())
-  const built = new Map<string, Built>()
-  for (const one of await buildForKernels(eachOnce(guests), out)) built.set(one.guest.name, one)
-  for (const [suite, all] of guests) {
-    const listed = all.filter(({ isApart }) => !isApart)
-    const own = listed.map((one): ProgramRow => ({ id: one.name, path: pathOf(one), aliases: [] }))
-    const programs = (await theirs.rows()).concat(own)
-    const receipts = (await theirs.receipts()).concat(
-      listed.map(({ name }) => built.get(name)!.receipt),
-    )
-    const lists = planned.lists(folder, suite)
-    await Bun.write(join(lists, MANIFEST), JSON.stringify({ programs }))
-    await Bun.write(join(lists, RECEIPTS), JSON.stringify(oneForEachOutput(receipts)))
-    if (SUITES[suite]!.usesNewLibrary) await addNewPrograms(lists)
-  }
-}
-interface Receipt {
-  readonly output: { readonly sha256: string }
-}
-/** Two programs may be the same once they are prepared, and today's kernel wants one receipt for both. */
-function oneForEachOutput(receipts: readonly unknown[]): unknown[] {
-  const all = new Map<string, unknown>()
-  for (const one of receipts as readonly (Receipt | undefined)[])
-    if (one) all.set(one.output.sha256, one)
-  return Array.from(all.values())
+async function buildFor(kernel: Kernel, guests: GuestsOfSuites, folder: string): Promise<void> {
+  await buildPrograms(kernel, guests, folder)
+  for (const suite of guests.keys())
+    if (SUITES[suite]!.usesNewLibrary)
+      await addNewPrograms(planned.lists(folder, Kernel.New, suite))
 }
 /** Then this suite finds them before the released ones. */
 async function addNewPrograms(lists: string): Promise<void> {

@@ -1,6 +1,6 @@
 /** The kernel's core for tests: all that `kernel/core.ts` has, and what only tests need. */
 export * from "../../kernel/core.ts"
-export { type FiveCalls } from "../../../../lab/combined/core/five.ts"
+export { type FiveCalls } from "../../kernel/core-ts/combined/core/five.ts"
 export {
   COMMAND_BASE,
   COMMAND_WORDS,
@@ -12,8 +12,8 @@ export {
   TERMINAL_BASE,
   WORD_BYTES,
   WORKER_BASE,
-} from "../../../../lab/combined/kernel/layout.ts"
-export { FIRST_PROCESS_LOAD } from "../../../../lab/combined/kernel/memory.ts"
+} from "../../kernel/core-ts/combined/kernel/layout.ts"
+export { FIRST_PROCESS_LOAD } from "../../kernel/core-ts/combined/kernel/memory.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
   DIRECT_PAGES,
@@ -35,9 +35,10 @@ export {
   layoutOf,
   stayBit,
   stayWord,
-} from "../../../../lab/files/src/shared/layout.ts"
-export { MORE, stepPages } from "../../../../lab/files/src/shared/shared-store.ts"
+} from "../../kernel/core-ts/files/src/shared/layout.ts"
+export { LOCK_MISUSED } from "../../kernel/core-ts/files/src/shared/lock.ts"
+export { MORE, stepPages } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
-export { Waiter } from "../../../../lab/late/askings.ts"
-export { STARTED_FIELDS } from "../../../../lab/late/commands.ts"
-export { type Address } from "../../../../lab/terminals/kernel/sockets.ts"
+export { Waiter } from "../../kernel/core-ts/late/askings.ts"
+export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
+export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"

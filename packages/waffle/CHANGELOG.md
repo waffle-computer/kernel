@@ -1,5 +1,60 @@
 # @waffle-os/runtime
 
+## 0.0.212
+
+### Patch Changes
+
+- 888162a: Only the browser now checks the code that the runtime builds for a program's first `fork`. The runtime no longer checks it before, so `wafflify.wasm` is smaller and the first fork of a large program is faster. If the browser refuses the code, `fork` fails with `EIO` and `onError` receives an error named `CompanionRefusedError` with the browser's message.
+- 215ddeb: `workspaces.list()`, `workspaces.open()` and a runtime start no longer fail with `CORRUPT_DISK` when another tab makes the site's first workspace at the same moment. Apparent catalog damage is reported only once a second read, which holds the catalog's lock, finds it too. A tab from before the site's data was cleared can still get the error from `list()` and `open()` in Chromium, until it reloads.
+
+  `workspaces.remove()` now also removes a listed workspace whose files are gone. Safari could leave one behind when it suspended a tab during `workspaces.create()`, and only clearing the site's data got rid of it. Once a tab knows that it lost the catalog's lock that way, it also stops before its next catalog write.
+
+- e9f2a2d: Let `runtime.dispose()` succeed while a program is still waiting for a free Worker slot. It used to reject and leave the program owned.
+- a91f01f: Let Firefox free a page after a reload. An unfinished wait on shared memory kept every page a tab had shown in memory, about 60 MB each for the Waffle OS console.
+- e0fc139: `workspaces.eraseCorrupt(name)` no longer deletes a new, healthy volume of the same name when the site's data is cleared, and another tab makes that volume, while it is still erasing the damaged one. It now fails with `OWNER_LOST`, which means that the page needs a reload.
+- e9f2a2d: When a program execs while `runtime.processes()` is first called, the exec now waits for the old program's Worker to leave before it starts the new one. The new program used to be killed when that Worker held the slot it needed. A kill or `runtime.dispose()` ends the wait. If the browser cannot stop the old Worker, the exec fails with that error and starts nothing.
+- 0d81897: A disk that fails to read for a moment no longer makes a healthy volume look damaged in Firefox, where a failed read throws no error. The read now fails with `EIO` instead of `CORRUPT_DISK`, so `workspaces.eraseCorrupt(name)` keeps the volume instead of deleting it. A small file, and files stored next to it, no longer stay unreadable after one failed read until the volume is opened again.
+- 80f0a44: Programs that work on many files send the filesystem kernel fewer requests. A program that inherited its root directory asked for two file stats on every path, to learn whether it still had the root, and creating a file asked for the kind of file it had just created. The first answer is now kept, and the second comes with the open. Copying a tree of 200 files with `cp -r` takes 2,833 requests instead of 3,715.
+- e9f2a2d: Start a threaded program in Firefox after idle thread Workers give their memory back. Firefox can report a failed allocation as a plain string, and the launch used to fail instead of trying again.
+- 1cdae77: A command that is stopped with `kill()`, `signal(9)` or `deadlineMs` no longer loses its media, audio and graphics sessions or its stdin before the kill. A program that noticed the loss could exit by itself first, and the result then said `exited` instead of `signaled`. A terminal command that is stopped while it is still starting no longer gets its buffered stdin. A command that ends before it reads its stdin stream now cancels that stream, and the stream stays locked.
+- e9f2a2d: Let a program finish when a signal kills it during an exec, after its old image has stopped and before the new one starts. Its `result` never settled, and `runtime.dispose()` rejected with `Process native consumers remain pending`.
+- 93b3660: On Linux, the browser test runner no longer fails a teardown because the kernel needs more than five seconds to finish ending a browser process it has already killed. A process that is already exiting gets up to 40 seconds, or until the caller's own cleanup deadline if that comes first. One that keeps running, or whose state cannot be read, still fails after five seconds.
+- e9f2a2d: Let a kill end a program that waits for another Worker's slot or memory while it wakes or starts. If that Worker never left, the program's `result` never settled.
+- c7ff7a2: A script of the runtime that fails to download once no longer breaks the page until it is reloaded. A `fork` whose page code did not load now fails with `EIO` instead of waiting forever, `onError` receives the import error, and the next `fork` loads the file again. The display, the network, FIFOs, threads and the other parts that load on first use also load again after a failure. The code that saves and releases persistent storage when the page is hidden is now part of the runtime instead of a separate download, so storage can no longer open without it.
+- e9f2a2d: Programs no longer hang when the Worker that passes notifications to them exits without an error. An exec, or a program falling asleep, waited for that Worker's answer for good when another program used it too, and the other programs hung as well. The other programs now end with status 1, as they already did when that Worker reported an error.
+- 2cc2606: Fix four faults in network connections:
+
+  - A TCP `MSG_WAITALL` receive larger than 64 KiB that a reset cuts short still returns the bytes it has, and `ECONNRESET` now stays for the next call or `SO_ERROR` instead of getting lost.
+  - Cancelling a `fetch` while its response waits for room no longer sends the program a leftover part of the response.
+  - A preview request that reads what the server sent during the connect now gives that room back, so the server can fill the whole 1 MiB window again.
+  - A page may transfer the bytes it is given, for example to a Worker. The server used to stall after 1 MiB, and a program's write to such a page could report 0 bytes.
+
+- c5d9eab: Check two more inputs from programs, and finish closing network sockets when a callback throws.
+
+  - **Input from programs.** A program can no longer free the window of a `fetch` body by acknowledging more bytes than it was sent, or hand the page's preview connection something that isn't bytes. Bytes made in another realm are now accepted. The window is a threshold: a body can run past it by up to one record.
+  - **Closing.** Closing or disposing a socket from inside a listener's accept no longer leaves the connection half open. One callback that throws no longer stops the rest of a close: a listener still reports that it stopped, and its path is still unbound. Closing a socket that was never given all of its bytes resets the peer. Closing a Unix listener no longer ends the connections of a listener that takes its id meanwhile.
+  - **Connecting.** A connect that fails because the listener threw leaves nothing behind on its socket. An error thrown by a listener's own observer is reported to the page from a microtask, and the connection it was told about stays open. Until a listener has taken a socket's connection, connecting that socket again gets `EALREADY`, and binding it or making it listen gets `EINVAL`.
+  - **Reading.** A reader gets every byte that was accepted before it hears of the end, the close or a reset, also when its own callback writes, closes or throws. A shutdown before a reset is still delivered as an end.
+  - **Datagrams.** Sending a datagram whose buffer was transferred away throws a `TypeError`. It used to arrive empty.
+
+- ff74553: Disposal saves and closes every volume at once instead of one after another, including one unmounted with `{ detach: true }` that something still holds open. A stuck or very slow disk no longer keeps a file that was just written to another volume from being saved. When several volumes fail to save, `dispose()` names those still mounted in mount order, after any that were detached earlier.
+- d49b022: `stageProgram` takes an `optimizationLevel`. `ProgramOptimizationLevel.Speed` runs `wasm-opt` with `-O3` for that program, and the receipt records it. Without the option every program is still built with `-Oz`.
+- 9b5ab45: `tcdrain()` and `tcsetattr()` with `TCSADRAIN` or `TCSAFLUSH` no longer wait on a pseudo-terminal until the other end has read all output, as on Linux. A shell such as Bash could not exit while nobody read its terminal. As on Linux, `tcsetattr()` with either flag still waits for another write to the same terminal that is blocked.
+- 924f462: Correct the README's quick start. It installed `@waffle-os/base`, whose version on npm doesn't run on this runtime. It now loads `grep` from a published program release.
+- 5da61f1: A wrong `wafflify.wasm` that runs out of stack as it starts is now reported to `onError` and downloaded again. In Chromium and Safari it stayed in use, and every `fork` failed with `ENOMEM`.
+- 2db39ca: A volume that lost its storage to another tab frees its memory at once. Its cleanup timers kept its cached files and tree pages in memory until they fired.
+- b5e324b: Repeating a `replaceFile` on disk storage with the same `operation` returns the first answer even when that change is not saved yet. It failed with `EINVAL` until the volume was saved. Asking again with `durability: "durable"` resolves once the first change is saved.
+
+  Reusing an `operation` with other arguments, content or a different destination is still refused. That now includes a sealed file stage in place of an unsealed one, or the reverse. A volume saved by an older version does not record whether the file was sealed, so repeating a sealed `replaceFile` from before the update fails with `EINVAL` and changes nothing. An `ifSize` above 2^64 - 1 fails with `EINVAL`.
+
+- 5716739: Write far less to OPFS while a program stored there is running. A pinned file, such as a running program's own executable, no longer stops the filesystem from changing its other unsaved tree pages in place. Deleting, copying and reading back 200 small files writes about 4 MB instead of 33 MB.
+- ecdb216: A program that is falling asleep no longer hangs when the browser refuses to stop one of its Workers. If the Worker that passes its notifications does not stop, the program sleeps and wakes as usual. If its own Worker does not stop, the command fails, as it does for an awake program. A program that wakes on a page with no free Worker slot now asks idle Workers to leave at once, and no longer waits until they expire.
+- 6d7e6bb: The `wafflify.wasm` that pages download on the first fork of a prepared program is about 20% smaller. It builds the same code for forks, byte for byte. A damaged program is still refused, but the message can differ.
+- e9f2a2d: Start a threaded, graphics or audio program while other commands keep starting. Each new command could refill the spare Worker that the program was waiting to replace, until its launch gave up with `Waiting for spare Worker slot`.
+- 5da61f1: A `wafflify.wasm` download that takes longer than 45 seconds, for example because the server stops sending, now fails. `onError` receives a `RuntimeFileError` with the reason `unreachable`, every `fork` that waited fails with `EIO`, and the next `fork` downloads the file again. Before, `fork` failed with `EAGAIN` after a minute and the page heard nothing.
+- b936264: Fetch the Wayland SDK's `wayland`, `wayland-protocols` and `weston` sources from the `wayland-mirror` repositories on GitHub. The pinned commits and digests are unchanged. GitLab did not always serve the pinned bytes, so a build without cached archives could fail.
+- a02688d: Let WebKit free a page after a reload. A page that was running a command with a graphics session stayed in memory, about 45 MB for each reload of the Waffle OS console.
+
 ## 0.0.211
 
 ### Patch Changes

@@ -1,7 +1,7 @@
 import { join } from "node:path"
 
 const PACKAGE = join(import.meta.dir, "..", "..", "..")
-const CORE = join(PACKAGE, "..", "..", "lab")
+const CORE = join(PACKAGE, "kernel", "core-ts")
 
 /** A source file of the volume's own code, where a defect can be planted. */
 export const diskFile = (name: string): string => join(PACKAGE, "store", "disk", name)

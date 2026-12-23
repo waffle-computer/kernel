@@ -2,16 +2,9 @@
 /** Does what `admitted` does for a large program, which can take half a second. Others would wait for it in a Worker that runs programs. */
 import { rewriteInterruptsOwned } from "../../interrupt/rewriter-internal.ts"
 import { admitted } from "./admission.ts"
-import type { Prepared } from "./prepare.ts"
+import type { FromAdmission, ToAdmission } from "./messages.ts"
 
-export interface ToAdmission {
-  readonly source: Uint8Array<ArrayBuffer>
-  readonly checked: boolean
-}
-/** `isWrong`: the program is, and will be the next time. */
-export type FromAdmission =
-  | { readonly prepared: Prepared }
-  | { readonly refused: string; readonly isWrong: boolean }
+export type { FromAdmission, ToAdmission }
 
 onmessage = ({ data: { source, checked } }: MessageEvent<ToAdmission>) => {
   try {

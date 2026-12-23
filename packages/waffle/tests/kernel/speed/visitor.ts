@@ -42,10 +42,11 @@ export class Visitor {
   static async open(run: TestRun, side: Side, options: VisitorOptions): Promise<Visitor> {
     const { beside } = options
     const others = new Set(childrenOf(process.pid))
-    const manifest = await manifestFor(run)
+    const manifest = await manifestFor(run, side)
     const page = await TestPage.open(run, side.site, {
       ready: READY,
       folder: side.folder,
+      kernel: side.kernel,
       beside: beside?.page,
       respond: (path) => (path === `/programs/${MANIFEST}` ? new Response(manifest) : undefined),
     })
@@ -126,8 +127,8 @@ async function emptyStorage(limitMs: number): Promise<void> {
     if (failed && performance.now() > end) throw (failed as PromiseRejectedResult).reason
   }
 }
-async function manifestFor({ plan }: TestRun): Promise<string> {
-  const lists = planned.lists(plan.folder, plan.suite)
+async function manifestFor({ plan }: TestRun, { kernel }: Side): Promise<string> {
+  const lists = planned.lists(plan.folder, kernel, plan.suite)
   const all = (await Bun.file(`${lists}/${MANIFEST}`).json()) as { programs: ProgramRow[] }
   const programs = all.programs.filter(({ id }) => PROGRAMS.has(id))
   return JSON.stringify({ programs })

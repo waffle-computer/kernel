@@ -29,22 +29,20 @@ bun run size
 ```
 
 - `bun run quality` runs lint, format check, three TypeScript configurations, the landing site's type check, unused-code detection, duplicate detection and the probes that prove each gate fails when it should. [Quality gates](quality.md) lists what each one covers.
-- `bun run test` runs the unit tests and gives each test 30 s, unless it sets its own limit, before it counts as hung. CI uses the same limit. To run one file, pass its path: `bun test packages/waffle/tests/runtime-ergonomics.test.ts`.
-- `bun run size` measures the core, VFS guest adapter, OPFS I/O Worker, kernel Worker, process bundle, workspaces and preview entry. The kernel Worker rows show what OPFS loads on a page, after the first rooted handle, after the first guest, and for the install union with the page code and guest adapter. Each flow counts the static imports of its entry and selected dynamic entries once. Bun builds minified browser ESM and uses code splitting for flow rows. JavaScript is measured with gzip level 9.
+- `bun run test` runs the unit tests and gives each test 30 s, unless it sets its own limit, before it counts as hung. CI uses the same limit. To run one file, pass its path: `bun test packages/waffle/tests/runtime-size.test.ts`.
+- `bun run size` measures what a page loads of the runtime. Bun builds minified browser ESM, and JavaScript is measured with gzip level 9.
 - `bun run size:gpu` measures the gzip sizes of the display owner, split display service (static dependency closure without lazy WebGPU replay), GPU guest, and full display/GPU service bundles. CI combines the four measurements in the core job summary and compares each result with the pull request merge base.
 - `bun run --cwd packages/waffle format` rewrites files that `bun run format:check` rejects. The formatter covers every page in `docs/`, so run it after editing Markdown.
 - `bun run test:ci` checks which paths trigger which CI jobs.
-- `bun run check:tools` and `bun run test:tools` type-check and run the kernel tool and release script tests (`scripts/runtime-release.test.ts`, `scripts/npm-release-archive.test.ts`, `tools/node-scripts.test.ts`, `tools/linked-artifacts.test.ts`, `tools/program-build-tools*.test.ts`, `tools/wafflify-measure.test.ts`, and `tools/program-release-smoke.test.ts`).
+- `bun run check:tools` and `bun run test:tools` type-check and run the kernel tool and release script tests (`scripts/runtime-release.test.ts`, `scripts/npm-release-archive.test.ts`, `tools/node-scripts.test.ts`, `tools/linked-artifacts.test.ts`, `tools/program-build-tools*.test.ts`, `tools/wafflify-measure.test.ts`, and `tools/program-release.test.ts`).
 - `bun run test:program-sdk` runs the provisioned program SDK tests (optimizer, name-section stripping, derivation, Wafflify CLI, and WASI command harness) with `WASI_SDK_PATH` and `WASM_OPT`.
-- `bun run smoke:programs` runs the SHA-256-pinned live program release smoke (`tools/program-release-smoke.ts`) against published `waffle-program-release/5` artifacts on `packages.waffleos.dev` using the local runtime.
-- `bun run --cwd packages/waffle test:node-host` packs the runtime, installs the archive into a scratch project and runs the Node host conformance cases (`tests/node-host/cases.ts`) with Node 26. It reuses the process-group and TTY fixtures the Bun and browser suites run, so every service starts from the installed package's Worker entries.
 
 Upstream WASI program recipes (`coreutils`, `findutils`, `grep`, `ripgrep`, `sed`, `awk`, `diffutils`, `jq`, `tar`, `git-wasi`, and `python`) live in [`waffle-computer/build-recipes`](https://github.com/waffle-computer/build-recipes), which consumes `@waffle-os/runtime/tooling` and the static `wafflify` CLI.
 
 ### Replay a property test
 
 Tests import fast-check from `@shaulavo/standards/dist/fast-check.js`. Run the failing file with
-the same lockfile, for example `bun test packages/waffle/tests/pipe-pages.test.ts`. Each property
+the same lockfile, for example `bun test tools/waffle-sim/tests/campaign.test.ts`. Each property
 has a fixed seed. To jump to the reduced case, temporarily set `seed` and `path` in that test's
 `fc.assert` options to the values in the failure report and add `endOnFailure: true`. Keep the
 generator and its other options unchanged. Once you understand the failure, save the case as
@@ -55,16 +53,10 @@ a regression test and remove the replay options.
 `tools/waffle-sim/` runs shipped TypeScript inside one Bun process on a virtual clock. Every page
 and Worker gets its own module state and only the browser globals on `allowlist.ts`. A 64-bit seed
 decides the workload, the order of events, the delays and the faults, so one seed always gives the
-same run. The suites live in `packages/waffle/tests/sim/`:
+same run.
 
-- `diskfs` drives the disk driver with overlapping changes on a slow, failing disk.
-- `diskfs-host` drives the kernel host through the page client, with every message scheduled. Every
-  change, answer and refusal has to fit what the page asked for.
-
-Both check what a crash would leave before and after every disk request that writes.
-
-The other suites have the new kernel's volume, which is one file on disk (`packages/waffle/store/disk/`).
-They are in `packages/waffle/tests/sim/disk/`:
+The suites in `packages/waffle/tests/sim/disk/` have the file store's volume, which is one file on disk
+(`packages/waffle/store/disk/`):
 
 - `disk` runs programs in one or more tabs while the disk loses, tears and refuses writes. It compares
   every mount with a model. `cases.ts` has the histories that somebody wrote down.
@@ -81,10 +73,10 @@ is gone, so that the repair takes it off the list.
 
 ```sh
 bun run sim --seeds 0..99 --jobs 2          # search a range of seeds
-bun run sim --suite diskfs --seed 0x40      # repeat one seed
-bun run sim --suite diskfs --mutant early-sync   # put a known defect in and expect it to be found
+bun run sim --suite disk --seed 0x40        # repeat one seed
+bun run sim --suite disk-late --mutant freed-block-used-at-once   # plant a fault that has to be found
 bun run sim --trace failure.min.jsonl       # repeat a recorded run, event for event
-bun run test:sim                            # the simulator's own tests, as CI runs them
+bun run test:sim                            # the simulator's own tests and all suites, as CI runs them
 bun run sim:long --jobs 4                   # what takes too long for CI, see below
 ```
 
@@ -93,17 +85,8 @@ the smallest case that fails in the same way. `--trace` stops at the first line 
 top line names the build, so a trace only replays on the code that made it. Its seed and input still
 show the case after the code changes.
 
-The checks are tested too. The sweep in `packages/waffle/tests/sim/diskfs/sweep/` repeats a few fixed
-runs, and each time changes one answer of the driver or the kernel: another error, a success instead
-of a refusal, one wrong field, stale data, no answer, or a caller's buffer that is written to. A check
-has to fail, or `accepted.ts` has to say why none does.
-
-```sh
-bun run sim:sweep --jobs 8                       # every wrong answer in every fixed run
-bun run sim:sweep --history names --call "apply rename" --verbose
-```
-
 A campaign also fails when a declared check never ran or a declared rare state was never reached.
+
 When a program needs another browser global, add it to `allowlist.ts` together with its simulated
 version. Never let a program reach the host.
 
@@ -127,43 +110,44 @@ and `left-out-commits-come-back` show in about one seed of a hundred, so only `s
 
 ## Run the browser suites
 
-Install the Playwright engines once. Run the storage and process suites from the repository root.
-Pass a single engine name to narrow a run.
+Install the Playwright engines once:
 
 ```sh
 bunx playwright install chromium firefox webkit
-bun packages/waffle/testing/storage-browser-runner.ts chromium firefox webkit
-bun packages/waffle/tests/process-recycling-browser-runner.ts chromium firefox webkit
 ```
 
-The runners remove their browser profiles when they finish. To store them on disk, set
-`STORAGE_SCRATCH_ROOT`, `PROCESS_SCRATCH_ROOT` and `NETWORK_SCRATCH_ROOT` to a short, writable
-directory. On Linux, keep the resolved storage path within 27 bytes for the full matrix.
+### The kernel
 
-For iOS Safari, enable WebDriver, export `IOS_UDID` to the simulator identifier and pass an absolute
-result path outside the scratch directory. Use HTTPS or loopback HTTP for Safari performance runs
-because remote HTTP changes Safari's JIT policy.
+One command runs the kernel's tests in Bun and in browsers. It needs wasi-sdk 35.
 
 ```sh
-bun packages/waffle/testing/storage-browser-runner.ts ios-safari --result "$PWD/storage.json"
-bun packages/waffle/tests/process-recycling-browser-runner.ts ios-safari --result "$PWD/process.json"
+cd packages/waffle
+export WASI_SDK_PATH=/absolute/wasi-sdk-35
+bun tests/kernel/run.ts change browsers new      # what CI runs on every change
+bun tests/kernel/run.ts programs bun new pipes/  # one folder of programs, in seconds
 ```
 
-### Run the complete notification command
+[Its README](../packages/waffle/tests/kernel/README.md) lists the suites and shows how to add a case.
 
-The notification runner keeps all nine original lifecycle scenarios in one page. Its stock
-command uses Chromium and runs once in the serial portion of the CI runtime job, without engine arguments.
+### Windows, sound and media
+
+`bun run test:browser` runs the suites of the display, the graphics card, sound, media and the page
+runner. It needs no fixtures. The unit tests of the compiled graphics guest do, and skip themselves
+without them:
 
 ```sh
-bun packages/waffle/tests/notification-browser-runner.ts
-STORAGE_SCRATCH_ROOT=/absolute/scratch/root \
-  bun packages/waffle/tests/notification-browser-runner.ts ios-safari --result /absolute/result.json
+export GPU_FIXTURE_DIR=$(mktemp -d)/gpu
+bun packages/waffle/tooling/build-gpu-fixture.ts "$GPU_FIXTURE_DIR"
+bun test packages/waffle/tests/gpu-*fixture*.test.ts
 ```
 
-The native command uses the existing page-owned host and the same scenario functions.
-It retains the complete result before page retirement. Normal reporter controls check
-original assertion failures and copied results. Desktop controls do not establish native
-Safari acceptance.
+Remove the temporary directory after the tests finish. The browser runners remove their profiles
+themselves. To store them on disk, set `STORAGE_SCRATCH_ROOT` to a short, writable directory. On
+Linux, keep the resolved path within 27 bytes for the full matrix.
+
+Reporter controls prepare their shared framework bootstrap once, then run Chromium and WebKit in
+separate serial commands. Each command keeps the ten-minute supervisor limit. An outer interruption
+fails the control even when an expected negative failure was already present.
 
 ### Run the bootstrap arrival controls
 
@@ -172,111 +156,6 @@ The no-guest bootstrap arrival controls run with
 of the CI runtime job. A held arrival response must settle before the native driver admits observation
 and the next navigation. Missing arrival and real transport failure remain startup failures.
 
-### Run the complete compiled GPU async command
-
-The GPU async runner requires the existing normal producer output in `GPU_FIXTURE_DIR`.
-It verifies receipt freshness and artifact bytes against this checkout before consumption.
-It never builds or repairs a fixture. Desktop Chromium retains the designated SwiftShader flags.
-
-```sh
-GPU_FIXTURE_DIR=/absolute/path/to/fixture GPU_SCRATCH_ROOT=/absolute/scratch/root \
-  bun packages/waffle/tests/gpu-async-browser-runner.ts chromium
-GPU_FIXTURE_DIR=/absolute/path/to/fixture STORAGE_SCRATCH_ROOT=/absolute/scratch/root \
-  bun packages/waffle/tests/gpu-async-browser-runner.ts ios-safari --result /absolute/result.json
-```
-
-The native command uses the supported page-owned host and runs the same complete command
-with one runtime, the original negative controls and lifetime scenarios. It measures the
-actual qualification Worker first. An observed unsupported adapter remains
-`status: "unsupported", compiledGuest: false`, not compiled acceptance.
-Playwright WebKit is not actual Safari qualification.
-
-### Run the threads fixture
-
-Set `WASI_SDK_PATH` to wasi-sdk 35 and install the pinned Rust toolchain's `wasm32-wasip1`
-and `wasm32-wasip1-threads` targets. Build the fixtures once in a temporary directory.
-The runners verify the compiled files before launching the guests.
-
-```sh
-fixtures=$(mktemp -d)
-export THREAD_FIXTURE_DIR="$fixtures/rust" C_THREAD_FIXTURE_DIR="$fixtures/c"
-bun packages/waffle/scripts/build-rust-sysroot-fixtures.ts "$THREAD_FIXTURE_DIR"
-bun packages/waffle/scripts/build-c-thread-fixture.ts "$C_THREAD_FIXTURE_DIR"
-bun packages/waffle/tests/threads-runtime-browser-runner.ts chromium firefox webkit
-bun packages/waffle/tests/c-threads-runtime-browser-runner.ts --case pair chromium firefox webkit
-```
-
-For the full browser matrix, keep `THREAD_FIXTURE_DIR` set and build the memory group and GPU
-fixtures in the same directory. Remove the temporary directory after the tests finish.
-
-```sh
-export MEMORY_GROUP_FIXTURE_DIR="$fixtures/group" GPU_FIXTURE_DIR="$fixtures/gpu"
-bun packages/waffle/scripts/build-memory-group-fixture.ts "$MEMORY_GROUP_FIXTURE_DIR"
-bun packages/waffle/tooling/build-gpu-fixture.ts "$GPU_FIXTURE_DIR"
-bun run test:browser
-```
-
-### Run the large shared-memory guest
-
-The runner builds `tests/fixtures/large-memory.c` with wasi-sdk 35 for 1 GiB of initial memory
-and a 3.75 GiB maximum. In each browser it first checks that a 1 GiB reservation budget refuses
-the guest with `ENOMEM`, then runs it under the default policy with buffers above 2 GiB.
-
-```sh
-WASI_SDK_PATH=/absolute/wasi-sdk-35 PROCESS_SCRATCH_ROOT=/absolute/scratch/root \
-  bun packages/waffle/tests/large-memory-browser-runner.ts chromium
-```
-
-### Run the local TCP relay matrix
-
-The network runner first runs the unchanged no-relay loopback cases, then the relay cases.
-The relay fixture binds only loopback and owns its real TCP echo and SSLRequest targets.
-It checks a worker's Bun-shaped `NetHost` calls and the shipped Preview 1 worker with page-owned
-`createPreview1Network` bindings. The SSLRequest exchange is transport coverage, not a Postgres query.
-
-```sh
-NETWORK_SCRATCH_ROOT=/absolute/scratch/root bun packages/waffle/tests/network-browser-runner.ts chromium firefox webkit
-```
-
-For just the relay cases, run `packages/waffle/tests/network-relay-browser-runner.ts` with the same engines.
-Use a scratch root of at most 39 bytes, so each runner's browser TMPDIR fits.
-The fixture uses the same native release binary on all engines. Set `WAFFLE_RELAY_SERVER_BIN` to a
-prepared binary, or let the test runner build one with the relay package's `server:build` producer.
-Chromium and Firefox enable WebTransport. WebKit and iOS Safari use the WebSocket listener.
-
-The report includes the engine version and actual carrier. Chromium and Firefox exercise the
-complete WebTransport probe with fragmented open headers, forced WebSocket, and real invalid-certificate
-fallback. A failure stays blocking. Playwright WebKit proves only WebSocket and is not Safari evidence.
-Each case checks exact bytes, pending and terminal errors, half-close, helper and runtime disposal,
-client closure, and zero remaining relay admissions and target sockets.
-
-Safari runs the same WebSocket relay profile through the complete network command's native entry
-on a separately qualified Darwin host:
-
-```sh
-NETWORK_SCRATCH_ROOT=/absolute/short/scratch \
-  bun packages/waffle/tests/network-browser-runner.ts ios-safari --result /absolute/network.json
-```
-
-Desktop Safari and deployed remote UDP acceptance remain separate checks.
-
-Reporter controls prepare their shared framework bootstrap once, then run Chromium and WebKit in separate serial commands. Each command keeps the existing ten-minute supervisor limit. An outer interruption fails the control even when an expected negative failure was already present.
-
-### Qualify notification fairness under load
-
-```sh
-STORAGE_SCRATCH_ROOT=/absolute/scratch/root bun packages/waffle/tests/notification-fairness-browser-runner.ts chromium firefox webkit
-```
-
-This bounded command runs the shipped relay with real filesystem writes, process-pipe
-traffic and network-ring records. It checks relay-local timer and control progress,
-disposal during traffic, idle event-driven waits, queued and briefly empty writer queues,
-and replacement-scope isolation. A blocked guest races each finite network wait with
-completed unrelated filesystem writes while its wall clock jumps. Every wait must retain
-the original monotonic deadline. Handshakes have ten-second hang caps; the whole command
-has a two-minute supervisor. It runs once in the serial portion of the CI runtime job. Playwright WebKit is
-engine coverage, not native Safari qualification.
-
 ## Inspect and prepare WebAssembly
 
 [Inspect and prepare WebAssembly with Wafflify](contributor/wafflify.md)
@@ -284,42 +163,28 @@ covers admission reports, continuation transforms, interrupt profiles and
 receipts. For guest builds, see the [Rust SDK](sdk/rust.md) and
 [Wayland SDK](sdk/wayland.md).
 
-## Check decoded fetch bodies
-
-From `packages/waffle`, run the consumer source test against a bun-wasm checkout.
-It checks that a response already decoded by the helper passes through without
-another decompression step.
-
-```sh
-BUN_WASM_SOURCE=/path/to/bun-wasm bun test tests/loopback-fetch-bun-consumer.test.ts
-```
-
-The libc suite builds guest binaries with a pinned wasi-sdk and runs them under Wasmtime. See [Guest libc](wasi-libc.md) for its requirements. `bun run test:libc` runs it.
-
 ## Where things live
 
-| Path                                                  | Holds                                                                                                    |
-| ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
-| `packages/waffle/core/`                               | WASI adapter, descriptors, open-file state, memory helpers.                                              |
-| `packages/waffle/vfs/`                                | The VFS kernel, its drivers (tmpfs, diskfs, procfs, devfs), guest lanes and kernel Worker.               |
-| `packages/waffle/proc/`                               | Process ABI, supervisor, jobs, signals, pipes, worker transports.                                        |
-| `packages/waffle/kernel/`                             | The kernel that replaces `proc/` and `vfs/`. The runtime does not start it yet.                          |
-| `packages/waffle/store/`                              | How that kernel keeps files on the disk.                                                                 |
-| `lab/`                                                | The core of that kernel and pages for its tests, until the core is written in Rust.                      |
-| `packages/waffle/browser/`                            | `SharedFilesystem`, process broker, worker bootstrap. `browser/net/` has the network code.               |
-| `packages/waffle/interrupt/`                          | Interrupt admission, rewriting and supervised atomic waits.                                              |
-| `packages/waffle/runtime.ts`                          | `createRuntime()`: page ownership, startup, process activation and disposal.                             |
-| `packages/waffle/runtime/`                            | The facade's parts: borrowed capability views, program definitions, the lazy network owner.              |
-| `packages/waffle/tests/`                              | Unit tests, browser runners and fixtures.                                                                |
-| `packages/waffle/testing/`                            | The published `./testing/*` helpers and the files they need. `tests/` is never published.                |
-| `packages/waffle/tooling/`                            | Size gate, quality probes, benchmark and storage tooling.                                                |
-| `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build. |
-| `packages/waffle-relay/`                              | Relay client and native server.                                                                          |
-| `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                        |
-| `tools/rust-sdk/` and `tools/wayland-sdk/`            | Guest toolchains and conformance tests.                                                                  |
-| `tools/waffle-sim/`                                   | The [simulator](#simulate-crashes-from-a-seed), and in `origin/` the browser models unit tests share.    |
-| `site/`                                               | The landing page. It has its own `package.json` and [README](../site/README.md).                         |
-| `docs/`                                               | These docs. [The index](README.md) maps them by kind.                                                    |
+| Path                                                  | Holds                                                                                                                           |
+| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------- |
+| `packages/waffle/kernel/`                             | The kernel: system calls, threads, terminals, sockets, and in `kernel/page/` the page's side of it.                             |
+| `packages/waffle/store/`                              | The volume on disk: its log, tree, checkpoints and rescue.                                                                      |
+| `packages/waffle/kernel/core-ts/`                     | The kernel's core in TypeScript, until the Rust core replaces it. Only `kernel/core.ts` and `kernel/core-install.ts` import it. |
+| `lab/`                                                | Older test pages and cases of the kernel, which its test runner starts.                                                         |
+| `packages/waffle/core/`, `proc/` and `vfs/`           | Shared parts: errno, intrinsics, timezones, the workspace archive, memory helpers.                                              |
+| `packages/waffle/browser/`                            | Service Workers, display, graphics card, sound and media. `browser/net/` has the network code.                                  |
+| `packages/waffle/interrupt/`                          | Interrupt admission, rewriting and supervised atomic waits.                                                                     |
+| `packages/waffle/index.ts`                            | The package entry with `createRuntime()`, which `kernel/page/api/` implements.                                                  |
+| `packages/waffle/tests/`                              | Unit tests, browser runners and fixtures.                                                                                       |
+| `packages/waffle/testing/`                            | The published `./testing/*` helpers and the files they need. `tests/` is never published.                                       |
+| `packages/waffle/tooling/`                            | Size gate, quality probes, benchmark and storage tooling.                                                                       |
+| `crates/wafflify/`                                    | [Wafflify](contributor/wafflify.md) shares the Rust transform between the native CLI and the Wasm build.                        |
+| `packages/waffle-relay/`                              | Relay client and native server.                                                                                                 |
+| `packages/waffle/browser/display/` and `browser/gpu/` | Display service, shared pixels and WebGPU bridge.                                                                               |
+| `tools/rust-sdk/` and `tools/wayland-sdk/`            | Guest toolchains and conformance tests.                                                                                         |
+| `tools/waffle-sim/`                                   | The [simulator](#simulate-crashes-from-a-seed), and in `origin/` the browser models unit tests share.                           |
+| `site/`                                               | The landing page. It has its own `package.json` and [README](../site/README.md).                                                |
+| `docs/`                                               | These docs. [The index](README.md) maps them by kind.                                                                           |
 
 ## Change the docs
 
@@ -401,7 +266,7 @@ outside the repository:
 
 ```sh
 cd packages/waffle
-bun scripts/test-installed.ts bun scripts/test-browser.ts --engine chromium --filter network-browser
+bun scripts/test-installed.ts bun scripts/test-browser.ts --engine chromium --filter audio-browser
 ```
 
 Each check that installs the package packs its own copy. Set `RUNTIME_ARCHIVE` to use an archive you

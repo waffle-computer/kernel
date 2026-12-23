@@ -13,12 +13,13 @@ const SHIPPED = [
   "core",
   "group",
   "interrupt",
+  "kernel",
   "link",
   "memory",
   "preview",
   "proc",
   "programs",
-  "runtime",
+  "store",
   "vfs",
 ]
 

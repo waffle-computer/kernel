@@ -9,7 +9,7 @@ Groups are optional and pay-for-use. Nothing is created until a launch asks for 
 A trusted adapter asks for membership in `launchWorker`. Members load through [dynamic linking](linking.md): the request carries a link plan, and the worker composes `linkedWorkerHooks()`.
 
 ```ts
-const plan = await prepareLinkPlan({ core, libraries, reserve });
+const plan = await prepareLinkPlan({ core, libraries, reserve })
 service.launchWorker(context, {
   worker: workerUrl,
   request: {
@@ -19,7 +19,7 @@ service.launchWorker(context, {
     linkPlan: plan.shared,
   },
   memoryGroup: "new", // or "inherit" (the parent's group), or a handle from memoryGroupOf(pid)
-});
+})
 ```
 
 Admission reserves a member slot before the Worker is constructed. Every member of a group shares its leader's process directory; joining from another directory fails with `EINVAL`. `memoryGroupOf(pid)` returns `{ id, buffer() }` for a launched member: the group's shared bytes, never its growable `Memory`. `memoryGroups()` returns owner-side counters for each live group: members, reserved, retained, pids, regions, pins, published, holds, watches, `committedBytes`, `memberPages`, `freeBytes`, `bypassed`, `exiting` and `quarantinedBytes` (see [Exit proof](#exit-proof)). A settled root membership is dropped by the broker; only unsettled members stay reachable.
@@ -149,7 +149,3 @@ The `publications` and `regions` limits are separate. A publication of two regio
 ## Filesystem
 
 Members borrow the runtime's existing filesystem service through their own identities, exactly as other launched workers do. They see the same tree within their admitted authority, start in the spawn's working directory, and see writes another member completed. Membership grants no additional filesystem authority. The ABI is in [Host ABI](host-abi.md#memory-group-imports).
-
-## Browser gate
-
-`tests/memory-group-browser-runner.ts` runs relocated PIE members through the real runtime, broker, bootstrap and link loader in Chromium. It is part of `bun run test:browser`. CI builds its fixture once in the libc job with the pinned wasi-sdk (`scripts/build-memory-group-fixture.ts`), records a receipt of the exact inputs, and the browser job verifies and runs that artifact through `MEMORY_GROUP_FIXTURE_DIR`. Locally, set `WASI_SDK_PATH` and the runner builds the fixture into its own scratch.

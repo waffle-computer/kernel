@@ -1,8 +1,11 @@
 /** What the test script can do in a tab. */
 import { GUEST_NAMES } from "../combined/guest-names.ts"
-import { MAX_WORKERS } from "../combined/kernel/layout.ts"
-import { failForGood, isSaved } from "../files/src/shared/disk-state.ts"
-import { Head } from "../files/src/shared/layout.ts"
+import { MAX_WORKERS } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import {
+  failForGood,
+  isSaved,
+} from "../../packages/waffle/kernel/core-ts/files/src/shared/disk-state.ts"
+import { Head } from "../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { Tab, type TabOptions, TabState } from "./tab.ts"
 
 /** The number in the lock of a Worker that no tab ever starts, so nobody takes it for its own. */
@@ -41,18 +44,35 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** Start a script here and do not wait. `diagnose` can say later how it ended. */
   async begin(script: string) {
-    began.push(tab!.sh(script).then((result) => `${script}: ${JSON.stringify(result)}`, (error: unknown) => `${script}: ${String(error)}`))
+    began.push(
+      tab!.sh(script).then(
+        (result) => `${script}: ${JSON.stringify(result)}`,
+        (error: unknown) => `${script}: ${String(error)}`,
+      ),
+    )
   },
   /** The same in this tab's own system, also while another tab leads. */
   async beginHere(script: string) {
-    began.push(tab!.system!.call("sh", [script]).then(() => `${script}: ended`, (error: unknown) => `${script}: ${String(error)}`))
+    began.push(
+      tab!.system!.call("sh", [script]).then(
+        () => `${script}: ended`,
+        (error: unknown) => `${script}: ${String(error)}`,
+      ),
+    )
   },
   async left() {
     return JSON.parse(localStorage.getItem(LEFT) ?? "null")
   },
   async diagnose() {
-    const ended = await Promise.all(began.map((script) => Promise.race([script, Promise.resolve("still running")])))
-    return JSON.stringify({ state: tab!.state, ended, where: tab!.system?.whereabouts().split("\n"), worker: await tab!.system?.call("describe", []) })
+    const ended = await Promise.all(
+      began.map((script) => Promise.race([script, Promise.resolve("still running")])),
+    )
+    return JSON.stringify({
+      state: tab!.state,
+      ended,
+      where: tab!.system?.whereabouts().split("\n"),
+      worker: await tab!.system?.call("describe", []),
+    })
   },
   async hidden(isHidden: boolean) {
     tab!.setHidden(isHidden)
@@ -73,7 +93,9 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   },
   /** What the next page in this tab would hear. */
   async note() {
-    return Array.from({ length: sessionStorage.length }, (_, at) => sessionStorage.getItem(sessionStorage.key(at)!))
+    return Array.from({ length: sessionStorage.length }, (_, at) =>
+      sessionStorage.getItem(sessionStorage.key(at)!),
+    )
   },
   /** Is everything in the volume's file, and if not, why? */
   async unsaved() {
@@ -98,9 +120,15 @@ const LEFT = "left"
 addEventListener("pagehide", () => {
   const from = performance.now()
   const isSaved = tab?.leave()
-  if (isSaved !== undefined) localStorage.setItem(LEFT, JSON.stringify({ ms: Math.round(performance.now() - from), isSaved }))
+  if (isSaved !== undefined)
+    localStorage.setItem(
+      LEFT,
+      JSON.stringify({ ms: Math.round(performance.now() - from), isSaved }),
+    )
 })
 addEventListener("pageshow", (event) => {
   if ((event as PageTransitionEvent).persisted) tab?.setHidden(false)
 })
-Object.assign(globalThis, { tabs: (op: string, ...args: unknown[]): Promise<unknown> => ops[op]!(...(args as never[])) })
+Object.assign(globalThis, {
+  tabs: (op: string, ...args: unknown[]): Promise<unknown> => ops[op]!(...(args as never[])),
+})

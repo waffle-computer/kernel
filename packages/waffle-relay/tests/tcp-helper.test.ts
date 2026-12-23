@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test"
-import { OutboundSocket, ringOutboundSink } from "../../waffle/browser/net/outbound-socket.js"
-import { createRing, RingReader, RingWriter } from "../../waffle/browser/net/ring.js"
-import { Kind, AGAIN } from "../../waffle/browser/net/protocol.js"
+import { OutboundSocket, type OutboundSink } from "../../waffle/browser/net/outbound-socket.js"
+import { AGAIN } from "../../waffle/browser/net/protocol.js"
 import { clientFlow } from "../src/tcp-client-flow.js"
 import { TcpFlow, type FrameTransport } from "../src/tcp-flow.js"
 import { StreamFrameDecoder, encodeStreamFrame } from "../src/tcp-frame-stream.js"
@@ -16,6 +15,24 @@ async function until(ready: () => boolean): Promise<void> {
     await turn()
   }
   throw new Error("Helper fixture did not reach its barrier")
+}
+/** Keeps what the socket delivers until the test reads it, as a guest that has not read yet. */
+function unreadSink(): { readonly sink: OutboundSink; drain(): readonly Uint8Array[] } {
+  let unread: Uint8Array[] = []
+  return {
+    sink: {
+      open: () => {},
+      data: (bytes) => void unread.push(bytes.slice()),
+      end: () => {},
+      writable: () => {},
+      error: () => {},
+    },
+    drain() {
+      const taken = unread
+      unread = []
+      return taken
+    },
+  }
 }
 function fixture(kind: FrameTransport["kind"], window: number) {
   const transport = (peer: () => TcpFlow): FrameTransport => ({
@@ -54,14 +71,8 @@ function fixture(kind: FrameTransport["kind"], window: number) {
     { address: "8.8.8.8", port: 80, family: "IPv4" },
     abort.signal,
   )
-  const ring = createRing()
-  const writer = new RingWriter(ring)
-  const reader = new RingReader(ring)
-  const helper = new OutboundSocket(
-    { host: "fixture.example", port: 80 },
-    ringOutboundSink(1, writer),
-    () => {},
-  )
+  const { sink: delivered, drain } = unreadSink()
+  const helper = new OutboundSocket({ host: "fixture.example", port: 80 }, delivered, () => {})
   let settled = 0
   const sink = connection.stream.writable.getWriter()
   helper.start(async () => ({
@@ -79,7 +90,7 @@ function fixture(kind: FrameTransport["kind"], window: number) {
     client,
     server,
     helper,
-    reader,
+    drain,
     settled: () => settled,
     async dispose() {
       helper.reset()
@@ -88,7 +99,6 @@ function fixture(kind: FrameTransport["kind"], window: number) {
         client.reset(new Error("fixture cleanup"), 1),
         server.reset(new Error("fixture cleanup"), 1),
       ])
-      writer.dispose()
     },
   }
 }
@@ -139,16 +149,15 @@ async function download(kind: FrameTransport["kind"], window: number): Promise<v
   let guestConsumed = 0
   let reading = false
   const drain = () => {
-    for (const record of run.reader.drain()) {
-      if (record.kind !== Kind.Data) continue
-      expect(record.payload.every((byte) => byte === 9)).toBe(true)
-      published += record.payload.length
-      guestUnread += record.payload.length
+    for (const payload of run.drain()) {
+      expect(payload.every((byte) => byte === 9)).toBe(true)
+      published += payload.length
+      guestUnread += payload.length
       expect(guestUnread).toBeLessThanOrEqual(WINDOW)
       if (!reading) continue
-      run.helper.consumed(record.payload.length)
-      guestConsumed += record.payload.length
-      guestUnread -= record.payload.length
+      run.helper.consumed(payload.length)
+      guestConsumed += payload.length
+      guestUnread -= payload.length
     }
   }
   try {

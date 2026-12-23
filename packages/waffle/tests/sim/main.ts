@@ -1,5 +1,4 @@
-import { main } from "./engine.ts"
 import { beyondSuites, diskSuites } from "./disk/suites.ts"
-import { suites } from "./suites.ts"
+import { main } from "./engine.ts"
 
-await main({ suites: suites.concat(diskSuites, beyondSuites), main: import.meta.path })
+await main({ suites: diskSuites.concat(beyondSuites), main: import.meta.path })

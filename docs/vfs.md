@@ -225,7 +225,7 @@ Later cookies identify the last name returned in that descriptor scope.
 The next page starts after that name, so inserting or removing an earlier
 entry does not shift the scan. A scan does not freeze the directory.
 
-`vfs/wasi/directory-reader.ts` requests enough entries to fill the caller's
+A directory reader requests enough entries to fill the caller's
 buffer, at most 256 per kernel request. It caches whole listings separately
 for lookup. Closing the descriptor scope discards its cursor. An unknown
 cookie beyond the two dot entries fails with `EINVAL`.
@@ -469,7 +469,7 @@ references. The child's reads and writes each take an `ENDPOINT_IO` round trip, 
 end does not. Pipes a guest creates inside its own realm, which no page serves, hand the kernel no
 ring: their ends release themselves on close as before.
 
-A FIFO's ends are pipe ends the kernel itself holds. The kernel opens them in `vfs/kernel/fifo.ts`:
+A FIFO's ends are pipe ends the kernel itself holds. The kernel opens them:
 the first open of a FIFO with no ends asks the page for a new pipe, charged to the opener's root,
 and every end of every process reserves on that pipe under one holder pid,
 `KERNEL_FIFO_HOLDER_PID` (`0x7fffffff`), which the process table never issues. The pipe's
