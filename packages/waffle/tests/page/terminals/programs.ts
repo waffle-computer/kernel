@@ -1,25 +1,25 @@
 /** Small programs for the terminals of a page. They are text here, so no compiler for C is needed. */
-import wabt from "wabt";
+import wabt from "wabt"
 
-const WRITE = `(import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))`;
-const READ = `(import "wasi_snapshot_preview1" "fd_read" (func $read (param i32 i32 i32 i32) (result i32)))`;
-const EXIT = `(import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))`;
+const WRITE = `(import "wasi_snapshot_preview1" "fd_write" (func $write (param i32 i32 i32 i32) (result i32)))`
+const READ = `(import "wasi_snapshot_preview1" "fd_read" (func $read (param i32 i32 i32 i32) (result i32)))`
+const EXIT = `(import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))`
 const OPEN = `(import "wasi_snapshot_preview1" "path_open"
-  (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))`;
+  (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))`
 const TTY = `(import "runtime_proc" "tty_ioctl" (func $ioctl (param i32 i32 i32) (result i32)))
   (import "runtime_proc" "signal" (func $signal (param i32 i32) (result i32)))
-  (import "runtime_proc" "interrupted" (func $interrupted (result i32)))`;
+  (import "runtime_proc" "interrupted" (func $interrupted (result i32)))`
 
 /** `struct iovec` is at 16, and the number of bytes that went through at 24. */
 const say = (fd: string, at: number, length: number): string => `
   (i32.store (i32.const 16) (i32.const ${at}))
   (i32.store (i32.const 20) (i32.const ${length}))
-  (if (call $write ${fd} (i32.const 16) (i32.const 1) (i32.const 24)) (then (call $exit (i32.const 9))))`;
+  (if (call $write ${fd} (i32.const 16) (i32.const 1) (i32.const 24)) (then (call $exit (i32.const 9))))`
 
-export const FLOOD_BYTES = 400_000;
-const TIOCGWINSZ = 0x5413;
-const SIGWINCH = 28;
-const HANDLED = 2;
+export const FLOOD_BYTES = 400_000
+const TIOCGWINSZ = 0x5413
+const SIGWINCH = 28
+const HANDLED = 2
 
 const TEXTS = {
   noop: `(module (memory (export "memory") 1) (func (export "_start")))`,
@@ -74,15 +74,15 @@ const TEXTS = {
       (if (i32.ne (i32.load (i32.const 96)) (i32.const ${37 | (111 << 16)})) (then (call $exit (i32.const 13))))
       ${say("(local.get $fd)", 192, 8)}
       (loop $on (br $on))))`,
-} as const;
-export type ProgramName = keyof typeof TEXTS;
+} as const
+export type ProgramName = keyof typeof TEXTS
 
 /** Compiles one of them. */
 export async function bytesOf(name: ProgramName): Promise<Uint8Array<ArrayBuffer>> {
-  const parsed = (await wabt()).parseWat(`${name}.wat`, TEXTS[name]);
+  const parsed = (await wabt()).parseWat(`${name}.wat`, TEXTS[name])
   try {
-    return new Uint8Array(parsed.toBinary({}).buffer.slice());
+    return new Uint8Array(parsed.toBinary({}).buffer.slice())
   } finally {
-    parsed.destroy();
+    parsed.destroy()
   }
 }

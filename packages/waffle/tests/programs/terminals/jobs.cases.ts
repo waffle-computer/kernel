@@ -1,5 +1,5 @@
 /** Sessions, process groups and the terminal that controls them. The programs beside this say what they do, and what they print is what Linux prints. */
-import { type Case, lines } from "../case.ts";
+import { type Case, lines } from "../case.ts"
 
 const cases: readonly Case[] = [
   {
@@ -321,5 +321,5 @@ const cases: readonly Case[] = [
     script: "thread-jobs parked; echo status $?",
     out: lines("stopped by 19", "it says nothing", 'then "line\\n"', "exited with 0", "status 0"),
   },
-];
-export default cases;
+]
+export default cases

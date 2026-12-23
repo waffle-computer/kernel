@@ -1,5 +1,5 @@
 /** Reading a terminal: when a read or a poll has enough, and who gets what was typed. The programs beside this say what they do, and what they print is what Linux prints. */
-import { type Case, lines } from "../case.ts";
+import { type Case, lines } from "../case.ts"
 
 const cases: readonly Case[] = [
   {
@@ -308,5 +308,5 @@ const cases: readonly Case[] = [
     script: "typing in-parts; echo status $?",
     out: lines('"abcd" "e\\n" "f\\n" ', "status 0"),
   },
-];
-export default cases;
+]
+export default cases
