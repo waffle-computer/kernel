@@ -82,8 +82,7 @@ bundle bytes with the merge base. See [measurement methods](benchmarks/).
   Generated `dist` JavaScript can be imported by Node fixtures without checking
   generated code a second time. No additional `any` or type-ignore directives were added.
 - `check:sim` covers `tools/waffle-sim/`, which has its own `package.json`: it installs those
-  packages, then runs types, lint, structure, formatting and unused code. Its type check also
-  takes in `packages/waffle/tests/sim/`, which imports the simulator.
+  packages, then runs types, lint, structure, formatting and unused code.
 - The site's own `astro check` uses its separate TypeScript version and dependencies.
   It checks Astro templates, first-party scripts and authored site tooling. Root
   Knip treats `site` as a separate workspace, including its dependencies and Astro

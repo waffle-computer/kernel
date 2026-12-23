@@ -4,6 +4,7 @@ import { join } from "node:path"
 import type { BunPlugin } from "bun"
 import { Kernel } from "./names.ts"
 import { LAB, PACKAGE } from "./places.ts"
+import { buildTodaySite } from "./today.ts"
 
 const HOSTS = join(import.meta.dir, "../hosts")
 export const Site = {
@@ -17,6 +18,8 @@ export const Site = {
   Faults: "faults",
   /** Several of these share a workspace. */
   Tabs: "tabs",
+  /** The kernel's core in both versions, without a system. */
+  Core: "core",
 } as const
 export type Site = (typeof Site)[keyof typeof Site]
 
@@ -25,32 +28,12 @@ export const siteOf = (kernel: Kernel): Site => (kernel === Kernel.New ? Site.Ne
 
 /** File names in the site, with their sources. */
 type Entries = Readonly<Record<string, string>>
-const TODAY_WORKERS = [
-  "fs-worker",
-  "opfs-io-worker",
-  "preview1-worker",
-  "notification-worker",
-  "process-owner-worker",
-]
-/** The runtime names its Workers by the place of their sources beside the page's script. */
-const todayEntries = (): Entries => ({
-  "page.js": join(HOSTS, "today-page.ts"),
-  ...Object.fromEntries(
-    TODAY_WORKERS.flatMap((name) =>
-      [`${name}.ts`, `browser/${name}.ts`].map((path) => [
-        path,
-        join(PACKAGE, "browser", `${name}.ts`),
-      ]),
-    ),
-  ),
-})
 const TERMINALS = join(LAB, "terminals")
 const newEntries = (more: Entries): Entries => ({
   "page.js": join(HOSTS, "new-page.ts"),
   "worker.js": join(TERMINALS, "worker.ts"),
   "disk-worker.js": join(TERMINALS, "disk-worker.ts"),
   "admission-worker.js": join(LAB, "combined/admission-worker.ts"),
-  "contract-worker.js": join(LAB, "combined/core/contract-worker.ts"),
   "lane-worker.js": join(LAB, "threads/lane/worker.ts"),
   "runner.js": join(LAB, "threads/lane/runner.ts"),
   ...more,
@@ -58,8 +41,7 @@ const newEntries = (more: Entries): Entries => ({
 /** A part of the kernel's tests that has its own page and some Workers. */
 const entriesIn = (folder: string, names: readonly string[]): Entries =>
   Object.fromEntries(names.map((name) => [`${name}.js`, join(LAB, folder, `${name}.ts`)]))
-const ENTRIES: Readonly<Record<Site, () => Entries>> = {
-  [Site.Today]: todayEntries,
+const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>> = {
   [Site.New]: () => newEntries({}),
   [Site.Late]: () => newEntries(entriesIn("late", ["page", "worker", "disk-worker"])),
   [Site.Faults]: () =>
@@ -67,9 +49,14 @@ const ENTRIES: Readonly<Record<Site, () => Entries>> = {
       entriesIn("faults", ["page", "worker", "disk-worker", "admission-worker", "lane-worker"]),
     ),
   [Site.Tabs]: () => newEntries(entriesIn("tabs", ["page", "disk-worker"])),
+  [Site.Core]: () => ({
+    "page.js": join(HOSTS, "core-page.ts"),
+    "core-worker.js": join(HOSTS, "core-worker.ts"),
+  }),
 }
 
 export async function buildSite(site: Site, out: string): Promise<void> {
+  if (site === Site.Today) return buildTodaySite(out)
   const entries = Object.entries(ENTRIES[site]())
   await Promise.all(entries.map(([name, source]) => bundle(source, join(out, name))))
   await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))

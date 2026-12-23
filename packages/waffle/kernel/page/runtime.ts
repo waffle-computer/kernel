@@ -53,6 +53,7 @@ interface Waiting {
 const usedKey = (volume: string): string => `led:${volume}`
 const FIRST = 0
 const DASH = "dash"
+const loadCare = (): Promise<Pick<typeof import("./care.ts"), "Care">> => import("./care.ts")
 
 export class Runtime {
   readonly at: KernelLayout
@@ -73,12 +74,16 @@ export class Runtime {
   /** The other Workers for programs, by number. */
   readonly more = new Map<number, Worker>()
   private readonly modules = new Map<string, Promise<WebAssembly.Module>>()
-  private care: Promise<Care> | undefined
+  private care: Promise<Care | undefined> | undefined
+  private hasWarmed = false
   private readonly waiting = new Map<number, Waiting>()
   private readonly answers = new Map<number, (value: unknown) => void>()
   private nextId = 0
 
-  constructor(readonly options: StartOptions) {
+  constructor(
+    readonly options: StartOptions,
+    private readonly load = loadCare,
+  ) {
     this.at = kernelLayout({ pages: options.pages })
     this.memory = newMemory(this.at)
     this.warmed = new Promise((resolve) => (this.warmedUp = resolve))
@@ -249,14 +254,22 @@ export class Runtime {
     this.waiting.delete(data.id)
     if ("error" in data) return waiting.reject(new Error(data.error))
     addMarks(data.marks)
-    this.care ??= this.takeCare()
+    this.takeCare()
     if ("value" in data) return this.answers.get(data.id)!(data.value)
     waiting.resolve({ out: waiting.text, err: data.err, status: data.status })
   }
-  private async takeCare(): Promise<Care> {
-    if (this.options.warm) this.send({ warm: this.options.warm })
-    const { Care } = await import("./care.ts")
-    return new Care(this)
+  private takeCare(): void {
+    const { warm } = this.options
+    if (warm && !this.hasWarmed) this.send({ warm })
+    this.hasWarmed = true
+    this.care ??= this.load()
+      .then(({ Care }) => new Care(this))
+      .catch((error: unknown) => {
+        // The next command that is over asks for it again.
+        this.care = undefined
+        console.error("the page can't start more Workers yet:", error)
+        return undefined
+      })
   }
   /** Run the shell. `onText` gets everything printed so far, on every change. */
   sh(args: readonly string[], cwd?: string, onText?: (text: string) => void): Promise<Result> {

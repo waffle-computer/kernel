@@ -2,6 +2,7 @@
 import { expect, test } from "bun:test"
 import { AdmissionOffice } from "../../../kernel/worker/admission-office.ts"
 import { boot } from "../check.ts"
+import { testPrograms } from "../program-tests.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { large } from "./hog-programs.ts"
 
@@ -13,35 +14,39 @@ const start = (): Worker =>
   })
 const broken = (bytes: number): Uint8Array => large(bytes).fill(0xff, bytes >> 1)
 
-test("a large program runs, a broken one does not, and others have their turns meanwhile", async () => {
-  const office = new AdmissionOffice(start)
-  let sent = 0
-  const host = await boot(undefined, {
-    diagnostic: () => {},
-    away: (source, checked) => {
-      sent++
-      return office.prepare(source, checked)
-    },
-  })
-  host.files.makeDirs("/work")
-  await host.files.put("/work/good", large(LARGE), 0o755)
-  await host.files.put("/work/bad", broken(LARGE), 0o755)
-  await host.files.put("/work/small", large(1000), 0o755)
-  let turns = 0
-  const counting = setInterval(() => turns++, 1)
-  const status = async (name: string): Promise<string> =>
-    (await sh(host, `/work/${name} 2>/dev/null; echo $?`)).out
-  expect(await Promise.all([status("good"), status("bad"), status("good")])).toEqual([
-    "0\n",
-    "2\n",
-    "0\n",
-  ])
-  clearInterval(counting)
-  expect(turns).toBeGreaterThan(8)
-  expect(sent).toBe(2)
-  expect(await status("small")).toBe("0\n")
-  expect(sent).toBe(2)
-}, 60_000)
+testPrograms(
+  "a large program runs, a broken one does not, and others have their turns meanwhile",
+  async () => {
+    const office = new AdmissionOffice(start)
+    let sent = 0
+    const host = await boot(undefined, {
+      diagnostic: () => {},
+      away: (source, checked) => {
+        sent++
+        return office.prepare(source, checked)
+      },
+    })
+    host.files.makeDirs("/work")
+    await host.files.put("/work/good", large(LARGE), 0o755)
+    await host.files.put("/work/bad", broken(LARGE), 0o755)
+    await host.files.put("/work/small", large(1000), 0o755)
+    let turns = 0
+    const counting = setInterval(() => turns++, 1)
+    const status = async (name: string): Promise<string> =>
+      (await sh(host, `/work/${name} 2>/dev/null; echo $?`)).out
+    expect(await Promise.all([status("good"), status("bad"), status("good")])).toEqual([
+      "0\n",
+      "2\n",
+      "0\n",
+    ])
+    clearInterval(counting)
+    expect(turns).toBeGreaterThan(8)
+    expect(sent).toBe(2)
+    expect(await status("small")).toBe("0\n")
+    expect(sent).toBe(2)
+  },
+  60_000,
+)
 
 test("who waits for a Worker that breaks down is told, and the next one gets a new Worker", async () => {
   let started = 0

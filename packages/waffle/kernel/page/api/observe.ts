@@ -3,7 +3,7 @@ import type { Runtime, RuntimeOptions } from "../../../runtime.ts"
 import { notBuilt } from "./not-built.ts"
 import type { Page } from "./page.ts"
 
-/** Main's own, which needs nothing of the kernel. It doesn't ask for JSPI yet. */
+/** It needs nothing of the kernel. It doesn't ask for JSPI yet. */
 export { probeRuntimeSupport } from "../../../support.ts"
 
 export type ObserveApi = Pick<Runtime, "sharedMemory">

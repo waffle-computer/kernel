@@ -4,13 +4,9 @@
  * With `LAB_CORE=typescript` TypeScript makes the change. The repair is the one in Rust each time.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { FOLLOW, STAT_BYTES } from "../../../../../lab/combined/core/five.ts"
-import { transparent } from "../../../../../lab/core-rust/sim.ts"
-import { chooseCore, memories } from "../../../../../lab/core-rust/version.ts"
 import { Open } from "../../../kernel/abi/wire.ts"
-import { Core } from "../../../kernel/core/core.ts"
 import { addressesOf, newTables } from "../../../kernel/core/tables.ts"
-import { Head, InodeField as I } from "../core.ts"
+import { FOLLOW, Head, InodeField as I, STAT_BYTES } from "../core.ts"
 import {
   answering,
   AT_CWD,
@@ -26,7 +22,10 @@ import {
   WORKER,
   type World,
 } from "../world.ts"
+import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
+import { transparent } from "./sim.ts"
+import { chooseCore, memories } from "./version.ts"
 
 const [ROOT, OWNER] = [0, 1]
 const TAKER = OTHER + 1
@@ -35,7 +34,7 @@ const PATHS = ["/open", "/open/fresh"]
 const THEN = 1_700_000_000_000
 class Stopped extends Error {}
 const nothing = (): void => {}
-const chosen = process.env.LAB_CORE
+const chosen = coreNamed(process.env.LAB_CORE)
 
 stopClock()
 await chooseCore(chosen, coreFile)

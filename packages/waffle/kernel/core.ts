@@ -2,15 +2,15 @@
  * The only way to the kernel's core: the tables that all Workers share, the file store in them, and the calls that work on
  * both under one lock. All other code imports it from here and never past this file.
  */
-export { movesAtPlace } from "../../../lab/combined/at-place.ts"
-export { auditFiles } from "../../../lab/combined/audit.ts"
-export { CombinedCalls, type Lifecycle } from "../../../lab/combined/calls.ts"
-export { SIGNATURES, fiveCalls } from "../../../lab/combined/core/five.ts"
-export { Device } from "../../../lab/combined/devices.ts"
-export { Files } from "../../../lab/combined/files.ts"
-export { holding } from "../../../lab/combined/holding.ts"
-export { codeOf, valueOf } from "../../../lab/combined/kernel/child-status.ts"
-export { Over, endEverybody, forceStop, programsLeft } from "../../../lab/combined/kernel/first.ts"
+export { movesAtPlace } from "./core-ts/combined/at-place.ts"
+export { auditFiles } from "./core-ts/combined/audit.ts"
+export { CombinedCalls, type Lifecycle } from "./core-ts/combined/calls.ts"
+export { SIGNATURES, fiveCalls } from "./core-ts/combined/core/five.ts"
+export { Device } from "./core-ts/combined/devices.ts"
+export { Files } from "./core-ts/combined/files.ts"
+export { holding } from "./core-ts/combined/holding.ts"
+export { codeOf, valueOf } from "./core-ts/combined/kernel/child-status.ts"
+export { Over, endEverybody, forceStop, programsLeft } from "./core-ts/combined/kernel/first.ts"
 export {
   type BellOf,
   Condemned,
@@ -20,7 +20,7 @@ export {
   Ready,
   WaitFor,
   WaitResult,
-} from "../../../lab/combined/kernel/kernel.ts"
+} from "./core-ts/combined/kernel/kernel.ts"
 export {
   Access,
   DISK_OWNER,
@@ -55,14 +55,14 @@ export {
   exited,
   signaled,
   wasSignaled,
-} from "../../../lab/combined/kernel/layout.ts"
+} from "./core-ts/combined/kernel/layout.ts"
 export {
   type KernelLayout,
   type Sizes,
   kernelLayout,
   newMemory,
-} from "../../../lab/combined/kernel/memory.ts"
-export { type AddedImport, FINISH_OPEN, modules } from "../../../lab/combined/modules.ts"
+} from "./core-ts/combined/kernel/memory.ts"
+export { type AddedImport, FINISH_OPEN, modules } from "./core-ts/combined/modules.ts"
 export {
   chmodOpen,
   fchdir,
@@ -70,16 +70,11 @@ export {
   renumber,
   setPathTimes,
   truncatePath,
-} from "../../../lab/combined/more-calls.ts"
-export { type Preparing, type Reading, Task, type ThreadEntry } from "../../../lab/combined/task.ts"
-export { Changes, type Copy } from "../../../lab/files/src/shared/changes.ts"
-export { checksum } from "../../../lab/files/src/shared/checksum.ts"
-export {
-  failForGood,
-  isDirty,
-  isSaved,
-  loseDisk,
-} from "../../../lab/files/src/shared/disk-state.ts"
+} from "./core-ts/combined/more-calls.ts"
+export { type Preparing, type Reading, Task, type ThreadEntry } from "./core-ts/combined/task.ts"
+export { Changes, type Copy } from "./core-ts/files/src/shared/changes.ts"
+export { checksum } from "./core-ts/files/src/shared/checksum.ts"
+export { failForGood, isDirty, isSaved, loseDisk } from "./core-ts/files/src/shared/disk-state.ts"
 export {
   DiskHold,
   DiskState,
@@ -98,13 +93,13 @@ export {
   PAGE,
   PAGE_WORDS,
   ROOM_TRIES,
-} from "../../../lab/files/src/shared/layout.ts"
-export { type Settled, SharedLock, type UnderLock } from "../../../lab/files/src/shared/lock.ts"
-export { MemoryPages } from "../../../lab/files/src/shared/memory-pages.ts"
-export { MemoryPlaces } from "../../../lab/files/src/shared/memory-places.ts"
-export { mountRow } from "../../../lab/files/src/shared/mounts.ts"
-export { NameCache } from "../../../lab/files/src/shared/names.ts"
-export { PageCache } from "../../../lab/files/src/shared/page-cache.ts"
+} from "./core-ts/files/src/shared/layout.ts"
+export { type Settled, SharedLock, type UnderLock } from "./core-ts/files/src/shared/lock.ts"
+export { MemoryPages } from "./core-ts/files/src/shared/memory-pages.ts"
+export { MemoryPlaces } from "./core-ts/files/src/shared/memory-places.ts"
+export { mountRow } from "./core-ts/files/src/shared/mounts.ts"
+export { NameCache } from "./core-ts/files/src/shared/names.ts"
+export { PageCache } from "./core-ts/files/src/shared/page-cache.ts"
 export {
   type Changes as RecordSink,
   PlacedRun,
@@ -116,10 +111,10 @@ export {
   Words,
   eachRecord,
   putInode,
-} from "../../../lab/files/src/shared/records.ts"
-export { type PageLoader, SharedStore } from "../../../lab/files/src/shared/shared-store.ts"
-export { sleep } from "../../../lab/files/src/shared/sleep.ts"
-export { Change } from "../../../lab/files/src/shared/witness.ts"
+} from "./core-ts/files/src/shared/records.ts"
+export { type PageLoader, SharedStore } from "./core-ts/files/src/shared/shared-store.ts"
+export { sleep } from "./core-ts/files/src/shared/sleep.ts"
+export { Change } from "./core-ts/files/src/shared/witness.ts"
 export {
   Errno as StoreErrno,
   FileType,
@@ -129,23 +124,22 @@ export {
   type Stat as StoreStat,
   Time,
   newStat,
-} from "../../../lab/files/src/store.ts"
-export { coreOf } from "../../../lab/core-rust/checked.ts"
-export type { Beside, CoreModules, RustCore } from "./core/core.ts"
-export { loadCore, wordsOf } from "./core/load.ts"
+} from "./core-ts/files/src/store.ts"
+export { type Around, type Beside, type CoreModules, RustCore } from "./core/core.ts"
+export { type BytesOf, loadCore, wordsOf } from "./core/load.ts"
 export { type Limits, memoryOutside } from "./core/memory-outside.ts"
 export { waitsOf } from "./core/waits.ts"
-export { processors } from "../../../lab/late/processors.ts"
-export { type Question } from "../../../lab/late/questions.ts"
-export { type MountOptions, Volumes } from "../../../lab/late/volumes.ts"
-export { Ctl, EpollBit, type Epolls } from "../../../lab/terminals/kernel/epoll.ts"
+export { processors } from "./core-ts/late/processors.ts"
+export { type Question } from "./core-ts/late/questions.ts"
+export { type MountOptions, Volumes } from "./core-ts/late/volumes.ts"
+export { Ctl, EpollBit, type Epolls } from "./core-ts/terminals/kernel/epoll.ts"
 export {
   INOTIFY_BASE,
   Inotify,
   NETWORK_BASE,
   Network,
   Socket,
-} from "../../../lab/terminals/kernel/rows.ts"
+} from "./core-ts/terminals/kernel/rows.ts"
 export {
   Domain,
   NetErrno,
@@ -154,13 +148,13 @@ export {
   type Sockets,
   newAddress,
   newReceived,
-} from "../../../lab/terminals/kernel/sockets.ts"
-export { Master, type Terminals } from "../../../lab/terminals/kernel/tty.ts"
+} from "./core-ts/terminals/kernel/sockets.ts"
+export { Master, type Terminals } from "./core-ts/terminals/kernel/tty.ts"
 export {
   Bit,
   EVENT_BYTES,
   Event,
   type FileWatches,
   InotifyState,
-} from "../../../lab/terminals/kernel/watches.ts"
-export { watchPath } from "../../../lab/terminals/watch-calls.ts"
+} from "./core-ts/terminals/kernel/watches.ts"
+export { watchPath } from "./core-ts/terminals/watch-calls.ts"

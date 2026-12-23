@@ -10,11 +10,11 @@ import {
   Kernel,
   type KernelLayout,
   kernelLayout,
-  loadCore,
   newMemory,
-  tallyOf,
   wordsOf,
 } from "./core.ts"
+import { coreNamed, Core, modulesFor } from "./core/builds.ts"
+import { CheckedCore } from "./core/checked.ts"
 import { coreFile } from "./core/files.ts"
 import { CASES } from "./cases/shell-cases.ts"
 import type { Admit } from "../../kernel/worker/admission.ts"
@@ -66,9 +66,9 @@ export async function boot(
     more,
   )
 }
-export async function releasedPrograms(): Promise<ProgramRow[]> {
+export async function releasedPrograms(folder = PROGRAMS): Promise<ProgramRow[]> {
   return (
-    JSON.parse(await readFile(`${PROGRAMS}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
+    JSON.parse(await readFile(`${folder}/manifest.json`, "utf8")) as { programs: ProgramRow[] }
   ).programs
 }
 /** A number from outside, for runs with other sizes. */
@@ -94,7 +94,8 @@ export async function bootWith(
     rows: chosen("LAB_ROWS"),
     processes: chosen("LAB_PROCESSES"),
   })
-  const core = await loadCore(process.env.LAB_CORE, at, coreFile)
+  const version = coreNamed(process.env.LAB_CORE)
+  const core = await modulesFor(version, coreFile, at)
   const memory = core ? wordsOf(core) : newMemory(at)
   await openStore(memory, at)
   const files = new Files(memory, at, 1)
@@ -107,6 +108,9 @@ export async function bootWith(
     trace,
     askTurn: (turn) => void setImmediate(turn),
     core,
+    ...(version === Core.CHECKED && {
+      coreOf: (modules, around) => new CheckedCore(modules, around),
+    }),
     compile: (id, source, checked, signal) =>
       compile(id, source, { admitter, away, outside: core !== undefined }, checked, signal),
     companion: async (source, module, file) =>
@@ -176,8 +180,7 @@ if (import.meta.main) {
       ? scripts.map((script) => [script, undefined, 0] as const)
       : CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES, STARTER_CASES)
   const bad = await runCases(host, cases, lines)
-  const tally = tallyOf(host.core)
-  if (tally) console.log(tally.report())
+  if (host.core instanceof CheckedCore) console.log(host.core.tally.report())
   if (process.env.LOOP) await time(host, process.env.LOOP)
   process.exit(bad)
 }

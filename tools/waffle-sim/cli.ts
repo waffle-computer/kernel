@@ -7,7 +7,7 @@ import type { Suite } from "./suite.ts"
 import { parseTrace } from "./trace.ts"
 import { runInWorker } from "./worker-process.ts"
 
-const USAGE = `Usage: bun run sim [options]
+const USAGE = `Usage: bun FILE [options], where FILE passes its suites to main()
 
   --suite NAME      run one suite instead of all of them
   --seed SEED       run one seed, such as 0x40
@@ -67,7 +67,7 @@ function printCampaign(title: string, report: CampaignReport): void {
     console.log(`  seed ${seed} fails ${violation.property}: ${violation.cause}`)
     console.log(`    ${violation.detail}`)
     console.log(`    trace ${trace}`)
-    console.log(`    smallest case, ${minimizedEvents} events: bun run sim --trace ${minimized}`)
+    console.log(`    smallest case, ${minimizedEvents} events: run again with --trace ${minimized}`)
   }
   for (const problem of report.problems) console.log(`  FAILED: ${problem}`)
 }

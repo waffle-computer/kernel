@@ -33,7 +33,7 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
     "libc/ftruncate": "a file that nobody may read opens for reading only as root",
     "libc/poll-badfd": "`poll` counts only the bad descriptor and not the ready one",
     "linux/libc-fork-start-command": "`kill(-1)` has another error in a child",
-    "linux/libc-process": "the test wants the number of processors that main's own test sets",
+    "linux/libc-process": "the test wants the number of processors that `bun run test` sets for it",
     "linux/procfs-fd-stat": "`/proc/PID/fd` has another size than entries",
   },
   [Kernel.New]: {
@@ -43,7 +43,7 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
     "linux/libc-clock-parity":
       "`/proc/uptime` begins with the system, and the clock for it with the page",
     "linux/libc-fork-start-command":
-      "the test reads what main's kernel alone says about a failed `execve`",
+      "the test reads what today's kernel alone says about a failed `execve`",
     "linux/libc-linux-events": MEMFD,
     "linux/libc-memfd-seals": MEMFD,
     "linux/libc-mmap-shared": "shared memory of files is not there yet",
@@ -54,10 +54,10 @@ const KNOWN: Readonly<Record<Kernel, Reasons>> = {
     "linux/libc-pty-parity": "`ttyname` finds no name",
     "linux/libc-resource-limits": "a limit for a negative process has another error",
     "linux/libc-signals-parity": "`sigqueue` is not there yet",
-    "linux/libc-socket-poll": "the test calls an import that only main's kernel has",
+    "linux/libc-socket-poll": "the test calls an import that only today's kernel has",
     "linux/libc-statfs-parity": "`statfs` knows no `/proc` and no `/dev/pts`",
     "linux/pipe-short-reads":
-      "the test wants 64 KiB of a pipe for each process, as main's kernel has them",
+      "the test wants 64 KiB of a pipe for each process, as today's kernel has them",
     "linux/s3-timers-sleep": "timers of processes are not there yet",
     "linux/thread-kill-signals": "a signal from `pthread_kill` does not say so",
     "linux/tty-edge-events": "a terminal is ready where Linux waits for another event",

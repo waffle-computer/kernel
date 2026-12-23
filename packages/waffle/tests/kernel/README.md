@@ -1,17 +1,17 @@
 # Tests of the kernel
 
-One command runs them all, on both kernels, in Bun and in browsers. Start it in `packages/waffle`:
+One command runs them all, in Bun and in browsers. Start it in `packages/waffle`:
 
 ```sh
 bun tests/kernel/run.ts SUITE ENGINE [KERNEL] [CASE]...
 
-bun tests/kernel/run.ts programs linux,bun both pipes/       # one folder, in seconds
-bun tests/kernel/run.ts programs browsers both pipes/        # the same in Chromium, Firefox and WebKit
+bun tests/kernel/run.ts programs linux,bun new pipes/        # one folder, in seconds
+bun tests/kernel/run.ts programs browsers new pipes/         # the same in Chromium, Firefox and WebKit
 bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one engine, some cases
 ```
 
-- `today` is the kernel in this package, `new` the one that replaces it. Without a word it is `new`.
 - `linux` runs a case on this computer's own Linux. It shows whether the case expects the right thing.
+- `new` is the kernel in this package, and what runs when you name none. `today` is the one before it. See [The kernel before this one](#the-kernel-before-this-one).
 - A case runs when its name has one of your words in it.
 - `--times 10` runs everything ten times, to find cases that are only right most of the time.
 - `change` instead of a suite stands for all that CI runs on every change, `night` for the longer ones, and `all` for both.
@@ -21,6 +21,8 @@ bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one en
 It needs the WASI SDK as the program builds do (`WASI_SDK_PATH`), `bwrap` for `linux`, and Playwright's browsers. Programs of the pinned release are downloaded once, so the first run needs the network.
 
 Some suites test what today's C library can't ask for, such as `vfork`. They leave those cases out and say so, unless `WAFFLE_TEST_NEW_LIBRARY` names a folder with `programs-all/` and `sysroot/` of the new one.
+
+The unit tests in the folders beside this file run with `bun test`. A few of them start real programs. They are left out until variables name the programs, see `places.ts`.
 
 ## A new case
 
@@ -69,9 +71,38 @@ export default cases
 **Then**
 
 1. Run it on `linux`. If it is wrong there, the case is wrong.
-2. Run it on `both` kernels in `bun`, and at the end in `browsers`, with `--times 3`.
-3. If a kernel fails it, write down why: `fails: { new: "no statfs yet" }`, or `fails: { today: "…" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away.
+2. Run it in `bun`, and at the end in `browsers`, with `--times 3`.
+3. If the kernel fails it, write down why: `fails: { new: "no statfs yet" }`. The case still runs, and the run fails as soon as it passes, so that the note goes away.
 4. See it fail once: break the kernel where the case looks, run it, and put the kernel back.
+
+## A call in both versions of the core
+
+While the kernel's core exists in TypeScript and in Rust, two suites try both. `contract` writes down what each call has to do. `compare` makes the same calls on both. TypeScript is the measure, so nobody writes down what is right. A case is a line in `compare/file-cases.ts` or `compare/process-cases.ts`. A new file with cases needs a line in `compare/cases.ts`.
+
+```ts
+"rename a file onto another": {
+  prepare: (p) => open(p.as(OWNER), "/open/a"),
+  call: (p) => p.call("path_rename", CWD, "/open/a", CWD, "/open/b"),
+},
+```
+
+`p.call` takes the name of any import in `kernel/lane/shapes.ts` and its arguments. Texts and results get their place in the program's memory by themselves. What only the host asks for is on `p.kernel`.
+
+Each case runs as it is, with a shared memory and with a disk. Both answers must be the same, and so must the program's memory, all tables, what is in the pipes and who was woken. Then the Worker ends at each step of the call, in both versions, and another Worker clears up. Rust may leave only tables that TypeScript can leave too. `isLost` is for the end of a process: there the other Worker ends all programs of the lost one.
+
+```sh
+bun scripts/build-kernel.ts /tmp/core                                           # the Rust modules, as they are and for tests
+LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts compare bun "onto another"   # some cases, in seconds
+LAB_CORE_MODULES=/tmp/core bun tests/kernel/run.ts contract,compare bun,browsers   # everything
+```
+
+- Use lengths and numbers that are not round. A mistake with the last byte of an odd length stays hidden behind even ones.
+- `the preparations differ already` means that a call in `prepare` is wrong, and not the one that is tried.
+- A case sees no other Worker that changes something during the call.
+- `notInRust` marks a case that Rust leaves to TypeScript. Such a case only shows that nothing is left behind by that. Take the mark away when you port the call. The suite fails when a mark is missing, and when one is no longer true.
+- A call that has to wait can't tell who answered it. Look at the module yourself there.
+
+When the TypeScript core goes, `compare/`, `hosts/compare.ts`, `suites/compare.ts` and what `hosts/core-*.ts` and `runner/` have for them go with it.
 
 ## Safari
 
@@ -94,11 +125,17 @@ export default cases
 
 ## In CI
 
-- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. All of it took 8 minutes with four parts at a time. Chromium and Firefox fit into one job, WebKit into the other browser job, and Bun into the job with the unit tests.
-- **At night:** `night`, which is `late`, `takeover`, `contract` and `forks`, and `change` with `--times 3`.
-- **While both kernels exist,** `programs` and `c-programs` also run on `today`. That is 4 to 6 minutes of work for each engine.
+- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. All of it took 8 minutes with four parts at a time. Chromium and Firefox run in one browser job, WebKit and Bun in the other.
+- **At night:** `night`, which is `late`, `takeover`, `contract`, `compare` and `forks`, and `change` with `--times 3`.
+- **Never on `today`.** Linux says what is right.
 - These times are from a computer with 16 processors. A smaller one needs longer.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.
+
+## The kernel before this one
+
+`today` in place of `new` runs `programs` and `c-programs` on the old kernel, `both` on the two of them. Ask for it only to compare speed, or for a case that Linux can't answer. A case that it fails says so with `fails: { today: "…" }`.
+
+It isn't in this repository any more. `runner/today.ts` names the last commit that has it, and takes everything from a checkout of that commit: the kernel, its page, the C library and the released programs. The first run that asks for it makes the checkout, in about half a minute. It needs that commit in this clone, the network and Rust. The checkout is kept in `.build/test-kernels`, or in the folder that `WAFFLE_TEST_KERNELS` names, so that several clones can share it.
 
 ## A new suite
 
@@ -124,7 +161,7 @@ bun tests/kernel/run.ts speed chromium new before=today                     # is
 It prints this. Here an older commit is compared with a newer one:
 
 ```text
-speed in chromium, new kernel: 3129c1ec18 before, here after, in version 159.0.8154.6
+speed in chromium, new kernel: COMMIT before, here after, in version 159.0.8154.6
                         before    after       CPU time           time  rounds                      would see
 first prompt            290 ms   308 ms  1.057 ± 0.013  1.057 ± 0.013      12  slower                   6.8%
 clear, new page         845 µs   851 µs  1.033 ± 0.021  1.002 ± 0.017      22  no difference seen       9.9%
@@ -148,7 +185,7 @@ shell loop             3.07 µs  2.93 µs  1.001 ± 0.014  1.001 ± 0.013      1
 
 The run ends with 1 if a row is slower. With equal kernels, one row in about 400 is called slower, so one run in about 40 has such a row. If a row surprises you, run it once more alone, with its name after the commit.
 
-**How it works.** Both kernels are built from their commits and get the same programs. In each round both open a new page, in two browsers, and measure the same row at the same moment. So other work on the machine meets both. After each round the browsers change sides. A row is left out of further rounds once it is known well enough, whichever side is faster.
+**How it works.** Both kernels are built from their commits. Two new ones get the same programs, those of this checkout. In each round both open a new page, in two browsers, and measure the same row at the same moment. So other work on the machine meets both. After each round the browsers change sides. A row is left out of further rounds once it is known well enough, whichever side is faster.
 
 **To know before you use it**
 
@@ -157,7 +194,7 @@ The run ends with 1 if a row is slower. With equal kernels, one row in about 400
 - The three engines differ. A change on a hot path needs all three.
 - A machine with other work is fine, but every row then needs more rounds. If the time is over first, the last line names the rows that are not known well enough.
 - The commit must be in this clone and must have this runner. A branch that exists only on your computer has no name in a copy of the checkout elsewhere, so give the hash.
-- With `before=today` all rows count the time that passes, and today's kernel gets fewer turns.
+- With `before=today` all rows count the time that passes, and the old kernel gets fewer turns. It runs its own programs, so a difference may come from them.
 - `raw=FILE` keeps the times of every round.
 
 ## What it leaves behind

@@ -4,15 +4,14 @@
  * `LAB_CORE=rust bun packages/waffle/tests/kernel/core/thrown.ts [CASE...]`.
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { ROOT_INO } from "../../../../../lab/files/src/store.ts"
-import { chooseCore } from "../../../../../lab/core-rust/version.ts"
-import { Core } from "../../../kernel/core/core.ts"
 import { FdFlag } from "../../../kernel/abi/wire.ts"
-import { P, THREAD_OVER } from "../core.ts"
+import { P, ROOT_INO, THREAD_OVER } from "../core.ts"
 import { stopClock, WORKER } from "../world.ts"
+import { Core, coreNamed } from "./builds.ts"
 import { coreFile } from "./files.ts"
 import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
 import { BUFFER, Program } from "./program.ts"
+import { chooseCore } from "./version.ts"
 
 /** More than one step of the module. */
 const LONG = 16384
@@ -20,7 +19,7 @@ const PIPE_BYTES = 65536
 /** What is free in the pipe when a write of `LONG` begins, so that it has to wait in the middle. */
 const ROOM = 9000
 const [OWN, FOREIGN, THIRD] = [0x41, 0x53, 0x7a]
-const chosen = process.env.LAB_CORE
+const chosen = coreNamed(process.env.LAB_CORE)
 
 const { set } = Uint8Array.prototype
 /** From now on the copy of much that comes as number `which` throws, as it does when the stack is full. */

@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -946900778;
+pub const VERSION: i32 = -2067094082;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -409,6 +409,7 @@ pub mod head {
     pub const PLACES_LOST: u32 = 1320;
     pub const LOSS: u32 = 1324;
     pub const LOSS_SINCE: u32 = 1328;
+    pub const MARKED: u32 = 1336;
     pub const MOUNTS: u32 = 1344;
     pub const LOADS: u32 = 1856;
 }
@@ -963,10 +964,8 @@ crate::numbered! { Errno
     EISDIR = 31,
     ELOOP = 32,
     EMFILE = 33,
-    EMLINK = 34,
     EMSGSIZE = 35,
     ENAMETOOLONG = 37,
-    ENETDOWN = 38,
     ENETUNREACH = 40,
     ENFILE = 41,
     ENOBUFS = 42,
@@ -978,7 +977,6 @@ crate::numbered! { Errno
     ENOPROTOOPT = 50,
     ENOSPC = 51,
     ENOSYS = 52,
-    ENOTCAPABLE = 76,
     ENOTCONN = 53,
     ENOTDIR = 54,
     ENOTEMPTY = 55,
@@ -995,9 +993,7 @@ crate::numbered! { Errno
     EROFS = 69,
     ESPIPE = 70,
     ESRCH = 71,
-    ESTALE = 72,
     ETIMEDOUT = 73,
-    ETXTBSY = 74,
     EXDEV = 75,
 }
 pub mod open {

@@ -1,7 +1,7 @@
 /** What the test script can do in a tab. */
 import { GUEST_NAMES } from "../combined/guest-names.ts"
-import { MAX_WORKERS } from "../combined/kernel/layout.ts"
-import { Head } from "../files/src/shared/layout.ts"
+import { MAX_WORKERS } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { Head } from "../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
 import { Tab, type TabOptions, TabState } from "./tab.ts"
 
 /** The number in the lock of a Worker that no tab ever starts, so nobody takes it for its own. */

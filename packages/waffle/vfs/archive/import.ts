@@ -1,6 +1,6 @@
 import { Sha256Hasher } from "../diskfs/crc32.js"
 import { Errno, isVfsErrnoError } from "../errno.js"
-import type { ArchiveLimits, CommitReceipt } from "../public/types.js"
+import type { CommitReceipt } from "../../kernel/page/types/rooted.js"
 import {
   MutationKind,
   PATH_MAX,
@@ -29,6 +29,7 @@ import {
   validateEntryNameBytes,
   type ArchiveMetadata,
   type ManifestFrame,
+  type ArchiveLimits,
 } from "./format.js"
 import {
   PagedArchiveInodeMap,

@@ -14,6 +14,7 @@ import {
   fstatSync,
   writeSync,
 } from "node:fs"
+import { tmpdir } from "node:os"
 import { Kernel, DISK_OWNER, type KernelLayout, isDirty, Head, MEMORY_PLACES } from "../core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import type { DiskFile } from "../../../store/disk/disk-file.ts"
@@ -25,10 +26,9 @@ const FORGETS_AFTER = [12, 60] as const
 const QUIET_MS = 4
 /** `LAB_DISK` for one that forgets only what it must. */
 const CALM = "calm"
-const SCRATCH = process.env.TMPDIR ?? "/work/tmp"
 
 class RealFile implements DiskFile {
-  private readonly directory = mkdtempSync(`${SCRATCH}/redesign-late-disk-`)
+  private readonly directory = mkdtempSync(`${tmpdir()}/late-disk-`)
   private readonly fd: number
   /** Empty, or a copy of the volume at `from`. */
   constructor(from?: string) {

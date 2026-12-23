@@ -3,7 +3,7 @@
  * tab has a disk Worker that waits in line for the same lock, and shows what the leader shows. So there is one question,
  * "have I got the file?", and the browser answers it. Messages between tabs only carry the view.
  */
-import type { DiskSetup } from "../page/disk-worker.ts"
+import type { DiskSetup } from "../page/disk-messages.ts"
 import { System, type SystemOptions } from "../page/system.ts"
 import { doubtFile, fileState, letGo, takeBack } from "../../store/disk/disk-hold.ts"
 import { FileState, Head } from "../core.ts"
@@ -155,6 +155,7 @@ export class Tab {
       const now = fileState(w)
       if (now === seen || this.system !== system) continue
       seen = now
+      if (now === FileState.CLOSING) continue
       if (now === FileState.CLOSED) this.isAway()
       else if (now === FileState.OPEN) this.resume()
       else if (now === FileState.CHANGED) void this.startOver()
@@ -253,18 +254,18 @@ export class Tab {
    * The page is left, for good or into the browser's history. The disk Worker has to come back from its sleep: Chromium gives a
    * Worker that does not two seconds before it ends it, and until then no tab gets the volume. It also saves what is not saved
    * yet. WebKit ends the Worker together with the page, so the page stays until that is done. It must not sleep, so it looks.
-   * Returns false if the disk took too long.
+   * It does not ask for a sync: that would write this tab's mark, and the programs of a tab that comes back would end although
+   * this one only looked. Returns false if the disk took too long.
    */
   leave(): boolean {
     const w = this.state === TabState.LEADING ? this.system?.files.w : undefined
-    const want = w ? Atomics.add(w, Head.SYNC_WANT, 1) + 1 : 0
     this.isHidden = true
     this.isSeen = false
     this.adjust()
     const end = performance.now() + LAST_COMMIT_MS
-    const isSaved = (): boolean => !w || Atomics.load(w, Head.SYNC_DONE) - want >= 0
-    while (!isSaved() && performance.now() < end);
-    return isSaved()
+    const isOver = (): boolean => !w || fileState(w) !== FileState.OPEN
+    while (!isOver() && performance.now() < end);
+    return isOver()
   }
   /** One step towards what the page's visibility asks for. The disk Worker's answer to it calls this again. */
   private adjust(): void {

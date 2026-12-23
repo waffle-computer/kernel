@@ -6,10 +6,10 @@
  * to. Then this also names each line that changes the tables and that neither came to, with its function.
  */
 import { readdirSync } from "node:fs"
-import { isStore, readSites, type Site } from "../../../../../lab/core-rust/store-check.ts"
 import { STOPS } from "../../../../../lab/combined/core/stops.ts"
-import { STOPPED } from "../../../../../lab/core-rust/stopped.ts"
 import { coreFile } from "./files.ts"
+import { STOPPED } from "./stopped.ts"
+import { isStore, readSites, type Site } from "./store-check.ts"
 
 /** Which cases stop in the middle of a function. Those that several share are named once for each. */
 const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
@@ -69,7 +69,7 @@ const offered = WebAssembly.Module.exports(module)
   .map(({ name }) => name)
 for (const name of offered)
   if (!(name in STOPPED_IN) && !(name in CHANGE_NOTHING))
-    wrong.push(`${name}: no stop test. Add one to lab/core-rust/stopped.ts, and its name here`)
+    wrong.push(`${name}: no stop test. Add one to stopped.ts, and its name here`)
 for (const name of Object.keys({ ...STOPPED_IN, ...CHANGE_NOTHING }))
   if (!offered.includes(name)) wrong.push(`${name}: the module doesn't offer it any more`)
 const directory = process.env.LAB_REACHED

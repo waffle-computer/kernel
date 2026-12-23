@@ -65,7 +65,7 @@ function difference({ out, err, status }: Ran, wantedStatus: number, wanted = ""
   return parts.join("\n")
 }
 const suite: Suite = {
-  about: "Main's C test programs for the C library, POSIX and threads",
+  about: "The older C test programs for the C library, POSIX and threads",
   engines: [Engine.Bun, ...PAGES],
   kernels: Object.values(Kernel),
   parts: shares(4),

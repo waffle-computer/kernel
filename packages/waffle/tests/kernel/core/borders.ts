@@ -5,15 +5,13 @@
 import { Worker } from "node:worker_threads"
 import { FdFlag, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { Disposition } from "../../../../../lab/combined/kernel/kernel.ts"
-import { chooseCore } from "../../../../../lab/core-rust/version.ts"
-import { Core } from "../../../kernel/core/core.ts"
 import {
+  Disposition,
   Errno,
   Head,
+  I as Pipe,
   Job,
   P,
-  I as Pipe,
   PIPE_BASE,
   ProcState,
   Signal,
@@ -21,10 +19,12 @@ import {
   THREAD_OVER,
   WOULD_BLOCK,
 } from "../core.ts"
-import { coreFile } from "./files.ts"
 import { answering, OTHER, stopClock, WORKER } from "../world.ts"
+import { Core, coreNamed } from "./builds.ts"
+import { coreFile } from "./files.ts"
 import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
 import { Asleep, BUFFER, type Piece, Program } from "./program.ts"
+import { chooseCore } from "./version.ts"
 
 const PIPE_BYTES = 65536
 const PIPE_BUF = 4096
@@ -35,8 +35,8 @@ const FOREIGN = 0x53
 const GIB = 2 ** 30
 /** What a program's dispatcher answers after a handler with `SA_RESTART`. */
 const RAN_AND_RESTARTS = 1 | 2
-const chosen = process.env.LAB_CORE
-const isRust = chosen === Core.RUST || chosen === Core.CHECKED
+const chosen = coreNamed(process.env.LAB_CORE)
+const isRust = chosen !== Core.TYPESCRIPT
 
 const as = <T>(h: Hand, task: Task, act: () => T): T => {
   const { proc } = h.world.seat

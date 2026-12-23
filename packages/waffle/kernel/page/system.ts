@@ -16,6 +16,7 @@ import {
   PAGE_OWNER,
   type KernelLayout,
   kernelLayout,
+  type BytesOf,
   loadCore,
   newMemory,
   wordsOf,
@@ -26,11 +27,11 @@ import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
 import { LANES, Runners } from "../lane/runners.ts"
-import type { FromLaneWorker, ToLaneWorker } from "../lane/worker.ts"
+import type { FromLaneWorker, ToLaneWorker } from "../lane/messages.ts"
 import { type KnownMemory, makeMemory, MOST_PAGES } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
 import { type Burial, Undertaker } from "./burial.ts"
-import type { DiskSetup, FromDisk } from "./disk-worker.ts"
+import type { DiskSetup, FromDisk } from "./disk-messages.ts"
 import type { HostOptions } from "../worker/options.ts"
 import { Pending, type Supplier } from "../late/pending.ts"
 import type { Compiled } from "../worker/program.ts"
@@ -41,12 +42,12 @@ import {
   type ProgramRow,
   SystemImage,
 } from "../late/system-image.ts"
-import type { ToWorker } from "../worker/worker.ts"
+import type { ToWorker } from "../worker/messages.ts"
 import { changeOrLook } from "../events/page-waits.ts"
 
 export interface SystemOptions extends Sizes {
-  /** Who answers the calls that programs make most: "typescript", "rust" or "rust-checked". Else what `LAB_CORE` said to `openLab`. */
-  readonly core?: string
+  /** Gets the modules of the core in Rust, which then answers the calls that programs make most. Without it TypeScript does. */
+  readonly core?: BytesOf
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
@@ -204,11 +205,7 @@ export class System {
       bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`),
     )
     const at = kernelLayout(options)
-    const core = await loadCore(
-      options.core ?? (globalThis as { labCore?: string }).labCore,
-      at,
-      async (path) => (await fetch(`/core/${path}`)).arrayBuffer(),
-    )
+    const core = options.core && (await loadCore(options.core, at))
     const memory = core ? wordsOf(core) : newMemory(at)
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `lab-${Math.random()}`)
     let system: System | undefined

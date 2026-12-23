@@ -18,7 +18,8 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 overflow-checks = false
-debug = false
+# So that a test can say which line a store comes from. `build-kernel.ts` leaves it out of what a page loads.
+debug = "line-tables-only"
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"

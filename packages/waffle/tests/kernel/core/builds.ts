@@ -1,0 +1,44 @@
+/**
+ * The versions of the core that a test can choose, and where `scripts/build-kernel.ts` puts those in Rust. Nothing here reads a
+ * variable or a file, because pages load it too.
+ */
+import { type CoreModules, type BytesOf, type KernelLayout, loadCore } from "../core.ts"
+import { MODULES } from "../../../kernel/core/core.ts"
+
+export const Core = {
+  TYPESCRIPT: "typescript",
+  RUST: "rust",
+  /** The same module with a call to JavaScript before every store and atomic access, see `checked.ts`. */
+  CHECKED: "rust-checked",
+  /** And before every plain load too. */
+  LOADS: "rust-loads",
+} as const
+export type Core = (typeof Core)[keyof typeof Core]
+/** Without a name it is the core that everybody gets. */
+export function coreNamed(name: string = Core.TYPESCRIPT): Core {
+  const core = Object.values(Core).find((core) => core === name)
+  if (!core) throw new Error(`no core is called ${name}`)
+  return core
+}
+type InRust = Exclude<Core, typeof Core.TYPESCRIPT>
+const FOLDERS: Readonly<Record<InRust, string>> = {
+  [Core.RUST]: "plain",
+  [Core.CHECKED]: "checked",
+  [Core.LOADS]: "loads",
+}
+/** Gets the files of one build, where `bytesOf` gets those of all. */
+export const buildOf =
+  (core: InRust, bytesOf: BytesOf): BytesOf =>
+  (file) =>
+    bytesOf(`${FOLDERS[core]}/${file}`)
+export const FILES: readonly string[] = Object.values(FOLDERS).flatMap((folder) =>
+  MODULES.map((file) => `${folder}/${file}`),
+)
+/** Undefined for TypeScript, which needs nothing. */
+export async function modulesFor(
+  core: Core,
+  bytesOf: BytesOf,
+  at: KernelLayout,
+): Promise<CoreModules | undefined> {
+  return core === Core.TYPESCRIPT ? undefined : loadCore(buildOf(core, bytesOf), at)
+}

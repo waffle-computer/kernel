@@ -3,8 +3,6 @@
 import { type Result, sh } from "../../packages/waffle/kernel/worker/driver.ts"
 import { ops, running, type ToWorker } from "../../packages/waffle/kernel/worker/worker.ts"
 import { CASES } from "../../packages/waffle/tests/kernel/cases/shell-cases.ts"
-import { tallyOf } from "../core-rust/checked.ts"
-import { firstMarks } from "../core-rust/marks.ts"
 import { delayOps } from "../isolation/delay-ops.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { arm, disarm } from "./core/checked.ts"
@@ -61,12 +59,6 @@ Object.assign(ops, {
   idleShells: (count: number) => idleShells(running().host, count),
   prompts: (line: string, count: number, restMs: number) => prompts(running().host, line, count, restMs),
   firstLine: (line: string, ahead: Ahead) => firstLine(running().host, line, ahead),
-  firstMarks: (line: string) => firstMarks(running().host, line),
-  /** With the Rust core for tests: how many of its calls needed TypeScript, and for which paths. */
-  tally: async () => {
-    const tally = tallyOf(running().host.core)
-    return tally && { calls: tally.calls, paths: Array.from(tally.paths) }
-  },
   timeline: (command: string) => timeline(running().host, command),
   abuse: () => abuse(running().host),
   interrupt: (argv: readonly string[], restMs: number) => interrupt(running().host, argv, restMs),

@@ -1,7 +1,10 @@
 /** Preview 1 and `runtime_*` numbers, and the few encoders every kernel shares. See docs/host-abi.md. */
 import { TIME_NOW } from "../../store/time.ts"
 export * from "../../core/control/errno.ts"
-export { FT_CHAR, FT_DIR, FT_FILE, FT_SYMLINK, FT_UNKNOWN } from "../../core/wasi/preview1-flags.ts"
+export { FT_CHAR, FT_DIR, FT_FILE, FT_UNKNOWN } from "../../core/wasi/preview1-flags.ts"
+
+/** Preview 1's file type `symbolic_link`. */
+export const FT_SYMLINK = 7
 
 /** `path_open_mode` oflags: Preview 1's four, then the private ones. */
 export enum Open {
@@ -128,7 +131,6 @@ const PAGE = 65536
  *    ours first, or it is copied under the lock.
  *
  * `isShared` is false when nobody else can run during a call. Only then may a path stay where it is while it is looked up.
- * A test, `once.test.ts`, makes every call on a memory that changes with each read.
  */
 export class Guest {
   memory!: WebAssembly.Memory

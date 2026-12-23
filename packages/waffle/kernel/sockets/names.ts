@@ -1,7 +1,7 @@
 /**
  * The name server of this computer: an ordinary user of port 53 on localhost, where the C library asks. It hands each
  * question to the `resolve` that the asking program's connections would leave through, and keeps the names that the
- * addresses in the answers came from. Main's relay lets a program connect to an address only with a name that has it.
+ * addresses in the answers came from. The relay lets a program connect to an address only with a name that has it.
  */
 import {
   DNS_UDP_MAX,
@@ -43,9 +43,17 @@ class NameServer implements KnownNames {
     const { outside } = this
     const { sockets } = outside
     const [datagrams, listener] = [await outside.socket(SocketType.DGRAM), await outside.socket()]
-    for (const socket of [datagrams, listener])
-      await outside.must(socket, (file) => sockets.bind(file, { ...newAddress(), port: DNS_PORT }))
-    await outside.must(listener, (file) => sockets.listen(file, MOST_STREAMS))
+    try {
+      for (const socket of [datagrams, listener])
+        await outside.must(socket, (file) =>
+          sockets.bind(file, { ...newAddress(), port: DNS_PORT }),
+        )
+      await outside.must(listener, (file) => sockets.listen(file, MOST_STREAMS))
+    } catch (error) {
+      // The next gateway tries again.
+      await Promise.all([datagrams.close(), listener.close()])
+      throw error
+    }
     void this.serveDatagrams(datagrams).catch(ignore)
     void this.serveStreams(listener).catch(ignore)
     return this

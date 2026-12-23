@@ -2,7 +2,6 @@ import { expect, setDefaultTimeout, test } from "bun:test"
 import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { installStorageBudget } from "./browser-matrix-fixture.ts"
 import { SUBPROCESS_TEST_MS } from "./subprocess-caps.ts"
 
 setDefaultTimeout(SUBPROCESS_TEST_MS)
@@ -13,7 +12,6 @@ async function discover(failure = ""): Promise<{ code: number; commands: string[
   let child: ReturnType<typeof Bun.spawn> | undefined
   try {
     await mkdir(join(root, "scripts"))
-    await installStorageBudget(root)
     await copyFile(
       join(import.meta.dir, "../scripts/test-browser.ts"),
       join(root, "scripts/test-browser.ts"),

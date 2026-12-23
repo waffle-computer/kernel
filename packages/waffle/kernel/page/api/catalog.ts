@@ -1,9 +1,6 @@
 /** Which programs there are, and where their bytes come from. */
-import type {
-  defineProgramPackage as DefineProgramPackage,
-  installPrograms as InstallPrograms,
-} from "../../../programs/index.ts"
 import type { Runtime } from "../../../runtime.ts"
+import type { DefineProgramPackage, InstallPrograms } from "../types/programs.ts"
 import { notBuilt, notBuiltLater } from "./not-built.ts"
 import type { Page } from "./page.ts"
 
@@ -30,5 +27,5 @@ export function catalogOf(page: Page): CatalogApi {
     registerAdapter: notBuilt("registerAdapter"),
   }
 }
-export const installPrograms: typeof InstallPrograms = notBuiltLater("installPrograms")
-export const defineProgramPackage: typeof DefineProgramPackage = notBuilt("defineProgramPackage")
+export const installPrograms: InstallPrograms = notBuiltLater("installPrograms")
+export const defineProgramPackage: DefineProgramPackage = notBuilt("defineProgramPackage")

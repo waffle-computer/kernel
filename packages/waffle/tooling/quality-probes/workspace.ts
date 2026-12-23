@@ -24,7 +24,6 @@ export interface ProbeWorkspace {
   /** Shipped sources where lint must reject restricted properties under each override. */
   readonly shippedSeeds: {
     readonly runtime: readonly string[]
-    readonly hostfs: readonly string[]
     readonly relay: readonly string[]
   }
   /** A nested browser directory whose `runtime.ts` must not escape checks for the root one. */
@@ -54,7 +53,6 @@ export async function createProbeWorkspace(): Promise<ProbeWorkspace> {
     kernelSeed: join(root, "vfs", "worker", `${name}.ts`),
     shippedSeeds: {
       runtime: numberedSeeds(join(root, "browser"), name),
-      hostfs: numberedSeeds(join(root, "vfs", "hostfs"), name),
       relay: numberedSeeds(join(repository, "packages", "waffle-relay", "src"), name),
     },
     nestedSeed: join(root, "browser", name),
@@ -80,19 +78,28 @@ export async function removeProbeWorkspace(workspace: ProbeWorkspace): Promise<v
   await rm(workspace.orphanWorker, { force: true })
 }
 
-/** Copies the owners map with rows added to the table under each heading. */
-export async function seededMap(
-  workspace: ProbeWorkspace,
-  rows: Record<string, string>,
-): Promise<string> {
-  const lines = (await readFile(realMap, "utf8")).split("\n")
-  for (const [heading, row] of Object.entries(rows)) {
+/** The planned change seeded rows name. Every map with seeded rows defines it. */
+export const PROBE_CHANGE = "quality-probe-change"
+
+/** Adds rows to the table under each heading, with the change they may name. */
+function addRows(lines: string[], rows: Readonly<Record<string, string>>): void {
+  const all = { ...rows, Changes: `| \`${PROBE_CHANGE}\` | Only in this seeded map. |` }
+  for (const [heading, row] of Object.entries(all)) {
     const section = lines.indexOf(`## ${heading}`)
     const separator = lines.findIndex(
       (line, index) => index > section && /^\|[\s:|-]+\|$/.test(line),
     )
     lines.splice(separator + 1, 0, row)
   }
+}
+
+/** Copies the owners map with rows added to the table under each heading. */
+export async function seededMap(
+  workspace: ProbeWorkspace,
+  rows: Readonly<Record<string, string>>,
+): Promise<string> {
+  const lines = (await readFile(realMap, "utf8")).split("\n")
+  addRows(lines, rows)
   await writeFile(workspace.ownersMap, lines.join("\n"))
   return workspace.ownersMap
 }
@@ -112,7 +119,7 @@ function replaceSectionRows(lines: string[], heading: string, replacementRows: r
  */
 export async function seededOwnershipMap(
   workspace: ProbeWorkspace,
-  rows: Record<string, string> = {},
+  rows: Readonly<Record<string, string>> = {},
   destination = workspace.ownersMap,
 ): Promise<string> {
   const { transportSeed } = workspace
@@ -127,13 +134,7 @@ export async function seededOwnershipMap(
   const lines = (await readFile(realMap, "utf8")).split("\n")
   replaceSectionRows(lines, "Operation sets", [probeRow])
   replaceSectionRows(lines, "Operation violations", [])
-  for (const [heading, row] of Object.entries(rows)) {
-    const section = lines.indexOf(`## ${heading}`)
-    const separator = lines.findIndex(
-      (line, index) => index > section && /^\|[\s:|-]+\|$/.test(line),
-    )
-    lines.splice(separator + 1, 0, row)
-  }
+  addRows(lines, rows)
   await writeFile(destination, lines.join("\n"))
   return destination
 }

@@ -1,6 +1,7 @@
 /** Who runs first when several programs of one Worker could go on. */
-import { afterAll, beforeAll, expect, spyOn, test } from "bun:test"
+import { afterAll, beforeAll, expect, spyOn } from "bun:test"
 import { boot } from "../check.ts"
+import { testPrograms } from "../program-tests.ts"
 import { computedMs } from "../computed.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { Spread } from "../../../kernel/worker/options.ts"
@@ -38,21 +39,24 @@ for (const [what, command] of [
   ["a subshell", "(clear) >o"],
   ["$(…)", "o=$(clear)"],
 ] as const) {
-  test(`${what} beside a job that computes is through before the job has its next turn`, async () => {
-    const host = await boot(undefined, {
-      spread: Spread.BUSY,
-      sliceMs: SLICE_MS,
-      lentSliceMs: LENT_SLICE_MS,
-    })
-    const [before, after, ...more] = await jobTimes(
-      host,
-      `${command}; ${ENDLESS} echo; ${command}; echo; kill $!; wait $! || :`,
-    )
-    expect(more).toEqual([])
-    expect(after).toBe(before!)
-  })
+  testPrograms(
+    `${what} beside a job that computes is through before the job has its next turn`,
+    async () => {
+      const host = await boot(undefined, {
+        spread: Spread.BUSY,
+        sliceMs: SLICE_MS,
+        lentSliceMs: LENT_SLICE_MS,
+      })
+      const [before, after, ...more] = await jobTimes(
+        host,
+        `${command}; ${ENDLESS} echo; ${command}; echo; kill $!; wait $! || :`,
+      )
+      expect(more).toEqual([])
+      expect(after).toBe(before!)
+    },
+  )
 }
-test("a job that computes has its turns although others never stop", async () => {
+testPrograms("a job that computes has its turns although others never stop", async () => {
   const host = await boot(undefined, { spread: Spread.BUSY, sliceMs: 1 })
   const [before, after] = await jobTimes(
     host,
@@ -67,7 +71,7 @@ for (const [what, loops, most] of [
   ["one loop", COMMANDS, 4],
   ["two loops", `${COMMANDS} ${COMMANDS}`, 8],
 ] as const) {
-  test(
+  testPrograms(
     `${what} of short commands in the background leaves the shell its turns`,
     async () => {
       const turns: number[] = []

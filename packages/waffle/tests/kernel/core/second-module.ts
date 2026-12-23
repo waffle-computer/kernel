@@ -2,18 +2,17 @@
  * A second module of the kernel on the same tables, `crates/kernel/checks`: it repairs what the first one and TypeScript left
  * half done, takes the lock from somebody who is gone, and writes a text. In a process: `LAB_CORE=rust-checked bun packages/waffle/tests/kernel/core/second-module.ts`.
  */
-import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { repair, STOPS, stopEverywhere } from "../../../../../lab/combined/core/stops.ts"
-import { transparent } from "../../../../../lab/core-rust/sim.ts"
-import { checkStores, saveReached, strayStores } from "../../../../../lab/core-rust/store-check.ts"
-import { chooseCore, memories } from "../../../../../lab/core-rust/version.ts"
-import { IS_RETIRED, LOCK_WAITERS, ownerWord } from "../../../../../lab/files/src/shared/layout.ts"
 import { AREA } from "../../../kernel/core/area.ts"
 import { Answer, Caller } from "../../../kernel/core/shared-numbers.ts"
 import { addressesOf, areaOf } from "../../../kernel/core/tables.ts"
-import { G, Head, P } from "../core.ts"
-import { coreFile } from "./files.ts"
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { repair, stopEverywhere, STOPS } from "../../../../../lab/combined/core/stops.ts"
+import { G, Head, IS_RETIRED, LOCK_WAITERS, ownerWord, P } from "../core.ts"
 import { broken, OTHER, stopClock, WORKER, type World } from "../world.ts"
+import { coreFile } from "./files.ts"
+import { transparent } from "./sim.ts"
+import { checkStores, saveReached, strayStores } from "./store-check.ts"
+import { chooseCore, memories } from "./version.ts"
 
 interface Checks {
   /** Repairs what the Worker `gone` left, and gives its lock back. How many words it put back, minus the number of a finished change, or `NOT_THEIRS`. */

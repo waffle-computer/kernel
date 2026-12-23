@@ -1,6 +1,5 @@
 // Rust ABI layout & live runtime round-trip check for struct termios (60 B) and struct winsize (8 B).
-// Built by tooling/test-wasi-libc.ts against Waffle's patched wasi-libc sysroot and executed by
-// tests/tty-libc.test.ts through the real runtime, broker and Workers.
+// Build it against Waffle's patched wasi-libc sysroot. No test runs it on the new kernel yet.
 use std::mem::{offset_of, size_of};
 
 #[repr(C)]

@@ -4,6 +4,9 @@
 starts a command and reads its output. [Waffle OS](https://github.com/waffle-computer/os)
 adds a workspace and shell on top of the kernel.
 
+These pages describe the release on npm. This checkout is moving to a new kernel, and
+[some of what they show isn't built there yet](status.md#this-checkout-is-between-two-kernels).
+
 ## Start here
 
 - [How Waffle works](concepts.md) explains what the page owns and what a guest can access.
@@ -61,3 +64,4 @@ adds a workspace and shell on top of the kernel.
   - [011. Store persistent workspaces in OPFS](adr/011-opfs-workspaces.md)
   - [012. Build Waffle commands in the caller's Cargo project](adr/012-cargo-waffle-cli.md)
   - [013. Workspace presence and parking](adr/013-workspace-presence-and-parking.md)
+  - [014. Rust for the kernel's core](adr/014-rust-for-the-kernel-core.md)

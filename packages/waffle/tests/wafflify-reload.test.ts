@@ -187,21 +187,6 @@ test("a missing receipt, mismatched length or digest cannot satisfy a Rust hit",
   expect([driver.calls, store.puts]).toEqual([5, 5])
 })
 
-test("VFS non-reusable revisions reread the source but still reuse only the matching digest", async () => {
-  const source = tickWasm()
-  await prime()
-  const cache = driver.cache()
-  let reads = 0
-  const read = async () => (++reads === 1 ? source : interruptLoopFixture())
-  const compile = () =>
-    cache.compileRevision("vfs", source.length, read, () => ordinary, { reusable: false })
-  await compile()
-  await compile()
-  expect(reads).toBe(2)
-  expect(cache.revisionIndexSize).toBe(0)
-  expect([store.hits, driver.calls]).toEqual([1, 2])
-})
-
 test("explicit receipts bypass storage and a bad package cannot borrow a compiled hit", async () => {
   const { receipt, body } = await prime()
   const cache = driver.cache()

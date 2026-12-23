@@ -63,7 +63,7 @@ export const programToolSources = [
   "program-symbols.ts",
 ] as const
 
-export function canonicalRepository(repository: string): boolean {
+function canonicalRepository(repository: string): boolean {
   try {
     const manifest: unknown = JSON.parse(readFileSync(join(repository, "package.json"), "utf8"))
     if (

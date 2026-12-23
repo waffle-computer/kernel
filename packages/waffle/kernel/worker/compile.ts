@@ -1,6 +1,6 @@
 /**
  * What a program needs before it can run: prepared, and compiled. A second module, which its forked processes go on in,
- * follows when it first forks. The first and the third step always give the same result, so `pack.ts` does them once, when
+ * follows when it first forks. The first and the third step always give the same result, so a build does them once, when
  * the programs are built. Only a program that somebody brings along is prepared here.
  *
  * Nobody vouches for such a program, which has the number `NONE`, whatever it says about itself.

@@ -6,12 +6,12 @@ import {
   type Files,
   Condemned,
   type Kernel,
-  type Question,
   type MountOptions,
   Volumes,
 } from "../core.ts"
 import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "./driver.ts"
 import type { KnownMemory } from "./shared-images.ts"
+import type { FromWorker, ToWorker } from "./messages.ts"
 import type { HostOptions } from "./options.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
 import { companion } from "./companion.ts"
@@ -20,27 +20,7 @@ import type { Compiled } from "./program.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { SystemImage } from "../late/system-image.ts"
 
-/** From the page. */
-export type ToWorker =
-  | { readonly setup: WorkerSetup }
-  | { readonly compiled: Compiled }
-  | { readonly shared: KnownMemory }
-  | { readonly id: number; readonly op: string; readonly args: readonly unknown[] }
-/** To the page. */
-export type FromWorker =
-  | { readonly ready: true }
-  /** It has other Web Locks than the page, so the page could not see that it lives. It does nothing. */
-  | { readonly otherLocks: true }
-  | { readonly compiled: Compiled }
-  /** A process waits for something that the page has to bring. */
-  | { readonly asked: Question }
-  | { readonly shared: KnownMemory }
-  | {
-      readonly id: number
-      readonly value?: unknown
-      readonly error?: string
-      readonly text?: string
-    }
+export type { FromWorker, ToWorker }
 
 /** How this Worker compiles. A test may put something around it before the setup comes. */
 export const own: { compile: HostOptions["compile"] } = {

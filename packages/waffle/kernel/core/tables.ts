@@ -1,7 +1,7 @@
 /** The kernel's tables in a Wasm memory, for a core that is a Wasm module. The page and the disk Worker see the same bytes. */
-import { MOST_PROCS, P, PROC_BASE } from "../../../../lab/combined/kernel/layout.ts"
-import type { KernelLayout } from "../../../../lab/combined/kernel/memory.ts"
-import { DentryField, HandleField, InodeField } from "../../../../lab/files/src/shared/layout.ts"
+import { MOST_PROCS, P, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
+import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
+import { DentryField, HandleField, InodeField } from "../core-ts/files/src/shared/layout.ts"
 import { AREA } from "./area.ts"
 
 const WORD_BYTES = 4

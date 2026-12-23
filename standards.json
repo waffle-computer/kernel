@@ -54,6 +54,11 @@
       ],
       "tools": ["codequality"]
     },
+    // The kernel's core in TypeScript: the Rust core replaces it piece by piece. Its types are checked.
+    {
+      "paths": ["packages/waffle/kernel/core-ts/**"],
+      "tools": ["oxlint", "oxfmt", "structure", "dupes"]
+    },
     // Copied third-party sources keep upstream's text, its repeated boilerplate included.
     { "paths": ["**/vendor/**"], "tools": ["dupes"] }
   ],
@@ -116,21 +121,17 @@
         ],
         "rules": { "no-restricted-properties": "off" }
       },
-      // The kernel's core stays under lab/ for now. These files are its only door.
+      // The kernel's core has two doors. The older test pages in lab/ are for the test runner only. The core in Rust and the
+      // list of its numbers know the tables that both cores share.
       {
-        "files": [
-          "packages/waffle/kernel/**/*.ts",
-          "packages/waffle/store/**/*.ts",
-          "packages/waffle/tests/kernel/**/*.ts",
-          "packages/waffle/tests/store/**/*.ts"
-        ],
+        "files": ["packages/waffle/**/*.ts"],
         "rules": {
           "no-restricted-imports": [
             "error",
             {
               "patterns": [
                 {
-                  "regex": "^(\\.\\./)+lab/",
+                  "regex": "/core-ts/|^(\\.\\./)+lab/",
                   "message": "Import the kernel's core from kernel/core.ts, and in tests from tests/kernel/core.ts."
                 }
               ]
@@ -143,11 +144,12 @@
           "packages/waffle/kernel/core.ts",
           "packages/waffle/kernel/core-install.ts",
           "packages/waffle/kernel/core/*.ts",
-          "packages/waffle/tests/kernel/core.ts"
+          "packages/waffle/tests/kernel/core.ts",
+          "packages/waffle/tooling/kernel-numbers.ts"
         ],
         "rules": { "no-restricted-imports": "off" }
       },
-      // The pages and cases of the kernel's older suites stay under lab/ until its core has moved.
+      // The kernel's test runner starts the pages and cases of the older suites, which are in lab/.
       {
         "files": ["packages/waffle/tests/kernel/{core,hosts,runner,suites}/**/*.ts"],
         "rules": { "no-restricted-imports": "off" }
@@ -158,98 +160,6 @@
           "max-depth": ["error", 3],
           "complexity": ["error", 15],
           "typescript/no-explicit-any": "error"
-        }
-      },
-      {
-        "files": ["packages/waffle/vfs/hostfs/**/*.ts"],
-        "rules": {
-          "no-restricted-imports": [
-            "error",
-            {
-              "patterns": [
-                {
-                  "group": ["fs", "fs/*", "node:fs", "node:fs/*"],
-                  "message": "Only vfs/hostfs/host-calls.ts reaches the host filesystem, through typed calls that never take a free path."
-                },
-                {
-                  "group": [
-                    "child_process",
-                    "node:child_process",
-                    "module",
-                    "node:module",
-                    "worker_threads",
-                    "node:worker_threads"
-                  ],
-                  "message": "Host directory code reaches the host only through vfs/hostfs/host-calls.ts."
-                }
-              ]
-            }
-          ],
-          "no-restricted-globals": [
-            "error",
-            {
-              "name": "name",
-              "message": "Use an explicit local name, not the browser worker/window global."
-            },
-            {
-              "name": "require",
-              "message": "Host directory code reaches the host only through vfs/hostfs/host-calls.ts."
-            },
-            {
-              "name": "Bun",
-              "message": "Host directory code reaches the host only through vfs/hostfs/host-calls.ts."
-            },
-            {
-              "name": "process",
-              "message": "Host directory code reaches the host only through vfs/hostfs/host-calls.ts."
-            }
-          ],
-          "no-restricted-properties": [
-            "error",
-            {
-              "object": "globalThis",
-              "property": "Atomics",
-              "message": "Use Atomics directly so lint can check wait calls. For blocking waits use atomicsWait or sleep (proc/intrinsics)."
-            },
-            {
-              "object": "Atomics",
-              "property": "wait",
-              "message": "Wait with atomicsWait or sleep (proc/intrinsics), so that a sleeping Worker cannot stop the page's garbage collection."
-            },
-            {
-              "object": "globalThis",
-              "property": "Bun",
-              "message": "Host directory code reaches the host only through vfs/hostfs/host-calls.ts."
-            },
-            {
-              "object": "globalThis",
-              "property": "process",
-              "message": "Host directory code reaches the host only through vfs/hostfs/host-calls.ts."
-            },
-            {
-              "object": "globalThis",
-              "property": "require",
-              "message": "Host directory code reaches the host only through vfs/hostfs/host-calls.ts."
-            },
-            // This list replaces the one above, so it repeats the entry.
-            {
-              "property": "releaseLock",
-              "message": "A stream reader's releaseLock() can freeze the page for good in WebKit (bug 326046). Read to the end or call reader.cancel(), then drop the reader."
-            }
-          ]
-        }
-      },
-      {
-        "files": ["packages/waffle/vfs/hostfs/host-calls.ts"],
-        "rules": {
-          "no-restricted-imports": "off",
-          "no-restricted-globals": [
-            "error",
-            {
-              "name": "name",
-              "message": "Use an explicit local name, not the browser worker/window global."
-            }
-          ]
         }
       }
     ]
@@ -274,11 +184,6 @@
       "packages/waffle/{index,workspaces,vite}.ts": ["exports", "types"],
       "packages/waffle/programs/index.ts": ["exports", "types"],
       "packages/waffle/preview/index.ts": ["exports", "types"],
-      "packages/waffle/adapter/{host,worker,net,node}.ts": ["exports", "types"],
-      "packages/waffle/browser/{fs,preview1,notification,process-owner}-worker.ts": [
-        "exports",
-        "types"
-      ],
       "packages/waffle/browser/display/worker-entry.ts": ["exports", "types"],
       "packages/waffle/browser/media/worker-entry.ts": ["exports", "types"],
       "packages/waffle/browser/audio/worklet.ts": ["exports", "types"],
@@ -287,25 +192,46 @@
         "exports",
         "types"
       ],
-      "packages/waffle/testing/{interrupt,interrupt-browser-runner-control,storage-browser-runner,filesystem}.ts": [
+      "packages/waffle/testing/{interrupt,interrupt-browser-runner-control}.ts": [
         "exports",
         "types"
       ],
-      // The new kernel and its file store, until the runtime starts them.
+      // The kernel and its file store: Knip does not read lab/, whose test pages use many of their exports.
       "packages/waffle/{kernel,store,tests/kernel,tests/store}/**/*.ts": [
         "exports",
         "types",
         "enumMembers"
       ],
-      // tooling/runtime-size.ts measures this aggregation as the core size entry.
-      "packages/waffle/core/index.ts": ["exports", "types"],
+      // Two pairs of numbers that are equal by definition: the owner after the last Worker is the
+      // page, and a pipe is one block long.
+      "packages/waffle/kernel/core-ts/combined/kernel/layout.ts": ["duplicates"],
+      // Windows, the graphics card and sound. No program can open them until the kernel has their
+      // imports, so nothing calls these yet. Each file is named, and goes when its caller comes.
+      // scripts/quality.test.ts has the same list.
+      "packages/waffle/browser/audio/{audio-guest,owner,prepare-audio}.ts": ["exports", "types"],
+      "packages/waffle/browser/display/{eligibility,gpu-imports,launch-retention,owner,prepare-graphics,protocol,threaded-grant}.ts": [
+        "exports",
+        "types"
+      ],
+      "packages/waffle/browser/gpu/{gpu-guest,guest}.ts": ["exports", "types"],
+      "packages/waffle/browser/media/media-guest.ts": ["exports", "types"],
+      "packages/waffle/tests/gpu-{admission,disposal,fairness,grant-quota,malformed,ownership,payload-pressure,regrant,service-failure}-browser.ts": [
+        "exports",
+        "types"
+      ],
+      "packages/waffle/tests/fixtures/gpu/desktop-arm-contract.ts": ["exports", "types"],
+      // The archive of a workspace, which waits for a way to copy files out of a volume.
+      "packages/waffle/vfs/archive/{export,format-chars,format,import,index,paged-map}.ts": [
+        "exports",
+        "types"
+      ],
+      "packages/waffle/vfs/{types,diskfs/crc32}.ts": ["exports", "types"],
+      // Memory groups, which linked programs share. No program joins one until the kernel links.
+      "packages/waffle/group/protocol.ts": ["exports", "types"],
       // Fixtures whose exports are reached by module name or served path: the routed GPU native
       // module, the split-build entry that keeps every lazy chunk, the CLI runner's aggregate
       // entry and the spawn-latency page.
-      "packages/waffle/tests/gpu-async-browser-runner.ts": ["exports"],
-      "packages/waffle/tests/fixtures/{spawn-latency,gpu/async-native,size-flows/entry}.ts": [
-        "exports"
-      ],
+      "packages/waffle/tests/fixtures/{gpu/async-native,size-flows/entry}.ts": ["exports"],
       // The kernel's test runner finds the cases of each folder and imports them by path.
       "packages/waffle/tests/programs/*/{,*.}cases.ts": ["exports"]
     },
@@ -326,94 +252,71 @@
       "packages/waffle": {
         "entry": [
           "**/*.test.ts",
-          // The simulator's suites, and the programs they build by path.
-          "tests/sim/{main,suites.sim}.ts",
-          "tests/sim/diskfs/{volume,kernel,page}-program.ts",
-          "tests/sim/diskfs/sweep/main.ts",
-          // The new kernel and its file store, until the runtime starts them.
+          // The kernel and its file store. Their Workers are started by path, and the test pages in lab/,
+          // which Knip does not read, use many of these exports.
           "{kernel,store,tests/kernel,tests/store}/**/*.ts",
-          // vite.ts builds it by path when an app inlines the program Worker.
-          "browser/worker/inline-preview1-worker.ts",
           // Browser scenario pages and their runners, Workers and pages bundled or started by path.
           "tests/*-browser{,-runner}.ts",
           // The kernel's test runner, the processes and pages that it starts, and the cases that it finds.
           "tests/kernel/run.ts",
           "tests/kernel/runner/{part,fork-copies}.ts",
-          "tests/kernel/hosts/{new,today}-page.ts",
+          "tests/kernel/hosts/new-page.ts",
           "tests/programs/*/{,*.}cases.ts",
           // Workers, pages and hosts that tests bundle or start by path. They are listed by name so
           // an orphaned fixture is still reported as unused.
           "tests/page-runner/*-page.ts",
-          "tests/page-runner/{console-control,console-first-line,consumer-control,host-storage-control}-worker.ts",
+          "tests/page-runner/{console-control,console-first-line,consumer-control}-worker.ts",
           "tests/page-runner/{storage-control,storage-page-control}-worker.ts",
-          "tests/page-runner/process-recycling-{error,fs}-control-worker.ts",
-          "tests/page-runner/{consumer-control-chunk,process-recycling-storage-control}.ts",
-          "tests/fixtures/busy-exit-{fs,guest,opfs}-worker.ts",
-          "tests/fixtures/{fast-exit,fork-exec-lane,heavy-heap,kernel-node,late-failure,link-relay,lock-attacker,memory-group,memory-hog,memory-limit-fs}-worker.ts",
-          "tests/fixtures/notification-{deadline,probed,watch}-worker.ts",
-          "tests/fixtures/{operation-observer,process-owner-exit,silent-exit-fs,startup-pool,stop-order}-worker.ts",
-          "tests/fixtures/skewed-{fs,preview1,process-owner}-worker.ts",
-          "tests/fixtures/interrupt-browser-worker.ts",
-          "tests/fixtures/operation-page.ts",
+          "tests/page-runner/process-recycling-error-control-worker.ts",
+          "tests/page-runner/consumer-control-chunk.ts",
+          "tests/fixtures/{lock-attacker,memory-hog}-worker.ts",
           "tests/fixtures/gpu/measurement-{page,worker}.ts",
-          "tests/fixtures/{preopen-node,signal-step,wasi-command}-host.ts",
-          "tests/fixtures/{diagnostic,start-failure}-public.ts",
+          "tests/fixtures/{signal-step,wasi-command}-host.ts",
           "tests/fixtures/{interrupt-dom,public-vfs}-consumer.ts",
-          "tests/storage-root-election-worker.ts",
           "tests/network-signal-control.ts",
-          "tests/network-{page,relay-page,control-page,browser-service-worker}.ts",
+          "tests/network-browser-service-worker.ts",
           // Scripts other tools run by path: the stall reporter CI preloads, its fixtures, the
-          // quality probes run in an isolated subprocess, and the VFS benchmark's page and guest.
+          // quality probes run in an isolated subprocess.
           "tooling/fixtures/*.ts",
           "tooling/test-stall/{reporter,supervisor,progress-preload}.ts",
-          "tooling/vfs-bench/{run,page,guest}.ts",
           "tooling/quality-probes/run.ts",
           "tooling/artifact-sizes.ts",
           "tooling/libc/program-sdk-smoke.ts",
           "scripts/{browser-supervisor,test-installed}.ts",
           "testing/page-runner/{framework-bootstrap-main,storage-page}.ts",
-          // Launched in a separate process: Bun, Node --expose-gc, or Node with a real kernel Worker.
-          "tests/child-diagnostic-worker.ts",
-          "tests/fixtures/{descriptor-lookups,root-return-gc,runtime-anchor-loss,stable-memory-reader}.ts",
-          "tests/fixtures/{exec,kernel-dispose,kernel-exit}-node-control.ts",
-          "tests/fixtures/{lifetime-live,group-member}-node-control.ts",
-          "tests/fixtures/lifetime-node-worker.ts",
-          "tests/fixtures/hostfs-{escapes-node,namespace-child,overlay-child}.ts",
           // The interrupt pass's differential test (crates/wafflify) runs the rewriter through it,
           // and the CLI's prepared test (crates/wafflify-cli) the prepared load path.
           "tests/fixtures/{interrupt-oracle,prepared-check}.ts",
-          // The Node host conformance run's bundle entries (tests/node-host/conformance.ts).
-          "tests/node-host/{runner,load-hooks}.ts",
-          "tests/{cpp,pthread}-conformance/runner.ts",
-          "tests/fixtures/node-worker-scope-entry.ts",
-          "tests/fixtures/{browser-cell-clone,private-authority-cases}.ts",
+          // The authority guard's test scans them as source.
+          "tests/fixtures/private-authority-{bridge,cases,examples,origin}.ts",
           "tests/fixtures/wait-async-{waiter,notifier}.ts",
           "tests/fixtures/size-flows/entry.ts",
-          "tests/fixtures/display/shm-browser-page.ts",
           "tests/fixtures/display/shm-tight-worker.ts",
-          "tests/fixtures/{grant-holder,runtime-grants,vite-grants}.ts",
+          "tests/fixtures/{grant-holder,vite-grants}.ts",
           "tests/fixtures/audio/audio-browser-page.ts",
           "tests/fixtures/audio/audio-producer-worker.ts",
           "tests/fixtures/audio/audio-wait-worker.ts",
           "tests/fixtures/media/media-browser-page.ts",
           "tests/fixtures/media/media-guest-worker.ts",
-          "tests/fixtures/gpu/{async-native,integration-guest,measurement-runtime,measurement-desktop}.ts",
-          "tests/{c-threads-packet-runner,gpu-browser-qualification,spawn-latency-benchmark}.ts",
-          "tests/endpoint-relay-benchmark.ts",
-          "tests/pipe-benchmark.ts",
-          "tests/threaded-exec-benchmark.ts",
-          "tests/installer-symlinks-metadata-types.ts",
+          "tests/fixtures/gpu/async-native.ts",
+          "tests/gpu-browser-qualification.ts",
+          // The program's half of windows, the graphics card and sound, until the kernel loads it.
+          "browser/audio/{audio-guest,prepare-audio}.ts",
+          "browser/display/{gpu-imports,prepare-graphics}.ts",
+          "browser/gpu/gpu-guest.ts",
+          "browser/media/media-guest.ts",
+          // The archive of a workspace, until files can be copied out of a volume.
+          "vfs/archive/index.ts",
+          "tests/fixtures/gpu/integration-service-worker.ts",
           // Page-runner control scripts bundled by path, and fixtures run in their own process.
           "tests/page-runner/{asset-hold-controls,console-controls,key-press-controls-native}.ts",
           "tests/page-runner/browser-controls-{runner,suite,process-fixture,stall-timeout-fixture}.ts",
           "tests/page-runner/{aggregate-error,reporter-intrinsics}-fixture.ts",
-          "tests/page-runner/command-fixtures.ts",
-          "tests/page-runner/guest-watch-{command,control-phases,stalled-helper}.ts",
           "tests/page-runner/framework-controls/installed.ts"
         ],
         "project": [
           "*.ts",
-          "{adapter,browser,core,vfs,group,proc,interrupt,kernel,preview,runtime,scripts,store,tooling,tests,testing}/**/*.{ts,js}"
+          "{browser,core,vfs,group,proc,interrupt,kernel,preview,scripts,store,tooling,tests,testing}/**/*.{ts,js}"
         ]
       }
     }

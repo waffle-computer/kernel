@@ -1,19 +1,19 @@
 /**
- * The rules of TABLES.md that no other check covers. Each line it answers begins with the rule's number there. Together with
+ * Rules of the shared tables that no other check covers. Each line it answers begins with the rule's number. Together with
  * `Kernel.audit`, `auditFiles` and the store's `check` this is all we know that must hold.
  */
-import { auditFiles } from "../combined/audit.ts"
-import type { Files } from "../combined/files.ts"
-import type { Kernel } from "../combined/kernel/kernel.ts"
+import { auditFiles } from "../../packages/waffle/kernel/core-ts/combined/audit.ts"
+import type { Files } from "../../packages/waffle/kernel/core-ts/combined/files.ts"
+import type { Kernel } from "../../packages/waffle/kernel/core-ts/combined/kernel/kernel.ts"
 import {
   Access, BLOCK_BASE, BLOCK_BYTES, F, FD_CLOEXEC, FD_FILE, FD_PREOPEN, FILE_ACCESS, FILE_BASE, FILE_PATH_ONLY, FileKind, FIRST_PID, G, I, isStored, Job, LAST_PID, LEAVING, MAX_FDS, MAX_FILES,
   MAX_SIGNAL, MAX_TERMINALS, MAX_WORKERS, NONE, P, PIPE_BASE, PROC_BASE, ProcState, Signal, SMALL_PIPE_BYTES, T, TERMINAL_BASE, W, WORKER_BASE, WorkerState,
-} from "../combined/kernel/layout.ts"
+} from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import { check } from "../files/src/shared/check.ts"
 import {
   BUCKET_NAMES, DentryField as D, DIRECT_PAGES, HandleField as H, Head, InodeField as N, LoadField, LoadState, LONGEST_NAME, LONGEST_PATH, MapPage, NAME_LENGTH, PAGE, PAGE_WORDS, PageField as Q, UNDO_PAIRS,
-} from "../files/src/shared/layout.ts"
-import { FileType, LockKind, OpenFlag } from "../files/src/store.ts"
+} from "../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
+import { FileType, LockKind, OpenFlag } from "../../packages/waffle/kernel/core-ts/files/src/store.ts"
 
 /** What the page map of an inode can hold. */
 export const LARGEST_FILE = (DIRECT_PAGES + PAGE_WORDS + PAGE_WORDS * PAGE_WORDS) * PAGE

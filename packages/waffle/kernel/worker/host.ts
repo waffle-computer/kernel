@@ -16,8 +16,9 @@ import {
   Time,
   CombinedCalls,
   type Lifecycle,
-  coreOf,
-  type RustCore,
+  type Around,
+  type CoreModules,
+  RustCore,
   type Files,
   Condemned,
   type JobRequest,
@@ -100,6 +101,7 @@ const MANY_LOOKS = 100
 /** What another Worker must have to go on with a process of `program` that this one has captured. */
 export const resumeJob = ({ companions }: Program): Job =>
   companions.length > 1 ? Job.ResumeWhole : Job.Resume
+const usualCore = (modules: CoreModules, around: Around): RustCore => new RustCore(modules, around)
 const mapOf = (program: Program): ForkMap => (program.forkMap ??= new ForkMap(program.module!))
 
 /** A program that is read from the file which its process has open for that. */
@@ -151,7 +153,8 @@ export abstract class Host implements Lifecycle {
     this.meteredCalls = options.meteredCalls ?? 256
     this.spread = options.spread ?? Spread.BUSY
     this.budget = new MemoryBudget(kernel, options.memory)
-    this.core = options.core && coreOf(options.core, kernel)
+    const { core, coreOf = usualCore } = options
+    this.core = core && coreOf(core, kernel)
     kernel.core = this.core
     this.slots = new Slots(
       options.kept,
@@ -266,7 +269,7 @@ export abstract class Host implements Lifecycle {
     if (program === NONE) throw new Error(`no program ${path}: ${errno}`)
     return this.programFor(this.image.entries[program]!.name)
   }
-  /** The program of the image that this file is, also when main's kernel has brought its contents into the volume. */
+  /** The program of the image that this file is, also when its contents were brought into the volume. */
   private async programOfFile(path: string, { type, aux, source, size }: Stat): Promise<number> {
     if (type !== FileType.FILE) return NONE
     return aux !== 0

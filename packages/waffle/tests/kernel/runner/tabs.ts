@@ -1,5 +1,6 @@
 /** Several tabs of one browser that share a workspace, and what a case does with them. */
 import type { Page } from "playwright"
+import { navigateTestPage } from "../../../testing/browser-navigation.ts"
 import { Engine, isPlaywright, type PlaywrightEngine } from "./names.ts"
 import { processesOf } from "./folder.ts"
 import { TestPage } from "./page.ts"
@@ -69,7 +70,7 @@ export class Tabs {
   /** Any page of the site. */
   async visit(path = ""): Promise<Page> {
     const page = await this.context.newPage()
-    await page.goto(this.url + path)
+    await navigateTestPage(page, this.url + path)
     return page
   }
   ready = (page: Page): Promise<void> => this.tab.whenReady(page)

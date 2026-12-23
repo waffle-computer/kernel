@@ -4,12 +4,13 @@
  * `bun packages/waffle/tests/kernel/core/two-builds.ts BEFORE AFTER [ROUNDS]`
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
-import { chooseCore } from "../../../../../lab/core-rust/version.ts"
 import { Signal, WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
-import { Core, type RustCore } from "../../../kernel/core/core.ts"
+import type { RustCore } from "../../../kernel/core/core.ts"
 import type { BytesOf } from "../../../kernel/core/load.ts"
 import { makeWorld, stopClock } from "../world.ts"
+import { Core } from "./builds.ts"
 import { BUFFER, Program } from "./program.ts"
+import { chooseCore } from "./version.ts"
 
 const KIB = 1024
 const FILE_BYTES = 256 * KIB

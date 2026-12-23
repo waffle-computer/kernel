@@ -6,9 +6,8 @@ import {
   fetchPinnedCatalog,
   fetchVerifiedArtifact,
   SMOKE_RELEASE,
-} from "../../../../../tools/program-release-smoke.ts"
+} from "../../../../../tools/program-release.ts"
 import { MANIFEST, PYTHON, RECEIPTS } from "../hosts/programs.ts"
-import { type Plan, planned } from "./plan.ts"
 
 export const PACKAGE = resolve(import.meta.dir, "../../..")
 export const REPOSITORY = resolve(PACKAGE, "../..")
@@ -17,7 +16,7 @@ export const LAB = join(REPOSITORY, "lab")
 export const FORK_LISTS = join(PACKAGE, "tests/kernel/worker/fork-lists")
 export const PROGRAM_CASES = join(PACKAGE, "tests/programs")
 /** Kept between runs, and never in the repository. */
-const BUILT = join(REPOSITORY, ".build")
+export const BUILT = join(REPOSITORY, ".build")
 const DOWNLOADS = 8
 
 /** The released programs, which are downloaded once for a checkout. `WAFFLE_TEST_PROGRAMS` names others. */
@@ -76,12 +75,12 @@ async function download(folder: string): Promise<void> {
   await rename(early, folder)
 }
 
-/** A source file of another project, at one commit. */
+/** A file of another project, at one commit. */
 export interface Remote {
   readonly url: string
   readonly sha256: string
 }
-/** Downloaded once for a checkout. */
+/** Downloaded once for a checkout, and kept only if it is the right one. */
 export async function fetchedSource({ url, sha256 }: Remote): Promise<string> {
   const path = join(BUILT, "test-sources", `${sha256.slice(0, 12)}-${basename(url)}`)
   if (existsSync(path)) return path
@@ -89,33 +88,21 @@ export async function fetchedSource({ url, sha256 }: Remote): Promise<string> {
   if (!response.ok) throw new Error(`GET ${url}: ${response.status}`)
   const bytes = await response.bytes()
   const got = new Bun.CryptoHasher("sha256").update(bytes).digest("hex")
-  if (got !== sha256) throw new Error(`${url} has changed: its sha256 is ${got}`)
+  if (got !== sha256) throw new Error(`${url} should have the sha256 ${sha256}, but it has ${got}`)
   const early = `${path}.${process.pid}`
   await Bun.write(early, bytes)
   await rename(early, path)
   return path
 }
 
-/** The files of a repository on GitHub at one commit, downloaded once for a checkout. */
-export async function fetchedArchive(repository: string, commit: string): Promise<string> {
-  const folder = join(BUILT, "test-sources", `${basename(repository)}-${commit.slice(0, 12)}`)
+/** The files in an archive, without the one folder that they are all in. */
+export async function fetchedArchive(archive: Remote): Promise<string> {
+  const packed = await fetchedSource(archive)
+  const folder = `${packed}.files`
   if (existsSync(folder)) return folder
-  const url = `https://github.com/${repository}/archive/${commit}.tar.gz`
-  const response = await fetch(url)
-  if (!response.ok) throw new Error(`GET ${url}: ${response.status}`)
   const early = `${folder}.${process.pid}`
   await mkdir(early, { recursive: true })
-  await Bun.write(`${early}.tar.gz`, await response.bytes())
-  await Bun.$`tar -xzf ${early}.tar.gz --strip-components=1 -C ${early}`.quiet()
-  await rm(`${early}.tar.gz`)
+  await Bun.$`tar -xzf ${packed} --strip-components=1 -C ${early}`.quiet()
   await rename(early, folder)
   return folder
-}
-
-/** Finds a file of a program: one that only this suite has, one made for the tests, or a released one. */
-export async function programFile({ folder, suite }: Plan, name: string): Promise<string> {
-  const own = join(planned.lists(folder, suite), name)
-  if (name === MANIFEST || name === RECEIPTS || existsSync(own)) return own
-  const made = join(planned.programs(folder), name)
-  return existsSync(made) ? made : join(await releasedPrograms(), name)
 }

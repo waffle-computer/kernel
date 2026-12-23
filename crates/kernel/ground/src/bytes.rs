@@ -107,21 +107,30 @@ impl Bytes {
     pub fn put_word(&self, to: u32, value: u32) {
         // SAFETY: the four bytes are inside, in cells, and the store needs no alignment.
         unsafe {
-            unaligned_volatile_store(self.inside(to, size_of::<u32>() as u32).cast::<u32>(), value)
+            unaligned_volatile_store(
+                self.inside(to, size_of::<u32>() as u32).cast::<u32>(),
+                value,
+            )
         }
     }
     #[inline(always)]
     pub fn put_long(&self, to: u32, value: u64) {
         // SAFETY: the eight bytes are inside, in cells, and the store needs no alignment.
         unsafe {
-            unaligned_volatile_store(self.inside(to, size_of::<u64>() as u32).cast::<u64>(), value)
+            unaligned_volatile_store(
+                self.inside(to, size_of::<u64>() as u32).cast::<u64>(),
+                value,
+            )
         }
     }
     #[inline(always)]
     pub fn put_vector(&self, to: u32, value: v128) {
         // SAFETY: as in `put_long`, with sixteen bytes.
         unsafe {
-            unaligned_volatile_store(self.inside(to, size_of::<v128>() as u32).cast::<v128>(), value)
+            unaligned_volatile_store(
+                self.inside(to, size_of::<v128>() as u32).cast::<v128>(),
+                value,
+            )
         }
     }
     /// Copies all of `from` to the start of this one. Not moved past any other access, as a copy that the compiler sees could be.

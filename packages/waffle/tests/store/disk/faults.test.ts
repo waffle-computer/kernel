@@ -50,31 +50,43 @@ function random(seed: number): (below: number) => number {
   }
 }
 
+/** What the power leaves behind for each seed when it goes at the first flush of a mount that builds on such a commit. */
+function cutsAfterKill(seeds: readonly number[]): MemoryFile[] {
+  const file = new MemoryFile()
+  const first = volume(file)
+  put(first.store, "/a", 1)
+  expect(first.store.sync()).toBe(0)
+  put(first.store, "/a", 2)
+  // The Worker is gone just before this flush. The operating system still has what was written.
+  file.flush = () => {
+    throw new Error("killed")
+  }
+  first.store.sync()
+  file.flush = MemoryFile.prototype.flush
+  const second = volume(file)
+  expect(valueOf(second.store, "/a")).toBe(2)
+  put(second.store, "/b", 3)
+  let cuts: MemoryFile[] | undefined
+  file.flush = () => {
+    cuts ??= seeds.map((seed) => {
+      const r = random(seed)
+      return file.crashed(() => r(2) === 0, seed % 2 === 0)
+    })
+  }
+  second.store.sync()
+  return cuts!
+}
+
 test("a commit that a killed Worker had written but not flushed is safe before the next mount builds on it", () => {
   const seen = new Set<string>()
-  for (let seed = 1; seed <= 300; seed++) {
-    const r = random(seed)
-    const file = new MemoryFile()
-    const first = volume(file)
-    put(first.store, "/a", 1)
-    expect(first.store.sync()).toBe(0)
-    put(first.store, "/a", 2)
-    // The Worker is gone just before this flush. The operating system still has what was written.
-    file.flush = () => {
-      throw new Error("killed")
+  // Until the power goes, no seed changes anything. Only the marks of the owners are others each time.
+  for (let from = 1; from <= 300; from += 30) {
+    const cuts = cutsAfterKill(Array.from({ length: 30 }, (_, i) => from + i))
+    expect(cuts.length).toBe(30)
+    for (const cut of cuts) {
+      const { store } = volume(cut)
+      seen.add(`${valueOf(store, "/a")} ${valueOf(store, "/b")}`)
     }
-    first.store.sync()
-    file.flush = MemoryFile.prototype.flush
-    const second = volume(file)
-    expect(valueOf(second.store, "/a")).toBe(2)
-    put(second.store, "/b", 3)
-    let after: MemoryFile | undefined
-    file.flush = () => {
-      after ??= file.crashed(() => r(2) === 0, seed % 2 === 0)
-    }
-    second.store.sync()
-    const { store } = volume(after!)
-    seen.add(`${valueOf(store, "/a")} ${valueOf(store, "/b")}`)
   }
   for (const state of seen) expect(["1 none", "2 none", "2 3"]).toContain(state)
 })
@@ -199,27 +211,29 @@ test("a volume of a version that is not known is refused, and not called damaged
   expect(trouble).toBe(Trouble.UNKNOWN_VERSION)
 })
 
-test("each owner that writes leaves its mark, and one that only reads does not", () => {
+test("each owner that writes or syncs leaves its mark once, and one that only reads does not", () => {
   const file = new MemoryFile()
   const markOf = (): string => String(readRoot(file)!.subarray(R.OWNER, R.OWNER + 2))
-  put(volume(file).store, "/a", 1)
-  const marks = new Set<string>()
-  for (let i = 0; i < 5; i++) {
+  const first = volume(file).store
+  put(first, "/a", 1)
+  expect(first.sync()).toBe(0)
+  const marks = new Set([markOf()])
+  for (let i = 0; i < 6; i++) {
     const { store, disk } = volume(file)
-    if (i === 0) put(store, "/a", 1)
-    expect(store.sync()).toBe(0)
-    marks.add(markOf())
+    disk.save()
     while (disk.step());
     valueOf(store, "/a")
-    expect(store.sync()).toBe(0)
+    disk.save()
     expect(marks.has(markOf())).toBe(true)
-    if (i < 2) continue
-    put(store, "/a", i)
+    if (i % 3 === 0) continue
+    if (i % 3 === 1) put(store, "/a", i)
     expect(store.sync()).toBe(0)
     expect(marks.has(markOf())).toBe(false)
     marks.add(markOf())
+    expect(store.sync()).toBe(0)
+    expect(marks.has(markOf())).toBe(true)
   }
-  expect(marks.size).toBe(4)
+  expect(marks.size).toBe(5)
 })
 
 test("a file of something else is refused and left alone", () => {
