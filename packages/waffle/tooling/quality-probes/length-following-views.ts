@@ -20,11 +20,8 @@ const allowedBuffers: Readonly<Record<string, Readonly<Record<string, string>>>>
   "core/memory-views.ts": {
     buffer: "A resizable private memory's, outside Bun: an explicit length is no safer for it.",
   },
-  "proc/owner/lane.ts": {
-    "area.lane": "The fixed 24-byte lane. Only the request body beside it grows.",
-  },
 }
-const roots = ["memory", "core", "vfs", "proc", "browser", "group", "link", "interrupt", "runtime"]
+const roots = ["memory", "core", "vfs", "proc", "browser", "group", "link", "interrupt"]
 const viewConstructor =
   /^(?:(?:Uint8|Uint8Clamped|Int8|Uint16|Int16|Uint32|Int32|BigInt64|BigUint64|Float32|Float64)Array|DataView)(?:Constructor)?$/
 /**

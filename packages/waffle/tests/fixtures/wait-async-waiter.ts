@@ -1,6 +1,6 @@
 import { atomicsWaitAsync, atomicsWaitAsyncFor } from "../../proc/intrinsics.ts"
 
-export interface WaitAsyncWaiterRequest {
+interface WaitAsyncWaiterRequest {
   readonly word: SharedArrayBuffer
   readonly progress: SharedArrayBuffer
   readonly mode: "native" | "settled"

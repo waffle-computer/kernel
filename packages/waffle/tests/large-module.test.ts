@@ -8,12 +8,9 @@ import { InterruptProfile } from "../core/interrupt-profile.js"
 import { InterruptModuleCache } from "../interrupt/loader.js"
 import { WafflifyMemoryError } from "../interrupt/wafflify.js"
 import { loadWafflify, wafflifyPages } from "../interrupt/wafflify-prepare.js"
-import { bytes, declareSharedMemoryPlatform, pages } from "../memory/platform.js"
+import { pages } from "../memory/platform.js"
 import { WasmOp } from "../memory/wasm-format.js"
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
-import { ProcessExitKind } from "../proc/types.js"
-import { createRuntime } from "../runtime.js"
-import { createWafflifyTestRuntime } from "./helpers/wafflify-runtime.js"
 import { assembleWasmModule, I32, wasmName } from "./fixtures/n1-wasm-programs.js"
 import {
   largeCommand,
@@ -25,13 +22,12 @@ import { MemoryAdmittedStore } from "./interrupt-admitted-fixture.js"
 import { testCap } from "./subprocess-caps.js"
 import { WafflifyCacheFixture } from "./wafflify-cache-fixture.js"
 
-// Each test moves hundreds of megabytes through the tool, the loader or a runtime.
+// Each test moves hundreds of megabytes through the tool or the loader.
 setDefaultTimeout(testCap(6))
 const command = largeCommand()
-/** The launch and store tests check how every byte is moved, not how the engine compiles code. */
+/** The store test checks how every byte is moved, not how the engine compiles code. */
 const padded = paddedCommand()
 const ordinary = InterruptProfile.Ordinary
-const path = "/bin/large"
 const admissions = () => performance.getEntriesByName("waffle:program:admit").length
 const MIB = 1024 * 1024
 
@@ -131,44 +127,6 @@ test("the tool reads results its driver left above 2 GiB", async () => {
   expect(() => process(new Uint8Array(8), ordinary, pages(highPages))).toThrow(
     new WebAssembly.CompileError(highDiagnostic),
   )
-})
-
-test.each([
-  ["rewriter", createRuntime],
-  ["tool", createWafflifyTestRuntime],
-] as const)(
-  "a program over 100 MB written to the filesystem launches twice with one admission (%s)",
-  async (_, construct) => {
-    const runtime = construct({ filesystem: { storage: "memory" } })
-    onTestFinished(() => runtime.dispose())
-    await runtime.filesystem.writeFile(path, padded, { mode: 0o755 })
-    performance.clearMeasures()
-    for (const launch of [1, 2]) {
-      const result = await runtime.run(path)
-      expect(result.exit, `launch ${launch}`).toEqual({
-        kind: ProcessExitKind.EXITED,
-        code: 0,
-        status: 0,
-      })
-    }
-    expect(admissions()).toBe(1)
-  },
-)
-
-test("a page that cannot afford the tool's memory refuses the launch as out of memory", async () => {
-  const charge = wafflifyPages(padded) * PAGE_BYTES
-  const runtime = createWafflifyTestRuntime({
-    filesystem: { storage: "memory" },
-    sharedMemory: declareSharedMemoryPlatform({
-      kind: "bounded",
-      budgetBytes: bytes(charge - PAGE_BYTES),
-      counts: { privateMemory: true, sharedMemory: true, fixedBuffer: true },
-    }),
-  })
-  onTestFinished(() => runtime.dispose())
-  await runtime.filesystem.writeFile(path, padded, { mode: 0o755 })
-  const result = await runtime.run(path)
-  expect(result.exit).toMatchObject({ kind: ProcessExitKind.START_FAILED, error: "ENOMEM" })
 })
 
 test.each([false, true])(

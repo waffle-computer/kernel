@@ -42,7 +42,7 @@ import {
   LockStyle,
   VfsLockManager,
 } from "../packages/waffle/vfs/locks.ts"
-import type { LockRequest } from "../packages/waffle/vfs/types.ts"
+import type { LockRequest } from "../packages/waffle/kernel/page/types/rooted.ts"
 
 /** The Preview 1 calls the stock lock imports describe, close and renumber a descriptor with. */
 export interface StockLockPreview1 {

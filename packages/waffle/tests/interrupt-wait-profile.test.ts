@@ -15,7 +15,7 @@ import { MemoryCacheStorage } from "./interrupt-cache-storage-fixture.js"
 import { interruptLoopFixture } from "./fixtures/interrupt-browser-loops.js"
 import { interruptWaitFixture } from "./fixtures/interrupt-wait-wasm.js"
 import { fatalInterrupt, terminalInterrupt } from "../interrupt/check.js"
-import { claimOutcome, outcomeWord } from "../proc/outcome.js"
+import { claimOutcome, outcomeWord } from "./fixtures/plain-outcome.js"
 
 const names = (module: WebAssembly.Module) =>
   WebAssembly.Module.imports(module)

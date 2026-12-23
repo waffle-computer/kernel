@@ -200,13 +200,13 @@ test("hasPositionalArg matches Bun 1.4.4 required-value, alias, clustered, and o
   expect(hasPositionalArg(["--trace-event-file-pattern", "trace.json"])).toBe(false)
   expect(hasPositionalArg(["--"])).toBe(false)
 
-  expect(hasPositionalArg(["./tests/command-input.test.ts"])).toBe(true)
-  expect(hasPositionalArg(["-t", "foo", "./tests/command-input.test.ts"])).toBe(true)
+  expect(hasPositionalArg(["./tests/sleep.test.ts"])).toBe(true)
+  expect(hasPositionalArg(["-t", "foo", "./tests/sleep.test.ts"])).toBe(true)
   expect(hasPositionalArg(["--grep", "foo", "./tooling/outside.test.ts"])).toBe(true)
   expect(hasPositionalArg(["--config", "./tooling/outside.test.ts"])).toBe(true)
   expect(hasPositionalArg(["-c", "./tooling/outside.test.ts"])).toBe(true)
   expect(hasPositionalArg(["-ct", "./tooling/outside.test.ts"])).toBe(true)
-  expect(hasPositionalArg(["--parallel", "./tests/command-input.test.ts"])).toBe(true)
+  expect(hasPositionalArg(["--parallel", "./tests/sleep.test.ts"])).toBe(true)
   expect(hasPositionalArg(["--bail", "1"])).toBe(true)
   expect(hasPositionalArg(["--changed", "origin/main"])).toBe(true)
   expect(hasPositionalArg(["--", "-t"])).toBe(true)
@@ -250,13 +250,13 @@ test("buildUnitTestArgs applies parallel + timings only on zero-arg invocations 
     bunArgs: ["test", "--config", "./tooling/outside.test.ts"],
   })
   expect(
-    buildUnitTestArgs(["./tests/command-input.test.ts", "--timeout", "10000"], {
+    buildUnitTestArgs(["./tests/sleep.test.ts", "--timeout", "10000"], {
       packageRoot: root,
       cores: 28,
       env: {},
     }),
   ).toEqual({
-    bunArgs: ["test", "./tests/command-input.test.ts", "--timeout", "10000"],
+    bunArgs: ["test", "./tests/sleep.test.ts", "--timeout", "10000"],
   })
 })
 
