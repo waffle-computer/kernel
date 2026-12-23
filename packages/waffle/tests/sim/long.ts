@@ -8,12 +8,17 @@ const USAGE = `Usage: bun run sim:long [options]
 
   --seed SEED       the first seed (default: from the hash of the commit)
   --jobs N          share every part between N processes (default 4)
-  --only NAME,…     only the parts with these words in their names
+  --only NAME,…     only these parts, or all that have such a word in their names
   --seconds S       go to the next part after S seconds (default: when it is done)
   --list            print the names of all parts
   --out DIR         where the traces of failures go`
 
 const parts: readonly Part[] = diskParts
+/** A whole name is that part alone. */
+function partsFor(word: string): readonly Part[] {
+  const named = parts.filter(({ name }) => name === word)
+  return named.length > 0 ? named : parts.filter(({ name }) => name.includes(word))
+}
 
 /** As many digits of a hash as fit into a seed, with room to count on. */
 const SEED_DIGITS = 15
@@ -40,8 +45,8 @@ async function main(): Promise<boolean> {
       help: { type: "boolean", default: false },
     },
   })
-  const words = values.only.split(",")
-  const chosen = parts.filter(({ name }) => words.some((word) => name.includes(word)))
+  const wanted = values.only.split(",").flatMap(partsFor)
+  const chosen = parts.filter((part) => wanted.includes(part))
   if (values.help) console.log(USAGE)
   else if (values.list) console.log(chosen.map(({ name }) => name).join("\n"))
   if (values.help || values.list) return true
