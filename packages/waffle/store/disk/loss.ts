@@ -49,9 +49,10 @@ export function lossIn(file: DiskFile, id: LogId, root: Int32Array): Loss | unde
   }
 }
 
-/** Make the root record tell of this loss, or of none. */
+/** Make the root record tell of this loss, or of none. Which commits no mount may count stays in it for good. */
 export function writeLoss(root: Int32Array, loss: Loss | undefined): void {
-  root.fill(0, R.LOST_BLOCK, R.LOST_SINCE + TIME_WORDS)
+  root[R.LOST_BLOCK] = 0
+  root.fill(0, R.LOST_SINCE, R.LOST_SINCE + TIME_WORDS)
   if (!loss) return
   root.set(
     [loss.place.segment * SEGMENT_BLOCKS + loss.place.at / PAGE, loss.place.group, loss.seen],
