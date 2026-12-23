@@ -47,12 +47,12 @@ function endless(): { stdin: ReadableStream<Uint8Array>; cancels: () => number }
 
 // Before the program begins
 
-const never = (): Promise<never> => new Promise(() => {})
 test.each([
   ["kill", {}],
   ["deadline", { deadlineMs: 5 }],
 ])("a %s is answered although the system never starts", async (stopRequested, options) => {
-  const runtime = createRuntime({}, never)
+  const start = Promise.withResolvers<never>()
+  const runtime = createRuntime({}, () => start.promise)
   const { stdin, cancels } = endless()
   const command = runtime.spawn("/bin/true", [], { ...options, stdin } as SpawnCommandOptions)
   if (stopRequested === "kill") void command.kill()
@@ -65,6 +65,8 @@ test.each([
   } as never)
   expect(cancels()).toBe(1)
   expect(stdin.locked).toBe(true)
+  start.reject(new Error("no system"))
+  await runtime.dispose()
 })
 test("the first request to stop is the one that counts", async () => {
   const { runtime } = make()
