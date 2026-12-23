@@ -229,6 +229,41 @@ test("nothing is refused for lack of room while blocks are held back", () => {
   allRight({ store, disk })
 })
 
+test("a tree that is finished after the disk was found full makes room for whoever asks next", () => {
+  const file = new MemoryFile()
+  file.limit = 24 * SEGMENT
+  const { store, disk } = volume(file)
+  disk.checkpointAt = Infinity
+  // The log gets longer than the file that is refused later.
+  while (disk.log.segments.length < 4) save(store, "/a", 1)
+  let made = 0
+  while (put(store, `/f${made}`, 2, MIB) === 0) made++
+  expect(put(store, `/f${made}`, 2, MIB)).toBe(-Errno.NOSPC)
+  disk.checkpointAt = 1
+  while (disk.step());
+  expect(put(store, `/f${made}`, 2, MIB)).toBe(0)
+  expect(store.sync()).toBe(0)
+  allRight({ store, disk })
+})
+
+test("a write that the disk refuses is tried again when only the tree before this one waits to be free", () => {
+  const file = new MemoryFile()
+  const { store, disk } = volume(file)
+  save(store, "/a", 1)
+  disk.checkpointAt = 1
+  while (disk.step());
+  const { checkpoints } = disk
+  expect(checkpoints).toBeGreaterThan(0)
+  expect(disk.volume.held.count).toBe(0)
+  let refusals = 0
+  file.write = (from, options) => {
+    if (refusals++ === 0) throw new DOMException("no more room", "QuotaExceededError")
+    return MemoryFile.prototype.write.call(file, from, options)
+  }
+  save(store, "/b", 2)
+  expect(look(volume(file).store, "/b")).toBe(2)
+})
+
 test("a volume that was full and is opened again has the room of what was deleted last", () => {
   const { store, file } = full(24)
   for (let i = 0; i < ENOUGH; i++) store.unlink(ROOT_INO, `/f${i}`)

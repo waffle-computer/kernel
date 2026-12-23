@@ -91,9 +91,12 @@ export class Trees {
   /**
    * After every flush. Both root records can be younger than the last few flushes, as in a new volume. If the tree and the
    * record that does not lead to it were missing, nothing could be opened. Some more flushes, and one of the two is old enough.
+   * True when a new tree has its name, so that the one before it only waits to be free.
    */
-  flushed(loss: Loss | undefined): void {
-    if (this.next && this.isWritten && this.volume.root.isReady) this.name(this.next, loss)
+  flushed(loss: Loss | undefined): boolean {
+    if (!this.next || !this.isWritten || !this.volume.root.isReady) return false
+    this.name(this.next, loss)
+    return true
   }
   /** It is on disk. From now on the root record leads to it, and a mount reads the log from where it began. */
   private name(tree: Checkpoint, loss: Loss | undefined): void {
