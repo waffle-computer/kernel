@@ -11,10 +11,12 @@ import {
 } from "../../kernel/core.ts"
 import type { SharedDisk } from "../../../store/disk/disk.ts"
 import { HandleLost } from "../../../store/disk/disk-file.ts"
+import { APART } from "../../../store/disk/flushes.ts"
 import { firstRoot, leadsToSame, R, readRoots, Root } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { openVolume } from "../../../store/disk/volume.ts"
 import { MemoryFile } from "../memory-file.ts"
+import { Recorder } from "../recorder.ts"
 
 /**
  * An owner writes its first root records over the newest one. A disk without room may take a part of such a write only,
@@ -191,6 +193,31 @@ test("a new volume opens when its very first record was cut after any byte, and 
     const before = damaged.bytesAt(0, damaged.getSize())
     expect(() => volume(damaged)).toThrow()
     expect(damaged.bytesAt(0, damaged.getSize())).toEqual(before)
+  }
+})
+
+test("the second tab of a volume can tear the newest record without harm, also when the flush with the very first one is missing", () => {
+  const file = new Recorder()
+  const { store } = volume(file)
+  put(store, "/a", 1)
+  expect(store.sync()).toBe(0)
+  const commit = file.steps.length - 2
+  file.write = (from, options) => {
+    const old = file.bytesAt(options.at, from.length)
+    const isNew = options.at < PLACES && from.some((byte, i) => byte !== old[i])
+    const taken = isNew ? from.subarray(0, ROOT_BYTES / 2) : from
+    Recorder.prototype.write.call(file, taken, options)
+    if (isNew) throw new DOMException("no more room", "QuotaExceededError")
+    return from.length
+  }
+  const second = volume(file)
+  put(second.store, "/b", 2)
+  expect(second.store.sync()).toBe(-Errno.NOSPC)
+  for (let end = commit + 1; end < file.steps.length; end++) {
+    for (let missing = Math.max(0, end - APART); missing <= end; missing++) {
+      const left = volume(file.after((step) => step <= end && step !== missing))
+      if (missing !== commit) expect([end, missing, valueOf(left.store, "/a")]).toEqual([end, missing, 1])
+    }
   }
 })
 
