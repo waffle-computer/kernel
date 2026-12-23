@@ -51,8 +51,9 @@ static void table(char **args) {
   close(ALIAS);
   tell(to_child[1], 'c');
   expect(to_parent[0], 'd');
+  const char *end = end_of(child);
   printf("the child closed %d, parent: %s, reads %c\n", FILE_FD, answer(fcntl(FILE_FD, F_GETFD)), hear(FILE_FD));
-  puts(end_of(child));
+  puts(end);
 }
 static void list(char **args) {
   (void)args;

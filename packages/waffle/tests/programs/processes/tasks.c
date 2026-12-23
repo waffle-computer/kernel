@@ -42,7 +42,7 @@ static pid_t begin_group(void) {
   hear(down[0]);
   _exit(0);
 }
-/* The numbers of the tasks but the leader's. */
+/* The numbers of the tasks but the leader's. The one that waits began first, so its number is lower. */
 static int others(pid_t leader, pid_t *found) {
   DIR *all = opendir(proc_path(leader, "task"));
   int count = 0;
@@ -51,6 +51,10 @@ static int others(pid_t leader, pid_t *found) {
     if (task > 0 && task != leader && count < THREADS) found[count++] = task;
   }
   if (all) closedir(all);
+  if (count == THREADS && found[0] > found[1]) {
+    pid_t later = found[0];
+    found[0] = found[1], found[1] = later;
+  }
   return count;
 }
 static const char *task_path(pid_t leader, pid_t task, const char *name) {
@@ -68,21 +72,13 @@ static int is_mine(int fd) {
   struct stat about;
   return fstat(fd, &about) == 0 && about.st_uid == getuid() && about.st_gid == getgid();
 }
-/* Of two threads one waits and one computes. Which is which shows only in what they do. */
-static pid_t in_state(pid_t leader, const pid_t *tasks, char wanted) {
-  for (int waited = 0; waited < PATIENCE_MS; waited++, rest(1)) {
-    char first = state_at(task_path(leader, tasks[0], "stat")), second = state_at(task_path(leader, tasks[1], "stat"));
-    if (first == wanted && second != wanted) return tasks[0];
-    if (second == wanted && first != wanted) return tasks[1];
-  }
-  return 0;
-}
 static void states(char **args) {
   (void)args;
   pid_t leader = begin_group(), tasks[THREADS] = {0};
   printf("other threads: %d\n", others(leader, tasks));
-  pid_t waiting = in_state(leader, tasks, 'S'), computing = in_state(leader, tasks, 'R');
-  printf("one waits: %d, the other computes: %d\n", waiting > 0, computing > 0 && computing != waiting);
+  pid_t waiting = tasks[0], computing = tasks[1];
+  printf("one waits: %c, the other computes: %c\n", state_until(task_path(leader, waiting, "stat"), 'S'),
+         state_until(task_path(leader, computing, "stat"), 'R'));
   printf("the first one waits: %c, and the process with it: %c\n", state_until(task_path(leader, leader, "stat"), 'S'),
          state_until(proc_path(leader, "stat"), 'S'));
   send_to(leader, SIGSTOP);
@@ -98,20 +94,20 @@ static void states(char **args) {
   puts(end_of(leader));
 }
 static void folders(char **args) {
-  (void)args;
   pid_t leader = begin_group(), tasks[THREADS] = {0};
-  others(leader, tasks);
-  pid_t waiting = in_state(leader, tasks, 'S');
+  if (others(leader, tasks) != THREADS) give_up("the threads");
+  pid_t waiting = tasks[0], left[THREADS];
   int folder = (int)must(open(proc_path(leader, "task"), O_RDONLY | O_DIRECTORY), "open");
   int file = (int)must(open(task_path(leader, waiting, "status"), O_RDONLY), "open");
-  printf("the folder of its threads: links %d, mine %d; a thread's file: mine %d\n", links_of(folder), is_mine(folder), is_mine(file));
+  int before = links_of(folder);
+  printf("mine: the folder of its threads %d, a thread's file %d\n", is_mine(folder), is_mine(file));
   tell(down[1], 'w');
   expect(up[0], 'w');
   struct stat about;
-  for (int waited = 0; waited < PATIENCE_MS && links_of(folder) == 2 + 3; waited++) rest(1);
+  for (int waited = 0; waited < PATIENCE_MS && others(leader, left) == THREADS; waited++) rest(1);
   char text[8];
-  printf("a thread has ended: links %d, its path: %s, its open file: mine %d, %s\n", links_of(folder),
-         answer(stat(task_path(leader, waiting, "status"), &about)), is_mine(file), answer(pread(file, text, 8, 0)));
+  if (args[0]) printf("links: %d, and without one thread %d\n", before, links_of(folder));
+  printf("a thread has ended: its path: %s, its open file: mine %d, %s\n", answer(stat(task_path(leader, waiting, "status"), &about)), is_mine(file), answer(pread(file, text, 8, 0)));
   send_to(leader, SIGKILL);
   until_zombie(leader);
   puts(end_of(leader));

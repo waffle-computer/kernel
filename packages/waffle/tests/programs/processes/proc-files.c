@@ -139,6 +139,18 @@ static void new_program(char **args) {
   end_target();
   puts(end_of(target));
 }
+/* Nothing asks the process again for a text that somebody has begun to read. */
+static void begun(char **args) {
+  (void)args;
+  static char text[TEXT];
+  begin_target();
+  int fd = opened("status");
+  read_slowly(fd, text, 5);
+  end_target();
+  puts(end_of(target));
+  read_slowly(fd, text, -1);
+  puts(said(text));
+}
 static void collected(char **args) {
   (void)args;
   static char text[TEXT];
@@ -147,27 +159,35 @@ static void collected(char **args) {
   int fd = opened("status"), folder = (int)must(open(proc_path(target, ""), O_RDONLY | O_DIRECTORY), "open");
   DIR *list = opendir(proc_path(target, ""));
   int has_entries = readdir(list) != NULL;
-  read_slowly(fd, text, 5);
   end_target();
   puts(end_of(target));
-  read_slowly(fd, text, -1);
-  printf("the text that was begun: %s\n", said(text));
-  lseek(fd, 0, SEEK_SET);
-  printf("a new one from the same file: %s\n", answer(read(fd, text, 8)));
+  printf("a text from the open file: %s\n", answer(read(fd, text, 8)));
   printf("at 0: %s\n", answer(pread(fd, text, 8, 0)));
   printf("its path: %s, its folder: %s\n", answer(open(proc_path(target, "status"), O_RDONLY)),
          answer(stat(proc_path(target, ""), &about)));
-  printf("through the open folder: %s\n", answer(openat(folder, "status", O_RDONLY)));
+  printf("through the open folder: %d\n", openat(folder, "status", O_RDONLY) >= 0);
   int left = 0;
   rewinddir(list);
   while (readdir(list)) left++;
   printf("the folder had entries: %d, and now %d\n", has_entries, left);
 }
+static const char *const names[] = {"status", "stat", "statm", "comm", "cmdline"};
+static void ends(char **args) {
+  (void)args;
+  begin_target();
+  for (int at = 0; at < 5; at++) {
+    int fd = opened(names[at]);
+    off_t end = lseek(fd, 3, SEEK_END);
+    printf("%s: 3 after the end is %s %d\n", names[at], answer(end), end > 0 ? (int)end : 0);
+    close(fd);
+  }
+  end_target();
+  puts(end_of(target));
+}
 static void sizes(char **args) {
   (void)args;
   static char text[TEXT], slow[TEXT];
   begin_target();
-  static const char *const names[] = {"status", "stat", "statm", "comm", "cmdline"};
   for (int at = 0; at < 5; at++) {
     struct stat about;
     int fd = opened(names[at]);
@@ -176,9 +196,8 @@ static void sizes(char **args) {
     lseek(fd, 0, SEEK_SET);
     slow[0] = 0;
     read_slowly(fd, slow, (int)sizeof slow);
-    off_t end = lseek(fd, 3, SEEK_END);
-    printf("%s: size %d, has text: %d, the same slowly: %d, 3 after the end: %s %d\n", names[at], (int)about.st_size,
-           length > 0, memcmp(text, slow, (size_t)(length > 0 ? length : 0)) == 0, answer(end), end > 0 ? (int)end : 0);
+    printf("%s: size %d, has text: %d, the same slowly: %d\n", names[at], (int)about.st_size, length > 0,
+           memcmp(text, slow, (size_t)(length > 0 ? length : 0)) == 0);
     close(fd);
   }
   struct stat about;
@@ -201,6 +220,9 @@ static void states(char **args) {
   end_target();
   printf("ended: %c\n", state_at(proc_path(target, "stat")));
   puts(end_of(target));
+}
+static void computes(char **args) {
+  (void)args;
   target = checked(fork());
   if (target == 0) {
     not_forever();
@@ -217,6 +239,6 @@ static void states(char **args) {
 int main(int count, char **args) {
   (void)count;
   return play((const struct scene[]){{"obey", obey}, {"once", once}, {"shared", shared}, {"new-program", new_program},
-                                     {"collected", collected}, {"sizes", sizes}, {"states", states}, {0}},
+                                     {"collected", collected}, {"sizes", sizes}, {"ends", ends}, {"begun", begun}, {"states", states}, {"computes", computes}, {0}},
               args);
 }

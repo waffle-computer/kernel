@@ -30,22 +30,23 @@ static void look_at_long(char **args) {
   size_t before = strlen(args[0]) + 1 + strlen(args[1]) + 1;
   int is_right = length > (ssize_t)before;
   for (ssize_t at = (ssize_t)before; at < length && at < (ssize_t)before + LONG; at++) is_right &= text[at] == 'a';
-  printf("the argument has %zu bytes\n", strlen(args[2]));
-  printf("cmdline has a page or more: %d, all of it right: %d\n", length >= PAGE, is_right);
+  if (strcmp(args[1], "is-long") == 0) printf("the argument has %zu bytes, what cmdline has is right: %d\n", strlen(args[2]), is_right);
+  else printf("cmdline has a page or more: %d\n", length >= PAGE);
 }
-static void start_long(char *self) {
+static void start_long(char *self, char *way) {
   char *argument = malloc(LONG + 1);
   memset(argument, 'a', LONG);
   argument[LONG] = 0;
-  char *args[] = {"self", "is-long", argument, NULL};
+  char *args[] = {"self", way, argument, NULL};
   execv(path_of(self), args);
   give_up("execv");
 }
 
 int main(int count, char **args) {
   begin();
-  if (count > 2 && strcmp(args[1], "is-long") == 0) look_at_long(args);
-  else if (count > 1 && strcmp(args[1], "long") == 0) start_long(args[0]);
+  if (count > 2 && strncmp(args[1], "is-", 3) == 0) look_at_long(args);
+  else if (count > 1 && strcmp(args[1], "long") == 0) start_long(args[0], "is-long");
+  else if (count > 1 && strcmp(args[1], "page") == 0) start_long(args[0], "is-page");
   else names();
   return 0;
 }

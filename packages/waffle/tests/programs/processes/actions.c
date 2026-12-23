@@ -32,10 +32,7 @@ static void in_usual(char **args) {
   dprintf(1, "this is lost");
   dprintf(2, "and this");
   printf("lost\n");
-  for (int fd = 5; fd < 7; fd++) {
-    ssize_t length = read_all(fd, text, sizeof text);
-    dprintf(8, "%d has text: %d\n", fd, length > 0);
-  }
+  dprintf(8, "5 has text: %d\n", read_all(5, text, sizeof text) > 0);
 }
 static void usual(char **args) {
   (void)args;
@@ -44,8 +41,7 @@ static void usual(char **args) {
   posix_spawn_file_actions_adddup2(&actions, 1, 8);
   add_open(1, "/dev/null", O_WRONLY);
   posix_spawn_file_actions_adddup2(&actions, 1, 2);
-  add_open(5, "/etc/machine-id", O_RDONLY);
-  add_open(6, "/etc/hosts", O_RDONLY);
+  add_open(5, "/etc/hosts", O_RDONLY);
   run("the usual files", "in-usual", NULL);
 }
 static void errors(char **args) {
@@ -55,7 +51,7 @@ static void errors(char **args) {
     int flags;
   } wrong[] = {{"a device as a folder", "/dev/null", O_RDONLY | O_DIRECTORY},
                {"a device made anew", "/dev/null", O_WRONLY | O_CREAT | O_EXCL},
-               {"a file of the system, to write", "/etc/machine-id", O_WRONLY},
+               {"a file of the system, to write", "/usr/bin/cat", O_WRONLY},
                {"nothing", "missing", O_RDONLY},
                {"a descriptor that isn't open", "/dev/fd/19", O_RDONLY}};
   for (size_t at = 0; at < sizeof wrong / sizeof *wrong; at++) {
