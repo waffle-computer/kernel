@@ -7,6 +7,7 @@
  */
 import { ContinuationAbi } from "../../packages/waffle/interrupt/continuation-abi.ts"
 import { extractRewindMap } from "../../packages/waffle/interrupt/rewind-map.ts"
+import { memoryOutside } from "../core-rust/memory-outside.ts"
 import { type Admit, admitted } from "./admission.ts"
 import { type FirstMemory, MAIN } from "./first-memory.ts"
 import { NONE } from "./kernel/layout.ts"
@@ -51,6 +52,8 @@ export interface Admission {
   readonly admitter: () => Promise<Admit>
   /** The same in another Worker, which gets the bytes. */
   readonly away?: ((source: Uint8Array<ArrayBuffer>, checked: boolean, signal?: AbortSignal) => Promise<Prepared>) | undefined
+  /** Its memory is made before the instance, because a core in Wasm needs it too. */
+  readonly outside?: boolean
 }
 /** Preparing so many bytes of code takes an engine about as long as a program's turn. */
 const MOST_ADMITTED_HERE = 1 << 17
@@ -59,16 +62,26 @@ async function letIn(source: Uint8Array<ArrayBuffer>, { admitter, away }: Admiss
 }
 
 export async function compile(id: number, source: Uint8Array<ArrayBuffer>, admission: Admission, checked = false, signal?: AbortSignal): Promise<Compiled> {
-  if (id !== NONE && isPacked(source)) return unpack(id, await WebAssembly.compile(source))
+  const { outside } = admission
+  if (id !== NONE && isPacked(source)) {
+    const { bytes, memory } = shaped(source, outside)
+    return { ...unpack(id, await WebAssembly.compile(bytes)), outside: memory }
+  }
   const prepared = id === NONE ? await letIn(source, admission, checked, signal) : prepare(source, checked)
-  return compiledFrom(id, await WebAssembly.compile(prepared.bytes), prepared, source)
+  const { bytes, memory } = shaped(prepared.bytes, outside)
+  return { ...compiledFrom(id, await WebAssembly.compile(bytes), prepared, source), outside: memory }
 }
+const shaped = (bytes: Uint8Array<ArrayBuffer>, outside = false) => (outside ? memoryOutside(bytes) : { bytes, memory: undefined })
 /** The same without a turn of the event loop. */
-export function compileNow(id: number, source: Uint8Array<ArrayBuffer>, admit: Admit | undefined, checked = false): Compiled {
-  if (id !== NONE && isPacked(source)) return unpack(id, new WebAssembly.Module(source))
+export function compileNow(id: number, source: Uint8Array<ArrayBuffer>, admit: Admit | undefined, checked = false, outside = false): Compiled {
+  if (id !== NONE && isPacked(source)) {
+    const { bytes, memory } = shaped(source, outside)
+    return { ...unpack(id, new WebAssembly.Module(bytes)), outside: memory }
+  }
   if (id === NONE && !admit) throw new Error("nothing here can check a program from outside")
   const prepared = id === NONE ? admitted(source, admit!, checked) : prepare(source, checked)
-  return compiledFrom(id, new WebAssembly.Module(prepared.bytes), prepared, source)
+  const { bytes, memory } = shaped(prepared.bytes, outside)
+  return { ...compiledFrom(id, new WebAssembly.Module(bytes), prepared, source), outside: memory }
 }
 function compiledFrom(id: number, module: WebAssembly.Module, { first, again, shared, long }: Prepared, source: Uint8Array<ArrayBuffer>): Compiled {
   const fork = forkPartsOf(module, source, id !== NONE)

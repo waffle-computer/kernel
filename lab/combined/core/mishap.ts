@@ -7,13 +7,15 @@ export type Mishap = (typeof Mishap)[keyof typeof Mishap]
 /** Where a Worker says that it stands still, as `Doing.Stuck`. */
 export const stuckAt = (worker: number): number => WORKER_BASE + worker * W.WORDS + W.Doing
 
+/** How a stack names a function of a Wasm module: in browsers, and in Bun. */
+const IN_WASM = /wasm-function|^\s*at unknown$/m
 /** Whether a program called what runs now. The Worker opens files of its own here too, and no trap ends those. */
 function isCalledByProgram(): boolean {
   const limit = Error.stackTraceLimit
   Error.stackTraceLimit = 100
   const { stack = "" } = new Error()
   Error.stackTraceLimit = limit
-  return stack.includes("wasm-function")
+  return IN_WASM.test(stack)
 }
 /** A step function that lets everything pass until `steps` have gone by. It calls `disarm` before the mishap. */
 export function after(steps: number, mishap: Mishap, words: Int32Array, worker: number, disarm: () => void): () => void {

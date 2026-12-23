@@ -1,6 +1,7 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
 import { CASES } from "../home/cases.ts"
+import { tallyOf } from "../core-rust/checked.ts"
 import { delayOps } from "../isolation/delay-ops.ts"
 import { abuse, grow, interrupt, neighbour } from "./abuse-ops.ts"
 import { admission } from "./admission-office.ts"
@@ -61,7 +62,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
   ;({ kernel, files } = joined)
   const all: HostOptions = {
     ...options,
-    compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
+    compile: (id, source, checked, signal) => compile(id, source, { ...admission, outside: options.core !== undefined }, checked, signal),
     companion,
     ...(wait === Wait.PARK && { admit: await admission.admitter() }),
     share: (compiled) => post({ compiled }),
@@ -144,6 +145,11 @@ export const ops = {
   unmount: (path: string) => files.patient(() => new Volumes(files).unmount(path)),
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
+  /** With the Rust core for tests: how many of its calls needed TypeScript, and for which paths. */
+  tally: async () => {
+    const tally = tallyOf(host.core)
+    return tally && { calls: tally.calls, paths: Array.from(tally.paths) }
+  },
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),
   describe: async () => `${now}\n${host.describe()}${diagnostics}`,
   diagnostics: async () => diagnostics,

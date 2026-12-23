@@ -10,6 +10,8 @@ import { EACCES, EAGAIN, ELOOP, ENOEXEC, ENOMEM, FT_FILE, SignalMode } from "../
 import { FileType, newStat, OpenFlag, ROOT_INO, Time } from "../files/src/store.ts"
 import { nsAt } from "../files/src/time.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "../threads/shared-images.ts"
+import { coreOf } from "../core-rust/checked.ts"
+import type { CoreModules, RustCore } from "../core-rust/core.ts"
 import { CombinedCalls, type Lifecycle } from "./calls.ts"
 import type { Admit } from "./admission.ts"
 import { compileNow, forkInside, isMadeFor } from "./compile.ts"
@@ -65,6 +67,8 @@ export enum Spread {
   STAGES = "stages",
 }
 export interface HostOptions {
+  /** The five calls that programs make most in Rust. Without it they are in TypeScript. */
+  readonly core?: CoreModules | undefined
   readonly sliceMs?: number
   /** The same while its parent waits to get the shared instance back. */
   readonly lentSliceMs?: number
@@ -156,6 +160,7 @@ export abstract class Host implements Lifecycle {
   readonly slots: Slots
   readonly shared: SharedImages
   private readonly budget: MemoryBudget
+  readonly core: RustCore | undefined
   readonly meteredCalls: number
   protected readonly tasks = new Map<number, Task>()
   /** Those of the system image, by number. */
@@ -171,6 +176,7 @@ export abstract class Host implements Lifecycle {
     this.meteredCalls = options.meteredCalls ?? 256
     this.spread = options.spread ?? Spread.BUSY
     this.budget = new MemoryBudget(kernel, options.memory)
+    this.core = options.core && coreOf(options.core, kernel.at, kernel.worker)
     this.slots = new Slots(options.kept, options.checked ? (program) => this.untouched(program) : undefined, (pages) => kernel.countMemory(-pages))
     this.shared = new SharedImages(kernel, options.mostPages ?? MOST_PAGES, (known) => options.shareMemory?.(known))
     kernel.onStarving = () => this.slots.makeRoom()
@@ -334,7 +340,7 @@ export abstract class Host implements Lifecycle {
   /** Compile while this Worker waits for it. */
   protected loadNow(program: Program, bytes: Uint8Array): void {
     try {
-      this.compiled(program, compileNow(program.id, bytes.slice(), this.options.admit, this.options.checked))
+      this.compiled(program, compileNow(program.id, bytes.slice(), this.options.admit, this.options.checked, this.core !== undefined))
       this.prepareFork(program)
     } catch (error) {
       this.refuse(program, error)
@@ -374,12 +380,13 @@ export abstract class Host implements Lifecycle {
     return this.make(program)
   }
   private make(program: Program): Image {
-    return instantiate(program, makePlace(program, this.calls, this.placement), this.entrance, (image, missing) => this.budget.grow(image, missing))
+    return instantiate(program, makePlace(program, this.calls, this.placement, this.core), this.entrance, (image, missing) => this.budget.grow(image, missing))
   }
   /** Bind an image to a process and make its signal handlers callable. */
   protected occupy(image: Image, p: Task): void {
     const { seat } = image.place
     seat.proc = p
+    image.place.beside?.enter(p.slot)
     p.image = image
     if (seat.dispatch) return
     const dispatch = image.exports.__waffle_signal_dispatch
@@ -432,7 +439,7 @@ export abstract class Host implements Lifecycle {
     const kept = this.shared.take(program, memory.number)
     if (kept) return kept
     this.shared.counts.made++
-    return instantiate(program, makePlace(program, this.calls, this.placement), this.entrance, memory)
+    return instantiate(program, makePlace(program, this.calls, this.placement, this.core, memory.memory), this.entrance, memory)
   }
   protected launch(p: Task): Image | undefined {
     const program = p.next!
@@ -686,8 +693,8 @@ export abstract class Host implements Lifecycle {
     // Another Worker may have been faster.
     if (program.companions.length > file) return
     this.canFork(program, program.companions.concat(companion))
-    const { id, module, first, again, shared, long, fork, companions } = program
-    if (id !== NONE) this.options.share?.({ id, module: module!, first, again, shared, long, fork, companions })
+    const { id, module, first, again, shared, long, fork, outside, companions } = program
+    if (id !== NONE) this.options.share?.({ id, module: module!, first, again, shared, long, fork, outside, companions })
   }
   protected noCompanion(program: Program, error: unknown): void {
     this.options.diagnostic?.(`${program.name} cannot fork: ${String(error)}\n`)

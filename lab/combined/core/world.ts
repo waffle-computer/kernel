@@ -54,6 +54,15 @@ export function stopClock(): void {
   Date.now = () => clock.now
 }
 
+/** Who answers the five calls, and which memory it needs for the tables. A core in another language puts itself here, see `core-rust/version.ts`. */
+interface Answering {
+  tables: (at: KernelLayout) => SharedArrayBuffer
+  five: (calls: CombinedCalls, seat: Seat<Task>, guest: Guest, step?: () => void) => FiveCalls
+  /** It can be stopped at every step, and `meanwhile` runs. Not so in a module as a page gets it. */
+  isStepped: boolean
+}
+export const answering: Answering = { tables: newMemory, five: fiveCalls, isStepped: true }
+
 export const idle: Lifecycle = { exec: () => 0, spawn: () => 0, forkReserve: () => 0, willFork: () => {}, spawnThread: () => 0, cpuTime: () => 0, tick: () => 0, meteredCalls: 0 }
 function toolImage(): SystemImage {
   const bytes = new SharedArrayBuffer(TOOL.length)
@@ -67,10 +76,13 @@ const image = toolImage()
 export class SteppedFiles extends Files {
   step: () => void = () => {}
   meanwhile: (() => void) | undefined
-  override begin(): void {
+  beforeLock(): void {
     const { meanwhile } = this
     this.meanwhile = undefined
     meanwhile?.()
+  }
+  override begin(): void {
+    this.beforeLock()
     super.begin()
   }
   protected override set(address: number, value: number): void {
@@ -101,12 +113,12 @@ export function newWorker(memory: SharedArrayBuffer, at: KernelLayout, worker: n
   const guest = new Guest()
   guest.bind(new WebAssembly.Memory({ initial: GUEST_PAGES }))
   const seat = newSeat(tasks[0]!)
-  return { seat, guest, calls, at, words: kernel.words, kernel, files, tasks, five: fiveCalls(calls, seat, guest) }
+  return { seat, guest, calls, at, words: kernel.words, kernel, files, tasks, five: answering.five(calls, seat, guest, step) }
 }
 /** `durable`: changes are noted for a disk Worker, though there is none. */
 export function makeWorld(durable = false, pages = CACHE_PAGES, processes = FEW_PROCESSES): World {
   const at = kernelLayout({ pages, processes })
-  const memory = newMemory(at)
+  const memory = answering.tables(at)
   SharedStore.format(memory, at, durable)
   const tasks: Task[] = []
   const world = newWorker(memory, at, WORKER, tasks)

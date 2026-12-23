@@ -1,3 +1,3 @@
 import { NAMES, play } from "./play.ts"
 
-Object.assign(globalThis, { names: NAMES, play: (scene: string, ms: number) => play(scene, ms, () => new Worker("/worker.js", { type: "module" })) })
+Object.assign(globalThis, { names: NAMES, play: (scene: string, ms: number, core?: string) => play(scene, ms, core, () => new Worker("/worker.js", { type: "module" })) })

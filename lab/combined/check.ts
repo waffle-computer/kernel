@@ -5,6 +5,9 @@ import { rewriteInterruptsOwned } from "../../packages/waffle/interrupt/rewriter
 import { loadWafflifyCompanion } from "../../packages/waffle/interrupt/wafflify.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
 import { CASES } from "../home/cases.ts"
+import { tallyOf } from "../core-rust/checked.ts"
+import { coreFile } from "../core-rust/files.ts"
+import { loadCore, wordsOf } from "../core-rust/load.ts"
 import type { Admit } from "./admission.ts"
 import { auditFiles } from "./audit.ts"
 import { type Admission, companionOf, compile, forkFile, forkInside, isPacked, packedOf } from "./compile.ts"
@@ -47,7 +50,8 @@ export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string)
   const openStore = process.env.LAB_DISK ? openNear : openInMemory
   const image = new SystemImage(await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))))
   const at = kernelLayout({ pages: chosen("LAB_PAGES"), rows: chosen("LAB_ROWS"), processes: chosen("LAB_PROCESSES") })
-  const memory = newMemory(at)
+  const core = await loadCore(process.env.LAB_CORE, at, coreFile)
+  const memory = core ? wordsOf(core) : newMemory(at)
   await openStore(memory, at)
   const files = new Files(memory, at, 1)
   await installImage(files, image)
@@ -57,7 +61,8 @@ export async function bootWith(rows: readonly ProgramRow[], fileOf: (id: string)
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),
-    compile: (id, source, checked, signal) => compile(id, source, { admitter, away }, checked, signal),
+    core,
+    compile: (id, source, checked, signal) => compile(id, source, { admitter, away, outside: core !== undefined }, checked, signal),
     companion: async (source, module, file) => WebAssembly.compile(forkInside(module) ?? (isPacked(source) ? await readFile(`${PROGRAMS}/${forkFile(packedOf(module).id, file)}`) : companionOf(source, (from) => synthesize(from).bytes))),
     diagnostic: (text) => process.stderr.write(text),
     ...more,
@@ -95,6 +100,8 @@ if (import.meta.main) {
   const scripts = process.argv.slice(2)
   const cases = scripts.length > 0 ? scripts.map((script) => [script, undefined, 0] as const) : CASES.concat(FILE_CASES, PROC_CASES, EXEC_CASES, VFORK_CASES, STARTER_CASES)
   const bad = await runCases(host, cases, lines)
+  const tally = tallyOf(host.core)
+  if (tally) console.log(tally.report())
   if (process.env.LOOP) await time(host, process.env.LOOP)
   process.exit(bad)
 }

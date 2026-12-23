@@ -4,12 +4,13 @@
  */
 import { BLOCK, GONE, type StringBlock } from "../../abi/calls.ts"
 import { LEAVE } from "../../abi/trap.ts"
-import { type BlockingImport, type Placement, promisedWaits, type Seat, type SeldomWaits } from "../../abi/placement.ts"
+import { type BlockingImport, ENDLESS, type Placement, promisedWaits, type Seat, type SeldomWaits } from "../../abi/placement.ts"
 import type { Files } from "../../combined/files.ts"
 import { Host, type HostOptions, unpack, unpackState } from "../../combined/host.ts"
 import type { Kernel } from "../../combined/kernel/kernel.ts"
 import { Doing, exited, NONE, P, signaled } from "../../combined/kernel/layout.ts"
 import { makePlace, type Program } from "../../combined/program.ts"
+import type { Limits } from "../../core-rust/memory-outside.ts"
 import type { SystemImage } from "../../combined/system-image.ts"
 import type { Task } from "../../combined/task.ts"
 import { Turns } from "../../combined/turns.ts"
@@ -31,6 +32,8 @@ const pause: () => void = (Atomics as unknown as { pause?: () => void }).pause ?
 export interface RunnerStart {
   readonly name: string
   readonly module: WebAssembly.Module
+  /** The memory that it wants from outside. */
+  readonly outside: Limits | undefined
   readonly argv: StringBlock
   readonly environ: StringBlock
 }
@@ -128,6 +131,7 @@ export class LaneHost extends Host {
         adapted(spec.signature ?? "", ((a: number, b: number, c: number, d: number, e: number) => whole(seat, spec, a, b, c, d, e)) as LaneImport) as WebAssembly.ImportValue,
       // Its program has a Worker of its own, so nobody else waits for it.
       charge() {},
+      budget: new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS),
       pause: () => { throw new Error("the Worker of a program does this") },
     }
     kernel.onWake = (slot) => {
@@ -415,7 +419,7 @@ export class LaneHost extends Host {
       return parts && { name, parts, call: (imports[module] as Record<string, unknown>)[name] as LaneImport }
     })
     this.attend(runner)
-    const start: RunnerStart = { name: program.name, module: program.module!, argv: p.argv, environ: p.environ }
+    const start: RunnerStart = { name: program.name, module: program.module!, outside: program.outside, argv: p.argv, environ: p.environ }
     runner.start(start)
     this.keepSpare()
   }

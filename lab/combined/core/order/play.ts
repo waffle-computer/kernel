@@ -12,18 +12,18 @@ function next(worker: Worker): Promise<Report> {
     worker.onerror = (event) => reject(new Error(event.message))
   })
 }
-export async function play(scene: string, ms: number, start: () => Worker): Promise<Played> {
+export async function play(scene: string, ms: number, core: string | undefined, start: () => Worker): Promise<Played> {
   const workers = Array.from({ length: LOOKING + 1 }, start)
   const [changing, ...looking] = workers as [Worker, ...Worker[]]
   const tell = (worker: Worker, order: Order): void => worker.postMessage(order)
   try {
     const made = next(changing)
-    tell(changing, { role: Role.CHANGE, scene, ms })
+    tell(changing, { role: Role.CHANGE, scene, ms, core })
     const { stage } = (await made) as { stage: Stage }
     const over = next(changing)
     const seen = looking.map((worker, number) => {
       const report = next(worker)
-      tell(worker, { role: Role.LOOK, scene, number, stage })
+      tell(worker, { role: Role.LOOK, scene, number, stage, core })
       return report as Promise<{ seen: Seen }>
     })
     const { changes } = (await over) as { changes: number }

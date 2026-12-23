@@ -6,6 +6,7 @@ import type { BrowserContext, CDPSession, Page } from "playwright"
 import { ENGINES, type Engine, type LaunchOptions, PLAYWRIGHT, settingsOf, WHOLE_CHROMIUM } from "../home/browsers.ts"
 import { GUEST_NAMES } from "./guest-names.ts"
 import { ADDED_GUESTS, BUN_SOURCE, GUESTS, PROGRAMS, SCRATCH, WAFFLIFY } from "./places.ts"
+import { CORE_FILES, copyCore } from "../core-rust/files.ts"
 
 const HERE = import.meta.dir
 const ISOLATED = { "Cross-Origin-Opener-Policy": "same-origin", "Cross-Origin-Embedder-Policy": "require-corp" }
@@ -59,8 +60,11 @@ export async function buildInto(out: string, guests: readonly string[] = GUEST_N
   for (const [name, path] of Object.entries(SHARED_ENTRIES)) await buildOne(await ownOf(entries, name) ?? `${HERE}/${path}`, out, name)
   if (guests.includes(BUN)) await buildOne(`${HERE}/../threads/lane/bun/adapter.ts`, out, BUN_ADAPTER)
   await Bun.write(`${out}/wafflify.wasm`, Bun.file(WAFFLIFY))
+  await copyCore(`${out}/core`)
   for (const name of guests) await Bun.write(`${out}/${name}.wasm`, Bun.file(`${GUESTS}/${name}.wasm`))
 }
+/** What a page takes that does not choose. */
+const CHOSEN_CORE = `<script>globalThis.labCore = ${JSON.stringify(process.env.LAB_CORE ?? "")}</script>`
 /** Bun brings along a part of itself that runs in its Worker. */
 const BUN = "bun"
 const BUN_ADAPTER = "bun-adapter"
@@ -82,7 +86,7 @@ export async function openLab(engine: Engine, { whole = false, dist: made = proc
   const dist = made ?? `${scratch}/dist`
   const guests = GUEST_NAMES.concat(ADDED_GUESTS, added)
   if (!made) await buildInto(dist, guests, entries)
-  const files = new Set(Object.keys(ENTRIES).concat(Object.keys(SHARED_ENTRIES)).map((name) => `${name}.js`).concat("wafflify.wasm", `${BUN_ADAPTER}.js`, guests.map((name) => `${name}.wasm`)))
+  const files = new Set(Object.keys(ENTRIES).concat(Object.keys(SHARED_ENTRIES)).map((name) => `${name}.js`).concat("wafflify.wasm", `${BUN_ADAPTER}.js`, CORE_FILES.map((path) => `core/${path}`), guests.map((name) => `${name}.wasm`)))
   const server = Bun.serve({
     port: 0,
     // An answer may be held back for longer than Bun's ten seconds.
@@ -92,7 +96,7 @@ export async function openLab(engine: Engine, { whole = false, dist: made = proc
       const { pathname } = new URL(request.url)
       const instead = await respond?.(pathname)
       if (instead) return new Response(instead.body, { status: instead.status, headers: { ...ISOLATED, "content-type": "application/wasm" } })
-      if (pathname === "/") return new Response("<!doctype html><link rel=icon href=data:,><script type=module src=/page.js></script>", { headers: { ...ISOLATED, "content-type": "text/html" } })
+      if (pathname === "/") return new Response("<!doctype html><link rel=icon href=data:,>" + CHOSEN_CORE + "<script type=module src=/page.js></script>", { headers: { ...ISOLATED, "content-type": "text/html" } })
       if (pathname === "/clear") return new Response("", { headers: { ...ISOLATED, "Clear-Site-Data": '"storage"' } })
       const program = /^\/programs\/([\w.-]+)$/.exec(pathname)?.[1]
       const name = pathname.slice(1)

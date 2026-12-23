@@ -1,0 +1,84 @@
+/** The Rust module as the one that answers the five calls in the tests of `combined/core`, which have no programs. */
+import { ENDLESS, type Seat } from "../abi/placement.ts"
+import { narrow } from "../abi/gate.ts"
+import type { Guest } from "../abi/wire.ts"
+import type { CombinedCalls } from "../combined/calls.ts"
+import { fiveCalls, type FiveCalls, SIGNATURES } from "../combined/core/five.ts"
+import { answering, SteppedFiles } from "../combined/core/world.ts"
+import type { Task } from "../combined/task.ts"
+import { Head } from "../files/src/shared/layout.ts"
+import { CheckedCore, type Tally } from "./checked.ts"
+import { Core, type CoreModules, type Imports, RustCore } from "./core.ts"
+import { type BytesOf, compileCore } from "./load.ts"
+import { type Sim, transparent } from "./sim.ts"
+import { newTables } from "./tables.ts"
+
+/** The imports that a program would have, by the names of the contract. */
+const IMPORTS = {
+  open: ["runtime_fs", "path_open_mode"],
+  dup: ["runtime_proc", "fd_dup"],
+  close: ["wasi_snapshot_preview1", "fd_close"],
+  stat: ["runtime_fs", "path_filestat_ext"],
+  mask: ["runtime_proc", "signal_mask"],
+} as const
+type Name = keyof typeof IMPORTS
+type Call = (...args: unknown[]) => number
+
+/** The arguments as a program gives them: whole rights, and those that nobody reads. */
+function asProgram(signature: string, args: readonly number[]): readonly unknown[] {
+  let next = 0
+  return Array.from(signature, (type) => {
+    if (type === "x") return 0n
+    const value = args[next++]!
+    return type === "n" ? BigInt(value >>> 0) : value
+  })
+}
+export const fromServer: BytesOf = async (path) => (await fetch(`/core/${path}`)).arrayBuffer()
+
+/** The Wasm memory of each set of tables. A Worker that gets both from another one adds them. */
+export const memories = new WeakMap<SharedArrayBuffer, WebAssembly.Memory>()
+/** What the calls needed, in the build for tests. */
+export const tallies: Tally[] = []
+/** From now on this core answers, or TypeScript when it is that. */
+export async function chooseCore(chosen: string | undefined, bytesOf: BytesOf): Promise<void> {
+  const modules = await compileCore(chosen, bytesOf)
+  if (!modules) return
+  answering.isStepped = chosen === Core.CHECKED
+  answering.tables = (at) => {
+    const tables = newTables(at)
+    const words = tables.buffer as unknown as SharedArrayBuffer
+    memories.set(words, tables)
+    return words
+  }
+  answering.five = (calls, seat, guest, step) => besideWorld({ ...modules, tables: memories.get(calls.kernel.memory)! }, chosen === Core.CHECKED, calls, seat, guest, step)
+}
+/** Runs `step` at every pause, and `beforeLock` when the module is about to take the lock. */
+function stoppable({ tables }: CoreModules, { files, kernel }: CombinedCalls, step: () => void): Sim {
+  const lock = kernel.at.base + Head.LOCK
+  const words = new Int32Array(tables.buffer)
+  const pause = (_site: number, address: number): void => {
+    step()
+    if (address >> 2 === lock && words[lock] === 0 && files instanceof SteppedFiles) files.beforeLock()
+  }
+  return { ...transparent(tables, step), pause }
+}
+function besideWorld(modules: CoreModules, isChecked: boolean, calls: CombinedCalls, seat: Seat<Task>, guest: Guest, step: () => void = () => {}): FiveCalls {
+  const { at, worker } = calls.kernel
+  const core = isChecked ? new CheckedCore(modules, at, worker, step, stoppable(modules, calls, step)) : new RustCore(modules, at, worker)
+  if (core instanceof CheckedCore) tallies.push(core.tally)
+  const others = fiveCalls(calls, seat, guest)
+  // As in a program, where the quick way comes first and the other one is behind the same gate.
+  const slow: Record<Name, unknown> = { ...others, mask: others.quickMask }
+  const imports: Imports = { runtime_fs: {}, runtime_proc: {}, wasi_snapshot_preview1: {} }
+  const names = Object.keys(IMPORTS) as Name[]
+  for (const name of names) imports[IMPORTS[name][0]]![IMPORTS[name][1]] = narrow(SIGNATURES[name], slow[name] as WebAssembly.ImportValue)
+  const beside = core.beside(guest.memory, imports, new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS))
+  const through = (name: Name): Call => {
+    const call = imports[IMPORTS[name][0]]![IMPORTS[name][1]] as unknown as Call
+    return (...args) => {
+      beside.enter(seat.proc.slot)
+      return call(...asProgram(SIGNATURES[name], args as number[]))
+    }
+  }
+  return { open: through("open"), dup: through("dup"), close: through("close"), stat: through("stat"), quickMask: through("mask"), mask: others.mask }
+}

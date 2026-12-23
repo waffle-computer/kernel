@@ -42,7 +42,7 @@ export interface Note {
 export const NO_DEADLINE = -1
 export const newSeat = <P>(proc: P): Seat<P> => ({ proc, dispatch: undefined, progress: 0, deadline: NO_DEADLINE, request: undefined, first: 0, notes: [] })
 /** So many calls before a placement that does not count them has to count anew. */
-const ENDLESS = 0x7fffffff
+export const ENDLESS = 0x7fffffff
 
 /** Forget a call that was cut off. Do this whenever a program has left the seat. */
 export function clearSeat<P>(seat: Seat<P>): void {
@@ -102,6 +102,8 @@ export interface Placement<P> {
   plain(seat: Seat<P>, call: WebAssembly.ImportValue, signature: string, waits?: SeldomWaits): WebAssembly.ImportValue
   /** Count what an import has just done as so many calls. */
   charge(units: number): void
+  /** How many calls the programs of this Worker may still make before the next look at the clock. For calls that need no JavaScript. */
+  readonly budget: WebAssembly.Global
   /** A Wasm function for a program that is in the middle of a long instruction. It gets the bytes that were moved since the last time. */
   pause(seat: Seat<P>): WebAssembly.ImportValue
 }
@@ -274,6 +276,7 @@ export function jspiPlacement<P>(calls: Calls<P>, wait: (p: P) => Promise<void>,
   return {
     plain: (seat, call, signature, waits) => (isMetered || waits ? metered(seat, call, signature, waits) : narrow(signature, call)),
     charge: isMetered ? charge : () => {},
+    budget,
     pause: (seat) => metered(seat, ((bytes: number) => {
       charge((bytes >>> 0) / BYTES_PER_CALL)
       return 0
@@ -370,6 +373,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
       return meter(signature, call, () => 0, rest, budget)
     },
     charge() {},
+    budget,
     pause: (seat) => wrapped("i", (() => {
       const turn = calls.tick(seat.proc)
       if (turn === GONE) throw LEAVE

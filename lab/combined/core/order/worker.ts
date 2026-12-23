@@ -1,5 +1,6 @@
 /// <reference lib="webworker" />
 /** One Worker of a scene: the one that changes, or one that looks. Runs in browsers and in Bun. */
+import { chooseCore, fromServer, memories } from "../../../core-rust/version.ts"
 import { makeWorld, newWorker, stopClock, type World } from "../world.ts"
 import { Task } from "../../task.ts"
 import { Hand, SCENES, type Scene, TORN } from "./scenes.ts"
@@ -7,6 +8,8 @@ import { Hand, SCENES, type Scene, TORN } from "./scenes.ts"
 /** What the changing Worker made, for those that look. */
 export interface Stage {
   readonly memory: SharedArrayBuffer
+  /** The same for a core in Wasm. */
+  readonly tables: WebAssembly.Memory | undefined
   readonly at: World["at"]
   readonly slot: number
   readonly pid: number
@@ -15,8 +18,8 @@ export interface Stage {
 }
 export const Role = { CHANGE: "change", LOOK: "look" } as const
 export type Order =
-  | { readonly role: typeof Role.CHANGE; readonly scene: string; readonly ms: number }
-  | { readonly role: typeof Role.LOOK; readonly scene: string; readonly number: number; readonly stage: Stage }
+  | { readonly role: typeof Role.CHANGE; readonly scene: string; readonly ms: number; readonly core: string | undefined }
+  | { readonly role: typeof Role.LOOK; readonly scene: string; readonly number: number; readonly stage: Stage; readonly core: string | undefined }
 export interface Seen {
   looks: number
   /** Answers that had to be one certain state, because nothing changed meanwhile. */
@@ -55,7 +58,8 @@ function change(scene: Scene, ms: number): void {
   const [task] = world.tasks
   // The descriptor that `times` uses.
   hand.open("/open/it", 0, 0)
-  say({ stage: { memory: world.kernel.memory, at: world.at, slot: task!.slot, pid: task!.pid, turn } })
+  const { memory } = world.kernel
+  say({ stage: { memory, tables: memories.get(memory), at: world.at, slot: task!.slot, pid: task!.pid, turn } })
   const end = now() + ms
   let number = 1
   for (; number % BETWEEN_LOOKS_AT_CLOCK !== 0 || now() < end; number++) {
@@ -68,7 +72,8 @@ function change(scene: Scene, ms: number): void {
   say({ changes: number })
 }
 
-function look(scene: Scene, number: number, { memory, at, slot, pid, turn }: Stage): void {
+function look(scene: Scene, number: number, { memory, tables, at, slot, pid, turn }: Stage): void {
+  if (tables) memories.set(memory, tables)
   const hand = new Hand(newWorker(memory, at, number, [new Task(slot, pid)]))
   const word = new Int32Array(turn)
   const seen: Seen = { looks: 0, still: 0, torn: 0, stale: 0, bad: [] }
@@ -89,12 +94,16 @@ function look(scene: Scene, number: number, { memory, at, slot, pid, turn }: Sta
   say({ seen })
 }
 
-addEventListener("message", ({ data }: MessageEvent<Order>) => {
+/** In Bun the modules come from the disk. */
+const bytesOf = async (path: string): Promise<BufferSource> => ("Bun" in globalThis ? (await import("../../../core-rust/files.ts")).coreFile(path) : fromServer(path))
+async function take(data: Order): Promise<void> {
   const scene = SCENES[data.scene]!
   try {
+    await chooseCore(data.core, bytesOf)
     if (data.role === Role.CHANGE) change(scene, data.ms)
     else look(scene, data.number + FIRST_NUMBER, data.stage)
   } catch (error) {
     say({ error: String((error as Error).stack ?? error) })
   }
-})
+}
+addEventListener("message", ({ data }: MessageEvent<Order>) => void take(data))

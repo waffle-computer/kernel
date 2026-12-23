@@ -40,12 +40,13 @@ function closeRealm(): void {
       for (const name of names) if (Object.hasOwn(owner, name) && !Reflect.deleteProperty(owner, name)) throw new Error(`${name} stays`)
 }
 
-async function run(caller: Caller, guest: Guest, { name, module, argv, environ }: RunnerStart): Promise<void> {
+async function run(caller: Caller, guest: Guest, { name, module, outside, argv, environ }: RunnerStart): Promise<void> {
   try {
     const adapter = (await adapterOf(name))?.(guest, caller)
     const imports = joined(caller.imports((WebAssembly.Module.imports(module) as readonly GuestImport[]).concat(ALWAYS), argv, environ), adapter?.imports)
     closeRealm()
-    const instance = new WebAssembly.Instance(module, imports)
+    const env = outside && { ...imports.env, memory: new WebAssembly.Memory(outside) }
+    const instance = new WebAssembly.Instance(module, env ? { ...imports, env } : imports)
     const { memory, _start, __waffle_signal_dispatch, __waffle_ask } = instance.exports as unknown as Exports
     guest.bind(memory)
     // Nobody else waits for this Worker.

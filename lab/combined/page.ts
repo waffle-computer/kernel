@@ -4,6 +4,7 @@ import { isSaved } from "../files/src/shared/disk-state.ts"
 import { lifeLock, watchSite } from "../files/src/shared/disk-watch.ts"
 import { FileState, Head } from "../files/src/shared/layout.ts"
 import { SharedStore } from "../files/src/shared/shared-store.ts"
+import { loadCore, wordsOf } from "../core-rust/load.ts"
 import { makeBell } from "../threads/lane/layout.ts"
 import { LANES, Runners } from "../threads/lane/runners.ts"
 import type { FromLaneWorker, ToLaneWorker } from "../threads/lane/worker.ts"
@@ -32,6 +33,8 @@ import { whenOver } from "./over.ts"
 import { waitOnPage } from "./page-waits.ts"
 
 export interface SystemOptions extends Sizes {
+  /** Who answers the five calls that programs make most: "typescript", "rust" or "rust-checked". Else what `LAB_CORE` said to `openLab`. */
+  readonly core?: string
   /** The name of an OPFS volume. Without one, files are only in memory. */
   readonly volume?: string
   readonly checkpointAt?: number
@@ -181,14 +184,15 @@ export class System {
     const guests = (options.guests ?? []).map((id): ProgramRow => ({ id, path: `/usr/bin/${id}`, aliases: [] }))
     const image = await loadImage(programs.concat(guests), (id) => bytesOf(options.guests?.includes(id) ? `/${id}.wasm` : `/programs/${id}.wasm`))
     const at = kernelLayout(options)
-    const memory = newMemory(at)
+    const core = await loadCore(options.core ?? (globalThis as { labCore?: string }).labCore, at, async (path) => (await fetch(`/core/${path}`)).arrayBuffer())
+    const memory = core ? wordsOf(core) : newMemory(at)
     const pageLock = new KeptLock(options.locks ?? navigator.locks, `lab-${Math.random()}`)
     let system: System | undefined
     try {
       await pageLock.held
       const bell = options.host?.lanes?.length ? { worker: LANES, words: new Int32Array(makeBell()) } : undefined
       const disk = await openFiles(memory, at, options, pageLock, bell)
-      system = new System(memory, at, image, options, pageLock, disk, bell)
+      system = new System(memory, at, image, core ? { ...options, host: { ...options.host, core } } : options, pageLock, disk, bell)
       await system.open()
     } catch (error) {
       await system?.stop()
@@ -614,6 +618,10 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   async whereabouts() {
     return system!.whereabouts()
   },
+  /** What the Rust core for tests has counted, a row per Worker. */
+  async tallies() {
+    return Promise.all(Array.from(system!.remotes.keys()).filter((number) => number !== LANES).map((number) => system!.call("tally", [], undefined, number)))
+  },
   async sharedMemories() {
     return system!.sharedMemories()
   },
@@ -637,7 +645,7 @@ export const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   /** One part of the contract test for the calls in `core/`. */
   async contract(part: string) {
     const worker = new Worker("/contract-worker.js", { type: "module" })
-    const request: PartRequest = { part }
+    const request: PartRequest = { part, core: (globalThis as { labCore?: string }).labCore }
     const answer = await new Promise<PartAnswer>((resolve, reject) => {
       worker.onmessage = ({ data }: MessageEvent<PartAnswer>) => resolve(data)
       worker.onerror = (event) => reject(new Error(event.message))
