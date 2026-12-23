@@ -16,7 +16,7 @@ import { FOLLOW } from "../combined/core/five.ts"
 import type { PartResult } from "../combined/core/parts.ts"
 import { Task } from "../combined/task.ts"
 import { Disposition, MaskChange } from "../combined/kernel/kernel.ts"
-import { Job, NONE, P, ProcState, signaled, THREAD_OVER, W, WORKER_BASE, G, PROC_BASE, QUEUE_BASE } from "../combined/kernel/layout.ts"
+import { Job, NONE, P, PIPE_BUF, ProcState, signaled, THREAD_OVER, W, WORKER_BASE, G, PROC_BASE, QUEUE_BASE } from "../combined/kernel/layout.ts"
 import { kernelLayout } from "../combined/kernel/memory.ts"
 import { makePlace, type Place } from "../combined/program.ts"
 import type { RustCore } from "../../packages/waffle/kernel/core/core.ts"
@@ -97,7 +97,7 @@ class Side {
   readonly woken = new Set<number>()
   readonly wrong: string[] = []
   readonly tables: Tables
-  constructor(readonly name: string, readonly hasThreads: boolean) {
+  constructor(readonly name: string, readonly habits: Habits) {
     const at = kernelLayout({ pages: CACHE_PAGES, processes: PROCESSES })
     const memory = answering.tables(at)
     SharedStore.format(memory, at, false)
@@ -125,7 +125,7 @@ class Side {
   add(task: Task, worker: World): Runner {
     const { calls, kernel } = worker
     const placement = jspiPlacement(calls as Calls<Task>, (p) => this.sleep(worker, p))
-    const wanted = NAMES.map((name) => ({ module: IMPORTS[name][0] as string, name: IMPORTS[name][1] as string })).concat(this.hasThreads ? THREADS : [])
+    const wanted = NAMES.map((name) => ({ module: IMPORTS[name][0] as string, name: IMPORTS[name][1] as string })).concat(this.habits.hasThreads ? THREADS : [])
     const place = makePlace({ wanted }, calls, placement, kernel.core as RustCore | undefined, cleanMemory())
     place.guest.bind(place.memory!)
     place.seat.proc = task
@@ -299,17 +299,42 @@ function putPieces(memory: WebAssembly.Memory, pieces: readonly (readonly [numbe
     for (let j = 0; j < length && at + j < bytes.length; j++) bytes[at + j] = fill + j + (j >>> 8)
   })
 }
-/** For a program with threads the TypeScript core makes a call of each piece, and Rust one of the whole list, as POSIX wants it. */
-function piecesOf(dice: Dice, isOne: boolean): readonly (readonly [number, number])[] {
-  const count = isOne ? 1 : dice.of([1, 1, 1, 2, 3, 0])
+/**
+ * What the programs of a seed do. The two cores differ on purpose in a few places, and there Rust does what Linux does. No seed
+ * may come to one, and the seeds together have the rest. `borders.ts` has cases for what is left out here.
+ */
+interface Habits {
+  /** With threads the TypeScript core makes a call of each piece of a list, and Rust one of the whole list. */
+  readonly hasThreads: boolean
+  /** A write of which a part is out ends with that part when a handler has run. In TypeScript it goes on after some signals. */
+  readonly hasHandlers: boolean
+  /** Somebody makes a pipe non-blocking while another one waits to read it. When that one is stopped, it is as with `STOPS`. */
+  readonly changesFlags: boolean
+}
+const habitsOf = (seed: number): Habits => ({ hasThreads: seed % 2 === 1, hasHandlers: seed % 4 < 2, changesFlags: seed % 8 < 4 })
+type Pieces = readonly (readonly [at: number, length: number])[]
+function piecesFrom(dice: Dice, lengths: readonly number[]): Pieces {
   let at = BUFFER + dice.below(9)
-  return Array.from({ length: count }, () => {
-    const length = Math.min(dice.of(LENGTHS), GUEST_PAGES * PAGE - at)
+  return lengths.map((wanted) => {
+    const length = Math.min(wanted, GUEST_PAGES * PAGE - at)
     const piece = [dice.rarely(80) ? GUEST_PAGES * PAGE - 3 : at, length] as const
     at = Math.min(at + length + dice.below(5), GUEST_PAGES * PAGE)
     return piece
   })
 }
+/** A list that is longer than `PIPE_BUF` is written in pieces by the TypeScript core, and one of them may find no room where a part of the list has. */
+function piecesToWrite(dice: Dice, { hasThreads, hasHandlers }: Habits): Pieces {
+  const count = hasThreads ? 1 : dice.of([1, 1, 1, 2, 3, 0])
+  if (count === 1) return piecesFrom(dice, [Math.min(dice.of(LENGTHS), hasHandlers ? PIPE_BUF : Infinity)])
+  let left: number = PIPE_BUF
+  return piecesFrom(dice, Array.from({ length: count }, () => {
+    const length = Math.min(dice.of(LENGTHS), left)
+    left -= length
+    return length
+  }))
+}
+/** After a piece that it could fill, the TypeScript core looks for more, and stays on the list of those who wait. */
+const piecesToRead = (dice: Dice): Pieces => piecesFrom(dice, [dice.of(LENGTHS)])
 /** `slot` calls. */
 function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
   const runner = side.runners.get(slot)!
@@ -344,8 +369,8 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     }
     case 8: case 9: return call("pipe", dice.rarely(60) ? GUEST_PAGES * PAGE - 4 : OUT, dice.below(2))
     case 10: case 11: case 12: case 13: case 14: case 15: {
-      const pieces = piecesOf(dice, side.hasThreads)
       const writes = dice.rarely(2)
+      const pieces = writes ? piecesToWrite(dice, side.habits) : piecesToRead(dice)
       const out = dice.rarely(80) ? GUEST_PAGES * PAGE - 2 : OUT
       return {
         text: `${writes ? "write" : "read"}(${fd}, ${JSON.stringify(pieces)})`,
@@ -375,12 +400,12 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
       const isForGroup = dice.rarely(3)
       const { kernel } = runner.worker
       const reached = others.filter((other) => (isForGroup ? kernel.proc(other.worker.kernel.homeOf(other.task.slot), P.Group) === target : pidOf(other) === target))
-      const signal = STOPS.has(wanted) && reached.some(({ busy, doing }) => busy && doing !== "read") ? Signal.CONT : wanted
+      const signal = STOPS.has(wanted) && reached.some(({ busy, doing }) => busy && (doing !== "read" || side.habits.changesFlags)) ? Signal.CONT : wanted
       if (isForGroup) return through(`kill group ${target} ${signal}`, ({ calls }, task) => calls.killGroup(task, target, signal))
       return through(`kill ${target} ${signal}`, ({ calls }, task) => calls.kill(task, target, signal))
     }
     case 22: {
-      const [signal, how, noWait, noStop] = [dice.of(SIGNALS), dice.of([Disposition.Default, Disposition.Ignore, Disposition.Handle, Disposition.Handle]), dice.rarely(6), dice.rarely(6)] as const
+      const [signal, how, noWait, noStop] = [dice.of(SIGNALS), dice.of([Disposition.Default, Disposition.Ignore].concat(side.habits.hasHandlers ? [Disposition.Handle, Disposition.Handle] : [])), dice.rarely(6), dice.rarely(6)] as const
       const change = dice.of([MaskChange.Block, MaskChange.Unblock])
       if (dice.rarely(3)) return through(`mask ${change} ${signal}`, ({ kernel }, { slot }) => kernel.changeMask(slot, change, 1 << signal))
       return through(`dispose ${signal} ${how} ${noWait} ${noStop}`, ({ kernel }, { slot }) => kernel.dispose(slot, signal, how, noWait, noStop))
@@ -393,7 +418,7 @@ function stepOf(dice: Dice, side: Side, slot: number, index: number): Step {
     }
     case 24: {
       if (dice.rarely(3)) return { text: "take a thread", run: (at) => at.take(at.runners.get(slot)!.worker) }
-      if (!dice.rarely(3) || slot === 0 || !side.hasThreads) return call("flags", fd, dice.rarely(2) ? FdFlag.NONBLOCK : 0)
+      if (!dice.rarely(3) || slot === 0 || !side.habits.hasThreads) return side.habits.changesFlags ? call("flags", fd, dice.rarely(2) ? FdFlag.NONBLOCK : 0) : call("dup", fd, dice.below(12), dice.below(4))
       return { text: "start a thread", run: (at) => at.startThread(slot) }
     }
     default: return through("unlink /open/new-one", ({ calls }, task) => calls.unlink(task, AT_CWD, "/open/new-one"))
@@ -424,10 +449,10 @@ interface Result { readonly steps: number; readonly kinds: Readonly<Record<strin
 async function run(seed: number, steps: number, every: number, from: number, choose: () => Promise<void>, tells: boolean): Promise<Result> {
   const dice = new Dice(seed)
   const usual = { ...answering }
-  const hasThreads = seed % 2 === 1
-  const typescript = new Side("TypeScript", hasThreads)
+  const habits = habitsOf(seed)
+  const typescript = new Side("TypeScript", habits)
   await choose()
-  const rust = new Side("Rust", hasThreads)
+  const rust = new Side("Rust", habits)
   Object.assign(answering, usual)
   const sides = [typescript, rust] as const
   const said: string[] = []
