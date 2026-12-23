@@ -6,8 +6,9 @@
 #include <pthread.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/file.h>
 
-enum { ROUNDS = 1500, CREATES = 200 };
+enum { ROUNDS = 1500, CREATES = 200, MOST_TURNS = 700 };
 static int two[2], number;
 static atomic_int is_over, swaps, wrong;
 static int first_error;
@@ -21,16 +22,30 @@ static void swap_until_over(void) {
     swaps++;
   }
 }
-/* The first thread calls, and the other swaps. */
+/* Calls `rounds` times, and says how often there was a swap meanwhile. */
+static int meetings(void (*call)(int), int first, int rounds) {
+  int met = 0;
+  for (int round = first; round < first + rounds; round++) {
+    int before = swaps;
+    call(round);
+    met += swaps != before;
+  }
+  return met;
+}
+/*
+ * The first thread calls, and the other swaps. Threads that only take turns never meet inside a call. So this goes on
+ * until there were swaps during one call in twenty, and says so when that never happens.
+ */
 static void race(const char *name, void (*call)(int), int rounds) {
   is_over = swaps = wrong = 0;
   ask(swap_until_over);
   while (swaps < 2) usleep(100);
-  int before = swaps;
-  for (int round = 0; round < rounds || swaps == before; round++) call(round);
+  int is_at_once = 0;
+  for (int turn = 0; turn < MOST_TURNS && !is_at_once; turn++) is_at_once = meetings(call, turn * rounds, rounds) >= rounds / 20;
   is_over = 1;
   await_done();
-  printf("%s: wrong %d%s%s\n", name, wrong, wrong ? ", first " : "", wrong ? error_name(first_error) : "");
+  printf("%s: at once %d, wrong %d%s%s\n", name, is_at_once, wrong, wrong ? ", first " : "", wrong ? error_name(first_error) : "");
+  fflush(stdout);
 }
 
 static void dups(int round) {
@@ -45,6 +60,7 @@ static void dups_from(int round) {
 }
 static void dups_to(int round) { check(dup2(number, 70)); }
 static void sets_cloexec(int round) { check(fcntl(number, F_SETFD, round % 2 ? FD_CLOEXEC : 0)); }
+static void gets_cloexec(int round) { check(fcntl(number, F_GETFD)); }
 static void sets_flags(int round) { check(fcntl(number, F_SETFL, round % 2 ? O_APPEND : 0)); }
 static void gets_flags(int round) { check(fcntl(number, F_GETFL)); }
 static void looks(int round) {
@@ -70,18 +86,28 @@ static void begin_swaps(void) {
   begin_helper();
   number = need(dup(two[0]), "dup");
 }
-static void files(void) {
+static void begin_with_files(void) {
   make("a", "aaaa");
   make("b", "bbbb");
   two[0] = need(open("a", O_RDWR), "a");
   two[1] = need(open("b", O_RDWR), "b");
+  /* While somebody has a lock, a kernel can't let go of a file on its shortest way. */
+  need(flock(open("c", O_RDWR | O_CREAT, 0644), LOCK_EX), "flock");
   begin_swaps();
+}
+static void close_on_exec(void) {
+  begin_with_files();
+  race("F_SETFD", sets_cloexec, ROUNDS);
+  race("F_GETFD", gets_cloexec, ROUNDS);
+  end_helper();
+}
+static void files(void) {
+  begin_with_files();
   int before = count_open();
   race("dup", dups, ROUNDS);
   race("F_DUPFD_CLOEXEC", dups_from, ROUNDS);
   race("dup2", dups_to, ROUNDS);
   close(70);
-  race("F_SETFD", sets_cloexec, ROUNDS);
   race("F_SETFL", sets_flags, ROUNDS);
   race("F_GETFL", gets_flags, ROUNDS);
   race("fstat", looks, ROUNDS);
@@ -119,7 +145,7 @@ static void makes_folders(int round) { check(mkdirat(number, name_for(round), 07
 /* Each name is in one of both folders, and in no more than one. */
 static int once_in_two(int unlink_flags) {
   int count = 0;
-  for (int round = 0; round < CREATES * 4; round++) {
+  for (int round = 0;; round++) {
     int in_a = unlinkat(two[0], name_for(round), unlink_flags) == 0;
     int in_b = unlinkat(two[1], name_for(round), unlink_flags) == 0;
     if (in_a + in_b == 2) return -1;
@@ -184,5 +210,5 @@ static void own_numbers(void) {
   end_helper();
 }
 
-static const struct scene SCENES[] = {{"files", files}, {"folders", folders}, {"own-numbers", own_numbers}};
+static const struct scene SCENES[] = {{"files", files}, {"close-on-exec", close_on_exec}, {"folders", folders}, {"own-numbers", own_numbers}};
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }
