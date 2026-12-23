@@ -395,9 +395,15 @@ const cases: readonly ScriptCase[] = [
     ),
   },
   {
-    name: "a path begins in one folder while another thread goes elsewhere",
-    script: "shared-by-threads moving",
-    out: lines("wrong with whole paths 0, with relative ones 0, both folders seen 1"),
+    name: "a whole path is found while another thread changes the folder",
+    script: "shared-by-threads whole",
+    out: lines("40 of 40 saw both folders, wrong: 0"),
+  },
+  {
+    name: "a relative path is in the old folder or the new one while another thread changes it",
+    script: "shared-by-threads relative",
+    out: lines("40 of 40 saw both folders, wrong: 0"),
+    fails: { new: "an open that meets a change of the folder is ENOTDIR now and then" },
   },
 ]
 export default cases

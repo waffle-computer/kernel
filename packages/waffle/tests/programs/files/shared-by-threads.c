@@ -49,36 +49,41 @@ static void folder(void) {
   where("the first thread");
   stats("after/made");
 }
-enum { ROUNDS = 20000, MOST_ROUNDS = 5000000 };
-static int stop;
+enum { READERS = 40, ROUNDS = 2000, MOST_ROUNDS = 5000000 };
+static int stop, wrong, ones, twos;
 static void *moves(void *unused) {
   while (!__atomic_load_n(&stop, __ATOMIC_ACQUIRE)) MUST(chdir("/work/one") == 0 && chdir("/work/two") == 0);
   return unused;
 }
-/*
- * A whole path doesn't care where the program is, and a relative one is in one of the two. The rounds count from when both
- * folders were seen, so the other thread is at it by then.
- */
-static void moving(void) {
-  pthread_t thread;
-  int rounds = 0, whole = 0, wrong = 0, ones = 0, twos = 0;
+/* Opens a path again and again, and goes on until it has met the other thread in both folders. */
+static void *reads(void *path) {
+  int in_one = 0, in_two = 0;
   char text;
+  for (int at = 0; at < ROUNDS || ((!in_one || !in_two) && at < MOST_ROUNDS); at++) {
+    int fd = open(path, O_RDONLY), here = open("marker", O_RDONLY);
+    if (fd < 0) wrong++;
+    if (here >= 0 && read(here, &text, 1) == 1) *(text == '1' ? &in_one : &in_two) += 1;
+    close(fd);
+    close(here);
+  }
+  ones += in_one > 0;
+  twos += in_two > 0;
+  return NULL;
+}
+/* Many threads one after the other, because a mistake shows most often in the first moments of one. */
+static void while_moving(char *path) {
+  pthread_t mover, reader;
   MUST(mkdir("one", 0755) == 0 && mkdir("two", 0755) == 0);
   put("one/marker", "1");
   put("two/marker", "2");
-  MUST(chdir("one") == 0 && pthread_create(&thread, NULL, moves, NULL) == 0);
-  for (long at = 0; rounds < ROUNDS && at < MOST_ROUNDS; at++) {
-    if (access("/work/one/marker", F_OK) != 0) whole++;
-    int fd = open("marker", O_RDONLY);
-    if (fd < 0 || read(fd, &text, 1) != 1) wrong++;
-    else if (text == '1') ones++;
-    else twos++;
-    close(fd);
-    if (ones && twos) rounds++;
-  }
+  MUST(chdir("one") == 0 && pthread_create(&mover, NULL, moves, NULL) == 0);
+  for (int at = 0; at < READERS; at++)
+    MUST(pthread_create(&reader, NULL, reads, path) == 0 && pthread_join(reader, NULL) == 0);
   __atomic_store_n(&stop, 1, __ATOMIC_RELEASE);
-  MUST(pthread_join(thread, NULL) == 0);
-  printf("wrong with whole paths %d, with relative ones %d, both folders seen %d\n", whole, wrong, ones && twos);
+  MUST(pthread_join(mover, NULL) == 0);
+  printf("%d of %d saw both folders, wrong: %d\n", ones < twos ? ones : twos, READERS, wrong);
 }
+static void whole(void) { while_moving("/work/one/marker"); }
+static void relative(void) { while_moving("marker"); }
 
-SCENES({"mask", mask}, {"folder", folder}, {"moving", moving})
+SCENES({"mask", mask}, {"folder", folder}, {"whole", whole}, {"relative", relative})
