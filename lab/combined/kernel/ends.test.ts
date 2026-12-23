@@ -1,5 +1,6 @@
 /** Ends that meet a process with several threads at a bad moment. One thread plays all Workers, so nothing depends on time. */
 import { expect, test } from "bun:test"
+import type { ExecRequest } from "../../abi/calls.ts"
 import { Host } from "../host.ts"
 import { Task } from "../task.ts"
 import { type JobRequest, Kernel, WaitFor } from "./kernel.ts"
@@ -80,9 +81,9 @@ test("a Worker that is told to stop while a thread of it writes the arguments of
     blocks = [block, other.block]
     return Kernel.prototype.data.call(kernel, block, count)
   }
-  const host = Object.assign(Object.create(Host.prototype), { kernel, hasLane: () => false }) as { replace(p: Task, program: { readonly id: number }): number }
+  const host = Object.assign(Object.create(Host.prototype), { kernel, hasLane: () => false, calls: { mayWait: () => {} }, files: { waited: (result: number) => result } }) as { startApart(p: Task, program: { readonly id: number }, request: ExecRequest, name: string): number }
   // It learns that it was told to stop when it takes the lock.
-  expect(() => host.replace(task, { id: MODULE })).toThrow()
+  expect(() => host.startApart(task, { id: MODULE }, { executable: "/next", argv: task.argv, environ: task.environ }, "next")).toThrow()
   expect(new Set(blocks).size).toBe(2)
   expect(theirs.every((byte) => byte === OTHER)).toBe(true)
   expect(of(PAGE_OWNER).audit(true)).toEqual([])

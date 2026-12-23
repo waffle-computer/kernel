@@ -85,6 +85,8 @@ export class Task {
    * over. The tables know them too, as `P.Uses`. Empty when the process has one thread.
    */
   readonly uses: { readonly fd: number; readonly file: number }[] = []
+  /** The program that it waited for last. */
+  awaited: Program | undefined
   /** What a second or later thread began with. A child that it forks has it too. */
   entry: ThreadEntry | undefined
   /** How long it has run, in milliseconds, and since when it runs now. */

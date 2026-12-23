@@ -11,7 +11,7 @@ import {
 } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { LockTaken } from "../files/src/shared/lock.ts"
-import { UNKNOWN, Who } from "../files/src/shared/lookup.ts"
+import { May, UNKNOWN, Who } from "../files/src/shared/lookup.ts"
 import { cutToFit, isUnfinished, MORE, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
 import { Askings, Waiter } from "../late/askings.ts"
 import { OPEN_FILE } from "../late/open-file.ts"
@@ -20,6 +20,8 @@ import { Condemned, type Handles } from "./kernel/kernel.ts"
 import { MAX_FILES, USER } from "./kernel/layout.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "./kernel/memory.ts"
 
+/** Owner, group and others may start a program. */
+const EXEC_BITS = 0o111
 /** Write at the handle's position, and move it. */
 const AT_POSITION = -2
 /** One call asks for the names of this many directories. More means that they don't fit in memory together. */
@@ -463,6 +465,11 @@ export class Files extends SharedStore implements Handles {
   }
   typeOf(ino: number): number {
     return this.typeAt(ino)
+  }
+  /** Whether the program in this file may be started. That takes no right to read it. Root may do it when anybody may. */
+  mayRun(ino: number): boolean {
+    if (ino >= COMPUTED || this.typeOf(ino) !== FileType.FILE) return false
+    return (this.w[this.inode(ino) + I.MODE]! & EXEC_BITS) !== 0 && this.may(ino, May.SEARCH)
   }
   /**
    * A change of other tables that looks up a path. It is made again when names of the way had to come from the disk. When

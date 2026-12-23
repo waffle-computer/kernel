@@ -34,7 +34,6 @@ const SLASH = 47
 const PATH_PER_CALL = 128
 /** So does asking after this many descriptors. */
 const POLLED_PER_CALL = 8
-const EXEC_BITS = 0o111
 const RLIMIT_NPROC = 6
 const RLIMIT_NOFILE = 7
 /** Linux's limits have the numbers from 0 to 15. */
@@ -304,6 +303,30 @@ export class CombinedCalls implements Calls<Task>, Beside {
   openWaiting(p: Task, open: () => number): number {
     this.mayWait(p)
     return this.files.waited(this.untilThere(open))
+  }
+  /**
+   * Opens the program at `path` for the call of the thread `slot`, see `Kernel.keepProgram`. As on Linux that takes the
+   * right to execute it and not to read it, and no descriptor. Answers 0, or why it can't be.
+   */
+  openProgram(slot: number, dir: number, path: string): number {
+    return this.untilThere(() => this.openProgramOnce(slot, dir, path))
+  }
+  private openProgramOnce(slot: number, dir: number, path: string): number {
+    const { files, kernel } = this
+    files.begin()
+    const file = kernel.freeFile(slot)
+    if (file < 0) return files.abort(-ENFILE)
+    const found = files.find(dir, path, true)
+    if (found < 0) return files.abort(found)
+    if (!files.mayRun(found)) return files.abort(-EACCES)
+    if (files.sourceAt(found)) {
+      this.wanted = found
+      return files.abort(NOT_THERE)
+    }
+    const handle = files.newHandle(found, OpenFlag.PATH, file + 1)
+    if (handle === 0) return files.abort(-ENFILE)
+    kernel.keepProgram(slot, file, handle)
+    return files.end()
   }
   /** What `openPath` could not do because the contents of this file have to come first. */
   wanted = 0
@@ -698,7 +721,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
     const result = dir < 0 ? dir : this.files.stat(dir, path, follow, this.found)
     const errno = this.files.waited(result)
     if (errno < 0) return result === OPEN_FILE ? 0 : errno
-    return mode & 1 && this.found.type !== FileType.DIR && !(this.found.mode & EXEC_BITS) ? -EACCES : 0
+    return mode & 1 && this.found.type !== FileType.DIR && !this.files.mayRun(this.found.row) ? -EACCES : 0
   }
   mkdir(p: Task, dirfd: number, path: string, mode: number): number {
     const dir = this.base(p, dirfd, path)

@@ -569,6 +569,15 @@ export class Kernel {
     this.wakeEveryone()
   }
 
+  /** The number of a process of `worker` that was told to end and is still there, or `NONE`. Only a hint. */
+  dyingIn(worker: number): number {
+    const { words } = this
+    for (let slot = 0, end = this.procHigh; slot < end; slot++) {
+      const row = rowOf(slot)
+      if (words[row + P.State] === ProcState.Running && words[row + P.Worker] === worker && words[row + P.Kill] !== 0) return words[row + P.Pid]!
+    }
+    return NONE
+  }
   private endWorkerProcesses(worker: number, blockTag: number): void {
     const { words } = this
     for (let slot = 0, end = this.procHigh; slot < end; slot++) {
@@ -802,8 +811,8 @@ export class Kernel {
     return slot
   }
 
-  /** The job's blocks go to the process that will run it, whoever reserved them, and end with it. */
-  private setJob(slot: number, job: JobRequest): void {
+  /** The job's blocks go to the process that will run it, whoever reserved them, and end with it. So does the file of a program that `opener` has opened. */
+  private setJob(slot: number, job: JobRequest, opener = slot): void {
     const row = PROC_BASE + slot * P.WORDS
     const blocks = Math.ceil(job.bytes / BLOCK_BYTES)
     for (let i = 0; i < blocks; i++) this.set(BLOCK_BASE + job.block + i, slot + 1)
@@ -814,6 +823,9 @@ export class Kernel {
     this.set(row + P.JobBytes, job.bytes)
     this.set(row + P.JobArena, job.arena)
     this.set(row + P.JobFrom, job.from)
+    if (job.kind !== Job.Exec || job.module !== NONE) return
+    this.set(row + P.Program, this.words[rowOf(opener) + P.Uses]!)
+    this.set(rowOf(opener) + P.Uses, 0)
   }
 
   /** Gives `slot` to an idle Worker that has what its job needs. */
@@ -960,8 +972,11 @@ export class Kernel {
     this.change(this, this.giveJobLocked, slot, worker, job)
   }
   private giveJobLocked(slot: number, worker: number, job: JobRequest): void {
-    const row = PROC_BASE + slot * P.WORDS
     this.setJob(slot, job)
+    this.placeIn(slot, worker)
+  }
+  private placeIn(slot: number, worker: number): void {
+    const row = rowOf(slot)
     this.set(row + P.Worker, worker)
     this.set(row + P.State, ProcState.Running)
     this.wakes.push(row + P.Wake)
@@ -1067,8 +1082,9 @@ export class Kernel {
   }
 
   private knows(module: number, kind: Job, worker = this.worker): boolean {
-    // A program from a file belongs to one Worker.
-    if (module === NONE || module >= 2 * LOW_BITS) return false
+    // Any Worker can read a program from its file.
+    if (module === NONE) return kind === Job.Exec
+    if (module >= 2 * LOW_BITS) return false
     const mask = modulesFor(kind, module)
     return (this.words[WORKER_BASE + worker * W.WORDS + mask]! & (1 << (module % LOW_BITS))) !== 0
   }
@@ -1188,6 +1204,8 @@ export class Kernel {
       this.set(row + P.Cwd, 0)
       this.savepoint()
     }
+    this.closeProgramLocked(row)
+    this.savepoint()
     this.set(row + P.Job, Job.None)
     this.freeMemoryOf(slot)
     // Blocks for a job, or reserved for one that was never handed over.
@@ -1721,23 +1739,26 @@ export class Kernel {
     // What waited for a handler of the program before has none now.
     this.settle(row)
     this.set(row + P.Job, after)
+    const only = words[row + P.AfterIn]! - 1
+    if (only !== NONE) return this.placeIn(home, only)
     this.place(home)
     if (words[row + P.State] === ProcState.Ready) this.unplaced = true
   }
-  /** The process of `caller` goes on with another program as soon as all of its threads have left this one. */
-  replace(caller: number, job: JobRequest): void {
-    this.change(this, this.replaceLocked, caller, job)
+  /** The process of `caller` goes on with another program as soon as all of its threads have left this one, in `worker` or in any that can start it. */
+  replace(caller: number, job: JobRequest, worker = NONE): void {
+    this.change(this, this.replaceLocked, caller, job, worker)
   }
-  private replaceLocked(caller: number, job: JobRequest): void {
+  private replaceLocked(caller: number, job: JobRequest, worker: number): void {
     const { words } = this
     const own = rowOf(caller)
     const home = words[own + P.Home]!
     const row = rowOf(home)
     // It ends, or another thread was first.
     if (words[own + P.Kill] !== 0) return
-    this.setJob(home, job)
+    this.setJob(home, job, caller)
     this.set(row + P.Job, Job.None)
     this.set(row + P.After, job.kind)
+    this.set(row + P.AfterIn, worker + 1)
     this.set(row + P.Blocked, words[own + P.Blocked]!)
     this.dismiss(home, 0, LEAVING)
   }
@@ -2178,6 +2199,27 @@ export class Kernel {
     const old = this.words[at]!
     this.set(at, file + 1)
     if (old) this.dropFile(old - 1)
+  }
+  /**
+   * Inside a change of the store that has opened a program: the call of the thread `slot` keeps it like any other file that
+   * it uses, until a job of that thread takes it over. `file` is a free row.
+   */
+  keepProgram(slot: number, file: number, handle: number): void {
+    const at = rowOf(slot) + P.Uses
+    if (this.words[at] !== 0) throw new Error("a call that starts a program uses another open file")
+    this.fillFile(file, FileKind.Regular, handle, 0, 0)
+    this.addRef(file)
+    this.set(at, file + 1)
+  }
+  /** The program of `slot` has been read. */
+  closeProgram(slot: number): void {
+    this.change(this, this.closeProgramLocked, rowOf(slot))
+  }
+  private closeProgramLocked(row: number): void {
+    const file = this.words[row + P.Program]! - 1
+    if (file === NONE) return
+    this.set(row + P.Program, 0)
+    this.dropFile(file)
   }
   /** An image file that was opened for writing has bytes of its own now. */
   dup(slot: number, fd: number, target: number, exact: boolean, cloexec: boolean): number {
@@ -2655,7 +2697,7 @@ export class Kernel {
         if (fd >= words[PROC_BASE + slot * P.WORDS + P.FdHigh]! && this.fdWord(slot, fd) !== 0) wrong.push(`process ${slot} has descriptor ${fd} above all`)
       }
       if (words[PROC_BASE + slot * P.WORDS + P.Cwd]) refs[words[PROC_BASE + slot * P.WORDS + P.Cwd]! - 1]!++
-      for (const use of [P.Uses, P.UsesToo]) if (words[rowOf(slot) + use]) refs[words[rowOf(slot) + use]! - 1]!++
+      for (const use of [P.Uses, P.UsesToo, P.Program]) if (words[rowOf(slot) + use]) refs[words[rowOf(slot) + use]! - 1]!++
     }
     this.auditThreads(wrong)
     const readers = new Int32Array(this.at.pipes)

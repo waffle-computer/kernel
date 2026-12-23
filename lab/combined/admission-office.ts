@@ -5,36 +5,69 @@ import type { Prepared } from "./prepare.ts"
 /** The Worker is ended when nobody asked it for this long. */
 const IDLE_MS = 5000
 
-/** Sends large programs to a Worker of its own, which is there only while there are some. */
+interface Question extends ToAdmission {
+  readonly answer: PromiseWithResolvers<Prepared>
+}
+/** Sends large programs to a Worker of its own, which is there only while there are some, and gets one at a time. */
 export class AdmissionOffice {
   private worker: Worker | undefined
-  /** Who waits for an answer. They come in the order of the questions. */
-  private readonly asked: PromiseWithResolvers<Prepared>[] = []
+  /** The Worker has the first one. */
+  private readonly asked: Question[] = []
   private idle: ReturnType<typeof setTimeout> | undefined
 
   constructor(private readonly start = (): Worker => new Worker("/admission-worker.js", { type: "module" })) {}
 
-  /** `source` is gone afterwards. */
-  prepare(source: Uint8Array<ArrayBuffer>, checked: boolean): Promise<Prepared> {
+  /** `source` is gone afterwards. The signal says that nobody wants the answer any more. */
+  prepare(source: Uint8Array<ArrayBuffer>, checked: boolean, signal?: AbortSignal): Promise<Prepared> {
+    const question = { source, checked, answer: Promise.withResolvers<Prepared>() }
+    signal?.addEventListener("abort", () => this.withdraw(question), { once: true })
+    if (this.asked.push(question) === 1) this.next()
+    return question.answer.promise
+  }
+  private next(): void {
     clearTimeout(this.idle)
-    const answer = Promise.withResolvers<Prepared>()
-    this.asked.push(answer)
-    this.worker ??= this.open()
-    this.worker.postMessage({ source, checked } satisfies ToAdmission, [source.buffer])
-    return answer.promise
+    const [first] = this.asked
+    if (!first) {
+      this.idle = setTimeout(() => this.close(), IDLE_MS)
+      return
+    }
+    const { source, checked } = first
+    try {
+      this.worker ??= this.open()
+      this.worker.postMessage({ source, checked } satisfies ToAdmission, [source.buffer])
+    } catch (error) {
+      this.fail(error as Error)
+    }
+  }
+  private fail(error: Error): void {
+    this.asked.shift()!.answer.reject(error)
+    this.next()
+  }
+  /** One that is at work on it may never come back, and others wait behind it. */
+  private withdraw(question: Question): void {
+    const at = this.asked.indexOf(question)
+    if (at < 0) return
+    const gone = new Error("nobody waits for the program any more")
+    if (at === 0) {
+      this.close()
+      return this.fail(gone)
+    }
+    this.asked.splice(at, 1)
+    question.answer.reject(gone)
   }
 
   private open(): Worker {
     const worker = this.start()
     worker.onmessage = ({ data }: MessageEvent<FromAdmission>) => {
-      const answer = this.asked.shift()!
-      if ("prepared" in data) answer.resolve(data.prepared)
-      else answer.reject(new WebAssembly.CompileError(data.refused))
-      if (this.asked.length === 0) this.idle = setTimeout(() => this.close(), IDLE_MS)
+      if (this.worker !== worker) return
+      if (!("prepared" in data)) return this.fail(data.isWrong ? new WebAssembly.CompileError(data.refused) : new Error(data.refused))
+      this.asked.shift()!.answer.resolve(data.prepared)
+      this.next()
     }
     worker.onerror = () => {
+      if (this.worker !== worker) return
       this.close()
-      for (const { reject } of this.asked.splice(0)) reject(new Error("no memory to prepare the program"))
+      if (this.asked.length > 0) this.fail(new Error("no memory to prepare the program"))
     }
     return worker
   }
@@ -48,5 +81,5 @@ const office = new AdmissionOffice()
 /** For a Worker of the page. Each part is loaded with the first program that needs it. */
 export const admission: Admission = {
   admitter: async () => (await import("../../packages/waffle/interrupt/rewriter-internal.ts")).rewriteInterruptsOwned,
-  away: (source, checked) => office.prepare(source, checked),
+  away: (source, checked, signal) => office.prepare(source, checked, signal),
 }
