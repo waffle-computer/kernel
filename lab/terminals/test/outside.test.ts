@@ -66,6 +66,15 @@ test("a holder that was stopped leaves the tables to whoever has its row next", 
   await next.stop()
 })
 
+test("a Worker that holds connections and runs nothing is not sent away", async () => {
+  const { page, one } = world()
+  one.begin()
+  const outside = await Outside.start(one)
+  expect(page.retire(0, page.restingSince(0))).toBe(false)
+  await outside.stop()
+  expect(page.retire(0, page.restingSince(0))).toBe(true)
+})
+
 test("a closed connection leaves the next one with its number alone", async () => {
   const { page, one } = world()
   const { sockets } = addedTo(one)

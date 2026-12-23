@@ -1131,13 +1131,23 @@ export class Kernel {
     const rests = Atomics.load(this.words, row + W.State) === WorkerState.Idle && this.words[row + W.Load] === 0
     return rests ? this.words[row + W.Used]! : NONE
   }
-  /** The page: give `worker` nothing any more, if it has still not had anything to do since `stamp`. The page has the lock, and this drops it. */
+  /**
+   * The page: give `worker` nothing any more, if it has still not had anything to do since `stamp` and no process lives there,
+   * such as one without a program that holds connections. The page has the lock, and this drops it.
+   */
   retire(worker: number, stamp: number): boolean {
     this.take()
-    const rests = this.restingSince(worker) === stamp
+    const rests = this.restingSince(worker) === stamp && !this.hasProcesses(worker)
     if (rests) this.set(WORKER_BASE + worker * W.WORDS + W.State, WorkerState.Dead)
     this.commit()
     return rests
+  }
+  /** Whether processes live in `worker`, with a program or without. */
+  private hasProcesses(worker: number): boolean {
+    const { words } = this
+    for (let row = PROC_BASE, end = rowOf(this.procHigh); row < end; row += P.WORDS)
+      if (words[row + P.State] === ProcState.Running && words[row + P.Worker] === worker) return true
+    return false
   }
   setLoad(processes: number): void {
     this.words[WORKER_BASE + this.worker * W.WORDS + W.Load] = processes
