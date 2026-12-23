@@ -327,6 +327,7 @@ export class LaneHost extends Host {
     const { words, wide } = runner
     const index = words[L.Import]!
     runner.busy = true
+    if (!runner.began) hasBegun(this.kernel, runner.task!.slot)
     runner.began = true
     if (index === Special.Handled) return this.handled(runner, words[L.Args]!)
     if (index === Special.Ended) return this.ended(runner)
@@ -505,7 +506,6 @@ export class LaneHost extends Host {
       environ: p.environ,
     }
     runner.start(start)
-    hasBegun(this.kernel, p.slot)
     this.keepSpare()
   }
   protected await(p: Task, program: Program, bytes: () => Uint8Array): number {

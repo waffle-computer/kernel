@@ -357,7 +357,7 @@ export class Kernel {
   }
 
   /** The last update queued a program, and no Worker was free for it. */
-  private unplaced = false
+  unplaced = false
   /** The update is complete once the count is zero. Wakes follow the unlock. */
   commit(): void {
     this.mutex.mustHold()

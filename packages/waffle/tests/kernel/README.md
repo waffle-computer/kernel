@@ -17,12 +17,18 @@ bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one en
 - `change` instead of a suite stands for all that CI runs on every change, `night` for the longer ones, and `all` for both.
 - Without arguments the command lists all suites, with their engines.
 - It prints what was wrong and what was expected. It ends with 0 only if everything was right.
+- In all suites but `speed` the kernel checks who has its lock. When a page says `lock misused`, the case that ran is wrong, whatever it answers. A misuse while no case ran, or in a case that never came to its end, is a wrong result of its own that says where it was, also when the run was stopped. In Safari the runner asks a page for its errors only at the end of a part. So there the place is always the last case, and what a page said before it was loaded again is lost.
 
 It needs the WASI SDK as the program builds do (`WASI_SDK_PATH`), `bwrap` for `linux`, and Playwright's browsers. Programs of the pinned release are downloaded once, so the first run needs the network.
 
 Some suites test what today's C library can't ask for, such as `vfork`. They leave those cases out and say so, unless `WAFFLE_TEST_NEW_LIBRARY` names a folder with `programs-all/` and `sysroot/` of the new one.
 
-The unit tests in the folders beside this file run with `bun test`. A few of them start real programs. They are left out until variables name the programs, see `places.ts`.
+The unit tests in the folders beside this file run with `bun test`. Some of them start real programs. They are left out until variables name the programs, and in CI that is an error. This gets the programs, for which it needs the network and `cargo`:
+
+```sh
+export $(bun tests/kernel/fetch-programs.ts)
+bun test tests/kernel
+```
 
 ## A new case
 
@@ -96,7 +102,7 @@ export default cases
 
 ## In CI
 
-- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. Chromium and Firefox run in one browser job and take 7 minutes there, WebKit and Bun in the other and take 5.
+- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 8 to 11 minutes of work, and half as long with two parts at a time. Chromium and Firefox run in one browser job and take 7 to 8 minutes there, WebKit and Bun in the other and take 5.
 - **Not in CI yet:** `night`, which is `late`, `takeover`, `contract` and `forks`, and `change` with `--times 3`.
 - **Never on `today`.** Linux says what is right.
 - A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.

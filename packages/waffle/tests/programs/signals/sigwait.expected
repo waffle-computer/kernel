@@ -1,0 +1,19 @@
+a handler for another signal: EINTR
+handled before it returned: 1
+the same with SA_RESTART: EINTR
+handled before it returned: 1
+no time: EAGAIN
+20 ms: EAGAIN
+negative seconds: EINVAL
+a whole second of nanoseconds: EINVAL
+negative nanoseconds: EINVAL
+still pending: 1
+then: 10
+still pending: 0
+of two: 10
+then: 17
+another signal waits: EAGAIN
+it is still there: 17
+KILL and STOP: EAGAIN
+17 from the child: 1, it exited: 1, with 3
+exited with 0

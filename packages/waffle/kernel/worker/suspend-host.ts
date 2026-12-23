@@ -419,12 +419,20 @@ export class SuspendHost extends Host {
     this.resumed()
     void this.startCommandLater(p, given)
   }
-  private async startCommandLater(p: Task, { cwd, request }: StartedAs): Promise<void> {
-    const errno = await this.repeat(p, () => this.calls.chdir(p, cwd))
-    const result = errno < 0 ? errno : await this.repeat(p, () => this.exec(p, request))
-    const image = this.launchCommand(p, result)
+  private async startCommandLater(p: Task, given: StartedAs): Promise<void> {
+    const image = this.launchCommand(p, await this.findFirst(p, given))
     if (image) this.enter(image)
     else this.suspended()
+  }
+  /** What `exec` answers for the first program. When it throws there is no program yet that could end by it. */
+  private async findFirst(p: Task, { cwd, request }: StartedAs): Promise<number> {
+    try {
+      const errno = await this.repeat(p, () => this.calls.chdir(p, cwd))
+      return errno < 0 ? errno : await this.repeat(p, () => this.exec(p, request))
+    } catch (error) {
+      if (error instanceof Condemned) throw error
+      return this.brokenOff(error)
+    }
   }
   /** Makes a call of `p` again until it need not wait. `BLOCK` when somebody has ended `p` first. */
   private async repeat(p: Task, call: () => number): Promise<number> {

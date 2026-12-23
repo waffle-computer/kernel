@@ -181,6 +181,20 @@ test("one that is being killed has no more children, and one that got another si
   expect(worker.fork(slot)).toBe(-Errno.AGAIN)
   expect(appCount(page, app)).toBe(2)
 })
+test("a signal that nobody has is refused, and hits nobody", () => {
+  const { app, slot } = begin()
+  for (const signal of [-1, 32, 33, 64]) expect(endApp(page, app, signal)).toBe(-Errno.INVAL)
+  expect([page.proc(slot, P.Kill), page.proc(slot, P.Pending)]).toEqual([0, 0])
+  expect(endApp(page, app, 0)).toBe(0)
+})
+test("a start asks for another Worker only when none is free", () => {
+  const demand = words[G.Demand]!
+  start()
+  expect(words[G.Demand]).toBe(demand + 1)
+  worker.begin()
+  start()
+  expect(words[G.Demand]).toBe(demand + 1)
+})
 test("a command that no Worker has taken yet can be killed", () => {
   const app = start()
   expect(endApp(page, app, Signal.KILL)).toBe(0)
