@@ -1,0 +1,47 @@
+/** The kernel's end of a lane for `lane-window.test.ts`. It answers what the test says, and keeps the arguments of each call. */
+import {
+  L,
+  type LaneBuffers,
+  Reply,
+  Turn,
+  WORDS_PER_ARGUMENT,
+} from "../../../kernel/lane/layout.ts"
+
+/** The first word of each call in `asked` is the import, and the others are its arguments. */
+export const ASKED_WORDS = 12
+export interface ScriptedAnswer {
+  readonly result: number
+  /** So many bytes of 7 where this argument points to. */
+  readonly bytes?: { readonly argument: number; readonly count: number }
+  /** A number where this argument points to. */
+  readonly number?: { readonly argument: number; readonly value: number }
+}
+export interface Scripted {
+  readonly lane: LaneBuffers
+  readonly asked: Int32Array<SharedArrayBuffer>
+  readonly answers: readonly ScriptedAnswer[]
+}
+export const FILL = 7
+
+self.onmessage = ({ data: { lane, asked, answers } }: MessageEvent<Scripted>) => {
+  const words = new Int32Array(lane.control)
+  const view = new DataView(lane.window)
+  const argument = (i: number): number => words[L.Args + i * WORDS_PER_ARGUMENT]!
+  postMessage("ready")
+  for (const [call, { result, bytes, number }] of answers.entries()) {
+    // Nobody wakes this word for the kernel's end, so look again after a millisecond.
+    while (Atomics.load(words, L.Turn) !== Turn.Kernel) Atomics.wait(words, L.Turn, Turn.Program, 1)
+    const row = call * ASKED_WORDS
+    asked[row] = words[L.Import]!
+    for (let i = 0; i < ASKED_WORDS - 1; i++) asked[row + 1 + i] = argument(i)
+    if (bytes) {
+      const at = argument(bytes.argument)
+      new Uint8Array(lane.window).fill(FILL, at, at + bytes.count)
+    }
+    if (number) view.setUint32(argument(number.argument), number.value, true)
+    words[L.Result] = result
+    words[L.Reply] = Reply.Done
+    Atomics.store(words, L.Turn, Turn.Program)
+    Atomics.notify(words, L.Turn)
+  }
+}

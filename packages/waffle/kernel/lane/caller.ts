@@ -38,6 +38,8 @@ export interface LaneCalls {
   room(bytes: number): number
   /** An import by its full name. Pointers are places in the window, where results stay. */
   call(name: string, ...args: Args): number
+  /** Whether a call threw this because the process is over. Whoever catches it throws it again, and makes no more calls. */
+  isOver(error: unknown): boolean
 }
 export interface CallerOptions {
   /** How long to look for the answer before going to sleep, in tries. */
@@ -259,8 +261,13 @@ export class Caller implements LaneCalls {
     }
   }
   call(name: string, ...args: Args): number {
+    const index = this.places.get(name)
+    if (index === undefined) throw new TypeError(`this lane has no ${name}`)
     for (const [i, value] of args.entries()) this.put(i, value)
-    return this.ask(this.places.get(name)!)
+    return this.ask(index)
+  }
+  isOver(error: unknown): boolean {
+    return error === LEAVE
   }
   /** Asks, and copies back what the kernel wrote. Only after `begin`, or it would copy the results of an earlier call again. */
   private pull(index: number): number {
