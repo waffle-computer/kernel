@@ -3,7 +3,7 @@ import type {
   LocalSocketEvent,
   LocalSocketRequest,
   RuntimeLocalListener,
-} from "../../packages/waffle/browser/net/local-listener.ts"
+} from "../../packages/waffle/kernel/page/types/network.ts"
 import { EBADF } from "../../packages/waffle/core/control/errno.ts"
 
 const HEADER = 8

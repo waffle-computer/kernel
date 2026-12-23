@@ -1,8 +1,10 @@
 /** Scripts with what they must print, for the suites that run them in several ways. */
 import type { KernelPage } from "../runner/kernel-page.ts"
+import { newLibrary } from "../runner/places.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
 export type Script = readonly [script: string, out: string | undefined, status?: number]
+export type Groups = Readonly<Record<string, readonly Script[]>>
 interface NamedScript {
   readonly name: string
   readonly script: Script
@@ -12,10 +14,7 @@ const NAME_LENGTH = 100
 const LIMIT_MS = 30_000
 
 /** The name is the script's beginning, in one line. */
-export function named(
-  where: string,
-  groups: Readonly<Record<string, readonly Script[]>>,
-): NamedScript[] {
+export function named(where: string, groups: Groups): NamedScript[] {
   const counts = new Map<string, number>()
   return Object.entries(groups).flatMap(([group, scripts]) =>
     scripts.map((script) => {
@@ -26,6 +25,14 @@ export function named(
       return { name: count === 1 ? name : `${name} (${count})`, script }
     }),
   )
+}
+
+/** Today's C library changes arguments that are not text, sorts the environment and has no `vfork`. */
+export function withNewLibrary(run: TestRun, groups: Groups, needed: Groups): Groups {
+  if (newLibrary()) return { ...groups, ...needed }
+  const left = Object.keys(needed).join(", ")
+  if (left) run.note(`${left} not run: they need the new C library`)
+  return groups
 }
 
 interface Checked {

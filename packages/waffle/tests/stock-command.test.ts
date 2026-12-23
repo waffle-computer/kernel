@@ -67,16 +67,15 @@ test("both byte admission passes require one exact route function and refuse leg
   }
 })
 
-test("imported memory routes the command to the kernel; the stock host still refuses it", async () => {
+test("a command that imports its memory is refused by name, by the runner and by the stock host", async () => {
   const memory = '(import "env" "memory" (memory 1 2 shared))'
   const thread = '(import "wasi" "thread-spawn" (func (param i32) (result i32)))'
   const entries = '(func (export "_start")) (func (export "wasi_thread_start") (param i32 i32))'
   const locks = await loadStockLocks()
   for (const imports of [memory, thread + memory]) {
-    // The kernel path takes the command, and needs a --dir host directory holding the program.
     const result = invoke(imports + entries)
     expect(result.status).not.toBe(0)
-    expect(result.stderr).toContain("exactly one --dir host directory")
+    expect(result.stderr).toContain("so only Waffle's kernel can run it")
     expect(() =>
       runWasiCommand(compile(imports + entries), { args: [], env: {}, preopens: {}, locks }),
     ).toThrow("stock commands require private")

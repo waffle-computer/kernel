@@ -1,7 +1,7 @@
 /** Programs that fault, overflow, grow and never stop, and what their neighbours notice. After `lab/home/abuse.ts`. */
 import { FAULTS } from "../home/abuse.ts"
 import { ENV, type ExitStatus, run, type Runner, sh, type Terminal } from "./driver.ts"
-import { P, ProcState, Signal } from "./kernel/layout.ts"
+import { P, ProcState, Signal } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 
 const TIMER_MS = 10
 const CTRL_C = new Uint8Array([3])

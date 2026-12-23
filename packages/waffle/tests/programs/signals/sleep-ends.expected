@@ -1,0 +1,2 @@
+the first thread: handled 100, wrong 0, often late 0, some before the return 1, some after it 1
+a second thread: handled 100, wrong 0, often late 0, some before the return 1, some after it 1

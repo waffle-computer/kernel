@@ -1,8 +1,8 @@
 /** The page of the prototype, with terminals. */
-import { terminalsOf, watchesFor } from "./install.ts"
+import { terminalsOf, watchesFor } from "../../packages/waffle/kernel/core-ts/terminals/install.ts"
 import { current, ops, type System } from "../combined/page.ts"
 import type { ExitStatus } from "../combined/driver.ts"
-import { W, WORKER_BASE } from "../combined/kernel/layout.ts"
+import { W, WORKER_BASE } from "../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
 import { type Place, runCases, type Verdict } from "./cases.ts"
 import { addDevices, addNameFiles } from "./devices.ts"
 import { ENV } from "./env.ts"
