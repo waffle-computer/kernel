@@ -184,6 +184,7 @@ export class SharedDisk {
     if (!this.mustStartOver || !(isDirty(this.w) || this.leftovers.length > 0)) return true
     if (!this.replaceNewest()) return false
     this.freeHeld()
+    if (this.w[Head.FAILED] !== 0) return false
     this.log.startOver(this.volume.highest)
     const tree = this.beginTree()
     try {
@@ -454,6 +455,8 @@ export class SharedDisk {
   /** Let calls that add something fail with `errno`, or go on. */
   private refuse(errno: number): void {
     const w = this.w
+    // A disk that has failed for good says that, and not that it is full.
+    if (w[Head.FAILED] !== 0) return
     w[Head.FULL_AT] = Atomics.load(w, Head.CHANGES)
     Atomics.store(w, Head.FULL, errno)
   }
