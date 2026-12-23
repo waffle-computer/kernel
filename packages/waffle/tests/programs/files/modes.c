@@ -129,7 +129,7 @@ static void resizing(void) {
   printf("none is %04o\n", mode_of("none"));
   OPEN("none", O_WRONLY);
 }
-/* Files may carry these bits on Linux. Our kernel has nobody who could use them (docs/host-abi.md). */
+/* Files may carry these bits on Linux. Our kernel has nobody who could use them (docs/permissions.md). */
 static void special_bits(void) {
   put("file", "x");
   MUST(mkdir("dir", 0755) == 0);
@@ -156,6 +156,27 @@ static void listing(void) {
   TRY(unlink("dir/file"));
   TRY(chmod("dir", 0700));
 }
+/* A rename changes two folders, and asks both. */
+static void moving_out(void) {
+  MUST(mkdir("locked", 0755) == 0 && mkdir("free", 0755) == 0);
+  put("locked/file", "x");
+  MUST(chmod("locked", 0500) == 0);
+  TRY(rename("locked/file", "free/file"));
+  stats("locked/file");
+  stats("free/file");
+  MUST(chmod("locked", 0700) == 0);
+}
+static void moving_in(void) {
+  MUST(mkdir("locked", 0755) == 0 && mkdir("free", 0755) == 0);
+  put("free/file", "new");
+  put("locked/old", "old");
+  MUST(chmod("locked", 0500) == 0);
+  TRY(rename("free/file", "locked/file"));
+  TRY(rename("free/file", "locked/old"));
+  show("free/file");
+  show("locked/old");
+  MUST(chmod("locked", 0700) == 0);
+}
 /* A child and a program that it starts have the mask as it is at that moment. */
 static void say_mask(const char *who) {
   mode_t mask = umask(022);
@@ -181,4 +202,4 @@ static void mask_handed_on(void) {
 
 SCENES({"changing", changing}, {"open-keeps", open_keeps}, {"unlinked", unlinked}, {"once-more", once_more},
        {"child-sees", child_sees}, {"resizing", resizing}, {"special-bits", special_bits}, {"listing", listing},
-       {"mask-handed-on", mask_handed_on}, {"started", started})
+       {"moving-out", moving_out}, {"moving-in", moving_in}, {"mask-handed-on", mask_handed_on}, {"started", started})

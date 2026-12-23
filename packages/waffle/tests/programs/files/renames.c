@@ -72,7 +72,10 @@ static void old_file(void) {
 }
 
 enum { ROUNDS = 300 };
-/* Runs `work` in a child until this side has done its part. The child says at the start and the end how often. */
+/*
+ * Runs `work` in a child until this side has done its part. The child says how often after its first time, after its
+ * second and at the end. This side waits for the second after its first round, so both have been at it on any machine.
+ */
 static void beside(int (*work)(void), void (*own)(int)) {
   int up[2], down[2];
   int first[2] = {0, 0}, last[2] = {0, 0};
@@ -87,13 +90,16 @@ static void beside(int (*work)(void), void (*own)(int)) {
     if (write(up[1], counts, sizeof counts) != sizeof counts) _exit(1);
     while (read(down[0], &byte, 1) < 0) {
       counts[1] += work();
-      counts[0]++;
+      if (++counts[0] == 2 && write(up[1], counts, sizeof counts) != sizeof counts) _exit(1);
     }
     _exit(write(up[1], counts, sizeof counts) == sizeof counts ? 0 : 1);
   }
   close(down[0]);
   MUST(read(up[0], first, sizeof first) == sizeof first);
-  for (int round = 1; round <= ROUNDS; round++) own(round);
+  for (int round = 1; round <= ROUNDS; round++) {
+    own(round);
+    if (round == 1) MUST(read(up[0], last, sizeof last) == sizeof last);
+  }
   close(down[1]);
   MUST(read(up[0], last, sizeof last) == sizeof last);
   int status = 0;
@@ -156,12 +162,12 @@ static void slash_race(void) {
   MUST(mkdir("victim", 0755) == 0);
   beside(open_victim, swap_victim);
 }
-/* Of two that make a file only if it isn't there, one wins, and the other keeps what is in it. */
+/* Of two that make a file only if it isn't there, one wins. Each winner adds a byte, so two would leave two. */
 static int claims;
 static int claim(void) {
   char name[24];
   snprintf(name, sizeof name, "claim-%d", claims++ % ROUNDS);
-  int fd = open(name, O_WRONLY | O_CREAT | O_EXCL, 0644);
+  int fd = open(name, O_WRONLY | O_APPEND | O_CREAT | O_EXCL, 0644);
   int is_wrong = fd < 0 ? errno != EEXIST : write(fd, "x", 1) != 1;
   if (fd >= 0) close(fd);
   return is_wrong;
@@ -169,7 +175,7 @@ static int claim(void) {
 static void claim_own(int round) {
   char name[24];
   snprintf(name, sizeof name, "claim-%d", ROUNDS - round);
-  int fd = open(name, O_WRONLY | O_CREAT | O_EXCL, 0644);
+  int fd = open(name, O_WRONLY | O_APPEND | O_CREAT | O_EXCL, 0644);
   must(fd < 0 ? errno == EEXIST : write(fd, "x", 1) == 1, name);
   if (fd >= 0) close(fd);
 }

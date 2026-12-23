@@ -240,7 +240,7 @@ const cases: readonly ScriptCase[] = [
       "open none O_WRONLY: EACCES",
     ),
   },
-  // docs/host-abi.md: nobody else is there, so the bits are ENOTSUP and not ignored.
+  // docs/permissions.md: nobody else is there, so the bits are ENOTSUP and not ignored.
   {
     name: "bits for another user or group are refused",
     script: "modes special-bits",
@@ -266,6 +266,25 @@ const cases: readonly ScriptCase[] = [
       "open dir/new O_WRONLY | O_CREAT: EACCES",
       'unlink("dir/file"): EACCES',
       'chmod("dir", 0700): ok',
+    ),
+  },
+  {
+    name: "nothing is moved out of a folder that may not be written",
+    script: "modes moving-out",
+    out: lines(
+      'rename("locked/file", "free/file"): EACCES',
+      "stat locked/file: file",
+      "stat free/file: ENOENT",
+    ),
+  },
+  {
+    name: "nothing is moved into a folder that may not be written, nor over what is there",
+    script: "modes moving-in",
+    out: lines(
+      'rename("free/file", "locked/file"): EACCES',
+      'rename("free/file", "locked/old"): EACCES',
+      'free/file has "new"',
+      'locked/old has "old"',
     ),
   },
   {

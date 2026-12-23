@@ -49,6 +49,7 @@ static void folder(void) {
   where("the first thread");
   stats("after/made");
 }
+enum { WHOLE = 200, ROUNDS = 20000, MOST_ROUNDS = 5000000 };
 static int stop;
 static void *moves(void *unused) {
   while (!__atomic_load_n(&stop, __ATOMIC_ACQUIRE)) MUST(chdir("/work/one") == 0 && chdir("/work/two") == 0);
@@ -63,8 +64,8 @@ static void moving(void) {
   put("one/marker", "1");
   put("two/marker", "2");
   MUST(chdir("one") == 0 && pthread_create(&thread, NULL, moves, NULL) == 0);
-  for (long round = 0; round < 200 || ((!ones || !twos) && round < 5000000); round++) {
-    if (round < 200) whole += access("/work/one/marker", F_OK) == 0;
+  for (long round = 0; round < ROUNDS || ((!ones || !twos) && round < MOST_ROUNDS); round++) {
+    if (round < WHOLE) whole += access("/work/one/marker", F_OK) == 0;
     int fd = open("marker", O_RDONLY);
     if (fd < 0 || read(fd, &text, 1) != 1) wrong++;
     else if (text == '1') ones++;
@@ -73,7 +74,7 @@ static void moving(void) {
   }
   __atomic_store_n(&stop, 1, __ATOMIC_RELEASE);
   MUST(pthread_join(thread, NULL) == 0);
-  printf("whole paths %d of 200, relative ones wrong %d, both folders seen %d\n", whole, wrong, ones && twos);
+  printf("whole paths %d of %d, relative ones wrong %d, both folders seen %d\n", whole, WHOLE, wrong, ones && twos);
 }
 
 SCENES({"mask", mask}, {"folder", folder}, {"moving", moving})

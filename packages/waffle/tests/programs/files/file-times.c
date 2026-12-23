@@ -81,12 +81,13 @@ static void wrong(void) {
   SET("missing", THEN(1), THEN(2));
   SET("missing/file", THEN(1), THEN(2));
 }
+/* Not -1 or -2: they are `UTIME_NOW` and `UTIME_OMIT` in the C library for WebAssembly. */
 static void below_zero(void) {
   put("file", "x");
   SET("file", THEN(1), THEN(2));
   struct stat before = stat_of("file");
-  struct timespec minus = {1, -1};
-  printf("mtime with -1 ns: %s\n", set("file", before.st_atim, minus) < 0 ? error_name(errno) : "ok");
+  struct timespec minus = {1, -3};
+  printf("mtime with -3 ns: %s\n", set("file", before.st_atim, minus) < 0 ? error_name(errno) : "ok");
   times("file");
 }
 /* Whether the status changed since `last`, after a pause that is longer than a clock tick of the disk. */
@@ -132,6 +133,39 @@ static void changes(void) {
   times("dir/other");
   times("dir");
 }
+/* Whatever a new name is for, its folder has changed. */
+static void new_names(void) {
+  put("file", "x");
+  MUST(mkdir("dir", 0755) == 0);
+  SET("dir", THEN(1), THEN(2));
+  OPEN("dir/file", O_WRONLY | O_CREAT);
+  times("dir");
+  SET("dir", THEN(1), THEN(2));
+  TRY(mkdir("dir/folder", 0755));
+  times("dir");
+  SET("dir", THEN(1), THEN(2));
+  TRY(symlink("file", "dir/link"));
+  times("dir");
+  SET("dir", THEN(1), THEN(2));
+  TRY(link("file", "dir/second"));
+  times("dir");
+  SET("dir", THEN(1), THEN(2));
+  TRY(mkfifo("dir/fifo", 0600));
+  times("dir");
+  SET("dir", THEN(1), THEN(2));
+  OPEN("dir/file", O_WRONLY | O_CREAT);
+  times("dir");
+}
+static void moved_out(void) {
+  MUST(mkdir("from", 0755) == 0 && mkdir("from/folder", 0755) == 0 && mkdir("to", 0755) == 0);
+  put("from/file", "x");
+  SET("from", THEN(1), THEN(2));
+  TRY(rename("from/file", "to/file"));
+  times("from");
+  SET("from", THEN(1), THEN(2));
+  TRY(rename("from/folder", "to/folder"));
+  times("from");
+}
 static void read_only(void) {
   put("file", "x");
   TRY(chmod("file", 0400));
@@ -172,5 +206,5 @@ static void slashes(void) {
   printf("dir %04o, file %04o\n", mode_of("dir"), mode_of("file"));
 }
 
-SCENES({"setting", setting}, {"to-now", to_now}, {"wrong", wrong}, {"below-zero", below_zero}, {"changes", changes}, {"read-only", read_only},
-       {"of-links", of_links}, {"slashes", slashes})
+SCENES({"setting", setting}, {"to-now", to_now}, {"wrong", wrong}, {"below-zero", below_zero}, {"changes", changes}, {"new-names", new_names},
+       {"moved-out", moved_out}, {"read-only", read_only}, {"of-links", of_links}, {"slashes", slashes})

@@ -92,19 +92,25 @@ static void to_etc(void) {
 }
 
 /* They are for everybody to read, and for nobody here to change. */
-static void etc_kept(void) {
+static void kept(const char *path) {
+  printf("everybody reads: %d, nobody writes: %d\n", (mode_of(path) & 0444) == 0444, (mode_of(path) & 0022) == 0);
+}
+static void hosts_kept(void) {
   char whole[PATH_MAX];
   OPEN("/etc/hosts", O_RDONLY);
   OPEN("/etc/hosts", O_WRONLY);
   OPEN("/etc/hosts", O_WRONLY | O_CREAT | O_EXCL);
   OPEN("/etc/hosts", O_RDONLY | O_DIRECTORY);
+  kept("/etc/hosts");
+  printf("a real path: %s\n", realpath("/etc/../etc/hosts", whole) ? whole : error_name(errno));
+}
+static void services_kept(void) {
   OPEN("/etc/services", O_RDONLY);
   OPEN("/etc/services", O_WRONLY);
   OPEN("/etc/services", O_WRONLY | O_CREAT | O_EXCL);
   OPEN("/etc/services", O_RDONLY | O_DIRECTORY);
-  printf("everybody reads: %d %d\n", (mode_of("/etc/hosts") & 0444) == 0444, (mode_of("/etc/services") & 0444) == 0444);
-  printf("nobody writes: %d %d\n", (mode_of("/etc/hosts") & 0022) == 0, (mode_of("/etc/services") & 0022) == 0);
-  printf("a real path: %s\n", realpath("/etc/../etc/hosts", whole) ? whole : error_name(errno));
+  kept("/etc/services");
 }
 
-SCENES({"walking", walking}, {"forked", forked}, {"started", started}, {"after", after}, {"to-etc", to_etc}, {"etc-kept", etc_kept})
+SCENES({"walking", walking}, {"forked", forked}, {"started", started}, {"after", after}, {"to-etc", to_etc}, {"hosts-kept", hosts_kept},
+       {"services-kept", services_kept})

@@ -81,8 +81,7 @@ static void refused(void) {
   COUNT(write(dir, "x", 1));
   show("data");
 }
-/* Linux has a limit for each file system. Ours is the same for all, in docs/host-abi.md. */
-/* The furthest that a file can reach is the same for each of our file systems. On Linux each has its own. */
+/* The furthest that a file can reach is the same for each of our file systems. On Linux each has its own (docs/host-abi.md). */
 static void too_far(void) {
 #ifndef __wasi__
   puts("Linux leaves this to the file system");

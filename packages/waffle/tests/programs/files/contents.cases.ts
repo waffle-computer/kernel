@@ -318,10 +318,9 @@ const cases: readonly ScriptCase[] = [
     script: "file-times below-zero",
     out: lines(
       "set file THEN(1) THEN(2): ok",
-      "mtime with -1 ns: EINVAL",
+      "mtime with -3 ns: EINVAL",
       "file: atime 1000000001.123456781 mtime 1000000002.123456782 ctime now",
     ),
-    fails: { new: "-1 nanoseconds count as now" },
   },
   {
     name: "writing, cutting, linking and moving change the times that they should",
@@ -353,6 +352,38 @@ const cases: readonly ScriptCase[] = [
       'unlink("dir/file"): ok',
       "dir/other: atime 1000000001.123456781 mtime 1000000002.123456782 ctime now",
       "dir: atime 1000000003.123456783 mtime now ctime now",
+    ),
+  },
+  {
+    name: "a new name in a folder changes the times of the folder, and opening what is there doesn't",
+    script: "file-times new-names",
+    out: lines(
+      ...[
+        "open dir/file O_WRONLY | O_CREAT: ok",
+        'mkdir("dir/folder", 0755): ok',
+        'symlink("file", "dir/link"): ok',
+        'link("file", "dir/second"): ok',
+        'mkfifo("dir/fifo", 0600): ok',
+      ].flatMap((made) => [
+        "set dir THEN(1) THEN(2): ok",
+        made,
+        "dir: atime 1000000001.123456781 mtime now ctime now",
+      ]),
+      "set dir THEN(1) THEN(2): ok",
+      "open dir/file O_WRONLY | O_CREAT: ok",
+      "dir: atime 1000000001.123456781 mtime 1000000002.123456782 ctime now",
+    ),
+  },
+  {
+    name: "a rename changes the times of the folder that it leaves",
+    script: "file-times moved-out",
+    out: lines(
+      "set from THEN(1) THEN(2): ok",
+      'rename("from/file", "to/file"): ok',
+      "from: atime 1000000001.123456781 mtime now ctime now",
+      "set from THEN(1) THEN(2): ok",
+      'rename("from/folder", "to/folder"): ok',
+      "from: atime 1000000001.123456781 mtime now ctime now",
     ),
   },
   {
