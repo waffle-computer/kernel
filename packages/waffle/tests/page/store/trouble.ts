@@ -22,6 +22,15 @@ export const Trouble = {
   PAUSE_OPEN: "pause when the file is opened",
 } as const
 export type Trouble = (typeof Trouble)[keyof typeof Trouble]
+/** Where a start may be when the site is cleared. */
+export const PLACES = [
+  Trouble.PAUSE_ROOT,
+  Trouble.PAUSE_LOCK,
+  Trouble.PAUSE_COMPARE,
+  Trouble.PAUSE_NAMES,
+  Trouble.PAUSE_FILE,
+  Trouble.PAUSE_OPEN,
+] as const
 
 /** The file begins with them. */
 export const LAST_WORDS = "from now on"

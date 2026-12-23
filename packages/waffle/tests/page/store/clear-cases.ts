@@ -14,7 +14,7 @@ import {
   type StorePage,
   withVolume,
 } from "./store-page.ts"
-import { Deed, type Told, Trouble } from "./trouble.ts"
+import { Deed, PLACES, type Told, Trouble } from "./trouble.ts"
 
 /** A start that waits for nobody is over by then. */
 const START_MS = 3000
@@ -118,15 +118,6 @@ const live: PageCase = {
   },
 }
 
-/** Where a start may be when the site is cleared. */
-const PLACES = [
-  Trouble.PAUSE_ROOT,
-  Trouble.PAUSE_LOCK,
-  Trouble.PAUSE_COMPARE,
-  Trouble.PAUSE_NAMES,
-  Trouble.PAUSE_FILE,
-  Trouble.PAUSE_OPEN,
-]
 /** What is left when the start from before the clear goes on, beside a tab that opens after it. */
 async function clearedDuring(
   t: Tabs,
@@ -148,10 +139,14 @@ async function clearedDuring(
   await old.call("go")
   // It may wait for the lock now.
   const early = await soon(starting)
-  if (isFirst) await stopped(next)
+  if (isFirst) {
+    const unsaved = await next.call("stop")
+    t.check("the new tab can save", unsaved === null, unsaved)
+  }
   const failed = early ? early.value : await starting
   if (failed === null) t.check("it shows no old files", !(await isKept(old)), "kept")
-  await stopped(old)
+  const unsaved = await old.call("stop")
+  t.check("the old one ends well too", unsaved === null, { failed, unsaved, isFirst })
   await old.close()
   if (isFirst) return expectNew(t, volume)
   await expectUsable(t, await startedOrCleared(t, next, volume, opening), volume)
