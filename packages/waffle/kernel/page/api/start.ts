@@ -13,6 +13,7 @@ import { joined } from "./joined.ts"
 import { lateFilesOf } from "./late-files.ts"
 import { foldersOf, MOUNT_OPTIONS, mountsOf } from "./mounts.ts"
 import { networkOf } from "./network.ts"
+import { startOnHost } from "./node.ts"
 import { notBuilt, refuse } from "./not-built.ts"
 import { errorsOf, OBSERVE_OPTIONS, observeOf } from "./observe.ts"
 import type { Page, Started, StartMachine } from "./page.ts"
@@ -40,8 +41,10 @@ type OwnershipApi = Pick<
 >
 
 /** The page loads the kernel's code only now. */
-const startLater: StartMachine = async (options, onError) =>
+const startInPage: StartMachine = async (options, onError) =>
   (await import("../own/machine.ts")).startMachine(options, onError)
+const startLater: StartMachine = (options, onError) =>
+  "document" in globalThis ? startInPage(options, onError) : startOnHost(options, onError)
 
 /** The runtime can be used at once. Its calls wait for the start, and reject when that fails. */
 export function createRuntime(

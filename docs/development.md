@@ -83,17 +83,16 @@ bun tests/kernel/run.ts programs bun new pipes/  # one folder of programs, in se
 ### Windows, sound and media
 
 `bun run test:browser` runs the suites of the display, the graphics card, sound, media and the page
-runner. It needs two built fixtures:
+runner. It needs no fixtures. The unit tests of the compiled graphics guest do, and skip themselves
+without them:
 
 ```sh
-fixtures=$(mktemp -d)
-export MEMORY_GROUP_FIXTURE_DIR="$fixtures/group" GPU_FIXTURE_DIR="$fixtures/gpu"
-bun packages/waffle/scripts/build-memory-group-fixture.ts "$MEMORY_GROUP_FIXTURE_DIR"
+export GPU_FIXTURE_DIR=$(mktemp -d)/gpu
 bun packages/waffle/tooling/build-gpu-fixture.ts "$GPU_FIXTURE_DIR"
-bun run test:browser
+bun test packages/waffle/tests/gpu-*fixture*.test.ts
 ```
 
-Remove the temporary directory after the tests finish. The runners remove their browser profiles
+Remove the temporary directory after the tests finish. The browser runners remove their profiles
 themselves. To store them on disk, set `STORAGE_SCRATCH_ROOT` to a short, writable directory. On
 Linux, keep the resolved path within 27 bytes for the full matrix.
 
@@ -218,7 +217,7 @@ outside the repository:
 
 ```sh
 cd packages/waffle
-bun scripts/test-installed.ts bun scripts/test-browser.ts --engine chromium --filter network-browser
+bun scripts/test-installed.ts bun scripts/test-browser.ts --engine chromium --filter audio-browser
 ```
 
 Each check that installs the package packs its own copy. Set `RUNTIME_ARCHIVE` to use an archive you

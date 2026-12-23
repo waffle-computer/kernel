@@ -269,7 +269,6 @@ jobs:
               - "docs/getting-started.md"
               - "docs/guides/bundlers.md"
               - "docs/guides/display-and-gpu.md"
-              - "docs/guides/node-host.md"
               - "docs/guides/persist-the-filesystem.md"
               - "docs/guides/terminals.md"
               - "docs/host-abi.md"
@@ -1031,13 +1030,12 @@ jobs:
         with:
           browsers: chromium firefox
       # The kernel's programs, threads, terminals, sockets and file store. Linux says what is right.
+      # Its scratch stays in /tmp: a browser's own folders below the runner's temp get too long a path.
       - name: Test the kernel in Chromium and Firefox
         if: needs.artifacts.outputs.browser == 'true'
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-          STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
-          LAB_SCRATCH: ${{ runner.temp }}
         run: bun tests/kernel/run.ts change chromium,firefox new --side-by-side 2
       - name: Run Chromium and Firefox browser matrix
         id: browser-tests
@@ -1195,21 +1193,24 @@ jobs:
         env:
           GPU_FIXTURE_DIR: ${{ runner.temp }}/gpu-fixture
         run: |
-          bun test packages/waffle/tests/gpu-fixture.test.ts packages/waffle/tests/gpu-fixture-closed.test.ts packages/waffle/tests/gpu-scene-fixture.test.ts packages/waffle/tests/gpu-fairness-fixture.test.ts --test-name-pattern 'compiled Preview 1 C fixture|compiled C closed replies during waits|compiled C completion handling|bounded frame-mode wire controls|compiled textured depth scene|compiled fairness fixture' --reporter=junit --reporter-outfile "$RUNNER_TEMP/gpu-fixture-tests.xml"
+          bun test packages/waffle/tests/gpu-fixture.test.ts packages/waffle/tests/gpu-fixture-closed.test.ts packages/waffle/tests/gpu-scene-fixture.test.ts packages/waffle/tests/gpu-fairness-fixture.test.ts packages/waffle/tests/gpu-async-fixture.test.ts --test-name-pattern 'compiled Preview 1 C fixture|compiled C closed replies during waits|compiled C completion handling|bounded frame-mode wire controls|compiled textured depth scene|compiled fairness fixture|real compiled C decoder under protocol controls, not native acceptance' --reporter=junit --reporter-outfile "$RUNNER_TEMP/gpu-fixture-tests.xml"
           python3 - "$RUNNER_TEMP/gpu-fixture-tests.xml" <<'PYTHON'
           import sys
           import xml.etree.ElementTree as ET
           names = {"compiled Preview 1 C fixture", "compiled C completion handling, not GPU acceptance", "bounded frame-mode wire controls, not native GPU acceptance", "compiled textured depth scene, protocol assertions", "compiled fairness fixture, protocol and deterministic scheduling"}
+          async_name = "real compiled C decoder under protocol controls, not native acceptance"
           closed_name = "compiled C closed replies during waits"
-          names = names | {closed_name}
+          names = names | {async_name, closed_name}
           suites = [suite for suite in ET.parse(sys.argv[1]).iter("testsuite") if suite.get("name") in names]
           assert {suite.get("name") for suite in suites} == names, "Missing compiled GPU fixture suite"
           assert all(suite.findall("testcase") for suite in suites), "Empty compiled GPU fixture suite"
           cases = [case for suite in suites for case in suite.findall("testcase")]
-          historical = [case for suite in suites if suite.get("name") != closed_name for case in suite.findall("testcase")]
+          historical = [case for suite in suites if suite.get("name") not in {async_name, closed_name} for case in suite.findall("testcase")]
+          asynchronous = [case for suite in suites if suite.get("name") == async_name for case in suite.findall("testcase")]
           closed = [case for suite in suites if suite.get("name") == closed_name for case in suite.findall("testcase")]
           assert len(closed) >= 84, "Compiled closed-reply fixture tests did not execute"
           assert len(historical) >= 35, "Historical compiled GPU fixture tests did not execute"
+          assert len(asynchronous) >= 20, "Compiled async GPU fixture tests did not execute"
           assert all(case.find(tag) is None for case in cases for tag in ("skipped", "failure", "error")), "Compiled GPU fixture tests skipped or failed"
           print(f"Verified {len(cases)} compiled GPU fixture tests without skips")
           PYTHON
@@ -1270,13 +1271,12 @@ jobs:
           fi
           bun run test:wayland-sdk
       # The kernel's programs, threads, terminals, sockets and file store. Linux says what is right.
+      # Its scratch stays in /tmp: a browser's own folders below the runner's temp get too long a path.
       - name: Test the kernel in WebKit and Bun
         if: needs.artifacts.outputs.browser == 'true'
         working-directory: packages/waffle
         env:
           WASI_SDK_PATH: ${{ runner.temp }}/wasi-sdk-35.0-x86_64-linux
-          STORAGE_SCRATCH_ROOT: ${{ runner.temp }}
-          LAB_SCRATCH: ${{ runner.temp }}
         run: bun tests/kernel/run.ts change webkit,bun new --side-by-side 2
       - name: Escalate hung browser closes in the installed engines
         if: needs.artifacts.outputs.browser == 'true'

@@ -11,6 +11,7 @@ import {
   Kernel,
   endEverybody,
   G,
+  IS_RETIRED,
   P,
   PAGE_OWNER,
   ProcState,
@@ -104,7 +105,7 @@ const DEEDS: Readonly<
   },
   revive: {
     do: async ({ page }) => (await page.recover(DEAD), page.revive(DEAD)),
-    isDone: ({ files }) => files.w[Head.RETIRED + DEAD + 1] === 0,
+    isDone: ({ files }) => (files.w[Head.RETIRED + DEAD + 1]! & IS_RETIRED) === 0,
   },
   "condemn and bury": {
     do: ({ undertaker }) =>
@@ -129,7 +130,7 @@ const DEEDS: Readonly<
   },
   giveUp: {
     do: ({ system }) => system.stop(),
-    isDone: ({ files }) => files.w[Head.RETIRED + EAGER + 1] === 1,
+    isDone: ({ files }) => (files.w[Head.RETIRED + EAGER + 1]! & IS_RETIRED) !== 0,
   },
 }
 for (const [name, { do: act, isDone }] of Object.entries(DEEDS)) {

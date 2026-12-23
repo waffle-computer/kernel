@@ -25,7 +25,7 @@ const zeros = (count: number): string => Array(count).fill("0").join(" ")
 const ticks = (ms: number): number => Math.floor((ms / 1000) * TICKS_PER_SECOND)
 /** What the tables have, in units of 0.01 ms, as ticks. */
 const ticksOf = (units: number): number => Math.floor(units / UNITS_PER_TICK)
-const seconds = (ms: number): string => (Math.floor(ms / 10) / 100).toFixed(2)
+const secondsOf = (count: number): string => (count / TICKS_PER_SECOND).toFixed(2)
 const upTime = (proc: Proc): number => Math.max(0, performance.timeOrigin + performance.now() - proc.booted)
 
 /**
@@ -78,13 +78,14 @@ const sumOf = (numbers: readonly number[]): number => numbers.reduce((sum, numbe
 function machineStat(proc: Proc): string {
   const up = ticks(upTime(proc))
   const ran = ranOnEach(proc)
-  const line = (name: string, busy: number, whole: number): string => `${name} ${busy} 0 0 ${Math.max(0, whole - busy)}${REST_OF_CPU}\n`
-  const cpus = ran.map((ms, processor) => line(`cpu${processor}`, ticks(ms), up)).join("")
-  return `${line("cpu ", ticks(sumOf(ran)), up * ran.length)}${cpus}intr 0\nctxt 0\nbtime ${Math.floor(proc.booted / 1000)}\nprocesses ${lastPid(proc)}\nprocs_running 1\nprocs_blocked 0\nsoftirq ${zeros(SOFTIRQ_KINDS + 1)}\n`
+  const line = (name: string, busy: number, idle: number): string => `${name} ${busy} 0 0 ${idle}${REST_OF_CPU}\n`
+  const cpus = ran.map((ms, processor) => line(`cpu${processor}`, ticks(ms), Math.max(0, up - ticks(ms)))).join("")
+  return `${line("cpu ", ticks(sumOf(ran)), idleOf(proc))}${cpus}intr 0\nctxt 0\nbtime ${Math.floor(proc.booted / 1000)}\nprocesses ${lastPid(proc)}\nprocs_running 1\nprocs_blocked 0\nsoftirq ${zeros(SOFTIRQ_KINDS + 1)}\n`
 }
+/** Of all processors together, in ticks. */
 function idleOf(proc: Proc): number {
   const ran = ranOnEach(proc)
-  return Math.max(0, upTime(proc) * ran.length - sumOf(ran))
+  return proc.kernel.idleTime(Math.max(0, ticks(upTime(proc) * ran.length - sumOf(ran))))
 }
 const lastPid = (proc: Proc): number => Math.max(...proc.slots().map((slot) => proc.kernel.proc(slot, P.Pid)))
 
@@ -120,7 +121,7 @@ export function text(proc: Proc, entry: Entries, row: number): string {
     case Entry.MACHINE_STAT:
       return machineStat(proc)
     case Entry.UPTIME:
-      return `${seconds(upTime(proc))} ${seconds(idleOf(proc))}\n`
+      return `${secondsOf(ticks(upTime(proc)))} ${secondsOf(idleOf(proc))}\n`
     case Entry.OSRELEASE:
       return `${RELEASE}\n`
     case Entry.PID_MAX:

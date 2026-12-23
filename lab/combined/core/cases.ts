@@ -468,7 +468,7 @@ export const cases: Readonly<Record<string, (h: Hand) => void>> = {
     const { at, five, files: { w } } = h.world
     allWritten(h.world)
     h.equal("open", h.open("/open/a"), 0)
-    const inode = at.inode + w[at.handle + h.row(0, F.Object) * H.WORDS + H.INODE]! * I.WORDS
+    const inode = at.inode + w[at.handle + h.row(0, F.Target) * H.WORDS + H.INODE]! * I.WORDS
     const named = w[inode + I.NAMED]!
     w[inode + I.NAMED] = 0
     h.equal("close", five.close(0), 0)

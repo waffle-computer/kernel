@@ -127,7 +127,7 @@ export class Sockets implements FileType {
     this.kernel.set(rowOf(socket) + word, value)
   }
   socketOf(file: number): number {
-    return this.kernel.fileWord(file, F.Object)
+    return this.kernel.fileWord(file, F.Target)
   }
   private create(domain: Domain, type: SocketType): number {
     const { words } = this.kernel

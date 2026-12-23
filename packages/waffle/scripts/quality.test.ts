@@ -485,7 +485,6 @@ const WAITING_FOR_THE_KERNEL = [
   "browser/gpu/{gpu-guest,guest}.ts",
   "browser/media/media-guest.ts",
   "group/protocol.ts",
-  "tests/fixtures/gpu/desktop-arm-contract.ts",
   "tests/gpu-{admission,disposal,fairness,grant-quota,malformed,ownership,payload-pressure,regrant,service-failure}-browser.ts",
   "vfs/archive/{export,format-chars,format,import,index,paged-map}.ts",
   "vfs/{types,diskfs/crc32}.ts",

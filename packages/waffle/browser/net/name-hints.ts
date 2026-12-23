@@ -6,9 +6,9 @@
 import type { NetworkEgress } from "./outbound.js"
 
 /** Names one address keeps, the most recent first. The relay accepts at most this many. */
-const HINT_NAMES_PER_ADDRESS = 2
+export const HINT_NAMES_PER_ADDRESS = 2
 /** Addresses one egress record keeps; the least recently used goes first. */
-const HINT_ADDRESSES = 4096
+export const HINT_ADDRESSES = 4096
 const MS_PER_SECOND = 1000
 const MAPPED_V4_PREFIX = "::ffff:"
 

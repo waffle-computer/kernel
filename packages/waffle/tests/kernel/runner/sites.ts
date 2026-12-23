@@ -18,6 +18,8 @@ export const Site = {
   Faults: "faults",
   /** Several of these share a workspace. */
   Tabs: "tabs",
+  /** What an app gets: `createRuntime()`, and the Workers that the package ships instead of those for tests. */
+  Package: "package",
 } as const
 export type Site = (typeof Site)[keyof typeof Site]
 
@@ -40,6 +42,12 @@ const newEntries = (more: Entries): Entries => ({
 /** A part of the kernel's tests that has its own page and some Workers. */
 const entriesIn = (folder: string, names: readonly string[]): Entries =>
   Object.fromEntries(names.map((name) => [`${name}.js`, join(LAB, folder, `${name}.ts`)]))
+const SHIPPED: Entries = {
+  "page.js": join(HOSTS, "package-page.ts"),
+  "worker.js": join(PACKAGE, "kernel/worker/worker.ts"),
+  "disk-worker.js": join(PACKAGE, "kernel/page/disk-worker.ts"),
+  "admission-worker.js": join(PACKAGE, "kernel/worker/admission-worker.ts"),
+}
 const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>> = {
   [Site.New]: () => newEntries({}),
   [Site.Late]: () => newEntries(entriesIn("late", ["page", "worker", "disk-worker"])),
@@ -48,12 +56,16 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
       entriesIn("faults", ["page", "worker", "disk-worker", "admission-worker", "lane-worker"]),
     ),
   [Site.Tabs]: () => newEntries(entriesIn("tabs", ["page", "disk-worker"])),
+  [Site.Package]: () => SHIPPED,
 }
 
-export async function buildSite(site: Site, out: string): Promise<void> {
+/** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
+const CHECKED = { LOCK_CHECKS: "true" }
+export async function buildSite(site: Site, out: string, isChecked = false): Promise<void> {
   if (site === Site.Today) return buildTodaySite(out)
   const entries = Object.entries(ENTRIES[site]())
-  await Promise.all(entries.map(([name, source]) => bundle(source, join(out, name))))
+  const define = isChecked ? CHECKED : {}
+  await Promise.all(entries.map(([name, source]) => bundle(source, join(out, name), define)))
   await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))
 }
 
@@ -64,12 +76,17 @@ const receipts: BunPlugin = {
     build.onResolve({ filter: /^#prepared-receipt$/ }, () => ({ path }))
   },
 }
-async function bundle(source: string, to: string): Promise<void> {
+async function bundle(
+  source: string,
+  to: string,
+  define: Readonly<Record<string, string>>,
+): Promise<void> {
   const built = await Bun.build({
     entrypoints: [source],
     target: "browser",
     format: "esm",
     plugins: [receipts],
+    define,
   })
   if (!built.success) throw new AggregateError(built.logs, `cannot build ${source}`)
   await Bun.write(to, built.outputs[0]!)

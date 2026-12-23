@@ -48,8 +48,8 @@ export function addTerminalCalls(calls: CombinedCalls, terminals: Terminals): vo
   }
   calls.added[Kind.TERMINAL] = {
     type: FT_CHAR,
-    name: (file) => `/dev/pts/${kernel.fileWord(file, F.Object)}`,
-    describe: (file, out) => describe(kernel.fileWord(file, F.Object), out),
+    name: (file) => `/dev/pts/${kernel.fileWord(file, F.Target)}`,
+    describe: (file, out) => describe(kernel.fileWord(file, F.Target), out),
     read(p, file, into, nonblocking) {
       const state = reads.get(p) ?? newRead()
       const count = terminals.read(p.slot, file, nonblocking, into, state)
@@ -63,7 +63,7 @@ export function addTerminalCalls(calls: CombinedCalls, terminals: Terminals): vo
     },
     write(p, file, from, nonblocking, goesOn) {
       const count = terminals.write(p.slot, file, nonblocking, from, goesOn)
-      const terminal = kernel.fileWord(file, F.Object)
+      const terminal = kernel.fileWord(file, F.Target)
       if (terminals.isWriting(p.slot, terminal)) p.endWrite ??= () => terminals.endWrite(p.slot, terminal)
       else p.endWrite = undefined
       return count
@@ -121,7 +121,7 @@ export function terminalImports(seat: Seat<Task>, guest: Guest, calls: CombinedC
     "runtime_proc.tty_open_peer": (master: number, flags: number, out: number) => {
       const file = calls.fileOf(seat.proc, master)
       if (file < 0 || kernel.fileWord(file, F.Kind) !== (Kind.MASTER as number)) return file < 0 ? -8 : -ENOTTY
-      return store(out, kernel.update(() => terminals.openPeer(seat.proc.home, kernel.fileWord(file, F.Object), flags)))
+      return store(out, kernel.update(() => terminals.openPeer(seat.proc.home, kernel.fileWord(file, F.Target), flags)))
     },
   }
 }
