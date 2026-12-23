@@ -20,6 +20,8 @@ static void show(const char *what, const char *answer) {
 /* Whoever made it owns it, and others can only write there, as a member of its group. */
 static void new_one(void) {
   struct stat there;
+  /* The second one, whose number isn't 0. */
+  open_pair();
   open_pair();
   stat(slave_name, &there);
   printf("%04o, mine %d", there.st_mode & PERMISSIONS, there.st_uid == getuid());
