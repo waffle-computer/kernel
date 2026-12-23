@@ -321,6 +321,8 @@ class DiskLoop {
         FileState.CHANGED,
         "somebody else has written to this volume, or a root record is there in part",
       )
+    // The browser has just answered, and a save may come right after this.
+    if (disk.isTight) disk.growAhead()
     // Here, because the file may have ended while it was taken back, and then the next turn opens it.
     setFileState(w, FileState.OPEN)
   }

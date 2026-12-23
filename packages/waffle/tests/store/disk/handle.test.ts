@@ -118,17 +118,20 @@ class EndingFile implements OpenFile {
  */
 class AskingFile extends EndingFile {
   isBusy = false
+  /** The page gets busy as soon as something is written. */
+  isBusySoon = false
   /** The page was busy when it had to answer. In a browser this Worker would sleep now. */
   stuck = 0
   /** The file grew after a write, and not right after an answer. */
   late = 0
   grown = 0
-  /** Somebody waits for an answer that does not come. */
+  /** Somebody waits for an answer, which does not come before the page has time. */
   onAsked: () => void = () => {}
   private capacity = 0
   private isAnswered = true
   override write(from: Uint8Array, options: { at: number }): number {
     this.isAnswered = false
+    this.isBusy ||= this.isBusySoon
     return super.write(from, options)
   }
   override truncate(size: number): void {
@@ -142,11 +145,9 @@ class AskingFile extends EndingFile {
     if (this.isBusy) this.stuck++
     this.capacity = 2 ** Math.ceil(Math.log2(size + 1))
   }
-  override isCurrent(): Promise<boolean> {
-    if (this.isBusy) {
-      this.onAsked()
-      return new Promise(() => {})
-    }
+  override async isCurrent(): Promise<boolean> {
+    if (this.isBusy) this.onAsked()
+    while (this.isBusy) await Bun.sleep(1)
     this.isAnswered = true
     return super.isCurrent()
   }
@@ -700,6 +701,16 @@ test("a page that is busy when it is left loses nothing, however large its file 
   expect(file.grown).toBeGreaterThan(10)
 })
 
+/** Save small files until the volume's file is only just large enough for one more small save. */
+function* untilTight(system: System, pages: number): Generator<void> {
+  const { store, disk } = system
+  store.loader = disk.loader
+  for (let i = 0; disk.space.free > pages + 850; i++) {
+    put(store, `/${i}`, 1, 20)
+    yield* sync(system)
+  }
+}
+
 test("a page that is left with much to save is not asked for room that only later writes would need", async () => {
   const file = new AskingFile(new MemoryFile())
   const sizes = { ...SIZES, pages: 1024 }
@@ -707,13 +718,8 @@ test("a page that is left with much to save is not asked for room that only late
     file,
     function* (system) {
       const { store, disk, w } = system
-      store.loader = disk.loader
+      yield* untilTight(system, sizes.pages)
       const page = new Uint8Array(20 * PAGE)
-      // Until the file is only just large enough.
-      for (let i = 0; disk.space.free > sizes.pages + 850; i++) {
-        put(store, `/${i}`, 1, 20)
-        yield* sync(system)
-      }
       const h = store.open(ROOT_INO, "/last", NEW, 0o644)
       for (let i = 0; i < 43; i++)
         expect(store.write(h, page.fill(i), i * page.length)).toBe(page.length)
@@ -727,6 +733,31 @@ test("a page that is left with much to save is not asked for room that only late
   )
   expect(how).toBe(FINISHED)
   expect(file.stuck).toBe(0)
+})
+
+test("a save right after the file was opened again finds it large enough", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const sizes = { ...SIZES, pages: 1024 }
+  const how = await run(
+    file,
+    function* (system) {
+      const { store, disk, w } = system
+      yield* untilTight(system, sizes.pages)
+      const h = store.open(ROOT_INO, "/last", NEW, 0o644)
+      const page = new Uint8Array(20 * PAGE)
+      for (let i = 0; i < 43; i++)
+        expect(store.write(h, page.fill(i), i * page.length)).toBe(page.length)
+      const want = store.askSync()
+      file.onAsked = () => setTimeout(() => (file.isBusy = file.isBusySoon = false), 5)
+      file.isLost = file.isBusySoon = true
+      while (w[Head.SYNC_DONE] !== want) yield
+      expect(disk.space.free).toBeGreaterThan(sizes.pages)
+    },
+    undefined,
+    { sizes },
+  )
+  expect(how).toBe(FINISHED)
+  expect([file.reopened, file.stuck]).toEqual([1, 0])
 })
 
 test("a page that is left with its last answer is not asked for more", async () => {
