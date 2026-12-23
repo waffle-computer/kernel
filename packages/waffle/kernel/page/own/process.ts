@@ -234,7 +234,7 @@ export class PageProcess {
     const { files, image } = this
     const stat = newStat()
     let module = NONE
-    const handle = await files.patient(() => {
+    const handle = await this.patient(() => {
       files.actFor(USER, USER)
       const errno = files.stat(ROOT_INO, path, true, stat)
       if (errno < 0) return errno
@@ -253,9 +253,9 @@ export class PageProcess {
     const { files } = this
     const head = new Uint8Array(SCRIPT_LINE)
     try {
-      return head.subarray(0, must(await files.patient(() => files.read(handle, head, 0)), path))
+      return head.subarray(0, must(await this.patient(() => files.read(handle, head, 0)), path))
     } finally {
-      await files.patient(() => files.close(handle))
+      await this.patient(() => files.close(handle))
     }
   }
   /** 0, or why not. A program that is over already is none. */
@@ -322,17 +322,27 @@ export class PageProcess {
 
   // Waiting. The page may not sleep, so it waits for the lock and for everything else in its own way.
 
-  /** `work` makes one change of the kernel's tables. */
-  private change<T>(work: UnderLock<T>): Promise<T> {
-    return this.kernel.whenTaken(() => {
-      if (this.isStopped) throw new KernelError(Errno.SRCH, "the page's process is over")
-      return work()
-    })
+  /** `work` makes one change of the kernel's tables. Whoever still waits for the lock at the end goes on then, and gets an error. */
+  private async change<T>(work: UnderLock<T>): Promise<T> {
+    const isPointless = (): boolean => this.isStopped
+    const done = await this.kernel.whenTaken(
+      () => (this.isStopped ? undefined : { answer: work() }),
+      undefined,
+      isPointless,
+    )
+    if (!done) throw isOver()
+    return done.answer
   }
   /** The same with the files, for the process in `slot`. */
   private act(slot: number, work: () => number): Promise<number> {
-    return this.files.patient(() => {
+    return this.patient(() => {
       this.calls.actFor(slot)
+      return work()
+    })
+  }
+  private patient(work: () => number): Promise<number> {
+    return this.files.patient(() => {
+      if (this.isStopped) throw isOver()
       return work()
     })
   }
@@ -383,6 +393,7 @@ export class PageProcess {
   }
 }
 
+const isOver = (): KernelError => new KernelError(Errno.SRCH, "the page's process is over")
 const rowOf = (slot: number): number => PROC_BASE + slot * P.WORDS
 /** A result that isn't an errno. */
 function must(result: number, what: string): number {
