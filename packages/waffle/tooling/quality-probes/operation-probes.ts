@@ -5,23 +5,21 @@ import { ownersMustFail, ownersOptions, realMap } from "./harness.ts"
 import { importProbes } from "./import-table-probes.ts"
 import { messageProbes } from "./message-probes.ts"
 import { opcodeProbes } from "./opcode-probes.ts"
-import { runtimeImportProbes } from "./runtime-import-probes.ts"
-import { seededMap, type ProbeWorkspace } from "./workspace.ts"
+import { PROBE_CHANGE, seededMap, type ProbeWorkspace } from "./workspace.ts"
 
 export async function operationProbes(workspace: ProbeWorkspace): Promise<void> {
   const { directory, ownersMap, transportSeed } = workspace
   await opcodeProbes(workspace)
   await messageProbes(workspace)
   await importProbes(workspace)
-  await runtimeImportProbes()
   await rm(transportSeed, { recursive: true })
   const added = await seededMap(workspace, {
-    "Operation violations": "| `VfsOpcode.PROBE has no production sender` | `tty-owner` |",
+    "Operation violations": `| \`ProbeOp.PROBE has no production sender\` | \`${PROBE_CHANGE}\` |`,
   })
   await ownersMustFail(
     "an operation violation recorded in the same change",
     ownersOptions(added, realMap),
-    "operation violations may only shrink; added: VfsOpcode.PROBE has no production sender",
+    "operation violations may only shrink; added: ProbeOp.PROBE has no production sender",
   )
   const lines = (await readFile(realMap, "utf8")).split("\n")
   const setsStart = lines.indexOf("## Operation sets")
@@ -39,22 +37,22 @@ export async function operationProbes(workspace: ProbeWorkspace): Promise<void> 
   )
   const preAdoptionMap = join(directory, "pre-adoption-owners.md")
   await writeFile(preAdoptionMap, stripped)
-  const withoutControl = lines
-    .filter((line) => !line.startsWith("| Owner control messages "))
+  const withoutProcesses = lines
+    .filter((line) => !line.startsWith("| `runtime_proc` imports "))
     .join("\n")
-  await writeFile(ownersMap, withoutControl)
+  await writeFile(ownersMap, withoutProcesses)
   await ownersMustFail(
     "a required operation set removed against a pre-adoption base",
     ownersOptions(ownersMap, preAdoptionMap),
-    'operation set "Owner control messages" (OwnerControlMessage) was removed',
+    'operation set "runtime_proc imports" (runtime_proc) was removed',
   )
   const misspelled = lines
-    .map((line) => line.replace("`OwnerControlMessage`", "`OwnerControlMessages`"))
+    .map((line) => line.replace("host-abi.md` `runtime_proc`", "host-abi.md` `runtime_process`"))
     .join("\n")
   await writeFile(ownersMap, misspelled)
   await ownersMustFail(
     "a misspelled operation declaration symbol",
     ownersOptions(ownersMap, realMap),
-    "does not declare OwnerControlMessages",
+    "does not index import module runtime_process",
   )
 }

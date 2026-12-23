@@ -13,10 +13,6 @@ export const SubscriptionClock = Object.freeze({
   Timeout: 24,
   Flags: 40,
 } as const)
-/** The fd arm of a `__wasi_subscription_t`, as offsets in the whole record. */
-export const SubscriptionFdReadwrite = Object.freeze({
-  Fd: 16,
-} as const)
 
 /** `__wasi_event_t`: `userdata` at 0, errno, type, then the fd readiness fields. */
 export const EventRecord = Object.freeze({

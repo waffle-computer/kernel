@@ -2,7 +2,7 @@
 import { afterAll, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
 import { join } from "node:path"
-import { LOCK_MISUSED } from "../../../../../lab/files/src/shared/lock.ts"
+import { LOCK_MISUSED } from "../core.ts"
 import { scratchTemplate } from "../../../testing/browser-tmpdir.ts"
 import type { Plan } from "./plan.ts"
 import { readRows } from "./report.ts"

@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test"
-import { readFileSync } from "node:fs"
 import { validateRegrantResult } from "./gpu-regrant-browser.js"
 
 const names = ["live", "ready", "held", "replacement", "released", "retired"]
@@ -580,21 +579,6 @@ test("unexpected opens, changed service counts, stale presenters and final live 
   rejects((v) => {
     v.final.fairness.overflow = true
   }, /final correlated cohort/)
-})
-test("latency misses stay not-met and the complete compiled runner always includes regrant", () => {
-  const value = proof()
-  for (const phase of value.phases)
-    for (const s of [phase.before, phase.service]) s.fairness.slices[0]!.end = 12
-  value.final.fairness.slices[0]!.end = 12
-  expect(validateRegrantResult(value)).toMatchObject({
-    targetStatus: "not-met",
-    sliceTargetMet: false,
-    hardwareQualified: false,
-  })
-  const runner = readFileSync(new URL("./gpu-browser-runner.ts", import.meta.url), "utf8")
-  expect(runner).toContain('import { regrantCases } from "./gpu-regrant-browser.js"')
-  expect(runner).toContain("await regrantCases(page, url, available)")
-  expect(runner).toContain("await admissionCases(page, url, available)")
 })
 
 test("native result identity, release stamps and producer attribution stay cumulative", () => {

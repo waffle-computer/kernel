@@ -1,4 +1,4 @@
-/** Tabs that share a workspace, see `tab-cases.ts`. */
+/** Tabs that share a workspace, see `tab-cases.ts` and `tab-loss-cases.ts`. */
 import { guestsApart, USUAL } from "../runner/kernel-guests.ts"
 import { Engine, type PlaywrightEngine, When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
@@ -6,6 +6,7 @@ import { BROWSERS, MINUTE_MS, ONLY_NEW, shareOf, shares, type Suite } from "../r
 import { Tabs } from "../runner/tabs.ts"
 import type { TestRun } from "../runner/test-run.ts"
 import { TAB_CASES } from "./tab-cases.ts"
+import { TAB_LOSS_CASES } from "./tab-loss-cases.ts"
 
 const LIMIT_MS = 90_000
 /** Cases that need something only one engine has. */
@@ -30,7 +31,7 @@ function hangs(run: TestRun, name: string): boolean {
   return true
 }
 async function tabs(run: TestRun): Promise<void> {
-  const all = Object.entries(TAB_CASES)
+  const all = Object.entries({ ...TAB_CASES, ...TAB_LOSS_CASES })
     .map(([name, work], at) => ({ name, work, volume: `v${at}` }))
     .filter(({ name }) => (ONLY_IN[name] ?? run.plan.engine) === run.plan.engine)
   const chosen = run.choose(shareOf(run, all))

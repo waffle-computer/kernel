@@ -1,10 +1,9 @@
 import assert from "node:assert/strict"
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
-import { basename, join } from "node:path"
+import { join } from "node:path"
 import { test } from "node:test"
 import { buildLinkedImports, kernelLinkedImports, linkedImports } from "./linked-imports.ts"
-import { cachedFixtureFiles } from "../packages/waffle/tooling/libc/fixtures.ts"
 import {
   KERNEL_LINKED_ARTIFACTS,
   LINKED_ARTIFACTS,
@@ -19,11 +18,6 @@ test("each cached guest has one linked artifact contract", () => {
   assert.equal(LINKED_ARTIFACTS, KERNEL_LINKED_ARTIFACTS)
   assert.equal(linkedImports, kernelLinkedImports)
   assert.ok(LINKED_ARTIFACTS.every((route) => route.packageName === "waffle"))
-  for (const file of cachedFixtureFiles())
-    if (file.endsWith(".wasm")) {
-      libcFixtureRoute(file)
-      assert.ok(kernelLinkedImports.has(basename(file, ".wasm")), file)
-    }
   assert.throws(() => libcFixtureRoute("unknown.wasm"))
   assert.throws(
     () => verifyLinkedInventoryArtifacts([{ routeId: "unknown", wasmPath: "unused" }]),

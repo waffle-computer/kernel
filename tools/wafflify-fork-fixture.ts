@@ -1,5 +1,5 @@
 import { WasmOp } from "../packages/waffle/memory/wasm-format.ts"
-import { call, guestModule, i32, i64 } from "../packages/waffle/tests/threads-guest-module.ts"
+import { call, guestModule, i32, i64 } from "./threads-guest-module.ts"
 import { I32 } from "../packages/waffle/tests/fixtures/n1-wasm-programs.ts"
 
 const suspend = i32(1024).concat(i32(32768), call(1), WasmOp.Drop)

@@ -1,6 +1,6 @@
 /** Cases that go wrong in every way, for the test of the runner itself. The list of suites leaves it out. */
 import { join } from "node:path"
-import { LOCK_MISUSED } from "../../../../../lab/files/src/shared/lock.ts"
+import { LOCK_MISUSED } from "../core.ts"
 import { Engine, Kernel, When } from "../runner/names.ts"
 import { siteOf } from "../runner/sites.ts"
 import type { Suite } from "../runner/suite.ts"

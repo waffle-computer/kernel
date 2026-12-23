@@ -106,15 +106,6 @@ test("Node emission handles escaped relative specifiers, export-star and dot-pre
   }
 })
 
-test("Node loads the dedicated Preview 1 entry without resolving more modules or assets", async () => {
-  const entry = await Bun.file(
-    new URL("../dist/browser/preview1-worker.js", import.meta.url),
-  ).text()
-  expect(entry).toContain("onmessage")
-  expect(new Bun.Transpiler({ loader: "js" }).scanImports(entry)).toEqual([])
-  expect(entry).not.toContain("import.meta.url")
-})
-
 test("framework browser controls prepare only their bootstrap in a clean output", async () => {
   const root = await mkdtemp(join(tmpdir(), "framework-bootstrap-"))
   try {
@@ -250,45 +241,16 @@ test("no Wasm binary is tracked", () => {
   expect(execFileSync("git", ["ls-files", "*.wasm"], { cwd: root, encoding: "utf8" })).toBe("")
 })
 
-test("buildNodeModules drains started worker bundle before rejecting on module emission error", async () => {
+test("a module that cannot be emitted fails the build, which writes nothing after it rejected", async () => {
   const root = await packageFixture()
   try {
-    await writeFile(join(root, "browser/preview1-worker.ts"), "export const ready = true\n")
-    await writeFile(join(root, "index.ts"), 'export * from "./missing-target"\n')
+    for (let i = 0; i < 40; i++)
+      await writeFile(join(root, `browser/m${i}.ts`), `export const n${i} = ${i}\n`)
+    await writeFile(join(root, "browser/broken.ts"), 'export * from "./missing-target"\n')
     await expect(buildNodeModules(root, () => {})).rejects.toThrow("missing-target")
     await rm(join(root, "dist"), { recursive: true, force: true })
     await Bun.sleep(50)
     expect(existsSync(join(root, "dist"))).toBe(false)
-  } finally {
-    await rm(root, { recursive: true, force: true })
-  }
-})
-
-test("buildNodeModules drains module batches with no unhandled rejection when worker bundle fails", async () => {
-  const root = await packageFixture()
-  try {
-    const buildModule = new URL("../build.ts", import.meta.url).href
-    await mkdir(join(root, "core"), { recursive: true })
-    await writeFile(
-      join(root, "browser/preview1-worker.ts"),
-      'import { nope } from "./nonexistent-worker-dep"\nexport const x = nope\n',
-    )
-    for (let i = 0; i < 40; i++)
-      await writeFile(join(root, `core/m${i}.ts`), `export const n${i} = ${i}\n`)
-    const child = Bun.spawn(
-      [
-        process.execPath,
-        "--eval",
-        `import { buildNodeModules } from ${JSON.stringify(buildModule)};
-let caught = false;
-try { await buildNodeModules(${JSON.stringify(root)}, () => {}); } catch { caught = true; }
-if (!caught) process.exit(2);`,
-      ],
-      { stdout: "pipe", stderr: "pipe" },
-    )
-    const stderr = await new Response(child.stderr).text()
-    expect(await child.exited).toBe(0)
-    expect(stderr).not.toContain("Unhandled")
   } finally {
     await rm(root, { recursive: true, force: true })
   }

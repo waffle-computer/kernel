@@ -41,7 +41,11 @@ class NameServer implements KnownNames {
   async start(): Promise<this> {
     const { outside } = this
     const datagrams = await outside.datagrams(DNS_PORT)
-    const listener = await outside.listen(DNS_PORT, MOST_STREAMS)
+    const listener = await outside.listen(DNS_PORT, MOST_STREAMS).catch(async (error: unknown) => {
+      // The next gateway tries again.
+      await datagrams.close()
+      throw error
+    })
     void this.serveDatagrams(datagrams).catch(ignore)
     void this.serveStreams(listener).catch(ignore)
     return this

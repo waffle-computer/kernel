@@ -313,21 +313,6 @@ const requiredContracts: readonly {
   readonly declaredSymbol: string
 }[] = [
   {
-    operations: "VFS requests",
-    declared: "vfs/transport/lane-layout.ts",
-    declaredSymbol: "VfsOpcode",
-  },
-  {
-    operations: "Owner control messages",
-    declared: "proc/owner/service.ts",
-    declaredSymbol: "OwnerControlMessage",
-  },
-  {
-    operations: "Owner page messages",
-    declared: "proc/owner/service.ts",
-    declaredSymbol: "OwnerPageMessage",
-  },
-  {
     operations: "runtime_proc imports",
     declared: "../../docs/host-abi.md",
     declaredSymbol: "runtime_proc",
@@ -341,6 +326,11 @@ const requiredContracts: readonly {
     operations: "runtime_shm imports",
     declared: "../../docs/host-abi.md",
     declaredSymbol: "runtime_shm",
+  },
+  {
+    operations: "runtime_net imports",
+    declared: "../../docs/host-abi.md",
+    declaredSymbol: "runtime_net",
   },
 ]
 

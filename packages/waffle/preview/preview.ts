@@ -3,8 +3,7 @@ import type {
   PreviewConnection,
   PreviewRequestOptions,
   PreviewSink,
-} from "../browser/net/helper.js"
-export type { PreviewRequestOptions } from "../browser/net/helper.js"
+} from "./connection.js"
 import type { PreviewRequest } from "../browser/net/http1.js"
 import type { PreviewHostOptions, PreviewHostRelay } from "./preview-host.js"
 

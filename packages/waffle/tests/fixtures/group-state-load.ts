@@ -17,9 +17,6 @@ plugin({
 const steps: Record<string, boolean> = {}
 await import("../../runtime.ts")
 steps.runtime = loaded
-// The process implementation a page loads at its first spawn.
-await import("../../browser/process-broker.ts")
-steps.firstSpawn = loaded
 const { prepareLinkPlan } = await import("../../link/index.ts")
 steps.linkEntry = loaded
 await prepareLinkPlan({

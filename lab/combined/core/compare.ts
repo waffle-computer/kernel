@@ -2,10 +2,10 @@
  * Do the shared tables say what the model says? This reads the words themselves and none of the calls, so that a mistake
  * in one of them cannot hide behind the same mistake in another.
  */
-import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PageField, PageState } from "../../files/src/shared/layout.ts"
-import { FileType, ROOT_INO, SOURCE_WORDS } from "../../files/src/store.ts"
-import { F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, isStored, MAX_FDS, P } from "../kernel/layout.ts"
-import { FdFlag } from "../../abi/wire.ts"
+import { DentryField as D, HandleField as H, Head, InodeField as I, type Layout, ON_DISK, OVERFLOW_WORDS, OverflowField as O, PageField, PageState } from "../../../packages/waffle/kernel/core-ts/files/src/shared/layout.ts"
+import { FileType, ROOT_INO, SOURCE_WORDS } from "../../../packages/waffle/kernel/core-ts/files/src/store.ts"
+import { F, FD_CLOEXEC, FD_FILE, FILE_ACCESS, FILE_FLAGS, FILE_PATH_ONLY, isStored, MAX_FDS, P } from "../../../packages/waffle/kernel/core-ts/combined/kernel/layout.ts"
+import { FdFlag } from "../../../packages/waffle/kernel/core-ts/abi/wire.ts"
 import { type Description, type Model, type Node, NS_PER_MS, type Process } from "./model.ts"
 import type { World } from "./world.ts"
 
@@ -65,7 +65,7 @@ export class Match {
     }
     const handleOf = (what: string, file: number, node: Node): number => {
       equal(`${what}: is a file`, isStored(kernel.fileWord(file, F.Kind)), true)
-      const handle = kernel.fileWord(file, F.Object)
+      const handle = kernel.fileWord(file, F.Target)
       meet(what, node, w[at.handle + handle * H.WORDS + H.INODE]!)
       opens.set(node, (opens.get(node) ?? 0) + 1)
       return handle
