@@ -19,6 +19,7 @@ import {
   SocketType,
 } from "../core.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
+import { DNS_PORT } from "../../../kernel/sockets/names.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 
 const at = kernelLayout({ pages: 64 })

@@ -42,6 +42,7 @@ export const ENOSPC = 51
 export const ENOSYS = 52
 export const ENOTCONN = 53
 export const ENOTDIR = 54
+/** @public Only the kernel's test pages in `lab/`, which Knip doesn't read, use it so far. */
 export const ENOTEMPTY = 55
 export const ENOTSOCK = 57
 export const ENOTSUP = 58

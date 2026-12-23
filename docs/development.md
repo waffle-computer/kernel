@@ -42,7 +42,7 @@ Upstream WASI program recipes (`coreutils`, `findutils`, `grep`, `ripgrep`, `sed
 ### Replay a property test
 
 Tests import fast-check from `@shaulavo/standards/dist/fast-check.js`. Run the failing file with
-the same lockfile, for example `bun test packages/waffle/tests/park-lane-layout.test.ts`. Each property
+the same lockfile, for example `bun test tools/waffle-sim/tests/campaign.test.ts`. Each property
 has a fixed seed. To jump to the reduced case, temporarily set `seed` and `path` in that test's
 `fc.assert` options to the values in the failure report and add `endOnFailure: true`. Keep the
 generator and its other options unchanged. Once you understand the failure, save the case as

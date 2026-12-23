@@ -32,7 +32,6 @@ export const objectKeys = Object.keys
 
 const prototype = objectGetPrototypeOf(Int32ArrayConstructor.prototype)
 type TypedArray = Parameters<typeof typedArrayBuffer>[0]
-const byteLengthGetter = descriptor(prototype, "byteLength")!.get!
 const tagGetter = descriptor(prototype, Symbol.toStringTag)!.get!
 const setMethod = prototype.set
 const fillMethod = prototype.fill
