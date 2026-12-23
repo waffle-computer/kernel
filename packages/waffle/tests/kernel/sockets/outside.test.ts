@@ -10,13 +10,13 @@ import {
   WOULD_BLOCK,
   kernelLayout,
   newMemory,
-  addedTo,
   Ctl,
   EpollBit,
   Domain,
   newAddress,
   SocketType,
 } from "../core.ts"
+import { addedTo } from "../../../kernel/core-install.ts"
 import { Outside } from "../../../kernel/sockets/outside.ts"
 
 const at = kernelLayout({ pages: 64 })

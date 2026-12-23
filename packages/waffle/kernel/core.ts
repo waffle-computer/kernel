@@ -130,7 +130,6 @@ export {
 export { processors } from "../../../lab/late/processors.ts"
 export { type Question } from "../../../lab/late/questions.ts"
 export { type MountOptions, Volumes } from "../../../lab/late/volumes.ts"
-export { addedTo } from "../../../lab/terminals/install.ts"
 export { Ctl, EpollBit, type Epolls } from "../../../lab/terminals/kernel/epoll.ts"
 export {
   INOTIFY_BASE,
