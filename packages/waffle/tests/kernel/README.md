@@ -14,6 +14,7 @@ bun tests/kernel/run.ts threads firefox new "opfs: git"      # one suite, one en
 - `linux` runs a case on this computer's own Linux. It shows whether the case expects the right thing.
 - A case runs when its name has one of your words in it.
 - `--times 10` runs everything ten times, to find cases that are only right most of the time.
+- `change` instead of a suite stands for all that CI runs on every change, `night` for the longer ones, and `all` for both.
 - Without arguments the command lists all suites, with their engines.
 - It prints what was wrong and what was expected. It ends with 0 only if everything was right.
 
@@ -90,6 +91,13 @@ export default cases
   "safari:deviceUDID": "THE SIMULATOR'S"
 }
 ```
+
+## In CI
+
+- **On every change:** `change`, on the new kernel, in all three browsers and Bun. In one browser that is 6 to 9 minutes of work, and half as long with two parts at a time. Chromium and Firefox fit into one job, WebKit into the other browser job, and Bun into the job with the unit tests.
+- **At night:** `night`, which is `late`, `takeover`, `contract` and `forks`, and `change` with `--times 3`.
+- **While both kernels exist,** `programs` and `c-programs` also run on `today`. That takes 4 to 6 minutes for each engine.
+- A runner with four processors runs one part at a time when nothing is said. Give it `--side-by-side 2`.
 
 ## A new suite
 

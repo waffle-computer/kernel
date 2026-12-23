@@ -88,7 +88,7 @@ const suite: Suite = {
   usesNewLibrary: true,
   parts: ["1/1"],
   limitMs: 8 * MINUTE_MS,
-  when: When.Change,
+  when: When.Night,
   site: () => Site.Tabs,
   // This page asks for its programs itself.
   guests: () => guestsApart(...USUAL),

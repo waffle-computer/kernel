@@ -28,7 +28,7 @@ const suite: Suite = {
   kernels: ONLY_NEW,
   parts: shares(SHARES),
   limitMs: 5 * MINUTE_MS,
-  when: When.Change,
+  when: When.Night,
   site: () => Site.New,
   run: contract,
 }
