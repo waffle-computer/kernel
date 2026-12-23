@@ -48,5 +48,6 @@ export {
 export { LOCK_MISUSED, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
+export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
 export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"

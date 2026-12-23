@@ -1,0 +1,8 @@
+the job is stopped by 20
+its parent exited with 0
+the job hears hc
+it answers b
+after three stops of its own it answers T
+answers after SIGSTOP: 0
+after SIGCONT cn
+exited with 0
