@@ -153,4 +153,10 @@ const others: readonly Case[] = [
   },
 ]
 
-export default cases.concat(paused, lastWords, replaced, others)
+const handlers = ["trap", "overflow", "exit"].map((ending): Case => ({
+  name: `a handler's ${ending} ends the program in a wait on a word`,
+  script: `handler-ends ${ending}`,
+  out: lines(`${ending}: it ends so: 1, and as without a wait: 1`),
+}))
+
+export default cases.concat(paused, handlers, lastWords, replaced, others)
