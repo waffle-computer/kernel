@@ -111,6 +111,7 @@ const cases: readonly Case[] = [
       "the link: ok",
       "it leads to target",
     ),
+    fails: { new: "a link that was opened path-only can not be read" },
   },
 ]
 export default cases

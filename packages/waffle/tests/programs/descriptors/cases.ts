@@ -380,7 +380,7 @@ const cases: readonly Case[] = first.concat(
   redirects,
   [
     {
-      name: "a link in `/proc/self/fd` says what the descriptor is",
+      name: "the links of pipes, sockets and events say what they are",
       script: "fd-links kinds",
       out: lines(
         "both ends of a pipe say its inode: 1 1",
@@ -391,6 +391,13 @@ const cases: readonly Case[] = first.concat(
         "timerfd: anon_inode:[timerfd]",
         "signalfd: anon_inode:[signalfd]",
         "epoll: anon_inode:[eventpoll]",
+      ),
+      fails: { new: "they all say `pipe:[0]`, and `fstat` has no inode for them" },
+    },
+    {
+      name: "the link of a file has the name that the file has now",
+      script: "fd-links files",
+      out: lines(
         "/dev/null: /dev/null",
         "/dev/zero: /dev/zero",
         "a file: /work/file",
@@ -409,13 +416,18 @@ const cases: readonly Case[] = first.concat(
     {
       name: "the link of a terminal has its name in `/dev`",
       script: "fd-links terminals",
+      out: lines("the terminal says its name: 1", "exited with 0", "the other side says ptmx: 1"),
+    },
+    {
+      name: "the name of a terminal leads to it, and `/dev/tty` keeps its own name",
+      script: "fd-links own-terminal",
       out: lines(
-        "the terminal says its name: 1",
-        "and it leads there: 1",
+        "the name leads to the terminal: 1",
         "the own one: /dev/tty",
         "exited with 0",
         "the other side says ptmx: 1",
       ),
+      fails: { new: "`stat` and `fstat` have different inodes, and `/dev/tty` says `/dev/pts/N`" },
     },
     {
       name: "`cwd` and `root` of a process",

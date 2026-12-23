@@ -61,7 +61,8 @@ static void kinds(void) {
   show("timerfd", timerfd_create(CLOCK_MONOTONIC, 0));
   show("signalfd", signalfd(-1, &set, 0));
   show("epoll", epoll_create1(0));
-
+}
+static void files(void) {
   make("file", "file");
   make("gone", "gone");
   need(mkdir("folder", 0755), "folder");
@@ -79,7 +80,8 @@ static void kinds(void) {
   printf("an unlinked file ends with (deleted): %d\n", length > 9 && strcmp(text + length - 9, "(deleted)") == 0);
 }
 static void in_memory(void) { show("memfd", memfd_create("probe", 0)); }
-static void terminals(void) {
+/* The child has a terminal of its own, and tells what `look_at` finds. */
+static void with_terminal(void (*look_at)(const char *name, int slave)) {
   int master = need(posix_openpt(O_RDWR | O_NOCTTY), "posix_openpt");
   char name[64];
   need(grantpt(master), "grantpt");
@@ -91,16 +93,23 @@ static void terminals(void) {
   if (child == 0) {
     need(setsid(), "setsid");
     int slave = need(open(name, O_RDWR), name);
-    int own = need(open("/dev/tty", O_RDWR), "/dev/tty");
-    printf("the terminal says its name: %d\n", strcmp(link_of(name_of(slave)), name) == 0);
-    printf("and it leads there: %d\n", leads_to(name, slave));
-    printf("the own one: %s\n", link_of(name_of(own)));
+    look_at(name, slave);
     _exit(0);
   }
   printf("%s\n", news_of(child, 0));
   int length = strlen(link_of(name_of(master)));
   printf("the other side says ptmx: %d\n", length > 4 && strcmp(link_of(name_of(master)) + length - 4, "ptmx") == 0);
 }
+static void says_name(const char *name, int slave) {
+  printf("the terminal says its name: %d\n", strcmp(link_of(name_of(slave)), name) == 0);
+}
+static void leads_back(const char *name, int slave) {
+  int own = need(open("/dev/tty", O_RDWR), "/dev/tty");
+  printf("the name leads to the terminal: %d\n", leads_to(name, slave));
+  printf("the own one: %s\n", link_of(name_of(own)));
+}
+static void terminals(void) { with_terminal(says_name); }
+static void own_terminal(void) { with_terminal(leads_back); }
 static void process(void) {
   char name[40];
   printf("the current folder: %s\n", link_of("/proc/self/cwd"));
@@ -150,6 +159,7 @@ static void names(void) {
 }
 
 static const struct scene SCENES[] = {
-    {"kinds", kinds}, {"in-memory", in_memory}, {"terminals", terminals}, {"process", process}, {"names", names},
+    {"kinds", kinds},         {"files", files},     {"in-memory", in_memory}, {"terminals", terminals},
+    {"own-terminal", own_terminal}, {"process", process}, {"names", names},
 };
 int main(int argc, char **argv) { return PLAY(SCENES, argv[1]); }
