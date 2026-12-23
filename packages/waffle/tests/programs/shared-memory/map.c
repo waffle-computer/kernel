@@ -70,6 +70,7 @@ static void shrinks(void) {
   char *mapped = SHARED(fd, 2);
   strcpy(mapped, "stays");
   strcpy(mapped + PIECE(1), "goes");
+  printf("in the file at first: %s\n", bytes_at(fd, PIECE(1), 4));
   MUST(ftruncate(fd, (off_t)PIECE(1)) == 0);
   printf("the file is shorter: %d\n", lseek(fd, 0, SEEK_END) == (off_t)PIECE(1));
   MUST(ftruncate(fd, (off_t)PIECE(2)) == 0);

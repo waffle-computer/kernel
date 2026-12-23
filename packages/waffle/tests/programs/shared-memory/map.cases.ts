@@ -43,6 +43,7 @@ const cases: readonly Case[] = [
     name: "mmap: a shorter file, and longer again",
     script: "map shrinks; echo status $?",
     out: lines(
+      "in the file at first: goes",
       "the file is shorter: 1",
       "what stayed: stays, what went is zero: 1",
       "in the file: ....",
