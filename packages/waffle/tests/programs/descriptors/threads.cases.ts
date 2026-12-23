@@ -81,9 +81,9 @@ const cases: readonly Case[] = [
     ),
   },
   {
-    name: "`poll` keeps the pipe that it began with",
+    name: "a new pipe at its number doesn't wake `poll`, and the old one does",
     script: "replaced waiting-poll",
-    out: lines("poll stays with the old one: 1", "the number has the new pipe: 2"),
+    out: lines("only the old pipe wakes poll: 1", "the number has the new pipe: 2"),
   },
   {
     name: "`epoll` knows the file and not the number",

@@ -90,10 +90,13 @@ static void sockets(void) {
  * in which the change was faster is played again. Where the call follows the change, no round is right.
  */
 enum { ATTEMPTS = 5 };
-static void stays(const char *what, int (*attempt)(void)) {
+static int succeeds(int (*attempt)(void)) {
   int is_kept = 0;
   for (int each = 0; each < ATTEMPTS && !is_kept; each++) is_kept = attempt();
-  printf("%s stays with the old one: %d\n", what, is_kept);
+  return is_kept;
+}
+static void stays(const char *what, int (*attempt)(void)) {
+  printf("%s stays with the old one: %d\n", what, succeeds(attempt));
 }
 static uint64_t got;
 static void reads_event(void) {
@@ -151,9 +154,10 @@ static int attempt_poll(void) {
   dup2(second_pipe[0], number);
   return only_the_old_wakes() && answer == 1;
 }
+/* It sleeps at the old pipe. Once awake it looks at what the number has then, as on Linux, so it finds the byte of the new one. */
 static void waiting_poll(void) {
   begin_helper();
-  stays("poll", attempt_poll);
+  printf("only the old pipe wakes poll: %d\n", succeeds(attempt_poll));
   printf("the number has the new pipe: %c\n", hear(number));
   end_helper();
 }
