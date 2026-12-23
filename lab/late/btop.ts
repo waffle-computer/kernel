@@ -15,6 +15,7 @@ const FILES = {
 const BESIDE = "dash -c 'while :; do :; done' & dash -c 'while :; do sleep 1; done' & wait"
 interface Step {
   readonly name: string
+  /** One key. `btop` takes what comes together as one. */
   readonly keys?: string
   readonly size?: readonly [rows: number, columns: number]
   /** How long somebody looks at it. */
@@ -25,8 +26,10 @@ const STEPS: readonly Step[] = [
   { name: "sorted by the next column", keys: "\x1b[C", ms: 2500 },
   { name: "a larger window", size: [40, 120], ms: 4500 },
   { name: "the menu", keys: "m", ms: 1500 },
-  { name: "back, and sorted as at the start", keys: "\x1b\x1b[D", ms: 2500 },
-  { name: "the first one chosen, to be ended", keys: "\x1b[Bt", ms: 1500 },
+  { name: "back", keys: "\x1b", ms: 1000 },
+  { name: "sorted as at the start", keys: "\x1b[D", ms: 2000 },
+  { name: "the first one chosen", keys: "\x1b[B", ms: 700 },
+  { name: "to be ended", keys: "t", ms: 1000 },
   { name: "it has ended", keys: "\r", ms: 4000 },
 ]
 const PAGE_MS = 5_000
