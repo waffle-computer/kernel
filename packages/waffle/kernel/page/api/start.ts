@@ -1,10 +1,9 @@
 /** A runtime on the new kernel, from its start to its end. It is put together from the groups' calls here, and nowhere else. */
 import type { runtimeAvailability as Availability } from "../../../core/control/page-owner.ts"
 import type { RuntimeOptions } from "../../../runtime.ts"
-import { Errno } from "../../core.ts"
 import { Ending } from "../own/ending.ts"
 import { Notices } from "../own/notices.ts"
-import { type Bring, KernelError, PageProcess } from "../own/process.ts"
+import { PageProcess } from "../own/process.ts"
 import { PageStore } from "../own/store.ts"
 import { bootOf } from "./boot.ts"
 import { CATALOG_OPTIONS, catalogOf } from "./catalog.ts"
@@ -81,15 +80,12 @@ const filesystemOf = (page: Page): KernelFilesystem =>
     pixelsOf(page),
   )
 
-/** Programs whose contents come later belong to the catalog. */
-const bringNothing: Bring = (path) => Promise.reject(new KernelError(Errno.IO, path))
-
 async function begin(options: RuntimeOptions, start: StartMachine): Promise<Started> {
   const machine = await start(options, errorsOf(options))
-  const { kernel, files, image, prepare } = machine
+  const { kernel, files, image } = machine
   const notices = new Notices(kernel.words)
   try {
-    const process = await PageProcess.open(kernel, files, image, notices, prepare, bringNothing)
+    const process = await PageProcess.open(kernel, files, image, notices)
     return { ...machine, notices, process, store: new PageStore(files) }
   } catch (error) {
     notices.stop()

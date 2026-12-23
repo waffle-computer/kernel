@@ -4,7 +4,7 @@ import type { Files, FileWatches, Kernel } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { Ending } from "../own/ending.ts"
 import type { Notices } from "../own/notices.ts"
-import type { PageProcess, Prepare } from "../own/process.ts"
+import type { PageProcess } from "../own/process.ts"
 import type { PageStore } from "../own/store.ts"
 
 /** A system with its Workers. A test may give one without any. */
@@ -13,7 +13,6 @@ export interface Machine {
   readonly files: Files
   readonly image: SystemImage
   readonly watches: () => FileWatches | undefined
-  readonly prepare: Prepare
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }
