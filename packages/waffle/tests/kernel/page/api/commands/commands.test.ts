@@ -7,6 +7,9 @@ import { type Behaviour, type Made, makeRuntime } from "../fake-worker.ts"
 
 const encoder = new TextEncoder()
 const TERM = 15
+const [STOP, CONTINUE] = [19, 18]
+/** Nobody else here has this number. */
+const HOLDER = 7
 const DEADLINE_MS = 98_765
 const KILLED = { kind: "signaled", code: 9, status: 137 }
 /** A start takes fewer turns of the page than this. */
@@ -96,6 +99,29 @@ test("a signal for a command that never began, or is over, changes nothing", asy
   await over.signal(TERM)
   await expect(over.signal(0)).rejects.toThrow("invalid signal 0")
   await expect(over.signal(65)).rejects.toThrow("invalid signal 65")
+})
+test("signals keep their order, though the lock is taken at the first and free at the second", async () => {
+  let other!: Kernel
+  const all = makeRuntime(programs, {}, (memory, at) => {
+    other = new Kernel(memory, at, HOLDER)
+    return Promise.resolve()
+  })
+  made.push(all)
+  const command = all.runtime.spawn("/bin/sleep")
+  while (all.started.length === 0) await Bun.sleep(1)
+  const arrived: number[] = []
+  const spy = spyOn(Kernel.prototype, "killGroup").mockImplementation((_, signal) => {
+    arrived.push(signal)
+    return 0
+  })
+  expect(other.mutex.tryTake()).toBe(true)
+  const stop = command.signal(STOP)
+  for (let turn = 0; turn < 10; turn++) await Promise.resolve()
+  other.commit()
+  await Promise.all([stop, command.signal(CONTINUE)])
+  spy.mockRestore()
+  expect(arrived).toEqual([STOP, CONTINUE])
+  await command.kill()
 })
 test("a kill in any turn of a start ends the command and leaves nothing behind", async () => {
   const { runtime, counts } = make()
