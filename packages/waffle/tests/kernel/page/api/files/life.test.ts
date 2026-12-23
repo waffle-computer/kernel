@@ -233,14 +233,23 @@ test("no file stays open when others take the lock between any two steps", async
   expect(open()).toBe(before)
   await runtime.dispose()
 }, 60_000)
-test("a start leaves no directory open when others take the lock", async () => {
+test("a start leaves no directory open when others take the lock while it lists one", async () => {
   const tool = encoder.encode("a program")
-  const { runtime, filesystem, files, image, memory, at, open } = await fileRuntime({ tool })
+  const { runtime, filesystem, files, others, image, open } = await fileRuntime({ tool })
   await filesystem.ready()
   const before = open()
-  await disturbed(memory, at, async () => {
-    for (let round = 0; round < 2; round++) await installImage(files, image)
-  })
+  others.lock.mayPark = true
+  const readdir = files.readdir.bind(files)
+  let taken = 0
+  files.readdir = (...args) => {
+    files.readdir = readdir
+    others.lock.take()
+    taken++
+    setTimeout(() => others.lock.drop())
+    return readdir(...args)
+  }
+  await installImage(files, image)
+  expect(taken).toBe(1)
   expect(open()).toBe(before)
   await runtime.dispose()
-}, 60_000)
+})

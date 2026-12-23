@@ -42,7 +42,13 @@ export class Tree {
 
   /** A directory with all that it is in. */
   makeDirs(path: string): Promise<void> {
-    return this.steps.admit(() => this.makeAll(toStore(path)))
+    return this.steps.admit(async () => {
+      const name = toStore(path)
+      const own = await this.steps.look(name, false)
+      if (own && own.type !== FileType.DIR && own.type !== FileType.LINK)
+        throw failure(StoreErrno.EXIST, name)
+      await this.makeAll(name)
+    })
   }
   /** The directories that a new file needs. A name that ends like that of a directory is none for a file. */
   async makeWay(name: string): Promise<void> {
@@ -53,7 +59,7 @@ export class Tree {
     const { steps } = this
     const there = await steps.look(name, true)
     if (there?.type === FileType.DIR) return
-    if (there) throw failure(StoreErrno.EXIST, name)
+    if (there) throw failure(StoreErrno.NOTDIR, name)
     const parts = name.split("/").filter((part) => part !== "" && part !== ".")
     const paths = parts.map((_, at) => `/${parts.slice(0, at + 1).join("/")}`)
     let first = 0
@@ -67,9 +73,11 @@ export class Tree {
     try {
       await steps.asOwner(name, () => files.mkdir(ROOT_INO, name, NEW_DIRECTORY))
     } catch (error) {
-      // Somebody else has made it meanwhile.
-      if (isErrno(error, Errno.EEXIST)) return
-      throw error
+      if (!isErrno(error, Errno.EEXIST)) throw error
+      // Somebody else has made it meanwhile, or it is a link that leads nowhere.
+      const there = await steps.look(name, true)
+      if (there?.type === FileType.DIR) return
+      throw failure(there ? StoreErrno.NOTDIR : StoreErrno.NOENT, name)
     }
     if ((await steps.look(name, false))?.uid === ROOT) await steps.giveAway(name)
   }
