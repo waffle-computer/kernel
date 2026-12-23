@@ -16,7 +16,7 @@ import { APART, R, readRoot, readRoots } from "../../../store/disk/root.ts"
 import { SEGMENT } from "../../../store/disk/space.ts"
 import { MemoryFile } from "../memory-file.ts"
 import { mounted, type Mounted as Opened } from "../mounted.ts"
-import { isContents, isRoot, Recorder, type Write } from "../recorder.ts"
+import { isContents, isLog, isRoot, Recorder, type Write } from "../recorder.ts"
 
 /** Blocks that a commit gave up are written over only when the commits that name them cannot be the last ones left any more. */
 
@@ -556,5 +556,25 @@ test("a commit whose contents are missing stays, and is told of, when the one af
     expect(Atomics.load(next.store.w, Head.LOSS)).toBe(LossState.FOUND)
     allRight(next)
     save(next.store, `/d${mounts}`, 4)
+  }
+})
+
+test("a commit that a mount has left out stays out, also in a volume whose first commits were all lost", () => {
+  // Of a new volume only contents have arrived, so the next mount says that all is lost.
+  const first = new Recorder()
+  save(volume(first).store, "/z", 1)
+  const second = new Recorder(first.after((_, write) => isContents(write)))
+  save(volume(second).store, "/left-out", 2)
+  const third = new Recorder(second.after((_, write) => !isContents(write)))
+  const { store } = volume(third)
+  expect(Atomics.load(store.w, Head.LOSS)).toBe(LossState.FOUND)
+  expect(look(store, "/left-out")).toBe(-Errno.NOENT)
+  save(store, "/next", 3)
+  const last = third.steps.length - 2
+  for (let missing = 0; missing <= APART; missing++) {
+    // Of the last flushes only the log has arrived.
+    const after = volume(third.after((step, write) => step <= last - missing || isLog(write)))
+    expect([missing, look(after.store, "/left-out")]).toEqual([missing, -Errno.NOENT])
+    allRight(after)
   }
 })
