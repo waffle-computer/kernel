@@ -69,6 +69,7 @@ test("a page that loads the runtime loads no program Worker, sound, media or lin
 
 test("the sizes measure every Worker of the kernel and both device entries", async () => {
   const sizes = await runtimeSize()
-  for (const [name, gzip] of Object.entries(sizes)) expect(gzip, name).toBeGreaterThan(0)
+  // An entry that holds only types leaves an empty file, which still has some bytes.
+  for (const [name, gzip] of Object.entries(sizes)) expect(gzip, name).toBeGreaterThan(1000)
   expect(sizes.runtimeEagerGzip).toBeLessThanOrEqual(sizes.runtimeGzip)
 })

@@ -138,7 +138,7 @@ export async function runtimeSize(root = PACKAGE_ROOT) {
     mediaWorkerGzip,
     audioWorkletGzip,
   ] = await Promise.all([
-    splitGraph(["runtime.ts"], root),
+    splitGraph(["index.ts"], root),
     bundle(resolve(root, "kernel/worker/worker.ts")),
     bundle(resolve(root, "kernel/lane/worker.ts")),
     bundle(resolve(root, "kernel/page/disk-worker.ts")),

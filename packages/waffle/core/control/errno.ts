@@ -42,6 +42,7 @@ export const ENOSPC = 51
 export const ENOSYS = 52
 export const ENOTCONN = 53
 export const ENOTDIR = 54
+export const ENOTEMPTY = 55
 export const ENOTSOCK = 57
 export const ENOTSUP = 58
 export const ENOTTY = 59
