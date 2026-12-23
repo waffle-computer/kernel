@@ -8,6 +8,7 @@ import { Ask } from "../../../kernel/worker/first-memory.ts"
 import { MOST_LOCALS } from "../../../kernel/worker/long-code.ts"
 import { MOST_ENTRIES, MOST_UNCOUNTED, STEP } from "../../../kernel/worker/long-work.ts"
 import { PROGRAMS } from "../places.ts"
+import { testPrograms } from "../program-tests.ts"
 import { prepare } from "../../../kernel/worker/prepare.ts"
 import { get, I32, Misc, Op } from "../../../kernel/worker/wasm-code.ts"
 import { OpenFlag } from "../core.ts"
@@ -174,25 +175,32 @@ test("the entries of a table count, and there is a limit to them", () => {
   expect(() => prepare(withTable(MOST_ENTRIES + 1))).toThrow("too large")
 })
 
-test("a copy of any program without threads can be prepared as one that nobody vouches for", async () => {
-  const names = (await readdir(PROGRAMS)).filter((name) => name.endsWith(".wasm"))
-  expect(names.length).toBeGreaterThan(5)
-  for (const name of names) {
-    const source = new Uint8Array(await readFile(`${PROGRAMS}/${name}`))
-    const known = tryPrepare(source, false)
-    if (typeof known === "string") continue
-    const strict = tryPrepare(withChecks(source), true)
-    if (hasSharedMemory(source)) {
-      expect([name, strict]).toEqual([name, expect.stringContaining("a memory that threads share")])
-      continue
+testPrograms(
+  "a copy of any program without threads can be prepared as one that nobody vouches for",
+  async () => {
+    const names = (await readdir(PROGRAMS)).filter((name) => name.endsWith(".wasm"))
+    expect(names.length).toBeGreaterThan(5)
+    for (const name of names) {
+      const source = new Uint8Array(await readFile(`${PROGRAMS}/${name}`))
+      const known = tryPrepare(source, false)
+      if (typeof known === "string") continue
+      const strict = tryPrepare(withChecks(source), true)
+      if (hasSharedMemory(source)) {
+        expect([name, strict]).toEqual([
+          name,
+          expect.stringContaining("a memory that threads share"),
+        ])
+        continue
+      }
+      if (typeof strict === "string") throw new Error(`${name}: ${strict}`)
+      expect([name, WebAssembly.validate(strict)]).toEqual([name, true])
+      console.log(
+        `${name}: ${source.length} bytes, ${known.length} prepared, ${strict.length} when nobody vouches for it`,
+      )
     }
-    if (typeof strict === "string") throw new Error(`${name}: ${strict}`)
-    expect([name, WebAssembly.validate(strict)]).toEqual([name, true])
-    console.log(
-      `${name}: ${source.length} bytes, ${known.length} prepared, ${strict.length} when nobody vouches for it`,
-    )
-  }
-}, 60_000)
+  },
+  60_000,
+)
 /** A released program has its loop checks already, and is refused when it comes from somebody else. */
 function withChecks(source: Uint8Array): Uint8Array {
   const { imports } = WebAssembly.Module
@@ -380,41 +388,48 @@ async function turnsDuring<T>(
 // A memory of 1 GiB is gone only once it is collected.
 afterEach(() => Bun.gc(true))
 for (const { name, shape, script = "/work/h" } of LONG)
-  test(`${name} is whole, and others have their turns`, async () => {
+  testPrograms(
+    `${name} is whole, and others have their turns`,
+    async () => {
+      const host = await boot()
+      host.files.makeDirs("/work")
+      await host.files.put(
+        "/work/h",
+        new Uint8Array(build({ functions: [{ code: [], export: "_start" }] })),
+        0o755,
+      )
+      const holes = host.files.open(1, "/work/holes", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
+      host.files.truncate(holes, HUGE)
+      host.files.close(holes)
+      // What a run without the long call takes, at best: a busy machine adds turns to each of them.
+      const idle: number[] = []
+      for (let i = 0; i < 5; i++) idle.push((await turnsDuring(sh(host, script))).turns)
+      await host.files.put("/work/i", build(shape), 0o755)
+      const { turns, result } = await turnsDuring(sh(host, script.replace("/work/h", "/work/i")))
+      expect(result).toMatchObject({ status: 0, err: "" })
+      expect(turns - Math.min(...idle)).toBeGreaterThan(8)
+    },
+    30_000,
+  )
+
+testPrograms(
+  "a write whose second piece is outside the memory says what it wrote, and the next one is whole",
+  async () => {
     const host = await boot()
     host.files.makeDirs("/work")
-    await host.files.put(
-      "/work/h",
-      new Uint8Array(build({ functions: [{ code: [], export: "_start" }] })),
-      0o755,
+    const write = (at: number, count: number): number[] =>
+      constant(1).concat(constant(at), constant(count), constant(COUNT), call(0))
+    const shape = run(
+      { name: "fd_write", ...list },
+      write(0, 2).concat(expected(3), write(32, 1), expected(5)),
+      MIB,
+      [48, 3, 0x7fff_0000, 9, 0, 0, 0, 0, 48, 5, 0, 0, 0x6463_6261, 0x65],
     )
-    const holes = host.files.open(1, "/work/holes", OpenFlag.CREAT | OpenFlag.WRITE, 0o644)
-    host.files.truncate(holes, HUGE)
-    host.files.close(holes)
-    // What a run without the long call takes, at best: a busy machine adds turns to each of them.
-    const idle: number[] = []
-    for (let i = 0; i < 5; i++) idle.push((await turnsDuring(sh(host, script))).turns)
-    await host.files.put("/work/i", build(shape), 0o755)
-    const { turns, result } = await turnsDuring(sh(host, script.replace("/work/h", "/work/i")))
-    expect(result).toMatchObject({ status: 0, err: "" })
-    expect(turns - Math.min(...idle)).toBeGreaterThan(8)
-  }, 30_000)
-
-test("a write whose second piece is outside the memory says what it wrote, and the next one is whole", async () => {
-  const host = await boot()
-  host.files.makeDirs("/work")
-  const write = (at: number, count: number): number[] =>
-    constant(1).concat(constant(at), constant(count), constant(COUNT), call(0))
-  const shape = run(
-    { name: "fd_write", ...list },
-    write(0, 2).concat(expected(3), write(32, 1), expected(5)),
-    MIB,
-    [48, 3, 0x7fff_0000, 9, 0, 0, 0, 0, 48, 5, 0, 0, 0x6463_6261, 0x65],
-  )
-  await host.files.put("/work/h", build(shape), 0o755)
-  expect(await sh(host, "/work/h >/work/out; echo $?; cat /work/out")).toMatchObject({
-    out: "0\nabcabcde",
-  })
-  // A pipe gets all pieces or none, as from `writev` in Linux when an address is outside.
-  expect(await sh(host, "/work/h | cat")).toMatchObject({ out: "" })
-})
+    await host.files.put("/work/h", build(shape), 0o755)
+    expect(await sh(host, "/work/h >/work/out; echo $?; cat /work/out")).toMatchObject({
+      out: "0\nabcabcde",
+    })
+    // A pipe gets all pieces or none, as from `writev` in Linux when an address is outside.
+    expect(await sh(host, "/work/h | cat")).toMatchObject({ out: "" })
+  },
+)

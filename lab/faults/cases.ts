@@ -1,6 +1,5 @@
 /**
  * Faults that an earlier kernel had, each as cases for this one. They look at what comes out, never at how long it took.
- * `check.ts` runs them under Bun, `browser.ts` in an engine.
  */
 import type { Result } from "../combined/driver.ts"
 
@@ -251,7 +250,7 @@ export const CASES: readonly Case[] = [
     await prints(place, `cat ${LATER}/made`, LOADED)
   } },
 
-  // 9. Found later: a call goes on with the file that it began with, whatever its descriptor means by then. See also `waits-closed` in `lab/threads`
+  // 9. Found later: a call goes on with the file that it began with, whatever its descriptor means by then.
   { fault: 9, name: "openat waits while another thread swaps the directory", async late(place) {
     await place.start()
     place.load({ slow0: Loader.WritesSlowly, slow1: Loader.WritesSlowly, slow2: Loader.WritesSlowly })

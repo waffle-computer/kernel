@@ -1,4 +1,4 @@
-/** What a program Worker does for `delays.ts`: `cat` on a terminal gives back each key, while a hog runs beside it. */
+/** What a program Worker does to measure delays: `cat` on a terminal gives back each key, while a hog runs beside it. */
 import { DASH, ENV, run, type Runner, type Terminal } from "../combined/driver.ts"
 import { P, ProcState, Signal } from "../combined/kernel/layout.ts"
 

@@ -137,7 +137,7 @@ export async function usualAndRest(
   source: Bytes,
   functions: readonly number[],
 ): Promise<readonly [Bytes, Bytes]> {
-  const scratch = await mkdtemp(`${SCRATCH}/wc-parts-`)
+  const scratch = await mkdtemp(`${SCRATCH}/fork-parts-`)
   try {
     const [program, list, first, second] = [
       "program.wasm",

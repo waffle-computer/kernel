@@ -54,10 +54,15 @@ class EndingFile implements OpenFile {
   endsLate = false
   /** What was written through a handle that ended is not on disk, and no flush through the next one brings it there. */
   forgets = false
+  /** Until it ends, everything is as in an earlier run that has looked at it already. */
+  isRepeat = false
   constructor(
     readonly memory: MemoryFile,
     private readonly endsAt: (call: number) => boolean = () => false,
   ) {}
+  get isNew(): boolean {
+    return !this.isRepeat || this.isLost || this.reopened > 0
+  }
   private call<T>(work: () => T): T {
     if (!this.isLost && this.endsAt(++this.calls)) {
       if (this.endsLate) work()
@@ -202,14 +207,14 @@ function afterCrash(memory: MemoryFile): SharedStore {
 const ROUNDS = 12
 /** So many that a tree is written, both root records lead to it, and the old one is given up. */
 const ROUNDS_OF_A_TREE = 20
-const busy = (memory: MemoryFile, rounds = ROUNDS): Program =>
+const busy = (file: EndingFile, rounds = ROUNDS): Program =>
   function* (system) {
     const { store, disk } = system
     for (let i = 0; i < rounds; i++) {
       put(store, `/f${i % 5}`, i + 1)
       if (i % 4 === 3 && i > 3) expect(store.unlink(ROOT_INO, `/f${(i + 1) % 5}`)).toBe(0)
       yield* sync(system)
-      expect(valueOf(afterCrash(memory), `/f${i % 5}`)).toBe(i + 1)
+      if (file.isNew) expect(valueOf(afterCrash(file.memory), `/f${i % 5}`)).toBe(i + 1)
     }
     for (let i = 0; i < 20; i++) yield
     expect(check(store)).toEqual([])
@@ -227,14 +232,15 @@ test.each([false, true])(
   "a handle that ends at any call is opened again, and every answered sync is on disk. The next one has to write all again: %p",
   async (forgets) => {
     const whole = new EndingFile(new MemoryFile())
-    expect(await run(whole, busy(whole.memory, ROUNDS_OF_A_TREE), 1 << 14)).toBe(FINISHED)
+    expect(await run(whole, busy(whole, ROUNDS_OF_A_TREE), 1 << 14)).toBe(FINISHED)
     expect(whole.calls).toBeGreaterThan(50)
     for (let i = 2 * firstCall(); i <= 2 * whole.calls + 1; i++) {
       const end = i >> 1
       const file = new EndingFile(new MemoryFile(), (call) => call === end)
       file.endsLate = i % 2 === 1
       file.forgets = forgets
-      expect(await run(file, busy(file.memory, ROUNDS_OF_A_TREE), 1 << 14)).toBe(FINISHED)
+      file.isRepeat = true
+      expect(await run(file, busy(file, ROUNDS_OF_A_TREE), 1 << 14)).toBe(FINISHED)
       expect(file.reopened).toBe(1)
     }
   },
@@ -247,15 +253,16 @@ test(
     const [rounds, checkpointAt] = [4, 1 << 12]
     // Somebody had it before, so that the first commit writes a mark.
     const before = new EndingFile(new MemoryFile())
-    await run(before, busy(before.memory, rounds), checkpointAt)
+    await run(before, busy(before, rounds), checkpointAt)
     const used = (): MemoryFile => before.memory.crashed(() => true)
     const whole = new EndingFile(used())
-    await run(whole, busy(whole.memory, rounds), checkpointAt)
+    await run(whole, busy(whole, rounds), checkpointAt)
     for (let end = firstCall(used()); end <= whole.calls; end++) {
       for (let later = 3; later <= 14; later++) {
         const file = new EndingFile(used(), (call) => call === end || call === end + later)
+        file.isRepeat = true
         file.endsLate = (end + later) % 2 === 0
-        expect([end, later, await run(file, busy(file.memory, rounds), checkpointAt)]).toEqual([
+        expect([end, later, await run(file, busy(file, rounds), checkpointAt)]).toEqual([
           end,
           later,
           FINISHED,
@@ -269,19 +276,20 @@ test(
 test("a handle that ends again and again does not stop the volume", async () => {
   for (const every of [23, 29, 31]) {
     const file = new EndingFile(new MemoryFile(), (call) => call % every === 0)
-    expect(await run(file, busy(file.memory), 1 << 14)).toBe(FINISHED)
+    expect(await run(file, busy(file), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBeGreaterThan(1)
   }
 })
 
 test("whatever a failed flush forgot is written again, or not used", async () => {
   const whole = new EndingFile(new MemoryFile())
-  expect(await run(whole, busy(whole.memory), 1 << 13)).toBe(FINISHED)
+  expect(await run(whole, busy(whole), 1 << 13)).toBe(FINISHED)
   expect(whole.flushes).toBeGreaterThan(12)
   for (let fails = 1; fails <= whole.flushes; fails++) {
     const file = new EndingFile(new MemoryFile())
     file.failsAt = (flush) => flush === fails
-    expect(await run(file, busy(file.memory), 1 << 13)).toBe(FINISHED)
+    file.isRepeat = true
+    expect(await run(file, busy(file), 1 << 13)).toBe(FINISHED)
     expect(file.reopened).toBe(1)
   }
 })
@@ -307,17 +315,18 @@ test(
   "a tab that only looks changes nothing for the one that comes back, whenever its file ended",
   async () => {
     const whole = new EndingFile(new MemoryFile())
-    await run(whole, busy(whole.memory, ROUNDS_OF_A_TREE), 1 << 13)
+    await run(whole, busy(whole, ROUNDS_OF_A_TREE), 1 << 13)
     let visits = 0
     for (let end = firstCall(); end <= whole.calls; end++) {
       const file = new EndingFile(new MemoryFile(), (call) => call === end)
+      file.isRepeat = true
       file.onReopen = () => {
         // While it says nothing yet, it is nobody's volume, and whoever comes makes it theirs.
         if (!readRoot(file.memory)) return
         visit(file.memory, 0)
         visits++
       }
-      expect(await run(file, busy(file.memory, ROUNDS_OF_A_TREE), 1 << 13)).toBe(FINISHED)
+      expect(await run(file, busy(file, ROUNDS_OF_A_TREE), 1 << 13)).toBe(FINISHED)
     }
     expect(visits).toBeGreaterThan(50)
   },
@@ -326,12 +335,13 @@ test(
 
 test("a tab that ends in its first commit is noticed, or has changed nothing", async () => {
   const whole = new EndingFile(new MemoryFile())
-  await run(whole, busy(whole.memory), 1 << 13)
+  await run(whole, busy(whole), 1 << 13)
   const all = visit(whole.memory, 7).calls
   let unnoticed = 0
   for (let end = firstCall(); end <= whole.calls; end += 3) {
     for (let theirs = 1; theirs <= all; theirs++) {
       const file = new EndingFile(new MemoryFile(), (call) => call === end)
+      file.isRepeat = true
       let mark = ""
       const markOf = (): string => String(readRoot(file.memory)?.subarray(4, 11).with(4, 0))
       file.onReopen = () => {
@@ -343,7 +353,7 @@ test("a tab that ends in its first commit is noticed, or has changed nothing", a
         file,
         function* (system) {
           try {
-            yield* busy(file.memory)(system)
+            yield* busy(file)(system)
           } catch (error) {
             // Its syncs fail once somebody else has the volume.
             if (fileState(system.w) !== FileState.CHANGED) throw error

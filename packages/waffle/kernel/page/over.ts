@@ -1,4 +1,4 @@
-/** The page's part of the end of a system that has a process number 1, with the answers of `BootOutcome` on main. */
+/** The page's part of the end of a system that has a process number 1, with the answers of `BootOutcome`. */
 import { BootOutcomeKind, PowerAction } from "../../core/control/boot-types.ts"
 import type { ProcessExit, ProcessExitKind } from "../../proc/types.ts"
 import { ChildCode } from "../abi/wire.ts"

@@ -153,7 +153,11 @@ export class TestPage {
   async crash(): Promise<number> {
     const processes = await processesOf(this.profile)
     if (processes.length === 0) throw new Error("found no browser process to kill")
+    // Playwright has to notice first. If it sends a close to a browser that is just ending, the close fails, and then the
+    // lifecycle starts no other browser.
+    const noticed = this.context.waitForEvent("close", { timeout: CLOSE_MS })
     for (const pid of processes) kill(pid)
+    await noticed.catch(() => undefined)
     await Promise.race([
       this.run.lifecycle.closeContext(this.context).catch(() => undefined),
       Bun.sleep(CLOSE_MS),

@@ -1,11 +1,12 @@
 /** What unmodified programs of the release need from the kernel, one test for each thing that was missing. */
-import { expect, test } from "bun:test"
+import { expect } from "bun:test"
 import { pathToFileURL } from "node:url"
 import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
 import { companionOf } from "../../../kernel/worker/compile.ts"
 import { bootWith, releasedPrograms } from "../check.ts"
 import { ENV, sh } from "../../../kernel/worker/driver.ts"
 import { RELEASE, WAFFLIFY } from "../places.ts"
+import { testReleased } from "../program-tests.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { newStat, ROOT_INO } from "../core.ts"
 
@@ -24,7 +25,9 @@ async function run(
   return { out, err, status }
 }
 const same = (name: string, shell: string, script: string, out: string): void =>
-  test(name, async () => expect(await run(shell, script)).toEqual({ out, err: "", status: 0 }))
+  testReleased(name, async () =>
+    expect(await run(shell, script)).toEqual({ out, err: "", status: 0 }),
+  )
 
 same(
   "bash gets its directory, which it asks for with no room first",
@@ -62,7 +65,7 @@ same(
   "touch a; cp -s a l; touch -d @1000 a; touch -h -d @2000 l; date -r a +%s",
   "1000\n",
 )
-test("output is handed over at once when somebody takes times from it", async () => {
+testReleased("output is handed over at once when somebody takes times from it", async () => {
   const host = await bootReleased()
   const written = (): boolean => host.files.stat(ROOT_INO, "/work/f", true, newStat()) === 0
   const seen: [string, boolean][] = []
@@ -78,24 +81,27 @@ test("output is handed over at once when somebody takes times from it", async ()
     ["after\n", true],
   ])
 })
-test("only a fork asks for the module with a program's copies, and one that did not come is asked for again", async () => {
-  let asked = 0
-  const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
-  const host = await bootReleased({
-    companion: async (source) => {
-      if (++asked === 1) throw new Error("not found")
-      return WebAssembly.compile(companionOf(source, (from) => synthesize(from).bytes))
-    },
-  })
-  const bash = async (script: string): Promise<string> =>
-    (await sh(host, script, { argv: ["/usr/bin/bash", "-c", script], env: ENV })).out
-  expect(await bash("for i in 1 2; do echo $i; done")).toBe("1\n2\n")
-  expect(asked).toBe(0)
-  expect(await bash("echo $(echo a); echo b")).toContain("b\n")
-  expect(await bash("echo $(echo a) $(echo b)")).toBe("a b\n")
-  expect(asked).toBeGreaterThan(1)
-  const before = asked
-  expect(await bash("echo $(echo c)")).toBe("c\n")
-  expect(asked).toBe(before)
-  expect(host.kernel.audit()).toEqual([])
-})
+testReleased(
+  "only a fork asks for the module with a program's copies, and one that did not come is asked for again",
+  async () => {
+    let asked = 0
+    const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
+    const host = await bootReleased({
+      companion: async (source) => {
+        if (++asked === 1) throw new Error("not found")
+        return WebAssembly.compile(companionOf(source, (from) => synthesize(from).bytes))
+      },
+    })
+    const bash = async (script: string): Promise<string> =>
+      (await sh(host, script, { argv: ["/usr/bin/bash", "-c", script], env: ENV })).out
+    expect(await bash("for i in 1 2; do echo $i; done")).toBe("1\n2\n")
+    expect(asked).toBe(0)
+    expect(await bash("echo $(echo a); echo b")).toContain("b\n")
+    expect(await bash("echo $(echo a) $(echo b)")).toBe("a b\n")
+    expect(asked).toBeGreaterThan(1)
+    const before = asked
+    expect(await bash("echo $(echo c)")).toBe("c\n")
+    expect(asked).toBe(before)
+    expect(host.kernel.audit()).toEqual([])
+  },
+)

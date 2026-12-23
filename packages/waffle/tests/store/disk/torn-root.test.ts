@@ -53,7 +53,7 @@ const ROOT_BYTES = 128
 /** From now on only so many bytes of a root record that says something new get to the disk. */
 function tearRoots(file: MemoryFile, taken = ROOT_BYTES / 2): void {
   file.write = (from, options) => {
-    const old = file.data.subarray(options.at, options.at + from.length)
+    const old = file.bytesAt(options.at, from.length)
     if (options.at >= PLACES || from.every((byte, i) => byte === old[i]))
       return MemoryFile.prototype.write.call(file, from, options)
     MemoryFile.prototype.write.call(file, from.subarray(0, taken), options)
@@ -298,7 +298,8 @@ test.each([0, MARK_AT, ROOT_BYTES / 2])(
       // It comes back and goes again, and what was torn may be whole again. The other one waits until its record is old enough.
       one = back(one)
       file.write = (from, options) => {
-        if (options.at < PLACES && from.some((byte, i) => byte !== file.data[options.at + i]))
+        const old = file.bytesAt(options.at, from.length)
+        if (options.at < PLACES && from.some((byte, i) => byte !== old[i]))
           throw new HandleLost("ended")
         return MemoryFile.prototype.write.call(file, from, options)
       }

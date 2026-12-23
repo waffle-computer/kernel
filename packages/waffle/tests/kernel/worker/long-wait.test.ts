@@ -1,15 +1,16 @@
-/** A wait of more than 24.8 days must not spin: `setTimeout` fires at once for a longer time. Build first: `bun build.ts long-wait`. */
-import { expect, test } from "bun:test"
+/** A wait of more than 24.8 days must not spin: `setTimeout` fires at once for a longer time. */
+import { expect } from "bun:test"
 import { bootWith } from "../check.ts"
 import { ENV, run } from "../../../kernel/worker/driver.ts"
-import { BUILT } from "./long-wait-places.ts"
+import { FIXTURES } from "../places.ts"
+import { testFixture } from "../program-tests.ts"
 
 const LONGEST = 2 ** 31 - 1
 
-test("a sleep of years asks for no timer that JavaScript cannot keep", async () => {
+testFixture("a sleep of years asks for no timer that JavaScript cannot keep", async () => {
   const host = await bootWith(
     [{ id: "long-wait", path: "/bin/long-wait", aliases: [] }],
-    (id) => `${BUILT}/${id}.wasm`,
+    (id) => `${FIXTURES}/${id}.wasm`,
   )
   const real = globalThis.setTimeout
   const waits: number[] = []

@@ -72,8 +72,7 @@ class Recorder extends MemoryFile {
   /** The writes of each flush, and at the end those that no flush has covered. */
   readonly steps: Write[][] = [[]]
   constructor(readonly start = new MemoryFile()) {
-    super()
-    this.data = start.data.slice()
+    super(start)
   }
   override write(from: Uint8Array, options: { at: number }): number {
     this.steps.at(-1)!.push({ at: options.at, bytes: from.slice() })
@@ -85,14 +84,13 @@ class Recorder extends MemoryFile {
   }
   /** The disk after a power cut, with the writes that `arrives` says. The file's length is always there. */
   after(arrives: (step: number, write: Write) => boolean): MemoryFile {
-    const file = new MemoryFile()
-    file.data = new Uint8Array(this.data.length)
-    file.data.set(this.start.data.subarray(0, file.data.length))
+    const file = new MemoryFile(this.start)
+    file.truncate(this.getSize())
     for (const [step, writes] of this.steps.entries()) {
       for (const write of writes)
-        if (arrives(step, write) && write.at < file.data.length)
-          file.data.set(write.bytes, write.at)
+        if (arrives(step, write) && write.at < file.getSize()) file.write(write.bytes, write)
     }
+    file.flush()
     return file
   }
 }
@@ -487,12 +485,18 @@ function busyWithTrees(start?: MemoryFile): Recorder {
   }
   return file
 }
-/** The disk after a power cut at every flush, with each choice of the last ones that did not arrive. */
+/** The disk after a power cut at every flush, with each choice of the last ones that did not arrive. Each only once. */
 function* cutsOf(file: Recorder): Generator<MemoryFile> {
+  const seen = new Set<string>()
   for (let last = 0; last < file.steps.length; last++) {
     for (let missing = 0; missing < 1 << (APART + 1); missing++) {
       if (missing >> (last + 1) !== 0) break
-      yield file.after((step) => step <= last && (missing & (1 << (last - step))) === 0)
+      const arrives = (step: number): boolean =>
+        step <= last && (missing & (1 << (last - step))) === 0
+      const arrived = file.steps.flatMap((writes, i) => (writes.length > 0 && arrives(i) ? i : []))
+      if (seen.has(arrived.join())) continue
+      seen.add(arrived.join())
+      yield file.after(arrives)
     }
   }
 }
