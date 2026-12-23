@@ -79,7 +79,7 @@ static void hears_keys(void) {
   handle(SIGQUIT, on_key, 0);
   handle(SIGTSTP, on_key, 0);
   say("here");
-  for (int waited = 0; signals < 3 && waited < PATIENCE_MS / 2; waited++) rest(1);
+  for (int end = now_ms() + PATIENCE_MS / 2; signals < 3 && now_ms() < end;) rest(1);
   char all[64] = "";
   for (int at = 0; at < signals; at++) sprintf(all + strlen(all), "%d ", order[at]);
   say(all);

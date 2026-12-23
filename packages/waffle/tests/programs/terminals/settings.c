@@ -88,7 +88,7 @@ static void changes_a_lot(void) {
     hear();
     int answer = tcsetattr(slave, WAYS[at].how, &modes);
     if (answer != 0 && errno == EINTR) answer = tcsetattr(slave, WAYS[at].how, &modes);
-    for (int waited = 0; hits == 0 && waited < PATIENCE_MS; waited++) rest(1);
+    for (int end = now_ms() + PATIENCE_MS; hits == 0 && now_ms() < end;) rest(1);
     snprintf(line, sizeof line, "%s %d", did(answer), hits);
     say(line);
   }

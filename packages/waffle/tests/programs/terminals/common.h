@@ -68,9 +68,9 @@ static inline int now_ms(void) {
   clock_gettime(CLOCK_MONOTONIC, &now);
   return (int)(now.tv_sec % 1000000 * 1000 + now.tv_nsec / MS_NS);
 }
-/* Whether a process, or one thread of this one, waits. Where no file tells, it gets some time to begin. */
+/* Until a process, or one thread of this one, waits, or has stopped or ended. Where no file tells, it gets some time. */
 static inline void until_asleep(const char *stat) {
-  for (int waited = 0; waited < PATIENCE_MS; waited++) {
+  for (int end = now_ms() + PATIENCE_MS; now_ms() < end; rest(1)) {
     char text[256] = "";
     int fd = open(stat, O_RDONLY | O_CLOEXEC);
     if (fd < 0) break;
@@ -78,8 +78,7 @@ static inline void until_asleep(const char *stat) {
     close(fd);
     const char *name_end = count > 0 ? strrchr(text, ')') : NULL;
     if (!name_end) break;
-    if (name_end[2] == 'S') return;
-    rest(1);
+    if (strchr("STZ", name_end[2])) return;
   }
   rest(AT_REST_MS);
 }
@@ -247,13 +246,12 @@ static inline int count_in(int fd) {
 }
 /* What is typed takes a moment to arrive on Linux. */
 static inline void until_holds(int fd, int count) {
-  for (int waited = 0; count_in(fd) != count; waited++) {
-    if (waited == PATIENCE_MS) {
+  for (int end = now_ms() + PATIENCE_MS; count_in(fd) != count; rest(1)) {
+    if (now_ms() > end) {
       printf("it holds %d bytes, not %d\n", count_in(fd), count);
       fflush(stdout);
       _exit(96);
     }
-    rest(1);
   }
 }
 /*

@@ -72,7 +72,7 @@ static void leader_reads(void) {
   say("reads");
   say(got(slave));
   /* The bytes may come before the signal. */
-  for (int waited = 0; !hups && waited < PATIENCE_MS; waited++) rest(1);
+  for (int end = now_ms() + PATIENCE_MS; !hups && now_ms() < end;) rest(1);
   char line[32];
   snprintf(line, sizeof line, "SIGHUP %d", (int)hups);
   say(line);

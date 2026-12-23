@@ -10,10 +10,8 @@ static void writes(void) {
   say(put(slave, "hello"));
 }
 static void until_stopped(void) {
-  for (int waited = 0; strcmp(events_of(slave, POLLOUT, 0), "nothing") != 0; waited++) {
-    if (waited == PATIENCE_MS) give_up("the output never stops");
-    rest(1);
-  }
+  for (int end = now_ms() + PATIENCE_MS; strcmp(events_of(slave, POLLOUT, 0), "nothing") != 0; rest(1))
+    if (now_ms() > end) give_up("the output never stops");
 }
 static void open_stopped(void) {
   open_pair();
