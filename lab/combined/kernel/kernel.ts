@@ -811,8 +811,8 @@ export class Kernel {
     return slot
   }
 
-  /** The job's blocks go to the process that will run it, whoever reserved them, and end with it. */
-  private setJob(slot: number, job: JobRequest): void {
+  /** The job's blocks go to the process that will run it, whoever reserved them, and end with it. So does the file of a program that `opener` has opened. */
+  private setJob(slot: number, job: JobRequest, opener = slot): void {
     const row = PROC_BASE + slot * P.WORDS
     const blocks = Math.ceil(job.bytes / BLOCK_BYTES)
     for (let i = 0; i < blocks; i++) this.set(BLOCK_BASE + job.block + i, slot + 1)
@@ -823,6 +823,9 @@ export class Kernel {
     this.set(row + P.JobBytes, job.bytes)
     this.set(row + P.JobArena, job.arena)
     this.set(row + P.JobFrom, job.from)
+    if (job.kind !== Job.Exec || job.module !== NONE) return
+    this.set(row + P.Program, this.words[rowOf(opener) + P.Uses]!)
+    this.set(rowOf(opener) + P.Uses, 0)
   }
 
   /** Gives `slot` to an idle Worker that has what its job needs. */
@@ -1123,19 +1126,19 @@ export class Kernel {
     this.set(row + P.Job, Job.None)
   }
 
-  /** Drops close-on-exec descriptors, but not `kept`, and caught signals, as a successful exec does. */
-  prepareExec(slot: number, kept = NONE): void {
-    this.change(this, this.beginExecLocked, slot, kept)
+  /** Drops close-on-exec descriptors and caught signals, as a successful exec does. */
+  prepareExec(slot: number): void {
+    this.change(this, this.beginExecLocked, slot)
   }
-  private beginExecLocked(slot: number, kept: number): void {
-    this.prepareExecLocked(slot, kept)
+  private beginExecLocked(slot: number): void {
+    this.prepareExecLocked(slot)
     this.settle(rowOf(slot))
   }
-  private prepareExecLocked(slot: number, kept: number): void {
+  private prepareExecLocked(slot: number): void {
     const row = PROC_BASE + slot * P.WORDS
     const high = this.words[row + P.FdHigh]!
     for (let fd = 0; fd < high; fd++)
-      if (fd !== kept && this.words[row + P.Fds + fd]! & FD_CLOEXEC) {
+      if (this.words[row + P.Fds + fd]! & FD_CLOEXEC) {
         this.closeLocked(slot, fd)
         this.savepoint()
       }
@@ -1201,6 +1204,8 @@ export class Kernel {
       this.set(row + P.Cwd, 0)
       this.savepoint()
     }
+    this.closeProgramLocked(row)
+    this.savepoint()
     this.set(row + P.Job, Job.None)
     this.freeMemoryOf(slot)
     // Blocks for a job, or reserved for one that was never handed over.
@@ -1725,8 +1730,7 @@ export class Kernel {
     const after: Job = words[row + P.After]!
     if (after === Job.None) return this.endLocked(home, status)
     this.savepoint()
-    // A program from a file is in one that the process has open.
-    this.prepareExecLocked(home, words[row + P.JobModule] === NONE ? words[row + P.JobValue]! : NONE)
+    this.prepareExecLocked(home)
     this.freeMemoryOf(home)
     for (const field of [P.After, P.Exit, P.FirstLeft, P.Kill, P.Pending]) this.set(row + field, 0)
     this.set(row + P.Pending, words[row + P.Shared]!)
@@ -1751,7 +1755,7 @@ export class Kernel {
     const row = rowOf(home)
     // It ends, or another thread was first.
     if (words[own + P.Kill] !== 0) return
-    this.setJob(home, job)
+    this.setJob(home, job, caller)
     this.set(row + P.Job, Job.None)
     this.set(row + P.After, job.kind)
     this.set(row + P.AfterIn, worker + 1)
@@ -2195,6 +2199,27 @@ export class Kernel {
     const old = this.words[at]!
     this.set(at, file + 1)
     if (old) this.dropFile(old - 1)
+  }
+  /**
+   * Inside a change of the store that has opened a program: the call of the thread `slot` keeps it like any other file that
+   * it uses, until a job of that thread takes it over. `file` is a free row.
+   */
+  keepProgram(slot: number, file: number, handle: number): void {
+    const at = rowOf(slot) + P.Uses
+    if (this.words[at] !== 0) throw new Error("a call that starts a program uses another open file")
+    this.fillFile(file, FileKind.Regular, handle, 0, 0)
+    this.addRef(file)
+    this.set(at, file + 1)
+  }
+  /** The program of `slot` has been read. */
+  closeProgram(slot: number): void {
+    this.change(this, this.closeProgramLocked, rowOf(slot))
+  }
+  private closeProgramLocked(row: number): void {
+    const file = this.words[row + P.Program]! - 1
+    if (file === NONE) return
+    this.set(row + P.Program, 0)
+    this.dropFile(file)
   }
   /** An image file that was opened for writing has bytes of its own now. */
   dup(slot: number, fd: number, target: number, exact: boolean, cloexec: boolean): number {
@@ -2672,7 +2697,7 @@ export class Kernel {
         if (fd >= words[PROC_BASE + slot * P.WORDS + P.FdHigh]! && this.fdWord(slot, fd) !== 0) wrong.push(`process ${slot} has descriptor ${fd} above all`)
       }
       if (words[PROC_BASE + slot * P.WORDS + P.Cwd]) refs[words[PROC_BASE + slot * P.WORDS + P.Cwd]! - 1]!++
-      for (const use of [P.Uses, P.UsesToo]) if (words[rowOf(slot) + use]) refs[words[rowOf(slot) + use]! - 1]!++
+      for (const use of [P.Uses, P.UsesToo, P.Program]) if (words[rowOf(slot) + use]) refs[words[rowOf(slot) + use]! - 1]!++
     }
     this.auditThreads(wrong)
     const readers = new Int32Array(this.at.pipes)

@@ -19,7 +19,7 @@ extern char **environ;
 
 static const char *why(int error) {
   static const struct { int number; const char *name; } names[] = {
-    {0, "ok"}, {EACCES, "EACCES"}, {EAGAIN, "EAGAIN"}, {EBADF, "EBADF"}, {EINTR, "EINTR"}, {EIO, "EIO"}, {ELOOP, "ELOOP"}, {ENAMETOOLONG, "ENAMETOOLONG"},
+    {0, "ok"}, {EACCES, "EACCES"}, {EAGAIN, "EAGAIN"}, {EBADF, "EBADF"}, {EINTR, "EINTR"}, {EIO, "EIO"}, {ELOOP, "ELOOP"}, {EMFILE, "EMFILE"}, {ENAMETOOLONG, "ENAMETOOLONG"},
     {ENOENT, "ENOENT"}, {ENOEXEC, "ENOEXEC"}, {ENOMEM, "ENOMEM"}, {ENOTDIR, "ENOTDIR"},
   };
   for (size_t i = 0; i < sizeof names / sizeof *names; i++) if (names[i].number == error) return names[i].name;
@@ -176,6 +176,28 @@ static int spawns(char **argv) {
   printf("ended %d\n", WIFSIGNALED(status) ? 128 + WTERMSIG(status) : WEXITSTATUS(status));
   return 0;
 }
+// Every descriptor that the process may have is in use.
+static void fill_table(void) {
+  while (open("/dev/null", O_RDONLY) >= 0);
+  if (errno != EMFILE) printf("the table is not full: %s\n", why(errno));
+}
+static void *closes(void *none) {
+  for (;;) {
+    for (int fd = 3; fd < 40; fd++) close(fd);
+    // Whoever looks for a file by its number finds this one.
+    for (int fd = 3; fd < 40; fd++) open("/usr/bin/echo", O_RDONLY);
+  }
+  return NULL;
+}
+static void close_all_the_time(void) {
+  pthread_t thread;
+  pthread_create(&thread, NULL, closes, NULL);
+}
+static int executes(char **argv) {
+  execv(argv[0], argv);
+  printf("exec %s\n", why(errno));
+  return 1;
+}
 static int spin(void) {
   for (volatile unsigned i = 0;; i++);
 }
@@ -223,6 +245,10 @@ static int openat_swapped(const char *first, const char *second) {
 
 int main(int argc, char **argv) {
   const char *name = argc > 1 ? argv[1] : "";
+  // These two are followed by another case.
+  if (!strcmp(name, "full")) return fill_table(), main(argc - 1, argv + 1);
+  if (!strcmp(name, "closing")) return close_all_the_time(), main(argc - 1, argv + 1);
+  if (!strcmp(name, "exec")) return executes(argv + 2);
   if (!strcmp(name, "order")) return order(argc > 2 && !strcmp(argv[2], "threads"), 0);
   if (!strcmp(name, "order-nonblocking")) return order(0, 1);
   if (!strcmp(name, "order-killed")) return order_killed();

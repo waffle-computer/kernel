@@ -19,7 +19,10 @@ export interface Outsider {
   readonly isLarge?: boolean
   /** Whoever checks it never comes back. */
   readonly neverChecked?: boolean
+  /** Instead of `PROGRAM_MODE`. */
+  readonly mode?: number
 }
+export const PROGRAM_MODE = 0o755
 export interface Plan {
   readonly workers?: number
   readonly volume?: string
@@ -96,6 +99,22 @@ const KILLED = "137\non\n"
 const LONG_NAME = "n".repeat(300)
 const TOO_LONG = "stat ENAMETOOLONG, access ENAMETOOLONG, open ENAMETOOLONG, spawn ENAMETOOLONG, chdir ENAMETOOLONG, exec ENAMETOOLONG\n"
 const PARKED = { parks: true, workers: 6 }
+/** In a directory of root, so it belongs to root. */
+const UNREADABLE = "/usr/bin/unreadable"
+const NOT_FOR_ALL = "/usr/bin/not-for-all"
+/** In the same Worker, from a second thread, from a child of `posix_spawn`, and from a process with one thread. */
+const startedBy = (program: string): string => `${program} one; faults from-thread ${program} two; faults spawn ${program} three; faults exec ${program} four`
+const STARTED = "plain one\nplain two\nplain three\nended 0\nplain four\n"
+async function unreadable(place: Place, plan: Plan): Promise<void> {
+  await place.start(plan)
+  await place.bring(UNREADABLE, { mode: 0o711 })
+  await prints(place, `cat ${UNREADABLE} 2>/dev/null; echo $?; ${startedBy(UNREADABLE)}`, `1\n${STARTED}`)
+}
+async function withFullTable(place: Place, plan: Plan): Promise<void> {
+  await place.start(plan)
+  await place.bring("/work/plain")
+  await prints(place, "for how in exec from-thread spawn; do faults full $how ./plain $how; done", "plain exec\nplain from-thread\nplain spawn\nended 0\n")
+}
 
 export const CASES: readonly Case[] = [
   // 1. `exec` with no Worker left
@@ -127,6 +146,21 @@ export const CASES: readonly Case[] = [
     await page.start(PARKED)
     await page.bring("/work/plain")
     await prints(page, "faults spawn ./plain one", "plain one\nended 0\n", "posix_spawn EAGAIN\n", "posix_spawn ENOEXEC\n")
+  } },
+  { fault: 1, name: "a program that may be started and not read", run: (place) => unreadable(place, {}) },
+  { fault: 1, name: "a program that may be started and not read, where programs park", inPage: (page) => unreadable(page, PARKED) },
+  { fault: 1, name: "a program that only its owner may start", async run(place) {
+    await place.start()
+    await place.bring(NOT_FOR_ALL, { mode: 0o744 })
+    await prints(place, `faults errors ${NOT_FOR_ALL}; faults from-thread ${NOT_FOR_ALL}`, "stat ok, access EACCES, open ok, spawn EACCES, chdir ENOTDIR, exec EACCES\nexec EACCES, and this thread goes on\n")
+  } },
+  { fault: 1, name: "exec with no descriptor left", run: (place) => withFullTable(place, {}) },
+  { fault: 1, name: "exec with no descriptor left, where programs park", inPage: (page) => withFullTable(page, PARKED) },
+  { fault: 1, name: "exec while another thread closes all descriptors", async run(place) {
+    await place.start()
+    await place.bring("/work/plain")
+    const rounds = Array.from({ length: 20 }, (_, round) => round)
+    await prints(place, `for i in ${rounds.join(" ")}; do faults closing from-thread ./plain $i; done`, rounds.map((round) => `plain ${round}\n`).join(""))
   } },
   { fault: 1, name: "exec of a program with a Worker of its own when there are no more", async inPage(page) {
     await page.start({ workers: 1, lanes: ["cat"] })

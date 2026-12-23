@@ -12,12 +12,11 @@ import { GUESTS, PROGRAMS, WAFFLIFY } from "../combined/places.ts"
 import type { SuspendHost } from "../combined/suspend-host.ts"
 import { addDevices } from "../terminals/devices.ts"
 import { Pending } from "../late/pending.ts"
-import { chosen, Helper, LATER, type LatePlace } from "./cases.ts"
+import { chosen, Helper, LATER, type LatePlace, PROGRAM_MODE } from "./cases.ts"
 import { Later } from "./later.ts"
 import { outsider } from "./outsider.ts"
 
 const HANG_MS = Number(process.env.HANG_MS ?? 15_000)
-const SCRIPT_MODE = 0o755
 const plain = new Uint8Array(await readFile(`${GUESTS}/plain.wasm`))
 const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
 const office = new AdmissionOffice(() => new Worker(new URL("admission-worker.ts", import.meta.url).href))
@@ -41,9 +40,9 @@ const place: LatePlace = {
     await files.patient(() => files.giveDir(LATER) || files.awaitNames(LATER))
   },
   sh: (script) => sh(host, script),
-  bring: async (path, about) => host.files.put(path, outsider(plain, about), SCRIPT_MODE),
+  bring: async (path, about) => host.files.put(path, outsider(plain, about), about?.mode ?? PROGRAM_MODE),
   load: (names) => void (later.names = names),
-  write: async (path, script) => host.files.put(path, new TextEncoder().encode(script), SCRIPT_MODE),
+  write: async (path, script) => host.files.put(path, new TextEncoder().encode(script), PROGRAM_MODE),
   async silence(helper) {
     if (helper !== Helper.ForkModule) throw new Error(`there is no ${helper} here`)
     isCutOff = true

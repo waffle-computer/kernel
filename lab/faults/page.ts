@@ -5,14 +5,13 @@ import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { Wait } from "../combined/host.ts"
 import "../terminals/page.ts"
 import { addDevices } from "../terminals/devices.ts"
-import { type Case, chosen, Helper, LATER, type LatePlace, type Page, type Verdict } from "./cases.ts"
+import { type Case, chosen, Helper, LATER, type LatePlace, type Page, PROGRAM_MODE, type Verdict } from "./cases.ts"
 import { Later } from "./later.ts"
 import { outsider } from "./outsider.ts"
 
 const WORKER_OF = { [Helper.Disk]: "/disk-worker.js", [Helper.Lanes]: "/lane-worker.js" }
 const Real = globalThis.Worker
 const terminate = Real.prototype.terminate
-const SCRIPT_MODE = 0o755
 /** The word that silences each Worker, by its script. */
 const muzzles = new Map<string, Int32Array>()
 let kept: Worker[] | undefined
@@ -43,8 +42,8 @@ const page: Page & LatePlace = {
     await current().call("awaitNames", [LATER])
   },
   sh: (script) => current().call<Result>("sh", [script]),
-  bring: async (path, about) => current().call("put", [path, outsider(await plain(), about), SCRIPT_MODE]),
-  write: (path, script) => current().call("put", [path, new TextEncoder().encode(script), SCRIPT_MODE]),
+  bring: async (path, about) => current().call("put", [path, outsider(await plain(), about), about?.mode ?? PROGRAM_MODE]),
+  write: (path, script) => current().call("put", [path, new TextEncoder().encode(script), PROGRAM_MODE]),
   async silence(helper) {
     if (helper === Helper.ForkModule) return void (await Promise.all(Array.from(current().remotes.keys(), (number) => current().call("cutOff", [], undefined, number))))
     const word = muzzles.get(WORKER_OF[helper])!

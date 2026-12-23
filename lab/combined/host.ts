@@ -6,7 +6,7 @@ import { BLOCK, type ExecRequest, GONE, type SpawnRequest, type StringBlock } fr
 import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
 import { clearSeat, type Entrance, type Placement } from "../abi/placement.ts"
 import { LEAVE } from "../abi/trap.ts"
-import { Access, EACCES, EAGAIN, ELOOP, ENOEXEC, ENOMEM, FT_FILE, Open, SignalMode } from "../abi/wire.ts"
+import { EACCES, EAGAIN, ELOOP, ENOEXEC, ENOMEM, FT_FILE, SignalMode } from "../abi/wire.ts"
 import { FileType, newStat, OpenFlag, ROOT_INO, Time } from "../files/src/store.ts"
 import { nsAt } from "../files/src/time.ts"
 import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "../threads/shared-images.ts"
@@ -28,7 +28,6 @@ import type { Question } from "../late/questions.ts"
 import type { SystemImage } from "./system-image.ts"
 import { type Preparing, type Reading, Task, type ThreadEntry } from "./task.ts"
 
-const EXEC_BITS = 0o111
 const FAULT_STATUS = 1
 const CANNOT_START = 126
 const SCRIPT_LINE = 256
@@ -143,9 +142,9 @@ export function environment(env: Readonly<Record<string, string>>): readonly str
   return Object.entries(env).map(([name, value]) => `${name}=${value}`)
 }
 
-/** A program that is read from a file which its process has open. */
+/** A program that is read from the file which its process has open for that. */
 export interface ProgramFile {
-  readonly fd: number
+  readonly handle: number
   readonly bytes: Uint8Array
   /** So much is there. */
   at: number
@@ -820,7 +819,7 @@ export abstract class Host implements Lifecycle {
     const { stat } = this
     const errno = this.lookUp(p, request.executable)
     if (errno < 0) return errno
-    if (stat.type !== FileType.FILE || !(stat.mode & EXEC_BITS)) return -EACCES
+    if (!this.files.mayRun(stat.row)) return -EACCES
     const comes = this.whole(p)
     if (comes < 0) return comes
     const known = this.inImage()
@@ -876,12 +875,12 @@ export abstract class Host implements Lifecycle {
     const { calls, files, kernel } = this
     // Whatever can fail comes before the old program is gone. Another Worker reads a program from its file.
     calls.mayWait(p)
-    const held = files.waited(program.id === NONE ? calls.openIn(p, this.dirOf(p, executable), executable, true, Open.CLOEXEC, Access.READ, 0, 0) : NONE)
-    if (held < NONE) return held
-    // Until the process has them, they belong to the thread that writes them, and end with its Worker.
-    const job = this.request(p, p.slot, program, { ...START, value: held }, pack(argv, environ))
+    const opened = files.waited(program.id === NONE ? calls.openProgram(p.slot, this.dirOf(p, executable), executable) : 0)
+    if (opened < 0) return opened
+    // Until the process has the file and these, they belong to the thread that asks, and end with its Worker.
+    const job = this.request(p, p.slot, program, START, pack(argv, environ))
     if (!job) {
-      if (held !== NONE) kernel.close(p.home, held)
+      kernel.releaseFiles(p.slot)
       return -ENOMEM
     }
     this.counters.execs++
@@ -890,7 +889,7 @@ export abstract class Host implements Lifecycle {
       kernel.replace(p.slot, job, this.onlyIn(program))
       return GONE
     }
-    kernel.prepareExec(p.slot, held)
+    kernel.prepareExec(p.slot)
     if (p.image) this.returnMemory(p.image, p)
     this.giveAway(p, program, job)
     return GONE
@@ -931,7 +930,8 @@ export abstract class Host implements Lifecycle {
     const known = asker.reading?.key === key ? asker.reading : undefined
     if (known && known.at >= length) return known.bytes.subarray(0, length)
     calls.mayWait(p)
-    const handle = files.waited(files.open(this.dirOf(p, path), path, OpenFlag.READ, 0))
+    // Whoever may execute it needs no right to read it.
+    const handle = files.waited(files.open(this.dirOf(p, path), path, OpenFlag.PATH, 0))
     if (handle < 0) return handle
     const reading = known?.bytes.length === length ? known : { key, bytes: new Uint8Array(length), at: 0 }
     const n = this.readOn(p, handle, reading)
@@ -1053,7 +1053,8 @@ export abstract class Host implements Lifecycle {
     counters.takenMs += waited
     counters.takenMostMs = Math.max(counters.takenMostMs, waited)
     const task = this.adoptTask(slot)
-    const program = job.module === NONE ? this.programBehind(slot, job.value) : this.programs.get(job.module)!
+    const program = job.module === NONE ? this.programBehind(slot) : this.programs.get(job.module)!
+    if (!program) return this.cannotStart(task)
     if (job.kind === Job.Thread) return this.startThread(task, program, job)
     const data = unpackState(kernel.data(job.block, job.bytes), task)
     if (job.kind === Job.Exec) {
@@ -1064,17 +1065,13 @@ export abstract class Host implements Lifecycle {
       task.next = program
       // It may have been one of several threads before.
       task.entry = undefined
-      return job.module === NONE ? this.startFile(task, program, job.value) : this.launch(task)
+      return job.module === NONE ? this.startFile(task, program) : this.launch(task)
     }
     const end = job.from + data.length
     const memory = kernel.memoryOf(slot)
     const pages = memory === NONE ? end / PAGE : kernel.memoryPages(memory)
     const image = memory === NONE ? this.second(program, task, pages) : this.onMemory(program, memory)
-    if (!image) {
-      task.over = exited(CANNOT_START)
-      this.finish(task)
-      return undefined
-    }
+    if (!image) return this.cannotStart(task)
     task.forkResult = job.value
     this.occupy(image, task)
     restore(image, { proc: task, bytes: data, ranges: [{ from: job.from, end }], pages, arena: job.arena, shared: false })
@@ -1083,14 +1080,24 @@ export abstract class Host implements Lifecycle {
     return image
   }
 
-  /** The program in the open file `fd`. */
-  private programBehind(slot: number, fd: number): Program {
-    this.files.fstat(this.kernel.fileWord(this.kernel.file(slot, fd), F.Object), this.stat)
-    return this.find()
+  private cannotStart(p: Task): undefined {
+    p.over = exited(CANNOT_START)
+    this.finish(p)
   }
-  private startFile(p: Task, program: Program, fd: number): Image | undefined {
-    if (!program.module) return this.compileFor(p, program, { fd, bytes: new Uint8Array(this.stat.size), at: 0 })
-    this.kernel.close(p.slot, fd)
+
+  /** The handle of the file that `slot` has open for its next program, or 0. */
+  private fileFor(slot: number): number {
+    const file = this.kernel.proc(slot, P.Program) - 1
+    return file === NONE ? 0 : this.kernel.fileWord(file, F.Object)
+  }
+  /** The program in that file, which is in `this.stat` then. */
+  private programBehind(slot: number): Program | undefined {
+    const handle = this.fileFor(slot)
+    return handle !== 0 && this.files.fstat(handle, this.stat) === 0 ? this.find() : undefined
+  }
+  private startFile(p: Task, program: Program): Image | undefined {
+    if (!program.module) return this.compileFor(p, program, { handle: this.fileFor(p.slot), bytes: new Uint8Array(this.stat.size), at: 0 })
+    this.kernel.closeProgram(p.slot)
     return this.launch(p)
   }
   /** Start `p` when its program is there and compiled. Answers its instance if that is at once. */
@@ -1098,13 +1105,12 @@ export abstract class Host implements Lifecycle {
   /** 0 when all of the file is there, or why it can't be. `BLOCK` while the disk brings more. */
   protected bring({ slot }: Task, file: ProgramFile): number {
     const { files, kernel } = this
-    const handle = kernel.fileWord(kernel.file(slot, file.fd), F.Object)
     for (let n = 1; n > 0 && file.at < file.bytes.length; file.at += n) {
       files.waiter = slot
-      n = files.waited(files.readAt(handle, file.bytes.subarray(file.at), file.at))
+      n = files.waited(files.readAt(file.handle, file.bytes.subarray(file.at), file.at))
       if (n < 0) return n
     }
-    kernel.close(slot, file.fd)
+    kernel.closeProgram(slot)
     return 0
   }
   /** Its program is compiled, or could not be, or somebody has ended `p` meanwhile. */
@@ -1189,7 +1195,7 @@ export abstract class Host implements Lifecycle {
       if (errno === BLOCK) return BLOCK
       if (errno < 0) continue
       found = path
-      if (this.stat.type === FileType.FILE && this.stat.mode & EXEC_BITS) break
+      if (this.files.mayRun(this.stat.row)) break
     }
     return found
   }

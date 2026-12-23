@@ -35,6 +35,7 @@ const SEARCH_BY_ALL = 0o111
 const TRIES = 64
 /** Permission bits of one of owner, group and others. */
 export enum May {
+  /** To look up names in a directory, or to start a program. */
   SEARCH = 1,
   WRITE = 2,
   READ = 4,
