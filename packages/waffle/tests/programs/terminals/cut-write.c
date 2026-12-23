@@ -11,7 +11,8 @@ static void lay_pattern(void) {
 }
 /* Reads all that there is after the writer has gone, and says whether it is a beginning of the pattern. */
 static int read_all(int *is_exact) {
-  static unsigned char bytes[4096];
+  // Not a power of two, so that some of them go round the end of a buffer.
+  static unsigned char bytes[1000];
   int all = 0;
   *is_exact = 1;
   while (poll(&(struct pollfd){master, POLLIN, 0}, 1, QUIET_MS) > 0) {
@@ -100,7 +101,34 @@ static void stopped(void) {
   puts(end_of(job));
 }
 
+/* Whoever writes meanwhile waits until the whole of a long write is through. */
+static void writes_next(void) {
+  say("writes");
+  say(put(slave, "next"));
+}
+static void in_turn(void) {
+  struct job first = writer();
+  printf("it has begun: %s\n", events_of(master, POLLIN, PATIENCE_MS));
+  struct job second = start(writes_next, SAME_GROUP);
+  until_in(second, "writes");
+  printf("the second one says %s\n", murmur(second));
+  static unsigned char bytes[1000];
+  int all = 0, is_exact = 1;
+  while (all < MANY) {
+    ssize_t count = read(master, bytes, (size_t)(MANY - all < 1000 ? MANY - all : 1000));
+    if (count <= 0) break;
+    for (ssize_t at = 0; at < count; at++) is_exact &= bytes[at] == (all + at) % PERIOD;
+    all += (int)count;
+  }
+  printf("all of the first: %d, exact: %d", all == MANY, is_exact);
+  printf(", then %s\n", exactly(master, 4));
+  printf("they say %d", atoi(said(first)));
+  printf(" and %s\n", said(second));
+  end_of(first);
+  end_of(second);
+}
+
 int main(int count, char **args) {
-  static const struct scene scenes[] = {{"prefix", a_prefix}, {"nothing-yet", nothing_yet}, {"killed", killed}, {"stopped", stopped}, {0}};
+  static const struct scene scenes[] = {{"prefix", a_prefix}, {"nothing-yet", nothing_yet}, {"killed", killed}, {"stopped", stopped}, {"in-turn", in_turn}, {0}};
   return play(count, args, scenes);
 }

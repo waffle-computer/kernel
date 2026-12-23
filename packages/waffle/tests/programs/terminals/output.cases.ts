@@ -30,6 +30,17 @@ const cases: readonly Case[] = [
     out: lines("stopped by 19", "all, came out: 1, exact: 1", "exited with 0", "status 0"),
   },
   {
+    name: "a second writer waits until the whole of a long write is through",
+    script: "cut-write in-turn; echo status $?",
+    out: lines(
+      "it has begun: in",
+      "the second one says nothing",
+      'all of the first: 1, exact: 1, then "next"',
+      "they say 200000 and ok",
+      "status 0",
+    ),
+  },
+  {
     name: "a stopped writer goes on after the start key and without flow keys",
     script: "stopped-output let-go; echo status $?",
     out: lines(
