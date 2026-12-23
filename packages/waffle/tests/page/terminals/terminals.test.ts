@@ -69,7 +69,7 @@ function look(terminal: Terminal) {
 /** The program says that it runs. */
 const runs = (screen: Screen): Promise<void> => screen.until("loops\r\n")
 const type = (terminal: Terminal, text: string): number => terminal.write(encoder.encode(text))
-const END = { value: undefined, done: true }
+const END: ReadableStreamReadResult<Uint8Array> = { value: undefined, done: true }
 
 test("openTerminal and resize take only sizes from 1 to 65535", async () => {
   const runtime = await start()
