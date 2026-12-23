@@ -336,6 +336,7 @@ export class SharedDisk {
     const needsRoom = isSync || hasChanges
     if (needsRoom && (this.isRefusing || this.hasLittleRoom)) this.findRoom()
     if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return
+    if (hasChanges && !this.flushUntil(() => this.log.isReady(this.flushes))) return
     const copies = hasChanges ? this.takeChanges() : []
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
     else if (!this.wasAsked || this.vouch()) this.answers.saved()
@@ -435,7 +436,7 @@ export class SharedDisk {
     const started = performance.now()
     const { length } = this.log
     this.root.write(this.savedGroup)
-    this.log.append(this.unlogged)
+    this.log.append(this.unlogged, this.flushes + 1)
     this.unlogged = []
     this.gatheredBlocks = 0
     this.applied = 0

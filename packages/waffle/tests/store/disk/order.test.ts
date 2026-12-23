@@ -331,6 +331,41 @@ function writeUntilTaken(file: Recorder, store: SharedStore, block: number): voi
   }
 }
 
+/** A commit with so many KiB of log. What a link says is in there. */
+function saveLinks(store: SharedStore, name: string, kib: number): void {
+  for (let i = 0; i < kib / 4; i++)
+    expect(store.symlink("x".repeat(4000), ROOT_INO, `/${name}-${i}`)).toBe(0)
+  expect(store.sync()).toBe(0)
+}
+
+test.each([[[1500]], [[700, 700]], [[400, 400, 400]]])(
+  "commits that go through a whole segment of the log and are missing do not hide those after them: %j KiB",
+  (sizes) => {
+    const file = new Recorder()
+    const large: Sizes = { inodes: 1024, dentries: 65_536, handles: 8, pages: 256 }
+    const { store, disk } = mounted(file, large)
+    for (let i = 0; i <= APART; i++) save(store, `/before${i}`, 1)
+    const first = file.steps.length - 1
+    for (const [i, kib] of sizes.entries()) saveLinks(store, `links${i}`, kib)
+    for (let i = 0; i < APART; i++) save(store, `/after${i}`, 1)
+    expect(disk.checkpoints).toBe(0)
+    const commits = file.steps.flatMap((writes, step) => (writes.some(isLog) ? step : []))
+    let count = 0
+    for (let end = first; end < file.steps.length - 1; end++) {
+      for (let from = Math.max(first, end - APART + 1); from <= end; from++) {
+        for (let to = from; to <= end; to++) {
+          const isMissing = (step: number): boolean => step >= from && step <= to
+          if (!commits.some(isMissing) || !commits.some((step) => step > to && step <= end)) continue
+          const left = file.after((step) => step <= end && !isMissing(step))
+          expect([end, from, to, mounted(left, large).disk.loss !== undefined]).toEqual([end, from, to, true])
+          count++
+        }
+      }
+    }
+    expect(count).toBeGreaterThan(APART)
+  },
+)
+
 test("a block that the missing commit gave up and a later one took is an error for the old file, never wrong bytes", () => {
   const file = new Recorder()
   const { store } = volume(file)
