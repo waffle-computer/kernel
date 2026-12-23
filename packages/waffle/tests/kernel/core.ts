@@ -1,6 +1,6 @@
 /** The kernel's core for tests: all that `kernel/core.ts` has, and what only tests need. */
 export * from "../../kernel/core.ts"
-export { type FiveCalls } from "../../../../lab/combined/core/five.ts"
+export { DupFlag, type FiveCalls, FOLLOW, STAT_BYTES } from "../../../../lab/combined/core/five.ts"
 export {
   COMMAND_BASE,
   COMMAND_WORDS,
@@ -8,8 +8,10 @@ export {
   MAX_FILES,
   MODULE_BASE,
   MOST_PROCS,
+  QUEUE_BASE,
   ROOT_UID,
   TERMINAL_BASE,
+  W,
   WORD_BYTES,
   WORKER_BASE,
 } from "../../../../lab/combined/kernel/layout.ts"

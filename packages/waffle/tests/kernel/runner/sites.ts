@@ -17,6 +17,8 @@ export const Site = {
   Faults: "faults",
   /** Several of these share a workspace. */
   Tabs: "tabs",
+  /** Both versions of the core, without a system. */
+  Compare: "compare",
 } as const
 export type Site = (typeof Site)[keyof typeof Site]
 
@@ -67,6 +69,10 @@ const ENTRIES: Readonly<Record<Site, () => Entries>> = {
       entriesIn("faults", ["page", "worker", "disk-worker", "admission-worker", "lane-worker"]),
     ),
   [Site.Tabs]: () => newEntries(entriesIn("tabs", ["page", "disk-worker"])),
+  [Site.Compare]: () => ({
+    "page.js": join(HOSTS, "compare-page.ts"),
+    "compare-worker.js": join(HOSTS, "compare-worker.ts"),
+  }),
 }
 
 export async function buildSite(site: Site, out: string): Promise<void> {

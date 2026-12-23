@@ -99,7 +99,7 @@ export function stopClock(): void {
 }
 
 /** Who answers the five calls, and which memory it needs for the tables. A core in another language puts itself here, see `lab/core-rust/version.ts`. */
-interface Answering {
+export interface Answering {
   tables: (at: KernelLayout) => SharedArrayBuffer
   five: (calls: CombinedCalls, seat: Seat<Task>, guest: Guest, step?: () => void) => FiveCalls
   /** It can be stopped at every step, and `meanwhile` runs. Not so in a module as a page gets it. */
@@ -148,12 +148,21 @@ export class SteppedFiles extends Files {
     super.mark(count)
     this.step()
   }
+  /** It moves the position in one go, without the list of what to undo. */
+  override readNext(handle: number, into: Uint8Array, shared: boolean): number {
+    this.step()
+    const count = super.readNext(handle, into, shared)
+    this.step()
+    return count
+  }
   protected override letReadersInto(version: number): void {
     this.step()
     super.letReadersInto(version)
     this.step()
   }
 }
+/** Those that run `step` make one call and end, so they share this. To make a memory takes longer than the call. */
+const forOneCall = new WebAssembly.Memory({ initial: GUEST_PAGES })
 /** What a Worker has: its own objects on the shared tables, and a program that calls. `step` runs around every change. */
 export function newWorker(
   memory: SharedArrayBuffer,
@@ -171,7 +180,7 @@ export function newWorker(
   }
   const calls = new CombinedCalls(kernel, files, image, lifecycle, step)
   const guest = new Guest()
-  guest.bind(new WebAssembly.Memory({ initial: GUEST_PAGES }))
+  guest.bind(step ? forOneCall : new WebAssembly.Memory({ initial: GUEST_PAGES }))
   const seat = newSeat(tasks[0]!)
   return {
     seat,

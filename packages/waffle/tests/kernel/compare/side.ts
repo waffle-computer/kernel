@@ -1,0 +1,123 @@
+/** A system with one version of the kernel's core, in which a case is tried. */
+import { G, P, PROC_BASE, QUEUE_BASE, W, WORD_BYTES, WORKER_BASE } from "../core.ts"
+import {
+  type Answering,
+  answering,
+  broken,
+  clock,
+  copyOf,
+  makeWorld,
+  newWorker,
+  OTHER,
+  type Tables,
+  tablesOf,
+  WORKER,
+  type World,
+} from "../world.ts"
+import type { Case } from "./case.ts"
+import { Program } from "./program.ts"
+
+export interface Version {
+  readonly name: string
+  readonly core: Answering
+}
+/** When the tables are made, and when the call comes. Far enough apart for both words of a time to differ. */
+const THEN = 1_700_000_000_000
+const NOW = THEN + 1_000_000_001
+/** No more than the cases need, because all tables are compared after each step. */
+const PAGES = 64
+const PROCESSES = 32
+/** Counters that say how much work it was, and nothing about the system. */
+const COUNTERS = [G.OverWake, G.Demand, G.LocksRecovered, G.UpdatesUndone, G.WordsUndone]
+
+/** The tables without what the versions need not have in common: how often somebody was woken, and the time of day. */
+export function comparable(live: Tables): Tables {
+  const tables = copyOf(live)
+  const { kernel: words, at } = tables
+  for (let slot = 0; slot < at.processes; slot++) words[PROC_BASE + slot * P.WORDS + P.Wake] = 0
+  for (const worker of [WORKER, OTHER]) {
+    const row = WORKER_BASE + worker * W.WORDS
+    words[row + W.Wake] = 0
+    words.fill(0, row + W.Woken, row + W.Ran)
+  }
+  words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
+  for (const word of COUNTERS) words[word] = 0
+  return tables
+}
+
+/** A system in which a case has made its preparations. */
+export class Side {
+  readonly program: Program
+  readonly live: Tables
+  /** A Worker that goes on when the other one has ended. */
+  private readonly judge: World
+  private readonly slept: readonly number[]
+  constructor(
+    readonly version: Version,
+    private readonly tried: Case,
+    isDurable: boolean,
+    isShared = false,
+  ) {
+    clock.now = THEN
+    Object.assign(answering, version.core)
+    const world = makeWorld(isDurable, PAGES, PROCESSES)
+    this.program = new Program(world, isShared)
+    if (tried.isLost) this.leaveAlone()
+    tried.prepare?.(this.program)
+    this.live = tablesOf(world)
+    this.judge = this.newWorker(OTHER)
+    this.slept = this.wakeWords()
+    clock.now = NOW
+  }
+  /** Everybody but the caller lives in the Worker that is not lost. */
+  private leaveAlone(): void {
+    const { kernel, tasks } = this.program.world
+    kernel.beFirst(0)
+    for (const { slot } of tasks) kernel.setProc(slot, P.Worker, OTHER)
+    const child = this.program.fork(WORKER)
+    if (typeof child === "number") throw new Error(`no child: ${child}`)
+    this.program.children.length = 0
+    this.program.as(child)
+  }
+  private newWorker(worker: number, step?: () => void): World {
+    const { at, kernel, tasks } = this.program.world
+    Object.assign(answering, this.version.core)
+    return newWorker(kernel.memory, at, worker, tasks, step)
+  }
+  /** Makes the call in a new Worker, which runs `step` at each of its steps. */
+  callStepped(step: () => void): unknown {
+    return this.tried.call(this.program.in(this.newWorker(WORKER, step)))
+  }
+  call(): unknown {
+    return this.tried.call(this.program)
+  }
+  /** What another Worker makes of a Worker that has ended there. */
+  async mend(): Promise<void> {
+    const { files, kernel } = this.judge
+    if (this.tried.isLost) return void (await kernel.recover(WORKER))
+    const { lock } = files
+    if (lock.holder !== WORKER + 1) return
+    lock.takeOver()
+    files.mend()
+    lock.drop()
+  }
+  broken(): readonly string[] {
+    return broken(this.judge)
+  }
+  private wakeWords(): readonly number[] {
+    const { kernel, at } = this.program.world
+    return Array.from({ length: at.processes }, (_, slot) => kernel.proc(slot, P.Wake))
+  }
+  /** Who may go on since the preparations. */
+  woken(): string {
+    const moved = this.wakeWords().flatMap((word, slot) =>
+      word === this.slept[slot] ? [] : [slot],
+    )
+    return moved.join() || "nobody"
+  }
+  /** What is in the pipes. */
+  blocks(): Int32Array {
+    const { at, words } = this.program.world
+    return words.subarray(at.ringBytes / WORD_BYTES, at.base)
+  }
+}
