@@ -263,6 +263,8 @@ export class SharedLock {
   }
   /** Worker `number` is proven stopped, and its number can be used again. Only who has the lock says so. */
   admit(number: number): void {
+    // It is read and then written, so of two at once one would lose a turn.
+    if (isChecked && !this.held()) this.onMisused(`${this.owner} lets ${number} begin again, and ${this.holder} has the lock`)
     const at = Head.RETIRED + number
     Atomics.store(this.words, at, (Atomics.load(this.words, at) | IS_RETIRED) + 1)
   }
