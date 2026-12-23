@@ -1,4 +1,7 @@
-import { COMPANION_PREPARE_DEADLINE_MS } from "../core/control/companion-transfer.js"
+import {
+  COMPANION_DOWNLOAD_LIMIT_MS,
+  COMPANION_PREPARE_DEADLINE_MS,
+} from "../core/control/companion-transfer.js"
 import { RuntimeFileError } from "../core/control/runtime-file-error.js"
 import { pages, type WasmPages } from "../memory/platform.js"
 import {
@@ -11,6 +14,7 @@ import { withWafflifyMemory, type WafflifyReservations } from "../memory/wafflif
 import { PAGE_BYTES } from "../memory/wasm-pages.js"
 import {
   compileDriver,
+  DownloadTimeout,
   instantiateDriver,
   type DriverFile,
   type DriverRequest,
@@ -51,11 +55,20 @@ export type CompanionDriverLoader = (
   request?: DriverRequest,
 ) => ReturnType<typeof loadWafflifyCompanion>
 
+/** Calls `expire` after `ms` and returns what cancels that: a timer, unless a test picks the moment. */
+export type StartTimer = (expire: () => void, ms: number) => () => void
+
+export const startHostTimer: StartTimer = (expire, ms) => {
+  const timer = setTimeout(expire, ms)
+  return () => clearTimeout(timer)
+}
+
 export interface WafflifyPage {
   readonly reservations: WafflifyReservations
   readonly url?: URL
   readonly driverTimeoutMs?: number
   readonly loadCompanion?: CompanionDriverLoader
+  readonly startDownloadLimit?: StartTimer
   /** Hears once about each download that failed, however many forks waited for it. */
   readonly report?: (error: RuntimeFileError) => void
 }
@@ -196,6 +209,7 @@ export function pageCompanionSynthesizer({
   url,
   driverTimeoutMs,
   loadCompanion = loadWafflifyCompanion,
+  startDownloadLimit = startHostTimer,
   report,
 }: WafflifyPage): PageCompanionSynthesizer {
   const defaultLifetimeMs = driverTimeoutMs ?? COMPANION_PREPARE_DEADLINE_MS
@@ -206,12 +220,22 @@ export function pageCompanionSynthesizer({
     bypassCache = true
     report?.(error)
   }
-  const load = async (signal: AbortSignal) => {
+  /** `waiters` aborts once nobody waits for the driver any more, which is no failure. */
+  const load = async (waiters: AbortSignal) => {
+    waiters.throwIfAborted()
+    const download = new AbortController()
+    waiters.addEventListener("abort", () => download.abort(waiters.reason), { once: true })
+    const stopLimit = startDownloadLimit(
+      () => download.abort(new DownloadTimeout(COMPANION_DOWNLOAD_LIMIT_MS)),
+      COMPANION_DOWNLOAD_LIMIT_MS,
+    )
     try {
-      return await loadCompanion(url, { signal, bypassCache })
+      return await loadCompanion(url, { signal: download.signal, bypassCache })
     } catch (error) {
       if (error instanceof RuntimeFileError) failed(error)
       throw error
+    } finally {
+      stopLimit()
     }
   }
   /** Needs no program, so whoever asks first can start the download. */

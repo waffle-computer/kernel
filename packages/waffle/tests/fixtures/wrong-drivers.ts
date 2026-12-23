@@ -16,3 +16,8 @@ export function greedyDriver(driver: Uint8Array<ArrayBuffer>): Uint8Array<ArrayB
   greedy[at + limits.length - 1] = WAFFLIFY_INITIAL_PAGES + 1
   return new Uint8Array(greedy)
 }
+
+/** `(module (func $f call $f) (start $f))` */
+export const recursiveStart = new Uint8Array([
+  0, 97, 115, 109, 1, 0, 0, 0, 1, 4, 1, 96, 0, 0, 3, 2, 1, 0, 8, 1, 0, 10, 6, 1, 4, 0, 16, 0, 11,
+])

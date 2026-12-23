@@ -68,6 +68,7 @@ export class CompanionCheck {
 
   /** Each case gives one byte of the program, as it was given, another value. */
   compareChanged(name: string, program: Uint8Array, count: number, from = SEED): void {
+    assert.ok(program.length > 0, `${name} is empty, so no byte of it can change`)
     let seed = from
     const next = () => (seed = (Math.imul(seed ^ (seed >>> 15), 0x85ebca6b) + 0x6d2b79f5) >>> 0)
     for (let change = 0; change < count; change++) {

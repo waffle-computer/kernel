@@ -684,12 +684,23 @@ fn rejects_mismatched_rewind_map_module_bindings() {
     );
 }
 
+/// The function names of one name section, in its order.
+fn function_names(section: wasmparser::NameSectionReader<'_>) -> Vec<&str> {
+    let mut found = Vec::new();
+    for subsection in section {
+        if let wasmparser::Name::Function(names) = subsection.expect("subsection") {
+            found.extend(names.into_iter().map(|naming| naming.expect("name").name));
+        }
+    }
+    found
+}
+
 /// A name in a later section replaces an earlier one. A second name in the same list is out of
 /// order, so it is not read.
 #[test]
 fn copies_carry_the_name_from_the_last_section() {
     use wasm_encoder::{NameMap, NameSection, Section};
-    use wasmparser::{KnownCustom, Name};
+    use wasmparser::KnownCustom;
     let mut named = process(
         &program(
             r#"(func $f (result i32) (call $fork))
@@ -726,11 +737,7 @@ fn copies_carry_the_name_from_the_last_section() {
         let KnownCustom::Name(subsections) = section.as_known() else {
             continue;
         };
-        for subsection in subsections {
-            if let Name::Function(names) = subsection.expect("subsection") {
-                found.extend(names.into_iter().map(|naming| naming.expect("name").name));
-            }
-        }
+        found.extend(function_names(subsections));
     }
     let wanted = format!("third{}", wafflify::runtime::REWIND_COPY_SUFFIX);
     assert_eq!(found, [wanted]);
