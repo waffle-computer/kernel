@@ -21,6 +21,7 @@ import {
   MEMORY_PLACES,
 } from "../core.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
+import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
 import { LANES, Runners } from "../lane/runners.ts"
 import type { FromLaneWorker, ToLaneWorker } from "../lane/worker.ts"
@@ -171,6 +172,7 @@ export class System {
     readonly disk: Worker | undefined,
     readonly bell: BellOf | undefined,
   ) {
+    addFeatures()
     this.kernel = new Kernel(memory, at, PAGE_OWNER, bell)
     if (bell) this.runners = new Runners(bell, options.runners ?? 1, options.laneSpins)
     this.files = new Files(memory, at, PAGE_OWNER + 1)

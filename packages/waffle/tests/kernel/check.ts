@@ -24,6 +24,7 @@ import {
   packedOf,
 } from "../../kernel/worker/compile.ts"
 import { sh } from "../../kernel/worker/driver.ts"
+import { addFeatures } from "../../kernel/features.ts"
 import { nearDisk, openNear } from "./late/near-disk.ts"
 import { EXEC_CASES } from "./cases/exec-cases.ts"
 import { FILE_CASES } from "./cases/file-cases.ts"
@@ -95,6 +96,7 @@ export async function bootWith(
   await installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
+  addFeatures()
   const host = new SuspendHost(new Kernel(memory, at, 0), files, image, {
     spread: Spread.NONE,
     trace,

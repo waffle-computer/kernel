@@ -2,6 +2,7 @@
 import { Undertaker } from "./burial.ts"
 import { Files, Kernel, type KernelLayout, DISK_OWNER, G, PAGE_OWNER } from "../core.ts"
 import { waitOnPage } from "../events/page-waits.ts"
+import { addFeatures } from "../features.ts"
 import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { whenReleased } from "../../store/disk/web-locks.ts"
 
@@ -30,6 +31,7 @@ export class Care {
   private readonly ended = new AbortController()
 
   constructor(private readonly runtime: Charge) {
+    addFeatures()
     this.kernel = runtime.tables(() => new Kernel(runtime.memory, runtime.at, PAGE_OWNER))
     this.files = new Files(runtime.memory, runtime.at, PAGE_OWNER + 1)
     this.files.lock.onDropped = this.kernel.mutex.onDropped
