@@ -1,6 +1,6 @@
 /** Each part of main's `posix-modes`, with the lines that main wants on Linux and on its own kernel. */
-import { portablePosixModeCases as PARTS } from "../../fixtures/posix-modes-expected.ts"
 import { lines, type ScriptCase } from "../case.ts"
+import { PARTS } from "./main-posix-modes-expected.ts"
 
 type Part = keyof typeof PARTS
 
