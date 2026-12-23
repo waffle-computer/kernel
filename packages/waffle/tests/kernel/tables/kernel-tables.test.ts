@@ -51,6 +51,21 @@ test("a number that Rust could not hold, or two with one name, stop the build", 
   // An enum that takes a number from a file which a bundler has not read yet.
   expect(() => kernelTables([table({ Next: undefined })])).toThrow("Next is no number")
 })
+test("two names for one word of a row stop the build, unless the list says that they share it", () => {
+  const row = (values: Readonly<Record<string, number>>, shared: Numbers["shared"] = []) => [
+    table(values, { type: RustType.U32, scale: 4, shared }),
+  ]
+  const both = { Wake: 1, App: 67, AfterMask: 67 }
+  expect(() => kernelTables(row(both))).toThrow("proc: AfterMask and App are both word 67")
+  expect(kernelTables(row(both, [["App", "AfterMask"]])).get(RUST)).toContain(
+    "AFTER_MASK: u32 = 268;",
+  )
+  // A third name is a new one, and a list that is too long would let the next two pass.
+  expect(() => kernelTables(row({ ...both, Late: 67 }, [["App", "AfterMask"]]))).toThrow("Late")
+  expect(() => kernelTables(row({ App: 67, AfterMask: 68 }, [["App", "AfterMask"]]))).toThrow(
+    "are not one word any more",
+  )
+})
 test("a number that Rust writes down once more is found", () => {
   const rust = [
     "const WOULD_BLOCK: i32 = -0x1_0000;",
