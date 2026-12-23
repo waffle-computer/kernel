@@ -51,15 +51,26 @@ static void keeps(void) {
   puts(end_of(job));
 }
 
+/* When the second byte was typed, or 0 if the time of the first one may have been over by then, on a busy machine. */
+static int types_two(void) {
+  int first = now_ms();
+  put(master, "a");
+  rest(HALF_MS);
+  int last = now_ms();
+  put(master, "b");
+  return now_ms() - first < TENTHS_MS ? last : 0;
+}
 /* The time begins with the first byte, begins again with each, and ends the read with what there is. */
 static void between_bytes(void) {
   struct job job = waiting(4, TENTHS);
   rest(TENTHS_MS + QUIET_MS);
   printf("before the first byte: %s\n", murmur(job));
-  put(master, "a");
-  rest(HALF_MS);
-  int last = now_ms();
-  put(master, "b");
+  int last = types_two();
+  for (; last == 0; last = types_two()) {
+    end_of(job);
+    close_pair();
+    job = waiting(4, TENTHS);
+  }
   printf("then %s", said(job));
   printf(", after its time: %d\n", now_ms() - last >= TENTHS_MS - 10);
   puts(end_of(job));
