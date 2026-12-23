@@ -282,7 +282,8 @@ export class Runtime {
     })
   }
   async stop(): Promise<void> {
-    ;(await this.care)?.stop()
+    const care = await this.care
+    await care?.stop()
     this.first.terminate()
     for (const worker of this.more.values()) worker.terminate()
     this.disk?.terminate()
