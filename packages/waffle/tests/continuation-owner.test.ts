@@ -1,5 +1,5 @@
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test"
-import { EAGAIN, EINTR, ENOMEM, ENOSYS } from "../core/control/errno.js"
+import { EAGAIN, EINTR, EIO, ENOMEM, ENOSYS } from "../core/control/errno.js"
 import { RIGHT_FD_READ, RIGHT_FD_WRITE } from "../core/rights.js"
 import { ResourceKind } from "../proc/owner/resource-kind.js"
 import { PARK_LANE_BYTES, PermitState } from "../core/control/park-lane.js"
@@ -21,7 +21,14 @@ import {
   setSignalDisposition,
   SignalDisposition,
 } from "../proc/signals.js"
-import { ProcessErrno, ProcessExitKind, Signal, WaitIdOptions, WaitIdType } from "../proc/types.js"
+import {
+  ProcessErrno,
+  ProcessError,
+  ProcessExitKind,
+  Signal,
+  WaitIdOptions,
+  WaitIdType,
+} from "../proc/types.js"
 import {
   continuationBody,
   continuationOwner,
@@ -522,4 +529,20 @@ test("an orphaned group's incomplete catchable stop cancels and retries commit",
   expect(controlLoad(row.runState)).toBe(RunState.RUNNING)
   expect(await result(lane, id)).toBe(attempt.reservation.pid)
   expect(attempt.adoptions).toEqual([attempt.reservation.pid])
+})
+
+test.each([
+  ["code it could not load", ProcessErrno.IO, -EIO],
+  ["memory it does not have", ProcessErrno.NOMEM, -ENOMEM],
+  ["anything else", ProcessErrno.SRCH, -EAGAIN],
+])("a page that refuses the fork for %s fails it with errno %i", async (_why, errno, expected) => {
+  const f = await continuationOwner(cleanup)
+  f.hooks.admitted = async () => {
+    throw new ProcessError(errno, "fork: refused by the page")
+  }
+  expect(await result(f.main.lane, reserve(f.main.lane))).toBe(expected)
+  released(f, f.tickets[0]!)
+  // The parent can fork again.
+  f.hooks.admitted = undefined
+  await f.stage()
 })

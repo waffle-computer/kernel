@@ -2,6 +2,7 @@ import { KERNEL_FIFO_HOLDER_PID } from "../../proc/identity.js"
 import type { PipeSharedHandle } from "../../proc/pipes.js"
 import type { FifoPipe, FifoPipes } from "../kernel/fifo.js"
 import type { PipeRing } from "../../core/filesystem.js"
+import { memoizeLoad } from "../../core/control/memoize-load.js"
 import {
   HeldEndpointKind,
   type EndpointHoldHooks,
@@ -33,13 +34,14 @@ function referencePid(retirement: EndpointRetirement): number | undefined {
  */
 export class KernelEndpointHolds implements EndpointHoldHooks {
   private served = false
-  private relay: Promise<PipeRingRelay> | undefined
   private loaded: PipeRingRelay | undefined
 
   constructor(
     private readonly emit: () => KernelEventSink | undefined,
     private readonly active: () => boolean,
     private readonly page: PageRequests,
+    private readonly importRelay: () => Promise<typeof import("./pipe-ring-relay.js")> = () =>
+      import("./pipe-ring-relay.js"),
   ) {}
 
   /** The page serves the kernel's endpoint requests from now. */
@@ -107,13 +109,11 @@ export class KernelEndpointHolds implements EndpointHoldHooks {
   }
 
   /** The pipe relay, loaded on first use. */
-  server(): Promise<PipeRingRelay> {
-    this.relay ??= import("./pipe-ring-relay.js").then(({ PipeRingRelay }) => {
-      this.loaded = new PipeRingRelay(this.source())
-      return this.loaded
-    })
-    return this.relay
-  }
+  readonly server = memoizeLoad(async (): Promise<PipeRingRelay> => {
+    const { PipeRingRelay } = await this.importRelay()
+    this.loaded = new PipeRingRelay(this.source())
+    return this.loaded
+  })
 
   /** A release that cannot happen leaks a ring reference or a terminal hold: the page reports it. */
   private fault(error: unknown, pid?: number): void {

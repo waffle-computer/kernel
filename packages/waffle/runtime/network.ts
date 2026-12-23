@@ -49,11 +49,13 @@ export function createNetworkSlot({
   reservations,
   isDisposed,
   assertLive,
+  loadNetwork = () => import("../browser/net/runtime.js"),
 }: {
   readonly filesystem: SharedFilesystem
   readonly reservations: RuntimeReservations
   readonly isDisposed: () => boolean
   readonly assertLive: () => void
+  readonly loadNetwork?: () => Promise<typeof import("../browser/net/runtime.js")>
 }): RuntimeNetworkSlot {
   let ownedNetwork: Promise<RuntimeNetworkOwner | undefined> | undefined
   let networkOwner: RuntimeNetworkOwner | undefined
@@ -67,7 +69,7 @@ export function createNetworkSlot({
         if (isDisposed()) throw canceled
       }
       const socketBridge = filesystem.socketKernelBridge()
-      const pending = import("../browser/net/runtime.js")
+      const pending = loadNetwork()
         .then(({ createRuntimeNetwork }) =>
           isDisposed()
             ? undefined
@@ -95,8 +97,11 @@ export function createNetworkSlot({
           return owner
         })
         .catch((error: unknown) => {
-          if (error !== canceled) throw error
-          return undefined
+          if (error === canceled) return undefined
+          // Nothing opened: the next activation loads again, and disposal has nothing to await.
+          ownedNetwork = undefined
+          networkActivation = undefined
+          throw error
         })
       ownedNetwork = pending
       networkActivation = pending.then((owner) => {

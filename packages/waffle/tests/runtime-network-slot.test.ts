@@ -19,3 +19,25 @@ test("retiring a network that was never activated schedules no work", () => {
   expect(attempts).toBe(0)
   expect(slot.current).toBeUndefined()
 })
+
+test("a network that fails to load once loads again, and disposal has nothing left to await", async () => {
+  const failure = new TypeError("fetch failed")
+  const loads: Promise<never>[] = []
+  const slot = createNetworkSlot({
+    filesystem: { socketKernelBridge: () => ({}) } as SharedFilesystem,
+    reservations: {} as RuntimeReservations,
+    isDisposed: () => false,
+    assertLive: () => {},
+    loadNetwork: () => {
+      const load = Promise.reject(failure)
+      loads.push(load)
+      return load
+    },
+  })
+  const first = slot.activate()
+  expect(slot.activate()).toBe(first)
+  await expect(first).rejects.toBe(failure)
+  expect(slot.retire(async () => {})).toBeUndefined()
+  await expect(slot.activate()).rejects.toBe(failure)
+  expect(loads).toHaveLength(2)
+})

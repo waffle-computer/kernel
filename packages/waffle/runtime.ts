@@ -1,3 +1,4 @@
+import { memoizeLoad } from "./core/control/memoize-load.js"
 import { retainOwnerSlots } from "./core/control/owner-slots.js"
 import {
   commandDisposals,
@@ -378,11 +379,16 @@ export function createRuntime(options: RuntimeOptions = {}): Runtime {
   return constructRuntime(options)
 }
 
+/** Internal test seam for the owners' dynamic imports. */
+export interface RuntimeOwnerLoaders extends HardwareOwnerLoaders {
+  readonly loadDisplay?: () => Promise<typeof import("./browser/display/owner.js")>
+}
+
 /** Internal test entry only. Replaces broker strategies without marking processes handed out. */
 export function createRuntimeWith(
   options: RuntimeOptions = {},
   brokerStrategies?: BrokerStrategies,
-  hardwareLoaders?: HardwareOwnerLoaders,
+  hardwareLoaders?: RuntimeOwnerLoaders,
   prepare?: WafflifyPreparer["prepare"],
 ): Runtime {
   return constructRuntime(options, prepare, brokerStrategies, hardwareLoaders)
@@ -399,7 +405,7 @@ function constructRuntime(
   options: RuntimeOptions,
   prepare?: WafflifyPreparer["prepare"],
   brokerStrategies?: BrokerStrategies,
-  hardwareLoaders?: HardwareOwnerLoaders,
+  hardwareLoaders?: RuntimeOwnerLoaders,
 ): Runtime {
   const observeOperations = options.observeOperations === true
   // Read once: the hand-out latch and the hand-out itself must see the same embedder code.
@@ -413,6 +419,7 @@ function constructRuntime(
   const mediaWorker = workers?.media
   const loadAudio = hardwareLoaders?.loadAudio
   const loadMedia = hardwareLoaders?.loadMedia
+  const loadDisplay = hardwareLoaders?.loadDisplay ?? (() => import("./browser/display/owner.js"))
   const owner = new PageRuntimeOwner()
   let receipts: ReturnType<typeof snapshotPreparedReceipts>
   let hostIdentity: ReturnType<typeof snapshotHostIdentity>
@@ -525,43 +532,39 @@ function constructRuntime(
     inFlightHostWrite: (path) => filesystem.inFlightHostWrite(path),
     setHostWriteObserver: (observer) => filesystem.setHostWriteObserver(observer),
   })
-  let registryActivation: Promise<ExecutableRegistry> | undefined
-  const getRegistry = (): Promise<ExecutableRegistry> => {
-    registryActivation ??= import("./proc/registry.js").then(
-      ({ createExecutableLeaseHandle, ExecutableRegistry }) => {
-        const rawWasmLaunch = programLauncher(runtime)
-        const rawWasmExecution: AdapterExecution = Object.freeze({
-          kind: "guest",
-          preview1: true,
-          launch: (context: ProcessContext) =>
-            ownLaunch(() =>
-              rawWasmLaunch(
-                { ...context, identity: createProcessIdentity(context, hostIdentity) },
-                service!,
-              ),
+  const getRegistry = memoizeLoad((): Promise<ExecutableRegistry> =>
+    import("./proc/registry.js").then(({ createExecutableLeaseHandle, ExecutableRegistry }) => {
+      const rawWasmLaunch = programLauncher(runtime)
+      const rawWasmExecution: AdapterExecution = Object.freeze({
+        kind: "guest",
+        preview1: true,
+        launch: (context: ProcessContext) =>
+          ownLaunch(() =>
+            rawWasmLaunch(
+              { ...context, identity: createProcessIdentity(context, hostIdentity) },
+              service!,
             ),
-        })
-        registry = new ExecutableRegistry({
-          bindings,
-          rawWasmAdapter: "waffle-preview1",
-          rawWasmExecution,
-          acquireLease: async (path, cwdContext, signal) => {
-            const acquired = await filesystem.acquireExecutableLease(path, cwdContext, signal)
-            if (!acquired) return undefined
-            return createExecutableLeaseHandle(
-              acquired,
-              (id, maxBytes) => filesystem.readExecutableLease(id, maxBytes),
-              (id) => filesystem.releaseExecutableLease(id),
-            )
-          },
-          probe: (path, cwdContext, signal) => filesystem.probeExecutable(path, cwdContext, signal),
-          compileRawWasm: (lease) => compileLeasedWasm(lease, assertLive, compiler, receipts),
-        })
-        return registry
-      },
-    )
-    return registryActivation
-  }
+          ),
+      })
+      registry = new ExecutableRegistry({
+        bindings,
+        rawWasmAdapter: "waffle-preview1",
+        rawWasmExecution,
+        acquireLease: async (path, cwdContext, signal) => {
+          const acquired = await filesystem.acquireExecutableLease(path, cwdContext, signal)
+          if (!acquired) return undefined
+          return createExecutableLeaseHandle(
+            acquired,
+            (id, maxBytes) => filesystem.readExecutableLease(id, maxBytes),
+            (id) => filesystem.releaseExecutableLease(id),
+          )
+        },
+        probe: (path, cwdContext, signal) => filesystem.probeExecutable(path, cwdContext, signal),
+        compileRawWasm: (lease) => compileLeasedWasm(lease, assertLive, compiler, receipts),
+      })
+      return registry
+    }),
+  )
   const launching = new Set<Promise<ProcessHandle>>()
   const physicalStops = new Map<object, PhysicalStop>()
   const cleanupDebt = new Map<object, Promise<void>>()
@@ -1076,31 +1079,36 @@ function constructRuntime(
         displayHandedOut = true
         host?.disableMainSpare?.()
       }
-      ownedDisplay ??= import("./browser/display/owner.js").then(({ createDisplayOwner }) => {
-        if (disposed) return undefined
-        displayOwner = createDisplayOwner(assertLive, { worker: options.workers?.display })
-        return displayOwner
-      })
-      owner.display = ownedDisplay
-      if (!displayActivation) {
-        const pending = Promise.all([
-          ownedDisplay,
-          Promise.resolve().then(async () => {
-            host?.disableMainSpare?.()
-            await host?.settleMainSpare?.()
-          }),
-        ]).then(([createdDisplay]) => {
-          assertLive()
-          if (!createdDisplay) throw new Error("Runtime is disposed")
-          return createdDisplay.display
-        })
-        const guarded = pending.catch((error: unknown) => {
-          if (!disposed && displayActivation === guarded) displayActivation = undefined
+      if (displayActivation) return displayActivation
+      ownedDisplay ??= loadDisplay().then(
+        ({ createDisplayOwner }) => {
+          if (disposed) return undefined
+          displayOwner = createDisplayOwner(assertLive, { worker: options.workers?.display })
+          return displayOwner
+        },
+        (error: unknown) => {
+          ownedDisplay = undefined
           throw error
-        })
-        displayActivation = guarded
-      }
-      return displayActivation
+        },
+      )
+      owner.display = ownedDisplay
+      const pending = Promise.all([
+        ownedDisplay,
+        Promise.resolve().then(async () => {
+          host?.disableMainSpare?.()
+          await host?.settleMainSpare?.()
+        }),
+      ]).then(([createdDisplay]) => {
+        assertLive()
+        if (!createdDisplay) throw new Error("Runtime is disposed")
+        return createdDisplay.display
+      })
+      const guarded = pending.catch((error: unknown) => {
+        if (!disposed && displayActivation === guarded) displayActivation = undefined
+        throw error
+      })
+      displayActivation = guarded
+      return guarded
     },
     audio() {
       return audioSlot.activate()

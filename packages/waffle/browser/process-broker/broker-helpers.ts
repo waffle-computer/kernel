@@ -819,8 +819,9 @@ export function loadRestoreLauncher(options: {
     ? (event: E) => void
     : never
   readonly report: (error: unknown) => void
+  readonly importLauncher?: () => Promise<typeof import("./continuation/launch.js")>
 }): Promise<RestoreLauncher> {
-  return import("./continuation/launch.js").then(
+  return (options.importLauncher?.() ?? import("./continuation/launch.js")).then(
     ({ RestoreLauncher }) =>
       new RestoreLauncher({
         images: options.images,
@@ -866,6 +867,8 @@ async function cleanupFailedRootAdoption(options: {
 
 interface ActivateBrokerSupervisorOptions {
   readonly activate?: (() => Promise<SupervisorModule>) | undefined
+  /** The supervisor's code did not load: the next activation loads it again. */
+  readonly unavailable: () => void
   readonly createSupervisor: (
     proc: SupervisorModule,
     config: ConstructorParameters<typeof ProcessSupervisor>[0],
@@ -987,8 +990,12 @@ function buildBrokerSupervisor(
 export function activateBrokerSupervisor(
   options: ActivateBrokerSupervisorOptions,
 ): Promise<ProcessSupervisor> {
-  return (options.activate?.() ?? import("../../proc/supervisor.js")).then((proc) =>
-    buildBrokerSupervisor(proc, options),
+  return (options.activate?.() ?? import("../../proc/supervisor.js")).then(
+    (proc) => buildBrokerSupervisor(proc, options),
+    (error: unknown) => {
+      options.unavailable()
+      throw error
+    },
   )
 }
 
