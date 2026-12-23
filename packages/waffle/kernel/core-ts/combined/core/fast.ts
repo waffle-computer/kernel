@@ -112,8 +112,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
   const FILES = FILE_BASE
   const w = step ? stepped(words, step) : words
   const f = step ? stepped(new Float64Array(words.buffer), step) : new Float64Array(words.buffer)
-  /** Its number in the lock. */
-  const owner = kernel.worker + 1
+  const { owner, alive, mine } = kernel.mutex
   const { who, find } = paths
   const records = new Int32Array(RECORDS * Record.WORDS)
   const nothing = new Int32Array(new SharedArrayBuffer(4))
@@ -132,8 +131,11 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
   }
   /** The lock, if nobody has it. A Worker that was told to stop gives it back, unless somebody has taken it over already. */
   function take(): boolean {
-    if (Atomics.compareExchange(words, HEAD + Head.LOCK, 0, owner) !== 0) return false
-    if (w[HEAD + Head.RETIRED + owner] === 0) return true
+    if (Atomics.compareExchange(words, HEAD + Head.LOCK, 0, mine) !== 0) return false
+    if (w[HEAD + Head.RETIRED + owner] === alive) {
+      kernel.mutex.noteWork()
+      return true
+    }
     step?.()
     kernel.mutex.releaseFor(owner)
     return false
@@ -143,7 +145,7 @@ export function makeFast(kernel: Kernel, files: Files, beside: Beside, step?: ()
    * the lock second, so one of the two sees the other. That needs an atomic load here.
    */
   function drop(): void {
-    kernel.mutex.mustHold()
+    kernel.mutex.noteEnd()
     if ((Atomics.exchange(words, HEAD + Head.LOCK, 0) & LOCK_WAITERS) !== 0) Atomics.notify(words, HEAD + Head.LOCK, 1)
     if (Atomics.load(words, G.Notes) !== 0) kernel.mutex.onDropped?.()
   }

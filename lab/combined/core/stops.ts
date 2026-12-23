@@ -169,8 +169,7 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
   let steps = 0
   for (; bad.length === 0 && run(steps); steps++) {
     const { lock } = judge.files
-    if (lock.holder === WORKER + 1) {
-      lock.takeOver()
+    if (lock.takeOver(WORKER + 1)) {
       judge.files.mend()
       lock.drop()
     }

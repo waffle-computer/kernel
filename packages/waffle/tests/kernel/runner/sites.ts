@@ -59,10 +59,13 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
   [Site.Package]: () => SHIPPED,
 }
 
-export async function buildSite(site: Site, out: string): Promise<void> {
+/** `lock.ts` then looks whether the lock is used rightly. Builds for timings leave it out, as what ships does. */
+const CHECKED = { LOCK_CHECKS: "true" }
+export async function buildSite(site: Site, out: string, isChecked = false): Promise<void> {
   if (site === Site.Today) return buildTodaySite(out)
   const entries = Object.entries(ENTRIES[site]())
-  await Promise.all(entries.map(([name, source]) => bundle(source, join(out, name))))
+  const define = isChecked ? CHECKED : {}
+  await Promise.all(entries.map(([name, source]) => bundle(source, join(out, name), define)))
   await cp(join(PACKAGE, "interrupt/wafflify.wasm"), join(out, "wafflify.wasm"))
 }
 
@@ -73,12 +76,17 @@ const receipts: BunPlugin = {
     build.onResolve({ filter: /^#prepared-receipt$/ }, () => ({ path }))
   },
 }
-async function bundle(source: string, to: string): Promise<void> {
+async function bundle(
+  source: string,
+  to: string,
+  define: Readonly<Record<string, string>>,
+): Promise<void> {
   const built = await Bun.build({
     entrypoints: [source],
     target: "browser",
     format: "esm",
     plugins: [receipts],
+    define,
   })
   if (!built.success) throw new AggregateError(built.logs, `cannot build ${source}`)
   await Bun.write(to, built.outputs[0]!)
