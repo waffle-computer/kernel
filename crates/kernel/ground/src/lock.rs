@@ -39,7 +39,8 @@ impl Held {
     #[inline(always)]
     pub fn take_over(worker: u32, gone: u32) -> Option<(Held, i32)> {
         // Somebody may be asleep on the lock, and this makes sure that they are woken.
-        if !replace(gone as i32 + 1, (worker as i32 + 1) | store::LOCK_WAITERS) {
+        let mine = owner_word(worker, life(worker)) | store::LOCK_WAITERS;
+        if !replace(store::LOCK_NUMBER, number(gone), mine) {
             return None;
         }
         Some((Held { worker }, settle()))
@@ -183,25 +184,44 @@ fn wake_now(own: u32, slot: i32) {
 
 // The lock itself
 
+/// The lock counts Workers from 1, because 0 means that nobody has it.
+#[inline(always)]
+fn number(worker: u32) -> i32 {
+    worker as i32 + 1
+}
+/// How often this number was given to another Worker, and whether the one that has it now was told to stop. The count doesn't
+/// change as long as a Worker runs, so its own calls may read it again each time.
+#[inline(always)]
+fn life(worker: u32) -> i32 {
+    get(head(head::RETIRED) + number(worker) as u32 * WORD)
+}
+/// What the lock says when this Worker has it, as `ownerWord` in TypeScript. The next one with the same number has another word.
+/// So who has looked at the lock and swaps later doesn't take it from that one by mistake.
+#[inline(always)]
+fn owner_word(worker: u32, life: i32) -> i32 {
+    let turns = (life as u32 >> 1).wrapping_mul(store::LOCK_NUMBER as u32 + 1);
+    (turns as i32 | number(worker)) & store::LOCK_OWNER
+}
 #[inline(always)]
 fn take(worker: u32) -> bool {
-    let owner = worker as i32 + 1;
-    if exchange(head(head::LOCK), 0, owner) != 0 && !spin(owner) {
+    let mine = owner_word(worker, life(worker));
+    if exchange(head(head::LOCK), 0, mine) != 0 && !spin(mine) {
         return false;
     }
-    if get(head(head::RETIRED) + owner as u32 * WORD) != 0 {
-        release_for(owner);
+    // Not before it has the lock: whoever tells it to stop has the lock at that moment.
+    if life(worker) & store::IS_RETIRED != 0 {
+        release_for(mine);
         return false;
     }
     true
 }
 #[inline(never)]
-fn spin(owner: i32) -> bool {
-    if load(head(head::LOCK)) & store::LOCK_OWNER == owner {
+fn spin(mine: i32) -> bool {
+    if load(head(head::LOCK)) & store::LOCK_OWNER == mine {
         return false;
     }
     for _ in 0..SPINS {
-        if load(head(head::LOCK)) == 0 && exchange(head(head::LOCK), 0, owner) == 0 {
+        if load(head(head::LOCK)) == 0 && exchange(head(head::LOCK), 0, mine) == 0 {
             return true;
         }
     }
@@ -210,17 +230,19 @@ fn spin(owner: i32) -> bool {
 /// This Worker was told to stop. Somebody may have taken the lock from it already, and then it is theirs.
 #[cold]
 #[inline(never)]
-fn release_for(owner: i32) {
-    if replace(owner, 0) {
+fn release_for(mine: i32) {
+    if replace(store::LOCK_OWNER, mine, 0) {
         notify(head(head::LOCK), 1);
     }
 }
-/// Puts `word` in place of whatever says that the lock is `owner`'s, unless it is somebody else's by then.
+/// Puts `word` in place of whatever says that the lock is `owner`'s, unless it is somebody else's by then. `part` says whether
+/// `owner` is a whole word or only a number. A number does for somebody who is gone, because nobody gets it before that Worker
+/// is cleared away.
 #[inline(always)]
-fn replace(owner: i32, word: i32) -> bool {
+fn replace(part: i32, owner: i32, word: i32) -> bool {
     loop {
         let seen = load(head(head::LOCK));
-        if seen & store::LOCK_OWNER != owner {
+        if seen & part != owner {
             return false;
         }
         // It fails when somebody has just noted in the same word that they wait. The lock is still the owner's then.
