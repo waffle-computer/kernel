@@ -109,12 +109,14 @@ async function held(
   since: number,
   work: () => Promise<string | undefined>,
 ): Promise<string | undefined> {
-  const over = Promise.withResolvers<Response>()
-  server.answer(path, (asked) => (asked < since ? undefined : over.promise))
+  const over = Promise.withResolvers<void>()
+  // Each request needs an answer of its own.
+  const gone = (): Promise<Response> => over.promise.then(() => new Response("", { status: 404 }))
+  server.answer(path, (asked) => (asked < since ? undefined : gone()))
   try {
     return await work()
   } finally {
-    over.resolve(new Response("", { status: 404 }))
+    over.resolve()
   }
 }
 const startIsHeld =
