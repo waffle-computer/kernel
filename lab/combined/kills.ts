@@ -14,7 +14,6 @@ const WAYS: Readonly<Record<string, object>> = {
   usual: { workers: 5, restMs: 100, volume: "kills4" },
   stages: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages", stepped: INSIDE > 0 } },
   checked: { workers: 5, warm: 5, volume: "kills2", host: { spread: "stages", checked: true } },
-  park: { workers: 24, warm: 8, wait: "park", volume: "kills3", host: { spread: "stages" } },
 }
 /** What the shell prints once the disk is lost, and how long it may take on a busy machine. */
 const REFUSED = "refused\nopen: I/O error\nmore\nstatus 0"

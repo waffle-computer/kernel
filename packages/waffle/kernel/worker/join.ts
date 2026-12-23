@@ -2,7 +2,7 @@
 import { type KernelLayout, Files, type BellOf, Kernel } from "../core.ts"
 import { holdLock, isTaken } from "../../store/disk/web-locks.ts"
 import type { KnownMemory } from "../threads/shared-images.ts"
-import type { HostOptions, Wait } from "./host.ts"
+import type { HostOptions } from "./host.ts"
 import type { Compiled } from "./program.ts"
 import type { ImageData } from "../page/system-image.ts"
 
@@ -19,7 +19,6 @@ export interface WorkerSetup {
   readonly options: Partial<HostOptions>
   readonly known: readonly Compiled[]
   readonly memories: readonly KnownMemory[]
-  readonly wait: Wait
   readonly bell: BellOf | undefined
 }
 export interface Joined {

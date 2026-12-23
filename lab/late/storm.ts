@@ -1,6 +1,5 @@
 /** Programs in many Workers read files that come late, while files are replaced, downloads fail and Workers are ended. */
 import type { Result } from "../combined/driver.ts"
-import { Wait } from "../combined/host.ts"
 import { HOME } from "../combined/kernel/layout.ts"
 import type { System } from "../combined/page.ts"
 import { auditStore } from "./audit-store.ts"
@@ -79,7 +78,7 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
   const mounting = async (): Promise<void> => {
     for (let round = 0; goesOn(); round++) {
       const numbers = Array.from(system.remotes).filter(([, { works }]) => works).map(([number]) => number)
-      const number = system.wait === Wait.PARK ? HOME : numbers[pick(numbers.length)]!
+      const number = numbers[pick(numbers.length)]!
       try {
         await mountOnce(number, `round ${round}`)
       } catch (error) {
@@ -115,8 +114,7 @@ export async function lateStorm(system: System, shelf: Shelf, seconds: number) {
     while (goesOn()) {
       const path = pathOf(pick(PATHS))
       const numbers = Array.from(system.remotes).filter(([, { works }]) => works).map(([number]) => number)
-      // Where programs park, only the first Worker takes calls, and starts them in the others.
-      const number = system.wait === Wait.PARK ? HOME : numbers[pick(numbers.length)]!
+      const number = numbers[pick(numbers.length)]!
       try {
         const got = await shell(number, `cat ${path}`)
         judge(path, got!)

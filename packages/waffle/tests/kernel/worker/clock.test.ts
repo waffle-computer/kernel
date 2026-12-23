@@ -3,7 +3,6 @@ import { expect, test } from "bun:test"
 import { makeWorld, newWorker, OTHER } from "../world.ts"
 import { Host } from "../../../kernel/worker/host.ts"
 import { Job, P, type Task } from "../core.ts"
-import { ParkHost } from "../../../../../lab/combined/park-host.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 
 const MODULE = 0
@@ -52,17 +51,16 @@ test("a program that another Worker starts: the time so far is there before that
   expect(counted()).toBe(1)
 })
 
-for (const kind of [SuspendHost, ParkHost])
-  test(`a program that forks keeps the time before the fork (${kind.name})`, () => {
-    const { image, parts, counted } = scene()
-    const host = Object.assign(Object.create(kind.prototype) as object, parts, {
-      captured: () => true,
-      lacksCopies: () => false,
-      stopsComputing: () => {},
-      lend: () => {},
-    }) as unknown as {
-      left(from: typeof image, error: unknown): unknown
-    }
-    expect(host.left(image, undefined)).toBe(image)
-    expect(counted()).toBeGreaterThanOrEqual(RAN_MS * UNITS_PER_MS)
-  })
+test("a program that forks keeps the time before the fork", () => {
+  const { image, parts, counted } = scene()
+  const host = Object.assign(Object.create(SuspendHost.prototype) as object, parts, {
+    captured: () => true,
+    lacksCopies: () => false,
+    stopsComputing: () => {},
+    lend: () => {},
+  }) as unknown as {
+    left(from: typeof image, error: unknown): unknown
+  }
+  expect(host.left(image, undefined)).toBe(image)
+  expect(counted()).toBeGreaterThanOrEqual(RAN_MS * UNITS_PER_MS)
+})

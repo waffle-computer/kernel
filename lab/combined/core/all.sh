@@ -21,7 +21,7 @@ else
   add store bash lab/files/check.sh browsers "$engine"
   add contract bun lab/combined/core/contract-browser.ts "$engine"
   add correct bun lab/combined/correct.ts "$engine"
-  for way in busy stages checked park; do add "kills-$way" bun lab/combined/kills.ts "$engine" "$seconds" "$way"; done
+  for way in busy stages checked; do add "kills-$way" bun lab/combined/kills.ts "$engine" "$seconds" "$way"; done
   add crash bun lab/combined/crash.ts "$engine" "$seconds"
   add abuse bun lab/combined/abuse.ts "$engine"
 fi

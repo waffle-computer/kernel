@@ -7,7 +7,6 @@ import { type Engine, openLab } from "./browsers.ts"
 const [engine = "chromium", seconds = "60", way = "one"] = process.argv.slice(2) as [Engine, string?, string?]
 const WAYS: Readonly<Record<string, object>> = {
   one: { host: { spread: "none" } },
-  park: { workers: 24, warm: 6, wait: "park", host: { spread: "none" } },
 }
 const PROGRAMS = 3
 const HANG_MS = 40_000

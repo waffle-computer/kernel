@@ -1,6 +1,6 @@
 /**
  * What every Worker does with programs: compile and start them, lend an instance to a forked child, and
- * give it back. How a program waits is the business of `suspend-host.ts` and `park-host.ts`.
+ * give it back. How a program waits is the business of `suspend-host.ts` and `lane/lane-host.ts`.
  */
 import { BLOCK, type ExecRequest, GONE, type SpawnRequest, type StringBlock } from "../abi/calls.ts"
 import { candidates, interpreterArguments, interpreterOf } from "../abi/exec-request.ts"
@@ -44,7 +44,7 @@ import { grow, type KnownMemory, MOST_PAGES, SharedImages } from "../threads/sha
 import type { Admit } from "./admission.ts"
 import { compileNow, forkInside, isMadeFor } from "./compile.ts"
 import { type Callers, callersNow, copiesIn, ForkMap } from "./fork-stack.ts"
-import { stepped } from "../../../../lab/combined/core/checked.ts"
+import { stepped } from "./stepped.ts"
 import {
   adopt,
   arenaOf,
@@ -93,13 +93,6 @@ const encoder = new TextEncoder()
 type JobKind = Pick<JobRequest, "kind" | "value" | "arena" | "from">
 const START: JobKind = { kind: Job.Exec, value: 0, arena: 0, from: 0 }
 
-/** How a program waits. */
-export enum Wait {
-  /** Its stack is put aside (JSPI), and its Worker runs another one. */
-  SUSPEND = "suspend",
-  /** Its Worker sleeps, so every waiting program needs one of its own. */
-  PARK = "park",
-}
 /** When a program goes to another Worker instead of the one its parent is in. */
 export enum Spread {
   /** Never. */

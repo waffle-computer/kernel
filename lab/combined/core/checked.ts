@@ -1,14 +1,11 @@
-/** A hook at every store of the calls in `core/`, so that a test can end a real Worker there. */
+/** Mishaps at the stores of the fast calls, with the option `stepped`. */
+import { whenStepped } from "../../../packages/waffle/kernel/worker/stepped.ts"
 import { after, type Mishap } from "./mishap.ts"
-
-/** There is one kernel in each Worker. */
-let onStep: (() => void) | undefined
-export const stepped = (): void => onStep?.()
 
 /** Let this Worker meet a mishap at a later step of a call. */
 export function arm(words: Int32Array, worker: number, steps: number, mishap: Mishap): void {
-  onStep = after(steps, mishap, words, worker, disarm)
+  whenStepped(after(steps, mishap, words, worker, disarm))
 }
 export function disarm(): void {
-  onStep = undefined
+  whenStepped(undefined)
 }

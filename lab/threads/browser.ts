@@ -1,4 +1,4 @@
-/** Programs with threads, and the released `git` and `rg`, in one engine. Usage: browser.ts ENGINE [one|usual|busy|park|opfs]... */
+/** Programs with threads, and the released `git` and `rg`, in one engine. Usage: browser.ts ENGINE [one|usual|busy|opfs]... */
 import { openLab } from "../combined/browsers.ts"
 import type { Cases } from "../combined/check.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
@@ -19,8 +19,6 @@ const WAYS: Readonly<Record<string, object>> = {
   usual: { restMs: 200 },
   busy: { workers: 6, warm: 4 },
   opfs: { workers: 6, warm: 4, volume: "threads" },
-  /** Each thread needs a Worker here, and one case makes 32. */
-  park: { workers: 40, warm: 6, wait: "park", host: { spread: "none" } },
 }
 interface Checked { total: number; bad: unknown[]; diagnostics: string }
 

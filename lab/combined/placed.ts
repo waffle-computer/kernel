@@ -10,19 +10,15 @@ const PAGES = 1024
 const MIB = 12
 type Numbers = Readonly<Record<string, number>>
 const lab = await openLab(engine)
-let bad = 0
-for (const wait of ["suspend", "park"]) {
-  await lab.reload()
-  await lab.call("boot", { volume: `placed-${wait}`, pages: PAGES, wait, host: { spread: "none" }, ...(wait === "park" && { workers: 8, warm: 2 }) })
-  const [counters, disk] = [await lab.call<Numbers>("counters"), await lab.call<Numbers>("disk")]
-  const got = await lab.call<{ out: string; err: string }>("sh", `files placed big ${MIB}`)
-  // The disk Worker tells its numbers with each commit.
-  await lab.call("sh", "echo done >done; sync")
-  const [after, diskAfter] = [await lab.call<Numbers>("counters"), await lab.call<Numbers>("disk")]
-  const [waits, pagesIn] = [after.suspends! - counters.suspends!, diskAfter.pagesIn! - disk.pagesIn!]
-  const isRight = got.out === "right\n" && pagesIn > 0 && (wait === "park" || waits >= MIB)
-  if (!isRight) bad++
-  console.log(engine, lab.version, wait, isRight ? "right" : "WRONG", JSON.stringify({ ...got, waits, pagesIn }))
-}
+await lab.reload()
+await lab.call("boot", { volume: "placed-suspend", pages: PAGES, host: { spread: "none" } })
+const [counters, disk] = [await lab.call<Numbers>("counters"), await lab.call<Numbers>("disk")]
+const got = await lab.call<{ out: string; err: string }>("sh", `files placed big ${MIB}`)
+// The disk Worker tells its numbers with each commit.
+await lab.call("sh", "echo done >done; sync")
+const [after, diskAfter] = [await lab.call<Numbers>("counters"), await lab.call<Numbers>("disk")]
+const [waits, pagesIn] = [after.suspends! - counters.suspends!, diskAfter.pagesIn! - disk.pagesIn!]
+const isRight = got.out === "right\n" && pagesIn > 0 && waits >= MIB
+console.log(engine, lab.version, isRight ? "right" : "WRONG", JSON.stringify({ ...got, waits, pagesIn }))
 await Promise.race([lab.close(), Bun.sleep(5000)])
-process.exit(bad)
+process.exit(isRight ? 0 : 1)

@@ -1,35 +1,24 @@
 /// <reference lib="webworker" />
 /** A Worker that runs programs. */
-import { CASES } from "../../tests/kernel/cases/shell-cases.ts"
-import { delayOps } from "../../../../lab/isolation/delay-ops.ts"
-import { abuse, grow, interrupt, neighbour } from "../../../../lab/combined/abuse-ops.ts"
 import { admission } from "./admission-office.ts"
 import {
   auditFiles,
   type Files,
   Condemned,
   type Kernel,
-  HOME,
   type Question,
   type MountOptions,
   Volumes,
 } from "../core.ts"
-import { arm, disarm } from "../../../../lab/combined/core/checked.ts"
-import type { Mishap } from "../../../../lab/combined/core/mishap.ts"
-import { DASH, ENV, type ExitStatus, type Launch, type Result, run, sh } from "./driver.ts"
+import { DASH, ENV, type ExitStatus, type Launch, run, sh } from "./driver.ts"
 import type { KnownMemory } from "../threads/shared-images.ts"
-import { type HostOptions, Wait } from "./host.ts"
+import type { HostOptions } from "./host.ts"
 import { join, Refusal, type WorkerSetup } from "./join.ts"
-import { DriverHost, ParkHost } from "../../../../lab/combined/park-host.ts"
-import { companion, synthesized } from "./companion.ts"
+import { companion } from "./companion.ts"
 import { compile } from "./compile.ts"
 import type { Compiled } from "./program.ts"
-import { type Ahead, firstLine } from "../../../../lab/combined/first-line.ts"
-import { idleShells, prompts } from "../../../../lab/combined/prompt.ts"
-import { resetCost } from "../../../../lab/combined/reset-cost.ts"
 import { SuspendHost } from "./suspend-host.ts"
 import { SystemImage } from "../page/system-image.ts"
-import { timeline } from "../../../../lab/combined/timeline.ts"
 
 /** From the page. */
 export type ToWorker =
@@ -53,12 +42,10 @@ export type FromWorker =
       readonly text?: string
     }
 
-let host: SuspendHost | DriverHost
+let host: SuspendHost
 let kernel: Kernel
 let files: Files
 let diagnostics = ""
-/** The script that is running, for a hang report. */
-let now = ""
 const post = (message: FromWorker): void => postMessage(message)
 
 /** Programs that other Workers compiled while this one was starting. */
@@ -66,8 +53,7 @@ const early: Compiled[] = []
 const earlyMemories: KnownMemory[] = []
 /** False when this Worker must not touch the tables. */
 async function start(setup: WorkerSetup): Promise<boolean> {
-  const { image, number, options, known, memories, wait } = setup
-  if (!Object.values(Wait).includes(wait)) throw new Error(`no way to wait: ${wait}`)
+  const { image, options, known, memories } = setup
   const joined = await join(setup)
   if (joined === Refusal.OtherLocks) post({ otherLocks: true })
   if (typeof joined === "string") return false
@@ -76,7 +62,6 @@ async function start(setup: WorkerSetup): Promise<boolean> {
     ...options,
     compile: (id, source, checked, signal) => compile(id, source, admission, checked, signal),
     companion,
-    ...(wait === Wait.PARK && { admit: await admission.admitter() }),
     share: (compiled) => post({ compiled }),
     want: (asked) => post({ asked }),
     shareMemory: (shared) => post({ shared }),
@@ -85,14 +70,7 @@ async function start(setup: WorkerSetup): Promise<boolean> {
       console.error(text)
     },
   }
-  const programs = new SystemImage(image)
-  // The first one starts the programs and runs none itself.
-  const Parked = number === HOME ? DriverHost : ParkHost
-  host = (
-    wait === Wait.PARK
-      ? new Parked(kernel, files, programs, all, await synthesized())
-      : new SuspendHost(kernel, files, programs, all)
-  ) as typeof host
+  host = new SuspendHost(kernel, files, new SystemImage(image), all)
   for (const compiled of known.concat(early.splice(0))) host.learn(compiled)
   for (const shared of memories.concat(earlyMemories.splice(0))) host.learnMemory(shared)
   return true
@@ -119,12 +97,8 @@ async function stream(
 }
 const statusOf = ({ code, signal }: ExitStatus): number => (signal ? 128 + signal : code)
 
-export interface LoopTime {
-  /** Milliseconds per command, one per batch, with the empty loop taken off. */
-  readonly batches: readonly number[]
-}
 export const running = (): {
-  readonly host: SuspendHost | DriverHost
+  readonly host: SuspendHost
   readonly kernel: Kernel
   readonly files: Files
 } => ({ host, kernel, files })
@@ -132,39 +106,6 @@ export const ops = {
   /** `more` can be another shell, directory or environment. */
   sh: (script: string, more?: Partial<Launch>) => sh(host, script, more),
   preload: (names: readonly string[]) => Promise.all(names.map((name) => host.preload(name))),
-  /** Run scripts and compare what they print. Without any, the usual ones. */
-  async check(scripts: typeof CASES = CASES) {
-    const bad: { script: string; got: Result; out: string }[] = []
-    for (const [script, out, status = 0] of scripts) {
-      now = script
-      const got = await sh(host, script)
-      if (got.out !== out || got.status !== status) bad.push({ script, got, out })
-    }
-    now = ""
-    return { total: scripts.length, bad, diagnostics }
-  },
-  /** The time of a command in a shell loop. The shell's own loop is measured and taken off. */
-  async loop(command: string, count: number, batches: number): Promise<LoopTime> {
-    const script = (body: string): string =>
-      `i=0; while [ $i -lt ${count} ]; do ${body}; i=$((i+1)); done; echo $i`
-    const times: number[] = []
-    for (let batch = 0; batch < batches; batch++) {
-      const empty = await sh(host, script(":"))
-      const full = await sh(host, script(`${command} >/dev/null`))
-      if (full.out !== `${count}\n` || full.err)
-        throw new Error(`wrong output: ${JSON.stringify(full)}`)
-      times.push((full.ms - empty.ms) / count)
-    }
-    return { batches: times }
-  },
-  idleShells: (count: number) => idleShells(host, count),
-  prompts: (line: string, count: number, restMs: number) => prompts(host, line, count, restMs),
-  firstLine: (line: string, ahead: Ahead) => firstLine(host, line, ahead),
-  timeline: (command: string) => timeline(host, command),
-  abuse: () => abuse(host),
-  interrupt: (argv: readonly string[], restMs: number) => interrupt(host, argv, restMs),
-  neighbour: (guest: string, runs: number) => neighbour(host, guest, runs),
-  grow: (mib: number) => grow(host, mib),
   put: async (path: string, bytes: ArrayLike<number>, mode?: number) =>
     files.put(path, Uint8Array.from(bytes), mode),
   /** A file whose contents the page brings when somebody wants them, and then these contents. */
@@ -180,24 +121,9 @@ export const ops = {
   counters: async () => ({ ...host.counters }),
   counts: async () => kernel.counts(),
   audit: async () => kernel.auditNow().concat(auditFiles(kernel, files)),
-  describe: async () => `${now}\n${host.describe()}${diagnostics}`,
+  describe: async () => `${host.describe()}${diagnostics}`,
   diagnostics: async () => diagnostics,
-  /** Make garbage, so that the engine collects it and may drop code that nobody uses. */
-  async churn(mib: number) {
-    let kept: number[][] = []
-    for (let i = 0; i < mib * 8; i++) {
-      kept.push(Array.from({ length: 16_384 }, (_, at) => at))
-      if (kept.length > 256) kept = []
-      if (i % 64 === 0) await new Promise((resolve) => setTimeout(resolve, 0))
-    }
-  },
-  resetCost: (name: string, batches: number) => resetCost(host, name, batches),
   memories: async () => host.slots.counts,
-  ...delayOps(() => host),
-  /** A mishap within the next `steps` stores of the calls in `core/`, with the option `stepped`. */
-  arm: async (steps: number, mishap: Mishap) => arm(kernel.words, kernel.worker, steps, mishap),
-  disarm: async () => disarm(),
-  ...delayOps(() => host),
 }
 export type WorkerOps = typeof ops
 
@@ -216,8 +142,7 @@ onmessage = async ({ data }: MessageEvent<ToWorker>) => {
   if ("setup" in data) {
     if (!(await start(data.setup))) return
     post({ ready: true })
-    // A host whose programs park gives the event loop a turn only when it is idle.
-    void host.open()
+    host.open()
     return
   }
   if ("id" in data) return serve(data.id, data.op, data.args)

@@ -9,8 +9,6 @@ const WAYS: Readonly<Record<string, object>> = {
   stages: { workers: 4, warm: 4, volume: "late2", host: { spread: "stages" } },
   /** A cache of 2 MB, so that pages come and go all the time. */
   tight: { workers: 4, warm: 4, volume: "late4", pages: 512, rows: 1024, host: { spread: "stages" } },
-  /** Without JSPI, or as if there were none. */
-  park: { workers: 24, warm: 8, wait: "park", volume: "late3", host: { spread: "stages" } },
 }
 interface Cases { readonly total: number; readonly bad: readonly unknown[] }
 interface Storm { readonly failures: readonly string[] }

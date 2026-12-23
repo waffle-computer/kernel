@@ -2,9 +2,8 @@
 import { auditStore } from "./audit-store.ts"
 import type { Result } from "../combined/driver.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
-import { Wait } from "../combined/host.ts"
 import { System, type SystemOptions } from "../combined/page.ts"
-import { CASES, FROM_FILE, type Machine, runCase, Shelf } from "./cases.ts"
+import { CASES, type Machine, runCase, Shelf } from "./cases.ts"
 import { lateStorm } from "./storm.ts"
 import { runVolumeCase, VOLUME_CASES } from "./volume-cases.ts"
 
@@ -53,7 +52,7 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
     await system.call("awaitNames", [LATE])
   },
   async cases(word = "") {
-    const chosen = CASES.filter(([name]) => name.includes(word) && (system!.wait === Wait.SUSPEND || name !== FROM_FILE))
+    const chosen = CASES.filter(([name]) => name.includes(word))
     return each(chosen.map((one) => [one[0], () => runCase(shelf.machine, shelf, one)]))
   },
   volumes: async (word = "") => each(VOLUME_CASES.filter(([name]) => name.includes(word)).map((one) => [one[0], () => runVolumeCase(shelf.machine, one)])),
