@@ -122,7 +122,7 @@ export class SharedDisk {
     this.root = volume.root
     this.mapBlocks = volume.mapBlocks
     this.isOurs = volume.isNew
-    Atomics.store(this.w, Head.MARKED, 0)
+    Atomics.store(this.w, Head.MARKED, Flag.DOWN)
     this.loss = volume.loss
     this.mustStartOver = volume.hasGap
     this.leftovers = volume.leftovers
@@ -462,7 +462,7 @@ export class SharedDisk {
       this.w[Head.FLUSH_MAX_US] = Math.max(this.w[Head.FLUSH_MAX_US]!, took * 1000)
     }
     this.flushes++
-    if (this.isOurs) Atomics.store(this.w, Head.MARKED, 1)
+    if (this.isOurs) Atomics.store(this.w, Head.MARKED, Flag.UP)
     this.savedGroup = this.log.group
     this.root.flushed(this.isShort)
     if (this.next?.mapPlace && this.canNameTree) this.nameTree(this.next)
