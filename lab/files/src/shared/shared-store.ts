@@ -2168,9 +2168,9 @@ export class SharedStore implements Store {
   recover(gone: number): number {
     const w = this.w
     let undone = 0
-    if (this.lock.holder === gone) {
+    // First the lock and then the undoing: until the lock is ours, the change in the undo log can be that of a living Worker.
+    if (this.lock.takeOver(gone)) {
       undone = settle(this.all, this.at)
-      this.lock.takeOver()
       Atomics.add(w, Head.RECOVERIES, 1)
     } else this.enter()
     // It may have been ended while it freed a file.
