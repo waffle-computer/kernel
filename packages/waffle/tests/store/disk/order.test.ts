@@ -348,7 +348,8 @@ function saveLinks(store: SharedStore, name: string, kib: number): void {
   expect(store.sync()).toBe(0)
 }
 
-test.each([[[1500]], [[700, 700]], [[400, 400, 400]]])(
+// They start somewhere in one segment, and only the one after the next has its name from nothing but them.
+test.each([[[2300]], [[1100, 1100]], [[750, 750, 750]]])(
   "commits that go through a whole segment of the log and are missing do not hide those after them: %j KiB",
   (sizes) => {
     const file = new Recorder()

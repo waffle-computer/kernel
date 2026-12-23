@@ -298,3 +298,17 @@ test("a write that is refused because the file has ended is no full disk for any
   expect(asked).toBeGreaterThan(0)
   expect(one.store.waitSync(later)).toBe(0)
 })
+
+test("the same when only the mark of a sync was refused and nothing else waits", () => {
+  const { memory } = threw(1, 1, ended)
+  const two = tab(memory)
+  two.disk.save()
+  const ticket = two.store.askSync()
+  two.file.refuses = full
+  two.disk.save(true)
+  two.file.refuses = undefined
+  expect(two.store.isClean()).toBe(false)
+  put(two, "/c", 3)
+  two.disk.commit()
+  expect(two.store.waitSync(ticket)).toBe(0)
+})
