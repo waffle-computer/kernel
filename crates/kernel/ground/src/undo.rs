@@ -80,9 +80,9 @@ pub(crate) fn undo() {
 }
 
 /// Whoever had the lock stopped in the middle: takes its change back, or finishes it when it was done but for its readers. The
-/// lock is the caller's. Answers how many words were put back, or minus the number of a finished change. Twice does no harm.
+/// lock is the caller's, see `Held::take_over`. Answers how many words were put back, or minus the number of a finished change. Twice does no harm.
 #[inline(never)]
-pub fn settle() -> i32 {
+pub(crate) fn settle() -> i32 {
     let count = load(head(head::UNDO));
     if count < 0 {
         close_sequences(-count as u32)

@@ -14,7 +14,6 @@ export {
   WORKER_BASE,
 } from "../../../../lab/combined/kernel/layout.ts"
 export { tallyOf } from "../../../../lab/core-rust/checked.ts"
-export { coreFile } from "../../../../lab/core-rust/files.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {
   DIRECT_PAGES,

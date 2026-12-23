@@ -20,8 +20,8 @@ import {
   Task,
   THREAD_OVER,
   WOULD_BLOCK,
-  coreFile,
 } from "../core.ts"
+import { coreFile } from "./files.ts"
 import { answering, broken, OTHER, stopClock, WORKER } from "../world.ts"
 import { BUFFER, type Piece, Program } from "./program.ts"
 

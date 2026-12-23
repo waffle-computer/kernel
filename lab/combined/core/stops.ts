@@ -122,9 +122,15 @@ function view({ five, guest, seat, tasks }: World): string {
 
 interface Tried { readonly steps: number; readonly old: number; readonly done: number; readonly bad: readonly string[] }
 
+/** Takes the lock from the lost Worker, takes back what it left, and gives the lock back. A test puts the Rust version here, see `packages/waffle/tests/kernel/core/second-module.ts`. */
+export const repair = {
+  with: ({ files }: World): void => {
+    files.lock.takeOver()
+    files.mend()
+    files.lock.drop()
+  },
+}
 /** `look` answers what else is wrong with the tables. */
-/** Who takes back what the lost Worker left. A test puts the Rust version here, see `packages/waffle/tests/kernel/core/second-module.ts`. */
-export const repair = { with: (judge: World): void => void judge.files.mend() }
 export function tryAll(name: string, { prepare, call, several = false, quiet = false, inPlace = false }: Stop, durable: boolean, look: (world: World) => readonly string[] = () => []): Tried {
   clock.now = THEN
   const hand = new Hand(durable)
@@ -170,12 +176,7 @@ export function tryAll(name: string, { prepare, call, several = false, quiet = f
   const count = { old: 0, done: 0 }
   let steps = 0
   for (; bad.length === 0 && run(steps); steps++) {
-    const { lock } = judge.files
-    if (lock.holder === WORKER + 1) {
-      lock.takeOver()
-      repair.with(judge)
-      lock.drop()
-    }
+    if (judge.files.lock.holder === WORKER + 1) repair.with(judge)
     const say = (text: string): void => void bad.push(`${name}${durable ? " (on disk)" : ""}, stopped at step ${steps}: ${text}`)
     for (const text of broken(judge).concat(look(judge))) say(text)
     const notOld = differences(live, before, true).filter((text) => !inPlace || !isPage(text))
