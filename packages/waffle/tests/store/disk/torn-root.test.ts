@@ -213,9 +213,17 @@ test("a torn record that was there already when a volume was opened ends nobody,
     disk.save()
     expect(disk.isStillMine()).toBe(true)
   }
+  const changed: number[] = []
+  file.write = (from, options) => {
+    const old = file.bytesAt(options.at, from.length)
+    if (options.at < PLACES && from.some((byte, i) => byte !== old[i])) changed.push(options.at)
+    return MemoryFile.prototype.write.call(file, from, options)
+  }
   put(store, "/c", 3)
   expect(store.sync()).toBe(0)
-  expect(readRoots(file)[1]).toEqual(whole!)
+  // The whole one stays until the new one is old enough.
+  const place = (whole![R.GENERATION]! & 1) * PAGE
+  expect(changed).toEqual([PAGE - place, place])
   opensWith(file, [1, 2, 3])
 })
 

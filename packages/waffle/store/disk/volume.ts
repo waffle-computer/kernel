@@ -106,7 +106,6 @@ function create(file: DiskFile): Found {
     root,
     mapBlocks: [],
     isNew: true,
-    isYoung: false,
     loss,
     highest: 0,
     hasGap: false,
@@ -138,8 +137,7 @@ export function open(file: DiskFile, [newest, older]: readonly Int32Array[]): Fo
   })
   if (!now) return before ?? mount(file, newest!, newest!)
   const leadsFurther = before && now.hasGap && (!before.hasGap || before.log.group > now.log.group)
-  // The next record goes over the older one, and then nothing else leads to a volume if this tree is missing.
-  return leadsFurther ? before : { ...now, isYoung: true }
+  return leadsFurther ? before : now
 }
 function attempt(work: () => Found): Found | undefined {
   try {
@@ -222,7 +220,6 @@ function mountFrom(
     root,
     mapBlocks,
     isNew: false,
-    isYoung: hasGap || found.hasLeftOver,
     loss,
     highest,
     hasGap,

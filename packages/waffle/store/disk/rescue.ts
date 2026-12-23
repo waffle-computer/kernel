@@ -177,7 +177,6 @@ function show(
     mapBlocks: [],
     leftovers: new Int32Array(0),
     isNew: false,
-    isYoung: false,
     loss: undefined,
     kept: new Kept(space, undefined, []),
     held: new Held(space),

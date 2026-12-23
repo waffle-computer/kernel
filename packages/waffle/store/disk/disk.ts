@@ -61,11 +61,6 @@ export interface Volume {
   /** Records that go with the first commit: what a crash left behind. */
   readonly leftovers: Int32Array
   readonly isNew: boolean
-  /**
-   * What the mount goes by, or has to wipe, can be from the last few flushes before it. If a power cut takes that back
-   * and leaves what is written from now on, the two do not fit together.
-   */
-  readonly isYoung: boolean
   /** What is missing, and what is kept of the commits after that. */
   readonly loss: Loss | undefined
   readonly kept: Kept
@@ -132,9 +127,9 @@ export class SharedDisk {
     this.root = volume.root
     this.mapBlocks = volume.mapBlocks
     this.isOurs = volume.isNew
+    this.hasTakenOver = volume.isNew
     Atomics.store(this.w, Head.MARKED, Flag.DOWN)
     this.loss = volume.loss
-    this.mustStartOver = volume.hasGap
     this.leftovers = volume.leftovers
     this.names = new NameCache(
       this.w,
@@ -155,7 +150,6 @@ export class SharedDisk {
 
   /** Commits that were saved are missing, and nobody has said yet that they know. */
   loss: Loss | undefined
-  private mustStartOver: boolean
   private tellLoss(): void {
     this.w.set(this.loss?.since ?? [0, 0], Head.LOSS_SINCE)
     Atomics.store(this.w, Head.LOSS, this.loss ? LossState.FOUND : LossState.NONE)
@@ -175,16 +169,29 @@ export class SharedDisk {
     this.tellLoss()
   }
 
+  /** Our record leads to this volume, and nothing that this mount has found can go away or come back any more. */
+  private hasTakenOver: boolean
+  /**
+   * What a mount goes by can be from the last few flushes before it, and so can a commit or a root record that it leaves
+   * out. If a power cut takes that back, or brings it back, and leaves what is written from now on, the two do not fit
+   * together. Nobody can tell for sure whether the power was cut. So the first save of every mount puts our record in
+   * its place, and writes nothing else until as many flushes have returned as can be missing. Whoever only reads does
+   * none of this.
+   */
+  private takeOver(): boolean {
+    if (!this.claim()) return false
+    if (this.hasTakenOver) return true
+    if (!this.flushUntil(() => this.root.isNewestSafe)) return false
+    this.hasTakenOver = !this.volume.hasGap || this.startOver()
+    return this.hasTakenOver
+  }
+
   /**
    * After a gap a new commit cannot follow the last one that is left. The commits behind the gap are still there, and the
    * next mount would find the gap again. So the log goes on in a segment of its own, and a new tree leads there.
    * Until the root record names that tree, a mount finds everything as this one did.
    */
   private startOver(): boolean {
-    if (!this.mustStartOver || !(isDirty(this.w) || this.leftovers.length > 0)) return true
-    if (!this.replaceNewest()) return false
-    this.freeHeld()
-    if (this.w[Head.FAILED] !== 0) return false
     this.log.startOver(this.volume.highest)
     const tree = this.beginTree()
     try {
@@ -193,23 +200,7 @@ export class SharedDisk {
       this.dropTree()
       throw error
     }
-    if (!this.flush()) return false
-    this.mustStartOver = false
-    return true
-  }
-
-  /**
-   * The newest record can lead to commits that this mount leaves out, because their tree is missing. The next tree can be
-   * the same one, in the same blocks, and then that record would count again. So ours goes over it, and nothing else is
-   * written until the older one cannot come back.
-   */
-  private replaceNewest(): boolean {
-    this.claim()
-    while (!this.root.isNewestSafe) {
-      this.root.repeat()
-      if (!this.flush()) return false
-    }
-    return true
+    return this.flush()
   }
 
   // ---- A commit ----
@@ -244,14 +235,14 @@ export class SharedDisk {
     if (this.w[Head.FAILED] !== 0) return
     this.guarded(() => this.saveAll(isSync))
     // The disk refused a write, although blocks that it has room for already only wait for some more flushes.
-    if (this.canHaveRoom && this.hasToSave(isSync))
+    if (this.canHaveRoom && (isSync || this.hasChanges))
       this.guarded(() => {
-        this.freeHeld()
+        this.flushForRoom(() => this.held.count === 0)
         this.saveAll(isSync)
       })
-    this.settle()
+    this.finish()
   }
-  private settle(): void {
+  private finish(): void {
     this.planRetry()
     this.tellClean()
     this.cache.makeRoom()
@@ -271,7 +262,7 @@ export class SharedDisk {
     if (isDirty(this.w)) this.guarded(() => this.saveChanges(this.takeChanges(), false))
     // A flush gives blocks back, and the answer to whoever finds the disk full has to be true.
     if (this.isRefusing) return this.save()
-    this.settle()
+    this.finish()
   }
   /** Something is written that no commit names yet. */
   get isGathering(): boolean {
@@ -281,7 +272,8 @@ export class SharedDisk {
   private mustFlush(): boolean {
     if (
       !this.isProven ||
-      this.mustStartOver ||
+      !this.isOurs ||
+      !this.hasTakenOver ||
       this.isRefusing ||
       this.space.empty < this.space.reserve
     )
@@ -322,23 +314,25 @@ export class SharedDisk {
     }
   }
 
-  /** Somebody waits, or something has changed. Whoever only reads needs no room, and flushes for none. */
-  private hasToSave(isSync: boolean): boolean {
-    return isSync || isDirty(this.w) || this.unlogged.length > 0
+  /** Whoever only reads has none, needs no room, and flushes for nothing. */
+  private get hasChanges(): boolean {
+    return isDirty(this.w) || this.unlogged.length > 0
   }
   /** A program has asked for a sync since this volume was opened. */
   private wasAsked = false
   private saveAll(isSync: boolean): void {
     // Also when it is the next save that succeeds, because a program may read only then how its sync went.
     this.wasAsked ||= isSync
-    if (!this.prove() || !this.startOver()) return
-    const needsRoom = this.hasToSave(isSync)
+    // Looked at once: what programs change from here on waits for the next commit when there was nothing to take over for.
+    const { hasChanges } = this
+    if (!this.prove() || (hasChanges && !this.takeOver())) return
+    const needsRoom = isSync || hasChanges
     if (needsRoom && (this.isRefusing || this.hasLittleRoom)) this.findRoom()
     if (this.w[Head.FAILED] !== 0 || !this.hurryTree()) return
-    const copies = this.takeChanges()
+    const copies = hasChanges ? this.takeChanges() : []
     if (copies.length > 0 || this.unlogged.length > 0) this.saveChanges(copies, true)
     else if (!this.wasAsked || this.vouch()) Atomics.store(this.w, Head.SYNC_ERRNO, NO_ERROR)
-    while (this.held.count > HELD_MOST && this.flushAgain());
+    this.flushForRoom(() => this.held.count <= HELD_MOST)
     if (this.isRefusing) this.refuse(needsRoom ? this.findRoom() : this.makeSure())
   }
 
@@ -350,27 +344,37 @@ export class SharedDisk {
   }
   /** As `makeSure`, but nothing is refused as long as something only waits to be free. It flushes no more often than it has to. */
   private findRoom(): number {
-    let errno = this.makeSure()
-    while (errno !== 0 && (this.held.count > 0 || this.outdated) && this.flushAgain())
+    let errno = 0
+    this.flushForRoom(() => {
       errno = this.makeSure()
+      return errno === 0 || (this.held.count === 0 && !this.outdated)
+    })
     return errno
   }
-  /** Flush until every block that is held back can be used again. */
-  private freeHeld(): void {
-    while (this.held.count > 0 && this.flushAgain());
-  }
-  /**
-   * Flush for what waits for more flushes, and not for more commits. The root record goes along, if only as it was: with
-   * nothing to write, a system may do nothing at all. False when that got nowhere.
-   */
-  private flushAgain(): boolean {
+  /** `flushUntil` for more room. Whoever wants that goes on without it when the disk does not take the root record. */
+  private flushForRoom(isDone: () => boolean): void {
     try {
-      this.root.write(this.savedGroup)
-      if (!this.root.isOnItsWay) this.root.repeat()
+      this.flushUntil(isDone)
     } catch (error) {
-      if (error instanceof NotWritten) return false
-      throw error
+      if (!(error instanceof NotWritten)) throw error
     }
+  }
+
+  /**
+   * Flush for what waits for more flushes, and not for more commits, and no more often than that takes. Programs that
+   * need a page get it in between. False when a flush has failed.
+   */
+  private flushUntil(isDone: () => boolean): boolean {
+    while (!isDone()) {
+      if (!this.flushAgain()) return false
+      this.serveLoads(false)
+    }
+    return true
+  }
+  /** The root record goes along, if only as it was: with nothing to write, a system may do nothing at all. */
+  private flushAgain(): boolean {
+    this.root.write(this.savedGroup)
+    if (!this.root.isOnItsWay) this.root.repeat()
     return this.flush()
   }
 
@@ -380,8 +384,7 @@ export class SharedDisk {
    */
   private vouch(): boolean {
     if (this.w[Head.MARKED] !== 0) return true
-    this.claim()
-    return this.flush()
+    return this.claim() && this.flush()
   }
 
   private takeChanges(): readonly Copy[] {
@@ -434,12 +437,15 @@ export class SharedDisk {
   }
   /**
    * Until the file has our mark, nothing is written but what `prove` writes. Whoever had this volume before takes an
-   * unchanged mark for a file that nobody has changed, also in the blocks that are free.
+   * unchanged mark for a file that nobody has changed, also in the blocks that are free. When only one of the two records
+   * leads to the volume, that one has to be old enough before ours goes to the other place. False when a flush has failed.
    */
-  private claim(): void {
-    if (this.isOurs) return
+  private claim(): boolean {
+    if (this.isOurs) return true
+    if (!this.flushUntil(() => this.root.isReady)) return false
     this.root.claim(this.savedGroup)
     this.isOurs = true
+    return true
   }
   /** The root record carries the mark of this opening of the file. */
   private isOurs: boolean
@@ -485,7 +491,6 @@ export class SharedDisk {
       if (this.leftovers.length > 0) this.unlogged.unshift(this.leftovers)
       this.leftovers = this.leftovers.subarray(0, 0)
       this.apply()
-      this.claim()
       while (done < copies.length) {
         const run = this.space.take(copies.length - done)
         for (let i = 0; i < run.count; i++) blocks[done + i] = run.block + i
@@ -548,7 +553,9 @@ export class SharedDisk {
     // With records that are not in the log yet, the last commit itself still names some of these.
     if (this.unlogged.length === 0) this.held.add(this.freed.splice(0))
     const hasRoom = this.held.flushed()
-    if (this.next?.mapPlace && this.canNameTree) this.nameTree(this.next)
+    // Both root records can be younger than the last few flushes, as in a new volume. If the tree and the record that does
+    // not lead to it were missing, nothing could be opened. Some more flushes, and one of the two is old enough.
+    if (this.next?.mapPlace && this.root.isReady) this.nameTree(this.next)
     if (hasRoom) this.space.shrink(this.at.pages)
     return true
   }
@@ -573,21 +580,15 @@ export class SharedDisk {
   /**
    * Whoever had this volume before may have written its last commit without flushing it, or its flush may have failed.
    * Everything from now on builds on that commit, so it is written again and flushed first. A commit that the mount left
-   * out is wiped with the same flush. When that one shows that a power cut may have been here, all of it gets as old as
-   * anything has to be that later writes rely on. After a gap, `startOver` sees to that.
+   * out is wiped with the same flush.
    */
   private prove(): boolean {
     if (this.isProven) return true
     this.space.coverFile()
     if (this.root.isBlank) this.root.write(0)
     else this.volume.repeat(this.unlogged)
-    if (!this.flush()) return false
-    while (this.volume.isYoung && !this.mustStartOver && this.flushes <= APART) {
-      this.root.repeat()
-      if (!this.flush()) return false
-    }
-    this.isProven = true
-    return true
+    this.isProven = this.flush()
+    return this.isProven
   }
 
   /** Tell every sync up to number `want` how the last save went. */
@@ -761,7 +762,7 @@ export class SharedDisk {
     const started = performance.now()
     try {
       // Written, and no commit came that would have flushed it.
-      if (tree.mapPlace) this.flush()
+      if (tree.mapPlace) this.flushAgain()
       else tree.step()
     } catch (error) {
       if (!(error instanceof NotWritten)) throw error
@@ -773,15 +774,14 @@ export class SharedDisk {
   /**
    * On a full disk the log goes on in what is kept for the next tree, and only a new tree gives that back. Without one
    * in time not even a deleted file could be saved. So it is finished before the next commit, and the old one given up,
-   * however long that takes. Also before the first one, with our mark in front of it: a tab may never live long enough
-   * for a second commit. The same when the log has become long. False when a flush has failed.
+   * however long that takes. Also before the first one: a tab may never live long enough for a second commit. The same
+   * when the log has become long. False when a flush has failed.
    */
   private hurryTree(): boolean {
     if (!this.hasLittleRoom && !this.log.isLong) return true
-    if (isDirty(this.w)) this.claim()
     if (!this.next && !this.outdated && !this.begin()) return true
     while (this.next && this.w[Head.FAILED] === 0) this.stepTree(this.next)
-    while (this.outdated && this.flushAgain());
+    this.flushForRoom(() => !this.outdated)
     return this.w[Head.FAILED] === 0
   }
 
@@ -807,7 +807,7 @@ export class SharedDisk {
     // The tree must be as some commit left it, and nothing goes to the file before our mark.
     if (
       !this.isOurs ||
-      this.mustStartOver ||
+      !this.hasTakenOver ||
       this.unlogged.length > 0 ||
       this.log.length - this.base <= limit
     )
@@ -823,14 +823,6 @@ export class SharedDisk {
     this.baseBefore = this.base
     this.base = this.log.length
     return this.next
-  }
-
-  /**
-   * Both root records can be younger than the last few flushes, as in a new volume. If the tree and the record that does
-   * not lead to it were missing, nothing could be opened. Some more flushes, and one of the two is old enough.
-   */
-  private get canNameTree(): boolean {
-    return this.root.isReady || this.mustStartOver
   }
 
   /** The new tree is on disk. From now on the root record leads to it, and a mount reads the log from where it began. */

@@ -1,4 +1,4 @@
-import { checksum, PAGE, PAGE_WORDS } from "../../kernel/core.ts"
+import { checksum, PAGE } from "../../kernel/core.ts"
 import { Damaged } from "./damage.ts"
 import type { DiskFile } from "./disk-file.ts"
 import { SEGMENT, SEGMENT_BLOCKS, type Space, writeAll } from "./space.ts"
@@ -14,8 +14,6 @@ import { SEGMENT, SEGMENT_BLOCKS, type Space, writeAll } from "./space.ts"
  * Each chunk can be checked by itself, so a mount can tell a gap in the middle from the end.
  */
 const CHUNK_MAGIC = 0x4b4e_4843
-/** In a block that a mount has wiped, instead of the other magic. The number of the group that was there follows as in a chunk. */
-const WIPED_MAGIC = 0x4b4e_5057
 const Chunk = {
   SUM: 0,
   MAGIC: 1,
@@ -88,8 +86,6 @@ export class SegmentLog {
   readonly segments: number[]
   /** Where the last group began. */
   private before: LogPlace
-  /** The mount has found a commit that does not count, or that one was wiped just before. Nothing has gone over it yet. */
-  private hadLeftOver: boolean
 
   constructor(
     private readonly space: Space,
@@ -100,7 +96,6 @@ export class SegmentLog {
     this.here = found?.here ?? { ...place, next: 0, written: 0 }
     this.segments = found?.segments ?? [place.segment]
     this.before = found?.before ?? place
-    this.hadLeftOver = found?.hasLeftOver ?? false
     for (const segment of this.segments) space.markLog(segment)
   }
 
@@ -151,7 +146,6 @@ export class SegmentLog {
     try {
       this.write(parts, here.group + 1)
       this.before = place
-      this.hadLeftOver = false
     } catch (error) {
       for (const segment of this.segments.splice(segments)) this.space.freeSegment(segment)
       this.here = here
@@ -208,15 +202,11 @@ export class SegmentLog {
    * Leave nothing where the next group goes. The owner before may have written one there whose contents did not all
    * arrive, so that the mount left it out. The next one gets the same number and follows the same group. Should a crash
    * then keep its contents and lose its chunk, the old chunk would fit them and count again. No other place can hold
-   * such a group, because only one is ever on its way to the disk. If one was there, a mark stays until the next group
-   * goes over it: should this owner end before that is on the disk, the next one has to know that a power cut may have
-   * been here.
+   * such a group, because only one is ever on its way to the disk.
    */
   clearNext(): void {
-    const { segment, at, group } = this.here
-    const block = new Int32Array(PAGE_WORDS)
-    if (this.hadLeftOver) block.set([WIPED_MAGIC, this.id[0], group + 1], Chunk.MAGIC)
-    writeAll(this.space.file, new Uint8Array(block.buffer), segment * SEGMENT + at)
+    const { segment, at } = this.here
+    writeAll(this.space.file, new Uint8Array(PAGE), segment * SEGMENT + at)
   }
 
   /**
@@ -284,13 +274,6 @@ export class Reader {
   /** Something is missing that was saved once: groups behind this place, or contents of the last one before it. */
   hasGap = false
   later: Later = { groups: [], segments: new Set(), seen: 0 }
-  /** A commit that does not count stands where the next one goes, or the mark of a mount that has wiped one. */
-  get hasLeftOver(): boolean {
-    const { segment, at, group } = this.here
-    if (this.chunkAt(segment, at)?.[Chunk.GROUP] === group + 1) return true
-    const [magic, volume, wiped] = this.words.subarray(at / 4 + Chunk.MAGIC)
-    return magic === WIPED_MAGIC && volume === this.id[0] && wiped === group + 1
-  }
   /** Where the last whole group began. */
   before: LogPlace
   readonly segments: number[]

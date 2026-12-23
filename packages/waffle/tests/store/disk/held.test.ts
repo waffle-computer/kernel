@@ -382,6 +382,7 @@ test.each([1, 2, 3, 4, 5].flatMap((end) => [1, 2, 3].map((seed) => [end, seed] a
     }
     const wipes = volume(file)
     expect(seen(wipes.store)).toEqual([1, 2, -Errno.NOENT])
+    put(wipes.store, "/new", 1)
     wipes.disk.save()
     expect(flushes).toBe(end)
     file.flush = Recorder.prototype.flush
@@ -391,29 +392,31 @@ test.each([1, 2, 3, 4, 5].flatMap((end) => [1, 2, 3].map((seed) => [end, seed] a
   60_000,
 )
 
-test("a volume that was closed as usual costs one flush before its first commit, and the one after a power cut five", () => {
-  const flushesOf = (file: Recorder): number => {
-    const before = file.steps.length
-    save(volume(file).store, "/new", 9)
-    return file.steps.length - before
-  }
-  const file = new Recorder()
-  const { store } = volume(file)
-  save(store, "/f0", 1)
-  const saved = file.steps.length - 1
+test("the first save of a tab writes nothing new before its record is safe, and every later one is a single flush", () => {
+  const before = new Recorder()
+  save(volume(before).store, "/f0", 1)
+  // The first two records of a volume are equally young, so the second tab waits for longer.
+  const { store } = volume(before)
   save(store, "/f0", 2)
-  const usual = flushesOf(new Recorder(file.after(() => true)))
-  const left = new Recorder(file.after((step, write) => step < saved || !isContents(write)))
-  expect(flushesOf(left) - usual).toBe(APART)
-  // The commit has gone over the mark.
-  expect(flushesOf(left)).toBe(usual)
-  // Also when the file was closed for a while after that commit.
-  const hidden = new Recorder(file.after((step, write) => step < saved || !isContents(write)))
-  const tab = volume(hidden)
-  save(tab.store, "/new", 9)
-  expect(tab.disk.isStillMine()).toBe(true)
-  tab.disk.save()
-  expect(flushesOf(hidden)).toBe(usual)
+  const saved = before.steps.length - 1
+  save(store, "/f0", 3)
+  const isCut = (step: number, write: Write): boolean => step < saved || !isContents(write)
+  // After an ordinary end and after a power cut, because nobody can tell them apart for sure.
+  for (const arrived of [() => true, isCut]) {
+    const file = new Recorder(before.after(arrived))
+    const { store, disk } = volume(file)
+    save(store, "/new", 9)
+    // Of a tab before it at most its last commit is written once more, with the first flush.
+    const wrote = file.steps.map((writes) => writes.some((write) => !isRoot(write)))
+    expect(wrote.indexOf(true, 1)).toBe(1 + APART)
+    const first = file.steps.length
+    save(store, "/new", 10)
+    expect(file.steps.length).toBe(first + 1)
+    // The same tab, after its file was closed for a while: only its mark is new.
+    expect(disk.isStillMine()).toBe(true)
+    save(store, "/new", 11)
+    expect(file.steps.length).toBe(first + 3)
+  }
 })
 
 /** The contents of a saved commit are missing, so the first mount begins a new tree. Of its last flushes only that tree is missing. */

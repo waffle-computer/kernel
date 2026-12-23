@@ -175,9 +175,11 @@ test("without a sync the other tab has promised nothing, and the first one goes 
 
 test("only the first sync of a mount writes something when nothing has changed", () => {
   const memory = new MemoryFile()
-  const one = tab(memory)
-  put(one, "/a", 1)
-  expect(one.store.sync()).toBe(0)
+  for (const value of [1, 2]) {
+    const one = tab(memory)
+    put(one, "/a", value)
+    expect(one.store.sync()).toBe(0)
+  }
   const two = tab(memory)
   two.disk.save()
   const { writes } = two.file
