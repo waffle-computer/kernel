@@ -1290,12 +1290,15 @@ export abstract class Host implements Lifecycle {
     data.set(payload, state.length)
     return { ...job, module, block, bytes }
   }
-  /** Take the next process that was sent here, or one from the queue. Answers its instance, ready to run. */
+  /**
+   * Take the next process that was sent here, or one from the queue. Answers its instance, ready to run. The first program
+   * of a command has none yet when it begins. It runs all the same, so nobody else is taken from the queue then.
+   */
   protected takeJob(mayQueue = true): Image | undefined {
     for (
       let slot = this.kernel.nextJob(mayQueue);
       slot !== NONE;
-      slot = this.kernel.nextJob(mayQueue)
+      slot = this.kernel.nextJob(mayQueue && !this.hasRunning)
     ) {
       const image = this.start(slot, this.kernel.takeJob(slot))
       if (image) return image
