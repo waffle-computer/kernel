@@ -174,6 +174,11 @@ pub enum Call {
     WaitForLong = 34,
     #[cfg(feature = "shared")]
     Wake = 35,
+    CloseWithExec = 36,
+    FdStat = 37,
+    SetFlags = 38,
+    Renumber = 39,
+    Umask = 40,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.
