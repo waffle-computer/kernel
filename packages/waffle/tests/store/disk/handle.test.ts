@@ -805,6 +805,66 @@ test("the file grows between two saves and not in one, also when what is free li
   expect(file.grown).toBeGreaterThan(10)
 })
 
+/** Save small files until the volume's file has to grow before the next turn. Then the page gets busy. */
+function* untilBusy(system: System, file: AskingFile): Generator<void> {
+  const { store, disk } = system
+  store.loader = disk.loader
+  for (let i = 0; !disk.isTight; i++) {
+    put(store, `/${i}`, 1, 20)
+    yield* sync(system)
+  }
+  file.isBusy = true
+}
+
+test("while the page has no time to let the file grow, programs go on with the room that is there", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const saved: boolean[] = []
+  const how = await run(file, function* (system) {
+    const { store, disk } = system
+    const { row } = yield* bad(system)
+    yield* untilBusy(system, file)
+    const size = file.memory.getSize()
+    // Only so that the test ends when nothing goes on.
+    file.onAsked = () => void setTimeout(() => (file.isBusy = false), 900)
+    yield* ask(system, row, 0)
+    for (let i = 1; i <= 30; i++) {
+      put(store, "/while busy", i, 4)
+      yield* sync(system)
+      saved.push(file.isBusy && valueOf(afterCrash(file.memory), "/while busy", 4) === i)
+    }
+    file.isBusy = false
+    for (let i = 0; disk.isTight; i++) {
+      expect(i).toBeLessThan(1000)
+      yield
+    }
+    expect(file.memory.getSize()).toBeGreaterThan(size)
+  })
+  expect(how).toBe(FINISHED)
+  expect(saved).toEqual(Array.from({ length: 30 }, () => true))
+  expect({ stuck: file.stuck, late: file.late }).toEqual({ stuck: 0, late: 0 })
+})
+
+test("without an answer about the file for a second, no sync is said to be done", async () => {
+  const file = new AskingFile(new MemoryFile())
+  const how = await run(file, function* (system) {
+    const { store, w } = system
+    yield* untilBusy(system, file)
+    put(store, "/a", 1)
+    yield* sync(system)
+    expect(file.isBusy).toBe(true)
+    Bun.sleepSync(1001)
+    put(store, "/a", 2)
+    const want = store.askSync()
+    for (let i = 0; i < 20; i++) yield
+    expect(w[Head.SYNC_DONE]).not.toBe(want)
+    file.isBusy = false
+    while (w[Head.SYNC_DONE] !== want) yield
+    expect(valueOf(afterCrash(file.memory), "/a")).toBe(2)
+  })
+  expect(how).toBe(FINISHED)
+  expect(file.stuck).toBe(0)
+})
+
 test("a full disk does not keep the file open when the browser cannot answer, and nobody is told that it is full", async () => {
   const file = new EndingFile(new MemoryFile())
   const how = run(file, function* (system) {

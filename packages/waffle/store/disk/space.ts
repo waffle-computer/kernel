@@ -71,7 +71,7 @@ export class Space {
   reserve = 2
   /** Segments that hold logs. */
   logs = 0
-  private isLastSave = false
+  private mustFit = false
   /** Where the last run ended. */
   private hand = ROOT_BLOCKS
   /** Blocks in use for anything but logs. */
@@ -88,13 +88,13 @@ export class Space {
     this.mark(0, ROOT_BLOCKS)
   }
 
-  /** Each save says whether it is the last one before the file is closed. */
-  beginSave(isLast: boolean): void {
-    this.isLastSave = isLast
+  /** Each save says whether it has to do with the file as long as it is. */
+  beginSave(mustFit: boolean): void {
+    this.mustFit = mustFit
   }
   /** False while nobody can wait until the file has grown. Then it grows only for what has no other place. */
   get mayGrow(): boolean {
-    return !this.isLastSave
+    return !this.mustFit
   }
 
   private resize(segments: number): void {
