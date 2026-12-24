@@ -13,9 +13,8 @@ static inline volatile char *more(size_t size) {
   puts("no memory");
   _exit(3);
 }
-/* Each byte, because a program looks at one of its own to see whether its memory has been filled in already. */
-static inline void mark(volatile char *from, size_t size) {
-  for (size_t at = 0; at < size; at++) from[at] = MARK;
+static inline void mark(volatile char *from, size_t size, size_t step) {
+  for (size_t at = 0; at < size; at += step) from[at] = MARK;
 }
 static inline size_t count_marks(const volatile char *from, size_t size) {
   size_t found = 0;

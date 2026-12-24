@@ -6,14 +6,17 @@
 #include <sys/prctl.h>
 #endif
 
-static inline void take_and_leave(size_t size) { mark(more(size), size); }
+/* Each byte, because a program looks at one of its own to see whether its memory has been filled in already. */
+static size_t step = 1;
+
+static inline void take_and_leave(size_t size) { mark(more(size), size, step); }
 /* From its own end on. On Linux nothing is there. A browser may still have what a larger program had. */
 static inline void write_behind(size_t size) {
 #ifdef __linux__
   /* It ends there, and leaves no core file. */
   prctl(PR_SET_DUMPABLE, 0);
 #endif
-  mark(sbrk(0), size);
+  mark(sbrk(0), size, step);
 }
 static inline void look(size_t size) { printf("%zu bytes are not zero\n", count_marks(more(size), size)); }
 
@@ -27,8 +30,12 @@ static inline void in_child(void (*run)(size_t), size_t size) {
   }
   waitpid(child, NULL, 0);
 }
-/* A child was larger, and another one writes behind its end. The memory of both may be that of their parent. */
+/*
+ * A child was larger, and another one writes behind its end. The memory of both may be that of their parent, as long as
+ * they end soon.
+ */
 static inline void look_after_children(size_t size) {
+  step = 4096;
   in_child(take_and_leave, size);
   in_child(write_behind, size);
   look(size);
