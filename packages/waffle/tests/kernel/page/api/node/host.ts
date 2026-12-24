@@ -2,8 +2,9 @@
  * A process of Node or Bun that uses the runtime without a page. The suite `host-calls` starts it and asks it for one case after
  * another. The groups' cases are the ones that a page runs, but for those that need its disk or its server.
  */
+import { subscribe } from "node:diagnostics_channel"
 import { readFile } from "node:fs/promises"
-import { isMainThread, parentPort, workerData } from "node:worker_threads"
+import { isMainThread, parentPort, type Worker as Thread, workerData } from "node:worker_threads"
 import { startWithPrograms } from "../../../../../kernel/node/machine.ts"
 import { loadImage, type ProgramRow } from "../../../../../kernel/late/system-image.ts"
 import { ENV, type PageCase, Place, sleep, textOf } from "../case.ts"
@@ -74,17 +75,24 @@ let place: Place | undefined
 void [process.stdout, process.stderr]
 /** What keeps this process alive. Bun doesn't tell, so there only the end of the process shows it. */
 const resources = (): string => process.getActiveResourcesInfo().toSorted().join(" ")
-/** Every thread has one. */
-const THREAD = "MessagePort"
-/** The kernel looks after an ended Worker with a timer of at most 250 ms. The last one may still run, and finds nobody any more. */
-const LAST_LOOK_MS = 500
+/** All threads that this one has started and that haven't ended. Node tells of each. Bun doesn't. */
+const threads = new Set<Thread>()
+subscribe("worker_threads", (message) => {
+  const { worker } = message as { worker: Thread }
+  threads.add(worker)
+  worker.once("exit", () => threads.delete(worker))
+})
+/**
+ * Node closes the ports of a thread soon after its end. And the kernel looks after an ended Worker with a timer of at most 250 ms,
+ * of which the last one may still run and finds nobody any more.
+ */
+const CLOSING_MS = 500
 async function leftSince(before: string): Promise<string | undefined> {
+  // `dispose()` has waited for them.
+  if (threads.size > 0) return `${threads.size} threads still run after dispose()`
   await loading
-  // What was closed is gone in the next turn. `dispose()` has waited for the threads, so none may need longer.
-  await new Promise((resolve) => setImmediate(resolve))
-  const until = performance.now() + LAST_LOOK_MS
-  while (resources() !== before && !resources().includes(THREAD) && performance.now() < until)
-    await sleep(1)
+  const until = performance.now() + CLOSING_MS
+  while (resources() !== before && performance.now() < until) await sleep(1)
   return resources() === before ? undefined : `left after dispose(): ${resources()}, not ${before}`
 }
 
