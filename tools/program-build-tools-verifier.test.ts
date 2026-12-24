@@ -365,18 +365,18 @@ function profileModuleBytes(options: {
   readonly uncappedMemory?: boolean
   /** Further `runtime_proc` function imports, after `cwd`. */
   readonly runtimeImports?: readonly string[]
-  readonly cwdRouteImport?: boolean
+  readonly getcwdImport?: boolean
 }) {
   const {
     runtimeImports = [],
     exportStart = true,
     definedNames = ["_start"],
     uncappedMemory = false,
-    cwdRouteImport = false,
+    getcwdImport = false,
   } = options
   const importEntries = runtimeImports
     .map((name) => text("runtime_proc").concat(text(name), [0, 0]))
-    .concat(cwdRouteImport ? [text("runtime_fs").concat(text("cwd_route"), [0, 1])] : [])
+    .concat(getcwdImport ? [text("runtime_fs").concat(text("getcwd"), [0, 1])] : [])
   const imports = integer(importEntries.length).concat(importEntries.flat())
   const base = importEntries.length
   const nameEntries = definedNames.flatMap((name, index) =>
@@ -390,7 +390,9 @@ function profileModuleBytes(options: {
   const memorySection = uncappedMemory
     ? section(5, [1, 0, 2])
     : section(5, [1, 1, 1].concat(integer(4096)))
-  const types = cwdRouteImport ? [2, 0x60, 0, 0, 0x60, 0, 1, 0x7f] : [1, 0x60, 0, 0]
+  const types = getcwdImport
+    ? [2, 0x60, 0, 0, 0x60, 3, 0x7f, 0x7f, 0x7f, 1, 0x7f]
+    : [1, 0x60, 0, 0]
   return new Uint8Array(
     [0, 97, 115, 109, 1, 0, 0, 0].concat(
       section(1, types),
@@ -404,17 +406,17 @@ function profileModuleBytes(options: {
   )
 }
 
-test("shared profile requires runtime_fs.cwd_route whenever libc path resolvers are retained", () => {
+test("shared profile requires runtime_fs.getcwd whenever libc path resolvers are retained", () => {
   fixture((path, sdk) => {
     for (const symbol of ["__wasilibc_resolve_paths", "__wasilibc_absolutize"]) {
       writeFileSync(path, profileModuleBytes({ definedNames: ["_start", symbol] }))
       assert.throws(
         () => verifyWasiGuest(path, { sdk, profile: "shared" }),
-        /missing runtime_fs\.cwd_route/,
+        /missing required import runtime_fs\.getcwd/,
       )
       writeFileSync(
         path,
-        profileModuleBytes({ definedNames: ["_start", symbol], cwdRouteImport: true }),
+        profileModuleBytes({ definedNames: ["_start", symbol], getcwdImport: true }),
       )
       verifyWasiGuest(path, { sdk, profile: "shared" })
     }

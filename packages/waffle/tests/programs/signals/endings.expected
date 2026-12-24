@@ -1,0 +1,13 @@
+stopped by 19, continued, exited with 0
+stopped by 19, continued, exited with 1
+stopped by 19, continued, exited with 126
+stopped by 19, continued, exited with 127
+stopped by 19, continued, exited with 255
+stopped by 19, continued, ended by 1
+stopped by 19, continued, ended by 9
+stopped by 19, continued, ended by 15
+a handled SIGINT, then the end: exited with 0
+a handled SIGINT, then abort: ended by 6
+SIGTERM in a handler that lasts: ended by 15
+SIGKILL in a handler that lasts: ended by 9
+a handler that takes the default and raises it again: ended by 15
