@@ -14,12 +14,14 @@ import { coreFile } from "./files.ts"
 import { type Case, childOf, type Findings, runCases, thread } from "./findings.ts"
 import { Asleep, BUFFER, Program } from "./program.ts"
 import { chooseCore } from "./version.ts"
+import { Timing } from "./timers.ts"
 import { type Told, Watching } from "./watching.ts"
 
 const PIPE_BYTES = 65536
 const LITTLE = 100
 const LONG_SLEEP_MS = 100_000
 const SHORT_SLEEP_MS = 20
+const TIMER_BYTES = 8
 /** What a program's dispatcher answers after a handler, and after one with `SA_RESTART`. */
 const RAN = 1
 const RAN_AND_RESTARTS = 1 | 2
@@ -76,6 +78,16 @@ function isInRust(f: Findings, { world: { kernel } }: Hand, name: string): void 
   f.equal(`${name}, calls in TypeScript`, missed, 0)
   f.isTrue(`${name} was never made`, taken > 0)
 }
+/** The next read is of a timer. */
+function readsTimer(program: Program, fd: number, bytes = TIMER_BYTES): number | undefined {
+  program.list([BUFFER, bytes])
+  return program.read(fd)
+}
+/** Until when the program sleeps, in milliseconds from now on. */
+const sleepsFor = (task: Task): number => task.deadline - performance.now()
+/** Time goes on while a test runs. */
+const isAbout = (milliseconds: number, wanted: number): boolean =>
+  milliseconds > wanted - 10_000 && milliseconds <= wanted
 const textOf = (told: Told): string => told.map(([events, fd]) => `${events} of ${fd}`).join()
 
 const cases: Readonly<Record<string, Case>> = {
@@ -242,6 +254,27 @@ const cases: Readonly<Record<string, Case>> = {
     }
     f.equal("sleep", program.sleep(Clock.MONOTONIC, LONG_SLEEP_MS, true), undefined)
     f.equal("waits", waits, 4)
+    f.isWhole(h)
+  },
+  "an epoll watches one of many timers"(f) {
+    const h = new Hand(false)
+    const [program, timing, watching] = [new Program(h), new Timing(h), new Watching(h)]
+    const timers = Array.from({ length: 8 }, () => timing.create())
+    for (const timer of timers) timing.set(timer, LONG_SLEEP_MS)
+    const [first = 0, ...others] = timers
+    const epoll = watching.create()
+    watching.control(epoll, Ctl.ADD, first, Ready.In)
+    timing.set(first, -1)
+    f.equal("news of it", textOf(watching.told(epoll)), `${Ready.In} of ${first}`)
+    for (const timer of others) {
+      let sleeps = 0
+      program.onPark = () => {
+        sleeps = sleepsFor(h.task)
+        throw new Asleep("it waits")
+      }
+      f.equal(`read of timer ${timer}`, readsTimer(program, timer), undefined)
+      f.isTrue(`timer ${timer} is due in ${sleeps} ms`, isAbout(sleeps, LONG_SLEEP_MS))
+    }
     f.isWhole(h)
   },
   "an epoll hears of what a pipe's calls do"(f) {

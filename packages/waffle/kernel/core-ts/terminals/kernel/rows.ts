@@ -28,14 +28,15 @@ export enum Timer {
   /** How often it was due and nobody has read it. */
   Ticks = 6,
   Wait = 7,
-  WORDS = 12,
+  /** An even number, for the doubles. */
+  WORDS = Wait + LIST_WORDS,
 }
 export enum SignalFile {
   State = 0,
   /** Signals 1 to 31, each at the bit of its number. */
   Mask = 1,
   Wait = 2,
-  WORDS = 8,
+  WORDS = Wait + LIST_WORDS,
 }
 export enum Epoll {
   State = 0,
