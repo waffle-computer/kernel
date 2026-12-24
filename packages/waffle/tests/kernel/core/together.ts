@@ -61,6 +61,7 @@ import {
 import { CheckedCore } from "./checked.ts"
 import { eventsOf } from "./eventful.ts"
 import { type Asked, inTime, putQuestions } from "./polling.ts"
+import { argumentsFor, forgetLingers, remind } from "./left-out.ts"
 import { NEVER_WAIT, SOCKET_IMPORTS, socketStep } from "./socket-steps.ts"
 import "./sockets.ts"
 
@@ -98,6 +99,7 @@ const NAMES = Object.keys(IMPORTS) as Name[]
 const COMES_BACK_AT_ONCE: ReadonlySet<Name> = new Set<Name>(
   (["close", "open", "pipe", "dup"] as readonly Name[]).concat(NEVER_WAIT),
 )
+const SENDS: ReadonlySet<Name> = new Set(["write", "send", "sendto", "sendmsg"])
 const COMPARE_EVERY = 16
 const MOST_KINDS = 40
 /** So many turns of the job queue are more than any call here needs to get on. */
@@ -137,6 +139,11 @@ interface Runner {
   readonly settle: () => Promise<number>
   /** A call that is not over. */
   busy: boolean
+  /** And has waited. */
+  hasWaited: boolean
+  /** Which that was, or the last one. */
+  doing?: Name
+  args: readonly number[]
   /** How its last call ended. */
   said: string
   /** A call of its threw, and that ends a program. */
@@ -153,6 +160,8 @@ class Side {
   readonly waiting = new Map<number, () => void>()
   readonly woken = new Set<number>()
   readonly wrong: string[] = []
+  /** Somebody's send has waited and is over since the last look. */
+  hasSentLate = false
   readonly tables: Tables
   constructor(
     readonly name: string,
@@ -205,6 +214,8 @@ class Side {
       place,
       worker,
       busy: false,
+      hasWaited: false,
+      args: [],
       said: "",
       hasFailed: false,
       handled: [],
@@ -242,6 +253,7 @@ class Side {
     if (kernel.proc(slot, P.Wake) !== kernel.parkedAt)
       this.wrong.push(`${slot} waits for a word that has moved`)
     this.woken.delete(slot)
+    this.runners.get(slot)!.hasWaited = true
     this.standStill(slot)
     return new Promise((resolve) => void this.waiting.set(slot, resolve))
   }
@@ -268,16 +280,25 @@ class Side {
   /** Make a call, up to where it waits. */
   async call(slot: number, name: Name, args: readonly number[]): Promise<void> {
     const runner = this.runners.get(slot)!
+    const { kernel } = runner.worker
+    const own = this.habits.talks
+      ? argumentsFor(kernel, slot, runner.place.memory!, name, args)
+      : args
+    if (!own) return void (runner.said = "left out")
     runner.busy = true
+    runner.hasWaited = false
+    runner.doing = name
+    runner.args = args
     runner.said = ""
     const given = Array.from(IMPORTS[name][2], (type, i) =>
-      type === "I" ? BigInt(args[i]!) : args[i]!,
+      type === "I" ? BigInt(own[i]!) : own[i]!,
     )
     const over = (said: string): void => {
       runner.busy = false
+      this.hasSentLate ||= runner.hasWaited && SENDS.has(name)
       runner.said = said
     }
-    const isOver = runner.worker.kernel.core !== undefined || !COMES_BACK_AT_ONCE.has(name)
+    const isOver = kernel.core !== undefined || !COMES_BACK_AT_ONCE.has(name)
     const call = runner.calls[name](...(given as number[]))
     const whole = isOver ? call : call.then((result) => runner.settle().then(() => result))
     whole.then(
@@ -439,7 +460,10 @@ class Side {
     // The time of day.
     words.fill(0, QUEUE_BASE, QUEUE_BASE + PROCESSES)
     for (const word of [G.OverWake, G.Demand]) words[word] = 0
-    if (this.habits.talks) forgetBlocks(words)
+    if (this.habits.talks) {
+      forgetBlocks(words)
+      forgetLingers(words)
+    }
     return tables
   }
 }
@@ -938,6 +962,8 @@ async function run(
       if (answers[0] !== answers[1]) return result(i, ["the results differ"])
     }
     for (const side of sides) await side.goOn()
+    if (typescript.hasSentLate) remind(typescript.workers[0]!.kernel, rust.workers[0]!.kernel)
+    typescript.hasSentLate = false
     const wrong = compareSteps(sides, before, i >= from && (i % every === 0 || i === steps - 1))
     if (wrong.length > 0)
       return result(

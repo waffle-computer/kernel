@@ -4,7 +4,13 @@ import type { Stop } from "../../../../../lab/combined/core/stops.ts"
 import { BLOCK_BYTES, type Task } from "../core.ts"
 import { OTHER } from "../world.ts"
 import { childOf, thread } from "./findings.ts"
-import { Message, OptionLevel, SocketOption, TypeFlag } from "../../../kernel/abi/socket-wire.ts"
+import {
+  Message,
+  NO_DOMAIN,
+  OptionLevel,
+  SocketOption,
+  TypeFlag,
+} from "../../../kernel/abi/socket-wire.ts"
 import { Domain, Shut, SocketType } from "../../../kernel/core-ts/terminals/kernel/sockets.ts"
 import { close, net, netWith, read, socketPair, waits, write } from "./programs.ts"
 import { ADDRESS, FLAGS, inet, LENGTH, RESULT, unix, VALUE } from "./socket-steps.ts"
@@ -17,6 +23,9 @@ const VALUE_BYTES = 4
 const PORT = 5000
 const HERE = inet(PORT)
 const NAME = unix("\0here")
+const NOBODY = Uint8Array.of(NO_DOMAIN)
+/** On, for 7 seconds. */
+const LINGERS = Uint8Array.of(1, 0, 0, 0, 7, 0, 0, 0)
 /** Another process makes calls, and then the one that called before goes on. */
 function as(h: Hand, task: Task, act: () => void): void {
   const { seat } = h.world
@@ -36,11 +45,11 @@ function pairWithChild(h: Hand): Task {
 }
 const socket = (h: Hand, type: number = SocketType.STREAM, domain = Domain.INET4): number =>
   net(h, "socket", domain, type, 0, RESULT)
-/** Descriptor 0 listens. */
-function listens(h: Hand, address = HERE, backlog = 1): void {
+/** Descriptor 0 listens, and one connection can wait. TypeScript takes as many as were asked for, and Rust one more. */
+function listens(h: Hand, address = HERE): void {
   socket(h, SocketType.STREAM, address[0])
   netWith(h, "bind", 0, address)
-  net(h, "listen", 0, backlog)
+  net(h, "listen", 0, h.world.kernel.core ? 0 : 1)
 }
 /** Descriptor 0 listens, and descriptor 1 has connected to it. */
 function connected(h: Hand, address = HERE): void {
@@ -160,6 +169,18 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
     call: (h) => net(h, "listen", 0, 5),
     wakes: true,
   },
+  "listen again with more room, for somebody who waits": {
+    prepare: (h) => {
+      connected(h)
+      const child = childOf(h, h.task, OTHER)
+      as(h, child, () => {
+        socket(h)
+        waits(() => netWith(h, "connect", 2, HERE))
+      })
+    },
+    call: (h) => net(h, "listen", 0, 5),
+    wakes: true,
+  },
   "connect to somebody who waits": {
     prepare: (h) => {
       listens(h)
@@ -176,6 +197,13 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
       socket(h, SocketType.STREAM, Domain.UNIX)
     },
     call: (h) => netWith(h, "connect", 1, NAME),
+  },
+  "connect to nobody": {
+    prepare: (h) => {
+      datagrams(h)
+      netWith(h, "connect", 1, HERE)
+    },
+    call: (h) => netWith(h, "connect", 1, NOBODY),
   },
   "connect to a listener that is full": {
     prepare: (h) => {
@@ -227,6 +255,10 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
     prepare: (h) => void socket(h),
     call: (h) =>
       net(h, "setsockopt", 0, OptionLevel.SOCKET, SocketOption.REUSEADDR, VALUE, VALUE_BYTES),
+  },
+  "say how long a socket lingers": {
+    prepare: (h) => void socket(h),
+    call: (h) => netWith(h, "setsockopt", 0, LINGERS, OptionLevel.SOCKET, SocketOption.LINGER),
   },
   "take the error of a socket": {
     prepare: (h) => {

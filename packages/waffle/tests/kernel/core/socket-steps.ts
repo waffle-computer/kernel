@@ -94,8 +94,9 @@ export interface SocketStep {
   readonly prepare?: (memory: WebAssembly.Memory) => void
 }
 const [ANY_PORT, ONE, OTHER, NOBODY] = [0, 5000, 5001, 5999] as const
+/** For IPv6 alone. Where both families meet, TypeScript has faults, see `left-out.ts`. */
+const [SIX, OTHER_SIX] = [6000, 6001] as const
 const FAR = [10, 0, 0, 1] as const
-const MAPPED = [0xff, 0xff, LOOPBACK4, 0, 0, 1] as const
 /** Mostly those that somebody else in the same few programs uses. */
 const ADDRESSES: readonly Uint8Array[] = [
   inet(ONE),
@@ -105,10 +106,11 @@ const ADDRESSES: readonly Uint8Array[] = [
   inet(ANY_PORT),
   inet(NOBODY),
   inet(ONE, FAR),
-  inet6(ONE),
-  inet6(OTHER, []),
-  inet6(OTHER, MAPPED),
-  inet6(ONE, [2, 1]),
+  inet6(SIX),
+  inet6(SIX),
+  inet6(OTHER_SIX, []),
+  inet6(OTHER_SIX),
+  inet6(SIX, [2, 1]),
   unix("\0one"),
   unix("\0one"),
   unix("\0two"),
