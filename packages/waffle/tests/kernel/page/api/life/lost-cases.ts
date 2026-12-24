@@ -64,9 +64,18 @@ const lost = (number: number): string =>
   `Error: Worker ${number} has ended by itself, and its programs with it`
 const spawn = (runtime: Runtime, script: readonly string[]) =>
   runtime.spawn(DASH, script, { env: ENV })
-/** How it ended, or that it didn't in good time. */
+/** What comes of it, or that it isn't through in good time. */
+async function inTime<T>(work: Promise<T>): Promise<T | "runs"> {
+  const late = Promise.withResolvers<"runs">()
+  const timer = setTimeout(() => late.resolve("runs"), SOON_MS)
+  try {
+    return await Promise.race([work, late.promise])
+  } finally {
+    clearTimeout(timer)
+  }
+}
 const endOf = (command: ReturnType<typeof spawn>): Promise<unknown> =>
-  Promise.race([command.result.then(({ exit }) => exit.status), sleep(SOON_MS).then(() => "runs")])
+  inTime(command.result.then(({ exit }) => exit?.status))
 
 export const lostCases: readonly PageCase[] = [
   {
@@ -82,7 +91,7 @@ export const lostCases: readonly PageCase[] = [
           await sleep(100)
           tell(0, Order.Close)
           said.push(await endOf(busy))
-          said.push(await Promise.race([sh(runtime, "echo next"), sleep(SOON_MS)]), failures)
+          said.push(await inTime(sh(runtime, "echo next")), failures)
         }),
       )
       return said.concat(left)
@@ -90,7 +99,7 @@ export const lostCases: readonly PageCase[] = [
   },
   {
     name: "when one of two Workers ends by itself, the program in the other one goes on",
-    right: [["runs", KILLED], "through\n", [lost(1)], {}],
+    right: [KILLED, "through\n", [lost(1)], {}],
     async got(place) {
       await place.runtime.dispose()
       const said: unknown[] = []
@@ -106,11 +115,12 @@ export const lostCases: readonly PageCase[] = [
           const both = pair()
           await sleep(100)
           tell(1, Order.Close)
-          const ends = await Promise.all(both.map(endOf))
-          said.push(ends.toSorted((a, b) => Number(a === KILLED) - Number(b === KILLED)))
+          const [end, lostOne] = await Promise.race(
+            both.map(async (command) => [await endOf(command), command] as const),
+          )
           await sh(runtime, `echo >${GO}`)
-          const goesOn = both[ends.indexOf("runs")]
-          said.push(goesOn && textOf((await goesOn.result).stdout.bytes), failures)
+          const other = both.find((command) => command !== lostOne)!
+          said.push(end, textOf((await other.result).stdout.bytes), failures)
         }),
       )
       return said.concat(left)

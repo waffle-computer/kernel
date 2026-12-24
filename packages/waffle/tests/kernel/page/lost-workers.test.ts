@@ -1,9 +1,8 @@
 /** A Worker that the browser has ended without a word. The tables are real, and the Workers and the browser's locks are played. */
 import { afterEach, beforeEach, expect, test } from "bun:test"
-import { LANES } from "../../../kernel/lane/runners.ts"
 import { System, type SystemOptions } from "../../../kernel/page/system.ts"
 import type { Locks } from "../../../store/disk/web-locks.ts"
-import { HOME, Kernel, P, ProcState } from "../core.ts"
+import { HOME, Kernel, LANES, P, ProcState } from "../core.ts"
 import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
 
 const SECOND = 1
