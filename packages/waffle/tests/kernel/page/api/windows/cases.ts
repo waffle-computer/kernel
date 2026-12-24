@@ -15,6 +15,7 @@ import { count, type Counting } from "../files/leftovers.ts"
 const CARD = "/usr/bin/card"
 const SIDE = 4
 const REOPENS = 40
+const MET = "met"
 const PIXEL_BYTES = 4
 const RED = [255, 0, 0, 255]
 const LOOKS = 250
@@ -75,6 +76,8 @@ interface Desk {
   readonly display: RuntimeDisplay
   readonly session: GraphicsSession
   readonly clients: DisplayGpuClient[]
+  /** An input that has one byte for each client that the page meets from now on. The step "met" takes one. */
+  heralds(): ReadableStream<Uint8Array>
   /** Its lines, and how it has ended. */
   card(...steps: readonly string[]): Promise<readonly [string[], number | null | undefined]>
   start(...steps: readonly string[]): RunningCommand
@@ -87,14 +90,22 @@ async function withCard<T>({ runtime }: Place, work: (desk: Desk) => Promise<T>)
     // The memory of the system itself comes with the start.
     await place.runtime.filesystem.ready()
     const clients: DisplayGpuClient[] = []
-    const session = display.createGraphicsSession((client) => void clients.push(client))
-    const start: Desk["start"] = (...steps) =>
-      place.runtime.spawn(CARD, steps, { env: ENV, graphics: session })
+    let herald: ReadableStreamDefaultController<Uint8Array> | undefined
+    const heralds = (): ReadableStream<Uint8Array> =>
+      new ReadableStream({ start: (controller) => void (herald = controller) })
+    const session = display.createGraphicsSession((client) => {
+      clients.push(client)
+      herald?.enqueue(Uint8Array.of(1))
+    })
+    const start: Desk["start"] = (...steps) => {
+      const input = steps.includes(MET) ? { stdin: heralds() } : {}
+      return place.runtime.spawn(CARD, steps, { env: ENV, graphics: session, ...input })
+    }
     const card: Desk["card"] = async (...steps) => {
       const { stdout, exit } = await start(...steps).result
       return [textOf(stdout.bytes).trim().split("\n"), exit?.status]
     }
-    return await work({ place, display, session, clients, start, card })
+    return await work({ place, display, session, clients, heralds, start, card })
   } finally {
     await place.runtime.dispose()
   }
@@ -172,21 +183,22 @@ export const windowsCases: readonly PageCase[] = [
       [
         "flags -28",
         "open 0",
+        "met 0",
         "id 1",
         "ask 0",
         "poll 0",
         "open -33",
         "nobodys -8",
         "far -28",
-      ].concat(["close 0", "close 0", "ask -64", "open 0", "id 2", "ask 0"]),
+      ].concat(["close 0", "close 0", "ask -64", "open 0", "met 0", "id 2", "ask 0"]),
       0,
       [1, 1],
     ],
     got: (place) =>
       withCard(place, async ({ card, clients }) => {
-        const steps = ["flags", "open", "id", "ask", "poll", "open", "nobodys", "far"]
+        const steps = ["flags", "open", MET, "id", "ask", "poll", "open", "nobodys", "far"]
         const [lines, status] = await card(
-          ...steps.concat(["close", "close", "ask", "open", "id", "ask"]),
+          ...steps.concat(["close", "close", "ask", "open", MET, "id", "ask"]),
         )
         return [lines, status, clients.map(({ generation }) => generation)]
       }),
@@ -223,28 +235,29 @@ export const windowsCases: readonly PageCase[] = [
   },
   {
     name: "a program that a shell starts has the card of the shell's session",
-    right: ["open 0\nask 0\n", true],
+    right: ["open 0\nmet 0\nask 0\n", true],
     got: (place) =>
-      withCard(place, async ({ place: own, session, clients }) => {
-        const { out } = await own.sh("true; card open ask; true", { graphics: session })
+      withCard(place, async ({ place: own, session, clients, heralds }) => {
+        const options = { graphics: session, stdin: heralds() }
+        const { out } = await own.sh("true; card open met ask; true", options)
         return [out, clients.length === 1]
       }),
   },
   {
     name: "a forked child doesn't have its parent's connection, and opens its own",
-    right: [["open 0", "child", "ask -8", "open 0", "ask 0"], 0, 2],
+    right: [["open 0", "met 0", "child", "ask -8", "open 0", "met 0", "ask 0"], 0, 2],
     got: (place) =>
       withCard(place, async ({ card, clients }) => {
-        const [lines, status] = await card("open", "fork", "ask", "open", "ask")
+        const [lines, status] = await card("open", MET, "fork", "ask", "open", MET, "ask")
         return [lines, status, new Set(clients.map(({ pid }) => pid)).size]
       }),
   },
   {
     name: "exec ends the connection, and the next program is another client",
-    right: [["open 0", "ask -8", "open 0", "ask 0"], 0, [1, 2], 1, true],
+    right: [["open 0", "met 0", "ask -8", "open 0", "met 0", "ask 0"], 0, [1, 2], 1, true],
     got: (place) =>
       withCard(place, async ({ card, clients }) => {
-        const [lines, status] = await card("open", "exec", "ask", "open", "ask")
+        const [lines, status] = await card("open", MET, "exec", "ask", "open", MET, "ask")
         const pids = new Set(clients.map(({ pid }) => pid))
         const generations = clients.map(({ generation }) => generation)
         return [lines, status, generations, pids.size, clients[0]!.signal.aborted]

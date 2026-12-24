@@ -60,7 +60,8 @@ test("the end doesn't wait for ever for a Worker that never answers", async () =
   const over = Promise.withResolvers<void>()
   const grant = owner.grant({ closed: () => over.resolve() })
   grant.open(graphicsOpen(1))
-  await expect(owner.dispose()).rejects.toThrow("The display Worker did not answer")
+  const failure: unknown = await owner.dispose().catch((error: unknown) => error)
+  expect(String(failure)).toContain("The display Worker did not answer")
   // Its connection is over too, so its memory can go.
   await over.promise
   expect(ended).toBeGreaterThan(0)

@@ -76,6 +76,9 @@ starts can open connections too, so a shell can pass the session to a child with
 opening one itself. Exec ends the previous program's connection. Revoking the session
 ends all of its connections and aborts each client's `signal`.
 
+A program can use its connection before the page has heard of it. If it ends or execs before
+that, the callback isn't called for this connection.
+
 A program that links WebGPU also runs without a session, so one binary can serve
 both headless and windowed use. Its `runtime_gpu.open` returns `-ENODEV`.
 

@@ -130,8 +130,7 @@ export function append(caller: Caller, id: number, ptr: number, length: number):
     return result
   } catch (error) {
     rethrowStackExhaustion(error)
-    // It says so when the program changes its commands while they are copied, and gives its place among the writers back.
-    writing?.cancel(GPU_TERMINAL.protocol)
+    // The connection has ended when the program has changed its commands while they were copied.
     appends.delete(proc)
     return error instanceof GpuResourceError ? GPU_ERRNO.resource : -EINVAL
   }

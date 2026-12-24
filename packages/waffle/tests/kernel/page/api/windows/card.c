@@ -76,10 +76,16 @@ static int32_t open_card(void) {
   memset(generations, 0, sizeof(generations));
   return gpu_open(0, &connection);
 }
+/* Waits until the page has heard of the connection. It hears that later than the program, and not at all when that is gone. */
+static int32_t met(void) {
+  char byte;
+  return read(STDIN_FILENO, &byte, 1) == 1 ? 0 : -1;
+}
 static int32_t step(const char *what) {
   if (!strcmp(what, "open")) return open_card();
   if (!strcmp(what, "ask")) { int32_t status = ask(connection); return status ? status : answered(); }
   if (!strcmp(what, "often")) return ask_often();
+  if (!strcmp(what, "met")) return met();
   if (!strcmp(what, "wait")) return read_replies(-1);
   if (!strcmp(what, "poll")) return read_replies(SOON_NS);
   if (!strcmp(what, "close")) return gpu_close(connection);
