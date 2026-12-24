@@ -370,6 +370,19 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "shutdown", "accept4", "setsockopt")
   },
+  "the end of a datagram socket says that nobody has sent anything"(f) {
+    const [h, reader, writer] = two(f)
+    const fd = reader.socket(Domain.INET4, SocketType.DGRAM)
+    reader.bind(fd, inet(PORT))
+    f.equal("connect", reader.connect(fd, inet(PORT)), 0)
+    f.equal("send", writer.send(fd, ONE), 0)
+    reader.receives(fd, ONE, LITTLE)
+    onWaits(reader, () => writer.must("shutdown", fd, Shut.READ))
+    reader.receives(fd, ONE, 0, 0, LITTLE)
+    f.equal("the address", reader.address, "")
+    f.isWhole(h)
+    isInRust(f, h, "recvfrom", "shutdown")
+  },
   "the end of a listener ends those who wait to be accepted"(f) {
     const [h, client, server] = two(f)
     const listener = server.listener(inet(PORT))

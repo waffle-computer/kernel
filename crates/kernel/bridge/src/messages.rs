@@ -428,7 +428,9 @@ fn receive_to(
             Ok(came) => came,
             Err(failure) => return Some(Err(failure)),
         };
-        if name.is_wanted()
+        if came.is_nothing() {
+            name.put_length(0);
+        } else if name.is_wanted()
             && let Some(Ok(length)) =
                 once_free(|| kernel::own_address(caller(), came.form, came.port))
         {
@@ -487,6 +489,13 @@ struct Came {
     port: u32,
     /// How the address of the sender is written, for `own_address`.
     form: i32,
+}
+impl Came {
+    /// The socket receives no more. Whoever sends has a port.
+    #[inline(always)]
+    fn is_nothing(self) -> bool {
+        self.port == 0
+    }
 }
 #[inline(always)]
 fn receive_one(fd: i32, pieces: Pieces, total: u32, saying: u32) -> Here<Came> {

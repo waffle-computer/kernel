@@ -317,12 +317,17 @@ export function socketImports(seat: Seat<Task>, guest: Guest, calls: CombinedCal
     return 0
   }
   function receiveOne(file: number, into: Uint8Array, flags: number, peek: boolean): number {
-    received.length = 0
+    received.length = received.port = 0
     const n = sockets.receive(seat.proc.slot, file, waits(file, flags, K.ReceiveLimit), into, peek, received)
     if (n < 0) return code(n)
     store(more.out, flags & Message.TRUNC ? received.length : n)
     store(more.outFlags, received.length > n ? Message.TRUNC : 0)
     store(more.outCount, 0)
+    // The socket receives no more. Whoever sends has a port.
+    if (!received.port) {
+      if (more.length) store(more.length, 0)
+      return 0
+    }
     const domain: Domain = sockets.get(sockets.socketOf(file), K.Domain)
     return writeAddress(more.address, more.length, domain, received.port, new Uint8Array(0))
   }
