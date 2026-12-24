@@ -1,0 +1,177 @@
+//! `fork`: a row for the child, with what it has from its parent. Its memory and its instance are JavaScript's to copy.
+use crate::calls::{Caller, begin};
+use crate::signals::rows_in_use;
+use abi::layout::{Errno, Over, ProcessState, kept_rows, kernel};
+use abi::{Answer, Refusal};
+use ground::Cut;
+use ground::free::Fresh;
+use ground::ids::{FileId, Slot, TerminalId, WorkerId};
+use ground::lock::{self, Locked, Quiet};
+use ground::tables::global;
+use ground::tables::processes::{Controls, Lives, Pid, Process};
+
+/// The child's row, or a negative errno. It runs in the caller's own Worker until JavaScript moves it. `now` is when it begins.
+#[unsafe(no_mangle)]
+pub extern "C" fn fork(caller: u32, now: f64) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let slot = make_child(locked, me)?;
+        be_born(me.thread.home().get(), slot, now);
+        Ok::<Slot, Refusal>(slot)
+    })
+    .into()
+}
+#[inline(always)]
+fn make_child(me: Locked, caller: Caller) -> Result<Slot, Errno> {
+    let (own, from) = (caller.thread, caller.process);
+    let new = free_slot(me.quiet(), from.is_page().get()).ok_or(Errno::EAGAIN)?;
+    // Whoever is told to end gets no child any more, as on Linux. A child would outlive the signal that was for its parent.
+    if !own.kill().is(None) || is_at_limit(me.quiet()) {
+        return Err(Errno::EAGAIN);
+    }
+    let slot = new.id();
+    let pid = new_pid(me);
+    new.clear(me.quiet());
+    me.fill(new.field(Process::pid), pid);
+    me.fill(new.field(Process::parent), Some(own.home().get()));
+    me.fill_from(new.field(Process::group), from.group());
+    me.fill(new.field(Process::home), slot);
+    me.fill(new.field(Process::thread), kernel::MAIN_THREAD);
+    me.fill_from(new.field(Process::worker), own.worker());
+    fill_as_parent(me, new, from);
+    // The thread that called is the first one of the child, and libc names it so. But its locks still know it by the number
+    // that it had, so no other thread of the child gets that.
+    me.fill_from(new.field(Process::blocked), own.blocked());
+    me.fill_from(new.field(Process::critical), own.critical());
+    me.set(slot.row().state(), ProcessState::Running);
+    if slot.index() >= global::proc_high().get() {
+        me.set(global::proc_high(), slot.index() + 1);
+    }
+    let directory = from.cwd().get();
+    me.fill(new.field(Process::cwd), directory);
+    refer(me, directory);
+    let high = from.fd_high().get();
+    me.fill(new.field(Process::fd_high), high);
+    for fd in 0..high {
+        let descriptor = from.fds().at(fd).get();
+        if let Some(open) = descriptor {
+            me.fill(new.field(|row| row.fds().at(fd)), descriptor);
+            refer(me, Some(open.file()));
+        }
+    }
+    if let Some(app) = from.app().get() {
+        // Written down, because whoever looks for all of an app doesn't ask whether a row is in use.
+        me.set(slot.row().app(), Some(app));
+        me.add(app.row().left(), 1);
+    }
+    Ok(slot)
+}
+/// What a child has from the process that it is a child of. All other fields begin as zero, or are set in `make_child`.
+#[inline(always)]
+fn fill_as_parent(me: Locked, to: Fresh<Slot>, from: &Process) {
+    macro_rules! fill {
+        ($($field:ident)+) => { $(me.fill_from(to.field(Process::$field), from.$field());)+ };
+    }
+    fill! {
+        umask last_thread caught ignored no_child_wait no_child_stop session terminal file_limit file_limit_hard uid gid gateway pages
+    }
+}
+/// One more has an open file.
+#[inline(always)]
+fn refer(me: Locked, file: Option<FileId>) {
+    if let Some(file) = file {
+        me.add(file.row().refs(), 1);
+    }
+}
+
+/// The last rows are for the page.
+#[inline(always)]
+fn free_slot(quiet: Quiet, is_for_page: bool) -> Option<Fresh<Slot>> {
+    let kept = if is_for_page {
+        0
+    } else {
+        kept_rows::PROCS as u32
+    };
+    Slot::first(Slot::count() - kept).find_map(|slot| Fresh::of(quiet, slot))
+}
+#[inline(always)]
+fn is_at_limit(quiet: Quiet) -> bool {
+    if !global::over().is(Over::No) {
+        return true;
+    }
+    let limit = global::process_limit().get();
+    let programs = || {
+        rows_in_use(quiet)
+            .filter(|slot| is_program(slot.row()))
+            .count() as u32
+    };
+    limit != 0 && programs() >= limit
+}
+/// Worker 0 is the page's own.
+fn is_program(row: &Process) -> bool {
+    let is_running = row.state().is(ProcessState::Running);
+    is_running && !row.worker().is(Lives::In(WorkerId::at(0)))
+        || row.state().is(ProcessState::Ready)
+}
+
+/// As on Linux, the numbers begin again after the last one, and those that a process, a group, a session or a terminal still
+/// has are left out.
+#[inline(always)]
+fn new_pid(me: Locked) -> Pid {
+    let next = global::next_pid();
+    let mut pid = if next.is(Pid(0)) {
+        FIRST_PID
+    } else {
+        next.get()
+    };
+    while global::pids_again().get() && is_pid_taken(pid) {
+        pid = after(pid);
+    }
+    if pid == LAST_PID {
+        me.set(global::pids_again(), true);
+    }
+    me.set(next, after(pid));
+    pid
+}
+const FIRST_PID: Pid = Pid(kernel::FIRST_PID);
+const LAST_PID: Pid = Pid(kernel::LAST_PID);
+#[inline(always)]
+fn after(pid: Pid) -> Pid {
+    if pid == LAST_PID {
+        FIRST_PID
+    } else {
+        Pid(pid.0 + 1)
+    }
+}
+#[inline(never)]
+fn is_pid_taken(pid: Pid) -> bool {
+    Slot::first(global::proc_high().get()).any(|slot| has_number(slot.row(), pid))
+        || is_in_foreground(pid)
+}
+fn has_number(row: &Process, pid: Pid) -> bool {
+    // The leader of a session that lost its terminal still ends the group that was in its foreground.
+    let is_kept = row.pid().is(pid)
+        || row.group().is(pid)
+        || row.session().is(pid)
+        || row.terminal().is(Controls::Lost(pid))
+        || row.app().get().is_some_and(|app| app.row().first().is(pid));
+    is_kept && !row.state().is(ProcessState::Free)
+}
+/// A terminal keeps the group in its foreground also when all of that group have ended, until its session names another.
+fn is_in_foreground(group: Pid) -> bool {
+    TerminalId::first(TerminalId::MOST)
+        .map(TerminalId::row)
+        .any(|row| row.is_used().get() && row.foreground().is(group))
+}
+
+/// What `/proc` tells about it: a new process runs what its parent does, until `exec`. Readers take no lock, and the
+/// sequence word is odd while the row changes. Nobody else writes the row, because the child has not begun.
+#[inline(always)]
+fn be_born(parent: Slot, slot: Slot, now: f64) {
+    let (row, from) = (slot.command(), parent.command());
+    let seq = row.seq().without_lock();
+    seq.store(row.seq().get() | 1);
+    row.started().without_lock().put(now);
+    row.named(from.used().len()).take(from.used());
+    seq.add_one();
+}

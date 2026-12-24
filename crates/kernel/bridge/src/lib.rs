@@ -1,0 +1,55 @@
+//! The part of a system call that is beside the program. Each instance of a program has one of its own. It sees the program's
+//! memory and nothing else: bytes go to the kernel's module in registers, or JavaScript puts them onto the Worker's stage there.
+//! It never learns an address of the kernel.
+//!
+//! Every exported function has the signature of the import it stands in for. What the kernel answers with `NotHere`, and anything
+//! unusual, goes on to the import that was there before, as if this module did not exist.
+//!
+//! `program`, `registers`, `turns` and `host` have what is unsafe: they touch the program's memory, pass more to a call than Rust
+//! can, have this module's globals, and know what JavaScript offers. In the files of the features only the names and types of
+//! imports and exports are.
+#![no_std]
+#![feature(asm_experimental_arch)]
+
+mod children;
+mod descriptors;
+mod host;
+mod paths;
+mod program;
+mod registers;
+mod signals;
+mod streams;
+mod turns;
+
+use abi::{Answer, Failure, RefusalOf};
+
+#[panic_handler]
+fn panic(_: &core::panic::PanicInfo) -> ! {
+    core::arch::wasm32::unreachable()
+}
+
+/// What came of a call here. `None` when it is for the import that was there before.
+type Here<T> = Option<Result<T, Failure>>;
+
+/// Makes a call of the kernel, and again for as long as it cannot get the lock.
+#[inline(always)]
+fn once_free(mut call: impl FnMut() -> Answer) -> Here<u32> {
+    loop {
+        match call().result() {
+            Ok(value) => return Some(Ok(value)),
+            Err(RefusalOf::Errno(failure)) => return Some(Err(failure)),
+            Err(RefusalOf::NotHere) => return None,
+            Err(RefusalOf::Busy) => host::wait_for_lock(),
+        }
+    }
+}
+/// The errno of a call that has nothing else to tell, as Preview 1 returns it.
+#[inline(always)]
+fn errno_of<T>(result: Result<T, Failure>) -> i32 {
+    result.map_or_else(Failure::number, |_| abi::layout::wire::SUCCESS)
+}
+/// The result, or the errno below zero, as Waffle's own imports return it.
+#[inline(always)]
+fn or_negative(result: Result<u32, Failure>) -> i32 {
+    result.map_or_else(|failure| -failure.number(), |value| value as i32)
+}
