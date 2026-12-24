@@ -2,7 +2,8 @@
 import { afterEach, expect, spyOn, test } from "bun:test"
 import { SystemImage } from "../../../kernel/late/system-image.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
-import type { Image } from "../../../kernel/worker/program.ts"
+import type { HostOptions } from "../../../kernel/worker/options.ts"
+import type { Image, Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
 import { Condemned, Files, Kernel, SharedStore, kernelLayout, newMemory } from "../core.ts"
@@ -62,8 +63,11 @@ afterEach(() => {
   for (const spy of spied.splice(0)) spy.mockRestore()
   looks.length = 0
 })
-/** A Worker that has nothing to do, on a clock that stands still. Each look fails with `fault`. */
-function idleHost(fault: () => Error): SuspendHost {
+/** A Worker without programs. */
+function emptyHost<Made extends SuspendHost>(
+  Host: new (...given: ConstructorParameters<typeof SuspendHost>) => Made,
+  options: Partial<HostOptions> = {},
+): Made {
   const at = kernelLayout({ pages: 256, processes: 64 })
   const memory = newMemory(at)
   SharedStore.format(memory, at, false)
@@ -72,21 +76,32 @@ function idleHost(fault: () => Error): SuspendHost {
   const notHere = (): never => {
     throw new Error("there is no program")
   }
-  spied = spies.map((spy) => spy())
-  const host = new SuspendHost(kernel, new Files(memory, at, 1), new SystemImage(nothing), {
+  return new Host(kernel, new Files(memory, at, 1), new SystemImage(nothing), {
     compile: notHere,
     companion: notHere,
+    ...options,
   })
-  host.open()
+}
+/** Each look at a call from another Worker fails with `fault`. */
+function failLooks({ kernel }: SuspendHost, fault: () => Error): void {
   kernel.helpStarving = () => {
     throw fault()
   }
+}
+/** It has nothing to do, on a clock that stands still. */
+function idleHost(fault: () => Error): SuspendHost {
+  spied = spies.map((spy) => spy())
+  const host = emptyHost(SuspendHost)
+  host.open()
+  failLooks(host, fault)
   return host
 }
+/** Somebody wakes the Worker. */
+const call = ({ kernel }: SuspendHost): unknown => Atomics.add(kernel.words, kernel.workerWakeAt, 1)
 /** Somebody wakes the Worker, and then both of its looks come: one for the wake, and one after some time. */
-function wake({ kernel }: SuspendHost, fault: string): void {
+function wake(host: SuspendHost, fault: string): void {
   for (const look of looks.splice(0)) {
-    Atomics.add(kernel.words, kernel.workerWakeAt, 1)
+    call(host)
     expect(look).toThrow(fault)
   }
 }
@@ -102,4 +117,47 @@ test("a Worker that was told to stop looks no more", () => {
   const host = idleHost(() => new Condemned(FAULT))
   wake(host, FAULT)
   expect(looks.length).toBe(0)
+})
+
+/** Its programs are only functions. Each waits for a turn, as one does that finds its slice used up. */
+class Steps extends SuspendHost {
+  private readonly steps = new Map<Image, () => void>()
+  add(step: () => void): void {
+    const image = { lenders: [] as Snapshot[] } as unknown as Image
+    this.steps.set(image, step)
+    super.enter(image)
+  }
+  protected override enter(image: Image): void {
+    this.steps.get(image)!()
+  }
+}
+/** The turns that it has asked for come when the test wants them. */
+function steps() {
+  const turns: (() => void)[] = []
+  const askTurn = (turn: () => void): void => void turns.push(turn)
+  return { turns, host: emptyHost(Steps, { askTurn, sliceMs: -1 }) }
+}
+test("whoever waits behind a step that fails gets a turn, also when nobody else asks for one", () => {
+  const { turns, host } = steps()
+  const ran: string[] = []
+  host.add(() => {
+    throw new Error(FAULT)
+  })
+  host.add(() => ran.push("the other one"))
+  expect(turns.shift()!).toThrow(FAULT)
+  expect({ ran, turns: turns.length }).toEqual({ ran: [], turns: 1 })
+  turns.shift()!()
+  expect(ran).toEqual(["the other one"])
+})
+test("the same when the look before the steps fails", () => {
+  const { turns, host } = steps()
+  const ran: string[] = []
+  host.add(() => ran.push("the only one"))
+  failLooks(host, () => new Error(FAULT))
+  call(host)
+  expect(turns.shift()!).toThrow(FAULT)
+  expect({ ran, turns: turns.length }).toEqual({ ran: [], turns: 1 })
+  // Nobody has called again, so nothing fails now.
+  turns.shift()!()
+  expect(ran).toEqual(["the only one"])
 })

@@ -168,7 +168,7 @@ export const CASES: readonly Case[] = [
     await page.start({ workers: 2 })
     // The shell doesn't fork for this. The first module is for the program itself.
     await page.refuseCopies(1)
-    await prints(page, "exec faults fork-beside", "fork EAGAIN, and the other thread goes on\n")
+    await prints(page, "exec faults fork-beside", "fork ENOMEM, and the other thread goes on\n")
     await page.refuseCopies(Infinity)
     await prints(page, "faults fork-beside; echo on | cat", "fork ok, and the other thread goes on\non\n")
   } },

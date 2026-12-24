@@ -3,7 +3,7 @@ import { afterEach, expect } from "bun:test"
 import { ContinuationAbi } from "../../../interrupt/continuation-abi.ts"
 import { sh } from "../../../kernel/worker/driver.ts"
 import { type HostOptions, Spread } from "../../../kernel/worker/options.ts"
-import { engine, type Program, type Snapshot } from "../../../kernel/worker/program.ts"
+import { engine, type Image, type Program, type Snapshot } from "../../../kernel/worker/program.ts"
 import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootReleased } from "../check.ts"
 import { Doing } from "../core.ts"
@@ -12,10 +12,9 @@ import { testReleased } from "../program-tests.ts"
 const KILLED = 137
 /** The status of a program that a fault of its own has ended. */
 const FAULT = 1
-const NO_ROOM = 126
 const CHILDREN = 6
 /** Something computes, so each child waits in the queue, and the only Worker takes it from there. Nothing else forks, so all are heard of. */
-const QUEUED = `while :; do :; done & i=0; while [ $i -lt ${CHILDREN} ]; do (exit 3); echo $?; i=$((i+1)); done; kill $!`
+const QUEUED = `while :; do :; done & i=0; while [ $i -lt ${CHILDREN} ]; do (exit 3); echo $?; i=$((i+1)); done; kill $!; wait`
 /** One of the children has ended with `status`, and all others as they wanted. */
 const oneEnded = (status: number): string[] =>
   [String(status)].concat(Array.from({ length: CHILDREN - 1 }, () => "3"))
@@ -44,6 +43,8 @@ async function bootOne(options: Partial<HostOptions> & { Host?: typeof SuspendHo
 async function goesOn(host: SuspendHost): Promise<void> {
   expect((await sh(host, "(echo next) | cat; echo $?")).out).toBe("next\n0\n")
   expect(host.kernel.audit()).toEqual([])
+  // All memory that the tables count now is that of kept instances.
+  expect(host.kernel.memoryHeld()).toBe(host.slots.held)
 }
 
 testReleased("without room for its own copies a program hears that it can't fork", async () => {
@@ -70,7 +71,7 @@ testReleased(
     const { refused } = refuseCopies(() => host.counters.taken > 0)
     const { out } = await sh(host, QUEUED)
     expect({ lines: linesOf(out), refused: refused() }).toEqual({
-      lines: oneEnded(NO_ROOM),
+      lines: oneEnded(KILLED),
       refused: 1,
     })
     await goesOn(host)
@@ -91,5 +92,35 @@ testReleased("a child from the queue whose saved stack is broken ends by that", 
   const host = await bootOne({ spread: Spread.CROWDED, Host: Breaking })
   const { out } = await sh(host, QUEUED)
   expect(linesOf(out)).toEqual(oneEnded(FAULT))
+  await goesOn(host)
+})
+
+/**
+ * The first fork of a program with one thread goes as that of one with several does, and nobody foresaw how its copy fails.
+ */
+class FailingCopy extends SuspendHost {
+  failures = 0
+  protected override lacksCopies(image: Image): boolean {
+    const { kernel } = this
+    const { hasThreads } = kernel
+    // Whoever asks next decides how the program forks.
+    if (this.failures === 0)
+      kernel.hasThreads = () => {
+        kernel.hasThreads = hasThreads
+        return true
+      }
+    return super.lacksCopies(image)
+  }
+  protected override copyApart(
+    ...given: Parameters<SuspendHost["copyApart"]>
+  ): ReturnType<SuspendHost["copyApart"]> {
+    if (this.failures++ === 0) throw new Error("says the test")
+    return super.copyApart(...given)
+  }
+}
+testReleased("a copy beside other threads that fails ends its program", async () => {
+  const host = await bootOne({ Host: FailingCopy })
+  const { out, status } = await sh(host, "(echo child); echo parent")
+  expect({ out, status }).toEqual({ out: "", status: FAULT })
   await goesOn(host)
 })

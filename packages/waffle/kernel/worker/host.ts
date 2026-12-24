@@ -886,7 +886,7 @@ export abstract class Host implements Lifecycle {
   ): Image | undefined {
     this.counters.forks++
     const slot = this.kernel.fork(parent.slot)
-    parent.forkResult = -EAGAIN
+    parent.forkResult = slot < 0 ? slot : -ENOMEM
     if (slot < 0) return undefined
     const child = this.child(parent, slot)
     const pages = pagesOf(image)
@@ -1404,7 +1404,8 @@ export abstract class Host implements Lifecycle {
     const pages = memory === NONE ? end / PAGE : kernel.memoryPages(memory)
     const image =
       memory === NONE ? this.second(program, task, pages) : this.onMemory(program, memory)
-    if (!image) return this.cannotStart(task)
+    // It has run before, so it did not fail to start, and an exit would be one that it never made.
+    if (!image) return this.cannotStart(task, signaled(Signal.KILL))
     task.forkResult = job.value
     this.occupy(image, task)
     restore(image, {
@@ -1442,8 +1443,8 @@ export abstract class Host implements Lifecycle {
     this.options.diagnostic?.(`cannot begin a command: ${String(error)}\n`)
     return -reasonOf(error)
   }
-  private cannotStart(p: Task): undefined {
-    p.over = exited(CANNOT_START)
+  private cannotStart(p: Task, over = exited(CANNOT_START)): undefined {
+    p.over = over
     this.finish(p)
   }
 
