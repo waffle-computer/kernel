@@ -9,7 +9,7 @@ import {
   type SharedStore,
   StoreErrno as Errno,
 } from "../kernel/core.ts"
-import { afterPowerCut, put, SIZES, valueOf } from "./disk-day.ts"
+import { afterPowerCut, put, SIZES, sizeOf, valueOf } from "./disk-day.ts"
 import { MemoryFile } from "./memory-file.ts"
 import { mounted } from "./mounted.ts"
 
@@ -19,6 +19,9 @@ const NAMES = 12
 const PAGES = 4
 const EVERY_SYNC = 7
 const EVERY_TURN = 25
+const ROUNDS = 60
+/** A file gets shorter by so many bytes in each round. */
+const CUT = 100
 
 /** Numbers from 0 up to `below`, the same ones for a seed. */
 function numbers(seed: number): (below: number) => number {
@@ -91,7 +94,13 @@ test.each([1, 2, 3, 4, 5, 6])(
   },
 )
 
-test("each file that is deleted before it was saved makes room for the others, also while one is open", () => {
+function shorten(store: SharedStore, path: string, size: number): void {
+  const handle = store.open(ROOT_INO, path, OpenFlag.WRITE, 0)
+  expect(store.truncate(handle, size)).toBe(0)
+  store.close(handle)
+}
+
+test("files that are deleted before they were saved leave nothing on the disk, and refused saves take none of it", () => {
   const file = new MemoryFile()
   const { store, disk } = mounted(file, SIZES)
   expect(put(store, "/open", 1)).toBe(PAGE)
@@ -103,9 +112,10 @@ test("each file that is deleted before it was saved makes room for the others, a
   expect(made.length).toBeGreaterThan(0)
   const before = disk.space.contents
   // Refused saves, renames and shorter files take no more of the disk, however often they come.
-  for (let round = 0; round < 60; round++) {
+  for (let round = 0; round < ROUNDS; round++) {
     expect(store.sync()).toBe(-Errno.NOSPC)
     expect(store.rename(ROOT_INO, made[0]!, ROOT_INO, "/other")).toBe(0)
+    shorten(store, "/other", 2 * PAGE - (round + 1) * CUT)
     expect(store.rename(ROOT_INO, "/other", ROOT_INO, made[0]!)).toBe(0)
   }
   expect(disk.space.contents).toBeLessThanOrEqual(before)
@@ -114,6 +124,7 @@ test("each file that is deleted before it was saved makes room for the others, a
   expect(store.sync()).toBe(0)
   const found = afterPowerCut(file)
   expect(valueOf(found, made[0]!)).toBe(2)
+  expect(sizeOf(found, made[0]!)).toBe(2 * PAGE - ROUNDS * CUT)
   for (const path of made.slice(1)) expect(valueOf(found, path)).toBe(-Errno.NOENT)
   store.close(handle)
 })

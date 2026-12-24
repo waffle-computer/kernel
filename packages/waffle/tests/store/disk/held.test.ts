@@ -682,3 +682,45 @@ test("what a program deletes while the sync of another one makes room after a ga
   while (deleteDuringSync(moments + 1)) moments++
   expect(moments).toBeGreaterThan(1)
 })
+
+/**
+ * A large file is deleted by the last commit in a segment of the log, and the volume's file is opened anew a few times. Each
+ * time costs a flush, and no commit. So the next commit can give the log a segment that this file had.
+ */
+function withLogInOldSegment(file: MemoryFile, opened: number): Opened {
+  const { store, disk } = volume(file)
+  save(store, "/large", 1, 600)
+  for (let i = 0; disk.log.place.at !== SEGMENT - PAGE; i++) save(store, "/small", i % 200)
+  expect([store.unlink(ROOT_INO, "/large"), store.sync(), disk.log.place.at]).toEqual([0, 0, 0])
+  for (let i = 0; i < opened; i++) {
+    expect(disk.isStillMine()).toBe(true)
+    disk.save()
+  }
+  return { store, disk }
+}
+
+test.each([0, 1, 2, 3, 4, 5])(
+  "a volume opens after a large file was deleted and the page was hidden and shown %d times",
+  (shown) => {
+    const file = new MemoryFile()
+    save(withLogInOldSegment(file, shown).store, "/small", 201)
+    const after = volume(file)
+    expect([look(after.store, "/small"), look(after.store, "/large")]).toEqual([201, -Errno.NOENT])
+    allRight(after)
+  },
+)
+
+test("the log behind a gap is kept, also where the last commit before the gap still held blocks back", () => {
+  const file = new Recorder()
+  const { store, disk } = withLogInOldSegment(file, APART)
+  const missing = file.steps.length - 1
+  save(store, "/lost", 2)
+  const { segment } = disk.log.place
+  for (let i = 0; disk.log.place.segment === segment; i++) save(store, "/small", i % 200)
+  save(store, "/last", 3)
+  const last = disk.log.place.segment
+  const after = volume(file.after((step) => step !== missing))
+  expect(Atomics.load(after.store.w, Head.LOSS)).toBe(LossState.FOUND)
+  expect(after.disk.volume.kept.segments.has(last)).toBe(true)
+  allRight(after)
+})

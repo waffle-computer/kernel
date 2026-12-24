@@ -128,6 +128,7 @@ test("a disk that was full is asked again by itself, less and less often", async
     expect(pauses.length).toBeGreaterThan(3)
     expect(pauses).toEqual(pauses.toSorted((a, b) => a - b))
     expect(pauses[0]).toBeLessThanOrEqual(2 * SECOND_MS)
+    expect(pauses.at(-1)).toBeGreaterThan(10 * SECOND_MS)
     expect(pauses.at(-1)).toBeLessThanOrEqual(30 * SECOND_MS)
     file.isDiskFull = false
     for (let second = 0; second < 31; second++) yield SECOND_MS

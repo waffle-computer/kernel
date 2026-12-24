@@ -6,6 +6,7 @@ import { expect, spyOn } from "bun:test"
 import {
   Head,
   layoutOf,
+  newStat,
   OpenFlag,
   PAGE,
   ROOT_INO,
@@ -53,6 +54,8 @@ export interface Day {
   readonly unsaved: readonly (number | undefined)[]
   /** Milliseconds since the beginning. */
   now(): number
+  /** The disk Worker is at work for so long. */
+  spend(ms: number): void
 }
 /** Each value is how many milliseconds pass before the program goes on. */
 export type DayProgram = (day: Day) => Generator<number, void>
@@ -94,7 +97,8 @@ export async function liveDay(file: LoopFile, program: DayProgram): Promise<void
   const unsaved: (number | undefined)[] = []
   const store = new SharedStore(memory, at, PROGRAM)
   const now = (): number => clock.ms - STARTED_AT
-  const clock = new Clock(w, program({ store, w, file, locks, unsaved, now }))
+  const spend = (ms: number): void => void (clock.ms += ms)
+  const clock = new Clock(w, program({ store, w, file, locks, unsaved, now, spend }))
   const time = spyOn(performance, "now").mockImplementation(() => clock.ms)
   try {
     await runDisk({
@@ -138,6 +142,12 @@ export function valueOf(store: SharedStore, path: string): number {
   store.close(handle)
   const [first = NaN] = into
   return count === into.length && into.every((byte) => byte === first) ? first : NaN
+}
+/** The size of a file, or the error below 0. */
+export function sizeOf(store: SharedStore, path: string): number {
+  const stat = newStat()
+  const errno = store.stat(ROOT_INO, path, true, stat)
+  return errno < 0 ? errno : stat.size
 }
 /** What a new page finds when the power fails now, and nothing is kept that was not flushed. */
 export const afterPowerCut = (file: MemoryFile): SharedStore =>
