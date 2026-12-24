@@ -103,6 +103,30 @@ fn a_copy_on_demand_moves_what_the_function_moves() {
     check_processed(body, 3);
 }
 
+/// Only a function on a circle of calls checks in as it is entered, and both kinds get right copies.
+#[test]
+fn a_copy_on_demand_comes_from_a_function_with_or_without_a_check() {
+    let body = r#"(func $circle (param $left i32) (result i32)
+        (if (result i32) (i32.eqz (local.get $left))
+          (then (call $log (call $fork)) (i32.const 5))
+          (else (i32.add (local.get $left)
+            (call $circle (i32.sub (local.get $left) (i32.const 1)))))))
+      (func $straight (param $x i32) (result i32)
+        (call $log (i32.add (local.get $x) (call $fork)))
+        (i32.add (local.get $x) (call $circle (i32.const 3))))
+      (func (export "_start")
+        (call $log (call $straight (i32.const 11))))"#;
+    let processed = process(&program(body), &ProcessOptions::default()).expect("process");
+    assert_eq!(processed.interrupt.entries, 1);
+    let map = RewindMap::extract(&processed.bytes).expect("rewind map");
+    let lazy = map
+        .closures
+        .iter()
+        .filter(|entry| entry.kind == ClosureKind::Lazy);
+    assert!(lazy.count() > 1, "a copy of a function without a check");
+    check_processed(body, 2);
+}
+
 /// P1 #2: Unbounded guest table `(table 4 funcref)` must preserve `maximum: None` in `main`,
 /// `wafflify.rewind_map`, and companion imports — never fabricating a `maximum`.
 #[test]

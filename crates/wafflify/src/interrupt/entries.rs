@@ -45,9 +45,8 @@ struct Walk<'c> {
     path: Vec<Step>,
 }
 
-/// Whether each defined function gets a check. The functions of `kept`, by index in the module,
-/// have one in any case.
-pub(super) fn choose(calls: &Calls, kept: &[u32]) -> Vec<bool> {
+/// Whether each defined function gets a check.
+pub(super) fn choose(calls: &Calls) -> Vec<bool> {
     let nodes = calls.nodes() as usize;
     let mut walk = Walk {
         calls,
@@ -56,9 +55,6 @@ pub(super) fn choose(calls: &Calls, kept: &[u32]) -> Vec<bool> {
         totals: vec![0; nodes],
         path: Vec::new(),
     };
-    for function in kept {
-        walk.checks[(function - calls.imported) as usize] = true;
-    }
     for function in 0..calls.functions {
         if walk.states[function as usize] == State::New {
             walk.from(function);

@@ -1117,7 +1117,10 @@ fn strip_interrupt_checkpoints<'a>(
 
     let mut pos = match map.policy {
         MapPolicy::Entry => consume_host_check(&ops, 0, fatal)?,
-        MapPolicy::Countdown => consume_countdown_checkpoint(&ops, 0, countdown, fatal, interval)?,
+        MapPolicy::Countdown if checks_in(&ops, countdown) => {
+            consume_countdown_checkpoint(&ops, 0, countdown, fatal, interval)?
+        }
+        MapPolicy::Countdown => 0,
     };
 
     let mut out = Vec::with_capacity(ops.len());
@@ -1137,6 +1140,11 @@ fn strip_interrupt_checkpoints<'a>(
         }
     }
     Ok(out)
+}
+
+/// Whether a function checks in as it is entered. Not all do, and only a check reads the countdown.
+fn checks_in(ops: &[Operator<'_>], countdown: u32) -> bool {
+    matches!(ops.first(), Some(Operator::GlobalGet { global_index }) if *global_index == countdown)
 }
 
 fn is_forbidden_interrupt_op(op: &Operator<'_>, countdown: u32, fatal: u32) -> bool {
