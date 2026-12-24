@@ -1,16 +1,42 @@
 /** Why one of the runtime's own files can't be used, as an app hears it. */
 import { afterAll, expect, test } from "bun:test"
-import { fetchBytes, fetchJson } from "../../../kernel/page/runtime-files.ts"
+import { fetchBytes, fetchJson, loading } from "../../../kernel/page/runtime-files.ts"
 
-const ANSWERS: Readonly<Record<string, () => Response | Promise<Response>>> = {
+/** The whole slow file takes much longer than the limit. */
+const STARTS = { startLimit: { limitMs: 200 } }
+const PAUSE_MS = 60
+const PIECES = 10
+/** Requests that are still open. */
+let open = 0
+
+const ANSWERS: Readonly<Record<string, (request: Request) => Response | Promise<Response>>> = {
   "/right.json": () => Response.json({ is: "right" }),
   "/refused.json": () => Response.json({ is: "an error of the server" }, { status: 503 }),
   "/other.json": () => new Response("<!doctype html><p>Not found"),
-  "/never.json": () => new Promise(() => {}),
+  "/never.json": ({ signal }) =>
+    new Promise((resolve) => {
+      open++
+      signal.addEventListener("abort", () => {
+        open--
+        resolve(new Response())
+      })
+    }),
+  "/slow": () =>
+    new Response(
+      new ReadableStream({
+        async start(out) {
+          for (let i = 0; i < PIECES; i++) {
+            await Bun.sleep(PAUSE_MS)
+            out.enqueue(new Uint8Array([i]))
+          }
+          out.close()
+        },
+      }),
+    ),
 }
 const server = Bun.serve({
   port: 0,
-  fetch: (request) => ANSWERS[new URL(request.url).pathname]!(),
+  fetch: (request) => ANSWERS[new URL(request.url).pathname]!(request),
 })
 afterAll(() => server.stop(true))
 
@@ -48,4 +74,42 @@ test("whoever stops waiting gets their own reason", async () => {
   const answer = reasonOf(fetchJson(urlOf("/never.json"), waiting.signal))
   waiting.abort(reason)
   expect(await answer).toBe(reason)
+})
+
+test("a start may take as long as it likes while pieces of a file come, and one that waits behind it too", async () => {
+  const [slow, right] = await loading(async (load) => {
+    const first = load(fetchBytes, urlOf("/slow"))
+    return Promise.all([first, first.then(() => load(fetchJson, urlOf("/right.json")))])
+  }, STARTS)
+  expect(Array.from(slow)).toEqual(Array.from({ length: PIECES }, (_, i) => i))
+  expect(right).toEqual({ is: "right" })
+})
+test("a start names a file that never comes, and nobody waits for it any more", async () => {
+  const [right, never] = [urlOf("/right.json"), urlOf("/never.json")]
+  const start = loading(
+    (load) => Promise.all([load(fetchJson, right), load(fetchJson, never)]),
+    STARTS,
+  )
+  expect(await reasonOf(start)).toMatchObject({ url: never, reason: "unreachable" })
+  while (open > 0) await Bun.sleep(1)
+})
+test("what a start does with files that are there, such as compiling them, may take as long as it likes", async () => {
+  const { limitMs } = STARTS.startLimit
+  const start = loading(async (load) => {
+    const right = await load(fetchJson, urlOf("/right.json"))
+    await Bun.sleep(2 * limitMs)
+    return right
+  }, STARTS)
+  expect(await start).toEqual({ is: "right" })
+})
+test("a start that is given up says why, and ends its requests", async () => {
+  const waiting = new AbortController()
+  const reason = new Error("the page has something better to do")
+  const start = reasonOf(
+    loading((load) => load(fetchJson, urlOf("/never.json")), { signal: waiting.signal }),
+  )
+  while (open === 0) await Bun.sleep(1)
+  waiting.abort(reason)
+  expect(await start).toBe(reason)
+  while (open > 0) await Bun.sleep(1)
 })

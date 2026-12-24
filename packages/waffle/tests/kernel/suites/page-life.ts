@@ -2,6 +2,7 @@
 import type { LifeOfPage } from "../page/api/life/in-page.ts"
 import { Engine, When } from "../runner/names.ts"
 import { CLEAR, TestPage } from "../runner/page.ts"
+import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
 import { Site } from "../runner/sites.ts"
 import { untilObserved } from "../../../testing/page-wait.ts"
 import { BROWSERS, MINUTE_MS, ONLY_NEW, type Suite } from "../runner/suite.ts"
@@ -13,6 +14,10 @@ const LIMIT_MS = 2 * MINUTE_MS
 const PROGRAMS = "/worker.js"
 const DISK = "/disk-worker.js"
 const MANIFEST = "/programs/manifest.json"
+/** What starts the Workers. The page asks for it when a runtime starts. */
+const MACHINE = "/machine.js"
+/** Has asked for it. The browser doesn't say which file it waits for. */
+const PAGE = "/page.js"
 const SAVED = { filesystem: { storage: "opfs", name: "life" } } as const
 /** The disk gets less time at the end. */
 const IMPATIENT = { filesystem: { ...SAVED.filesystem, shutdownTimeoutMs: 2000 } }
@@ -151,6 +156,63 @@ const secondIsHeld = (bench: Bench): Promise<string | undefined> =>
     const stopped = await tab.evaluate(killed, "sleep 1000")
     return unlike([stopped, await tab.evaluate(end, undefined)], ["kill", undefined])
   })
+/** The page gives it 20 seconds. */
+const firstIsSilent =
+  (path: string) =>
+  async ({ tab }: Bench): Promise<string | undefined> => {
+    await silenceFirst(tab, path)
+    const why = await tab.evaluate(begin, SAVED)
+    const wasSilent = await tab.evaluate(isSilenced, undefined)
+    const said = await tab.evaluate(say, "echo hi")
+    return unlike(
+      [why, wasSilent, said, await tab.evaluate(end, undefined)],
+      [undefined, true, "hi\n", undefined],
+    )
+  }
+/** The start says what it waited for, and the page can try again. */
+const neverComes =
+  (path: string, named = path) =>
+  (bench: Bench): Promise<string | undefined> =>
+    held(bench, path, 1, async () => {
+      const { tab, server } = bench
+      const why = await tab.evaluate(begin, SAVED)
+      if (!why?.includes(named)) return `the start says ${why}, and doesn't name ${named}`
+      const ended = await tab.evaluate(end, undefined)
+      server.behave()
+      // A page that asks for a module again waits for the same request.
+      if (path === MACHINE) await tab.reload()
+      const again = await tab.evaluate(begin, SAVED)
+      return unlike(
+        [ended, again, await tab.evaluate(end, undefined)],
+        [undefined, undefined, undefined],
+      )
+    })
+/** All of it takes longer than a server may be silent. */
+const PIECES = 12
+const PIECE_MS = 2000
+const PIECE = " ".repeat(1 << 16)
+const slowly = (text: string): Response =>
+  new Response(
+    new ReadableStream<Uint8Array>({
+      async start(out) {
+        const bytes = new TextEncoder()
+        for (let i = 0; i < PIECES; i++) {
+          out.enqueue(bytes.encode(PIECE))
+          await Bun.sleep(PIECE_MS)
+        }
+        out.enqueue(bytes.encode(text))
+        out.close()
+      },
+    }),
+  )
+const textAt = async (path: string): Promise<string> => (await fetch(path)).text()
+async function serverIsSlow({ tab, server }: Bench): Promise<string | undefined> {
+  const list = await tab.evaluate(textAt, MANIFEST)
+  server.answer(MANIFEST, () => slowly(list))
+  const why = await tab.evaluate(begin, SAVED)
+  const said = await tab.evaluate(say, "echo hi")
+  return unlike([why, said, await tab.evaluate(end, undefined)], [undefined, "hi\n", undefined])
+}
 /** Programs share the Workers that there are, and the page asks again. */
 async function secondFailsOnce({ tab, server }: Bench): Promise<string | undefined> {
   server.answer(PROGRAMS, (asked) => (asked === 2 ? new Response("", { status: 503 }) : undefined))
@@ -230,6 +292,11 @@ const CASES: readonly LifeCase[] = [PROGRAMS, DISK, MANIFEST]
   .concat(
     { name: "a program is killed while the second Worker doesn't come", work: secondIsHeld },
     { name: "a second Worker that fails once is asked for again", work: secondFailsOnce },
+    { name: "a first Worker for programs that stays silent", work: firstIsSilent(PROGRAMS) },
+    { name: "a disk Worker that stays silent", work: firstIsSilent(DISK) },
+    { name: "a server that never answers", work: neverComes(MANIFEST) },
+    { name: "a server that never sends what starts the Workers", work: neverComes(MACHINE, PAGE) },
+    { name: "a server that needs longer than it may be silent", work: serverIsSlow },
     { name: "a closed page goes from memory, with a program that slept", work: otherGoes },
     {
       name: "a start after a clear in which somebody used an old folder",
