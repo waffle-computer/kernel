@@ -175,7 +175,7 @@ test("a function that goes on behind the end of the file is refused, and doesn't
   }
 })
 test("a library without its data is refused, and does not take the data of the next one", () => {
-  const whole = library({ fills: true })
+  const whole = library({ fills: true, start: FILL })
   const data = sections(whole).find(({ id }) => id === Section.DATA)!
   const cut = whole.slice(0, data.from - SECTION_HEAD)
   expect(() => merged(core(), [cut, whole])).toThrow("a data section that isn't whole")
