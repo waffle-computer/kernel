@@ -40,7 +40,6 @@ export class Notices {
   sooner(): void {
     if (this.lookMs === FIRST_LOOK_MS || this.isStopped) return
     this.lookMs = FIRST_LOOK_MS
-    this.stopTimer()
     this.lookLater()
   }
   stop(): void {
@@ -53,6 +52,8 @@ export class Notices {
     if (!this.watches.has(watch)) return
     const seen = Atomics.load(this.words, watch.at)
     tell(watch.look)
+    // It may have ended this watch. Nobody would wake the wait then, and it would keep the shared memory.
+    if (!this.watches.has(watch)) return
     const waiting = waitOnPage(this.words, watch.at, seen)
     if (waiting.async) void waiting.value.then(() => this.listen(watch))
     else queueMicrotask(() => this.listen(watch))
@@ -60,6 +61,8 @@ export class Notices {
   /** WebKit loses some wake-ups, so the page also looks by itself, less and less often. One timer does it for all words. */
   private lookLater(): void {
     if (this.isStopped) return
+    // The look before may have asked for one already.
+    this.stopTimer()
     this.stopTimer = lookLater(() => {
       this.lookMs = Math.min(LAST_LOOK_MS, this.lookMs * LOOK_GROWTH)
       for (const { look } of Array.from(this.watches)) tell(look)

@@ -16,6 +16,10 @@ export type StreamOptions = Pick<CommandOptions, "stdin" | "stdout" | "stderr">
 export interface Streams {
   /** Descriptors of the page that the program gets as 0, 1 and 2. */
   readonly given: readonly [number, number, number]
+  /** The terminal that the program's session gets. */
+  readonly terminal?: number
+  /** Throws when that terminal was closed. Its number may belong to another one then. */
+  readonly mustGoOn?: () => void
   /** The program has them now, or never will. */
   handedOver(): Promise<void>
   /**
