@@ -279,7 +279,7 @@ export const mutants: readonly DiskDefect[] = [
     file: tableFile("changes.ts"),
     find: "    if (type === FileType.FILE && this.w[r + I.AUX] !== 0) putSource(this.named, this.w, this.at, ino)\n",
     replace: "",
-    caughtBy: DiskCheck.REPLIES,
+    caughtBy: DiskCheck.OPENS,
     foundIn: "file-says-what-its-contents-are",
   },
   {
@@ -298,7 +298,7 @@ export const mutants: readonly DiskDefect[] = [
     file: tableFile("records.ts"),
     find: "  inode[Saved.AUX] = aux !== 0 && w[r + I.MODE]! >>> TYPE_SHIFT === FileType.FILE ? HAS_SOURCE : aux\n",
     replace: "  inode[Saved.AUX] = w[r + I.MODE]! >>> TYPE_SHIFT === FileType.FILE ? 0 : aux\n",
-    caughtBy: DiskCheck.REPLIES,
+    caughtBy: DiskCheck.OPENS,
     foundIn: "file-says-what-its-contents-are",
   },
   {

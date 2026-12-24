@@ -253,8 +253,11 @@ class LooseVolume {
     const { volume, traces, shown, isLike } = look
     const { TELLS } = OrderCheck
     const why = (): string => this.whyTold(look)
+    // Without a root record nobody can say whether the first commits of a new volume were saved.
+    const hasLostAll = volume.group === 0 && match.index < match.row.length - 1
     const isMissing =
       heardSince !== undefined ||
+      hasLostAll ||
       hasTrace ||
       shown.unread.length > 0 ||
       match.isBack ||
@@ -284,8 +287,9 @@ class LooseVolume {
     const wrong =
       wrongInRescue(program, rescued, this.options, lines) ??
       leftOutOfRescue(program, rescued, later, written)
+    const commits = written.map(({ group, path, number }) => `${group}: ${path} is ${number}`)
     const why = (): string =>
-      `${wrong}\n${this.states.all.map((state) => state.lines.join("; ")).join("\n")}\n${this.cut}`
+      `${wrong}\nshows ${rescued.map(({ path, errno, facts }) => `${path} is ${facts.number}, errno ${errno}`).join("; ")}\ncommits ${later.join(" ")} of ${commits.join("; ")}\n${this.trail.join("\n")}`
     const cause = "the commits after a gap do not show what they have"
     return this.expect(LATER, wrong === undefined, cause, why)
   }
