@@ -24,7 +24,6 @@ const PROGRAM = "/tmp/sync-write"
 const HELD_MS = 1500
 
 const NO_CODES = "errors of the start have no codes yet"
-const NO_SYNC_FLAGS = "O_SYNC and O_DSYNC do nothing yet"
 const NO_ERASE = "eraseCorrupt is not built yet"
 
 /** What a volume can suffer, and how it is put right again if that is possible. */
@@ -320,12 +319,12 @@ const hidden: readonly PageCase[] = [
   },
 ]
 /** On a disk that refuses every flush from this write on. Linux gives the error to whoever asked for a safe write. */
-const syncs = ["plain", "fsync", "O_SYNC", "O_DSYNC"].map((how): PageCase => {
+const HOW = ["plain", "fsync", "O_SYNC", "O_DSYNC", "O_SYNC and pwrite", "O_SYNC after F_SETFL"]
+const syncs = HOW.map((how): PageCase => {
   const isSafe = how !== "plain"
   const expected = isSafe ? "EIO\n" : "done\n"
   return {
     name: `a write (${how}) on a disk that cannot flush ${isSafe ? "fails with EIO" : "succeeds"}`,
-    known: how.startsWith("O_") ? NO_SYNC_FLAGS : undefined,
     async work(t, volume) {
       const page = await withVolume(t, volume)
       const { call } = page

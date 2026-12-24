@@ -15,8 +15,7 @@ mod kernel {
 // the instance. A program gets functions from this module and never the global.
 //
 // `budget` is how many more calls the programs of this Worker may make before the next look at the clock, as the host counts
-// them. The import that was there before looks at the clock, so the last call of each budget is its. `masks` is the same for
-// changes of the signal mask, which the host counts apart.
+// them. `masks` is the same for changes of the signal mask, which the host counts apart.
 global_asm!(
     ".globaltype current, i32",
     ".globl current",
@@ -60,14 +59,22 @@ pub fn caller() -> u32 {
     value
 }
 
-/// Nothing when the program has to look at the clock. A long path counts as several calls.
+/// Each call begins with this. When the budget is used up, it looks at the clock and may let others run. A long path counts as
+/// several calls.
 #[inline(always)]
-pub fn turns(path_bytes: u32) -> Option<()> {
-    if budget() > units(path_bytes) {
-        Some(())
-    } else {
-        None
+pub fn turns(path_bytes: u32) {
+    if budget() <= units(path_bytes) {
+        give_way();
     }
+}
+/// Looks at the clock. When others have waited long enough they run now, and the host sets a new budget. This does not return to a
+/// program that has ended meanwhile.
+///
+/// Not inlined, because every call has it.
+#[inline(never)]
+pub fn give_way() {
+    set_budget(0);
+    host::pause(0);
 }
 #[inline(always)]
 fn units(path_bytes: u32) -> i32 {
@@ -80,14 +87,10 @@ const BYTES_PER_CALL_BITS: u32 = 14;
 pub fn spend(bytes: u32) {
     set_budget(budget() - (bytes >> BYTES_PER_CALL_BITS) as i32);
 }
-/// Nothing when a call that has moved so many bytes has to look at the clock before it moves more. It has not spent them yet.
+/// Whether a call that has moved so many bytes has to look at the clock before it moves more. It has not spent them yet.
 #[inline(always)]
-pub fn turns_after(bytes: u32) -> Option<()> {
-    if budget() > (bytes >> BYTES_PER_CALL_BITS) as i32 {
-        Some(())
-    } else {
-        None
-    }
+pub fn is_used_up_by(bytes: u32) -> bool {
+    budget() <= (bytes >> BYTES_PER_CALL_BITS) as i32
 }
 
 /// What an export of this module returns to its program. Nobody makes one but the functions below, and they first run the signal
@@ -123,13 +126,15 @@ pub fn returns(result: i32) -> Done {
 pub fn returns_quietly(result: i32) -> Done {
     Done(result)
 }
-/// Counts a change of the signal mask. Nothing when it is time to give way once.
+/// The same as [`turns`] for a change of the signal mask.
 #[inline(always)]
-pub fn mask_turns() -> Option<()> {
+pub fn mask_turns() {
     const A_TURN: i32 = 256;
     let made = masks() + 1;
     set_masks(if made < A_TURN { made } else { 0 });
-    if made < A_TURN { Some(()) } else { None }
+    if made == A_TURN {
+        give_way();
+    }
 }
 
 /// The calls, by the numbers that a test counts them with.
@@ -179,9 +184,14 @@ pub enum Call {
     SetFlags = 38,
     Renumber = 39,
     Umask = 40,
-    Poll = 41,
-    Terminal = 42,
-    OpenTerminal = 43,
+    Suspend = 41,
+    Pending = 42,
+    #[cfg(feature = "shared")]
+    SpawnThread = 43,
+    TakeSignal = 44,
+    Poll = 45,
+    Terminal = 46,
+    OpenTerminal = 47,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

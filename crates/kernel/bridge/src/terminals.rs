@@ -44,7 +44,8 @@ fn told_with(asked: u32) -> u32 {
 
 #[unsafe(export_name = "runtime_proc.tty_ioctl")]
 pub extern "C" fn tty_ioctl(fd: i32, asked: u32, arg: i32) -> Done {
-    match turns(0).and_then(|()| control(fd, asked, arg)) {
+    turns(0);
+    match control(fd, asked, arg) {
         Some(result) => finish(Call::Terminal, 0, or_negative(result)),
         None => elsewhere(Call::Terminal, 0, 0, || slow::tty_ioctl(fd, asked, arg)),
     }
@@ -94,21 +95,23 @@ pub extern "C" fn tty_open_peer(master: i32, flags: i32, out: u32) -> Done {
         || slow::tty_open_peer(master, flags, out),
     )
 }
-/// A program that names no place for its descriptor gets none.
 #[inline(always)]
 fn open(out: u32, make: impl FnMut() -> Answer, slow: impl FnOnce() -> i32) -> Done {
-    let opened = turns(0).and_then(|()| {
-        let Some(out) = Span::of(out, size_of::<u32>() as u32) else {
-            return Some(Err(Errno::EFAULT.into()));
-        };
-        let opened = once_free(make)?;
-        Some(opened.map(|fd| {
-            out.put_word::<0>(fd);
-            0
-        }))
-    });
-    match opened {
+    turns(0);
+    match open_at(out, make) {
         Some(result) => finish(Call::OpenTerminal, 0, or_negative(result)),
         None => elsewhere(Call::OpenTerminal, 0, 0, slow),
     }
+}
+/// A program that names no place for its descriptor gets none.
+#[inline(always)]
+fn open_at(out: u32, make: impl FnMut() -> Answer) -> Here<u32> {
+    let Some(out) = Span::of(out, size_of::<u32>() as u32) else {
+        return Some(Err(Errno::EFAULT.into()));
+    };
+    let opened = once_free(make)?;
+    Some(opened.map(|fd| {
+        out.put_word::<0>(fd);
+        0
+    }))
 }

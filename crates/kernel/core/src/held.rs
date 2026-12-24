@@ -2,7 +2,7 @@
 //! and put another file there. So the thread keeps the file for the time of the call, as `fdget` does on Linux. TypeScript has
 //! the same two words for it, and the end of a thread lets go of both.
 use crate::calls::{Caller, begin};
-use crate::ends::{can_drop, drop_file};
+use crate::ends::{can_drop, drop_use};
 use crate::terminals;
 use abi::layout::step;
 use abi::{Answer, Refusal};
@@ -72,26 +72,26 @@ pub fn hold(locked: Locked, me: Caller, file: FileId) {
     }
 }
 
-/// The call is over, or a handler runs in the middle of it. `NOT_HERE` when nobody else has the file any more and its end is for TypeScript.
+/// The call is over, or a handler runs in the middle of it. Rust keeps one file for a call, and one that TypeScript makes may have a
+/// second. `NOT_HERE` when nobody else has one of them any more and its end is for TypeScript.
 #[unsafe(no_mangle)]
 pub extern "C" fn let_go(caller: u32) -> Answer {
     let (me, mut outside) = begin(caller);
-    let kept = me.thread.uses().get();
-    if kept.is_none() && me.thread.at_terminal().is(AtTerminal::Nothing) {
+    let kept = [me.thread.uses(), me.thread.uses_too()];
+    let is_used = kept.iter().any(|word| !word.is(None));
+    if !is_used && me.thread.at_terminal().is(AtTerminal::Nothing) {
         return Answer::DONE;
     }
     lock::with(&mut outside, me.worker, |locked| {
         terminals::end_call(locked, me.slot);
-        // That is done, also when the file is for TypeScript.
+        // That is done, also when a file is for TypeScript.
         locked.savepoint();
-        let Some(kept) = kept else {
-            return Ok(());
-        };
-        if !can_drop(locked.quiet(), Some(kept)) {
+        if !kept.iter().all(|word| can_drop(locked.quiet(), word.get())) {
             return Err(Refusal::NotHere);
         }
-        locked.set(me.thread.uses(), None);
-        drop_file(locked, kept);
+        for word in kept {
+            drop_use(locked, me.thread, word);
+        }
         Ok(())
     })
     .into()

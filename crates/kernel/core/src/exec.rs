@@ -1,7 +1,7 @@
 //! `exec`: a process goes on with another program. JavaScript finds the file and compiles it. With one thread the process begins
 //! the program at once, and with more once all of them have left the one before.
 use crate::calls::{Caller, begin};
-use crate::ends::{can_anybody_end, can_drop, dismiss, end_process, put_descriptor};
+use crate::ends::{can_anybody_end, can_drop, dismiss, drop_from, end_process, put_descriptor};
 use crate::jobs::{Request, place, place_in, set_job};
 use crate::memories::free_memory;
 use crate::signals::settle;
@@ -51,6 +51,24 @@ fn begin_program(me: Locked, process: &Process) {
     me.set(process.suspended(), false);
     me.set(process.last_thread(), 0);
     me.set(process.executed(), true);
+}
+
+/// The program that the process begins has been read, so its file closes.
+#[unsafe(no_mangle)]
+pub extern "C" fn close_program(caller: u32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let program = me.thread.program();
+    if program.is(None) {
+        return Answer::DONE;
+    }
+    lock::with(&mut outside, me.worker, |locked| {
+        if !can_drop(locked.quiet(), program.get()) {
+            return Err(Refusal::NotHere);
+        }
+        drop_from(locked, program);
+        Ok(())
+    })
+    .into()
 }
 
 /// The process goes on with another program as soon as all of its threads have left this one, in the Worker `only`, or with -1 in
@@ -111,8 +129,8 @@ pub fn go_on(me: Locked, home: Slot, after: Job, now: Moment) {
     me.set(row.after(), Job::None);
     me.set(row.exit(), None);
     me.set(row.kill(), None);
-    me.set(row.pending(), row.shared().get());
-    me.set(row.shared(), SignalSet::NONE);
+    // `replace` has put the own ones of the thread that goes on to those of the process.
+    me.set(row.pending(), SignalSet::NONE);
     me.set(row.blocked(), row.after_mask().get());
     me.set(row.thread(), kernel::MAIN_THREAD);
     // What waited for a handler of the program before has none now.

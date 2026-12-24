@@ -95,8 +95,20 @@ pub unsafe fn take_over(_: &mut Outside, worker: WorkerId, gone: WorkerId) -> Op
     // Whoever had the lock may have said that it is at work. It is gone, so it doesn't say that this is over.
     head().at_work().put(0);
     let settled = settle();
+    held.savepoint();
+    count_recovered(held.changes(), settled);
     held.finish();
     Some(settled)
+}
+
+/// For whoever wants to know how often this was needed.
+#[inline(always)]
+fn count_recovered(me: Locked, settled: i32) {
+    me.add(global::locks_recovered(), 1);
+    if settled > 0 {
+        me.add(global::updates_undone(), 1);
+        me.add(global::words_undone(), settled);
+    }
 }
 
 /// The lock is this Worker's. It has to be given back with one of the functions that take it. Dropping it any other way calls an
@@ -242,6 +254,19 @@ impl<'held> Locked<'held> {
         word.put(word.get() | bit_of(slot));
         area.has_wakes().put(true);
     }
+    /// This Worker may change nothing from now on. It looks at its mark each time that it has got the lock, and whoever waits may
+    /// take the lock from a Worker with this mark. So only who has the lock says so. No undo takes it back.
+    #[inline(always)]
+    pub fn retire(self, worker: WorkerId) {
+        let life = life_of(worker);
+        life.store(life.load() | store::IS_RETIRED);
+    }
+    /// Another Worker can have the number now, and a word of its own in the lock.
+    #[inline(always)]
+    pub fn admit(self, worker: WorkerId) {
+        let life = life_of(worker);
+        life.store((life.load() | store::IS_RETIRED) + 1);
+    }
     /// The same for whoever waits until the system is over, or somebody leaves.
     #[inline(always)]
     pub fn wake_system(self) {
@@ -308,11 +333,38 @@ fn wake_now(own: WorkerId, slot: Slot) {
                 .woken()
                 .at(slot.index() / u32::BITS)
                 .set_bits(bit_of(slot));
-            there.wake().wake();
-            if worker == WorkerId::LANES {
-                host::ring();
-            }
+            wake_worker(worker);
         }
+    }
+}
+
+/// Everybody looks again at what they wait for, also those who wait for the lock. For when somebody may have changed something and
+/// told nobody.
+#[inline(never)]
+pub fn wake_everybody(_: &mut Outside, own: WorkerId) {
+    head().lock().raw().notify(u32::MAX);
+    for slot in Slot::first(Slot::count()) {
+        let row = slot.row();
+        row.wake().add_one();
+        match row.worker().load() {
+            Lives::Elsewhere(_) => row.wake().notify(u32::MAX),
+            Lives::In(worker) if worker == own => host::woken(slot),
+            Lives::In(_) | Lives::Nowhere => {}
+        }
+    }
+    for worker in WorkerId::first(WorkerId::MOST) {
+        for part in 0..mask_words() {
+            worker.row().woken().at(part).set_bits(u32::MAX);
+        }
+        wake_worker(worker);
+    }
+}
+/// It sleeps on one word for all its processes, and on another one when it has the programs without the tables.
+#[inline(always)]
+fn wake_worker(worker: WorkerId) {
+    worker.row().wake().wake();
+    if worker == WorkerId::LANES {
+        host::ring();
     }
 }
 
@@ -322,7 +374,11 @@ fn wake_now(own: WorkerId, slot: Slot) {
 /// change as long as a Worker runs, so its own calls may read it again each time.
 #[inline(always)]
 fn life(worker: WorkerId) -> i32 {
-    head().retired().at(worker.index() + 1).get()
+    life_of(worker).get()
+}
+#[inline(always)]
+fn life_of(worker: WorkerId) -> &'static Word<i32> {
+    head().retired().at(worker.index() + 1)
 }
 /// What the lock says when this Worker has it, as `ownerWord` in TypeScript. The next one with the same number has another word.
 /// So who has looked at the lock and swaps later doesn't take it from that one by mistake.

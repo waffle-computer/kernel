@@ -25,7 +25,6 @@ export class Lookout {
   sooner(): void {
     if (this.lookMs === FIRST_LOOK_MS) return
     this.lookMs = FIRST_LOOK_MS
-    this.stopLook()
     this.lookLater()
   }
   stop(): void {
@@ -42,6 +41,8 @@ export class Lookout {
   }
   private lookLater(): void {
     if (this.isStopped) return
+    // The look before may have asked for one already.
+    this.stopLook()
     this.stopLook = lookLater(() => {
       this.lookMs = Math.min(LAST_LOOK_MS, this.lookMs * LOOK_GROWTH)
       this.onTimer()

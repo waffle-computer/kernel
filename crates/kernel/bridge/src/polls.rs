@@ -1,6 +1,7 @@
 //! `poll_oneoff` and `ppoll`. The questions of a program go onto the stage one by one, and the kernel puts its answers beside them.
 //! Clocks are not its business: this part knows when they are due, and that is when the call stops waiting.
 use crate::program::Span;
+use crate::sleeps::moment_of;
 use crate::turns::{Call, Done, caller, elsewhere, finish, turns};
 use crate::waits::{Handled, Tried, Tries};
 use crate::{Here, errno_of, host, or_negative};
@@ -83,10 +84,11 @@ impl Clocks {
 impl Poll {
     #[inline(always)]
     fn of(asked: u32, told: u32, count: u32, out: u32) -> Option<Poll> {
-        if count == 0 || count > wire::MOST_PIECES as u32 {
+        const MOST: u32 = wire::MOST_PIECES as u32;
+        turns(count.min(MOST) * COST);
+        if count == 0 || count > MOST {
             return None;
         }
-        turns(count * COST)?;
         // An answer is shorter than a question. So one list may lie on the other, but it may not begin in the middle of it.
         let distance = told.wrapping_sub(asked);
         if distance > 0 && distance < count * ASKED_BYTES {
@@ -222,7 +224,9 @@ fn due(asked: Span, since: f64) -> f64 {
     if asked.half::<40>() & IS_MOMENT == 0 {
         since + ms
     } else {
-        ms - host::origin()
+        // Only these two came past `ask`.
+        let clock = Clock::from_number(asked.word::<16>() as i32).unwrap_or(Clock::Monotonic);
+        moment_of(clock, ms)
     }
 }
 /// What is ready, as the C library reads it from an answer.

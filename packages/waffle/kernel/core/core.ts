@@ -1,5 +1,5 @@
 /** The Rust module in one Worker, and the small module beside each program that calls it. */
-import { sharedNow } from "../core-ts/combined/kernel/clock.ts"
+import { sharedNow } from "../../store/clock.ts"
 import { G } from "../core-ts/combined/kernel/layout.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
 import { ring } from "../lane/layout.ts"

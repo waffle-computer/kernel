@@ -629,6 +629,7 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     budget,
     pause: (seat) =>
       wrapped("i", (() => {
+        budget.value = ENDLESS
         const turn = calls.tick(seat.proc)
         if (turn === GONE) throw LEAVE
         if (turn === BLOCK) park(seat.proc)

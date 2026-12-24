@@ -18,10 +18,12 @@ import {
   JobFor,
   NEEDS_MORE,
   Step,
+  TakenOver,
   WaitHow,
 } from "../kernel/core/shared-numbers.ts"
 import {
   EVERYBODY,
+  FROM_THREAD,
   LIBC_CANCEL,
   SPACE_CHILD_STOP,
   SPACE_CHILD_WAIT,
@@ -342,6 +344,7 @@ const program: readonly Numbers[] = [
     MASK_BYTES,
     NO_DISPATCH,
     LIBC_CANCEL,
+    FROM_THREAD,
   }),
 ]
 const core: readonly Numbers[] = [
@@ -352,6 +355,7 @@ const core: readonly Numbers[] = [
   values("job_for", JobFor),
   unsigned("claimed", Claimed),
   values("wait_how", WaitHow),
+  values("taken_over", TakenOver),
   unsigned("area", AREA),
   fields("kept", KEPT),
 ]

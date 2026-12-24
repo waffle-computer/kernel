@@ -48,6 +48,14 @@ pub fn show_page(locked: Locked, terminal: TerminalId) {
     }
 }
 
+/// Whoever was looking after a terminal is gone, and nobody knows which one that was.
+pub fn note_all(locked: Locked) {
+    for terminal in TerminalId::first(TerminalId::MOST) {
+        if terminal.row().is_used().get() {
+            terminal.note(locked);
+        }
+    }
+}
 /// Looks after the terminals that somebody has left a note about: the page, or a call that had done enough. Whoever gives the lock
 /// back makes this call until there are no more. `BUSY` when somebody else has the lock by then, who does it after that. `NOT_HERE`
 /// when keys or a hang-up could end somebody whose end is for TypeScript.

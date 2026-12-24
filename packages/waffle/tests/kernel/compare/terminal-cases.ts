@@ -15,8 +15,9 @@ import {
 } from "../../../kernel/core-ts/terminals/kernel/termios.ts"
 import { L } from "../../../kernel/core-ts/terminals/kernel/line.ts"
 import { Master, Y } from "../../../kernel/core-ts/terminals/kernel/tty.ts"
-import { Job, P, T, TERMINAL_BASE, THREAD_OVER } from "../core.ts"
+import { G, Job, P, T, TERMINAL_BASE, THREAD_OVER } from "../core.ts"
 import { terminalsOf } from "../core/with-terminals.ts"
+import { GONE } from "../world.ts"
 import { as, type Cases, close, neverWaits, open, pipe, thread, unlink } from "./case.ts"
 import type { Answer, At, Given, Program } from "./program.ts"
 
@@ -1409,6 +1410,73 @@ function endsInTypeScript(p: Program, leader: Child): void {
   leavesOne(p, leader)
 }
 
+/** A child in the Worker that the page gives up. */
+function childInLost(p: Program): Child {
+  const made = p.fork(GONE)
+  if (typeof made === "number") throw new Error(`no child: ${made}`)
+  return made
+}
+/** The caller leads the session of the terminal, and the only master is in a Worker that is lost. */
+function masterInLost(p: Program): void {
+  terminal(p)
+  isOwn(p, Signal.HUP, SignalMode.HANDLE)
+  childInLost(p)
+  close(p, MASTER)
+}
+/** The leader of the session is in a Worker that is lost, and in the middle of a long write. Its child waits to print too. */
+function leaderInLost(p: Program): void {
+  openMaster(p)
+  ioctl(p, MASTER, Ioctl.TIOCSPTLCK, wordOf(0))
+  as(p, childInLost(p), () => {
+    p.call("setsid")
+    openPeer(p, MASTER)
+    const other = child(p)
+    p.write(SLAVE, 40_000)
+    as(p, other, () => print(p, "next"))
+  })
+}
+const giveUp = (p: Program): void => p.kernel.condemn(GONE)
+const bury = async (p: Program): Promise<string> => JSON.stringify(await p.kernel.recover(GONE))
+
+const LOST: Cases = {
+  "tell a Worker to stop that has the last master": {
+    isInPieces: true,
+    buries: GONE,
+    prepare: masterInLost,
+    call: giveUp,
+  },
+  "bury a Worker that has the last master": {
+    isInPieces: true,
+    buries: GONE,
+    prepare: masterInLost,
+    call: bury,
+  },
+  "tell a Worker to stop that has the leader, who prints": {
+    isInPieces: true,
+    buries: GONE,
+    prepare: leaderInLost,
+    call: giveUp,
+  },
+  "bury a Worker that has the leader, who prints": {
+    isInPieces: true,
+    buries: GONE,
+    prepare: leaderInLost,
+    call: bury,
+  },
+  "bury a Worker that was looking after a terminal, and its note is gone": {
+    isInPieces: true,
+    buries: GONE,
+    prepare: (p) => {
+      ofPage(p)
+      isOwn(p, Signal.HUP, SignalMode.HANDLE)
+      pageTypes(p, "keys\r")
+      pageAsks(p, Y.AskedEnd, 1)
+      p.world.words[G.Notes] = 0
+    },
+    call: bury,
+  },
+}
+
 const ENDS: Cases = {
   "end of the leader of a terminal's session": {
     isLost: true,
@@ -1433,7 +1501,6 @@ const ENDS: Cases = {
     isLost: true,
     prepare: (p) => ledByChild(p, waitsForNext),
     call: end,
-    notInRust: true,
   },
   "type what ends the only one who has the other side": {
     isInPieces: true,
@@ -1485,5 +1552,6 @@ export const TERMINAL_CASES: Cases = {
   ...SETTING,
   ...SESSIONS,
   ...PAGE,
+  ...LOST,
   ...ENDS,
 }

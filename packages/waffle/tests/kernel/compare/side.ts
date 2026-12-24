@@ -7,6 +7,7 @@ import {
   G,
   LineWord,
   MAX_TERMINALS,
+  MAX_WORKERS,
   P,
   PROC_BASE,
   QUEUE_BASE,
@@ -23,6 +24,7 @@ import {
   broken,
   clock,
   copyOf,
+  joinWaiting,
   makeWorld,
   newWorker,
   OTHER,
@@ -67,7 +69,7 @@ export function comparable(live: Tables): Tables {
     if (words[row + P.Futex] !== Futex.Waiting)
       words[row + P.FutexAt] = words[row + P.FutexTurn] = 0
   }
-  for (const worker of [WORKER, OTHER]) {
+  for (let worker = 0; worker < MAX_WORKERS; worker++) {
     const row = WORKER_BASE + worker * W.WORDS
     words[row + W.Wake] = 0
     words.fill(0, row + W.Woken, row + W.Ran)
@@ -83,6 +85,7 @@ export function comparable(live: Tables): Tables {
   }
   words.fill(0, QUEUE_BASE, QUEUE_BASE + at.processes)
   for (const word of COUNTERS) words[word] = 0
+  joinWaiting(tables)
   return tables
 }
 
@@ -153,11 +156,13 @@ export class Side {
     const { files, kernel } = this.judge
     if (this.tried.isLost) return void (await kernel.recover(WORKER))
     const { lock } = files
-    if (!lock.takeOver(WORKER + 1)) return
-    files.mend()
-    // As `recover` does it: every terminal is looked after, because the note about one may be lost with that Worker.
-    kernel.onRecovered?.()
-    lock.drop()
+    if (lock.takeOver(WORKER + 1)) {
+      files.mend()
+      // As `recover` does it: every terminal is looked after, because the note about one may be lost with that Worker.
+      kernel.onRecovered?.()
+      lock.drop()
+    }
+    if (this.tried.buries !== undefined) await kernel.recover(this.tried.buries)
   }
   broken(): readonly string[] {
     return broken(this.judge)

@@ -26,6 +26,9 @@ mod slow {
         pub safe fn thread_kill(thread: i32, signal: i32) -> i32;
         #[link_name = "runtime_proc.thread_exit"]
         pub safe fn thread_exit() -> i32;
+        #[cfg(feature = "shared")]
+        #[link_name = "wasi.thread-spawn"]
+        pub safe fn thread_spawn(argument: i32) -> i32;
     }
 }
 
@@ -36,12 +39,12 @@ fn known(thread: i32) -> Option<i32> {
 }
 #[inline(always)]
 fn id(thread: i32) -> Here<u32> {
-    turns(0)?;
     once_free(|| kernel::thread_id(caller(), thread))
 }
 #[unsafe(export_name = "runtime_proc.thread_id")]
 pub extern "C" fn thread_id() -> Done {
     const CALLER: i32 = 0;
+    turns(0);
     match id(CALLER) {
         Some(id) => finish(Call::ThreadId, 0, or_negative(id)),
         None => elsewhere(Call::ThreadId, 0, 0, || slow::thread_id()),
@@ -49,6 +52,7 @@ pub extern "C" fn thread_id() -> Done {
 }
 #[unsafe(export_name = "runtime_proc.thread_id_of")]
 pub extern "C" fn thread_id_of(thread: i32) -> Done {
+    turns(0);
     match known(thread).and_then(id) {
         Some(id) => finish(Call::ThreadIdOf, 0, or_negative(id)),
         None => elsewhere(Call::ThreadIdOf, 0, 0, || slow::thread_id_of(thread)),
@@ -64,7 +68,7 @@ pub extern "C" fn thread_kill(thread: i32, signal: i32) -> Done {
 #[inline(always)]
 fn send(thread: i32, signal: i32) -> Here<u32> {
     const NO_SIGNAL: i32 = 0;
-    turns(0)?;
+    turns(0);
     let thread = known(thread)?;
     let signal = if signal == NO_SIGNAL {
         NO_SIGNAL
@@ -76,8 +80,17 @@ fn send(thread: i32, signal: i32) -> Here<u32> {
 /// It runs only the end of libc's own code from now on.
 #[unsafe(export_name = "runtime_proc.thread_exit")]
 pub extern "C" fn thread_exit() -> Done {
-    match turns(0).and_then(|()| once_free(|| kernel::retire(caller()))) {
+    turns(0);
+    match once_free(|| kernel::retire(caller())) {
         Some(retired) => finish(Call::ThreadExit, 0, or_negative(retired)),
         None => elsewhere(Call::ThreadExit, 0, 0, || slow::thread_exit()),
     }
+}
+/// Another thread. The host begins it. This is here for the end of the call: a program that was told to end starts none, and must
+/// not hear of that, because it could end itself with a status of its own first.
+#[cfg(feature = "shared")]
+#[unsafe(export_name = "wasi.thread-spawn")]
+pub extern "C" fn thread_spawn(argument: i32) -> Done {
+    turns(0);
+    elsewhere(Call::SpawnThread, 0, 0, || slow::thread_spawn(argument))
 }

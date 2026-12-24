@@ -98,9 +98,11 @@ fn write_file(
 #[inline(always)]
 fn file_of(me: Caller, fd: i32, step: Step) -> Result<(&'static Handle, InodeId), Refusal> {
     let row = opened(me, fd, step)?.row();
-    // Whoever watches files wants to hear of this.
+    let flags = row.flags().get();
+    // Whoever watches files wants to hear of this. And nothing here waits for the disk.
     let is_usual = row.kind().is(FileKind::Regular)
-        && row.flags().get().may_write()
+        && flags.may_write()
+        && !flags.saves()
         && head().watched().get() & told::WRITTEN == 0;
     if !is_usual {
         return Err(Refusal::NotHere);
