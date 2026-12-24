@@ -4123,6 +4123,35 @@ renames and unlinks, with a null name. An event identical to the newest unread o
 More than 128 unread events on one watch become a single overflow record, which ends that watch.
 A registration that races its process's exit fails and leaves no subscription behind.
 
+## Watching files with `inotify`
+
+Three calls of `runtime_fs` make and change a descriptor that tells what happens to files, as `inotify(7)` describes it. Each
+answers a number from 0 on, or `-errno`.
+
+- `runtime_fs.inotify_init1(flags: i32) -> i32`: creates the descriptor. The flags are `1` (`IN_CLOEXEC`) and `2`
+  (`IN_NONBLOCK`), and any other one fails with `-EINVAL`. `-EMFILE` when the process has no descriptor left, or when 256 of
+  these are open in the whole system.
+- `runtime_fs.inotify_add_watch(fd: i32, path_ptr: u32, path_len: u32, mask: i32) -> i32`: watches the file that the path leads
+  to from the current directory, or gives the watch that `fd` has on it the new mask. Answers the number of the watch. The bits
+  are those of Linux. A mask may name no event at all, such as `IN_ONLYDIR` alone. `0` and unknown bits fail with `-EINVAL`, also
+  when `fd` is not open. `0x08000000` is an addition (`IN_RECURSIVE`): the watch is for all that is below the directory too, and
+  its events have the path from there in place of a name. Further errors are `-EBADF`, `-EINVAL` for a descriptor of another kind
+  and for `IN_MASK_ADD` with `IN_MASK_CREATE`, `-EEXIST` for `IN_MASK_CREATE` when there is a watch, `-ENOTDIR` for `IN_ONLYDIR`
+  when it is no directory, `-EACCES` without permission to read the file, `-ENOSPC` when there is no room for another watch, and
+  those of a path.
+- `runtime_fs.inotify_rm_watch(fd: i32, number: i32) -> i32`: ends a watch, which is told as `IN_IGNORED`. `-EINVAL` when `fd`
+  has no such watch.
+
+`fd_read` gives whole records of `struct inotify_event`: the number of the watch, the event, the number that joins both halves
+of a move and the length of the name, four bytes each, and then the name with zeros up to a multiple of 16. It fails with
+`EINVAL` when the first record does not fit, so also for one empty buffer. Without a record it waits, or fails with `EAGAIN`.
+An event that is the same as the newest unread one is told once. A reader with 512 KiB of unread records loses what comes
+after them, and gets `IN_Q_OVERFLOW` for the watch `-1` at the end.
+
+A file that has lost its last name and is still open goes on telling the directory where it was, under that name, unless the
+watch has `IN_EXCL_UNLINK`. The kernel knows the last 237 such names, and only those of files that were removed while somebody
+watched. A watch that begins later hears nothing of them, unlike on Linux.
+
 ## Positioned reads and writes
 
 `fd_pread` and `fd_pwrite` read and write at an offset without moving the descriptor's own. Their
