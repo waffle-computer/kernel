@@ -387,7 +387,8 @@ pub fn end_process(me: Locked, slot: Slot, status: Status) {
 fn stays_open(row: &Process, file: FileId) -> bool {
     !row.held_by().is(None) && is_stored(file.row().kind().get())
 }
-fn drop_use(me: Locked, row: &Process, word: &Word<OrZero<FileId>>) {
+/// Lets go of what a call of this process or thread uses, unless that has to stay open.
+pub fn drop_use(me: Locked, row: &Process, word: &Word<OrZero<FileId>>) {
     if !word.get().is_some_and(|file| stays_open(row, file)) {
         drop_from(me, word);
     }
@@ -418,7 +419,7 @@ pub fn let_go(me: Locked, slot: Slot, now: Moment) {
     me.savepoint();
 }
 /// Lets go of the open file that a word names, if it names one.
-fn drop_from(me: Locked, word: &Word<OrZero<FileId>>) {
+pub fn drop_from(me: Locked, word: &Word<OrZero<FileId>>) {
     if let Some(file) = word.get() {
         me.set(word, None);
         drop_file(me, file);

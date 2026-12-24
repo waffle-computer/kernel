@@ -67,7 +67,12 @@ const STOPPED_IN: Readonly<Record<string, readonly string[]>> = {
     "rmdir where somebody works",
   ],
   reap: ["unlink of a file that takes several steps"],
-  let_go: ["read of several steps in a thread", "write of several steps in a thread"],
+  let_go: [
+    "read of several steps in a thread",
+    "write of several steps in a thread",
+    "let go of the two files of a call",
+  ],
+  close_program: ["close the program that was read"],
   wait: ["wait for one that has ended"],
   wait_into: ["wait for one that has ended"],
   end: ["exit", "exit of the last that has a pipe", "end of a thread"],

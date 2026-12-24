@@ -689,6 +689,27 @@ const single: Readonly<Record<string, Stop>> = {
     },
     call: (h) => going(h, () => threadExit(h), new Task(LAST.at, h.task.pid, h.task.slot)),
   },
+  // One is the last end of a pipe, which has to tell the other end.
+  "let go of the two files of a call": {
+    prepare: (h) => {
+      const { calls, kernel } = h.world
+      pipe(h)
+      const files = [0, h.open("/etc/passwd")]
+      for (const fd of files) kernel.useFile(h.task.slot, fd)
+      for (const fd of files) calls.close(h.task, fd)
+    },
+    call: (h) => h.world.kernel.releaseFiles(h.task.slot),
+  },
+  "close the program that was read": {
+    prepare: (h) => {
+      const { calls, kernel } = h.world
+      const { slot } = h.task
+      if (calls.openProgram(slot, ROOT_INO, "/bin/tool") !== 0) throw new Error("no program")
+      kernel.setProc(slot, P.Program, kernel.proc(slot, P.Uses))
+      kernel.setProc(slot, P.Uses, 0)
+    },
+    call: (h) => h.world.kernel.closeProgram(h.task.slot),
+  },
   "close a file at exec": { prepare: (h) => void h.open("/etc"), call: (h) => closeAtExec(h, 0) },
   "ask in a thread whether a file closes at exec": {
     prepare: (h) => {

@@ -2527,7 +2527,7 @@ export class Kernel {
   }
   /** The program of `slot` has been read. */
   closeProgram(slot: number): void {
-    this.change(this, this.closeProgramLocked, rowOf(slot))
+    if (!this.core?.closeProgram(slot)) this.change(this, this.closeProgramLocked, rowOf(slot))
   }
   private closeProgramLocked(row: number): void {
     const file = this.words[row + P.Program]! - 1
@@ -2583,7 +2583,7 @@ export class Kernel {
   }
   /** The call is over. What nobody has any more closes now. */
   releaseFiles(slot: number): void {
-    this.change(this, this.releaseLocked, rowOf(slot))
+    if (!this.core?.releaseFiles(slot)) this.change(this, this.releaseLocked, rowOf(slot))
   }
   private releaseLocked(row: number): void {
     for (const use of [P.Uses, P.UsesToo]) {

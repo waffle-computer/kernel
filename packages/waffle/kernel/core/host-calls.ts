@@ -49,6 +49,8 @@ export interface KernelExports {
   reserve(caller: number, bytes: number): number
   release_blocks(caller: number, first: number, bytes: number): number
   prepare_exec(caller: number): number
+  close_program(caller: number): number
+  let_go(caller: number): number
   close(caller: number, fd: number): number
   dup(caller: number, fd: number, target: number, exact: number, closesWithExec: number): number
   replace(caller: number, only: number, ...more: [...JobWords, number, number]): number
@@ -150,6 +152,13 @@ export abstract class HostCalls {
   /** `undefined` when TypeScript has to do it. */
   prepareExec(slot: number): true | undefined {
     return this.call("prepare_exec", this.caller(slot)) === undefined ? undefined : true
+  }
+  closeProgram(slot: number): true | undefined {
+    return this.call("close_program", this.caller(slot)) === undefined ? undefined : true
+  }
+  /** The call of this thread is over, and its open files are not used any more. */
+  releaseFiles(slot: number): true | undefined {
+    return this.call("let_go", this.caller(slot)) === undefined ? undefined : true
   }
 
   /** 0 or a negative errno, or `undefined` when TypeScript has to do it. */
