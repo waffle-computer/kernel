@@ -1,0 +1,17 @@
+inotify_add_watch: 1
+create folder new
+the other half: exit 0
+poll: 0
+the other half: exit 1
+epoll_ctl: 0
+epoll_wait: 1
+1 123456789abcdef
+delete folder new
+no changes: EINVAL
+no such file: ENOENT
+no inotify: EINVAL
+no descriptor: EBADF
+inotify_rm_watch: 0
+ignored 
+once more: EINVAL
+read: EAGAIN

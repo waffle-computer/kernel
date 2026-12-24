@@ -33,7 +33,7 @@ test("each name has a file of its own, and removing one leaves the others", asyn
   expect(await filesystem.readText("/round/\uFEFFplain")).toBeUndefined()
   expect(await filesystem.readText("/round/plain")).toBe("0")
 })
-test.failing("they are listed, looked up and moved as they are", async () => {
+test("they are listed, looked up and moved as they are", async () => {
   const { filesystem } = start()
   await filesystem.mkdirp("/round")
   for (const [at, name] of NAMES.entries()) await filesystem.writeFile(`/round/${name}`, `${at}`)
@@ -77,7 +77,7 @@ test.failing("links whose names look alike have their own numbers and targets", 
   }
 })
 for (const [what, name] of Object.entries(WRONG)) {
-  test.failing(`${what}: refused before anything is made`, async () => {
+  test(`${what}: refused before anything is made`, async () => {
     const { filesystem } = start()
     await filesystem.mkdirp("/new")
     expect(await codeOf(filesystem.writeFile(`/new/${name}`, "x"))).toBe("EINVAL")
