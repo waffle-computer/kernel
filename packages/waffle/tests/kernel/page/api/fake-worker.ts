@@ -1,7 +1,7 @@
 /** A runtime on real tables, whose Worker is played by this thread. Its programs are functions. */
 import { unpackStart } from "../../../../kernel/worker/start-request.ts"
 import type { ExecRequest, StringBlock } from "../../../../kernel/abi/calls.ts"
-import { interpreterOf } from "../../../../kernel/abi/exec-request.ts"
+import { HEAD_BYTES, interpreterOf } from "../../../../kernel/abi/exec-request.ts"
 import { addedTo } from "../../../../kernel/core-install.ts"
 import { CannotBring, Pending } from "../../../../kernel/late/pending.ts"
 import { SystemImage } from "../../../../kernel/late/system-image.ts"
@@ -39,7 +39,6 @@ const PIPE_BYTES = 65536
 const WASM = new Uint8Array([0, 0x61, 0x73, 0x6d, 1, 0, 0, 0])
 const RUNNABLE = 0o755
 const MOST_SCRIPTS = 5
-const SCRIPT_LINE = 256
 const NEVER = new AbortController().signal
 const decoder = new TextDecoder()
 const encoder = new TextEncoder()
@@ -111,7 +110,7 @@ class FakeWorker {
   }
   private headOf(path: string): Uint8Array {
     const { files } = this
-    const head = new Uint8Array(SCRIPT_LINE)
+    const head = new Uint8Array(HEAD_BYTES)
     // Whoever may run a file need not be allowed to read it.
     files.actFor(0, 0)
     const handle = files.open(ROOT_INO, path, OpenFlag.READ | OpenFlag.QUIET, 0)

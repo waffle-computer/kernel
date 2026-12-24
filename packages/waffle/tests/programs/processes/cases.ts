@@ -68,7 +68,6 @@ const scripts: readonly Case[] = firstLines.concat([
     },
     script: "try ./open; try ./longer",
     out: lines(...refused("ENOEXEC"), ...refused("ENOEXEC")),
-    fails: { new: "it takes what it has read for the whole path" },
   },
   {
     name: "an argument that is too long for the first 256 bytes is cut",
@@ -77,14 +76,29 @@ const scripts: readonly Case[] = firstLines.concat([
     out: lines(
       ...twice(shown(SHOW, longArgument.slice(`#!${SHOW} `.length, HEAD - 1), "./script")),
     ),
-    fails: { new: "it keeps one byte more" },
   },
   {
     name: "a zero byte ends the path of an interpreter",
     files: { script: `#!${SHOW}\0more\n` },
     script: "try ./script a",
     out: lines(...twice(shown(SHOW, "./script", "a"))),
-    fails: { new: "it looks for a path with everything up to the end of the line" },
+  },
+  {
+    name: "a zero byte ends the argument of an interpreter too",
+    files: { script: `#!${SHOW} one\0two\n`, empty: `#!${SHOW} \0two\n`, open: `#!${SHOW} ` },
+    script: "try ./script; try ./empty; try ./open",
+    out: lines(
+      ...twice(shown(SHOW, "one", "./script")),
+      ...twice(shown(SHOW, "", "./empty")),
+      // Behind the end of the file Linux finds zero bytes.
+      ...twice(shown(SHOW, "", "./open")),
+    ),
+  },
+  {
+    name: "a first line without a path names the current folder, which can't run",
+    files: { zero: `#!\0${SHOW}\n`, over: "#! " },
+    script: "try ./zero; try ./over",
+    out: lines(...refused("EACCES"), ...refused("EACCES")),
   },
   {
     name: "a file without a format that the kernel knows is refused",
