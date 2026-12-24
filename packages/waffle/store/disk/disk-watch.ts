@@ -20,7 +20,7 @@ export const isVolumeTaken = (volume: string): Promise<boolean> =>
   isTaken(navigator.locks, volumeLock(volume))
 
 /**
- * Takes the volume's lock away from the disk Worker with this `life`, for one that the browser can't end. Nobody can tell the
+ * Takes the volume's lock away from the disk Worker with this `life`, for one that the browser doesn't end. Nobody can tell the
  * browser whom to take a lock from. So whoever gets it just between the look and the request loses it too, but still has the
  * only open file.
  */
@@ -63,7 +63,7 @@ const SIGN = "volume-sign"
  * connections to databases, and tell their holders within milliseconds. Without this, the disk Worker finds out with its
  * next commit, and Firefox does not finish the clear before that. Ends with the signal.
  */
-export function watchSite(
+export async function watchSite(
   w: Int32Array,
   signal: AbortSignal,
   databases: Pick<IDBFactory, "open"> = indexedDB,

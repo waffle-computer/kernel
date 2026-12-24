@@ -225,9 +225,8 @@ export const lifeCases: readonly PageCase[] = [
         await sh(stuck, "echo saved >/work/first; sync")
         await stuck.filesystem.writeFile("/work/second", encoder.encode(MARK))
         failure = await codeOf(stuck.dispose())
-        // The browser needs a moment to end the Worker that hangs, and nobody can have the volume before.
-        const patient = { workspaceOwnership: { onBusy: "wait" } } as const
-        await withRuntime(inVolume("life-stuck", patient), async (next) => {
+        // Chromium goes on with a Worker that hangs for two seconds. This start waits for its file, and nobody told it to.
+        await withRuntime(inVolume("life-stuck"), async (next) => {
           said = await sh(next, "cat /work/first")
         })
       })

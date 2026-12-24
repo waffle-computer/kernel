@@ -1,7 +1,8 @@
 /** The end of a runtime in a real browser when something is in its way: a hidden page, a disk in trouble, a start that isn't over. */
 import { Sight } from "../../../../../kernel/page/api/life/parking.ts"
 import { createRuntime } from "../../../../../kernel/page/api/start.ts"
-import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
+import type { Runtime } from "../../../../../runtime.ts"
+import { VfsErrorCode } from "../../../../../vfs/shared/error-code.ts"
 import { DASH, ENV, type PageCase, sleep } from "../case.ts"
 import { codeOf, sh } from "./in-page.ts"
 import {
@@ -22,13 +23,10 @@ import {
 
 const OLD = "/work/old"
 const IMPATIENT_MS = 300
-/** Whoever had the volume before may need a moment to end. */
-const patient = (name: string): RuntimeOptions =>
-  inVolume(name, { workspaceOwnership: { onBusy: "wait" } })
 const withOldFile = (name: string): Promise<unknown> =>
-  withRuntime(patient(name), (runtime) => sh(runtime, `echo old >${OLD}`))
+  withRuntime(inVolume(name), (runtime) => sh(runtime, `echo old >${OLD}`))
 const printed = (name: string, script: string): Promise<string> =>
-  withRuntime(patient(name), (runtime) => sh(runtime, script))
+  withRuntime(inVolume(name), (runtime) => sh(runtime, script))
 /** Its page is hidden, and has given its volume away before anybody has read a file. */
 async function parked(name: string): Promise<Runtime> {
   const eyes = new Eyes()
@@ -148,18 +146,20 @@ export const endCases: readonly PageCase[] = [
     },
   },
   {
-    name: "a start that ends at any moment leaves nothing",
+    name: "a start that ends at any moment leaves nothing, and the next one can have its volume",
     right: [[], {}],
     async got(place) {
       await place.runtime.dispose()
       const failures: unknown[] = []
       const left = await leftBy(async () => {
         for (let ms = 0; ms < 60; ms += 3) {
-          const runtime = createRuntime(ms % 2 === 0 ? {} : patient("end-early"))
-          runtime.filesystem.ready().catch(() => {})
+          const runtime = createRuntime(ms % 2 === 0 ? {} : inVolume("end-early"))
+          const starting = codeOf(runtime.filesystem.ready())
           await sleep(ms)
           const failure = await codeOf(runtime.dispose())
           if (failure !== undefined) failures.push(`${ms} ms: ${failure}`)
+          // The runtime before this one has ended, whatever it was doing.
+          if ((await starting) === VfsErrorCode.WorkspaceBusy) failures.push(`${ms} ms: busy`)
         }
       })
       return [failures, left]
@@ -200,7 +200,7 @@ export const endCases: readonly PageCase[] = [
       await place.runtime.dispose()
       for (let round = 1; round <= 4; round++) {
         const eyes = new Eyes()
-        const runtime = createRuntime(patient("end-back"), undefined, eyes)
+        const runtime = createRuntime(inVolume("end-back"), undefined, eyes)
         await sh(runtime, "cat /work/* >/dev/null 2>&1")
         eyes.see(Sight.Hidden)
         await until(() => isVolumeFree("end-back"))
@@ -232,7 +232,7 @@ export const endCases: readonly PageCase[] = [
       const failures: unknown[] = []
       for (const [at, { sights, pauseMs, isLeft }] of MOMENTS.entries()) {
         const eyes = new Eyes()
-        const runtime = createRuntime(patient("end-moments"), undefined, eyes)
+        const runtime = createRuntime(inVolume("end-moments"), undefined, eyes)
         await sh(runtime, `echo ${at} >>/work/log`)
         for (const sight of sights) {
           eyes.see(sight)
