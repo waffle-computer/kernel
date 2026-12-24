@@ -167,6 +167,12 @@ pub extern "C" fn lock(
                 Ok(Err(Errno::EAGAIN))
             };
         }
+        // Another thread may have closed the descriptor while this one waited. That has cost the process its locks on the file,
+        // and nothing would take this one away.
+        let is_open = me.descriptor(fd).map(Descriptor::file) == Some(file);
+        if wanted.kind == LockKind::Process && !is_open {
+            return Ok(Err(Errno::EBADF));
+        }
         Ok(put(locked, wanted).map(|()| 0))
     })
     .and_then(|changed| changed.map_err(Stop::from))

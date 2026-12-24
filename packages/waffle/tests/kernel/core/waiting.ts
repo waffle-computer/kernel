@@ -43,6 +43,7 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   // What Linux does, and the TypeScript core never did.
   "pipes, FIFOs and whatever else is open can be locked",
   "a descriptor that is only a name can't be locked",
+  "another thread closes the descriptor while a lock on bytes waits",
 ])
 /** With calls left before the next look at the clock Rust makes a call, and with none the import that was there before does. */
 const BUDGETS = [1000, 0] as const
@@ -816,6 +817,21 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the third would close the circle", last, LockErrno.DEADLK)
     f.isWhole(h)
     isInRust(f, h, "fd_lock")
+  },
+  "another thread closes the descriptor while a lock on bytes waits"(f) {
+    const h = new Hand(false)
+    const [program, other] = lockers(h, 2) as [Program, Program]
+    const helper = secondThread(h)
+    f.equal("a lock on other bytes", program.lock(0, Command.SET, WRITE, 20, 1), 0)
+    f.equal("bytes of the other", other.lock(0, Command.SET, WRITE, 0, 10), 0)
+    onFirstWait(program, () => {
+      f.equal("close", h.world.calls.close(helper, 0), 0)
+      f.equal("unlock", other.lock(0, Command.SET, NONE_THERE), 0)
+    })
+    f.equal("the wait", program.lock(0, Command.SET_WAIT, WRITE, 0, 1), Errno.BADF)
+    f.equal("nothing is left", h.world.words[G.Locks], 0)
+    f.equal("a file that the thread still keeps", kept(h), 0)
+    f.isWhole(h)
   },
   "a descriptor that is only a name can't be locked"(f) {
     const h = new Hand(false)
