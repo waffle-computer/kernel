@@ -56,8 +56,9 @@ interface Instance {
   readonly calls: PageCalls
   enter(slot: number): void
 }
-/** After a start that failed there is no other one for so long, and after each more that fails for twice as long. */
+/** After a start that failed there is no other one for so long, and after each more that fails for twice as long, up to a minute. */
 const FIRST_PAUSE_MS = 1000
+const LONGEST_PAUSE_MS = 60_000
 
 /** The system makes one and keeps it, for every part of the page that has calls in Rust. */
 export class PageCore {
@@ -123,7 +124,7 @@ export class PageCore {
   }
   private pause(): void {
     this.notBefore = performance.now() + this.pauseMs
-    this.pauseMs *= 2
+    this.pauseMs = Math.min(this.pauseMs * 2, LONGEST_PAUSE_MS)
   }
   /** With the instance there already, so that one that can't be made takes no process. */
   private ownProcess(): number | undefined {
