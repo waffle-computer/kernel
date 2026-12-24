@@ -93,6 +93,8 @@ export async function fillPending(
   await steps.using(handle, HERE, async () => {
     const bytes = await stage.contents()
     if (!isSameSource(await sourceOf(bytes), stat.source)) throw wrongContents()
+    // When the disk is full, that has to come out while the file still waits. The stage is of use then.
+    if (isDurable) await saving.sync()
     must(-Math.abs(await parts.bring(stat.row, stat.source, NEVER, { bytes })), HERE)
   })
   if (isDurable) await saving.sync()

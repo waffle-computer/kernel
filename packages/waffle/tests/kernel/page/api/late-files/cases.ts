@@ -60,7 +60,8 @@ export const lateFileCases: readonly PageCase[] = [
   {
     name: "programs start, read and change files that the page brings then",
     right: [
-      "-rwxrwxrwx 14\n",
+      "-rwxrwxrwx 14\n0\n",
+      ["126\n", 0],
       TEXT + TEXT,
       "42\n",
       `${TEXT}more\n`,
@@ -74,8 +75,11 @@ export const lateFileCases: readonly PageCase[] = [
       const store = await storeIn(runtime)
       await store.add("text", bytesOf(TEXT), 0o777)
       const look = await place.sh(
-        "ls -l /work/text | { read mode a b c size rest; echo $mode $size; }",
+        "ls -l /work/text | { read mode a b c size rest; echo $mode $size; }; test -x /work/text && echo $?",
       )
+      await store.add("plain", bytesOf("not to run\n"), 0o644)
+      const plain = await place.sh("/work/plain 2> /dev/null; echo $?")
+      const askedBefore = store.asked.length
       const root = await filesystem.root("/work")
       await root.link("text", "twin")
       await root.symlink("twin", "link")
@@ -88,6 +92,7 @@ export const lateFileCases: readonly PageCase[] = [
       const large = await place.sh("wc -c < /work/large")
       return [
         look.out,
+        [plain.out, askedBefore],
         both.out,
         tool.out,
         added.out,
@@ -178,7 +183,9 @@ export const lateFileCases: readonly PageCase[] = [
       filesystem.registerLazyPaths({ prefixes: ["/pack"] }, loader(pack!))
       const one = await place.sh("cat /lib/one")
       const two = await place.sh("cat /lib/deep/two")
-      const tool = await place.sh("tool", { env: { PATH: "/pack/bin:/usr/bin" } })
+      // The first directory of the path counts, although the second one has its file already.
+      await filesystem.writeFile("/work/tool", `#!${DASH}\necho wrong\n`, { mode: 0o755 })
+      const tool = await place.sh("tool", { env: { PATH: "/pack/bin:/work:/usr/bin" } })
       lazy.markMaterialized({ prefixes: ["/lib"] })
       const before = lib!.length
       const none = await place.sh("test -e /lib/none && echo yes || echo no")

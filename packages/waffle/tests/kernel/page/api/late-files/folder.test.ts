@@ -254,3 +254,21 @@ test("a durable fill needs a volume that is kept, and it is kept when the call i
   const next = await afterCrash(file)
   expect(await next.filesystem.readText("/work/tool")).toBe(TEXT)
 })
+
+test("on a full disk a durable fill changes nothing, and its stage can be used later", async () => {
+  const file = new MemoryFile()
+  const { filesystem } = await start({ disk: Disk.CALM, file })
+  const root = await filesystem.root("/work")
+  await root.createPending("tool", await optionsFor(TEXT))
+  await root.sync()
+  const pending = await root.stat("tool")
+  file.isDiskFull = true
+  const stage = await stageOf(root, TEXT)
+  const ask = () => root.fillPending(pending, stage, durable)
+  expect(await errnoOf(ask())).toBe(Errno.ENOSPC)
+  expect(await root.stat("tool")).toEqual(pending)
+  file.isDiskFull = false
+  await ask()
+  const next = await afterCrash(file)
+  expect(await next.filesystem.readText("/work/tool")).toBe(TEXT)
+})

@@ -4,11 +4,14 @@ import type {
   FilesystemWatchHandle,
   FilesystemWatchOptions,
 } from "../../../../../kernel/page/types/files.ts"
+import { ROOT_INO, USER } from "../../../core.ts"
 import { Disk } from "../files/file-runtime.ts"
 import { bytesOf, endAll, start } from "../rooted/product.ts"
 import { fill, optionsFor } from "./reader.ts"
 
 afterEach(endAll)
+
+const BURST = 500
 
 type Batch = Parameters<NonNullable<FilesystemWatchOptions["onBatch"]>>[0]
 interface Heard {
@@ -148,4 +151,19 @@ test("filling a pending file is no change of it", async () => {
   await root.replaceFile("tool", bytesOf("new"), { durability: "visible", operation: "new" })
   await filesystem.sync()
   expect(heard.names()).toContain("rename tool")
+})
+
+test("many changes at once come in few batches, whole and in their order", async () => {
+  const { filesystem, others } = await start()
+  await filesystem.mkdirp("/work")
+  const heard = await listen(filesystem, "/work")
+  await filesystem.sync()
+  heard.batches.length = 0
+  others.actFor(USER, USER)
+  const wanted = Array.from({ length: BURST }, (_, turn) => `rename ${turn}`)
+  for (let turn = 0; turn < BURST; turn++)
+    expect(others.mkdir(ROOT_INO, `/work/${turn}`, 0o755)).toBe(0)
+  await filesystem.sync()
+  expect(heard.names()).toEqual(wanted)
+  expect(heard.batches.length).toBeLessThan(BURST / 20)
 })
