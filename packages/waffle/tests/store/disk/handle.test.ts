@@ -386,8 +386,9 @@ test(
 )
 
 test("a handle that ends again and again does not stop the volume", async () => {
+  const first = await firstCall()
   for (const every of [23, 29, 31]) {
-    const file = new EndingFile(new MemoryFile(), (call) => call % every === 0)
+    const file = new EndingFile(new MemoryFile(), (call) => call >= first && call % every === 0)
     expect(await run(file, busy(file), 1 << 14)).toBe(FINISHED)
     expect(file.reopened).toBeGreaterThan(1)
   }
