@@ -1,0 +1,193 @@
+/**
+ * Where a path leads that must not leave a folder. The kernel's own lookup begins at the root of everything, and `..` and
+ * links lead it anywhere. So this goes name by name, as Linux does for `openat2` with `RESOLVE_IN_ROOT` and
+ * `RESOLVE_NO_XDEV`: the folder is the root of the path and of every link in it, and no name leads into another volume.
+ *
+ * Linux looks without a lock and begins again when a name was moved meanwhile. The page has the lock for one change anyway,
+ * so it looks and changes in the same hold, and nobody can put a link where a folder was. All of this is for the first half
+ * of `Steps.inOneHold`. Answers below zero are errnos, or `BLOCK` when names have to come from the disk.
+ */
+import { type Files, FileType, newStat, StoreErrno, type StoreStat, USER } from "../../../core.ts"
+import { ROOT } from "../files/rights.ts"
+
+/** As in the kernel's lookup: how many links one path may have, and how much text in all of them. */
+const Most = { LINKS: 40, LINK_TEXT: 16 * 1024 } as const
+const HERE = "."
+const UP = ".."
+/** The mode of a directory that not only its owner can change. */
+const WRITABLE_BY_OTHERS = 0o022
+
+export const Links = {
+  /** One that begins with a slash begins at the folder. */
+  FOLLOWED: "followed",
+  /** Only those that begin where they are. */
+  RELATIVE: "relative",
+  NONE: "none",
+} as const
+export type Links = (typeof Links)[keyof typeof Links]
+
+/** What a caller wants of the last name of a path. */
+export const End = {
+  /** The file, also behind a link. */
+  FILE: "file",
+  /** What has the name, also when that is a link. */
+  ITSELF: "itself",
+  /** The same, to give the name to something else or take it away. */
+  NAME: "name",
+} as const
+export type End = (typeof End)[keyof typeof End]
+
+/** Where paths begin, and what they may do. */
+export interface Start {
+  /** The row of the folder. */
+  readonly row: number
+  /** Its number, which does not change. */
+  readonly ino: number
+  readonly links: Links
+  /** For whom the page acts there. */
+  readonly user: number
+  /** The one that no path may leave. Without it, paths lead from one volume into the next. */
+  readonly volume?: number
+}
+interface Level {
+  readonly row: number
+  readonly ino: number
+}
+
+export class Walk {
+  private levels: Level[] = []
+  /** The names that are still to come, the next one last. */
+  private rest: string[] = []
+  private links = 0
+  private text = 0
+  /** With so many names or more to come, they are those of a link. */
+  private linked = Infinity
+
+  /** What the path names, when `isThere`. */
+  readonly found: StoreStat = newStat()
+  isThere = false
+  /** The directory that has it, and its name in there. The name is empty when the path ends in the folder itself or in dots. */
+  directory = 0
+  directoryIno = 0
+  name = ""
+  /** The path itself has this name. Otherwise a link on the way says it. */
+  isOwnName = true
+  /** A slash at the end asks for a directory. */
+  hasSlash = false
+  /** Root as long as the path has said every name word for word. Behind a link the page may do what a program may. */
+  user = ROOT
+
+  constructor(private readonly files: Files) {}
+
+  /**
+   * Follows `path` from the start of `from` on. Links on the way are followed in any case. Answers for whom the page acts there, also when only the last name is missing. When there is no such name earlier,
+   * that is `ENOENT`, and `name` says which.
+   */
+  to(from: Start, path: string, end: End): number {
+    this.begin(from, path)
+    for (;;) {
+      const step = this.rest.pop()
+      if (step === undefined) return this.endInDirectory()
+      if (step === UP) this.levels.length = Math.max(1, this.levels.length - 1)
+      if (step === UP || step === HERE) continue
+      const isLast = this.rest.length === 0
+      const errno = this.look(from, step)
+      if (errno === -StoreErrno.NOENT) return isLast ? this.endAt(step, false) : this.missAt(step)
+      // A volume begins there, and the name of its place stays.
+      if (errno === -StoreErrno.XDEV && isLast && end === End.NAME) return -StoreErrno.BUSY
+      if (errno < 0) return errno
+      const isLink = this.found.type === FileType.LINK
+      if (isLink && (!isLast || end === End.FILE)) {
+        const refused = this.enterLink(from, step, isLast)
+        if (refused < 0) return refused
+        continue
+      }
+      if (isLast) return this.endAt(step, true)
+      if (this.found.type !== FileType.DIR) return -StoreErrno.NOTDIR
+      this.levels.push({ row: this.found.row, ino: this.found.ino })
+    }
+  }
+  private begin({ row, ino, user }: Start, path: string): void {
+    this.levels = [{ row, ino }]
+    this.rest = stepsOf(path)
+    this.links = 0
+    this.text = 0
+    this.linked = Infinity
+    this.name = ""
+    this.hasSlash = path.endsWith("/")
+    this.actFor(user)
+  }
+  private actFor(user: number): void {
+    this.user = user
+    this.files.actFor(user, user)
+  }
+  private get level(): Level {
+    return this.levels.at(-1)!
+  }
+  /** Finds one name in the directory that the walk has come to. */
+  private look({ volume }: Start, name: string): number {
+    const { files, found, level } = this
+    const errno = files.stat(level.row, name, false, found)
+    if (errno < 0 || volume === undefined) return errno
+    return found.volume === volume && !files.paths.isComputed(found.row) ? 0 : -StoreErrno.XDEV
+  }
+  private enterLink({ links, row, ino }: Start, name: string, isLast: boolean): number {
+    if (links === Links.NONE || ++this.links > Most.LINKS) return -StoreErrno.LOOP
+    // What the kernel makes up in `/proc` leads to where a process is, whatever the text says.
+    if (this.files.paths.isComputed(this.found.row)) return -StoreErrno.ACCES
+    const target = this.files.readlink(this.level.row, name)
+    if (typeof target === "number") return target
+    this.text += target.length
+    if (this.text > Most.LINK_TEXT) return -StoreErrno.LOOP
+    if (target.startsWith("/")) {
+      if (links === Links.RELATIVE) return -StoreErrno.ACCES
+      this.levels = [{ row, ino }]
+    }
+    if (isLast && target.endsWith("/")) this.hasSlash = true
+    this.linked = Math.min(this.linked, this.rest.length)
+    this.rest = this.rest.concat(stepsOf(target))
+    this.actFor(USER)
+    return 0
+  }
+
+  private endAt(name: string, isThere: boolean): number {
+    this.directory = this.level.row
+    this.directoryIno = this.level.ino
+    this.name = name
+    this.isOwnName = this.rest.length < this.linked
+    this.isThere = isThere
+    return this.user
+  }
+  private missAt(name: string): number {
+    this.endAt(name, false)
+    return -StoreErrno.NOENT
+  }
+  private endInDirectory(): number {
+    const errno = this.files.stat(this.level.row, HERE, false, this.found)
+    return errno < 0 ? errno : this.endAt("", true)
+  }
+
+  /** Whether the path goes up again after the name that is missing. */
+  get goesUp(): boolean {
+    return this.rest.includes(UP)
+  }
+  /** The name for calls that need one: the directory itself is `.`. */
+  get step(): string {
+    return this.name || HERE
+  }
+  /**
+   * For whom the page may change or read the file that was found. A program can have given a file of the system this name,
+   * with a hard link in a directory that it may change.
+   */
+  owner(): number {
+    const { files, found, user } = this
+    const canBePlanted = found.type !== FileType.DIR && found.uid === ROOT && found.nlink > 1
+    if (user !== ROOT || !canBePlanted) return user
+    const parent = newStat()
+    const errno = files.stat(this.directory, HERE, false, parent)
+    if (errno < 0) return errno
+    return parent.uid !== ROOT || (parent.mode & WRITABLE_BY_OTHERS) !== 0 ? USER : ROOT
+  }
+}
+
+const stepsOf = (path: string): string[] => path.split("/").filter(Boolean).reverse()

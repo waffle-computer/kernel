@@ -17,7 +17,6 @@ const later: Record<string, () => unknown> = {
   network: () => runtime.network(),
   openTerminal: () => runtime.openTerminal(),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
-  "filesystem.root": () => filesystem.root("/"),
   "filesystem.directoryHandle": () => filesystem.directoryHandle("/"),
   "mounts.list": () => mounts.list(),
   "programs.status": () => programs.status(),
