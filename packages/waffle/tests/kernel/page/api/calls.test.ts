@@ -14,7 +14,6 @@ const later: Record<string, () => unknown> = {
   boot: () => runtime.boot("/sbin/init"),
   display: () => runtime.display(),
   media: () => runtime.media(),
-  "network.lookup": async () => (await runtime.network()).lookup("localhost"),
   openTerminal: () => runtime.openTerminal(),
   registerAdapter: () => runtime.registerAdapter("/bin/x", () => Promise.reject(new Error())),
   "mounts.list": () => mounts.list(),
