@@ -91,12 +91,22 @@ export class Space {
   private isTreeOnItsWay = false
   /** Blocks that a commit after a gap has too. Whoever gives one up first leaves it to the other. */
   private readonly shared = new Set<number>()
+  /** At first, a run has to have so many blocks, and is not looked for in segments with more in use than `fullest`. */
+  private readonly shortRun: number
+  private readonly fullest: number
 
   constructor(
     readonly file: DiskFile,
-    /** With more blocks in use than this, contents get no more, whatever the length of the file. */
+    /**
+     * With more blocks in use than this, contents get no more, whatever the length of the file. Such a file takes memory for each
+     * segment with anything in it. So contents begin one only when no other has a free block, or many files that go would leave
+     * far more memory in use than there may be contents.
+     */
     readonly limit = Infinity,
   ) {
+    const isDense = limit < Infinity
+    this.shortRun = isDense ? 1 : SHORT_RUN
+    this.fullest = SEGMENT_BLOCKS - (isDense ? 1 : WORTH_FILLING)
     this.resize(Math.floor(file.getSize() / SEGMENT))
     if (this.segments === 0) this.grow()
     this.mark(0, ROOT_BLOCKS)
@@ -327,14 +337,14 @@ export class Space {
   }
 
   private find(wanted: number, reserve: number, isForTree: boolean): Run {
-    const least = Math.min(wanted, SHORT_RUN)
+    const least = Math.min(wanted, this.shortRun)
     const here =
       this.hand < this.segments * SEGMENT_BLOCKS ? Math.floor(this.hand / SEGMENT_BLOCKS) : 0
     if (this.uses[here] === SegmentUse.CONTENTS) {
       const next = this.runIn(here, this.hand % SEGMENT_BLOCKS, wanted, least, isForTree)
       if (next) return next
     }
-    const found = this.search(here, wanted, least, SEGMENT_BLOCKS - WORTH_FILLING, isForTree)
+    const found = this.search(here, wanted, least, this.fullest, isForTree)
     if (found) return found
     const piece =
       this.savesSegments(isForTree) && this.search(here, wanted, 1, SEGMENT_BLOCKS - 1, isForTree)
