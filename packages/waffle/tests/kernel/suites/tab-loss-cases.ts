@@ -1,5 +1,6 @@
 /** Tabs that are left, hidden or ended in the middle of something. None keeps the files from the others, and what is lost is told. */
 import { waitForPageCondition } from "../../../testing/page-wait.ts"
+import { isSilenced, silenceFirst } from "../runner/silent-worker.ts"
 import type { Left, State, Tab, Tabs } from "../runner/tabs.ts"
 
 /** The disk Worker asks the browser about its file once a second. */
@@ -10,7 +11,6 @@ const QUIET_MS = 300
 const LEFT_MS = 1000
 const DISK_WORKER = "/disk-worker.js"
 const PROGRAM_WORKER = "/worker.js"
-const isSilenced = (): boolean => "isSilenced" in globalThis
 
 async function loadAgain(t: Tabs, tab: Tab, volume: string): Promise<State> {
   await tab.page.reload()
@@ -18,20 +18,6 @@ async function loadAgain(t: Tabs, tab: Tab, volume: string): Promise<State> {
   await t.inTime("open again", tab.call("open", volume))
   return t.state(tab)
 }
-/** The browser ends the first Worker with this script before it has said anything, and tells nobody. */
-const silenceFirst = (tab: Tab, script: string): Promise<void> =>
-  tab.page.evaluate((silent) => {
-    const Real = globalThis.Worker
-    globalThis.Worker = class extends Real {
-      constructor(url: string | URL, options?: WorkerOptions) {
-        super(url, options)
-        if (String(url) !== silent) return
-        globalThis.Worker = Real
-        this.terminate()
-        Object.assign(globalThis, { isSilenced: true })
-      }
-    }
-  }, script)
 const tellsLoss = (story: readonly string[]): boolean =>
   story.length === 1 && story[0]!.includes("lost")
 
@@ -189,13 +175,13 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
     },
     async "a disk Worker that never starts"(t, volume) {
       const tab = await t.bare()
-      await silenceFirst(tab, DISK_WORKER)
+      await silenceFirst(tab.page, DISK_WORKER)
       const from = Date.now()
       await t.inTime("open", tab.call("open", volume))
       const { state, story } = await t.state(tab)
       t.check(
         "a disk Worker that never starts is replaced, and the tab says so",
-        state === "leading" && story.length === 1 && story[0]!.includes("does not start"),
+        state === "leading" && story.length === 1 && story[0]!.includes("nothing came"),
         { state, story, ms: Date.now() - from },
       )
       await tab.page.close()
@@ -207,7 +193,7 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
         [first, volume],
         [closing, `${volume}-closed`],
       ] as const) {
-        await silenceFirst(tab, PROGRAM_WORKER)
+        await silenceFirst(tab.page, PROGRAM_WORKER)
         void tab.call("open", name).catch(() => undefined)
         await t.inTime("the Worker is ended", waitForPageCondition(tab.page, isSilenced))
       }
@@ -228,17 +214,14 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
     /** Nobody hides it or closes it, so it has to notice by itself. */
     async "a program Worker that never starts in a tab that stays visible"(t, volume) {
       const tab = await t.bare()
-      await silenceFirst(tab, PROGRAM_WORKER)
+      await silenceFirst(tab.page, PROGRAM_WORKER)
       const from = Date.now()
       await t.inTime("open", tab.call("open", volume))
       const { state, story } = await t.state(tab)
       const { out } = await t.sh(tab, "echo works")
       t.check(
-        "a start whose program Worker never answers begins anew, and the tab says so",
-        state === "leading" &&
-          out === "works\n" &&
-          story.length === 1 &&
-          story[0]!.includes("took too long"),
+        "a program Worker that never answers is replaced, and the start goes on",
+        state === "leading" && out === "works\n" && story.length === 0,
         { state, out, story, ms: Date.now() - from },
       )
       await tab.page.close()

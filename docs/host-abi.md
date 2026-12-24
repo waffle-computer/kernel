@@ -1626,8 +1626,9 @@ it is separate from guest WaitResult kind 2. These are the nine produced errors:
 A start opens the file that the program's name leads to, once. Permissions, the interpreter line and
 the program itself all come from that open file, so what somebody does to a link or a name
 meanwhile doesn't change what starts. Linux refuses to start a file that is open for writing. Here
-only a write during the read counts, and that start fails with ETXTBSY. Once the whole file is
-read, a later write or removal doesn't change what runs.
+only a write during the read counts, and that start fails with ETXTBSY. When another Worker reads
+the file, as for a program with threads, the old program has ended before that, and the process ends
+with SIGKILL. Once the whole file is read, a later write or removal doesn't change what runs.
 
 Executing a directory or non-regular file uses EACCES, not EISDIR. Symlink loops during executable
 lookup map to ELOOP. Loader, network, digest and arbitrary adapter exceptions are not evidence of an
@@ -3224,6 +3225,9 @@ branch hints and collapsing nonempty, gap-free uniform `route()` tables change `
 Prepared programs from wafflify revision 7 require `waffleHostInterface` 10. Continuation ABI 2
 defers lazy rewind copies out of `main.wasm` into an on-demand companion module synthesized from
 `main`'s normal bodies and its `wafflify.rewind_map` custom section.
+Prepared programs from wafflify revision 8 require `waffleHostInterface` 11. Checking for a signal
+only in loops, once on every circle of calls and where many calls hang under a function, and filling
+and copying large ranges in pieces of 1 MiB, change `process()` output.
 
 Runtime instances that share memory must be the same build. A host page and a worker bundled
 with its own copy of `@waffle-os/runtime` (for example a prebundled shell worker) exchange pipe

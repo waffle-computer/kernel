@@ -5,11 +5,13 @@ import {
 } from "../../../../core/wasi/prepared-receipt.ts"
 import type { PackageProgram } from "../../types/programs.ts"
 import { hexOf } from "../../../late/source.ts"
+import { unlessAborted } from "../../own/aborts.ts"
 import { downloadOf } from "./download.ts"
 import type { Contents } from "./places.ts"
 
-/** It settles only when nothing of it goes on any more. */
+/** It settles soon after `signal` is aborted. A download is closed by then. A function of the app may go on, but for nobody. */
 export type Load = (signal: AbortSignal) => Promise<Uint8Array>
+type Ask = (signal: AbortSignal) => unknown
 type Script = NonNullable<PackageProgram["script"]>
 const encoder = new TextEncoder()
 const WASM = [0, 0x61, 0x73, 0x6d]
@@ -23,13 +25,17 @@ const SIZE_BYTES = 5
 export function loadOf({ path, wasm, source, script, maxDownloadBytes }: PackageProgram): Load {
   if (script) return scriptOf(path, script)
   if (wasm instanceof URL) return downloadOf(wasm, maxDownloadBytes)
-  if (wasm === undefined && typeof source === "function") return async () => bytesFrom(source)
+  if (wasm === undefined && typeof source === "function")
+    return (signal) => bytesFrom(source, signal)
   throw new TypeError(`Program ${path} must give its wasm as a URL or a source loader`)
 }
-export async function bytesFrom(
-  source: () => Uint8Array | Promise<Uint8Array>,
-): Promise<Uint8Array> {
-  const bytes: unknown = await source()
+/** What a function of the app answers. It may never do that, so nobody waits for it once `signal` is aborted. */
+async function answerOf(source: Ask, signal: AbortSignal): Promise<unknown> {
+  const ask = async (): Promise<unknown> => source(signal)
+  return unlessAborted(ask(), signal)
+}
+async function bytesFrom(source: Ask, signal: AbortSignal): Promise<Uint8Array> {
+  const bytes = await answerOf(source, signal)
   if (bytes instanceof Uint8Array) return bytes
   throw new TypeError("Program source loader must return bytes")
 }
@@ -37,8 +43,8 @@ export async function bytesFrom(
 function scriptOf(path: string, { interpreter, source }: Script): Load {
   if (!interpreter.startsWith("/"))
     throw new TypeError(`The interpreter of ${path} must be an absolute path`)
-  return async () => {
-    const text: unknown = await source()
+  return async (signal) => {
+    const text = await answerOf(source, signal)
     if (typeof text !== "string") throw new TypeError("Script source loader must return text")
     return encoder.encode(`#!${interpreter}\n${text}`)
   }

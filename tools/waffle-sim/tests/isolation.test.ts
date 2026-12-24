@@ -200,10 +200,28 @@ test("a mutant whose source text is gone or repeated fails the build", async () 
   await expect(build("count")).rejects.toThrow(/Mutant stale: its source text occurs \d+ times/)
 })
 
+test("several mutants apply to one program, also to the same file", async () => {
+  const file = join(import.meta.dir, "programs", "counter.ts")
+  const mutants = [
+    { name: "from ten", file, find: "let count = 0", replace: "let count = 10" },
+    { name: "by three", file, find: "count += 1", replace: "count += 3" },
+  ]
+  const program = await buildProgram<typeof counterProgram>(file, ...mutants)
+  await simulate(async (world) => {
+    const page = world.spawn("page", program)
+    expect(await world.call(page, "increment", ({ increment }) => increment())).toBe(13)
+  })
+  const [first] = mutants
+  const again = { ...first!, name: "from eleven", replace: "let count = 11" }
+  await expect(buildProgram(file, first, again)).rejects.toThrow("Mutant from eleven")
+})
+
 test("a mutant of a file the program never loads fails the build", async () => {
   const entry = join(import.meta.dir, "programs", "counter.ts")
   const file = join(import.meta.dir, "programs", "ports.ts")
   const find = "return received"
   const mutant = { name: "elsewhere", file, find, replace: "return []" }
   await expect(buildProgram(entry, mutant)).rejects.toThrow("never loads its file")
+  const loaded = { name: "loaded", file: entry, find: "count += 1", replace: "count += 2" }
+  await expect(buildProgram(entry, loaded, mutant)).rejects.toThrow("Mutant elsewhere")
 })

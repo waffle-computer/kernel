@@ -173,6 +173,10 @@ jobs:
           filters: |
             simulator:
               - "tools/waffle-sim/**"
+              - "packages/waffle/{core,interrupt,kernel,proc,store}/**"
+              - "lab/files/src/shared/**"
+              - "lab/isolation/**"
+              - "packages/waffle/tests/{kernel,sim,store}/**"
               - "package.json"
               - "bun.lock"
               - ".github/workflows/ci.yml"
@@ -501,6 +505,7 @@ jobs:
               - "packages/waffle/scripts/{browser-command,fixture-sysroot,owned-command}.ts"
               - "packages/waffle/testing/**"
               - "packages/waffle/tests/{page,programs}/**/*.ts"
+              - "packages/waffle/tests/{collect-garbage,precise-retainers}.ts"
               - "tools/{program-*,tar-gz,wasi-libc-install,wasm-function-imports}.ts"
       - name: Select CI checks and shared artifacts
         id: select
@@ -864,7 +869,7 @@ jobs:
           bun packages/waffle/tooling/test-stall/reporter.ts \
             ./tests --parallel=4 --timings=.build/unit-test-timings.json --update-timings
           bun run test:ci
-      - name: Test the simulator
+      - name: Simulate crashes from fixed seeds
         if: needs.artifacts.outputs.simulator == 'true'
         run: bun run test:sim
       - name: Type-check and test kernel tools and release scripts

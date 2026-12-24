@@ -4,7 +4,6 @@ import { NotBuiltYet } from "../not-built.ts"
 import type { Page } from "../page.ts"
 import type { Adapters } from "./adapters.ts"
 import type { Installer } from "./installer.ts"
-import { bytesFrom } from "./loads.ts"
 
 /** The file is there as soon as a command looks for it, and gets its contents when it is first run. Its release takes the file away again. */
 export const registering =
@@ -16,7 +15,7 @@ export const registering =
     const own = typeof source === "function" ? source : source.slice()
     const program: PackageProgram = {
       path,
-      source: () => bytesFrom(typeof own === "function" ? own : () => own),
+      source: async (signal) => (typeof own === "function" ? own(signal) : own),
       prepared,
     }
     const hear =

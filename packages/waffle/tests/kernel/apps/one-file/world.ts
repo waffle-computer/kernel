@@ -1,6 +1,5 @@
 /** Starts of programs, with somebody else who does something at one of their steps. */
-import { type afterAll, expect } from "bun:test"
-import { mkdtemp, rm } from "node:fs/promises"
+import { expect } from "bun:test"
 import { BLOCK } from "../../../../kernel/abi/calls.ts"
 import { compile } from "../../../../kernel/worker/compile.ts"
 import { type HostOptions, Spread } from "../../../../kernel/worker/options.ts"
@@ -19,7 +18,6 @@ import {
   signaled,
   startErrnoOf,
 } from "../../core.ts"
-import { SCRATCH } from "../../places.ts"
 import { type Page, pageOn } from "../page.ts"
 import { type Change, clear, put, RUNNABLE } from "./changes.ts"
 import { ending, execs, LARGE, LOOKED_AT, ONE, OTHER, spawns, SYSTEM, TWO } from "./programs.ts"
@@ -28,18 +26,10 @@ export const HANG_MS = 120_000
 /** The Worker of another process, which has the same files. */
 const OTHER_WORKER = 3
 
-let folder = ""
-/** For each file of tests: the program of the system lies on the disk until `after` its tests. */
-export async function useSystem(after: typeof afterAll): Promise<void> {
-  const made = await mkdtemp(`${SCRATCH}/kernel-one-file-`)
-  after(() => rm(made, { recursive: true }))
-  await Bun.write(`${made}/system.wasm`, ending(SYSTEM))
-  folder = made
-}
 export const boot = (options: Parameters<typeof bootWith>[3] = {}): Promise<SuspendHost> =>
   bootWith(
     [{ id: "system", path: "/usr/bin/system", aliases: [] }],
-    (id) => `${folder}/${id}.wasm`,
+    () => ending(SYSTEM),
     undefined,
     { diagnostic: () => {}, ...options },
   )

@@ -1,0 +1,529 @@
+import { type Directory, type DiskFile, type SiteStorage } from "../../../store/disk/disk-file.ts"
+import { DiskWitness } from "./checks.ts"
+import { AfterFailure, type Medium, type Pick, SECTOR, type Survivors } from "./medium.ts"
+import { ROOT_BYTES } from "./whole-roots.ts"
+
+/** What the storage code asks of its file. */
+export const IoCall = { READ: "read", WRITE: "write", RESIZE: "resize", FLUSH: "flush" } as const
+export type IoCall = (typeof IoCall)[keyof typeof IoCall]
+
+/** The `nth` call of one kind, counted from 0. A mount counts for itself. */
+export interface CallPoint {
+  readonly call: IoCall
+  /** Count from this flush on instead, and every call but reads. */
+  readonly flush?: number
+  readonly nth: number
+  readonly mounting: boolean
+}
+/** The call of any kind that comes after so many others, counted from the begin of the turn, with its mount. */
+interface Step {
+  readonly step: number
+}
+/** The write of a root record that comes after so many others, counted from the begin of the turn. */
+interface RootWrite {
+  readonly root: number
+}
+export type IoPoint = CallPoint | Step | RootWrite
+
+/** Where a turn is. */
+interface Moment extends Step, RootWrite {
+  readonly mounting: boolean
+  readonly call: IoCall
+  readonly nth: number
+  readonly flush: number
+  /** Calls since that flush, and since the turn began. */
+  readonly since: number
+  readonly total: number
+}
+
+/** A call that writes no root record. */
+const NO_ROOT = -1
+
+function isAt(point: IoPoint | null, moment: Moment): boolean {
+  if (point === null) return false
+  if ("step" in point) return point.step === moment.step
+  if ("root" in point) return point.root === moment.root
+  const { call, nth, flush, since, mounting } = moment
+  if (point.mounting !== mounting) return false
+  if (point.flush === undefined) return point.call === call && point.nth === nth
+  return call !== IoCall.READ && point.flush === flush && point.nth === since
+}
+
+export const FaultKind = {
+  /** The quota is used up. */
+  FULL: "full",
+  /** The device reports an error. */
+  BROKEN: "broken",
+  /** A write takes only half. */
+  SHORT: "short",
+  /** A write is refused for lack of room, and some of its bytes are in the file by then. */
+  TORN: "torn",
+  /** The open file ends in the middle of a write. */
+  TORN_ENDED: "torn, ended",
+  /** A write reports an error although all of it arrived. */
+  LATE: "late",
+  /** The open file ends before the call. The device is well, and the file can be opened again. */
+  ENDED: "ended",
+  /** The same, but the call has done its work. */
+  ENDED_AFTER: "ended after",
+  /**
+   * The open file ends before the call, and what it wrote since the last flush counts as saved, but is not. Nobody can
+   * say what a flush through the next open file covers.
+   */
+  ENDED_FORGETTING: "ended, forgetting",
+  /**
+   * WebKit's network process has started again. Until the Worker has been back in its event loop, the file cannot grow,
+   * and that sounds like a quota. After that the open file has ended.
+   */
+  RESTARTED: "restarted",
+} as const
+export type FaultKind = (typeof FaultKind)[keyof typeof FaultKind]
+const WRITES_ONLY: readonly FaultKind[] = [FaultKind.SHORT, FaultKind.TORN, FaultKind.LATE]
+/** What a fault comes to at a call that it does not fit. */
+function kindFor(call: IoCall, kind: FaultKind): FaultKind {
+  if (kind === FaultKind.RESTARTED && call !== IoCall.RESIZE) return FaultKind.ENDED
+  if (kind === FaultKind.TORN_ENDED && call !== IoCall.WRITE) return FaultKind.ENDED
+  return WRITES_ONLY.includes(kind) && call !== IoCall.WRITE ? FaultKind.BROKEN : kind
+}
+
+/** After these the device is well. */
+const ENDINGS: readonly FaultKind[] = [
+  FaultKind.ENDED,
+  FaultKind.ENDED_AFTER,
+  FaultKind.ENDED_FORGETTING,
+  FaultKind.TORN_ENDED,
+  FaultKind.RESTARTED,
+]
+/** Those that come before the call has done anything. */
+const ENDINGS_BEFORE: readonly (FaultKind | undefined)[] = [
+  FaultKind.ENDED,
+  FaultKind.ENDED_FORGETTING,
+]
+
+export interface Fault {
+  readonly point: IoPoint
+  readonly kind: FaultKind
+  /** How many calls in a row it hits. */
+  readonly times: number
+  /** Of those, only the ones that touch this block, or all of them. */
+  readonly block: number | null
+  /** Of a torn write, so many bytes arrive. */
+  readonly bytes: number
+  /** For a flush that fails. */
+  readonly survivors: Survivors
+  readonly after: AfterFailure
+}
+
+/** The browser. Each has its own way to say that a call has failed, as measured in all three on Linux. */
+export const Engine = { CHROMIUM: "chromium", FIREFOX: "firefox", WEBKIT: "webkit" } as const
+export type Engine = (typeof Engine)[keyof typeof Engine]
+const ENDED_NAME = "InvalidStateError"
+const HELD_NAME = "NoModificationAllowedError"
+const QUOTA_NAME = "QuotaExceededError"
+/** Firefox says nothing when a read or a write fails, and returns this. */
+const NO_COUNT = 32_631
+/** The name of an error, or what is returned instead of one. */
+type Answer = string | number
+interface Answers {
+  readonly write: Answer
+  readonly read: Answer
+  readonly resize: Answer
+  readonly flush: Answer
+}
+const alike = (name: string): Answers => ({ write: name, read: name, resize: name, flush: name })
+const WHEN_BROKEN: Readonly<Record<Engine, Answers>> = {
+  [Engine.CHROMIUM]: alike(ENDED_NAME),
+  [Engine.FIREFOX]: { ...alike("NS_ERROR_FAILURE"), write: NO_COUNT, read: NO_COUNT },
+  [Engine.WEBKIT]: alike(ENDED_NAME),
+}
+const WHEN_FULL: Readonly<Record<Engine, Answers>> = {
+  [Engine.CHROMIUM]: { ...alike(ENDED_NAME), write: QUOTA_NAME, resize: QUOTA_NAME },
+  [Engine.FIREFOX]: {
+    ...alike("NS_ERROR_FAILURE"),
+    write: NO_COUNT,
+    read: NO_COUNT,
+    flush: "NS_ERROR_FILE_NO_DEVICE_SPACE",
+  },
+  [Engine.WEBKIT]: alike(ENDED_NAME),
+}
+
+/** The Worker, or the machine under it, is gone. Whatever the code still does has no effect. */
+export class Stopped extends Error {
+  override readonly name = "Stopped"
+}
+
+/** For one turn of the tab. */
+export interface DevicePlan {
+  /** Where it all stops. */
+  readonly stop: IoPoint | null
+  /** Where the tab is hidden, whatever its disk Worker is doing. */
+  readonly hideAt: IoPoint | null
+  /** Sectors of the write under way that the system has got when it stops. */
+  readonly sectors: number
+  /** So many tries to open the file fail before one succeeds, each time. */
+  readonly refusals: number
+  readonly faults: readonly Fault[]
+}
+
+export interface DeviceReport {
+  note(what: string): void
+  sometimes(witness: string): void
+  /** A part of a root record is in the file, and its write failed. */
+  tore(): void
+  /** A write has changed one of the two root records. */
+  changedRoot(): void
+  /** The disk Worker is in a write or a flush, and others go on. */
+  during(): void
+  beforeFlush(): void
+  hidden(): void
+  /** It has opened its file over and over, and has not slept in between. */
+  restless(): void
+}
+
+const BLOCK = 4096
+/** So often a Worker may open its file again before it sleeps. */
+const RESTLESS = 40
+/** The volume's file, as the site's storage lists it. */
+const FILE_NAME = "volume.simulated"
+
+export function describeSurvivors({ kind, at, lengthsLost }: Survivors): string {
+  return `survivors ${kind} ${at}, ${lengthsLost} lengths lost`
+}
+
+function place(at: number, length: number): string {
+  const inBlock = at % BLOCK
+  const start = `block ${Math.floor(at / BLOCK)}${inBlock === 0 ? "" : `+${inBlock}`}`
+  return `${length} bytes at ${start}`
+}
+
+/** The root of the site's storage, as one process of the browser gave it out. */
+interface StorageRoot extends Directory {
+  readonly epoch: number
+}
+
+/** Bytes that a call is about. */
+interface Range {
+  readonly at: number
+  readonly length: number
+}
+const NOWHERE: Range = { at: 0, length: 0 }
+/** The end of the two places that a root record can be written to. */
+const ROOTS_END = 2 * BLOCK
+const isRoot = ({ at, length }: Range): boolean => at < ROOTS_END && length === ROOT_BYTES
+
+function touches({ at, length }: Range, block: number): boolean {
+  return at < (block + 1) * BLOCK && at + length > block * BLOCK
+}
+
+const simulated = (name: string): DOMException => new DOMException("simulated", name)
+
+/** The site's storage with the volume's file in it, as one life of the disk Worker finds it. */
+export class Device {
+  /** Nothing that happens now has an effect. */
+  isOver = false
+  isMounting = true
+  /** So often has the device refused something, or lost it, and so many of these were writes and changes of the length. */
+  faults = 0
+  refusedWrites = 0
+  /** A flush has failed, or a read. After that a volume may have to stop writing for good. */
+  isHurt = false
+  /** So often has an open file ended. */
+  endings = 0
+  /** The tab was hidden and has the file again. */
+  hasReturned = false
+  /** Calls of any kind since the turn began. */
+  steps = 0
+  /** Writes of a root record since then. */
+  private roots = 0
+  private counts = new Map<IoCall, number>()
+  private total = 0
+  private flushes = 0
+  private sinceFlush = 0
+  /** Calls so far when each fault first hit. */
+  private hitAt = new Map<Fault, Moment>()
+  /** The fault that hit the last call. */
+  private fault: Fault | undefined
+  /** The one open file that still works, or 0. */
+  private open = 0
+  private opened = 0
+  private openedAwake = 0
+  /** Counts the starts of the process that has the files. A root of the storage belongs to one of them. */
+  private epoch = 0
+  /** Tries to open the file that failed since the last one that did not. */
+  private refused = 0
+  /** It has started again, and the Worker has not been back in its event loop since. */
+  private isCutOff = false
+
+  constructor(
+    private readonly medium: Medium,
+    private readonly engine: Engine,
+    private plan: DevicePlan,
+    private readonly report: DeviceReport,
+    private readonly pick: Pick,
+  ) {}
+
+  /** The tab comes back, and has to open its file first. */
+  begin(plan: DevicePlan): void {
+    this.plan = plan
+    this.hasReturned = true
+    this.isMounting = true
+    this.steps = 0
+    this.roots = 0
+    this.countAnew()
+  }
+
+  /** The volume is there. Calls are counted from here on. */
+  mounted(): void {
+    this.isMounting = false
+    this.countAnew()
+  }
+  private countAnew(): void {
+    this.counts = new Map()
+    this.hitAt = new Map()
+    this.total = 0
+    this.flushes = 0
+    this.sinceFlush = 0
+  }
+  slept(): void {
+    this.openedAwake = 0
+  }
+
+  get storage(): SiteStorage {
+    return {
+      getDirectory: () => Promise.resolve(this.root()),
+      // As a browser that does not say how much room there is. No check here looks at that number.
+      estimate: () => Promise.resolve({}),
+    }
+  }
+
+  /** Whoever asks for this goes back to its event loop. */
+  private root(): StorageRoot {
+    if (this.isCutOff) this.open = 0
+    this.isCutOff = false
+    const { epoch } = this
+    return {
+      epoch,
+      isSameEntry: async (other) => {
+        // Measured in WebKit: a root from before the restart fails every time, it does not say that the other is another.
+        if (this.epoch !== epoch) throw simulated(ENDED_NAME)
+        return (other as StorageRoot).epoch === epoch
+      },
+      async *keys() {
+        yield FILE_NAME
+      },
+      getFileHandle: () =>
+        Promise.resolve({ createSyncAccessHandle: async () => this.tryToOpen() }),
+    }
+  }
+
+  /** Whoever had the file a moment ago may still hold it, or the browser's process for files is not there yet. */
+  private tryToOpen(): DiskFile {
+    if (this.refused >= this.plan.refusals) {
+      this.refused = 0
+      return this.newHandle()
+    }
+    this.refused += 1
+    throw simulated(this.engine === Engine.WEBKIT ? ENDED_NAME : HELD_NAME)
+  }
+
+  private newHandle(): DiskFile {
+    const own = ++this.opened
+    this.open = own
+    if (own > 1 && !this.isOver) this.report.note("opened again")
+    if (++this.openedAwake > RESTLESS && !this.isOver) {
+      this.report.restless()
+      this.isOver = true
+    }
+    const check = (): void => {
+      if (this.isOver) throw new Stopped()
+      if (this.open !== own) throw simulated(ENDED_NAME)
+    }
+    return {
+      read: (into, { at }) => {
+        check()
+        return this.read(into, at)
+      },
+      write: (from, { at }) => {
+        check()
+        return this.write(from, at)
+      },
+      flush: () => {
+        check()
+        this.flush()
+      },
+      getSize: () => {
+        check()
+        return this.medium.size
+      },
+      truncate: (size) => {
+        check()
+        this.truncate(size)
+      },
+      close: () => {
+        if (this.open === own) this.open = 0
+      },
+    }
+  }
+
+  private end(): never {
+    this.open = 0
+    if (this.fault?.kind === FaultKind.ENDED_FORGETTING) {
+      this.medium.failFlush(this.fault.survivors, AfterFailure.FORGOTTEN, this.pick)
+    }
+    if (this.engine === Engine.WEBKIT) this.epoch += 1
+    throw simulated(ENDED_NAME)
+  }
+  /** The device has refused a call: throw what the browser throws, or return what it returns. */
+  private refuse(call: IoCall, fault: FaultKind): number {
+    const answers = fault === FaultKind.FULL ? WHEN_FULL : WHEN_BROKEN
+    const answer = answers[this.engine][call]
+    if (typeof answer === "number") return answer
+    throw simulated(answer)
+  }
+
+  private read(into: Uint8Array, at: number): number {
+    const fault = this.fateOf(IoCall.READ, { at, length: into.length })
+    if (fault && ENDINGS.includes(fault)) this.end()
+    if (fault) return this.refuse(IoCall.READ, fault)
+    return this.medium.read(into, at)
+  }
+
+  private write(from: Uint8Array, at: number): number {
+    if (isRoot({ at, length: from.length })) this.medium.wantRoot(from)
+    this.report.during()
+    const fault = this.fateOf(IoCall.WRITE, { at, length: from.length }, () => {
+      const got = from.subarray(0, this.plan.sectors * SECTOR)
+      this.put(got, at)
+      this.report.note(`stopped in a write of ${place(at, from.length)}, ${got.length} arrived`)
+    })
+    if (ENDINGS_BEFORE.includes(fault)) this.end()
+    if (fault === FaultKind.FULL || fault === FaultKind.BROKEN) {
+      return this.refuse(IoCall.WRITE, fault)
+    }
+    if (fault === FaultKind.TORN || fault === FaultKind.TORN_ENDED)
+      return this.tear(from, at, fault)
+    const length = fault === FaultKind.SHORT ? from.length >> 1 : from.length
+    this.put(from.subarray(0, length), at)
+    this.report.note(`write ${place(at, length)}`)
+    if (fault === FaultKind.SHORT && isRoot({ at, length: from.length })) this.report.tore()
+    if (fault === FaultKind.ENDED_AFTER) this.end()
+    if (fault === FaultKind.LATE) return this.refuse(IoCall.WRITE, fault)
+    return length
+  }
+
+  private put(bytes: Uint8Array, at: number): void {
+    const before = this.rootAt(at)
+    this.medium.write(bytes, at)
+    if (this.rootAt(at) !== before) this.report.changedRoot()
+  }
+  /** The record in the place that a write at `at` goes to, or nothing when it goes elsewhere. */
+  private rootAt(at: number): string {
+    if (at >= ROOTS_END) return ""
+    const record = new Uint8Array(ROOT_BYTES)
+    this.medium.read(record, at - (at % BLOCK))
+    return record.join(" ")
+  }
+
+  private tear(from: Uint8Array, at: number, fault: FaultKind): number {
+    const got = from.subarray(0, this.fault!.bytes)
+    this.put(got, at)
+    this.report.note(`write ${place(at, from.length)}, ${got.length} arrive`)
+    if (isRoot({ at, length: from.length })) this.report.tore()
+    if (fault === FaultKind.TORN_ENDED) this.end()
+    return this.refuse(IoCall.WRITE, FaultKind.FULL)
+  }
+
+  private flush(): void {
+    this.report.during()
+    this.report.beforeFlush()
+    const fault = this.fateOf(IoCall.FLUSH)
+    if (ENDINGS_BEFORE.includes(fault)) this.end()
+    if (!fault || fault === FaultKind.ENDED_AFTER) {
+      this.medium.flush()
+      this.report.note("flush")
+      if (fault) this.end()
+      return
+    }
+    const { survivors, after } = this.fault!
+    this.medium.failFlush(survivors, after, this.pick)
+    this.report.sometimes(DiskWitness.FLUSH_FAILED)
+    this.report.note(`flush fails, ${describeSurvivors(survivors)}, rest ${after}`)
+    this.refuse(IoCall.FLUSH, fault)
+  }
+
+  private truncate(size: number): void {
+    const fault = this.fateOf(IoCall.RESIZE)
+    if (ENDINGS_BEFORE.includes(fault)) this.end()
+    if (fault === FaultKind.RESTARTED) this.cutOff()
+    if (this.isCutOff && size > this.medium.size) throw simulated(QUOTA_NAME)
+    if (fault && !ENDINGS.includes(fault)) this.refuse(IoCall.RESIZE, fault)
+    this.medium.resize(size)
+    this.report.note(`resize to ${size / BLOCK} blocks`)
+    if (fault === FaultKind.ENDED_AFTER) this.end()
+  }
+  private cutOff(): void {
+    this.epoch += 1
+    this.isCutOff = true
+  }
+
+  /** Count a call, and stop here or answer with the fault that hits it. */
+  private fateOf(
+    call: IoCall,
+    range = NOWHERE,
+    stopping: () => void = () => {},
+  ): FaultKind | undefined {
+    const moment = this.count(call, isRoot(range) && call === IoCall.WRITE)
+    const { stop, hideAt, faults } = this.plan
+    if (isAt(stop, moment)) {
+      stopping()
+      this.report.note(`stopped at ${call} ${moment.nth}`)
+      if (this.isMounting) this.report.sometimes(DiskWitness.STOPPED_MOUNTING)
+      this.isOver = true
+      throw new Stopped()
+    }
+    if (isAt(hideAt, moment)) this.report.hidden()
+    for (const fault of faults) {
+      if (!this.hitAt.has(fault) && isAt(fault.point, moment)) this.hitAt.set(fault, moment)
+    }
+    this.fault = faults.find(
+      (fault) => this.lasts(fault, moment) && (fault.block === null || touches(range, fault.block)),
+    )
+    if (!this.fault) return undefined
+    const kind = kindFor(call, this.fault.kind)
+    if (ENDINGS.includes(kind)) this.endings += 1
+    else this.failed(call)
+    this.report.note(`${call} ${moment.nth} is ${kind}`)
+    return kind
+  }
+
+  private failed(call: IoCall): void {
+    this.faults += 1
+    if (call === IoCall.FLUSH || call === IoCall.READ) this.isHurt = true
+    else this.refusedWrites += 1
+  }
+
+  /** Whether a fault hits this call too. It counts calls as its point does. */
+  private lasts(fault: Fault, { call, nth, total, step, root }: Moment): boolean {
+    const first = this.hitAt.get(fault)
+    if (!first) return false
+    if ("step" in fault.point) return step < first.step + fault.times
+    if ("root" in fault.point) return root !== NO_ROOT && root < first.root + fault.times
+    if (fault.point.flush === undefined) return call === first.call && nth < first.nth + fault.times
+    return call !== IoCall.READ && total < first.total + fault.times
+  }
+
+  private count(call: IoCall, isRootWrite: boolean): Moment {
+    const nth = this.counts.get(call) ?? 0
+    this.counts.set(call, nth + 1)
+    const { flushes: flush, sinceFlush: since, total, isMounting: mounting } = this
+    const root = isRootWrite ? this.roots++ : NO_ROOT
+    const moment = { call, nth, flush, since, total, mounting, root, step: this.steps++ }
+    if (call === IoCall.READ) return moment
+    this.sinceFlush += 1
+    this.total += 1
+    if (call !== IoCall.FLUSH) return moment
+    this.flushes += 1
+    this.sinceFlush = 0
+    return moment
+  }
+}

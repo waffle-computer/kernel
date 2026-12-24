@@ -4,10 +4,10 @@
 use super::Result;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
-use wafflify::Transformed;
 use wafflify::abi::{COMPANION_COPY_EXPORT_PREFIX, COMPANION_MAIN_MODULE, GET_I32_EXPORT};
 use wafflify::lazy::{SynthesisOptions, TargetOrdinals, synthesize_companion};
 use wafflify::rewind_map::{ClosureKind, NumericType, RewindMap};
+use wafflify::{Processed, Transformed};
 use wasmparser::{
     ExternalKind, FunctionBody, KnownCustom, Name, Operator, Parser, Payload, TypeRef,
 };
@@ -272,7 +272,7 @@ fn names(bytes: &[u8]) -> Result<BTreeMap<u32, &str>> {
 pub(super) fn hot_functions(
     input: &[u8],
     fork: &Transformed,
-    processed: &[u8],
+    processed: &Processed,
     imports: u32,
 ) -> Result<Vec<Value>> {
     let names = names(input)?;
@@ -334,11 +334,11 @@ pub(super) fn hot_functions(
 
 fn scan_lazy_companion(
     fork: &Transformed,
-    processed: &[u8],
+    processed: &Processed,
     before_imports: u32,
     rows: &mut BTreeMap<u32, Function>,
 ) -> Result<()> {
-    let map = RewindMap::extract(processed).map_err(|error| error.to_string())?;
+    let map = RewindMap::extract(&processed.bytes).map_err(|error| error.to_string())?;
     if !map
         .closures
         .iter()
@@ -346,16 +346,19 @@ fn scan_lazy_companion(
     {
         return Ok(());
     }
-    let companion =
-        synthesize_companion(processed, TargetOrdinals::All, &SynthesisOptions::default())
-            .map_err(|error| error.to_string())?;
+    let companion = synthesize_companion(
+        &processed.bytes,
+        TargetOrdinals::All,
+        &SynthesisOptions::default(),
+    )
+    .map_err(|error| error.to_string())?;
     let i32_accessors = &map.accessors[NumericType::I32 as usize];
     let mode_slot = i32_accessors
         .get_globals
         .iter()
         .position(|&global| global == map.mode_global)
         .ok_or("mode global missing from i32 accessors")? as i32;
-    let added_imports = map.imported_functions - before_imports;
+    let added_functions = map.imported_functions - before_imports + processed.interrupt.helpers;
     let mut comp_imports = 0u32;
     let mut getter_fidx = None;
     let mut copy_exports = BTreeMap::<u32, usize>::new();
@@ -394,7 +397,7 @@ fn scan_lazy_companion(
                     continue;
                 };
                 let final_fidx = map.closures[ordinal].final_func_idx;
-                let Some(source) = fork.functions.source(final_fidx - added_imports) else {
+                let Some(source) = fork.functions.source(final_fidx - added_functions) else {
                     continue;
                 };
                 let getter = getter_fidx.ok_or("companion missing i32 getter import")?;
@@ -442,7 +445,7 @@ mod tests {
                     fork.stats.rewind_bodies_over_cutoff as usize
                 )
             );
-            let rows = hot_functions(&input, &fork, &output.bytes, before.imports).unwrap();
+            let rows = hot_functions(&input, &fork, &output, before.imports).unwrap();
             assert_eq!(rows[0]["modeTests"], 2);
             assert_eq!(rows[0]["routingChecksPerIteration"], 1);
         }

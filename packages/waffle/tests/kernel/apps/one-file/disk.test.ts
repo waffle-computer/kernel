@@ -1,17 +1,7 @@
 /** The files are on a disk, which has to bring each block when somebody wants it. */
-import { afterAll, expect, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { CHANGES } from "./changes.ts"
-import {
-  everyStep,
-  EXECS,
-  HANG_MS,
-  rowsOf,
-  SPAWNS_SCRIPT,
-  SPAWNS_SECOND,
-  useSystem,
-} from "./world.ts"
-
-await useSystem(afterAll)
+import { everyStep, EXECS, HANG_MS, rowsOf, SPAWNS_SCRIPT, SPAWNS_SECOND } from "./world.ts"
 
 // Its answers come after a turn of the event loop, and the programs wait for them. So there are more steps, and not always the same.
 test.each(rowsOf([EXECS, SPAWNS_SECOND, SPAWNS_SCRIPT], CHANGES))(

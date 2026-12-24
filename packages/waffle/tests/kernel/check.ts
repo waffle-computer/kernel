@@ -107,10 +107,10 @@ function adapt(files: Files, { adapted }: SystemImage, path: string): void {
   const stat = newStat()
   if (files.stat(ROOT_INO, path, true, stat) < 0 || !adapted.add(stat, 1)) throw new Error(path)
 }
-/** The same with these programs only. `fileOf` names the file of each. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
+/** The same with these programs only. `fileOf` names the file of each, or is what would be in it. With `LAB_DISK` there is a disk, which forgets as much as it can all the time. */
 export async function bootWith(
   rows: readonly ProgramRow[],
-  fileOf: (id: string) => string,
+  fileOf: (id: string) => string | Uint8Array,
   trace?: (line: string) => void,
   {
     away,
@@ -127,7 +127,11 @@ export async function bootWith(
 ): Promise<SuspendHost> {
   const openStore = disk ? openNear : openInMemory
   const image = new SystemImage(
-    given ?? (await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id))))),
+    given ??
+      (await loadImage(rows, async (id) => {
+        const file = fileOf(id)
+        return typeof file === "string" ? new Uint8Array(await readFile(file)) : file
+      })),
   )
   const at = kernelLayout({
     pages: chosen("LAB_PAGES") ?? pages,

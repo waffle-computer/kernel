@@ -1,20 +1,9 @@
 /** A program that is killed in the middle of a start. */
-import { afterAll, expect, test } from "bun:test"
+import { expect, test } from "bun:test"
 import { endApp, Errno, NONE, Signal } from "../../core.ts"
 import { clear, put } from "./changes.ts"
 import { LOOKED_AT } from "./programs.ts"
-import {
-  COMMAND,
-  EXECS,
-  HANG_MS,
-  NOTHING,
-  type Options,
-  SPAWNS_SCRIPT,
-  useSystem,
-  world,
-} from "./world.ts"
-
-await useSystem(afterAll)
+import { COMMAND, EXECS, HANG_MS, NOTHING, type Options, SPAWNS_SCRIPT, world } from "./world.ts"
 
 const PLACES: readonly (readonly [where: string, options: Options])[] = [
   ["here", {}],
