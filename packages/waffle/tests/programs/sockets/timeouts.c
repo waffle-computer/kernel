@@ -36,7 +36,8 @@ static void nothing_in_time(void) {
   char what;
   connection("unix", ends);
   set_time(ends[0], SO_RCVTIMEO, 50);
-  set_time(ends[0], SO_SNDTIMEO, 70);
+  /* It reads back as whole ticks of the kernel's clock. With 100, 250, 300 and 1000 in a second, 80 ms are that. */
+  set_time(ends[0], SO_SNDTIMEO, 80);
   struct timeval time;
   socklen_t length = sizeof time;
   must(getsockopt(ends[0], SOL_SOCKET, SO_SNDTIMEO, &time, &length), "getsockopt");

@@ -110,6 +110,11 @@ const BOTH: readonly Both[] = [
     out: (kind) => [`${kind}: the peer has all: 1, then the end: 1, the call sent: 4194304`],
   },
   {
+    name: "a receive ends when another thread shuts the way in",
+    run: "closing shut",
+    out: (kind) => [`${kind}: the call ends with what it had: 4 half, then: 0`],
+  },
+  {
     name: "a receive for no bytes takes none",
     run: "options nothing",
     out: (kind) => [
@@ -405,9 +410,14 @@ const alone: readonly Case[] = [
     name: "each call that waits ends with EAGAIN when its time is over",
     script: "timeouts nothing",
     out: lines(
-      "the time: 70000 us, receive: EAGAIN, not before: 1, read: EAGAIN, send: EAGAIN, write: EAGAIN",
+      "the time: 80000 us, receive: EAGAIN, not before: 1, read: EAGAIN, send: EAGAIN, write: EAGAIN",
       "accept: EAGAIN, connect: EAGAIN, a datagram: EAGAIN",
     ),
+  },
+  {
+    name: "a TCP connection has the options of its listener",
+    script: "options listener",
+    out: lines("taken: TCP_NODELAY 1, SO_KEEPALIVE 1, the client: 0 0"),
   },
   {
     name: "a TCP connection has the times of its listener",
@@ -535,8 +545,8 @@ const alone: readonly Case[] = [
     name: "a wait keeps the time that it began with",
     script: "together time",
     out: lines(
-      "its time is over although there is none any more: 1, EAGAIN",
-      "one without a time goes on: 1, 1",
+      "its time is over although there is none any more: 1, 1 byte",
+      "one without a time goes on: 1, 2 bytes",
     ),
     fails: { new: "a new SO_RCVTIMEO changes a wait that has begun" },
   },

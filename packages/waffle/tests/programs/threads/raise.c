@@ -7,7 +7,8 @@
 #include <semaphore.h>
 #include <signal.h>
 
-enum { TIMES = 30000 };
+/* It sends for some seconds, or until there were so many, because machines differ in how fast they do it. */
+enum { SEND_MS = 15000, MOST = 30000 };
 static atomic_int outside, inside;
 static sem_t never;
 
@@ -33,9 +34,13 @@ int main(void) {
   signal(SIGUSR1, on_outer);
   signal(SIGUSR2, on_inner);
   pthread_t thread = start(waits, NULL);
-  int times = 0;
-  while (times < TIMES && pthread_kill(thread, SIGUSR1) == 0 && comes_to(times + 1)) times++;
-  printf("%d signals, and %d of the handlers' own\n", times, (int)inside);
+  int sent = 0, come = 1;
+  for (int64_t end = now_ms() + SEND_MS; come && sent < MOST && now_ms() < end;) {
+    must(-pthread_kill(thread, SIGUSR1), "pthread_kill");
+    come = comes_to(++sent);
+  }
+  printf("each handler came to its end: %d, and each raised its own signal: %d\n", come, inside == sent);
+  if (!come) printf("it waits in number %d\n", sent);
   fflush(stdout);
-  _exit(times != TIMES);
+  _exit(!come);
 }

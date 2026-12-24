@@ -70,22 +70,48 @@ static void one_queue(void) {
 }
 
 /*
+ * Whoever waits longest is woken first. Nobody can see when a thread has begun to wait, so one may come too late for its
+ * place, and there are three tries. In the wrong order they would not come by chance.
+ */
+static int are_in_order(void) {
+  struct sleeper all[SLEEPERS];
+  int right = 0;
+  for (int at = 0; at < SLEEPERS; at++) {
+    all[at] = (struct sleeper){.ns = FOREVER};
+    begin_sleep(&all[at]);
+    rest(AT_REST_MS);
+  }
+  for (int at = 0; at < SLEEPERS; at++) {
+    if (wake_one(&all[at]) != 1) give_up("nobody was there to wake");
+    int64_t end = now_ms() + PATIENCE_MS;
+    while (ended(all) <= at && now_ms() < end) rest(1);
+    right += all[at].is_over;
+  }
+  for (int at = 0; at < SLEEPERS; at++) pthread_join(all[at].thread, NULL);
+  return right == SLEEPERS;
+}
+static void in_order(void) {
+  int is_right = 0;
+  for (int time = 0; time < 3 && !is_right; time++) is_right = are_in_order();
+  printf("each wake reaches the one that waits longest: %d\n", is_right);
+}
+
+/*
  * A handler interrupts a wait and waits itself, for something else. Whoever wakes that has to reach it. The time is
  * only there to end the case.
  */
 static sem_t outer, inner;
-static atomic_int is_inside;
+static atomic_int is_inside, is_through;
 static int inner_error;
 static void waits_inside(int signal) {
   struct timespec end;
   clock_gettime(CLOCK_REALTIME, &end);
   end.tv_sec += 5;
   is_inside = 1;
-  while (sem_timedwait(&inner, &end) != 0) {
-    inner_error = errno;
-    if (errno != EINTR) return;
-  }
-  inner_error = 0;
+  int error = 0;
+  while (sem_timedwait(&inner, &end) != 0 && (error = errno) == EINTR) error = 0;
+  inner_error = error;
+  is_through = 1;
 }
 static void *waits_outside(void *arg) {
   while (sem_wait(&outer) != 0) continue;
@@ -101,6 +127,8 @@ static void in_handler(void) {
   until(&is_inside, 1);
   rest(AT_REST_MS);
   sem_post(&inner);
+  // A wake for the wait around it must not be the one that ends the wait in the handler.
+  until(&is_through, 1);
   sem_post(&outer);
   pthread_join(thread, NULL);
   printf("the wait in the handler: %s, and the one around it ends too\n", inner_error ? error_name(inner_error) : "woken");
@@ -113,5 +141,6 @@ int main(int count, char **args) {
   if (strcmp(scene, "long") == 0) long_times();
   if (strcmp(scene, "in-handler") == 0) in_handler();
   if (strcmp(scene, "one-queue") == 0) one_queue();
+  if (strcmp(scene, "in-order") == 0) in_order();
   return 0;
 }

@@ -63,17 +63,25 @@ const cases: readonly Case[] = [
     name: "a handler that interrupts a wait can wait itself, and is woken",
     script: "waits in-handler",
     out: lines("the wait in the handler: woken, and the one around it ends too"),
+    fails: { new: "the wait in the handler counts as the one around it, so its own wake is lost" },
   },
   {
     name: "a handler can call raise while the thread that sent its signal is not through",
     script: "raise",
-    out: lines("30000 signals, and 30000 of the handlers' own"),
-    fails: { new: "sooner or later the handler waits for the lock of its own thread for good" },
+    out: lines("each handler came to its end: 1, and each raised its own signal: 1"),
+    fails: {
+      new: "sooner or later a wait in the handler is lost, because the one around it counts",
+    },
   },
   {
     name: "waits of 32 and 64 bits on one word are in one queue",
     script: "waits one-queue",
     out: lines("one is woken: 1, ends: 1, then all: 4, end: 4"),
+  },
+  {
+    name: "of several threads that wait on a word, the first is woken first",
+    script: "waits in-order",
+    out: lines("each wake reaches the one that waits longest: 1"),
   },
 ]
 
@@ -106,6 +114,15 @@ const replaced = BESIDE.flatMap(({ scene, what, more }) =>
     status: 42,
   })),
 )
+const numbers = ["first", "second"].map((who): Case => ({
+  name: `the numbers of the old threads are gone from /proc when the ${who} thread starts another program`,
+  script: `replace numbers ${who}`,
+  out: lines(
+    "threads in /proc: 4, the first among them: 1",
+    "threads in /proc: 1, the first among them: 1",
+    "threads in /proc: 2, the first among them: 1",
+  ),
+}))
 const others: readonly Case[] = [
   {
     name: "a program that a second thread started has the terminal",
@@ -170,4 +187,4 @@ const handlers = ["trap", "overflow", "exit"].map((ending): Case => ({
   out: lines(`${ending}: it ends so: 1, and as without a wait: 1`),
 }))
 
-export default cases.concat(paused, handlers, lastWords, replaced, others)
+export default cases.concat(paused, handlers, lastWords, replaced, numbers, others)

@@ -98,6 +98,19 @@ static void facts(void) {
   must(pipe(ends), "pipe");
   printf("on a pipe: %s\n", answer(setsockopt(ends[0], SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on)));
 }
+/* Whoever is taken has what was set for its listener, and a change of the listener later is not for it. */
+static void of_listener(void) {
+  int server = listening(here(0), 1), on = 1, off = 0;
+  must(setsockopt(server, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on), "setsockopt");
+  set_number(server, SO_KEEPALIVE, 1);
+  int client = must(connected(name_of(server)), "connect");
+  int taken = must(accept(server, NULL, NULL), "accept");
+  must(setsockopt(server, IPPROTO_TCP, TCP_NODELAY, &off, sizeof off), "setsockopt");
+  set_number(server, SO_KEEPALIVE, 0);
+  printf("taken: TCP_NODELAY %d, ", number_of(taken, IPPROTO_TCP, TCP_NODELAY));
+  printf("SO_KEEPALIVE %d, ", number_of(taken, SOL_SOCKET, SO_KEEPALIVE));
+  printf("the client: %d %d\n", number_of(client, IPPROTO_TCP, TCP_NODELAY), number_of(client, SOL_SOCKET, SO_KEEPALIVE));
+}
 /* A call for no bytes at all. */
 static void nothing(const char *kind) {
   int ends[2];
@@ -122,6 +135,7 @@ int main(int count, char **args) {
   if (strcmp(scene, "linger") == 0) lingers();
   if (strcmp(scene, "cut") == 0) cut_option();
   if (strcmp(scene, "facts") == 0) facts();
+  if (strcmp(scene, "listener") == 0) of_listener();
   if (strcmp(scene, "nothing") == 0) nothing(args[2]);
   return 0;
 }

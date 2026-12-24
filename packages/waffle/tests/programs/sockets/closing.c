@@ -44,8 +44,15 @@ static void begun(void) {
   rest(AT_REST_MS);
 }
 
+/* Waits until the thread has taken the first half. Then it is in its call. */
+static void takes_half(void) {
+  char look;
+  for (int64_t end = now_ms() + PATIENCE_MS; recv(ends[0], &look, 1, MSG_PEEK | MSG_DONTWAIT) > 0; rest(1))
+    if (now_ms() > end) give_up("the first half");
+}
+
 /*
- * The other end sends the first half before. When the thread has taken that, or has had the time to, it is in its call.
+ * The other end sends the first half before. When the thread has taken that, it is in its call.
  * With a copy the thread's socket has another descriptor, and without one the call alone has it.
  */
 static void receiving(int has_copy) {
@@ -53,7 +60,7 @@ static void receiving(int has_copy) {
   int copy = has_copy ? must(dup(ends[0]), "dup") : -1;
   send_all(ends[1], "half", 4);
   pthread_t thread = start(receives);
-  begun();
+  takes_half();
   close(ends[0]);
   printf("closed: %s, ", answer(recv(ends[0], some, 1, 0)));
   send_all(ends[1], "more", 4);
@@ -66,14 +73,21 @@ static void receiving(int has_copy) {
   }
   printf("then the peer hears the end: %d, write: %s\n", hear(ends[1]) == 0, answer(write(ends[1], "x", 1)));
 }
+/* Nothing tells that a thread is in `accept`. One that came too late finds no listener, so there are three tries. */
 static void accepting(void) {
-  server = listening(here(0), 4);
-  struct address to = name_of(server);
-  pthread_t thread = start(accepts);
-  begun();
-  close(server);
-  int client = must(connected(to), "connect");
-  pthread_join(thread, NULL);
+  int client = -1;
+  struct address to;
+  for (int time = 0; time < 3 && client < 0; time++) {
+    server = listening(here(0), 4);
+    to = name_of(server);
+    begins = 0;
+    pthread_t thread = start(accepts);
+    begun();
+    close(server);
+    client = connected(to);
+    pthread_join(thread, NULL);
+  }
+  must(client, "connect");
   printf("the call takes a connection: %d, ", result >= 0);
   tell(client, 'x');
   printf("which works: %c, ", hear(result));
@@ -93,6 +107,17 @@ static void sending(const char *kind) {
   printf("the call sent: %s\n", came(thread));
 }
 
+/* The thread has taken the first half, so it waits for more when the way in is shut. */
+static void shut_to_read(const char *kind) {
+  connection(kind, ends);
+  send_all(ends[1], "half", 4);
+  pthread_t thread = start(receives);
+  takes_half();
+  must(shutdown(ends[0], SHUT_RD), "shutdown");
+  printf("%s: the call ends with what it had: %s %.8s, ", kind, came(thread), some);
+  printf("then: %s\n", answer(recv(ends[0], some, 1, 0)));
+}
+
 int main(int count, char **args) {
   begin();
   const char *scene = args[1];
@@ -100,5 +125,6 @@ int main(int count, char **args) {
   if (strcmp(scene, "last") == 0) receiving(0);
   if (strcmp(scene, "accept") == 0) accepting();
   if (strcmp(scene, "send") == 0) sending(args[2]);
+  if (strcmp(scene, "shut") == 0) shut_to_read(args[2]);
   return 0;
 }

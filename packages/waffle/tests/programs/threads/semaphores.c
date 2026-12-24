@@ -62,6 +62,7 @@ static void closed(void) {
 
 int main(int count, char **args) {
   begin();
+  sem_unlink(NAME);
   if (strcmp(args[1], "counts") == 0) counts();
   if (strcmp(args[1], "closed") == 0) closed();
   sem_unlink(NAME);

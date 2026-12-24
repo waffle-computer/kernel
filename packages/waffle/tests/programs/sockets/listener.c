@@ -18,6 +18,7 @@ static void ready(void) {
   printf("it is taken, and waits: %d, marked: %d, then %s, ", waits(taken), is_marked(taken), state_of(server));
   printf("%s\n", answer(accept(server, NULL, NULL)));
   int second = must(connected(name_of(server)), "connect");
+  waits_for(server, POLLIN, PATIENCE_MS);
   int quick = must(accept4(server, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC), "accept4");
   char what;
   printf("asked for: waits %d, marked %d, read: %s\n", waits(quick), is_marked(quick), answer(read(quick, &what, 1)));

@@ -1,5 +1,6 @@
 /* A process with several threads starts another program in its place: from its first thread, or from another one. */
 #include "common.h"
+#include <dirent.h>
 #include <pthread.h>
 #include <signal.h>
 
@@ -48,6 +49,26 @@ static void after(char **args) {
   }
   puts("");
   exit(STATUS);
+}
+/* The numbers of the threads that this process has, and whether one is that of the process. */
+static void tell_numbers(void) {
+  DIR *folder = opendir("/proc/self/task");
+  if (folder == NULL) give_up("/proc/self/task");
+  int count = 0, has_own = 0;
+  for (struct dirent *entry; (entry = readdir(folder)) != NULL;) {
+    if (entry->d_name[0] == '.') continue;
+    count++;
+    has_own += atoi(entry->d_name) == getpid();
+  }
+  closedir(folder);
+  printf("threads in /proc: %d, the first among them: %d\n", count, has_own);
+}
+static void after_numbers(void) {
+  tell_numbers();
+  start(sleeps_long, NULL);
+  until(&ready, 1);
+  tell_numbers();
+  exit(0);
 }
 /* It has the terminal still, and reads a line from it. */
 static void after_on_terminal(void) {
@@ -120,23 +141,26 @@ static const struct {
   int count;
 } besides[] = {
     {"sleeps", sleeps_long, 1}, {"three", sleeps_long, SLEEPERS}, {"often", sleeps_often, 1},
-    {"writes", writes_often, 1}, {"terminal", sleeps_long, 1},
+    {"writes", writes_often, 1}, {"terminal", sleeps_long, 1}, {"numbers", sleeps_long, SLEEPERS},
 };
 
 int main(int count, char **args) {
   begin();
   const char *scene = args[1];
   if (strcmp(scene, "after") == 0) after(args);
+  if (strcmp(scene, "after-numbers") == 0) after_numbers();
   if (strcmp(scene, "after-terminal") == 0) return after_on_terminal(), 0;
   if (strcmp(scene, "after-handler") == 0) return after_handler(), 0;
   if (strcmp(scene, "handler") == 0) return in_handler(), 0;
   snprintf(process, sizeof process, "%d", getpid());
   if (strcmp(scene, "terminal") == 0) next[1] = "after-terminal";
+  if (strcmp(scene, "numbers") == 0) next[1] = "after-numbers";
   int threads = 0;
   for (size_t at = 0; at < sizeof besides / sizeof *besides; at++)
     if (strcmp(scene, besides[at].scene) == 0)
       for (; threads < besides[at].count; threads++) start(besides[at].work, NULL);
   until(&ready, threads);
+  if (strcmp(scene, "numbers") == 0) tell_numbers();
   if (strcmp(args[2], "first") == 0) replaces(NULL);
   start(replaces, NULL);
   sleeps_long(NULL);

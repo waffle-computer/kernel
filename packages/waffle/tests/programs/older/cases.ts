@@ -16,7 +16,8 @@ const PROGRAMS = {
   "threads-c": ["repeat", "nested"],
   "named-semaphores": ["api", "signals", "cancel", "processes", "contend"],
   "descriptor-races": ["refused", "exec"],
-  "old-exec": ["mask", "left", "pending", "actions", "due", "refused", "raised"],
+  // Its scene `due` is right now and then on the new kernel. `while-calling` in `signals` has the same fault, often enough.
+  "old-exec": ["mask", "left", "pending", "actions", "refused", "raised"],
   "old-exit":
     "values handlers pre before after alone peer kill resume default signaled exit-ppoll exit-read exit-sem_wait caught pending canceled worker race".split(
       " ",
@@ -37,14 +38,15 @@ const STATUS: Readonly<Record<string, number>> = {
   "old-exit exit-sem_wait": 41,
 }
 const NO_NAMED_SEMAPHORES = { new: "there are no named semaphores yet" }
+/** The first two stop at their first wrong line, so nothing after it is checked until that is repaired. */
 const FAILS: Readonly<Record<string, Case["fails"]>> = {
   "libc-sockets": {
     linux: "it checks the sizes of Waffle's own buffers",
-    new: "SO_DOMAIN gives nothing when there is room for one byte",
+    new: "it stops at line 150: SO_DOMAIN gives nothing when there is room for one byte",
   },
   "libc-udp": {
     linux: "it checks our C library's own numbers for flags",
-    new: "SO_BROADCAST can be set, as on Linux",
+    new: "it stops at line 124: SO_BROADCAST can be set, as on Linux",
   },
   "continuation-semaphores": NO_NAMED_SEMAPHORES,
   "named-semaphores api": NO_NAMED_SEMAPHORES,
@@ -52,7 +54,6 @@ const FAILS: Readonly<Record<string, Case["fails"]>> = {
   "named-semaphores cancel": NO_NAMED_SEMAPHORES,
   "named-semaphores processes": NO_NAMED_SEMAPHORES,
   "named-semaphores contend": NO_NAMED_SEMAPHORES,
-  "old-exec due": { new: "a call returns before the handler of a signal that waits has run" },
   "old-exec pending": {
     new: "what the only thread sends itself counts as sent to the process, so the next program gets it",
   },

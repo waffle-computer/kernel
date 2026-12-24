@@ -102,43 +102,44 @@ static void looked_at(void) {
          taken == sent && twice == 0);
 }
 
-/* A wait keeps the time that it began with, although another thread changes that for the socket. */
+/*
+ * A wait keeps the time that it began with, although another thread changes that for the socket. The call wants two bytes
+ * and one is there, so it waits when that one is taken.
+ */
 static _Atomic long result;
-static atomic_int error, begins, ends_now;
+static atomic_int ends_now;
 static void *waits(void *arg) {
-  char what;
-  begins = 1;
-  result = recv(ends[0], &what, 1, 0);
-  error = errno;
+  char two[2];
+  result = recv(ends[0], two, sizeof two, MSG_WAITALL);
   ends_now = 1;
   return NULL;
 }
-static void begun(void) {
-  while (!begins) rest(1);
-  rest(AT_REST_MS);
+static pthread_t begin_wait(void) {
+  char look;
+  ends_now = 0;
+  tell(ends[1], 'x');
+  pthread_t thread = start(waits, NULL);
+  for (int64_t end = now_ms() + PATIENCE_MS; recv(ends[0], &look, 1, MSG_PEEK | MSG_DONTWAIT) > 0; rest(1))
+    if (now_ms() > end) give_up("the first byte");
+  return thread;
 }
 static void other_time(void) {
   connection("unix", ends);
   set_time(ends[0], SO_RCVTIMEO, 1000);
-  pthread_t thread = start(waits, NULL);
-  begun();
+  pthread_t thread = begin_wait();
   set_time(ends[0], SO_RCVTIMEO, 0);
   for (int64_t until = now_ms() + PATIENCE_MS; !ends_now && now_ms() < until;) rest(1);
   printf("its time is over although there is none any more: %d, ", (int)ends_now);
   if (!ends_now) tell(ends[1], 'x');
   pthread_join(thread, NULL);
-  errno = error;
-  printf("%s\n", answer(result));
-  begins = ends_now = 0;
-  thread = start(waits, NULL);
-  begun();
+  printf("%ld byte\n", result);
+  thread = begin_wait();
   set_time(ends[0], SO_RCVTIMEO, 1);
   rest(2 * AT_REST_MS);
   printf("one without a time goes on: %d, ", !ends_now);
   tell(ends[1], 'x');
   pthread_join(thread, NULL);
-  errno = error;
-  printf("%s\n", answer(result));
+  printf("%ld bytes\n", result);
 }
 
 int main(int count, char **args) {

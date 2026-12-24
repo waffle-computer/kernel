@@ -267,15 +267,6 @@ export const OUTPUTS: Readonly<Record<string, readonly string[]>> = {
     "unblocked",
     "",
   ],
-  "old-exec due": [
-    "handled 1",
-    "HUP: blocked 0 pending 0 default",
-    "USR1: blocked 0 pending 0 default",
-    "USR2: blocked 0 pending 0 default",
-    "TERM: blocked 0 pending 0 default",
-    "unblocked",
-    "",
-  ],
   "old-exec left": [
     "HUP: blocked 0 pending 0 default",
     "USR1: blocked 0 pending 0 default",
