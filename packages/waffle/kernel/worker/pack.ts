@@ -37,7 +37,7 @@ export interface PackedProgram {
   readonly copies: readonly Bytes[]
   readonly isInside: boolean
 }
-/** So that a small shell needs no second download. `dash` has 95 KB of copies, or 21 KB with Brotli. */
+/** So that a small shell needs no second download. `dash` has 48 KB of copies, or 17 KB with gzip. */
 const INSIDE_BYTES = 128 * 1024
 /** The section with the names of functions, and the part of it that has them. */
 const NAMES = "name"
