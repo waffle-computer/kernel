@@ -615,8 +615,7 @@ export class SuspendHost extends Host {
     }
     this.startClock(p)
     const done = image.start() as Promise<unknown>
-    // It ended, called `exec` or forked without ever waiting, so its stack is gone already.
-    if (p.handlers === 0 && (p.over !== undefined || p.next || p.moved || this.captured(image))) {
+    if (this.hasLeft(p, image)) {
       done.catch(() => {})
       return this.left(image, undefined)
     }
@@ -625,6 +624,13 @@ export class SuspendHost extends Host {
       (error: unknown) => this.go(this.left(image, error)),
     )
     return undefined
+  }
+  /** It ended, called `exec` or forked without ever waiting, so its stack is gone already. */
+  private hasLeft(p: Task, image: Image): boolean {
+    if (p.handlers > 0) return false
+    if (p.over !== undefined || p.next || p.moved) return true
+    // A thread that traps before its stack is put back also looks as if it had forked. Only its promise says which it was.
+    return p.entry === undefined && this.captured(image)
   }
   private go(image: Image | undefined): void {
     if (image) this.enter(image)
