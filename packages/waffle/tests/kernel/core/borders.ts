@@ -502,6 +502,52 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("asked for", program.waitid(WaitId.ALL, 0, WaitOption.EXITED), 0)
     f.isWhole(h)
   },
+  "a parent hears that a program has stopped when no thread of it runs"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [parent, child] = [new Program(h), childOf(h, h.task)]
+    const second = thread(h, child, true)
+    const heardOf = (): number | undefined => {
+      const options = WaitOption.EXITED | WaitOption.STOPPED | WaitOption.NOHANG
+      f.equal("waitid", parent.waitid(WaitId.ALL, 0, options), 0)
+      return parent.moved
+    }
+    for (const slot of [child.slot, second]) kernel.setRunning(slot, true)
+    kernel.kill(child.pid, Signal.STOP)
+    f.equal("while two threads run", heardOf(), 0)
+    kernel.setRunning(child.slot, false)
+    kernel.stoodStill(child.slot)
+    f.equal("while one runs", heardOf(), 0)
+    kernel.end(second, THREAD_OVER)
+    f.equal("when that has ended", heardOf(), child.pid)
+    f.equal("once more", heardOf(), 0)
+    f.isWhole(h)
+  },
+  "the end of a child stops a program that runs"(f) {
+    const h = new Hand(false)
+    const { kernel } = h.world
+    const [above, parent] = [new Program(h), childOf(h, h.task)]
+    const child = childOf(h, parent)
+    const heardOf = (): number | undefined => {
+      const options = WaitOption.EXITED | WaitOption.STOPPED | WaitOption.NOHANG
+      f.equal("waitid", above.waitid(WaitId.ALL, 0, options), 0)
+      return above.moved
+    }
+    kernel.setpgid(h.task.slot, parent.slot, parent.pid)
+    kernel.dispose(parent.slot, Signal.CHLD, Disposition.Handle, false)
+    // It has just let in what was held back, and hasn't looked yet.
+    kernel.setProc(parent.slot, P.Blocked, -1)
+    kernel.kill(parent.pid, Signal.TSTP)
+    kernel.setProc(parent.slot, P.Blocked, 0)
+    kernel.setRunning(parent.slot, true)
+    kernel.end(child.slot, 0)
+    f.equal("what stops it", kernel.proc(parent.slot, P.Stopped), Signal.TSTP)
+    f.equal("while it runs", heardOf(), 0)
+    kernel.setRunning(parent.slot, false)
+    kernel.stoodStill(parent.slot)
+    f.equal("when it stands still", heardOf(), parent.pid)
+    f.isWhole(h)
+  },
   "a list of which the pipe has room for a part"(f) {
     const h = new Hand(false)
     const program = new Program(h)
