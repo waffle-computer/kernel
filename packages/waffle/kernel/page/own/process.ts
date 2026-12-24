@@ -153,12 +153,18 @@ export class PageProcess {
   // Programs
 
   /** Nothing when `signal` was aborted before. What the program itself lacks is in its status, see `exitOf`. */
-  async start(plan: StartPlan, signal: AbortSignal): Promise<Program | undefined> {
+  async start(
+    plan: StartPlan,
+    signal: AbortSignal,
+    /** Throws when what the program would get is gone. Asked in the same step that starts it. */
+    mustGoOn = (): void => {},
+  ): Promise<Program | undefined> {
     const { kernel, slot, programs } = this
     const request = packStart({ ...plan, uid: USER, gid: USER })
     const child = new Child()
     const pid = await this.change(() => {
       if (signal.aborted) return 0
+      mustGoOn()
       const pid = startFor(kernel, slot, request)
       if (pid > 0) programs.set(pid, child)
       return pid

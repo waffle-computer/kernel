@@ -143,7 +143,7 @@ class Command implements RunningCommand {
     const { given: descriptors, terminal } = streams
     const plan = { path, argv: [path].concat(args), env, cwd, descriptors, terminal }
     try {
-      const program = await process.start(plan, this.stopping.signal)
+      const program = await process.start(plan, this.stopping.signal, streams.mustGoOn)
       this.begun.resolve(program)
       return program
     } finally {

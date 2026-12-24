@@ -24,6 +24,8 @@ export interface Streams {
   readonly given: readonly [number, number, number]
   /** The terminal that the program's session gets. */
   readonly terminal?: number
+  /** Throws when that terminal was closed. Its number may belong to another one then. */
+  readonly mustGoOn?: () => void
   /** The program has them now, or never will. */
   handedOver(): Promise<void>
   /** Settled when `over` is and both outputs have ended. Rejects with what a callback or the input's source has thrown. */

@@ -36,6 +36,8 @@ class TerminalStreams implements Streams {
   /** The descriptor of the page that the program gets, as often as it wants. */
   private side = NONE
 
+  readonly mustGoOn = (): void => this.held.mustGoOn()
+
   private constructor(
     private readonly held: HeldTerminal,
     private readonly process: PageProcess,
@@ -69,7 +71,7 @@ class TerminalStreams implements Streams {
       given[0] = pipes.given[0]
       const wants = [stdin === undefined, stdout !== CLOSED, stderr !== CLOSED]
       if (!wants.includes(true)) return
-      this.side = await (await process.terminals()).programSide(screen)
+      this.side = await (await process.terminals()).programSide(screen, this.mustGoOn)
       for (const [fd, isWanted] of wants.entries()) if (isWanted) given[fd] = this.side
     } catch (error) {
       await this.handedOver()
