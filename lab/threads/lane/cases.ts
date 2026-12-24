@@ -49,6 +49,20 @@ export const LANE_CASES: Cases = [
       os.write(os.finish(pid, fd).out + (ticks > 3 ? "ticked\\n" : "stood still\\n")) })()`),
     "late\nticked\n",
   ],
+  // Nobody wakes it when a timer that it has looked at is due, and nothing else happens here.
+  [
+    js(`const fd = os.timer(50); return (async () => {
+      for (let heard = os.heard(); !os.isReady(fd); heard = os.heard()) await os.news(heard)
+      os.write("due\\n") })()`),
+    "due\n",
+  ],
+  // It waits for time only, and its next call holds it. Its parent hears of the stop, and of the end only after it goes on.
+  [
+    `${js(`return (async () => { os.write("up\\n"); let ticks = 0
+      for (let heard = os.heard(); ticks < 40; heard = os.heard(), ticks++) { await Promise.race([os.news(heard), new Promise((done) => setTimeout(done, 5))]); os.isReady(0) }
+      os.write("over\\n") })()`)} > /work/up & while ! [ -s /work/up ]; do :; done; kill -STOP $!; sleep 0.4; cat /work/up; kill -CONT $!; wait $!; cat /work/up`,
+    "up\nup\nover\n",
+  ],
   // Bun gives scripts clocks of its own, which ask the program for the time.
   [js(`performance.now = () => os.now(); console.error = () => os.now(); os.write(performance.now() > 0 ? "a time\\n" : "none\\n")`), "a time\n"],
   // What the kernel relies on in this origin is not there for scripts.

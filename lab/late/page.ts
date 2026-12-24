@@ -4,7 +4,9 @@ import type { Result } from "../combined/driver.ts"
 import { pageCore } from "../../packages/waffle/tests/kernel/hosts/page-core.ts"
 import { GUEST_NAMES } from "../combined/guest-names.ts"
 import { System, type SystemOptions } from "../combined/page.ts"
+import { SystemImage } from "../../packages/waffle/kernel/late/system-image.ts"
 import { CASES, type Machine, runCase, Shelf } from "./cases.ts"
+import { sourceOf } from "./source.ts"
 import { lateStorm } from "./storm.ts"
 import { runVolumeCase, VOLUME_CASES } from "./volume-cases.ts"
 
@@ -59,6 +61,8 @@ const ops: Record<string, (...args: never[]) => Promise<unknown>> = {
   volumes: async (word = "") => each(VOLUME_CASES.filter(([name]) => name.includes(word)).map((one) => [one[0], () => runVolumeCase(shelf.machine, one)])),
   numbers: async () => system!.diskNumbers(),
   audit: async () => (await system!.audit()).concat(await auditStore(system!.files)),
+  /** As the page does it for a program that it has the receipt of. */
+  vouch: async (bytes: readonly number[]) => new SystemImage(system!.image).vouched.add(await sourceOf(Uint8Array.from(bytes)), bytes.length),
   storm: async (seconds: number) => lateStorm(system!, shelf, seconds),
 }
 Object.assign(globalThis, {

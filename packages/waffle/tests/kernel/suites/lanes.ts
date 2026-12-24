@@ -14,6 +14,7 @@ import type { ScriptCase } from "../../programs/case.ts"
 import { programsOf } from "../hosts/machine.ts"
 import { measureCosts } from "../lane/costs.ts"
 import { openFirst } from "../lane/first-open.ts"
+import { startStrangers } from "../lane/strangers.ts"
 import { endWorkers, KILLED_FROM_OUTSIDE } from "../lane/worker-ends.ts"
 import { cPrograms, findCases } from "../runner/areas.ts"
 import { kernelGuests, USUAL } from "../runner/kernel-guests.ts"
@@ -39,6 +40,8 @@ const COSTS = "costs"
 const ENDS = "ends"
 /** What a program opens has to come from the disk or the page. */
 const FIRST = "first"
+/** Nobody has compiled what a program starts. */
+const STRANGERS = "strangers"
 /** After each attack the kernel must still work. */
 const ALIVE: Script = ["echo still here; ls /usr/bin | wc -l > /dev/null", "still here\n"]
 interface Part {
@@ -97,11 +100,11 @@ const suite: Suite = {
   engines: PAGES,
   kernels: ONLY_NEW,
   usesNewLibrary: true,
-  parts: Object.keys(PARTS).concat("programs", FIRST, ENDS, COSTS),
+  parts: Object.keys(PARTS).concat("programs", FIRST, STRANGERS, ENDS, COSTS),
   limitMs: 5 * MINUTE_MS,
   when: When.Change,
   site: () => Site.New,
-  // For `FIRST`, whose page is asked for files.
+  // For `FIRST` and `STRANGERS`, whose page is asked for files and vouches for programs.
   build: (folder) => buildSite(Site.Late, planned.site(folder, Site.Late), { isChecked: true }),
   guests: async () =>
     kernelGuests(...USUAL, "jsguest", "costs", "late").concat(
@@ -111,6 +114,7 @@ const suite: Suite = {
   async run(run: TestRun): Promise<void> {
     const { part } = run.plan
     if (part === COSTS) return run.plan.wanted.includes(COSTS) ? measureCosts(run) : undefined
+    if (part === STRANGERS) return startStrangers(run)
     const { lanes, groups, needNewLibrary = {} } = PARTS[part] ?? (await programsPart())
     if (part === FIRST) return openFirst(run, lanes, programsOf(AREA), await lateCases())
     if (part === ENDS) return endWorkers(run, lanes, programsOf(AREA), groups[AREA]!)
