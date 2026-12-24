@@ -149,7 +149,8 @@ const CASES: readonly MemoryCase[] = [
       prints(
         page,
         step(
-          "for i in 1 2 3 4; do (seq 1 4000000 >f$i; cksum <f$i) & done; wait",
+          // Each has a file for its sum, because one line may be several writes.
+          "for i in 1 2 3 4; do (seq 1 4000000 >f$i; cksum <f$i >s$i) & done; wait; cat s?; rm s?",
           `${NUMBERS.sum}\n`.repeat(4),
         ),
         step("cat f1 f2 f3 f4 | wc -c; rm f?", `${4 * NUMBERS.bytes}\n`),
