@@ -161,6 +161,8 @@ const cases: Readonly<Record<string, Case>> = {
     const [h, program] = programOf()
     const thread = secondThread(h)
     const fd = program.pidfd(h.task.pid)!
+    const number = h.world.kernel.proc(thread.slot, P.Pid)
+    f.equal("the number that its row has", program.pidfd(number), -Errno.SRCH)
     ends(h, thread, THREAD_OVER)
     shows(f, program, "it runs on", fd, "3 time")
     f.isWhole(h)

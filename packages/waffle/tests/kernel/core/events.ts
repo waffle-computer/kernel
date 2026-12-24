@@ -393,6 +393,9 @@ const cases: Readonly<Record<string, Case>> = {
     const { kernel } = h.world
     const both = setOf(Signal.INT, Signal.HUP, Signal.KILL, Signal.STOP)
     const fd = program.signalfd(-1, both, Flag.NONBLOCK)!
+    const row = kernel.fileWord(kernel.file(h.task.home, fd), F.Target) * rows.SignalFile.WORDS
+    const wanted = (): number => kernel.words[rows.SIGNAL_BASE + row + rows.SignalFile.Mask]!
+    f.equal("nobody can read SIGKILL and SIGSTOP", wanted(), (1 << Signal.INT) | (1 << Signal.HUP))
     f.equal("without a signal", program.takeSignals(fd), Errno.AGAIN)
     block(h, Signal.INT, Signal.HUP, Signal.TSTP)
     for (const signal of [Signal.INT, Signal.TSTP, Signal.HUP]) send(h, signal)
@@ -402,17 +405,15 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("two at once", program.takeSignals(fd), "1 0 0 0, 2 0 0 0")
     f.equal("no more", program.takeSignals(fd), Errno.AGAIN)
     f.equal("what waits", kernel.proc(h.task.slot, P.Pending), 1 << Signal.TSTP)
-    f.equal("ask for others", program.signalfd(fd, setOf(Signal.TSTP)), fd)
+    const others = setOf(Signal.TSTP, Signal.KILL, Signal.STOP)
+    f.equal("ask for others", program.signalfd(fd, others), fd)
+    f.equal("nor later", wanted(), 1 << Signal.TSTP)
     f.equal("it has them", program.takeSignals(fd), "20 0 0 0")
     f.equal("its flags stay", flagsOf(h, fd), `${NONBLOCK}`)
     f.equal("flags that nobody knows", program.signalfd(fd, 1n, 8), -Errno.INVAL)
     f.equal("not open", program.signalfd(NO_SUCH_FD, 1n), -Errno.BADF)
     program.pipe()
     f.equal("no signals", program.signalfd(1, 1n), -Errno.INVAL)
-    const wanted = Array.from({ length: rows.MAX_SIGNAL_FILES }, (_, file) => file)
-      .map((file) => rows.SIGNAL_BASE + file * rows.SignalFile.WORDS + rows.SignalFile.Mask)
-      .map((at) => kernel.words[at]! & ((1 << Signal.KILL) | (1 << Signal.STOP)))
-    f.isTrue("nobody can read these two", !wanted.some(Boolean))
     f.isWhole(h)
     isInRust(f, h, ...CALLS)
   },

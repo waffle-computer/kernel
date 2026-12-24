@@ -482,9 +482,8 @@ fn free_blocks(me: Locked, slot: Slot) {
 fn vacate(me: Locked, slot: Slot) {
     let row = slot.row();
     me.set(row.state(), ProcessState::Free);
-    if row.home().is(slot) {
-        tell_of_life(me, row.pid().get(), Life::Gone);
-    }
+    // The row of a thread has a number of its own, for which nobody can have a descriptor.
+    tell_of_life(me, row.pid().get(), Life::Gone);
     if !global::over().is(Over::No) {
         me.wake_system();
     }

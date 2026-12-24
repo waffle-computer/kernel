@@ -807,7 +807,8 @@ export class Kernel {
   private vacate(slot: number): void {
     const { words } = this
     this.set(rowOf(slot) + P.State, ProcState.Free)
-    if (words[rowOf(slot) + P.Home] === slot) tellOfLife(this, words[rowOf(slot) + P.Pid]!, Life.Gone)
+    // The row of a thread has a number of its own, for which nobody can have a descriptor.
+    tellOfLife(this, words[rowOf(slot) + P.Pid]!, Life.Gone)
     if (words[G.Over]) this.wakes.push(G.OverWake)
     let high = words[G.ProcHigh]!
     if (slot + 1 !== high) return
