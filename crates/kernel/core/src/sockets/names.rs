@@ -351,9 +351,9 @@ fn bind_to(me: Locked, row: &Socket, address: Address, bytes: u32) -> Result<(),
         return Err(Errno::EAFNOSUPPORT);
     }
     let kind = kind_of(row);
-    let purpose = Purpose::Share.or_alone(row);
     if address.is_unix() {
-        if with_name(me.worker(), bytes - NAME, kind, purpose).is_some() {
+        // `SO_REUSEADDR` is only about ports.
+        if with_name(me.worker(), bytes - NAME, kind, Purpose::Have).is_some() {
             return Err(Errno::EADDRINUSE);
         }
         set_name(me, row, staged(me.worker(), NAME, bytes - NAME));
@@ -370,6 +370,7 @@ fn bind_to(me: Locked, row: &Socket, address: Address, bytes: u32) -> Result<(),
     if heard == Marks::NONE {
         return Err(Errno::EINVAL);
     }
+    let purpose = Purpose::Share.or_alone(row);
     if at_port(address.port(), heard, kind, purpose, None).is_some() {
         return Err(Errno::EADDRINUSE);
     }

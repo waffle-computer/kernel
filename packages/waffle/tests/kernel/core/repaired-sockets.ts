@@ -19,7 +19,17 @@ import {
 import { Errno, P } from "../core.ts"
 import type { Cases, Findings } from "./findings.ts"
 import { forErrors, toRead, toWrite } from "./polling.ts"
-import { ADDRESS, ADDRESS_ROOM, inet, inet6, LENGTH, putRoom, unix, VALUE } from "./socket-steps.ts"
+import {
+  ADDRESS,
+  ADDRESS_ROOM,
+  inet,
+  inet6,
+  LENGTH,
+  putAddress,
+  putRoom,
+  unix,
+  VALUE,
+} from "./socket-steps.ts"
 import { socketsOf } from "./sockets.ts"
 import { onWakes, Talker, two } from "./talker.ts"
 import { Watching } from "./watching.ts"
@@ -355,6 +365,19 @@ export const socketCases: Cases = {
     f.equal("listen", listen(talker, second), 0)
     f.equal("connect", talker.connect(client, HERE), 0)
     f.equal("accept", talker.accept(second), 0)
+    f.isWhole(h)
+  },
+  "SO_REUSEADDR shares no name of a local socket"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const [there, name] = [addressFor(Domain.UNIX), otherFor(Domain.UNIX)]
+    talker.listener(there)
+    const [client, other] = [talker.socket(Domain.UNIX), talker.socket(Domain.UNIX)]
+    for (const fd of [client, other]) share(talker, fd)
+    talker.bind(client, name)
+    f.equal("connect", talker.connect(client, there), 0)
+    const again = talker.net("bind", other, ...putAddress(talker.program.place.memory!, name))
+    f.equal("bind", again, NetErrno.ADDRINUSE)
     f.isWhole(h)
   },
 }
