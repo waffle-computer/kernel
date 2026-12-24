@@ -89,6 +89,26 @@ const cases: Readonly<Record<string, Case>> = {
     f.isWhole(h)
     isInRust(f, h, "accept4", "setsockopt")
   },
+  "an accepted socket has the options and the time limits of its listener"(f) {
+    const h = new Hand(false)
+    const talker = new Talker(f, h)
+    const { RCVTIMEO, SNDTIMEO, KEEPALIVE } = SocketOption
+    const listener = talker.listener(inet(PORT))
+    const client = talker.socket()
+    talker.limit(listener, RCVTIMEO, 7000)
+    talker.limit(listener, SNDTIMEO, 9000)
+    talker.program.view.setInt32(VALUE, 1, true)
+    talker.must("setsockopt", listener, OptionLevel.SOCKET, KEEPALIVE, VALUE, 4)
+    f.equal("connect", talker.connect(client, inet(PORT)), 0)
+    f.equal("accept", talker.accept(listener), 0)
+    const accepted = talker.told
+    const wanted = [RCVTIMEO, SNDTIMEO, KEEPALIVE]
+    const told = (fd: number): string => wanted.map((option) => talker.option(fd, option)).join()
+    f.equal("the accepted one", told(accepted), "7,9,1")
+    f.equal("the client", told(client), "0,0,0")
+    f.isWhole(h)
+    isInRust(f, h, "getsockopt", "setsockopt", "connect")
+  },
   "connect waits for room at a listener that is full"(f) {
     const [h, client, server] = two(f)
     const listener = server.listener(inet(PORT))
