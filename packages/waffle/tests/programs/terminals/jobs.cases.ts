@@ -97,7 +97,6 @@ const cases: readonly Case[] = [
     name: "a new size from the background",
     script: "background size; echo status $?",
     out: lines("exited with 0, now 5 by 6", "status 0"),
-    fails: { new: "a new size from the background asks for the foreground" },
   },
   {
     name: "an orphan can't take the foreground",

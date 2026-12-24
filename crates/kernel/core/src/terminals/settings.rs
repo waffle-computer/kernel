@@ -154,15 +154,19 @@ impl Control<'_> {
                 self.stage().put_word(4, size.points);
                 return Ok(8);
             }
-            _ => {}
-        }
-        in_foreground(locked, self.me, self.file, Signal::TTOU, WhenDeaf::GoesOn)?;
-        match self.asked {
             request::TIOCSWINSZ => {
                 let told = self.told()?;
                 let (letters, points) = (told.word(0), told.word(4));
                 resize(locked, self.terminal, Size { letters, points });
+                return Ok(0);
             }
+            request::TCSETS | request::TCSETSW | request::TCSETSF => {}
+            request::TCFLSH | request::TCSBRK | request::TCXONC => {}
+            _ => return Err(Errno::ENOTTY.into()),
+        }
+        // Only for the foreground is what follows.
+        in_foreground(locked, self.me, self.file, Signal::TTOU, WhenDeaf::GoesOn)?;
+        match self.asked {
             request::TCSETS | request::TCSETSW | request::TCSETSF => {
                 let told = self.told()?;
                 if self.asked == request::TCSETSF {

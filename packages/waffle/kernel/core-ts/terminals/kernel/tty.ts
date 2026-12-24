@@ -63,6 +63,8 @@ export interface ReadState {
 }
 export const newRead = (): ReadState => ({ until: Infinity, arrived: 0, waits: false })
 
+/** Requests that only the foreground may make, besides that for another foreground. */
+const CHANGES: ReadonlySet<number> = new Set([Ioctl.TCSETS, Ioctl.TCSETSW, Ioctl.TCSETSF, Ioctl.TCFLSH, Ioctl.TCSBRK, Ioctl.TCXONC])
 /** So many typed bytes go through the rules before others may have the lock. */
 const DRAIN_BUDGET = 512
 /** A blocked writer goes on when there is this much room, so that it is not woken for each byte somebody reads. */
@@ -614,13 +616,14 @@ export class Terminals implements FileType {
         view.setUint16(arg + 4, words[row + Y.WidthPixels]!, true)
         view.setUint16(arg + 6, words[row + Y.HeightPixels]!, true)
         return 0
-    }
-    const held = this.mayChange(slot, terminal)
-    if (held !== 0) return held
-    switch (request) {
       case Ioctl.TIOCSWINSZ:
         this.resize(terminal, view.getUint16(arg, true), view.getUint16(arg + 2, true), view.getUint16(arg + 4, true), view.getUint16(arg + 6, true))
         return 0
+    }
+    if (!CHANGES.has(request)) return -Errno.NOTTY
+    const held = this.mayChange(slot, terminal)
+    if (held !== 0) return held
+    switch (request) {
       case Ioctl.TCSETS:
       case Ioctl.TCSETSW:
       case Ioctl.TCSETSF:
