@@ -1,6 +1,6 @@
 //! Open files: `open`, `dup` and `close`. Each is one change under the lock. What is rare goes back to TypeScript with nothing
 //! changed: full tables, terminals, FIFOs, files whose bytes are elsewhere, and files that somebody watches or has locked.
-use crate::calls::{Caller, is_stored};
+use crate::calls::{Caller, Given, is_stored};
 use crate::create::{Maker, NewFile};
 use crate::inodes::has_contents;
 use crate::path::*;
@@ -95,7 +95,7 @@ impl Wanted {
 pub fn open(
     outside: &mut Outside,
     me: Caller,
-    question: Question,
+    given: Given,
     wanted: Wanted,
 ) -> Result<Fd, Refusal> {
     let wanted = wanted.sane();
@@ -105,10 +105,12 @@ pub fn open(
         0.0
     };
     let opened = edit(outside, me.worker, |edit| {
+        // Another thread changes the directory where the path starts only with the lock.
+        let question = given.by(me)?;
         let opening = Opening::plan(edit.quiet(), me, question, wanted)?;
         Ok(opening.make(edit, me, question, wanted, ms))
     });
-    charge_links(outside, question.area);
+    charge_links(outside, me.area());
     opened
 }
 /// Somebody wants to hear of changes.

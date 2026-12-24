@@ -7,7 +7,7 @@ use abi::layout::{Errno, FileKind, MaskChange, VERSION, caller};
 use abi::{Answer, Numbered, Refusal, Reply, Stop};
 use core::arch::wasm32::{u8x16_extract_lane, v128};
 use ground::Cut;
-use ground::ids::{Fd, InodeId, Slot, WorkerId};
+use ground::ids::{Fd, FileId, InodeId, Slot, WorkerId};
 use ground::lock::{self, Outside};
 use ground::tables::area::{Area, LONGEST_PATH, Loaded};
 use ground::tables::files::Descriptor;
@@ -87,28 +87,43 @@ impl Caller {
     fn is_called(self) -> bool {
         uncovers(self, self.thread.blocked().get()) && is_due(self.thread)
     }
-    /// The directory where a relative path starts.
+    /// The directory where a relative path starts. Another thread may go to another one meanwhile, or put another file at the
+    /// descriptor. Then somebody else gets the rows that this reads, so it reads them again.
     #[inline(always)]
     fn start(self, directory: i32) -> Result<InodeId, Refusal> {
-        // Another thread may close it, so TypeScript holds it for the time of the call.
-        if directory != AT_CWD && self.has_threads() {
-            return Err(Refusal::NotHere);
+        loop {
+            let file = self.directory(directory);
+            let found = file.ok_or(Errno::EBADF.into()).and_then(inode_of);
+            if !self.has_threads() {
+                return found;
+            }
+            self.area().fence().settle_loads();
+            if self.directory(directory) == file {
+                return found;
+            }
         }
-        let file = if directory == AT_CWD {
-            self.process.cwd().get()
-        } else {
-            self.descriptor(directory).map(Descriptor::file)
-        };
-        let open = file.ok_or(Errno::EBADF)?.row();
-        if !is_stored(open.kind().get()) {
-            return Err(Errno::ENOTDIR.into());
+    }
+    #[inline(always)]
+    fn directory(self, directory: i32) -> Option<FileId> {
+        if directory == AT_CWD {
+            return self.process.cwd().load();
         }
-        let handle = open.handle().get().ok_or(Refusal::NotHere)?;
-        match handle.row().inode().get() {
-            Some(inode) if !inode.is_computed() => Ok(inode),
-            // In `/proc`.
-            _ => Err(Refusal::NotHere),
-        }
+        let fd = Fd::from_program(directory)?;
+        self.place(fd).load().map(Descriptor::file)
+    }
+}
+/// The directory of the store that is open there.
+#[inline(always)]
+fn inode_of(file: FileId) -> Result<InodeId, Refusal> {
+    let open = file.row();
+    if !is_stored(open.kind().get()) {
+        return Err(Errno::ENOTDIR.into());
+    }
+    let handle = open.handle().get().ok_or(Refusal::NotHere)?;
+    match handle.row().inode().get() {
+        Some(inode) if !inode.is_computed() => Ok(inode),
+        // In `/proc`.
+        _ => Err(Refusal::NotHere),
     }
 }
 #[inline(always)]
@@ -155,34 +170,47 @@ pub extern "C" fn take_long(caller: u32, offset: u32) -> u64 {
 
 // Paths
 
-/// What was asked about a path.
-#[inline(always)]
-fn question(
-    me: Caller,
-    directory: i32,
-    follow: bool,
-    bytes: u32,
-    path: Head64,
-) -> Result<Question, Refusal> {
-    if bytes == 0 {
-        return Err(Errno::ENOENT.into());
+/// A path as a program gives it.
+#[derive(Clone, Copy)]
+pub struct Given {
+    /// Where it starts when it is relative: a descriptor or `AT_CWD`.
+    pub directory: i32,
+    pub follow: bool,
+    pub bytes: u32,
+    pub path: Head64,
+}
+impl Given {
+    /// What it asks now. Under the lock it stays so.
+    #[inline(always)]
+    pub fn by(self, me: Caller) -> Result<Question, Refusal> {
+        if self.bytes == 0 {
+            return Err(Errno::ENOENT.into());
+        }
+        if self.bytes > LONGEST_PATH {
+            return Err(Errno::ENAMETOOLONG.into());
+        }
+        Ok(Question {
+            area: me.area(),
+            who: Who::of(me.process),
+            start: self.start(me)?,
+            bytes: self.bytes,
+            follow: self.follow,
+            path: self.path.cut(self.bytes),
+        })
     }
-    if bytes > LONGEST_PATH {
-        return Err(Errno::ENAMETOOLONG.into());
+    /// Whether it still starts there, so that nobody else has got that directory's row since.
+    #[inline(always)]
+    pub fn starts_at(self, me: Caller, start: InodeId) -> bool {
+        !me.has_threads() || self.start(me) == Ok(start)
     }
-    let start = if u8x16_extract_lane::<0>(path.0) == SLASH {
-        InodeId::ROOT
-    } else {
-        me.start(directory)?
-    };
-    Ok(Question {
-        area: me.area(),
-        who: Who::of(me.process),
-        start,
-        bytes,
-        follow,
-        path: path.cut(bytes),
-    })
+    #[inline(always)]
+    fn start(self, me: Caller) -> Result<InodeId, Refusal> {
+        if u8x16_extract_lane::<0>(self.path.0) == SLASH {
+            Ok(InodeId::ROOT)
+        } else {
+            me.start(self.directory)
+        }
+    }
 }
 
 /// Where the fields are, or a negative answer.
@@ -198,10 +226,13 @@ pub extern "C" fn stat_into(
     d: v128,
 ) -> Loaded {
     let (me, mut outside) = begin(caller);
-    let path = Head64(a, b, c, d);
-    question(me, directory, follow != 0, bytes, path)
-        .and_then(|asked| stat(&mut outside, me.worker, asked))
-        .into()
+    let given = Given {
+        directory,
+        follow: follow != 0,
+        bytes,
+        path: Head64(a, b, c, d),
+    };
+    stat(&mut outside, me, given).into()
 }
 
 /// `how` has the access in its lowest two bits, then whether to follow links, then from bit 8 on the flags of the descriptor.
@@ -228,10 +259,13 @@ pub extern "C" fn open(
         fd_flags: how >> FD_FLAGS_SHIFT,
         mode: mode as u32,
     };
-    let path = Head64(a, b, c, d);
-    question(me, directory, how & FOLLOW != 0, bytes, path)
-        .and_then(|asked| files::open(&mut outside, me, asked, wanted))
-        .into()
+    let given = Given {
+        directory,
+        follow: how & FOLLOW != 0,
+        bytes,
+        path: Head64(a, b, c, d),
+    };
+    files::open(&mut outside, me, given, wanted).into()
 }
 
 #[unsafe(no_mangle)]

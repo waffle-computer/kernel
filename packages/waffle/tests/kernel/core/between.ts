@@ -89,22 +89,22 @@ const acts: Readonly<Record<string, Act>> = {
   "read on in it during a long read": readOn(LONG),
 }
 
-/** Answers at how many steps the other one could do it. While somebody has the lock, it would wait. */
-function tryAct(
+/**
+ * Makes the call again and again, and each time somebody else acts one step later in it. Answers how many steps there are, and at
+ * how many of them the other one could act. While somebody has the lock, it would wait.
+ */
+export function atEachStep(
   name: string,
-  { wanted = WANTED, prepare, act, right }: Act,
-  bad: string[],
+  hand: Hand,
+  user: number,
+  act: (other: Hand) => void,
+  call: (step: number) => void,
 ): string {
-  const hand = new Hand(false)
   const {
     kernel: { memory, words },
     at,
     tasks,
   } = hand.world
-  fill(hand, PATH, text(Kind.Old))
-  hand.chmod(PATH, 0o666)
-  if (hand.open(PATH) !== OWN) throw new Error("not the first descriptor")
-  const child = prepare?.(hand)
   const live = tablesOf(hand.world)
   const before = copyOf(live)
   const lock = at.base + Head.LOCK
@@ -113,22 +113,38 @@ function tryAct(
     restore(live, before)
     const other = new Hand(false).with(newWorker(memory, at, OTHER, tasks)).as(SPARE)
     let left = step
-    const did: { theirs?: Uint8Array } = {}
     const world = newWorker(memory, at, WORKER, tasks, () => {
       if (left-- !== 0 || words[lock] !== 0) return
       done++
-      did.theirs = act(other, child)
+      act(other)
     })
-    hand.with(world).as(OWN)
-    const count = read(hand, OWN, wanted)
-    if (count !== 0) bad.push(`${name}, at step ${step}: errno ${count}`)
-    else if (!right(bytesOf(hand), did.theirs))
-      bad.push(
-        `${name}, at step ${step}: ${bytesOf(hand).length} bytes that were never there together`,
-      )
+    hand.with(world).as(user)
+    call(step)
     if (left >= 0) return `${name}: ${step} steps, ${done} times in between`
   }
   throw new Error(`${name}: it never ends`)
+}
+function tryAct(
+  name: string,
+  { wanted = WANTED, prepare, act, right }: Act,
+  bad: string[],
+): string {
+  const hand = new Hand(false)
+  fill(hand, PATH, text(Kind.Old))
+  hand.chmod(PATH, 0o666)
+  if (hand.open(PATH) !== OWN) throw new Error("not the first descriptor")
+  const child = prepare?.(hand)
+  let theirs: Uint8Array | undefined
+  const meanwhile = (other: Hand): void => void (theirs = act(other, child))
+  return atEachStep(name, hand, OWN, meanwhile, (step) => {
+    const count = read(hand, OWN, wanted)
+    if (count !== 0) bad.push(`${name}, at step ${step}: errno ${count}`)
+    else if (!right(bytesOf(hand), theirs))
+      bad.push(
+        `${name}, at step ${step}: ${bytesOf(hand).length} bytes that were never there together`,
+      )
+    theirs = undefined
+  })
 }
 
 /** They get all of a write over several pages, or nothing. While the file is changing they would wait. */

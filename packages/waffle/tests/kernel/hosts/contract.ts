@@ -3,6 +3,7 @@ import { PARTS, type PartResult, runPart } from "../../../../../lab/combined/cor
 import type { BytesOf } from "../core.ts"
 import { between } from "../core/between.ts"
 import { Core } from "../core/builds.ts"
+import { elsewhere } from "../core/elsewhere.ts"
 import { noted } from "../core/noted.ts"
 import { stopped } from "../core/stopped.ts"
 import { FILES } from "../core/together-files.ts"
@@ -18,6 +19,7 @@ export interface Part {
 const Kind = {
   Noted: "noted",
   Between: "between",
+  Elsewhere: "elsewhere",
   Stopped: "stopped",
   Together: "together",
   Files: "files",
@@ -38,7 +40,7 @@ const TRIED: Readonly<Record<Core, readonly string[]>> = {
     spread(Kind.Together),
     spread(Kind.Files),
   ),
-  [Core.LOADS]: [Kind.Between],
+  [Core.LOADS]: [Kind.Between, Kind.Elsewhere],
 }
 export const ALL_PARTS: readonly Part[] = Object.values(Core).flatMap((core) =>
   TRIED[core].map((part) => ({ name: `${core}, ${part}`, core, part })),
@@ -59,5 +61,6 @@ export async function tryPart({ core, part }: Part, bytesOf: BytesOf): Promise<P
   await chooseCore(core, bytesOf)
   if (kind === Kind.Noted) return noted()
   if (kind === Kind.Between) return between()
+  if (kind === Kind.Elsewhere) return elsewhere()
   return kind === Kind.Stopped ? stopped(share, SHARES) : runPart(part)
 }

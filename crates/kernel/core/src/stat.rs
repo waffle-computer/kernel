@@ -1,10 +1,11 @@
 //! `stat` without the lock, and the paths that this Worker remembers.
+use crate::calls::{Caller, Given};
 use crate::path::{Miss, Walk, Who, charge_links};
 use abi::Refusal;
 use abi::layout::{FileType, area, file_system, store, terminal_device};
 use core::arch::wasm32::*;
 use ground::bytes::Bytes;
-use ground::ids::{InodeId, WorkerId};
+use ground::ids::InodeId;
 use ground::lock::{self, Outside};
 use ground::tables::area::{Area, Found, Kept, Led, Side};
 use ground::tables::processes::{Gid, Uid};
@@ -140,11 +141,8 @@ fn is_current(entry: &Kept, led: Led) -> bool {
 
 /// What `stat` tells, in the area.
 #[inline(always)]
-pub fn stat(
-    outside: &mut Outside,
-    worker: WorkerId,
-    question: Question,
-) -> Result<&'static Found, Refusal> {
+pub fn stat(outside: &mut Outside, me: Caller, given: Given) -> Result<&'static Found, Refusal> {
+    let question = given.by(me)?;
     let entry = question.entry();
     let remembered = question.recall(entry).ok_or(Miss::Torn);
     match remembered.and_then(|led| recalled(question.area, entry, led)) {
@@ -152,35 +150,41 @@ pub fn stat(
         Err(Miss::Refused(refusal)) => return Err(refusal),
         Err(Miss::Torn) => {}
     }
-    question.lay_out();
-    let found = followed(outside, worker, question, entry);
+    let found = followed(outside, me, given, question);
     charge_links(outside, question.area);
     found
 }
 #[inline(always)]
 fn followed(
     outside: &mut Outside,
-    worker: WorkerId,
-    question: Question,
-    entry: &'static Kept,
+    me: Caller,
+    given: Given,
+    mut question: Question,
 ) -> Result<&'static Found, Refusal> {
+    question.lay_out();
     for _ in 0..TRIES {
-        match look(question, entry) {
+        let seen = look(question);
+        if !given.starts_at(me, question.start) {
+            question = given.by(me)?;
+            continue;
+        }
+        match seen {
             Ok(found) => return Ok(found),
             Err(Miss::Refused(refusal)) => return Err(refusal),
             Err(Miss::Torn) => {}
         }
     }
     // Names keep changing, and under the lock they don't.
-    lock::with(outside, worker, |_| {
-        look(question, entry).map_err(|miss| match miss {
+    lock::with(outside, me.worker, |_| {
+        look(given.by(me)?).map_err(|miss| match miss {
             Miss::Refused(refusal) => refusal,
             Miss::Torn => Refusal::NotHere,
         })
     })
 }
 #[inline(always)]
-fn look(question: Question, entry: &'static Kept) -> Result<&'static Found, Miss> {
+fn look(question: Question) -> Result<&'static Found, Miss> {
+    let entry = question.entry();
     let Question {
         area,
         who,
