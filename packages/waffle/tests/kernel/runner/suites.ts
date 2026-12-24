@@ -11,6 +11,7 @@ import lanes from "../suites/lanes.ts"
 import late from "../suites/late.ts"
 import pageCalls from "../suites/page-calls.ts"
 import packaged from "../suites/package.ts"
+import pageStore from "../../page/store/suite.ts"
 import programs from "../suites/programs.ts"
 import runnerCheck from "../suites/runner-check.ts"
 import scripts from "../suites/scripts.ts"
@@ -34,6 +35,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   takeover,
   kills,
   crash,
+  "page-store": pageStore,
   abuse,
   hostile,
   faults,

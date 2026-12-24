@@ -1,0 +1,119 @@
+/** Programs that go on while the disk refuses their changes, takes some, and refuses again. */
+import { expect, test } from "bun:test"
+import {
+  check,
+  checkDisk,
+  OpenFlag,
+  PAGE,
+  ROOT_INO,
+  type SharedStore,
+  StoreErrno as Errno,
+} from "../kernel/core.ts"
+import { afterPowerCut, put, SIZES, valueOf } from "./disk-day.ts"
+import { MemoryFile } from "./memory-file.ts"
+import { mounted } from "./mounted.ts"
+
+const STEPS = 400
+const NAMES = 12
+/** All files are of one size, so that no write leaves a rest of the one before. */
+const PAGES = 4
+const EVERY_SYNC = 7
+const EVERY_TURN = 25
+
+/** Numbers from 0 up to `below`, the same ones for a seed. */
+function numbers(seed: number): (below: number) => number {
+  let state = seed
+  return (below) => {
+    state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+    return Math.floor((state / 2 ** 32) * below)
+  }
+}
+
+test.each([1, 2, 3, 4, 5, 6])(
+  "random changes around refused saves all reach the disk, and a refused one changes nothing: seed %d",
+  (seed) => {
+    const next = numbers(seed)
+    const file = new MemoryFile()
+    const { store, disk } = mounted(file, SIZES)
+    /** What programs were told. */
+    const told = new Map<string, number>()
+    const name = (): string => `/f${next(NAMES)}`
+    let refused = 0
+    const changes = [
+      () => {
+        const [path, value] = [name(), 1 + next(200)]
+        const wrote = put(store, path, value, PAGES)
+        if (wrote >= 0) {
+          expect(wrote).toBe(PAGES * PAGE)
+          told.set(path, value)
+          return
+        }
+        refused++
+        // The file may be there already, without contents.
+        if (!told.has(path)) store.unlink(ROOT_INO, path)
+      },
+      () => {
+        const path = name()
+        expect(store.unlink(ROOT_INO, path)).toBe(told.delete(path) ? 0 : -Errno.NOENT)
+      },
+      () => {
+        const [from, to] = [name(), name()]
+        const value = told.get(from)
+        const errno = store.rename(ROOT_INO, from, ROOT_INO, to)
+        expect(errno).toBe(value === undefined ? -Errno.NOENT : 0)
+        if (value === undefined || from === to) return
+        told.delete(from)
+        told.set(to, value)
+      },
+    ]
+    const expectTold = (each: SharedStore): void => {
+      for (let i = 0; i < NAMES; i++)
+        expect(valueOf(each, `/f${i}`)).toBe(told.get(`/f${i}`) ?? -Errno.NOENT)
+    }
+    const syncs = (): void => {
+      const errno = store.sync()
+      // Also on a full disk, when nothing had to be saved.
+      if (errno === 0) return expectTold(afterPowerCut(file))
+      expect(errno).toBe(-Errno.NOSPC)
+      expect(file.isDiskFull).toBe(true)
+    }
+    for (let step = 1; step <= STEPS; step++) {
+      if (step % EVERY_TURN === 0) file.isDiskFull = !file.isDiskFull
+      changes[next(changes.length)]!()
+      if (step % EVERY_SYNC === 0) syncs()
+    }
+    expect(refused).toBeGreaterThan(0)
+    file.isDiskFull = false
+    syncs()
+    expectTold(store)
+    expect(check(store)).toEqual([])
+    expect(checkDisk(store, disk)).toEqual([])
+  },
+)
+
+test("each file that is deleted before it was saved makes room for the others, also while one is open", () => {
+  const file = new MemoryFile()
+  const { store, disk } = mounted(file, SIZES)
+  expect(put(store, "/open", 1)).toBe(PAGE)
+  expect(store.sync()).toBe(0)
+  const handle = store.open(ROOT_INO, "/open", OpenFlag.READ, 0)
+  file.isDiskFull = true
+  const names = Array.from({ length: 20 }, (_, i) => `/f${i}`)
+  const made = names.filter((path) => put(store, path, 2, 2) > 0)
+  expect(made.length).toBeGreaterThan(0)
+  const before = disk.space.contents
+  // Refused saves, renames and shorter files take no more of the disk, however often they come.
+  for (let round = 0; round < 60; round++) {
+    expect(store.sync()).toBe(-Errno.NOSPC)
+    expect(store.rename(ROOT_INO, made[0]!, ROOT_INO, "/other")).toBe(0)
+    expect(store.rename(ROOT_INO, "/other", ROOT_INO, made[0]!)).toBe(0)
+  }
+  expect(disk.space.contents).toBeLessThanOrEqual(before)
+  for (const path of made.slice(1)) expect(store.unlink(ROOT_INO, path)).toBe(0)
+  file.isDiskFull = false
+  expect(store.sync()).toBe(0)
+  const found = afterPowerCut(file)
+  expect(valueOf(found, made[0]!)).toBe(2)
+  for (const path of made.slice(1)) expect(valueOf(found, path)).toBe(-Errno.NOENT)
+  store.close(handle)
+})
