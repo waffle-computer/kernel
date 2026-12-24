@@ -3,6 +3,7 @@ import type { RuntimeOptions } from "../../../runtime.ts"
 import type { FileWatches, Kernel } from "../../core.ts"
 import type { SystemImage } from "../../late/system-image.ts"
 import type { CountedMemory } from "../counted-memory.ts"
+import type { Lanes } from "../lanes.ts"
 import type { Ending } from "../own/ending.ts"
 import type { LastCalls } from "../own/last-calls.ts"
 import type { Notices } from "../own/notices.ts"
@@ -23,6 +24,8 @@ export interface Machine {
   readonly watches: () => FileWatches | undefined
   /** Puts the contents into a file that waits for them. 0, also when it had them already, or -errno. */
   readonly bring: (ino: number, source: Int32Array, signal: AbortSignal) => Promise<number>
+  /** Starts what programs with an adapter need, unless it is there. */
+  readonly openLanes: () => Promise<Pick<Lanes, "adapt">>
   /** Answers whether all files were saved. */
   readonly stop: () => Promise<boolean>
 }

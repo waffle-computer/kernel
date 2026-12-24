@@ -4,19 +4,21 @@
  */
 import { ProgramConflictError, type ProgramLoadState } from "../../types/programs.ts"
 import { ProgramLoadKind } from "../../../../proc/types.ts"
-import { Errno, NONE, SOURCE_WORDS } from "../../../core.ts"
+import { Errno, NONE, SOURCE_WORDS, type StoreStat } from "../../../core.ts"
+import type { PageAdapter } from "../../../lane/adapters.ts"
 import { CannotBring } from "../../../late/pending.ts"
 import { isSameSource, sourceOf } from "../../../late/source.ts"
 import type { SystemImage } from "../../../late/system-image.ts"
+import { unlessAborted } from "../../own/aborts.ts"
 import { tell } from "../../own/callbacks.ts"
 import { KernelError } from "../../own/kernel-error.ts"
 import type { PageStore } from "../../own/store.ts"
 import type { Supplies } from "../../own/supplies.ts"
 import type { Machine } from "../page.ts"
-import { check, type Load, NotRunnable } from "./loads.ts"
+import { check, isScript, type Load, NotRunnable } from "./loads.ts"
 import type { Contents, Places } from "./places.ts"
 
-export interface PayloadParts extends Pick<Machine, "image" | "bring"> {
+export interface PayloadParts extends Pick<Machine, "image" | "bring" | "openLanes"> {
   readonly places: Places
   readonly store: PageStore
 }
@@ -26,8 +28,11 @@ export interface PayloadPlan {
   readonly load: Load
   /** What the build says that the bytes are. */
   readonly receipt: unknown
+  /** Where the JavaScript is that the program brings along. */
+  readonly adapter: PageAdapter | undefined
   readonly onLoad: ((state: ProgramLoadState) => void) | undefined
 }
+type Lanes = Awaited<ReturnType<Machine["openLanes"]>>
 const NOTHING = new Uint8Array(0)
 /** A file that awaits something may not be empty. */
 const UNKNOWN_SIZE = 1
@@ -46,6 +51,8 @@ export class Payload {
   private isLoaded = false
   private readonly closing = new AbortController()
   private readonly forget = new Map<Contents, () => void>()
+  /** How to take the adapter from each of the files again. */
+  private readonly adapted = new Map<string, () => void>()
 
   constructor(
     readonly plan: PayloadPlan,
@@ -78,7 +85,9 @@ export class Payload {
     this.stop()
     await this.loading?.catch(() => {})
     for (const forget of this.forget.values()) forget()
+    for (const undo of this.adapted.values()) undo()
     this.forget.clear()
+    this.adapted.clear()
   }
 
   private async run(): Promise<void> {
@@ -86,9 +95,12 @@ export class Payload {
     this.isLoaded = false
     this.tell({ kind: ProgramLoadKind.PREPARING })
     try {
+      // Side by side with the download.
+      const opening = this.openLanes(signal)
       const bytes = await this.plan.load(signal)
+      const lanes = await opening
       signal.throwIfAborted()
-      await this.put(bytes)
+      await this.put(bytes, lanes)
       signal.throwIfAborted()
       this.isLoaded = true
       this.tell({ kind: ProgramLoadKind.LOADED })
@@ -99,39 +111,73 @@ export class Payload {
       this.bytes = undefined
     }
   }
-  private async put(bytes: Uint8Array): Promise<void> {
-    const contents = { source: await sourceOf(bytes), size: bytes.length }
+  /** Nothing for a program like any other. No file may have an adapter before there is a Worker that can start it. */
+  private openLanes(signal: AbortSignal): Promise<Lanes | undefined> {
+    const { adapter } = this.plan
+    const opening = adapter
+      ? this.parts.then(({ openLanes }) => openLanes())
+      : Promise.resolve(undefined)
+    const waiting = unlessAborted(opening, signal)
+    // The download may fail first.
+    waiting.catch(() => {})
+    return waiting
+  }
+  private async put(bytes: Uint8Array, lanes: Lanes | undefined): Promise<void> {
+    const is = { source: await sourceOf(bytes), size: bytes.length }
     const { receipt, paths } = this.plan
     const [path] = paths
-    check(path, bytes, contents, receipt)
+    check(path, bytes, is, receipt)
+    if (lanes && isScript(bytes))
+      throw new NotRunnable(path, "is a script, and only a WebAssembly program can have an adapter")
     const { image, bring } = await this.parts
     // Every Worker has the system's own programs already, and vouches for them.
-    const isOfSystem = image.find(contents.source) !== NONE
+    const isOfSystem = image.find(is.source) !== NONE
     // Before a file has the bytes, or a Worker could take them for those of a stranger.
-    if (receipt !== undefined && !isOfSystem) vouchFor(image, path, contents)
-    const row = await this.give(contents)
+    if (receipt !== undefined && !isOfSystem) vouchFor(image, path, is)
+    const contents = { source: this.standIn(is.source), size: is.size }
+    const { row } = await this.give(contents, lanes)
     this.bytes = bytes
-    if (isOfSystem) return
+    if (isOfSystem && !lanes) return
     const errno = await bring(row, contents.source, this.closing.signal)
     if (errno < 0) throw new KernelError(-errno, path)
   }
-  /** Tells all files what they await. Answers the row of one that needs it. */
-  private async give(contents: Contents): Promise<number> {
+  /**
+   * What the files await for bytes with this hash. That is the hash itself, except for a program with an adapter: with the hash
+   * of a system program, a Worker would have the bytes at once, before the page could say that the file has an adapter.
+   */
+  private standIn(hash: Int32Array): Int32Array {
+    if (!this.plan.adapter) return hash
+    return hash.map((word, i) => word ^ this.unknown.source[i]!)
+  }
+  /** Tells all files what they await. Answers one that needs it. */
+  private async give(contents: Contents, lanes: Lanes | undefined): Promise<StoreStat> {
     const { places } = await this.parts
     const before = this.known
     if (isSameSource(before.source, contents.source)) contents = before
     this.answerFor(contents)
-    const rows: number[] = []
+    const files: StoreStat[] = []
     // After a failure half way, some await what the others don't any more.
     for (const path of this.plan.paths)
       for (const from of new Set([before, this.unknown])) {
-        const row = await places.change(path, from, contents)
-        if (row !== undefined) rows.push(row)
+        const file = await places.change(path, from, contents)
+        if (!file) continue
+        if (lanes) this.adapt(path, file, lanes)
+        files.push(file)
       }
     this.known = contents
-    const [row] = rows
-    if (row === undefined) throw replaced(this.plan.paths[0])
-    return row
+    const [file] = files
+    if (!file) throw replaced(this.plan.paths[0])
+    return file
+  }
+  /**
+   * The file still awaits what only this page can bring, and so it is ours, and nothing can start from it yet. Whatever a program
+   * writes there later is not what gets the adapter here.
+   */
+  private adapt(path: string, file: StoreStat, lanes: Lanes): void {
+    this.adapted.get(path)?.()
+    const undo = lanes.adapt(file, this.plan.adapter!)
+    if (!undo) throw new NotRunnable(path, "is one more with an adapter than the kernel can know")
+    this.adapted.set(path, undo)
   }
 
   private answerFor(contents: Contents): void {
@@ -169,7 +215,7 @@ export class Payload {
       const bytes = await store.contents.read(path)
       // Somebody may have changed what is there since that look.
       if (!(bytes instanceof Uint8Array)) continue
-      if (isSameSource(await sourceOf(bytes), source)) return bytes
+      if (isSameSource(this.standIn(await sourceOf(bytes)), source)) return bytes
     }
     return undefined
   }

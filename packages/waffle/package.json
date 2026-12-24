@@ -41,6 +41,7 @@
     "LICENSES",
     "preview",
     "workspaces.ts",
+    "adapter.ts",
     "vite.ts",
     "support.ts"
   ],
@@ -102,6 +103,9 @@
       "bun": "./programs/index.ts",
       "browser": "./programs/index.ts",
       "default": "./programs/index.ts"
+    },
+    "./adapter": {
+      "types": "./adapter.ts"
     },
     "./preview": {
       "types": "./preview/index.ts",

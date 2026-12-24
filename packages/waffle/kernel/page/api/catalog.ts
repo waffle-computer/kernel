@@ -1,11 +1,12 @@
 /** Which programs there are, and where their bytes come from. */
 import type { Runtime } from "../../../runtime.ts"
 import type { DefineProgramPackage, InstallPrograms } from "../types/programs.ts"
+import { Adapters } from "./catalog/adapters.ts"
 import { Collection } from "./catalog/collection.ts"
 import { definePackage } from "./catalog/definition.ts"
 import { Installer } from "./catalog/installer.ts"
 import { registering } from "./catalog/registration.ts"
-import { notBuilt, refuse } from "./not-built.ts"
+import { refuse } from "./not-built.ts"
 import type { Page } from "./page.ts"
 
 export type CatalogApi = Pick<Runtime, "programs" | "registerProgram" | "registerAdapter">
@@ -19,6 +20,7 @@ export function catalogOf(page: Page): CatalogApi {
   const { programs = {} } = page.options
   refuse(programs, ["launcher"])
   const installer = new Installer(page)
+  const adapters = new Adapters(page.ending)
   const collection = new Collection(page, installer, programs)
   page.installed = collection.installed
   installers.set(collection.view, installer)
@@ -30,8 +32,8 @@ export function catalogOf(page: Page): CatalogApi {
   })
   return {
     programs: collection.view,
-    registerProgram: registering(page, installer),
-    registerAdapter: notBuilt("registerAdapter"),
+    registerProgram: registering(page, installer, adapters),
+    registerAdapter: adapters.register,
   }
 }
 export const installPrograms: InstallPrograms = async (runtime, packages, options) => {

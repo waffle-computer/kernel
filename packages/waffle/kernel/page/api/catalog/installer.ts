@@ -10,6 +10,7 @@ import {
 import { ProgramLoadKind } from "../../../../proc/types.ts"
 import { tell } from "../../own/callbacks.ts"
 import { refuse } from "../not-built.ts"
+import type { PageAdapter } from "../../../lane/adapters.ts"
 import type { Page } from "../page.ts"
 import { directoryOf, pathsOf } from "./definition.ts"
 import { loadOf } from "./loads.ts"
@@ -17,7 +18,7 @@ import { Payload, type PayloadParts } from "./payload.ts"
 import { Places } from "./places.ts"
 import { type Used, Users } from "./users.ts"
 
-/** Programs with a Worker of their own need lanes, and `argv0` a word of the kernel's. */
+/** A `launch` answers a Worker, and the kernel starts its own. `argv0` needs a word of the kernel's. */
 const LATER_IN_PROGRAM = ["launch", "argv0"] as const
 const LATER_IN_OPTIONS = ["launcher", "launchInterpreter"] as const
 
@@ -54,9 +55,9 @@ export class Installer {
 
   constructor(private readonly page: Page) {
     this.parts = page.started.then((started) => {
-      const { files, image, store, bring } = started
+      const { files, image, store, bring, openLanes } = started
       const users = new Users(started)
-      return { files, image, store, bring, places: new Places(files, image), users }
+      return { image, store, bring, openLanes, places: new Places(files, image), users }
     })
     // Whoever installs something hears of a failed start.
     this.parts.catch(() => {})
@@ -104,9 +105,13 @@ export class Installer {
     return { path: directoriesOf(executables), executables, dispose: () => (gone ??= dispose()) }
   }
   /** One program without a package. It throws at once when the path is taken. Whatever goes wrong later, `onLoad` hears of it. */
-  register(program: PackageProgram, onLoad: InstallProgramsOptions["onLoad"]): Registered {
+  register(
+    program: PackageProgram,
+    onLoad: InstallProgramsOptions["onLoad"],
+    adapter?: PageAdapter,
+  ): Registered {
     this.page.ending.mustGoOn()
-    const entries = this.plan([program], onLoad)
+    const entries = this.plan([program], onLoad, adapter)
     const installed: Installed = { entries, hooks: [], made: [], kept: [] }
     this.claim(entries)
     let gone: Promise<unknown> | undefined
@@ -148,6 +153,7 @@ export class Installer {
   private plan(
     programs: readonly PackageProgram[],
     onLoad: InstallProgramsOptions["onLoad"],
+    adapter?: PageAdapter,
   ): readonly Entry[] {
     const known = new Set<string>()
     for (const path of programs.flatMap(pathsOf)) {
@@ -158,7 +164,7 @@ export class Installer {
     }
     const plans = programs.map((program) => this.planOf(program, onLoad))
     return plans.map(({ interpreter, ...plan }) => {
-      const payload = new Payload(plan, this.page.supplies, this.parts)
+      const payload = new Payload({ ...plan, adapter }, this.page.supplies, this.parts)
       return { paths: plan.paths, interpreter, payload }
     })
   }

@@ -109,6 +109,7 @@ export function memoryMachine(isOnDisk: boolean, maxBytes: number, lastCalls: La
     image: new SystemImage({ entries: [], bytes: new SharedArrayBuffer(0) }),
     watches: () => addedTo(kernel).watches,
     bring: () => Promise.resolve(-StoreErrno.IO),
+    openLanes: () => Promise.reject(new Error("no program can start here")),
     stop: () => {
       disk?.stop()
       return Promise.resolve(true)

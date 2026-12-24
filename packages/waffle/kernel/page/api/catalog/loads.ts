@@ -52,10 +52,11 @@ export class NotRunnable extends Error {
 }
 export function check(path: string, bytes: Uint8Array, is: Contents, receipt: unknown): void {
   if (receipt !== undefined) compare(path, is, receipt)
-  if (startsWith(bytes, SCRIPT)) return
+  if (isScript(bytes)) return
   if (!startsWith(bytes, WASM)) throw new NotRunnable(path, "is neither WebAssembly nor a script")
   if (!isWhole(bytes)) throw new NotRunnable(path, "is cut off")
 }
+export const isScript = (bytes: Uint8Array): boolean => startsWith(bytes, SCRIPT)
 const startsWith = (bytes: Uint8Array, magic: readonly number[]): boolean =>
   magic.every((byte, at) => bytes[at] === byte)
 /** Whether the last section ends where the file does. A server that gives a part of a file need not say so. */

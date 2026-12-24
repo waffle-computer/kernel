@@ -1,6 +1,13 @@
 /** The files of installed programs. Each has only a source until the program is first wanted, and only a file that nobody has changed since counts as ours. */
 import { ProgramConflictError } from "../../types/programs.ts"
-import { type Files, FileType, newStat, ROOT_INO, StoreErrno as Errno } from "../../../core.ts"
+import {
+  type Files,
+  FileType,
+  newStat,
+  ROOT_INO,
+  StoreErrno as Errno,
+  type StoreStat,
+} from "../../../core.ts"
 import { isSameSource } from "../../../late/source.ts"
 import type { SystemImage } from "../../../late/system-image.ts"
 import { KernelError } from "../../own/kernel-error.ts"
@@ -15,9 +22,8 @@ export interface Contents {
 interface Found {
   /** 0, or why there is nothing. */
   readonly errno: number
-  readonly row: number
-  /** Its own number. A new file can have the row of one that has just gone. */
-  readonly ino: number
+  /** A new file can have the row of one that has just gone, but not its number. */
+  readonly stat: StoreStat
   /** The page made it for a program, and nobody has written to it since. */
   readonly isOurs: boolean
   /** What its contents are to come from. Nothing when they are there. */
@@ -57,15 +63,15 @@ export class Places {
     if (!isAwaiting(await this.at(path), contents)) throw conflict(path)
     return isNew
   }
-  /** Gives a file that still awaits `from` other contents. Answers its row, or nothing when it is not ours any more. */
-  async change(path: string, from: Contents, to: Contents): Promise<number | undefined> {
+  /** Gives a file that still awaits `from` other contents. Answers the file, or nothing when it is not ours any more. */
+  async change(path: string, from: Contents, to: Contents): Promise<StoreStat | undefined> {
     const before = await this.at(path, (found) =>
       isAwaiting(found, from) ? this.put(path, to) : NOTHING,
     )
     const after = await this.at(path)
     // A program may have removed it between the two steps, and then the page has just made a new one.
     if (!isAwaiting(after, to)) return undefined
-    if (after.ino === before.ino) return after.row
+    if (after.stat.ino === before.stat.ino) return after.stat
     await this.leave(path)
     return undefined
   }
@@ -94,16 +100,15 @@ export class Places {
   private async at(path: string, change: Change = () => NOTHING): Promise<Found> {
     const { files } = this
     const stat = newStat()
-    let found: Found = { errno: 0, row: 0, ino: 0, isOurs: false, source: undefined }
+    let found: Found = { errno: 0, stat, isOurs: false, source: undefined }
     await this.act(path, () => {
       const errno = files.stat(ROOT_INO, path, false, stat)
       if (errno < 0 && errno !== -Errno.NOENT) return errno
-      const { row, ino, type, aux } = stat
+      const { type, aux } = stat
       const isPending = errno === 0 && type === FileType.FILE && aux !== 0
       found = {
         errno,
-        row,
-        ino,
+        stat,
         isOurs: errno === 0 && files.isImageFile(path),
         source: isPending ? stat.source.slice() : undefined,
       }
