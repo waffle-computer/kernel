@@ -30,6 +30,7 @@ export {
   W,
   WORD_BYTES,
   WORKER_BASE,
+  WorkerState,
 } from "../../kernel/core-ts/combined/kernel/layout.ts"
 export { check, checkDisk } from "../../../../lab/files/src/shared/check.ts"
 export {

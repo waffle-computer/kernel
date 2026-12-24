@@ -402,6 +402,10 @@ row! {
         /// How much memory its programs have, in pages, and how much of that it has given up. The Worker counts without the lock.
         pages: Word<u32> = PAGES;
         dropped: Word<u32> = DROPPED;
+        /// Which start of this number may touch the tables, or 0 for none. The page says so.
+        birth: Word<i32> = BIRTH;
+        /// Which of all uses of a Worker was its last one, so the page can end those that nobody has needed for long.
+        used: Word<i32> = USED;
         /// What it says about itself for whoever looks for a Worker.
         memories: Word<u32> = MEMORIES;
         load: Word<u32> = LOAD;

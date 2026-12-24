@@ -15,6 +15,9 @@ import {
   QUEUE_BASE,
   Task,
   THREAD_OVER,
+  W,
+  WORKER_BASE,
+  WorkerState,
 } from "../core.ts"
 import { newWorker, OTHER, WORKER, type World } from "../world.ts"
 import { as, type Cases, childOf, isOwn, mask, neverWaits, open, pipe, thread } from "./case.ts"
@@ -469,6 +472,44 @@ const PAGES: Cases = {
         if (asked.length === 1) p.kernel.setMemoryPages(0, 11)
       })
       return asked.concat(grown, p.kernel.memoryPages(0)).join()
+    },
+  },
+  "what a Worker says about itself": {
+    prepare: comes,
+    call: ({ kernel, task }) => {
+      kernel.begin()
+      kernel.setLoad(3)
+      kernel.setActive(2)
+      kernel.needsSpare = true
+      kernel.setRunning(task.slot, true)
+      kernel.demandWorker()
+      return [kernel.spareWorkers, kernel.missingWorkers(0)].join()
+    },
+  },
+  "a Worker that has nothing to do, and has": {
+    call: ({ kernel }) => {
+      kernel.begin()
+      const rests = [true, false, true, true].map((idle) => {
+        kernel.setIdle(idle)
+        return kernel.restingSince(kernel.worker)
+      })
+      return rests.join()
+    },
+  },
+  "a Worker that was told to stop is ready for nothing": {
+    prepare: ({ world: { words }, kernel }) =>
+      void (words[WORKER_BASE + kernel.worker * W.WORDS + W.State] = WorkerState.Dead),
+    call: ({ kernel }) => {
+      kernel.begin()
+      kernel.setIdle(true)
+      kernel.setIdle(false)
+    },
+  },
+  "what the page says about its Workers": {
+    call: ({ kernel }) => {
+      kernel.room = 5
+      kernel.allow(OTHER, 77)
+      return kernel.room
     },
   },
   "ask all Workers for a memory": {

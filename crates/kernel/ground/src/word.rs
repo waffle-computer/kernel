@@ -182,9 +182,11 @@ impl<T: Stored<Bits = i32>> WithoutLock<'_, T> {
     }
 }
 impl<T: Count> WithoutLock<'_, T> {
+    /// Adds so many, and answers what it says then.
     #[inline(always)]
-    pub fn add(self, more: i32) {
-        self.0.raw().atomic().fetch_add(more, SeqCst);
+    pub fn count(self, more: i32) -> i32 {
+        let before = self.0.raw().atomic().fetch_add(more, SeqCst);
+        before.wrapping_add(more)
     }
 }
 impl WithoutLock<'_, i32> {

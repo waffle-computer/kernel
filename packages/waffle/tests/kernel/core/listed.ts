@@ -166,6 +166,16 @@ const CHANGE_NOTHING: Readonly<Record<string, string>> = {
   grow_memory: "the same word",
   begin_starving: "a bit of the Worker's own, which is cleared when somebody buries it",
   end_starving: "the same bit",
+  be_ready: "one word of the Worker's own",
+  set_idle:
+    "two words of the Worker's own, and the one that is first says nothing without the other",
+  set_load: "one word of the Worker's own",
+  set_active: "one word of the Worker's own",
+  set_spare: "one word of the Worker's own",
+  set_running: "one word of the thread's own",
+  demand_worker: "the page looks once more",
+  set_room: "one word of the page's own",
+  allow: "one word of the page's own",
   runs: "what `/proc` tells about a process, whose sequence word is odd until the next change when this one is cut short",
 }
 

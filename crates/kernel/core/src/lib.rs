@@ -39,6 +39,7 @@ mod stat;
 mod threads;
 mod timers;
 mod waits;
+mod workers;
 mod writes;
 
 /// A panic is a trap. The host then treats this Worker as lost.

@@ -96,6 +96,15 @@ interface WithoutLock {
   grow_memory(memory: number, from: number, to: number): number
   begin_starving(caller: number): void
   end_starving(caller: number): void
+  be_ready(caller: number): void
+  set_idle(caller: number, isIdle: number): void
+  set_load(caller: number, processes: number): void
+  set_active(caller: number, processes: number): void
+  set_spare(caller: number, isNeeded: number): void
+  set_running(caller: number, runs: number): void
+  demand_worker(): void
+  set_room(workers: number): void
+  allow(worker: number, birth: number): void
 }
 
 /** All of them take the lock by themselves, so nobody calls one who has it already. */
@@ -347,6 +356,45 @@ export abstract class HostCalls {
   }
   endEverybody(): number | undefined {
     return this.call("end_everybody", this.caller(0))
+  }
+
+  // What a Worker says about itself, and what the page tells it. None of these takes the lock.
+
+  beReady(): true {
+    this.withoutLock.be_ready(this.caller(0))
+    return true
+  }
+  setIdle(isIdle: boolean): true {
+    this.withoutLock.set_idle(this.caller(0), Number(isIdle))
+    return true
+  }
+  setLoad(processes: number): true {
+    this.withoutLock.set_load(this.caller(0), processes)
+    return true
+  }
+  setActive(processes: number): true {
+    this.withoutLock.set_active(this.caller(0), processes)
+    return true
+  }
+  setSpare(isNeeded: boolean): true {
+    this.withoutLock.set_spare(this.caller(0), Number(isNeeded))
+    return true
+  }
+  setRunning(slot: number, runs: boolean): true {
+    this.withoutLock.set_running(this.caller(slot), Number(runs))
+    return true
+  }
+  demandWorker(): true {
+    this.withoutLock.demand_worker()
+    return true
+  }
+  setRoom(workers: number): true {
+    this.withoutLock.set_room(workers)
+    return true
+  }
+  allow(worker: number, birth: number): true {
+    this.withoutLock.allow(worker, birth)
+    return true
   }
 
   // Memories of programs. The first six take no lock.

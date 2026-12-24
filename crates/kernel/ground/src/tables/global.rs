@@ -46,8 +46,12 @@ globals! {
     words_undone: Word<u32> = WORDS_UNDONE;
     /// A bit for each Worker that waits for a memory. They change it without the lock.
     starving: Workers = STARVING;
-    /// How much memory programs have asked for. Nothing here uses it.
+    /// The page sleeps on this word until somebody needs another Worker.
     demand: Word<i32> = DEMAND;
+    /// How many more Workers may come. The page changes it.
+    room: Word<u32> = ROOM;
+    /// How often a Worker had nothing to do any more.
+    uses: Word<i32> = USES;
     /// Process number 1.
     first: Word<OrZero<Slot>> = FIRST;
     over: Word<Over> = OVER;

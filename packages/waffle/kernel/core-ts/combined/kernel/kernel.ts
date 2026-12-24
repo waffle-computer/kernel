@@ -1013,6 +1013,7 @@ export class Kernel {
 
   /** The page keeps an eye on this word, and then starts `missingWorkers` up to its limit. */
   demandWorker(): void {
+    if (this.core?.demandWorker()) return
     Atomics.add(this.words, G.Demand, 1)
     Atomics.notify(this.words, G.Demand)
   }
@@ -1040,7 +1041,7 @@ export class Kernel {
     return this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] === 1
   }
   set needsSpare(needs: boolean) {
-    this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] = Number(needs)
+    if (!this.core?.setSpare(needs)) this.words[WORKER_BASE + this.worker * W.WORDS + W.Spare] = Number(needs)
   }
   /** How many Workers have nothing to do, beside the one that somebody may need. Negative when that one is missing. */
   get spareWorkers(): number {
@@ -1062,7 +1063,7 @@ export class Kernel {
     return Atomics.load(this.words, G.Room)
   }
   set room(workers: number) {
-    Atomics.store(this.words, G.Room, workers)
+    if (!this.core?.setRoom(workers)) Atomics.store(this.words, G.Room, workers)
   }
   /** How long ago the process in `slot` was sent, in milliseconds. */
   queueTime(slot: number): number {
@@ -1103,7 +1104,7 @@ export class Kernel {
   }
   /** Says how many of this Worker's processes run or could run. */
   setActive(processes: number): void {
-    this.words[WORKER_BASE + this.worker * W.WORDS + W.Active] = processes
+    if (!this.core?.setActive(processes)) this.words[WORKER_BASE + this.worker * W.WORDS + W.Active] = processes
   }
 
   /** Moves a process to one certain Worker, which takes it when it can. */
@@ -1184,6 +1185,7 @@ export class Kernel {
 
   /** Says whether other Workers may give this one something to do. Only a hint, so it takes no lock. */
   setIdle(idle: boolean): void {
+    if (this.core?.setIdle(idle)) return
     const row = WORKER_BASE + this.worker * W.WORDS
     if (idle) this.words[row + W.Used] = Atomics.add(this.words, G.Uses, 1) + 1
     const from = idle ? WorkerState.Busy : WorkerState.Idle
@@ -1192,7 +1194,7 @@ export class Kernel {
   }
   /** The page: only this start of the Worker may touch the tables from now on. 0 is no start at all. */
   allow(worker: number, birth: number): void {
-    Atomics.store(this.words, WORKER_BASE + worker * W.WORDS + W.Birth, birth)
+    if (!this.core?.allow(worker, birth)) Atomics.store(this.words, WORKER_BASE + worker * W.WORDS + W.Birth, birth)
   }
   /** The Worker asks this once it has its Web Lock. If the page says no later, it sees that lock taken and waits for it. */
   isAllowed(birth: number): boolean {
@@ -1200,7 +1202,7 @@ export class Kernel {
   }
   /** This Worker is ready for programs, unless it was told to stop while it started. */
   begin(): void {
-    Atomics.compareExchange(this.words, WORKER_BASE + this.worker * W.WORDS + W.State, WorkerState.Off, WorkerState.Idle)
+    if (!this.core?.beReady()) Atomics.compareExchange(this.words, WORKER_BASE + this.worker * W.WORDS + W.State, WorkerState.Off, WorkerState.Idle)
   }
   /**
    * The stamp of when `worker` last had something to do, or -1 when it has something now or a process that waits. The page
@@ -1230,7 +1232,7 @@ export class Kernel {
     return false
   }
   setLoad(processes: number): void {
-    this.words[WORKER_BASE + this.worker * W.WORDS + W.Load] = processes
+    if (!this.core?.setLoad(processes)) this.words[WORKER_BASE + this.worker * W.WORDS + W.Load] = processes
   }
 
   private knows(module: number, kind: Job, worker = this.worker): boolean {
@@ -2185,7 +2187,7 @@ export class Kernel {
   }
   /** Says whether a thread runs code of its program. No lock: only the thread's own Worker writes it. */
   setRunning(slot: number, runs: boolean): void {
-    Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)
+    if (!this.core?.setRunning(slot, runs)) Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)
   }
   /** After `setRunning(…, false)`: the process may be one that was told to stop, and this the last thread that ran. */
   stoodStill(home: number): void {

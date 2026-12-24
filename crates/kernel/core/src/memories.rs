@@ -15,7 +15,7 @@ use ground::word::Word;
 /// provably stopped, because its memory is in use until then.
 #[unsafe(no_mangle)]
 pub extern "C" fn count_memory(caller: u32, pages: i32) {
-    worker_of(caller).row().pages().without_lock().add(pages);
+    worker_of(caller).row().pages().without_lock().count(pages);
 }
 /// Counts so many pages more, unless all Workers together would then have more than `most`. Two that ask at once may both hear no.
 #[unsafe(no_mangle)]
