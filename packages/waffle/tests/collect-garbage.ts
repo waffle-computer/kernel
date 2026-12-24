@@ -11,6 +11,13 @@
  * `settled` after collection so a `WeakRef.deref()` never runs right before `Bun.gc(true)` in
  * the same turn.
  *
+ * Neither reaches the frames that call this function after each `await`, where a promise's reactions
+ * run. What waited there before can leave a word that stays for good. A Wasm program that waited
+ * always does: its saved stack is then alive in every pass, with the program's instance and its
+ * memory. So every other pass collects from a timer's callback, which has other frames below it.
+ * Without that, only a collection of Bun's own found such a program, which comes every second, or
+ * every 30 seconds once the heap has stopped growing.
+ *
  * JSC's optimizing compilers hold what they compile against: a plan keeps the values of the
  * frame it will enter, such as `this`, and the closures it inlined, from when it is queued until
  * the main thread installs it. Collection never drops a plan whose function is still loaded, and
@@ -26,8 +33,8 @@ export async function collectGarbage(
   await Bun.sleep(5)
   for (let pass = 0; ; pass++) {
     installReadyJitPlans()
-    scrubStack(64, pass)
-    collectFromDepth(pass % 16)
+    if (pass % 2 === 0) collectOnce(pass)
+    else await inTimer(() => collectOnce(pass))
     await Bun.sleep(5)
     if (pass < 4) continue
     if (settled()) return true
@@ -35,6 +42,15 @@ export async function collectGarbage(
     // End the turn after `settled()` (which may call `WeakRef.deref()`) before the next GC.
     await Bun.sleep(0)
   }
+}
+
+function collectOnce(pass: number): void {
+  scrubStack(64, pass)
+  collectFromDepth(pass % 16)
+}
+
+function inTimer(work: () => void): Promise<void> {
+  return new Promise((resolve) => void setTimeout(() => resolve(work())))
 }
 
 /**
