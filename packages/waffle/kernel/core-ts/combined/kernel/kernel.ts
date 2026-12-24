@@ -10,7 +10,7 @@ import { modules } from "../modules.ts"
 import { appOf, auditApps, joinApp, leaveApp } from "./apps.ts"
 import { CONTINUED, SENT, stoppedBy } from "./child-status.ts"
 import { afterEnd, beFirst, heirOf, isSpared, reboot, signalEverybody } from "./first.ts"
-import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, stop } from "./jobs.ts"
+import { leaveGroups, release, resume, STOPS, setpgid, setsid, signalGroup, standsStill, stop } from "./jobs.ts"
 import {
   Access,
   BLOCK_BASE,
@@ -1413,7 +1413,7 @@ export class Kernel {
   private tellNews(row: number, events: number, out: Int32Array, keep: boolean): boolean {
     const { words } = this
     const news: ChildNews = words[row + P.News]!
-    if (news === ChildNews.NONE || !(events & (news === ChildNews.STOPPED ? WaitEvent.Stopped : WaitEvent.Continued))) return false
+    if (news === ChildNews.NONE || news === ChildNews.STOPPING || !(events & (news === ChildNews.STOPPED ? WaitEvent.Stopped : WaitEvent.Continued))) return false
     out[0] = words[row + P.Pid]!
     out[1] = news === ChildNews.STOPPED ? stoppedBy(words[row + P.NewsSignal]!) : CONTINUED
     if (!keep) this.set(row + P.News, ChildNews.NONE)
@@ -1859,6 +1859,7 @@ export class Kernel {
     // A `fork` may be waiting until this one runs no more.
     if (words[process + P.Still] !== 0) this.wakeThreads(home)
     this.finishWhenLeft(home)
+    standsStill(this, home)
   }
   /** Whoever takes the last thread away ends the process, or lets it go on with its next program. */
   private finishWhenLeft(home: number): void {
@@ -2093,6 +2094,13 @@ export class Kernel {
   setRunning(slot: number, runs: boolean): void {
     Atomics.store(this.words, rowOf(slot) + P.Active, runs ? 1 : 0)
   }
+  /** After `setRunning(…, false)`: the process may be one that was told to stop, and this the last thread that ran. */
+  stoodStill(home: number): void {
+    if (this.proc(home, P.News) === ChildNews.STOPPING) this.change(this, this.stoodStillLocked, home)
+  }
+  private stoodStillLocked(home: number): void {
+    standsStill(this, home)
+  }
   /** Whether the threads of this process may not go on. */
   mustHold(home: number): boolean {
     return this.proc(home, P.Still) !== 0
@@ -2115,10 +2123,10 @@ export class Kernel {
     for (let slot = this.proc(caller, P.Home); slot !== NONE; slot = this.nextThread(slot)) if (slot !== caller && this.proc(slot, P.Active) !== 0) return false
     return true
   }
-  /** A thread that must hold has stopped. */
-  tellHolder(home: number): void {
-    const holder = this.proc(home, P.Still) - 1
-    if (holder !== NONE) this.wakeProcess(holder)
+  /** The thread `slot` stands still, and whoever holds the threads of its process looks again. The holder itself waits for the others. */
+  tellHolder(slot: number): void {
+    const holder = this.proc(this.proc(slot, P.Home), P.Still) - 1
+    if (holder !== NONE && holder !== slot) this.wakeProcess(holder)
   }
   /** Lets the other threads go on, when it was `caller` who held them. */
   releaseThreads(caller: number): void {
