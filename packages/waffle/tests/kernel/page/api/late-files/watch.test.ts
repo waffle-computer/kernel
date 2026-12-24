@@ -187,7 +187,9 @@ test("a page looks for changes only as long as somebody watches", async () => {
   const runtime = await start()
   const { filesystem } = runtime
   await filesystem.mkdirp("/work/short")
-  const [first, last] = [await listen(filesystem, "/work"), await listen(filesystem, "/work")]
+  // Two directories, because the kernel has one watch for each.
+  const first = await listen(filesystem, "/work/short")
+  const last = await listen(filesystem, "/work")
   first.handle.close()
   await first.handle.closed
   expect(await looksAtRest(runtime)).toBeGreaterThan(0)
