@@ -239,8 +239,8 @@ const preparedCases: readonly PageCase[] = [
     async got(place) {
       const { receipt } = await builtProgram("prepared")
       const old = { ...receipt, revision: WAFFLIFY_REVISION - 1 }
-      await installPrograms(place.runtime, [await prepared("prepared", { prepared: old })])
-      const loading = place.runtime.programs.preload("/usr/bin/prepared")
+      const pkg = await prepared("prepared", { prepared: old })
+      const loading = place.runtime.programs.preload(pkg)
       const message = await loading.then(String, (error: Error) => error.message)
       const wanted =
         `Program /usr/bin/prepared has a receipt that is no good. Prepared program is from wafflify ` +
