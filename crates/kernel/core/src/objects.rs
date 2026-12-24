@@ -1,7 +1,7 @@
-//! `eventfd`, `timerfd_create`, `signalfd` and `epoll_create1`: a new object, and the descriptor that leads to it.
+//! `eventfd`, `timerfd_create`, `signalfd`, `epoll_create1` and `inotify_init1`: a new object, and the descriptor that leads to it.
 use crate::calls::{Caller, begin};
 use crate::files::{bind, new_file};
-use crate::{epoll, events, signal_files, timers};
+use crate::{epoll, events, notices, signal_files, timers};
 use abi::layout::{Errno, FileKind, access, fd_flag, object_flag};
 use abi::{Answer, Numbered, Refusal};
 use ground::ids::Fd;
@@ -55,6 +55,11 @@ fn make_object(
             knows(object_flag::CLOEXEC)?;
             allowed = access::READ;
             epoll::make(locked)?.index()
+        }
+        FileKind::Inotify => {
+            knows(PLAIN)?;
+            allowed = access::READ;
+            notices::make(locked)?.index()
         }
         _ => return Err(Refusal::NotHere),
     };

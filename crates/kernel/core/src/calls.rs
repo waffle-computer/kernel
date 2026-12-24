@@ -17,7 +17,7 @@ use ground::tables::files::Descriptor;
 use ground::tables::processes::{Process, SignalSet};
 use ground::word::{OrZero, Word};
 
-const AT_CWD: i32 = -2;
+pub const AT_CWD: i32 = -2;
 
 /// Of all numbers that this module shares with TypeScript. A page refuses a module that says another one than its own.
 #[unsafe(no_mangle)]
@@ -121,6 +121,8 @@ pub enum Behind {
     Signals,
     Epoll,
     Socket,
+    /// A descriptor of `inotify`.
+    Watching,
     /// The end of one of these is still for TypeScript. So is a word that says nothing we know.
     Elsewhere,
 }
@@ -146,11 +148,8 @@ impl Behind {
             FileKind::Signal => Behind::Signals,
             FileKind::Epoll => Behind::Epoll,
             FileKind::Socket => Behind::Socket,
-            FileKind::Free
-            | FileKind::Tty
-            | FileKind::Master
-            | FileKind::Fifo
-            | FileKind::Inotify => Behind::Elsewhere,
+            FileKind::Inotify => Behind::Watching,
+            FileKind::Free | FileKind::Tty | FileKind::Master | FileKind::Fifo => Behind::Elsewhere,
         }
     }
 }
@@ -186,7 +185,7 @@ pub extern "C" fn take_long(caller: u32, offset: u32) -> u64 {
 
 /// What was asked about a path.
 #[inline(always)]
-fn question(
+pub fn question(
     me: Caller,
     directory: i32,
     follow: bool,

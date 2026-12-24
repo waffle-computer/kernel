@@ -46,6 +46,7 @@ import { eventStops, watchAll } from "./event-stops.ts"
 import { eventsOf } from "./eventful.ts"
 import { SOCKET_ENDS, SOCKET_STOPS, SOCKETS_KEEP_FIRST } from "./stopped-sockets.ts"
 import { Timing } from "./timers.ts"
+import { watchStops } from "./watch-stops.ts"
 import { Watching } from "./watching.ts"
 
 class Stopped extends Error {}
@@ -416,6 +417,7 @@ const single: Readonly<Record<string, Stop>> = {
   },
   "wait in vain": { prepare: (h) => void child(h), call: (h) => wait(h), quiet: true },
   ...eventStops,
+  ...watchStops,
 }
 
 /** The end of the calling process, which is alone in the lost Worker. Its parent, its children and everybody else live in the other one. */
@@ -725,7 +727,7 @@ export async function stopped(share: number, of: number, only = ""): Promise<Par
       stop.several ?? (!isInRust && KEEPS_FIRST.concat(TELLS_ONE_BY_ONE).includes(name))
     for (const durable of [false, true]) {
       const tried = tryAll(name, { ...stop, several }, durable, (world) =>
-        eventsOf(world).epolls.audit(),
+        eventsOf(world).epolls.audit().concat(eventsOf(world).files.audit()),
       )
       said.push(
         `${name}${durable ? " (on disk)" : ""}: ${tried.steps} steps, ${tried.old} old, ${tried.done} done`,

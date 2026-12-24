@@ -1,5 +1,6 @@
 /** What each Worker's instance of the Rust module has to itself in the shared memory, in bytes. No program can reach it. */
 import { MASK_WORDS } from "../core-ts/combined/kernel/layout.ts"
+import { MAX_INOTIFY } from "../core-ts/terminals/kernel/rows.ts"
 
 const ALIGNED = 64
 /** Workers that run programs. The page and the disk Worker have no instance. */
@@ -40,8 +41,10 @@ const KEPT_BYTES = KEPT.WORDS * 4
 const WAKES = Math.ceil((KEPT_AT + (KEPT_BYTES << KEPT_BITS)) / ALIGNED) * ALIGNED
 const WAKES_SYSTEM = WAKES + MASK_WORDS * 4
 const WAKES_LISTENERS = WAKES_SYSTEM + 4
+/** The page, when it watches files, with a bit for each `Inotify`. */
+const WAKES_WATCHERS = WAKES_LISTENERS + 4
 /** Whether any of these is there. */
-const ANY_WAKES = WAKES_LISTENERS + 4
+const ANY_WAKES = WAKES_WATCHERS + (MAX_INOTIFY / 32) * 4
 /** Where the last step of a read left the position of its file, eight bytes. */
 const POSITION = Math.ceil((ANY_WAKES + 4) / 8) * 8
 /** How long the text on the stage is. */
@@ -49,7 +52,10 @@ const TEXT_END = POSITION + 8
 /** With an answer of the same name, eight bytes each: when a call that waits looks again, and how long it may wait. */
 const LOOK_AT = TEXT_END + 8
 const LIMIT = LOOK_AT + 8
-const BYTES = Math.ceil((LIMIT + 8) / ALIGNED) * ALIGNED
+/** Hints: under which name a directory was found the last time. */
+const NAMED = LIMIT + 8
+const NAMES_KEPT = 256
+const BYTES = Math.ceil((NAMED + NAMES_KEPT * 4) / ALIGNED) * ALIGNED
 
 export const AREA = {
   STAGE: PATHS,
@@ -57,11 +63,14 @@ export const AREA = {
   WAKES,
   WAKES_SYSTEM,
   WAKES_LISTENERS,
+  WAKES_WATCHERS,
   ANY_WAKES,
   POSITION,
   TEXT_END,
   LOOK_AT,
   LIMIT,
+  NAMED,
+  NAMES_KEPT,
   COUNT,
   PATH_BYTES,
   LONGEST_PATH,

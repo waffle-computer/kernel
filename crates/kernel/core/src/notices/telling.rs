@@ -1,0 +1,316 @@
+//! What happened to a file, for those who watch it, the directory that its name is in, or a whole tree above it. A name is told as
+//! the path from the directory that is watched. It is never put together anywhere but in the record, so this goes up from the
+//! name each time.
+use super::{after, is_heard, watches_on};
+use crate::notices::records::note;
+use abi::layout::{FileType, dentry_flag, notices, store, told, watch_bit};
+use ground::Cut;
+use ground::bytes::Bytes;
+use ground::ids::{EntryId, FileWatchId, HandleId, InodeId};
+use ground::lock::Locked;
+use ground::tables::store::{Entry, NamePiece, entry_count, head};
+use ground::word::Named;
+
+/// Of these, those who watch the file itself are told as well as those who watch its directory.
+const TOLD_TO_ITSELF: i32 = told::READ
+    | told::WRITTEN
+    | told::ATTRIBUTES
+    | told::CLOSED_WRITER
+    | told::CLOSED_READER
+    | told::OPENED
+    | told::MOVED;
+const LONGEST_PATH: u32 = notices::LONGEST_PATH as u32;
+const SLASH: u8 = b'/';
+
+/// Something happened to a file that was reached through an open one, which remembers under which name it was found. `change` is one
+/// of the bits in `layout::told`.
+#[inline(always)]
+pub fn tell_open(me: Locked, change: i32, inode: InodeId, handle: HandleId) {
+    if is_heard(change) {
+        tell_of_handle(me, change, inode, handle);
+    }
+}
+#[inline(never)]
+fn tell_of_handle(me: Locked, change: i32, inode: InodeId, handle: HandleId) {
+    if is_directory(inode) {
+        return tell_watchers(me, change, inode, name_of_directory(me, inode), 0);
+    }
+    let hint = handle.row().dir_at();
+    let known = EntryId::from_word(hint.get()).filter(|&entry| is_name_of(entry, inode));
+    let entry = known.or_else(|| {
+        let found = any_name(inode);
+        me.set(hint, found.map_or(0, EntryId::word));
+        found
+    });
+    tell_watchers(me, change, inode, entry, 0);
+}
+/// `entry` is the name by which somebody got to the file, and `pair` joins the two halves of a move. Without a name only those who
+/// watch the file itself are told, and not those who watch its directory.
+#[inline(never)]
+fn tell_watchers(me: Locked, change: i32, inode: InodeId, entry: Option<EntryId>, pair: i32) {
+    let what = if is_directory(inode) && change != told::MOVED {
+        change | watch_bit::ISDIR
+    } else {
+        change
+    };
+    if let Some(entry) = entry {
+        tell_above(me, change, what, entry, pair);
+    }
+    if change & TOLD_TO_ITSELF != 0 {
+        tell_here(me, inode, change, what, pair, None);
+    }
+}
+/// Tells all who watch this file or directory.
+fn tell_here(
+    me: Locked,
+    inode: InodeId,
+    change: i32,
+    what: i32,
+    pair: i32,
+    entry: Option<EntryId>,
+) {
+    let mut next = watches_on(inode);
+    while let Some(watch) = next {
+        next = after(watch, inode);
+        let heard = watch.row().mask().get();
+        if !heard.hears(change) {
+            continue;
+        }
+        note(me, watch, what, pair, entry);
+        if heard.is_once() {
+            super::drop_watch(me, watch);
+        }
+    }
+}
+/// Tells those who watch the directory in which this name is, and those who watch a whole tree with it.
+#[inline(always)]
+fn tell_above(me: Locked, change: i32, what: i32, entry: EntryId, pair: i32) {
+    let Some(parent) = entry.row().parent().get() else {
+        return;
+    };
+    let top = if is_heard(watch_bit::RECURSIVE) {
+        highest(parent, change)
+    } else {
+        None
+    };
+    tell_here(me, parent, change, what, pair, Some(entry));
+    let Some(top) = top else {
+        return;
+    };
+    let mut directory = parent;
+    while directory != top {
+        let Some(above) = directory.row().parent().get() else {
+            return;
+        };
+        directory = above;
+        tell_tree(me, directory, change, what, pair, entry);
+    }
+}
+/// Tells those who watch this directory together with all below it.
+fn tell_tree(me: Locked, directory: InodeId, change: i32, what: i32, pair: i32, entry: EntryId) {
+    let mut next = watches_on(directory);
+    while let Some(watch) = next {
+        next = after(watch, directory);
+        if hears_tree(watch, change) {
+            note(me, watch, what, pair, Some(entry));
+        }
+    }
+}
+#[inline(always)]
+fn hears_tree(watch: FileWatchId, change: i32) -> bool {
+    let heard = watch.row().mask().get();
+    heard.is_for_tree() && heard.hears(change)
+}
+/// The highest directory from this one on that somebody watches together with all below it.
+#[inline(always)]
+fn highest(directory: InodeId, change: i32) -> Option<InodeId> {
+    let mut top = None;
+    let mut next = Some(directory);
+    while let Some(here) = next {
+        if is_tree_watched(here, change) {
+            top = Some(here);
+        }
+        next = here.row().parent().get().filter(|_| here != InodeId::ROOT);
+    }
+    top
+}
+#[inline(always)]
+fn is_tree_watched(directory: InodeId, change: i32) -> bool {
+    let mut next = watches_on(directory);
+    while let Some(watch) = next {
+        if hears_tree(watch, change) {
+            return true;
+        }
+        next = after(watch, directory);
+    }
+    false
+}
+
+// Names
+
+#[inline(always)]
+fn is_directory(inode: InodeId) -> bool {
+    inode.row().mode().get().is(FileType::Dir)
+}
+#[inline(always)]
+fn is_name_of(entry: EntryId, inode: InodeId) -> bool {
+    if entry.number() >= entry_count() {
+        return false;
+    }
+    let row = entry.row();
+    row.child().is(Some(inode))
+        && !row.parent().is(None)
+        && row.length().get() & dentry_flag::GONE as u32 == 0
+}
+/// The only name of a directory. The root has none.
+#[inline(never)]
+fn name_of_directory(me: Locked, directory: InodeId) -> Option<EntryId> {
+    if directory == InodeId::ROOT {
+        return None;
+    }
+    let hint = me.worker().area().named().at(directory.number());
+    if let Some(entry) = hint.get().filter(|&entry| is_name_of(entry, directory)) {
+        return Some(entry);
+    }
+    let mut next = directory.row().parent().get()?.row().first().get();
+    while let Some(entry) = next {
+        if entry.row().child().is(Some(directory)) {
+            break;
+        }
+        next = entry.row().next().get();
+    }
+    hint.put(next);
+    next
+}
+/// Goes through all names. Only for a file that was opened before anybody watched, that got another name since, or that a link
+/// led to.
+#[inline(never)]
+fn any_name(inode: InodeId) -> Option<EntryId> {
+    if inode.row().links().is(0) {
+        return None;
+    }
+    let mut number = store::ROOT_INO;
+    while number < head().entry_high().get() as i32 {
+        let entry = EntryId::from_word(number)?;
+        if is_name_of(entry, inode) {
+            return Some(entry);
+        }
+        number += 1;
+    }
+    None
+}
+
+// The path from a directory that is watched
+
+/// How long it is. Nothing when it is too long, or when a name on the way is not in memory. Then there is no room for the record,
+/// and the reader is told that something was lost.
+#[inline(always)]
+pub fn length_of(me: Locked, entry: EntryId, top: InodeId) -> Option<u32> {
+    let mut length = 0;
+    let mut name = entry;
+    loop {
+        length += name.row().name_bytes();
+        if length > LONGEST_PATH {
+            return None;
+        }
+        let parent = name.row().parent().get()?;
+        if parent == top {
+            return Some(length);
+        }
+        name = name_of_directory(me, parent)?;
+        length += 1;
+    }
+}
+/// Fills all of `path` with it.
+#[inline(always)]
+pub fn put_path(me: Locked, entry: EntryId, path: &Bytes) {
+    let mut end = path.len();
+    let mut name = entry;
+    loop {
+        end -= name.row().name_bytes();
+        each_piece(name.row(), |piece, from| {
+            path.part(end + from, piece.len()).take(piece);
+            true
+        });
+        if end == 0 {
+            return;
+        }
+        end -= 1;
+        path.put_byte(end, SLASH);
+        let above = name.row().parent().get();
+        let Some(next) = above.and_then(|parent| name_of_directory(me, parent)) else {
+            return;
+        };
+        name = next;
+    }
+}
+/// Whether `path` says exactly this.
+#[inline(always)]
+pub fn is_path(me: Locked, entry: EntryId, top: InodeId, path: &Bytes) -> bool {
+    let mut end = path.len();
+    let mut name = entry;
+    loop {
+        let bytes = name.row().name_bytes();
+        if bytes > end {
+            return false;
+        }
+        end -= bytes;
+        if !each_piece(name.row(), |piece, from| {
+            is_same(path.part(end + from, piece.len()), piece)
+        }) {
+            return false;
+        }
+        let Some(parent) = name.row().parent().get() else {
+            return false;
+        };
+        if parent == top || end == 0 {
+            return parent == top && end == 0;
+        }
+        end -= 1;
+        let Some(next) = name_of_directory(me, parent).filter(|_| path.byte(end) == SLASH) else {
+            return false;
+        };
+        name = next;
+    }
+}
+/// The pieces that a name is in, each with where it begins there, as long as `see` agrees.
+#[inline(always)]
+fn each_piece(row: &Entry, mut see: impl FnMut(&Bytes, u32) -> bool) -> bool {
+    let bytes = row.name_bytes();
+    if bytes <= Entry::NAME_BYTES {
+        return see(row.name().part(0, bytes), 0);
+    }
+    let mut next = row.pieces().get();
+    let mut done = 0;
+    while done < bytes {
+        let Some(piece) = next.map(EntryId::piece) else {
+            return false;
+        };
+        let count = (bytes - done).min(NamePiece::BYTES);
+        if !see(piece.bytes().part(0, count), done) {
+            return false;
+        }
+        next = piece.next().get();
+        done += count;
+    }
+    true
+}
+/// Of two that are as long.
+#[inline(always)]
+fn is_same(a: &Bytes, b: &Bytes) -> bool {
+    const LONG: u32 = u64::BITS / u8::BITS;
+    let mut done = 0;
+    while done + LONG <= a.len() {
+        if a.long(done) != b.long(done) {
+            return false;
+        }
+        done += LONG;
+    }
+    while done < a.len() {
+        if a.byte(done) != b.byte(done) {
+            return false;
+        }
+        done += 1;
+    }
+    true
+}

@@ -287,7 +287,7 @@ fn kind_of(kind: Option<FileType>) -> FileKind {
 
 /// Under the lock no name changes, so what is remembered needs one look.
 #[inline(always)]
-fn find(_: Quiet, question: Question) -> Result<InodeId, Refusal> {
+pub fn find(_: Quiet, question: Question) -> Result<InodeId, Refusal> {
     match question.known() {
         Some(Led::To(inode)) => return Ok(inode),
         Some(Led::Nowhere(errno)) => return Err(errno.into()),

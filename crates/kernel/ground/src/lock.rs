@@ -5,7 +5,7 @@
 use crate::abi::stored::Stored;
 use crate::abi::{Refusal, Stop};
 use crate::host;
-use crate::ids::{Slot, WorkerId};
+use crate::ids::{InotifyId, Slot, WorkerId};
 use crate::layout::store;
 use crate::rows::Cut;
 use crate::tables::files::mask_words;
@@ -244,6 +244,14 @@ impl<'held> Locked<'held> {
         area.wakes_system().put(true);
         area.has_wakes().put(true);
     }
+    /// The same for the page when it watches files.
+    #[inline(always)]
+    pub fn wake_watcher(self, inotify: InotifyId) {
+        let area = self.worker.area();
+        let word = area.wakes_watchers().at(inotify.index() / u32::BITS);
+        word.put(word.get() | 1u32.wrapping_shl(inotify.index()));
+        area.has_wakes().put(true);
+    }
     /// The same for whoever watches which servers there are.
     #[inline(always)]
     pub fn wake_listeners(self) {
@@ -281,6 +289,15 @@ fn wake_all(worker: WorkerId) {
     if area.wakes_listeners().get() {
         Network::listeners().wake();
         area.wakes_listeners().put(false);
+    }
+    for part in 0..InotifyId::WORDS as u32 {
+        let word = area.wakes_watchers().at(part);
+        while !word.is(0) {
+            let bit = word.get().trailing_zeros();
+            let watcher = InotifyId::at(part * u32::BITS + bit);
+            watcher.row().page_wake().wake();
+            word.put(word.get() & !1u32.wrapping_shl(bit));
+        }
     }
     area.has_wakes().put(false);
 }

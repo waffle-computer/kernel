@@ -12,8 +12,8 @@ import { answersAt, type Asked, putQuestions } from "./polling.ts"
 
 const WASI = "wasi_snapshot_preview1"
 export const PROC = "runtime_proc"
-const FS = "runtime_fs"
-/** The calls of `eventful-program.ts`. A kernel without them answers `ENOSYS`. */
+export const FS = "runtime_fs"
+/** The calls of `eventful-program.ts` and `watching-program.ts`. A kernel without them answers `ENOSYS`. */
 const EVENTFUL = [
   "eventfd",
   "timerfd_create",
@@ -25,6 +25,7 @@ const EVENTFUL = [
   "epoll_ctl",
   "epoll_pwait",
 ] as const
+const WATCHING = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch"] as const
 const WANTED: readonly (readonly [module: string, name: string])[] = [
   [WASI, "fd_read"],
   [WASI, "fd_write"],
@@ -41,6 +42,7 @@ const WANTED: readonly (readonly [module: string, name: string])[] = [
   // A program that can have threads lets go of its files when a call is over, and before a handler.
   ["wasi", "thread-spawn"],
   ...EVENTFUL.map((name) => [PROC, name] as const),
+  ...WATCHING.map((name) => [FS, name] as const),
 ]
 const PAGE = 65536
 /** Where a program has its list of pieces, the answers of the kernel, and its bytes. */
@@ -51,7 +53,7 @@ const SEEK_OUT = 264
 const TIME = 272
 const TIME_LEFT = 288
 const MASK = 304
-const PATH = 512
+export const PATH = 512
 const STAT = 1024
 /** Where the size is in what `stat` tells. */
 const STAT_SIZE = STAT + 32

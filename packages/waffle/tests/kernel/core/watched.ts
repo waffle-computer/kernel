@@ -1,0 +1,413 @@
+/**
+ * What `inotify` watches and tells, and what ends its wait. The masks and the order of the events are those of Linux.
+ * In a process of its own: `LAB_CORE=rust bun packages/waffle/tests/kernel/core/watched.ts [CASE...]`.
+ */
+import { Hand } from "../../../../../lab/combined/core/cases.ts"
+import { FD_CLOEXEC, G } from "../../../kernel/core-ts/combined/kernel/layout.ts"
+import { Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
+import { Head } from "../../../kernel/core-ts/files/src/shared/layout.ts"
+import { Change } from "../../../kernel/core-ts/files/src/shared/witness.ts"
+import { ROOT_INO } from "../../../kernel/core-ts/files/src/store.ts"
+import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
+import { MAX_INOTIFY } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
+import {
+  ALL_CHANGES,
+  Bit,
+  EVENT_BYTES,
+  MOST_BLOCKS,
+} from "../../../kernel/core-ts/terminals/kernel/watches.ts"
+import { Errno, P } from "../core.ts"
+import { LONG } from "../world.ts"
+import { coreNamed } from "./builds.ts"
+import { eventsOf } from "./eventful.ts"
+import { coreFile } from "./files.ts"
+import {
+  type Case,
+  childOf,
+  type Findings,
+  isInRust,
+  onWaits,
+  runCases,
+  thread,
+} from "./findings.ts"
+import { BUFFER } from "./program.ts"
+import { chooseCore } from "./version.ts"
+import { WatchProgram } from "./watching-program.ts"
+
+const NO_SUCH_FD = 40
+const LONG_MS = 100_000
+const BLOCK_BYTES = 65536
+const PAGE = 65536
+const OVERFLOW = `-1:${Bit.OVERFLOW.toString(16)}`
+const CALLS = ["inotify_init1", "inotify_add_watch", "inotify_rm_watch", "fd_read"] as const
+
+function programOf(): readonly [h: Hand, program: WatchProgram] {
+  const h = new Hand(false)
+  eventsOf(h.world)
+  return [h, new WatchProgram(h)]
+}
+/** The tables hold together, and Rust has made these calls. */
+function isGood(f: Findings, h: Hand, ...names: readonly string[]): void {
+  f.isWhole(h)
+  f.equal("the rows of inotify", eventsOf(h.world).files.audit().join("; "), "")
+  isInRust(f, h, ...(names.length > 0 ? names : CALLS))
+}
+/** What is told now. */
+function tells(
+  f: Findings,
+  program: WatchProgram,
+  fd: number,
+  what: string,
+  want: string | number,
+): void {
+  f.equal(what, program.news(fd), want)
+}
+function works(f: Findings, what: string, result: number): void {
+  f.equal(what, result, 0)
+}
+const wantedOf = (h: Hand): number => h.world.words[h.world.at.base + Head.WATCHED]!
+/** Reads a file that is open from its start on. */
+function readsFile(f: Findings, program: WatchProgram, fd: number, bytes = 1): void {
+  program.list([BUFFER, bytes])
+  f.equal(`read of the file ${fd}`, program.read(fd), 0)
+}
+
+const cases: Readonly<Record<string, Case>> = {
+  "a descriptor"(f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    f.equal("the first", program.inotify(), 0)
+    f.equal("with exec it closes", program.inotify(Flag.CLOEXEC), 1)
+    f.equal("the flag", kernel.fdWord(h.task.home, 1) & FD_CLOEXEC, FD_CLOEXEC)
+    f.equal("a flag that nobody knows", program.inotify(4), -Errno.INVAL)
+    program.inotify(Flag.NONBLOCK)
+    tells(f, program, 2, "nothing yet", Errno.AGAIN)
+    program.list([BUFFER, 8])
+    f.isTrue("a program can write to it", program.write(0) !== 0)
+    for (let fd = 3; fd < MAX_INOTIFY; fd++) program.inotify()
+    f.equal("too many", program.inotify(), -Errno.MFILE)
+    f.equal("one ends", program.close(5), 0)
+    f.equal("so there is room", program.inotify(), 5)
+    isGood(f, h, "inotify_init1", "fd_close")
+  },
+  "what a program can watch"(f) {
+    const [h, program] = programOf()
+    const { READ, OPENED } = Change
+    const fd = program.inotify(Flag.NONBLOCK)!
+    const file = h.open("/open/a")
+    f.equal("nothing to hear", program.observe(fd, "/open", Bit.ONLYDIR), -Errno.INVAL)
+    f.equal("nothing to hear, of nobody", program.observe(NO_SUCH_FD, "/open", 0), -Errno.INVAL)
+    f.equal("no descriptor", program.observe(NO_SUCH_FD, "/open", READ), -Errno.BADF)
+    f.equal("a file", program.observe(file, "/open", READ), -Errno.INVAL)
+    const both = Bit.MASK_ADD | Bit.MASK_CREATE
+    f.equal("add and create", program.observe(fd, "/open", READ | both), -Errno.INVAL)
+    f.equal("no path", program.observe(fd, "", READ), -Errno.NOENT)
+    f.equal("a path behind the memory", program.observeAt(fd, 4 * PAGE - 2, 9, READ), -Errno.FAULT)
+    f.equal("no file", program.observe(fd, "/open/nobody", READ), -Errno.NOENT)
+    f.equal("no directory", program.observe(fd, "/open/a", READ | Bit.ONLYDIR), -Errno.NOTDIR)
+    f.equal("a link that goes on for ever", program.observe(fd, "/loop1", READ), -Errno.LOOP)
+    f.equal("the first watch", program.observe(fd, "/open/a", READ), 1)
+    f.equal("another file", program.observe(fd, `/open/${LONG}`, READ), 2)
+    f.equal("the first one again", program.observe(fd, "/open/a", OPENED), 1)
+    f.equal("only once", program.observe(fd, "/open/a", READ | Bit.MASK_CREATE), -Errno.EXIST)
+    const links = [program.observe(fd, "/l2", READ), program.observe(fd, "/etc/passwd", READ)]
+    f.equal("a link", links.join(), "3,3")
+    f.equal("the link itself", program.observe(fd, "/l2", READ | Bit.DONT_FOLLOW), 4)
+    f.equal("no such watch", program.forget(fd, 9), -Errno.INVAL)
+    f.equal("no longer", program.forget(fd, 1), 0)
+    f.equal("only once", program.forget(fd, 1), -Errno.INVAL)
+    tells(f, program, fd, "what is gone", `1:${Bit.IGNORED.toString(16)}`)
+    f.equal("a new number", program.observe(fd, "/open/a", READ), 5)
+    h.as(3)
+    program.by = h.task
+    f.equal("nothing for a stranger", program.inotify(), 0)
+    f.equal("a secret", program.observe(0, "/etc/shadow", READ), -Errno.ACCES)
+    isGood(f, h, "inotify_init1", "inotify_rm_watch", "fd_read")
+  },
+  "what happens in a directory"(f) {
+    const [h, program] = programOf()
+    const { files } = h.world
+    const fd = program.inotify(Flag.NONBLOCK)!
+    f.equal("a directory", program.observe(fd, "/open", ALL_CHANGES), 1)
+    f.equal("a file in it", program.observe(fd, "/open/a", ALL_CHANGES), 2)
+    const file = h.open("/open/a", { write: true })
+    tells(f, program, fd, "open", "1:20 a, 2:20")
+    readsFile(f, program, file)
+    tells(f, program, fd, "read", "1:1 a, 2:1")
+    readsFile(f, program, file, 10_000)
+    tells(f, program, fd, "read the rest", "1:1 a, 2:1")
+    readsFile(f, program, file)
+    tells(f, program, fd, "nothing is left to read", Errno.AGAIN)
+    program.list([BUFFER, 5])
+    f.equal("write", program.write(file), 0)
+    f.equal("close", program.close(file), 0)
+    tells(f, program, fd, "write and close", "1:2 a, 2:2, 1:8 a, 2:8")
+    works(f, "a new directory", files.mkdir(ROOT_INO, "/open/new-one", 0o755))
+    works(f, "another name", files.rename(ROOT_INO, "/open/new-one", ROOT_INO, "/open/two"))
+    const [made, from, to] = String(program.news(fd)).split(", ")
+    f.equal("a directory", made, "1:40000100 new-one")
+    const pair = from!.split("#")[1]
+    f.isTrue("a move without a number", Number(pair) > 0)
+    f.equal(
+      "the halves of a move",
+      `${from}, ${to}`,
+      `1:40000040 new-one #${pair}, 1:40000080 two #${pair}`,
+    )
+    works(f, "a file goes", files.unlink(ROOT_INO, "/open/a"))
+    tells(f, program, fd, "a file goes", "1:200 a, 2:4, 2:400, 2:8000")
+    isGood(f, h)
+  },
+  "a read in several steps"(f) {
+    const [h, program] = programOf()
+    h.world.files.putNow("/open/big", new Uint8Array(40_000))
+    const fd = program.inotify(Flag.NONBLOCK)!
+    program.observe(fd, "/open", Change.READ)
+    const file = h.open("/open/big")
+    program.list([BUFFER, 30_000], [BUFFER, 5])
+    f.equal("read", program.read(file), 0)
+    f.equal("how much", program.moved, 30_005)
+    tells(f, program, fd, "told once", "1:1 big")
+    readsFile(f, program, file, 30_000)
+    f.equal("the rest", program.moved, 9_995)
+    tells(f, program, fd, "told again", "1:1 big")
+    isGood(f, h)
+  },
+  "names of every length"(f) {
+    const [h, program] = programOf()
+    const { files } = h.world
+    const fd = program.inotify(Flag.NONBLOCK)!
+    program.observe(fd, "/open/d", Change.READ)
+    for (const length of [1, 3, 4, 7, 8, 15, 16, 27, 28, 29, 31, 32, 87, 88, 89, 254, 255]) {
+      const name = Array.from({ length }, (_, i) => String.fromCharCode(97 + (i % 26))).join("")
+      files.putNow(`/open/d/${name}`, new Uint8Array(3))
+      const file = h.open(`/open/d/${name}`)
+      readsFile(f, program, file)
+      readsFile(f, program, file)
+      tells(f, program, fd, `${length} bytes, once`, `1:1 ${name}`)
+      // Another one that differs only at its end.
+      const other = `${name.slice(0, -1)}_`
+      files.putNow(`/open/d/${other}`, new Uint8Array(3))
+      const second = h.open(`/open/d/${other}`)
+      for (const each of [file, second]) readsFile(f, program, each)
+      tells(f, program, fd, `two of ${length} bytes`, `1:1 ${name}, 1:1 ${other}`)
+      for (const each of [file, second]) program.close(each)
+    }
+    isGood(f, h)
+  },
+  "a whole tree"(f) {
+    const [h, program] = programOf()
+    const { files } = h.world
+    const fd = program.inotify(Flag.NONBLOCK)!
+    const tree = Change.READ | Bit.RECURSIVE
+    for (const path of ["/", "/home", "/home/u/pub"]) program.observe(fd, path, tree)
+    f.equal("only itself", program.observe(fd, "/home/u", Change.READ), 4)
+    files.makeDirs(`/home/u/pub/deep/er/${LONG}/x`)
+    const at = `home/u/pub/deep/er/${LONG}/x/file`
+    files.putNow(`/${at}`, new Uint8Array(20_000))
+    const file = h.open(`/${at}`)
+    const below = (path: string): string => at.slice(path.length)
+    readsFile(f, program, file)
+    const all = `3:1 ${below("home/u/pub/")}, 2:1 ${below("home/")}, 1:1 ${at}`
+    tells(f, program, fd, "far below", all)
+    readsFile(f, program, file)
+    readsFile(f, program, file)
+    const twice = String(program.news(fd)).split(", ")
+    f.equal("each time", twice.join(), all.split(", ").concat(all.split(", ")).join())
+    const near = h.open("/home/u/file")
+    readsFile(f, program, near)
+    tells(
+      f,
+      program,
+      fd,
+      "in the one that is watched alone",
+      "4:1 file, 2:1 u/file, 1:1 home/u/file",
+    )
+    const outside = h.open("/etc/passwd")
+    readsFile(f, program, outside)
+    tells(f, program, fd, "elsewhere", "1:1 etc/passwd")
+    isGood(f, h)
+  },
+  "a path that is too long"(f) {
+    const [h, program] = programOf()
+    const { files } = h.world
+    const fd = program.inotify(Flag.NONBLOCK)!
+    program.observe(fd, "/open", Change.READ | Bit.RECURSIVE)
+    const name = "n".repeat(255)
+    // From the watched directory on, 16 names and the slashes between them have exactly the 4096 bytes that a record has room for.
+    let path = "/open/d"
+    let directory = files.find(ROOT_INO, "/open", true)
+    for (let i = 0; i < 15; i++) {
+      works(f, `directory ${i}`, files.mkdir(directory, name, 0o755))
+      directory = files.find(directory, name, true)
+    }
+    const reads = (file: string): void => {
+      f.equal("the directory", h.world.calls.enter(h.task.slot, directory, "."), 0)
+      readsFile(f, program, h.open(file))
+    }
+    for (const [file, wanted] of [
+      ["f".repeat(255), 4095],
+      ["g".repeat(254), 4094],
+    ] as const) {
+      works(f, "a file", putIn(h, directory, file))
+      reads(file)
+      const told = String(program.news(fd, 8192))
+      f.equal(`a path of ${wanted}`, told.length - "1:1 ".length, wanted)
+      path = told
+    }
+    f.isTrue("it ends with the file", path.endsWith(`/${"g".repeat(254)}`))
+    works(f, "one more directory", files.mkdir(directory, "d", 0o755))
+    directory = files.find(directory, "d", true)
+    works(f, "a file", putIn(h, directory, "f".repeat(255)))
+    reads("f".repeat(255))
+    tells(f, program, fd, "no room for it", OVERFLOW)
+    isGood(f, h)
+  },
+  "one change only"(f) {
+    const [h, program] = programOf()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    program.observe(fd, "/open", Change.READ | Bit.ONESHOT)
+    const file = h.open("/open/a")
+    for (let i = 0; i < 2; i++) readsFile(f, program, file)
+    tells(f, program, fd, "once", "1:1 a, 1:8000")
+    f.equal("nobody wants to hear any more", wantedOf(h), 0)
+    f.equal("again", program.observe(fd, "/open", Change.READ), 2)
+    f.equal("more", program.observe(fd, "/open", Change.OPENED | Bit.MASK_ADD), 2)
+    program.close(h.open("/open/b"))
+    readsFile(f, program, file)
+    tells(f, program, fd, "both", "2:20 b, 2:1 a")
+    f.equal("something else", program.observe(fd, "/open", Change.CLOSED_READER), 2)
+    readsFile(f, program, file)
+    program.close(h.open("/open/b"))
+    tells(f, program, fd, "only that", "2:10 b")
+    isGood(f, h)
+  },
+  "more than a reader takes"(f) {
+    const [h, program] = programOf()
+    const fd = program.inotify(Flag.NONBLOCK)!
+    program.observe(fd, "/open", Change.READ)
+    const [first, second] = [h.open("/open/a"), h.open(`/open/${LONG}`)]
+    const blocks = h.world.words[G.Blocks]!
+    const [short, long] = [EVENT_BYTES + 16, EVENT_BYTES + 64]
+    const perBlock = Math.floor((BLOCK_BYTES - 8) / (short + long))
+    const pairs = (count: number): void => {
+      for (let i = 0; i < count; i++)
+        for (const file of [first, second]) {
+          program.seekTo(file, 0)
+          readsFile(f, program, file)
+        }
+    }
+    pairs(4)
+    f.equal("too little room", program.news(fd, short - 1), Errno.INVAL)
+    f.equal("room for one", program.news(fd, short + long - 1), "1:1 a")
+    f.equal("room for no more", program.news(fd, long - 1), Errno.INVAL)
+    f.equal("the next", program.news(fd, long + short), `1:1 ${LONG}, 1:1 a`)
+    program.news(fd)
+    f.equal("all of it", program.news(fd), Errno.AGAIN)
+    f.equal("the block is given back", h.world.words[G.Blocks], blocks)
+    pairs(perBlock + 3)
+    f.equal("two blocks", h.world.words[G.Blocks], blocks + 2)
+    let count = 0
+    for (let news = program.news(fd); typeof news === "string"; news = program.news(fd))
+      count += news.split(", ").length
+    f.equal("nothing is lost", count, 2 * (perBlock + 3))
+    pairs(MOST_BLOCKS * (perBlock + 1))
+    f.equal("no more than that", h.world.words[G.Blocks], blocks + MOST_BLOCKS)
+    let last = ""
+    for (let news = program.news(fd); typeof news === "string"; news = program.news(fd))
+      last = news.split(", ").at(-1)!
+    f.equal("something was lost", last, OVERFLOW)
+    pairs(1)
+    tells(f, program, fd, "from then on it is told again", `1:1 a, 1:1 ${LONG}`)
+    f.equal("no block is left", h.world.words[G.Blocks], blocks)
+    isGood(f, h)
+  },
+  "poll and epoll"(f) {
+    const [h, program] = programOf()
+    const other = new WatchProgram(h)
+    const [fd, epoll] = [program.inotify()!, program.epoll()!]
+    program.observe(fd, "/open", Change.READ)
+    const file = h.open("/open/a")
+    f.equal("watched", program.watch(epoll, fd, Ready.In | Ready.Out), 0)
+    f.equal("nothing yet", program.wait(epoll, 0), 0)
+    f.equal("no events", program.told, "")
+    onWaits(program, () => readsFile(f, other, file))
+    f.equal("a wait", program.wait(epoll, LONG_MS), 0)
+    f.equal("the event", program.told, "0 in")
+    f.equal("the record", program.news(fd), "1:1 a")
+    f.equal("no more", program.wait(epoll, 0), 0)
+    f.equal("no more events", program.told, "")
+    onWaits(program, () => readsFile(f, other, file))
+    f.equal("a poll", program.poll({ fd, events: Ready.In }), 0)
+    isGood(f, h, "inotify_init1", "inotify_add_watch", "epoll_ctl", "epoll_pwait", "poll_oneoff")
+  },
+  "a wait for news"(f) {
+    const [h, program] = programOf()
+    const other = new WatchProgram(h)
+    const fd = program.inotify()!
+    program.observe(fd, "/open", Change.READ)
+    const file = h.open("/open/a")
+    const waits = onWaits(
+      program,
+      () => program.close(h.open("/open/b")),
+      () => readsFile(f, other, file),
+    )
+    f.equal("only what is watched", program.news(fd), "1:1 a")
+    f.equal("waits", waits(), 2)
+    isGood(f, h, "inotify_init1", "inotify_add_watch")
+  },
+  "it closes with its watches"(f) {
+    const [h, program] = programOf()
+    const { words } = h.world
+    const blocks = words[G.Blocks]!
+    const [one, two] = [program.inotify(Flag.NONBLOCK)!, program.inotify(Flag.NONBLOCK)!]
+    for (const path of ["/open", "/open/a", "/etc"]) program.observe(one, path, Change.READ)
+    program.observe(two, "/open/a", Change.OPENED)
+    const file = h.open("/open/a")
+    readsFile(f, program, file)
+    f.equal("the blocks", words[G.Blocks], blocks + 3)
+    f.equal("the first closes", program.close(one), 0)
+    f.equal("its block goes", words[G.Blocks], blocks + 2)
+    f.equal("what the second wants", wantedOf(h), Change.OPENED | Change.GONE)
+    tells(f, program, two, "it still hears", "1:20")
+    f.equal("the second closes", program.close(two), 0)
+    f.equal("nobody wants to hear", wantedOf(h), 0)
+    f.equal("all blocks are free", words[G.Blocks], blocks)
+    isGood(f, h, "fd_close")
+  },
+  "it ends with its process"(f) {
+    const [h, program] = programOf()
+    const { kernel, words } = h.world
+    const blocks = words[G.Blocks]!
+    const child = childOf(h, h.task)
+    program.by = child
+    const fd = program.inotify()!
+    for (const path of ["/open", "/open/a", "/etc"]) program.observe(fd, path, ALL_CHANGES)
+    h.open("/open/a")
+    kernel.end(child.slot, 0)
+    f.equal("nobody wants to hear", wantedOf(h), 0)
+    f.equal("all blocks are free", words[G.Blocks], blocks)
+    f.isWhole(h)
+  },
+  "another thread closes the descriptor of a wait"(f) {
+    const [h, program] = programOf()
+    const { kernel } = h.world
+    const fd = program.inotify()!
+    program.observe(fd, "/open", Change.READ)
+    thread(h, h.task, true)
+    h.task.threaded = true
+    f.equal("it waits", program.news(fd), undefined)
+    f.equal("closed", program.close(fd), 0)
+    f.equal("the wait keeps it", kernel.proc(h.task.slot, P.Uses) !== 0, true)
+    f.isWhole(h)
+  },
+}
+/** Another file in a directory that has no short path. */
+function putIn({ world: { files } }: Hand, directory: number, name: string): number {
+  const handle = files.open(directory, name, 0x40 | 0x1, 0o644)
+  if (handle < 0) return handle
+  files.write(handle, new Uint8Array(3), 0)
+  return files.close(handle)
+}
+
+await chooseCore(coreNamed(process.env.LAB_CORE), coreFile)
+await runCases(cases, () => false)

@@ -157,6 +157,9 @@ pub enum Call {
     EpollCtl = 20,
     EpollWait = 21,
     SocketPair = 22,
+    InotifyInit = 23,
+    InotifyAddWatch = 24,
+    InotifyRmWatch = 25,
 }
 // Say whether a call needed JavaScript. Only in the build for tests.
 // SAFETY: a test offers this function with this type. It takes numbers, and looks at the address itself.

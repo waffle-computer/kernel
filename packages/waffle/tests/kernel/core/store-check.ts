@@ -71,6 +71,9 @@ const FILLS: Reasons = {
 /** The same for bytes. The words that these change are written down. */
 const FILLS_BYTES: Reasons = {
   "create::put_words": "a part of a name that is free until its last word",
+  "notices::records::make_room":
+    "the head of a block, at which nobody looks while it is the last one",
+  "notices::records::note": "room in a block that its row does not count yet",
   "pipes::grow": "a block that is nobody's until the row names it",
   "pipes::put_in": "room in a pipe that its row does not count yet",
 }
@@ -127,6 +130,12 @@ const ROWS: readonly Rows[] = [
     words: rows.Watch.WORDS,
     count: rows.MAX_WATCHES,
     state: rows.Watch.Epoll,
+  },
+  {
+    first: rows.INOTIFY_BASE,
+    words: rows.Inotify.WORDS,
+    count: rows.MAX_INOTIFY,
+    state: rows.Inotify.State,
   },
   {
     first: rows.SOCKET_BASE,

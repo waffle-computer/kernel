@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = -1458656887;
+pub const VERSION: i32 = -793669201;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -890,6 +890,38 @@ pub mod watching {
     pub const BLOCKS: u32 = 12;
     pub const WORDS: u32 = 44;
 }
+pub mod notice {
+    pub const NUMBER: u32 = 0;
+    pub const MASK: u32 = 4;
+    pub const PAIR: u32 = 8;
+    pub const NAME_BYTES: u32 = 12;
+    pub const WORDS: u32 = 16;
+}
+pub mod notice_block {
+    pub const NEXT: u32 = 0;
+    pub const END: u32 = 4;
+    pub const WORDS: u32 = 8;
+}
+pub mod watch_bit {
+    pub const OVERFLOW: i32 = 16384;
+    pub const IGNORED: i32 = 32768;
+    pub const ONLYDIR: i32 = 16777216;
+    pub const DONT_FOLLOW: i32 = 33554432;
+    pub const EXCL_UNLINK: i32 = 67108864;
+    pub const RECURSIVE: i32 = 134217728;
+    pub const MASK_CREATE: i32 = 268435456;
+    pub const MASK_ADD: i32 = 536870912;
+    pub const ISDIR: i32 = 1073741824;
+    pub const ONESHOT: i32 = -2147483648;
+    pub const CHANGES: i32 = 4095;
+}
+pub mod notices {
+    pub const NAME_UNIT: i32 = 16;
+    pub const MOST_BLOCKS: i32 = 8;
+    pub const LONGEST_PATH: i32 = 4096;
+    pub const EVENTS_TAG: i32 = 2145;
+    pub const ROWS_TAG: i32 = 2209;
+}
 crate::numbered! { SocketState
     Free = 0,
     New = 1,
@@ -1283,11 +1315,14 @@ pub mod area {
     pub const WAKES: u32 = 90624;
     pub const WAKES_SYSTEM: u32 = 90752;
     pub const WAKES_LISTENERS: u32 = 90756;
-    pub const ANY_WAKES: u32 = 90760;
-    pub const POSITION: u32 = 90768;
-    pub const TEXT_END: u32 = 90776;
-    pub const LOOK_AT: u32 = 90784;
-    pub const LIMIT: u32 = 90792;
+    pub const WAKES_WATCHERS: u32 = 90760;
+    pub const ANY_WAKES: u32 = 90768;
+    pub const POSITION: u32 = 90776;
+    pub const TEXT_END: u32 = 90784;
+    pub const LOOK_AT: u32 = 90792;
+    pub const LIMIT: u32 = 90800;
+    pub const NAMED: u32 = 90808;
+    pub const NAMES_KEPT: u32 = 256;
     pub const COUNT: u32 = 64;
     pub const PATH_BYTES: u32 = 4096;
     pub const LONGEST_PATH: u32 = 4095;
@@ -1299,7 +1334,7 @@ pub mod area {
     pub const KEPT: u32 = 8704;
     pub const KEPT_BITS: u32 = 9;
     pub const KEPT_BYTES: u32 = 160;
-    pub const BYTES: u32 = 90816;
+    pub const BYTES: u32 = 91840;
 }
 pub mod kept {
     pub const VERSION: u32 = 0;

@@ -1,7 +1,12 @@
 /** The kernel's tables in a Wasm memory, for a core that is a Wasm module. The page and the disk Worker see the same bytes. */
 import { MOST_PROCS, P, PROC_BASE } from "../core-ts/combined/kernel/layout.ts"
 import type { KernelLayout } from "../core-ts/combined/kernel/memory.ts"
-import { DentryField, HandleField, InodeField } from "../core-ts/files/src/shared/layout.ts"
+import {
+  DentryField,
+  HandleField,
+  InodeField,
+  stayWord,
+} from "../core-ts/files/src/shared/layout.ts"
 import { AREA } from "./area.ts"
 
 const WORD_BYTES = 4
@@ -30,7 +35,8 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
   ] as const
   const ends = rows.map(([first, count, words]) => bytes(first + (maskOf(count) + 1) * words))
   const processes = (PROC_BASE + MOST_PROCS * P.WORDS) * WORD_BYTES
-  if (Math.max(processes, ...ends) > tables.buffer.byteLength)
+  const stays = bytes(stayWord(at, maskOf(at.inodes)) + 1)
+  if (Math.max(processes, stays, ...ends) > tables.buffer.byteLength)
     throw new RangeError("a torn number of a row could lead out of the tables")
   return {
     head: bytes(0),
@@ -39,6 +45,7 @@ export function addressesOf(tables: WebAssembly.Memory, at: KernelLayout): Recor
     inodes: bytes(at.inode),
     dentries: bytes(at.dentry),
     handles: bytes(at.handle),
+    stays: bytes(at.stays),
     areas: areasOf(at),
     bucket_mask: at.bucketMask,
     inode_mask: maskOf(at.inodes),

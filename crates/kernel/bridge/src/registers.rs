@@ -18,6 +18,9 @@ global_asm!(
     ".functype open (i32, i32, i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
     ".import_module open, kernel",
     ".import_name open, open",
+    ".functype watch_file (i32, i32, i32, i32, v128, v128, v128, v128) -> (i32)",
+    ".import_module watch_file, kernel",
+    ".import_name watch_file, watch_file",
     ".functype wait (i32, i32, i32, i32) -> (i32, i32, i32)",
     ".import_module wait, kernel",
     ".import_name wait, wait",
@@ -162,6 +165,30 @@ pub fn open(directory: i32, flags: i32, how: i32, mode: i32, path: Path) -> Answ
             "local.set {answer}",
             caller = in(local) caller(), directory = in(local) directory, flags = in(local) flags, how = in(local) how,
             mode = in(local) mode, bytes = in(local) path.bytes(), path = in(local) path.start(), answer = out(local) answer,
+            options(nostack),
+        )
+    };
+    Answer::from_number(answer)
+}
+/// The number of the watch. `fd` is a descriptor of `inotify`.
+#[inline(always)]
+pub fn watch_file(fd: i32, mask: i32, path: Path) -> Answer {
+    let answer: i32;
+    // SAFETY: as in `stat`.
+    unsafe {
+        asm!(
+            "local.get {caller}",
+            "local.get {fd}",
+            "local.get {mask}",
+            "local.get {bytes}",
+            "local.get {path}", "v128.load 0:p2align=0",
+            "local.get {path}", "v128.load 16:p2align=0",
+            "local.get {path}", "v128.load 32:p2align=0",
+            "local.get {path}", "v128.load 48:p2align=0",
+            "call watch_file",
+            "local.set {answer}",
+            caller = in(local) caller(), fd = in(local) fd, mask = in(local) mask, bytes = in(local) path.bytes(),
+            path = in(local) path.start(), answer = out(local) answer,
             options(nostack),
         )
     };

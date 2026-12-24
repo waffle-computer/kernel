@@ -7,7 +7,7 @@ use crate::abi::times::{Milliseconds, Moment};
 use crate::abi::{Answer, Numbered, REGISTERS, Refusal};
 use crate::at;
 use crate::bytes::Bytes;
-use crate::ids::{InodeId, WorkerId};
+use crate::ids::{EntryId, InodeId, InotifyId, WorkerId};
 use crate::rows::{piece, row, row_at};
 use crate::tables::processes::{Gid, Uid};
 use crate::word::{Named, OrZero, Own};
@@ -37,7 +37,10 @@ row! {
         wakes: [Own<u32>; kernel::MASK_WORDS as usize] = WAKES;
         wakes_system: Own<bool> = WAKES_SYSTEM;
         wakes_listeners: Own<bool> = WAKES_LISTENERS;
+        wakes_watchers: [Own<u32>; InotifyId::WORDS] = WAKES_WATCHERS;
         has_wakes: Own<bool> = ANY_WAKES;
+        /// Hints: under which name a directory was found the last time.
+        named: [Own<OrZero<EntryId>>; area::NAMES_KEPT as usize] = NAMED;
     }
 }
 impl WorkerId {

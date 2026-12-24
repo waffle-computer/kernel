@@ -70,7 +70,18 @@ import {
 } from "../kernel/core-ts/terminals/kernel/sockets.ts"
 import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termios.ts"
 import { Master, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
-import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
+import {
+  ALL_CHANGES,
+  Bit as WatchBit,
+  BlockHead,
+  Event as Notice,
+  EVENTS_TAG,
+  InotifyState,
+  LONGEST_PATH,
+  MOST_BLOCKS,
+  NAME_UNIT,
+  ROWS_TAG,
+} from "../kernel/core-ts/terminals/kernel/watches.ts"
 import { HANGUP, RDHUP_MARK, REVENTS_MARK, REVENTS_SHIFT, Sub } from "../kernel/abi/imports.ts"
 import * as socketWire from "../kernel/abi/socket-wire.ts"
 import * as wire from "../kernel/abi/wire.ts"
@@ -245,6 +256,10 @@ const features: readonly Numbers[] = [
   fields("inotify", rows.Inotify),
   fields("file_watch", rows.FileWatch),
   fields("watching", rows.Watching),
+  fields("notice", Notice),
+  fields("notice_block", BlockHead),
+  values("watch_bit", { ...WatchBit, CHANGES: ALL_CHANGES }),
+  values("notices", { NAME_UNIT, MOST_BLOCKS, LONGEST_PATH, EVENTS_TAG, ROWS_TAG }),
   states("SocketState", SocketState),
   states("SocketType", SocketType),
   states("Domain", Domain),

@@ -247,11 +247,11 @@ pub fn grow(me: Locked, pipe: PipeId) {
     me.set(row.need(), 0);
 }
 /// Whether somebody who can do without may have a block.
-fn has_spare_block(me: Locked) -> bool {
+pub fn has_spare_block(me: Locked) -> bool {
     global::blocks().get() + (kernel::KEPT_BLOCKS as u32) < BlockId::count() || take_back(me)
 }
 /// One of the first `count` blocks.
-fn allocate(me: Locked, owner: BlockOwner, count: u32) -> Option<BlockId> {
+pub fn allocate(me: Locked, owner: BlockOwner, count: u32) -> Option<BlockId> {
     let first = free_block(me.quiet(), count);
     let block = first.or_else(|| {
         if take_back(me) {
@@ -267,7 +267,7 @@ fn allocate(me: Locked, owner: BlockOwner, count: u32) -> Option<BlockId> {
 fn free_block(_: Quiet, count: u32) -> Option<BlockId> {
     BlockId::first(count).find(|block| block.owner().is(None))
 }
-fn free(me: Locked, block: BlockId) {
+pub fn free(me: Locked, block: BlockId) {
     me.set(block.owner(), None);
     me.add(global::blocks(), -1);
 }

@@ -1,10 +1,10 @@
 //! Open files, pipes and terminals, and the lists of who waits for them.
-use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, pipe, terminal};
+use crate::abi::layout::{FileKind, access, fd_flag, file, kernel, notices, pipe, terminal};
 use crate::at;
 use crate::bytes::Bytes;
 use crate::ids::{
-    BlockId, EpollId, EventId, FileId, HandleId, PipeId, SignalFileId, Slot, SocketId, TerminalId,
-    TimerId, WatchId,
+    BlockId, EpollId, EventId, FileId, HandleId, InotifyId, PipeId, SignalFileId, Slot, SocketId,
+    TerminalId, TimerId, WatchId,
 };
 use crate::rows::{Field, piece, row, row_at};
 use crate::tables::processes::Pid;
@@ -30,6 +30,7 @@ row! {
         signals: Word<SignalFileId> = TARGET;
         epoll: Word<EpollId> = TARGET;
         socket: Word<SocketId> = TARGET;
+        inotify: Word<InotifyId> = TARGET;
         /// A device number, or 0.
         aux: Word<i32> = AUX;
         /// How many want to hear of it as long as it is open.
@@ -204,7 +205,7 @@ impl BlockId {
         }
     }
 }
-/// One number for each process and for each pipe.
+/// One number for each process, for each pipe, and for whoever else has blocks.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[repr(transparent)]
 pub struct BlockOwner(NonZeroU32);
@@ -219,6 +220,17 @@ impl From<PipeId> for BlockOwner {
     fn from(pipe: PipeId) -> BlockOwner {
         BlockOwner(NonZeroU32::MIN.saturating_add(kernel::MOST_PROCS as u32 + pipe.index()))
     }
+}
+impl From<InotifyId> for BlockOwner {
+    #[inline(always)]
+    fn from(inotify: InotifyId) -> BlockOwner {
+        BlockOwner(NonZeroU32::MIN.saturating_add(notices::EVENTS_TAG as u32 - 1 + inotify.index()))
+    }
+}
+impl BlockOwner {
+    /// All watches on files together.
+    pub const FILE_WATCHES: BlockOwner =
+        BlockOwner(NonZeroU32::MIN.saturating_add(notices::ROWS_TAG as u32 - 1));
 }
 impl Named for BlockOwner {
     #[inline(always)]

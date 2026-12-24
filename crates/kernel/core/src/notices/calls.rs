@@ -1,0 +1,56 @@
+//! `inotify_add_watch` and `inotify_rm_watch`. A descriptor for them is made in `objects`, as every other one.
+use super::{add, remove};
+use crate::calls::{AT_CWD, Caller, begin, question};
+use crate::files::find;
+use crate::stat::Head64;
+use abi::layout::{Errno, FileKind, watch_bit};
+use abi::{Answer, Refusal};
+use core::arch::wasm32::v128;
+use ground::ids::InotifyId;
+use ground::lock;
+
+/// The number of the watch on what the path leads to, as for `stat` with the flags in `mask`.
+#[unsafe(no_mangle)]
+pub extern "C" fn watch_file(
+    caller: u32,
+    fd: i32,
+    mask: i32,
+    bytes: u32,
+    a: v128,
+    b: v128,
+    c: v128,
+    d: v128,
+) -> Answer {
+    let (me, mut outside) = begin(caller);
+    let follow = mask & watch_bit::DONT_FOLLOW == 0;
+    lock::with(&mut outside, me.worker, |locked| {
+        let inotify = inotify_of(me, fd, mask)?;
+        let asked = question(me, AT_CWD, follow, bytes, Head64(a, b, c, d))?;
+        let who = asked.who;
+        let inode = find(locked.quiet(), asked)?;
+        add(locked, who, inotify, inode, mask)
+    })
+    .into()
+}
+/// What Linux looks at before the path.
+#[inline(always)]
+pub fn inotify_of(me: Caller, fd: i32, mask: i32) -> Result<InotifyId, Refusal> {
+    const BOTH: i32 = watch_bit::MASK_ADD | watch_bit::MASK_CREATE;
+    if mask & watch_bit::CHANGES == 0 {
+        return Err(Errno::EINVAL.into());
+    }
+    let row = me.descriptor(fd).ok_or(Errno::EBADF)?.file().row();
+    if mask & BOTH == BOTH || !row.kind().is(FileKind::Inotify) {
+        return Err(Errno::EINVAL.into());
+    }
+    Ok(row.inotify().get())
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn stop_watching_file(caller: u32, fd: i32, number: i32) -> Answer {
+    let (me, mut outside) = begin(caller);
+    lock::with(&mut outside, me.worker, |locked| {
+        let inotify = inotify_of(me, fd, watch_bit::CHANGES)?;
+        Ok::<_, Refusal>(remove(locked, inotify, number)?)
+    })
+    .into()
+}

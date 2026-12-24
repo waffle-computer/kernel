@@ -16,6 +16,7 @@ mod descriptors;
 mod epoll;
 mod events;
 mod host;
+mod notices;
 mod paths;
 mod polls;
 mod program;

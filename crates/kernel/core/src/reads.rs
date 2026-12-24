@@ -9,14 +9,15 @@
 //! answers and wakes whoever waits.
 use crate::calls::{Behind, Caller, begin};
 use crate::held::{Step, opened};
+use crate::notices::{is_heard, tell_open};
 use crate::pipes;
 use crate::waits::wait_on;
-use crate::{events, signal_files, sockets, timers};
+use crate::{events, notices, signal_files, sockets, timers};
 use abi::layout::{FileKind, FileType, LoadState, store, told};
 use abi::{Refusal, Reply, Stop};
 use ground::Cut;
 use ground::bytes::Bytes;
-use ground::ids::{FileId, InodeId, PageId, Slot, WorkerId};
+use ground::ids::{FileId, HandleId, InodeId, PageId, Slot, WorkerId};
 use ground::lock::{self, Ending, Locked, Outside};
 use ground::packed::Packed;
 use ground::tables::area::STAGE_BYTES;
@@ -50,14 +51,12 @@ fn read_to_stage(
             Behind::Timer => timers::read(outside, caller, fd, bytes, step).unpack(),
             Behind::Signals => signal_files::read(outside, caller, fd, bytes, step).unpack(),
             Behind::Socket => sockets::read(outside, caller, fd, bytes, step).unpack(),
+            Behind::Watching => notices::read(outside, caller, fd, bytes, step).unpack(),
             _ => pipes::read(outside, me, fd, bytes, step),
         };
     }
-    // Another thread could close it meanwhile, and whoever watches files wants to hear of reads.
-    let is_usual = file.row().flags().get().may_read()
-        && me.is_alone()
-        && head().watched().get() & told::READ == 0;
-    if !is_usual {
+    // Another thread could close it meanwhile.
+    if !file.row().flags().get().may_read() || !me.is_alone() {
         return Err(Refusal::NotHere.into());
     }
     read_file(outside, me, file, bytes, step)
@@ -93,7 +92,7 @@ fn read_file(
     step: Step,
 ) -> Result<u32, Stop> {
     let reader = Reader::of(file)?;
-    let is_shared = file.row().refs().get() > 1;
+    let is_shared = file.row().refs().get() > 1 || is_heard(told::READ);
     for _ in 0..TRIES {
         let copied = if is_shared {
             reader.step_shared(outside, me, bytes, step)
@@ -113,6 +112,7 @@ fn read_file(
 /// The file behind an open file.
 #[derive(Clone, Copy)]
 struct Reader {
+    handle: HandleId,
     inode: InodeId,
     row: &'static Inode,
     position: &'static Word<f64>,
@@ -120,9 +120,11 @@ struct Reader {
 impl Reader {
     #[inline(always)]
     fn of(file: FileId) -> Result<Reader, Refusal> {
-        let handle = file.row().handle().get().ok_or(Refusal::NotHere)?.row();
+        let id = file.row().handle().get().ok_or(Refusal::NotHere)?;
+        let handle = id.row();
         let inode = handle.inode().get().ok_or(Refusal::NotHere)?;
         Ok(Reader {
+            handle: id,
             inode,
             row: inode.row(),
             position: handle.position(),
@@ -152,7 +154,7 @@ impl Reader {
             .put(self.position.get() + count as f64);
         Ok(count)
     }
-    /// Nobody writes a file or moves its position while the lock is taken.
+    /// Nobody writes a file or moves its position while the lock is taken. Whoever watches the file hears of it.
     #[inline(always)]
     fn step_shared(
         self,
@@ -174,6 +176,10 @@ impl Reader {
             let position = self.position.get() + count as f64;
             locked.set(self.position, position);
             last.put(position);
+            // Once for the whole call.
+            if count > 0 && !step.is_later() {
+                tell_open(locked, told::READ, self.inode, self.handle);
+            }
             Ok(count)
         })
     }

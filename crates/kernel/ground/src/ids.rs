@@ -6,6 +6,8 @@ use crate::layout::{feature, kernel, store};
 use crate::word::Named;
 use core::num::NonZeroU32;
 
+const FILE_WATCH_BYTES: i32 = crate::layout::file_watch::WORDS as i32;
+
 /// Ids of tables whose size never changes, where rows count from 0. Inside is one more, so that an `Option` is one register.
 macro_rules! rows_of {
     ($($(#[$about:meta])* $Id:ident below $most:expr;)+) => {$(
@@ -87,6 +89,10 @@ rows_of! {
     /// A `signalfd`.
     SignalFileId below feature::MAX_SIGNAL_FILES;
     SocketId below feature::MAX_SOCKETS;
+    /// Somebody who hears of changes to files.
+    InotifyId below feature::MAX_INOTIFY;
+    /// One file that they watch.
+    FileWatchId below feature::MAX_WATCH_BLOCKS * (kernel::BLOCK_BYTES / FILE_WATCH_BYTES);
 }
 impl Fd {
     /// What a program calls a descriptor. Nothing when no process can have that many.

@@ -14,6 +14,7 @@ mod epoll;
 mod events;
 mod files;
 mod held;
+mod notices;
 mod objects;
 mod path;
 mod pipes;

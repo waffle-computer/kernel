@@ -51,21 +51,22 @@ export enum Event {
 }
 export const EVENT_BYTES = Event.WORDS * 4
 /** Names are filled up with zeros to a multiple of this, with one at least. */
-const NAME_UNIT = 16
+export const NAME_UNIT = 16
 /** An unread block says first which one follows and where its records end. */
-enum BlockHead {
+export enum BlockHead {
   NEXT = 0,
   END = 1,
-  BYTES = 8,
+  WORDS = 2,
 }
+export const BLOCK_HEAD_BYTES = BlockHead.WORDS * 4
 /** About 16,000 events with short names, as many as Linux keeps. */
-const MOST_BLOCKS = 8
-const LONGEST_PATH = 4096
+export const MOST_BLOCKS = 8
+export const LONGEST_PATH = 4096
 const NOBODY = -1
 const ROWS_PER_BLOCK = BLOCK_BYTES / 4 / W.WORDS
 export const MAX_FILE_WATCHES = MAX_WATCH_BLOCKS * ROWS_PER_BLOCK
-const EVENTS_TAG = MODULE_TAG + MAX_TERMINALS
-const ROWS_TAG = EVENTS_TAG + MAX_INOTIFY
+export const EVENTS_TAG = MODULE_TAG + MAX_TERMINALS
+export const ROWS_TAG = EVENTS_TAG + MAX_INOTIFY
 /** Directories whose name a Worker remembers. */
 const NAMES_KEPT = 1024
 
@@ -472,14 +473,14 @@ export class FileWatches implements FileType, Witness {
     if (block === NONE) return false
     if (last === 0) {
       kernel.set(row + V.First, block + 1)
-      kernel.set(row + V.ReadAt, BlockHead.BYTES)
+      kernel.set(row + V.ReadAt, BLOCK_HEAD_BYTES)
     } else {
       // Nobody looks at these two while it is the last one.
       words[this.wordOf(last - 1) + BlockHead.NEXT] = block + 1
       words[this.wordOf(last - 1) + BlockHead.END] = words[row + V.WriteAt]!
     }
     kernel.set(row + V.Last, block + 1)
-    kernel.set(row + V.WriteAt, BlockHead.BYTES)
+    kernel.set(row + V.WriteAt, BLOCK_HEAD_BYTES)
     kernel.set(row + V.Blocks, count + 1)
     return true
   }
@@ -550,7 +551,7 @@ export class FileWatches implements FileType, Witness {
     const next = isLast ? 0 : kernel.words[this.wordOf(block) + BlockHead.NEXT]!
     kernel.free(block, 1)
     kernel.set(row + V.First, next)
-    kernel.set(row + V.ReadAt, BlockHead.BYTES)
+    kernel.set(row + V.ReadAt, BLOCK_HEAD_BYTES)
     kernel.set(row + V.Blocks, kernel.words[row + V.Blocks]! - 1)
     if (!isLast) return
     kernel.set(row + V.Last, 0)
@@ -562,7 +563,7 @@ export class FileWatches implements FileType, Witness {
     const row = rowOf(this.kernel.fileWord(file, F.Target))
     let sum = words[row + V.Lost] === 0 ? 0 : EVENT_BYTES
     let from = words[row + V.ReadAt]!
-    for (let block = words[row + V.First]!; block !== 0; from = BlockHead.BYTES) {
+    for (let block = words[row + V.First]!; block !== 0; from = BLOCK_HEAD_BYTES) {
       const isLast = block === words[row + V.Last]
       sum += (isLast ? words[row + V.WriteAt]! : words[this.wordOf(block - 1) + BlockHead.END]!) - from
       block = isLast ? 0 : words[this.wordOf(block - 1) + BlockHead.NEXT]!

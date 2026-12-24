@@ -31,7 +31,6 @@ import {
   MAX_FILES,
   MAX_SOCKETS,
   MAX_TERMINALS,
-  MODULE_BASE,
   MOST_PROCS,
   P,
   PIPE_BASE,
@@ -52,6 +51,7 @@ import {
   fiveCalls,
   type FiveCalls,
 } from "./core.ts"
+import * as features from "../../kernel/core-ts/terminals/kernel/rows.ts"
 import { SystemImage } from "../../kernel/late/system-image.ts"
 
 export const AT_CWD = -2
@@ -358,6 +358,51 @@ interface Table {
   /** Fields that hold a time of day. */
   readonly times?: readonly number[]
 }
+/** Rows of what programs wait for like files. The first word of each is 0 when it is free. */
+const FEATURES = [
+  {
+    name: "eventfd",
+    first: features.EVENT_BASE,
+    words: features.Event.WORDS,
+    count: features.MAX_EVENTS,
+    state: features.Event.State,
+  },
+  {
+    name: "timerfd",
+    first: features.TIMER_BASE,
+    words: features.Timer.WORDS,
+    count: features.MAX_TIMERS,
+    state: features.Timer.State,
+  },
+  {
+    name: "signalfd",
+    first: features.SIGNAL_BASE,
+    words: features.SignalFile.WORDS,
+    count: features.MAX_SIGNAL_FILES,
+    state: features.SignalFile.State,
+  },
+  {
+    name: "epoll",
+    first: features.EPOLL_BASE,
+    words: features.Epoll.WORDS,
+    count: features.MAX_EPOLLS,
+    state: features.Epoll.State,
+  },
+  {
+    name: "watch",
+    first: features.WATCH_BASE,
+    words: features.Watch.WORDS,
+    count: features.MAX_WATCHES,
+    state: features.Watch.Epoll,
+  },
+  {
+    name: "inotify",
+    first: features.INOTIFY_BASE,
+    words: features.Inotify.WORDS,
+    count: features.MAX_INOTIFY,
+    state: features.Inotify.State,
+  },
+] as const
 /** What a new file fills in. The other fields are as they have to be in a free inode already. */
 const IDLE_INODE = [
   I.UID,
@@ -481,7 +526,15 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       idle: upTo(COMMAND_WORDS),
       isFree: hasNoProcess,
     },
-    { name: "modules", of: "kernel", from: MODULE_BASE, rows: 1, words: SOCKET_BASE - MODULE_BASE },
+    ...FEATURES.map(({ name, first, words, count, state }) => ({
+      name,
+      of: "kernel" as const,
+      from: first,
+      rows: count,
+      words,
+      idle: upTo(words),
+      isFree: (table: Int32Array, row: number) => table[row + state] === 0,
+    })),
     {
       name: "socket",
       of: "kernel",
@@ -496,7 +549,14 @@ export function differences(a: Tables, b: Tables, undone = false): string[] {
       of: "kernel",
       from: AFTER_SOCKETS,
       rows: 1,
-      words: PROC_BASE - AFTER_SOCKETS,
+      words: features.INOTIFY_BASE - AFTER_SOCKETS,
+    },
+    {
+      name: "watches on files",
+      of: "kernel",
+      from: features.WATCHING_BASE,
+      rows: 1,
+      words: PROC_BASE - features.WATCHING_BASE,
     },
     {
       name: "store head",

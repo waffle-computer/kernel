@@ -2,6 +2,7 @@
 use crate::calls::{Behind, Caller, begin, is_stored};
 use crate::epoll;
 use crate::files::{Dropped, fd_limit, is_leaving, is_watched};
+use crate::notices;
 use crate::pipes::close_end;
 use crate::signals::{
     comes_first, leave_groups, release, rows_in_use, send, status_of, threads_of, wake_threads,
@@ -99,6 +100,7 @@ pub fn can_drop(_: Quiet, file: Option<FileId>) -> bool {
         | Behind::Event
         | Behind::Timer
         | Behind::Signals
+        | Behind::Watching
         | Behind::Epoll => return true,
         Behind::Store => {}
         Behind::Elsewhere => return false,
@@ -131,6 +133,7 @@ pub fn drop_file(me: Locked, file: FileId) {
         Behind::Timer => me.set(row.timer().get().row().is_used(), false),
         Behind::Signals => me.set(row.signals().get().row().is_used(), false),
         Behind::Epoll => epoll::close(me, row.epoll().get()),
+        Behind::Watching => notices::close(me, row.inotify().get()),
         Behind::Pipe(_) | Behind::Terminal | Behind::Socket => {}
         // The first has gone above, and `can_drop` lets no other come here.
         Behind::Store | Behind::Elsewhere => ground::trap(),
