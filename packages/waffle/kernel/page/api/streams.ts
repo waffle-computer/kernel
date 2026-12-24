@@ -1,7 +1,7 @@
 /** Input and output of a command: pipes between the page's process and the program. */
 import { reportLater } from "../own/callbacks.ts"
 import type { PageProcess } from "../own/process.ts"
-import { nextTurn } from "../own/turns.ts"
+import { nextTurn } from "../../core.ts"
 import type { CommandOptions, CommandOutput } from "../types/commands.ts"
 
 const CLOSED = "closed"
