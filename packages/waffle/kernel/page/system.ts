@@ -8,6 +8,8 @@ import {
   DISK_OWNER,
   G,
   HOME,
+  LANES,
+  NO_BIRTH,
   NONE,
   PAGE_OWNER,
   type KernelLayout,
@@ -23,7 +25,7 @@ import { lifeLock, watchSite } from "../../store/disk/disk-watch.ts"
 import { watchesFor } from "../core-install.ts"
 import { addFeatures } from "../features.ts"
 import { makeBell } from "../lane/layout.ts"
-import { LANES, Runners } from "../lane/runners.ts"
+import { Runners } from "../lane/runners.ts"
 import type { FromLaneWorker, ToLaneWorker } from "../lane/messages.ts"
 import type { KnownMemory } from "../worker/shared-images.ts"
 import { KeptLock, type Locks, whenReleased } from "../../store/disk/web-locks.ts"
@@ -166,8 +168,6 @@ export const mostWorkers = (): number => Math.min(MOST_WORKERS, navigator.hardwa
 /** What a memory of a program with threads may grow to. The released programs ask for that. */
 const MOST_PAGES = 4096
 const GIVEN_UP = "this system was given up"
-/** No start of a Worker, see `W.Birth`. */
-const NO_BIRTH = 0
 
 async function loadPrograms(load: Load, guests: readonly string[]): Promise<ImageData> {
   const { programs } = (await load(fetchJson, "/programs/manifest.json")) as {
@@ -481,7 +481,10 @@ export class System {
   private drop(remote: Remote): void {
     remote.worker.terminate()
     this.forkTool.forget(remote.worker)
-    if (this.remotes.get(remote.number) === remote) this.remotes.delete(remote.number)
+    if (this.remotes.get(remote.number) !== remote) return
+    this.remotes.delete(remote.number)
+    // Programs no longer wait for it.
+    this.kernel.allow(remote.number, NO_BIRTH)
   }
   private send({ worker }: Remote, message: ToWorker): void {
     worker.postMessage(message)

@@ -41,6 +41,7 @@ import {
   KNOWN_BASE,
   KNOWN_WORDS,
   Knows,
+  LANES,
   LEAVING,
   M,
   MAIN_THREAD,
@@ -57,6 +58,7 @@ import {
   MAX_WORKERS,
   MEMORY_BASE,
   MemoryState,
+  NO_BIRTH,
   NONE,
   OWNER_WORDS,
   P,
@@ -101,8 +103,10 @@ function knowledgeFor(kind: Job): Knows {
 }
 /** The word with the bit of `module`, which is the number of a program in the image. */
 const knownAt = (worker: number, module: number, kind: Job): number => KNOWN_BASE + worker * KNOWN_WORDS + knowledgeFor(kind) * PROGRAM_WORDS + (module >>> 5)
-/** A process in the queue goes to a busy Worker after this time. It is longer than the start of a Worker takes. */
+/** A process in the queue goes to a busy Worker after this time when no other Worker is on its way. The page may be too busy to start one. */
 const PATIENCE_MS = 100
+/** So long it waits for one that is. Most browsers need less, but a start can also fail without a word. */
+const START_PATIENCE_MS = 1000
 const lowest = (mask: number) => 31 - Math.clz32(mask & -mask)
 const rowOf = (slot: number) => PROC_BASE + slot * P.WORDS
 
@@ -1065,8 +1069,22 @@ export class Kernel {
    */
   get mayShare(): boolean {
     const slot = this.queuedJob()
-    if (slot === NONE || (this.room > 0 && this.queueTime(slot) <= PATIENCE_MS)) return false
+    if (slot === NONE || this.mayStillStart(this.queueTime(slot))) return false
     return this.leastActive((worker) => this.canStart(rowOf(slot), worker)) >= this.active(this.worker)
+  }
+  /** Whether a new Worker is likely to take a process that has `waited` in the queue for so long. */
+  private mayStillStart(waited: number): boolean {
+    if (this.room === 0) return false
+    if (waited <= PATIENCE_MS) return true
+    // Each takes one. Those that are too many share the Workers that there are.
+    return waited <= START_PATIENCE_MS && this.queued <= this.startingWorkers
+  }
+  /** How many Workers the page has begun to start that take no processes yet. */
+  private get startingWorkers(): number {
+    let starting = 0
+    for (let row = WORKER_BASE; row < WORKER_BASE + LANES * W.WORDS; row += W.WORDS)
+      if (this.words[row + W.State] === WorkerState.Off && this.words[row + W.Birth] !== NO_BIRTH) starting++
+    return starting
   }
   /** Whether a process that leaves this busy Worker could have a better place. Without the lock, so only a hint. */
   isWorthLeaving(module: number, kind: Job): boolean {
@@ -1172,7 +1190,7 @@ export class Kernel {
     // A Worker that was told to stop is `Dead`, and stays it.
     Atomics.compareExchange(this.words, row + W.State, from, idle ? WorkerState.Idle : WorkerState.Busy)
   }
-  /** The page: only this start of the Worker may touch the tables from now on. 0 is no start at all. */
+  /** The page: only this start of the Worker may touch the tables from now on, or none with `NO_BIRTH`. */
   allow(worker: number, birth: number): void {
     Atomics.store(this.words, WORKER_BASE + worker * W.WORDS + W.Birth, birth)
   }
