@@ -17,7 +17,8 @@ row! {
         kind: Word<FileKind> = KIND;
         refs: Word<u32> = REFS;
         flags: Word<FileFlags> = FLAGS;
-        /// What it is open on: a handle of the store, a pipe, a timer or a FIFO.
+        /// What it is open on. The kind says which of these it is.
+        target: Word<i32> = TARGET;
         handle: Word<OrZero<HandleId>> = TARGET;
         pipe: Word<PipeId> = TARGET;
         timer: Word<TimerId> = TARGET;

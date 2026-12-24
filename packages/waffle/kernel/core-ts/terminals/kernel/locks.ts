@@ -1,6 +1,6 @@
 /** Advisory locks on files, as on Linux: `flock` for an open file, and ranges of bytes for a process or an open file. */
 import type { DescriptorLocks, Kernel } from "../../combined/kernel/kernel.ts"
-import { F, G, LIST_WORDS, MOST_PROCS, P, PROC_BASE } from "../../combined/kernel/layout.ts"
+import { F, FileKind, G, LIST_WORDS, MOST_PROCS, P, PROC_BASE } from "../../combined/kernel/layout.ts"
 import { claim } from "./events.ts"
 import { Lock as L, LOCK_BASE, LOCK_LISTS, LOCK_WAIT_BASE, LockWait as Q, MAX_LOCKS } from "./rows.ts"
 
@@ -24,6 +24,7 @@ export enum LockErrno {
 /** The last byte of a range without an end. */
 export const NO_END = Number.MAX_SAFE_INTEGER
 const HIGH = 2 ** 32
+const KIND_SHIFT = 24
 /** A change makes at most two rows: the lock itself, and the rest of one that it cuts in two. */
 const MOST_NEW = 2
 
@@ -89,11 +90,18 @@ export class Locks implements DescriptorLocks {
   /** A process loses its ranges on a file with the first descriptor of it that it closes. */
   descriptorClosed(slot: number, file: number, inode: number): void {
     const pid = this.kernel.words[PROC_BASE + slot * P.WORDS + P.Pid]!
-    if (this.dropAll((row) => this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === inode)) this.wake(inode)
+    const place = this.placeOf(file, inode)
+    if (this.dropAll((row) => this.isRow(row, LockKind.PROCESS, pid) && this.kernel.words[row + L.Inode] === place)) this.wake(place)
   }
   /** The last descriptor of an open file is gone. */
   closed(file: number, inode: number): void {
-    if (this.dropAll((row) => this.isRow(row, LockKind.FLOCK, file) || this.isRow(row, LockKind.FILE, file))) this.wake(inode)
+    if (this.dropAll((row) => this.isRow(row, LockKind.FLOCK, file) || this.isRow(row, LockKind.FILE, file))) this.wake(this.placeOf(file, inode))
+  }
+  /** Rust also locks what isn't in the store, such as a pipe, and gives it this number below 0: `LockPlace` in `ground/src/tables/locks.rs`. */
+  private placeOf(file: number, inode: number): number {
+    if (inode !== 0) return inode
+    const kind: FileKind = this.kernel.fileWord(file, F.Kind)
+    return ~(((kind === FileKind.PipeWrite ? FileKind.PipeRead : kind) << KIND_SHIFT) | this.kernel.fileWord(file, F.Target))
   }
 
   private ownerOf(slot: number, file: number, kind: LockKind): number {
@@ -226,4 +234,4 @@ export class Locks implements DescriptorLocks {
   }
 }
 const waitOf = (slot: number): number => LOCK_WAIT_BASE + slot * Q.WORDS
-const listOf = (inode: number): number => LOCK_WAIT_BASE + MOST_PROCS * Q.WORDS + (inode % LOCK_LISTS) * LIST_WORDS
+const listOf = (inode: number): number => LOCK_WAIT_BASE + MOST_PROCS * Q.WORDS + ((inode >>> 0) % LOCK_LISTS) * LIST_WORDS

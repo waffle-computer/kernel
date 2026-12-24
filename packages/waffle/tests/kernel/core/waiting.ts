@@ -40,6 +40,8 @@ const ONLY_IN_RUST: ReadonlySet<string> = new Set([
   "every call that Rust has asks for handlers when it is over",
   // In TypeScript the thread keeps the file for the time of the call, and sleeps on.
   "another thread closes the descriptor of an open that waits",
+  // What Linux does, and the TypeScript core never did.
+  "pipes, FIFOs and whatever else is open can be locked",
 ])
 /** With calls left before the next look at the clock Rust makes a call, and with none the import that was there before does. */
 const BUDGETS = [1000, 0] as const
@@ -764,12 +766,10 @@ const cases: Readonly<Record<string, Case>> = {
     for (const command of [-1, 6, 9])
       f.equal(`command ${command}`, program.lock(0, command, WRITE), Errno.INVAL)
     f.equal("a descriptor that isn't open", program.lock(9, 6, WRITE), Errno.BADF)
-    f.equal("a pipe", program.pipe(), 0)
-    f.equal("its lock", program.lock(1, Command.SET, READ), Errno.INVAL)
     f.equal("open to read", program.open(LOCKED, Rights.READ), 0)
-    f.equal("a lock to write there", program.lock(3, Command.SET, WRITE), Errno.BADF)
-    f.equal("asking there", program.lock(3, Command.GET, WRITE), 0)
-    f.equal("a lock to read there", program.lock(3, Command.SET, READ), 0)
+    f.equal("a lock to write there", program.lock(1, Command.SET, WRITE), Errno.BADF)
+    f.equal("asking there", program.lock(1, Command.GET, WRITE), 0)
+    f.equal("a lock to read there", program.lock(1, Command.SET, READ), 0)
     f.equal(
       "no room for the answer",
       program.lock(0, Command.GET, WRITE, 0, 0, 0, 0x7fffffff),
@@ -815,6 +815,42 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("the third would close the circle", last, LockErrno.DEADLK)
     f.isWhole(h)
     isInRust(f, h, "fd_lock")
+  },
+  "pipes, FIFOs and whatever else is open can be locked"(f) {
+    const h = new Hand(false)
+    makeFifo(h.world)
+    const [program, other] = [new Program(h), new Program(h)]
+    const [alone, shared] = [Flock.EXCLUSIVE | Flock.NONBLOCK, Flock.SHARED | Flock.NONBLOCK]
+    f.equal("a pipe", program.pipe(), 0)
+    f.equal("a FIFO", program.open(FIFO, Rights.BOTH), 0)
+    other.by = childOf(h, h.task, WORKER)
+    f.equal("the FIFO again", other.open(FIFO, Rights.BOTH), 0)
+    f.equal("lock the FIFO", program.flock(2, alone), 0)
+    f.equal("it is the same FIFO", other.flock(3, shared), LockErrno.AGAIN)
+    f.equal("lock one end of the pipe", program.flock(0, alone), 0)
+    f.equal("the other end is the same pipe", other.flock(1, shared), LockErrno.AGAIN)
+
+    f.equal("bytes, where one can't write", program.lock(0, Command.SET, WRITE), Errno.BADF)
+    f.equal("bytes", program.lock(1, Command.SET, WRITE), 0)
+    f.equal("of the other process", other.lock(0, Command.SET, READ), LockErrno.AGAIN)
+    const back = other.lock(0, Command.SET, READ, 0, -1, Whence.END)
+    f.equal("a pipe ends where it begins", back, Errno.INVAL)
+    onFirstWait(other, () => f.equal("close one end", program.close(1), 0))
+    f.equal("a wait for the bytes", other.lock(0, Command.SET_WAIT, READ), 0)
+
+    f.equal("the other process's copy", other.close(0), 0)
+    onFirstWait(other, () => f.equal("the last of that end", program.close(0), 0))
+    f.equal("a wait for the pipe", other.flock(1, Flock.EXCLUSIVE), 0)
+    f.equal("close the pipe", other.close(1), 0)
+    isInRust(f, h, "fd_flock")
+    isInRust(f, h, "fd_lock")
+
+    // TypeScript closes this one, and gives up the lock.
+    const epoll = new Watching(h).create()
+    f.equal("lock an epoll", program.flock(epoll, alone), 0)
+    f.equal("close it", program.close(epoll), 0)
+    f.equal("only the FIFO's lock is left", h.world.words[G.Locks], 1)
+    f.isWhole(h)
   },
   "a handler runs while a call waits for bytes"(f) {
     const h = new Hand(false)

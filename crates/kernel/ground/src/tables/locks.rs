@@ -1,7 +1,7 @@
 //! Locks on files, and who waits for one.
 use super::files::WaitList;
 use super::processes::Pid;
-use crate::abi::layout::{LockKind, LockMode, feature, kernel, lock, lock_wait};
+use crate::abi::layout::{FileKind, LockKind, LockMode, feature, kernel, lock, lock_wait};
 use crate::abi::{Numbered, stored_as};
 use crate::ids::{FileId, InodeId, LockId, Slot};
 use crate::rows::{row, row_at};
@@ -15,7 +15,7 @@ row! {
         /// Nothing in a free row.
         kind: Word<OrZero<LockKind>> = KIND;
         owner: Word<LockOwner> = OWNER;
-        inode: Word<OrZero<InodeId>> = INODE;
+        place: Word<OrZero<LockPlace>> = INODE;
         mode: Word<LockMode> = MODE;
         /// The first and the last byte.
         start: Word<i64> = START;
@@ -43,6 +43,42 @@ impl Named for Pid {
     #[inline(always)]
     fn from_word(word: i32) -> Option<Pid> {
         if word == 0 { None } else { Some(Pid(word)) }
+    }
+    #[inline(always)]
+    fn word(self) -> i32 {
+        self.0
+    }
+}
+/// The file that a lock is on: a number that is the same for everybody who has that file open.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct LockPlace(i32);
+impl LockPlace {
+    #[inline(always)]
+    pub fn of_store(inode: InodeId) -> LockPlace {
+        LockPlace(inode.word())
+    }
+    /// What isn't in the store, such as a pipe. `target` tells those of a kind apart. Both ends of a pipe are one file.
+    #[inline(always)]
+    pub fn elsewhere(kind: FileKind, target: i32) -> LockPlace {
+        const KIND: u32 = 24;
+        const { assert!(kernel::MOST_PIPES < 1 << KIND && feature::MAX_SOCKETS < 1 << KIND) };
+        let kind = match kind {
+            FileKind::PipeWrite => FileKind::PipeRead,
+            other => other,
+        };
+        // Below 0, where no file of the store is.
+        LockPlace(!(kind.number() << KIND | target))
+    }
+}
+impl Named for LockPlace {
+    #[inline(always)]
+    fn from_word(word: i32) -> Option<LockPlace> {
+        if word == 0 {
+            None
+        } else {
+            Some(LockPlace(word))
+        }
     }
     #[inline(always)]
     fn word(self) -> i32 {
@@ -91,9 +127,9 @@ impl Slot {
 }
 /// Who waits for a lock on this file, or on one of some others.
 #[inline(always)]
-pub fn waiters_of(inode: InodeId) -> &'static WaitList {
+pub fn waiters_of(place: LockPlace) -> &'static WaitList {
     const LISTS: u32 =
         feature::LOCK_WAIT_BASE as u32 * WORD + kernel::MOST_PROCS as u32 * lock_wait::WORDS;
     // SAFETY: every memory has `LOCK_LISTS` lists behind the last of those rows.
-    unsafe { row_at(LISTS, inode.number() % feature::LOCK_LISTS as u32) }
+    unsafe { row_at(LISTS, place.0 as u32 % feature::LOCK_LISTS as u32) }
 }

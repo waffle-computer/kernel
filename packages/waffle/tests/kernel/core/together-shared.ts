@@ -1,5 +1,6 @@
 /** Random programs that share FIFOs, and files with locks on them, for `together.ts`. */
 import { FdFlag, Whence } from "../../../kernel/abi/wire.ts"
+import { F, isStored } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { FileType } from "../../../kernel/core-ts/files/src/store.ts"
 import { LockMode, NO_END } from "../../../kernel/core-ts/terminals/kernel/locks.ts"
 import { FOLLOW } from "../core.ts"
@@ -60,6 +61,13 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
     },
   })
   const fd = dice.rarely(20) ? dice.of([-1, 64, 1000]) : dice.below(6)
+  /** Rust also locks what isn't in the store, as Linux does. */
+  const canLock = (): boolean => {
+    const { task, worker } = side.runners.get(slot)!
+    const { kernel } = worker
+    const file = kernel.file(kernel.homeOf(task.slot), fd)
+    return file < 0 || isStored(kernel.fileWord(file, F.Kind))
+  }
   switch (dice.below(20)) {
     case 0:
     case 1:
@@ -90,6 +98,7 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
     case 6:
     case 7:
     case 8: {
+      if (!canLock()) return call("close", fd)
       const operation = dice.rarely(20) ? dice.of(WRONG_OPERATIONS) : dice.of(OPERATIONS)
       return call("flock", fd, operation | (dice.rarely(2) ? Flock.NONBLOCK : 0))
     }
@@ -97,6 +106,7 @@ function choose(dice: Dice, side: Side, slot: number, index: number): Step {
     case 10:
     case 11:
     case 12: {
+      if (!canLock()) return call("close", fd)
       const isWrong = dice.rarely(30)
       return call(
         "lock",

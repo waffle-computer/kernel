@@ -11,15 +11,15 @@ use crate::calls::{Caller, begin, is_stored};
 use crate::held::{Step, opened};
 use crate::signals::rows_in_use;
 use crate::waits::{wait_in, wake_waiters};
-use abi::layout::{Errno, LockKind, LockMode, ProcessState, Whence};
+use abi::layout::{Errno, FileKind, LockKind, LockMode, ProcessState, Whence};
 use abi::locks::LockAsk;
 use abi::{Numbered, Refusal, Reply, Stop};
 use ground::Cut;
-use ground::ids::{FileId, InodeId, LockId, Slot};
+use ground::ids::{FileId, LockId, Slot};
 use ground::lock::{self, Locked, Quiet};
-use ground::tables::files::{Descriptor, mask_words};
+use ground::tables::files::{Descriptor, File, mask_words};
 use ground::tables::global;
-use ground::tables::locks::{Lock, LockOwner, waiters_of};
+use ground::tables::locks::{Lock, LockOwner, LockPlace, waiters_of};
 use ground::tables::processes::Pid;
 
 /// The last byte of a range without an end. JavaScript counts as far.
@@ -43,7 +43,7 @@ struct Asked {
 struct Wanted {
     kind: LockKind,
     owner: LockOwner,
-    inode: InodeId,
+    place: LockPlace,
     mode: LockMode,
     start: i64,
     end: i64,
@@ -60,18 +60,8 @@ impl Asked {
             return Err(Errno::EINVAL);
         }
         let row = file.row();
-        if !is_stored(row.kind().get()) {
-            return Err(Errno::EINVAL);
-        }
-        let handle = row.handle().get().ok_or(Errno::EBADF)?.row();
-        let inode = handle.inode().get().ok_or(Errno::EBADF)?;
-        let base = match whence {
-            Whence::Set => 0.0,
-            Whence::Cur => handle.position().get(),
-            Whence::End if inode.is_computed() => 0.0,
-            Whence::End => inode.row().size().get(),
-        };
-        let (start, end) = self.range(base as i64)?;
+        let place = place_of(row).ok_or(Errno::EBADF)?;
+        let (start, end) = self.range(base_of(row, whence))?;
         let mode = self.mode.ok_or(Errno::EINVAL)?;
         let owner = match kind {
             LockKind::Process => me.process.pid().get().into(),
@@ -90,7 +80,7 @@ impl Asked {
         let wanted = Wanted {
             kind,
             owner,
-            inode,
+            place,
             mode,
             start,
             end,
@@ -116,6 +106,23 @@ impl Asked {
         }
         Ok((start, end))
     }
+}
+/// Where a range begins that is told from there. Only a file of the store has a position and a size.
+#[inline(always)]
+fn base_of(row: &File, whence: Whence) -> i64 {
+    let handle = row.handle().get();
+    let Some(handle) = handle.filter(|_| is_stored(row.kind().get())) else {
+        return 0;
+    };
+    let inode = handle.row().inode().get();
+    let base = match whence {
+        Whence::Set => 0.0,
+        Whence::Cur => handle.row().position().get(),
+        Whence::End => inode
+            .filter(|inode| !inode.is_computed())
+            .map_or(0.0, |inode| inode.row().size().get()),
+    };
+    base as i64
 }
 impl Wanted {
     #[inline(always)]
@@ -150,11 +157,17 @@ pub extern "C" fn lock(
     lock::with(&mut outside, me.worker, |locked| {
         let file = file_of(me, fd, Step(how))?;
         let (ask, wanted) = asked.on(me, file)?;
-        match ask {
-            LockAsk::Get => Ok(Ok(tell_conflict(locked.quiet(), me, wanted))),
-            LockAsk::Set => change(locked, me, file, wanted, false),
-            LockAsk::SetWait => change(locked, me, file, wanted, true),
+        if ask == LockAsk::Get {
+            return Ok(Ok(tell_conflict(locked.quiet(), me, wanted)));
         }
+        if let Some(holder) = begin_change(locked, me, wanted) {
+            return if ask == LockAsk::SetWait {
+                wait_for(locked, me, file, wanted, holder)
+            } else {
+                Ok(Err(Errno::EAGAIN))
+            };
+        }
+        Ok(put(locked, wanted).map(|()| 0))
     })
     .and_then(|changed| changed.map_err(Stop::from))
     .into()
@@ -162,7 +175,7 @@ pub extern "C" fn lock(
 /// As `opened`, but this has nothing that TypeScript must do for a descriptor that is not open.
 #[inline(always)]
 fn file_of(me: Caller, fd: i32, step: Step) -> Result<FileId, Refusal> {
-    if me.thread.uses().is(None) && me.descriptor(fd).map(Descriptor::file).is_none() {
+    if me.thread.uses().is(None) && me.descriptor(fd).is_none() {
         return Err(Errno::EBADF.into());
     }
     opened(me, fd, step)
@@ -192,31 +205,28 @@ fn tell_conflict(quiet: Quiet, me: Caller, wanted: Wanted) -> u32 {
     1
 }
 
-/// Takes, changes or gives up a lock. An errno inside comes with changes that stay: as on Linux, `flock` gives up the old lock
-/// before it asks for the new one, so that two who both want more can't wait for each other.
+/// Gives up what the caller loses in any case, and answers with the lock that is in the way. As on Linux, `flock` gives up the old
+/// lock before it asks for the new one, so that two who both want more can't wait for each other. That stays, also when the call
+/// fails then.
 #[inline(always)]
-fn change(
-    me: Locked,
-    caller: Caller,
-    file: FileId,
-    wanted: Wanted,
-    waits: bool,
-) -> Result<Result<u32, Errno>, Stop> {
+fn begin_change(me: Locked, caller: Caller, wanted: Wanted) -> Option<LockId> {
     stop_waiting(me, caller.slot);
     if wanted.kind == LockKind::Flock {
         give_up_other(me, wanted);
     }
-    let holder = if wanted.mode == LockMode::None {
-        None
-    } else {
-        conflict(me.quiet(), wanted)
-    };
-    let Some(holder) = holder else {
-        return Ok(put(me, wanted).map(|()| 0));
-    };
-    if !waits {
-        return Ok(Err(Errno::EAGAIN));
+    if wanted.mode == LockMode::None {
+        return None;
     }
+    conflict(me.quiet(), wanted)
+}
+#[inline(always)]
+fn wait_for(
+    me: Locked,
+    caller: Caller,
+    file: FileId,
+    wanted: Wanted,
+    holder: LockId,
+) -> Result<Result<u32, Errno>, Stop> {
     let holder = holder.row();
     if wanted.kind == LockKind::Process && holder.kind().is(Some(LockKind::Process)) {
         let (own, blocker) = (wanted.owner.pid(), holder.owner().get().pid());
@@ -227,7 +237,7 @@ fn change(
         me.set(wait.pid(), Some(own));
         me.set(wait.blocker(), blocker);
     }
-    let seen = wait_in(me, caller, file, waiters_of(wanted.inode));
+    let seen = wait_in(me, caller, file, waiters_of(wanted.place));
     Err(Stop::NotYet(seen))
 }
 
@@ -241,14 +251,14 @@ fn all(_: Quiet) -> impl Iterator<Item = LockId> {
         .take(global::locks().get() as usize)
 }
 #[inline(always)]
-fn all_on(quiet: Quiet, inode: InodeId) -> impl Iterator<Item = LockId> {
-    all(quiet).filter(move |lock| lock.row().inode().is(Some(inode)))
+fn all_on(quiet: Quiet, place: LockPlace) -> impl Iterator<Item = LockId> {
+    all(quiet).filter(move |lock| lock.row().place().is(Some(place)))
 }
 /// The first lock of somebody else that is in the way. `flock` knows only its own kind, and the other two know each other.
 #[inline(always)]
 fn conflict(quiet: Quiet, wanted: Wanted) -> Option<LockId> {
     let is_flock = wanted.kind == LockKind::Flock;
-    all_on(quiet, wanted.inode).find(|lock| {
+    all_on(quiet, wanted.place).find(|lock| {
         let row = lock.row();
         let knows = row.kind().is(Some(LockKind::Flock)) == is_flock;
         let excludes = wanted.mode == LockMode::Write || row.mode().is(LockMode::Write);
@@ -260,7 +270,7 @@ fn conflict(quiet: Quiet, wanted: Wanted) -> Option<LockId> {
 #[inline(always)]
 fn put(me: Locked, wanted: Wanted) -> Result<(), Errno> {
     // One of another mode that goes on at both sides. Nothing else of this owner touches the range then.
-    let cut = all_on(me.quiet(), wanted.inode).find(|lock| {
+    let cut = all_on(me.quiet(), wanted.place).find(|lock| {
         let row = lock.row();
         let goes_on = row.start().get() < wanted.start && row.end().get() > wanted.end;
         goes_on && !row.mode().is(wanted.mode) && wanted.has_owner_of(row)
@@ -285,7 +295,7 @@ fn put(me: Locked, wanted: Wanted) -> Result<(), Errno> {
         add(me, wanted);
     }
     if is_less {
-        wake(me, wanted.inode);
+        wake(me, wanted.place);
     }
     Ok(())
 }
@@ -308,7 +318,7 @@ fn cut_in_two(me: Locked, row: &Lock, wanted: Wanted) {
 #[inline(always)]
 fn make_room(me: Locked, mut wanted: Wanted) -> (Wanted, bool) {
     let mut is_less = false;
-    for lock in all_on(me.quiet(), wanted.inode) {
+    for lock in all_on(me.quiet(), wanted.place) {
         let row = lock.row();
         if !wanted.has_owner_of(row) {
             continue;
@@ -349,7 +359,7 @@ fn add(me: Locked, new: Wanted) {
     let mut notes = me.notes();
     let kind = notes.note(row.kind());
     let owner = notes.note(row.owner());
-    let inode = notes.note(row.inode());
+    let place = notes.note(row.place());
     let mode = notes.note(row.mode());
     let start = notes.note(row.start());
     let end = notes.note(row.end());
@@ -357,7 +367,7 @@ fn add(me: Locked, new: Wanted) {
     let marked = notes.mark();
     marked.put(kind, Some(new.kind));
     marked.put(owner, new.owner);
-    marked.put(inode, Some(new.inode));
+    marked.put(place, Some(new.place));
     marked.put(mode, new.mode);
     marked.put(start, new.start);
     marked.put(end, new.end);
@@ -373,31 +383,35 @@ fn free(me: Locked, lock: LockId) {
 
 /// All locks on this file that `is_meant` says. Others may get in then.
 #[inline(always)]
-fn give_up(me: Locked, inode: InodeId, is_meant: impl Fn(&Lock) -> bool) {
+fn give_up(me: Locked, place: LockPlace, is_meant: impl Fn(&Lock) -> bool) {
     let before = global::locks().get();
-    for lock in all_on(me.quiet(), inode) {
+    for lock in all_on(me.quiet(), place) {
         if is_meant(lock.row()) {
             free(me, lock);
         }
     }
     if !global::locks().is(before) {
-        wake(me, inode);
+        wake(me, place);
     }
 }
 #[inline(always)]
 fn give_up_other(me: Locked, wanted: Wanted) {
-    give_up(me, wanted.inode, |row| {
+    give_up(me, wanted.place, |row| {
         wanted.has_owner_of(row) && !row.mode().is(wanted.mode)
     });
 }
-/// The file of an open file that can have locks.
+/// Which file an open file is on. Everything can have locks.
 #[inline(always)]
-fn inode_of(file: FileId) -> Option<InodeId> {
-    let row = file.row();
-    if !is_stored(row.kind().get()) {
-        return None;
-    }
-    row.handle().get()?.row().inode().get()
+fn place_of(row: &File) -> Option<LockPlace> {
+    let kind = row.kind().get();
+    let handle = if is_stored(kind) {
+        row.handle().get()
+    } else if kind == FileKind::Fifo {
+        row.name().get()
+    } else {
+        return Some(LockPlace::elsewhere(kind, row.target().get()));
+    };
+    handle?.row().inode().get().map(LockPlace::of_store)
 }
 /// A process has closed a descriptor. It loses its ranges on that file, whatever other descriptors it has for it.
 #[inline(always)]
@@ -408,11 +422,11 @@ pub fn descriptor_closed(me: Locked, pid: Pid, file: FileId) {
 }
 #[inline(never)]
 fn give_up_ranges(me: Locked, pid: Pid, file: FileId) {
-    let Some(inode) = inode_of(file) else {
+    let Some(place) = place_of(file.row()) else {
         return;
     };
     let owner = LockOwner::from(pid);
-    give_up(me, inode, |row| {
+    give_up(me, place, |row| {
         row.kind().is(Some(LockKind::Process)) && row.owner().is(owner)
     });
 }
@@ -425,7 +439,7 @@ pub fn reference_dropped(me: Locked, file: FileId) {
 }
 #[inline(never)]
 fn give_up_kept(me: Locked, file: FileId) {
-    let Some(inode) = inode_of(file) else {
+    let Some(place) = place_of(file.row()) else {
         return;
     };
     // Processes that are over may still have it, whose Worker isn't gone yet. Its locks don't wait for that.
@@ -433,7 +447,7 @@ fn give_up_kept(me: Locked, file: FileId) {
         return;
     }
     let owner = LockOwner::from(file);
-    give_up(me, inode, |row| {
+    give_up(me, place, |row| {
         !row.kind().is(Some(LockKind::Process)) && row.owner().is(owner)
     });
 }
@@ -471,8 +485,8 @@ pub fn stop_waiting(me: Locked, slot: Slot) {
 }
 /// Everybody who waits for this file asks again, so until then nobody of them waits for anyone.
 #[inline(never)]
-fn wake(me: Locked, inode: InodeId) {
-    let list = waiters_of(inode);
+fn wake(me: Locked, place: LockPlace) {
+    let list = waiters_of(place);
     for part in 0..mask_words() {
         let mut waiting = list.waiting.at(part).get();
         while waiting != 0 {
