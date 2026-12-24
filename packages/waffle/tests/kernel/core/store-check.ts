@@ -165,12 +165,9 @@ export async function checkStores(core: string | undefined): Promise<void> {
   }
 }
 /** The same for one of several parts in this process. What stores and may not is wrong in that part. */
-export async function withStoresChecked(
-  core: string,
-  part: () => Promise<PartResult>,
-): Promise<PartResult> {
+export async function withStoresChecked(part: () => Promise<PartResult>): Promise<PartResult> {
   strayStores.clear()
-  await checkStores(core)
+  await checkStores(Core.CHECKED)
   try {
     const { text, bad } = await part()
     return { text, bad: bad.concat(Array.from(strayStores)) }

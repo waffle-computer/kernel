@@ -1,16 +1,17 @@
 /** What the calls on the kernel's tables must do, and whole tables wherever a Worker ends in the middle of one. */
 import { coreFile } from "../core/files.ts"
 import { withStoresChecked } from "../core/store-check.ts"
-import { ALL_PARTS, type Part, tryPart } from "../hosts/contract.ts"
+import { ALL_PARTS, type Part, seesAllStores, tryPart } from "../hosts/contract.ts"
 import { buildCorePage, openCorePage } from "../runner/core-page.ts"
 import { Engine, When } from "../runner/names.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
 
-/** Here each store of the build for tests is looked at too. */
 const tryHere = (part: Part): ReturnType<typeof tryPart> =>
-  withStoresChecked(part.core, () => tryPart(part, coreFile))
+  seesAllStores(part)
+    ? withStoresChecked(() => tryPart(part, coreFile))
+    : tryPart(part, coreFile)
 
 async function contract(run: TestRun): Promise<void> {
   const chosen = run.choose(shareOf(run, ALL_PARTS))
