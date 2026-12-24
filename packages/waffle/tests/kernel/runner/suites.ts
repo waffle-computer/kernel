@@ -3,6 +3,7 @@ import abuse from "../suites/abuse.ts"
 import cPrograms from "../suites/c-programs.ts"
 import compare from "../suites/compare.ts"
 import contract from "../suites/contract.ts"
+import costs from "../suites/costs.ts"
 import crash from "../suites/crash.ts"
 import faults from "../suites/faults.ts"
 import forks from "../suites/forks.ts"
@@ -40,6 +41,7 @@ export const SUITES: Readonly<Record<string, Suite>> = {
   forks,
   contract,
   compare,
+  costs,
   speed,
   "runner-check": runnerCheck,
 }
