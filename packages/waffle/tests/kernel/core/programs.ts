@@ -70,20 +70,23 @@ const placementOf = ({ calls }: World): Placement<Task> =>
   parkPlacement(calls as Calls<Task>, () => {
     throw new Waits("nothing has to wait here")
   })
+const newProgramMemory = (): WebAssembly.Memory =>
+  new WebAssembly.Memory({ initial: GUEST_PAGES, maximum: GUEST_PAGES })
+/** Worlds that can stop at each step make one call and end, so they share this. To make a memory takes longer than the call. */
+const forOneCall = newProgramMemory()
 const places = new WeakMap<World, Place>()
 function placeOf(world: World): Place {
   const known = places.get(world)
   if (known) return known
+  const memory = world.kernel.chaos ? forOneCall : newProgramMemory()
   const place = makePlace(
-    {
-      wanted: WANTED.map(([module, name]) => ({ module, name })),
-      outside: { initial: GUEST_PAGES, maximum: GUEST_PAGES },
-    },
+    { wanted: WANTED.map(([module, name]) => ({ module, name })) },
     world.calls,
     placementOf(world),
     world.kernel.core as RustCore | undefined,
+    memory,
   )
-  place.guest.bind(place.memory!)
+  place.guest.bind(memory)
   places.set(world, place)
   return place
 }
