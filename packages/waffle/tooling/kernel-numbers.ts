@@ -61,6 +61,7 @@ import { Cc, Ioctl, TermiosWord } from "../kernel/core-ts/terminals/kernel/termi
 import { Master, Y as TerminalMore } from "../kernel/core-ts/terminals/kernel/tty.ts"
 import { InotifyState } from "../kernel/core-ts/terminals/kernel/watches.ts"
 import * as wire from "../kernel/abi/wire.ts"
+import { LANES } from "../kernel/lane/runners.ts"
 
 /** The type that the constants have in Rust. */
 export enum RustType {
@@ -80,15 +81,20 @@ export interface Numbers {
   readonly values: Readonly<Record<string, unknown>>
   /** They keep the names that C has for them, such as `ENOENT`. */
   readonly hasNamesOfC?: boolean
+  /** Only for the words of a row. Any other two names for one word stop the build. */
+  readonly shared?: readonly SharedWord[]
 }
+/** The names of one word that means something else in another kind of row, or at another time. */
+type SharedWord = readonly [string, string, ...string[]]
 const WORD_BYTES = 4
 
 /** The words of a row. In Rust they are bytes from where the row begins, so that no address is ever multiplied there. */
-const fields = (name: string, words: object): Numbers => ({
+const fields = (name: string, words: object, shared: readonly SharedWord[] = []): Numbers => ({
   name,
   type: RustType.U32,
   scale: WORD_BYTES,
   values: { ...words },
+  shared,
 })
 /** Everything else: states, flags, errnos, counts and numbers of words. */
 const values = (name: string, all: object): Numbers => ({
@@ -172,11 +178,17 @@ const processes: readonly Numbers[] = [
   values("ready", Ready),
   values("signal", kernel.Signal),
   values("kept_rows", kernel.Kept),
-  values("kernel", { ...constantsOf(kernel), INIT_PID, MODULE_TAG }),
+  values("kernel", { ...constantsOf(kernel), INIT_PID, LANES, MODULE_TAG }),
 ]
 const files: readonly Numbers[] = [
   fields("head", store.Head),
-  fields("inode", store.InodeField),
+  fields("inode", store.InodeField, [
+    ["FIRST", "CONTENTS"],
+    ["PARENT", "AUX"],
+    ["COUNT", "NAMED"],
+    ["FLOCK", "NEXT_DYING"],
+    ["DIRECT", "ABSENT"],
+  ]),
   fields("dentry", store.DentryField),
   fields("overflow", store.OverflowField),
   fields("handle", store.HandleField),
@@ -205,7 +217,8 @@ const files: readonly Numbers[] = [
 const features: readonly Numbers[] = [
   // One row, in two files: what a page sees of it, and the rest.
   fields("terminal", { ...kernel.T, ...TerminalMore }),
-  fields("terminal_line", Line),
+  // The first is how many words there are before the second.
+  fields("terminal_line", Line, [["STATE_WORDS", "RawHead"]]),
   fields("termios", TermiosWord),
   values("control_character", Cc),
   unsigned("ioctl", Ioctl),
@@ -225,6 +238,7 @@ const features: readonly Numbers[] = [
   fields("inotify", rows.Inotify),
   fields("file_watch", rows.FileWatch),
   fields("watching", rows.Watching),
+  fields("app", rows.App),
   states("SocketState", SocketState),
   states("SocketType", SocketType),
   values("shut", Shut),

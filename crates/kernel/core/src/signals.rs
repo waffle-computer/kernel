@@ -270,7 +270,7 @@ fn tell_parent(me: Locked, row: &Process, news: ChildNews, signal: Signal) {
 pub fn status_of(news: ChildNews, signal: Signal) -> Status {
     match news {
         ChildNews::Stopped => Status::stopped_by(signal),
-        ChildNews::Continued | ChildNews::None => Status::CONTINUED,
+        ChildNews::Continued | ChildNews::Stopping | ChildNews::None => Status::CONTINUED,
     }
 }
 

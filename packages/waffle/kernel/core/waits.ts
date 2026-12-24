@@ -6,8 +6,6 @@ import type { CombinedCalls } from "../core-ts/combined/calls.ts"
 import { P } from "../core-ts/combined/kernel/layout.ts"
 import type { Task } from "../core-ts/combined/task.ts"
 
-const nothing = (): void => {}
-
 /** Imports of the module beside a program, see `host` in `crates/kernel/bridge/src/host.rs`. */
 export type Waits = Readonly<
   Record<
@@ -68,7 +66,7 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
     }),
     now: (() => performance.now()) as WebAssembly.ImportValue,
     origin: (() => performance.timeOrigin) as WebAssembly.ImportValue,
-    wait_for_lock: (() => calls.kernel.update(nothing)) as WebAssembly.ImportValue,
+    wait_for_lock: (() => calls.kernel.awaitLock()) as WebAssembly.ImportValue,
     let_go: letGo as WebAssembly.ImportValue,
     broken_pipe: placement.blocking(seat, {
       arity: 0,

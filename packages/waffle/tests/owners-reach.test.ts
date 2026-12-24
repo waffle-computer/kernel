@@ -577,8 +577,17 @@ async function waitUntil<T>(
   return { kind: WaitOutcome.timeout, elapsedMs: Date.now() - startedAt }
 }
 
+/**
+ * Knip is held until a signal ends it. It needs about a second, and the tests beside this one keep
+ * this process busy for longer, so otherwise it could come and go before anybody has looked.
+ */
 function spawnUnownedKnipCli(scratchRoot: string) {
-  const env: NodeJS.ProcessEnv = { ...process.env, WAFFLE_SCRATCH_ROOT: scratchRoot }
+  const held = `--preload=${Bun.fileURLToPath(new URL("./fixtures/held-knip.ts", import.meta.url))}`
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    WAFFLE_SCRATCH_ROOT: scratchRoot,
+    BUN_OPTIONS: [process.env.BUN_OPTIONS, held].filter(Boolean).join(" "),
+  }
   delete env.WAFFLE_OWNED_COMMAND
   return Bun.spawn([process.execPath, "run", "report:unused:production"], {
     cwd: packageRoot,
@@ -656,7 +665,11 @@ async function assertInterruptedKnipCleansStage(signal: InterruptSignalName): Pr
       settled,
       `child did not exit within ${KNIP_SIGNAL_EXIT_CAP_MS}ms after ${signal}: ${stderr.read().trim() || "<empty>"}`,
     ).toBe(WaitOutcome.exited)
-    expect(child.signalCode).toBe(signal)
+    await Promise.race([stderr.done, Bun.sleep(STDERR_FLUSH_CAP_MS)])
+    expect(
+      child.signalCode,
+      `child ended with exit code ${child.exitCode} after ${signal}: ${stderr.read().trim() || "<empty>"}`,
+    ).toBe(signal)
     if (knipPid !== undefined) expect(pidAlive(knipPid)).toBe(false)
     const remaining = readdirSync(scratchRoot).filter((name) =>
       name.startsWith("waffle-knip-prod-"),

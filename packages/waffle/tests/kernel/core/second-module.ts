@@ -46,7 +46,13 @@ function instanceOf(
   const { exports } = new WebAssembly.Instance(code, {
     kernel: { memory: tables },
     at: addressesOf(tables, at),
-    host: { now: () => Date.now(), moment: sharedNow, woken: nothing, notes: nothing },
+    host: {
+      now: () => Date.now(),
+      moment: sharedNow,
+      woken: nothing,
+      ring: nothing,
+      notes: nothing,
+    },
     sim: { ...transparent(tables, before) },
   })
   return exports as unknown as Checks

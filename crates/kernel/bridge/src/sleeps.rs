@@ -43,7 +43,9 @@ pub extern "C" fn clock_nanosleep(clock: i32, flags: i32, time: u32, left: u32) 
 #[inline(always)]
 fn sleep(clock: i32, is_absolute: bool, time: u32, left: u32) -> Here<u32> {
     // Both clocks of a page run together, so a time means the same for both.
-    let (Clock::Realtime | Clock::Monotonic) = Clock::from_number(clock)?;
+    let (Clock::Realtime | Clock::Monotonic) = Clock::from_number(clock)? else {
+        return None;
+    };
     // Before the look at the clock, because the import that was there before accepts any time.
     let Some(time) = milliseconds(Span::of(time, TIME_BYTES)?) else {
         return Some(Err(Errno::EINVAL.into()));

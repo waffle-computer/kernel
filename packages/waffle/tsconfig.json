@@ -34,6 +34,7 @@
     "programs",
     "browser",
     "testing/interrupt-browser-runner-control.ts",
+    "testing/filesystem.ts",
     "tests/wasm-start-section.test.ts",
     "tests/libc-tooling.test.ts",
     "tests/fixtures/public-vfs-consumer.ts"

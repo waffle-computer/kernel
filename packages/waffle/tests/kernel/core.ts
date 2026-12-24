@@ -1,13 +1,14 @@
 /** The kernel's core for tests: all that `kernel/core.ts` has, and what only tests need. */
 export * from "../../kernel/core.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
+export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
+export { WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
   DupFlag,
   type FiveCalls,
   FOLLOW,
   STAT_BYTES,
 } from "../../kernel/core-ts/combined/core/five.ts"
-export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
   BLOCK_BYTES,
   COMMAND_BASE,
@@ -38,6 +39,7 @@ export {
   LOCK_OWNER,
   LOCK_WAITERS,
   MAX_WORKERS as MOST_STORE_OWNERS,
+  ONE_TURN,
   PageField,
   type Sizes as StoreSizes,
   fileAt,
@@ -49,5 +51,12 @@ export {
 export { LOCK_MISUSED, LockTaken } from "../../kernel/core-ts/files/src/shared/lock.ts"
 export { MORE } from "../../kernel/core-ts/files/src/shared/shared-store.ts"
 export { brokenRules, brokenRulesLocked } from "../../../../lab/isolation/rules.ts"
+export { Disposition } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export { STARTED_FIELDS } from "../../kernel/core-ts/late/commands.ts"
+export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/events.ts"
+export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
+export { LockKind, LockMode, NO_END } from "../../kernel/core-ts/terminals/kernel/locks.ts"
 export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
+export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
+export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
+export { Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"

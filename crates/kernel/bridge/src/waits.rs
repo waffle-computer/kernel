@@ -20,6 +20,8 @@ mod kernel {
     unsafe extern "C" {
         pub safe fn let_go(caller: u32) -> Answer;
         pub safe fn file_over(caller: u32);
+        pub safe fn left_at(caller: u32) -> f64;
+        pub safe fn go_on_from(caller: u32, position: f64);
         pub safe fn look_at(caller: u32) -> Moment;
         pub safe fn limit(caller: u32) -> Milliseconds;
     }
@@ -121,7 +123,7 @@ impl Tries {
                 if !self.may_load() {
                     return Tried::NotHere;
                 }
-                (seen, self.until)
+                return self.wait_for_disk(seen);
             }
             Err(StopOf::LookAt(seen)) => (seen, sooner(self.until)),
             Err(stop @ (StopOf::Limited(seen) | StopOf::LimitedOnce(seen))) => {
@@ -150,6 +152,15 @@ impl Tries {
             }
             Err(failure) => Tried::Failed(failure),
         }
+    }
+    /// Meanwhile other programs of this Worker run, and their reads leave the position of another file where a later step of this
+    /// call looks for its own.
+    #[inline(always)]
+    fn wait_for_disk(&mut self, seen: Seen) -> Tried {
+        let position = kernel::left_at(caller());
+        let tried = self.wait(seen, self.until);
+        kernel::go_on_from(caller(), position);
+        tried
     }
     /// Whether the call may wait for the disk once more.
     #[inline(always)]

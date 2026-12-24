@@ -2,10 +2,11 @@
 import type { Calls } from "../../../kernel/abi/calls.ts"
 import { parkPlacement } from "../../../kernel/abi/placement.ts"
 import { WaitId, WaitOption } from "../../../kernel/abi/wire.ts"
+import { App, APP_BASE } from "../../../kernel/core-ts/terminals/kernel/rows.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import { makePlace, type Place } from "../../../kernel/worker/program.ts"
 import type { Hand } from "../../../../../lab/combined/core/cases.ts"
-import type { Task } from "../core.ts"
+import { P, type Task } from "../core.ts"
 import type { World } from "../world.ts"
 
 const GUEST_PAGES = 2
@@ -20,6 +21,17 @@ const WANTED = [
   // A program that can have threads keeps the files of its calls.
   ["wasi", "thread-spawn"],
 ] as const
+
+/** The process `task` is the only one left of app number `app`, which the process `owner` has started. */
+export function joinApp(
+  { task: caller, world: { kernel, words } }: Hand,
+  { task = caller, app = task.pid, owner = 0 }: { task?: Task; app?: number; owner?: number } = {},
+): void {
+  words[APP_BASE + App.First] = app
+  words[APP_BASE + App.Owner] = owner
+  words[APP_BASE + App.Left] = 1
+  kernel.setProc(task.slot, P.App, 1)
+}
 
 /** What comes out of a call that would wait. */
 class Waits extends Error {}
