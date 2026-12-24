@@ -24,16 +24,13 @@ export const cutNameRefused: SuiteMutant = {
   replace: "  return isCut && false\n",
   caughtBy: DiskCheck.OPENS,
 }
-/**
- * A new volume whose first tab ended before its first flush does not open then, after a power cut takes the last four. The
- * first flush of the next mount can be the first one that has the only record. About one of 1,900 seeds shows that.
- */
-export const onlyRecordTooYoung: SuiteMutant = {
-  name: "only-record-counts-as-old-one-flush-early",
-  file: ROOT,
-  find: "    const isThere = older ? isRecordThereFrom(1) : isThereFrom(1)\n",
-  replace: "    const isThere = isRecordThereFrom(1)\n",
-  caughtBy: OrderCheck.OPENS,
+/** After a second gap, `lost+found` is written over a name from before it, and that file is not shown. */
+export const lostAndFoundOverName: SuiteMutant = {
+  name: "lost-and-found-takes-the-place-of-a-name",
+  file: diskFile("rescue.ts"),
+  find: "    inode[Saved.COOKIE] = Math.max(inode[Saved.COOKIE]!, cookie)\n",
+  replace: "",
+  caughtBy: OrderCheck.LATER,
 }
 const RECORD_WRITTEN =
   "this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE"
@@ -128,8 +125,8 @@ export const mutants: readonly DiskDefect[] = [
     file: DISK,
     find: "  private isProven = false\n",
     replace: "  private isProven = true\n",
-    caughtBy: DiskCheck.STATE,
-    foundIn: "contents-behind-the-last-commit-are-lost",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "sync-after-failed-second-flush",
   },
   {
     name: "last-commit-not-written-again",
@@ -522,14 +519,6 @@ export const orderMutants: readonly SuiteMutant[] = [
     file: diskFile("rescue.ts"),
     find: "    index.apply(words, NOBODY)\n  }\n  markLost(",
     replace: "  }\n  markLost(",
-    caughtBy: OrderCheck.LATER,
-  },
-  {
-    // After a second gap, `lost+found` is written over a name from before it, and that file is not shown.
-    name: "lost-and-found-takes-the-place-of-a-name",
-    file: diskFile("rescue.ts"),
-    find: "    inode[Saved.COOKIE] = Math.max(inode[Saved.COOKIE]!, cookie)\n",
-    replace: "",
     caughtBy: OrderCheck.LATER,
   },
   {

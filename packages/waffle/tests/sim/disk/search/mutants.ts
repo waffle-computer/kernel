@@ -8,6 +8,7 @@ import type { SearchMutant } from "./suite.ts"
 const DISK = diskFile("disk.ts")
 const ROOT = diskFile("root.ts")
 const VOLUME = diskFile("volume.ts")
+const FLUSHES = diskFile("flushes.ts")
 const HELD = diskFile("held.ts")
 const LOG = diskFile("segment-log.ts")
 
@@ -141,11 +142,11 @@ export const fixedMutants: readonly FixedMutant[] = [
     foundIn: FixedSearch.WIPED_COMMIT,
   },
   {
-    // The blocks that the commit before it gave up are written to one flush too early.
-    name: "first-save-waits-for-one-flush-less",
-    file: ROOT,
-    find: "(wentOverNothing ? isThereFrom : isRecordThereFrom)(this.flushes)\n",
-    replace: "(wentOverNothing ? isThereFrom : isRecordThereFrom)(this.flushes) - 1\n",
+    // The first save, and the blocks that the commit before it gave up: neither alone does any harm.
+    name: "everything-waits-for-one-flush-less",
+    file: FLUSHES,
+    find: "flush + APART\n",
+    replace: "flush + APART - 1\n",
     caughtBy: FixedCheck.SAVED,
     foundIn: FixedSearch.UNFLUSHED_COMMIT,
   },

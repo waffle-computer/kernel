@@ -10,7 +10,7 @@ import {
 import { DiskCheck, OrderCheck } from "./checks.ts"
 import { Known } from "./known.ts"
 import { Survival } from "./medium.ts"
-import { cutNameRefused, onlyRecordTooYoung, youngVolumeRefused } from "./mutants.ts"
+import { cutNameRefused, youngVolumeRefused } from "./mutants.ts"
 import { sameFate } from "./order.ts"
 import type { DiskInput } from "./scenario.ts"
 import { HANG_MS } from "./seed-tests.ts"
@@ -20,15 +20,12 @@ import { notesOf, runInput } from "./trace.ts"
 /** At every power cut the first so many writes of each flush arrive, or none of a flush that has fewer. */
 const firstOnes = (subject: Subject, input: DiskInput, count: number) =>
   runCase(subject, { seed: 0n, input, decisions: sameFate(Survival.FIRST, count) })
-/**
- * One write of each flush arrives. Of the first one it is the log, so the first root record is lost. Of the one with the new
- * tree it is a node, so the map is lost. Of the last one it is the second root record, which leads to that map.
- */
+/** Of each flush with so many writes one is lost. Of the one with the new tree that is a part of the tree. */
 const withoutTree = (subject: Subject) =>
   runCase(subject, {
     seed: 0n,
     input: recordWithoutFlush,
-    decisions: sameFate(Survival.ONLY, 3),
+    decisions: sameFate(Survival.EXCEPT, 3),
   })
 /** In the first flush with a commit, the contents come before the root record. */
 const [CONTENTS, CONTENTS_AND_ROOT] = [1, 2] as const
@@ -102,8 +99,9 @@ test(
   "a new volume whose first root record had no flush when its tab ended opens after a power cut",
   async () => {
     expect((await withoutTree(await prepareSubject(orderSuite))).violation).toBeUndefined()
-    const suite = { ...orderSuite, mutants: [onlyRecordTooYoung] }
-    const { violation } = await withoutTree(await prepareSubject(suite, onlyRecordTooYoung.name))
+    // The record that leads to the new tree counts as arrived before that tree does.
+    const broken = await prepareSubject(orderSuite, "second-record-at-once")
+    const { violation } = await withoutTree(broken)
     expect(violation?.property).toBe(OrderCheck.OPENS)
   },
   HANG_MS,
