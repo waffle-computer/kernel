@@ -14,7 +14,17 @@ import { loadImage } from "../../../kernel/late/system-image.ts"
 import { I32 } from "../../../kernel/worker/wasm-code.ts"
 import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
 import { bootWith } from "../check.ts"
-import { appCount, Errno, exited, Job, NONE, P, ROOT_INO, startErrnoOf } from "../core.ts"
+import {
+  appCount,
+  Errno,
+  exited,
+  Job,
+  type Kernel,
+  NONE,
+  P,
+  ROOT_INO,
+  startErrnoOf,
+} from "../core.ts"
 import { SCRATCH } from "../places.ts"
 import { build, call, constant, DROP, type Import } from "../worker/module.ts"
 import type { FromLane, ToLane } from "./lane-worker.ts"
@@ -132,6 +142,10 @@ function played(says: (caller: Caller, start: RunnerStart) => void): Plan["wante
     }
   }
 }
+function slotOf(kernel: Kernel, pid: number): number {
+  const slots = Array.from({ length: kernel.at.processes }, (_, slot) => slot)
+  return slots.find((each) => kernel.proc(each, P.Pid) === pid)!
+}
 const REASON = "Error: its module is not there"
 const REFUSING: Plan = { wanted: played((caller) => caller.refuse(REASON)) }
 
@@ -201,7 +215,7 @@ test(
   "a program waits for the address of its adapter, which can come after it",
   async () => {
     const seen: string[] = []
-    const { start, ended, send } = await open({
+    const { start, ended, send, kernel } = await open({
       adapters: [],
       wanted: played((caller, { adapter }) => {
         seen.push(adapter)
@@ -210,6 +224,10 @@ test(
       }),
     })
     const pid = start(LANE)
+    const slot = slotOf(kernel, pid)
+    // The Worker that answers closes the file once the program is compiled.
+    while (kernel.proc(slot, P.Worker) !== LANES || kernel.proc(slot, P.Program) !== 0)
+      await Bun.sleep(1)
     await Bun.sleep(SETTLE_MS)
     expect(seen).toEqual([])
     send({ adapter: ADAPTER })
@@ -264,8 +282,7 @@ test(
   "a program that this Worker was given before it was there is found without another wake",
   async () => {
     const { pid, kernel } = await open(NEVER, LANE)
-    const slots = Array.from({ length: kernel.at.processes }, (_, slot) => slot)
-    const slot = slots.find((each) => kernel.proc(each, P.Pid) === pid)!
+    const slot = slotOf(kernel, pid)
     expect(kernel.proc(slot, P.Worker)).toBe(LANES)
     while (kernel.proc(slot, P.Job) !== Job.None) await Bun.sleep(1)
   },
