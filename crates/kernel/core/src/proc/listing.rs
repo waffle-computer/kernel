@@ -5,7 +5,7 @@ use crate::signals::rows_in_use;
 use abi::Numbered;
 use abi::layout::{Errno, FileType, ProcEntry, mode_flag};
 use ground::Cut;
-use ground::ids::{Fd, Node, ProcId, Slot, WorkerId};
+use ground::ids::{Fd, Node, Owner, ProcId, Slot};
 use ground::lock::Quiet;
 use ground::tables::area::STAGE_BYTES;
 use ground::tables::processes::Pid;
@@ -35,7 +35,7 @@ pub fn listed(directory: Node) -> Option<ProcId> {
 #[inline(always)]
 pub fn list(
     quiet: Quiet,
-    worker: WorkerId,
+    worker: Owner,
     directory: ProcId,
     cookie: i64,
     room: u32,
@@ -47,7 +47,7 @@ pub fn list(
     Ok(put_list(quiet, worker, directory, behind, room))
 }
 #[inline(never)]
-fn put_list(quiet: Quiet, worker: WorkerId, directory: ProcId, mut behind: u32, room: u32) -> u64 {
+fn put_list(quiet: Quiet, worker: Owner, directory: ProcId, mut behind: u32, room: u32) -> u64 {
     let text = Text::begin(worker);
     let Some(listing) = Listing::of(quiet, directory) else {
         return 0;

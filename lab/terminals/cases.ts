@@ -14,6 +14,8 @@ export interface Place {
   watch(path: string, options: WatchOptions): Promise<() => Promise<void>>
   /** Has the page hold the other ends of connections. */
   outside(): Promise<Outside>
+  /** What the page itself learns about a file: from TypeScript, and from the core in Rust if the kernel has it. */
+  facts(path: string, follow: boolean): Promise<{ readonly typescript: string; readonly rust?: string }>
 }
 export type Case = (place: Place) => Promise<void>
 
@@ -336,6 +338,20 @@ export const CASES: Record<string, Case> = {
     // Its times are not told, but that one of its names has gone is.
     same(text("file"), "change null,change null,rename null,closed")
     for (const end of ends) await end()
+  },
+  "the page asks about files while programs make some": async (place) => {
+    const paths = ["/", "/tmp", "/etc/passwd", "/etc/passwd/", "/etc/none", "/usr/bin/dash", "/dev/null", "/dev/tty", "/tmp/asked/link", "/tmp/asked/none"]
+    await place.sh("mkdir -p /tmp/asked/busy; ln -s /etc/passwd /tmp/asked/link; ln -s none /tmp/asked/none")
+    const busy = place.sh("i=0; while [ $i -lt 400 ]; do mkdir /tmp/asked/busy/$i; rmdir /tmp/asked/busy/$i; i=$((i + 1)); done; echo made")
+    for (let round = 0; round < 20; round++) {
+      for (const path of paths) for (const follow of [true, false]) {
+        const { typescript, rust = typescript } = await place.facts(path, follow)
+        same(`${path} ${rust}`, `${path} ${typescript}`)
+      }
+      await sleep(5)
+    }
+    same(await busy, "made\n")
+    await place.sh("rm -r /tmp/asked")
   },
   "locks on files, and FIFOs": async (place) => {
     same(await place.sh("file"), "file: right\n")

@@ -73,7 +73,7 @@ pub fn has_held(worker: WorkerId) -> bool {
 }
 #[inline(always)]
 pub fn first_held(locked: Locked) -> Option<HeldPage> {
-    first_of(locked.worker()).get().map(HeldPage)
+    first_of(locked.worker().as_worker()).get().map(HeldPage)
 }
 /// The same without the lock. No other Worker changes this as long as this one lives.
 #[inline(always)]
@@ -83,7 +83,7 @@ pub fn my_first(_: &mut Outside, worker: WorkerId) -> Option<HeldPage> {
 /// All of them have gone to a file or were given back.
 #[inline(always)]
 pub fn hold_none(locked: Locked) {
-    locked.set(first_of(locked.worker()), None);
+    locked.set(first_of(locked.worker().as_worker()), None);
 }
 
 /// Which pages to take.
@@ -195,7 +195,7 @@ impl Chain {
     }
     #[inline(always)]
     fn end(self, locked: Locked) {
-        locked.set(first_of(locked.worker()), self.first);
+        locked.set(first_of(locked.worker().as_worker()), self.first);
     }
 }
 

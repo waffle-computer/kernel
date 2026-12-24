@@ -20,6 +20,8 @@ unsafe extern "C" {
     pub safe fn of_shared(moment: Moment) -> f64;
     /// Milliseconds since 1970 on the clock of `now`, as far as anybody can know it today: the computer's clock can be set.
     pub safe fn of_wall(moment: f64) -> f64;
+    /// Whether the caller can sleep. The page cannot: there, a wait and `wait_for_lock` end the call at once.
+    pub safe fn may_sleep() -> bool;
     /// Wait until the lock was free once, and repair what an earlier call left. It does not return to a Worker that was told
     /// to stop.
     pub safe fn wait_for_lock();
