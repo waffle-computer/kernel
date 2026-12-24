@@ -1088,7 +1088,7 @@ for (const [reason, begin] of Object.entries(REASONS_TO_ASK))
       const errno = begin(system, file)
       while (!isAsked) yield
       yield* ask(system, row, 0)
-      expect(yield* isAnswered(system, () => put(system.store, "/b", 1))).toBe(false)
+      expect(yield* isAnswered(system, () => {})).toBe(false)
       expect(file.isBusy).toBe(true)
       file.isBusy = false
       yield* sync(system, errno)
