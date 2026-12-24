@@ -39,12 +39,12 @@ fn known(thread: i32) -> Option<i32> {
 }
 #[inline(always)]
 fn id(thread: i32) -> Here<u32> {
-    turns(0);
     once_free(|| kernel::thread_id(caller(), thread))
 }
 #[unsafe(export_name = "runtime_proc.thread_id")]
 pub extern "C" fn thread_id() -> Done {
     const CALLER: i32 = 0;
+    turns(0);
     match id(CALLER) {
         Some(id) => finish(Call::ThreadId, 0, or_negative(id)),
         None => elsewhere(Call::ThreadId, 0, 0, || slow::thread_id()),
@@ -52,6 +52,7 @@ pub extern "C" fn thread_id() -> Done {
 }
 #[unsafe(export_name = "runtime_proc.thread_id_of")]
 pub extern "C" fn thread_id_of(thread: i32) -> Done {
+    turns(0);
     match known(thread).and_then(id) {
         Some(id) => finish(Call::ThreadIdOf, 0, or_negative(id)),
         None => elsewhere(Call::ThreadIdOf, 0, 0, || slow::thread_id_of(thread)),

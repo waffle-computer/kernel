@@ -57,6 +57,7 @@ pub extern "C" fn path_filestat_ext(
     out: u32,
     size: u32,
 ) -> Done {
+    turns(bytes);
     let told = if size == STAT_BYTES {
         stat(directory, flags, path, bytes, out)
     } else {
@@ -71,7 +72,6 @@ pub extern "C" fn path_filestat_ext(
 }
 #[inline(always)]
 fn stat(directory: i32, flags: i32, path: u32, bytes: u32, out: u32) -> Here<u32> {
-    turns(bytes);
     let out = Span::of(out, STAT_BYTES)?;
     let path = Path::of(path, bytes)?;
     once_free(|| {

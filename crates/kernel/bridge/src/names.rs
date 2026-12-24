@@ -80,7 +80,7 @@ fn with_both(
     other_bytes: u32,
     call: impl Fn(Path, Path) -> Answer,
 ) -> Here<u32> {
-    turns(bytes.checked_add(other_bytes)?);
+    turns(bytes.saturating_add(other_bytes));
     let path = Path::of(path, bytes)?;
     let other = Path::of(other, other_bytes)?;
     once_free(|| {

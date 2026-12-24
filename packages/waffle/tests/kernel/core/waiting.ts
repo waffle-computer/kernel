@@ -4,9 +4,10 @@
  */
 import { Hand } from "../../../../../lab/combined/core/cases.ts"
 import { LEAVE } from "../../../kernel/abi/trap.ts"
-import { Clock, FdFlag, Open, Signal } from "../../../kernel/abi/wire.ts"
+import { Clock, FdFlag, Open, Signal, SignalMode } from "../../../kernel/abi/wire.ts"
 import type { RustCore } from "../../../kernel/core/core.ts"
 import type { Waits } from "../../../kernel/core/waits.ts"
+import { LIBC_CANCEL } from "../../../kernel/core-ts/combined/calls.ts"
 import { NO_DISPATCH } from "../../../kernel/core-ts/combined/core/five.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { LoadState } from "../../../kernel/core-ts/files/src/shared/layout.ts"
@@ -17,6 +18,7 @@ import { Core, coreNamed } from "./builds.ts"
 import { CheckedCore } from "./checked.ts"
 import { bridgesAlone, coreFile } from "./files.ts"
 import { type Case, ColdFile, type Findings, runCases } from "./findings.ts"
+import { signal, threadKill } from "./programs.ts"
 import { childOf, thread } from "./relatives.ts"
 import { Asleep, BUFFER, OUT, Program, threadsMemory } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -194,10 +196,13 @@ function waitsInHandler(f: Findings, isWokenBefore: boolean): void {
 }
 const HANDLERS = "handlers"
 const CLOCK = "pause"
+/** What a call asks for when it sleeps, by what ends that. */
+const WAITS: ReadonlySet<string> = new Set(["wait", "wait_once", "wait_on"])
 /** The mask has a budget of its own. */
 const MASK = "runtime_proc.signal_mask"
 /** So many changes of the mask, or calls of others, are one turn of a program. */
 const A_TURN = 256
+const FIRST_THREAD = 1
 /** Makes a call with this first argument and nothing else, and answers what it asked JavaScript for. */
 type Bare = (budget: number, first?: number) => readonly string[]
 /** Each call of the part beside a program, by its name. What was there before and the host do nothing. */
@@ -211,6 +216,8 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
   let said: string[] = []
   const says = (what: string) => (): number => {
     said.push(what)
+    // Nobody wakes it, so the call would wait again and again.
+    if (WAITS.has(what)) throw new Asleep(what)
     return 0
   }
   const imports: Record<string, Record<string, WebAssembly.ImportValue>> = {}
@@ -232,7 +239,14 @@ async function besideAlone(h: Hand): Promise<Readonly<Record<string, Bare>>> {
       budget.value = most
       said = []
       // A text becomes a number of whatever type the argument has. Some calls have none.
-      call(...Array.from({ length: call.length }, (_, place) => (place === 0 ? `${first}` : "0")))
+      const given = Array.from({ length: call.length }, (_, place) =>
+        place === 0 ? `${first}` : "0",
+      )
+      try {
+        call(...given)
+      } catch (error) {
+        if (!(error instanceof Asleep)) throw error
+      }
       return said
     }
   }
@@ -582,6 +596,17 @@ const cases: Readonly<Record<string, Case>> = {
     isInRust(f, h, "sigsuspend")
     isInRust(f, h, "signal_pending")
   },
+  "a program doesn't hear that pthread_cancel's signal waits"(f) {
+    const h = new Hand(false)
+    const program = new Program(h)
+    program.mask(MaskChange.Block, 1n << BigInt(LIBC_CANCEL - 1))
+    signal(h, LIBC_CANCEL, SignalMode.HANDLE)
+    threadKill(h, FIRST_THREAD, LIBC_CANCEL)
+    f.isTrue("it waits", (h.world.kernel.proc(h.task.slot, P.Pending) & 1) === 1)
+    f.equal("signals that wait", program.pending(), 0n)
+    f.isWhole(h)
+    isInRust(f, h, "signal_pending")
+  },
   // Elsewhere it would have interrupted the program before the call. The wait would hold it back as long as it lasts.
   "a signal that has come is handled before a wait that holds it back"(f) {
     const h = new Hand(false)
@@ -688,8 +713,10 @@ const cases: Readonly<Record<string, Case>> = {
     const h = new Hand(false)
     handles(h, new Program(h), RAN)
     const offered = await besideAlone(h)
+    // Whoever is asked for a wait runs them before it, see `handlesEarly`.
     const isEnd = (said: readonly string[]): boolean =>
-      said.at(-1) === HANDLERS && said.indexOf(HANDLERS) === said.length - 1
+      WAITS.has(said.at(-1) ?? "") ||
+      (said.at(-1) === HANDLERS && said.indexOf(HANDLERS) === said.length - 1)
     for (const [name, call] of Object.entries(offered)) {
       f.equal(`${name}, when none is due`, call(BUDGETS[0]).includes(HANDLERS), false)
       send(h)
@@ -744,10 +771,10 @@ const cases: Readonly<Record<string, Case>> = {
     f.equal("looks at the clock", looks, 4)
     // The bytes that a call moves count too, so this one is over its turn in the middle.
     const fd = h.open(FILES.old, { flags: Open.CREAT, write: true })
+    f.equal("a file", h.world.calls.truncate(h.task, fd, 2 * PIPE_BYTES), 0)
     budget.value = 2
-    program.fill(NEW)
     program.list([BUFFER, PIPE_BYTES], [BUFFER, PIPE_BYTES])
-    f.equal("a long write", program.write(fd), 0)
+    f.equal("a long read", program.read(fd), 0)
     f.equal("its count", program.moved, 2 * PIPE_BYTES)
     f.equal("looks at the clock after it", looks, 5)
     f.isWhole(h)
