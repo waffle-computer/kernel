@@ -1,6 +1,7 @@
 /** What the page and a server hear of each other, over the way that `routeTo` gives. */
 import { heapStats } from "bun:jsc"
 import { afterEach, expect, test } from "bun:test"
+import { getEventListeners } from "node:events"
 import type { PreviewRequest, ResponseHead } from "../../../browser/net/http1.ts"
 import { addedTo } from "../../../kernel/core-install.ts"
 import { routeTo } from "../../../kernel/preview/route.ts"
@@ -280,15 +281,15 @@ test("bytes go both ways, in order, and the end comes once", async () => {
   const heard = new Heard()
   const line = route.connect(heard)!
   const first = bytesOf("one ")
-  line.write(first)
+  void line.write(first)
   first.fill(0)
-  line.write(bytesOf("two"))
+  void line.write(bytesOf("two"))
   const peer = await server.accept()
   await peer.start("one two")
   peer.send(bytesOf("three"))
   peer.close()
   await until(heard.isOver)
-  line.write(bytesOf("nobody reads this"))
+  void line.write(bytesOf("nobody reads this"))
   line.close()
   await settle()
   expect([heard.text(), heard.said]).toEqual(["three", ["end"]])
@@ -298,10 +299,10 @@ test("a close sends all that was written, and then the end", async () => {
   const { server, route } = await begun()
   const heard = new Heard()
   const line = route.connect(heard)!
-  line.write(large())
-  line.write(bytesOf("tail"))
+  void line.write(large())
+  void line.write(bytesOf("tail"))
   line.close()
-  line.write(bytesOf("late"))
+  void line.write(bytesOf("late"))
   const peer = await server.accept()
   // What it still says is for nobody, and holds nobody up.
   peer.send(bytesOf("anybody?"))
@@ -320,8 +321,8 @@ test("whoever has heard the end hears of nothing after it", async () => {
   peer.close()
   await until(heard.isOver)
   // Nobody reads any more. As with TCP, the first bytes are lost, and the next ones can't be sent.
-  line.write(bytesOf("late"))
-  line.write(bytesOf("later"))
+  void line.write(bytesOf("late"))
+  void line.write(bytesOf("later"))
   line.close()
   await settle()
   expect(heard.said).toEqual(["end"])
@@ -331,7 +332,7 @@ test("a server that goes before it has read all is an error, also after the clos
   const { server, route } = await begun()
   const heard = new Heard()
   const line = route.connect(heard)!
-  line.write(large())
+  void line.write(large())
   line.close()
   const peer = await server.accept()
   peer.close()
@@ -344,7 +345,7 @@ test("so is one that has ended its side before", async () => {
   const { place, server, route } = await begun()
   const heard = new Heard()
   const line = route.connect(heard)!
-  line.write(large())
+  void line.write(large())
   line.close()
   const peer = await server.accept()
   await settle()
@@ -362,7 +363,7 @@ test("what is written after a server has closed is lost without a word, as with 
   const peer = await server.accept()
   await settle()
   peer.close()
-  line.write(bytesOf("lost"))
+  void line.write(bytesOf("lost"))
   line.close()
   await settle()
   expect(heard.said).toEqual([])
@@ -375,7 +376,7 @@ for (const [what, bytes] of [
   test(`a server that goes before it has ${what} is no plain end`, async () => {
     const { server, route } = await begun()
     const heard = new Heard()
-    route.connect(heard)!.write(new Uint8Array(bytes))
+    void route.connect(heard)!.write(new Uint8Array(bytes))
     const peer = await server.accept()
     await settle()
     peer.close()
@@ -454,7 +455,7 @@ test("a sink that refuses its bytes ends the connection with a reset, said once"
 test("a connection waits for room among those that nobody has accepted", async () => {
   const { server, route } = await begun()
   const all = Array.from({ length: 20 }, () => new Heard())
-  for (const [at, heard] of all.entries()) route.connect(heard)!.write(bytesOf(`<${at}>`))
+  for (const [at, heard] of all.entries()) void route.connect(heard)!.write(bytesOf(`<${at}>`))
   const seen: string[] = []
   for (let count = 0; count < all.length; count++) {
     const peer = await server.accept()
@@ -470,6 +471,74 @@ test("a connection waits for room among those that nobody has accepted", async (
   expect(seen.toSorted()).toEqual(all.map((_, at) => `<${at}>`).toSorted())
 })
 
+test("a write gives a receipt once its bytes have found room", async () => {
+  const { server, route } = await begun()
+  const line = route.connect(new Heard())!
+  const seen: string[] = []
+  const first = line.write(bytesOf("first")) as Promise<void>
+  const second = line.write(large()) as Promise<void>
+  void first.then(() => seen.push("first"))
+  void second.then(() => seen.push("second"))
+  const peer = await server.accept()
+  await settle()
+  expect(seen).toEqual(["first"])
+  const reading = peer.rest()
+  await second
+  line.close()
+  expect(line.write(bytesOf("late"))).toBeUndefined()
+  expect((await reading).bytes.length).toBe(LARGE + 5)
+})
+
+test("a receipt comes also for what is lost", async () => {
+  const { server, route } = await begun()
+  const heard = new Heard()
+  const receipt = route.connect(heard)!.write(large())
+  const peer = await server.accept()
+  await settle()
+  peer.close()
+  await receipt
+  await until(heard.isOver)
+  expect(heard.said).toEqual(["the server reset the connection"])
+})
+
+for (const isClosed of [false, true])
+  test(`an abort resets a connection that is ${isClosed ? "closed and still sends" : "open"}`, async () => {
+    const { server, route } = await begun()
+    const heard = new Heard()
+    const abort = new AbortController()
+    const line = route.connect(heard, { signal: abort.signal })!
+    void line.write(large())
+    if (isClosed) line.close()
+    const peer = await server.accept()
+    await settle()
+    abort.abort()
+    const { bytes, end } = await peer.rest()
+    expect([end, bytes.length < LARGE]).toEqual([RESET, true])
+    await settle()
+    expect(heard.said).toEqual([])
+  })
+
+test("whatever is over leaves the signal alone, so a long-lived one keeps nothing", async () => {
+  const { server, route } = await begun()
+  const { signal } = new AbortController()
+  const [raw, request] = [new Heard(), new Heard()]
+  const line = route.connect(raw, { signal })!
+  route.request(GET, request, { signal })
+  expect(getEventListeners(signal, "abort").length).toBe(2)
+  line.close()
+  for (const peer of [await server.accept(), await server.accept()]) peer.close()
+  await until(request.isOver)
+  await until(() => getEventListeners(signal, "abort").length === 0, "no listeners")
+})
+
+test("a connection that was given up before it began reaches nobody", async () => {
+  const { server, route } = await begun()
+  const heard = new Heard()
+  void route.connect(heard, { signal: AbortSignal.abort() })!.write(bytesOf("x"))
+  await settle()
+  expect([server.hasNobody(), heard.said]).toEqual([true, []])
+})
+
 // The end
 
 test("whoever still waits hears that the runtime has ended, once", async () => {
@@ -480,7 +549,7 @@ test("whoever still waits hears that the runtime has ended, once", async () => {
   await server.accept()
   await server.accept()
   const line = route.connect(unsent)!
-  line.write(large())
+  void line.write(large())
   line.close()
   await place.outside.stop()
   for (const { isOver } of [request, raw, unsent]) await until(isOver)

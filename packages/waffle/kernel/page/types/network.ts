@@ -5,6 +5,7 @@ import type { NetworkEgress } from "../../../browser/net/outbound.ts"
 import type {
   ConnectionSink,
   PreviewConnection,
+  PreviewConnectOptions,
   PreviewRequestOptions,
   PreviewSink,
 } from "../../../preview/connection.ts"
@@ -101,7 +102,7 @@ export interface RuntimeNetworkListener {
 /** Owner-side route to exactly one binding. Stale routes return false or null. */
 export interface RuntimeNetworkListenerRoute {
   request(req: PreviewRequest, sink: PreviewSink, options?: PreviewRequestOptions): boolean
-  connect(sink: ConnectionSink): PreviewConnection | null
+  connect(sink: ConnectionSink, options?: PreviewConnectOptions): PreviewConnection | null
 }
 
 export interface PeerCredentials {

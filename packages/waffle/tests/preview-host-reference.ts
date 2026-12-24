@@ -168,7 +168,7 @@ export function connectRequestAdapter(connect: PreviewServer["connect"]): Previe
       settle()
       return false
     }
-    connection.write(raw)
+    void connection.write(raw)
     if (abandoned) connection.close()
     return true
   }

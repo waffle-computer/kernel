@@ -14,6 +14,12 @@ enum State {
   Draining,
   Closed,
 }
+/**
+ * With so much waiting for the server, the next write ends the connection. Whoever waits for the receipts never comes near
+ * it, and one write may be larger.
+ */
+const MOST_WAITING = 1 << 20
+const UNREAD = "the server does not read what it is sent"
 const GONE = "no server listens on this port any more"
 const MESSAGES: Readonly<Record<number, string>> = {
   [NetErrno.CONNREFUSED]: GONE,
@@ -33,12 +39,15 @@ export const isThere = ({ sockets }: Outside, { port, number }: Listener): boole
 
 /**
  * `sink` hears at most once how it ended, by `end` or by `error`. After `close` it hears only of a write that has failed, and
- * after `cancel` and `release` nothing. As with TCP, bytes for a server that has just closed can be lost without a word.
+ * after `cancel`, an abort and `release` nothing. As with TCP, bytes for a server that has just closed can be lost without a
+ * word.
  */
 export class Line {
   private state = State.Open
   private connection: Connection | undefined
   private sending: Promise<void>
+  /** So many bytes were written and have found no room yet. */
+  private waiting = 0
   /** The sink was told that the server says no more. */
   private isTold = false
 
@@ -46,21 +55,31 @@ export class Line {
     private readonly outside: Outside,
     private readonly listener: Listener,
     private readonly sink: ConnectionSink,
+    private readonly signal?: AbortSignal,
   ) {
     const opening = this.open()
     this.sending = opening.then(() => {})
     // Whoever reads hears of it.
     this.sending.catch(() => {})
     opening.then((connection) => this.receive(connection)).catch((error) => this.fail(error))
+    if (signal?.aborted) this.cancel()
+    else signal?.addEventListener("abort", this.cancel)
   }
 
-  /** Copies the bytes, and sends them after those from before. */
-  write(bytes: Uint8Array): void {
-    if (this.state !== State.Open) return
+  /** Copies the bytes, and sends them after those from before. The receipt comes when they have found room, or are lost. */
+  write(bytes: Uint8Array): Promise<void> | undefined {
+    if (this.state !== State.Open) return undefined
+    if (this.waiting >= MOST_WAITING) {
+      this.fail(UNREAD)
+      return undefined
+    }
+    const { length } = bytes
     const owned = new Uint8Array(bytes)
+    this.waiting += length
     this.sending = this.sending.then(() => this.connection?.write(owned))
-    // The one who reads gets all that the server has still said, and then hears the same.
-    this.sending.catch(() => {})
+    const settle = (): void => void (this.waiting -= length)
+    // The one who reads gets all that the server has still said, and then hears of what was lost.
+    return this.sending.then(settle, settle)
   }
   /** Ends it after what was written. The sink gets no more bytes. */
   close(): void {
@@ -71,10 +90,8 @@ export class Line {
       (error: unknown) => this.fail(error),
     )
   }
-  /** Drops what was not sent. The server hears of a reset. */
-  cancel(): void {
-    this.leave(true)
-  }
+  /** Drops what was not sent. The server hears of a reset. The signal calls it too. */
+  readonly cancel = (): void => this.leave(true)
   /** The same without a reset, for one that needs no more because the server has said everything. */
   release(): void {
     this.leave(false)
@@ -134,7 +151,8 @@ export class Line {
   private leave(isLost: boolean): void {
     if (this.isClosed()) return
     this.state = State.Closed
-    const { connection, outside } = this
+    const { connection, outside, signal } = this
+    signal?.removeEventListener("abort", this.cancel)
     // Nobody has to hear of it when the runtime has ended first.
     if (connection) void letGo(outside, connection, isLost).catch(() => {})
   }

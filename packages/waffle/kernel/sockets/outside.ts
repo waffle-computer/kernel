@@ -266,6 +266,8 @@ export class Outside {
     this.open.delete(connection.fd)
     await this.call(() => this.kernel.close(this.slot, connection.fd))
     connection.tell()
+    // A write that waits for room would keep its bytes until something else wakes it.
+    this.goOn()
   }
   async socket(type = SocketType.STREAM): Promise<Connection> {
     const fd = await this.call(() => this.sockets.open(this.slot, Domain.INET4, type, true, true))

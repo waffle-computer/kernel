@@ -60,7 +60,7 @@ if (!binding) throw new Error("Start the guest server on port 3000 first")
 const server: PreviewServer = {
   request: (_, request, sink, options?: PreviewRequestOptions) =>
     binding.request(request, sink, options),
-  connect: (_, sink) => binding.connect(sink),
+  connect: (_, sink, options) => binding.connect(sink, options),
 }
 
 const previews = new PreviewRouter({
@@ -148,8 +148,12 @@ is the preview's own.
   so guest servers see the public preview `Host` while keeping non-draining
   completion on normal HTTP responses and immediate reset on abort, timeout, or
   revocation.
-- `connect(port, sink)` opens a raw duplex stream for protocol upgrades. Closing
-  a raw connection drains queued writes before EOF.
+- `connect(port, sink, options?)` opens a raw duplex stream for protocol
+  upgrades. Closing a raw connection drains queued writes before EOF. Aborting
+  `options.signal` drops them and resets the connection, also after a close.
+  `write` answers with a receipt that settles when its bytes no longer wait for
+  the server. Wait for the receipts: when 1 MiB waits already, the next write
+  ends the connection with the error `the server does not read what it is sent`.
 
 ## Direct relay API
 
@@ -172,8 +176,10 @@ is the preview's own.
   header pairs. Waffle validates and writes the upgrade head before returning
   the connection. The host then sends only trailing upgrade bytes and later
   duplex data. Waffle does not implement a native WebSocket server.
-- `relay.close()` revokes the grant and closes outstanding HTTP requests and
-  raw connections. The owner `AbortSignal`, a replacement `bindHost` call,
+- `relay.close()` revokes the grant and resets outstanding HTTP requests and
+  raw connections, also those that are closed and still send. Nothing of what a
+  server has not read stays in the page. The owner `AbortSignal`, a replacement
+  `bindHost` call,
   `unregister`, or registering a different server at the same port also revokes
   it. Registering the same server instance again preserves its live binding. A
   new server requires a fresh `bindHost` grant. Retirement attempts every
@@ -207,15 +213,21 @@ precedes the response head; socket acceptance precedes all raw output.
 `dispatch` resolves when that exchange ends and clears and closes its exchange.
 An HTTP `end` input cancels its request. Host lifetime revocation also
 interrupts a response waiting for pull credit. Inputs carry `pull`, `data`, or
-`end`. One `pull` acknowledges one HTTP data chunk. Socket data carries raw
-trailing upgrade bytes and later TCP bytes, not decoded WebSocket messages.
+`end`. One `pull` acknowledges one HTTP data chunk. On a socket the relay sends
+the `pull`: one output for each data input, in their order, once the server has
+room for those bytes. Socket data carries raw trailing upgrade bytes and later
+TCP bytes, not decoded WebSocket messages.
 Body buffers can transfer ownership; native wire adapters must copy or encode
 bytes when transfer is unavailable. `Request`, `Response`, and `ReadableStream`
 objects do not cross the wire.
 
-Request bodies are buffered; response chunks stream with pull credit. Raw
-sockets rely on the authenticated host transport to bound its send queue and
-propagate disconnect. Waffle restricts request URLs to the grant before
+Request bodies are buffered whole, so the host must limit their size. Response
+chunks stream with pull credit. For what a socket sends to the server, keep a
+few messages without a `pull` and stop reading from the browser at more, such as
+256 KiB: then an upload of any size waits outside the page. A host that goes on
+regardless loses the connection at 1 MiB. In the other direction raw sockets
+rely on the authenticated host transport to bound its send queue. It also
+propagates disconnect. Waffle restricts request URLs to the grant before
 serializing an upgrade. The host must not interpret arbitrary browser input as a
 host-control message.
 

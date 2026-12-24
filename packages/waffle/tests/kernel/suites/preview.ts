@@ -6,7 +6,7 @@ import { connect } from "node:net"
 import { join } from "node:path"
 import type { Frame } from "playwright"
 import { untilObserved } from "../../../testing/page-wait.ts"
-import { HostName, PreviewHost } from "../preview/host.ts"
+import { HostName, PreviewHost, WINDOW } from "../preview/host.ts"
 import type { ProductPage } from "../preview/page.ts"
 import { guestOf } from "../runner/guests.ts"
 import { Engine, When } from "../runner/names.ts"
@@ -18,6 +18,9 @@ import type { TestRun } from "../runner/test-run.ts"
 const READY = "product"
 const PORT = 3000
 const FIRST = "first"
+/** More than the computer itself keeps of a connection. */
+const UPLOAD = 40 << 20
+const QUIET_MS = 500
 const HANG_MS = 60_000
 /** What strange code gets of ours. */
 const NOTHING = "nothing"
@@ -114,6 +117,7 @@ const CASES: readonly Case[] = [
       )
     },
   },
+  { name: "an upload waits outside until its server reads", work: upload },
   {
     name: "a page goes with its server, and the next server has its own",
     async work({ tab, frame }) {
@@ -239,6 +243,32 @@ function raw(port: number, lines: readonly string[]): Promise<string> {
   })
   socket.write(lines.concat("", "").join("\r\n"))
   return promise
+}
+/** Sends more than anybody keeps, while the server reads nothing yet. */
+async function upload({ tab, host }: Shown): Promise<string | undefined> {
+  const socket = connect({ host: "127.0.0.1", port: host.port })
+  let text = ""
+  socket.on("data", (bytes) => (text += bytes.toString()))
+  // The host says the same by closing it.
+  socket.on("error", () => {})
+  const closed = new Promise((resolve) => socket.once("close", resolve))
+  const head = [`GET /count/${UPLOAD} HTTP/1.1`, `Host: ${new URL(host.origin).host}`]
+  const before = host.passed
+  socket.write(head.concat("Connection: Upgrade", "Upgrade: count", "", "").join("\r\n"))
+  socket.write(new Uint8Array(UPLOAD))
+  let seen = -1
+  await untilObserved(async () => {
+    const last = seen
+    seen = host.passed
+    await Bun.sleep(QUIET_MS)
+    return seen > before && seen === last
+  }, "a host that waits")
+  const passed = seen - before
+  await ask(tab, "write", "go")
+  await closed
+  // What the kernel itself holds, the window, and the piece that has filled it.
+  const isLittle = passed <= WINDOW + (1 << 18)
+  return unlike([isLittle || passed, text.split("\r\n\r\n")[1]], [true, `${UPLOAD}`])
 }
 async function foreign({ tab, host }: Shown): Promise<string | undefined> {
   const { port, origin } = host
