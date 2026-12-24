@@ -116,12 +116,14 @@ export const imagesCases: readonly PageCase[] = [
   },
   {
     name: "the disk Worker that erases comes from where the page says",
-    right: "none",
-    got: () =>
-      errnoOf(
-        images.eraseCorrupt(`images-${crypto.randomUUID()}`, {
-          workers: { disk: new URL("/disk-worker.js?another", location.href) },
-        }),
-      ),
+    right: ["none", "Error: disk Worker"],
+    async got() {
+      const eraseWith = (script: string): Promise<unknown> => {
+        const workers = { disk: new URL(script, location.href) }
+        return errnoOf(images.eraseCorrupt(`images-${crypto.randomUUID()}`, { workers }))
+      }
+      const missing = String(await eraseWith("/no-such-worker.js"))
+      return [await eraseWith("/disk-worker.js?another"), missing.slice(0, 18)]
+    },
   },
 ]
