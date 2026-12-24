@@ -280,7 +280,7 @@ test("a name has one listener, and is free again when that one closes", async ()
   await (await listen()).close()
   await filesystem.writeFile(PATH, "somebody's")
   expect(await refusal(listen())).toBe(EADDRINUSE)
-  expect(textOf(await filesystem.readFile(PATH))).toBe("somebody's")
+  expect(textOf((await filesystem.readFile(PATH))!)).toBe("somebody's")
 })
 test("what somebody has put in the place of the socket's file stays when the listener closes", async () => {
   const { filesystem, listen, program } = await world()
@@ -289,7 +289,7 @@ test("what somebody has put in the place of the socket's file stays when the lis
   await filesystem.writeFile(PATH, "somebody's")
   expect(program.connect(PATH)).toBe(-ECONNREFUSED)
   await listener.close()
-  expect(textOf(await filesystem.readFile(PATH))).toBe("somebody's")
+  expect(textOf((await filesystem.readFile(PATH))!)).toBe("somebody's")
 })
 test("a listener takes its file away though the directory has another name by then", async () => {
   const { filesystem, listen, program } = await world()
@@ -300,7 +300,7 @@ test("a listener takes its file away though the directory has another name by th
   await filesystem.writeFile(PATH, "somebody's")
   await listener.close()
   expect(await filesystem.stat("/run/moved/service")).toBeUndefined()
-  expect(textOf(await filesystem.readFile(PATH))).toBe("somebody's")
+  expect(textOf((await filesystem.readFile(PATH))!)).toBe("somebody's")
 })
 
 const NAMES = ["", ".", "..", "a/b", "a\0b", "n".repeat(109), "€".repeat(37)]
