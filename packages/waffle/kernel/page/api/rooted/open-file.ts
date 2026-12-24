@@ -40,11 +40,8 @@ export interface OpenParts {
 export function openFileOf(parts: OpenParts, file: OpenedFile, volume: number): OpenFile {
   const { locks, session } = parts
   const close = async (): Promise<void> => {
-    try {
-      await locks.closing(file)
-    } finally {
-      await file.close()
-    }
+    await locks.closing(file)
+    await file.close()
   }
   const held = session.keep(new Held(session, { close }))
   return {

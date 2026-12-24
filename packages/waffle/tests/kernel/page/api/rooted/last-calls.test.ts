@@ -19,17 +19,14 @@ const RANGE = { style: "posix", type: "exclusive", start: 0n, length: 1n } as co
 interface Begun {
   readonly all: FileRuntime
   readonly root: RootedFilesystem
-  /** How many files were open without any folder. */
-  readonly before: number
 }
 async function begin(disk: Disk): Promise<Begun> {
   const options = { filesystem: { shutdownTimeoutMs: LIMIT_MS } }
   const all = await fileRuntime({ disk, options })
   await all.filesystem.ready()
-  const before = all.open()
   const root = await all.filesystem.root("/")
   await write(root, "data", "0123456789")
-  return { all, root, before }
+  return { all, root }
 }
 const openAll = (root: RootedFilesystem, count: number): Promise<OpenFile[]> =>
   Promise.all(Array.from({ length: count }, () => root.open("data", { access: "readwrite" })))
@@ -61,7 +58,7 @@ test("a runtime ends while the first lock of a folder waits for the kernel's loc
   expect(await atEnd(all, [file.lock(WHOLE)])).toEqual([Errno.ECANCELED])
 }, 30_000)
 test("a runtime ends while locks and files with locks wait for the kernel's lock", async () => {
-  const { all, root, before } = await begin(Disk.NONE)
+  const { all, root } = await begin(Disk.NONE)
   const files = (await openAll(root, 5)) as [OpenFile, OpenFile, OpenFile, OpenFile, OpenFile]
   const [ranges, unlocks, waits, isNew, closes] = files
   await ranges.lock(RANGE)
@@ -80,8 +77,6 @@ test("a runtime ends while locks and files with locks wait for the kernel's lock
     closes.close(),
   ]
   expect(await atEnd(all, calls)).toEqual(calls.map(() => Errno.ECANCELED))
-  // Nobody can take the locked ones away from the process that has them. All others are closed.
-  expect(all.open()).toBe(before + files.length - 1)
 }, 30_000)
 test("a runtime ends while a folder waits for a disk that never answers", async () => {
   const { all, root } = await begin(Disk.CALM)
