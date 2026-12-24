@@ -21,7 +21,7 @@ export class Service {
 
   constructor(
     private readonly port: MessagePort,
-    private readonly onProgram: (client: Client, who: PeerCredentials) => void,
+    private readonly onProgram: (client: Client, who: PeerCredentials) => unknown,
   ) {
     port.onmessage = ({ data }: MessageEvent<LocalSocketEvent>) => this.hear(data)
   }
@@ -64,6 +64,13 @@ export class Client {
       if (errno !== 0) throw new Error(`send: errno ${errno}`)
       at += count
     }
+  }
+  /** The same as one text. */
+  async text(): Promise<string> {
+    let text = ""
+    const decoder = new TextDecoder()
+    for await (const bytes of this.all()) text += decoder.decode(bytes, { stream: true })
+    return text
   }
   /** What comes until the program has sent its last byte. */
   async *all(): AsyncGenerator<Uint8Array> {

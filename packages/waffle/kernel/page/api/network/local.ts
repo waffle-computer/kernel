@@ -55,7 +55,13 @@ export class LocalListeners {
       const listener = await outside.listenAt(name, MOST_WAITING, (socket) => file.make(socket))
       const service = new LocalService(outside, listener)
       let closing: Promise<void> | undefined
-      const end = (): Promise<void> => service.close().finally(() => file.remove())
+      const end = async (): Promise<void> => {
+        try {
+          await service.close()
+        } finally {
+          await file.remove()
+        }
+      }
       return { port: service.port, close: () => (closing ??= end()) }
     } catch (error) {
       await file.remove()

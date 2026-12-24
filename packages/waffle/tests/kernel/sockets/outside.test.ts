@@ -235,6 +235,14 @@ test("a connection that nobody would hear of is closed, and the listener goes on
   await until(() => taken === 1)
   await outside.stop()
 })
+test("a start that finds no room for its epoll set leaves no process behind", async () => {
+  const { page } = world()
+  const full = spyOn(addedTo(page).epolls, "create").mockReturnValue(-Errno.NFILE)
+  await expect(Outside.start(page)).rejects.toThrow(`errno ${Errno.NFILE}`)
+  expect(page.counts().processes).toBe(0)
+  full.mockRestore()
+  await (await Outside.start(page)).stop()
+})
 test("whoever waits for room in a connection hears that the page has closed it", async () => {
   const { outside, listener, dial } = await serving()
   dial()

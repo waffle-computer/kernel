@@ -33,6 +33,7 @@ import {
   type Sockets,
   SocketType,
 } from "../core.ts"
+import { ECANCELED } from "../../core/control/errno.ts"
 import { memoizeLoad } from "../../core/control/memoize-load.ts"
 import { addedTo } from "../core-install.ts"
 import { Lookout } from "../events/lookout.ts"
@@ -146,6 +147,10 @@ export interface KnownNames {
 export type NamesLoader = () => Promise<Pick<typeof import("./names.ts"), "serveNames">>
 const loadNames: NamesLoader = () => import("./names.ts")
 
+/** Of one wait for the lock that begins now: whether it has lasted too long. A Worker may keep the lock for good. */
+export type Patience = () => () => boolean
+const endless: Patience = () => () => false
+
 export class Outside {
   readonly buffer = new Uint8Array(CHUNK)
   private readonly open = new Map<number, Connection>()
@@ -168,6 +173,7 @@ export class Outside {
     readonly slot: number,
     private readonly epoll: number,
     load: NamesLoader,
+    private readonly patience: Patience,
   ) {
     this.startNames = memoizeLoad(() => load().then(({ serveNames }) => serveNames(this)))
     const isPage = kernel.worker === PAGE_OWNER
@@ -180,13 +186,17 @@ export class Outside {
       kernel.onWake = (woken) =>
         woken === slot && !this.isStopped ? queueMicrotask(() => this.look()) : others?.(woken)
   }
-  static async start(kernel: Kernel, load = loadNames): Promise<Outside> {
+  static async start(kernel: Kernel, load = loadNames, patience = endless): Promise<Outside> {
     const { sockets, epolls } = addedTo(kernel)
-    const slot = await kernel.whenTaken(() => kernel.createHost(kernel.worker))
-    if (slot === NONE) throw new SocketError(Errno.AGAIN)
-    const epoll = await kernel.whenTaken(() => epolls.create(slot, true))
+    const slot = await changed(kernel, patience, () => kernel.createHost(kernel.worker))
+    if (slot < 0) throw new SocketError(-slot)
+    const epoll = await changed(kernel, patience, () => {
+      const made = epolls.create(slot, true)
+      if (made < 0) kernel.end(slot, 0)
+      return made
+    })
     if (epoll < 0) throw new SocketError(-epoll)
-    return new Outside(kernel, sockets, epolls, slot, epoll, load)
+    return new Outside(kernel, sockets, epolls, slot, epoll, load, patience)
   }
   /** Every connection that it holds is lost. */
   async stop(): Promise<void> {
@@ -195,7 +205,8 @@ export class Outside {
     this.lookout.stop()
     const all = Array.from(this.open.values())
     this.open.clear()
-    await this.kernel.whenTaken(() => this.kernel.end(this.slot, 0))
+    // When somebody keeps the lock, the system ends without this too.
+    await whenTaken(this.kernel, this.patience, () => this.kernel.end(this.slot, 0))
     for (const connection of all) connection.tell()
     this.goOn()
   }
@@ -204,7 +215,7 @@ export class Outside {
 
   /** `work` uses the tables, usually to make one change, and is done with them when it returns. */
   call<T>(work: UnderLock<T>): Promise<T> {
-    return this.kernel.whenTaken(() => {
+    return changed(this.kernel, this.patience, () => {
       if (this.isStopped) throw new SocketError(Errno.BADF)
       return work()
     })
@@ -292,10 +303,11 @@ export class Outside {
   async close(connection: Connection): Promise<void> {
     if (this.open.get(connection.fd) !== connection) return
     this.open.delete(connection.fd)
-    await this.call(() => this.kernel.close(this.slot, connection.fd))
+    // The end of the process closes it too.
+    await whenTaken(this.kernel, this.patience, () => {
+      if (!this.isStopped) this.kernel.close(this.slot, connection.fd)
+    })
     connection.tell()
-    // Whoever waited for room there hears that it is closed.
-    this.goOn()
   }
   async socket(type = SocketType.STREAM, domain = Domain.INET4): Promise<Connection> {
     const fd = await this.call(() => this.sockets.open(this.slot, domain, type, true, true))
@@ -501,6 +513,20 @@ export class Outside {
   }
 }
 
+/** Makes one change of the tables as soon as nobody else has their lock. Nothing when that took too long. */
+function whenTaken<T>(
+  kernel: Kernel,
+  patience: Patience,
+  work: UnderLock<T>,
+): Promise<{ readonly answer: T } | undefined> {
+  return kernel.whenTaken(() => ({ answer: work() }), undefined, patience())
+}
+/** The same for a caller who needs the answer. */
+async function changed<T>(kernel: Kernel, patience: Patience, work: UnderLock<T>): Promise<T> {
+  const done = await whenTaken(kernel, patience, work)
+  if (!done) throw new SocketError(ECANCELED)
+  return done.answer
+}
 /** Nothing in place of a connection when a table was full. */
 function unlessFull(error: unknown): undefined {
   if (!(error instanceof SocketError) || !FULL.has(error.errno)) throw error
