@@ -417,6 +417,43 @@ export const SOCKET_STOPS: Readonly<Record<string, Stop>> = {
     call: (h) => net(h, "shutdown", 0, Shut.BOTH),
     wakes: true,
   },
+  "shut down the reading of a local socket for somebody who waits for room": {
+    prepare: (h) => {
+      const child = pairWithChild(h)
+      write(h, 0, BLOCK_BYTES)
+      as(h, child, () => waits(() => write(h, 0, LITTLE)))
+    },
+    call: (h) => net(h, "shutdown", 1, Shut.READ),
+    wakes: true,
+  },
+  // TypeScript refuses to shut a listener down, so there nothing changes.
+  "shut down a listener that has three connections": {
+    prepare: crowded,
+    call: (h) => net(h, "shutdown", 0, Shut.READ),
+    wakes: true,
+    quiet: true,
+  },
+  "shut down a local listener for somebody who accepts": {
+    prepare: (h) => {
+      listens(h, NAME)
+      const child = childOf(h, h.task, OTHER)
+      as(h, child, () => waits(() => accept(h)))
+    },
+    call: (h) => net(h, "shutdown", 0, Shut.READ),
+    wakes: true,
+    quiet: true,
+  },
+  "send a datagram to nobody, for somebody who waits for one": {
+    prepare: (h) => {
+      datagrams(h)
+      netWith(h, "connect", 1, HERE)
+      close(h, 0)
+      const child = childOf(h, h.task, OTHER)
+      as(h, child, () => waits(() => read(h, 1, LITTLE)))
+    },
+    call: (h) => net(h, "send", 1, BUFFER, LITTLE, 0, RESULT),
+    wakes: true,
+  },
   "receive a large part in a thread, for somebody who waits for room": {
     prepare: (h) => {
       const child = pairWithChild(h)
