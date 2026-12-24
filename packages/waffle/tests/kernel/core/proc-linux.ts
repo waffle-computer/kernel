@@ -228,6 +228,20 @@ const cases: Readonly<Record<string, Case>> = {
     isIn("/etc")
     f.isWhole(h)
   },
+  "a path may lead through 40 links, also when something is to be made or removed at its end"(f) {
+    const look = new Look(f)
+    const { h, program } = look
+    // Each `/proc/self/root` has two links, and the end has one.
+    const name = (links: number): string =>
+      `${"/proc/self/root".repeat((links - 1) / 2)}/proc/self/comm`
+    f.equal("open or make", program.open(name(39), Open.CREAT), 0)
+    f.equal("close", program.close(program.moved ?? -1), 0)
+    f.equal("unlink", unlink(h, name(39)), Errno.PERM)
+    f.equal("mkdir", mkdir(h, name(39)), Errno.EXIST)
+    f.equal("open with too many", program.open(name(41), Open.CREAT), Errno.LOOP)
+    f.equal("unlink with too many", unlink(h, name(41)), Errno.LOOP)
+    f.isWhole(h)
+  },
   "nobody works in a directory of /proc that they may not search"(f) {
     const look = new Look(f)
     const child = look.child()

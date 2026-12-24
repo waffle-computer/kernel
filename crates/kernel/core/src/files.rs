@@ -437,6 +437,7 @@ fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target
     question.lay_out();
     let mut at = question;
     loop {
+        let links = at.area.links().get();
         let leaf = Leaf::of(edit.quiet(), at)?;
         let name = match leaf.last {
             Last::Name(name) if !leaf.has_slash => name,
@@ -448,6 +449,8 @@ fn find_or_plan(edit: Edit, question: Question, wanted: Wanted) -> Result<Target
             Last::Nothing | Last::Here | Last::Above => return Err(Errno::EISDIR.into()),
         };
         let Node::Stored(parent) = leaf.parent else {
+            // This follows the path once more, and its links count once.
+            at.area.links().put(links);
             return open_there(edit.quiet(), at, wanted).map(Target::There);
         };
         let Some(entry) = entry_of(edit, parent, name)? else {

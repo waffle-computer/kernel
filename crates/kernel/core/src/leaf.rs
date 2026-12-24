@@ -87,6 +87,7 @@ impl Leaf {
             ..
         } = question;
         let looks = thread.home().get();
+        count_links_anew(area);
         let walked = walk_all(quiet, area, looks, uid, gid, start, self.end, false);
         walked.unpack().err().unwrap_or(there.into())
     }
