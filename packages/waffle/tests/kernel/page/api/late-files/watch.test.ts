@@ -6,7 +6,7 @@ import type {
 } from "../../../../../kernel/page/types/files.ts"
 import { ROOT_INO, USER } from "../../../core.ts"
 import { newWorker } from "../../../world.ts"
-import { Disk } from "../files/file-runtime.ts"
+import { Disk, type FileRuntime } from "../files/file-runtime.ts"
 import { bytesOf, endAll, start } from "../rooted/product.ts"
 import { fill, optionsFor } from "./reader.ts"
 
@@ -174,31 +174,31 @@ test("many changes at once come in few batches, whole and in their order", async
   expect(heard.batches.length).toBeLessThan(BURST / 20)
 })
 
-/** How many timers the page begins in a moment in which nothing happens. */
-async function timersOfRest(): Promise<number> {
-  // One that was begun before may still come to its end.
+/** How often the page looks for changes in a moment in which nothing happens. */
+async function looksAtRest({ watches }: FileRuntime): Promise<number> {
+  const looks = spyOn(watches, "takeFor")
   await Bun.sleep(MOMENT_MS)
-  const timers = spyOn(globalThis, "setTimeout")
-  await Bun.sleep(MOMENT_MS)
-  const { length } = timers.mock.calls
-  timers.mockRestore()
+  const { length } = looks.mock.calls
+  looks.mockRestore()
   return length
 }
 test("a page looks for changes only as long as somebody watches", async () => {
-  const { filesystem } = await start()
+  const runtime = await start()
+  const { filesystem } = runtime
   await filesystem.mkdirp("/work/short")
-  const before = await timersOfRest()
   const [first, last] = [await listen(filesystem, "/work"), await listen(filesystem, "/work")]
   first.handle.close()
-  expect(await timersOfRest()).toBeGreaterThan(before)
+  await first.handle.closed
+  expect(await looksAtRest(runtime)).toBeGreaterThan(0)
   last.handle.close()
-  expect(await timersOfRest()).toBe(before)
+  await last.handle.closed
+  expect(await looksAtRest(runtime)).toBe(0)
 
   const short = await listen(filesystem, "/work/short")
-  await filesystem.writeFile("/work/short/more", "text")
-  await filesystem.sync()
-  expect(short.names()).toContain("rename more")
+  await filesystem.remove("/work/short/probe")
+  // Nobody asks for this with a sync, so the page has to look by itself again.
   await filesystem.remove("/work/short")
   await short.handle.closed
-  expect(await timersOfRest()).toBe(before)
+  expect(short.names()).toContain("rename probe")
+  expect(await looksAtRest(runtime)).toBe(0)
 })

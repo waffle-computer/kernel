@@ -7,6 +7,7 @@ import {
   type ProgramRow,
   SystemImage,
 } from "../../../../../kernel/late/system-image.ts"
+import type { FileWatches } from "../../../../../kernel/core.ts"
 import { PageFiles } from "../../../../../kernel/page/page-files.ts"
 import type { Runtime, RuntimeOptions } from "../../../../../runtime.ts"
 import {
@@ -51,6 +52,8 @@ export interface FileRuntime {
   readonly files: PageFiles
   /** As a program has them. */
   readonly others: Files
+  /** What the page asks for changes. */
+  readonly watches: FileWatches
   readonly image: SystemImage
   readonly memory: SharedArrayBuffer
   readonly at: KernelLayout
@@ -75,6 +78,7 @@ export async function fileRuntime({
   if (disk === Disk.NONE) SharedStore.format(memory, at, false)
   else new NearDisk(memory, at, disk === Disk.FORGETFUL, file)
   const kernel = new Kernel(memory, at, PAGE_OWNER)
+  const { watches } = addedTo(kernel)
   const { runtime, lastCalls, supplies, resolve } = startLater(options)
   const files = new PageFiles(memory, at, lastCalls)
   kernel.mutex.mayPark = false
@@ -89,7 +93,7 @@ export async function fileRuntime({
     kernel,
     files,
     image,
-    watches: () => addedTo(kernel).watches,
+    watches: () => watches,
     bring: (...file) => pending.bringContents(...file),
     stop: () => (files.isDurable ? saved(files) : Promise.resolve(true)),
   })
@@ -98,6 +102,7 @@ export async function fileRuntime({
     filesystem: runtime.filesystem,
     files,
     others,
+    watches,
     image,
     memory,
     at,
