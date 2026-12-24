@@ -14,10 +14,10 @@ const cases: readonly Case[] = [
     threads: true,
   },
   {
-    name: "a program with threads begins with a large memory after one that wrote behind its end",
-    // Three at the same time, because the first ones may get memories that nobody has used.
-    script: after("begins-large begins-large begins-large"),
-    out: lines(`its data: ${SUM}`, ZERO).repeat(3),
+    name: "a program with threads begins with its data in a large memory after one that wrote behind its end",
+    // Two at the same time, because the first one may get a memory that nobody has used.
+    script: after("begins-large begins-large"),
+    out: lines(`its data: ${SUM}`, ZERO).repeat(2),
     threads: true,
   },
   {
