@@ -101,12 +101,16 @@ class Run {
       folder: this.folder,
       rows: `${at}.jsonl`,
       log: `${at}.log`,
+      browserLog: `${at}.browser.log`,
     }
     const ended = await runBrowserSuite(
       [process.execPath, join(import.meta.dir, "runner/part.ts"), JSON.stringify(plan)],
       {
         cwd: process.cwd(),
         env: {
+          // Playwright writes there what the browser's processes say.
+          DEBUG: "pw:browser",
+          DEBUG_FILE: plan.browserLog,
           ...process.env,
           STORAGE_SCRATCH_ROOT: this.folder,
           PROCESS_SCRATCH_ROOT: this.folder,
