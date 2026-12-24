@@ -163,16 +163,8 @@ const pageOf = (world: World, slot: number, step?: () => void): Page =>
 
 const LONGEST = `/${"d/".repeat(2047)}`
 const TOO_LONG = `${LONGEST.slice(0, 4095)}d`
-/** What Rust leaves to TypeScript: links that go round, two of the devices, and a path that is too long. */
-const FOR_TYPESCRIPT: readonly string[] = [
-  "/loop1",
-  "/loop1/x",
-  "/chain44",
-  "/open/self",
-  "/dev/null",
-  "/dev/tty",
-  TOO_LONG,
-]
+/** What Rust leaves to TypeScript. */
+const FOR_TYPESCRIPT: readonly string[] = [TOO_LONG]
 const PATHS: readonly string[] = [
   "/",
   "//etc/./passwd",

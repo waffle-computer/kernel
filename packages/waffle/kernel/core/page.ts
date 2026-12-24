@@ -55,7 +55,6 @@ export class PageCore {
   readonly data: number
   private readonly calls: PageCalls
   private readonly enter: (slot: number) => void
-  private readonly encoder = new TextEncoder()
   private slot = 0
   /** What a `read` or `write` has moved before it came to a part that is for TypeScript. */
   private moved = 0
@@ -129,10 +128,13 @@ export class PageCore {
     this.view.setUint32(this.answer, moved, true)
     return 0
   }
-  /** Puts a path where a call can name it, and answers how long it is. Of one that is too long there is only enough to say so. */
+  /**
+   * Puts a path where a call can name it, and answers how long it is. As everywhere in the store, each character is one byte. Of
+   * a path that is too long there is only enough to say so.
+   */
   putPath(path: string, at: number = this.path): number {
-    const bytes = this.encoder.encode(path).subarray(0, AREA.PATH_BYTES)
-    this.bytes.set(bytes, at)
-    return bytes.length
+    const length = Math.min(path.length, AREA.PATH_BYTES)
+    for (let i = 0; i < length; i++) this.bytes[at + i] = path.charCodeAt(i)
+    return length
   }
 }
