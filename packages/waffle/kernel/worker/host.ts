@@ -996,8 +996,7 @@ export abstract class Host implements Lifecycle {
     // Its bytes are with the compiler already.
     if (program.work) return this.waitFor(asker, program)
     // Only a program without a number is compiled from its file.
-    const bytes =
-      program.id === NONE ? file!.readAll(asker.slot) : this.image.bytesOf(program.id)
+    const bytes = program.id === NONE ? file!.readAll(asker.slot) : this.image.bytesOf(program.id)
     if (typeof bytes === "number") return bytes
     const waits = this.await(asker, program, () => bytes)
     file?.forget()
