@@ -10,7 +10,6 @@ const CTRL_D = "\x04"
 const [HUP, INT] = [1, 2]
 const MOST_TERMINALS = 32
 /** So much output waits in the kernel at most. */
-const QUEUE = 32_768
 const PROMPT = "$ "
 const SETTLE_LOOKS = 100
 const LOOK_MS = 20
@@ -109,7 +108,8 @@ const cases: readonly PageCase[] = [
       // The first one has left a full queue.
       await screen.until("ready")
       type(terminal, "q")
-      return [exit, await exitOf(next), late <= 2 * QUEUE]
+      // The key waits for room to show itself, and the program may take that first, again and again. Some pieces come before it, but not megabytes.
+      return [exit, await exitOf(next), late < MB]
     },
   },
   {
