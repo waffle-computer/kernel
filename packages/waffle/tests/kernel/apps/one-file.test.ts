@@ -1,60 +1,141 @@
-/** A start runs the file that it has looked at, whatever others do with names and files meanwhile. */
+/** A start runs the file that it has opened, whatever others do with names and files meanwhile. */
 import { afterAll, expect, test } from "bun:test"
 import { mkdtemp, rm } from "node:fs/promises"
-import type { HostOptions } from "../../../kernel/worker/options.ts"
-import type { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
-import { I32 } from "../../../kernel/worker/wasm-code.ts"
+import { BLOCK } from "../../../kernel/abi/calls.ts"
+import { ETXTBSY, WaitOption } from "../../../kernel/abi/wire.ts"
+import { compile } from "../../../kernel/worker/compile.ts"
+import { type HostOptions, Spread } from "../../../kernel/worker/options.ts"
+import { SuspendHost } from "../../../kernel/worker/suspend-host.ts"
+import { I32, Op, VOID } from "../../../kernel/worker/wasm-code.ts"
+import { rewriteInterruptsOwned } from "../../../interrupt/rewriter-internal.ts"
 import { bootWith } from "../check.ts"
-import { endApp, exited, Files, ROOT_INO, Signal } from "../core.ts"
+import {
+  appCount,
+  auditFiles,
+  endApp,
+  Errno,
+  Files,
+  HandleField,
+  Head,
+  Kernel,
+  NONE,
+  OpenFlag,
+  ROOT_INO,
+  Signal,
+  signaled,
+  startErrnoOf,
+} from "../core.ts"
 import { SCRATCH } from "../places.ts"
-import { build, call, constant, type Import } from "../worker/module.ts"
-import { pageOn } from "./page.ts"
+import { build, call, constant, DROP, type Func, type Import } from "../worker/module.ts"
+import { type Page, pageOn } from "./page.ts"
 
-const HANG_MS = 20_000
-const RUNNABLE = 0o755
-/** The Worker of another process, whose files and names these are too. */
+const HANG_MS = 120_000
+const [RUNNABLE, PRIVATE] = [0o755, 0o644]
+/** The Worker of another process, which has the same files. */
 const OTHER_WORKER = 3
-/** A program of the image that is larger than 256 KiB is not compiled at once, so somebody can end its first start. */
+/** Too large to be compiled at once, and to be read in one go. */
 const LARGE = 300 * 1024
-const EXIT: Import = {
-  module: "wasi_snapshot_preview1",
-  name: "proc_exit",
-  params: [I32],
-  results: [],
-}
-/** Ends with this status. */
-const ending = (status: number, padding = 0): Uint8Array<ArrayBuffer> =>
+
+// Programs
+
+const WASI = "wasi_snapshot_preview1"
+const EXIT: Import = { module: WASI, name: "proc_exit", params: [I32], results: [] }
+const own = (name: string, count: number): Import => ({
+  module: "runtime_proc",
+  name,
+  params: Array.from({ length: count }, () => I32),
+  results: [I32],
+})
+const [I32_LOAD, I32_LT_S] = [0x28, 0x48]
+const bytesOf = (text: string): Uint8Array => new TextEncoder().encode(text)
+const words = (...all: readonly number[]): Uint8Array =>
+  new Uint8Array(new Uint32Array(all).buffer)
+
+/** Ends with this status. Two of them differ in their first and in their last bytes. */
+const ending = (status: number, padding = LARGE): Uint8Array<ArrayBuffer> =>
   build({
     imports: [EXIT],
     functions: [{ code: constant(status).concat(call(0)), export: "_start" }],
-    customs: [["padding", new Uint8Array(padding)]],
+    customs: [["padding", new Uint8Array(padding).fill(status)]],
   })
-const [SYSTEM, OTHER] = [10, 20]
+/** A record that names a program and no arguments, for `exec` and `posix_spawn`. */
+enum At {
+  RECORD = 0,
+  STRINGS = 32,
+  STATUS = 48,
+  NAME = 64,
+}
+const EXEC_BYTES = 12
+const SPAWN_BYTES = 28
+const starting = (name: string, imports: readonly Import[], func: Func): Uint8Array<ArrayBuffer> =>
+  build({
+    imports: [EXIT].concat(imports),
+    functions: [{ ...func, export: "_start" }],
+    data: [
+      { at: At.RECORD, bytes: words(At.NAME, At.STRINGS, At.STRINGS + 8) },
+      { at: At.STRINGS, bytes: words(At.NAME) },
+      { at: At.NAME, bytes: bytesOf(`${name}\0`) },
+    ],
+  })
+/** The errno on top of the stack, with a minus sign, becomes the status. */
+const failing = [Op.LOCAL_SET, 0].concat(
+  constant(0),
+  Op.LOCAL_GET,
+  0,
+  Op.I32_SUB,
+  call(0),
+)
+/** Goes on as another program, or ends with the errno. */
+const execs = (name: string): Uint8Array<ArrayBuffer> =>
+  starting(name, [own("exec", 2)], {
+    locals: [I32],
+    code: constant(At.RECORD).concat(constant(EXEC_BYTES), call(1), failing),
+  })
+/** Ends as its child does, or with the errno when there is none. */
+const spawns = (name: string): Uint8Array<ArrayBuffer> =>
+  starting(name, [own("spawn", 2), own("waitid", 4)], {
+    locals: [I32],
+    code: constant(At.RECORD).concat(
+      constant(SPAWN_BYTES),
+      call(1),
+      [Op.LOCAL_TEE, 0],
+      constant(0),
+      [I32_LT_S, Op.IF, VOID, Op.LOCAL_GET, 0],
+      failing,
+      Op.END,
+      constant(0),
+      constant(0),
+      constant(WaitOption.EXITED),
+      constant(At.STATUS - 8),
+      call(2),
+      DROP,
+      constant(At.STATUS),
+      [I32_LOAD, 2, 0],
+      call(0),
+    ),
+  })
+const [SYSTEM, LOOKED_AT, OTHER] = [100, 101, 102]
+const [ONE, TWO] = [ending(LOOKED_AT), ending(OTHER)]
 
 const folder = await mkdtemp(`${SCRATCH}/kernel-one-file-`)
 afterAll(() => rm(folder, { recursive: true }))
-await Bun.write(`${folder}/system.wasm`, ending(SYSTEM, LARGE))
-
-const boot = (options: Partial<HostOptions> = {}): Promise<SuspendHost> =>
+await Bun.write(`${folder}/system.wasm`, ending(SYSTEM))
+const boot = (options: Parameters<typeof bootWith>[3] = {}): Promise<SuspendHost> =>
   bootWith(
     [{ id: "system", path: "/usr/bin/system", aliases: [] }],
     (id) => `${folder}/${id}.wasm`,
     undefined,
     { diagnostic: () => {}, ...options },
   )
-/** What another process does with the files. */
-const otherFiles = ({ kernel }: SuspendHost): Files =>
-  new Files(kernel.memory, kernel.at, OTHER_WORKER)
 
 test(
   "a copy of a system program whose first start was killed is compared with that program again",
   async () => {
     const { promise: isAsked, resolve } = Promise.withResolvers<void>()
-    const compile = (): Promise<never> => (resolve(), new Promise(() => {}))
-    const host = await boot({ compile })
+    const host = await boot({ compile: () => (resolve(), new Promise(() => {})) })
     const { start, ended, kernel } = pageOn(host)
     host.files.makeDirs("/work")
-    host.files.putNow("/work/copy", ending(SYSTEM, LARGE), RUNNABLE)
+    host.files.putNow("/work/copy", ending(SYSTEM), RUNNABLE)
     const { image } = host
     let compared = 0
     const indexOf = image.indexOf.bind(image)
@@ -69,6 +150,385 @@ test(
     start("/work/copy")
     while (compared === 1) await Bun.sleep(1)
     expect(compared).toBe(2)
+  },
+  HANG_MS,
+)
+
+// Somebody else, at every step of a start
+
+/** What happens right before the next step. */
+let between = (): void => {}
+class WatchedFiles extends Files {
+  /** A step inside of a change is none: nobody else can do anything then. */
+  private step(): void {
+    if (!this.lock.held()) between()
+  }
+  override stat(...given: Parameters<Files["stat"]>): number {
+    this.step()
+    return super.stat(...given)
+  }
+  override open(...given: Parameters<Files["open"]>): number {
+    this.step()
+    return super.open(...given)
+  }
+  override fstat(...given: Parameters<Files["fstat"]>): number {
+    this.step()
+    return super.fstat(...given)
+  }
+  override readAt(...given: Parameters<Files["readAt"]>): number {
+    this.step()
+    return super.readAt(...given)
+  }
+  override close(handle: number): number {
+    this.step()
+    return super.close(handle)
+  }
+}
+/** Lets another Worker start every program, and starts what others give it. */
+class ApartHost extends SuspendHost {
+  protected override mustLeave(): boolean {
+    return true
+  }
+}
+
+const NAMES = ["one", "two", "new", "private", "script", "other-script"].concat(
+  ["l", "to-two", "to-private", "to-system"],
+)
+/** The files of one start, in a folder of their own. `l` is a link to `one`. */
+async function put(files: Files, dir: string): Promise<void> {
+  await files.patient(() => files.makeDirs(`${dir}/x`))
+  const programs = [
+    ["one", ONE, RUNNABLE],
+    ["two", TWO, RUNNABLE],
+    ["new", TWO, RUNNABLE],
+    ["private", TWO, PRIVATE],
+    ["script", bytesOf("#!l\n"), RUNNABLE],
+    ["other-script", bytesOf("#!two\n"), RUNNABLE],
+  ] as const
+  const links = [
+    ["l", "one"],
+    ["to-two", "two"],
+    ["to-private", "private"],
+    ["to-system", "/usr/bin/system"],
+  ] as const
+  for (const [name, bytes, mode] of programs) await files.put(`${dir}/${name}`, bytes, mode)
+  for (const [name, target] of links)
+    await files.patient(() => files.symlink(target, ROOT_INO, `${dir}/${name}`))
+}
+/** Whatever is left of them. */
+async function clear(files: Files, dir: string): Promise<void> {
+  for (const name of NAMES) await files.patient(() => files.unlink(ROOT_INO, `${dir}/${name}`))
+}
+interface Change {
+  readonly name: string
+  /** `BLOCK` when the disk has to bring something first. Then it is done again from the beginning. */
+  readonly does: (files: Files, dir: string) => number
+  /** How the start may end that this happens in. The first is how one ends that comes afterwards. */
+  readonly ends: readonly [after: number, ...meanwhile: number[]]
+  /** What `one` is afterwards. */
+  readonly after: number
+}
+const moves = (from: string, to: string) => (files: Files, dir: string) =>
+  files.rename(ROOT_INO, `${dir}/${from}`, ROOT_INO, `${dir}/${to}`)
+/** Opens the file, writes over it from its beginning, and closes it. */
+function overwrite(files: Files, path: string, flags: number, bytes: Uint8Array): number {
+  const handle = files.open(ROOT_INO, path, OpenFlag.WRITE | flags, 0)
+  if (handle < 0) return handle
+  let count = 0
+  for (let at = 0; at < bytes.length && count >= 0; at += count)
+    count = files.write(handle, bytes.subarray(at), at)
+  files.close(handle)
+  return Math.min(count, 0)
+}
+const CHANGES: readonly Change[] = [
+  {
+    name: "a link leads to another program",
+    does: moves("to-two", "l"),
+    ends: [OTHER, LOOKED_AT],
+    after: LOOKED_AT,
+  },
+  {
+    name: "a link leads to a program of the system",
+    does: moves("to-system", "l"),
+    ends: [SYSTEM, LOOKED_AT],
+    after: LOOKED_AT,
+  },
+  {
+    name: "a link leads to a program that nobody may run",
+    does: moves("to-private", "l"),
+    ends: [Errno.ACCES, LOOKED_AT],
+    after: LOOKED_AT,
+  },
+  {
+    name: "another file gets its name",
+    does: moves("new", "one"),
+    ends: [OTHER, LOOKED_AT],
+    after: OTHER,
+  },
+  {
+    name: "somebody writes over the file",
+    does: (files, dir) => overwrite(files, `${dir}/one`, 0, TWO),
+    ends: [OTHER, LOOKED_AT, ETXTBSY],
+    after: OTHER,
+  },
+  {
+    name: "somebody empties the file",
+    does: (files, dir) => overwrite(files, `${dir}/one`, OpenFlag.TRUNC, new Uint8Array(0)),
+    ends: [Errno.NOEXEC, LOOKED_AT, ETXTBSY],
+    after: Errno.NOEXEC,
+  },
+  {
+    name: "the file is removed",
+    does: (files, dir) => files.unlink(ROOT_INO, `${dir}/one`),
+    ends: [Errno.NOENT, LOOKED_AT],
+    after: Errno.NOENT,
+  },
+  {
+    name: "nobody may run the file any more",
+    does: (files, dir) => files.chmod(ROOT_INO, `${dir}/one`, PRIVATE),
+    ends: [Errno.ACCES, LOOKED_AT],
+    after: Errno.ACCES,
+  },
+]
+const SCRIPT_CHANGES: readonly Change[] = [
+  {
+    name: "another script gets its name",
+    does: moves("other-script", "script"),
+    ends: [OTHER, LOOKED_AT],
+    after: LOOKED_AT,
+  },
+  {
+    name: "a program gets its name",
+    does: moves("new", "script"),
+    ends: [OTHER, LOOKED_AT],
+    after: LOOKED_AT,
+  },
+]
+/** How many files are open, by programs or by the Worker itself. */
+function openFiles({ kernel: { memory, at } }: SuspendHost): number {
+  const all = new Int32Array(memory, at.base * Int32Array.BYTES_PER_ELEMENT)
+  const isOpen = (_: unknown, handle: number): boolean =>
+    handle > 0 && all[at.handle + handle * HandleField.WORDS + HandleField.INODE] !== 0
+  return Array.from({ length: all[Head.HANDLE_HIGH]! }).filter(isOpen).length
+}
+interface Options extends NonNullable<Parameters<typeof bootWith>[3]> {
+  /** Every program is started by another Worker than the one that was asked to. */
+  readonly isApart?: boolean
+}
+const SOURCES = [ending(SYSTEM), ONE, TWO].map((bytes) => Buffer.from(bytes))
+const ADMISSION = { admitter: async () => rewriteInterruptsOwned }
+const compileChecked: HostOptions["compile"] = async (id, source, checked, signal) => {
+  between()
+  const compiled = await compile(id, source, ADMISSION, checked, signal)
+  // Never a mixture of two, and under the number of the system's program only that one.
+  if (source.length > LARGE) expect(SOURCES.some((bytes) => bytes.equals(source))).toBe(true)
+  if (id !== NONE) expect(SOURCES[0]!.equals(source)).toBe(true)
+  between()
+  return compiled
+}
+
+/** Somebody does something in the middle of a start of the program `pid`. `BLOCK` when that has to wait. */
+type Deed = (pid: number) => number
+const NOTHING: Deed = () => 0
+interface World extends Page {
+  /** What another process has of the files. */
+  readonly other: Files
+  /**
+   * How the program at `path` ends, when `deed` happens before step `step` of its start. `NONE` when the start has fewer
+   * steps.
+   */
+  run(dir: string, path: string, deed: Deed, step: number): Promise<number>
+  /** Nothing is left of the programs that have ended, and no file is open but those that were at the beginning. */
+  isClean(): void
+}
+async function world({ isApart = false, ...options }: Options = {}): Promise<World> {
+  const Host = isApart ? ApartHost : SuspendHost
+  const host = await boot({ Files: WatchedFiles, Host, compile: compileChecked, ...options })
+  const { files, kernel } = host
+  const { memory, at } = kernel
+  if (isApart)
+    new Host(new Kernel(memory, at, 1), new WatchedFiles(memory, at, 2), host.image, {
+      spread: Spread.NONE,
+      askTurn: (turn) => void setImmediate(turn),
+      compile: compileChecked,
+      companion: () => Promise.reject(new Error("nobody forks")),
+    }).open()
+  await files.patient(() => files.makeDirs("/work/x"))
+  for (const [name, bytes] of STARTERS) await files.put(`/work/${name}`, bytes, RUNNABLE)
+  const other = new Files(memory, at, OTHER_WORKER)
+  const page = pageOn(host)
+  const run = async (dir: string, path: string, deed: Deed, step: number): Promise<number> => {
+    let [left, result, pid] = [step, BLOCK, NONE]
+    between = () => {
+      if (left-- > 0 || result !== BLOCK) return
+      other.waiter = page.self
+      result = other.waited(deed(pid))
+    }
+    pid = page.start(path, { cwd: dir })
+    const [, status] = await page.ended()
+    while (appCount(page.kernel, pid) > 0) await Bun.sleep(1)
+    between = () => {}
+    if (left >= 0) return NONE
+    if (result === BLOCK) result = await other.patient(() => deed(pid))
+    expect(result).toBeGreaterThanOrEqual(0)
+    return startErrnoOf(status) || (status === signaled(Signal.KILL) ? Signal.KILL : status >> 8)
+  }
+  // The programs that start others are compiled then, and take no steps for that.
+  await put(files, "/work/before")
+  for (const [name] of STARTERS)
+    expect(await run("/work/before", `/work/${name}`, NOTHING, 0)).toBe(LOOKED_AT)
+  const opened = openFiles(host)
+  const isClean = (): void => {
+    const wrong = auditFiles(host.kernel, files).concat(host.kernel.audit(), page.kernel.audit())
+    expect(wrong).toEqual([])
+    expect(openFiles(host)).toBe(opened)
+  }
+  return { ...page, other, run, isClean }
+}
+
+const STARTERS = [
+  ["execs", execs("l")],
+  ["spawns", spawns("l")],
+  ["execs-script", execs("script")],
+  ["spawns-script", spawns("script")],
+] as const
+const COMMAND = ["a command of the page", "l"] as const
+const EXECS = ["a program that execs", "/work/execs"] as const
+const SPAWNS = ["a program that spawns", "/work/spawns"] as const
+const SCRIPT = ["a script", "script"] as const
+const EXECS_SCRIPT = ["a program that execs a script", "/work/execs-script"] as const
+const SPAWNS_SCRIPT = ["a program that spawns a script", "/work/spawns-script"] as const
+type Start = readonly [start: string, path: string]
+type Row = [start: string, change: string, path: string, does: Change]
+const rowsOf = (starts: readonly Start[], changes: readonly Change[]): Row[] =>
+  starts.flatMap(([start, path]) =>
+    changes.map((change): Row => [start, change.name, path, change]),
+  )
+
+/** Starts `path` again and again, and each time `change` happens one step later. Answers how those starts ended. */
+async function everyStep(options: Options, path: string, change: Change): Promise<Set<number>> {
+  const { host, other, run, isClean } = await world(options)
+  const ends = new Set<number>()
+  for (let step = 0; ; step++) {
+    const dir = `/work/${step}`
+    await put(host.files, dir)
+    const end = await run(dir, path, () => change.does(other, dir), step)
+    if (end === NONE) return ends
+    ends.add(end)
+    // Whatever that start has made of it, each file is still what it is, and so is the system's.
+    expect(await run(dir, `${dir}/one`, NOTHING, 0)).toBe(change.after)
+    expect(await run(dir, `${dir}/two`, NOTHING, 0)).toBe(OTHER)
+    expect(await run(dir, "/usr/bin/system", NOTHING, 0)).toBe(SYSTEM)
+    await clear(host.files, dir)
+    isClean()
+  }
+}
+
+test.each(rowsOf([COMMAND, EXECS, SCRIPT, EXECS_SCRIPT], CHANGES))(
+  "%s, and at any step %s",
+  async (...[, , path, change]) => {
+    expect(await everyStep({}, path, change)).toEqual(new Set(change.ends))
+  },
+  HANG_MS,
+)
+test.each(rowsOf([SCRIPT, EXECS_SCRIPT, SPAWNS_SCRIPT], SCRIPT_CHANGES))(
+  "%s, and at any step %s",
+  async (...[, , path, change]) => {
+    expect(await everyStep({}, path, change)).toEqual(new Set(change.ends))
+  },
+  HANG_MS,
+)
+// The parent has the program compiled before there is a child, which then looks again. So nothing is left to read after its last look.
+test.each(rowsOf([SPAWNS, SPAWNS_SCRIPT], CHANGES))(
+  "%s, and at any step %s",
+  async (...[, , path, change]) => {
+    expect(await everyStep({}, path, change)).toEqual(new Set([change.ends[0]]))
+  },
+  HANG_MS,
+)
+// The old program is gone when another Worker finds that somebody has written to the file, so nobody can be told.
+test.each(rowsOf([EXECS, SPAWNS], CHANGES))(
+  "%s, which another Worker starts, and at any step %s",
+  async (...[, , path, change]) => {
+    const isWritten = change.ends.includes(ETXTBSY)
+    const allowed = change.ends.concat(isWritten ? Signal.KILL : [])
+    const seen = await everyStep({ isApart: true }, path, change)
+    expect(allowed).toEqual(expect.arrayContaining(Array.from(seen)))
+    expect(seen.has(isWritten ? Signal.KILL : LOOKED_AT)).toBe(true)
+  },
+  HANG_MS,
+)
+// Its answers come after a turn of the event loop, and the programs wait for them. So there are more steps, and not always the same.
+test.each(rowsOf([EXECS, SPAWNS_SCRIPT], CHANGES))(
+  "%s from a disk that forgets, and at any step %s",
+  async (...[, , path, change]) => {
+    const seen = await everyStep({ disk: true }, path, change)
+    expect(change.ends).toEqual(expect.arrayContaining(Array.from(seen)))
+  },
+  HANG_MS,
+)
+
+const PLACES: readonly (readonly [where: string, options: Options])[] = [
+  ["here", {}],
+  ["from a disk that forgets", { disk: true }],
+  ["in another Worker", { isApart: true }],
+]
+const KILLED = [COMMAND, EXECS, SPAWNS_SCRIPT].flatMap(([start, path]) =>
+  PLACES.map(([where, options]) => [start, where, path, options] as const),
+)
+test.each(KILLED)(
+  "%s that starts %s is killed at any step, and leaves nothing open",
+  async (...[, , path, options]) => {
+    const { host, kernel, run, isClean } = await world(options)
+    for (let step = 0, end = 0; end !== NONE; step++) {
+      const dir = `/work/${step}`
+      await put(host.files, dir)
+      end = await run(dir, path, (pid) => endApp(kernel, pid, Signal.KILL), step)
+      // At its last steps it can still end by itself first, or hear that it gets no child.
+      expect([Signal.KILL, LOOKED_AT, Errno.AGAIN, NONE]).toContain(end)
+      expect(await run(dir, `${dir}/one`, NOTHING, 0)).toBe(LOOKED_AT)
+      await clear(host.files, dir)
+      isClean()
+    }
+  },
+  HANG_MS,
+)
+
+/** A folder in which `one` is a copy of the system's program. Its first start was killed before anybody had compiled that. */
+async function withKilledCopy(dir: string): Promise<World> {
+  const { promise: isAsked, resolve } = Promise.withResolvers<void>()
+  let isSlow = true
+  const made = await world({
+    compile: (id, ...rest) => {
+      if (!isSlow || id === NONE) return compileChecked(id, ...rest)
+      resolve()
+      return new Promise(() => {})
+    },
+  })
+  const { host, kernel, start, ended } = made
+  await put(host.files, dir)
+  await host.files.put(`${dir}/one`, ending(SYSTEM), RUNNABLE)
+  const pid = start("l", { cwd: dir })
+  await isAsked
+  endApp(kernel, pid, Signal.KILL)
+  expect(await ended()).toEqual([pid, signaled(Signal.KILL)])
+  isSlow = false
+  return made
+}
+test(
+  "a copy of a system program was killed, and at any step of its next start a link leads to another program",
+  async () => {
+    const ends = new Set<number>()
+    const dir = "/work/copy"
+    for (let step = 0; !ends.has(NONE); step++) {
+      const { other, run, isClean } = await withKilledCopy(dir)
+      ends.add(await run(dir, "l", () => moves("to-two", "l")(other, dir), step))
+      expect(await run(dir, "/usr/bin/system", NOTHING, 0)).toBe(SYSTEM)
+      expect(await run(dir, `${dir}/one`, NOTHING, 0)).toBe(SYSTEM)
+      expect(await run(dir, `${dir}/two`, NOTHING, 0)).toBe(OTHER)
+      isClean()
+    }
+    expect(ends).toEqual(new Set([OTHER, SYSTEM, NONE]))
   },
   HANG_MS,
 )

@@ -53,6 +53,11 @@ type Options = Partial<
       readonly pages: number
       /** How many files there may be, because none can leave the memory without a disk. */
       readonly fileRows: number
+      /** With the disk of `LAB_DISK`, whatever that says. */
+      readonly disk: boolean
+      /** A Worker that differs from the real one, or its files. */
+      readonly Host: typeof SuspendHost
+      readonly Files: typeof Files
     }
 >
 
@@ -92,9 +97,18 @@ export async function bootWith(
   rows: readonly ProgramRow[],
   fileOf: (id: string) => string,
   trace?: (line: string) => void,
-  { away, bell, pages, fileRows, ...more }: Options = {},
+  {
+    away,
+    bell,
+    pages,
+    fileRows,
+    disk = Boolean(process.env.LAB_DISK),
+    Host = SuspendHost,
+    Files: OwnFiles = Files,
+    ...more
+  }: Options = {},
 ): Promise<SuspendHost> {
-  const openStore = process.env.LAB_DISK ? openNear : openInMemory
+  const openStore = disk ? openNear : openInMemory
   const image = new SystemImage(
     await loadImage(rows, async (id) => new Uint8Array(await readFile(fileOf(id)))),
   )
@@ -105,12 +119,12 @@ export async function bootWith(
   })
   const memory = newMemory(at)
   await openStore(memory, at)
-  const files = new Files(memory, at, 1)
+  const files = new OwnFiles(memory, at, 1)
   await installImage(files, image)
   const synthesize = await loadWafflifyCompanion(pathToFileURL(WAFFLIFY))
   const admitter = async (): Promise<Admit> => rewriteInterruptsOwned
   addFeatures()
-  const host = new SuspendHost(new Kernel(memory, at, 0, bell), files, image, {
+  const host = new Host(new Kernel(memory, at, 0, bell), files, image, {
     spread: Spread.NONE,
     trace,
     askTurn: (turn) => void setImmediate(turn),

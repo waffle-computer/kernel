@@ -4,14 +4,14 @@
  */
 import { BLOCK } from "../abi/calls.ts"
 import { Whence } from "../abi/wire.ts"
-import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS } from "../files/src/store.ts"
+import { Errno, FileType, newStat, OpenFlag, ROOT_INO, SOURCE_WORDS, type Stat } from "../files/src/store.ts"
 import { Change } from "../files/src/shared/witness.ts"
 import {
   COMPUTED, DentryField as D, DentryFlag, fileAt, FIRST_VOLUME, HandleField as H, Head, InodeField as I, LOAD_NAMES, LOAD_ROOM, LoadField, LoadState, ModeFlag, MountField, PAGE, ROOM_TRIES,
 } from "../files/src/shared/layout.ts"
 import { mountRow, volumesOf } from "../files/src/shared/mounts.ts"
 import { LockTaken } from "../files/src/shared/lock.ts"
-import { May, UNKNOWN, Who } from "../files/src/shared/lookup.ts"
+import { UNKNOWN, Who } from "../files/src/shared/lookup.ts"
 import { cutToFit, isUnfinished, MORE, SharedStore, SIZE_MOST, stepPages } from "../files/src/shared/shared-store.ts"
 import { Askings, Waiter } from "../late/askings.ts"
 import { OPEN_FILE } from "../late/open-file.ts"
@@ -21,7 +21,13 @@ import { MAX_FILES, USER } from "./kernel/layout.ts"
 import { FIRST_PROCESS_LOAD, type KernelLayout } from "./kernel/memory.ts"
 
 /** Owner, group and others may start a program. */
-const EXEC_BITS = 0o111
+/** Who may execute a file, in its mode. */
+enum Exec {
+  OWNER = 0o100,
+  GROUP = 0o010,
+  OTHERS = 0o001,
+  ANYBODY = OWNER | GROUP | OTHERS,
+}
 /** Write at the handle's position, and move it. */
 const AT_POSITION = -2
 /** One call asks for the names of this many directories. More means that they don't fit in memory together. */
@@ -481,10 +487,15 @@ export class Files extends SharedStore implements Handles {
   typeOf(ino: number): number {
     return this.typeAt(ino)
   }
-  /** Whether the program in this file may be started. That takes no right to read it. Root may do it when anybody may. */
-  mayRun(ino: number): boolean {
-    if (ino >= COMPUTED || this.typeOf(ino) !== FileType.FILE) return false
-    return (this.w[this.inode(ino) + I.MODE]! & EXEC_BITS) !== 0 && this.may(ino, May.SEARCH)
+  /**
+   * Whether the program in the file that `stat` describes may be started. That takes no right to read it. Root may do it when
+   * anybody may. It is asked of the look itself: the row can be another file's by now.
+   */
+  mayRun({ type, row, mode, uid, gid }: Stat): boolean {
+    if (type !== FileType.FILE || row >= COMPUTED || (mode & Exec.ANYBODY) === 0) return false
+    if (this.uid === 0) return true
+    if (uid === this.uid) return (mode & Exec.OWNER) !== 0
+    return (mode & (gid === this.paths.who[Who.GID] ? Exec.GROUP : Exec.OTHERS)) !== 0
   }
   /**
    * A change of other tables that looks up a path. It is made again when names of the way had to come from the disk. When

@@ -17,9 +17,10 @@ import {
   signaled,
   type Task,
 } from "../core.ts"
-import { Host, type ProgramFile, resumeJob } from "./host.ts"
+import { Host, resumeJob } from "./host.ts"
 import { host } from "./host-calls.ts"
 import { type HostOptions, Spread } from "./options.ts"
+import type { ProgramFile } from "./program-file.ts"
 import {
   arenaOf,
   type Image,
@@ -440,13 +441,14 @@ export class SuspendHost extends Host {
     void this.startLater(p, program, file)
   }
   private async startLater(p: Task, program: Program, file: ProgramFile): Promise<void> {
-    let missing = this.bring(p, file)
-    while (missing === BLOCK && !this.calls.gone(p)) {
+    let bytes = file.readAll(p.slot)
+    while (bytes === BLOCK && !this.calls.gone(p)) {
       await this.pause(p)
-      missing = this.bring(p, file)
+      bytes = file.readAll(p.slot)
     }
-    while (missing === 0 && !program.module && !program.failure && !this.calls.gone(p)) {
-      this.load(program, file.bytes)
+    this.kernel.closeProgram(p.slot)
+    while (typeof bytes !== "number" && !program.module && !program.failure && !this.calls.gone(p)) {
+      this.load(program, bytes)
       this.waitFor(p, program)
       await this.pause(p)
     }

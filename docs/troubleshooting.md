@@ -53,6 +53,7 @@ Inspect `exit.error`:
 | `EAGAIN` | Check process and launch capacity. Reap children before retrying. |
 | `ENOEXEC` | Check the module format, imports and whether the prepared receipt matches the output bytes.                                                                                         |
 | `EIO`     | A URL fetch failed or the adapter launcher threw.                                                                                    |
+| `ETXTBSY` | Something wrote to the program's file while it was read. Start it again when the file is complete.                                   |
 | `ENOMEM`  | Shared-memory admission or Wasm memory allocation was refused (common on Safari if declared maximums exceed the address-space cage). |
 
 See [Host ABI](host-abi.md) for all startup error codes and [Shared-memory reservations](shared-memory.md) for Safari sizing guidance.

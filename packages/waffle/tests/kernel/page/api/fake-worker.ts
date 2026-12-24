@@ -120,7 +120,7 @@ class FakeWorker {
     for (let path = executable, scripts = 0; scripts < MOST_SCRIPTS; scripts++) {
       const errno = files.stat(ROOT_INO, path, true, stat)
       if (errno < 0) return errno
-      if (!files.mayRun(stat.row)) return -Errno.ACCES
+      if (!files.mayRun(stat)) return -Errno.ACCES
       const head = this.headOf(path)
       if (WASM.every((byte, at) => head[at] === byte)) return found
       const names = interpreterOf(head)

@@ -2,7 +2,7 @@
 import type { SpawnRequest, StringBlock } from "../abi/calls.ts"
 import { MAIN_THREAD } from "./kernel/layout.ts"
 import type { Callers } from "./fork-stack.ts"
-import type { Image, Program } from "./program.ts"
+import type { Image, Program, Starting } from "./program.ts"
 
 export const NO_STRINGS: StringBlock = { bytes: new Uint8Array(0), count: 0 }
 
@@ -12,15 +12,6 @@ export interface Preparing {
   readonly child: Task
   /** How many of the file actions are done. */
   done: number
-}
-
-/** A program's file that is being read, a part at a time. */
-export interface Reading {
-  /** Which file, and which contents of it. */
-  readonly key: string
-  readonly bytes: Uint8Array
-  /** How much of it is there. */
-  at: number
 }
 
 export interface ThreadEntry {
@@ -80,8 +71,8 @@ export class Task {
   outside = false
   /** The child of the `posix_spawn` that it waits in. */
   preparing: Preparing | undefined
-  /** What its `exec` or `posix_spawn` has read of a program while it waits for the rest. */
-  reading: Reading | undefined
+  /** What its `exec` or `posix_spawn` knows of the program while it waits for the rest. */
+  starting: Starting | undefined
   /** It has an event loop, so it also hears of the descriptors that it only looked at. */
   hears = false
   /** Lets others write where its `write` has begun and isn't through. */
