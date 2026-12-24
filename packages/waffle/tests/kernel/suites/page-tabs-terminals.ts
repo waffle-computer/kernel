@@ -6,6 +6,7 @@ import {
   type Bench,
   NOTHING_MS,
   STATE_MS,
+  STILL_MS,
   type Tab,
   type TabsCase,
   unlike,
@@ -171,10 +172,16 @@ export const TERMINAL_CASES: readonly TabsCase[] = [
     async work(bench) {
       const [a, b] = await twoTabs(bench)
       const word = `awake-${bench.volume}`
-      const standing = b.call("standStill", word, STATE_MS)
-      await command(a, MUCH)
+      // In WebKit a tab that stands still doesn't see the cookie that should wake it.
+      const isWoken = bench.run.plan.engine === Engine.Chromium
+      const standing = b.call("standStill", word, isWoken ? STATE_MS : STILL_MS)
+      const isFirst = await Promise.race([
+        command(a, MUCH).then(() => true),
+        standing.then(() => false),
+      ])
       await a.call("wake", word)
-      if (!(await standing)) return "the first tab waited for this one"
+      await standing
+      if (!isFirst) return "the first tab waited for this one"
       await b.call("sees", END_OF_MUCH)
       return same(a, b, 2)
     },

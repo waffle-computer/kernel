@@ -365,6 +365,8 @@ test.each([
   "an app that grants %s hears of its mistake, and the other tab shows nothing",
   async (_, grants) => {
     const report = spyOn(globalThis, "reportError").mockImplementation(() => {})
+    // Another file of the same process may have counted there before.
+    report.mockClear()
     try {
       const { a, b, shared } = await twoTabs(site())
       a.presence.lease!.serve(() => grants(shared) as never)
