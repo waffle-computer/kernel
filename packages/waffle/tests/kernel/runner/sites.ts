@@ -20,6 +20,8 @@ export const Site = {
   Tabs: "tabs",
   /** What an app gets: `createRuntime()`, and the Workers that the package ships instead of those for tests. */
   Package: "package",
+  /** Each call of the page, with the same Workers. */
+  Calls: "calls",
 } as const
 export type Site = (typeof Site)[keyof typeof Site]
 
@@ -47,6 +49,8 @@ const SHIPPED: Entries = {
   "worker.js": join(PACKAGE, "kernel/worker/worker.ts"),
   "disk-worker.js": join(PACKAGE, "kernel/page/disk-worker.ts"),
   "admission-worker.js": join(PACKAGE, "kernel/worker/admission-worker.ts"),
+  // Only for a case that asks for it.
+  "held-disk-worker.js": join(LAB, "faults/shipped-disk-worker.ts"),
 }
 const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>> = {
   [Site.New]: () => newEntries({}),
@@ -56,6 +60,7 @@ const ENTRIES: Readonly<Record<Exclude<Site, typeof Site.Today>, () => Entries>>
       entriesIn("faults", ["page", "worker", "disk-worker", "admission-worker", "lane-worker"]),
     ),
   [Site.Tabs]: () => newEntries(entriesIn("tabs", ["page", "disk-worker"])),
+  [Site.Calls]: () => ({ ...SHIPPED, "page.js": join(HOSTS, "../page/api/browser.ts") }),
   [Site.Package]: () => SHIPPED,
 }
 
