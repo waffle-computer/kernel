@@ -11,7 +11,7 @@ import { extractRewindMap } from "../../interrupt/rewind-map.ts"
 import { type Admit, admitted } from "./admission.ts"
 import { type FirstMemory, MAIN, type Prepared } from "./first-memory.ts"
 import { memoryOutside, NONE } from "../core.ts"
-import { prepare, prepareCompanion } from "./prepare.ts"
+import { prepare, prepareCompanion } from "./prepare/prepare.ts"
 import { type Compiled, type ForkParts, wantedBy } from "./program.ts"
 
 export type Synthesize = (source: Uint8Array) => Uint8Array

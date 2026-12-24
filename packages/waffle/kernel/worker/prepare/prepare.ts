@@ -46,8 +46,8 @@ import {
   SIZE,
   SIZE_CALLS,
   SizeCall,
-} from "./first-memory.ts"
-import { prepareShared, SIZE_CALL_COUNT } from "./prepare-shared.ts"
+} from "../first-memory.ts"
+import { prepareShared, SIZE_CALL_COUNT } from "./shared.ts"
 import { replaceCode, rewriteCode, shares, sizes } from "./rewrite-code.ts"
 import {
   Cursor,
@@ -61,7 +61,7 @@ import {
   type Part,
   Section,
   u32,
-} from "./wasm-code.ts"
+} from "../wasm-code.ts"
 import {
   type Changeable,
   changeable,

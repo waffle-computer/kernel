@@ -8,8 +8,8 @@ import {
   type SizeCall,
   THREAD,
   THREAD_ENTRY,
-} from "./first-memory.ts"
-import { type Places, STEP, workBodies } from "./long-work.ts"
+} from "../first-memory.ts"
+import { type Places, STEP, workBodies } from "../long-work.ts"
 import {
   body,
   Cursor,
@@ -24,7 +24,7 @@ import {
   Simd,
   u32,
   VOID,
-} from "./wasm-code.ts"
+} from "../wasm-code.ts"
 import { type Code, replaceCode } from "./rewrite-code.ts"
 import {
   type Changeable,

@@ -25,9 +25,9 @@ import {
   SIZE_CALLS,
   SizeCall,
   START,
-} from "./first-memory.ts"
+} from "../first-memory.ts"
 import { rewriteCode, shares } from "./rewrite-code.ts"
-import { body, Cursor, fail, FUNCREF, get, Kind, name, Op, Section, u32 } from "./wasm-code.ts"
+import { body, Cursor, fail, FUNCREF, get, Kind, name, Op, Section, u32 } from "../wasm-code.ts"
 import {
   changeable,
   exportedFunction,

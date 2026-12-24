@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises"
 import { BUILD_SECTION, FORK_SECTION, forkPartsOf, sectionOf } from "../../kernel/worker/compile.ts"
 import { COPY_NAME } from "../../kernel/worker/fork-stack.ts"
 import { FORK_TOOL, SCRATCH } from "./places.ts"
-import { prepare, prepareCompanion } from "../../kernel/worker/prepare.ts"
+import { prepare, prepareCompanion } from "../../kernel/worker/prepare/prepare.ts"
 import {
   Cursor,
   HEADER_BYTES,

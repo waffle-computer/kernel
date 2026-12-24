@@ -1,6 +1,6 @@
 /** Puts other instructions in the place of some, in all functions of a program. */
-import { BYTES_PER_INSTRUCTION, LongWays, MANY_LOCALS, MOST, MOST_LOCALS } from "./long-code.ts"
-import { COUNTED, ENTRY_SHIFT, INSTEAD, MOST_UNCOUNTED, Work } from "./long-work.ts"
+import { BYTES_PER_INSTRUCTION, LongWays, MANY_LOCALS, MOST, MOST_LOCALS } from "../long-code.ts"
+import { COUNTED, ENTRY_SHIFT, INSTEAD, MOST_UNCOUNTED, Work } from "../long-work.ts"
 import {
   Cursor,
   fail,
@@ -13,7 +13,7 @@ import {
   skipType,
   u32,
   walk,
-} from "./wasm-code.ts"
+} from "../wasm-code.ts"
 import type { Module } from "./wasm-module.ts"
 
 const WORK_COUNT = Object.values(Work).filter((value) => typeof value === "number").length

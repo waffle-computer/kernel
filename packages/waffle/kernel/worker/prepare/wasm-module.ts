@@ -1,6 +1,6 @@
 /** A Wasm module whose sections can get more entries, and what is found in its sections: memories, tables, globals, exports and data. */
-import { CLEAR_BLOCK, type FirstMemory } from "./first-memory.ts"
-import { MOST_ENTRIES } from "./long-work.ts"
+import { CLEAR_BLOCK, type FirstMemory } from "../first-memory.ts"
+import { MOST_ENTRIES } from "../long-work.ts"
 import {
   Cursor,
   fail,
@@ -13,7 +13,7 @@ import {
   skipType,
   u32,
   walk,
-} from "./wasm-code.ts"
+} from "../wasm-code.ts"
 
 export const HAS_MAXIMUM = 1
 export const SHARED = 2
