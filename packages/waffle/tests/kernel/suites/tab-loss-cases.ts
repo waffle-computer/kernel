@@ -1,9 +1,7 @@
 /** Tabs that are left, hidden or ended in the middle of something. None keeps the files from the others, and what is lost is told. */
 import { waitForPageCondition } from "../../../testing/page-wait.ts"
-import type { State, Tab, Tabs } from "../runner/tabs.ts"
+import type { Left, State, Tab, Tabs } from "../runner/tabs.ts"
 
-/** A tab gives its disk Worker 20 seconds to start, and then its programs' Workers as long. */
-const START_MS = 40_000
 /** The disk Worker asks the browser about its file once a second. */
 const BUSY_MS = 1300
 /** So long nothing more is noted after the file was given up. */
@@ -14,10 +12,6 @@ const DISK_WORKER = "/disk-worker.js"
 const PROGRAM_WORKER = "/worker.js"
 const isSilenced = (): boolean => "isSilenced" in globalThis
 
-interface Left {
-  readonly isSaved: boolean
-  readonly ms: number
-}
 async function loadAgain(t: Tabs, tab: Tab, volume: string): Promise<State> {
   await tab.page.reload()
   await t.ready(tab.page)
@@ -71,17 +65,36 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
       const second = await t.open(volume)
       const two = await t.state(second)
       await t.sh(second, "echo there >there")
-      await second.page.close()
+      await t.close(second)
       await first.call("hidden", false)
       await t.until(first, "leading")
-      const { out } = await t.sh(first, "cat there")
+      const [isRight, seen] = await t.keeps(first, "cat there", "there\n")
       const { story } = await t.state(first)
       t.check(
         "a tab that is hidden while it starts keeps nothing, and starts later",
-        hidden === "away" && two.state === "leading" && out === "there\n" && story.length === 0,
-        { hidden, second: two.state, out, story },
+        hidden === "away" && two.state === "leading" && isRight && story.length === 0,
+        { hidden, second: two.state, ...seen, story },
       )
       await first.page.close()
+    },
+    /** What is lost was never on the disk, and the page hears that before it is gone. */
+    async "closed on a disk that is too slow"(t, volume) {
+      const tab = await t.bare()
+      await tab.call("playDisk")
+      await t.inTime("open", tab.call("open", volume))
+      await t.sh(tab, "echo saved >saved; sync")
+      await tab.call("holdDisk")
+      await t.sh(tab, "echo late >late")
+      await t.close(tab)
+      const next = await t.open(volume)
+      const { out } = await t.sh(next, "cat saved late")
+      const left = await t.left(next)
+      t.check(
+        "a page that closes before its last changes are saved hears that, and what was synced is there",
+        out === "saved\n" && left?.isSaved === false,
+        { out, left },
+      )
+      await next.page.close()
     },
     /** Programs go on for a while in a hidden page. The browser ends it, and the person opens it again. */
     async "changed after the file was given up"(t, volume) {
@@ -172,7 +185,7 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
       const tab = await t.bare()
       await silenceFirst(tab, DISK_WORKER)
       const from = Date.now()
-      await t.inTime("open", tab.call("open", volume), START_MS)
+      await t.inTime("open", tab.call("open", volume))
       const { state, story } = await t.state(tab)
       t.check(
         "a disk Worker that never starts is replaced, and the tab says so",
@@ -211,7 +224,7 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
       const tab = await t.bare()
       await silenceFirst(tab, PROGRAM_WORKER)
       const from = Date.now()
-      await t.inTime("open", tab.call("open", volume), START_MS)
+      await t.inTime("open", tab.call("open", volume))
       const { state, story } = await t.state(tab)
       const { out } = await t.sh(tab, "echo works")
       t.check(
@@ -227,8 +240,8 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
     /** The last save can't get the lock that it needs, so the disk Worker ends before it. */
     async "left while it closes without a disk Worker"(t, volume) {
       const tab = await t.open(volume)
-      await t.sh(tab, "echo saved >saved; sync; echo late >late")
-      await tab.call("standStill")
+      await t.sh(tab, "echo saved >saved; sync")
+      await t.inTime("stand still", tab.call("standStill", "echo late >late"))
       const closing = tab.call<boolean>("close")
       await tab.call("killDisk")
       await t.until(tab, "away", "closed")
@@ -251,8 +264,8 @@ export const TAB_LOSS_CASES: Readonly<Record<string, (t: Tabs, volume: string) =
     /** One of its Workers never gives the lock back that the disk Worker needs for the last save, so that takes too long. */
     async "left while the disk takes too long"(t, volume) {
       const [first, second] = [await t.open(volume), await t.open(volume)]
-      await t.sh(first, "echo saved >saved; sync; echo late >late")
-      await first.call("standStill")
+      await t.sh(first, "echo saved >saved; sync")
+      await t.inTime("stand still", first.call("standStill", "echo late >late"))
       const left = await t.inTime("leave", first.call<Left>("leaveBusy", 0))
       await t.until(second, "leading")
       const { out } = await t.sh(second, "cat saved")
