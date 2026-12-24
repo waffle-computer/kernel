@@ -29,7 +29,11 @@ export interface CampaignReport {
   readonly hash: string
   /** The seeds that reached each rare state first. */
   readonly witnesses: ReadonlyMap<string, string>
+  /** States that the suite does not ask for, and how many seeds reached each. A suite can note a fault that way that is known. */
+  readonly unasked: ReadonlyMap<string, number>
   readonly usages: readonly Usage[]
+  /** Processes and seeds that did not get to their end. Then the rest proves nothing, not even about a planted fault. */
+  readonly unfinished: readonly string[]
   /** Why the campaign does not pass. Empty when it does. */
   readonly problems: readonly string[]
 }
@@ -44,6 +48,17 @@ function hits(counts: Counts, name: string): number {
 
 function firstWitness(runs: readonly RunSummary[], property: string): string | undefined {
   return runs.find(({ coverage }) => hits(coverage.sometimes, property) > 0)?.seed
+}
+
+function unaskedStates(
+  { sometimes }: Suite,
+  runs: readonly RunSummary[],
+): ReadonlyMap<string, number> {
+  const seeds = new Map<string, number>()
+  const names = runs.flatMap(({ coverage }) => Object.keys(coverage.sometimes))
+  for (const name of names.filter((name) => !sometimes.includes(name)).toSorted())
+    seeds.set(name, (seeds.get(name) ?? 0) + 1)
+  return seeds
 }
 
 function workerProblems(results: readonly WorkerResult[]): readonly string[] {
@@ -134,15 +149,17 @@ export async function runCampaign(options: CampaignOptions): Promise<CampaignRep
     caughtBy === undefined
       ? failures.map(({ seed, violation }) => `seed ${seed} failed ${violation.property}`)
       : mutantProblems(caughtBy, failures)
+  const unfinished = workerProblems(results).concat(unfinishedSeeds(options, runs))
   const witnesses = suite.sometimes.map((name) => [name, firstWitness(runs, name) ?? ""] as const)
   return {
     runs,
     failures,
     witnesses: new Map(witnesses),
+    unasked: unaskedStates(suite, runs),
     hash: sha256(runs.map(({ seed, hash }) => `${seed} ${hash}\n`).join("")),
     usages: results.flatMap(({ usage }) => usage ?? []),
-    problems: workerProblems(results).concat(
-      unfinishedSeeds(options, runs),
+    unfinished,
+    problems: unfinished.concat(
       verdictProblems,
       coverageGaps(options, runs),
       await checkMinimized(options, failures),
