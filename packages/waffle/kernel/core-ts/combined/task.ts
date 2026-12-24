@@ -88,6 +88,8 @@ export class Task {
   endWrite: (() => void) | undefined
   /** The `sync` it waits for, or 0. */
   ticket = 0
+  /** Its `write` is over when the disk has what was written: the file was opened with `O_SYNC` or the like. */
+  saves = false
   /** Its process has or had more than one thread. */
   threaded = false
   /** Others can look at its memory during a call, see `Guest.isShared`. So nothing is copied there that may turn out to be wrong. */

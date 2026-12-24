@@ -1,6 +1,6 @@
 // Made by packages/waffle/tooling/kernel-tables.ts. Do not edit.
 /// Of all numbers that the core shares with TypeScript. The module has to say the same one.
-pub const VERSION: i32 = 1075309380;
+pub const VERSION: i32 = 1839862032;
 pub mod global {
     pub const NEXT_PID: u32 = 64;
     pub const USES: u32 = 68;
@@ -419,8 +419,11 @@ pub mod head {
     pub const LOSS_SINCE: u32 = 1328;
     pub const MARKED: u32 = 1336;
     pub const TURNS: u32 = 1340;
-    pub const MOUNTS: u32 = 1344;
-    pub const LOADS: u32 = 1856;
+    pub const DISK_BLOCKS: u32 = 1344;
+    pub const DISK_FREE: u32 = 1348;
+    pub const DISK_AVAILABLE: u32 = 1352;
+    pub const MOUNTS: u32 = 1408;
+    pub const LOADS: u32 = 1920;
 }
 pub mod inode {
     pub const MODE: u32 = 0;
@@ -1049,7 +1052,10 @@ pub mod open {
 }
 pub mod fd_flag {
     pub const APPEND: i32 = 1;
+    pub const DSYNC: i32 = 2;
     pub const NONBLOCK: i32 = 4;
+    pub const RSYNC: i32 = 8;
+    pub const SYNC: i32 = 16;
 }
 pub mod dup_flag {
     pub const CLOEXEC: i32 = 1;
@@ -1107,6 +1113,7 @@ pub mod signal_mode {
     pub const MASK: i32 = 255;
 }
 pub mod wire {
+    pub const CHANGEABLE_FLAGS: i32 = 5;
     pub const FT_CHAR: i32 = 2;
     pub const FT_DIR: i32 = 3;
     pub const FT_FILE: i32 = 4;
@@ -1116,6 +1123,7 @@ pub mod wire {
     pub const PATH_MAX: i32 = 4096;
     pub const RIGHT_READ: i32 = 2;
     pub const RIGHT_WRITE: i32 = 64;
+    pub const SAVING_FLAGS: i32 = 26;
     pub const SUCCESS: i32 = 0;
     pub const WANT_END: i32 = 4;
     pub const FOLLOW: i32 = 1;
