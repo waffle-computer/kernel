@@ -567,21 +567,21 @@ export class Kernel {
    * Then its processes end and everybody looks again, because the dead Worker may have committed a
    * change and not told anyone.
    */
-  async recover(worker: number): Promise<{ heldLock: boolean; undone: number }> {
-    if (this.core) return this.recoverWith(this.core, worker)
+  async recover(worker: number, isPointless?: () => boolean): Promise<{ heldLock: boolean; undone: number }> {
+    if (this.core) return this.recoverWith(this.core, worker, isPointless)
     const heldLock = this.inheritLock(worker + 1)
     const undone = heldLock ? this.mend() : 0
     if (heldLock) this.whole(() => this.clearAfter(worker, undone))
-    else await this.whenTaken(() => this.clearAfter(worker, undone))
+    else await this.whenTaken(() => this.clearAfter(worker, undone), Infinity, isPointless)
     this.wakeEveryone()
     if (this.handles?.mayReap) await this.handles.reapLater()
     return { heldLock, undone }
   }
   /** It has counted what it put back. */
-  private async recoverWith(core: HostCalls, worker: number): Promise<{ heldLock: boolean; undone: number }> {
+  private async recoverWith(core: HostCalls, worker: number, isPointless?: () => boolean): Promise<{ heldLock: boolean; undone: number }> {
     const undone = core.takeOver(worker)
     if (!core.bury(worker)) {
-      await this.whenTaken(() => this.clearAfter(worker, 0))
+      await this.whenTaken(() => this.clearAfter(worker, 0), Infinity, isPointless)
       this.wakeEveryone()
     }
     await this.handles?.reapLeft()
@@ -640,9 +640,9 @@ export class Kernel {
    * The disk Worker has provably stopped, and `loseDisk` has ended what it was doing. Wake who waits for it, and everybody
    * else: it may have taken some from the list and ended before it woke them.
    */
-  async endDiskWaits(): Promise<void> {
+  async endDiskWaits(isPointless?: () => boolean): Promise<void> {
     if (this.core?.endDiskWaits()) return
-    await this.whenTaken(() => this.wakeWaiters(G.DiskWait))
+    await this.whenTaken(() => this.wakeWaiters(G.DiskWait), Infinity, isPointless)
     this.wakeEveryone()
   }
 
@@ -3013,14 +3013,14 @@ export class Kernel {
   }
 
   /** Makes a dead Worker's number usable again. */
-  async revive(worker: number): Promise<void> {
+  async revive(worker: number, isPointless?: () => boolean): Promise<void> {
     if (this.core?.revive(worker)) return
     return this.whenTaken(() => {
       const row = WORKER_BASE + worker * W.WORDS
       this.set(row + W.State, WorkerState.Off)
       for (let at = KNOWN_BASE + worker * KNOWN_WORDS, end = at + KNOWN_WORDS; at < end; at++) if (this.words[at] !== 0) this.set(at, 0)
       this.mutex.admit(worker + 1)
-    })
+    }, Infinity, isPointless)
   }
 
   /** Every count recomputed from what refers to it. Unlocked, call it only on a quiet kernel. */
