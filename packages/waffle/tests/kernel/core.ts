@@ -2,6 +2,8 @@
 export * from "../../kernel/core.ts"
 export { makeFast } from "../../kernel/core-ts/combined/core/fast.ts"
 export { type FiveCalls } from "../../kernel/core-ts/combined/core/five.ts"
+export { CONTINUED, stoppedBy } from "../../kernel/core-ts/combined/kernel/child-status.ts"
+export { WaitEvent } from "../../kernel/core-ts/combined/kernel/kernel.ts"
 export {
   COMMAND_BASE,
   COMMAND_WORDS,
@@ -47,3 +49,6 @@ export { takeSignal, TimerClock } from "../../kernel/core-ts/terminals/kernel/ev
 export { Kind } from "../../kernel/core-ts/terminals/kernel/kinds.ts"
 export { LockKind, LockMode, NO_END } from "../../kernel/core-ts/terminals/kernel/locks.ts"
 export { type Address } from "../../kernel/core-ts/terminals/kernel/sockets.ts"
+export * as KernelRows from "../../kernel/core-ts/combined/kernel/layout.ts"
+export * as ModuleRows from "../../kernel/core-ts/terminals/kernel/rows.ts"
+export { Y as TerminalRow } from "../../kernel/core-ts/terminals/kernel/tty.ts"

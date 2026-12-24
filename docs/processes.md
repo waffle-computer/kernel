@@ -63,8 +63,8 @@ The runner owns its task and asynchronous stdio until physical cleanup completes
 | Less than `-1`     | Children in group `-pid`       |
 
 `waitid` selects `P_PID`, `P_ALL` or `P_PGID`. Request exits with `WEXITED`,
-stops with `WSTOPPED` and resumes with `WCONTINUED`. `WNOHANG` returns
-without blocking. `WNOWAIT` leaves the event available for a consuming wait.
+stops with `WSTOPPED` and resumes with `WCONTINUED`. A stop is reported once
+no thread of the child runs any more. `WNOHANG` returns without blocking. `WNOWAIT` leaves the event available for a consuming wait.
 See [libc process calls](wasi-libc.md#process-calls).
 
 ## Process groups
