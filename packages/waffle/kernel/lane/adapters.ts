@@ -1,5 +1,5 @@
 /** What a program brings along to run JavaScript beside its Wasm module. Bun has such an adapter too, only larger. */
-import type { Guest } from "../abi/wire.ts"
+import type { GuestMemory } from "../abi/wire.ts"
 import type { LaneCalls } from "./caller.ts"
 
 export interface Adapter {
@@ -12,7 +12,7 @@ export interface Adapter {
   /** After `_start` has returned. Answers the exit status, when the program is really over. */
   after?(instance: WebAssembly.Instance): Promise<number>
 }
-export type MakeAdapter = (guest: Guest, lane: LaneCalls) => Adapter
+export type MakeAdapter = (guest: GuestMemory, lane: LaneCalls) => Adapter
 /** What the C part of `jsguest` offers to scripts. Paths are texts with a NUL. */
 interface Offered {
   readonly memory: WebAssembly.Memory
@@ -30,7 +30,7 @@ interface Offered {
 const O_RDONLY = 0x04000000
 
 /** A small stand-in for Bun: a script gets `os`, whose functions are the C library of its program. */
-function scriptAdapter(guest: Guest, lane: LaneCalls): Adapter {
+function scriptAdapter(guest: GuestMemory, lane: LaneCalls): Adapter {
   let c: Offered
   let script: unknown
   const encoder = new TextEncoder()
@@ -41,8 +41,12 @@ function scriptAdapter(guest: Guest, lane: LaneCalls): Adapter {
     guest.bytes[at + bytes.length] = 0
     return at
   }
-  const text = (from: number, length: number): string =>
-    decoder.decode(guest.bytes.slice(from, from + length))
+  const copyOf = (at: number, length: number): DataView<ArrayBuffer> => {
+    const copy = guest.take(at, length)
+    if (!copy) throw new RangeError("this is not all inside the program's memory")
+    return copy
+  }
+  const text = (from: number, length: number): string => decoder.decode(copyOf(from, length))
   const os = {
     read(path: string): string {
       const fd = c.js_open(put(encoder.encode(path)), O_RDONLY)
@@ -67,7 +71,7 @@ function scriptAdapter(guest: Guest, lane: LaneCalls): Adapter {
       const line = put(encoder.encode(command))
       const pid = c.js_spawn(line, out)
       if (pid < 0) throw new Error(`cannot run ${command}`)
-      return { pid, fd: guest.view.getInt32(out, true) }
+      return { pid, fd: copyOf(out, 4).getInt32(0, true) }
     },
     isReady: (fd: number): boolean => c.js_ready(fd) > 0,
     heard: (): number => Atomics.load(lane.news, 0),
