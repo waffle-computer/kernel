@@ -3,7 +3,7 @@ import { ProgramConflictError } from "../../types/programs.ts"
 import { type Files, FileType, newStat, ROOT_INO, StoreErrno as Errno } from "../../../core.ts"
 import { isSameSource } from "../../../late/source.ts"
 import type { SystemImage } from "../../../late/system-image.ts"
-import { KernelError } from "../../own/process.ts"
+import { KernelError } from "../../own/kernel-error.ts"
 import { directoryOf } from "./definition.ts"
 
 export interface Contents {
