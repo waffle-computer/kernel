@@ -6,6 +6,7 @@ import { expect, spyOn } from "bun:test"
 import {
   Head,
   layoutOf,
+  newStat,
   OpenFlag,
   PAGE,
   ROOT_INO,
@@ -138,6 +139,12 @@ export function valueOf(store: SharedStore, path: string): number {
   store.close(handle)
   const [first = NaN] = into
   return count === into.length && into.every((byte) => byte === first) ? first : NaN
+}
+/** The size of a file, or the error below 0. */
+export function sizeOf(store: SharedStore, path: string): number {
+  const stat = newStat()
+  const errno = store.stat(ROOT_INO, path, true, stat)
+  return errno < 0 ? errno : stat.size
 }
 /** What a new page finds when the power fails now, and nothing is kept that was not flushed. */
 export const afterPowerCut = (file: MemoryFile): SharedStore =>

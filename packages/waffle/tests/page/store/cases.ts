@@ -23,9 +23,9 @@ const PROGRAM = "/tmp/sync-write"
 /** Less than a start waits for a file, and more than its first tries take. */
 const HELD_MS = 1500
 
-const NO_CODES = "errors of the start have no codes yet: page-life"
+const NO_CODES = "errors of the start have no codes yet"
 const NO_SYNC_FLAGS = "O_SYNC and O_DSYNC do nothing yet"
-const NO_ERASE = "eraseCorrupt is not built yet: page-images"
+const NO_ERASE = "eraseCorrupt is not built yet"
 
 /** What a volume can suffer, and how it is put right again if that is possible. */
 interface Ill {
