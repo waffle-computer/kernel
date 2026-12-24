@@ -150,10 +150,12 @@ export class Reader {
   }
   /** What is on its screen. */
   get screen(): string {
-    return this.text.slice(this.text.lastIndexOf(RESET) + RESET.length)
+    return this.text.split(RESET).at(-1)!
   }
   sees = (text: string): Promise<void> =>
     until(() => this.screen.endsWith(text), `the output ends with ${JSON.stringify(text)}`)
+  /** The first thing that another tab gets. */
+  isShown = (): Promise<void> => until(() => this.text.startsWith(RESET), "a screen")
   isOver = (): Promise<void> => until(() => this.end !== undefined, "the output ends")
 }
 

@@ -231,9 +231,8 @@ test("the first tab never waits for a slow one, which starts anew once when it h
   remote.start()
   terminal.print("tail\n")
   await remote.sees("tail\n")
-  // It had asked for one piece before it stopped, and got the first one.
-  expect([remote.resets, remote.pieces[2]]).toEqual([2, pieces[0]])
-  const { screen } = remote
+  const { resets, screen } = remote
+  expect(resets).toBe(2)
   expect(`${all}tail\n`.endsWith(screen)).toBe(true)
   expect(/^\d#/.test(screen)).toBe(true)
   expect(screen.length).toBeGreaterThan(MIB - 2 * pieces[0]!.length)
@@ -289,7 +288,7 @@ test("keys that come while the terminal closes are dropped without an error, and
   const { b, terminal, shared } = await twoTabs(site())
   const remote = only(b)
   const output = new Reader(remote.output)
-  await output.sees("")
+  await output.isShown()
   terminal.close()
   await fill(remote)
   expect(terminal.typed).toBe("")

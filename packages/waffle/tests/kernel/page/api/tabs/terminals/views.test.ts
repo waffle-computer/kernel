@@ -67,7 +67,9 @@ test("each tab has what the app grants to it", async () => {
   })
   const [b, c] = [await follower(all, "b", a), await follower(all, "c", a)]
   await Promise.all([has(b, 1), has(c, 1)])
-  expect([namesOf(b), namesOf(c), asked]).toEqual([[one.id], [two.id], ["b-1", "c-1"]])
+  expect([namesOf(b), namesOf(c)]).toEqual([[one.id], [two.id]])
+  // A tab asks again when it hears of the leader before it has an answer.
+  expect(Array.from(new Set(asked))).toEqual(["b-1", "c-1"])
 })
 test("the list changes with what is granted and with each terminal that ends, and the rest stays", async () => {
   const all = site()
@@ -95,6 +97,7 @@ test("the list changes with what is granted and with each terminal that ends, an
 test("a terminal that is granted no longer ends at once for that tab, and goes on for its page", async () => {
   const { a, b, terminal, shared } = await twoTabs(site())
   const [local, output] = [new Reader(shared.local.output), new Reader(only(b).output)]
+  await output.isShown()
   a.presence.lease!.serve(() => ({ terminals: [] }))
   await output.isOver()
   terminal.print("still here\n")
@@ -128,6 +131,7 @@ test("a tab that is hidden for a while goes on where it was, and its size doesn'
   const { b, terminal, shared } = await twoTabs(all)
   const remote = only(b)
   const [local, output] = [new Reader(shared.local.output), new Reader(remote.output)]
+  await output.isShown()
   const lists: number[] = []
   b.presence.view!.onTerminalsChange = (list) => lists.push(list.length)
   shared.local.resize(100, 30)
@@ -235,11 +239,14 @@ test("when the leader parks its terminals end in the other tabs, and it has to g
   await has(b, 1)
   const [first, lease] = [only(b), a.presence.lease!]
   const output = new Reader(first.output)
-  b.before = () => Promise.withResolvers<void>().promise
+  // It would take the volume while the leader is away.
+  const app = Promise.withResolvers<void>()
+  b.before = () => app.promise
   a.hide()
   await output.isOver()
   a.show()
   await a.leads()
+  app.resolve()
   await b.follows(a)
   // That one is over.
   lease.serve(() => ({ terminals: [{ terminal: shared, writable: true }] }))
