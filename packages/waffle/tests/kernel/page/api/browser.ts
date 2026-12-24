@@ -7,6 +7,7 @@ import { terminalCases } from "./terminals/cases.ts"
 import { lifeCases } from "./life/cases.ts"
 import { endCases } from "./life/end-cases.ts"
 import { mountCases } from "./mounts/cases.ts"
+import { observeCases } from "./observe/cases.ts"
 import { rootedCases } from "./rooted/cases.ts"
 import { streamCases } from "./streams/cases.ts"
 
@@ -17,6 +18,7 @@ const CASES: Readonly<Record<string, readonly PageCase[]>> = {
   terminals: terminalCases,
   life: lifeCases.concat(endCases),
   mounts: mountCases,
+  observe: observeCases,
   rooted: rootedCases,
   streams: streamCases,
 }
