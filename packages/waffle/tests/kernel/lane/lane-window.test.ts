@@ -3,22 +3,33 @@ import { afterEach, expect, test } from "bun:test"
 import { NO_STRINGS } from "../../../kernel/abi/exec-request.ts"
 import { ENOSYS, Guest } from "../../../kernel/abi/wire.ts"
 import { Caller } from "../../../kernel/lane/caller.ts"
-import { makeBell, makeLane, PIECE_BYTES } from "../../../kernel/lane/layout.ts"
+import {
+  Handled,
+  makeBell,
+  makeLane,
+  PIECE_BYTES,
+  WINDOW_BYTES,
+} from "../../../kernel/lane/layout.ts"
 import { ASKED_WORDS, FILL, type Scripted, type ScriptedAnswer } from "./scripted-end.ts"
 
 const NET = "runtime_net"
 const NAMES = ["accept4", "recv", "send", "not_yet"]
 const FS = "runtime_fs"
 const PROC = "runtime_proc"
+const WASI = "wasi_snapshot_preview1"
 const PAGES = 16
 const FD = 3
 /** Places in the program's memory. */
-const [MOVED, LENGTH, ADDRESS, BUFFER] = [64, 72, 80, 0x1000]
+const [MOVED, LENGTH, ADDRESS, IOVEC, BUFFER] = [64, 72, 80, 96, 0x1000]
 const OUTSIDE = PAGES * 65536 - 4
+const EAGAIN = 6
 const EPIPE = 64
 const EFAULT = 21
 const MSG_WAITALL = 2
+const MSG_DONTWAIT = 0x40
 const MSG_NOSIGNAL = 0x4000
+/** What `fd_fdstat_get` says of a pipe is no kind at all. */
+const [NO_KIND, REGULAR_FILE] = [0, 4]
 const UNTOUCHED = 1
 let worker: Worker | undefined
 afterEach(() => worker?.terminate())
@@ -32,6 +43,8 @@ async function lane(...answers: ScriptedAnswer[]) {
   const wanted = NAMES.map((name) => ({ module: NET, name })).concat([
     { module: FS, name: "not_yet" },
     { module: PROC, name: "not_yet" },
+    { module: WASI, name: "fd_write" },
+    { module: WASI, name: "fd_fdstat_get" },
   ])
   const imports = caller.imports(wanted, NO_STRINGS, NO_STRINGS)
   const asked = new Int32Array(
@@ -92,6 +105,51 @@ test("a large message goes in pieces, and only the first may raise a signal", as
   expect([0, 1, 2].map((piece) => askedOf(piece)[2])).toEqual([PIECE_BYTES, PIECE_BYTES, 5])
   expect([0, 1, 2].map((piece) => askedOf(piece)[3])).toEqual([0, MSG_NOSIGNAL, MSG_NOSIGNAL])
 })
+for (const [name, flags, waits] of [
+  ["without SA_RESTART it may not wait", Handled.RAN, MSG_DONTWAIT],
+  ["with SA_RESTART it goes on as before", Handled.RAN | Handled.RESTARTS, 0],
+  [
+    "for a thread that is cancelled it may not wait",
+    Handled.RAN | Handled.NO_RESTART,
+    MSG_DONTWAIT,
+  ],
+] as const)
+  test(`a handler runs between two pieces of a message: ${name}`, async () => {
+    const { guest, caller, call, askedOf } = await lane(
+      { result: 0, number: { argument: 4, value: PIECE_BYTES }, afterHandlers: true },
+      { result: EAGAIN },
+    )
+    caller.dispatch = () => flags
+    expect(call(NET, "send", FD, BUFFER, PIECE_BYTES * 2, 0, MOVED)).toBe(0)
+    expect(guest.view.getUint32(MOVED, true)).toBe(PIECE_BYTES)
+    expect(askedOf(1)[3]).toBe(MSG_NOSIGNAL | waits)
+  })
+test("a handler of an earlier call does not count", async () => {
+  const moved = { result: 0, number: { argument: 4, value: PIECE_BYTES } }
+  const { caller, call, askedOf } = await lane({ ...moved, afterHandlers: true }, moved, moved)
+  caller.dispatch = () => Handled.RAN
+  expect(call(NET, "send", FD, BUFFER, PIECE_BYTES, 0, MOVED)).toBe(0)
+  expect(call(NET, "send", FD, BUFFER, PIECE_BYTES * 2, 0, MOVED)).toBe(0)
+  expect(askedOf(2)[3]).toBe(MSG_NOSIGNAL)
+})
+for (const [name, kind, isWhole] of [
+  ["to a pipe ends with its part", NO_KIND, false],
+  ["to a file goes on", REGULAR_FILE, true],
+] as const)
+  test(`a handler runs between two pieces of a write: one ${name}`, async () => {
+    // Beside the bytes, the window has their address, their length and how many were moved.
+    const [largest, rest] = [WINDOW_BYTES - 24, 100]
+    const { guest, caller, call } = await lane(
+      { result: 0, number: { argument: 3, value: largest }, afterHandlers: true },
+      { result: 0, number: { argument: 1, value: kind } },
+      { result: 0, number: { argument: 3, value: rest } },
+    )
+    caller.dispatch = () => Handled.RAN
+    guest.view.setUint32(IOVEC, BUFFER, true)
+    guest.view.setUint32(IOVEC + 4, largest + rest, true)
+    expect(call(WASI, "fd_write", FD, IOVEC, 1, MOVED)).toBe(0)
+    expect(guest.view.getUint32(MOVED, true)).toBe(isWhole ? largest + rest : largest)
+  })
 test("an error after the first piece is for the next call", async () => {
   const { guest, call } = await lane(
     { result: 0, number: { argument: 4, value: PIECE_BYTES } },

@@ -11,6 +11,8 @@ import {
 export const ASKED_WORDS = 12
 export interface ScriptedAnswer {
   readonly result: number
+  /** The program's signal handlers run before it. */
+  readonly afterHandlers?: boolean
   /** So many bytes of 7 where this argument points to. */
   readonly bytes?: { readonly argument: number; readonly count: number }
   /** A number where this argument points to. */
@@ -27,10 +29,18 @@ self.onmessage = ({ data: { lane, asked, answers } }: MessageEvent<Scripted>) =>
   const words = new Int32Array(lane.control)
   const view = new DataView(lane.window)
   const argument = (i: number): number => words[L.Args + i * WORDS_PER_ARGUMENT]!
-  postMessage("ready")
-  for (const [call, { result, bytes, number }] of answers.entries()) {
-    // Nobody wakes this word for the kernel's end, so look again after a millisecond.
+  // Nobody wakes this word for the kernel's end, so look again after a millisecond.
+  const asks = (): void => {
     while (Atomics.load(words, L.Turn) !== Turn.Kernel) Atomics.wait(words, L.Turn, Turn.Program, 1)
+  }
+  const reply = (what: Reply): void => {
+    words[L.Reply] = what
+    Atomics.store(words, L.Turn, Turn.Program)
+    Atomics.notify(words, L.Turn)
+  }
+  postMessage("ready")
+  for (const [call, { result, afterHandlers, bytes, number }] of answers.entries()) {
+    asks()
     const row = call * ASKED_WORDS
     asked[row] = words[L.Import]!
     for (let i = 0; i < ASKED_WORDS - 1; i++) asked[row + 1 + i] = argument(i)
@@ -39,9 +49,11 @@ self.onmessage = ({ data: { lane, asked, answers } }: MessageEvent<Scripted>) =>
       new Uint8Array(lane.window).fill(FILL, at, at + bytes.count)
     }
     if (number) view.setUint32(argument(number.argument), number.value, true)
+    if (afterHandlers) {
+      reply(Reply.Handle)
+      asks()
+    }
     words[L.Result] = result
-    words[L.Reply] = Reply.Done
-    Atomics.store(words, L.Turn, Turn.Program)
-    Atomics.notify(words, L.Turn)
+    reply(Reply.Done)
   }
 }

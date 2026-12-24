@@ -45,6 +45,18 @@ export enum Special {
   /** The program ended without a call for it. The arguments are the signal that ends it or 0, and its exit code. */
   Ended = -2,
 }
+/** What the dispatcher returns, as docs/host-abi.md has it. */
+export enum Handled {
+  RAN = 1,
+  /** The handler was installed with `SA_RESTART`. */
+  RESTARTS = 2,
+  /** The call is not made again, whatever the handler was installed with. */
+  NO_RESTART = 4,
+}
+/** On Linux a call that has run such a handler doesn't wait any more. */
+export const endsWaits = (flags: number): boolean =>
+  (flags & Handled.RAN) !== 0 &&
+  (flags & (Handled.RESTARTS | Handled.NO_RESTART)) !== (Handled.RESTARTS as number)
 /** What the answering Worker sleeps on. All lanes and all Workers with the tables ring it. */
 export enum Bell {
   Rings = 0,

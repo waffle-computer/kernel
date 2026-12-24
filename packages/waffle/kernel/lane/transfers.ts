@@ -13,7 +13,13 @@ enum Argument {
 enum Message {
   PEEK = 1,
   WAITALL = 2,
+  DONTWAIT = 0x40,
   NOSIGNAL = 0x4000,
+}
+/** The kernel takes each piece for a call of its own, so between two of them somebody has to look at this. */
+export interface Cut {
+  /** A handler that ends waits has run since the first piece. */
+  isCut: boolean
 }
 interface Transfer {
   /** The argument that points to how much was moved. */
@@ -40,7 +46,7 @@ const isWhole = ({ isSend }: Transfer, length: number, flags: number): boolean =
   (!isSend && (flags & (Message.WAITALL | Message.PEEK)) !== Message.WAITALL)
 
 /** `call` as it is, or made as often as a large message needs. */
-export function inPieces(guest: Guest, key: string, call: Call): Call {
+export function inPieces(guest: Guest, cut: Cut, key: string, call: Call): Call {
   const transfer = TRANSFERS[key]
   if (!transfer) return call
   return (...args) => {
@@ -49,10 +55,11 @@ export function inPieces(guest: Guest, key: string, call: Call): Call {
     // The kernel says what is wrong with a message that is not in memory.
     if (isWhole(transfer, length, args[Argument.Flags]!) || !guest.holds(from, length))
       return call(...args)
-    return moveAll(guest, transfer, call, args)
+    cut.isCut = false
+    return moveAll(guest, cut, transfer, call, args)
   }
 }
-function moveAll(guest: Guest, transfer: Transfer, call: Call, args: number[]): number {
+function moveAll(guest: Guest, cut: Cut, transfer: Transfer, call: Call, args: number[]): number {
   const [from, length] = [args[Argument.Bytes]! >>> 0, args[Argument.Length]! >>> 0]
   const at = args[transfer.moved]! >>> 0
   let done = 0
@@ -67,6 +74,8 @@ function moveAll(guest: Guest, transfer: Transfer, call: Call, args: number[]): 
     done += moved
     if (moved < bytes) break
     if (transfer.isSend) args[Argument.Flags]! |= Message.NOSIGNAL
+    // On Linux such a call goes on until it would have to wait, and then answers with what it has moved.
+    if (cut.isCut) args[Argument.Flags]! |= Message.DONTWAIT
     if (transfer.descriptors) args[transfer.descriptors] = 0
   }
   guest.view.setUint32(at, done, true)

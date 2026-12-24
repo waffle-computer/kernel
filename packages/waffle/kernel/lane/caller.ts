@@ -6,6 +6,7 @@ import { E2BIG, EFAULT, EINVAL, ENOSYS, type Guest, MOST_PIECES, writeNs } from 
 import { sleep } from "../core.ts"
 import { moveRequest } from "./exec-move.ts"
 import {
+  endsWaits,
   Flag,
   L,
   type LaneBuffers,
@@ -19,7 +20,7 @@ import {
 } from "./layout.ts"
 import { fillRandom, now, wallTime } from "./realm.ts"
 import { failureOf, Kind, type Part, type Shape, SHAPES } from "./shapes.ts"
-import { inPieces } from "./transfers.ts"
+import { type Cut, inPieces } from "./transfers.ts"
 
 /** What code that a program brings along can do with the lane: put something into the window, and call. */
 export interface LaneCalls {
@@ -77,7 +78,7 @@ interface Result {
   readonly size: number
 }
 
-export class Caller implements LaneCalls {
+export class Caller implements LaneCalls, Cut {
   private readonly words: Int32Array
   private readonly wide: BigInt64Array
   private readonly bell: Int32Array
@@ -90,6 +91,7 @@ export class Caller implements LaneCalls {
   private top = WINDOW_START
   private readonly results: Result[] = []
   private readonly spins: number
+  isCut = false
   /** The program's signal dispatcher, once there is an instance. */
   dispatch: (() => number) | undefined
 
@@ -156,13 +158,14 @@ export class Caller implements LaneCalls {
   }
   /** Signal handlers make calls of their own, so what the waiting call had in the window is put aside. */
   private handle(): number {
-    const top = this.top
+    const { top, isCut } = this
     const kept = this.window.slice(0, top)
     const results = this.results.splice(0)
     const flags = this.dispatch?.() ?? 0
     this.window.set(kept)
     this.top = top
     this.results.push(...results)
+    this.isCut = isCut || endsWaits(flags)
     return flags
   }
   /** The program returned or threw. The answer is that it is gone, which this throws. */
@@ -285,7 +288,7 @@ export class Caller implements LaneCalls {
       for (const part of parts) if (!this.place(part, args)) return failureOf(key, E2BIG)
       return this.pull(index)
     }
-    return inPieces(this.guest, key, call) as Import
+    return inPieces(this.guest, this, key, call) as Import
   }
   /** Puts one or two arguments into the lane. False when the window has no room for what they lead to. */
   private place(part: Part, args: Args): boolean {
@@ -449,7 +452,10 @@ export class Caller implements LaneCalls {
     return (fd: number, iovs: number, count: number, out: number) =>
       this.move(true, index, fd, iovs >>> 0, count, out >>> 0)
   }
-  /** A read that is larger than the window goes on only for a regular file, because another read may wait. */
+  /**
+   * A read that is larger than the window goes on only for a regular file, because another read may wait. So does a write
+   * after a handler that ends waits. Linux would go on as long as there is room.
+   */
   private move(
     isRead: boolean,
     index: number,
@@ -463,6 +469,7 @@ export class Caller implements LaneCalls {
     if (typeof list === "number") return list
     const total = roomOf(list)
     let done = 0
+    this.isCut = false
     do {
       const bytes = Math.min(total - done, this.largest)
       const at = this.piece(fd, bytes)
@@ -474,7 +481,7 @@ export class Caller implements LaneCalls {
       if (isRead) this.spread(list, done, moved, at, true)
       done += moved
       if (moved < bytes) break
-    } while (done < total && (!isRead || this.isRegular(fd)))
+    } while (done < total && ((!isRead && !this.isCut) || this.isRegular(fd)))
     this.guest.view.setUint32(out, done, true)
     return 0
   }
