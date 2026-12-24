@@ -32,7 +32,8 @@ export function watchStep(dice: Dice, given: Given, textAt: number): Step {
       const [path, mask] = [dice.of(PATHS), dice.of(MASKS)]
       const text = `${inotify} ${path} ${mask.toString(16)}`
       return given("observe", text, [inotify, textAt, path.length, mask], ({ buffer }) => {
-        new TextEncoder().encodeInto(path, new Uint8Array(buffer, textAt))
+        // Browsers don't let `encodeInto` write to shared memory.
+        new Uint8Array(buffer, textAt).set(new TextEncoder().encode(path))
       })
     }
   }
