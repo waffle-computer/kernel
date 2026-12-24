@@ -12,6 +12,8 @@ export const GUESTS = process.env.LAB_GUESTS ?? ""
 export const ADDED_GUESTS = (process.env.LAB_ADDED_GUESTS ?? "").split(",").filter(Boolean)
 /** The programs of the pinned release, as they are. */
 export const RELEASE = process.env.WAFFLE_TEST_PROGRAMS ?? ""
+/** The Rust core, as `scripts/build-kernel.ts` made it. */
+export const CORE_MODULES = process.env.LAB_CORE_MODULES ?? ""
 export const WAFFLIFY =
   process.env.LAB_WAFFLIFY ?? `${import.meta.dir}/../../interrupt/wafflify.wasm`
 /** The tool in `lab/programs/fork-modules`, built with `cargo build --release`. */

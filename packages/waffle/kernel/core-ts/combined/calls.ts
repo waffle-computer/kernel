@@ -136,7 +136,7 @@ export interface Lifecycle {
 /** `SI_TKILL`. */
 const FROM_THREAD = -6
 /** The number that libc gives the signal of `pthread_cancel`. */
-const LIBC_CANCEL = 34
+export const LIBC_CANCEL = 34
 const CANCEL_BIT = 1n << BigInt(LIBC_CANCEL - 1)
 /** The tables have signals 1 to 31, each at the bit of its number, and that one at bit 0. A guest's mask starts at bit 0. */
 const toBits = (set: bigint): number => (Number(set & 0x7fffffffn) << 1) | (set & CANCEL_BIT ? 1 : 0)
@@ -165,8 +165,8 @@ export class CombinedCalls implements Calls<Task>, Beside {
   readonly nodes: (NodeCalls | undefined)[] = []
   /** The descriptor plus one, when the last `open` is only over after what `FINISH_OPEN` does, and 0 otherwise. */
   halfOpen = 0
-  /** Told about every write to a pipe or terminal here, as soon as it is done. For measuring: see `Launch.atOnce`. */
-  onOutput: ((pipe: number) => void) | undefined
+  /** Those who start programs from outside and take what these print within the write, by their process. See `Launch.atOnce`. */
+  readonly atOnce = new Map<number, () => void>()
 
   readonly fast: Fast
   constructor(
@@ -336,6 +336,7 @@ export class CombinedCalls implements Calls<Task>, Beside {
    * very file, see `Kernel.keepProgram`. It takes no descriptor. Answers 0, or why it can't be.
    */
   keepProgram(slot: number, opened: number): number {
+    this.letGoOfLeftover(slot)
     const { files, kernel } = this
     files.begin()
     const file = kernel.freeFile(slot)
@@ -387,9 +388,19 @@ export class CombinedCalls implements Calls<Task>, Beside {
   /** The same for a descriptor that this call has made itself. When another thread has closed the one that the call began with, it can have that number. */
   madeFile(p: Task, fd: number): number {
     if (!p.threaded || !this.kernel.hasThreads(p.slot)) return this.kernel.file(p.home, fd)
+    if (p.uses.length === 0) this.letGoOfLeftover(p.slot)
     const file = this.kernel.useFile(p.slot, fd)
     if (file >= 0) p.uses.push({ fd, file })
     return file
+  }
+  /** A call in Rust that an exception ended has left its file. */
+  private letGoOfLeftover(slot: number): void {
+    if (this.kernel.proc(slot, P.Uses) !== 0) this.kernel.releaseFiles(slot)
+  }
+  /** A call that has begun in Rust goes on here, in the open file that it keeps. What `fd` means by now doesn't matter. */
+  goOnWith(p: Task, fd: number): void {
+    const file = this.kernel.proc(p.slot, P.Uses) - 1
+    if (file >= 0) p.uses.push({ fd, file })
   }
   /** What an import answers. Unless it has to wait, its open files are not used any more. */
   letGo<Result>(p: Task, result: Result): Result {
@@ -501,7 +512,6 @@ export class CombinedCalls implements Calls<Task>, Beside {
   private writePipe(p: Task, pipe: number, file: number, from: Uint8Array): number {
     const { kernel } = this
     const n = kernel.writePipe(p.slot, pipe, (kernel.fileWord(file, F.Flags) & FdFlag.NONBLOCK) !== 0, from)
-    this.onOutput?.(pipe)
     return n === -EPIPE ? this.brokenPipe(p) : n
   }
   /** Nobody can read what a program writes. */

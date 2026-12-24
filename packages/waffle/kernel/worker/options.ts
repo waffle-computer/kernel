@@ -1,5 +1,5 @@
 /** What the page tells a Worker about running programs, and what the Worker counts while it does. */
-import type { Question } from "../core.ts"
+import type { Around, CoreModules, Question, RustCore } from "../core.ts"
 import type { KnownMemory } from "./shared-images.ts"
 import type { Admit } from "./admission.ts"
 import type { MemoryLimits } from "./memory-budget.ts"
@@ -18,6 +18,10 @@ export enum Spread {
   STAGES = "stages",
 }
 export interface HostOptions {
+  /** The calls that programs make most in Rust. Without it they are in TypeScript. */
+  readonly core?: CoreModules | undefined
+  /** Makes this Worker's core from them. A test puts one here that counts the calls and can be stopped in the middle. */
+  readonly coreOf?: (modules: CoreModules, around: Around) => RustCore
   readonly sliceMs?: number
   /** The same for a program that has used up one already, while one that has not could go on. */
   readonly sharedSliceMs?: number
