@@ -344,46 +344,52 @@ function sidesOf(isFifo: boolean): { base: World; sides: Sides } {
   return { base, sides: { one, two, three } }
 }
 
+/** The note of a side that sleeps, as long as nobody stopped its process. */
+const noteOf = ({ asleep, task, world }: Side): Side["asleep"] =>
+  world.kernel.isStopped(task.slot) ? undefined : asleep
+
+/** Lets a side go on when its word moved. Answers whether it did something that may wake others. */
+function goesOn(f: Findings, name: string, who: string, side: Side): boolean {
+  const { task, world } = side
+  const asleep = noteOf(side)
+  if (!asleep || world.kernel.proc(task.slot, P.Wake) === asleep.seen) return false
+  const isTold = side.told.has(task.slot) || (side.hasBit && side.bell !== asleep.before)
+  f.isTrue(`${name}: the word of ${who} moved, and its Worker was not told`, isTold)
+  if (world.kernel.proc(task.slot, P.Kill) !== 0) {
+    side.ends()
+    return true
+  }
+  if (side.opens) {
+    // It is woken in vain when a signal is there or nobody has come. Then it would sleep again, on the list that it is on.
+    side.asleep = undefined
+    return false
+  }
+  side.does(side.last!)
+  return true
+}
+
+/** A side that still sleeps must have a reason to. */
+function mayRest(f: Findings, name: string, who: string, side: Side): void {
+  const { task, world } = side
+  if (!noteOf(side)) return
+  f.isTrue(`${name}: ${who} has to end and sleeps`, world.kernel.proc(task.slot, P.Kill) === 0)
+  if (side.opens)
+    return f.isTrue(`${name}: ${who} sleeps, though it has met somebody`, !side.hasMet)
+  const answer = side.does(side.last!)
+  f.equal(`${name}: ${who} sleeps, though its call would go on with`, answer, undefined)
+}
+
 function judge(f: Findings, name: string, sides: Sides, after: Meeting["after"]): void {
   const all = Object.entries(sides)
-  let goesOn = true
-  for (let turn = 0; goesOn; turn++) {
+  let isMoving = true
+  for (let turn = 0; isMoving; turn++) {
     if (turn === MOST_TURNS) return f.isTrue(`${name}: it never comes to rest`, false)
-    goesOn = false
-    for (const [who, side] of all) {
-      const { asleep, task, world } = side
-      if (!asleep || world.kernel.isStopped(task.slot)) continue
-      if (world.kernel.proc(task.slot, P.Wake) === asleep.seen) continue
-      const isTold = side.told.has(task.slot) || (side.hasBit && side.bell !== asleep.before)
-      f.isTrue(`${name}: the word of ${who} moved, and its Worker was not told`, isTold)
-      if (world.kernel.proc(task.slot, P.Kill) !== 0) {
-        side.ends()
-        goesOn = true
-        continue
-      }
-      if (side.opens) {
-        // It is woken in vain when a signal is there or nobody has come. Then it would sleep again, on the list that it is on.
-        side.asleep = undefined
-        continue
-      }
-      goesOn = true
-      side.does(side.last!)
-    }
+    isMoving = false
+    for (const [who, side] of all) isMoving = goesOn(f, name, who, side) || isMoving
   }
   const wrong = after?.(sides)
   if (wrong) f.isTrue(`${name}: ${wrong}`, false)
-  for (const [who, side] of all) {
-    const { asleep, task, world } = side
-    if (!asleep || world.kernel.isStopped(task.slot)) continue
-    f.isTrue(`${name}: ${who} has to end and sleeps`, world.kernel.proc(task.slot, P.Kill) === 0)
-    if (side.opens) f.isTrue(`${name}: ${who} sleeps, though it has met somebody`, !side.hasMet)
-    else
-      f.equal(
-        `${name}: ${who} sleeps, though its call would go on with`,
-        side.does(side.last!),
-        undefined,
-      )
-  }
+  for (const [who, side] of all) mayRest(f, name, who, side)
 }
 function meet(
   f: Findings,
