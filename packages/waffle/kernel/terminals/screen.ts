@@ -1,99 +1,142 @@
-/** What the page does with terminals. Nothing here waits for the kernel's lock. */
-import { G, MAX_TERMINALS, type Terminals } from "../core.ts"
-import { Lookout } from "../events/lookout.ts"
+/**
+ * The page's side of terminals: it types, and takes what programs have printed. Nothing here waits for the kernel's lock.
+ * Output stays in the kernel until somebody asks for it, so a program that prints faster than that has to wait.
+ */
+import { G, nextTurn, type Terminals } from "../core.ts"
+import type { Input } from "./typed.ts"
 
-const CHUNK = 65536
-const NO_SCREENS = 0
-/** So much output is handed over in one turn of the page, for each terminal. */
-const PER_TURN = 4 * CHUNK
+/** All that a terminal keeps for its reader. */
+const PIECE_BYTES = 32_768
+/** So much of one terminal comes in one turn of the page. Then others get theirs. */
+const TURN_BYTES = 256 * 1024
+/** The least that a piece counts, because whoever gets it takes some time too. */
+const LEAST_BYTES = 8 * 1024
+/** Nobody has asked the lock's next holder for anything. */
+const NO_NOTES = 0
 
+/** What this needs of the kernel. */
+export interface Tables extends Pick<
+  Terminals,
+  "askEnd" | "askSize" | "isLeft" | "look" | "serveNotes" | "type"
+> {
+  readonly kernel: { readonly words: Int32Array }
+}
+/** What this needs of `Notices`: the page looks after all words of the kernel in one place. */
+export interface Watching {
+  watch(at: number, look: () => void): () => void
+  sooner(): void
+}
+
+/** One terminal that the page holds. */
 export class Screen {
-  /** Typed bytes that have found no room yet. */
-  private readonly left: Uint8Array[] = []
+  private left = TURN_BYTES
+  /** Of the one who waits for output. */
+  private goOn: (() => void) | undefined
+  private isClosed = false
+
   constructor(
     private readonly screens: Screens,
     readonly terminal: number,
-    readonly onOutput: (bytes: Uint8Array) => void,
+    private readonly input: Input,
+    private readonly endsWhenLeft: boolean,
   ) {}
 
-  type(bytes: Uint8Array): void {
-    if (this.left.length > 0) {
-      this.left.push(bytes)
-      return
+  /** The next output, or nothing when there won't be any. Only one may wait at a time. */
+  async read(): Promise<Uint8Array<ArrayBuffer> | undefined> {
+    if (this.left <= 0) await this.nextShare()
+    while (!this.isClosed) {
+      // Whoever prints or leaves after this sets it again. So it comes before both questions, or the last one leaves unseen.
+      this.screens.forget(this.terminal)
+      // The last program may print before it leaves, so this question comes first.
+      const isLast = this.endsWhenLeft && this.screens.terminals.isLeft(this.terminal)
+      const bytes = this.screens.take(this.terminal)
+      if (bytes) {
+        this.left -= Math.max(bytes.length, LEAST_BYTES)
+        return bytes
+      }
+      if (isLast) return undefined
+      await new Promise<void>((resolve) => (this.goOn = resolve))
     }
-    const count = this.screens.terminals.type(this.terminal, bytes)
-    if (count < bytes.length) this.left.push(bytes.subarray(count))
-    // Its echo is usually there already.
+    return undefined
+  }
+  private async nextShare(): Promise<void> {
+    await nextTurn()
+    this.left = TURN_BYTES
+  }
+  /** There is more input. Its echo is usually there at once. */
+  typed(): void {
     this.screens.look()
+    if (!this.input.isEmpty) this.screens.sooner()
   }
   resize(rows: number, columns: number): void {
     this.screens.terminals.askSize(this.terminal, rows, columns)
   }
-  /** Nobody looks at it any more. Its programs are told, only once, because another screen may have the terminal by then. */
+  /** Nobody looks at it any more, and its programs are told. Another screen may have the terminal by the next call. */
   close(): void {
-    if (this.screens.open.get(this.terminal) !== this) return
-    this.screens.terminals.askEnd(this.terminal)
-    this.screens.open.delete(this.terminal)
+    if (this.isClosed) return
+    this.isClosed = true
+    this.screens.end(this)
+    this.wake()
   }
-  /** Answers whether there may be more. */
-  draw(buffer: Uint8Array): boolean {
-    for (let sum = 0; sum < PER_TURN;) {
-      const count = this.screens.terminals.look(this.terminal, buffer)
-      if (count === 0) return this.typeMore()
-      sum += count
-      this.onOutput(buffer.slice(0, count))
-    }
-    return true
+
+  /** Something may have changed. Output that nobody waits for stays where it is. */
+  look(hasOutput: boolean): void {
+    const { terminals } = this.screens
+    if (this.input.pour((bytes) => terminals.type(this.terminal, bytes))) this.screens.sooner()
+    if (hasOutput) this.wake()
   }
-  private typeMore(): boolean {
-    while (this.left.length > 0) {
-      const bytes = this.left[0]!
-      const count = this.screens.terminals.type(this.terminal, bytes)
-      if (count === bytes.length) this.left.shift()
-      else this.left[0] = bytes.subarray(count)
-      if (count < bytes.length) return count > 0
-    }
-    return false
-  }
-  get isWaiting(): boolean {
-    return this.left.length > 0
+  private wake(): void {
+    this.goOn?.()
+    this.goOn = undefined
   }
 }
 
+/** All terminals that the page holds. They need nothing of it while there are none. */
 export class Screens {
-  readonly open = new Map<number, Screen>()
-  private readonly buffer = new Uint8Array(CHUNK)
+  private readonly open = new Set<Screen>()
+  private readonly buffer = new Uint8Array(PIECE_BYTES)
   private readonly words: Int32Array
-  private readonly lookout: Lookout
-  constructor(readonly terminals: Terminals) {
+  private leave: (() => void) | undefined
+
+  constructor(
+    readonly terminals: Tables,
+    private readonly notices: Watching,
+  ) {
     this.words = terminals.kernel.words
-    // Usually there are no notes left. Whoever should have carried them out may have run out of stack.
-    this.lookout = new Lookout(
-      this.words,
-      G.ScreenWake,
-      () => this.look(),
-      () => terminals.serveNotes(),
-    )
   }
-  attach(terminal: number, onOutput: (bytes: Uint8Array) => void): Screen {
-    const screen = new Screen(this, terminal, onOutput)
-    this.open.set(terminal, screen)
-    this.look(1 << terminal)
+  /** `terminal` is one that the page has made. With `endsWhenLeft`, its output ends with the last program that has it open. */
+  attach(terminal: number, input: Input, endsWhenLeft = false): Screen {
+    const screen = new Screen(this, terminal, input, endsWhenLeft)
+    this.open.add(screen)
+    this.leave ??= this.notices.watch(G.ScreenWake, () => this.look())
+    screen.typed()
     return screen
   }
-  stop(): void {
-    this.lookout.stop()
+  end(screen: Screen): void {
+    this.open.delete(screen)
+    this.terminals.askEnd(screen.terminal)
+    this.look()
   }
-  /** Hands over what was printed since the last look. */
-  look(more = 0): void {
-    const shown = Atomics.exchange(this.words, G.Screens, NO_SCREENS) | more
-    let left = 0
-    for (let terminal = 0; terminal < MAX_TERMINALS; terminal++) {
-      const screen = this.open.get(terminal)
-      if (screen && (shown & (1 << terminal) || screen.isWaiting) && screen.draw(this.buffer))
-        left |= 1 << terminal
-    }
-    if (left !== 0) setTimeout(() => this.look(left), 0)
-    if (shown !== 0) this.lookout.sooner()
+  /** A terminal's bit says that it has output. It stays there until somebody takes that, and meanwhile more output wakes nobody. */
+  look(): void {
+    // Usually there are no notes left. Whoever should have carried them out may have run out of stack.
+    this.terminals.serveNotes()
+    const shown = Atomics.load(this.words, G.Screens)
+    for (const screen of this.open) screen.look((shown & (1 << screen.terminal)) !== 0)
+    if (this.open.size > 0 || Atomics.load(this.words, G.Notes) !== NO_NOTES) return
+    this.leave?.()
+    this.leave = undefined
+  }
+  forget(terminal: number): void {
+    Atomics.and(this.words, G.Screens, ~(1 << terminal))
+  }
+  take(terminal: number): Uint8Array<ArrayBuffer> | undefined {
+    const count = this.terminals.look(terminal, this.buffer)
+    if (count === 0) return undefined
+    this.sooner()
+    return this.buffer.slice(0, count)
+  }
+  sooner(): void {
+    this.notices.sooner()
   }
 }
