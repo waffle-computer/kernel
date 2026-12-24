@@ -39,7 +39,6 @@ export class Notices {
   sooner(): void {
     if (this.lookMs === FIRST_LOOK_MS || this.isStopped) return
     this.lookMs = FIRST_LOOK_MS
-    this.stopTimer()
     this.lookLater()
   }
   stop(): void {
@@ -59,6 +58,8 @@ export class Notices {
   /** WebKit loses some wake-ups, so the page also looks by itself, less and less often. One timer does it for all words. */
   private lookLater(): void {
     if (this.isStopped) return
+    // The look before may have asked for one already.
+    this.stopTimer()
     this.stopTimer = lookLater(() => {
       this.lookMs = Math.min(LAST_LOOK_MS, this.lookMs * LOOK_GROWTH)
       for (const { look } of Array.from(this.watches)) look()
