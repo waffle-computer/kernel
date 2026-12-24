@@ -34,8 +34,8 @@ export interface Seat<P> {
 export interface Note {
   /** Before handlers run, because their calls make notes of their own. Answers what brings this one back. */
   putAside(): () => void
-  /** A call that had to wait is over, whatever ended it. */
-  forget(): void
+  /** A call that had to wait is over, whatever ended it. `isCutOff`: an exception did, so the call itself has cleared up nothing. */
+  forget(isCutOff: boolean): void
 }
 export const NO_DEADLINE = -1
 export const newSeat = <P>(proc: P): Seat<P> => ({
@@ -63,16 +63,16 @@ export function clearSeat<P>(seat: Seat<P>): void {
   seat.request = undefined
 }
 /** The one end of all calls that had to wait. Of a program that has left, nothing is used again. */
-function endCall<P>(seat: Seat<P>): void {
+function endCall<P>(seat: Seat<P>, isCutOff = false): void {
   clearSeat(seat)
-  for (const note of seat.notes) note.forget()
+  for (const note of seat.notes) note.forget(isCutOff)
 }
 /**
  * An exception ends a call too, such as the one of a full stack. A program can catch it and go on, and its next call must not
  * find what this one had noted. Nothing catches `LEAVE`.
  */
 function endThrown<P>(seat: Seat<P>, error: unknown): never {
-  if (error !== LEAVE) endCall(seat)
+  if (error !== LEAVE) endCall(seat, true)
   throw error
 }
 /** Makes the first try of a call. */
@@ -244,6 +244,11 @@ function isCut<P>(
 ): boolean {
   return restart !== Restart.NOINTR && calls.cutShort?.(proc, restart === Restart.SYS) === true
 }
+/**
+ * Whether handlers run before a call that waits now looks again. As on Linux, it usually looks first, and gets what it was woken
+ * for. But a stop ends its wait, and once the program goes on, the handlers that are due come first.
+ */
+const endsWait = <P>(calls: Calls<P>, proc: P): boolean => calls.isStopped?.(proc) === true
 function join(first: number, flags: number): number {
   if (flags & NO_RESTART) return RAN | NO_RESTART
   return first === 0 ? flags : first
@@ -281,15 +286,6 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
   async function rest(p: P): Promise<void> {
     await wait(p)
     if (calls.gone(p)) throw LEAVE
-  }
-  /**
-   * Waits, and answers whether the call looks again then. As on Linux, it does so before any handler runs, and gets what it was
-   * woken for. But a stop has ended it, and once the program goes on, the handlers that are due come first.
-   */
-  async function looksAgain(p: P): Promise<boolean> {
-    const wasStopped = calls.isStopped?.(p) === true
-    await rest(p)
-    return !wasStopped || !calls.deliverable(p)
   }
   /**
    * A handler makes calls of its own on this seat, so the waiting call's progress is put aside. A program can say that it
@@ -350,8 +346,11 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        const wasWoken = !calls.deliverable(seat.proc) && (await looksAgain(seat.proc))
-        if (!wasWoken && !repeats(spec.restart, await handlers(seat))) {
+        const runsNow = calls.deliverable(seat.proc)
+        const runsFirst = runsNow || endsWait(calls, seat.proc)
+        if (!runsNow) await rest(seat.proc)
+        const runs = runsFirst && calls.deliverable(seat.proc)
+        if (runs && !repeats(spec.restart, await handlers(seat))) {
           result = spec.interrupted(a, b, c, d, e)
           break
         }
@@ -392,7 +391,10 @@ export function promisedWaits<P>(calls: Calls<P>, wait: (p: P) => Promise<void>)
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
     if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (!calls.deliverable(proc) && (await looksAgain(proc))) return BLOCK
+    const runsNow = calls.deliverable(proc)
+    const runsFirst = runsNow || endsWait(calls, proc)
+    if (!runsNow) await rest(proc)
+    if (!runsFirst || !calls.deliverable(proc)) return BLOCK
     return repeats(waits.restart, await handlers(seat)) ? BLOCK : endSeldom(seat, waits)
   }
   return { rest, finish, whole, again }
@@ -526,12 +528,10 @@ export function jspiPlacement<P>(
  * returns when the wait may be over. Handlers run on the guest's own stack.
  */
 export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placement<P> {
-  /** As above. */
-  function looksAgain(p: P): boolean {
-    const wasStopped = calls.isStopped?.(p) === true
+  /** Wait, and leave when the process has ended meanwhile. */
+  function sleep(p: P): void {
     park(p)
     if (calls.gone(p)) throw LEAVE
-    return !wasStopped || !calls.deliverable(p)
   }
   /** A program that is stopped, by this call or by another program, sleeps in `spent` until it goes on. */
   function rest(p: P): void {
@@ -593,8 +593,11 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
           result = spec.interrupted(a, b, c, d, e)
           break
         }
-        const wasWoken = !calls.deliverable(seat.proc) && looksAgain(seat.proc)
-        if (!wasWoken && !repeats(spec.restart, handlers(seat))) {
+        const runsNow = calls.deliverable(seat.proc)
+        const runsFirst = runsNow || endsWait(calls, seat.proc)
+        if (!runsNow) sleep(seat.proc)
+        const runs = runsFirst && calls.deliverable(seat.proc)
+        if (runs && !repeats(spec.restart, handlers(seat))) {
           result = spec.interrupted(a, b, c, d, e)
           break
         }
@@ -614,7 +617,10 @@ export function parkPlacement<P>(calls: Calls<P>, park: (p: P) => void): Placeme
     const { proc } = seat
     if (calls.gone(proc)) throw LEAVE
     if (isCut(calls, seat, waits)) return endSeldom(seat, waits)
-    if (!calls.deliverable(proc) && looksAgain(proc)) return BLOCK
+    const runsNow = calls.deliverable(proc)
+    const runsFirst = runsNow || endsWait(calls, proc)
+    if (!runsNow) sleep(proc)
+    if (!runsFirst || !calls.deliverable(proc)) return BLOCK
     return repeats(waits.restart, handlers(seat)) ? BLOCK : endSeldom(seat, waits)
   }
   const budget = new WebAssembly.Global({ value: "i32", mutable: true }, ENDLESS)

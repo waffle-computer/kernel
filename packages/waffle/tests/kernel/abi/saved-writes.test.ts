@@ -214,7 +214,7 @@ both("a write that was cut off leaves nothing to the next call", (make) => {
   const { write } = scene
   const { calls, seat } = scene.world
   expect(call(write, scene.open(NAME, FdFlag.SYNC))).toBe(BLOCK)
-  for (const note of seat.notes) note.forget()
+  for (const note of seat.notes) note.forget(true)
   seat.progress = 0
   expect(call(write, calls.pipe(seat.proc, 0) >> 16)).toBe(0)
   expect(scene.told()).toBe(LENGTH)

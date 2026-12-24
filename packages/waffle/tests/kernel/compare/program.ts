@@ -257,6 +257,6 @@ export class Program {
   /** Nothing of a call that did not return is there for the next one. */
   private cutOff({ seat }: Place): void {
     clearSeat(seat)
-    for (const note of seat.notes) note.forget()
+    for (const note of seat.notes) note.forget(true)
   }
 }

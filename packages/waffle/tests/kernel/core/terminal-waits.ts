@@ -127,7 +127,7 @@ async function answerOf(call: Promise<number>): Promise<number | string> {
 /** An exception has ended the program's call, and the program goes on. */
 function cutOff({ place: { seat } }: Program): void {
   clearSeat(seat)
-  for (const note of seat.notes) note.forget()
+  for (const note of seat.notes) note.forget(true)
 }
 /** Makes a call that would sleep. An exception ends it there. */
 function endsInWait(f: Findings, what: string, program: Program, call: () => unknown): void {

@@ -49,10 +49,9 @@ export function waitsOf(seat: Seat<Task>, calls: CombinedCalls, placement: Place
       isAsked = false
       return () => void (isAsked = was)
     },
-    // An exception may have ended a call between two steps.
-    forget() {
+    forget(isCutOff) {
       isAsked = false
-      endCall()
+      if (isCutOff) endCall()
     },
   })
   const ask = ((seen: number, until: number, isForChild: number): number => {
