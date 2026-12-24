@@ -183,6 +183,23 @@ const cases: Cases = {
       f.equal(what, got, 0)
     f.isWhole(h)
   },
+  "what is wrong with the first of two paths is told before the second"(f) {
+    const h = new Hand(false)
+    const { LOOP, NOENT, NOTDIR } = Errno
+    symlink(h, "/open/loop", "/open/loop")
+    for (const [from, to, want] of [
+      ["/open/loop/x", "", LOOP],
+      ["/open/a/x", "", NOTDIR],
+      ["", "/open/loop/x", NOENT],
+      ["/open/a", "", NOENT],
+      ["/open/a", "/open/loop/x", LOOP],
+      ["/open/none", "/open/a/x", NOTDIR],
+    ] as const)
+      f.equal(`rename ${from} to ${to}`, rename(h, from, to), want)
+    f.equal("link", link(h, "/open/loop/x", ""), LOOP)
+    f.equal("link of nothing", link(h, "/open/none", "/open/a/x"), NOENT)
+    f.isWhole(h)
+  },
   "a file that somebody neither owns nor may write gets no other name"(f) {
     const h = new Hand(false)
     h.open("/open/set-user", { flags: Open.CREAT, write: true })

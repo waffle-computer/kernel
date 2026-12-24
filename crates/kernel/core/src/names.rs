@@ -275,8 +275,9 @@ fn add_name(
     edit(outside, me.worker, |edit| {
         unwatched()?;
         let quiet = edit.quiet();
-        let (first, second) = (given.by(quiet, me)?, other.by(quiet, me)?);
-        let inode = find(quiet, first)?;
+        let inode = find(quiet, given.by(quiet, me)?)?;
+        // What is wrong with the first path is told before anything about the second, as on Linux.
+        let second = other.by(quiet, me)?;
         text.lay_out();
         let (parent, name) = new_name(quiet, second, false)?;
         if !is_same_volume(inode, parent) {
@@ -342,13 +343,15 @@ fn move_name(
     edit(outside, me.worker, |edit| {
         unwatched()?;
         let quiet = edit.quiet();
-        let (first, second) = (given.by(quiet, me)?, other.by(quiet, me)?);
+        let first = given.by(quiet, me)?;
         first.lay_out();
         let source = Leaf::of(quiet, first)?;
         let entry = match source.last {
             Last::Name(name) => entry_of(quiet, source.parent, name)?.ok_or(Errno::ENOENT),
             Last::Nothing | Last::Here | Last::Above => Err(Errno::EBUSY),
         };
+        // As in `add_name`. Whether the first name is there comes after both directories.
+        let second = other.by(quiet, me)?;
         text.lay_out();
         let target = Leaf::of(quiet, second)?;
         let (from, to) = (source.parent, target.parent);

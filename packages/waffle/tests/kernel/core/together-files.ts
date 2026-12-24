@@ -184,11 +184,11 @@ function through(
 const directoryFor = ({ directory }: Now, ...texts: readonly string[]): number =>
   texts.includes("") ? AT_CWD : directory
 /** Rust gives no other name to a file that the caller neither owns nor may write, as Linux. TypeScript does. */
-const mayName = ({ runners }: Side, { slot }: Now, path: string): boolean => {
+const mayName = ({ runners }: Side, { slot }: Now, directory: number, path: string): boolean => {
   const { worker, task } = runners.get(slot)!
   const uid = worker.kernel.proc(task.home, P.Uid)
   const found = new Stat()
-  const errno = worker.calls.letGo(task, worker.calls.stat(task, AT_CWD, path, false, found))
+  const errno = worker.calls.letGo(task, worker.calls.stat(task, directory, path, false, found))
   const isFile = found.type === FileType.FILE && (found.mode & 0o6666) === 0o666
   return errno !== 0 || uid === 0 || found.uid === uid || isFile
 }
@@ -345,12 +345,14 @@ const withTwoPaths =
   (now) => {
     const [path, from] = [now.path, pathFrom(now.dice)].map(withoutSlash) as [string, string]
     const flags = name === "link" ? [0] : []
-    const to = [directoryFor(now, path, from), PATH, path.length]
-    const args = [[AT_CWD], flags, [OTHER, from.length], to].flat()
+    const directory = directoryFor(now, path, from)
+    // Rust looks the first path up before it asks for the second directory, as Linux. So both have the same, or none is asked for.
+    const to = [from.startsWith("/") ? AT_CWD : directory, PATH, path.length]
+    const args = [[directory], flags, [OTHER, from.length], to].flat()
     const step = call(now, name, args, `${from}, ${path}`, putTexts(path, from))
     if (name === "rename") return step
     const other = stat(now)
-    return { ...step, run: (at) => (mayName(at, now, from) ? step : other).run(at) }
+    return { ...step, run: (at) => (mayName(at, now, directory, from) ? step : other).run(at) }
   }
 const chdir: Make = (now) =>
   through(now, `chdir(${now.path})`, (calls, task) => calls.chdir(task, now.path))
