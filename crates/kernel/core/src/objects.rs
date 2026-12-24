@@ -53,7 +53,6 @@ fn make_object(
         }
         FileKind::Epoll => {
             knows(object_flag::CLOEXEC)?;
-            allowed = access::READ;
             epoll::make(locked)?.index()
         }
         FileKind::Inotify => {

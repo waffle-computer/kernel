@@ -763,7 +763,6 @@ const cases: readonly Case[] = sent.concat([
     name: "what epoll refuses besides",
     script: "event-files more-refusals",
     out: lines("written: EINVAL", "EPOLLEXCLUSIVE and EPOLLONESHOT: EINVAL"),
-    fails: { new: "a write to an epoll is EBADF, and it takes EPOLLEXCLUSIVE with EPOLLONESHOT" },
   },
   {
     name: "the name of an epoll in /proc",

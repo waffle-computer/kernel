@@ -74,13 +74,18 @@ fn control(
     let (Some(own), Some(file)) = (own, file) else {
         return Err(Errno::EBADF.into());
     };
+    // All of this is in the order of Linux. These are always ready, and nobody may watch them.
+    let behind = Behind::of(file.row().kind().get());
+    if matches!(behind, Behind::Store | Behind::Terminal) {
+        return Err(Errno::EPERM.into());
+    }
     if !own.row().kind().is(FileKind::Epoll) || own == file {
         return Err(Errno::EINVAL.into());
     }
-    // As on Linux: these are always ready, and nobody may watch them.
-    let kind = file.row().kind().get();
-    if matches!(Behind::of(kind), Behind::Store | Behind::Terminal) {
-        return Err(Errno::EPERM.into());
+    // Only a new watch may be exclusive, and none on another epoll.
+    let is_plain_new = matches!(how, Some(EpollControl::Add)) && !matches!(behind, Behind::Epoll);
+    if asked.events.is_exclusive() && !(is_plain_new && asked.events.may_be_exclusive()) {
+        return Err(Errno::EINVAL.into());
     }
     let epoll = own.row().epoll().get();
     let watch = find(locked.quiet(), epoll, file, fd);
@@ -89,6 +94,9 @@ fn control(
         (Some(EpollControl::Add), None) => add(locked, me.slot, now, epoll, file, fd, asked),
         (None, _) => Err(Errno::EINVAL.into()),
         (_, None) => Err(Errno::ENOENT.into()),
+        (Some(EpollControl::Mod), Some(watch)) if watch.row().events().get().is_exclusive() => {
+            Err(Errno::EINVAL.into())
+        }
         (Some(EpollControl::Mod), Some(watch)) => change(locked, me.slot, now, watch, asked),
         (Some(EpollControl::Del), Some(watch)) => {
             drop_watch(locked, watch);

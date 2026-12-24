@@ -157,6 +157,7 @@ fn write_from_stage(
     match Behind::of(opened(me, fd, step)?.row().kind().get()) {
         Behind::Event => events::write(outside, caller, fd, bytes, step).unpack(),
         Behind::Socket => sockets::write(outside, caller, fd, bytes, step).unpack(),
+        Behind::Timer | Behind::Signals | Behind::Epoll => Err(Errno::EINVAL.into()),
         _ => write_to_pipe(outside, me, fd, bytes, step),
     }
 }

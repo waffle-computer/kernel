@@ -13,7 +13,7 @@ use crate::notices::{is_heard, tell_open};
 use crate::pipes;
 use crate::waits::wait_on;
 use crate::{events, notices, signal_files, sockets, timers};
-use abi::layout::{FileKind, FileType, LoadState, store, told};
+use abi::layout::{Errno, FileKind, FileType, LoadState, store, told};
 use abi::{Refusal, Reply, Stop};
 use ground::Cut;
 use ground::bytes::Bytes;
@@ -52,6 +52,7 @@ fn read_to_stage(
             Behind::Signals => signal_files::read(outside, caller, fd, bytes, step).unpack(),
             Behind::Socket => sockets::read(outside, caller, fd, bytes, step).unpack(),
             Behind::Watching => notices::read(outside, caller, fd, bytes, step).unpack(),
+            Behind::Epoll => Err(Errno::EINVAL.into()),
             _ => pipes::read(outside, me, fd, bytes, step),
         };
     }

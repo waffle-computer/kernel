@@ -8,9 +8,9 @@ import { FD_CLOEXEC } from "../../../kernel/core-ts/combined/kernel/layout.ts"
 import { MaskChange, Ready } from "../../../kernel/core-ts/combined/kernel/kernel.ts"
 import { DupFlag } from "../../../kernel/core-ts/combined/core/five.ts"
 import { Flag } from "../../../kernel/core-ts/terminals/event-calls.ts"
-import { Ctl } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
+import { Ctl, EpollBit } from "../../../kernel/core-ts/terminals/kernel/epoll.ts"
 import * as rows from "../../../kernel/core-ts/terminals/kernel/rows.ts"
-import { Disposition, Errno, F, P, Signal, Task } from "../core.ts"
+import { Disposition, Errno, F, P, Signal } from "../core.ts"
 import { stopClock } from "../world.ts"
 import { coreNamed } from "./builds.ts"
 import { eventsOf } from "./eventful.ts"
@@ -23,7 +23,7 @@ import {
   isInRust,
   onWaits,
   runCases,
-  thread,
+  secondThread,
 } from "./findings.ts"
 import { ANSWERS, Asleep, BUFFER } from "./program.ts"
 import { chooseCore } from "./version.ts"
@@ -82,11 +82,6 @@ function sleeps(
     wanted === Infinity ? sleeps === wanted : sleeps > wanted - 10_000 && sleeps <= wanted
   f.isTrue(`it looks again in ${sleeps} ms instead of ${wanted}`, isSo)
 }
-function secondThread(h: Hand): Task {
-  const slot = thread(h, h.task, true)
-  h.task.threaded = true
-  return new Task(slot, h.task.pid, h.task.slot, h.world.kernel.proc(slot, P.Thread))
-}
 
 const cases: Readonly<Record<string, Case>> = {
   "what cannot be watched"(f) {
@@ -119,6 +114,61 @@ const cases: Readonly<Record<string, Case>> = {
     f.isTrue("exec closes it", (kernel.proc(0, P.Fds + closing) & FD_CLOEXEC) !== 0)
     f.isTrue("exec keeps it", (kernel.proc(0, P.Fds + epoll) & FD_CLOEXEC) === 0)
     f.isWhole(h)
+  },
+  "what Linux refuses first"(f) {
+    const [h, program] = programOf()
+    const [epoll, inner] = [program.epoll()!, program.epoll()!]
+    program.pipe()
+    const [read, write] = [2, 3]
+    const file = h.open("/etc/passwd")
+    const only = EpollBit.EXCLUSIVE
+    const refuses = (what: string, answer: number | undefined, errno: Errno): void =>
+      f.equal(what, answer, -errno)
+    refuses("a file in what is no epoll", program.watch(read, file), Errno.PERM)
+    refuses("once for only one", program.watch(epoll, read, Ready.In | only | ONCE), Errno.INVAL)
+    refuses("half an end", program.watch(epoll, read, Ready.In | only | Ready.End), Errno.INVAL)
+    refuses("only one of an epoll", program.watch(epoll, inner, Ready.In | only), Errno.INVAL)
+    refuses("a change", program.control(epoll, Ctl.MOD, read, Ready.In | only), Errno.INVAL)
+    const all = Ready.In | Ready.Out | Ready.Err | Ready.Hup | EpollBit.WAKEUP | EDGE | only
+    f.equal("all that goes together", program.watch(epoll, read, all), 0)
+    refuses("twice", program.watch(epoll, read, all), Errno.EXIST)
+    refuses("a change afterwards", program.control(epoll, Ctl.MOD, read, Ready.In), Errno.INVAL)
+    writes(f, program, write)
+    tells(f, program, epoll, "it is told", "2 in")
+    f.equal("no more", program.control(epoll, Ctl.DEL, read), 0)
+    f.equal("then in another way", program.watch(epoll, read, Ready.In | ONCE), 0)
+    tells(f, program, epoll, "once", "2 in")
+    isGood(f, h)
+  },
+  "what is neither read nor written"(f) {
+    const [h, program] = programOf()
+    const files = [program.epoll()!, program.timerfd(Clock.MONOTONIC)!]
+    files.push(program.signalfd(-1, setOf(Signal.INT))!)
+    for (const fd of files) {
+      program.list([BUFFER, 128])
+      f.equal(`write to ${fd}`, program.write(fd), Errno.INVAL)
+    }
+    f.equal("read of an epoll", program.read(files[0]!), Errno.INVAL)
+    f.isWhole(h)
+    isInRust(f, h, "fd_read", "fd_write")
+  },
+  "errors and the end are told in any case"(f) {
+    const [h, program] = programOf()
+    const [epoll, once] = [program.epoll()!, program.epoll()!]
+    for (let i = 0; i < 2; i++) program.pipe()
+    const [read, write, readToo, writeToo] = [2, 3, 4, 5]
+    f.equal("of a reader", program.watch(epoll, read, 0), 0)
+    f.equal("of a writer", program.watch(epoll, writeToo, 0), 0)
+    f.equal("once", program.watch(once, read, ONCE), 0)
+    writes(f, program, write)
+    tells(f, program, epoll, "nobody asked for bytes", "")
+    program.close(write)
+    tells(f, program, epoll, "no writer is left", "2 hup")
+    program.close(readToo)
+    tells(f, program, epoll, "and no reader", "2 hup, 5 err")
+    tells(f, program, once, "once", "2 hup")
+    tells(f, program, once, "and never again", "")
+    isGood(f, h)
   },
   "each time, for every change, and once"(f) {
     const [h, program] = programOf()
@@ -367,6 +417,7 @@ const cases: Readonly<Record<string, Case>> = {
     for (const fd of [event, read]) f.equal(`onto ${fd}`, program.dup(write, fd, DupFlag.EXACT), fd)
     f.equal("holders", files.map((file) => kernel.fileWord(file, F.Refs)).join(), "0,0,3")
     tells(f, program, epoll, "nobody has the watched ones any more", "")
+    kernel.dispose(h.task.slot, Signal.PIPE, Disposition.Ignore, false)
     program.list([BUFFER, 1])
     f.equal("no reader is left", program.write(event), Errno.PIPE)
     f.equal("one onto its like", program.dup(write, event, DupFlag.EXACT), event)

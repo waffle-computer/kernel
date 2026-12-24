@@ -128,9 +128,27 @@ crate::abi::stored_as! { Events: i32, Events, |events: Events| events.0; }
 impl Events {
     /// Bits that say how to tell, not what.
     const WAYS: i32 = epoll_bit::ET | epoll_bit::ONESHOT | epoll_bit::EXCLUSIVE;
+    /// Errors and the end of the other side are told in any case.
+    const ALWAYS: i32 = ready::ERR | ready::HUP;
     #[inline(always)]
     pub fn from_program(events: i32) -> Events {
-        Events(events)
+        Events(events | Events::ALWAYS)
+    }
+    /// Of all who wait for the file only one is to hear of it.
+    #[inline(always)]
+    pub fn is_exclusive(self) -> bool {
+        self.0 & epoll_bit::EXCLUSIVE != 0
+    }
+    /// Whether it asks for nothing that Linux refuses together with that.
+    #[inline(always)]
+    pub fn may_be_exclusive(self) -> bool {
+        const WITH_IT: i32 = ready::IN
+            | ready::OUT
+            | Events::ALWAYS
+            | epoll_bit::WAKEUP
+            | epoll_bit::ET
+            | epoll_bit::EXCLUSIVE;
+        self.0 & !WITH_IT == 0
     }
     /// It wants to hear of something. After its one shot it doesn't, until it is set again.
     #[inline(always)]
@@ -171,10 +189,10 @@ impl Events {
         };
         Want::from_bits(read | write | end)
     }
-    /// What it hears of this. Errors and the end of the other side are told in any case.
+    /// What it hears of this.
     #[inline(always)]
     pub fn of(self, ready: Ready) -> Ready {
-        ready.within(Ready::from_bits(self.0 | ready::ERR | ready::HUP))
+        ready.within(Ready::from_bits(self.0 | Events::ALWAYS))
     }
 }
 
