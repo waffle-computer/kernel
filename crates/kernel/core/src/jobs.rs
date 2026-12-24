@@ -109,6 +109,8 @@ pub extern "C" fn send_job(
 }
 /// The job's blocks go to the process that will run it, whoever reserved them, and end with it. So does the file of a program that
 /// `opener` has opened.
+// A request is more than one register holds, so a call of its own would need a stack.
+#[inline(always)]
 pub fn set_job(me: Locked, slot: Slot, job: Request, opener: &Process) {
     let row = slot.row();
     for block in blocks_of(job.block, job.bytes) {
