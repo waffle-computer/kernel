@@ -48,7 +48,13 @@ analysis. For a continuation build the transform follows calls back from
 the suspend import. It rewrites those callers to save live state and emits
 rewind copies that restore frames in the child. It replaces the intrinsic
 with a generated leaf, wraps `_start` and validates the output. Interrupt
-instrumentation inserts checkpoints so compute loops can respond to signals.
+instrumentation inserts checkpoints so that a signal can end whatever a program
+computes. Every loop has one, and so does one function on every circle of calls,
+found by [`entries.rs`](../../crates/wafflify/src/interrupt/entries.rs). A few
+functions that a large tree of calls hangs under have one too. An instruction
+that fills or copies memory takes its length off the countdown, and a long one
+runs in pieces with a check between them. The pass then reads its own output
+again and refuses a program with a loop or a circle that has no check.
 
 [`wafflify-cli`](../../crates/wafflify-cli/src/main.rs) handles native file
 I/O and JSON reports. [`wafflify-wasm`](../../crates/wafflify-wasm/src/lib.rs)
@@ -156,7 +162,7 @@ requires the production thresholds, interval, policy and transform settings.
 
 ## Ship the receipt with the program
 
-Revision 7 receipts record `source` and `output` byte counts and SHA-256
+Revision 8 receipts record `source` and `output` byte counts and SHA-256
 digests, the interrupt `profile`, `fork` set to `"continuation"` or `null`,
 and `functions` runs mapping output indices to source indices. The receipt
 revision and the continuation ABI revision (2) are separate numbers.

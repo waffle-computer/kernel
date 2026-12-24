@@ -66,23 +66,46 @@ of one mount. `..` stops at the root, and a path that would cross into another m
 Under `symlinks: "reject"`, calls that act on a final link itself still work: `stat` with
 `follow: false`, `readlink`, `rename` and `unlink`.
 
-`statMany(paths, options?)` stats up to `MAX_BATCH_STAT_PATHS` (`256`) paths in one kernel call
-and returns outcomes in input order. Each entry is `{ status: "ok", stat }`, `{ status: "missing" }`
-on `ENOENT`, or `{ status: "error", error }` with the matching `VfsErrnoError` code (such as
-`EINVAL` for embedded NUL bytes, `ENOTDIR`, `ELOOP`, `EACCES`, `EXDEV`, or `ENAMETOOLONG`) across
-both worker proxies and direct `workspaces.open()` sessions. An empty array still checks that the
-root capability is live (`EBADF` on a released remote handle, `ESTALE` on a closed or expired
-root), and a closed or expired root rejects the whole promise. Scoped `RuntimeView` roots refuse
-`statMany` with `ENOTSUP`.
+A folder keeps its name and its directory together. Once the directory has another name, or its name leads somewhere else,
+every call fails with `ESTALE`, also after a move back. With `binding: "inode"` the folder is the directory itself, wherever
+it is moved. Calls after `close()` fail with `EBADF`. Files that were opened below the folder stay open.
 
 `unlink(path, { recursive: true })` removes a file, a link or a whole directory tree, like
 `rm -rf`, but it never follows a link. A link inside the tree is removed and its target is left
 alone, and a link earlier in `path` fails with `ELOOP`. It returns `false` when nothing is there,
 including when a parent is missing, and fails with `EBUSY`, before removing anything, when a mount
-sits anywhere inside the tree. It needs no free space, so it can empty a full tmpfs. Like `rm -rf`,
-it removes an empty directory the caller cannot read, as `rmdir` would. Another error, such as
-`EACCES` on a nonempty directory the caller cannot read, stops it partway and leaves what it had
-not reached yet.
+sits anywhere inside the tree. A large tree goes in several steps, so another error can leave a part of it.
+
+### Programs that change the tree meanwhile
+
+Each call follows its path and makes its change while it holds the kernel's lock, as if both were one step. A program that
+swaps a directory for a link at any moment can make the call fail or find nothing, and never leads it out of the folder.
+
+Inside the folder the page is root, like a system's installer. Behind a link it stays root only if no program can have made
+that link: the link belongs to root, and so do the directories on the way to it, which nobody else can change. That is so
+for `/bin -> usr/bin` in most systems. Behind any other link the page can do what a program can, and fails with `EACCES` or
+`EPERM` where that is not enough. The same holds for a second name (a hard link) that a program can have given a file of
+the system. `rename`, `unlink` and `replaceFile` change only the name in that case, never the file.
+
+### Open files and locks
+
+`open` answers with an `OpenFile`. Its duplicates share one position, like the descriptors of `dup`, and calls that use the
+position run in the order in which they were made. The file stays open when its name goes to another file or away.
+
+`lock` takes the locks that programs take with `flock` and `fcntl`, so both wait for each other:
+
+| `style`   | Belongs to                                                                                 |
+| --------- | ------------------------------------------------------------------------------------------ |
+| `"flock"` | The open file and its duplicates. It is for the whole file.                                |
+| `"ofd"`   | The open file and its duplicates. It is for a range.                                       |
+| `"posix"` | The page, as one process. It ends when the page closes any of its open files on that file. |
+
+Without `wait`, a lock that is taken fails with `EAGAIN`. With it, the call waits until the lock is free. It ends with
+`EINTR` when its `signal` is aborted or the runtime is disposed, with `EBADF` when its file is closed, and with `EDEADLK`
+when the owner of a `posix` range waits for one of the page's.
+
+`openRevision` reads a file as it was when the reader was opened. The kernel does not keep old bytes, so `read` fails with
+`ESTALE` once the contents have changed.
 
 ## Whole files from the page
 
@@ -120,7 +143,8 @@ Between two of them:
   So it does when `dispose()` ends a write that hangs for more than five seconds, and that call then fails.
   `writeFileDurable` doesn't prevent it either: it only says when everything is saved.
 
-To replace a file at once, write the contents to a new name in the same directory and `move` that over the old name.
+To replace a file at once, use [`replaceFile`](#replacing-a-file) of a rooted folder. Or write the contents to a new name in
+the same directory and `move` that over the old name.
 Everybody then sees the old file or the new one. The new file has its own mode and owner, and other names of the old file
 keep the old contents.
 
@@ -132,27 +156,36 @@ one, never `ENOENT`. `replaceSymlink` and file stage commits replace their desti
 way. A file descriptor open on the replaced file keeps reading it until it closes, and its storage
 is freed after that.
 
-When the full file bytes are already in memory, `replaceFile(path, bytes, options)` and
-`replaceContent(path, bytes, options)` accept a `Uint8Array` directly in place of a `FileStage`.
-`replaceFile` with a `Uint8Array` also accepts an optional `mode` (`0` to `0o7777`) via
-`CompletePublishOptions` (passing `mode` with a `FileStage` or on `replaceContent` fails with
-`EINVAL`). Both methods snapshot `Uint8Array` payloads, `Uint8Array` paths, and all option fields
-(including all four fields of `ifVersion`) synchronously before any `await`, reject
-`SharedArrayBuffer`-backed views and lone-surrogate `operation` IDs with `EINVAL`, and transfer
-private exact-size `ArrayBuffer` copies to the kernel worker without detaching caller buffers.
+`replaceFile(path, content, options)` and `replaceSymlink(path, target, options)` do that for the page. `content` is a
+`Uint8Array`, with the `mode` of the new file in the options, or a stage from `stageFile({ mode })` that was written piece by
+piece. The bytes, the paths and the options are copied before the call returns. The new file belongs to whoever would own it
+if it were made there, and gets its name only when it is whole. Until then it waits in `/.waffle-replace` at the root of its
+volume, where only root can look. What a crash leaves there goes the next time the page replaces something.
 
-On diskfs, asking again with the same `operation` and arguments returns the first answer, whether or
-not that change is saved yet. Asking again as `durable` resolves once it is saved. Reusing an
-`operation` for another method, destination or content fails with `EINVAL`. For `replaceFile`, so
-does another `mode`, another condition or a stage that is sealed when the first one was not, or the
-other way around. `replaceContent` does not compare its conditions (`ifVersion`, `ifSize` and
-`ifSingleLink`) with those of the first request. An `ifSize` above 2^64 - 1 is always `EINVAL`.
+A replacement can have conditions, which are checked in the same step:
 
-Operation receipts and binding digests match `FileStage` byte for byte, so retries can interoperate
-across `FileStage` and `Uint8Array`. Files strictly under 256 KiB publish directly in one savepoint
-with no stage records; files of 256 KiB or more stream through a stage outside the mutation queue
-and clean it up on failure. Rooted complete-file writes fail with `ENOTSUP` on unsupported mounts
-such as `/proc` or `/dev`.
+| Option         | Fails with | When                                                               |
+| -------------- | ---------- | ------------------------------------------------------------------ |
+| `ifVersion`    | `ESTALE`   | The name has another file, or the file was changed.                |
+| `exclusive`    | `EEXIST`   | The name is taken.                                                 |
+| `ifSize`       | `EAGAIN`   | The file has another size, or there is none.                       |
+| `ifSingleLink` | `EAGAIN`   | The file has a second name, which would keep the old contents.     |
+
+With `durability: "durable"` the call is done when the disk has the change. Files in memory fail with `ENOTSUP`.
+
+`operation` is a name that the caller makes up for the request. A caller that does not know whether a request got through, for
+example after a crash, makes it again with the same `operation`. Each volume remembers its last 256 operations. For those, the
+request is done once and gets the first answer, and another request with that `operation` fails with `EINVAL`.
+
+A request with an older `operation` counts as a new one. It is done again, without an error, and puts its old contents back over
+newer ones. Conditions prevent that: with `ifVersion` such a request fails with `ESTALE`, and with `exclusive` it fails with
+`EEXIST` as long as the name is taken.
+
+`reconcile(operation)` only asks. It answers `committed` with a receipt, `not-committed`, or `unknown` when the volume may have
+forgotten the operation. Files in memory remember their operations only until the runtime ends, and `reconcile` answers
+`unknown` for them.
+
+`replaceContent`, `stage.seal()` and `rename` with `exchange` are not built yet.
 
 ## Files awaiting content
 
@@ -583,8 +616,7 @@ served, so their rings go with them.
 
 `@waffle-os/runtime/testing/filesystem` runs the kernel's tables, its file store and the page's calls
 in the test process, so Bun and Node unit tests get the same rooted filesystems, handles, watches and
-errno codes as a runtime, with no browser or Worker. `root` and `reconcile` are
-[not built yet](status.md).
+errno codes as a runtime, with no browser or Worker.
 
 ```ts
 import { Errno } from "@waffle-os/runtime"

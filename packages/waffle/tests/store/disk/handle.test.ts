@@ -998,11 +998,10 @@ test("when a flush fails while the page has no time, the disk Worker rests until
     put(store, "/a", 1)
     const ticket = store.askSync()
     while (w[Head.FAILED] === 0) yield
-    saves.mockClear()
     for (let i = 0; i < 20; i++) yield
     expect(file.isBusy).toBe(true)
-    // The sync is still waiting, and no save could help it.
-    expect(saves).not.toHaveBeenCalled()
+    // The sync is still waiting, and no other save could help it.
+    expect(saves).toHaveBeenCalledTimes(1)
     file.isBusy = false
     while (Atomics.load(w, Head.SYNC_DONE) - ticket < 0) yield
     expect(store.waitSync(ticket)).toBe(-Errno.IO)
