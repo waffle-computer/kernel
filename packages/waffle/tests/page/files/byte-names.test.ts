@@ -1,7 +1,6 @@
 /**
  * Names are bytes. A string of the page has a character of its own for each byte that is no text, `U+DC00` and the byte,
- * and every name has one spelling (`docs/vfs.md`). Tests that need a call which the new kernel's page doesn't have yet are
- * marked as failing, and the run says so once one passes.
+ * and every name has one spelling (`docs/vfs.md`).
  */
 import { afterEach, expect, test } from "bun:test"
 import { codeOf, start, stopAll } from "./start.ts"
@@ -50,7 +49,7 @@ test("they are listed, looked up and moved as they are", async () => {
   expect(await filesystem.readText(`/moved/${BYTE_FF}`)).toBe("3")
   expect(await filesystem.readText("/round/\uFFFD")).toBe("2")
 })
-test.failing("links whose names look alike have their own numbers and targets", async () => {
+test("links whose names look alike have their own numbers and targets", async () => {
   for (const names of PAIRS) {
     const { filesystem } = start()
     await filesystem.mkdirp("/dir")
