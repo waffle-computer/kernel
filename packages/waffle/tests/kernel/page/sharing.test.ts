@@ -1,0 +1,125 @@
+/**
+ * When a Worker that computes takes another program from the queue, and when it leaves that one to a Worker that is only starting.
+ * Real tables, and Workers that the test speaks for.
+ */
+import { afterEach, beforeEach, expect, test } from "bun:test"
+import { System } from "../../../kernel/page/system.ts"
+import { packStart } from "../../../kernel/worker/start-request.ts"
+import { HOME, Kernel, NONE, PAGE_OWNER, QUEUE_BASE, startFor } from "../core.ts"
+import { PlayedLocks, PlayedWorker, playNoPrograms } from "./played.ts"
+
+const WORKERS = 3
+/** The page may just not have come to it. */
+const SOON_MS = 50
+/** The page has had time to start a Worker, if it can. */
+const LATE_MS = 200
+/** No Worker takes that long to start, unless something is wrong. */
+const TOO_LATE_MS = 2_000
+const USER = 1000
+const START = packStart({
+  path: "/bin/any",
+  argv: ["any"],
+  env: {},
+  cwd: "/",
+  uid: USER,
+  gid: USER,
+  descriptors: [NONE, NONE, NONE],
+})
+
+let restore = (): void => {}
+let system: System
+let failures: unknown[]
+let workers: PlayedWorker[]
+/** The first Worker, where a program computes all the time. */
+let first: Kernel
+beforeEach(async () => {
+  restore = playNoPrograms()
+  failures = []
+  workers = []
+  const program = (): Worker => {
+    const worker = new PlayedWorker()
+    workers.push(worker)
+    return worker as unknown as Worker
+  }
+  // The Worker for lanes is there too, and takes no programs.
+  const booting = System.boot({
+    workers: WORKERS,
+    locks: new PlayedLocks(),
+    sources: { program, lanes: program },
+    host: { lanes: ["none"] },
+    onError: (error) => failures.push(error),
+  })
+  for (let count = 1; count <= 2; count++) {
+    await arrival(count)
+    workers[count - 1]!.onmessage!({ data: { ready: true } })
+  }
+  system = await booting
+  first = new Kernel(system.memory, system.at, HOME)
+  first.begin()
+  self = system.kernel.createHost(PAGE_OWNER)
+  queue(1)
+  first.takeJob(first.nextJob())
+  first.setActive(1)
+  workers = []
+})
+afterEach(async () => {
+  await system.stop()
+  restore()
+})
+let self = NONE
+async function arrival(count: number): Promise<void> {
+  while (workers.length < count) await Bun.sleep(1)
+}
+/** The page starts so many programs at once. */
+const queue = (count: number): number[] =>
+  Array.from({ length: count }, () => startFor(system.kernel, self, START))
+/** Whether the first Worker would take another program if all had waited for so long. */
+function shares(waitedMs: number): boolean {
+  const { words } = first
+  const { procHigh } = first
+  const now = words.slice(QUEUE_BASE, QUEUE_BASE + procHigh)
+  for (let slot = 0; slot < procHigh; slot++) words[QUEUE_BASE + slot]! -= waitedMs
+  const answer = first.mayShare
+  words.set(now, QUEUE_BASE)
+  return answer
+}
+const sharing = (): boolean[] => [SOON_MS, LATE_MS, TOO_LATE_MS].map(shares)
+
+test("while the page has started nobody, a program that waits is taken after a moment", () => {
+  queue(2)
+  expect(sharing()).toEqual([false, true, true])
+})
+test("programs wait for the Workers that the page is starting, but not for ever", async () => {
+  queue(2)
+  first.demandWorker()
+  await arrival(2)
+  expect(sharing()).toEqual([false, false, true])
+})
+test("a program for which no Worker is on its way doesn't wait for those of others", async () => {
+  queue(3)
+  first.demandWorker()
+  await arrival(2)
+  expect(sharing()).toEqual([false, true, true])
+  first.takeJob(first.nextJob())
+  expect(sharing()).toEqual([false, false, true])
+})
+test("programs that waited for a Worker share the others as soon as its start has failed", async () => {
+  queue(1)
+  first.demandWorker()
+  await arrival(1)
+  expect(sharing()).toEqual([false, false, true])
+  workers[0]!.onerror!({ message: "" })
+  while (failures.length === 0) await Bun.sleep(1)
+  expect(sharing()).toEqual([true, true, true])
+})
+test("nobody waits for a Worker whose start has failed when others start after it", async () => {
+  queue(2)
+  first.demandWorker()
+  await arrival(2)
+  for (const worker of workers) worker.onerror!({ message: "" })
+  while (failures.length < 2) await Bun.sleep(1)
+  first.takeJob(first.nextJob())
+  await arrival(3)
+  queue(1)
+  expect(sharing()).toEqual([false, true, true])
+})
