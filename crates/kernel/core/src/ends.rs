@@ -168,9 +168,12 @@ fn leave(me: Locked, slot: Slot, status: Status) {
 /// Whoever takes the last thread away ends the process.
 pub fn finish_when_left(me: Locked, home: Slot) {
     let row = home.row();
-    if row.threads().is(0) && row.first_left().get() {
-        finish(me, home, Status::NONE);
+    if !row.threads().is(0) || !row.first_left().get() {
+        return;
     }
+    // A process that ends here with this one can send it a signal. That must not end it once more in the middle of this.
+    me.set(row.first_left(), false);
+    finish(me, home, Status::NONE);
 }
 /// Nobody runs the program of this process any more. If this Worker is ended before it is through, whoever buries it goes on from here.
 fn finish(me: Locked, home: Slot, status: Status) {
