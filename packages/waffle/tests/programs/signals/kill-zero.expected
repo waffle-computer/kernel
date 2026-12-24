@@ -1,0 +1,17 @@
+itself: there
+its own group: there
+a child: there
+a grandchild: there
+a number that nobody has: ESRCH
+a group that nobody has: ESRCH
+a wrong signal: EINVAL
+a negative signal: EINVAL
+raising a wrong signal: EINVAL
+raising a negative one: EINVAL
+ignoring SIGKILL: EINVAL
+the child: pending 1, handled 0
+then handled 1
+a child that ended: there
+SIGKILL after the end: sent
+it exited with 3
+the same after the wait: ESRCH
