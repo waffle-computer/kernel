@@ -313,6 +313,7 @@ export class Device {
       },
       getFileHandle: () =>
         Promise.resolve({ createSyncAccessHandle: async () => this.tryToOpen() }),
+      removeEntry: () => Promise.reject(new Error("nobody deletes the volume in a simulation")),
     }
   }
 
