@@ -24,10 +24,11 @@ import {
 
 const MACHINE_ID = "0123456789abcdef0123456789abcdef"
 const nameOf = (error: unknown): string => (error instanceof Error ? error.name : String(error))
-/** Its Workers and its shell are in this folder. On a new volume the Worker may read the shell before the disk says that somebody has it. */
+/** Its Workers are the ones in this folder, and it needs a program to compile. */
 const QUICK = {
   programs: [],
   base: "/start/",
+  shell: "../programs/dash",
   patience: { onBusy: "error", reloadGraceMs: 0, handoffTimeoutMs: 1000 },
 } as const
 /** The kernel's own Worker for programs. */

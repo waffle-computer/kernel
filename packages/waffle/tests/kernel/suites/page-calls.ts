@@ -1,15 +1,10 @@
 /** What the page can ask for, as a product asks for it. The cases stand in `../page/api/GROUP/cases.ts`. */
 import { join } from "node:path"
-import { loadWafflifyCompanion } from "../../../interrupt/wafflify.ts"
-import { companionOf } from "../../../kernel/worker/compile.ts"
-import { packed, usualAndRest } from "../packed.ts"
-import { WAFFLIFY } from "../places.ts"
 import type { PageCases } from "../page/api/browser.ts"
 import { type Guest, guestOf, pathOf } from "../runner/guests.ts"
 import { type MainProgram, mainPrograms } from "../runner/main-c-programs.ts"
 import { When } from "../runner/names.ts"
 import { TestPage } from "../runner/page.ts"
-import { releasedPrograms } from "../runner/places.ts"
 import { Site } from "../runner/sites.ts"
 import { MINUTE_MS, ONLY_NEW, PAGES, shareOf, shares, type Suite } from "../runner/suite.ts"
 import type { TestRun } from "../runner/test-run.ts"
@@ -52,20 +47,8 @@ interface InPage {
   readonly pageCases: PageCases
 }
 
-/** The shell for a page that starts everything at once. It takes only programs that its build has finished, and the released ones aren't. */
-const QUICK_SHELL = "/start/dash.wasm"
-async function quickShell(): Promise<Uint8Array<ArrayBuffer>> {
-  const source = await Bun.file(join(await releasedPrograms(), "dash.wasm")).bytes()
-  const synthesize = await loadWafflifyCompanion(Bun.pathToFileURL(WAFFLIFY))
-  const all = (program: typeof source) => companionOf(program, (whole) => synthesize(whole).bytes)
-  return (await packed("dash", source, { all, parts: usualAndRest })).bytes
-}
-
 async function pageCalls(run: TestRun): Promise<void> {
-  let shell: ReturnType<typeof quickShell> | undefined
-  const respond = async (path: string): Promise<Response | undefined> =>
-    path === QUICK_SHELL ? new Response(await (shell ??= quickShell())) : undefined
-  const tab = await TestPage.open(run, Site.Calls, { ready: READY, respond })
+  const tab = await TestPage.open(run, Site.Calls, { ready: READY })
   const names = await tab.evaluate(
     () => (globalThis as unknown as InPage).pageCases.names(),
     undefined,
