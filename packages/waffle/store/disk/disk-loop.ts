@@ -224,21 +224,22 @@ class DiskLoop {
    */
   private async growFirst(): Promise<boolean> {
     const { disk, file } = this.job
+    // From before this question, which may stay without an answer.
     const trustedUntil = this.askedAt + ASK_EVERY_MS
-    const answer = this.unlessGivenUp(this.ask())
-    await this.workUntil(answer, trustedUntil)
-    const isAnswered = await answer
+    const isAnswered = await this.workUntil(this.ask(), trustedUntil)
     if (!isAnswered || this.isGivenUp || file.isLost) return false
     disk.growAhead()
     return true
   }
 
   /**
-   * Programs go on while the page has no time to answer: they get what they read, and their syncs are done as long as that
-   * fits into the file as it is. As always, no sync is answered later than `trustedUntil` without asking about the file.
+   * Wait for the browser's answer. In WebKit it comes only when the page has time, so programs go on meanwhile. They get what
+   * they read. Their syncs are saved and answered until `trustedUntil`, as long as what has changed fits into the file as it is.
+   * False if the file is to be given up before the answer has come.
    */
-  private async workUntil(answer: Promise<boolean>, trustedUntil: number): Promise<void> {
+  private async workUntil(asking: Promise<void>, trustedUntil = 0): Promise<boolean> {
     const { file } = this.job
+    const answer = this.unlessGivenUp(asking)
     let isOver = false
     const over = (): void => void (isOver = true)
     const answered = answer.then(over, over)
@@ -250,6 +251,7 @@ class DiskLoop {
       // The answer reaches this Worker only between two tasks.
       await after(0)
     }
+    return answer
   }
   private workOnce(end: number, trustedUntil: number): void {
     const { w, disk, file } = this.job
@@ -265,8 +267,8 @@ class DiskLoop {
     disk.save(true, true)
     this.syncedAt = performance.now()
     this.tellUnsaved()
-    // What did not work is tried again once the browser has answered.
-    if (file.isLost || disk.isRefused) return
+    // What did not work, or took too long, is tried again once the browser has answered.
+    if (file.isLost || disk.isRefused || this.syncedAt > trustedUntil) return
     disk.answer(want)
     this.calm.reset()
   }
@@ -276,11 +278,15 @@ class DiskLoop {
     if (doubts !== this.doubts) this.pause = ASK_AGAIN_MS
     else if (performance.now() < this.askAgainAt) return
     this.doubts = doubts
-    await this.ask()
+    await this.workUntil(this.ask())
     this.askAgainAt = this.pause > ASK_AGAIN_MOST_MS ? Infinity : performance.now() + this.pause
     this.pause *= 2
   }
 
+  /** The last question about the file is so old that nobody may be told of a save before the next answer. */
+  private get isAnswerOld(): boolean {
+    return performance.now() - this.askedAt >= ASK_EVERY_MS
+  }
   /** Is the file still the site's? If not, the mount is over, unless only the handle has ended. */
   private async ask(): Promise<void> {
     const { file } = this.job
@@ -291,27 +297,29 @@ class DiskLoop {
 
   /**
    * Save and answer. When it is time to ask about the file, that happens while the disk is at work, and the answer comes after it.
-   * Not when the file is given up, also if that happens meanwhile: a page that is left waits for this answer, and WebKit answers
-   * a Worker only while its page is not busy. It then stops the Worker, which would keep the file.
+   * Nobody hears that something is saved on an answer about the file that is older than `ASK_EVERY_MS`.
+   * Only when the file is given up, also if that happens meanwhile, nobody waits for the browser: a page that is left waits for
+   * this save, and WebKit answers a Worker only while its page is not busy. It then stops the Worker, which would keep the file.
    */
   private async commit(isLast = false): Promise<void> {
     const { w, disk, file } = this.job
     const want = Atomics.load(w, Head.SYNC_WANT)
-    const asking =
-      isLast || performance.now() - this.askedAt < ASK_EVERY_MS ? undefined : this.ask()
+    const early = isLast || !this.isAnswerOld ? undefined : this.ask()
     // If saving throws, that is the error that counts.
-    asking?.catch(() => undefined)
+    early?.catch(() => undefined)
     const isSync = want !== Atomics.load(w, Head.SYNC_DONE)
     disk.save(isSync, isLast)
     if (isSync) this.syncedAt = performance.now()
     // Before anything else: the page may end while the browser is asked.
     this.tellUnsaved()
-    if (asking) await this.unlessGivenUp(asking)
+    // A save can take so long that whoever waits for it needs a newer answer.
+    const asking = isSync && !isLast && this.isAnswerOld ? this.ask() : early
+    if (asking) await this.workUntil(asking)
     // When WebKit's network process has restarted, a Worker that slept meanwhile hears that the quota is used up. It has to
     // go back to its event loop to hear the truth. So no program is told of a full disk before that. If the file has to go
     // first, whoever waits goes on waiting until it is back.
     const isSure =
-      !disk.isRefusing || file.isLost || (!isLast && (await this.unlessGivenUp(this.ask())))
+      !disk.isRefusing || file.isLost || (!isLast && (await this.workUntil(this.ask())))
     if (file.isLost || (!isSure && disk.isRefused)) return
     disk.answer(want)
     this.calm.reset()
@@ -347,12 +355,27 @@ class DiskLoop {
       const wake = Atomics.load(w, Head.DISK_WAKE)
       if (!this.isGivenUp) break
       this.listenForChange()
-      this.rest(wake, Infinity)
+      if (this.hasDoubts) await this.restInReach(wake)
+      else this.rest(wake, Infinity)
     }
     await this.takeFileBack()
     Atomics.store(w, Head.DISK_IDLE, DiskState.AWAKE)
     // What the disk did not take before is tried at once, not only when the next try would be due.
     if (disk.isRefused) await this.commit()
+  }
+  /**
+   * Sleep without the file, but so that the browser reaches this Worker. Firefox finishes a clear of the site's data only when each
+   * Worker that has used the site's folder has answered it, with or without an open file, and asks a moment after the sign.
+   */
+  private async restInReach(wake: number): Promise<void> {
+    this.tellUnsaved()
+    await this.wokenOrLate(wake)
+  }
+  /** There was a sign of a clear that nobody has looked into yet, or not often enough. */
+  private get hasDoubts(): boolean {
+    return (
+      Atomics.load(this.job.w, Head.FILE_DOUBTS) !== this.doubts || this.askAgainAt !== Infinity
+    )
   }
   /** The first change from here on wakes this Worker, because somebody has to hear of it. No later one does. */
   private listenForChange(): void {

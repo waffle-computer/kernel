@@ -288,8 +288,13 @@ export const orderInput = (looseMost = LOOSE_MOST): fc.Arbitrary<DiskInput> =>
 
 // ---- Torn root records ----
 
-/** Each owner writes its mark first, and then one record for some of its commits. */
-const atRoot: fc.Arbitrary<IoPoint> = fc.record({ root: fc.constantFrom(0, 0, 0, 1, 1, 2, 3, 4) })
+/**
+ * Each owner writes the newest record again, then its mark, which can be number 1 or 4. That gets old enough with some more
+ * writes, and its first commit can bring number 5 or 8.
+ */
+const atRoot: fc.Arbitrary<IoPoint> = fc.record({
+  root: fc.constantFrom(0, 0, 0, 1, 1, 2, 3, 4, 5, 8),
+})
 const tornRoot: fc.Arbitrary<Fault> = fc.record({
   point: atRoot,
   kind: fc.constantFrom<FaultKind>(TORN, TORN, TORN_ENDED),

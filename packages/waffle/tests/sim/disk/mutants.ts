@@ -16,16 +16,13 @@ export const youngVolumeRefused = {
   replace:
     "  if (words[R.GENERATION] === 1 || words[R.SUM] !== checksum(words, 0, R.SUM, SUM_SEED)) return Slot.TORN\n",
 }
-/**
- * A new volume whose first tab ended before its first flush does not open then, after a power cut takes the last four. The
- * first flush of the next mount can be the first one that has the only record. About one of 1,900 seeds shows that.
- */
-export const onlyRecordTooYoung: SuiteMutant = {
-  name: "only-record-counts-as-old-one-flush-early",
+/** The browser stopped after two bytes of the very first record. */
+export const cutNameRefused: SuiteMutant = {
+  name: "piece-of-the-name-is-refused",
   file: ROOT,
-  find: "    const isThere = older ? isRecordThereFrom(1) : isThereFrom(1)\n",
-  replace: "    const isThere = isRecordThereFrom(1)\n",
-  caughtBy: OrderCheck.OPENS,
+  find: "  return isCut && record.subarray(1).every((word) => word === 0)\n",
+  replace: "  return isCut && false\n",
+  caughtBy: DiskCheck.OPENS,
 }
 const RECORD_WRITTEN =
   "this.file, new Uint8Array(record.buffer), placeOf(record[R.GENERATION]!) * PAGE"
@@ -48,7 +45,7 @@ export const FREED_BLOCK_USED: SuiteMutant = {
   replace: "from: this.flushes + 1 })",
   caughtBy: OrderCheck.STATE,
 }
-export const GAP_NOT_TOLD: SuiteMutant = {
+const GAP_NOT_TOLD: SuiteMutant = {
   name: "gap-not-told",
   file: diskFile("segment-log.ts"),
   find: "    reader.hasGap = saved > group || reader.later.seen > group + 1\n",
@@ -120,8 +117,8 @@ export const mutants: readonly DiskDefect[] = [
     file: DISK,
     find: "  private isProven = false\n",
     replace: "  private isProven = true\n",
-    caughtBy: DiskCheck.STATE,
-    foundIn: "contents-behind-the-last-commit-are-lost",
+    caughtBy: DiskCheck.OPENS,
+    foundIn: "sync-after-failed-second-flush",
   },
   {
     name: "last-commit-not-written-again",
@@ -514,14 +511,6 @@ export const orderMutants: readonly SuiteMutant[] = [
     file: diskFile("rescue.ts"),
     find: "    index.apply(words, NOBODY)\n  }\n  markLost(",
     replace: "  }\n  markLost(",
-    caughtBy: OrderCheck.LATER,
-  },
-  {
-    // After a second gap, `lost+found` is written over a name from before it, and that file is not shown.
-    name: "lost-and-found-takes-the-place-of-a-name",
-    file: diskFile("rescue.ts"),
-    find: "    inode[Saved.COOKIE] = Math.max(inode[Saved.COOKIE]!, cookie)\n",
-    replace: "",
     caughtBy: OrderCheck.LATER,
   },
   {

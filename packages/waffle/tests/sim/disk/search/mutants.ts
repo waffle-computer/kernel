@@ -1,5 +1,5 @@
 import type { SuiteMutant } from "../../engine.ts"
-import { FREED_BLOCK_USED, GAP_NOT_TOLD, OWN_RECORD_STRANGE, tornMutants } from "../mutants.ts"
+import { FREED_BLOCK_USED, OWN_RECORD_STRANGE, tornMutants } from "../mutants.ts"
 import { diskFile, tableFile } from "../sources.ts"
 import { FixedCheck, LateCheck, LeftOutCheck, RootCheck, TurnCheck } from "./checks.ts"
 import { FixedSearch } from "./fixed-input.ts"
@@ -8,6 +8,7 @@ import type { SearchMutant } from "./suite.ts"
 const DISK = diskFile("disk.ts")
 const ROOT = diskFile("root.ts")
 const VOLUME = diskFile("volume.ts")
+const FLUSHES = diskFile("flushes.ts")
 const HELD = diskFile("held.ts")
 const LOG = diskFile("segment-log.ts")
 
@@ -91,8 +92,8 @@ export const turnMutants: readonly SuiteMutant[] = [
   {
     name: "reader-writes-its-mark",
     file: DISK,
-    find: "    if (isDirty(this.w)) this.guarded(() => this.saveChanges(this.takeChanges(), false))\n",
-    replace: "    this.guarded(() => this.saveChanges(this.takeChanges(), false))\n",
+    find: "    if (!this.prove() || (hasChanges && !this.takeOver())) return\n",
+    replace: "    if (!this.prove() || !this.takeOver()) return\n",
     caughtBy: TurnCheck.LOOKS,
   },
   {
@@ -140,13 +141,12 @@ export const fixedMutants: readonly FixedMutant[] = [
     caughtBy: FixedCheck.GONE,
     foundIn: FixedSearch.WIPED_COMMIT,
   },
-  { ...ONE_FLUSH_LESS, caughtBy: FixedCheck.SAVED, foundIn: FixedSearch.UNFLUSHED_COMMIT },
   {
-    // As if one flush more had returned since the last commit.
-    name: "blocks-wait-one-flush-less-after-a-mount",
-    file: VOLUME,
-    find: "  held.fit()\n",
-    replace: "  held.flushed()\n  held.fit()\n",
+    // The first save, and the blocks that the commit before it gave up: neither alone does any harm.
+    name: "everything-waits-for-one-flush-less",
+    file: FLUSHES,
+    find: "flush + APART\n",
+    replace: "flush + APART - 1\n",
     caughtBy: FixedCheck.SAVED,
     foundIn: FixedSearch.UNFLUSHED_COMMIT,
   },
@@ -170,6 +170,14 @@ export const fixedMutants: readonly FixedMutant[] = [
     foundIn: FixedSearch.LOST_BEGINNING,
   },
   { ...LEFT_OUT_RECORD_STAYS, caughtBy: FixedCheck.GONE, foundIn: FixedSearch.TREE_WRITTEN_TWICE },
-  { ...GAP_NOT_TOLD, caughtBy: FixedCheck.TOLD, foundIn: FixedSearch.BIG_COMMIT },
+  {
+    // Commits go to a segment while the only one that leads there can still be missing.
+    name: "next-segment-is-used-at-once",
+    file: DISK,
+    find: "    if (hasChanges && !this.flushUntil(() => this.log.isReady(this.flushes))) return\n",
+    replace: "",
+    caughtBy: FixedCheck.TOLD,
+    foundIn: FixedSearch.BIG_COMMIT,
+  },
 ]
 export const leftOutMutants: readonly SuiteMutant[] = [LEFT_OUT_RECORD_STAYS]

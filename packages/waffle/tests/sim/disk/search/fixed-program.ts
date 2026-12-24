@@ -9,7 +9,6 @@ import { lostSince } from "../../../../store/disk/disk-hold.ts"
 import { APART } from "../../../../store/disk/flushes.ts"
 import { MemoryFile } from "../../../store/memory-file.ts"
 import { isContents, isLog, Recorder, type Write } from "../../../store/recorder.ts"
-import { Known } from "../known.ts"
 import { FixedCheck } from "./checks.ts"
 import { type FixedInput, FixedSearch } from "./fixed-input.ts"
 import { Gap } from "./left-out-input.ts"
@@ -199,10 +198,11 @@ function make(store: SharedStore, names: readonly string[]): void {
 }
 const isTold = ({ store }: Mounted): boolean => lostSince(store.w) !== undefined
 /**
- * The flush of such a commit is missing after a power cut, and the ones after it are there. Then the same is done again and
- * saved, and the volume is opened once more, without a power cut.
+ * Only such a commit itself says where the log goes on after it. The power is cut as late as its flush can still be missing, and
+ * all flushes after that one are there. Then the same is done again and saved, and the volume is opened once more, without a power cut. If
+ * there was a commit that the second mount could not find, the third one finds it, and says that something is missing.
  */
-function bigCommit(referee: Referee): void {
+function bigCommit(): void {
   const file = new Recorder()
   const { store } = withoutTrees(file)
   const before = Array.from({ length: BEFORE }, (_, i) => `/before${i}`)
@@ -212,20 +212,16 @@ function bigCommit(referee: Referee): void {
   const to = lastStep(file)
   for (let i = 0; i < AFTER; i++) make(store, [`/after${i}`])
 
-  const left = new Recorder(file.after((step) => step < from || step >= to))
+  const last = replayed(file, file.steps.slice(0, from + APART + 1))
+  const left = new Recorder(last.after((step) => step < from || step >= to))
   const second = withoutTrees(left)
-  const isRight = isTold(second)
   const again = longNames(BIG_AGAIN)
   make(second.store, again)
   const third = withoutTrees(left)
-  const isWrong = isTold(third)
   const lost = before.concat(again).filter((name) => look(third.store, name) < 0)
   if (lost.length > 0)
     fails(FixedCheck.SAVED, "a saved file is gone", `${lost.length} files, the first is ${lost[0]}`)
-  if (isRight && !isWrong) return
-  if (isRight || !isWrong)
-    fails(FixedCheck.TOLD, "the page hears the wrong thing", `gap ${isRight}, no gap ${isWrong}`)
-  referee.sometimes(Known.BIG_COMMIT_MESSAGE)
+  if (isTold(third)) fails(FixedCheck.TOLD, "the page hears of a loss, though nothing is missing")
 }
 
 // ---- A tab that only looks ----
@@ -245,16 +241,20 @@ function onlyLooks(): void {
 
 // ---- A sync whose mark is refused ----
 
-/** The disk Worker tries again by itself, once or some times before the program reads its answer. */
+/** The disk Worker tries again by itself, once or some times. */
 const REFUSALS = [1, 3] as const
+/** When the sync is answered: while the disk refuses, or once it takes everything again. */
+const Told = { AT_ONCE: "at once", LATER: "later" } as const
+type Told = (typeof Told)[keyof typeof Told]
 /**
  * All of a tab's commit arrives, but its file ends before the tab knows. Another tab finds the commit, and its sync is
  * saved only once that tab has written a root record of its own. Otherwise the first one comes back and writes over it.
  */
 function syncWithoutRoom(): void {
-  for (const refusals of REFUSALS) refusedMark(refusals)
+  for (const refusals of REFUSALS)
+    for (const told of Object.values(Told)) refusedMark(refusals, told)
 }
-function refusedMark(refusals: number): void {
+function refusedMark(refusals: number, told: Told): void {
   const medium = new MemoryFile()
   const file = new RefusingFile(medium)
   const first = tabOn(file)
@@ -271,18 +271,23 @@ function refusedMark(refusals: number): void {
   const ticket = second.store.askSync()
   refusing.isRefusing = true
   for (let i = 0; i < refusals; i++) second.disk.save(i === 0)
-  second.disk.answer(ticket)
+  if (told === Told.AT_ONCE) second.disk.answer(ticket)
   refusing.isRefusing = false
   second.disk.save()
+  if (told === Told.LATER) second.disk.answer(ticket)
   const errno = second.store.waitSync(ticket)
-  if (errno !== 0) fails(FixedCheck.SAVED, "a sync fails although there is room again", `${errno}`)
-  if (first.disk.isStillMine())
-    fails(FixedCheck.SAVED, "a sync is called saved without a mark", `after ${refusals} refusals`)
+  const detail = `it hears ${errno}, ${told}, after ${refusals} refusals`
+  if (told === Told.LATER && errno !== 0)
+    fails(FixedCheck.SAVED, "a sync fails although there is room again", detail)
+  if (told === Told.AT_ONCE && errno === 0)
+    fails(FixedCheck.SAVED, "a sync does not hear that the disk refuses", detail)
+  if (errno === 0 && first.disk.isStillMine())
+    fails(FixedCheck.SAVED, "a sync is called saved without a mark", detail)
 }
 
 interface FixedHistory {
   readonly checks: readonly string[]
-  run(referee: Referee): void
+  run(): void
 }
 const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
   [FixedSearch.WIPED_COMMIT]: { checks: [FixedCheck.GONE], run: wipedCommit },
@@ -296,7 +301,7 @@ const SEARCHES: Readonly<Record<FixedSearch, FixedHistory>> = {
 export function play({ search }: FixedInput, referee: Referee): Finding | undefined {
   const { checks, run } = SEARCHES[search]
   return findingOf(() => {
-    run(referee)
+    run()
     for (const check of checks) referee.checked(check)
   })
 }

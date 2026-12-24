@@ -1,11 +1,11 @@
 import type { DiskSetup } from "../page/disk-worker.ts"
 import { DiskNews, type FromDisk, type LineUp, type ToDisk } from "./news.ts"
-import { takesTooLong } from "./start-limit.ts"
+import { TookTooLong, within } from "../page/start-limit.ts"
 
 /** How the page starts a disk Worker and learns of its end. */
 export interface DiskStarter {
   startDisk(): Worker
-  /** Another limit than that of `takesTooLong`, for a test. */
+  /** See `StartLimit.limitMs`. */
   readonly startLimitMs?: number
   /** Settled when the disk Worker with this `LineUp.life` is gone, however that happened. It has said `HERE` before. */
   whenGone(life: string): Promise<void>
@@ -19,7 +19,7 @@ export class DiskLink {
   private readonly worker: Worker
   private readonly ended = Promise.withResolvers<never>()
   private mounted = Promise.withResolvers<FromDisk>()
-  private isHere = false
+  private readonly here = Promise.withResolvers<void>()
   private isOver = false
 
   /** `failures`: how many starts have failed just before this one. */
@@ -44,12 +44,18 @@ export class DiskLink {
   }
   /** One that the browser ends before it is there ends without a word, and has no lock yet that would tell. */
   private async watchStart(failures: number): Promise<void> {
-    const isThere = (): boolean => this.isHere || this.isOver
-    if (await takesTooLong(isThere, failures, this.starter.startLimitMs))
-      this.fail("it does not start")
+    const { startLimitMs: limitMs } = this.starter
+    try {
+      await within(Promise.race([this.here.promise, this.ended.promise]), "it", {
+        failures,
+        limitMs,
+      })
+    } catch (error) {
+      if (error instanceof TookTooLong) this.fail(error.message)
+    }
   }
   private async watch(life: string): Promise<void> {
-    this.isHere = true
+    this.here.resolve()
     await this.starter.whenGone(life)
     this.fail("it has ended")
   }
