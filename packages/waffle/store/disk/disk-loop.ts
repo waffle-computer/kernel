@@ -147,14 +147,18 @@ class DiskLoop {
       throw new MountOver(FileState.BROKEN, "the volume's file ends again and again")
   }
 
+  private get isGivenUp(): boolean {
+    return Atomics.load(this.job.w, Head.DISK_HOLD) === DiskHold.LET_GO
+  }
   private async workOrLetGo(wake: number): Promise<void> {
-    if (Atomics.load(this.job.w, Head.DISK_HOLD) === DiskHold.LET_GO) await this.letGo()
+    if (this.isGivenUp) await this.letGo()
     else await this.work(wake)
   }
 
   /** Do what is due, or sleep. */
   private async work(wake: number): Promise<void> {
     const { w, disk } = this.job
+    if (disk.isTight && !(await this.growFirst())) return
     const unsaved = isDirty(w) || disk.isGathering
     // Before looking for work, so that a change after the look wakes us. With changes waiting, only a sync, a page that is
     // needed or too many changed pages should.
@@ -180,6 +184,20 @@ class DiskLoop {
       Atomics.load(w, Head.SYNC_ERRNO) === NO_ERROR &&
       w[Head.DIRTY_PAGE_COUNT]! > disk.at.pages >> 2
     )
+  }
+
+  /**
+   * Let the file grow before anything has to be written there. For a larger file WebKit asks the page, and this Worker sleeps
+   * until the page has time. A page that is left has none: it waits for the last save, and this Worker would never get to that.
+   * So the file grows only when the browser has just answered, which in WebKit takes the page too. False if the file has to go
+   * first, or has ended.
+   */
+  private async growFirst(): Promise<boolean> {
+    const { disk, file } = this.job
+    const isAnswered = await this.unlessGivenUp(this.ask())
+    if (!isAnswered || this.isGivenUp || file.isLost) return false
+    disk.growAhead()
+    return true
   }
 
   private async settleDoubt(): Promise<void> {
@@ -212,14 +230,15 @@ class DiskLoop {
       isLast || performance.now() - this.askedAt < ASK_EVERY_MS ? undefined : this.ask()
     // If saving throws, that is the error that counts.
     asking?.catch(() => undefined)
-    disk.save(want !== Atomics.load(w, Head.SYNC_DONE))
+    disk.save(want !== Atomics.load(w, Head.SYNC_DONE), isLast)
     // Before anything else: the page may end while the browser is asked.
     this.tellUnsaved()
     if (asking) await this.unlessGivenUp(asking)
     // When WebKit's network process has restarted, a Worker that slept meanwhile hears that the quota is used up. It has to
     // go back to its event loop to hear the truth. So no program is told of a full disk before that. If the file has to go
     // first, whoever waits goes on waiting until it is back.
-    const isSure = !disk.isRefusing || file.isLost || (await this.unlessGivenUp(this.ask()))
+    const isSure =
+      !disk.isRefusing || file.isLost || (!isLast && (await this.unlessGivenUp(this.ask())))
     if (file.isLost || (!isSure && w[Head.SYNC_ERRNO] !== NO_ERROR)) return
     disk.answer(want)
     this.calm.reset()
@@ -227,10 +246,9 @@ class DiskLoop {
 
   /** Wait for the browser, but not once the file is to be given up. False if it has not answered by then. */
   private async unlessGivenUp(asking: Promise<void>): Promise<boolean> {
-    const { w } = this.job
     const givenUp = Promise.withResolvers<boolean>()
     const looks = setInterval(() => {
-      if (Atomics.load(w, Head.DISK_HOLD) === DiskHold.LET_GO) givenUp.resolve(false)
+      if (this.isGivenUp) givenUp.resolve(false)
     }, LOOK_MS)
     try {
       return await Promise.race([asking.then(() => true), givenUp.promise])
@@ -254,7 +272,7 @@ class DiskLoop {
     setFileState(w, FileState.CLOSED)
     for (;;) {
       const wake = Atomics.load(w, Head.DISK_WAKE)
-      if (Atomics.load(w, Head.DISK_HOLD) !== DiskHold.LET_GO) break
+      if (!this.isGivenUp) break
       this.listenForChange()
       this.rest(wake, Infinity)
     }
@@ -304,6 +322,8 @@ class DiskLoop {
         FileState.CHANGED,
         "somebody else has written to this volume, or a root record is there in part",
       )
+    // The browser has just answered, and a save may come right after this.
+    if (disk.isTight) disk.growAhead()
     // Here, because the file may have ended while it was taken back, and then the next turn opens it.
     setFileState(w, FileState.OPEN)
   }
