@@ -20,7 +20,6 @@ const later: Record<string, () => unknown> = {
   "filesystem.directoryHandle": () => filesystem.directoryHandle("/"),
   "mounts.list": () => mounts.list(),
   "sharedMemory.snapshot": () => sharedMemory.snapshot(),
-  eraseCorrupt: () => entry.images.eraseCorrupt("x"),
   joinWorkspace: () => entry.joinWorkspace("x", { start: () => Promise.reject(new Error()) }),
 }
 test.each(Object.entries(later))("%s says that it is not built yet", async (name, call) => {

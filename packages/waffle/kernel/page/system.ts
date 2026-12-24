@@ -33,11 +33,13 @@ import { sourcesOf, type WorkerSources } from "./sources.ts"
 import type { CountedMemory } from "./counted-memory.ts"
 import { Busy, type DiskSetup, type Patience, type TellStage } from "./disk-messages.ts"
 import { errorOf } from "./disk-errors.ts"
-import { DISK_ENDED, isAllSaved, lossOf, OTHER_LOCKS, OwnDisk } from "./own-disk.ts"
+import { DISK_ENDED, isAllSaved, lossOf, type OwnDisk } from "./own-disk.ts"
 import { unlessAborted } from "./own/aborts.ts"
 import { LastCalls } from "./own/last-calls.ts"
 import { PageFiles } from "./page-files.ts"
 import { fetchBytes, fetchJson, type Load, loading } from "./runtime-files.ts"
+import { startOwnDisk } from "./start-own.ts"
+import { excuse, NeedsReload } from "./needs-reload.ts"
 import { type StartLimit, TookTooLong, within, withSecond } from "./start-limit.ts"
 import { WorkerFailure, WorkerStarts } from "./worker-starts.ts"
 import type { HostOptions } from "../worker/options.ts"
@@ -117,20 +119,6 @@ export interface SystemOptions extends Sizes {
   readonly onError?: (error: unknown) => void
   /** No Worker can be started any more, see `NeedsReload`. Programs go on in those that there are. */
   readonly onNeedsReload?: (error: NeedsReload) => void
-}
-/**
- * In Chromium, Workers that a page starts after the site's data was cleared have other Web Locks than the page. It
- * could not tell whether they live, and take the number and the memory of a running one.
- */
-export class NeedsReload extends Error {
-  constructor() {
-    super("The site's data was cleared, so this page needs a reload before it can start anything.")
-  }
-}
-/** A Worker did not find the page's lock. Throws, unless the page had lost it for a moment and has it again. */
-async function excuse(lock: KeptLock, changesBefore: number): Promise<void> {
-  if (!(await lock.wasAway(changesBefore))) throw new NeedsReload()
-  await lock.held
 }
 interface Remote {
   readonly worker: Worker
@@ -827,38 +815,7 @@ async function openFiles(
     bell,
   }
   if (options.startDisk) return { worker: await options.startDisk(setup) }
-  let own: OwnDisk | undefined
-  while (!own)
-    own = await withSecond((limit) => startOwn(setup, options, pageLock, limit), options.startLimit)
+  const { patience = PATIENT } = options
+  const own = await startOwnDisk({ ...setup, patience }, pageLock, options)
   return { own, worker: own.worker }
-}
-/** Undefined when it has to be tried again, because this page had just lost its lock. */
-async function startOwn(
-  setup: DiskSetup,
-  options: SystemOptions,
-  pageLock: KeptLock,
-  startLimit: StartLimit,
-): Promise<OwnDisk | undefined> {
-  const { patience = PATIENT, tellStage = () => {}, signal, locks = navigator.locks } = options
-  const whenGone = (over: AbortSignal): Promise<void> =>
-    whenReleased(locks, lifeLock(setup.life), over)
-  const { onError = console.error } = options
-  const { changes } = pageLock
-  try {
-    return await OwnDisk.start(
-      { ...setup, patience },
-      {
-        source: sourcesOf(options.sources).disk,
-        tellStage,
-        onError,
-        signal,
-        startLimit,
-        whenGone,
-      },
-    )
-  } catch (error) {
-    if (error !== OTHER_LOCKS) throw error
-    await excuse(pageLock, changes)
-    return undefined
-  }
 }

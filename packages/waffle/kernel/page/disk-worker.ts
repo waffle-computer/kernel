@@ -3,13 +3,14 @@
 import "../core-install.ts"
 import { lostSince } from "../../store/disk/disk-hold.ts"
 import { holdLife } from "../../store/disk/disk-watch.ts"
-import { openWithRetries } from "../../store/disk/volume.ts"
 import { isTaken } from "../../store/disk/web-locks.ts"
 import { DISK_OWNER, Kernel } from "../core.ts"
-import type { FromDisk, GoAhead, OwnDiskSetup, TellStage } from "./disk-messages.ts"
+import { eraseVolume } from "./disk-erase.ts"
+import type { EraseSetup, FromDisk, GoAhead, OwnDiskSetup, TellStage } from "./disk-messages.ts"
+import { mountVolume } from "./disk-mount.ts"
 import { openOwn, takeAgain } from "./disk-open.ts"
 import { progressTeller, ToldFile } from "./disk-progress.ts"
-import { keepSaving, STORE_OWNER } from "./disk-sleep.ts"
+import { keepSaving } from "./disk-sleep.ts"
 import { troubleOf } from "./disk-trouble.ts"
 
 export type { DiskSetup } from "./disk-messages.ts"
@@ -18,8 +19,9 @@ const post = (message: FromDisk): void => postMessage(message)
 const tellStage: TellStage = (stage, detail) => post({ stage, detail })
 
 const going = Promise.withResolvers<void>()
-addEventListener("message", ({ data }: MessageEvent<OwnDiskSetup | GoAhead>) => {
+addEventListener("message", ({ data }: MessageEvent<OwnDiskSetup | EraseSetup | GoAhead>) => {
   if ("goAhead" in data) going.resolve()
+  else if ("erase" in data) void erase(data)
   else void serve(data)
 })
 async function serve(setup: OwnDiskSetup): Promise<void> {
@@ -39,7 +41,7 @@ async function serve(setup: OwnDiskSetup): Promise<void> {
       progressTeller(w, () => post({ moved: true })),
     )
     const started = performance.now()
-    const disk = await openWithRetries(memory, at, STORE_OWNER, file, places)
+    const disk = await mountVolume(memory, at, file, places)
     if (checkpointAt) disk.checkpointAt = checkpointAt
     disk.onAnswered = () => tables.wakeDiskWaiters()
     disk.lock.onDropped = tables.mutex.onDropped
@@ -55,6 +57,19 @@ async function serve(setup: OwnDiskSetup): Promise<void> {
     })
   } catch (error) {
     kernel?.wakeDiskWaiters()
+    post({ trouble: troubleOf(error) })
+  }
+}
+async function erase({ name, life, pageLock, handoffTimeoutMs }: EraseSetup): Promise<void> {
+  try {
+    if (!(await isTaken(navigator.locks, pageLock))) return post({ otherLocks: true })
+    await holdLife(life)
+    post({ here: true })
+    // A page that has given this Worker up may have a runtime on the volume by now.
+    await going.promise
+    await eraseVolume(name, handoffTimeoutMs)
+    post({ erased: true })
+  } catch (error) {
     post({ trouble: troubleOf(error) })
   }
 }
